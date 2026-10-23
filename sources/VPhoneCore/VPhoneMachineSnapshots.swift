@@ -53,6 +53,34 @@ public enum VPhoneMachineSnapshots {
         let files: [String]
         let absentFiles: [String]
         let existedBeforeRevert: [String]
+        // Missing fields describe legacy journals, which need conservative qualification.
+        var version: Int? = nil
+        var phase: RevertPhase? = nil
+        var originals: [String: FileIdentity]? = nil
+        var candidates: [String: FileIdentity]? = nil
+    }
+
+    enum RevertPhase: String, Codable { case reverting, committed, rolledBack }
+
+    struct FileIdentity: Codable, Equatable {
+        let device: Int32
+        let inode: UInt64
+        let size: Int64
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+
+        static func read(_ url: URL) throws -> Self? {
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else {
+                if errno == ENOENT { return nil }
+                throw VPhoneMachineSnapshotError.failed(path: url.path, reason: currentErrorText())
+            }
+            guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
+                throw VPhoneMachineSnapshotError.failed(path: url.path, reason: "Expected a private regular state file")
+            }
+            return Self(device: info.st_dev, inode: info.st_ino, size: info.st_size,
+                        modifiedSeconds: info.st_mtimespec.tv_sec, modifiedNanoseconds: info.st_mtimespec.tv_nsec)
+        }
     }
 
     public static func directory(of bundle: VPhoneBundle) -> URL {
@@ -128,11 +156,13 @@ public enum VPhoneMachineSnapshots {
         return try VPhoneBundleGuard.withBundleLock(
             directory: bundle.url, operation: VPhoneVMOperation.snapshot
         ) { _ in
+            try VPhoneBundleActivity.requireStopped(bundle)
             try recoverLocked(of: bundle)
             if FileManager.default.fileExists(atPath: destination.path) {
                 throw VPhoneMachineSnapshotError.alreadyExists(machine: bundle.name, name: name)
             }
             try VPhoneBundleActivity.requireStopped(bundle)
+            try requireValidStateNames(bundle)
             let stateBefore = try VPhoneBundleActivity.stateSignature(of: bundle)
 
             var files: [String] = []
@@ -203,12 +233,15 @@ public enum VPhoneMachineSnapshots {
         to name: String,
         of bundle: VPhoneBundle,
         afterStageClone: (() throws -> Void)? = nil,
-        afterMoveAside: ((String) throws -> Void)? = nil
+        afterMoveAside: ((String) throws -> Void)? = nil,
+        afterCommit: ((URL) throws -> Void)? = nil,
+        beforeCleanup: ((URL) throws -> Void)? = nil
     ) throws -> VPhoneMachineSnapshot {
         defer { VPhoneVMLock.removeRecord(directory: bundle.url, operation: VPhoneVMOperation.snapshot) }
         return try VPhoneBundleGuard.withBundleLock(
             directory: bundle.url, operation: VPhoneVMOperation.snapshot
         ) { _ in
+            try VPhoneBundleActivity.requireStopped(bundle)
             try recoverLocked(of: bundle)
             let snapshot = try Self.snapshot(named: name, of: bundle)
             let source = directory(of: bundle).appendingPathComponent(name, isDirectory: true)
@@ -219,9 +252,10 @@ public enum VPhoneMachineSnapshots {
             let fm = FileManager.default
             let staging = bundle.url.appendingPathComponent(".snapshot-revert-\(UUID().uuidString)", isDirectory: true)
             try fm.createDirectory(at: staging, withIntermediateDirectories: false)
-            var preserveStagingForRecovery = false
+            var transactionStarted = false
             defer {
-                if !preserveStagingForRecovery {
+                // A journal is a recovery barrier, including when synchronization fails.
+                if !transactionStarted, !exists(staging.appendingPathComponent(revertJournalFileName)) {
                     try? fm.removeItem(at: staging)
                 }
             }
@@ -241,20 +275,11 @@ public enum VPhoneMachineSnapshots {
             guard try VPhoneBundleActivity.stateSignature(of: bundle) == stateBefore else {
                 throw VPhoneBundleActivityError.stateChanged(name: bundle.name)
             }
-            do {
-                try replaceLiveFiles(
-                    with: snapshot,
-                    staged: staging,
-                    in: bundle,
-                    afterMoveAside: afterMoveAside
-                )
-            } catch let error as VPhoneMachineSnapshotError {
-                if case .revertIncomplete = error {
-                    preserveStagingForRecovery = true
-                }
-                throw error
-            }
+            transactionStarted = true
+            try replaceLiveFiles(with: snapshot, staged: staging, in: bundle, afterMoveAside: afterMoveAside)
+            try afterCommit?(staging)
             VPhoneMachineBinding.reconcileAfterSnapshotRevert(machine: bundle.url, snapshot: name)
+            try finishCleanup(staging, bundle: bundle, beforeCleanup: beforeCleanup)
             return snapshot
         }
     }
@@ -273,59 +298,138 @@ public enum VPhoneMachineSnapshots {
 
     private static func recoverLocked(of bundle: VPhoneBundle) throws {
         let fm = FileManager.default
-        let entries = (try? fm.contentsOfDirectory(atPath: bundle.url.path)) ?? []
-        for entry in entries.sorted() where entry.hasPrefix(".snapshot-revert-") {
+        for entry in try fm.contentsOfDirectory(atPath: bundle.url.path).sorted()
+            where entry.hasPrefix(".snapshot-revert-") {
             let staging = bundle.url.appendingPathComponent(entry, isDirectory: true)
-            guard isDirectory(staging) else { continue }
-            let journalURL = staging.appendingPathComponent(revertJournalFileName)
-            guard isRegularFile(journalURL) else {
-                try? fm.removeItem(at: staging)
+            guard isDirectory(staging) else {
+                throw VPhoneMachineSnapshotError.failed(path: staging.path, reason: "Invalid snapshot transaction directory")
+            }
+            if !exists(staging.appendingPathComponent(revertJournalFileName)) {
+                // No journal means either no live writes began, or durable cleanup began.
+                try fm.removeItem(at: staging)
                 continue
             }
-            let journal: RevertJournal
-            do {
-                journal = try PropertyListDecoder().decode(RevertJournal.self, from: Data(contentsOf: journalURL))
-            } catch {
-                throw VPhoneMachineSnapshotError.revertIncomplete(
-                    machine: bundle.name,
-                    reason: "unreadable \(revertJournalFileName)",
-                    files: VPhoneBundleActivity.stateFileNames(of: bundle)
-                )
-            }
-            let existed = Set(journal.existedBeforeRevert)
-            var notRestored: [String] = []
-            for file in (journal.files + journal.absentFiles).reversed() {
-                let live = bundle.url.appendingPathComponent(file)
-                let aside = staging.appendingPathComponent("old-\(file)")
-                if existed.contains(file) {
-                    if isRegularFile(aside) {
-                        if rename(aside.path, live.path) != 0 {
-                            notRestored.append(file)
-                        }
-                    } else if !isRegularFile(live) {
-                        notRestored.append(file)
-                    }
-                } else if isRegularFile(live) {
-                    if unlink(live.path) != 0, errno != ENOENT {
-                        notRestored.append(file)
-                    }
-                }
-            }
-            guard notRestored.isEmpty else {
-                throw VPhoneMachineSnapshotError.revertIncomplete(
-                    machine: bundle.name,
-                    reason: "interrupted snapshot revert could not restore pre-revert files",
-                    files: notRestored.reversed()
-                )
-            }
-            try? fm.removeItem(at: staging)
+            try recoverTransaction(staging, bundle: bundle)
         }
     }
 
-    private struct SwapStep {
-        let file: String
-        let movedAside: Bool
-        var placed = false
+    private static func recoverTransaction(_ staging: URL, bundle: VPhoneBundle) throws {
+        let journalURL = staging.appendingPathComponent(revertJournalFileName)
+        let fd = open(journalURL.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw VPhoneMachineSnapshotError.failed(path: journalURL.path, reason: currentErrorText()) }
+        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? input.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              info.st_size > 0, info.st_size <= 1 << 20 else {
+            throw VPhoneMachineSnapshotError.failed(path: journalURL.path, reason: "Invalid snapshot journal file")
+        }
+        let journalBefore = try VPhoneTransferSource.file(journalURL)
+        let named = try FileIdentity.read(journalURL)
+        guard named?.device == info.st_dev, named?.inode == info.st_ino else {
+            throw VPhoneMachineSnapshotError.failed(path: journalURL.path, reason: "Snapshot journal was replaced before read")
+        }
+        let data = try input.read(upToCount: (1 << 20) + 1) ?? Data()
+        guard data.count == info.st_size, try VPhoneTransferSource.file(journalURL) == journalBefore else {
+            throw VPhoneMachineSnapshotError.failed(path: journalURL.path, reason: "Snapshot journal changed during read")
+        }
+        var journal: RevertJournal
+        do { journal = try PropertyListDecoder().decode(RevertJournal.self, from: data) }
+        catch {
+            throw VPhoneMachineSnapshotError.revertIncomplete(machine: bundle.name,
+                reason: "unreadable \(revertJournalFileName)", files: VPhoneBundleActivity.stateFileNames(of: bundle))
+        }
+        try validateJournal(journal, bundle: bundle)
+        if journal.version == nil {
+            // Legacy journals lack a commit marker. Never guess that a live file
+            // with no backup and no staged candidate is the original.
+            var originals: [String: FileIdentity] = [:], candidates: [String: FileIdentity] = [:]
+            for file in journal.files + journal.absentFiles {
+                let live = try FileIdentity.read(bundle.url.appendingPathComponent(file))
+                let aside = try FileIdentity.read(staging.appendingPathComponent("old-" + file))
+                let candidate = try FileIdentity.read(staging.appendingPathComponent(file))
+                if journal.existedBeforeRevert.contains(file) {
+                    guard let original = aside ?? (candidate != nil || journal.absentFiles.contains(file) ? live : nil) else {
+                        throw VPhoneMachineSnapshotError.revertIncomplete(machine: bundle.name,
+                            reason: "Legacy journal has an ambiguous missing backup", files: [file])
+                    }
+                    originals[file] = original
+                }
+                if journal.files.contains(file) {
+                    guard let candidate = candidate ?? (aside != nil ? live : nil) else {
+                        throw VPhoneMachineSnapshotError.revertIncomplete(machine: bundle.name,
+                            reason: "Legacy journal has no identifiable candidate", files: [file])
+                    }
+                    candidates[file] = candidate
+                }
+            }
+            journal.version = 1; journal.phase = .reverting
+            journal.originals = originals; journal.candidates = candidates
+            try validateRecoveryFiles(journal, staging: staging, bundle: bundle)
+            // Persist identities before any recovery rename, so recovery itself is resumable.
+            try saveJournal(journal, in: staging)
+        }
+        try validateRecoveryFiles(journal, staging: staging, bundle: bundle)
+        if journal.phase == .reverting {
+            for file in (journal.files + journal.absentFiles).reversed() {
+                let live = bundle.url.appendingPathComponent(file)
+                let aside = staging.appendingPathComponent("old-" + file)
+                if let original = journal.originals?[file] {
+                    if try FileIdentity.read(live) != original {
+                        guard rename(aside.path, live.path) == 0 else {
+                            throw VPhoneMachineSnapshotError.failed(path: live.path, reason: currentErrorText())
+                        }
+                    }
+                } else if exists(live), unlink(live.path) != 0 {
+                    throw VPhoneMachineSnapshotError.failed(path: live.path, reason: currentErrorText())
+                }
+                try syncDirectory(bundle.url)
+                try syncDirectory(staging)
+            }
+            journal.phase = .rolledBack
+            try saveJournal(journal, in: staging)
+        } else if journal.phase == .committed {
+            VPhoneMachineBinding.reconcileAfterSnapshotRevert(machine: bundle.url, snapshot: journal.snapshotName)
+        }
+        try finishCleanup(staging, bundle: bundle)
+    }
+
+    private static func validateJournal(_ journal: RevertJournal, bundle: VPhoneBundle) throws {
+        try requireValidName(journal.snapshotName)
+        try requireValidLists(files: journal.files, absent: journal.absentFiles, bundle: bundle, name: journal.snapshotName)
+        let existed = Set(journal.existedBeforeRevert)
+        guard existed.count == journal.existedBeforeRevert.count,
+              existed.isSubset(of: Set(journal.files + journal.absentFiles)),
+              (journal.version == nil && journal.phase == nil && journal.originals == nil && journal.candidates == nil)
+                || (journal.version == 1 && journal.phase != nil && journal.originals != nil && journal.candidates != nil
+                    && Set(journal.originals!.keys) == existed && Set(journal.candidates!.keys) == Set(journal.files)) else {
+            throw VPhoneMachineSnapshotError.damaged(name: journal.snapshotName, reason: "Invalid snapshot recovery journal")
+        }
+    }
+
+    /// Check the entire set before recovery modifies its first member.
+    private static func validateRecoveryFiles(_ journal: RevertJournal, staging: URL, bundle: VPhoneBundle) throws {
+        for file in journal.files + journal.absentFiles {
+            let live = try FileIdentity.read(bundle.url.appendingPathComponent(file))
+            let aside = try FileIdentity.read(staging.appendingPathComponent("old-" + file))
+            let original = journal.originals?[file], candidate = journal.candidates?[file]
+            let valid: Bool
+            switch journal.phase {
+            case .committed: valid = live == candidate
+            case .rolledBack: valid = live == original
+            case .reverting:
+                if let original {
+                    valid = (aside == original && (live == nil || live == candidate)) || (aside == nil && live == original)
+                } else {
+                    valid = aside == nil && (live == nil || live == candidate)
+                }
+            case nil: valid = false
+            }
+            guard valid else {
+                throw VPhoneMachineSnapshotError.revertIncomplete(machine: bundle.name,
+                    reason: "State file does not match the snapshot journal", files: [file])
+            }
+        }
     }
 
     private static func replaceLiveFiles(
@@ -335,65 +439,94 @@ public enum VPhoneMachineSnapshots {
         afterMoveAside: ((String) throws -> Void)?
     ) throws {
         let allFiles = snapshot.files + snapshot.absentFiles
-        let existed = allFiles.filter { isRegularFile(bundle.url.appendingPathComponent($0)) }
-        let journal = RevertJournal(
-            snapshotName: snapshot.name,
-            files: snapshot.files,
-            absentFiles: snapshot.absentFiles,
-            existedBeforeRevert: existed
-        )
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .xml
-        let journalURL = staging.appendingPathComponent(revertJournalFileName)
-        try encoder.encode(journal).write(to: journalURL, options: .atomic)
-
-        let absent = Set(snapshot.absentFiles)
-        var steps: [SwapStep] = []
+        var originals: [String: FileIdentity] = [:], candidates: [String: FileIdentity] = [:]
+        for file in allFiles {
+            let live = bundle.url.appendingPathComponent(file)
+            originals[file] = try FileIdentity.read(live)
+            if originals[file] != nil { try syncFile(live) }
+        }
+        for file in snapshot.files {
+            let candidate = staging.appendingPathComponent(file)
+            candidates[file] = try FileIdentity.read(candidate)
+            try syncFile(candidate)
+        }
+        var journal = RevertJournal(snapshotName: snapshot.name, files: snapshot.files,
+            absentFiles: snapshot.absentFiles, existedBeforeRevert: allFiles.filter { originals[$0] != nil },
+            version: 1, phase: .reverting, originals: originals, candidates: candidates)
+        try validateJournal(journal, bundle: bundle)
+        try saveJournal(journal, in: staging)
+        try syncDirectory(bundle.url)
         do {
             for file in allFiles {
-                let live = bundle.url.appendingPathComponent(file).path
-                let aside = staging.appendingPathComponent("old-\(file)").path
-                let movedAside = rename(live, aside) == 0
-                if !movedAside, errno != ENOENT {
-                    throw VPhoneMachineSnapshotError.failed(path: live, reason: currentErrorText())
+                let live = bundle.url.appendingPathComponent(file)
+                if originals[file] != nil {
+                    guard rename(live.path, staging.appendingPathComponent("old-" + file).path) == 0 else {
+                        throw VPhoneMachineSnapshotError.failed(path: live.path, reason: currentErrorText())
+                    }
+                    try syncDirectory(bundle.url); try syncDirectory(staging)
                 }
-                steps.append(SwapStep(file: file, movedAside: movedAside))
-                if absent.contains(file) {
-                    try afterMoveAside?(file)
-                    continue
+                if candidates[file] != nil {
+                    guard rename(staging.appendingPathComponent(file).path, live.path) == 0 else {
+                        throw VPhoneMachineSnapshotError.failed(path: live.path, reason: currentErrorText())
+                    }
                 }
-                guard rename(staging.appendingPathComponent(file).path, live) == 0 else {
-                    throw VPhoneMachineSnapshotError.failed(path: live, reason: currentErrorText())
-                }
-                steps[steps.count - 1].placed = true
+                try syncDirectory(bundle.url); try syncDirectory(staging)
                 try afterMoveAside?(file)
             }
+            journal.phase = .committed
+            try validateRecoveryFiles(journal, staging: staging, bundle: bundle)
+            try saveJournal(journal, in: staging)
         } catch {
-            let notRestored = undo(steps, staging: staging, bundle: bundle)
-            guard notRestored.isEmpty else {
-                throw VPhoneMachineSnapshotError.revertIncomplete(
-                    machine: bundle.name,
-                    reason: "\(error)",
-                    files: notRestored
-                )
+            do { try recoverTransaction(staging, bundle: bundle) }
+            catch let recoveryError {
+                throw VPhoneMachineSnapshotError.revertIncomplete(machine: bundle.name,
+                    reason: "\(recoveryError)", files: allFiles)
             }
             throw error
         }
     }
 
-    private static func undo(_ steps: [SwapStep], staging: URL, bundle: VPhoneBundle) -> [String] {
-        var notRestored: [String] = []
-        for step in steps.reversed() {
-            let live = bundle.url.appendingPathComponent(step.file).path
-            if step.movedAside {
-                if rename(staging.appendingPathComponent("old-\(step.file)").path, live) != 0 {
-                    notRestored.append(step.file)
-                }
-            } else if step.placed, unlink(live) != 0, errno != ENOENT {
-                notRestored.append(step.file)
-            }
+    private static func saveJournal(_ journal: RevertJournal, in staging: URL) throws {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .xml
+        let path = staging.appendingPathComponent(revertJournalFileName)
+        try encoder.encode(journal).write(to: path, options: .atomic)
+        try syncFile(path)
+        try syncDirectory(staging)
+    }
+
+    private static func finishCleanup(_ staging: URL, bundle: VPhoneBundle,
+                                      beforeCleanup: ((URL) throws -> Void)? = nil) throws {
+        try syncDirectory(bundle.url)
+        // Remove the recovery barrier durably BEFORE deleting any retained file.
+        // A partial recursive deletion can then never be mistaken for a rollback.
+        let journal = staging.appendingPathComponent(revertJournalFileName)
+        guard unlink(journal.path) == 0 else {
+            throw VPhoneMachineSnapshotError.failed(path: journal.path, reason: currentErrorText())
         }
-        return notRestored.reversed()
+        try syncDirectory(staging)
+        try beforeCleanup?(staging)
+        try FileManager.default.removeItem(at: staging)
+        try syncDirectory(bundle.url)
+    }
+
+    private static func syncFile(_ url: URL) throws {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        guard fsync(fd) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
+    private static func syncDirectory(_ url: URL) throws {
+        let fd = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        guard fsync(fd) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
+    private static func exists(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
     }
 
     // MARK: Delete
@@ -416,19 +549,34 @@ public enum VPhoneMachineSnapshots {
     }
 
     private static func requireValidFileLists(of snapshot: VPhoneMachineSnapshot, bundle: VPhoneBundle) throws {
-        func damaged(_ reason: String) -> VPhoneMachineSnapshotError {
-            .damaged(name: snapshot.name, reason: reason)
+        try requireValidLists(files: snapshot.files, absent: snapshot.absentFiles, bundle: bundle, name: snapshot.name)
+    }
+
+    private static func requireValidStateNames(_ bundle: VPhoneBundle) throws {
+        let names = VPhoneBundleActivity.stateFileNames(of: bundle) + optionalStateFileNames
+        guard names.allSatisfy(VPhoneVirtualMachineManifest.isPlainFileName),
+              names.allSatisfy({ VPhoneVirtualMachineManifest.isPlainFileName("old-" + $0) }),
+              !names.contains(revertJournalFileName), Set(names).count == names.count,
+              Set(names).isDisjoint(with: Set(names.map { "old-" + $0 })) else {
+            throw VPhoneMachineSnapshotError.damaged(name: bundle.name, reason: "Invalid snapshot state filenames")
         }
+    }
+
+    private static func requireValidLists(files: [String], absent: [String], bundle: VPhoneBundle, name: String) throws {
+        func damaged(_ reason: String) -> VPhoneMachineSnapshotError {
+            .damaged(name: name, reason: reason)
+        }
+        try requireValidStateNames(bundle)
         let required = VPhoneBundleActivity.stateFileNames(of: bundle)
         let known = Set(required + optionalStateFileNames)
-        let listed = snapshot.files + snapshot.absentFiles
+        let listed = files + absent
         if let unknown = listed.first(where: { !known.contains($0) }) {
             throw damaged("it names '\(unknown)', which is not a state file")
         }
-        if let missing = required.first(where: { !snapshot.files.contains($0) }) {
+        if let missing = required.first(where: { !files.contains($0) }) {
             throw damaged("it does not hold \(missing), which must be restored with the other state files")
         }
-        if let both = snapshot.files.first(where: { snapshot.absentFiles.contains($0) }) {
+        if let both = files.first(where: { absent.contains($0) }) {
             throw damaged("it lists \(both) as both captured and absent")
         }
         if Set(listed).count != listed.count {

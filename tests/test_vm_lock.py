@@ -129,6 +129,35 @@ class VMLockTests(unittest.TestCase):
             self.assertEqual(result.returncode == 0, operation in ('cfw-record', 'fw-receipts'), (operation, result.stderr))
         self.assertTrue((self.vm / '.cfw_disk.interrupted').is_dir())
 
+    def test_pending_snapshot_blocks_new_and_inherited_operations(self):
+        pending = self.vm / '.snapshot-revert-interrupted'
+        pending.mkdir()
+        journal = pending / 'SnapshotRevertJournal.plist'
+        # Even an unreadable/dangling journal requires the Swift recovery path.
+        for linked in (False, True):
+            if linked:
+                journal.unlink()
+                journal.symlink_to('missing')
+            else:
+                journal.write_text('invalid journal')
+            for operation in ('boot', 'cfw', 'fw-prepare', 'fw-patch', 'snapshot', 'cfw-record', 'fw-receipts'):
+                result = subprocess.run([sys.executable, str(HELPER), str(self.vm), operation, '--', '/usr/bin/true'],
+                                        capture_output=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0, (linked, operation))
+                self.assertIn(b'pending snapshot revert', result.stderr)
+            fd = os.open(self.vm, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                result = subprocess.run([sys.executable, str(HELPER), '--check-inherited', str(self.vm)],
+                                        env=dict(os.environ, VPHONE_VM_LOCK_FD=str(fd)), pass_fds=(fd,), capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+            finally:
+                os.close(fd)
+        journal.unlink()
+        result = subprocess.run([sys.executable, str(HELPER), str(self.vm), 'cfw', '--', '/usr/bin/true'],
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_pending_rebase_blocks_boot_writes_and_inherited_execution(self):
         pending = self.vm / '.rebase-interrupted'
         pending.mkdir()

@@ -16,6 +16,12 @@ def pending_rebase(directory):
     return any(os.path.lexists(path / 'RebaseJournal.json') for path in directory.glob('.rebase-*'))
 
 
+def require_no_snapshot_revert(directory):
+    if any(os.path.lexists(path / 'SnapshotRevertJournal.plist')
+           for path in directory.glob('.snapshot-revert-*')):
+        raise ValueError('pending snapshot revert; recover it through vm snapshot before using this VM')
+
+
 def check_inherited(directory):
     fd = int(os.environ.get(FD_ENV, '-1'))
     actual = os.fstat(fd)
@@ -29,6 +35,7 @@ def check_inherited(directory):
         raise ValueError('pending firmware transaction; run patch-firmware --recover')
     if pending_rebase(directory):
         raise ValueError('pending disk rebase; run vm rebase --recover')
+    require_no_snapshot_revert(directory)
     return fd
 
 
@@ -53,6 +60,7 @@ def main(argv):
             raise ValueError('pending CFW disk transaction; inspect/recover it before using this VM')
         if pending_rebase(directory):
             raise ValueError('pending disk rebase; run vm rebase --recover')
+        require_no_snapshot_revert(directory)
         info = os.fstat(fd)
         record = dict(bundleIdentifier=f'{info.st_dev}:{info.st_ino}', bundlePath=str(directory),
                       pid=os.getpid(), instanceID=str(uuid.uuid4()),

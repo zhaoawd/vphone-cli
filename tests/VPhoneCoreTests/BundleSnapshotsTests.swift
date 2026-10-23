@@ -350,16 +350,21 @@ struct BundleSnapshotsTests {
         try encoder.encode(journal).write(
             to: staging.appendingPathComponent(VPhoneMachineSnapshots.revertJournalFileName)
         )
+        // A real interrupted revert still holds every not-yet-placed candidate.
+        for file in journal.files {
+            try FileManager.default.copyItem(at: snapshotDirectory("before", of: bundle).appendingPathComponent(file),
+                                             to: staging.appendingPathComponent(file))
+        }
         #expect(rename(
             bundle.url.appendingPathComponent("Disk.img").path,
             staging.appendingPathComponent("old-Disk.img").path
         ) == 0)
-        try Data([1, 2, 3]).write(to: bundle.url.appendingPathComponent("Disk.img"))
+        #expect(rename(staging.appendingPathComponent("Disk.img").path, bundle.url.appendingPathComponent("Disk.img").path) == 0)
         #expect(rename(
             bundle.url.appendingPathComponent("SEPStorage").path,
             staging.appendingPathComponent("old-SEPStorage").path
         ) == 0)
-        try Data([4, 5, 6]).write(to: bundle.url.appendingPathComponent("SEPStorage"))
+        #expect(rename(staging.appendingPathComponent("SEPStorage").path, bundle.url.appendingPathComponent("SEPStorage").path) == 0)
 
         // Non-snapshot locks (such as boot or config) refuse while recovery is required.
         let canonicalPath = staging.resolvingSymlinksInPath().standardizedFileURL.path
@@ -375,6 +380,163 @@ struct BundleSnapshotsTests {
         // Lock acquisition now succeeds again.
         let lock = try VPhoneVMLock(directory: bundle.url, operation: VPhoneVMOperation.boot)
         withExtendedLifetime(lock) {}
+    }
+
+    private func recoveryFixture(_ bundle: VPhoneBundle, edit: (inout [String: Any]) -> Void = { _ in }) throws -> URL {
+        let staging = bundle.url.appendingPathComponent(".snapshot-revert-review")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        let files = ["Disk.img", "SEPStorage", "nvram.bin", "PatchReceipt.plist"]
+        var journal: [String: Any] = ["snapshotName": "saved", "files": files,
+            "absentFiles": ["restore-info.json"], "existedBeforeRevert": files]
+        edit(&journal)
+        try PropertyListSerialization.data(fromPropertyList: journal, format: .xml, options: 0)
+            .write(to: staging.appendingPathComponent(VPhoneMachineSnapshots.revertJournalFileName))
+        for file in files {
+            try FileManager.default.copyItem(at: bundle.url.appendingPathComponent(file), to: staging.appendingPathComponent(file))
+        }
+        return staging
+    }
+
+    @Test func recoveryRejectsInvalidJournalBeforeAnyFileChanges() throws {
+        let (root, bundle) = try makeBundle()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let victim = root.appendingPathComponent("outside-victim")
+        try Data([42]).write(to: victim)
+        let before = try liveFiles(of: bundle)
+        let edits: [(inout [String: Any]) -> Void] = [
+            { $0["absentFiles"] = ["../outside-victim", "restore-info.json"] },
+            { $0["absentFiles"] = [victim.path] },
+            { $0["absentFiles"] = ["config.plist"] },
+            { $0["existedBeforeRevert"] = ["../outside-victim"] },
+            { $0["files"] = ["Disk.img", "SEPStorage", "nvram.bin", "Disk.img"] },
+            { $0["files"] = ["Disk.img"] },
+            { $0["snapshotName"] = "../outside" },
+        ]
+        for edit in edits {
+            let staging = try recoveryFixture(bundle, edit: edit)
+            // A valid entry encountered before the invalid one must not be restored either.
+            try Data([99]).write(to: staging.appendingPathComponent("old-PatchReceipt.plist"))
+            #expect(throws: VPhoneMachineSnapshotError.self) { try VPhoneMachineSnapshots.recover(of: bundle) }
+            #expect(try liveFiles(of: bundle) == before)
+            #expect(try Data(contentsOf: victim) == Data([42]))
+            try FileManager.default.removeItem(at: staging)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func automaticRecoveryRefusesOpenStateFilesBeforeRestoring(revert: Bool) throws {
+        let (root, bundle) = try makeBundle()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try VPhoneMachineSnapshots.create("saved", of: bundle)
+        let staging = try recoveryFixture(bundle)
+        #expect(rename(bundle.url.appendingPathComponent("Disk.img").path,
+                       staging.appendingPathComponent("old-Disk.img").path) == 0)
+        #expect(rename(staging.appendingPathComponent("Disk.img").path,
+                       bundle.url.appendingPathComponent("Disk.img").path) == 0)
+        try write([90], to: "Disk.img", in: bundle)
+        let before = try liveFiles(of: bundle)
+        let held = open(bundle.url.appendingPathComponent("SEPStorage").path, O_RDONLY)
+        #expect(held >= 0)
+        defer { close(held) }
+        #expect(throws: VPhoneBundleActivityError.self) {
+            if revert { _ = try VPhoneMachineSnapshots.revert(to: "saved", of: bundle) }
+            else { _ = try VPhoneMachineSnapshots.create("next", of: bundle) }
+        }
+        #expect(try liveFiles(of: bundle) == before)
+        #expect(FileManager.default.fileExists(atPath: staging.appendingPathComponent("old-Disk.img").path))
+    }
+
+    @Test func legacyPartialCleanupRefusesWithoutMixingStateFiles() throws {
+        let (root, bundle) = try makeBundle()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staging = try recoveryFixture(bundle)
+        for file in ["Disk.img", "SEPStorage", "nvram.bin", "PatchReceipt.plist"] {
+            try FileManager.default.removeItem(at: staging.appendingPathComponent(file))
+            if file != "Disk.img" { try Data([88]).write(to: staging.appendingPathComponent("old-" + file)) }
+        }
+        let before = try liveFiles(of: bundle)
+        #expect(throws: VPhoneMachineSnapshotError.self) { try VPhoneMachineSnapshots.recover(of: bundle) }
+        #expect(try liveFiles(of: bundle) == before)
+        #expect(FileManager.default.fileExists(atPath: staging.path))
+    }
+
+    @Test(arguments: [false, true])
+    func completedRevertNeverRollsBackDuringInterruptedCleanup(cleanupStarted: Bool) throws {
+        let (root, bundle) = try makeBundle()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try VPhoneMachineSnapshots.create("saved", of: bundle)
+        let saved = try liveFiles(of: bundle)
+        for file in ["Disk.img", "SEPStorage", "nvram.bin", "PatchReceipt.plist"] {
+            try write([99], to: file, in: bundle)
+        }
+        enum Interrupted: Error { case stop }
+        var pending: URL?
+        #expect(throws: Interrupted.self) {
+            try VPhoneMachineSnapshots.revert(to: "saved", of: bundle, afterCommit: { staging in
+                pending = staging
+                let journal = try PropertyListDecoder().decode(VPhoneMachineSnapshots.RevertJournal.self,
+                    from: Data(contentsOf: staging.appendingPathComponent(VPhoneMachineSnapshots.revertJournalFileName)))
+                #expect(journal.phase == .committed)
+                if !cleanupStarted { throw Interrupted.stop }
+            }, beforeCleanup: { staging in
+                #expect(!FileManager.default.fileExists(atPath: staging.appendingPathComponent(VPhoneMachineSnapshots.revertJournalFileName).path))
+                try FileManager.default.removeItem(at: staging.appendingPathComponent("old-Disk.img"))
+                throw Interrupted.stop
+            })
+        }
+        let staging = try #require(pending)
+        #expect(FileManager.default.fileExists(atPath: staging.path))
+        #expect(try liveFiles(of: bundle) == saved)
+        try VPhoneMachineSnapshots.recover(of: bundle)
+        #expect(try liveFiles(of: bundle) == saved)
+        #expect(!FileManager.default.fileExists(atPath: staging.path))
+        try VPhoneMachineSnapshots.recover(of: bundle)
+    }
+
+    @Test func recoveryRejectsLinkedJournalWithoutDeletingIt() throws {
+        let (root, bundle) = try makeBundle()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staging = try recoveryFixture(bundle)
+        let journal = staging.appendingPathComponent(VPhoneMachineSnapshots.revertJournalFileName)
+        let outside = root.appendingPathComponent("journal.plist")
+        try FileManager.default.moveItem(at: journal, to: outside)
+        try FileManager.default.createSymbolicLink(at: journal, withDestinationURL: outside)
+        let before = try liveFiles(of: bundle)
+        #expect(throws: VPhoneMachineSnapshotError.self) { try VPhoneMachineSnapshots.recover(of: bundle) }
+        #expect(try liveFiles(of: bundle) == before)
+        #expect(FileManager.default.fileExists(atPath: outside.path))
+        #expect(FileManager.default.fileExists(atPath: journal.path))
+    }
+
+    @Test func interruptedRollbackCanResumeAfterSomeBackupsWereRestored() throws {
+        let (root, bundle) = try makeBundle()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try VPhoneMachineSnapshots.create("saved", of: bundle)
+        for file in ["Disk.img", "SEPStorage", "nvram.bin"] { try write([99], to: file, in: bundle) }
+        let original = try liveFiles(of: bundle)
+        enum Interrupted: Error { case stop }
+        var blocked: URL?
+        defer { if let blocked { chflags(blocked.path, 0) } }
+        #expect(throws: VPhoneMachineSnapshotError.self) {
+            try VPhoneMachineSnapshots.revert(to: "saved", of: bundle, afterMoveAside: { file in
+                if file == "nvram.bin" {
+                    let staging = try #require(FileManager.default.contentsOfDirectory(at: bundle.url, includingPropertiesForKeys: nil)
+                        .first { $0.lastPathComponent.hasPrefix(".snapshot-revert-") })
+                    let oldDisk = staging.appendingPathComponent("old-Disk.img")
+                    blocked = oldDisk
+                    #expect(chflags(oldDisk.path, UInt32(UF_IMMUTABLE)) == 0)
+                    throw Interrupted.stop
+                }
+            })
+        }
+        #expect(try read("SEPStorage", in: bundle.url) == original["SEPStorage"])
+        #expect(try read("nvram.bin", in: bundle.url) == original["nvram.bin"])
+        let oldDisk = try #require(blocked)
+        #expect(FileManager.default.fileExists(atPath: oldDisk.path))
+        #expect(chflags(oldDisk.path, 0) == 0)
+        try VPhoneMachineSnapshots.recover(of: bundle)
+        #expect(try liveFiles(of: bundle) == original)
+        try VPhoneMachineSnapshots.recover(of: bundle)
     }
 
     @Test func unknownSnapshotsAreReported() throws {
