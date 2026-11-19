@@ -167,6 +167,23 @@ AutoPhone 独立提交 `32a9e6077` 在覆盖已知呈现时，将中性帧 v3 �
 
 比较修复前后结果可查看[故障与重试记录](autophone-scan-receipt-fault-20261119.json)。在该工作树运行 `node Research/Integration/duo_m5_20261030/Regression/verify-scan-receipt-fault.mjs .build/duo-receipt-fault.AhTt9j` 可用原始日志复核并重新生成记录。AutoPhone 相关 pytest 回归通过 271 项，1 项 PostgreSQL 测试因未配置测试 DSN 跳过。改动文件通过 Ruff。
 
+### 2026-11-19 强杀恢复时客体未复制中性帧或仍提供旧回执
+
+独立 Duo VM `duo-panel-geometry-20261119` 使用发布宿主 `bb533bd7` 和 AutoPhone `32a9e6077`。客体 `vphoned`、`libvcamcaptured.dylib`、`libcamfix.dylib` 的 SHA-256 均与独立 Duo 工作树的构建产物一致。每组先由 AVFoundation 测试应用读到本轮随机二维码，再强杀投递二维码的 AutoPhone 子进程，核对退出码为 `-9` 且原二维码仍在投递。恢复进程通过正式 `DutyStateController.scan` 和宿主套接字扫码。业务状态和打开扫码页的动作由测试适配器提供。
+
+暂停复制组在首次恢复前向独立客体的 `cameracaptured` 发送 `SIGSTOP`，直至扫码被阻止后发送 `SIGCONT`。旧回执组在暂停期间将已映射的回执文件改名，在原路径复制一份当时的有效旧二维码回执，然后在扫码前恢复进程。接收端持续向原映射写入真实复制结果，`vphoned` 从常规路径读取固定的旧回执。每组同时读取客体发布帧和复制回执文件的头部，并保留宿主原始响应。
+
+| 故障 | 重试时的应用状态 | 中性帧发布帧号 | 客体实际复制帧号 | 常规路径回执帧号 | 重试开页前中性帧复制帧号 | 投递新码前观察时长 |
+|---|---|---:|---:|---:|---:|---:|
+| 暂停复制 | 原进程重建扫码会话 | 143 | 127 | 127 | 162 | 5006.633 ms |
+| 暂停复制 | 重启应用 | 248 | 232 | 232 | 269 | 5003.784 ms |
+| 固定旧回执 | 原进程重建扫码会话 | 336 | 336 | 319 | 355 | 5002.279 ms |
+| 固定旧回执 | 重启应用 | 440 | 440 | 423 | 459 | 5019.081 ms |
+
+四组在故障期间均收到宿主错误 `two-level camera copy receipt unavailable`。AutoPhone 以 `virtual_camera_unavailable` 阻止开页，也未投递二维码或执行 `keep_last`。恢复进程或还原原回执文件后，四组重试均在开页前取得新中性帧的 v3 复制回执。新会话在表中观察时段内均无扫码回调，随后各收到一次本轮新码，最终均以 `source=off`、`role=neutral` 停流。验收结束后已恢复客体回执文件、卸载测试应用并关闭独立 VM。新宿主的内外屏无损截图继续待验证。
+
+[四组验收记录](autophone-scan-guest-copy-20261119.json) 包含呈现 ID、客体复制时间、开页请求时间和扫码回调。可在独立 Duo 工作树运行 `node Research/Integration/duo_m5_20261030/Regression/verify-scan-guest-copy.mjs .build/duo-guest-copy.32Cgv2/verified` 重新核对原始记录。同目录上一级的 `accept.py` 是本次外部整机测试驱动。首次预跑时系统信任提示遮挡了测试应用的会话重建按钮，该次未计入。关闭提示后完整重跑四组。AutoPhone 相关回归命令为 `python -m pytest -q tests/test_duty_via_camera.py tests/test_live_duty_adapters.py tests/test_platform_operation_scan_camera.py tests/test_assignment_cancel_cleanup.py`，135 项通过，1 项因缺少 PostgreSQL 测试 DSN 跳过。
+
 ## Inputs
 
 | Input | Ref | Commit |

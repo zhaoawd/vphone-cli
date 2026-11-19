@@ -1,0 +1,238 @@
+[
+  {
+    "name": "warm-paused",
+    "exit_code": -9,
+    "camera_pid": 71,
+    "old_id": "BDCFD2EB-2367-4FFF-8C9A-E5A3828B1EF3",
+    "neutral_id": "1BE60309-C203-4621-8ADE-AC50D1504EDE",
+    "published_index": 143,
+    "visible_receipt": {
+      "seq": 388,
+      "index": 127,
+      "at_ns": 232852434000,
+      "count": 97,
+      "generation": "qr-7254f88fa29142f78bd162c5551cb992",
+      "id": "BDCFD2EB-2367-4FFF-8C9A-E5A3828B1EF3"
+    },
+    "actual_copy": {
+      "seq": 388,
+      "index": 127,
+      "at_ns": 232852434000,
+      "count": 97,
+      "generation": "qr-7254f88fa29142f78bd162c5551cb992",
+      "id": "BDCFD2EB-2367-4FFF-8C9A-E5A3828B1EF3"
+    },
+    "restored_copy": {
+      "seq": 392,
+      "index": 158,
+      "at_ns": 236740534000,
+      "count": 98,
+      "generation": "1750048E-9887-48C5-92D6-7BE6FD13C965",
+      "id": "54B73368-FCCD-47CD-B6A7-C30B46945AD2"
+    },
+    "host_error": "two-level camera copy receipt unavailable",
+    "blocker": "virtual_camera_unavailable",
+    "opened_during_fault": false,
+    "retry_receipt": {
+      "vphoned_published_frame_index": 162,
+      "vphoned_published_at_ns": 237170067000,
+      "libvcam_observed_frame_index": 162,
+      "presentation_id": "FC72A484-D3D6-4DBD-B4A9-DAE7DD0893DB",
+      "libvcam_observed_at_ns": 237170306000,
+      "generation": "neutral-a71ccc58c6fa",
+      "libvcam_observed_count": 102,
+      "semantics": "presentation_frame_copied"
+    },
+    "receipt_host_ns": 1560506850525666,
+    "open_requested_host_ns": 1560506850916666,
+    "victim_app_pid": 458,
+    "retry_app_pid": 458,
+    "observation_ms": 5006.633,
+    "callbacks_before_new_qr": [],
+    "callbacks_after_new_qr": [
+      {
+        "monotonic_ns": 242893624000,
+        "session_id": "55B4FF6F-6752-42A9-97C2-F2E51D485AB2",
+        "type": "org.iso.QRCode",
+        "string_value": "recover-4640ad3e83444bd38635f5f1a11d2769"
+      }
+    ]
+  },
+  {
+    "name": "cold-paused",
+    "exit_code": -9,
+    "camera_pid": 71,
+    "old_id": "14D94564-AA34-4EF3-A217-D30A343CDD48",
+    "neutral_id": "263E39BB-F47D-4954-B86F-2B51EAE9064B",
+    "published_index": 248,
+    "visible_receipt": {
+      "seq": 688,
+      "index": 232,
+      "at_ns": 246492296000,
+      "count": 172,
+      "generation": "qr-ef9d9baed5cc489ba566b01648af4c86",
+      "id": "14D94564-AA34-4EF3-A217-D30A343CDD48"
+    },
+    "actual_copy": {
+      "seq": 688,
+      "index": 232,
+      "at_ns": 246492296000,
+      "count": 172,
+      "generation": "qr-ef9d9baed5cc489ba566b01648af4c86",
+      "id": "14D94564-AA34-4EF3-A217-D30A343CDD48"
+    },
+    "restored_copy": {
+      "seq": 692,
+      "index": 264,
+      "at_ns": 250462880000,
+      "count": 173,
+      "generation": "0D60A8DC-6E95-4CDD-99B9-4E21B2D8CB48",
+      "id": "828FB7E4-028A-4BC5-BDF0-EFE843D2AD7C"
+    },
+    "host_error": "two-level camera copy receipt unavailable",
+    "blocker": "virtual_camera_unavailable",
+    "opened_during_fault": false,
+    "retry_receipt": {
+      "vphoned_published_frame_index": 269,
+      "vphoned_published_at_ns": 250901790000,
+      "libvcam_observed_frame_index": 269,
+      "presentation_id": "8A0AADF2-36FE-4919-B06A-4E213814DF67",
+      "libvcam_observed_at_ns": 250902022000,
+      "generation": "neutral-b6e92ad72a92",
+      "libvcam_observed_count": 178,
+      "semantics": "presentation_frame_copied"
+    },
+    "receipt_host_ns": 1560520585495166,
+    "open_requested_host_ns": 1560520586033583,
+    "victim_app_pid": 458,
+    "retry_app_pid": 537,
+    "observation_ms": 5003.784,
+    "callbacks_before_new_qr": [],
+    "callbacks_after_new_qr": [
+      {
+        "monotonic_ns": 256367863000,
+        "session_id": "751DAFCF-0245-40A1-A195-C0E49DA6A163",
+        "type": "org.iso.QRCode",
+        "string_value": "recover-4dc666295a8b4b4c92991e8f628fe96a"
+      }
+    ]
+  },
+  {
+    "name": "warm-stale",
+    "exit_code": -9,
+    "camera_pid": 71,
+    "old_id": "4ED97E4A-FB26-4CA1-8DC6-75B60903D71F",
+    "neutral_id": "2F60A40D-750A-45A8-81BA-01111651C957",
+    "published_index": 336,
+    "visible_receipt": {
+      "seq": 912,
+      "index": 319,
+      "at_ns": 257683536000,
+      "count": 228,
+      "generation": "qr-f50b2592c5c84e45998ee5c7c373e5fd",
+      "id": "4ED97E4A-FB26-4CA1-8DC6-75B60903D71F"
+    },
+    "actual_copy": {
+      "seq": 980,
+      "index": 336,
+      "at_ns": 259706824000,
+      "count": 245,
+      "generation": "neutral-8b9edec2abf1",
+      "id": "2F60A40D-750A-45A8-81BA-01111651C957"
+    },
+    "restored_copy": {
+      "seq": 1040,
+      "index": 351,
+      "at_ns": 261584544000,
+      "count": 260,
+      "generation": "AF891CC2-0719-4B7C-882F-A603FE9E2BFA",
+      "id": "A7A55811-2A07-47DF-A378-F3CAA57B5B07"
+    },
+    "host_error": "two-level camera copy receipt unavailable",
+    "blocker": "virtual_camera_unavailable",
+    "opened_during_fault": false,
+    "retry_receipt": {
+      "vphoned_published_frame_index": 355,
+      "vphoned_published_at_ns": 261992501000,
+      "libvcam_observed_frame_index": 355,
+      "presentation_id": "9AE930DB-16AB-4461-BF14-E63E152B8596",
+      "libvcam_observed_at_ns": 261992693000,
+      "generation": "neutral-1edd38c381dd",
+      "libvcam_observed_count": 264,
+      "semantics": "presentation_frame_copied"
+    },
+    "receipt_host_ns": 1560531672404583,
+    "open_requested_host_ns": 1560531672793375,
+    "victim_app_pid": 537,
+    "retry_app_pid": 537,
+    "observation_ms": 5002.279,
+    "callbacks_before_new_qr": [],
+    "callbacks_after_new_qr": [
+      {
+        "monotonic_ns": 267564163000,
+        "session_id": "8E7DFE17-6764-4828-AFF7-2A335C8CCB68",
+        "type": "org.iso.QRCode",
+        "string_value": "recover-0548ac0391aa4730b10d8f0fc54b7387"
+      }
+    ]
+  },
+  {
+    "name": "cold-stale",
+    "exit_code": -9,
+    "camera_pid": 71,
+    "old_id": "808758D4-2A41-4216-91AB-7976B6B755AC",
+    "neutral_id": "27A72BAE-FD00-452A-BE4A-1940687F79F7",
+    "published_index": 440,
+    "visible_receipt": {
+      "seq": 1328,
+      "index": 423,
+      "at_ns": 271179892000,
+      "count": 332,
+      "generation": "qr-9819df3789c34b4eb018bfe436b2ab3e",
+      "id": "808758D4-2A41-4216-91AB-7976B6B755AC"
+    },
+    "actual_copy": {
+      "seq": 1396,
+      "index": 440,
+      "at_ns": 273253752000,
+      "count": 349,
+      "generation": "neutral-aeb3b2f20460",
+      "id": "27A72BAE-FD00-452A-BE4A-1940687F79F7"
+    },
+    "restored_copy": {
+      "seq": 1456,
+      "index": 455,
+      "at_ns": 275101781000,
+      "count": 364,
+      "generation": "B65A246C-78F0-4866-8D10-863FA67C640F",
+      "id": "D3DE6043-5B35-4D72-AFFC-9AE1E81D09F4"
+    },
+    "host_error": "two-level camera copy receipt unavailable",
+    "blocker": "virtual_camera_unavailable",
+    "opened_during_fault": false,
+    "retry_receipt": {
+      "vphoned_published_frame_index": 459,
+      "vphoned_published_at_ns": 275493552000,
+      "libvcam_observed_frame_index": 459,
+      "presentation_id": "98A2E55A-1805-41DE-948C-D7AF7AE9C020",
+      "libvcam_observed_at_ns": 275493777000,
+      "generation": "neutral-b3a145947d0e",
+      "libvcam_observed_count": 368,
+      "semantics": "presentation_frame_copied"
+    },
+    "receipt_host_ns": 1560545175720208,
+    "open_requested_host_ns": 1560545176138250,
+    "victim_app_pid": 537,
+    "retry_app_pid": 543,
+    "observation_ms": 5019.081,
+    "callbacks_before_new_qr": [],
+    "callbacks_after_new_qr": [
+      {
+        "monotonic_ns": 281125197000,
+        "session_id": "5100024A-80DB-4886-8607-CCEED005F6FB",
+        "type": "org.iso.QRCode",
+        "string_value": "recover-7242862fe5ac4dc9941c1fcbe123f94d"
+      }
+    ]
+  }
+]
