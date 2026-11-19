@@ -262,6 +262,37 @@ static void testClosingWithEmptyNativeComposition(void) {
     vpRenderDisplayClients = NULL;
 }
 
+// The outgoing panel can advance after the initial hold capture and before ownership changes.
+static void testOpeningVeilUsesLastSubmittedPanelFrame(void) {
+    fixtureDisplay = [FoldPageDisplay new];
+    int token;
+    assert(notify_register_check(vpInnerPagesNotification, &token) == NOTIFY_STATUS_OK);
+    assert(notify_set_state(token, 73) == NOTIFY_STATUS_OK);
+    id hold = [objc_getClass("CALayer") new];
+    ((void (*)(id, SEL, CGRect))objc_msgSend)(hold, sel_registerName("setBounds:"), CGRectMake(0, 0, 24, 36));
+    vpPanelHold = hold;
+    vpPanelHoldAwaitingChange = YES;
+    vpPrimaryAppliedState = 1;
+    vpPanelHoldSurface = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpPanelHoldVeilSurface = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpPanelHoldProbes[1] = vpCreatePanelSurface(CGSizeMake(24, 36));
+    id initial = (__bridge id)vpPanelHoldSurface;
+    id latest = (__bridge id)vpPanelHoldProbes[1];
+    void *spare = vpPanelHoldVeilSurface;
+    assert(initial && latest && spare);
+    vpPanelHoldProbeShown = -1;
+    vpCrossfadePanelHoldSwap(YES);
+    assert([[[hold valueForKey:@"sublayers"] lastObject] valueForKey:@"contents"] == initial);
+    vpPanelHoldProbeShown = 1;
+    [hold setValue:latest forKey:@"contents"];
+    vpCrossfadePanelHoldSwap(YES);
+    id veil = [[hold valueForKey:@"sublayers"] lastObject];
+    assert([veil valueForKey:@"contents"] == latest);
+    assert(vpPanelHoldProbes[1] == spare && vpPanelHoldVeilSurface == (__bridge void *)latest);
+    vpReleasePanelHold(@"end opening veil fixture");
+    notify_cancel(token);
+}
+
 int main(void) { @autoreleasepool {
     testWatchRetirementDuringRestart();
     testOpeningPagesDuringDissolve();
@@ -380,5 +411,6 @@ int main(void) { @autoreleasepool {
     vpPanelHoldProbeShown = -1;
     vpPanelHoldAwaitingChange = NO;
     vpPanelHold = nil;
+    testOpeningVeilUsesLastSubmittedPanelFrame();
     puts("FoldDisplay panel power: ownership, actual off, wake, native mode, postflight, cloak/defer, close dissolve and obsolete completion passed");
 } }

@@ -1068,7 +1068,8 @@ static void vpCrossfadePanelHoldSwap(BOOL innerOwns) {
     os_unfair_lock_lock(&vpPanelHoldLock);
     hold = vpPanelHold;
     if (hold && vpPanelHoldAwaitingChange && vpPanelAwakeFoldEligible() && (!innerOwns || vpInnerPagesContext())) {
-        if (!innerOwns && vpPanelHoldProbeShown >= 0 && vpPanelHoldProbeShown < 3 &&
+        // Freeze the last panel frame the hold submitted. The initial capture can predate several updates.
+        if (vpPanelHoldProbeShown >= 0 && vpPanelHoldProbeShown < 3 &&
             vpPanelHoldVeilSurface && vpPanelHoldProbes[vpPanelHoldProbeShown]) {
             departing = vpPanelHoldProbes[vpPanelHoldProbeShown];
             vpPanelHoldProbes[vpPanelHoldProbeShown] = vpPanelHoldVeilSurface;
