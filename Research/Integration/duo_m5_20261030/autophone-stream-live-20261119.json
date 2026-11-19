@@ -1,0 +1,140 @@
+{
+  "date": "2026-11-19",
+  "host_worktree_commit": "bb533bd7",
+  "guest_build_commit": "2bfcd9ee",
+  "autophone_commit": "9d50b4f8b",
+  "guest": {
+    "name": "duo-panel-geometry-20261119",
+    "vphoned_sha256": "d35c6a6674d7f9ea03f3e4518f27bcd051411343b497616e06fc6f849b443c15"
+  },
+  "generation": "loc-3433c52d-d40a-4f48-96eb-93f6dff9cf67",
+  "samples": [
+    {
+      "producer_sequence": 0,
+      "requested": {
+        "latitude": 32.013215,
+        "longitude": 118.054621,
+        "coordinate_system": "wgs84"
+      },
+      "applied": {
+        "last_fix": {
+          "latitude": 32.013215,
+          "course_deg": 60,
+          "speed_mps": 3,
+          "longitude": 118.054621
+        },
+        "last_ack_at": "2026-11-19T13:08:43Z",
+        "last_producer_sequence": 0,
+        "last_delivery_sequence": 0
+      },
+      "readback": {
+        "altitude": 15,
+        "vertical_accuracy": 4,
+        "latitude": 32.013215,
+        "course": 60,
+        "longitude": 118.054621,
+        "speed": 3,
+        "age_seconds": 0.21639001369476318,
+        "client": "/System/Library/LocationBundles/SystemCustomization.bundle",
+        "simulated": true,
+        "fresh": true,
+        "timestamp": "2026-11-19T13:08:43.533Z",
+        "horizontal_accuracy": 4,
+        "ok": true
+      }
+    },
+    {
+      "producer_sequence": 1,
+      "requested": {
+        "latitude": 32.015215000000005,
+        "longitude": 118.057621,
+        "coordinate_system": "wgs84"
+      },
+      "applied": {
+        "last_fix": {
+          "latitude": 32.015215000000005,
+          "course_deg": 60,
+          "speed_mps": 3,
+          "longitude": 118.057621
+        },
+        "last_ack_at": "2026-11-19T13:08:43Z",
+        "last_producer_sequence": 1,
+        "last_delivery_sequence": 1
+      },
+      "readback": {
+        "fresh": true,
+        "altitude": 15,
+        "age_seconds": 0.010093927383422852,
+        "speed": 3,
+        "timestamp": "2026-11-19T13:08:43.753Z",
+        "vertical_accuracy": 4,
+        "simulated": true,
+        "longitude": 118.057621,
+        "course": 60,
+        "horizontal_accuracy": 4,
+        "latitude": 32.015215000000005,
+        "client": "/System/Library/LocationBundles/SystemCustomization.bundle",
+        "ok": true
+      }
+    },
+    {
+      "producer_sequence": 2,
+      "requested": {
+        "latitude": 32.017215,
+        "longitude": 118.060621,
+        "coordinate_system": "wgs84"
+      },
+      "applied": {
+        "last_fix": {
+          "latitude": 32.017215,
+          "course_deg": 60,
+          "speed_mps": 3,
+          "longitude": 118.060621
+        },
+        "last_ack_at": "2026-11-19T13:08:43Z",
+        "last_producer_sequence": 2,
+        "last_delivery_sequence": 4
+      },
+      "readback": {
+        "fresh": true,
+        "altitude": 15,
+        "age_seconds": 0.006418943405151367,
+        "speed": 3,
+        "timestamp": "2026-11-19T13:08:43.886Z",
+        "vertical_accuracy": 4,
+        "simulated": true,
+        "longitude": 118.060621,
+        "course": 60,
+        "horizontal_accuracy": 4,
+        "latitude": 32.017215,
+        "client": "/System/Library/LocationBundles/SystemCustomization.bundle",
+        "ok": true
+      }
+    }
+  ],
+  "replay_delivery_sequence": 1,
+  "changed_replay": {
+    "code": "location_sequence_conflict",
+    "message": "producer sequence reused with a different payload"
+  },
+  "gap": {
+    "code": "location_sequence_conflict",
+    "message": "producer sequence must advance by one"
+  },
+  "pause": "paused",
+  "resume": "running",
+  "hold_policy": {
+    "watchdog_s": 3,
+    "timeout_state": "holding",
+    "explicit_stop": "off"
+  },
+  "stop_policy": {
+    "watchdog_s": 1.5,
+    "timeout_state": "off",
+    "generation_after_timeout": null
+  },
+  "location_services_before": false,
+  "location_services_after": false,
+  "final_source": "off",
+  "guest_stopped": true
+}

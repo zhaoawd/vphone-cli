@@ -78,6 +78,18 @@ Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用
 
 验收结束后，摄像头经中性帧覆盖后停止，定位服务和锁屏恢复到验收前状态，测试应用已卸载，VM 正常关机。新构建的 Duo `vphone-vm` 直接启动后的内外屏无损截图仍待验证。构建哈希、实际读数、回执与回调见[实测数据](autophone-media-live-20261119.json)。原始请求结果保存在本工作树的 `.build/duo-media-live.bWPXOF/`。
 
+### 2026-11-19 流式定位整机验收
+
+使用同一发布宿主、独立 Duo VM 和配套客体构建。AutoPhone 的 `SystemLocationClient` 经 `upstream_v1` 启动流式定位，依次投递序号 0、1、2 的三个 WGS84 坐标。每次投递后独立调用 `location_current`，三次读数均与当次坐标相符，经纬度误差均小于 `1e-7` 度，且均报告 `fresh=true` 和 `simulated=true`。
+
+| 检查 | 实测结果 |
+| --- | --- |
+| 序号重放及冲突 | 原样重发序号 1，投递序号仍为 1。修改坐标重发序号 1、从序号 1 跳到 3 均返回 `location_sequence_conflict`。 |
+| 暂停与恢复 | 控制器依次返回 `paused` 和 `running`。恢复后投递序号 2，客体读回第三个坐标。 |
+| 超时策略 | `hold` 配置为 3 秒，停止投递后观察到 `holding`，主动停止后为 `off`。`stop` 配置为 1.5 秒，停止投递后观察到 `off`，`generation` 为空。 |
+
+验收结束时定位源为 `off`，定位服务恢复到原先的关闭状态，VM 正常关机。各次回读与错误响应见[流式定位实测数据](autophone-stream-live-20261119.json)。完整记录在本工作树的 `.build/duo-stream-live.D8LuuE/stream.json`。
+
 ## Inputs
 
 | Input | Ref | Commit |
