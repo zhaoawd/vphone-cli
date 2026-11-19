@@ -1,0 +1,144 @@
+{
+  "date": "2026-11-19",
+  "vm": "duo-panel-geometry-20261119",
+  "model": "iPhone19,4",
+  "guest_os": "27.1.0",
+  "host_worktree_commit": "bb533bd7",
+  "host_cdhash": "c1cb1b6dcbd62fecc3499362f0e9ea6380e3c771",
+  "guest_build_commit": "2bfcd9ee",
+  "autophone_commit": "9d50b4f8b",
+  "guest_sha256": {
+    "vphoned": "d35c6a6674d7f9ea03f3e4518f27bcd051411343b497616e06fc6f849b443c15",
+    "libvcamcaptured.dylib": "efe9905df1506205effae36ead44a9e5be74ce2b4bcea707c718e58929c2f0e3",
+    "libcamfix.dylib": "d9cbbf4ccf3de95b2f6bec2c7fbfa86b8e7e0c44f8e9bc04b87db381aae50bba"
+  },
+  "locations": [
+    {
+      "method": "location_source_set",
+      "request": [
+        32.012345,
+        118.065432
+      ],
+      "readback": {
+        "course": -1,
+        "vertical_accuracy": 5,
+        "horizontal_accuracy": 5,
+        "longitude": 118.065432,
+        "fresh": true,
+        "simulated": true,
+        "client": "/System/Library/LocationBundles/SystemCustomization.bundle",
+        "age_seconds": 0.005908012390136719,
+        "speed": 0,
+        "altitude": 0,
+        "latitude": 32.012345,
+        "timestamp": "2026-11-19T12:48:53.562Z",
+        "ok": true
+      }
+    },
+    {
+      "method": "location",
+      "request": [
+        32.054321,
+        118.012345
+      ],
+      "readback": {
+        "course": -1,
+        "speed": -1,
+        "client": "/System/Library/LocationBundles/SystemCustomization.bundle",
+        "horizontal_accuracy": 5,
+        "latitude": 32.054321,
+        "simulated": true,
+        "vertical_accuracy": 5,
+        "timestamp": "2026-11-19T12:50:23.368Z",
+        "fresh": true,
+        "altitude": 0,
+        "longitude": 118.012345,
+        "age_seconds": 0.12091195583343506,
+        "ok": true
+      }
+    }
+  ],
+  "foreground": {
+    "source": "runningboard",
+    "name": "Duo QR Probe",
+    "bundle_id": "com.vphone.tests.duo-camera-qr",
+    "pid": 557,
+    "verified": true,
+    "ok": true
+  },
+  "scans": [
+    {
+      "expected": "duo-media:db0c8fed-70d0-45f7-a57b-3b615974c10d",
+      "png_sha256": "92580f6d1007e6cde26d392b02c2cecd43c5dd5d1fff1a5a8d4b9a0b796563c3",
+      "presentation": {
+        "generation": "duo-d67636f83cad40ab80074699753592b0",
+        "libvcam_observed_frame_index": 2,
+        "vphoned_published_at_ns": 375277774000,
+        "presentation_id": "04B374C7-DB42-460E-ADEE-70A9AD21C8B2",
+        "libvcam_observed_at_ns": 375278490000,
+        "libvcam_observed_count": 2,
+        "vphoned_published_frame_index": 2,
+        "semantics": "presentation_frame_copied"
+      },
+      "status": {
+        "libvcam_observed_count": 2,
+        "generation": "duo-d67636f83cad40ab80074699753592b0",
+        "libvcam_observed_frame_index": 2,
+        "semantics": "presentation_frame_copied",
+        "vphoned_published_frame_index": 2,
+        "libvcam_observed_at_ns": 375278490000,
+        "vphoned_published_at_ns": 375277774000,
+        "presentation_id": "04B374C7-DB42-460E-ADEE-70A9AD21C8B2"
+      },
+      "application_callback": {
+        "bundle_id": "com.vphone.tests.duo-camera-qr",
+        "device_id": "vphone:vcam:0",
+        "string_value": "duo-media:db0c8fed-70d0-45f7-a57b-3b615974c10d",
+        "type": "org.iso.QRCode",
+        "timestamp": 1795092575.366713,
+        "state": "callback",
+        "pid": 557
+      }
+    },
+    {
+      "expected": "duo-media:2f566506-ef2a-4098-9555-ada7e8dea15c",
+      "png_sha256": "ab12166e7d22803ab7361d62fd42a4d9d983121c13baa6be2a2ae83d2c74950b",
+      "presentation": {
+        "libvcam_observed_count": 7,
+        "generation": "duo-9605f50c05444930a19b4487defdf4cd",
+        "libvcam_observed_frame_index": 7,
+        "semantics": "presentation_frame_copied",
+        "vphoned_published_frame_index": 7,
+        "libvcam_observed_at_ns": 375663675000,
+        "vphoned_published_at_ns": 375663392000,
+        "presentation_id": "F2FAF448-89D4-404E-A488-591697800786"
+      },
+      "status": {
+        "generation": "duo-9605f50c05444930a19b4487defdf4cd",
+        "libvcam_observed_frame_index": 7,
+        "vphoned_published_at_ns": 375663392000,
+        "presentation_id": "F2FAF448-89D4-404E-A488-591697800786",
+        "libvcam_observed_at_ns": 375663675000,
+        "libvcam_observed_count": 7,
+        "vphoned_published_frame_index": 7,
+        "semantics": "presentation_frame_copied"
+      },
+      "application_callback": {
+        "bundle_id": "com.vphone.tests.duo-camera-qr",
+        "device_id": "vphone:vcam:0",
+        "string_value": "duo-media:2f566506-ef2a-4098-9555-ada7e8dea15c",
+        "type": "org.iso.QRCode",
+        "timestamp": 1795092575.764097,
+        "state": "callback",
+        "pid": 557
+      }
+    }
+  ],
+  "final": {
+    "camera": "off",
+    "location_source": "off",
+    "location_services": false,
+    "probe_uninstalled": "com.vphone.tests.duo-camera-qr",
+    "vm_stopped": true
+  }
+}

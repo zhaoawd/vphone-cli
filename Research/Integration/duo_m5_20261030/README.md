@@ -64,6 +64,20 @@ Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用
 
 本次没有在运行中的 Duo 客体内验收 CoreLocation 读数或应用扫码回调。新 `vphone-vm` 的截图整机验证继续列为待验证。运行日志位于该工作树的 `.build/media-port/`。
 
+### 2026-11-19 独立 Duo VM 整机验收
+
+本轮使用 `autophone/release@bb533bd7` 工作树中已能启动的宿主、Duo `2bfcd9ee` 的客体构建和 AutoPhone `9d50b4f8b`。宿主通过 `--config` 指向独立 VM `duo-panel-geometry-20261119`，通过 `--vphoned-bin` 指向本次构建的守护进程。客体启动后，`device.info` 报告的运行中守护进程 SHA-256 与构建一致。从客体 `/usr/lib` 读回的 `libvcamcaptured.dylib` 和 `libcamfix.dylib` 也与配套构建逐字节相同，沿用已安装副本。
+
+| 项目 | 测试方法 | 结果 |
+| --- | --- | --- |
+| 定位回读 | AutoPhone 经 VM 套接字分别调用 `location_source_set` 和 `location`，再独立调用 `location_current` | 依次读回 WGS84 坐标 `32.012345, 118.065432` 和 `32.054321, 118.012345`。两次均为 `fresh=true`、`simulated=true`。固定定位源停止和直接定位清除均成功。 |
+| 摄像头 v3 回执 | AutoPhone 先投递白色中性帧，再用两次 `camera_present` 投递不同二维码，每次独立查询 `camera_status` | 两次呈现的 `presentation_id` 不同。每次回执中的 `generation` 和 `presentation_id` 均与查询匹配。呈现时，客体发布帧序号与动态库复制帧序号分别为 2/2 和 7/7。 |
+| 应用扫码回调 | 前台测试应用通过标准相机权限提示，使用 `vphone:vcam:0` 和 `AVCaptureMetadataOutput` 读取虚拟摄像头 | 同一应用进程先后收到两次 `org.iso.QRCode` 委托回调。每次 `stringValue` 均与当次随机输入逐字匹配。应用只从摄像头接收二维码。 |
+
+测试应用构建命令为 `zsh VPhoneGuestComponents/Tests/CameraQRProbe/build.zsh "$OUT"`，其中 `OUT` 是独立的绝对输出目录。通过 `apps.install` 和 `apps.launch` 安装并启动该 IPA，授权后读取应用数据目录中的 `Documents/callback.json`。待应用报告 `ready` 后，经 AutoPhone 的 `upstream_v1` 接口投递测试图。逐张比较输入值、同次呈现的复制回执和应用写出的回调，再投递下一张。
+
+验收结束后，摄像头经中性帧覆盖后停止，定位服务和锁屏恢复到验收前状态，测试应用已卸载，VM 正常关机。新构建的 Duo `vphone-vm` 直接启动后的内外屏无损截图仍待验证。构建哈希、实际读数、回执与回调见[实测数据](autophone-media-live-20261119.json)。原始请求结果保存在本工作树的 `.build/duo-media-live.bWPXOF/`。
+
 ## Inputs
 
 | Input | Ref | Commit |
