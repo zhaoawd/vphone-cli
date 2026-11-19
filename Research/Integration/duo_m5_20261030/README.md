@@ -12,6 +12,20 @@ Subsequent Home Screen and auto-lock daemon changes have local regression
 coverage; their guest runtime acceptance is pending. The earlier App acceptance
 does not validate these later changes. See [review follow-up](REVIEW_FOLLOWUP_20261102.md).
 
+## 2026-11-19 AutoPhone 接口核对
+
+Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用方核对自 AutoPhone `69fba6e41` 的 `autophone/device/uds.py`、`upstream_wire.py`、`upstream_media.py`、`autophone/location/system.py` 和 `autophone/workflow/ui_verification/ui_verification_collection.py`。
+
+| 接口 | Duo 结果与验证范围 |
+| --- | --- |
+| `capabilities` | 顶层返回协议名、连接状态、命令表、客体能力和屏幕参数。连接和断连已用测试替身验证。 |
+| `screenshot` | 全屏纵向、显示对象和几何稳定、帧尺寸匹配时直接将显示帧编码为 PNG，写入成功后返回路径和 `result.lossless=true`。旋转、裁剪和采样期间几何变化走既有 JPEG 路径。显式 `save:false` 仅返回预览。 |
+| `location_current`、`location_stop` | 能力查询按客体 `location` 能力声明这两项。调用方分别映射到现有 `location.current`、`location.clear`。前者的秒数参数兼容回归已通过，真实客体定位读数及清除效果未验收。 |
+| `location`、`location_source_set`、`location_stream_start`、`location_stream_push`、`location_source_control`、`location_source_status`、`location_source_stop` | AutoPhone 宿主能力表将这些命令列为不可用。按来源管理定位、流控制和对应回执未接入。 |
+| `camera_present`、`camera_status`、`camera_stop`、二维码元数据 | AutoPhone 摄像头命令、v3 回执和二维码元数据投递未接入。既有摄像头数据传输、帧几何与会话生命周期回归通过。 |
+
+截图回归命令为 `zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh`，已加入 CI。测试核对 PNG 解码像素、JPEG 预览、路径和回执。另使用真实 AutoPhone 截图适配器，经临时 Unix 套接字调用使用测试帧的宿主处理代码。1290×2796 sRGB PNG 通过。旋转回退因缺少无损回执被拒。2007×2853 内屏测试帧生成 669×951 预览，调用方固定要求 430×932 并报告 `GeometryDrift`。此次未启动 VM。当前工作树的运行日志位于 `.build/autophone-compat/`。
+
 ## Inputs
 
 | Input | Ref | Commit |

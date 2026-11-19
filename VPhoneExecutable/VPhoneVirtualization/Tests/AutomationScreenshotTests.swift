@@ -1,0 +1,89 @@
+@main @MainActor enum AutomationScreenshotTests {
+    static func frame(width: Int, height: Int) -> CGImage {
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 1290, height: 2796))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 1, y: 0, width: 1, height: height))
+        return context.makeImage()!
+    }
+
+    static func pixels(_ image: CGImage) -> Data {
+        let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return Data(bytes: context.data!, count: image.width * image.height * 4)
+    }
+
+    static func main() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let inner = CommandLine.arguments.contains("--duo-inner")
+        let original = frame(width: inner ? 2007 : 1290, height: inner ? 2853 : 2796)
+        let server = FixtureServer(frame: original, directory: dir)
+        if CommandLine.arguments.contains("--rotated") {
+            server.viewport = VPhoneDisplayViewport(panel: server.viewport.panel, active: server.viewport.active, orientation: .landscapeLeft)!
+        }
+        if CommandLine.arguments.contains("--wire"), let line = readLine() {
+            let request = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]
+            let reply = try await server.handle(request)
+            FileHandle.standardOutput.write(reply)
+            return
+        }
+        func response(_ request: [String: Any]) async throws -> [String: Any] {
+            let data = try await server.handle(request)
+            precondition(data.last == 0x0a)
+            return try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        }
+        let caps = try await response(["t": "capabilities"])
+        let commands = caps["commands"] as! [String: Bool]
+        precondition(caps["protocol"] as? String == "upstream_v1" && commands["screenshot"] == true)
+        precondition(commands["location_current"] == true && commands["location_stop"] == true && commands["camera_present"] == false)
+        server.control?.isConnected = false
+        let offline = try await response(["t": "capabilities"])
+        precondition((offline["commands"] as! [String: Bool])["screenshot"] == false)
+        precondition((offline["guest_capabilities"] as! [String]).isEmpty)
+        server.control?.isConnected = true
+
+        let png = dir.appendingPathComponent("portrait.PNG")
+        let request: [String: Any] = ["t": "screenshot", "save": true, "path": png.path]
+        let saved = try await response(request)
+        precondition(saved["path"] as? String == png.path && (saved["result"] as? [String: Bool])?["lossless"] == true)
+        let stored = CGImageSourceCreateWithURL(png as CFURL, nil)!
+        precondition(CGImageSourceGetType(stored) as String? == "public.png")
+        precondition(pixels(CGImageSourceCreateImageAtIndex(stored, 0, nil)!) == pixels(original))
+        let previewData = Data(base64Encoded: saved["image"] as! String)!
+        let previewSource = CGImageSourceCreateWithData(previewData as CFData, nil)!
+        let preview = CGImageSourceCreateImageAtIndex(previewSource, 0, nil)!
+        precondition(CGImageSourceGetType(previewSource) as String? == "public.jpeg")
+        precondition(preview.width == 430 && preview.height == 932)
+
+        let absent = dir.appendingPathComponent("absent.png")
+        let unsaved = try await response(["t": "screenshot", "save": false, "path": absent.path])
+        precondition(unsaved["image"] != nil && unsaved["path"] == nil && !FileManager.default.fileExists(atPath: absent.path))
+        let defaultReply = try await response(["t": "screenshot"])
+        precondition(defaultReply["path"] as? String == dir.appendingPathComponent("default.jpg").path)
+        let portrait = server.viewport
+        let landscape = VPhoneDisplayViewport(panel: portrait.panel, active: portrait.active, orientation: .landscapeLeft)!
+        server.viewport = landscape
+        let rotated = try await response(request)
+        precondition(rotated["result"] == nil)
+        let fallback = CGImageSourceCreateWithURL(png as CFURL, nil)!
+        precondition(pixels(CGImageSourceCreateImageAtIndex(fallback, 0, nil)!) != pixels(original))
+        server.viewport = portrait
+        server.screenshotDisplay?.onCapture = { server.viewport = landscape }
+        let changed = try await response(request)
+        precondition(changed["result"] == nil)
+        server.viewport = portrait
+        server.screenshotDisplay?.onCapture = nil
+        server.windowedView = FixtureView()
+        server.windowedView?.activePanelPixels = CGSize(width: 600, height: 800)
+        let cropped = try await response(request)
+        precondition(cropped["result"] == nil)
+        print("Capabilities, raw PNG pixels, JPEG preview, save modes, rotation, geometry changes and cropped panel checks passed")
+    }
+}

@@ -1,0 +1,54 @@
+import AppKit
+import Foundation
+import ImageIO
+
+@MainActor final class FixtureDisplay {
+    let frame: CGImage
+    var onCapture: (() -> Void)?
+    init(_ frame: CGImage) { self.frame = frame }
+}
+
+@MainActor enum VPhoneGraphicsDisplayCapture {
+    static func capture(_ display: FixtureDisplay) async -> CGImage? {
+        display.onCapture?()
+        return display.frame
+    }
+}
+
+@MainActor final class FixtureView {
+    var activePanelPixels: CGSize?
+}
+
+@MainActor final class FixtureControl {
+    var isConnected = true
+    var guestCapabilities = ["screenshot", "location"]
+}
+
+@MainActor final class FixtureServer {
+    static let compactScale = 3
+    var screenWidth: Int { Int(viewport.panel.width) }
+    var screenHeight: Int { Int(viewport.panel.height) }
+    let control: FixtureControl? = FixtureControl()
+    var windowedView: FixtureView?
+    var screenshotDisplay: FixtureDisplay?
+    var viewport: VPhoneDisplayViewport
+    let screenRecorder: FixtureRecorder
+    let jpeg: Data
+
+    init(frame: CGImage, directory: URL) {
+        screenshotDisplay = FixtureDisplay(frame)
+        let size = CGSize(width: frame.width, height: frame.height)
+        viewport = VPhoneDisplayViewport(panel: size, active: size, orientation: .portrait)!
+        screenRecorder = FixtureRecorder(directory: directory)
+        jpeg = NSBitmapImageRep(cgImage: frame).representation(using: .jpeg, properties: [.compressionFactor: 0.5])!
+    }
+
+    func automationInputGeometry() async throws -> VPhoneDisplayViewport { viewport }
+    func automationScreenshot() async throws -> Data { jpeg }
+}
+
+@MainActor final class FixtureRecorder {
+    enum CaptureError: Error { case encodingFailed }
+    let directory: URL
+    init(directory: URL) { self.directory = directory }
+    func screenshotOutputURL() -> URL { directory.appendingPathComponent("default.jpg") }

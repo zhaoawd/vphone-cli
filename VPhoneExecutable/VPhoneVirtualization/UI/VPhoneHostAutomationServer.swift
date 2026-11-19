@@ -23,6 +23,8 @@ import VPhoneCoreKit
 /// color JPEG of the current screen (unless `"screen":false` is sent).
 ///
 /// Supported commands:
+///   {"t":"capabilities"}                        → guest connectivity and supported host commands
+///   {"t":"screenshot","save":false}             → compact preview only
 ///   {"t":"screenshot"}                          → full-res save to Desktop (or explicit path)
 ///   {"t":"screenshot","path":"/tmp/shot.png"}   → save to explicit path (PNG/JPEG by extension)
 ///   {"t":"tap","x":645,"y":1398}                → tap at pixel coordinates
@@ -200,18 +202,11 @@ class VPhoneHostAutomationServer {
                 try await connectedControl().sendPing()
                 return Self.reply(ok: true)
 
+            case "capabilities":
+                return try capabilitiesReply()
+
             case "screenshot":
-                let image = try await automationScreenshot()
-                let url = if let outputPath = json["path"] as? String {
-                    try screenRecorder.saveScreenshot(jpegData: image, to: URL(fileURLWithPath: outputPath))
-                } else {
-                    try screenRecorder.saveScreenshot(jpegData: image)
-                }
-                // Always include compact image for screenshot command, from the same capture
-                let compact = CGImageSourceCreateWithData(image as CFData, nil)
-                    .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-                    .flatMap(compactJPEG)
-                return Self.reply(ok: true, path: url.path, image: compact)
+                return try await screenshotReply(json)
 
             case "display.geometry":
                 var result: [String: Any] = [
@@ -444,6 +439,74 @@ class VPhoneHostAutomationServer {
         // A native VM view can still receive input while vphoned starts.
         if let view { return VPhoneDisplayViewport(panel: panel, active: panel, orientation: view.displayedOrientation)! }
         throw HostControlError.inputGeometryUnavailable
+    }
+
+    private func capabilitiesReply() throws -> Data {
+        let connected = control?.isConnected == true
+        let guest = Set(connected ? (control?.guestCapabilities ?? []) : [])
+        let touch = connected && (windowedView != nil || guest.contains("touch"))
+        let commands: [String: Bool] = [
+            "capabilities": true, "ping": connected, "rpc": connected,
+            "screenshot": connected && guest.contains("screenshot"),
+            "tap": touch, "swipe": touch, "key": connected && guest.contains("hid"),
+            "type": connected && guest.contains("clipboard"),
+            "app_list": guest.contains("apps"), "app_foreground": guest.contains("apps"),
+            "app_launch": guest.contains("apps"), "app_terminate": guest.contains("apps"),
+            "file_get": guest.contains("files"), "file_put": guest.contains("files"),
+            "location_current": guest.contains("location"), "location_stop": guest.contains("location"),
+            "location": false,
+            "location_source_set": false, "location_stream_start": false, "location_stream_push": false,
+            "location_source_control": false, "location_source_status": false, "location_source_stop": false,
+            "camera_present": false, "camera_status": false, "camera_stop": false,
+        ]
+        let response: [String: Any] = [
+            "ok": true, "protocol": "upstream_v1", "guest_connected": connected,
+            "commands": commands, "guest_capabilities": guest.sorted(), "headless": windowedView == nil,
+            "screen": ["width": screenWidth, "height": screenHeight, "scale": Self.compactScale],
+        ]
+        return try JSONSerialization.data(withJSONObject: response) + [0x0a]
+    }
+
+    private func screenshotReply(_ json: [String: Any]) async throws -> Data {
+        if json["save"] as? Bool != false, let path = json["path"] as? String,
+           path.lowercased().hasSuffix(".png"), let frame = await losslessScreenshot() {
+            let url = try screenRecorder.saveScreenshot(image: frame, to: URL(fileURLWithPath: path))
+            return Self.reply(ok: true, path: url.path, image: compactJPEG(frame), result: ["lossless": true])
+        }
+        let image = try await automationScreenshot()
+        var outputPath: String?
+        if json["save"] as? Bool != false {
+            let url = if let path = json["path"] as? String {
+                try screenRecorder.saveScreenshot(jpegData: image, to: URL(fileURLWithPath: path))
+            } else {
+                try screenRecorder.saveScreenshot(jpegData: image)
+            }
+            outputPath = url.path
+        }
+        // Always include compact image for screenshot command, from the same capture
+        let compact = CGImageSourceCreateWithData(image as CFData, nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            .flatMap(compactJPEG)
+        return Self.reply(ok: true, path: outputPath, image: compact)
+    }
+
+    private var screenshotDisplay: VZGraphicsDisplay? {
+        windowedView?.recordingGraphicsDisplay ?? virtualMachine?.virtualMachine.graphicsDevices.first?.displays.first
+    }
+
+    /// Only an upright, full-panel display frame qualifies for the lossless reply.
+    private func losslessScreenshot() async -> CGImage? {
+        guard let before = try? await automationInputGeometry(),
+              before.active == before.panel, before.orientation == .portrait,
+              (windowedView?.activePanelPixels ?? before.panel) == before.panel,
+              let display = screenshotDisplay,
+              let frame = await VPhoneGraphicsDisplayCapture.capture(display),
+              frame.width == Int(before.panel.width), frame.height == Int(before.panel.height),
+              let after = try? await automationInputGeometry(), after == before,
+              display === screenshotDisplay,
+              (windowedView?.activePanelPixels ?? after.panel) == after.panel
+        else { return nil }
+        return frame
     }
 
     private func automationScreenshot() async throws -> Data {

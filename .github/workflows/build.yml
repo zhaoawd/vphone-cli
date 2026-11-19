@@ -113,6 +113,9 @@ jobs:
       - name: Host mouse mode tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-mouse-mode-tests.sh
 
+      - name: Host automation screenshot tests
+        run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh
+
       - name: Host HTTP read tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-http-read-tests.sh
 

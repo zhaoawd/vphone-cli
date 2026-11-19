@@ -152,6 +152,18 @@ class VPhoneScreenRecorder {
         return url
     }
 
+    /// Encode the display pixels directly and publish the file only after the encoder finishes.
+    func saveScreenshot(image: CGImage, to url: URL) throws -> URL {
+        let png = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil) else {
+            throw CaptureError.encodingFailed
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw CaptureError.encodingFailed }
+        try (png as Data).write(to: url, options: .atomic)
+        return url
+    }
+
     // MARK: - Frame Capture
 
     private func captureFrame() {
