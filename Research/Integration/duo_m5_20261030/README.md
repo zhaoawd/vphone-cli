@@ -12,7 +12,7 @@ Subsequent Home Screen and auto-lock daemon changes have local regression
 coverage; their guest runtime acceptance is pending. The earlier App acceptance
 does not validate these later changes. See [review follow-up](REVIEW_FOLLOWUP_20261102.md).
 
-## 2026-11-19 AutoPhone 接口核对
+## 2026-11-19 AutoPhone 接口核对（首轮）
 
 Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用方核对自 AutoPhone `69fba6e41` 的 `autophone/device/uds.py`、`upstream_wire.py`、`upstream_media.py`、`autophone/location/system.py` 和 `autophone/workflow/ui_verification/ui_verification_collection.py`。
 
@@ -28,6 +28,8 @@ Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用
 
 ### Duo 面板截图复测
 
+**整机验证仍待完成。** 截图修复提交 `f9b75b4c` 构建的 `vphone-vm` 启动预检返回 `AMFI blocked`。尚未通过该二进制直接启动独立 Duo VM 并从实际套接字采集内外屏截图。
+
 独立副本 `duo-panel-geometry-20261119` 在同一次启动中切换了内外屏。宿主配置为 1398×2034，展开后客体活动面板为 2007×2853。Duo 宿主现在从 `display.capture_active` 的同一份纵向原生帧保存 PNG 和生成 JPEG 预览，并在 `result.screen` 返回像素宽高、预览缩小倍数和显示 ID。原生帧不满足条件时，JPEG 回退须通过前后两次活动面板几何校验，回执不声明无损。AutoPhone 优先按本次截图的面板信息校验预览，其次使用 `capabilities.screen`。两处均缺失时沿用 430×932。
 
 | 面板 | 显示 ID | 原生 PNG | JPEG 预览 | 校验结果 |
@@ -36,6 +38,31 @@ Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用
 | 外屏 | 1 | 1398×2034 | 466×678 | AutoPhone 正式截图适配器通过，PNG 与本次客体原始 PNG 的 SHA-256 一致 |
 
 两次采集均为亮屏纵向，PNG 带有 sRGB 声明。测试进程运行构建自生产源码的截图处理函数，实时转发客体 RPC 至既有 Duo 宿主承载的独立 VM。最终构建通过，AMFI 启动预检拒绝了新构建的 `vphone-vm`，因此新二进制直接启动后的整机链路仍待验证。该工作树的 `.build/panel-geometry/verified-AXkrGP/` 保存原图、预览、来源信息、回执和摘要。宿主离线回归沿用上方的截图测试命令，AutoPhone 协议和正式采集回归分别见 `tests/test_upstream_wire.py` 和 `tests/test_ui_verification_collection.py`。
+
+### 定位、摄像头与二维码接口复核
+
+参照分支为 `origin/autophone/release@bb533bd7`。调用方为 AutoPhone `9d50b4f8b` 的 `upstream_wire.py`、`upstream_media.py`、`location/system.py` 和 `duty_via_camera.py`。所有宿主命令均通过原有 VM Unix 套接字访问。
+
+| AutoPhone 接口 | Duo 行为 | 验证范围 |
+| --- | --- | --- |
+| `location`、`location_current`、`location_stop` | 通过客体 `location.set/current/clear` 设置、读取和清除。设置成功须读回新鲜的模拟位置，并与请求经纬度匹配。 | 客体回读、坐标不符及清除失败回归，AutoPhone 协议回归 |
+| `location_source_set/control/status/stop`、`location_stream_start/push` | 支持 WGS84 固定位置和流式位置。每次投递按来源代号和序号确认，重复投递复用回执。控制器处理暂停、恢复、超时、持久化和 GUI 来源接管。 | 来源控制器、宿主命令处理、客体所有权、GUI 切换和断连恢复回归 |
+| `camera_present/status/stop` | 支持图片、循环视频、保留末帧及中性帧覆盖。v3 成功回执核对同一 `generation` 和 `presentation_id` 下的客体帧发布与像素复制。 | 宿主命令、陈旧回执、同代号更换画面、发布和复制回归 |
+| 二维码 | 从当前虚拟相机帧解码，在已启用 QR 的 `AVCaptureMetadataOutput` 上向委托队列投递。停止会话、移除输出、更换委托、类型或画面后，丢弃过期回调。 | 宿主 Core Image 解码真实生成的二维码。会话和委托使用测试替身。 |
+
+摄像头 v3 共享内存帧头由 64 字节扩展为 256 字节。客体部署需要同一构建的 `vphoned`、`libvcamcaptured.dylib` 和 `libcamfix.dylib`。摄像头发布命令要求客体声明 `vcam_receipt_v3` 且相机通道已连接。来源定位命令要求客体声明 `location_owned`。
+
+| 回归命令 | 本次结果 |
+| --- | --- |
+| `xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj -scheme VPhoneCoreKitTests -only-testing:VPhoneCoreKitTests/SystemLocationControllerTests test` | 68 项通过 |
+| `zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-gui-location-tests.sh` | 88 项检查通过 |
+| `zsh VPhoneDaemon/Tests/run-logic-tests.sh`、`run-methods-tests.sh`、`run-result-schema-check.sh` | 客体逻辑 1328 项、方法目录 207 项及结果结构检查通过 |
+| `zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-automation-tests.zsh`；`make -C VPhoneGuestComponents test-vcam-copy-receipt test-camfix-metadata` | 宿主回执、实际像素复制及 22 项二维码检查通过 |
+| `make -C VPhoneGuestComponents test-camfix-geometry test-camfix-session-reference test-vcam-dataplane test-vcam-drive-gate test-vcam-prewarm`；`zsh VPhoneGuestComponents/Tests/run-systemhook-camera-tests.zsh` | 既有摄像头回归通过 |
+| AutoPhone 独立工作树运行 `pytest -q tests/test_upstream_media.py tests/test_upstream_location.py tests/test_system_location.py tests/test_qr_artifact.py tests/test_duty_via_camera.py tests/test_platform_operation_scan_camera.py tests/test_upstream_wire.py` | 185 项通过 |
+| `zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh`；`xcodebuild -workspace VPhone.xcworkspace -scheme VPhone -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/XcodeBundle build` | 截图回归、完整 bundle 构建通过 |
+
+本次没有在运行中的 Duo 客体内验收 CoreLocation 读数或应用扫码回调。新 `vphone-vm` 的截图整机验证继续列为待验证。运行日志位于该工作树的 `.build/media-port/`。
 
 ## Inputs
 

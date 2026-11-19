@@ -1,5 +1,7 @@
 # Patch Comparison: Regular / Development / Jailbreak / Experimental
 
+> **Duo virtual camera and AutoPhone (2026-11-19).** The guest camera publisher and consumer share a 256-byte frame header with a presentation UUID. The consumer records the copied frame in a 128-byte observation record. CamFix delivers QR metadata decoded from virtual camera frames to a configured metadata output. Host and component regressions passed. In-guest application delivery remains pending. [Interface and regression results](Integration/duo_m5_20261030/README.md#定位摄像头与二维码接口复核).
+
 > **DriverKit / execution-context validation (2026-11-16).** The target's live
 > Preboot tree has supports-driverkit=1 and its backup does not. Removing the
 > inherited conflicting selection override clears pending without changing plan,

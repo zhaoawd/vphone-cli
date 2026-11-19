@@ -113,6 +113,12 @@ jobs:
       - name: Host mouse mode tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-mouse-mode-tests.sh
 
+      - name: AutoPhone location and camera regressions
+        run: |
+          zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-gui-location-tests.sh
+          zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-automation-tests.zsh
+          make -C VPhoneGuestComponents test-vcam-copy-receipt test-camfix-metadata
+
       - name: Host automation screenshot tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh
 

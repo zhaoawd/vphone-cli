@@ -33,6 +33,7 @@ bootstrap.install	never	layout:string!,package_path:string	-	app_path:string:nul
 bootstrap.packages	never	-	-	jbroot:string?,packages:array,repositories:array?,skipped:string?	excluded:needs an installed bootstrap
 bootstrap.status	never	-	-	downloaded_bytes:integer?,error:string?,jbroot:string?,layout:string?,message:string?,packages:array?,phase:string,tag:string?,total_bytes:integer?,version:string?	read
 bootstrap.uninstall	always	roots:array,jbroot:string,reboot:boolean	uninstall the bootstrap	deleted:boolean,reboot_scheduled:boolean,roots:array	mutating
+camera.receipt	never	-	-	generation:string,libvcam_observed_at_ns:integer,libvcam_observed_count:integer?,libvcam_observed_frame_index:integer,presentation_id:string?,vphoned_published_at_ns:integer,vphoned_published_frame_index:integer	read
 clipboard.clear	never	-	-	change_count:integer,has_image:boolean,has_text:boolean,image:object?,items:integer,method:string,text:string,types:array	mutating
 clipboard.get	never	-	-	change_count:integer,has_image:boolean,has_text:boolean,image:object?,items:integer,method:string,text:string,types:array	read
 clipboard.set	never	text:string!	-	change_count:integer,has_image:boolean,has_text:boolean,image:object?,items:integer,method:string,text:string,types:array	mutating
@@ -118,6 +119,9 @@ location.clear	never	-	-	location:object?,simulating:boolean	mutating
 location.current	never	timeout_ms:number	-	age_seconds:number?,altitude:number?,client:string?,course:number?,error:string~,fresh:boolean?,horizontal_accuracy:number?,latitude:number?,longitude:number?,simulated:boolean?,speed:number?,timestamp:string?,vertical_accuracy:number?	excluded:needs a location fix on the guest
 location.services	never	enabled:boolean	-	enabled:boolean	read
 location.set	never	latitude:number!,longitude:number!,altitude:number,horizontal_accuracy:number,vertical_accuracy:number,speed:number,course:number	-	location:object,simulating:boolean	mutating
+location.source.begin	never	generation:string!	-	activated:boolean,generation:string	mutating
+location.source.clear	never	generation:string!	-	generation:string,idempotent:boolean,location:object?,simulating:boolean	mutating
+location.source.deliver	never	generation:string!,delivery_sequence:integer!,timestamp:number,latitude:number!,longitude:number!,altitude:number,horizontal_accuracy:number,vertical_accuracy:number,speed:number,course:number	-	delivery_sequence:integer,generation:string,idempotent:boolean,location:object,simulating:boolean	mutating
 logs.crash	never	path:string!	-	bytes:integer,content:string,encoding:string,path:string,size:integer,truncated:boolean	excluded:needs params
 logs.crashes	never	bundle_id:string,limit:integer,cursor:string	-	count:integer,crashes:array,next_cursor:string?,total:integer,truncated:boolean	read
 logs.syslog	never	seconds:number,process:string,level:string,max_lines:integer,subsystem:string,category:string,message_contains:string	-	count:integer?,entries:array?,error:string~,seconds:number?,source:string?,truncated:boolean?	excluded:streams for a time window

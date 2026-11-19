@@ -37,6 +37,9 @@ static void *test_dlopen(const char *path, int flags) {
     if (flags & RTLD_NOLOAD) return test_avfoundation_loaded ? (void *)1 : NULL;
     assert(test_load_count < 32); test_loaded[test_load_count++] = path; return (void *)1;
 }
+// The camera selection test runs without a guest GPU transport.
+bool vpUsesIOS17GPUTransport(void) { return false; }
+void vpInstallIOS18GPUTransport(void) {}
 void vpInstallSurfaceAdapter(void) {}
 int vpEnsureRootHideLoaderLink(const char *path, const char *root) { (void)path; (void)root; return 0; }
 

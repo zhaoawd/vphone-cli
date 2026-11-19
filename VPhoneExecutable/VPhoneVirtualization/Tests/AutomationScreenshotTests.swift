@@ -49,6 +49,18 @@
         let commands = caps["commands"] as! [String: Bool]
         precondition(caps["protocol"] as? String == "upstream_v1" && commands["screenshot"] == true)
         precondition(commands["location_current"] == true && commands["location_stop"] == true && commands["camera_present"] == false)
+        server.control?.guestCapabilities += ["location_owned", "vcam_receipt_v3"]
+        server.cameraServer = FixtureControl()
+        let mediaCaps = try await response(["t": "capabilities"])
+        let mediaCommands = mediaCaps["commands"] as! [String: Bool]
+        for name in ["location", "location_source_set", "location_stream_start", "location_stream_push",
+                     "location_source_control", "location_source_status", "location_source_stop",
+                     "camera_present", "camera_status", "camera_stop"] {
+            precondition(mediaCommands[name] == true)
+        }
+        server.cameraServer?.isConnected = false
+        let noCamera = try await response(["t": "capabilities"])
+        precondition((noCamera["commands"] as! [String: Bool])["camera_present"] == false)
         server.control?.isConnected = false
         let offline = try await response(["t": "capabilities"])
         precondition((offline["commands"] as! [String: Bool])["screenshot"] == false)

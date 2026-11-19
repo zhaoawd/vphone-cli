@@ -84,6 +84,9 @@ class VPhoneHostAutomationServer {
     private weak var captureView: VPhoneVirtualMachineView?
     private var screenRecorder = VPhoneScreenRecorder()
     private weak var control: VPhoneGuestControl?
+    weak var cameraServer: VPhoneCameraServer?
+    weak var locationProvider: VPhoneLocationProvider?
+    private(set) var systemLocation: VPhoneSystemLocationAutomation?
     /// For the `network` command; nil until the VM exists.
     weak var virtualMachine: VPhoneVirtualMachine?
 
@@ -115,6 +118,14 @@ class VPhoneHostAutomationServer {
         self.captureView = captureView
         self.screenRecorder = screenRecorder
         self.control = control
+        self.systemLocation = VPhoneSystemLocationAutomation(control: control,
+            stateURL: URL(fileURLWithPath: socketPath).deletingLastPathComponent().appendingPathComponent("autophone-location-source.json"),
+            ownershipCheck: { [weak self, weak control] in
+                guard control?.syncsHostLocation != true, self?.locationProvider?.isReplaying != true else {
+                    throw VPhoneSystemLocationError(code: "location_owner_conflict", message: "GUI location source is active")
+                }
+            })
+        if control.isConnected { Task { [weak self] in await self?.systemLocation?.controller.reapplyAfterReconnect() } }
         self.screenWidth = screenWidth
         self.screenHeight = screenHeight
         self.foldableGuest = foldableGuest
@@ -159,6 +170,11 @@ class VPhoneHostAutomationServer {
             return
         }
 
+        guard chmod(socketPath, 0o600) == 0 else {
+            print("[hostctl] chmod failed: \(String(cString: strerror(errno)))")
+            close(fd)
+            return
+        }
         guard listen(fd, SOMAXCONN) == 0 else {
             print("[hostctl] listen failed: \(String(cString: strerror(errno)))")
             close(fd)
@@ -264,6 +280,18 @@ class VPhoneHostAutomationServer {
                 // Not a copy the user made, so leaving the window does not
                 // put it on the Mac clipboard.
                 captureView?.clipboardSync?.adoptGuestClipboard()
+
+            case "camera_present", "camera_status", "camera_stop":
+                guard let cameraServer, let control else { return Self.reply(ok: false, error: "camera unavailable") }
+                let result = await VPhoneCameraAutomation(camera: cameraServer, control: control).handle(type, json)
+                if result["ok"] as? Bool == true { return Self.reply(ok: true, result: result) }
+                return try JSONSerialization.data(withJSONObject: result) + [0x0A]
+
+            case "location_source_set", "location_stream_start", "location_stream_push", "location_source_control", "location_source_status", "location_source_stop":
+                guard let systemLocation else { return Self.reply(ok: false, error: "location controller unavailable") }
+                let value = await systemLocation.handle(type, json)
+                if value["ok"] as? Bool == true { return Self.reply(ok: true, result: value) }
+                return try JSONSerialization.data(withJSONObject: value) + [0x0A]
 
             case "rpc":
                 guard let method = json["method"] as? String, !method.isEmpty else {
@@ -448,6 +476,8 @@ class VPhoneHostAutomationServer {
         let connected = control?.isConnected == true
         let guest = Set(connected ? (control?.guestCapabilities ?? []) : [])
         let touch = connected && (windowedView != nil || guest.contains("touch"))
+        let ownedLocation = guest.contains("location_owned")
+        let cameraReady = guest.contains("vcam_receipt_v3") && cameraServer?.isConnected == true
         let commands: [String: Bool] = [
             "capabilities": true, "ping": connected, "rpc": connected,
             "screenshot": connected && guest.contains("screenshot"),
@@ -457,10 +487,10 @@ class VPhoneHostAutomationServer {
             "app_launch": guest.contains("apps"), "app_terminate": guest.contains("apps"),
             "file_get": guest.contains("files"), "file_put": guest.contains("files"),
             "location_current": guest.contains("location"), "location_stop": guest.contains("location"),
-            "location": false,
-            "location_source_set": false, "location_stream_start": false, "location_stream_push": false,
-            "location_source_control": false, "location_source_status": false, "location_source_stop": false,
-            "camera_present": false, "camera_status": false, "camera_stop": false,
+            "location": ownedLocation,
+            "location_source_set": ownedLocation, "location_stream_start": ownedLocation, "location_stream_push": ownedLocation,
+            "location_source_control": ownedLocation, "location_source_status": ownedLocation, "location_source_stop": ownedLocation,
+            "camera_present": cameraReady, "camera_status": cameraReady, "camera_stop": cameraReady,
         ]
         let response: [String: Any] = [
             "ok": true, "protocol": "upstream_v1", "guest_connected": connected,

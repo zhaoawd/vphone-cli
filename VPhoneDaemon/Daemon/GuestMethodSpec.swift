@@ -18,6 +18,8 @@ enum GuestAPIError: Error, CustomStringConvertible {
     /// The guest's Location Services switch is off, so locationd gives no
     /// client a location. `location.services {enabled:true}` turns it on.
     case locationServicesOff
+    case locationReadbackUnconfirmed(String)
+    case locationSourceFailure(code: String, message: String)
 
     var description: String {
         switch self {
@@ -25,7 +27,7 @@ enum GuestAPIError: Error, CustomStringConvertible {
              let .unavailable(message, _), let .permission(message, _), let .forceRequired(message, _): message
         case let .unsupportedMethod(method, _):
             "Unknown method: \(method.count > 64 ? String(method.prefix(64)) + "…" : method)"
-        case let .alreadyDone(_, message): message
+        case let .alreadyDone(_, message), let .locationReadbackUnconfirmed(message), let .locationSourceFailure(_, message): message
         case .locationServicesOff:
             "Location Services are turned off in the guest. Turn them on with location.services {enabled:true}."
         }
@@ -39,7 +41,8 @@ enum GuestAPIError: Error, CustomStringConvertible {
         case .permission: "permission"
         case .forceRequired: "force_required"
         case .operationFailed: "invalid_operation"
-        case let .alreadyDone(code, _): code
+        case let .alreadyDone(code, _), let .locationSourceFailure(code, _): code
+        case .locationReadbackUnconfirmed: "location_readback_unconfirmed"
         case .locationServicesOff: "location_services_off"
         }
     }
@@ -49,7 +52,7 @@ enum GuestAPIError: Error, CustomStringConvertible {
         switch self {
         case let .invalidRequest(_, hint), let .unsupportedMethod(_, hint), let .operationFailed(_, hint),
              let .notFound(_, hint), let .unavailable(_, hint), let .permission(_, hint), let .forceRequired(_, hint): hint
-        case .alreadyDone, .locationServicesOff: nil
+        case .alreadyDone, .locationServicesOff, .locationReadbackUnconfirmed, .locationSourceFailure: nil
         }
     }
 
