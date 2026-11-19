@@ -105,6 +105,21 @@ Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用
 
 可运行 `node Research/Integration/duo_m5_20261030/Regression/verify-camera-loop-callbacks.mjs` 重新核对两轮[整机回执和应用日志](autophone-camera-loop-20261119.json)。完整会话文件位于本工作树的 `.build/duo-camera-loop.UFEn0D/`。宿主 `run-camera-automation-tests.zsh` 通过。另运行 `make -C VPhoneGuestComponents test-camfix-metadata test-vcam-copy-receipt`，沙箱内的元数据测试出现 18 项失败；同一命令在宿主环境重跑后，22 项元数据检查及像素复制回归均通过。沙箱内失败的原因未查明。
 
+### 2026-11-19 停流后重建扫码会话与重启应用
+
+使用已能启动的发布宿主 `bb533bd7`、Duo 客体构建 `2bfcd9ee` 和 AutoPhone `9d50b4f8b`。在独立 VM 上分别执行下表四组操作，每组两次，第二轮颠倒执行顺序。每次均使用独立随机码，先确认原会话已读到该码，再调用停流接口。中性帧对照组先调用 `camera_stop(policy: neutral)`，核对新呈现的 v3 客体复制回执后，使用该呈现的代号调用 `keep_last`。
+
+| 停流前的末帧 | 同进程重建扫码会话 | 终止并重启应用 |
+| --- | --- | --- |
+| 二维码 | 2/2 次读到当次旧码，各收到一次回调 | 2/2 次读到当次旧码，各收到一次回调 |
+| 已确认复制的中性帧 | 0/2 次读到旧码，无 QR 回调 | 0/2 次读到旧码，无 QR 回调 |
+
+重建时，测试应用停止原 `AVCaptureSession` 并创建新的会话和元数据输出。回调携带输出所属的会话标识。重启组另核对前台进程 PID 已变化。每个新会话持续运行至少 5 秒，计入首次读取日志前已到达的新会话回调。8 个窗口结束时，宿主仍报告 `source=off` 和 `streaming=false`。此后才投递另一枚随机码作为阳性对照，8 个新会话均成功读回。
+
+直接 `keep_last` 返回 `guest_frame_cleared=false`，客体末帧中的二维码可被新会话再次读取。需要防止下一次扫码读到旧码时，应先确认中性帧已复制，再停止中性帧。验收结束后摄像头为 `off`、末帧角色为 `neutral`，已卸载测试应用、恢复锁屏并正常关闭 VM。新 Duo 宿主截图仍待验证。
+
+运行 `node Research/Integration/duo_m5_20261030/Regression/verify-camera-session-callbacks.mjs` 可复核[8 组实测数据](autophone-camera-session-20261119.json)中的会话标识、回执、观察时长及阳性对照。前轮循环视频证据复核、宿主摄像头自动化回归、22 项元数据检查和像素复制回归均通过。完整运行文件位于本工作树的 `.build/duo-camera-session.oxBHeu/`。
+
 ## Inputs
 
 | Input | Ref | Commit |
