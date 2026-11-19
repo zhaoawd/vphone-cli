@@ -66,8 +66,10 @@ export function compareTrial(trial, movieOffsetMs, guestSamples) {
     const endOfObservation = sent + trial.observationEndAfterRequestMs;
     const outgoingPanel = trial.name.endsWith('-open') ? 'LCD' : 'VPhone Duo Inner';
     const marginMs = 2; // Greater than one tick of the current 1/600 MOV time base.
-    const targetSamples = guestSamples.filter(row => row.hash && row.identityStable && row.targetPanel &&
-        windowOf(row).lower >= sent && windowOf(row).upper <= endOfObservation);
+    const targetAfterRequest = guestSamples.filter(row => row.hash && row.identityStable && row.targetPanel &&
+        windowOf(row).lower >= sent);
+    const targetSamples = targetAfterRequest.filter(row => windowOf(row).upper <= endOfObservation);
+    const firstTarget = targetAfterRequest.length ? windowOf(targetAfterRequest[0]) : null;
     const targetOrientations = targetSamples.map(row => ({
         frontboard: row.source?.frontboard_interface_orientation ?? null,
         coreAnimation: row.source?.currentOrientation ?? null,
@@ -96,6 +98,10 @@ export function compareTrial(trial, movieOffsetMs, guestSamples) {
                 outgoingSourceContentChanged: showsSourceChange(outgoing) };
         }),
         targetSamplesInObservation: targetSamples.length,
+        observationEndAfterRequestMs: trial.observationEndAfterRequestMs,
+        firstTargetRenderAfterRequestMs: firstTarget && {
+            lower: firstTarget.lower - sent, upper: firstTarget.upper - sent, timing: firstTarget.timing ?? 'rpc',
+        },
         stableTargetSourceRuns: stableTargetSourceRuns(guestSamples, sent, endOfObservation),
         targetOrientations: targetOrientations.filter((value, index) =>
             targetOrientations.findIndex(first => isDeepStrictEqual(first, value)) === index),

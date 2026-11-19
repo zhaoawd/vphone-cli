@@ -547,7 +547,9 @@ static dispatch_source_t vpPanelHoldWatch;
 static dispatch_queue_t vpPanelHoldProbeQueue;
 static NSData *vpPanelHoldClients;
 static NSData *vpPanelHoldFallbackClients;
-static BOOL vpPanelHoldSwapped, vpPanelHoldInnerHostActive;
+static BOOL vpPanelHoldSwapped;
+static uint32_t vpPanelHoldPagesID;
+static CGSize vpPanelHoldPageSize;
 static os_unfair_lock vpPanelHoldLock = OS_UNFAIR_LOCK_INIT;
 static unsigned vpPanelHoldReadyFrames;
 static BOOL vpPanelHoldAwaitingChange;
@@ -618,10 +620,9 @@ static void vpReleasePanelHold(NSString *reason) {
     vpPanelHoldProbeShown = -1;
     vpPanelHoldClients = nil;
     vpPanelHoldFallbackClients = nil;
-    vpPanelHoldInnerHostActive = NO;
+    vpPanelHoldInnerHost = nil;
     vpPanelHoldSwapped = NO;
     os_unfair_lock_unlock(&vpPanelHoldLock);
-    vpPanelHoldInnerHost = nil;
     if (vpFoldTraceEnabled()) vpFoldTrace(@"hold_off_request", NULL, hold,
         @{@"generation": @(generation), @"reason": reason, @"owner": @(vpInnerOwnedPanel)});
     Class transaction = objc_getClass("CATransaction");
@@ -834,9 +835,17 @@ static void vpRefreshPanelHoldClients(void) {
 
 // Render the native physical panel without the hold, for either direction.
 static void vpWatchNativePanelContent(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ vpWatchNativePanelContent(); });
+        return;
+    }
     if (!vpPanelHold) return;
     vpRefreshPanelHoldClients();
-    if (vpPanelHoldWatch) return;
+    // Only the main thread installs watches. The probe queue can retire one.
+    os_unfair_lock_lock(&vpPanelHoldLock);
+    BOOL watching = vpPanelHoldWatch != nil;
+    os_unfair_lock_unlock(&vpPanelHoldLock);
+    if (watching) return;
     if (!vpPanelHoldProbes[0]) {
         id main = vpReadObject(objc_getClass("CADisplay"), "mainDisplay");
         CGSize pixels = ((CGRect (*)(id, SEL))objc_msgSend)(main, sel_registerName("bounds")).size;
@@ -857,6 +866,9 @@ static void vpWatchNativePanelContent(void) {
     dispatch_source_t watch = vpPanelHoldWatch;
     os_unfair_lock_unlock(&vpPanelHoldLock);
     dispatch_source_set_timer(watch, DISPATCH_TIME_NOW, NSEC_PER_SEC / 60, NSEC_PER_SEC / 240);
+    __block CGSize bufferedSize = CGSizeZero;
+    NSMutableArray *innerSurfaces = [NSMutableArray arrayWithCapacity:3];
+    __block unsigned innerIndex = 0;
     dispatch_source_set_event_handler(watch, ^{
         os_unfair_lock_lock(&vpPanelHoldLock);
         if (generation != vpPanelHoldGeneration || vpPanelHoldWatch != watch || !vpPanelHold) {
@@ -868,19 +880,41 @@ static void vpWatchNativePanelContent(void) {
         unsigned long epoch = vpPanelHoldTargetEpoch;
         NSData *clients = vpPanelHoldClients;
         NSData *fallbackClients = vpPanelHoldFallbackClients;
-        BOOL innerHostWaiting = vpPanelHoldInnerHostActive && vpPanelHoldAwaitingChange;
         NSString *displayName = vpPanelHoldDisplayName;
-        if (!probe || innerHostWaiting) {
+        CGSize innerSize = vpPanelHoldPageSize;
+        uint32_t pagesID = vpPanelHoldPagesID;
+        id pagesLayer = vpPanelHoldAwaitingChange ? vpPanelHoldInnerHost : nil;
+        if (!probe) {
             os_unfair_lock_unlock(&vpPanelHoldLock);
             return;
         }
         CFRetain(probe);
         os_unfair_lock_unlock(&vpPanelHoldLock);
 
-        BOOL rendered = clients.length && vpRenderDisplayClients(0, (__bridge CFStringRef)displayName,
+        // During an opening handoff the hosted pages can remain black past the dissolve.
+        // Copy a visible page before it enters the hold's presentation tree.
+        void *innerFrame = NULL;
+        if (pagesLayer && pagesID) {
+            if (!CGSizeEqualToSize(innerSize, bufferedSize)) {
+                [innerSurfaces removeAllObjects];
+                innerIndex = 0;
+                bufferedSize = innerSize;
+            }
+            if (innerSurfaces.count == innerIndex) {
+                id surface = CFBridgingRelease(vpCreatePanelSurface(innerSize));
+                if (surface) [innerSurfaces addObject:surface];
+            }
+            if (innerIndex < innerSurfaces.count) {
+                void *surface = (__bridge void *)innerSurfaces[innerIndex];
+                if (vpRenderDisplayClients(0, (__bridge CFStringRef)vpInnerDisplayName, 1, &pagesID,
+                        surface, 0, 0) && vpSurfaceHasContent(surface))
+                    innerFrame = surface;
+            }
+        }
+        BOOL rendered = !innerFrame && clients.length && vpRenderDisplayClients(0, (__bridge CFStringRef)displayName,
             (uint32_t)(clients.length / sizeof(uint32_t)), clients.bytes, probe, 0, 0);
         BOOL drawn = rendered && vpSurfaceHasContent(probe);
-        if (!drawn && fallbackClients.length) {
+        if (!innerFrame && !drawn && fallbackClients.length) {
             rendered = vpRenderDisplayClients(0, (__bridge CFStringRef)displayName,
                 (uint32_t)(fallbackClients.length / sizeof(uint32_t)), fallbackClients.bytes, probe, 0, 0);
             drawn = rendered && vpSurfaceHasContent(probe);
@@ -892,14 +926,21 @@ static void vpWatchNativePanelContent(void) {
         BOOL releaseAfter = NO;
         unsigned long releaseEpoch = 0;
         if (accepted) {
-            if (drawn) {
+            if (innerFrame || drawn) {
                 Class transaction = objc_getClass("CATransaction");
                 ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
                 ((void (*)(id, SEL, BOOL))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), YES);
-                ((void (*)(id, SEL, id))objc_msgSend)(vpPanelHold, sel_registerName("setContents:"), (__bridge id)probe);
+                if (innerFrame) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(pagesLayer, sel_registerName("setContents:"), (__bridge id)innerFrame);
+                    innerIndex = (innerIndex + 1) % 3;
+                } else {
+                    ((void (*)(id, SEL, id))objc_msgSend)(vpPanelHold, sel_registerName("setContents:"), (__bridge id)probe);
+                    if (vpPanelHoldInnerHost)
+                        ((void (*)(id, SEL, id))objc_msgSend)(vpPanelHoldInnerHost, sel_registerName("setContents:"), nil);
+                    vpPanelHoldProbeShown = next;
+                }
                 ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
                 ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
-                vpPanelHoldProbeShown = next;
             }
             if (awaitingChange) {
                 vpPanelHoldReadyFrames = 0;
@@ -914,6 +955,8 @@ static void vpWatchNativePanelContent(void) {
             }
         }
         os_unfair_lock_unlock(&vpPanelHoldLock);
+        if (accepted && innerFrame && vpFoldTraceEnabled()) vpFoldTrace(@"inner_hold_page", innerFrame, nil,
+            @{@"generation": @(generation), @"display": vpInnerDisplayName});
         if (accepted && drawn && vpFoldTraceEnabled()) vpFoldTrace(awaitingChange ? @"hold_frame_update" : @"target_content_detected", probe, nil,
             @{@"generation": @(generation), @"display": displayName, @"client_count": @(clients.length / sizeof(uint32_t))});
         CFRelease(probe);
@@ -967,9 +1010,8 @@ static void vpSetCoverAuxiliaryHidden(BOOL hidden) {
 
 static void vpClearPanelHoldVeils(id hold) {
     os_unfair_lock_lock(&vpPanelHoldLock);
-    vpPanelHoldInnerHostActive = NO;
-    os_unfair_lock_unlock(&vpPanelHoldLock);
     vpPanelHoldInnerHost = nil;
+    os_unfair_lock_unlock(&vpPanelHoldLock);
     if (!hold || ![hold respondsToSelector:sel_registerName("sublayers")]) return;
     NSArray *sublayers = ((id (*)(id, SEL))objc_msgSend)(hold, sel_registerName("sublayers"));
     if (!sublayers.count) return;
@@ -983,7 +1025,7 @@ static void vpClearPanelHoldVeils(id hold) {
 
 static void vpAttachInnerHoldHost(id hold) {
     uint32_t hosted = vpInnerPagesContext();
-    Class hostClass = objc_getClass("CALayerHost");
+    Class hostClass = objc_getClass("CALayer");
     CGSize innerPixels = vpInnerDisplayPixels();
     if (!hold || !hosted || !hostClass || innerPixels.width < 1 || innerPixels.height < 1 ||
         ![hold respondsToSelector:sel_registerName("bounds")] ||
@@ -1002,7 +1044,6 @@ static void vpAttachInnerHoldHost(id hold) {
     }
     if (vpPanelHoldInnerHost) ((void (*)(id, SEL))objc_msgSend)(vpPanelHoldInnerHost, sel_registerName("removeFromSuperlayer"));
     id host = [hostClass new];
-    ((void (*)(id, SEL, uint32_t))objc_msgSend)(host, sel_registerName("setContextId:"), hosted);
     ((void (*)(id, SEL, CGRect))objc_msgSend)(host, sel_registerName("setBounds:"), (CGRect){CGPointZero, innerPixels});
     ((void (*)(id, SEL, CGPoint))objc_msgSend)(host, sel_registerName("setPosition:"), CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds)));
     ((void (*)(id, SEL, CGAffineTransform))objc_msgSend)(host, sel_registerName("setAffineTransform:"), transform);
@@ -1011,9 +1052,11 @@ static void vpAttachInnerHoldHost(id hold) {
         ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
         if (objc_getClass("UIView")) ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
     }
-    vpPanelHoldInnerHost = host;
     os_unfair_lock_lock(&vpPanelHoldLock);
-    vpPanelHoldInnerHostActive = YES;
+    vpPanelHoldInnerHost = host;
+    vpPanelHoldPagesID = hosted;
+    vpPanelHoldPageSize = innerPixels;
+    vpPanelHoldTargetEpoch++;
     os_unfair_lock_unlock(&vpPanelHoldLock);
 }
 
@@ -1180,7 +1223,7 @@ static void vpShowInnerDisplay(BOOL shown) {
             panel.size.width, panel.size.height, inner.width, inner.height, turned,
             panel.size.width / upright.width, panel.size.height / upright.height, (long)fps, hosted]);
         if (hosted) {
-            if (vpPanelHold && vpPanelHoldSwapped && vpPanelHoldAwaitingChange && vpInnerOwnedPanel && !vpPanelHoldInnerHostActive) {
+            if (vpPanelHold && vpPanelHoldSwapped && vpPanelHoldAwaitingChange && vpInnerOwnedPanel && !vpPanelHoldInnerHost) {
                 vpAttachInnerHoldHost(vpPanelHold);
             }
             return;

@@ -13,6 +13,18 @@ test('requires full containment with a MOV quantization margin', () => {
     assert.equal(result.repeatedMovieLuma[0].containedGuestRequests.length, 1);
     assert.equal(result.repeatedMovieLuma[0].containedGuestRequests[0].sent, 1153);
 });
+
+test('reports a late first target render without admitting it as in-window evidence', () => {
+    const result = compareTrial(trial, 50, [
+        sample(1200, 1290, 'a', { targetPanel: false }),
+        sample(1320, 1430, 'a', { identityStable: false }),
+        sample(1580, 1750, 'b', { renderWindow: { lower: 1660, upper: 1680, timing: 'guest_render' } }),
+    ]);
+    assert.equal(result.targetSamplesInObservation, 0);
+    assert.deepEqual(result.firstTargetRenderAfterRequestMs, { lower: 610, upper: 630, timing: 'guest_render' });
+    assert.equal(result.observationEndAfterRequestMs, 600);
+    assert.equal(compareTrial(trial, 50, []).firstTargetRenderAfterRequestMs, null);
+});
 test('excludes unavailable, wrong-panel and unstable-identity samples from repeat comparison', () => {
     const samples = [sample(1160, 1200, null), sample(1210, 1250, 'b', { targetPanel: false }),
         sample(1260, 1300, 'c', { identityStable: false }), sample(1310, 1350, 'd'), sample(1360, 1400, 'e')];

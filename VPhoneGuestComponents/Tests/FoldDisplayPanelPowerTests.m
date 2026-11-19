@@ -1,11 +1,28 @@
 #ifndef VP_PANEL_TEST_SOURCE
 #define VP_PANEL_TEST_SOURCE "../FoldDisplay/FoldDisplayPanel.m"
 #endif
+#import <Foundation/Foundation.h>
+#import <IOSurface/IOSurface.h>
+#include <os/lock.h>
+
+// Arrange a probe completion immediately before the main thread acquires the hold lock.
+static void (^beforePanelLock)(void);
+static void fixturePanelLock(os_unfair_lock_t lock) {
+    if (NSThread.isMainThread && beforePanelLock) {
+        void (^action)(void) = beforePanelLock;
+        beforePanelLock = nil;
+        action();
+    }
+    os_unfair_lock_lock(lock);
+}
+#define os_unfair_lock_lock fixturePanelLock
 #import VP_PANEL_TEST_SOURCE
+#undef os_unfair_lock_lock
 #include <assert.h>
+#include <stdatomic.h>
 
 NSString *const vpInnerDisplayName = @"Fixture inner";
-const char *const vpInnerPagesNotification = "fixture.pages";
+const char *const vpInnerPagesNotification = "self.fixture.pages";
 const char *const vpPanelDarkNotification = "fixture.dark";
 static BOOL actualInner;
 static id fixtureDisplay;
@@ -94,7 +111,161 @@ static void apply(id control, SEL selector, long long state, id completion) {
     if (control == vpPrimaryStateControl && !state) offRequests++;
     if (completion) ((void (^)(void))completion)();
 }
+static void unusedRender(mach_port_t port, CFStringRef name, void *surface, int32_t x, int32_t y) {}
+
+static void testWatchRetirementDuringRestart(void) {
+    vpPanelHold = [NSObject new];
+    vpPanelHoldProbeQueue = dispatch_queue_create("fixture.panel-probe", DISPATCH_QUEUE_SERIAL);
+    dispatch_source_t retiring = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, vpPanelHoldProbeQueue);
+    vpPanelHoldWatch = retiring;
+    dispatch_resume(retiring);
+    for (int i = 0; i < 3; i++) vpPanelHoldProbes[i] = (__bridge_retained void *)[NSObject new];
+    vpPanelHoldVeilSurface = (__bridge_retained void *)[NSObject new];
+    vpRenderDisplay = unusedRender;
+
+    beforePanelLock = ^{
+        dispatch_sync(vpPanelHoldProbeQueue, ^{
+            os_unfair_lock_lock(&vpPanelHoldLock);
+            dispatch_source_cancel(retiring);
+            vpPanelHoldWatch = nil;
+            os_unfair_lock_unlock(&vpPanelHoldLock);
+        });
+    };
+    vpWatchNativePanelContent();
+    assert(!beforePanelLock);
+    os_unfair_lock_lock(&vpPanelHoldLock);
+    dispatch_source_t replacement = vpPanelHoldWatch;
+    os_unfair_lock_unlock(&vpPanelHoldLock);
+    assert(replacement && replacement != retiring);
+    vpWatchNativePanelContent();
+    os_unfair_lock_lock(&vpPanelHoldLock);
+    assert(vpPanelHoldWatch == replacement && !dispatch_source_testcancel(replacement));
+    os_unfair_lock_unlock(&vpPanelHoldLock);
+    vpReleasePanelHold(@"end fixture");
+    dispatch_sync(vpPanelHoldProbeQueue, ^{});
+    vpRenderDisplay = NULL;
+}
+
+@interface FoldPageDisplay : NSObject
+- (NSString *)name;
+- (CGRect)bounds;
+@end
+@implementation FoldPageDisplay
+- (NSString *)name { return vpInnerDisplayName; }
+- (CGRect)bounds { return CGRectMake(0, 0, 32, 48); }
+@end
+
+static _Atomic unsigned renderedPages;
+static _Atomic uint8_t pageValue;
+static _Atomic uint8_t panelValue;
+static BOOL renderFixturePage(mach_port_t port, CFStringRef name, uint32_t count,
+                              const uint32_t *clients, void *surface, int32_t x, int32_t y) {
+    assert(CFEqual(name, (__bridge CFStringRef)vpInnerDisplayName) && count == 1 && (clients[0] == 73 || clients[0] == 74));
+    IOSurfaceRef page = surface;
+    assert(IOSurfaceLock(page, 0, NULL) == 0);
+    uint8_t *pixels = IOSurfaceGetBaseAddress(page);
+    uint8_t value = clients[0] == 74 ? atomic_load(&panelValue) : atomic_load(&pageValue);
+    for (size_t y = 0; y < IOSurfaceGetHeight(page); y++) {
+        uint8_t *row = pixels + y * IOSurfaceGetBytesPerRow(page);
+        for (size_t x = 0; x < IOSurfaceGetWidth(page); x++) {
+            memset(row + 4 * x, value, 3);
+            row[4 * x + 3] = 255;
+        }
+    }
+    assert(IOSurfaceUnlock(page, 0, NULL) == 0);
+    if (clients[0] == 73) atomic_fetch_add(&renderedPages, 1);
+    return YES;
+}
+
+static void waitForPageProbes(uint8_t value) {
+    atomic_store(&pageValue, value);
+    unsigned start = atomic_load(&renderedPages);
+    for (int attempt = 0; attempt < 100 && atomic_load(&renderedPages) - start < 2; attempt++) usleep(10000);
+    assert(atomic_load(&renderedPages) - start >= 2);
+    dispatch_sync(vpPanelHoldProbeQueue, ^{});
+}
+
+// The live context can publish opaque black between swap and postflight.
+static void testOpeningPagesDuringDissolve(void) {
+    fixtureDisplay = [FoldPageDisplay new];
+    int token = 0;
+    assert(notify_register_check(vpInnerPagesNotification, &token) == NOTIFY_STATUS_OK);
+    assert(notify_set_state(token, 73) == NOTIFY_STATUS_OK);
+    id hold = [objc_getClass("CALayer") new];
+    ((void (*)(id, SEL, CGRect))objc_msgSend)(hold, sel_registerName("setBounds:"), CGRectMake(0, 0, 24, 36));
+    vpPanelHold = hold;
+    vpPanelHoldAwaitingChange = vpPanelHoldSwapped = YES;
+    vpPanelHoldContext = nil;
+    vpPanelHoldDisplayName = vpInnerDisplayName;
+    uint32_t panelClient = 74;
+    vpPanelHoldClients = [NSData dataWithBytes:&panelClient length:sizeof(panelClient)];
+    vpAttachInnerHoldHost(hold);
+    assert(vpPanelHoldInnerHost);
+    for (int i = 0; i < 3; i++) vpPanelHoldProbes[i] = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpPanelHoldVeilSurface = vpCreatePanelSurface(CGSizeMake(24, 36));
+    assert(vpPanelHoldProbes[0] && vpPanelHoldProbes[1] && vpPanelHoldProbes[2] && vpPanelHoldVeilSurface);
+    vpRenderDisplay = unusedRender;
+    vpRenderDisplayClients = renderFixturePage;
+    vpWatchNativePanelContent();
+    waitForPageProbes(0);
+    assert(![vpPanelHoldInnerHost valueForKey:@"contents"]);
+    waitForPageProbes(160);
+    waitForPageProbes(0);
+    id lastVisible = [vpPanelHoldInnerHost valueForKey:@"contents"];
+    assert(lastVisible && vpSurfaceHasContent((__bridge void *)lastVisible));
+    waitForPageProbes(0);
+    assert([vpPanelHoldInnerHost valueForKey:@"contents"] == lastVisible);
+    atomic_store(&panelValue, 220);
+    waitForPageProbes(0);
+    IOSurfaceRef panel = (__bridge IOSurfaceRef)[hold valueForKey:@"contents"];
+    assert(panel && IOSurfaceLock(panel, kIOSurfaceLockReadOnly, NULL) == 0);
+    assert(*(const uint8_t *)IOSurfaceGetBaseAddress(panel) == 220);
+    assert(IOSurfaceUnlock(panel, kIOSurfaceLockReadOnly, NULL) == 0);
+    assert(![vpPanelHoldInnerHost valueForKey:@"contents"]);
+    waitForPageProbes(160);
+    assert([vpPanelHoldInnerHost valueForKey:@"contents"]);
+    vpReleasePanelHold(@"end opening page fixture");
+    dispatch_sync(vpPanelHoldProbeQueue, ^{});
+    notify_cancel(token);
+    vpRenderDisplay = NULL;
+    vpRenderDisplayClients = NULL;
+}
+
+static void testClosingWithEmptyNativeComposition(void) {
+    id hold = [objc_getClass("CALayer") new];
+    vpPanelHold = hold;
+    vpPanelHoldDisplayName = vpInnerDisplayName;
+    vpInnerOwnedPanel = 1;
+    vpPanelHoldAwaitingChange = YES;
+    vpPanelHoldSwapped = NO;
+    uint32_t client = 73;
+    vpPanelHoldClients = [NSData dataWithBytes:&client length:sizeof(client)];
+    for (int i = 0; i < 3; i++) vpPanelHoldProbes[i] = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpPanelHoldVeilSurface = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpRenderDisplay = unusedRender;
+    vpRenderDisplayClients = renderFixturePage;
+    vpWatchNativePanelContent();
+    waitForPageProbes(180);
+    waitForPageProbes(0);
+    id outgoing = [hold valueForKey:@"contents"];
+    assert(outgoing && vpSurfaceHasContent((__bridge void *)outgoing));
+    waitForPageProbes(0);
+    assert([hold valueForKey:@"contents"] == outgoing);
+    waitForPageProbes(130);
+    IOSurfaceRef updated = (__bridge IOSurfaceRef)[hold valueForKey:@"contents"];
+    assert(updated && IOSurfaceLock(updated, kIOSurfaceLockReadOnly, NULL) == 0);
+    assert(*(const uint8_t *)IOSurfaceGetBaseAddress(updated) == 130);
+    assert(IOSurfaceUnlock(updated, kIOSurfaceLockReadOnly, NULL) == 0);
+    vpReleasePanelHold(@"end closing fixture");
+    dispatch_sync(vpPanelHoldProbeQueue, ^{});
+    vpRenderDisplay = NULL;
+    vpRenderDisplayClients = NULL;
+}
+
 int main(void) { @autoreleasepool {
+    testWatchRetirementDuringRestart();
+    testOpeningPagesDuringDissolve();
+    testClosingWithEmptyNativeComposition();
     fixtureDisplay = @{@"displayId": @7};
     FoldPowerControl *cover=[FoldPowerControl new], *inner=[FoldPowerControl new];
     cover->_display_id=1; inner->_display_id=7;

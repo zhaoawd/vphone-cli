@@ -12,6 +12,6 @@ elif (( $# )); then
 fi
 xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Wextra -Werror -Wno-unused-parameter \
     -I"$root/FoldDisplay" "${flags[@]}" \
-    "$root/Tests/FoldDisplayPanelPowerTests.m" -framework Foundation -framework CoreGraphics \
+    "$root/Tests/FoldDisplayPanelPowerTests.m" -framework Foundation -framework CoreGraphics -framework IOSurface \
     -o "$out/fold-display-panel-power-tests"
 "$out/fold-display-panel-power-tests"
