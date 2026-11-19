@@ -20,11 +20,41 @@ import ImageIO
 }
 
 @MainActor final class FixtureControl {
+    var capture: [String: Any] = [:]
+    var metrics: [String: Any] = [:]
+    var jpeg = Data()
+    var relayGuestRPC = false
+    func rpcAfterQueuedInput(_ method: String) async throws -> [String: Any] {
+        if relayGuestRPC {
+            let data = try JSONSerialization.data(withJSONObject: ["method": method])
+            FileHandle.standardOutput.write(data + [0x0a])
+            guard let line = readLine(), let value = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            else { throw CocoaError(.fileReadCorruptFile) }
+            return value
+        }
+        return try fixtureRPC(method)
+    }
+
+    private func fixtureRPC(_ method: String) throws -> [String: Any] {
+        switch method {
+        case "display.capture_active": capture
+        case "display.metrics": metrics
+        default: throw CocoaError(.featureUnsupported)
+        }
+    }
+    func screenshotJPEG() async throws -> Data {
+        guard relayGuestRPC else { return jpeg }
+        let reply = try await rpcAfterQueuedInput("screen.screenshot")
+        guard let encoded = reply["data"] as? String, let data = Data(base64Encoded: encoded)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return data
+    }
     var isConnected = true
     var guestCapabilities = ["screenshot", "location"]
 }
 
 @MainActor final class FixtureServer {
+    var foldableGuest = false
     static let compactScale = 3
     var screenWidth: Int { Int(viewport.panel.width) }
     var screenHeight: Int { Int(viewport.panel.height) }
@@ -43,6 +73,10 @@ import ImageIO
         jpeg = NSBitmapImageRep(cgImage: frame).representation(using: .jpeg, properties: [.compressionFactor: 0.5])!
     }
 
+    func connectedControl() throws -> FixtureControl {
+        guard let control, control.isConnected else { throw CocoaError(.fileReadUnknown) }
+        return control
+    }
     func automationInputGeometry() async throws -> VPhoneDisplayViewport { viewport }
     func automationScreenshot() async throws -> Data { jpeg }
 }

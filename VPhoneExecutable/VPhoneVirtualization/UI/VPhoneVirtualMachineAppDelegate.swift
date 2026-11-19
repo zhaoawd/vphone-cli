@@ -440,6 +440,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             control: control,
             screenWidth: options.screenWidth,
             screenHeight: options.screenHeight,
+            foldableGuest: options.isFoldableGuest,
         )
         server.virtualMachine = vm
         hostAutomationServer = server

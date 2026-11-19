@@ -26,6 +26,17 @@ Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用
 
 截图回归命令为 `zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh`，已加入 CI。测试核对 PNG 解码像素、JPEG 预览、路径和回执。另使用真实 AutoPhone 截图适配器，经临时 Unix 套接字调用使用测试帧的宿主处理代码。1290×2796 sRGB PNG 通过。旋转回退因缺少无损回执被拒。2007×2853 内屏测试帧生成 669×951 预览，调用方固定要求 430×932 并报告 `GeometryDrift`。此次未启动 VM。当前工作树的运行日志位于 `.build/autophone-compat/`。
 
+### Duo 面板截图复测
+
+独立副本 `duo-panel-geometry-20261119` 在同一次启动中切换了内外屏。宿主配置为 1398×2034，展开后客体活动面板为 2007×2853。Duo 宿主现在从 `display.capture_active` 的同一份纵向原生帧保存 PNG 和生成 JPEG 预览，并在 `result.screen` 返回像素宽高、预览缩小倍数和显示 ID。原生帧不满足条件时，JPEG 回退须通过前后两次活动面板几何校验，回执不声明无损。AutoPhone 优先按本次截图的面板信息校验预览，其次使用 `capabilities.screen`。两处均缺失时沿用 430×932。
+
+| 面板 | 显示 ID | 原生 PNG | JPEG 预览 | 校验结果 |
+| --- | ---: | --- | --- | --- |
+| 内屏 | 7 | 2007×2853 | 669×951 | AutoPhone 正式截图适配器通过，PNG 与本次客体原始 PNG 的 SHA-256 一致 |
+| 外屏 | 1 | 1398×2034 | 466×678 | AutoPhone 正式截图适配器通过，PNG 与本次客体原始 PNG 的 SHA-256 一致 |
+
+两次采集均为亮屏纵向，PNG 带有 sRGB 声明。测试进程运行构建自生产源码的截图处理函数，实时转发客体 RPC 至既有 Duo 宿主承载的独立 VM。最终构建通过，AMFI 启动预检拒绝了新构建的 `vphone-vm`，因此新二进制直接启动后的整机链路仍待验证。该工作树的 `.build/panel-geometry/verified-AXkrGP/` 保存原图、预览、来源信息、回执和摘要。宿主离线回归沿用上方的截图测试命令，AutoPhone 协议和正式采集回归分别见 `tests/test_upstream_wire.py` 和 `tests/test_ui_verification_collection.py`。
+
 ## Inputs
 
 | Input | Ref | Commit |

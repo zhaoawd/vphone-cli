@@ -25,6 +25,12 @@
         let inner = CommandLine.arguments.contains("--duo-inner")
         let original = frame(width: inner ? 2007 : 1290, height: inner ? 2853 : 2796)
         let server = FixtureServer(frame: original, directory: dir)
+        if CommandLine.arguments.contains("--guest-rpc-stdio") {
+            server.foldableGuest = true
+            server.control?.relayGuestRPC = true
+            let cover = CGSize(width: 1398, height: 2034)
+            server.viewport = VPhoneDisplayViewport(panel: cover, active: cover, orientation: .portrait)!
+        }
         if CommandLine.arguments.contains("--rotated") {
             server.viewport = VPhoneDisplayViewport(panel: server.viewport.panel, active: server.viewport.active, orientation: .landscapeLeft)!
         }
@@ -84,6 +90,40 @@
         server.windowedView?.activePanelPixels = CGSize(width: 600, height: 800)
         let cropped = try await response(request)
         precondition(cropped["result"] == nil)
+        // A native panel is independent of the configured host display.
+        let native = frame(width: 2007, height: 2853)
+        let nativeData = NSBitmapImageRep(cgImage: native).representation(using: .png, properties: [:])!
+        let source: [String: Any] = ["display_id": 7, "frontboard_interface_orientation": 1, "currentOrientation": "rot0",
+                                     "bounds_pixels": ["width": native.width, "height": native.height]]
+        let capture: [String: Any] = ["available": true, "format": "png", "rotation_applied": 0, "resized": false,
+                                      "source": source, "source_after": source, "width": native.width, "height": native.height,
+                                      "base64": nativeData.base64EncodedString()]
+        server.foldableGuest = true
+        server.control?.capture = capture
+        let panelReply = try await response(request)
+        let panel = panelReply["result"] as! [String: Any]
+        precondition(panel["lossless"] as? Bool == true)
+        let storedBytes = try Data(contentsOf: png)
+        precondition(storedBytes == nativeData)
+        let screen = panel["screen"] as! [String: Int]
+        precondition(screen == ["width": 2007, "height": 2853, "scale": 3, "display_id": 7])
+        let previewOnly = try await response(["t": "screenshot", "save": false])
+        let panelPreview = Data(base64Encoded: previewOnly["image"] as! String)!
+        let decoded = NSBitmapImageRep(data: panelPreview)!
+        precondition(decoded.pixelsWide == 669 && decoded.pixelsHigh == 951 && previewOnly["path"] == nil)
+        for invalid: [String: Any] in [["source_after": ["display_id": 1]], ["width": 1398],
+                                       ["base64": server.jpeg.base64EncodedString()], ["available": false]] {
+            server.control?.capture = capture.merging(invalid) { _, replacement in replacement }
+            let refused = try await response(request)
+            precondition(refused["ok"] as? Bool == false && refused["path"] == nil)
+        }
+        // A validated guest JPEG can still serve the preview after a native capture refusal.
+        server.control?.jpeg = server.jpeg
+        server.control?.metrics = ["available": true, "display_id": 1, "point_scale": 3,
+                                   "bounds": ["width": 430, "height": 932]]
+        let jpegFallback = try await response(request)
+        let fallbackResult = jpegFallback["result"] as! [String: Any]
+        precondition(fallbackResult["lossless"] == nil && fallbackResult["screen"] != nil)
         print("Capabilities, raw PNG pixels, JPEG preview, save modes, rotation, geometry changes and cropped panel checks passed")
     }
 }

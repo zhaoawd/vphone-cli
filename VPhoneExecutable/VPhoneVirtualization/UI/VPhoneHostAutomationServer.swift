@@ -92,6 +92,7 @@ class VPhoneHostAutomationServer {
     private nonisolated static let maximumRequestLength = 1 << 20
 
     /// Screen pixel dimensions for coordinate mapping.
+    private var foldableGuest = false
     private var screenWidth: Int = 1290
     private var screenHeight: Int = 2796
 
@@ -109,12 +110,14 @@ class VPhoneHostAutomationServer {
         control: VPhoneGuestControl,
         screenWidth: Int,
         screenHeight: Int,
+        foldableGuest: Bool,
     ) {
         self.captureView = captureView
         self.screenRecorder = screenRecorder
         self.control = control
         self.screenWidth = screenWidth
         self.screenHeight = screenHeight
+        self.foldableGuest = foldableGuest
 
         unlink(socketPath)
 
@@ -468,12 +471,70 @@ class VPhoneHostAutomationServer {
     }
 
     private func screenshotReply(_ json: [String: Any]) async throws -> Data {
+        if foldableGuest {
+            let control = try connectedControl()
+            if let capture = try? await control.rpcAfterQueuedInput("display.capture_active"),
+               let reply = try activePanelReply(capture, request: json) { return reply }
+            // The guest JPEG follows interface rotation. Only accept it if its
+            // dimensions match the same active monitor before and after capture.
+            let before = try await control.rpcAfterQueuedInput("display.metrics")
+            let jpeg = try await control.screenshotJPEG()
+            let after = try await control.rpcAfterQueuedInput("display.metrics")
+            guard NSDictionary(dictionary: before).isEqual(to: after),
+                  before["available"] as? Bool == true, let id = before["display_id"] as? Int,
+                  let bounds = before["bounds"] as? [String: Any], let scale = (before["point_scale"] as? NSNumber)?.doubleValue,
+                  let width = (bounds["width"] as? NSNumber)?.doubleValue, let height = (bounds["height"] as? NSNumber)?.doubleValue,
+                  let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+                  let frame = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  Double(frame.width) == width * scale, Double(frame.height) == height * scale
+            else { return Self.reply(ok: false, error: "active display geometry changed or is unavailable") }
+            return try jpegScreenshotReply(jpeg, request: json, screen: [
+                "width": frame.width, "height": frame.height, "scale": Self.compactScale, "display_id": id,
+            ])
+        }
         if json["save"] as? Bool != false, let path = json["path"] as? String,
            path.lowercased().hasSuffix(".png"), let frame = await losslessScreenshot() {
             let url = try screenRecorder.saveScreenshot(image: frame, to: URL(fileURLWithPath: path))
             return Self.reply(ok: true, path: url.path, image: compactJPEG(frame), result: ["lossless": true])
         }
-        let image = try await automationScreenshot()
+        return try await jpegScreenshotReply(automationScreenshot(), request: json)
+    }
+
+    /// A foldable guest presents both panels through a fixed-size host display.
+    /// Bind the saved PNG and the preview to the guest's same upright native frame.
+    private func activePanelReply(_ capture: [String: Any], request: [String: Any]) throws -> Data? {
+        guard capture["available"] as? Bool == true, capture["format"] as? String == "png",
+              capture["resized"] as? Bool == false, capture["rotation_applied"] as? Int == 0,
+              let before = capture["source"] as? [String: Any], let after = capture["source_after"] as? [String: Any],
+              NSDictionary(dictionary: before).isEqual(to: after), let id = before["display_id"] as? Int, id > 0,
+              before["frontboard_interface_orientation"] as? Int == 1,
+              before["currentOrientation"] as? String == "rot0",
+              let bounds = before["bounds_pixels"] as? [String: Any],
+              let width = bounds["width"] as? Int, let height = bounds["height"] as? Int,
+              width == capture["width"] as? Int, height == capture["height"] as? Int,
+              let encoded = capture["base64"] as? String, let png = Data(base64Encoded: encoded),
+              let source = CGImageSourceCreateWithData(png as CFData, nil),
+              CGImageSourceGetType(source) as String? == "public.png",
+              CGImageSourceGetStatus(source) == .statusComplete,
+              let frame = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              frame.width == width, frame.height == height, let preview = compactJPEG(frame)
+        else { return nil }
+        let screen = ["width": width, "height": height, "scale": Self.compactScale, "display_id": id]
+        if request["save"] as? Bool == false {
+            return Self.reply(ok: true, image: preview, result: ["screen": screen])
+        }
+        if let path = request["path"] as? String, path.lowercased().hasSuffix(".png") {
+            try png.write(to: URL(fileURLWithPath: path), options: .atomic)
+            return Self.reply(ok: true, path: path, image: preview, result: ["lossless": true, "screen": screen])
+        }
+        guard let jpeg = NSBitmapImageRep(cgImage: frame).representation(using: .jpeg, properties: [.compressionFactor: 1])
+        else { throw CocoaError(.fileWriteUnknown) }
+        return try jpegScreenshotReply(jpeg, request: request, screen: screen, preview: preview)
+    }
+
+    private func jpegScreenshotReply(
+        _ image: Data, request json: [String: Any], screen: [String: Int]? = nil, preview: String? = nil
+    ) throws -> Data {
         var outputPath: String?
         if json["save"] as? Bool != false {
             let url = if let path = json["path"] as? String {
@@ -484,10 +545,10 @@ class VPhoneHostAutomationServer {
             outputPath = url.path
         }
         // Always include compact image for screenshot command, from the same capture
-        let compact = CGImageSourceCreateWithData(image as CFData, nil)
+        let compact = preview ?? CGImageSourceCreateWithData(image as CFData, nil)
             .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
             .flatMap(compactJPEG)
-        return Self.reply(ok: true, path: outputPath, image: compact)
+        return Self.reply(ok: true, path: outputPath, image: compact, result: screen.map { ["screen": $0] })
     }
 
     private var screenshotDisplay: VZGraphicsDisplay? {
