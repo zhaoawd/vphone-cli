@@ -52,6 +52,10 @@ for attempt in 1 2 3; do
         print -u2 'Target still has state handles; stop before another boot'
         exit 1
     fi
+    if (( restore_result )); then
+        print -u2 'Baseline restoration was not confirmed; stopping the cold boot batch'
+        break
+    fi
 done
 print -r -- "$failed" > "$out/failed-attempts.txt"
 (( failed == 0 ))

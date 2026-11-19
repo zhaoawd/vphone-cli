@@ -231,6 +231,7 @@ jobs:
           zsh Research/Integration/duo_m5_20261030/Regression/test-runtime-cleanup.zsh
           node Research/Integration/duo_m5_20261030/Regression/test-display-marker-pixels.mjs
           node --test Research/Integration/duo_m5_20261030/Regression/test-f5-source-report.mjs
+          node --test Research/Integration/duo_m5_20261030/Regression/test-boot-stability.mjs
           node Research/Integration/duo_m5_20261030/Regression/test-followup-evidence.mjs
 
       - name: Guest component tests

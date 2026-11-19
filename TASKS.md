@@ -1,15 +1,32 @@
 # Duo M5 当前任务
 
-更新：2026-11-16。Duo 工作留在 `duo-integration-20261030`；同步方向为上游 → `main` → Duo。`origin/main` 固定为 `13169405`（2.17.1）；本地 `main` 已快进到同一提交。完整归并已保存为 `7e18551b`；本轮组合验收已执行，结果和限制见下文，尚未推送或发布。
+## 2026-11-20 功能分支状态
 
-## 2026-11-19 维护清单进度
+本地 Duo 功能分支为 `codex/duo-opening-continuity-20261119`。分支已汇总当前候选、原工作区的冷启动回归及黑帧诊断记录。
 
 1. [x] 本批 main 已在独立 Duo 工作树合并，合并提交为 `7637fe8e`。
 2. [x] AutoPhone 定位、摄像头和二维码已验收。独立 Duo VM 已验证固定与流式定位回读、静态图与循环视频的 v3 复制回执、应用扫码回调，以及异常退出和强杀后的旧码保护。见[接口与整机验收记录](Research/Integration/duo_m5_20261030/README.md#2026-11-19-独立-duo-vm-整机验收)。
 
 3. [ ] 展开时的显示连续性。已修复展开过渡图层重用起始画面造成的倒退。独立 VM 上，带提交标识的三次展开在修复前有两次倒退，修复后可识别的呈现均保持顺序。已修复原生截图切屏重试时对新面板的重复查询。四轮无标识复验中，12/12 次展开均在窗口内获得内屏原生图，3/12 次通过严格检查。两次内屏输出纯黑，九次录像重复段内未证实目标来源内容更新。见[原生采样复验](Research/Integration/duo_m5_20261030/OPENING_NATIVE_20261120.md)。见[候选回归与帧号核对](Research/Integration/duo_m5_20261030/OPENING_CONTINUITY_20261119.md)。
 
+候选的前三轮正式复验中，展开严格通过 5/9。带诊断采样的归档记录到一次宿主动画帧号从 46 回到 45。该阶段的记录见 `7f9add2e`。
+
 单列待验证：使用新构建的 `vphone-vm` 直接启动独立 Duo VM，分别由 AutoPhone 采集内外屏无损 PNG。上次新宿主启动预检返回 `AMFI blocked`。既有宿主上的真实面板帧已通过尺寸及 PNG 哈希校验。见[面板截图复测](Research/Integration/duo_m5_20261030/README.md#duo-面板截图复测)。
+
+## 2026-11-19 维护清单（合并前评估）
+
+`main` 跟随上游，Duo 和 AutoPhone 功能由 `duo-integration-20261030` 维护。本地 `main`、`origin/main`、`upstream/main` 已对齐到 `6def288b`。Duo 与新 main 的共同祖先仍为 `13169405`。
+
+| 待办 | 当时的证据与完成条件 |
+| --- | --- |
+| 接入本批上游改动 | 相对共同祖先，main 有 53 个提交，含 12 个第一父链上的 PR 合并。以 Duo 已提交版本 `5b229227` 预演合并，有 3 个冲突文件：`FirmwarePatchSetCatalog.swift`、`FirmwarePatchSetCatalogTests.swift`、`Research/0_binary_patch_comparison.md`。集成时需核对目录和预设的既有选择、Duo 的显示与输入，以及 AutoPhone 依赖的设备身份和宿主接口。预演未包含工作区的显示候选。 |
+| 在 Duo 核对 AutoPhone 接口并补齐差异 | 功能来源分支 `autophone/release` 为 `bb533bd7`，Duo 未包含该分支头。其宿主接口包含 `capabilities`、摄像头呈现／状态／停止、定位源与流控制，以及纵向无损 PNG 回执。Duo 宿主源码未检出这些同名命令分支或无损回执。逐项核对调用方请求、应答与客体回读，并用 Duo 候选复验定位、摄像头／二维码和截图。11 月 5 日点餐验收及三个 App 的六次启动记录位于 `origin/codex/autophone-local-validation`，设备为 `autophone-a`。 |
+| 展开时的显示连续性 | 持帧候选的三次正式冷启动确认交接 18/18，展开严格通过 5/9。出现 1 张近黑目标内屏 PNG，宿主 MOV 近黑帧为 0。候选暂缓合入，停止追加同类冷启动。重启排查的条件为取得同帧的服务端图层与合成结果、可复验的黑页对照，或能将目标内容提交与宿主呈现配对的新证据。见[正式验收与阻塞项](Research/Integration/duo_m5_20261030/RELIABILITY_123_20261116.md#展开持帧修复收口与合入阻塞项)。 |
+| 独立环境验收和分发 | 待验收项目包括新配对、Development 签名与匹配 profile、独立 iPad 指针和滚轮、旧固件与 27.2、Linux FUSE／并发、物理 USB／DFU、WDA HTTP 和宿主快捷键。发布前仍有四语手册 Argon 审阅、Release 构建、Developer ID 签名和公证。具体条件见下文及[第 5–7 项记录](Research/Integration/duo_m5_20261030/FOLLOWUP_567_20261116.md)。 |
+
+## 2026-11-16 归并基线
+
+当时的上游基线为 `13169405`（2.17.1），完整归并保存为 `7e18551b`。以下保留各阶段的执行和验收记录。
 
 ## 整体接入优先
 
