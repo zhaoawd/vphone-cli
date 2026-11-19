@@ -25,6 +25,7 @@ static NSArray<NSDictionary *> *captureLayouts;
 static NSUInteger captureLayoutIndex;
 static NSUInteger expectedLayoutsAtEncoding;
 static NSUInteger renderCount;
+static NSString *lastRenderName;
 static NSUInteger encodeCount;
 static NSUInteger samplingLayoutCount;
 static BOOL blackFixture;
@@ -53,7 +54,8 @@ static CFTimeInterval fixtureRenderUptime;
 @end
 
 static void renderFixture(mach_port_t port, CFStringRef name, void *value, int32_t x, int32_t y) {
-    (void)port; (void)name; (void)x; (void)y;
+    (void)port; (void)x; (void)y;
+    lastRenderName = [(__bridge NSString *)name copy];
     renderCount++;
     fixtureRenderUptime = NSProcessInfo.processInfo.systemUptime;
     if (emptyFixture) return;
@@ -300,12 +302,14 @@ static void captureChecks(void) {
             && [report[@"orientation_mapping_verified"] isEqual:@NO] && [report[@"capture_content_verified"] isEqual:@NO],
             "raw capture cannot claim orientation or content verification");
     require([report[@"source_attempts"] isEqual:@1], "a stable source must render once");
+    require(samplingLayoutCount == 4, "both native PNG captures must use the prompt capture layout reader on each side of the render");
+    NSUInteger previousLayoutCount = samplingLayoutCount;
     NSUInteger previousEncodeCount = encodeCount;
     captureLayoutIndex = 0;
     NSDictionary *sample = vpCapturePerform(YES, ^BOOL { return NO; });
     NSData *grid = [[NSData alloc] initWithBase64EncodedString:sample[@"base64"] options:0];
     require([sample[@"format"] isEqual:@"luma64"] && grid.length == 64 * 64 && encodeCount == previousEncodeCount
-            && samplingLayoutCount == 2,
+            && samplingLayoutCount == previousLayoutCount + 2,
             "luma sampling must use two sampling layout reads and return a 64×64 grid without PNG encoding");
     const uint8_t *luma = grid.bytes;
     require(luma[0] == 77 && luma[1] == 0 && [sample[@"source"] isEqual:report[@"source"]],
@@ -333,21 +337,32 @@ static void captureChecks(void) {
     NSMutableDictionary *changed = coverLayout();
     changed[@"monitors"][0][@"display_id"] = @99;
     changed[@"cadisplays"][0][@"displayId"] = @99;
+    changed[@"monitors"][0][@"display_name"] = @"Rebound panel";
+    changed[@"cadisplays"][0][@"name"] = @"Rebound panel";
     captureLayouts = @[before, changed];
     captureLayoutIndex = 0;
-    expectedLayoutsAtEncoding = 4;
+    expectedLayoutsAtEncoding = 3;
     NSUInteger previousRenderCount = renderCount;
     report = vpCapturePerform(NO, ^BOOL { return NO; });
     require([report[@"available"] boolValue] && [report[@"source_attempts"] isEqual:@2]
-            && [report[@"source"][@"display_id"] isEqual:@99] && renderCount == previousRenderCount + 2,
+            && [report[@"source"][@"display_id"] isEqual:@99] && [lastRenderName isEqual:@"Rebound panel"]
+            && renderCount == previousRenderCount + 2,
             "a transient panel change must discard the first raster and capture the settled source");
-    captureLayouts = @[before, changed, changed, before, before];
+    captureLayouts = @[before, changed, before];
     captureLayoutIndex = 0;
     previousRenderCount = renderCount;
     report = vpCapturePerform(NO, ^BOOL { return NO; });
     require([report[@"state"] isEqual:@"source_changed"] && [report[@"source_attempts"] isEqual:@2]
             && !report[@"base64"] && renderCount == previousRenderCount + 2,
             "a second source change must stop without returning a raster");
+    captureLayouts = @[before, @{}, changed, changed];
+    captureLayoutIndex = 0;
+    expectedLayoutsAtEncoding = 4;
+    previousRenderCount = renderCount;
+    report = vpCapturePerform(NO, ^BOOL { return NO; });
+    require([report[@"available"] boolValue] && [report[@"source"] isEqual:report[@"source_after"]]
+            && [report[@"source_attempts"] isEqual:@2] && renderCount == previousRenderCount + 2,
+            "an unreadable post-render layout requires a fresh binding before retrying");
     expectedLayoutsAtEncoding = 0;
     captureLayouts = nil;
 }

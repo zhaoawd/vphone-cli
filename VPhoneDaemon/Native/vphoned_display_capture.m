@@ -149,7 +149,7 @@ static NSString *vpCaptureLumaGrid(const uint8_t *pixels, size_t width, size_t h
     return [[NSData dataWithBytes:grid length:sizeof(grid)] base64EncodedStringWithOptions:0];
 }
 
-static NSDictionary *vpCaptureRender(NSDictionary *source, BOOL sampleOnly, BOOL (^cancelled)(void)) {
+static NSDictionary *vpCaptureRender(NSDictionary *source, BOOL sampleOnly, BOOL (^cancelled)(void), NSDictionary **newSource) {
     // This is the same private C ABI and arguments already used by
     // FoldDisplayPanel.m. A void return provides no renderer error status.
     static void (*render)(mach_port_t, CFStringRef, void *, int32_t, int32_t);
@@ -211,8 +211,9 @@ static NSDictionary *vpCaptureRender(NSDictionary *source, BOOL sampleOnly, BOOL
         // Only the render needs both layout readings. PNG encoding can
         // overlap the next panel transition without affecting this raster.
         NSString *reason = nil;
-        NSDictionary *after = vpCaptureSource(sampleOnly ? vp_display_layout_for_capture() : vp_display_layout(), &reason);
+        NSDictionary *after = vpCaptureSource(vp_display_layout_for_capture(), &reason);
         if (!after || ![source isEqualToDictionary:after]) {
+            *newSource = after;
             return vpCaptureUnavailable(@"Active display identity or geometry changed during capture", @"source_changed");
         }
         if (cancelled()) return vpCaptureUnavailable(@"Capture exceeded its deadline during source validation", @"cancelled");
@@ -279,12 +280,13 @@ static NSDictionary *vpCaptureRender(NSDictionary *source, BOOL sampleOnly, BOOL
     }
 }
 
-static NSDictionary *vpCaptureAttempt(BOOL sampleOnly, BOOL (^cancelled)(void)) {
+static NSDictionary *vpCaptureAttempt(BOOL sampleOnly, BOOL (^cancelled)(void), NSDictionary **rebind) {
     NSString *reason = nil;
-    NSDictionary *before = vpCaptureSource(sampleOnly ? vp_display_layout_for_capture() : vp_display_layout(), &reason);
+    NSDictionary *before = *rebind ?: vpCaptureSource(vp_display_layout_for_capture(), &reason);
+    *rebind = nil;
     if (!before) return vpCaptureUnavailable(reason, @"source_unavailable");
     if (cancelled()) return vpCaptureUnavailable(@"Capture was cancelled before rendering", @"cancelled");
-    NSDictionary *raster = vpCaptureRender(before, sampleOnly, cancelled);
+    NSDictionary *raster = vpCaptureRender(before, sampleOnly, cancelled, rebind);
     if (![raster[@"available"] boolValue]) return raster;
     if (cancelled()) return vpCaptureUnavailable(@"Capture exceeded its response deadline", @"cancelled");
     NSMutableDictionary *result = [raster mutableCopy];
@@ -297,13 +299,14 @@ static NSDictionary *vpCaptureAttempt(BOOL sampleOnly, BOOL (^cancelled)(void)) 
 }
 
 static NSDictionary *vpCapturePerform(BOOL sampleOnly, BOOL (^cancelled)(void)) {
-    NSDictionary *result = vpCaptureAttempt(sampleOnly, cancelled);
+    NSDictionary *rebind = nil;
+    NSDictionary *result = vpCaptureAttempt(sampleOnly, cancelled, &rebind);
     NSUInteger attempts = 1;
     if ([result[@"state"] isEqual:@"source_changed"] && !cancelled()) {
-        // Discard the transitional raster. The retry must bind and render
-        // its own source under the same gate and original deadline.
+        // The previous post-render reading can bind the next render. An unreadable
+        // layout requires fresh discovery. Both cases still verify after rendering.
         attempts++;
-        result = vpCaptureAttempt(sampleOnly, cancelled);
+        result = vpCaptureAttempt(sampleOnly, cancelled, &rebind);
     }
     NSMutableDictionary *report = [result mutableCopy];
     report[@"source_attempts"] = @(attempts);

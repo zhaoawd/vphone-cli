@@ -17,5 +17,6 @@ root="${0:a:h:h:h:h}"
 VPHONE_RECORDING_CLOCK_TEST="$out/test" node --test \
     "$root/Research/Integration/duo_m5_20261030/Regression/test-f5-mov-align.mjs" \
     "$root/Research/Integration/duo_m5_20261030/Regression/test-f5-source-report.mjs" \
+    "$root/Research/Integration/duo_m5_20261030/Regression/test-f5-handoff-report.mjs" \
     "$root/Research/Integration/duo_m5_20261030/Regression/test-f5-hold-report.mjs" \
     "$root/Research/Integration/duo_m5_20261030/Regression/test-f5-trace-state.mjs"
