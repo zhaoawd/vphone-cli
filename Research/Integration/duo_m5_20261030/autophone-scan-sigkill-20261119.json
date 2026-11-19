@@ -1,0 +1,427 @@
+{
+  "vm": "duo-panel-geometry-20261119",
+  "host_commit": "bb533bd7",
+  "guest_build_commit": "2bfcd9ee",
+  "autophone_commit": "04f35624a",
+  "guest_sha256": {
+    "vphoned": "d35c6a6674d7f9ea03f3e4518f27bcd051411343b497616e06fc6f849b443c15",
+    "libcamfix.dylib": "d9cbbf4ccf3de95b2f6bec2c7fbfa86b8e7e0c44f8e9bc04b87db381aae50bba",
+    "libvcamcaptured.dylib": "efe9905df1506205effae36ead44a9e5be74ce2b4bcea707c718e58929c2f0e3"
+  },
+  "cases": [
+    {
+      "case": "warm-1",
+      "old_process": 68333,
+      "signal_exit_code": -9,
+      "new_process": 68341,
+      "old_value": "victim-dc647d453d284ec8aa1765326e815dec",
+      "old_callback": {
+        "monotonic_ns": 127326046000,
+        "session_id": "30DFC170-3EC7-49AC-AA0A-866F59B6DB6A",
+        "type": "org.iso.QRCode",
+        "string_value": "victim-dc647d453d284ec8aa1765326e815dec"
+      },
+      "old_scan": {
+        "pid": 470,
+        "session_id": "30DFC170-3EC7-49AC-AA0A-866F59B6DB6A",
+        "monotonic_ns": 127326054000,
+        "running": true
+      },
+      "old_presentation": {
+        "ok": true,
+        "role": "qr",
+        "streaming": true,
+        "generation": "qr-a7804832d1964484aa6e4e3780625b38",
+        "presentation_id": "7713B072-6861-4787-A007-A2BC4DED6754",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "semantics": "presentation_frame_copied",
+          "libvcam_observed_count": 2,
+          "vphoned_published_at_ns": 127178224000,
+          "libvcam_observed_at_ns": 127179227000,
+          "generation": "qr-a7804832d1964484aa6e4e3780625b38",
+          "vphoned_published_frame_index": 2,
+          "libvcam_observed_frame_index": 2,
+          "presentation_id": "7713B072-6861-4787-A007-A2BC4DED6754"
+        }
+      },
+      "camera_after_sigkill": {
+        "ok": true,
+        "role": "qr",
+        "streaming": true,
+        "generation": "qr-a7804832d1964484aa6e4e3780625b38",
+        "presentation_id": "7713B072-6861-4787-A007-A2BC4DED6754",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "libvcam_observed_count": 3,
+          "vphoned_published_at_ns": 127307100000,
+          "vphoned_published_frame_index": 3,
+          "semantics": "presentation_frame_copied",
+          "presentation_id": "7713B072-6861-4787-A007-A2BC4DED6754",
+          "generation": "qr-a7804832d1964484aa6e4e3780625b38",
+          "libvcam_observed_frame_index": 3,
+          "libvcam_observed_at_ns": 127307311000
+        }
+      },
+      "first_status": {
+        "source": "image",
+        "role": "qr",
+        "streaming": true,
+        "presentation_id": "7713B072-6861-4787-A007-A2BC4DED6754"
+      },
+      "neutral_before_open": {
+        "ok": true,
+        "role": "neutral",
+        "streaming": true,
+        "generation": "neutral-654de0c63da2",
+        "presentation_id": "DBECB64F-EEA6-4C44-92F3-8D28A40A438A",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "libvcam_observed_count": 7,
+          "vphoned_published_at_ns": 127737399000,
+          "vphoned_published_frame_index": 7,
+          "semantics": "presentation_frame_copied",
+          "presentation_id": "DBECB64F-EEA6-4C44-92F3-8D28A40A438A",
+          "generation": "neutral-654de0c63da2",
+          "libvcam_observed_frame_index": 7,
+          "libvcam_observed_at_ns": 127737611000
+        }
+      },
+      "receipt_return_host_ns": 1558443456819166,
+      "open_request_host_ns": 1558443457271791,
+      "new_scan": {
+        "pid": 470,
+        "session_id": "D04EA28E-5F9C-4867-8F3E-0F37D30463E7",
+        "monotonic_ns": 128030399000,
+        "running": true
+      },
+      "observation_end": {
+        "pid": 470,
+        "session_id": "D04EA28E-5F9C-4867-8F3E-0F37D30463E7",
+        "monotonic_ns": 133036892000,
+        "running": true
+      },
+      "callbacks_before_new_code": [],
+      "new_value": "recover-6cfb6a735d9d4cfca087fb94b798be69",
+      "new_callbacks": [
+        {
+          "monotonic_ns": 133447377000,
+          "session_id": "D04EA28E-5F9C-4867-8F3E-0F37D30463E7",
+          "type": "org.iso.QRCode",
+          "string_value": "recover-6cfb6a735d9d4cfca087fb94b798be69"
+        }
+      ]
+    },
+    {
+      "case": "cold-1",
+      "old_process": 68413,
+      "signal_exit_code": -9,
+      "new_process": 68441,
+      "foreground_before_recovery": "com.apple.springboard",
+      "old_value": "victim-55cc8db338374a4bb0e0db11dac9e59c",
+      "old_callback": {
+        "monotonic_ns": 134646204000,
+        "session_id": "D04EA28E-5F9C-4867-8F3E-0F37D30463E7",
+        "type": "org.iso.QRCode",
+        "string_value": "victim-55cc8db338374a4bb0e0db11dac9e59c"
+      },
+      "old_scan": {
+        "pid": 470,
+        "session_id": "D04EA28E-5F9C-4867-8F3E-0F37D30463E7",
+        "monotonic_ns": 134646212000,
+        "running": true
+      },
+      "old_presentation": {
+        "ok": true,
+        "role": "qr",
+        "streaming": true,
+        "generation": "qr-a6abfc6e398141289a41bee340a7fe80",
+        "presentation_id": "6A45944A-91E7-46F2-A118-AF97A00D9DD6",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "libvcam_observed_count": 56,
+          "vphoned_published_at_ns": 134473117000,
+          "vphoned_published_frame_index": 56,
+          "semantics": "presentation_frame_copied",
+          "presentation_id": "6A45944A-91E7-46F2-A118-AF97A00D9DD6",
+          "generation": "qr-a6abfc6e398141289a41bee340a7fe80",
+          "libvcam_observed_frame_index": 56,
+          "libvcam_observed_at_ns": 134473344000
+        }
+      },
+      "camera_after_sigkill": {
+        "ok": true,
+        "role": "qr",
+        "streaming": true,
+        "generation": "qr-a6abfc6e398141289a41bee340a7fe80",
+        "presentation_id": "6A45944A-91E7-46F2-A118-AF97A00D9DD6",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "semantics": "presentation_frame_copied",
+          "libvcam_observed_count": 58,
+          "vphoned_published_at_ns": 134727823000,
+          "libvcam_observed_at_ns": 134728067000,
+          "generation": "qr-a6abfc6e398141289a41bee340a7fe80",
+          "vphoned_published_frame_index": 58,
+          "libvcam_observed_frame_index": 58,
+          "presentation_id": "6A45944A-91E7-46F2-A118-AF97A00D9DD6"
+        }
+      },
+      "first_status": {
+        "source": "image",
+        "role": "qr",
+        "streaming": true,
+        "presentation_id": "6A45944A-91E7-46F2-A118-AF97A00D9DD6"
+      },
+      "neutral_before_open": {
+        "ok": true,
+        "role": "neutral",
+        "streaming": true,
+        "generation": "neutral-3ea77f7fafc8",
+        "presentation_id": "6037B21B-F214-4BBC-86FD-E879E806FDE1",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "semantics": "presentation_frame_copied",
+          "libvcam_observed_count": 80,
+          "vphoned_published_at_ns": 137372473000,
+          "libvcam_observed_at_ns": 137372689000,
+          "generation": "neutral-3ea77f7fafc8",
+          "vphoned_published_frame_index": 80,
+          "libvcam_observed_frame_index": 80,
+          "presentation_id": "6037B21B-F214-4BBC-86FD-E879E806FDE1"
+        }
+      },
+      "receipt_return_host_ns": 1558453091538125,
+      "open_request_host_ns": 1558453091931250,
+      "new_scan": {
+        "pid": 499,
+        "session_id": "A4989AD3-52A7-4A26-A730-9E26E4D41D9A",
+        "monotonic_ns": 137595328000,
+        "running": true
+      },
+      "observation_end": {
+        "pid": 499,
+        "session_id": "A4989AD3-52A7-4A26-A730-9E26E4D41D9A",
+        "monotonic_ns": 142595768000,
+        "running": true
+      },
+      "callbacks_before_new_code": [],
+      "new_value": "recover-89c0798c329f45b596bd11c5c1d17a09",
+      "new_callbacks": [
+        {
+          "monotonic_ns": 143001678000,
+          "session_id": "A4989AD3-52A7-4A26-A730-9E26E4D41D9A",
+          "type": "org.iso.QRCode",
+          "string_value": "recover-89c0798c329f45b596bd11c5c1d17a09"
+        }
+      ]
+    },
+    {
+      "case": "cold-2",
+      "old_process": 68527,
+      "signal_exit_code": -9,
+      "new_process": 68556,
+      "foreground_before_recovery": "com.apple.springboard",
+      "old_value": "victim-ea9966b00652478895a0dd7bc69370e7",
+      "old_callback": {
+        "monotonic_ns": 144204411000,
+        "session_id": "A4989AD3-52A7-4A26-A730-9E26E4D41D9A",
+        "type": "org.iso.QRCode",
+        "string_value": "victim-ea9966b00652478895a0dd7bc69370e7"
+      },
+      "old_scan": {
+        "pid": 499,
+        "session_id": "A4989AD3-52A7-4A26-A730-9E26E4D41D9A",
+        "monotonic_ns": 144204419000,
+        "running": true
+      },
+      "old_presentation": {
+        "ok": true,
+        "role": "qr",
+        "streaming": true,
+        "generation": "qr-ccebde9648704339be94a2b7e2bb24f8",
+        "presentation_id": "19B9ED27-333B-42F1-9F27-107E3BC561EE",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "semantics": "presentation_frame_copied",
+          "libvcam_observed_count": 129,
+          "vphoned_published_at_ns": 144071878000,
+          "libvcam_observed_at_ns": 144072093000,
+          "generation": "qr-ccebde9648704339be94a2b7e2bb24f8",
+          "vphoned_published_frame_index": 129,
+          "libvcam_observed_frame_index": 129,
+          "presentation_id": "19B9ED27-333B-42F1-9F27-107E3BC561EE"
+        }
+      },
+      "camera_after_sigkill": {
+        "ok": true,
+        "role": "qr",
+        "streaming": true,
+        "generation": "qr-ccebde9648704339be94a2b7e2bb24f8",
+        "presentation_id": "19B9ED27-333B-42F1-9F27-107E3BC561EE",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "libvcam_observed_count": 130,
+          "vphoned_published_at_ns": 144203419000,
+          "vphoned_published_frame_index": 130,
+          "semantics": "presentation_frame_copied",
+          "presentation_id": "19B9ED27-333B-42F1-9F27-107E3BC561EE",
+          "generation": "qr-ccebde9648704339be94a2b7e2bb24f8",
+          "libvcam_observed_frame_index": 130,
+          "libvcam_observed_at_ns": 144203619000
+        }
+      },
+      "first_status": {
+        "source": "image",
+        "role": "qr",
+        "streaming": true,
+        "presentation_id": "19B9ED27-333B-42F1-9F27-107E3BC561EE"
+      },
+      "neutral_before_open": {
+        "ok": true,
+        "role": "neutral",
+        "streaming": true,
+        "generation": "neutral-e09190c29265",
+        "presentation_id": "F0B924E0-4F43-4422-8FD5-C91E7B68CA5A",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "libvcam_observed_count": 152,
+          "vphoned_published_at_ns": 146936416000,
+          "vphoned_published_frame_index": 152,
+          "semantics": "presentation_frame_copied",
+          "presentation_id": "F0B924E0-4F43-4422-8FD5-C91E7B68CA5A",
+          "generation": "neutral-e09190c29265",
+          "libvcam_observed_frame_index": 152,
+          "libvcam_observed_at_ns": 146936596000
+        }
+      },
+      "receipt_return_host_ns": 1558462654190875,
+      "open_request_host_ns": 1558462654583500,
+      "new_scan": {
+        "pid": 526,
+        "session_id": "2223797B-6F48-43AB-9AA0-387C3A0317ED",
+        "monotonic_ns": 147162914000,
+        "running": true
+      },
+      "observation_end": {
+        "pid": 526,
+        "session_id": "2223797B-6F48-43AB-9AA0-387C3A0317ED",
+        "monotonic_ns": 152178803000,
+        "running": true
+      },
+      "callbacks_before_new_code": [],
+      "new_value": "recover-73ddf54c855a499daa322cdcaa8c59b4",
+      "new_callbacks": [
+        {
+          "monotonic_ns": 152573249000,
+          "session_id": "2223797B-6F48-43AB-9AA0-387C3A0317ED",
+          "type": "org.iso.QRCode",
+          "string_value": "recover-73ddf54c855a499daa322cdcaa8c59b4"
+        }
+      ]
+    },
+    {
+      "case": "warm-2",
+      "old_process": 68622,
+      "signal_exit_code": -9,
+      "new_process": 68630,
+      "old_value": "victim-74b719d4717b4a4d94162fa5eee24725",
+      "old_callback": {
+        "monotonic_ns": 153771479000,
+        "session_id": "2223797B-6F48-43AB-9AA0-387C3A0317ED",
+        "type": "org.iso.QRCode",
+        "string_value": "victim-74b719d4717b4a4d94162fa5eee24725"
+      },
+      "old_scan": {
+        "pid": 526,
+        "session_id": "2223797B-6F48-43AB-9AA0-387C3A0317ED",
+        "monotonic_ns": 153771490000,
+        "running": true
+      },
+      "old_presentation": {
+        "ok": true,
+        "role": "qr",
+        "streaming": true,
+        "generation": "qr-a6864885343c47d19afae2d7a0edc480",
+        "presentation_id": "D869B11B-B294-4091-952D-909F1E360956",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "libvcam_observed_count": 201,
+          "vphoned_published_at_ns": 153624542000,
+          "vphoned_published_frame_index": 201,
+          "semantics": "presentation_frame_copied",
+          "presentation_id": "D869B11B-B294-4091-952D-909F1E360956",
+          "generation": "qr-a6864885343c47d19afae2d7a0edc480",
+          "libvcam_observed_frame_index": 201,
+          "libvcam_observed_at_ns": 153624757000
+        }
+      },
+      "camera_after_sigkill": {
+        "ok": true,
+        "role": "qr",
+        "streaming": true,
+        "generation": "qr-a6864885343c47d19afae2d7a0edc480",
+        "presentation_id": "D869B11B-B294-4091-952D-909F1E360956",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "semantics": "presentation_frame_copied",
+          "libvcam_observed_count": 202,
+          "vphoned_published_at_ns": 153755232000,
+          "libvcam_observed_at_ns": 153755514000,
+          "generation": "qr-a6864885343c47d19afae2d7a0edc480",
+          "vphoned_published_frame_index": 202,
+          "libvcam_observed_frame_index": 202,
+          "presentation_id": "D869B11B-B294-4091-952D-909F1E360956"
+        }
+      },
+      "first_status": {
+        "source": "image",
+        "role": "qr",
+        "streaming": true,
+        "presentation_id": "D869B11B-B294-4091-952D-909F1E360956"
+      },
+      "neutral_before_open": {
+        "ok": true,
+        "role": "neutral",
+        "streaming": true,
+        "generation": "neutral-4251744c6555",
+        "presentation_id": "9769D74F-FCF6-4A4A-B2E9-B8D1CF177E80",
+        "protocol_version": 3,
+        "transport_receipt": {
+          "semantics": "presentation_frame_copied",
+          "libvcam_observed_count": 206,
+          "vphoned_published_at_ns": 154194228000,
+          "libvcam_observed_at_ns": 154194444000,
+          "generation": "neutral-4251744c6555",
+          "vphoned_published_frame_index": 206,
+          "libvcam_observed_frame_index": 206,
+          "presentation_id": "9769D74F-FCF6-4A4A-B2E9-B8D1CF177E80"
+        }
+      },
+      "receipt_return_host_ns": 1558469917551083,
+      "open_request_host_ns": 1558469917969750,
+      "new_scan": {
+        "pid": 526,
+        "session_id": "65A8442A-D2F6-4F0C-B700-B88FC4BCE937",
+        "monotonic_ns": 154487982000,
+        "running": true
+      },
+      "observation_end": {
+        "pid": 526,
+        "session_id": "65A8442A-D2F6-4F0C-B700-B88FC4BCE937",
+        "monotonic_ns": 159496897000,
+        "running": true
+      },
+      "callbacks_before_new_code": [],
+      "new_value": "recover-5bc1edce56c140cebe0aa26af3dcafac",
+      "new_callbacks": [
+        {
+          "monotonic_ns": 159770862000,
+          "session_id": "65A8442A-D2F6-4F0C-B700-B88FC4BCE937",
+          "type": "org.iso.QRCode",
+          "string_value": "recover-5bc1edce56c140cebe0aa26af3dcafac"
+        }
+      ]
+    }
+  ]
+}

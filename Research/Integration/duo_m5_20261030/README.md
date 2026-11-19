@@ -138,6 +138,21 @@ AutoPhone 独立分支提交 `04f35624a`。生产入口 `scan_duty_camera` 调�
 
 相关回归覆盖 `test_duty_via_camera`、`test_live_duty_adapters`、`test_upstream_media`、`test_platform_operation_scan_camera`、`test_assignment_cancel_cleanup`、`test_assignment_cancel_quiesce`、`test_stage_guard` 和 `test_upstream_wire`。pytest 通过 268 项，1 项 PostgreSQL 集成测试因未配置测试 DSN 跳过。改动文件通过 Ruff。最终实测见[停流请求、复制回执和应用回调](autophone-scan-exit-20261119.json)，原始记录在本工作树的 `.build/duo-camera-exit.Kl3W9q/final/`。
 
+### 2026-11-19 AutoPhone 投递二维码后被强杀
+
+在独立 VM `duo-panel-geometry-20261119` 上使用已能启动的 `bb533bd7` 宿主、`2bfcd9ee` 客体和 `04f35624a` AutoPhone 客户端。每组均启动独立的 AutoPhone 子进程，通过正式 `DutyStateController.scan` 投递本轮随机二维码。客体测试应用的 AVFoundation 委托确认读到该码后，父进程向该子进程发送 `SIGKILL` 并等待退出，四次子进程返回码均为 `-9`。此时宿主仍报告原二维码的 `generation`、`presentation_id` 和 `streaming=true`。
+
+随后以新 AutoPhone 进程重新获得同一把测试设备锁，调用同一扫码流程。使用扫码测试应用代替业务应用；打开扫码页对应重建实际采集会话或启动该应用。分别在宿主单调时钟上记录中性帧请求返回与打开扫码页请求，在客体时钟上记录新会话的全部扫码回调。
+
+| 强杀后、下次扫码前的客体状态 | 重复次数 | 打开扫码页之前取得中性帧 v3 复制回执 | 新会话读到旧码 | 随后读到新码 |
+| --- | --- | --- | --- | --- |
+| 保留原应用进程，下次扫码时重建会话 | 2 | 2/2 | 0/2 | 2/2 |
+| 关闭原应用，下次扫码时启动新应用进程 | 2 | 2/2 | 0/2 | 2/2 |
+
+四组均观察到原二维码仍在投递，再收到与新中性呈现身份匹配的 `presentation_frame_copied` 回执，随后才调用 `open_scan_entry`。打开后各观察至少 5 秒，期间无 QR 回调，再经正式扫码流程投递新码，四个新会话均读到本轮新值。此次未复现旧码读取，未修改生产代码。结束时摄像头为 `off`、末帧为 `neutral`，已卸载测试应用、恢复锁屏并正常关闭 VM。新 Duo 宿主内外屏无损截图仍待验证。
+
+可运行 `node Research/Integration/duo_m5_20261030/Regression/verify-scan-sigkill.mjs` 复核[四组进程退出、回执时序与应用回调](autophone-scan-sigkill-20261119.json)。逐请求记录位于本工作树的 `.build/duo-scan-kill.ka7DxA/`。AutoPhone 的 `test_duty_via_camera.py`、`test_live_duty_adapters.py` 和 `test_upstream_media.py` 共 112 项通过。
+
 ## Inputs
 
 | Input | Ref | Commit |
