@@ -120,6 +120,24 @@ Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用
 
 运行 `node Research/Integration/duo_m5_20261030/Regression/verify-camera-session-callbacks.mjs` 可复核[8 组实测数据](autophone-camera-session-20261119.json)中的会话标识、回执、观察时长及阳性对照。前轮循环视频证据复核、宿主摄像头自动化回归、22 项元数据检查和像素复制回归均通过。完整运行文件位于本工作树的 `.build/duo-camera-session.oxBHeu/`。
 
+### 2026-11-19 AutoPhone 扫码退出清理
+
+AutoPhone 独立分支提交 `04f35624a`。生产入口 `scan_duty_camera` 调用 `DutyStateController.scan`。正常返回、协作取消和读取扫码结果时抛出异常均经过 `VirtualCamera.session` 的清理，随后关闭扫码页。旧实现即使中性帧覆盖失败，也会继续尝试停止当前画面。
+
+修复后，AutoPhone 对本次持有的 `generation` 和 `presentation_id` 请求 `camera_stop(policy: neutral)`，核对新中性呈现的 v3 发布与复制回执，再以该中性呈现的身份请求 `keep_last`，并核对 `off` 和 `role=neutral`。回执缺失、版本不符或呈现身份不符时不发最终停流请求。正常返回路径遇到摄像头清理失败会报告阻断。协作取消时，已持有呈现的释放仍经过目标套接字、阶段、租约和 fencing 检查。旧 v2 客体可尝试覆盖中性帧，但无法提供本轮要求的 v3 确认。
+
+使用上一轮已能启动的宿主、独立 Duo VM 和同一客体构建，通过正式扫码控制器投递合成二维码。扫码应用实际运行在客体内。测试夹具提供业务状态与取消触发点，使用真实 Assignment 取消、StageGuard 和 DeviceWriteFence 代码，本地模拟控制面租约应答。异常组在应用读到二维码后抛出 `RuntimeError`。本轮未执行线上业务，也未模拟宿主断电或强制终止 AutoPhone 进程。
+
+| 扫码退出 | 同进程重建会话 | 重启应用 | 退出结果 |
+| --- | --- | --- | --- |
+| 正常结束 | 0 次旧码回调 | 0 次旧码回调 | 正常返回 |
+| 协作取消 | 0 次旧码回调 | 0 次旧码回调 | 保留 `AssignmentCancelled` |
+| 异常退出 | 0 次旧码回调 | 0 次旧码回调 | 保留注入的 `RuntimeError` |
+
+最终代码的 6 组均先取得中性帧复制回执，再确认停流。每个新会话均观察至少 5 秒，此后投递的随机对照码均被同一会话读回。摄像头最终为 `off`、`neutral`，已卸载测试应用、恢复锁屏并关闭 VM。新宿主内外屏无损截图继续待验证。
+
+相关回归覆盖 `test_duty_via_camera`、`test_live_duty_adapters`、`test_upstream_media`、`test_platform_operation_scan_camera`、`test_assignment_cancel_cleanup`、`test_assignment_cancel_quiesce`、`test_stage_guard` 和 `test_upstream_wire`。pytest 通过 268 项，1 项 PostgreSQL 集成测试因未配置测试 DSN 跳过。改动文件通过 Ruff。最终实测见[停流请求、复制回执和应用回调](autophone-scan-exit-20261119.json)，原始记录在本工作树的 `.build/duo-camera-exit.Kl3W9q/final/`。
+
 ## Inputs
 
 | Input | Ref | Commit |
