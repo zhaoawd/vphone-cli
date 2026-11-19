@@ -153,6 +153,20 @@ AutoPhone 独立分支提交 `04f35624a`。生产入口 `scan_duty_camera` 调�
 
 可运行 `node Research/Integration/duo_m5_20261030/Regression/verify-scan-sigkill.mjs` 复核[四组进程退出、回执时序与应用回调](autophone-scan-sigkill-20261119.json)。逐请求记录位于本工作树的 `.build/duo-scan-kill.ka7DxA/`。AutoPhone 的 `test_duty_via_camera.py`、`test_live_duty_adapters.py` 和 `test_upstream_media.py` 共 112 项通过。
 
+### 2026-11-19 强杀恢复时中性帧回执超时或仍指向旧呈现
+
+继续使用独立 Duo VM `duo-panel-geometry-20261119`、发布宿主 `bb533bd7` 和客体构建 `2bfcd9ee`。各组均在客体测试应用读到随机码后强杀投递该码的 AutoPhone 子进程，核对退出码为 `-9`，且宿主仍在投递同一二维码。新进程通过本地测试套接字调用真实摄像头接口。测试转发器在收到真实宿主回执后延迟或替换响应，让正式 AutoPhone UDS 解码器与扫码控制器处理故障。超时组使用 1.5 秒的客户端时限。此处验证的是客户端收到异常回执时的行为；客体实际完成了中性帧复制。
+
+| 中性帧故障 | AutoPhone `04f35624a` 的结果 | 修复后开页次数（保留应用／重启应用） |
+| --- | --- | --- |
+| 回执超过客户端时限 | 阻止开页 | 0/1、0/1 |
+| 返回本次呈现信息，但复制回执取自上一枚二维码 | 阻止开页 | 0/1、0/1 |
+| 外层和复制回执均返回新 `generation`，两处 `presentation_id` 却沿用旧码的 ID | 错误打开扫码页并投递新码 | 0/1、0/1 |
+
+AutoPhone 独立提交 `32a9e6077` 在覆盖已知呈现时，将中性帧 v3 回执与覆盖前的呈现 ID 比对。被拒绝的 ID 也不能用于清理时确认停流。修复后 6 组故障均在 `open_scan_entry` 前阻断，也未投递新二维码或发出 `keep_last`。撤除故障后，6 次重试均先收到与本次新中性呈现绑定的 v3 复制回执，再打开扫码页。每个新会话均观察至少 5 秒，期间没有 QR 回调，随后全部读到当次新的随机码。最终摄像头为 `off`、末帧为 `neutral`。测试应用已卸载，VM 已恢复锁屏并正常关机。新 Duo 宿主截图仍待验证。
+
+比较修复前后结果可查看[故障与重试记录](autophone-scan-receipt-fault-20261119.json)。在该工作树运行 `node Research/Integration/duo_m5_20261030/Regression/verify-scan-receipt-fault.mjs .build/duo-receipt-fault.AhTt9j` 可用原始日志复核并重新生成记录。AutoPhone 相关 pytest 回归通过 271 项，1 项 PostgreSQL 测试因未配置测试 DSN 跳过。改动文件通过 Ruff。
+
 ## Inputs
 
 | Input | Ref | Commit |
