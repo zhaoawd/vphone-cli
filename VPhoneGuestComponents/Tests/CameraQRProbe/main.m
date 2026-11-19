@@ -1,5 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
+#import <time.h>
 #import <unistd.h>
 
 @interface QRScene : UIResponder <UIWindowSceneDelegate, AVCaptureMetadataOutputObjectsDelegate>
@@ -7,9 +8,20 @@
 @property(nonatomic, strong) AVCaptureSession *session;
 @property(nonatomic, strong) dispatch_queue_t captureQueue;
 @property(nonatomic, copy) NSString *deviceID;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *events;
+@property(nonatomic, strong) dispatch_source_t heartbeat;
 @end
 
 @implementation QRScene
+- (void)writeJournal {
+    NSDictionary *journal = @{
+        @"events": self.events, @"pid": @(getpid()), @"running": @(self.session.isRunning),
+        @"monotonic_ns": @(clock_gettime_nsec_np(CLOCK_MONOTONIC))
+    };
+    NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:journal options:0 error:nil];
+    [data writeToURL:[docs URLByAppendingPathComponent:@"journal.json"] atomically:YES];
+}
 - (void)record:(NSString *)state details:(NSDictionary *)details {
     NSMutableDictionary *report = [details mutableCopy];
     report[@"state"] = state;
@@ -51,6 +63,12 @@
     output.metadataObjectTypes = @[AVMetadataObjectTypeQRCode];
     [self.session startRunning];
     [self record:@"ready" details:@{@"running": @(self.session.isRunning)}];
+    self.events = [NSMutableArray new];
+    self.heartbeat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, self.captureQueue);
+    dispatch_source_set_timer(self.heartbeat, DISPATCH_TIME_NOW, NSEC_PER_SEC / 4, NSEC_PER_MSEC * 20);
+    __weak QRScene *weakSelf = self;
+    dispatch_source_set_event_handler(self.heartbeat, ^{ [weakSelf writeJournal]; });
+    dispatch_resume(self.heartbeat);
 }
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
@@ -69,11 +87,17 @@
 }
 - (void)captureOutput:(AVCaptureOutput *)output didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)objects
        fromConnection:(AVCaptureConnection *)connection {
+    NSNumber *received = @(clock_gettime_nsec_np(CLOCK_MONOTONIC));
     for (AVMetadataObject *object in objects) {
         if (![object.type isEqualToString:AVMetadataObjectTypeQRCode] ||
             ![object isKindOfClass:AVMetadataMachineReadableCodeObject.class]) continue;
         NSString *value = ((AVMetadataMachineReadableCodeObject *)object).stringValue;
-        if (value) [self record:@"callback" details:@{@"type":object.type, @"string_value":value}];
+        if (value) {
+            NSDictionary *event = @{@"type":object.type, @"string_value":value, @"monotonic_ns":received};
+            [self.events addObject:event];
+            [self writeJournal];
+            [self record:@"callback" details:event];
+        }
     }
 }
 @end

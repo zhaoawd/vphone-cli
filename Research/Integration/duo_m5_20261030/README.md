@@ -90,6 +90,21 @@ Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用
 
 验收结束时定位源为 `off`，定位服务恢复到原先的关闭状态，VM 正常关机。各次回读与错误响应见[流式定位实测数据](autophone-stream-live-20261119.json)。完整记录在本工作树的 `.build/duo-stream-live.D8LuuE/stream.json`。
 
+### 2026-11-19 循环视频、切码与停止后的回调
+
+在独立 VM `duo-panel-geometry-20261119` 中完成两轮整机验收。每轮重新启动扫码测试应用并生成五个随机值。宿主取自 `autophone/release@bb533bd7`，客体三个构建产物的 SHA-256 均与 Duo `2bfcd9ee` 一致。AutoPhone `9d50b4f8b` 通过 VM 套接字调用 `camera_present/status/stop`。测试应用在串行委托队列记录每次 QR 回调，同时每 250 ms 更新运行状态和客体单调时钟。回调和帧复制时间均使用客体 `CLOCK_MONOTONIC`。
+
+| 操作 | 两轮实测结果 |
+| --- | --- |
+| 呈现循环视频 | 2 秒 H.264，1280×720，30 FPS，前后各 1 秒分别显示 A 和 B。每轮仅呈现一次，应用均依次收到 A、B、A、B、A。两次状态查询按同一 `generation` 和 `presentation_id` 返回 v3 复制回执。第一轮发布与复制帧序号均从 2 增至 128，第二轮均从 281 增至 406。 |
+| 从视频切换到静态码 C，再切到 D | 两次切换均收到对应新码。从各次新呈现的客体复制回执时间起，应用日志中没有更早的码。C、D 各保持至少 4 秒。 |
+| D 上调用 `camera_stop(policy: neutral)` | 新的中性帧取得复制回执；覆盖期间和随后 `keep_last` 停流后的观察窗口各约 5 秒，应用无新增回调。再次呈现 E，原应用进程收到 E。 |
+| E 上直接调用 `camera_stop(policy: keep_last)` | 两轮均返回 `streaming=false`、`role=qr`、`guest_frame_cleared=false`。测试应用持续运行，约 5 秒内无新增回调。这一结果仅覆盖已收到过 E 且持续运行的扫码会话。 |
+
+两轮的完整应用回调序列均为 A、B、A、B、A、C、D、E。验收后均以白色中性帧覆盖末帧并停止，最终 `source=off`、`role=neutral`。已卸载测试应用、恢复锁屏并正常关闭 VM。新构建的 Duo 宿主内外屏无损截图继续待验证。
+
+可运行 `node Research/Integration/duo_m5_20261030/Regression/verify-camera-loop-callbacks.mjs` 重新核对两轮[整机回执和应用日志](autophone-camera-loop-20261119.json)。完整会话文件位于本工作树的 `.build/duo-camera-loop.UFEn0D/`。宿主 `run-camera-automation-tests.zsh` 通过。另运行 `make -C VPhoneGuestComponents test-camfix-metadata test-vcam-copy-receipt`，沙箱内的元数据测试出现 18 项失败；同一命令在宿主环境重跑后，22 项元数据检查及像素复制回归均通过。沙箱内失败的原因未查明。
+
 ## Inputs
 
 | Input | Ref | Commit |

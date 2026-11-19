@@ -1,0 +1,676 @@
+{
+  "date": "2026-11-19",
+  "vm": "duo-panel-geometry-20261119",
+  "host_worktree_commit": "bb533bd7",
+  "guest_build_commit": "2bfcd9ee",
+  "autophone_commit": "9d50b4f8b",
+  "guest_sha256": {
+    "vphoned": "d35c6a6674d7f9ea03f3e4518f27bcd051411343b497616e06fc6f849b443c15",
+    "libcamfix.dylib": "d9cbbf4ccf3de95b2f6bec2c7fbfa86b8e7e0c44f8e9bc04b87db381aae50bba",
+    "libvcamcaptured.dylib": "efe9905df1506205effae36ead44a9e5be74ce2b4bcea707c718e58929c2f0e3"
+  },
+  "runs": [
+    {
+      "clip": {
+        "codec_name": "h264",
+        "width": 1280,
+        "height": 720,
+        "avg_frame_rate": "30/1",
+        "duration": "2.000000",
+        "nb_frames": "60"
+      },
+      "inputs": {
+        "A": "duo-loop:A:9c9643bef9d54193bbedda75e43b1134",
+        "B": "duo-loop:B:ccf0fd2a237a41a7bff484ba6cabf528",
+        "C": "duo-loop:C:780404696eb242bc9ac84f17a3ce01ad",
+        "D": "duo-loop:D:13515fef1beb485288b08b3e73de5f5d",
+        "E": "duo-loop:E:1a4da064eb714fdfb0f2bf9ff0ebd43e"
+      },
+      "responses": {
+        "video": {
+          "role": "qr",
+          "transport_receipt": {
+            "semantics": "presentation_frame_copied",
+            "vphoned_published_at_ns": 155595275000,
+            "libvcam_observed_count": 2,
+            "presentation_id": "CB8A6D52-DD0F-42F3-96AF-C7861E365F6E",
+            "generation": "duo-loop-a172af2cd78d4dfc86c7956f51f9b73b",
+            "libvcam_observed_at_ns": 155595817000,
+            "vphoned_published_frame_index": 2,
+            "libvcam_observed_frame_index": 2
+          },
+          "presentation_id": "CB8A6D52-DD0F-42F3-96AF-C7861E365F6E",
+          "source": "videoFile",
+          "streaming": true,
+          "generation": "duo-loop-a172af2cd78d4dfc86c7956f51f9b73b",
+          "protocol_version": 3
+        },
+        "video_first": {
+          "role": "qr",
+          "transport_receipt": {
+            "libvcam_observed_frame_index": 2,
+            "semantics": "presentation_frame_copied",
+            "libvcam_observed_at_ns": 155595817000,
+            "libvcam_observed_count": 2,
+            "generation": "duo-loop-a172af2cd78d4dfc86c7956f51f9b73b",
+            "presentation_id": "CB8A6D52-DD0F-42F3-96AF-C7861E365F6E",
+            "vphoned_published_frame_index": 2,
+            "vphoned_published_at_ns": 155595275000
+          },
+          "presentation_id": "CB8A6D52-DD0F-42F3-96AF-C7861E365F6E",
+          "source": "videoFile",
+          "streaming": true,
+          "generation": "duo-loop-a172af2cd78d4dfc86c7956f51f9b73b",
+          "protocol_version": 3
+        },
+        "video_later": {
+          "transport_receipt": {
+            "semantics": "presentation_frame_copied",
+            "vphoned_published_at_ns": 159862090000,
+            "libvcam_observed_count": 128,
+            "presentation_id": "CB8A6D52-DD0F-42F3-96AF-C7861E365F6E",
+            "generation": "duo-loop-a172af2cd78d4dfc86c7956f51f9b73b",
+            "libvcam_observed_at_ns": 159862323000,
+            "vphoned_published_frame_index": 128,
+            "libvcam_observed_frame_index": 128
+          },
+          "generation": "duo-loop-a172af2cd78d4dfc86c7956f51f9b73b",
+          "source": "videoFile",
+          "role": "qr",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "CB8A6D52-DD0F-42F3-96AF-C7861E365F6E"
+        },
+        "C": {
+          "transport_receipt": {
+            "libvcam_observed_frame_index": 129,
+            "semantics": "presentation_frame_copied",
+            "libvcam_observed_at_ns": 159887806000,
+            "libvcam_observed_count": 129,
+            "generation": "duo-loop-6eac611c05e14ec19082c995af83c302",
+            "presentation_id": "3E750E3A-F307-4BA1-8F14-A2F4C17D86DA",
+            "vphoned_published_frame_index": 129,
+            "vphoned_published_at_ns": 159887524000
+          },
+          "generation": "duo-loop-6eac611c05e14ec19082c995af83c302",
+          "source": "image",
+          "role": "qr",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "3E750E3A-F307-4BA1-8F14-A2F4C17D86DA"
+        },
+        "D": {
+          "transport_receipt": {
+            "semantics": "presentation_frame_copied",
+            "vphoned_published_at_ns": 164094330000,
+            "libvcam_observed_count": 180,
+            "presentation_id": "307944AE-E3EA-4049-A79E-98C47C0AAF68",
+            "generation": "duo-loop-d6c0439274144fe09c504a59d2a7abcf",
+            "libvcam_observed_at_ns": 164094610000,
+            "vphoned_published_frame_index": 180,
+            "libvcam_observed_frame_index": 180
+          },
+          "generation": "duo-loop-d6c0439274144fe09c504a59d2a7abcf",
+          "source": "image",
+          "role": "qr",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "307944AE-E3EA-4049-A79E-98C47C0AAF68"
+        },
+        "neutral": {
+          "transport_receipt": {
+            "semantics": "presentation_frame_copied",
+            "vphoned_published_at_ns": 168427275000,
+            "libvcam_observed_count": 232,
+            "presentation_id": "3DFC71D2-B3CB-4C10-AF02-63D3419C89A8",
+            "generation": "F4BD2996-C257-4981-8C13-2F2369923C99",
+            "libvcam_observed_at_ns": 168427490000,
+            "vphoned_published_frame_index": 232,
+            "libvcam_observed_frame_index": 232
+          },
+          "generation": "F4BD2996-C257-4981-8C13-2F2369923C99",
+          "source": "image",
+          "role": "neutral",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "3DFC71D2-B3CB-4C10-AF02-63D3419C89A8"
+        },
+        "neutral_status": {
+          "transport_receipt": {
+            "libvcam_observed_frame_index": 273,
+            "semantics": "presentation_frame_copied",
+            "libvcam_observed_at_ns": 173554601000,
+            "libvcam_observed_count": 273,
+            "generation": "F4BD2996-C257-4981-8C13-2F2369923C99",
+            "presentation_id": "3DFC71D2-B3CB-4C10-AF02-63D3419C89A8",
+            "vphoned_published_frame_index": 273,
+            "vphoned_published_at_ns": 173554364000
+          },
+          "generation": "F4BD2996-C257-4981-8C13-2F2369923C99",
+          "source": "image",
+          "role": "neutral",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "3DFC71D2-B3CB-4C10-AF02-63D3419C89A8"
+        },
+        "neutral_stopped": {
+          "generation": "",
+          "guest_frame_cleared": false,
+          "source": "off",
+          "role": "neutral",
+          "streaming": false,
+          "presentation_id": ""
+        },
+        "E": {
+          "transport_receipt": {
+            "semantics": "presentation_frame_copied",
+            "vphoned_published_at_ns": 178612893000,
+            "libvcam_observed_count": 275,
+            "presentation_id": "6B682DD1-651F-4F94-B294-254D4903A18B",
+            "generation": "duo-loop-fb01d2b170794194994f8daff0d78fba",
+            "libvcam_observed_at_ns": 178613168000,
+            "vphoned_published_frame_index": 275,
+            "libvcam_observed_frame_index": 275
+          },
+          "generation": "duo-loop-fb01d2b170794194994f8daff0d78fba",
+          "source": "image",
+          "role": "qr",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "6B682DD1-651F-4F94-B294-254D4903A18B"
+        },
+        "direct_stop": {
+          "generation": "",
+          "guest_frame_cleared": false,
+          "source": "off",
+          "role": "qr",
+          "streaming": false,
+          "presentation_id": ""
+        },
+        "cleanup_white": {
+          "transport_receipt": {
+            "libvcam_observed_frame_index": 279,
+            "semantics": "presentation_frame_copied",
+            "libvcam_observed_at_ns": 184206126000,
+            "libvcam_observed_count": 279,
+            "generation": "cleanup-a5647bb46d9a4ee9b0708fc567be5f1c",
+            "presentation_id": "C503410E-363F-4637-9D3C-9102D5E0EDAA",
+            "vphoned_published_frame_index": 279,
+            "vphoned_published_at_ns": 184205383000
+          },
+          "generation": "cleanup-a5647bb46d9a4ee9b0708fc567be5f1c",
+          "source": "image",
+          "role": "neutral",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "C503410E-363F-4637-9D3C-9102D5E0EDAA"
+        },
+        "cleanup_stop": {
+          "generation": "",
+          "guest_frame_cleared": false,
+          "source": "off",
+          "role": "neutral",
+          "streaming": false,
+          "presentation_id": ""
+        },
+        "final": {
+          "streaming": false,
+          "generation": "",
+          "source": "off",
+          "presentation_id": "",
+          "role": "neutral",
+          "protocol_version": 3
+        }
+      },
+      "journals": {
+        "initial": {
+          "time_ns": 155297974000,
+          "count": 0
+        },
+        "loop_repeated": {
+          "time_ns": 159805843000,
+          "count": 5
+        },
+        "C_seen": {
+          "time_ns": 160049952000,
+          "count": 6
+        },
+        "switched_start": {
+          "time_ns": 160049952000,
+          "count": 6
+        },
+        "switched_end": {
+          "time_ns": 164050962000,
+          "count": 6
+        },
+        "D_seen": {
+          "time_ns": 164204329000,
+          "count": 7
+        },
+        "D_active_start": {
+          "time_ns": 164204329000,
+          "count": 7
+        },
+        "D_active_end": {
+          "time_ns": 168300413000,
+          "count": 7
+        },
+        "neutral_active_start": {
+          "time_ns": 168300413000,
+          "count": 7
+        },
+        "neutral_active_end": {
+          "time_ns": 173549910000,
+          "count": 7
+        },
+        "after_neutral_stop_start": {
+          "time_ns": 173549910000,
+          "count": 7
+        },
+        "after_neutral_stop_end": {
+          "time_ns": 178551693000,
+          "count": 7
+        },
+        "E_seen": {
+          "time_ns": 178807619000,
+          "count": 8
+        },
+        "before_direct_stop": {
+          "time_ns": 178807619000,
+          "count": 8
+        },
+        "after_direct_stop_start": {
+          "time_ns": 178807619000,
+          "count": 8
+        },
+        "after_direct_stop_end": {
+          "time_ns": 184052334000,
+          "count": 8
+        }
+      },
+      "pid": 466,
+      "events": [
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:A:9c9643bef9d54193bbedda75e43b1134",
+          "monotonic_ns": 155768962000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:B:ccf0fd2a237a41a7bff484ba6cabf528",
+          "monotonic_ns": 156604265000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:A:9c9643bef9d54193bbedda75e43b1134",
+          "monotonic_ns": 157605397000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:B:ccf0fd2a237a41a7bff484ba6cabf528",
+          "monotonic_ns": 158603025000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:A:9c9643bef9d54193bbedda75e43b1134",
+          "monotonic_ns": 159805836000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:C:780404696eb242bc9ac84f17a3ce01ad",
+          "monotonic_ns": 160006137000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:D:13515fef1beb485288b08b3e73de5f5d",
+          "monotonic_ns": 164204322000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:E:1a4da064eb714fdfb0f2bf9ff0ebd43e",
+          "monotonic_ns": 178807612000
+        }
+      ],
+      "foreground_after": {
+        "name": "Duo QR Probe",
+        "pid": 466,
+        "source": "runningboard",
+        "bundle_id": "com.vphone.tests.duo-camera-qr",
+        "verified": true,
+        "ok": true
+      },
+      "video_sha256": "3e3e6d55d3ce54d2cea292e2d305c366efb143df026d08f2ad184318dd6689cb"
+    },
+    {
+      "clip": {
+        "codec_name": "h264",
+        "width": 1280,
+        "height": 720,
+        "avg_frame_rate": "30/1",
+        "duration": "2.000000",
+        "nb_frames": "60"
+      },
+      "inputs": {
+        "A": "duo-loop:A:9b37d7745ac54cd5ba438c9af298d192",
+        "B": "duo-loop:B:2cdbe010a5ed4406948fa7e85224bcac",
+        "C": "duo-loop:C:44033517699e436c9bed64297a523a78",
+        "D": "duo-loop:D:a698c42ab8a84272b4cf1e65148ddb94",
+        "E": "duo-loop:E:9293076949ba4159871bc0c4fc7cce42"
+      },
+      "responses": {
+        "video": {
+          "transport_receipt": {
+            "semantics": "presentation_frame_copied",
+            "vphoned_published_at_ns": 223851462000,
+            "libvcam_observed_count": 281,
+            "presentation_id": "C1242DDE-BE2D-4403-8A59-653EE17297BE",
+            "generation": "duo-loop-c6ba0d31d8864dc5b702c81884ef695e",
+            "libvcam_observed_at_ns": 223851674000,
+            "vphoned_published_frame_index": 281,
+            "libvcam_observed_frame_index": 281
+          },
+          "generation": "duo-loop-c6ba0d31d8864dc5b702c81884ef695e",
+          "source": "videoFile",
+          "role": "qr",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "C1242DDE-BE2D-4403-8A59-653EE17297BE"
+        },
+        "video_first": {
+          "transport_receipt": {
+            "libvcam_observed_frame_index": 281,
+            "semantics": "presentation_frame_copied",
+            "libvcam_observed_at_ns": 223851674000,
+            "libvcam_observed_count": 281,
+            "generation": "duo-loop-c6ba0d31d8864dc5b702c81884ef695e",
+            "presentation_id": "C1242DDE-BE2D-4403-8A59-653EE17297BE",
+            "vphoned_published_frame_index": 281,
+            "vphoned_published_at_ns": 223851462000
+          },
+          "generation": "duo-loop-c6ba0d31d8864dc5b702c81884ef695e",
+          "source": "videoFile",
+          "role": "qr",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "C1242DDE-BE2D-4403-8A59-653EE17297BE"
+        },
+        "video_later": {
+          "transport_receipt": {
+            "semantics": "presentation_frame_copied",
+            "vphoned_published_at_ns": 228085337000,
+            "libvcam_observed_count": 406,
+            "presentation_id": "C1242DDE-BE2D-4403-8A59-653EE17297BE",
+            "generation": "duo-loop-c6ba0d31d8864dc5b702c81884ef695e",
+            "libvcam_observed_at_ns": 228085649000,
+            "vphoned_published_frame_index": 406,
+            "libvcam_observed_frame_index": 406
+          },
+          "generation": "duo-loop-c6ba0d31d8864dc5b702c81884ef695e",
+          "source": "videoFile",
+          "role": "qr",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "C1242DDE-BE2D-4403-8A59-653EE17297BE"
+        },
+        "C": {
+          "transport_receipt": {
+            "libvcam_observed_frame_index": 408,
+            "semantics": "presentation_frame_copied",
+            "libvcam_observed_at_ns": 228207700000,
+            "libvcam_observed_count": 408,
+            "generation": "duo-loop-35b2e7ff61994a3593e743ba65fc27b7",
+            "presentation_id": "08130B2D-675C-48AC-8C96-9D8840FD1693",
+            "vphoned_published_frame_index": 408,
+            "vphoned_published_at_ns": 228207432000
+          },
+          "generation": "duo-loop-35b2e7ff61994a3593e743ba65fc27b7",
+          "source": "image",
+          "role": "qr",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "08130B2D-675C-48AC-8C96-9D8840FD1693"
+        },
+        "D": {
+          "transport_receipt": {
+            "semantics": "presentation_frame_copied",
+            "vphoned_published_at_ns": 232536471000,
+            "libvcam_observed_count": 460,
+            "presentation_id": "189FDC6A-A486-4EE4-ACC3-4A57B710D088",
+            "generation": "duo-loop-f2c77587755d4700850b333414cd72cc",
+            "libvcam_observed_at_ns": 232536818000,
+            "vphoned_published_frame_index": 460,
+            "libvcam_observed_frame_index": 460
+          },
+          "generation": "duo-loop-f2c77587755d4700850b333414cd72cc",
+          "source": "image",
+          "role": "qr",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "189FDC6A-A486-4EE4-ACC3-4A57B710D088"
+        },
+        "neutral": {
+          "transport_receipt": {
+            "semantics": "presentation_frame_copied",
+            "vphoned_published_at_ns": 237012504000,
+            "libvcam_observed_count": 514,
+            "presentation_id": "2AAB2D86-DB48-45B6-B677-AF2BC94B8037",
+            "generation": "C9E77533-000E-4A9D-99A3-71C425B21470",
+            "libvcam_observed_at_ns": 237012726000,
+            "vphoned_published_frame_index": 514,
+            "libvcam_observed_frame_index": 514
+          },
+          "generation": "C9E77533-000E-4A9D-99A3-71C425B21470",
+          "source": "image",
+          "role": "neutral",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "2AAB2D86-DB48-45B6-B677-AF2BC94B8037"
+        },
+        "neutral_status": {
+          "transport_receipt": {
+            "libvcam_observed_frame_index": 555,
+            "semantics": "presentation_frame_copied",
+            "libvcam_observed_at_ns": 242140575000,
+            "libvcam_observed_count": 555,
+            "generation": "C9E77533-000E-4A9D-99A3-71C425B21470",
+            "presentation_id": "2AAB2D86-DB48-45B6-B677-AF2BC94B8037",
+            "vphoned_published_frame_index": 555,
+            "vphoned_published_at_ns": 242140259000
+          },
+          "generation": "C9E77533-000E-4A9D-99A3-71C425B21470",
+          "source": "image",
+          "role": "neutral",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "2AAB2D86-DB48-45B6-B677-AF2BC94B8037"
+        },
+        "neutral_stopped": {
+          "generation": "",
+          "guest_frame_cleared": false,
+          "source": "off",
+          "role": "neutral",
+          "streaming": false,
+          "presentation_id": ""
+        },
+        "E": {
+          "transport_receipt": {
+            "semantics": "presentation_frame_copied",
+            "vphoned_published_at_ns": 247554278000,
+            "libvcam_observed_count": 556,
+            "presentation_id": "308DE0ED-595D-49CC-9C5D-B9385EC76016",
+            "generation": "duo-loop-491507529f794ca5a93f266d84acb9bb",
+            "libvcam_observed_at_ns": 247554504000,
+            "vphoned_published_frame_index": 556,
+            "libvcam_observed_frame_index": 556
+          },
+          "generation": "duo-loop-491507529f794ca5a93f266d84acb9bb",
+          "source": "image",
+          "role": "qr",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "308DE0ED-595D-49CC-9C5D-B9385EC76016"
+        },
+        "direct_stop": {
+          "generation": "",
+          "guest_frame_cleared": false,
+          "source": "off",
+          "role": "qr",
+          "streaming": false,
+          "presentation_id": ""
+        },
+        "cleanup_white": {
+          "transport_receipt": {
+            "libvcam_observed_frame_index": 559,
+            "semantics": "presentation_frame_copied",
+            "libvcam_observed_at_ns": 253162165000,
+            "libvcam_observed_count": 559,
+            "generation": "cleanup-d2967160e1324ffdae76d2f2b396a020",
+            "presentation_id": "C56860FA-D08B-4F00-91D3-60DD4EE8F896",
+            "vphoned_published_frame_index": 559,
+            "vphoned_published_at_ns": 253161957000
+          },
+          "generation": "cleanup-d2967160e1324ffdae76d2f2b396a020",
+          "source": "image",
+          "role": "neutral",
+          "streaming": true,
+          "protocol_version": 3,
+          "presentation_id": "C56860FA-D08B-4F00-91D3-60DD4EE8F896"
+        },
+        "cleanup_stop": {
+          "generation": "",
+          "guest_frame_cleared": false,
+          "source": "off",
+          "role": "neutral",
+          "streaming": false,
+          "presentation_id": ""
+        },
+        "final": {
+          "streaming": false,
+          "generation": "",
+          "source": "off",
+          "presentation_id": "",
+          "role": "neutral",
+          "protocol_version": 3
+        }
+      },
+      "journals": {
+        "initial": {
+          "time_ns": 223692077000,
+          "count": 0
+        },
+        "loop_repeated": {
+          "time_ns": 228086020000,
+          "count": 5
+        },
+        "C_seen": {
+          "time_ns": 228284205000,
+          "count": 6
+        },
+        "switched_start": {
+          "time_ns": 228442735000,
+          "count": 6
+        },
+        "switched_end": {
+          "time_ns": 232443014000,
+          "count": 6
+        },
+        "D_seen": {
+          "time_ns": 232691165000,
+          "count": 7
+        },
+        "D_active_start": {
+          "time_ns": 232941219000,
+          "count": 7
+        },
+        "D_active_end": {
+          "time_ns": 236942827000,
+          "count": 7
+        },
+        "neutral_active_start": {
+          "time_ns": 237191669000,
+          "count": 7
+        },
+        "neutral_active_end": {
+          "time_ns": 242192676000,
+          "count": 7
+        },
+        "after_neutral_stop_start": {
+          "time_ns": 242441186000,
+          "count": 7
+        },
+        "after_neutral_stop_end": {
+          "time_ns": 247443201000,
+          "count": 7
+        },
+        "E_seen": {
+          "time_ns": 247705839000,
+          "count": 8
+        },
+        "before_direct_stop": {
+          "time_ns": 247705839000,
+          "count": 8
+        },
+        "after_direct_stop_start": {
+          "time_ns": 247942065000,
+          "count": 8
+        },
+        "after_direct_stop_end": {
+          "time_ns": 252942493000,
+          "count": 8
+        }
+      },
+      "pid": 532,
+      "events": [
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:A:9b37d7745ac54cd5ba438c9af298d192",
+          "monotonic_ns": 223888872000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:B:2cdbe010a5ed4406948fa7e85224bcac",
+          "monotonic_ns": 224883751000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:A:9b37d7745ac54cd5ba438c9af298d192",
+          "monotonic_ns": 225884138000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:B:2cdbe010a5ed4406948fa7e85224bcac",
+          "monotonic_ns": 226885820000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:A:9b37d7745ac54cd5ba438c9af298d192",
+          "monotonic_ns": 228086009000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:C:44033517699e436c9bed64297a523a78",
+          "monotonic_ns": 228284196000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:D:a698c42ab8a84272b4cf1e65148ddb94",
+          "monotonic_ns": 232689761000
+        },
+        {
+          "type": "org.iso.QRCode",
+          "string_value": "duo-loop:E:9293076949ba4159871bc0c4fc7cce42",
+          "monotonic_ns": 247705830000
+        }
+      ],
+      "foreground_after": {
+        "name": "Duo QR Probe",
+        "source": "runningboard",
+        "verified": true,
+        "bundle_id": "com.vphone.tests.duo-camera-qr",
+        "pid": 532,
+        "ok": true
+      },
+      "video_sha256": "ac7e985f8c427307da9191ef818a43a8b2d1a9ef7bc72112509925c58718879d"
+    }
+  ]
+}
