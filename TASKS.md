@@ -15,6 +15,8 @@ Duo 功能分支为 `duo-integration-20261030`。本地已纳入合并提交 `ea
 
 独立副本定向复现确认，第二次展开的内屏 IOSurface 在 PNG 编码前已为纯黑。黑色样本缺少与整屏同一合成帧的图层记录，具体图层仍未查明。标记轮中，235 ms 重复区间的 8 张 MOV 帧均呈现 LCD 提交 59，第一笔可见内屏页提交 61 在区间结束后，后续提交 68–70 已与 MOV 帧对应。独立副本已恢复普通组件并正常关机。[第二次展开定向复现](Research/Integration/duo_m5_20261030/OPENING_FRAME_ID_20261120.md)
 
+使用 `render_display_to_target` 的服务端渲染树对齐两轮黑色整屏读回。两轮排除 `SBWindowSceneAuxiliaryContentWindow` 后都恢复可见，前后完整快照仍全黑。同接口排除状态栏的对照仍全黑。确认辅助内容窗口遮挡这两次复现。日志在该窗口条目前截断，窗口为何输出黑色仍未查明，第 3 项继续待验收。[服务端合成与遮挡对照](Research/Integration/duo_m5_20261030/OPENING_RENDER_SERVER_20261120.md)
+
 单列待验证：使用新构建的 `vphone-vm` 直接启动独立 Duo VM，分别由 AutoPhone 采集内外屏无损 PNG。上次新宿主启动预检返回 `AMFI blocked`。既有宿主上的真实面板帧已通过尺寸及 PNG 哈希校验。见[面板截图复测](Research/Integration/duo_m5_20261030/README.md#duo-面板截图复测)。
 
 ## 2026-11-19 维护清单（合并前评估）
