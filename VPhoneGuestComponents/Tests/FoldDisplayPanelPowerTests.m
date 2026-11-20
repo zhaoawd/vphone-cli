@@ -151,6 +151,58 @@ static void testInnerAuxiliaryBackground(FoldSnapshotTransitionCoordinator *coor
     fixtureInnerScene = nil;
     CFRelease(dim.CGColor);
 }
+
+static void testInnerPrewarmDuringAwakeOpening(FoldSnapshotTransitionCoordinator *coordinator) {
+    FoldFixtureScene *innerScene = [FoldFixtureScene new];
+    FoldFixtureScene *coverScene = [FoldFixtureScene new];
+    fixtureInnerScene = innerScene;
+    fixtureCoverScene = coverScene;
+    FoldFixtureTransitionContext *context = [FoldFixtureTransitionContext new];
+    actualInner = NO;
+    vpInnerOwnedPanel = 0;
+    vpPrimaryWantedState = vpPrimaryAppliedState = 1;
+    vpInnerWantedState = vpInnerAppliedState = vpInnerShownState = 0;
+    vpHandoffHeld = NO;
+    vpInnerPrewarming = NO;
+    vpPanelOnAt = 0;
+    vpScreenBlankChangedAt = 0;
+
+    // Closing preflight does not prewarm the inner display.
+    context.swapTargetWindowScene = coverScene;
+    coordinator.preflight(context);
+    assert(!vpInnerPrewarming && vpInnerAppliedState == 0 && vpInnerShownState == 0);
+
+    // Awake opening preflight powers the virtual inner display without showing it yet.
+    context.swapTargetWindowScene = innerScene;
+    coordinator.preflight(context);
+    assert(vpInnerPrewarming && vpInnerAppliedState == 1 && vpInnerShownState == 0);
+
+    // Finishing without a swap turns prewarm and the inner display back off.
+    vpNativeContentModeDidChange(vpPanelHoldGeneration, YES);
+    assert(!vpInnerPrewarming && vpInnerAppliedState == 0 && vpInnerShownState == 0);
+
+    // Ownership swap clears prewarm, keeps the inner display lit, and marks it shown.
+    coordinator.preflight(context);
+    assert(vpInnerPrewarming && vpInnerAppliedState == 1 && vpInnerShownState == 0);
+    actualInner = YES;
+    vpApplyPanelStates(nil, nil);
+    assert(!vpInnerPrewarming && vpInnerOwnedPanel == 1 && vpInnerAppliedState == 1 && vpInnerShownState == 1);
+
+    // Panel-off or just-woken opening preflight does not prewarm.
+    actualInner = NO;
+    vpInnerOwnedPanel = 0;
+    vpInnerWantedState = vpInnerAppliedState = vpInnerShownState = 0;
+    vpPrimaryAppliedState = 0;
+    coordinator.preflight(context);
+    assert(!vpInnerPrewarming && vpInnerAppliedState == 0);
+    vpPrimaryAppliedState = 1;
+    vpPanelOnAt = NSProcessInfo.processInfo.systemUptime;
+    coordinator.preflight(context);
+    assert(!vpInnerPrewarming && vpInnerAppliedState == 0);
+    vpPanelOnAt = 0;
+    fixtureInnerScene = nil;
+    fixtureCoverScene = nil;
+}
 @interface FoldPowerControl : NSObject {
 @public unsigned int _display_id;
 }
@@ -366,6 +418,17 @@ static void testOpeningVeilUsesLastSubmittedPanelFrame(void) {
     id veil = [[hold valueForKey:@"sublayers"] lastObject];
     assert([veil valueForKey:@"contents"] == latest);
     assert(vpPanelHoldProbes[1] == spare && vpPanelHoldVeilSurface == (__bridge void *)latest);
+    // When a prewarmed inner page is already visible at swap, populate the inner host
+    // immediately and start the dissolve from 0.75 so the panel advances at swap.
+    atomic_store(&pageValue, 180);
+    vpRenderDisplayClients = renderFixturePage;
+    vpCrossfadePanelHoldSwap(YES);
+    assert([vpPanelHoldInnerHost valueForKey:@"contents"] != nil);
+    id fastVeil = [[hold valueForKey:@"sublayers"] lastObject];
+    id fastDissolve = ((id (*)(id, SEL, id))objc_msgSend)(fastVeil, sel_registerName("animationForKey:"), @"vpCloseDissolve");
+    assert(fastDissolve && [[fastDissolve valueForKey:@"fromValue"] isEqual:@0.75]);
+    assert(fabs([[fastDissolve valueForKey:@"duration"] doubleValue] - 0.45) < 1e-6);
+    vpRenderDisplayClients = NULL;
     vpReleasePanelHold(@"end opening veil fixture");
     notify_cancel(token);
 }
@@ -451,6 +514,7 @@ int main(void) { @autoreleasepool {
     assert([cloakView.backgroundColor isEqual:@"black"] && cloakView.alpha == 1.0);
     assert(vpShouldDeferEffectUntilReveal(nil, sel_registerName("_shouldDeferEffectUntilRevealForContext:"), nil));
     testInnerAuxiliaryBackground(snapshotCoordinator);
+    testInnerPrewarmDuringAwakeOpening(snapshotCoordinator);
     // Close swap isolates the departing surface into a veil layer that dissolves
     // across [swap .. didChange]; open swap removes lingering dissolve layers.
     Class layerClass = objc_getClass("CALayer");

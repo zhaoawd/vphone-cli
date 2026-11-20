@@ -34,13 +34,15 @@ static void vpPanelHoldFollowOwner(BOOL innerOwns);
 // and backboardd's touch routing follow the inner display's applied state.
 static IMP vpOriginalTransitionDisplayState;
 static id vpPrimaryStateControl, vpInnerStateControl;
-static long long vpPrimaryWantedState = 1, vpPrimaryAppliedState = 1, vpInnerWantedState, vpInnerAppliedState = -1;
+static long long vpPrimaryWantedState = 1, vpPrimaryAppliedState = 1, vpInnerWantedState, vpInnerAppliedState = -1, vpInnerShownState = -1;
 // Who owns the panel: 1 the inner display, 0 the cover, -1 not yet resolved.
 static int vpInnerOwnedPanel = -1;
-// The fold handoff (vpHoldHandoff).
-static BOOL vpHandoffHeld;
-static unsigned long vpHandoffGeneration;
+// The fold handoff (vpHoldHandoff) and awake-opening inner display prewarm.
+static BOOL vpHandoffHeld, vpInnerPrewarming;
+static unsigned long vpHandoffGeneration, vpInnerPrewarmGeneration;
 static void vpReleaseHandoff(NSString *reason);
+static BOOL vpPanelAwakeFoldEligible(void);
+static void vpSetInnerPrewarm(BOOL enabled);
 static void vpApplyPanelStates(id primaryCompletion, id innerCompletion);
 
 // The cover until the inner display is resolved and holds the primary content.
@@ -101,8 +103,9 @@ static void vpInstallPanelDark(void) {
         (void)token;
         vpScreenBlankChangedAt = NSProcessInfo.processInfo.systemUptime;
         if (vpScreenBlanked()) vpReleasePanelHold(@"screen blanked");
-        if (vpScreenBlanked() && vpHandoffHeld) {
+        if (vpScreenBlanked() && (vpHandoffHeld || vpInnerPrewarming)) {
             vpReleaseHandoff(@"screen blanked");
+            vpSetInnerPrewarm(NO);
             vpApplyPanelStates(nil, nil);
         }
         if (vpScreenBlanked() || !vpPrimaryAppliedState) return;
@@ -121,6 +124,7 @@ static void vpApplyPanelState(id control, long long state, long long *applied, i
     *applied = state;
     if (control == vpPrimaryStateControl) vpFollowPanelPower(state);
     if (control == vpPrimaryStateControl && !state) {
+        vpSetInnerPrewarm(NO);
         if (NSThread.isMainThread) vpReleasePanelHold(@"panel off");
         else dispatch_async(dispatch_get_main_queue(), ^{ vpReleasePanelHold(@"panel off"); });
     }
@@ -159,6 +163,7 @@ static void vpHoldHandoff(BOOL innerOwns) {
 static void vpUpdatePanelOwner(void) {
     BOOL innerOwns = vpInnerOwnsPanel();
     if (innerOwns == vpInnerOwnedPanel) return;
+    if (innerOwns) vpSetInnerPrewarm(NO);
     vpInnerOwnedPanel = innerOwns;
     vpFoldDisplayLog([NSString stringWithFormat:@"inner display: panel owned by the %@", innerOwns ? @"inner display" : @"cover"]);
     vpHoldHandoff(innerOwns);
@@ -170,12 +175,14 @@ static void vpApplyPanelStates(id primaryCompletion, id innerCompletion) {
     BOOL innerOwns = vpInnerOwnedPanel == 1;
     BOOL lit = (innerOwns ? vpInnerWantedState : vpPrimaryWantedState) || vpHandoffHeld;
     vpApplyPanelState(vpPrimaryStateControl, lit ? 1 : 0, &vpPrimaryAppliedState, primaryCompletion);
-    long long inner = innerOwns && lit ? 1 : 0;
-    BOOL changed = inner != vpInnerAppliedState;
+    long long inner = (innerOwns || (vpInnerPrewarming && vpPanelAwakeFoldEligible())) && lit ? 1 : 0;
     vpApplyPanelState(vpInnerStateControl, inner, &vpInnerAppliedState, innerCompletion);
+    long long shown = innerOwns && lit ? 1 : 0;
+    BOOL changed = shown != vpInnerShownState;
+    vpInnerShownState = shown;
     if (changed && vpInnerStateControl) {
-        if (NSThread.isMainThread) vpShowInnerDisplay(inner != 0);
-        else dispatch_async(dispatch_get_main_queue(), ^{ vpShowInnerDisplay(inner != 0); });
+        if (NSThread.isMainThread) vpShowInnerDisplay(shown != 0);
+        else dispatch_async(dispatch_get_main_queue(), ^{ vpShowInnerDisplay(shown != 0); });
     }
 }
 
@@ -189,7 +196,7 @@ static void vpAdoptInnerStateControl(void) {
         id control = vpReadObject(display, "stateControl");
         Method current = class_getInstanceMethod(object_getClass(control), sel_registerName("displayState"));
         if (!current || strcmp(method_getTypeEncoding(current), "q16@0:8") != 0) return;
-        vpInnerWantedState = vpInnerAppliedState =
+        vpInnerWantedState = vpInnerAppliedState = vpInnerShownState =
             ((long long (*)(id, SEL))objc_msgSend)(control, sel_registerName("displayState")) != 0;
         vpInnerStateControl = control;
         vpFoldDisplayLog([NSString stringWithFormat:@"inner display: adopted state %lld", vpInnerWantedState]);
@@ -241,6 +248,31 @@ static BOOL vpPanelAwakeFoldEligible(void) {
     return vpPrimaryAppliedState && now - vpPanelOnAt >= 1 && !vpScreenBlanked() && now - vpScreenBlankChangedAt >= 1;
 }
 
+// Power the virtual inner display during an awake opening's preflight so
+// backboardd renders its first page before the ownership swap, without
+// showing it on the primary scanout until the inner display owns the panel.
+static void vpSetInnerPrewarm(BOOL enabled) {
+    if (enabled) {
+        if (!vpPanelAwakeFoldEligible() || vpInnerOwnedPanel == 1) return;
+        BOOL wasPrewarming = vpInnerPrewarming;
+        vpInnerPrewarming = YES;
+        unsigned long generation = ++vpInnerPrewarmGeneration;
+        if (!wasPrewarming && vpFoldTraceEnabled())
+            vpFoldTrace(@"inner_prewarm", NULL, nil, @{@"owner": @(vpInnerOwnedPanel)});
+        vpAdoptInnerStateControl();
+        vpApplyPanelStates(nil, nil);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (generation != vpInnerPrewarmGeneration || !vpInnerPrewarming) return;
+            vpInnerPrewarming = NO;
+            vpApplyPanelStates(nil, nil);
+        });
+        return;
+    }
+    if (!vpInnerPrewarming) return;
+    vpInnerPrewarming = NO;
+    vpInnerPrewarmGeneration++;
+}
+
 static void vpApplyPanelOwner(void) {
     vpApplyPanelStates(nil, nil);
 }
@@ -257,10 +289,21 @@ static void vpFollowPanelOwner(void) {
 // display frames), and there the fade hides what the effect carries over from
 // the inner display (its Home Screen, sideways on the cover), so it stays for
 // a fold that starts with the panel off or just lit.
-static void vpSetFoldFadeToBlack(BOOL enabled) {
+static void vpSetFoldEffects(BOOL fadeToBlack, BOOL keepDimAndBlur) {
     id settings = ((id (*)(id, SEL))objc_msgSend)(objc_getClass("SBDeviceContinuousFoldInteractionDomain"), sel_registerName("rootSettings"));
+    if (!settings) return;
     SEL setFade = sel_registerName("setFadeToBlackEnabled:");
-    if ([settings respondsToSelector:setFade]) ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, setFade, enabled);
+    if ([settings respondsToSelector:setFade]) ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, setFade, fadeToBlack);
+    SEL dimSelectors[] = {
+        sel_registerName("setDimmingEnabled:"),
+        sel_registerName("setBlurEffectEnabled:"),
+        sel_registerName("setConeDimEnabled:"),
+        sel_registerName("setCylinderDimEnabled:"),
+    };
+    for (size_t i = 0; i < sizeof(dimSelectors) / sizeof(dimSelectors[0]); i++) {
+        if ([settings respondsToSelector:dimSelectors[i]])
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, dimSelectors[i], keepDimAndBlur);
+    }
 }
 
 static NSString *vpTransitionStyleName(id transitionCoordinator) {
@@ -279,7 +322,8 @@ static void vpFollowContentModeTransition(id self, SEL selector, id transitionCo
             @"coordinator": NSStringFromClass([transitionCoordinator class]), @"transition_style": style ?: @"unavailable"});
     }
     BOOL awake = vpPanelAwakeFoldEligible();
-    vpSetFoldFadeToBlack(!awake);
+    BOOL opening = vpInnerOwnedPanel != 1;
+    vpSetFoldEffects(!awake, !awake || !opening);
     if (awake) {
         vpHoldPanel();
         vpWatchNativePanelContent();
@@ -389,7 +433,10 @@ static void vpSnapshotHandleTransition(id self, SEL selector, id coordinator, id
         id strongSelf = weakSelf;
         if (strongSelf) vpClearSnapshotCloak(strongSelf);
         id target = vpReadObject(context, "swapTargetWindowScene");
-        if (target && target == vpSpringBoardWindowScene(YES)) vpClearInnerAuxiliaryBackground(target);
+        if (target && target == vpSpringBoardWindowScene(YES)) {
+            vpClearInnerAuxiliaryBackground(target);
+            vpSetInnerPrewarm(YES);
+        }
     });
 }
 
@@ -453,7 +500,7 @@ void vpInstallSharedPanel(void) {
     vpInstallContentModeOwnership();
     dispatch_async(dispatch_get_main_queue(), ^{ vpPrewarmPanelHoldContext(0); });
     vpFollowInnerPages();
-    vpSetFoldFadeToBlack(NO);
+    vpSetFoldEffects(NO, YES);
     vpFoldDisplayLog(@"inner display: shared scanout installed");
 }
 
@@ -1059,15 +1106,26 @@ static void vpClearPanelHoldVeils(id hold) {
     ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
 }
 
-static void vpAttachInnerHoldHost(id hold) {
+static BOOL vpAttachInnerHoldHost(id hold) {
     uint32_t hosted = vpInnerPagesContext();
     Class hostClass = objc_getClass("CALayer");
     CGSize innerPixels = vpInnerDisplayPixels();
     if (!hold || !hosted || !hostClass || innerPixels.width < 1 || innerPixels.height < 1 ||
         ![hold respondsToSelector:sel_registerName("bounds")] ||
-        ![hold respondsToSelector:sel_registerName("insertSublayer:atIndex:")]) return;
+        ![hold respondsToSelector:sel_registerName("insertSublayer:atIndex:")]) return NO;
     CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(hold, sel_registerName("bounds"));
-    if (bounds.size.width < 1 || bounds.size.height < 1) return;
+    if (bounds.size.width < 1 || bounds.size.height < 1) return NO;
+    void *initial = NULL;
+    if (vpRenderDisplayClients) {
+        void *surface = vpCreatePanelSurface(innerPixels);
+        if (surface) {
+            if (vpRenderDisplayClients(0, (__bridge CFStringRef)vpInnerDisplayName, 1, &hosted, surface, 0, 0) &&
+                vpSurfaceHasContent(surface))
+                initial = surface;
+            else
+                CFRelease(surface);
+        }
+    }
     BOOL turned = innerPixels.width > innerPixels.height;
     CGSize upright = turned ? CGSizeMake(innerPixels.height, innerPixels.width) : innerPixels;
     CGAffineTransform transform = CGAffineTransformConcat(
@@ -1083,17 +1141,22 @@ static void vpAttachInnerHoldHost(id hold) {
     ((void (*)(id, SEL, CGRect))objc_msgSend)(host, sel_registerName("setBounds:"), (CGRect){CGPointZero, innerPixels});
     ((void (*)(id, SEL, CGPoint))objc_msgSend)(host, sel_registerName("setPosition:"), CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds)));
     ((void (*)(id, SEL, CGAffineTransform))objc_msgSend)(host, sel_registerName("setAffineTransform:"), transform);
+    if (initial) ((void (*)(id, SEL, id))objc_msgSend)(host, sel_registerName("setContents:"), (__bridge id)initial);
     ((void (*)(id, SEL, id, unsigned))objc_msgSend)(hold, sel_registerName("insertSublayer:atIndex:"), host, 0);
     if (transaction) {
         ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
         if (objc_getClass("UIView")) ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
     }
+    if (initial && vpFoldTraceEnabled()) vpFoldTrace(@"inner_hold_page", initial, nil,
+        @{@"generation": @(vpPanelHoldGeneration), @"display": vpInnerDisplayName, @"initial": @YES});
+    if (initial) CFRelease(initial);
     os_unfair_lock_lock(&vpPanelHoldLock);
     vpPanelHoldInnerHost = host;
     vpPanelHoldPagesID = hosted;
     vpPanelHoldPageSize = innerPixels;
     vpPanelHoldTargetEpoch++;
     os_unfair_lock_unlock(&vpPanelHoldLock);
+    return initial != NULL;
 }
 
 // Keep an unshared departing IOSurface in a child veil layer while probes (or the hosted
@@ -1121,7 +1184,7 @@ static void vpCrossfadePanelHoldSwap(BOOL innerOwns) {
         if (departing) CFRelease(departing);
         return;
     }
-    if (innerOwns) vpAttachInnerHoldHost(hold);
+    BOOL hasInnerFrame = innerOwns ? vpAttachInnerHoldHost(hold) : NO;
     Class layerClass = objc_getClass("CALayer");
     Class animationClass = objc_getClass("CABasicAnimation");
     Class transaction = objc_getClass("CATransaction");
@@ -1134,9 +1197,9 @@ static void vpCrossfadePanelHoldSwap(BOOL innerOwns) {
         ((void (*)(id, SEL, id))objc_msgSend)(veil, sel_registerName("setContents:"), (__bridge id)departing);
         ((void (*)(id, SEL, float))objc_msgSend)(veil, sel_registerName("setOpacity:"), 0.0f);
         id anim = ((id (*)(id, SEL, id))objc_msgSend)(animationClass, sel_registerName("animationWithKeyPath:"), @"opacity");
-        ((void (*)(id, SEL, id))objc_msgSend)(anim, sel_registerName("setFromValue:"), @1.0);
+        ((void (*)(id, SEL, id))objc_msgSend)(anim, sel_registerName("setFromValue:"), (innerOwns && hasInnerFrame) ? @0.75 : @1.0);
         ((void (*)(id, SEL, id))objc_msgSend)(anim, sel_registerName("setToValue:"), @0.0);
-        ((void (*)(id, SEL, double))objc_msgSend)(anim, sel_registerName("setDuration:"), innerOwns ? 0.30 : 0.24);
+        ((void (*)(id, SEL, double))objc_msgSend)(anim, sel_registerName("setDuration:"), (innerOwns && hasInnerFrame) ? 0.45 : (innerOwns ? 0.30 : 0.24));
         ((void (*)(id, SEL, BOOL))objc_msgSend)(anim, sel_registerName("setRemovedOnCompletion:"), YES);
         ((void (*)(id, SEL, id))objc_msgSend)(anim, sel_registerName("setFillMode:"), @"backwards");
         ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
@@ -1171,6 +1234,7 @@ static void vpNativeContentModeDidChange(unsigned long generation, BOOL finished
         dispatch_async(dispatch_get_main_queue(), ^{ vpNativeContentModeDidChange(generation, finished); });
         return;
     }
+    if (finished) vpSetInnerPrewarm(NO);
     vpApplyPanelStates(nil, nil);
     if (vpPanelHold && generation == vpPanelHoldGeneration) {
         os_unfair_lock_lock(&vpPanelHoldLock);
