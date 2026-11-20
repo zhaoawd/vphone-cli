@@ -17,6 +17,8 @@ Duo 功能分支为 `duo-integration-20261030`。本地已纳入合并提交 `ea
 
 使用 `render_display_to_target` 的服务端渲染树对齐两轮黑色整屏读回。两轮排除 `SBWindowSceneAuxiliaryContentWindow` 后都恢复可见，前后完整快照仍全黑。同接口排除状态栏的对照仍全黑。确认辅助内容窗口遮挡这两次复现。日志在该窗口条目前截断，窗口为何输出黑色仍未查明，第 3 项继续待验收。[服务端合成与遮挡对照](Research/Integration/duo_m5_20261030/OPENING_RENDER_SERVER_20261120.md)
 
+第二次展开的同请求采集确认黑色来自 `SBWindowSceneAuxiliaryContentWindow` 窗口层的背景。一次冷启动中，前一次合盖后的上下文提交 392 写入不透明黑色背景，第二次展开时五次同请求整屏读回均为黑色。提交 511 移除该背景，下一次整屏读回可见。子树无 `contents` 表面，控制器根视图始终为 `opacity 0`。提交 392 的 SpringBoard 调用方未定位，第 3 项仍待验收。[辅助窗口子树与提交记录](Research/Integration/duo_m5_20261030/OPENING_AUX_SUBTREE_20261120.md)
+
 单列待验证：使用新构建的 `vphone-vm` 直接启动独立 Duo VM，分别由 AutoPhone 采集内外屏无损 PNG。上次新宿主启动预检返回 `AMFI blocked`。既有宿主上的真实面板帧已通过尺寸及 PNG 哈希校验。见[面板截图复测](Research/Integration/duo_m5_20261030/README.md#duo-面板截图复测)。
 
 ## 2026-11-19 维护清单（合并前评估）
