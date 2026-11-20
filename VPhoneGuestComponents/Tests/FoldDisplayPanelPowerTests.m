@@ -3,6 +3,7 @@
 #endif
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
+#include <dlfcn.h>
 #include <os/lock.h>
 
 // Arrange a probe completion immediately before the main thread acquires the hold lock.
@@ -16,7 +17,10 @@ static void fixturePanelLock(os_unfair_lock_t lock) {
     os_unfair_lock_lock(lock);
 }
 #define os_unfair_lock_lock fixturePanelLock
+static void *fixturePanelSymbol(void *handle, const char *name);
+#define dlsym fixturePanelSymbol
 #import VP_PANEL_TEST_SOURCE
+#undef dlsym
 #undef os_unfair_lock_lock
 #include <assert.h>
 #include <stdatomic.h>
@@ -36,9 +40,10 @@ void vpRefreshPanelOrientationLock(void) { orientationRefreshes++; }
 static id fixtureInnerScene, fixtureCoverScene;
 id vpSpringBoardWindowScene(BOOL inner) { return inner ? fixtureInnerScene ?: @"inner" : fixtureCoverScene ?: @"cover"; }
 BOOL vpIsInnerDisplay(id display) { return display == fixtureDisplay; }
-static id fixtureCloakView;
+static id fixtureCloakView, fixtureFoldWindow;
 id vpReadObjectIvar(id object, const char *name) {
     (void)object;
+    if (!strcmp(name, "_window")) return fixtureFoldWindow;
     return !strcmp(name, "_cloakContentsView") ? fixtureCloakView : nil;
 }
 id vpReadObject(id object, const char *name) {
@@ -46,8 +51,10 @@ id vpReadObject(id object, const char *name) {
     if (!strcmp(name, "primaryWindowScene")) return vpSpringBoardWindowScene(actualInner);
     if (!strcmp(name, "sharedApplication") || !strcmp(name, "displayContentModeCoordinator")) return @"coordinator";
     if (!strcmp(name, "displays")) return @[fixtureDisplay];
+    if ([object isKindOfClass:NSDictionary.class]) return object[@(name)];
     if ((!strcmp(name, "windows") || !strcmp(name, "currentContext") || !strcmp(name, "rootSettings") ||
-         !strcmp(name, "swapTargetWindowScene") || !strcmp(name, "backgroundColor")) &&
+         !strcmp(name, "swapTargetWindowScene") || !strcmp(name, "backgroundColor") ||
+         !strcmp(name, "windowScene") || !strcmp(name, "layer") || !strcmp(name, "context")) &&
         [object respondsToSelector:sel_registerName(name)]) return [object valueForKey:@(name)];
     return nil;
 }
@@ -115,6 +122,44 @@ static void originalSnapshotHandleTransition(id self, SEL selector, id coordinat
 static BOOL originalDeferEffect(id self, SEL selector, id context) {
     (void)self; (void)selector; (void)context;
     return YES;
+}
+
+@interface SBDisplayContentModeCoordinator : NSObject
+- (void)performDisplayContentModeTransitionWithCoordinator:(id)coordinator;
+@end
+@implementation SBDisplayContentModeCoordinator
+- (void)performDisplayContentModeTransitionWithCoordinator:(id)coordinator { (void)coordinator; }
+@end
+@interface SpringBoard : NSObject
+- (void)displayContentModeCoordinator:(id)coordinator handleSwapTransitionFromPrimaryWindowScene:(id)from
+                  toPrimaryWindowScene:(id)to withContinuationLockProvider:(id)lockProvider;
+@end
+@implementation SpringBoard
+- (void)displayContentModeCoordinator:(id)coordinator handleSwapTransitionFromPrimaryWindowScene:(id)from
+                  toPrimaryWindowScene:(id)to withContinuationLockProvider:(id)lockProvider {
+    (void)coordinator; (void)from; (void)to; (void)lockProvider;
+}
+@end
+@interface SBContinuousFoldController : NSObject
+- (BOOL)_shouldDeferEffectUntilRevealForContext:(id)context displayContentModeCoordinator:(id)coordinator;
+@end
+@implementation SBContinuousFoldController
+- (BOOL)_shouldDeferEffectUntilRevealForContext:(id)context displayContentModeCoordinator:(id)coordinator {
+    return context == coordinator;
+}
+@end
+
+static void testEffectDeferWithCoordinator(void) {
+    vpInstallContentModeOwnership();
+    SBContinuousFoldController *controller = [SBContinuousFoldController new];
+    id context = [NSObject new];
+    vpPanelOnAt = 0;
+    vpScreenBlankChangedAt = 0;
+    vpPrimaryAppliedState = 1;
+    assert([controller _shouldDeferEffectUntilRevealForContext:context displayContentModeCoordinator:context]);
+    vpPrimaryAppliedState = 0;
+    assert([controller _shouldDeferEffectUntilRevealForContext:context displayContentModeCoordinator:context]);
+    assert(![controller _shouldDeferEffectUntilRevealForContext:context displayContentModeCoordinator:nil]);
 }
 
 @interface FoldSettings : NSObject
@@ -370,15 +415,13 @@ static void testWatchRetirementDuringRestart(void) {
 @end
 
 static _Atomic unsigned renderedPages;
+static _Atomic unsigned renderedSnapshots;
+static _Atomic unsigned renderedNativePanel;
 static _Atomic uint8_t pageValue;
 static _Atomic uint8_t panelValue;
-static BOOL renderFixturePage(mach_port_t port, CFStringRef name, uint32_t count,
-                              const uint32_t *clients, void *surface, int32_t x, int32_t y) {
-    assert(CFEqual(name, (__bridge CFStringRef)vpInnerDisplayName) && count == 1 && (clients[0] == 73 || clients[0] == 74));
-    IOSurfaceRef page = surface;
+static void fillFixtureSurface(IOSurfaceRef page, uint8_t value) {
     assert(IOSurfaceLock(page, 0, NULL) == 0);
     uint8_t *pixels = IOSurfaceGetBaseAddress(page);
-    uint8_t value = clients[0] == 74 ? atomic_load(&panelValue) : atomic_load(&pageValue);
     for (size_t y = 0; y < IOSurfaceGetHeight(page); y++) {
         uint8_t *row = pixels + y * IOSurfaceGetBytesPerRow(page);
         for (size_t x = 0; x < IOSurfaceGetWidth(page); x++) {
@@ -387,8 +430,106 @@ static BOOL renderFixturePage(mach_port_t port, CFStringRef name, uint32_t count
         }
     }
     assert(IOSurfaceUnlock(page, 0, NULL) == 0);
+}
+
+static BOOL renderFixturePage(mach_port_t port, CFStringRef name, uint32_t count,
+                              const uint32_t *clients, void *surface, int32_t x, int32_t y) {
+    assert(CFEqual(name, (__bridge CFStringRef)vpInnerDisplayName) && count == 1 && (clients[0] == 73 || clients[0] == 74));
+    fillFixtureSurface(surface, clients[0] == 74 ? atomic_load(&panelValue) : atomic_load(&pageValue));
     if (clients[0] == 73) atomic_fetch_add(&renderedPages, 1);
+    else atomic_fetch_add(&renderedNativePanel, 1);
     return YES;
+}
+
+static bool snapshotFixturePanel(mach_port_t port, NSDictionary *options) {
+    (void)port;
+    assert([options[@"mode"] isEqual:@"exclude"] && [options[@"display"] isEqual:vpInnerDisplayName]);
+    NSArray *excluded = options[@"contexts"];
+    assert(excluded.count == 2 && [excluded containsObject:@{@"id": @42}] && [excluded containsObject:@{@"id": @50}]);
+    fillFixtureSurface((__bridge IOSurfaceRef)options[@"surface"], 180);
+    atomic_fetch_add(&renderedSnapshots, 1);
+    return true;
+}
+
+static void *fixturePanelSymbol(void *handle, const char *name) {
+    static const struct { const char *name; CFStringRef key; } keys[] = {
+        {"kCASnapshotMode", CFSTR("mode")}, {"kCASnapshotModeExcludeContextList", CFSTR("exclude")},
+        {"kCASnapshotDisplayName", CFSTR("display")}, {"kCASnapshotDestination", CFSTR("surface")},
+        {"kCASnapshotContextList", CFSTR("contexts")}, {"kCASnapshotContextId", CFSTR("id")},
+    };
+    if (!strcmp(name, "CARenderServerSnapshot")) return (void *)snapshotFixturePanel;
+    for (size_t i = 0; i < sizeof(keys)/sizeof(keys[0]); i++)
+        if (!strcmp(name, keys[i].name)) return (void *)&keys[i].key;
+    return dlsym(handle, name);
+}
+
+@interface FoldFixtureCAContext : NSObject
+@property(nonatomic) uint32_t contextId;
+@end
+@implementation FoldFixtureCAContext
+@end
+
+static void testOpeningCoverHoldOmitsEffectWindow(void) {
+    FoldFixtureTransitionContext *transition = [FoldFixtureTransitionContext new];
+    transition.swapTargetWindowScene = vpSpringBoardWindowScene(YES);
+    vpFoldTransitionContext = transition;
+    vpInnerOwnedPanel = 0;
+    vpPanelOnAt = vpScreenBlankChangedAt = 0;
+    vpPrimaryAppliedState = 1;
+    FoldFixtureCAContext *effect = [FoldFixtureCAContext new];
+    effect.contextId = 50;
+    fixtureFoldWindow = @{@"windowScene": vpSpringBoardWindowScene(NO), @"layer": @{@"context": effect}};
+    id hold = [objc_getClass("CALayer") new];
+    vpPanelHold = hold;
+    vpPanelHoldAwaitingChange = YES;
+    vpPanelHoldUsesNativeLifecycle = YES;
+    vpPanelHoldSwapped = NO;
+    vpPanelHoldDisplayName = vpInnerDisplayName;
+    uint32_t panelClient = 74;
+    vpPanelHoldClients = [NSData dataWithBytes:&panelClient length:sizeof(panelClient)];
+    for (int i = 0; i < 3; i++) vpPanelHoldProbes[i] = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpPanelHoldVeilSurface = vpCreatePanelSurface(CGSizeMake(24, 36));
+    assert(vpPanelHoldProbes[0] && vpPanelHoldProbes[1] && vpPanelHoldProbes[2] && vpPanelHoldVeilSurface);
+    vpRenderDisplay = unusedRender;
+    vpRenderDisplayClients = renderFixturePage;
+    atomic_store(&panelValue, 35);
+    vpWatchNativePanelContent();
+    FoldFixtureCAContext *holdContext = [FoldFixtureCAContext new];
+    holdContext.contextId = 42;
+    vpPanelHoldContext = holdContext;
+    SBContinuousFoldController *controller = [SBContinuousFoldController new];
+    [controller _shouldDeferEffectUntilRevealForContext:[NSObject new] displayContentModeCoordinator:nil];
+    assert(!vpOpeningCoverSnapshotOptions);
+    [controller _shouldDeferEffectUntilRevealForContext:transition displayContentModeCoordinator:nil];
+    for (int attempt = 0; attempt < 50 && atomic_load(&renderedSnapshots) < 2; attempt++) usleep(10000);
+    assert(atomic_load(&renderedSnapshots) >= 2);
+    dispatch_sync(vpPanelHoldProbeQueue, ^{});
+    IOSurfaceRef panel = (__bridge IOSurfaceRef)[hold valueForKey:@"contents"];
+    assert(panel && IOSurfaceLock(panel, kIOSurfaceLockReadOnly, NULL) == 0);
+    assert(*(const uint8_t *)IOSurfaceGetBaseAddress(panel) == 180);
+    assert(IOSurfaceUnlock(panel, kIOSurfaceLockReadOnly, NULL) == 0);
+
+    // Check the probe queue after ownership changed and before the new hold layer attaches.
+    beforePanelLock = ^{
+        beforePanelLock = ^{
+            unsigned native = atomic_load(&renderedNativePanel);
+            unsigned snapshots = atomic_load(&renderedSnapshots);
+            usleep(80000);
+            dispatch_sync(vpPanelHoldProbeQueue, ^{});
+            assert(atomic_load(&renderedNativePanel) == native);
+            assert(atomic_load(&renderedSnapshots) == snapshots);
+        };
+    };
+    vpPanelHoldFollowOwner(YES);
+    assert(!beforePanelLock);
+    assert(!vpOpeningCoverSnapshotOptions);
+    vpResetFoldTransition();
+    vpPanelHoldContext = nil;
+    vpReleasePanelHold(@"end cover effect exclusion fixture");
+    dispatch_sync(vpPanelHoldProbeQueue, ^{});
+    vpRenderDisplay = NULL;
+    vpRenderDisplayClients = NULL;
+    fixtureFoldWindow = nil;
 }
 
 static void waitForPageProbes(uint8_t value) {
@@ -640,5 +781,7 @@ int main(void) { @autoreleasepool {
     vpPanelHoldAwaitingChange = NO;
     vpPanelHold = nil;
     testOpeningVeilUsesLastSubmittedPanelFrame();
+    testEffectDeferWithCoordinator();
+    testOpeningCoverHoldOmitsEffectWindow();
     puts("FoldDisplay panel power: ownership, actual off, wake, native mode, postflight, cloak/defer, close dissolve and obsolete completion passed");
 } }

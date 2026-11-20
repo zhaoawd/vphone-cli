@@ -7746,8 +7746,12 @@ handoff if SpringBoard reapplies it. Both callbacks use the existing screen-off
 and wake guards. The same component now scopes inner display prewarming and
 temporary changes to SpringBoard dimming and blur to the native opening that
 requested them. It uses the destination scene for direction and restores only
-the flags it disabled. The guest regression and recording continuity checks
-are recorded with the SpringBoard writer and compositor evidence.
+the flags it disabled. Before an awake opening swaps ownership, hold sampling
+excludes the outgoing fold effect window along with its own hold context.
+On iOS 27.1 the two-argument defer selector identifies that window while
+preserving SpringBoard's return value.
+The guest regression and recording continuity checks are recorded with the
+SpringBoard writer and compositor evidence.
 [Validation record](Integration/duo_m5_20261030/OPENING_AUX_SUBTREE_20261120.md#springboard-写入路径与修复).
 
 ### DSC mapping lifetime and cached worker integration (2026-11-15)

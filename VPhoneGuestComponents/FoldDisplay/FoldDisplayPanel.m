@@ -21,6 +21,8 @@ static void vpPanelHoldFollowOwner(BOOL innerOwns);
 static unsigned long vpFoldTransitionGeneration;
 static id vpFoldTransitionContext;
 static void vpResetFoldTransition(void);
+static void vpWatchOpeningCoverWithoutEffect(id controller, id context);
+static void vpResetOpeningCoverCapture(void);
 
 // MARK: - power
 
@@ -249,6 +251,7 @@ static void vpSharedScanoutTransition(id self, SEL selector, long long state, id
 // it (black) until then.
 static IMP vpOriginalPerformContentModeTransition, vpOriginalHandlePrimarySwap;
 static IMP vpOriginalSnapshotHandleTransition, vpOriginalShouldDeferEffectUntilReveal;
+static IMP vpOriginalShouldDeferEffectWithCoordinator;
 
 static BOOL vpPanelAwakeFoldEligible(void) {
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -319,6 +322,7 @@ static unsigned vpSuppressedFoldDimming;
 
 static void vpResetFoldTransition(void) {
     vpFoldTransitionContext = nil;
+    vpResetOpeningCoverCapture();
     vpSetInnerPrewarm(NO);
     if (!vpSuppressedFoldSettings) return;
     id settings = vpSuppressedFoldSettings;
@@ -499,8 +503,15 @@ static BOOL vpShouldDeferEffectUntilReveal(id self, SEL selector, id context) {
     BOOL deferred = vpOriginalShouldDeferEffectUntilReveal
         ? ((BOOL (*)(id, SEL, id))vpOriginalShouldDeferEffectUntilReveal)(self, selector, context)
         : NO;
-    if (!deferred) return NO;
-    return !vpPanelAwakeFoldEligible();
+    vpWatchOpeningCoverWithoutEffect(self, context);
+    return deferred && !vpPanelAwakeFoldEligible();
+}
+
+// Use the native callback to identify the effect window while preserving its reveal decision.
+static BOOL vpObserveFoldEffectWithCoordinator(id self, SEL selector, id context, id coordinator) {
+    BOOL deferred = ((BOOL (*)(id, SEL, id, id))vpOriginalShouldDeferEffectWithCoordinator)(self, selector, context, coordinator);
+    vpWatchOpeningCoverWithoutEffect(self, context);
+    return deferred;
 }
 
 static void vpInstallContentModeOwnership(void) {
@@ -527,14 +538,22 @@ static void vpInstallContentModeOwnership(void) {
     } else {
         vpOriginalSnapshotHandleTransition = method_setImplementation(snapshotTransition, (IMP)vpSnapshotHandleTransition);
     }
-    Method defer = class_getInstanceMethod(objc_getClass("SBContinuousFoldController"),
+    Class foldController = objc_getClass("SBContinuousFoldController");
+    Method deferWithCoordinator = class_getInstanceMethod(foldController,
+        sel_registerName("_shouldDeferEffectUntilRevealForContext:displayContentModeCoordinator:"));
+    const char *coordinatorEncoding = deferWithCoordinator ? method_getTypeEncoding(deferWithCoordinator) : NULL;
+    if (coordinatorEncoding && (!strcmp(coordinatorEncoding, "B32@0:8@16@24") || !strcmp(coordinatorEncoding, "c32@0:8@16@24"))) {
+        vpOriginalShouldDeferEffectWithCoordinator = method_setImplementation(deferWithCoordinator, (IMP)vpObserveFoldEffectWithCoordinator);
+    }
+    Method defer = class_getInstanceMethod(foldController,
         sel_registerName("_shouldDeferEffectUntilRevealForContext:"));
     const char *deferEncoding = defer ? method_getTypeEncoding(defer) : NULL;
-    if (!deferEncoding || (strcmp(deferEncoding, "B24@0:8@16") != 0 && strcmp(deferEncoding, "c24@0:8@16") != 0)) {
-        vpFoldDisplayLog([NSString stringWithFormat:@"inner display: fold effect defer ABI unavailable (%s)", deferEncoding ?: "missing"]);
-    } else {
+    if (deferEncoding && (!strcmp(deferEncoding, "B24@0:8@16") || !strcmp(deferEncoding, "c24@0:8@16"))) {
         vpOriginalShouldDeferEffectUntilReveal = method_setImplementation(defer, (IMP)vpShouldDeferEffectUntilReveal);
     }
+    if (!vpOriginalShouldDeferEffectWithCoordinator && !vpOriginalShouldDeferEffectUntilReveal)
+        vpFoldDisplayLog([NSString stringWithFormat:@"inner display: fold effect defer ABI unavailable (%s, %s)",
+            coordinatorEncoding ?: "missing", deferEncoding ?: "missing"]);
 }
 
 void vpInstallSharedPanel(void) {
@@ -665,8 +684,9 @@ static void vpReleaseInnerPanelSurfaces(void) {
 
 // Mirror valid native frames before the swap, retaining the last one across
 // a black gap. A separate displayable context survives native scene hiding.
-// Render only native displayable roots, with this context excluded; hosted
-// windows retain their parents' visibility. After the native mode changes,
+// Render the native panel without this context so hosted windows retain their
+// parents' visibility. During an awake opening also omit the cover effect
+// window from departure probes. After the native mode changes,
 // release after two nonblack probes, with a 2 s content deadline. The outer
 // 12 s deadline covers the public 10 s sweep and 2 s for arriving content.
 // Panel-off/screen blanking still releases immediately.
@@ -681,6 +701,9 @@ static dispatch_source_t vpPanelHoldWatch;
 static dispatch_queue_t vpPanelHoldProbeQueue;
 static NSData *vpPanelHoldClients;
 static NSData *vpPanelHoldFallbackClients;
+static NSDictionary *vpOpeningCoverSnapshotOptions;
+static NSString *vpSnapshotDestinationKey;
+static bool (*vpSnapshotPanel)(mach_port_t, NSDictionary *);
 static BOOL vpPanelHoldSwapped;
 static uint32_t vpPanelHoldPagesID;
 static CGSize vpPanelHoldPageSize;
@@ -688,6 +711,59 @@ static os_unfair_lock vpPanelHoldLock = OS_UNFAIR_LOCK_INIT;
 static unsigned vpPanelHoldReadyFrames;
 static BOOL vpPanelHoldAwaitingChange;
 static unsigned long vpPanelHoldTargetEpoch;
+
+static NSString *vpSnapshotKey(const char *symbol) {
+    CFStringRef *key = dlsym(RTLD_DEFAULT, symbol);
+    return key ? (__bridge NSString *)*key : nil;
+}
+
+static void vpWatchOpeningCoverWithoutEffect(id controller, id context) {
+    if (!NSThread.isMainThread || !vpPanelHold || vpInnerOwnedPanel != 0 ||
+        !context || context != vpFoldTransitionContext || !vpPanelAwakeFoldEligible()) return;
+    id inner = vpSpringBoardWindowScene(YES);
+    id cover = vpSpringBoardWindowScene(NO);
+    id window = vpReadObjectIvar(controller, "_window");
+    if (!inner || vpReadObject(context, "swapTargetWindowScene") != inner ||
+        !cover || vpReadObject(window, "windowScene") != cover) return;
+
+    // This hosted window can still draw the departing fold effect with its settings off.
+    // The snapshot exclusion removes it inside the native tree without hiding the window.
+    id effectContext = vpReadObject(vpReadObject(window, "layer"), "context");
+    SEL contextId = sel_registerName("contextId");
+    if (![effectContext respondsToSelector:contextId] || !vpPanelHoldContext) return;
+    uint32_t effect = ((uint32_t (*)(id, SEL))objc_msgSend)(effectContext, contextId);
+    uint32_t hold = ((uint32_t (*)(id, SEL))objc_msgSend)(vpPanelHoldContext, contextId);
+    if (!effect || !hold || effect == hold) return;
+
+    bool (*snapshot)(mach_port_t, NSDictionary *) = dlsym(RTLD_DEFAULT, "CARenderServerSnapshot");
+    NSString *mode = vpSnapshotKey("kCASnapshotMode");
+    NSString *exclude = vpSnapshotKey("kCASnapshotModeExcludeContextList");
+    NSString *display = vpSnapshotKey("kCASnapshotDisplayName");
+    NSString *destination = vpSnapshotKey("kCASnapshotDestination");
+    NSString *contexts = vpSnapshotKey("kCASnapshotContextList");
+    NSString *identifier = vpSnapshotKey("kCASnapshotContextId");
+    if (!snapshot || !mode || !exclude || !display || !destination || !contexts || !identifier || !vpPanelHoldDisplayName) return;
+    NSDictionary *options = @{mode: exclude, display: vpPanelHoldDisplayName,
+        contexts: @[@{identifier: @(hold)}, @{identifier: @(effect)}]};
+    os_unfair_lock_lock(&vpPanelHoldLock);
+    if (!vpPanelHoldSwapped && ![vpOpeningCoverSnapshotOptions isEqualToDictionary:options]) {
+        vpSnapshotPanel = snapshot;
+        vpSnapshotDestinationKey = destination;
+        vpOpeningCoverSnapshotOptions = options;
+        // Any probe already in flight still includes the effect.
+        vpPanelHoldTargetEpoch++;
+    }
+    os_unfair_lock_unlock(&vpPanelHoldLock);
+}
+
+static void vpResetOpeningCoverCapture(void) {
+    os_unfair_lock_lock(&vpPanelHoldLock);
+    if (vpOpeningCoverSnapshotOptions) {
+        vpOpeningCoverSnapshotOptions = nil;
+        vpPanelHoldTargetEpoch++;
+    }
+    os_unfair_lock_unlock(&vpPanelHoldLock);
+}
 
 static void *vpCreatePanelSurface(CGSize pixels) {
     static void *(*createSurface)(CFDictionaryRef);
@@ -754,6 +830,7 @@ static void vpReleasePanelHold(NSString *reason) {
     vpPanelHoldProbeShown = -1;
     vpPanelHoldClients = nil;
     vpPanelHoldFallbackClients = nil;
+    vpOpeningCoverSnapshotOptions = nil;
     vpPanelHoldInnerHost = nil;
     vpPanelHoldSwapped = NO;
     os_unfair_lock_unlock(&vpPanelHoldLock);
@@ -1005,7 +1082,8 @@ static void vpWatchNativePanelContent(void) {
     __block unsigned innerIndex = 0;
     dispatch_source_set_event_handler(watch, ^{
         os_unfair_lock_lock(&vpPanelHoldLock);
-        if (generation != vpPanelHoldGeneration || vpPanelHoldWatch != watch || !vpPanelHold) {
+        if (generation != vpPanelHoldGeneration || vpPanelHoldWatch != watch || !vpPanelHold ||
+            (vpPanelHoldSwapped && vpOpeningCoverSnapshotOptions)) {
             os_unfair_lock_unlock(&vpPanelHoldLock);
             return;
         }
@@ -1014,6 +1092,9 @@ static void vpWatchNativePanelContent(void) {
         unsigned long epoch = vpPanelHoldTargetEpoch;
         NSData *clients = vpPanelHoldClients;
         NSData *fallbackClients = vpPanelHoldFallbackClients;
+        NSDictionary *openingOptions = vpOpeningCoverSnapshotOptions;
+        NSString *destinationKey = vpSnapshotDestinationKey;
+        bool (*snapshot)(mach_port_t, NSDictionary *) = vpSnapshotPanel;
         NSString *displayName = vpPanelHoldDisplayName;
         CGSize innerSize = vpPanelHoldPageSize;
         uint32_t pagesID = vpPanelHoldPagesID;
@@ -1045,10 +1126,17 @@ static void vpWatchNativePanelContent(void) {
                     innerFrame = surface;
             }
         }
-        BOOL rendered = !innerFrame && clients.length && vpRenderDisplayClients(0, (__bridge CFStringRef)displayName,
-            (uint32_t)(clients.length / sizeof(uint32_t)), clients.bytes, probe, 0, 0);
+        BOOL rendered = NO;
+        if (!innerFrame && openingOptions) {
+            NSMutableDictionary *options = [openingOptions mutableCopy];
+            options[destinationKey] = (__bridge id)probe;
+            rendered = snapshot(0, options);
+        } else if (!innerFrame && clients.length) {
+            rendered = vpRenderDisplayClients(0, (__bridge CFStringRef)displayName,
+                (uint32_t)(clients.length / sizeof(uint32_t)), clients.bytes, probe, 0, 0);
+        }
         BOOL drawn = rendered && vpSurfaceHasContent(probe);
-        if (!innerFrame && !drawn && fallbackClients.length) {
+        if (!innerFrame && !drawn && !openingOptions && fallbackClients.length) {
             rendered = vpRenderDisplayClients(0, (__bridge CFStringRef)displayName,
                 (uint32_t)(fallbackClients.length / sizeof(uint32_t)), fallbackClients.bytes, probe, 0, 0);
             drawn = rendered && vpSurfaceHasContent(probe);
@@ -1092,7 +1180,8 @@ static void vpWatchNativePanelContent(void) {
         if (accepted && innerFrame && vpFoldTraceEnabled()) vpFoldTrace(@"inner_hold_page", innerFrame, nil,
             @{@"generation": @(generation), @"display": vpInnerDisplayName});
         if (accepted && drawn && vpFoldTraceEnabled()) vpFoldTrace(awaitingChange ? @"hold_frame_update" : @"target_content_detected", probe, nil,
-            @{@"generation": @(generation), @"display": displayName, @"client_count": @(clients.length / sizeof(uint32_t))});
+            @{@"generation": @(generation), @"display": displayName, @"client_count": @(clients.length / sizeof(uint32_t)),
+                @"cover_effect_excluded": @(openingOptions != nil)});
         CFRelease(probe);
         if (releaseAfter) {
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -1274,7 +1363,9 @@ static void vpPanelHoldFollowOwner(BOOL innerOwns) {
     vpPanelHoldReadyFrames = 0;
     vpPanelHoldTargetEpoch++;
     os_unfair_lock_unlock(&vpPanelHoldLock);
+    // Keep the last filtered frame until the arriving layer has been installed.
     vpCrossfadePanelHoldSwap(innerOwns);
+    vpResetOpeningCoverCapture();
     if (!vpPanelHoldUsesNativeLifecycle) vpReleasePanelHoldAfter(2.0, @"native content timeout");
     if (vpFoldTraceEnabled()) vpFoldTrace(@"hold_follow_owner", NULL, nil, @{@"generation": @(vpPanelHoldGeneration), @"inner_owns": @(innerOwns)});
     vpWatchNativePanelContent();
