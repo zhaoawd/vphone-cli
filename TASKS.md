@@ -19,6 +19,8 @@ Duo 功能分支为 `duo-integration-20261030`。本地已纳入合并提交 `ea
 
 第二次展开的同请求采集确认黑色来自 `SBWindowSceneAuxiliaryContentWindow` 窗口层的背景。一次冷启动中，前一次合盖后的上下文提交 392 写入不透明黑色背景，第二次展开时五次同请求整屏读回均为黑色。提交 511 移除该背景，下一次整屏读回可见。子树无 `contents` 表面，控制器根视图始终为 `opacity 0`。提交 392 的 SpringBoard 调用方未定位，第 3 项仍待验收。[辅助窗口子树与提交记录](Research/Integration/duo_m5_20261030/OPENING_AUX_SUBTREE_20261120.md)
 
+后续追踪定位到 `SBWindowSceneAuxiliaryContentController` 写入辅助窗口的不透明黑色背景。FoldDisplay 在清醒展开预检和交接到内屏时清除该背景。独立 VM 四轮冷启动确认交接 24/24，12/12 次展开在窗口内取得内屏原生 PNG，共 114 张，目标原生截图与宿主录像均无近黑帧。展开严格通过 8/12，另外四次的宿主录像重复区间仍缺少已配对的内屏内容更新证据。锁屏常亮 6/6 次交接通过。第 3 项仍待验收。[修复与冷启动复验](Research/Integration/duo_m5_20261030/OPENING_AUX_SUBTREE_20261120.md#修复后的冷启动复验)
+
 单列待验证：使用新构建的 `vphone-vm` 直接启动独立 Duo VM，分别由 AutoPhone 采集内外屏无损 PNG。上次新宿主启动预检返回 `AMFI blocked`。既有宿主上的真实面板帧已通过尺寸及 PNG 哈希校验。见[面板截图复测](Research/Integration/duo_m5_20261030/README.md#duo-面板截图复测)。
 
 ## 2026-11-19 维护清单（合并前评估）

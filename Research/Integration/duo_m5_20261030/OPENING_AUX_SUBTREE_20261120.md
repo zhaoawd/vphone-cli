@@ -46,3 +46,52 @@ zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-recording-timeline-tests.sh
 ```
 
 原生捕获单测和宿主时间线 23 项回归通过。独立 VM 恢复了普通 FoldDisplay `4de0ac95`，冷启动核对根卷只读与诊断开关为 0，正常关机。作为复制来源的原停机副本目录及五个状态文件的 inode、大小和修改时间核对一致。两个副本的状态文件均无打开句柄。证据见 `verify-subtree/` 和 `source-{before,after}.stat`。
+
+## SpringBoard 写入路径与修复
+
+独立 VM 的后续写入追踪限于 `SBWindowSceneAuxiliaryContentWindow` 及它自身的 `CALayer`。内屏辅助窗口先收到 `setBackgroundColor:`，同一调用内窗口层收到不透明黑色。`SpringBoard.framework` 的调用方返回地址为 `__TEXT + 0x3132b4`，反汇编对应 `-[SBWindowSceneAuxiliaryContentController _updateAuxiliaryContentWithContinuationLockProvider:]` 内调用 `setBackgroundColor:` 的下一条指令。这次追踪与上文的提交 392 来自不同冷启动，建立了同一窗口属性的 SpringBoard 写入路径。
+
+追踪轮中，第一次合盖时客体 uptime 27.589160 s 写入黑色，27.708555 s 所有权交给外屏，随后又收到三次黑色写入。第二次展开于 34.186344 s 再写入黑色，34.336531 s 收到清除调用，34.523702 s 所有权交给内屏。这一轮未出现黑图。上一轮的同次服务端读回确认，原生清除也可能晚于内屏交接。
+
+FoldDisplay 在清醒状态下，先在目标为内屏的展开预检清除该辅助窗口的不透明纯黑背景，再在交接给内屏时清除可能重新写入的背景。清除经窗口的 `setBackgroundColor:` 提交，禁用隐式动画。两处均限定为内屏场景内的同类窗口，并沿用已有的熄屏和点亮后一秒保护。回归覆盖展开预检、预检后重写、合盖目标、其他窗口、非不透明纯黑背景、熄屏和刚点亮。新增断言在旧 FoldDisplay 失败，应用修复后通过。
+
+## 修复后的冷启动复验
+
+先用从生产源码单独编译的候选 `386a5ff4` 连续执行三轮，每轮冷启动后运行 Safari 动态页面和同一次宿主录像 `MOV`，每轮三次展开、三次合盖。该构建额外链接了 IOSurface、QuartzCore 和 ImageIO。随后用仓库 Makefile 构建的候选另行复验。严格报告使用原采样窗口和阈值。
+
+| 冷启动目录 | 确认交接 | 展开严格通过 | 窗口内内屏原生 PNG | 目标原生近黑帧 | 宿主近黑帧 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `watch-recording-2` | 6/6 | 3/3 | 27 | 0 | 0 |
+| `watch-recording-3` | 6/6 | 1/3 | 26 | 0 | 0 |
+| `watch-recording-4` | 6/6 | 1/3 | 30 | 0 | 0 |
+| `watch-recording-5`（Makefile 构建 `afcc1285`） | 6/6 | 3/3 | 31 | 0 | 0 |
+
+四轮合计确认交接 24/24，12/12 次展开在原观察窗口内取得内屏原生 PNG，合计 114 张。目标原生截图和宿主 MOV 均无近黑帧，原生读回无不可用，方向检查通过。12 次展开均记录 `inner_auxiliary_background_cleared`，严格通过 8/12。Makefile 构建的 6 次交接均通过严格检查。
+
+整个观察窗口内每次展开均取得不同的可见内屏亮度读回。其中四次展开报告 `source_update_unverified`。对应的四段宿主重复区间持续约 167–365 ms，均没有一张完整渲染时段落在区间内的内屏 PNG。
+
+按客体 uptime 校准持帧日志后，四段中有三段在首笔非黑 `inner_hold_page` 的时间下界之前结束。`watch-recording-3` 的第二次展开中，重复区间为请求后 424–624 ms，首笔非黑内屏持帧提交区间为 632–687 ms，首张身份稳定的可见内屏 PNG 渲染区间为 797–866 ms。同轮第三次展开的首笔非黑内屏持帧提交区间 322–377 ms，完整落在 225–391 ms 的重复区间内。普通追踪只记录客体提交，不含宿主画面中的提交标识，无法确认该区间呈现了哪笔提交。第 3 项仍待验收。
+
+以候选 `386a5ff4` 运行锁屏常亮回归。无折叠对照保持常亮，6/6 次姿态切换前后均为锁屏和 `screen_off`，`hasBlankedScreen` 与 `panel-dark` 状态均为 1。6/6 次所有权交接确认，未记录清除黑色背景。熄屏和刚点亮的分支另由 FoldDisplay 单测覆盖。
+
+## 修复回归命令与证据
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+lab=.build/duo-aux-fix.G755Oi1N
+make -C VPhoneGuestComponents OUT="$PWD/$lab/make" \
+    "$PWD/$lab/make/stage/folddisplay/libvphonefolddisplay.dylib"
+make -C VPhoneGuestComponents test-fold-display-wake test-fold-display-panel-power
+zsh VPhoneDaemon/Tests/run-display-capture-tests.sh
+zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-recording-timeline-tests.sh
+node --test "$reg/test-f5-source-report.mjs" "$reg/test-f5-handoff-report.mjs"
+for n in 2 3 4 5; do
+    round="$lab/runs/watch-recording-$n/round-1"
+    node "$reg/f5-hold-report.mjs" "$round"
+    node "$reg/f5-source-report.mjs" "$round" --require-native-continuity
+done
+```
+
+FoldDisplay 唤醒和面板电源单测、原生捕获单测、宿主时间线 23/23 项、采样报告 11/11 项均通过。上文纯黑样本的基线重放仍报 `near_black_native` 与 `source_update_unverified`。`panel-before.log` 保存旧代码的失败断言，`baseline.json` 保存原黑图重放，`framework-nm.txt`、`update-auxiliary.asm` 和 `runs/watch-recording-1/round-1/motion/folddisplay.log` 保存写入调用的定位证据。`open-repeat-alignment.jsonl` 保存四个展开失败区间与客体提交的时间核对。`runs/watch-aod/` 保存锁屏常亮证据。
+
+四份严格报告重放与原报告及退出码一致。独立 VM 已恢复基线 FoldDisplay `4de0ac95`，冷启动核对客体库清单、根卷只读及诊断开关为 0，正常关机退出 0。复制来源的目录与五个状态文件的 inode、大小和修改时间前后一致，两个副本均无打开的状态文件句柄。证据在 `restore/verify-aux-make/`、`source-{before,after}.stat` 和 `final-handles.txt`。

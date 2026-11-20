@@ -325,6 +325,41 @@ static void vpFollowPrimarySwap(id self, SEL selector, id coordinator, id from, 
     vpApplyPanelOwner();
 }
 
+// The auxiliary-content controller can leave its window's black background
+// behind while the inner display is folded away. Its clear can reach the
+// render server after the next opening has already exposed that window.
+static void vpClearInnerAuxiliaryBackground(id innerScene) {
+    if (!innerScene || !NSThread.isMainThread || !vpPanelAwakeFoldEligible()) return;
+    Class auxiliaryWindow = objc_getClass("SBWindowSceneAuxiliaryContentWindow");
+    Class transaction = objc_getClass("CATransaction");
+    if (!auxiliaryWindow || !transaction) return;
+    SEL cgColor = sel_registerName("CGColor");
+    BOOL cleared = NO;
+    for (id window in vpReadObject(innerScene, "windows")) {
+        if (![window isKindOfClass:auxiliaryWindow]) continue;
+        id background = vpReadObject(window, "backgroundColor");
+        if (![background respondsToSelector:cgColor]) continue;
+        CGColorRef color = ((CGColorRef (*)(id, SEL))objc_msgSend)(background, cgColor);
+        if (!color || CGColorGetAlpha(color) != 1) continue;
+        CGColorSpaceModel model = CGColorSpaceGetModel(CGColorGetColorSpace(color));
+        const CGFloat *components = CGColorGetComponents(color);
+        BOOL black = components && (model == kCGColorSpaceModelMonochrome ? components[0] == 0 :
+            model == kCGColorSpaceModelRGB && components[0] == 0 && components[1] == 0 && components[2] == 0);
+        if (!black) continue;
+        if (!cleared) {
+            ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), YES);
+            cleared = YES;
+        }
+        ((void (*)(id, SEL, id))objc_msgSend)(window, sel_registerName("setBackgroundColor:"), nil);
+    }
+    if (cleared) {
+        ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
+        if (objc_getClass("UIView")) ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
+        if (vpFoldTraceEnabled()) vpFoldTrace(@"inner_auxiliary_background_cleared", NULL, nil, @{@"owner": @(vpInnerOwnedPanel)});
+    }
+}
+
 // SBContinuousFoldSnapshotCoordinator._installCloakForConfiguration: is
 // objc_direct and cannot be swizzled directly; it runs inside the coordinator's
 // phase -1 preflight action. Registering a phase 0 preflight action right after
@@ -351,9 +386,10 @@ static void vpSnapshotHandleTransition(id self, SEL selector, id coordinator, id
     if (!cloakParticipant) cloakParticipant = [NSObject new];
     __weak id weakSelf = self;
     ((void (*)(id, SEL, id, id))objc_msgSend)(transitionCoordinator, preflight, cloakParticipant, ^(id context) {
-        (void)context;
         id strongSelf = weakSelf;
         if (strongSelf) vpClearSnapshotCloak(strongSelf);
+        id target = vpReadObject(context, "swapTargetWindowScene");
+        if (target && target == vpSpringBoardWindowScene(YES)) vpClearInnerAuxiliaryBackground(target);
     });
 }
 
@@ -1115,6 +1151,7 @@ static void vpCrossfadePanelHoldSwap(BOOL innerOwns) {
 }
 
 static void vpPanelHoldFollowOwner(BOOL innerOwns) {
+    if (innerOwns) vpClearInnerAuxiliaryBackground(vpSpringBoardWindowScene(YES));
     vpSetCoverAuxiliaryHidden(!innerOwns);
     if (!vpPanelHold) return;
     os_unfair_lock_lock(&vpPanelHoldLock);

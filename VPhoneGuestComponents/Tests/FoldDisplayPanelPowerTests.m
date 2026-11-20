@@ -33,7 +33,8 @@ BOOL vpFoldTraceEnabled(void) { return NO; }
 void vpFoldTrace(NSString *event, void *surface, id layer, NSDictionary *fields) { (void)event; (void)surface; (void)layer; (void)fields; }
 void vpInstallAlwaysOnWakePolicy(void) {}
 void vpRefreshPanelOrientationLock(void) { orientationRefreshes++; }
-id vpSpringBoardWindowScene(BOOL inner) { return inner ? @"inner" : @"cover"; }
+static id fixtureInnerScene, fixtureCoverScene;
+id vpSpringBoardWindowScene(BOOL inner) { return inner ? fixtureInnerScene ?: @"inner" : fixtureCoverScene ?: @"cover"; }
 BOOL vpIsInnerDisplay(id display) { return display == fixtureDisplay; }
 static id fixtureCloakView;
 id vpReadObjectIvar(id object, const char *name) {
@@ -45,6 +46,8 @@ id vpReadObject(id object, const char *name) {
     if (!strcmp(name, "primaryWindowScene")) return vpSpringBoardWindowScene(actualInner);
     if (!strcmp(name, "sharedApplication") || !strcmp(name, "displayContentModeCoordinator")) return @"coordinator";
     if (!strcmp(name, "displays")) return @[fixtureDisplay];
+    if ((!strcmp(name, "windows") || !strcmp(name, "swapTargetWindowScene") || !strcmp(name, "backgroundColor")) &&
+        [object respondsToSelector:sel_registerName(name)]) return [object valueForKey:@(name)];
     return nil;
 }
 @interface FoldCloakView : NSObject
@@ -52,6 +55,25 @@ id vpReadObject(id object, const char *name) {
 @property(nonatomic, assign) double alpha;
 @end
 @implementation FoldCloakView
+@end
+@interface SBWindowSceneAuxiliaryContentWindow : FoldCloakView
+@end
+@implementation SBWindowSceneAuxiliaryContentWindow
+@end
+@interface FoldFixtureColor : NSObject
+@property(nonatomic, assign) CGColorRef CGColor;
+@end
+@implementation FoldFixtureColor
+@end
+@interface FoldFixtureScene : NSObject
+@property(nonatomic, copy) NSArray *windows;
+@end
+@implementation FoldFixtureScene
+@end
+@interface FoldFixtureTransitionContext : NSObject
+@property(nonatomic, strong) id swapTargetWindowScene;
+@end
+@implementation FoldFixtureTransitionContext
 @end
 @interface FoldSnapshotTransitionCoordinator : NSObject
 @property(nonatomic, copy) void (^preflight)(id);
@@ -73,6 +95,61 @@ static void originalSnapshotHandleTransition(id self, SEL selector, id coordinat
 static BOOL originalDeferEffect(id self, SEL selector, id context) {
     (void)self; (void)selector; (void)context;
     return YES;
+}
+
+static void testInnerAuxiliaryBackground(FoldSnapshotTransitionCoordinator *coordinator) {
+    FoldFixtureColor *black = [FoldFixtureColor new];
+    FoldFixtureColor *dim = [FoldFixtureColor new];
+    FoldFixtureColor *white = [FoldFixtureColor new];
+    black.CGColor = CGColorGetConstantColor(kCGColorBlack);
+    dim.CGColor = CGColorCreateGenericGray(0, 0.5);
+    white.CGColor = CGColorGetConstantColor(kCGColorWhite);
+    SBWindowSceneAuxiliaryContentWindow *inner = [SBWindowSceneAuxiliaryContentWindow new];
+    SBWindowSceneAuxiliaryContentWindow *cover = [SBWindowSceneAuxiliaryContentWindow new];
+    SBWindowSceneAuxiliaryContentWindow *partial = [SBWindowSceneAuxiliaryContentWindow new];
+    SBWindowSceneAuxiliaryContentWindow *colored = [SBWindowSceneAuxiliaryContentWindow new];
+    FoldCloakView *other = [FoldCloakView new];
+    inner.backgroundColor = cover.backgroundColor = other.backgroundColor = black;
+    partial.backgroundColor = dim;
+    colored.backgroundColor = white;
+    FoldFixtureScene *innerScene = [FoldFixtureScene new];
+    innerScene.windows = @[inner, other, partial, colored];
+    FoldFixtureScene *coverScene = [FoldFixtureScene new];
+    coverScene.windows = @[cover];
+    fixtureInnerScene = innerScene;
+    fixtureCoverScene = coverScene;
+    FoldFixtureTransitionContext *context = [FoldFixtureTransitionContext new];
+    vpPanelOnAt = 0;
+    vpScreenBlankChangedAt = 0;
+    vpPrimaryAppliedState = 1;
+
+    context.swapTargetWindowScene = coverScene;
+    coordinator.preflight(context);
+    assert(inner.backgroundColor == black && cover.backgroundColor == black);
+    context.swapTargetWindowScene = innerScene;
+    coordinator.preflight(context);
+    assert(inner.backgroundColor == nil);
+    assert(cover.backgroundColor == black && other.backgroundColor == black);
+    assert(partial.backgroundColor == dim && colored.backgroundColor == white);
+
+    // Native auxiliary-content updates can write black after preflight.
+    inner.backgroundColor = black;
+    fixtureCoverScene = nil;
+    vpPanelHoldFollowOwner(YES);
+    assert(inner.backgroundColor == nil);
+    inner.backgroundColor = black;
+    vpPrimaryAppliedState = 0;
+    coordinator.preflight(context);
+    vpPanelHoldFollowOwner(YES);
+    assert(inner.backgroundColor == black);
+    vpPrimaryAppliedState = 1;
+    vpPanelOnAt = NSProcessInfo.processInfo.systemUptime;
+    coordinator.preflight(context);
+    vpPanelHoldFollowOwner(YES);
+    assert(inner.backgroundColor == black);
+    vpPanelOnAt = 0;
+    fixtureInnerScene = nil;
+    CFRelease(dim.CGColor);
 }
 @interface FoldPowerControl : NSObject {
 @public unsigned int _display_id;
@@ -373,6 +450,7 @@ int main(void) { @autoreleasepool {
     snapshotCoordinator.preflight(nil);
     assert([cloakView.backgroundColor isEqual:@"black"] && cloakView.alpha == 1.0);
     assert(vpShouldDeferEffectUntilReveal(nil, sel_registerName("_shouldDeferEffectUntilRevealForContext:"), nil));
+    testInnerAuxiliaryBackground(snapshotCoordinator);
     // Close swap isolates the departing surface into a veil layer that dissolves
     // across [swap .. didChange]; open swap removes lingering dissolve layers.
     Class layerClass = objc_getClass("CALayer");
