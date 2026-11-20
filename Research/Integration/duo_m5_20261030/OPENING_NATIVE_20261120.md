@@ -60,4 +60,69 @@ zsh VPhoneDaemon/Tests/run-display-capture-tests.sh
 zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-recording-timeline-tests.sh
 ```
 
-原生捕获单测覆盖 PNG、亮度栅格、合法黑帧、连续切换、无效绑定、编码顺序和超时；宿主录制时间线的 23 项回归均通过，录制保留了 320 ms 的采集间隔。原始两次展开的逐帧输出位于本工作树 `.build/native-review/archived-regression/`。正式轮、计时对照和普通 daemon 对照的原始录像、PNG、客体日志与严格报告存放于 `.build/native-review/runs/`。
+原生捕获单测覆盖 PNG、亮度栅格、合法黑帧、连续切换、无效绑定、编码顺序和超时。宿主录制时间线的 23 项回归均通过，录制保留了 320 ms 的采集间隔。原始两次展开的逐帧输出位于归档工作树 `codex/duo-opening-continuity-20261119` 的 `.build/native-review/archived-regression/`。正式轮、计时对照和普通 daemon 对照的原始录像、PNG、客体日志与严格报告存放于同一工作树的 `.build/native-review/runs/`。
+
+## 四轮正式录像的离线复核
+
+本节在 `duo-integration-20261030` 工作树重放四轮正式修复版，输入为归档工作树的 `.build/native-review/runs/native-fixed-watch-recording-{1,2,3,4}/round-1/`。四份严格报告均与原报告逐字节相同，退出码均为 1。本次沿用原观察窗口和判据，仅分析归档，不启动 VM。
+
+### 两张纯黑内屏 PNG
+
+两张图均来自第二次展开、持帧代次 7。各自渲染前后的布局均为该轮的内屏 ID 7，硬件 UUID 和纵向几何在渲染前后一致。全幅 2007 × 2853，逐像素均为 RGBA `(0,0,0,255)`。两份 PNG 的文件 SHA-256 相同，解码后的 BGRA SHA-256 也相同（`5288fe15e861d348fc258ce488d46e76dedf3e50e9106ae9882bbc46cf160014`）。
+
+| 正式轮次 | 黑图和绑定次数 | 黑图渲染区间（客体 uptime s） | 从黑图渲染结束到显示模式切换完成回调 | 从黑图渲染结束到下一张可见内屏 PNG 开始渲染 | 与黑图渲染时间相容的宿主 MOV PTS（s） |
+| --- | --- | --- | ---: | ---: | --- |
+| 1 | `guest-17.png`，2 次 | 37.559736–37.567260 | 148.5 ms | 149.2 ms（`guest-18.png`） | 22.500000、22.533333，均可见 |
+| 3 | `guest-16.png`，1 次 | 36.790104–36.794293 | 77.5 ms | 156.9 ms（`guest-17.png`，Safari 编号 181） | 22.400000、22.433333，均可见 |
+
+两次内屏所有权交接分别早于黑图渲染开始约 308 和 432 ms。两次内屏点亮日志均先记录 0→1、随后记录 1→1，位于黑图渲染之前。两次黑图渲染前后均有同代次 `hold_frame_update`，日志来源为 LCD；该代次均未记录 `inner_hold_page`，随后在可见内屏 PNG 开始渲染之后请求释放持帧层。纯黑帧在一次绑定和两次绑定的请求中均出现。
+
+正式捕获路径将清零后的 BGRA 表面交给 `CARenderServerRenderDisplay`，并拒绝仍全为零的表面，之后才进行 PNG 编码。历史窗口遮挡对照在另一冷启动中独立渲染出相同的黑色栅格，其中一次与当轮正式 PNG 的渲染区间重叠 3.143 ms。该对照支持内屏整屏读回能够在 PNG 编码之前产生这种黑色。黑色栅格的摘要相同只能确认像素一致。当前两张 PNG 缺少各自渲染事务的原始表面、服务端层树及遮挡状态，具体产生黑色的图层或服务端合成路径仍未查明。[历史同阶段读回与遮挡对照](OPENING_HOSTS_20261119.md#正式黑页渲染与窗口层级的时间对照)
+
+两张黑图的渲染区间均完整落在各自的非黑 MOV 重复区间。将首帧和末两帧与邻近 PNG 按归一化坐标做 64×64 面积采样，MOV 与前一张 LCD PNG 的 RGB 平均绝对差分别约为 1.18 和 1.17（通道范围 0–255），与下一张可见内屏 PNG 的差分别约为 156.21 和 46.33。两轮各有 3 张和 4 张宿主 JPEG 的采样请求完整落入重复区间，其画面与对应 LCD PNG 的差均约为 1.05。重复结束后的首张 MOV 均为 PTS 22.733333 s，距对应可见内屏 PNG 的差降为 3.24 和 2.19。两条宿主采集路径都支持重复区间内仍显示接近先前 LCD 的画面；像素相似度无法确定宿主消费的具体提交或图层。
+
+### 录像重复区间内的更新证据
+
+四轮的 12 次展开中，9 次各有一个至少 150 ms 的非黑录像重复区间。全尺寸解码这些区间的 105 张 MOV 帧。相邻帧 PTS 最大间隔为 41.666 ms，RGB 最大单通道差值为 6/255。降采样亮度摘要相同的区间也含有不同的完整像素摘要，完整解码仍只测得小幅变化。
+
+| 冷启动／展开 | 重复时长（ms） | MOV 帧数 | 区间内完整的原生内屏样本 | 其他证据 |
+| --- | ---: | ---: | --- | --- |
+| 1／1 | 166.7 | 6 | 0 | 6 张 MOV 与两张 LCD PNG 均读到 Safari 编号 46 |
+| 1／2 | 631.7 | 20 | 1 张纯黑 | 下一张可见内屏 PNG 的渲染时间界跨过重复末端 |
+| 1／3 | 166.7 | 6 | 0 | 一张可见的 LCD PNG |
+| 2／1 | 430.0 | 14 | 0 | 四张可见的 LCD PNG |
+| 2／2 | 500.0 | 16 | 0 | 一笔可见内屏持帧提交完整落在区间内 |
+| 2／3 | 235.0 | 8 | 1 张可见 | 重复后的 MOV 先后三帧读到 316、318、318 |
+| 3／2 | 633.3 | 20 | 1 张纯黑 | 下一张可见内屏 PNG 的渲染时间界跨过重复末端，重复后 MOV 读到 181、183、183 |
+| 4／1 | 198.3 | 7 | 0 | 7 张 MOV 与两张 LCD PNG 均读到 Safari 编号 46，页面上报过 48 |
+| 4／2 | 235.0 | 8 | 0 | 三笔可见内屏持帧提交的时间界与末段重叠，均跨越区间末端 |
+
+第 2 轮第 2 次展开的录像重复区间为请求后 364.2–864.2 ms，可见内屏持帧提交日志的校准区间为 718.8–775.0 ms，8×8 采样最大 RGB 为 255。下一笔内屏持帧提交的时间下界为 901.5 ms，已在重复区间之外。这说明重复期间至少有一笔可见内屏页提交给持帧层。日志只记录采样最大值、透明度范围与表面 ID，无法比较两笔提交完整内容，也没有宿主呈现回执。用每轮同一启动的 60 个时钟样本求偏移交集复核后，9 个区间内的样本归属和更新判定均相同。**9 个区间都缺少两次可按原判据证实内容不同的可见内屏读回，第 3 项仍待验收。**
+
+### 本轮离线重放
+
+在 `duo-integration-20261030` 工作树执行，详细输出位于 `.build/duo-opening-review.Mr4vf0rB/`。以各轮 `movie-alignment.json` 的重复区间为输入，逐个调用 `f5-frame-detail.mjs` 的 `inspect`，输出为 `movie-detail-{1,2,3,4}.json`。完整像素与 JPEG 对照以 FFmpeg `scale=64:64:flags=area,format=rgb24` 输出后计算通道平均绝对差；对应 PTS、请求区间和差值保存在 `black-round-pixel-comparison.json` 和 `black-round-host-jpeg.json`。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+runs=../duo-opening-continuity-20261119/.build/native-review/runs
+out=$(mktemp -d "$PWD/.build/duo-opening-review.XXXXXXXX")
+swiftc -module-cache-path "$out/swift-cache" -parse-as-library "$reg/F5AnimationFrames.swift" -o "$out/read-frames"
+for n in 1 2 3 4; do
+    round="$runs/native-fixed-watch-recording-$n/round-1"
+    refs=()
+    if (( n == 1 )); then refs=("$round"/motion/samples/0-2-open/guest-{16,17,18,19}.png); fi
+    if (( n == 3 )); then refs=("$round"/motion/samples/0-2-open/guest-{15,16,17,18}.png); fi
+    code=0
+    node "$reg/f5-source-report.mjs" "$round" --require-native-continuity > "$out/strict-$n.json" || code=$?
+    [[ $code == 1 ]] && cmp "$out/strict-$n.json" "$round/source-report.json" || exit 1
+    "$out/read-frames" "$round" "${refs[@]}" > "$out/animation-$n.json" || exit 1
+done
+for n in 1 3; do
+    node "$reg/f5-native-opening.mjs" "$runs/native-fixed-watch-recording-$n/round-1" 0-2-open > "$out/black-$n.json"
+done
+node "$reg/f5-png-pixels.mjs" \
+    "$runs/native-fixed-watch-recording-1/round-1/motion/samples/0-2-open/guest-17.png" \
+    "$runs/native-fixed-watch-recording-3/round-1/motion/samples/0-2-open/guest-16.png" > "$out/black-pixels.json"
+jq -e 'length == 2 and all(.[]; .pixels == 5725971 and .minAlpha == 255 and .maxAlpha == 255 and .maxRGB == 0)' "$out/black-pixels.json"
+```
