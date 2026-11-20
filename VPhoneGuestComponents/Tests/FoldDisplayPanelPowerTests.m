@@ -46,7 +46,8 @@ id vpReadObject(id object, const char *name) {
     if (!strcmp(name, "primaryWindowScene")) return vpSpringBoardWindowScene(actualInner);
     if (!strcmp(name, "sharedApplication") || !strcmp(name, "displayContentModeCoordinator")) return @"coordinator";
     if (!strcmp(name, "displays")) return @[fixtureDisplay];
-    if ((!strcmp(name, "windows") || !strcmp(name, "swapTargetWindowScene") || !strcmp(name, "backgroundColor")) &&
+    if ((!strcmp(name, "windows") || !strcmp(name, "currentContext") || !strcmp(name, "rootSettings") ||
+         !strcmp(name, "swapTargetWindowScene") || !strcmp(name, "backgroundColor")) &&
         [object respondsToSelector:sel_registerName(name)]) return [object valueForKey:@(name)];
     return nil;
 }
@@ -75,7 +76,26 @@ id vpReadObject(id object, const char *name) {
 @end
 @implementation FoldFixtureTransitionContext
 @end
-@interface FoldSnapshotTransitionCoordinator : NSObject
+@interface FoldModeCoordinator : NSObject
+@property(nonatomic, strong) id currentContext;
+@property(nonatomic, copy) void (^handler)(id, id);
+- (void)addDisplayContentModeDidChangeHandlerFromParticipant:(id)participant handler:(void (^)(id, id))handler;
+@end
+@implementation FoldModeCoordinator
+- (void)addDisplayContentModeDidChangeHandlerFromParticipant:(id)participant handler:(void (^)(id, id))handler {
+    (void)participant; self.handler=handler;
+}
+@end
+@interface FoldPostflightCoordinator : FoldModeCoordinator
+@property(nonatomic, copy) void (^postflight)(id, id);
+- (void)addPostflightActionsFromParticipant:(id)participant actions:(void (^)(id, id))actions;
+@end
+@implementation FoldPostflightCoordinator
+- (void)addPostflightActionsFromParticipant:(id)participant actions:(void (^)(id, id))actions {
+    (void)participant; self.postflight=actions;
+}
+@end
+@interface FoldSnapshotTransitionCoordinator : FoldPostflightCoordinator
 @property(nonatomic, copy) void (^preflight)(id);
 @property(nonatomic, copy) void (^cloakInstaller)(void);
 - (void)addPreflightActionsFromParticipant:(id)participant actions:(void (^)(id))actions;
@@ -95,6 +115,28 @@ static void originalSnapshotHandleTransition(id self, SEL selector, id coordinat
 static BOOL originalDeferEffect(id self, SEL selector, id context) {
     (void)self; (void)selector; (void)context;
     return YES;
+}
+
+@interface FoldSettings : NSObject
+@property(nonatomic, getter=isDimmingEnabled) BOOL dimmingEnabled;
+@property(nonatomic, getter=isBlurEffectEnabled) BOOL blurEffectEnabled;
+@property(nonatomic, getter=isConeDimEnabled) BOOL coneDimEnabled;
+@property(nonatomic, getter=isCylinderDimEnabled) BOOL cylinderDimEnabled;
+@end
+@implementation FoldSettings
+@end
+static FoldSettings *fixtureSettings;
+@interface SBDeviceContinuousFoldInteractionDomain : NSObject
++ (FoldSettings *)rootSettings;
+@end
+@implementation SBDeviceContinuousFoldInteractionDomain
++ (FoldSettings *)rootSettings { return fixtureSettings; }
+@end
+
+static void beginFold(FoldSnapshotTransitionCoordinator *coordinator, FoldFixtureTransitionContext *context) {
+    coordinator.currentContext = context;
+    vpFollowContentModeTransition(nil, sel_registerName("performDisplayContentModeTransitionWithCoordinator:"), coordinator);
+    coordinator.preflight(context);
 }
 
 static void testInnerAuxiliaryBackground(FoldSnapshotTransitionCoordinator *coordinator) {
@@ -169,36 +211,55 @@ static void testInnerPrewarmDuringAwakeOpening(FoldSnapshotTransitionCoordinator
 
     // Closing preflight does not prewarm the inner display.
     context.swapTargetWindowScene = coverScene;
-    coordinator.preflight(context);
+    beginFold(coordinator, context);
     assert(!vpInnerPrewarming && vpInnerAppliedState == 0 && vpInnerShownState == 0);
 
     // Awake opening preflight powers the virtual inner display without showing it yet.
+    context = [FoldFixtureTransitionContext new];
     context.swapTargetWindowScene = innerScene;
-    coordinator.preflight(context);
+    beginFold(coordinator, context);
     assert(vpInnerPrewarming && vpInnerAppliedState == 1 && vpInnerShownState == 0);
 
     // Finishing without a swap turns prewarm and the inner display back off.
-    vpNativeContentModeDidChange(vpPanelHoldGeneration, YES);
+    coordinator.postflight(context, nil);
     assert(!vpInnerPrewarming && vpInnerAppliedState == 0 && vpInnerShownState == 0);
+    coordinator.preflight(context);
+    assert(!vpInnerPrewarming && vpInnerAppliedState == 0);
+
+    // Consecutive transitions can keep the same hold generation and coordinator.
+    context = [FoldFixtureTransitionContext new];
+    context.swapTargetWindowScene = innerScene;
+    beginFold(coordinator, context);
+    void (^obsoletePostflight)(id, id) = coordinator.postflight;
+    id obsoleteContext = context;
+    unsigned long holdGeneration = vpPanelHoldGeneration;
+    context = [FoldFixtureTransitionContext new];
+    context.swapTargetWindowScene = innerScene;
+    beginFold(coordinator, context);
+    assert(vpPanelHoldGeneration == holdGeneration);
+    obsoletePostflight(obsoleteContext, nil);
+    assert(vpInnerPrewarming && vpInnerAppliedState == 1 && vpInnerShownState == 0);
 
     // Ownership swap clears prewarm, keeps the inner display lit, and marks it shown.
-    coordinator.preflight(context);
-    assert(vpInnerPrewarming && vpInnerAppliedState == 1 && vpInnerShownState == 0);
     actualInner = YES;
     vpApplyPanelStates(nil, nil);
     assert(!vpInnerPrewarming && vpInnerOwnedPanel == 1 && vpInnerAppliedState == 1 && vpInnerShownState == 1);
+    coordinator.postflight(context, nil);
 
     // Panel-off or just-woken opening preflight does not prewarm.
     actualInner = NO;
     vpInnerOwnedPanel = 0;
     vpInnerWantedState = vpInnerAppliedState = vpInnerShownState = 0;
     vpPrimaryAppliedState = 0;
-    coordinator.preflight(context);
+    vpPrimaryWantedState = 0;
+    beginFold(coordinator, context);
     assert(!vpInnerPrewarming && vpInnerAppliedState == 0);
     vpPrimaryAppliedState = 1;
     vpPanelOnAt = NSProcessInfo.processInfo.systemUptime;
-    coordinator.preflight(context);
+    vpPrimaryWantedState = 1;
+    beginFold(coordinator, context);
     assert(!vpInnerPrewarming && vpInnerAppliedState == 0);
+    coordinator.postflight(context, nil);
     vpPanelOnAt = 0;
     fixtureInnerScene = nil;
     fixtureCoverScene = nil;
@@ -209,24 +270,48 @@ static void testInnerPrewarmDuringAwakeOpening(FoldSnapshotTransitionCoordinator
 @end
 @implementation FoldPowerControl
 @end
-@interface FoldModeCoordinator : NSObject
-@property(nonatomic, copy) void (^handler)(id, id);
-- (void)addDisplayContentModeDidChangeHandlerFromParticipant:(id)participant handler:(void (^)(id, id))handler;
-@end
-@implementation FoldModeCoordinator
-- (void)addDisplayContentModeDidChangeHandlerFromParticipant:(id)participant handler:(void (^)(id, id))handler {
-    (void)participant; self.handler=handler;
+static void testFoldEffectsStayScoped(FoldSnapshotTransitionCoordinator *coordinator) {
+    FoldFixtureScene *innerScene = [FoldFixtureScene new];
+    FoldFixtureScene *coverScene = [FoldFixtureScene new];
+    fixtureInnerScene = innerScene;
+    fixtureCoverScene = coverScene;
+    fixtureSettings = [FoldSettings new];
+    fixtureSettings.dimmingEnabled = fixtureSettings.coneDimEnabled = YES;
+
+    FoldFixtureTransitionContext *opening = [FoldFixtureTransitionContext new];
+    opening.swapTargetWindowScene = innerScene;
+    beginFold(coordinator, opening);
+    assert(!fixtureSettings.dimmingEnabled && !fixtureSettings.coneDimEnabled);
+    assert(!fixtureSettings.blurEffectEnabled && !fixtureSettings.cylinderDimEnabled);
+    void (^openingPostflight)(id, id) = coordinator.postflight;
+
+    // A closing that supersedes the opening uses the original configuration.
+    FoldFixtureTransitionContext *closing = [FoldFixtureTransitionContext new];
+    closing.swapTargetWindowScene = coverScene;
+    beginFold(coordinator, closing);
+    assert(fixtureSettings.dimmingEnabled && fixtureSettings.coneDimEnabled);
+    assert(!fixtureSettings.blurEffectEnabled && !fixtureSettings.cylinderDimEnabled);
+
+    FoldFixtureTransitionContext *nextOpening = [FoldFixtureTransitionContext new];
+    nextOpening.swapTargetWindowScene = innerScene;
+    beginFold(coordinator, nextOpening);
+    openingPostflight(opening, nil);
+    assert(!fixtureSettings.dimmingEnabled && !fixtureSettings.coneDimEnabled);
+    coordinator.postflight(nextOpening, nil);
+    assert(fixtureSettings.dimmingEnabled && fixtureSettings.coneDimEnabled);
+    assert(!fixtureSettings.blurEffectEnabled && !fixtureSettings.cylinderDimEnabled);
+
+    vpPrimaryWantedState = vpPrimaryAppliedState = 0;
+    beginFold(coordinator, opening);
+    assert(fixtureSettings.dimmingEnabled && fixtureSettings.coneDimEnabled);
+    assert(!fixtureSettings.blurEffectEnabled && !fixtureSettings.cylinderDimEnabled);
+    coordinator.postflight(opening, nil);
+    vpPrimaryWantedState = vpPrimaryAppliedState = 1;
+    vpPanelOnAt = 0;
+    fixtureSettings = nil;
+    fixtureInnerScene = nil;
+    fixtureCoverScene = nil;
 }
-@end
-@interface FoldPostflightCoordinator : FoldModeCoordinator
-@property(nonatomic, copy) void (^postflight)(id, id);
-- (void)addPostflightActionsFromParticipant:(id)participant actions:(void (^)(id, id))actions;
-@end
-@implementation FoldPostflightCoordinator
-- (void)addPostflightActionsFromParticipant:(id)participant actions:(void (^)(id, id))actions {
-    (void)participant; self.postflight=actions;
-}
-@end
 static unsigned nativeCompletions;
 static void perform(id receiver, SEL selector, FoldModeCoordinator *coordinator) {
     (void)receiver; (void)selector;
@@ -515,6 +600,7 @@ int main(void) { @autoreleasepool {
     assert(vpShouldDeferEffectUntilReveal(nil, sel_registerName("_shouldDeferEffectUntilRevealForContext:"), nil));
     testInnerAuxiliaryBackground(snapshotCoordinator);
     testInnerPrewarmDuringAwakeOpening(snapshotCoordinator);
+    testFoldEffectsStayScoped(snapshotCoordinator);
     // Close swap isolates the departing surface into a veil layer that dissolves
     // across [swap .. didChange]; open swap removes lingering dissolve layers.
     Class layerClass = objc_getClass("CALayer");

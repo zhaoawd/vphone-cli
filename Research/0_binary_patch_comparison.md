@@ -7743,8 +7743,11 @@ The existing `system-springboard-cfw-fold_display` component clears the
 opaque black background of `SBWindowSceneAuxiliaryContentWindow` in the
 inner scene during awake opening preflight and again at the inner ownership
 handoff if SpringBoard reapplies it. Both callbacks use the existing screen-off
-and wake guards. The guest regression and the remaining recording continuity
-checks are recorded with the SpringBoard writer and compositor evidence.
+and wake guards. The same component now scopes inner display prewarming and
+temporary changes to SpringBoard dimming and blur to the native opening that
+requested them. It uses the destination scene for direction and restores only
+the flags it disabled. The guest regression and recording continuity checks
+are recorded with the SpringBoard writer and compositor evidence.
 [Validation record](Integration/duo_m5_20261030/OPENING_AUX_SUBTREE_20261120.md#springboard-写入路径与修复).
 
 ### DSC mapping lifetime and cached worker integration (2026-11-15)

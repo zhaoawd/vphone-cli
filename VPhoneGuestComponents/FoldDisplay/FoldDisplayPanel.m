@@ -12,11 +12,15 @@ static void vpFollowInnerPages(void);
 static void vpHoldPanel(void);
 static void vpPrewarmPanelHoldContext(unsigned attempt);
 static void vpWatchNativePanelContent(void);
-static void vpNativeContentModeDidChange(unsigned long generation, BOOL finished);
+static void vpNativeContentModeDidChange(unsigned long generation, unsigned long transition, BOOL finished);
 static unsigned long vpPanelHoldGeneration;
 static BOOL vpPanelHoldUsesNativeLifecycle;
 static void vpReleasePanelHold(NSString *reason);
 static void vpPanelHoldFollowOwner(BOOL innerOwns);
+// Native transitions can share a panel hold, so their callbacks need their own generation.
+static unsigned long vpFoldTransitionGeneration;
+static id vpFoldTransitionContext;
+static void vpResetFoldTransition(void);
 
 // MARK: - power
 
@@ -102,11 +106,14 @@ static void vpInstallPanelDark(void) {
     notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &vpBlankedToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
         vpScreenBlankChangedAt = NSProcessInfo.processInfo.systemUptime;
-        if (vpScreenBlanked()) vpReleasePanelHold(@"screen blanked");
-        if (vpScreenBlanked() && (vpHandoffHeld || vpInnerPrewarming)) {
-            vpReleaseHandoff(@"screen blanked");
-            vpSetInnerPrewarm(NO);
-            vpApplyPanelStates(nil, nil);
+        if (vpScreenBlanked()) {
+            BOOL reapply = vpHandoffHeld || vpInnerPrewarming;
+            vpReleasePanelHold(@"screen blanked");
+            vpResetFoldTransition();
+            if (reapply) {
+                vpReleaseHandoff(@"screen blanked");
+                vpApplyPanelStates(nil, nil);
+            }
         }
         if (vpScreenBlanked() || !vpPrimaryAppliedState) return;
         vpPanelWentDark = NO;
@@ -289,25 +296,62 @@ static void vpFollowPanelOwner(void) {
 // display frames), and there the fade hides what the effect carries over from
 // the inner display (its Home Screen, sideways on the cover), so it stays for
 // a fold that starts with the panel off or just lit.
-static void vpSetFoldEffects(BOOL fadeToBlack, BOOL keepDimAndBlur) {
-    id settings = ((id (*)(id, SEL))objc_msgSend)(objc_getClass("SBDeviceContinuousFoldInteractionDomain"), sel_registerName("rootSettings"));
-    if (!settings) return;
-    SEL setFade = sel_registerName("setFadeToBlackEnabled:");
-    if ([settings respondsToSelector:setFade]) ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, setFade, fadeToBlack);
-    SEL dimSelectors[] = {
-        sel_registerName("setDimmingEnabled:"),
-        sel_registerName("setBlurEffectEnabled:"),
-        sel_registerName("setConeDimEnabled:"),
-        sel_registerName("setCylinderDimEnabled:"),
-    };
-    for (size_t i = 0; i < sizeof(dimSelectors) / sizeof(dimSelectors[0]); i++) {
-        if ([settings respondsToSelector:dimSelectors[i]])
-            ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, dimSelectors[i], keepDimAndBlur);
-    }
+static id vpFoldSettings(void) {
+    return vpReadObject(objc_getClass("SBDeviceContinuousFoldInteractionDomain"), "rootSettings");
 }
 
-static NSString *vpTransitionStyleName(id transitionCoordinator) {
-    id context = vpReadObject(transitionCoordinator, "currentContext");
+static void vpSetFoldFadeToBlack(BOOL enabled) {
+    id settings = vpFoldSettings();
+    SEL setFade = sel_registerName("setFadeToBlackEnabled:");
+    if ([settings respondsToSelector:setFade]) ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, setFade, enabled);
+}
+
+static const struct {
+    const char *getter, *setter;
+} vpFoldDimmingProperties[] = {
+    {"isDimmingEnabled", "setDimmingEnabled:"},
+    {"isBlurEffectEnabled", "setBlurEffectEnabled:"},
+    {"isConeDimEnabled", "setConeDimEnabled:"},
+    {"isCylinderDimEnabled", "setCylinderDimEnabled:"},
+};
+static id vpSuppressedFoldSettings;
+static unsigned vpSuppressedFoldDimming;
+
+static void vpResetFoldTransition(void) {
+    vpFoldTransitionContext = nil;
+    vpSetInnerPrewarm(NO);
+    if (!vpSuppressedFoldSettings) return;
+    id settings = vpSuppressedFoldSettings;
+    unsigned suppressed = vpSuppressedFoldDimming;
+    vpSuppressedFoldSettings = nil;
+    vpSuppressedFoldDimming = 0;
+    for (size_t i = 0; i < sizeof(vpFoldDimmingProperties) / sizeof(vpFoldDimmingProperties[0]); i++) {
+        if (suppressed & (1u << i))
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, sel_registerName(vpFoldDimmingProperties[i].setter), YES);
+    }
+    if (vpFoldTraceEnabled()) vpFoldTrace(@"fold_dimming_restored", NULL, nil, @{@"effects": @(suppressed)});
+}
+
+static void vpSuppressOpeningDimming(unsigned long transition) {
+    id settings = vpFoldSettings();
+    for (size_t i = 0; i < sizeof(vpFoldDimmingProperties) / sizeof(vpFoldDimmingProperties[0]); i++) {
+        SEL getter = sel_registerName(vpFoldDimmingProperties[i].getter);
+        SEL setter = sel_registerName(vpFoldDimmingProperties[i].setter);
+        if (![settings respondsToSelector:getter] || ![settings respondsToSelector:setter] ||
+            !((BOOL (*)(id, SEL))objc_msgSend)(settings, getter)) continue;
+        vpSuppressedFoldSettings = settings;
+        vpSuppressedFoldDimming |= 1u << i;
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, setter, NO);
+    }
+    if (!vpSuppressedFoldSettings) return;
+    if (vpFoldTraceEnabled()) vpFoldTrace(@"fold_dimming_suppressed", NULL, nil, @{@"effects": @(vpSuppressedFoldDimming)});
+    // Release the shared settings even if the coordinator never calls back.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (transition == vpFoldTransitionGeneration) vpResetFoldTransition();
+    });
+}
+
+static NSString *vpTransitionStyleName(id context) {
     Method style = class_getInstanceMethod(object_getClass(context), sel_registerName("transitionStyle"));
     NSString *(*describe)(NSInteger) = dlsym(RTLD_DEFAULT, "SBFStringForDisplayContentModeTransitionStyle");
     if (!style || strcmp(method_getTypeEncoding(style), "q16@0:8") || !describe) return nil;
@@ -316,14 +360,21 @@ static NSString *vpTransitionStyleName(id transitionCoordinator) {
 
 static void vpFollowContentModeTransition(id self, SEL selector, id transitionCoordinator) {
     vpRefreshPanelOrientationLock();
-    NSString *style = vpTransitionStyleName(transitionCoordinator);
+    id context = vpReadObject(transitionCoordinator, "currentContext");
     if (vpFoldTraceEnabled()) {
+        NSString *style = vpTransitionStyleName(context);
         vpFoldTrace(@"transition_perform", NULL, nil, @{@"owner": @(vpInnerOwnedPanel),
             @"coordinator": NSStringFromClass([transitionCoordinator class]), @"transition_style": style ?: @"unavailable"});
     }
+    BOOL wasPrewarming = vpInnerPrewarming;
+    vpResetFoldTransition();
+    if (wasPrewarming) vpApplyPanelStates(nil, nil);
+    unsigned long transition = ++vpFoldTransitionGeneration;
+    vpFoldTransitionContext = context;
     BOOL awake = vpPanelAwakeFoldEligible();
-    BOOL opening = vpInnerOwnedPanel != 1;
-    vpSetFoldEffects(!awake, !awake || !opening);
+    id target = vpReadObject(context, "swapTargetWindowScene");
+    vpSetFoldFadeToBlack(!awake);
+    if (awake && target && target == vpSpringBoardWindowScene(YES)) vpSuppressOpeningDimming(transition);
     if (awake) {
         vpHoldPanel();
         vpWatchNativePanelContent();
@@ -339,12 +390,12 @@ static void vpFollowContentModeTransition(id self, SEL selector, id transitionCo
         if (!participant) participant = [NSObject new];
         ((void (*)(id, SEL, id, id))objc_msgSend)(transitionCoordinator, changed, participant, ^(id context, id lockProvider) {
             (void)context; (void)lockProvider;
-            vpNativeContentModeDidChange(generation, !hasPostflight);
+            vpNativeContentModeDidChange(generation, transition, !hasPostflight);
         });
         vpPanelHoldUsesNativeLifecycle = YES;
         if (hasPostflight) ((void (*)(id, SEL, id, id))objc_msgSend)(transitionCoordinator, postflight, participant, ^(id context, id lockProvider) {
             (void)context; (void)lockProvider;
-            vpNativeContentModeDidChange(generation, YES);
+            vpNativeContentModeDidChange(generation, transition, YES);
         });
     } else vpFoldDisplayLog(@"inner display: content-mode completion ABI unavailable");
     ((void (*)(id, SEL, id))vpOriginalPerformContentModeTransition)(self, selector, transitionCoordinator);
@@ -435,7 +486,7 @@ static void vpSnapshotHandleTransition(id self, SEL selector, id coordinator, id
         id target = vpReadObject(context, "swapTargetWindowScene");
         if (target && target == vpSpringBoardWindowScene(YES)) {
             vpClearInnerAuxiliaryBackground(target);
-            vpSetInnerPrewarm(YES);
+            if (context == vpFoldTransitionContext) vpSetInnerPrewarm(YES);
         }
     });
 }
@@ -500,7 +551,7 @@ void vpInstallSharedPanel(void) {
     vpInstallContentModeOwnership();
     dispatch_async(dispatch_get_main_queue(), ^{ vpPrewarmPanelHoldContext(0); });
     vpFollowInnerPages();
-    vpSetFoldEffects(NO, YES);
+    vpSetFoldFadeToBlack(NO);
     vpFoldDisplayLog(@"inner display: shared scanout installed");
 }
 
@@ -1229,12 +1280,13 @@ static void vpPanelHoldFollowOwner(BOOL innerOwns) {
     vpWatchNativePanelContent();
 }
 
-static void vpNativeContentModeDidChange(unsigned long generation, BOOL finished) {
+static void vpNativeContentModeDidChange(unsigned long generation, unsigned long transition, BOOL finished) {
     if (!NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(), ^{ vpNativeContentModeDidChange(generation, finished); });
+        dispatch_async(dispatch_get_main_queue(), ^{ vpNativeContentModeDidChange(generation, transition, finished); });
         return;
     }
-    if (finished) vpSetInnerPrewarm(NO);
+    if (transition != vpFoldTransitionGeneration) return;
+    if (finished) vpResetFoldTransition();
     vpApplyPanelStates(nil, nil);
     if (vpPanelHold && generation == vpPanelHoldGeneration) {
         os_unfair_lock_lock(&vpPanelHoldLock);
