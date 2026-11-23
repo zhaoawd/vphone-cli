@@ -7750,6 +7750,10 @@ the flags it disabled. Before an awake opening swaps ownership, hold sampling
 excludes the outgoing fold effect window along with its own hold context.
 On iOS 27.1 the two-argument defer selector identifies that window while
 preserving SpringBoard's return value.
+It also hooks `-[SBDisplayContentModeCoordinator _observationProxies]` to
+follow a `primaryWindowScene` ownership change before SpringBoard enumerates
+its unordered `_observersToProxies` map, and flushes inner root-layer removal
+in a disabled-actions `CATransaction`.
 The guest regression and recording continuity checks are recorded with the
 SpringBoard writer and compositor evidence.
 [Validation record](Integration/duo_m5_20261030/OPENING_AUX_SUBTREE_20261120.md#springboard-写入路径与修复).

@@ -249,7 +249,7 @@ static void vpSharedScanoutTransition(id self, SEL selector, long long state, id
 // finishes, so the swap itself is followed too. SpringBoard keeps the panel it
 // left lit for 3 s after a swap, and without this the scanout went on showing
 // it (black) until then.
-static IMP vpOriginalPerformContentModeTransition, vpOriginalHandlePrimarySwap;
+static IMP vpOriginalPerformContentModeTransition, vpOriginalObservationProxies, vpOriginalHandlePrimarySwap;
 static IMP vpOriginalSnapshotHandleTransition, vpOriginalShouldDeferEffectUntilReveal;
 static IMP vpOriginalShouldDeferEffectWithCoordinator;
 
@@ -406,9 +406,7 @@ static void vpFollowContentModeTransition(id self, SEL selector, id transitionCo
     vpFollowPanelOwner();
 }
 
-// At once, in SpringBoard's own transaction: it hides the content leaving
-// the panel here, and a later hop showed the panel empty in between.
-static void vpFollowPrimarySwap(id self, SEL selector, id coordinator, id from, id to, id lockProvider) {
+static void vpHandlePrimarySwap(void) {
     // This also covers a swap not seen at the transition entry. A frame
     // rendered as the screen wakes may be the one
     // from before it blanked (bde6440c), so only a fold made awake is held.
@@ -420,6 +418,35 @@ static void vpFollowPrimarySwap(id self, SEL selector, id coordinator, id from, 
     }
     if (eligible)
         vpHoldPanel();
+    vpApplyPanelOwner();
+}
+
+// _displayContentModeChangedWithContext: updates primaryWindowScene right before
+// enumerating _observersToProxies (an unordered NSMapTable). Follow the swap
+// before any observer runs so a departing scene's auxiliary window cannot black
+// out the shared scanout ahead of SpringBoard's own swap callback.
+static id vpFollowObservationProxies(id self, SEL selector) {
+    id proxies = vpOriginalObservationProxies
+        ? ((id (*)(id, SEL))vpOriginalObservationProxies)(self, selector)
+        : nil;
+    if (NSThread.isMainThread && vpInnerOwnedPanel >= 0 && vpInnerOwnsPanel() != (vpInnerOwnedPanel == 1))
+        vpHandlePrimarySwap();
+    return proxies;
+}
+
+// At once, in SpringBoard's own transaction: it hides the content leaving
+// the panel here, and a later hop showed the panel empty in between.
+static void vpFollowPrimarySwap(id self, SEL selector, id coordinator, id from, id to, id lockProvider) {
+    if (vpInnerOwnedPanel < 0 || vpInnerOwnsPanel() != (vpInnerOwnedPanel == 1)) {
+        BOOL eligible = vpPanelAwakeFoldEligible();
+        if (vpFoldTraceEnabled()) {
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            vpFoldTrace(@"swap", NULL, nil, @{@"eligible": @(eligible), @"owner": @(vpInnerOwnedPanel),
+                @"panel_on_age": @(now - vpPanelOnAt), @"blank_changed_age": @(now - vpScreenBlankChangedAt)});
+        }
+        if (eligible)
+            vpHoldPanel();
+    }
     ((void (*)(id, SEL, id, id, id, id))vpOriginalHandlePrimarySwap)(self, selector, coordinator, from, to, lockProvider);
     vpApplyPanelOwner();
 }
@@ -515,13 +542,22 @@ static BOOL vpObserveFoldEffectWithCoordinator(id self, SEL selector, id context
 }
 
 static void vpInstallContentModeOwnership(void) {
-    Method perform = class_getInstanceMethod(objc_getClass("SBDisplayContentModeCoordinator"),
+    Class modeCoordinator = objc_getClass("SBDisplayContentModeCoordinator");
+    Method perform = class_getInstanceMethod(modeCoordinator,
         sel_registerName("performDisplayContentModeTransitionWithCoordinator:"));
     if (!perform || strcmp(method_getTypeEncoding(perform), "v24@0:8@16") != 0) {
         vpFoldDisplayLog(@"inner display: content mode transition ABI unavailable");
         return;
     }
     vpOriginalPerformContentModeTransition = method_setImplementation(perform, (IMP)vpFollowContentModeTransition);
+    Method proxies = class_getInstanceMethod(modeCoordinator, sel_registerName("_observationProxies"));
+    const char *proxiesEncoding = proxies ? method_getTypeEncoding(proxies) : NULL;
+    if (proxiesEncoding && strcmp(proxiesEncoding, "@16@0:8") == 0) {
+        vpOriginalObservationProxies = method_setImplementation(proxies, (IMP)vpFollowObservationProxies);
+    } else {
+        vpFoldDisplayLog([NSString stringWithFormat:@"inner display: observation proxies ABI unavailable (%s)",
+            proxiesEncoding ?: "missing"]);
+    }
     // SpringBoard (the application) observes every primary swap, once each.
     Method swap = class_getInstanceMethod(objc_getClass("SpringBoard"), sel_registerName(
         "displayContentModeCoordinator:handleSwapTransitionFromPrimaryWindowScene:toPrimaryWindowScene:withContinuationLockProvider:"));
@@ -1399,10 +1435,19 @@ static void vpShowInnerDisplay(BOOL shown) {
             if (!vpInnerPanelRoot) return;
             ((void (*)(id, SEL))objc_msgSend)(vpInnerPanelRefresh, sel_registerName("invalidate"));
             vpInnerPanelRefresh = nil;
+            Class transaction = objc_getClass("CATransaction");
+            if (transaction) {
+                ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), YES);
+            }
             ((void (*)(id, SEL))objc_msgSend)(vpInnerPanelRoot, sel_registerName("removeFromSuperlayer"));
+            if (transaction) {
+                ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
+                if (objc_getClass("UIView")) ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
+            }
             vpInnerPanelRoot = vpInnerPanelImage = nil;
             // A render still running finishes into its surface first.
-            dispatch_async(vpInnerPanelQueue, ^{ dispatch_async(dispatch_get_main_queue(), ^{
+            if (vpInnerPanelQueue) dispatch_async(vpInnerPanelQueue, ^{ dispatch_async(dispatch_get_main_queue(), ^{
                 if (!vpInnerPanelRoot) vpReleaseInnerPanelSurfaces();
             }); });
             vpFoldDisplayLog(@"inner display: shown=0");

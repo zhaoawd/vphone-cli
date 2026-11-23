@@ -25,6 +25,8 @@ Duo 功能分支为 `duo-integration-20261030`。本地已纳入合并提交 `ea
 
 服务端排除对照确认了外屏折叠效果窗口的遮挡。清醒展开时，持帧采样排除该窗口，交接时保留上一张已过滤的帧直至内屏图层装好。最终构建两轮有效冷启动录像中，展开严格通过 6/6、合盖 5/6，交接确认 12/12，无近黑帧。第二轮第二次合盖仍有约 162 ms 的宿主重复，区间内未取得目标外屏更新证据。第 3 项仍待验收。[暗色外屏对照与修复](Research/Integration/duo_m5_20261030/OPENING_AUX_SUBTREE_20261120.md#残留暗色外屏与持帧采样)
 
+FoldDisplay 新增 `_observationProxies` 钩子，在 SpringBoard 遍历无序 `_observersToProxies` 前先跟随 `primaryWindowScene` 所有权切换，并在移除内屏根层时以禁动画 `CATransaction` 立即提交刷新；相关单测、捕获与时间线 23/23 项回归通过。候选 `4e6e88bc` 在高负载（16.6–18.9）下的三轮独立冷启动录像确认交接 18/18、0 近黑帧、0 暗色外屏探针、0 不可用，严格通过 10/18（合盖 6/9、展开 4/9；第 2 轮合盖 3/3 且 `swap → hold_follow_owner` 仅 10.1–12.8 ms，第 3 轮合盖均无 ≥150 ms 宿主重复）。AOD 回归 6/6 保持常亮且未触发清醒持帧（`0-2-open` 稳定期末尾出现一次短暂 `cover → inner` 抖动致 `handoff.tsv` 5/6 确认）。独立副本已恢复基线并验证只读根卷、停机来源未改动且无句柄残留。第 3 项仍待验收。[观察者顺序修复与三轮复验](Research/Integration/duo_m5_20261030/OPENING_AUX_SUBTREE_20261120.md#观察者遍历前跟随所有权切换)
+
 单列待验证：使用新构建的 `vphone-vm` 直接启动独立 Duo VM，分别由 AutoPhone 采集内外屏无损 PNG。上次新宿主启动预检返回 `AMFI blocked`。既有宿主上的真实面板帧已通过尺寸及 PNG 哈希校验。见[面板截图复测](Research/Integration/duo_m5_20261030/README.md#duo-面板截图复测)。
 
 ## 2026-11-19 维护清单（合并前评估）

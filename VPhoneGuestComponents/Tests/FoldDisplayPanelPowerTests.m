@@ -61,6 +61,8 @@ id vpReadObject(id object, const char *name) {
 @interface FoldCloakView : NSObject
 @property(nonatomic, strong) id backgroundColor;
 @property(nonatomic, assign) double alpha;
+@property(nonatomic, assign, getter=isHidden) BOOL hidden;
+@property(nonatomic, strong) id layer;
 @end
 @implementation FoldCloakView
 @end
@@ -126,9 +128,11 @@ static BOOL originalDeferEffect(id self, SEL selector, id context) {
 
 @interface SBDisplayContentModeCoordinator : NSObject
 - (void)performDisplayContentModeTransitionWithCoordinator:(id)coordinator;
+- (NSArray *)_observationProxies;
 @end
 @implementation SBDisplayContentModeCoordinator
 - (void)performDisplayContentModeTransitionWithCoordinator:(id)coordinator { (void)coordinator; }
+- (NSArray *)_observationProxies { return @[@"yoinking", @"springboard"]; }
 @end
 @interface SpringBoard : NSObject
 - (void)displayContentModeCoordinator:(id)coordinator handleSwapTransitionFromPrimaryWindowScene:(id)from
@@ -659,6 +663,118 @@ static void testOpeningVeilUsesLastSubmittedPanelFrame(void) {
     notify_cancel(token);
 }
 
+// _displayContentModeChangedWithContext: updates primaryWindowScene and then
+// enumerates _observationProxies in NSMapTable hash order. Follow ownership
+// before any observer runs so a departing scene's auxiliary window cannot black
+// out the scanout ahead of SpringBoard's own swap callback.
+static void testSwapFollowsOwnershipBeforeObserverLoop(void) {
+    SBDisplayContentModeCoordinator *coordinator = [SBDisplayContentModeCoordinator new];
+    SpringBoard *springBoard = [SpringBoard new];
+    FoldFixtureScene *innerScene = [FoldFixtureScene new];
+    FoldFixtureScene *coverScene = [FoldFixtureScene new];
+    SBWindowSceneAuxiliaryContentWindow *innerAux = [SBWindowSceneAuxiliaryContentWindow new];
+    SBWindowSceneAuxiliaryContentWindow *coverAux = [SBWindowSceneAuxiliaryContentWindow new];
+    FoldFixtureColor *black = [FoldFixtureColor new];
+    black.CGColor = CGColorGetConstantColor(kCGColorBlack);
+    innerAux.backgroundColor = black;
+    coverAux.backgroundColor = black;
+    coverAux.hidden = NO;
+    innerScene.windows = @[innerAux];
+    coverScene.windows = @[coverAux];
+    fixtureInnerScene = innerScene;
+    fixtureCoverScene = coverScene;
+
+    Class layerClass = objc_getClass("CALayer");
+    id mainRoot = [layerClass new];
+    id innerRoot = [layerClass new];
+    ((void (*)(id, SEL, id))objc_msgSend)(mainRoot, sel_registerName("addSublayer:"), innerRoot);
+    id hold = [layerClass new];
+    ((void (*)(id, SEL, CGRect))objc_msgSend)(hold, sel_registerName("setBounds:"), CGRectMake(0, 0, 24, 36));
+    if (!vpInnerPanelQueue) vpInnerPanelQueue = dispatch_queue_create("fixture.inner-panel", DISPATCH_QUEUE_SERIAL);
+
+    vpPanelOnAt = vpScreenBlankChangedAt = 0;
+    vpPrimaryWantedState = 0;
+    vpPrimaryAppliedState = 1;
+    vpInnerWantedState = vpInnerAppliedState = vpInnerShownState = 1;
+    vpInnerOwnedPanel = 1;
+    vpHandoffHeld = NO;
+    actualInner = YES;
+    vpInnerPanelRoot = innerRoot;
+    vpPanelHold = hold;
+    vpPanelHoldAwaitingChange = YES;
+    vpPanelHoldUsesNativeLifecycle = YES;
+    vpPanelHoldSwapped = NO;
+    vpPanelHoldSurface = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpPanelHoldVeilSurface = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpPanelHoldProbeShown = -1;
+    for (int i = 0; i < 3; i++) vpPanelHoldProbes[i] = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpRenderDisplay = unusedRender;
+
+    // Transition start enumerates proxies before ownership swaps: no swap yet.
+    assert([[coordinator _observationProxies] count] == 2);
+    assert(vpInnerOwnedPanel == 1 && vpInnerShownState == 1 && vpInnerPanelRoot == innerRoot && !vpPanelHoldSwapped);
+    assert(!coverAux.hidden && [[mainRoot valueForKey:@"sublayers"] count] == 1);
+
+    // Awake close: primaryWindowScene flips to cover right before _observationProxies.
+    actualInner = NO;
+    assert([[coordinator _observationProxies] count] == 2);
+    assert(vpInnerOwnedPanel == 0 && vpInnerAppliedState == 0 && vpInnerShownState == 0);
+    assert(!vpInnerPanelRoot && [[mainRoot valueForKey:@"sublayers"] count] == 0);
+    assert(vpPanelHoldSwapped && coverAux.hidden && vpHandoffHeld && vpPrimaryAppliedState == 1);
+    assert([[hold valueForKey:@"sublayers"] count] == 1);
+    unsigned long epochAfterEarlySwap = vpPanelHoldTargetEpoch;
+    [springBoard displayContentModeCoordinator:coordinator
+        handleSwapTransitionFromPrimaryWindowScene:innerScene
+                              toPrimaryWindowScene:coverScene
+                      withContinuationLockProvider:nil];
+    assert(vpPanelHoldTargetEpoch == epochAfterEarlySwap);
+
+    // Awake open: primaryWindowScene flips to inner right before _observationProxies.
+    vpReleasePanelHold(@"end early close fixture");
+    vpReleaseHandoff(@"end early close fixture");
+    hold = [layerClass new];
+    ((void (*)(id, SEL, CGRect))objc_msgSend)(hold, sel_registerName("setBounds:"), CGRectMake(0, 0, 24, 36));
+    vpPanelHold = hold;
+    vpPanelHoldAwaitingChange = YES;
+    vpPanelHoldUsesNativeLifecycle = YES;
+    vpPanelHoldSwapped = NO;
+    vpPanelHoldSurface = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpPanelHoldVeilSurface = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpPanelHoldProbeShown = -1;
+    for (int i = 0; i < 3; i++) vpPanelHoldProbes[i] = vpCreatePanelSurface(CGSizeMake(24, 36));
+    vpOpeningCoverSnapshotOptions = @{@"mode": @"exclude"};
+    innerAux.backgroundColor = black;
+    vpPrimaryWantedState = 1;
+    vpInnerWantedState = 0;
+    actualInner = YES;
+    assert([[coordinator _observationProxies] count] == 2);
+    assert(vpInnerOwnedPanel == 1 && innerAux.backgroundColor == nil && !vpOpeningCoverSnapshotOptions && vpPanelHoldSwapped);
+    epochAfterEarlySwap = vpPanelHoldTargetEpoch;
+    [springBoard displayContentModeCoordinator:coordinator
+        handleSwapTransitionFromPrimaryWindowScene:coverScene
+                              toPrimaryWindowScene:innerScene
+                      withContinuationLockProvider:nil];
+    assert(vpPanelHoldTargetEpoch == epochAfterEarlySwap);
+
+    // Panel-off close: ownership updates without awake hold or cover-aux hiding.
+    vpReleasePanelHold(@"end early open fixture");
+    vpReleaseHandoff(@"end early open fixture");
+    vpPrimaryAppliedState = 0;
+    vpPrimaryWantedState = 0;
+    vpInnerWantedState = vpInnerAppliedState = vpInnerShownState = 0;
+    coverAux.hidden = NO;
+    actualInner = NO;
+    assert([[coordinator _observationProxies] count] == 2);
+    assert(vpInnerOwnedPanel == 0 && !vpPanelHold && !coverAux.hidden);
+
+    vpPrimaryAppliedState = 1;
+    vpPrimaryWantedState = 1;
+    vpRenderDisplay = NULL;
+    fixtureInnerScene = nil;
+    fixtureCoverScene = nil;
+    dispatch_sync(vpInnerPanelQueue, ^{});
+}
+
 int main(void) { @autoreleasepool {
     testWatchRetirementDuringRestart();
     testOpeningPagesDuringDissolve();
@@ -783,5 +899,6 @@ int main(void) { @autoreleasepool {
     testOpeningVeilUsesLastSubmittedPanelFrame();
     testEffectDeferWithCoordinator();
     testOpeningCoverHoldOmitsEffectWindow();
+    testSwapFollowsOwnershipBeforeObserverLoop();
     puts("FoldDisplay panel power: ownership, actual off, wake, native mode, postflight, cloak/defer, close dissolve and obsolete completion passed");
 } }

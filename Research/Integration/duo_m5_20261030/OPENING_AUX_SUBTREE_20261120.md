@@ -146,3 +146,31 @@ FoldDisplay 唤醒和面板电源单测、原生捕获单测、宿主时间线 2
 两份严格报告重放与原报告及退出码一致。外屏排除和交接竞态的旧断言分别保存在 `.build/duo-cover-source.uT5QfAcy/` 的 `cover-before.log` 和 `swap-before.log`。修复后的 FoldDisplay 唤醒和面板电源单测、原生捕获单测、宿主时间线 23/23 项、采样与标识报告 12/12 项均通过。完整对照见 `exclusion-contrast.jsonl`，最终复验见 `final-scope.json` 及 `runs/watch-recording-{14,15}/`。
 
 锁屏常亮的 6/6 次交接确认，前后均保持锁屏和常亮，未使用外屏效果排除。独立 VM 已恢复基线 FoldDisplay `4de0ac95`，冷启动核对根卷只读、诊断开关为 0 后正常关机。复制来源及五个状态文件的 inode、大小和修改时间前后一致，两个副本均无打开的状态文件句柄。证据见 `runs/watch-aod-swap/`、`restore/verify-cover-swap/` 和 `source-{before,after}.stat`。
+
+## 观察者遍历前跟随所有权切换
+
+`SBDisplayContentModeCoordinator` 在 `_displayContentModeChangedWithContext:` 中先更新 `primaryWindowScene`，随后遍历无序 `NSMapTable` `_observersToProxies`。若离场场景的辅助窗口观察者先于 SpringBoard 的主切换回调执行，会在共享扫描输出所有权完成交接前把画面切空或拖长持帧断档。
+
+修复在 `FoldDisplayPanel.m` 中挂钩 `-[SBDisplayContentModeCoordinator _observationProxies]`（校验签名 `@16@0:8`），在主线程且 `vpInnerOwnedPanel` 与实际 `primaryWindowScene` 已分歧时立即执行 `vpHandlePrimarySwap()`（持帧并更新面板所有权），原 `vpFollowPrimarySwap` 仅在尚未跟随时补做一次持帧。同时在 `vpShowInnerDisplay(NO)` 移除内屏根层时包裹禁用隐式动画的 `CATransaction` 并显式 `flush`。`FoldDisplayPanelPowerTests.m` 新增 `testSwapFollowsOwnershipBeforeObserverLoop`，覆盖切换前枚举、清醒合盖、清醒展开与熄屏合盖。旧代码在 line 721 断言失败（`.build/duo-swap-order.MviWThvk/swap-order-before.log`），应用修复后唤醒与面板电源单测（`swap-order-after.log`）、原生捕获单测及宿主时间线 23/23 项均通过。
+
+### 独立冷启动复验与恢复
+
+由仓库 Makefile 构建并通过严格签名校验的候选 `4e6e88bc`（`libvphonefolddisplay.dylib`）部署到从停机来源 `duo-display-continuity-20261117` APFS 克隆的独立副本，固定宿主 `vphone-vm` 为 `12095762`、`vphoned` 为 `208c61ea`。`stageboot` 冷启动确认 `4e6e88bc` 生效、其余 20 项库不变且根卷只读后，连续执行三轮独立冷启动录像（采集时宿主负载为 16.6–18.9）：
+
+| 冷启动目录 | Boot UUID | 确认交接 | 展开严格通过 | 合盖严格通过 | 窗口内目标 PNG（开/合） | 目标近黑 / 宿主近黑 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `watch-recording-1` | `E9732535…` | 6/6 | 1/3 | 1/3 | 11 / 24 | 0 / 0 |
+| `watch-recording-2` | `3FD2572C…` | 6/6 | 2/3 | 3/3 | 30 / 50 | 0 / 0 |
+| `watch-recording-3` | `B155C2A2…` | 6/6 | 1/3 | 2/3 | 17 / 23 | 0 / 0 |
+
+三轮合计确认交接 18/18，`_observationProxies` ABI 均命中（0 次 ABI 降级告警，18 次切换均记录 `swaps=1` 无重复持帧）。窗口内共取得 155 张目标原生 PNG（展开 58 张、合盖 97 张），目标原生 PNG 与宿主 MOV 均无近黑帧，0 次原生不可用，0 次暗色外屏探针（33 笔过滤后的展开持帧更新最小最大 RGB 为 255）。严格检查合计 10/18（展开 4/9、合盖 6/9）：
+
+- 第 2 轮合盖 3/3 严格通过，三次合盖 `swap → hold_follow_owner` 仅 10.1–12.8 ms，无 ≥150 ms 宿主重复区间；唯一失败项 `0-2-open` 的重复区间（请求前 105 ms 至请求后 129 ms）跨越折叠请求且早于 `hold_on`（170 ms）。
+- 第 3 轮三次合盖均无 ≥150 ms 宿主重复区间；`0-1-closed` 因本次铰链过渡延迟（`hold_on` 1242 ms、所有权切换 1688 ms）导致目标外屏 PNG 落在 1.8 s 观察窗口之后（`missing_target_native_samples` 与随之触发的 `orientation_changed_or_unverified`）。
+- 第 1 轮在 16.6 高负载下 `max_request_ms` 达 444–989 ms、Safari 帧间隔最高 378 ms，四次交接报 `source_update_unverified`。第 3 项仍待验收。
+
+三份 `f5-hold-report.mjs` 与 `f5-source-report.mjs --require-native-continuity` 重放均与原报告及退出码逐字节一致。
+
+锁屏常亮回归（`watch-aod-swap-order`，UUID `B8F948C1…`）的 `f5-clock.mjs --aod` 退出 0：无折叠对照及 6/6 次开合前后均保持锁屏、`screen_off=true`、`hasBlankedScreen=1` 与 `panel-dark=1`，所有 AOD 切换均记录 `eligible=false`（未触发清醒持帧、外屏效果排除或辅助窗口背景清除）。`f5-handoff-report.mjs --require-handoff` 确认 5/6（退出码 1）：`0-2-open` 在请求后 20 ms 交接至内屏、201 ms 释放交接，但在 2400 ms 稳定期末尾出现一次 SpringBoard 短暂 `cover → inner display` 抖动（`cover@2357 ms` 落入 2500 ms 判定窗，约 2900 ms 回到内屏）。
+
+独立克隆副本已通过冻结 `REVIEWED/VPhone.bundle` 恢复基线 FoldDisplay `a96179b7`，冷启动 `verify-swap-order` 核对全部 21 项库一致、根卷只读、`trace=0` 后正常关机（`exit=0`）。停机来源副本 `duo-display-continuity-20261117` 目录及五个状态文件的设备号、inode、大小与修改时间前后完全一致，来源副本与克隆副本均无打开句柄。证据在 `.build/duo-swap-order.MviWThvk/`（`runs/watch-recording-{1,2,3}/`、`runs/watch-aod-swap-order/`、`runs/verify-swap-order/`、`swap-order-3rounds.json`、`source-vm-{before,after}.stat` 与 `final-handles.txt`）。
