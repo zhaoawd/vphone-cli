@@ -29,7 +29,7 @@ FoldDisplay 新增 `_observationProxies` 钩子，在 SpringBoard 遍历无序 `
 
 低负载复验完成收口：同一提交 `f7604b17` 的候选 `4e6e88bc` 在宿主低负载（1 分钟负载 3.17–4.25）下于新 APFS 克隆副本完成三轮独立冷启动录像，确认交接 18/18、**严格连续性 18/18 全部通过（展开 9/9、合盖 9/9，三轮 `strict-exit=0`）**，窗口内目标原生 PNG 277 张（开 101 / 合 176），0 近黑帧、0 不可用、0 次 ≥150 ms 宿主重复区间、0 暗色外屏探针（43 笔过滤持帧最大 RGB 均为 255）、18/18 命中 `_observationProxies` ABI 且 `swaps=1`；三轮报告重放逐字节一致。低负载 AOD 回归首轮于折叠前对照组期因开机早期锁屏唤醒中止，复跑 `watch-aod-lowload-2` 通过 `f5-clock.mjs --aod`（`sample-exit=0`）及 `f5-handoff-report.mjs --require-handoff` **6/6 确认**（`exit=0`，交接 15–43 ms，无清醒持帧与抖动）。克隆副本已恢复基线 `a96179b7` 并冷启动核对 21 项库一致、`root_read_only=true`、`trace=0`、正常关机，停机来源元数据不变且无打开句柄。第 3 项验收收口。[低负载独立冷启动复验与收口](Research/Integration/duo_m5_20261030/OPENING_AUX_SUBTREE_20261120.md#低负载独立冷启动复验与收口)
 
-单列待验证：使用新构建的 `vphone-vm` 直接启动独立 Duo VM，分别由 AutoPhone 采集内外屏无损 PNG。上次新宿主启动预检返回 `AMFI blocked`。既有宿主上的真实面板帧已通过尺寸及 PNG 哈希校验。见[面板截图复测](Research/Integration/duo_m5_20261030/README.md#duo-面板截图复测)。
+4. [x] 新构建 `vphone-vm` 直启采内外屏无损 PNG（2026-11-23）：基于 `444fc92a` 完成完整 `VPhone.bundle` 构建、严格签名、AMFI 准入（CDHash `6437fb6c…`）与离线截图回归；在 `duo-panel-geometry-20261119` 的独立 APFS 克隆副本上直启新 `vphone-vm` 冷启动（UUID `F93F0B39…`，`root_read_only=true`，`vphoned` `a2d105d0…`，`FoldDisplay` `4e6e88bc…`），经真实 `vphone.sock` 由 AutoPhone `VphonePngScreenshotAdapter` 与直连 `screenshot` 实采内屏 2007×2853（ID 7，预览 669×951）和外屏 1398×2034（ID 1，预览 466×678）sRGB 无损 PNG 均通过（`lossless=true`），正常关机且停机来源未改动、无打开句柄。见[面板截图复测](Research/Integration/duo_m5_20261030/README.md#duo-面板截图复测)。
 
 ## 2026-11-19 维护清单（合并前评估）
 

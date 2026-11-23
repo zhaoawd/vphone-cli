@@ -28,7 +28,18 @@ Duo 基线为 `7637fe8e`，参照分支为 `autophone/release@bb533bd7`。调用
 
 ### Duo 面板截图复测
 
-**整机验证仍待完成。** 截图修复提交 `f9b75b4c` 构建的 `vphone-vm` 启动预检返回 `AMFI blocked`。尚未通过该二进制直接启动独立 Duo VM 并从实际套接字采集内外屏截图。
+**已完成新构建宿主直启整机验证（2026-11-23）。** 首轮记录时，截图修复提交 `f9b75b4c` 构建的 `vphone-vm` 启动预检返回 `AMFI blocked`，当时仅以测试进程转发客体 RPC 至既有宿主完成验证。
+
+2026-11-23 基于 `duo-integration-20261030@444fc92a` 完成 `VPhone` scheme 完整构建并通过深度严格签名校验（`vphone-vm` SHA-256 `13dd135f…`、CDHash `6437fb6c618304fcf0d545af3565b4af8009dac0`；内置 `vphoned` `a2d105d0…`、`libvphonefolddisplay.dylib` `4e6e88bc…`），经用户授权完成 AMFI 准入并通过 `vphone-cli host preflight` 与离线宿主截图回归（`run-automation-screenshot-tests.zsh`）。在停机来源 `duo-panel-geometry-20261119` 的独立 APFS 克隆副本上先同步内置客体组件，再由新构建 `vphone-vm` 直接冷启动（Boot UUID `F93F0B39-95C8-46DB-975D-A069C24FBF33`，`root_read_only=true`），不经任何测试转发进程，由 AutoPhone 正式 `VphonePngScreenshotAdapter` 及 `upstream_v1` 线协议直连真实 `vphone.sock` 实采内外屏：
+
+| 面板 | 显示 ID | 原生无损 PNG | JPEG 预览 | 直连实采与回执校验 |
+| --- | ---: | --- | --- | --- |
+| 内屏 | 7 | 2007×2853（sRGB，SHA-256 `10486cb4…`） | 669×951 | `VphonePngScreenshotAdapter` 与直连 `screenshot` 均通过，`result.lossless=true`、`result.screen` 匹配，独立 `display.capture_active` 核对 `source==source_after` 且像素非纯色 |
+| 外屏 | 1 | 1398×2034（sRGB，SHA-256 `e7cac000…`） | 466×678 | `VphonePngScreenshotAdapter` 与直连 `screenshot` 均通过，`result.lossless=true`、`result.screen` 匹配，独立 `display.capture_active` 核对 `source==source_after` 且像素非纯色 |
+
+`capabilities` 返回 `protocol=upstream_v1`、`guest_connected=true` 及全部 26 项宿主命令可用；验收后已归位合盖纵向并正常关机（`vm-exit-code=0`）。停机来源 `duo-panel-geometry-20261119` 元数据前后一致（`source-vm-before.stat == source-vm-after.stat`），来源与克隆副本均为 0 打开句柄。完整原图、预览、回执、能力表与汇总保存在 `.build/duo-host-png-live.20261123/runs/verify-direct-png-8/verified/`。
+
+以下保留 2026-11-19 既有宿主转发验证记录：
 
 独立副本 `duo-panel-geometry-20261119` 在同一次启动中切换了内外屏。宿主配置为 1398×2034，展开后客体活动面板为 2007×2853。Duo 宿主现在从 `display.capture_active` 的同一份纵向原生帧保存 PNG 和生成 JPEG 预览，并在 `result.screen` 返回像素宽高、预览缩小倍数和显示 ID。原生帧不满足条件时，JPEG 回退须通过前后两次活动面板几何校验，回执不声明无损。AutoPhone 优先按本次截图的面板信息校验预览，其次使用 `capabilities.screen`。两处均缺失时沿用 430×932。
 
