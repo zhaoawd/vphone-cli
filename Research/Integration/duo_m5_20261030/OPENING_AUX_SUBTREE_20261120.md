@@ -174,3 +174,19 @@ FoldDisplay 唤醒和面板电源单测、原生捕获单测、宿主时间线 2
 锁屏常亮回归（`watch-aod-swap-order`，UUID `B8F948C1…`）的 `f5-clock.mjs --aod` 退出 0：无折叠对照及 6/6 次开合前后均保持锁屏、`screen_off=true`、`hasBlankedScreen=1` 与 `panel-dark=1`，所有 AOD 切换均记录 `eligible=false`（未触发清醒持帧、外屏效果排除或辅助窗口背景清除）。`f5-handoff-report.mjs --require-handoff` 确认 5/6（退出码 1）：`0-2-open` 在请求后 20 ms 交接至内屏、201 ms 释放交接，但在 2400 ms 稳定期末尾出现一次 SpringBoard 短暂 `cover → inner display` 抖动（`cover@2357 ms` 落入 2500 ms 判定窗，约 2900 ms 回到内屏）。
 
 独立克隆副本已通过冻结 `REVIEWED/VPhone.bundle` 恢复基线 FoldDisplay `a96179b7`，冷启动 `verify-swap-order` 核对全部 21 项库一致、根卷只读、`trace=0` 后正常关机（`exit=0`）。停机来源副本 `duo-display-continuity-20261117` 目录及五个状态文件的设备号、inode、大小与修改时间前后完全一致，来源副本与克隆副本均无打开句柄。证据在 `.build/duo-swap-order.MviWThvk/`（`runs/watch-recording-{1,2,3}/`、`runs/watch-aod-swap-order/`、`runs/verify-swap-order/`、`swap-order-3rounds.json`、`source-vm-{before,after}.stat` 与 `final-handles.txt`）。
+
+### 低负载独立冷启动复验与收口
+
+在宿主低负载状态下，对同一提交 `f7604b17` 的候选 `4e6e88bc`（固定宿主 `vphone-vm` `12095762`、`vphoned` `208c61ea`）另建独立实验目录 `.build/duo-swap-order-lowload.20261123/`，从停机来源 `duo-display-continuity-20261117` 重新 APFS 克隆独立副本并完成部署（`deploy-lowload`）与冷启动预检（`stageboot-lowload`，UUID `91F20739…`，确认 `4e6e88bc` 生效、其余 20 项库不变且 `root_read_only=true`），随后连续执行三轮独立冷启动录像（采集期宿主 1 分钟负载 3.17–4.25、5 分钟负载 2.49–3.64）：
+
+| 冷启动目录 | Boot UUID | 宿主负载（前 / 后） | 确认交接 | 展开严格通过 | 合盖严格通过 | 窗口内目标 PNG（开/合） | 目标近黑 / 宿主近黑 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `watch-recording-1` | `C00A0D64…` | 3.65 / 4.14 | 6/6 | 3/3 | 3/3 | 33 / 59 | 0 / 0 |
+| `watch-recording-2` | `C29462E8…` | 3.87 / 4.25 | 6/6 | 3/3 | 3/3 | 35 / 59 | 0 / 0 |
+| `watch-recording-3` | `F2F2761B…` | 3.17 / 4.08 | 6/6 | 3/3 | 3/3 | 33 / 58 | 0 / 0 |
+
+三轮合计确认交接 18/18，**严格连续性验收 18/18 全部通过（展开 9/9、合盖 9/9，三轮 `strict-exit=0`）**。全部 18 次开合均命中 `_observationProxies` ABI（0 次 ABI 降级告警、18/18 次 `swaps=1` 无重复持帧），窗口内共取得 277 张目标原生 PNG（展开 101 张、合盖 176 张），0 张目标近黑 PNG、0 帧宿主 MOV 近黑帧、0 次原生不可用、0 次 ≥150 ms 宿主重复区间、0 次暗色外屏探针（43 笔排除外屏效果后的展开持帧更新最小最大 RGB 均为 255）。`swap → hold_follow_owner` 延迟合盖为 6.25–25.59 ms（前两轮 6.25–9.60 ms）、展开为 23.21–60.06 ms；采样 `max_request_ms` 为 198–400 ms。三份 `f5-hold-report.mjs` 与 `f5-source-report.mjs --require-native-continuity` 重放均与原报告及退出码（0）逐字节一致。
+
+低负载锁屏常亮回归首轮 `watch-aod-lowload`（UUID `8F77577F…`）在无折叠对照组等待期尚未触发任何折叠时出现一次开机早期锁屏唤醒（`folddisplay.log` 无折叠事件，同期 `boot.log` 记录电量 45%→44% 与 USB 电源同步），保留原现场后执行 `watch-aod-lowload-2`（UUID `1D39164C…`，宿主负载 2.99–4.95）：`f5-clock.mjs --aod` 通过（`sample-exit=0`），无折叠对照及 6/6 次开合前后均保持锁屏、`screen_off=true`、`hasBlankedScreen=1` 与 `panel-dark=1`，所有 AOD 切换均记录 `eligible=false`（0 次清醒持帧、0 次外屏效果排除、0 次辅助窗口背景清除、0 次 ABI 降级告警）；`f5-handoff-report.mjs --require-handoff` 确认 **6/6**（`exit=0`，重放逐字节一致），交接耗时 15–43 ms，未复现高负载下的稳定期末尾抖动。
+
+独立克隆副本已通过冻结 `REVIEWED/VPhone.bundle` 执行 `restore-lowload` 恢复基线 FoldDisplay `a96179b7`，冷启动 `verify-lowload`（UUID `76F2E82D…`）核对全部 21 项库一致、`root_read_only=true`、`trace=0` 后正常关机（`vm-exit-code=0`）。停机来源副本 `duo-display-continuity-20261117` 目录及五个状态文件的设备号、inode、大小与修改时间前后完全一致（`source-vm-before.stat == source-vm-after.stat`），来源副本与克隆副本均无打开句柄。证据留存于 `.build/duo-swap-order-lowload.20261123/`（`runs/watch-recording-{1,2,3}/`、`runs/watch-aod-lowload{,-2}/`、`runs/verify-lowload/`、`swap-order-lowload-3rounds.json`、`replay-{hold,source}-{1,2,3}.json`、`replay-aod-handoff.tsv` 与 `source-vm-{before,after}.stat`）。第 3 项完成验收收口。
