@@ -266,7 +266,10 @@ static void testInnerPrewarmDuringAwakeOpening(FoldSnapshotTransitionCoordinator
     // Awake opening preflight powers the virtual inner display without showing it yet.
     context = [FoldFixtureTransitionContext new];
     context.swapTargetWindowScene = innerScene;
-    beginFold(coordinator, context);
+    coordinator.currentContext = context;
+    vpFollowContentModeTransition(nil, sel_registerName("performDisplayContentModeTransitionWithCoordinator:"), coordinator);
+    assert(vpInnerPrewarming && vpInnerAppliedState == 1 && vpInnerShownState == 0);
+    coordinator.preflight(context);
     assert(vpInnerPrewarming && vpInnerAppliedState == 1 && vpInnerShownState == 0);
 
     // Finishing without a swap turns prewarm and the inner display back off.

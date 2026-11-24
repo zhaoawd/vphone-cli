@@ -258,7 +258,11 @@ static NSDictionary *vpCaptureRender(NSDictionary *source, BOOL sampleOnly, BOOL
         NSMutableData *png = [NSMutableData data];
         if (image) destination = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)png, CFSTR("public.png"), 1, NULL);
         if (!destination) return vpCaptureUnavailable(@"The native raster could not be encoded", @"encoding_failed");
-        CGImageDestinationAddImage(destination, image, NULL);
+        // These full-resolution frames are sampled during display transitions.
+        // Skip the adaptive PNG filter pass while retaining every pixel.
+        NSDictionary *properties = @{(__bridge NSString *)kCGImagePropertyPNGDictionary:
+            @{(__bridge NSString *)kCGImagePropertyPNGCompressionFilter: @(IMAGEIO_PNG_FILTER_NONE)}};
+        CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef)properties);
         if (!CGImageDestinationFinalize(destination) || png.length == 0 || png.length > vpDisplayCaptureMaxBytes) {
             return vpCaptureUnavailable(@"PNG encoding failed or exceeded the capture output limit", @"encoding_failed");
         }

@@ -8430,3 +8430,11 @@ starts the kernel, so `IM4PHandler` keeps them. Not known: whether a host before
 macOS 27.2 stops the same way. cloudOS 18.5 (22F76) and 18.6 (22G86) each
 match one site, 26.1 (23B85) and 26.4 (23E5207q) none; the other 18.x SPTMs
 were not read.
+
+### Duo awake opening and native PNG capture (2026-11-25)
+
+The existing FoldDisplay component requests inner-panel prewarm when the awake
+native transition identifies the inner scene, after installing the outgoing
+hold. vphoned retries an unavailable app window measurement after AX setup
+and encodes native PNG captures with a fixed lossless filter. See the
+[VM runs and regression results](Integration/duo_m5_20261030/AX_AND_OPENING_20261125.md).

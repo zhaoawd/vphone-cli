@@ -23,6 +23,7 @@ static id vpFoldTransitionContext;
 static void vpResetFoldTransition(void);
 static void vpWatchOpeningCoverWithoutEffect(id controller, id context);
 static void vpResetOpeningCoverCapture(void);
+static void vpClearInnerAuxiliaryBackground(id innerScene);
 
 // MARK: - power
 
@@ -382,6 +383,13 @@ static void vpFollowContentModeTransition(id self, SEL selector, id transitionCo
     if (awake) {
         vpHoldPanel();
         vpWatchNativePanelContent();
+        if (target && target == vpSpringBoardWindowScene(YES)) {
+            // The snapshot participant's preflight can run hundreds of
+            // milliseconds later. Prepare the destination while the cover
+            // still owns the scanout and the outgoing hold is in place.
+            vpClearInnerAuxiliaryBackground(target);
+            vpSetInnerPrewarm(YES);
+        }
     }
     SEL changed = sel_registerName("addDisplayContentModeDidChangeHandlerFromParticipant:handler:");
     Method didChange = class_getInstanceMethod(object_getClass(transitionCoordinator), changed);

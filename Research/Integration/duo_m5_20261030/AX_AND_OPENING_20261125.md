@@ -1,0 +1,38 @@
+# Duo 平面 AX 查询与展开连续性
+
+基线为 `ac34a9f5`，宿主 `vphone-vm` CDHash 为 `e70bf801baea2d64d280ae732651f2f5a3fdf885`。独立副本来自停机的 `duo-overall-20261116`。原始失败保存在功能工作树的 `.build/accept-ac34a9f5`。候选实验保存在同一工作树的 `.build/duo-ax-continuity-fix`。
+
+## AX
+
+基线真实点击回归在读取 TapProbe 的第一个控件前返回 `Full application coordinate space unavailable`。分别从内屏、外屏开始均复现，直接使用 App 自报控件坐标的六次点击均收到回执。
+
+在同一前台 App 上顺序请求平面树、嵌套树、平面树。第一项失败。嵌套查询前 application 和 automation 开关均关闭，查询临时启用开关，退出时恢复。它读到外屏窗口原点 (0, 0)、大小 466×678。随后两次平面查询各返回 9 个元素。证据为 `runs/diagnose-ax-nested`。首次诊断误用了 `format` 参数，修正为目录声明的 `nested: true` 后复测。
+
+原双屏路径在 IcliKit 准备 AX 客户端之前读取窗口。候选仅在原生窗口查询返回错误时先发出一个限量 AX 请求，然后重新测量窗口，执行原有的前台 PID、面板、窗口原点及查询前后几何校验。回归先复现首次平面查询失败，修复后 `zsh VPhoneDaemon/Tests/run-element-tap-tests.sh` 的 API 检查 249/249 通过。新副本先从内屏开始，三个控件均通过，合盖时旋转请求失败；随后一次冷启动按外屏、内屏顺序查询并点击，六次均收到 App 回执。见 `runs/cold-tree` 与 `runs/cold-tree-cover-first`。
+
+## 展开
+
+基线三轮严格结果为 4/6、6/6、5/6。三次失败均为展开，原因字段为 `source_update_unverified`。第一轮两个失败样本分别出现 200 ms 和 300、167 ms 的宿主重复区间。第三轮失败样本有一个 167 ms 区间。原报告可用 `node Research/Integration/duo_m5_20261030/Regression/f5-source-report.mjs <round-1目录> --require-native-continuity` 重放。
+
+第一轮首次展开约在请求后 41 ms 开始原生过渡，52 ms 提交外屏持帧，425 ms 开始内屏预热，490 ms 交换所有权。200 ms 重复区间在所有权交换前结束。第二次展开还存在所有权交换后的重复区间。提前预热针对前一种时序，是否足以改善整轮结果待实测。候选维持锁屏和刚唤醒时的排除条件，仅在清醒展开且原生目的场景为内屏时提前请求预热。
+
+仅提前预热时三轮严格通过 5/6、6/6、6/6，展开 9/9，合盖 8/9。失败的合盖出现两个 167 ms 重复区间，均未证实源内容改变。18 次均确认交接，宿主录像无近黑帧。面板测试以 `--panel-source` 指向原实现时，新增的“原生 preflight 前内屏已通电、外屏仍拥有扫描输出”断言失败。相同测试使用候选实现通过。
+
+第二个候选在提前预热的基础上仅调整原生截图的 ImageIO PNG 预滤波，保留像素、源身份校验、PNG 编码和输出大小上限。在宿主上对两张归档样本各重复编码十次，外屏平均耗时从 19.20 ms 降至 14.72 ms，内屏从 36.51 ms 降至 27.91 ms。另一张内屏截图的编码平均耗时从 98.66 ms 降至 86.07 ms，文件从 5,136,739 字节增至 5,300,023 字节。该实验测量的是宿主 ImageIO 耗时，客体整机采样另行统计。
+
+组合候选（daemon SHA-256 前缀 `260959a1`，FoldDisplay `bad5e82a`）三轮独立冷启动分别严格通过 6/6，共 18/18，全部确认交接，无宿主近黑帧。目标内屏相邻原生 PNG 请求起点间隔中位数分别为 94、93、93 ms，仅提前预热的三轮为 110、104、108 ms。宿主负载和原生过渡耗时会变化，三轮结果不能确定每一个历史重复区间的原因。常亮锁屏另外确认交接 6/6，采样退出 0。原始报告在 `runs/watch-recording-filter-{1,2,3}/round-1` 及 `runs/filter-aod/scenario`。
+
+同一组合候选在 `runs/filter-interfaces` 取得两块面板各三笔 AX 定位后的 App 点击回执，固定和流式客体定位回读、流停止、静态图与视频的 v3 呈现回执及测试 App 二维码回调均通过。相机权限通过客体提示授予测试 App。`runs/filter-png/verified` 保存经真实宿主 socket 取得的内屏 2007×2853、外屏 1398×2034 无损 PNG 和 JPEG 预览。未重跑客户端强杀故障注入。
+
+## 正式 Bundle 构建
+
+`xcodebuild -workspace VPhone.xcworkspace -scheme VPhone -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/XcodeBundle build`、Bundle admission 和 `codesign --verify --deep --strict` 均通过。宿主 CDHash 与基线一致。正式 daemon 和 FoldDisplay 的 SHA-256 前缀为 `5f863de1`、`258447f5`，与独立编译产物不同，因此重新部署并验证了正式文件。
+
+| 项目 | 结果 | 运行记录 |
+| --- | --- | --- |
+| 双屏输入 | 两块面板各以 AX 查找三个控件，App 点击回执 6/6 | `runs/production-interfaces/tap-rows` |
+| 显示连续性 | 独立冷启动三轮各 6/6，展开 9/9、合盖 9/9，交接确认 18/18，无宿主近黑帧。内屏原生 PNG 请求间隔中位数依次为 96、95、93 ms | `runs/watch-recording-production-{1,2,3}/round-1` |
+| 双屏截图 | 内外屏实际 PNG 非空白，原生尺寸、预览尺寸、稳定来源、无损回执和 AutoPhone 适配器全部通过 | `runs/production-png/verified` |
+| AutoPhone | 固定和流式定位客体回读、停止回执、静态图和视频复制回执、App 扫码回调通过 | `runs/production-interfaces` |
+
+正式产物常亮锁屏采样退出 0，六次交接均确认。六份严格报告（组合候选及正式产物各三份）使用原分析脚本重放，输出与退出码均一致。正式截图、接口、三轮录像和常亮复验均正常关机，运行器最终状态文件句柄清单为空。来源 VM 的磁盘、NVRAM 和 SEP 存储的 inode、大小与修改时间与原记录相同。
