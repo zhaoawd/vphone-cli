@@ -19,6 +19,6 @@ enum VPhoneHostAutomationProbe {
         }
         // The VM answered for the guest: not connected yet, or the request
         // to vphoned failed on the way.
-        throw VPhoneGuestCallError(kind: .transport, message: message)
+        throw VPhoneGuestCallError(kind: .notConnected, message: message)
     }
 }
