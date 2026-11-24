@@ -5,6 +5,8 @@ import VphonedNative
 
 
 enum GuestAPI {
+    static let interfaceLock = NSRecursiveLock()
+    static func nestedHierarchy(_ params: [String: Any]) throws -> [String: Any] { [:] }
     static func number(_ p: [String: Any], _ k: String, default d: Double = .nan) -> Double {
         if let n = p[k] as? NSNumber { return n.doubleValue }; return (p[k] as? String).flatMap(Double.init) ?? d
     }
@@ -13,12 +15,46 @@ enum GuestAPI {
     }
     static func string(_ p: [String: Any], _ k: String) throws -> String { p[k] as? String ?? "" }
     static func optionalString(_ p: [String: Any], _ k: String) -> String? { p[k] as? String }
-    static func bool(_ p: [String: Any], _ k: String, default d: Bool = false) -> Bool { (p[k] as? NSNumber)?.boolValue ?? d }
+    static func bool(_ p: [String: Any], _ k: String, default d: Bool = false) -> Bool { GuestMethodArea.flag(p, k, default: d) }
     static func touchPhaseCode(_ phase: TouchPhase) -> Int32 { switch phase { case .down: 0; case .move: 1; case .up: 3 } }
-}
 
-/// `GuestAPI.liveObservation` defaults to the real foreground lookup, which this harness does not link.
-func frontmostApp() -> [String: Any] { [:] }
+    private static func selector(_ params: [String: Any]) throws -> ElementSelector {
+        try ElementSelector(
+            text: optionalString(params, "text"),
+            identifier: optionalString(params, "identifier"),
+            role: optionalString(params, "role"),
+            match: optionalString(params, "match") ?? "contains",
+            index: (params["index"] as? NSNumber)?.intValue ?? 0
+        )
+    }
+
+    static func executeInterface(_ m: InterfaceMethod, _ params: [String: Any]) throws -> [String: Any] {
+        interfaceLock.lock()
+        defer { interfaceLock.unlock() }
+        switch m {
+        case .uiTree, .accessibilityTree:
+            if bool(params, "nested") { return try nestedHierarchy(params) }
+            return try semanticElements(
+                maxElements: (params["max_elements"] as? NSNumber)?.intValue ?? 500,
+                visibleOnly: bool(params, "visible_only", default: true),
+                clickableOnly: bool(params, "clickable_only"),
+                limit: (params["limit"] as? NSNumber)?.intValue
+            )
+        case .uiElementAt:
+            return try elementAt(x: requiredNumber(params, "x"), y: requiredNumber(params, "y"))
+        case .uiTapElement:
+            return try tapSemanticElement(selector(params))
+        case .uiWait, .uiWaitGone:
+            let timeout = number(params, "timeout_ms", default: 10000)
+            guard timeout.isFinite, (0 ... 60000).contains(timeout) else {
+                throw GuestAPIError.invalidRequest("timeout_ms must be 0–60000")
+            }
+            return try waitForSemanticElement(selector(params), appear: m == .uiWait, timeout: timeout / 1000)
+        case .uiOcr, .uiDescribe:
+            return [:]
+        }
+    }
+}
 
 func layout(orientation: Int = 4) -> [String: Any] {
     let sideways = orientation == 3 || orientation == 4
@@ -131,7 +167,8 @@ func rejects(_ operation: () throws -> Void) {
         precondition(edge["phase"] as? String == "down" && edge["edge"] as? Int == 1)
         rejects { _ = try GuestAPI.executeTouch(["phase": "down", "edge": 1, "normalized": false]) }
         _ = try GuestAPI.executeInput(InputMethod(rawValue: "input.button")!, ["name": "home"])
-        precondition(LayoutWitness.reads == before, "normalized or native operations acquired point geometry")
+        _ = try GuestAPI.executeInterface(.uiTree, ["nested": true])
+        precondition(LayoutWitness.reads == before, "normalized, native or nested AX operations acquired point geometry")
         let state = GuestAPI.activeScreenState()
         precondition(state["available"] as? Bool == false && state["width"] == nil && state["orientation"] == nil)
         precondition(state["locked"] as? Bool == true && state["screen_off"] as? Bool == false)
@@ -151,5 +188,6 @@ func rejects(_ operation: () throws -> Void) {
         rejects { _ = try GuestAPI.withActivePointGeometry { throw IcliError.failed("input failed") } }
         precondition(!icli_interface_geometry_current(nil), "input error leaked geometry")
         print("Active point handlers, screen state and geometry refusal checks passed")
+        try semanticGeometryTests()
     }
 }

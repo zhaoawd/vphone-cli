@@ -115,6 +115,7 @@
 			<string>dyld-cfw-quartzcore_unrotated_framebuffer</string>
 			<string>dyld-cfw-gles_depth_clip</string>
 			<string>dyld-cfw-gles_point_draw</string>
+			<string>dyld-cfw-gles_blit_orientation</string>
 			<string>dyld-cfw-gles_primitive_restart</string>
 			<string>dyld-cfw-metal_cache_reuse_key</string>
 			<string>dyld-cfw-metal_vertex_id_format</string>
@@ -259,6 +260,7 @@
 			<string>system-systemhook-cfw-gles_upper_left</string>
 			<string>system-systemhook-cfw-ios18_gpu_transport</string>
 			<string>system-systemhook-cfw-ios18_safari_software_rendering</string>
+			<string>system-systemhook-cfw-ios17_astronomy_background</string>
 			<string>system-systemhook-cfw-metal_cache_reuse</string>
 			<string>system-systemhook-exp-ios16_framebuffer</string>
 			<string>system-systemhook-exp-ios16_surface</string>

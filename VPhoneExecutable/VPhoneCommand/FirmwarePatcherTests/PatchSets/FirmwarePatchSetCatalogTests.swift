@@ -667,7 +667,8 @@ struct FirmwarePatchSetCatalogTests {
     }
 
     @Test(arguments: [FirmwareGuestSystemPatchSet.glesUpperLeft, FirmwareGuestSystemPatchSet.metalVertexIDFormat,
-                     FirmwareGuestSystemPatchSet.glesPrimitiveRestart, FirmwareGuestSystemPatchSet.glesPointDraw])
+                     FirmwareGuestSystemPatchSet.glesPrimitiveRestart, FirmwareGuestSystemPatchSet.glesPointDraw,
+                     FirmwareGuestSystemPatchSet.glesBlitOrientation])
     func `Native GLES corrections follow the driver transport across userland versions`(patch: String) throws {
         for base in ["26.4", "26.5", "26.6", "26.6.2", "26.7", "27.0.1", "27.1", "unknown"] {
             for cloud in ["26.1", "26.4", "26.5", "unknown"] {
@@ -736,6 +737,29 @@ struct FirmwarePatchSetCatalogTests {
             )
             #expect(!plan.isEnabled(patch), "\(preset.identifier)")
         }
+    }
+
+    @Test
+    func `Astronomy background fallback is gated to iOS 17.7 and cloudOS 26.1`() throws {
+        let patch = FirmwareGuestSystemPatchSet.ios17AstronomyBackground
+        let catalog = FirmwarePatchSetCatalog.bundled
+        for (base, cloud, expected) in [
+            ("17.7", "26.1", true),
+            ("17.7", "26.4", false),
+            ("18.6.2", "26.1", false),
+        ] {
+            let plan = try VPhonePatchPlan.resolve(
+                preset: FirmwarePatchSetCatalog.standardPreset, patchSets: catalog,
+                iOSBase: VPhoneVersion(base), cloudOS: VPhoneVersion(cloud),
+            )
+            #expect(plan.isEnabled(patch) == expected, "\(base)/\(cloud)")
+        }
+        let blocked = try VPhonePatchPlan.resolve(
+            preset: FirmwarePatchSetCatalog.standardPreset, patchSets: catalog,
+            iOSBase: VPhoneVersion("17.7"), cloudOS: VPhoneVersion("26.1"),
+            blocked: [patch],
+        )
+        #expect(!blocked.isEnabled(patch))
     }
 
     @Test

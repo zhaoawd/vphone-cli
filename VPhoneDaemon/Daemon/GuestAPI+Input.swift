@@ -46,7 +46,7 @@ extension GuestAPI {
             guard timeout.isFinite, (0 ... 60000).contains(timeout) else {
                 throw GuestAPIError.invalidRequest("timeout_ms must be 0–60000")
             }
-            return try waitForElement(selector(params), appear: m == .uiWait, timeout: timeout / 1000)
+            return try waitForInterfaceElement(selector(params), appear: m == .uiWait, timeout: timeout / 1000)
         case .uiOcr:
             try requireTextRecognition()
             return try recognizeScreen(
@@ -148,7 +148,7 @@ extension GuestAPI {
             result["count"] = elements.count
             return result
         }
-        return try IcliKit.uiElements(
+        return try semanticElements(
             maxElements: maxElements,
             visibleOnly: visibleOnly,
             clickableOnly: clickableOnly,
@@ -217,7 +217,7 @@ extension GuestAPI {
         let foreground = frontmostApp()
         let bundle = foreground["bundle_id"] as? String ?? ""
         if bundle != "com.apple.springboard" && bundle != "com.apple.PineBoard" {
-            return try tapElement(selector)
+            return try tapSemanticElement(selector)
         }
         let result = try uiElements(maxElements: 2000, visibleOnly: true)
         guard result["truncated"] as? Bool != true else {
@@ -329,6 +329,35 @@ extension GuestAPI {
             throw GuestAPIError.operationFailed(sent["error"] as? String ?? "AX context tap failed")
         }
         return ["tapped": true, "element": element]
+    }
+
+    private static func waitForInterfaceElement(
+        _ selector: ElementSelector,
+        appear: Bool,
+        timeout: TimeInterval
+    ) throws -> [String: Any] {
+        let started = ProcessInfo.processInfo.systemUptime
+        repeat {
+            let result = try uiElements(maxElements: 2000, visibleOnly: true)
+            guard result["truncated"] as? Bool != true else {
+                throw IcliError.failed("AX query was truncated; narrow the screen before selecting an element")
+            }
+            let hits = (result["elements"] as? [[String: Any]] ?? []).filter { matchesInterfaceElement($0, selector) }
+            let hit = hits.indices.contains(selector.index) ? hits[selector.index] : nil
+            if (hit != nil) == appear {
+                let element: [String: Any] = hit ?? [:]
+                return [
+                    "found": hit != nil,
+                    "disappeared": hit == nil,
+                    "waited_ms": Int((ProcessInfo.processInfo.systemUptime - started) * 1000),
+                    "element": element,
+                ]
+            }
+            let remaining = timeout - (ProcessInfo.processInfo.systemUptime - started)
+            if remaining <= 0 { break }
+            Thread.sleep(forTimeInterval: min(0.3, remaining))
+        } while ProcessInfo.processInfo.systemUptime - started <= timeout
+        throw IcliError.failed("element wait timed out")
     }
 
     /// Preserve ElementSelector.matches from pinned icli 0.10.0. That method

@@ -28,20 +28,22 @@ int main(void) {
         });
         dispatch_queue_t requests = dispatch_queue_create("vphone.test.layout-admission", DISPATCH_QUEUE_SERIAL);
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        __block NSDictionary *first, *second;
+        __block NSDictionary *first, *secondCapture, *secondApp;
         dispatch_async(requests, ^{
             @autoreleasepool {
                 first = vp_display_layout();
-                second = vp_display_layout_for_capture();
+                secondCapture = vp_display_layout_for_capture();
+                secondApp = vp_display_layout_for_application(@"com.example.reader");
                 dispatch_semaphore_signal(done);
             }
         });
 
-        // Main deliberately cannot execute either queued observation. The
+        // Main deliberately cannot execute any queued observation. The
         // first timeout must retain admission until its cancellation drains.
         waitFor(done, "initial background requests");
         expectState(first, @"cancelled_before_start", "first observation");
-        expectState(second, @"busy", "second observation while cancellation is queued");
+        expectState(secondCapture, @"busy", "capture observation while cancellation is queued");
+        expectState(secondApp, @"busy", "application observation while cancellation is queued");
 
         // FIFO ordering runs the queued cancellation before this sentinel.
         // Block main again to test recovered admission without invoking any
@@ -49,17 +51,19 @@ int main(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             @autoreleasepool {
                 dispatch_semaphore_t recovered = dispatch_semaphore_create(0);
-                __block NSDictionary *third, *fourth;
+                __block NSDictionary *third, *fourthCapture, *fourthLayout;
                 dispatch_async(requests, ^{
                     @autoreleasepool {
-                        third = vp_display_layout_for_capture();
-                        fourth = vp_display_layout();
+                        third = vp_display_layout_for_application(@"com.example.reader");
+                        fourthCapture = vp_display_layout_for_capture();
+                        fourthLayout = vp_display_layout();
                         dispatch_semaphore_signal(recovered);
                     }
                 });
                 waitFor(recovered, "requests after draining cancellation");
                 expectState(third, @"cancelled_before_start", "admission after cancellation drains");
-                expectState(fourth, @"busy", "recovered admission is released exactly once");
+                expectState(fourthCapture, @"busy", "recovered capture admission is released exactly once");
+                expectState(fourthLayout, @"busy", "recovered layout admission is released exactly once");
                 dispatch_async(dispatch_get_main_queue(), ^{
                     // The recovered request's queued cancellation has drained.
                     puts("display layout admission: queued cancellation stays admitted and drains exactly once");

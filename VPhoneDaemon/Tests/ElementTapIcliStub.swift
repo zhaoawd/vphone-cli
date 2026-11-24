@@ -2,7 +2,29 @@
 // The legacy tap reproduces icli 0.10.0's primary-scanout normalization.
 import Foundation
 
-public enum IcliError: Error { case failed(String) }
+public enum IcliError: Error { case failed(String), unavailable(String) }
+public struct InterfaceGeometry {
+    public let width: Double
+    public let height: Double
+    public let referenceWidth: Double
+    public let referenceHeight: Double
+    public let scale: Double
+    public let orientation: Int
+    public init(width: Double, height: Double, referenceWidth: Double, referenceHeight: Double, scale: Double, orientation: Int) throws {
+        self.width = width
+        self.height = height
+        self.referenceWidth = referenceWidth
+        self.referenceHeight = referenceHeight
+        self.scale = scale
+        self.orientation = orientation
+    }
+}
+public func withInterfaceGeometry<T>(_ geometry: InterfaceGeometry, _ body: () throws -> T) throws -> T {
+    let previous = TestIcli.activeGeometry
+    TestIcli.activeGeometry = geometry
+    defer { TestIcli.activeGeometry = previous }
+    return try body()
+}
 public enum TouchPhase { case down, up }
 public struct TouchEvent {
     public let phase: TouchPhase
@@ -35,6 +57,7 @@ public enum TestIcli {
     nonisolated(unsafe) public static var rawFrontmost: [String: Any]?
     nonisolated(unsafe) public static var isLocked: Bool = false
     nonisolated(unsafe) public static var isScreenOff: Bool = false
+    nonisolated(unsafe) public static var activeGeometry: InterfaceGeometry?
 }
 
 public enum IcliLaunch {
@@ -61,10 +84,16 @@ public func screenInfo() -> [String: Any] {
 public func uiElements(maxElements: Int = 250, visibleOnly: Bool = true, clickableOnly: Bool = false,
                        limit: Int? = nil) throws -> [String: Any] {
     TestIcli.afterQuery?()
-    var elements = TestIcli.elements.filter { !visibleOnly || $0["visible"] as? Bool == true }
+    var elements = TestIcli.elements.filter { element in
+        guard visibleOnly else { return true }
+        if let visible = element["visible"] as? Bool { return visible }
+        guard let g = TestIcli.activeGeometry,
+              let x = element["x"] as? Double, let y = element["y"] as? Double else { return false }
+        return x >= 0 && y >= 0 && x < g.width && y < g.height
+    }
     if clickableOnly { elements = elements.filter { $0["clickable"] as? Bool == true } }
     if let limit { elements = Array(elements.prefix(limit)) }
-    return ["pid": 123, "elements": elements, "count": elements.count,
+    return ["source": "ax", "pid": 123, "elements": elements, "count": elements.count,
             "truncated": TestIcli.truncated]
 }
 public func waitForElement(_ selector: ElementSelector, appear: Bool, timeout: Double) throws -> [String: Any] {
@@ -81,9 +110,10 @@ public func tapElement(_ selector: ElementSelector) throws -> [String: Any] {
     return ["tapped": true, "element": hit]
 }
 public func tap(x: Double, y: Double) throws -> [String: Any] {
-    let (w, h) = TestIcli.primary
+    let (w, h) = TestIcli.activeGeometry.map { ($0.referenceWidth, $0.referenceHeight) } ?? TestIcli.primary
+    let degrees = TestIcli.activeGeometry?.orientation ?? TestIcli.degrees
     let point: (Double, Double)
-    switch TestIcli.degrees {
+    switch degrees {
     case 90: point = (y / w, 1 - x / h)
     case 180: point = (1 - x / w, 1 - y / h)
     case 270: point = (1 - y / w, x / h)

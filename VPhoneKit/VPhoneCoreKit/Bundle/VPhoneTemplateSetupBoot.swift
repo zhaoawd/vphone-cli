@@ -1176,6 +1176,15 @@ public final class VPhoneTemplateSetupBoot {
         }
     }
 
+    /// A paged list method read whole, one `call` per page: vphoned answers
+    /// 200 rows at a time.
+    private func callList(_ method: String, key: String, deadline: Date) throws -> [String: Any] {
+        try VPhoneGuestPagedList.collect(key: key) { page in
+            guard clock.now() < deadline else { throw StepError("List paging exceeded the step deadline") }
+            return try call(method, page, deadline: deadline)
+        }
+    }
+
     /// One method, repeated while it fails in a way worth retrying and the
     /// deadline allows. Any other refusal is thrown as it came.
     private func call(
@@ -1208,17 +1217,6 @@ public final class VPhoneTemplateSetupBoot {
                 throw StepError("\(method): \(error.message)\(error.code.map { " (\($0))" } ?? "")")
             }
         }
-    }
-
-    private func callList(_ method: String, key: String, deadline: Date) throws -> [String: Any] {
-        var pages = VPhoneGuestListPages(key: key)
-        var params: [String: Any] = [:]
-        repeat {
-            guard clock.now() < deadline else { throw StepError("List paging exceeded the step deadline") }
-            let page = try call(method, params, deadline: deadline)
-            guard let cursor = try pages.append(page) else { return pages.result }
-            params["cursor"] = cursor
-        } while true
     }
 
     private func strings(_ value: Any?) -> [String] {

@@ -1,6 +1,36 @@
 import Foundation
 import IcliKit
 
+public func vp_display_layout_for_application(_ bundle: String) -> [String: Any] {
+    let (w, h) = TestIcli.primary
+    let sideways = [90, 270].contains(TestIcli.degrees)
+    let rawOrientation = [0: 1, 180: 2, 270: 3, 90: 4][TestIcli.degrees] ?? 1
+    let bounds: [String: Any] = ["x": 0.0, "y": 0.0, "width": sideways ? h : w, "height": sideways ? w : h]
+    let reference: [String: Any] = ["x": 0.0, "y": 0.0, "width": w, "height": h]
+    return [
+        "available": true,
+        "geometry_available": true,
+        "monitors": [[
+            "available": true,
+            "geometry_available": true,
+            "monitor_source": "default_main",
+            "display_id": 1,
+            "bounds": bounds,
+            "reference_bounds": reference,
+            "point_scale": 3.0,
+            "interface_orientation": rawOrientation,
+            "elements_available": true,
+            "elements_truncated": false,
+            "application_scenes": [[
+                "bundle_id": bundle,
+                "identifier": "test-scene",
+                "frame": bounds,
+                "reference_frame": reference,
+            ]],
+        ]],
+    ]
+}
+
 public func vp_element_tap_display() -> [String: Any] {
     var report = TestIcli.display
     if report["dual_display"] as? Bool == true, report["display_id"] == nil {

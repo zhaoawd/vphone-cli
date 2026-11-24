@@ -9,6 +9,9 @@ class VPhoneVirtualMachine: NSObject, VZVirtualMachineDelegate {
     let virtualMachine: VZVirtualMachine
     /// The configuration actually used by this VM, rather than a pending preference.
     let usesHardwareKeyboard: Bool
+    /// Guest RAM and vCPUs as the VM was configured with them.
+    let memorySize: UInt64
+    let cpuCount: Int
     /// The manifest's unlock-at-startup setting as the VM started with it.
     let unlocksAtStartup: Bool
     /// The manifest's Sync Host Location setting as the VM started with it.
@@ -210,8 +213,16 @@ class VPhoneVirtualMachine: NSObject, VZVirtualMachineDelegate {
         let attachment = try VPhoneDiskAttachment.make(url: options.diskURL, readOnly: false)
         config.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: attachment)]
 
-        // Network (mode, MAC, address and forwards from the bundle manifest)
-        let plan = try VPhoneNetworking.plan(manifest.networkConfig)
+        // Network (mode, MAC, address and forwards from the bundle manifest).
+        // The bundle name and predicted UDID feed `${vm.name}`/`${vm.id}` tokens
+        // in a SOCKS `intercept` spec, substituted when the tunnel starts.
+        let bundleURL = options.configURL.deletingLastPathComponent()
+        let bundle = VPhoneBundle(url: bundleURL, manifest: manifest)
+        let plan = try VPhoneNetworking.plan(
+            manifest.networkConfig,
+            vmName: bundleURL.deletingPathExtension().lastPathComponent,
+            vmID: VPhoneRestoreOperations.resolveUDID(bundle: bundle),
+        )
         let network = try VPhoneNetworking.makeNetworkDevice(plan)
         config.networkDevices = network.configuration.map { [$0] } ?? []
         networkPlan = plan
@@ -329,6 +340,8 @@ class VPhoneVirtualMachine: NSObject, VZVirtualMachineDelegate {
         try config.validate()
         print("[vphone] Configuration validated")
 
+        memorySize = config.memorySize
+        cpuCount = config.cpuCount
         virtualMachine = VZVirtualMachine(configuration: config)
         bootAttachment = virtualMachine.networkDevices.first?.attachment
         super.init()

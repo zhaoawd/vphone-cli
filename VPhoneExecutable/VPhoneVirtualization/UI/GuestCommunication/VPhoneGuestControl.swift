@@ -833,17 +833,6 @@ final class VPhoneGuestControl {
         return (result, nil)
     }
 
-    /// Reads all pages for UI lists; raw RPC callers retain the paged contract.
-    func callList(_ method: String, key: String, params: [String: Any] = [:]) async throws -> [String: Any] {
-        var pages = VPhoneGuestListPages(key: key)
-        var request = params
-        repeat {
-            let page = try await call(method, params: request)
-            guard let cursor = try pages.append(page) else { return pages.result }
-            request["cursor"] = cursor
-        } while true
-    }
-
     /// Calls one named vphoned operation over `/v1/rpc` and returns its result object.
     func call(_ method: String, params: [String: Any] = [:]) async throws -> [String: Any] {
         do {
@@ -856,6 +845,20 @@ final class VPhoneGuestControl {
                 throw ControlError.locationServicesOff(failure.message)
             }
             throw ControlError.guestError(failure.message)
+        }
+    }
+
+    /// `call` for a paged list method: every row under `key`, read across as
+    /// many pages as vphoned needs, where a plain `call` ends at the first 200.
+    func callList(_ method: String, key: String, params: [String: Any] = [:]) async throws -> [String: Any] {
+        var list = VPhoneGuestPagedList(key: key, params: params)
+        var sent = list.firstParams
+        while true {
+            let reply = try await call(method, params: sent)
+            guard let next = try list.take(reply) else {
+                return list.result(lastReply: reply)
+            }
+            sent = next
         }
     }
 
@@ -903,7 +906,7 @@ final class VPhoneGuestControl {
     }
 
     func listFiles(path: String) async throws -> [[String: Any]] {
-        let (value, _) = try await sendRequest(["t": "file_list", "path": path])
+        let value = try await callList("files.list", key: "entries", params: ["path": path])
         guard let entries = value["entries"] as? [[String: Any]] else {
             throw ControlError.protocolError("missing file entries")
         }

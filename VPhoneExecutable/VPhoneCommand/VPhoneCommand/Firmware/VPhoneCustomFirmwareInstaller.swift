@@ -1427,6 +1427,7 @@ struct VPhoneCustomFirmwareInstaller {
                     && identifier != FirmwareGuestSystemPatchSet.ios18GPUTransport
                     && identifier != FirmwareGuestSystemPatchSet.ios18SafariSoftwareRendering
                     && identifier != FirmwareGuestSystemPatchSet.ios17Wallpaper
+                    && identifier != FirmwareGuestSystemPatchSet.ios17AstronomyBackground
                     && identifier != FirmwareGuestSystemPatchSet.paravirtGPUCompilerCache
                     && identifier != FirmwareGuestSystemPatchSet.visionOSSkipBuddy
                     && identifier != FirmwareGuestSystemPatchSet.visionOSEnvironments
@@ -2108,6 +2109,7 @@ struct VPhoneCustomFirmwareInstaller {
             (FirmwareGuestSystemPatchSet.metalVertexIDFormat, "patch-metal-vertex-id-format", [dsc]),
             (FirmwareGuestSystemPatchSet.glesPrimitiveRestart, "patch-gles-primitive-restart", [dsc]),
             (FirmwareGuestSystemPatchSet.glesPointDraw, "patch-gles-point-draw", [dsc]),
+            (FirmwareGuestSystemPatchSet.glesBlitOrientation, "patch-gles-blit-orientation", [dsc]),
             (FirmwareGuestSystemPatchSet.glesDepthClip, "patch-gles-depth-clip", [dsc]),
             (FirmwareGuestSystemPatchSet.homeViewEnvironmentService, "patch-homeview-environment", [dsc]),
             (FirmwareGuestSystemPatchSet.settingsSoftwareUpdate, "patch-settings-software-update", [dsc]),
@@ -2172,6 +2174,12 @@ struct VPhoneCustomFirmwareInstaller {
         if on(FirmwareGuestSystemPatchSet.glesPointDraw) {
             try probeGLES(FirmwareGuestSystemPatchSet.glesPointDraw) {
                 _ = try DyldSharedCacheGLESPointDrawPatcher.patch(
+                    chunksDirectory: URL(fileURLWithPath: dsc), dryRun: true, log: nil)
+            }
+        }
+        if on(FirmwareGuestSystemPatchSet.glesBlitOrientation) {
+            try probeGLES(FirmwareGuestSystemPatchSet.glesBlitOrientation) {
+                try DyldSharedCacheGLESBlitPatcher.patch(
                     chunksDirectory: URL(fileURLWithPath: dsc), dryRun: true, log: nil)
             }
         }
@@ -3047,6 +3055,19 @@ struct VPhoneCustomFirmwareInstaller {
             }
         }
 
+        let astronomyBackground = FirmwareGuestSystemPatchSet.ios17AstronomyBackground
+        let astronomyMarker = String(FirmwareGuestSystemPatchSet.ios17AstronomyBackgroundMarker.dropFirst())
+        isolate([astronomyBackground]) {
+            let selected = on(astronomyBackground)
+            if selected, guestDevice.productType == "iPhone14,6", live.contains(gpuTransportPatch) {
+                try system.writeFile(astronomyMarker, contents: Data("1\n".utf8), mode: 0o644, owner: Self.guestOwner)
+                live.insert(astronomyBackground)
+            } else {
+                try system.removeItem(astronomyMarker)
+                if selected { notApplicable.insert(astronomyBackground) }
+            }
+        }
+
         let safariRenderingPatch = FirmwareGuestSystemPatchSet.ios18SafariSoftwareRendering
         let safariRenderingMarker = String(FirmwareGuestSystemPatchSet.ios18SafariSoftwareRenderingMarker.dropFirst())
         isolate([safariRenderingPatch]) {
@@ -3104,6 +3125,7 @@ struct VPhoneCustomFirmwareInstaller {
                 || id == FirmwareGuestSystemPatchSet.metalCacheReuseKey
                 || id == FirmwareGuestSystemPatchSet.metalVertexIDFormat
                 || id == FirmwareGuestSystemPatchSet.glesPointDraw
+                || id == FirmwareGuestSystemPatchSet.glesBlitOrientation
                 || id == FirmwareGuestSystemPatchSet.glesDepthClip
                 || id == FirmwareGuestSystemPatchSet.glesPrimitiveRestart
                 || id == FirmwareGuestSystemPatchSet.textRecognitionANE {

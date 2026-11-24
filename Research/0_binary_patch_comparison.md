@@ -1145,6 +1145,52 @@ The [optional guest SOCKS5 add-on](../Addons/SOCKS5/README.md) applies its UDP a
 > log; it does not rewrite cache contents. See the
 > [Duo reproduction and validation](Integration/duo_m5_20261030/UPSTREAM_DISPLAY_SYNC_20261104.md#x1-回滚与恢复树发布验证2026-11-04).
 
+> **ARM64E_X1 plan cache and batched page runs (2026-11-23):** the two X1
+> cache patches write the same bytes; how long they take changed. Measured on
+> the pristine iPhone19,4 27.2 (24B91020) SystemOS cache on an M5 Pro under a
+> load average of 20 to 60, so single runs vary by tens of percent. Before:
+> bootstrap 1.8 s, whole cache 78 to 101 s, of which planning 36 to 42 s
+> (parallel), the write loop 34 s and re-attestation 25 s (both one thread).
+> Sampling the write loop put 50% of the main thread in `read()` of each
+> page's originals (cold 16 KiB reads) and 39% in an `open()` and `close()`
+> per page run, twice for each of 219,876 runs. Re-attestation spent its time
+> on a seek, read, read and write per page and on 219,876 log lines. Now
+> `DyldSharedCacheChunkSet.Batch` keeps one descriptor per chunk and reads
+> ahead 4 MiB blocks keyed by file offset, the words are patched in place
+> rather than through a `Data` each, and `DyldSharedCacheCodeSignature`
+> reads each chunk's slot table once, reads pages 4 MiB at a time, hashes
+> chunks in parallel and writes each changed run of slots back once; the
+> whole-cache pass logs only the summary (`logsEachSlot: false`). Write and
+> re-attest together take 4.6 s. The plan is then stored in
+> `~/.vphone/x1-plans/<key>.plan` (`DyldSharedCacheArm64eX1PlanCache`), keyed
+> by SHA-256 of the format version, the patch identifier, the LC_UUID of the
+> image holding the planner and of VPhonePatchKit, and each mapped chunk's
+> name, size and code directory (its whole contents if it had none; the
+> unmapped `.atlas` is left out). Every cache patch re-attests what it
+> writes, so any changed page changes the key, and any rebuild of the planner
+> plans again. A later run on the same cache with the same build reads the
+> plan instead: bootstrap 0.2 s, whole cache 4.4 s. The whole-cache plan is
+> 35 MB and the bootstrap plan 0.4 MB (LZFSE over address deltas and words).
+> A stored plan must name only words with a lowered top byte; otherwise the
+> run rolls back from its undo record and names the file to remove. As root
+> (Launchpad's `cfw install`) a plan is read only when it belongs to root or
+> the invoking user, and the folder is created only below an existing data
+> root without following a link, then handed to the user. Both verbs take
+> `--plan-cache <dir>` and `--no-plan-cache`. **Verified byte-identical:**
+> all 84 files of the cache folder (82 chunks, the undo log and its words)
+> after both verbs, against HEAD 6349636f, for the batched build without a
+> plan cache and for the cold and warm plan-cache runs. **Validated on a
+> guest:** test VM `x1test-duo` (iPhone19,4 27.2 24B91020, cloudOS 26.4
+> 23E5207q, `--no-template`) created through Launchpad, whose `cfw install`
+> runs as root: every create step passed (installCFW 305 s), both passes wrote
+> the same rewrite counts, and root created `~/.vphone/x1-plans` (0777) and
+> both plans owned by the invoking user. The guest reached the home screen
+> with widgets drawn, Settings opened, and launchd settled at 32 CPU-seconds
+> (17 s at 41 s of uptime, 32.0 s at 200 s, 32.1 s at 230 s). No panic; the
+> one crash report, ReportSystemMemory, is an EXC_BREAKPOINT "BUG IN
+> LIBDISPATCH: mach semaphore API failure", not an X1 SIGILL. **Not
+> exercised:** reusing a stored plan as root.
+
 > **Foldable VM sub-type (2026-10-23):** `preboot-cfw-devicetree_foldable_vm_subtype`
 > (guest system set, Preboot device-tree repair, on in `standard`, blocked in
 > `tvos` and `tvos-4k`, not applicable to boards without an entry; verb
@@ -2416,6 +2462,7 @@ do NOT execute these).
 | 38  | `tbz` -> `nop` on the cached Neural Engine existence answer in `___deviceHasModernNeuralEngine_block_invoke`, plus the host's MIL sources for the five E5 models — **iOS 27** | TextRecognition, guest dyld shared cache; `/System/Library/PrivateFrameworks/TextRecognition.framework/cr_*_e5.mlmodelc.bundle` | **Accurate text recognition.** A VM is never given a modern Neural Engine, so TextRecognition picks CPU models whose weights the iPhone firmware does not ship. `dyld-cfw-text_recognition_ane` selects the E5 models instead and adds the `model.mil` and weights E5RT compiles them from on the paravirtual Neural Engine; local-symbol and call-target discovery, page re-attestation, undo-log revert and a journal of the added files. See "Accurate text recognition on the paravirtual Neural Engine". |    Y    |  Y  |  Y  |
 | 39  | Preserve GLES signed clip depth — **binary capability; validated iOS 26.6 / 27.1 with cloudOS 26.4** | AppleMetalGLRenderer and the GPU compiler plugin | **Keep legal negative-z geometry and correct depth rejection.** `dyld-cfw-gles_depth_clip` pairs `(z+w)/2` vertex conversion with `near=2*midpoint-far` viewport correction. Discover both setter and update data flow before writing. New unsupported pairs skip both halves; installed pairs remain coherent. Native Metal is unchanged. See the reveal procedure below and `Guest/gles_depth_clip.md`. |    Y    |  Y  |  Y  |
 | 40  | `tbnz` -> `nop` on the rotated-framebuffer branch in `CA::OGL::MetalContext::get_surface` (`ldrb wN,[surface,#0x110]; tbnz wN,#2` after `bl _CADeviceUseFramebufferCompression`; `0x184463b54` on iPad16,1 24A446) — **iOS 27** | QuartzCore, guest dyld shared cache | **iPad pointer visible in landscape.** Without framebuffer compression, which the paravirtual GPU does not report, CA creates a landscape framebuffer texture with `setRotation:3`; real iPads always render panel-native. In that rotated texture the paravirtual GPU drops shape-layer coverage from layers that do not rotate with the interface, so pointeruid's shape-masked arrow, hosted in SpringBoard's portrait-fixed pointer windows, never reaches the host view. `dyld-cfw-quartzcore_unrotated_framebuffer` takes the compression path instead; the display orientation (backboardd hit testing) is unchanged. Local-symbol discovery, branch target verified as the landscape orientation test, one site, page re-attestation, undo-log revert. Validated live by the same nop in the running backboardd; see `Guest/ipad_pointer_landscape_scanout.md`. |    Y    |  Y  |  Y  |
+| 41  | Correct internal GLES framebuffer-copy orientation — **cloudOS 26.4 transport; binary discovery across iOS layouts** | AppleMetalGLRenderer, guest dyld shared cache | **Upright blits while preserving requested reversals.** `dyld-cfw-gles_blit_orientation` complements row 31 and fixes the copy path in issue #941. Reflect destination Y in a private six-vertex copy; keep source UVs and caller storage intact. Bounded executable padding, transactional re-attestation and independent undo. Reveal and validation below. |    Y    |  Y  |  Y  |
 
 ### Swift port status — the eight DSC patchers (2026-09-23)
 
@@ -7104,6 +7151,55 @@ marker exists, preserving explicit environment values. It avoids the private
 IOSurface attachment `yInvert` flag that had no effect in PV controls.
 No Apple binary changes; opt-out removes the marker.
 
+**Framebuffer copies, `dyld-cfw-gles_blit_orientation` (row 41).** The existing
+upper-left setting fixes ordinary draws, but the internal blit disables viewport
+transformation and PV loses attachment Y inversion. This leaves the Analytics
+chart in [issue #941](https://github.com/Lakr233/vphone-cli/issues/941) inverted
+even with `AGX_GL_VIEWPORT_INVERT_CONFIG=UPPER_LEFT` active.
+
+Reproduce with GLES 3: render an asymmetric quadrant pattern into a single-sample
+RGBA8 renderbuffer, then `glBlitFramebuffer` to a same-size `CAEAGLLayer` drawable
+with equal full-size rectangles, `GL_COLOR_BUFFER_BIT` and `GL_LINEAR` or
+`GL_NEAREST`, followed by `presentRenderbuffer:`. The copy is inverted while an
+ordinary drawable draw and an offscreen-destination control are correct.
+Reversing the destination Y bounds must still reverse the corrected image.
+
+Reveal `_gldBlitFramebufferData` and `GLDContextRec::updateRenderViewport` within
+their symbol-bounded executable spans. Follow the origin-byte comparison with
+1 through the framebuffer/data/height loads and subtraction. Accept the iOS 26
+indexed byte load and iOS 27 ADD/LDRB layout; resolve actual selector targets,
+including shared ObjC stubs. Prove both position/UV submissions and six-vertex
+triangle draws with viewport transformation disabled, consistent encoder and
+context lifetimes, and six float4 Z/W pairs from the `(0, 1)` literal. The second
+pass's pre-indexed slot load is valid; a post-indexed load is not equivalent.
+
+Two BLs reach a generated 196-byte wrapper. For origin 1 it copies all six
+positions and changes only `Y = height - Y`; other origins tail-call the original
+setter. Source UVs, caller storage and the native ABI stay intact. The wrapper
+uses bounded executable `__TEXT` page-tail padding before the next image,
+separate from older header trampolines. Mixed calls, an occupied/orphaned body
+or a changed previous program are refused before writing. Writes, re-attestation
+and readback use the existing DSC transaction; repeats write nothing and undo
+restores original bytes and page hashes without undoing other patches.
+
+The default iPhone preset selects it for cloudOS 26.4 without an iOS-userland
+whitelist; non-iPhone presets exclude it. Discovery misses skip a new correction
+or preserve an installed GLES group coherently. Use the existing patch selection
+and environment-update flow to apply/revert, or
+`cfw patch-gles-blit-orientation <cache> --dry-run` for read-only discovery.
+
+Original iOS 26.1 (23B85), 26.6.2 (23G90) and 27.1 (24A94425) caches pass discovery,
+apply, repeat, serialized undo and mapped-cache byte-identity checks. These are
+binary checks, not runtime coverage for all three userlands. Production-generated
+bytes on iOS 26.6.2/cloudOS 26.4 pass a separate local GLES 3 reproducer's 18
+single-sample cases, with 288 screen and 288 readback samples, including reversed,
+clipped and scissored copies and depth/stencil attachments. Off/on/off controls
+restore the original failure. The empty TikTok chart's labels, baseline and grid
+also become upright only with the correction. Populated charts remain untested.
+The MSAA diagnostic requests four samples and stays black in both states despite
+no GL error; its actual sample count and root cause remain unverified. Runtime trials
+used private process pages; persistent environment update/reboot remain untested.
+
 **Descriptor, `dyld-cfw-metal_vertex_id_format` (row 32).** Resolve Metal's
 image-local `PipelineLibrarySerializer::serializeVertexDescriptor` and format
 getter; prove the unique wire-property-1 write from decoded operands/control
@@ -7613,6 +7709,20 @@ the test page's 2D canvas.
 lets SystemHook supply the two overrides in MobileSafari's volatile argument
 domain at startup. Blocking the patch removes the marker on the next CFW
 environment update. See the [Safari validation in the transport notes](Guest/ios18_gpu_transport.md#safari).
+
+**Astronomy and Safari guest rendering (2026-11-18).** On iPhone SE 3 with
+iOS 17.7 and cloudOS 26.1, the Astronomy poster's Calliope sky mesh draws
+corrupt triangles behind otherwise intact planets. The selectable
+`system-systemhook-cfw-ios17_astronomy_background` fallback omits that indexed
+background draw and preserves star sprites and planet rendering. The installer
+sets the marker only with the validated legacy GPU transport present. See
+[Astronomy background](Guest/ios17_bringup.md#astronomy-background).
+
+The existing Safari marker on iOS 18.6 now also sets
+`CanvasUsesAcceleratedDrawing` to false through Cocoa's WebKit preference API
+before a MobileSafari page is created. The GPU-process preference alone
+does not control accelerated buffers created in WebContent. See
+[Safari](Guest/ios18_gpu_transport.md#safari).
 
 ## Re-sealing through the shared CodeResources (2026-11-05)
 

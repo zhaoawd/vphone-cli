@@ -259,6 +259,7 @@ public enum FirmwarePatchSetCatalog {
         CustomFirmwareRemotePairing.patchID,
         FirmwareGuestSystemPatchSet.metalCacheReuseKey,
         FirmwareGuestSystemPatchSet.glesPointDraw,
+        FirmwareGuestSystemPatchSet.glesBlitOrientation,
         FirmwareGuestSystemPatchSet.glesPrimitiveRestart,
         FirmwareGuestSystemPatchSet.metalVertexIDFormat,
         FirmwareGuestSystemPatchSet.textRecognitionANE,

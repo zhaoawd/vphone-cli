@@ -22,6 +22,7 @@ vphone を初めて使う場合は、[概要](get-started/overview.md)を読ん�
 | [iPhone Duo のディスプレイ](machines/iphone-duo.md) | 折りたたみモードまたは固定ディスプレイを設定する |
 | [パッケージ環境](machines/package-environment.md) | ゲストへのパッケージマネージャのインストールと削除 |
 | [Cryptex](machines/cryptexes.md) | trusted darwinOS ゲストへの独自プログラムの cryptex としてのインストール |
+| [メモリダンプ](machines/memory-dumps.md) | 実行中のゲストのメモリとレジスタを LLDB やオフライン解析用に保存する |
 
 ## ファームウェアとデバイス
 

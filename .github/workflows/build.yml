@@ -38,6 +38,9 @@ jobs:
       - name: Active display metrics regressions
         run: zsh VPhoneDaemon/Tests/run-display-metrics-tests.sh
 
+      - name: Active display layout regressions
+        run: zsh VPhoneDaemon/Tests/run-display-layout-tests.sh
+
       - name: Hinge sweep timing regressions
         run: make -C VPhoneGuestComponents test-hinge-sweep
 
@@ -122,6 +125,9 @@ jobs:
       - name: Host automation screenshot tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh
 
+      - name: Host memory dump tests
+        run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-memory-dump-tests.sh
+
       - name: Host HTTP read tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-http-read-tests.sh
 
@@ -134,6 +140,7 @@ jobs:
           zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-rpc-error-relay-tests.sh
           zsh VPhoneDaemon/Tests/run-logic-tests.sh
           zsh VPhoneDaemon/Tests/run-rpc-compatibility-tests.zsh
+          zsh VPhoneDaemon/Tests/run-trust-store-tests.sh
 
       - name: Guest health and process capture tests
         run: |
@@ -171,7 +178,23 @@ jobs:
             -only-testing:VPhoneCoreKitTests/PCCGPUDriverTests \
             -only-testing:VPhoneCoreKitTests/PCCCryptexctlTests \
             -only-testing:VPhoneCoreKitTests/FirmwareCatalogReportTests \
-            -only-testing:VPhoneCoreKitTests/GuestDeviceTests
+            -only-testing:VPhoneCoreKitTests/GuestDeviceTests \
+            -only-testing:VPhoneCoreKitTests/GuestPagedListTests \
+            -only-testing:VPhoneCoreKitTests/GuestCATests \
+            -only-testing:VPhoneCoreKitTests/HostFilePermissionsTests \
+            -only-testing:VPhoneCoreKitTests/NetworkPlanTests \
+            -only-testing:VPhoneCoreKitTests/ManifestTests \
+            -only-testing:VPhoneCoreKitTests/LaunchLayoutTests \
+            -only-testing:VPhoneCoreKitTests/DiskRebaseTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneTCPForwarderTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneUDPForwarderTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneUserspaceNetworkResolveTests
+          xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj -scheme VPhoneArchiveKitTests \
+            -configuration Debug -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath .build/XcodeArchiveTests \
+            -clonedSourcePackagesDirPath .build/XcodeBundle/SourcePackages \
+            -disableAutomaticPackageResolution -parallel-testing-enabled NO -jobs 4 test \
+            -only-testing:VPhoneArchiveKitTests/IPSWCacheTests
 
       - name: Dyld mapping lifetime and undo tests
         run: |
@@ -183,6 +206,7 @@ jobs:
             -disableAutomaticPackageResolution -parallel-testing-enabled NO -jobs 4 test \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheMappingLifetimeTests \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheArm64eX1BootstrapTests \
+            -only-testing:FirmwarePatcherTests/DyldSharedCacheArm64eX1PlanCacheTests \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheUndoLogTests \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheUndoWordsTests \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheOutdatedImplementationTests
@@ -196,6 +220,8 @@ jobs:
             -clonedSourcePackagesDirPath .build/XcodeBundle/SourcePackages \
             -disableAutomaticPackageResolution -parallel-testing-enabled NO -jobs 4 test \
             -only-testing:FirmwarePatcherTests/DeviceTreeGuestDeviceTests \
+            -only-testing:FirmwarePatcherTests/ARM64EncoderTests \
+            -only-testing:FirmwarePatcherTests/DefaultPresetTests \
             -only-testing:FirmwarePatcherTests/SPTMSecondaryCPUTests \
             -only-testing:FirmwarePatcherTests/CryptexTrustedDarwinOSTests \
             -only-testing:FirmwarePatcherTests/TrustCacheTests \
@@ -222,7 +248,6 @@ jobs:
       - name: Guest display and point input tests
         run: |
           set -euo pipefail
-          zsh VPhoneDaemon/Tests/run-display-layout-tests.sh
           zsh VPhoneDaemon/Tests/run-display-metrics-tests.sh
           zsh VPhoneDaemon/Tests/run-display-capture-tests.sh
           zsh VPhoneDaemon/Tests/run-point-geometry-tests.sh

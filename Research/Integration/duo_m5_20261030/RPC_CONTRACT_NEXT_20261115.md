@@ -6,7 +6,7 @@
 
 1. 名称和单位：集成 `2e69d82d`、`b039a5a8` 和 `83800068` 的相关改动。目录采用 `processes.spawn`、毫秒超时和 swipe `from`/`to`；旧方法名、秒参数、旧 HTTP 路由及兼容结果键继续接受。新旧参数同时出现时，新字段优先，并在未知参数检查前移除旧字段。秒参数中的 Boolean 保持原类型，避免将 `true` 转换为 1000 毫秒。完整新 swipe 端点优先于旧坐标。
 2. 错误契约：集成 `d5177279` 的现有模块范围。区分 `invalid_param`、`not_found`、`unavailable`、`permission`、`force_required` 和 `invalid_operation`；保留已有组件错误码。未知参数返回有长度限制的提示；近似方法名可返回建议。未加入本分支没有的 Cryptex／Location Services 设置模块。
-3. 分页：集成 `5e3c56bf` 的八项列表分页。默认 200 条，最多 1000 条；返回 `total`、`truncated` 和可选 `next_cursor`。游标是重新枚举结果中的十进制偏移，列表变化时条目可能移动。宿主 App、文件、进程、服务和崩溃报告列表，以及模板校验，使用 `VPhoneGuestListPages` 收集完整结果。旧 daemon 没有分页元数据时，一次回复即完成。原始 RPC 调用保留分页契约。
+3. 分页：集成 `5e3c56bf` 的八项列表分页。默认 200 条，最多 1000 条；返回 `total`、`truncated` 和可选 `next_cursor`。游标是重新枚举结果中的十进制偏移，列表变化时条目可能移动。宿主 App、文件、进程、服务和崩溃报告列表，以及模板校验，使用 `VPhoneGuestListPages` 收集完整结果（注：后续合并 #971 后已统一收敛至上游 `VPhoneGuestPagedList`）。旧 daemon 没有分页元数据时，一次回复即完成。原始 RPC 调用保留分页契约。
 4. 进程输出：stdout／stderr 分别限制首段和捕获总量。未超时且首段截断时返回输出标识；新增 `processes.output` 和 `processes.output_release`。暂存期限 10 分钟，共用 64 MiB 上限，优先淘汰已完成的最旧输出。保留现有管道所有权和进程退出处理。带 offset／limit 的 `files.read` 使用原生边界读取及 errno 分类。
 5. 输入观察：集成 `b704260f`。所有 `input.*` 接受严格 Boolean 的 `observe` 与 0–5000 的整数 `observe_delay_ms`。观察参数在动作前校验并移除，动作成功后再等待和观察；观察失败保留动作成功结果并返回 `observe_error`。默认回复不增加观察结果。
 

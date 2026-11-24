@@ -182,6 +182,12 @@ enum ElementTapAPITests {
                "unfiltered inner tree reports App-scoped visibility")
         let limitedInner = try GuestAPI.executeInterface(.uiTree, ["clickable_only": true, "limit": 2])
         expect(limitedInner["count"] as? Int == 2, "limit applies after App visibility and clickable filters")
+        let innerWait = try GuestAPI.executeInterface(.uiWait, ["identifier": "tap-8", "timeout_ms": 0])
+        expect(innerWait["found"] as? Bool == true && (innerWait["element"] as? [String: Any])?["identifier"] as? String == "tap-8",
+               "ui.wait finds visible inner-panel element beyond Main bounds")
+        let innerWaitGone = try GuestAPI.executeInterface(.uiWaitGone, ["identifier": "absent-inner", "timeout_ms": 0])
+        expect(innerWaitGone["disappeared"] as? Bool == true,
+               "ui.wait_gone succeeds on inner panel when element is absent")
         TestIcli.appFrame = ["x": 0.0, "y": 0.0, "width": 375.0, "height": 667.0]
         let compatibilityTree = try GuestAPI.executeInterface(.uiTree, [:])
         expect(compatibilityTree["count"] as? Int == 4, "compatibility canvas clips elements against App bounds")
@@ -257,6 +263,12 @@ enum ElementTapAPITests {
 
         let visibleTree = try GuestAPI.executeInterface(InterfaceMethod(rawValue: "ui.tree")!, ["visible_only": true])
         expect(visibleTree["count"] as? Int == 1, "SpringBoard tree filters visible elements")
+        let sbWait = try GuestAPI.executeInterface(.uiWait, ["identifier": "Safari", "timeout_ms": 0])
+        expect(sbWait["found"] as? Bool == true && (sbWait["element"] as? [String: Any])?["identifier"] as? String == "Safari",
+               "ui.wait works on SpringBoard foreground")
+        let sbWaitGone = try GuestAPI.executeInterface(.uiWaitGone, ["identifier": "Settings", "timeout_ms": 0])
+        expect(sbWaitGone["disappeared"] as? Bool == true,
+               "ui.wait_gone ignores hidden SpringBoard element")
 
         // ui.element_at on SpringBoard
         let elementAtResult = try GuestAPI.executeInterface(InterfaceMethod(rawValue: "ui.element_at")!, ["x": 60.0, "y": 80.0])

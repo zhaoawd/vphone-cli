@@ -51,9 +51,12 @@ public enum FirmwareGuestSystemPatchSet {
     public static let ios18SafariSoftwareRenderingMarker = "/usr/lib/vphone-ios18-safari-software"
     public static let ios17Wallpaper = "system-wallpaper-cfw-ios17_image_assets"
     public static let ios17WallpaperPath = "/Library/Wallpaper/Collections/iOS_17~iphone.wallpaperCollection/Wallpapers"
+    public static let ios17AstronomyBackground = "system-systemhook-cfw-ios17_astronomy_background"
+    public static let ios17AstronomyBackgroundMarker = "/usr/lib/vphone-ios17-astronomy-background"
     public static let metalVertexIDFormat = "dyld-cfw-metal_vertex_id_format"
     public static let glesPrimitiveRestart = "dyld-cfw-gles_primitive_restart"
     public static let glesPointDraw = "dyld-cfw-gles_point_draw"
+    public static let glesBlitOrientation = "dyld-cfw-gles_blit_orientation"
     public static let glesDepthClip = "dyld-cfw-gles_depth_clip"
     public static let metalCacheReuseKey = "dyld-cfw-metal_cache_reuse_key"
     public static let textRecognitionANE = "dyld-cfw-text_recognition_ane"
@@ -545,6 +548,19 @@ public enum FirmwareGuestSystemPatchSet {
 
             // MARK: Shared Cache Policy
 
+            VPhonePatchDeclaration(
+                identifier: glesBlitOrientation,
+                title: "GLES framebuffer blit orientation",
+                summary: """
+                Makes internal framebuffer copies use the renderer's viewport origin \
+                even when the paravirtual GPU drops attachment Y inversion. Discovers \
+                the position submissions and framebuffer dimensions from the binary; \
+                ordinary draws, caller buffers and source texture coordinates stay intact.
+                """,
+                target: .dyldSharedCache,
+                applicability: VPhonePatchApplicability(cloudOS: .release(major: 26, minor: 4)),
+            ),
+
             // Depth conversion and its cache dependencies are not tied to an
             // OS release. Their patchers verify the actual binary semantics;
             // unsupported layouts skip a new pair before any writes. Existing
@@ -885,9 +901,18 @@ public enum FirmwareGuestSystemPatchSet {
                 ),
             ),
             VPhonePatchDeclaration(
+                identifier: ios17AstronomyBackground,
+                title: "iOS 17 Astronomy background",
+                summary: "Corrects the Astronomy wallpaper background on iPhone SE 3 when iOS 17.7 runs on cloudOS 26.1.",
+                target: .guestFile(path: ios17AstronomyBackgroundMarker),
+                applicability: VPhonePatchApplicability(
+                    iOSBase: .release(major: 17, minor: 7), cloudOS: .release(major: 26, minor: 1),
+                ),
+            ),
+            VPhonePatchDeclaration(
                 identifier: ios18SafariSoftwareRendering,
                 title: "iOS 18 Safari software rendering",
-                summary: "Uses software backing stores and 2D Canvas in MobileSafari on iOS 18.6 with cloudOS 26.1 to prevent blank web content.",
+                summary: "Uses software backing stores and disables local and GPU-process 2D Canvas acceleration in MobileSafari on iOS 18.6 with cloudOS 26.1.",
                 target: .guestFile(path: ios18SafariSoftwareRenderingMarker),
                 applicability: VPhonePatchApplicability(
                     iOSBase: .release(major: 18, minor: 6),
