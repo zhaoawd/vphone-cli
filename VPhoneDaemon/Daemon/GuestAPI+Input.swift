@@ -117,7 +117,14 @@ extension GuestAPI {
         }
         if let before = try elementTapDisplay() {
             let pid = try elementHitPID(foreground)
-            let frame = vp_element_tap_application_frame(Int32(pid))
+            var frame = vp_element_tap_application_frame(Int32(pid))
+            if frame["error"] != nil {
+                // The first AX query prepares the requesting client and lets
+                // the foreground app load its accessibility bundle. Measure
+                // the window again before enumerating any actionable points.
+                _ = try IcliKit.uiElements(maxElements: 1, visibleOnly: false)
+                frame = vp_element_tap_application_frame(Int32(pid))
+            }
             guard frame["x"] as? Double == 0, frame["y"] as? Double == 0,
                   let width = frame["width"] as? Double, let height = frame["height"] as? Double else {
                 throw GuestAPIError.operationFailed("Full application coordinate space unavailable")

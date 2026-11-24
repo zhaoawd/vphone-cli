@@ -105,6 +105,10 @@ enum ElementTapAPITests {
         TestIcli.display = ["dual_display": true, "name": "inner", "width": 669.0, "height": 951.0]
         TestIcli.appFrame = ["error": "unavailable"]
         refuses("missing application frame")
+        TestIcli.afterQuery = { TestIcli.appFrame = nil }
+        let coldTree = try? GuestAPI.executeInterface(.uiTree, [:])
+        expect(coldTree?["count"] as? Int == 1, "first flat query prepares AX before measuring the window")
+        TestIcli.afterQuery = nil
         TestIcli.appFrame = ["x": 12.0, "y": 0.0, "width": 375.0, "height": 667.0]
         refuses("nonzero application origin")
         TestIcli.appFrame = ["x": 0.0, "y": 0.0, "width": 375.0, "height": 667.0]
