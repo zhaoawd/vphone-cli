@@ -12,6 +12,11 @@ static void vpFollowInnerPages(void);
 static void vpHoldPanel(void);
 static void vpPrewarmPanelHoldContext(unsigned attempt);
 static void vpWatchNativePanelContent(void);
+static void vpPrepareOpeningPage(void);
+static BOOL vpPreparingOpeningPage;
+static id vpPreparedOpeningPage;
+static uint32_t vpPreparedOpeningContext;
+static CGSize vpPreparedOpeningSize;
 static void vpNativeContentModeDidChange(unsigned long generation, unsigned long transition, BOOL finished);
 static unsigned long vpPanelHoldGeneration;
 static BOOL vpPanelHoldUsesNativeLifecycle;
@@ -322,6 +327,8 @@ static id vpSuppressedFoldSettings;
 static unsigned vpSuppressedFoldDimming;
 
 static void vpResetFoldTransition(void) {
+    vpPreparingOpeningPage = NO;
+    vpPreparedOpeningPage = nil;
     vpFoldTransitionContext = nil;
     vpResetOpeningCoverCapture();
     vpSetInnerPrewarm(NO);
@@ -389,6 +396,7 @@ static void vpFollowContentModeTransition(id self, SEL selector, id transitionCo
             // still owns the scanout and the outgoing hold is in place.
             vpClearInnerAuxiliaryBackground(target);
             vpSetInnerPrewarm(YES);
+            vpPrepareOpeningPage();
         }
     }
     SEL changed = sel_registerName("addDisplayContentModeDidChangeHandlerFromParticipant:handler:");
@@ -1290,6 +1298,37 @@ static void vpClearPanelHoldVeils(id hold) {
     ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
 }
 
+static id vpReadInnerPage(uint32_t context, CGSize pixels) {
+    if (!vpRenderDisplayClients) return nil;
+    id page = CFBridgingRelease(vpCreatePanelSurface(pixels));
+    void *surface = (__bridge void *)page;
+    if (surface && vpRenderDisplayClients(0, (__bridge CFStringRef)vpInnerDisplayName, 1, &context, surface, 0, 0)
+        && vpSurfaceHasContent(surface)) return page;
+    return nil;
+}
+
+// The page read can block on the render server. Do it while the cover owns the
+// scanout so the native swap can commit even if the first page is still black.
+static void vpPrepareOpeningPage(void) {
+    if (!vpPanelHold || !vpInnerPrewarming) return;
+    vpPreparingOpeningPage = YES;
+    if (!vpPanelHoldProbeQueue) return;
+    uint32_t context = vpInnerPagesContext();
+    CGSize pixels = vpInnerDisplayPixels();
+    if (!context || pixels.width < 1 || pixels.height < 1) return;
+    unsigned long transition = vpFoldTransitionGeneration, hold = vpPanelHoldGeneration;
+    dispatch_async(vpPanelHoldProbeQueue, ^{
+        id page = vpReadInnerPage(context, pixels);
+        if (page) dispatch_async(dispatch_get_main_queue(), ^{
+            if (transition != vpFoldTransitionGeneration || hold != vpPanelHoldGeneration ||
+                !vpInnerPrewarming || vpInnerOwnedPanel != 0) return;
+            vpPreparedOpeningPage = page;
+            vpPreparedOpeningContext = context;
+            vpPreparedOpeningSize = pixels;
+        });
+    });
+}
+
 static BOOL vpAttachInnerHoldHost(id hold) {
     uint32_t hosted = vpInnerPagesContext();
     Class hostClass = objc_getClass("CALayer");
@@ -1299,16 +1338,14 @@ static BOOL vpAttachInnerHoldHost(id hold) {
         ![hold respondsToSelector:sel_registerName("insertSublayer:atIndex:")]) return NO;
     CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(hold, sel_registerName("bounds"));
     if (bounds.size.width < 1 || bounds.size.height < 1) return NO;
-    void *initial = NULL;
-    if (vpRenderDisplayClients) {
-        void *surface = vpCreatePanelSurface(innerPixels);
-        if (surface) {
-            if (vpRenderDisplayClients(0, (__bridge CFStringRef)vpInnerDisplayName, 1, &hosted, surface, 0, 0) &&
-                vpSurfaceHasContent(surface))
-                initial = surface;
-            else
-                CFRelease(surface);
-        }
+    id initial;
+    if (vpPreparingOpeningPage) {
+        vpPreparingOpeningPage = NO;
+        if (vpPreparedOpeningContext == hosted && CGSizeEqualToSize(vpPreparedOpeningSize, innerPixels))
+            initial = vpPreparedOpeningPage;
+        vpPreparedOpeningPage = nil;
+    } else {
+        initial = vpReadInnerPage(hosted, innerPixels);
     }
     BOOL turned = innerPixels.width > innerPixels.height;
     CGSize upright = turned ? CGSizeMake(innerPixels.height, innerPixels.width) : innerPixels;
@@ -1325,22 +1362,21 @@ static BOOL vpAttachInnerHoldHost(id hold) {
     ((void (*)(id, SEL, CGRect))objc_msgSend)(host, sel_registerName("setBounds:"), (CGRect){CGPointZero, innerPixels});
     ((void (*)(id, SEL, CGPoint))objc_msgSend)(host, sel_registerName("setPosition:"), CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds)));
     ((void (*)(id, SEL, CGAffineTransform))objc_msgSend)(host, sel_registerName("setAffineTransform:"), transform);
-    if (initial) ((void (*)(id, SEL, id))objc_msgSend)(host, sel_registerName("setContents:"), (__bridge id)initial);
+    if (initial) ((void (*)(id, SEL, id))objc_msgSend)(host, sel_registerName("setContents:"), initial);
     ((void (*)(id, SEL, id, unsigned))objc_msgSend)(hold, sel_registerName("insertSublayer:atIndex:"), host, 0);
     if (transaction) {
         ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
         if (objc_getClass("UIView")) ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
     }
-    if (initial && vpFoldTraceEnabled()) vpFoldTrace(@"inner_hold_page", initial, nil,
+    if (initial && vpFoldTraceEnabled()) vpFoldTrace(@"inner_hold_page", (__bridge void *)initial, nil,
         @{@"generation": @(vpPanelHoldGeneration), @"display": vpInnerDisplayName, @"initial": @YES});
-    if (initial) CFRelease(initial);
     os_unfair_lock_lock(&vpPanelHoldLock);
     vpPanelHoldInnerHost = host;
     vpPanelHoldPagesID = hosted;
     vpPanelHoldPageSize = innerPixels;
     vpPanelHoldTargetEpoch++;
     os_unfair_lock_unlock(&vpPanelHoldLock);
-    return initial != NULL;
+    return initial != nil;
 }
 
 // Keep an unshared departing IOSurface in a child veil layer while probes (or the hosted

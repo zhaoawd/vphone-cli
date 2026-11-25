@@ -439,9 +439,11 @@ static void fillFixtureSurface(IOSurfaceRef page, uint8_t value) {
     assert(IOSurfaceUnlock(page, 0, NULL) == 0);
 }
 
+static unsigned mainThreadPageReads;
 static BOOL renderFixturePage(mach_port_t port, CFStringRef name, uint32_t count,
                               const uint32_t *clients, void *surface, int32_t x, int32_t y) {
     assert(CFEqual(name, (__bridge CFStringRef)vpInnerDisplayName) && count == 1 && (clients[0] == 73 || clients[0] == 74));
+    if (NSThread.isMainThread && clients[0] == 73) mainThreadPageReads++;
     fillFixtureSurface(surface, clients[0] == 74 ? atomic_load(&panelValue) : atomic_load(&pageValue));
     if (clients[0] == 73) atomic_fetch_add(&renderedPages, 1);
     else atomic_fetch_add(&renderedNativePanel, 1);
@@ -661,6 +663,22 @@ static void testOpeningVeilUsesLastSubmittedPanelFrame(void) {
     id fastDissolve = ((id (*)(id, SEL, id))objc_msgSend)(fastVeil, sel_registerName("animationForKey:"), @"vpCloseDissolve");
     assert(fastDissolve && [[fastDissolve valueForKey:@"fromValue"] isEqual:@0.75]);
     assert(fabs([[fastDissolve valueForKey:@"duration"] doubleValue] - 0.45) < 1e-6);
+    // Native ownership changes must not wait for a render-server page read.
+    vpInnerPrewarming = YES;
+    vpInnerOwnedPanel = 0;
+    vpPrepareOpeningPage();
+    dispatch_sync(vpPanelHoldProbeQueue, ^{});
+    for (int i = 0; i < 10 && !vpPreparedOpeningPage; i++)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    assert(vpPreparedOpeningPage);
+    id prepared = vpPreparedOpeningPage;
+    unsigned reads = mainThreadPageReads;
+    vpCrossfadePanelHoldSwap(YES);
+    assert(mainThreadPageReads == reads);
+    assert([vpPanelHoldInnerHost valueForKey:@"contents"] == prepared);
+    dispatch_sync(vpPanelHoldProbeQueue, ^{});
+    vpSetInnerPrewarm(NO);
+    vpResetFoldTransition();
     vpRenderDisplayClients = NULL;
     vpReleasePanelHold(@"end opening veil fixture");
     notify_cancel(token);

@@ -55,3 +55,17 @@
 第一轮第二次展开（`0-2-open`）的录像在请求后约 374 至 539 ms 有一个 165 ms 重复区间。报告在该区间内未找到完整的目标面板采样请求，判为 `source_update_unverified`。首次目标渲染时间范围为请求后约 662 至 726 ms。重复区间内实际显示内容是否更新仍无法确定。三份严格报告使用原脚本和 `--require-native-continuity` 重放，输出和退出码均一致。第二轮首次启动未找到可操作的录像窗口，未采集试次，记录保留于 `watch-recording-merge-b05-2`。补采使用相同脚本及验收标准。
 
 常亮锁屏单独冷启动两次，均在首次展开前未满足常亮状态断言。客体返回 locked=true、screen_off=false、hasBlankedScreen=0、panel-dark=1。两次采样退出码均为 1，均未进入交接测试，原因未查明。记录在 `merge-b05-aod` 和 `merge-b05-aod-retry`。所有九次 VM 运行均退出 0，结束后磁盘、NVRAM、SEP 存储的句柄清单均为空。来源 VM 三个文件的 inode、大小与修改时间与先前记录一致。
+
+## 合并后失败样本的定位
+
+在原 `watch-recording-merge-b05-1/round-1` 上重放严格报告，`0-2-open` 仍返回 `source_update_unverified`。按同一 boot session 和原时钟偏移区间的中点换算，swap 约在请求后 235 ms，hold_close_dissolve 在 548 ms，首个 inner_hold_page 在 630 ms；换算区间宽约 57 ms。两个横跨录像重复区间的截图请求返回的源都是 LCD。未采到重复区间内的目标内屏图像。
+
+在 `watch-recording-diag-timed-open` 给所有权交换的各阶段记录时间。三次展开中，附加内屏图层前的首帧准备（含同步调用渲染服务并检查可见内容）分别耗时约 36、99、51 ms。该操作位于提交淡化之前。原 165 ms 样本没有这个细分观测点，无法把那次的全部耗时归给其中一个调用。原有面板测试增加了原生切换不得同步读取页面的检查，合并版本在宿主运行时命中该断言。
+
+常亮诊断 `diagnose-lock-timing-3` 在冷启动后按一次电源键，2.5 秒检查时已满足全部常亮条件。再过约 4.2 秒、尚未发出任何开合请求，屏幕已恢复亮屏锁定。单次固定延时无法区分未完成锁屏与进入常亮后又被唤醒。继续在独立 VM 按背光请求来源定位，保留原样本及全部判据。
+
+`diag-lock-only-4` 重现无开合亮屏。客体先接受 lock button；约 3.7 秒后，SpringBoard 记录 `AC power change`，将背光从 3 调至 1，随后 hasBlankedScreen 从 1 变为 0。同一启动的宿主日志中，三次电池同步的连接值均为 1。原实现每次同步电量和刷新菜单都调用 setConnectivity，电量和连接值相同时仍写入。老版本新增的电池测试重现了这项重复写入。最初两次失败未记录背光请求来源，不能逐次追溯。
+
+本轮修改在清醒展开的预热阶段，将内屏首帧读取交给后台渲染队列，检查切换代次、持帧代次、页面上下文与尺寸后使用结果。首帧未准备好时，由原有探针继续获取可见页面。电池修改按字段写入变化值；测试覆盖重复同步、仅电量变化、断开和重新接电。原生面板电源、唤醒策略、新电池同步测试、元素点击 API 249 项、定位 88 项、截图和相机接口，以及五个 F5 报告脚本的 23 项测试通过。用原脚本重放 165 ms 录像，完整输出仍与原报告一致，退出码仍为 1。
+
+验证命令包括 `zsh VPhoneGuestComponents/Tests/run-fold-display-panel-power-tests.zsh`、`zsh VPhoneGuestComponents/Tests/run-fold-display-wake-tests.zsh` 和 `zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-battery-sync-tests.zsh`。两项修改的正式 VPhone Debug scheme 构建和深度严格签名校验均通过。宿主预检拒绝新的 vphone-vm，CDHash 为 `49b304b7ab3d6173c4c8fa902517d3052900d0ac`。该构建的双屏输入、开合连续性（含常亮锁屏）、双屏无损截图和 AutoPhone 接口整机回归均待运行。构建与预检日志分别保存在 `.build/duo-ax-continuity-fix/panel-battery-build.log` 和 `panel-battery-preflight.log`。

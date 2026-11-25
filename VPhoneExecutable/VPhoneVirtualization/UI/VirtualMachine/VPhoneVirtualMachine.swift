@@ -28,6 +28,7 @@ class VPhoneVirtualMachine: NSObject, VZVirtualMachineDelegate {
     private var serialInputSource: DispatchSourceRead?
     /// Synthetic battery source for runtime charge/connectivity updates.
     private var batterySource: AnyObject?
+    private var batteryState = (charge: 100.0, connectivity: 1)
     /// The in-process network backing `.tunnel` mode; nil for every other mode.
     /// Held because the sockets live only as long as this reference does.
     private var userspaceNetwork: VPhoneUserspaceNetwork?
@@ -308,8 +309,8 @@ class VPhoneVirtualMachine: NSObject, VZVirtualMachineDelegate {
 
         // Power source (synthetic battery - guest sees full charge, charging)
         let source = Dynamic._VZMacSyntheticBatterySource()
-        source.setCharge(100.0)
-        source.setConnectivity(1) // 1=charging, 2=disconnected
+        source.setCharge(batteryState.charge)
+        source.setConnectivity(batteryState.connectivity) // 1=charging, 2=disconnected
         let batteryConfig = Dynamic._VZMacBatteryPowerSourceDeviceConfiguration()
         batteryConfig.setSource(source.asObject)
         if let batteryObj = batteryConfig.asObject {
@@ -437,8 +438,16 @@ class VPhoneVirtualMachine: NSObject, VZVirtualMachineDelegate {
     ///   - connectivity: 1 = charging, 2 = disconnected.
     func setBattery(charge: Double, connectivity: Int) {
         guard let source = batterySource else { return }
-        Dynamic(source).setCharge(charge)
-        Dynamic(source).setConnectivity(connectivity)
+        // Reapplying connectivity can wake the guest's always-on Lock Screen
+        // even when syncing only the charge or refreshing the menu.
+        if batteryState.charge != charge {
+            Dynamic(source).setCharge(charge)
+            batteryState.charge = charge
+        }
+        if batteryState.connectivity != connectivity {
+            Dynamic(source).setConnectivity(connectivity)
+            batteryState.connectivity = connectivity
+        }
     }
 
     // MARK: - Network
