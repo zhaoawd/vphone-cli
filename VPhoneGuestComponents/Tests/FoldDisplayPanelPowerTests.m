@@ -666,11 +666,20 @@ static void testOpeningVeilUsesLastSubmittedPanelFrame(void) {
     // Native ownership changes must not wait for a render-server page read.
     vpInnerPrewarming = YES;
     vpInnerOwnedPanel = 0;
+    if (!vpInnerPanelQueue) vpInnerPanelQueue = dispatch_queue_create("fixture.inner-panel", DISPATCH_QUEUE_SERIAL);
+    dispatch_semaphore_t resumeCover = dispatch_semaphore_create(0);
+    dispatch_async(vpPanelHoldProbeQueue, ^{
+        dispatch_semaphore_wait(resumeCover, DISPATCH_TIME_FOREVER);
+    });
+    atomic_store(&pageValue, 0);
     vpPrepareOpeningPage();
-    dispatch_sync(vpPanelHoldProbeQueue, ^{});
-    for (int i = 0; i < 10 && !vpPreparedOpeningPage; i++)
+    dispatch_sync(vpInnerPanelQueue, ^{});
+    atomic_store(&pageValue, 180);
+    for (int i = 0; i < 100 && !vpPreparedOpeningPage; i++)
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
-    assert(vpPreparedOpeningPage);
+    BOOL readyWhileCoverBusy = vpPreparedOpeningPage != nil;
+    dispatch_semaphore_signal(resumeCover);
+    assert(readyWhileCoverBusy);
     id prepared = vpPreparedOpeningPage;
     unsigned reads = mainThreadPageReads;
     vpCrossfadePanelHoldSwap(YES);

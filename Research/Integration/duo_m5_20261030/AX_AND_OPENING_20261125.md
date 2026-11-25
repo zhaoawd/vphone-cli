@@ -69,3 +69,26 @@
 本轮修改在清醒展开的预热阶段，将内屏首帧读取交给后台渲染队列，检查切换代次、持帧代次、页面上下文与尺寸后使用结果。首帧未准备好时，由原有探针继续获取可见页面。电池修改按字段写入变化值；测试覆盖重复同步、仅电量变化、断开和重新接电。原生面板电源、唤醒策略、新电池同步测试、元素点击 API 249 项、定位 88 项、截图和相机接口，以及五个 F5 报告脚本的 23 项测试通过。用原脚本重放 165 ms 录像，完整输出仍与原报告一致，退出码仍为 1。
 
 验证命令包括 `zsh VPhoneGuestComponents/Tests/run-fold-display-panel-power-tests.zsh`、`zsh VPhoneGuestComponents/Tests/run-fold-display-wake-tests.zsh` 和 `zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-battery-sync-tests.zsh`。两项修改的正式 VPhone Debug scheme 构建和深度严格签名校验均通过。宿主预检拒绝新的 vphone-vm，CDHash 为 `49b304b7ab3d6173c4c8fa902517d3052900d0ac`。该构建的双屏输入、开合连续性（含常亮锁屏）、双屏无损截图和 AutoPhone 接口整机回归均待运行。构建与预检日志分别保存在 `.build/duo-ax-continuity-fix/panel-battery-build.log` 和 `panel-battery-preflight.log`。
+
+## 28cb6fb6 准入后的复验
+
+正式 Bundle 的宿主预检通过。独立副本加载的 daemon 和 FoldDisplay 的 SHA-256 前缀分别为 `5f863de1` 和 `d5e6111e`。`runs/fix28cb-interfaces` 的 6 次点击、固定及流式定位、停止、静态图和视频帧复制回执、App 扫码回调通过。`runs/fix28cb-png` 的内外屏原生 PNG 和无损回执通过。三轮冷启动严格通过 5/6、5/6、5/6；三次失败均为展开。首轮第二次展开的重复区间为 233 ms 和 400 ms，交接确认，原生内屏内容更新均未证实。两轮常亮均成功进入预期状态，并维持无开合对照；均在第二次合盖后亮屏。失败目录为 `watch-recording-fix28cb-{1,2,3}` 和 `fix28cb-aod-{1,2}`。
+
+首轮失败时，从客体读取一次 hold_source 诊断栅格用时 230 ms，主线程在读取完成后才提交持帧。改为提交后在后台对同一张只写一次的原始表面采样，保留原渲染时间戳。内屏首帧预读原本与外屏更新共用一个串行队列；独立阻塞外屏队列的测试能复现预读无法完成，改用已有的内屏渲染队列后通过。`watch-recording-queue-{1,2,3}` 三轮分别为 5/6、5/6、6/6，一次合盖和一次展开仍有未证实的重复区间。九次展开均无已准备首帧在交换时提交的记录。新增用例使首次读取返回黑页，随后返回可见页；仅尝试一次时失败。在同一清醒过渡和持帧代次内重试，结束或换代即停止，测试通过。
+
+`queue-aod-{1,2}` 分别在第三次展开后亮屏，背光请求来源均为 AC power change，供电连接没有变化。原有电池修改消除了重复写连接，但仅更新电量仍观察到同类客体请求。客体现在在背光转为 inactive 时读取供电类型，处理常亮时的 AC 唤醒请求时再次读取。两个读数均已知且相同才保留 inactive。新增测试覆盖接电、电池和未知值的九种组合。
+
+### 正式 Bundle 最终复验
+
+构建命令为本页的 VPhone Debug scheme；深度严格签名核验和宿主预检通过。宿主 CDHash 为 `49b304b7ab3d6173c4c8fa902517d3052900d0ac`。客体按正式 Bundle 校验通过的 FoldDisplay SHA-256 为 `c651e052751495cf7f3a0bb87592820747d9967281edd4131886efcdf3cde145`。未更改回归驱动、时间窗口、报告断言或原失败样本。
+
+| 项目 | 结果 | 证据目录 |
+| --- | --- | --- |
+| 双屏输入 | 内外屏各三个 AX 控件，App 回执 6/6 | `runs/late-ac-interfaces/tap-rows` |
+| 开合连续性 | 三轮冷启动严格通过 6/6、6/6、3/6。展开 9/9，合盖 6/9，交接确认 18/18，宿主录像近黑帧 0。常亮冷启动两轮均维持常亮并交接 6/6 | `runs/watch-recording-late-ac-{1,2,3}/round-1`、`runs/late-ac-aod-{1,2}/scenario` |
+| 双屏无损截图 | 内屏 2007×2853、外屏 1398×2034；原生尺寸、非空白图像、无损回执和适配器均通过 | `runs/late-ac-png/verified` |
+| AutoPhone 接口 | 固定与流式定位回读、停止状态、视频和图像帧复制回执、App 扫码回调通过 | `runs/late-ac-interfaces` |
+
+首轮常亮实测收到 AC power change，锁屏和请求时供电类型均为 AC（1），请求 active（1）后实际维持 inactive（3）。展开 9 次均达到标准。宿主夹具证实黑页稍后转为可见时可完成预读，但此次整机记录不能把展开通过归因于一次具体的预读命中。
+
+开合连续性整项仍未通过。最后一轮的三次清醒合盖分别在请求后约 90–257、83–283、67–232 ms 出现重复区间，三次均为 `source_update_unverified`，区间内可归属目标外屏的不同亮度样本数均为 0。第二次合盖的外屏所有权记录在约 250 ms，客体确认外屏点亮请求在约 352 ms。失败局限于这一轮的合盖；当前样本不能确定这些区间内实际外屏内容是否变化，也不能确定整段延迟的原因。三份严格报告通过 `f5-source-report.mjs --require-native-continuity` 重放，输出和退出码一致。所有最终运行均正常关机，状态文件句柄清单为空，来源 VM 的磁盘、NVRAM 和 SEP 存储元数据与先前记录相同。

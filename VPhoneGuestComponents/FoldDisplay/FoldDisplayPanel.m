@@ -833,7 +833,8 @@ static BOOL vpSurfaceHasContent(void *surface) {
     static int (*lock)(void *, uint32_t, uint32_t *), (*unlock)(void *, uint32_t, uint32_t *);
     static void *(*base)(void *);
     static size_t (*width)(void *), (*height)(void *), (*bytesPerRow)(void *);
-    if (!lock) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
         void *library = dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_NOW);
         unlock = dlsym(library, "IOSurfaceUnlock");
         base = dlsym(library, "IOSurfaceGetBaseAddress");
@@ -841,7 +842,7 @@ static BOOL vpSurfaceHasContent(void *surface) {
         height = dlsym(library, "IOSurfaceGetHeight");
         bytesPerRow = dlsym(library, "IOSurfaceGetBytesPerRow");
         lock = dlsym(library, "IOSurfaceLock");
-    }
+    });
     if (!surface || !lock || !unlock || !base || !width || !height || !bytesPerRow) return NO;
     if (lock(surface, 1 /* read-only */, NULL) != 0) return NO;
     const uint8_t *pixels = base(surface);
@@ -987,8 +988,7 @@ static void vpHoldPanel(void) {
         double start = NSDate.date.timeIntervalSince1970;
         double renderStart = NSProcessInfo.processInfo.systemUptime;
         vpRenderDisplay(0, (__bridge CFStringRef)name, surface, 0, 0);
-        if (vpFoldTraceEnabled()) vpFoldTrace(@"hold_source", surface, nil, @{@"generation": @(vpPanelHoldGeneration + 1), @"display": name,
-            @"render_start_uptime": @(renderStart), @"render_end_uptime": @(NSProcessInfo.processInfo.systemUptime)});
+        double renderEnd = NSProcessInfo.processInfo.systemUptime;
         id context = vpPanelHoldContext;
         uint32_t displayId = vpPanelHoldDisplayId;
         Class contextClass = objc_getClass("CAContext");
@@ -1019,7 +1019,16 @@ static void vpHoldPanel(void) {
         vpPanelHoldSurface = surface;
         vpPanelHoldSince = NSDate.date.timeIntervalSince1970;
         unsigned long generation = ++vpPanelHoldGeneration;
-        if (vpFoldTraceEnabled()) vpFoldTrace(@"hold_on_commit", NULL, nil, @{@"generation": @(generation), @"owner": @(vpInnerOwnedPanel)});
+        if (vpFoldTraceEnabled()) {
+            vpFoldTrace(@"hold_on_commit", NULL, nil, @{@"generation": @(generation), @"owner": @(vpInnerOwnedPanel)});
+            // This surface is written once. Read its diagnostic grid off the
+            // main thread; IOSurfaceLock can wait for the render to finish.
+            id renderedSurface = (__bridge id)surface;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                vpFoldTrace(@"hold_source", (__bridge void *)renderedSurface, nil, @{@"generation": @(generation), @"display": name,
+                    @"render_start_uptime": @(renderStart), @"render_end_uptime": @(renderEnd)});
+            });
+        }
         vpFoldDisplayLog([NSString stringWithFormat:@"inner display: hold on (%@ rendered in %.0f ms)",
             name, (vpPanelHoldSince - start) * 1000]);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1309,24 +1318,34 @@ static id vpReadInnerPage(uint32_t context, CGSize pixels) {
 
 // The page read can block on the render server. Do it while the cover owns the
 // scanout so the native swap can commit even if the first page is still black.
+static void vpPollOpeningPage(unsigned long transition, unsigned long hold) {
+    if (!vpPreparingOpeningPage || !vpInnerPrewarming || vpInnerOwnedPanel != 0 ||
+        transition != vpFoldTransitionGeneration || hold != vpPanelHoldGeneration) return;
+    uint32_t context = vpInnerPagesContext();
+    CGSize pixels = vpInnerDisplayPixels();
+    dispatch_async(vpInnerPanelQueue, ^{
+        id page = context && pixels.width >= 1 && pixels.height >= 1 ? vpReadInnerPage(context, pixels) : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!vpPreparingOpeningPage || !vpInnerPrewarming || vpInnerOwnedPanel != 0 ||
+                transition != vpFoldTransitionGeneration || hold != vpPanelHoldGeneration) return;
+            if (page) {
+                vpPreparedOpeningPage = page;
+                vpPreparedOpeningContext = context;
+                vpPreparedOpeningSize = pixels;
+            } else {
+                // The context or its first nonblack page can arrive after power-on.
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 30), dispatch_get_main_queue(), ^{
+                    vpPollOpeningPage(transition, hold);
+                });
+            }
+        });
+    });
+}
+
 static void vpPrepareOpeningPage(void) {
     if (!vpPanelHold || !vpInnerPrewarming) return;
     vpPreparingOpeningPage = YES;
-    if (!vpPanelHoldProbeQueue) return;
-    uint32_t context = vpInnerPagesContext();
-    CGSize pixels = vpInnerDisplayPixels();
-    if (!context || pixels.width < 1 || pixels.height < 1) return;
-    unsigned long transition = vpFoldTransitionGeneration, hold = vpPanelHoldGeneration;
-    dispatch_async(vpPanelHoldProbeQueue, ^{
-        id page = vpReadInnerPage(context, pixels);
-        if (page) dispatch_async(dispatch_get_main_queue(), ^{
-            if (transition != vpFoldTransitionGeneration || hold != vpPanelHoldGeneration ||
-                !vpInnerPrewarming || vpInnerOwnedPanel != 0) return;
-            vpPreparedOpeningPage = page;
-            vpPreparedOpeningContext = context;
-            vpPreparedOpeningSize = pixels;
-        });
-    });
+    if (vpInnerPanelQueue) vpPollOpeningPage(vpFoldTransitionGeneration, vpPanelHoldGeneration);
 }
 
 static BOOL vpAttachInnerHoldHost(id hold) {
