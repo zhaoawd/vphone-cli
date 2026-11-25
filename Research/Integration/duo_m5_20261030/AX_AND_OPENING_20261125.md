@@ -42,3 +42,16 @@
 本地合并 `f5b82a88` 包含 #967 和 #970；探测请求被取消或客体暂停时均保留原连接状态。#975 的三个提交单独移植为 `cf435b92`、`6b8a1076` 和 `b05a5ed1`。研究文档保留 #975 新增的封印说明；上游另外两处修改注释的段落来自暂缓的 PR，Duo 中没有这些段落。#955、#957 的上游合并点均不在本轮提交历史中。
 
 `b05a5ed1` 的正式 Debug Bundle 构建、Bundle admission 和深度严格签名验证通过。两个固件测试套件共 62 项、元素点击 API 249 项、GUI 定位 88 项、五个 F5 脚本 22 项、宿主截图及摄像头接口回归通过。CLI 的 pause、resume 帮助入口通过。宿主预检拒绝本轮 vphone-vm，CDHash 为 `d39a036e6932fb7d90f5b775a86f7686054f60f6`。该提交的四项整机回归待预检通过后执行。日志和 xcresult 在 `.build/duo-regression-b05a5ed1`。
+
+宿主准入后，同一 CDHash 的正式 Bundle 通过预检。独立 VM 内 daemon 与 FoldDisplay 的 SHA-256 和 Bundle 文件一致。四项整机回归中三项通过。以下目录均相对于 `.build/duo-ax-continuity-fix/runs`。
+
+| 项目 | 结果 | 证据目录 |
+| --- | --- | --- |
+| 双屏输入 | 内外屏各三个 AX 控件的点击均收到 App 回执，6/6 | `merge-b05-interfaces/tap-rows` |
+| 开合连续性 | 三轮严格通过 5/6、6/6、6/6。展开 8/9，合盖 9/9，交接确认 18/18，宿主录像无近黑帧 | `watch-recording-merge-b05-{1,2-retry,3}/round-1` |
+| 双屏无损截图 | AutoPhone 和宿主接口均取得原生 PNG，内屏 2007×2853，外屏 1398×2034，无损回执和预览校验通过 | `merge-b05-png/verified` |
+| AutoPhone 接口 | 固定和流式定位客体回读通过，停止后状态为 off。静态图和视频均取得 v3 帧复制回执，测试 App 收到预期二维码回调 | `merge-b05-interfaces` |
+
+第一轮第二次展开（`0-2-open`）的录像在请求后约 374 至 539 ms 有一个 165 ms 重复区间。报告在该区间内未找到完整的目标面板采样请求，判为 `source_update_unverified`。首次目标渲染时间范围为请求后约 662 至 726 ms。重复区间内实际显示内容是否更新仍无法确定。三份严格报告使用原脚本和 `--require-native-continuity` 重放，输出和退出码均一致。第二轮首次启动未找到可操作的录像窗口，未采集试次，记录保留于 `watch-recording-merge-b05-2`。补采使用相同脚本及验收标准。
+
+常亮锁屏单独冷启动两次，均在首次展开前未满足常亮状态断言。客体返回 locked=true、screen_off=false、hasBlankedScreen=0、panel-dark=1。两次采样退出码均为 1，均未进入交接测试，原因未查明。记录在 `merge-b05-aod` 和 `merge-b05-aod-retry`。所有九次 VM 运行均退出 0，结束后磁盘、NVRAM、SEP 存储的句柄清单均为空。来源 VM 三个文件的 inode、大小与修改时间与先前记录一致。
