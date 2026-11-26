@@ -432,3 +432,38 @@ TMPDIR="$PWD/.build/trace27" node "$reg/f5-duo-merge-gate.mjs" "${rounds[@]}"
 已从设置截图核实 Web Inspector 和 Remote Automation 均关闭。`verify-post-pages27` 冷启动核实恢复原 daemon 和全部 21 项库、根卷只读、诊断标记为 0。累计核对的 65 次会话均正常退出，磁盘、NVRAM 和 SEP 存储没有遗留句柄，两个来源副本的停机元数据与先前记录一致。F5 离线回归 30/30，原三轮首次合盖归档重放通过。
 
 下一步建议在隔离副本以系统工具采集 locationd 无应答时的线程栈，记录重启后 CoreMotion 铰链订阅首次建立的时间。现有提供方回执和 CoreLocation 查询均无法证明新接收方此时可以处理姿态；服务内部的阻塞点和订阅时间缺少直接证据。此项需要把诊断对象从 watchdog 和铰链提供方扩展到系统服务。六项上游改动继续留在候选分支。
+
+## 11 月 27 日 locationd 线程栈与 CoreMotion 铰链订阅
+
+在 27.1（24A94425）隔离副本向旧 locationd 发出 `location.services` 查询。查询超过 1.2 秒仍无回应时，用客体系统的 `spindump` 对已核对的 locationd PID 单独采样一秒，间隔 20 ms。三次独立冷启动的查询均未在 15 秒客户端观察窗口内返回。三份栈分别包含 51、50、50 个采样。用 Xcode DeviceSupport 中与报告二进制 UUID 匹配的库符号化后，三份报告均显示以下等待关系。
+
+- `AriHost` 队列经 `ice::Client::start()` 进入 `AriHost::RegisterClient` 和 `Ari::AriClientXpc::registerClient`，停在 `_dispatch_semaphore_wait_slow`。
+- `CLInternalServiceSilo` 等待同一 PID 内的 `AriHost` 线程。其他查询线程的等待链包含 `com.apple.locationd.synchronous`。该进程在此期间仍能转发铰链事件。
+- 已定位到 ARI 注册等待。采样没有给出注册对端为何没有及时完成请求的证据。27.0 旧归档中的主线程与定位队列互相等待，不能直接用于解释本次结果。
+
+保持原 watchdog 设置，在观察到 locationd 更换 PID 后送出合盖。按启动身份、watchdog PID、旧 locationd PID、新 locationd 打开 Crane 的日志、SpringBoard CoreMotion 的服务绑定和同一 SpringBoard 的 Snapshot 协调器事件核对。下表的“绑定”取 `Device,usagePage,65292,usage,33,hidserviceref,old,…,new,…` 首次更新事件，同时要求同次恢复中已观察到新服务可用。该时间是消费者绑定的日志时间。
+
+| 冷启动 | watchdog 重启至绑定 | 0° 提供方回执至绑定 | 绑定至过渡开始 |
+| --- | ---: | ---: | ---: |
+| first | 2,780 ms | 2,228 ms | 25 ms |
+| stack | 2,420 ms | 1,970 ms | 7 ms |
+| sample | 2,858 ms | 2,200 ms | 32 ms |
+| repeat | 2,529 ms | 2,023 ms | 19 ms |
+| radio | 2,472 ms | 1,919 ms | 26 ms |
+
+前两轮用于校准采样入口，取得订阅日志，未取得线程栈。后三轮同时取得有效线程栈。再做两次冷启动作为时序对照：分别在消费者绑定后 15、12 ms 取得 0° 回执，协调器在回执后 18、16 ms 开始。两轮的稳定面板均为外屏。定向对照按绑定时刻安排合盖，用于区分等待位置；正式验收仍从原操作请求计时。
+
+另在隔离副本将首次 watchdog 探测推迟到 60 秒，单次检查超时保持 10 秒。旧 PID 79 在开机第 17 秒和第 50 秒的栈中仍是同一条 `AriHost` 线程等待注册。两次定位查询都超过 15 秒，随后 watchdog 仍因无应答而重启该进程。新 PID 461 返回 `enabled=false`。该设置没有消除启动阻塞，未作为修复候选。实验 daemon 摘要为 `c36236da20fa2e1f36f791f3209edba87b1da4ba2e844a399481ea856f51623a`。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+for name in first stack sample repeat radio; do
+    TZ=Asia/Shanghai node "$reg/f5-relay-recovery.mjs" ".build/live26/runs/relay27-$name-observe" \
+        .build/relay27/relay27-radio-observe-watchdog.log
+done
+node --test "$reg/test-f5-relay-recovery.mjs"
+```
+
+线程栈、符号化结果、提供方回执和服务日志位于各轮的 `target/`。重启日志位于 `.build/relay27/`。匹配版本的 libARI 包含服务名 `com.apple.commcenter.ari.rt.xpc`。下一步建议只读核对 CommCenter 侧的服务就绪、请求接收和应答时刻。该服务名是调查线索，现有证据不足以认定 CommCenter 已收到请求或内部阻塞。历史 535 ms 的 Safari 停帧仍是独立的未决问题。本轮没有产生满足合入条件的产品候选。
+
+最后一次冷启动 `verify-relay27-final` 已确认恢复原 daemon 和全部 21 项库，根卷只读，诊断标记为 0。五份栈报告已归档在宿主，客体的五个临时路径均已不存在。累计核对的 79 次 VM 会话均正常退出，未遗留状态文件句柄，两个停机来源副本的元数据与原记录一致。F5 离线回归 31/31 通过，既有三轮首次合盖归档重放通过。
