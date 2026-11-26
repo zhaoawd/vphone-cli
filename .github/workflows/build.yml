@@ -32,6 +32,9 @@ jobs:
           zsh scripts/tests/package-notice-release-gate-tests.zsh
           zsh VPhoneGuestComponents/Tests/run-systemhook-camera-tests.zsh
 
+      - name: Homebrew cask regressions
+        run: zsh scripts/tests/brew-cask-tests.zsh
+
       - name: Active display capture regressions
         run: zsh VPhoneDaemon/Tests/run-display-capture-tests.sh
 
