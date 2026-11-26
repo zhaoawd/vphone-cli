@@ -165,3 +165,46 @@ round=.build/duo26/runs/watch-recording-c26-2/round-1
 "$out/read-all" "$round" "$round"/motion/samples/0-2-open/guest-{20,21,22}.png
 "$out/read-all" .build/duo-ax-continuity-fix/runs/watch-recording-late-ac-3/round-1 --include-closes
 ```
+
+## 11 月 26 日窗口与前台应用内容核对
+
+沿用 `e94b99d1` 的受测程序，在同一隔离副本增加六次冷启动。以下目录位于 `.build/duo26/runs/watch-recording-c26-*`。各轮正常关机，状态文件句柄检查均为空。源副本的磁盘、NVRAM 与 SEPStorage 的 inode、大小和修改时间前后相同。
+
+| 运行后缀 | 实验设置 | 交接确认 | 原严格判据通过 |
+| --- | --- | ---: | ---: |
+| `profiler` | 查询 Xcode 与 WDA 连接状态。该轮没有性能记录 | 6/6 | 5/6，第一次合盖失败 |
+| `xctrace` | Instruments 等待客体就绪超时 | 6/6 | 5/6，第二次展开失败 |
+| `window1` | 首次单窗口选择未匹配实际 VM 标题，保留普通 MOV | 6/6 | 6/6 |
+| `window2` | 按 VM PID 和实际标题使用 ScreenCaptureKit 单窗口采样 | 6/6 | 5/6，第一次展开失败 |
+| `window3` | 已就绪的开发者服务、68 秒 Animation Hitches 和单窗口采样 | 5/6 | 4/6，第一次和第二次展开失败 |
+| `window4` | 按窗口原始尺寸采样 | 6/6 | 6/6 |
+
+**静止外屏也出现画面重复。** 在前三轮正式录像及 `profiler`、`xctrace` 两轮中，取每次开合前一秒、前台为 Safari、角度及亮屏回读保持稳定的窗口。30 个窗口中有四个完整包含至少 150 ms 的非黑重复区间，均在第二次展开请求之前，依次为 200、233、295、233 ms。后三个区间各有一次时间边界完全落在区间内的外屏原生读回。三个读回的页面计数分别为 169、169、168，同期 MOV 分别为 168、168、167。另查未启用原生截图采样的 `control`，六个窗口未检出此类区间。各轮配置和负载不同，目前无法归因于截图采样。
+
+**VM 窗口也能看到重复画面。** `window2` 第一次展开在请求后约 240–473 ms 的八张 MOV 帧全部显示 46。按 WindowServer 显示时间对齐，区间内的 12 张窗口图和紧邻两端的两张也全部显示 46，区间内的外屏原生读回为 46。诊断采集仅选择核对过的 VM 进程和窗口，未采集音频。窗口色块采用实测色值，数字仍须通过 OCR 和色块位置两项校验。
+
+**原严格判据通过的展开中出现过主屏幕。** 在原三轮正式归档中，找出展开请求之后、同代次持帧释放请求下界之前完整落入该时段的内屏原生读回。七张符合面板身份和渲染时间条件，其中四张识别到主屏幕应用标签。在 18 张与这些读取的时间边界相容的 MOV 帧中，15 张识别到至少三个标签，涉及六次按原严格判据通过的展开。下表列出原生图和相容 MOV 的结果。时间相容不能证明两者属于同一次提交。未识别到足够标签的图像保留为未知。
+
+| 正式轮次／展开序号 | 原生图识别到的主屏幕标签数 | 相容 MOV 中识别到主屏幕的帧数 |
+| --- | ---: | ---: |
+| 1／2 | 0 | 3/3 |
+| 1／3 | 9 | 2/2 |
+| 2／2 | 0 | 0/3 |
+| 2／3 | 9 | 2/2 |
+| 3／1 | 0 | 2/2 |
+| 3／2 | 9 | 3/3 |
+| 3／3 | 9 | 3/3 |
+
+`window3` 的两次展开在请求后约 764–1031 ms、906–1173 ms 出现主屏幕。各取一张渲染时间完整落入重复区间的内屏 PNG、区间中点附近的 MOV 和窗口图，六张图均识别到 Calendar、Camera、Clock 等应用标签。Safari 画面对照没有命中。两次展开前后的前台应用查询均返回 Safari、PID 404。这些回读无法证明过渡中的每一帧都显示 Safari。第二轮正式录像在释放持帧后重复显示 194 的原始失败仍单独保留。
+
+**Instruments 取证范围。** 常规配对校验成功。通过 `devicectl device info ddiServices --no-auto-mount-ddis` 读到兼容、可用的现有开发者磁盘服务后，Xcode 列出在线客体，Animation Hitches 完成采集。导出的 `time-info` 有一行，`device-display-info` 有两行。表面交换、显示队列、合成器区间、帧生命周期和进程表均为零行。未取得可与这些图像一一配对的合成提交，原因未查明。此轮第一次展开的交接检查也未通过。分析保留驱动退出码和现存 MOV 的独立重放结果。
+
+回归脚本读取工作树内的原始图像和时间戳。窗口打开、画面重复及前台内容分别核对。脚本不会更改三轮正式报告。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+zsh "$reg/test-f5-window-replay.zsh" .build/duo26 .build/duo26/trace-review/new-replay
+zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-recording-timeline-tests.sh
+```
+
+现有实验结果、Instruments 表和重放输出保存在 `.build/duo26/trace-review/`。宿主 Spotlight 的真实快捷键尚未验收。只读检查显示当前测试进程已有录屏与辅助功能权限。WDA 的客体端口 8100 在本轮连接时未提供 HTTP 状态。Launchpad 的未签名 Release 构建成功，日志为 `launchpad-release.log`，本轮未进行发布签名或公证。
