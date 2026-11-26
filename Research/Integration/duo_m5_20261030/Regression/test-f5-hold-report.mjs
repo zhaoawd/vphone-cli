@@ -21,3 +21,16 @@ test('keeps uncertain boundary samples out of commit/release intervals', () => {
     assert.equal(darkPhase(199, on, off), 'boundary_uncertain');
     assert.equal(darkPhase(150, undefined, off), 'missing_hold_boundary');
 });
+
+test('pairs LCD updates across a single cover swap in the same boot, process and generation', async () => {
+    const { closeUpdateGap } = await import('./f5-close-update-gap.mjs');
+    const source = { boot_session_uuid: 'a', pid: 37, generation: 9 };
+    const frame = time => ({ ...source, display: 'LCD', event: 'hold_frame_update', guest_uptime_before: time });
+    const swap = { ...source, event: 'swap', owner: 1, guest_uptime_before: 5 };
+    const trial = { holdSource: source, events: [frame(4.875), swap, frame(5.125),
+        { ...frame(5.01), generation: 10 }, { ...frame(5.02), boot_session_uuid: 'b' },
+        { ...frame(4.99), display: 'VPhone Duo Inner' }, { ...frame(4.98), pid: 38 }] };
+    assert.equal(closeUpdateGap(trial), 250);
+    assert.equal(closeUpdateGap({ ...trial, events: [swap, frame(5.125)] }), null);
+    assert.equal(closeUpdateGap({ ...trial, events: [...trial.events, swap] }), null);
+});

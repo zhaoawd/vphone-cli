@@ -92,3 +92,41 @@
 首轮常亮实测收到 AC power change，锁屏和请求时供电类型均为 AC（1），请求 active（1）后实际维持 inactive（3）。展开 9 次均达到标准。宿主夹具证实黑页稍后转为可见时可完成预读，但此次整机记录不能把展开通过归因于一次具体的预读命中。
 
 开合连续性整项仍未通过。最后一轮的三次清醒合盖分别在请求后约 90–257、83–283、67–232 ms 出现重复区间，三次均为 `source_update_unverified`，区间内可归属目标外屏的不同亮度样本数均为 0。第二次合盖的外屏所有权记录在约 250 ms，客体确认外屏点亮请求在约 352 ms。失败局限于这一轮的合盖；当前样本不能确定这些区间内实际外屏内容是否变化，也不能确定整段延迟的原因。三份严格报告通过 `f5-source-report.mjs --require-native-continuity` 重放，输出和退出码一致。所有最终运行均正常关机，状态文件句柄清单为空，来源 VM 的磁盘、NVRAM 和 SEP 存储元数据与先前记录相同。
+
+## 三次合盖的离线对照
+
+2026-11-26 从 `990a86b7` 的三轮归档重放 `f5-source-report.mjs --require-native-continuity`，退出码依次为 0、0、1。失败集中在第三轮的三次清醒合盖。下表时间相对各次合盖请求，单位为毫秒。所有权和外屏点亮请求取自同一启动的日志。跨时钟对齐保留上下界。
+
+| 第三轮合盖 | 宿主录像重复区间 | 外屏所有权切换估计区间 | 首张外屏原生截图渲染估计区间 | 重复区间内完整的内屏／外屏原生采样数 | 录像帧数 | 相邻解码帧最大 RGB 通道差（0–255） |
+| --- | --- | --- | --- | --- | --- | --- |
+| 第一次 | 90–257 | 206–262 | 356–422 | 2／0 | 6 | 5 |
+| 第二次 | 83–283 | 223–277 | 418–480 | 2／0 | 7 | 4 |
+| 第三次 | 67–232 | 176–229 | 354–413 | 1／0 | 6 | 4 |
+
+三个区间各自的全尺寸 RGBA 帧摘要均不同，但像素差异很小；有损录像无法区分源画面变化与编码差异。完全落在区间内的五张原生截图均来自正在退出的内屏，亮度分类均为暗。外屏首张原生截图在三次失败中均晚于重复区间。前两轮六次合盖都通过，外屏首张截图渲染时间下界为 395–639 ms，均晚于第三轮三次中的最早值。仅用首张外屏截图是否较早不能解释通过与失败。
+
+以客体单调时钟计算同一启动、进程和持帧代次中，外屏所有权切换前后最近两条 LCD `hold_frame_update` 的起始时间差。第一轮为 23、24、22 ms，第二轮为 16、141、93 ms，第三轮为 180、218、181 ms。第三轮均观察到较长间隔。该事件记录持帧采样获接受时的状态，无法确认具体表面何时呈现在宿主。待验证假设为外屏持帧更新在交接前后延迟，或宿主继续呈现旧表面。可区分两者的证据是同一代次中请求入队、渲染开始与返回、图层提交和宿主呈现的时间及对应帧标识。现有数据不足以更改生产时序或放宽严格断言。
+
+从功能工作树运行以下命令可以重放。逐次查看解码帧时，将最后的试次名依次换为 `0-2-closed` 和 `0-3-closed`。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+runs=.build/duo-ax-continuity-fix/runs
+node "$reg/f5-close-update-gap.mjs" "$runs"/watch-recording-late-ac-{1,2,3}/round-1/hold-report.json
+node "$reg/f5-fold-frame-detail.mjs" "$runs/watch-recording-late-ac-3/round-1" 0-1-closed
+node "$reg/f5-source-report.mjs" "$runs/watch-recording-late-ac-3/round-1" --require-native-continuity
+node --test "$reg/test-f5-hold-report.mjs" "$reg/test-followup-evidence.mjs"
+```
+
+## 上游候选验证
+
+本地候选 `ce694a80` 从 `990a86b7` 分批移植 #976、#985、#947、#977、#966、#978。能力缓存保留 `location_owned`、`vcam_receipt_v3`、`methods_list` 和 `display_metrics`。Auto-Lock 改由 profiled 应用，客体读取有效值后返回成功。离线夹具覆盖服务失败、请求未生效、有限时长、Never 和 RPC 参数。真实设备上的生效与恢复仍待运行。
+
+| 验证入口 | 结果 |
+| --- | --- |
+| VPhone 和 VPhoneLaunchpad 两个 Debug scheme | 均构建成功。首次 Bundle 构建读到旧的 CoreKit 模块并报缺少 VPhoneControlSocket。将 XcodeCommand 产品目录中的旧 Kit 产物移入工作树的独立缓存目录后重建通过。 |
+| Bundle 构建检查和 `codesign --verify --deep --strict` | 均通过。沙箱外执行同一 Bundle 的 `vphone-cli host preflight` 返回 1，宿主 AMFI 拒绝该候选。 |
+| VPhoneCoreKitTests 定向运行 | 7 个套件共 79 项通过，覆盖控制套接字、分离启动、日志、停止确认、客体就绪查询及固件目录。 |
+| daemon、宿主接口与 Launchpad 离线回归 | Auto-Lock 44 项、AX 点击 API 249 项、GUI 定位 88 项、AX 层级、无损截图与摄像头自动化、Launchpad 日志／机型／模板，以及分发脚本的 10 个夹具场景通过。 |
+
+本轮无新客体运行结果。候选整机回归以相同签名的宿主程序和同批客体组件为准。构建和预检日志保存在功能工作树的 `.build/duo-20261126-{bundle-retry,core,launchpad,host-preflight}.log`。本轮未发布。
