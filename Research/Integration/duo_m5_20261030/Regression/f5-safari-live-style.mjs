@@ -14,7 +14,9 @@ export function trialStyle(events, {boot, offset, start, end, opening}) {
     const [event] = matches;
     const verified = matches.length === 1 && event.lower >= start && event.upper <= end &&
         event.lower <= event.upper && event.owner === (opening ? 0 : 1) && typeof event.style === 'string' && event.style.startsWith('.');
-    return {events:matches, verified, matchesLive:verified && event.style === '.continuousLive'};
+    const expectedStyle = opening ? '.continuousLive' : '.continuousSnapshot';
+    return {events:matches, verified, matchesLive:verified && event.style === '.continuousLive',
+        matchesExpectedStyle:verified && event.style === expectedStyle};
 }
 
 export function readStyles(round) {
@@ -48,5 +50,5 @@ export function readStyles(round) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const trials = readStyles(process.argv[2]);
     console.log(JSON.stringify(trials,null,2));
-    if (!trials.every(t => t.verified && (!t.opening || t.matchesLive))) process.exitCode = 1;
+    if (!trials.every(t => t.matchesExpectedStyle)) process.exitCode = 1;
 }
