@@ -392,3 +392,43 @@ TZ=Asia/Shanghai node "$reg/f5-first-close-report.mjs" \
 下一步拟在隔离副本比较 vphoned 的 CoreLocation 存活探测与新 locationd 的姿态中继就绪时刻。若要调整 watchdog 的启动探测或恢复行为，其影响还包括定位服务恢复，需确认这一实验范围。Safari 侧建议临时开启隔离副本的设备级 Web Inspector，按测试页随机 URL 选中唯一目标，结束后关回并核对。正式门槛继续同时要求连续性 18/18 和九次展开均无主屏幕。
 
 最后一次恢复后的冷启动 `verify-after-window` 确认原 21 项库、daemon 摘要、只读根卷和诊断标记 0。该轮正常关机，状态文件句柄为空。与上轮归档一起核对的 38 次实际 VM 启动均正常退出，两个停机来源的磁盘、NVRAM 和 SEP 存储元数据未变。F5 回归 29/29 通过，本节三轮首次合盖的归档重放也已通过。
+
+## 11 月 27 日首次探测与 Safari 绘制时间
+
+原 daemon 的两次定向冷启动均在观察到 locationd PID 变化后立即合盖。在仅观察、查询后重发当前角度两轮中，原生协调器分别在首个 0° 提供方回执后 1,758、1,690 ms 开始。CoreLocation 查询与之后的 PID 核对分别耗时 2,173、2,083 ms，均返回定位服务关闭。第二轮再次发送当前角度晚于过渡开始。该查询完成时刻无法用作更早的同步信号。原始数据在 `.build/live26/runs/ready27-{observe,sync}/target/`。
+
+另在设备设置中打开隔离副本的 Web Inspector，只连接与本轮随机 URL 完全匹配的 Safari 测试页。第一页时间线记录了事件，但所有时间戳均为零；重放程序按预期拒绝该记录。第二次先执行 `Page.enable`，再开始 Timeline。检查器时间与 442 个页面计数及其 HTTP 回执匹配，记录到 1,176 个不同开始时刻的 Paint 和 5,165 个不同开始时刻的 Composite。三次展开窗口内各有 49、48、47 个 Paint 和 185、178、195 个 Composite。对应的绘制事件最大间隔为 295、314、206 ms，合成事件最大间隔为 296、229、149 ms。该轮原连续性通过 6/6，三个展开窗口共扫描 438 帧，未检出主屏幕，同轮阳性对照命中 5 帧；未复现历史 535 ms 停顿。WebKit 事件所属的页面计数可与 HTTP 回执核对；缺少历史失败发生时的 WebKit 时间线，原因未查明。第二轮结束时，已从设置截图确认 Web Inspector 和 Remote Automation 均关闭。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+node "$reg/f5-safari-timeline.mjs" .build/live26/runs/watch-recording-timeline27-b/round-1
+node --test "$reg/test-f5-safari-timeline.mjs"
+```
+
+提前探测的隔离候选仅修改 Duo 的首次 CoreLocation 存活探测调度，将首次查询从启动后 15 秒移到后台队列就绪时。单次查询仍允许 10 秒，卡死后的恢复条件、重试上限和后续检查间隔沿用原实现。受测 daemon 摘要为 `421d05e7831e6af4e68e56c70e75d510af339fbede6866aac82a4d1057aadced`，FoldDisplay 仍为 `7ba8a8de…`。三轮正式采样使用关闭检查器后的原 10 Hz Safari 测试页，不附加铰链取样和 WebKit 时间线。所有轮次按启动顺序归档。
+
+三轮的首次合盖均通过严格连续性，协调器分别在提供方回执后 6、5、7 ms 开始。三轮都记录到 watchdog 因无应答而重启 locationd。三次第二次展开的回执分别在重启后 2,174、1,143、561 ms，协调器分别在回执后 24、1,645、1,886 ms 开始。后两轮原观察窗口内缺少目标内屏样本和方向证据，稳定后均确认内屏交接。单独提前第一次探测未消除重启期间的交接延迟。三轮的正式结果为 16/18。九次展开共扫描 1,345 帧，未检出主屏幕，每轮阳性对照均命中 5 帧。常亮锁屏对照六次均确认交接，查询定位服务返回原值 `enabled=false`。
+
+```zsh
+rounds=(.build/live26/runs/watch-recording-early27-{1,2,3}/round-1)
+for round in "${rounds[@]}"; do
+    TZ=Asia/Shanghai node "$reg/f5-first-close-report.mjs" "$round" .build/trace27/early-formal-watchdog.log
+    TZ=Asia/Shanghai node "$reg/f5-first-close-report.mjs" "$round" .build/trace27/early-formal-watchdog.log 0-2-open
+    node "$reg/f5-safari-live-style.mjs" "$round"
+done
+TMPDIR="$PWD/.build/trace27" node "$reg/f5-duo-merge-gate.mjs" "${rounds[@]}"
+```
+
+第二个隔离候选在首次探测后记录逐笔起止时间，计划在启动后的头 15 秒每隔 1 秒复查。第一轮进程 PID 124 的首笔记录从系统日期 00:22:01.981 至 00:25:44.252，客体单调时钟只从 3.074 秒增加到 6.497 秒。用于选择调度间隔的 `Date().timeIntervalSince(started)` 因系统校时超过 15 秒，第二次探测实际在单调时钟 21.548 秒才启动。该实现未按设定执行启动期复查。第三个候选改用 `ProcessInfo.processInfo.systemUptime` 计算启动时长，保留每次查询的 10 秒超时，另行冷启动验证。
+
+按系统日期调度的三轮合计 17/18，九次展开扫描 1,323 帧，未检出主屏幕，三轮阳性对照各命中 6 帧。第三轮第二次展开在请求后约 1,503–1,772 ms 重复显示计数 204，共九帧。期间一张目标内屏原生 PNG 显示 205，服务器收到计数 205、206、207。过渡层已在请求后约 902 ms 释放。至少一个已在内屏可读的新计数尚未出现在同期 MOV 中。由于只有一张原生样本完整落在区间内，无法确定后续各帧在何处停留。重放数据在 `.build/trace27/startup27-3-counters.json`，正式报告在 `.build/trace27/startup27-formal.json`。
+
+单调时钟候选的 daemon 摘要为 `5288204ad66823c31b2f60fdcf84e92c479ed46563008032320129a43dffbea8`。第一轮的首次查询在客体 uptime 6.526 秒返回，第二次在 7.692 秒开始。缩短启动期复查间隔已生效。前两轮第一次展开的 180° 回执分别在 watchdog 重启后 561、249 ms，原生 Live 过渡分别在回执后 2,569、2,933 ms 才开始。原驱动均以 1 退出。第三轮相应回执在重启后 4,588 ms，过渡在回执后约 3 ms 开始，但另有 400 ms 的 MOV 重复。录像显示计数 52，服务器在该区间收到 57–60，没有完整落在区间内的目标内屏读数。三轮的首次合盖均通过。仅调整检测时间在各组中改变了受影响的操作，仍无法保证在服务重启期间发出的动作于原窗口内交接。
+
+正式入口保留前两轮的驱动退出码 1，拒绝该组。逐轮诊断通过数为 5/6、5/6、5/6。九次展开共扫描 1,296 帧，未检出主屏幕，三轮阳性对照分别命中 6、4、5 帧。400 ms 重复位于展开请求后约 679–1,079 ms，共 13 帧，该轮在约 1,305 ms 释放过渡层。与前一组的 268 ms 重复位于不同阶段。单独冷启动的常亮锁屏六次均交接，定位服务查询返回 `enabled=false`。
+
+最后一次定向采集在同一冷启动、同一测试页上同时记录 WebKit 与 FoldDisplay 的内屏页提交。回执匹配到 440 个页面计数。WebKit 有 1,178 个 Paint 和 5,189 个 Composite；FoldDisplay 有 494 笔同次启动的内屏页提交。三次展开的原观察窗口内分别有 114、84、119 笔完全落在窗口内的内屏提交，客体与宿主时钟偏移区间宽度均约 55 ms。原连续性 6/6，三次展开扫描 442 帧，未检出主屏幕，阳性对照命中 5 帧。此轮没有复现停顿，不能把该轮提交间隔用于解释此前失败。数据在 `.build/live26/runs/watch-recording-pages27/round-1/` 和 `.build/trace27/pages-{timeline,intervals,content}.json`。
+
+已从设置截图核实 Web Inspector 和 Remote Automation 均关闭。`verify-post-pages27` 冷启动核实恢复原 daemon 和全部 21 项库、根卷只读、诊断标记为 0。累计核对的 65 次会话均正常退出，磁盘、NVRAM 和 SEP 存储没有遗留句柄，两个来源副本的停机元数据与先前记录一致。F5 离线回归 30/30，原三轮首次合盖归档重放通过。
+
+下一步建议在隔离副本以系统工具采集 locationd 无应答时的线程栈，记录重启后 CoreMotion 铰链订阅首次建立的时间。现有提供方回执和 CoreLocation 查询均无法证明新接收方此时可以处理姿态；服务内部的阻塞点和订阅时间缺少直接证据。此项需要把诊断对象从 watchdog 和铰链提供方扩展到系统服务。六项上游改动继续留在候选分支。
