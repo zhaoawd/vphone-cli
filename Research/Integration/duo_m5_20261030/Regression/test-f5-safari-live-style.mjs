@@ -31,3 +31,15 @@ test('requires known style, matching departing panel and a contained clock inter
     assert.ok(closing.verified);
     assert.equal(closing.matchesLive,false);
 });
+
+test('accepts only Live for opening and Snapshot for closing in a Safari Live trial', () => {
+    for (const opening of [true, false]) {
+        for (const style of ['.continuousLive', '.continuousSnapshot', '.unknown']) {
+            const row = {...event, owner: opening ? 0 : 1, transition_style: style};
+            const scope = {...window, opening};
+            const expected = opening ? '.continuousLive' : '.continuousSnapshot';
+            assert.equal(trialStyle([row], scope).matchesExpectedStyle, style === expected);
+            assert.equal(trialStyle([row, row], scope).matchesExpectedStyle, false);
+        }
+    }
+});

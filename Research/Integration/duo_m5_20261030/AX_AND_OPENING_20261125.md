@@ -310,3 +310,54 @@ node "$reg/f5-duo-merge-gate.mjs" "$round1" "$round2" "$round3"
 ```
 
 诊断 Bundle 已构建并通过 `codesign --verify --deep --strict`。普通宿主预检在创建 VM 进程前返回 AMFI 拒绝。上轮原 Bundle、上轮测试 Bundle 和本轮诊断 Bundle 的 `vphone-vm` CDHash 均为 `4eef5cb9513d6911e5b0ec65e4007ee46e7089d1`，三者本次预检均失败。原有两个回滚 Bundle 的预检也失败。上次成功预检在 `.build/safari26/runs/verify-original/preflight.log`，本次在 `.build/live26/*-preflight.log`。未查明宿主从可运行变为拒绝的原因。本轮没有启动 VM 或向客体写入组件，也没有可用于判定 Safari Live 的新录像。
+
+### Safari Live 隔离副本实测
+
+11 月 26 日晚重新执行普通宿主预检。用户提供的 AutoPhone 2.15.0（build 59，`vphone-vm` CDHash `c1cb1b6dcbd62fecc3499362f0e9ea6380e3c771`）通过 Bundle 严格签名检查和宿主预检。前轮使用的 Duo 2.18.0（build 65，CDHash `4eef5cb9513d6911e5b0ec65e4007ee46e7089d1`）这次也通过预检。为保留同一宿主录像和客体组件基线，以下实测全部使用 Duo。宿主预检结果变化的原因未查明。
+
+每次展开前，驱动核验 Safari 前台 PID。每次合盖前恢复过渡设置，并在同一次动作的协调器日志中核对实际样式。下表中的每一行各使用一次独立冷启动。主屏幕识别器逐帧扫描从展开请求至稳定后面板采样结束的窗口，并在同轮录像中检查启动 Safari 前的主屏幕作为阳性对照。
+
+| 实验设置 | 三次展开的实际样式 | 各次展开检出的主屏幕帧 | 同时通过连续性与前台内容检查的开合 |
+| --- | --- | --- | --- |
+| 将 `appTransitionStyle` 从 1 改为 0 | Snapshot | 14、22、10 | 3/6 |
+| 临时关闭 `continuousSnapshotTransitionAvailable` | Live | 0、0、0 | 3/6 |
+| 同一 Live 设置，展开时停用自定义持帧和原生内容观察 | Live | 0、0、0 | 1/6 |
+| 同一 Live 设置，保留持帧并临时关闭 `morphBlurEnabled` | Live | 0、0、0 | 6/6 |
+
+以上四轮的三次合盖样式均为 Snapshot。仅关闭 Snapshot 可用性时，第一次展开的 MOV 连续约 267 ms 显示 Safari 页内计数 49，同期网页已报告 52、54；第二次展开也有约 300 ms 的重复区间。停用持帧和原生内容观察后，三次展开均未通过原连续性检查。关闭模糊的单轮初验共扫描 459 张展开帧，阳性对照命中 7 帧。单轮成功后，另取三次冷启动执行原合入检查。
+
+预检、实验源码、构建产物、样式报告、原始 MOV 与逐帧报告保存在本工作树的 `.build/live26/`。用于三轮验收的 FoldDisplay SHA-256 为 `7ba8a8de955786a534bf267776da7806cf65521c16d953bf4db1721e2bde4e52`。可使用以下命令分别重放协调器样式和三轮合入检查。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+lab=$PWD/.build/live26
+rounds=("$lab"/runs/watch-recording-morph-formal-{1,2,3}/round-1)
+for round in "${rounds[@]}"; do node "$reg/f5-safari-live-style.mjs" "$round"; done
+TMPDIR="$lab" node "$reg/f5-duo-merge-gate.mjs" "${rounds[@]}"
+```
+
+三次正式冷启动的 18 次面板交接均已确认，九次展开均为 Live，九次合盖均为 Snapshot。原连续性与前台内容两项同时通过 16/18，分轮为 5/6、6/6、5/6。九次展开共扫描 1,361 帧，未检出主屏幕；三轮的主屏幕阳性对照分别命中 5、6、5 帧。原连续性展开 8/9、合盖 8/9，未达到 18/18。完整报告在 `.build/live26/formal-content.json`。
+
+| 失败动作 | 请求、画面与时间证据 | 结论 |
+| --- | --- | --- |
+| 第一轮第一次合盖 | 铰链请求 28 ms 返回成功。协调器开始 Snapshot 的时间边界为请求后 1,778–1,833 ms，另两轮的首次合盖分别为 9–63 ms 和 4–61 ms。本轮外屏约在 2,008 ms 取得所有权，原观察窗口为 1,854 ms。 | 稳定后交接已确认，窗口内未取得目标外屏原生帧，目标方向缺少证明。协调器开始前的延迟原因未查明。 |
+| 第三轮第二次展开 | 请求后约 1,161–1,696 ms，17 帧 MOV 和两张内屏原生 PNG 均显示页面计数 193，服务器同期收到 203–207。 | 可见画面停顿约 535 ms。服务器回执只能证明页面脚本执行；当前记录缺少这些页面帧首次提交到合成器的时间。 |
+
+此外，保留模糊、使用内屏已有显示上下文直接呈现的单轮对照，三次展开也未检出主屏幕，连续性和内容合计 3/6。第一次合盖的交接日志未确认，保留驱动失败结果；第二、三次展开分别有约 372、163 ms 的重复。该轮 MOV 正常结束，离线使用原始驱动状态和 `--diagnose-round` 生成报告。
+
+样式检查现要求同轮合盖明确为 `.continuousSnapshot`。合盖若为 Live、未知样式或有多次事件，检查失败。新增用例覆盖这几种情况。对上述 18 次正式动作重新执行样式检查，结果一致。
+
+可用前述 `F5AnimationFrames.swift` 生成的工具重放第三轮的 MOV、PNG 与服务器回执，结果存于 `.build/live26/formal-3-ticks.json`。
+
+```zsh
+.build/duo26/interval-review/read-all .build/live26/runs/watch-recording-morph-formal-3/round-1
+node --test Research/Integration/duo_m5_20261030/Regression/test-f5-{hold-report,source-report,safari-live-style}.mjs
+```
+
+同一三轮候选另行冷启动复测常亮锁屏，`aod-morph/scenario/sample-exit.txt` 为 0，6/6 次开合的交接均确认，均未触发清醒持帧。
+
+最后一轮在关闭模糊的 Live 设置下，改用同一个已呈现的内屏图层上下文。FoldDisplay 摘要为 `37cdf04fecf13a5dcf3d96f73dce1e7ce68c5261cc81f0b716283ce87fa9988c`。交接 6/6，三次展开均未检出主屏幕，阳性对照命中 6 帧。两项条件合计通过 4/6。第二次展开的 MOV 在请求后约 299 ms 出现一帧近黑画面，第一次合盖在原观察窗口内没有目标外屏原生帧。报告在 `.build/live26/host-morph-diagnostic.json`。该设置未进入三轮验收。
+
+隔离副本已恢复原 FoldDisplay（`c651e052…`），另一次冷启动核对了全部 21 项库和 daemon 摘要、只读根卷及诊断开关 0。19 个实际启动的 VM 进程均正常退出，关机后未见状态文件句柄。两个停机来源的磁盘、NVRAM 和 SEP 存储元数据均与先前记录一致。仓库自带的录像时间线回归 24/24；使用同一 Swift 时钟测试程序执行全部 F5 单元用例，29/29 通过。
+
+若继续定位，下一项建议是把同一 Safari 页面帧的绘制和合成时间与 MOV 中的计数对齐，并对首次合盖记录铰链事件从提供方送达到过渡协调器开始的时间。两项取证分别涉及 Safari 的 Web 检查器时间线和 FoldDisplay 以外的铰链事件源，需要扩大当前仅针对 FoldDisplay 和 Safari 展开设置的诊断范围。
