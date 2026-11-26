@@ -361,3 +361,34 @@ node --test Research/Integration/duo_m5_20261030/Regression/test-f5-{hold-report
 隔离副本已恢复原 FoldDisplay（`c651e052…`），另一次冷启动核对了全部 21 项库和 daemon 摘要、只读根卷及诊断开关 0。19 个实际启动的 VM 进程均正常退出，关机后未见状态文件句柄。两个停机来源的磁盘、NVRAM 和 SEP 存储元数据均与先前记录一致。仓库自带的录像时间线回归 24/24；使用同一 Swift 时钟测试程序执行全部 F5 单元用例，29/29 通过。
 
 若继续定位，下一项建议是把同一 Safari 页面帧的绘制和合成时间与 MOV 中的计数对齐，并对首次合盖记录铰链事件从提供方送达到过渡协调器开始的时间。两项取证分别涉及 Safari 的 Web 检查器时间线和 FoldDisplay 以外的铰链事件源，需要扩大当前仅针对 FoldDisplay 和 Safari 展开设置的诊断范围。
+
+### 首次合盖的铰链回执、服务重启与 Safari 检查器
+
+11 月 26 日在同一隔离副本重新检查了普通宿主预检、配对设备身份和客体设置。宿主能识别该副本的 UDID，Web Inspector 服务可以建立连接。客体 Safari 高级设置中，Web Inspector 和 Remote Automation 的开关均关闭。Web Inspector 是设备级开关；启用后，其他 Safari 页也可供检查。未改变开关或附加页面，本轮没有 WebKit 绘制和合成时间线。初始设置截图为 `.build/inspect26/advanced.jpg`。[WebKit 的 iOS 检查器说明](https://webkit.org/web-inspector/enabling-web-inspector/) [绘制与合成时间线说明](https://webkit.org/web-inspector/timelines-tab/)
+
+原三轮使用同一 FoldDisplay（`7ba8a8de…`）。每轮的首次合盖回执都有铰链提供方发布的时间、当前角度和累计分发次数。代码在提交角度事件后发布状态，RPC 在取得状态后返回。读取前一次展开与本次合盖的状态，可核对同一服务从 180° 到 0°、分发次数增加、失败次数未增加。提供方回执给出源端已处理的时间；客户端收到姿态另查 CoreMotion 日志。直接读取磁盘上的偏好文件可能暂时仍为 180°，未用作 0° 送达的证据。
+
+| 原正式冷启动 | watchdog 终止旧 locationd 与首次合盖的关系 | 提供方回执到 Snapshot 协调器开始 | 结果 |
+| --- | --- | ---: | --- |
+| 第一轮 | 回执比终止晚 211 ms | 1,777 ms | 外屏在原窗口结束后取得所有权 |
+| 第二轮 | 回执比终止早 639 ms | 6 ms | 首次合盖通过 |
+| 第三轮 | 回执比终止早 670 ms | 3 ms | 首次合盖通过 |
+
+三个 watchdog 事件均来自隔离副本 `/var/log/vphoned.log`，已与各次客体 daemon PID 和请求时间匹配。三轮首次合盖 RPC 的往返分别为 28、38、41 ms。原失败轮的主要延迟在源端回执与开始过渡之间。三个正式轮没有录制 CoreMotion 的接收事件，无法回溯原轮中继内部的确切送达时间。
+
+另做三轮冷启动，记录 CoreMotion 和 SpringBoard 的既有系统日志。前两轮在首次合盖请求之前已收到关闭姿态，Snapshot 过渡分别比提供方回执早 181、337 ms。第三轮的协调器在回执后 46 ms 开始。三轮都记录到 watchdog 终止原 locationd，随后新的 locationd 初始化铰链中继。它们与原轮共同表明冷启动期间的接收方状态会影响首次合盖。导致 watchdog 探测超时的内部原因未查明。
+
+新增诊断录像用原判据分别通过 3/6、3/6、6/6。第二轮第一次合盖的驱动未确认交接，驱动退出码保留为 1。第一轮第一次展开确认为 Live；MOV 第 363、364 帧均识别出九个主屏幕标签，逐帧查看可见 Safari 计数和主屏幕图标同时呈现。对应 PTS 为 12.100、12.135 秒，分别在请求后约 509、544 ms。本轮阳性对照命中 12 帧。因此上轮九次展开均未检出的结果不足以认定 Live 设置已稳定消除主屏幕。原先 535 ms 的页面停顿仍缺少 WebKit 侧的绘制和合成记录。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+zsh "$reg/test-f5-first-close-replay.zsh"
+TZ=Asia/Shanghai node "$reg/f5-first-close-report.mjs" \
+    .build/live26/runs/watch-recording-morph-formal-1/round-1 .build/inspect26/daemon-watchdog.log
+```
+
+定向对照使用同一 Safari 测试页和显示构建，先保持展开，观察到旧 locationd PID 变为新 PID 后发出首次合盖。单次发送后，协调器在第一笔提供方回执后 1,679 ms 开始。第二轮在回执后 311、760 ms 再次发送当前 0°，协调器在 1,752 ms 开始。第三轮共发送十次，从第一笔至最后一笔共 2,480 ms，协调器在 1,684 ms 开始。三个副本会话最后均确认外屏。相同角度重发在这三轮没有缩短首次合盖的等待，不采用为修复。它们是定位实验，未计入正式通过数。原始事件、时间和面板回读保存在 `.build/live26/runs/hinge-after-restart-{single,repeat,window}/target/`。
+
+下一步拟在隔离副本比较 vphoned 的 CoreLocation 存活探测与新 locationd 的姿态中继就绪时刻。若要调整 watchdog 的启动探测或恢复行为，其影响还包括定位服务恢复，需确认这一实验范围。Safari 侧建议临时开启隔离副本的设备级 Web Inspector，按测试页随机 URL 选中唯一目标，结束后关回并核对。正式门槛继续同时要求连续性 18/18 和九次展开均无主屏幕。
+
+最后一次恢复后的冷启动 `verify-after-window` 确认原 21 项库、daemon 摘要、只读根卷和诊断标记 0。该轮正常关机，状态文件句柄为空。与上轮归档一起核对的 38 次实际 VM 启动均正常退出，两个停机来源的磁盘、NVRAM 和 SEP 存储元数据未变。F5 回归 29/29 通过，本节三轮首次合盖的归档重放也已通过。
