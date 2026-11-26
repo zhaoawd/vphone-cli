@@ -14,6 +14,8 @@ expected="${3:?daemon SHA-256 required}"
 bind="${4:?host IPv4 address on guest network required}"
 capture="${5:-}"
 clock_option="${6:-}"
+viewport="${7:-}"
+[[ -z "$viewport" || "$viewport" == --viewport ]] || exit 2
 capture_args=()
 if [[ -n "$capture" ]]; then
     [[ "$capture" == --guest=native || "$capture" == --guest=luma || "$capture" == --guest=screenshot ]] || {
@@ -28,12 +30,12 @@ if [[ -n "$clock_option" ]]; then
 fi
 [[ "$out" == "$root/.build/"* && ! -e "$out" ]]
 mkdir "$out"
-node --input-type=module - "$bind" "$out" <<'JS' &
+node --input-type=module - "$bind" "$out" "$viewport" <<'JS' &
 import http from 'node:http';
 import fs from 'node:fs';
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
-const [bind, out] = process.argv.slice(2);
+const [bind, out, viewport] = process.argv.slice(2);
 if (net.isIP(bind) !== 4 || !bind.startsWith('192.168.')) throw Error('Expected the local VM network address');
 const route = '/' + randomUUID();
 const server = http.createServer((req, res) => {
@@ -47,13 +49,24 @@ const c=document.querySelector('canvas').getContext('2d'); let last=-1;
 function draw(t){const n=Math.floor(t/100);if(n!==last){last=n;
 c.fillStyle='#152b48';c.fillRect(0,0,400,400);c.fillStyle='#70d4ad';c.fillRect((n%17)*17,130,100,110);
 c.fillStyle='white';c.font='64px monospace';c.fillText(String(n),65,325);
-fetch(location.pathname+'/tick',{method:'POST',body:String(n)}).catch(()=>{});}requestAnimationFrame(draw);}
+fetch(location.pathname+'/tick',{method:'POST',body:${viewport ? 'JSON.stringify([n,document.visibilityState,innerWidth,innerHeight,visualViewport.width,visualViewport.height])' : 'String(n)'}}).catch(()=>{});}requestAnimationFrame(draw);}
 requestAnimationFrame(draw);</script>`);
     } else if (req.method === 'POST' && req.url === route + '/tick') {
         let data = '';
-        req.on('data', chunk => { data += chunk; if (data.length > 16) req.destroy(); });
+        req.on('data', chunk => { data += chunk; if (data.length > (viewport ? 256 : 16)) req.destroy(); });
         req.on('end', () => {
-            if (/^\d+$/.test(data)) fs.appendFileSync(out + '/ticks.tsv', Date.now() + '\t' + data + '\n');
+            const received = Date.now();
+            if (viewport) {
+                let row;
+                try { row = JSON.parse(data); } catch { res.writeHead(400).end(); return; }
+                if (!Array.isArray(row) || row.length !== 6 || !Number.isSafeInteger(row[0]) ||
+                    !['visible','hidden'].includes(row[1]) || !row.slice(2).every(v => Number.isFinite(v) && v >= 0)) {
+                    res.writeHead(400).end(); return;
+                }
+                fs.appendFileSync(out + '/viewport.tsv', [received,...row].join('\t') + '\n');
+                data = String(row[0]);
+            }
+            if (/^\d+$/.test(data)) fs.appendFileSync(out + '/ticks.tsv', received + '\t' + data + '\n');
             res.end();
         });
     } else res.writeHead(404).end();

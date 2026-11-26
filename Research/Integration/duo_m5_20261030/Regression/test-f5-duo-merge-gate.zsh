@@ -1,0 +1,23 @@
+#!/bin/zsh
+# Replay the nine known Safari flashes. Keep the original native failure visible.
+set -euo pipefail
+reg=${0:a:h}
+lab=${1:A}
+out=${2:?Expected a new output directory}
+mkdir "$out"
+rounds=("$lab"/runs/watch-recording-c26-{1,2,3}/round-1)
+rc=0
+node "$reg/f5-duo-merge-gate.mjs" "${rounds[@]}" > "$out/report.json" || rc=$?
+[[ $rc == 1 ]]
+jq -e '
+    .mode=="merge" and .passed==9 and .total==18 and
+    ([.reports[].controlHits]==[6,5,5]) and
+    ([.reports[].trials[]|select(.homeFrames)|(.homeFrames|length)]==[16,20,11,14,19,11,14,16,13]) and
+    all(.reports[].trials[]|select(.homeFrames); .failures|index("safari_home_screen_visible")!=null) and
+    ([.reports[].trials[]|.failures[]|select(.!="safari_home_screen_visible")]==["source_update_unverified"]) and
+    (.reports[1].trials[]|select(.name=="0-2-open")|.failures|index("source_update_unverified")!=null)
+' "$out/report.json"
+if node "$reg/f5-duo-merge-gate.mjs" "$rounds[1]" "$rounds[1]" "$rounds[3]" > "$out/duplicate.log" 2>&1; then
+    exit 1
+fi
+rg -q 'Repeated round directory' "$out/duplicate.log"
