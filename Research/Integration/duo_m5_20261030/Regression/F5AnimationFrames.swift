@@ -56,10 +56,13 @@ func nativeImage(_ url: URL) throws -> CGImage {
     return image
 }
 
-func pageTick(_ image: CGImage, known: Set<Int>) throws -> Int? {
+func pageTick(_ image: CGImage, known: Set<Int>, windowReference: Bool = false) throws -> Int? {
     // The fixture paints a 100-unit green bar on a 400-unit canvas, shifted
     // horizontally by (tick % 17) * 17. Check it independently of the digits.
     let side = 128
+    // WindowServer's color-managed JPEG measured (139,207,174).
+    // The guest PNG and MOV use the original canvas fill (112,212,173).
+    let color = windowReference ? (139, 207, 174) : (112, 212, 173)
     var rgba = [UInt8](repeating: 0, count: side * side * 4)
     let bar = try rgba.withUnsafeMutableBytes { bytes -> (left: Int, width: Int)? in
         guard let ctx = CGContext(data: bytes.baseAddress, width: side, height: side,
@@ -76,8 +79,8 @@ func pageTick(_ image: CGImage, known: Set<Int>) throws -> Int? {
             var first: Int?, last = 0, count = 0
             for x in 0..<side {
                 let i = 4 * (y * side + x)
-                if abs(Int(pixels[i]) - 112) < 23 && abs(Int(pixels[i+1]) - 212) < 23 &&
-                    abs(Int(pixels[i+2]) - 173) < 23 {
+                if abs(Int(pixels[i]) - color.0) < 23 && abs(Int(pixels[i+1]) - color.1) < 23 &&
+                    abs(Int(pixels[i+2]) - color.2) < 23 {
                     first = first ?? x
                     last = x
                     count += 1
@@ -109,11 +112,20 @@ func pageTick(_ image: CGImage, known: Set<Int>) throws -> Int? {
 @main
 struct AnimationReplay {
     static func main() async throws {
-        guard CommandLine.arguments.count >= 2 else { throw ReplayError("Expected <round-1> [--include-closes] [reference.png ...]") }
+        guard CommandLine.arguments.count >= 2 else { throw ReplayError("Expected <round-1> [--include-closes] [--report file] [--window-references] [reference.png ...]") }
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         var referencePaths = CommandLine.arguments.dropFirst(2)
         let includeCloses = referencePaths.first == "--include-closes"
         if includeCloses { referencePaths = referencePaths.dropFirst() }
+        var reportURL = root.appendingPathComponent("source-report.json")
+        if referencePaths.first == "--report" {
+            referencePaths = referencePaths.dropFirst()
+            guard let reportPath = referencePaths.first else { throw ReplayError("Missing interval report path") }
+            reportURL = URL(fileURLWithPath: reportPath)
+            referencePaths = referencePaths.dropFirst()
+        }
+        let windowReferences = referencePaths.first == "--window-references"
+        if windowReferences { referencePaths = referencePaths.dropFirst() }
         func decode<T: Decodable>(_ type: T.Type, _ path: String) throws -> T {
             try JSONDecoder().decode(type, from: Data(contentsOf: root.appendingPathComponent(path)))
         }
@@ -130,7 +142,7 @@ struct AnimationReplay {
         }
         let known = Set(receipts.map(\.tick))
         guard !known.isEmpty else { throw ReplayError("Empty tick log") }
-        let trials = try decode(Report.self, "source-report.json").trials
+        let trials = try JSONDecoder().decode(Report.self, from: Data(contentsOf: reportURL)).trials
         let frames = try decode(Timing.self, "movie-timing.json").samples
         func movieIndices(_ r: Repetition) throws -> ClosedRange<Int> {
             guard let first = frames.firstIndex(where: { abs($0.pts-r.start) <= 0.000001 }),
@@ -194,7 +206,8 @@ struct AnimationReplay {
         struct Output: Encodable { let intervals: [Interval]; let references: [Reading] }
         let references = try referencePaths.map { path in
             let url = URL(fileURLWithPath: path)
-            return Reading(source: url.lastPathComponent, pts: nil, tick: try pageTick(nativeImage(url), known: known))
+            return Reading(source: url.lastPathComponent, pts: nil,
+                           tick: try pageTick(nativeImage(url), known: known, windowReference: windowReferences))
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
