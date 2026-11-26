@@ -77,3 +77,16 @@ xcodebuild -workspace VPhone.xcworkspace -scheme FirmwarePatcherTests \
 CI 已加入 5 个准确名称的固件测试 suite 和两项 C 测试入口。完整 Bundle 日志为 `bundle-build.log`，严格签名日志为 `bundle-signature.log`。
 
 本轮未执行实际 CFW 安装／System 卸载，也未运行 Linux 的 FUSE/SSHFS 及并发上限验收。新构建宿主 VM 程序未另行准入运行；实际 VM 验收使用已准入宿主程序和新 daemon。上述上游其他设备实测不计为本地结果。
+
+### OrbStack 的 Linux SSHFS 验收
+
+2026-11-26 启动已有 OrbStack。引擎没有已登记的用户 Linux 发行版，测试使用已有 arm64 Debian 12 容器镜像 `pgvector/pgvector:pg17`（本机镜像 ID 前缀 `494dff7e67e7`）。测试依赖来自 Debian 软件包，包括 sshfs、openssh-server、gcc 和 libc6-dev。软件包预先下载到工作树缓存，实际挂载测试在断网临时容器中运行。容器只读挂入软件包目录及 C 夹具，使用自己的回环 SSH 服务、文件和临时密钥。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+zsh "$reg/test-sshfs-mapping-lifetime.zsh" orbstack pgvector/pgvector:pg17 .build/duo26/sshfs-check/packages
+```
+
+内核为 `7.2.12-orbstack-00394-gbecdd6130068`，15 个在线 CPU，SSHFS 3.7.3，FUSE 3.14.0。`findmnt` 确认为只读 `fuse.sshfs`。四个线程各自映射一份 4,096 字节文件，关闭文件描述符后逐字节核对内容。八轮中共读取 32 次，另做 16 次缺失文件读取并核对 ENOENT。每轮从 `/proc/self/maps` 读到同时存在的四个映射，释放后均为零。最后成功卸载并核对挂载点已消失。日志为 `.build/duo26/sshfs-check/verified.log`。
+
+这些结果覆盖 SSHFS 上的并发映射和释放。测试线程数由夹具指定。生产缓存规划器的 Linux 调度分支尚缺运行时并发峰值证据。

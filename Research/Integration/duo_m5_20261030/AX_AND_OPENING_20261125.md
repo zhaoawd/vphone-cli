@@ -208,3 +208,45 @@ zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-recording-timeline-tests.sh
 ```
 
 现有实验结果、Instruments 表和重放输出保存在 `.build/duo26/trace-review/`。宿主 Spotlight 的真实快捷键尚未验收。只读检查显示当前测试进程已有录屏与辅助功能权限。WDA 的客体端口 8100 在本轮连接时未提供 HTTP 状态。Launchpad 的未签名 Release 构建成功，日志为 `launchpad-release.log`，本轮未进行发布签名或公证。
+
+### Safari 展开的合入条件与视口对照
+
+2026-11-26 已确认两项合入条件。每个候选须在同一隔离副本完成三次独立冷启动，每次清醒展开和合盖各三次。18 次均须通过原生源连续性检查，且 Safari 在九次展开中均不得短暂显示主屏幕。
+
+正式命令读取每轮的原始 MOV、面板和前台应用回执及原生采样。它核对三次启动 UUID 各异、客体身份和组件摘要一致、每次展开前后的 Safari PID 相同。扫描从请求发出时正在显示的录像帧起，到稳定期后的面板回执为止。每帧用 Vision 辨认九个英文主屏幕应用名，至少三个不同名称置信度达到 0.8 即判该次失败。每轮展开前的录像按每六帧取一帧核验主屏幕阳性对照；缺少可读对照不能通过。该识别器适用于当前英文动画页面夹具，标签不足的画面不能据此认定为 Safari。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+node "$reg/f5-duo-merge-gate.mjs" .build/duo26/runs/watch-recording-c26-{1,2,3}/round-1
+zsh "$reg/test-f5-duo-merge-gate.zsh" .build/duo26 .build/duo26/merge-review/new-replay
+```
+
+第一条是候选验收入口，退出码 0 表示全部通过。第二条在同一份已知失败归档上验证退出码、逐次识别和旧判据；断言符合预期才返回 0。原有 `f5-source-report.mjs --require-native-continuity` 继续单独报告原判据。
+
+| 冷启动 | 阳性对照命中帧 | 三次展开的主屏幕帧数 | 原严格连续性 | 同时通过两项条件 |
+| --- | ---: | --- | ---: | ---: |
+| 1 | 6 | 16、20、11 | 6/6 | 3/6 |
+| 2 | 5 | 14、19、11 | 5/6 | 3/6 |
+| 3 | 5 | 14、16、13 | 6/6 | 3/6 |
+
+九次展开共扫描 1,286 帧，134 帧可识别出主屏幕。各次首次命中在请求后 117–269 ms，末次在 450–859 ms。第二轮第二次展开的六帧 194 仍单独触发原判据。主屏幕出现和释放后重复画面的原因均未查明。
+
+在相同客体组件上，另做以下诊断。诊断命令为 `node "$reg/f5-duo-merge-gate.mjs" --diagnose-round <round>`，每次只分析一轮。
+
+| 实验设置 | 三次展开的主屏幕帧数 | 结果及限制 |
+| --- | --- | --- |
+| 停用原生截图采样 | 7、10、7 | 三次均出现主屏幕。此轮缺少原生连续性读回。 |
+| 1 秒铰链扫动 | 15、0、0 | 六次交接确认。第一次展开仍出现主屏幕，另两次未识别到标签。 |
+| 10 秒铰链扫动，观察 11.8 秒 | 41、10、16 | 第一次展开交接未确认且有近黑原生帧。此前用短观察窗口采集的轮次未计入。 |
+| 原瞬时操作，加网页视口回执 | 13、20、14 | 交接及原严格连续性 6/6；三次展开均显示主屏幕。 |
+
+视口实验只修改测试网页的已有请求体。宿主将每批回执的接收时间与 MOV 的 PTS 对齐。展开前为 382×580 CSS 像素，稳定后为 669×825。在宿主显示已识别主屏幕帧时，三次分别收到 4、5、4 笔回执，页面均报告可见，布局视口和可视视口均为 669×825。期间的页面计数分别为 49–52、180–184、312–315。网页已更新尺寸、继续发送回执；屏幕上此时合成了谁的哪一帧仍待核实。改变扫动时长也未消除问题。仅延长固定持帧会引入需按原连续性判据检查的重复区间。
+
+```zsh
+round=.build/duo26/runs/watch-recording-c26-viewport/round-1
+node "$reg/f5-duo-merge-gate.mjs" --diagnose-round "$round" > .build/duo26/merge-review/viewport.json
+node "$reg/f5-safari-viewport-report.mjs" .build/duo26/merge-review/viewport.json
+zsh "$reg/test-f5-safari-viewport.zsh" "$round" .build/duo26/merge-review/new-viewport-replay
+```
+
+四次新增扫动／视口采集的独立副本均正常退出，停机时状态句柄为空。原 VM 的磁盘、NVRAM 和 SEP 存储的 inode、大小及修改时间与实验前相同。诊断结果在 `.build/duo26/merge-review/`，原件在 `.build/duo26/runs/`。修复前需要区分内屏首次取得 Safari 画面、过渡层选用的画面和宿主实际呈现的先后顺序。
