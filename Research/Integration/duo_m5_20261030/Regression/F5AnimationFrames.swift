@@ -109,8 +109,11 @@ func pageTick(_ image: CGImage, known: Set<Int>) throws -> Int? {
 @main
 struct AnimationReplay {
     static func main() async throws {
-        guard CommandLine.arguments.count >= 2 else { throw ReplayError("Expected <round-1> [reference.png ...]") }
+        guard CommandLine.arguments.count >= 2 else { throw ReplayError("Expected <round-1> [--include-closes] [reference.png ...]") }
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        var referencePaths = CommandLine.arguments.dropFirst(2)
+        let includeCloses = referencePaths.first == "--include-closes"
+        if includeCloses { referencePaths = referencePaths.dropFirst() }
         func decode<T: Decodable>(_ type: T.Type, _ path: String) throws -> T {
             try JSONDecoder().decode(type, from: Data(contentsOf: root.appendingPathComponent(path)))
         }
@@ -136,8 +139,8 @@ struct AnimationReplay {
             }
             return first...min(last + 3, frames.count - 1)
         }
-        let openings = trials.filter { $0.name.hasSuffix("-open") }
-        let wanted = try Set(openings.flatMap { try $0.repeatedMovieLuma.flatMap { try Array(movieIndices($0)) } })
+        let selected = trials.filter { $0.name.hasSuffix("-open") || (includeCloses && $0.name.hasSuffix("-closed")) }
+        let wanted = try Set(selected.flatMap { try $0.repeatedMovieLuma.flatMap { try Array(movieIndices($0)) } })
         let asset = AVURLAsset(url: root.appendingPathComponent("recording.mov"))
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw ReplayError("Missing MOV video track")
@@ -168,7 +171,7 @@ struct AnimationReplay {
         }
         guard reader.status == .completed, count == frames.count else { throw reader.error ?? ReplayError("Incomplete MOV") }
         var result = [Interval]()
-        for trial in openings {
+        for trial in selected {
             let folder = root.appendingPathComponent("motion/samples/" + trial.name)
             for repetition in trial.repeatedMovieLuma {
                 var samples = [Reading]()
@@ -189,7 +192,7 @@ struct AnimationReplay {
             }
         }
         struct Output: Encodable { let intervals: [Interval]; let references: [Reading] }
-        let references = try CommandLine.arguments.dropFirst(2).map { path in
+        let references = try referencePaths.map { path in
             let url = URL(fileURLWithPath: path)
             return Reading(source: url.lastPathComponent, pts: nil, tick: try pageTick(nativeImage(url), known: known))
         }

@@ -5,9 +5,9 @@ set -euo pipefail
 source "${0:a:h}/host-request.zsh"
 source "${0:a:h}/rpc-request.zsh"
 repo="${0:a:h:h:h:h:h}"
-socket="${1:?usage: auto-lock-runtime.zsh <acceptance-socket> <evidence-directory> <observe|profiled|after-reboot>}"
+socket="${1:?usage: auto-lock-runtime.zsh <acceptance-socket> <evidence-directory> <observe|roundtrip|profiled|after-reboot>}"
 out="${2:?evidence directory required}"
-mode="${3:?observe, profiled, or after-reboot required}"
+mode="${3:?observe, roundtrip, profiled, or after-reboot required}"
 expected="${4:-}"
 [[ "$socket" == "$repo/.build/"* && -S "$socket" && "$out" == "$repo/.build/"* ]]
 rpc() { vphone_host_request "$socket" "$(vphone_rpc_request "$@")"; }
@@ -48,7 +48,7 @@ if [[ "$mode" == after-reboot ]]; then
     print 'Never persisted across cold boot in both plists and the RPC readback.'
     exit 0
 fi
-[[ ( "$mode" == observe || "$mode" == profiled ) && ! -e "$out" ]]
+[[ ( "$mode" == observe || "$mode" == roundtrip || "$mode" == profiled ) && ! -e "$out" ]]
 mkdir "$out"
 cp "${0:a}" "$out/driver.zsh"
 git -C "$repo" rev-parse HEAD > "$out/source-sha.txt"
@@ -117,6 +117,31 @@ if [[ "$mode" == profiled ]]; then
     observe_profiled
     print 'Never persisted across profiled restart; see file timestamp evidence.'
     exit 0
+fi
+if [[ "$mode" == roundtrip ]]; then
+    prefs baseline
+    initial_seconds=$(jq -er '.result.auto_lock_seconds | numbers | select(. > 0)' "$out/baseline-readback.json")
+    rpc power.low_power_mode > "$out/baseline-power.json"
+    initial_power=$(jq -c '.result.enabled | booleans' "$out/baseline-power.json")
+    [[ "$initial_power" == true || "$initial_power" == false ]]
+    restore_settings() {
+        local failed=0
+        rpc display.auto_lock.set "{\"seconds\":$initial_seconds}" > "$out/restored-set.json" || failed=1
+        rpc power.low_power_mode "{\"enabled\":$initial_power}" > "$out/restored-power.json" || failed=1
+        prefs restored || failed=1
+        jq -es '.[0].result == .[1].result' "$out"/{baseline,restored}-readback.json > "$out/restored-verdict.json" || failed=1
+        jq -e --argjson expected "$initial_power" '.result.enabled == $expected' "$out/restored-power.json" >/dev/null || failed=1
+        return "$failed"
+    }
+    trap 'rc=$?; restore_settings || rc=1; exit "$rc"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    rpc power.low_power_mode '{"enabled":false}' > "$out/low-power.json"
+    jq -e '.result.enabled == false' "$out/low-power.json" >/dev/null
+    failed=0
+    observe_finite || failed=1
+    observe_never || failed=1
+    exit "$failed"
 fi
 prefs baseline
 rpc power.low_power_mode '{"enabled":false}' > "$out/low-power.json"
