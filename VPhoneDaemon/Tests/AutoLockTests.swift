@@ -18,8 +18,20 @@ enum AutoLockTests {
 
         let userPlist = tmpDir.appendingPathComponent("UserSettings.plist").path
         let effectivePlist = tmpDir.appendingPathComponent("EffectiveUserSettings.plist").path
-        GuestLockScreenIdle.userSettingsPath = userPlist
+        let sentinel = Data("profiled owns this file".utf8)
+        try sentinel.write(to: URL(fileURLWithPath: userPlist))
         GuestLockScreenIdle.settingsPath = effectivePlist
+
+        var submitted: [Int] = []
+        let applyEffective: (Int) throws -> Void = { target in
+            submitted.append(target)
+            let data = try PropertyListSerialization.data(
+                fromPropertyList: ["restrictedValue": ["maxInactivity": ["value": target]]],
+                format: .binary, options: 0
+            )
+            try data.write(to: URL(fileURLWithPath: effectivePlist), options: .atomic)
+        }
+        GuestLockScreenIdle.submitAutoLock = applyEffective
 
         // Initially absent
         let desc0 = GuestLockScreenIdle.describe()
@@ -34,21 +46,6 @@ enum AutoLockTests {
 
         let desc1800 = GuestLockScreenIdle.describe()
         expect(desc1800["auto_lock_seconds"] as? Int == 1800, "describe auto_lock_seconds is 1800")
-
-        // Verify disk files
-        guard let dataUser = FileManager.default.contents(atPath: userPlist),
-              let dictUser = try PropertyListSerialization.propertyList(from: dataUser, format: nil) as? [String: Any],
-              let restUser = dictUser["restrictedValue"] as? [String: Any],
-              let maxInactUser = restUser["maxInactivity"] as? [String: Any]
-        else { fatalError("UserSettings.plist corrupt") }
-        expect(maxInactUser["value"] as? Int == 1800, "UserSettings value is 1800")
-
-        guard let dataEff = FileManager.default.contents(atPath: effectivePlist),
-              let dictEff = try PropertyListSerialization.propertyList(from: dataEff, format: nil) as? [String: Any],
-              let restEff = dictEff["restrictedValue"] as? [String: Any],
-              let maxInactEff = restEff["maxInactivity"] as? [String: Any]
-        else { fatalError("EffectiveUserSettings.plist corrupt") }
-        expect(maxInactEff["value"] as? Int == 1800, "EffectiveUserSettings value is 1800")
 
         // Set to Never (0 seconds)
         let resNever = try GuestLockScreenIdle.setAutoLockSeconds(0)
@@ -72,76 +69,27 @@ enum AutoLockTests {
         }
         expect(threwNegative, "negative seconds throws")
 
-        func plistData(_ value: Any) throws -> Data {
-            try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0)
+        expect(submitted == [1800, Int(Int32.max), 60], "submit the normalized value exactly once per valid call")
+        let lastEffective = try Data(contentsOf: URL(fileURLWithPath: effectivePlist))
+        GuestLockScreenIdle.submitAutoLock = { _ in }
+        do {
+            _ = try GuestLockScreenIdle.setAutoLockSeconds(300)
+            expect(false, "an ignored change must fail")
+        } catch IcliError.failed(let message) {
+            expect(message.contains("did not apply"), "readback detects an ignored request")
         }
-        func readPlist(_ path: String) throws -> [String: Any] {
-            try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: path)), format: nil) as! [String: Any]
+        expect(try Data(contentsOf: URL(fileURLWithPath: effectivePlist)) == lastEffective, "no direct effective settings write")
+        GuestLockScreenIdle.submitAutoLock = { _ in throw IcliError.unavailable("fixture") }
+        do {
+            _ = try GuestLockScreenIdle.setAutoLockSeconds(60)
+            expect(false, "propagate service failure even if the previous value matches")
+        } catch IcliError.unavailable(let message) {
+            expect(message == "fixture", "preserve service failure")
         }
-
-        // Seed the actual restriction before each request, including Never.
-        let seeded: [String: Any] = [
-            "unrelated": "preserve",
-            "restrictedValue": [
-                "otherSetting": ["value": 42],
-                "maxInactivity": ["value": 300, "rangeMinimum": 120, "metadata": "keep"],
-            ],
-        ]
-        for seconds in [0, 60, 1800] {
-            try plistData(seeded).write(to: URL(fileURLWithPath: userPlist))
-            try plistData(seeded).write(to: URL(fileURLWithPath: effectivePlist))
-            _ = try GuestLockScreenIdle.setAutoLockSeconds(seconds)
-            for path in [userPlist, effectivePlist] {
-                let plist = try readPlist(path)
-                let restricted = plist["restrictedValue"] as! [String: Any]
-                let setting = restricted["maxInactivity"] as! [String: Any]
-                expect(setting["value"] as? Int == (seconds == 0 ? Int(Int32.max) : seconds), "seeded value: \(seconds), \(path)")
-                expect(seconds < 120 ? setting["rangeMinimum"] == nil : setting["rangeMinimum"] as? Int == 120,
-                       "rangeMinimum removed only when needed: \(seconds), \(path)")
-                expect(plist["unrelated"] as? String == "preserve"
-                    && (restricted["otherSetting"] as? [String: Int])?["value"] == 42
-                    && setting["metadata"] as? String == "keep", "unrelated settings preserved: \(path)")
-            }
-        }
-
-        // Either invalid input must reject the request before either file changes.
-        let valid = try plistData(seeded)
-        let invalidInputs: [(String, Data)] = [
-            ("corrupt", Data("not a plist".utf8)),
-            ("array root", try plistData(["unexpected"])),
-            ("invalid restrictedValue", try plistData(["restrictedValue": "unexpected"])),
-            ("invalid maxInactivity", try plistData(["restrictedValue": ["maxInactivity": "unexpected"]])),
-        ]
-        for (label, invalid) in invalidInputs {
-            for invalidPath in [userPlist, effectivePlist] {
-                let userBefore = invalidPath == userPlist ? invalid : valid
-                let effectiveBefore = invalidPath == effectivePlist ? invalid : valid
-                try userBefore.write(to: URL(fileURLWithPath: userPlist))
-                try effectiveBefore.write(to: URL(fileURLWithPath: effectivePlist))
-                var rejected = false
-                do { _ = try GuestLockScreenIdle.setAutoLockSeconds(60) }
-                catch { rejected = true }
-                expect(rejected, "\(label) rejected: \(invalidPath)")
-                expect(try Data(contentsOf: URL(fileURLWithPath: userPlist)) == userBefore, "\(label): user file unchanged")
-                expect(try Data(contentsOf: URL(fileURLWithPath: effectivePlist)) == effectiveBefore, "\(label): effective file unchanged")
-            }
-        }
-
-        // A directory at the read path gives a deterministic read error without
-        // relying on permission bits (the runner may be root).
-        let unreadable = tmpDir.appendingPathComponent("directory-instead-of-plist")
-        try FileManager.default.createDirectory(at: unreadable, withIntermediateDirectories: false)
-        GuestLockScreenIdle.settingsPath = unreadable.path
-        try valid.write(to: URL(fileURLWithPath: userPlist))
-        var rejectedReadError = false
-        do { _ = try GuestLockScreenIdle.setAutoLockSeconds(60) }
-        catch { rejectedReadError = true }
-        expect(rejectedReadError, "file read error rejected")
-        expect(try Data(contentsOf: URL(fileURLWithPath: userPlist)) == valid, "read error leaves user file unchanged")
-        GuestLockScreenIdle.settingsPath = effectivePlist
+        expect(try Data(contentsOf: URL(fileURLWithPath: userPlist)) == sentinel, "daemon leaves profiled user settings untouched")
+        GuestLockScreenIdle.submitAutoLock = applyEffective
 
         // Exercise the same request handler that executeDevice calls.
-        try valid.write(to: URL(fileURLWithPath: effectivePlist))
         let neverRequest = try GuestAPI.setAutoLock(["never": true])
         expect(neverRequest["never"] as? Bool == true, "never:true request")
         let zeroRequest = try GuestAPI.setAutoLock(["seconds": 0])
@@ -156,6 +104,7 @@ enum AutoLockTests {
             ["seconds": -1], ["seconds": Int64(Int32.max) + 1],
             ["seconds": NSNull(), "never": true],
         ]
+        let submissionsBeforeInvalid = submitted
         for params in invalidRequests {
             var rejected = false
             do { _ = try GuestAPI.setAutoLock(params) }
@@ -166,6 +115,8 @@ enum AutoLockTests {
                 && Data(contentsOf: URL(fileURLWithPath: effectivePlist)) == beforeInvalidEffective,
                    "invalid request leaves both files unchanged")
         }
+
+        expect(submitted == submissionsBeforeInvalid, "invalid RPC requests never reach profiled")
 
         // Exercise the actual method declaration and admission before the
         // production setter: an undeclared `never` would otherwise be lost.
