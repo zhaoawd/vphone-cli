@@ -1,5 +1,3 @@
-import CoreFoundation
-import Darwin
 import Foundation
 import IcliKit
 import notify
@@ -23,6 +21,10 @@ import notify
 /// seconds back at once. So this runs before anything else at startup, to be
 /// ahead of SpringBoard on a boot where the key is missing.
 ///
+/// `setAutoLockSeconds` changes Auto-Lock through profiled, which applies it
+/// only for a caller holding the `feature-setting.maxInactivity` entitlement,
+/// and confirms the effective value before reporting success.
+///
 /// Measured on iOS 27.0 and iPadOS 26.6.2; see
 /// Research/Guest/lock_screen_idle_timer.md.
 enum GuestLockScreenIdle {
@@ -30,7 +32,7 @@ enum GuestLockScreenIdle {
     /// then posts `changedNotification`; ManagedConfiguration's own clients
     /// re-read it on the same signal.
     nonisolated(unsafe) static var settingsPath = "/var/mobile/Library/UserConfigurationProfiles/EffectiveUserSettings.plist"
-    nonisolated(unsafe) static var userSettingsPath = "/var/mobile/Library/UserConfigurationProfiles/UserSettings.plist"
+    nonisolated(unsafe) static var submitAutoLock: (Int) throws -> Void = commitThroughProfiled
     private static let changedNotification = "com.apple.managedconfiguration.effectivesettingschanged"
     private static let domain = "com.apple.springboard"
     private static let key = "SBMinimumLockscreenIdleTime"
@@ -75,74 +77,49 @@ enum GuestLockScreenIdle {
         ]
     }
 
-    /// Updates both UserSettings.plist and EffectiveUserSettings.plist on disk,
-    /// synchronizes notifications, and mirrors Never into SpringBoard lock screen idle.
+    /// Sets Auto-Lock through profiled (ManagedConfiguration), the only writer of
+    /// the effective settings. profiled drops the call silently unless the caller
+    /// holds the `feature-setting.maxInactivity` entitlement, so success is only
+    /// reported once the effective value equals the request. `seconds` 0 is Never.
     static func setAutoLockSeconds(_ seconds: Int) throws -> [String: Any] {
-        guard seconds >= 0, seconds <= Int(Int32.max) else {
+        guard seconds >= 0, seconds <= never else {
             throw IcliError.failed("Auto-Lock seconds must be between 0 and Int32.max")
         }
-        let effectiveSeconds = (seconds == 0) ? never : seconds
-        // Validate both inputs before changing either file. Each subsequent
-        // write is atomic; the pair is not a filesystem transaction.
-        let userData = try updatedSettingsPlist(atPath: userSettingsPath, seconds: effectiveSeconds)
-        let effectiveData = try updatedSettingsPlist(atPath: settingsPath, seconds: effectiveSeconds)
-        try writeSettingsPlist(userData, atPath: userSettingsPath)
-        try writeSettingsPlist(effectiveData, atPath: settingsPath)
-        notify_post(changedNotification)
-        CFNotificationCenterPostNotification(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            CFNotificationName(changedNotification as CFString),
-            nil,
-            nil,
-            true
-        )
+        let target = seconds == 0 ? never : seconds
+        try submitAutoLock(target)
+        let deadline = Date().addingTimeInterval(3)
+        while autoLockSeconds() != target {
+            guard Date() < deadline else {
+                throw IcliError.failed("profiled did not apply the Auto-Lock change")
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
         apply(reason: "requested Auto-Lock \(seconds)s")
         var result = describe()
         result["requested_auto_lock_seconds"] = seconds
         return result
     }
 
-    private static func updatedSettingsPlist(atPath path: String, seconds: Int) throws -> Data {
-        var plist: [String: Any] = [:]
-        let data: Data?
-        do {
-            data = try Data(contentsOf: URL(fileURLWithPath: path))
-        } catch CocoaError.fileReadNoSuchFile {
-            data = nil
+    private static func commitThroughProfiled(_ target: Int) throws {
+        guard dlopen("/System/Library/PrivateFrameworks/ManagedConfiguration.framework/ManagedConfiguration", RTLD_NOW) != nil else {
+            throw IcliError.unavailable("ManagedConfiguration framework could not be loaded")
         }
-        if let data {
-            guard let existing = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-                throw IcliError.failed("Settings plist must contain a dictionary: \(path)")
-            }
-            plist = existing
+        guard let cls = NSClassFromString("MCProfileConnection") as? NSObject.Type else {
+            throw IcliError.unavailable("MCProfileConnection class is missing")
         }
-        guard plist["restrictedValue"] == nil || plist["restrictedValue"] is [String: Any] else {
-            throw IcliError.failed("restrictedValue must contain a dictionary: \(path)")
+        guard let conn = cls.perform(NSSelectorFromString("sharedConnection"))?.takeUnretainedValue() as? NSObject else {
+            throw IcliError.unavailable("MCProfileConnection sharedConnection is unavailable")
         }
-        var restricted = plist["restrictedValue"] as? [String: Any] ?? [:]
-        guard restricted["maxInactivity"] == nil || restricted["maxInactivity"] is [String: Any] else {
-            throw IcliError.failed("maxInactivity must contain a dictionary: \(path)")
+        let selector = NSSelectorFromString("setParametersForSettingsByType:toSystem:user:passcode:")
+        guard conn.responds(to: selector) else {
+            throw IcliError.unavailable("MCProfileConnection setParametersForSettingsByType is missing")
         }
-        var setting = restricted["maxInactivity"] as? [String: Any] ?? [:]
-        setting["value"] = seconds
-        if seconds >= never || seconds < (setting["rangeMinimum"] as? Int ?? 0) {
-            setting.removeValue(forKey: "rangeMinimum")
-        }
-        restricted["maxInactivity"] = setting
-        plist["restrictedValue"] = restricted
-        return try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0)
-    }
-
-    private static func writeSettingsPlist(_ data: Data, atPath path: String) throws {
-        let dir = (path as NSString).deletingLastPathComponent
-        if !FileManager.default.fileExists(atPath: dir) {
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            chown(dir, 501, 501)
-        }
-        let url = URL(fileURLWithPath: path)
-        try data.write(to: url, options: .atomic)
-        chown(path, 501, 501)
-        chmod(path, 0o644)
+        typealias Call = @convention(c) (AnyObject, Selector, NSDictionary, Bool, Bool, NSString?) -> Void
+        let imp = unsafeBitCast(class_getMethodImplementation(type(of: conn), selector), to: Call.self)
+        // rangeMinimum 0 lets values below the stored minimum apply; user:YES because the
+        // user file overrides the system file in the effective merge.
+        let params: NSDictionary = ["restrictedValue": ["maxInactivity": ["value": NSNumber(value: target), "rangeMinimum": NSNumber(value: 0)]]]
+        imp(conn, selector, params, false, true, nil)
     }
 
     private static func apply(reason: String) {
