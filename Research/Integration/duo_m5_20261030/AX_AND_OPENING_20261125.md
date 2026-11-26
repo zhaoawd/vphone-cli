@@ -130,3 +130,38 @@ node --test "$reg/test-f5-hold-report.mjs" "$reg/test-followup-evidence.mjs"
 | daemon、宿主接口与 Launchpad 离线回归 | Auto-Lock 44 项、AX 点击 API 249 项、GUI 定位 88 项、AX 层级、无损截图与摄像头自动化、Launchpad 日志／机型／模板，以及分发脚本的 10 个夹具场景通过。 |
 
 本轮无新客体运行结果。候选整机回归以相同签名的宿主程序和同批客体组件为准。构建和预检日志保存在功能工作树的 `.build/duo-20261126-{bundle-retry,core,launchpad,host-preflight}.log`。本轮未发布。
+
+## 11 月 26 日候选整机复验
+
+实际运行的候选为 `e94b99d1`，生产代码与 `ce694a80` 相同。宿主重新预检通过，CDHash 为 `4eef5cb9513d6911e5b0ec65e4007ee46e7089d1`。从停机验收副本创建独立 APFS 克隆，所有启动均使用工作树内的 `.build/duo26/vm/duo-panel-geometry-20261119`。客体 daemon 和 FoldDisplay 的 SHA-256 前缀为 `60250f32`、`c651e052`。首次启动同步客体组件时记录到根卷可写；随后录像冷启动回读根卷只读。21 个组件条目中，17 个摘要匹配本批 Bundle，4 个基线未安装的可选组件仍为空。以下运行目录均相对于 `.build/duo26/runs`。
+
+| 项目 | 结果 | 运行记录 |
+| --- | --- | --- |
+| 双屏 AX、定位、摄像头 | 两块面板各 3 次点击，App 回执 6/6。固定与流式定位回读、流停止、图像和视频的 v3 帧复制回执及预期二维码回调通过。 | `candidate-interfaces` |
+| 清醒开合 | 三次不同的冷启动严格通过 6/6、5/6、6/6。合盖 9/9、展开 8/9，18 次交接均确认。三份报告逐字节重放一致，退出码为 0、1、0。 | `watch-recording-c26-{1,2,3}` |
+| 常亮锁屏 | 两次冷启动的无开合对照及后续采样均通过，分别确认 6/6 次交接。 | `c26-aod-{1,2}` |
+| Auto-Lock | 设为 30 秒后，第 32 秒采到锁屏。设为 Never 后，331 秒内所有采样均保持亮屏且未锁定。退出时恢复初始 300 秒，RPC、UserSettings、EffectiveUserSettings 回读一致，低电量模式恢复关闭。 | `c26-autolock/autolock` |
+| 双屏无损 PNG | 通过本机客户端适配器和宿主控制套接字验证，内屏为 2007×2853，外屏为 1398×2034。两屏响应均标记无损，JPEG 预览均可解码。首次运行的外部验证解释器路径已失效，改用现有环境加载同一份适配器后复验通过。 | 首次 `c26-png`，通过 `c26-png-retry/verified` |
+
+运行中的隔离副本可用 `auto-lock-runtime.zsh <socket> <新证据目录> roundtrip <客体 daemon SHA-256>` 重放自动锁定测试。10 次启动的 VM 均正常退出，各次关机后检查均未发现仍打开的状态文件。源副本的 Disk.img、nvram.bin 和 SEPStorage 在实验前后的 inode、大小和修改时间一致。
+
+### 失败区间的页面计数器和原生读回
+
+第二轮第二次展开的宿主 MOV 在请求后 1804–1972 ms 显示相同页面计数器。持帧释放请求在 1004–1058 ms。观察窗口在 1867 ms 结束；原断言纳入与窗口相交的整个重复区间。六帧经解码均显示 194，随后三帧依次显示 195、196、196。在重复区间内，测试页面服务器收到 195、196 两次回报。服务器收到回报的时间不能确定对应画面的合成或呈现时间。
+
+同轮三张连续的目标内屏 PNG 依次显示 192、193、194。最后一张的渲染时间边界为请求后 1858–2019 ms，跨越重复区间的结束点，严格报告判为 `source_update_unverified`。该次 `CARenderServerRenderDisplay` 调用用时 106.8 ms，整笔 RPC 为 256.4 ms；此前五次调用各为 4.8–7.9 ms。其余八次通过的展开中，在持帧释放上界之后发出的有效内屏请求，单次渲染的最大耗时约为 10 ms。现有数据能确认这次渲染调用耗时较长，其与宿主画面重复的因果关系未查明。
+
+历史基线的三次合盖重复段分别显示 111、249、377，同期服务器分别收到 113/114、250/251、379/380。候选九次合盖跨所有权切换的持帧更新间隔为 25–77 ms。当前候选的失败出现在展开持帧释放后，不能据此认定历史合盖现象的原因。
+
+另一次冷启动保留相同的页面动画、开合操作、宿主 MOV 和 JPEG 采样，关闭客体原生截图采样。`watch-recording-c26-control/round-1` 中的 `clock.json`（位于 `motion/samples`）记录 `guest_capture: null`，六次交接均确认。三次展开的最长非黑画面重复区间分别约为 33、98、37 ms，三次合盖为 102、100、68 ms，均低于原阈值 150 ms。该次对照没有客体原生帧，不能计入严格通过数。正式三轮中也有两轮全部通过，单次对照不足以判断截图采样是否导致停顿。下一项取证需要把同一页面帧的客体合成提交与宿主呈现关联起来，区分提交前的延迟和提交后的重复呈现。
+
+可用已有工具校验数字识别结果、绿色矩形位置及服务器回报。默认仅分析展开，加入 `--include-closes` 可同时读取合盖。以下命令均在功能工作树运行。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+out=.build/duo26/interval-review
+swiftc -module-cache-path "$out/swift-cache" -parse-as-library "$reg/F5AnimationFrames.swift" -o "$out/read-all"
+round=.build/duo26/runs/watch-recording-c26-2/round-1
+"$out/read-all" "$round" "$round"/motion/samples/0-2-open/guest-{20,21,22}.png
+"$out/read-all" .build/duo-ax-continuity-fix/runs/watch-recording-late-ac-3/round-1 --include-closes
+```
