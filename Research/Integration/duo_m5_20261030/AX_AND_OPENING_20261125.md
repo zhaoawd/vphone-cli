@@ -292,3 +292,21 @@ zsh "$reg/test-f5-safari-submissions.zsh" .build/safari26
 隔离副本已恢复实验前的 FoldDisplay（`c651e052…`）。恢复后另行冷启动，21 项库和 daemon 的摘要与来源一致、根卷只读、诊断开关为 0，正常关机。18 次启动均以 0 退出，关机后的状态文件句柄为空。两个停机来源的磁盘、NVRAM、SEP 存储的 inode、大小及修改时间均与实验前一致。原面板电源回归通过，宿主录像时间线回归 24/24。
 
 现有候选继续受三轮 18/18 和 Safari 前台内容双重约束。保留原生 Snapshot 是此前确认的产品决策。下一项对照需另行确认是否允许在隔离 VM 的 Safari 展开上评估系统 Live 过渡，以检验前台应用能否在交接期间持续提交可呈现画面。既有 Live 录像的前台是主屏幕，不能据此判断 Safari 的表现。
+
+### Safari Live 试验的样式核验与宿主预检
+
+2026-11-26 用户已批准仅在隔离 VM 中对 Safari 展开试验 `.continuousLive`。原三次冷启动 18/18 的连续性要求及九次展开不得显示主屏幕的要求继续有效。当前有 CoreMotion 铰链中继时，`display.posture` 的 `profile: continuous` 选择铰链的连续扫动方式。是否采用 Live 要从同次动作的 SpringBoard 协调器日志核实。
+
+实验构建放在本工作树 `.build/live26`。驱动在每次展开前核验 Safari 前台 PID，随后请求临时更改应用过渡设置，合盖前请求恢复。诊断组件记录设置的原值和回读值，另有六秒恢复期限。该设置是否能使当前固件上的 Safari 选择 Live 尚待实测。正式 FoldDisplay、vphoned 和合入判据未改动。
+
+样式检查读取同一启动 UUID 的客体时钟样本，将协调器的 `transition_perform` 对齐到每次请求与稳定后面板回执之间。它核对离开面板、前后台应用回执及时间范围内唯一的样式事件。测试三轮既有 Safari 归档，18 次实际样式均为 Snapshot，Live 检查在三轮都返回 1。另以已有主屏幕长扫动归档核对时间匹配，六次实际样式均为 Live。四项单元测试覆盖不同启动、重复事件、面板身份和时间边界。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+node --test "$reg/test-f5-safari-live-style.mjs"
+# 每个 Live 实验轮单独核对样式。三轮的连续性与主屏幕检查沿用原验收入口。
+node "$reg/f5-safari-live-style.mjs" "$round"
+node "$reg/f5-duo-merge-gate.mjs" "$round1" "$round2" "$round3"
+```
+
+诊断 Bundle 已构建并通过 `codesign --verify --deep --strict`。普通宿主预检在创建 VM 进程前返回 AMFI 拒绝。上轮原 Bundle、上轮测试 Bundle 和本轮诊断 Bundle 的 `vphone-vm` CDHash 均为 `4eef5cb9513d6911e5b0ec65e4007ee46e7089d1`，三者本次预检均失败。原有两个回滚 Bundle 的预检也失败。上次成功预检在 `.build/safari26/runs/verify-original/preflight.log`，本次在 `.build/live26/*-preflight.log`。未查明宿主从可运行变为拒绝的原因。本轮没有启动 VM 或向客体写入组件，也没有可用于判定 Safari Live 的新录像。
