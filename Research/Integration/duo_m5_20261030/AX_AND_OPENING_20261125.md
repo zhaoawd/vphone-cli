@@ -467,3 +467,33 @@ node --test "$reg/test-f5-relay-recovery.mjs"
 线程栈、符号化结果、提供方回执和服务日志位于各轮的 `target/`。重启日志位于 `.build/relay27/`。匹配版本的 libARI 包含服务名 `com.apple.commcenter.ari.rt.xpc`。下一步建议只读核对 CommCenter 侧的服务就绪、请求接收和应答时刻。该服务名是调查线索，现有证据不足以认定 CommCenter 已收到请求或内部阻塞。历史 535 ms 的 Safari 停帧仍是独立的未决问题。本轮没有产生满足合入条件的产品候选。
 
 最后一次冷启动 `verify-relay27-final` 已确认恢复原 daemon 和全部 21 项库，根卷只读，诊断标记为 0。五份栈报告已归档在宿主，客体的五个临时路径均已不存在。累计核对的 79 次 VM 会话均正常退出，未遗留状态文件句柄，两个停机来源副本的元数据与原记录一致。F5 离线回归 31/31 通过，既有三轮首次合盖归档重放通过。
+
+## 11 月 27 日 CommCenter 的 ARI 端点与 GNSS 初始化
+
+实验使用原 daemon 和 21 项基线库，只在 `duo-panel-geometry-20261119` 上读取启动日志、CommCenter 的 launchd 描述和定位状态。冷启动时按副本 UDID 订阅日志，分别识别客户端连接、服务端监听和等待应答的事件。客体启动期间会校时，端点观察跨度和查询耗时使用宿主单调时钟。旧 PID、新 PID 以及跨重启才完成的查询分别记录。
+
+CommCenter 的启动配置声明 `com.apple.commcenter.ari.rt.xpc` 为 Mach 服务。`services.status` 确认该进程正在运行。在三轮独立冷启动中，`services.print` 给出以下端点状态。普通电话服务的服务端监听和客户端活动提供同进程对照。
+
+| 运行目录（`.build/live26/runs/`） | 采样次数 | ARI 端点 `active = 1` | `com.apple.commcenter.xpc` 的 `active = 1` |
+| --- | ---: | ---: | ---: |
+| `ari27-endpoint-three` | 33 | 0 | 33 |
+| `ari27-follow-four` | 84 | 0 | 84 |
+| `ari27-gnss-six` | 84 | 0 | 84 |
+
+后两轮分别覆盖 82.940 秒和 80.278 秒。第一轮的 CommCenter 单进程栈包含 50 个样本。同一进程在启动时记录基带尚未达到 `kOnline` 所需状态。旧 locationd 和重启后的 locationd 都记录了连接 ARI 端点并等待注册应答。在 `ari27-peer-two` 可看到 CommCenter 为旧 PID 79 注册了普通电话事件；该记录属于另一服务。ARI 端点在所有观察时刻均未报告活动，未取得匹配该注册的服务端接收或应答记录。消息是否在 Mach 端口排队、是否曾在采样间隔内被消费，现有证据不能判定。
+
+`ari27-follow-four` 中，旧 PID 79 的定位查询在 7,001 ms 达到客户端超时，查询结束时 PID 仍为 79。另一次在 PID 更换期间返回。新 PID 419 保持不变时，三次查询均返回原值 `enabled=false`，耗时分别为 2、2、1 ms。`ari27-gnss-six` 中，新 PID 412 的三次查询分别耗时 1、1、2 ms。两轮的 ARI 端点均持续报告相同状态。上述查询从 vphoned 发起。另在 `ari27-fresh-eight` 用两个新启动的客体客户端各查一次：旧 PID 79 保持不变时，单次求值超过四秒；新 PID 424 保持不变时，另一个客户端返回 `enabled=false`。这复现了独立客户端的差异。较早的 `ari27-fresh-seven` 只采到前半段，未计为完整对照。
+
+从隔离客体只读取得的 locationd 与历史采样的映像 UUID 均为 `8E046C0B-6416-3AF3-8B37-08812FF95C42`。旧 `AriHost` 栈中多个帧所在函数引用了 `CLGnssProvider`、`CLGnssController`、`CLNilrInterfaceController`、`Constructing CLIceController` 和 `Starting ICE client`。运行日志也在同一 PID 下依次记录 GNSS 设备构造、ICE 控制器构造、启动 ICE 客户端、等待 ARI 注册应答。新 PID 也走了这些步骤。ARI 活动状态不足以单独解释新旧进程间的查询差异。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+for run in ari27-follow-four ari27-gnss-six; do
+    node "$reg/f5-ari-endpoint.mjs" ".build/live26/runs/$run"
+done
+node --test "$reg/test-f5-ari-endpoint.mjs"
+```
+
+`GpsSimulatorTestMode` 出现在受测映像的 GNSS 控制器初始化函数中，同一函数包含进入模拟模式时关闭若干定位辅助功能的日志。待验证假设是该模式会改变对 ICE 的启动依赖。下一项实验建议仅在隔离副本临时改变这个设置，验证配置确实生效，比较旧 locationd 的首次定位查询、ARI 等待和首次合盖，再恢复原配置。该项会改变客体定位行为，超出本轮只读授权。它仅用于判断阻塞是否来自 GNSS 初始化，不能以模拟模式下的开合替代正式候选验收。
+
+本轮八次隔离 VM 启动均已正常退出。最后一次核对了基线 daemon、全部 21 项库、只读根卷和诊断标记 0。连同既有归档累计核对 87 次会话，均无遗留状态文件句柄，两个停机来源副本的元数据与记录一致。F5 离线回归 33/33，既有三轮首次合盖归档重放通过。本轮没有产品代码变更或新增正式开合验收成绩。
