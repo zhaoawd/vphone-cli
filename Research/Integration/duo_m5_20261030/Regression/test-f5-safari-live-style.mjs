@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {trialStyle} from './f5-safari-live-style.mjs';
+import {trialStyle, verifySettings} from './f5-safari-live-style.mjs';
 
 const window = {boot:'boot-a', offset:{lower:-2,upper:2}, start:900, end:1200, opening:true};
 const event = {boot_session_uuid:'boot-a', guest_uptime_before:1, guest_uptime_after:1.001,
@@ -42,4 +42,26 @@ test('accepts only Live for opening and Snapshot for closing in a Safari Live tr
             assert.equal(trialStyle([row, row], scope).matchesExpectedStyle, false);
         }
     }
+});
+
+test('requires a single verified Live transition on each side for the Live closing experiment', () => {
+    for (const opening of [true, false]) {
+        const scope = {...window, opening, liveClose: true};
+        const live = {...event, owner: opening ? 0 : 1, transition_style: '.continuousLive'};
+        assert.equal(trialStyle([live], scope).matchesExpectedStyle, true);
+        assert.equal(trialStyle([{...live, transition_style: '.continuousSnapshot'}], scope).matchesExpectedStyle, false);
+        assert.equal(trialStyle([live, live], scope).matchesExpectedStyle, false);
+    }
+});
+
+test('checks the closing probe and coordinator in the same process and bounded request interval', () => {
+    const row = {...event, event:'safari_style_probe', pid:42, direction:'closed', original_blur:true,
+        applied_blur:true, snapshot_available:false};
+    const scope = {boot:window.boot, offset:window.offset, after:900, before:1200, direction:'closed', coordinatorPID:42};
+    assert.equal(verifySettings([row],scope),row);
+    for (const delta of [{pid:43},{boot_session_uuid:'boot-b'},{direction:'open'},{applied_blur:false},
+        {snapshot_available:true},{guest_uptime_before:0.901},{guest_uptime_after:1.199}]) {
+        assert.throws(() => verifySettings([{...row,...delta}],scope));
+    }
+    assert.throws(() => verifySettings([row,row],scope));
 });

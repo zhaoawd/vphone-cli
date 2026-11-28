@@ -584,3 +584,38 @@ TMPDIR="$PWD/.build/wrm28" node "$reg/f5-duo-merge-gate.mjs" "$runs"/watch-recor
 恢复时同次启动的 vphoned PID 122 在 08:50:26.845 记录因无应答终止 PID 78。服务进程 PID 458 在三次查询时均在运行。结果支持将后续无线实验限制到单项频段查询；若要改变该查询的行为，须另行确认。显示实验可在保持无线服务正常启用时，单独检验 Safari 合盖的 Live 样式是否减少合盖前半段的重复画面。此前授权的 Live 范围限于展开。两项实验均应独立进行，保留原验收条件。
 
 通过 `services.enable` 恢复后，服务运行正常，launchd 为该标签保留了显式启用覆盖项；实验前没有该项。保留已停机的实验状态后，用未改动的来源重新克隆隔离机器状态。最后一次冷启动 `wrm28-original-overrides` 核对全部服务覆盖项与原始对照完全相同、服务 PID 54 正在运行、两个定位偏好键均不存在、原 daemon 和全部 21 个库一致、根卷只读、诊断标记为 0。本轮 14 次 VM 会话均正常退出，磁盘、NVRAM 和 SEP 存储无遗留句柄。来源副本三项状态文件的 inode、大小和修改时间与实验前一致。F5 离线用例 36/36 通过，三轮既有首次合盖归档重放通过。
+
+## 11 月 28 日单次频段查询与 Safari 合盖 Live 对照
+
+本轮从已恢复的停机副本单独克隆机器状态至 `.build/query28/vm/`。在 `query28-inspect` 冷启动中，`com.apple.WirelessRadioManager` 已启用，服务正在运行，无该标签的显式覆盖项，两个定位偏好域均无 `GpsSimulatorTestMode`。
+
+从受测 VM 只读取得 `WirelessRadioManagerd`，映像 UUID 为 `9FFDC048-3D9E-30AA-9283-23ABC81BFAF4`。受测主程序仅有一处直接调用 `CLCopyGnssBandsInUse`。初始化逻辑检查 `CTSacDriverNeedGpsFreq`、`AntennaTuningForGpsBB20`、`SacPolicySupport`。任一项满足时，该路径注册 `CLGnssBandsChangedNotification`，并单独向队列提交初始查询。仅抑制后续通知仍会执行初始查询。`EnhancedCoreLocationGnssBandUse` 在另一处选择基带上报方法 `updateGpsbandsInfoForBB` 或 `updateGpsbandsInfoForBBv2`。上述三个能力也供其他无线逻辑使用。仓库内的定位接口实现定位状态查询、位置模拟和回读，没有匹配到仅改变无线服务这笔查询应答的接口。本轮在这些已查证位置没有找到单项干预入口，未更改无线配置，未取得抑制该请求后的定位或首次合盖数据。证据位于 `.build/live26/runs/query28-inspect/target/` 和 `.build/query28/radio.asm`。
+
+无线服务保持启用，在隔离副本另行验证 Safari。第一组复用 FoldDisplay `7ba8a8de`。此实验在合盖和展开时均暂时关闭 `continuousSnapshotTransitionAvailable` 和 `morphBlurEnabled`，因此不能单独归因于样式。三次冷启动的分轮诊断分别为 1/6、5/6、5/6。协调器日志确认九次合盖和八次展开实际采用 `.continuousLive`。第三轮首次展开采用 `.continuousSnapshot`，发生在本次临时设置复原后约 420 ms。该动作的交接日志未能匹配，第三轮驱动退出码为 1，原三轮验收命令拒绝这些输入。分轮结果只用于定位失败动作。
+
+三轮九次展开分别扫描 471、466、454 帧，同轮主屏幕阳性对照分别命中 15、11、11 帧。第三轮首次展开显示主屏幕，录像第 482 至 514 帧连续命中九个主屏幕应用标签，首末命中帧相距 1.065 秒；第 497 帧可见应用图标和 Dock。其余八次展开未检出主屏幕。该次展开前后均核对到同一 Safari 进程，因此仅用前台应用标识或动作后的截图不足以验收。第一轮第二次合盖已确认采用 Live，仍有约 368 ms 的重复区间，录像和目标面板采样均显示页面计数 314，同期测试页回执为 322–325。页面计数差异发生的位置仍待定位。
+
+复验使用下列命令。样式检查默认要求展开 Live、合盖 Snapshot，只有显式指定 `--live-close` 才要求两个方向全部为 Live。保留原生画面连续性和逐帧主屏幕检查的原阈值。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+runs=.build/live26/runs
+node "$reg/f5-safari-live-style.mjs" "$runs/watch-recording-query28-both-live-3/round-1" --live-close
+TMPDIR="$PWD/.build/query28" node "$reg/f5-duo-merge-gate.mjs" "$runs"/watch-recording-query28-both-live-{1,2,3}/round-1
+TMPDIR="$PWD/.build/query28" node "$reg/f5-duo-merge-gate.mjs" --diagnose-round "$runs/watch-recording-query28-both-live-3/round-1"
+```
+
+第二组单独检验合盖样式。隔离 FoldDisplay `9e400ac8` 在合盖时保留原来的 `morphBlurEnabled=true`，展开沿用既有实验配置。测试驱动在稳定后的面板与前台应用回读完成后才撤销标记。新宿主包未通过当前机器的 AMFI 启动预检。使用原有宿主，经项目的 `environment.install` 仅在隔离客体安装该 FoldDisplay，收到须重启的回执，未重启任何服务进程。随后冷启动时宿主自动将磁盘上的 FoldDisplay 同步为 `7ba8a8de`，采样前后根卷均为可写。相同启动 UUID 的 SpringBoard PID 37 仍记录了新构建独有的六次设置回读。三次合盖的模糊开关均为开启；三次展开均按既有配置关闭。每个动作都匹配该进程唯一一次预期的 Live 过渡。组件身份仅能从运行中日志确认，此轮仅作诊断。
+
+该轮确认交接 6/6，按原条件逐项检查通过 5/6。三次展开共扫描 470 帧，均未检出主屏幕，阳性对照命中 11 帧。首次合盖有两段重复。第一段从合盖请求发出后约 895 ms 开始，持续 267 ms，录像计数为 150，期间接收到页面计数 154，没有完全位于区间内的目标外屏采样。第二段从请求发出后约 1,395 ms 开始，持续 400 ms；13 帧录像及两张窗口内的原生外屏 PNG 显示模糊的测试页，两张 PNG 的亮度摘要相同，页面回执为 159–161。模糊画面中的数字未能可靠识别。两段均发生在本次持帧释放（请求后约 2,033 ms）之前。即便协调器已选择 Live，目标外屏采样和宿主录像仍可同时出现重复。导致外屏内容未更新的原因未查明。
+
+恢复后的独立冷启动 `query28-style-final` 中，原始 locationd PID 79 首次定位查询超过 4 秒，日志中仍可见 ARI 注册等待。合盖前读到同一 PID 79，铰链回执为 10:31:53.676，协调器在 10:31:53.693 开始合盖过渡，延迟 17 ms；watchdog 在 10:31:54.007 记录终止 PID 79。启动后 62.30 秒的复测在新 PID 430 存活期间返回定位原值 `enabled=false`。本例表明首次定位查询超时可以与及时进入合盖过渡同时发生。此轮使用原始 FoldDisplay，没有干预频段查询。
+
+最终冷启动核对无线服务正常运行（PID 54）、六项 launchd 覆盖与原副本完全一致、两个定位偏好域均无模拟键、原 daemon 和 21 项库摘要一致、根卷只读、诊断标记为 0。本轮启动成功的 12 次 VM 会话均正常退出，磁盘、NVRAM 和 SEP 存储的最终句柄检查为空。未启动 VM 的预检目录单独保留。来源副本三项文件的 inode、大小和修改时间与实验前一致。F5 离线测试 38/38 通过，三轮历史首次合盖归档重放通过。
+
+```zsh
+r=.build/live26/runs/watch-recording-query28-controlled-diagnostic/round-1
+node "$reg/f5-safari-live-style.mjs" "$r" --live-close --check-settings
+TMPDIR="$PWD/.build/query28" node "$reg/f5-duo-merge-gate.mjs" --diagnose-round "$r"
+node "$reg/f5-gps-simulator.mjs" "$runs/query28-style-final"
+```
