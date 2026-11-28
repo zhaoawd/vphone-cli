@@ -2,7 +2,7 @@
 
 ## 2026-11-28 当前状态
 
-Duo 的对照基线为 `990a86b7`，本轮评估使用本地远程跟踪引用 `origin/main`（`0d495a8a`）。本地 `main` 指向 `5be63853`，落后该引用 67 个提交。`codex/duo-main-20261126` 已纳入 #947、#966、#976、#977、#978、#985。整机受测提交为 `e94b99d1`，生产代码与 `ce694a80` 相同。六项改动仍在本地候选分支，正式 Duo 功能分支尚未合入这批代码。
+Duo 的对照基线为 `990a86b7`，本轮评估使用本地远程跟踪引用 `origin/main`（`0d495a8a`）。本地 `main` 指向 `5be63853`，落后该引用 67 个提交。`codex/duo-main-20261126` 已纳入 #947、#966、#976、#977、#978、#985。整机受测提交为 `e94b99d1`，生产代码与 `ce694a80` 相同。本地正式 Duo（`duo-integration-20261030`）已分别合入 #978 和 #985。#947、#977、#976 和 #966 已完成下表所列独立复核，产品改动仍在候选分支。
 
 | 项目 | 当前证据 | 下一步及完成条件 |
 | --- | --- | --- |
@@ -17,14 +17,27 @@ Duo 的对照基线为 `990a86b7`，本轮评估使用本地远程跟踪引用 `
 
 | 改动 | 范围及现有证据 | 建议的独立合入依据 |
 | --- | --- | --- |
-| #978 Homebrew cask（`ce694a80`） | 修改分发脚本、手册及工作流。独立本地服务器夹具 10/10 通过。 | 可先合入代码。未对远端 tap 写入；启用发布另按发布配置和翻译审阅处理。 |
-| #985 Auto-Lock（`ec278ce3`） | 修改 daemon 自动锁定设置及 profiled 所需 entitlement。独立回归 44/44；同批 daemon 在隔离客体已验证 30 秒、Never、恢复至 300 秒及有效值回读。 | 可先合入。保留 entitlement、生效值回读和原配置恢复断言。 |
+| #978 Homebrew cask（`ce694a80`） | 修改分发脚本、手册及工作流。独立本地服务器夹具 10/10 通过。 | 正式 Duo 提交 `e23d5f60`。合入后分发夹具 10/10 通过。启用发布另按发布配置和翻译审阅处理。 |
+| #985 Auto-Lock（`ec278ce3`） | 修改 daemon 自动锁定设置及 profiled 所需 entitlement。独立回归 44/44；同批 daemon 在隔离客体已验证 30 秒、Never、恢复至 300 秒及有效值回读。 | 正式 Duo 提交 `5655a9f9`。合入后 Auto-Lock 回归 44/44 通过。 |
 | #966 新机 cloudOS 选择（`ab40a6cc`） | 修改固件目录、Launchpad 新机配置和模板匹配。独立固件目录测试 21/21，机型选择和模板脚本均通过。 | 可独立评审合入。证据覆盖配置解析和创建计划；实际使用新配对完成恢复仍需对应固件。 |
 | #977 确认 VM 停机（`5a806159`） | 修改 CLI 停机确认及 CoreKit 状态文件、控制套接字检查。独立 BundleActivity 21/21。虽与 #947 共用 CLI 文件，补丁可独立应用，CoreKit 独立编译通过。 | 用一次真实 `vm stop` 后立即重新启动验证 CLI 集成，并核对句柄释放；同时保留不能将无关读取进程作为 VM 终止的测试。 |
 | #947 分离启动（`2d6cd4c2`） | 涉及 CLI、CoreKit、Launchpad 的启动、就绪、日志路径和会话生命周期。独立五个 CoreKit 套件 37/37，Launchpad 日志路径脚本通过。 | 用隔离 VM 执行已有 `run-detach-launch-live.sh`，核对父进程退出后的运行、就绪／失败回执、日志和停止后重启。与 #977 可共用整机环境，保留各自结果。 |
 | #976 daemon 空闲优化（`b69151d3`） | 修改能力缓存、AX 遍历、铰链服务心跳及姿态状态的新鲜度判断。独立 hierarchy 测试通过，组合候选已有双屏 AX 6/6 和铰链回执。 | 建议单独复测静置后首次开合的提供方状态、回执和协调器送达，并检查 AX 缓存及 Duo 能力。当前没有证据将该改动与重复帧建立因果关系。 |
 
-单项测试工具分别是 `scripts/tests/brew-cask-tests.zsh`、`VPhoneDaemon/Tests/run-auto-lock-tests.sh`、`VPhoneLaunchpad/Tests/{MachineProductTypeTests,TemplatesTests,ConsoleLogPathTests}.sh`、`VPhoneDaemon/Tests/run-hierarchy-tests.sh` 及 `VPhoneCoreKitTests` 定向套件。源码副本和完整日志位于候选工作树 `.build/cover28/independent/`。本轮仅评估分批合入，未合并或发布这六项产品改动。
+单项测试工具分别是 `scripts/tests/brew-cask-tests.zsh`、`VPhoneDaemon/Tests/run-auto-lock-tests.sh`、`VPhoneLaunchpad/Tests/{MachineProductTypeTests,TemplatesTests,ConsoleLogPathTests}.sh`、`VPhoneDaemon/Tests/run-hierarchy-tests.sh` 及 `VPhoneCoreKitTests` 定向套件。源码副本和完整日志位于候选工作树 `.build/cover28/independent/`。以上独立源码测试先于本次正式 Duo 合入。
+
+### 11 月 28 日本地合入及候选复核
+
+正式工作树依次应用 #978、#985，每次提交后分别运行 `zsh scripts/tests/brew-cask-tests.zsh`（10/10）及 `zsh VPhoneDaemon/Tests/run-auto-lock-tests.sh`（44/44）。两次提交的稳定 patch ID 分别与对应的候选提交相同。工作树内的 `.build/local-admission/` 保存日志。其余四项在新的正式基线 `5655a9f9` 上各自通过 `git apply --check`。
+
+| 候选改动 | 本次新增证据 | 合入判断及验证范围 |
+| --- | --- | --- |
+| #947 分离启动 | 现有 `run-detach-launch-live.sh` 在隔离副本上 11/11 通过。覆盖父进程退出后客体就绪、超时、重复启动、子进程退出、模拟 panic 日志、日志权限、停机再启动及短时／长时读者。 | 建议合入。独立源码的 CoreKit 37/37；整机使用六项组合的候选 Debug Bundle。测试脚本按 Foundation 的隔离主目录选择日志目录，权限测试在工作树内执行。 |
+| #977 停机确认 | 停机后立即重新启动成功。补做一次停机时的只读进程对照，CLI 报告该进程的 PID 并返回 stopped；随后检查该进程仍持有同一磁盘的只读句柄。读者自然退出，最终检查 Disk.img、nvram.bin、SEPStorage 均无打开句柄。 | 建议合入。独立源码 BundleActivity 21/21，加上组合候选的真实启停。 |
+| #976 空闲时的 daemon 行为 | 两个不同 boot UUID，各在静置 12 秒后首次展开，再静置 12 秒后合盖。四次采样间隔均为 0，提供方状态时间戳至新回执均超过 10 秒；同一轮每项请求前后的提供方 PID 和 service ID 相同。4/4 次 CoreMotion 回执报告目标角度、applied 和 provider_running。每次请求后读取的新增日志都记录了协调器的面板归属变化。两轮前后的能力列表各自一致，设置应用两屏共 8/8 次有界 AX 查询均返回同一轮的前台 PID 和 3 个节点；第二轮的 4 次查询均记录 max_depth。 | 建议合入。已核对 vphoned 和铰链库与受测 Bundle 的 SHA-256。面板归属来自协调器 primaryWindowScene 的回读；此项只验证姿态送达和 AX。 |
+| #966 新机 cloudOS 选择 | 将候选 CLI 的 `fw catalog --json` 送入 Launchpad 实际的 `defaultCloudOS(restoredSystem:)`。iPhone17,3 的 26.5、27.0.1、27.2 在 Standard 下均选 26.4；Minimal 仅在 27.2 选自身的 27.2（24B115）。27.0.1 有需要 27 内核的约束，但目录未列出匹配镜像。机型、模板及创建计划夹具均通过。 | 建议按配置选择范围合入。实际恢复与冷启动待验；本机 IPSW 缓存中的 iPhone 固件为 27.1（24A94425），该项的真实配对需要 iPhone17,3 27.2（24B119）和 cloudOS 27.2（24B115）。 |
+
+候选回归脚本提交为 `8d5c534b`。在候选工作树运行 `run-detach-launch-live.sh` 及 `Research/Integration/duo_m5_20261030/Regression/guest-idle-hinge.zsh`，运行日志、两轮回执和目录选择结果在 `.build/duo-admit28/`。来源副本的磁盘、NVRAM、SEP 存储 inode、大小及修改时间在试验前后相同。正式 Duo 的 FoldDisplay 持续暂停；仍须在正常定位配置下三次冷启动、18/18 次开合通过原连续性检查，且九次 Safari 展开均不得短暂显示主屏幕。
 
 ## 2026-11-25 整机回归（较早构建）
 
