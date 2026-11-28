@@ -526,3 +526,27 @@ node --test "$reg/test-f5-gps-simulator.mjs"
 在恢复正常定位配置后的两次冷启动中，旧 locationd 均记录了 `getGnssBandsInUseWithReplyBlock:` 事务创建事件。`gps28-peer-id-one` 中，在该事件前最近一次激活的同步连接来自 PID 203（searchpartyd），相隔约 2.8 ms。`gps28-peer-id-two` 中最近的同步连接来自 PID 181（symptomsd），相隔 27 µs，附近另有多个连接。两轮日志中的事务对象地址均不同于对应连接地址，未取得请求与某个客户端的直接关联。匹配构建的 CommCenter 主程序导入表也未发现 `CLCopyGnssBandsInUse`。这些证据不能确定频段查询的调用方。下一步建议在正常定位配置下，仅对发出这笔 API 请求的客体客户端记录进程身份、时间及调用栈，与服务端事务核对；该步骤将扩展当前诊断的进程范围。
 
 隔离副本已恢复 root 与 mobile 域的原始键状态（均不存在），已核对原 daemon、全部 21 项库、只读根卷和 FoldDisplay 诊断标记 0。两轮有效模拟模式实验结束后，索引中均无本轮时间对应的 SpringBoard 或 jetsam 报告，单次 SpringBoard 更换进程的原因未查明。正常模式下独立定位查询在 watchdog 恢复后返回原值 `enabled=false`。原实验来源 VM 的磁盘、NVRAM 和 SEP 存储元数据与本轮开始时一致。F5 离线回归 35/35，原三轮首次合盖归档重放通过。本轮未修改产品代码，六项上游改动仍留在候选分支。
+
+## 11 月 28 日 GNSS 频段查询的客户端
+
+在正常定位配置下，`gps28-caller-one` 冷启动于客体时间 08:21:58.629334 记录到 `WirelessRadioManagerd(CoreLocation)[54]` 主动调用 `CLCopyGnssBandsInUse`。进程查询确认其可执行文件为 `/usr/sbin/WirelessRadioManagerd`。同一 PID 的 CoreLocation 队列在 50 个样本中均停留在该函数内，同一线程栈包含 `xpc_connection_send_message_with_reply_sync`。匹配映像 UUID 后用 Xcode DeviceSupport 符号核对了这两个函数。另两轮只监听活动日志时未捕获该客户端事件，不能据此判断该轮没有请求。
+
+另做两次冷启动，对已识别的客户端和 locationd 在同一个一秒窗口取样，间隔 20 ms。每轮按两端的进程和线程 ID 核对内核报告的等待目标。两轮中，客户端均在等待旧 locationd 的 `CLInternalServiceSilo`，该队列均在等待同一 locationd 的 `AriHost` 注册线程。内部服务队列包含与前次匹配构建一致的频段请求栈帧。这些记录直接确认了阻塞链中的客户端。它对首次查询超时和合盖延迟的影响仍需干预对照。
+
+| 冷启动 | 开机后取样时间 | 客户端 CoreLocation 线程 | locationd 内部服务线程 | locationd ARI 线程 | 样本 |
+| --- | ---: | --- | --- | --- | ---: |
+| `gps28-joined-one` | 20 s | 0x704 | 0xb2d | 0x9e0 | 50 |
+| `gps28-joined-two` | 17 s | 0x8af | 0xb17 | 0xa0f | 50 |
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+symbols="$HOME/Library/Developer/Xcode/iOS DeviceSupport/iPhone19,4 27.1 (24A94425)/arm64e.x1/Symbols"
+for run in gps28-joined-one gps28-joined-two; do
+    node "$reg/f5-gnss-caller.mjs" ".build/live26/runs/$run" "$symbols"
+done
+node --test "$reg/test-f5-gnss-caller.mjs"
+```
+
+仓库的 iOS 27 可选精简配置已列入 `com.apple.WirelessRadioManager`。下一项实验建议在单独的隔离副本中只暂时停用该服务，保持正常定位配置，并在恢复服务后重复对照。对比指标为 GNSS 频段请求、旧 locationd 的首次查询、watchdog 重启和同一启动时刻的首次合盖。如果停用后不再重启，首次合盖以同一开机时间为基准。停用系统服务超出本轮只读范围。其余服务及正式定位、连续性和主屏幕验收仍按原条件执行。
+
+本轮五次会话均正常关机。F5 离线回归 36/36 通过，既有三轮首次合盖归档重放通过。没有新增产品改动或正式开合验收成绩。
