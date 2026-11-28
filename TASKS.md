@@ -9,7 +9,9 @@ Duo 的对照基线为 `990a86b7`，本轮评估使用本地远程跟踪引用 `
 | 清醒开合连续性 | 首次合盖复现中，四个显示上下文合成的持帧输入与外屏原生截图的 144 个 RGB 点逐点相同。单独采样主屏根场景可以重现该输入。可见性对照确认证据窗口内隐藏持帧会露出近黑画面，标记首次出现在 433 ms 重复区间结束之后。 | 暂停同类显示实验和 GNSS 单项对照。持帧与系统过渡层对原 400 ms 最终呈现的贡献尚未区分。[外屏取帧与可见性对照](Research/Integration/duo_m5_20261030/AX_AND_OPENING_20261125.md#首次合盖的持帧可见性对照) |
 | 展开时的前台应用画面 | 此前一次 Snapshot 展开连续 33 帧显示主屏幕。提前读取完整 LCD 的一轮 Live 诊断中，合盖 3/3，展开 2/3；三次展开扫描 464 帧均未检出主屏幕。 | 显示合入条件保持为正常定位配置下三次冷启动 18/18 严格通过，且九次 Safari 展开均无主屏幕。当前无合格的三轮结果。 |
 | 上游候选的其余整机回归 | 同一 CDHash 已通过宿主预检。双屏 AX 点击 6/6、双屏无损 PNG、定位、摄像头与扫码均通过。常亮锁屏两轮共 12/12 次交接。Auto-Lock 的 30 秒、Never 及恢复原值均通过。 | 本批候选的上述项目已验收。后续若修改显示路径，复测受影响项目。[候选整机复验](Research/Integration/duo_m5_20261030/AX_AND_OPENING_20261125.md#11-月-26-日候选整机复验) |
-| 独立环境及分发 | OrbStack 的 Debian 容器已通过生产调度函数的只读 SSHFS 回归。15 个 CPU 上，13 个任务的实测并发峰值为 4；固定在两个 CPU 后，仍创建 4 个读取器，实测峰值为 2。15 轮结束后映射均归零。本轮 WDA 端口未提供服务。已确认宿主测试进程有辅助功能权限，Spotlight 已启用 ⌘Space。Launchpad 未签名 Release 构建成功。 | 其余验收包括独立 iPad、其他固件、物理 USB／DFU、新配对、Development 签名与 profile、WDA 和宿主快捷键。发布前另需四语手册 Argon 审阅、完整 Release Bundle、Developer ID 签名及公证。 |
+| 独立环境及分发 | OrbStack 的 Debian 容器已通过生产调度函数的只读 SSHFS 回归。15 个 CPU 上，13 个任务的实测并发峰值为 4；固定在两个 CPU 后，仍创建 4 个读取器，实测峰值为 2。15 轮结束后映射均归零。本轮 WDA 端口未提供服务。已确认宿主测试进程有辅助功能权限，Spotlight 已启用 ⌘Space。Launchpad 未签名 Release 构建成功，正式 Duo 的完整 Release Bundle 已在本地构建并通过严格签名校验。 | 其余验收包括独立 iPad、其他固件、物理 USB／DFU、新配对、Development 签名与 profile、WDA 和宿主快捷键。发布前另需四语手册 Argon 审阅、Developer ID 签名及公证。 |
+
+11 月 28 日本地构建使用 `VPhone` scheme、`Release` 配置和 macOS arm64 目标，生产源码为 `0dd361ac`。构建内 `ValidateBundle.sh` 通过，随后对 `.build/local-host/Build/Products/Release/VPhone.bundle` 运行 `codesign --verify --deep --strict --verbose=2`，退出码为 0。构建与校验日志在 `.build/remaining28/{release,release-seal}.log`。宿主快捷键前置检查确认当前控制台测试进程有辅助功能权限，已启用的 Spotlight 快捷键是 ⌘Space；VM 窗口聚焦、宿主窗口聚焦及 VM 退出后三种真实行为待测。
 
 ### 四项正式提交及合入后回归
 
