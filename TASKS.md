@@ -9,7 +9,7 @@ Duo 的对照基线为 `990a86b7`，本轮评估使用本地远程跟踪引用 `
 | 清醒开合连续性 | 首次合盖复现中，四个显示上下文合成的持帧输入与外屏原生截图的 144 个 RGB 点逐点相同。单独采样主屏根场景可以重现该输入。可见性对照确认证据窗口内隐藏持帧会露出近黑画面，标记首次出现在 433 ms 重复区间结束之后。 | 暂停同类显示实验和 GNSS 单项对照。持帧与系统过渡层对原 400 ms 最终呈现的贡献尚未区分。[外屏取帧与可见性对照](Research/Integration/duo_m5_20261030/AX_AND_OPENING_20261125.md#首次合盖的持帧可见性对照) |
 | 展开时的前台应用画面 | 此前一次 Snapshot 展开连续 33 帧显示主屏幕。提前读取完整 LCD 的一轮 Live 诊断中，合盖 3/3，展开 2/3；三次展开扫描 464 帧均未检出主屏幕。 | 显示合入条件保持为正常定位配置下三次冷启动 18/18 严格通过，且九次 Safari 展开均无主屏幕。当前无合格的三轮结果。 |
 | 上游候选的其余整机回归 | 同一 CDHash 已通过宿主预检。双屏 AX 点击 6/6、双屏无损 PNG、定位、摄像头与扫码均通过。常亮锁屏两轮共 12/12 次交接。Auto-Lock 的 30 秒、Never 及恢复原值均通过。 | 本批候选的上述项目已验收。后续若修改显示路径，复测受影响项目。[候选整机复验](Research/Integration/duo_m5_20261030/AX_AND_OPENING_20261125.md#11-月-26-日候选整机复验) |
-| 独立环境及分发 | OrbStack 的 Debian 容器已通过真实 SSHFS 映射、读取、失败清理和卸载回归。尚缺生产调度器在 Linux 上的并发观测。本轮 WDA 端口未提供服务。已确认宿主测试进程有辅助功能权限，Spotlight 已启用 ⌘Space。Launchpad 未签名 Release 构建成功。 | 其余验收包括独立 iPad、其他固件、物理 USB／DFU、新配对、Development 签名与 profile、WDA 和宿主快捷键。发布前另需四语手册 Argon 审阅、完整 Release Bundle、Developer ID 签名及公证。 |
+| 独立环境及分发 | OrbStack 的 Debian 容器已通过生产调度函数的只读 SSHFS 回归。15 个 CPU 上，13 个任务的实测并发峰值为 4；固定在两个 CPU 后，仍创建 4 个读取器，实测峰值为 2。15 轮结束后映射均归零。本轮 WDA 端口未提供服务。已确认宿主测试进程有辅助功能权限，Spotlight 已启用 ⌘Space。Launchpad 未签名 Release 构建成功。 | 其余验收包括独立 iPad、其他固件、物理 USB／DFU、新配对、Development 签名与 profile、WDA 和宿主快捷键。发布前另需四语手册 Argon 审阅、完整 Release Bundle、Developer ID 签名及公证。 |
 
 ### 四项正式提交及合入后回归
 
@@ -241,7 +241,7 @@ App 直接启动本轮仍失败：RemapProbe PID 2927 的两次 EPERM 与内核 
 | 项目 | 现状及继续条件 |
 | --- | --- |
 | 当前宿主与完整 CFW | 用户已批准 `974031b5…` 准入及新身份副本完整安装；预检、两条安装命令、System 工作镜像卸载、收据及两次实际冷启动已通过。foundation 临时库已回滚；原副本未启动。 |
-| Linux FUSE／并发 | OrbStack 中实际挂载只读 SSHFS，四个线程并发映射，八轮结束各自恢复为零，卸载成功。生产调度器在 Linux 的实际峰值仍待验证。[运行条件、命令与证据范围](Research/Integration/duo_m5_20261030/CACHE_LIFECYCLE_20261115.md#orbstack-的-linux-sshfs-验收) |
+| Linux FUSE／并发 | 正式调度函数在只读 SSHFS 上完成 15 轮、126 个合成任务，六次注入失败均确认归属，结果顺序正确且映射全部释放。原四线程 C 夹具另行通过。[运行条件、命令与证据范围](Research/Integration/duo_m5_20261030/CACHE_LIFECYCLE_20261115.md#2026-11-28-正式-duo-的-linux-调度器并发回归) |
 | USB/DFU 恢复重试、恢复空间峰值 | 客户端 libusb 7/7、IOKit 8/8、原生恢复 72/72 通过。实际验收需要独立目标；涉及擦除的恢复须先获明确批准。 |
 | 27.2 铰链与音频、GLES、独立 RPC 候选 | 三个候选预检仍被 AMFI 拒绝。当前 27.1 的局部 RPC 验收已完成；不替代独立候选。见 [候选和运行条件](Research/Integration/duo_m5_20261030/ACCEPTANCE.md#后续独立候选)。 |
 | WDA HTTP、宿主快捷键 | 分别需要运行中的 WebDriverAgentRunner 和已获辅助功能权限的宿主环境。 |

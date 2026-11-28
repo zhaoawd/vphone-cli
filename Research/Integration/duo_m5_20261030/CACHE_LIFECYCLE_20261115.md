@@ -90,3 +90,31 @@ zsh "$reg/test-sshfs-mapping-lifetime.zsh" orbstack pgvector/pgvector:pg17 .buil
 内核为 `7.2.12-orbstack-00394-gbecdd6130068`，15 个在线 CPU，SSHFS 3.7.3，FUSE 3.14.0。`findmnt` 确认为只读 `fuse.sshfs`。四个线程各自映射一份 4,096 字节文件，关闭文件描述符后逐字节核对内容。八轮中共读取 32 次，另做 16 次缺失文件读取并核对 ENOENT。每轮从 `/proc/self/maps` 读到同时存在的四个映射，释放后均为零。最后成功卸载并核对挂载点已消失。日志为 `.build/duo26/sshfs-check/verified.log`。
 
 这些结果覆盖 SSHFS 上的并发映射和释放。测试线程数由夹具指定。生产缓存规划器的 Linux 调度分支尚缺运行时并发峰值证据。
+
+### 2026-11-28 正式 Duo 的 Linux 调度器并发回归
+
+正式分支基线为 `0dd361ac`。回归入口从该工作树逐字提取 `planImages`、`readBytes` 和 `withScopedMappedReads` 三个生产函数，并在 Linux 原生编译。镜像扫描回调改用合成文件读取：每个任务在只读 SSHFS 上读取独立文件并校验首字节，记录任务仍在执行时的重叠数，并从 `/proc/self/maps` 独立统计映射。首批任务在读取后短暂停留，以观测满负载。生产函数负责创建读取器、分配任务、保存结果和释放映射。
+
+测试使用已有的 OrbStack Debian 12 arm64 镜像，网络关闭，SSH 服务仅监听容器回环。Swift 6.2.3 的 Linux 工具链经 Swift 6.x 发布签名验证后从工作树只读挂载。原三参数入口也已单独复跑，仍通过映射、失败读取与卸载检查。[Swift 官方 Debian 12 工具链与签名](https://www.swift.org/install/linux/debian/12/)
+
+| 实验设置 | 任务数 | 每轮创建的读取器 | 任务重叠峰值 | 同时映射的文件峰值 |
+| --- | ---: | ---: | ---: | ---: |
+| Foundation 报告 15 个 CPU | 1 | 1 | 1 | 1 |
+| 同上 | 2 | 2 | 2 | 2 |
+| 同上，全部读取成功 | 13 | 4 | 4 | 4 |
+| 同上，第 11 号任务映射后抛错 | 13 | 4 | 4 | 4 |
+| 进程限定在 CPU 0、1，第 11 号任务映射后抛错 | 13 | 4 | 2 | 2 |
+
+每行各运行三轮。15 轮共处理 126 个任务，六次注入的错误均保留在原任务的结果位置。每轮均核对任务恰好执行一次、结果顺序与输入一致、结束后残留映射为零，最终卸载成功。此次观测覆盖生产函数在 SSHFS 上的并发分配与读取生命周期。完整安装器、真实固件解码、网络请求数和远端 SFTP 句柄数均未测量。
+
+限制进程 CPU 亲和性后，Foundation 仍报告 15。首次对照等待四个任务同时进入时超时。随后保留默认环境的峰值断言，对亲和性对照分别计数已创建的读取器和已进入的任务，三轮均观测到 4 个读取器、2 个同时映射。另一次只读检查将 cgroup 配额也限定为两个 CPU（`cpu.max` 为 `200000 100000`），Foundation 仍报告 15。生产代码按 Foundation 报告的 CPU 数计算读取器上限；本机没有覆盖 Foundation 自身报告少于四个 CPU 的分支。
+
+在仓库根目录运行，下述路径指向该正式工作树缓存。第四个参数为已解包的 Debian ARM64 Swift 工具链，软件包目录在原离线依赖的基础上补充了 `libncurses6`。三参数用法只运行原 C 夹具。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+zsh "$reg/test-sshfs-mapping-lifetime.zsh" orbstack pgvector/pgvector:pg17 \
+  .build/sshfs-scheduler/packages .build/sshfs-scheduler/swift-6.2.3
+```
+
+完整记录位于 `.build/sshfs-scheduler/` 下的 `observed.log`、`original-3-args.log` 和 `quota-visible.log`。首次亲和性对照保存在 `run2.log`。Swift 6.0.3 无法解析现有源码的尾逗号，编译记录保存在 `run1.log`。
