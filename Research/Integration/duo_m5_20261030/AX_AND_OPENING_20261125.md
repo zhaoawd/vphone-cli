@@ -497,3 +497,32 @@ node --test "$reg/test-f5-ari-endpoint.mjs"
 `GpsSimulatorTestMode` 出现在受测映像的 GNSS 控制器初始化函数中，同一函数包含进入模拟模式时关闭若干定位辅助功能的日志。待验证假设是该模式会改变对 ICE 的启动依赖。下一项实验建议仅在隔离副本临时改变这个设置，验证配置确实生效，比较旧 locationd 的首次定位查询、ARI 等待和首次合盖，再恢复原配置。该项会改变客体定位行为，超出本轮只读授权。它仅用于判断阻塞是否来自 GNSS 初始化，不能以模拟模式下的开合替代正式候选验收。
 
 本轮八次隔离 VM 启动均已正常退出。最后一次核对了基线 daemon、全部 21 项库、只读根卷和诊断标记 0。连同既有归档累计核对 87 次会话，均无遗留状态文件句柄，两个停机来源副本的元数据与记录一致。F5 离线回归 33/33，既有三轮首次合盖归档重放通过。本轮没有产品代码变更或新增正式开合验收成绩。
+
+## 11 月 28 日 GNSS 模拟模式与首次合盖
+
+使用停机隔离 VM 的另一份 APFS 副本，机器状态在 `.build/gps28/vm/`，每轮数据在 `.build/live26/runs/gps28-*/`。同一组的 FoldDisplay、vphoned、Safari 测试页和 watchdog 设置相同。独立客体客户端在旧 locationd 存活时首次查询定位状态，超时为 4 秒。铰链提供方的 0° 回执和同次启动的 SpringBoard Snapshot 协调器日志用于测量合盖。定向实验没有运行九次展开的录像判定。
+
+root 偏好域原来没有 `GpsSimulatorTestMode`。临时写入后文件回读为真，下一次冷启动的旧、新进程均未记录启用标记。已恢复原键状态。24A94425 的 GNSS 控制器读取 `com.apple.locationd` 域，偏好读取使用 `mobile` 和 `kCFPreferencesCurrentHost`。在 `/var/mobile/Library/Preferences/com.apple.locationd.plist` 的原始键不存在时临时加入该键，冷启动后旧进程和重启后的新进程都明确记录 `#Warning,GpsSimulatorTestMode,1`。模式生效后两者仍然启动 ICE 客户端并进入 ARI 注册应答等待。
+
+将三份正常配置无应答栈按匹配映像 UUID 再核对，`CLInternalServiceSilo` 中的 locationd 帧均为映像内相同位置（十进制偏移 2406200、2393948）。包含首帧的函数引用 `-[CLInternalService getGnssBandsInUseWithReplyBlock:]` 和 `_CLDaemonGetGnssBandsInUse`。三份报告的内核等待关系均指向本进程的 `AriHost` 线程。由此可将排队的定位状态查询与正在占用同一串行队列的 GNSS 频段查询区分开。定向读取 locationd 与 CommCenter 的普通启动日志未取得该频段请求的调用方 PID；仓库产品代码中也未找到此方法或 C 接口的直接调用。
+
+| 首次合盖实验 | 正常配置 | 模拟模式 |
+| --- | --- | --- |
+| 客体开机约 32 秒合盖，回执至原 SpringBoard 协调器启动 | 4 ms（恢复后）；启用实验前的正常样本为 7 ms | 37 ms |
+| 观察到 locationd 更换 PID 后立即合盖，回执至协调器启动 | 1,824 ms | 1,878 ms |
+| 旧 locationd 存活时，独立客户端的首次定位状态查询 | 4 秒超时 | 4 秒超时 |
+| 重启时合盖，两次面板回读 | 均为外屏 LCD | 均为外屏 LCD |
+
+固定时刻的模拟模式试验中，SpringBoard 从 PID 37 变为 456，首笔诊断回读没有面板名称。已记录的 37 ms 仅指原协调器开始，不能证明画面连续。第二组模拟模式的 SpringBoard PID 保持为 37；尚无依据将前一次进程更换归因于模拟模式。第二组的首次正常启动曾因设备状态查询超时而在写入设置前正常关机；已保留该轮记录，表中使用随后第一轮取得有效开合样本的对照。两组均不能代替三次冷启动、18 次连续性和九次展开的正式录像判定。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+for name in mobile-sim-restore mobile-normal-restored mobile-relay-normal-set-retry mobile-relay-sim-restore; do
+    node "$reg/f5-gps-simulator.mjs" ".build/live26/runs/gps28-$name"
+done
+node --test "$reg/test-f5-gps-simulator.mjs"
+```
+
+在恢复正常定位配置后的两次冷启动中，旧 locationd 均记录了 `getGnssBandsInUseWithReplyBlock:` 事务创建事件。`gps28-peer-id-one` 中，在该事件前最近一次激活的同步连接来自 PID 203（searchpartyd），相隔约 2.8 ms。`gps28-peer-id-two` 中最近的同步连接来自 PID 181（symptomsd），相隔 27 µs，附近另有多个连接。两轮日志中的事务对象地址均不同于对应连接地址，未取得请求与某个客户端的直接关联。匹配构建的 CommCenter 主程序导入表也未发现 `CLCopyGnssBandsInUse`。这些证据不能确定频段查询的调用方。下一步建议在正常定位配置下，仅对发出这笔 API 请求的客体客户端记录进程身份、时间及调用栈，与服务端事务核对；该步骤将扩展当前诊断的进程范围。
+
+隔离副本已恢复 root 与 mobile 域的原始键状态（均不存在），已核对原 daemon、全部 21 项库、只读根卷和 FoldDisplay 诊断标记 0。两轮有效模拟模式实验结束后，索引中均无本轮时间对应的 SpringBoard 或 jetsam 报告，单次 SpringBoard 更换进程的原因未查明。正常模式下独立定位查询在 watchdog 恢复后返回原值 `enabled=false`。原实验来源 VM 的磁盘、NVRAM 和 SEP 存储元数据与本轮开始时一致。F5 离线回归 35/35，原三轮首次合盖归档重放通过。本轮未修改产品代码，六项上游改动仍留在候选分支。
