@@ -226,22 +226,7 @@ public enum VPhoneBundleActivity {
     /// fails with EACCES while the VM runs, and its processes are hidden from
     /// `processesHolding` too.
     private static func controlSocketIsLive(_ url: URL) -> Bool {
-        var info = stat()
-        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK else { return false }
-        switch VPhoneUnixSocket.connect(to: url.path) {
-        case let .success(fd):
-            close(fd)
-            return true
-        case let .failure(.connect(failure)):
-            return failure != ECONNREFUSED && failure != ENOENT
-        case .failure(.pathTooLong), .failure(.socket):
-            // A socket that cannot be probed (a path too long for sun_path, or
-            // no descriptor to probe with) is there all the same, and calling
-            // it stale would let a clone or revert copy or replace the state
-            // files of a running guest, so it counts as live; removing a stale
-            // one by hand clears the refusal.
-            return true
-        }
+        VPhoneUnixSocket.BoundPath(url.path)?.isLive ?? false
     }
 }
 

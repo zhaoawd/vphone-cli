@@ -106,6 +106,45 @@ struct BundleActivityTests {
         #expect(!isRunning(bundle))
     }
 
+    @Test func `cleanup removes a closed socket and preserves a live listener and ordinary files`() throws {
+        let (root, bundle) = try makeBundle()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (fd, path) = try listenAtControlSocket(of: bundle)
+        VPhoneUnixSocket.removeStale(at: path)
+        #expect(FileManager.default.fileExists(atPath: path))
+        close(fd)
+        VPhoneUnixSocket.removeStale(at: path)
+        #expect(!FileManager.default.fileExists(atPath: path))
+
+        let url = URL(fileURLWithPath: path)
+        let contents = Data([1, 2, 3])
+        try contents.write(to: url)
+        VPhoneUnixSocket.removeStale(at: path)
+        #expect(try Data(contentsOf: url) == contents)
+        let link = root.appendingPathComponent("socket-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: url)
+        VPhoneUnixSocket.removeStale(at: link.path)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == path)
+    }
+
+    @Test func `a late stop only unlinks the socket owned by that VM`() throws {
+        let (root, bundle) = try makeBundle()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (first, path) = try listenAtControlSocket(of: bundle)
+        defer { close(first) }
+        let old = try #require(VPhoneUnixSocket.BoundPath(path))
+        old.unlinkIfUnchanged()
+        #expect(!FileManager.default.fileExists(atPath: path))
+        let (second, _) = try listenAtControlSocket(of: bundle)
+        defer { close(second) }
+        old.unlinkIfUnchanged()
+        guard case let .success(fd) = VPhoneUnixSocket.connect(to: path) else {
+            Issue.record("The replacement listener lost its control socket")
+            return
+        }
+        close(fd)
+    }
+
     @Test func `a control socket this user may not connect to counts as running`() throws {
         let (root, bundle) = try makeBundle()
         defer { try? FileManager.default.removeItem(at: root) }

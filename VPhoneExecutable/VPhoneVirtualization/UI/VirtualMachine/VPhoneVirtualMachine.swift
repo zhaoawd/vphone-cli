@@ -1,5 +1,6 @@
 import Dynamic
 import Foundation
+import os
 import Virtualization
 import VPhoneCoreKit
 
@@ -23,6 +24,8 @@ class VPhoneVirtualMachine: NSObject, VZVirtualMachineDelegate {
     /// The guest's UDID as CoreDevice lists it, from the ECID; nil when that is unknown.
     let udid: String?
     private nonisolated let shaderCache: VPhoneShaderCache.Session?
+    /// The guest delegate exits directly, before AppKit runs applicationWillTerminate.
+    private nonisolated let controlSocket = OSAllocatedUnfairLock<VPhoneUnixSocket.BoundPath?>(initialState: nil)
     /// Read handle for VM serial output.
     private var serialOutputReadHandle: FileHandle?
     private var serialInputSource: DispatchSourceRead?
@@ -661,13 +664,26 @@ class VPhoneVirtualMachine: NSObject, VZVirtualMachineDelegate {
 
     // MARK: - Delegate
 
+    nonisolated func setControlSocket(_ entry: VPhoneUnixSocket.BoundPath?) {
+        controlSocket.withLock { $0 = entry }
+    }
+
+    private nonisolated func unlinkControlSocket() {
+        controlSocket.withLock { entry in
+            entry?.unlinkIfUnchanged()
+            entry = nil
+        }
+    }
+
     nonisolated func guestDidStop(_: VZVirtualMachine) {
+        unlinkControlSocket()
         finishShaderCache()
         print("[vphone] Guest stopped")
         exit(EXIT_SUCCESS)
     }
 
     nonisolated func virtualMachine(_: VZVirtualMachine, didStopWithError error: Error) {
+        unlinkControlSocket()
         finishShaderCache()
         print("[vphone] Stopped with error: \(error)")
         exit(EXIT_FAILURE)

@@ -445,6 +445,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             screenHeight: options.screenHeight,
             foldableGuest: options.isFoldableGuest,
         )
+        vm.setControlSocket(server.boundSocket)
         server.cameraServer = cameraServer
         server.locationProvider = locationProvider
         locationProvider?.automationLocationIsActive = { [weak server] in
@@ -582,6 +583,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
         homePodDisplayTask = nil
         windowController?.clearHomePodDisplay()
         hostAutomationServer?.stop()
+        vm?.setControlSocket(nil)
         portForwarder?.stop()
         apiProxy?.stop()
         control?.stop()

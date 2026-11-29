@@ -127,6 +127,7 @@ final class VPhoneTemplateSetupVirtualMachine: VPhoneTemplateSetupMachine {
     /// has; it turns the guest off after 15 s and says so.
     func stop(timeout: TimeInterval) -> Bool {
         guard let process else { return true }
+        defer { VPhoneUnixSocket.removeStale(at: socketPath) }
         guard process.interrupt(waitingUpTo: timeout) else {
             process.terminate()
             return false
@@ -135,7 +136,9 @@ final class VPhoneTemplateSetupVirtualMachine: VPhoneTemplateSetupMachine {
     }
 
     func kill() {
-        process?.terminate()
+        guard let process else { return }
+        process.terminate()
+        VPhoneUnixSocket.removeStale(at: socketPath)
     }
 }
 

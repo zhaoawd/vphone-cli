@@ -93,6 +93,7 @@ class VPhoneHostAutomationServer {
     )
 
     private weak var captureView: VPhoneVirtualMachineView?
+    private(set) var boundSocket: VPhoneUnixSocket.BoundPath?
     private var screenRecorder = VPhoneScreenRecorder()
     private weak var control: VPhoneGuestControl?
     weak var cameraServer: VPhoneCameraServer?
@@ -141,7 +142,7 @@ class VPhoneHostAutomationServer {
         self.screenHeight = screenHeight
         self.foldableGuest = foldableGuest
 
-        unlink(socketPath)
+        VPhoneUnixSocket.removeStale(at: socketPath)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
@@ -181,17 +182,24 @@ class VPhoneHostAutomationServer {
             return
         }
 
+        guard let entry = VPhoneUnixSocket.BoundPath(socketPath) else {
+            close(fd)
+            return
+        }
         guard chmod(socketPath, 0o600) == 0 else {
             print("[hostctl] chmod failed: \(String(cString: strerror(errno)))")
+            entry.unlinkIfUnchanged()
             close(fd)
             return
         }
         guard listen(fd, SOMAXCONN) == 0 else {
             print("[hostctl] listen failed: \(String(cString: strerror(errno)))")
+            entry.unlinkIfUnchanged()
             close(fd)
             return
         }
 
+        boundSocket = entry
         listenFD = fd
         print("[hostctl] listening on \(socketPath)")
 
@@ -202,13 +210,14 @@ class VPhoneHostAutomationServer {
     }
 
     func stop() {
+        boundSocket?.unlinkIfUnchanged()
+        boundSocket = nil
         if listenFD >= 0 {
             // Wake the blocked accept before a VM restart creates a new socket.
             shutdown(listenFD, SHUT_RDWR)
             close(listenFD)
             listenFD = -1
         }
-        unlink(socketPath)
     }
 
     // MARK: - Commands

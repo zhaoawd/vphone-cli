@@ -7,6 +7,46 @@ import Foundation
 /// that packs a `sockaddr_un`. Used for a VM's control socket, `vphone.sock`,
 /// both to talk to it and to tell a live VM from a stale socket file.
 public enum VPhoneUnixSocket {
+    /// The filesystem entry created by bind(2). A later VM can use the same path.
+    public struct BoundPath: Sendable {
+        private let path: String
+        private let device: dev_t
+        private let inode: ino_t
+
+        public init?(_ path: String) {
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK else { return nil }
+            self.path = path
+            device = info.st_dev
+            inode = info.st_ino
+        }
+
+        var isLive: Bool {
+            switch VPhoneUnixSocket.connect(to: path) {
+            case let .success(fd):
+                close(fd)
+                return true
+            case let .failure(.connect(error)):
+                return error != ECONNREFUSED && error != ENOENT
+            case .failure(.pathTooLong), .failure(.socket):
+                return true
+            }
+        }
+
+        public func unlinkIfUnchanged() {
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK,
+                  info.st_dev == device, info.st_ino == inode else { return }
+            _ = Darwin.unlink(path)
+        }
+    }
+
+    /// A managed child may exit before it can unlink its own socket.
+    public static func removeStale(at path: String) {
+        guard let entry = BoundPath(path), !entry.isLive else { return }
+        entry.unlinkIfUnchanged()
+    }
+
     public enum ConnectError: Error, Equatable {
         /// The path does not fit `sun_path` with its terminating NUL.
         case pathTooLong

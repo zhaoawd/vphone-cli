@@ -183,8 +183,8 @@ public final class VPhoneManagedProcess: @unchecked Sendable {
         while process.isRunning, Date() < deadline {
             Thread.sleep(forTimeInterval: 0.05)
         }
-        if process.isRunning {
-            kill(process.processIdentifier, SIGKILL)
+        if process.isRunning, kill(process.processIdentifier, SIGKILL) == 0 {
+            process.waitUntilExit()
         }
     }
 }
