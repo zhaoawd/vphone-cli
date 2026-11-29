@@ -19,6 +19,7 @@ Virtual iPhone boot tool using Apple's Virtualization.framework with PCC researc
 
 ## Workflow Rules
 
+- Keep `main` aligned with upstream. Develop Duo and AutoPhone integration on `duo-integration-20261030`. The tag `2.15.0-ap.2` preserves the earlier single-display AutoPhone baseline.
 - Do not create, read, or update the repository-root `TODO.md`.
 - Track plans, progress, assumptions, blockers, and next actions in research docs or existing records for the task. Use commit history for completed changes and code comments where warranted. The repository-root `TASKS.md` tracks Duo M5 work only.
 

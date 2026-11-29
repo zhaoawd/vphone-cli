@@ -1,5 +1,24 @@
 # Duo M5 当前任务
 
+## 2026-11-30 分支归并
+
+`main` 跟随上游。本地 `main` 从 `5be63853` 快进了 73 个提交，与 `upstream/main`、`origin/main` 同指 2.19.0（`5dfd335a`）。本仓库的 Duo 和 AutoPhone 功能开发集中在 `duo-integration-20261030`。可用 `git worktree list` 定位正式工作树。
+
+| 正式提交 | 合入内容 | 验证 |
+| --- | --- | --- |
+| `edd3596a` | 合入 11 月 26 日候选。新增空闲后的铰链回归，分离启动回归改用隔离主目录的日志路径。 | 原先分批验收的六项生产改动在两个分支相同。本次合并只改动两份回归脚本，均通过语法检查。五个本地 `codex/duo-*` 分支的尖端均已进入正式历史。 |
+| `6f19974b` | 修复 IcliKit 将 WDA 的 `.xctest` 识别成 app extension 的问题。独立 daemon 和完整 Bundle 使用同一修复。纳入 WDA 铰链和宿主 Spotlight 回归探针。 | 独立 daemon 从空 DerivedData 构建成功，三种扩展分类用例通过。最终 Release Bundle 的 iOS、tvOS daemon 均含修复符号。Spotlight 探针编译通过。11 月 29 日旧工作树中 WDA 的 120°、0°、180° 回读和三种 Spotlight 焦点状态均有整机记录。[WDA 与 Spotlight 验收](Research/Integration/duo_m5_20261030/UPSTREAM_DISPLAY_SYNC_20261104.md#webdriveragent) |
+| `d56cc94e` | 适配上游 `5560f4c8` 的 `vphone.sock` 退出清理。保留 Duo 双屏参数和 `0600` 权限，清理前核对套接字的设备号和 inode。 | 五组 CoreKit 测试 36/36 通过，包含真实本地套接字的监听、关闭和同路径替换。截图与摄像头回归通过。GUI 定位 88 项检查全部通过。 |
+
+正式工作树从 `VPhone` scheme 构建的 Release Bundle 版本为 2.18.0，`codesign --verify --deep --strict` 通过。宿主预检显示 AMFI 拒绝本次构建的 `vphone-vm`（CDHash `865a18cad0935e31a08637243864649cebc71193`）。这套组合的 WDA、Spotlight 和 VM 真实退出清理仍待整机复验。本轮构建、Xcode 测试结果及宿主预检日志在正式工作树的 `.build/duo-consolidation-20261130/`。
+
+| 其余来源 | 处理结果和待办 |
+| --- | --- |
+| `autophone/release`、`codex/autophone-dual-host-20261101` | 双宿主分支已在旧单屏基线 `2.15.0-ap.2` 中。正式 Duo 已移植定位、摄像头和无损截图。旧版单次命令执行、取消和健康检查 RPC（`shell.exec`、`shell.cancel`、`agent.health`）仍有差异。`autophone-internal/main` 的 `autophone/device/upstream_wire.py` 仍把 `shell` 映射为 `shell.exec`，应优先核对依赖它的业务用例。旧宿主协议拒绝大于 1 MiB 的响应，整体移植会改变 Duo 的截图响应行为。 |
+| 旧 Duo 工作树 | 启动稳定性脚本、显示报告和相关记录已在正式分支。剩余折叠显示实验继续以正常定位配置下三次冷启动、18/18 次开合严格通过、九次 Safari 展开均无主屏幕闪现为合入条件。 |
+| `origin/codex/autophone-local-validation` | 独有提交 `6bf10707` 记录 11 月 5 日的单屏验收，保留作历史参考。扫码恢复的调用方修复位于另一仓库 `autophone-internal`。 |
+| 上游 `main` 2.19.0 | 除上表的套接字适配外，正式 Duo 继续沿用此前分批合入的上游改动。按 Git 祖先关系，`main` 尚有 68 个提交不在正式 Duo 历史中，其中包含已单独移植的内容。在 `d56cc94e` 对完整 `main` 运行 `git merge-tree`，有 18 个冲突文件，涉及客体 API、虚拟机控制、版本配置及文档等。 |
+
 ## 2026-11-28 当前状态
 
 Duo 的对照基线为 `990a86b7`，本轮评估使用本地远程跟踪引用 `origin/main`（`0d495a8a`）。本地 `main` 指向 `5be63853`，落后该引用 67 个提交。`codex/duo-main-20261126` 已纳入 #947、#966、#976、#977、#978、#985。此前候选组合的整机受测提交为 `e94b99d1`，生产代码与 `ce694a80` 相同。本地正式 Duo（`duo-integration-20261030`）已分别合入全部六项。四项后续合入的提交、回归结果与待验范围见下表。
