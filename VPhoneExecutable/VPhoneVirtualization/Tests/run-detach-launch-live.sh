@@ -26,7 +26,8 @@ cli="${VPHONE_CLI:-$root/.build/XcodeBundle/Build/Products/Debug/VPhone.bundle/C
 library="${VPHONE_LIBRARY_ROOT:-$HOME/.vphone/machines}"
 vmdir="$library/$name"
 [[ -d "$vmdir" ]] || { print -u2 "no VM '$name' in $library"; exit 2; }
-logs="$HOME/Library/Logs/vphone-launchpad"
+# Match Foundation when this destructive test uses an isolated home.
+logs="${CFFIXED_USER_HOME:-$HOME}/Library/Logs/vphone-launchpad"
 log="$logs/$name.log"
 config="$vmdir/config.plist"
 bgpids=()
