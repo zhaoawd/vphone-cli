@@ -25,6 +25,14 @@ enum GuestRuntimePlatform {
         productName == "xrOS" || productName == "visionOS" || machine.hasPrefix("RealityDevice")
     }
 
+    static let autoPhoneCapabilities: [String] = {
+        #if os(iOS)
+            return isVisionOS ? [] : ["autophone_shell_operations_v1"]
+        #else
+            return []
+        #endif
+    }()
+
     static let visionOSCapabilities = [
         "hid", "apps", "url", "ipa_install", "bootstrap_install", "bootstrap_packages",
         "bootstrap_uninstall", "bootstrap_rootless_only", "files", "port_forward", "device_info", "processes", "services",

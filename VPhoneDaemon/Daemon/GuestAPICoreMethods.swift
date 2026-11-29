@@ -4,6 +4,7 @@ enum CoreMethod: String, GuestMethod {
     case deviceSnapshot = "device.snapshot"
     case deviceScreen = "device.screen"
     case screenScreenshot = "screen.screenshot"
+    case shellExec = "shell.exec"
     case appsList = "apps.list"
     case appsSearch = "apps.search"
     case appsRefresh = "apps.refresh"
@@ -101,6 +102,12 @@ enum CoreMethod: String, GuestMethod {
                                           .required("unchanged", .array),
                                           .required("unregistered", .array),
                                           .required("unverified", .array)])
+        case .shellExec:
+            MethodSpec(.required("cmd", .string, "AutoPhone operation in legacy command form"),
+                       .optional("timeout_ms", .integer, "Response deadline in milliseconds", default: 30000, min: 1, max: 120000),
+                       summary: "Run a supported AutoPhone device operation and return its legacy stream and exit fields.", result: [
+                           .required("stdout", .string), .required("stderr", .string), .required("exit_code", .integer),
+                           .required("timed_out", .boolean), .required("stdout_truncated", .boolean), .required("stderr_truncated", .boolean)])
         case .appsLaunch: MethodSpec(.required("bundle_id", .string, "Bundle id of the app to launch"),
                                      .optional("url", .string, "URL to open in the app instead of a plain launch"),
                                      summary: "Launch an app by bundle id, optionally opening a URL, and verify it is frontmost.", result: [

@@ -148,7 +148,7 @@ enum GuestMobileGestaltCache {
         a.tv_sec != b.tv_sec ? a.tv_sec < b.tv_sec : a.tv_nsec < b.tv_nsec
     }
 
-    private static func bootSession() -> String? {
+    static func bootSession() -> String? {
         var buffer = [UInt8](repeating: 0, count: 64)
         var size = buffer.count
         guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else { return nil }

@@ -131,7 +131,7 @@ enum GuestAPI {
     ]
 
     private static let cachedIOSSuffixCapabilities: [String] =
-        scriptCapabilities() + GuestHomePodDisplay.capabilities
+        GuestRuntimePlatform.autoPhoneCapabilities + scriptCapabilities() + GuestHomePodDisplay.capabilities
             + GuestHomePodDebug.capabilities + GuestHomeViewDistance.capabilities + GuestCryptex.capabilities
 
     private static let cachedIOSCapabilitiesWithoutPointer: [String] =
@@ -218,6 +218,12 @@ enum GuestAPI {
             return try activeScreenInfo()
         case .screenScreenshot:
             return try sizedScreenshot(try GuestScreenshotSizing.parse(params))
+        case .shellExec:
+            guard !GuestRuntimePlatform.autoPhoneCapabilities.isEmpty else {
+                throw GuestAPIError.unavailable("AutoPhone shell operations require an iOS guest")
+            }
+            return try GuestAutoPhoneShell.execute(
+                params, bootSession: GuestMobileGestaltCache.bootSession, open: { try $0.open(using: executeCore) })
         case .appsList:
             let filter = params["filter"] as? String ?? "all"
             let apps = try listedApps()

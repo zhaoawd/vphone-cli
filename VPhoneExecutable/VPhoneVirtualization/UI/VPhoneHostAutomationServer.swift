@@ -546,6 +546,7 @@ class VPhoneHostAutomationServer {
         let cameraReady = guest.contains("vcam_receipt_v3") && cameraServer?.isConnected == true
         let commands: [String: Bool] = [
             "capabilities": true, "ping": connected, "rpc": connected,
+            "shell": guest.contains("autophone_shell_operations_v1"),
             "screenshot": connected && guest.contains("screenshot"),
             "tap": touch, "swipe": touch, "key": connected && guest.contains("hid"),
             "type": connected && guest.contains("clipboard"),

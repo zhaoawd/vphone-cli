@@ -146,6 +146,7 @@ jobs:
           zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-rpc-error-relay-tests.sh
           zsh VPhoneDaemon/Tests/run-logic-tests.sh
           zsh VPhoneDaemon/Tests/run-rpc-compatibility-tests.zsh
+          zsh VPhoneDaemon/Tests/run-autophone-shell-tests.zsh
           zsh VPhoneDaemon/Tests/run-trust-store-tests.sh
 
       - name: Guest health and process capture tests

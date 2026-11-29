@@ -1,5 +1,11 @@
 # Duo M5 当前任务
 
+## 2026-11-30 AutoPhone RPC 兼容
+
+正式 Duo 已适配 AutoPhone 通过 `shell.exec` 发出的客体诊断、显示偏好文件检查、应用前台恢复、网页和地图链接、IPA 暂存目录准备及单文件清理。客户端就绪探针使用 `capabilities` 和 `apps.list`。在已核对的三个客户端分支中均未发现业务直接发送 `shell.cancel` 或 `agent.health`。
+
+五套客户端编解码器共通过 72 个协议用例。AutoPhone 业务通过本地 Unix 套接字完成 11 次 RPC。Release Bundle 构建和严格签名校验通过，宿主 AMFI 拒绝本次构建的 `vphone-vm`。完整安装的 SpringBoard 残留检查及依赖外部客体程序的流程仍有缺口，网页、地图和应用前台行为待整机验证。[业务调用、适配范围与回归证据](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md)
+
 ## 2026-11-30 分支归并
 
 `main` 跟随上游。本地 `main` 从 `5be63853` 快进了 73 个提交，与 `upstream/main`、`origin/main` 同指 2.19.0（`5dfd335a`）。本仓库的 Duo 和 AutoPhone 功能开发集中在 `duo-integration-20261030`。可用 `git worktree list` 定位正式工作树。
@@ -14,7 +20,7 @@
 
 | 其余来源 | 处理结果和待办 |
 | --- | --- |
-| `autophone/release`、`codex/autophone-dual-host-20261101` | 双宿主分支已在旧单屏基线 `2.15.0-ap.2` 中。正式 Duo 已移植定位、摄像头和无损截图。旧版单次命令执行、取消和健康检查 RPC（`shell.exec`、`shell.cancel`、`agent.health`）仍有差异。`autophone-internal/main` 的 `autophone/device/upstream_wire.py` 仍把 `shell` 映射为 `shell.exec`，应优先核对依赖它的业务用例。旧宿主协议拒绝大于 1 MiB 的响应，整体移植会改变 Duo 的截图响应行为。 |
+| `autophone/release`、`codex/autophone-dual-host-20261101` | 双宿主分支已在旧单屏基线 `2.15.0-ap.2` 中。正式 Duo 已移植定位、摄像头和无损截图。旧宿主协议拒绝大于 1 MiB 的响应，整体移植会改变 Duo 的截图响应行为。三个旧版 RPC 的实际调用及本轮适配见上节。 |
 | 旧 Duo 工作树 | 启动稳定性脚本、显示报告和相关记录已在正式分支。剩余折叠显示实验继续以正常定位配置下三次冷启动、18/18 次开合严格通过、九次 Safari 展开均无主屏幕闪现为合入条件。 |
 | `origin/codex/autophone-local-validation` | 独有提交 `6bf10707` 记录 11 月 5 日的单屏验收，保留作历史参考。扫码恢复的调用方修复位于另一仓库 `autophone-internal`。 |
 | 上游 `main` 2.19.0 | 除上表的套接字适配外，正式 Duo 继续沿用此前分批合入的上游改动。按 Git 祖先关系，`main` 尚有 68 个提交不在正式 Duo 历史中，其中包含已单独移植的内容。在 `d56cc94e` 对完整 `main` 运行 `git merge-tree`，有 18 个冲突文件，涉及客体 API、虚拟机控制、版本配置及文档等。 |

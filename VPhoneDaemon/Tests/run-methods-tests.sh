@@ -606,12 +606,19 @@ if (( catalog_ok )); then
     done
 fi
 
-# 7. capability: health() lists "methods" exactly once
+# 7. Both iOS health replies use the cached list containing "methods" once.
 listed_methods=$(/usr/bin/awk '
-    /func health\(/ { inside = 1 }
-    inside && index($0, "\"methods\",") { count++ }
-    inside && $0 == "    }" { inside = 0 }
-    END { print count + 0 }
+    /let cachedIOSPrefixCapabilities:/ { prefix = 1 }
+    prefix && /^    ]$/ { prefix = 0 }
+    prefix && index($0, "\"methods\",") { count++ }
+    /let cachedIOSCapabilitiesWithoutPointer:/ { arm = 1; next }
+    /let cachedIOSCapabilitiesWithPointer:/ { arm = 2; next }
+    arm && NF { uses[arm] = index($0, "cachedIOSPrefixCapabilities") > 0; arm = 0 }
+    /func health\(/ { health = 1 }
+    health && /cachedIOSCapabilitiesWithPointer.*cachedIOSCapabilitiesWithoutPointer/ { selects = 1 }
+    health && /"capabilities": capabilities,/ { reports = 1 }
+    health && $0 == "    }" { health = 0 }
+    END { print uses[1] && uses[2] && selects && reports ? count + 0 : 0 }
 ' "$dir/GuestAPI.swift" 2>/dev/null || print 0)
 if [[ "$listed_methods" != 1 ]]; then
     print "FAIL capability: found $listed_methods \"methods\", in health(), expected 1"
