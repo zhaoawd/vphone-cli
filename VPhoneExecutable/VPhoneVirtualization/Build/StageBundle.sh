@@ -38,35 +38,18 @@ build_project -project "$root/VPhoneExecutable/VPhoneCommand/VPhoneCommand.xcode
 
 # Select the device SDK and product suffix explicitly so SwiftPM paths stay iOS
 # even when Xcode only offers host destinations without a simulator runtime.
+daemon_lock="$root/VPhoneDaemon/VPhoneDaemon.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
     -scheme vphoned -configuration "$configuration" \
     -sdk iphoneos \
     -derivedDataPath "$root/.build/XcodeDaemon" CODE_SIGNING_ALLOWED=NO \
     SUPPORTS_MACCATALYST=NO EFFECTIVE_PLATFORM_NAME=-iphoneos build
 
-# Apple TV and HomePod guests run vphoned built against the AppleTVOS SDK, so
-# its `#if os(tvOS)` branches and IcliKit's are the tvOS ones. That SDK has no
-# IOKit.framework though tvOS ships one with the same exports, so the build
-# links against the iPhoneOS SDK's IOKit headers and stub, targeted at tvOS.
-tvos_frameworks="$root/.build/XcodeDaemon/tvos-frameworks"
-iphoneos_iokit="$(/usr/bin/xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/IOKit.framework/Versions/A"
-/bin/rm -rf "$tvos_frameworks"
-/bin/mkdir -p "$tvos_frameworks/IOKit.framework"
-/bin/cp -R "$iphoneos_iokit/Headers" "$tvos_frameworks/IOKit.framework/Headers"
-# Xcode 27's iPhoneOS SDK adds arm64e.x1; tvOS has arm64 and arm64e alone.
-/usr/bin/sed -E -e 's/, *arm64e?\.[a-z0-9]+-ios//g' -e 's/arm64e?-ios/arm64-tvos, arm64e-tvos/' \
-    "$iphoneos_iokit/IOKit.tbd" > "$tvos_frameworks/IOKit.framework/IOKit.tbd"
-if ! /usr/bin/grep -q 'arm64-tvos' "$tvos_frameworks/IOKit.framework/IOKit.tbd" ||
-    /usr/bin/grep -q -- '-ios[] ,]' "$tvos_frameworks/IOKit.framework/IOKit.tbd"; then
-    print -u2 -- "Could not target the iPhoneOS SDK's IOKit.tbd at tvOS"
-    exit 1
-fi
 build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
     -scheme vphoned -configuration "$configuration" \
     -sdk appletvos \
     -derivedDataPath "$root/.build/XcodeDaemon" CODE_SIGNING_ALLOWED=NO \
-    SUPPORTS_MACCATALYST=NO EFFECTIVE_PLATFORM_NAME=-appletvos \
-    FRAMEWORK_SEARCH_PATHS="$tvos_frameworks" build
+    SUPPORTS_MACCATALYST=NO EFFECTIVE_PLATFORM_NAME=-appletvos build
 
 build_project -project "$root/VPhoneExecutable/VPhoneEscalator/VPhoneEscalator.xcodeproj" \
     -scheme VPhoneEscalator -configuration "$configuration" \
@@ -216,7 +199,7 @@ fi
 "$root/scripts/stage-package-notices.zsh" "$resources/Licenses/packages" \
     "$root/VPhoneExecutable/VPhoneVirtualization/VPhoneVirtualization.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" "${BUILD_DIR:h:h}/SourcePackages" \
     "$root/VPhoneExecutable/VPhoneCommand/VPhoneCommand.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" "$root/.build/XcodeCommand/SourcePackages" \
-    "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" "$root/.build/XcodeDaemon/SourcePackages" \
+    "$daemon_lock" "$root/.build/XcodeDaemon/SourcePackages" \
     "$root/VPhoneExecutable/VPhoneCommand/VPhoneRestore/VPhoneRestore.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved" "$root/.build/XcodeRestore/SourcePackages"
 for component in MobileRecoveryCore MobileRestoreCore; do
     /bin/mkdir -p "$resources/Licenses/vendor/$component"

@@ -1,5 +1,11 @@
 # Patch Comparison: Regular / Development / Jailbreak / Experimental
 
+> **Guest app extension containers (2026-11-29).** The IcliKit 1.0.0 source
+> patch enumerates `.appex` bundles and checks their identifiers against the
+> owning app. XCTest bundles do not receive app extension containers. WDA and
+> vphoned both reported 120°, 0° and 180° on the iOS 27.1 Duo test VM.
+> [Build and guest results](Integration/duo_m5_20261030/UPSTREAM_DISPLAY_SYNC_20261104.md#webdriveragent)
+
 > **Duo virtual camera and AutoPhone (2026-11-19).** The guest camera publisher and consumer share a 256-byte frame header with a presentation UUID. The consumer records the copied frame in a 128-byte observation record. CamFix delivers QR metadata decoded from virtual camera frames to a configured metadata output. Host and component regressions passed. In-guest application delivery remains pending. [Interface and regression results](Integration/duo_m5_20261030/README.md#定位摄像头与二维码接口复核).
 
 > **DriverKit / execution-context validation (2026-11-16).** The target's live

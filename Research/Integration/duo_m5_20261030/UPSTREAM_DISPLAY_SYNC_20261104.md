@@ -126,3 +126,21 @@ SHA-256 全部与输入一致。证据见
 证据见 `.build/duo-display-acceptance/x1-ownership-fixed/legacy-evidence/`。
 所有写入均发生在导出文件的副本中；旧格式隔离副本已正常关机。
 此修复校正日志归属，不能自动补回旧版本已经误回滚的其他补丁指令。
+
+## WebDriverAgent
+
+2026-11-29 在 iOS 27.1 Duo 隔离副本上验证了 Appium v16.15.3 的官方 Runner。IcliKit 1.0.0 原先在收集 app extension 的容器标识符时也检查了 `.xctest` 包的标识符，导致预检拒绝该 Runner。修复将枚举限制为 `PlugIns/*.appex`，对每个 app extension 保留宿主标识符和点号前缀检查。独立 `vphoned` scheme 和完整 Bundle 均从锁定的依赖生成源码副本。保存在仓库中的构建回归验证 XCTest 包、合法 app extension 和标识符前缀不合法的 app extension 三种输入。
+
+完整 Debug Bundle 的 daemon 和单独构建的 daemon 分别在隔离副本上通过回归。每轮都核对了运行中 daemon 的哈希。`GET /status` 返回 HTTP 200 和 `ready=true`。三个请求的 POST 和 GET 均返回 HTTP 200。
+
+| 请求角度 | WDA 首次 GET | vphoned 首次回读 |
+| ---: | ---: | ---: |
+| 120° | 120° | 120° |
+| 0° | 0° | 0° |
+| 180° | 180° | 180° |
+
+两个构建各自的整机证据在 11 月 29 日工作树的 `.build/wda-hinge-20261129/trial.e9PP18/` 和 `.build/wda-hinge-20261129/standalone.dXghs1/trial.rCow2l/`。复验使用同一 VM 的 WDA 和 vphoned 回执。[铰链回归脚本](Regression/wda-hinge.zsh)
+
+## 宿主 Spotlight 快捷键
+
+2026-11-29 在 macOS 27.2（26B123）和 Core Bundle 2.18.0 上，用独立的 iOS 27.1 VM 测试了 ⌘Space。VM 窗口聚焦时，发键后三秒内宿主搜索面板未出现。VM 运行时切至宿主测试窗口，以及 VM 正常退出后聚焦宿主窗口，两次发键均打开了搜索面板。探针核对前台 PID、焦点窗口和可见搜索控件，未采集客体键盘事件。证据位于 11 月 29 日工作树的 `.build/spotlight-20261129/trial.D4qNvL/{running,exited}.log`。[快捷键回归探针](Regression/HostSpotlight.swift)

@@ -29,6 +29,7 @@
 /* Begin PBXFileReference section */
 		C10000000000000000000001 /* libVphonedNative.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libVphonedNative.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		C10000000000000000000002 /* vphoned */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = vphoned; sourceTree = BUILT_PRODUCTS_DIR; };
+		C10000000000000000000003 /* vphoned */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = vphoned; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -84,6 +85,18 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		C10000000000000000000082 /* vphoned */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C10000000000000000000094;
+			buildPhases = (
+				C100000000000000000000A5 /* Build vphoned */,
+			);
+			dependencies = ();
+			name = vphoned;
+			productName = vphoned;
+			productReference = C10000000000000000000002 /* vphoned */;
+			productType = "com.apple.product-type.tool";
+		};
 		C10000000000000000000081 /* VphonedNative */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = C10000000000000000000091 /* Build configuration list for PBXNativeTarget "VphonedNative" */;
@@ -103,9 +116,9 @@
 			productReference = C10000000000000000000001 /* libVphonedNative.a */;
 			productType = "com.apple.product-type.library.static";
 		};
-		C10000000000000000000082 /* vphoned */ = {
+		C10000000000000000000083 /* VPhoneDaemonExecutable */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = C10000000000000000000092 /* Build configuration list for PBXNativeTarget "vphoned" */;
+			buildConfigurationList = C10000000000000000000092 /* Build configuration list for PBXNativeTarget "VPhoneDaemonExecutable" */;
 			buildPhases = (
 				C100000000000000000000A4 /* Build Guest Signer */,
 				C100000000000000000000A2 /* Sources */,
@@ -119,7 +132,7 @@
 			fileSystemSynchronizedGroups = (
 				C10000000000000000000032 /* Daemon */,
 			);
-			name = vphoned;
+			name = VPhoneDaemonExecutable;
 			packageProductDependencies = (
 				C10000000000000000000061 /* IcliKit */,
 				C10000000000000000000062 /* NIOCore */,
@@ -129,7 +142,7 @@
 				C10000000000000000000068 /* IcliSystem */,
 			);
 			productName = vphoned;
-			productReference = C10000000000000000000002 /* vphoned */;
+			productReference = C10000000000000000000003 /* vphoned */;
 			productType = "com.apple.product-type.tool";
 		};
 /* End PBXNativeTarget section */
@@ -157,13 +170,27 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				C10000000000000000000081 /* VphonedNative */,
 				C10000000000000000000082 /* vphoned */,
+				C10000000000000000000081 /* VphonedNative */,
+				C10000000000000000000083 /* VPhoneDaemonExecutable */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		C100000000000000000000A5 /* Build vphoned */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Build vphoned";
+			outputPaths = ("$(TARGET_BUILD_DIR)/vphoned",);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/zsh;
+			showEnvVarsInLog = 0;
+			shellScript = "\"$SRCROOT/Dependencies/BuildDaemon.zsh\"\n";
+		};
 		C100000000000000000000A4 /* Build Guest Signer */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -270,7 +297,7 @@
 					"-weak_framework",
 					Vision,
 				);
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = vphoned;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos appletvos";
 				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../.build/XcodeSignGuest-$(CONFIGURATION)/Build/Products/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)";
@@ -293,7 +320,7 @@
 					"-weak_framework",
 					Vision,
 				);
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = vphoned;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos appletvos";
 				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/../.build/XcodeSignGuest-$(CONFIGURATION)/Build/Products/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)";
@@ -328,9 +355,32 @@
 			};
 			name = Release;
 		};
+		C100000000000000000000B7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+			};
+			name = Debug;
+		};
+		C100000000000000000000B8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		C10000000000000000000094 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C100000000000000000000B7 /* Debug */,
+				C100000000000000000000B8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		C10000000000000000000091 /* Build configuration list for PBXNativeTarget "VphonedNative" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -340,7 +390,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		C10000000000000000000092 /* Build configuration list for PBXNativeTarget "vphoned" */ = {
+		C10000000000000000000092 /* Build configuration list for PBXNativeTarget "VPhoneDaemonExecutable" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				C100000000000000000000B3 /* Debug */,

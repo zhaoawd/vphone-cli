@@ -1,0 +1,158 @@
+diff --git a/Sources/IcliKit/Apps/ContainerAppExtensions.swift b/Sources/IcliKit/Apps/ContainerAppExtensions.swift
+new file mode 100644
+index 0000000..7aaabcb
+--- /dev/null
++++ b/Sources/IcliKit/Apps/ContainerAppExtensions.swift
+@@ -0,0 +1,24 @@
++import Foundation
++
++struct InvalidExtensionIdentifier: Error {
++    let bundleID: String
++}
++
++/// The app's PlugIns/*.appex bundles that name an executable. Plug-in
++/// identifiers must extend the app's, so their data containers are the app's own.
++func containerAppExtensionIDs(of app: String, owner: String) throws -> [String] {
++    let directory = app + "/PlugIns"
++    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
++    return try names.sorted().compactMap { name in
++        guard name.hasSuffix(".appex") else { return nil }
++        let path = directory + "/" + name
++        guard let info = NSDictionary(contentsOfFile: path + "/Info.plist"),
++              let bundleID = info["CFBundleIdentifier"] as? String,
++              let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty, !executable.contains("/"),
++              FileManager.default.fileExists(atPath: path + "/" + executable) else { return nil }
++        guard bundleID.hasPrefix(owner + ".") else {
++            throw InvalidExtensionIdentifier(bundleID: bundleID)
++        }
++        return bundleID
++    }
++}
+diff --git a/Sources/IcliKit/Apps/ContainerInstallation.swift b/Sources/IcliKit/Apps/ContainerInstallation.swift
+index 88f7fff..5bfcd7b 100644
+--- a/Sources/IcliKit/Apps/ContainerInstallation.swift
++++ b/Sources/IcliKit/Apps/ContainerInstallation.swift
+@@ -14,12 +14,6 @@ public enum AppRegistrationType: String, CaseIterable {
+ private let containerMarker = "_icli"
+ private let managedMarkers = [containerMarker, "_VPhone", "_TrollStore", "_TrollStoreLite"]
+
+-private struct PlugIn {
+-    let path: String
+-    let bundleID: String
+-    let executable: String
+-}
+-
+ private func destroyContainer(_ kind: String, _ identifier: String) throws -> [String: Any] {
+     try decodeBridgeJSON(takeCString(icli_container_destroy_json(kind, identifier)), "container response")
+ }
+@@ -33,24 +27,6 @@ private func appBundle(in bundleContainer: String) -> String? {
+     return names.sorted().first { $0.hasSuffix(".app") && !$0.hasPrefix("._") }.map { bundleContainer + "/" + $0 }
+ }
+
+-/// The app's PlugIns/*.appex bundles that name an executable. Plug-in
+-/// identifiers must extend the app's, so their data containers are the app's own.
+-private func appPlugIns(of app: String, owner: String) throws -> [PlugIn] {
+-    let directory = app + "/PlugIns"
+-    let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+-    return try names.sorted().compactMap { name in
+-        let path = directory + "/" + name
+-        guard let info = NSDictionary(contentsOfFile: path + "/Info.plist"),
+-              let bundleID = info["CFBundleIdentifier"] as? String,
+-              let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty, !executable.contains("/"),
+-              FileManager.default.fileExists(atPath: path + "/" + executable) else { return nil }
+-        guard bundleID.hasPrefix(owner + ".") else {
+-            throw IcliError.failed("plug-in \(bundleID) does not extend the app identifier \(owner)")
+-        }
+-        return PlugIn(path: path, bundleID: bundleID, executable: executable)
+-    }
+-}
+-
+ /// installd's ownership and modes: _installd owns everything, directories
+ /// and Mach-O files are 0755 and other files 0644.
+ private func fixPermissions(_ app: String) throws {
+@@ -142,7 +118,11 @@ public func installIPAInContainer(
+     let bundleID = staged.bundleID
+     // Refuses a plug-in that does not extend the app's identifier before
+     // anything is changed; registration reads them from the installed copy.
+-    _ = try appPlugIns(of: staged.app, owner: bundleID)
++    do {
++        _ = try containerAppExtensionIDs(of: staged.app, owner: bundleID)
++    } catch let error as InvalidExtensionIdentifier {
++        throw IcliError.failed("plug-in \(error.bundleID) does not extend the app identifier \(bundleID)")
++    }
+     let existingContainer = try container("app", bundleID, create: false)["path"] as? String
+     let previous = existingContainer.flatMap(appBundle(in:))
+     if let existingContainer, previous != nil, !isManaged(existingContainer) {
+@@ -236,7 +216,7 @@ func uninstallContainerApp(_ bundleID: String) throws -> [String: Any]? {
+           isManaged(bundleContainer) else { return nil }
+     guard geteuid() == 0 else { throw IcliError.failed("removing an app icli installed in a container requires root") }
+     let app = appBundle(in: bundleContainer)
+-    let plugIns = app.flatMap { try? appPlugIns(of: $0, owner: bundleID) } ?? []
++    let plugInIDs = app.flatMap { try? containerAppExtensionIDs(of: $0, owner: bundleID) } ?? []
+     if (try? appInfo(bundleID)) != nil {
+         _ = try killApp(bundleID, force: true)
+     }
+@@ -244,7 +224,7 @@ func uninstallContainerApp(_ bundleID: String) throws -> [String: Any]? {
+         _ = try unregisterApp(app, force: true)
+     }
+     var removed: [String] = []
+-    for (kind, identifier) in plugIns.map({ ("plugin", $0.bundleID) }) + [("data", bundleID), ("app", bundleID)] {
++    for (kind, identifier) in plugInIDs.map({ ("plugin", $0) }) + [("data", bundleID), ("app", bundleID)] {
+         if let path = try destroyContainer(kind, identifier)["path"] as? String {
+             removed.append(path)
+         }
+diff --git a/Tests/ContainerAppExtensions/main.swift b/Tests/ContainerAppExtensions/main.swift
+new file mode 100644
+index 0000000..edeb19a
+--- /dev/null
++++ b/Tests/ContainerAppExtensions/main.swift
+@@ -0,0 +1,35 @@
++import Foundation
++
++enum Failure: Error { case mismatch(String) }
++
++let manager = FileManager.default
++let app = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++try manager.createDirectory(at: app, withIntermediateDirectories: true)
++defer { try? manager.removeItem(at: app) }
++let owner = "example.Runner.xctrunner"
++
++func bundle(_ name: String, id: String) throws {
++    let url = app.appendingPathComponent("PlugIns").appendingPathComponent(name)
++    try manager.createDirectory(at: url, withIntermediateDirectories: true)
++    var info: [String: Any] = ["CFBundleIdentifier": id, "CFBundleExecutable": "Fixture"]
++    if name.hasSuffix(".appex") {
++        info["NSExtension"] = ["NSExtensionPointIdentifier": "com.apple.share-services"]
++    }
++    let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
++    try plist.write(to: url.appendingPathComponent("Info.plist"))
++    try Data().write(to: url.appendingPathComponent("Fixture"))
++}
++
++try bundle("Share.appex", id: owner + ".Share")
++try bundle("Runner.xctest", id: "example.Runner")
++guard try containerAppExtensionIDs(of: app.path, owner: owner) == [owner + ".Share"] else {
++    throw Failure.mismatch("Only the owned app extension should have a plug-in container")
++}
++try bundle("Foreign.appex", id: owner + "Other.Share")
++do {
++    _ = try containerAppExtensionIDs(of: app.path, owner: owner)
++    throw Failure.mismatch("An extension outside the dotted owner prefix was accepted")
++} catch let error as InvalidExtensionIdentifier {
++    guard error.bundleID == owner + "Other.Share" else { throw error }
++}
++print("PASS: XCTest bundle excluded, owned extension listed, foreign extension rejected")
+diff --git a/scripts/test-container-app-extensions.sh b/scripts/test-container-app-extensions.sh
+new file mode 100755
+index 0000000..fe69dcc
+--- /dev/null
++++ b/scripts/test-container-app-extensions.sh
+@@ -0,0 +1,8 @@
++#!/bin/sh
++set -eu
++cd "$(dirname "$0")/.."
++work=$(mktemp -d)
++trap 'rm -rf "$work"' EXIT
++xcrun swiftc -module-cache-path "$work/modules" Sources/IcliKit/Apps/ContainerAppExtensions.swift \
++    Tests/ContainerAppExtensions/main.swift -o "$work/test"
++"$work/test"

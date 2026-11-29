@@ -68,6 +68,9 @@ jobs:
       - name: Active point geometry regressions
         run: zsh VPhoneDaemon/Tests/run-point-geometry-tests.sh --icli .build/XcodeBundle/SourcePackages/checkouts/icli
 
+      - name: Standalone vphoned build and container app extension regression
+        run: zsh VPhoneDaemon/Tests/run-standalone-build-tests.zsh "$RUNNER_TEMP/vphoned-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
       # Quiet mode hides unannotated build-phase output, including the reason
       # a script phase failed. Keep the full log for that case.
       - name: Show raw build log
