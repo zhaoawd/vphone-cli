@@ -49,7 +49,7 @@
 | Safari 网页 | 使用客体所在的 VM 网桥提供临时 HTTP 页面。两轮客户端测试均从服务端收到与测试路径和查询参数完全相同的请求，并在客体辅助功能树读到测试标题。另一次已保存的回归使用每轮随机的页面标记，验证了同样的结果。 |
 | 地图 URL | LaunchServices 对 `baidumap`、`iosamap` 和 `amapuri` 均返回 0 个处理程序。三个 URL 的 `shell.exec` 均返回非零退出码，客户端报告 `StepFailure`，测试应用仍在前台。地图应用内路线和取餐页的成功路径待安装相应应用后验证。 |
 | 身份和显示偏好 | 三项 shell 只读探测退出码均为 0。客体 UID 为 0，回读 daemon PID 121、摘要与启动 UUID 与 `device.info` 一致。渲染环境探针返回 `UICTContentSizeCategoryL`、`bold_text=false`。 |
-| 客户端前台判定问题 | 锁屏时，Duo 返回 `bundle_id=com.apple.springboard, pid=0, verified=false, source=unavailable`，客户端 `ForegroundKeeper._foreground_bundle` 却返回 SpringBoard 标识作为可用观测。一次网页切换中也采集到该未确认响应，随后辅助功能树已能读到网页标题。建议调用方将明确未验证的响应送入已有降级分支，保留旧协议中有可信来源但没有 `verified` 字段的处理。 |
+| 客户端前台判定 | 锁屏时，Duo 返回 `bundle_id=com.apple.springboard, pid=0, verified=false, source=unavailable`。客户端 `6a7a2741a` 将该响应当作有效的前台读数。一次网页切换中也采集到该未确认响应，随后辅助功能树已能读到网页标题。修复后的回归结果见下文。 |
 
 可在同一隔离机、持有设备锁时运行下列回归。参数依次为套接字、预期 UDID 和客体所在网桥的宿主 IPv4 地址。回归会恢复锁屏并核对状态。[整机回归](Regression/autophone-foreground-live.mjs)
 
@@ -57,4 +57,12 @@
 node Research/Integration/duo_m5_20261030/Regression/autophone-foreground-live.mjs "$VPHONE_SOCK" "$EXPECTED_UDID" "$VM_BRIDGE_IP"
 ```
 
-客户端运行 `pytest -q tests/test_foreground_keeper.py tests/test_state_driver_foreground_activation.py`，67 项通过。此次实测发现的未确认响应不在原用例中。分项日志保存在正式工作树 `.build/duo-foreground-live-20261130/`。
+修复前客户端前台保活和激活测试共 67 项通过，原用例未覆盖锁屏响应。补入该响应后，在旧实现上复现了误判。AutoPhone 提交 `c2697606c` 将来源不可用或明确未验证的读数送入已有降级分支。旧协议返回已知来源且省略 `verified` 时仍可识别前台应用。
+
+隔离 Duo 上，修复后的客户端在锁屏时拒绝了 SpringBoard 占位值。解锁并打开测试应用后，客户端读到 `com.autophone.foodorderingdemo.v2`，与客体返回的 `pid=679, source=runningboard, verified=true` 一致。恢复锁屏后回读 `locked=true, screen_off=true`，客户端再次拒绝占位值。分项证据保存在正式工作树 `.build/duo-foreground-live-20261130/keeper-fixed-live.jsonl`。
+
+在 AutoPhone 工作树运行以下命令，94 项通过。覆盖前台保活、状态驱动激活、API 冒烟和入口边界。结果见同一证据目录的 `keeper-final.log`。
+
+```sh
+pytest -q -p no:cacheprovider tests/test_foreground_keeper.py tests/test_state_driver_foreground_activation.py tests/test_api_smoke_flows.py tests/test_entrypoint_boundaries.py -m 'not live_device and not live_frida'
+```
