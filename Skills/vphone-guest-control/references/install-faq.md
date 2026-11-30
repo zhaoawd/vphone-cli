@@ -2,29 +2,25 @@
 
 These come from the repository's issue tracker (`Lakr233/vphone-cli`). Each
 entry gives the symptom the user reports, the cause, and the fix. Match on the
-symptom, apply the fix, and say which issue it was. Issue numbers are for
-`gh issue view <n>`.
+symptom and apply the fix. Issue numbers are for `gh issue view <n>`.
 
 ## Contents
 
 - Launchpad will not open, or Developer Tools access keeps switching off
 - Host checks fail
 - The host cannot run vphone at all
-- Bundle and Launchpad versions
 - Creating a machine
 - After the machine exists
-- Not an install problem
 
 ## Launchpad will not open, or Developer Tools access keeps switching off
 
 **"vphone-launchpad is damaged and can't be opened"** (#527). The user
-downloaded a Launchpad zip that is not notarized. Releases 2.1.3 to 2.1.7 and
-2.2.1 are not notarized; the current list is in `Documents/en/get-started/downloads.md`.
-Fix: download `vphone-launchpad-<version>-notarized.zip` for a notarized version
-of the **same series** as the bundle they want, and update the bundle to match
-(2.1.2 with bundle 2.1.5 was the answer in #527). A non-notarized zip can still
-be opened once via System Settings > Privacy & Security > **Open Anyway**, but
-see the next entry before recommending it.
+downloaded a Launchpad zip that is not notarized. Download
+`vphone-launchpad-<version>-notarized.zip` for a notarized version of the same
+series as the bundle they want (the list is in
+`Documents/en/get-started/downloads.md`). The plain zip can be opened once via
+System Settings > Privacy & Security > **Open Anyway**, but see the next entry
+before recommending it.
 
 **Developer Tools access turns itself off again after the user enables it**
 (#540, also "Failed to get developer tools access" on macOS 27). Cause: macOS's

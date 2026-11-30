@@ -167,10 +167,9 @@ vphone-launchpad-cli guest pull myphone /private/var/mobile/Library/Logs/x.log .
 The mode follows the Mac file (`--mode 755` to set it), so an executable
 stays executable. Paths are real-root paths, so a roothide file goes under the
 absolute `.jbroot-<hex>` path from `bootstrap.inspect`, not `/var/jb`. It needs
-a Core Bundle that has `push` on `vphone.sock`; an older one says it cannot
-copy files. There, `files.write` takes only small files (one 1 MiB JSON line,
-no append), and larger ones go through ssh: `scp -P 2222` into the jbroot's
-`/tmp`, then `mv` to `/rootfs/private/var/tmp/`.
+a Core Bundle that has `push` on `vphone.sock`. On an older one, use
+`files.write` for small files (size limit in [rpc-methods](rpc-methods.md)) and
+ssh for larger ones.
 
 ## Installing a `.deb`
 

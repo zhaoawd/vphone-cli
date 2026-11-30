@@ -84,7 +84,7 @@ terminal at all. See "Scripting sessions" in
 Success is `{"ok":true}`, with `result` for `rpc`, `path` for `screenshot`, and
 `image` when a screen is attached. Failure is `{"ok":false,"error":"…"}`.
 
-- `image` is a **small color JPEG, base64**: the screen at a third of its
+- `image` is a **small color JPEG, base64**: the screen at reduced
   size and low quality, meant for a quick "did something change" glance. It is
   not the real screen. For anything you must read (small text, exact colors,
   layout), take a `screenshot` to a file and open the file, or use
@@ -92,13 +92,12 @@ Success is `{"ok":true}`, with `result` for `rpc`, `path` for `screenshot`, and
 - `tap`, `swipe`, `key` and `type` attach one by default, 500 ms after the
   action. Add `"screen":false` to skip it; add `"delay":<ms>` for slow
   animations. `rpc` attaches none unless `"screen":true` (CLI: `guest rpc … --screen`).
-- Inputs on the socket are serialized by the host, so a quick series of
-  `tap` calls keeps its order. Wait for the reply before issuing the next.
+- Inputs are serialized by the host; wait for each reply before the next.
 
 ## Coordinates
 
 The socket's `tap` and `swipe` take **pixel coordinates of the screen**, the
-`screen.screenshot` size (1179×2556 on a new iPhone17,3; origin top left).
+size `screen.screenshot` reports (origin top left).
 The vphoned methods `input.tap`, `input.swipe` (`from`/`to` `[x,y]` pairs) and
 friends take **screen points**, as `device.screen` reports. Do not mix the two
 in one script. When you do not know where a control is, do not guess: call
@@ -129,8 +128,6 @@ paste for long or non-ASCII text.
   toggle. Check with `ping`, then `screenshot` to a file and look at it.
   A machine with `vm config <name> --unlock-at-startup on` (run through
   `vphone-launchpad-cli exec`) is unlocked by the host each time it starts.
-- **Home:** `{"t":"key","name":"home"}`; **power** wakes or locks.
 - **Open an app without hunting for its icon:** `apps.launch` with the bundle id.
 - **Scroll a list:** swipe from lower to upper y, e.g. 2600 → 1400 at x 645.
-- **Retry on flaps:** `guest not connected` (shown as `客体代理未连接` in the
-  app) means the guest connection dropped mid-call. Wait a second and repeat; see [troubleshooting](troubleshooting.md).
+- **Retry on flaps:** see `guest not connected` in [troubleshooting](troubleshooting.md).
