@@ -257,6 +257,33 @@ node Research/Integration/duo_m5_20261030/Regression/f5-postflight-study.mjs .bu
 
 上节重放脚本校验上述 7 张原生 PNG 的 SHA-256、渲染前后显示器标识及其完整时间区间，并断言宿主倒退、遮罩观测顺序、刷新轮恢复与撤罩的先后关系。数字标注来自图像判读。重放输出保存于 `.build/f5-postflight-id/layer-timing.jsonl`。本次复核未新增冷启动样本，实验 Bundle 的宿主预检仍报告 AMFI 拒绝启动。仍缺同一构建上的第二轮刷新和第二轮对照。
 
+### 已有两轮的主屏幕扫描与持帧取证
+
+固定实验 FoldDisplay 摘要，用 `f5-duo-merge-gate.mjs --diagnose-round --expected-fold-hash` 对两份完整录像分别重放。主屏幕判据为同帧识别至少三个应用标签，阳性对照来自同一录像中 Safari 打开前的主屏幕。扫描从展开请求前最后一帧持续至展开稳定后的面板回读，范围包含上节用于计数的短窗口。
+
+| 第二次展开 | 倒退 | 最长计数停留 | 主屏幕检出 / 扫描帧 | 同轮阳性对照命中帧 |
+| --- | --- | --- | --- | ---: |
+| `ref1` 对照 | 219 → 217 | 1,035 ms | 0 / 163 | 15 |
+| `live1` 刷新 | 未检出 | 1,768 ms | 0 / 165 | 18 |
+
+各轮三次展开的主屏幕扫描分别为 0/497 和 0/467。完整回执为 `.build/f5-postflight-id/home-ref1.json` 和 `home-live1.json`。第二次展开的严格连续性检查在对照轮仍报告 `source_update_unverified`，刷新轮通过。中断的 `live2` 录像可读文件长度为 33,521,434 字节，`ffprobe` 报 `moov atom not found`，缺少正式收尾回执。实验 Bundle 本次宿主预检仍返回 1，AMFI 拒绝 CDHash `4eef5cb9513d6911e5b0ec65e4007ee46e7089d1`。第二轮刷新与第二轮对照仍待实测。
+
+`ref1` 第二次展开的 17 条 `inner_hold_page` 回执交替使用 IOSurface 29、46、43，全部为 `max_rgb=212`。只有外屏提交保存了 12×12 RGB 采样。缓冲区标识会复用，现有数据无法重建这些内屏提交的页码，首个 217 的来源仍未查明。
+
+来源诊断现可在同一条 `inner_hold_page` 回执中保存已提交表面的 256×256 PNG。它沿用稀疏 B 组图层探针，仅在目标世代、原有表面的只读锁内复制采样点，解锁后编码。单独的诊断构建使用 `InnerWindowTreeProbe/HeldPageSample.h` 和 `held-page-pixels.diff`，基线为已应用 `sparse-layer-pixels.diff` 的稀疏实验源码，FoldDisplay 测试目标需链接 ImageIO。增加像素采样及编码可能影响时序，该诊断构建单独复现来源。补齐刷新对照仍使用原实验构建。
+
+重放工具 `f5-opening-layer-pixels.mjs` 的 `--require-held-pages` 参数要求原始提交日志与回执一致，所有内屏提交都包含图像并可读出计数。输出 `aligned.json` 按同轮 PTS 列出持帧、遮罩、门户、内屏原生截图和宿主录像。已通过 iPhoneOS arm64e 源码语法检查；用七张真实归档截图在宿主验证缩略图，每张解码后的 65,536 个采样点与原图对应像素一致。旧 208 → 207 及 204 → 203 录像的回归仍通过，要求持帧像素时旧归档按预期被拒绝。独立的合成回执测试读回 15/15 个已知计数。以上验证覆盖采样和重放，尚无该诊断构建的客体提交图像。
+
+宿主图像回归覆盖带行填充的 BGRA 数据、无效行长度和存储长度、提交后的缓冲区复用及 PNG 往返解码。可在工作树根目录重放。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror \
+  -framework Foundation -framework CoreGraphics -framework ImageIO \
+  "$reg/InnerWindowTreeProbe/test-held-page-sample.m" -o .build/test-held-page-sample
+.build/test-held-page-sample
+```
+
 ### 独立环境
 | 独立项目 | 本轮验证及剩余条件 |
 | --- | --- |

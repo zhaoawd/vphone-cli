@@ -4,8 +4,9 @@ import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const [roundArg, reader, outArg] = process.argv.slice(2);
-if (!outArg) throw Error('Expected <round> <compiled F5AnimationFrames or --fixture-glyphs> <new output directory>');
+const [roundArg, reader, outArg, option] = process.argv.slice(2);
+assert.ok(option === undefined || option === '--require-held-pages');
+if (!outArg) throw Error('Expected <round> <compiled F5AnimationFrames or --fixture-glyphs> <new output directory> [--require-held-pages]');
 const round = path.resolve(roundArg), out = path.resolve(outArg);
 const read = file => JSON.parse(fs.readFileSync(path.join(round, file)));
 const name = '0-2-open';
@@ -63,6 +64,37 @@ const layers = rows.map(({png, ...r}) => {
     if (file) assert.ok(images.has(file));
     return {...r, file, pts:pts(r.viewStart || r.start,r.end)};
 });
+// Each image is copied from the surface passed with this submission. A reused
+// surface ID or a nearby independent screenshot cannot identify its contents.
+const submissions = trial.events.filter(e => e.event === 'inner_hold_page' &&
+    e.pid === owners[0].pid && e.generation === generation && e.boot_session_uuid === boot);
+const rawPages = log.toString().split('\n').flatMap(line => {
+    const marker = '[DEBUG-f5-hold] ', index = line.indexOf(marker);
+    if (index < 0 || !line.includes('"inner_hold_page"')) return [];
+    const event = JSON.parse(line.slice(index + marker.length));
+    return event.event === 'inner_hold_page' && event.generation === generation &&
+        event.pid === owners[0].pid && event.boot_session_uuid === boot ? [event] : [];
+});
+const pageEvidence = e => [e.guest_uptime_before,e.guest_uptime_after,e.surface_id,e.held_page_png];
+assert.deepEqual(submissions.map(pageEvidence),rawPages.map(pageEvidence),
+    'Submitted pages disagree with the original log');
+if (option === '--require-held-pages') {
+    assert.ok(submissions.length && submissions.every(e => e.grid_valid && e.held_page_png),
+        'Missing submitted page pixels for this opening');
+}
+const held = submissions.map((e,index) => {
+    let file = null;
+    if (e.held_page_png) {
+        const png = Buffer.from(e.held_page_png,'base64');
+        assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+        assert.equal(png.readUInt32BE(16),256);
+        assert.equal(png.readUInt32BE(20),256);
+        file = 'held-'+index+'.png';
+        fs.writeFileSync(path.join(out,file),png);
+        images.add(file);
+    }
+    return {file,surfaceID:e.surface_id,pts:pts(e.guest_uptime_before,e.guest_uptime_after)};
+});
 const dir = 'motion/samples/'+name;
 const inner = read(dir+'/guest-samples.json').filter(({file,metadata:m}) => file && m.available &&
     m.source.display_id === 7 && m.source_after?.display_id === 7 &&
@@ -82,17 +114,21 @@ const decoded = reader === '--fixture-glyphs'
     : JSON.parse(execFileSync(reader,[round,'--report',spec,...files],{encoding:'utf8'}));
 const ticks = new Map(decoded.references.map(r=>[r.source,r.tick]));
 for (const r of layers) r.tick = r.success ? (ticks.get(r.file) ?? null) : null;
-for (const r of inner) r.tick = ticks.get(r.file) ?? null;
+for (const r of [...inner, ...held]) r.tick = ticks.get(r.file) ?? null;
 const movie = decoded.intervals[0].samples.filter(s=>s.source === 'movie');
 assert.deepEqual(movie.map(s=>s.pts),times.map(f=>f.pts));
 const reversals = movie.flatMap((r,i) => i && r.pts >= requestMoviePTS && Number.isInteger(r.tick) &&
     Number.isInteger(movie[i-1].tick) && r.tick < movie[i-1].tick ? [{previous:movie[i-1], current:r}] : []);
 const output = {boot,reader:reader==='--fixture-glyphs'?'labelled glyphs and green bar (boot-specific counters only)':'Vision and green bar',foldDisplaySHA256:hash,generation,trial:name,requestMoviePTS,clockUncertaintyMs:trial.clockOffset.uncertaintyMs,
-    reversals, layers, inner, movie};
+    reversals, layers, inner, held, movie};
 fs.writeFileSync(path.join(out,'aligned.json'), JSON.stringify(output,null,2)+'\n');
 console.log(JSON.stringify({boot,generation,reversals,readableMovie:movie.filter(r=>r.tick!=null).length,
+    heldSubmissions:held.length,readableHeld:held.filter(r=>r.tick!=null).length,
     readableInner:inner.filter(r=>r.tick!=null).length,roles:['mask','portal'].map(role=>{
         const samples=layers.filter(r=>r.role===role);
         return {role,samples:samples.length,images:new Set(samples.map(r=>r.file).filter(Boolean)).size,
             readable:samples.filter(r=>r.tick!=null && r.success).length};
     })},null,2));
+
+if (option === '--require-held-pages')
+    assert.ok(held.every(r => Number.isInteger(r.tick)), 'Unreadable submitted counter; see aligned.json');

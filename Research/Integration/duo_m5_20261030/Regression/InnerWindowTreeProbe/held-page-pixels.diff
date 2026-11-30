@@ -1,0 +1,30 @@
+--- a/FoldDisplay/FoldDisplayTree.h
++++ b/FoldDisplay/FoldDisplayTree.h
+@@ -4,0 +5 @@
++BOOL vpTreeCollectsHeldPage(unsigned long generation);
+--- a/FoldDisplay/FoldDisplayTree.m
++++ b/FoldDisplay/FoldDisplayTree.m
+@@ -7 +7 @@
+-static unsigned long active;
++static _Atomic unsigned long active;
+@@ -165,0 +166,4 @@
++
++BOOL vpTreeCollectsHeldPage(unsigned long generation) {
++    return generation && atomic_load(&active) == generation;
++}
+--- a/FoldDisplay/FoldDisplayTrace.m
++++ b/FoldDisplay/FoldDisplayTrace.m
+@@ -3,0 +4 @@
++#import "HeldPageSample.h"
+@@ -35,0 +37,3 @@
++        NSData *heldPage = nil;
++        BOOL collectHeld = [event isEqualToString:@"inner_hold_page"] &&
++            vpTreeCollectsHeldPage([fields[@"generation"] unsignedLongValue]);
+@@ -65,0 +70,2 @@
++                if (collectHeld && samples.valid)
++                    heldPage = vpCopyHeldPage(base(surface), width(surface), height(surface), stride(surface), bytes(surface));
+@@ -77,0 +84,4 @@
++        if (collectHeld) {
++            NSData *png = vpHeldPagePNG(heldPage);
++            if (png) row[@"held_page_png"] = [png base64EncodedStringWithOptions:0];
++        }
