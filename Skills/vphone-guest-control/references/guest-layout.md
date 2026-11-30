@@ -43,7 +43,9 @@ vphone-launchpad-cli guest rpc myphone device.info     # see the layout fields b
 the host-guest protocol; read them as they are. Both null means there is no
 bootstrap yet (a read-only `/` is not evidence of a rootful one).
 
-Prefer **roothide** for new work. The standalone create command refuses the rootless layout on guests that use tvOS, including HomePod.
+Use **roothide** for an iPhone Duo. Standalone creation refuses rootless on
+tvOS-based guests, including HomePod. On visionOS the guest installer accepts
+only rootless.
 
 ## Installing the bootstrap
 
@@ -54,9 +56,11 @@ manager needs. The VM window, the guest API and standalone CLI creation support 
   the sheet. Holding Option shows **Install Bootstrap from File…** (a local
   Irisin `.deb`). The item is enabled only when vphoned advertises
   `bootstrap_install`.
-- **During creation:** standalone `vphone-cli vm create` accepts a bootstrap layout
-  for the first boot. It rejects that option with `--skip-first-boot`. Launchpad's
-  create command has no bootstrap option.
+- **During creation:** standalone `vphone-cli vm create <name> --bootstrap roothide`
+  installs Irisin during first boot, then requests `owngoal-bootstrap-vphone`.
+  `--skip-first-boot` is incompatible. When firmware selection would prompt,
+  run in a terminal or supply both IPSW sources. Launchpad's `vm create` has no
+  bootstrap option. Use the VM menu or guest RPC on a Launchpad machine.
 - **Over RPC:**
 
   ```sh
@@ -94,11 +98,18 @@ they are repaired at every vphoned start.
 
 ## First package install
 
-Duo supports the first package install through Irisin or the `bootstrap.packages`
-RPC on a guest with an installed bootstrap. If the CLI times out, the guest can
-still be working. Poll `bootstrap.status` and check for the `packages` field
-before interpreting `phase` as `completed` or `failed`. A completed status
-without that field can belong to the preceding Irisin install.
+After `bootstrap.install` completes, request Irisin's first package installation:
+
+```sh
+vphone-launchpad-cli guest rpc myphone bootstrap.packages
+```
+
+This installs `owngoal-bootstrap-vphone` from Irisin's recommended repositories.
+On tvOS the reply contains an empty `packages` array and `skipped` because
+Irisin has no `irisin-cli` there. If a Duo call times out, poll `bootstrap.status`
+before retrying. For the Irisin stage, read `phase` when `packages` is absent.
+For the package stage, read `phase` when `packages` is present. A terminal phase
+is `completed` or `failed`.
 
 To install the first package in Irisin:
 
@@ -116,7 +127,8 @@ installs can fail partway. After the first pass, install further packages
 normally. If the first pass fails, do not repair it in place:
 **Apps > Uninstall Bootstrap…**, then start over.
 
-For the manual flow, check Irisin’s progress on the guest screen.
+In the manual flow, use `ui.tree` and `ui.tap_element` for Irisin controls and
+check progress on a screenshot.
 
 ## Inspecting and removing it
 

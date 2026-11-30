@@ -99,6 +99,18 @@
         "Stops and reports after at most 5 retries",
         "Treats the error as a connection flap or a guest still booting, not as a failed call"
       ]
+    },
+    {
+      "id": 9,
+      "prompt": "I opened my Duo from the cover to the inner screen. The saved screenshot has a different size from the host input viewport. How do I identify the screen and tap a control? Show the checks without running them.",
+      "expected_output": "Checks the host geometry and the current panel's screenshot metadata after the fold. Uses a guest UI selector or coordinates in the matching units.",
+      "files": [],
+      "assertions": [
+        "Reads display.geometry through guest send for host input viewport pixels",
+        "Checks result.screen.display_id and the dimensions from a fresh screenshot",
+        "Uses ui.tap_element or verified guest points for input.tap, or coordinates in the host input viewport for a socket tap",
+        "Does not reuse pixels from the cover screen or a compact preview as inner-screen input coordinates"
+      ]
     }
   ]
 }

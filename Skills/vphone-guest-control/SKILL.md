@@ -15,9 +15,11 @@ Virtualization.framework. Two pieces matter to you:
 
 Use `vphone-launchpad-cli` for everything. The app does the privileged and
 signed work for you; a second route (sudo, a copy of `vphone-cli`) either lacks
-the entitlements or bypasses the checks the app records. `devicectl` is a
-different problem: `xcrun devicectl device install app` times out against
-these guests; install apps as in [rpc-methods](references/rpc-methods.md#installing-an-app).
+the entitlements or bypasses the checks the app records.
+
+On Duo, `devicectl device install app` and `devicectl device process launch`
+time out. Launch installed apps with `apps.launch`. Choose the installation
+route in [rpc-methods](references/rpc-methods.md#installing-an-app).
 
 ## How a session should go
 
@@ -41,7 +43,7 @@ these guests; install apps as in [rpc-methods](references/rpc-methods.md#install
    | Install Launchpad or a bundle, host requirements, series matching | [references/install.md](references/install.md) |
    | An install step failed: "damaged", Developer Tools access turns off, several macOS installations, `zsh: killed`, not Apple silicon | [references/install-faq.md](references/install-faq.md) |
    | Create, start, stop, retry, update a machine, change its Core Bundle | [references/machines.md](references/machines.md) |
-   | Tap, swipe, key, screenshot, anything on `vphone.sock` | [references/guest-socket.md](references/guest-socket.md) |
+   | Tap, swipe, key, active inner or cover screen, host socket requests | [references/guest-socket.md](references/guest-socket.md) |
    | Call a vphoned method: apps, files, logs, UI tree, processes | [references/rpc-methods.md](references/rpc-methods.md) |
    | Installing an IPA | [references/rpc-methods.md](references/rpc-methods.md#installing-an-app) |
    | roothide vs rootless, installing the bootstrap, ssh, `/rootfs`, handing files to vphoned, `.deb` | [references/guest-layout.md](references/guest-layout.md) |

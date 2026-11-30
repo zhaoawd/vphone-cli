@@ -32,15 +32,20 @@ not there yet.
 | `{"t":"swipe","x1":645,"y1":2600,"x2":645,"y2":1400,"ms":300}` | Swipe; `ms` defaults to 300 |
 | `{"t":"key","name":"home"}` | `home`, `power`, `volup`, `voldown`, `side` (an Apple Watch's side button, consumer 0x95) are hardware HID keys. Any other name (`return`, `cmd+v`) goes to vphoned `input.key` |
 | `{"t":"type","text":"Hello"}` | Sets the **guest clipboard**; it does not type |
-| `{"t":"hostkey","keys":"ctrl+space"}` | Sends a Mac key combination to the VM window. Requires a windowed launch. |
-| `{"t":"network"}` | Reads the VM network status. Include `"link":"down"` or `"link":"up"` to disconnect or reconnect the virtual network interface. |
+| `{"t":"hostkey","keys":"ctrl+space"}` | Sends Mac key events to the VM window, including combinations, `fn`, `esc` and `vk:0x66`. Requires a windowed launch. |
+| `{"t":"network"}` | Reports `device` and, when available, `configured`, `mac`, `guest_ipv4` and `link`. `"link":"down"` or `"link":"up"` changes the live connection for this launch. |
 | `{"t":"pause"}`, `{"t":"resume"}` | Pauses or resumes the VM. The reply includes `result.paused`; while paused it also includes `paused_seconds`. The host refuses tap, swipe, key and hostkey input while paused. |
 | `{"t":"rpc","method":"<vphoned method>","params":{…}}` | Calls any vphoned method; see [rpc-methods](rpc-methods.md) |
 | `{"t":"push","local":"/abs/host/file","path":"/abs/guest/file","mode":"755"}` | Streams a Mac file into the guest, any size. A `path` ending in `/` keeps the file's name; `mode` defaults to the Mac file's permissions. `result` has `path`, `local`, `size` |
 | `{"t":"pull","path":"/abs/guest/file","local":"/abs/host/file"}` | Streams a guest file to the Mac; `local` may be a folder. Written beside `local` and renamed when complete |
 | `{"t":"shell","program":"bash","cols":120,"rows":40}` | Hands the connection to a terminal in the guest (see below). `program` unset runs vphoned's own JavaScript session, which needs nothing installed |
 
-Unknown `t`, or missing fields, give `{"ok":false,"error":"…"}`.
+The host also supports the original `memory.dump` core format on compatible
+macOS hosts, including while the VM is paused. Duo has no `process.dump` or
+physical RAM image mode. `guest send` waits up to 120 seconds for a reply.
+Requests through vphoned fail while the guest is paused.
+
+Unknown `t`, or missing required fields, give `{"ok":false,"error":"…"}`.
 
 ## A terminal in the guest
 
@@ -86,15 +91,23 @@ Success is `{"ok":true}`, with `result` for `rpc`, `path` for `screenshot`, and
 - `tap`, `swipe`, `key` and `type` attach one by default, 500 ms after the
   action. Add `"screen":false` to skip it; add `"delay":<ms>` for slow
   animations. `rpc` attaches none unless `"screen":true` (CLI: `guest rpc … --screen`).
-- Inputs are serialized by the host; wait for each reply before the next.
+- For an ordered gesture sequence, wait for each reply before sending the next.
 
 ## Coordinates
 
-The socket's `tap` and `swipe` take **pixel coordinates of the screen**, the
-size `screen.screenshot` reports (origin top left).
-The vphoned methods `input.tap`, `input.swipe` (`from`/`to` `[x,y]` pairs) and
-friends take **screen points**, as `device.screen` reports. Do not mix the two
-in one script. When you do not know where a control is, do not guess: call
+Host `tap` and `swipe` use top-left pixel coordinates in the host input viewport.
+Read `display.geometry` on the socket for its oriented `screenshot_pixels`.
+A foldable guest uses one fixed host display for the cover and inner panels.
+A host `screenshot` of Duo reports the active panel's `width`, `height` and
+`display_id` in `result.screen`. These dimensions can differ from the host
+viewport. After a fold or rotation, request fresh geometry and a fresh screenshot.
+If capture reports `active display geometry changed or is unavailable`, wait for
+the panel to settle and retry.
+
+For actions on that panel, `guest rpc myphone device.screen` reports the guest
+point geometry. Guest `input.tap` and `input.swipe` (`from`/`to` pairs) use
+screen points. `display.layout` and `display.metrics` describe the active layout
+and its scale. When you do not know where a control is, do not guess: call
 `ui.tree` or `ui.ocr`, which return positions, or use `ui.tap_element` with a
 text selector and skip coordinates entirely.
 

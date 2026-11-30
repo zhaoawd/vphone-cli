@@ -48,8 +48,8 @@ user on an ad hoc build must reset after every switch. `status` →
 | --- | --- |
 | `csrutil: invalid command` for `allow-research-guests` (#226, also "does it work on Intel / hackintosh", #227, #253) | Check the spelling first. If it is right, the Mac is not Apple silicon: there is no workaround, vphone needs an M-series Mac on macOS 15 or newer |
 | Host preflight says "This computer has several macOS installations … Pick a macOS installation" (#503, #511) | Dual-boot or an extra macOS volume. Fixed by PR #512; update Launchpad and the bundle within the series |
-| `vphone-vm` is killed before a window opens | Check the bundle verification result in Launchpad. Host Setup lists the requirements for the installed bundle; see `Documents/en/get-started/host-setup.md`. |
-| Can I keep SIP on? | See the supported host configurations in `Documents/en/get-started/host-setup.md`. |
+| `vphone-vm` is killed before a window opens (`zsh: killed`) | Check the affected machine's bundle version in `vm list`. Run `vphone-launchpad-cli bundle verify <version>` and read `preflightDetail` in `bundle list` for an AMFI refusal or another preflight failure. |
+| Can I keep SIP on? (#445) | Yes. The supported SIP-enabled configuration and its prerequisites are in `Documents/en/get-started/host-setup.md`. |
 
 ## The host cannot run vphone at all
 

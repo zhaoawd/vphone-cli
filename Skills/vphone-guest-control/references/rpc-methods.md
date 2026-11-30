@@ -22,8 +22,9 @@ fails with `not_found`, usually an older guest environment ([machines](machines.
 
 ## Conventions
 
-- `input.*` and `ui.element_at` take **screen points**, not pixels
-  ([guest-socket](guest-socket.md)).
+- `input.tap`, `input.swipe` and `ui.element_at` take **screen points**.
+  Low-level touch methods also support normalized coordinates. See
+  [host and guest coordinates](guest-socket.md#coordinates).
 - Every `input.*` method takes optional `observe` (boolean, false) and
   `observe_delay_ms` (0...5000, 300). With `observe: true` the reply gains
   `observed: {frontmost_bundle_id, ui_element_count, …}` after the delay;
@@ -93,9 +94,19 @@ Names only; params come from `methods.list`. Prefer `ui.*` to coordinates.
 
 ## Installing an app
 
-Use `ideviceinstaller -u <UDID> install App.ipa` to install through installd. Get the UDID from `vm list`. The `devicectl device install app` command times out on these guests.
+- To test installation through installd, use `ideviceinstaller -u <UDID> install App.ipa`.
+  Match the target machine's `udid` from `vm list`.
+- To install through vphoned, stage a copy on the guest and call the RPC below.
+  `registration` accepts `User` (default) or `System`. `cert_path` is an optional
+  guest path. After an installation attempt vphoned removes both staged inputs,
+  including on failure. Inspect `plugins` and `unregistered_plugins` for extension
+  registration. This route does not exercise installd.
+  See [Handing a file to vphoned](guest-layout.md#handing-a-file-to-vphoned).
 
-The `apps.install` RPC takes a guest path, registers the bundle through vphoned, and deletes the staged IPA after installation. It accepts optional `registration` and `cert_path` fields. Use `apps.launch` to open the installed app. See [Handing a file to vphoned](guest-layout.md#handing-a-file-to-vphoned).
+```sh
+vphone-launchpad-cli guest rpc myphone apps.install '{"path":"/private/var/tmp/App.ipa"}'
+vphone-launchpad-cli guest rpc myphone apps.launch '{"bundle_id":"com.example.app"}'
+```
 
 ## Files
 
@@ -119,7 +130,12 @@ tunnels, events, auth rules: `Research/vphoned_http_api.md`.
 ## Duo RPC contract update (2026-11-15)
 
 Use the running guest's `methods.list` for its supported contract. This branch
-includes the Duo display methods. `processes.spawn` is canonical; `process.spawn` still works.
+includes `display.posture` for the virtual hinge, `display.orientation` for the
+reported orientation and fold angle, and `display.capture_active` for a native
+PNG when the daemon can verify the active panel. `display.metrics` reports
+`available` and, when available, the panel ID, point bounds and scale.
+
+`processes.spawn` is canonical; `process.spawn` still works.
 Timeout parameters use `_ms`; the previous seconds names remain accepted, and
 the canonical name wins when both are supplied. `input.swipe` takes `from`/`to`
 while still accepting the old coordinate fields.

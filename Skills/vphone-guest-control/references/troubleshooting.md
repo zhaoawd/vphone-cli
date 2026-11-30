@@ -71,8 +71,10 @@ notes.
 
 ## Black screen
 
-SpringBoard alive but the screen stays black (near-zero CPU) means data
-migration is hung, not that the display is broken.
+A live SpringBoard with little CPU activity does not identify the cause of a
+black screen. On Duo, compare an active-panel `screenshot` with the VM window
+after the fold settles. Record `result.screen.display_id` and `display.metrics`
+for the same posture. For a first-boot migration stall, check the following.
 
 1. `processes.list` with `{"filter":"SpringBoard"}`: check `cpu_seconds` and
    `start_time` for a stuck process.
@@ -101,6 +103,10 @@ migration is hung, not that the display is broken.
 - **Irisin "Starting…" forever, `id root` fails, sshd resets connections:**
   roothide base items are missing; `Research/Guest/roothide_bootstrap_base.md`.
 - **App installed with `apps.install` does not appear:** `system.uicache`.
+- **Install fails with a signature, profile or UDID error:** record the install
+  route and installd's error, then check the app's provisioning profile against
+  the target device. The repository records observed errors in
+  `Research/Guest/xcode_install_signature_gate.md`.
 - **Developer Mode or DDI mount errors:** `Research/Guest/devmode_xpc_protocol.md`.
 - **Instruments stacks are bare addresses, `unable to create symbolicator`:** `Research/Guest/instruments_symbolication.md`.
 - **Location simulation returns `unavailable`:** `Research/Guest/location_simulation_26_4_failure.md`.
