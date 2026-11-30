@@ -10,10 +10,14 @@
 | `bdda32fa` | #980 的 watchOS 27.2 配对、kernelcache 配置、扬声器配置文件选择、测试和四语兼容表。 |
 | `92563060` | #986 的 Vision Pro 识别、独立恢复、宿主窗口信息、摄像头轮询、GPU 配置、虚拟显示产品、无头服务及可选的无窗口迁移。 |
 | `ba49150a` | Bundle 与 Launchpad 版本更新到 2.19.0，四语下载页同步上游发行记录。#948 同步机器操作、安装、连接重试、RPC 说明和评测用例，保留 Duo 的双屏几何与 RPC 兼容约定。 |
+| `1232a1d1` | #988 的通用文件替换修复。签名器使用独立临时文件并原子替换目标。回归覆盖原有同名文件、只读权限、所有者、组和八个并发签名调用。 |
+| `988e96dc` | 补入 #955 的 trusted darwinOS 应用开发限制、#986 的上游冷启动观察和截图、#948 的客体操作说明及评测断言。 |
 
 **剩余上游差异。** #955 的启动链及签名策略变更、#957／#968 的内存与线程转储、#988 的 RootHide 签名改写、#986 中 27.2 的受限 IPC 适配，以及 #948 的部分操作说明仍未合入。
 
 **验证。** 在独立工作树构建 macOS arm64 Debug 的 `VPhone` 和 `VPhoneLaunchpad` scheme，Launchpad 关闭签名。Bundle 记录的提交为 `ba49150a`，通过 `codesign --verify --deep --strict`。`vphone-cli fw catalog --json` 返回 Watch7,18 的 watchOS 27.2 与 cloudOS 27.2（24B115）配对。`fw patches --json` 返回板级配置和无窗口迁移的声明。FirmwarePatcherTests 八组定向回归通过 135 项，跳过 4 项，失败 0 项。跳过项需要成对的 Apple 设备树及 watchOS 音频样本。CoreKit 的 FirmwareCatalogReportTests 通过 21 项。Launchpad 的 MachineProductTypeTests、BundleNamesTests 和 TemplatesTests 脚本通过。本轮未执行固件恢复或冷启动。折叠显示沿用下节的验收条件。
+
+第二轮使用同名文件用例在修复前复现文件丢失，修复后 `VPhoneSignTests` 四组共 32 项通过。两个 Debug scheme 构建通过。提交 `988e96dc` 的 Bundle 通过严格签名校验。用其 `vphone-cli sign --apple-adhoc` 签名只读夹具后，文件通过系统签名校验，权限、所有者、组和旁边的原有文件均保持原值。所有者与组检查使用当前构建用户，未测试跨用户所有权变更。四语文档站经 `npm run build` 构建通过，产物包含上游 visionOS 截图。文档站检查发现的两处本机绝对链接已改为原始 Duo 提交链接。本轮未在客体运行新签名器，也未复验上游 visionOS 桌面。
 
 ## 折叠候选的页面连续性验收与时序对照
 
