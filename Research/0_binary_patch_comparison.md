@@ -8265,6 +8265,15 @@ certification. See [the recipe, evidence and limitations](Firmware/visionos_brin
 - `preboot-exp-visionos_virtual_product` changes only the known generic VM product
   token to native V201. The board identity remains RealityDevice14,1. The
   existing Preboot composition backup provides reversal.
+  The virtual product selection also covers visionOS 27.2 with the cloudOS
+  26.4 and 27.2 donors. The nonfatal headset service selection covers 27.2.
+- The optional `system-datamigrator-exp-visionos_windowless_progress` patch
+  lets migration continue without a Metal progress window on build 24N124.
+  All bundled presets leave this patch disabled.
+- An environment-only update applies the visionOS Mach-O platform to the staged
+  GPU compiler plugin, as a full install already does. Without that step the
+  update replaces the working platform tag with iOS, and `MTLCompilerService`
+  refuses to load the plugin during composite pipeline creation.
 - `system-launchdaemons-exp-visionos_nonfatal_services` journals only panic-on-crash
   policy fields for polarisd, realitycamerad, realitycoprocessorloaderd and arkitd.
   It retains the native jobs; it does not emulate their hardware.
