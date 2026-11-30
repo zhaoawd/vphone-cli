@@ -1,0 +1,111 @@
+// Fixed observations were transcribed from every frame of the second opening, in movie order.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+
+const [lab] = process.argv.slice(2);
+if (!lab) throw Error('Expected a directory containing the recorded postflight study');
+const observations = {"ref1":[[0,213],[4,214],[5,215],[10,216],[12,217],[23,218],[26,219],[40,217],[72,237],[75,238]],"live1":[[0,214],[3,215],[7,216],[11,217],[65,219],[75,237]]};
+const hashes = {
+    ref1:'ef2eb9c4033b3b615c5e39785425ccb481f74836ebb88aafc84c229bb2c0b648',
+    live1:'b7a4ee69a6d9790ae77e3f36db9a980925376778c36b5bfb93a6dfa0be597ab6',
+};
+for (const name of Object.keys(observations)) {
+    const run=path.join(lab,'runs/watch-recording-'+name+'-B'), round=path.join(run,'round-1');
+    const read=f=>JSON.parse(fs.readFileSync(path.join(round,f)));
+    const boot=read('../device.json').result.boot_session_uuid;
+    const env=read('../environment.json').result;
+    assert.equal(env.root_read_only,true);
+    assert.deepEqual(read('../environment-after.json').result.libraries,env.libraries);
+    assert.equal(env.libraries.find(lib=>lib.name==='libvphonefolddisplay.dylib').sha256,'deabafef53e09062200c06109cb89a78a486925c79053497f3bb889daf60890a');
+    assert.equal(fs.readFileSync(path.join(run,'vm-exit-code.txt'),'utf8').trim(),'0');
+    const trial=read('hold-report.json').trials.find(t=>t.name==='0-2-open');
+    const at=e=>e.guest_uptime_before;
+    const get=ev=>trial.events.find(e=>e.event===ev);
+    const owner=get('hold_follow_owner'), post=get('native_mode_postflight'), off=get('hold_off_request');
+    assert.equal(owner.boot_session_uuid,boot);
+    assert.ok(owner.retain_outgoing && owner.inner_owns && trial.handoffVerdict==='confirmed');
+    assert.equal(owner.postflight_refresh,name.startsWith('live'));
+    const pages=trial.events.filter(e=>e.event==='inner_hold_page' && e.generation===owner.generation && at(e)>at(post) && at(e)<at(off));
+    assert.equal(pages.length>0,owner.postflight_refresh);
+    assert.ok(pages.every(e=>e.postflight_refresh && e.grid_valid));
+    const ids=fs.readFileSync(path.join(round,'motion/folddisplay.log'),'utf8').split('\n')
+        .filter(l=>l.includes('[F5-mask-id] ')).map(l=>JSON.parse(l.split('[F5-mask-id] ')[1]));
+    assert.ok(ids.length && ids.every(e=>e.gen===owner.generation));
+    const layers=[...new Map(ids.flatMap(e=>e.items).map(i=>[i.leaf,i])).values()];
+    const aligned=read('movie-alignment.json');
+    const zero=aligned.movieZeroAfterSamplerOriginMs;
+    const moviePTS=e=>[(1000*at(e)+trial.clockOffset.lower-zero)/1000,(1000*e.guest_uptime_after+trial.clockOffset.upper-zero)/1000];
+    const target=aligned.trials.find(t=>t.name===trial.name);
+    const all=read('movie-timing.json').samples.map(s=>s.pts);
+    const times=all.filter(p=>p>=target.requestMoviePTS-.2 && p<=target.requestMoviePTS+target.observationEndAfterRequestMs/1000);
+    const movie=path.join(round,'recording.mov');
+    assert.equal(createHash('sha256').update(fs.readFileSync(movie)).digest('hex'),hashes[name]);
+    const actual=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries',
+        'frame=best_effort_timestamp_time','-of','json',movie],{encoding:'utf8'})).frames.map(f=>Number(f.best_effort_timestamp_time));
+    assert.deepEqual(actual,all);
+    const start=all.indexOf(times[0]), count=times.length, frameBytes=240*200*3;
+    const raw=execFileSync('ffmpeg',['-nostdin','-v','error','-i',movie,'-vf',`select='between(n,${start},${start+count-1})',scale=240:200`,
+        '-fps_mode','passthrough','-threads','1','-frames:v',String(count),'-pix_fmt','rgb24','-f','rawvideo','-'],{maxBuffer:count*frameBytes+1024});
+    assert.equal(raw.length,count*frameBytes);
+    const labels=observations[name];
+    assert.equal(labels[0][0],0);
+    assert.ok(labels.at(-1)[0]<count);
+    const receipts=new Set(fs.readFileSync(path.join(round,'motion/ticks.tsv'),'utf8').trim().split('\n').map(l=>Number(l.split('\t')[1])));
+    const spans=[],reversals=[];
+    for (let i=0;i<labels.length;i++){
+        const [first,digit]=labels[i], last=(labels[i+1]?.[0]??count)-1;
+        assert.ok(last>=first && (digit==null || receipts.has(digit)));
+        if (digit==null) continue;
+        if (i && labels[i-1][1]!=null && digit<labels[i-1][1]) reversals.push({from:labels[i-1][1],to:digit,previousPTS:times[first-1],pts:times[first]});
+        // Independently locate the fixture's 100-unit green bar. Only count
+        // frames with an unambiguous scanline as corroboration of the digit.
+        let matched=0, strongestOther=0;
+        for(let j=first;j<=last;j++){
+            const frequencies=new Map();
+            for(let y=60;y<=125;y+=3){
+                const runs=[];let x0=-1;
+                for(let x=0;x<=240;x++){
+                    const p=j*frameBytes+(y*240+x)*3;
+                    const green=x<240 && Math.abs(raw[p]-112)<26 && Math.abs(raw[p+1]-212)<26 && Math.abs(raw[p+2]-173)<26;
+                    if(green){if(x0<0)x0=x;}
+                    else if(x0>=0){if(x-x0>=44 && x-x0<=64)runs.push([x0,x-x0]);x0=-1;}
+                }
+                if(runs.length!==1)continue;
+                const [left,width]=runs[0];
+                const candidates=Array.from({length:17},(_,r)=>r).filter(r=>
+                    left>=r*.17*(width-1)-1 && left<=r*.17*(width+2)+1.5);
+                if(candidates.length!==1)continue;
+                const [residue]=candidates;
+                frequencies.set(residue,1+(frequencies.get(residue)??0));
+            }
+            const ranked=[...frequencies].sort((a,b)=>b[1]-a[1]);
+            if(ranked.length===1 && ranked[0][1]>=4){if(ranked[0][0]===digit%17)matched++;else strongestOther++;}
+        }
+        spans.push({tick:digit,first,last,frames:last-first+1,start:times[first],end:times[last],
+            ms:Math.round(1000*(times[last]-times[first])),barMatches:matched,otherBars:strongestOther});
+    }
+    assert.ok(spans.every(s=>s.barMatches===s.frames && s.otherBars===0));
+    assert.equal(spans.reduce((total,s)=>total+s.frames,0),count);
+    if (name==='ref1') {
+        assert.equal(layers.length,2);
+        assert.notEqual(layers[0].overlay,layers[1].overlay);
+        assert.equal(layers[0].proxy,layers[1].proxy);
+        assert.deepEqual(reversals.map(r=>[r.from,r.to]),[[219,217]]);
+    } else {
+        assert.equal(pages.length,5);
+        assert.equal(reversals.length,0);
+    }
+    const reveals=trial.events.filter(e=>e.event==='reveal_decision').map(e=>({method:e.selector,original:e.original,returned:e.returned}));
+    const longest=spans.reduce((a,b)=>a.ms>b.ms?a:b);
+    assert.equal(longest.frames,name==='ref1'?32:54);
+    assert.equal(reveals.length,2);
+    assert.ok(reveals.every(e=>e.method==='_shouldDeferEffectUntilRevealForContext:displayContentModeCoordinator:' &&
+        e.original===e.returned));
+    console.log(JSON.stringify({name,boot,layers,reveals,postPages:pages.length,postToOffMs:Math.round(1000*(at(off)-at(post))),
+        postPTS:moviePTS(post),offPTS:moviePTS(off),lastPostPageToOffMs:pages.length?Math.round(1000*(at(off)-at(pages.at(-1)))):null,
+        reason:off.reason,strict:read('source-report.json').trials.find(t=>t.name===trial.name).failures,
+        count,longest,reversals,spans}));
+}

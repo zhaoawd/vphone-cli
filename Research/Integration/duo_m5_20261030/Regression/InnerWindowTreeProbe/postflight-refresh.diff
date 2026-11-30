@@ -1,0 +1,58 @@
+--- a/FoldDisplay/FoldDisplayPanel.m
++++ b/FoldDisplay/FoldDisplayPanel.m
+@@ -554 +554,4 @@
+-    return deferred && !vpPanelAwakeFoldEligible();
++    BOOL returned = deferred && !vpPanelAwakeFoldEligible();
++    if (vpFoldTraceEnabled()) vpFoldTrace(@"reveal_decision", NULL, nil, @{@"selector": NSStringFromSelector(selector),
++        @"original": @(deferred), @"returned": @(returned)});
++    return returned;
+@@ -560,0 +564,2 @@
++    if (vpFoldTraceEnabled()) vpFoldTrace(@"reveal_decision", NULL, nil, @{@"selector": NSStringFromSelector(selector),
++        @"original": @(deferred), @"returned": @(deferred)});
+@@ -817 +822 @@
+-static BOOL vpRetainOutgoingLCD;
++static BOOL vpRetainOutgoingLCD, vpPostflightRefresh;
+@@ -1221,0 +1227 @@
++    __block unsigned long scheduledEpoch = ULONG_MAX;
+@@ -1241 +1247,3 @@
+-        id pagesLayer = vpPanelHoldAwaitingChange ? vpPanelHoldInnerHost : nil;
++        BOOL refreshAfter = vpPostflightRefresh && vpPanelHoldSwapped && vpHoldSwappedToInner &&
++            !vpPanelHoldAwaitingChange && vpPanelHoldInnerHost != nil;
++        id pagesLayer = (vpPanelHoldAwaitingChange || refreshAfter) ? vpPanelHoldInnerHost : nil;
+@@ -1271 +1279,2 @@
+-        if (!innerFrame && openingOptions) {
++        BOOL probeDestination = !innerFrame || refreshAfter;
++        if (probeDestination && openingOptions) {
+@@ -1275 +1284 @@
+-        } else if (!innerFrame && closingOptions) {
++        } else if (probeDestination && closingOptions) {
+@@ -1281 +1290 @@
+-        if (!innerFrame && !openingOptions && !rendered && clients.length) {
++        if (probeDestination && !openingOptions && !rendered && clients.length) {
+@@ -1286 +1295 @@
+-        if (!innerFrame && !drawn && !openingOptions && fallbackClients.length) {
++        if (probeDestination && !drawn && !openingOptions && fallbackClients.length) {
+@@ -1296 +1305 @@
+-        BOOL outgoingClient = vpPanelHoldSwapped && vpHoldSwappedToInner && drawn && !innerFrame &&
++        BOOL outgoingClient = vpPanelHoldSwapped && vpHoldSwappedToInner && drawn && probeDestination &&
+@@ -1322,3 +1331,6 @@
+-                if (vpPanelHoldReadyFrames >= 2) {
+-                    dispatch_source_cancel(watch);
+-                    vpPanelHoldWatch = nil;
++                if (vpPanelHoldReadyFrames >= 2 && scheduledEpoch != epoch) {
++                    scheduledEpoch = epoch;
++                    if (!refreshAfter) {
++                        dispatch_source_cancel(watch);
++                        vpPanelHoldWatch = nil;
++                    }
+@@ -1332 +1344 @@
+-            @{@"generation": @(generation), @"display": vpInnerDisplayName});
++            @{@"generation": @(generation), @"display": vpInnerDisplayName, @"postflight_refresh": @(refreshAfter)});
+@@ -1548,0 +1561,2 @@
++    NSString *refresh = [NSString stringWithContentsOfFile:@"/var/mobile/Library/Caches/vphone-study-postflight.enabled"
++        encoding:NSUTF8StringEncoding error:NULL];
+@@ -1555,0 +1570 @@
++    vpPostflightRefresh = innerOwns && retainOutgoing && [refresh isEqualToString:@"1"];
+@@ -1564 +1579 @@
+-    if (vpFoldTraceEnabled()) vpFoldTrace(@"hold_follow_owner", NULL, nil, @{@"generation": @(vpPanelHoldGeneration), @"inner_owns": @(innerOwns), @"retain_outgoing": @(retainOutgoing)});
++    if (vpFoldTraceEnabled()) vpFoldTrace(@"hold_follow_owner", NULL, nil, @{@"generation": @(vpPanelHoldGeneration), @"inner_owns": @(innerOwns), @"retain_outgoing": @(retainOutgoing), @"postflight_refresh": @(vpPostflightRefresh)});

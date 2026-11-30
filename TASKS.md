@@ -12,6 +12,8 @@
 
 隔离 B 组的第二次展开已分别复现 204 → 203 和 208 → 207。稀疏采样轮的门户来源连续三次读到 208，两个先后出现的缩放遮罩节点持有同一张 207。内屏前景和相邻录像帧都从 208 回到 207。两个候选中，旧画面与缩放遮罩对应。触发切换的合成事务仍待确认；204 → 203 那轮的首帧附近两路内容相同。两次复现均通过原连续性检查，外屏策略继续留在隔离环境。[图层像素、同轮对齐与回归命令](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#稀疏采样定位-208--207)
 
+新对照在第二次展开中观察到不同遮罩实例的叶图层引用同一个 `CASlotProxy`。静态绑定点位于遮罩初始化方法中的 `setContents:`。两轮实测均走带 coordinator 的揭示判断并保留原返回值。继续刷新组在 postflight 后提交了 5 页，但页面仍连续 54 帧停在 217。每组仅一份完整录像，候选保留在隔离环境。补齐另两轮需要隔离 VM 通过宿主预检。[创建路径、同轮 PTS 与实验回执](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#缩放遮罩的创建路径与-postflight-内屏刷新对照)
+
 ## 2026-11-30 AutoPhone IPA 安装
 
 正式 Duo 和 AutoPhone 客户端已接入只读的 SpringBoard 安装前检查。隔离 Duo 上已完成 `food_ordering_v2` Release IPA 的整机安装。两份客体暂存文件与原包摘要一致，LaunchServices 注册和 `Info.plist` 回读通过，安装后两个暂存目录均为 0 项。[依赖、构建标识与分项结果](Research/Integration/duo_m5_20261030/IPA_INSTALL_20261130.md)

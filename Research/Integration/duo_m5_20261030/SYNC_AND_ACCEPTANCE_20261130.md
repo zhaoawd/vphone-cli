@@ -209,6 +209,35 @@ zsh "$reg/test-f5-opening-layer-pixels.zsh" "$lab/runs/watch-recording-sparse2-B
     --fixture-glyphs "$lab/replay-confirmation"
 ```
 
+### 缩放遮罩的创建路径与 postflight 内屏刷新对照
+
+**遮罩身份。** 对照轮 `ref1` 的第二次展开中，两个不同的 `SBContinuousFoldResizeMorphOverlayView`（本轮编号 1、4）分别有不同的叶图层（2、5）。读取这两个叶图层的 `contents`，都得到编号 3 的同一个 `CASlotProxy`。编号来自按对象地址比较的弱引用表，在本次展开内有效。刷新轮只采到一个承载节点。此次证据确认对照轮复用了同一代理对象。数字槽号没有读到，代理对象编号 3 不是系统 `slotID`。
+
+**创建与绑定。** 对 iOS 27.1 的本地 SpringBoard.framework 归档（Mach-O UUID `2D8A59DC-4807-3488-80E6-F3F45D8FE852`）核对了以下调用。测试客体报告构建 `24A94425`，没有采集运行中框架的 UUID。
+
+1. `SBContinuousFoldResizeMorphCoordinator` 的 `beginTransitionForAppLayout:outgoingContentView:bundleIdentifier:sceneIdentifier:` 调用 `sb_generateSnapshotContentsSynchronously`，将结果传给过渡对象的 `setCapturedContents:`，随后调用 `_rebuildInstalledSidesForTransition:`。
+2. `registerSide:installInView:underlyingContentView:frame:anchorEdge:forAppLayout:` 和 `_rebuildInstalledSidesForTransition:` 都可调用 `_buildAndInstallOverlayForSide:transition:`。后者读取过渡对象的 `capturedContents`，传给 `SBContinuousFoldResizeMorphOverlayView` 的 `initWithFrame:capturedContents:captureSize:underlyingContentView:anchorEdge:`。
+3. 初始化方法将传入的捕获内容交给子视图图层的 `setContents:`。静态路径和同一代理的动态观测吻合。归档中的 `CASlotProxy` 方法符号包括 `initWithName:`，本轮查询的槽号访问器未返回数字。Xcode 系统分析器将本次 UDID 列在离线设备中，未取得两次实例化各自的运行时调用栈。两条可能的创建入口不能据此分配给特定实例。
+
+**揭示时序。** 在两个有效冷启动各自的第二次展开窗口中，探针都只记录到带 `displayContentModeCoordinator:` 参数的揭示判断，各一次返回真、一次返回假，Duo 均原样返回。没有记录到单参数判断将真改成假。附件提出的这一具体触发条件缺少这两轮的运行时支持。清除黑色遮罩以及 SpringBoard 原生过渡的独立影响仍待区分。
+
+**刷新对照。** 在同一个诊断构建中保留 B 组外屏策略，开关只控制展开 `postflight` 后是否继续向内屏持帧层提交。实验组独立采样原目标画面作为撤罩就绪判据，两次就绪后仍按原延迟安排撤罩，观察期间允许内屏继续提交，撤罩时取消观察。两轮的撤罩原因均为 `native panel content drawn`。
+
+| 第二次展开 | postflight 后至撤罩的内屏提交 | postflight 至撤罩 | 宿主相邻帧倒退 | 最长页面计数停留 |
+| --- | ---: | ---: | --- | --- |
+| 对照 `ref1` | 0 | 481 ms | 219 → 217 | 217 连续 32 帧，1,035 ms |
+| 继续刷新 `live1` | 5 | 630 ms | 所读 78 帧中未检出 | 217 连续 54 帧，1,768 ms |
+
+对照轮倒退帧的 PTS 为 26.533333 s，早于本轮 postflight 的 27.061–27.119 s。刷新轮停留于 26.231667 s 开始，postflight 的范围为 27.785–27.842 s，停留至 28.000 s。停止刷新不能解释这两轮停留的起点。原两份录像中，postflight 至撤罩的 236 ms 和 394 ms 可由回执复核，但末次 `inner_hold_page` 没有页面数字，不能从它直接断定最后提交了 208 或 203。两次有效启动不足以估计策略效果。继续刷新保留为隔离实验。
+
+**重放和限制。** 对照、刷新两轮的 76、78 个原始录像帧分别核对了画面数字。Vision 精确读帧返回 `e5rtError`，所以保存人工逐帧标注，并用本轮 Safari 回执及绿色色条位置独立校验。154 帧均匹配。脚本核对整段 MOV 的 SHA-256 和每帧 PTS，再校验两组对象编号、内屏提交和停留断言。证据在正式工作树 `.build/f5-postflight-id/verified.jsonl`。复跑命令如下。
+
+```zsh
+node Research/Integration/duo_m5_20261030/Regression/f5-postflight-study.mjs .build/f5-postflight-id
+```
+
+原计划按对照、刷新、刷新、对照串行采集。离线全缓存符号分析与第三次采集并行时，宿主报告磁盘空间不足，第三次采集缺少结束回执。随后改用局部读取完成 UI 方法的静态核对。恢复空间后重试，宿主预检报告 AMFI 拒绝当前实验 VM，未取得后两轮录像。两次有效的 VM 均正常退出，恢复后检查克隆磁盘、NVRAM 和 SEP 存储均无打开句柄。隔离构建沿用上一节的稀疏实验基线，改用 `Regression/InnerWindowTreeProbe/MaskIdentity.m`，并应用同目录的 `postflight-refresh.diff`。两组继续使用 B 组开关，诊断开关 `vphone-study-postflight.enabled` 对照组为 0，刷新组为 1。
+
 ### 独立环境
 | 独立项目 | 本轮验证及剩余条件 |
 | --- | --- |
