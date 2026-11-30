@@ -29,7 +29,11 @@ jq -es '[.[].openings[] | .trial as $name | .reversals[] | [$name,.from,.to]] ==
 jq -e '[.references[].tick] == [342,342,341,341,341,346]' "$out/openings-3.json" >/dev/null
 jq -e '.openings[] | select(.trial=="0-3-open") | .observation.plateaus |
     ([.tick[].spanMs]|max|round)==935 and ([.luma[].spanMs]|max|round)==373' "$out/openings-3.json" >/dev/null
-"$out/read-frames" "$round" > "$out/repeats.json"
+"$out/read-frames" "$round" --include-closes > "$out/repeats.json"
+jq -e '.intervals[] | select(.trial=="0-1-closed") |
+    [.samples[]|select(.source=="movie").tick]==[range(7)|122] and
+    [.pageReceipts[].tick]==[124] and ([.samples[]|select(.source=="outgoing/guest-15.png")]|length)==1' \
+    "$out/repeats.json" >/dev/null
 jq -e '[.intervals[]|select(.trial=="0-3-open")|
     [[.samples[]|select(.source=="movie").tick],
      [.samples[]|select(.source|contains("/"))|[.source,.tick]], [.pageReceipts[].tick]]] ==
@@ -40,7 +44,13 @@ jq -e '([.samples[].matches|map([.surface,.source])] ==
     [[[29,"excluded_contexts"]],[[32,"display_clients"]],[[32,"display_clients"]]]) and
     .samples[0].matches[0].end < .swapEnd and .samples[0].end < .samples[1].matches[0].start and
     .swapEnd < .samples[1].matches[0].start and .samples[1].end < .firstInnerStart' "$out/lcd.json" >/dev/null
-node "$reg/f5-closing-source.mjs" "$round" > "$out/close.json"
+node "$reg/f5-closing-source.mjs" "$round" 0-1-closed --visible-grids > "$out/close.json"
 jq -e '.intervals | length==1 and (.[0] | (.durationMs|round)==202 and .updates==3 and .distinctGrids==3 and
     .sources==["lcd_excluding_hold"] and (.surfaces|length)==3 and .targets==[])' "$out/close.json" >/dev/null
+jq -e '.intervals[0].visible |
+    .earlierMatches==[40,42,43] and (.frames|length)==8 and
+    all(.frames[:7][]; [.errors[].surface]==[40,42,43] and .errors[0].meanAbsoluteRGB<3 and
+        all(.errors[1:][]; .meanAbsoluteRGB>15) and .outgoing[0].meanAbsoluteRGB>15) and
+    (.frames[7] | .pts==15.466667 and .errors[0].meanAbsoluteRGB>15 and
+        .errors[2].meanAbsoluteRGB<3 and .outgoing[0].meanAbsoluteRGB<3)' "$out/close.json" >/dev/null
 print 'Verified the archived close and opening against submitted surfaces, native PNGs and MOV samples.'

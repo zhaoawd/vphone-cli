@@ -13,6 +13,8 @@
 
 CoreKit 的 13 组测试首轮执行 251 项，有 1 项失败。停机检查用例期望由 XCTest 单独持有磁盘，实际还发现并发测试启动的模拟 VM 进程持有该文件。`6b272515` 将用例打开的文件描述符设为 `O_CLOEXEC`，相同断言复跑 **251/251**。客体证书库 159 项检查、RPC 返回结构 132 项测试均通过。正式 CLI 帮助显示 `vm ca install <pem-file> [<name>]`，并同时列出 `vm config --display` 与 `--intercept`。
 
+对 #948 的客体操作文档继续按正式 Duo 的实际接口核对。正式 Release 的 `vm launch --help` 列出 `--detach`、300 秒默认超时和等待 vphoned 的返回条件。正式分支的宿主请求处理实现支持 `display.geometry`、`hostkey`、`network`、`pause` 和 `resume`。操作参考已补入这些请求，区分几何回复的必有字段与条件字段，并说明无窗口发键及暂停时输入的限制。本次核查覆盖 CLI 帮助和宿主实现，其余 #948 差异沿用上表状态。
+
 ## 构建和整机
 
 正式工作树下的 `.build/duo-sync-219/` 保存命令日志和运行回执。首次构建将依赖目录指向另一个 DerivedData，打包许可清单时找不到 Dynamic。将锁定依赖克隆至新 DerivedData 的默认 `SourcePackages` 后，以下命令成功。Bundle 内记录的构建提交为 `6b272515`。
@@ -24,7 +26,7 @@ codesign --verify --deep --strict .build/duo-sync-219/release/Build/Products/Rel
 
 | 验证对象 | 实测结果 |
 | --- | --- |
-| 新 Release 的宿主预检 | `vphone-cli host preflight` 退出 1，AMFI 拒绝 `vphone-vm`，CDHash 为 `a95be9563565fb114284a295d78d654ddec2b9b6`。该宿主二进制尚无整机结果。 |
+| 新 Release 的宿主预检 | `vphone-cli host preflight` 退出 1，AMFI 拒绝 `vphone-vm`，CDHash 为 `a95be9563565fb114284a295d78d654ddec2b9b6`。本次通过同一正式 Release 入口复查仍返回 1，回执为 `preflight-followup.log`。该宿主二进制尚无整机结果。 |
 | 已准入的正式 Release | 使用此前 IPA 验收的 `.build/local-host/Build/Products/Release/VPhone.bundle`，包内标识为 `74cf7f42-dirty`。运行中 daemon 的 SHA-256 为 `a75c1dfeafb97f475fe6b35f1646b42f16f4dbe8c21ef0350bbd8ebd66009f24`，与新 Release 的 daemon 一致。GUI 测试使用已停机 WDA 测试机的独立 APFS 克隆。 |
 | WDA | `Regression/wda-hinge.zsh` 经 HTTP 取得 ready。在 120°、0°、180° 三次设定后，WDA 和 `display.orientation` 的首次回读均与请求角度相同。结果见 `wda.log` 及 `wda/`。 |
 | 真实退出清理 | 无窗口 IPA 验收机和 GUI 克隆正常关机后，各自的 `vphone.sock` 均消失，三个状态文件均无打开句柄。GUI 启动进程退出码为 0。IPA 验收机随后恢复无窗口运行，回读锁屏、熄屏及安装前检查 `clean`。结果见 `live.log`、`restored-device.json` 和 `restored-ipa-preflight.json`。 |
@@ -88,6 +90,17 @@ node "$reg/f5-duo-merge-gate.mjs" --expected-fold-hash b082e81a8b03ccf5a5646756d
 reg=Research/Integration/duo_m5_20261030/Regression
 zsh "$reg/test-f5-calibrated-replay.zsh" .build/duo-gui-1130/fold .build/f5-counter-replay
 ```
+
+### 首次合盖停留在 122 的七帧
+
+对第三次冷启动的首次合盖重放原始 MOV，并逐帧核对页面数字和色条。15.233333–15.435000 秒的七帧都显示 122；15.260198 秒，页面服务已收到 124。区间内的原生内屏截图 `guest-15.png` 已有暗色过渡效果，页面计数不可读。下表比较同一帧与各候选画面在 12×12 网格上的 RGB 通道绝对差均值，范围 0–255。
+
+| 宿主录像 | 外屏提交 40 | 外屏提交 42 | 外屏提交 43 | 同期内屏截图 |
+| --- | ---: | ---: | ---: | ---: |
+| 15.233333 秒，停帧首帧 | 2.11 | 17.86 | 19.92 | 19.94 |
+| 15.466667 秒，停帧后第一帧 | 20.52 | 4.03 | 1.69 | 1.71 |
+
+七帧与区间内 IOSurface 40 的差值均小于 3，与后两次提交及内屏截图的差值均大于 15。区间开始前，IOSurface 40、42、43 也都提交过与区间内 40 逐点相同的网格。可确认宿主持续显示较早的页面内容，后两次不同的外屏提交均未使窗口内的宿主录像显示对应的变化。仅凭这些像素无法确定是哪一次提交或哪个合成图层在该段可见。复跑上节的 `test-f5-calibrated-replay.zsh` 会同时核对七帧、后一帧及三个较早提交。原始整机验收仍为 16/18。
 
 ### 展开交接后的外屏客户端提交对照
 

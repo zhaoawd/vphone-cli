@@ -107,6 +107,9 @@ vphone-launchpad-cli vm stop myphone
   driven entirely through `vphone.sock`.
 - `vm start` refuses a machine that is running or busy. If the VM was started
   elsewhere, use `vm wait`.
+- For a standalone launch, `vphone-cli vm launch myphone --detach` starts the
+  VM in its own session, writes to the Launchpad console log and returns when
+  vphoned answers. Set `--timeout <seconds>` to change the default 300-second wait.
 
 ## Logs
 
