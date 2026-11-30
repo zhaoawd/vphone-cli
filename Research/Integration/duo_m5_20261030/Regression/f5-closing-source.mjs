@@ -31,6 +31,32 @@ const commits = events.filter(e => e.event === 'hold_frame_update' && e.display 
     e.pid === pid && e.generation === generation);
 const captures = read(folder + '/guest-samples.json');
 
+function closingTimeline() {
+    const zero = read('movie-alignment.json').movieZeroAfterSamplerOriginMs;
+    const pts = hostMs => (hostMs - zero) / 1000;
+    // The host sends each native capture before the guest renders it and
+    // receives the reply after rendering ends. Intersect those bounds with
+    // the clock probes from this action and this boot.
+    let {lower,upper} = offset;
+    let renders = 0;
+    for (const {sent,received,metadata} of captures) {
+        const start = metadata?.render_started_uptime, end = metadata?.render_finished_uptime;
+        if (start == null || end == null) continue;
+        assert.ok([sent,received,start,end].every(Number.isFinite) && sent <= received && start <= end);
+        lower = Math.max(lower,sent - start * 1000);
+        upper = Math.min(upper,received - end * 1000);
+        renders++;
+    }
+    assert.ok(lower <= upper, 'Inconsistent native-render clock bounds');
+    const boundaries = events.filter(e => e.pid === pid && (e.event === 'swap' ||
+        (e.generation === generation && ['hold_on_commit','hold_close_dissolve','hold_follow_owner'].includes(e.event))));
+    const operations = boundaries.map(e => ({event:e.event, surface:e.surface_id,
+        earliest:pts(e.guest_uptime_before * 1000 + lower), latest:pts(e.guest_uptime_after * 1000 + upper)}));
+    const hostSamples = read(folder + '/samples.json').filter(s => Number.isInteger(s.frame))
+        .map(s => ({frame:s.frame, sent:pts(s.sent), received:pts(s.received)}));
+    return {renders, clockWidthMs:upper-lower, operations, hostSamples};
+}
+
 function comparePNG(file, rows) {
     assert.match(file, /^guest-\d+\.png$/);
     const meta = captures.find(s => s.file === file).metadata;
@@ -82,6 +108,7 @@ function visibleGrids(rep, rows) {
     return {frames, earlierMatches};
 }
 
+const timing = option ? closingTimeline() : null;
 const intervals = trial.repeatedMovieLuma.map(rep => {
     const rows = commits.filter(e => e.lower >= rep.startAfterRequestMs && e.upper <= rep.endAfterRequestMs);
     return {startAfterRequestMs:rep.startAfterRequestMs, durationMs:rep.spanMs, movieFrames:rep.images,
@@ -89,6 +116,8 @@ const intervals = trial.repeatedMovieLuma.map(rep => {
         clientCounts:[...new Set(rows.map(e => e.client_count))], sources:[...new Set(rows.map(e => e.render_source).filter(Boolean))],
         maxRGB:[...new Set(rows.map(e => e.max_rgb))], distinctGrids:new Set(rows.map(e => e.rgb12).filter(Boolean)).size,
         targets:rep.containedGuestRequests.map(({file}) => comparePNG(file, rows)),
-        ...(option ? {visible:visibleGrids(rep,rows)} : {})};
+        ...(timing ? {visible:visibleGrids(rep,rows),
+            overlappingHostSamples:timing.hostSamples.filter(s => s.sent <= rep.end && s.received >= rep.start)} : {})};
 });
-console.log(JSON.stringify({boot, pid, generation, name, intervals}, null, 2));
+console.log(JSON.stringify({boot, pid, generation, name, intervals,
+    ...(timing ? {nativeRenders:timing.renders, clockWidthMs:timing.clockWidthMs, operations:timing.operations} : {})}, null, 2));

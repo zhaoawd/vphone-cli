@@ -53,4 +53,21 @@ jq -e '.intervals[0].visible |
         all(.errors[1:][]; .meanAbsoluteRGB>15) and .outgoing[0].meanAbsoluteRGB>15) and
     (.frames[7] | .pts==15.466667 and .errors[0].meanAbsoluteRGB>15 and
         .errors[2].meanAbsoluteRGB<3 and .outgoing[0].meanAbsoluteRGB<3)' "$out/close.json" >/dev/null
+jq -e '
+    .operations as $ops | .intervals[0] as $rep |
+    $rep.visible.frames[:7] as $held |
+    ($ops | map(select(.event=="swap")) | first) as $swap |
+    ($ops | map(select(.event=="hold_close_dissolve")) | first) as $dissolve |
+    (1/600) as $tick |
+    .nativeRenders==37 and (.clockWidthMs>30 and .clockWidthMs<31) and
+    ($ops|map(.event))==["hold_on_commit","swap","hold_close_dissolve","hold_follow_owner"] and
+    $ops[0].latest+$tick<$held[0].pts and
+    ([$held[] | select(.pts+$tick<$swap.earliest)]|length)==5 and
+    $held[5].pts>$swap.earliest and $held[5].pts<$swap.latest and
+    $held[6].pts>$swap.latest+$tick and
+    $dissolve.surface==43 and $held[6].pts>$dissolve.earliest and $held[6].pts<$dissolve.latest and
+    $rep.visible.frames[7].pts>$dissolve.latest+$tick and
+    ($rep.overlappingHostSamples|length)==1 and
+    ($rep.overlappingHostSamples[0]|.frame==53 and .sent<$held[0].pts and .received>$held[-1].pts)
+' "$out/close.json" >/dev/null
 print 'Verified the archived close and opening against submitted surfaces, native PNGs and MOV samples.'
