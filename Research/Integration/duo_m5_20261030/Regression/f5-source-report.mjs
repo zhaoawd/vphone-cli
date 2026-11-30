@@ -174,8 +174,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         result.clockOffset = offset;
         result.handoffVerdict = handoffs.get(trial.name) ?? 'unconfirmed';
         const context = read(`motion/samples/${trial.name}/action.json`);
+        const orientationSamples = read(`${folder}/samples.json`);
         result.orientation = { requested: context.orientation, before: context.before?.degrees, after: context.after?.degrees,
-            sampled: [...new Set(read(`motion/samples/${trial.name}/samples.json`).map(sample => sample.state?.degrees ?? null))] };
+            sampled: [...new Set(orientationSamples.map(sample => sample.state?.degrees ?? null))] };
+        const unverifiedSamples = [];
+        for (const [index, sample] of orientationSamples.entries()) {
+            if (sample.state?.degrees == null) {
+                unverifiedSamples.push({ index, sent: sample.sent, received: sample.received, state: sample.state ?? null });
+            }
+        }
+        if (unverifiedSamples.length) result.orientation.unverifiedSamples = unverifiedSamples;
         result.failures = continuityFailures(result);
         return result;
     });

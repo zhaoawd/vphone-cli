@@ -1,5 +1,9 @@
 # Duo M5 当前任务
 
+## 2026-11-30 上游同步、正式构建与折叠复验
+
+正式 Duo 已移植上游网络网关直连、代理信息脱敏、客体 CA 命令修正及构建脚本修正。新 Release `6b272515` 已构建并通过严格签名校验，当前宿主预检拒绝启动该构建。上一套已准入的正式 Bundle 已实测 WDA 三个角度和退出时的套接字清理。Spotlight 和新的折叠录像仍需解锁宿主桌面。提前取帧候选的已有录像按正式断言复核为 5/6。[本轮提交、运行条件及分项结果](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md)
+
 ## 2026-11-30 AutoPhone IPA 安装
 
 正式 Duo 和 AutoPhone 客户端已接入只读的 SpringBoard 安装前检查。隔离 Duo 上已完成 `food_ordering_v2` Release IPA 的整机安装。两份客体暂存文件与原包摘要一致，LaunchServices 注册和 `Info.plist` 回读通过，安装后两个暂存目录均为 0 项。[依赖、构建标识与分项结果](Research/Integration/duo_m5_20261030/IPA_INSTALL_20261130.md)

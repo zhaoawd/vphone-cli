@@ -1,0 +1,47 @@
+# 正式 Duo 上游同步与分项验收
+
+本次比较使用本地 `main` 的 2.19.0（`5dfd335a`），正式分支起点为 `8d699230`。两者有 68 个上游提交未建立 Git 祖先关系，其中 49 个为非合并提交。Duo 采用逐项移植，后续统计同步进度需要核对代码与实际验收范围。
+
+## 上游差异
+
+| 上游内容 | 正式 Duo 结果 |
+| --- | --- |
+| #972、#973、#982 | `ecc2bedf` 保持隧道网关连接直连，保留 Duo 的 `vm config --display`。`b02eda7f` 修正 CA 命令参数顺序、安装回执和断连错误。`3f14b21b` 修正网络摘要和 JSON 中的代理凭据脱敏，补入转发、证书域和日志路径回归。 |
+| #983、#986 的通用构建修正 | `c2e90e22` 同步注释和夹具描述。`3d8072c2` 在从 `otool` 读取 SDK 版本时完整消费输出，避免生产者提前关闭管道。 |
+| #947、#966、#975、#976、#977、#978、#985 及退出清理 | 分离启动、cloudOS 选择、Minimal 27 约束、daemon 唤醒、停机确认、分发、自动锁屏及套接字清理在正式基线已有移植。[各项提交与原验收范围](../../../TASKS.md#2026-11-30-分支归并) |
+| 其他上游差异 | #980 属于 watchOS，#986 其余改动针对 visionOS 27。#955 涉及板级配置及开发模式，#957、#968 涉及内存诊断，#988 涉及 RootHide 签名。这些功能本次未合入。#948 的操作文档包含上述诊断命令，完整移植前应与 Duo 实际支持的命令核对。上游的发布版本及公证记录仍以对应上游产物为准，正式 Duo 产物版本为 2.18.0。 |
+
+CoreKit 的 13 组测试首轮执行 251 项，有 1 项失败。停机检查用例期望由 XCTest 单独持有磁盘，实际还发现并发测试启动的模拟 VM 进程持有该文件。`6b272515` 将用例打开的文件描述符设为 `O_CLOEXEC`，相同断言复跑 **251/251**。客体证书库 159 项检查、RPC 返回结构 132 项测试均通过。正式 CLI 帮助显示 `vm ca install <pem-file> [<name>]`，并同时列出 `vm config --display` 与 `--intercept`。
+
+## 构建和整机
+
+正式工作树下的 `.build/duo-sync-219/` 保存命令日志和运行回执。首次构建将依赖目录指向另一个 DerivedData，打包许可清单时找不到 Dynamic。将锁定依赖克隆至新 DerivedData 的默认 `SourcePackages` 后，以下命令成功。Bundle 内记录的构建提交为 `6b272515`。
+
+```sh
+xcodebuild -workspace VPhone.xcworkspace -scheme VPhone -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/duo-sync-219/release -disableAutomaticPackageResolution -jobs 4 build
+codesign --verify --deep --strict .build/duo-sync-219/release/Build/Products/Release/VPhone.bundle
+```
+
+| 验证对象 | 实测结果 |
+| --- | --- |
+| 新 Release 的宿主预检 | `vphone-cli host preflight` 退出 1，AMFI 拒绝 `vphone-vm`，CDHash 为 `a95be9563565fb114284a295d78d654ddec2b9b6`。该宿主二进制尚无整机结果。 |
+| 已准入的正式 Release | 使用此前 IPA 验收的 `.build/local-host/Build/Products/Release/VPhone.bundle`，包内标识为 `74cf7f42-dirty`。运行中 daemon 的 SHA-256 为 `a75c1dfeafb97f475fe6b35f1646b42f16f4dbe8c21ef0350bbd8ebd66009f24`，与新 Release 的 daemon 一致。GUI 测试使用已停机 WDA 测试机的独立 APFS 克隆。 |
+| WDA | `Regression/wda-hinge.zsh` 经 HTTP 取得 ready。在 120°、0°、180° 三次设定后，WDA 和 `display.orientation` 的首次回读均与请求角度相同。结果见 `wda.log` 及 `wda/`。 |
+| 真实退出清理 | 无窗口 IPA 验收机和 GUI 克隆正常关机后，各自的 `vphone.sock` 均消失，三个状态文件均无打开句柄。GUI 启动进程退出码为 0。IPA 验收机随后恢复无窗口运行，回读锁屏、熄屏及安装前检查 `clean`。结果见 `live.log`、`restored-device.json` 和 `restored-ipa-preflight.json`。 |
+| Spotlight | 正式探针在 VM 运行和退出两次均于发键前返回 `Desktop unavailable`。控制台锁屏标志为 1。需在已解锁的交互会话复跑三种焦点状态。 |
+
+## 折叠显示与独立环境
+
+用正式工作树的 `Regression/test-f5-duo-merge-gate.zsh` 重放三次已知失败的冷启动录像。18 项中 9 项通过，九次 Safari 展开均检出主屏幕帧，校准和原失败断言全部通过。用 `Regression/f5-duo-merge-gate.mjs --diagnose-round` 单独复核提前取帧候选的既有录像，结果为 5/6。三次展开共扫描 464 帧，检出主屏幕 0 帧，阳性对照命中 23 帧。两组记录来自不同构建。
+
+候选唯一失败是首次展开的 `orientation_changed_or_unverified`。这次展开有 77 条采样，第 50 条的 `degrees=null`，该笔请求耗时约 1489 ms。相邻两笔为 0°，目标合成方向为 `rot0`。Duo 从 SpringBoard 读取界面方向，另行读取的 `device_degrees=0` 表示设备姿态。此次界面方向不可用的原因未查明。
+
+正式分支的 `Regression/f5-source-report.mjs` 现在为缺失界面方向的采样记录数组下标、发出和收到响应的时间及完整状态。用 `--require-native-continuity` 重放此次录像，六次开合的失败列表与原记录逐项相同，新字段定位到下标 49。证据在 `fold-source.json`。下一轮在解锁的宿主上复采首次展开，将方向查询时间与 SpringBoard 场景切换对齐。合入仍需同一候选在正常定位配置下三次冷启动、18/18 通过、九次 Safari 展开无主屏幕。
+
+| 独立项目 | 本轮验证及剩余条件 |
+| --- | --- |
+| 恢复与选型 | 原生恢复 73/73，固件目录 21/21，Launchpad 机型与模板脚本通过。默认 IPSW 缓存只有 iOS 27.1（24A94425）。iOS 27.2（24B119）与 cloudOS 27.2（24B115）的实际恢复、恢复后的冷启动和空间峰值仍待实测。 |
+| USB、DFU 与指针 | 恢复夹具 libusb 7/7、IOKit 8/8。鼠标模式脚本通过 16 种指针策略组合和跨进程偏好回读。USB 枚举得到两台研究 VM（iPhone19,4、iPhone17,3），本轮无物理 USB／DFU 或独立 iPad 的实测结果。 |
+| 配对、签名与发布 | 当前钥匙串查询返回有效签名身份 0 个。新配对、Development 签名与匹配 profile 仍待独立验收。发布前仍需四语手册人工审阅、Developer ID 签名和公证。 |
+
+CoreKit、证书库和 RPC 回归结果见证据目录的 `core-fixed.log`、`trust.log` 和 `schema.log`。折叠复核结果见 `fold-control/report.json` 和 `fold-candidate.json`。独立项目结果见 `restore-tests.log`、`catalog.log`、`product.log`、`templates.log`、`recovery-clients.log` 和 `mouse.log`。
