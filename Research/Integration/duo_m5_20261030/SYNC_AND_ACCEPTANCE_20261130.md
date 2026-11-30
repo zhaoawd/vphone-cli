@@ -26,11 +26,25 @@ codesign --verify --deep --strict .build/duo-sync-219/release/Build/Products/Rel
 
 | 验证对象 | 实测结果 |
 | --- | --- |
-| 新 Release 的宿主预检 | `vphone-cli host preflight` 退出 1，AMFI 拒绝 `vphone-vm`，CDHash 为 `a95be9563565fb114284a295d78d654ddec2b9b6`。本次通过同一正式 Release 入口复查仍返回 1，回执为 `preflight-followup.log`。该宿主二进制尚无整机结果。 |
+| 新 Release 的宿主预检 | 早期 `vphone-cli host preflight` 退出 1，回执为 `preflight-followup.log`。用户完成授权后，相同路径与 CDHash 的预检返回 0，后续两次启动均成功，详见下节。 |
 | 已准入的正式 Release | 使用此前 IPA 验收的 `.build/local-host/Build/Products/Release/VPhone.bundle`，包内标识为 `74cf7f42-dirty`。运行中 daemon 的 SHA-256 为 `a75c1dfeafb97f475fe6b35f1646b42f16f4dbe8c21ef0350bbd8ebd66009f24`，与新 Release 的 daemon 一致。GUI 测试使用已停机 WDA 测试机的独立 APFS 克隆。 |
 | WDA | `Regression/wda-hinge.zsh` 经 HTTP 取得 ready。在 120°、0°、180° 三次设定后，WDA 和 `display.orientation` 的首次回读均与请求角度相同。结果见 `wda.log` 及 `wda/`。 |
 | 真实退出清理 | 无窗口 IPA 验收机和 GUI 克隆正常关机后，各自的 `vphone.sock` 均消失，三个状态文件均无打开句柄。GUI 启动进程退出码为 0。IPA 验收机随后恢复无窗口运行，回读锁屏、熄屏及安装前检查 `clean`。结果见 `live.log`、`restored-device.json` 和 `restored-ipa-preflight.json`。 |
 | Spotlight | 正式探针在 VM 运行和退出两次均于发键前返回 `Desktop unavailable`。控制台锁屏标志为 1。解锁后使用同一已准入的正式 Bundle 复验。VM 窗口聚焦时未出现宿主搜索面板，切至宿主窗口及 VM 退出后两次均出现。测试前均确认搜索面板未打开。分项日志在正式工作树的 `.build/duo-gui-1130/spotlight-{running,exited}.log`。 |
+
+### 正式 Release 6b272515 的整机复验
+
+直接使用 `.build/duo-sync-219/release/Build/Products/Release/VPhone.bundle`。包内版本为 2.18.0，`VPhoneBuildHash` 为 `6b272515`。严格签名校验和宿主预检通过。两次启动均从进程的可执行文件映射核对到该包的 `Contents/MacOS/vphone-vm`，CDHash 为 `a95be9563565fb114284a295d78d654ddec2b9b6`。两次客体均回读到与正式包一致的 daemon SHA-256 `a75c1dfeafb97f475fe6b35f1646b42f16f4dbe8c21ef0350bbd8ebd66009f24`。
+
+原 WDA 验收目录已不存在。从停机的折叠验收副本创建 APFS 克隆 `duo-release-check`，设置独立 MAC。克隆内首次启动 WDA 返回应用不存在，随后通过 `apps.install` 安装 Appium 官方 v16.15.3 发布资产 `WebDriverAgentRunner-Runner.zip` 中的设备 Runner。下载摘要与发布清单相同（SHA-256 `2176793538d902f6b1e61291e9997f68d306541f222ea715d256a7c6ce9d4fc5`）。运行时 `/status` 返回 `ready=true`、`build.version=16.15.2`。
+
+| 项目 | 本次结果 |
+| --- | --- |
+| WDA 铰链 | `Regression/wda-hinge.zsh` 请求 120°、0°、180°。三个 POST 和三个首次 GET 均为 HTTP 200，每次 WDA 和 vphoned 首次回读均等于请求角度。 |
+| 宿主 Spotlight | VM 窗口聚焦时，⌘Space 后宿主搜索面板未出现；切到宿主窗口后出现，VM 退出后也出现。三个状态在发键前均确认面板关闭。 |
+| 正常关机与资源清理 | GUI、无窗口的 Boot UUID 分别为 `1331C217-2FDB-470B-B84E-D65B42B98073`、`8AB5CAF4-7795-476A-819B-031F43908C18`。两次 `system.shutdown` 均被接受，启动进程均返回 0，`vphone.sock` 消失；`Disk.img`、`nvram.bin`、`SEPStorage` 均无打开句柄。 |
+
+证据保存在正式工作树 `.build/duo-6b272515.xdmY5Z/`。宿主路径见 `running-host.txt` 和 `headless-host.txt`，WDA 见 `wda/` 与 `wda.log`，快捷键见 `spotlight-{running,exited}.log`。源副本的磁盘、NVRAM、SEP 存储和配置在测试前后的 inode、大小和修改时间一致。
 
 ## 折叠显示与独立环境
 
