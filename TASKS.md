@@ -8,7 +8,7 @@
 
 正式 Duo 已适配 AutoPhone 通过 `shell.exec` 发出的客体诊断、显示偏好文件检查、应用前台恢复、网页和地图链接、IPA 暂存目录准备及单文件清理。客户端就绪探针使用 `capabilities` 和 `apps.list`。在已核对的三个客户端分支中均未发现业务直接发送 `shell.cancel` 或 `agent.health`。
 
-五套客户端编解码器共通过 72 个协议用例。AutoPhone 业务通过本地 Unix 套接字完成 11 次 RPC。Release Bundle 构建和严格签名校验通过，宿主 AMFI 拒绝本次构建的 `vphone-vm`。网页、地图和应用前台行为待整机验证。后续 IPA 安装验证见上节。[业务调用、适配范围与回归证据](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md)
+五套客户端编解码器共通过 72 个协议用例。隔离 Duo 上已验证应用前台恢复、Safari 网页请求和页面内容、地图无处理程序时的拒绝行为，以及客体身份和显示偏好探针。地图应用内的成功路径仍待验证。锁屏时 AutoPhone 保活会将 Duo 标为不可验证的前台结果当作有效读数，已在真实客户端复现。[业务调用与整机证据](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md)
 
 ## 2026-11-30 分支归并
 

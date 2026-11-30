@@ -22,7 +22,7 @@
 
 | 业务 | 已查证的位置和影响 |
 | --- | --- |
-| IPA 完整安装 | `autophone/packages/store.py` 调用 `autophone/device/upstream_install.py` 和 `springboard_residue.py` 独立检查 SpringBoard 残留。暂存准备和清理可以独立通过。完整安装仍需取得这项前置检查的实际结果。 |
+| IPA 完整安装 | 正式 Duo 已通过安装前检查、两份暂存文件摘要核对、安装注册和清理的整机验收。[构建和结果](IPA_INSTALL_20261130.md) |
 | 辅助功能、锁屏状态、卸载 | `autophone/device/guest_ax_probe.py`、`lock_state_helper.py`、`app_uninstall_helper.py` 有校验并运行客户端提供的客体程序的流程。该部分尚未适配，已有 Duo 同类接口的行为也未在这些调用方验收。 |
 | Rig 准备、维护与版本核对 | `autophone/device/upstream_endpoints.py`、`autophone/rig/upstream_bringup.py`、`autophone/execution/app_frida_hygiene.py`、`autophone/application/release_compat.py` 还包含独立进程检查、外部工具版本检查和恢复步骤。UID、守护进程自身身份和启动会话回读只覆盖表中对应部分。 |
 | 场景准备与 UI 验证 | `autophone/scenario/home_ad_fixture.py` 和 `autophone/workflow/ui_verification/` 的部分路径仍依赖应用数据准备、动态脚本或进程终止回退。其执行结果未纳入本轮兼容范围。 |
@@ -38,3 +38,23 @@
 | Release 构建和整机条件 | `xcodebuild -workspace VPhone.xcworkspace -scheme VPhone -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/local-host -jobs 4 build` 成功。`codesign --verify --deep --strict` 通过。对最终 Bundle 运行 `vphone-cli host preflight` 时，AMFI 拒绝 `vphone-vm`，CDHash 为 `133b323cc331700c051f0e46713c953eba7607a9`。本轮没有启动真实 Duo 客体，尚无前台切换、地图路由及完整安装的整机证据。 |
 
 正式工作树的 `.build/duo-autophone-rpc-20261130/` 保留了本次构建、客户端协议回放、Unix 套接字及宿主预检日志。
+
+## 2026-11-30 前台恢复、网页、地图与设备诊断的整机验收
+
+在已安装 `food_ordering_v2` 的隔离 Duo 上执行 AutoPhone 客户端提交 `6a7a2741a` 的 `ForegroundKeeper._uiopen`、`CaseContext.open_url` 和只读配置探针。验收持有该设备的 ScreenLock。完成后实测客体已恢复锁屏、熄屏。
+
+| 验证 | 结果 |
+| --- | --- |
+| 应用前台恢复 | 进入 Safari 后通过 AutoPhone 恢复 `com.autophone.foodorderingdemo.v2`。RunningBoard 确认它在前台，PID 在切换前后均为 679。 |
+| Safari 网页 | 使用客体所在的 VM 网桥提供临时 HTTP 页面。两轮客户端测试均从服务端收到与测试路径和查询参数完全相同的请求，并在客体辅助功能树读到测试标题。另一次已保存的回归使用每轮随机的页面标记，验证了同样的结果。 |
+| 地图 URL | LaunchServices 对 `baidumap`、`iosamap` 和 `amapuri` 均返回 0 个处理程序。三个 URL 的 `shell.exec` 均返回非零退出码，客户端报告 `StepFailure`，测试应用仍在前台。地图应用内路线和取餐页的成功路径待安装相应应用后验证。 |
+| 身份和显示偏好 | 三项 shell 只读探测退出码均为 0。客体 UID 为 0，回读 daemon PID 121、摘要与启动 UUID 与 `device.info` 一致。渲染环境探针返回 `UICTContentSizeCategoryL`、`bold_text=false`。 |
+| 客户端前台判定问题 | 锁屏时，Duo 返回 `bundle_id=com.apple.springboard, pid=0, verified=false, source=unavailable`，客户端 `ForegroundKeeper._foreground_bundle` 却返回 SpringBoard 标识作为可用观测。一次网页切换中也采集到该未确认响应，随后辅助功能树已能读到网页标题。建议调用方将明确未验证的响应送入已有降级分支，保留旧协议中有可信来源但没有 `verified` 字段的处理。 |
+
+可在同一隔离机、持有设备锁时运行下列回归。参数依次为套接字、预期 UDID 和客体所在网桥的宿主 IPv4 地址。回归会恢复锁屏并核对状态。[整机回归](Regression/autophone-foreground-live.mjs)
+
+```sh
+node Research/Integration/duo_m5_20261030/Regression/autophone-foreground-live.mjs "$VPHONE_SOCK" "$EXPECTED_UDID" "$VM_BRIDGE_IP"
+```
+
+客户端运行 `pytest -q tests/test_foreground_keeper.py tests/test_state_driver_foreground_activation.py`，67 项通过。此次实测发现的未确认响应不在原用例中。分项日志保存在正式工作树 `.build/duo-foreground-live-20261130/`。
