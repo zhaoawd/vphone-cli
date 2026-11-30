@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { alignMovie } from './f5-mov-align.mjs';
+import { recorderClockOffset } from './f5-recorder-clock.mjs';
 
 const origin = 123456789012345678n; // Keep absolute nanoseconds out of Number.
 const clock = { host_uptime_ns_at_monotonic_zero: origin.toString() };
@@ -37,13 +38,15 @@ test('rejects incomplete recordings and failed requests', () => {
     assert.throws(() => alignMovie(timing, log, clock, [{ ...trials[0], samples: [{ received: 2500 }] }]), /does not cover/);
     assert.throws(() => alignMovie(timing, log, clock, [{ ...trials[0], action: { ...trials[0].action, response: { ok: false } } }]), /successful request/);
 });
-test('Swift capture timestamps fall within Node monotonic invocation bounds', { skip: !process.env.VPHONE_RECORDING_CLOCK_TEST }, () => {
+test('Swift capture timestamps fall within calibrated Node invocation bounds', { skip: !process.env.VPHONE_RECORDING_CLOCK_TEST }, async () => {
+    const offset = await recorderClockOffset();
     for (let i = 0; i < 3; i++) {
         const before = process.hrtime.bigint();
         const child = spawnSync(process.env.VPHONE_RECORDING_CLOCK_TEST, ['--clock'], { encoding: 'utf8' });
         const after = process.hrtime.bigint();
         assert.equal(child.status, 0, child.stderr);
         const captured = BigInt(child.stdout.trim());
-        assert.ok(before <= captured && captured <= after, `Swift ${captured} outside Node [${before}, ${after}]`);
+        assert.ok(before + offset.lower <= captured && captured <= after + offset.upper,
+            `Swift ${captured} outside calibrated Node interval`);
     }
 });

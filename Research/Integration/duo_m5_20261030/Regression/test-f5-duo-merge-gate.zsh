@@ -21,3 +21,23 @@ if node "$reg/f5-duo-merge-gate.mjs" "$rounds[1]" "$rounds[1]" "$rounds[3]" > "$
     exit 1
 fi
 rg -q 'Repeated round directory' "$out/duplicate.log"
+
+# A candidate can be installed and replaced again before the recorder starts.
+# Check both guest receipts before processing any movie frames.
+fixture="$out/hash-fixture"
+mkdir -p "$fixture/round"
+cp "$rounds[1]/../device.json" "$rounds[1]/../environment.json" "$fixture/"
+expected=$(jq -er '.result.libraries[] | select(.name=="libvphonefolddisplay.dylib").sha256' "$fixture/environment.json")
+different=$(print -n "$expected" | shasum -a 256 | cut -d' ' -f1)
+for phase in before after; do
+    hash=$different
+    if [[ "$phase" == after ]]; then
+        hash=$expected
+        jq --arg sha "$different" '(.result.libraries[] | select(.name=="libvphonefolddisplay.dylib").sha256)=$sha' \
+            "$fixture/environment.json" > "$fixture/environment-after.json"
+    fi
+    if node "$reg/f5-duo-merge-gate.mjs" --diagnose-round --expected-fold-hash "$hash" "$fixture/round" > "$out/hash-$phase.log" 2>&1; then
+        exit 1
+    fi
+    rg -q "Unexpected FoldDisplay hash $phase recording" "$out/hash-$phase.log"
+done

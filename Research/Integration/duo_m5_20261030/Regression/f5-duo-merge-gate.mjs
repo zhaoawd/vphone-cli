@@ -5,12 +5,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {fileURLToPath} from 'node:url';
+import {parseArgs} from 'node:util';
 import {execFileSync, spawnSync} from 'node:child_process';
 
 const reg = path.dirname(fileURLToPath(import.meta.url));
-const args = process.argv.slice(2);
-const diagnostic = args[0] === '--diagnose-round';
-const rounds = (diagnostic ? args.slice(1) : args).map(p => fs.realpathSync(p));
+const {values, positionals} = parseArgs({options: {
+    'diagnose-round': {type: 'boolean'},
+    'expected-fold-hash': {type: 'string'},
+}, allowPositionals: true});
+const diagnostic = values['diagnose-round'];
+const expectedFoldHash = values['expected-fold-hash'];
+if (expectedFoldHash !== undefined) assert.match(expectedFoldHash, /^[0-9a-f]{64}$/);
+const rounds = positionals.map(p => fs.realpathSync(p));
 assert.equal(rounds.length, diagnostic ? 1 : 3, 'Expected three formal rounds or --diagnose-round <round>');
 assert.equal(new Set(rounds).size, rounds.length, 'Repeated round directory');
 const read = file => JSON.parse(fs.readFileSync(file));
@@ -26,6 +32,14 @@ function scan(round) {
     assert.ok(boot && !boots.has(boot), 'Expected a distinct cold boot');
     boots.add(boot);
     const libraries = get('../environment.json').result.libraries;
+    if (expectedFoldHash !== undefined) {
+        const checkFoldHash = (entries, phase) => {
+            const hashes = entries.filter(row => row.name === 'libvphonefolddisplay.dylib').map(row => row.sha256);
+            assert.deepEqual(hashes, [expectedFoldHash], `Unexpected FoldDisplay hash ${phase} recording: ${round}`);
+        };
+        checkFoldHash(libraries, 'before');
+        checkFoldHash(get('../environment-after.json').result.libraries, 'after');
+    }
     const candidate = {device: device.udid, build: device.ios_build, agent: device.agent.binary_hash,
         libraries: libraries.map(({name, sha256}) => [name, sha256]).sort((a,b) => a[0].localeCompare(b[0]))};
     assert.ok(candidate.device && candidate.build);
@@ -113,5 +127,5 @@ function scan(round) {
 const reports = rounds.map(scan);
 const passed = reports.flatMap(r=>r.trials).filter(t=>!t.failures.length).length;
 const total = reports.length * trials.length;
-console.log(JSON.stringify({mode:diagnostic ? 'diagnostic' : 'merge',guest:identity,passed,total,reports},null,2));
+console.log(JSON.stringify({mode:diagnostic ? 'diagnostic' : 'merge',expectedFoldHash,guest:identity,passed,total,reports},null,2));
 if (passed !== total) process.exitCode=1;

@@ -6,6 +6,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { recorderClockOffset } from './f5-recorder-clock.mjs';
 
 const root = fs.realpathSync(fileURLToPath(new URL('../../../../', import.meta.url)));
 const [socketArg, outputArg, expected, ...options] = process.argv.slice(2);
@@ -52,6 +53,7 @@ if (!socket.startsWith(build) || path.basename(socket) !== 'vphone.sock' || !fs.
 fs.mkdirSync(output);
 process.chdir(path.dirname(socket));
 
+const recorderOffset = await recorderClockOffset();
 const start = process.hrtime.bigint();
 const now = () => Number(process.hrtime.bigint() - start) / 1e6;
 // Wall clock at the monotonic origin, to match guest log lines (epoch seconds).
@@ -78,7 +80,8 @@ const save = (name, value) => fs.writeFileSync(path.join(output, name), JSON.str
 const device = await checked('device.info');
 save('device.json', { agent: device.agent, ios_version: device.ios_version });
 save('clock.json', { epoch_ms_at_monotonic_zero: epochAtStart,
-    host_uptime_ns_at_monotonic_zero: start.toString(),
+    host_uptime_ns_at_monotonic_zero: (start + recorderOffset.midpoint).toString(),
+    recorder_offset_ns: [recorderOffset.lower.toString(), recorderOffset.upper.toString()],
     settle_ms: settle, observe_ms: observe, app, sweep_s: sweep, aod, guest_capture: guestCapture ?? null, guest_clock: guestClock });
 if (device.agent?.binary_hash !== expected) throw Error('Guest daemon does not match the pinned build');
 const geometry = await request({ t: 'display.geometry', screen: false });
@@ -290,6 +293,11 @@ if (lockRotation && typeof device.rotation?.locked !== 'boolean') throw Error('O
 try {
     for (const [block, orientation] of orientations.entries()) await sampleBlock(block, orientation);
     if (aodFailures.length) throw Error(`Always On state changed after: ${aodFailures.join(', ')}`);
+    const endOffset = await recorderClockOffset();
+    save('recorder-clock-end.json', {recorder_offset_ns: [endOffset.lower.toString(), endOffset.upper.toString()]});
+    if (endOffset.lower > recorderOffset.upper || endOffset.upper < recorderOffset.lower) {
+        throw Error('Recorder clock offset changed during sampling');
+    }
 } finally {
     if (lockRotation) save('restored-lock.json', await checked('display.rotation_lock', { locked: device.rotation.locked }));
 }
