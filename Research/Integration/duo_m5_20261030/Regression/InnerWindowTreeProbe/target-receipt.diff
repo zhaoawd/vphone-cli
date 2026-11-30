@@ -1,0 +1,23 @@
+--- a/clock.mjs
++++ b/clock.mjs
+@@ -264,4 +264,20 @@
+             try {
+                 await sleep(page ? 1200 : 140);
++                // Target the same real, incrementing Safari page as the original reversal.
++                if (name === '0-2-open') {
++                    const target = Number(process.env.VPHONE_STUDY_OPEN_TICK ?? 216);
++                    const delayMs = Number(process.env.VPHONE_STUDY_TICK_DELAY_MS ?? 55);
++                    const receipts = path.join(path.dirname(output), 'ticks.tsv');
++                    const deadline = Date.now() + 12000;
++                    let tick, wall;
++                    do {
++                        [wall, tick] = fs.readFileSync(receipts, 'utf8').trimEnd().split('\n').at(-1).split('\t').map(Number);
++                        if (tick >= target && Date.now() - wall >= delayMs) break;
++                        await sleep(8);
++                    } while (Date.now() < deadline);
++                    save(name+'/target-tick.json', {target, tick, wall, delayMs, elapsedMs:Date.now()-wall});
++                    if (tick !== target || Date.now()-wall < delayMs)
++                        throw Error('Missed requested receipt '+target+' (observed '+tick+')');
++                }
+                 const sent = now();
+                 const params = fold(hinge);
