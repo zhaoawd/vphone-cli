@@ -461,6 +461,46 @@ lab=.build/duo-fold-continuity
 zsh "$reg/test-f5-panel-handoff-timing.zsh" "$lab" "$lab/timing-replay-new"
 ```
 
+### 保持末帧后直接切换的隔离对照
+
+按用户授权扩大实验的可见效果范围。普通直接切换组（`36806b45…`）沿用提前取帧基线的取帧、面板交接、目标就绪判断和释放路径。唯一呈现改动是将 Duo 子图层的离场图像保持为不透明，直到目标就绪后随持帧层一起撤除。提交时记录待显示的 IOSurface 编号。该编号可与同一进程、启动和代次的上一次提交核对；它标识 Duo 最后一次提交的表面。
+
+第二组（`2d6c9f64…`）保留相同的不透明覆盖，仅将提前释放条件改为交接后连续取得两张非黑目标帧。展开使用实际内屏页，合盖使用排除了持帧层的外屏图像。若提前判据未满足，仍走原有就绪路径。非黑判据不验证目标 App 身份或画面新旧。研究差异位于 `Regression/PanelHandoffTiming/`；`direct.diff` 基于归档基线，`direct-ready.diff` 基于普通直接切换组。
+
+普通直接切换的 18 次交接均记录到覆盖层提交和释放。覆盖层采用的 IOSurface 编号 18/18 与最近一次同代提交相同。只取能够确定落在覆盖提交之后、释放请求之前的 MOV 帧，同一时刻按归一化 12×12 RGB 网格比较，303/303 帧与最近一次提交的平均绝对通道差小于 3。这个判据比较的是采样点，未比较整幅图像的每个像素。
+
+普通直接切换三轮正式验收为 **4/18**，14 个动作均报告 `source_update_unverified`。一例首次合盖还缺少目标原生截图，方向未获验证。九次展开均未检出相邻可读页码倒退。第二轮第二次合盖在请求后 61、92 ms 的两帧由 266 回到 265，早于覆盖层提交日志的 304–358 ms。覆盖层从提交至释放持续 325–868 ms，宿主可读页码最长停留 968 ms。开合双向主屏幕扫描 0/2,646 帧，动作观察窗口近黑采样为 0。
+
+提前撤层组三轮正式验收为 **1/18**。18 次使用的表面编号全部与上次同代提交匹配，覆盖区间内 162/162 个可定位宿主帧的 RGB 网格匹配。覆盖时长降至 197–489 ms，15 次释放早于 `postflight`。九次展开中五次倒退，五对倒退帧均晚于各自释放请求的最晚上界。第一轮首次展开的 51 → 50 发生在请求后 676–709 ms，释放请求为 481–536 ms；第三次展开的 347 → 346 发生在 626–662 ms，释放请求为 291–346 ms。另一次合盖从 123 回到 122，发生在覆盖层提交之前。最长可读页码停留为 937 ms，16 个动作报告 `source_update_unverified`，主屏幕扫描 0/2,619 帧，动作观察窗口近黑采样为 0。
+
+两组 36 次开合均正常结束。普通直接切换能在覆盖期间保持旧图，采用提前判据能够缩短实际覆盖时长；两组均未通过 18/18。第一轮提前撤层后倒退附近的内屏 PNG 中有数字不可读的样本，只能确认宿主倒退与释放请求的先后。两张非黑帧不足以保证后续页面单调推进。下一项仍影响方案选择的证据是撤层后目标应用实际提交的帧与客体合成帧之间的对应关系。当前页码回执记录网页计数，未记录对应的应用帧被合成器接收和呈现的时间。
+
+回执及录像在 `.build/f5-close-marker/runs/watch-recording-{directcut,earlycut}{1,2,3}-ref1-B/`。以下命令在正式工作树从原始录像重建两份报告，再核对画面、时间区间和组件身份。输出目录使用新路径。
+
+```zsh
+set -e
+reg=Research/Integration/duo_m5_20261030/Regression
+runs=.build/f5-close-marker/runs
+out=.build/duo-fold-continuity/direct-replay-new
+mkdir "$out"
+for arm in direct direct-ready; do
+  if [[ $arm == direct ]]; then
+    hash=36806b4584c60e2504e167eba398b22909017edf658d735a46b3f6b5000739ed
+    prefix=directcut
+  else
+    hash=2d6c9f64e8d11ef0cafd3a4f20bb20ee2e037861bf086286c340ac198f177eb4
+    prefix=earlycut
+  fi
+  rounds=("$runs/watch-recording-${prefix}"{1,2,3}"-ref1-B/round-1")
+  rc=0
+  node "$reg/f5-duo-merge-gate.mjs" --scan-close-home --expected-fold-hash "$hash" "${rounds[@]}" > "$out/$arm-gate.json" || rc=$?
+  [[ $rc == 1 ]]
+done
+zsh "$reg/test-f5-direct-cut.zsh" "$out" "$out/pixels"
+```
+
+每组结束后均将隔离 Bundle 和客体恢复至 `b082e81a…` 并再次冷启动验证。两份恢复回执均返回原组件摘要，根卷只读，21 项库清单通过检查，VM 退出码为 0，磁盘、NVRAM 和 SEP 存储无打开句柄。最后一次关机后，归档宿主在克隆目录留下本次创建的 `vphone.sock`。确认其 inode、无占用及直连 `ECONNREFUSED` 后，已将节点移入该轮证据目录 `verify-restored-early-cut/stopped-host.sock`。源副本四个状态文件的 inode、大小和修改时间与实验前一致。
+
 ### 独立环境
 | 独立项目 | 本轮验证及剩余条件 |
 | --- | --- |

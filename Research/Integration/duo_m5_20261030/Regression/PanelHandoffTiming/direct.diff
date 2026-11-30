@@ -1,0 +1,32 @@
+--- a/FoldDisplay/FoldDisplayPanel.m
++++ b/FoldDisplay/FoldDisplayPanel.m
+@@ -1508,7 +1508,6 @@
+     }
+-    BOOL hasInnerFrame = innerOwns ? vpAttachInnerHoldHost(hold) : NO;
++    if (innerOwns) vpAttachInnerHoldHost(hold);
+     Class layerClass = objc_getClass("CALayer");
+-    Class animationClass = objc_getClass("CABasicAnimation");
+     Class transaction = objc_getClass("CATransaction");
+-    if (layerClass && animationClass && transaction &&
++    if (layerClass && transaction &&
+         [hold respondsToSelector:sel_registerName("bounds")] &&
+@@ -1519,9 +1518,4 @@
+         ((void (*)(id, SEL, id))objc_msgSend)(veil, sel_registerName("setContents:"), (__bridge id)departing);
+-        ((void (*)(id, SEL, float))objc_msgSend)(veil, sel_registerName("setOpacity:"), 0.0f);
+-        id anim = ((id (*)(id, SEL, id))objc_msgSend)(animationClass, sel_registerName("animationWithKeyPath:"), @"opacity");
+-        ((void (*)(id, SEL, id))objc_msgSend)(anim, sel_registerName("setFromValue:"), (innerOwns && hasInnerFrame) ? @0.75 : @1.0);
+-        ((void (*)(id, SEL, id))objc_msgSend)(anim, sel_registerName("setToValue:"), @0.0);
+-        ((void (*)(id, SEL, double))objc_msgSend)(anim, sel_registerName("setDuration:"), (innerOwns && hasInnerFrame) ? 0.45 : (innerOwns ? 0.30 : 0.24));
+-        ((void (*)(id, SEL, BOOL))objc_msgSend)(anim, sel_registerName("setRemovedOnCompletion:"), YES);
+-        ((void (*)(id, SEL, id))objc_msgSend)(anim, sel_registerName("setFillMode:"), @"backwards");
++        // Keep the departing image opaque until the ready target takes ownership of the scanout.
++        ((void (*)(id, SEL, float))objc_msgSend)(veil, sel_registerName("setOpacity:"), 1.0f);
+         ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
+@@ -1529,6 +1523,5 @@
+         ((void (*)(id, SEL, id))objc_msgSend)(hold, sel_registerName("addSublayer:"), veil);
+-        ((void (*)(id, SEL, id, id))objc_msgSend)(veil, sel_registerName("addAnimation:forKey:"), anim, @"vpCloseDissolve");
+         ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
+         if (objc_getClass("UIView")) ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
+-        if (vpFoldTraceEnabled()) vpFoldTrace(@"hold_close_dissolve", departing, nil, @{@"generation": @(vpPanelHoldGeneration)});
++        if (vpFoldTraceEnabled()) vpFoldTrace(@"hold_direct_cover", departing, nil, @{@"generation": @(vpPanelHoldGeneration), @"inner_owns": @(innerOwns)});
+     }

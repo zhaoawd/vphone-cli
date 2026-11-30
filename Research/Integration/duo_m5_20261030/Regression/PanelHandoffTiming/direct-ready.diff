@@ -1,0 +1,14 @@
+--- a/FoldDisplay/FoldDisplayPanel.m
++++ b/FoldDisplay/FoldDisplayPanel.m
+@@ -1310,6 +1310,9 @@
+             }
+-            if (awaitingChange) {
++            BOOL targetAvailable = vpPanelHoldSwapped && (innerFrame != NULL ||
++                (closingOptions && drawn && [renderSource isEqualToString:@"lcd_excluding_hold"]));
++            if (awaitingChange && !targetAvailable) {
+                 vpPanelHoldReadyFrames = 0;
+             } else {
+-                vpPanelHoldReadyFrames = drawn ? vpPanelHoldReadyFrames + 1 : 0;
++                BOOL ready = awaitingChange ? targetAvailable : drawn;
++                vpPanelHoldReadyFrames = ready ? vpPanelHoldReadyFrames + 1 : 0;
+                 if (vpPanelHoldReadyFrames >= 2) {
