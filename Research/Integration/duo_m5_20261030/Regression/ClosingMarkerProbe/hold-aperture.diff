@@ -1,0 +1,21 @@
+--- a/FoldDisplay/FoldDisplayPanel.m
++++ b/FoldDisplay/FoldDisplayPanel.m
+@@ -1047,6 +1047,18 @@
+ // Test fixture only. Both marks belong to the hold from its first transaction.
+ static void vpMarkSource(CALayer *hold, BOOL mirror) {
+     CGSize size = hold.bounds.size;
++    if (!mirror) {
++        CAShapeLayer *mask = [NSClassFromString(@"CAShapeLayer") layer];
++        mask.frame = hold.bounds;
++        CGMutablePathRef path = CGPathCreateMutable();
++        CGPathAddRect(path, NULL, mask.bounds);
++        CGPathAddRect(path, NULL, CGRectMake(size.width * 0.20, size.height * 0.32,
++                                              size.width * 0.12, size.height * 0.56));
++        mask.path = path;
++        mask.fillRule = @"even-odd";
++        CGPathRelease(path);
++        hold.mask = mask;
++    }
+     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+     for (int index = 0; index < 2; ++index) {
+         CALayer *mark = [NSClassFromString(@"CALayer") layer];

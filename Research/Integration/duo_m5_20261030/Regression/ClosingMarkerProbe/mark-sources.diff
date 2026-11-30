@@ -1,0 +1,55 @@
+--- a/FoldDisplay/FoldDisplayPanel.m
++++ b/FoldDisplay/FoldDisplayPanel.m
+@@ -5,2 +5,3 @@
+ #import "FoldDisplayPrivate.h"
++#import <QuartzCore/QuartzCore.h>
+ #include <notify.h>
+@@ -1043,2 +1044,33 @@
+     else vpFoldDisplayLog(@"inner display: independent hold context unavailable at startup");
++}
++
++// Test fixture only. Both marks belong to the hold from its first transaction.
++static void vpMarkSource(CALayer *hold, BOOL mirror) {
++    CGSize size = hold.bounds.size;
++    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
++    for (int index = 0; index < 2; ++index) {
++        CALayer *mark = [NSClassFromString(@"CALayer") layer];
++        CGFloat rgb[] = {mirror ? (index ? 1 : 0.1) : (index ? 0 : 1),
++                         mirror ? (index ? 0.48 : 0.26) : (index ? 1 : 0), mirror ? (index ? 0 : 1) : 1, 1};
++        CGColorRef color = CGColorCreate(space, rgb);
++        mark.backgroundColor = color;
++        CGColorRelease(color);
++        mark.name = mirror ? @"studyMirrorMark" : @"studyHoldMark";
++        mark.frame = CGRectMake(size.width * (index ? 0.22 : 0.10), size.height * (mirror ? 0.23 : 0.14),
++                                size.width * 0.045, size.height * 0.045);
++        mark.zPosition = 100;
++        [hold addSublayer:mark];
++        if (index) {
++            CABasicAnimation *motion = [NSClassFromString(@"CABasicAnimation") animationWithKeyPath:@"position.x"];
++            motion.fromValue = @(mark.position.x);
++            motion.toValue = @(mark.position.x + size.width * 0.14);
++            motion.duration = 0.12;
++            motion.autoreverses = YES;
++            motion.repeatCount = HUGE_VALF;
++            [mark addAnimation:motion forKey:@"closingHoldMarker"];
++        }
++    }
++    CGColorSpaceRelease(space);
++    vpFoldTrace(@"closing_marks_installed", NULL, nil, @{@"mirror":@(mirror), @"count":@(hold.sublayers.count),
++        @"width":@(size.width), @"height":@(size.height)});
+ }
+@@ -1080,2 +1112,3 @@
+         ((void (*)(id, SEL, id))objc_msgSend)(hold, sel_registerName("setContents:"), (__bridge id)surface);
++        if (vpInnerOwnedPanel == 1 && vpFoldTraceEnabled()) vpMarkSource(hold, NO);
+         ((void (*)(id, SEL, float))objc_msgSend)(context, sel_registerName("setLevel:"), nextafterf(top, INFINITY));
+@@ -1388,3 +1421,5 @@
+     ((void (*)(id, SEL, BOOL))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), YES);
+-    for (id sub in [sublayers copy]) ((void (*)(id, SEL))objc_msgSend)(sub, sel_registerName("removeFromSuperlayer"));
++    for (CALayer *sub in [sublayers copy]) {
++        if (![sub.name isEqualToString:@"studyHoldMark"]) [sub removeFromSuperlayer];
++    }
+     ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
+@@ -1652,2 +1687,3 @@
+         ((void (*)(id, SEL, id))objc_msgSend)(root, sel_registerName("addSublayer:"), image);
++        if (vpFoldTraceEnabled()) vpMarkSource(root, YES);
+         ((void (*)(id, SEL, id))objc_msgSend)(rootLayer, sel_registerName("addSublayer:"), root);
