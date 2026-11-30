@@ -13,14 +13,115 @@
 | `1232a1d1` | #988 的通用文件替换修复。签名器使用独立临时文件并原子替换目标。回归覆盖原有同名文件、只读权限、所有者、组和八个并发签名调用。 |
 | `988e96dc` | 补入 #955 的 trusted darwinOS 应用开发限制、#986 的上游冷启动观察和截图、#948 的客体操作说明及评测断言。 |
 | `51ef5290` | #955 的系统卷与 OS cryptex 版本文件路径定义已同步，安装器沿用原有两个路径。#948 的客体操作说明补齐首次启动选项约束，以及区分两个安装阶段完成状态的方法。 |
+| `c45488d7` | #948 按 Duo 已实现的功能完成同步。补齐首次启动的两阶段安装、IPA 安装与清理、宿主预检、暂停及诊断边界，保留双屏截图与输入坐标、RPC 兼容约定。 |
 
-**剩余上游差异。** #955 的启动链及签名策略变更、#957／#968 的内存与线程转储、#988 的 RootHide 签名改写、#986 中 27.2 的受限 IPC 适配，以及 #948 的部分操作说明仍未合入。
+**#948 验证。** 对照了上游提交 `8765392b` 涉及的全部 10 个文件。宿主截图回归通过，RPC 兼容回归通过 38 项，方法目录检查覆盖 212 个名称，零失败。37 个本地 Markdown 链接及锚点检查通过，9 个评测用例通过 JSON 结构检查。本轮未运行模型评测，也未启动真实客体验证。
 
 **验证。** 在独立工作树构建 macOS arm64 Debug 的 `VPhone` 和 `VPhoneLaunchpad` scheme，Launchpad 关闭签名。Bundle 记录的提交为 `ba49150a`，通过 `codesign --verify --deep --strict`。`vphone-cli fw catalog --json` 返回 Watch7,18 的 watchOS 27.2 与 cloudOS 27.2（24B115）配对。`fw patches --json` 返回板级配置和无窗口迁移的声明。FirmwarePatcherTests 八组定向回归通过 135 项，跳过 4 项，失败 0 项。跳过项需要成对的 Apple 设备树及 watchOS 音频样本。CoreKit 的 FirmwareCatalogReportTests 通过 21 项。Launchpad 的 MachineProductTypeTests、BundleNamesTests 和 TemplatesTests 脚本通过。本轮未执行固件恢复或冷启动。折叠显示沿用下节的验收条件。
 
 第二轮使用同名文件用例在修复前复现文件丢失，修复后 `VPhoneSignTests` 四组共 32 项通过。两个 Debug scheme 构建通过。提交 `988e96dc` 的 Bundle 通过严格签名校验。用其 `vphone-cli sign --apple-adhoc` 签名只读夹具后，文件通过系统签名校验，权限、所有者、组和旁边的原有文件均保持原值。所有者与组检查使用当前构建用户，未测试跨用户所有权变更。四语文档站经 `npm run build` 构建通过，产物包含上游 visionOS 截图。文档站检查发现的两处本机绝对链接已改为原始 Duo 提交链接。本轮未在客体运行新签名器，也未复验上游 visionOS 桌面。
 
 12 月 1 日通过 `git ls-remote` 核对 `upstream/main` 与 `origin/main` 均为 `5dfd335a`。`51ef5290` 的 `CustomFirmwareBuildVersionTests` 共 6 项通过，含真实 plist 夹具。Debug Bundle 构建及严格签名校验通过。使用包内 `cfw patch-build-version` 验证了试运行保留原值、写入指定构建号，以及重复执行后 SHA-256 一致。本轮未执行整机安装或冷启动。
+
+## 其余五个上游 PR 的接手记录（2026-12-01）
+
+上游 `main` 为 `5dfd335a`。以下每项均以 #948 完成后的 Duo 提交 `c45488d7` 为基线。冲突文件来自逐个 PR 的三方试合并，比较范围包含该 PR 已分项移植的内容。文件数只表示 Git 报告的冲突，不能据此判断还有多少功能未合入。路径均相对于仓库根目录。
+
+复核单个 PR 时，将 `pr` 设为该节的上游合并提交，再运行以下命令。
+
+```sh
+git merge-tree --write-tree --name-only --no-messages --merge-base="${pr}^1" c45488d7 "$pr"
+```
+
+有冲突时命令退出码为 1，首行是结果树对象，后续各行是冲突文件。
+
+### #955（上游 `041e0ffa`）
+
+**已合入。** `034932cb` 合入设备树 syscfg、XS Max 板型、恢复清单选择和客体代理内存上限。`988e96dc` 同步 trusted darwinOS 与 Xcode 应用开发限制说明。`51ef5290` 同步系统卷与 OS cryptex 的 `SystemVersion.plist` 路径。
+
+**剩余差异。** `3d554956` 的 LLB/iBoot NVRAM 处理及 Developer Mode 跨重启持久化，`56cbd924` 的内部发行类型及离线激活客体的个人团队应用签名策略。对应预设、测试和文档仍有差异。Duo 尚无这两项行为的运行验证。
+
+**冲突文件（16 个）**
+
+```text
+AGENTS.md
+Documents/en/launchpad/launchpad-cli.md
+Documents/ja/launchpad/launchpad-cli.md
+Documents/ko/launchpad/launchpad-cli.md
+Documents/zh/launchpad/launchpad-cli.md
+Documents/zh/machines/cryptexes.md
+Research/0_binary_patch_comparison.md
+Research/Firmware/trusted_darwinos_cryptexes.md
+VPhoneExecutable/VPhoneCommand/FirmwarePatcher/PatchSets/FirmwarePatchSetCatalog.swift
+VPhoneExecutable/VPhoneVirtualization/Resources/patches_presets/homepod-mini.plist
+VPhoneExecutable/VPhoneVirtualization/Resources/patches_presets/homeview.plist
+VPhoneExecutable/VPhoneVirtualization/Resources/patches_presets/standard.plist
+VPhoneExecutable/VPhoneVirtualization/Resources/patches_presets/tvos-4k.plist
+VPhoneExecutable/VPhoneVirtualization/Resources/patches_presets/tvos.plist
+VPhoneExecutable/VPhoneVirtualization/Resources/patches_presets/visionos.plist
+VPhoneLaunchpad/VPhoneLaunchpad/Application/VPhoneLaunchpadPreview.swift
+```
+
+### #957（上游 `ed3abee9`）
+
+**已合入。** 此 PR 的新增功能无移植提交。Duo 早先的 `d1dd4992` 已支持基础 `memory.dump`，`618232fb` 支持保留用户的暂停状态。
+
+**剩余差异。** 整机物理 RAM 和指定进程的驻留内存转储，以及对应的宿主界面、符号资源、四语文档和测试均未作为此 PR 合入。Duo 的现有 socket 处理器只实现原有 core 格式，没有 `process.dump`。
+
+**冲突文件（1 个）**
+
+```text
+VPhoneExecutable/VPhoneVirtualization/UI/VPhoneHostAutomationServer.swift
+```
+
+### #968（上游 `febc44d7`）
+
+**已合入。** 此 PR 无移植提交。
+
+**剩余差异。** `11800564` 为 #957 的进程转储增加每个线程的寄存器状态、输出和测试。Duo 缺少 #957 的进程转储入口，原有 core 中的 vCPU 状态不覆盖该功能。此处的文件清单按 #968 单独对比；先改变 #957 的合入状态会改变冲突结果。
+
+**冲突文件（11 个）**
+
+```text
+Documents/en/machines/memory-dumps.md
+Documents/ja/machines/memory-dumps.md
+Documents/ko/machines/memory-dumps.md
+Documents/zh/machines/memory-dumps.md
+Research/Host/process_memory_dump.md
+VPhoneExecutable/VPhoneVirtualization/Tests/GuestMemoryTests.swift
+VPhoneExecutable/VPhoneVirtualization/Tests/run-guest-memory-tests.sh
+VPhoneExecutable/VPhoneVirtualization/UI/VPhoneHostAutomationServer.swift
+VPhoneExecutable/VPhoneVirtualization/UI/VirtualMachine/GuestMemory/VPhoneGuestDebugStub.swift
+VPhoneExecutable/VPhoneVirtualization/UI/VirtualMachine/GuestMemory/VPhoneGuestMemoryDumps.swift
+VPhoneExecutable/VPhoneVirtualization/UI/VirtualMachine/GuestMemory/VPhoneKernelSymbols.swift
+```
+
+### #986（上游 `5f883028`）
+
+**已合入。** `3d8072c2` 修正 `otool` 输出读取。`92563060` 合入 Vision Pro 机型识别、恢复选择、宿主窗口信息、摄像头轮询调整、GPU 与虚拟显示配置、客体服务和可选的无窗口迁移。`988e96dc` 收录上游冷启动观察和截图。
+
+**剩余差异。** 27.2 的受限显示服务 IPC 适配仍有差异（`27dd90ac`、`79e6db17` 及后续调整）。尚未完整移植依赖这些设置的创建说明。visionOS 27.2.1（24N124）与 cloudOS 27.2（24B115）的原生桌面、Settings 和 Safari 结果来自上游，Duo 尚未复验。
+
+**冲突文件（3 个）**
+
+```text
+Research/0_binary_patch_comparison.md
+VPhoneExecutable/VPhoneCommand/FirmwarePatcher/PatchSets/FirmwarePatchSetCatalog.swift
+VPhoneLaunchpad/VPhoneLaunchpad/Control/VPhoneLaunchpadControlCommands.swift
+```
+
+### #988（上游 `893bf2cc`）
+
+**已合入。** `1232a1d1` 合入签名器通用文件替换修复及回归，覆盖独立临时文件、并发写入和文件元数据。
+
+**剩余差异。** `708f87ed`、`93ba3ae5` 涉及的 RootHide 动态库签名识别与自动改写、客体安装及加载路径集成、相应测试和构建接入仍未合入。`1232a1d1` 的新增回归覆盖通用文件替换行为。
+
+**冲突文件（2 个）**
+
+```text
+VPhoneExecutable/VPhoneCommand/VPhoneSign/Signing/VPhoneSigner.swift
+VPhoneExecutable/VPhoneCommand/VPhoneSignTests/VPhoneSignStyleTests.swift
+```
 
 ## 折叠候选的页面连续性验收与时序对照
 
