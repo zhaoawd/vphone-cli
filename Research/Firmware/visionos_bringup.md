@@ -15,6 +15,12 @@ by the [frame-pacing follow-up](visionos_frame_pacing.md).
 
 ![Native Home](Assets/visionos-26.4-home.png)
 
+## Upstream visionOS 27.2.1 cold boot
+
+Upstream PR #986 recorded a cold boot of RealityDevice14,1 on visionOS 27.2.1 (24N124) and cloudOS 27.2 (24B115). On a Mac mini M6 with macOS 27.0, clicks opened Settings and Safari, and Safari loaded apple.com. The settled window reported 60 fps. Automated wheel input did not scroll Safari. This screenshot comes from that upstream run. The corresponding cold boot remains unverified on Duo.
+
+![Upstream native Home View after cold boot on visionOS 27.2.1](Assets/visionos-27.2.1-home.png)
+
 ## Verified checkpoint
 
 The manually configured VM displayed native Home through the normal WBDisplayTap

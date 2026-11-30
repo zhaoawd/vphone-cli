@@ -139,7 +139,7 @@ extension FirmwarePatchSetCatalog {
     public static let trustedDarwinOS = FirmwarePatchFeature(
         identifier: "trusted-darwinos",
         title: "Trusted darwinOS environment",
-        summary: "Restores the guest in the environment cloudOS runs in, which lets cryptexes be installed and mounted while it runs instead of restoring for every change to the system. Developer Mode is unavailable on research-board guests.",
+        summary: "Restores the guest in the environment cloudOS runs in, which lets cryptexes be installed and mounted while it runs instead of restoring for every change to the system. Developer Mode does not work in it: TXM runs only platform code there, so apps built with Xcode do not launch. Leave it off for app development.",
         parts: [[FirmwareRestoreImagePatchSet.trustedDarwinOS]],
     )
 

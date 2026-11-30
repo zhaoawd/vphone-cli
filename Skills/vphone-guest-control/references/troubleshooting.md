@@ -93,7 +93,7 @@ migration is hung, not that the display is broken.
 - **App crashes with `EXC_GUARD` / Mach port guard:** a known kernel-patch
   scope limit on 26.x bases; see `Documents/en/help/troubleshooting.md`.
 - **`dyld ... @loader_path/.jbroot/...` crash** after installing a package:
-  a loader link is missing. vphoned re-links within about a second of a package
+  a loader link is missing. vphoned re-links after a package
   operation; touch `Library/dpkg` or wait, then relaunch. See
   `Research/roothide_loader_links.md`.
 - **First bootstrap package install fails:** do not patch it in place;
@@ -101,6 +101,13 @@ migration is hung, not that the display is broken.
 - **Irisin "Starting…" forever, `id root` fails, sshd resets connections:**
   roothide base items are missing; `Research/Guest/roothide_bootstrap_base.md`.
 - **App installed with `apps.install` does not appear:** `system.uicache`.
+- **Developer Mode or DDI mount errors:** `Research/Guest/devmode_xpc_protocol.md`.
+- **Instruments stacks are bare addresses, `unable to create symbolicator`:** `Research/Guest/instruments_symbolication.md`.
+- **Location simulation returns `unavailable`:** `Research/Guest/location_simulation_26_4_failure.md`.
+- **`location.*` times out after 120 s, or every CoreLocation client hangs:** `Research/Guest/locationd_startup_deadlock.md`.
+- **Camera / virtual camera:** `Research/Guest/virtual_camera_transport.md`.
+- **Setup Assistant skipping, device state after boot:** `Research/Guest/setup_assistant_skip.md`.
+- **Clone behaves like the same device:** `Research/Guest/machine_identifier_storage_analysis.md`.
 
 ## Reporting
 

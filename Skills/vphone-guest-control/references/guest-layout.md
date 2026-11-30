@@ -43,7 +43,7 @@ vphone-launchpad-cli guest rpc myphone device.info     # see the layout fields b
 the host-guest protocol; read them as they are. Both null means there is no
 bootstrap yet (a read-only `/` is not evidence of a rootful one).
 
-Prefer **roothide** for new work. Rootless is kept for older setups.
+Prefer **roothide** for new work. The standalone create command refuses the rootless layout on guests that use tvOS, including HomePod.
 
 ## Installing the bootstrap
 
@@ -91,7 +91,7 @@ they are repaired at every vphoned start.
 
 ## First package install
 
-This step is done in the guest UI, in Irisin; there is no RPC for it.
+Duo supports the first package install through Irisin or the `bootstrap.packages` RPC on a guest with an installed bootstrap. Check `bootstrap.status` for completion or failure. Standalone `vm create` can run this step during its first boot when a bootstrap layout was selected. Launchpad’s create command has no bootstrap option. The manual Irisin steps are:
 
 1. Open Irisin and the **OwnGoal Packages** repository
    (`https://apt.owngoal.dev/`). Find **OwnGoal Bootstrap for vphone**
@@ -107,8 +107,7 @@ installs can fail partway. After the first pass, install further packages
 normally. If the first pass fails, do not repair it in place:
 **Apps > Uninstall Bootstrap…**, then start over.
 
-Because this needs someone at the screen, drive it with `ui.tree`,
-`ui.tap_element` and screenshots, or ask the user to do it.
+For the manual flow, check Irisin’s progress on the guest screen.
 
 ## Inspecting and removing it
 
@@ -118,13 +117,15 @@ vphone-launchpad-cli guest rpc myphone bootstrap.uninstall '{"roots":["<path fro
 ```
 
 Uninstall removes **every listed root**, unloads their daemons, unregisters
-their apps, marks the record uninstalled and **reboots the guest** (add
-`"reboot":false` to skip). The paths must match the current inspection
-exactly. Rootless Irisin keeps its data in the system's
-`/var/mobile/Documents`, which is kept; RootHide Irisin keeps it in the
-jbroot's `var/mobile`, which goes with the root. It destroys the
-user's installed packages, so run it only when asked or as the stated recovery
-for a failed first install.
+their apps, marks the record uninstalled and **reboots the guest**. Add
+`"reboot":false` to skip the reboot; the menu equivalent is the Option
+alternate **Uninstall Bootstrap Without Restarting…**. The paths must match the
+current inspection exactly.
+
+Uninstall destroys the user's installed packages, so run it only when asked or
+as the stated recovery for a failed first install. Rootless Irisin keeps its
+data in the system's `/var/mobile/Documents`, which stays. RootHide Irisin keeps
+it in the jbroot's `var/mobile`, which goes with the root.
 
 ## ssh: the shell is not in the real root
 

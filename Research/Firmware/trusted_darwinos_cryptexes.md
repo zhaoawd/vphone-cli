@@ -134,10 +134,11 @@ kernel mix (`kernel-boot-vresearch101_kext_mix`), whose base is the release
 `kernelcache.release.vresearch101` (`kernelcache_recipes/bases/26.5_23F77`), and
 the mix takes AMFI from its base. So on such a guest trusted darwinOS means no
 Developer Mode, which the osenv6 boot logged: no Xcode, Developer disk image or
-`userspace-debugging`. A cloudOS with vphone600 components restores its research
-`KernelCache`, whose AMFI should take the first branch; not yet tried. Taking
-AMFI from a research donor in the mix, or a kernel patch of `research_variant()`,
-would give it back on the research board; neither is done here.
+`userspace-debugging`. Subsequent upstream tests on 18.6, 26.5 and 27.2 guests
+observed Developer Mode enabled, yet Xcode-built apps still failed to launch.
+TXM accepted only platform code in the trusted darwinOS environment and did
+not register provisioning profiles. These results were reported in upstream
+commit `3d554956`. The Duo integration has not repeated those boots.
 
 ## NRDUpdated panics TXM
 

@@ -61,22 +61,16 @@ and that last line still arrive. A pipe is therefore a script:
 
 For a terminal you type into, put your own in raw mode so every key goes to
 the guest as typed; `^C` is then simply byte 3, which the guest's terminal
-driver turns into a signal. When the session ends, press one more key to get
-the prompt back, because `cat` is still waiting for one:
+driver turns into a signal. When the session ends, press one more key, because `cat` is still waiting:
 
 ```zsh
 stty raw -echo; { print '{"t":"shell"}'; cat } | nc -U "$machine/vphone.sock"; stty sane
 ```
 
-The guest side is vphoned's `/v1/shell`, so `program` resolves the same way
-there: unset for the JavaScript session, a bare name from the bootstrap's
-`bin`, `usr/bin` and `usr/local/bin`, or an absolute path. A client that goes
-away altogether, rather than only ending its input, hangs the terminal up and
-the session goes with it.
-
-The VM window's **Diagnostics ▸ Debug Session** (⌥⌘T) opens the same route in a
-terminal view, and `script.eval` through `rpc` runs one script without a
-terminal at all. See "Scripting sessions" in
+`program` is unset for the JavaScript session, a bare name from the
+bootstrap's `bin`, `usr/bin` and `usr/local/bin`, or an absolute path. A client
+that goes away altogether hangs the terminal up. The VM window's **Diagnostics
+▸ Debug Session** (⌥⌘T) opens the same route; see "Scripting sessions" in
 `Research/vphoned_http_api.md`.
 
 ## Replies and the attached screen

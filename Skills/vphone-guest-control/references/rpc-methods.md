@@ -93,23 +93,9 @@ Names only; params come from `methods.list`. Prefer `ui.*` to coordinates.
 
 ## Installing an app
 
-Never `xcrun devicectl`: it times out against these guests. Two routes with
-different meaning:
+Use `ideviceinstaller -u <UDID> install App.ipa` to install through installd. Get the UDID from `vm list`. The `devicectl device install app` command times out on these guests.
 
-- **Through installd** (what Xcode does, and the only route that exercises the
-  install gate): `ideviceinstaller -u <UDID> install App.ipa`. The UDID comes
-  from `idevice_id -l` or `vm list`.
-- **Through vphoned:** `apps.install '{"path":"/private/var/tmp/App.ipa"}'`,
-  optional `registration:"System"` and `cert_path`. `path` is a **guest** path,
-  and vphoned **deletes the file after installing**. It re-signs and places the
-  bundle itself, bypassing installd and the profile checks, and keeps the app's
-  own entitlements (so `get-task-allow` survives, which is the way to get a
-  debuggable test app in). Its `PlugIns/*.appex` are registered with the app,
-  so extensions (packet tunnels, share sheets, widgets) launch. It proves nothing about installd. To get the file
-  into the guest, see [guest-layout](guest-layout.md) ("Handing a file to
-  vphoned").
-
-Then launch with `apps.launch`.
+The `apps.install` RPC takes a guest path, registers the bundle through vphoned, and deletes the staged IPA after installation. It accepts optional `registration` and `cert_path` fields. Use `apps.launch` to open the installed app. See [Handing a file to vphoned](guest-layout.md#handing-a-file-to-vphoned).
 
 ## Files
 
