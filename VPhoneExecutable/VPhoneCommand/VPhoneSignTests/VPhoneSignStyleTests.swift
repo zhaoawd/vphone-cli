@@ -132,13 +132,50 @@ struct VPhoneSignStyleTests {
             as: "binary",
         )
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: file.path)
+        let before = try FileManager.default.attributesOfItem(atPath: file.path)
 
         try VPhoneSigner.sign(fileAt: file, options: .init(identifier: "binary"))
-        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber
+        let after = try FileManager.default.attributesOfItem(atPath: file.path)
+        let mode = after[.posixPermissions] as? NSNumber
         #expect(mode?.int16Value == 0o444)
+        for key in [FileAttributeKey.ownerAccountID, .groupOwnerAccountID] {
+            #expect(try #require(after[key] as? NSNumber) == #require(before[key] as? NSNumber))
+        }
         #expect(try VPhoneSignBlobs(fileAt: file).slices.allSatisfy { $0[0] != nil })
         // nothing left beside it
         let left = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         #expect(left == ["binary"], "a temporary was left behind: \(left)")
+    }
+
+    @Test
+    func `signing preserves an unrelated sibling with the legacy temporary name`() throws {
+        let directory = try VPhoneSignFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = try VPhoneSignFixtures.copy(VPhoneSignFixtures.url("hello-arm64"), into: directory, as: "binary")
+        let sibling = directory.appendingPathComponent(".binary.vphonesign")
+        let contents = Data("existing sibling".utf8)
+        try contents.write(to: sibling)
+
+        try VPhoneSigner.sign(fileAt: file)
+
+        #expect(try Data(contentsOf: sibling) == contents)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() == [".binary.vphonesign", "binary"])
+    }
+
+    @Test
+    func `concurrent signers each publish a complete file`() async throws {
+        let directory = try VPhoneSignFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = try VPhoneSignFixtures.copy(VPhoneSignFixtures.url("hello-arm64"), into: directory, as: "binary")
+        let results = try await withThrowingTaskGroup(of: Data.self) { group in
+            for i in 0 ..< 8 {
+                group.addTask { try VPhoneSigner.sign(fileAt: file, options: .init(identifier: "candidate-\(i)")) }
+            }
+            var results: [Data] = []
+            for try await signed in group { results.append(signed) }
+            return results
+        }
+        #expect(try results.contains(Data(contentsOf: file)))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["binary"])
     }
 }

@@ -72,7 +72,7 @@ public enum VPhoneSigner {
 
     // MARK: Signing
 
-    /// Signs the file in place, keeping its mode.
+    /// Replaces the file atomically, retaining its mode and, when permitted, its ownership.
     @discardableResult
     public static func sign(fileAt url: URL, options: VPhoneSignOptions = .init()) throws -> Data {
         var options = options
@@ -83,7 +83,18 @@ public enum VPhoneSigner {
         // alive, so nothing pulls the bytes out from under this buffer. A
         // patcher that wrote back with `Data.write(to:)` could not map — see
         // FirmwarePatcher's InPlaceRewrite.swift.
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        let source = try FileHandle(forReadingFrom: url)
+        var original = stat()
+        guard fstat(source.fileDescriptor, &original) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let data: Data
+        let size = Int(original.st_size)
+        if (original.st_mode & S_IFMT) == S_IFREG, size > 0,
+           let bytes = mmap(nil, size, PROT_READ, MAP_PRIVATE, source.fileDescriptor, 0), bytes != MAP_FAILED {
+            data = Data(bytesNoCopy: bytes, count: size, deallocator: .unmap)
+        } else {
+            data = try source.readToEnd() ?? Data()
+        }
+        try source.close()
         let signed = try sign(data, options: options)
         // The same path ldid takes: a temporary beside the file, its mode
         // copied over, then rename(2). It has to be rename and not
@@ -92,17 +103,27 @@ public enum VPhoneSigner {
         // one needs write permission on the file, where renaming over it
         // needs it only on the directory. It is also why an interrupted run
         // leaves the original untouched rather than half written.
-        let temporary = url.deletingLastPathComponent()
-            .appendingPathComponent(".\(url.lastPathComponent).vphonesign")
-        try? FileManager.default.removeItem(at: temporary)
-        try signed.write(to: temporary, options: .atomic)
-        if let mode = try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] {
-            try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: temporary.path)
-        }
-        guard rename(temporary.path, url.path) == 0 else {
-            let reason = String(cString: strerror(errno))
-            try? FileManager.default.removeItem(at: temporary)
-            throw VPhoneSignError.signingFailed("cannot replace \(url.path): \(reason)")
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".vphonesign.\(UUID().uuidString)")
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: signed)
+            var mode = original.st_mode & 0o7777
+            if fchown(fd, original.st_uid, original.st_gid) != 0 {
+                let code = errno
+                guard code == EPERM, geteuid() != 0 else { throw POSIXError(.init(rawValue: code) ?? .EIO) }
+                // Do not transfer set-ID bits to a different owner or group.
+                mode &= ~mode_t(S_ISUID | S_ISGID)
+            }
+            guard fchmod(fd, mode) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            try handle.close()
+            guard rename(temporary.path, url.path) == 0 else {
+                throw VPhoneSignError.signingFailed("cannot replace \(url.path): \(String(cString: strerror(errno)))")
+            }
+        } catch {
+            unlink(temporary.path)
+            throw error
         }
         return signed
     }
