@@ -1,6 +1,6 @@
 // Relate submitted LCD samples to native cover PNGs inside a recorded closing repetition.
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {nativeRGBGrid} from './f5-native-rgb-grid.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -29,31 +29,15 @@ const commits = events.filter(e => e.event === 'hold_frame_update' && e.display 
     e.pid === pid && e.generation === generation);
 const captures = read(folder + '/guest-samples.json');
 
-function rgbGrid(bytes, width, height, side) {
-    const result = [];
-    for (let y = 0; y < side; y++) {
-        for (let x = 0; x < side; x++) {
-            const row = Math.floor((2 * y + 1) * height / (2 * side));
-            const col = Math.floor((2 * x + 1) * width / (2 * side));
-            const index = (row * width + col) * 3;
-            result.push(bytes[index], bytes[index + 1], bytes[index + 2]);
-        }
-    }
-    return Buffer.from(result);
-}
-
 function comparePNG(file, rows) {
     assert.match(file, /^guest-\d+\.png$/);
     const meta = captures.find(s => s.file === file).metadata;
     const {width, height} = meta;
     assert.ok(meta.source.display_id === 1 && meta.source_after.display_id === 1 && !meta.resized);
     assert.ok(width === meta.source.bounds_pixels.width && height === meta.source.bounds_pixels.height);
-    const bytes = execFileSync('ffmpeg', ['-nostdin','-v','error','-i', path.join(round,folder,file),
-        '-f','rawvideo','-pix_fmt','rgb24','pipe:1'], {maxBuffer:width * height * 3 + 65536});
-    assert.equal(bytes.length, width * height * 3);
-    const grid = rgbGrid(bytes, width, height, 12).toString('base64');
-    const before = rows.filter(e => e.rgb12 === grid && e.guest_uptime_after <= meta.render_started_uptime);
-    return {file, maxRGB8:Math.max(...rgbGrid(bytes, width, height, 8)),
+    const {rgb12, maxRGB8} = nativeRGBGrid(path.join(round, folder, file), width, height);
+    const before = rows.filter(e => e.rgb12 === rgb12 && e.guest_uptime_after <= meta.render_started_uptime);
+    return {file, maxRGB8,
         precedingExactMatches:before.length, matchingSources:[...new Set(before.map(e => e.render_source))]};
 }
 

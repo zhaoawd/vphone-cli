@@ -4,6 +4,8 @@
 
 正式 Duo 已移植上游网络网关直连、代理信息脱敏、客体 CA 命令修正及构建脚本修正。新 Release `6b272515` 已构建并通过严格签名校验，当前宿主预检拒绝启动该构建。上一套已准入的正式 Bundle 已实测 WDA 三个角度和退出时的套接字清理。解锁桌面后，已准入正式 Bundle 的三种 Spotlight 焦点状态均已通过。提前取帧候选经摘要核对，三次冷启动严格通过 16/18，九次 Safari 展开共检查 1,323 帧，均未检出主屏幕。第三轮首次合盖和第三次展开仍有重复画面，候选保留在隔离环境。[本轮提交、运行条件及分项结果](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md)
 
+离线重放在九次展开中确认三次相邻录像帧的页面计数倒退，其中两次原连续性检查通过。第三轮第三次展开的外屏原生截图已从 342 回到 341，交接后的外屏客户端提交与较旧画面的 RGB 网格一致。首次合盖的重复区间内有三次内容不同的持帧提交，实际可见图层待核对。[页面计数、像素采样与回归命令](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#九次展开的页面计数与首次合盖的提交记录)
+
 ## 2026-11-30 AutoPhone IPA 安装
 
 正式 Duo 和 AutoPhone 客户端已接入只读的 SpringBoard 安装前检查。隔离 Duo 上已完成 `food_ordering_v2` Release IPA 的整机安装。两份客体暂存文件与原包摘要一致，LaunchServices 注册和 `Info.plist` 回读通过，安装后两个暂存目录均为 0 项。[依赖、构建标识与分项结果](Research/Integration/duo_m5_20261030/IPA_INSTALL_20261130.md)
