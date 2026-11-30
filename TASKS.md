@@ -2,7 +2,7 @@
 
 ## 2026-11-30 AutoPhone IPA 安装
 
-正式 Duo 和 AutoPhone 客户端已接入只读的 SpringBoard 安装前检查。检查在暂存前验证阳性对照、完整区域计数和进程身份。同一 Release IPA 已通过真实客户端和本地协议测试端的暂存、注册回读、清理验证。宿主 AMFI 拒绝启动正式 Duo，实际安装命令在连接客体时返回 `springboard_residue_check_failed`。客体内安装、注册和清理待验证。[依赖、构建标识与分项结果](Research/Integration/duo_m5_20261030/IPA_INSTALL_20261130.md)
+正式 Duo 和 AutoPhone 客户端已接入只读的 SpringBoard 安装前检查。隔离 Duo 上已完成 `food_ordering_v2` Release IPA 的整机安装。两份客体暂存文件与原包摘要一致，LaunchServices 注册和 `Info.plist` 回读通过，安装后两个暂存目录均为 0 项。[依赖、构建标识与分项结果](Research/Integration/duo_m5_20261030/IPA_INSTALL_20261130.md)
 
 ## 2026-11-30 AutoPhone RPC 兼容
 
