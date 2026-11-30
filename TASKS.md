@@ -1,5 +1,20 @@
 # Duo M5 当前任务
 
+## 2026-11-30 对照 main 2.19.0 的分项合入
+
+上游基线为 `5dfd335a`，正式 Duo 的合入起点为 `90b29774`。
+
+| 提交 | 合入内容 |
+| --- | --- |
+| `034932cb` | #955 的设备树 syscfg、XS Max 目标板型、固件清单选择和客体代理内存上限。 |
+| `bdda32fa` | #980 的 watchOS 27.2 配对、kernelcache 配置、扬声器配置文件选择、测试和四语兼容表。 |
+| `92563060` | #986 的 Vision Pro 识别、独立恢复、宿主窗口信息、摄像头轮询、GPU 配置、虚拟显示产品、无头服务及可选的无窗口迁移。 |
+| `ba49150a` | Bundle 与 Launchpad 版本更新到 2.19.0，四语下载页同步上游发行记录。#948 同步机器操作、安装、连接重试、RPC 说明和评测用例，保留 Duo 的双屏几何与 RPC 兼容约定。 |
+
+**剩余上游差异。** #955 的启动链及签名策略变更、#957／#968 的内存与线程转储、#988 的 RootHide 签名改写、#986 中 27.2 的受限 IPC 适配，以及 #948 的部分操作说明仍未合入。
+
+**验证。** 在独立工作树构建 macOS arm64 Debug 的 `VPhone` 和 `VPhoneLaunchpad` scheme，Launchpad 关闭签名。Bundle 记录的提交为 `ba49150a`，通过 `codesign --verify --deep --strict`。`vphone-cli fw catalog --json` 返回 Watch7,18 的 watchOS 27.2 与 cloudOS 27.2（24B115）配对。`fw patches --json` 返回板级配置和无窗口迁移的声明。FirmwarePatcherTests 八组定向回归通过 135 项，跳过 4 项，失败 0 项。跳过项需要成对的 Apple 设备树及 watchOS 音频样本。CoreKit 的 FirmwareCatalogReportTests 通过 21 项。Launchpad 的 MachineProductTypeTests、BundleNamesTests 和 TemplatesTests 脚本通过。本轮未执行固件恢复或冷启动。折叠显示沿用下节的验收条件。
+
 ## 折叠候选的页面连续性验收与时序对照
 
 - [x] 正式候选验收已接入逐帧页码。已知三处展开倒退均被检出，历史候选按新检查通过 14/18，原检查通过 16/18。
