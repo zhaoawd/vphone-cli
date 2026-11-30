@@ -164,6 +164,51 @@ reg=Research/Integration/duo_m5_20261030/Regression
 zsh "$reg/test-f5-inner-window-tree.zsh" .build/f5-inner-tree .build/f5-tree-replay
 ```
 
+### 第二次展开的遮罩和门户来源像素
+
+在停机 B 组实验副本的 APFS 克隆上复跑 Safari 计数页。未加像素探针的对照有 48 对相邻可读录像帧，第二次展开未检出倒退。首次探针启动因驱动的工作目录错误而未开始采集。从正式工作树重启驱动后，三个完整冷启动均只在第二次展开读取内屏切换器窗口。缩放遮罩采样目标为过渡遮罩下承载 `CASlotProxy` 的叶图层，门户采样目标为 `SBPortalView` 引用的 `sourceLayer`。探针对本地图层调用 `renderInContext:`，未检出页面色条时对该层的所属视图调用 `drawViewHierarchyInRect:afterScreenUpdates:NO`。两路在主线程顺次读取，每次交换读取顺序，分别记录客体单调时钟。连续采样轮的数字须同时通过 OCR、色条位置和本轮页面计数校验。没有读出的数字留空。
+
+| 连续采样轮次 | 缩放遮罩 | 门户来源 | 同轮内屏与录像 |
+| --- | --- | --- | --- |
+| 第一轮 `pixels2-B` | 197 | 先为 197，随后为 199 | 内屏截图读到 197；录像未检出倒退 |
+| 第二轮 `pixels3-B` | 197 | 先为 197，随后为 200 | 内屏先后读到 197、200；录像未检出倒退 |
+| 第三轮 `pixels4-B` | 两个先后出现的遮罩节点均为 203 | 首次为 203，随后三次为 207 | 相邻录像帧 204 → 203，随后两张可读内屏截图均为 203 |
+
+第三轮的 `0-2-open` 保留了 B 组行为，原连续性检查通过。录像在 PTS 24.233333 s 显示 204，24.266667 s 显示 203，之后连续 39 帧显示 203，至 25.533333 s。首个 203 所在时段内，两路初次采样所得 PNG 的 SHA-256 相同。客体至宿主的时钟偏移范围宽 55.879 ms，每个图层读取耗时 11–114 ms，两路采样并非原子操作。
+
+此后，同一客体时钟上，第三、四次配对采样分别位于内屏截图 `guest-21.png` 之前和之后，两次均为遮罩 203、门户来源 207。该截图的显示标识在渲染前后均为 7，计数为 203，其对应的录像帧也均为 203。这段持续画面与遮罩对应。首个回退帧附近两路内容相同，且本轮首张来源可核实的内屏截图在回退后约 0.6 秒才取得，因此这次复现不能单独归因首帧。[探针源码](Regression/InnerWindowTreeProbe/LayerPixels.m) 与 [逐帧重放](Regression/f5-opening-layer-pixels.mjs) 位于回归目录。构建隔离探针时沿用前节的 `capture-sites.diff`，将 `LayerPixels.m` 作为 `FoldDisplayTree.m`，并为该实验的 FoldDisplay 目标链接 UIKit。
+
+正式工作树的 `.build/f5-pair-pixels/verified4/aligned.json` 包含本轮的原始计数、每张 PNG 对应的时间范围及逐帧结果。以下命令重放同一录像，断言倒退、两路首次 PNG 字节一致，以及随后两路计数在同一内屏截图前后的差异。输出目录须为新目录。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+lab=.build/f5-pair-pixels
+zsh "$reg/test-f5-opening-layer-pixels.zsh" "$lab/runs/watch-recording-pixels4-B/round-1" \
+    --fixture-glyphs "$lab/replay-confirmation"
+```
+
+#### 稀疏采样定位 208 → 207
+
+为减少图层重绘对过渡时序的影响，另外从同一停机源克隆，沿用 B 组显示策略，只在第二次展开的首次 `inner_hold_page` 后安排 0、240、510、820 ms 四次读取，排队超过预定时间 165 ms 的读取直接跳过。稀疏轮使用 `InnerWindowTreeProbe/sparse-layer-pixels.diff`。第一轮中门户来源为 206、遮罩为 204，内屏截图读到 204，宿主录像未检出倒退。第二轮中，显示标识 7 的原生截图和宿主录像均复现了 208 → 207。
+
+| 同轮证据 | 实测结果 |
+| --- | --- |
+| 倒退前的图层 | 前两次配对均为门户来源 208、旧遮罩节点 207。第三次门户来源仍为 208，读取对应录像 PTS 25.290–25.417 s；新遮罩节点在这一次没有可读数字。 |
+| 第一个回退帧 | PTS 25.465000 s 为 208，紧接的 25.503333 s 为 207，帧间隔 38.333 ms。 |
+| 原生内屏 | `guest-21.png` 为 207、`guest-22.png` 为 208。`guest-23.png` 的前景为 207，背景可见 217；其渲染对应录像 PTS 25.495–25.557 s，覆盖第一个回退帧。三张截图渲染前后的显示标识均为 7。 |
+| 倒退后的图层 | 新遮罩节点在 PTS 25.535–25.625 s 读到 207，其 PNG 与旧节点的 207 逐字节相同。在这一采样点，探针找到一个遮罩节点，未找到仍有可读来源的门户。 |
+
+在这次 208 → 207 的两个候选来源中，回退后的前景与缩放遮罩保存的页面相符；切换前的 208 与门户来源相符。倒退出现在本轮 `native_mode_did_change` 和 `native_mode_postflight` 之后。采样校准范围宽 55.528 ms，遮罩和门户顺次读取；没有首个回退帧对应的合成事务中各层的绘制记录。该结果定位了本轮旧页面的内容来源，尚不能确定触发切换的系统回调，也不能将另一轮 204 → 203 的首帧归到同一层。
+
+宿主 Vision 精确识别器在这轮录像首个待测帧报 `e5rtError`，CPU 重试同样失败。随后逐帧检查原录像及内屏 PNG，将人工核对的两张候选图层 PNG 按 SHA-256 固定为 207 和 208 的参照。重放同时核对每个数字的字形、页面绿色色条的位置和宽度、本轮页面回执及原录像 PTS。此重放仅识别这两个数字；背景 217 来自原生截图的人工核对。两张参照分别与录像倒退前后的帧匹配，第二张内屏截图到第三张内屏截图也出现同向变化。`.build/f5-pair-sparse/verified-glyphs2/aligned.json` 保存全部对齐样本。连续采样轮复跑时也遇到同一 Vision 错误。以该轮单独校准的 203、204、207 字形重放后，倒退帧、连续 39 帧 203 和内屏前后的两路计数断言全部通过。两个实验的重放命令均使用宿主的 `ffmpeg` 和 `ffprobe`。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+lab=.build/f5-pair-sparse
+zsh "$reg/test-f5-opening-layer-pixels.zsh" "$lab/runs/watch-recording-sparse2-B/round-1" \
+    --fixture-glyphs "$lab/replay-confirmation"
+```
+
 ### 独立环境
 | 独立项目 | 本轮验证及剩余条件 |
 | --- | --- |

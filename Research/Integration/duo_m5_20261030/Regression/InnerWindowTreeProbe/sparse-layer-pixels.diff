@@ -1,0 +1,35 @@
+--- a/FoldDisplay/FoldDisplayTree.m
++++ b/FoldDisplay/FoldDisplayTree.m
+@@ -2,0 +3 @@
++#import <stdatomic.h>
+@@ -8 +9 @@
+-static double stopAt;
++static _Atomic unsigned long firstInner;
+@@ -115 +116 @@
+-    if (active!=gen || uptime()>stopAt || sequence>=90) return;
++    if (active!=gen) return;
+@@ -139 +139,0 @@
+-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,20*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ sample(gen); });
+@@ -144,0 +145 @@
++    atomic_store(&firstInner,0);
+@@ -146 +147 @@
+-    active=gen; sequence=0; stopAt=uptime()+2.2;
++    active=gen; sequence=0;
+@@ -149 +150 @@
+-    dispatch_async(dispatch_get_main_queue(),^{ sample(gen); });
++    atomic_store(&firstInner,gen);
+@@ -151 +152,13 @@
+-void vpTreeFirstPage(unsigned long generation) { (void)generation; }
++void vpTreeFirstPage(unsigned long generation) {
++    unsigned long expected=generation;
++    if (!generation || !atomic_compare_exchange_strong(&firstInner,&expected,0)) return;
++    // Avoid redraws before the first inner page. Drop delayed work instead of queueing bursts.
++    double origin=uptime();
++    const int offsets[]={0,240,510,820};
++    for (NSUInteger i=0;i<sizeof(offsets)/sizeof(offsets[0]);i++) {
++        int delay=offsets[i];
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,delay*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
++            if (uptime() <= origin + (delay+165)/1000.0) sample(generation);
++        });
++    }
++}
