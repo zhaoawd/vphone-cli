@@ -1,0 +1,8 @@
+--- a/FoldDisplay/FoldDisplayPanel.m
++++ b/FoldDisplay/FoldDisplayPanel.m
+@@ -1310,3 +1310,4 @@
+             }
+-            if (awaitingChange) {
++            BOOL coverReady = vpPanelHoldSwapped && closingOptions && drawn && [renderSource isEqualToString:@"lcd_excluding_hold"];
++            if (awaitingChange && !coverReady) {
+                 vpPanelHoldReadyFrames = 0;

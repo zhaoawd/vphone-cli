@@ -1,0 +1,7 @@
+--- a/FoldDisplay/FoldDisplayPanel.m
++++ b/FoldDisplay/FoldDisplayPanel.m
+@@ -1523,3 +1523,3 @@
+         ((void (*)(id, SEL, id))objc_msgSend)(anim, sel_registerName("setToValue:"), @0.0);
+-        ((void (*)(id, SEL, double))objc_msgSend)(anim, sel_registerName("setDuration:"), (innerOwns && hasInnerFrame) ? 0.45 : (innerOwns ? 0.30 : 0.24));
++        ((void (*)(id, SEL, double))objc_msgSend)(anim, sel_registerName("setDuration:"), innerOwns ? 1.0 / 30 : 0.24);
+         ((void (*)(id, SEL, BOOL))objc_msgSend)(anim, sel_registerName("setRemovedOnCompletion:"), YES);
