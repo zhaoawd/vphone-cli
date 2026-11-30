@@ -28,16 +28,43 @@ codesign --verify --deep --strict .build/duo-sync-219/release/Build/Products/Rel
 | 已准入的正式 Release | 使用此前 IPA 验收的 `.build/local-host/Build/Products/Release/VPhone.bundle`，包内标识为 `74cf7f42-dirty`。运行中 daemon 的 SHA-256 为 `a75c1dfeafb97f475fe6b35f1646b42f16f4dbe8c21ef0350bbd8ebd66009f24`，与新 Release 的 daemon 一致。GUI 测试使用已停机 WDA 测试机的独立 APFS 克隆。 |
 | WDA | `Regression/wda-hinge.zsh` 经 HTTP 取得 ready。在 120°、0°、180° 三次设定后，WDA 和 `display.orientation` 的首次回读均与请求角度相同。结果见 `wda.log` 及 `wda/`。 |
 | 真实退出清理 | 无窗口 IPA 验收机和 GUI 克隆正常关机后，各自的 `vphone.sock` 均消失，三个状态文件均无打开句柄。GUI 启动进程退出码为 0。IPA 验收机随后恢复无窗口运行，回读锁屏、熄屏及安装前检查 `clean`。结果见 `live.log`、`restored-device.json` 和 `restored-ipa-preflight.json`。 |
-| Spotlight | 正式探针在 VM 运行和退出两次均于发键前返回 `Desktop unavailable`。控制台锁屏标志为 1。需在已解锁的交互会话复跑三种焦点状态。 |
+| Spotlight | 正式探针在 VM 运行和退出两次均于发键前返回 `Desktop unavailable`。控制台锁屏标志为 1。解锁后使用同一已准入的正式 Bundle 复验。VM 窗口聚焦时未出现宿主搜索面板，切至宿主窗口及 VM 退出后两次均出现。测试前均确认搜索面板未打开。分项日志在正式工作树的 `.build/duo-gui-1130/spotlight-{running,exited}.log`。 |
 
 ## 折叠显示与独立环境
 
-用正式工作树的 `Regression/test-f5-duo-merge-gate.zsh` 重放三次已知失败的冷启动录像。18 项中 9 项通过，九次 Safari 展开均检出主屏幕帧，校准和原失败断言全部通过。用 `Regression/f5-duo-merge-gate.mjs --diagnose-round` 单独复核提前取帧候选的既有录像，结果为 5/6。三次展开共扫描 464 帧，检出主屏幕 0 帧，阳性对照命中 23 帧。两组记录来自不同构建。
+用正式工作树的 `Regression/test-f5-duo-merge-gate.zsh` 重放三次已知失败的冷启动录像。18 项中 9 项通过，九次 Safari 展开均检出主屏幕帧，校准和原失败断言全部通过。用 `Regression/f5-duo-merge-gate.mjs --diagnose-round` 单独复核 11 月 28 日名为 `watch-recording-cover28-early` 的录像，结果为 5/6。三次展开共扫描 464 帧，检出主屏幕 0 帧，阳性对照命中 23 帧。两组记录来自不同构建。
 
-候选唯一失败是首次展开的 `orientation_changed_or_unverified`。这次展开有 77 条采样，第 50 条的 `degrees=null`，该笔请求耗时约 1489 ms。相邻两笔为 0°，目标合成方向为 `rot0`。Duo 从 SpringBoard 读取界面方向，另行读取的 `device_degrees=0` 表示设备姿态。此次界面方向不可用的原因未查明。
+上述单轮录像的部署回执记录候选摘要 `b082e81a…`，但采集前后的客体库回执均为基线 `c651e052…`。无法用该轮录像判断提前取帧候选。该轮唯一失败是首次展开的 `orientation_changed_or_unverified`。这次展开有 77 条采样，第 50 条的 `degrees=null`，该笔请求耗时约 1489 ms。相邻两笔为 0°，目标合成方向为 `rot0`。Duo 从 SpringBoard 读取界面方向，另行读取的 `device_degrees=0` 表示设备姿态。此次界面方向不可用的原因未查明。
 
-正式分支的 `Regression/f5-source-report.mjs` 现在为缺失界面方向的采样记录数组下标、发出和收到响应的时间及完整状态。用 `--require-native-continuity` 重放此次录像，六次开合的失败列表与原记录逐项相同，新字段定位到下标 49。证据在 `fold-source.json`。下一轮在解锁的宿主上复采首次展开，将方向查询时间与 SpringBoard 场景切换对齐。合入仍需同一候选在正常定位配置下三次冷启动、18/18 通过、九次 Safari 展开无主屏幕。
+正式分支的 `Regression/f5-source-report.mjs` 现在为缺失界面方向的采样记录数组下标、发出和收到响应的时间及完整状态。用 `--require-native-continuity` 重放此次录像，六次开合的失败列表与原记录逐项相同，新字段定位到下标 49。证据在 `fold-source.json`。下节是宿主解锁后按候选摘要重新采集的结果。合入仍需同一候选在正常定位配置下三次冷启动、18/18 通过、九次 Safari 展开无主屏幕。
 
+### 解锁后的冷启动复验
+
+本轮使用独立 APFS 克隆和实际复制的候选 Bundle。宿主预检和严格签名校验通过，原 Bundle 的 FoldDisplay 仍为基线摘要。在准备启动中由 Bundle 同步候选库，回读匹配后正常关机。候选预期 SHA-256 为 `b082e81a8b03ccf5a5646756db44f4a3dab775e1290e3a448cce6d4d1e1b63c9`。录像验收增加 `--expected-fold-hash`，在分析画面前检查每一轮采集前后的客体回执。上述 11 月 28 日录像在采集前摘要检查处被拒绝。
+
+首次新采集的 MOV 无法与折叠动作时间窗对齐。本机 Node 的 `process.hrtime.bigint()` 与 Swift 录像器的 `DispatchTime.now().uptimeNanoseconds` 相差约 552 秒。采样器原先将 Node 读数直接作为录像时钟原点。修改后通过本机管道对同一 Swift 时钟取样，用八次往返约束时钟差的区间，并于采集结束复核。该次未对齐的预采保存在 `.build/duo-gui-1130/fold/runs/watch-recording-candidate-1/`，未计入三轮验收。录像时间线及关联测试通过 24 项。验收工具修复为 `05eeeaff`。重新运行三轮已知闪帧录像的回归，仍为 9/18，九次展开均检出主屏幕。采集前和采集后摘要不匹配的两种回归也均按预期拒绝。
+
+三次冷启动均核对 UDID、启动 UUID、daemon 和 21 项库清单。每轮客体根卷只读，无线服务已启用并运行，无显式覆盖，root 和 mobile 定位偏好均无 `GpsSimulatorTestMode`。协调器实测 18 次均为 `.continuousLive`，18 次面板交接全部确认。采样前后时钟差区间逐轮相交。
+
+| 冷启动 | 严格通过 | Safari 展开扫描帧 | 主屏幕检出帧 | 主屏幕阳性对照命中帧 |
+| --- | --- | --- | --- | --- |
+| 1 | 6/6 | 434 | 0 | 14 |
+| 2 | 6/6 | 434 | 0 | 12 |
+| 3 | 4/6 | 455 | 0 | 12 |
+
+九次展开均未检出主屏幕，严格连续性为 16/18。第三轮首次合盖有约 202 ms 的重复区间，没有完全落入该区间的目标外屏有效渲染采样。第三次展开有约 200 ms 和 373 ms 两个重复区间，分别有 0 和 1 个完全落入区间的目标内屏有效采样。两项均为 `source_update_unverified`，方向回读一致。现有采样不足以判定重复画面的原因。提前取帧候选未达到合入条件。
+
+正式工作树 `.build/duo-gui-1130/fold/acceptance.json` 保存逐轮、逐动作和阳性对照结果，`runs/watch-recording-calibrated-{1,2,3}/round-1/` 保存 MOV、原始采样和分析报告。三轮均正常关机并释放状态文件。原 IPA 验收机已恢复无窗口运行，回读锁屏、熄屏及 `apps.install_preflight` 的 `clean` 判定。
+
+在正式工作树中可用下列命令复核（zsh）。本轮返回码 1 对应上述两项未通过的断言。
+
+```sh
+reg=Research/Integration/duo_m5_20261030/Regression
+rounds=(.build/duo-gui-1130/fold/runs/watch-recording-calibrated-{1,2,3}/round-1)
+node "$reg/f5-duo-merge-gate.mjs" --expected-fold-hash b082e81a8b03ccf5a5646756db44f4a3dab775e1290e3a448cce6d4d1e1b63c9 "${rounds[@]}"
+```
+
+### 独立环境
 | 独立项目 | 本轮验证及剩余条件 |
 | --- | --- |
 | 恢复与选型 | 原生恢复 73/73，固件目录 21/21，Launchpad 机型与模板脚本通过。默认 IPSW 缓存只有 iOS 27.1（24A94425）。iOS 27.2（24B119）与 cloudOS 27.2（24B115）的实际恢复、恢复后的冷启动和空间峰值仍待实测。 |
