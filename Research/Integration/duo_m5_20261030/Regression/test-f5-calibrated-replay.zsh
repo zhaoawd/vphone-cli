@@ -27,6 +27,8 @@ done
 jq -es '[.[].openings[] | .trial as $name | .reversals[] | [$name,.from,.to]] ==
     [["0-2-open",193,192],["0-1-open",51,50],["0-3-open",342,341]]' "$out"/openings-{1,2,3}.json >/dev/null
 jq -e '[.references[].tick] == [342,342,341,341,341,346]' "$out/openings-3.json" >/dev/null
+jq -e '.openings[] | select(.trial=="0-3-open") | .observation.plateaus |
+    ([.tick[].spanMs]|max|round)==935 and ([.luma[].spanMs]|max|round)==373' "$out/openings-3.json" >/dev/null
 "$out/read-frames" "$round" > "$out/repeats.json"
 jq -e '[.intervals[]|select(.trial=="0-3-open")|
     [[.samples[]|select(.source=="movie").tick],

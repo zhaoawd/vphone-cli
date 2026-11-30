@@ -28,8 +28,11 @@ try {
 } finally {
     fs.rmSync(tmp, {recursive:true});
 }
-const results = output.intervals.map(({trial, samples}) => {
-    const frames = samples.filter(s => s.source === 'movie');
+const results = output.intervals.map(({trial, samples:readings}) => {
+    const frames = readings.filter(s => s.source === 'movie');
+    const {requestMoviePTS} = openings.find(o => o.name === trial);
+    const observed = frames.filter(s => s.pts >= requestMoviePTS);
+    assert.ok(observed.length >= 2);
     const reversals = [];
     for (let i = 1; i < frames.length; i++) {
         const prev = frames[i-1], curr = frames[i];
@@ -37,6 +40,28 @@ const results = output.intervals.map(({trial, samples}) => {
             reversals.push({from:prev.tick, to:curr.tick, prevPTS:prev.pts, pts:curr.pts});
         }
     }
-    return {trial, frames:frames.length, readable:frames.filter(s => Number.isInteger(s.tick)).length, reversals};
+    // Bound each plateau by observed PTS. An unreadable digit breaks a counter plateau.
+    const first = samples.findIndex(s => s.pts === observed[0].pts);
+    assert.ok(first >= 0);
+    const plateaus = {tick:[], luma:[]};
+    const start = {tick:0, luma:0};
+    let maxGapMs = 0, readablePairs = 0;
+    for (let i = 0; i < observed.length; i++) {
+        assert.equal(samples[first+i].pts, observed[i].pts);
+        if (i) maxGapMs = Math.max(maxGapMs, 1000 * (observed[i].pts - observed[i-1].pts));
+        const next = observed[i+1];
+        if (Number.isInteger(observed[i].tick) && Number.isInteger(next?.tick)) readablePairs++;
+        for (const key of ['tick','luma']) {
+            const same = key === 'tick' ? Number.isInteger(observed[i].tick) && next?.tick === observed[i].tick :
+                next && samples[first+i].hash === samples[first+i+1].hash;
+            if (same) continue;
+            if (i > start[key]) plateaus[key].push({start:observed[start[key]].pts, end:observed[i].pts,
+                spanMs:1000 * (observed[i].pts - observed[start[key]].pts), frames:i - start[key] + 1});
+            start[key] = i+1;
+        }
+    }
+    return {trial, frames:frames.length, readable:frames.filter(s => Number.isInteger(s.tick)).length, reversals,
+        observation:{requestMoviePTS, frames:observed.length, readable:observed.filter(s => Number.isInteger(s.tick)).length,
+            readablePairs, maxGapMs, plateaus}};
 });
 console.log(JSON.stringify({openings:results, references:output.references}, null, 2));
