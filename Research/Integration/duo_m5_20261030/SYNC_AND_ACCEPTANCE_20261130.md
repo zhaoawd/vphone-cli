@@ -558,3 +558,31 @@ zsh "$reg/test-f5-direct-cut.zsh" .build/duo-fold-continuity .build/f5-owned/saf
 ```
 
 现场录制由隔离 VM 的原有录制驱动负责。`frame-receipt/collect.zsh <round-1> <FrameReceipt.ipa>` 在录制已开始后暂存和安装自有 IPA、删除暂存文件、执行六个动作，并读回该进程的回执与该轮日志。宿主停止录制后生成 `movie-timing.json`、`movie-alignment.json` 和 `hold-report.json`。首次卸载返回已删除两个容器，同一实验克隆冷启动仍可搜索到旧注册项。该克隆已关机并保存在 `.build/f5-owned/retired-machine/`。从原停机副本重新创建的隔离克隆已冷启动验证，查询返回空列表，折叠组件恢复为 `b082e81a…`，21 个组件与基线相符。已正常关机，原停机副本四个文件的 inode、长度和修改时间核对一致。
+
+### 撤层前的内屏截图与提交页码
+
+2026-12-01 重放普通直接切换（`36806b45`）和提前撤层（`2d6c9f64`）各三次归档的 Safari 冷启动。每次启动展开三次。内屏提交和内屏原生截图是两个观测位置。按同一个 Boot UUID、进程和世代找到 `hold_direct_cover` 和 `hold_off_request`，仅计入首次事件结束后开始、第二个事件开始前完成的渲染。截图采集前后要求 Display 7 身份及几何相同。相邻页码还要求两次采样在原始序列中相邻、渲染区间不重叠，两张图都能读出页码。宿主列沿用同一轮的录像验收，最长停留仅统计展开。
+
+| 每组九次展开 | 覆盖区间内的内屏截图 | 可读相邻对 | 宿主页码倒退 | 最长页码停留 | 主屏幕检出 / 扫描帧 |
+| --- | --- | --- | ---: | ---: | ---: |
+| 普通直接切换 | 20 张，其中 18 张可读 | 9 对页码相同，1 对从 203 前进到 204 | 0 次 | 935 ms | 0/1324 |
+| 提前撤层 | 0 张 | 无可比较的相邻对 | 5 次 | 937 ms | 0/1321 |
+
+提前撤层的九次展开各有两条 `inner_hold_page` 提交回执。每次冷启动均能在撤层后读到内屏页码。撤层前缺少独立截图限制了对可见内容的判断，不能据此判定内屏未显示应用。普通组的 203 → 204 仅见于第三轮第二次展开。
+
+另用带提交 PNG 的构建 `e7057913` 核对了两个反例。第二次展开的前三张内屏提交在 `held-ref2` 为 202 → 203 → 202，在 `page217late-ref8` 为 218 → 219 → 218。同一进程和世代的三次提交均在持帧层接手之后、撤层请求之前完成。宿主相邻录像帧分别在 24.566667 → 24.600000 秒、25.666667 → 25.700000 秒倒退，两次均早于撤层请求时间下界。连续两个提交的页码增加不足以保证后续画面持续前进。这两个反例来自独立诊断构建，不能推断改变实际撤层时刻后的结果。
+
+下一次候选试验需要在同一次展开中对齐陈旧遮罩的可见性、内屏应用页和宿主录像。保留对静止页面的支持，动态测试页的计数仅用于验收。本轮使用归档数据，未更改运行时撤层逻辑，未用新候选启动 VM。
+
+以下命令在含归档的正式 Duo 工作树运行，输出目录须为新目录。
+
+```zsh
+set -e
+reg=Research/Integration/duo_m5_20261030/Regression
+out=$(mktemp -d .build/duo-fold-continuity/pre-release.XXXXXXXX)
+swiftc -parse-as-library "$reg/F5AnimationFrames.swift" -o "$out/read-frames"
+zsh "$reg/test-f5-pre-release-pages.zsh" .build/duo-fold-continuity "$out/read-frames" "$out/safari"
+runs=.build/f5-held/runs
+zsh "$reg/test-f5-opening-layer-pixels.zsh" "$runs/watch-recording-held-ref2-B/round-1" "$out/read-frames" "$out/held2" --require-held-pages
+zsh "$reg/test-f5-opening-layer-pixels.zsh" "$runs/watch-recording-page217late-ref8-B/round-1" "$out/read-frames" "$out/late8"
+```

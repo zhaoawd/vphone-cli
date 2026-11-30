@@ -107,6 +107,24 @@ if (capturedReversals.has(data.boot)) {
     assert.ok(data.held.every(s=>s.file && fs.existsSync(path.join(out,s.file))));
     assert.deepEqual(data.held.map(s=>s.tick),[older,newer,...Array(13).fill(older),...tail]);
     assert.ok(data.held[1].pts[1]<previous.pts && data.held[2].pts[1]<current.pts);
+    // Could the first two advancing submissions justify release? The next
+    // submitted image and the MOV both go backwards before actual release.
+    const report = JSON.parse(fs.readFileSync(path.join(process.argv[3],'hold-report.json')));
+    const events = report.trials.find(t=>t.name===data.trial).events.filter(e=>
+        e.boot_session_uuid===data.boot && e.generation===data.generation);
+    const owners = events.filter(e=>e.event==='hold_follow_owner' && e.inner_owns);
+    assert.equal(owners.length,1);
+    const ownEvents = events.filter(e=>e.pid===owners[0].pid);
+    const releases = ownEvents.filter(e=>e.event==='hold_off_request');
+    assert.equal(releases.length,1);
+    const submissions = ownEvents.filter(e=>e.event==='inner_hold_page');
+    assert.equal(submissions.length,data.held.length);
+    const [first,second,third] = submissions;
+    assert.ok(owners[0].guest_uptime_after < first.guest_uptime_before &&
+        first.guest_uptime_after < second.guest_uptime_before &&
+        second.guest_uptime_after < third.guest_uptime_before &&
+        third.guest_uptime_after < releases[0].guest_uptime_before);
+    assert.ok(current.pts + 1/600 < data.requestMoviePTS + releases[0].afterRequestMs.lower/1000);
     // Rows 69–188 contain both the bar and the digits in these 256px submitted
     // pages. Compare decoded RGB, independent of PNG filtering or metadata.
     const body = s => execFileSync('ffmpeg',['-nostdin','-v','error','-i',path.join(out,s.file),
