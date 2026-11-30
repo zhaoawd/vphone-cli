@@ -12,6 +12,21 @@ const hashes = {
     ref1:'ef2eb9c4033b3b615c5e39785425ccb481f74836ebb88aafc84c229bb2c0b648',
     live1:'b7a4ee69a6d9790ae77e3f36db9a980925376778c36b5bfb93a6dfa0be597ab6',
 };
+// Visible counters transcribed from the archived native PNGs. Two values
+// denote two visible numbers in a blend. Exact file hashes bind the annotations.
+const nativeFrames = {
+    ref1: [
+        ['guest-14.png', 1, [219], '58f58e5246012d648a9a8a4984e7e8e56415490ac163c3761f19d17830113528'],
+        ['guest-15.png', 7, [217], 'b72e6f9c4b3411fca44bb4783102116b1170c9f58e244abe8b5e9999272ed3b6'],
+        ['guest-16.png', 7, [220], 'f1b899c803269514a30d5fce1352ccbf54c1f362da0a68f0dfd970d50359161d'],
+        ['guest-17.png', 7, [217, 235], '7f97b2d36581e698e0db6812ec417d7cf96bad97299fa3b216ea06d4124c35d3'],
+    ],
+    live1: [
+        ['guest-14.png', 7, [217], '90820c6c71e6d6b627a95adb77729cc32175e183bc33352325a58eee1e18b559'],
+        ['guest-15.png', 7, [219], 'dd6f200bad7b66de162f020473964ae948b50771616fb7de01dfae70f8f65017'],
+        ['guest-16.png', 7, [219], 'cf42cafb570a8e8834b0bfff22d9cdf0ea2007618e190644525d20d4ae8e5432'],
+    ],
+};
 for (const name of Object.keys(observations)) {
     const run=path.join(lab,'runs/watch-recording-'+name+'-B'), round=path.join(run,'round-1');
     const read=f=>JSON.parse(fs.readFileSync(path.join(round,f)));
@@ -37,7 +52,9 @@ for (const name of Object.keys(observations)) {
     const layers=[...new Map(ids.flatMap(e=>e.items).map(i=>[i.leaf,i])).values()];
     const aligned=read('movie-alignment.json');
     const zero=aligned.movieZeroAfterSamplerOriginMs;
-    const moviePTS=e=>[(1000*at(e)+trial.clockOffset.lower-zero)/1000,(1000*e.guest_uptime_after+trial.clockOffset.upper-zero)/1000];
+    const toMovieRange=(start,end)=>[(1000*start+trial.clockOffset.lower-zero)/1000,
+        (1000*end+trial.clockOffset.upper-zero)/1000];
+    const moviePTS=e=>toMovieRange(at(e),e.guest_uptime_after);
     const target=aligned.trials.find(t=>t.name===trial.name);
     const all=read('movie-timing.json').samples.map(s=>s.pts);
     const times=all.filter(p=>p>=target.requestMoviePTS-.2 && p<=target.requestMoviePTS+target.observationEndAfterRequestMs/1000);
@@ -98,6 +115,44 @@ for (const name of Object.keys(observations)) {
         assert.equal(pages.length,5);
         assert.equal(reversals.length,0);
     }
+    const frameTick = 1/600;
+    const sampleDir = 'motion/samples/' + trial.name;
+    const samples = read(sampleDir + '/guest-samples.json');
+    const native = nativeFrames[name].map(([file, display, counters, hash]) => {
+        const {metadata} = samples.find(sample => sample.file === file);
+        assert.ok(metadata.available);
+        assert.equal(metadata.source.display_id, display);
+        assert.equal(metadata.source_after.display_id, display);
+        const png = fs.readFileSync(path.join(round, sampleDir, file));
+        assert.equal(createHash('sha256').update(png).digest('hex'), hash);
+        assert.ok(counters.every(counter => receipts.has(counter)));
+        const pts = toMovieRange(metadata.render_started_uptime, metadata.render_finished_uptime);
+        assert.ok(pts[0] <= pts[1]);
+        // Require the complete render interval to fall inside a verified MOV plateau.
+        const plateau = spans.find(s => s.start + frameTick < pts[0] && pts[1] < s.end - frameTick);
+        assert.ok(plateau, file);
+        return {file, display, counters, pts, movieCounter: plateau.tick};
+    });
+    const masks = ids.map(row => ({phase: row.phase, pts: toMovieRange(row.start,row.end),
+        overlays: row.items.map(item => item.overlay)}));
+    if (name === 'ref1') {
+        const firstReplacement = masks.find(row => row.overlays.includes(layers[1].overlay));
+        assert.equal(firstReplacement.phase, 'did_change');
+        const between = masks.filter(row => row.pts[0] > reversals[0].pts + frameTick &&
+            row.pts[1] < firstReplacement.pts[0]);
+        assert.equal(between.length, 3);
+        for (const row of between) assert.deepEqual(row.overlays, [layers[0].overlay]);
+        assert.deepEqual(native.map(sample => sample.movieCounter), [219,217,217,217]);
+        assert.ok(native[1].pts[1] < firstReplacement.pts[0]);
+        assert.ok(firstReplacement.pts[1] < native[3].pts[0]);
+    } else {
+        const advance = spans.find(s => s.tick === 219).start;
+        const firstSubmit = moviePTS(pages[0]);
+        assert.deepEqual(native.map(sample => sample.movieCounter), [217,217,219]);
+        assert.ok(native[1].pts[1] < firstSubmit[0]);
+        assert.ok(firstSubmit[0] <= advance + frameTick && advance - frameTick <= firstSubmit[1]);
+        assert.ok(spans.find(s => s.tick === 237).start + frameTick < moviePTS(off)[0]);
+    }
     const reveals=trial.events.filter(e=>e.event==='reveal_decision').map(e=>({method:e.selector,original:e.original,returned:e.returned}));
     const longest=spans.reduce((a,b)=>a.ms>b.ms?a:b);
     assert.equal(longest.frames,name==='ref1'?32:54);
@@ -107,5 +162,5 @@ for (const name of Object.keys(observations)) {
     console.log(JSON.stringify({name,boot,layers,reveals,postPages:pages.length,postToOffMs:Math.round(1000*(at(off)-at(post))),
         postPTS:moviePTS(post),offPTS:moviePTS(off),lastPostPageToOffMs:pages.length?Math.round(1000*(at(off)-at(pages.at(-1)))):null,
         reason:off.reason,strict:read('source-report.json').trials.find(t=>t.name===trial.name).failures,
-        count,longest,reversals,spans}));
+        count,longest,reversals,spans,native,masks,postPagePTS:pages.map(moviePTS)}));
 }
