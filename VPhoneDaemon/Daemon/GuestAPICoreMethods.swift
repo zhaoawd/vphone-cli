@@ -14,6 +14,7 @@ enum CoreMethod: String, GuestMethod {
     case appsForeground = "apps.foreground"
     case appsOpenUrl = "apps.open_url"
     case appsInstall = "apps.install"
+    case appsInstallPreflight = "apps.install_preflight"
     case bootstrapInstall = "bootstrap.install"
     case bootstrapPackages = "bootstrap.packages"
     case bootstrapStatus = "bootstrap.status"
@@ -135,6 +136,12 @@ enum CoreMethod: String, GuestMethod {
         case .appsOpenUrl: MethodSpec(.required("url", .string, "URL or URL scheme to open"),
                                        .optional("bundle_id", .string, "Bundle id of the app that should handle the URL; the default handler when omitted"),
                                        summary: "Open a URL, optionally in a specific app.", result: [.optional("bundle_id", .string), .required("url", .string)])
+        case .appsInstallPreflight:
+            MethodSpec(summary: "Check the installation diagnostic and count SpringBoard residue before staging an IPA.", result: [
+                .required("verdict", .string), .required("complete", .boolean), .required("tag255_control_seen", .boolean),
+                .required("control_regions", .integer), .required("regions_total", .integer), .required("tag255_count", .integer),
+                .required("springboard_before", .object), .required("springboard_after", .object),
+            ])
         case .appsInstall:
             MethodSpec(.required("path", .string, "Guest path of the IPA file; it is deleted after install"),
                        .optional("cert_path", .string, "Guest path of a signing certificate; deleted after install"),

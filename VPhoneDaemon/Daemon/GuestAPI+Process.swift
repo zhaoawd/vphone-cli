@@ -144,7 +144,7 @@ extension GuestAPI {
     /// called with the nonblocking stdout and stderr read ends while the program runs and
     /// once after it ends; without one, both outputs are captured in memory up to
     /// GuestProcessSpawnPolicy.outputLimit.
-    static func runProgram(_ executable: String, _ arguments: [String], timeout: Double,
+    static func runProgram(_ executable: String, _ arguments: [String], timeout: Double, isInstallDiagnostic: Bool = false,
                            drain: ((_ stdout: Int32, _ stderr: Int32) -> Void)? = nil) throws -> ProgramRun {
         let stdoutPipe: GuestProcessPipe
         let stderrPipe: GuestProcessPipe
@@ -168,7 +168,9 @@ extension GuestAPI {
         vp_spawn_file_actions_addclose(&actions, stdoutPipe.readEnd)
         vp_spawn_file_actions_addclose(&actions, stderrPipe.readEnd)
         var pid: pid_t = 0
-        let spawnError = vp_spawn(&pid, executable, &actions, nil, &argv, environ)
+        let spawnError = isInstallDiagnostic ? vp_spawn_install_diagnostic(&pid, &actions, &argv)
+            : vp_spawn(&pid, executable, &actions, nil, &argv, environ)
+        if isInstallDiagnostic, spawnError != 0 { throw GuestInstallPreflight.Failure.unavailable }
         guard spawnError == 0 else { throw GuestAPIError.fromErrno(spawnError, "posix_spawn: " + String(cString: strerror(spawnError))) }
         stdoutPipe.closeWriteEnd(); stderrPipe.closeWriteEnd()
 

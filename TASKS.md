@@ -1,10 +1,14 @@
 # Duo M5 当前任务
 
+## 2026-11-30 AutoPhone IPA 安装
+
+正式 Duo 和 AutoPhone 客户端已接入只读的 SpringBoard 安装前检查。检查在暂存前验证阳性对照、完整区域计数和进程身份。同一 Release IPA 已通过真实客户端和本地协议测试端的暂存、注册回读、清理验证。宿主 AMFI 拒绝启动正式 Duo，实际安装命令在连接客体时返回 `springboard_residue_check_failed`。客体内安装、注册和清理待验证。[依赖、构建标识与分项结果](Research/Integration/duo_m5_20261030/IPA_INSTALL_20261130.md)
+
 ## 2026-11-30 AutoPhone RPC 兼容
 
 正式 Duo 已适配 AutoPhone 通过 `shell.exec` 发出的客体诊断、显示偏好文件检查、应用前台恢复、网页和地图链接、IPA 暂存目录准备及单文件清理。客户端就绪探针使用 `capabilities` 和 `apps.list`。在已核对的三个客户端分支中均未发现业务直接发送 `shell.cancel` 或 `agent.health`。
 
-五套客户端编解码器共通过 72 个协议用例。AutoPhone 业务通过本地 Unix 套接字完成 11 次 RPC。Release Bundle 构建和严格签名校验通过，宿主 AMFI 拒绝本次构建的 `vphone-vm`。完整安装的 SpringBoard 残留检查及依赖外部客体程序的流程仍有缺口，网页、地图和应用前台行为待整机验证。[业务调用、适配范围与回归证据](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md)
+五套客户端编解码器共通过 72 个协议用例。AutoPhone 业务通过本地 Unix 套接字完成 11 次 RPC。Release Bundle 构建和严格签名校验通过，宿主 AMFI 拒绝本次构建的 `vphone-vm`。网页、地图和应用前台行为待整机验证。后续 IPA 安装验证见上节。[业务调用、适配范围与回归证据](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md)
 
 ## 2026-11-30 分支归并
 

@@ -50,11 +50,16 @@
         precondition(caps["protocol"] as? String == "upstream_v1" && commands["screenshot"] == true)
         precondition(commands["location_current"] == true && commands["location_stop"] == true && commands["camera_present"] == false)
         precondition(commands["shell"] == false)
+        precondition(commands["ipa_install_preflight"] == false)
         server.control?.guestCapabilities += ["location_owned", "vcam_receipt_v3", "autophone_shell_operations_v1"]
         server.cameraServer = FixtureControl()
         let mediaCaps = try await response(["t": "capabilities"])
         let mediaCommands = mediaCaps["commands"] as! [String: Bool]
         precondition(mediaCommands["shell"] == true)
+        precondition(mediaCommands["ipa_install_preflight"] == false)
+        server.control?.guestCapabilities.append("autophone_install_preflight_v1")
+        let installCaps = try await response(["t": "capabilities"])
+        precondition((installCaps["commands"] as? [String: Bool])?["ipa_install_preflight"] == true)
         for name in ["location", "location_source_set", "location_stream_start", "location_stream_push",
                      "location_source_control", "location_source_status", "location_source_stop",
                      "camera_present", "camera_status", "camera_stop"] {
@@ -66,6 +71,7 @@
         server.control?.isConnected = false
         let offline = try await response(["t": "capabilities"])
         precondition((offline["commands"] as? [String: Bool])?["shell"] == false)
+        precondition((offline["commands"] as? [String: Bool])?["ipa_install_preflight"] == false)
         precondition((offline["commands"] as! [String: Bool])["screenshot"] == false)
         precondition((offline["guest_capabilities"] as! [String]).isEmpty)
         server.control?.isConnected = true

@@ -547,6 +547,7 @@ class VPhoneHostAutomationServer {
         let commands: [String: Bool] = [
             "capabilities": true, "ping": connected, "rpc": connected,
             "shell": guest.contains("autophone_shell_operations_v1"),
+            "ipa_install_preflight": guest.contains("autophone_install_preflight_v1"),
             "screenshot": connected && guest.contains("screenshot"),
             "tap": touch, "swipe": touch, "key": connected && guest.contains("hid"),
             "type": connected && guest.contains("clipboard"),

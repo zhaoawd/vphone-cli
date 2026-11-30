@@ -164,6 +164,16 @@ bool vp_core_motion_hinge(void);
 NSString * _Nullable vp_backboardd_epoch(void);
 #endif
 
+/// Kernel identity of the single system SpringBoard. An ambiguous or missing
+/// process is an error, including during a restart.
+int vp_springboard_identity(pid_t * _Nonnull pid, int64_t * _Nonnull seconds,
+                            int32_t * _Nonnull microseconds);
+/// Only the receipt-pinned installation diagnostic may run. Verify the kernel
+/// code identity before its first instruction, even if its path was replaced.
+int vp_spawn_install_diagnostic(pid_t * _Nonnull pid,
+                                const posix_spawn_file_actions_t _Nullable * _Nonnull actions,
+                                char * _Nullable const argv[_Nonnull]);
+
 /// Ask launchd to shut the guest down and halt. Returns 0 once the request is
 /// accepted, otherwise an errno value. Needs root.
 int vp_system_halt(void);

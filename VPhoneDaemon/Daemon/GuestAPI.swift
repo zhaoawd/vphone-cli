@@ -326,22 +326,15 @@ enum GuestAPI {
             ]
         case .appsOpenUrl:
             return try openAppURL(string(params, "url"), bundleID: params["bundle_id"] as? String)
+        case .appsInstallPreflight:
+            return try installPreflight()
         case .appsInstall:
             let path = try string(params, "path")
             let certificate = params["cert_path"] as? String ?? ""
             let registration: AppRegistrationType = params["registration"] as? String == "System" ? .system : .user
-            defer {
-                try? FileManager.default.removeItem(atPath: path)
-                if !certificate.isEmpty {
-                    try? FileManager.default.removeItem(atPath: certificate)
-                }
+            return try GuestInstallInputs.consume(ipa: path, certificate: certificate) {
+                try installAppPackage(path, registration: registration, certificate: certificate)
             }
-            var result = try installIPAInContainer(path, registration: registration) { app in
-                try signAppForInstall(app, certificate: certificate)
-            }
-            let id = result["bundle_id"] as? String ?? "app"
-            result["msg"] = "Installed \(id) as a \(registration.rawValue) app."
-            return result
         case .bootstrapInstall:
             let layout = try string(params, "layout")
             if GuestRuntimePlatform.isVisionOS, layout != "rootless" {
@@ -553,6 +546,15 @@ enum GuestAPI {
         case .methodsList:
             return GuestMethodArea.catalog(areas)
         }
+    }
+
+    private static func installAppPackage(_ path: String, registration: AppRegistrationType, certificate: String) throws -> [String: Any] {
+        var result = try installIPAInContainer(path, registration: registration) { app in
+            try signAppForInstall(app, certificate: certificate)
+        }
+        let id = result["bundle_id"] as? String ?? "app"
+        result["msg"] = "Installed \(id) as a \(registration.rawValue) app."
+        return result
     }
 
     private static func signAppForInstall(_ app: String, certificate: String) throws {

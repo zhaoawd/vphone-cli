@@ -18,6 +18,7 @@ import os
     }
 
     static func main() throws {
+        if !CommandLine.arguments.contains("--wire") { try InstallPreflightTests.run() }
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: false)

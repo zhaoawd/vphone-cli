@@ -27,7 +27,7 @@ enum GuestRuntimePlatform {
 
     static let autoPhoneCapabilities: [String] = {
         #if os(iOS)
-            return isVisionOS ? [] : ["autophone_shell_operations_v1"]
+            return isVisionOS ? [] : ["autophone_shell_operations_v1", GuestInstallPreflight.capability]
         #else
             return []
         #endif
