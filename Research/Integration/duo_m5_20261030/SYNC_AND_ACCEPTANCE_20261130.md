@@ -134,6 +134,36 @@ for id in 1-A 2-B 3-B 4-A 5-A 6-B; do
 done
 ```
 
+### 内屏迁移过渡的四阶段图层采集
+
+复核原 A/B 日志后，B 组跳过的 25 次提交中有 18 次发生在 `native_mode_postflight` 之后，7 次发生在之前。A 组的对应次数是 18 和 3。原第 2 轮第 2 次展开中，晚期两次 LCD 采样与计数为 197 的原生内屏 `guest-21.png` 对比，12×12 RGB 网格的每通道平均绝对差为 0.49 和 0.60，最大差为 10 和 14。日志里的 LCD 名称标识采样对象，不能据此判定像素全来自交接前的外屏。旧 B 开关也影响晚期持帧图层的内容提交。
+
+在独立 APFS 副本上保留 B 组显示行为，仅增加 SpringBoard 本地窗口、图层和上下文采集。按来源显示标识 7 或内屏场景筛选窗口，记录窗口类、`contextId`、图层父子顺序、代理类、内容类型，以及模型和呈现层的透明度、隐藏状态。三次冷启动使用相同探针 `5e23dea552ea009d66f4879f967ca1dc2f501dac32801f56da4f546e1f103b1b`，各有三个展开。逐轮复核第二次展开，四个采样均取得，每轮前三个采样各有 28 个窗口、23 个本地 CA 上下文，最后一个采样有 29 个窗口、24 个上下文。
+
+三轮均在显示标识 7 的 `SBMainSwitcherWindow` 里观察到两条路径。一条是 `SBContinuousFoldSubstituteContentLayoutContainerView` 中的 `SBPortalView`，其图层为 `CAPortalLayer`。另一条经过 `SBContinuousFoldResizeMorphOverlayView` 和 `SBContinuousFoldSubstituteContentLayoutContainerView`，其中一个 `UIView` 的图层内容为 `CASlotProxy`。同窗口的 `SBSwitcherSnapshotImageView` 在全部 12 个采样点上，沿其本地祖先链计算的呈现透明度均为零。
+
+| 采样时点 | 缩放过渡中承载 `CASlotProxy` 的图层及其祖先 |
+| --- | --- |
+| 首次 `inner_hold_page` 通知后 | 三轮呈现透明度均为 1.00。主线程实际开始采集比通知晚 128–161 ms。 |
+| 同一通知后 400 ms | 同一节点在三轮的呈现透明度分别为 0.227、0.097、0.113。实际采集比预约时间晚 8–19 ms。 |
+| `native_mode_did_change` 回调 | 三轮都出现新的承载节点，其祖先链经过 `BSUIOrientationTransformWrapperView`。模型透明度乘积为 0，部分节点尚无呈现层读数。 |
+| `native_mode_postflight` 后 150 ms | 新节点在三轮的呈现透明度分别为 0.855、0.506、0.341。实际采集比预约时间晚 1–22 ms。 |
+
+表中呈现透明度为本地祖先链的透明度乘积，隐藏节点计零；它不能直接说明该层最终占据的像素。窗口树采集由事件触发，未以状态栏亮度触发。客体与宿主时钟的校准范围宽 56–57 ms。三次第二展开的观察窗口分别有 50、59、53 对相邻可读录像帧，均未检出计数倒退。原 B 组内屏截图的 197 → 195 是另一轮录像中的事实。新采集显示缩放过渡中有可区分的两个承载节点，但没有记录 `CASlotProxy` 自身的页面数字，也没有将其变化与同一次倒退直接对应。
+
+第一次采集日志超过单次 4 MiB 读取上限，另行启动副本，按原始起止偏移补齐。第二次已收到全部字节，读取脚本对末段 `next_offset=null` 的处理失败，随后离线重新拼接。两轮保留原驱动退出码 1，分段内容与原采集区间逐字节核对。第三次分段读取成功，首次合盖的交接日志未匹配，驱动退出码也是 1。三次第二展开的交接均已单独确认。三轮 VM 均正常退出，最终状态文件句柄为空。这些采集只用于定位。
+
+另从同一停机源创建副本，只在第二次展开采集 `SBMainSwitcherWindow`，并读取 `CAPortalLayer.sourceLayer`。探针摘要为 `7807f5eabaf346327004bd51823eeeff72df6930198b2af47fcb5529ba92910e`。首次实际采样时有两个 `SBPortalView`，它们引用同一个来源图层（本轮节点 36，代理类 `BSUIOrientationTransformWrapperView`，来源上下文 3355594250）。后续三个采样点剩余的门户仍引用节点 36。切换器窗口自身的上下文是 1310440296。该结果确定了门户引用关系，未取得来源节点的页面数字。
+
+轻量采样每次遍历耗时 1.3–3.1 ms，但首次采集排入主线程后等待了 480 ms；它和预定的第二次采集实际只相隔约 57 ms。这轮同样不能验证附件所述“状态栏尚未全亮”的精确瞬间。四个采样时间范围内的可读录像帧都是 206，第二次展开 44 对相邻可读帧未检出倒退。正式结论保留两类候选：缩放遮罩的旧、新内容节点和门户的来源图层。判断哪一路产生回退，需要同一次倒退前后这两路各自的页面像素或计数。按窗口类名、状态栏亮度或透明度变化均不足以完成该归因。外屏保留策略继续留在实验环境。
+
+完整证据在正式工作树的 `.build/f5-inner-tree/`。其中 `replay/tree-{1,2,3}.json` 保留三轮四阶段窗口树、时钟范围和候选图层，`replay/digits-*.json` 保留对应录像帧和原生 PNG 的计数。轻量轮的 `.build/f5-inner-focus/{tree,counter,digits}.json` 保存门户来源和读帧结果；采集驱动与 VM 均正常退出，第二次展开通过原连续性检查。诊断源码及接入位置存于 `Regression/InnerWindowTreeProbe/`，只用于隔离实验。重放命令的最后一个参数须为新目录。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+zsh "$reg/test-f5-inner-window-tree.zsh" .build/f5-inner-tree .build/f5-tree-replay
+```
+
 ### 独立环境
 | 独立项目 | 本轮验证及剩余条件 |
 | --- | --- |

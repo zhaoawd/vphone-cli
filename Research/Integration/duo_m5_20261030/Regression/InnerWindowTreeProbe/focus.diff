@@ -1,0 +1,20 @@
+--- a/FoldDisplay/FoldDisplayTree.m
++++ b/FoldDisplay/FoldDisplayTree.m
+@@ -39,0 +40,9 @@
++    if ([layer isKindOfClass:objc_getClass("CAPortalLayer")]) {
++        CALayer *src = vpReadObject(layer, "sourceLayer");
++        if (src) {
++            row[@"portalSourceID"] = numberFor(src);
++            row[@"portalSourceClass"] = NSStringFromClass(src.class);
++            if (src.delegate) row[@"portalSourceDelegate"] = NSStringFromClass([(id)src.delegate class]);
++            row[@"portalSourceContext"] = uintProperty(vpReadObject(src,"context"), @"contextId") ?: NSNull.null;
++        }
++    }
+@@ -64,0 +74 @@
++            if (![NSStringFromClass(w.class) isEqualToString:@"SBMainSwitcherWindow"]) continue;
+@@ -77 +87 @@
+-            if (root && ![seen containsObject:numberFor(root)]) visit(root, @0, 0, nodes, &truncated);
++            // This follow-up records the other local contexts as references only.
+@@ -93,0 +104,2 @@
++    static NSUInteger openings;
++    if (generation && ++openings != 2) generation = 0;

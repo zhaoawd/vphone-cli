@@ -1,0 +1,14 @@
+--- a/FoldDisplay/FoldDisplayPanel.m
++++ b/FoldDisplay/FoldDisplayPanel.m
+@@ -5,0 +6 @@
++#import "FoldDisplayTree.h"
+@@ -392,0 +394 @@
++        if (vpFoldTraceEnabled()) vpTreeBegin(target && target == vpSpringBoardWindowScene(YES) ? vpPanelHoldGeneration : 0);
+@@ -1584,0 +1587 @@
++    if (vpFoldTraceEnabled()) vpTreeMode(generation, finished);
+--- a/FoldDisplay/FoldDisplayTrace.m
++++ b/FoldDisplay/FoldDisplayTrace.m
+@@ -2,0 +3 @@
++#import "FoldDisplayTree.h"
+@@ -78,0 +80 @@
++        if ([event isEqualToString:@"inner_hold_page"]) vpTreeFirstPage([fields[@"generation"] unsignedLongValue]);

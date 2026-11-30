@@ -8,6 +8,8 @@
 
 隔离 Duo 已完成展开交接后的外屏 `display_clients` 单变量对照。六次冷启动、每组九次展开，继续提交与保留上一画面均有 3/9 次页面计数倒退。至少 150 ms 的亮度重复分别见于 4/9 和 1/9 次展开，主屏幕检出均为 0 帧。保留上一画面的三次倒退均发生在第二次展开、首次内屏持帧提交之后。该策略保留在实验副本。下一项证据是这段时间内提交的内屏页内容与原生内屏画面的对应关系。[实验设置、分轮数据与回归入口](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#展开交接后的外屏客户端提交对照)
 
+内屏四阶段采集已完成。三轮完整窗口树和一轮仅采切换器窗口的探针均保留 B 组行为。已定位 `SBMainSwitcherWindow` 内的缩放过渡遮罩，以及两个引用同一来源的门户。四轮的第二次展开共检查 206 对相邻可读录像帧，未复现旧录像的倒退。候选节点各自在倒退帧中的内容仍待确认。[图层类型、透明度、调度延迟与复跑命令](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#内屏迁移过渡的四阶段图层采集)
+
 ## 2026-11-30 AutoPhone IPA 安装
 
 正式 Duo 和 AutoPhone 客户端已接入只读的 SpringBoard 安装前检查。隔离 Duo 上已完成 `food_ordering_v2` Release IPA 的整机安装。两份客体暂存文件与原包摘要一致，LaunchServices 注册和 `Info.plist` 回读通过，安装后两个暂存目录均为 0 项。[依赖、构建标识与分项结果](Research/Integration/duo_m5_20261030/IPA_INSTALL_20261130.md)
