@@ -11,6 +11,7 @@ import {execFileSync, spawnSync} from 'node:child_process';
 const reg = path.dirname(fileURLToPath(import.meta.url));
 const {values, positionals} = parseArgs({options: {
     'diagnose-round': {type: 'boolean'},
+    'scan-close-home': {type: 'boolean'},
     'expected-fold-hash': {type: 'string'},
 }, allowPositionals: true});
 const diagnostic = values['diagnose-round'];
@@ -25,7 +26,7 @@ const safari = 'com.apple.mobilesafari';
 const boots = new Set();
 let identity;
 
-function scan(round) {
+function scan(round, pageReader) {
     const get = name => read(path.join(round, name));
     const device = get('../device.json').result;
     const boot = device.boot_session_uuid;
@@ -70,7 +71,7 @@ function scan(round) {
     assert.deepEqual(pts, get('movie-timing.json').samples.map(f=>f.pts), 'Archived PTS do not match decoded movie');
     assert.ok(pts.length && pts.every((p,i)=>Number.isFinite(p) && (!i || p>pts[i-1])));
     const selections = [];
-    const windows = trials.filter(name=>name.endsWith('-open')).map(name=>{
+    const windows = trials.filter(name=>name.endsWith('-open') || values['scan-close-home']).map(name=>{
         const folder = 'motion/samples/'+name;
         const before = get(folder+'/app-before.json'), after = get(folder+'/app-after.json');
         assert.ok(before.verified && after.verified && before.bundle_id === safari && after.bundle_id === safari &&
@@ -82,8 +83,9 @@ function scan(round) {
         const action = get(folder+'/action.json').action;
         const start = (action.sent-origin)/1000;
         const aligned = alignment.trials.find(t=>t.name===name);
-        const openRequest = action.params.hinge === 'open' || (diagnostic && action.params.position === 'open');
-        assert.ok(action.response.ok && openRequest && Math.abs(start-aligned.requestMoviePTS)<0.00001);
+        const hinge = name.split('-').at(-1);
+        const expectedRequest = action.params.hinge === hinge || (diagnostic && action.params.position === hinge);
+        assert.ok(action.response.ok && expectedRequest && Math.abs(start-aligned.requestMoviePTS)<0.00001);
         const end = (get(folder+'/panel-after.json').received-origin)/1000;
         assert.ok(end >= start + aligned.observationEndAfterRequestMs/1000 && pts.at(-1) >= end);
         // Include the frame already on screen at request time through the last
@@ -110,21 +112,43 @@ function scan(round) {
         assert.deepEqual(recognized.map(hit=>hit.file),files);
         const home = recognized.flatMap(({labels},i)=>labels.length>=3 ? [{index:indices[i],pts:pts[indices[i]],labels}] : []);
         const controlHits = home.filter(frame=>frame.index<=controlEnd).length;
+        const {actions} = JSON.parse(execFileSync(process.execPath, [path.join(reg, 'f5-opening-reversals.mjs'),
+            round, pageReader(), '--include-closes'], {encoding:'utf8'}));
+        assert.deepEqual(actions.map(a => a.trial).sort(), [...trials].sort(), 'Incomplete counter report');
         const results = original.map(t=>{
             const window = windows.find(w=>w.name===t.name);
             const failures = [...t.failures];
-            if (!window) return {name:t.name,failures};
+            const action = actions.find(a => a.trial === t.name);
+            const obs = action.observation;
+            const reversals = action.reversals.filter(r => r.prevPTS >= obs.requestMoviePTS);
+            const pageCounter = {plateaus:obs.plateaus.tick, frames:obs.frames, readable:obs.readable, unreadable:obs.frames-obs.readable,
+                readablePairs:obs.readablePairs, reversals, longestPlateauMs:Math.max(0, ...obs.plateaus.tick.map(p => p.spanMs))};
+            if (!obs.readablePairs) failures.push('page_counter_unverified');
+            if (reversals.length) failures.push('page_counter_reversed');
+            if (!window) return {name:t.name, pageCounter, failures};
             const frames = home.filter(f=>f.index>=window.first && f.index<=window.last);
             if (frames.length) failures.push('safari_home_screen_visible');
             if (!controlHits) failures.push('home_screen_detector_unverified');
-            return {...window, scannedFrames:window.last-window.first+1, homeFrames:frames, failures};
+            return {...window, scannedFrames:window.last-window.first+1, homeFrames:frames, pageCounter, failures};
         });
         return {round, boot, controlHits, trials:results};
     } finally {
         fs.rmSync(temp,{recursive:true,force:true});
     }
 }
-const reports = rounds.map(scan);
+// Build the Vision reader once, after identity and recording validation.
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'vphone-counter-reader-'));
+const binary = path.join(scratch, 'read-frames');
+function pageReader() {
+    if (!fs.existsSync(binary)) execFileSync('swiftc', ['-parse-as-library', path.join(reg, 'F5AnimationFrames.swift'), '-o', binary]);
+    return binary;
+}
+let reports;
+try {
+    reports = rounds.map(round => scan(round, pageReader));
+} finally {
+    fs.rmSync(scratch, {recursive:true, force:true});
+}
 const passed = reports.flatMap(r=>r.trials).filter(t=>!t.failures.length).length;
 const total = reports.length * trials.length;
 console.log(JSON.stringify({mode:diagnostic ? 'diagnostic' : 'merge',expectedFoldHash,guest:identity,passed,total,reports},null,2));

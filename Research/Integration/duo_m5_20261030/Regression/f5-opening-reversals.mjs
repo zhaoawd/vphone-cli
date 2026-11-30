@@ -6,12 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 
 const [round, reader, ...references] = process.argv.slice(2);
+const includeCloses = references[0] === '--include-closes';
+if (includeCloses) references.shift();
 if (!reader) throw Error('Expected <round> <compiled F5AnimationFrames> [reference.png ...]');
 const read = file => JSON.parse(fs.readFileSync(path.join(round, file)));
 const {samples} = read('movie-timing.json');
-const openings = read('movie-alignment.json').trials.filter(t => t.name.endsWith('-open'));
-assert.ok(openings.length, 'Recording has no aligned openings');
-const trials = openings.map(({name, requestMoviePTS, observationEndAfterRequestMs}) => {
+const actions = read('movie-alignment.json').trials.filter(t => t.name.endsWith('-open') || (includeCloses && t.name.endsWith('-closed')));
+assert.ok(actions.length, 'Recording has no aligned openings');
+const trials = actions.map(({name, requestMoviePTS, observationEndAfterRequestMs}) => {
     const frames = samples.filter(({pts}) => pts >= requestMoviePTS - 0.25 &&
         pts <= requestMoviePTS + observationEndAfterRequestMs / 1000);
     assert.ok(frames.length >= 2 && observationEndAfterRequestMs > 0, 'Incomplete observation for ' + name);
@@ -24,13 +26,13 @@ let output;
 try {
     const report = path.join(tmp, 'windows.json');
     fs.writeFileSync(report, JSON.stringify({trials}));
-    output = JSON.parse(execFileSync(reader, [round, '--report', report, ...references], {encoding:'utf8'}));
+    output = JSON.parse(execFileSync(reader, [round, ...(includeCloses ? ['--include-closes'] : []), '--report', report, ...references], {encoding:'utf8'}));
 } finally {
     fs.rmSync(tmp, {recursive:true});
 }
 const results = output.intervals.map(({trial, samples:readings}) => {
     const frames = readings.filter(s => s.source === 'movie');
-    const {requestMoviePTS} = openings.find(o => o.name === trial);
+    const {requestMoviePTS} = actions.find(o => o.name === trial);
     const observed = frames.filter(s => s.pts >= requestMoviePTS);
     assert.ok(observed.length >= 2);
     const reversals = [];
@@ -64,4 +66,4 @@ const results = output.intervals.map(({trial, samples:readings}) => {
         observation:{requestMoviePTS, frames:observed.length, readable:observed.filter(s => Number.isInteger(s.tick)).length,
             readablePairs, maxGapMs, plateaus}};
 });
-console.log(JSON.stringify({openings:results, references:output.references}, null, 2));
+console.log(JSON.stringify({[includeCloses ? 'actions' : 'openings']:results, references:output.references}, null, 2));
