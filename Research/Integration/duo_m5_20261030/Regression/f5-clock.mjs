@@ -16,6 +16,7 @@ const guestOption = options.find(x => x.startsWith('--guest='));
 const guestCapture = guestOption?.slice('--guest='.length);
 const checkPanel = options.includes('--check-panel');
 const guestClock = options.includes('--guest-clock');
+const frameReceipt = options.includes('--frame-receipt');
 // --settle=<ms> waits after each fold, so SpringBoard does not merge folds
 // made faster than its content mode transitions finish.
 const settleOption = options.find(x => x.startsWith('--settle='));
@@ -34,15 +35,16 @@ const observe = observeOption ? Number(observeOption.slice('--observe='.length))
 // --aod folds from the always-on Lock Screen: before each fold the power
 // button dims a lit screen, and the panel must stay on (panel-dark state 1).
 const aod = options.includes('--aod');
-const orientations = options.filter(x => !['--lock-rotation', '--match-panel-orientation', '--check-panel', '--guest-clock', '--aod', guestOption, settleOption, observeOption, appOption, pageOption, sweepOption].includes(x));
+const orientations = options.filter(x => !['--lock-rotation', '--match-panel-orientation', '--check-panel', '--guest-clock', '--frame-receipt', '--aod', guestOption, settleOption, observeOption, appOption, pageOption, sweepOption].includes(x));
 if (!socketArg || !outputArg || !/^[a-f0-9]{64}$/.test(expected ?? '') ||
     (guestOption && !['native', 'luma', 'screenshot'].includes(guestCapture)) ||
     !Number.isInteger(settle) || settle < 0 ||
     !Number.isFinite(observe) || observe < 1 || observe > 12000 || (app && aod) ||
+    (frameReceipt && (app !== 'org.vphone.research.FrameReceipt' || !guestClock || guestCapture !== 'native')) ||
     (pageOption && (app !== 'com.apple.mobilesafari' || !/^http:\/\/192\.168\.\d{1,3}\.\d{1,3}:\d{1,5}\/[a-z0-9-]+$/.test(page))) ||
     !(sweep >= 0 && sweep <= 10) || (app !== undefined && !/^[A-Za-z0-9.-]+$/.test(app)) ||
     !orientations.length || orientations.some(x => !['portrait', 'landscape-left'].includes(x))) {
-    throw Error('Usage: f5-clock.mjs <vphone.sock> <new output> <vphoned SHA-256> [--guest=native|luma|screenshot] [--guest-clock] [--check-panel] [--lock-rotation] [--match-panel-orientation] [--settle=<ms>] [--observe=<ms>] [--app=<bundle id>] [--page=<local probe URL>] [--sweep=<s>] [--aod] <portrait|landscape-left> ...');
+    throw Error('Usage: f5-clock.mjs <vphone.sock> <new output> <vphoned SHA-256> [--guest=native|luma|screenshot] [--guest-clock] [--frame-receipt] [--check-panel] [--lock-rotation] [--match-panel-orientation] [--settle=<ms>] [--observe=<ms>] [--app=<bundle id>] [--page=<local probe URL>] [--sweep=<s>] [--aod] <portrait|landscape-left> ...');
 }
 const socket = fs.realpathSync(socketArg);
 const requestedOutput = path.resolve(outputArg);
@@ -192,6 +194,11 @@ async function sampleBlock(block, orientation) {
                 }
             }
             if (app) await checkForeground(`${name}/app-before.json`);
+            if (frameReceipt) {
+                await checked('files.write', {path:'/var/mobile/Library/Caches/vphone-folddisplay-trace.enabled',
+                    content:hinge === 'open' ? '1L' : '1C',encoding:'utf8'});
+                await sleep(350);
+            }
             if (checkPanel) await panelSnapshot(`${name}/panel-before.json`);
             const before = await checked('display.orientation');
             await calibrateGuestClock(`${name}/clock-before.json`);
@@ -282,6 +289,10 @@ async function sampleBlock(block, orientation) {
             if (settle) await sleep(settle);
             if (checkPanel) await panelSnapshot(`${name}/panel-after.json`);
             if (app) await checkForeground(`${name}/app-after.json`);
+            if (frameReceipt) {
+                await checked('files.write', {path:'/var/mobile/Library/Caches/vphone-folddisplay-trace.enabled',content:'1',encoding:'utf8'});
+                await sleep(250);
+            }
             if (aod && !isAlwaysOn(await readAlwaysOn(`${name}/aod-after.json`))) aodFailures.push(name);
             console.log(name, `samples=${frames.filter(f => f.frame !== undefined).length}`,
                         `degrees=${before.degrees}->${after.degrees}`);

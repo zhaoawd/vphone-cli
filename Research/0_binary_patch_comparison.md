@@ -1,5 +1,7 @@
 # Patch Comparison: Regular / Development / Jailbreak / Experimental
 
+> **Duo fold display experiment (2026-11-30).** The isolated early-release build reused the sparse layer reader during the second opening. The recorder and inner panel showed Safari page 192 after release. The resize mask yielded 192 and the portal source yielded 193. [Build identity and frame evidence](Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#撤层后旧页的自有-app-与-safari-对照)
+
 > **Guest app extension containers (2026-11-29).** The IcliKit 1.0.0 source
 > patch enumerates `.appex` bundles and checks their identifiers against the
 > owning app. XCTest bundles do not receive app extension containers. WDA and

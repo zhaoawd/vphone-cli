@@ -5,14 +5,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const [roundArg, reader, outArg, option] = process.argv.slice(2);
-assert.ok(option === undefined || option === '--require-held-pages');
-if (!outArg) throw Error('Expected <round> <compiled F5AnimationFrames or --fixture-glyphs> <new output directory> [--require-held-pages]');
+const direct = option === '--direct-cut-pair';
+assert.ok(option === undefined || option === '--require-held-pages' || direct);
+if (!outArg) throw Error('Expected <round> <compiled F5AnimationFrames or --fixture-glyphs> <new output directory> [--require-held-pages|--direct-cut-pair]');
 const round = path.resolve(roundArg), out = path.resolve(outArg);
 const read = file => JSON.parse(fs.readFileSync(path.join(round, file)));
 const name = '0-2-open';
 const trial = read('hold-report.json').trials.find(t => t.name === name);
 assert.equal(trial.handoffVerdict, 'confirmed');
-const owners = trial.events.filter(e => e.event === 'hold_follow_owner' && e.inner_owns && e.retain_outgoing);
+const owners = trial.events.filter(e => e.event === 'hold_follow_owner' && e.inner_owns && (direct || e.retain_outgoing));
 assert.equal(owners.length, 1);
 const {boot_session_uuid:boot, generation} = owners[0];
 assert.equal(read('../device.json').result.boot_session_uuid, boot);
@@ -26,6 +27,11 @@ const foldHash = file => {
 };
 const hash = foldHash('../environment.json');
 assert.equal(foldHash('../environment-after.json'),hash);
+if (direct) {
+    assert.equal(hash,'787e6cc710f41ac5512ef862cafc67c88faf39a21efe7dd38ac6c335a985d03e');
+    assert.equal(trial.events.filter(e=>e.event==='hold_direct_cover' && e.inner_owns &&
+        e.generation===generation && e.pid===owners[0].pid && e.boot_session_uuid===boot).length,1);
+}
 const alignment = read('movie-alignment.json');
 const {requestMoviePTS, observationEndAfterRequestMs} = alignment.trials.find(t => t.name === name);
 const pts = (a, b) => {
