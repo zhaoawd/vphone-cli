@@ -48,12 +48,15 @@ Prefer **roothide** for new work. The standalone create command refuses the root
 ## Installing the bootstrap
 
 The bootstrap is the Irisin app plus the base directories and links a package
-manager needs. Two equivalent ways:
+manager needs. The VM window, the guest API and standalone CLI creation support it.
 
 - **In the VM window:** menu **Apps > Install Bootstrap…**, pick the layout in
   the sheet. Holding Option shows **Install Bootstrap from File…** (a local
   Irisin `.deb`). The item is enabled only when vphoned advertises
   `bootstrap_install`.
+- **During creation:** standalone `vphone-cli vm create` accepts a bootstrap layout
+  for the first boot. It rejects that option with `--skip-first-boot`. Launchpad's
+  create command has no bootstrap option.
 - **Over RPC:**
 
   ```sh
@@ -91,7 +94,13 @@ they are repaired at every vphoned start.
 
 ## First package install
 
-Duo supports the first package install through Irisin or the `bootstrap.packages` RPC on a guest with an installed bootstrap. Check `bootstrap.status` for completion or failure. Standalone `vm create` can run this step during its first boot when a bootstrap layout was selected. Launchpad’s create command has no bootstrap option. The manual Irisin steps are:
+Duo supports the first package install through Irisin or the `bootstrap.packages`
+RPC on a guest with an installed bootstrap. If the CLI times out, the guest can
+still be working. Poll `bootstrap.status` and check for the `packages` field
+before interpreting `phase` as `completed` or `failed`. A completed status
+without that field can belong to the preceding Irisin install.
+
+To install the first package in Irisin:
 
 1. Open Irisin and the **OwnGoal Packages** repository
    (`https://apt.owngoal.dev/`). Find **OwnGoal Bootstrap for vphone**
