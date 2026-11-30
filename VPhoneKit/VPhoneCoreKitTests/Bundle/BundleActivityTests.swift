@@ -30,7 +30,7 @@ struct BundleActivityTests {
         let disk = bundle.url.appendingPathComponent("Disk.img")
 
         #expect(!VPhoneBundleActivity.processesHolding([disk]).contains(getpid()))
-        let fd = open(disk.path, O_RDONLY)
+        let fd = open(disk.path, O_RDONLY | O_CLOEXEC)
         #expect(fd >= 0)
         #expect(VPhoneBundleActivity.processesHolding([disk]).contains(getpid()))
         close(fd)
@@ -40,7 +40,7 @@ struct BundleActivityTests {
     @Test func `finds a holder on a device numbered past Int32.max`() throws {
         // /dev is such a device on macOS 27; the scan must match it, not trap.
         let null = URL(fileURLWithPath: "/dev/null")
-        let fd = open(null.path, O_RDONLY)
+        let fd = open(null.path, O_RDONLY | O_CLOEXEC)
         try #require(fd >= 0)
         defer { close(fd) }
         #expect(VPhoneBundleActivity.processesHolding([null]).contains(getpid()))
@@ -59,7 +59,7 @@ struct BundleActivityTests {
         #expect(!isRunning(bundle))
 
         for name in ["Disk.img", "SEPStorage", "nvram.bin"] {
-            let fd = open(bundle.url.appendingPathComponent(name).path, O_RDONLY)
+            let fd = open(bundle.url.appendingPathComponent(name).path, O_RDONLY | O_CLOEXEC)
             #expect(fd >= 0)
             #expect(isRunning(bundle))
             #expect(throws: VPhoneBundleActivityError.running(name: "vm", pids: [getpid()])) {
@@ -249,7 +249,7 @@ struct BundleActivityTests {
     @Test func `a held state file is waited for and then refused`() throws {
         let (root, bundle) = try makeBundle()
         defer { try? FileManager.default.removeItem(at: root) }
-        let fd = open(bundle.url.appendingPathComponent("Disk.img").path, O_RDONLY)
+        let fd = open(bundle.url.appendingPathComponent("Disk.img").path, O_RDONLY | O_CLOEXEC)
         try #require(fd >= 0)
         defer { close(fd) }
         let began = Date()
@@ -360,7 +360,7 @@ struct BundleActivityTests {
         let (root, bundle) = try makeBundle()
         defer { try? FileManager.default.removeItem(at: root) }
         // This process holds a state file but runs no machine: never waited on.
-        let fd = open(bundle.url.appendingPathComponent("Disk.img").path, O_RDONLY)
+        let fd = open(bundle.url.appendingPathComponent("Disk.img").path, O_RDONLY | O_CLOEXEC)
         try #require(fd >= 0)
         defer { close(fd) }
         let confirm = { VPhoneBundleActivity.confirmStopped(bundle, maxSleeps: 0, interval: 0.1) }
