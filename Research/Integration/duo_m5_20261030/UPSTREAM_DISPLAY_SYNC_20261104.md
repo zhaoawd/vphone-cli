@@ -129,7 +129,38 @@ SHA-256 全部与输入一致。证据见
 
 ## WebDriverAgent
 
-2026-11-29 在 iOS 27.1 Duo 隔离副本上验证了 Appium v16.15.3 的官方 Runner。IcliKit 1.0.0 原先在收集 app extension 的容器标识符时也检查了 `.xctest` 包的标识符，导致预检拒绝该 Runner。修复将枚举限制为 `PlugIns/*.appex`，对每个 app extension 保留宿主标识符和点号前缀检查。独立 `vphoned` scheme 和完整 Bundle 均从锁定的依赖生成源码副本。保存在仓库中的构建回归验证 XCTest 包、合法 app extension 和标识符前缀不合法的 app extension 三种输入。
+2026-11-29 在 iOS 27.1 Duo 隔离副本上测试了 Appium v16.15.3 的官方 Runner。以下 11 月 29 日的 WDA、构建和 Spotlight 日志路径均为**历史证据路径**。本次核对时，旧工作区中已找不到原目录。11 月 30 日使用正式 Release 另行复验，其运行条件和日志见[正式 Release 的整机复验](SYNC_AND_ACCEPTANCE_20261130.md#正式-release-6b272515-的整机复验)。
+
+### 两次安装失败
+
+| 安装路径 | 操作与结果 | 历史证据（相对旧工作区的 `.build/wda-hinge-20261129/`） |
+| --- | --- | --- |
+| `ideviceinstaller` → `installd` | 解锁副本，通过 `ideviceinstaller` 安装保留官方签名的 Runner。传输完成后，`installd` 在 `VerifyingApplication` 阶段返回 `ApplicationVerificationFailed`（`0xe8008001`），报告无法验证签名。当时宿主查得有效代码签名身份为 0，官方归档中未发现 `embedded.mobileprovision`。 | 初始应用、进程、端口和角度检查在 `trial.aG5A0O/`。安装回执在 `trial.FHkH6i/install.log`。 |
+| vphoned 的 `apps.install` | 在新副本上用相同官方 app 以 `User` 类型注册，返回 `ok=false`。IcliKit 将 Runner 的 `.xctest` 当作 app extension 检查，判定插件标识符不满足宿主标识符加句点的前缀要求。失败后，`apps.list` 中没有 Runner，8100 端口的 `GET /status` 连接失败。 | `trial.zclolJ/rpc-install-error.log`、`trial.zclolJ/after-apps.json`、`trial.zclolJ/after-status-error.txt`。 |
+
+`apps.install` 的错误原文如下。
+
+```text
+plug-in com.facebook.WebDriverAgentRunner does not extend the app identifier com.facebook.WebDriverAgentRunner.xctrunner
+```
+
+两轮均未发出铰链 HTTP 请求。第一轮读到的 0° 是启动后的初始角度。下述成功轮次均通过 `apps.install` 安装。11 月 29 日记录中没有 `installd` 成功安装该 Runner 的回执。
+
+### 修复后首次成功
+
+IcliKit 1.0.0 的修复将容器标识符枚举限制为 `PlugIns/*.appex`，对每个 app extension 保留宿主标识符和点号前缀检查。首次成功轮次采用以下步骤。
+
+1. 在新隔离副本上读取 `device.info`，核对运行中的 vphoned 与候选程序的 SHA-256 相同。
+2. 用 `apps.install` 安装同一官方 Runner。安装成功，`plugins` 和 `unregistered_plugins` 均为空。用 `apps.launch` 启动 Runner，等待 `GET /status` 返回 HTTP 200 且 `value.ready=true`。
+3. 向同一副本的 `/wda/device/hingeAngle` 依次 POST 120°、0°、180°。每次 POST 后分别读取 WDA GET 的 `value` 和 vphoned 的 `display.orientation.fold_angle`。三个角度的两路首次回读均与请求一致。[铰链回归脚本](Regression/wda-hinge.zsh)
+
+首次成功轮次的历史证据目录为 `.build/wda-hinge-20261129/trial.lFSWjG/`。其中 `rpc-install.json` 记录安装回执，`angles/status.json` 记录就绪状态，`angles/{120,0,180}/` 保存逐次请求和回读。
+
+### vphoned 构建、验签与整机复验
+
+独立 `vphoned` scheme 和完整 Bundle 均从锁定的 SwiftPM 依赖生成源码副本。运行 `zsh VPhoneDaemon/Tests/run-standalone-build-tests.zsh <新证据目录>`，从空 DerivedData 构建 iOS Debug 产物，检查最终二进制含有 `IcliKit.containerAppExtensionIDs(of:owner:)` 符号，并核对原始 IcliKit checkout 干净。脚本在实际用于构建的依赖副本上验证三种输入，分别排除 XCTest 包、接受合法 app extension、拒绝标识符前缀缺少句点边界的 app extension。历史构建日志和符号表位于 `.build/standalone-icli.WzTQp7/final-regression/`。[独立构建回归脚本](../../../VPhoneDaemon/Tests/run-standalone-build-tests.zsh)
+
+据 11 月 29 日记录，完整 Bundle 首次复测时，Xcode 在签名后重新生成了 `Info.plist`，严格验签失败。将生成的 `Info.plist` 声明为打包阶段的输入后，从新的 DerivedData 重新构建。iOS 和 tvOS 的 vphoned 均含上述符号，bundle admission 和 `codesign --verify --deep --strict` 通过。历史构建日志为 `.build/standalone-icli.WzTQp7/final-bundle.log`。
 
 完整 Debug Bundle 的 daemon 和单独构建的 daemon 分别在隔离副本上通过回归。每轮都核对了运行中 daemon 的哈希。`GET /status` 返回 HTTP 200 和 `ready=true`。三个请求的 POST 和 GET 均返回 HTTP 200。
 
@@ -139,8 +170,14 @@ SHA-256 全部与输入一致。证据见
 | 0° | 0° | 0° |
 | 180° | 180° | 180° |
 
-两个构建各自的整机证据在 11 月 29 日工作树的 `.build/wda-hinge-20261129/trial.e9PP18/` 和 `.build/wda-hinge-20261129/standalone.dXghs1/trial.rCow2l/`。复验使用同一 VM 的 WDA 和 vphoned 回执。[铰链回归脚本](Regression/wda-hinge.zsh)
+整机复验的历史证据均位于旧工作区的 `.build/wda-hinge-20261129/`。完整 Debug Bundle 的回执在 `trial.e9PP18/`。独立构建轮次将未签名的 iOS Debug 产物复制并按项目打包流程签名，再核对客体 `device.info` 的 `agent.binary_hash` 与签名副本相同。输入哈希在 `standalone.dXghs1/inputs.sha256`，逐次 HTTP 和 RPC 回执在 `standalone.dXghs1/trial.rCow2l/angles/`。
 
 ## 宿主 Spotlight 快捷键
 
-2026-11-29 在 macOS 27.2（26B123）和 Core Bundle 2.18.0 上，用独立的 iOS 27.1 VM 测试了 ⌘Space。VM 窗口聚焦时，发键后三秒内宿主搜索面板未出现。VM 运行时切至宿主测试窗口，以及 VM 正常退出后聚焦宿主窗口，两次发键均打开了搜索面板。探针核对前台 PID、焦点窗口和可见搜索控件，未采集客体键盘事件。证据位于 11 月 29 日工作树的 `.build/spotlight-20261129/trial.D4qNvL/{running,exited}.log`。[快捷键回归探针](Regression/HostSpotlight.swift)
+2026-11-29 在 macOS 27.2（26B123）和 Core Bundle 2.18.0 上，用独立的 iOS 27.1 VM 测试了 ⌘Space。VM 窗口聚焦时，发键后三秒内宿主搜索面板未出现。VM 运行时切至宿主测试窗口，以及 VM 正常退出后聚焦宿主窗口，两次发键均打开了搜索面板。验收范围为宿主对合成按键的响应，未采集客体键盘事件。
+
+1. 解锁宿主桌面，确认 Spotlight 快捷键为 ⌘Space，且测试进程具备辅助功能和事件发送权限。在仓库根目录运行 `xcrun swiftc Research/Integration/duo_m5_20261030/Regression/HostSpotlight.swift -o .build/host-spotlight`。
+2. 通过 `vphone-cli vm launch --library-root <隔离库> <副本名>` 启动带窗口的副本。VM 就绪后，在另一终端运行 `.build/host-spotlight running <vphone-vm 的 PID> <窗口标题中的副本名>`。探针先后聚焦 VM 和宿主测试窗口，核对前台 PID、焦点窗口和可见搜索控件。仅观察 Spotlight 进程名称或未确认焦点的尝试不计入结果。
+3. 正常关闭 VM，沿用第 2 步的 PID 运行 `.build/host-spotlight exited <同一 PID>`。探针确认原进程已退出，再聚焦宿主测试窗口并发送 ⌘Space。[快捷键回归探针](Regression/HostSpotlight.swift)
+
+11 月 29 日的历史证据目录为 `.build/spotlight-20261129/trial.D4qNvL/`，其中 `running.log` 和 `exited.log` 记录焦点与面板状态，`boot.log` 和 `shutdown.json` 记录 VM 启停。11 月 30 日正式 Release 的 WDA 与 Spotlight 分项日志见[整机复验记录](SYNC_AND_ACCEPTANCE_20261130.md#正式-release-6b272515-的整机复验)。
