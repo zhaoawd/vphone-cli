@@ -169,8 +169,7 @@ jobs:
           xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj -scheme VPhoneCoreKitTests \
             -configuration Debug -destination 'platform=macOS,arch=arm64' \
             -resultBundlePath ci-results/CoreKit.xcresult \
-            -derivedDataPath .build/XcodeCoreTests \
-            -clonedSourcePackagesDirPath .build/XcodeBundle/SourcePackages \
+            -derivedDataPath .build/XcodeKit \
             -disableAutomaticPackageResolution -parallel-testing-enabled NO -jobs 4 test \
             -only-testing:VPhoneCoreKitTests/TemplateSetupBootTests \
             -only-testing:VPhoneCoreKitTests/APIRequestGateTests \
@@ -192,8 +191,7 @@ jobs:
           xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj -scheme VPhoneArchiveKitTests \
             -configuration Debug -destination 'platform=macOS,arch=arm64' \
             -resultBundlePath ci-results/ArchiveKit.xcresult \
-            -derivedDataPath .build/XcodeArchiveTests \
-            -clonedSourcePackagesDirPath .build/XcodeBundle/SourcePackages \
+            -derivedDataPath .build/XcodeKit \
             -disableAutomaticPackageResolution -parallel-testing-enabled NO -jobs 4 test \
             -only-testing:VPhoneArchiveKitTests/IPSWCacheTests
 

@@ -206,25 +206,35 @@ check_docs() {
 # Check 11: prints one FAIL line per finding comparing the result and live columns of catalog $2 with the specs in dir $1.
 # The result column must equal the harness cell of the method (both must exist); the live column must be a valid class.
 check_results() {
-    local cells; cells="$(harness_cells "$1")" || { print -r -- "$cells"; return 0; }
+    local cells code=0
+    cells="$(harness_cells "$1")" || { print -r -- "$cells"; return 1; }
     local cells_file="$(/usr/bin/mktemp "${TMPDIR:-/tmp}/vphone-methods-results.XXXXXX")"
     print -r -- "$cells" > "$cells_file"
-    LC_ALL=C /usr/bin/awk -F'\t' -v cells="$cells_file" '
+    compare_result_cells "$cells_file" "$2" || code=$?
+    /bin/rm -f "$cells_file"
+    return $code
+}
+
+compare_result_cells() {
+    LC_ALL=C /usr/bin/awk -F'\t' -v cells="$1" '
+        function fail(message) { print "FAIL " message; bad = 1 }
         BEGIN { while ((getline line < cells) > 0) { split(line, field, "\t"); cell[field[1]] = field[2] } }
         {
             m = $1; force = $2; params = $3; res = $5; live = $6
-            if (live !~ /^(read|mutating|excluded:.+)$/) print "FAIL live: " m " has invalid live value \"" live "\""
+            if (live !~ /^(read|mutating|excluded:.+)$/) fail("live: " m " has invalid live value \"" live "\"")
             else if (live == "read") {
-                if (force != "never") print "FAIL live: " m " is read but has force " force
-                if (params ~ /!/) print "FAIL live: " m " is read but has a required param"
+                if (force != "never") fail("live: " m " is read but has force " force)
+                if (params ~ /!/) fail("live: " m " is read but has a required param")
             }
             rows[m] = 1
-            if (!(m in cell)) print "FAIL result: " m " has no harness cell"
-            else if (cell[m] != res) print "FAIL result: " m " differs from the catalog: swift " cell[m] " catalog " res
+            if (!(m in cell)) fail("result: " m " has no harness cell")
+            else if (cell[m] != res) fail("result: " m " differs from the catalog: swift " cell[m] " catalog " res)
         }
-        END { for (m in cell) if (!(m in rows)) print "FAIL result: " m " has a harness cell but no catalog row" }
+        END {
+            for (m in cell) if (!(m in rows)) fail("result: " m " has a harness cell but no catalog row")
+            if (bad) exit 1
+        }
     ' "$2"
-    /bin/rm -f "$cells_file"
 }
 
 # --write-results: rewrites only the result column (5) of catalog $2 from the harness cells of dir $1.
@@ -300,18 +310,17 @@ fix.epsilon	never	q:string,limit:integer,cursor:string	-	next_cursor:string?,row
 }
 
 # Check 11 mutations run on a four-method fixture (spec file plus catalog) so they hold whatever the real specs
-# declare: $1 label, $2 expected text ("" = must pass), $3 swift|catalog, $4 sed -E program applied to that file.
+# declare. Catalog-only cases reuse the cells generated from the unchanged Swift fixture.
 result_case() {
-    local label="$1" expect="$2" target="$3" program="$4"
-    local copy="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/vphone-results-selftest.XXXXXX")"
-    result_fixture "$copy"
-    local file="$copy/catalog.tsv"
-    [[ "$target" == swift ]] && file="$copy/GuestAPIFixtureMethods.swift"
-    /usr/bin/sed -E "$program" "$file" > "$copy/mutated"
-    /bin/mv "$copy/mutated" "$file"
+    local fixture="$1" label="$2" expect="$3" target="$4" program="$5"
     local output code=0
-    output="$(/bin/zsh "$script" --results "$copy" "$copy/catalog.tsv" 2>&1)" || code=$?
-    /bin/rm -rf "$copy"
+    if [[ "$target" == swift ]]; then
+        /usr/bin/sed -E "$program" "$fixture/GuestAPIFixtureMethods.swift" > "$fixture/mutated/GuestAPIFixtureMethods.swift" || return 1
+        output="$(/bin/zsh "$script" --results "$fixture/mutated" "$fixture/catalog.tsv" 2>&1)" || code=$?
+    else
+        /usr/bin/sed -E "$program" "$fixture/catalog.tsv" > "$fixture/mutated/catalog.tsv" || return 1
+        output="$(compare_result_cells "$fixture/cells.tsv" "$fixture/mutated/catalog.tsv" 2>&1)" || code=$?
+    fi
     if [[ -z "$expect" ]]; then
         if (( code == 0 )) && [[ -z "$output" ]]; then print "PASS self-test: $label"; return 0; fi
     elif (( code != 0 )) && [[ "$output" == *"$expect"* ]]; then
@@ -321,23 +330,32 @@ result_case() {
     return 1
 }
 
-self_test_results() {
-    local bad=0
-    result_case results-baseline "" catalog 's/x^//' || bad=1
-    result_case result-type-change "FAIL result: fix.alpha differs from the catalog" swift 's/\.optional\("a", \.integer\)/.optional("a", .string)/' || bad=1
-    result_case catalog-result-edited "FAIL result: fix.alpha differs from the catalog: swift a:integer?,b:string,c:any~*,n:string:null catalog a:string?,b:string,c:any~*,n:string:null" catalog 's/a:integer\?/a:string?/' || bad=1
-    result_case nullable-dropped "FAIL result: fix.alpha differs from the catalog" swift 's/\.nullable\(\)//' || bad=1
-    result_case reordered-swift-keys "" swift 's/\.required\("b", \.string\), \.optional\("a", \.integer\)/.optional("a", .integer), .required("b", .string)/' || bad=1
-    result_case omitted-result "FAIL result: fix.beta differs from the catalog: swift missing catalog -" swift 's/, result: \[\]\)/)/' || bad=1
-    result_case catalog-row-deleted "FAIL result: fix.beta has a harness cell but no catalog row" catalog '/^fix\.beta/d' || bad=1
-    result_case catalog-row-bogus "FAIL result: fix.delta has no harness cell" catalog '/^fix\.gamma/{p;s/fix\.gamma/fix.delta/;}' || bad=1
-    result_case live-read-forced "FAIL live: fix.beta is read but has force always" catalog '/^fix.beta/s/mutating$/read/' || bad=1
-    result_case live-read-required-param "FAIL live: fix.gamma is read but has a required param" catalog 's/excluded:needs params$/read/' || bad=1
-    result_case live-capitalised "FAIL live: fix.beta has invalid live value \"Read\"" catalog '/^fix.beta/s/mutating$/Read/' || bad=1
-    result_case live-empty-reason "FAIL live: fix.gamma has invalid live value \"excluded:\"" catalog 's/excluded:needs params$/excluded:/' || bad=1
-    result_case paged-spec-drops-keys "FAIL result: fix.epsilon differs from the catalog" catalog 's/,total:integer,truncated:boolean/,total:integer/' || bad=1
+self_test_results() (
+    local fixture bad=0
+    fixture="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/vphone-results-selftest.XXXXXX")" || return 1
+    trap '/bin/rm -rf "$fixture"' EXIT
+    mkdir "$fixture/mutated" || return 1
+    result_fixture "$fixture" || return 1
+    if ! harness_cells "$fixture" > "$fixture/cells.tsv"; then
+        /bin/cat "$fixture/cells.tsv" >&2
+        return 1
+    fi
+
+    result_case "$fixture" results-baseline "" catalog 's/x^//' || bad=1
+    result_case "$fixture" result-type-change "FAIL result: fix.alpha differs from the catalog" swift 's/\.optional\("a", \.integer\)/.optional("a", .string)/' || bad=1
+    result_case "$fixture" catalog-result-edited "FAIL result: fix.alpha differs from the catalog: swift a:integer?,b:string,c:any~*,n:string:null catalog a:string?,b:string,c:any~*,n:string:null" catalog 's/a:integer\?/a:string?/' || bad=1
+    result_case "$fixture" nullable-dropped "FAIL result: fix.alpha differs from the catalog" swift 's/\.nullable\(\)//' || bad=1
+    result_case "$fixture" reordered-swift-keys "" swift 's/\.required\("b", \.string\), \.optional\("a", \.integer\)/.optional("a", .integer), .required("b", .string)/' || bad=1
+    result_case "$fixture" omitted-result "FAIL result: fix.beta differs from the catalog: swift missing catalog -" swift 's/, result: \[\]\)/)/' || bad=1
+    result_case "$fixture" catalog-row-deleted "FAIL result: fix.beta has a harness cell but no catalog row" catalog '/^fix\.beta/d' || bad=1
+    result_case "$fixture" catalog-row-bogus "FAIL result: fix.delta has no harness cell" catalog '/^fix\.gamma/{p;s/fix\.gamma/fix.delta/;}' || bad=1
+    result_case "$fixture" live-read-forced "FAIL live: fix.beta is read but has force always" catalog '/^fix.beta/s/mutating$/read/' || bad=1
+    result_case "$fixture" live-read-required-param "FAIL live: fix.gamma is read but has a required param" catalog 's/excluded:needs params$/read/' || bad=1
+    result_case "$fixture" live-capitalised "FAIL live: fix.beta has invalid live value \"Read\"" catalog '/^fix.beta/s/mutating$/Read/' || bad=1
+    result_case "$fixture" live-empty-reason "FAIL live: fix.gamma has invalid live value \"excluded:\"" catalog 's/excluded:needs params$/excluded:/' || bad=1
+    result_case "$fixture" paged-spec-drops-keys "FAIL result: fix.epsilon differs from the catalog" catalog 's/,total:integer,truncated:boolean/,total:integer/' || bad=1
     return $bad
-}
+)
 
 # --write-results must change only column 5 of a stale catalog and be idempotent.
 self_test_write_results() {
@@ -437,9 +455,7 @@ case "${1:-}" in
         exit $?
         ;;
     --results)
-        findings="$(check_results "$2" "$3")"
-        [[ -z "$findings" ]] || print -r -- "$findings"
-        [[ -z "$findings" ]]
+        check_results "$2" "$3"
         exit $?
         ;;
     --list)
