@@ -586,3 +586,31 @@ runs=.build/f5-held/runs
 zsh "$reg/test-f5-opening-layer-pixels.zsh" "$runs/watch-recording-held-ref2-B/round-1" "$out/read-frames" "$out/held2" --require-held-pages
 zsh "$reg/test-f5-opening-layer-pixels.zsh" "$runs/watch-recording-page217late-ref8-B/round-1" "$out/read-frames" "$out/late8"
 ```
+
+### 抑制内屏缩放遮罩与 postflight 立即撤层的隔离验收
+
+2026-12-01 先核对既有归档日志中 `SBContinuousFoldResizeMorphOverlayView` 的退出时刻：`watch-recording-ref1-B`（gen 7）的遮罩在 `native_mode_postflight` 后 603 ms、`hold_off_request` 后 122 ms 才退出 `SBMainSwitcherWindow`；`watch-recording-safaripair1-ref1-B`（gen 7）在 `postflight` 后 221 ms 仍存在新实例遮罩（读到旧页 192），至 `postflight` 后 520 ms 才变为 `masks=0`。因此，等待遮罩自然退出后再撤不透明持帧层无法避开 `>= 150 ms` 的静止亮度判据。
+
+基于 `b082e81a…` + `close.diff` 构建三版隔离候选（差异见 `.build/duo-fold-continuity/mask-suppress-v3.diff`），在 `SBContinuousFoldResizeMorphOverlayView` 的 `didMoveToWindow` / `setHidden:` 上清理内屏 `CASlotProxy` 叶图层内容并隐藏遮罩：
+
+| 候选构建（SHA-256） | 改动要点 | 单轮 / 三轮结果 | 关键观测 |
+| --- | --- | --- | --- |
+| v1（`64509cb2…`） | 抑制内屏缩放遮罩，沿用原 `postflight` 后两帧撤层 | 单轮 2/6（展开 2/3） | 三次展开均为 0 倒退、0/444 主屏幕；`0-2-open` 因 `postflight` 后持帧层静止 205 ms 报 `source_update_unverified`；合盖前 `owner=1` 误触发遮罩抑制导致三轮合盖失败。 |
+| v2（`aa75c059…`） | 仅展开抑制遮罩（`vpUnfoldingToInner`），展开交接后两帧非黑即提前撤层 | 单轮 3/6（展开 2/3） | `0-1-open` 在 `did_change` 前 113 ms 撤层，暴露未迁移的旧内屏帧 50，出现 `51 → 50` 倒退；`0-2/0-3-open` 通过，0/444 主屏幕。 |
+| v3（`ff9f4e3e…`） | 仅展开抑制遮罩，不在 `postflight` 前撤层，改在 `native_mode_postflight` 且已见非黑内屏页时经 1/30 s 撤层 | 三轮正式验收 **10/18**（展开 7/9，合盖 3/9） | **九次展开 0/9 页码倒退**；Boot 1 `0-2-open` 检出 1/1,336 帧主屏幕（PTS `23.433s`，早于 `resize_morph_mask_suppressed` `23.464s` 31 ms，属展开早期内屏未挂载 Safari 的既有闪帧）；Boot 2 `0-2-open` 报 `source_update_unverified`（最长停留 865 ms）。合盖 3/9 通过、2/9 倒退（`421 → 420`、`418 → 417`，均精确发生在 `native_mode_did_change` 时刻）、0/1,309 主屏幕。 |
+| v4（`1c03356b…`） | 在 v3 基础上扩展为双向仅抑制目标屏遮罩（展开抑制 Display 7，合盖抑制 Display 1），展开渐隐改为 `1.0 → 0.0` + `easeIn` | 单轮 3/6（展开 1/3，合盖 2/3） | 6 次开合均命中目标屏 1/2 代遮罩（共 12 次），合盖 0/3 倒退，全轮 0/909 主屏幕；但 `easeIn` 前段静止导致 `0-1-open` 报 `source_update_unverified`，且 +300 ms 淡出离场页 204 露出预热内屏页 203 引发 `204 → 203`。 |
+| v5（`355f9ba7…`） | 保留 v4 的双向目标屏遮罩抑制与 v3 的 `postflight` 立即撤层，展开恢复 `@0.75 → 0.0` 线性渐隐（差异见 `.build/duo-fold-continuity/mask-suppress-v5.diff`） | 三轮正式验收 **12/18**（**展开 8/9**，合盖 4/9；**Boot 1 达成 6/6 全通过**） | **全三轮 0/2,602 帧主屏幕**（展开 0/1,324、合盖 0/1,278）。九次展开 **0/9 `source_update_unverified`**，仅 Boot 3 `0-2-open` 出现 1 次 `195 → 194`（PTS `22.900 → 22.933s`）。九次合盖 **0/9 页码倒退**，剩余 5 处失败均为 `hold_on_commit → hold_close_dissolve` 交接前停帧（`source_update_unverified`）。 |
+| v6（`25259043…`） | 在 v5 基础上于合盖 `transition_perform` 阶段提前挂载 `vpPanelHoldInnerHost` 承接 Display 7 实时画面直至 `swap`，`swap` 时转交 `veil` 做 `0.35s` 渐隐并清空底层旧捕获表面（差异见 `.build/duo-fold-continuity/mask-suppress-v6.diff`） | 三轮正式验收 **15/18**（**合盖 9/9 满分**，展开 6/9） | **九次合盖 9/9 全通过**（0/9 停帧、0/9 倒退、0/1,275 主屏幕，首次合盖最长停留降至 `97 / 100 / 267 ms`）。展开 6/9 通过，仅余三处单点：Boot 1 `0-3-open` 1/1,329 帧主屏幕（PTS `37.433s`，距 `hold_close_dissolve` +47 ms）、Boot 2 `0-2-open` 停帧（`23.267 → 23.568s`，302 ms）、Boot 3 `0-2-open` 1 次 `200 → 199`（PTS `23.667 → 23.700s`）。 |
+| v7（`bfc87c30…`） | 在 v6 基础上将展开渐隐统一为 `1.0 → 0.0` 线性 `0.85s`（不论是否拿到预热首帧），合盖保持 v6 | 三轮正式验收 **15/18**（**展开 9/9 满分**，合盖 6/9） | **全三轮 0/18 倒退、0/2,615 主屏幕闪帧**；**九次展开 9/9 全通过**。剩余 3 处失败均在 `0-1-closed`：Boot 1 偶发未采到目标原生截图（0 停帧），Boot 2/3 因 `close.diff` 在 `postflight` 前 323–380 ms 过早撤层露出静止 333 ms 的外屏。 |
+| v8（`b2f90735…`） | 取消 `close.diff` 的 `postflight` 前撤层，合盖同步改为 `0.85s` 线性渐隐 + `postflight` 立即撤层 | 三轮正式验收 **15/18**（**展开 9/9 满分**，Boot 3 6/6 全通过） | **全三轮 0/18 停帧、0/18 倒退、0/2,596 主屏幕闪帧**；但合盖在 `postflight` 直接 1/30 s 撤层跳过两帧非黑主屏确认，导致 3 处合盖 `near_black_mov`。 |
+| v9（`a97aea9f…`） | 保留 v8 的双向 `0.85s` 线性渐隐与目标屏遮罩抑制，`postflight` 立即撤层仅用于展开，合盖恢复原 `postflight` 后两帧非黑主屏确认（差异见 `.build/duo-fold-continuity/mask-suppress-v9.diff`） | 三轮正式验收 **16/18**（**展开 9/9 满分**，合盖 7/9；**Boot 1 达成 6/6 全通过**） | **18/18 原生连续性全通过（0/18 `source_update_unverified`、0/18 `near_black_mov`）、0/2,591 主屏幕闪帧**；**展开连续三代（v7/v8/v9）27/27 全通过**。仅余 2 处合盖 1 帧倒退：Boot 2 `0-1-closed` `122 → 121`（PTS `15.667 → 15.700s`，距 `hold_close_dissolve` +21 ms）与 Boot 3 `0-3-closed` `410 → 409`（PTS `44.567 → 44.600s`，+78 ms），均早于目标屏遮罩抑制。 |
+
+v6 三轮冷启动 Boot UUID 为 `A57F2177-977B-4B01-8058-1F95974A2BD3`、`315A4C03-5E58-4EA3-A4EB-6D498B55084E`、`A8595D56-641E-4AA0-934B-97DFEF231D9F`（报告 `.build/duo-fold-continuity/mask-suppress-v6-gate.json`）；v7 为 `F867FB4F-0C01-4D93-81D7-9622B98D2797`、`828E911F-EE05-4E1A-8FC5-FA422F0F0E12`、`79FBF345-9F56-48C0-8320-FB42B498D59E`（报告 `.build/duo-fold-continuity/mask-suppress-v7-gate.json`）；v8 为 `BA24C98E-2869-4751-93D4-07C16E3175F3`、`778391A2-D8EB-48D9-AF37-57ECC961CD0F`、`DF7D71D0-0BDC-46F5-81F4-3B6E086AB6E9`（报告 `.build/duo-fold-continuity/mask-suppress-v8-gate.json`）；v9 为 `A0CE02D1-F12B-4A39-9AB7-2D612A7215DC`、`78A88FF7-CAAC-47F5-BB06-23F9FB8435B8`、`E6993445-2A0A-454A-9EF2-76E2DD67D440`（阳性对照分别命中 15、14、14 帧，报告 `.build/duo-fold-continuity/mask-suppress-v9-gate.json`，原始录像 `.build/f5-close-marker/runs/watch-recording-masksuppress9-ref{1,2,3}-B/round-1`）。候选均保留在隔离环境，实验 Bundle 与克隆客体已恢复至 `b082e81a…`。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+runs=.build/f5-close-marker/runs
+node "$reg/f5-duo-merge-gate.mjs" --scan-close-home \
+  --expected-fold-hash a97aea9fb153fd324082f7d959d5a4b1dc888b7294411a94b698efa080d58325 \
+  "$runs/watch-recording-masksuppress9-ref"{1,2,3}"-B/round-1"
+```

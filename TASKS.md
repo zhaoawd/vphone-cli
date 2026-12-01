@@ -132,7 +132,8 @@ VPhoneExecutable/VPhoneCommand/VPhoneSignTests/VPhoneSignStyleTests.swift
 
 - [x] 自有 App 的 10 次冷启动、60 次开合已按提交帧号、呈现回调、内屏截图与宿主录像对齐。Safari 第二次展开撤层后的 193 → 192 对应缩放遮罩 192，同轮门户为 193。回归保留这一来源差异及两个候选内容相同时的限制。[逐帧证据与回归](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#撤层后旧页的自有-app-与-safari-对照)
 - [x] 重放六次 Safari 冷启动的 18 次展开。普通撤层前读到 10 对相邻内屏页码，仅一对前进；提前撤层的九次展开均有两次内屏提交，但均未在覆盖区间完整采到内屏截图。另两次带提交图像的冷启动确认，连续两次内屏提交的页码前进后，第三次提交和宿主均可在实际撤层前倒退。[覆盖区间、反例及复跑命令](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#撤层前的内屏截图与提交页码)
-- [ ] 在同一次展开中区分目标应用内容与仍显示旧页的缩放遮罩，核对遮罩退出前后实际可见的内屏页码，再对通过该检查的新候选执行 Safari 三次冷启动，复验页码倒退、停帧与主屏幕闪帧。现有提前撤层候选仍为 1/18。
+- [x] 在同一次展开中区分目标应用内容与仍显示旧页的缩放遮罩，核对遮罩退出时序并完成新候选 Safari 三次冷启动验收。归档确认 `SBContinuousFoldResizeMorphOverlayView` 在 `postflight` 后仍滞留 520–603 ms。双向目标屏遮罩抑制 + 双向 `0.85s` 线性渐隐的 v9（`a97aea9f…`）通过 **16/18**（**18/18 原生连续性全通过、0/18 停帧、0/18 近黑、0/2,591 主屏幕闪帧**；**展开连续三代 v7/v8/v9 达成 27/27 全通过**；仅余 2 处合盖 `hold_close_dissolve` 后 21/78 ms 的 1 帧倒退）。候选保留在隔离环境，已恢复 `b082e81a…` 基线。[遮罩抑制三轮验收与复跑命令](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#抑制内屏缩放遮罩与-postflight-立即撤层的隔离验收)
+- [ ] 消除 v9 合盖 `hold_close_dissolve` 交接瞬间的 2 处 1 帧页码倒退（`122 → 121`、`410 → 409`，源自 `vpPanelHoldInnerHost` 末帧落后主屏 1 格），复验三次冷启动达到 18/18。
 
 ## 当前待办：隔离 Duo 第二次展开
 
