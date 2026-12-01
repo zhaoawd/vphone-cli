@@ -55,6 +55,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
         let bundle = try lib.library.bundle(named: name)
         try VPhoneMachineTemplates.requireBootable(bundleURL: bundle.url)
+        try checkHostLimits(for: bundle)
         defer {
             do { try VPhoneHostFilePermissions.makeAccessible(at: bundle.url) }
             catch { fputs("warning: could not set VM file permissions: \(error)\n", stderr) }
@@ -109,6 +110,17 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         throw try ExitCode(launcher.run(args, cwd: bundle.url))
     }
 
+    private func checkHostLimits(for bundle: VPhoneBundle) throws {
+        do {
+            _ = try VPhoneHostAdmission.preflightCheck(
+                configURL: bundle.configURL,
+                requestedMemoryBytes: bundle.manifest.memorySize,
+            )
+        } catch let error as VPhoneHostLimitsError {
+            throw fail("error: \(error.localizedDescription)")
+        }
+    }
+
     private func fail(_ message: String) -> ExitCode {
         fputs("\(message)\n", stderr)
         return ExitCode(1)
@@ -130,6 +142,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         do { try VPhoneBundleActivity.requireStopped(bundle, waitingForReaders: VPhoneBundleActivity.readerWait) } catch let error as VPhoneBundleActivityError {
             throw fail("\(error)")
         }
+        try checkHostLimits(for: bundle)
 
         var arguments = ["vm", "launch", name]
         if let root = lib.libraryRoot { arguments += ["-l", root] }

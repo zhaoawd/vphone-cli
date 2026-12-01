@@ -5,6 +5,7 @@ import VPhoneCoreKit
 
 class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
     private let command: VPhoneBootCommand
+    private var hasHostAdmission = false
     private var vm: VPhoneVirtualMachine?
     private var control: VPhoneGuestControl?
     private var windowController: VPhoneVirtualMachineWindowController?
@@ -70,6 +71,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             do {
                 try await self.startVirtualMachine()
             } catch {
+                self.releaseHostAdmission()
                 print("[vphone] Fatal: \(error)")
                 exit(EXIT_FAILURE)
             }
@@ -78,7 +80,20 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     private func startVirtualMachine() async throws {
-        let options = try command.resolveOptions()
+        var options = try command.resolveOptions()
+        let limits = VPhoneHostLimits.load()
+        if limits.isEnabled {
+            let admission = try VPhoneHostAdmission.admit(
+                configURL: options.configURL,
+                requestedMemoryBytes: options.memorySize,
+                limits: limits,
+            )
+            hasHostAdmission = true
+            if let originalBytes = admission.clampedFromBytes {
+                print("[vphone-limits] Clamping VM memory from \(originalBytes / 1024 / 1024) MiB to \(limits.maxVMMemoryMB) MiB")
+            }
+            options.memorySize = admission.effectiveMemoryBytes
+        }
 
         guard options.romURL == nil || FileManager.default.fileExists(atPath: options.romURL!.path) else {
             throw VPhoneVirtualMachineError.romNotFound(options.romURL!.path)
@@ -637,11 +652,13 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
         apiProxy = nil
         control = nil
         vm = nil
+        releaseHostAdmission()
 
         print("[vphone] Restarting with hardware keyboard \(enabled ? "enabled" : "disabled")")
         do {
             try await startVirtualMachine()
         } catch {
+            releaseHostAdmission()
             VPhoneAlert.present(
                 title: "Unable to Restart Virtual Machine",
                 message: VPhoneLocalization.format("The virtual machine stopped and the keyboard setting was saved. Launch this machine again. Unable to restart: %@", error.localizedDescription),
@@ -672,6 +689,13 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_: Notification) {
         stopControlServices()
+        releaseHostAdmission()
+    }
+
+    private func releaseHostAdmission() {
+        guard hasHostAdmission else { return }
+        VPhoneHostAdmission.release()
+        hasHostAdmission = false
     }
 
     /// Quitting shuts the guest down first and turns the virtual machine off

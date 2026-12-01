@@ -1,0 +1,431 @@
+import Darwin
+import Foundation
+import Virtualization
+
+/// Opt-in concurrency and memory caps for the current user, enforced before launching `vphone-vm`.
+///
+/// Configured via `~/.vphone/limits.json` (or `$VPHONE_ROOT/limits.json`) and
+/// optionally overridden by environment variables. Each cap defaults to zero (unlimited).
+/// - `VPHONE_MAX_CONCURRENT_VMS` (default: 0; 0 disables the count limit)
+/// - `VPHONE_MAX_VM_MEMORY_MB` (default: 0; 0 disables the per-VM cap)
+/// - `VPHONE_MAX_TOTAL_MEMORY_MB` (default: 0; 0 disables the total cap)
+/// - `VPHONE_CLAMP_MEMORY` (default: 1; clamps requested RAM down to the per-VM cap)
+/// - `VPHONE_LIMITS_DISABLED` (default: 0; set to 1 to bypass limits temporarily)
+public struct VPhoneHostLimits: Codable, Equatable, Sendable {
+    public var isEnabled: Bool {
+        !disabled && (maxConcurrentVMs > 0 || maxVMMemoryMB > 0 || maxTotalMemoryMB > 0)
+    }
+
+    public static let limitsFileName = "limits.json"
+    public static let lockFileName = ".vm-admission.lock"
+    public static let stateFileName = ".vm-admission-state.json"
+
+    public var maxConcurrentVMs: Int
+    public var maxVMMemoryMB: UInt64
+    public var maxTotalMemoryMB: UInt64
+    public var clampMemoryToMax: Bool
+    public var disabled: Bool
+
+    public struct RunningVM: Codable, Equatable, Sendable {
+        public var pid: Int32
+        public var configPath: String
+        public var effectiveMemoryBytes: UInt64
+
+        public init(pid: Int32, configPath: String, effectiveMemoryBytes: UInt64) {
+            self.pid = pid
+            self.configPath = configPath
+            self.effectiveMemoryBytes = effectiveMemoryBytes
+        }
+
+        public var machineName: String {
+            URL(fileURLWithPath: configPath).deletingLastPathComponent().lastPathComponent
+        }
+
+        public var effectiveMemoryMB: UInt64 {
+            effectiveMemoryBytes / (1024 * 1024)
+        }
+    }
+
+    public struct AdmissionDecision: Equatable, Sendable {
+        public let effectiveMemoryBytes: UInt64
+        public let clampedFromBytes: UInt64?
+        public let runningVMs: [RunningVM]
+        public let totalCommittedMemoryBytes: UInt64
+
+        public init(
+            effectiveMemoryBytes: UInt64,
+            clampedFromBytes: UInt64?,
+            runningVMs: [RunningVM],
+            totalCommittedMemoryBytes: UInt64,
+        ) {
+            self.effectiveMemoryBytes = effectiveMemoryBytes
+            self.clampedFromBytes = clampedFromBytes
+            self.runningVMs = runningVMs
+            self.totalCommittedMemoryBytes = totalCommittedMemoryBytes
+        }
+    }
+
+    public init(
+        maxConcurrentVMs: Int = 0,
+        maxVMMemoryMB: UInt64 = 0,
+        maxTotalMemoryMB: UInt64 = 0,
+        clampMemoryToMax: Bool = true,
+        disabled: Bool = false,
+    ) {
+        self.maxConcurrentVMs = max(0, maxConcurrentVMs)
+        self.maxVMMemoryMB = maxVMMemoryMB
+        self.maxTotalMemoryMB = maxTotalMemoryMB
+        self.clampMemoryToMax = clampMemoryToMax
+        self.disabled = disabled
+    }
+
+    public var maxVMMemoryBytes: UInt64 {
+        maxVMMemoryMB > UInt64.max / (1024 * 1024) ? .max : maxVMMemoryMB * (1024 * 1024)
+    }
+
+    public var maxTotalMemoryBytes: UInt64 {
+        maxTotalMemoryMB > UInt64.max / (1024 * 1024) ? .max : maxTotalMemoryMB * (1024 * 1024)
+    }
+
+    private struct FilePayload: Decodable {
+        var maxConcurrentVMs: Int?
+        var maxVMMemoryMB: UInt64?
+        var maxTotalMemoryMB: UInt64?
+        var clampMemoryToMax: Bool?
+        var disabled: Bool?
+    }
+
+    public static func load(
+        userDataRoot: URL = VPhoneResources.userDataRoot(),
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+    ) -> VPhoneHostLimits {
+        var limits = VPhoneHostLimits()
+        let fileURL = userDataRoot.appendingPathComponent(limitsFileName)
+        if let data = try? Data(contentsOf: fileURL) {
+            do {
+                let decoded = try JSONDecoder().decode(FilePayload.self, from: data)
+                if let v = decoded.maxConcurrentVMs { limits.maxConcurrentVMs = max(0, v) }
+                if let v = decoded.maxVMMemoryMB { limits.maxVMMemoryMB = v }
+                if let v = decoded.maxTotalMemoryMB { limits.maxTotalMemoryMB = v }
+                if let v = decoded.clampMemoryToMax { limits.clampMemoryToMax = v }
+                if let v = decoded.disabled { limits.disabled = v }
+            } catch {
+                fputs(
+                    "[vphone-limits] Warning: failed to parse \(fileURL.path), using defaults: \(error.localizedDescription)\n",
+                    stderr,
+                )
+            }
+        }
+
+        if let raw = environment["VPHONE_MAX_CONCURRENT_VMS"], let v = Int(raw.trimmingCharacters(in: .whitespaces)) {
+            limits.maxConcurrentVMs = max(0, v)
+        }
+        if let raw = environment["VPHONE_MAX_VM_MEMORY_MB"], let v = UInt64(raw.trimmingCharacters(in: .whitespaces)) {
+            limits.maxVMMemoryMB = v
+        }
+        if let raw = environment["VPHONE_MAX_TOTAL_MEMORY_MB"], let v = UInt64(raw.trimmingCharacters(in: .whitespaces)) {
+            limits.maxTotalMemoryMB = v
+        }
+        if let raw = environment["VPHONE_CLAMP_MEMORY"], let v = parseBool(raw) {
+            limits.clampMemoryToMax = v
+        }
+        if let raw = environment["VPHONE_LIMITS_DISABLED"], let v = parseBool(raw) {
+            limits.disabled = v
+        }
+        return limits
+    }
+
+    /// Evaluates whether starting a VM with `requestedMemoryBytes` is permitted
+    /// given currently running VMs on the host.
+    public func evaluate(
+        requestedMemoryBytes: UInt64,
+        configURL: URL,
+        runningVMs: [RunningVM],
+    ) throws -> AdmissionDecision {
+        let minimumBytes = isEnabled ? VZVirtualMachineConfiguration.minimumAllowedMemorySize : 0
+        var effectiveMemoryBytes = max(requestedMemoryBytes, minimumBytes)
+        var clampedFromBytes: UInt64?
+
+        if isEnabled, maxVMMemoryMB > 0, effectiveMemoryBytes > maxVMMemoryBytes {
+            if clampMemoryToMax && maxVMMemoryBytes >= minimumBytes {
+                clampedFromBytes = requestedMemoryBytes
+                effectiveMemoryBytes = maxVMMemoryBytes
+            } else {
+                throw VPhoneHostLimitsError.perVMMemoryLimitExceeded(
+                    requestedMB: effectiveMemoryBytes / (1024 * 1024),
+                    maxMB: maxVMMemoryMB,
+                    configPath: configURL.path,
+                )
+            }
+        }
+
+        if isEnabled, maxConcurrentVMs > 0, runningVMs.count >= maxConcurrentVMs {
+            throw VPhoneHostLimitsError.concurrencyLimitExceeded(
+                running: runningVMs,
+                maxConcurrent: maxConcurrentVMs,
+            )
+        }
+
+        let runningBytes = runningVMs.reduce(UInt64(0)) { total, vm in
+            total + min(UInt64.max - total, vm.effectiveMemoryBytes)
+        }
+        let overflows = effectiveMemoryBytes > UInt64.max - runningBytes
+        let projectedBytes = overflows ? UInt64.max : runningBytes + effectiveMemoryBytes
+        if isEnabled, maxTotalMemoryMB > 0, overflows || projectedBytes > maxTotalMemoryBytes {
+            throw VPhoneHostLimitsError.totalMemoryBudgetExceeded(
+                runningMB: runningBytes / (1024 * 1024),
+                requestedMB: effectiveMemoryBytes / (1024 * 1024),
+                maxTotalMB: maxTotalMemoryMB,
+                running: runningVMs,
+            )
+        }
+
+        return AdmissionDecision(
+            effectiveMemoryBytes: effectiveMemoryBytes,
+            clampedFromBytes: clampedFromBytes,
+            runningVMs: runningVMs,
+            totalCommittedMemoryBytes: projectedBytes,
+        )
+    }
+
+    private static func parseBool(_ raw: String) -> Bool? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "1", "true", "yes", "on": true
+        case "0", "false", "no", "off": false
+        default: nil
+        }
+    }
+}
+
+public enum VPhoneHostLimitsError: LocalizedError, Equatable, Sendable {
+    case concurrencyLimitExceeded(running: [VPhoneHostLimits.RunningVM], maxConcurrent: Int)
+    case perVMMemoryLimitExceeded(requestedMB: UInt64, maxMB: UInt64, configPath: String)
+    case totalMemoryBudgetExceeded(
+        runningMB: UInt64,
+        requestedMB: UInt64,
+        maxTotalMB: UInt64,
+        running: [VPhoneHostLimits.RunningVM],
+    )
+
+    public var errorDescription: String? {
+        switch self {
+        case let .concurrencyLimitExceeded(running, maxConcurrent):
+            let summary = Self.formatRunning(running)
+            return "VM launch refused: \(running.count)/\(maxConcurrent) concurrent vphone-vm instances already running (\(summary)). Stop an existing VM or adjust the configured concurrency limit."
+        case let .perVMMemoryLimitExceeded(requestedMB, maxMB, configPath):
+            return "VM launch refused: \(configPath) requests \(requestedMB) MiB RAM, exceeding per-VM limit \(maxMB) MiB."
+        case let .totalMemoryBudgetExceeded(runningMB, requestedMB, maxTotalMB, running):
+            let summary = Self.formatRunning(running)
+            return "VM launch refused: starting this VM (\(requestedMB) MiB) with running VMs (\(runningMB) MiB: \(summary)) would reach \(runningMB + requestedMB) MiB, exceeding host total budget \(maxTotalMB) MiB."
+        }
+    }
+
+    private static func formatRunning(_ running: [VPhoneHostLimits.RunningVM]) -> String {
+        if running.isEmpty { return "none" }
+        return running.map { "\($0.machineName)[pid=\($0.pid), \($0.effectiveMemoryMB) MiB]" }.joined(separator: ", ")
+    }
+}
+
+/// Serialized host admission controller backed by `~/.vphone/.vm-admission.lock`
+/// and `~/.vphone/.vm-admission-state.json`.
+public enum VPhoneHostAdmission {
+    private struct AdmissionState: Codable {
+        var entries: [VPhoneHostLimits.RunningVM]
+    }
+
+    /// Preflight check used by `vphone-cli` before spawning `vphone-vm`.
+    public static func preflightCheck(
+        configURL: URL,
+        requestedMemoryBytes: UInt64,
+        userDataRoot: URL = VPhoneResources.userDataRoot(),
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+    ) throws -> VPhoneHostLimits.AdmissionDecision {
+        let limits = VPhoneHostLimits.load(userDataRoot: userDataRoot, environment: environment)
+        if !limits.isEnabled {
+            return try limits.evaluate(requestedMemoryBytes: requestedMemoryBytes, configURL: configURL, runningVMs: [])
+        }
+        return try withAdmissionLock(userDataRoot: userDataRoot, pendingPID: nil) {
+            let snapshot = try collectRunningVMs(
+                userDataRoot: userDataRoot,
+                limits: limits,
+                excludingPID: getpid(),
+                discoverExternal: VPhoneGuestProcesses.allRunningVirtualMachines,
+            )
+            return try limits.evaluate(
+                requestedMemoryBytes: requestedMemoryBytes,
+                configURL: configURL,
+                runningVMs: snapshot.running,
+            )
+        }
+    }
+
+    /// Authoritative locked admission used inside `vphone-vm` before starting the VM.
+    /// Records the current PID into `.vm-admission-state.json` on success.
+    public static func admit(
+        configURL: URL,
+        requestedMemoryBytes: UInt64,
+        userDataRoot: URL = VPhoneResources.userDataRoot(),
+        limits: VPhoneHostLimits,
+    ) throws -> VPhoneHostLimits.AdmissionDecision {
+        try admit(
+            pid: getpid(),
+            configURL: configURL,
+            requestedMemoryBytes: requestedMemoryBytes,
+            userDataRoot: userDataRoot,
+            limits: limits,
+            discoverExternal: VPhoneGuestProcesses.allRunningVirtualMachines,
+        )
+    }
+
+    /// Removes `pid` from `.vm-admission-state.json` when a VM exits or fails startup.
+    public static func release(
+        pid: Int32 = getpid(),
+        userDataRoot: URL = VPhoneResources.userDataRoot(),
+    ) {
+        _ = try? withAdmissionLock(userDataRoot: userDataRoot, pendingPID: nil) {
+            var entries = try readStateEntries(userDataRoot: userDataRoot)
+            let before = entries.count
+            entries.removeAll { $0.pid == pid }
+            if entries.count != before {
+                try writeStateEntries(entries, userDataRoot: userDataRoot)
+            }
+        }
+    }
+
+    // MARK: - Admission state
+
+    static func admit(
+        pid: Int32,
+        configURL: URL,
+        requestedMemoryBytes: UInt64,
+        userDataRoot: URL,
+        limits: VPhoneHostLimits,
+        discoverExternal: () -> [(pid: Int32, configPath: String)],
+    ) throws -> VPhoneHostLimits.AdmissionDecision {
+        guard limits.isEnabled else {
+            return try limits.evaluate(requestedMemoryBytes: requestedMemoryBytes, configURL: configURL, runningVMs: [])
+        }
+        let standardizedConfig = configURL.resolvingSymlinksInPath().standardizedFileURL.path
+
+        return try withAdmissionLock(userDataRoot: userDataRoot, pendingPID: pid) {
+            let snapshot = try collectRunningVMs(
+                userDataRoot: userDataRoot,
+                limits: limits,
+                excludingPID: pid,
+                discoverExternal: discoverExternal,
+            )
+            let decision = try limits.evaluate(
+                requestedMemoryBytes: requestedMemoryBytes,
+                configURL: configURL,
+                runningVMs: snapshot.running,
+            )
+            var nextEntries = snapshot.registered
+            nextEntries.append(
+                VPhoneHostLimits.RunningVM(
+                    pid: pid,
+                    configPath: standardizedConfig,
+                    effectiveMemoryBytes: decision.effectiveMemoryBytes,
+                ),
+            )
+            try writeStateEntries(nextEntries, userDataRoot: userDataRoot)
+            return decision
+        }
+    }
+
+    private static func collectRunningVMs(
+        userDataRoot: URL,
+        limits: VPhoneHostLimits,
+        excludingPID: Int32,
+        discoverExternal: () -> [(pid: Int32, configPath: String)],
+    ) throws -> (running: [VPhoneHostLimits.RunningVM], registered: [VPhoneHostLimits.RunningVM]) {
+        let entries = try readStateEntries(userDataRoot: userDataRoot)
+        var registered: [VPhoneHostLimits.RunningVM] = []
+        var running: [VPhoneHostLimits.RunningVM] = []
+        for process in discoverExternal() where process.pid != excludingPID {
+            if let entry = entries.first(where: { $0.pid == process.pid && $0.configPath == process.configPath }) {
+                registered.append(entry)
+                running.append(entry)
+            } else if !isPending(pid: process.pid, userDataRoot: userDataRoot) {
+                // An unregistered VM may have started without the current per-VM cap.
+                var bytes: UInt64 = 0
+                if limits.maxTotalMemoryMB > 0 {
+                    let manifest = try VPhoneVirtualMachineManifest.load(from: URL(fileURLWithPath: process.configPath))
+                    bytes = max(manifest.memorySize, VZVirtualMachineConfiguration.minimumAllowedMemorySize)
+                }
+                running.append(.init(pid: process.pid, configPath: process.configPath, effectiveMemoryBytes: bytes))
+            }
+        }
+        return (running, registered)
+    }
+
+    // A contender holds this lock until its admission finishes. Process exit releases
+    // it even after SIGKILL, so a stale marker cannot hide a reused PID.
+    private static func pendingFileURL(userDataRoot: URL, pid: Int32) -> URL {
+        userDataRoot.appendingPathComponent(".vm-pending.\(pid)")
+    }
+
+    private static func isPending(pid: Int32, userDataRoot: URL) -> Bool {
+        let fd = Darwin.open(pendingFileURL(userDataRoot: userDataRoot, pid: pid).path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        return flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
+    }
+
+    private static func withAdmissionLock<T>(
+        userDataRoot: URL,
+        pendingPID: Int32?,
+        body: () throws -> T,
+    ) throws -> T {
+        try FileManager.default.createDirectory(at: userDataRoot, withIntermediateDirectories: true)
+
+        let pendingURL = pendingPID.map { pendingFileURL(userDataRoot: userDataRoot, pid: $0) }
+        var pendingFD: Int32 = -1
+        if let pendingURL {
+            pendingFD = Darwin.open(pendingURL.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+            guard pendingFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        defer {
+            if let pendingURL {
+                try? FileManager.default.removeItem(at: pendingURL)
+                Darwin.close(pendingFD)
+            }
+        }
+        if pendingFD >= 0 { try lockExclusive(pendingFD) }
+
+        let lockURL = userDataRoot.appendingPathComponent(VPhoneHostLimits.lockFileName)
+        let fd = Darwin.open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer {
+            _ = flock(fd, LOCK_UN)
+            Darwin.close(fd)
+        }
+
+        try lockExclusive(fd)
+        return try body()
+    }
+
+    private static func lockExclusive(_ fd: Int32) throws {
+        while flock(fd, LOCK_EX) != 0 {
+            if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+    }
+
+    private static func readStateEntries(userDataRoot: URL) throws -> [VPhoneHostLimits.RunningVM] {
+        let stateURL = userDataRoot.appendingPathComponent(VPhoneHostLimits.stateFileName)
+        do {
+            return try JSONDecoder().decode(AdmissionState.self, from: Data(contentsOf: stateURL)).entries
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    private static func writeStateEntries(_ entries: [VPhoneHostLimits.RunningVM], userDataRoot: URL) throws {
+        let stateURL = userDataRoot.appendingPathComponent(VPhoneHostLimits.stateFileName)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(AdmissionState(entries: entries))
+        try data.write(to: stateURL, options: .atomic)
+    }
+}
