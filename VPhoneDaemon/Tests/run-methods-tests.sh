@@ -13,6 +13,7 @@ set -euo pipefail
 # only the result column of the catalog from the same output.
 
 declare -a files
+declare -A spec_rows_by_file=()
 default_dir="${0:a:h:h}/Daemon"
 script="${0:a}"
 
@@ -117,7 +118,7 @@ file_specs() {
     ' "$1"
 }
 
-# "<raw><tab><arm body>" for every spec arm of every case of one file; newlines in a body become spaces.
+# "<raw><tab><arm body>" for every spec arm in the given files; newlines in a body become spaces.
 file_arms() {
     /usr/bin/awk '
         function finish(   i, n, labels) {
@@ -126,6 +127,7 @@ file_arms() {
             for (i = 1; i <= n; i++) out[labels[i]] = armBody
             arm = ""
         }
+        FNR == 1 { inside = insideSpec = 0; arm = ""; delete raw; delete out }
         $0 ~ ENVIRON["enum_re"] { inside = 1; insideSpec = 0; next }
         inside && /^\}/ { finish(); inside = 0; insideSpec = 0
             for (name in raw) if (name in out) print raw[name] "\t" out[name]
@@ -147,7 +149,7 @@ file_arms() {
             next
         }
         insideSpec && arm != "" { armBody = armBody " " $0 }
-    ' "$1"
+    ' /dev/null "$@"
 }
 
 spec_files() {
@@ -155,14 +157,32 @@ spec_files() {
     files=("$dir"/GuestAPI*.swift(N))
 }
 
+# The full check reads each file once in spec mode. Reparse failed inputs at
+# their normal call sites so each check retains its diagnostics and exit status.
+spec_rows_for_file() {
+    if (( ${+spec_rows_by_file[$1]} )); then
+        [[ -z "${spec_rows_by_file[$1]}" ]] || print -r -- "${spec_rows_by_file[$1]}"
+    else
+        file_specs "$1"
+    fi
+}
+
 # "<raw> <force> <params>" for every method of every enum file, sorted.
 all_specs() {
-    for file in $files; do file_specs "$file"; done | /usr/bin/sort
+    for file in $files; do spec_rows_for_file "$file"; done | /usr/bin/sort
 }
 
 # "<raw> <force>" for the methods that need force, sorted.
 forced_methods() {
     all_specs | /usr/bin/awk '$2 != "never" { print $1, $2 }'
+}
+
+check_catalog_format() {
+    if [[ -r "$1" ]] && /usr/bin/awk -F'\t' 'NF != 6 { bad = 1; exit } END { exit (bad || NR == 0) }' "$1"; then
+        return 0
+    fi
+    print -r -- "FAIL catalog: $1 is missing, unreadable or malformed"
+    return 1
 }
 
 # "<method><tab><result cell>" for every method the GuestAPI*Methods.swift files of dir $1 declare, sorted by name: the
@@ -252,10 +272,9 @@ write_results() {
 }
 
 # Check 13: the sort order of the paged methods whose order is not executor order. Prints one
-# FAIL line per method whose spec arm in dir $1 does not declare the expected `order:` in its `paged:`.
+# FAIL line per method whose spec arm does not declare the expected `order:` in its `paged:`.
 check_orders() {
-    spec_files "$1"
-    for file in $files; do file_arms "$file"; done | /usr/bin/awk -F'\t' '
+    /usr/bin/awk -F'\t' '
         BEGIN {
             want["apps.list"] = "order: .keys([\"bundle_id\", \"path\"])"
             want["processes.list"] = "order: .keys([\"pid\"])"
@@ -392,6 +411,34 @@ self_test_docs() {
     return $bad
 }
 
+catalog_format_case() {
+    local catalog="$1" label="$2" expected_code="$3" contents="$4"
+    local code=0 output expected_output=""
+    printf '%s' "$contents" > "$catalog" || return 1
+    output="$(check_catalog_format "$catalog")" || code=$?
+    if (( expected_code != 0 )); then
+        expected_output="FAIL catalog: $catalog is missing, unreadable or malformed"
+    fi
+    if [[ $code == $expected_code && "$output" == "$expected_output" ]]; then
+        print "PASS self-test: catalog-$label"
+        return 0
+    fi
+    print "FAIL self-test: catalog-$label (exit $code, got: $output)"
+    return 1
+}
+
+self_test_catalog_format() (
+    local catalog bad=0 valid=$'method\tnever\t-\t-\t-\tread\n'
+    catalog="$(/usr/bin/mktemp "${TMPDIR:-/tmp}/vphone-catalog-format.XXXXXX")" || return 1
+    trap '/bin/rm -f "$catalog"' EXIT
+    catalog_format_case "$catalog" valid 0 "$valid" || bad=1
+    catalog_format_case "$catalog" empty 1 "" || bad=1
+    catalog_format_case "$catalog" short 1 $'bad\n' || bad=1
+    catalog_format_case "$catalog" mixed 1 "$valid"$'bad\n' || bad=1
+    catalog_format_case "$catalog" extra-column 1 $'a\tb\tc\td\te\tf\tg\n' || bad=1
+    return $bad
+)
+
 self_test() {
     local source="${1:-$default_dir}" bad=0
     mutation_case duplicate "FAIL duplicate: time.timezone" GuestAPIClockMethods.swift \
@@ -442,6 +489,7 @@ self_test() {
     self_test_results || bad=1
     self_test_write_results || bad=1
     self_test_docs || bad=1
+    self_test_catalog_format || bad=1
     return $bad
 }
 
@@ -484,8 +532,15 @@ spec_files "$dir"
 failures=0
 
 declare -a names
+declare -A names_by_file
 for file in $files; do
-    names+=("${(@f)$(raw_values "$file")}")
+    names_by_file[$file]="$(raw_values "$file")"
+    names+=("${(@f)names_by_file[$file]}")
+    if [[ -z "${names_by_file[$file]}" ]]; then
+        spec_rows_by_file[$file]=""
+    elif rows="$(file_specs "$file" 2>/dev/null)"; then
+        spec_rows_by_file[$file]="$rows"
+    fi
 done
 names=("${(@)names:#}")
 
@@ -531,8 +586,8 @@ fi
 for file in $files; do
     pair="${file:h}/GuestAPI${${file:t:r}#GuestAPI+}Methods.swift"
     [[ "${file:t}" == GuestAPI+* && -f "$pair" ]] || pair=""
-    [[ -n "$(raw_values "$file")" || -n "$pair" ]] || continue
-    declared_keys="$({ file_specs "$file"; [[ -z "$pair" ]] || file_specs "$pair" } | /usr/bin/awk '$3 != "-" { n = split($3, p, ","); for (i = 1; i <= n; i++) { split(p[i], q, ":"); print q[1] } }' || true)"
+    [[ -n "${names_by_file[$file]}" || -n "$pair" ]] || continue
+    declared_keys="$({ spec_rows_for_file "$file"; [[ -z "$pair" ]] || spec_rows_for_file "$pair" } | /usr/bin/awk '$3 != "-" { n = split($3, p, ","); for (i = 1; i <= n; i++) { split(p[i], q, ":"); print q[1] } }' || true)"
     for key in ${(f)"$(/usr/bin/env declared_keys="$declared_keys" /usr/bin/awk '
         BEGIN { n = split(ENVIRON["declared_keys"], d, "\n"); for (i = 1; i <= n; i++) have[d[i]] = 1 }
         /params(, "[^"]+"|\["[^"]+"\])/ {
@@ -552,12 +607,12 @@ for file in $files; do
 done
 
 # 4. legacy: the string-dispatch idioms the enums replaced
-for file in "$dir"/*.swift(N); do
-    while IFS= read -r finding; do
-        [[ -n "$finding" ]] || continue
-        print "FAIL legacy: $finding"
-        failures=$((failures + 1))
-    done < <(/usr/bin/awk -v file="${file:t}" '
+while IFS= read -r finding; do
+    [[ -n "$finding" ]] || continue
+    print "FAIL legacy: $finding"
+    failures=$((failures + 1))
+done < <(/usr/bin/awk '
+        FNR == 1 { file = FILENAME; sub(/^.*\//, "", file); inside = pending = 0 }
         /requireForce\(/ { print file ":" FNR " requireForce(" }
         file !~ /^GuestAPI/ { next }
         pending && /^ *return nil$/ { print file ":" pending " default: return nil" }
@@ -571,12 +626,10 @@ for file in "$dir"/*.swift(N); do
         /contains\(method\)/ { print file ":" FNR " contains(method)" }
         /^ *default: *return nil *$/ { print file ":" FNR " default: return nil" }
         /^ *default: *$/ { pending = FNR }
-    ' "$file")
-done
+    ' /dev/null "$dir"/*.swift(N))
 
 # 5. unregistered: every enum has a .make entry in the area table
 makes=0
-enums=0
 if [[ -f "$dir/GuestAPI+Extended.swift" ]]; then
     makes=$(/usr/bin/grep -c '^ *\.make(' "$dir/GuestAPI+Extended.swift" || true)
     while IFS= read -r finding; do
@@ -585,9 +638,7 @@ if [[ -f "$dir/GuestAPI+Extended.swift" ]]; then
         failures=$((failures + 1))
     done < <(/usr/bin/awk '/GuestMethodArea\(entries:/ { print FNR " GuestMethodArea(entries:" }' "$dir/GuestAPI+Extended.swift")
 fi
-for file in $files; do
-    enums=$((enums + $(/usr/bin/grep -Ec "$enum_re" "$file" || true)))
-done
+enums=$(/usr/bin/awk '$0 ~ ENVIRON["enum_re"] { n++ } END { print n+0 }' /dev/null "${files[@]}")
 if (( makes != enums )); then
     print "FAIL unregistered: $makes .make entries vs $enums enums"
     failures=$((failures + 1))
@@ -597,8 +648,7 @@ fi
 # A missing, unreadable or malformed catalog is a failure of its own; checks 6, 8, 10 and 11 then cannot run.
 catalog="${0:a:h}/methods-catalog.tsv"
 catalog_ok=1
-if [[ ! -r "$catalog" ]] || ! /usr/bin/awk -F'\t' 'NF != 6 { exit 1 } END { exit NR == 0 }' "$catalog"; then
-    print "FAIL catalog: $catalog is missing, unreadable or malformed"
+if ! check_catalog_format "$catalog"; then
     failures=$((failures + 1))
     catalog_ok=0
 fi
@@ -653,11 +703,10 @@ fi
 # 10. message: the force action text of every catalog row that has one (column 4, "-" for none) appears in the
 # method's spec arm. Text naming `<label>`, `<path>` or `<directory>` must read that param with
 # `try GuestAPI.string(p, "k")`, which is what validates a required param before the force error.
+arm_rows="$(file_arms "${files[@]}")"
 if (( catalog_ok )); then
     declare -A arm_body
-    for file in $files; do
-        for line in ${(f)"$(file_arms "$file")"}; do arm_body[${line%%$'\t'*}]=${line#*$'\t'}; done
-    done
+    for line in ${(f)arm_rows}; do arm_body[${line%%$'\t'*}]=${line#*$'\t'}; done
     for line in ${(f)"$(/usr/bin/awk -F'\t' '$4 != "-" { print $1 "\t" $4 }' "$catalog")"}; do
         raw=${line%%$'\t'*}
         text=${line#*$'\t'}
@@ -686,7 +735,7 @@ if (( catalog_ok )); then
 fi
 
 # 13. order: apps.list, processes.list and files.find declare their sort order
-for finding in ${(f)"$(check_orders "$dir")"}; do
+for finding in ${(f)"$(check_orders <<< "$arm_rows")"}; do
     print -r -- "$finding"
     failures=$((failures + 1))
 done
