@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Tests run-result-schema-check.sh resolution, pin checks and usage handling
-# against a fake repo root and a temporary user-directory lookup. No tool build succeeds or is needed.
+# against a fake repo root and a temporary user-directory lookup.
+# Pass --skip-build to reuse a Release executable for the real-checkout case.
 
 here="${0:a:h}"
 runner="$here/run-result-schema-check.sh"
@@ -86,6 +87,9 @@ rm -rf "$fakeroot/.build"
 expect "lone DerivedData checkout used" 2 "checkout $dsha pin" -- env RESULT_SCHEMA_TEST_USER_HOME="$H1" zsh "$runner"
 
 expect "tool build failure" 2 "tool build failed" -- env RESULT_SCHEMA_PACKAGE="$tmp/nopackage" zsh "$runner" --icli "$good"
+mkdir "$tmp/unbuilt"
+cp "$here/ResultSchema/Package.swift" "$tmp/unbuilt/"
+expect "missing prebuilt tool" 2 "ResultSchemaCheck executable missing" -- env RESULT_SCHEMA_PACKAGE="$tmp/unbuilt" zsh "$runner" --skip-build --icli "$good"
 expect "bare positional" 2 "usage:" -- zsh "$runner" foo
 expect "--bogus" 2 "usage:" -- zsh "$runner" --bogus
 expect "missing flag value" 2 "missing --icli" -- zsh "$runner" --icli
@@ -95,7 +99,7 @@ expect "--help" 0 "usage:" -- zsh "$runner" --help
 unset RESULT_SCHEMA_REPO_ROOT
 real="${RS_ICLI:-$repo/.build/XcodeDaemon/SourcePackages/checkouts/icli}"
 if [[ -d "$real" ]]; then
-  expect "--method nosuch." 2 "no methods match nosuch." -- zsh "$runner" --icli "$real" --method nosuch.
+  expect "--method nosuch." 2 "no methods match nosuch." -- zsh "$runner" --icli "$real" --method nosuch. "$@"
 elif [[ -n "${CI:-}" ]]; then
   print "FAIL --method nosuch.: no icli checkout in .build"; fails=$((fails+1))
 else

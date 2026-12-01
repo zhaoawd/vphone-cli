@@ -6,15 +6,17 @@ set -euo pipefail
 # Test overrides: RESULT_SCHEMA_REPO_ROOT, RESULT_SCHEMA_PACKAGE, RESULT_SCHEMA_TEST_USER_HOME.
 
 usage() {
-  print -r -- "usage: run-result-schema-check.sh [--icli <dir>] [--method <prefix>] [--help]"
+  print -r -- "usage: run-result-schema-check.sh [--icli <dir>] [--method <prefix>] [--skip-build] [--help]"
 }
 die() { print -ru2 -- "$1"; exit 2 }
 bad_usage() { print -ru2 -- "$1"; usage >&2; exit 2 }
 
 icli="" method=""
+skip_build=0
 while (( $# )); do
   case "$1" in
     --help) usage; exit 0 ;;
+    --skip-build) skip_build=1; shift ;;
     --icli)   (( $# >= 2 )) || bad_usage "missing --icli";   icli="$2"; shift 2 ;;
     --method) (( $# >= 2 )) || bad_usage "missing --method"; method="$2"; shift 2 ;;
     *) bad_usage "unknown argument: $1" ;;
@@ -53,8 +55,11 @@ fi
 [[ -n "$head" ]] || die "cannot read icli pin from $icli"
 [[ "$head" == "$pin" ]] || die "icli revision mismatch: checkout $head pin $pin"
 
-/usr/bin/xcrun swift build --package-path "$package" -c release --product ResultSchemaCheck >&2 || die "tool build failed"
+if (( ! skip_build )); then
+  /usr/bin/xcrun swift build --package-path "$package" -c release --product ResultSchemaCheck >&2 || die "tool build failed"
+fi
 bin=$(/usr/bin/xcrun swift build --package-path "$package" -c release --show-bin-path) || die "tool build failed"
+[[ -x "$bin/ResultSchemaCheck" ]] || die "ResultSchemaCheck executable missing: $bin/ResultSchemaCheck"
 
 args=(--repo "$root" --icli "$icli")
 [[ -n "$method" ]] && args+=(--method "$method")

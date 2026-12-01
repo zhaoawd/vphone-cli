@@ -4,10 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+    paths:
+      - '**'
+      - '!Documents/**'
+      # The CLI reads the English compatibility table as firmware selection data.
+      - 'Documents/en/firmware/compatibility.md'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -54,16 +63,23 @@ jobs:
         run: zsh VPhoneDaemon/Tests/run-process-output-tests.sh
 
       - name: Build VPhone.bundle
+        id: build_bundle
         env:
           SWIFT_JOBS: "4"
         run: |
           set -o pipefail
-          mkdir -p .build
+          mkdir -p ci-results
           xcodebuild -workspace VPhone.xcworkspace -scheme VPhone \
             -configuration Debug -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath .build/XcodeBundle -jobs 4 build 2>&1 \
-            | tee .build/xcodebuild.log \
+            | tee ci-results/xcodebuild.log \
             | xcbeautify --quiet --disable-logging --renderer github-actions
+
+      # Quiet mode hides unannotated build-phase output, including the reason
+      # a script phase failed. Keep the full log for that case.
+      - name: Show raw build log
+        if: failure() && steps.build_bundle.outcome == 'failure'
+        run: tail -n 300 ci-results/xcodebuild.log
 
       - name: Active point geometry regressions
         run: zsh VPhoneDaemon/Tests/run-point-geometry-tests.sh --icli .build/XcodeBundle/SourcePackages/checkouts/icli
@@ -71,35 +87,11 @@ jobs:
       - name: Standalone vphoned build and container app extension regression
         run: zsh VPhoneDaemon/Tests/run-standalone-build-tests.zsh "$RUNNER_TEMP/vphoned-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
-      # Quiet mode hides unannotated build-phase output, including the reason
-      # a script phase failed. Keep the full log for that case.
-      - name: Show raw build log
-        if: failure()
-        run: tail -n 300 .build/xcodebuild.log
-
-      - name: Upload raw build log
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: xcodebuild-log
-          path: .build/xcodebuild.log
-
       - name: Verify bundle
         run: |
           set -euo pipefail
           zsh VPhoneExecutable/VPhoneVirtualization/Build/ValidateBundle.sh \
             .build/XcodeBundle/Build/Products/Debug/VPhone.bundle
-
-      - name: Device tree tests
-        run: |
-          set -o pipefail
-          xcodebuild -workspace VPhone.xcworkspace -scheme FirmwarePatcherTests \
-            -configuration Debug -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath .build/XcodeBundle -jobs 2 \
-            -only-testing:FirmwarePatcherTests/DeviceTreeGuestDeviceTests \
-            -only-testing:FirmwarePatcherTests/CustomFirmwareDriverKitTests test 2>&1 \
-            | tee .build/device-tree-tests.log \
-            | xcbeautify --quiet --disable-logging --renderer github-actions
 
       # Xcode before 27 drops arm64e.x1 without a warning, and M6 hosts need
       # that slice of the AMFI allowlist tool.
@@ -149,12 +141,10 @@ jobs:
           zsh VPhoneDaemon/Tests/run-autophone-shell-tests.zsh
           zsh VPhoneDaemon/Tests/run-trust-store-tests.sh
 
-      - name: Guest health and process capture tests
+      - name: Guest health and cached binary tests
         run: |
           set -euo pipefail
           zsh VPhoneDaemon/Tests/run-health-tests.sh
-          zsh VPhoneDaemon/Tests/run-process-pipe-tests.sh
-          zsh VPhoneDaemon/Tests/run-process-output-tests.sh
           zsh VPhoneDaemon/Tests/run-cached-binary-identity-tests.sh
           zsh VPhoneDaemon/Tests/run-cached-binary-confirmation-tests.sh
 
@@ -168,15 +158,17 @@ jobs:
           zsh VPhoneDaemon/Tests/run-methods-tests.sh
           zsh VPhoneDaemon/Tests/run-methods-tests.sh --self-test
           zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh
-          RS_ICLI="$icli" zsh VPhoneDaemon/Tests/run-result-schema-runner-tests.sh
-          RS_ICLI="$icli" zsh VPhoneDaemon/Tests/run-result-schema-tests.sh --jobs 4
-          zsh VPhoneDaemon/Tests/run-result-schema-check.sh --icli "$icli"
+          # swift test builds the Release checker alongside the test bundle.
+          RS_ICLI="$icli" zsh VPhoneDaemon/Tests/run-result-schema-tests.sh -c release --jobs 4
+          RS_ICLI="$icli" zsh VPhoneDaemon/Tests/run-result-schema-runner-tests.sh --skip-build
+          zsh VPhoneDaemon/Tests/run-result-schema-check.sh --skip-build --icli "$icli"
 
-      - name: CoreKit template reboot and API gate tests
+      - name: CoreKit and ArchiveKit tests
         run: |
           set -euo pipefail
           xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj -scheme VPhoneCoreKitTests \
             -configuration Debug -destination 'platform=macOS,arch=arm64' \
+            -resultBundlePath ci-results/CoreKit.xcresult \
             -derivedDataPath .build/XcodeCoreTests \
             -clonedSourcePackagesDirPath .build/XcodeBundle/SourcePackages \
             -disableAutomaticPackageResolution -parallel-testing-enabled NO -jobs 4 test \
@@ -184,6 +176,7 @@ jobs:
             -only-testing:VPhoneCoreKitTests/APIRequestGateTests \
             -only-testing:VPhoneCoreKitTests/PCCGPUDriverTests \
             -only-testing:VPhoneCoreKitTests/PCCCryptexctlTests \
+            -only-testing:VPhoneCoreKitTests/FirmwareMatrixRealDataTests \
             -only-testing:VPhoneCoreKitTests/FirmwareCatalogReportTests \
             -only-testing:VPhoneCoreKitTests/GuestDeviceTests \
             -only-testing:VPhoneCoreKitTests/GuestPagedListTests \
@@ -198,34 +191,26 @@ jobs:
             -only-testing:VPhoneCoreKitTests/VPhoneUserspaceNetworkResolveTests
           xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj -scheme VPhoneArchiveKitTests \
             -configuration Debug -destination 'platform=macOS,arch=arm64' \
+            -resultBundlePath ci-results/ArchiveKit.xcresult \
             -derivedDataPath .build/XcodeArchiveTests \
             -clonedSourcePackagesDirPath .build/XcodeBundle/SourcePackages \
             -disableAutomaticPackageResolution -parallel-testing-enabled NO -jobs 4 test \
             -only-testing:VPhoneArchiveKitTests/IPSWCacheTests
 
-      - name: Dyld mapping lifetime and undo tests
+      - name: Firmware patcher tests
         run: |
           set -euo pipefail
-          xcodebuild -workspace VPhone.xcworkspace -scheme FirmwarePatcherTests \
+          xcodebuild -project VPhoneExecutable/VPhoneCommand/VPhoneCommand.xcodeproj -scheme FirmwarePatcherTests \
             -configuration Debug -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath .build/XcodeCommandTests \
-            -clonedSourcePackagesDirPath .build/XcodeBundle/SourcePackages \
+            -resultBundlePath ci-results/FirmwarePatcher.xcresult \
+            -derivedDataPath .build/XcodeCommand \
             -disableAutomaticPackageResolution -parallel-testing-enabled NO -jobs 4 test \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheMappingLifetimeTests \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheArm64eX1BootstrapTests \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheArm64eX1PlanCacheTests \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheUndoLogTests \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheUndoWordsTests \
-            -only-testing:FirmwarePatcherTests/DyldSharedCacheOutdatedImplementationTests
-
-      - name: Standalone patches and selection migration tests
-        run: |
-          set -euo pipefail
-          xcodebuild -workspace VPhone.xcworkspace -scheme FirmwarePatcherTests \
-            -configuration Debug -destination 'platform=macOS,arch=arm64' \
-            -derivedDataPath .build/XcodeCommandTests \
-            -clonedSourcePackagesDirPath .build/XcodeBundle/SourcePackages \
-            -disableAutomaticPackageResolution -parallel-testing-enabled NO -jobs 4 test \
+            -only-testing:FirmwarePatcherTests/DyldSharedCacheOutdatedImplementationTests \
             -only-testing:FirmwarePatcherTests/DeviceTreeGuestDeviceTests \
             -only-testing:FirmwarePatcherTests/ARM64EncoderTests \
             -only-testing:FirmwarePatcherTests/DefaultPresetTests \
@@ -247,17 +232,16 @@ jobs:
             -only-testing:FirmwarePatcherTests/FirmwareDebugLibraryPatchTests \
             -only-testing:FirmwarePatcherTests/TXMExecutableRemapTests \
             -only-testing:FirmwarePatcherTests/TXMMissingProfileTests
+
+      - name: Patch selection CLI tests
+        run: |
           node Research/Integration/duo_m5_20261030/Regression/test-patch-selection-cli.mjs \
             .build/XcodeBundle/Build/Products/Debug/VPhone.bundle/Contents/MacOS/vphone-cli \
             .build/patch-selection-cli-ci
-          zsh VPhoneLaunchpad/Tests/BundleNamesTests.sh
 
       - name: Guest display and point input tests
         run: |
           set -euo pipefail
-          zsh VPhoneDaemon/Tests/run-display-metrics-tests.sh
-          zsh VPhoneDaemon/Tests/run-display-capture-tests.sh
-          zsh VPhoneDaemon/Tests/run-point-geometry-tests.sh
           zsh VPhoneDaemon/Tests/run-element-tap-tests.sh
           zsh VPhoneDaemon/Tests/run-render-server-lifecycle-tests.zsh
           zsh Research/Integration/duo_m5_20261030/Regression/test-runtime-cleanup.zsh
@@ -282,3 +266,30 @@ jobs:
           make -C VPhoneGuestComponents test-fold-display-samples
           make -C VPhoneGuestComponents test-fold-display-wake
           make -C VPhoneGuestComponents test-fold-display-panel-power
+
+      - name: Build and verify Launchpad
+        run: |
+          set -euo pipefail
+          xcodebuild -workspace VPhone.xcworkspace -scheme VPhoneLaunchpad \
+            -configuration Debug -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath .build/XcodeBundle -disableAutomaticPackageResolution -jobs 4 build 2>&1 \
+            | tee ci-results/launchpad.log \
+            | xcbeautify --quiet --disable-logging --renderer github-actions
+          app=.build/XcodeBundle/Build/Products/Debug/vphone-launchpad.app
+          zsh scripts/stage-package-notices.zsh --check "$app/Contents/Resources/Licenses/packages" --require-notices
+
+      - name: Launchpad tests
+        run: |
+          set -euo pipefail
+          for suite in VPhoneLaunchpad/Tests/*Tests.sh; do
+            echo "Running $suite"
+            zsh "$suite"
+          done
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-diagnostics
+          path: ci-results/
+          if-no-files-found: warn
