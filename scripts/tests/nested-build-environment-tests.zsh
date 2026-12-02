@@ -24,17 +24,17 @@ export SWIFTPM_NETRC_DATA=fixture-auth-only
 export SWIFTPM_MIRROR_CONFIG='fixture mirror config'
 for entry in stage signer; do
     zsh "$temporary/$entry.zsh"
-    rg -q '^SWIFTPM_NETRC_DATA=fixture-auth-only$' "$temporary/received"
-    rg -q '^SWIFTPM_MIRROR_CONFIG=fixture mirror config$' "$temporary/received"
-    rg -q '^DEVELOPER_DIR=' "$temporary/received"
-    if rg -q '^(SDKROOT|VPHONE_NOT_FORWARDED)=' "$temporary/received"; then
+    /usr/bin/grep -Eq '^SWIFTPM_NETRC_DATA=fixture-auth-only$' "$temporary/received"
+    /usr/bin/grep -Eq '^SWIFTPM_MIRROR_CONFIG=fixture mirror config$' "$temporary/received"
+    /usr/bin/grep -Eq '^DEVELOPER_DIR=' "$temporary/received"
+    if /usr/bin/grep -Eq '^(SDKROOT|VPHONE_NOT_FORWARDED)=' "$temporary/received"; then
         print -u2 "$entry leaked unrelated parent state"; exit 1
     fi
 done
 unset SWIFTPM_NETRC_DATA SWIFTPM_MIRROR_CONFIG DEVELOPER_DIR
 for entry in stage signer; do
     zsh "$temporary/$entry.zsh"
-    if rg -q '^(SWIFTPM_NETRC_DATA|SWIFTPM_MIRROR_CONFIG|DEVELOPER_DIR|SDKROOT|VPHONE_NOT_FORWARDED)=' "$temporary/received"; then
+    if /usr/bin/grep -Eq '^(SWIFTPM_NETRC_DATA|SWIFTPM_MIRROR_CONFIG|DEVELOPER_DIR|SDKROOT|VPHONE_NOT_FORWARDED)=' "$temporary/received"; then
         print -u2 "$entry invented optional or unrelated parent state"; exit 1
     fi
 done
