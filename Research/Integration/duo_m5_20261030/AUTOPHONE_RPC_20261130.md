@@ -66,3 +66,19 @@ node Research/Integration/duo_m5_20261030/Regression/autophone-foreground-live.m
 ```sh
 pytest -q -p no:cacheprovider tests/test_foreground_keeper.py tests/test_state_driver_foreground_activation.py tests/test_api_smoke_flows.py tests/test_entrypoint_boundaries.py -m 'not live_device and not live_frida'
 ```
+
+## 2026-12-03 AutoPhone 客户端锁屏验收
+
+AutoPhone 功能分支 `feat/duo-lock-state` 的本地提交为 `b60b1481f`，基于 `280a7d133`。工作树为 `/Users/kolar/github/autophone-internal/.claude/worktrees/duo-lock-state`。Duo 上的锁屏探针使用 AutoPhone 的固定只读 RPC 注册表，通过完整的客体方法目录核对方法。它在读取两项 Darwin 通知前后核对 SpringBoard 的 PID 和启动时间，用客体时钟计算进程年龄。原有的启动等待、复读、熄屏判定和旧客体辅助程序路径均保留。通知读取或身份核对失败时返回状态未知。
+
+- 在显示组件已恢复基线的隔离 Duo 上，旧基线客户端适配的三次通知读数依次为 `(1,1)`、`(0,0)`、`(1,1)`，分别对应锁屏熄屏、解锁亮屏、重新锁屏熄屏。三次 `device.info.lock` 回读一致，SpringBoard PID 均为 37。原始读数位于 `.build/duo-v10-1203/runs/baseline-lock-client/client-live.json`。
+- 更新到上述 AutoPhone 基线后，在同一克隆上通过已保存的整机用例。该用例持有设备锁，核对指定 UDID 和无密码的初始锁屏状态，经过真实解锁和电源键重新锁屏，检查客户端与客体的状态。整机结果在 `.build/duo-v10-1203/final-lock-live.log`，方法目录核对在 `runs/baseline-after-v12/lock-catalog.json`。本轮没有测密码输入或隔离解除的整机流程。
+- `test_lock_state_helper.py`、`test_upstream_wire.py`、`test_stage_guard.py`、`test_device_unlock.py`、`test_run_lockscreen_readiness.py` 共 205 项通过。另有 `test_owned_guest_observations.py` 和 `test_owned_foreground_witness.py` 共 107 项通过。上述两组均排除真实设备和 Frida 用例。曾因修改状态驱动文件的说明文字导致 App 绑定摘要校验失败，恢复该文件原文后通过。
+- AutoPhone 基线已有 `food_ordering_v2` 专用的固定辅助功能树读取，本轮执行的是其宿主回归。锁屏验收克隆中未安装该应用。通用 `guest_axruntime`、卸载及其余 Rig/UI 流程仍需各自的适配或整机证据。该克隆对百度路线、高德两种取餐链接再次返回零个处理程序。
+
+在 AutoPhone 工作树可运行以下整机回归。`VM_DIR` 取隔离 VM 的绝对路径，`AUTOPHONE_DISPOSABLE_DUO_LOCK_UDID` 取该机器的预期 UDID，客体启动后须已锁屏、熄屏且未设置密码。
+
+```sh
+AUTOPHONE_VPHONE_PROTOCOL=upstream_v1 python -m pytest -q -p no:cacheprovider \
+  -m live_device tests/test_duo_lock_state_live.py
+```

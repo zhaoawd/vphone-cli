@@ -1,5 +1,11 @@
 # Duo M5 当前任务
 
+## 2026-12-03 Duo 显示与 AutoPhone
+
+- 折叠交接沿用三次冷启动共 18 次开合的原验收。v9 录像复算为 16/18。隔离候选 v10、v11、v12 分别为 11/18、14/18、13/18。三者的录像均无计数倒退，但都有未能确认画面源持续更新的区间，v11、v12 还各有一次合盖近黑。18/18 仍待完成，候选均未合入。[实验与证据](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#2026-12-03-合盖交接)
+- AutoPhone 本地分支 `feat/duo-lock-state` 已适配只读锁屏探测。客户端在隔离 Duo 上通过锁屏、解锁和再次锁屏验收，三次读数均与客体一致。通用辅助功能探针、卸载、地图应用内路线和取餐页仍待验收。[客户端和整机回归](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-03-autophone-客户端锁屏验收)
+- 宿主钥匙串有效签名身份中有 1 个 Development 身份，Developer ID Application 身份为 0。MobileDevice 和 Xcode UserData 的默认 provisioning profile 目录均不存在。USB 树中带 iPhone 标签的是 Research Environment Virtual Machine，本次未发现物理 iPad 或 DFU 设备。默认 IPSW 缓存仅有 iPhone 27.1。四语手册各有 35 个 Markdown 文件，相对路径一致。新配对、开发签名与热重载、独立设备与固件验收、Argon 人工审阅、Developer ID 签名与公证仍待完成。
+
 ## main 2.19.0 分项同步（2026-12-02）
 
 **#986 固件选择与验证。** 修复前，IPSW 缓存能从文件名读出 `RealityDevice14,1`，但设备类别为 `Unknown`，缺少 visionOS 标题。修复后，原始文件名、缓存文件名及改名后的 ZIP64 清单夹具均可识别，显示 `visionOS 27.2.1 (24N124)`。Duo 2.19 的 `fw catalog --json` 没有列出此机型，CLI 创建时需显式指定两份固件来源；Vision Pro 自动独立恢复，传入 `--slim off` 会被拒绝。[创建参数与验证范围](Research/Firmware/visionos_bringup.md#firmware-selection-in-duo-launchpad-219)
