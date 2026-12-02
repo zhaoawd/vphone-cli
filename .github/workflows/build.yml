@@ -10,6 +10,11 @@ on:
       # The CLI reads the English compatibility table as firmware selection data.
       - 'Documents/en/firmware/compatibility.md'
   workflow_dispatch:
+    inputs:
+      measure_schema_cache:
+        description: Measure the ResultSchema build cache on this run and its rerun
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -167,17 +172,45 @@ jobs:
       - name: Recovery client cleanup tests
         run: zsh VPhoneExecutable/VPhoneCommand/VPhoneRestore/VPhoneRestoreTests/run-recovery-client-tests.sh
 
+      - name: Test RPC method catalog
+        run: |
+          set -euo pipefail
+          zsh VPhoneDaemon/Tests/run-methods-tests.sh
+          zsh VPhoneDaemon/Tests/run-methods-tests.sh --self-test
+          zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh
+
+      - name: Prepare ResultSchema cache measurement
+        if: inputs.measure_schema_cache
+        id: schema_trial
+        run: |
+          set -euo pipefail
+          test ! -e VPhoneDaemon/Tests/ResultSchema/.build
+          toolchain=$({ xcodebuild -version; swift --version; } | shasum -a 256)
+          echo "key=result-schema-trial-$GITHUB_RUN_ID-$RUNNER_ARCH-${toolchain%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ResultSchema build cache
+        if: inputs.measure_schema_cache
+        id: schema_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: VPhoneDaemon/Tests/ResultSchema/.build
+          key: ${{ steps.schema_trial.outputs.key }}
+
       - name: Check RPC result schemas
         run: |
           set -euo pipefail
           icli="$PWD/.build/XcodeBundle/SourcePackages/checkouts/icli"
-          zsh VPhoneDaemon/Tests/run-methods-tests.sh
-          zsh VPhoneDaemon/Tests/run-methods-tests.sh --self-test
-          zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh
           # swift test builds the Release checker alongside the test bundle.
           RS_ICLI="$icli" zsh VPhoneDaemon/Tests/run-result-schema-tests.sh -c release --jobs 4
           RS_ICLI="$icli" zsh VPhoneDaemon/Tests/run-result-schema-runner-tests.sh --skip-build
           zsh VPhoneDaemon/Tests/run-result-schema-check.sh --skip-build --icli "$icli"
+
+      - name: Save ResultSchema build cache
+        if: inputs.measure_schema_cache && steps.schema_restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: VPhoneDaemon/Tests/ResultSchema/.build
+          key: ${{ steps.schema_trial.outputs.key }}
 
       - name: CoreKit and ArchiveKit tests
         run: |
