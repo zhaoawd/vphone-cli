@@ -23,7 +23,7 @@
 | 业务 | 已查证的位置和影响 |
 | --- | --- |
 | IPA 完整安装 | 正式 Duo 已通过安装前检查、两份暂存文件摘要核对、安装注册和清理的整机验收。[构建和结果](IPA_INSTALL_20261130.md) |
-| 辅助功能、锁屏状态、卸载 | `autophone/device/guest_ax_probe.py`、`lock_state_helper.py`、`app_uninstall_helper.py` 有校验并运行客户端提供的客体程序的流程。该部分尚未适配，已有 Duo 同类接口的行为也未在这些调用方验收。 |
+| 辅助功能、锁屏状态、卸载 | Duo 已通过客户端锁屏、`food_ordering_v2` 基线首页辅助功能和该应用的容器卸载验收。通用 `guest_ax_probe.py` 的 `guest_axruntime` 后端仍待适配。见本页 12 月 3 日的两份整机记录。 |
 | Rig 准备、维护与版本核对 | `autophone/device/upstream_endpoints.py`、`autophone/rig/upstream_bringup.py`、`autophone/execution/app_frida_hygiene.py`、`autophone/application/release_compat.py` 还包含独立进程检查、外部工具版本检查和恢复步骤。UID、守护进程自身身份和启动会话回读只覆盖表中对应部分。 |
 | 场景准备与 UI 验证 | `autophone/scenario/home_ad_fixture.py` 和 `autophone/workflow/ui_verification/` 的部分路径仍依赖应用数据准备、动态脚本或进程终止回退。其执行结果未纳入本轮兼容范围。 |
 
@@ -82,3 +82,27 @@ AutoPhone 功能分支 `feat/duo-lock-state` 的本地提交为 `b60b1481f`，�
 AUTOPHONE_VPHONE_PROTOCOL=upstream_v1 python -m pytest -q -p no:cacheprovider \
   -m live_device tests/test_duo_lock_state_live.py
 ```
+
+## 2026-12-03 专用测试应用卸载与首页辅助功能
+
+AutoPhone 本地提交 `182aa4369`。测试仅使用从停机来源创建的 APFS 隔离副本，应用标识为 `com.autophone.foodorderingdemo.v2`。各测试核对预期 UDID，持有设备的 ScreenLock，并按安装回执核对数据容器路径。客户端通过客体方法目录确认支持固定的注册查询和卸载操作。卸载前核对 User 注册类型及两个容器路径，卸载后核对删除回执和注册状态。
+
+| 验证 | 结果 |
+| --- | --- |
+| 卸载和删除数据 | 三份测试构建分别通过整机卸载用例。每次先写入随机标记并读回，随后核对应用注册消失，从两个父目录的完整列表确认应用包容器和数据容器均已删除。再次卸载均返回 `already_absent`。第一份卸载后另行冷启动，启动 UUID 已改变，注册及原两个容器仍不存在。 |
+| 辅助功能的启动条件 | 构建 `bld-e90c2107…`、`bld-c7ac7d7a…` 的 Info.plist 均缺少 `UIApplicationSceneManifest`。第二份启动后回到 SpringBoard，崩溃报告记录 `EXC_BREAKPOINT (SIGTRAP)`，触发线程位于 UIKit 的 `___UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption_block_invoke`。 |
+| 首页数据准备 | 改用带场景清单的 `upstream-d0-dish-default-scene`，IPA SHA-256 为 `03a220c0cda038825b41c1fa31b0362188a4ad5ce07f3437019bd57cb43f02b7`。全新安装时应用位于已确认的前台，平面辅助功能树在开启和关闭可见性筛选时均为 0 项。同次启动的系统设置页为 11 项。该测试应用的首页源码仅在基线选择加载完成后渲染。 |
+| 客户端首页读取 | 在该应用的 Documents 中写入基线选择文件后重新启动，应用返回本轮随机标识、预期注册表摘要和基线版本 `mutation_epoch=0`。客户端在前台 PID 813 读取到 20 个具名元素，20 个均有通过几何检查的可操作点。`home.header.location`、`home.recommendation.title` 各匹配一次。用例退出前核对锁屏和熄屏。该项覆盖首页读取，未执行这 20 个控件的点击。 |
+
+AutoPhone 工作树中运行以下命令。宿主回归共 336 项通过。整机命令的两行分别执行首页读取和卸载。预先设置 `VM_DIR`、`AUTOPHONE_VPHONE_PROTOCOL=upstream_v1`、两项测试各自的预期 UDID 和数据容器变量。首页用例要求刚安装的上述构建，无已有选择文件，客体无密码且已锁屏熄屏。最后的卸载会删除该次安装与测试数据。
+
+```zsh
+python -m pytest -q -p no:cacheprovider tests/test_{app_uninstall_helper,owned_guest_observations,stage_guard,upstream_wire,lock_state_helper}.py -m 'not live_device and not live_frida'
+
+AUTOPHONE_DISPOSABLE_DUO_AX_UDID="$EXPECTED_UDID" AUTOPHONE_AX_DATA_CONTAINER="$EXPECTED_DATA_CONTAINER" \
+  python -m pytest -q -s -p no:cacheprovider -m live_device tests/test_duo_owned_ax_live.py
+AUTOPHONE_DISPOSABLE_DUO_UNINSTALL_UDID="$EXPECTED_UDID" AUTOPHONE_UNINSTALL_DATA_CONTAINER="$EXPECTED_DATA_CONTAINER" \
+  python -m pytest -q -s -p no:cacheprovider -m live_device tests/test_duo_app_uninstall_live.py
+```
+
+证据位于主检出目录的 `.build/duo-uninstall-1203/`。冷启动回读见 `runs/post-uninstall/cold-verification.json`，最终首页与卸载用例见 `runs/post-uninstall/scene/{baseline-live,uninstall-live}.log`。两次关机退出码均为 0，副本状态文件无打开句柄。来源的 Disk.img、nvram.bin、SEPStorage、config.plist 在测试前后的 inode、大小和修改时间一致。

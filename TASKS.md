@@ -3,7 +3,8 @@
 ## 2026-12-03 Duo 显示与 AutoPhone
 
 - 折叠交接沿用三次冷启动共 18 次开合的原验收。v9 录像复算为 16/18。隔离候选 v10、v11、v12 分别为 11/18、14/18、13/18。三者的录像均无计数倒退，但都有未能确认画面源持续更新的区间，v11、v12 还各有一次合盖近黑。18/18 仍待完成，候选均未合入。[实验与证据](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#2026-12-03-合盖交接)
-- AutoPhone 本地分支 `feat/duo-lock-state` 已适配只读锁屏探测。客户端在隔离 Duo 上通过锁屏、解锁和再次锁屏验收，三次读数均与客体一致。通用辅助功能探针、卸载、地图应用内路线和取餐页仍待验收。[客户端和整机回归](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-03-autophone-客户端锁屏验收)
+- AutoPhone 本地分支 `feat/duo-lock-state` 已通过锁屏、解锁和再次锁屏验收，三次读数均与客体一致。[锁屏验收](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-03-autophone-客户端锁屏验收)
+- 专用测试应用 `food_ordering_v2` 在隔离 Duo 上通过卸载和数据删除验收，首轮另经冷启动复查。按应用基线配置后，客户端在首页读到 20 个具名辅助功能元素。通用 `guest_axruntime`、地图应用内路线和取餐页、其余 Rig 准备与 UI 验证流程仍待完成。[整机结果与复验命令](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-03-专用测试应用卸载与首页辅助功能)
 - 宿主钥匙串有效签名身份中有 1 个 Development 身份，Developer ID Application 身份为 0。MobileDevice 和 Xcode UserData 的默认 provisioning profile 目录均不存在。USB 树中带 iPhone 标签的是 Research Environment Virtual Machine，本次未发现物理 iPad 或 DFU 设备。默认 IPSW 缓存仅有 iPhone 27.1。四语手册各有 35 个 Markdown 文件，相对路径一致。新配对、开发签名与热重载、独立设备与固件验收、Argon 人工审阅、Developer ID 签名与公证仍待完成。
 
 ## main 2.19.0 分项同步（2026-12-02）
