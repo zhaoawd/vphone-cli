@@ -179,6 +179,24 @@ jobs:
           zsh VPhoneDaemon/Tests/run-methods-tests.sh --self-test
           zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh
 
+      - name: Compute ResultSchema cache key
+        id: schema_cache
+        working-directory: VPhoneDaemon/Tests/ResultSchema
+        run: |
+          set -euo pipefail
+          xcode=$(xcodebuild -version)
+          swift_version=$(xcrun swift --version 2>&1)
+          packages=$(shasum -a 256 Package.swift Package.resolved)
+          digest=$(printf '%s\n' "$xcode" "$swift_version" "$packages" | shasum -a 256)
+          echo "key=result-schema-release-v1-$RUNNER_OS-$RUNNER_ARCH-${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ResultSchema build cache
+        id: restore_schema
+        uses: actions/cache/restore@v4
+        with: &result_schema_cache
+          path: VPhoneDaemon/Tests/ResultSchema/.build
+          key: ${{ steps.schema_cache.outputs.key }}
+
       - name: Check RPC result schemas
         run: &check_rpc_schemas |
           set -euo pipefail
@@ -187,6 +205,11 @@ jobs:
           RS_ICLI="$icli" zsh VPhoneDaemon/Tests/run-result-schema-tests.sh -c release --jobs 4
           RS_ICLI="$icli" zsh VPhoneDaemon/Tests/run-result-schema-runner-tests.sh --skip-build
           zsh VPhoneDaemon/Tests/run-result-schema-check.sh --skip-build --icli "$icli"
+
+      - name: Save ResultSchema build cache
+        if: steps.restore_schema.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with: *result_schema_cache
 
       - name: CoreKit and ArchiveKit tests
         run: |
