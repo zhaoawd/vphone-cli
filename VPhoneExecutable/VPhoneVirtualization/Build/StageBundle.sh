@@ -26,12 +26,20 @@ build_project() {
         /usr/bin/xcodebuild -hideShellScriptEnvironment "$@"
 }
 
-build_project -project "$root/VPhoneExecutable/VPhoneCommand/VPhoneRestore/VPhoneRestore.xcodeproj" \
+timed_build() {
+    local label="$1" started=$SECONDS rc=0
+    shift
+    "$@" || rc=$?
+    print -r -- "StageBundle timing: $label $(( SECONDS - started ))s (exit $rc)"
+    return "$rc"
+}
+
+timed_build VPhoneRestore build_project -project "$root/VPhoneExecutable/VPhoneCommand/VPhoneRestore/VPhoneRestore.xcodeproj" \
     -scheme VPhoneRestore -configuration "$configuration" \
     -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$root/.build/XcodeRestore" CODE_SIGNING_ALLOWED=NO build
 
-build_project -project "$root/VPhoneExecutable/VPhoneCommand/VPhoneCommand.xcodeproj" \
+timed_build VPhoneCommand build_project -project "$root/VPhoneExecutable/VPhoneCommand/VPhoneCommand.xcodeproj" \
     -scheme VPhoneCommand -configuration "$configuration" \
     -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$root/.build/XcodeCommand" CODE_SIGNING_ALLOWED=NO build
@@ -39,24 +47,24 @@ build_project -project "$root/VPhoneExecutable/VPhoneCommand/VPhoneCommand.xcode
 # Select the device SDK and product suffix explicitly so SwiftPM paths stay iOS
 # even when Xcode only offers host destinations without a simulator runtime.
 daemon_lock="$root/VPhoneDaemon/VPhoneDaemon.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
-build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
+timed_build vphoned-iphoneos build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
     -scheme vphoned -configuration "$configuration" \
     -sdk iphoneos \
     -derivedDataPath "$root/.build/XcodeDaemon" CODE_SIGNING_ALLOWED=NO \
     SUPPORTS_MACCATALYST=NO EFFECTIVE_PLATFORM_NAME=-iphoneos build
 
-build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
+timed_build vphoned-appletvos build_project -project "$root/VPhoneDaemon/VPhoneDaemon.xcodeproj" \
     -scheme vphoned -configuration "$configuration" \
     -sdk appletvos \
     -derivedDataPath "$root/.build/XcodeDaemon" CODE_SIGNING_ALLOWED=NO \
     SUPPORTS_MACCATALYST=NO EFFECTIVE_PLATFORM_NAME=-appletvos build
 
-build_project -project "$root/VPhoneExecutable/VPhoneEscalator/VPhoneEscalator.xcodeproj" \
+timed_build VPhoneEscalator build_project -project "$root/VPhoneExecutable/VPhoneEscalator/VPhoneEscalator.xcodeproj" \
     -scheme VPhoneEscalator -configuration "$configuration" \
     -derivedDataPath "$root/.build/XcodeAMFIAllow" \
     ARCHS="arm64e arm64e.x1" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
 
-/usr/bin/make -C "$root/VPhoneGuestComponents" OUT="$root/.build/guest-components" all
+timed_build VPhoneGuestComponents /usr/bin/make -C "$root/VPhoneGuestComponents" OUT="$root/.build/guest-components" all
 
 command_products="$root/.build/XcodeCommand/Build/Products/$configuration"
 daemon_products="$root/.build/XcodeDaemon/Build/Products/$configuration-iphoneos"

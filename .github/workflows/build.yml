@@ -75,6 +75,11 @@ jobs:
             | tee ci-results/xcodebuild.log \
             | xcbeautify --quiet --disable-logging --renderer github-actions
 
+      - name: Record bundle build timings
+        if: success() || (failure() && steps.build_bundle.outcome == 'failure')
+        run: |
+          awk '/^[[:space:]]*StageBundle timing:/ { sub(/^[[:space:]]*/, "- "); print }' ci-results/xcodebuild.log >> "$GITHUB_STEP_SUMMARY"
+
       # Quiet mode hides unannotated build-phase output, including the reason
       # a script phase failed. Keep the full log for that case.
       - name: Show raw build log
@@ -85,7 +90,18 @@ jobs:
         run: zsh VPhoneDaemon/Tests/run-point-geometry-tests.sh --icli .build/XcodeBundle/SourcePackages/checkouts/icli
 
       - name: Standalone vphoned build and container app extension regression
+        id: standalone_vphoned
         run: zsh VPhoneDaemon/Tests/run-standalone-build-tests.zsh "$RUNNER_TEMP/vphoned-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+      - name: Upload standalone vphoned diagnostics
+        if: failure() && steps.standalone_vphoned.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: standalone-vphoned-diagnostics
+          path: |
+            ${{ runner.temp }}/vphoned-${{ github.run_id }}-${{ github.run_attempt }}/build.log
+            ${{ runner.temp }}/vphoned-${{ github.run_id }}-${{ github.run_attempt }}/symbols.txt
+          if-no-files-found: warn
 
       - name: Verify bundle
         run: |
