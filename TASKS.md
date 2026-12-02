@@ -1,5 +1,21 @@
 # Duo M5 当前任务
 
+## main 2.19.0 分项同步（2026-12-02）
+
+本轮以正式 Duo 的 `211c499f` 为起点，对照 `main` 的 `5dfd335a`。五项功能仍有差异。
+
+| 上游 PR | 本轮合入内容 | 剩余差异 |
+| --- | --- | --- |
+| #955 | CLI 功能目录与 Launchpad 预览同步了上游对 Userspace debugging 和 Developer Mode 调试范围的说明。 | 启动时的 NVRAM 清理策略、Developer Mode 跨重启持久化及离线激活客体的个人团队签名策略。 |
+| #957 | 现有 core 保存流程接入上游的空间检查、单机转储互斥、按偏移写入稀疏文件及 JSON 写入。保存面板及五种语言的提示已同步。 | 整机物理内存映像、指定进程转储、相应控制接口与界面。 |
+| #968 | | 进程 core 的逐线程寄存器状态及其验收，依赖 #957 的进程转储。 |
+| #986 | 补录上游在同一 visionOS 版本上更换 cloudOS 后的显示结果，以及宿主原生桌面和客体兼容表面的观察范围。 | 27.2 显示服务 IPC 适配、对应的创建流程及 Duo 冷启动验收。 |
+| #988 | | RootHide 动态库签名自动改写、安装与加载集成。通用文件替换在前次已合入。 |
+
+回归命令 `zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-memory-dump-tests.sh` 通过 20 项检查。新增用例核对指定偏移的写入位置、写入字节数、前后数据及超出文件偏移表示范围时的错误。该回归使用合成文件。未启动客体。
+
+macOS arm64 的 `VPhone` 和 `VPhoneLaunchpad` Debug scheme 均构建成功。Bundle 通过 `ValidateBundle.sh` 与 `codesign --verify --deep --strict`。两个产物均通过 `stage-package-notices.zsh --check … --require-notices`。包内 CLI 的 `fw patches --preset minimal --json` 已回读新的调试范围说明。Launchpad 构建关闭签名。构建日志位于本工作树的 `.build/main219-dec02-*-verified.log`。
+
 ## 对照 main 2.19.0 的分项合入（更新至 2026-12-01）
 
 上游基线为 `5dfd335a`，正式 Duo 的合入起点为 `90b29774`。

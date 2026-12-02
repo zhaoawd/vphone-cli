@@ -19,6 +19,13 @@ by the [frame-pacing follow-up](visionos_frame_pacing.md).
 
 Upstream PR #986 recorded a cold boot of RealityDevice14,1 on visionOS 27.2.1 (24N124) and cloudOS 27.2 (24B115). On a Mac mini M6 with macOS 27.0, clicks opened Settings and Safari, and Safari loaded apple.com. The settled window reported 60 fps. Automated wheel input did not scroll Safari. This screenshot comes from that upstream run. The corresponding cold boot remains unverified on Duo.
 
+The upstream comparison used the same visionOS build with two cloudOS donors.
+With the 26.4 donor the guest completed data migration, but the host display API
+returned no frame. With the 27.2 donor the host framebuffer showed the native
+desktop. To check a Duo run, record the donor build and inspect the host window
+or host display capture. The guest screenshot RPC can return the empty iPad
+compatibility surface while the native desktop is visible on the host.
+
 ![Upstream native Home View after cold boot on visionOS 27.2.1](Assets/visionos-27.2.1-home.png)
 
 ## Verified checkpoint

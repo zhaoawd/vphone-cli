@@ -35,8 +35,7 @@ extension VPhoneMenuController {
         panel.allowsMultipleSelection = false
         panel.prompt = VPhoneLocalization.text("Save Here")
         panel.message = VPhoneLocalization.format(
-            "A folder for this dump is created in the folder you choose. It can take up to %@. "
-                + "The guest pauses while its memory is copied, usually 10 to 20 seconds, then carries on.",
+            "Saves into a new folder here, up to %@. The guest pauses for 10–20 seconds.",
             VPhoneMemoryDump.Failure.gigabytes(VPhoneMemoryDump.spaceNeeded(memorySize: vm?.memorySize ?? 0)),
         )
         let defaults = UserDefaults.standard

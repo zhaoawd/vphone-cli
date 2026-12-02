@@ -37352,37 +37352,37 @@
         }
       }
     },
-    "A folder for this dump is created in the folder you choose. It can take up to %@. The guest pauses while its memory is copied, usually 10 to 20 seconds, then carries on." : {
+    "Saves into a new folder here, up to %@. The guest pauses for 10–20 seconds." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A folder for this dump is created in the folder you choose. It can take up to %@. The guest pauses while its memory is copied, usually 10 to 20 seconds, then carries on."
+            "value" : "Saves into a new folder here, up to %@. The guest pauses for 10–20 seconds."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "選択したフォルダの中に、このダンプ用のフォルダが作成されます。最大 %@ を使用します。メモリのコピー中はゲストが一時停止し（通常 10〜20 秒）、その後そのまま動作を続けます。"
+            "value" : "ここに新しいフォルダを作って保存します（最大 %@）。ゲストは 10〜20 秒ほど一時停止します。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "선택한 폴더 안에 이 덤프용 폴더가 만들어집니다. 최대 %@를 사용할 수 있습니다. 메모리를 복사하는 동안 게스트가 일시 정지되며(보통 10~20초), 그 후 이어서 실행됩니다."
+            "value" : "여기에 새 폴더를 만들어 저장합니다(최대 %@). 게스트가 10~20초 정도 일시 정지됩니다."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Một thư mục cho bản kết xuất này sẽ được tạo trong thư mục bạn chọn. Nó có thể chiếm tới %@. Máy khách tạm dừng trong khi bộ nhớ được sao chép, thường từ 10 đến 20 giây, rồi tiếp tục chạy."
+            "value" : "Lưu vào một thư mục mới tại đây, tối đa %@. Máy khách tạm dừng 10–20 giây."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将在你选择的文件夹中为此转储创建一个文件夹，最多占用 %@。复制内存期间客户机会暂停（通常 10 到 20 秒），然后继续运行。"
+            "value" : "保存到此处的新文件夹中，最多 %@。客户机会暂停 10 到 20 秒。"
           }
         }
       }
