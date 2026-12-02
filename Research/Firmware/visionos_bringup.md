@@ -28,6 +28,24 @@ compatibility surface while the native desktop is visible on the host.
 
 ![Upstream native Home View after cold boot on visionOS 27.2.1](Assets/visionos-27.2.1-home.png)
 
+### Firmware selection in Duo Launchpad 2.19
+
+The bundled `vphone-cli fw catalog --json` has no pairing for
+`RealityDevice14,1`. When preparing this configuration, supply both local
+sources. The guest IPSW is visionOS 27.2.1 (24N124) for `RealityDevice14,1`
+and the donor IPSW is cloudOS 27.2 (24B115). Launchpad reads a local guest's
+identity from its `BuildManifest.plist`, including when the file was renamed.
+The IPSW cache labels the guest **Apple Vision Pro** and shows its visionOS
+version and build.
+
+In the 2.19 CLI, these sources correspond to `--iphone-source` and
+`--cloudos-source`. Selecting `--device RealityDevice14,1` defaults to the
+`visionos` preset and a standalone restore. Omit slimming switches. In
+particular, the explicit `--slim off` used in the upstream Launchpad 2.18
+example is rejected here. Firmware recognition and option selection can be
+checked independently of a restore. The Duo desktop on this pairing still
+requires a cold-boot test.
+
 ## Verified checkpoint
 
 The manually configured VM displayed native Home through the normal WBDisplayTap

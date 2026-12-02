@@ -139,8 +139,9 @@ nonisolated enum VPhoneLaunchpadIPSWRows {
         case .appleTV: 2
         case .homePod: 3
         case .watch: 4
-        case .cloudOS: 5
-        case .unknown: 6
+        case .vision: 5
+        case .cloudOS: 6
+        case .unknown: 7
         }
     }
 
@@ -163,6 +164,7 @@ nonisolated enum VPhoneLaunchpadIPSWRows {
         case .appleTV: String(localized: "Apple TV")
         case .homePod: String(localized: "HomePod")
         case .watch: String(localized: "Apple Watch")
+        case .vision: String(localized: "Apple Vision Pro")
         case .cloudOS: String(localized: "cloudOS")
         case .unknown: String(localized: "Unknown")
         }

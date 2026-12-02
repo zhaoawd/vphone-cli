@@ -44,6 +44,14 @@ struct IPSWCacheTests {
         expect(tv?.kind == .appleTV && tv?.title == "tvOS 26.4 (23L243)", "TV title")
         expect(VPhoneLaunchpadIPSWRows.kindLabel(.appleTV) == "Apple TV", "TV family label")
 
+        let visionName = "RealityDevice14,1_27.2.1_24N124_Restore.ipsw"
+        let visionURL = URL(fileURLWithPath: "/download").appendingPathComponent(visionName)
+        for name in [visionName, VPhoneLaunchpadIPSW.cacheName(for: visionURL)] {
+            let vision = VPhoneLaunchpadIPSW(fileName: name)
+            expect(vision?.title == "visionOS 27.2.1 (24N124)", "Vision Pro IPSW title for \(name)")
+            expect(vision.map { VPhoneLaunchpadIPSWRows.kindLabel($0.kind) } == "Apple Vision Pro", "Vision Pro cache label")
+        }
+
         let homePod = VPhoneLaunchpadIPSW(fileName: "AudioAccessory5,1_27.0_24J361_Restore.ipsw")
         expect(homePod?.productTypes == ["AudioAccessory5,1"], "HomePod mini product type")
         expect(homePod?.kind == .homePod && homePod?.title == "HomePod Software 27.0 (24J361)", "HomePod title")
@@ -141,6 +149,16 @@ struct IPSWCacheTests {
         expect(homePodFacts.kind == .homePod, "HomePod manifest kind")
         expect(VPhoneLaunchpadIPSW.productType(forSource: homePod.path) == "AudioAccessory5,1", "renamed local HomePod source")
         expect(VPhoneLaunchpadIPSW.productType(forSource: homePod.absoluteString) == "AudioAccessory5,1", "HomePod file URL source")
+
+        let vision = root.appendingPathComponent("renamed-vision.ipsw")
+        try zip64Archive(member: "BuildManifest.plist", contents: manifestData([
+            "ProductVersion": "27.2.1", "ProductBuildVersion": "24N124",
+            "SupportedProductTypes": ["RealityDevice14,1"],
+            "BuildIdentities": [["Info": ["DeviceClass": "n301ap"]]],
+        ])).write(to: vision)
+        let visionFacts = try VPhoneLaunchpadIPSW.read(vision)
+        expect(visionFacts.title == "visionOS 27.2.1 (24N124)", "visionOS title from local IPSW manifest")
+        expect(VPhoneLaunchpadIPSW.productType(forSource: vision.path) == "RealityDevice14,1", "renamed Vision Pro source")
 
         let notZip = root.appendingPathComponent("broken.ipsw")
         try Data(repeating: 0, count: 4096).write(to: notZip)

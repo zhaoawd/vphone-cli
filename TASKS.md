@@ -2,6 +2,10 @@
 
 ## main 2.19.0 分项同步（2026-12-02）
 
+**#986 固件选择与验证。** 修复前，IPSW 缓存能从文件名读出 `RealityDevice14,1`，但设备类别为 `Unknown`，缺少 visionOS 标题。修复后，原始文件名、缓存文件名及改名后的 ZIP64 清单夹具均可识别，显示 `visionOS 27.2.1 (24N124)`。Duo 2.19 的 `fw catalog --json` 没有列出此机型，CLI 创建时需显式指定两份固件来源；Vision Pro 自动独立恢复，传入 `--slim off` 会被拒绝。[创建参数与验证范围](Research/Firmware/visionos_bringup.md#firmware-selection-in-duo-launchpad-219)
+
+新增 IPSW 回归先在原实现复现标题断言失败。修改后 `IPSWCacheTests.sh`、`MachineProductTypeTests.sh`、`TemplatesTests.sh` 和未签名的 Launchpad Debug 构建均通过。本机默认 IPSW 缓存仅有 iPhone 27.1；在默认 VM 库未找到对应的 Vision Pro 恢复树。27.2 IPC 和原生桌面冷启动仍待验收。
+
 本轮以正式 Duo 的 `211c499f` 为起点，对照 `main` 的 `5dfd335a`。五项功能仍有差异。
 
 | 上游 PR | 本轮合入内容 | 剩余差异 |
