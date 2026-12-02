@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       measure_schema_cache:
-        description: Measure the ResultSchema build cache on this run and its rerun
+        description: Measure cold and cached ResultSchema checks on separate runners
         type: boolean
         default: false
 
@@ -179,38 +179,14 @@ jobs:
           zsh VPhoneDaemon/Tests/run-methods-tests.sh --self-test
           zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh
 
-      - name: Prepare ResultSchema cache measurement
-        if: inputs.measure_schema_cache
-        id: schema_trial
-        run: |
-          set -euo pipefail
-          test ! -e VPhoneDaemon/Tests/ResultSchema/.build
-          toolchain=$({ xcodebuild -version; swift --version; } | shasum -a 256)
-          echo "key=result-schema-trial-$GITHUB_RUN_ID-$RUNNER_ARCH-${toolchain%% *}" >> "$GITHUB_OUTPUT"
-
-      - name: Restore ResultSchema build cache
-        if: inputs.measure_schema_cache
-        id: schema_restore
-        uses: actions/cache/restore@v4
-        with:
-          path: VPhoneDaemon/Tests/ResultSchema/.build
-          key: ${{ steps.schema_trial.outputs.key }}
-
       - name: Check RPC result schemas
-        run: |
+        run: &check_rpc_schemas |
           set -euo pipefail
           icli="$PWD/.build/XcodeBundle/SourcePackages/checkouts/icli"
           # swift test builds the Release checker alongside the test bundle.
           RS_ICLI="$icli" zsh VPhoneDaemon/Tests/run-result-schema-tests.sh -c release --jobs 4
           RS_ICLI="$icli" zsh VPhoneDaemon/Tests/run-result-schema-runner-tests.sh --skip-build
           zsh VPhoneDaemon/Tests/run-result-schema-check.sh --skip-build --icli "$icli"
-
-      - name: Save ResultSchema build cache
-        if: inputs.measure_schema_cache && steps.schema_restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: VPhoneDaemon/Tests/ResultSchema/.build
-          key: ${{ steps.schema_trial.outputs.key }}
 
       - name: CoreKit and ArchiveKit tests
         run: |
@@ -340,3 +316,65 @@ jobs:
           name: build-diagnostics
           path: ci-results/
           if-no-files-found: warn
+
+  schema-cache-cold:
+    if: inputs.measure_schema_cache
+    runs-on: xcode-27
+    outputs:
+      attempt: ${{ steps.trial.outputs.attempt }}
+    env:
+      COLD_ATTEMPT: ${{ github.run_attempt }}
+      EXPECT_HIT: 'false'
+    steps: &schema_cache_steps
+      - uses: actions/checkout@v4
+
+      - name: Prepare ResultSchema measurement
+        id: trial
+        run: |
+          set -euo pipefail
+          test ! -e VPhoneDaemon/Tests/ResultSchema/.build
+          lock=VPhoneDaemon/VPhoneDaemon.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          pin=$(jq -er '.pins[] | select(.identity == "icli") | .state.revision' "$lock")
+          toolchain=$({ xcodebuild -version; swift --version; } | shasum -a 256)
+          echo "icli=$pin" >> "$GITHUB_OUTPUT"
+          echo "attempt=$COLD_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "key=result-schema-trial-$GITHUB_RUN_ID-$COLD_ATTEMPT-$RUNNER_ARCH-${toolchain%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pinned icli
+        uses: actions/checkout@v4
+        with:
+          repository: owngoal-dev/icli
+          ref: ${{ steps.trial.outputs.icli }}
+          path: .build/XcodeBundle/SourcePackages/checkouts/icli
+          persist-credentials: false
+
+      - name: Restore ResultSchema build cache
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.trial.outputs.key }}
+          path: VPhoneDaemon/Tests/ResultSchema/.build
+          fail-on-cache-miss: ${{ env.EXPECT_HIT }}
+
+      - name: Verify cache state
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: test "${CACHE_HIT:-false}" = "$EXPECT_HIT"
+
+      - name: Measure ResultSchema build and checks
+        run: *check_rpc_schemas
+
+      - name: Save ResultSchema build cache
+        if: env.EXPECT_HIT == 'false'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.trial.outputs.key }}
+          path: VPhoneDaemon/Tests/ResultSchema/.build
+
+  schema-cache-warm:
+    needs: schema-cache-cold
+    runs-on: xcode-27
+    env:
+      COLD_ATTEMPT: ${{ needs.schema-cache-cold.outputs.attempt }}
+      EXPECT_HIT: 'true'
+    steps: *schema_cache_steps

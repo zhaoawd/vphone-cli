@@ -21,6 +21,7 @@ private struct VPhoneHTTPResponse {
     var heldPointerButtons = 0
     var device: Int?
     var isConnected = false
+    var isGuestPaused = false
     var guestCapabilities: [String] = []
     var guestIPAddress: String?
     var guestIOSVersion: String?
