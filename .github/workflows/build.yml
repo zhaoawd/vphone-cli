@@ -129,6 +129,12 @@ jobs:
       - name: Host health probe tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-health-probe-tests.sh
 
+      - name: Machine launch and cleanup regressions
+        run: |
+          zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-baseline-cleanup-tests.zsh
+          zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-detach-stop-hint-tests.zsh \
+            .build/XcodeBundle/Build/Products/Debug/VPhone.bundle/Contents/MacOS/vphone-cli
+
       - name: Host orientation hold tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-orientation-hold-tests.sh
 
@@ -188,14 +194,23 @@ jobs:
           swift_version=$(xcrun swift --version 2>&1)
           packages=$(shasum -a 256 Package.swift Package.resolved)
           digest=$(printf '%s\n' "$xcode" "$swift_version" "$packages" | shasum -a 256)
-          echo "key=result-schema-release-v1-$RUNNER_OS-$RUNNER_ARCH-${digest%% *}" >> "$GITHUB_OUTPUT"
+          location=$(pwd -P | shasum -a 256)
+          prefix="result-schema-release-v2-$RUNNER_OS-$RUNNER_ARCH-${digest%% *}-"
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "key=$prefix${location%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Restore ResultSchema build cache
         id: restore_schema
         uses: actions/cache/restore@v4
-        with: &result_schema_cache
-          path: VPhoneDaemon/Tests/ResultSchema/.build
+        with:
+          path: &result_schema_cache_path VPhoneDaemon/Tests/ResultSchema/.build
           key: ${{ steps.schema_cache.outputs.key }}
+          restore-keys: ${{ steps.schema_cache.outputs.prefix }}
+
+      - name: Prepare restored ResultSchema files
+        run: &prepare_schema_cache |
+          set -euo pipefail
+          zsh VPhoneDaemon/Tests/prepare-result-schema-cache.zsh | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Check RPC result schemas
         run: &check_rpc_schemas |
@@ -209,7 +224,9 @@ jobs:
       - name: Save ResultSchema build cache
         if: steps.restore_schema.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
-        with: *result_schema_cache
+        with:
+          path: *result_schema_cache_path
+          key: ${{ steps.schema_cache.outputs.key }}
 
       - name: CoreKit and ArchiveKit tests
         run: |
@@ -232,6 +249,11 @@ jobs:
             -only-testing:VPhoneCoreKitTests/NetworkPlanTests \
             -only-testing:VPhoneCoreKitTests/ManifestTests \
             -only-testing:VPhoneCoreKitTests/LaunchLayoutTests \
+            -only-testing:VPhoneCoreKitTests/DetachedProcessTests \
+            -only-testing:VPhoneCoreKitTests/GuestWaitTests \
+            -only-testing:VPhoneCoreKitTests/ControlSocketTests \
+            -only-testing:VPhoneCoreKitTests/UnixSocketTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneHostLimitsTests \
             -only-testing:VPhoneCoreKitTests/DiskRebaseTests \
             -only-testing:VPhoneCoreKitTests/VPhoneTCPForwarderTests \
             -only-testing:VPhoneCoreKitTests/VPhoneUDPForwarderTests \
@@ -289,6 +311,8 @@ jobs:
         run: |
           set -euo pipefail
           zsh VPhoneDaemon/Tests/run-element-tap-tests.sh
+          zsh VPhoneDaemon/Tests/run-visionos-runtime-tests.sh
+          zsh Research/Integration/duo_m5_20261030/Regression/test-f5-duo-merge-gate.zsh
           zsh VPhoneDaemon/Tests/run-render-server-lifecycle-tests.zsh
           zsh Research/Integration/duo_m5_20261030/Regression/test-runtime-cleanup.zsh
           node Research/Integration/duo_m5_20261030/Regression/test-display-marker-pixels.mjs
@@ -359,9 +383,11 @@ jobs:
           lock=VPhoneDaemon/VPhoneDaemon.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
           pin=$(jq -er '.pins[] | select(.identity == "icli") | .state.revision' "$lock")
           toolchain=$({ xcodebuild -version; swift --version; } | shasum -a 256)
-          echo "icli=$pin" >> "$GITHUB_OUTPUT"
-          echo "attempt=$COLD_ATTEMPT" >> "$GITHUB_OUTPUT"
-          echo "key=result-schema-trial-$GITHUB_RUN_ID-$COLD_ATTEMPT-$RUNNER_ARCH-${toolchain%% *}" >> "$GITHUB_OUTPUT"
+          {
+            echo "icli=$pin"
+            echo "attempt=$COLD_ATTEMPT"
+            echo "key=result-schema-trial-v2-$GITHUB_RUN_ID-$COLD_ATTEMPT-$RUNNER_ARCH-${toolchain%% *}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Checkout pinned icli
         uses: actions/checkout@v4
@@ -376,13 +402,16 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           key: ${{ steps.trial.outputs.key }}
-          path: VPhoneDaemon/Tests/ResultSchema/.build
+          path: *result_schema_cache_path
           fail-on-cache-miss: ${{ env.EXPECT_HIT }}
 
       - name: Verify cache state
         env:
           CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
         run: test "${CACHE_HIT:-false}" = "$EXPECT_HIT"
+
+      - name: Prepare restored ResultSchema files
+        run: *prepare_schema_cache
 
       - name: Measure ResultSchema build and checks
         run: *check_rpc_schemas
@@ -392,7 +421,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.trial.outputs.key }}
-          path: VPhoneDaemon/Tests/ResultSchema/.build
+          path: *result_schema_cache_path
 
   schema-cache-warm:
     needs: schema-cache-cold

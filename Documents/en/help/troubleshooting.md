@@ -25,7 +25,7 @@ That is expected. Creation starts a temporary GUI boot, sends a real ping, and s
 vphone-cli vm launch <name>
 ```
 
-Add `--detach` to get your terminal back once vphoned answers; the VM's output goes to `~/Library/Logs/vphone-launchpad/<name>.log` (a machine in a library chosen in Host Setup, not the default `~/.vphone/machines` or `VPHONE_LIBRARY_ROOT`, gets `<name>-<digest>.log`, and an older `<name>.log` for that machine is moved to the new name automatically the first time Launchpad needs it). The command exits 1 if the VM exits, panics or does not answer within `--timeout`; a panicked or timed-out VM keeps running until `vphone-cli vm stop <name>`.
+Add `--detach` to get your terminal back once vphoned answers. The VM writes to `~/Library/Logs/vphone-launchpad/<name>.log`. Machines outside the default library (`VPHONE_LIBRARY_ROOT`, otherwise `~/.vphone/machines`) use `<name>-<digest>.log`. For a library chosen in Host Setup, Launchpad moves the old `<name>.log` only if the new filename is unused and it can confirm that the default library has no machine with that name. The command exits 1 if the VM exits, panics or does not answer within `--timeout`. After a panic or timeout, the VM keeps running. Use the printed stop command to stop it in the same library.
 
 ## Stuck at "Press home to continue"
 

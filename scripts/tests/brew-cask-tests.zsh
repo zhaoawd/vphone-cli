@@ -92,12 +92,23 @@ git -C "$tmp/tap" remote set-url origin "$tmp/missing.git"
 run 1.0.0 --push "$tmp/tap" > /dev/null 2>&1 || fail "second --push pushed or failed"
 [[ $(git -C "$tmp/tap" rev-parse HEAD) == $first ]] || fail "second --push committed"
 
-# 10. A tap with a newer version is not downgraded, compared as numbers.
-sed -i '' 's/^  version "1.0.0"$/  version "1.0.10"/' "$tmp/tap/Casks/vphone-launchpad.rb"
+# 10. Retry a failed push from the same checkout after the remote is available.
+rc=0
+run 1.0.9 --push "$tmp/tap" > /dev/null 2>&1 || rc=$?
+[[ $rc == 1 ]] || fail "unavailable remote: expected failed push"
+pending=$(git -C "$tmp/tap" rev-parse HEAD)
+[[ $pending != $first ]] || fail "no local cask commit after the failed push"
+git -C "$tmp/tap" remote set-url origin "$tmp/remote.git"
+run 1.0.9 --push "$tmp/tap" > /dev/null || fail "retry failed"
+[[ $(git -C "$tmp/tap" rev-parse HEAD) == $pending ]] || fail "retry made a new commit"
+[[ $(git -C "$tmp/remote.git" rev-parse main) == $pending ]] || fail "retry did not publish the pending commit"
+
+# 11. A tap with a newer version is not downgraded, compared as numbers.
+sed -i '' 's/^  version "1.0.9"$/  version "1.0.10"/' "$tmp/tap/Casks/vphone-launchpad.rb"
 git -C "$tmp/tap" -c user.name=t -c user.email=t@example.com commit -q -am "vphone 1.0.10"
 newer=$(git -C "$tmp/tap" rev-parse HEAD)
 run 1.0.9 --push "$tmp/tap" > /dev/null || fail "downgrade run failed"
 [[ $(git -C "$tmp/tap" rev-parse HEAD) == $newer ]] || fail "downgrade committed"
 grep -q '^  version "1.0.10"$' "$tmp/tap/Casks/vphone-launchpad.rb" || fail "downgrade rewrote the cask"
 
-print "brew-cask: ten cases passed"
+print "brew-cask: eleven cases passed"

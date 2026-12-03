@@ -28,7 +28,8 @@ enum VPhoneLaunchpadConsoleLog {
     /// asked for, so an old log is not orphaned. `legacyDefaultRoot` is the
     /// former default (`VPHONE_LIBRARY_ROOT`, else Host Setup, else the home
     /// folder). Best effort: never overwrites a log that already has the
-    /// current name, and a failed move leaves the old file where it was.
+    /// current name. If both libraries contain a machine with this name, the
+    /// plain path has two possible owners, so leave the logs in place.
     static func migrateLegacy(libraryRoot: String, name: String, suffix: String = "", legacyDefaultRoot: String) {
         let current = url(libraryRoot: libraryRoot, name: name, suffix: suffix)
         let legacy = VPhoneMachineConsoleLog.url(
@@ -38,8 +39,16 @@ enum VPhoneLaunchpadConsoleLog {
             defaultRoot: legacyDefaultRoot,
         )
         let files = FileManager.default
-        guard files.fileExists(atPath: legacy.path), !files.fileExists(atPath: current.path) else {
+        guard legacy != current, files.fileExists(atPath: legacy.path), !files.fileExists(atPath: current.path) else {
             return
+        }
+        if libraryRoot == legacyDefaultRoot {
+            let competingMachine = URL(fileURLWithPath: VPhoneMachineConsoleLog.defaultRoot(), isDirectory: true)
+                .appendingPathComponent(name, isDirectory: true)
+            // Only ENOENT establishes that this path is unused. A library we
+            // cannot inspect may also own the plain log.
+            var info = stat()
+            guard lstat(competingMachine.path, &info) == -1, errno == ENOENT else { return }
         }
         try? files.moveItem(at: legacy, to: current)
     }

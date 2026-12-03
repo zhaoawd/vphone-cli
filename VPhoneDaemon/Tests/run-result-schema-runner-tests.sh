@@ -117,5 +117,22 @@ if print -r -- "$step" | /usr/bin/grep -nE 'continue-on-error|[|][|] true'; then
   print "FAIL check step has continue-on-error or || true"; fails=$((fails+1))
 else print "PASS check step has no continue-on-error or || true"; fi
 
+cache="$here/prepare-result-schema-cache.zsh"
+first="$tmp/first/ResultSchema"
+second="$tmp/second/ResultSchema"
+mkdir -p "$first" "$second"
+expect "cold schema cache" 0 "cold build" -- zsh "$cache" "$first"
+mkdir -p "$first/.build/repositories" "$first/.build/checkouts" "$first/.build/release/ModuleCache"
+touch "$first/.build/repositories/fixture" "$first/.build/release/ModuleCache/fixture.pcm"
+ln -s "$first" "$tmp/alias"
+expect "schema cache at same physical path" 0 "reused Release build" -- zsh "$cache" "$tmp/alias"
+[[ -f "$first/.build/release/ModuleCache/fixture.pcm" ]] || { print "FAIL same-path build was discarded"; fails=$((fails+1)); }
+cp -R "$first/.build" "$second/"
+expect "schema cache restored into another checkout" 0 "only Git repositories" -- zsh "$cache" "$second"
+if [[ ! -f "$second/.build/repositories/fixture" || -e "$second/.build/release" || -e "$second/.build/checkouts" ]]; then
+  print "FAIL relocated cache should retain only portable dependencies"; fails=$((fails+1))
+fi
+expect "schema cache after rebuilding in another checkout" 0 "reused Release build" -- zsh "$cache" "$second"
+
 print "$fails failed"
 (( fails == 0 ))

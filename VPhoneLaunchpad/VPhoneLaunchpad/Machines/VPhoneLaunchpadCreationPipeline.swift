@@ -842,7 +842,7 @@ final class VPhoneLaunchpadCreationPipeline {
                     continuation.resume(returning: VPhoneGuestWait.run(
                         budget: budget,
                         pollInterval: pollInterval,
-                        ping: { VPhoneControlSocket.ping(socketPath: socketPath) },
+                        pingWithin: { VPhoneControlSocket.ping(socketPath: socketPath, within: $0) },
                         exited: exited,
                         panicked: panicked,
                         cancelled: { cancelled.withLock { $0 } },

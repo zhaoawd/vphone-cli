@@ -18,4 +18,5 @@ trap '/bin/rm -rf "$temporary"' EXIT
     "$launchpad/VPhoneLaunchpad/Machines/VPhoneLaunchpadConsoleLog.swift" \
     "$launchpad/Tests/ConsoleLogPathTests.swift" \
     -o "$temporary/console-log-path-tests"
-"$temporary/console-log-path-tests" "$@"
+/bin/mkdir -p "$temporary/home/.vphone/machines"
+CFFIXED_USER_HOME="$temporary/home" "$temporary/console-log-path-tests" "$@"

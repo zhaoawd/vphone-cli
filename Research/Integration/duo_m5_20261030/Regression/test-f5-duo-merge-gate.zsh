@@ -1,16 +1,61 @@
 #!/bin/zsh
-# Replay the nine known Safari flashes. Keep the original native failure visible.
+# With no arguments, check receipt admission. With an archive, also replay the nine known Safari flashes.
 set -euo pipefail
 reg=${0:a:h}
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+rounds=("$fixture"/{1,2,3}/round)
+mkdir -p "${rounds[@]}"
+expected=$(print -n fixture-before | shasum -a 256 | cut -d' ' -f1)
+different=$(print -n fixture-after | shasum -a 256 | cut -d' ' -f1)
+jq -n --arg hash "$expected" '{result: {boot_session_uuid:"fixture-1", udid:"duo", ios_build:"test",
+    agent:{binary_hash:$hash}}}' > "$fixture/1/device.json"
+receipt() {
+    jq -n --args '$ARGS.positional | {result:{libraries: map({name:"libvphonefolddisplay.dylib", sha256:.})}}' "$@"
+}
+check_failure() {
+    local message=$1 rc=0
+    shift
+    node "$reg/f5-duo-merge-gate.mjs" "$@" > "$fixture/gate.log" 2>&1 || rc=$?
+    if [[ $rc != 1 ]] || ! grep -Fq "$message" "$fixture/gate.log"; then
+        cat "$fixture/gate.log" >&2
+        return 1
+    fi
+}
+receipt "$expected" > "$fixture/1/environment.json"
+diagnostic=(--diagnose-round "$rounds[1]")
+# Only receipt files exist. A request for clock.json means their checks passed.
+check_failure 'environment-after.json' "${rounds[@]}"
+check_failure 'clock.json' "${diagnostic[@]}"
+check_failure 'environment-after.json' --expected-fold-hash "$expected" "${diagnostic[@]}"
+check_failure 'Unexpected FoldDisplay hash before recording' --expected-fold-hash "$different" "${rounds[@]}"
+receipt "$different" > "$fixture/1/environment-after.json"
+check_failure 'Unexpected FoldDisplay hash after recording' "${rounds[@]}"
+check_failure 'Unexpected FoldDisplay hash after recording' --expected-fold-hash "$expected" "${diagnostic[@]}"
+receipt "$expected" "$expected" > "$fixture/1/environment-after.json"
+check_failure 'Unexpected FoldDisplay hash after recording' "${rounds[@]}"
+receipt "$expected" > "$fixture/1/environment-after.json"
+check_failure 'clock.json' "${rounds[@]}"
+check_failure 'clock.json' --expected-fold-hash "$expected" "${rounds[@]}"
+print 'FoldDisplay recording receipt checks passed'
+(( $# )) || exit 0
+
 lab=${1:A}
 out=${2:?Expected a new output directory}
 mkdir "$out"
 rounds=("$lab"/runs/watch-recording-c26-{1,2,3}/round-1)
-rc=0
-node "$reg/f5-duo-merge-gate.mjs" "${rounds[@]}" > "$out/report.json" || rc=$?
-[[ $rc == 1 ]]
+for i in {1..3}; do
+    rc=0
+    node "$reg/f5-duo-merge-gate.mjs" --diagnose-round "$rounds[$i]" > "$out/round-$i.json" || rc=$?
+    [[ $rc == 1 ]]
+done
+# These historical observations can be replayed without post-recording receipts.
+jq -se '
+    select(length==3 and all(.[]; .mode=="diagnostic" and .total==6) and
+        ([.[].reports[].boot] | unique | length)==3 and ([.[].guest] | unique | length)==1) |
+    {mode:"diagnostic", guest:.[0].guest, total:(map(.total)|add), passed:(map(.passed)|add), reports:[.[].reports[]]}
+' "$out"/round-{1,2,3}.json > "$out/report.json"
 jq -e '
-    .mode=="merge" and .total==18 and
     ([.reports[].trials[]|select((.failures - ["page_counter_reversed","page_counter_unverified"])==[])]|length)==9 and
     .passed==([.reports[].trials[]|select(.failures==[])]|length) and
     ([.reports[].controlHits]==[6,5,5]) and
@@ -28,23 +73,3 @@ if node "$reg/f5-duo-merge-gate.mjs" "$rounds[1]" "$rounds[1]" "$rounds[3]" > "$
     exit 1
 fi
 rg -q 'Repeated round directory' "$out/duplicate.log"
-
-# A candidate can be installed and replaced again before the recorder starts.
-# Check both guest receipts before processing any movie frames.
-fixture="$out/hash-fixture"
-mkdir -p "$fixture/round"
-cp "$rounds[1]/../device.json" "$rounds[1]/../environment.json" "$fixture/"
-expected=$(jq -er '.result.libraries[] | select(.name=="libvphonefolddisplay.dylib").sha256' "$fixture/environment.json")
-different=$(print -n "$expected" | shasum -a 256 | cut -d' ' -f1)
-for phase in before after; do
-    hash=$different
-    if [[ "$phase" == after ]]; then
-        hash=$expected
-        jq --arg sha "$different" '(.result.libraries[] | select(.name=="libvphonefolddisplay.dylib").sha256)=$sha' \
-            "$fixture/environment.json" > "$fixture/environment-after.json"
-    fi
-    if node "$reg/f5-duo-merge-gate.mjs" --diagnose-round --expected-fold-hash "$hash" "$fixture/round" > "$out/hash-$phase.log" 2>&1; then
-        exit 1
-    fi
-    rg -q "Unexpected FoldDisplay hash $phase recording" "$out/hash-$phase.log"
-done

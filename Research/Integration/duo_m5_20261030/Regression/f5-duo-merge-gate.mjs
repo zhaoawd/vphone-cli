@@ -33,19 +33,25 @@ function scan(round, pageReader) {
     assert.ok(boot && !boots.has(boot), 'Expected a distinct cold boot');
     boots.add(boot);
     const libraries = get('../environment.json').result.libraries;
+    const foldHash = (entries, phase) => {
+        const matches = entries.filter(row => row.name === 'libvphonefolddisplay.dylib');
+        const message = `Unexpected FoldDisplay hash ${phase} recording: ${round}`;
+        assert.equal(matches.length, 1, message);
+        assert.match(matches[0].sha256, /^[0-9a-f]{64}$/, message);
+        return matches[0].sha256;
+    };
+    const before = foldHash(libraries, 'before');
     if (expectedFoldHash !== undefined) {
-        const checkFoldHash = (entries, phase) => {
-            const hashes = entries.filter(row => row.name === 'libvphonefolddisplay.dylib').map(row => row.sha256);
-            assert.deepEqual(hashes, [expectedFoldHash], `Unexpected FoldDisplay hash ${phase} recording: ${round}`);
-        };
-        checkFoldHash(libraries, 'before');
-        checkFoldHash(get('../environment-after.json').result.libraries, 'after');
+        assert.equal(before, expectedFoldHash, `Unexpected FoldDisplay hash before recording: ${round}`);
+    }
+    if (!diagnostic || expectedFoldHash !== undefined) {
+        const after = foldHash(get('../environment-after.json').result.libraries, 'after');
+        assert.equal(after, before, `Unexpected FoldDisplay hash after recording: ${round}`);
     }
     const candidate = {device: device.udid, build: device.ios_build, agent: device.agent.binary_hash,
         libraries: libraries.map(({name, sha256}) => [name, sha256]).sort((a,b) => a[0].localeCompare(b[0]))};
     assert.ok(candidate.device && candidate.build);
     assert.match(candidate.agent, /^[0-9a-f]{64}$/);
-    assert.ok(candidate.libraries.some(([name, sha]) => name === 'libvphonefolddisplay.dylib' && /^[0-9a-f]{64}$/.test(sha)));
     identity ??= candidate;
     assert.deepEqual(candidate, identity, 'Guest components changed between cold boots');
     const clock = get('motion/samples/clock.json');

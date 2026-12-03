@@ -21,7 +21,7 @@ vphone-cli vm launch myphone --api-listen 127.0.0.1:8765
 - `--api-listen`이 없으면 호스트에서 수신하는 리스너가 없습니다.
 - 포트를 `0`으로 지정하면 macOS가 비어 있는 포트를 할당하며, 실제 주소는 가상 머신이 시작된 뒤 출력됩니다.
 - `--api-listen`은 `--dfu`와 함께 사용할 수 없습니다.
-- `vm launch --detach`를 사용하면 이 줄들은 `~/Library/Logs/vphone-launchpad/<name>.log`(기본값인 `~/.vphone/machines`나 `VPHONE_LIBRARY_ROOT`가 아니라 Host Setup에서 선택한 라이브러리에 있는 가상 머신은 `<name>-<digest>.log`를 사용하며, 그 가상 머신의 이전 `<name>.log`는 Launchpad가 처음 필요로 할 때 새 이름으로 자동 이동됩니다)로 기록됩니다. 명령은 vphoned가 응답하면 0으로 종료하고, 가상 머신이 종료되거나 패닉하거나 시간이 초과되면 1로 종료합니다(패닉이나 타임아웃에서는 계속 실행되므로 `vphone-cli vm stop <name>`으로 중지하세요).
+- `vm launch --detach`를 사용하면 이 줄이 `~/Library/Logs/vphone-launchpad/<name>.log`에 기록됩니다. 기본 라이브러리는 `VPHONE_LIBRARY_ROOT`로 지정하며, 설정하지 않으면 `~/.vphone/machines`를 사용합니다. 다른 라이브러리에서는 파일 이름이 `<name>-<digest>.log`입니다. Host Setup에서 선택한 라이브러리의 경우 새 이름의 파일이 없고 기본 라이브러리에 같은 이름의 가상 머신이 없음을 Launchpad가 확인할 수 있을 때만 이전 `<name>.log`를 옮깁니다. vphoned가 응답하면 명령은 0으로 종료합니다. 가상 머신이 종료되거나 패닉 또는 시간 초과가 발생하면 1로 종료합니다. 패닉이나 시간 초과 후에도 가상 머신은 계속 실행됩니다. 시작할 때 `-l`을 지정했다면 출력된 중지 명령에 해당 라이브러리 경로가 포함됩니다.
 
 > [!WARNING]
 > vphoned는 root로 실행되며, API로 게스트의 모든 파일을 읽고 쓰고, 키체인을 나열하고, launch daemon을 로드할 수 있습니다. 로컬에서만 사용하려면 `127.0.0.1` 또는 `[::1]`에서 수신하세요. 그 밖의 주소를 지정하면 경고가 출력됩니다. 그 주소에 접근할 수 있는 모든 컴퓨터는 token만 있으면 되고, token은 일반 HTTP로 평문 전송되므로 신뢰할 수 있는 네트워크에서만 사용하세요.

@@ -84,6 +84,25 @@ struct ConsoleLogPathTests {
         _ = migrate(both)
         expect(text(bothLegacy) == "old" && text(bothCurrent) == "new", "an existing current log is never overwritten")
 
+        let shared = "same-name-\(UUID().uuidString)"
+        let homeMachine = URL(fileURLWithPath: defaultRoot).appendingPathComponent(shared)
+        let chosenMachine = chosen.appendingPathComponent(shared)
+        try! files.createDirectory(at: homeMachine, withIntermediateDirectories: true)
+        try! files.createDirectory(at: chosenMachine, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: homeMachine) }
+        for suffix in ["", "-patch", "-maintenance"] {
+            let homeLog = legacyLog(shared + suffix, "home")
+            let externalLog = VPhoneLaunchpadConsoleLog.url(libraryRoot: library, name: shared, suffix: suffix)
+            defer { try? files.removeItem(at: homeLog); try? files.removeItem(at: externalLog) }
+            let writing = try! FileHandle(forWritingTo: homeLog)
+            _ = try! writing.seekToEnd()
+            VPhoneLaunchpadConsoleLog.migrateLegacy(libraryRoot: library, name: shared, suffix: suffix, legacyDefaultRoot: library)
+            try! writing.write(contentsOf: Data("-continued".utf8))
+            try! writing.close()
+            expect(text(homeLog) == "home-continued" && !files.fileExists(atPath: externalLog.path),
+                   "the homonymous home machine keeps its open log for suffix \(suffix)")
+        }
+
         let plain = "migrate-\(UUID().uuidString)"
         let plainFile = legacyLog(plain, "keep")
         defer { try? files.removeItem(at: plainFile) }

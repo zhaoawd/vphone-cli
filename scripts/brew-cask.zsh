@@ -187,6 +187,13 @@ if [[ -n $push ]]; then
       -c user.name='github-actions[bot]' \
       -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
       commit -q -m "vphone $tag" -- $files || die "git commit failed"
-    git -C "$push" push -q || die "git push failed"
+  else
+    # A failed push leaves the release commit at HEAD. Retry it without
+    # creating another commit or contacting a tap that is already up to date.
+    [[ $(git -C "$push" log -1 --format=%s) == "vphone $tag" ]] || exit 0
+    if git -C "$push" merge-base --is-ancestor HEAD '@{push}' 2>/dev/null; then
+      exit 0
+    fi
   fi
+  git -C "$push" push -q || die "git push failed"
 fi

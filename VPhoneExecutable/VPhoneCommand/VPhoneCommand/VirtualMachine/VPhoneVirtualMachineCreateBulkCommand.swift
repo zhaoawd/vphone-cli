@@ -98,7 +98,7 @@ struct VPhoneVirtualMachineCreateBulkCommand: ParsableCommand {
         if dryRun {
             for machine in planned {
                 let replaces = machine.replaces ? " (replaces the existing VM)" : ""
-                print("[+] \(machine.name)\(replaces): vphone-cli vm create \(machine.arguments.map(Self.quoted).joined(separator: " "))")
+                print("[+] \(machine.name)\(replaces): vphone-cli vm create \(VPhoneShellCommand.render(machine.arguments))")
             }
             return
         }
@@ -142,14 +142,6 @@ struct VPhoneVirtualMachineCreateBulkCommand: ParsableCommand {
 
     private static func names(_ names: [String]) -> String {
         names.isEmpty ? "none" : names.joined(separator: ", ")
-    }
-
-    private static func quoted(_ argument: String) -> String {
-        let plain = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_./=,:+@%"))
-        guard !argument.isEmpty, argument.unicodeScalars.allSatisfy(plain.contains) else {
-            return "'" + argument.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        }
-        return argument
     }
 }
 
