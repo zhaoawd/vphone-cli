@@ -22,7 +22,7 @@
 | [iPhone Duo 显示屏](machines/iphone-duo.md) | 配置折叠模式或静态显示屏 |
 | [软件包环境](machines/package-environment.md) | 在客户机中安装和删除软件包管理器 |
 | [Cryptex](machines/cryptexes.md) | 以 cryptex 形式在 trusted darwinOS 客户机中安装你自己的程序 |
-| [内存转储](machines/memory-dumps.md) | 存储运行中客户机的内存和寄存器，供 LLDB 和离线分析使用 |
+| [内存转储](machines/memory-dumps.md) | 存储运行中客户机的内存和寄存器、物理 RAM 或单个进程的内存，供 LLDB 和离线分析使用 |
 
 ## 固件与设备
 
