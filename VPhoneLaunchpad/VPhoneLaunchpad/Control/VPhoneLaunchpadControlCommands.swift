@@ -377,12 +377,7 @@ struct VPhoneLaunchpadControlCommands {
         if !others.isEmpty {
             emit("note: the disk of \(machine.name) is open in \(VPhoneLaunchpadDiskHolder.describe(others)), which does not run it")
         }
-        library.actionError = nil
-        // Checks the machine's own bundle first, once per Launchpad session.
-        await library.start(machine, headless: request.flag("headless"))
-        guard library.launchedProcess(machine) != nil else {
-            throw takeLibraryError() ?? VPhoneLaunchpadError("\(machine.name) could not be started.")
-        }
+        _ = try await library.start(machine, headless: request.flag("headless"))
         emit("launched \(machine.name); console log: \(VPhoneLaunchpadMachineLibrary.consoleLog(machine).path)")
         if request.flag("wait") {
             try await waitReady(machine, timeout: timeout(request), emit: emit)

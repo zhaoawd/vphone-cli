@@ -495,6 +495,12 @@ final class VPhoneLaunchpadCreationPipeline {
             }
 
         case .bootDFU:
+            try Task.checkCancellation()
+            try await bundles.prepareForLaunch(version)
+            try Task.checkCancellation()
+            guard FileManager.default.fileExists(atPath: bundle.path) else {
+                throw VPhoneLaunchpadError(String(localized: "\(name) is no longer present."))
+            }
             let arguments = ["vm", "launch", name, "--dfu"] + library
             append("$ \(VPhoneLaunchpadCommandLine.display(arguments))")
             dfuPanicked = false
@@ -578,6 +584,12 @@ final class VPhoneLaunchpadCreationPipeline {
 
         case .setUpTemplate:
             try await stopIfRunning(target, commandLine: commandLine)
+            try Task.checkCancellation()
+            try await bundles.prepareForLaunch(version)
+            try Task.checkCancellation()
+            guard FileManager.default.fileExists(atPath: bundle.path) else {
+                throw VPhoneLaunchpadError(String(localized: "\(name) is no longer present."))
+            }
             // `[setup] b. wait for first-boot work`: the stage the sheet shows.
             let stage: @Sendable (String) -> Void = { [weak self] line in
                 log.write(line)
@@ -752,10 +764,8 @@ final class VPhoneLaunchpadCreationPipeline {
         }
         let name = options.name
         append("$ vphone-cli vm launch \(name)")
-        await library.start(machine)
-        guard let child = library.launchedProcess(machine) else {
-            throw VPhoneLaunchpadError(String(localized: "\(name) could not be started."))
-        }
+        let child = try await library.start(machine)
+        try Task.checkCancellation()
         let socket = machine.url.appendingPathComponent("vphone.sock").path
         append("waiting for vphoned")
         let machine = machine

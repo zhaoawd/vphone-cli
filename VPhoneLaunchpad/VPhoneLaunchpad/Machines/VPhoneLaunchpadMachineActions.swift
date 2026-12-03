@@ -224,7 +224,13 @@ extension VPhoneLaunchpadMachineLibrary {
     func start(_ machines: [VPhoneLaunchpadMachine], headless: Bool = false) {
         Task {
             for machine in machines {
-                await start(machine.path, headless: headless)
+                do {
+                    _ = try await start(machine.path, headless: headless)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    actionError = VPhoneLaunchpadError(actionFailure: error)
+                }
             }
         }
     }

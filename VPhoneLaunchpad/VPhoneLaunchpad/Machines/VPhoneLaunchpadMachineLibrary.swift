@@ -475,42 +475,53 @@ final class VPhoneLaunchpadMachineLibrary {
 
     // MARK: - Start and stop
 
-    /// Starts a machine with its own bundle, after checking that bundle in
-    /// this session (policy exception, host preflight and AMFI admission).
-    func start(_ machine: Path, headless: Bool = false) async {
-        guard let version = bundleVersion(for: machine) else {
-            actionError = VPhoneLaunchpadError(String(localized: "No Core Bundle version is installed. Install one in Core Bundle."))
-            return
+    /// Starts a machine with its own bundle, after verifying live AMFI
+    /// admission for that bundle (re-allowing through the root helper if AMFI
+    /// refuses `vphone-vm`).
+    func start(_ machine: Path, headless: Bool = false) async throws -> VPhoneLaunchpadChildProcess {
+        guard launched[machine] == nil, activities[machine] == nil else {
+            throw VPhoneLaunchpadError(String(localized: "\(machine.name) is already running or busy."))
         }
-        let isChecking = !bundles.isChecked(version)
-        if isChecking {
-            activities[machine] = String(localized: "Checking Core Bundle…")
+        guard let version = bundleVersion(for: machine) else {
+            throw VPhoneLaunchpadError(String(localized: "No Core Bundle version is installed. Install one in Core Bundle."))
+        }
+        let checkingActivity = String(localized: "Checking Core Bundle…")
+        let showsChecking = !bundles.isChecked(version) || !bundles.isAccepted(version)
+        if showsChecking {
+            activities[machine] = checkingActivity
+        }
+        defer {
+            if showsChecking, activities[machine] == checkingActivity {
+                activities[machine] = nil
+            }
         }
         do {
-            try await bundles.prepare(version)
-            if isChecking {
-                activities[machine] = nil
-            }
+            try await bundles.prepareForLaunch(version)
         } catch {
-            if isChecking {
-                activities[machine] = nil
-            }
-            actionError = VPhoneLaunchpadError(
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            throw VPhoneLaunchpadError(
                 String(localized: "Unable to Start \(machine.name)"),
                 detail: VPhoneLaunchpadError.message(for: error),
             )
-            return
         }
-        guard let commandLine = bundles.commandLine(version: version) else {
-            return
+        try Task.checkCancellation()
+        guard activities[machine] == (showsChecking ? checkingActivity : nil),
+              launched[machine] == nil,
+              FileManager.default.fileExists(atPath: machine.url.path),
+              bundleVersion(for: machine) == version,
+              let commandLine = bundles.commandLine(version: version)
+        else {
+            throw VPhoneLaunchpadError(String(localized: "\(machine.name) could not be started."))
+        }
+        if showsChecking, activities[machine] == checkingActivity {
+            activities[machine] = nil
         }
         // `vm launch` refuses these too, but only into the console log.
         guard !VPhoneLaunchpadMachine.customFirmwareIncomplete(at: machine) else {
-            actionError = VPhoneLaunchpadError(
+            throw VPhoneLaunchpadError(
                 String(localized: "Unable to Start \(machine.name)"),
                 detail: String(localized: "Custom firmware installation on this machine did not complete, so it cannot boot. Choose Install Custom Firmware from the machine's menu, then start it again."),
             )
-            return
         }
         var arguments = ["vm", "launch", machine.name] + machine.libraryArguments
         if headless {
@@ -534,8 +545,9 @@ final class VPhoneLaunchpadMachineLibrary {
                 }
                 await refresh()
             }
+            return child
         } catch {
-            actionError = VPhoneLaunchpadError(String(localized: "Unable to Start \(machine.name)"), detail: error.localizedDescription)
+            throw VPhoneLaunchpadError(String(localized: "Unable to Start \(machine.name)"), detail: error.localizedDescription)
         }
     }
 
