@@ -4,10 +4,27 @@ import Security
 // MARK: - VPhoneGuestLaunchError
 
 public enum VPhoneGuestLaunchError: Error, CustomStringConvertible {
+    public enum SavedRequirementStatus: Sendable {
+        case matches
+        case doesNotMatch
+        case unavailable
+
+        var description: String {
+            switch self {
+            case .matches:
+                "The VM signature matches the saved Entitlements requirement. The cause of the launch refusal is unknown."
+            case .doesNotMatch:
+                "The VM signature does not match the saved Entitlements requirement."
+            case .unavailable:
+                "The saved Entitlements requirement could not be evaluated."
+            }
+        }
+    }
+
     case missingCompanion(name: String, expectedAt: URL)
     /// amfid refused `vphone-vm`. Carries what the advice needs to be concrete:
     /// the binary that was refused and, when it could be read, its cdhash.
-    case blockedByAMFI(guest: URL, cdHash: String?)
+    case blockedByAMFI(guest: URL, cdHash: String?, savedRequirement: SavedRequirementStatus = .unavailable)
     case missingEntitlements(guest: URL)
     case probeFailed(exitCode: Int32, output: String)
 
@@ -18,7 +35,7 @@ public enum VPhoneGuestLaunchError: Error, CustomStringConvertible {
             \(name) not found at \(url.path). The app bundle is incomplete. Rebuild the VPhone scheme in Xcode.
             """
 
-        case let .blockedByAMFI(guest, cdHash):
+        case let .blockedByAMFI(guest, cdHash, savedRequirement):
             let helper = guest.deletingLastPathComponent()
                 .appendingPathComponent("vphone-escalator")
             return """
@@ -26,6 +43,8 @@ public enum VPhoneGuestLaunchError: Error, CustomStringConvertible {
 
             Binary: \(guest.path)
             CDHash: \(cdHash ?? "unavailable")
+
+            \(savedRequirement.description)
 
             Allow this build's signed VM binary with the bundled helper:
               sudo '\(helper.path)' allow '\(guest.path)'
@@ -97,6 +116,7 @@ public struct VPhoneGuestLaunchPlanner: Sendable {
             throw VPhoneGuestLaunchError.blockedByAMFI(
                 guest: vm,
                 cdHash: Self.codeDirectoryHash(of: vm),
+                savedRequirement: Self.savedRequirementStatus(for: vm),
             )
         }
     }
@@ -180,5 +200,27 @@ public struct VPhoneGuestLaunchPlanner: Sendable {
               let hash = entries[kSecCodeInfoUnique as String] as? Data
         else { return nil }
         return hash.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func savedRequirementStatus(
+        for binary: URL,
+        preferencesURL: URL = URL(fileURLWithPath: "/Library/Preferences/com.apple.security.coderequirements.plist"),
+    ) -> VPhoneGuestLaunchError.SavedRequirementStatus {
+        var code: SecStaticCode?
+        var requirement: SecRequirement?
+        guard let data = try? Data(contentsOf: preferencesURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let expression = plist["Entitlements"] as? String,
+              SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess,
+              let requirement,
+              SecStaticCodeCreateWithPath(binary as CFURL, [], &code) == errSecSuccess,
+              let code
+        else { return .unavailable }
+
+        switch SecStaticCodeCheckValidity(code, [], requirement) {
+        case errSecSuccess: return .matches
+        case errSecCSReqFailed: return .doesNotMatch
+        default: return .unavailable
+        }
     }
 }
