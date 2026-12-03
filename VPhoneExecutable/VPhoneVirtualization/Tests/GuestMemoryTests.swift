@@ -4,12 +4,23 @@ import Virtualization
 /// The dump types name only these; the real VM needs the whole stack.
 @MainActor
 final class VPhoneVirtualMachine {
+    static let pauseDidChangeNotification = Notification.Name("VPhoneVirtualMachinePauseDidChange")
+
     let virtualMachine: VZVirtualMachine
     let memorySize: UInt64 = 0
     let cpuCount = 0
+    private(set) var isPaused = false
+    private(set) var pausedSince: Date?
 
     init(virtualMachine: VZVirtualMachine) {
         self.virtualMachine = virtualMachine
+    }
+
+    func adoptPausedStateIfNeeded(since date: Date = Date()) {
+        guard virtualMachine.state == .paused, !isPaused else { return }
+        isPaused = true
+        pausedSince = pausedSince ?? date
+        NotificationCenter.default.post(name: Self.pauseDidChangeNotification, object: self)
     }
 }
 
@@ -21,7 +32,8 @@ enum GuestMemoryTests {
     static let page = 0x4000
     static let dramBase: UInt64 = 0x8000_0000
 
-    static func main() throws {
+    @MainActor
+    static func main() async throws {
         var checks = 0
         func expect(_ condition: Bool, _ name: String) {
             checks += 1
@@ -188,6 +200,7 @@ enum GuestMemoryTests {
         } catch VPhoneKernelSymbols.Failure.unknownKernel {
             expect(true, "unknown kernel refused")
         }
+        try await testProcessDumpGuards(expect)
 
         try? FileManager.default.removeItem(at: folder)
         print("GuestMemoryTests: \(checks) checks passed (\(maps) symbol maps)")
@@ -1235,5 +1248,119 @@ extension GuestMemoryTests {
         kernellessSession.detach()
         kernelless.done.wait()
         expect((try? VPhoneGuestDebugStub.registers(port: 1) { _ in true }) == nil, "no stub listening")
+    }
+
+    /// Strict PID parsing, p_comm name matching, and resume-failure pause sync.
+    @MainActor
+    static func testProcessDumpGuards(_ expect: (Bool, String) -> Void) async throws {
+        func parseJSONPID(_ jsonLiteral: String) -> Int32? {
+            let object = try? JSONSerialization.jsonObject(with: Data("{\"pid\":\(jsonLiteral)}".utf8)) as? [String: Any]
+            return VPhoneProcessMemoryDump.parsePID(object?["pid"])
+        }
+        expect(parseJSONPID("1") == 1, "parsePID accepts 1")
+        expect(parseJSONPID("42") == 42, "parsePID accepts 42")
+        expect(parseJSONPID("2147483647") == Int32.max, "parsePID accepts Int32.max")
+        expect(parseJSONPID("true") == nil, "parsePID rejects boolean true")
+        expect(parseJSONPID("false") == nil, "parsePID rejects boolean false")
+        expect(parseJSONPID("1.9") == nil, "parsePID rejects fractional 1.9")
+        expect(parseJSONPID("1.0") == nil, "parsePID rejects float 1.0")
+        expect(parseJSONPID("0") == nil, "parsePID rejects 0")
+        expect(parseJSONPID("-1") == nil, "parsePID rejects negative")
+        expect(parseJSONPID("2147483648") == nil, "parsePID rejects Int32.max + 1")
+        expect(parseJSONPID("4294967297") == nil, "parsePID rejects 2^32 + 1 wraparound")
+        expect(parseJSONPID("18446744073709551615") == nil, "parsePID rejects UInt64.max")
+        expect(parseJSONPID("\"1\"") == nil, "parsePID rejects string")
+        expect(parseJSONPID("null") == nil, "parsePID rejects null")
+
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "Foo", found: "Foo"),
+               "process name exact match")
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "Foo", found: "FooHelper"),
+               "process name rejects longer prefix-matching process")
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "FooHelper", found: "Foo"),
+               "process name rejects shorter prefix-matching process")
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "com.apple.WebKit.WebContent", found: "com.apple.WebKit"),
+               "process name matches after 16-byte p_comm truncation")
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "com.apple.WebKit.WebContent", found: "com.apple.WebKi"),
+               "process name rejects 15-byte mismatch")
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "SpringBoard", found: ""),
+               "process name rejects unreadable empty p_comm when expectedName provided")
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: nil, found: ""),
+               "process name allows empty p_comm when expectedName omitted")
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "", found: ""),
+               "process name allows empty p_comm when expectedName empty")
+
+        // Resume failure while the underlying VM stays paused must sync outer
+        // paused state and allow a subsequent manual resume retry.
+        enum TestError: Error { case transientResumeFailure, dumpFailed }
+        var underlyingState: VZVirtualMachine.State = .running
+        var outerPaused = false
+        var notifications = 0
+        var resumedNotifications = 0
+        var resumeCalls = 0
+        let (value, _, resumeFailure) = try await vphoneRunWithGuestPaused(
+            state: { underlyingState },
+            canPause: { true },
+            pause: { underlyingState = .paused },
+            resume: {
+                resumeCalls += 1
+                throw TestError.transientResumeFailure
+            },
+            retryDelay: .zero,
+            onResumed: { resumedNotifications += 1 },
+            onStillPaused: { _ in
+                if !outerPaused {
+                    outerPaused = true
+                    notifications += 1
+                }
+            },
+        ) { 7 }
+        expect(value == 7 && resumeFailure != nil, "saved dump returned with resumeFailure")
+        expect(resumeCalls == 2, "resume tried twice")
+        expect(outerPaused && notifications == 1 && resumedNotifications == 0,
+               "outer paused state synced and UI notified when still paused")
+        // Manual retry path: because outerPaused is true, resume does not early-return.
+        if outerPaused {
+            resumeCalls += 1
+            underlyingState = .running
+            outerPaused = false
+            notifications += 1
+        }
+        expect(!outerPaused && underlyingState == .running && resumeCalls == 3 && notifications == 2,
+               "manual resume retry succeeds after synced pause state")
+
+        // Dump error + resume failure also syncs outer paused state before throwing.
+        var failedDumpPaused = false
+        var failedDumpState: VZVirtualMachine.State = .running
+        do {
+            _ = try await vphoneRunWithGuestPaused(
+                state: { failedDumpState },
+                canPause: { true },
+                pause: { failedDumpState = .paused },
+                resume: { throw TestError.transientResumeFailure },
+                retryDelay: .zero,
+                onResumed: {},
+                onStillPaused: { _ in failedDumpPaused = true },
+            ) { () -> Int in throw TestError.dumpFailed }
+            expect(false, "failed dump + failed resume throws VPhoneGuestStillPaused")
+        } catch is VPhoneGuestStillPaused {
+            expect(failedDumpPaused, "failed dump + failed resume still syncs outer paused state")
+        }
+
+        // If the underlying VM stopped instead of staying paused, do not mark paused.
+        var stoppedSyncCalled = false
+        var stoppedState: VZVirtualMachine.State = .running
+        _ = try await vphoneRunWithGuestPaused(
+            state: { stoppedState },
+            canPause: { true },
+            pause: { stoppedState = .paused },
+            resume: {
+                stoppedState = .stopped
+                throw TestError.transientResumeFailure
+            },
+            retryDelay: .zero,
+            onResumed: {},
+            onStillPaused: { _ in stoppedSyncCalled = true },
+        ) { 1 }
+        expect(!stoppedSyncCalled, "stopped VM is not falsely marked paused")
     }
 }

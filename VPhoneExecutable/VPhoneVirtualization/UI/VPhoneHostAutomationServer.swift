@@ -458,12 +458,12 @@ class VPhoneHostAutomationServer {
                 guard let virtualMachine else {
                     return Self.reply(ok: false, error: "the VM is not running")
                 }
-                guard let pid = (json["pid"] as? NSNumber)?.int32Value, pid > 0,
+                guard let pid = VPhoneProcessMemoryDump.parsePID(json["pid"]),
                       let path = json["path"] as? String, path.hasPrefix("/")
                 else {
                     return Self.reply(
                         ok: false,
-                        error: "process.dump requires pid (above 0) and path (an absolute host path for a new folder)",
+                        error: "process.dump requires pid (a positive 32-bit integer) and path (an absolute host path for a new folder)",
                     )
                 }
                 let machine = URL(fileURLWithPath: socketPath).deletingLastPathComponent().lastPathComponent

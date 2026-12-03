@@ -230,4 +230,88 @@ struct VPhoneSignStyleTests {
         }
         #expect(VPhoneCodeSignature.needsAdHocUpgrade(in: truncatedSuperBlob))
     }
+
+    @Test(arguments: [false, true])
+    func `upgradeAdHocLibrary preserves CMS-signed slices byte for byte in universal dylibs`(
+        cmsFirst: Bool,
+    ) throws {
+        let baseDylib = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
+        var arm64Raw = baseDylib
+        arm64Raw.storeLittleEndian(UInt32(CPU_SUBTYPE_ARM64_ALL), at: 8)
+        var arm64eRaw = baseDylib
+        arm64eRaw.storeLittleEndian(UInt32(CPU_SUBTYPE_ARM64E), at: 8)
+
+        let ldidArm64 = try VPhoneSigner.sign(
+            arm64Raw,
+            options: .init(identifier: "com.example.ldid", style: .ldid),
+        )
+        let cmsArm64e = try VPhoneSigner.sign(
+            arm64eRaw,
+            options: .init(identifier: "com.example.cms", style: .ldid, identity: FakeCMSIdentity()),
+        )
+        let expectedUpgradedArm64 = try VPhoneSigner.sign(
+            ldidArm64,
+            options: .init(identifier: "com.example.ldid", mergesExisting: true, style: .appleAdHoc),
+        )
+        let mixed = Self.fat([cmsFirst ? cmsArm64e : ldidArm64, cmsFirst ? ldidArm64 : cmsArm64e])
+
+        #expect(VPhoneSigner.needsAdHocLibraryResign(in: mixed))
+
+        let directory = try VPhoneSignFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("mixed.dylib")
+        try mixed.write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: file.path)
+
+        #expect(try VPhoneSigner.upgradeAdHocLibrary(fileAt: file))
+
+        let upgraded = try Data(contentsOf: file)
+        #expect(!VPhoneSigner.needsAdHocLibraryResign(in: upgraded))
+        // Second pass is a no-op and preserves the upgraded file verbatim.
+        #expect(try !VPhoneSigner.upgradeAdHocLibrary(fileAt: file))
+        #expect(try Data(contentsOf: file) == upgraded)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.int16Value == 0o444)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["mixed.dylib"])
+
+        // Independently extract both slices via lipo and verify the CMS slice is
+        // byte-for-byte identical while the ldid slice was upgraded to Apple ad-hoc.
+        let extractedArm64 = directory.appendingPathComponent("arm64.dylib")
+        let extractedArm64e = directory.appendingPathComponent("arm64e.dylib")
+        let thinArm64 = try VPhoneSignFixtures.run(
+            URL(fileURLWithPath: "/usr/bin/lipo"),
+            [file.path, "-thin", "arm64", "-output", extractedArm64.path],
+        )
+        #expect(thinArm64.status == 0, "\(thinArm64.error)")
+        let thinArm64e = try VPhoneSignFixtures.run(
+            URL(fileURLWithPath: "/usr/bin/lipo"),
+            [file.path, "-thin", "arm64e", "-output", extractedArm64e.path],
+        )
+        #expect(thinArm64e.status == 0, "\(thinArm64e.error)")
+
+        #expect(try Data(contentsOf: extractedArm64e) == cmsArm64e)
+        #expect(try Data(contentsOf: extractedArm64) == expectedUpgradedArm64)
+        #expect(try VPhoneSigner.identifier(ofFileAt: extractedArm64) == "com.example.ldid")
+    }
+
+    private static func fat(_ images: [Data]) -> Data {
+        var header = Data()
+        header.appendBigEndian(FAT_MAGIC)
+        header.appendBigEndian(UInt32(images.count))
+        var body = Data()
+        let headerSize = 8 + images.count * MemoryLayout<fat_arch>.size
+        for image in images {
+            let cpu: UInt32 = image.littleEndianValue(at: 4)
+            let subtype: UInt32 = image.littleEndianValue(at: 8)
+            let alignment: UInt32 = 14
+            let offset = (headerSize + body.count).aligned(to: 1 << Int(alignment))
+            body.append(Data(count: offset - headerSize - body.count))
+            body.append(image)
+            for field in [cpu, subtype, UInt32(offset), UInt32(image.count), alignment] {
+                header.appendBigEndian(field)
+            }
+        }
+        return header + body
+    }
 }

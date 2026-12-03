@@ -77,6 +77,68 @@ public enum VPhoneSigner {
     public static func sign(fileAt url: URL, options: VPhoneSignOptions = .init()) throws -> Data {
         var options = options
         options.identifier = options.identifier ?? url.lastPathComponent
+        return try rewriteAtomically(fileAt: url) { data in
+            try sign(data, options: options)
+        }!
+    }
+
+    /// Upgrades only the shared-library or loadable-bundle slices in `url` that
+    /// lack both a real CMS signature and `CS_ADHOC` to Apple ad-hoc while
+    /// preserving CMS-signed, already-ad-hoc, non-library, and legacy slices
+    /// byte for byte. Returns `true` if the file was rewritten.
+    @discardableResult
+    public static func upgradeAdHocLibrary(fileAt url: URL) throws -> Bool {
+        try rewriteAtomically(fileAt: url) { data in
+            try upgradeAdHocLibrary(data, defaultIdentifier: url.lastPathComponent)
+        } != nil
+    }
+
+    /// Per-slice Apple ad-hoc upgrade for shared libraries and loadable bundles.
+    /// Returns `nil` when no slice needs upgrading; otherwise returns the
+    /// rebuilt file with untouched slices preserved byte for byte.
+    public static func upgradeAdHocLibrary(_ data: Data, defaultIdentifier: String) throws -> Data? {
+        let file = try VPhoneMachOFile(data: data)
+        guard file.slices.contains(where: \.needsAdHocLibraryUpgrade) else { return nil }
+        let architectures = file.architectures?.filter { $0.preservedImage == nil }
+
+        var images: [Data] = []
+        images.reserveCapacity(file.slices.count)
+        for (index, slice) in file.slices.enumerated() {
+            guard slice.needsAdHocLibraryUpgrade else {
+                images.append(slice.image)
+                continue
+            }
+            let identifier = (try? slice.embeddedIdentifier()) ?? defaultIdentifier
+            let options = VPhoneSignOptions(
+                identifier: identifier,
+                mergesExisting: true,
+                style: .appleAdHoc,
+            )
+            let alignment = architectures.map { Int($0[index].alignment) } ?? slice.linkeditAlignment
+            let signature = try signature(
+                for: slice,
+                identifier: identifier,
+                digests: [.sha256],
+                options: options,
+            )
+            let executable = slice.executableSegment
+            try images.append(slice.signed(
+                alignment: alignment,
+                signatureSize: { signature.allocation(codeLimit: $0) },
+                makeSignature: { code, codeLimit in
+                    try signature.blob(
+                        code: code,
+                        codeLimit: codeLimit,
+                        executable: executable,
+                        cms: cmsBuilder(options: options),
+                    )
+                },
+            ))
+        }
+        return try file.assembled(images)
+    }
+
+    private static func rewriteAtomically(fileAt url: URL, transform: (Data) throws -> Data?) throws -> Data? {
         // Mapping is safe HERE specifically, and only because of how the write
         // below works: a temporary beside the file, then `rename(2)`. Rename
         // does not truncate the original inode, and a mapping keeps that inode
@@ -95,7 +157,7 @@ public enum VPhoneSigner {
             data = try source.readToEnd() ?? Data()
         }
         try source.close()
-        let signed = try sign(data, options: options)
+        guard let rewritten = try transform(data) else { return nil }
         // The same path ldid takes: a temporary beside the file, its mode
         // copied over, then rename(2). It has to be rename and not
         // replaceItemAt because a great many of the files this signs are
@@ -108,7 +170,7 @@ public enum VPhoneSigner {
         guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         do {
-            try handle.write(contentsOf: signed)
+            try handle.write(contentsOf: rewritten)
             var mode = original.st_mode & 0o7777
             if fchown(fd, original.st_uid, original.st_gid) != 0 {
                 let code = errno
@@ -125,7 +187,7 @@ public enum VPhoneSigner {
             unlink(temporary.path)
             throw error
         }
-        return signed
+        return rewritten
     }
 
     /// Signs `data`. `options.identifier` must be set; the file-based entry

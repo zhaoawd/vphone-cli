@@ -88,15 +88,23 @@ extension VPhoneGuestPhysicalMemory {
         }
     }
 
+    private static let servicePIDSelector = NSSelectorFromString("_serviceProcessIdentifier")
+
+    /// Whether this macOS exposes `_serviceProcessIdentifier` on
+    /// `VZVirtualMachine`, which physical memory dumps need to map guest RAM.
+    @MainActor
+    static func isSupported(by virtualMachine: VZVirtualMachine) -> Bool {
+        class_getInstanceMethod(type(of: virtualMachine), servicePIDSelector) != nil
+    }
+
     /// The pid of the Virtualization service process that runs the VM.
     /// `_serviceProcessIdentifier` returns an `int`, which `perform` cannot
     /// carry; call its implementation instead.
     @MainActor
     private static func serviceProcessIdentifier(_ virtualMachine: VZVirtualMachine) -> Int32? {
         typealias Function = @convention(c) (AnyObject, Selector) -> Int32
-        let selector = NSSelectorFromString("_serviceProcessIdentifier")
-        guard let method = class_getInstanceMethod(type(of: virtualMachine), selector) else { return nil }
+        guard let method = class_getInstanceMethod(type(of: virtualMachine), servicePIDSelector) else { return nil }
         let function = unsafeBitCast(method_getImplementation(method), to: Function.self)
-        return function(virtualMachine, selector)
+        return function(virtualMachine, servicePIDSelector)
     }
 }

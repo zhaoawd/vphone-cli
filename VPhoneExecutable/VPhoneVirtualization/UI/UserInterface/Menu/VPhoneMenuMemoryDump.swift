@@ -20,28 +20,38 @@ extension VPhoneMenuController {
         return item
     }
 
-    /// Enabled while a VM exists whose macOS offers the core writer, and no
-    /// dump of it is being saved.
+    private func memoryDumpAvailability() -> VPhoneMemoryDump.MenuAvailability {
+        guard let vm else { return .init(cores: false, physical: false) }
+        return .init(
+            cores: VPhoneMemoryDump.isSupported(by: vm.virtualMachine),
+            physical: VPhoneGuestPhysicalMemory.isSupported(by: vm.virtualMachine),
+        )
+    }
+
+    /// Enabled while a VM exists whose macOS offers either the core writer or
+    /// physical memory mapping, and no dump of it is being saved.
     func updateMemoryDumpItem() {
         guard let item = memoryDumpItem else { return }
         item.title = VPhoneLocalization.text(isSavingMemoryDump ? "Saving Memory Dump…" : "Save Memory Dump…")
-        item.isEnabled = !isSavingMemoryDump
-            && vm.map { VPhoneMemoryDump.isSupported(by: $0.virtualMachine) } == true
+        item.isEnabled = !isSavingMemoryDump && memoryDumpAvailability().anySupported
     }
 
     @objc func saveMemoryDump() {
-        guard vm != nil, !isSavingMemoryDump else { return }
+        let availability = memoryDumpAvailability()
+        guard vm != nil, !isSavingMemoryDump, availability.anySupported else { return }
         let panel = Self.memoryDumpPanel(message: VPhoneLocalization.format(
             "Saves into a new folder here, up to %@. The guest pauses for 10–20 seconds.",
             VPhoneMemoryDump.Failure.gigabytes(VPhoneMemoryDump.spaceNeeded(memorySize: vm?.memorySize ?? 0)),
         ))
         let defaults = UserDefaults.standard
+        let selection = availability.physicalSelection(preferred: defaults.bool(forKey: Self.physicalDumpKey))
         let physical = NSButton(
             checkboxWithTitle: VPhoneLocalization.text("Physical memory image"),
             target: nil,
             action: nil,
         )
-        physical.state = defaults.bool(forKey: Self.physicalDumpKey) ? .on : .off
+        physical.state = selection.isPhysical ? .on : .off
+        physical.isEnabled = selection.canToggle
         physical.toolTip = VPhoneLocalization.text(
             "Save all of the guest's RAM, kernel and every process, at its physical addresses, instead of "
                 + "the cores of the kernel and the vCPUs.",
@@ -56,7 +66,9 @@ extension VPhoneMenuController {
         VPhoneAlert.present(panel) { [weak self] response in
             guard let self, response == .OK, let parent = panel.url else { return }
             defaults.set(parent, forKey: Self.memoryDumpFolderKey)
-            defaults.set(physical.state == .on, forKey: Self.physicalDumpKey)
+            if selection.canToggle {
+                defaults.set(physical.state == .on, forKey: Self.physicalDumpKey)
+            }
             startMemoryDump(in: parent, physical: physical.state == .on)
         }
     }

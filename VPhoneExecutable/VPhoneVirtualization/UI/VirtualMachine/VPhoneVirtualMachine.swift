@@ -576,6 +576,16 @@ class VPhoneVirtualMachine: NSObject, VZVirtualMachineDelegate {
         NotificationCenter.default.post(name: VPhoneMemoryDump.guestResumedNotification, object: nil)
     }
 
+    /// Reconciles `isPaused` when an internal pause (such as a memory dump)
+    /// could not resume the underlying VM and left it `.paused`, so UI and
+    /// control-socket `resume` reflect reality and allow manual retries.
+    func adoptPausedStateIfNeeded(since date: Date = Date()) {
+        guard virtualMachine.state == .paused, !isPaused else { return }
+        isPaused = true
+        pausedSince = pausedSince ?? date
+        NotificationCenter.default.post(name: Self.pauseDidChangeNotification, object: self)
+    }
+
     /// `resume()` for a stop, restart or shutdown that needs the guest to
     /// answer: a pause or resume on its way, or a memory dump, is waited for
     /// first instead of refused. A dump is not cut short by the stop that

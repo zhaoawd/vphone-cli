@@ -17,11 +17,38 @@ func vphoneWithGuestPaused<T: Sendable>(
     _ body: @escaping @Sendable () throws -> T,
 ) async throws -> (value: T, pausedSeconds: Double, resumeFailure: String?) {
     nonisolated(unsafe) let machine = vm.virtualMachine
-    let wasRunning = machine.state == .running
+    return try await vphoneRunWithGuestPaused(
+        state: { machine.state },
+        canPause: { machine.canPause },
+        pause: { try await machine.pause() },
+        resume: { try await machine.resume() },
+        onResumed: {
+            NotificationCenter.default.post(name: VPhoneMemoryDump.guestResumedNotification, object: nil)
+        },
+        onStillPaused: { started in
+            vm.adoptPausedStateIfNeeded(since: started)
+        },
+        body,
+    )
+}
+
+@MainActor
+func vphoneRunWithGuestPaused<T: Sendable>(
+    state: () -> VZVirtualMachine.State,
+    canPause: () -> Bool,
+    pause: () async throws -> Void,
+    resume: () async throws -> Void,
+    retryDelay: Duration = .milliseconds(500),
+    onResumed: () -> Void,
+    onStillPaused: (Date) -> Void,
+    _ body: @escaping @Sendable () throws -> T,
+) async throws -> (value: T, pausedSeconds: Double, resumeFailure: String?) {
+    let initialState = state()
+    let wasRunning = initialState == .running
     if wasRunning {
-        guard machine.canPause else { throw VPhoneMemoryDump.Failure.notRunning }
-        try await machine.pause()
-    } else if machine.state != .paused {
+        guard canPause() else { throw VPhoneMemoryDump.Failure.notRunning }
+        try await pause()
+    } else if initialState != .paused {
         throw VPhoneMemoryDump.Failure.notRunning
     }
     let started = Date()
@@ -31,17 +58,19 @@ func vphoneWithGuestPaused<T: Sendable>(
     if wasRunning {
         for attempt in 1 ... 2 {
             do {
-                try await machine.resume()
+                try await resume()
                 resumeFailure = nil
                 break
             } catch {
                 resumeFailure = error.localizedDescription
                 print("[memdump] Unable to resume the guest (attempt \(attempt)): \(error.localizedDescription)")
-                if attempt == 1 { try? await Task.sleep(for: .milliseconds(500)) }
+                if attempt == 1, retryDelay > .zero { try? await Task.sleep(for: retryDelay) }
             }
         }
         if resumeFailure == nil {
-            NotificationCenter.default.post(name: VPhoneMemoryDump.guestResumedNotification, object: nil)
+            onResumed()
+        } else if state() == .paused {
+            onStillPaused(started)
         }
     }
     switch result {
@@ -65,7 +94,7 @@ struct VPhoneGuestStillPaused: LocalizedError, CustomStringConvertible {
     var description: String { errorDescription ?? "guest still paused" }
 
     static func advice(_ resumeError: String) -> String {
-        "The guest could not be resumed (\(resumeError)) and is still paused. Stop the VM and start it again."
+        "The guest could not be resumed (\(resumeError)) and is still paused. Try Resume Guest, or stop the VM and start it again."
     }
 }
 
@@ -348,13 +377,51 @@ struct VPhoneProcessMemoryDump {
         var errorDescription: String? {
             switch self {
             case let .renamed(pid, expected, found):
-                "pid \(pid) is now \(found), not \(expected). Refresh the process list, then try again."
+                if found.isEmpty {
+                    "pid \(pid)'s name could not be read to confirm \(expected). Refresh the process list, then try again."
+                } else {
+                    "pid \(pid) is now \(found), not \(expected). Refresh the process list, then try again."
+                }
             case let .noAddressSpace(pid, name):
                 "\(name) (pid \(pid)) has no user address space to dump."
             }
         }
 
         var description: String { errorDescription ?? "process dump failed" }
+    }
+
+    /// XNU `MAXCOMLEN`: `proc.p_comm` holds up to 16 UTF-8 bytes plus NUL.
+    static let processNameLimit = 16
+
+    /// Parses a JSON value strictly as a positive `Int32` PID, rejecting
+    /// booleans, floating-point numbers, strings, and out-of-range integers.
+    static func parsePID(_ raw: Any?) -> Int32? {
+        guard let number = raw as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !CFNumberIsFloatType(number)
+        else { return nil }
+        var value: Int64 = 0
+        guard CFNumberGetValue(number, .sInt64Type, &value),
+              number.compare(NSNumber(value: value)) == .orderedSame,
+              let pid = Int32(exactly: value),
+              pid > 0
+        else { return nil }
+        return pid
+    }
+
+    /// Truncates a process name to XNU `p_comm`'s byte limit.
+    static func truncatedProcessName(_ name: String) -> String {
+        String(decoding: name.utf8.prefix(processNameLimit), as: UTF8.self)
+    }
+
+    /// Returns whether `found` (`proc.p_comm`) matches an optional caller-supplied
+    /// `expectedName`. When `expectedName` is non-empty, an unreadable (empty)
+    /// `found` is rejected and both names are compared after truncating to
+    /// `processNameLimit` bytes.
+    static func matchesProcessName(expected expectedName: String?, found: String) -> Bool {
+        guard let expectedName, !expectedName.isEmpty else { return true }
+        guard !found.isEmpty else { return false }
+        return truncatedProcessName(expectedName) == truncatedProcessName(found)
     }
 
     /// Room asked for before the guest is paused, when the process's size
@@ -445,10 +512,8 @@ struct VPhoneProcessMemoryDump {
         guard let process = processes.first(where: { $0.pid == pid }) else {
             throw VPhoneGuestKernel.Failure.noProcess(pid)
         }
-        // vphoned's name is p_comm, cut at 16 characters.
-        if let expectedName, !expectedName.isEmpty, !process.name.isEmpty,
-           !expectedName.hasPrefix(process.name), !process.name.hasPrefix(expectedName)
-        {
+        // vphoned's name is p_comm, cut at 16 bytes (`MAXCOMLEN`).
+        if let expectedName, !Self.matchesProcessName(expected: expectedName, found: process.name) {
             throw Failure.renamed(pid, expected: expectedName, found: process.name)
         }
         guard let root = process.pageTableRoot else { throw Failure.noAddressSpace(pid, process.name) }

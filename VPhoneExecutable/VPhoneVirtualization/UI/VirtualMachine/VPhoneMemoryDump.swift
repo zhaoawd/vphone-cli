@@ -100,6 +100,27 @@ struct VPhoneMemoryDump {
         savingMachines.contains(ObjectIdentifier(virtualMachine))
     }
 
+    /// Which memory dump formats the current macOS offers for a VM.
+    struct MenuAvailability: Equatable {
+        let cores: Bool
+        let physical: Bool
+
+        var anySupported: Bool {
+            cores || physical
+        }
+
+        /// Effective state of the "Physical memory image" checkbox given the
+        /// user's saved preference, and whether the user can toggle it.
+        func physicalSelection(preferred: Bool) -> (isPhysical: Bool, canToggle: Bool) {
+            switch (cores, physical) {
+            case (true, true): (preferred, true)
+            case (false, true): (true, false)
+            case (true, false): (false, false)
+            case (false, false): (false, false)
+            }
+        }
+    }
+
     /// Whether this macOS has the core writer at all. The guest must still be
     /// running or paused for a dump to start.
     @MainActor

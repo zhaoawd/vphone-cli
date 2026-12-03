@@ -125,6 +125,19 @@ enum MemoryDumpTests {
         let json = try JSONSerialization.data(withJSONObject: ["s": VPhoneMemoryDump.tenths(8.66)])
         expect(String(decoding: json, as: UTF8.self) == "{\"s\":8.7}", "tenths stay exact in JSON")
 
+        // Menu availability separates Mach-O core dumps from physical RAM images.
+        let both = VPhoneMemoryDump.MenuAvailability(cores: true, physical: true)
+        expect(both.anySupported && both.physicalSelection(preferred: false) == (false, true)
+               && both.physicalSelection(preferred: true) == (true, true), "both supported respects preference")
+        let physicalOnly = VPhoneMemoryDump.MenuAvailability(cores: false, physical: true)
+        expect(physicalOnly.anySupported && physicalOnly.physicalSelection(preferred: false) == (true, false),
+               "physical-only host still enables menu and locks checkbox on")
+        let coresOnly = VPhoneMemoryDump.MenuAvailability(cores: true, physical: false)
+        expect(coresOnly.anySupported && coresOnly.physicalSelection(preferred: true) == (false, false),
+               "cores-only host locks checkbox off")
+        let neither = VPhoneMemoryDump.MenuAvailability(cores: false, physical: false)
+        expect(!neither.anySupported, "neither supported disables menu")
+
         try? FileManager.default.removeItem(at: folder)
         print("MemoryDumpTests: \(checks) checks passed")
     }

@@ -151,7 +151,10 @@ jobs:
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh
 
       - name: Host memory dump tests
-        run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-memory-dump-tests.sh
+        run: |
+          set -euo pipefail
+          zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-memory-dump-tests.sh
+          zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-guest-memory-tests.sh
 
       - name: Host HTTP read tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-http-read-tests.sh
