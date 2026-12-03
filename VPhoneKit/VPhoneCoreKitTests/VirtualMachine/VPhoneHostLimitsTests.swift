@@ -142,20 +142,48 @@ struct VPhoneHostLimitsTests {
     }
 
     @Test
-    func existingVMUsesItsManifestMemoryUnderANewCap() throws {
+    func unlimitedVMKeepsItsBootAllocationWhenTheManifestChanges() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = root.appendingPathComponent("existing.plist")
+        let manifest = VPhoneVirtualMachineManifest(cpuCount: 2, memorySize: 8192 * mib, romImages: nil)
+        let allocation = try #require(VPhoneHostAdmission.MemoryAllocation(bytes: manifest.memorySize))
+        defer { withExtendedLifetime(allocation) {} }
+        try manifest.updating(memorySize: 4096 * mib).write(to: config)
+        let running = VPhoneHostLimits.RunningVM(pid: getpid(), configPath: config.path, effectiveMemoryBytes: 8192 * mib)
+        #expect(throws: VPhoneHostLimitsError.totalMemoryBudgetExceeded(
+            runningMB: 8192, requestedMB: 8192, maxTotalMB: 12288, running: [running],
+        )) {
+            _ = try VPhoneHostAdmission.admit(
+                pid: 1002, configURL: root.appendingPathComponent("new.plist"),
+                requestedMemoryBytes: 8192 * mib, userDataRoot: root,
+                limits: VPhoneHostLimits(maxTotalMemoryMB: 12288),
+                discoverExternal: { [(getpid(), config.path)] },
+            )
+        }
+        try manifest.updating(memorySize: 12288 * mib).write(to: config)
+        #expect(try VPhoneHostAdmission.runningMemory(pid: getpid(), configPath: config.path) == 8192 * mib)
+    }
+
+    @Test
+    func legacyAllocationRequiresAnUnchangedManifest() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let config = root.appendingPathComponent("existing.plist")
         let manifest = VPhoneVirtualMachineManifest(cpuCount: 2, memorySize: 8192 * mib, romImages: nil)
         try manifest.write(to: config)
-        #expect(throws: VPhoneHostLimitsError.self) {
-            _ = try VPhoneHostAdmission.admit(
-                pid: 1002, configURL: root.appendingPathComponent("new.plist"),
-                requestedMemoryBytes: 4096 * mib, userDataRoot: root,
-                limits: VPhoneHostLimits(maxVMMemoryMB: 4096, maxTotalMemoryMB: 10000),
-                discoverExternal: { [(Int32(1001), config.path)] },
-            )
+        let legacy = Process()
+        legacy.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        legacy.arguments = ["60"]
+        try legacy.run()
+        defer { legacy.terminate(); legacy.waitUntilExit() }
+        let pid = legacy.processIdentifier
+        #expect(try VPhoneHostAdmission.runningMemory(pid: pid, configPath: config.path) == manifest.memorySize)
+        try manifest.updating(memorySize: 4096 * mib).write(to: config)
+        #expect(throws: VPhoneHostLimitsError.unknownRunningMemory(pid: pid, configPath: config.path)) {
+            try VPhoneHostAdmission.runningMemory(pid: pid, configPath: config.path)
         }
     }
 

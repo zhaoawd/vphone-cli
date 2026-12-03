@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import notify
 import Virtualization
 
 /// Opt-in concurrency and memory caps for the current user, enforced before launching `vphone-vm`.
@@ -198,6 +199,7 @@ public struct VPhoneHostLimits: Codable, Equatable, Sendable {
 }
 
 public enum VPhoneHostLimitsError: LocalizedError, Equatable, Sendable {
+    case unknownRunningMemory(pid: Int32, configPath: String)
     case concurrencyLimitExceeded(running: [VPhoneHostLimits.RunningVM], maxConcurrent: Int)
     case perVMMemoryLimitExceeded(requestedMB: UInt64, maxMB: UInt64, configPath: String)
     case totalMemoryBudgetExceeded(
@@ -209,6 +211,8 @@ public enum VPhoneHostLimitsError: LocalizedError, Equatable, Sendable {
 
     public var errorDescription: String? {
         switch self {
+        case let .unknownRunningMemory(pid, configPath):
+            return "VM launch refused: the memory allocated to \(configPath) (pid \(pid)) cannot be determined. Restart that VM to apply the total memory budget."
         case let .concurrencyLimitExceeded(running, maxConcurrent):
             let summary = Self.formatRunning(running)
             return "VM launch refused: \(running.count)/\(maxConcurrent) concurrent vphone-vm instances already running (\(summary)). Stop an existing VM or adjust the configured concurrency limit."
@@ -229,6 +233,38 @@ public enum VPhoneHostLimitsError: LocalizedError, Equatable, Sendable {
 /// Serialized host admission controller backed by `~/.vphone/.vm-admission.lock`
 /// and `~/.vphone/.vm-admission-state.json`.
 public enum VPhoneHostAdmission {
+    /// The VM retains this registration for its lifetime. notifyd releases it on
+    /// process exit, including SIGKILL. Unlimited boots need no files or admission lock.
+    public final class MemoryAllocation: Sendable {
+        private let token: Int32
+
+        public init?(bytes: UInt64) {
+            guard let start = VPhoneHostAdmission.processStart(getpid()),
+                  let token = Self.register(pid: getpid(), start: start) else { return nil }
+            guard notify_set_state(token, bytes) == NOTIFY_STATUS_OK else {
+                notify_cancel(token)
+                return nil
+            }
+            self.token = token
+        }
+
+        deinit { notify_cancel(token) }
+
+        private static func register(pid: Int32, start: timeval) -> Int32? {
+            let key = "user.uid.\(getuid()).vphone.memory.\(pid).\(start.tv_sec).\(start.tv_usec)"
+            var token: Int32 = NOTIFY_TOKEN_INVALID
+            return notify_register_check(key, &token) == NOTIFY_STATUS_OK ? token : nil
+        }
+
+        fileprivate static func read(pid: Int32, start: timeval) -> UInt64? {
+            guard let token = register(pid: pid, start: start) else { return nil }
+            defer { notify_cancel(token) }
+            var bytes: UInt64 = 0
+            guard notify_get_state(token, &bytes) == NOTIFY_STATUS_OK, bytes > 0 else { return nil }
+            return bytes
+        }
+    }
+
     private struct AdmissionState: Codable {
         var entries: [VPhoneHostLimits.RunningVM]
     }
@@ -346,16 +382,41 @@ public enum VPhoneHostAdmission {
                 registered.append(entry)
                 running.append(entry)
             } else if !isPending(pid: process.pid, userDataRoot: userDataRoot) {
-                // An unregistered VM may have started without the current per-VM cap.
-                var bytes: UInt64 = 0
-                if limits.maxTotalMemoryMB > 0 {
-                    let manifest = try VPhoneVirtualMachineManifest.load(from: URL(fileURLWithPath: process.configPath))
-                    bytes = max(manifest.memorySize, VZVirtualMachineConfiguration.minimumAllowedMemorySize)
-                }
+                let bytes = limits.maxTotalMemoryMB > 0
+                    ? try runningMemory(pid: process.pid, configPath: process.configPath)
+                    : 0
                 running.append(.init(pid: process.pid, configPath: process.configPath, effectiveMemoryBytes: bytes))
             }
         }
         return (running, registered)
+    }
+
+    private static func processStart(_ pid: Int32) -> timeval? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return timeval(tv_sec: Int(info.pbi_start_tvsec), tv_usec: Int32(info.pbi_start_tvusec))
+    }
+
+    static func runningMemory(pid: Int32, configPath: String) throws -> UInt64 {
+        let unknown = VPhoneHostLimitsError.unknownRunningMemory(pid: pid, configPath: configPath)
+        guard let start = processStart(pid) else { throw unknown }
+        if let bytes = MemoryAllocation.read(pid: pid, start: start) { return bytes }
+
+        // Older unlimited VMs did not publish an allocation. Their manifest is
+        // usable only if it still predates the process. Inspect the same inode
+        // that supplied the data, including its change time in case mtime was preserved.
+        guard let handle = FileHandle(forReadingAtPath: configPath) else { throw unknown }
+        defer { try? handle.close() }
+        struct Memory: Decodable { let memorySize: UInt64 }
+        guard let data = try? handle.readToEnd(),
+              let memory = try? PropertyListDecoder().decode(Memory.self, from: data) else { throw unknown }
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0,
+              [info.st_ctimespec, info.st_mtimespec].allSatisfy({
+                  ($0.tv_sec, $0.tv_nsec) < (start.tv_sec, Int(start.tv_usec) * 1000)
+              }) else { throw unknown }
+        return max(memory.memorySize, VZVirtualMachineConfiguration.minimumAllowedMemorySize)
     }
 
     // A contender holds this lock until its admission finishes. Process exit releases

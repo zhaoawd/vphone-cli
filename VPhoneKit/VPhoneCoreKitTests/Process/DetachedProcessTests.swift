@@ -118,6 +118,29 @@ struct DetachedProcessTests {
     }
 
     @Test
+    func `a detached child retains the machine lock after the parent closes its copy`() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = directory.appendingPathComponent("console.log")
+        try Data("first boot\n".utf8).write(to: log)
+        let pid: pid_t
+        do {
+            let lock = try VPhoneMachineLaunchLock(directory: directory)
+            #expect(throws: POSIXError.self) { try VPhoneMachineLaunchLock(directory: directory) }
+            pid = try VPhoneDetachedProcess.spawn(
+                executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"],
+                logFile: log, disclaim: false, launchLock: lock,
+            )
+        }
+        #expect(throws: POSIXError.self) { try VPhoneMachineLaunchLock(directory: directory) }
+        #expect(kill(pid, SIGKILL) == 0)
+        _ = try Self.waitForStatus(pid)
+        #expect(try String(contentsOf: log, encoding: .utf8) == "first boot\n")
+        _ = try VPhoneMachineLaunchLock(directory: directory)
+    }
+
+    @Test
     func `spawn throws for a missing executable and an unwritable log, leaving no child`() throws {
         let log = try Self.makeLog()
         defer { try? FileManager.default.removeItem(at: log) }

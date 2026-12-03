@@ -3,7 +3,7 @@
 # Baseline-vs-branch comparison of Launchpad's start path.
 # Usage: run-launchpad-baseline.sh <vm-name> <main-worktree-dir>
 # <main-worktree-dir> is a checkout of origin/main. <vm-name> is an existing,
-# stopped VM in the default library. The branch under test is the worktree this
+# stopped VM in VPHONE_LIBRARY_ROOT or the default library. The branch under test is the worktree this
 # script lives in. For each build it builds the Launchpad and VPhone schemes,
 # allows the VM binary through AMFI (sudo -n, per CDHash), then runs
 # `vm start --wait`, `vm log`, `vm stop`, checks the responsible process of the
@@ -30,6 +30,7 @@ main_dir="${2:A}"
 head_dir="$(cd "${0:a:h}/../../.." && pwd)"
 [[ -d "$main_dir/VPhoneLaunchpad" ]] || { print -u2 "not a checkout: $main_dir"; exit 2; }
 library="${VPHONE_LIBRARY_ROOT:-$HOME/.vphone/machines}"
+library=${library:A}
 vmdir="$library/$name"
 [[ -d "$vmdir" ]] || { print -u2 "no VM '$name' in $library"; exit 2; }
 config="$vmdir/config.plist"
@@ -41,8 +42,35 @@ origin_sha="$(git -C "$head_dir" rev-parse origin/main 2>/dev/null)" || {
 }
 products=".build/XcodeBundle/Build/Products/Debug"
 
-vm_up() { pgrep -f "vphone-vm --config $config" >/dev/null 2>&1; }
+# vm launch sets vphone-vm's cwd to the selected library's machine directory.
+# Return 1 only for a verified absence, 2 for an incomplete or ambiguous lookup.
+machine_pid() {
+    local pids pid cwd found="" rc=0
+    pids=$(/usr/bin/pgrep -u "$UID" -x vphone-vm) || rc=$?
+    case $rc in 1) return 1 ;; 0) ;; *) return 2 ;; esac
+    [[ -n "$pids" ]] || return 2
+    for pid in ${(f)pids}; do
+        cwd=$(/usr/sbin/lsof -n -P -a -p "$pid" -d cwd -Fn) || return 2
+        [[ "$cwd" == *$'\nn/'* ]] || return 2
+        [[ "${cwd##*$'\nn'}" == "${vmdir:A}" ]] || continue
+        [[ -z "$found" ]] || return 2
+        found=$pid
+    done
+    [[ -n "$found" ]] || return 1
+    print -r -- "$found"
+}
+vm_up() { machine_pid >/dev/null || [[ $? != 1 ]]; }
 vm_gone() { vm_up && print 0 || print 1; }
+launchpad_pids() {
+    local rows
+    rows=$(ps -axww -o pid=,comm=) || return 2
+    [[ -n "$rows" ]] || return 2
+    EXPECTED_EXE="${1:-}" awk '{
+        pid=$1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
+        if ($0 ~ /\/vphone-launchpad\.app\/Contents\/MacOS\/vphone-launchpad$/ &&
+            (ENVIRON["EXPECTED_EXE"] == "" || $0 == ENVIRON["EXPECTED_EXE"])) print pid
+    }' <<< "$rows"
+}
 
 # ---- guard 2: destructive opt-in -------------------------------------------
 if [[ "${VPHONE_LIVE_DESTRUCTIVE:-}" != "$name" ]]; then
@@ -64,7 +92,7 @@ fi
 
 # ---- guard 3: refuse if the VM is already running (opt-in is for a stopped VM) -
 if vm_up; then
-    print -u2 "VM '$name' is already running; stop it first"
+    print -u2 "cannot confirm that VM '$name' is stopped in $library"
     exit 2
 fi
 
@@ -74,13 +102,39 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/lp-baseline.XXXXXX")"
 cat > "$work/rpid.c" <<'C'
 #include <dlfcn.h>
 #include <errno.h>
+#include <libproc.h>
+#include <mach/mach.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 /* rpid <pid> [symbol]: prints the responsible pid of <pid>. Exits non-zero for
    a bad or nonexistent pid, an unresolved symbol, or an answer <= 0. */
 int main(int argc, char **argv) {
+    if (argc >= 3 && (!strcmp(argv[1], "identity") || !strcmp(argv[1], "quit") || !strcmp(argv[1], "stop"))) {
+        char *end;
+        pid_t pid = (pid_t)strtol(argv[2], &end, 10);
+        if (*end || pid <= 0) return 64;
+        audit_token_t token;
+        if (strcmp(argv[1], "identity")) {
+            if (argc != 4) return 64;
+            // Bind the final signal to this kernel process generation before checking its start time.
+            mach_port_t task = MACH_PORT_NULL;
+            mach_msg_type_number_t count = TASK_AUDIT_TOKEN_COUNT;
+            if (task_name_for_pid(mach_task_self(), pid, &task) != KERN_SUCCESS) return 1;
+            kern_return_t kr = task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&token, &count);
+            mach_port_deallocate(mach_task_self(), task);
+            if (kr != KERN_SUCCESS || count != TASK_AUDIT_TOKEN_COUNT) return 1;
+        }
+        struct proc_bsdinfo info;
+        if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info)) return 1;
+        char identity[80];
+        snprintf(identity, sizeof(identity), "%d:%llu:%llu", pid, info.pbi_start_tvsec, info.pbi_start_tvusec);
+        if (!strcmp(argv[1], "identity")) { puts(identity); return 0; }
+        if (strcmp(identity, argv[3])) return 1;
+        return proc_signal_with_audittoken(&token, !strcmp(argv[1], "quit") ? SIGTERM : SIGINT) == 0 ? 0 : 1;
+    }
     if (argc < 2 || argc > 3) return 64;
     char *end;
     long pid = strtol(argv[1], &end, 10);
@@ -108,32 +162,69 @@ responsible() {
 
 # ---- results ------------------------------------------------------------------
 typeset -A res
-launched_app_pids=()   # Launchpad app pids this run started (signal only these)
-vm_started=0           # set once this run starts the VM; gates VM teardown
-cleanup() {
-    set +e
-    # Stop only a VM that this run started and that is still up (a `vm stop`
-    # would start the app again), then quit only the apps this run launched.
-    if (( vm_started )) && vm_up; then
-        for d in "$main_dir" "$head_dir"; do
-            "$d/$products/vphone-launchpad.app/Contents/MacOS/vphone-launchpad-cli" vm stop "$name" >/dev/null 2>&1 || true
-        done
-    fi
-    for p in $launched_app_pids; do kill "$p" 2>/dev/null || true; done
-    if (( vm_started )); then
-        pkill -f "vphone-cli vm launch $name( |\$)" 2>/dev/null || true
-        pkill -f "vphone-vm --config $config" 2>/dev/null || true
-    fi
-    /bin/rm -rf "$work" || true
+typeset -A launched_apps
+owned_vm=""
+detach_output=""
+record_vm() {
+    local pid parent exe expected_parent=${1:-}
+    pid=$(machine_pid) || return 1
+    parent=$(ps -p "$pid" -o ppid=) || return 1
+    parent=${parent// /}
+    exe=$(ps -p "$parent" -o comm=) || return 1
+    [[ "$exe" == */vphone-cli && ( -z "$expected_parent" || "$parent" == "$expected_parent" ) ]] || return 1
+    owned_vm=$("$rpid_tool" identity "$pid") || return 1
+    print -r -- "$parent"
 }
+record_detached_vm() {
+    local pid
+    [[ -n "$detach_output" && -r "$detach_output" ]] || return 1
+    pid=$(sed -nE 's/^pid[: ]+([0-9]+)$/\1/p' "$detach_output")
+    [[ "$pid" == <-> ]] || return 1
+    record_vm "$pid"
+}
+owns_vm() {
+    local pid
+    [[ -n "$owned_vm" ]] && pid=$(machine_pid) &&
+        [[ "$("$rpid_tool" identity "$pid")" == "$owned_vm" ]]
+}
+record_app() {
+    local exe=$1 log=$2 pid identity
+    (( ${#launched_apps} == 0 )) || return 0
+    grep -Fq -- 'starting vphone-launchpad' "$log" || return 0
+    pid=$(launchpad_pids "$exe") || return 1
+    [[ -n "$pid" ]] || return 0
+    [[ "$pid" == <-> ]] && identity=$("$rpid_tool" identity "$pid") &&
+        [[ "$(ps -p "$pid" -o comm=)" == "$exe" ]] || return 1
+    launched_apps[$pid]="$identity"
+}
+quit_app() {
+    local pid=$1
+    "$rpid_tool" quit "$pid" "${launched_apps[$pid]}" || print -u2 "Launchpad process $pid exited or could not be verified"
+    unset "launched_apps[$pid]"
+}
+cleanup() (
+    set +e
+    if [[ -z "$owned_vm" && -n "$detach_output" ]]; then record_detached_vm >/dev/null; fi
+    if owns_vm; then
+        "$rpid_tool" stop "${owned_vm%%:*}" "$owned_vm" || print -u2 "cannot stop the recorded VM process"
+    elif [[ $? == 2 ]]; then
+        print -u2 "could not verify the recorded VM for cleanup: $vmdir"
+    fi
+    for p in ${(k)launched_apps}; do quit_app "$p"; done
+    /bin/rm -rf "$work" || true
+)
 # ---- guard 4: install cleanup only now that the guard has passed ------------
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+(( rpid_ok )) || { cat "$work/rpid-build.txt" >&2; exit 2; }
 
 # ---- guard 5: app scoping — refuse if a Launchpad app from a build path is
 # already running (never signal an operator's already-running app). --------------
 for d in "$main_dir" "$head_dir"; do
     gapp="$d/$products/vphone-launchpad.app/Contents/MacOS/vphone-launchpad"
-    grun="$(pgrep -f -- "$gapp\$" 2>/dev/null)" || true
+    grun=$(launchpad_pids "$gapp") || { print -u2 "cannot enumerate Launchpad processes"; exit 2; }
     if [[ -n "$grun" ]]; then
         print -u2 "refusing: a Launchpad app from the build path is already running (pid ${grun%%$'\n'*}): $gapp"
         print -u2 "quit it first; this run signals only the apps it launches itself."
@@ -154,15 +245,10 @@ run_build() {
     local cli="$d/$products/vphone-launchpad.app/Contents/MacOS/vphone-launchpad-cli"
     local bundle="$d/$products/VPhone.bundle/Contents/MacOS"
 
-    if vm_up; then check $build "VM stopped before run" 0 "a vphone-vm for $name is already running"; return; fi
+    if vm_up; then check $build "VM stopped before run" 0 "cannot verify that $vmdir is stopped"; return; fi
     # The CLI drives whichever Launchpad owns the one control socket, so an app
     # from another build would be measured instead of this one.
     local app_exe="$d/$products/vphone-launchpad.app/Contents/MacOS/vphone-launchpad" other
-    other="$(pgrep -fl 'vphone-launchpad.app/Contents/MacOS/vphone-launchpad$' | grep -v -F -- "$app_exe" || true)"
-    if [[ -n "$other" ]]; then
-        check $build "no other Launchpad app running" 0 "quit it first: ${other%%$'\n'*}"
-        return
-    fi
 
     local brc=0
     /usr/bin/xcodebuild -workspace "$d/VPhone.xcworkspace" -scheme VPhone -configuration Debug \
@@ -181,16 +267,20 @@ run_build() {
     check $build "AMFI allow" $(( arc == 0 )) "$work/$build-allow.txt"
 
     # vm start --wait, in the background so the cli's own responsible pid can be sampled.
-    vm_started=1
-    "$cli" vm start "$name" --wait >"$work/$build-start.out" 2>"$work/$build-start.err" &
+    if vm_up || ! other=$(launchpad_pids) || [[ -n "$other" ]]; then
+        check $build "VM and Launchpad stopped before start" 0 "cannot verify a clean start"
+        return
+    fi
+    owned_vm=""
+    detach_output=""
+    "$cli" vm start "$name" --root "$library" --wait >"$work/$build-start.out" 2>"$work/$build-start.err" &
     local cpid=$! child="" i=0 cli_resp=""
     while (( i < 120 )) && [[ -z "$child" ]]; do
-        # The launcher's own command line also contains the pattern; take the
-        # process whose executable is vphone-cli.
-        child=""
-        for p in $(pgrep -f "vphone-cli vm launch $name"); do
-            [[ "$(ps -p $p -o comm= 2>/dev/null)" == */vphone-cli ]] && { child=$p; break; }
-        done
+        record_app "$app_exe" "$work/$build-start.err" || check $build "identify launched app" 0 "process lookup failed"
+        if grep -Fq -- "launched $name; console log: " "$work/$build-start.err" && record_vm > "$work/$build-parent"; then
+            child=$(<"$work/$build-parent")
+        fi
+        [[ -n "$child" ]] || kill -0 "$cpid" 2>/dev/null || break
         [[ -n "$child" ]] || { sleep 1; (( i += 1 )) }
     done
     if [[ -n "$child" && -n "$(ps -p $cpid -o pid= 2>/dev/null)" ]]; then
@@ -204,12 +294,11 @@ run_build() {
 
     # Record the Launchpad app this run started so only it (never an operator's
     # app) is ever signalled, here and in cleanup.
-    local -a my_app_pids
-    my_app_pids=(${(f)"$(pgrep -f -- "$app_exe\$" 2>/dev/null || true)"})
-    launched_app_pids+=($my_app_pids)
+    record_app "$app_exe" "$work/$build-start.err" || check $build "identify launched app" 0 "process lookup failed"
+    local -a my_app_pids=(${(k)launched_apps})
 
     if [[ -z "$child" ]]; then
-        check $build "spawned vphone-cli found" 0 "pgrep \"vphone-cli vm launch $name\" found nothing"
+        check $build "spawned vphone-cli found" 0 "no vphone-cli parent found for $config"
     elif (( lookup_ok != 0 )); then
         check $build "responsible-pid lookup" 0 "lookup failed: $(tail -1 "$work/rpid-err.txt" 2>/dev/null)"
         res[$build.lookup]=failed
@@ -217,7 +306,7 @@ run_build() {
         local shell_resp=""
         shell_resp="$(responsible $$)" || shell_resp=""
         # Launchpad is the app (which spawns the launcher) and the cli driving it.
-        local forbidden=" $$ $cpid ${cli_resp} ${shell_resp} $(pgrep -f -- "$app_exe\$" 2>/dev/null | tr '\n' ' ' || true)"
+        local forbidden=" $$ $cpid ${cli_resp} ${shell_resp} ${(j: :)my_app_pids} "
         local kind=other
         (( child_resp == child )) && kind=self
         res[$build.kind]=$kind
@@ -229,7 +318,7 @@ run_build() {
     fi
 
     res[$build.log]=0
-    "$cli" vm log "$name" >"$work/$build-log.out" 2>"$work/$build-log.err" || res[$build.log]=$?
+    "$cli" vm log "$name" --root "$library" >"$work/$build-log.out" 2>"$work/$build-log.err" || res[$build.log]=$?
     res[$build.logpath]="$(plutil -extract path raw -o - "$work/$build-log.out" 2>/dev/null)" || res[$build.logpath]=""
     check $build "vm log exits 0" $(( res[$build.log] == 0 )) "exit ${res[$build.log]} ${res[$build.logpath]}"
     local nonempty=0
@@ -237,17 +326,23 @@ run_build() {
     check $build "console log non-empty" $nonempty "${res[$build.logpath]}"
 
     res[$build.stop]=0
-    "$cli" vm stop "$name" >"$work/$build-stop.out" 2>"$work/$build-stop.err" || res[$build.stop]=$?
+    if owns_vm; then
+        "$cli" vm stop "$name" --root "$library" >"$work/$build-stop.out" 2>"$work/$build-stop.err" || res[$build.stop]=$?
+    else
+        res[$build.stop]=1
+    fi
     check $build "vm stop exits 0" $(( res[$build.stop] == 0 )) "exit ${res[$build.stop]}"
     i=0; while vm_up && (( i < 60 )); do sleep 1; (( i += 1 )); done
     check $build "no VM left after stop" $(vm_gone)
 
     # vm launch --detach (branch only): responsible process is the invoking shell's.
-    if "$bundle/vphone-cli" vm launch --help 2>&1 | grep -q -- --detach; then
+    if ! vm_up && "$bundle/vphone-cli" vm launch --help 2>&1 | grep -q -- --detach; then
         local dx=0
-        "$bundle/vphone-cli" vm launch "$name" --detach >"$work/$build-detach.out" 2>"$work/$build-detach.err" || dx=$?
-        local dpid
-        dpid="$(sed -n 's/^pid[: ]*\([0-9][0-9]*\).*/\1/p' "$work/$build-detach.out" | head -1)"
+        owned_vm=""
+        detach_output="$work/$build-detach.out"
+        "$bundle/vphone-cli" vm launch "$name" -l "$library" --detach >"$detach_output" 2>"$work/$build-detach.err" || dx=$?
+        local dpid=""
+        if record_detached_vm > "$work/$build-parent"; then dpid=$(<"$work/$build-parent"); fi
         local dresp="" dok=0 shell_resp2=""
         dresp="$(responsible "${dpid:-0}")" || dok=$?
         shell_resp2="$(responsible $$)" || shell_resp2=""
@@ -256,13 +351,14 @@ run_build() {
         else
             check $build "--detach responsible process is the invoking shell's" 0 "exit $dx pid ${dpid:-?} responsible ${dresp:-?} shell's ${shell_resp2:-?}"
         fi
-        "$bundle/vphone-cli" vm stop "$name" >/dev/null 2>&1 || true
+        if owns_vm; then "$bundle/vphone-cli" vm stop "$name" -l "$library" >/dev/null 2>&1 || true; fi
         i=0; while vm_up && (( i < 60 )); do sleep 1; (( i += 1 )); done
         check $build "no VM left after --detach stop" $(vm_gone)
+        if ! vm_up; then detach_output=""; owned_vm=""; fi
     fi
 
     # Quit only the Launchpad this run started so the next build's app owns the socket.
-    for p in $my_app_pids; do kill "$p" 2>/dev/null || true; done
+    for p in ${(k)launched_apps}; do quit_app "$p"; done
     sleep 2
 
     local t trc

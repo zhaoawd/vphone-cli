@@ -25,7 +25,7 @@ PV=3 のゲストは入れ子にできません。別の macOS 仮想マシン�
 vphone-cli vm launch <name>
 ```
 
-`--detach` を付けると、vphoned が応答した時点でターミナルが戻ります。仮想マシンの出力は `~/Library/Logs/vphone-launchpad/<name>.log`（デフォルトの `~/.vphone/machines` や `VPHONE_LIBRARY_ROOT` ではなく Host Setup で選んだライブラリにある仮想マシンでは `<name>-<digest>.log` になり、その仮想マシンの以前の `<name>.log` は Launchpad が初めて必要としたときに自動的に新しい名前へ移されます）に書き込まれます。仮想マシンが終了・パニックした場合、または `--timeout` 以内に応答しない場合、コマンドは 1 で終了します。パニックやタイムアウトになった仮想マシンは、`vphone-cli vm stop <name>` を実行するまで動作し続けます。
+`--detach` を付けると、vphoned が応答した時点でターミナルに戻ります。仮想マシンの出力は `~/Library/Logs/vphone-launchpad/<name>.log` に書き込まれます。デフォルトのライブラリは `VPHONE_LIBRARY_ROOT` で指定し、未設定時は `~/.vphone/machines` です。他のライブラリでは `<name>-<digest>.log` を使います。Host Setup で選んだライブラリについては、新しい名前のファイルがなく、デフォルトのライブラリに同名の仮想マシンがないことを Launchpad が確認できた場合に限り、古い `<name>.log` を移動します。仮想マシンが終了した場合、パニックが発生した場合、または `--timeout` 以内に応答しない場合、コマンドは 1 で終了します。パニックやタイムアウトの後も仮想マシンは動作します。表示された停止コマンドで該当するライブラリの仮想マシンを停止できます。
 
 ## 「Press home to continue」で止まる
 

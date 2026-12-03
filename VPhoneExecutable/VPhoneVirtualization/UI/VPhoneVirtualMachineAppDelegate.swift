@@ -6,6 +6,7 @@ import VPhoneCoreKit
 class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
     private let command: VPhoneBootCommand
     private var hasHostAdmission = false
+    private var memoryAllocation: VPhoneHostAdmission.MemoryAllocation?
     private var vm: VPhoneVirtualMachine?
     private var control: VPhoneGuestControl?
     private var windowController: VPhoneVirtualMachineWindowController?
@@ -121,6 +122,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
 
         let vm = try VPhoneVirtualMachine(options: options)
         self.vm = vm
+        memoryAllocation = VPhoneHostAdmission.MemoryAllocation(bytes: vm.memorySize)
 
         try await vm.start(forceDFU: command.dfu)
 

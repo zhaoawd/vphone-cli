@@ -271,7 +271,7 @@ launch c3 --timeout 1
 check "exit 1" eq "$(rc_of c3)" 1
 check "stderr: did not answer within 1s" has "$work/c3.err" "vphoned did not answer within 1s; \`$name\` is still running (pid "
 check "stderr: names the log" has "$work/c3.err" "$log"
-check "stderr: stop hint" has "$work/c3.err" "vphone-cli vm stop $name"
+check "stderr: default-library stop hint" grep -Fxq -- "stop it with \`vphone-cli vm stop $name\`" "$work/c3.err"
 check "stdout has no vphoned answered" eq "$(grep -c 'vphoned answered' "$work/c3.out")" 0
 check "VM is alive" test -n "$(vm_pids)"
 check "stop" stop_vm
@@ -350,7 +350,7 @@ wait $first 2>/dev/null || true
 check "exit 1" eq "$(rc_of c6b)" 1
 check "stderr: had a kernel panic" has "$work/c6b.err" "\`$name\` had a kernel panic; it is still running (pid "
 check "stderr: names the log" has "$work/c6b.err" "log: $log"
-check "stderr: stop hint" has "$work/c6b.err" "vphone-cli vm stop $name"
+check "stderr: default-library stop hint" grep -Fxq -- "stop it with \`vphone-cli vm stop $name\`" "$work/c6b.err"
 check "stdout has no vphoned answered" eq "$(grep -c 'vphoned answered' "$work/c6b.out")" 0
 check "VM is alive" test -n "$(vm_pids)"
 check "stop" stop_vm

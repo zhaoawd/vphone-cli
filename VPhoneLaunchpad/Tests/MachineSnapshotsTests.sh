@@ -5,11 +5,12 @@ launchpad="${0:a:h:h}"
 temporary="$(/usr/bin/mktemp -d)"
 trap '/bin/rm -rf "$temporary"' EXIT
 
-# The child process calls the kit's spawn; build just that file as the module.
+# Build the detached spawn and its optional directory lock as the kit module.
 /usr/bin/xcrun swiftc -swift-version 6 -strict-concurrency=complete \
     -parse-as-library -module-name VPhoneCoreKit \
     -emit-module -emit-module-path "$temporary/VPhoneCoreKit.swiftmodule" \
-    -emit-object -o "$temporary/VPhoneCoreKit.o" \
+    -whole-module-optimization -emit-object -o "$temporary/VPhoneCoreKit.o" \
+    "${launchpad:h}/VPhoneKit/VPhoneCoreKit/Process/VPhoneMachineLaunchLock.swift" \
     "${launchpad:h}/VPhoneKit/VPhoneCoreKit/Process/VPhoneDetachedProcess.swift"
 
 /usr/bin/xcrun swiftc -swift-version 6 -strict-concurrency=complete \

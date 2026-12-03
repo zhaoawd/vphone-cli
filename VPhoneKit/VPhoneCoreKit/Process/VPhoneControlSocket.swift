@@ -6,7 +6,18 @@ import Foundation
 /// `vm network` drives the NIC through it.
 public enum VPhoneControlSocket {
     public static func ping(socketPath: String) -> Bool {
-        send(["t": "ping", "screen": false], socketPath: socketPath)?["ok"] as? Bool == true
+        ping(socketPath: socketPath, within: nil)
+    }
+
+    /// Connect, send and receive one complete reply in at most two seconds,
+    /// shortened to the remaining wait budget when one is supplied.
+    public static func ping(socketPath: String, within remaining: TimeInterval?) -> Bool {
+        let seconds = min(remaining ?? 2, 2)
+        guard seconds > 0 else { return false }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+        let reply = send(["t": "ping", "screen": false], socketPath: socketPath,
+                         timeout: 2, maximumReply: 1 << 20, deadline: deadline)
+        return ContinuousClock.now < deadline && reply?["ok"] as? Bool == true
     }
 
     /// One request, one reply line. Nil when the socket is not there or the
@@ -18,7 +29,17 @@ public enum VPhoneControlSocket {
         timeout seconds: Int = 2,
         maximumReply: Int = 1 << 20,
     ) -> [String: Any]? {
-        guard case let .success(fd) = VPhoneUnixSocket.connect(to: socketPath) else { return nil }
+        send(request, socketPath: socketPath, timeout: seconds, maximumReply: maximumReply, deadline: nil)
+    }
+
+    private static func send(
+        _ request: [String: Any],
+        socketPath: String,
+        timeout seconds: Int,
+        maximumReply: Int,
+        deadline: ContinuousClock.Instant?,
+    ) -> [String: Any]? {
+        guard case let .success(fd) = VPhoneUnixSocket.connect(to: socketPath, deadline: deadline) else { return nil }
         defer { close(fd) }
 
         var timeout = timeval(tv_sec: seconds, tv_usec: 0)
@@ -31,6 +52,7 @@ public enum VPhoneControlSocket {
         }
         guard var request = try? JSONSerialization.data(withJSONObject: request) else { return nil }
         request.append(0x0A)
+        if let deadline, !VPhoneUnixSocket.wait(for: fd, events: Int16(POLLOUT), until: deadline) { return nil }
         let written = request.withUnsafeBytes { bytes in
             Darwin.write(fd, bytes.baseAddress, bytes.count)
         }
@@ -39,6 +61,7 @@ public enum VPhoneControlSocket {
         var reply = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while reply.count < maximumReply {
+            if let deadline, !VPhoneUnixSocket.wait(for: fd, events: Int16(POLLIN), until: deadline) { return nil }
             let count = buffer.withUnsafeMutableBytes { bytes in
                 Darwin.read(fd, bytes.baseAddress, bytes.count)
             }

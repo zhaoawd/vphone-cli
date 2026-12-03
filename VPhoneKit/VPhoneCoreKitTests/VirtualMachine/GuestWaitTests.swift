@@ -72,6 +72,24 @@ struct GuestWaitTests {
         #expect(pings == 3)
     }
 
+    @Test func `a late reply times out and a timely reply uses its arrival time`() {
+        let clock = Clock()
+        let delayedReply = { clock.sleep(1.5); return true }
+        #expect(run(budget: .seconds(1), clock: clock, ping: delayedReply) == .timedOut)
+        #expect(run(budget: .seconds(2), clock: clock, ping: delayedReply) == .answered(1))
+    }
+
+    @Test func `the last sleep is bounded and an exit during it is reported`() {
+        let clock = Clock()
+        let started = clock.now()
+        let outcome = run(budget: .seconds(1), pollInterval: 2, clock: clock, ping: {
+            clock.sleep(0.5)
+            return false
+        }, exited: { clock.now().timeIntervalSince(started) >= 1 })
+        #expect(outcome == .exited)
+        #expect(clock.now().timeIntervalSince(started) == 1)
+    }
+
     @Test func `an attempts budget answers on the nth attempt`() {
         var pings = 0
         let outcome = run(budget: .attempts(5), pollInterval: 2, ping: {
