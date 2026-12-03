@@ -1272,22 +1272,45 @@ extension GuestMemoryTests {
         expect(parseJSONPID("\"1\"") == nil, "parsePID rejects string")
         expect(parseJSONPID("null") == nil, "parsePID rejects null")
 
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "Foo", found: "Foo"),
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "Foo", foundRawBytes: Data("Foo".utf8)),
                "process name exact match")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "Foo", found: "FooHelper"),
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "Foo", foundRawBytes: Data("FooHelper".utf8)),
                "process name rejects longer prefix-matching process")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "FooHelper", found: "Foo"),
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "FooHelper", foundRawBytes: Data("Foo".utf8)),
                "process name rejects shorter prefix-matching process")
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "com.apple.WebKit.WebContent", found: "com.apple.WebKit"),
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "com.apple.WebKit.WebContent", foundRawBytes: Data("com.apple.WebKit".utf8)),
                "process name matches after 16-byte p_comm truncation")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "com.apple.WebKit.WebContent", found: "com.apple.WebKi"),
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "com.apple.WebKit.WebContent", foundRawBytes: Data("com.apple.WebKi".utf8)),
                "process name rejects 15-byte mismatch")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "SpringBoard", found: ""),
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "SpringBoard", foundRawBytes: Data()),
                "process name rejects unreadable empty p_comm when expectedName provided")
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: nil, found: ""),
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: nil, foundRawBytes: Data()),
                "process name allows empty p_comm when expectedName omitted")
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "", found: ""),
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "", foundRawBytes: Data()),
                "process name allows empty p_comm when expectedName empty")
+
+        // Mid-UTF-8 truncation at byte 16: icli decodes invalid UTF-8 as Latin-1,
+        // while two distinct processes truncated mid-character must never collide on U+FFFD.
+        let cutZhong2 = Data("aaaaaaaaaaaaaa中".utf8.prefix(16)) // [a x 14, 0xE4, 0xB8]
+        let cutWen2 = Data("aaaaaaaaaaaaaa文".utf8.prefix(16))   // [a x 14, 0xE6, 0x96]
+        let cutZhong1 = Data("aaaaaaaaaaaaaaa中".utf8.prefix(16)) // [a x 15, 0xE4]
+        let cutWen1 = Data("aaaaaaaaaaaaaaa文".utf8.prefix(16))   // [a x 15, 0xE6]
+        let icliZhong2 = String(bytes: cutZhong2, encoding: .isoLatin1)!
+        let icliZhong1 = String(bytes: cutZhong1, encoding: .isoLatin1)!
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: icliZhong2, foundRawBytes: cutZhong2),
+               "icli Latin-1 fallback matches identical 2-byte-cut raw p_comm")
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: icliZhong1, foundRawBytes: cutZhong1),
+               "icli Latin-1 fallback matches identical 1-byte-cut raw p_comm")
+        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "aaaaaaaaaaaaaa中", foundRawBytes: cutZhong2),
+               "full UTF-8 name matches 2-byte-cut raw p_comm")
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "aaaaaaaaaaaaaa中", foundRawBytes: cutWen2),
+               "distinct 2-byte-cut UTF-8 prefixes do not collide on U+FFFD")
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "aaaaaaaaaaaaaaa中", foundRawBytes: cutWen1),
+               "distinct 1-byte-cut UTF-8 prefixes do not collide on U+FFFD")
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: icliZhong2, foundRawBytes: cutWen2),
+               "icli Latin-1 fallback does not match a different truncated process")
+        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: icliZhong1, foundRawBytes: cutWen1),
+               "icli Latin-1 fallback (1-byte cut) does not match a different truncated process")
 
         // Resume failure while the underlying VM stays paused must sync outer
         // paused state and allow a subsequent manual resume retry.
@@ -1314,7 +1337,8 @@ extension GuestMemoryTests {
                 }
             },
         ) { 7 }
-        expect(value == 7 && resumeFailure != nil, "saved dump returned with resumeFailure")
+        expect(value == 7 && resumeFailure?.contains("still paused") == true && resumeFailure?.contains("Try Resume Guest") == true,
+               "saved dump returned with still-paused advice when VM remains paused")
         expect(resumeCalls == 2, "resume tried twice")
         expect(outerPaused && notifications == 1 && resumedNotifications == 0,
                "outer paused state synced and UI notified when still paused")
@@ -1342,14 +1366,16 @@ extension GuestMemoryTests {
                 onStillPaused: { _ in failedDumpPaused = true },
             ) { () -> Int in throw TestError.dumpFailed }
             expect(false, "failed dump + failed resume throws VPhoneGuestStillPaused")
-        } catch is VPhoneGuestStillPaused {
-            expect(failedDumpPaused, "failed dump + failed resume still syncs outer paused state")
+        } catch let error as VPhoneGuestStillPaused {
+            expect(failedDumpPaused && error.localizedDescription.contains("Try Resume Guest"),
+                   "failed dump + failed resume still syncs outer paused state and advises Resume Guest")
         }
 
-        // If the underlying VM stopped instead of staying paused, do not mark paused.
+        // If the underlying VM stopped instead of staying paused:
+        // 1) Do not mark paused or advise Resume Guest on a saved dump.
         var stoppedSyncCalled = false
         var stoppedState: VZVirtualMachine.State = .running
-        _ = try await vphoneRunWithGuestPaused(
+        let (_, _, stoppedAdvice) = try await vphoneRunWithGuestPaused(
             state: { stoppedState },
             canPause: { true },
             pause: { stoppedState = .paused },
@@ -1362,5 +1388,37 @@ extension GuestMemoryTests {
             onStillPaused: { _ in stoppedSyncCalled = true },
         ) { 1 }
         expect(!stoppedSyncCalled, "stopped VM is not falsely marked paused")
+        expect(stoppedAdvice?.contains("stopped") == true
+               && stoppedAdvice?.contains("still paused") == false
+               && stoppedAdvice?.contains("Try Resume Guest") == false,
+               "stopped VM resume failure reports stopped state instead of still-paused advice")
+
+        // 2) On dump failure + stopped VM, throw VPhoneGuestResumeFailed (not VPhoneGuestStillPaused).
+        var stoppedFailSyncCalled = false
+        var stoppedFailState: VZVirtualMachine.State = .running
+        do {
+            _ = try await vphoneRunWithGuestPaused(
+                state: { stoppedFailState },
+                canPause: { true },
+                pause: { stoppedFailState = .paused },
+                resume: {
+                    stoppedFailState = .stopped
+                    throw TestError.transientResumeFailure
+                },
+                retryDelay: .zero,
+                onResumed: {},
+                onStillPaused: { _ in stoppedFailSyncCalled = true },
+            ) { () -> Int in throw TestError.dumpFailed }
+            expect(false, "failed dump + stopped VM throws VPhoneGuestResumeFailed")
+        } catch let error as VPhoneGuestResumeFailed {
+            expect(!stoppedFailSyncCalled
+                   && error.state == .stopped
+                   && error.localizedDescription.contains("stopped")
+                   && !error.localizedDescription.contains("still paused")
+                   && !error.localizedDescription.contains("Try Resume Guest"),
+                   "failed dump + stopped VM throws VPhoneGuestResumeFailed with accurate advice")
+        } catch is VPhoneGuestStillPaused {
+            expect(false, "failed dump + stopped VM must not throw VPhoneGuestStillPaused")
+        }
     }
 }

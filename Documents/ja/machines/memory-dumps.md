@@ -99,7 +99,7 @@ printf '%s\n' '{"t":"process.dump","pid":36,"name":"SpringBoard","path":"/Users/
 - 一時停止中はゲストの時計が止まります。ゲストが再び動き出すとすぐに、`vphone-vm` がゲストの時計を Mac の時刻に戻します。
 - 1 台のマシンについて、同時に保存できるダンプは 1 つです。
 
-カーネルと vCPU のコアには、Virtualization フレームワークがメモリコアを書き出せる macOS が必要です。macOS 27.2 は対応しています。対応していない macOS ではメニュー項目が使用できず、`memory.dump` はその旨を返します。物理メモリイメージとプロセス単位のダンプは、仮想マシンを実行する Virtualization のプロセスからゲストの RAM を読むため、System Integrity Protection のデバッグ制限をオフにしておく必要があります。これは [ホストの設定](../get-started/host-setup.md) ですでに求めている設定です。
+カーネルと vCPU のコアには、Virtualization フレームワークがメモリコアを書き出せる macOS が必要です。macOS 27.2 は対応しています。対応していない macOS では `"physical":true` を指定しない `memory.dump` がその旨を返しますが、物理 RAM マッピングに対応していればメニュー項目は引き続き使用でき、**物理メモリイメージ** が選択状態で固定されます（どちらの形式にも対応していない場合のみメニュー項目が無効になります）。物理メモリイメージとプロセス単位のダンプは、仮想マシンを実行する Virtualization のプロセスからゲストの RAM を読むため、System Integrity Protection のデバッグ制限をオフにしておく必要があります。これは [ホストの設定](../get-started/host-setup.md) ですでに求めている設定です。
 
 ダンプの作成方法と測定結果については、[`Research/Host/memory_dump.md`](../../../Research/Host/memory_dump.md) と [`Research/Host/process_memory_dump.md`](../../../Research/Host/process_memory_dump.md) をご覧ください。
 

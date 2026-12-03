@@ -304,6 +304,15 @@ jobs:
             -only-testing:FirmwarePatcherTests/TXMExecutableRemapTests \
             -only-testing:FirmwarePatcherTests/TXMMissingProfileTests
 
+      - name: Code signing tests
+        run: |
+          set -euo pipefail
+          xcodebuild -project VPhoneExecutable/VPhoneCommand/VPhoneCommand.xcodeproj -scheme VPhoneSignTests \
+            -configuration Debug -destination 'platform=macOS,arch=arm64' \
+            -resultBundlePath ci-results/VPhoneSign.xcresult \
+            -derivedDataPath .build/XcodeCommand \
+            -disableAutomaticPackageResolution -parallel-testing-enabled NO -jobs 4 test
+
       - name: Patch selection CLI tests
         run: |
           node Research/Integration/duo_m5_20261030/Regression/test-patch-selection-cli.mjs \

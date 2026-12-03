@@ -55,6 +55,7 @@ func vphoneRunWithGuestPaused<T: Sendable>(
     let result = await Task.detached(priority: .userInitiated) { Result { try body() } }.value
     let seconds = Date().timeIntervalSince(started)
     var resumeFailure: String?
+    var finalState: VZVirtualMachine.State?
     if wasRunning {
         for attempt in 1 ... 2 {
             do {
@@ -69,20 +70,38 @@ func vphoneRunWithGuestPaused<T: Sendable>(
         }
         if resumeFailure == nil {
             onResumed()
-        } else if state() == .paused {
-            onStillPaused(started)
+        } else {
+            let current = state()
+            finalState = current
+            if current == .paused {
+                onStillPaused(started)
+            }
         }
     }
     switch result {
     case let .success(value):
-        return (value, seconds, resumeFailure.map(VPhoneGuestStillPaused.advice))
+        let advice: String? = if let resumeFailure {
+            if finalState == .paused {
+                VPhoneGuestStillPaused.advice(resumeFailure)
+            } else {
+                VPhoneGuestResumeFailed.advice(resumeFailure, state: finalState)
+            }
+        } else {
+            nil
+        }
+        return (value, seconds, advice)
     case let .failure(error):
-        if let resumeFailure { throw VPhoneGuestStillPaused(dumpError: error, resumeError: resumeFailure) }
+        if let resumeFailure {
+            if finalState == .paused {
+                throw VPhoneGuestStillPaused(dumpError: error, resumeError: resumeFailure)
+            }
+            throw VPhoneGuestResumeFailed(dumpError: error, resumeError: resumeFailure, state: finalState)
+        }
         throw error
     }
 }
 
-/// A dump failed, and the guest could not be resumed afterwards either.
+/// A dump failed, and the guest could not be resumed afterwards and remains paused.
 struct VPhoneGuestStillPaused: LocalizedError, CustomStringConvertible {
     let dumpError: Error
     let resumeError: String
@@ -95,6 +114,45 @@ struct VPhoneGuestStillPaused: LocalizedError, CustomStringConvertible {
 
     static func advice(_ resumeError: String) -> String {
         "The guest could not be resumed (\(resumeError)) and is still paused. Try Resume Guest, or stop the VM and start it again."
+    }
+}
+
+/// A dump failed, and resuming the guest afterwards also failed with the VM no
+/// longer in `.paused` (for example `.stopped` or `.error`).
+struct VPhoneGuestResumeFailed: LocalizedError, CustomStringConvertible {
+    let dumpError: Error
+    let resumeError: String
+    let state: VZVirtualMachine.State?
+
+    var errorDescription: String? {
+        "\(dumpError.localizedDescription) \(Self.advice(resumeError, state: state))"
+    }
+
+    var description: String { errorDescription ?? "guest resume failed" }
+
+    static func advice(_ resumeError: String, state: VZVirtualMachine.State?) -> String {
+        if state == .running {
+            return "Virtualization reported an error while resuming the guest (\(resumeError)), though the guest is running."
+        }
+        let label = describe(state)
+        return "The guest could not be resumed (\(resumeError)) and is no longer running (\(label)). Start the VM again."
+    }
+
+    static func describe(_ state: VZVirtualMachine.State?) -> String {
+        switch state {
+        case .stopped: "stopped"
+        case .stopping: "stopping"
+        case .error: "error"
+        case .starting: "starting"
+        case .pausing: "pausing"
+        case .resuming: "resuming"
+        case .saving: "saving"
+        case .restoring: "restoring"
+        case .running: "running"
+        case .paused: "paused"
+        case nil: "unknown state"
+        @unknown default: "unknown state"
+        }
     }
 }
 
@@ -409,19 +467,26 @@ struct VPhoneProcessMemoryDump {
         return pid
     }
 
-    /// Truncates a process name to XNU `p_comm`'s byte limit.
-    static func truncatedProcessName(_ name: String) -> String {
-        String(decoding: name.utf8.prefix(processNameLimit), as: UTF8.self)
-    }
-
-    /// Returns whether `found` (`proc.p_comm`) matches an optional caller-supplied
-    /// `expectedName`. When `expectedName` is non-empty, an unreadable (empty)
-    /// `found` is rejected and both names are compared after truncating to
-    /// `processNameLimit` bytes.
-    static func matchesProcessName(expected expectedName: String?, found: String) -> Bool {
+    /// Returns whether raw `p_comm` bytes (`foundRawBytes`) match an optional
+    /// caller-supplied `expectedName`. Compares exact bytes (up to `MAXCOMLEN`
+    /// = 16 bytes) without lossy UTF-8 replacement decoding, so distinct
+    /// mid-character truncations cannot collide on U+FFFD, while still
+    /// accepting `icli_system_string`'s ISO-Latin-1 fallback when the kernel's
+    /// raw `p_comm` bytes are not valid UTF-8.
+    static func matchesProcessName(expected expectedName: String?, foundRawBytes: Data) -> Bool {
         guard let expectedName, !expectedName.isEmpty else { return true }
+        let found = foundRawBytes.prefix(processNameLimit)
         guard !found.isEmpty else { return false }
-        return truncatedProcessName(expectedName) == truncatedProcessName(found)
+        if Data(expectedName.utf8.prefix(processNameLimit)) == found {
+            return true
+        }
+        if String(bytes: found, encoding: .utf8) == nil,
+           let latin1 = expectedName.data(using: .isoLatin1),
+           latin1 == found
+        {
+            return true
+        }
+        return false
     }
 
     /// Room asked for before the guest is paused, when the process's size
@@ -513,7 +578,7 @@ struct VPhoneProcessMemoryDump {
             throw VPhoneGuestKernel.Failure.noProcess(pid)
         }
         // vphoned's name is p_comm, cut at 16 bytes (`MAXCOMLEN`).
-        if let expectedName, !Self.matchesProcessName(expected: expectedName, found: process.name) {
+        if let expectedName, !Self.matchesProcessName(expected: expectedName, foundRawBytes: process.rawName) {
             throw Failure.renamed(pid, expected: expectedName, found: process.name)
         }
         guard let root = process.pageTableRoot else { throw Failure.noAddressSpace(pid, process.name) }
