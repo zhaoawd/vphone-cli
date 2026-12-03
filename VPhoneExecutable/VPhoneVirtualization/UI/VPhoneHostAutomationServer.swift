@@ -471,7 +471,7 @@ class VPhoneHostAutomationServer {
                     from: virtualMachine,
                     machineName: machine,
                     pid: pid,
-                    expectedName: json["name"] as? String,
+                    expectedName: .init(text: json["name"] as? String),
                     to: URL(fileURLWithPath: path).standardizedFileURL,
                 )
                 return Self.reply(ok: true, path: dump.folder.path, result: [

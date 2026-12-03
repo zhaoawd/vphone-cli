@@ -1272,49 +1272,84 @@ extension GuestMemoryTests {
         expect(parseJSONPID("\"1\"") == nil, "parsePID rejects string")
         expect(parseJSONPID("null") == nil, "parsePID rejects null")
 
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "Foo", foundRawBytes: Data("Foo".utf8)),
-               "process name exact match")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "Foo", foundRawBytes: Data("FooHelper".utf8)),
-               "process name rejects longer prefix-matching process")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "FooHelper", foundRawBytes: Data("Foo".utf8)),
-               "process name rejects shorter prefix-matching process")
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "com.apple.WebKit.WebContent", foundRawBytes: Data("com.apple.WebKit".utf8)),
-               "process name matches after 16-byte p_comm truncation")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "com.apple.WebKit.WebContent", foundRawBytes: Data("com.apple.WebKi".utf8)),
-               "process name rejects 15-byte mismatch")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "SpringBoard", foundRawBytes: Data()),
-               "process name rejects unreadable empty p_comm when expectedName provided")
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: nil, foundRawBytes: Data()),
-               "process name allows empty p_comm when expectedName omitted")
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "", foundRawBytes: Data()),
-               "process name allows empty p_comm when expectedName empty")
+        typealias Name = VPhoneProcessMemoryDump.ExpectedName
+        let foo = Name(text: "Foo")!
+        expect(foo.matches(Data("Foo".utf8)), "process name exact match")
+        expect(!foo.matches(Data("FooHelper".utf8)), "rejects a longer prefix-matching process")
+        expect(!Name(text: "FooHelper")!.matches(Data("Foo".utf8)), "rejects a shorter prefix-matching process")
+        let webContent = Name(text: "com.apple.WebKit.WebContent")!
+        expect(webContent.matches(Data("com.apple.WebKit".utf8)), "full name matches 16-byte p_comm")
+        expect(!webContent.matches(Data("com.apple.WebKi".utf8)), "rejects 15-byte mismatch")
+        expect(!foo.matches(Data()), "rejects unreadable p_comm")
+        expect(Name(text: nil) == nil && Name(text: "") == nil, "optional RPC name")
+        expect(Name(listed: "Foo", rawBase64: nil)?.matches(Data("Foo".utf8)) == true, "legacy ASCII list row")
 
-        // Mid-UTF-8 truncation at byte 16: icli decodes invalid UTF-8 as Latin-1,
-        // while two distinct processes truncated mid-character must never collide on U+FFFD.
-        let cutZhong2 = Data("aaaaaaaaaaaaaa中".utf8.prefix(16)) // [a x 14, 0xE4, 0xB8]
-        let cutWen2 = Data("aaaaaaaaaaaaaa文".utf8.prefix(16))   // [a x 14, 0xE6, 0x96]
-        let cutZhong1 = Data("aaaaaaaaaaaaaaa中".utf8.prefix(16)) // [a x 15, 0xE4]
-        let cutWen1 = Data("aaaaaaaaaaaaaaa文".utf8.prefix(16))   // [a x 15, 0xE6]
-        let icliZhong2 = String(bytes: cutZhong2, encoding: .isoLatin1)!
-        let icliZhong1 = String(bytes: cutZhong1, encoding: .isoLatin1)!
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: icliZhong2, foundRawBytes: cutZhong2),
-               "icli Latin-1 fallback matches identical 2-byte-cut raw p_comm")
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: icliZhong1, foundRawBytes: cutZhong1),
-               "icli Latin-1 fallback matches identical 1-byte-cut raw p_comm")
-        expect(VPhoneProcessMemoryDump.matchesProcessName(expected: "aaaaaaaaaaaaaa中", foundRawBytes: cutZhong2),
-               "full UTF-8 name matches 2-byte-cut raw p_comm")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "aaaaaaaaaaaaaa中", foundRawBytes: cutWen2),
-               "distinct 2-byte-cut UTF-8 prefixes do not collide on U+FFFD")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: "aaaaaaaaaaaaaaa中", foundRawBytes: cutWen1),
-               "distinct 1-byte-cut UTF-8 prefixes do not collide on U+FFFD")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: icliZhong2, foundRawBytes: cutWen2),
-               "icli Latin-1 fallback does not match a different truncated process")
-        expect(!VPhoneProcessMemoryDump.matchesProcessName(expected: icliZhong1, foundRawBytes: cutWen1),
-               "icli Latin-1 fallback (1-byte cut) does not match a different truncated process")
+        for length in [14, 15] {
+            let prefix = String(repeating: "a", count: length)
+            let expected = Data((prefix + "中").utf8.prefix(16))
+            let different = Data((prefix + "文").utf8.prefix(16))
+            let display = String(data: expected, encoding: .isoLatin1)!
+            let listed = Name(listed: display, rawBase64: expected.base64EncodedString())!
+            let legacy = Name(listed: display, rawBase64: nil)!
+            let typed = Name(text: prefix + "中")!
+            for name in [listed, legacy, typed] {
+                expect(name.matches(expected), "matches identical truncated p_comm")
+                expect(!name.matches(different), "distinct truncated p_comm bytes do not collide")
+            }
+        }
+
+        let prefix = String(repeating: "a", count: 15)
+        let first = Data((prefix + "中").utf8.prefix(16))
+        let second = Data((prefix + "é").utf8.prefix(16))
+        let displayed = String(data: first, encoding: .isoLatin1)!
+        for field in [first.base64EncodedString(), nil] {
+            let selected = Name(listed: displayed, rawBase64: field)!
+            expect(selected.matches(first) && !selected.matches(second), "selected row rejects reused PID")
+        }
+        let typed = Name(text: displayed)!
+        expect(!typed.matches(first) && typed.matches(second), "text RPC uses only UTF-8")
+        expect(Name(listed: "é", rawBase64: nil) == nil, "ambiguous legacy row cannot select a dump target")
+        // Both byte sequences render as "é" in icli. Only the wire field can
+        // disambiguate these list rows. Exercise the same parser as the panel.
+        let valid = Data("é".utf8)
+        let invalid = Data([0xE9])
+        for (original, other) in [(valid, invalid), (invalid, valid)] {
+            let row = VPhoneProcessRow(["pid": 42, "name": "é", "p_comm_base64": original.base64EncodedString()])
+            expect(row?.dumpName?.matches(original) == true && row?.dumpName?.matches(other) == false,
+                   "Processes panel preserves the exact bytes from the selected row")
+        }
+        for raw in ["", "!", Data(repeating: 65, count: 17).base64EncodedString(), "AA=="] {
+            expect(Name(listed: "Foo", rawBase64: raw) == nil, "invalid raw field cannot fall back to text")
+        }
 
         // Resume failure while the underlying VM stays paused must sync outer
         // paused state and allow a subsequent manual resume retry.
         enum TestError: Error { case transientResumeFailure, dumpFailed }
+        var runningState: VZVirtualMachine.State = .running
+        var resumedCount = 0
+        var runningResumeAttempts = 0
+        let (_, _, runningAdvice) = try await vphoneRunWithGuestPaused(
+            state: { runningState },
+            canPause: { true },
+            pause: { runningState = .paused },
+            resume: {
+                runningResumeAttempts += 1
+                if runningResumeAttempts == 2 { runningState = .running }
+                throw TestError.transientResumeFailure
+            },
+            retryDelay: .zero,
+            onResumed: { resumedCount += 1 },
+            onStillPaused: { _ in expect(false, "running guest reported paused") },
+        ) { 1 }
+        expect(resumedCount == 1 && runningAdvice?.contains("guest is running") == true,
+               "resume error with running guest notifies once and preserves diagnostic")
+
+        for state: VZVirtualMachine.State in [.starting, .stopping, .pausing, .resuming, .saving, .restoring] {
+            let advice = VPhoneGuestResumeFailed.advice("test error", state: state)
+            expect(advice.contains(VPhoneGuestResumeFailed.describe(state)) && advice.contains("Wait")
+                   && !advice.contains("Start the VM again"),
+                   "transitioning guest reports its state and advises waiting")
+        }
         var underlyingState: VZVirtualMachine.State = .running
         var outerPaused = false
         var notifications = 0

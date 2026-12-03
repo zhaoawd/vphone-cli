@@ -10,7 +10,7 @@ import VPhoneCoreKit
 ///
 /// If Virtualization cannot resume the guest, even on a second try, a dump
 /// that was saved is still returned, with `resumeFailure` saying so; a dump
-/// that failed throws `VPhoneGuestStillPaused`.
+/// that failed reports both the dump error and the observed VM state.
 @MainActor
 func vphoneWithGuestPaused<T: Sendable>(
     _ vm: VPhoneVirtualMachine,
@@ -65,6 +65,7 @@ func vphoneRunWithGuestPaused<T: Sendable>(
             } catch {
                 resumeFailure = error.localizedDescription
                 print("[memdump] Unable to resume the guest (attempt \(attempt)): \(error.localizedDescription)")
+                if state() == .running { break }
                 if attempt == 1, retryDelay > .zero { try? await Task.sleep(for: retryDelay) }
             }
         }
@@ -73,7 +74,9 @@ func vphoneRunWithGuestPaused<T: Sendable>(
         } else {
             let current = state()
             finalState = current
-            if current == .paused {
+            if current == .running {
+                onResumed()
+            } else if current == .paused {
                 onStillPaused(started)
             }
         }
@@ -135,7 +138,13 @@ struct VPhoneGuestResumeFailed: LocalizedError, CustomStringConvertible {
             return "Virtualization reported an error while resuming the guest (\(resumeError)), though the guest is running."
         }
         let label = describe(state)
-        return "The guest could not be resumed (\(resumeError)) and is no longer running (\(label)). Start the VM again."
+        let message = "Virtualization reported an error while resuming the guest (\(resumeError)). State: \(label)."
+        switch state {
+        case .stopped, .error: return message + " Start the VM again."
+        case .starting, .stopping, .pausing, .resuming, .saving, .restoring:
+            return message + " Wait for the transition to finish, then check the VM state."
+        default: return message
+        }
     }
 
     static func describe(_ state: VZVirtualMachine.State?) -> String {
@@ -467,26 +476,43 @@ struct VPhoneProcessMemoryDump {
         return pid
     }
 
-    /// Returns whether raw `p_comm` bytes (`foundRawBytes`) match an optional
-    /// caller-supplied `expectedName`. Compares exact bytes (up to `MAXCOMLEN`
-    /// = 16 bytes) without lossy UTF-8 replacement decoding, so distinct
-    /// mid-character truncations cannot collide on U+FFFD, while still
-    /// accepting `icli_system_string`'s ISO-Latin-1 fallback when the kernel's
-    /// raw `p_comm` bytes are not valid UTF-8.
-    static func matchesProcessName(expected expectedName: String?, foundRawBytes: Data) -> Bool {
-        guard let expectedName, !expectedName.isEmpty else { return true }
-        let found = foundRawBytes.prefix(processNameLimit)
-        guard !found.isEmpty else { return false }
-        if Data(expectedName.utf8.prefix(processNameLimit)) == found {
-            return true
+    struct ExpectedName: Hashable, Sendable {
+        let displayName: String
+        let bytes: Data
+
+        func matches(_ rawName: Data) -> Bool { bytes == rawName }
+
+        /// The optional control-socket name is a UTF-8 executable name.
+        init?(text: String?) {
+            guard let text, !text.isEmpty else { return nil }
+            displayName = text
+            bytes = Data(text.utf8.prefix(processNameLimit))
         }
-        if String(bytes: found, encoding: .utf8) == nil,
-           let latin1 = expectedName.data(using: .isoLatin1),
-           latin1 == found
-        {
-            return true
+
+        /// A list row carries the exact p_comm from the guest. Older guests
+        /// returned only icli's UTF-8 or Latin-1 rendering of those bytes.
+        init?(listed name: String, rawBase64: Any?) {
+            guard !name.isEmpty else { return nil }
+            displayName = name
+            if let rawBase64 {
+                guard let encoded = rawBase64 as? String, let raw = Data(base64Encoded: encoded),
+                      (1 ... processNameLimit).contains(raw.count), !raw.contains(0)
+                else { return nil }
+                bytes = raw
+                return
+            }
+            let utf8 = Data(name.utf8)
+            let latin1 = name.data(using: .isoLatin1)
+            // icli uses Latin-1 only for invalid UTF-8. Refuse an old row
+            // when two distinct byte strings could have produced its name.
+            if let latin1, latin1.count <= processNameLimit, String(data: latin1, encoding: .utf8) == nil {
+                guard utf8.count > processNameLimit else { return nil }
+                bytes = latin1
+            } else {
+                guard utf8.count <= processNameLimit else { return nil }
+                bytes = utf8
+            }
         }
-        return false
     }
 
     /// Room asked for before the guest is paused, when the process's size
@@ -505,7 +531,7 @@ struct VPhoneProcessMemoryDump {
         from vm: VPhoneVirtualMachine,
         machineName: String,
         pid: Int32,
-        expectedName: String?,
+        expectedName: ExpectedName?,
         to folder: URL,
     ) async throws -> Self {
         try VPhoneMemoryDump.beginSaving(vm.virtualMachine)
@@ -559,7 +585,7 @@ struct VPhoneProcessMemoryDump {
     private static func capture(
         memory: VPhoneGuestPhysicalMemory,
         pid: Int32,
-        expectedName: String?,
+        expectedName: ExpectedName?,
         folder: URL,
         stubPort: Int?,
     ) throws -> Captured {
@@ -578,8 +604,8 @@ struct VPhoneProcessMemoryDump {
             throw VPhoneGuestKernel.Failure.noProcess(pid)
         }
         // vphoned's name is p_comm, cut at 16 bytes (`MAXCOMLEN`).
-        if let expectedName, !Self.matchesProcessName(expected: expectedName, foundRawBytes: process.rawName) {
-            throw Failure.renamed(pid, expected: expectedName, found: process.name)
+        if let expectedName, !expectedName.matches(process.rawName) {
+            throw Failure.renamed(pid, expected: expectedName.displayName, found: process.name)
         }
         guard let root = process.pageTableRoot else { throw Failure.noAddressSpace(pid, process.name) }
         let mappings = try kernel.userMappings(root: root)
