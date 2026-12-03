@@ -34,6 +34,9 @@ jobs:
       - name: Active display capture regressions
         run: zsh VPhoneDaemon/Tests/run-display-capture-tests.sh
 
+      - name: Test standard display screenshots
+        run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh
+
       - name: Active display metrics regressions
         run: zsh VPhoneDaemon/Tests/run-display-metrics-tests.sh
 

@@ -235,18 +235,11 @@ class VPhoneHostAutomationServer {
                 try await connectedControl().sendPing()
                 return Self.reply(ok: true)
 
+            case "capabilities":
+                return try capabilitiesReply()
+
             case "screenshot":
-                let image = try await automationScreenshot()
-                let url = if let outputPath = json["path"] as? String {
-                    try screenRecorder.saveScreenshot(jpegData: image, to: URL(fileURLWithPath: outputPath))
-                } else {
-                    try screenRecorder.saveScreenshot(jpegData: image)
-                }
-                // Always include compact image for screenshot command, from the same capture
-                let compact = CGImageSourceCreateWithData(image as CFData, nil)
-                    .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-                    .flatMap(compactJPEG)
-                return Self.reply(ok: true, path: url.path, image: compact)
+                return try await screenshotReply(json)
 
             case "display.geometry":
                 var result: [String: Any] = [
@@ -568,6 +561,169 @@ class VPhoneHostAutomationServer {
         // A native VM view can still receive input while vphoned starts.
         if let view { return VPhoneDisplayViewport(panel: panel, active: panel, orientation: view.displayedOrientation)! }
         throw HostControlError.inputGeometryUnavailable
+    }
+
+    private func capabilitiesReply() throws -> Data {
+        let connected = control?.isConnected == true
+        let guest = Set(connected ? (control?.guestCapabilities ?? []) : [])
+        let touch = connected && (windowedView != nil || guest.contains("touch"))
+        let commands: [String: Bool] = [
+            "capabilities": true, "ping": connected, "rpc": connected,
+            "screenshot": connected && guest.contains("screenshot"),
+            "tap": touch, "swipe": touch, "key": connected && guest.contains("hid"),
+            "type": connected && guest.contains("clipboard"),
+            "app_list": guest.contains("apps"), "app_foreground": guest.contains("apps"),
+            "app_launch": guest.contains("apps"), "app_terminate": guest.contains("apps"),
+            "file_get": guest.contains("files"), "file_put": guest.contains("files"),
+            "location_current": guest.contains("location"), "location_stop": guest.contains("location"),
+            "location": false,
+            "location_source_set": false, "location_stream_start": false, "location_stream_push": false,
+            "location_source_control": false, "location_source_status": false, "location_source_stop": false,
+            "camera_present": false, "camera_status": false, "camera_stop": false,
+        ]
+        let response: [String: Any] = [
+            "ok": true, "protocol": "upstream_v1", "guest_connected": connected,
+            "commands": commands, "guest_capabilities": guest.sorted(), "headless": windowedView == nil,
+            "screen": ["width": screenWidth, "height": screenHeight, "scale": Self.compactScale],
+        ]
+        return try JSONSerialization.data(withJSONObject: response) + [0x0a]
+    }
+
+
+    private func screenshotReply(_ json: [String: Any]) async throws -> Data {
+        if json["save"] as? Bool != false, let path = json["path"] as? String,
+           path.lowercased().hasSuffix(".png"), let capture = await losslessScreenshot() {
+            let frame = capture.frame
+            let url = try screenRecorder.saveScreenshot(image: frame, to: URL(fileURLWithPath: path))
+            var result: [String: Any] = ["lossless": true]
+            if let id = capture.displayID {
+                result["screen"] = ["width": frame.width, "height": frame.height, "scale": Self.compactScale, "display_id": id]
+            }
+            return Self.reply(ok: true, path: url.path, image: compactJPEG(frame), result: result)
+        }
+
+        let image = try await automationScreenshot()
+        let url: URL? = if json["save"] as? Bool == false {
+            nil
+        } else if let outputPath = json["path"] as? String {
+            try screenRecorder.saveScreenshot(jpegData: image, to: URL(fileURLWithPath: outputPath))
+        } else {
+            try screenRecorder.saveScreenshot(jpegData: image)
+        }
+        // Always include compact image for screenshot command, from the same capture
+        let compact = CGImageSourceCreateWithData(image as CFData, nil)
+            .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            .flatMap(compactJPEG)
+        return Self.reply(ok: true, path: url?.path, image: compact)
+    }
+
+    private var screenshotDisplay: VZGraphicsDisplay? {
+        windowedView?.recordingGraphicsDisplay ?? virtualMachine?.virtualMachine.graphicsDevices.first?.displays.first
+    }
+
+    private var graphicsDisplays: [VZGraphicsDisplay] {
+        virtualMachine?.virtualMachine.graphicsDevices.flatMap(\.displays) ?? []
+    }
+
+    /// VZ exposes a display object rather than a Guest display ID. A single
+    /// display on each side lets us bind the native frame to one Guest source.
+    private func standardDisplaySource(panel: CGSize) async -> NSDictionary? {
+        func number(_ value: Any?) -> Double? {
+            guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite
+            else { return nil }
+            return n.doubleValue
+        }
+        func boolean(_ value: Any?) -> Bool? {
+            guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
+            return flag.boolValue
+        }
+        func displayID(_ value: Any?) -> UInt32? {
+            guard let n = number(value), let id = UInt32(exactly: n), id > 0 else { return nil }
+            return id
+        }
+        func fullPanel(_ value: Any?, scale: Double) -> Bool {
+            guard let rect = value as? [String: Any], number(rect["x"]) == 0, number(rect["y"]) == 0,
+                  let w = number(rect["width"]), let h = number(rect["height"]) else { return false }
+            return w * scale == panel.width && h * scale == panel.height
+        }
+
+        guard let control, control.isConnected,
+              let metrics = try? await control.rpcAfterQueuedInput("display.metrics"), boolean(metrics["available"]) == true,
+              metrics["source"] as? String == "frontboard_default_main", let id = displayID(metrics["display_id"]),
+              let scale = number(metrics["point_scale"]), scale > 0,
+              fullPanel(metrics["bounds"], scale: scale), fullPanel(metrics["reference_bounds"], scale: scale),
+              let modes = try? await control.rpcAfterQueuedInput("display.modes"), boolean(modes["available"]) == true,
+              let displays = modes["displays"] as? [[String: Any]], !displays.isEmpty, displays.count < 16
+        else { return nil }
+
+        var seen = Set<UInt32>()
+        var selected: [String: Any]?
+        for display in displays {
+            guard let candidate = displayID(display["displayId"]), seen.insert(candidate).inserted,
+                  let type = number(display["displayType"]), let bounds = displayModeBounds(display["bounds"])
+            else { return nil }
+            // Only an explicitly empty wireless output is known to be dormant.
+            if type == 2 && bounds == .zero { continue }
+            guard selected == nil, candidate == id, type == 0,
+                  bounds == CGRect(origin: .zero, size: panel), number(display["pointScale"]) == scale,
+                  display["currentOrientation"] as? String == "rot0",
+                  boolean(display["isExternal"]) == false,
+                  boolean(display["isCloning"]) == false, boolean(display["isCloned"]) == false
+            else { return nil }
+            selected = display
+        }
+        guard let selected else { return nil }
+        // The transport reports current mode dimensions when the display supplies
+        // them. Compare these to the captured panel independently of refresh rate.
+        let mode = selected["current_mode"] as? [String: Any]
+        if let mode, mode["width"] != nil || mode["height"] != nil {
+            guard number(mode["width"]) == panel.width, number(mode["height"]) == panel.height else { return nil }
+        }
+        let keys = ["displayId", "displayType", "uniqueId", "nativeSize", "nativeOrientation"]
+        return ["display_id": Int(id), "scale": scale, "display": selected.filter { keys.contains($0.key) }]
+    }
+
+    /// display.modes serializes CGRect through NSValue.description. Foundation's
+    /// permissive rect parser maps malformed strings to zero, which is ambiguous here.
+    private func displayModeBounds(_ value: Any?) -> CGRect? {
+        guard let text = value as? String else { return nil }
+        let scanner = Scanner(string: text)
+        scanner.locale = Locale(identifier: "en_US_POSIX")
+        _ = scanner.scanString("NSRect:") ?? scanner.scanString("CGRect:")
+        guard scanner.scanString("{") != nil, scanner.scanString("{") != nil,
+              let x = scanner.scanDouble(), scanner.scanString(",") != nil, let y = scanner.scanDouble(),
+              scanner.scanString("}") != nil, scanner.scanString(",") != nil, scanner.scanString("{") != nil,
+              let w = scanner.scanDouble(), scanner.scanString(",") != nil, let h = scanner.scanDouble(),
+              scanner.scanString("}") != nil, scanner.scanString("}") != nil, scanner.isAtEnd,
+              x.isFinite, y.isFinite, w.isFinite, h.isFinite, w >= 0, h >= 0
+        else { return nil }
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// Only an upright, full-panel display frame qualifies for the lossless reply.
+    private func losslessScreenshot() async -> (frame: CGImage, displayID: Int?)? {
+        guard let before = try? await automationInputGeometry(),
+              before.active == before.panel, before.orientation == .portrait,
+              (windowedView?.activePanelPixels ?? before.panel) == before.panel,
+              let display = screenshotDisplay else { return nil }
+        func soleDisplay() -> Bool {
+            let displays = graphicsDisplays
+            return displays.count == 1 && displays.first === display && display === screenshotDisplay
+                && display.sizeInPixels == before.panel
+        }
+        let source = soleDisplay() ? await standardDisplaySource(panel: before.panel) : nil
+        let boundBefore = source != nil && soleDisplay()
+        guard let frame = await VPhoneGraphicsDisplayCapture.capture(display),
+              frame.width == Int(before.panel.width), frame.height == Int(before.panel.height)
+        else { return nil }
+        let sourceAfter = boundBefore && soleDisplay() ? await standardDisplaySource(panel: before.panel) : nil
+        guard let after = try? await automationInputGeometry(), after == before, display === screenshotDisplay,
+              (windowedView?.activePanelPixels ?? after.panel) == after.panel
+        else { return nil }
+        let id = if let source, let sourceAfter, source.isEqual(sourceAfter), soleDisplay() {
+            source["display_id"] as? Int
+        } else { nil as Int? }
+        return (frame, id)
     }
 
     private func automationScreenshot() async throws -> Data {
