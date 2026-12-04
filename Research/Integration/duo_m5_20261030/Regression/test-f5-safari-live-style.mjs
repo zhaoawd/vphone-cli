@@ -65,3 +65,13 @@ test('checks the closing probe and coordinator in the same process and bounded r
     }
     assert.throws(() => verifySettings([row,row],scope));
 });
+
+test('requires Snapshot on both panels for a native Safari recording', () => {
+    for (const opening of [true, false]) {
+        const scope = {...window, opening, liveOpen: false};
+        const snapshot = {...event, owner: opening ? 0 : 1, transition_style: '.continuousSnapshot'};
+        assert.equal(trialStyle([snapshot], scope).matchesExpectedStyle, true);
+        assert.equal(trialStyle([{...snapshot, transition_style: '.continuousLive'}], scope).matchesExpectedStyle, false);
+        assert.equal(trialStyle([], scope).matchesExpectedStyle, false);
+    }
+});

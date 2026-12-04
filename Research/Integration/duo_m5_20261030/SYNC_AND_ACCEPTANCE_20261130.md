@@ -651,3 +651,218 @@ done
 | 第三次启动，第三次合盖 | 44.600，410 → 409 | 44.4623–44.5158 | 44.6558–44.7094 |
 
 两帧倒退均位于渐隐事件区间之后。外屏更新事件在提交图层后才写入日志，时间下界无法确定该内容首次进入合成画面的时刻。要区分渐隐图层与下方外屏内容，需要在同次交接记录两个来源各自的页面计数，并与最终录像逐帧对应。此项使用已有录像，v9 验收结果仍为 16/18。
+
+## 2026-12-04 展开倒退、主屏幕闪现与默认模式对照
+
+v13 的两个失败均发生在第三次展开。重放时沿用原 MOV 的 PTS、页面计数读取器和主屏幕识别器。客体事件时间取同轮单调时钟区间，并与原生截图请求的发送和响应时间求交集。事件记录的是客体操作，提交和最终呈现的时间可能不同。
+
+| 样本 | 宿主录像 | 同轮客体证据 |
+| --- | --- | --- |
+| 第一次冷启动 | 38.333333 秒读到 341，38.365000 秒退回 340。 | 初始持帧提交在 38.304–38.342 秒，第一次后续持帧更新最早在 38.373 秒，面板交换最早在 38.395 秒。外屏原生截图 15 至 18 依次读到 339、340、340、341。倒退早于面板交换。初始持帧的完整像素未留存，其页码待验证。 |
+| 第二次冷启动 | 第 1134 帧（37.798333 秒）中 Safari 仍显示 340，同时可见主屏幕。Vision 检出九个图标标签。相邻的 1133、1135 帧均未检出标签。 | 渐隐提交最晚在 37.750 秒，第一次内屏页提交最晚在 37.765 秒。后一次内屏页提交区间为 37.772–37.804 秒。原生截图 18 至 22 均未检出图标。归档没有保存该帧两个图层的完整像素，主屏幕来自哪一层仍待确认。 |
+
+v14 在 v13 上仅改展开初始持帧。外屏继续显示实时内容，第一次探测提交后更新持帧层，交换时仍有初始捕获可供回退。三次独立冷启动在同一隔离副本上完成，组件 SHA-256 为 `f3810b4a4754ab3a49ba78bc0900c3c0523565f9a424e991580d636c2d25678d`。原验收通过 **15/18**，展开 9/9、合盖 6/9。18 次均未检出页码倒退或主屏幕闪现。第一轮第一次和第三次、第二轮第三次合盖各有 267、167、233 ms 的重复亮度区间，均报告 `source_update_unverified`。这三次的重复区间均在交换前开始。三轮 VM 均正常退出 0。v14 留在隔离实验中。
+
+这些录像沿用 v13 驱动，在每次开合前设置实验标记，令 Safari 使用 `.continuousLive`。正式显示库另外使用单字节诊断标记记录原生过渡类型。两组使用相同的 Safari 页面、录屏和逐帧判据。
+
+从正式 Duo 工作树可复算 v14，退出码 1 对应上述三次合盖失败。两次原始失败的解码输出、三个相邻宿主帧和实验构建保存在 `.build/duo-open-1204/`。
+
+```zsh
+lab=.build/duo-open-1204
+reg=Research/Integration/duo_m5_20261030/Regression
+node "$reg/f5-duo-merge-gate.mjs" --scan-close-home \
+  --expected-fold-hash f3810b4a4754ab3a49ba78bc0900c3c0523565f9a424e991580d636c2d25678d \
+  "$lab/runs/watch-recording-v14-ref"{1,2,3}"-B/round-1"
+```
+
+### Safari 原生快照的对照
+
+采用同一隔离 VM 的宿主 Bundle 和其余客体组件，只替换折叠显示库。正式库取自 `5a7db83b` 的 Debug Bundle，SHA-256 为 `c651e052751495cf7f3a0bb87592820747d9967281edd4131886efcdf3cde145`。驱动只写单字节诊断标记，日志六次均记录 `.continuousSnapshot`。这是一轮组件对照，完整 Debug Bundle 的整机验收另计。
+
+| 显示组件 | 单轮结果 | 证据 |
+| --- | --- | --- |
+| 正式显示库 | 0/6 | 三次展开各有 42、37、21 个宿主帧检出主屏幕，三次合盖分别为 24、12、14 帧。四个动作还报告 `source_update_unverified`。每次前后均核对 Safari 是前台应用。按同一时间轴选取客体原生截图，LCD 和内屏各有截图检出九个主屏幕图标标签。 |
+| 将展开的离开图层和到达图层放入同一 Core Animation 事务 | 0/6 | 三次展开和三次合盖均检出主屏幕。第一次展开的归属日志在请求后 2421 ms 出现，超过 1800 ms 采样窗口，驱动退出 1；其余五次确认交接。对完整录像另行运行单轮诊断，保留驱动失败记录。 |
+
+原先的 `vpAttachInnerHoldHost` 能在离开图层覆盖前刷新到达图层。回归在到达图层实际插入时检查顶层是否为本次离开的最新画面，旧实现失败，调整后的面板电源测试通过。修改解决了局部提交顺序问题，六次整机动作仍复现主屏幕。实验库 SHA-256 为 `0c46d29eac59d0bb82c92591585a44fb816fd141622f34f83e2e4453e34e2522`。可复用的[候选修改和回归](Regression/PanelHandoffTiming/atomic-opening.diff)基于正式 Duo。实验没有改动正式显示库。
+
+在本工作树的 `.build/duo-open-1204/` 下，`shipping-round1.json`、`shipping-native-home.json` 和 `atomic-round1.json` 分别保存正式库的动作判定、客体截图识别及实验库的动作判定。单轮诊断使用 `f5-duo-merge-gate.mjs --diagnose-round --scan-close-home`，指定对应的显示库 SHA-256。单元测试的前后输出见 `atomic-before.log` 和 `atomic-after.log`。
+
+样式核对脚本新增 `--snapshot`，同时检查展开和合盖。它复用每个动作的客体时钟、原面板归属和协调器事件。八项 Node 测试通过。对正式库录像运行下列命令，六次均核实为原生快照。将同一命令用于 v14 第一轮，六个动作均因实际使用实时过渡被拒绝。样式核对与画面验收须分别通过。
+
+```zsh
+reg=Research/Integration/duo_m5_20261030/Regression
+node --test "$reg/test-f5-safari-live-style.mjs"
+node "$reg/f5-safari-live-style.mjs" \
+  .build/duo-open-1204/runs/watch-recording-shipping-ref1-B/round-1 --snapshot
+```
+
+### 原生快照交接提交的像素
+
+在正式显示库源码上增加只读采样。探针复用既有 BGRA 采样器，在 IOSurface 锁内复制为 640 × 640 像素，解锁后异步编码。测试从第一次展开与第一次合盖保留 14 张按提交顺序排列的图像。启动标识为 `1538EB58-1F6F-433F-AF47-7FF6E27CB929`，组件 SHA-256 为 `1fdf38281fb5d06dfddf15d4dd6b3f7f75c40586b8397264654ace67fd20a34b`，六次过渡均已核实为 `.continuousSnapshot`。以下秒数为同一客体的单调时钟。
+
+| 动作 | 离开和到达画面 | 释放前的证据 |
+| --- | --- | --- |
+| 首次展开 | 初始外屏为 Safari 49，渐隐源为 Safari 50。交换发生于 20.967 秒。第一、四、十二次 `inner_hold_page` 提交分别在 21.018、21.087、21.211 秒，三张均检出六个主屏幕图标标签。 | `native_mode_postflight` 在 21.322 秒，21.356 秒的 `target_content_detected` 仍检出七个主屏幕图标，释放请求在 21.443 秒。 |
+| 首次合盖 | 初始和渐隐源均为 Safari 120。交换发生于 27.978 秒。28.024、28.157 秒的 `hold_frame_update` 均经常规 `display_clients` 取得，两个图像均检出九个主屏幕图标。 | `native_mode_postflight` 在 28.286 秒，28.302 秒的 `target_content_detected` 已恢复 Safari 124。 |
+
+`vpSurfaceHasContent` 对有图标的主屏幕也返回有效，因而它不能单独确认前台应用已经出现在目标面板。首次合盖在常规客户端路径即可复现，单独移除备用窗口列表无法解决该样本。展开时，原生过渡完成回调也早于最后一张含主屏幕的已采样表面。图像拷贝有额外开销，本轮用于识别来源，另外保留无像素探针的基线。原始 PNG、带图层和时刻的 `manifest.json`、Vision 标签及拼图见本工作树的 `.build/duo-open-1204/source-pixels/` 和 `.build/duo-open-1204/source-contact.jpg`。
+
+### v15 实时过渡对照
+
+v15 在 v14 上延后合盖缩放遮罩的抑制，外屏取得面板归属后才执行抑制。组件 SHA-256 为 `767b72c0738bb4201e02af7845c2b923359e1a97248bfe49d5f3926763992542`。[v14 增量](Regression/PanelHandoffTiming/v14-opening-initial-frame.diff)应用于 v13 的实验源，[v15 增量](Regression/PanelHandoffTiming/v15-closing-owner.diff)应用于 v14，两份差异分别在对应源上通过试应用。
+
+三次独立冷启动分别为 6/6、5/6、6/6，合计 **17/18**。合盖 9/9，展开 8/9。原生连续性检查 18/18 通过；双向录像未检出主屏幕，各轮主屏幕阳性对照分别检出 13、16、13 帧。第二轮第二次展开在 23.465 秒读到 194，23.500 秒退回 193。初始持帧提交在 23.406–23.460 秒。第一次 `display_clients` 更新在 23.418–23.472 秒，随后一次 `excluded_contexts` 更新在 23.495–23.549 秒。归属交换最早在 23.530 秒，故倒退发生在交换前。尚未核实两次更新的页面计数。原始报告为 `.build/duo-open-1204/v15-gate.json`。
+
+```zsh
+lab=.build/duo-open-1204
+reg=Research/Integration/duo_m5_20261030/Regression
+node "$reg/f5-duo-merge-gate.mjs" --scan-close-home \
+  --expected-fold-hash 767b72c0738bb4201e02af7845c2b923359e1a97248bfe49d5f3926763992542 \
+  "$lab/runs/watch-recording-v15-ref"{1,2,3}"-B/round-1"
+```
+
+同一 v15 库另以单字节标记冷启动，在原生快照模式复测一轮。展开三次分别检出 8、9、8 个主屏幕帧，合盖三次分别检出 5、6、6 个，第一次和第三次合盖还报告 `source_update_unverified`。判定 **0/6**。逐动作核对确认，前三轮的 18 次均为 `.continuousLive`，本轮的 6 次均为 `.continuousSnapshot`。诊断结果在 `v15-snapshot-round.json`。
+
+为核实实时过渡实验中曾取得的应用图层，在正式组件的只读采样上复用 `InnerWindowTreeProbe/LayerPixels.m`。本轮同时枚举两屏窗口，在首次展开、首次合盖交换后各查四次 `SBMainSwitcherWindow` 中的 `SBPortalView.sourceLayer` 和缩放遮罩。启动标识为 `BA5ECBC3-11F9-4046-BFE2-1DBAED365B7B`。八次均未找到这两种来源，六个动作均核实为原生快照。这个结果限于指定窗口、图层类型和采样时刻。下一项原生快照工作是识别 Safari 场景在目标屏幕第一次提交可显示画面的信号，以该时刻对齐前台应用和面板的像素，再决定何时允许切入和释放持帧。
+
+[已提交画面的采样差异](Regression/InnerWindowTreeProbe/submitted-source-pixels.diff)用于正式版本的 `VPhoneGuestComponents` 实验副本。将 `Regression/InnerWindowTreeProbe/HeldPageSample.h` 复制到该副本的 `FoldDisplay/`，把采样边长从 256 改为 640，再在副本内使用 `patch -p1` 应用差异。标记开启时，日志 `[DEBUG-f5-source-pixels]` 给出来源、生成序号、客体时钟及 PNG。正式组件不包含该采样器。
+
+实验结束后，隔离副本恢复为克隆时的 v13。两次独立冷启动核对通过。末次启动的 21 个客体库与原 v13 归档逐项一致，根卷只读。本轮各隔离 VM 均退出 0，磁盘、NVRAM 和 SEP 存储文件的最终句柄清单均为空。样式、持帧和来源报告共 22 项 Node 测试通过，录像组件摘要校验的 shell 回归通过。
+
+### 默认快照的场景与遮罩对照
+
+从恢复后的隔离副本继续验证。正式组件的原生遮罩在第一次展开和第一次合盖的预检均为 `UIView`，自身图层内容为空，没有子视图。仅清除背景色、保留原生透明度，并按客体时钟采样：六次开合仍检出主屏幕，单轮 0/6。第一次展开提交的内屏原生页也含主屏幕。该构建包含只读诊断，SHA-256 为 `69b125ae5968eea3f643243ef2dd1602f9938f1750ed421feabb560e0fd02951`。报告在 `.build/duo-open-1204/scene1-gate.json` 和 `scene1-receipts.json`。
+
+在 `UIApplication.sceneManager.allScenes` 中找到了 Safari 的 `FBScene`。在首次开合的十二个采样点，应用场景的前台可见标志均为真。目标显示身份在早期已切换，同一场景的两个客户端图层编号保持不变。该身份和前台标志均不足以判定屏幕已显示 Safari。原生协调器有独立的遮罩和快照容器；后者的视图包含 `SBRenderServerSnapshotView`。这些读数保存于 `scene3-target.json` 和 `scene3-cloak.json`。
+
+将离开面板已有的应用画面放在原生遮罩中后，首次隔离冷启动通过 5/6，六次开合的录像均未检出主屏幕或页码倒退。第二次展开仍有 162 ms 重复亮度区间，跨过原生过渡完成回调。新增面板回归在原实现上断言失败，在实验实现上通过。只进一步刷新遮罩时，六次中仍有一次展开未确认持续更新。相应的单轮报告是 `cloakframe-gate.json` 和 `scenecloak-gate.json`。这两组均保留 `.continuousSnapshot`。
+
+将系统 `FBSceneSnapshot` 的当前应用图像写入原生遮罩和 `SBRenderServerSnapshotView`，系统仍控制快照的几何、透明度、容器与过渡类型。带诊断版本在三次独立启动中分别通过 6、6、5 次。第三轮首次合盖，16.235 秒的一帧仍在 Safari 左上方叠出五个主屏幕图标标签。该帧晚于交换事件的最晚上界 16.177 秒，早于第一次采到快照容器更新的 16.382 秒。报告为 `nativepages-formal.json`。去除试验探针并限定为唯一可见、已解锁的前台应用后，第一版单轮通过 6/6，见 `release1-gate.json`。
+
+面板回归按生产预检入口检验遮罩和原生快照视图收到同一图像，并覆盖锁屏、场景遮挡、多前台场景、保护内容和刷新过程中撤回资格。撤回时只清除本次写入且仍存在的图像。原生视图自行换入的内容须保留。撤回用例在前一候选上失败，新候选通过。面板、唤醒、像素采样、铰链与原有录像判据的测试结果见 `revocation-before.log`、`revocation-after.log` 和 `release2-unit.log`。
+
+#### 原生快照与面板归属交换
+
+各组均在同一隔离副本更换显示库，三次冷启动各运行六次 Safari 开合。双向逐帧检查沿用原有判据。以下报告位于本工作树的 `.build/duo-open-1204/`。
+
+| 显示库 | 三轮通过数 | 录像与事件 |
+| --- | --- | --- |
+| `release2` | 6、4、5，共 15/18 | 18 次未检出主屏幕。第二轮两次合盖的页码分别从 264 回到 263、406 回到 405。第三轮第二次展开在面板归属交换后出现 298 ms 重复亮度。见 `release2-formal.json`。 |
+| `nativehold` | 6、3、5，共 14/18 | 应用快照就绪后暂停独立持帧层的目标屏采样。第二轮两次合盖仍有页码倒退，第二、三轮各有一次展开未确认画面源持续更新。见 `nativehold-formal.json`。 |
+| `earlyslot` | 6、5、1，共 12/18 | 在原生快照协调器的交换回调提交图像，并保留独立持帧层最后一次提交的离开画面。第二轮首次合盖仍从 123 回到 122，第三轮五次动作出现 232–340 ms 的重复亮度区间。三轮均未检出主屏幕。见 `earlyslot-formal.json`。 |
+| `ownerslot` | 4、4、3，共 11/18 | 三轮的第一次和第二次展开均出现重复亮度区间，第三轮另有一次合盖同时出现画面重复和页码倒退。18 次均未检出主屏幕。见 `ownerslot-formal.json`。 |
+| `nativeeffect` | 4、3、5，共 12/18 | 更早显示系统快照并恢复系统展开效果后，首轮首次合盖与第二轮第二次合盖出现近黑帧，另有四次展开未确认画面源持续更新。18 次均未检出主屏幕或页码倒退。见 `nativeeffect-formal.json`。 |
+
+`earlyslot` 第一轮首次合盖中，原生快照视图先取得应用图像，152.8 ms 后才记录到面板归属更新，再过 55.8 ms 才记录到独立持帧层隐藏。后续 `ownerslot` 在归属更新事务中刷新原生快照并同步隐藏独立持帧层。其首轮第二次展开在 23.293–23.349 秒记录隐藏，23.367–23.600 秒仍出现 233 ms 重复亮度。该段录像呈现深色过渡画面。该例表明提前隐藏独立持帧层不足以解决全部停顿。对应记录为 `runs/watch-recording-ownerslot-ref1-B/round-1/`。
+
+#### 快照画布与应用布局
+
+在隔离 Safari 测试页上，对已经过前台、锁屏和保护内容检查，即将提交的 `FBSceneSnapshot.CGImage` 取缩略图，同时记录原生快照视图的呈现尺寸。诊断构建为 `20150875d7481282d7b87fc4d599c049109e251142fc7cc8a5067b6d24b43e18`。取样结果在 `scene-samples/geometry.json` 和 `scene-samples/000.png` 至 `010.png`。这些读数只覆盖本次冷启动的首次展开与首次合盖。
+
+展开时第一张图像为外屏的 1398 × 2034，计数为 50。第 2、3 张的画布已为内屏的 2007 × 2853，Safari 仍按外屏布局绘制在左上角，右侧和底部为黑色，两张计数均为 51。原生快照视图仍为 466 × 678 点，目标遮罩为 669 × 951 点。原生显示模式变更回调在客体时钟 21.391 秒，21.501 秒取得的第 5 张图像已有完整的内屏布局，计数为 55。
+
+合盖时，第 2 张仍为完整内屏画面，计数为 122。第 3 张的画布已变为 1398 × 2034，截掉了内屏布局的一部分，第 5 张才显示完整外屏布局。该例的第 5 张早于显示模式变更回调约 43 ms。两例说明快照像素尺寸和快照视图已挂接都不足以判定应用完成布局。后续候选在模式变更前遇到尺寸改变时保留最近一张完整的离开图像，并在每次刷新重新检查前台与保护内容状态。
+
+只在原生显示模式变更回调后接受新尺寸的候选为 `scenehandoff`，显示库 SHA-256 为 `58ff0b6f0f904e029b1a2b4628ef869ad5a9e324b643bf5e49d3ba3c053a7bdc`。三轮通过 6、5、4 次，共 15/18，18 次均未检出主屏幕。第二轮第二次展开在 23.433–23.598 秒重复，早于显示模式变更回调的最早边界 23.635 秒。第三轮第二次合盖在 30.100–30.400 秒重复，第三次合盖从 406 回到 405。见 `scenehandoff-formal.json`。该版本的两个方向均可在等待回调时保留完整画面，仍有不必要的停顿。
+
+另一次只读采样确认 `FBSceneSnapshotContext.frame` 随显示几何更新，`scale` 为 3。Safari 的 `preferredContentSize` 为零，本次采样的 `resizedDisplayConfiguration` 为空。这些字段没有提供可用的应用布局完成信号。展开取样中，两张带黑边的图和后面两张填满新尺寸的图，可通过检查**原画布边界两侧**加以区分。在同一机器上对 `001.png` 至 `004.png` 运行该检查，依次判定为含黑边、含黑边、已填满、已填满。黑暗场景或边界不清时保留已确认的完整图，直到原生模式变更回调。该检查只在已解锁、无遮挡且允许生成快照的同一前台场景中使用。
+
+`layoutcrop` 在确定新画布只含旧布局与黑边时裁取实际更新的旧布局，确认应用已填满内屏后采用完整内屏图像。两侧画布在同一前台图像上渐变。该构建为 `c4974e4552497c974e8f1d6a0f6ca96b9c3cef7447646a340fe7baa44c892d58`，三轮 6、6、5，共 17/18。双向录像均未检测到主屏幕、近黑或页码倒退，三轮主屏幕阳性对照分别检出 15、15、14 帧。第三轮第二次展开在 22.767–22.935 秒重复，原生快照开始显示的时间范围为 22.894–22.948 秒，问题主要落在**归属交换前**。见 `layoutcrop-formal.json`。这一区间原先已停止外屏渲染队列的更新。下一版在交换前继续绘制外屏，交换后再由同一应用快照接管。
+
+前台资格的额外回归在 `CGImage` 读取期间把应用标记为被遮挡。原候选仍提交图像，断言失败，见 `midread-before.log`。新版在提交前复查资格，并验证同一参与者收到的过期预检回调不会改动后一轮遮罩。新回归和原有面板测试均通过，见 `layoutbridge-generation.log`。实时过渡也会调用原生快照参与者，故以实际 `transitionStyle` 限定新增的图像处理。实时过渡测试确认不会读取应用图像。
+
+#### Safari 原生快照最终验收
+
+正式 Duo 工作树采用 `layoutbridge`，显示库 SHA-256 为 `016212c38f579286b1d0461e7d01adc6de9033a8ab350c371684ba5361898495`。展开时，外屏在归属交换前继续渲染；交换后，持帧层与原生快照视图使用同一次取得的前台应用图像。黑边与裁切按前述尺寸判定处理。系统的显示模式变更与结束回调仍决定布局切换和清理。图像补偿只用于默认 `.continuousSnapshot`，读取前后都核对前台与遮挡状态，撤回时仅清理仍属于本轮的图像。
+
+| 冷启动标识 | 展开 | 合盖 | 检查的开合录像帧 | 主屏幕阳性对照帧 |
+| --- | --- | --- | --- | --- |
+| `80A63BDF-3CBB-440F-A70A-27C71CDD2E81` | 3/3 | 3/3 | 847 | 17 |
+| `094E8884-E2D9-4B4A-8489-D4AFCBE23B08` | 3/3 | 3/3 | 845 | 13 |
+| `6ACC7D32-C6C9-4771-A17F-DA4C80AD16D6` | 3/3 | 3/3 | 846 | 15 |
+
+原有双向验收 **18/18**。2,538 个受检宿主录像帧均未检出主屏幕。18 次面板交接均得到确认，客体目标屏及录像均未检出近黑，页码没有倒退。开合观测窗口内，64 × 64 亮度采样没有持续 150 ms 或以上的重复区间。原生过渡会保留应用快照，最长连续读到同一页码的区间约为 467 ms。每次冷启动都单独核对过渡类型，六次均为 `.continuousSnapshot`。录制前后的 21 个客体库一致，除受测显示库外，其余 20 个与隔离基线一致，根卷只读，三次退出码均为 0，最终存储句柄清单均为空。
+
+原始报告为 `.build/duo-open-1204/layoutbridge-formal.json`，环境回执见同目录 `layoutbridge-receipts.json`。复算命令如下。
+
+```zsh
+lab=.build/duo-open-1204
+reg=Research/Integration/duo_m5_20261030/Regression
+node "$reg/f5-duo-merge-gate.mjs" --scan-close-home \
+  --expected-fold-hash 016212c38f579286b1d0461e7d01adc6de9033a8ab350c371684ba5361898495 \
+  "$lab/runs/watch-recording-layoutbridge-ref"{1,2,3}"-B/round-1"
+for i in 1 2 3; do
+  node "$reg/f5-safari-live-style.mjs" "$lab/runs/watch-recording-layoutbridge-ref$i-B/round-1" --snapshot
+done
+```
+
+将同一源码和回归用例应用到正式工作树后，执行 `make -C VPhoneGuestComponents test-fold-display-wake test-fold-display-samples test-fold-display-panel-power test-hinge`，全部通过。录像的来源、持帧和过渡类型共 22 项 Node 回归通过，`test-f5-duo-merge-gate.zsh` 的录像回执校验通过。按项目命令构建 macOS arm64 Debug `VPhone` 后，Bundle admission 与 `codesign --verify --deep --strict` 均通过。`cmp` 确认包内的 `libvphonefolddisplay.dylib` 与上述 18/18 的客体库逐字节一致。日志为 `accepted-component-tests.log`、`native-final-node.log`、`native-final-gate-test.log`、`accepted-xcodebuild.log`、`accepted-codesign.log`，均在同一实验目录。整机开合验收的范围是隔离 Duo 客体及该显示库。
+
+验收后将隔离副本的显示库恢复为 v13（`dd1f6f243bc685c783ea6641b44c90d8711609433d09f4135057c5b8a9ac25dc`）。恢复启动 `F5F1115B-A33E-4A0B-BBAD-95DD878729A3` 和复查启动 `099D60DA-8417-496C-B604-8583DA062006` 的 21 个客体库都与原 v13 归档逐项一致。恢复启动报告根卷可写，随后独立冷启动报告只读。两次退出码均为 0，最终存储句柄清单均为空。回执在 `runs/restore-v13-after-native/` 和 `runs/verify-restored-after-native/`。
+
+## 移植功能整机验收
+
+2026-12-04 在正式工作树的 `.build/duo-219-whole-1204/` 建立验收目录。确认原折叠显示验收副本的磁盘、NVRAM 和 SEP 存储均无打开句柄后，用 APFS 克隆这些文件及启动配置。以下整机操作均在新副本上执行。
+
+| 构建 | 验证结果 |
+| --- | --- |
+| 正式工作树 Debug `5a7db83b-dirty` | Bundle 深度严格签名校验通过。在宿主正常执行环境中，包内 CLI 的 `host preflight` 退出 1，报告 AMFI 拒绝启动 `vphone-vm`（CDHash `73546e0f7ad301c9f5eb176dc1fba474569050b4`）。宿主回执为 `formal-host-preflight.log`。该构建的两组内存回归分别通过 24 和 344 项检查，后者加载 16 份符号表。 |
+| 已安装 Duo 2.19.0，构建 `3b7d25e2` | 包内 CLI 的启动预检通过。该提交包含 #957、#968、#988 的移植。它与正式工作树在进程身份核对、恢复失败处理等代码上有差异。受测客体型号为 `iPhone19,4`，iOS 27.1.0（`24A94425`），配置内存 8 GiB。客体回报的代理 SHA-256 与包内文件一致。 |
+
+| 项目 | 结果与证据 |
+| --- | --- |
+| #957 物理内存 | `physical.elf` 的 ELF64 文件头标记为 AArch64 core。两个 `PT_LOAD` 的地址与大小均与 `VPHONE` note 中对应区域一致，范围均位于文件内。两个区域共 8,600,420,352 字节，其中 DRAM 为 8,589,934,592 字节。客体暂停 5.7 秒。首次查询返回 `guest not connected`；重连后的启动会话 UUID 与转储前一致，客体运行时间继续增加。见 `verify-physical.json`、`device-after-physical.json`、`device-after-reconnect.json`。 |
+| #957 指定进程与暂停状态 | 通过 `apps.launch` 启动系统计算器，核对前台状态、进程清单和 PID 456。运行中和预先暂停两种状态各得到一份 `Calculator.core`。两份均有 16,228 个有效内存段，驻留数据分别为 1,143,472,128 和 1,144,569,856 字节，未读字节均为 0。第一份转储后客体可查询。第二份转储前暂停计时为 0，完成后为 3.4 秒，显式恢复后同一启动会话可查询。见 `pause-before.json`、`pause-after.json`、`resume.json` 和 `device-after-resume.json`。 |
+| #968 逐线程寄存器 | 两份 core 各有 2 条 `LC_THREAD`；`LC_NOTE` 中的两个线程 ID 及顺序与 `info.json` 一致。每个线程含 ARM64 通用、异常与 NEON 寄存器记录，文件中的 PC、LR、SP、FAR、ESR 均与各自的 `info.json` 一致。LLDB 分别读出 2 个线程。将元数据副本中一个线程的 PC 改动后，复算脚本在 PC 一致性检查处失败。 |
+| #988 安装与加载 | `device.info` 报告 `jailbreak.layout=rootful`。`packages.list` 报告未安装 `/var/lib/dpkg/status`。已安装的 21 个客体库中，`launchdhook-vphone.dylib` 与 `SystemHook-vphone.dylib` 的 SHA-256 均与受测包一致。正式工作树构建目录内带布局字段的 75 份既有设备状态回执也都记录为 `rootful`。尚缺同一 RootHide 隔离客体上可将目标动态库、安装记录及实际加载结果关联起来的证据。 |
+
+第二次独立冷启动后，客体报告根卷只读。三次重新启动计算器，在应用接收输入期间各采集一份 core。文件校验器和 LLDB 的线程数依次为 9、11、12。五份 core 共核对 36 条线程记录，均有通用、异常和 NEON 寄存器，`live_threads` 均为 0。运行中的 vCPU 寄存器替换路径已由 `GuestMemoryTests` 合成用例覆盖，整机尚缺命中样本。受限的客体进程接口拒绝了另一次限时计算请求，该请求没有启动进程。
+
+第二轮的首份转储结束后，控制连接也曾暂时不可用。首次重启应用与关机请求均返回 `guest not connected`，首段验收脚本退出 4。重连后完成余下两次采集，同一启动会话可查询且运行时间增加。两次冷启动最终均通过客体关机接口退出，VM 退出码均为 0；磁盘、NVRAM 和 SEP 存储的最终句柄清单均为空。第二轮的原始回执在 `active-calculator/`。
+
+从正式工作树复算两轮结果。校验器只读取二进制格式头、段表、线程记录和元数据，输出汇总数量。完整转储保存在权限为 `0700` 的实验子目录 `dumps/`，占用约 13 GiB。
+
+```sh
+zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-memory-dump-tests.sh
+zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-guest-memory-tests.sh
+lab=.build/duo-219-whole-1204
+for sample in physical calculator calculator-paused active-1 active-2 active-3; do
+  node Research/Integration/duo_m5_20261030/Regression/verify-219-dump.mjs "$lab/dumps/$sample"
+done
+```
+
+### 运行中线程寄存器的整机复验
+
+2026-12-04，再次使用已安装 Duo `3b7d25e2` 和同一隔离副本冷启动，客体仍为 iOS 27.1.0（`24A94425`）。Safari 访问仅在宿主虚拟网桥提供的本地测试页。页面先等待，再限时执行整数运算。进程清单中，只有一个新渲染进程同时满足启动时间一致、空闲采样 CPU 时间增量低于 0.4 秒、运算采样增量高于 1.4 秒。该进程的两个实测增量约为 0.018 和 2.803 秒，采样时页面已回报 12 次运算进度。
+
+| 检查 | 结果 |
+| --- | --- |
+| 进程转储 | 选中的 PID 为 475。core 含 17,361 个内存段和 11 条线程记录，11 个线程均有向量寄存器记录。转储报告暂停 1.0 秒。 |
+| 运行中线程 | 恰有 1 条记录标记为 `live`，保留了先前的寄存器值。实时 PC 与保存的 PC 不同。core 中的实时 PC、SP、LR、FAR、ESR 均与元数据一致。LLDB 独立识别出全部 11 个线程，按线程 ID 选中该运行中线程后，读出的 PC、SP、LR 与元数据逐项一致。 |
+| 恢复与关机 | 转储前后客体启动会话相同、运行时间增加。客体报告根卷只读，关机请求成功，VM 退出码为 0，磁盘、NVRAM 和 SEP 存储的最终句柄清单为空。 |
+| 正式构建与 #988 | 正式 Debug 构建 `5a7db83b-dirty` 的宿主预检再次退出 1，报告 AMFI 拒绝启动。本次冷启动的设备状态将布局报告为 `not detected`，包清单接口报告缺少 dpkg 数据库。仍缺正式构建的整机结果，以及 #988 在同一 RootHide 客体上的安装与加载记录。 |
+
+控制连接与关机回执在 `.build/duo-219-whole-1204/live-web/`，本次 core、CPU 采样、LLDB 及文件校验结果在同级的 `live-renderer-YMmSIC/`。可从正式工作树复算现有样本：
+
+```sh
+reg=Research/Integration/duo_m5_20261030/Regression
+lab=.build/duo-219-whole-1204
+node "$reg/verify-219-dump.mjs" "$lab/live-renderer-YMmSIC/core" --require-live
+```
+
+同一命令在原计算器样本 `dumps/calculator` 上按预期报告缺少运行中线程。如需重新采集，在已冷启动的隔离副本上执行 `node "$reg/duo-219-live-thread.mjs" "$lab" 192.168.64.1`。最后一个参数为本次使用的专用虚拟网桥地址。脚本只对唯一匹配测试负载的新增渲染进程发出转储请求，每次采集使用新的输出目录。
+
+### 正式构建与 RootHide 证据复核
+
+2026-12-04 扩大到仓库和本地工作树的可读构建产物。按 Bundle 的 `VPhoneBuildHash` 核对，找到一份 `5a7db83b-dirty`。该包通过 `codesign --verify --deep --strict`，包内 CLI 的 `host preflight` 在宿主上退出 1，报告 AMFI 拒绝启动，CDHash 与前次记录一致。Launchpad 已安装的三个包分别为 `3b7d25e2`、`5cdc1f5a-dirty`、`5cdc1f5a`。
+
+从可读的设备、环境、安装回执及验收 JSON 文件名中筛选、解析了 910 份不超过 2 MB 的文件。其中 261 份带有 `jailbreak` 对象，75 份报告 `rootful`，186 份布局为空。计数单位为记录，同一台客体可出现多次。项目的 9 月 RootHide 记录验证了加载器链接，早于 11 月 26 日的 #988 上游修改。此次查证未取得 #988 的安装与实际加载记录。扫描未读取磁盘镜像及不可读的 `.build/am31/cfw-work/`。正式构建复验和 #988 仍列为待办。
+
+### 本机验收条件更正
+
+本机 Launchpad 实际返回 `hostReady: true`、`developerTools: true`、`helper: ready (22)`、`canInstallBundles: true`，运行中 VM 为 0。正式包的预检拒绝针对 CDHash `73546e0f7ad301c9f5eb176dc1fba474569050b4`。此前从单个产物的拒绝结果推断需要外部宿主，依据不足。若准备提交现有修改并重新构建，应先确定最终受测产物，再记录其构建号、CDHash 及组件哈希。
+
+前次隔离客体回报的代理 SHA-256 以 `c2d43fa8` 开头，正式包内为 `edd81cba`。两份包内的 `launchdhook-vphone.dylib` 和 `SystemHook-vphone.dylib` 各自哈希一致，客体回报的对应值也一致。正式构建的进程清单字段为 `p_comm_base64`；进程面板读取该字段用于名称核对。验收应同时核对宿主产物、实际运行的客体代理和该字段。
+
+布局检测在前序检查均未命中时依据根卷状态回退。首轮记录为 `rootful / root mount`，最近一次为 `null / not detected`，两者都没有确认 RootHide。项目已有本地客体环境安装入口。历史记录只能说明当时的检测结果，不能据此认定需要外部客体，也不能断定客体整个生命周期的安装历史。本次仅核对状态、产物及代码，两项整机结果仍待验证。

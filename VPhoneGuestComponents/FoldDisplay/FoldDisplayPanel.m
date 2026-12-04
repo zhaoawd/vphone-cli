@@ -20,12 +20,14 @@ static CGSize vpPreparedOpeningSize;
 static void vpNativeContentModeDidChange(unsigned long generation, unsigned long transition, BOOL finished);
 static unsigned long vpPanelHoldGeneration;
 static BOOL vpPanelHoldUsesNativeLifecycle;
+static BOOL vpNativeSnapshotShown;
 static void vpReleasePanelHold(NSString *reason);
 static void vpPanelHoldFollowOwner(BOOL innerOwns);
 // Native transitions can share a panel hold, so their callbacks need their own generation.
 static unsigned long vpFoldTransitionGeneration;
 static id vpFoldTransitionContext;
 static void vpResetFoldTransition(void);
+static void vpEndSceneSnapshot(void);
 static void vpWatchOpeningCoverWithoutEffect(id controller, id context);
 static void vpResetOpeningCoverCapture(void);
 static void vpClearInnerAuxiliaryBackground(id innerScene);
@@ -327,6 +329,7 @@ static id vpSuppressedFoldSettings;
 static unsigned vpSuppressedFoldDimming;
 
 static void vpResetFoldTransition(void) {
+    vpEndSceneSnapshot();
     vpPreparingOpeningPage = NO;
     vpPreparedOpeningPage = nil;
     vpFoldTransitionContext = nil;
@@ -380,6 +383,7 @@ static void vpFollowContentModeTransition(id self, SEL selector, id transitionCo
     }
     BOOL wasPrewarming = vpInnerPrewarming;
     vpResetFoldTransition();
+    if (vpNativeSnapshotShown) vpReleasePanelHold(@"superseded app snapshot");
     if (wasPrewarming) vpApplyPanelStates(nil, nil);
     unsigned long transition = ++vpFoldTransitionGeneration;
     vpFoldTransitionContext = context;
@@ -502,19 +506,211 @@ static void vpClearInnerAuxiliaryBackground(id innerScene) {
     }
 }
 
-// SBContinuousFoldSnapshotCoordinator._installCloakForConfiguration: is
-// objc_direct and cannot be swizzled directly; it runs inside the coordinator's
-// phase -1 preflight action. Registering a phase 0 preflight action right after
-// handleDisplayContentModeTransition: neutralizes the opaque black cloak view
-// before the first CoreAnimation commit while preserving overlay lifetime.
-static void vpClearSnapshotCloak(id snapshotCoordinator) {
+// Take content from the foreground scene while its destination can still be showing Home.
+// SpringBoard owns the snapshot views, their geometry, visibility, and fade.
+static id vpForegroundFoldScene(void) {
+    id application = vpReadObject(objc_getClass("UIApplication"), "sharedApplication");
+    id manager = vpReadObject(application, "sceneManager");
+    id handles = vpReadObject(manager, "externalForegroundApplicationSceneHandles");
+    if (![handles isKindOfClass:NSSet.class] && ![handles isKindOfClass:NSArray.class]) return nil;
+    if ([handles count] != 1) return nil;
+    for (id handle in handles) return vpReadObject(handle, "scene");
+    return nil;
+}
+
+static BOOL vpSnapshotFlag(id object, SEL selector, BOOL fallback) {
+    Method method = class_getInstanceMethod(object_getClass(object), selector);
+    const char *encoding = method ? method_getTypeEncoding(method) : NULL;
+    if (!encoding || (strcmp(encoding, "B16@0:8") && strcmp(encoding, "c16@0:8"))) return fallback;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(object, selector);
+}
+
+static BOOL vpCanRefreshSnapshot(id scene) {
+    if (!scene || !vpPanelAwakeFoldEligible() || vpForegroundFoldScene() != scene) return NO;
+    id settings = vpReadObject(scene, "settings");
+    if (!vpSnapshotFlag(settings, sel_registerName("isForeground"), NO) ||
+        vpSnapshotFlag(settings, sel_registerName("isOccluded"), YES)) return NO;
+    id lock = vpReadObject(objc_getClass("SBLockScreenManager"), "sharedInstance");
+    return !vpSnapshotFlag(lock, sel_registerName("isUILocked"), YES);
+}
+
+static id vpFoldSceneImage(id scene) {
+    id snapshot = vpReadObject(scene, "createSnapshot");
+    SEL protectedContent = sel_registerName("hasProtectedContent");
+    if (vpSnapshotFlag(snapshot, protectedContent, YES)) return nil;
+    SEL imageSelector = sel_registerName("CGImage");
+    Method getter = class_getInstanceMethod(object_getClass(snapshot), imageSelector);
+    if (!getter || strcmp(method_getTypeEncoding(getter), "^{CGImage=}16@0:8")) return nil;
+    CGImageRef image = ((CGImageRef (*)(id, SEL))objc_msgSend)(snapshot, imageSelector);
+    return image && !vpSnapshotFlag(snapshot, protectedContent, YES) ? (__bridge id)image : nil;
+}
+
+static id vpNativeSnapshotLayer(id container) {
+    id snapshotLayer = nil;
+    Class snapshotClass = objc_getClass("SBRenderServerSnapshotView");
+    for (id child in vpReadObject(container, "subviews")) {
+        if ([child isKindOfClass:snapshotClass]) {
+            snapshotLayer = vpReadObject(child, "layer");
+            break;
+        }
+    }
+    return snapshotLayer;
+}
+
+// One refresh chain belongs to one native transition. Track only contents
+// installed by this chain so cancellation preserves the coordinator's changes.
+static __weak id vpSnapshotCoordinator, vpSnapshotScene;
+static NSMapTable *vpSnapshotImages;
+static unsigned long vpSnapshotSequence;
+static NSTimeInterval vpSnapshotDeadline;
+// FrontBoard can resize the snapshot canvas before the app lays out its
+// windows. The intermediate capture then has black padding or clipped content.
+static id vpDepartingSceneImage;
+static BOOL vpUseArrivingSceneLayout;
+// Before the app resizes, its previous canvas occupies the upper-left
+// rectangle of the larger snapshot. Check both margins against that known
+// rectangle. A dark or ambiguous app stays on its last complete image.
+typedef enum { VPLayoutUnknown, VPLayoutPadded, VPLayoutFilled } VPSceneLayout;
+static VPSceneLayout vpExpandedSceneLayout(CGImageRef image, size_t oldWidth, size_t oldHeight) {
+    enum { side = 48 };
+    size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+    if (width <= oldWidth || height <= oldHeight) return VPLayoutUnknown;
+    size_t xEdge = lround((double)oldWidth / width * side);
+    size_t yEdge = lround((double)oldHeight / height * side);
+    if (xEdge < 4 || yEdge < 4 || xEdge + 3 >= side || yEdge + 3 >= side) return VPLayoutUnknown;
+    uint8_t luma[side * side] = {0};
+    CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+    CGContextRef bitmap = CGBitmapContextCreate(luma, side, side, 8, side, gray, (CGBitmapInfo)kCGImageAlphaNone);
+    CGColorSpaceRelease(gray);
+    if (!bitmap) return VPLayoutUnknown;
+    CGContextSetInterpolationQuality(bitmap, kCGInterpolationNone);
+    CGContextDrawImage(bitmap, CGRectMake(0, 0, side, side), image);
+    CGContextRelease(bitmap);
+    unsigned outerRight = 0, outerBottom = 0, innerRight = 0, innerBottom = 0;
+    for (size_t y = 1; y < side - 1; y++) {
+        if (y < yEdge - 1 && luma[y * side + xEdge - 2] > 8) innerRight++;
+        for (size_t x = 1; x < side - 1; x++) {
+            if (luma[y * side + x] <= 8) continue;
+            if (x > xEdge + 1 && y < yEdge - 1) outerRight++;
+            if (y > yEdge + 1 && x < xEdge - 1) outerBottom++;
+        }
+    }
+    for (size_t x = 1; x < xEdge - 1; x++)
+        if (luma[(yEdge - 2) * side + x] > 8) innerBottom++;
+    if (outerRight >= 2 && outerBottom >= 2) return VPLayoutFilled;
+    if (!outerRight && !outerBottom && innerRight >= 2 && innerBottom >= 2) return VPLayoutPadded;
+    return VPLayoutUnknown;
+}
+
+static id vpImageForCurrentMode(id image) {
+    if (vpUseArrivingSceneLayout) return image;
+    CGImageRef current = (__bridge CGImageRef)image;
+    CGImageRef departing = (__bridge CGImageRef)vpDepartingSceneImage;
+    if (departing) {
+        size_t width = CGImageGetWidth(departing), height = CGImageGetHeight(departing);
+        if (CGImageGetWidth(current) != width || CGImageGetHeight(current) != height) {
+            switch (vpExpandedSceneLayout(current, width, height)) {
+                case VPLayoutFilled:
+                    vpUseArrivingSceneLayout = YES;
+                    vpDepartingSceneImage = nil;
+                    return image;
+                case VPLayoutPadded: {
+                    id complete = CFBridgingRelease(CGImageCreateWithImageInRect(current, CGRectMake(0, 0, width, height)));
+                    if (complete) vpDepartingSceneImage = complete;
+                    break;
+                }
+                case VPLayoutUnknown: break;
+            }
+            return vpDepartingSceneImage;
+        }
+    }
+    vpDepartingSceneImage = image;
+    return image;
+}
+
+static void vpNativeSnapshotSubmitted(id image, BOOL hasSlot);
+static void vpNativeSnapshotUnavailable(void);
+
+static void vpWriteSceneImage(id layer, id image) {
+    if (!layer) return;
+    ((void (*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContents:"), image);
+    [vpSnapshotImages setObject:image forKey:layer];
+}
+
+static void vpEndSceneSnapshot(void) {
+    if (!vpSnapshotImages) return;
+    vpSnapshotSequence++;
+    vpDepartingSceneImage = nil;
+    vpUseArrivingSceneLayout = NO;
+    vpSnapshotScene = nil;
+    vpSnapshotCoordinator = nil;
+    Class transaction = objc_getClass("CATransaction");
+    ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), YES);
+    for (id layer in vpSnapshotImages) {
+        if (vpReadObject(layer, "contents") == [vpSnapshotImages objectForKey:layer])
+            ((void (*)(id, SEL, id))objc_msgSend)(layer, sel_registerName("setContents:"), nil);
+    }
+    vpSnapshotImages = nil;
+    vpNativeSnapshotUnavailable();
+    ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
+}
+
+static BOOL vpSubmitSceneSnapshot(void) {
+    id coordinator = vpSnapshotCoordinator, scene = vpSnapshotScene;
+    if (!coordinator || !vpFoldTransitionContext || NSProcessInfo.processInfo.systemUptime >= vpSnapshotDeadline ||
+        !vpCanRefreshSnapshot(scene)) return NO;
+    id cloak = vpReadObjectIvar(coordinator, "_cloakContentsView");
+    id container = vpReadObjectIvar(coordinator, "_containerContentsView");
+    if (!vpReadObject(cloak, "window") && !vpReadObject(container, "window")) return NO;
+    id image;
+    @try { image = vpFoldSceneImage(scene); }
+    @catch (__unused NSException *exception) { return NO; }
+    if (!image) return NO;
+    image = vpImageForCurrentMode(image);
+    if (!vpCanRefreshSnapshot(scene)) return NO;
+    id slot = vpNativeSnapshotLayer(container);
+    Class transaction = objc_getClass("CATransaction");
+    ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), YES);
+    vpWriteSceneImage(vpReadObject(cloak, "layer"), image);
+    vpWriteSceneImage(slot, image);
+    vpNativeSnapshotSubmitted(image, slot != nil);
+    ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
+    return YES;
+}
+
+static void vpScheduleSceneSnapshot(unsigned long sequence) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 30), dispatch_get_main_queue(), ^{
+        if (sequence != vpSnapshotSequence) return;
+        if (vpSubmitSceneSnapshot()) vpScheduleSceneSnapshot(sequence);
+        else vpEndSceneSnapshot();
+    });
+}
+
+static void vpPrepareSnapshotCloak(id coordinator) {
     if (!vpPanelAwakeFoldEligible()) return;
-    id contentsView = vpReadObjectIvar(snapshotCoordinator, "_cloakContentsView");
-    if (!contentsView) return;
+    id cloak = vpReadObjectIvar(coordinator, "_cloakContentsView");
+    if (!cloak) return;
     id clear = vpReadObject(objc_getClass("UIColor"), "clearColor");
-    if (clear) ((void (*)(id, SEL, id))objc_msgSend)(contentsView, sel_registerName("setBackgroundColor:"), clear);
-    ((void (*)(id, SEL, double))objc_msgSend)(contentsView, sel_registerName("setAlpha:"), 0.0);
-    if (vpFoldTraceEnabled()) vpFoldTrace(@"cloak_cleared", NULL, nil, @{@"owner": @(vpInnerOwnedPanel)});
+    if (clear) ((void (*)(id, SEL, id))objc_msgSend)(cloak, sel_registerName("setBackgroundColor:"), clear);
+    vpEndSceneSnapshot();
+    BOOL nativeSnapshot = [vpTransitionStyleName(vpFoldTransitionContext) isEqual:@".continuousSnapshot"];
+    BOOL refreshed = NO;
+    if (nativeSnapshot) {
+        vpSnapshotCoordinator = coordinator;
+        vpSnapshotScene = vpForegroundFoldScene();
+        vpSnapshotDeadline = NSProcessInfo.processInfo.systemUptime + 2.0;
+        vpSnapshotImages = [NSMapTable weakToStrongObjectsMapTable];
+        refreshed = vpSubmitSceneSnapshot();
+    }
+    if (refreshed) {
+        vpScheduleSceneSnapshot(++vpSnapshotSequence);
+    } else {
+        vpEndSceneSnapshot();
+        ((void (*)(id, SEL, double))objc_msgSend)(cloak, sel_registerName("setAlpha:"), 0.0);
+    }
+    if (vpFoldTraceEnabled()) vpFoldTrace(@"cloak_cleared", NULL, nil, @{@"owner": @(vpInnerOwnedPanel), @"scene_snapshot": @(refreshed)});
 }
 
 static void vpSnapshotHandleTransition(id self, SEL selector, id coordinator, id transitionCoordinator) {
@@ -526,10 +722,12 @@ static void vpSnapshotHandleTransition(id self, SEL selector, id coordinator, id
     if (!addPreflight || strcmp(method_getTypeEncoding(addPreflight), "v32@0:8@16@?24") != 0) return;
     static id cloakParticipant;
     if (!cloakParticipant) cloakParticipant = [NSObject new];
+    unsigned long generation = vpFoldTransitionGeneration;
     __weak id weakSelf = self;
     ((void (*)(id, SEL, id, id))objc_msgSend)(transitionCoordinator, preflight, cloakParticipant, ^(id context) {
+        if (generation != vpFoldTransitionGeneration) return;
         id strongSelf = weakSelf;
-        if (strongSelf) vpClearSnapshotCloak(strongSelf);
+        if (strongSelf) vpPrepareSnapshotCloak(strongSelf);
         id target = vpReadObject(context, "swapTargetWindowScene");
         if (target && target == vpSpringBoardWindowScene(YES)) {
             vpClearInnerAuxiliaryBackground(target);
@@ -764,6 +962,47 @@ static unsigned vpPanelHoldReadyFrames;
 static BOOL vpPanelHoldAwaitingChange;
 static unsigned long vpPanelHoldTargetEpoch;
 
+// The independent hold covers the swap until the native app snapshot is installed.
+static unsigned long vpNativeSnapshotGeneration;
+
+static void vpNativeSnapshotSubmitted(id image, BOOL hasSlot) {
+    if (!vpPanelHold) return;
+    os_unfair_lock_lock(&vpPanelHoldLock);
+    // During an opening the outgoing cover is still drawing its fold effect.
+    // Let the render queue follow it even while SpringBoard is busy swapping.
+    if (!vpPanelHoldSwapped && vpInnerOwnedPanel == 0) {
+        os_unfair_lock_unlock(&vpPanelHoldLock);
+        return;
+    }
+    if (vpNativeSnapshotGeneration != vpPanelHoldGeneration) vpPanelHoldTargetEpoch++;
+    vpNativeSnapshotGeneration = vpPanelHoldGeneration;
+    BOOL reveal = vpPanelHoldSwapped && hasSlot && !vpNativeSnapshotShown;
+    if (reveal) vpNativeSnapshotShown = YES;
+    os_unfair_lock_unlock(&vpPanelHoldLock);
+
+    // An application and the panel underneath the hold can be one frame apart.
+    // Keep both sides of the dissolve on the same scene snapshot until reveal.
+    vpWriteSceneImage(vpPanelHold, image);
+    if (!reveal) return;
+    Class animationClass = objc_getClass("CABasicAnimation");
+    id fade = ((id (*)(id, SEL, id))objc_msgSend)(animationClass, sel_registerName("animationWithKeyPath:"), @"opacity");
+    ((void (*)(id, SEL, id))objc_msgSend)(fade, sel_registerName("setFromValue:"), @1);
+    ((void (*)(id, SEL, id))objc_msgSend)(fade, sel_registerName("setToValue:"), @0);
+    // On the shared scanout the destination can remain between layouts for
+    // over half a second. Keep the outgoing scene in the dissolve through
+    // that interval; native completion tears it down if it finishes earlier.
+    ((void (*)(id, SEL, double))objc_msgSend)(fade, sel_registerName("setDuration:"), 0.85);
+    ((void (*)(id, SEL, float))objc_msgSend)(vpPanelHold, sel_registerName("setOpacity:"), 0.0f);
+    ((void (*)(id, SEL, id, id))objc_msgSend)(vpPanelHold, sel_registerName("addAnimation:forKey:"), fade, @"vpSceneHandoff");
+    if (vpFoldTraceEnabled()) vpFoldTrace(@"native_snapshot_visible", NULL, nil, @{@"owner": @(vpInnerOwnedPanel)});
+}
+
+static void vpNativeSnapshotUnavailable(void) {
+    os_unfair_lock_lock(&vpPanelHoldLock);
+    vpNativeSnapshotGeneration = 0;
+    os_unfair_lock_unlock(&vpPanelHoldLock);
+}
+
 static NSString *vpSnapshotKey(const char *symbol) {
     CFStringRef *key = dlsym(RTLD_DEFAULT, symbol);
     return key ? (__bridge NSString *)*key : nil;
@@ -874,6 +1113,8 @@ static void vpReleasePanelHold(NSString *reason) {
     vpPanelHoldGeneration++;
     // The render server may still show the old contents for this commit, and
     // a probe render may still be running into its surface.
+    vpNativeSnapshotGeneration = 0;
+    vpNativeSnapshotShown = NO;
     void *surface = vpPanelHoldSurface;
     void *veilSurface = vpPanelHoldVeilSurface;
     void *probe0 = vpPanelHoldProbes[0], *probe1 = vpPanelHoldProbes[1], *probe2 = vpPanelHoldProbes[2];
@@ -1144,7 +1385,8 @@ static void vpWatchNativePanelContent(void) {
     dispatch_source_set_event_handler(watch, ^{
         os_unfair_lock_lock(&vpPanelHoldLock);
         if (generation != vpPanelHoldGeneration || vpPanelHoldWatch != watch || !vpPanelHold ||
-            (vpPanelHoldSwapped && vpOpeningCoverSnapshotOptions)) {
+            (vpPanelHoldSwapped && vpOpeningCoverSnapshotOptions) ||
+            (vpPanelHoldAwaitingChange && vpNativeSnapshotGeneration == generation && vpNativeSnapshotGeneration)) {
             os_unfair_lock_unlock(&vpPanelHoldLock);
             return;
         }
@@ -1349,6 +1591,7 @@ static void vpPrepareOpeningPage(void) {
 }
 
 static BOOL vpAttachInnerHoldHost(id hold) {
+    if (vpNativeSnapshotGeneration && vpNativeSnapshotGeneration == vpPanelHoldGeneration) return NO;
     uint32_t hosted = vpInnerPagesContext();
     Class hostClass = objc_getClass("CALayer");
     CGSize innerPixels = vpInnerDisplayPixels();
@@ -1462,8 +1705,13 @@ static void vpPanelHoldFollowOwner(BOOL innerOwns) {
     vpPanelHoldReadyFrames = 0;
     vpPanelHoldTargetEpoch++;
     os_unfair_lock_unlock(&vpPanelHoldLock);
-    // Keep the last filtered frame until the arriving layer has been installed.
-    vpCrossfadePanelHoldSwap(innerOwns);
+    // The snapshot participant may install its slot before SpringBoard swaps
+    // the physical panel. Refresh at ownership change, in the same transaction
+    // as removing the hold, so neither panel replays an older app frame.
+    if (!vpSnapshotImages || !vpSubmitSceneSnapshot()) {
+        vpEndSceneSnapshot();
+        vpCrossfadePanelHoldSwap(innerOwns);
+    }
     vpResetOpeningCoverCapture();
     if (!vpPanelHoldUsesNativeLifecycle) vpReleasePanelHoldAfter(2.0, @"native content timeout");
     if (vpFoldTraceEnabled()) vpFoldTrace(@"hold_follow_owner", NULL, nil, @{@"generation": @(vpPanelHoldGeneration), @"inner_owns": @(innerOwns)});
@@ -1477,6 +1725,11 @@ static void vpNativeContentModeDidChange(unsigned long generation, unsigned long
     }
     if (transition != vpFoldTransitionGeneration) return;
     if (finished) vpResetFoldTransition();
+    else if (vpSnapshotImages) {
+        vpUseArrivingSceneLayout = YES;
+        vpDepartingSceneImage = nil;
+        if (!vpSubmitSceneSnapshot()) vpEndSceneSnapshot();
+    }
     vpApplyPanelStates(nil, nil);
     if (vpPanelHold && generation == vpPanelHoldGeneration) {
         os_unfair_lock_lock(&vpPanelHoldLock);

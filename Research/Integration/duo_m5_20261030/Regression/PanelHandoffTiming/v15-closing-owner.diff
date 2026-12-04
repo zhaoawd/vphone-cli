@@ -1,0 +1,12 @@
+--- a/FoldDisplay/FoldDisplayPanel.m
++++ b/FoldDisplay/FoldDisplayPanel.m
+@@ -613,7 +613,8 @@
+ static BOOL vpShouldSuppressResizeMorphOverlay(id overlay) {
+     if (!vpPanelAwakeFoldEligible()) return NO;
+     if (vpUnfoldingToInner && vpMorphOverlayIsOnInnerDisplay(overlay)) return YES;
+-    if (vpClosingToCover && vpMorphOverlayIsOnCoverDisplay(overlay)) return YES;
++    // Keep the cover transition intact while the inner display still owns the panel.
++    if (vpClosingToCover && vpInnerOwnedPanel == 0 && vpMorphOverlayIsOnCoverDisplay(overlay)) return YES;
+     return NO;
+ }
+ 

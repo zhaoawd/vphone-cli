@@ -40,9 +40,12 @@ void vpRefreshPanelOrientationLock(void) { orientationRefreshes++; }
 static id fixtureInnerScene, fixtureCoverScene;
 id vpSpringBoardWindowScene(BOOL inner) { return inner ? fixtureInnerScene ?: @"inner" : fixtureCoverScene ?: @"cover"; }
 BOOL vpIsInnerDisplay(id display) { return display == fixtureDisplay; }
-static id fixtureCloakView, fixtureFoldWindow;
+static id fixtureCloakView, fixtureFoldWindow, fixtureSnapshotContainer;
+static id fixtureAppHandles, fixtureScreenLock;
+
 id vpReadObjectIvar(id object, const char *name) {
     (void)object;
+    if (!strcmp(name, "_containerContentsView")) return fixtureSnapshotContainer;
     if (!strcmp(name, "_window")) return fixtureFoldWindow;
     return !strcmp(name, "_cloakContentsView") ? fixtureCloakView : nil;
 }
@@ -50,11 +53,13 @@ id vpReadObject(id object, const char *name) {
     (void)object;
     if (!strcmp(name, "primaryWindowScene")) return vpSpringBoardWindowScene(actualInner);
     if (!strcmp(name, "sharedApplication") || !strcmp(name, "displayContentModeCoordinator")) return @"coordinator";
+    if (!strcmp(name, "sceneManager") && fixtureAppHandles) return @{@"externalForegroundApplicationSceneHandles":fixtureAppHandles};
+    if (!strcmp(name, "sharedInstance") && object == objc_getClass("SBLockScreenManager")) return fixtureScreenLock;
     if (!strcmp(name, "displays")) return @[fixtureDisplay];
     if ([object isKindOfClass:NSDictionary.class]) return object[@(name)];
     if ((!strcmp(name, "windows") || !strcmp(name, "currentContext") || !strcmp(name, "rootSettings") ||
          !strcmp(name, "swapTargetWindowScene") || !strcmp(name, "backgroundColor") ||
-         !strcmp(name, "windowScene") || !strcmp(name, "layer") || !strcmp(name, "context")) &&
+         !strcmp(name, "window") || !strcmp(name, "contents") || !strcmp(name, "subviews") || !strcmp(name, "windowScene") || !strcmp(name, "layer") || !strcmp(name, "context")) &&
         [object respondsToSelector:sel_registerName(name)]) return [object valueForKey:@(name)];
     return nil;
 }
@@ -65,6 +70,32 @@ id vpReadObject(id object, const char *name) {
 @property(nonatomic, strong) id layer;
 @end
 @implementation FoldCloakView
+@end
+@interface SBLockScreenManager : NSObject
+@property(nonatomic, assign, getter=isUILocked) BOOL locked;
+@end
+@implementation SBLockScreenManager
+@end
+
+@interface FoldSnapshotSource : NSObject
+@property(nonatomic, strong) id image;
+@property(nonatomic, assign) BOOL hasProtectedContent;
+@property(nonatomic, assign) NSUInteger reads;
+@property(nonatomic) BOOL occludeWhileReading;
+@property(nonatomic, assign, getter=isForeground) BOOL foreground;
+@property(nonatomic, assign, getter=isOccluded) BOOL occluded;
+- (CGImageRef)CGImage;
+@end
+@implementation FoldSnapshotSource
+- (CGImageRef)CGImage {
+    self.reads++;
+    if (self.occludeWhileReading) self.occluded = YES;
+    return (__bridge CGImageRef)self.image;
+}
+@end
+@interface SBRenderServerSnapshotView : FoldCloakView
+@end
+@implementation SBRenderServerSnapshotView
 @end
 @interface SBWindowSceneAuxiliaryContentWindow : FoldCloakView
 @end
@@ -81,6 +112,7 @@ id vpReadObject(id object, const char *name) {
 @implementation FoldFixtureScene
 @end
 @interface FoldFixtureTransitionContext : NSObject
+@property(nonatomic) NSInteger transitionStyle;
 @property(nonatomic, strong) id swapTargetWindowScene;
 @end
 @implementation FoldFixtureTransitionContext
@@ -368,6 +400,9 @@ static unsigned nativeCompletions;
 static void perform(id receiver, SEL selector, FoldModeCoordinator *coordinator) {
     (void)receiver; (void)selector;
     nativeTransitions++;
+    if ([coordinator isKindOfClass:FoldSnapshotTransitionCoordinator.class]) {
+        vpSnapshotHandleTransition(coordinator, sel_registerName("displayContentModeCoordinator:handleDisplayContentModeTransition:"), nil, coordinator);
+    }
     assert(orientationRefreshes == nativeTransitions);
     actualInner=NO;
     if (coordinator.handler) { nativeCompletions++; coordinator.handler(nil,nil); }
@@ -460,7 +495,12 @@ static bool snapshotFixturePanel(mach_port_t port, NSDictionary *options) {
     return true;
 }
 
+static NSString *fixtureStyleName(NSInteger style) {
+    return style == 1 ? @".continuousSnapshot" : @".continuousLive";
+}
+
 static void *fixturePanelSymbol(void *handle, const char *name) {
+    if (!strcmp(name, "SBFStringForDisplayContentModeTransitionStyle")) return (void *)fixtureStyleName;
     static const struct { const char *name; CFStringRef key; } keys[] = {
         {"kCASnapshotMode", CFSTR("mode")}, {"kCASnapshotModeExcludeContextList", CFSTR("exclude")},
         {"kCASnapshotDisplayName", CFSTR("display")}, {"kCASnapshotDestination", CFSTR("surface")},
@@ -805,6 +845,158 @@ static void testSwapFollowsOwnershipBeforeObserverLoop(void) {
     dispatch_sync(vpInnerPanelQueue, ^{});
 }
 
+static id fixtureCanvas(size_t width, size_t height, CGRect litRect) {
+    CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+    CGContextRef bitmap = CGBitmapContextCreate(NULL, width, height, 8, width, gray, (CGBitmapInfo)kCGImageAlphaNone);
+    CGColorSpaceRelease(gray);
+    CGContextSetGrayFillColor(bitmap, 1, 1);
+    // Express the fixture's rectangle in image coordinates, from the top left.
+    litRect.origin.y = height - CGRectGetMaxY(litRect);
+    CGContextFillRect(bitmap, litRect);
+    id image = CFBridgingRelease(CGBitmapContextCreateImage(bitmap));
+    CGContextRelease(bitmap);
+    return image;
+}
+
+static void testSceneLayoutDuringExpansion(void) {
+    id outgoing = fixtureCanvas(96, 144, CGRectMake(0, 0, 96, 144));
+    id padded = fixtureCanvas(144, 216, CGRectMake(0, 0, 96, 144));
+    id dark = fixtureCanvas(144, 216, CGRectZero);
+    id arriving = fixtureCanvas(144, 216, CGRectMake(0, 0, 144, 216));
+    vpUseArrivingSceneLayout = NO;
+    vpDepartingSceneImage = nil;
+    assert(vpImageForCurrentMode(outgoing) == outgoing);
+    id refreshed = vpImageForCurrentMode(padded);
+    assert(refreshed != outgoing && CGImageGetWidth((__bridge CGImageRef)refreshed) == 96);
+    assert(CGImageGetHeight((__bridge CGImageRef)refreshed) == 144);
+    assert(vpImageForCurrentMode(dark) == refreshed);
+    assert(vpImageForCurrentMode(arriving) == arriving);
+    assert(vpImageForCurrentMode(dark) == dark);
+    vpUseArrivingSceneLayout = NO;
+    vpDepartingSceneImage = nil;
+}
+
+static void testForegroundSceneSnapshot(FoldSnapshotTransitionCoordinator *snapshotCoordinator, FoldCloakView *cloakView) {
+    // The two native views must show the moving app on each eligible update.
+    FoldSnapshotSource *source = [FoldSnapshotSource new];
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGContextRef bitmap = CGBitmapContextCreate(NULL, 8, 8, 8, 32, colorSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    source.image = CFBridgingRelease(CGBitmapContextCreateImage(bitmap));
+    CGContextRelease(bitmap);
+    CGColorSpaceRelease(colorSpace);
+    assert(source.image);
+    CGImageRef smaller = CGImageCreateWithImageInRect((__bridge CGImageRef)source.image, CGRectMake(0, 0, 4, 4));
+    id coverImage = CFBridgingRelease(smaller);
+    assert(coverImage);
+    for (NSArray *images in @[@[coverImage, source.image], @[source.image, coverImage]]) {
+        vpDepartingSceneImage = nil;
+        vpUseArrivingSceneLayout = NO;
+        assert(vpImageForCurrentMode(images[0]) == images[0]);
+        assert(vpImageForCurrentMode(images[1]) == images[0]);
+        vpUseArrivingSceneLayout = YES;
+        assert(vpImageForCurrentMode(images[1]) == images[1]);
+    }
+    vpDepartingSceneImage = nil;
+    vpUseArrivingSceneLayout = NO;
+    source.foreground = YES;
+    id scene = @{@"settings":source, @"createSnapshot":source};
+    fixtureAppHandles = @[@{@"scene":scene}];
+    SBLockScreenManager *lock = [SBLockScreenManager new];
+    fixtureScreenLock = lock;
+    SBRenderServerSnapshotView *nativeSlot = [SBRenderServerSnapshotView new];
+    nativeSlot.layer = [objc_getClass("CALayer") new];
+    fixtureSnapshotContainer = @{@"window":@"attached", @"subviews":@[nativeSlot]};
+    cloakView.layer = [objc_getClass("CALayer") new];
+    FoldFixtureTransitionContext *context = [FoldFixtureTransitionContext new];
+    vpFoldTransitionContext = context;
+    snapshotCoordinator.cloakInstaller();
+    snapshotCoordinator.preflight(nil);
+    assert(cloakView.alpha == 0.0 && !source.reads);
+    context.transitionStyle = 1;
+    snapshotCoordinator.cloakInstaller();
+    snapshotCoordinator.preflight(nil);
+    assert(cloakView.alpha == 1.0);
+    assert([cloakView.layer valueForKey:@"contents"] == source.image);
+    assert([nativeSlot.layer valueForKey:@"contents"] == source.image);
+    assert(source.reads == 1);
+    source.hasProtectedContent = YES;
+    id nativeContents = CFBridgingRelease(vpCreatePanelSurface(CGSizeMake(24, 36)));
+    [nativeSlot.layer setValue:nativeContents forKey:@"contents"];
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    while ([cloakView.layer valueForKey:@"contents"] && until.timeIntervalSinceNow > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    assert(![cloakView.layer valueForKey:@"contents"]);
+    assert([nativeSlot.layer valueForKey:@"contents"] == nativeContents);
+    snapshotCoordinator.cloakInstaller();
+    snapshotCoordinator.preflight(nil);
+    assert(cloakView.alpha == 0.0 && source.reads == 1);
+    source.hasProtectedContent = NO;
+    lock.locked = YES;
+    snapshotCoordinator.cloakInstaller();
+    snapshotCoordinator.preflight(nil);
+    assert(cloakView.alpha == 0.0 && source.reads == 1);
+    lock.locked = NO;
+    source.occluded = YES;
+    snapshotCoordinator.cloakInstaller();
+    snapshotCoordinator.preflight(nil);
+    assert(cloakView.alpha == 0.0 && source.reads == 1);
+    source.occluded = NO;
+    fixtureAppHandles = @[@{@"scene":scene}, @{@"scene":@"other scene"}];
+    snapshotCoordinator.cloakInstaller();
+    snapshotCoordinator.preflight(nil);
+    assert(cloakView.alpha == 0.0 && source.reads == 1);
+    fixtureAppHandles = @[@{@"scene":scene}];
+    source.occludeWhileReading = YES;
+    snapshotCoordinator.cloakInstaller();
+    snapshotCoordinator.preflight(nil);
+    assert(cloakView.alpha == 0.0 && ![cloakView.layer valueForKey:@"contents"]);
+    source.occludeWhileReading = source.occluded = NO;
+    fixtureSnapshotContainer = @{@"window":@"attached", @"subviews":@[]};
+    assert(!vpPanelHold);
+    id hold = [objc_getClass("CALayer") new];
+    vpPanelHold = hold;
+    vpPanelHoldSwapped = YES;
+    snapshotCoordinator.cloakInstaller();
+    snapshotCoordinator.preflight(nil);
+    assert([hold valueForKey:@"contents"] == source.image);
+    assert([[hold valueForKey:@"opacity"] floatValue] == 1);
+    source.occluded = YES;
+    until = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    while ([hold valueForKey:@"contents"] && until.timeIntervalSinceNow > 0)
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    assert(![hold valueForKey:@"contents"] && ![cloakView.layer valueForKey:@"contents"]);
+
+    source.occluded = NO;
+    vpPanelHoldSwapped = NO;
+    int previousOwner = vpInnerOwnedPanel;
+    vpInnerOwnedPanel = 0;
+    [hold setValue:nativeContents forKey:@"contents"];
+    fixtureSnapshotContainer = @{@"window":@"attached", @"subviews":@[nativeSlot]};
+    snapshotCoordinator.cloakInstaller();
+    snapshotCoordinator.preflight(nil);
+    assert([hold valueForKey:@"contents"] == nativeContents && !vpNativeSnapshotGeneration);
+    vpInnerOwnedPanel = 1;
+    assert(vpSubmitSceneSnapshot());
+    assert([hold valueForKey:@"contents"] == source.image);
+    assert([[hold valueForKey:@"opacity"] floatValue] == 1);
+    vpPanelHoldSwapped = YES;
+    assert(vpSubmitSceneSnapshot());
+    assert([nativeSlot.layer valueForKey:@"contents"] == source.image);
+    assert([[hold valueForKey:@"opacity"] floatValue] == 0);
+    assert(((id (*)(id, SEL, id))objc_msgSend)(hold, sel_registerName("animationForKey:"), @"vpSceneHandoff"));
+    [hold setValue:nativeContents forKey:@"contents"];
+    vpEndSceneSnapshot();
+    assert(![nativeSlot.layer valueForKey:@"contents"]);
+    assert([hold valueForKey:@"contents"] == nativeContents);
+    vpInnerOwnedPanel = previousOwner;
+    vpPanelHold = nil;
+    vpPanelHoldSwapped = vpNativeSnapshotShown = NO;
+    fixtureAppHandles = nil;
+    fixtureScreenLock = nil;
+    fixtureSnapshotContainer = nil;
+    vpFoldTransitionContext = nil;
+}
+
 int main(void) { @autoreleasepool {
     testWatchRetirementDuringRestart();
     testOpeningPagesDuringDissolve();
@@ -879,6 +1071,14 @@ int main(void) { @autoreleasepool {
     snapshotCoordinator.cloakInstaller();
     snapshotCoordinator.preflight(nil);
     assert(cloakView.alpha == 0.0);
+    void (^oldPreflight)(id) = snapshotCoordinator.preflight;
+    vpFoldTransitionGeneration++;
+    snapshotCoordinator.cloakInstaller();
+    oldPreflight(nil);
+    assert(cloakView.alpha == 1.0);
+    vpSnapshotHandleTransition(dummyHost, sel_registerName("displayContentModeCoordinator:handleDisplayContentModeTransition:"), nil, snapshotCoordinator);
+    testSceneLayoutDuringExpansion();
+    testForegroundSceneSnapshot(snapshotCoordinator, cloakView);
     assert(!vpShouldDeferEffectUntilReveal(nil, sel_registerName("_shouldDeferEffectUntilRevealForContext:"), nil));
     vpPrimaryAppliedState = 0;
     snapshotCoordinator.cloakInstaller();

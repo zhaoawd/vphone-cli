@@ -5,7 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {clockOffset} from './f5-hold-report.mjs';
 
-export function trialStyle(events, {boot, offset, start, end, opening, liveClose = false, includePID = false}) {
+export function trialStyle(events, {boot, offset, start, end, opening, liveOpen = true, liveClose = false, includePID = false}) {
     const matches = events.filter(row => row.event === 'transition_perform' && row.boot_session_uuid === boot &&
         row.coordinator === 'SBFDisplayContentModeTransitionCoordinator')
         .map(row => ({style:row.transition_style ?? null, owner:row.owner, ...(includePID ? {pid:row.pid} : {}),
@@ -14,7 +14,8 @@ export function trialStyle(events, {boot, offset, start, end, opening, liveClose
     const [event] = matches;
     const verified = matches.length === 1 && event.lower >= start && event.upper <= end &&
         event.lower <= event.upper && event.owner === (opening ? 0 : 1) && typeof event.style === 'string' && event.style.startsWith('.');
-    const expectedStyle = opening || liveClose ? '.continuousLive' : '.continuousSnapshot';
+    const expectsLive = opening ? liveOpen : liveClose;
+    const expectedStyle = expectsLive ? '.continuousLive' : '.continuousSnapshot';
     return {events:matches, verified, matchesLive:verified && event.style === '.continuousLive',
         matchesExpectedStyle:verified && event.style === expectedStyle};
 }
@@ -38,7 +39,7 @@ export function verifySettings(events, {boot, offset, after, before, direction, 
     return row;
 }
 
-export function readStyles(round, {liveClose = false, checkSettings = false} = {}) {
+export function readStyles(round, {liveOpen = true, liveClose = false, checkSettings = false} = {}) {
     const json = name => JSON.parse(fs.readFileSync(path.join(round, name), 'utf8'));
     const boot = json('../device.json').result.boot_session_uuid;
     assert.ok(boot, 'Missing boot session');
@@ -62,7 +63,7 @@ export function readStyles(round, {liveClose = false, checkSettings = false} = {
             assert.ok(action.response.ok && (action.params.hinge ?? action.params.position) === direction &&
                 Number.isFinite(action.sent) && Number.isFinite(end) && end > action.sent, name+': action');
             const offset = clockOffset(clocks);
-            const result = trialStyle(events,{boot,offset,start:action.sent,end,opening,liveClose,includePID:checkSettings});
+            const result = trialStyle(events,{boot,offset,start:action.sent,end,opening,liveOpen,liveClose,includePID:checkSettings});
             if (checkSettings) {
                 assert.ok(result.verified, name+': unresolved coordinator');
                 result.settings = verifySettings(events,{boot,offset,after:previousEnd,before:action.sent,direction,
@@ -78,9 +79,9 @@ export function readStyles(round, {liveClose = false, checkSettings = false} = {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const [round, ...options] = process.argv.slice(2);
     const mode = options.join(' ');
-    assert.ok(round && ['', '--live-close', '--live-close --check-settings'].includes(mode),
-        'Usage: f5-safari-live-style.mjs <round> [--live-close [--check-settings]]');
-    const trials = readStyles(round, {liveClose: options.includes('--live-close'), checkSettings: options.includes('--check-settings')});
+    assert.ok(round && ['', '--snapshot', '--live-close', '--live-close --check-settings'].includes(mode),
+        'Usage: f5-safari-live-style.mjs <round> [--snapshot | --live-close [--check-settings]]');
+    const trials = readStyles(round, {liveOpen: !options.includes('--snapshot'), liveClose: options.includes('--live-close'), checkSettings: options.includes('--check-settings')});
     console.log(JSON.stringify(trials,null,2));
     if (!trials.every(t => t.matchesExpectedStyle)) process.exitCode = 1;
 }

@@ -1,0 +1,146 @@
+--- a/VPhoneGuestComponents/FoldDisplay/FoldDisplayPanel.m
++++ b/VPhoneGuestComponents/FoldDisplay/FoldDisplayPanel.m
+@@ -1348,7 +1348,7 @@
+     if (vpInnerPanelQueue) vpPollOpeningPage(vpFoldTransitionGeneration, vpPanelHoldGeneration);
+ }
+ 
+-static BOOL vpAttachInnerHoldHost(id hold) {
++static BOOL vpAttachInnerHoldHost(id hold, BOOL flush) {
+     uint32_t hosted = vpInnerPagesContext();
+     Class hostClass = objc_getClass("CALayer");
+     CGSize innerPixels = vpInnerDisplayPixels();
+@@ -1385,7 +1385,7 @@
+     ((void (*)(id, SEL, id, unsigned))objc_msgSend)(hold, sel_registerName("insertSublayer:atIndex:"), host, 0);
+     if (transaction) {
+         ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
+-        if (objc_getClass("UIView")) ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
++        if (flush && objc_getClass("UIView")) ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
+     }
+     if (initial && vpFoldTraceEnabled()) vpFoldTrace(@"inner_hold_page", (__bridge void *)initial, nil,
+         @{@"generation": @(vpPanelHoldGeneration), @"display": vpInnerDisplayName, @"initial": @YES});
+@@ -1418,12 +1418,11 @@
+     }
+     if (departing) CFRetain(departing);
+     os_unfair_lock_unlock(&vpPanelHoldLock);
+-    vpClearPanelHoldVeils(hold);
+     if (!hold || !departing) {
++        vpClearPanelHoldVeils(hold);
+         if (departing) CFRelease(departing);
+         return;
+     }
+-    BOOL hasInnerFrame = innerOwns ? vpAttachInnerHoldHost(hold) : NO;
+     Class layerClass = objc_getClass("CALayer");
+     Class animationClass = objc_getClass("CABasicAnimation");
+     Class transaction = objc_getClass("CATransaction");
+@@ -1434,6 +1433,12 @@
+         id veil = [layerClass new];
+         ((void (*)(id, SEL, CGRect))objc_msgSend)(veil, sel_registerName("setFrame:"), bounds);
+         ((void (*)(id, SEL, id))objc_msgSend)(veil, sel_registerName("setContents:"), (__bridge id)departing);
++        ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
++        ((void (*)(id, SEL, BOOL))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), YES);
++        vpClearPanelHoldVeils(hold);
++        ((void (*)(id, SEL, id))objc_msgSend)(hold, sel_registerName("addSublayer:"), veil);
++        // Cover the arriving layer until its dissolve is part of the same commit.
++        BOOL hasInnerFrame = innerOwns && vpAttachInnerHoldHost(hold, NO);
+         ((void (*)(id, SEL, float))objc_msgSend)(veil, sel_registerName("setOpacity:"), 0.0f);
+         id anim = ((id (*)(id, SEL, id))objc_msgSend)(animationClass, sel_registerName("animationWithKeyPath:"), @"opacity");
+         ((void (*)(id, SEL, id))objc_msgSend)(anim, sel_registerName("setFromValue:"), (innerOwns && hasInnerFrame) ? @0.75 : @1.0);
+@@ -1441,13 +1446,13 @@
+         ((void (*)(id, SEL, double))objc_msgSend)(anim, sel_registerName("setDuration:"), (innerOwns && hasInnerFrame) ? 0.45 : (innerOwns ? 0.30 : 0.24));
+         ((void (*)(id, SEL, BOOL))objc_msgSend)(anim, sel_registerName("setRemovedOnCompletion:"), YES);
+         ((void (*)(id, SEL, id))objc_msgSend)(anim, sel_registerName("setFillMode:"), @"backwards");
+-        ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
+-        ((void (*)(id, SEL, BOOL))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), YES);
+-        ((void (*)(id, SEL, id))objc_msgSend)(hold, sel_registerName("addSublayer:"), veil);
+         ((void (*)(id, SEL, id, id))objc_msgSend)(veil, sel_registerName("addAnimation:forKey:"), anim, @"vpCloseDissolve");
+         ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
+         if (objc_getClass("UIView")) ((void (*)(id, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
+         if (vpFoldTraceEnabled()) vpFoldTrace(@"hold_close_dissolve", departing, nil, @{@"generation": @(vpPanelHoldGeneration)});
++    } else {
++        vpClearPanelHoldVeils(hold);
++        if (innerOwns) vpAttachInnerHoldHost(hold, YES);
+     }
+     CFRelease(departing);
+ }
+@@ -1577,7 +1582,7 @@
+             panel.size.width / upright.width, panel.size.height / upright.height, (long)fps, hosted]);
+         if (hosted) {
+             if (vpPanelHold && vpPanelHoldSwapped && vpPanelHoldAwaitingChange && vpInnerOwnedPanel && !vpPanelHoldInnerHost) {
+-                vpAttachInnerHoldHost(vpPanelHold);
++                vpAttachInnerHoldHost(vpPanelHold, YES);
+             }
+             return;
+         }
+@@ -1604,6 +1609,6 @@
+         if (!vpInnerPanelRoot || vpInnerPagesContext() == vpInnerPanelContextId) return;
+         vpShowInnerDisplay(NO);
+         vpShowInnerDisplay(YES);
+-        if (vpPanelHold && vpPanelHoldSwapped && vpPanelHoldAwaitingChange && vpInnerOwnedPanel) vpAttachInnerHoldHost(vpPanelHold);
++        if (vpPanelHold && vpPanelHoldSwapped && vpPanelHoldAwaitingChange && vpInnerOwnedPanel) vpAttachInnerHoldHost(vpPanelHold, YES);
+     });
+ }
+--- a/VPhoneGuestComponents/Tests/FoldDisplayPanelPowerTests.m
++++ b/VPhoneGuestComponents/Tests/FoldDisplayPanelPowerTests.m
+@@ -3,6 +3,7 @@
+ #endif
+ #import <Foundation/Foundation.h>
+ #import <IOSurface/IOSurface.h>
++#import <QuartzCore/CALayer.h>
+ #include <dlfcn.h>
+ #include <os/lock.h>
+ 
+@@ -563,7 +564,7 @@
+     vpPanelHoldDisplayName = vpInnerDisplayName;
+     uint32_t panelClient = 74;
+     vpPanelHoldClients = [NSData dataWithBytes:&panelClient length:sizeof(panelClient)];
+-    vpAttachInnerHoldHost(hold);
++    vpAttachInnerHoldHost(hold, YES);
+     assert(vpPanelHoldInnerHost);
+     for (int i = 0; i < 3; i++) vpPanelHoldProbes[i] = vpCreatePanelSurface(CGSizeMake(24, 36));
+     vpPanelHoldVeilSurface = vpCreatePanelSurface(CGSizeMake(24, 36));
+@@ -626,13 +627,25 @@
+     vpRenderDisplayClients = NULL;
+ }
+ 
++// Observe the actual layer tree at the point where the arriving host can first be drawn.
++@interface FoldOpeningHoldLayer : CALayer
++@property(nonatomic, strong) id coverAtInsertion;
++@end
++@implementation FoldOpeningHoldLayer
++- (void)insertSublayer:(CALayer *)layer atIndex:(unsigned)index {
++    CALayer *cover = self.sublayers.lastObject;
++    self.coverAtInsertion = cover.opacity == 1 ? cover.contents : nil;
++    [super insertSublayer:layer atIndex:index];
++}
++@end
++
+ // The outgoing panel can advance after the initial hold capture and before ownership changes.
+ static void testOpeningVeilUsesLastSubmittedPanelFrame(void) {
+     fixtureDisplay = [FoldPageDisplay new];
+     int token;
+     assert(notify_register_check(vpInnerPagesNotification, &token) == NOTIFY_STATUS_OK);
+     assert(notify_set_state(token, 73) == NOTIFY_STATUS_OK);
+-    id hold = [objc_getClass("CALayer") new];
++    FoldOpeningHoldLayer *hold = [FoldOpeningHoldLayer new];
+     ((void (*)(id, SEL, CGRect))objc_msgSend)(hold, sel_registerName("setBounds:"), CGRectMake(0, 0, 24, 36));
+     vpPanelHold = hold;
+     vpPanelHoldAwaitingChange = YES;
+@@ -683,6 +696,8 @@
+     id prepared = vpPreparedOpeningPage;
+     unsigned reads = mainThreadPageReads;
+     vpCrossfadePanelHoldSwap(YES);
++    assert(hold.coverAtInsertion == [hold.sublayers.lastObject contents]);
++    assert(hold.coverAtInsertion != nil);
+     assert(mainThreadPageReads == reads);
+     assert([vpPanelHoldInnerHost valueForKey:@"contents"] == prepared);
+     dispatch_sync(vpPanelHoldProbeQueue, ^{});
+--- a/VPhoneGuestComponents/Tests/run-fold-display-panel-power-tests.zsh
++++ b/VPhoneGuestComponents/Tests/run-fold-display-panel-power-tests.zsh
+@@ -12,6 +12,6 @@
+ fi
+ xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Wextra -Werror -Wno-unused-parameter \
+     -I"$root/FoldDisplay" "${flags[@]}" \
+-    "$root/Tests/FoldDisplayPanelPowerTests.m" -framework Foundation -framework CoreGraphics -framework IOSurface \
++    "$root/Tests/FoldDisplayPanelPowerTests.m" -framework Foundation -framework CoreGraphics -framework QuartzCore -framework IOSurface \
+     -o "$out/fold-display-panel-power-tests"
+ "$out/fold-display-panel-power-tests"

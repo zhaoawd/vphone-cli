@@ -1,0 +1,96 @@
+--- a/FoldDisplay/FoldDisplayTrace.m
++++ b/FoldDisplay/FoldDisplayTrace.m
+@@ -2,6 +2,24 @@
+ #import "FoldDisplayPrivate.h"
+ #include "FoldDisplaySurfaceSamples.h"
+ 
++#import "HeldPageSample.h"
++
++static unsigned vpSourceSampleIndex(NSDictionary *row) {
++    if (!row[@"generation"]) return 0;
++    @synchronized ([NSProcessInfo class]) {
++        static NSMutableOrderedSet *generations;
++        static NSMutableDictionary *counts;
++        if (!generations) { generations = [NSMutableOrderedSet new]; counts = [NSMutableDictionary new]; }
++        [generations addObject:row[@"generation"]];
++        if ([generations indexOfObject:row[@"generation"]] >= 2) return 0;
++        NSString *key = [NSString stringWithFormat:@"%@-%@-%@-%@-%@", row[@"generation"],
++            row[@"event"], row[@"display"], row[@"render_source"], row[@"initial"]];
++        unsigned n = [counts[key] unsignedIntValue] + 1;
++        counts[key] = @(n);
++        return n == 1 || n == 4 || n == 12 || n == 24 ? n : 0;
++    }
++}
++
+ BOOL vpFoldTraceEnabled(void) {
+     int fd = open("/var/mobile/Library/Caches/vphone-folddisplay-trace.enabled", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+     if (fd < 0) return NO;
+@@ -32,6 +50,8 @@
+             row[@"hidden"] = [layer valueForKey:@"hidden"] ?: NSNull.null;
+             row[@"opacity"] = [layer valueForKey:@"opacity"] ?: NSNull.null;
+         }
++        NSData *pixels = nil;
++        unsigned sampleIndex = surface ? vpSourceSampleIndex(row) : 0;
+         if (surface) {
+             static int (*lock)(void *, uint32_t, uint32_t *), (*unlock)(void *, uint32_t, uint32_t *);
+             static void *(*base)(void *);
+@@ -51,6 +71,7 @@
+                 samples = vpFoldSampleBGRA(base(surface), width(surface), height(surface), stride(surface), bytes(surface));
+                 row[@"surface_id"] = @(identifier(surface));
+                 row[@"width"] = @(width(surface)); row[@"height"] = @(height(surface));
++                if (sampleIndex && samples.valid) pixels = vpCopyHeldPage(base(surface), width(surface), height(surface), stride(surface), bytes(surface));
+                 unlock(surface, 1, NULL);
+             }
+             row[@"grid_valid"] = @(samples.valid);
+@@ -61,6 +82,18 @@
+             }
+         }
+         row[@"guest_uptime_after"] = @(NSProcessInfo.processInfo.systemUptime);
++        if (pixels) {
++            row[@"source_sample"] = @(sampleIndex);
++            NSDictionary *metadata = [row copy];
++            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++                NSData *png = vpHeldPagePNG(pixels);
++                if (!png) return;
++                NSMutableDictionary *record = [metadata mutableCopy];
++                record[@"png"] = [png base64EncodedStringWithOptions:0];
++                NSData *data = [NSJSONSerialization dataWithJSONObject:record options:0 error:nil];
++                if (data) vpFoldDisplayLog([@"[DEBUG-f5-source-pixels] " stringByAppendingString:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]]);
++            });
++        }
+         NSData *json = [NSJSONSerialization dataWithJSONObject:row options:NSJSONWritingSortedKeys error:nil];
+         if (json) vpFoldDisplayLog([@"[DEBUG-f5-hold] " stringByAppendingString:[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]]);
+     } @catch (__unused NSException *exception) {
+--- a/FoldDisplay/FoldDisplayPanel.m
++++ b/FoldDisplay/FoldDisplayPanel.m
+@@ -1196,8 +1196,10 @@
+             rendered = vpRenderDisplayClients(0, (__bridge CFStringRef)displayName,
+                 (uint32_t)(clients.length / sizeof(uint32_t)), clients.bytes, probe, 0, 0);
+         }
++        NSString *renderSource = openingOptions ? @"excluded_contexts" : @"display_clients";
+         BOOL drawn = rendered && vpSurfaceHasContent(probe);
+         if (!innerFrame && !drawn && !openingOptions && fallbackClients.length) {
++            renderSource = @"fallback_clients";
+             rendered = vpRenderDisplayClients(0, (__bridge CFStringRef)displayName,
+                 (uint32_t)(fallbackClients.length / sizeof(uint32_t)), fallbackClients.bytes, probe, 0, 0);
+             drawn = rendered && vpSurfaceHasContent(probe);
+@@ -1242,7 +1244,7 @@
+             @{@"generation": @(generation), @"display": vpInnerDisplayName});
+         if (accepted && drawn && vpFoldTraceEnabled()) vpFoldTrace(awaitingChange ? @"hold_frame_update" : @"target_content_detected", probe, nil,
+             @{@"generation": @(generation), @"display": displayName, @"client_count": @(clients.length / sizeof(uint32_t)),
+-                @"cover_effect_excluded": @(openingOptions != nil)});
++                @"cover_effect_excluded": @(openingOptions != nil), @"render_source": renderSource});
+         CFRelease(probe);
+         if (releaseAfter) {
+             dispatch_async(dispatch_get_main_queue(), ^{
+--- a/Makefile
++++ b/Makefile
+@@ -507,7 +507,7 @@
+ 
+ $(FOLDDISPLAY): $(FOLDDISPLAY_SOURCES) $(FOLDDISPLAY_INPUTS) | $(STAGE)/folddisplay
+ 	$(CLANG) $(COMMON_FLAGS) -Wall -Wextra -Werror -Wno-unused-parameter -dynamiclib \
+-		-install_name /usr/lib/libvphonefolddisplay.dylib -o $@ $(FOLDDISPLAY_SOURCES) \
++		-install_name /usr/lib/libvphonefolddisplay.dylib -o $@ $(FOLDDISPLAY_SOURCES) -framework ImageIO \
+ 		-framework Foundation -framework CoreGraphics -Wl,-not_for_dyld_shared_cache
+ 	@codesign --force --sign - $@
+ 
