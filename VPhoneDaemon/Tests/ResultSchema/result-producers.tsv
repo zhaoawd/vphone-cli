@@ -1,5 +1,6 @@
 accessibility.tree	icli:IcliKit/Input/Screen.swift#uiElements;VPhoneDaemon/Daemon/GuestAPI+Hierarchy.swift#nestedHierarchy
 agent.apply_update	VPhoneDaemon/Daemon/GuestAPI.swift#executeCore
+agent.self_identity	VPhoneDaemon/Daemon/GuestAPI+Device.swift#executeDevice
 apfs.snapshot.delete	VPhoneDaemon/Daemon/GuestAPI+Storage.swift#deleteSnapshots
 apfs.snapshots	VPhoneDaemon/Daemon/GuestAPI+Storage.swift#executeStorage
 apps.binary	icli:IcliKit/Apps/Apps.swift#appBinaryInfo

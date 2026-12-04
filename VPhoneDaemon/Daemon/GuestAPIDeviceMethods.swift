@@ -2,6 +2,7 @@ import Foundation
 
 enum DeviceMethod: String, GuestMethod {
     case deviceInfo = "device.info"
+    case agentSelfIdentity = "agent.self_identity"
     case deviceNetwork = "device.network"
     case networkIpv4Get = "network.ipv4.get"
     case networkIpv4Set = "network.ipv4.set"
@@ -47,6 +48,10 @@ enum DeviceMethod: String, GuestMethod {
 
     var spec: MethodSpec {
         switch self {
+        case .agentSelfIdentity: MethodSpec(summary: "Measure this agent's executable and identify this process at request time", result: [
+            .required("binary_sha256", .string), .required("boot_id", .string),
+            .required("path", .string), .required("pid", .integer), .required("start_time", .number),
+        ])
         case .deviceInfo: MethodSpec(summary: "Get a full device snapshot: model, OS, uptime, battery, network, screen, brightness, volume, lock and Developer Mode", result: [.required("agent", .object),
                                               .required("battery", .object),
                                               .required("boot_session_uuid", .string),
