@@ -74,6 +74,7 @@ enum GuestAPI {
         "files",
         "clipboard",
         "location",
+        "location_owned",
         "keychain",
         "keychain_edit",
         "ipa_install",
@@ -82,6 +83,7 @@ enum GuestAPI {
         "bootstrap_uninstall",
         "port_forward",
         "camera",
+        "vcam_receipt_v3",
         "screenshot",
         "device_info",
         "display",
@@ -420,19 +422,34 @@ enum GuestAPI {
                 return try hidEvent(page: page, usage: usage, down: down)
             }
             return try hidPress(page: page, usage: usage)
-        case .locationSet:
+        case .cameraReceipt:
+            return vp_vcam_status(params) as? [String: Any] ?? [:]
+        case .locationSet, .locationSourceDeliver:
             guard CLLocationManager.locationServicesEnabled() else { throw GuestAPIError.locationServicesOff }
-            return try simulateLocation(
-                latitude: number(params, "latitude"),
-                longitude: number(params, "longitude"),
-                altitude: number(params, "altitude", default: 0),
-                horizontalAccuracy: number(params, "horizontal_accuracy", default: 5),
-                verticalAccuracy: number(params, "vertical_accuracy", default: 5),
-                speed: (params["speed"] as? NSNumber)?.doubleValue,
-                course: (params["course"] as? NSNumber)?.doubleValue,
-            )
-        case .locationClear:
-            return try clearSimulatedLocation()
+            do {
+                let apply = { try confirmedLocation(params) }
+                if m == .locationSourceDeliver {
+                    let generation = try string(params, "generation")
+                    let sequence = try integer(params, "delivery_sequence")
+                    return try GuestOwnedLocation.shared.deliver(generation, sequence: sequence, payload: params, apply: apply)
+                }
+                return try GuestOwnedLocation.shared.unowned(apply)
+            } catch let failure as GuestOwnedLocation.Failure {
+                throw GuestAPIError.locationSourceFailure(code: failure.code, message: failure.description)
+            }
+        case .locationSourceBegin, .locationSourceClear, .locationClear:
+            do {
+                if m == .locationSourceBegin {
+                    guard CLLocationManager.locationServicesEnabled() else { throw GuestAPIError.locationServicesOff }
+                    return try GuestOwnedLocation.shared.begin(string(params, "generation"), clear: clearSimulatedLocation)
+                }
+                if m == .locationSourceClear {
+                    return try GuestOwnedLocation.shared.stop(string(params, "generation"), clear: clearSimulatedLocation)
+                }
+                return try GuestOwnedLocation.shared.unowned(clearSimulatedLocation)
+            } catch let failure as GuestOwnedLocation.Failure {
+                throw GuestAPIError.locationSourceFailure(code: failure.code, message: failure.description)
+            }
         case .locationCurrent:
             let timeout = number(params, "timeout_ms", default: 10000)
             guard timeout.isFinite, timeout > 0, timeout <= 300_000 else {

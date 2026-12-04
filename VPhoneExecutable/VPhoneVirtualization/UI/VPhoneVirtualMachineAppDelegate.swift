@@ -337,6 +337,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
 
             // Wire location toggle through onConnect/onDisconnect
             control.onConnect = { [weak self, weak mc, weak provider = locationProvider, weak timeZoneSync, weak clockSync, weak hostAudioLatencySync, weak developerTunnel] caps in
+                Task { [weak self] in await self?.hostAutomationServer?.systemLocation?.controller.reapplyAfterReconnect() }
                 mc?.updateConnectAvailability(available: true)
                 mc?.updateInstallAvailability(available: caps.contains("ipa_install"))
                 mc?.updateCryptexAvailability(available: caps.contains("cryptex"))
@@ -406,6 +407,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
         } else if !command.dfu {
             // Headless mode: no menu, so the machine's setting alone decides.
             control.onConnect = { [weak self, weak control, weak provider = locationProvider, weak timeZoneSync, weak clockSync, weak hostAudioLatencySync, weak developerTunnel] caps in
+                Task { [weak self] in await self?.hostAutomationServer?.systemLocation?.controller.reapplyAfterReconnect() }
                 if !caps.contains("location") {
                     print("[location] guest does not support location simulation")
                 } else if control?.syncsHostLocation == true {
@@ -447,6 +449,17 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             screenHeight: options.screenHeight,
         ) {
             vm.setControlSocketPath(socketPath)
+        }
+        server.cameraServer = cameraServer
+        server.locationProvider = locationProvider
+        locationProvider?.automationLocationIsActive = { [weak server] in
+            server?.systemLocation?.controller.requiresExplicitSourceSelection == true
+        }
+        locationProvider?.selectGUISource = { [weak server] commit in
+            guard let controller = server?.systemLocation?.controller else {
+                throw VPhoneSystemLocationError(code: "location_guest_unavailable", message: "location controller unavailable")
+            }
+            try await controller.selectGUISource(commit)
         }
         server.virtualMachine = vm
         hostAutomationServer = server

@@ -33,6 +33,7 @@ bootstrap.install	VPhoneDaemon/Daemon/Bootstrap/GuestIrisinInstaller.swift#perfo
 bootstrap.packages	VPhoneDaemon/Daemon/Bootstrap/GuestIrisinInstaller+InitialPackages.swift#installPackages
 bootstrap.status	sink:VPhoneDaemon/Daemon/Bootstrap/GuestIrisinInstaller.swift#setProgress
 bootstrap.uninstall	VPhoneDaemon/Daemon/Bootstrap/GuestIrisinInstaller.swift#uninstall
+camera.receipt	VPhoneDaemon/Native/vphoned_vcam.m#vp_vcam_status
 clipboard.clear	VPhoneDaemon/Daemon/GuestAPI.swift#executeCore
 clipboard.get	VPhoneDaemon/Daemon/GuestAPI.swift#executeCore
 clipboard.set	icli:IcliKit/Clipboard.swift#setClipboard
@@ -118,6 +119,9 @@ location.clear	icli:IcliKit/Location.swift#clearSimulatedLocation
 location.current	icli:IcliKit/Location.swift#currentLocation
 location.services	VPhoneDaemon/Daemon/GuestAPI+Location.swift#locationServices;VPhoneDaemon/Daemon/GuestAPI+Location.swift#setLocationServices
 location.set	icli:IcliKit/Location.swift#simulateLocation
+location.source.begin	VPhoneDaemon/Daemon/GuestOwnedLocation.swift#begin
+location.source.clear	VPhoneDaemon/Daemon/GuestOwnedLocation.swift#stopConfirmation
+location.source.deliver	VPhoneDaemon/Daemon/GuestOwnedLocation.swift#confirmation
 logs.crash	icli:IcliKit/Host/Host.swift#readCrashLog
 logs.crashes	VPhoneDaemon/Daemon/GuestAPI+Log.swift#executeLog
 logs.syslog	VPhoneDaemon/Daemon/GuestAPI+Log.swift#executeLog

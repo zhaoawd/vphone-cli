@@ -47,6 +47,8 @@ enum LogicTests {
         spool()
         bootstrapPlatform()
         setupAssistantState()
+        locationReadback()
+        ownedLocation()
         homeViewDistancePolicy()
         locationServicesOffError()
         mobileGestaltAnswers()
@@ -125,6 +127,111 @@ enum LogicTests {
         let error = GuestAPIError.locationServicesOff
         expectEqual(error.code, "location_services_off")
         expect(error.description.contains("location.services {enabled:true}"), "the message names the RPC that turns Location Services on")
+    }
+
+    static func ownedLocation() {
+        let state = GuestOwnedLocation()
+        var applies = 0
+        var clears = 0
+        let clear: () throws -> [String: Any] = { clears += 1; return ["simulating": false] }
+        let apply: () throws -> [String: Any] = { applies += 1; return ["simulating": true, "location": ["latitude": 0.0, "longitude": 0.001]] }
+        let payload: [String: Any] = ["latitude": 0.0, "longitude": 0.001]
+        func rejected(_ code: String, _ action: () throws -> Void) {
+            do { try action(); expect(false, "expected \(code)") }
+            catch let failure as GuestOwnedLocation.Failure { expectEqual(failure.code, code) }
+            catch { expect(false, "unexpected \(error)") }
+        }
+        _ = try! state.begin("A", clear: clear)
+        let first = try! state.deliver("A", sequence: 0, payload: payload, apply: apply)
+        expectEqual(first["delivery_sequence"] as? Int, 0)
+        expectEqual(first["idempotent"] as? Bool, false)
+        let duplicate = try! state.deliver("A", sequence: 0, payload: payload, apply: apply)
+        expectEqual(duplicate["idempotent"] as? Bool, true)
+        expectEqual(applies, 1, "duplicate delivery is not replayed")
+        rejected("location_sequence_conflict") { _ = try state.deliver("A", sequence: 0, payload: ["latitude": 1], apply: apply) }
+        rejected("location_sequence_conflict") { _ = try state.deliver("A", sequence: 2, payload: payload, apply: apply) }
+        rejected("location_generation_conflict") { _ = try state.deliver("B", sequence: 1, payload: payload, apply: apply) }
+        rejected("location_generation_conflict") { _ = try state.unowned(apply) }
+        _ = try! state.deliver("A", sequence: 1, payload: payload, apply: apply)
+        _ = try! state.begin("B", clear: clear)
+        rejected("location_generation_conflict") { _ = try state.stop("A", clear: clear) }
+        _ = try! state.deliver("B", sequence: 17, payload: payload, apply: apply)
+        _ = try! state.stop("B", clear: clear)
+        let stopped = try! state.stop("B", clear: clear)
+        expectEqual(stopped["idempotent"] as? Bool, true)
+        expectEqual(clears, 3, "stale stop and repeated stop never clear another source")
+        _ = try! state.unowned(apply)
+        _ = try! state.begin("C", clear: clear)
+        var failedAttempts = 0
+        let failing: () throws -> [String: Any] = { failedAttempts += 1; throw NSError(domain: "unknown", code: 1) }
+        for _ in 0..<2 {
+            do { _ = try state.deliver("C", sequence: 0, payload: payload, apply: failing); expect(false, "unknown result propagates") }
+            catch { expectEqual((error as NSError).domain, "unknown") }
+        }
+        expectEqual(failedAttempts, 1, "unknown delivery is not replayed")
+        rejected("location_sequence_conflict") { _ = try state.deliver("C", sequence: 1, payload: payload, apply: apply) }
+        rejected("invalid_location_source") { _ = try state.begin("", clear: clear) }
+        rejected("invalid_location_source") { _ = try state.deliver("C", sequence: -1, payload: payload, apply: apply) }
+    }
+
+    // MARK: - Location confirmation
+
+    static func locationReadback() {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/location-origin-mismatch.json")
+        let event = try! JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as! [String: Any]
+        let actual = (event["response"] as! [String: Any])["result"] as! [String: Any]
+        let reading = actual["location"] as! [String: Any]
+        func exercise(_ result: [String: Any], expected: Bool, clearFails: Bool = false) {
+            var simulated = 0
+            var cleared = 0
+            do {
+                let value = try GuestLocationReadback.set(latitude: 0, longitude: 0, simulate: {
+                    simulated += 1
+                    return result
+                }, clear: {
+                    cleared += 1
+                    if clearFails { throw NSError(domain: "clear-failed", code: 1) }
+                    return ["simulating": false]
+                })
+                expect(expected, "unconfirmed location must throw")
+                expectEqual((value["location"] as? [String: Any])?["longitude"] as? Double, 0, "confirmed payload preserved")
+            } catch {
+                expect(!expected, "matching location should pass: \(error)")
+                if clearFails { expect(String(describing: error).contains("clear"), "clear failure remains visible") }
+            }
+            expectEqual(simulated, 1, "write is never replayed")
+            expectEqual(cleared, expected ? 0 : 1, "only invalid confirmations trigger cleanup")
+        }
+        // The exact real response: fresh/simulated, but still longitude 0.001.
+        exercise(actual, expected: false)
+        exercise(actual, expected: false, clearFails: true)
+        var matching = reading
+        matching["longitude"] = 0.0
+        exercise(["simulating": true, "location": matching], expected: true)
+        for key in ["fresh", "simulated"] {
+            var invalid = matching
+            invalid[key] = false
+            exercise(["simulating": true, "location": invalid], expected: false)
+            invalid[key] = 1
+            exercise(["simulating": true, "location": invalid], expected: false)
+        }
+        for value: Any in [Double.nan, Double.infinity, true, "0", 1e-7] {
+            var invalid = matching
+            invalid["longitude"] = value
+            exercise(["simulating": true, "location": invalid], expected: false)
+        }
+        exercise(["simulating": false, "location": matching], expected: false)
+        exercise(["simulating": 1, "location": matching], expected: false)
+        exercise(["simulating": true], expected: false)
+        var cleared = 0
+        do {
+            _ = try GuestLocationReadback.set(latitude: 0, longitude: 0, simulate: {
+                throw NSError(domain: "original", code: 42)
+            }, clear: { cleared += 1; return [:] })
+            expect(false, "original simulation failure must propagate")
+        } catch { expectEqual((error as NSError).domain, "original", "preserve original error") }
+        expectEqual(cleared, 0, "do not repeat the dependency's cleanup on its own error")
     }
 
     static func homeViewDistancePolicy() {

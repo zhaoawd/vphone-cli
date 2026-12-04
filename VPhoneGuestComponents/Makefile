@@ -365,7 +365,7 @@ $(CAMFIX): $(CAMFIX_SOURCES) $(CAMFIX_INPUTS) | $(STAGE)/camfix
 	$(CLANG) $(COMMON_FLAGS) $(CAMFIX_INCLUDE_FLAGS) -dynamiclib \
 		-install_name @rpath/libcamfix.dylib \
 		-o $@ $(CAMFIX_SOURCES) \
-		-framework Foundation -framework AVFoundation -framework ImageIO \
+		-framework Foundation -framework AVFoundation -framework CoreImage -framework ImageIO \
 		-framework IOSurface -framework CoreMedia -framework CoreVideo \
 		-framework CoreGraphics -framework QuartzCore -framework Accelerate
 	@codesign --force --sign - $@
@@ -729,6 +729,22 @@ test-camfix-session-reference:
 		-ICamFix/Session -framework Foundation \
 		-o $(OUT)/CamFixSessionReferenceTests Tests/CamFixSessionReferenceTests.m
 	@$(OUT)/CamFixSessionReferenceTests
+
+.PHONY: test-vcam-copy-receipt
+test-vcam-copy-receipt:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -fobjc-arc -O1 -Wall -Wextra -Werror -Wno-unused-parameter \
+		-IVCamCaptured -IVCamDataPlane -framework Foundation -framework CoreMedia -framework CoreVideo -framework CoreGraphics \
+		-o $(OUT)/VCamCopyReceiptTests Tests/VCamCopyReceiptTests.m VCamDataPlane/vcam_dataplane.c
+	@$(OUT)/VCamCopyReceiptTests
+
+.PHONY: test-camfix-metadata
+test-camfix-metadata:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -fobjc-arc -O1 -Wall -Wextra -Werror -Wno-unused-function -ICamFix \
+		-framework Foundation -framework CoreImage -framework CoreGraphics -framework CoreMedia \
+		-o $(OUT)/CamFixMetadataOutputTests Tests/CamFixMetadataOutputTests.m
+	@$(OUT)/CamFixMetadataOutputTests
 
 .PHONY: build-camfix-session-reproducer
 build-camfix-session-reproducer:

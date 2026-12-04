@@ -24,6 +24,10 @@ enum CoreMethod: String, GuestMethod {
     case inputPointer = "input.pointer"
     case inputScroll = "input.scroll"
     case inputHid = "input.hid"
+    case cameraReceipt = "camera.receipt"
+    case locationSourceBegin = "location.source.begin"
+    case locationSourceClear = "location.source.clear"
+    case locationSourceDeliver = "location.source.deliver"
     case locationSet = "location.set"
     case locationClear = "location.clear"
     case locationCurrent = "location.current"
@@ -242,6 +246,31 @@ enum CoreMethod: String, GuestMethod {
                        .optional("speed", .number, "Speed in meters per second; unset when omitted", min: 0),
                        .optional("course", .number, "Heading in degrees from 0 up to but not including 360; unset when omitted", min: 0),
                        summary: "Simulate the device location at a coordinate until cleared.", result: [.required("location", .object), .required("simulating", .boolean)])
+        case .locationSourceDeliver:
+            MethodSpec(.required("generation", .string, "Active location source generation"),
+                       .required("delivery_sequence", .integer, "Delivery sequence for the active generation", min: 0),
+                       .optional("timestamp", .number, "Producer time in seconds since the Unix epoch"),
+                       .required("latitude", .number, "Latitude in degrees", min: -90, max: 90),
+                       .required("longitude", .number, "Longitude in degrees", min: -180, max: 180),
+                       .optional("altitude", .number, "Altitude in meters", default: 0, min: -100000, max: 100000),
+                       .optional("horizontal_accuracy", .number, "Horizontal accuracy in meters", default: 5, min: 0),
+                       .optional("vertical_accuracy", .number, "Vertical accuracy in meters, or -1 for unknown altitude", default: 5),
+                       .optional("speed", .number, "Speed in meters per second; unset when omitted", min: 0),
+                       .optional("course", .number, "Heading in degrees from 0 up to but not including 360; unset when omitted", min: 0),
+                       summary: "Deliver a sequenced fix to the active location source.", result: [.required("generation", .string), .required("delivery_sequence", .integer), .required("idempotent", .boolean), .required("location", .object), .required("simulating", .boolean)])
+        case .locationSourceBegin:
+            MethodSpec(.required("generation", .string, "New location source generation"),
+                       summary: "Activate a location source.", result: [.required("generation", .string), .required("activated", .boolean)])
+        case .locationSourceClear:
+            MethodSpec(.required("generation", .string, "Active location source generation"),
+                       summary: "Stop the active location source.", result: [.required("generation", .string), .required("simulating", .boolean),
+                           .required("idempotent", .boolean), .optional("location", .object)])
+        case .cameraReceipt:
+            MethodSpec(summary: "Read camera frame publication and observation for the current presentation.", result: [
+                .required("generation", .string), .optional("presentation_id", .string),
+                .required("vphoned_published_frame_index", .integer), .required("vphoned_published_at_ns", .integer),
+                .required("libvcam_observed_frame_index", .integer), .required("libvcam_observed_at_ns", .integer),
+                .optional("libvcam_observed_count", .integer)])
         case .locationClear: MethodSpec(summary: "Stop simulating location and return to the real one.", result: [.optional("location", .object), .required("simulating", .boolean)])
         case .locationCurrent: MethodSpec(.optional("timeout_ms", .number, "Milliseconds to wait for a fix; more than 0", default: 10000, max: 300000),
                                           summary: "Get the current location fix, simulated or real.", result: [.optional("age_seconds", .number),

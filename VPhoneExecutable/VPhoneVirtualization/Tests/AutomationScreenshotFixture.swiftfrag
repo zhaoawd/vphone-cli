@@ -30,11 +30,12 @@ import ImageIO
         default: throw CocoaError(.featureUnsupported)
         }
     }
-    var guestCapabilities = ["screenshot", "display_metrics"]
+    var guestCapabilities = ["screenshot", "display_metrics", "location"]
     var isConnected = true
 }
 
 @MainActor final class FixtureServer {
+    var cameraServer: FixtureControl?
     static let compactScale = 3
     var screenWidth: Int { Int(viewport.panel.width) }
     var screenHeight: Int { Int(viewport.panel.height) }

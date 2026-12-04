@@ -37,6 +37,12 @@ jobs:
       - name: Test standard display screenshots
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh
 
+      - name: Test AutoPhone location and camera extensions
+        run: |
+          zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-gui-location-tests.sh
+          zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-automation-tests.zsh
+          make -C VPhoneGuestComponents test-vcam-copy-receipt test-camfix-metadata
+
       - name: Active display metrics regressions
         run: zsh VPhoneDaemon/Tests/run-display-metrics-tests.sh
 
