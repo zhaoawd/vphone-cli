@@ -34,6 +34,9 @@ jobs:
       - name: Active display capture regressions
         run: zsh VPhoneDaemon/Tests/run-display-capture-tests.sh
 
+      - name: Test installation preflight
+        run: zsh VPhoneDaemon/Tests/run-install-preflight-tests.zsh
+
       - name: Test standard display screenshots
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh
 

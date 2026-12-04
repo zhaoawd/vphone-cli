@@ -25,6 +25,14 @@ enum GuestRuntimePlatform {
         productName == "xrOS" || productName == "visionOS" || machine.hasPrefix("RealityDevice")
     }
 
+    static var installPreflightCapabilities: [String] {
+        #if os(iOS)
+            isVisionOS ? [] : [GuestInstallPreflight.capability]
+        #else
+            []
+        #endif
+    }
+
     static let visionOSCapabilities = [
         "hid", "apps", "url", "ipa_install", "bootstrap_install", "bootstrap_packages",
         "bootstrap_uninstall", "bootstrap_rootless_only", "files", "port_forward", "device_info", "processes", "services",

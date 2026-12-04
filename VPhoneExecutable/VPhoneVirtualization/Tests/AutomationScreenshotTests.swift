@@ -33,6 +33,10 @@
         precondition(connected["protocol"] as? String == "upstream_v1")
         precondition((connected["commands"] as? [String: Bool])?["screenshot"] == true)
         let control = server.control!
+        precondition((connected["commands"] as? [String: Bool])?["ipa_install_preflight"] == false)
+        control.guestCapabilities.append("autophone_install_preflight_v1")
+        let withPreflight = try await response(["t": "capabilities"])
+        precondition((withPreflight["commands"] as? [String: Bool])?["ipa_install_preflight"] == true)
         control.isConnected = false
         let offline = try await response(["t": "capabilities"])
         precondition((offline["commands"] as? [String: Bool])?["screenshot"] == false)

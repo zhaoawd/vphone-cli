@@ -127,7 +127,7 @@ enum GuestAPI {
     ]
 
     private static let cachedIOSSuffixCapabilities: [String] =
-        scriptCapabilities() + GuestHomePodDisplay.capabilities
+        GuestRuntimePlatform.installPreflightCapabilities + scriptCapabilities() + GuestHomePodDisplay.capabilities
             + GuestHomePodDebug.capabilities + GuestHomeViewDistance.capabilities + GuestCryptex.capabilities
 
     private static let cachedIOSCapabilitiesWithoutPointer: [String] =
@@ -316,6 +316,8 @@ enum GuestAPI {
             ]
         case .appsOpenUrl:
             return try openAppURL(string(params, "url"), bundleID: params["bundle_id"] as? String)
+        case .appsInstallPreflight:
+            return try installPreflight()
         case .appsInstall:
             let path = try string(params, "path")
             let certificate = params["cert_path"] as? String ?? ""

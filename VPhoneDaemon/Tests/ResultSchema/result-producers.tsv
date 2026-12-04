@@ -8,6 +8,7 @@ apps.foreground	VPhoneDaemon/Daemon/GuestAPI.swift#executeCore
 apps.handlers	icli:IcliKit/Apps/Apps.swift#appHandlers
 apps.info	icli:IcliKit/Apps/Apps.swift#appInfo
 apps.install	VPhoneDaemon/Daemon/GuestAPI.swift#executeCore
+apps.install_preflight	VPhoneDaemon/Daemon/GuestInstallPreflight.swift#inspect
 apps.launch	VPhoneDaemon/Daemon/GuestAPI.swift#executeCore
 apps.list	VPhoneDaemon/Daemon/GuestAPI.swift#executeCore
 apps.network_policy	icli:IcliKit/Device/SystemControl.swift#appNetworkPolicy
