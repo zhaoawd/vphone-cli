@@ -189,6 +189,8 @@ settings.set	never	domain:string!,key:string!,value:any!,type:string	-	count:int
 setup.settle	never	timeout_ms:number,poll_ms:number,stable_polls:number	-	elapsed_ms:number,elapsed_s:number,poll_ms:number,poll_s:number,polls:integer,reasons:array,settled:boolean,signals:object,stable_polls:integer,timeout_ms:number,timeout_s:number	excluded:waits for Setup Assistant to settle
 setup.skip	always	-	skip Setup Assistant	current_version:integer:null,data_migration_done:boolean:null,pending:boolean,pid:integer,respring:object,running:boolean,setup_done:boolean,setup_version:integer:null	mutating
 setup.status	never	-	-	current_version:integer:null,data_migration_done:boolean:null,pending:boolean,pid:integer,running:boolean,setup_done:boolean,setup_version:integer:null	read
+shell.cancel	never	request_id:string!	-	cancelled:boolean	mutating
+shell.exec	never	cmd:string!,cwd:string,request_id:string,timeout_ms:integer	-	cancelled:boolean,exit_code:integer,request_id:string,stderr:string,stderr_truncated:boolean,stdout:string,stdout_truncated:boolean,timed_out:boolean	mutating
 system.reboot	always	userspace:boolean	-	accepted:boolean,completion:string,kind:string	mutating
 system.respring	always	-	restart SpringBoard	method:string,pid:integer,previous_pid:integer,restarted:boolean	mutating
 system.shutdown	always	-	shut down the guest	accepted:boolean,completion:string	mutating

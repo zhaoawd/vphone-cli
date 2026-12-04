@@ -189,6 +189,8 @@ settings.set	icli:IcliKit/Preferences.swift#writePreference
 setup.settle	VPhoneDaemon/Daemon/GuestAPI+FirstBoot.swift#waitForFirstBootSettle
 setup.skip	VPhoneDaemon/Daemon/GuestAPI+SetupAssistant.swift#skipSetupAssistant
 setup.status	VPhoneDaemon/Daemon/GuestAPI+SetupAssistant.swift#setupAssistantStatus
+shell.cancel	VPhoneDaemon/Daemon/GuestShellCommand.swift#cancelReply
+shell.exec	VPhoneDaemon/Daemon/GuestShellCommand.swift#execute
 system.reboot	icli:IcliKit/Device/SystemControl.swift#requestReboot
 system.respring	icli:IcliKit/Services.swift#respring
 system.shutdown	VPhoneDaemon/Daemon/GuestAPI+AppDetail.swift#requestShutdown

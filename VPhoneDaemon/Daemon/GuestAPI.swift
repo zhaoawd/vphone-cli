@@ -140,9 +140,10 @@ enum GuestAPI {
 
     static func health() -> [String: Any] {
         let ip = preferredAddress(networkInfo()["addresses"] as? [String] ?? [])
+        let shellCap = (!GuestRuntimePlatform.isVisionOS && GuestShellCommands.program != nil) ? ["shell_exec"] : []
         let capabilities = GuestRuntimePlatform.isVisionOS
             ? cachedVisionOSCapabilities
-            : (hasPointerCapabilities() ? cachedIOSCapabilitiesWithPointer : cachedIOSCapabilitiesWithoutPointer)
+            : ((hasPointerCapabilities() ? cachedIOSCapabilitiesWithPointer : cachedIOSCapabilitiesWithoutPointer) + shellCap)
         return [
             "name": "vphoned",
             "api_version": 1,
@@ -216,6 +217,10 @@ enum GuestAPI {
             return try activeScreenInfo()
         case .screenScreenshot:
             return try sizedScreenshot(try GuestScreenshotSizing.parse(params))
+        case .shellCancel:
+            return try GuestShellCommands.shared.cancelReply(params)
+        case .shellExec:
+            return try GuestShellCommands.shared.execute(params)
         case .appsList:
             let filter = params["filter"] as? String ?? "all"
             let apps = try listedApps()

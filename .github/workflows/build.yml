@@ -37,6 +37,9 @@ jobs:
       - name: Test standard display screenshots
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh
 
+      - name: Test AutoPhone host socket bounds and POSIX shell RPC
+        run: zsh VPhoneDaemon/Tests/run-shell-exec-tests.zsh
+
       - name: Test AutoPhone location and camera extensions
         run: |
           zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-gui-location-tests.sh
