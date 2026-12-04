@@ -2,12 +2,12 @@
 
 ## 2026-12-04 整体进度
 
-正式 Duo 分支为 `duo-integration-20261030`，本次核对到 `5a7db83b`。2.19.0 分项同步的对照提交为本地 `main` 的 `5dfd335a`。以下结果按各自受测的构建记录。
+正式 Duo 分支为 `duo-integration-20261030`，本次核对到 `76178042`。2.19.0 分项同步的对照提交为本地 `main` 的 `5dfd335a`。以下结果按各自受测的构建记录。
 
 | 项目 | 结果与证据 |
 | --- | --- |
 | 折叠显示 | 已修复 Safari 原生快照开合。三次独立冷启动均为 6/6，展开、合盖各 9/9。2,538 个受检录像帧未检出主屏幕，未检出近黑或页码倒退。正式工作树的 Debug Bundle 构建和签名校验通过，包内显示库与验收库逐字节一致。[三轮验收与复算命令](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#safari-原生快照最终验收) |
-| 2.19.0 分项移植 | #948 已按 Duo 支持范围完成同步。#957、#968、#988 分别在 `2ed2d456`、`c8b57cdc`、`70a289d0` 合入。已安装 Duo `3b7d25e2` 在 iOS 27.1.0 上通过物理内存、计算器进程 core、逐线程保存的寄存器、运行中线程的实时寄存器及暂停状态验收。正式 Debug `5a7db83b-dirty` 通过构建、签名及 24＋344 项内存回归，宿主 AMFI 预检拒绝启动。#988 缺 RootHide 安装与加载证据。[受测版本与整机结果](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#移植功能整机验收) |
+| 2.19.0 分项移植 | #948 已按 Duo 支持范围完成同步。#957、#968、#988 分别在 `2ed2d456`、`c8b57cdc`、`70a289d0` 合入。干净正式构建 `76178042`（无 `-dirty`，`vphone-vm` CDHash `3c870109…`）已通过 Launchpad 放行与 `host preflight`，并在独立克隆与同步 `vphoned`（`edd81cba…`）上完成 #957/#968 全项（含 `5a7db83b` 进程原名核对、物理 ELF、计算器运行/暂停态 core 与 LLDB 核验通过的 `live_threads=1` WebKit core）以及 #988 RootHide 三层整机验收（Irisin 5.1.8 + `ellekit 1.2-3` + `VPhone988Probe.dylib`，验证 `flags=0x0 → 0x2`、`vphoned`/`launchdhook`/`SystemHook` 三层触发与 `Calculator` 高信任 `dlopen` 无 TXM 杀进程）。[正式构建与 RootHide 验收](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#干净正式构建-76178042-的-957968-与-988-整机验收) |
 | AutoPhone | 隔离 Duo 的无密码锁屏、解锁、重新锁屏三次读数均与客体一致。专用应用三份测试构建均通过卸载和数据删除，首份另经冷启动复查。配置应用基线后，客户端读到 20 个具名首页元素，验收范围为读取。[隔离客体验收](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-03-专用测试应用卸载与首页辅助功能) |
 | 已有环境验收 | Release `6b272515` 已通过 WDA 三个铰链角度的双路回读、Spotlight 三种焦点状态、GUI 与无窗口退出清理。Linux 生产调度函数在只读 SSHFS 上完成 15 轮、126 个合成任务，映射均已释放。[Release 复验](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#正式-release-6b272515-的整机复验) · [Linux 并发回归](Research/Integration/duo_m5_20261030/CACHE_LIFECYCLE_20261115.md#2026-11-28-正式-duo-的-linux-调度器并发回归) |
 
@@ -15,8 +15,8 @@
 
 - [x] **折叠显示。** Safari 默认原生快照的 18 次开合、面板与唤醒回归、Debug Bundle 构建及组件一致性核对均已完成。
 - [x] **#957/#968 已安装 Duo 构建。** `3b7d25e2` 的物理 ELF、计算器 Mach-O core 与逐线程保存的寄存器已从文件复核。另在本地测试页的渲染进程中采到 1 个运行中线程，LLDB 的线程 ID、PC、SP、LR 均与转储元数据一致。转储前已暂停的 VM 保持暂停，恢复后客体在同一启动会话继续运行。
-- [ ] **正式构建复验。** 本机 Launchpad 与辅助服务已就绪。先确定受测产物并记录 CDHash；当前 `5a7db83b-dirty` 的宿主启动预检仍被 AMFI 拒绝。正式构建进入整机测试时，应核对客体代理哈希及进程清单的 `p_comm_base64`，再复验 #957/#968。
-- [ ] **#988 整机验收。** 现有隔离副本未检出 RootHide，项目自带客体环境安装入口。该项尚未在具备 RootHide 布局的隔离副本上验收。同一目标动态库的安装与加载结果待核对。
+- [x] **正式构建复验。** 已提交工作树并构建干净正式 Debug `76178042`（CDHash `3c870109…`），经本机 Launchpad（`2.19.0-local.ae372fb6`）放行并同步客体 `vphoned`（`edd81cba…`）后，完整复验 `5a7db83b` 进程原名核对（`p_comm_base64` 与不匹配拒绝）、物理内存 ELF、计算器运行/暂停态 core 及 WebKit 渲染进程 `live_threads=1`（LLDB 实测 PC/SP/LR 逐项一致）。
+- [x] **#988 整机验收。** 在独立 APFS 克隆的 RootHide 客体（Irisin 5.1.8，`.jbroot-000114514191980C`）上使用正式构建 `76178042` 完成三层端到端验收：上游 `ellekit 1.2-3` 经 `dpkg -i` 安装并由 `vphoned` 重签 3 个通用动态库全部 6 个切片（`flags=0x0 → 0x2`）；`VPhone988Probe.dylib` 由 `launchdhook-vphone.dylib` 原子改写并在高信任应用 `Calculator` 内 `dlopen` 执行且无 TXM selector 38 崩溃；`SystemHook-vphone.dylib` 独立实测 root 直接修复与 `mobile` 非特权 `skipped=incompatible-signature`（`errno=13`）防崩路径。
 - [ ] **剩余上游差异。** #955 仍有 Developer Mode 跨重启持久化和个人团队签名策略差异。#986 已有固件识别和独立恢复参数的回归，visionOS 27.2 显示服务 IPC 与原生桌面冷启动仍待验收。本地 `upstream/main` 的 #1016（`36bb0e56`）晚于 2.19.0 对照提交，需单独评估对 Duo 的适用性。
 - [ ] **AutoPhone 端到端流程。** 补通用 `guest_axruntime`、地图应用内路线和取餐页、其余 Rig 准备与 UI 验证。记录每项的应用版本、前置数据与实际结果。
 - [ ] **独立环境与分发。** 新配对、匹配 provisioning profile 的开发签名与热重载、独立 iPad 指针及滚轮、旧固件与物理 USB/DFU 恢复仍缺各自环境的验收。发布前另需四语手册 Argon 人工审阅、Developer ID 签名及公证。

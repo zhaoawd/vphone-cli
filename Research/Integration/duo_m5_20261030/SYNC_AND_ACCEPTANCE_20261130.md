@@ -859,6 +859,50 @@ node "$reg/verify-219-dump.mjs" "$lab/live-renderer-YMmSIC/core" --require-live
 
 从可读的设备、环境、安装回执及验收 JSON 文件名中筛选、解析了 910 份不超过 2 MB 的文件。其中 261 份带有 `jailbreak` 对象，75 份报告 `rootful`，186 份布局为空。计数单位为记录，同一台客体可出现多次。项目的 9 月 RootHide 记录验证了加载器链接，早于 11 月 26 日的 #988 上游修改。此次查证未取得 #988 的安装与实际加载记录。扫描未读取磁盘镜像及不可读的 `.build/am31/cfw-work/`。正式构建复验和 #988 仍列为待办。
 
+### 干净正式构建 `76178042` 的 #957/#968 与 #988 整机验收
+
+2026-12-04 将工作树中的 `layoutbridge` 及当日验收记录提交为干净提交 `76178042`，重建正式 Debug `VPhone.bundle`（`VPhoneBuildHash=76178042`，无 `-dirty`）。严格签名校验通过，`vphone-vm` CDHash 为 `3c870109e9bd86535e2cedc5af4160cfabde245c`。通过本机 Launchpad 安装本地包（`2.19.0-local.ae372fb6`）并完成 AMFI 放行后，工作树构建产物与 Launchpad 副本的 `vphone-cli host preflight` 均返回 0。包内客体组件摘要如下：
+
+- `vphoned`：`edd81cba6b9cf0b112cd8c19f97d1e000e84165d5ff0663158d0e02efb899342`
+- `launchdhook-vphone.dylib`：`1d5eff78d9cab8eff6430dfa78ca515d2c134bd104d2c6890e9c26d375afda2f`
+- `SystemHook-vphone.dylib`：`3998de4f8602fbd7fdb8c60e5ab3ab90386d75d99e3e22e1b2cc41797cdbdd7e`
+- `libvphonefolddisplay.dylib`：`016212c38f579286b1d0461e7d01adc6de9033a8ab350c371684ba5361898495`
+
+#### #957/#968 正式构建复验（`.build/duo-formal-76178042/`）
+
+确认原停机源 `.build/duo-219-whole-1204/machine` 无打开句柄后，创建独立 APFS 克隆并分配独立 MAC `02:6b:27:f5:76:17`，以正式构建 `76178042` 的 `vphone-vm`（CDHash `3c870109…`）无窗口启动，并通过 `--vphoned-bin` 自动将客体 `vphoned` 同步至 `edd81cba…`（启动会话 `F142CFE1-6AEC-4EFD-AC68-815BC469BB36`）。
+
+| 检查项 | 实测结果与证据 |
+| --- | --- |
+| `5a7db83b` 进程原名核对 | `processes.list` 返回 `Calculator`（PID 425）的 `p_comm_base64="Q2FsY3VsYXRvcg=="`。以错误进程名 `NotCalculator` 请求 `process.dump` 被拒绝（`pid 425 is now Calculator, not NotCalculator`），且未产生输出目录。见 `calculator-process.json`、`mismatch-reply.json`。 |
+| #957 物理内存 ELF | `dumps/physical-elf/physical.elf` 含 2 个 `PT_LOAD` 段、共 8,600,420,352 字节（DRAM 8,589,934,592 字节），客体暂停 5.0 秒，转储后同一启动会话运行时间继续增加。见 `physical-elf-reply.json`、`verify-physical-elf.json`。 |
+| #957/#968 计算器运行/暂停态 core | 运行态与预暂停态 `Calculator.core` 均含 16,522 段、5 条线程与 5 条 NEON 向量状态记录（驻留 1,192,542,208 与 1,192,460,288 字节，未读字节均为 0）。预暂停态转储后 VM 保持暂停（`paused_seconds=1.4`），显式 `resume` 后同一启动会话可查询。见 `verify-calculator.json`、`verify-calculator-paused.json`、`pause-after.json`、`resume.json`。 |
+| #968 运行中线程实时寄存器 | `duo-219-live-thread.mjs` 在虚拟网桥 `192.168.64.1` 上选中唯一匹配负载的 WebKit 渲染进程（PID 555），采集 `live-renderer-1rShJh/core/com.apple.WebKit.core`（17,517 段、1,244,397,568 字节、11 线程、11 条向量记录、`live_threads=1`）。`verify-219-dump.mjs --require-live` 与 LLDB 校验全部通过（实时 PC 异于保存 PC，且 LLDB 读出的 PC/SP/LR 与元数据逐项一致）。见 `verify-live-renderer.json`。 |
+| 关机与清理 | `system.shutdown`（`force: true`）成功，VM 退出码 0，`vphone.sock` 消失，磁盘、NVRAM 与 SEP 存储均无打开句柄。 |
+
+复算命令：
+
+```sh
+reg=Research/Integration/duo_m5_20261030/Regression
+lab=.build/duo-formal-76178042
+for sample in dumps/physical-elf dumps/calculator dumps/calculator-paused; do
+  node "$reg/verify-219-dump.mjs" "$lab/$sample"
+done
+node "$reg/verify-219-dump.mjs" "$lab/live-renderer-1rShJh/core" --require-live
+```
+
+#### #988 RootHide 三层签名改写与高信任应用加载验收（`.build/duo-roothide-988-76178042/`）
+
+从同一停机源另建独立 APFS 克隆（独立 MAC `02:6b:27:f5:09:88`），首轮启动同步 `vphoned` 至 `edd81cba…` 后正常关机；次轮冷启动（启动会话 `4EE28B8A-E3B8-48C8-BE33-16D1785097D0`）核对根卷只读、`jailbreak.layout=null`，且客体 `launchdhook-vphone.dylib`（`1d5eff78…`）、`SystemHook-vphone.dylib`（`3998de4f…`）、`libvphonefolddisplay.dylib`（`016212c3…`）与正式构建 `76178042` 逐字节一致。随后通过 `bootstrap.install`（`{"layout":"roothide"}`）安装 Irisin `5.1.8` 至 `/private/var/containers/Bundle/Application/.jbroot-000114514191980C`，再通过 `bootstrap.packages` 完成 `owngoal-bootstrap-vphone`（共 91 个包），`device.info` 回报 `layout=roothide`。
+
+| 验收层 | 受测动态库与操作 | 改写前后签名标志 / inode 与实测结果 |
+| --- | --- | --- |
+| 第 1 层：`vphoned`（`ensureRootHideDylibSignatures`） | 通过 RootHide `dpkg -i` 安装上游 `ellekit_1.2-3_iphoneos-arm64e.deb`（SHA-256 `741d3ffd332290c12b06a28f12e79443132203876d5539c7dd92ad18ab6a14d3`），`packages.status` 为 `1.2-3` `install ok installed`。 | `vphoned.log` 记录 `vphoned: RootHide ad-hoc re-signed dylibs: /usr/lib/libellekit.dylib, /usr/lib/ellekit/MobileSafety.dylib, /usr/lib/ellekit/libinjector.dylib`。3 个通用 Mach-O 的全部 6 个切片（`arm64e` + `arm64`）均由 `flags=0x0(none)` 改写为 `flags=0x2(adhoc)`（`Signature=adhoc`），`Identifier` 保持不变。见 `layer1-vphoned-delta.log`、`codesign-before-after.txt`。 |
+| 第 2 层：`launchdhook-vphone.dylib` + 高信任 Apple 应用 `dlopen` | 将通用双切片（`arm64e` + `arm64`）CMS-less `flags=0x0(none)` 探针动态库 `VPhone988Probe.dylib`（SHA-256 `2f2b3891…`，inode `612113`）及面向 `com.apple.calculator` 的 plist 移入 `usr/lib/TweakInject/`，随后 `apps.launch` 启动 `com.apple.calculator`。 | `vphoned.log` 无新增重签记录。`launchdhook-vphone.dylib` 原子改写 `VPhone988Probe.dylib`（inode `612113 → 612116`，SHA-256 变为 `18e7dba2…`，双切片 `flags=0x0(none) → flags=0x2(adhoc)`）。`Calculator`（PID 1057，`euid=501`）经 `SystemHook` 加载 `TweakLoader.dylib`（`result=loaded`）并实际 `dlopen` 执行探针构造函数（基址 `0x102e9c000`）；进程持续存活，新增崩溃报告为 0（无 TXM selector 38 `CODESIGNING` 杀进程）。见 `layer2-summary.json`、`layer2-probe.log`、`layer2-systemhook-delta.log`。 |
+| 第 3 层：`SystemHook-vphone.dylib`（`vpPrepareRootHideDylib`） | **3a（root 直接修复）**：单次原子脚本将原始 `flags=0x0(none)` `libinjector.dylib`（inode `612126`）移回并用 `vphoned` 直接拉起带 `SystemHook-vphone.dylib` 的 root 进程 `usr/bin/true`（期间 `launchd` spawn 数为 0、`vphoned` 重签为 0）。<br>**3b（非特权防崩保护）**：再次换回 `flags=0x0(none)` `libinjector.dylib`（inode `612129`），以 `mobile` 身份（`sudo -u mobile`）拉起带 `SystemHook` 的 `usr/bin/true`。 | **3a**：`SystemHook` 原子升级 `libinjector.dylib`（inode `612126 → 612127`，双切片 `flags=0x0(none) → flags=0x2(adhoc)`，C 改写后 SHA-256 `b8a6509c…`），日志记录 `pid=1065 tweakloader=.../TweakLoader.dylib result=loaded`。<br>**3b**：进程以退出码 0 正常退出（未触发 TXM 崩溃），inode 保持 `612129` 未改写，`vphone-systemhook.log` 记录 `pid=1073 tweakloader=.../TweakLoader.dylib skipped=incompatible-signature target=.../usr/lib/ellekit/libinjector.dylib errno=13`。随后重启 `Calculator`（PID 1075），`launchdhook` 将 `libinjector.dylib` 恢复为 `CS_ADHOC`（inode `612129 → 612139`）且探针再次于 `Calculator` 内加载执行（基址 `0x1045c8000`）。见 `layer3-summary.json`、`layer3a-systemhook-delta.log`、`layer3b-systemhook-delta.log`。 |
+
+测试结束后通过 `system.shutdown`（`force: true`）正常关机，VM 退出码 0，`vphone.sock` 消失，全部三个机器目录的磁盘、NVRAM 与 SEP 存储均无打开句柄。
+
 ### 本机验收条件更正
 
 本机 Launchpad 实际返回 `hostReady: true`、`developerTools: true`、`helper: ready (22)`、`canInstallBundles: true`，运行中 VM 为 0。正式包的预检拒绝针对 CDHash `73546e0f7ad301c9f5eb176dc1fba474569050b4`。此前从单个产物的拒绝结果推断需要外部宿主，依据不足。若准备提交现有修改并重新构建，应先确定最终受测产物，再记录其构建号、CDHash 及组件哈希。
