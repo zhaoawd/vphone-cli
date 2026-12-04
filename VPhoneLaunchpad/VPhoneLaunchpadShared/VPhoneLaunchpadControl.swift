@@ -321,6 +321,13 @@ extension VPhoneLaunchpadControlRequest {
         if let root = request.options["root"] {
             request.options["root"] = URL(fileURLWithPath: root).standardizedFileURL.path
         }
+        // Resolve local firmware in the CLI's directory before Launchpad inspects its manifest.
+        for option in ["iphone-source", "cloudos-source"] {
+            if let source = request.options[option], !source.isEmpty, !source.hasPrefix("/"), URL(string: source)?.scheme == nil {
+                let path = (source as NSString).expandingTildeInPath
+                request.options[option] = URL(fileURLWithPath: path).standardizedFileURL.path
+            }
+        }
         // A preset file, as `VPhoneLaunchpadPatchSelection.isPresetFile` tells it from a name.
         if let preset = request.options["preset"], preset.contains("/") || preset.hasSuffix(".plist") {
             request.options["preset"] = URL(fileURLWithPath: (preset as NSString).expandingTildeInPath).standardizedFileURL.path

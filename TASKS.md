@@ -1,8 +1,8 @@
 # Duo M5 当前任务
 
-## 2026-12-04 整体进度
+## 2026-12-05 整体进度
 
-正式 Duo 分支为 `duo-integration-20261030`，本次核对到 `76178042`。2.19.0 分项同步的对照提交为本地 `main` 的 `5dfd335a`。以下结果按各自受测的构建记录。
+正式 Duo 分支为 `duo-integration-20261030`，整机受测构建为 `76178042`，本次基于验收记录提交 `15a823ce` 核对。2.19.0 分项同步的对照提交为本地 `main` 的 `5dfd335a`。以下结果按各自受测的构建记录。
 
 | 项目 | 结果与证据 |
 | --- | --- |
@@ -17,7 +17,10 @@
 - [x] **#957/#968 已安装 Duo 构建。** `3b7d25e2` 的物理 ELF、计算器 Mach-O core 与逐线程保存的寄存器已从文件复核。另在本地测试页的渲染进程中采到 1 个运行中线程，LLDB 的线程 ID、PC、SP、LR 均与转储元数据一致。转储前已暂停的 VM 保持暂停，恢复后客体在同一启动会话继续运行。
 - [x] **正式构建复验。** 已提交工作树并构建干净正式 Debug `76178042`（CDHash `3c870109…`），经本机 Launchpad（`2.19.0-local.ae372fb6`）放行并同步客体 `vphoned`（`edd81cba…`）后，完整复验 `5a7db83b` 进程原名核对（`p_comm_base64` 与不匹配拒绝）、物理内存 ELF、计算器运行/暂停态 core 及 WebKit 渲染进程 `live_threads=1`（LLDB 实测 PC/SP/LR 逐项一致）。
 - [x] **#988 整机验收。** 在独立 APFS 克隆的 RootHide 客体（Irisin 5.1.8，`.jbroot-000114514191980C`）上使用正式构建 `76178042` 完成三层端到端验收：上游 `ellekit 1.2-3` 经 `dpkg -i` 安装并由 `vphoned` 重签 3 个通用动态库全部 6 个切片（`flags=0x0 → 0x2`）；`VPhone988Probe.dylib` 由 `launchdhook-vphone.dylib` 原子改写并在高信任应用 `Calculator` 内 `dlopen` 执行且无 TXM selector 38 崩溃；`SystemHook-vphone.dylib` 独立实测 root 直接修复与 `mobile` 非特权 `skipped=incompatible-signature`（`errno=13`）防崩路径。
-- [ ] **剩余上游差异。** #955 仍有 Developer Mode 跨重启持久化和个人团队签名策略差异。#986 已有固件识别和独立恢复参数的回归，visionOS 27.2 显示服务 IPC 与原生桌面冷启动仍待验收。本地 `upstream/main` 的 #1016（`36bb0e56`）晚于 2.19.0 对照提交，需单独评估对 Duo 的适用性。
+- [x] **#955 Duo 冷启动、#986 创建参数。** 正式 Duo 连续两次冷启动均保持已开启的 Developer Mode。已修复 Launchpad CLI 在另一个工作目录使用本地固件相对路径的问题；客体与 cloudOS 两个参数均经已构建 CLI 的套接字请求核对。[差异、验收与范围](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#duo-的-developer-mode-与固件创建参数)
+- [ ] **#955 Minimal 整机验收。** 已在短路径库 `/Users/kolar/github/vphone-cli/.build/duo955-272` 通过 Launchpad 正常流程用正式 Bundle `2.19.0-local.ae372fb6`（`76178042`）完成显式 `iPhone19,4` 27.2（`24B91020`）/ cloudOS 27.2（`24B115`）`minimal` 的创建、`fw prepare`、`fw patch`（46 项补丁、重封系统卷）、DFU 恢复与 `cfw install`（无审批或权限拒绝，生成 `UDID=0000FE01-C317178381F870CD`）。首次冷启动在 `System` 卷根哈希校验并挂载后于 PID 1 崩溃：`Process 1 exec of /sbin/launchd failed, errno 86 @kern_exec.c:9119`（`EBADARCH`；M5 Pro 宿主 `FEAT_PAuth_LR=0`，`minimal` 不含 X1 lowering/内核准入补丁）。客体已停机且无句柄。未能进入用户态验证 Developer Mode、UDID 实读和 IPA 安装启动；且生成的 UDID 不在 `Duo955Check.ipa` 现有 5 台 `ProvisionedDevices` 中，`76178042` 亦尚未移植 #955 的 `3d554956` 与 `56cbd924`。后续需确定是否改用非 X1 机型 `iPhone17,3` 27.2/27.2 验证 Minimal 并按目标 UDID 重签 IPA / 移植上述两项提交。[实测恢复与崩溃证据](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#duo-272272-minimal-实测创建恢复与首次启动崩溃)
+- [ ] **#986 Vision Pro 专项。** 27.2 受限显示服务 IPC 的适用版本仍有差异；visionOS 27.2.1 原生桌面未在本机复验。
+- [ ] **后续上游。** #1016（`36bb0e56`）晚于本次 2.19.0 对照提交，需单独评估对 Duo 的适用性。
 - [ ] **AutoPhone 端到端流程。** 补通用 `guest_axruntime`、地图应用内路线和取餐页、其余 Rig 准备与 UI 验证。记录每项的应用版本、前置数据与实际结果。
 - [ ] **独立环境与分发。** 新配对、匹配 provisioning profile 的开发签名与热重载、独立 iPad 指针及滚轮、旧固件与物理 USB/DFU 恢复仍缺各自环境的验收。发布前另需四语手册 Argon 人工审阅、Developer ID 签名及公证。
 

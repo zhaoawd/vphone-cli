@@ -910,3 +910,77 @@ node "$reg/verify-219-dump.mjs" "$lab/live-renderer-1rShJh/core" --require-live
 前次隔离客体回报的代理 SHA-256 以 `c2d43fa8` 开头，正式包内为 `edd81cba`。两份包内的 `launchdhook-vphone.dylib` 和 `SystemHook-vphone.dylib` 各自哈希一致，客体回报的对应值也一致。正式构建的进程清单字段为 `p_comm_base64`；进程面板读取该字段用于名称核对。验收应同时核对宿主产物、实际运行的客体代理和该字段。
 
 布局检测在前序检查均未命中时依据根卷状态回退。首轮记录为 `rootful / root mount`，最近一次为 `null / not detected`，两者都没有确认 RootHide。项目已有本地客体环境安装入口。历史记录只能说明当时的检测结果，不能据此认定需要外部客体，也不能断定客体整个生命周期的安装历史。本次仅核对状态、产物及代码，两项整机结果仍待验证。
+
+## Duo 的 Developer Mode 与固件创建参数
+
+2026-12-05 基于 `15a823ce` 核对上游 2.19.0（`5dfd335a`）的 #955（`041e0ffa`）与 #986（`5f883028`）。整机使用本机已安装的正式构建 `76178042`。本轮 Launchpad 修复在该提交之后，单独构建和验证。
+
+| 项目 | 适用范围与结果 |
+| --- | --- |
+| #955 板型与预设 | 上游的板型与 syscfg 工作已在 Duo 落地。正式工作树的 `DeviceTreeResearchBoardTests` 通过 12 项，含 Duo 的板型选择及 XS Max 专属处理。Launchpad 为 `iPhone19,4` 默认选用 `standard`。上游 NVRAM 清理策略的变更在 `minimal` 和 `watchos` 启用，在 `standard` 阻止。个人团队签名策略的变更属于 `minimal` 的 iPhone/iPad 路径。 |
+| #955 已开启状态的保持 | 停机的正式验收副本经 APFS 克隆为新机器目录。使用同一份持久存储连续冷启动两次，`iPhone19,4`、iOS 27.1.0（`24A94425`）及客体代理 SHA-256 在两轮相同。两次启动会话不同；`developer_mode.status` 均返回 `enabled=true, armed=false, writable=true`，`device.info` 的读数一致。两次关机请求成功、VM 退出码均为 0，磁盘、NVRAM 和 SEP 存储均无残留句柄。该副本起始状态已开启，结果只覆盖这一状态的保持。 |
+| #955 未覆盖 | 未移植上游改变启动时安全状态清理和离线个人团队签名验证的两项策略。没有验证 Minimal 从关闭状态发起请求、重启确认后首次启用，或个人团队应用安装启动。常用的两处本机 provisioning profile 目录均不存在。 |
+| #986 机型与显示 | `iPhone19,4` 属于 iPhone；`RealityDevice14,1` 使用 visionOS 预设和独立恢复。宿主启动时按客体机型选择 visionOS 窗口和摄像头行为。归档识别、机型、模板和客体运行平台回归通过。对照 `5dfd335a`，VisionOSIPC 组件目录与无窗口迁移实现相同，27.2 受限显示服务的适用条件仍有差异，本轮未放宽其访问限制。本机默认 IPSW 缓存只有 Duo 的 27.1 固件，正式包的固件目录没有 `RealityDevice14,1` 配对。未验证 Vision Pro 的原生桌面。 |
+| #986 CLI 创建 | 修复前，指定改名后的本地 IPSW 相对路径时，CLI 未携带调用方目录，接收端无法可靠定位文件并读取清单。新增控制协议用例先在旧代码复现失败。修复后，CLI 在向应用发送请求前将两个本地相对路径解析为绝对路径；文件 URL 和远程 URL 保留原值。另用实际构建的 CLI 和隔离套接字核对 `vm.create` 的两个参数。改名后的 Vision Pro ZIP64 清单由 IPSWCache 测试独立覆盖。 |
+
+本轮证据在正式工作树的 `.build/duo-955-986-1205/`。两个 `boot-*/status.json` 为直接查询，`device.json` 包含相应会话；`control-before.log` 和 `test-0.log` 记录修复前后结果；`cli-socket-request.json` 为已构建 CLI 发出的请求。初次 Launchpad 构建使用的旧依赖缓存引用了另一工作树；改用本工作树的 `.build/XcodeLaunchpad` 后构建成功，见 `launchpad-build-retry.log`。
+
+用以下命令重跑软件回归。Launchpad 使用 macOS arm64 Debug、`CODE_SIGNING_ALLOWED=NO`，未安装。设备树用例通过 `FirmwarePatcherTests` scheme 的 `-only-testing:FirmwarePatcherTests/DeviceTreeResearchBoardTests` 单独运行。
+
+```sh
+for suite in ControlTests IPSWCacheTests MachineProductTypeTests TemplatesTests; do
+  zsh "VPhoneLaunchpad/Tests/$suite.sh" || exit 1
+done
+zsh VPhoneDaemon/Tests/run-visionos-runtime-tests.sh
+```
+
+### Minimal 客体和个人团队签名样本核对
+
+2026-12-05，用已安装的正式 Bundle `76178042` 执行 `vm list --json`、`vm template list --json`，并核对 Launchpad 登记的机器库。当前 CLI 列出的 3 台机器的 `PatchPlan.plist` 和 `PatchSelection.plist` 均为 `standard`；另有一台旧格式机器因缺少有效的配置 schema 版本被 CLI 跳过。模板清单为空。在机器库、本机 Git 工作目录、下载目录等可读位置找到的 4 份 `PatchPlan.plist` 均为 `standard`，未找到 `.vpea` 导出包。工作树中已有磁盘的克隆不自动继承可核实的 Minimal 身份。
+
+本地可读的仓库、下载目录和 Xcode 产物中共核对 29 个 IPA 文件。15 个主应用没有内嵌描述文件，另 14 个的 CMS 签名完整，共 6 份不同的描述文件；14 个均为 `get-task-allow=false`，其中 13 个为 `ProvisionsAllDevices=true`。该检查未验证证书链或应用可启动性。宿主钥匙串可见 1 个有效开发签名身份；两处常用的本机描述文件目录均不存在。未识别出可用于本轮设备的个人团队开发签名应用。
+
+本轮没有启动新的客体或发起应用安装。Minimal 的关闭、请求、重启确认，以及目标应用经系统安装服务安装和启动的结果均待实测。本地证据位于 `.build/duo-955-minimal-1205/`，汇总为 `summary.json`，机器与模板清单为 `machines.json` 和 `templates.json`。
+
+### Launchpad 独立创建与个人团队开发签名
+
+2026-12-05，使用本机 Launchpad 和正式 Bundle `2.19.0-local.ae372fb6`（`76178042`）。下列文件均保存在 `.build/duo-955-minimal-1205/`。
+
+| 检查 | 结果 | 证据 |
+| --- | --- | --- |
+| 独立机器目录 | 通过 Launchpad 的 `exec` 入口运行 `vm new` 和 `fw set-patches`，两次均返回 0。`isolated-machines/duo955-minimal` 已有独立磁盘和配置，预设为 `minimal, 0 off, 0 on`。尚未恢复系统或启动。 | `launchpad-vm-new.log`、`launchpad-preset.log` |
+| Duo 默认固件 | 正式固件目录中，`iPhone19,4` 的 iOS 27.1 和 27.2 均未列出匹配 cloudOS。Launchpad 默认选择 cloudOS 26.4。`VPhoneFirmwarePreparer` 在建立暂存目录前检查版本，拒绝 Minimal 的 iOS 27 与 cloudOS 26 组合。自动审批在执行前拒绝了通过 Launchpad 运行 `fw prepare` 的请求，理由为该步骤可能涉及固件保护绕过。本轮没有固件准备退出码或恢复日志。 | `duo-pairings.json`、`pairing-tests.log` |
+| 显式固件配对 | Apple CDN 对 Duo iOS 27.2（`24B91020`）和 cloudOS 27.2（`24B115`）的 HEAD 请求均返回 HTTP 200。版本检查允许 27.2/27.2。正式目录只为 `iPhone17,3` 提供匹配 cloudOS。Duo 使用该组合的恢复与冷启动仍待验证。 | `cdn-duo272.headers`、`cdn-cloud272.headers`、`pairing-tests.xcresult` |
+| 个人团队开发签名 | Xcode 使用本机配置的 Personal Team 自动签名。IPA 解包后通过 `codesign --verify --deep --strict`。Apple Development 签名证书与描述文件内证书一致，团队与应用标识匹配。应用和描述文件的 `get-task-allow` 均为 true。描述文件列出 5 台设备，目标客体 UDID 待核对。 | `signed-ipa-verification.json`、`app-sign.log`、`Duo955Check.ipa`（SHA-256 `41eb5f5a32f17c116706e21f1768e91536cf01c5070d25400045cc064b147e77`） |
+
+通过 `xcodebuild test -scheme FirmwarePatcherTests -only-testing:FirmwarePatcherTests/FirmwarePatchSetCatalogTests` 运行预设目录测试，42 项通过。版本检查包含 27.2/26.4 拒绝与 27.2/27.2 通过两例。`PersonalTeamApp/` 内的工程通过 `xcodebuild -scheme Duo955Check -destination 'generic/platform=iOS' -allowProvisioningUpdates build` 构建。
+
+#955 尚需在同一台已恢复的 Minimal 客体记录 Developer Mode 初始关闭、请求开启、重启确认及确认后的状态，再核对该客体的 UDID，通过系统安装服务安装 IPA 并启动应用，记录进程及应用运行标记。
+
+### Duo 27.2 显式配对与目标机器状态
+
+2026-12-05，正式 Bundle `76178042` 的 `fw inspect` 从 Apple 的两个归档按范围读取了真实的 `BuildManifest.plist`。Duo iOS 为 `27.2 (24B91020)`，cloudOS 为 `27.2 (24B115)`。cloudOS 清单列有 `vresearch101ap` 的两项恢复身份，未列出 `vphone600ap`。Launchpad 的创建实现将显式提供的两个来源原样交给固件准备阶段。这些检查覆盖了来源选择和归档身份，Duo 的实际恢复和冷启动仍待验证。
+
+| 检查 | 结果 |
+| --- | --- |
+| 已有同名目录 | 该目录由 `vm new` 建立。磁盘逻辑大小为 64,000,000,000 字节，已分配块数为 0。Launchpad 状态为 `hostReady=true`、`running=0`，目标无控制套接字和 UDID 记录。新建界面拒绝复用已有同名目录，原目录的控制套接字路径含终止符为 143 字节，也超过创建检查的 104 字节上限。 |
+| 新建目标位置 | 仓库内另备空机器库 `/Users/kolar/github/vphone-cli/.build/duo955-272`。当前用户拥有该目录且可写。库中没有同名机器，目标套接字路径含终止符为 76 字节。 |
+| 执行范围 | 自动审批拒绝的是此前默认 cloudOS 26.4 的 `fw prepare`。显式 27.2/27.2 没有新的审批结果。本轮从正式 Bundle 的 Minimal 预设及 Launchpad 创建代码核实，创建会在 `prepare` 之后的 `patch` 阶段通过 `helper.patchRestoreImage` 修改启动链的 Image4 镜像验证。此次执行的安全限制不允许代为运行这项修改，因此没有提交整条创建命令。恢复、冷启动均无运行结果。 |
+| 客体验收 | 未取得 Developer Mode 初始关闭、请求开启或重启确认读数。IPA 的 SHA-256 与签名记录一致。实际 UDID 与描述文件的匹配、系统安装服务回执及应用启动标记均待取得。 |
+
+原始输出位于 `.build/duo-955-minimal-1205/explicit-pair/` 下的 `guest/inspect.log`、`cloud/inspect.log`、`launchpad-status.json` 和 `preflight.json`。
+
+针对短路径再次通过 Launchpad 调用正式 Bundle 的 `vm list --library-root /Users/kolar/github/vphone-cli/.build/duo955-272 --json`，结果为 `[]`，退出码为 0。该结果与旧位置的同名空磁盘分别记录。回执见同一证据目录的 `short-library-list.log`。
+
+### Duo 27.2/27.2 Minimal 实测创建、恢复与首次启动崩溃
+
+2026-12-05，在空短路径机器库 `/Users/kolar/github/vphone-cli/.build/duo955-272` 上，通过本机 Launchpad 正常创建入口（`/Applications/vphone-launchpad.app/Contents/MacOS/vphone-launchpad-cli vm create duo955-minimal --root /Users/kolar/github/vphone-cli/.build/duo955-272 --bundle 2.19.0-local.ae372fb6 --device iPhone19,4 --preset minimal --iphone-source https://updates.cdn-apple.com/2026FallFCS/8d0335dc-f553-4d16-b07b-28951fde8f9e/iPhone19,4_27.2_24B91020_Restore.ipsw --cloudos-source https://updates.cdn-apple.com/private-cloud-compute/b89f64746b914cd641d7d6906c21fbd3a1e932953d7e09ac583c643503bb4056`）实测完整创建流程。本轮无审批或权限拒绝。
+
+| 阶段 | 结果与观察 |
+| --- | --- |
+| 创建、准备与补丁 | `vm new`、`fw set-patches --preset minimal`、`fw prepare`（含临时 cloudOS VM 恢复与 GPU 驱动提取，kernelcache 配方 `27.2_24B119`）、`fw kernelcache` 与经 helper 执行的 `fw patch` 全部成功。共处理 11 个组件、应用 46 项补丁（LLB 12 项、DeviceTree 9 项、SEP 2 项、Filesystem 合并/重封/注入 `vphoned` 与 `should_hactivate` 1 项、Manifest 重算哈希 1 项等），未发生权限或策略拦截。 |
+| DFU 恢复与 CFW | `bootDFU`、`waitDFU`、`restore` 全部成功（`Status: Restore Finished`），`restore-info.json` 记录 `iOS 27.2 (24B91020)` / `cloudOS 27.2 (24B115)`，生成 `ECID=0xC317178381F870CD`、预测 `UDID=0000FE01-C317178381F870CD`。`stopDFU` 后经 helper 执行的 `cfw install` 确认系统已在恢复镜像中定制，无需额外客体安装，收据记录 `Preset=minimal`（`kernelcache` 仅含 `kernel-boot-vresearch101_kext_mix`，`Guest` 为空）。 |
+| 首次冷启动 | 恢复后重启与 `firstBoot`（`vphone-cli vm launch duo955-minimal`）均在同一点发生内核崩溃。客体启动 `Darwin Kernel Version 27.2.0: Tue Oct 13 21:27:16 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_VRESEARCH1`（`secure boot?: YES`），重封 `System` 卷通过根哈希校验（`validate_root_hash:699: disk1s1 successfully validated on-disk root hash`）并完成挂载，随后立即出现 `TXM [Error]: Errno: selector: 45 | 78`、`AppleImage4: trap failed: set boot uuid` 与 `panic(cpu 0 caller 0xfffffe0044079ae0): Process 1 exec of /sbin/launchd failed, errno 86 @kern_exec.c:9119`（`errno 86` 为 `EBADARCH`）。停止后 `vm stop` 返回 `state=stopped, panicked=true, controlSocket=null`，磁盘、`nvram.bin` 与 `SEPStorage` 均无残留句柄。 |
+| 原因与阻塞项 | 实测宿主为 `Apple M5 Pro`，`hw.optional.arm.FEAT_PAuth_LR = 0`。`iPhone19,4` 用户态为 `arm64e.x1`（`cpusubtype 12` / `FEAT_PAuth_LR`），而 `minimal` 预设保持内核与 TXM 未打补丁且不包含任何 X1 lowering 补丁（`system-launchd-boot-arm64e_x1_bootstrap` 等）；直接核对恢复镜像内 `/sbin/launchd` 的 Mach-O subtype 或在非 X1 机型 `iPhone17,3` 27.2/27.2 上对照可最终区分是否为 Duo `arm64e.x1` 专属阻塞。另确认两个独立前置缺口：（1）本机预测 `UDID=0000FE01-C317178381F870CD` 不在已签名 `Duo955Check.ipa` 内嵌描述文件的 5 台 `ProvisionedDevices` 中；（2）正式构建 `76178042` 尚未合入上游 #955 的 `3d554956`（`llb-exp-nvram_scrub_bypass`）与 `56cbd924`（`filesystem-exp-internal_release_type`）。 |
+
+本轮因首次冷启动即在 PID 1 `exec` 崩溃，未能进入用户态完成 Developer Mode 首次开启/重启确认、客体 UDID 实读及 `ideviceinstaller` 安装启动验证。原始日志与清单保存在正式工作树的 `.build/duo-955-minimal-1205/explicit-pair-run/`（`vm-create.log`、`console-log.json`、`patch-log.json`、`restore-info.json`、`udid-prediction.txt`、`PatchPlan.plist`、`PatchReceipt.plist`）。

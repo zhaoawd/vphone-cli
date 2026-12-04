@@ -42,6 +42,18 @@ struct ControlTests {
 
         // The host side of a copy is resolved here; the guest side stays as typed.
         let cwd = FileManager.default.currentDirectoryPath
+        let (localFirmware, _) = try parse([
+            "vm", "create", "vision", "--iphone-source", "firmware/renamed guest.ipsw",
+            "--cloudos-source=firmware/donor.ipsw",
+        ])
+        for (option, name) in [("iphone-source", "renamed guest.ipsw"), ("cloudos-source", "donor.ipsw")] {
+            let expected = URL(fileURLWithPath: cwd).appendingPathComponent("firmware/" + name).path
+            precondition(localFirmware.option(option) == expected, "Resolve --\(option) in the CLI directory")
+        }
+        let remote = "https://example.com/Vision%20Pro.ipsw?build=24N124"
+        let fileURL = "file:///tmp/cloud%20OS.ipsw"
+        let (urlFirmware, _) = try parse(["vm", "create", "vision", "--iphone-source", remote, "--cloudos-source", fileURL])
+        precondition(urlFirmware.option("iphone-source") == remote && urlFirmware.option("cloudos-source") == fileURL)
         let (push, _) = try parse(["guest", "push", "lab-01", "build/./tool", "/var/jb/usr/bin/", "--mode", "755"])
         precondition(push.command == "guest.push" && push.option("mode") == "755", "Push: \(push)")
         precondition(push.arguments == ["lab-01", URL(fileURLWithPath: cwd).appendingPathComponent("build/tool").path, "/var/jb/usr/bin/"], "Push paths: \(push.arguments)")
