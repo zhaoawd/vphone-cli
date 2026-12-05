@@ -111,6 +111,7 @@ enum CoreMethod: String, GuestMethod {
                            .required("timed_out", .boolean), .required("stdout_truncated", .boolean), .required("stderr_truncated", .boolean)])
         case .appsLaunch: MethodSpec(.required("bundle_id", .string, "Bundle id of the app to launch"),
                                      .optional("url", .string, "URL to open in the app instead of a plain launch"),
+                                     .optional("approve", .boolean, "Needs bundle_id and url. Stores a per-scheme approval; unapproved, the user must tap Open on the phone.", default: false),
                                      summary: "Launch an app by bundle id, optionally opening a URL, and verify it is frontmost.", result: [
                                          .required("frontmost_verified", .boolean),
                                          .required("pid", .integer),
@@ -135,7 +136,8 @@ enum CoreMethod: String, GuestMethod {
                 .required("verified", .boolean)])
         case .appsOpenUrl: MethodSpec(.required("url", .string, "URL or URL scheme to open"),
                                        .optional("bundle_id", .string, "Bundle id of the app that should handle the URL; the default handler when omitted"),
-                                       summary: "Open a URL, optionally in a specific app.", result: [.optional("bundle_id", .string), .required("url", .string)])
+                                       .optional("approve", .boolean, "Needs bundle_id. Stores a per-scheme approval so the open does not prompt; nothing is written for Apple apps.", default: false),
+                                       summary: "Open a URL, optionally in a specific app.", result: [.optional("bundle_id", .string).nullable(), .optional("msg", .string), .required("url", .string)])
         case .appsInstallPreflight:
             MethodSpec(summary: "Check the installation diagnostic and count SpringBoard residue before staging an IPA.", result: [
                 .required("verdict", .string), .required("complete", .boolean), .required("tag255_control_seen", .boolean),
