@@ -239,3 +239,33 @@ R33 在 PID 1078 上预览满减券时读到 ¥61。测试状态通道返回一�
 AutoPhone 本地提交为 `3deb87b96`。单独运行 `python -m autophone.cli --app food_ordering_v2 --device duo run --ids R23 --no-auto-login`，批次 `20261205-205634-food_ordering_v2-747741` 在原时限内通过，耗时 277.186 秒。PID 1107 在超限拒绝后返回首页，读到“袋 4”；进入购物车后读到数量 4、小计 ¥164。同批收据为 `shots/R23_dish-flow.json`。上轮已通过的 13 项、本轮首批通过的 14 项和 R23 单项复跑共覆盖原 28 项。地图路线和取餐页另列，本轮再次查询三个 URL，处理程序数均为 0（`maps.json`）。
 
 R1 黄金路径批次 `20261205-210128-food_ordering_v2-640253` 经独立验证器判为 passed。前七个阶段均为 present；promotion 为 missing，由独立 Promotion Gate 决定。Settings PID 589 的回归在 466 × 678 pt 外屏按原生像素 (603, 1639) 点击进入“通用”，读到“关于本机”，随后恢复设置首页。控制中心遮挡时收到前台 PID 不匹配，锁屏时请求被拒绝。证据为 `final-golden-verify.json` 与 `final-controls.log`。会话 `8446B3FD-BBD3-481A-8622-6D28D1B59152` 在客体锁屏和熄屏后关机，VM 进程退出码为 0，lsof 未发现 Disk.img、nvram.bin 或 SEPStorage 的打开句柄。
+
+## 2026-12-05 首页录制、原生截图与视觉验收
+
+本轮原始证据目录为主工作树的 `.build/duo-visual-1205/`。隔离机为 `0000FE01-C5A51D613717F61A`。历史录制和当前安全区修复构建分别核对。
+
+### R4–R6 录制回放
+
+从本机归档 `~/project-archives/autophone/experiments/food-ordering-r4-r6-recordings-20261129/` 恢复三份原始 trace 到隔离状态目录。逐份核对归档清单中的文件摘要、草稿配方文件摘要及配方绑定的规范化录制摘要。安全区修复构建因 `recording_build_mismatch` 被拒。通过包库安装录制绑定的 `bld-d0bf9b082e192ac641034ac1c463a13ecfc761c3299fecc19aea729380862cbc` 后执行：
+
+```sh
+python -m autophone.cli --app food_ordering_v2 --device duo run --ids R4 R5 R6 --draft-cases --no-auto-login
+```
+
+首批 `20261205-211421-food_ordering_v2-019261` 三项失败。R4 首页检查点使用 466×678 JPEG 预览，Vision OCR 将“首页”识别为“首爽”。同页 1398×2034 原生截图读到全部五个首页词项。AutoPhone `9c2b535f9` 改为使用 upstream 截图请求保存的原生 JPEG，并核对请求路径、预览几何和返回的面板尺寸。在 `20261205-211703-food_ordering_v2-d396b6` 中，三份未改动的草稿均通过，R6 执行了显式清理。相关测试 `python -m pytest -q tests/test_native_checkpoint_frame.py tests/test_*operation_run*.py tests/test_recording_case_recipe.py` 共 86 项通过，Ruff 通过。
+
+R4 的冻结配方只断言点击后仍为首页。隔离外屏上，同一历史构建的原坐标 (70, 120) pt 命中 `home.hero.headline`。另按真实 AX 标识 `home.brand.wordmark` 找到“Food AI”边界 (21, 44, 120, 34) pt，在 PID 438 核实中心 (81, 61) pt 命中标题后点击，首页签名仍命中“首页、换个口味、立即下单、发现、订单”。原录制结果和标题命中补测分别留证。可在已持有隔离设备锁且首页位于前台时运行 `node Regression/food-ordering-header-hits.mjs <socket> <UDID> --home-title`。见 `drafts-native-final.log`、`brand-recorded.json`、`title-regression-recorded.json`。
+
+### 首页正式视觉采集与像素参考
+
+恢复安全区修复构建 `bld-5ac9d30f952683c9411863018829369df9279ecb74dbffdcd763f2ce153bdb08` 后，已从实际安装的应用包读回构建标记并与 IPA 比对。点餐应用的 `home.default.fixture-v1` StateSpec 声明了 25 个运行时元素和 3 个 AX 交叉核对锚点，分别为配送位置、推荐菜品标题和主操作按钮。通用靶 A 采集器要求全部元素在 AX 树中可寻址，因 `home.header.cart_badge` 拒绝。点餐 D0 采集器按本应用的 StateSpec 核对两组元素。
+
+D0 在外屏连续三次生成 ActualSnapshot。每份均含 25 个运行时元素，3 个 AX 锚点、截图 OCR 和像素样式采集均通过。活动面板为 466×678 pt，缩放 3 倍，保存的无损 sRGB PNG 为 1398×2034。样本位于 `d0-1/`、`d0-2/`、`d0-3/`，可使用同目录 `collect-d0.py <新目录名>` 在隔离 Rig 上复验。此前记录的截图无损检查问题在本轮活动面板采集上已通过。
+
+扫描本机 AutoPhone、点餐仓库及 AutoPhone 归档，481 个可读的 `expected-full.png` 均为 1290×2796。当前缺少适用于 Duo 外屏和该首页状态的独立 ExpectedSnapshot 或设计导出。像素比较待此输入到位，三份 ActualSnapshot 均未设为期望基线。证据为 `reference-inventory.json`、`channels.json`。
+
+### 地图路线与取餐页
+
+隔离客体再次查询三个 URL scheme，处理程序数均为 0。读取 AutoPhone、点餐和隔离候选包库的 167 份 IPA 文件，全部成功解析主应用 Info.plist，无一声明 baidumap、iosamap 或 amapuri。仍缺可安装的目标应用和可核验的路线、取餐测试数据。见 `maps.json`、`packages.json`。
+
+收尾时已再次恢复安全区修复构建，在 PID 490 核实 Food AI 标题中心点击与五个首页词项。Settings 回归通过原生坐标点击、前台与控制中心遮挡检查及锁屏拒绝。隔离客体锁屏、熄屏后正常关机，VM 进程退出码为 0，磁盘、NVRAM 和 SEPStorage 均无打开句柄。见 `brand-candidate.json`、`final-controls.log`、`shutdown.json`、`handles-final.txt`。

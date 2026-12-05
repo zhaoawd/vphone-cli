@@ -69,14 +69,25 @@ async function tap(identifier) {
     assert(point.verified, JSON.stringify(point));
     await rpc('input.tap', {x: point.x, y: point.y});
 }
-const cart = await hit('home.header.cart');
-await tap('home.header.location');
-let brand;
-try {
-    brand = await hit('address.brand');
-} finally {
-    await tap('address.back');
-    assert((await hit('home.header.location')).verified);
+if (process.argv[4] === '--home-title') {
+    const title = await hit('home.brand.wordmark');
+    assert(title.verified && title.reply.result.element.label === 'Food AI');
+    const recorded = await rpc('ui.element_at', {x: 70, y: 120});
+    assert.equal(recorded.pid, initial.pid);
+    await tap('home.brand.wordmark');
+    assert((await hit('home.brand.wordmark')).verified);
+    assert((await hit('home.recommendation.primary_action')).verified);
+    console.log(JSON.stringify({pid: initial.pid, title, recorded: recorded.element?.identifier}));
+} else {
+    const cart = await hit('home.header.cart');
+    await tap('home.header.location');
+    let brand;
+    try {
+        brand = await hit('address.brand');
+    } finally {
+        await tap('address.back');
+        assert((await hit('home.header.location')).verified);
+    }
+    console.log(JSON.stringify({pid: initial.pid, geometry, cart, brand}));
+    assert(cart.verified && brand.verified, 'Both header centres must resolve to their application elements');
 }
-console.log(JSON.stringify({pid: initial.pid, geometry, cart, brand}));
-assert(cart.verified && brand.verified, 'Both header centres must resolve to their application elements');
