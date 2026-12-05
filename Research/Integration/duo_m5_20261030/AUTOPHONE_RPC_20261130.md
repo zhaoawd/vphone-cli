@@ -269,3 +269,25 @@ D0 在外屏连续三次生成 ActualSnapshot。每份均含 25 个运行时元�
 隔离客体再次查询三个 URL scheme，处理程序数均为 0。读取 AutoPhone、点餐和隔离候选包库的 167 份 IPA 文件，全部成功解析主应用 Info.plist，无一声明 baidumap、iosamap 或 amapuri。用户确认当前没有目标 IPA、路线或取餐测试数据。地图路线与取餐页的成功路径尚未验收。见 `maps.json`、`packages.json`。
 
 收尾时已再次恢复安全区修复构建，在 PID 490 核实 Food AI 标题中心点击与五个首页词项。Settings 回归通过原生坐标点击、前台与控制中心遮挡检查及锁屏拒绝。隔离客体锁屏、熄屏后正常关机，VM 进程退出码为 0，磁盘、NVRAM 和 SEPStorage 均无打开句柄。见 `brand-candidate.json`、`final-controls.log`、`shutdown.json`、`handles-final.txt`。
+
+## 2026-12-05 AutoPhone 标题日常回归与 D0 采集入口
+
+AutoPhone 分支 `feat/duo-lock-state` 的本地提交为 `ef1bd784d`。从该工作树直接执行 `apps.food_ordering_v2.duo_home`，输入为隔离 Rig 环境、预期 UDID 和新证据目录。入口读取该目标的已验证安装收据，比对包库 IPA 与已装应用的构建标记，持有设备锁并冷启动到首页。此次使用隔离 Duo `0000FE01-C5A51D613717F61A` 和安全区修复构建 `bld-5ac9d30f952683c9411863018829369df9279ecb74dbffdcd763f2ce153bdb08`。宿主主工作树证据目录为 `.build/duo-home-entry/`。
+
+### R4 标题命中
+
+新增 `tests/test_duo_home.py`，宿主用例进入日常 unit 门禁，整机用例进入 pytest 的 live_device 层。它们独立于历史 R4 录制。宿主覆盖主标题误命中、命中其他 PID、派发前前台 PID 变化、锁屏、遮挡及边界变化；这些失败路径均验证点击派发数为零。点餐与通用 AX、D0 范围相关的宿主定向测试共 49 项通过，改动的 Python 文件通过 Ruff。
+
+整机命令 `python -m pytest -q -s tests/test_duo_home.py -m live_device` 返回 1 项通过。PID 530 上，首页主标题中心 (201, 104) pt 的 AX 命中为 `home.hero.headline`，触发标题检查拒绝。随后按 `home.brand.wordmark` 取中心 (81, 61) pt，核对前台 PID、命中标签、角色、边界及可点击性后派发点击。点击后同一 PID 的原生截图命中冻结首页签名的全部五个词项。独立运行 `title` 入口在 PID 483 得到相同结果。见 `title-live.log`、`title/result.json`、`title/home.png`。
+
+### D0 仓库入口
+
+设置隔离设备的 `VM_DIR`、`AUTOPHONE_VPHONE_PROTOCOL=upstream_v1`、Rig 状态及项目包库后运行：
+
+```sh
+python -m apps.food_ordering_v2.duo_home capture --udid "$DUO_UDID" --out "$RUN_DIR/d0"
+```
+
+两次独立冷启采集分别在 PID 563、568 完成。每份快照均含 StateSpec 的全部 25 个元素，配送位置、菜品标题和主操作按钮通过 AX 交叉核对。取证前后面板读数相同，逻辑尺寸为 466×678 pt，缩放 3 倍，两份 sRGB 无损 PNG 均为 1398×2034。逐文件复算 SHA-256 均为 `fe6192ac01775e2a914dc8d48d1c11975ed6191de11b67e3bb77e82ade857c1f`，与各自快照及面板收据一致。每次采集窗口的前后状态指纹相同。原件为 `d0-first/actual/` 和 `d0-second/actual/`。正式像素比较仍缺独立的 Duo 外屏参考图。
+
+收尾另在 Settings 使用真实控制中心遮挡复核前台命中拒绝；恢复后检查原生坐标点击，锁屏时请求被拒。隔离机在锁屏、熄屏后关机，VM 进程退出码为 0，Disk.img、nvram.bin 与 SEPStorage 均无打开句柄。见 `final-controls.log`、`shutdown.json` 与 `handles.txt`。
