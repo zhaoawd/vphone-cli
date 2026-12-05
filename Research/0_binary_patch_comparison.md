@@ -8289,6 +8289,10 @@ certification. See [the recipe, evidence and limitations](Firmware/visionos_brin
   `system-launchd-exp-visionos_wakeboard_system_ipc`.
   Rules validate audit token/PID version, executable/signing identity, operation
   and filter type; other checks retain the native function's ABI and errno.
+  The 27.2.1 tests observed UXM to Polaris and backboardd to HMD properties,
+  presentable-owner and system-setter lookup failures. Only those four scoped
+  selections gained applicability to the 27.2 guest/donor pairs; the other
+  display services retain their 26.4 gates.
 - `system-launchd-exp-visionos_environment_ipc` adds a separate root-owned
   `/usr/lib/vphone-visionos-environment-ipc` marker for RealityEnvironment's
   lookup of `com.apple.surfboard.environmentservice`. The 2026-11-08 runtime

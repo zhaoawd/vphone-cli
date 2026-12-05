@@ -42,9 +42,30 @@ In the 2.19 CLI, these sources correspond to `--iphone-source` and
 `--cloudos-source`. Selecting `--device RealityDevice14,1` defaults to the
 `visionos` preset and a standalone restore. Omit slimming switches. In
 particular, the explicit `--slim off` used in the upstream Launchpad 2.18
-example is rejected here. Firmware recognition and option selection can be
-checked independently of a restore. The Duo desktop on this pairing still
-requires a cold-boot test.
+example is rejected here. With Launchpad 2.19 and a local bundle carrying the
+27.2 display-service selections, the reproducible creation command is:
+
+```sh
+vphone-launchpad-cli vm create VisionPro-27.2.1 --bundle "$visionos_bundle" \
+  --device RealityDevice14,1 --preset visionos --no-template \
+  --iphone-source "$visionos_ipsw" --cloudos-source "$cloudos_ipsw" \
+  --cpu 4 --memory 6144 \
+  --allow preboot-exp-visionos_virtual_product \
+  --allow system-launchd-exp-visionos_uxm_ipc \
+  --allow system-launchd-exp-visionos_hmd_properties_ipc \
+  --allow system-launchd-exp-visionos_hmd_presentable_ipc \
+  --allow system-launchd-exp-visionos_hmd_system_setter_ipc \
+  --allow system-datamigrator-exp-visionos_windowless_progress
+```
+
+Let the native migrator finish and check `setup.status` for
+`data_migration_done: true`. In the upstream tested VM, the mobile preference
+`com.apple.userexperiencemanagerd/PluginDenyList` included
+`RealityCameraUXMPlugin.plugin`, and `com.apple.purplebuddy/ForceNoBuddy` was
+`true` (both keys were originally absent; read original values via the guest
+settings API first and preserve unrelated array entries, then restart the VM).
+Firmware recognition and option selection can be checked independently of a
+restore. The Duo desktop on this pairing still requires a cold-boot test.
 
 ## Verified checkpoint
 
