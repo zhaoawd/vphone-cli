@@ -305,3 +305,13 @@ python -m autophone.cli ui-verification compare \
   apps/food_ordering_v2/baselines/duo-outer-home-v1 "$RUN_DIR/d0/actual" \
   --out "$RUN_DIR/comparison"
 ```
+
+## Duo 外屏首页日常视觉回归
+
+AutoPhone `feat/duo-lock-state` 提交 `461fe69ec` 将已冻结的 v1 基线接入 `duo_home capture`。每次冷启动重新采集 D0、核对前台 PID 和面板后，入口使用同一轮的 ActualSnapshot 执行比较。退出前写入 `result.json` 和 `comparison/finding-set.json`；像素差异还生成 `comparison/a-diff/render-diff.png`，命令以状态码 1 退出。原有像素容差与两个动态读数排除区沿用冻结配置。
+
+使用已配置的隔离 Rig，运行 `python -m pytest -q -s tests/test_duo_home.py -m live_device`。首页标题和 D0 自动比较均通过，2 项共用时 27.39 秒。受测构建为 `bld-5ac9d30f952683c9411863018829369df9279ecb74dbffdcd763f2ce153bdb08`。D0 在 PID 448 下取得 25 个元素、3 个 AX 锚点和 1398×2034 原生截图。PNG SHA-256 为 `9ba0faaabd3245d821db6c92ae31697378d448645878be7c4712e6d9a119a782`，2,821,860 个受检像素差异为 0。pytest 将本轮证据保存到 Rig 状态目录 `runs/duo-home/b9cc8210f63c41cfb30038de1d73cf79/`，供测试退出后复查。
+
+负对照仅在独立进程中选用临时参考副本，将右侧安全区 (1350, 380) px 的一个像素反色。再次冷启采集（PID 485），同一入口返回 1，报告显示 1 个变化像素。复核保留的 1398×2034 差异图，仅该坐标有差异。负对照产物位于宿主主工作树 `.build/duo-daily-compare/negative-capture/`，含原始截图、摘要、完整报告及差异图。正式基线 PNG 摘要仍为 `fe6192ac01775e2a914dc8d48d1c11975ed6191de11b67e3bb77e82ade857c1f`。本轮宿主相关单元测试 16 项通过，改动的 Python 文件通过 Ruff。
+
+Settings 整机复核通过遮挡拒绝、原生坐标点击和锁屏拒绝。隔离机锁屏、熄屏后正常关机，VM 进程退出码为 0；Disk.img、nvram.bin 和 SEPStorage 均无打开句柄。见 `.build/duo-daily-compare/` 中的 `daily.log`、`controls.log`、`shutdown.json` 和 `handles.txt`。
