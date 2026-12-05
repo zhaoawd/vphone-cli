@@ -69,6 +69,26 @@ struct TrustCacheTests {
     }
 
     @Test
+    func `original trust cache flags like AMFID (0x01) are preserved onto scan duplicates`() throws {
+        // cryptexctl emits amfid twice: once from --base-trust-cache (flags 0x01,
+        // CS_TRUST_CACHE_AMFID) and once from scanning the mount (flags 0xC0).
+        // Kernel tokenIsTrusted() checks bit 0 on whichever duplicate bsearch hits.
+        let generated = try TrustCache(payload: Self.payload(version: 1, entries: [
+            (hash(0x10), 2, 0x01, 0), // from --base-trust-cache
+            (hash(0x10), 2, 0xC0, 0), // scan duplicate missing 0x01
+            (hash(0x20), 2, 0x02, 0), // from --base-trust-cache (ANE flag)
+            (hash(0x20), 2, 0xC0, 0), // scan duplicate missing 0x02
+        ]))
+        let os = try TrustCache(payload: Self.payload(version: 2, entries: [
+            (hash(0x10), 2, 0x01, 1),
+            (hash(0x20), 2, 0x02, 2),
+        ]))
+        let cache = generated.withConstraintCategories(from: [os])
+        #expect(cache.entries.map(\.flags) == [0x01, 0xC1, 0x02, 0xC2])
+        #expect(cache.entries.map(\.constraintCategory) == [1, 1, 2, 2])
+    }
+
+    @Test
     func `a re-signed binary whose slices disagree gets no category`() throws {
         let generated = TrustCache(version: 1, uuid: Data(count: 16), entries: [
             .init(cdHash: hash(0x30), hashType: 2, flags: 0),
