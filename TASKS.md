@@ -1,5 +1,28 @@
 # Duo M5 当前任务
 
+## 2026-12-06 上游 `main`（`ee2d6450`）全量同步与历史对齐
+
+正式 Duo 分支 `duo-integration-20261030` 已完成上游 `main`（`ee2d6450`）全量逐 PR 移植与双父历史对齐合并提交（`21789cae`，`git merge-base duo-integration-20261030 main` = `ee2d6450`），在保留全部 Duo 双屏、RootHide、`agent.self_identity` 与纯 Swift 约束的前提下补齐 Phase 0 及 11 个新增 PR：
+
+- **已合入提交链（基线 `d6a6fa83` → `21789cae`）**：
+  - Phase 0：`58439b2f`（删除 `VPhoneCustomFirmwareMachOVerbsCommand.swift` 重复 `case`，对齐 `AGENTS.md` `minimal` 客体 `devicectl` 说明）、`409203b2`（补齐 `#955` 四语 `launchpad-cli.md` 片段）。
+  - 网络与签名：`37c16a96`（`#1011` 隧道 SOCKS5 UDP / DNS 拦截）、`b9bcb0e9`（`#1007` Fat Binary 保留 Watch `arm64_32` 切片，保留 `#988` `upgradeAdHocLibrary` / `rewriteAtomically` 并补 `[arm64_32, ldid arm64]` 回归）。
+  - Launchpad 与宿主 UI：`db04384c`（`#990` IPSW ZIP64 偏移溢出修复）、`f3aeba35`（`#994` Device 菜单 Right Click Presses Home）、`65fd427b`（`#993` Install Bootstrap OwnGoal 软件包勾选与轮询）、`7cf6dc48`（`#991` 方案 A 移除 `--ipsw`，维持 `2.19.0` 与 `minimumBundleComponents = (2, 18, 0)`）、`ba62c015`（`#996` Launchpad 新建向导与 CLI `--bootstrap` / `--bootstrap-packages`）。
+  - 客体 Daemon 与 AX：`370fb9a6`（`#992` RootHide 登录 shell 切换至 bootstrap `zsh`）、`cf00b3ac`（`#1015` `processes.spawn` 从 `jbroot` 解析 `launchctl`）、`7adb924a`（`#1017` `apps.open_url` / `apps.launch` scheme 授权检查与 `approve` 参数）、`e1a642f6`（`#997` `accessibility.{get,set}`、`ui.element.*` 与主屏/锁屏 AX 树；守住全部 6 条 Duo 红线：双屏 AX 路由、`VPAxFunctions.getPid`、`PineBoard`/锁屏前景、原生 `vphoned_icli_ax.m` 链接、纯 Swift `MethodsLiveStubServer.swift` 零 Python、219 项方法目录与 schema 零漂移）。
+  - CI 与历史对齐：`07090c3f`（`.github/workflows/build.yml` 接入 `#993`/`#997`/`#1011` 宿主测试）、`21789cae`（`git merge --no-ff -s ours ee2d6450` 历史对齐）。
+- **宿主全量构建与回归通过**：
+  - `VPhone` Debug Bundle 构建通过并自动通过 `ValidateBundle.sh` 与 `codesign --verify --deep --strict`（验收树 `07090c3f` `VPhoneBuildHash` 无 `-dirty`）；`VPhoneLaunchpad` Debug（`CODE_SIGNING_ALLOWED=NO`）构建通过。
+  - 单元测试与脚本全绿：`VPhoneCoreKitTests`（938/938，82 suites）、`VPhoneSignTests`（39/39，4 suites）、Launchpad 5 组（`IPSWCache`/`Templates` 13 组/`Control`/`BundleNames`/`MachineProductType`）、`run-bootstrap-packages-status-tests.sh`（11/11）、`run-automation-screenshot-tests.zsh`、`run-accessibility-settings-tests.sh`（90.91%）、`run-element-tests.sh`（99.53%）、`run-hierarchy-tests.sh`（99.49%）、`run-element-tap-tests.sh`（31 几何 + 249 API）、`run-autophone-shell-tests.zsh`、`run-rpc-compatibility-tests.zsh`（38/38）、`run-logic-tests.sh`（1438/1438）、`run-point-geometry-tests.sh`、`run-methods-tests.sh`（219 方法，0 失败）及 `--self-test`（44/44）、`run-methods-live-stub-tests.sh`（145/145）、`run-result-schema-check.sh`（0 漂移）、`run-standalone-build-tests.zsh`（iOS 独立 `vphoned` 链接通过）。
+  - 仓库卫生：`git ls-files '*.py'` 为空；四语 `Documents/{en,zh,ja,ko}` 目录树 1:1 对称（各 35 文件）；两份 `Localizable.xcstrings` JSON 合法。
+- **待执行 Phase 5.2 隔离 Duo 实机抽测**：
+  - [ ] `accessibility.get` / `accessibility.set`（`reduce_motion` 切换复原、`text_size` 往返）。
+  - [ ] 外屏 + 内屏 `accessibility.tree`（平面与 `nested:true` 含 `path`）、`ui.element_at`、`ui.tap_element`、`ui.element.{attributes,focus,activate,set_value}` 及主屏幕/锁屏 SpringBoard 查询。
+  - [ ] `agent.self_identity` 实机回读与当前 `vphoned` SHA-256 / `boot_id` / `pid` 核对。
+  - [ ] `apps.open_url`（无 `bundle_id` 的 `shell.exec` `uiopen --url` 回归；带 `bundle_id: "com.apple.mobilesafari"` 确认 iOS 27.1 `isPromptExempt` 免弹窗返回 `"URL launched"`；第三方 App `approve:false/true`）。
+  - [ ] `processes.spawn`（`ps` + RootHide 客体 `launchctl`）。
+  - [ ] `vm config --intercept ... --intercept-udp --intercept-dns 1.1.1.1` 与 `vm info`。
+  - [ ] GUI `Device > Right Click Presses Home` 开/关切换。
+
 ## 2026-12-05 整体进度
 
 正式 Duo 分支为 `duo-integration-20261030`，最新验收记录提交为 `de70f720`；2.19.0 分项同步的对照提交为本地 `main` 的 `5dfd335a`，后续上游同步含 `upstream/main` #1016（`36bb0e56` / `b4a9ec94`）。整机受测构建按各自受测提交记录（`76178042`、`2.19.0-local.3bb248fc`、`8ecae2b2`、`1bddd251`）。
