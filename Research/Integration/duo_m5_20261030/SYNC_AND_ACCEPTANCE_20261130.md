@@ -1020,4 +1020,18 @@ zsh VPhoneDaemon/Tests/run-visionos-runtime-tests.sh
 - **移植与本机验证**：无冲突合入 `b4a9ec94` 全部 6 个文件（`VPhoneParavirtEncoder.c`、`SystemHook-vphone.c`、`VPhoneGuestComponents/Makefile`、`Tests/ParavirtEncoderEndEncodingTests.m`、`Research/Guest/gpu_acceleration.md`、`Research/0_binary_patch_comparison.md` 第 42 行）。
   - 宿主 ASan/UBSan 回归：`make -C VPhoneGuestComponents test-paravirt-encoder test-ios18-gpu test-ios16-surface test-roothide-dylib-signature test-loader-links` 全部通过（含 `ParavirtEncoderEndEncodingTests: all checks passed`）。
   - iOS `arm64e` 交叉编译：`make -C VPhoneGuestComponents .build/siblings/stage/systemhook/SystemHook-vphone.dylib` 零警告通过；`otool -L` 核实仅链接 `IOKit` 与 `libSystem.B.dylib`（无 `libobjc` 依赖）；`nm -gU` 核实导出 `_vpInstallParavirtEncoderEndEncoding`。
-- **验证边界**：本轮仅完成宿主单测与 iOS `arm64e` 动态库编译链接验证，尚未重编整份 `VPhone.bundle` 或在运行的 Duo 客体上通过 `cfw update-environment` 实测 `AppleParavirt*CommandEncoder` 的直接 `-endEncoding` 探针。
+- **验证边界**：该提交的宿主单测与 iOS `arm64e` 动态库编译链接验证已全部通过；下节记录基于干净构建 `8ecae2b2` 在隔离 Duo 客体上的实机 Metal 探针验收。
+
+#### 干净正式构建 `8ecae2b2` 与 #1016 Duo 实机 Metal 探针验收（`duo1016`）
+
+2026-12-05，基于干净提交 `8ecae2b2`（包含 #955 剩余提交 `69602e84`、#986 Launchpad CLI 相对路径修复 `2fe6d20a`、`TrustCache` AMFID 标志修复 `25d11b45` 及 #1016 `8ecae2b2`）重新构建无 `-dirty` 的 Debug `VPhone.bundle`（`VPhoneBuildHash=8ecae2b2`，通过 `codesign --verify --deep --strict`），并以 `--keep-default` 装入本机 Launchpad（版本 `2.19.0-local.dff540fa`，`policy: passed`，`preflight: passed`，包 SHA-256 `8bea200d9f835988c9e874231f6f647c85c264cff0ca119197b8a4becbe408cf`，`vphone-cli` CDHash `27972547c982788aaed91896e7ca59cc20cdebe8`，`vphone-vm` CDHash `719e1c1c8eb3beb561ffe505b697481e2bb4396e`，`vphoned` SHA-256 `3c43ed1cbe0c6bbc80597283148ff40705edbde28abdab1b74e74f45336ca0dd`，`SystemHook-vphone.dylib` SHA-256 `894fa377f2446fb05bc3760bdaf953ff4cb7c3e0a1bc43d5668517fa973191cd`）。
+
+从停机源 `.build/duo-formal-76178042/machine` 创建独立 APFS 克隆 `/Users/kolar/github/vphone-cli/.build/duo955-272/duo1016`（独立 MAC `02:6b:27:f5:10:16`，补入缓存 27.1 IPSW 的 `DeviceTree.v68ap.im4p`），经 Launchpad `vm set-bundle` 与 `cfw update-environment` 部署 `2.19.0-local.dff540fa` 客体环境后无窗口冷启动（8 秒内 `vphoned` 就绪，启动会话 `B88CFA54-D167-4AC7-B2A3-2EEF5B13C263`，`iPhone19,4` iOS 27.1.0 `24A94425`，`UDID=0000FE01-C5A51D613717F61A`）：
+
+- **客体组件一致性**：`device.info` 回报 `agent.binary_hash=3c43ed1c…`，`environment.status` 回报 `SystemHook-vphone.dylib` SHA-256 为 `894fa377…`，与干净包 `8ecae2b2` 逐字节一致。
+- **实机 `arm64e` Metal 探针**：推送独立 `arm64e` Metal 探针并在客体由 `script.eval` `proc.run` 执行（自动继承 `launchdhook` 注入的 `/usr/lib/SystemHook-vphone.dylib`，退出码 0）：
+  - `MTLCreateSystemDefaultDevice()` 返回 `Apple Paravirtual device GPU`。
+  - `AppleParavirtBlitCommandEncoder`、`AppleParavirtRenderCommandEncoder`、`AppleParavirtParallelRenderCommandEncoder` 三个叶子类均报告 `present=1`、`directEndEncoding=1`、`classAddMethod=0`，且 `dladdr(method_getImplementation(...))` 逐项确认实现归属镜像为 `/usr/lib/SystemHook-vphone.dylib`。
+  - 真实 Metal Blit 拷贝（256 字节读回 `match=1`）、Render Pass 与 Parallel Render Pass 均以 `status=4`（`MTLCommandBufferStatusCompleted`）、`error=nil` 完成。
+  - 在活体 `AppleParavirtBlitCommandEncoder` 上复现 `UnionOpenPlatform` 同款错误 swizzle（以 `[cmdBuf class]` 作为 `swizzleClass` 调用 `class_addMethod` + `method_exchangeImplementations`）：`didAdd=0`、`hookCalls=1`、无递归挂起、拷贝读回 `match=1`、`status=4`、`error=nil`。
+- **停机清理**：经 `vm stop` 停机后状态为 `state=stopped, panicked=false, controlSocket=null`，`lsof` 确认 `Disk.img`、`nvram.bin`、`SEPStorage` 均为 0 个打开句柄。原始回执归档于 `.build/duo-1016-8ecae2b2/live-probe-result.json`。
