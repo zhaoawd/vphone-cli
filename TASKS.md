@@ -30,14 +30,17 @@
 - [x] **Duo 外屏首页布局基线。** 用户已确认 1398×2034 D0 原图。AutoPhone 提交 `5d09ee9c9` 冻结 v1；另一轮冷启动快照在 2,821,860 个受检像素中差异为 0。仅排除时钟和充电动态读数，右侧安全区变化拒绝通过。[基线、排除范围与复验命令](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#duo-外屏首页布局基线-v1)
 - [x] **Duo 外屏首页日常视觉回归。** 每次 D0 采集自动比对 v1 基线。隔离 Duo 当轮 2,821,860 个受检像素差异为 0；右侧安全区单像素负对照返回 1，保留原始截图、差异图与报告。[日常回归与失败证据](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#duo-外屏首页日常视觉回归)
 - [ ] **地图路线与取餐页。** 用户确认当前无百度路线和高德取餐页所需的目标 IPA、路线及取餐测试数据，两项端到端验收待执行。隔离客体三种 URL 均无处理程序，本轮检查的 167 份 IPA 文件均未声明相应 scheme。
-- [ ] **独立环境与分发。** 新配对、匹配 provisioning profile 的开发签名与热重载、独立 iPad 指针及滚轮、旧固件与物理 USB/DFU 恢复仍缺各自环境的验收。发布前另需四语手册 Argon 人工审阅、Developer ID 签名及公证。
+- [x] **独立客体开发签名。** iPhone17,3 恢复目标的隔离克隆通过既有配对校验、匹配描述文件重新注册及导出比对、开发签名 IPA 安装和前台启动。[实测与原始回执](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#开发签名描述文件与应用启动)
+- [x] **本地分发检查。** 未签名 Release Launchpad 构建成功。Cask 11/11、许可声明回归和已有 Release Bundle 的严格验签通过。四语手册各 35 页，相对路径一致。[本地分发检查](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#本地分发检查)
+- [ ] **独立环境。** 首次配对、描述文件授权变更后的热重载、原隔离 Duo 的匹配描述文件、独立 iPad 输入、SE 3 / iOS 18、cloudOS 18 与 26 临时恢复及物理 USB / DFU 恢复分别待验。[逐项缺项与恢复条件](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#仍缺的环境与证据)
+- [ ] **发布。** 四语手册仍需 Argon 人工审阅。Developer ID 签名及公证缺有效的 Developer ID Application 身份。
 
 ## 2026-12-03 Duo 显示与 AutoPhone
 
 - 折叠交接沿用三次冷启动共 18 次开合的原验收。v9 录像复算为 16/18。隔离候选 v10、v11、v12 分别为 11/18、14/18、13/18。三者的录像均无计数倒退，但都有未能确认画面源持续更新的区间，v11、v12 还各有一次合盖近黑。18/18 仍待完成，候选均未合入。[实验与证据](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#2026-12-03-合盖交接)
 - AutoPhone 本地分支 `feat/duo-lock-state` 已通过锁屏、解锁和再次锁屏验收，三次读数均与客体一致。[锁屏验收](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-03-autophone-客户端锁屏验收)
 - 专用测试应用 `food_ordering_v2` 在隔离 Duo 上通过卸载和数据删除验收，首轮另经冷启动复查。按应用基线配置后，客户端在首页读到 20 个具名辅助功能元素。12 月 5 日已完成通用 AX、Rig 就绪和首页加购验证，其余 UI 与地图缺项见当前清单。[整机结果与复验命令](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-03-专用测试应用卸载与首页辅助功能)
-- 宿主钥匙串有效签名身份中有 1 个 Development 身份，Developer ID Application 身份为 0。MobileDevice 和 Xcode UserData 的默认 provisioning profile 目录均不存在。USB 树中带 iPhone 标签的是 Research Environment Virtual Machine，本次未发现物理 iPad 或 DFU 设备。默认 IPSW 缓存仅有 iPhone 27.1。四语手册各有 35 个 Markdown 文件，相对路径一致。新配对、开发签名与热重载、独立设备与固件验收、Argon 人工审阅、Developer ID 签名与公证仍待完成。
+- 12 月 3 日检查时，宿主钥匙串有效签名身份中有 1 个 Development 身份，Developer ID Application 身份为 0。MobileDevice 和 Xcode UserData 的默认 provisioning profile 目录均不存在。USB 树中带 iPhone 标签的是 Research Environment Virtual Machine，本次未发现物理 iPad 或 DFU 设备。默认 IPSW 缓存仅有 iPhone 27.1。四语手册各有 35 个 Markdown 文件，相对路径一致。新配对、开发签名与热重载、独立设备与固件验收、Argon 人工审阅、Developer ID 签名与公证仍待完成。
 
 ## main 2.19.0 分项同步（2026-12-02）
 

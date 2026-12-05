@@ -1056,3 +1056,44 @@ zsh VPhoneDaemon/Tests/run-visionos-runtime-tests.sh
 | 首次冷启动与数据迁移 | 无窗口首启 7 秒 `vphoned` 响应；等待原生迁移完成后 `setup.status` 回读 `data_migration_done=true`。读取初始偏好确认 `com.apple.userexperiencemanagerd/PluginDenyList` 与 `com.apple.purplebuddy/ForceNoBuddy` 均不存在（`user=mobile`），随后经 `settings.set` 写入 `["RealityCameraUXMPlugin.plugin"]` 与 `true` 并正常停机。 | `vp272-986` 迁移与偏好回执 |
 | 次轮冷启动与原生桌面 / Settings / Safari | 带宿主窗口冷启动（12 秒 `vphoned` 响应，会话 `F8E6A548-A409-4B67-8CE4-9AA55388AE97`，`RealityDevice14,1` `24N124` / kernel `27.2.0`，`display.geometry` `1280x720` `windowed=true`）。`SurfBoard`、`wakeboardd`、`backboardd`、`userexperiencemanagerd` 全部存活。宿主帧缓冲截图实证：`apps.launch com.apple.Preferences`（`pid=556, frontmost_verified=true`）渲染原生毛玻璃 Settings，点击 `(710, 285)` 进入 `General › About` 显示 `Apple Vision Pro` / `visionOS Version 27.2.1` / `VM0001CH/A` / `64 GB`；`apps.open_url https://www.apple.com` 与 `apps.launch com.apple.mobilesafari`（`pid=599, frontmost_verified=true`）经 NAT（`192.168.64.3`）完整加载 `apple.com`；发送宿主 `{"t":"key","name":"home"}` 调出完整原生 Home View 圆形应用图标网格与左侧导航栏。 | `duo-986-visionos-1bddd251/`（`device-info.json`、`display-geometry.json`、`settings-boot2.png`、`settings-about.png`、`safari-apple-settled.png`、`home-view-settled.png`） |
 | 停机清理 | `vm stop` 后 `controlSocket=null, panicked=false`，`lsof` 确认 `Disk.img`、`nvram.bin`、`SEPStorage` 均为 0 个打开句柄。 | `lsof` 回执 |
+
+## 2026-12-05 独立环境与分发验收
+
+### 开发签名、描述文件与应用启动
+
+在 M5 Pro 上确认源机已停机后，将 `i173-955-v2` 以 APFS 克隆复制为独立的 `dev-test`。使用已安装的 `2.19.0-local.3bb248fc` 无窗口冷启动克隆。恢复目标为 `iPhone17,3`，客体 `device.info` 报告运行时机型 `iPhone99,11`、系统构建 `24B119`、Developer Mode 已开启。设备服务和客体均读到目标 UDID（尾号 `0D7E5A62`）。
+
+| 验证项 | 操作与结果 |
+| --- | --- |
+| 签名输入 | 宿主有 1 个有效 Apple Development 身份。核对证书、App ID、UDID、有效期和开发权限。已查到的描述文件按 UUID 去重共 3 份，仅 `a50063d8-3c10-4ecb-b0e0-27859a8591e5` 匹配此客体，2027-12-05 到期。3 份均未授权原隔离 Duo。 |
+| 已有配对 | 客体冷启动后，`idevicepair -u "$udid" validate` 返回 `SUCCESS`。该克隆继承已有配对记录。 |
+| 描述文件注册 | 注册前已有 1 份匹配描述文件。用 `ideviceprovision -u "$udid" install` 重新安装，通过 `copy UUID PATH` 从客体导出，`cmp` 与 IPA 内原件一致。注册后仍为同一 UUID。 |
+| 开发签名 IPA | 使用已有开发身份与原应用 entitlements 对副本重新签名，`codesign --verify --deep --strict` 通过。首次归档含 AppleDouble 条目 `Payload/._Duo955Check.app`，installd 返回 `IXErrorDomain Code=10`。排除该条目后用 `ideviceinstaller -u "$udid" install` 安装，回执为 `InstallComplete (100%)`。成功 IPA 的 SHA-256 为 `fcf6770ef9409b3dddd1cb0ba23b434f6d84a432e699df62f84168eb1d63a9e6`。 |
+| 启动与停机 | 客体解锁后，`apps.launch` 启动 `local.vphone.acceptance.duo955.x22bc7943f253`，回读 PID 563、`frontmost_verified=true`。本轮会话为 `50AA0554-67C5-4459-B9C3-5C398E0D906E`。正常关机后 VM 进程退出 0，`lsof` 检查克隆的 `Disk.img`、`nvram.bin` 和 `SEPStorage` 均无句柄。 |
+
+### 本地分发检查
+
+- 正式工作树 `de70f720` 的 `VPhoneLaunchpad` scheme 使用 `xcodebuild -configuration Release -destination 'platform=macOS,arch=arm64' -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO build` 构建成功。日志为 `launchpad-release.log`。
+
+- `scripts/tests/brew-cask-tests.zsh` 的 11 个用例全部通过。`scripts/tests/package-notice-release-gate-tests.zsh` 通过完整许可声明、缺失声明、固定版本例外及未知参数的断言。
+- 对已有 Release `VPhone.bundle` 执行 `codesign --verify --deep --strict` 及 `scripts/stage-package-notices.zsh --check … --require-notices` 均通过。该产物采用 ad hoc 签名，构建号为 `74cf7f42-dirty`。许可检查使用仓库已有的固定版本例外。
+- 比对 `Documents/{en,zh,ja,ko}` 的 Markdown 相对路径，四种语言各 35 页，无缺页或多余路径。
+
+### 仍缺的环境与证据
+
+| 验证项 | 本轮核对结果与所需条件 |
+| --- | --- |
+| 首次配对 | 本轮目标已配对。验证新的 CoreDevice 配对仍需无既有信任关系的宿主与目标，并完成设备信任确认。 |
+| 描述文件变更热重载 | 本轮重新注册的是同一文件。要观察授权变更后免重启生效，仍需匹配目标且可区分授权状态的描述文件或未注册该授权的独立测试环境。原隔离 Duo 另缺覆盖其 UDID 的描述文件。 |
+| 独立 iPad 指针、滚轮及窗口行为 | Xcode 有 iPad 模拟器，本轮设备与固件清单中未找到可运行目标输入路径的独立 iPad。 |
+| SE 3 / iOS 18 | 缺匹配的 iOS 18 恢复包与独立验收目标。 |
+| cloudOS 18 | 缺恢复包，临时恢复 VM 的 1 vCPU 路径与独立多 vCPU 启动验收仍待执行。 |
+| cloudOS 26 | 未找到可用于临时恢复的完整 IPSW，8 vCPU 恢复路径仍待执行。已有系统盘的启动记录不能证明本次恢复。 |
+| 物理 USB / DFU 恢复 | 启动克隆前，`idevice_id -l` 为空，IOUSB 树未见物理 iOS 或 DFU 设备，CoreDevice 无可用连接目标。仍需可用于恢复的物理测试设备。 |
+| 四语手册 Argon 审阅 | 路径核对已完成，仍缺四语内容的人工审阅回执。 |
+| Developer ID 签名、公证 | 钥匙串中有效 Developer ID Application 身份为 0。发布签名和公证均待完成。 |
+| 百度地图路线 / 高德取餐页 | 两项均缺目标 IPA 及相应路线或取餐数据，仍归 AutoPhone 业务验收。见[既有包库与 URL handler 核对](AUTOPHONE_RPC_20261130.md#地图路线与取餐页)。 |
+
+从本机下载目录、vphone 缓存、构建目录、工作树及 Recovery 卷找到 5 份 IPSW。逐份读取归档内的 BuildManifest，得到 Duo 27.1（24A94425）与 27.2（24B91020）、iPhone17,3 27.2（24B119）、visionOS 27.2.1（24N124）与 cloudOS 27.2（24B115）。补查本机归档、iTunes 与用户缓存目录未发现其他 IPSW。
+
+本机原始回执位于主检出目录的 `.build/duo-independent.71eHJP/`。签名与设备见 `signature-summary.json`、`profile-before.txt`、`profile-after.txt`、`install-final.log`、`apps.launch.json`；固件与分发见 `ipsws.json`、`manual-parity.json`、`cask.log`、`notice.log` 和 `release-notices.log`。
