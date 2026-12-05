@@ -2,13 +2,13 @@
 
 ## 2026-12-05 整体进度
 
-正式 Duo 分支为 `duo-integration-20261030`，整机受测构建为 `76178042`，本次基于验收记录提交 `15a823ce` 核对。2.19.0 分项同步的对照提交为本地 `main` 的 `5dfd335a`。以下结果按各自受测的构建记录。
+正式 Duo 分支为 `duo-integration-20261030`，最新验收记录提交为 `de70f720`；2.19.0 分项同步的对照提交为本地 `main` 的 `5dfd335a`，后续上游同步含 `upstream/main` #1016（`36bb0e56` / `b4a9ec94`）。整机受测构建按各自受测提交记录（`76178042`、`2.19.0-local.3bb248fc`、`8ecae2b2`、`1bddd251`）。
 
 | 项目 | 结果与证据 |
 | --- | --- |
 | 折叠显示 | 已修复 Safari 原生快照开合。三次独立冷启动均为 6/6，展开、合盖各 9/9。2,538 个受检录像帧未检出主屏幕，未检出近黑或页码倒退。正式工作树的 Debug Bundle 构建和签名校验通过，包内显示库与验收库逐字节一致。[三轮验收与复算命令](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#safari-原生快照最终验收) |
-| 2.19.0 分项移植 | #948 已按 Duo 支持范围完成同步。#957、#968、#988 分别在 `2ed2d456`、`c8b57cdc`、`70a289d0` 合入。干净正式构建 `76178042`（无 `-dirty`，`vphone-vm` CDHash `3c870109…`）已通过 Launchpad 放行与 `host preflight`，并在独立克隆与同步 `vphoned`（`edd81cba…`）上完成 #957/#968 全项（含 `5a7db83b` 进程原名核对、物理 ELF、计算器运行/暂停态 core 与 LLDB 核验通过的 `live_threads=1` WebKit core）以及 #988 RootHide 三层整机验收（Irisin 5.1.8 + `ellekit 1.2-3` + `VPhone988Probe.dylib`，验证 `flags=0x0 → 0x2`、`vphoned`/`launchdhook`/`SystemHook` 三层触发与 `Calculator` 高信任 `dlopen` 无 TXM 杀进程）。[正式构建与 RootHide 验收](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#干净正式构建-76178042-的-957968-与-988-整机验收) |
-| AutoPhone | 隔离 Duo 的无密码锁屏、解锁、重新锁屏三次读数均与客体一致。专用应用三份测试构建均通过卸载和数据删除，首份另经冷启动复查。配置应用基线后，客户端读到 20 个具名首页元素，验收范围为读取。通用客户端已在系统设置页通过前台 PID、无密码锁屏、控制中心遮挡和外屏纵向坐标验收。[通用辅助功能整机验收](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#通用-guest_axruntime-整机验收) · [隔离客体验收](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-03-专用测试应用卸载与首页辅助功能) |
+| 2.19.0 及上游分项移植 | #948、#955、#957、#968、#986、#988 及上游 #1016 均已合入并完成对应整机验收：干净构建 `76178042` 完成 #957/#968 全项与 #988 RootHide 三层整机验收；`69602e84` / `25d11b45`（`2.19.0-local.3bb248fc`）修复 `TrustCache` AMFID 标志并在 `iPhone17,3` 27.2/27.2 `minimal` 验通 #955 全流程（Duo `iPhone19,4` 27.2 `minimal` 属 M5 Pro `FEAT_PAuth_LR=0` 平台边界，已归档）；`7780cbdb` / `1bddd251` 完成 #986 Vision Pro 27.2.1 原生桌面、Settings 与 Safari 整机复验；`8ecae2b2` 完成 #1016 在独立 Duo（`duo1016`）上的 `arm64e` Metal 探针实机验收。[76178042 与 RootHide](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#干净正式构建-76178042-的-957968-与-988-整机验收) · [#955 Minimal](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#955-移植trustcache-amfid-标志修复与-iphone173-272-minimal-整机验收) · [#986 Vision Pro](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#986-vision-pro-272-受限显示-ipclaunchpad-截断修复与原生桌面整机验收) · [#1016 Metal 探针](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#干净正式构建-8ecae2b2-与-1016-duo-实机-metal-探针验收duo1016) |
+| AutoPhone | 隔离 Duo 已完成无密码锁屏/解锁、专用应用卸载与首页 20 元素读取、`guest_axruntime` 通用辅助功能（宿主 259 + 整机 1）、Rig 就绪、点餐页安全区修正（`1ace092` / `4124d1b85`）、点餐 UI 回归 R1/R7–R33（28/28）与 R4–R6 录制复跑（3/3）、R4 标题日常回归与 D0 可重复冷启动采集，以及用户确认的 D0 外屏首页布局基线 v1（`5d09ee9c9`，2,821,860 受检像素 0 差异）与日常视觉回归（含单像素负对照）。`vphone` 侧 `shell.exec` / `apps.open_url` URL 调度与无处理程序拒绝已完成；百度路线与高德取餐页的业务 E2E 归属 `autophone-internal`，不作为本仓库待办。[通用 AX](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#通用-guest_axruntime-整机验收) · [点餐 UI 回归](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-05-点餐滚动视图与确认拒绝验证) · [日常视觉回归](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#duo-外屏首页日常视觉回归) |
 | 已有环境验收 | Release `6b272515` 已通过 WDA 三个铰链角度的双路回读、Spotlight 三种焦点状态、GUI 与无窗口退出清理。Linux 生产调度函数在只读 SSHFS 上完成 15 轮、126 个合成任务，映射均已释放。[Release 复验](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#正式-release-6b272515-的整机复验) · [Linux 并发回归](Research/Integration/duo_m5_20261030/CACHE_LIFECYCLE_20261115.md#2026-11-28-正式-duo-的-linux-调度器并发回归) |
 
 ### 当前待办
@@ -29,12 +29,13 @@
 - [x] **AutoPhone 标题日常回归与 D0 入口。** R4 标题正负例已接入 pytest；隔离 Duo 确认主标题中心被拒绝、Food AI 中心点击后仍为首页。仓库内 D0 命令连续两次完成独立冷启动采集，均通过状态、面板与快照摘要核对。[回归入口与实测](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-05-autophone-标题日常回归与-d0-采集入口)
 - [x] **Duo 外屏首页布局基线。** 用户已确认 1398×2034 D0 原图。AutoPhone 提交 `5d09ee9c9` 冻结 v1；另一轮冷启动快照在 2,821,860 个受检像素中差异为 0。仅排除时钟和充电动态读数，右侧安全区变化拒绝通过。[基线、排除范围与复验命令](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#duo-外屏首页布局基线-v1)
 - [x] **Duo 外屏首页日常视觉回归。** 每次 D0 采集自动比对 v1 基线。隔离 Duo 当轮 2,821,860 个受检像素差异为 0；右侧安全区单像素负对照返回 1，保留原始截图、差异图与报告。[日常回归与失败证据](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#duo-外屏首页日常视觉回归)
-- [ ] **地图路线与取餐页。** 用户确认当前无百度路线和高德取餐页所需的目标 IPA、路线及取餐测试数据，两项端到端验收待执行。隔离客体三种 URL 均无处理程序，本轮检查的 167 份 IPA 文件均未声明相应 scheme。
 - [x] **独立客体开发签名。** iPhone17,3 恢复目标的隔离克隆通过既有配对校验、匹配描述文件重新注册及导出比对、开发签名 IPA 安装和前台启动。[实测与原始回执](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#开发签名描述文件与应用启动)
 - [x] **本地分发检查。** 未签名 Release Launchpad 构建成功。Cask 11/11、许可声明回归和已有 Release Bundle 的严格验签通过。四语手册各 35 页，相对路径一致。[本地分发检查](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#本地分发检查)
 - [x] **首次配对与描述文件热重载。** 独立 Vision Pro 完成 CoreDevice 首次配对并建立连接。独立 iPhone 在同一启动会话内验证撤销描述文件后拒绝启动、恢复授权后新进程进入前台。[命令与对照结果](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#独立客体首次配对与描述文件热重载复验)
 - [ ] **独立环境。** 原隔离 Duo 的匹配描述文件、独立 iPad 输入、SE 3 / iOS 18、cloudOS 18 与 26 临时恢复及物理 USB / DFU 恢复分别待验。[逐项缺项与恢复条件](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#仍缺的环境与证据)
 - [ ] **发布。** 四语手册仍需 Argon 人工审阅。Developer ID 签名及公证缺有效的 Developer ID Application 身份。
+
+> 说明：此前误挂在本清单的「百度路线与高德取餐页」属 `autophone-internal` 上层业务 E2E，已从 `vphone-cli` 待办移出；`vphone` 侧的 `shell.exec` / `apps.open_url` URL 调度与无 handler 拒绝已完成验收。
 
 ## 2026-12-03 Duo 显示与 AutoPhone
 
