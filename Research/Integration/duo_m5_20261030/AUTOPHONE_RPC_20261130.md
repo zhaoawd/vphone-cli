@@ -142,3 +142,31 @@ VM_DIR="$ISOLATED_VM_DIR" AUTOPHONE_DISPOSABLE_DUO_AX_UDID="$EXPECTED_UDID" AUTO
 ```
 
 客体最终报告锁屏、熄屏，正常关机后 VM 进程退出码为 0。`lsof` 检查克隆的 `Disk.img`、`nvram.bin` 和 `SEPStorage` 均无打开句柄。宿主回归、整机回归与关机回执分别保存在主检出目录 `.build/ax-duo-1205/{final-host.log,final-live.log,shutdown.json}`。
+
+## 2026-12-05 隔离 Duo 的 Rig 准备与点餐 UI 回归
+
+AutoPhone 通用 AX 适配和回归提交为 `fe7347c3e`，Duo 首轮验收记录为 `03c0dd93`。本轮保留的客户端增量为 `08f66ef6b`。客体使用 iOS 27.1（24A94425），隔离机 UDID 为 `0000FE01-C5A51D613717F61A`，本次启动 UUID 为 `5AF1F6F7-0F4B-4DBC-8A58-B68B091232BB`。以下文件均位于宿主 vphone-cli 主工作目录的 `.build/rig-ui-1205.Hmizp8/`。
+
+| 检查 | 结果 | 证据 |
+| --- | --- | --- |
+| Rig 准备 | 在隔离副本补齐安装前检查所需的已固定摘要诊断程序。经包库安装 `com.autophone.foodorderingdemo.v2` 1.0.0 (1)，构建 `bld-d0bf9b082e192ac641034ac1c463a13ecfc761c3299fecc19aea729380862cbc`。应用接入检查 10/10。Rig 复用已运行的 VM，前后宿主 PID 均为 41286。正式 `prepare_run` 返回 `guest_ready`，OCR 在应用 PID 808 读到“立即下单”，健康守护进程为 `healthy` 且已注册 `on_down`。未触发故障恢复，流程不要求 Frida。 | `install-retry.log`、`onboarding.json`、`rig.log`、`rig-preparation.json` |
+| 首页加购 | R1 首次因购物车中心返回空 AX 元素而中断。客户端现将该节点标为不可点击，继续核对其他节点。黄金路径 `20261205-181109-food_ordering_v2-215857` 经独立验证器核对八个阶段。首页实点推荐按钮后购物袋 2 → 3，清理后恢复 2。草稿 R2、R3 单独执行，两项通过。 | `empty-hit-red.log`、`golden-verify.json`、`draft23.log` |
+| 配送地址、饮食偏好 | R7–R18 共 12 项在子页读取 AX 时受阻。地址页两次逐点取证，`address.brand` 中心返回 `AX hit belongs to a different foreground process; retry`；返回按钮、地址选项、确认按钮中心均命中应用 PID。错误回复未提供命中 PID，原因未查明。 | `registered-ui.log`、`address-hits.json` |
+| 菜品规格、优惠券 | R19–R33 共 15 项在首页购物车入口失败。外屏购物车边界为 (410, 3, 38, 38) pt，中心 (429, 22) pt 返回空元素。九点采样中，上方三个点命中相同 PID、标识和边界。备用点试验中的 R19、R25 随后在 AX 核验受阻，R1 也未通过，故撤回试验。 | `cart-hits.json`、`alt-live.log`、`golden-final.log` |
+| 首页正式视觉验收 | 产品观测含 25 个稳定标识。按该构建的完整配置采集时，AX 无法寻址 `home.header.cart_badge`。独立截图生成了 1398×2034 PNG，但当前 Bundle 的截图回复未通过正式采集器的无损检查。v2app 的既有首页参考图为 1290×2796。本轮无通过的像素比较。 | `ui-full.log`、`duo-home.png`、`seed/duo-rig-seed_product-observation.json` |
+| 首页录制草稿 | R4–R6 联合试跑在执行前被录制资产校验拒绝，首个缺项为 R4 的 `trace.json`（录制 ID 含 `b45abe`）。 | `draft.log` |
+
+另列地图前置条件。客体对 `baidumap://map/direction`、`iosamap://webview/amaponline`、`amapuri://webview/amaponline` 均返回 0 个处理程序。本地包库 137 份 IPA 的主应用均未声明这些 scheme。百度路线仍缺可安装的处理程序和已核实的路线数据，高德取餐页仍缺可安装的处理程序和可复验的取餐数据。证据见 `maps.json`、`map-inventory.json`。
+
+主要复验命令（先选择隔离客体、隔离状态目录与已登记构建）：
+
+```sh
+python -m autophone.cli --app food_ordering_v2 --device duo run --golden-path food-ordering-home-bag-add --no-auto-login
+python -m autophone.cli --app food_ordering_v2 knowledge golden-path verify food-ordering-home-bag-add 20261205-181109-food_ordering_v2-215857 --out-root "$AUTOPHONE_STATE_DIR/runs/platform"
+python -m autophone.cli --app food_ordering_v2 --device duo run --ids R2 R3 --draft-cases --no-auto-login
+python -m autophone.cli --app food_ordering_v2 --device duo run --ids R{7..33} --no-auto-login
+```
+
+保留版本的宿主 AX、Rig、协议与首页定向回归 226 项通过，详见 `retained-regression.log`。客体对旧 shell 进程查询返回不支持，部分动作跳过了 SpringBoard 身份比对。
+
+最终提交对应的 R1 复跑 `20261205-182437-food_ordering_v2-376b25` 再次通过独立验证（`golden-restored-verify.json`）。同一版本在设置页拒绝错误前台 PID、锁屏和控制中心遮挡，成功按原生像素坐标打开 General 并读到 About（`live-restored.log`）。健康守护进程已停止。关机前客体回读 `locked=true`、`screen_off=true`，关机请求被接受，VM 宿主进程正常退出。`lsof` 核对 Disk.img、nvram.bin 和 SEPStorage 均无打开句柄。见 `health-stop.json`、`shutdown.json` 和 `handles-after.txt`。
