@@ -94,3 +94,32 @@ public func vp_ax_element_at_json(_ pid: Int32, _ x: Double, _ y: Double) -> Uns
     else { return nil }
     return strdup(json)
 }
+
+public func vp_icli_ax_elements(_ pid: Int32, _ maxElements: Int32) -> String? {
+    TestIcli.afterQuery?()
+    let dict: [String: Any] = [
+        "pid": Int(pid),
+        "elements": TestIcli.elements,
+        "count": TestIcli.elements.count,
+        "truncated": TestIcli.truncated,
+        "source": "ax",
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
+    return String(data: data, encoding: .utf8)
+}
+
+public func vp_icli_ax_element_at(_ pid: Int32, _ x: Double, _ y: Double) -> String? {
+    let dict: [String: Any] = [
+        "source": "ax",
+        "pid": Int(pid),
+        "element": TestIcli.elements.first ?? [:],
+        "x": x,
+        "y": y,
+    ]
+    guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
+    return String(data: data, encoding: .utf8)
+}
+
+public func vp_ax_element(_ pid: Int32, _ selector: [String: Any], _ operation: [String: Any]) -> [AnyHashable: Any]? {
+    nil
+}

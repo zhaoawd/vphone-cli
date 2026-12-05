@@ -43,6 +43,8 @@ done
     -lIcliKit -lVphonedNative -Xlinker -rpath -Xlinker "$temporary" \
     "$daemon/Daemon/GuestMethodSpec.swift" "$daemon/Daemon/GuestPaging.swift" "$daemon/Daemon/GuestAPIInputMethods.swift" \
     "$daemon/Daemon/GuestPointGeometry.swift" "$daemon/Daemon/GuestAPI+SemanticGeometry.swift" \
+    "$daemon/Daemon/GuestAPI+Foreground.swift" \
+    "$daemon/Daemon/GuestElementRequest.swift" "$daemon/Daemon/GuestAPI+Element.swift" \
     "${VPHONE_ELEMENT_TAP_INPUT:-$daemon/Daemon/GuestAPI+Input.swift}" \
     "$daemon/Daemon/GuestDuoMethod.swift" \
     "$daemon/Daemon/GuestFrontmostApp.swift" \

@@ -7,6 +7,7 @@ import VphonedNative
 enum GuestAPI {
     static let interfaceLock = NSRecursiveLock()
     static func nestedHierarchy(_ params: [String: Any]) throws -> [String: Any] { [:] }
+    static func executeElement(_ m: InterfaceMethod, _ params: [String: Any]) throws -> [String: Any] { [:] }
     static func number(_ p: [String: Any], _ k: String, default d: Double = .nan) -> Double {
         if let n = p[k] as? NSNumber { return n.doubleValue }; return (p[k] as? String).flatMap(Double.init) ?? d
     }
@@ -41,7 +42,7 @@ enum GuestAPI {
                 limit: (params["limit"] as? NSNumber)?.intValue
             )
         case .uiElementAt:
-            return try elementAt(x: requiredNumber(params, "x"), y: requiredNumber(params, "y"))
+            return try elementAtForeground(x: requiredNumber(params, "x"), y: requiredNumber(params, "y"))
         case .uiTapElement:
             return try tapSemanticElement(selector(params))
         case .uiWait, .uiWaitGone:
@@ -52,6 +53,8 @@ enum GuestAPI {
             return try waitForSemanticElement(selector(params), appear: m == .uiWait, timeout: timeout / 1000)
         case .uiOcr, .uiDescribe:
             return [:]
+        case .uiElementActivate, .uiElementFocus, .uiElementSetValue, .uiElementAttributes:
+            return try executeElement(m, params)
         }
     }
 }

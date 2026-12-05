@@ -56,6 +56,8 @@ extension GuestAPI {
         case .uiDescribe:
             try requireTextRecognition()
             return try describeScreen()
+        case .uiElementActivate, .uiElementFocus, .uiElementSetValue, .uiElementAttributes:
+            return try executeElement(m, params)
         }
     }
 
@@ -86,37 +88,28 @@ extension GuestAPI {
         guard (1 ... 2000).contains(maxElements), limit == nil || (limit! > 0 && limit! <= 2000) else {
             throw IcliError.failed("element limits must be between 1 and 2000")
         }
-        let foreground = frontmostApp()
-        guard foreground["verified"] as? Bool == true,
-              let bundle = foreground["bundle_id"] as? String, !bundle.isEmpty
-        else {
-            throw IcliError.failed("frontmost application could not be verified")
-        }
-        if bundle == "com.apple.springboard" || bundle == "com.apple.PineBoard" {
-            let pid = (foreground["pid"] as? Int) ?? Int(vp_springboard_pid())
-            guard pid > 1 else {
-                throw IcliError.failed("frontmost app process not found: \(bundle)")
-            }
-            guard let ptr = vp_ax_elements_json(Int32(pid), Int32(maxElements)) else {
-                throw IcliError.failed("AX runtime unavailable")
-            }
-            var result = try decodeBridgeJSON(takeCString(ptr), "AX response")
-            var elements = result["elements"] as? [[String: Any]] ?? []
-            if visibleOnly {
-                elements = elements.filter { $0["visible"] as? Bool == true }
-            }
-            if clickableOnly {
-                elements = elements.filter { $0["clickable"] as? Bool == true }
-            }
-            if let limit {
-                elements = Array(elements.prefix(limit))
-            }
-            result["elements"] = elements
-            result["count"] = elements.count
-            return result
-        }
+        let foreground = try verifiedForeground()
         if let before = try elementTapDisplay() {
-            let pid = try elementHitPID(foreground)
+            let pid = foreground.pid
+            if isShellBoard(foreground.bundle) {
+                guard let ptr = vp_ax_elements_json(Int32(pid), Int32(maxElements)) else {
+                    throw IcliError.failed("AX runtime unavailable")
+                }
+                var result = try decodeBridgeJSON(takeCString(ptr), "AX response")
+                var elements = result["elements"] as? [[String: Any]] ?? []
+                if visibleOnly {
+                    elements = elements.filter { $0["visible"] as? Bool == true }
+                }
+                if clickableOnly {
+                    elements = elements.filter { $0["clickable"] as? Bool == true }
+                }
+                if let limit {
+                    elements = Array(elements.prefix(limit))
+                }
+                result["elements"] = elements
+                result["count"] = elements.count
+                return result
+            }
             var frame = vp_element_tap_application_frame(Int32(pid))
             if frame["error"] != nil {
                 // The first AX query prepares the requesting client and lets
@@ -135,9 +128,8 @@ extension GuestAPI {
             // icli's visible flag uses the daemon's Main scanout, which can
             // be smaller than the foreground App's inner-panel canvas.
             var result = try IcliKit.uiElements(maxElements: maxElements, visibleOnly: false)
-            let after = frontmostApp()
-            guard after["verified"] as? Bool == true, after["bundle_id"] as? String == bundle,
-                  try elementHitPID(after) == pid,
+            let after = try verifiedForeground()
+            guard after == foreground,
                   (result["pid"] as? NSNumber)?.intValue == pid,
                   try elementTapDisplay() == before,
                   NSDictionary(dictionary: frame).isEqual(to: vp_element_tap_application_frame(Int32(pid))) else {
@@ -164,12 +156,7 @@ extension GuestAPI {
     }
 
     static func elementAt(x: Double, y: Double) throws -> [String: Any] {
-        let foreground = frontmostApp()
-        guard foreground["verified"] as? Bool == true,
-              let bundle = foreground["bundle_id"] as? String, !bundle.isEmpty
-        else {
-            throw IcliError.failed("frontmost application could not be verified")
-        }
+        let foreground = try verifiedForeground()
         if let before = try elementTapDisplay() {
             let report = vp_element_tap_display()
             guard let identifier = report["display_id"] as? NSNumber,
@@ -177,67 +164,18 @@ extension GuestAPI {
                   identifier.doubleValue <= Double(UInt32.max), identifier.doubleValue.rounded() == identifier.doubleValue else {
                 throw IcliError.failed("Active AX display identity unavailable")
             }
-            let pid = try elementHitPID(foreground)
+            let pid = foreground.pid
             let result = vp_ax_display_element_at(Int32(pid), identifier.uint32Value, x, y,
                                                  before.width, before.height, Int32(before.degrees))
             if let error = result["error"] as? String { throw IcliError.failed(error) }
-            let after = frontmostApp()
             guard before == (try elementTapDisplay()),
-                  after["verified"] as? Bool == true, try elementHitPID(after) == pid,
-                  after["bundle_id"] as? String == bundle,
+                  try verifiedForeground() == foreground,
                   (vp_element_tap_display()["display_id"] as? NSNumber)?.uint32Value == identifier.uint32Value else {
                 throw IcliError.failed("Foreground application or display changed during hit testing; retry")
             }
             return result
         }
-        if bundle == "com.apple.springboard" || bundle == "com.apple.PineBoard" {
-            let pid = (foreground["pid"] as? Int) ?? Int(vp_springboard_pid())
-            guard pid > 1 else {
-                throw IcliError.failed("frontmost app process not found: \(bundle)")
-            }
-            guard x.isFinite, y.isFinite, x >= 0, y >= 0 else {
-                throw IcliError.failed("coordinates must be non-negative finite numbers")
-            }
-            guard let ptr = vp_ax_element_at_json(Int32(pid), x, y) else {
-                throw IcliError.failed("AX hit testing unavailable")
-            }
-            return try decodeBridgeJSON(takeCString(ptr), "AX response")
-        }
-        return try IcliKit.elementAt(x: x, y: y)
-    }
-
-    private static func elementHitPID(_ foreground: [String: Any]) throws -> Int {
-        var value = foreground["pid"] as? NSNumber
-        if value == nil, let bundle = foreground["bundle_id"] as? String {
-            let apps = try runningApps()["apps"] as? [[String: Any]] ?? []
-            let matches = apps.filter { $0["bundle_id"] as? String == bundle }
-            if matches.count == 1 { value = matches[0]["pid"] as? NSNumber }
-        }
-        guard let value, CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue > 1,
-              value.doubleValue <= Double(Int32.max), value.doubleValue.rounded() == value.doubleValue else {
-            throw IcliError.failed("The verified foreground application's PID is unavailable")
-        }
-        return value.intValue
-    }
-
-    private static func tapElementFallback(_ selector: ElementSelector) throws -> [String: Any] {
-        let foreground = frontmostApp()
-        let bundle = foreground["bundle_id"] as? String ?? ""
-        if bundle != "com.apple.springboard" && bundle != "com.apple.PineBoard" {
-            return try tapSemanticElement(selector)
-        }
-        let result = try uiElements(maxElements: 2000, visibleOnly: true)
-        guard result["truncated"] as? Bool != true else {
-            throw IcliError.failed("AX query was truncated; narrow the screen before selecting an element")
-        }
-        let hits = (result["elements"] as? [[String: Any]] ?? []).filter { matchesInterfaceElement($0, selector) }
-        guard hits.indices.contains(selector.index) else { throw IcliError.failed("element not found") }
-        let hit = hits[selector.index]
-        guard let x = hit["x"] as? Double, let y = hit["y"] as? Double else {
-            throw IcliError.failed("element has no tap point")
-        }
-        _ = try tap(x: x, y: y)
-        return ["tapped": true, "element": hit]
+        return try elementAtForeground(x: x, y: y)
     }
 
     private static func elementTapDisplay() throws -> GuestElementTap.Display? {
@@ -253,16 +191,14 @@ extension GuestAPI {
     }
 
     private static func tapInterfaceElement(_ selector: ElementSelector) throws -> [String: Any] {
-        guard let before = try elementTapDisplay() else { return try tapElementFallback(selector) }
-        let foreground = frontmostApp()
-        guard foreground["verified"] as? Bool == true, let bundle = foreground["bundle_id"] as? String else {
-            throw GuestAPIError.operationFailed("Cannot verify foreground application before element tap")
-        }
+        guard let before = try elementTapDisplay() else { return try tapSemanticElement(selector) }
+        let foreground = try verifiedForeground()
+        let bundle = foreground.bundle
         // icli's visible filter uses Main's bounds too. Query unfiltered and
         // test each AX frame against the active panel before selecting a hit.
         let inputScreen = screenInfo()
         let source: GuestElementTap.Display?
-        if bundle == "com.apple.springboard" {
+        if isShellBoard(bundle) {
             guard let width = inputScreen["width"] as? Double, let height = inputScreen["height"] as? Double,
                   let degrees = (inputScreen["orientation"] as? NSNumber)?.intValue, degrees == before.degrees else {
                 throw GuestAPIError.operationFailed("Screen orientation changed before element query; retry")
@@ -277,8 +213,8 @@ extension GuestAPI {
         }
         let applicationFrame: [String: Any]?
         let application: GuestElementTap.Display?
-        let queryPID = (query["pid"] as? NSNumber)?.int32Value ?? Int32((foreground["pid"] as? Int) ?? 0)
-        if bundle == "com.apple.springboard" {
+        let queryPID = (query["pid"] as? NSNumber)?.int32Value ?? Int32(foreground.pid)
+        if isShellBoard(bundle) {
             applicationFrame = nil
             application = nil
         } else {
@@ -301,8 +237,8 @@ extension GuestAPI {
         guard let x = element["x"] as? Double, let y = element["y"] as? Double else {
             throw IcliError.failed("element has no tap point")
         }
-        let after = frontmostApp()
-        guard after["verified"] as? Bool == true, after["bundle_id"] as? String == bundle,
+        let after = try verifiedForeground()
+        guard after == foreground,
               try elementTapDisplay() == before else {
             throw GuestAPIError.operationFailed("Foreground application or display changed during element query; retry")
         }

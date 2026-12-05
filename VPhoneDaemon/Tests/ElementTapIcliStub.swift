@@ -75,6 +75,13 @@ public func runningApps() throws -> [String: Any] {
     return ["apps": [["bundle_id": bundle, "pid": bundle == "com.apple.springboard" ? TestIcli.springboardPID : 123]]]
 }
 
+public func listProcesses(filter: String?) throws -> [String: Any] {
+    let rows: [[String: Any]] = [
+        ["executable": "/System/Library/CoreServices/SpringBoard.app/SpringBoard", "pid": TestIcli.springboardPID],
+    ]
+    return ["processes": rows, "count": rows.count]
+}
+
 public func interfaceRotationDegrees() -> Int? { TestIcli.degrees }
 public func screenInfo() -> [String: Any] {
     let sideways = [90, 270].contains(TestIcli.degrees)
