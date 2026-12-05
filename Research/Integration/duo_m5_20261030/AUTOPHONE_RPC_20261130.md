@@ -291,3 +291,17 @@ python -m apps.food_ordering_v2.duo_home capture --udid "$DUO_UDID" --out "$RUN_
 两次独立冷启采集分别在 PID 563、568 完成。每份快照均含 StateSpec 的全部 25 个元素，配送位置、菜品标题和主操作按钮通过 AX 交叉核对。取证前后面板读数相同，逻辑尺寸为 466×678 pt，缩放 3 倍，两份 sRGB 无损 PNG 均为 1398×2034。逐文件复算 SHA-256 均为 `fe6192ac01775e2a914dc8d48d1c11975ed6191de11b67e3bb77e82ade857c1f`，与各自快照及面板收据一致。每次采集窗口的前后状态指纹相同。原件为 `d0-first/actual/` 和 `d0-second/actual/`。正式像素比较仍缺独立的 Duo 外屏参考图。
 
 收尾另在 Settings 使用真实控制中心遮挡复核前台命中拒绝；恢复后检查原生坐标点击，锁屏时请求被拒。隔离机在锁屏、熄屏后关机，VM 进程退出码为 0，Disk.img、nvram.bin 与 SEPStorage 均无打开句柄。见 `final-controls.log`、`shutdown.json` 与 `handles.txt`。
+
+## Duo 外屏首页布局基线 v1
+
+用户确认以本轮 `d0-first/actual/actual-full.png` 作为后续布局回归基线。AutoPhone `feat/duo-lock-state` 提交 `5d09ee9c9` 将未裁剪、未重编码的原图与 ExpectedSnapshot 存于 `apps/food_ordering_v2/baselines/duo-outer-home-v1/`。状态为 `home.default.fixture-v1`，尺寸 1398×2034，原图 SHA-256 为 `fe6192ac01775e2a914dc8d48d1c11975ed6191de11b67e3bb77e82ade857c1f`。
+
+排除区使用原图像素坐标，原点在左上，右、下边界不包含在内。时钟区域为 [1176, 1332) × [255, 300)，充电状态区域为 [1188, 1320) × [318, 429)。其余 2,821,860 个像素逐一比较，颜色通道容差及允许变化像素比例均为零。应用内容与右侧安全区的分界位于 x=1146，整条分界线和两个排除区以外的右侧留白均参与比较。
+
+对另一轮冷启动的 `d0-second/actual` 执行以下命令，返回 `passed`，变化像素为 0。报告位于宿主主工作树 `.build/duo-home-entry/baseline-confirmation/finding-set.json`。四组对照测试中，同时修改时钟和充电读数范围内的像素通过；修改内容边界两侧、指示器旁的安全区或主操作按钮像素均失败。与点餐首页宿主测试合计 16 项通过。本次复验使用已保存的整机快照。
+
+```sh
+python -m autophone.cli ui-verification compare \
+  apps/food_ordering_v2/baselines/duo-outer-home-v1 "$RUN_DIR/d0/actual" \
+  --out "$RUN_DIR/comparison"
+```
