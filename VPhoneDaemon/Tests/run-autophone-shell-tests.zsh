@@ -11,7 +11,7 @@ xcrun --sdk macosx clang -Wall -Wextra -Werror -c "$daemon/../Native/vphoned_spr
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -warnings-as-errors \
     -I "$daemon/../Native/Include" "$out/identity.o" "$daemon/GuestSpringBoardIdentity.swift" "$daemon/GuestInstallPreflight.swift" \
     -module-cache-path "$out/modules" "$daemon/GuestMethodSpec.swift" "$daemon/GuestAPICoreMethods.swift" \
-    "$tests/GuestAPIStub.swift" "$daemon/GuestPaging.swift" "$daemon/GuestProcessSpawnPolicy.swift" \
+    "$tests/GuestAPIStub.swift" "$daemon/GuestPaging.swift" "$daemon/GuestBootstrapProgram.swift" "$daemon/GuestProcessSpawnPolicy.swift" \
     "$daemon/GuestAutoPhonePackageInbox.swift" "$daemon/GuestInstallInputs.swift" \
     "$daemon/GuestAutoPhoneShell.swift" "$tests/InstallPreflightTests.swift" "$tests/AutoPhoneShellTests.swift" -o "$out/vphoned"
 "$out/vphoned"
