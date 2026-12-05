@@ -32,7 +32,8 @@
 - [ ] **地图路线与取餐页。** 用户确认当前无百度路线和高德取餐页所需的目标 IPA、路线及取餐测试数据，两项端到端验收待执行。隔离客体三种 URL 均无处理程序，本轮检查的 167 份 IPA 文件均未声明相应 scheme。
 - [x] **独立客体开发签名。** iPhone17,3 恢复目标的隔离克隆通过既有配对校验、匹配描述文件重新注册及导出比对、开发签名 IPA 安装和前台启动。[实测与原始回执](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#开发签名描述文件与应用启动)
 - [x] **本地分发检查。** 未签名 Release Launchpad 构建成功。Cask 11/11、许可声明回归和已有 Release Bundle 的严格验签通过。四语手册各 35 页，相对路径一致。[本地分发检查](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#本地分发检查)
-- [ ] **独立环境。** 首次配对、描述文件授权变更后的热重载、原隔离 Duo 的匹配描述文件、独立 iPad 输入、SE 3 / iOS 18、cloudOS 18 与 26 临时恢复及物理 USB / DFU 恢复分别待验。[逐项缺项与恢复条件](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#仍缺的环境与证据)
+- [x] **首次配对与描述文件热重载。** 独立 Vision Pro 完成 CoreDevice 首次配对并建立连接。独立 iPhone 在同一启动会话内验证撤销描述文件后拒绝启动、恢复授权后新进程进入前台。[命令与对照结果](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#独立客体首次配对与描述文件热重载复验)
+- [ ] **独立环境。** 原隔离 Duo 的匹配描述文件、独立 iPad 输入、SE 3 / iOS 18、cloudOS 18 与 26 临时恢复及物理 USB / DFU 恢复分别待验。[逐项缺项与恢复条件](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#仍缺的环境与证据)
 - [ ] **发布。** 四语手册仍需 Argon 人工审阅。Developer ID 签名及公证缺有效的 Developer ID Application 身份。
 
 ## 2026-12-03 Duo 显示与 AutoPhone

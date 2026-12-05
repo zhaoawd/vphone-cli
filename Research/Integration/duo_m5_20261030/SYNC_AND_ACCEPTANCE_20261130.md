@@ -1097,3 +1097,27 @@ zsh VPhoneDaemon/Tests/run-visionos-runtime-tests.sh
 从本机下载目录、vphone 缓存、构建目录、工作树及 Recovery 卷找到 5 份 IPSW。逐份读取归档内的 BuildManifest，得到 Duo 27.1（24A94425）与 27.2（24B91020）、iPhone17,3 27.2（24B119）、visionOS 27.2.1（24N124）与 cloudOS 27.2（24B115）。补查本机归档、iTunes 与用户缓存目录未发现其他 IPSW。
 
 本机原始回执位于主检出目录的 `.build/duo-independent.71eHJP/`。签名与设备见 `signature-summary.json`、`profile-before.txt`、`profile-after.txt`、`install-final.log`、`apps.launch.json`；固件与分发见 `ipsws.json`、`manual-parity.json`、`cask.log`、`notice.log` 和 `release-notices.log`。
+
+### 独立客体首次配对与描述文件热重载复验
+
+**CoreDevice 首次配对。** 在已停机的 `vp272-986` 上制作 APFS 副本 `test-vp`，使用其绑定构建 `2.19.0-local.73013af7` 启动。宿主已有该 UDID 的传统 lockdown 记录。本次验证的是 CoreDevice 从未配对到已配对的转换。
+
+| 操作 | 观测 |
+| --- | --- |
+| `xcrun devicectl list devices` | 客体启动前清单没有目标。启动后，`RealityDevice14,1`（UDID 尾号 `A8CDA649`）为 `unpaired`、`disconnected`。 |
+| `xcrun devicectl manage pair -d "$udid" --timeout 15` | 退出 0，返回同一目标和 `available (paired)`。 |
+| `xcrun devicectl device info details -d "$udid"` | 退出 0，返回同一 UDID、`paired` 和 `connected`。 |
+
+**描述文件授权免重启生效。** 在独立 iPhone 测试克隆 `dev-test` 上使用已安装的开发签名应用 `local.vphone.acceptance.duo955.x22bc7943f253`。设备服务与 VM 套接字读回相同 UDID（尾号 `0D7E5A62`）。测试期间未重新签名或安装应用。
+
+| 描述文件状态 | 操作与启动结果 |
+| --- | --- |
+| 已授权 | 已注册 1 份匹配的开发描述文件 `a50063d8-3c10-4ecb-b0e0-27859a8591e5`。应用启动，PID 396，前台校验通过。`apps.terminate` 确认已终止 PID 396。 |
+| 撤销授权 | 用 `ideviceprovision -u "$udid" remove "$uuid"` 移除测试克隆上的这一份文件，`list` 显示 0 份。同一应用的 `apps.launch` 返回 `ok=false` 和 `launch refused`。 |
+| 恢复授权 | 用 `ideviceprovision -u "$udid" install "$profile"` 装回原件，`list` 再次列出同一 UUID。同一应用启动获得新 PID 421，`frontmost_verified=true`。 |
+
+首末两次 `device.info` 的启动会话均为 `6EB4BDEA-EBA0-4A2B-B828-B0809BCDF9C8`。上述拒绝和恢复验证了该应用的启动授权随描述文件移除及注册而生效。原隔离 Duo 仍缺覆盖其 UDID 的开发描述文件。
+
+**其他尝试及收尾。** 首选的 iPhone 新身份副本由 `vm clone --new-identity` 创建，启动日志记录 `seputil[7] exited` 和内核 panic，未进入配对阶段，已停止该副本。Vision Pro 和开发签名 iPhone 两个成功用例均正常关机。检查三份测试副本的 `Disk.img`、`nvram.bin`、`SEPStorage`，均无打开句柄。现有 Duo 的信任记录未修改。
+
+本机证据位于主检出目录 `.build/duo-independent.71eHJP/`。配对前后见 `pair-first/vp-devices.json`、`pair-first/pair.json`、`pair-first/details.json`。授权对照见 `reload/before-apps.launch.json`、`reload/terminate.json`、`reload/absent-launch.json`、`reload/restored-launch.json`，启动会话见同目录的 `before-device.info.json` 和 `after.json`。
