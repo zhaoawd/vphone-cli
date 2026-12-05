@@ -82,7 +82,6 @@ struct VPhoneCustomFirmwarePatchArm64eX1Command: ParsableCommand {
         case "SpringBoardHomePopAccessibility":
             identifier = FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility
         case "CIBarcode": identifier = FirmwareGuestSystemPatchSet.arm64eX1CIBarcode
-        case "SpringBoardHomePopAccessibility": identifier = FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility
         default:
             guard let optionalImage else {
                 throw ValidationError("X1 static lowering requires a bootstrap image or a declared standalone image")
