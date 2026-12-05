@@ -4,6 +4,7 @@ import ImageIO
 
 @MainActor final class FixtureDisplay {
     let frame: CGImage
+    var sizeInPixels: CGSize { CGSize(width: frame.width, height: frame.height) }
     var onCapture: (() -> Void)?
     init(_ frame: CGImage) { self.frame = frame }
 }
@@ -21,6 +22,7 @@ import ImageIO
 
 @MainActor final class FixtureControl {
     var capture: [String: Any] = [:]
+    var modes: [String: Any] = [:]
     var metrics: [String: Any] = [:]
     var jpeg = Data()
     var relayGuestRPC = false
@@ -39,6 +41,7 @@ import ImageIO
         switch method {
         case "display.capture_active": capture
         case "display.metrics": metrics
+        case "display.modes": modes
         default: throw CocoaError(.featureUnsupported)
         }
     }
@@ -61,13 +64,16 @@ import ImageIO
     var screenHeight: Int { Int(viewport.panel.height) }
     let control: FixtureControl? = FixtureControl()
     var windowedView: FixtureView?
+    var graphicsDisplays: [FixtureDisplay]
     var screenshotDisplay: FixtureDisplay?
     var viewport: VPhoneDisplayViewport
     let screenRecorder: FixtureRecorder
     let jpeg: Data
 
     init(frame: CGImage, directory: URL) {
-        screenshotDisplay = FixtureDisplay(frame)
+        let display = FixtureDisplay(frame)
+        graphicsDisplays = [display]
+        screenshotDisplay = display
         let size = CGSize(width: frame.width, height: frame.height)
         viewport = VPhoneDisplayViewport(panel: size, active: size, orientation: .portrait)!
         screenRecorder = FixtureRecorder(directory: directory)

@@ -89,6 +89,88 @@
         precondition(CGImageSourceGetType(previewSource) as String? == "public.jpeg")
         precondition(preview.width == 430 && preview.height == 932)
 
+        func result() async throws -> [String: Any] {
+            let reply = try await response(request)
+            precondition(reply["path"] as? String == png.path)
+            return reply["result"] as? [String: Any] ?? [:]
+        }
+        func requireUnbound() async throws {
+            let reply = try await result()
+            precondition(reply["lossless"] as? Bool == true && reply["screen"] == nil)
+        }
+        let points = ["x": 0, "y": 0, "width": 430, "height": 932]
+        let metrics: [String: Any] = ["available": true, "source": "frontboard_default_main", "display_id": 23,
+                                      "point_scale": 3, "bounds": points, "reference_bounds": points]
+        let active: [String: Any] = ["displayId": 23, "displayType": 0, "pointScale": 3,
+                                     "isExternal": false, "isCloning": false, "isCloned": false,
+                                     "currentOrientation": "rot0", "bounds": "NSRect: {{0, 0}, {1290, 2796}}",
+                                     "current_mode": ["width": 1290, "height": 2796]]
+        let dormant: [String: Any] = ["displayId": 9, "displayType": 2, "bounds": "CGRect: {{0, 0}, {0, 0}}"]
+        func inventory(_ displays: [[String: Any]]) -> [String: Any] { ["available": true, "displays": displays] }
+        let modes = inventory([dormant, active])
+        let control = server.control!
+        control.metrics = metrics
+        control.modes = modes
+        let bound = try await result()
+        let expected = ["display_id": 23, "width": original.width, "height": original.height, "scale": 3]
+        precondition(bound["lossless"] as? Bool == true && bound["screen"] as? [String: Int] == expected)
+
+        for change: [String: Any] in [["display_id": 7], ["display_id": true], ["display_id": NSNull()],
+                                      ["point_scale": 2], ["source": "unknown"], ["reference_bounds": ["width": 430]]] {
+            control.metrics = metrics.merging(change) { _, new in new }
+            try await requireUnbound()
+        }
+        control.metrics = metrics
+        for rows in [[dormant, active, active], [active, active.merging(["displayId": 7]) { _, n in n }],
+                     [active, dormant.merging(["displayType": 0]) { _, n in n }],
+                     [active, dormant.merging(["bounds": "unreadable"]) { _, n in n }],
+                     [active, dormant.merging(["bounds": "{{0, 0}, {0, 0}} trailing"]) { _, n in n }],
+                     [active.merging(["displayType": 3]) { _, n in n }],
+                     [active.merging(["displayType": 0.5]) { _, n in n }],
+                     [active.merging(["isExternal": true]) { _, n in n }],
+                     [active.merging(["isCloned": "unknown"]) { _, n in n }],
+                     [active.filter { $0.key != "isCloning" }],
+                     [active.merging(["current_mode": ["width": 430, "height": 932]]) { _, n in n }],
+                     [active.merging(["currentOrientation": "rot180"]) { _, n in n }],
+                     [active.merging(["currentOrientation": "rot90"]) { _, n in n }],
+                     [active.merging(["bounds": "{{0, 0}, {430, 932}}"]) { _, n in n }],
+                     Array(repeating: dormant, count: 15) + [active]] {
+            control.modes = inventory(rows)
+            try await requireUnbound()
+        }
+        control.modes = modes
+        let display = server.screenshotDisplay!
+        let other = FixtureDisplay(original)
+        server.graphicsDisplays = [other, display]
+        try await requireUnbound()
+        server.graphicsDisplays = [other]
+        try await requireUnbound()
+        server.graphicsDisplays = [display]
+        display.onCapture = { server.graphicsDisplays = [display, other] }
+        try await requireUnbound()
+        server.graphicsDisplays = [display]
+        display.onCapture = {
+            control.metrics["display_id"] = 7
+            control.modes = inventory([active.merging(["displayId": 7]) { _, n in n }])
+        }
+        try await requireUnbound()
+        control.metrics = metrics
+        control.modes = modes
+        display.onCapture = {
+            control.modes = inventory([active.merging(["uniqueId": "replaced-panel"]) { _, n in n }])
+        }
+        try await requireUnbound()
+        control.modes = modes
+        display.onCapture = {
+            server.graphicsDisplays = [other]
+            server.screenshotDisplay = other
+        }
+        let switched = try await result()
+        precondition(switched["lossless"] == nil && switched["screen"] == nil)
+        server.graphicsDisplays = [display]
+        server.screenshotDisplay = display
+        display.onCapture = nil
+
         let absent = dir.appendingPathComponent("absent.png")
         let unsaved = try await response(["t": "screenshot", "save": false, "path": absent.path])
         precondition(unsaved["image"] != nil && unsaved["path"] == nil && !FileManager.default.fileExists(atPath: absent.path))
@@ -145,6 +227,6 @@
         let jpegFallback = try await response(request)
         let fallbackResult = jpegFallback["result"] as! [String: Any]
         precondition(fallbackResult["lossless"] == nil && fallbackResult["screen"] != nil)
-        print("Capabilities, raw PNG pixels, JPEG preview, save modes, rotation, geometry changes and cropped panel checks passed")
+        print("Capabilities, raw PNG pixels and display identity, topology changes, JPEG preview, save modes, rotation and cropped panel checks passed")
     }
 }
