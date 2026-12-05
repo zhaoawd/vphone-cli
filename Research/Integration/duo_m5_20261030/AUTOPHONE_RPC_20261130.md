@@ -221,3 +221,21 @@ node Research/Integration/duo_m5_20261030/Regression/food-ordering-header-hits.m
 批次结束后，在三个页面分别保持前台 PID，核对滚动起点和终点命中本页元素，再发送真实上滑手势。偏好摘要、菜品数量和优惠券商品金额三者在滚动前均未进入可见树，滚动后分别读到“微辣 · 无忌口 · ¥40 内”、“1”和“¥64”。同次滚动也使 `coupons.bill.discount` 出现在可见树；该探针没有执行 R26 选券后的金额断言，也没有构造 R33 的拒绝状态。证据见 `preferences-scroll.json`、`dish-scroll.json`、`coupons-scroll.json`。以上单独观测未计入批次通过数。
 
 R1 另按黄金路径单独运行 `20261205-192147-food_ordering_v2-0ff575`，独立验证器返回 `passed`（`final-golden-verify.json`）。系统设置页整机回归通过错误 PID 拒绝、真实点击、控制中心遮挡及锁屏检查（`final-controls.log`）。启动会话 `4CF93512-F8D4-45E1-9240-A586224CCB3C` 在外屏合盖、客体锁屏和熄屏后正常关机。VM 进程退出码为 0，磁盘、NVRAM 与 SEPStorage 均无打开句柄（`shutdown.json`、`handles-after.txt`）。
+
+## 2026-12-05 点餐滚动视图与确认拒绝验证
+
+本轮继续使用隔离 Duo 的外屏纵向布局（466 × 678 pt，3 倍），点餐应用来自 `1ace092`。批次 `20261205-201505-food_ordering_v2-23e6af` 在原 28 项中选择上轮失败的 15 项。运行收据按客体构建标记精确匹配 `bld-5ac9d30f952683c9411863018829369df9279ecb74dbffdcd763f2ce153bdb08`。
+
+当预期元素未出现在可见 AX 树时，客户端只在已知的偏好、菜品或优惠券滚动区域中寻找属于该页的锚点。起点和终点均须在本次快照中唯一且可命中。手势使用锚点的原生像素坐标；手势后客户端重新核对 PID、刷新 AX 树，并执行原标识、文本、选择状态或启用状态断言。每次查找最多滚动三次，相同起止点不重复。可见元素字段不匹配时仍按原断言失败。R13 在 PID 483 上由 (573, 1494) 滑至 (573, 858) 后读到“微辣 · 无忌口 · ¥40 内”。各用例的 `shots/R*_*-flow.json` 保存手势与后续断言。
+
+宿主运行 `python -m pytest -q tests/test_food_ordering_{address,preferences,dish,coupons}_flow.py tests/test_duo_generic_ax.py`，125 项通过。两项读回测试分别核对正确标签通过、错误标签失败，均只发送一次滚动。正式设备入口为 `python -m autophone.cli --app food_ordering_v2 --device duo run --ids R33 R{13..26} --no-auto-login`；运行器按用例库顺序执行。原始日志位于宿主主工作目录的 `.build/duo-scroll-1205/`，批次收据位于 `.build/rig-ui-1205.Hmizp8/state/runs/platform/20261205/`。
+
+批次结果为 14/15。R13–R22、R24–R26 和 R33 通过。R23 实际读到数量 6 和“同一规格最多 9 份”，随后在返回按钮的 AX 刷新阶段达到 300 秒上限。该批次未完成 R23 的购物车数量和金额断言。
+
+R33 在 PID 1078 上预览满减券时读到 ¥61。测试状态通道返回一条标准份购物车记录，数量为 1。点击确认后，客户端在优惠券页由 (573, 1539) 滑至 (573, 858)，读到“订单金额变化，请重新选择优惠券”。同页“不使用优惠券”带 selected 状态，应付为 ¥37。返回购物车后，商品、包装、配送、优惠、实付金额依次为 ¥32、¥2、¥3、¥0、¥37，优惠券入口为“优惠券，不使用优惠券”。同批收据为 `shots/R33_coupons-flow.json`。
+
+针对 R23，菜品配方将同屏连续的只读断言放到同一份新 AX 快照上逐项校验。各次点击仍使用原有的实时命中校验。快照缺少元素或字段不符时，逐项走原有刷新和断言流程。点餐宿主测试与通用 AX 测试在独立于设备的环境中运行 `python -m pytest -q tests/test_food_ordering*.py tests/test_duo_generic_ax.py`，367 项通过，四个改动文件通过 Ruff。宿主命令若继承设备批次的 upstream_v1 环境，会使部分模拟测试因缺少显式 socket 绑定失败；宿主测试与设备运行的环境应分别设置。
+
+AutoPhone 本地提交为 `3deb87b96`。单独运行 `python -m autophone.cli --app food_ordering_v2 --device duo run --ids R23 --no-auto-login`，批次 `20261205-205634-food_ordering_v2-747741` 在原时限内通过，耗时 277.186 秒。PID 1107 在超限拒绝后返回首页，读到“袋 4”；进入购物车后读到数量 4、小计 ¥164。同批收据为 `shots/R23_dish-flow.json`。上轮已通过的 13 项、本轮首批通过的 14 项和 R23 单项复跑共覆盖原 28 项。地图路线和取餐页另列，本轮再次查询三个 URL，处理程序数均为 0（`maps.json`）。
+
+R1 黄金路径批次 `20261205-210128-food_ordering_v2-640253` 经独立验证器判为 passed。前七个阶段均为 present；promotion 为 missing，由独立 Promotion Gate 决定。Settings PID 589 的回归在 466 × 678 pt 外屏按原生像素 (603, 1639) 点击进入“通用”，读到“关于本机”，随后恢复设置首页。控制中心遮挡时收到前台 PID 不匹配，锁屏时请求被拒绝。证据为 `final-golden-verify.json` 与 `final-controls.log`。会话 `8446B3FD-BBD3-481A-8622-6D28D1B59152` 在客体锁屏和熄屏后关机，VM 进程退出码为 0，lsof 未发现 Disk.img、nvram.bin 或 SEPStorage 的打开句柄。
