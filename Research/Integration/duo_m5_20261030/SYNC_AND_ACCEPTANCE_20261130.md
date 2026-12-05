@@ -1010,4 +1010,14 @@ zsh VPhoneDaemon/Tests/run-visionos-runtime-tests.sh
 | `installd` 安装、应用启动与运行标记 | 经 `/opt/homebrew/bin/ideviceinstaller -u 0000FE01-5CA744E80D7E5A62 install` 安装返回 `Install: Complete`（签名者保持 `Apple Development: QingLiang Zhao (Y4CD942RX6)`）。跳过 Setup Assistant 并解锁后，`apps.launch` 返回 `ok=true, pid=493, frontmost_verified=true`；`apps.foreground` 确认 `Duo 955 Check` 前台运行；内核日志记录 `AMFI: evaluating provisioning profile: a50063d8-...` → `AMFI: profile validated the code signature`，0 条 `tokenIsTrusted`/`StaticPlatformPolicy` 报错；`files.read` 读出容器 `Documents/tap-probe.json`（`pid=493`, `scene=[393,852]`, `native=[1179,2556]`, `tap-0..tap-8`），截屏确认界面正常渲染。 | `i173-955-v2/v2_app_launch_result.json`、`v2_app_running.jpg`、`i173-955-v2-5b096be4.log` |
 | 停机清理 | `vm stop` 后 `vm list` 确认 `state=stopped, panicked=false, controlSocket=null`，`lsof` 确认 `Disk.img`、`nvram.bin`、`SEPStorage` 均为 0 个打开句柄。 | `i173-955-v2/` |
 
-全部原始日志、JSON 回执与截图归档于正式工作树 `.build/duo-955-minimal-1205/i173-955-v2/`。`TrustCache.swift` 与 `TrustCacheTests.swift` 的修改已在当前工作树验证通过。
+全部原始日志、JSON 回执与截图归档于正式工作树 `.build/duo-955-minimal-1205/i173-955-v2/`。`TrustCache.swift` 与 `TrustCacheTests.swift` 的修改已随本验收记录提交为 `25d11b45`（实测包 `2.19.0-local.3bb248fc` 构建于该提交前，其 `VPhoneBuildHash` 为 `2fe6d20a-dirty`）。
+
+### 上游 #1016（`36bb0e56`）对 Duo 的适用性评估与移植
+
+2026-12-05，评估 `upstream/main` 晚于 2.19.0 对照提交 `5dfd335a` 的 PR #1016（`36bb0e56` / `b4a9ec94`：`Add direct endEncoding shims on paravirtual Metal leaf encoders`）：
+
+- **适用性结论**：完全适用于 Duo。Duo（`iPhone19,4`）与其他 `vphone` 客体共用 `AppleParavirtGPUMetalIOGPUFamily`，其叶子 Metal 编码器类（`AppleParavirtBlitCommandEncoder`、`AppleParavirtRenderCommandEncoder`、`AppleParavirtParallelRenderCommandEncoder`）同样未直接实现 `-endEncoding`（继承自 `PGSerializer*`），会导致 `UnionOpenPlatform` 等按 AGX 类布局做 method swizzle 的第三方 SDK 在客体中进入 100% CPU 尾调用死循环。实现位于 `VPhoneGuestComponents/SystemHook/VPhoneParavirtEncoder.c`，通过 `dlsym` 访问 ObjC 运行时不增加 `-lobjc` 链接依赖，跳过 PID 1，仅挂钩 `_MTLDevice` 自身 `-init` 并在叶子类已直接实现 `-endEncoding` 时自动退化为无操作，不影响非 Metal 进程或 `minimal` 预设。
+- **移植与本机验证**：无冲突合入 `b4a9ec94` 全部 6 个文件（`VPhoneParavirtEncoder.c`、`SystemHook-vphone.c`、`VPhoneGuestComponents/Makefile`、`Tests/ParavirtEncoderEndEncodingTests.m`、`Research/Guest/gpu_acceleration.md`、`Research/0_binary_patch_comparison.md` 第 42 行）。
+  - 宿主 ASan/UBSan 回归：`make -C VPhoneGuestComponents test-paravirt-encoder test-ios18-gpu test-ios16-surface test-roothide-dylib-signature test-loader-links` 全部通过（含 `ParavirtEncoderEndEncodingTests: all checks passed`）。
+  - iOS `arm64e` 交叉编译：`make -C VPhoneGuestComponents .build/siblings/stage/systemhook/SystemHook-vphone.dylib` 零警告通过；`otool -L` 核实仅链接 `IOKit` 与 `libSystem.B.dylib`（无 `libobjc` 依赖）；`nm -gU` 核实导出 `_vpInstallParavirtEncoderEndEncoding`。
+- **验证边界**：本轮仅完成宿主单测与 iOS `arm64e` 动态库编译链接验证，尚未重编整份 `VPhone.bundle` 或在运行的 Duo 客体上通过 `cfw update-environment` 实测 `AppleParavirt*CommandEncoder` 的直接 `-endEncoding` 探针。
