@@ -1,4 +1,5 @@
 import Foundation
+import MachO
 import Testing
 @testable import VPhoneSign
 
@@ -189,6 +190,23 @@ struct VPhoneSignStyleTests {
         }
     }
 
+    @Test(arguments: VPhoneSignFatSliceTests.legacyCPUTypes)
+    func `needsAdHocLibraryResign looks past a preserved 32-bit-header slice`(cpuType: Int32) throws {
+        let dylib = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
+        let ldidDylib = try VPhoneSigner.sign(dylib, options: .init(identifier: "hello-dylib", style: .ldid))
+        let legacy = VPhoneSignFatSliceTests.thin32(cpuType)
+        #expect(VPhoneSigner.needsAdHocLibraryResign(in: VPhoneSignFatSliceTests.fat([ldidDylib, legacy])))
+        #expect(VPhoneSigner.needsAdHocLibraryResign(in: VPhoneSignFatSliceTests.fat([legacy, ldidDylib])))
+    }
+
+    @Test
+    func `needsAdHocLibraryResign leaves a fat file with an i386 slice alone`() throws {
+        let dylib = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
+        let ldidDylib = try VPhoneSigner.sign(dylib, options: .init(identifier: "hello-dylib", style: .ldid))
+        let i386 = VPhoneSignFatSliceTests.thin32(CPU_TYPE_X86)
+        #expect(!VPhoneSigner.needsAdHocLibraryResign(in: VPhoneSignFatSliceTests.fat([i386, ldidDylib])))
+    }
+
     @Test
     func `needsAdHocLibraryResign flags ldid dylibs and leaves ad-hoc, CMS and executables alone`() throws {
         let dylib = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
@@ -293,6 +311,71 @@ struct VPhoneSignStyleTests {
         #expect(try Data(contentsOf: extractedArm64e) == cmsArm64e)
         #expect(try Data(contentsOf: extractedArm64) == expectedUpgradedArm64)
         #expect(try VPhoneSigner.identifier(ofFileAt: extractedArm64) == "com.example.ldid")
+    }
+
+    @Test(arguments: [true, false])
+    func `upgradeAdHocLibrary preserves arm64_32 slices byte for byte while upgrading ldid arm64`(
+        arm64_32First: Bool,
+    ) throws {
+        let baseDylib = try Data(contentsOf: VPhoneSignFixtures.url("hello-dylib"))
+        let ldidArm64 = try VPhoneSigner.sign(
+            baseDylib,
+            options: .init(identifier: "com.example.watch-dylib", style: .ldid),
+        )
+        let expectedUpgradedArm64 = try VPhoneSigner.sign(
+            ldidArm64,
+            options: .init(identifier: "com.example.watch-dylib", mergesExisting: true, style: .appleAdHoc),
+        )
+        let arm64_32 = VPhoneSignFatSliceTests.thin32(CPU_TYPE_ARM64_32)
+        let mixed = VPhoneSignFatSliceTests.fat(arm64_32First ? [arm64_32, ldidArm64] : [ldidArm64, arm64_32])
+
+        #expect(VPhoneSigner.needsAdHocLibraryResign(in: mixed))
+
+        let directory = try VPhoneSignFixtures.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("watch-mixed.dylib")
+        try mixed.write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: file.path)
+
+        #expect(try VPhoneSigner.upgradeAdHocLibrary(fileAt: file))
+
+        let upgraded = try Data(contentsOf: file)
+        #expect(!VPhoneSigner.needsAdHocLibraryResign(in: upgraded))
+        // Second pass is a no-op and preserves the upgraded file verbatim.
+        #expect(try !VPhoneSigner.upgradeAdHocLibrary(fileAt: file))
+        #expect(try Data(contentsOf: file) == upgraded)
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.int16Value == 0o444)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["watch-mixed.dylib"])
+
+        let archs = try VPhoneSignFixtures.run(URL(fileURLWithPath: "/usr/bin/lipo"), ["-archs", file.path])
+        #expect(archs.status == 0, "\(archs.error)")
+        let expectedArchs = arm64_32First ? "arm64_32 arm64" : "arm64 arm64_32"
+        #expect(String(decoding: archs.out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == expectedArchs)
+
+        let extractedArm64 = directory.appendingPathComponent("arm64.dylib")
+        let extractedArm64_32 = directory.appendingPathComponent("arm64_32.dylib")
+        let thinArm64 = try VPhoneSignFixtures.run(
+            URL(fileURLWithPath: "/usr/bin/lipo"),
+            [file.path, "-thin", "arm64", "-output", extractedArm64.path],
+        )
+        #expect(thinArm64.status == 0, "\(thinArm64.error)")
+        let thinArm64_32 = try VPhoneSignFixtures.run(
+            URL(fileURLWithPath: "/usr/bin/lipo"),
+            [file.path, "-thin", "arm64_32", "-output", extractedArm64_32.path],
+        )
+        #expect(thinArm64_32.status == 0, "\(thinArm64_32.error)")
+
+        #expect(try Data(contentsOf: extractedArm64_32) == arm64_32)
+        #expect(try Data(contentsOf: extractedArm64) == expectedUpgradedArm64)
+        #expect(try VPhoneSigner.identifier(ofFileAt: extractedArm64) == "com.example.watch-dylib")
+
+        let directoryBlob = try #require(VPhoneSignBlobs(fileAt: extractedArm64).slices.first?[0])
+        let flags = UInt32(bigEndian: directoryBlob.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: 12, as: UInt32.self)
+        })
+        #expect(flags == 0x2, "upgraded arm64 slice should carry CS_ADHOC")
     }
 
     private static func fat(_ images: [Data]) -> Data {
