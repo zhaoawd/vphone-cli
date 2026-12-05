@@ -106,3 +106,39 @@ AUTOPHONE_DISPOSABLE_DUO_UNINSTALL_UDID="$EXPECTED_UDID" AUTOPHONE_UNINSTALL_DAT
 ```
 
 证据位于主检出目录的 `.build/duo-uninstall-1203/`。冷启动回读见 `runs/post-uninstall/cold-verification.json`，最终首页与卸载用例见 `runs/post-uninstall/scene/{baseline-live,uninstall-live}.log`。两次关机退出码均为 0，副本状态文件无打开句柄。来源的 Disk.img、nvram.bin、SEPStorage、config.plist 在测试前后的 inode、大小和修改时间一致。
+
+## 2026-12-05 通用辅助功能、地图与 Rig 宿主验证
+
+Duo 基线为 `f9dc3547`，AutoPhone 功能分支为 `182aa4369`。在 AutoPhone 工作树运行以下四组离线回归，共 64 项通过。地图用例验证 URL 构造及参数解析，UI 完整流程用例使用模拟数据。本轮未启动客体。
+
+```zsh
+python -m pytest -q -p no:cacheprovider tests/test_stage3_guest_axruntime.py tests/test_kfc_map_url_simulator.py tests/test_rig_prepare_home_reset.py tests/test_ui_verification_complete_flow.py -m 'not live_device and not live_frida'
+```
+
+- **通用辅助功能**。使用 AutoPhone 的 `scripts/build_guest_ax_probe.sh` 和 iPhoneOS 27.1 SDK 构建 arm64、arm64e 双架构探针，`codesign --verify --strict` 通过。构建产物和摘要记录位于正式 Duo 工作树的 `.build/autophone-ax-1205/`。在未缓存部署时，`GuestAxProbeRunner.ensure_deployed` 先经 `shell.exec` 发送带条件判断的文件摘要命令。`GuestAutoPhoneShell.parse` 没有该操作，未匹配命令会返回 `unavailable`。此判断来自两端源码，本轮未采集该请求的客体回执。Duo 的 `VPhoneDaemon/Tests/run-autophone-shell-tests.zsh` 已通过。后续客户端适配可复用 `accessibility.tree`，通用路径仍须核对前台 PID、锁屏、遮挡、坐标和应用版本的契约。
+- **地图**。读取 `autophone-internal/packages` 中 137 份 IPA 的主应用 Info.plist，全部可解析，声明 `baidumap`、`iosamap` 或 `amapuri` 的包为 0 份。`packages/amap/manifest.json` 的安装包列表为空。百度路线、高德取餐页仍缺目标应用和可验证的测试路线或取餐数据。
+- **Rig 和 UI**。本轮覆盖首页复位和 UI 完整流程的宿主用例。12 月 3 日卸载验收使用的隔离机目录已不在原路径。后续整机测试须指定隔离副本，并记录目标应用版本、初始数据和实际页面结果。
+
+## 通用 guest_axruntime 整机验收
+
+2026-12-05，AutoPhone 在 `feat/duo-lock-state` 提交 `fe7347c3e`（基线 `182aa4369`）完成客户端适配。`AxSession.open()/refresh()/snapshot()` 在 `upstream_v1` 上使用 Duo 的 `accessibility.tree`。客户端在采集前后核对前台应用、PID、锁屏和显示几何，按实际比例将元素中心换算为原生像素，并通过 `ui.element_at` 在相应点坐标检查命中。元素身份和矩形匹配、启用且可点击时才报告可操作。客户端对未验证的坐标变换返回 `AxUnavailable`。
+
+使用已安装的 `2.19.0-local.73013af7` 启动停机来源 `.build/duo-formal-76178042/machine` 的独立 APFS 克隆。客体为 `iPhone19,4`、iOS 27.1.0（`24A94425`），启动 UUID 为 `57FFB0AF-E5E6-4D6A-97BD-57339A28E3C1`，客体 daemon 摘要为 `edd81cba…`。测试持有设备锁并核对预期 UDID。应用为英文系统设置 `com.apple.Preferences` 1.0（`2027.0.10.401`），初始页面为设置首页，客体无密码。
+
+| 验证 | 整机结果 |
+| --- | --- |
+| 前台 PID | 设置 PID 为 470，快照中的应用和 PID 均匹配，读取到 11 个元素。显式传入 PID 471 时客户端拒绝读取。 |
+| 锁屏 | 客体电源键触发锁屏，`device.screen` 确认后 `refresh()` 拒绝读取。初版用例在按键后固定等待 0.8 秒读取，未确认锁屏；最终用例使用 `input.button` 并在 8 秒内轮询锁屏回执。 |
+| 遮挡 | 从右上角下滑后客体仍解锁，前台仍为 PID 470。命中回执为 `AX hit belongs to a different foreground process; retry`，`snapshot()` 拒绝返回设置树。关闭遮挡并恢复设置后，同一 PID 再次读取成功。 |
+| 坐标 | 外屏纵向为 466 × 678 点，比例为 3。“通用”的矩形约为 `(20, 520.333, 362, 52)` 点，原生像素中心为 `(603, 1639)`。该点命中 `com.apple.settings.general`。通过宿主输入发送实际点击后，设置打开“通用”，客体树出现“关于本机”（`About`）。返回手势后再次读到设置首页。 |
+
+在 AutoPhone 功能工作树运行以下回归。宿主共 259 项通过，其中本轮新增 22 项。最终整机用例 1 项通过，耗时 20.06 秒。修改涉及的 Python 文件通过 Ruff。整机覆盖上述外屏纵向设置页、控制中心手势与无密码锁屏；内屏、旋转、其他系统遮挡及密码锁屏尚无本轮整机证据。
+
+```zsh
+python -m pytest -q -p no:cacheprovider tests/test_duo_generic_ax.py tests/test_stage3_guest_axruntime.py tests/test_owned_guest_observations.py tests/test_stage_guard.py tests/test_upstream_wire.py -m 'not live_device and not live_frida'
+
+VM_DIR="$ISOLATED_VM_DIR" AUTOPHONE_DISPOSABLE_DUO_AX_UDID="$EXPECTED_UDID" AUTOPHONE_VPHONE_PROTOCOL=upstream_v1 \
+  python -m pytest -q -s -p no:cacheprovider -m live_device tests/test_duo_generic_ax_live.py
+```
+
+客体最终报告锁屏、熄屏，正常关机后 VM 进程退出码为 0。`lsof` 检查克隆的 `Disk.img`、`nvram.bin` 和 `SEPStorage` 均无打开句柄。宿主回归、整机回归与关机回执分别保存在主检出目录 `.build/ax-duo-1205/{final-host.log,final-live.log,shutdown.json}`。
