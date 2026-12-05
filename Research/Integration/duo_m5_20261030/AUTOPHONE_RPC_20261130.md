@@ -262,10 +262,10 @@ R4 的冻结配方只断言点击后仍为首页。隔离外屏上，同一历�
 
 D0 在外屏连续三次生成 ActualSnapshot。每份均含 25 个运行时元素，3 个 AX 锚点、截图 OCR 和像素样式采集均通过。活动面板为 466×678 pt，缩放 3 倍，保存的无损 sRGB PNG 为 1398×2034。样本位于 `d0-1/`、`d0-2/`、`d0-3/`，可使用同目录 `collect-d0.py <新目录名>` 在隔离 Rig 上复验。此前记录的截图无损检查问题在本轮活动面板采集上已通过。
 
-扫描本机 AutoPhone、点餐仓库及 AutoPhone 归档，481 个可读的 `expected-full.png` 均为 1290×2796。当前缺少适用于 Duo 外屏和该首页状态的独立 ExpectedSnapshot 或设计导出。像素比较待此输入到位，三份 ActualSnapshot 均未设为期望基线。证据为 `reference-inventory.json`、`channels.json`。
+扫描本机 AutoPhone、点餐仓库及 AutoPhone 归档，481 个可读的 `expected-full.png` 均为 1290×2796。用户确认当前没有适用于 Duo 外屏和该首页状态的已验收参考图或设计导出。像素比较待此输入到位，三份 ActualSnapshot 均未设为期望基线。证据为 `reference-inventory.json`、`channels.json`。
 
 ### 地图路线与取餐页
 
-隔离客体再次查询三个 URL scheme，处理程序数均为 0。读取 AutoPhone、点餐和隔离候选包库的 167 份 IPA 文件，全部成功解析主应用 Info.plist，无一声明 baidumap、iosamap 或 amapuri。仍缺可安装的目标应用和可核验的路线、取餐测试数据。见 `maps.json`、`packages.json`。
+隔离客体再次查询三个 URL scheme，处理程序数均为 0。读取 AutoPhone、点餐和隔离候选包库的 167 份 IPA 文件，全部成功解析主应用 Info.plist，无一声明 baidumap、iosamap 或 amapuri。用户确认当前没有目标 IPA、路线或取餐测试数据。地图路线与取餐页的成功路径尚未验收。见 `maps.json`、`packages.json`。
 
 收尾时已再次恢复安全区修复构建，在 PID 490 核实 Food AI 标题中心点击与五个首页词项。Settings 回归通过原生坐标点击、前台与控制中心遮挡检查及锁屏拒绝。隔离客体锁屏、熄屏后正常关机，VM 进程退出码为 0，磁盘、NVRAM 和 SEPStorage 均无打开句柄。见 `brand-candidate.json`、`final-controls.log`、`shutdown.json`、`handles-final.txt`。
