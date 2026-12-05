@@ -159,6 +159,9 @@ jobs:
       - name: Host HTTP read tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-http-read-tests.sh
 
+      - name: Host bootstrap packages status tests
+        run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-bootstrap-packages-status-tests.sh
+
       - name: Test host shell relay
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-host-shell-relay-tests.sh
 
@@ -177,6 +180,12 @@ jobs:
           zsh VPhoneDaemon/Tests/run-health-tests.sh
           zsh VPhoneDaemon/Tests/run-cached-binary-identity-tests.sh
           zsh VPhoneDaemon/Tests/run-cached-binary-confirmation-tests.sh
+
+      - name: Guest accessibility settings and element tests
+        run: |
+          set -euo pipefail
+          zsh VPhoneDaemon/Tests/run-accessibility-settings-tests.sh
+          zsh VPhoneDaemon/Tests/run-element-tests.sh
 
       - name: Recovery client cleanup tests
         run: zsh VPhoneExecutable/VPhoneCommand/VPhoneRestore/VPhoneRestoreTests/run-recovery-client-tests.sh
@@ -258,6 +267,7 @@ jobs:
             -only-testing:VPhoneCoreKitTests/UnixSocketTests \
             -only-testing:VPhoneCoreKitTests/VPhoneHostLimitsTests \
             -only-testing:VPhoneCoreKitTests/DiskRebaseTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneSOCKS5Tests \
             -only-testing:VPhoneCoreKitTests/VPhoneTCPForwarderTests \
             -only-testing:VPhoneCoreKitTests/VPhoneUDPForwarderTests \
             -only-testing:VPhoneCoreKitTests/VPhoneUserspaceNetworkResolveTests
