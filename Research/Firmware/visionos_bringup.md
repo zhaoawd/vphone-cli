@@ -65,7 +65,11 @@ Let the native migrator finish and check `setup.status` for
 `true` (both keys were originally absent; read original values via the guest
 settings API first and preserve unrelated array entries, then restart the VM).
 Firmware recognition and option selection can be checked independently of a
-restore. The Duo desktop on this pairing still requires a cold-boot test.
+restore. On 2026-12-05, Duo branch build `1bddd251` (`2.19.0-local.73013af7`)
+independently completed this cold-boot pairing on Apple M5 Pro (`vp272-986`),
+verifying native Home View, Settings › General › About (`visionOS 27.2.1`),
+and Safari loading `apple.com` via the host framebuffer capture. See
+[the Duo 2026-12-05 acceptance record](../Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#986-vision-pro-272-受限显示-ipclaunchpad-截断修复与原生桌面整机验收).
 
 ## Verified checkpoint
 

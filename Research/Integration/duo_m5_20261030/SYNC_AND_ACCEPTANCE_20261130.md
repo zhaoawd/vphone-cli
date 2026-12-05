@@ -1035,3 +1035,24 @@ zsh VPhoneDaemon/Tests/run-visionos-runtime-tests.sh
   - 真实 Metal Blit 拷贝（256 字节读回 `match=1`）、Render Pass 与 Parallel Render Pass 均以 `status=4`（`MTLCommandBufferStatusCompleted`）、`error=nil` 完成。
   - 在活体 `AppleParavirtBlitCommandEncoder` 上复现 `UnionOpenPlatform` 同款错误 swizzle（以 `[cmdBuf class]` 作为 `swizzleClass` 调用 `class_addMethod` + `method_exchangeImplementations`）：`didAdd=0`、`hookCalls=1`、无递归挂起、拷贝读回 `match=1`、`status=4`、`error=nil`。
 - **停机清理**：经 `vm stop` 停机后状态为 `state=stopped, panicked=false, controlSocket=null`，`lsof` 确认 `Disk.img`、`nvram.bin`、`SEPStorage` 均为 0 个打开句柄。原始回执归档于 `.build/duo-1016-8ecae2b2/live-probe-result.json`。
+
+### #986 Vision Pro 27.2 受限显示 IPC、Launchpad 截断修复与原生桌面整机验收
+
+2026-12-05，补全移植上游 PR #986（`5f883028`）剩余的 27.2 受限显示服务 IPC 适用版本与创建文档（提交 `7780cbdb`），并在实测中修复一处真实 Launchpad 2.19.x 截断回归（提交 `1bddd251`），随后基于干净构建 `1bddd251` 完成 `RealityDevice14,1` visionOS 27.2.1（`24N124`）+ cloudOS 27.2（`24B115`）端到端原生桌面冷启动验收。
+
+1. **#986 剩余移植与软件回归（提交 `7780cbdb`）**：
+   - 将 `FirmwareGuestSystemPatchSet` 的四项受限显示服务（`system-launchd-exp-visionos_uxm_ipc`、`system-launchd-exp-visionos_hmd_properties_ipc`、`system-launchd-exp-visionos_hmd_presentable_ipc`、`system-launchd-exp-visionos_hmd_system_setter_ipc`）适用条件扩展至 `visionOSDisplayServices`（`iOSBase: 26.4 | 27.2`、`cloudOS: 26.4 | 27.2`），保持其余显示服务的 26.4 门控不变；同步更新 `FirmwareGuestPatchResolutionTests.swift`、`Research/0_binary_patch_comparison.md` 与 `Research/Firmware/visionos_bringup.md`（记录 2.19 CLI 可复现创建命令与偏好说明）。
+   - 定向回归全部通过：`FirmwarePatcherTests`（`FirmwareGuestPatchResolutionTests` + `FirmwarePatchSetCatalogTests`，**85 项 / 2 组通过**）、`make -C VPhoneGuestComponents test-visionos-ipc test-visionos-preferences`、`zsh VPhoneDaemon/Tests/run-visionos-runtime-tests.sh` 及 4 组 Launchpad 脚本回归（`ControlTests`、`IPSWCacheTests`、`MachineProductTypeTests`、`TemplatesTests`）。
+2. **实测发现并修复 `fw patches --json` 4,000 行截断回归（提交 `1bddd251`）**：
+   - 合入 #955 新增补丁后，`vphone-cli fw patches --preset visionos --json` 的 pretty-printed 输出增至 4,018 行，触发已安装 Launchpad 2.19.x `VPhoneLaunchpadLineCollector` 的 4,000 行环形缓冲上限，导致首行 `{` 被裁切、`result.jsonData` 返回 `nil`，Launchpad 报 `无法列出 Bundle 的补丁` 并阻断带 `--allow` 的创建流程。
+   - 修复：`VPhonePatchCatalogReport.jsonText()` 改为紧凑单行 `sortedKeys` JSON（实测 1 行、161,766 字节，向后兼容全部已发布 Launchpad 2.19.x），同时将 `VPhoneLaunchpadLineCollector` 上限提高至 32,000 行。
+   - 基于干净提交 `1bddd251` 重编 Debug `VPhone.bundle`（`VPhoneBuildHash=1bddd251`，无 `-dirty`，严格签名校验通过），以 `--keep-default` 装入本机 Launchpad（版本 `2.19.0-local.73013af7`，`policy: passed`，`preflight: passed`，包 SHA-256 `1c9ccfb974933f793c4635fbcddefac6fcde5de5b0260cc1f7a42c63fd1bcf39`，`vphone-cli` CDHash `88b2455184d934724d4c5fe085352ed7c82fad87`，`vphone-vm` CDHash `719e1c1c8eb3beb561ffe505b697481e2bb4396e`）。
+3. **visionOS 27.2.1（`24N124`）+ cloudOS 27.2（`24B115`）本机端到端验收（`vp272-986`）**：
+
+| 验证项 | 实测结果 | 证据 |
+| --- | --- | --- |
+| 创建、补丁与 DFU 恢复 | 使用 `2.19.0-local.73013af7` 在 `/Users/kolar/github/vphone-cli/.build/duo955-272` 创建 `vp272-986`（`--device RealityDevice14,1 --preset visionos --no-template` 及 6 项 `--allow`，官方签名 CDN `Apple_Vision_Pro_27.2.1_24N124_Restore.ipsw` + 缓存 `cloudOS 27.2 24B115`，4 CPU / 6144 MB）。`fw prepare`、`fw kernelcache`、`fw patch`（95 项补丁）与 DFU 恢复全部通过（`UDID=0000FE01-7F60B9BAA8CDA649`）。 | `vp272-986` 创建日志 |
+| CFW 安装与 6 项实验补丁 | 清理临时克隆与 `duo955-minimal` 解包目录释放 67 GiB 空间后，`cfw install` 退出 0：确认注入 `windowless_progress`、`/vx -> launchd` 及 4 项 27.2 受限显示服务 IPC 标记，并将 Preboot DeviceTree `product-id` 切换为 `67fecda6c216272cccefab6ac0ca56d2df04a7a1`，自动清理构建树。 | `cfw install` 日志 |
+| 首次冷启动与数据迁移 | 无窗口首启 7 秒 `vphoned` 响应；等待原生迁移完成后 `setup.status` 回读 `data_migration_done=true`。读取初始偏好确认 `com.apple.userexperiencemanagerd/PluginDenyList` 与 `com.apple.purplebuddy/ForceNoBuddy` 均不存在（`user=mobile`），随后经 `settings.set` 写入 `["RealityCameraUXMPlugin.plugin"]` 与 `true` 并正常停机。 | `vp272-986` 迁移与偏好回执 |
+| 次轮冷启动与原生桌面 / Settings / Safari | 带宿主窗口冷启动（12 秒 `vphoned` 响应，会话 `F8E6A548-A409-4B67-8CE4-9AA55388AE97`，`RealityDevice14,1` `24N124` / kernel `27.2.0`，`display.geometry` `1280x720` `windowed=true`）。`SurfBoard`、`wakeboardd`、`backboardd`、`userexperiencemanagerd` 全部存活。宿主帧缓冲截图实证：`apps.launch com.apple.Preferences`（`pid=556, frontmost_verified=true`）渲染原生毛玻璃 Settings，点击 `(710, 285)` 进入 `General › About` 显示 `Apple Vision Pro` / `visionOS Version 27.2.1` / `VM0001CH/A` / `64 GB`；`apps.open_url https://www.apple.com` 与 `apps.launch com.apple.mobilesafari`（`pid=599, frontmost_verified=true`）经 NAT（`192.168.64.3`）完整加载 `apple.com`；发送宿主 `{"t":"key","name":"home"}` 调出完整原生 Home View 圆形应用图标网格与左侧导航栏。 | `duo-986-visionos-1bddd251/`（`device-info.json`、`display-geometry.json`、`settings-boot2.png`、`settings-about.png`、`safari-apple-settled.png`、`home-view-settled.png`） |
+| 停机清理 | `vm stop` 后 `controlSocket=null, panicked=false`，`lsof` 确认 `Disk.img`、`nvram.bin`、`SEPStorage` 均为 0 个打开句柄。 | `lsof` 回执 |
