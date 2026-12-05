@@ -170,3 +170,54 @@ python -m autophone.cli --app food_ordering_v2 --device duo run --ids R{7..33} -
 保留版本的宿主 AX、Rig、协议与首页定向回归 226 项通过，详见 `retained-regression.log`。客体对旧 shell 进程查询返回不支持，部分动作跳过了 SpringBoard 身份比对。
 
 最终提交对应的 R1 复跑 `20261205-182437-food_ordering_v2-376b25` 再次通过独立验证（`golden-restored-verify.json`）。同一版本在设置页拒绝错误前台 PID、锁屏和控制中心遮挡，成功按原生像素坐标打开 General 并读到 About（`live-restored.log`）。健康守护进程已停止。关机前客体回读 `locked=true`、`screen_off=true`，关机请求被接受，VM 宿主进程正常退出。`lsof` 核对 Disk.img、nvram.bin 和 SEPStorage 均无打开句柄。见 `health-stop.json`、`shutdown.json` 和 `handles-after.txt`。
+
+## 2026-12-05 点餐页安全区与 AX 命中对照
+
+隔离机为 `0000FE01-C5A51D613717F61A`。按安装收据回溯 `food_ordering_v2` 的源码提交 `eba2cc658ac8d7528be1ef4c56ea07bf25eb317b`，IPA SHA-256 为 `03a220c0cda038825b41c1fa31b0362188a4ad5ce07f3437019bd57cb43f02b7`。本轮原始回执在宿主 vphone-cli 主工作目录下的 `.build/duo-ui-hit-1205/`。
+
+| 布局 | 购物车中心与显示范围命中 | 地址页品牌中心与显示范围命中 |
+| --- | --- | --- |
+| 外屏纵向，466 × 678 pt | (429, 22) 返回 `ok=true`、`source=ax`、`element={}` | (416.67, 91) 返回 `AX hit belongs to a different foreground process; retry` |
+| 内屏纵向，669 × 951 pt | (632, 104) 命中 `home.header.cart` | (620, 114) 命中 `address.brand` |
+| 恢复外屏纵向 | (429, 22) 再次返回空元素 | (416.67, 91) 再次返回同一错误 |
+
+坐标均为客体点坐标，使用 3 倍比例对齐到最近的原生像素。内屏纵向和恢复外屏时，前台应用都为 PID 547。地址页返回按钮在两种布局下均能核验身份。最初的外屏观测见 `outer.json`，同进程切换见 `inner-guest.json` 和 `closed.json`。内屏横向（951 × 669 pt）也复现了空命中与品牌中心错误，见 `open-flat.json`。
+
+**布局原因。** 该版首页 `app/(tabs)/index.tsx` 仅应用顶部安全区，地址页 `app/delivery-address.tsx` 仅应用顶部和底部安全区。Duo 外屏右侧安全区宽 84 pt，起于 x=382 pt。两个元素中心均落在该区域，截图可见右侧时间和电量。内屏纵向的安全区移至顶部，两个中心都能跨通道核验。历史 GeoProbe 对照和本轮同 PID 的往返测试支持该布局归因。[面板安全区实测](Historical/phase2/README.md)
+
+**原生回复的边界。** `vp_ax_display_hit_for_functions` 在显示级命中查询返回 nil 时产生空元素。已安装 daemon 对缺少底层元素、元素类型错误、取 PID 失败或 PID 不匹配使用相同错误文本。由该回复无法确定地址页命中对象的实际 PID。没有将系统栏指定为一个已识别的进程，也没有将被遮挡位置作为可点击点。
+
+**客户端回归。** AutoPhone `4124d1b85` 保留锁屏、前台 PID、面板与元素校验。新增回归覆盖同页中先有合法命中、后有未验证 PID 的情况；损坏的命中回复也须拒绝整次采集。三个损坏回复用例在修复前全部失败。宿主定向回归 136 项通过，见 `red.log` 和 `host.log`。Duo 的 `VPhoneDaemon/Tests/run-element-tap-tests.sh` 通过，含原生显示、PID、空命中、31 项几何检查与 249 项 API 检查。
+
+**内屏执行限制。** 内屏纵向可以经客体 `input.tap` 打开地址页并返回。原 RunService 入口的内屏批次 `20261205-183106-food_ordering_v2-19933b` 中，R1 点击后计数保持 2，R7 采集截图时抛出 `active display geometry changed or is unavailable`，批次中止。宿主输入使用自身像素视口，客体输入使用当前面板的点坐标。这次内屏对照仅验证命中和导航。
+
+### 点餐应用修复与外屏复验
+
+点餐应用分支 `codex/duo-food-safe-area` 在精确基线 `eba2cc6` 上提交 `1ace092`。首页沿用顶部安全区并添加左右两边，个人页、地址、偏好、菜品和优惠券页保留原先的上下边距规则并添加系统左右边距。购物车页本来就使用四边安全区。新回归在旧布局上六项失败，修改后应用测试 `node --test tests/*.test.cjs` 共 88 项通过。日志见 `app-red.log`、`app-suite-in-build.log`。
+
+通过 AutoPhone 的 `build_eval_release_ipa` 编译 Release IPA，经隔离包库登记并按精确 Build ID 装入同一客体。应用版本仍为 1.0.0 (1)，Build 为 `bld-5ac9d30f952683c9411863018829369df9279ecb74dbffdcd763f2ce153bdb08`，IPA SHA-256 为 `569cbf0ce0ac5755ba962c44ea58fdce1004f27ee68edf8c81b610d3355225e0`。客体回读的构建标记摘要 `3d4d3e62…` 与构建回执一致。临时 AutoPhone 检出位于 `.build/duo-ui-hit-1205/candidate-client`，仅该检出的应用配置绑定了新 Build。可在 `release2/build-receipt.json`、`register.log` 和 `install-candidate.log` 核对。
+
+[页面中心命中回归](Regression/food-ordering-header-hits.mjs) 在持有设备锁、应用位于首页时运行。它核对客体 UDID、锁屏、前台 PID、显示几何和中心命中的元素身份，经同样核对的导航按钮进入地址页并恢复首页。命令如下：
+
+```sh
+node Research/Integration/duo_m5_20261030/Regression/food-ordering-header-hits.mjs "$VM_DIR/vphone.sock" "$EXPECTED_DUO_UDID"
+```
+
+旧版在外屏两项不通过，内屏纵向两项通过；在外屏安装新包后两项均通过。购物车中心为 (345, 22) pt，品牌中心为 (332.67, 91) pt，两者相较旧版均向左移动 84 pt，并命中同一应用 PID 835 和各自的标识、标签、角色及边界。证据见 `current-regression.json`、`open-flat-regression.json`、`closed-regression.json` 和 `fixed-regression.json`。
+
+旧构建外屏批次 `20261205-183338-food_ordering_v2-2764e2` 完整选中 R1、R7–R33。R1 通过，12 项受阻，15 项失败。新构建使用相同设备、用例编号、配方和首页初始购物袋数量 2。两次运行的正式报告位于宿主主工作目录的 `.build/rig-ui-1205.Hmizp8/state/runs/platform/20261205/`。
+
+新构建外屏批次 `20261205-184700-food_ordering_v2-87d182` 共 28 项，13 项通过、15 项断言失败、0 项受阻、0 项跳过。`build-identity.json` 确认 `match.state=exact`。命令为 `python -m autophone.cli --app food_ordering_v2 --device duo run --ids R1 R{7..33} --no-auto-login`（zsh）。
+
+| 流程 | 通过 | 失败与实际断言 |
+| --- | --- | --- |
+| 首页加购与配送地址 | R1、R7–R12 | 全部通过。覆盖地址草稿取消、确认、重启与连续确认。 |
+| 饮食偏好 | | R13–R18 在可见 AX 树中未找到 `preferences.summary`。 |
+| 菜品规格 | R32 | R19–R24 均已从购物车进入菜品详情，未找到 `dish.quantity.value`。 |
+| 优惠券 | R27–R31 | R25 未找到商品金额 `coupons.bill.goods`，R26 未找到优惠金额 `coupons.bill.discount`，R33 未找到校验错误 `coupons.error`。 |
+
+修复前后的两批结果均保留。后续验证应在对应滚动视图内寻找目标，滚动后重新取树并核对 PID、页面身份和元素，再执行原有断言。R33 的错误提示还有“确认时拒绝”的状态前置，需独立核对。
+
+批次结束后，在三个页面分别保持前台 PID，核对滚动起点和终点命中本页元素，再发送真实上滑手势。偏好摘要、菜品数量和优惠券商品金额三者在滚动前均未进入可见树，滚动后分别读到“微辣 · 无忌口 · ¥40 内”、“1”和“¥64”。同次滚动也使 `coupons.bill.discount` 出现在可见树；该探针没有执行 R26 选券后的金额断言，也没有构造 R33 的拒绝状态。证据见 `preferences-scroll.json`、`dish-scroll.json`、`coupons-scroll.json`。以上单独观测未计入批次通过数。
+
+R1 另按黄金路径单独运行 `20261205-192147-food_ordering_v2-0ff575`，独立验证器返回 `passed`（`final-golden-verify.json`）。系统设置页整机回归通过错误 PID 拒绝、真实点击、控制中心遮挡及锁屏检查（`final-controls.log`）。启动会话 `4CF93512-F8D4-45E1-9240-A586224CCB3C` 在外屏合盖、客体锁屏和熄屏后正常关机。VM 进程退出码为 0，磁盘、NVRAM 与 SEPStorage 均无打开句柄（`shutdown.json`、`handles-after.txt`）。
