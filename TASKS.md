@@ -20,9 +20,16 @@
 
 复验命令为 `xcodebuild -workspace VPhone.xcworkspace -scheme FirmwarePatcherTests -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/XcodeBundle -only-testing:FirmwarePatcherTests/VPhoneVirtualMachinePatchPlanTests test`。标准 `VPhone` Debug Bundle 构建通过，`codesign --verify --deep --strict` 通过，包内 CLI 的 `cfw update-environment --help` 已显示对补丁计划的要求。
 
-**CLI 入口复验（待管理员认证）。** 干净提交 `f7b71109` 的 Debug Bundle 已重新构建，包内 `VPhoneBuildHash=f7b71109`，严格签名校验及上述 5 个用例均通过。[CLI 回归脚本](Research/Integration/duo_m5_20261030/Regression/test-environment-plan-cli.zsh) 用普通用户创建 4 个无磁盘夹具，再通过 `sudo` 对每个夹具调用包内 CLI。前三项应分别在计划缺失、plist 无效或缺少必需字段时报告计划错误；有效空选择应继续到磁盘检查并报告缺少 `Disk.img`。脚本逐项核对目录文件名和 SHA-256。
+**CLI 入口复验（4/4 通过）。** 受测 Debug Bundle 的 `VPhoneBuildHash=f7b71109`，严格签名校验通过。经 macOS 管理员认证后，对[回归脚本](Research/Integration/duo_m5_20261030/Regression/test-environment-plan-cli.zsh)创建的四个无磁盘夹具逐一运行包内 `vphone-cli cfw update-environment <夹具名> -l <隔离库>`。
 
-本机已生成四份夹具。普通用户执行时 CLI 返回 64 并提示需要 root，`sudo -n` 返回 1 并提示需要密码，四项安装器诊断尚待验证。整机复验另需旧 Duo 27.1 隔离副本：原记录的两个源目录和 Launchpad 配置的 `.build/duo955-272` 库均不存在，默认机器库中也未确认相应目标。
+| 夹具 | 退出码 | 实际结果 |
+| --- | ---: | --- |
+| `missing`（缺少计划） | 1 | 计划读取失败，报告 `PatchPlan.plist does not exist`。 |
+| `malformed`（无效 plist） | 1 | 计划解码失败，报告 `DecodingError.dataCorrupted`。 |
+| `wrong-schema`（空字典） | 1 | 计划解码失败，报告 `Key 'Preset' not found`。 |
+| `valid`（`standard`，记录的启用列表为空） | 64 | 成功读取计划，继续到磁盘检查，报告该夹具缺少 `Disk.img`。 |
+
+四个夹具运行前后的 15 个文件相对路径和 SHA-256 逐项一致，均未生成 `Disk.img`。本机原始输出和前后摘要位于 Duo 工作树的 `.build/environment-plan-auth.mQlWRquV/{cli.log,before.sha256,after.sha256}`。本次只验证了 CLI 前置检查。旧 Duo 27.1 整机启动仍未复验，原记录的两个源目录和 Launchpad 配置的 `.build/duo955-272` 库均不存在。
 
 ### Duo 待办
 
