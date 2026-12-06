@@ -927,7 +927,10 @@ class VPhoneHostAutomationServer {
                 }
                 break
             }
-            guard fcntl(clientFD, F_SETNOSIGPIPE, 1) != -1 else {
+            var peerUID: uid_t = 0
+            var peerGID: gid_t = 0
+            guard getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == geteuid(),
+                  fcntl(clientFD, F_SETNOSIGPIPE, 1) != -1 else {
                 close(clientFD)
                 continue
             }
@@ -958,6 +961,11 @@ class VPhoneHostAutomationServer {
         // leaves the one-line protocol here and never comes back to it.
         if let request = shellRequest(in: line) {
             relayShell(fd, request: request, typedAhead: typedAhead, controller: controller)
+            return
+        }
+        guard typedAhead.isEmpty else {
+            write(reply(ok: false, error: "one request per connection"), to: fd)
+            close(fd)
             return
         }
         Task { @MainActor in

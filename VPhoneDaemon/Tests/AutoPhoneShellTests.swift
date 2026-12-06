@@ -109,11 +109,16 @@ import os
         for url in urls { _ = try out("uiopen --url '\(url)'") }
         expect(targets.withLock { $0 } == [.app("com.example.Rider"), .app("com.example.Rider")] + urls.map { .url($0) },
                "typed app, web and map requests")
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
         let unconfirmed = try dispatch("shell.exec", ["cmd": "uiopen --bundleid com.example.Rider"], root: root) { target in
-            try target.open { _, _ in ["frontmost_verified": false, "pid": 42] }
+            try target.open { _, _ in
+                attempts.withLock { $0 += 1 }
+                return ["frontmost_verified": false, "pid": 42]
+            }
         }
         expect(unconfirmed["exit_code"] as? Int == 1 && !(unconfirmed["stderr"] as! String).isEmpty,
                "an unconfirmed foreground request fails")
+        expect(attempts.withLock { $0 } == 1, "failed foreground verification must not repeat a launch")
         let largeError = try dispatch("shell.exec", ["cmd": "uiopen --bundleid com.example.Rider"], root: root) { _ in
             throw GuestAPIError.operationFailed(String(repeating: "界", count: 30_000))
         }

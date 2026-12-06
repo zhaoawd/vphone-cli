@@ -1,3 +1,36 @@
+private typealias VPhoneHostAutomationServer = FixtureServer
+
+extension FixtureServer {
+    private nonisolated static let maximumRequestLength = 1 << 20
+    private nonisolated static let clientQueue = DispatchQueue(label: "socket-fixture")
+
+    // Substitute only the terminal and the RPC response. The server reads,
+    // dispatches, writes and closes the socket using its production methods.
+    private nonisolated static func relayShell(
+        _ fd: Int32, request: [String: Any], typedAhead: Data, controller: FixtureServer?
+    ) {
+        write(typedAhead, to: fd)
+        close(fd)
+    }
+
+    private func respond(to line: String) async -> Data {
+        guard line == #"{"t":"large-reply"}"# else {
+            return Self.reply(ok: false, error: "unknown fixture request")
+        }
+        return Self.reply(ok: true, result: ["content": String(repeating: "x", count: 1 << 20)])
+    }
+
+    nonisolated func exchange(_ input: String) throws -> Data {
+        var fds: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let client = FileHandle(fileDescriptor: fds[0], closeOnDealloc: true)
+        let serverFD = fds[1]
+        Self.clientQueue.async { Self.serveClient(serverFD, controller: self) }
+        try client.write(contentsOf: Data(input.utf8))
+        return try client.readToEnd() ?? Data()
+    }
+}
+
 @main @MainActor enum AutomationScreenshotTests {
     static func frame(width: Int, height: Int) -> CGImage {
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -45,6 +78,17 @@
             precondition(data.last == 0x0a)
             return try JSONSerialization.jsonObject(with: data) as! [String: Any]
         }
+        try await Task.detached {
+            let large = try server.exchange("{\"t\":\"large-reply\"}\n")
+            precondition(large.count > 1 << 20 && large.last == 0x0a)
+            let reply = try JSONSerialization.jsonObject(with: large) as! [String: Any]
+            precondition((reply["result"] as? [String: String])?["content"] == String(repeating: "x", count: 1 << 20))
+            let multiple = try server.exchange("{\"t\":\"large-reply\"}\n{}\n")
+            let refusal = try JSONSerialization.jsonObject(with: multiple) as! [String: Any]
+            precondition(refusal["ok"] as? Bool == false && refusal["error"] as? String == "one request per connection")
+            let terminal = try server.exchange("{\"t\":\"shell\"}\nfixture input\n")
+            precondition(terminal == Data("fixture input\n".utf8))
+        }.value
         let caps = try await response(["t": "capabilities"])
         let commands = caps["commands"] as! [String: Bool]
         precondition(caps["protocol"] as? String == "upstream_v1" && commands["screenshot"] == true)
@@ -194,31 +238,33 @@
         let cropped = try await response(request)
         precondition(cropped["result"] == nil)
         // A native panel is independent of the configured host display.
-        let native = frame(width: 2007, height: 2853)
-        let nativeData = NSBitmapImageRep(cgImage: native).representation(using: .png, properties: [:])!
-        let source: [String: Any] = ["display_id": 7, "frontboard_interface_orientation": 1, "currentOrientation": "rot0",
-                                     "bounds_pixels": ["width": native.width, "height": native.height]]
-        let capture: [String: Any] = ["available": true, "format": "png", "rotation_applied": 0, "resized": false,
-                                      "source": source, "source_after": source, "width": native.width, "height": native.height,
-                                      "base64": nativeData.base64EncodedString()]
         server.foldableGuest = true
-        server.control?.capture = capture
-        let panelReply = try await response(request)
-        let panel = panelReply["result"] as! [String: Any]
-        precondition(panel["lossless"] as? Bool == true)
-        let storedBytes = try Data(contentsOf: png)
-        precondition(storedBytes == nativeData)
-        let screen = panel["screen"] as! [String: Int]
-        precondition(screen == ["width": 2007, "height": 2853, "scale": 3, "display_id": 7])
-        let previewOnly = try await response(["t": "screenshot", "save": false])
-        let panelPreview = Data(base64Encoded: previewOnly["image"] as! String)!
-        let decoded = NSBitmapImageRep(data: panelPreview)!
-        precondition(decoded.pixelsWide == 669 && decoded.pixelsHigh == 951 && previewOnly["path"] == nil)
-        for invalid: [String: Any] in [["source_after": ["display_id": 1]], ["width": 1398],
-                                       ["base64": server.jpeg.base64EncodedString()], ["available": false]] {
-            server.control?.capture = capture.merging(invalid) { _, replacement in replacement }
-            let refused = try await response(request)
-            precondition(refused["ok"] as? Bool == false && refused["path"] == nil)
+        for (displayID, width, height) in [(1, 1398, 2034), (7, 2007, 2853)] {
+            let native = frame(width: width, height: height)
+            let nativeData = NSBitmapImageRep(cgImage: native).representation(using: .png, properties: [:])!
+            let source: [String: Any] = ["display_id": displayID, "frontboard_interface_orientation": 1, "currentOrientation": "rot0",
+                                         "bounds_pixels": ["width": native.width, "height": native.height]]
+            let capture: [String: Any] = ["available": true, "format": "png", "rotation_applied": 0, "resized": false,
+                                          "source": source, "source_after": source, "width": native.width, "height": native.height,
+                                          "base64": nativeData.base64EncodedString()]
+            server.control?.capture = capture
+            let panelReply = try await response(request)
+            let panel = panelReply["result"] as! [String: Any]
+            precondition(panel["lossless"] as? Bool == true)
+            let storedBytes = try Data(contentsOf: png)
+            precondition(storedBytes == nativeData)
+            let screen = panel["screen"] as! [String: Int]
+            precondition(screen == ["width": width, "height": height, "scale": 3, "display_id": displayID])
+            let previewOnly = try await response(["t": "screenshot", "save": false])
+            let panelPreview = Data(base64Encoded: previewOnly["image"] as! String)!
+            let decoded = NSBitmapImageRep(data: panelPreview)!
+            precondition(decoded.pixelsWide == width / 3 && decoded.pixelsHigh == height / 3 && previewOnly["path"] == nil)
+            for invalid: [String: Any] in [["source_after": ["display_id": displayID + 1]], ["width": width + 1],
+                                           ["base64": server.jpeg.base64EncodedString()], ["available": false]] {
+                server.control?.capture = capture.merging(invalid) { _, replacement in replacement }
+                let refused = try await response(request)
+                precondition(refused["ok"] as? Bool == false && refused["path"] == nil)
+            }
         }
         // A validated guest JPEG can still serve the preview after a native capture refusal.
         server.control?.jpeg = server.jpeg
