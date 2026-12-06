@@ -315,3 +315,24 @@ AutoPhone `feat/duo-lock-state` 提交 `461fe69ec` 将已冻结的 v1 基线接�
 负对照仅在独立进程中选用临时参考副本，将右侧安全区 (1350, 380) px 的一个像素反色。再次冷启采集（PID 485），同一入口返回 1，报告显示 1 个变化像素。复核保留的 1398×2034 差异图，仅该坐标有差异。负对照产物位于宿主主工作树 `.build/duo-daily-compare/negative-capture/`，含原始截图、摘要、完整报告及差异图。正式基线 PNG 摘要仍为 `fe6192ac01775e2a914dc8d48d1c11975ed6191de11b67e3bb77e82ade857c1f`。本轮宿主相关单元测试 16 项通过，改动的 Python 文件通过 Ruff。
 
 Settings 整机复核通过遮挡拒绝、原生坐标点击和锁屏拒绝。隔离机锁屏、熄屏后正常关机，VM 进程退出码为 0；Disk.img、nvram.bin 和 SEPStorage 均无打开句柄。见 `.build/duo-daily-compare/` 中的 `daily.log`、`controls.log`、`shutdown.json` 和 `handles.txt`。
+
+## 2026-12-06 通用 POSIX `shell.exec` 与完整 Rig、双屏整机验收
+
+提交 `908f543b` 将 `2.19.0-ap.1`（`0a25a3e7`）的通用 POSIX `shell.exec` / `shell.cancel`、客体连接关闭取消钩子、宿主并发连接限制与 `ClientState` 断连取消转发及 `capabilities` `shell` 能力区分移植到 Duo 分支，同时保留 Duo 无 1 MiB 写截断的大响应路径和无 bootstrap 场景的 `GuestAutoPhoneShell` 原生白名单操作。
+
+### 受测构建与隔离环境
+
+- **Bundle**：`VPhone.bundle` Debug 构建（`VPhoneBuildHash=908f543b`，`ValidateBundle.sh` 与 `codesign --verify --deep --strict` 通过），安装至 Launchpad 为 `2.19.0-local.7066b7f9`（保留原默认 Bundle 未变）；`vphone-cli` CDHash `6752bc148bbd9db2d846bfe452daf210c94c576c`，`vphone-vm` CDHash `9871238b33bf14c41e4e0f55a0729f524d5aa6c4`，客体 `vphoned` SHA-256 `10557c500a58721b6b42d6054cda56a1584ecb2eed7105e10ec1421060a44e31`。
+- **隔离 Duo**：在 `/Users/kolar/github/vphone-cli/.build/duo-rig-20261206` 使用缓存 IPSW（`iPhone19,4` iOS `27.1.0` `24A94425` + `cloudOS 26.4` `23E5207q`）恢复 `duo-overall-20261116`（`standard` 预设、`--no-template`，11/11 全步通过，UDID `0000FE01-2A622E66063EE50D`）。证据目录位于正式 Duo 工作树 `.build/duo-rig-acceptance-20261206/`。
+
+### 分阶段实机结果
+
+| 阶段 | 启动会话 UUID | 验证项与实机结果 | 证据文件 |
+| --- | --- | --- | --- |
+| 纯净无 bootstrap + 同启双屏原图 | `F3A6EA41-4F0A-4A75-93CC-D6D16109F4CE` | `capabilities` 返回 `commands.shell=true`、`shell.available=false`（仅 `autophone_shell_operations_v1`）；原生 `id -u` 与 `ps -A -o pid=,comm=` 返回统一 8 字段 Schema，任意命令与 `cwd` 返回 `unavailable`。同启采集无损外屏 `1398×2034`（`display_id=1`, `2,886,336` 字节, SHA-256 `ce4690ffc1127cf6393524357eecb38f7de0c49095b1672f4859f61ae65c6515`）与无损内屏 `2007×2853`（`display_id=7`, `5,211,859` 字节, SHA-256 `294b5296f7f062945bfae569f18386a08822b426a111e2bb81bc453e8a029db6`）。`followup-orientation.mjs` 8/8 通过（`inner-0/90/180` 1.1–1.2 MiB PNG 经 `vphone.sock` Base64 返回无截断）。 | `pure-capabilities.json`、`outer-raw.png`、`inner-raw.png`、`followup-orientation-r2/results.json` |
+| rootless POSIX + `upstream_compat.py` | `5BFF2EF3-E08D-457E-BAA3-6578B5D98D50` | 安装 rootless Irisin 及 `dpkg`/`dash`/`coreutils`/`grep` 后，`capabilities` 实时切换为 `shell.available=true`（含 `shell_exec`）。实测 `cwd=/var/jb/tmp` 返回 `/private/var/jb/tmp`、`cwd=/dev/null` 返回 `shell.exec: Not a directory`（实机确认 `vphoned_shell_exec.c` `addchdir_np` 绑定）、200 ms 超时返回 `exit_code=137, timed_out=true`。运行 `tools.phase1.upstream_compat` 全部通过（`"accepted": true`），覆盖 2 MiB 文件传输、64 KiB 输出截断、断连进程组清理（`cleaned_pids=[424, 423]`）与并发探针（`0.318s`）。 | `post-sh-capabilities.json`、`live-shell-cwd-ok.json`、`live-shell-enotdir.json`、`upstream-compat-out/result.json` |
+| 完整 Rig 首次准备 + 端点复用 | `177132AA-CF6E-4C78-8854-2020B3F905BA` | 配置 `127.0.0.1:22245→22` 与 `127.0.0.1:37045→27042` 转发，经用户授权推送并逐字节核验 8 份规范 Dropbear/Frida 负载。首次 `bring_up` 返回 `endpoints.action="prepared"`、`accepted=true`、`ssh="SSH-2.0-dropbear_2020.81"`、`frida_udid="0000FE01-2A622E66063EE50D"`（`crypto_selftest` 全部通过）。同会话二次 `bring_up` 返回 `endpoints.action="kept"` 并复验 SSH/Frida 握手，Frida 远程枚举 227 个进程含 `vphoned` 与 `SpringBoard`。 | `rig-bringup-first.json`、`rig-bringup-second.json`、`rig/runtime/endpoints/177132AA-…/receipt.json` |
+
+### 收尾确认
+
+隔离机已干净停机，`lsof +D` 为 `0`，`127.0.0.1:22245` / `37045` 监听数为 `0`，`vsock_health` 守护进程已停止，临时 VM 目录 `/Users/kolar/github/vphone-cli/.build/duo-rig-20261206` 与临时负载副本已删除。
