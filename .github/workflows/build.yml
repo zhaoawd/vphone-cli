@@ -67,6 +67,9 @@ jobs:
       - name: Process output capture regressions
         run: zsh VPhoneDaemon/Tests/run-process-output-tests.sh
 
+      - name: Guest method declaration regressions
+        run: zsh VPhoneDaemon/Tests/run-methods-tests.sh
+
       - name: Build VPhone.bundle
         id: build_bundle
         env:
@@ -190,10 +193,9 @@ jobs:
       - name: Recovery client cleanup tests
         run: zsh VPhoneExecutable/VPhoneCommand/VPhoneRestore/VPhoneRestoreTests/run-recovery-client-tests.sh
 
-      - name: Test RPC method catalog
+      - name: Test RPC method catalog checker and live fixtures
         run: |
           set -euo pipefail
-          zsh VPhoneDaemon/Tests/run-methods-tests.sh
           zsh VPhoneDaemon/Tests/run-methods-tests.sh --self-test
           zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh
 
