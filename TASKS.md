@@ -11,6 +11,19 @@
 - `vphone-vm` 和 `vphoned` Debug 构建、`run-autophone-shell-tests.zsh`、`run-automation-screenshot-tests.zsh` 和 219 项方法目录检查通过。客户端 `tests/test_upstream_bringup.py` 的端点判断子集通过 5 例，使用模拟进程表和准备函数。缓存固件的 BuildManifest 构建号为 iOS `24A94425` 和 cloudOS `23E5207q`。本轮没有重建 VM，也没有实测端点首次准备、已有端点握手或双屏原图。
 - 当前工作树仍使用专用操作。通用 POSIX 执行、双后端路由、客体工作目录和断连后的进程回收尚未实现。完整 Rig 启动与隔离 Duo 双屏原图尚未现场验收。
 
+本轮将 `autophone-internal@b1b2e299e` 的 `VPhoneDeviceSession`、`ensure_endpoints` 和上游协议编解码接到临时 Unix 套接字。测试服务提供能力声明，并将每条 RPC 原样送入 Duo 的 `vphoned --wire <进程表.json>` 测试程序。测试替换了原生进程数据和端点准备函数。七种输入各发出一次能力查询和一次 `shell.exec`：
+
+| 模拟进程表 | 客户端结果 | 准备函数调用次数 |
+| --- | --- | --- |
+| 只有 launchd | 进入首次准备 | 1 |
+| 两个预期端点 | 复用 | 0 |
+| 只有 SSH、只有 Frida、存在外来 SSH 服务（三例） | 拒绝接管 | 0 |
+| 缺少路径且名称可能截断、空表（两例） | 进程查询失败 | 0 |
+
+并发回归连续两轮占满四个原生执行槽。每次查询超时返回 137 和空标准输出；在原生调用结束前，第五次查询被拒绝，释放后四个槽均可再次使用。双屏夹具增加固定像素纹理。外屏 1398×2034 和内屏 2007×2853 的原生 PNG 均超过 1 MiB，逐字节核对落盘内容、显示 ID 和预览尺寸通过。复验命令为 `zsh VPhoneDaemon/Tests/run-autophone-shell-tests.zsh` 和 `zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh`。在本仓库工作树和默认机器库中未找到可用于本轮采集的隔离 Duo。
+
+缓存中的 iOS `24A94425` 和 cloudOS `23E5207q` 两份 IPSW 均通过 `unzip -tq` 的全归档 CRC 校验。日志位于当前工作树的 `.build/rig-ios-archive-check.log` 和 `.build/rig-cloudos-archive-check.log`。本轮未执行固件恢复。
+
 ### main 同步状态
 
 本地 `main` 已从 `ee2d6450` 快进至 `upstream/main` 的 `7b60519b`。Duo 合并提交 `9ce049e0` 的两个父提交为原 Duo `1aeddf37` 和上游 `7b60519b`。`git merge-base --is-ancestor upstream/main 9ce049e0` 通过。本次仅更新本地分支。

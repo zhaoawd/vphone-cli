@@ -7,11 +7,13 @@ import os
     static let prefix = "export PATH=/var/jb/usr/bin:/var/jb/bin:$PATH; "
     static let boot = "75168009-65D1-4C23-B90E-AC963DD926B4"
 
+    static func exampleProcesses() -> [[String: Any]] {
+        [["pid": 42, "name": "example-long-na", "executable": "/usr/bin/example-long-name"],
+         ["pid": 1, "name": "launchd", "executable": ""]]
+    }
+
     static func dispatch(_ method: String, _ params: [String: Any], root: URL,
-                         processes: @escaping @Sendable () throws -> [[String: Any]] = {
-                             [["pid": 42, "name": "example-long-na", "executable": "/usr/bin/example-long-name"],
-                              ["pid": 1, "name": "launchd", "executable": ""]]
-                         },
+                         processes: @escaping @Sendable () throws -> [[String: Any]] = exampleProcesses,
                          open: @escaping @Sendable (GuestAutoPhoneShell.Target) throws -> Void) throws -> [String: Any] {
         let area = GuestMethodArea.make(CoreMethod.self) { method, params in
             precondition(method == .shellExec)
@@ -19,6 +21,45 @@ import os
                                                   bootSession: { boot }, processes: processes, open: open)
         }
         return try GuestMethodArea.dispatch([area], method: method, params: params)
+    }
+
+    static func checkProcessQueryTimeouts(root: URL) throws {
+        let slots = 4
+        let query: [String: Any] = ["cmd": "ps -A -o pid=,comm=", "timeout_ms": 250]
+        // Fill the pool twice. Each native query stays blocked after its caller gets a timeout.
+        for _ in 0..<2 {
+            let started = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+            let finished = DispatchSemaphore(value: 0)
+            for _ in 0..<slots {
+                let admissionDeadline = DispatchTime.now() + .seconds(2)
+                while true {
+                    do {
+                        let reply = try dispatch("shell.exec", query, root: root, processes: {
+                            started.signal()
+                            precondition(release.wait(timeout: .now() + .seconds(10)) == .success)
+                            finished.signal()
+                            return exampleProcesses()
+                        }) { _ in preconditionFailure("unexpected launch") }
+                        precondition(started.wait(timeout: .now()) == .success)
+                        precondition(reply["timed_out"] as? Bool == true && reply["exit_code"] as? Int == 137)
+                        precondition(reply["stdout"] as? String == "")
+                        break
+                    } catch let error as GuestAPIError where error.code == "unavailable" && DispatchTime.now() < admissionDeadline {
+                        // A released query may still be formatting its reply and returning its slot.
+                        Thread.sleep(forTimeInterval: 0.01)
+                    }
+                }
+            }
+            do {
+                _ = try dispatch("shell.exec", query, root: root, processes: {
+                    preconditionFailure("a fifth native query started before a slot was released")
+                }) { _ in preconditionFailure("unexpected launch") }
+                preconditionFailure("expected busy")
+            } catch let error as GuestAPIError { precondition(error.code == "unavailable") }
+            for _ in 0..<slots { release.signal() }
+            for _ in 0..<slots { precondition(finished.wait(timeout: .now() + .seconds(2)) == .success) }
+        }
     }
 
     static func main() throws {
@@ -29,15 +70,23 @@ import os
         defer { try? fm.removeItem(at: root) }
 
         // A line-mode fixture for replaying the real AutoPhone and MCP encoders.
-        // Only synthetic media, preferences and app-launch targets are used here.
+        // An optional JSON file after --wire supplies native process rows for client tests.
         if CommandLine.arguments.dropFirst().first == "--wire" {
+            let processTable = CommandLine.arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) }
             while let line = readLine() {
                 let reply: [String: Any]
                 do {
                     guard let json = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                           json["t"] as? String == "rpc", let method = json["method"] as? String,
                           let params = json["params"] as? [String: Any] else { throw POSIXError(.EINVAL) }
-                    reply = ["ok": true, "result": try dispatch(method, params, root: root) { _ in }]
+                    let result = try dispatch(method, params, root: root, processes: {
+                        guard let processTable else { return exampleProcesses() }
+                        let data = try Data(contentsOf: processTable)
+                        guard let rows = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+                        else { throw POSIXError(.EINVAL) }
+                        return rows
+                    }) { _ in }
+                    reply = ["ok": true, "result": result]
                 } catch { reply = ["ok": false, "error": String(describing: error)] }
                 try FileHandle.standardOutput.write(contentsOf: JSONSerialization.data(withJSONObject: reply) + [0x0a])
             }
@@ -195,6 +244,7 @@ import os
         _ = try out("id -u")
         release.signal()
         expect(done.wait(timeout: .now() + 1) == .success, "operation completed once")
+        try checkProcessQueryTimeouts(root: root)
         print("AutoPhone shell RPC wire, identity, clock, process inventory, preferences, app requests, package inbox, refusals and deadline checks passed")
     }
 }

@@ -50,7 +50,7 @@ extension FixtureServer {
 }
 
 @main @MainActor enum AutomationScreenshotTests {
-    static func frame(width: Int, height: Int) -> CGImage {
+    static func frame(width: Int, height: Int, texturedRows: Int = 0) -> CGImage {
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                 bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -58,6 +58,17 @@ extension FixtureServer {
         context.fill(CGRect(x: 0, y: 0, width: 1290, height: 2796))
         context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
         context.fill(CGRect(x: 1, y: 0, width: 1, height: height))
+        // A deterministic noisy strip keeps the full-size panel PNG above 1 MiB.
+        let words = context.data!.assumingMemoryBound(to: UInt32.self)
+        var value: UInt32 = 0x1a2b3c4d
+        for row in 0..<min(height, texturedRows) {
+            for x in 0..<width {
+                value ^= value << 13
+                value ^= value >> 17
+                value ^= value << 5
+                words[row * (context.bytesPerRow / 4) + x] = value
+            }
+        }
         return context.makeImage()!
     }
 
@@ -270,8 +281,9 @@ extension FixtureServer {
         // A native panel is independent of the configured host display.
         server.foldableGuest = true
         for (displayID, width, height) in [(1, 1398, 2034), (7, 2007, 2853)] {
-            let native = frame(width: width, height: height)
+            let native = frame(width: width, height: height, texturedRows: 512)
             let nativeData = NSBitmapImageRep(cgImage: native).representation(using: .png, properties: [:])!
+            precondition(nativeData.count > 1 << 20, "test each native panel with a PNG larger than 1 MiB")
             let source: [String: Any] = ["display_id": displayID, "frontboard_interface_orientation": 1, "currentOrientation": "rot0",
                                          "bounds_pixels": ["width": native.width, "height": native.height]]
             let capture: [String: Any] = ["available": true, "format": "png", "rotation_applied": 0, "resized": false,
@@ -289,6 +301,7 @@ extension FixtureServer {
             let panelPreview = Data(base64Encoded: previewOnly["image"] as! String)!
             let decoded = NSBitmapImageRep(data: panelPreview)!
             precondition(decoded.pixelsWide == width / 3 && decoded.pixelsHigh == height / 3 && previewOnly["path"] == nil)
+            print("Panel fixture \(displayID): \(width)×\(height), \(storedBytes.count) PNG bytes matched")
             for invalid: [String: Any] in [["source_after": ["display_id": displayID + 1]], ["width": width + 1],
                                            ["base64": server.jpeg.base64EncodedString()], ["available": false]] {
                 server.control?.capture = capture.merging(invalid) { _, replacement in replacement }
