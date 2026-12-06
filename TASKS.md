@@ -43,9 +43,16 @@
 
 查找范围包括项目工作树、可读的用户目录、本机临时目录及已挂载的 Recovery 卷。macOS 拒绝列出废纸篓及 Google Drive 本地目录，这两处是否有副本尚未核实。
 
+**2026-12-06 Duo 27.1 实机克隆整机复验（已通过）。** 因既有历史目录均已清理而本机已缓存匹配的 `iPhone19,4` 27.1（`24A94425`）与 `cloudOS 26.4`（`23E5207q`）IPSW，改用本机已验收的 `f7b71109` Debug Bundle（安装至 Launchpad 为 `2.19.0-local.57bd0c27`，保留原默认 Bundle 未变；`vphone-cli` CDHash `6752bc14…`、`vphone-vm` CDHash `fda1beb3…`、包内 `vphoned` SHA-256 `60abf03083ae37e2ad6f751931f7b996c814edf398a516c044dde3d2cb6008ae`）在隔离库 `/Users/kolar/github/vphone-cli/.build/duo-plan-verify` 现场恢复 `duo271-seed`（`standard` 预设、`--no-template`，11/11 全步通过；基线 `device.info`：`iPhone19,4`、iOS `27.1.0` `24A94425`、UDID `0000FE01-3215BF9EC62D3599`、`boot_id=69AD0D8A-928C-49EE-B6F7-0EB7DD9DCBA3`）。停机确认 `lsof` 零句柄后，经 APFS 独立克隆得到 `duo271-noplan`（`Disk.img` inode `425645735 → 425647920`）并移除 `PatchPlan.plist`，复现无补丁计划的 Duo 27.1 虚拟机：
+
+- **缺少计划拒绝更新（`duo271-noplan`）：** 经 Launchpad root helper 运行 `vphone-launchpad-cli cfw update-environment duo271-noplan` 以退出码 `1` 拒绝，输出 `Error: Invalid format: cfw update-environment requires a readable PatchPlan.plist. ... (PatchPlan.plist does not exist.)`。执行前后 `Disk.img`（`ino=425647920, size=64000000000, blocks=39528816, mtime=1796547616, ctime=1796547640`）与全部目录项的 `stat`、以及全部 11 个非磁盘文件（含 `PatchReceipt.plist`）的 SHA-256 逐项一致，`PatchPlan.plist` 仍不存在。前后快照已保留于本工作树 `.build/duo-plan-verify-evidence/noplan-{before,after}.{stat,sha256}`。
+- **同一无计划克隆冷启动（`duo271-noplan`）：** 无窗口冷启动后 `vphoned` 在 7 秒内应答，`device.info` 与 `agent.self_identity` 返回 `iPhone19,4`、iOS `27.1.0`（`24A94425`）、新启动会话 `boot_id=5A3DB4E7-7BA4-4CA9-A83D-64B0A473379F`、`vphoned` `pid=94` 与一致摘要 `60abf030…`；客体 `ps` 确认 `SpringBoard`（`pid=37`）与 `backboardd`（`pid=61`）正常运行，未进入 Device Recovery。
+- **有效计划正对照（`duo271-seed`）：** 保留有效 `PatchPlan.plist` 执行 `cfw update-environment` 返回 `status=0`（`Patch preset: standard (223 patches on)`），随后冷启动 7 秒应答，返回 `iPhone19,4`、iOS `27.1.0`（`24A94425`）与新启动会话 `16A870CE-B021-4F81-B0FB-F436816FFB14`。
+- **清理与边界说明：** 两台临时机均已干净停机（`lsof` 零句柄）并删除磁盘目录。本次复验在现场恢复后移除 `PatchPlan.plist` 的真实 Duo 27.1 克隆上完成；root 所有的 10 月 30 日归档 `~/vphone-cli-archive-20261031/retained-records-and-inputs.tar.gz`（1.3 GiB）未开启，且不再阻塞该缺陷的整机复验。
+
 ### Duo 待办
 
-- [ ] **旧 Duo 27.1 整机复验。** 仍需可读取的匹配机器目录或完整 VM 导出备份。取得后在独立克隆上验证缺少 `PatchPlan.plist` 时更新被拒绝，再冷启动同一克隆并读取客体机型、构建号和启动会话。本轮未执行这两项整机检查。
+- [x] **旧 Duo 27.1 整机复验。** 已使用缓存 `iPhone19,4` 27.1（`24A94425`）+ `cloudOS 26.4` 现场恢复隔离种子并在移除 `PatchPlan.plist` 的独立克隆上完成整机拒绝更新、文件零改动与冷启动验证（另含保留有效计划正对照），临时机已停机清理。
 - [ ] **物理 USB / DFU 恢复验收。** 需可用于恢复的物理测试设备及覆盖擦除操作的明确授权。
 - [ ] **Developer ID 签名与公证。** 最近一次验收记录中，有效的 `Developer ID Application` 签名身份为 0。
 - [ ] **四语手册 Argon 人工签核。** 140 份文档的既有预审早于本次同步。最终人工审阅须覆盖 #1018 和旧 VM 环境更新说明的四语修订。
