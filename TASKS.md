@@ -31,8 +31,21 @@
 
 四个夹具运行前后的 15 个文件相对路径和 SHA-256 逐项一致，均未生成 `Disk.img`。本机原始输出和前后摘要位于 Duo 工作树的 `.build/environment-plan-auth.mQlWRquV/{cli.log,before.sha256,after.sha256}`。本次只验证了 CLI 前置检查。旧 Duo 27.1 整机启动仍未复验，原记录的两个源目录和 Launchpad 配置的 `.build/duo955-272` 库均不存在。
 
+**2026-12-06 旧机副本与备份核对。** 目标是既有的 `iPhone19,4`、iOS 27.1（`24A94425`）系统盘及对应的机器状态。除上述路径外，`.build/duo-formal-76178042/machine` 也已不在原位置。
+
+| 查证位置 | 结果 |
+| --- | --- |
+| `~/.vphone/machines` 与 `~/.vphone/backups` | 三台机器及 `pre-h-reconciliation` 快照的恢复记录均为 27.0.1（`24A446`）。`vm-2607` 与其备份的恢复树均为 `iPhone17,3` 26.1（`23B85`）。 |
+| `~/vphone-duo-m5/export` | 导出目录为空。`run/PROGRESS.md` 记录 `duo-m5-728.tzst` 和对应导入机于 10 月 28 日删除。`run/fold214/f6/export/export.log` 记录曾导出 `duo-m5-fold214.txz`，原路径现无此文件。 |
+| 本机快照与外接介质 | `diskutil apfs listSnapshots /System/Volumes/Data` 返回数据卷无快照。`tmutil destinationinfo` 返回未配置备份目的地。外接 FAT32 卷已使用约 99 MiB，只读检查可访问目录后已卸载，未发现候选。 |
+| 恢复固件与测试夹具 | 已读取缓存 IPSW 的 `BuildManifest.plist`，确认机型为 `iPhone19,4`、构建号为 `24A94425`。旧仓库导入测试目录中的 13 个 `Disk.img` 均为 0 字节。 |
+| `~/vphone-cli-archive-20261031/retained-records-and-inputs.tar.gz` | 文件由 root 所有，普通用户读取返回 `Permission denied`。已请求管理员认证以只读列出成员，尚未取得清单，归档内容待核实。 |
+
+查找范围包括项目工作树、可读的用户目录、本机临时目录及已挂载的 Recovery 卷。macOS 拒绝列出废纸篓及 Google Drive 本地目录，这两处是否有副本尚未核实。
+
 ### Duo 待办
 
+- [ ] **旧 Duo 27.1 整机复验。** 仍需可读取的匹配机器目录或完整 VM 导出备份。取得后在独立克隆上验证缺少 `PatchPlan.plist` 时更新被拒绝，再冷启动同一克隆并读取客体机型、构建号和启动会话。本轮未执行这两项整机检查。
 - [ ] **物理 USB / DFU 恢复验收。** 需可用于恢复的物理测试设备及覆盖擦除操作的明确授权。
 - [ ] **Developer ID 签名与公证。** 最近一次验收记录中，有效的 `Developer ID Application` 签名身份为 0。
 - [ ] **四语手册 Argon 人工签核。** 140 份文档的既有预审早于本次同步。最终人工审阅须覆盖 #1018 和旧 VM 环境更新说明的四语修订。
