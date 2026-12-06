@@ -26,6 +26,8 @@ Launchpad の各マシンは、インストールされた 1 つの `VPhone.bund
    vphone-launchpad-cli vm set-bundle research-01 2.4.0-local.1a2b3c4d --update-environment
    ```
 
+   環境の更新には、この仮想マシン用に記録された `PatchPlan.plist` が必要です。ファイルがない場合や読み取れない場合は、`Disk.img` を開く前に更新が停止します。この仮想マシンのバックアップから対応するプランを復元してから、再試行してください。
+
 4. マシンを起動して確認します。
 
    ```sh

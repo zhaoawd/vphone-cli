@@ -26,6 +26,8 @@ Each Launchpad machine runs with one installed `VPhone.bundle` version, its Core
    vphone-launchpad-cli vm set-bundle research-01 2.4.0-local.1a2b3c4d --update-environment
    ```
 
+   The environment update needs the `PatchPlan.plist` recorded for this VM. If it is missing or unreadable, the update stops before opening `Disk.img`. Restore the matching plan from a backup of this VM before retrying.
+
 4. Start the machine and check it:
 
    ```sh

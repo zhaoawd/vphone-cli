@@ -455,6 +455,10 @@ struct VPhoneCustomFirmwareUpdateEnvironmentCommand: ParsableCommand {
         backup or the dyld undo log if the owner has turned it off. Records the
         guest half of the patch receipt (PatchReceipt.plist) on success.
 
+        This update requires the VM's recorded PatchPlan.plist. If it is
+        missing or unreadable, the update stops before opening the disk.
+        Restore the matching plan from a backup of this VM before retrying.
+
         A dyld-cache patch on a VM installed before the undo log existed cannot
         be reverted and is reported and left in place. The cryptex copy and the
         GPU bundle are skipped (they need the restore tree; an installed guest

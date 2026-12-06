@@ -302,6 +302,7 @@ jobs:
             -only-testing:FirmwarePatcherTests/TrustCacheTests \
             -only-testing:FirmwarePatcherTests/FirmwareManifestSelectionTests \
             -only-testing:FirmwarePatcherTests/FirmwarePatchDriftTests \
+            -only-testing:FirmwarePatcherTests/VPhoneVirtualMachinePatchPlanTests \
             -only-testing:FirmwarePatcherTests/DyldSharedCacheQuartzCoreUnrotatedFramebufferTests \
             -only-testing:FirmwarePatcherTests/CustomFirmwareDriverKitTests \
             -only-testing:FirmwarePatcherTests/CustomFirmwareRemotePairingTests \

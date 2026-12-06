@@ -26,6 +26,8 @@ Launchpad의 각 머신은 설치된 `VPhone.bundle` 버전 하나, 즉 코어 �
    vphone-launchpad-cli vm set-bundle research-01 2.4.0-local.1a2b3c4d --update-environment
    ```
 
+   환경을 업데이트하려면 이 가상 머신에 기록된 `PatchPlan.plist`가 필요합니다. 파일이 없거나 읽을 수 없으면 `Disk.img`를 열기 전에 업데이트가 중단됩니다. 이 가상 머신의 백업에서 해당 패치 계획을 복원한 뒤 다시 시도하세요.
+
 4. 머신을 시작하고 확인합니다.
 
    ```sh

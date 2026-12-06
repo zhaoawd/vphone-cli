@@ -12,11 +12,19 @@
 - **#1019 文件模式。** `git diff --raw --no-abbrev 1aeddf37 9ce049e0 -- VPhoneDaemon/Tests` 显示 6 个脚本均从 `100644` 改为 `100755`，各自的 Git blob ID 与合入前一致。6 个脚本均通过可执行位检查及 `zsh -n`。
 - **CI 与宿主回归。** 方法目录检查移到 Bundle 构建前。已解析工作流，确认目录检查、自检和 HTTP 夹具各调用一次。在 `VPhoneDaemon/Tests/` 下运行 `zsh run-methods-tests.sh`（219 个方法，0 失败）、`zsh run-methods-tests.sh --self-test`（44/44）、`./run-methods-live-stub-tests.sh`（145/145）、`./run-process-output-tests.sh` 和 `./run-process-pipe-tests.sh`，全部通过。`git diff --check` 通过。本轮未构建完整 Bundle，未运行整机恢复或客体测试。
 
+### 旧 VM 缺少补丁计划时的环境更新
+
+旧 Duo 27.1 克隆曾在 `cfw update-environment` 读取不到补丁计划后应用全部客体补丁，随后 SpringBoard 崩溃并进入恢复模式。安装器实际读取的文件名为 `PatchPlan.plist`。现在环境更新先从虚拟机目录读取并解码该文件。缺失、读取失败或解码失败时，命令在打开 `Disk.img` 和写入收据之前退出，并提示从该虚拟机对应的备份恢复计划。
+
+宿主回归 `VPhoneVirtualMachinePatchPlanTests` 使用临时目录。修复前三种无效输入均返回空计划，未触发预期错误。修复后这三项均被拒绝，合法空选择和非空选择均可读取。5 个参数化用例通过，已加入 CI 的 `FirmwarePatcherTests`。本轮未在旧克隆上执行需要管理员权限的更新或启动验证。
+
+复验命令为 `xcodebuild -workspace VPhone.xcworkspace -scheme FirmwarePatcherTests -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/XcodeBundle -only-testing:FirmwarePatcherTests/VPhoneVirtualMachinePatchPlanTests test`。标准 `VPhone` Debug Bundle 构建通过，`codesign --verify --deep --strict` 通过，包内 CLI 的 `cfw update-environment --help` 已显示对补丁计划的要求。
+
 ### Duo 待办
 
 - [ ] **物理 USB / DFU 恢复验收。** 需可用于恢复的物理测试设备及覆盖擦除操作的明确授权。
 - [ ] **Developer ID 签名与公证。** 最近一次验收记录中，有效的 `Developer ID Application` 签名身份为 0。
-- [ ] **四语手册 Argon 人工签核。** 140 份文档的既有预审早于本次同步。最终人工审阅须覆盖已合入的 #1018 四语修订。
+- [ ] **四语手册 Argon 人工签核。** 140 份文档的既有预审早于本次同步。最终人工审阅须覆盖 #1018 和旧 VM 环境更新说明的四语修订。
 
 隔离 Duo 描述文件热重载、iPad 输入与窗口行为、SE 3 / iOS 18、cloudOS 18 和 26 临时恢复均已有验收记录，受测构建为 `f7a2ed15`。下方各日期保留当时的执行记录。[独立环境验收与手册预审](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#2026-12-06-独立环境补齐与四语手册预审验收)
 
@@ -42,7 +50,7 @@
   - [x] `processes.spawn`：`ps -p 1 -o pid,comm` 返回 `exit_code=0`（`/bin/ps`）；在 rootless `/var/jb` 无 `launchctl` 客体正确返回 `unavailable`；在 RootHide 克隆（`.jbroot-000114514191980C`）成功解析并执行 `.jbroot-000114514191980C/bin/launchctl list`（`exit_code=0`, 23,269 字节，含 `com.apple.SpringBoard`）；已移除的 `log` 返回 `invalid_param`（`executable must be one of launchctl, ps`）。
   - [x] `vm config --network tunnel --intercept socks5://127.0.0.1:1080 --intercept-udp --intercept-dns 1.1.1.1` 与 `vm info` / `vm info --json`：正确写入并回显 `interceptUDP:true`、`interceptDNS:"1.1.1.1"`。
   - [x] GUI `Device > Right Click Presses Home`（中文菜单 `设备 > 右键点击按下主屏幕按钮`）：实机窗口菜单开关往返 `off → ✓ → off`，持久化键 `com.vphone.bundle` / `rightClickSendsHome` 复原为 `0`。
-  - 注：实测同时记录一条既有运维约束——无 `patch-plan.plist` 的旧 Duo 27.1 克隆若直接执行 `cfw update-environment` 会走 `No patch plan recorded; applying every guest patch` 触发 `SpringBoard` 启动崩溃转入 Device Recovery；通过绑定 Bundle 启动让 `vphone-vm` 热更新 `vphoned` 可正常引导。
+  - 在受测构建 `f7a2ed15` 上，缺少 `PatchPlan.plist` 的旧 Duo 27.1 克隆运行 `cfw update-environment` 时输出 `No patch plan recorded; applying every guest patch`。随后 SpringBoard 启动崩溃，客体进入 Device Recovery。同轮记录中，通过绑定的 Bundle 启动并由 `vphone-vm` 热更新 `vphoned` 时，客体正常引导。
 - **已完成 Phase 5.4 清理**：已移除 7 个已合入旧分支（`codex/case1-standard-display-binding`、`feat/guest-self-identity`、`codex/duo-local-20261119` 及 4 个 `ahead=0` 旧 `codex/duo-*` 分支）、4 个旧工作树及正式工作树内 2 个未跟踪诊断脚本（`HostSpotlightProbe.swift`、`record-launch-snapshot.zsh`），根工作树已切回干净 `main`（`ee2d6450`）。
 
 ## 2026-12-05 整体进度
