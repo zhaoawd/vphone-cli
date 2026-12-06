@@ -14,14 +14,16 @@
   - `VPhone` Debug Bundle 构建通过并自动通过 `ValidateBundle.sh` 与 `codesign --verify --deep --strict`（验收树 `07090c3f` `VPhoneBuildHash` 无 `-dirty`）；`VPhoneLaunchpad` Debug（`CODE_SIGNING_ALLOWED=NO`）构建通过。
   - 单元测试与脚本全绿：`VPhoneCoreKitTests`（938/938，82 suites）、`VPhoneSignTests`（39/39，4 suites）、Launchpad 5 组（`IPSWCache`/`Templates` 13 组/`Control`/`BundleNames`/`MachineProductType`）、`run-bootstrap-packages-status-tests.sh`（11/11）、`run-automation-screenshot-tests.zsh`、`run-accessibility-settings-tests.sh`（90.91%）、`run-element-tests.sh`（99.53%）、`run-hierarchy-tests.sh`（99.49%）、`run-element-tap-tests.sh`（31 几何 + 249 API）、`run-autophone-shell-tests.zsh`、`run-rpc-compatibility-tests.zsh`（38/38）、`run-logic-tests.sh`（1438/1438）、`run-point-geometry-tests.sh`、`run-methods-tests.sh`（219 方法，0 失败）及 `--self-test`（44/44）、`run-methods-live-stub-tests.sh`（145/145）、`run-result-schema-check.sh`（0 漂移）、`run-standalone-build-tests.zsh`（iOS 独立 `vphoned` 链接通过）。
   - 仓库卫生：`git ls-files '*.py'` 为空；四语 `Documents/{en,zh,ja,ko}` 目录树 1:1 对称（各 35 文件）；两份 `Localizable.xcstrings` JSON 合法。
-- **待执行 Phase 5.2 隔离 Duo 实机抽测**：
-  - [ ] `accessibility.get` / `accessibility.set`（`reduce_motion` 切换复原、`text_size` 往返）。
-  - [ ] 外屏 + 内屏 `accessibility.tree`（平面与 `nested:true` 含 `path`）、`ui.element_at`、`ui.tap_element`、`ui.element.{attributes,focus,activate,set_value}` 及主屏幕/锁屏 SpringBoard 查询。
-  - [ ] `agent.self_identity` 实机回读与当前 `vphoned` SHA-256 / `boot_id` / `pid` 核对。
-  - [ ] `apps.open_url`（无 `bundle_id` 的 `shell.exec` `uiopen --url` 回归；带 `bundle_id: "com.apple.mobilesafari"` 确认 iOS 27.1 `isPromptExempt` 免弹窗返回 `"URL launched"`；第三方 App `approve:false/true`）。
-  - [ ] `processes.spawn`（`ps` + RootHide 客体 `launchctl`）。
-  - [ ] `vm config --intercept ... --intercept-udp --intercept-dns 1.1.1.1` 与 `vm info`。
-  - [ ] GUI `Device > Right Click Presses Home` 开/关切换。
+- **已完成 Phase 5.2 隔离 Duo 实机抽测**（构建 `f7a2ed15` 装入本机 Launchpad `2.19.0-local.59ffb36c`，`vphone-vm` CDHash `fda1beb3…`，客体 `vphoned` SHA-256 `ff4d5b1a519f4d3bad61aca8ccb3018f713a98f82f195b1a5a4bd95dbbb964e1`；隔离 APFS 克隆自停机源 `.build/ax-duo-1205/duo` 与 `.build/duo-roothide-988-76178042/machine`，受测机型 `iPhone19,4` iOS 27.1.0 `24A94425`，停机无残留句柄并已清理临时克隆）：
+  - [x] `accessibility.get` / `accessibility.set`：`unavailable=[]`，`reduce_motion`（`false → true → false`）与 `text_size`（`"l" → "xl" → "l"`）写入、回读与复原均通过。
+  - [x] 外屏 + 内屏双屏 AX 与 `ui.element.*`：锁屏与主屏 SpringBoard（`pid=37`）平面（20 图标）/ 嵌套（`nested:true` 含 `path`）`accessibility.tree` 通过；外屏（`display_id=1`, `466×678`）验证 `ui.element_at (233, 578)`、`ui.element.{attributes,focus}`、`ui.tap_element` 打开 Settings（`pid=572`）、`ui.element.set_value` 按 `path` 写入 `UISearchBarTextField="About"` 及 `ui.element.activate` 激活 `com.apple.settings.general`；展开内屏（`display.posture open`, `display_id=7`, `951×669`）验证平面/嵌套 `accessibility.tree`、`ui.element_at (603.5, 329.7)` 命中右栏 `com.apple.settings.general.about`、`ui.element.attributes` 与 `ui.tap_element` 全通过。
+  - [x] `agent.self_identity`：实机回读 `binary_sha256=ff4d5b1a…`、`boot_id=C5B56CB4-A6E2-4040-BD3C-7411A39B0213`、`pid=270`，与包内 `vphoned` 及 `device.info` 逐项一致。
+  - [x] `apps.open_url`：无 `bundle_id` 的 `shell.exec` `uiopen --url https://example.com` 返回 `exit_code=0`；`bundle_id="com.apple.mobilesafari"` 在 iOS 27.1 上 `isPromptExempt` 免弹窗直接返回 `"URL launched"`；第三方 App `com.autophone.foodorderingdemo.v2` 默认（未传 `approve`）返回 `"You must tap Open on the phone"`，传 `"approve":true` 直接返回 `"URL launched"` 并切至前台（`pid=393, verified=true`）。
+  - [x] `processes.spawn`：`ps -p 1 -o pid,comm` 返回 `exit_code=0`（`/bin/ps`）；在 rootless `/var/jb` 无 `launchctl` 客体正确返回 `unavailable`；在 RootHide 克隆（`.jbroot-000114514191980C`）成功解析并执行 `.jbroot-000114514191980C/bin/launchctl list`（`exit_code=0`, 23,269 字节，含 `com.apple.SpringBoard`）；已移除的 `log` 返回 `invalid_param`（`executable must be one of launchctl, ps`）。
+  - [x] `vm config --network tunnel --intercept socks5://127.0.0.1:1080 --intercept-udp --intercept-dns 1.1.1.1` 与 `vm info` / `vm info --json`：正确写入并回显 `interceptUDP:true`、`interceptDNS:"1.1.1.1"`。
+  - [x] GUI `Device > Right Click Presses Home`（中文菜单 `设备 > 右键点击按下主屏幕按钮`）：实机窗口菜单开关往返 `off → ✓ → off`，持久化键 `com.vphone.bundle` / `rightClickSendsHome` 复原为 `0`。
+  - 注：实测同时记录一条既有运维约束——无 `patch-plan.plist` 的旧 Duo 27.1 克隆若直接执行 `cfw update-environment` 会走 `No patch plan recorded; applying every guest patch` 触发 `SpringBoard` 启动崩溃转入 Device Recovery；通过绑定 Bundle 启动让 `vphone-vm` 热更新 `vphoned` 可正常引导。
+- **已完成 Phase 5.4 清理**：已移除 7 个已合入旧分支（`codex/case1-standard-display-binding`、`feat/guest-self-identity`、`codex/duo-local-20261119` 及 4 个 `ahead=0` 旧 `codex/duo-*` 分支）、4 个旧工作树及正式工作树内 2 个未跟踪诊断脚本（`HostSpotlightProbe.swift`、`record-launch-snapshot.zsh`），根工作树已切回干净 `main`（`ee2d6450`）。
 
 ## 2026-12-05 整体进度
 
