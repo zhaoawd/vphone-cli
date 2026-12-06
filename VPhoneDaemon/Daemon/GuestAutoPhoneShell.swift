@@ -23,7 +23,7 @@ enum GuestAutoPhoneShell {
     }
 
     private enum Operation: Sendable {
-        case uid, boot, identity, time, prepareInbox
+        case uid, boot, identity, time, prepareInbox, processCommands
         case preference(String), removeIPA(String), open(Target)
     }
 
@@ -68,6 +68,7 @@ enum GuestAutoPhoneShell {
         _ params: [String: Any], mediaRoot: String = "/private/var/mobile/Media",
         preferencesRoot: String = "/var/mobile/Library/Preferences",
         bootSession: @escaping @Sendable () -> String?,
+        processes: @escaping @Sendable () throws -> [[String: Any]],
         open: @escaping @Sendable (Target) throws -> Void
     ) throws -> [String: Any] {
         guard let command = params["cmd"] as? String, !command.isEmpty, command.utf8.count <= 8192,
@@ -87,7 +88,7 @@ enum GuestAutoPhoneShell {
             let reply: Result
             do {
                 let output = try perform(operation, mediaRoot: mediaRoot, preferencesRoot: preferencesRoot,
-                                         bootSession: bootSession, open: open)
+                                         bootSession: bootSession, processes: processes, open: open)
                 reply = Result(stdout: output)
             } catch {
                 reply = Result(stderr: String(describing: error), code: 1)
@@ -103,6 +104,7 @@ enum GuestAutoPhoneShell {
         let inbox = GuestAutoPhonePackageInbox.path
         switch text {
         case "id -u": return .uid
+        case "ps -A -o pid=,comm=": return .processCommands
         case "sysctl -n kern.bootsessionuuid", "/var/jb/usr/sbin/sysctl -n kern.bootsessionuuid": return .boot
         case timeRequest: return .time
         case identityRequest: return .identity
@@ -162,9 +164,28 @@ enum GuestAutoPhoneShell {
 
     private static func perform(
         _ op: Operation, mediaRoot: String, preferencesRoot: String,
-        bootSession: () -> String?, open: (Target) throws -> Void
+        bootSession: () -> String?, processes: () throws -> [[String: Any]], open: (Target) throws -> Void
     ) throws -> String {
         switch op {
+        case .processCommands:
+            let rows = try processes()
+            guard !rows.isEmpty else { throw POSIXError(.ENODATA) }
+            var output = ""
+            var length = 0
+            for row in rows {
+                guard let pid = row["pid"] as? Int, pid >= 0, let path = row["executable"] as? String,
+                      let name = row["name"] as? String else { throw POSIXError(.EINVAL) }
+                // p_comm may be truncated. Prefer the executable path when available.
+                guard !path.isEmpty || name.utf8.count < Int(MAXCOMLEN) else { throw POSIXError(.ENODATA) }
+                let command = path.isEmpty ? name : path
+                guard !command.isEmpty, command.rangeOfCharacter(from: .controlCharacters) == nil
+                else { throw POSIXError(.EINVAL) }
+                let line = "\(pid) \(command)\n"
+                length += line.utf8.count
+                guard length <= GuestProcessSpawnPolicy.outputLimit else { throw POSIXError(.EOVERFLOW) }
+                output += line
+            }
+            return output
         case .uid: return "\(geteuid())\n"
         case .boot:
             guard let id = bootSession(), UUID(uuidString: id) != nil else { throw POSIXError(.ENODATA) }

@@ -223,7 +223,11 @@ enum GuestAPI {
                 throw GuestAPIError.unavailable("AutoPhone shell operations require an iOS guest")
             }
             return try GuestAutoPhoneShell.execute(
-                params, bootSession: GuestMobileGestaltCache.bootSession, open: { try $0.open(using: executeCore) })
+                params, bootSession: GuestMobileGestaltCache.bootSession, processes: {
+                    guard let rows = try listProcesses(filter: nil)["processes"] as? [[String: Any]]
+                    else { throw POSIXError(.ENODATA) }
+                    return rows
+                }, open: { try $0.open(using: executeCore) })
         case .appsList:
             let filter = params["filter"] as? String ?? "all"
             let apps = try listedApps()

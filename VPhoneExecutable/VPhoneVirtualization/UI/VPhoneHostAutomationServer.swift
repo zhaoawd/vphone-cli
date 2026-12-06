@@ -988,8 +988,9 @@ class VPhoneHostAutomationServer {
         var accumulated = Data()
 
         while accumulated.count < maximumRequestLength {
-            let n = read(fd, &buffer, buffer.count)
-            guard n > 0 else { break }
+            let n = read(fd, &buffer, min(buffer.count, maximumRequestLength - accumulated.count))
+            if n < 0, errno == EINTR { continue }
+            guard n > 0 else { return nil }
             accumulated.append(contentsOf: buffer[..<n])
             if buffer[..<n].contains(0x0A) {
                 break
@@ -1000,8 +1001,7 @@ class VPhoneHostAutomationServer {
             guard let line = String(data: accumulated[..<nlRange], encoding: .utf8) else { return nil }
             return (line, Data(accumulated[accumulated.index(after: nlRange)...]))
         }
-        guard !accumulated.isEmpty, let line = String(data: accumulated, encoding: .utf8) else { return nil }
-        return (line, Data())
+        return nil
     }
 
     // MARK: - Interactive Shell

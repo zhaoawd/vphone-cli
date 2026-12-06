@@ -8,11 +8,15 @@ import os
     static let boot = "75168009-65D1-4C23-B90E-AC963DD926B4"
 
     static func dispatch(_ method: String, _ params: [String: Any], root: URL,
+                         processes: @escaping @Sendable () throws -> [[String: Any]] = {
+                             [["pid": 42, "name": "example-long-na", "executable": "/usr/bin/example-long-name"],
+                              ["pid": 1, "name": "launchd", "executable": ""]]
+                         },
                          open: @escaping @Sendable (GuestAutoPhoneShell.Target) throws -> Void) throws -> [String: Any] {
         let area = GuestMethodArea.make(CoreMethod.self) { method, params in
             precondition(method == .shellExec)
             return try GuestAutoPhoneShell.execute(params, mediaRoot: root.path, preferencesRoot: root.path,
-                                                  bootSession: { boot }, open: open)
+                                                  bootSession: { boot }, processes: processes, open: open)
         }
         return try GuestMethodArea.dispatch([area], method: method, params: params)
     }
@@ -75,6 +79,20 @@ import os
         }
         func expect(_ value: Bool, _ label: String) { precondition(value, label) }
         try expect(out("id -u") == "\(geteuid())\n", "doctor UID")
+        let processQuery = "ps -A -o pid=,comm="
+        try expect(out(processQuery) == "42 /usr/bin/example-long-name\n1 launchd\n", "Rig process query")
+        let invalidInventories: [@Sendable () throws -> [[String: Any]]] = [
+            { [] }, { [["pid": 3]] }, { [["pid": 1, "name": "ok\n12 other", "executable": ""]] },
+            { [["pid": 1, "name": String(repeating: "x", count: Int(MAXCOMLEN)), "executable": ""]] },
+            { [["pid": 1, "name": "p", "executable": "/" + String(repeating: "a", count: GuestProcessSpawnPolicy.outputLimit)]] },
+        ]
+        for inventory in invalidInventories {
+            let result = try dispatch("shell.exec", ["cmd": processQuery], root: root, processes: inventory) { _ in
+                preconditionFailure("unexpected launch")
+            }
+            expect(result["exit_code"] as? Int == 1 && result["stdout"] as? String == "", "incomplete inventory refused")
+        }
+        rejected("shell.exec", ["cmd": processQuery + "; id -u"], code: "unavailable")
         try expect(out("/var/jb/usr/sbin/sysctl -n kern.bootsessionuuid") == boot + "\n", "boot session")
         // Normalized SHA-256 of _GUEST_TIME_CONTEXT and GUEST_PROCESS in
         // autophone-internal@9c39f34f9. Their text is part of the wire protocol.
@@ -177,6 +195,6 @@ import os
         _ = try out("id -u")
         release.signal()
         expect(done.wait(timeout: .now() + 1) == .success, "operation completed once")
-        print("AutoPhone shell RPC wire, identity, clock, preferences, app requests, package inbox, refusals and deadline checks passed")
+        print("AutoPhone shell RPC wire, identity, clock, process inventory, preferences, app requests, package inbox, refusals and deadline checks passed")
     }
 }

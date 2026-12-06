@@ -14,19 +14,37 @@ extension FixtureServer {
     }
 
     private func respond(to line: String) async -> Data {
+        dispatchedSocketRequests += 1
         guard line == #"{"t":"large-reply"}"# else {
             return Self.reply(ok: false, error: "unknown fixture request")
         }
         return Self.reply(ok: true, result: ["content": String(repeating: "x", count: 1 << 20)])
     }
 
-    nonisolated func exchange(_ input: String) throws -> Data {
+    enum ClientAction { case readReply, expireInput, endInput, disconnectDuringReply }
+
+    nonisolated func exchange(_ input: String, _ action: ClientAction = .readReply) throws -> Data {
         var fds: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         let client = FileHandle(fileDescriptor: fds[0], closeOnDealloc: true)
         let serverFD = fds[1]
+        precondition(fcntl(serverFD, F_SETNOSIGPIPE, 1) != -1)
+        if action == .expireInput {
+            var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
+            precondition(setsockopt(serverFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout))) == 0)
+        }
+        if action == .disconnectDuringReply {
+            var size: Int32 = 4096
+            precondition(setsockopt(serverFD, SOL_SOCKET, SO_SNDBUF, &size, socklen_t(MemoryLayout.size(ofValue: size))) == 0)
+        }
         Self.clientQueue.async { Self.serveClient(serverFD, controller: self) }
         try client.write(contentsOf: Data(input.utf8))
+        if action == .endInput { precondition(shutdown(client.fileDescriptor, SHUT_WR) == 0) }
+        if action == .disconnectDuringReply {
+            let prefix = try client.read(upToCount: 32) ?? Data()
+            try client.close()
+            return prefix
+        }
         return try client.readToEnd() ?? Data()
     }
 }
@@ -79,6 +97,17 @@ extension FixtureServer {
             return try JSONSerialization.jsonObject(with: data) as! [String: Any]
         }
         try await Task.detached {
+            let unfinished = #"{"t":"large-reply"}"#
+            let expired = try server.exchange(unfinished, .expireInput)
+            precondition(expired.isEmpty, "read timeout must discard an unfinished request")
+            let disconnected = try server.exchange(unfinished, .endInput)
+            precondition(disconnected.isEmpty, "EOF before the newline must discard the request")
+            let discardedCount = await server.dispatchedSocketRequests
+            precondition(discardedCount == 0, "an incomplete frame must not dispatch an operation")
+            let complete = try server.exchange(unfinished + "\n", .endInput)
+            precondition(complete.count > 1 << 20, "a complete request survives a write-side half-close")
+            let prefix = try server.exchange(unfinished + "\n", .disconnectDuringReply)
+            precondition(!prefix.isEmpty && prefix.first == 0x7B, "disconnect after receiving the start of the reply")
             let large = try server.exchange("{\"t\":\"large-reply\"}\n")
             precondition(large.count > 1 << 20 && large.last == 0x0a)
             let reply = try JSONSerialization.jsonObject(with: large) as! [String: Any]
@@ -89,6 +118,7 @@ extension FixtureServer {
             let terminal = try server.exchange("{\"t\":\"shell\"}\nfixture input\n")
             precondition(terminal == Data("fixture input\n".utf8))
         }.value
+        precondition(server.dispatchedSocketRequests == 3, "each complete ordinary request dispatched exactly once")
         let caps = try await response(["t": "capabilities"])
         let commands = caps["commands"] as! [String: Bool]
         precondition(caps["protocol"] as? String == "upstream_v1" && commands["screenshot"] == true)

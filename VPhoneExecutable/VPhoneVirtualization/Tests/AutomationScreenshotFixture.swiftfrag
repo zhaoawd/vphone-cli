@@ -57,6 +57,7 @@ import ImageIO
 }
 
 @MainActor final class FixtureServer {
+    var dispatchedSocketRequests = 0
     var cameraServer: FixtureControl?
     var foldableGuest = false
     static let compactScale = 3
