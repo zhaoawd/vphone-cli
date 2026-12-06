@@ -50,6 +50,7 @@ vphone-cli vm network <name> --link up     # plug it back in
 
 ## 另请参阅
 
+- [可选客户机 SOCKS5 服务器](../../../Addons/SOCKS5/README.md)：通过 NAT 客户机转发 TCP 连接和 UDP 数据报
 - [隧道模式](tunnel.md)：Mac 使用 VPN 或代理 App 时
 - [MAC 与 IP 地址](addresses.md)：保存的 MAC 地址、旧 MAC 地址占用的租约、固定地址
 - [端口转发](port-forwarding.md)：把 Mac 上的端口转发到客户机

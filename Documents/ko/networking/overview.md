@@ -50,6 +50,7 @@ vphone-cli vm network <name> --link up     # plug it back in
 
 ## 함께 보기
 
+- [선택 사항 게스트 SOCKS5 서버](../../../Addons/SOCKS5/README.md): NAT 게스트를 통한 TCP 연결과 UDP 데이터그램
 - [터널 모드](tunnel.md): VPN이나 프록시 앱을 사용하는 Mac
 - [MAC 및 IP 주소](addresses.md): 저장된 MAC, 이전 MAC이 차지한 임대, 고정 주소
 - [포트 포워딩](port-forwarding.md): Mac의 포트를 게스트로 전달하기

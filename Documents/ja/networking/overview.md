@@ -50,6 +50,7 @@ vphone-cli vm network <name> --link up     # plug it back in
 
 ## 関連項目
 
+- [オプションのゲスト SOCKS5 サーバー](../../../Addons/SOCKS5/README.md)：NAT ゲスト経由での TCP 接続と UDP データグラム
 - [トンネルモード](tunnel.md)：VPN やプロキシアプリを使っている Mac
 - [MAC アドレスと IP アドレス](addresses.md)：保存された MAC、古い MAC が保持するリース、固定アドレス
 - [ポート転送](port-forwarding.md)：Mac のポートをゲストに転送する
