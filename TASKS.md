@@ -1,5 +1,25 @@
 # Duo M5 当前任务
 
+## 2026-12-06 当前待办
+
+### main 同步状态
+
+本地 `main` 已从 `ee2d6450` 快进至 `upstream/main` 的 `7b60519b`。Duo 合并提交 `9ce049e0` 的两个父提交为原 Duo `1aeddf37` 和上游 `7b60519b`。`git merge-base --is-ancestor upstream/main 9ce049e0` 通过。本次仅更新本地分支。
+
+### #1018 和 #1019 验证结果
+
+- **#1018 四语手册与 KDK 说明。** `git diff --exit-code main 9ce049e0 -- Documents/{en,zh,ja,ko}/{launchpad/launchpad-cli,machines/package-environment}.md` 通过，8 页均与上游一致，相对链接目标均存在。KDK 笔记已按 Duo 修订。对照第一父提交，`VPhoneLaunchpadBundleStore.swift` 内容一致，`minimumBundleComponents` 仍为 `(2, 18, 0)`。
+- **#1019 文件模式。** `git diff --raw --no-abbrev 1aeddf37 9ce049e0 -- VPhoneDaemon/Tests` 显示 6 个脚本均从 `100644` 改为 `100755`，各自的 Git blob ID 与合入前一致。6 个脚本均通过可执行位检查及 `zsh -n`。
+- **CI 与宿主回归。** 方法目录检查移到 Bundle 构建前。已解析工作流，确认目录检查、自检和 HTTP 夹具各调用一次。在 `VPhoneDaemon/Tests/` 下运行 `zsh run-methods-tests.sh`（219 个方法，0 失败）、`zsh run-methods-tests.sh --self-test`（44/44）、`./run-methods-live-stub-tests.sh`（145/145）、`./run-process-output-tests.sh` 和 `./run-process-pipe-tests.sh`，全部通过。`git diff --check` 通过。本轮未构建完整 Bundle，未运行整机恢复或客体测试。
+
+### Duo 待办
+
+- [ ] **物理 USB / DFU 恢复验收。** 需可用于恢复的物理测试设备及覆盖擦除操作的明确授权。
+- [ ] **Developer ID 签名与公证。** 最近一次验收记录中，有效的 `Developer ID Application` 签名身份为 0。
+- [ ] **四语手册 Argon 人工签核。** 140 份文档的既有预审早于本次同步。最终人工审阅须覆盖已合入的 #1018 四语修订。
+
+隔离 Duo 描述文件热重载、iPad 输入与窗口行为、SE 3 / iOS 18、cloudOS 18 和 26 临时恢复均已有验收记录，受测构建为 `f7a2ed15`。下方各日期保留当时的执行记录。[独立环境验收与手册预审](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#2026-12-06-独立环境补齐与四语手册预审验收)
+
 ## 2026-12-06 上游 `main`（`ee2d6450`）全量同步与历史对齐
 
 正式 Duo 分支 `duo-integration-20261030` 已完成上游 `main`（`ee2d6450`）全量逐 PR 移植与双父历史对齐合并提交（`21789cae`，`git merge-base duo-integration-20261030 main` = `ee2d6450`），在保留全部 Duo 双屏、RootHide、`agent.self_identity` 与纯 Swift 约束的前提下补齐 Phase 0 及 11 个新增 PR：
@@ -36,7 +56,7 @@
 | AutoPhone | 隔离 Duo 已完成无密码锁屏/解锁、专用应用卸载与首页 20 元素读取、`guest_axruntime` 通用辅助功能（宿主 259 + 整机 1）、Rig 就绪、点餐页安全区修正（`1ace092` / `4124d1b85`）、点餐 UI 回归 R1/R7–R33（28/28）与 R4–R6 录制复跑（3/3）、R4 标题日常回归与 D0 可重复冷启动采集，以及用户确认的 D0 外屏首页布局基线 v1（`5d09ee9c9`，2,821,860 受检像素 0 差异）与日常视觉回归（含单像素负对照）。`vphone` 侧 `shell.exec` / `apps.open_url` URL 调度与无处理程序拒绝已完成；百度路线与高德取餐页的业务 E2E 归属 `autophone-internal`，不作为本仓库待办。[通用 AX](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#通用-guest_axruntime-整机验收) · [点餐 UI 回归](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#2026-12-05-点餐滚动视图与确认拒绝验证) · [日常视觉回归](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md#duo-外屏首页日常视觉回归) |
 | 已有环境验收 | Release `6b272515` 已通过 WDA 三个铰链角度的双路回读、Spotlight 三种焦点状态、GUI 与无窗口退出清理。Linux 生产调度函数在只读 SSHFS 上完成 15 轮、126 个合成任务，映射均已释放。[Release 复验](Research/Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#正式-release-6b272515-的整机复验) · [Linux 并发回归](Research/Integration/duo_m5_20261030/CACHE_LIFECYCLE_20261115.md#2026-11-28-正式-duo-的-linux-调度器并发回归) |
 
-### 当前待办
+### 截至上游 `ee2d6450` 的验收记录
 
 - [x] **折叠显示。** Safari 默认原生快照的 18 次开合、面板与唤醒回归、Debug Bundle 构建及组件一致性核对均已完成。
 - [x] **#957/#968 已安装 Duo 构建。** `3b7d25e2` 的物理 ELF、计算器 Mach-O core 与逐线程保存的寄存器已从文件复核。另在本地测试页的渲染进程中采到 1 个运行中线程，LLDB 的线程 ID、PC、SP、LR 均与转储元数据一致。转储前已暂停的 VM 保持暂停，恢复后客体在同一启动会话继续运行。
