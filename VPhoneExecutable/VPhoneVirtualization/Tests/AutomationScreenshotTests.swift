@@ -2,7 +2,7 @@ private typealias VPhoneHostAutomationServer = FixtureServer
 
 extension FixtureServer {
     private nonisolated static let maximumRequestLength = 1 << 20
-    private nonisolated static let clientQueue = DispatchQueue(label: "socket-fixture")
+    private nonisolated static let clientQueue = DispatchQueue(label: "socket-fixture", attributes: .concurrent)
 
     // Substitute only the terminal and the RPC response. The server reads,
     // dispatches, writes and closes the socket using its production methods.
@@ -14,6 +14,16 @@ extension FixtureServer {
     }
 
     private func respond(to line: String) async -> Data {
+        if let data = line.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["t"] as? String == "rpc", object["method"] as? String == "shell.exec" {
+            let params = object["params"] as? [String: Any] ?? [:]
+            let requestID = params["request_id"] as? String ?? ""
+            if params["cmd"] as? String == "sleep 30" {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            return Self.reply(ok: true, result: ["request_id": requestID])
+        }
         dispatchedSocketRequests += 1
         guard line == #"{"t":"large-reply"}"# else {
             return Self.reply(ok: false, error: "unknown fixture request")
@@ -21,7 +31,7 @@ extension FixtureServer {
         return Self.reply(ok: true, result: ["content": String(repeating: "x", count: 1 << 20)])
     }
 
-    enum ClientAction { case readReply, expireInput, endInput, disconnectDuringReply }
+    enum ClientAction { case readReply, expireInput, endInput, disconnectDuringReply, disconnectImmediately }
 
     nonisolated func exchange(_ input: String, _ action: ClientAction = .readReply) throws -> Data {
         var fds: [Int32] = [-1, -1]
@@ -40,6 +50,11 @@ extension FixtureServer {
         Self.clientQueue.async { Self.serveClient(serverFD, controller: self) }
         try client.write(contentsOf: Data(input.utf8))
         if action == .endInput { precondition(shutdown(client.fileDescriptor, SHUT_WR) == 0) }
+        if action == .disconnectImmediately {
+            usleep(40_000)
+            try client.close()
+            return Data()
+        }
         if action == .disconnectDuringReply {
             let prefix = try client.read(upToCount: 32) ?? Data()
             try client.close()
@@ -128,20 +143,38 @@ extension FixtureServer {
             precondition(refusal["ok"] as? Bool == false && refusal["error"] as? String == "one request per connection")
             let terminal = try server.exchange("{\"t\":\"shell\"}\nfixture input\n")
             precondition(terminal == Data("fixture input\n".utf8))
+            // Host injects a UUID request_id for shell.exec and forwards shell.cancel on disconnect.
+            let injectedReply = try server.exchange("{\"t\":\"rpc\",\"method\":\"shell.exec\",\"params\":{\"cmd\":\"id -u\"}}\n")
+            let injectedJSON = try JSONSerialization.jsonObject(with: injectedReply) as! [String: Any]
+            let injectedID = (injectedJSON["result"] as? [String: String])?["request_id"] ?? ""
+            precondition(UUID(uuidString: injectedID) != nil, "host must inject a UUID request_id")
+            let explicitID = UUID().uuidString
+            _ = try server.exchange("{\"t\":\"rpc\",\"method\":\"shell.exec\",\"params\":{\"cmd\":\"sleep 30\",\"request_id\":\"\(explicitID)\"}}\n", .disconnectImmediately)
+            try await Task.sleep(nanoseconds: 150_000_000)
         }.value
+        precondition(server.control?.cancelledRequestIDs.contains(where: { UUID(uuidString: $0) != nil }) == true,
+                     "client disconnect during shell.exec must forward shell.cancel")
         precondition(server.dispatchedSocketRequests == 3, "each complete ordinary request dispatched exactly once")
         let caps = try await response(["t": "capabilities"])
         let commands = caps["commands"] as! [String: Bool]
+        let shellInfo = caps["shell"] as! [String: Any]
         precondition(caps["protocol"] as? String == "upstream_v1" && commands["screenshot"] == true)
         precondition(commands["location_current"] == true && commands["location_stop"] == true && commands["camera_present"] == false)
-        precondition(commands["shell"] == false)
+        precondition(commands["shell"] == false && shellInfo["available"] as? Bool == false)
+        precondition(shellInfo["single_stream_limit"] as? Int == 65536 && shellInfo["timeout_ms_max"] as? Int == 120000)
         precondition(commands["ipa_install_preflight"] == false)
         server.control?.guestCapabilities += ["location_owned", "vcam_receipt_v3", "autophone_shell_operations_v1"]
         server.cameraServer = FixtureControl()
         let mediaCaps = try await response(["t": "capabilities"])
         let mediaCommands = mediaCaps["commands"] as! [String: Bool]
         precondition(mediaCommands["shell"] == true)
+        precondition((mediaCaps["shell"] as? [String: Any])?["available"] as? Bool == false,
+                     "specialized AutoPhone operations alone must not advertise full POSIX shell availability")
         precondition(mediaCommands["ipa_install_preflight"] == false)
+        server.control?.guestCapabilities.append("shell_exec")
+        let posixCaps = try await response(["t": "capabilities"])
+        precondition((posixCaps["commands"] as? [String: Bool])?["shell"] == true)
+        precondition((posixCaps["shell"] as? [String: Any])?["available"] as? Bool == true)
         server.control?.guestCapabilities.append("autophone_install_preflight_v1")
         let installCaps = try await response(["t": "capabilities"])
         precondition((installCaps["commands"] as? [String: Bool])?["ipa_install_preflight"] == true)
@@ -156,6 +189,7 @@ extension FixtureServer {
         server.control?.isConnected = false
         let offline = try await response(["t": "capabilities"])
         precondition((offline["commands"] as? [String: Bool])?["shell"] == false)
+        precondition((offline["shell"] as? [String: Any])?["available"] as? Bool == false)
         precondition((offline["commands"] as? [String: Bool])?["ipa_install_preflight"] == false)
         precondition((offline["commands"] as! [String: Bool])["screenshot"] == false)
         precondition((offline["guest_capabilities"] as! [String]).isEmpty)

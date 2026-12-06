@@ -175,6 +175,7 @@ jobs:
           zsh VPhoneDaemon/Tests/run-logic-tests.sh
           zsh VPhoneDaemon/Tests/run-rpc-compatibility-tests.zsh
           zsh VPhoneDaemon/Tests/run-autophone-shell-tests.zsh
+          zsh VPhoneDaemon/Tests/run-shell-exec-tests.zsh
           zsh VPhoneDaemon/Tests/run-trust-store-tests.sh
 
       - name: Guest health and cached binary tests

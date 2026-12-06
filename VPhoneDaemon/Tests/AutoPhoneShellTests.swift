@@ -16,9 +16,18 @@ import os
                          processes: @escaping @Sendable () throws -> [[String: Any]] = exampleProcesses,
                          open: @escaping @Sendable (GuestAutoPhoneShell.Target) throws -> Void) throws -> [String: Any] {
         let area = GuestMethodArea.make(CoreMethod.self) { method, params in
-            precondition(method == .shellExec)
-            return try GuestAutoPhoneShell.execute(params, mediaRoot: root.path, preferencesRoot: root.path,
-                                                  bootSession: { boot }, processes: processes, open: open)
+            switch method {
+            case .shellExec:
+                return try GuestAutoPhoneShell.execute(params, mediaRoot: root.path, preferencesRoot: root.path,
+                                                      bootSession: { boot }, processes: processes, open: open)
+            case .shellCancel:
+                guard let id = params["request_id"] as? String, UUID(uuidString: id) != nil else {
+                    throw GuestAPIError.invalidRequest("request_id must be a UUID")
+                }
+                return ["cancelled": false]
+            default:
+                preconditionFailure("unexpected method \(method)")
+            }
         }
         return try GuestMethodArea.dispatch([area], method: method, params: params)
     }
@@ -109,8 +118,9 @@ import os
                     }
                 }
             }
-            precondition(Set(answer.keys) == ["stdout", "stderr", "exit_code", "timed_out", "stdout_truncated", "stderr_truncated"])
+            precondition(Set(answer.keys) == ["stdout", "stderr", "exit_code", "timed_out", "cancelled", "stdout_truncated", "stderr_truncated", "request_id"])
             precondition(answer["stdout"] is String && answer["stderr"] is String && answer["exit_code"] is Int)
+            precondition(answer["cancelled"] as? Bool == false && UUID(uuidString: answer["request_id"] as? String ?? "") != nil)
             precondition(answer["stdout_truncated"] as? Bool == false && answer["stderr_truncated"] as? Bool == false)
             return answer
         }
@@ -227,8 +237,14 @@ import os
             rejected("shell.exec", ["cmd": "id -u", "timeout_ms": bad], code: "invalid_param")
         }
         rejected("shell.exec", ["cmd": 1], code: "invalid_param")
-        rejected("shell.exec", ["cmd": "id -u", "cwd": "/"], code: "invalid_param")
-        rejected("shell.cancel", ["request_id": UUID().uuidString], code: "not_found")
+        rejected("shell.exec", ["cmd": "id -u", "cwd": "relative"], code: "invalid_param")
+        rejected("shell.exec", ["cmd": "id -u", "request_id": "not-a-uuid"], code: "invalid_param")
+        rejected("shell.exec", ["cmd": "id -u", "cwd": "/"], code: "unavailable")
+        let cancelReply = try dispatch("shell.cancel", ["request_id": UUID().uuidString], root: root) { _ in
+            preconditionFailure("unexpected launch")
+        }
+        expect(cancelReply["cancelled"] as? Bool == false, "shell.cancel registered")
+        rejected("shell.cancel", ["request_id": "not-a-uuid"], code: "invalid_param")
         rejected("agent.health", [:], code: "not_found")
 
         let release = DispatchSemaphore(value: 0)

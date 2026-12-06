@@ -16,7 +16,7 @@ mkdir -p "$out"
     print '}'
     print 'extension FixtureServer {'
     awk '/^    private func (capabilitiesReply|screenshotReply|activePanelReply|jpegScreenshotReply|losslessScreenshot|standardDisplaySource|displayModeBounds|compactJPEG)\(|^    private nonisolated static func reply\(/ { copying=1 } copying; copying && /^    }$/ { copying=0 }' "$server"
-    awk '/^    private nonisolated static func (serveClient|readCommand|shellRequest|write)\(/ { copying=1 } copying; copying && /^    }$/ { copying=0 }' "$server"
+    awk '/^    private final class ClientState:|^    private nonisolated static func (serveClient|readCommand|shellRequest|write)\(/ { copying=1 } copying; copying && /^    }$/ { copying=0 }' "$server"
     print '}'
     print 'extension FixtureServer {'
     print '    func handle(_ json: [String: Any]) async throws -> Data {'

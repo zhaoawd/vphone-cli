@@ -122,6 +122,7 @@ class VPhoneHostAutomationServer {
     /// Matches vphoned's JSON body limit, so an `rpc` line is never refused
     /// here that the guest would accept.
     private nonisolated static let maximumRequestLength = 1 << 20
+    private nonisolated static let connections = DispatchSemaphore(value: 64)
 
     /// Screen pixel dimensions for coordinate mapping.
     private var foldableGuest = false
@@ -610,10 +611,12 @@ class VPhoneHostAutomationServer {
         let touch = connected && (windowedView != nil || guest.contains("touch"))
         let ownedLocation = guest.contains("location_owned")
         let cameraReady = guest.contains("vcam_receipt_v3") && cameraServer?.isConnected == true
+        let posixShellAvailable = connected && guest.contains("shell_exec")
+        let shellAvailable = connected && (guest.contains("shell_exec") || guest.contains("autophone_shell_operations_v1"))
         let commands: [String: Bool] = [
             "capabilities": true, "ping": connected, "rpc": connected,
-            "shell": guest.contains("autophone_shell_operations_v1"),
-            "ipa_install_preflight": guest.contains("autophone_install_preflight_v1"),
+            "shell": shellAvailable,
+            "ipa_install_preflight": connected && guest.contains("autophone_install_preflight_v1"),
             "screenshot": connected && guest.contains("screenshot"),
             "tap": touch, "swipe": touch, "key": connected && guest.contains("hid"),
             "type": connected && guest.contains("clipboard"),
@@ -630,6 +633,7 @@ class VPhoneHostAutomationServer {
             "ok": true, "protocol": "upstream_v1", "guest_connected": connected,
             "commands": commands, "guest_capabilities": guest.sorted(), "headless": windowedView == nil,
             "screen": ["width": screenWidth, "height": screenHeight, "scale": Self.compactScale],
+            "shell": ["single_stream_limit": 65536, "timeout_ms_max": 120000, "available": posixShellAvailable],
         ]
         return try JSONSerialization.data(withJSONObject: response) + [0x0a]
     }
@@ -930,7 +934,8 @@ class VPhoneHostAutomationServer {
             var peerUID: uid_t = 0
             var peerGID: gid_t = 0
             guard getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == geteuid(),
-                  fcntl(clientFD, F_SETNOSIGPIPE, 1) != -1 else {
+                  fcntl(clientFD, F_SETNOSIGPIPE, 1) != -1,
+                  connections.wait(timeout: .now()) == .success else {
                 close(clientFD)
                 continue
             }
@@ -941,39 +946,105 @@ class VPhoneHostAutomationServer {
                            socklen_t(MemoryLayout<timeval>.size)) == 0
             else {
                 close(clientFD)
+                connections.signal()
                 continue
             }
             clientQueue.async {
-                serveClient(clientFD, controller: controller)
+                serveClient(clientFD, controller: controller, releaseConnection: { connections.signal() })
             }
+        }
+    }
+
+    private final class ClientState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+        let descriptor: Int32
+        init(_ descriptor: Int32) { self.descriptor = descriptor }
+        func finish() { lock.lock(); finished = true; lock.unlock() }
+        func disconnected() -> Bool? {
+            lock.lock()
+            defer { lock.unlock() }
+            if finished { return nil }
+            var byte: UInt8 = 0
+            let count = recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+            if count == 0 || count > 0 { return true }
+            return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR
         }
     }
 
     /// Socket reads and writes block, so they stay on `clientQueue`; only the
     /// command itself runs on the main actor, where it awaits without
     /// holding a thread.
-    private nonisolated static func serveClient(_ fd: Int32, controller: VPhoneHostAutomationServer?) {
+    private nonisolated static func serveClient(
+        _ fd: Int32,
+        controller: VPhoneHostAutomationServer?,
+        releaseConnection: (@Sendable () -> Void)? = nil
+    ) {
         guard let (line, typedAhead) = readCommand(from: fd) else {
             close(fd)
+            releaseConnection?()
             return
         }
         // A shell has no reply: the connection becomes the terminal, so it
         // leaves the one-line protocol here and never comes back to it.
         if let request = shellRequest(in: line) {
             relayShell(fd, request: request, typedAhead: typedAhead, controller: controller)
+            releaseConnection?()
             return
         }
         guard typedAhead.isEmpty else {
             write(reply(ok: false, error: "one request per connection"), to: fd)
             close(fd)
+            releaseConnection?()
             return
         }
+        var command = line
+        var shellID: String?
+        if let data = line.data(using: .utf8),
+           var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["t"] as? String == "rpc", object["method"] as? String == "shell.exec",
+           object["params"] == nil || object["params"] is [String: Any] {
+            var params = object["params"] as? [String: Any] ?? [:]
+            if let existing = params["request_id"] as? String, UUID(uuidString: existing) != nil {
+                shellID = existing
+            } else if params["request_id"] == nil {
+                let generated = UUID().uuidString
+                shellID = generated
+                params["request_id"] = generated
+                object["params"] = params
+                if let wire = try? JSONSerialization.data(withJSONObject: object), wire.count < maximumRequestLength {
+                    command = String(decoding: wire, as: UTF8.self)
+                } else {
+                    write(reply(ok: false, error: "shell.exec request exceeds 1 MiB"), to: fd)
+                    close(fd)
+                    releaseConnection?()
+                    return
+                }
+            }
+        }
+        let state = ClientState(fd)
+        if let shellID {
+            clientQueue.async {
+                while let disconnected = state.disconnected() {
+                    if disconnected {
+                        Task { @MainActor in
+                            _ = try? await controller?.control?.rpcAfterQueuedInput("shell.cancel", params: ["request_id": shellID])
+                        }
+                        break
+                    }
+                    usleep(25000)
+                }
+            }
+        }
+        let admittedCommand = command
         Task { @MainActor in
-            let response = await controller?.respond(to: line)
+            let response = await controller?.respond(to: admittedCommand)
                 ?? reply(ok: false, error: "host control stopped")
             clientQueue.async {
+                state.finish()
                 write(response, to: fd)
                 close(fd)
+                releaseConnection?()
             }
         }
     }

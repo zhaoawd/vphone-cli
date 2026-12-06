@@ -26,6 +26,14 @@ import ImageIO
     var metrics: [String: Any] = [:]
     var jpeg = Data()
     var relayGuestRPC = false
+    var cancelledRequestIDs: [String] = []
+    func rpcAfterQueuedInput(_ method: String, params: [String: Any]) async throws -> [String: Any] {
+        if method == "shell.cancel", let id = params["request_id"] as? String {
+            cancelledRequestIDs.append(id)
+            return ["cancelled": true]
+        }
+        return try await rpcAfterQueuedInput(method)
+    }
     func rpcAfterQueuedInput(_ method: String) async throws -> [String: Any] {
         if relayGuestRPC {
             let data = try JSONSerialization.data(withJSONObject: ["method": method])

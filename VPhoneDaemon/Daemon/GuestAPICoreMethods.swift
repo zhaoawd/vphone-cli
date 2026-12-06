@@ -4,6 +4,7 @@ enum CoreMethod: String, GuestMethod {
     case deviceSnapshot = "device.snapshot"
     case deviceScreen = "device.screen"
     case screenScreenshot = "screen.screenshot"
+    case shellCancel = "shell.cancel"
     case shellExec = "shell.exec"
     case appsList = "apps.list"
     case appsSearch = "apps.search"
@@ -103,12 +104,24 @@ enum CoreMethod: String, GuestMethod {
                                           .required("unchanged", .array),
                                           .required("unregistered", .array),
                                           .required("unverified", .array)])
+        case .shellCancel:
+            MethodSpec(.required("request_id", .string, "UUID of the shell.exec request to cancel"),
+                       summary: "Cancel an active or queued shell.exec command by request_id.",
+                       result: [.required("cancelled", .boolean)])
         case .shellExec:
-            MethodSpec(.required("cmd", .string, "AutoPhone operation in legacy command form"),
-                       .optional("timeout_ms", .integer, "Response deadline in milliseconds", default: 30000, min: 1, max: 120000),
-                       summary: "Run a supported AutoPhone device operation and return its legacy stream and exit fields.", result: [
-                           .required("stdout", .string), .required("stderr", .string), .required("exit_code", .integer),
-                           .required("timed_out", .boolean), .required("stdout_truncated", .boolean), .required("stderr_truncated", .boolean)])
+            MethodSpec(.required("cmd", .string, "POSIX shell command or AutoPhone operation string to run"),
+                       .optional("cwd", .string, "Absolute guest working directory"),
+                       .optional("request_id", .string, "UUID identifying this request for cancellation"),
+                       .optional("timeout_ms", .integer, "Milliseconds before killing or timing out the command", default: 30000, min: 1, max: 120000),
+                       summary: "Run a one-shot AutoPhone operation or POSIX shell command and return bounded stdout, stderr and exit status.", result: [
+                           .required("cancelled", .boolean),
+                           .required("exit_code", .integer),
+                           .required("request_id", .string),
+                           .required("stderr", .string),
+                           .required("stderr_truncated", .boolean),
+                           .required("stdout", .string),
+                           .required("stdout_truncated", .boolean),
+                           .required("timed_out", .boolean)])
         case .appsLaunch: MethodSpec(.required("bundle_id", .string, "Bundle id of the app to launch"),
                                      .optional("url", .string, "URL to open in the app instead of a plain launch"),
                                      .optional("approve", .boolean, "Needs bundle_id and url. Stores a per-scheme approval; unapproved, the user must tap Open on the phone.", default: false),

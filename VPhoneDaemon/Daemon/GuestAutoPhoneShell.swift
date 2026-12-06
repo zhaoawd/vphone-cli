@@ -35,13 +35,15 @@ enum GuestAutoPhoneShell {
 
         static let timeout = Result(stderr: "AutoPhone operation exceeded its response deadline", code: 137, timedOut: true)
 
-        func reply() -> [String: Any] {
+        func reply(requestID: String) -> [String: Any] {
             let out = GuestProcessSpawnPolicy.cutOutput(Data(stdout.utf8), cap: GuestProcessSpawnPolicy.outputLimit)
             let err = GuestProcessSpawnPolicy.cutOutput(Data(stderr.utf8), cap: GuestProcessSpawnPolicy.outputLimit)
             return ["stdout": String(decoding: out.data, as: UTF8.self),
                     "stderr": String(decoding: err.data, as: UTF8.self),
                     "exit_code": Int(code), "timed_out": Bool(timedOut),
-                    "stdout_truncated": Bool(out.truncated), "stderr_truncated": Bool(err.truncated)]
+                    "cancelled": false,
+                    "stdout_truncated": Bool(out.truncated), "stderr_truncated": Bool(err.truncated),
+                    "request_id": requestID]
         }
     }
 
@@ -64,18 +66,16 @@ enum GuestAutoPhoneShell {
         }
     }
 
-    static func execute(
-        _ params: [String: Any], mediaRoot: String = "/private/var/mobile/Media",
+    static func executeIfMatched(
+        command: String, timeoutMS: Int, requestID: String,
+        mediaRoot: String = "/private/var/mobile/Media",
         preferencesRoot: String = "/var/mobile/Library/Preferences",
         bootSession: @escaping @Sendable () -> String?,
         processes: @escaping @Sendable () throws -> [[String: Any]],
         open: @escaping @Sendable (Target) throws -> Void
-    ) throws -> [String: Any] {
-        guard let command = params["cmd"] as? String, !command.isEmpty, command.utf8.count <= 8192,
-              !command.utf8.contains(0) else { throw GuestAPIError.invalidRequest("Expected a bounded AutoPhone command") }
-        let timeout = try GuestPaging.strictInt(params["timeout_ms"], name: "timeout_ms", range: 1...120_000) ?? 30_000
-        let deadline = DispatchTime.now() + .milliseconds(timeout)
-        let operation = try parse(command)
+    ) throws -> [String: Any]? {
+        guard let operation = parse(command) else { return nil }
+        let deadline = DispatchTime.now() + .milliseconds(timeoutMS)
         guard workers.wait(timeout: .now()) == .success else {
             throw GuestAPIError.unavailable("AutoPhone operations are busy")
         }
@@ -95,10 +95,44 @@ enum GuestAutoPhoneShell {
             }
             pending.finish(DispatchTime.now() < deadline ? reply : .timeout)
         }
-        return pending.wait(until: deadline).reply()
+        return pending.wait(until: deadline).reply(requestID: requestID)
     }
 
-    private static func parse(_ wire: String) throws -> Operation {
+    static func execute(
+        _ params: [String: Any], mediaRoot: String = "/private/var/mobile/Media",
+        preferencesRoot: String = "/var/mobile/Library/Preferences",
+        bootSession: @escaping @Sendable () -> String?,
+        processes: @escaping @Sendable () throws -> [[String: Any]],
+        open: @escaping @Sendable (Target) throws -> Void
+    ) throws -> [String: Any] {
+        guard let command = params["cmd"] as? String, !command.isEmpty, command.utf8.count <= 128 * 1024,
+              !command.utf8.contains(0) else { throw GuestAPIError.invalidRequest("Expected a bounded AutoPhone command") }
+        let requestID: String
+        if params["request_id"] == nil {
+            requestID = UUID().uuidString
+        } else if let raw = params["request_id"] as? String, UUID(uuidString: raw) != nil {
+            requestID = raw
+        } else {
+            throw GuestAPIError.invalidRequest("request_id must be a UUID")
+        }
+        if let rawCwd = params["cwd"] {
+            guard let cwd = rawCwd as? String, cwd.hasPrefix("/"), !cwd.utf8.contains(0) else {
+                throw GuestAPIError.invalidRequest("cwd must be an absolute path without NUL")
+            }
+            throw GuestAPIError.unavailable("POSIX shell is unavailable; install a bootstrap before shell.exec")
+        }
+        let timeout = try GuestPaging.strictInt(params["timeout_ms"], name: "timeout_ms", range: 1...120_000) ?? 30_000
+        guard let reply = try executeIfMatched(
+            command: command, timeoutMS: timeout, requestID: requestID,
+            mediaRoot: mediaRoot, preferencesRoot: preferencesRoot,
+            bootSession: bootSession, processes: processes, open: open
+        ) else {
+            throw GuestAPIError.unavailable("This command is outside the AutoPhone device operations supported by this guest")
+        }
+        return reply
+    }
+
+    private static func parse(_ wire: String) -> Operation? {
         let text = (wire.hasPrefix(pathPrefix) ? String(wire.dropFirst(pathPrefix.count)) : wire)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let inbox = GuestAutoPhonePackageInbox.path
@@ -130,7 +164,7 @@ enum GuestAutoPhoneShell {
         if let value = argument(after: uiopen + "--url ", in: text), supportsURL(value) {
             return .open(.url(value))
         }
-        throw GuestAPIError.unavailable("This command is outside the AutoPhone device operations supported by this guest")
+        return nil
     }
 
     private static func supportsURL(_ value: String) -> Bool {

@@ -142,9 +142,10 @@ enum GuestAPI {
 
     static func health() -> [String: Any] {
         let ip = preferredAddress(networkInfo()["addresses"] as? [String] ?? [])
+        let shellCap = (!GuestRuntimePlatform.isVisionOS && GuestShellCommands.program != nil) ? ["shell_exec"] : []
         let capabilities = GuestRuntimePlatform.isVisionOS
             ? cachedVisionOSCapabilities
-            : (hasPointerCapabilities() ? cachedIOSCapabilitiesWithPointer : cachedIOSCapabilitiesWithoutPointer)
+            : ((hasPointerCapabilities() ? cachedIOSCapabilitiesWithPointer : cachedIOSCapabilitiesWithoutPointer) + shellCap)
         return [
             "name": "vphoned",
             "api_version": 1,
@@ -218,16 +219,30 @@ enum GuestAPI {
             return try activeScreenInfo()
         case .screenScreenshot:
             return try sizedScreenshot(try GuestScreenshotSizing.parse(params))
+        case .shellCancel:
+            return try GuestShellCommands.shared.cancelReply(params)
         case .shellExec:
-            guard !GuestRuntimePlatform.autoPhoneCapabilities.isEmpty else {
-                throw GuestAPIError.unavailable("AutoPhone shell operations require an iOS guest")
+            guard !GuestRuntimePlatform.isVisionOS else {
+                throw GuestAPIError.unavailable("shell.exec is unavailable on visionOS")
             }
-            return try GuestAutoPhoneShell.execute(
-                params, bootSession: GuestMobileGestaltCache.bootSession, processes: {
-                    guard let rows = try listProcesses(filter: nil)["processes"] as? [[String: Any]]
-                    else { throw POSIXError(.ENODATA) }
-                    return rows
-                }, open: { try $0.open(using: executeCore) })
+            let allowAutoPhone = !GuestRuntimePlatform.autoPhoneCapabilities.isEmpty
+            return try GuestShellCommands.shared.dispatch(
+                params,
+                autoPhone: allowAutoPhone ? { request in
+                    try GuestAutoPhoneShell.executeIfMatched(
+                        command: request.command,
+                        timeoutMS: request.timeoutMS,
+                        requestID: request.requestID,
+                        bootSession: GuestMobileGestaltCache.bootSession,
+                        processes: {
+                            guard let rows = try listProcesses(filter: nil)["processes"] as? [[String: Any]]
+                            else { throw POSIXError(.ENODATA) }
+                            return rows
+                        },
+                        open: { try $0.open(using: executeCore) }
+                    )
+                } : nil
+            )
         case .appsList:
             let filter = params["filter"] as? String ?? "all"
             let apps = try listedApps()
