@@ -26,6 +26,7 @@ extension GuestAPI {
         "libvphonefolddisplay.dylib",
         "libvphonefoldguard.dylib",
         "libvphonehinge.dylib",
+        "libvphonebthci.dylib",
         "libvphonegyro.dylib",
         "libvphoneaccelerometer.dylib",
         "libvphoneattitude.dylib",
@@ -35,7 +36,7 @@ extension GuestAPI {
         "libprefsfix.dylib", "libsigninfix.dylib", "libvphoneios17desktop.dylib", "libvphoneios16migration.dylib", "libvphoneios16desktop.dylib",
         "libinnercutoutfix.dylib",
         "libvphonegyro.dylib", "libvphoneaccelerometer.dylib", "libvphoneattitude.dylib",
-        "libvphonehinge.dylib", "libvphonefoldguard.dylib", "libvphonefolddisplay.dylib",
+        "libvphonehinge.dylib", "libvphonebthci.dylib", "libvphonefoldguard.dylib", "libvphonefolddisplay.dylib",
     ]
     static let environmentStaging = "/var/root/Library/Caches/vphone-environment"
 
@@ -107,6 +108,14 @@ extension GuestAPI {
         // whoever is looking at the screen.
         if names.contains("libmisfix.dylib") || names.contains("SystemHook-vphone.dylib") {
             restarted += GuestAPI.udidHookedDaemons.flatMap { stopProcesses(named: $0) }
+        }
+        // bluetoothd maps the raw-HCI shim at launch; a guest without it is left alone.
+        // SIGKILL: with no working controller its stack blocks in startup and never runs the
+        // SIGTERM shutdown; launchd respawns it.
+        if names.contains("libvphonebthci.dylib")
+            || (names.contains("SystemHook-vphone.dylib") && access("/usr/lib/libvphonebthci.dylib", F_OK) == 0)
+        {
+            restarted += stopProcesses(named: "bluetoothd", signal: SIGKILL)
         }
         return [
             "installed": names,

@@ -169,6 +169,7 @@ struct VPhoneVirtualMachineInfoCommand: ParsableCommand {
             print("unlock: \(report.unlocksAtStartup ? "on" : "off")")
             print("location: \(report.syncsHostLocation ? "on" : "off")")
             print("developer tunnel: \(report.holdsDeveloperTunnel ? "on" : "off")")
+            print("hardware bluetooth: \(report.usesHardwareBluetooth ? "on" : "off")\(report.capturesBluetooth ? ", capture" : "")")
             print("rom:   \(VPhoneBootROMOption.describe(bundle))")
             print("seprom: \(VPhoneSEPROMOption.describe(bundle))")
             print("display: \(VPhoneDisplayOption.describe(bundle))")
@@ -339,12 +340,21 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
     var interceptDns: String?
     @Flag(name: .long, help: "Stop carrying guest DNS through the proxy")
     var noInterceptDns = false
+    @Flag(name: .long, help: "Give the guest a USB Bluetooth dongle from the Mac at boot")
+    var hardwareBluetooth = false
+    @Flag(name: .long, help: "Stop giving the guest a USB Bluetooth dongle")
+    var noHardwareBluetooth = false
+    @Flag(name: .long, help: "Record the guest's Bluetooth HCI traffic to bluetooth-hci.btsnoop")
+    var bluetoothCapture = false
+    @Flag(name: .long, help: "Stop recording the guest's Bluetooth HCI traffic")
+    var noBluetoothCapture = false
 
     func run() throws {
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
         let priorBundle = try lib.library.bundle(named: name)
         let priorNetwork = priorBundle.manifest.networkConfig
         let edit = try networkEdit(vmName: name)
+        let bluetooth = try bluetoothEdit()
         // Resolve interception in the edit layer so a bad value or a tunnel-only
         // violation is a usage error (exit 2) before any write, and so the
         // proxying-disabled / plaintext-credential signals are available below.
@@ -380,6 +390,8 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
             unlocksAtStartup: unlocks,
             syncsHostLocation: syncsLocation,
             holdsDeveloperTunnel: holdsTunnel,
+            hardwareBluetooth: bluetooth.hardware,
+            bluetoothCapture: bluetooth.capture,
         )
         var current = updated
         if let rom {
@@ -411,6 +423,10 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
         if interceptResult.takesEffectNextStart {
             FileHandle.standardError.write(Data("intercept settings take effect on next VM start\n".utf8))
         }
+        if bluetooth.capture != nil {
+            FileHandle.standardError.write(Data("bluetooth capture takes effect on next VM start\n".utf8))
+        }
+        VPhonePatchPresetStore.warnOnBluetoothMismatch(updated)
         print(
             "updated \(updated.name): \(m.cpuCount) CPU, \(m.memorySize / (1024 * 1024)) MB, "
                 + "net=\(VPhoneNetworking.describe(m.networkConfig))",
@@ -505,6 +521,18 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
             edit.interceptDNS = .some(nil)
         }
         return edit
+    }
+
+    /// The hardware Bluetooth and capture switches: true, false, or nil when
+    /// neither flag of a pair is given.
+    private func bluetoothEdit() throws -> (hardware: Bool?, capture: Bool?) {
+        do {
+            return try VPhoneBluetoothFlags.resolve(
+                hardware: hardwareBluetooth, noHardware: noHardwareBluetooth,
+                capture: bluetoothCapture, noCapture: noBluetoothCapture)
+        } catch let conflict as VPhoneBluetoothFlags.Conflict {
+            throw ValidationError(conflict.description)
+        }
     }
 
     static func parseSwitch(_ value: String, option: String) throws -> Bool {

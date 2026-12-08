@@ -65,6 +65,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         if detach { return try runDetached(bundle, lock: launchLock) }
         try VPhoneMachineTemplates.requireBootable(bundleURL: bundle.url)
         try checkHostLimits(for: bundle)
+        if !dfu { VPhonePatchPresetStore.warnOnBluetoothMismatch(bundle) }
         defer {
             do { try VPhoneHostFilePermissions.makeAccessible(at: bundle.url) }
             catch { fputs("warning: could not set VM file permissions: \(error)\n", stderr) }

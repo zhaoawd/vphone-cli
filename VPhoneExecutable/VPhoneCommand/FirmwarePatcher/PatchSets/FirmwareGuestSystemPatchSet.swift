@@ -60,6 +60,7 @@ public enum FirmwareGuestSystemPatchSet {
     public static let glesDepthClip = "dyld-cfw-gles_depth_clip"
     public static let metalCacheReuseKey = "dyld-cfw-metal_cache_reuse_key"
     public static let textRecognitionANE = "dyld-cfw-text_recognition_ane"
+    public static let afscLZ4Fallback = "dyld-cfw-afsc_lz4_fallback"
     public static let gyroscope = "system-backboardd-cfw-gyroscope"
     public static let accelerometer = "system-backboardd-cfw-accelerometer"
     public static let hinge = "system-backboardd-cfw-hinge"
@@ -204,6 +205,9 @@ public enum FirmwareGuestSystemPatchSet {
     public static let visionOSFramePacingPath = "/usr/libexec/wakeboardd"
     public static let visionOSMigrationProgress = "system-datamigrator-exp-visionos_windowless_progress"
     public static let visionOSMigrationProgressPath = "/System/Library/PrivateFrameworks/DataMigration.framework/XPCServices/com.apple.datamigrator.xpc/com.apple.datamigrator"
+    public static let bluetoothHCITransport = "system-bluetoothd-exp-hci_transport"
+    public static let bluetoothHCITransportPath = "/usr/sbin/bluetoothd"
+    public static let bluetoothHCITransportLibrary = "libvphonebthci.dylib"
     public static let visionOSEnvironments = "system-featureflags-exp-visionos_environments"
     public static let visionOSEnvironmentsPath = "/System/Library/FeatureFlags/Domain/RealityEnvironment.plist"
     public static let visionOSSkipBuddy = "system-preferences-exp-visionos_skip_buddy"
@@ -350,6 +354,13 @@ public enum FirmwareGuestSystemPatchSet {
                 summary: "Corrects V201's late-vsync rounding so the native 60 Hz compositor does not skip another whole period after each synchronous present. Preserves its display clock, rendering, frame submission and native signature metadata. Experimental visionOS26.4/26.4 research only, independently reversible and off by default.",
                 target: .guestExecutable(path: visionOSFramePacingPath),
                 applicability: VPhonePatchApplicability(iOSBase: .release(major: 26, minor: 4), cloudOS: .release(major: 26, minor: 4)),
+            ),
+            VPhonePatchDeclaration(
+                identifier: bluetoothHCITransport,
+                title: "Bluetooth raw-HCI transport",
+                summary: "Makes bluetoothd's virtual-machine branch construct chipset 0, so its virtual transports carry raw HCI to the host through the guest shim, over a UNIX socket in the guest that vphoned relays to the host. Selected only by an explicit allow, iPhone guests only, and cannot be combined with the Bonjour virtual-controller patch. Reversible from the bluetoothd backup and off by default.",
+                target: .guestExecutable(path: bluetoothHCITransportPath),
+                applicability: VPhonePatchApplicability(iOSBase: .atLeast(major: 26, minor: 0)),
             ),
             VPhonePatchDeclaration(
                 identifier: visionOSEnvironments,
@@ -696,6 +707,22 @@ public enum FirmwareGuestSystemPatchSet {
                 """,
                 target: .dyldSharedCache,
                 applicability: ios27,
+            ),
+            VPhonePatchDeclaration(
+                identifier: afscLZ4Fallback,
+                title: "AppleFSCompression LZ4 decmpfs fallback",
+                summary: """
+                Routes decmpfs compression types 15 and 16 (LZ4 inline xattr and resource-fork chunks, \
+                requested by iOS 27 SplashBoard for app snapshots) in CreateStreamCompressorQueueWithOptions \
+                to AppleFSCompression's built-in default type 8 (LZVN, or type 7 inline). 26.x and 18.x \
+                kernels register only types 3, 4 and 7..14 and return EIO when opening type 15 or 16 files; \
+                27.x kernels register types 15 and 16 natively and skip this patch.
+                """,
+                target: .dyldSharedCache,
+                applicability: VPhonePatchApplicability(
+                    iOSBase: .atLeast(major: 27, minor: 0),
+                    cloudOS: .oneOf([.major(26), .major(18)]),
+                ),
             ),
             VPhonePatchDeclaration(
                 identifier: "dyld-exp-mis_trust_auth",
