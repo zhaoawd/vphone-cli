@@ -282,7 +282,17 @@ jobs:
             -only-testing:VPhoneCoreKitTests/VPhoneSOCKS5Tests \
             -only-testing:VPhoneCoreKitTests/VPhoneTCPForwarderTests \
             -only-testing:VPhoneCoreKitTests/VPhoneUDPForwarderTests \
-            -only-testing:VPhoneCoreKitTests/VPhoneUserspaceNetworkResolveTests
+            -only-testing:VPhoneCoreKitTests/VPhoneUserspaceNetworkResolveTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneBTSnoopWriterTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneBluetoothCaptureChoiceTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneBluetoothConfigurationWarningTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneBluetoothDongleTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneBluetoothFlagsTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneH4FramerTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneHCIPacketStageTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneHCIWriteBufferTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneUSBHCIReassemblerTests \
+            -only-testing:VPhoneCoreKitTests/VPhoneGuestEnvironmentTests
           xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj -scheme VPhoneArchiveKitTests \
             -configuration Debug -destination 'platform=macOS,arch=arm64' \
             -resultBundlePath ci-results/ArchiveKit.xcresult \
@@ -316,6 +326,8 @@ jobs:
             -only-testing:FirmwarePatcherTests/DyldSharedCacheQuartzCoreUnrotatedFramebufferTests \
             -only-testing:FirmwarePatcherTests/CustomFirmwareDriverKitTests \
             -only-testing:FirmwarePatcherTests/CustomFirmwareRemotePairingTests \
+            -only-testing:FirmwarePatcherTests/CustomFirmwareBluetoothHCITransportTests \
+            -only-testing:FirmwarePatcherTests/DyldSharedCacheAFSCLZ4FallbackTests \
             -only-testing:FirmwarePatcherTests/FirmwareGuestPatchResolutionTests \
             -only-testing:FirmwarePatcherTests/FirmwarePatchSetCatalogTests \
             -only-testing:FirmwarePatcherTests/FirmwarePatchSelectionCompatibilityTests \

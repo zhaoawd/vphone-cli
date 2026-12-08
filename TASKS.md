@@ -1,5 +1,21 @@
 # Duo M5 当前任务
 
+## 2026-12-08 上游 `main`（`b86c5e22`）同步与 CI 对齐
+
+- **同步范围**：本地 `main` 快进至 `upstream/main` / `origin/main`（`b86c5e22`），并在合并提交 `cf9cf539` 中合入 4 个上游 PR：`#1021`（引用 `vphone-guest-control` skill YAML frontmatter）、`#1004`（Launchpad 启动失败后失效 preflight 缓存并保留重检状态）、`#1006`（主机 USB 蓝牙适配器直通 HCI 传输）、`#1024`（26.x / 18.x 内核上 iOS 27 AFSC LZ4 → LZVN 回退）。`git merge-base --is-ancestor main HEAD` 通过，`main...HEAD` 差值为 `0 / 386`。
+- **冲突处理与语义对齐**：
+  - `Skills/vphone-guest-control/references/rpc-methods.md` 保留 `/v1/bluetooth-hci` 说明与 Duo RPC 契约更新。
+  - `FirmwarePatchSetCatalog.swift` 将 `bluetoothHCITransport` 并入 `experimentalPreset` 屏蔽列表。
+  - `VPhoneCustomFirmwareInstaller.swift` 与 `FirmwareGuestPatchResolution.swift` 采用上游 `FirmwareGuestPatchResolution.effectiveEnabled(...)`，并将其内部解析切至 `FirmwarePatchSetCatalog.resolve(...)`，保证旧 X1 Accessibility patch 迁移在安装器与蓝牙告警路径一致生效。
+  - `VPhoneVirtualMachineLaunchCommand.swift` 与 `VPhoneVirtualMachineAppDelegate.swift` 同时保留宿主机并发/内存限额与蓝牙 dongle 选择/失配警告；`VPhoneGuestComponents/Makefile` 同时保留 `innercutoutfix` 与 `bthci`。
+  - `VPhoneLaunchpadCoreBundle.swift` 与 `VPhoneLaunchpadMachineLibrary.swift` 保留 `VPhoneLaunchpadSharedChecks` 去重（`check(_:)` 调整为 internal `async throws`），在非零退出 `invalidateCheck(_:)` 后调用 `try? await bundles.check(version)`。
+- **CI 对齐**：将 `#1006` 新增的 10 个 `VPhoneCoreKitTests` 套件（9 个蓝牙套件 + `VPhoneGuestEnvironmentTests`）以及 `#1006`/`#1024` 新增的 `CustomFirmwareBluetoothHCITransportTests`、`DyldSharedCacheAFSCLZ4FallbackTests` 加入 `.github/workflows/build.yml` 的 `-only-testing:` 列表（`test-bthci`、`run-hci-server-tests.sh`、`run-usb-hci-tests.sh` 已随合并接入）。
+- **验证结果（全部通过）**：
+  - `VPhone` Debug Bundle 构建 + `ValidateBundle.sh` 通过；`VPhoneLaunchpad` Debug 构建通过。
+  - `FirmwarePatcherTests`（8 套件 / 134 项测试）与 `VPhoneCoreKitTests`（11 套件 / 132 项测试）通过。
+  - `make -C VPhoneGuestComponents test-bthci`、`run-hci-server-tests.sh`、`run-usb-hci-tests.sh`、`VPhoneDaemon/Tests/run-logic-tests.sh`（1438 checks）、`run-methods-tests.sh`（220 names）、`VPhoneLaunchpad/Tests/LaunchAdmissionTests.sh`（13/13）全部通过。
+  - 本轮未在物理 USB 蓝牙适配器上做实机硬件透传测试；新增四语文档 `Documents/{en,zh,ja,ko}/machines/bluetooth-hci.md` 随上游 `#1006` 完整同步，四语各 36 份对称。
+
 ## 2026-12-06 当前待办
 
 ### AutoPhone 宿主套接字与双屏截图
