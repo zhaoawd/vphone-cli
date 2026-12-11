@@ -1,5 +1,22 @@
 # Duo M5 当前任务
 
+## 2026-12-12 `bafb9693` 有窗口（GUI）模式实机验收（窗口渲染、开合实时面板交接与 Camera 菜单多路切源）
+
+受测 Bundle 为干净 `bafb9693` 工作树构建的 `VPhone` Debug Bundle（`VPhoneBuildHash=bafb9693`，`ValidateBundle.sh` 与 `codesign --verify --deep --strict` 通过，`vphone-cli` CDHash `9473bf7e444c36979f480951b2ac70be223863df`，`vphone-vm` CDHash `80cee7f869c57362993a79c6912178069695a036`），装入 Launchpad 为 `2.19.0-local.f554f0df`（保留原默认 Bundle `2.19.0-local.7066b7f9`，并清理上一轮脏构建 `2.19.0-local.556c7f20`）。在独立隔离库 `.build/duo-e2e-f4625cd1` 使用缓存 IPSW（`iPhone19,4` 27.1 `24A94425` + `cloudOS 26.4` `23E5207q`，`standard` 预设，`--no-template`）恢复隔离机 `duo-gui`（11/11 步通过），以**有窗口模式**启动并完成三项实机验收：
+
+- **有窗口渲染与实时开合面板交接（`display.posture` + `#1022` 对账）**：
+  - `display.geometry` 全程确认 `windowed: true`；外屏态窗口实际几何 `488×762`（`display_rect: 487.99×710`、`capture_pixels: 1398×2034`、`view_rotation: 0`、`device.screen: 466×678 @3x`），展开内屏态窗口实时重排为 `710×540`（`view_rotation: 270`、`input_orientation: 90`、`device.screen: 951×669 @3x`、`VPhone Duo Inner` `display_id=7` `2007×2853`）。
+  - 连续执行 2 轮完整开合（Settings 展开 → 合盖、Safari 展开 → 合盖），客体开启 `vphone-folddisplay-trace.enabled` 拉取 `vphone-folddisplay.log` 实证 4 次交接均依次经过 `primary swap target inner/cover` → `panel owned by inner/cover` → `shown=1/0` → `hold_follow_owner` → `native_mode_did_change` → `native_mode_postflight` → `target_content_detected (grid_valid: true, max_rgb: 255)`，4/4 全部以 `hold off (native panel content drawn)` 收敛（耗时 `1873 / 1234 / 1529 / 1262 ms`，0 次超时）。
+  - 实拍 macOS 窗口截图（外屏锁屏/Settings/Safari、内屏锁屏与内屏双栏 Settings）目视确认画面清晰、工具栏折叠图标随姿态切换且无黑屏；另记录边界行为：内屏处于横屏 `rot90`（`frontboard_interface_orientation=4`）时，`vphone.sock` `screenshot` 按既有设计拒绝未验证方向映射的旋转态（`active display geometry changed or is unavailable`），需通过 `display.capture_active` 或竖屏态获取无损原图。
+- **GUI Camera 菜单 `setSources` 多路切源**：
+  - 预置红/绿两路独立 MOV 源（后置 `red-source.mov`、前置 `green-source.mov`），通过 macOS 系统菜单 `功能 › 摄像头`（`摄像头服务：已连接`）真实点击驱动完整生命周期并逐阶段拉取客体双路 `vphone-vcam-frame{,-front}.shm` 与 `config.plist` 对账：
+    1. `开始流式传输`：后置 `seq=296 / frame=74` `mean_rgb=(160.5, 6.3, 25.5)`（红），前置 `seq=296 / frame=74` `mean_rgb=(33.8, 190.0, 34.5)`（绿）。
+    2. `添加来源 › 测试图案`：`config.plist` 增至 3 路来源。
+    3. `视频文件：green-source.mov › 后置摄像头` + `测试图案 › 前置摄像头`（触发 `setSources`）：后置实时切绿 `seq=868 / frame=217` `mean_rgb=(33.8, 190.0, 34.5)`，前置实时切测试图案 `seq=880 / frame=220` `mean_rgb=(124.1, 124.1, 124.3)`，`config.plist` 同步持久化。
+    4. `视频文件：red-source.mov › 前置摄像头`（触发 `setSources`）：后置保持绿 `seq=1184 / frame=296`，前置实时切红 `seq=1196 / frame=299` `mean_rgb=(160.5, 6.3, 25.5)`。
+    5. `测试图案 › 移除来源` + `停止流式传输`：`config.plist` 回落至 2 路来源，菜单恢复 `开始流式传输`，间隔 1.2 s 两次拉取双路 SHM 确认均精确冻结（后置 `seq=1288 / frame=322`、前置 `seq=1296 / frame=324`，0 帧晚到）。
+- **收尾与证据**：全程 `SpringBoard`、`backboardd`、`cameracaptured`、`vphoned`、`vphone-vm` 0 崩溃；`duo-gui` 已干净停机（`lsof +D` 0 句柄），临时目录 `.build/duo-e2e-f4625cd1` 已删除，Launchpad 运行中 VM 为 0。完整几何 JSON、窗口与客体截图、SHM 样本、`vphone-folddisplay.log` 与宿主日志归档于工作树 `.build/e2e-gui-bafb9693-20261212/`。
+
 ## 2026-12-12 修复 `libvphonebthci.dylib` 在 `arm64e.x1`（Duo 27.1 `24A94425`）上的定位失败并完成 `CSR8510 A10` 实机闭环
 
 - **根因**：`iPhone19,4` 27.1（`24A94425`）的 `/usr/sbin/bluetoothd` 为 `arm64e.x1` 切片，函数入口指令为 `PACIBSPPC`（`0xdac1a7fe`；全镜像 27,369 处，含 `BTVirtualTransportRegisterCBs` `0x1003bcf40`、`lock` `0x100003a30`、`unlock` `0x100010f84`）。`libvphonebthci.dylib` 构造函数在 `bluetoothd` 主程序执行前扫描 `__TEXT,__text`（早于 M5 上的按需 X1 异常降级，原生 M6 宿主更不会降级），而 `VPhoneBTHCILocator.c` 仅匹配 `PACIBSP`（`0xd503237f`），导致定位返回 0、五个回调槽位全空且未创建 `/private/var/mobile/vphone-bthci.sock`，进而触发 `bluetoothd` `SIGABRT`。
