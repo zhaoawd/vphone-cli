@@ -1,5 +1,20 @@
 # Duo M5 当前任务
 
+## 2026-12-11 上游 `main`（`41d8e2fa`）30 提交同步、语义适配与全量验证
+
+- **同步范围**：本地 `main` 快进至 `upstream/main` / `origin/main`（`41d8e2fa`，较 `b86c5e22` 新增 30 个提交 / 13 个 PR）；独立 PR 分支 `pr/screenshot-display-binding` 与 `fix/cfw-update-environment-require-plan` 已无冲突变基至最新 `main`（`fix/trustcache-preserve-flags` 已作为上游 `#1025` 合入）。在合并提交 `ccb2bb85` 中将全部 13 个上游 PR 合入 `duo-integration-20261030`：`#1001`（半虚拟化 HEVC 解码回压保活 `libvphonevideodecode.dylib`）、`#1012`（`iPhone17,3` iOS 27.0/27.0.1/27.2 配对 cloudOS 27.2 内核）、`#1014`（前后双虚拟摄像头独立源与侧别路由）、`#1020`（按预设所含补丁集收敛覆盖范围 `VPhonePatchScope`）、`#1022`（Duo 折叠合盖 scanout 交接与漏回调对账）、`#1025`（精确 CDHash 匹配保留原 TrustCache 标志）、`#1028`（M6 原生 X1 宿主运行 `ARM64E_X1` 客体与双切片 `arm64e` + `arm64e.x1` 工具链）、`#1029`（客体墙钟跳变下按单调启动时长解锁）、`#1030`/`#1033`/`#1034`（弹性 VirtIO 内存气球、闭环回收、1.5 GiB 下限与空闲轮询抑制）、`#1031`（27 系 `vresearch101` `ml_grade_binary` 放行 `ARM64E_X1` 与原生 X1 宿主 `minimal` 预设）、`#1032`（TCP 转发器 EOF 暂停宿主读防止 `CLOSE_WAIT` 空转）。`git merge-base --is-ancestor main HEAD` 通过，`main...ccb2bb85` 差值为 `0 / 388`。
+- **冲突处理与语义对齐**：
+  - **双虚拟摄像头 × Duo 自动化回执与二维码元数据（`#1014`）**：`VPhoneCameraServer.swift` 将 `VPhoneCameraSourceList` 多路前/后置源（`"cams"` 帧头）与 Duo 瞬态 `VPhoneCameraAutomation` 呈现源（`gen`/`role`/`fi`/`presentation_id`）融合；`vphoned_vcam.m`、`VCamFrameProtocol.h`、`VCamFrameReceiver.m` 改为按 `VPHONE_VCAM_CAMERA_COUNT` 维护独立共享内存槽并在 `VPHONE_VCAM_CAMERA_BACK` 槽位维护二级复制回执 `vphone_vcam_observe_header_t`；`CamFixPrivate.h`、`CamFixFrameSource.m`、`CamFixSupport.m`、`CamFixMetadataOutput.m`、`libcamfix.m` 将帧索引与 `presentation_id` 按摄像头下标参数化，修正 `cfx_output_vcam_index` 自动合并回退分支，并在 `run-camera-automation-tests.zsh` 补编 `VPhoneCameraSource.swift`。
+  - **折叠显示面板接管（`#1022`）**：`FoldDisplayPanel.m` 完整保留 Duo 姿态过渡/预热/保持状态机，同时接入 `vpPrimarySceneFromSwap` 与 1.5s 30Hz `vpCheckPanelOwner` 漏回调对账，在过渡和重置时清空 `vpPrimarySceneFromSwap`；`FoldDisplayPanelPowerTests.m` 补齐内屏身份桩函数与 `_FBSScene`/`settings`/`displayConfiguration`/`identity` 夹具键。
+  - **原生 X1 降级与补丁作用域（`#1020`/`#1028`/`#1031`）**：将 Duo 拆出的 `arm64eX1AccessibilityRemaining` 并入 `arm64eX1UserspaceLoweringPatches` 并在 `VPhoneCustomFirmwareInstaller.swift` 叠加 `!nativeX1` 门控；拆分 `FirmwarePatchSelectionCompatibility.migratedOverrides(blocked:allowed:)`，保持未知补丁覆盖的可清理（`clearable`）诊断；同步更新 `FirmwareX1TXMSyncPreflightTests.swift` 四元组 `.unknownPatch` 匹配。
+  - **客体组件、预设与脚本构建**：在 `VPhoneGuestComponents/Makefile`、`ValidateBundle.sh` 及非 iOS 预设 plist 中同时保留 `innercutoutfix`（针对 Xcode 27 `iPhoneOS27.1.sdk` 局部抑制 `UIScreen.mainScreen` 弃用告警）与 `videodecode`；在 `VPhoneLaunchpad/Tests/PatchScopeTests.sh` 补入 `VPhoneMachineLaunchLock.swift`；在 `.github/workflows/build.yml` 接入 `#1001`/`#1014`/`#1020`/`#1028`/`#1030`/`#1031` 新增测试套件。
+- **验证结果（全部通过）**：
+  - `VPhone` Debug Bundle 构建、`ValidateBundle.sh` 准入、`codesign --verify --deep --strict` 及 `vphone-escalator` / `libvphone-kmutil-shim.dylib` 的 `arm64e arm64e.x1` 双架构检查通过；`VPhoneLaunchpad` Debug 构建通过。
+  - `FirmwarePatcherTests`（14 套件 / 198 项测试）与 `VPhoneCoreKitTests`（6 套件 / 115 项测试）通过。
+  - `VPhoneGuestComponents` 全目标编译及 13 组回归（折叠屏 3 组、视频解码 2 组、双虚拟摄像头/回执/二维码/几何 8 组）全部通过；宿主 `run-camera-automation-tests.zsh` 与 `run-automation-screenshot-tests.zsh` 通过。
+  - `VPhoneDaemon/Tests` 的 `run-logic-tests.sh`（1438 checks）、`run-methods-tests.sh`（220 names + 44/44 self-test）、`run-result-schema-check.sh`（0 漂移）全部通过。
+  - `VPhoneLaunchpad/Tests` 的 `PatchScopeTests`、`ControlTests`、`LaunchAdmissionTests`、`ConsoleLogPathTests`、`MachineSnapshotsTests`、`TemplatesTests` 6 组全部通过；仓库 `git ls-files '*.py'` 为空。
+
 ## 2026-12-08 上游 `main`（`b86c5e22`）同步与 CI 对齐
 
 - **同步范围**：本地 `main` 快进至 `upstream/main` / `origin/main`（`b86c5e22`），并在合并提交 `cf9cf539` 中合入 4 个上游 PR：`#1021`（引用 `vphone-guest-control` skill YAML frontmatter）、`#1004`（Launchpad 启动失败后失效 preflight 缓存并保留重检状态）、`#1006`（主机 USB 蓝牙适配器直通 HCI 传输）、`#1024`（26.x / 18.x 内核上 iOS 27 AFSC LZ4 → LZVN 回退）。`git merge-base --is-ancestor main HEAD` 通过，`main...HEAD` 差值为 `0 / 386`。
