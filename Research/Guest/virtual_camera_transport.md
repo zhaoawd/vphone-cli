@@ -189,9 +189,16 @@ and `VCamCameraIndex.h`:
 | 1 | `vphone:vcam:1` | Front | vphone Virtual Camera (Front) | `vphone:vcam:device:1` | `vphone:vcam:stream:video:1` |
 
 Camera 0 is backed by `vphone-vcam-frame.shm`, camera 1 by
-`vphone-vcam-frame-front.shm`. Both files use the same 64-byte header and
+`vphone-vcam-frame-front.shm`. Both files reserve 256 bytes for the frame header and use the same
 seqlock and the same notify name. vphoned posts it once per published tick,
 and readers re-check both files.
+
+Duo automation presents each image to both cameras. After copying pixels,
+`libvcamcaptured` writes `vphone-vcam-observe.shm` for Back and
+`vphone-vcam-observe-front.shm` for Front. The updated `vphoned` confirms
+`camera.receipt` only when both cameras have copied the requested presentation.
+The v3 indices refer to Back, and the observed timestamp is the later copy time.
+A receiver that only writes the Back record cannot confirm a new presentation.
 
 The frame header on port 1338 carries `"cams": [0]`, `[1]` or `[0,1]`: the
 cameras the frame is for. A header without `cams` means `[0,1]`. A `cams`

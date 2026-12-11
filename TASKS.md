@@ -1,5 +1,22 @@
 # Duo M5 当前任务
 
+## 2026-12-11 合并评审修复（基于 `207b50c6`）
+
+| 问题 | 修改和回归结果 |
+| --- | --- |
+| 切屏重写无关配置 | `updating(screenConfig:)` 复制原清单并只修改屏幕。原实现未通过非默认配置的往返断言。修复后，临时机器依次切换 inner、outer、fold，双摄来源、1536 MiB 下限、硬件蓝牙和捕获开关均保留。`vm config --help` 与参数校验引用同一下限。 |
+| 双摄复制回执过早成功 | 原接收器只复制后置帧即通过确认。现在前后摄像头分别写入复制记录，vphoned 核对两个发布槽、复制记录、呈现 UUID、代号、各自的帧序号和发布者启动时间。回归覆盖先复制任一侧、独立计数、同代号替换呈现及截短前置或后置记录。v3 返回后置帧序号和两侧较晚的复制时间。 |
+| 切换摄像头后投递旧二维码 | 在测试委托队列暂停期间切换前后绑定，原回调断言失败。CamFix 现在在实际投递前复核绑定，切换后重置去重状态。同一呈现和二维码在新绑定上可正常投递。 |
+| 解码期间停止后仍发送旧帧 | 通过套接字对暂停取帧、停止呈现、恢复取帧。原实现发出了旧帧。发送前重新核对代次后，接收端无数据。 |
+| 旧补丁组绕过预设范围校验 | `fw set-patches` 使用同一组迁移后的标识校验作用域并计算选择。在 minimal 上允许或屏蔽旧组均报错，既有 `PatchSelection.plist` 逐字节保持原值。标准预设的单项例外和导出往返通过。 |
+
+- Xcode 定向测试通过。CoreKit 的 `FoldableGuestDisplayTests`、`ManifestTests`、`CameraSourceListTests` 共 53 项，FirmwarePatcher 的 `VPhonePatchScopeTests`、`FirmwarePatchSelectionCompatibilityTests` 共 12 项。CI 新增切屏用例，并将作用域测试过滤器从文件名修正为实际套件名。
+- 客体与宿主回归通过。`make -C VPhoneGuestComponents test-vcam-copy-receipt test-vcam-cameras test-camfix-session-reference test-camfix-geometry test-camfix-metadata` 覆盖双摄回执、61 项摄像头索引检查、会话引用、1183 项几何检查和 24 项二维码检查。`run-camera-automation-tests.zsh` 覆盖宿主命令和解码期间停止的实际套接字写入。
+- `VPhone` Debug Bundle 构建、`ValidateBundle.sh`、`codesign --verify --deep --strict` 均通过。`vphone-escalator` 与 `libvphone-kmutil-shim.dylib` 均包含 `arm64e` 和 `arm64e.x1`。构建和定向测试日志保存在本工作树的 `.build/review-*.log`。
+- 本地 CLI 回归入口为 `Research/Integration/duo_m5_20261030/Regression/display-config.zsh` 和同目录的 `test-patch-selection-cli.mjs`。两者均使用隔离配置。`run-logic-tests.sh` 为 1438 项、0 失败。`run-methods-tests.sh` 为 220 个方法名、0 失败。`run-result-schema-check.sh` 最终校验退出 0。
+- 英、中、日、韩兼容性手册已同步 iPhone17,3 三个正式版的 cloudOS 配对及 27.0.1 验证记录。`npm --prefix VPhoneWebsite run build` 本地生成四语页面。此次未启动实际 VM。双摄和折叠面板的客体运行验收，以及发布前的 Argon 译文审阅仍待进行。
+
+
 ## 2026-12-11 上游 `main`（`41d8e2fa`）30 提交同步、语义适配与全量验证
 
 - **同步范围**：本地 `main` 快进至 `upstream/main` / `origin/main`（`41d8e2fa`，较 `b86c5e22` 新增 30 个提交 / 13 个 PR）；独立 PR 分支 `pr/screenshot-display-binding` 与 `fix/cfw-update-environment-require-plan` 已无冲突变基至最新 `main`（`fix/trustcache-preserve-flags` 已作为上游 `#1025` 合入）。在合并提交 `ccb2bb85` 中将全部 13 个上游 PR 合入 `duo-integration-20261030`：`#1001`（半虚拟化 HEVC 解码回压保活 `libvphonevideodecode.dylib`）、`#1012`（`iPhone17,3` iOS 27.0/27.0.1/27.2 配对 cloudOS 27.2 内核）、`#1014`（前后双虚拟摄像头独立源与侧别路由）、`#1020`（按预设所含补丁集收敛覆盖范围 `VPhonePatchScope`）、`#1022`（Duo 折叠合盖 scanout 交接与漏回调对账）、`#1025`（精确 CDHash 匹配保留原 TrustCache 标志）、`#1028`（M6 原生 X1 宿主运行 `ARM64E_X1` 客体与双切片 `arm64e` + `arm64e.x1` 工具链）、`#1029`（客体墙钟跳变下按单调启动时长解锁）、`#1030`/`#1033`/`#1034`（弹性 VirtIO 内存气球、闭环回收、1.5 GiB 下限与空闲轮询抑制）、`#1031`（27 系 `vresearch101` `ml_grade_binary` 放行 `ARM64E_X1` 与原生 X1 宿主 `minimal` 预设）、`#1032`（TCP 转发器 EOF 暂停宿主读防止 `CLOSE_WAIT` 空转）。`git merge-base --is-ancestor main HEAD` 通过，`main...ccb2bb85` 差值为 `0 / 388`。
@@ -10,7 +27,7 @@
   - **客体组件、预设与脚本构建**：在 `VPhoneGuestComponents/Makefile`、`ValidateBundle.sh` 及非 iOS 预设 plist 中同时保留 `innercutoutfix`（针对 Xcode 27 `iPhoneOS27.1.sdk` 局部抑制 `UIScreen.mainScreen` 弃用告警）与 `videodecode`；在 `VPhoneLaunchpad/Tests/PatchScopeTests.sh` 补入 `VPhoneMachineLaunchLock.swift`；在 `.github/workflows/build.yml` 接入 `#1001`/`#1014`/`#1020`/`#1028`/`#1030`/`#1031` 新增测试套件。
 - **验证结果（全部通过）**：
   - `VPhone` Debug Bundle 构建、`ValidateBundle.sh` 准入、`codesign --verify --deep --strict` 及 `vphone-escalator` / `libvphone-kmutil-shim.dylib` 的 `arm64e arm64e.x1` 双架构检查通过；`VPhoneLaunchpad` Debug 构建通过。
-  - `FirmwarePatcherTests`（14 套件 / 198 项测试）与 `VPhoneCoreKitTests`（6 套件 / 115 项测试）通过。
+  - 原同步记录按所选套件列为 `FirmwarePatcherTests` 14 套件 / 198 项、`VPhoneCoreKitTests` 6 套件 / 115 项。当日 18:25 和 18:19 保存的 `.xcresult` 分别记录 230 成功、5 跳过、0 失败和 141 成功、0 失败。两种统计口径的对应关系未核实。
   - `VPhoneGuestComponents` 全目标编译及 13 组回归（折叠屏 3 组、视频解码 2 组、双虚拟摄像头/回执/二维码/几何 8 组）全部通过；宿主 `run-camera-automation-tests.zsh` 与 `run-automation-screenshot-tests.zsh` 通过。
   - `VPhoneDaemon/Tests` 的 `run-logic-tests.sh`（1438 checks）、`run-methods-tests.sh`（220 names + 44/44 self-test）、`run-result-schema-check.sh`（0 漂移）全部通过。
   - `VPhoneLaunchpad/Tests` 的 `PatchScopeTests`、`ControlTests`、`LaunchAdmissionTests`、`ConsoleLogPathTests`、`MachineSnapshotsTests`、`TemplatesTests` 6 组全部通过；仓库 `git ls-files '*.py'` 为空。

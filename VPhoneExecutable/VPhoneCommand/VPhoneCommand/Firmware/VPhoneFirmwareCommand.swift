@@ -586,8 +586,9 @@ struct VPhoneFirmwareSetPatchesCommand: ParsableCommand {
                 "No patch declares \(unknown.joined(separator: ", ")). Run `fw patches` for the identifiers.",
             )
         }
+        let overrides = FirmwarePatchSetCatalog.migratedOverrides(blocked: Set(block), allowed: Set(allow))
         let uncarried = VPhonePatchScope.uncarriedPatchMessages(
-            ids: Set(block + allow).sorted(),
+            ids: overrides.blocked.union(overrides.allowed).sorted(),
             in: FirmwarePatchSetCatalog.bundled,
             preset: resolved,
             presets: FirmwarePatchSetCatalog.builtInPresets,
@@ -602,7 +603,8 @@ struct VPhoneFirmwareSetPatchesCommand: ParsableCommand {
 
         // Only differences reach the plist, whatever the caller passed.
         let included = VPhonePatchCatalogReport.patchesInPreset(resolved)
-        let desired = FirmwarePatchSetCatalog.currentSelection(resolved.selection, blocked: Set(block), allowed: Set(allow))
+        let desired = FirmwarePatchSetCatalog.currentSelection(resolved.selection)
+            .allowing(overrides.allowed).blocking(overrides.blocked)
         let presetSets = Set(resolved.patchSets.map(\.identifier))
         let selectable = Set(FirmwarePatchSetCatalog.bundled.filter { presetSets.contains($0.identifier) }
             .flatMap { $0.patches.map(\.identifier) })

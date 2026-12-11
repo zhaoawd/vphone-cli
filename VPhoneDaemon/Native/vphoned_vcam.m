@@ -452,10 +452,9 @@ void vp_vcam_start(void) {
  * stable snapshot was captured. The file is created lazily by
  * libvcamcaptured after it observes its first frame, so a missing file is
  * a normal "not observed yet" state, not an error. */
-static BOOL read_observe_snapshot(uint64_t *out_index, uint64_t *out_at_ns,
-                                  uint64_t *out_count, char *out_gen,
-                                  size_t out_gen_cap, uint8_t out_presentation_id[16]) {
-  int fd = open(VPHONE_VCAM_OBSERVE_SHM_PATH, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+static BOOL read_observe_snapshot(int cam, vphone_vcam_observe_header_t *snapshot) {
+  const char *path = cam == VPHONE_VCAM_CAMERA_BACK ? VPHONE_VCAM_OBSERVE_SHM_PATH : VPHONE_VCAM_FRONT_OBSERVE_SHM_PATH;
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
   if (fd < 0) return NO;
   struct stat st;
   if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < VPHONE_VCAM_OBSERVE_SHM_SIZE) {
@@ -472,12 +471,8 @@ static BOOL read_observe_snapshot(uint64_t *out_index, uint64_t *out_at_ns,
     if (pread(fd, &observed, sizeof(observed), 0) != sizeof(observed) ||
         pread(fd, &after, sizeof(after), 0) != sizeof(after) ||
         observed.seq != before || after != before) continue;
-    memcpy(out_presentation_id, observed.presentation_id, 16);
-    *out_index = observed.observed_frame_index;
-    *out_at_ns = observed.observed_at_ns;
-    *out_count = observed.observed_count;
     observed.observed_generation[VPHONE_VCAM_GENERATION_MAX - 1] = '\0';
-    strlcpy(out_gen, observed.observed_generation, out_gen_cap);
+    *snapshot = observed;
     ok = YES;
     break;
   }
@@ -485,69 +480,58 @@ static BOOL read_observe_snapshot(uint64_t *out_index, uint64_t *out_at_ns,
   return ok;
 }
 
+static BOOL read_published_snapshot(int cam, vphone_vcam_shm_header_t *snapshot) {
+  const uint8_t *base = atomic_load(&s_shm_base[cam]);
+  if (!base) return NO;
+  const vphone_vcam_shm_header_t *header = (const vphone_vcam_shm_header_t *)base;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    uint64_t before = atomic_load_explicit((const _Atomic uint64_t *)&header->seq, memory_order_acquire);
+    if (before & 1) continue;
+    memcpy(snapshot, header, sizeof(*snapshot));
+    uint64_t after = atomic_load_explicit((const _Atomic uint64_t *)&header->seq, memory_order_acquire);
+    if (before == after) {
+      snapshot->generation[VPHONE_VCAM_GENERATION_MAX - 1] = '\0';
+      return YES;
+    }
+  }
+  return NO;
+}
+
+static BOOL confirms_publication(const vphone_vcam_observe_header_t *record, const vphone_vcam_shm_header_t *published,
+                                 uint64_t publisher_started) {
+  return record->observed_at_ns >= publisher_started &&
+      record->observed_frame_index > 0 && record->observed_frame_index <= published->frame_index &&
+      !strcmp(record->observed_generation, published->generation) &&
+      !memcmp(record->presentation_id, published->presentation_id, sizeof(record->presentation_id));
+}
+
 NSDictionary *vp_vcam_status(NSDictionary *msg) {
   (void)msg;
-  const uint8_t *base = atomic_load(&s_shm_base[VPHONE_VCAM_CAMERA_BACK]);
-  if (!base) {
+  vphone_vcam_shm_header_t back = {0}, front = {0};
+  if (!read_published_snapshot(VPHONE_VCAM_CAMERA_BACK, &back)) {
     return @{@"generation": @"", @"vphoned_published_frame_index": @0, @"libvcam_observed_frame_index": @0,
              @"vphoned_published_at_ns": @0, @"libvcam_observed_at_ns": @0};
   }
 
-  const vphone_vcam_shm_header_t *hdr =
-      (const vphone_vcam_shm_header_t *)base;
-  /* Snapshot the publish header with the same seq discipline. */
-  uint64_t pub_index = 0, pub_at_ns = 0;
-  uint8_t pub_presentation_id[16] = {0};
-  char pub_gen[VPHONE_VCAM_GENERATION_MAX];
-  pub_gen[0] = '\0';
-  for (int attempt = 0; attempt < 3; attempt++) {
-    uint64_t seq_a = atomic_load_explicit(
-        (const _Atomic uint64_t *)&hdr->seq, memory_order_acquire);
-    if (seq_a & 1ull) continue;
-    uint64_t candidate_index = hdr->frame_index;
-    uint64_t candidate_at_ns = hdr->published_at_ns;
-    char candidate_gen[VPHONE_VCAM_GENERATION_MAX];
-    memcpy(candidate_gen, hdr->generation, sizeof(candidate_gen));
-    candidate_gen[VPHONE_VCAM_GENERATION_MAX - 1] = '\0';
-    uint8_t candidate_presentation_id[16];
-    memcpy(candidate_presentation_id, hdr->presentation_id, 16);
-    uint64_t seq_b = atomic_load_explicit(
-        (const _Atomic uint64_t *)&hdr->seq, memory_order_acquire);
-    if (seq_b == seq_a) {
-      memcpy(pub_presentation_id, candidate_presentation_id, 16);
-      pub_index = candidate_index;
-      pub_at_ns = candidate_at_ns;
-      memcpy(pub_gen, candidate_gen, sizeof(pub_gen));
-      break;
-    }
-  }
-
-  uint64_t obs_index = 0, obs_at_ns = 0, obs_count = 0;
-  char obs_gen[VPHONE_VCAM_GENERATION_MAX];
-  obs_gen[0] = '\0';
-  uint8_t obs_presentation_id[16] = {0};
-  BOOL have_obs = read_observe_snapshot(&obs_index, &obs_at_ns, &obs_count,
-                                        obs_gen, sizeof(obs_gen), obs_presentation_id);
-
-  /* The receipt proves that at least one frame of this generation was
-   * copied from the publish shm, not that the latest frame reached an app.
-   * frame_index is local to this publisher process; reject retained observe
-   * records from before initialization, even when a generation is reused. */
-  uint64_t reported_obs = 0;
+  // Automation presents to both cameras. Report the Back sequence in v3;
+  // the Front sequence advances independently when the two sources differ.
+  uint64_t started = atomic_load(&s_publisher_started_at_ns);
   const uint8_t empty_id[16] = {0};
-  uint64_t started_at_ns = atomic_load(&s_publisher_started_at_ns);
-  if (have_obs && memcmp(pub_presentation_id, empty_id, 16) != 0 &&
-      memcmp(pub_presentation_id, obs_presentation_id, 16) == 0 && pub_gen[0] && pub_index > 0 &&
-      obs_index > 0 && obs_index <= pub_index &&
-      started_at_ns > 0 && obs_at_ns >= started_at_ns &&
-      strncmp(obs_gen, pub_gen, VPHONE_VCAM_GENERATION_MAX) == 0) {
-    reported_obs = obs_index;
-  }
-
-  NSString *presentation = [[NSUUID alloc] initWithUUIDBytes:pub_presentation_id].UUIDString;
-  NSString *generation = [NSString stringWithUTF8String:pub_gen] ?: @"";
-  return @{@"presentation_id": presentation, @"generation": generation,
-           @"vphoned_published_frame_index": @(pub_index), @"vphoned_published_at_ns": @(pub_at_ns),
-           @"libvcam_observed_frame_index": @(reported_obs), @"libvcam_observed_at_ns": @(reported_obs ? obs_at_ns : 0),
-           @"libvcam_observed_count": @(obs_count)};
+  vphone_vcam_observe_header_t backCopy = {0}, frontCopy = {0};
+  BOOL haveBack = read_observe_snapshot(VPHONE_VCAM_CAMERA_BACK, &backCopy);
+  BOOL copied = haveBack && started && back.generation[0] && memcmp(back.presentation_id, empty_id, 16) != 0 &&
+      confirms_publication(&backCopy, &back, started) &&
+      read_published_snapshot(VPHONE_VCAM_CAMERA_FRONT, &front) &&
+      !strcmp(back.generation, front.generation) && !memcmp(back.presentation_id, front.presentation_id, 16) &&
+      read_observe_snapshot(VPHONE_VCAM_CAMERA_FRONT, &frontCopy) && confirms_publication(&frontCopy, &front, started);
+  NSString *presentation = [[NSUUID alloc] initWithUUIDBytes:back.presentation_id].UUIDString;
+  uint64_t publishedIndex = back.frame_index;
+  uint64_t publishedAt = back.published_at_ns;
+  uint64_t copiedIndex = copied ? backCopy.observed_frame_index : 0;
+  uint64_t copiedAt = copied ? MAX(backCopy.observed_at_ns, frontCopy.observed_at_ns) : 0;
+  uint64_t observedCount = backCopy.observed_count;
+  return @{@"presentation_id": presentation, @"generation": [NSString stringWithUTF8String:back.generation] ?: @"",
+           @"vphoned_published_frame_index": @(publishedIndex), @"vphoned_published_at_ns": @(publishedAt),
+           @"libvcam_observed_frame_index": @(copiedIndex), @"libvcam_observed_at_ns": @(copiedAt),
+           @"libvcam_observed_count": @(observedCount)};
 }

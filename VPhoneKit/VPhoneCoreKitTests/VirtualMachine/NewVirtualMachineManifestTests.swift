@@ -194,7 +194,9 @@ struct FoldableGuestDisplayTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let original = VPhoneVirtualMachineManifest.newVM().updating(guestDevice: .iPhone19_4)
-            .updating(hardwareKeyboardEnabled: false)
+            .updating(minimumMemorySize: 1536 * 1024 * 1024, hardwareKeyboardEnabled: false,
+                      hardwareBluetooth: true, bluetoothCapture: true,
+                      cameraSources: [.init(kind: .testPattern, front: true, back: true)])
         try original.write(to: root.appendingPathComponent("config.plist"))
         let bundle = try VPhoneBundle.load(at: root)
         let inner = try #require(original.guestDevice.innerScreen)

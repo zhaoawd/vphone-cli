@@ -149,6 +149,11 @@ jobs:
           zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-detach-stop-hint-tests.zsh \
             .build/XcodeBundle/Build/Products/Debug/VPhone.bundle/Contents/MacOS/vphone-cli
 
+      - name: Display configuration CLI regression
+        run: |
+          zsh Research/Integration/duo_m5_20261030/Regression/display-config.zsh \
+            .build/XcodeBundle/Build/Products/Debug/VPhone.bundle/Contents/MacOS/vphone-cli
+
       - name: Host orientation hold tests
         run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-orientation-hold-tests.sh
 
@@ -274,6 +279,7 @@ jobs:
             -only-testing:VPhoneCoreKitTests/HostFilePermissionsTests \
             -only-testing:VPhoneCoreKitTests/NetworkPlanTests \
             -only-testing:VPhoneCoreKitTests/ManifestTests \
+            -only-testing:VPhoneCoreKitTests/FoldableGuestDisplayTests \
             -only-testing:VPhoneCoreKitTests/LaunchLayoutTests \
             -only-testing:VPhoneCoreKitTests/DetachedProcessTests \
             -only-testing:VPhoneCoreKitTests/GuestWaitTests \
@@ -345,7 +351,7 @@ jobs:
             -only-testing:FirmwarePatcherTests/KernelVirtioBalloonTests \
             -only-testing:FirmwarePatcherTests/KernelCustomFirmwarePatchArm64eX1Tests \
             -only-testing:FirmwarePatcherTests/KernelCacheMixerTests \
-            -only-testing:FirmwarePatcherTests/PatchScopeTests
+            -only-testing:FirmwarePatcherTests/VPhonePatchScopeTests
 
       - name: Code signing tests
         run: |

@@ -5,14 +5,29 @@ devices="$tests/../UI/HostDevices"
 out="$tests/../../../.build/autophone-compat/camera-tests"
 mkdir -p "$out"
 
-# The fixture starts without a guest socket. Timer ticks skip frame writes.
+# Most tests use the RPC fixture; the in-flight frame test supplies a socket pair.
 root="$tests/../../.."
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -module-cache-path "$out/modules" \
     -emit-module -emit-library -static -module-name VPhoneCoreKit \
     -emit-module-path "$out/VPhoneCoreKit.swiftmodule" -o "$out/libVPhoneCoreKit.a" \
     "$root/VPhoneKit/VPhoneCoreKit/VirtualMachine/VPhoneCameraSource.swift"
 cat "$devices/VPhoneCameraServer.swift" > "$out/CameraServer.swift"
-print 'extension VPhoneCameraServer { func connectTestTransport() { isConnected = true } }' >> "$out/CameraServer.swift"
+cat >> "$out/CameraServer.swift" <<'SWIFT'
+extension VPhoneCameraServer {
+    func connectTestTransport() { isConnected = true }
+
+    func presentTestProducer(_ producer: any VPhoneFrameProducer, fd: Int32) -> Bool {
+        connectionFD = fd
+        return beginPresentation(producer, sourceKind: .videoFile, generation: "blocked", role: "test", fps: 1)
+    }
+
+    func drainTestProducerQueue() async {
+        await withCheckedContinuation { continuation in
+            producerQueue.async { continuation.resume() }
+        }
+    }
+}
+SWIFT
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -module-cache-path "$out/modules" \
     -I "$out" -L "$out" -lVPhoneCoreKit \
     "$out/CameraServer.swift" "$devices/VPhoneFrameProducer.swift" "$devices/VPhoneSystemCameraProducer.swift" \

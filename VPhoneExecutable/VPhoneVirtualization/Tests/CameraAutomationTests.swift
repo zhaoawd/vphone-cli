@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Synchronization
 
 // Only guest RPC and VSOCK connectivity are supplied by the fixture. The source
 // selection, IDs, stop policies and receipt validation run in the host code.
@@ -26,7 +27,41 @@ import Foundation
     }
 }
 
+private final class PausedFrameProducer: VPhoneFrameProducer {
+    let entered = Atomic(false)
+    let resume = DispatchSemaphore(value: 0)
+
+    func nextFrame() -> VPhoneCameraFrame? {
+        entered.store(true, ordering: .releasing)
+        precondition(resume.wait(timeout: .now() + 5) == .success)
+        return VPhoneCameraFrame(width: 1, height: 1, bytesPerRow: 4, timestampNS: 1,
+                                 pixels: Data(repeating: 255, count: 4))
+    }
+}
+
 @main @MainActor enum CameraAutomationTests {
+    static func stopDuringFrameProduction() async throws {
+        var sockets: [Int32] = [-1, -1]
+        precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+        defer { close(sockets[0]); close(sockets[1]) }
+        let camera = VPhoneCameraServer()
+        camera.connectTestTransport()
+        let producer = PausedFrameProducer()
+        precondition(camera.presentTestProducer(producer, fd: sockets[0]))
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !producer.entered.load(ordering: .acquiring) {
+            precondition(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(camera.stop(generation: "blocked"))
+        producer.resume.signal()
+        await camera.drainTestProducerQueue()
+        var byte: UInt8 = 0
+        precondition(recv(sockets[1], &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN,
+                     "a stopped producer sent its decoded frame")
+        camera.disconnect()
+    }
+
     static func main() async throws {
         let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8,
@@ -64,6 +99,7 @@ import Foundation
         let replaced = await automation.handle("camera_present", present)
         precondition(replaced["ok"] as? Bool == false && replaced["transport_receipt"] == nil)
         camera.disconnect()
+        try await stopDuringFrameProduction()
         print("Camera present, status, retained frame, neutral overwrite, stale owner and replacement checks passed")
     }
 }

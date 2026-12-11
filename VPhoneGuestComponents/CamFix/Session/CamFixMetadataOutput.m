@@ -70,6 +70,7 @@
 
 @interface VPhoneMetadataOutputState : NSObject
 @property(nonatomic) uint64_t revision;
+@property(nonatomic) int cameraIndex;
 @property(nonatomic, copy) NSString *seenFrame;
 @property(nonatomic, copy) NSString *deliveredPresentation;
 @property(nonatomic, copy) NSString *deliveredPayload;
@@ -307,6 +308,10 @@ static void cfx_drive_metadata_once(void) {
       id delegate = cfx_metadata_delegate(output);
       if (![types containsObject:AVMetadataObjectTypeQRCode] || !delegate) continue;
       VPhoneMetadataOutputState *state = cfx_metadata_state(output);
+      if (state.cameraIndex != cam) {
+        cfx_metadata_invalidate(output);
+        state.cameraIndex = cam;
+      }
       NSString *frame = [NSString stringWithFormat:@"%d/%@/%llu/%llu", cam, presentation, epoch, frameIndex];
       if ([state.seenFrame isEqual:frame]) continue;
       state.seenFrame = frame;
@@ -366,6 +371,10 @@ static void cfx_drive_metadata_once(void) {
         if (cfx_metadata_state(output).revision != delivery.revision ||
             cfx_metadata_session(output) != session || cfx_metadata_delegate(output) != delegate ||
             ![types containsObject:AVMetadataObjectTypeQRCode]) return;
+        if (cfx_metadata_output_vcam_index(output) != cam) {
+          cfx_metadata_invalidate(output);
+          return;
+        }
       }
       ((void (*)(id, SEL, id, id, id))objc_msgSend)(
           delegate, callback, output, @[metadata], connection);

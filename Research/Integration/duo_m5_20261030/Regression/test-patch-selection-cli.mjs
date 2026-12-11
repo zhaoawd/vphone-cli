@@ -41,5 +41,14 @@ run(['fw','set-patches','selection-fixture','-l',library,'--preset','standard','
 const txmMachine=JSON.parse(run(['fw','patches','selection-fixture','-l',library,'--json']));
 assert.deepEqual(txmMachine.allowedPatches,['txm-exp-precheck_admission']);
 assert.deepEqual(txmMachine.blockedPatches,['txm-cfw-executable_remap']);
+const selectionPath = path.join(machine, 'PatchSelection.plist');
+const savedSelection = fs.readFileSync(selectionPath);
+for (const flag of ['--allow', '--block']) {
+  assert.throws(
+    () => run(['fw', 'set-patches', 'selection-fixture', '-l', library, '--preset', 'minimal', flag, legacy]),
+    error => error.status !== 0 && error.stderr.includes('Preset minimal does not carry patch ' + child),
+  );
+  assert.deepEqual(fs.readFileSync(selectionPath), savedSelection);
+}
 fs.writeFileSync(out+'/reports.json',JSON.stringify({first:firstReport,roundtrip:secondReport,residualOnly,txm,machineReport,txmMachine},null,2)+'\n');
 console.log('CLI selection: aggregate exception, export round trip, independent residual, legacy TXM alias and stored VM overrides passed');

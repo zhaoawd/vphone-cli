@@ -167,7 +167,7 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
     // MARK: - Display
 
     /// Screen configuration
-    public let screenConfig: ScreenConfig
+    public private(set) var screenConfig: ScreenConfig
 
     // MARK: - Network
 
@@ -767,24 +767,9 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
 
     /// This manifest with another display.
     public func updating(screenConfig: ScreenConfig) -> VPhoneVirtualMachineManifest {
-        VPhoneVirtualMachineManifest(
-            platformType: platformType,
-            platformFusing: platformFusing,
-            machineIdentifier: machineIdentifier,
-            cpuCount: cpuCount,
-            memorySize: memorySize,
-            screenConfig: screenConfig,
-            networkConfig: networkConfig,
-            diskImage: diskImage,
-            nvramStorage: nvramStorage,
-            romImages: romImages,
-            sepStorage: sepStorage,
-            guestProductType: guestProductType,
-            hardwareKeyboardEnabled: hardwareKeyboardEnabled,
-            unlocksAtStartup: unlocksAtStartup,
-            syncsHostLocation: syncsHostLocation,
-            holdsDeveloperTunnel: holdsDeveloperTunnel,
-        )
+        var updated = self
+        updated.screenConfig = screenConfig
+        return updated
     }
 
     /// This manifest with other ROM file names.

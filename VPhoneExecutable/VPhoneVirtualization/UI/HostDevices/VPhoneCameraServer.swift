@@ -134,6 +134,9 @@ final class VPhoneCameraServer {
     /// them; any other source holding a side gets a new producer, started
     /// while streaming. Leftover producers stop.
     func setSources(_ list: VPhoneCameraSourceList) {
+        if list.sources != sourceList.sources {
+            _ = fence.token.wrappingAdd(1, ordering: .relaxed)
+        }
         if presentationProducer != nil {
             stopStreaming()
         }
@@ -410,6 +413,7 @@ final class VPhoneCameraServer {
                 for (producer, cams) in jobs where ok {
                     guard fence.token.load(ordering: .relaxed) == sourceToken else { break }
                     if let frame = producer.nextFrame() {
+                        guard fence.token.load(ordering: .relaxed) == sourceToken else { break }
                         ok = Self.send(
                             fd: fd,
                             frame: frame,
@@ -440,6 +444,7 @@ final class VPhoneCameraServer {
     }
 
     func stopStreaming() {
+        _ = fence.token.wrappingAdd(1, ordering: .relaxed)
         presentationProducer?.stop()
         presentationProducer = nil
         presentationKind = .off
@@ -448,7 +453,6 @@ final class VPhoneCameraServer {
         for slot in producers.values {
             slot.producer.stop()
         }
-        _ = fence.token.wrappingAdd(1, ordering: .relaxed)
         timer?.cancel()
         timer = nil
         if let activity = streamingActivity {

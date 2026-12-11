@@ -293,7 +293,8 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
     @Argument(help: "VM name") var name: String?
     @Option(name: .shortAndLong, help: "CPU cores") var cpu: UInt?
     @Option(name: .shortAndLong, help: "Memory (MB)") var memory: UInt64?
-    @Option(name: .long, help: "Elastic VirtIO balloon memory floor in MB (>= 2048, <= memory), or off")
+    private static let minimumElasticMemoryMB = VPhoneVirtualMachineManifest.minimumAllowedElasticMemorySize / (1024 * 1024)
+    @Option(name: .long, help: "Elastic VirtIO balloon memory floor in MB (>= \(minimumElasticMemoryMB), <= memory), or off")
     var memoryMin: String?
     @Option(name: [.customShort("n"), .long], help: "Network mode: nat | bridged | tunnel | none") var network: String?
     @Option(name: .long, help: "Host interface to bridge (bridged mode; auto-picks first if omitted)")
@@ -427,7 +428,7 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
                 print(warning)
             }
         }
-        let m = updated.manifest
+        let m = current.manifest
         // Leaving tunnel mode dropped a prior intercept rather than failing.
         if interceptResult.proxyingDisabled {
             FileHandle.standardError.write(Data("proxying disabled (requires tunnel mode)\n".utf8))
@@ -444,7 +445,7 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
         if bluetooth.capture != nil {
             FileHandle.standardError.write(Data("bluetooth capture takes effect on next VM start\n".utf8))
         }
-        VPhonePatchPresetStore.warnOnBluetoothMismatch(updated)
+        VPhonePatchPresetStore.warnOnBluetoothMismatch(current)
         let memDesc = if let minBytes = m.minimumMemorySize {
             "\(m.memorySize / (1024 * 1024)) MB (elastic min \(minBytes / (1024 * 1024)) MB)"
         } else {
@@ -566,9 +567,8 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
             guard let mb = UInt64(raw) else {
                 throw ValidationError("--memory-min expects a size in MB (e.g. 4096) or off.")
             }
-            let minAllowedMB = VPhoneVirtualMachineManifest.minimumAllowedElasticMemorySize / (1024 * 1024)
-            guard mb >= minAllowedMB else {
-                throw ValidationError("--memory-min must be at least \(minAllowedMB) MB, or off.")
+            guard mb >= minimumElasticMemoryMB else {
+                throw ValidationError("--memory-min must be at least \(minimumElasticMemoryMB) MB, or off.")
             }
             return mb
         }

@@ -25,8 +25,8 @@ _Atomic int vcc_drive_camera = VPHONE_VCAM_CAMERA_BACK;
 
 // MARK: - observe shm writer
 
-static uint8_t *vcc_observe_base = NULL;
-static uint64_t vcc_observe_count = 0;
+static uint8_t *vcc_observe_base[VPHONE_VCAM_CAMERA_COUNT];
+static uint64_t vcc_observe_count[VPHONE_VCAM_CAMERA_COUNT];
 
 static uint64_t vcc_monotonic_ns(void) {
   struct timespec ts;
@@ -35,11 +35,11 @@ static uint64_t vcc_monotonic_ns(void) {
 }
 
 // Lazily create + map the observe shm read-write (we own it). Idempotent.
-static void vcc_observe_map(void) {
-  if (vcc_observe_base) return;
-  int fd = open(VPHONE_VCAM_OBSERVE_SHM_PATH, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0644);
+static void vcc_observe_map(int cam) {
+  const char *path = cam == VPHONE_VCAM_CAMERA_BACK ? VPHONE_VCAM_OBSERVE_SHM_PATH : VPHONE_VCAM_FRONT_OBSERVE_SHM_PATH;
+  int fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0644);
   if (fd < 0) {
-    vcc_log(@"  observe open(%s) failed: %s", VPHONE_VCAM_OBSERVE_SHM_PATH,
+    vcc_log(@"  observe open(%s) failed: %s", path,
             strerror(errno));
     return;
   }
@@ -59,17 +59,17 @@ static void vcc_observe_map(void) {
     return;
   }
   memset(base, 0, VPHONE_VCAM_OBSERVE_SHM_SIZE);
-  vcc_observe_base = (uint8_t *)base;
-  vcc_log(@"  observe shm mapped %s -> %p", VPHONE_VCAM_OBSERVE_SHM_PATH,
-          vcc_observe_base);
+  vcc_observe_base[cam] = base;
+  vcc_log(@"  observe shm mapped %s -> %p", path,
+          base);
 }
 
 // Publish an observe record for a frame we just copied out of the frame shm.
 // seq even/odd discipline so vphoned reads a stable snapshot.
-static void vcc_observe_write(uint64_t frame_index, const char *generation, const uint8_t presentation_id[16]) {
-  if (!vcc_observe_base) vcc_observe_map();
-  if (!vcc_observe_base) return;
-  vphone_vcam_observe_header_t *oh = (vphone_vcam_observe_header_t *)vcc_observe_base;
+static void vcc_observe_write(int cam, uint64_t frame_index, const char *generation, const uint8_t presentation_id[16]) {
+  if (!vcc_observe_base[cam]) vcc_observe_map(cam);
+  if (!vcc_observe_base[cam]) return;
+  vphone_vcam_observe_header_t *oh = (vphone_vcam_observe_header_t *)vcc_observe_base[cam];
 
   uint64_t prev = atomic_load_explicit(
       (_Atomic uint64_t *)&oh->seq, memory_order_acquire);
@@ -80,7 +80,7 @@ static void vcc_observe_write(uint64_t frame_index, const char *generation, cons
   memcpy(oh->presentation_id, presentation_id, 16);
   oh->observed_frame_index = frame_index;
   oh->observed_at_ns = vcc_monotonic_ns();
-  oh->observed_count = ++vcc_observe_count;
+  oh->observed_count = ++vcc_observe_count[cam];
   memset(oh->observed_generation, 0, VPHONE_VCAM_GENERATION_MAX);
   if (generation && generation[0]) {
     size_t glen = strnlen(generation, VPHONE_VCAM_GENERATION_MAX - 1);
@@ -191,9 +191,7 @@ static int vcc_shm_read_latest(int cam) {
   rx->staging_capacity = old_capacity;
   pthread_mutex_unlock(&latest->lock);
 
-  if (cam == VPHONE_VCAM_CAMERA_BACK) {
-    vcc_observe_write(idx, generation, presentation_id);
-  }
+  vcc_observe_write(cam, idx, generation, presentation_id);
   rx->last_seq_seen = seq_a;
   rx->frames_received++;
   if ((rx->frames_received & 29) == 1) {

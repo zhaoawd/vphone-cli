@@ -77,15 +77,16 @@ static BOOL testSessionDeallocated;
 
 #define VPHONE_VCAM_CAMERA_COUNT 2
 static NSString *testPayload;
+static int boundCamera = -1;
 static uint64_t testFrame = 1;
 static NSString *testPresentation = @"presentation-A";
 static void cfxlog(NSString *format, ...) { (void)format; }
-static int cfx_output_vcam_index(id output) { (void)output; return -1; }
+static int cfx_output_vcam_index(id output) { (void)output; return boundCamera; }
 static int cfx_session_vcam_index(id session) { return [session isKindOfClass:AVCaptureSession.class] ? 0 : -1; }
-static uint64_t cfx_shm_latest_frame_index(int cam) { return cam == 0 ? testFrame : 0; }
-static NSString *cfx_shm_presentation_id(int cam) { return cam == 0 ? testPresentation : nil; }
+static uint64_t cfx_shm_latest_frame_index(int cam) { return cam == 0 || cam == 1 ? testFrame : 0; }
+static NSString *cfx_shm_presentation_id(int cam) { return cam == 0 || cam == 1 ? testPresentation : nil; }
 static CGImageRef cfx_build_cgimage_from_shm(int cam) {
-  if (cam != 0) return NULL;
+  if (cam != 0 && cam != 1) return NULL;
   static CIContext *context;
   if (!context) context = [CIContext contextWithOptions:@{kCIContextUseSoftwareRenderer: @YES}];
   CGRect bounds = CGRectMake(0, 0, 320, 320);
@@ -221,6 +222,17 @@ int main(void) {
     CHECK(replacement.count == 4);
     tick(queue);
     CHECK(replacement.count == 4);
+    // The same session, output, presentation and QR survive an input switch.
+    dispatch_suspend(queue);
+    boundCamera = 0;
+    testPresentation = @"camera-rebind";
+    testPayload = @"QR-rebind"; testFrame++;
+    cfx_drive_metadata_once();
+    boundCamera = 1;
+    dispatch_resume(queue); dispatch_sync(queue, ^{});
+    CHECK(replacement.count == 4);
+    tick(queue);
+    CHECK(replacement.count == 5 && [replacement.lastPayload isEqual:@"QR-rebind"]);
     [output setMetadataObjectsDelegate:nil queue:NULL];
     __weak MetadataDelegate *weakDelegate;
     dispatch_suspend(queue);

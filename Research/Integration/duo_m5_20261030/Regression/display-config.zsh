@@ -38,6 +38,11 @@ expect_screen() {
 "$cli_path" vm write-manifest --vm-dir "$library_root/duo" > "$evidence_root/create-duo.log"
 "$cli_path" vm write-manifest --vm-dir "$library_root/plain" > "$evidence_root/create-plain.log"
 /usr/bin/plutil -insert guestProductType -string iPhone19,4 "$duo_config"
+/usr/bin/plutil -insert cameraSources -json '[{"kind":"testPattern","front":true,"back":true}]' "$duo_config"
+run_config duo --memory-min 1536 --hardware-bluetooth --bluetooth-capture > "$evidence_root/configure.log"
+expect_value "$duo_config" minimumMemorySize 1610612736
+"$cli_path" vm config --help > "$evidence_root/help.txt"
+grep -q '>= 1536' "$evidence_root/help.txt"
 /usr/bin/plutil -convert xml1 -o "$evidence_root/original.plist" "$duo_config"
 
 run_config duo --display INNER > "$evidence_root/inner.log"
