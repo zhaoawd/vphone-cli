@@ -18,11 +18,11 @@
 | [创建与运行](machines/create-and-run.md) | 在终端中创建、启动和停止虚拟机 |
 | [启动 ROM](machines/boot-roms.md) | 在 OpenAVB/OpenSEP 与 Apple 的 ROM 之间切换 |
 | [自动化 API](machines/automation-api.md) | 可选的本机 HTTP 和 WebSocket 接口 |
-| [蓝牙 HCI 传输](machines/bluetooth-hci.md) | 通过插在 Mac 上的 USB 蓝牙适配器为客户机提供真实蓝牙 |
 | [设备名称与时钟](machines/device-name-and-clock.md) | 客户机从虚拟机名称和 Mac 时钟获取哪些信息 |
 | [iPhone Duo 显示屏](machines/iphone-duo.md) | 配置折叠模式或静态显示屏 |
 | [软件包环境](machines/package-environment.md) | 在客户机中安装和删除软件包管理器 |
 | [Cryptex](machines/cryptexes.md) | 以 cryptex 形式在 trusted darwinOS 客户机中安装你自己的程序 |
+| [蓝牙 HCI 传输](machines/bluetooth-hci.md) | 通过插在 Mac 上的 USB 蓝牙适配器为客户机提供真实蓝牙 |
 | [内存转储](machines/memory-dumps.md) | 存储运行中客户机的内存和寄存器、物理 RAM 或单个进程的内存，供 LLDB 和离线分析使用 |
 
 ## 固件与设备

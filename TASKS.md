@@ -1,5 +1,15 @@
 # Duo M5 当前任务
 
+## 2026-12-12 四语手册 Argon 审阅与修复（覆盖 `9ce049e0..HEAD` 全部增量）
+
+- **审阅范围**：自 2026-12-06 签核基线（`9ce049e0`）以来的全部 16 份增量文件（`Documents/{en,zh,ja,ko}/{README,firmware/compatibility,launchpad/core-bundles,machines/bluetooth-hci}.md`），以及全库 144 份文件（36 页 × 4 语）的结构、侧边栏顺序与相对链接校验。
+- **检出并修复的缺陷（8 份文件）**：
+  1. `Documents/{zh,ja,ko}/README.md`：将 `machines/bluetooth-hci.md` 从 `automation-api.md` 后调整至 `cryptexes.md` 后，与英文源 35 页侧边栏顺序 4/4 完全一致。
+  2. `Documents/{zh,ja,ko}/firmware/compatibility.md`：修正 `17,3_27.0.1_24A446` 行的表格文风与术语统一（韩文去除混用的平语体 `확인했다./읽었다.`，日韩统一回本页既定术语 `kernelcache ミックス`/`kernelcache 믹스`）；将 `Which cloudOS to use` 段多余拆行合并回单段以与英文源逐行对齐（171L × 4），去除原文未出现的“正式版/정식 버전”增译，并准确还原 `pairs ... with` 及“26.4 内核客户机必须重建”的语义。
+  3. `Documents/{zh,ja}/machines/bluetooth-hci.md`：第 52 行 `live guest` 由“真机客户机”/「実機のゲスト」修正为“运行中的客户机”/「稼働中のゲスト」，避免与物理真机混淆。
+  4. `Documents/{en,zh,ja,ko}/launchpad/core-bundles.md` 与其余行逐行核对 0 缺陷。
+- **验证结果**：四语目录树 36/36 对称、侧边栏 35/35 顺序 4/4 一致、4 个增量页面行数逐一齐平（`76 / 171 / 107 / 96`）、全库 916 处相对链接 0 断链、标题/表格/代码块/Alert 0 偏差；`npm --prefix VPhoneWebsite run build`（`sync-docs.mjs` + Rspress）本地全量构建通过（`synced 367 pages, 9 images`，7.16 s，0 错误）。待用户最终人工签核后即可发布/推送。
+
 ## 2026-12-12 `bafb9693` 有窗口（GUI）模式实机验收（窗口渲染、开合实时面板交接与 Camera 菜单多路切源）
 
 受测 Bundle 为干净 `bafb9693` 工作树构建的 `VPhone` Debug Bundle（`VPhoneBuildHash=bafb9693`，`ValidateBundle.sh` 与 `codesign --verify --deep --strict` 通过，`vphone-cli` CDHash `9473bf7e444c36979f480951b2ac70be223863df`，`vphone-vm` CDHash `80cee7f869c57362993a79c6912178069695a036`），装入 Launchpad 为 `2.19.0-local.f554f0df`（保留原默认 Bundle `2.19.0-local.7066b7f9`，并清理上一轮脏构建 `2.19.0-local.556c7f20`）。在独立隔离库 `.build/duo-e2e-f4625cd1` 使用缓存 IPSW（`iPhone19,4` 27.1 `24A94425` + `cloudOS 26.4` `23E5207q`，`standard` 预设，`--no-template`）恢复隔离机 `duo-gui`（11/11 步通过），以**有窗口模式**启动并完成三项实机验收：
