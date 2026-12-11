@@ -165,6 +165,12 @@ extension FixtureServer {
         precondition(commands["ipa_install_preflight"] == false)
         server.control?.guestCapabilities += ["location_owned", "vcam_receipt_v3", "autophone_shell_operations_v1"]
         server.cameraServer = FixtureControl()
+        let legacyCaps = try await response(["t": "capabilities"])
+        let legacyCommands = legacyCaps["commands"] as! [String: Bool]
+        for name in ["camera_present", "camera_status", "camera_stop"] {
+            precondition(legacyCommands[name] == false)
+        }
+        server.control?.guestCapabilities.append("vcam_dual_receipt_v3")
         let mediaCaps = try await response(["t": "capabilities"])
         let mediaCommands = mediaCaps["commands"] as! [String: Bool]
         precondition(mediaCommands["shell"] == true)

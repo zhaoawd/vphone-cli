@@ -6,7 +6,7 @@ import Synchronization
 // selection, IDs, stop policies and receipt validation run in the host code.
 @MainActor final class VPhoneGuestControl {
     var isConnected = true
-    var guestCapabilities = ["vcam_receipt_v3"]
+    var guestCapabilities = ["vcam_receipt_v3", "vcam_dual_receipt_v3"]
     let camera: VPhoneCameraServer
     var copied = true
     var replaceDuringRead = false
@@ -62,6 +62,50 @@ private final class PausedFrameProducer: VPhoneFrameProducer {
         camera.disconnect()
     }
 
+    static func stopDuringSocketWrite() async throws {
+        var sockets: [Int32] = [-1, -1]
+        precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+        defer { close(sockets[0]); close(sockets[1]) }
+        var capacity: Int32 = 8192
+        for (fd, option) in [(sockets[0], SO_SNDBUF), (sockets[1], SO_RCVBUF)] {
+            precondition(setsockopt(fd, SOL_SOCKET, option, &capacity, socklen_t(MemoryLayout.size(ofValue: capacity))) == 0)
+        }
+        let camera = VPhoneCameraServer()
+        camera.connectTestTransport()
+        let producer = VPhoneNeutralFrameProducer(width: 1280, height: 720)
+        precondition(camera.presentTestProducer(producer, fd: sockets[0]))
+        let deadline = ContinuousClock.now + .seconds(4)
+        var length: UInt32 = 0
+        while recv(sockets[1], &length, 4, MSG_PEEK | MSG_DONTWAIT) != 4 {
+            precondition(ContinuousClock.now < deadline, "frame prefix never arrived")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // The peer has consumed nothing and the frame exceeds both socket buffers.
+        let frameSize = 4 + Int(UInt32(littleEndian: length))
+        precondition(frameSize > 2 * Int(capacity))
+        precondition(camera.stop(generation: "blocked"))
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        var received = 0
+        while true {
+            let n = recv(sockets[1], &buffer, buffer.count, MSG_DONTWAIT)
+            if n == 0 { break }
+            if n > 0 {
+                received += n
+                precondition(received < frameSize, "stopped presentation completed a partial frame")
+            } else {
+                precondition(errno == EAGAIN && ContinuousClock.now < deadline, "partial stream stayed open")
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+        precondition(received >= 4)
+        while camera.isConnected {
+            precondition(ContinuousClock.now < deadline, "interrupted socket remained eligible for new frames")
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        await camera.drainTestProducerQueue()
+        camera.disconnect()
+    }
+
     static func main() async throws {
         let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8,
@@ -95,11 +139,22 @@ private final class PausedFrameProducer: VPhoneFrameProducer {
         precondition(neutral["ok"] as? Bool == true && neutral["role"] as? String == "neutral")
         precondition(neutral["generation"] as? String != "session" && neutral["transport_receipt"] != nil)
 
+        control.guestCapabilities = ["vcam_receipt_v3"]
+        let legacyStatus = await automation.handle("camera_status", ["generation": camera.currentGeneration])
+        precondition(legacyStatus["transport_receipt"] == nil, "legacy Back-only receipt accepted")
+        let previousID = camera.presentationID
+        let legacyNeutral = await automation.handle("camera_stop", ["generation": camera.currentGeneration, "policy": "neutral"])
+        precondition(legacyNeutral["ok"] as? Bool == false && camera.presentationID == previousID)
+        let legacyPresent = await automation.handle("camera_present", present)
+        precondition(legacyPresent["ok"] as? Bool == false && camera.presentationID == previousID)
+        control.guestCapabilities.append("vcam_dual_receipt_v3")
+
         control.replaceDuringRead = true
         let replaced = await automation.handle("camera_present", present)
         precondition(replaced["ok"] as? Bool == false && replaced["transport_receipt"] == nil)
         camera.disconnect()
         try await stopDuringFrameProduction()
-        print("Camera present, status, retained frame, neutral overwrite, stale owner and replacement checks passed")
+        try await stopDuringSocketWrite()
+        print("Camera presentation, dual-camera receipts, legacy guests, and cancellation during decode and socket writes passed")
     }
 }

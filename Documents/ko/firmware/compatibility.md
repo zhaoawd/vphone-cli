@@ -32,14 +32,14 @@ vphone-cli fw catalog
 
 ### 사용할 cloudOS
 
-특별한 이유가 없다면 cloudOS 26.4 베타(`26.4-23E5207q`)를 사용하세요. 게스트의 커널, SEP, 디바이스 트리가 유래하는 식별 정보인 `vphone600ap`를 포함한 가장 최신 cloudOS이며, `vphone-cli` 외에는 아무것도 필요하지 않습니다. 예외로, 카탈로그는 iPhone17,3의 iOS 27.0, 27.0.1, 27.2 릴리스를 cloudOS 27.2(`27.2-24B115`)와 짝짓습니다. iOS 27이 SplashBoard 스냅샷 같은 decmpfs `type 16`(LZ4) 파일을 기록하는데 26.4 커널은 이를 열 수 없기(`EIO`) 때문입니다. 26.4 커널로 만든 게스트가 이 파일을 읽으려면 다시 빌드해야 합니다.
+`vphone-cli fw catalog`의 `recommended cloudOS` 열에서 기기와 OS 버전에 맞는 cloudOS를 선택하세요. cloudOS 26.4 베타(`26.4-23E5207q`)는 게스트의 커널, SEP, 디바이스 트리가 유래하는 식별 정보인 `vphone600ap`를 포함한 가장 최신 cloudOS이며, `vphone-cli` 외에는 아무것도 필요하지 않습니다. 카탈로그는 iPhone17,3의 iOS 27.0, 27.0.1, 27.2 릴리스를 cloudOS 27.2(`27.2-24B115`)와 짝짓습니다. iOS 27이 SplashBoard 스냅샷 같은 decmpfs `type 16`(LZ4) 파일을 기록하는데 26.4 커널은 이를 열 수 없기(`EIO`) 때문입니다. 26.4 커널로 만든 게스트가 이 파일을 읽으려면 다시 빌드해야 합니다.
 
 그 이후의 모든 cloudOS(2026-10-03 확인)에는 PCC 보드와 `vresearch101ap`만 있습니다. `SupportedProductTypes`에서 `iPhone99,11`이 빠졌고, `kernelcache.*.vphone600`, `sep-firmware.vphone600`, `DeviceTree.vphone600ap`도 없습니다. 이런 cloudOS에서는 연구용 보드가 그 역할을 대신합니다(Research Board 패치 세트).
 
 - `fw patch`는 연구용 보드의 디바이스 트리와 SEP를 vphone600용으로 바꾸고, 해당 kernelcache의 레시피에 따라 vphone600 가상화 kext를 넣어 kernelcache를 다시 빌드합니다.
 - KDK 추출과 링크 모두 사용자 권한으로 실행되며, 링크에는 그 kernelcache를 빌드할 때 사용된 kmutil을 씁니다(`vphone-cli fw kernelcache`). [kernelcache 레시피](../../../VPhoneExecutable/VPhoneVirtualization/Resources/kernelcache_recipes/README.md)와 [펌웨어 준비](firmware-preparation.md)를 참고하세요.
 - `fw prepare`는 레시피가 없는 cloudOS를 거부합니다.
-- `fw catalog`는 각 iOS 릴리스 자체의 cloudOS를 권장 cloudOS 옆에 표시하며, Launchpad는 이를 **Firmware** 아래에서 제공합니다. Launchpad(New Machine과 `vphone-launchpad-cli vm create`)는 권장 cloudOS(위 세 iPhone17,3 릴리스는 27.2, 그 밖의 경우는 26.4)를 사용합니다. 예외는 iOS 또는 iPadOS 27 이상의 Minimal 프리셋입니다. `fw prepare`와 `fw patch`는 이 프리셋을 수정하지 않은 cloudOS 26 커널에서 거부합니다. 카탈로그에 릴리스 자체의 cloudOS가 있으면(iPhone, iOS 27.2) Launchpad가 그것을 사용하고, 없으면 standard 프리셋만 동작한다고 New Machine이 경고합니다. `vphone-cli vm create`는 권장 cloudOS를 그대로 사용하며, 자체 cloudOS가 있으면 거부 메시지가 이를 알려 줍니다.
+- `fw catalog`는 각 iOS 릴리스 자체의 cloudOS를 권장 cloudOS 옆에 표시하며, Launchpad는 이를 **Firmware** 아래에서 제공합니다. Launchpad(New Machine과 `vphone-launchpad-cli vm create`)는 권장 cloudOS를 사용합니다. 예외는 iOS 또는 iPadOS 27 이상의 Minimal 프리셋입니다. `fw prepare`와 `fw patch`는 이 프리셋을 수정하지 않은 cloudOS 26 커널에서 거부합니다. 카탈로그에 릴리스 자체의 cloudOS가 있으면(iPhone, iOS 27.2) Launchpad가 그것을 사용하고, 없으면 standard 프리셋만 동작한다고 New Machine이 경고합니다. `vphone-cli vm create`는 권장 cloudOS를 그대로 사용하며, 자체 cloudOS가 있으면 거부 메시지가 이를 알려 줍니다.
 
 | cloudOS | `vresearch101ap` | `vphone600ap` | kernelcache 레시피 |
 | --- | --- | --- | --- |

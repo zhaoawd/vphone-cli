@@ -26,7 +26,38 @@ import VPhoneCoreKit
 /// assume; for now the producers fix width/height/bpr/fmt at
 /// 1280x720 BGRA. Future producers may emit different formats.
 private final class VPhoneCameraGenerationFence: Sendable {
-    let token = Atomic<UInt64>(0)
+    private struct State {
+        var token: UInt64 = 0
+        var writingFD: Int32?
+    }
+
+    private let state = Mutex(State())
+    var token: UInt64 { state.withLock { $0.token } }
+
+    func invalidate() {
+        state.withLock {
+            $0.token &+= 1
+            if let fd = $0.writingFD {
+                // A partially written length-prefixed frame ends this connection.
+                // The guest discards it on EOF. The next frame needs a fresh socket.
+                shutdown(fd, SHUT_WR)
+            }
+        }
+    }
+
+    func write(fd: Int32, token: UInt64, _ body: () -> Bool) -> Bool {
+        let current = state.withLock {
+            guard $0.token == token else { return false }
+            $0.writingFD = fd
+            return true
+        }
+        guard current else { return true } // Cancelled before writing any bytes.
+        let ok = body()
+        return state.withLock {
+            $0.writingFD = nil
+            return ok && $0.token == token
+        }
+    }
 }
 
 @MainActor
@@ -135,7 +166,7 @@ final class VPhoneCameraServer {
     /// while streaming. Leftover producers stop.
     func setSources(_ list: VPhoneCameraSourceList) {
         if list.sources != sourceList.sources {
-            _ = fence.token.wrappingAdd(1, ordering: .relaxed)
+            fence.invalidate()
         }
         if presentationProducer != nil {
             stopStreaming()
@@ -295,7 +326,6 @@ final class VPhoneCameraServer {
         if role == "qr" { mayRetainQR = true }
         self.fps = min(30.0, max(1.0, fps))
         wireFrameIndex = 0
-        _ = fence.token.wrappingAdd(1, ordering: .relaxed)
         scheduleStreamingTimer(interval: 1.0 / self.fps)
         print("[camera] present gen=\(generation) role=\(role) fps=\(self.fps)")
         return isConnected
@@ -363,7 +393,7 @@ final class VPhoneCameraServer {
             return
         }
         fps = Self.defaultFPS
-        _ = fence.token.wrappingAdd(1, ordering: .relaxed)
+        fence.invalidate()
         scheduleStreamingTimer(interval: 1.0 / Self.defaultFPS)
         print("[camera] streaming started — \(producers.count) of \(sourceList.sources.count) source(s) running")
     }
@@ -400,7 +430,7 @@ final class VPhoneCameraServer {
             }
             framePending = true
             let connectionToken = connectionAttemptToken
-            let sourceToken = fence.token.load(ordering: .relaxed)
+            let sourceToken = fence.token
             let fence = self.fence
             let generation = currentGeneration
             let role = currentRole
@@ -411,11 +441,12 @@ final class VPhoneCameraServer {
             q.async { [weak self] in
                 var ok = true
                 for (producer, cams) in jobs where ok {
-                    guard fence.token.load(ordering: .relaxed) == sourceToken else { break }
+                    guard fence.token == sourceToken else { break }
                     if let frame = producer.nextFrame() {
-                        guard fence.token.load(ordering: .relaxed) == sourceToken else { break }
                         ok = Self.send(
                             fd: fd,
+                            fence: fence,
+                            sourceToken: sourceToken,
                             frame: frame,
                             cams: cams,
                             generation: generation,
@@ -429,7 +460,7 @@ final class VPhoneCameraServer {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     framePending = false
-                    if !ok, connectionAttemptToken == connectionToken, connectionFD == sourceFD, fence.token.load(ordering: .relaxed) == sourceToken {
+                    if !ok, connectionAttemptToken == connectionToken, connectionFD == sourceFD {
                         handleDisconnect()
                     }
                 }
@@ -444,7 +475,7 @@ final class VPhoneCameraServer {
     }
 
     func stopStreaming() {
-        _ = fence.token.wrappingAdd(1, ordering: .relaxed)
+        fence.invalidate()
         presentationProducer?.stop()
         presentationProducer = nil
         presentationKind = .off
@@ -517,6 +548,8 @@ final class VPhoneCameraServer {
     @discardableResult
     private nonisolated static func send(
         fd: Int32,
+        fence: VPhoneCameraGenerationFence,
+        sourceToken: UInt64,
         frame: VPhoneCameraFrame,
         cams: [Int],
         generation: String = "",
@@ -545,36 +578,26 @@ final class VPhoneCameraServer {
         var prefix = Data()
         prefix.append(contentsOf: withUnsafeBytes(of: totalLen.littleEndian) { Array($0) })
         prefix.append(contentsOf: withUnsafeBytes(of: headerLen.littleEndian) { Array($0) })
-        // Concat all into one buffer to make a single write — short frames
-        // are cheap; large ones (1280*720*4 ≈ 3.5 MB) still fit comfortably
-        // in a vsock send buffer and a single write keeps frame integrity
-        // even if a future reader uses non-buffered I/O.
+        // Prefix, header and pixels form one length-prefixed frame.
         var out = Data(capacity: Int(totalLen) + 4)
         out.append(prefix)
         out.append(headerData)
         out.append(frame.pixels)
-        var ok = true
-        out.withUnsafeBytes { bytes in
-            guard let base = bytes.baseAddress else { ok = false; return }
-            var remaining = bytes.count
-            var cursor = base
-            while remaining > 0 {
-                let n = write(fd, cursor, remaining)
-                if n < 0 {
-                    if errno == EINTR {
-                        continue
+        return fence.write(fd: fd, token: sourceToken) {
+            out.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return false }
+                var written = 0
+                while written < bytes.count {
+                    let n = write(fd, base.advanced(by: written), bytes.count - written)
+                    if n < 0 && errno == EINTR { continue }
+                    guard n > 0 else {
+                        if n < 0 { print("[camera] write errno=\(errno)") }
+                        return false
                     }
-                    print("[camera] write errno=\(errno)")
-                    ok = false
-                    return
+                    written += n
                 }
-                if n == 0 {
-                    ok = false; return
-                }
-                remaining -= n
-                cursor = cursor.advanced(by: n)
+                return true
             }
         }
-        return ok
     }
 }

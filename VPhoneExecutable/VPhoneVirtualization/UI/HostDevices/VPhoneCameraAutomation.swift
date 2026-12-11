@@ -7,6 +7,10 @@ final class VPhoneCameraAutomation {
     private weak var control: VPhoneGuestControl?
     init(camera: VPhoneCameraServer, control: VPhoneGuestControl) { self.camera = camera; self.control = control }
 
+    private var supportsDualCameraReceipt: Bool {
+        control?.guestCapabilities.contains("vcam_dual_receipt_v3") == true
+    }
+
     func handle(_ type: String, _ json: [String: Any]) async -> [String: Any] {
         guard let generation = json["generation"] as? String, !generation.isEmpty,
               generation.utf8.count < 80, !generation.utf8.contains(0) else {
@@ -25,6 +29,7 @@ final class VPhoneCameraAutomation {
                 return camera.hostStatus(generation: generation).merging(["ok": stopped, "stop_policy": policy, "guest_frame_cleared": false]) { _, new in new }
             }
             guard policy == "neutral" else { return ["ok": false, "error": "stop policy must be keep_last or neutral"] }
+            guard supportsDualCameraReceipt else { return ["ok": false, "error": "neutral stop requires dual-camera copy receipts"] }
             let neutral = UUID().uuidString
             guard camera.presentNeutral(generation: neutral, fps: 8) else { return ["ok": false, "error": "neutral source unavailable"] }
             return await confirmation(generation: neutral)
@@ -35,8 +40,8 @@ final class VPhoneCameraAutomation {
                   let role = json["role"] as? String, ["neutral", "qr", "test"].contains(role),
                   let fps = json["fps"] as? NSNumber, CFGetTypeID(fps) != CFBooleanGetTypeID(),
                   fps.doubleValue.isFinite, (1...30).contains(fps.doubleValue),
-                  control?.guestCapabilities.contains("vcam_receipt_v3") == true else {
-                return ["ok": false, "error": "camera presentation requires an absolute source, role, fps 1...30 and receipt v3"]
+                  supportsDualCameraReceipt else {
+                return ["ok": false, "error": "camera presentation requires an absolute source, role, fps 1...30 and dual-camera copy receipts"]
             }
             let source = json["source"] as? String ?? "image"
             guard ["image", "video"].contains(source) else { return ["ok": false, "error": "source must be image or video"] }
@@ -81,13 +86,13 @@ final class VPhoneCameraAutomation {
     }
 
     private func receipt(generation: String) async -> [String: Any]? {
-        guard let camera, let control, control.isConnected else { return nil }
+        guard let camera, let control, control.isConnected, supportsDualCameraReceipt else { return nil }
         let presentation = camera.presentationID
         guard !presentation.isEmpty else { return nil }
         for _ in 0..<30 {
             guard camera.currentGeneration == generation, camera.presentationID == presentation else { return nil }
             guard let value = try? await control.rpcAfterQueuedInput("camera.receipt", params: [:]) else { return nil }
-            guard camera.currentGeneration == generation, camera.presentationID == presentation else { return nil }
+            guard camera.currentGeneration == generation, camera.presentationID == presentation, supportsDualCameraReceipt else { return nil }
             if value["generation"] as? String == generation, value["presentation_id"] as? String == presentation,
                let pub = value["vphoned_published_frame_index"] as? Int, let obs = value["libvcam_observed_frame_index"] as? Int,
                pub > 0, obs > 0, obs <= pub,

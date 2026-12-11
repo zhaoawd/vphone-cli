@@ -634,7 +634,7 @@ class VPhoneHostAutomationServer {
         let guest = Set(connected ? (control?.guestCapabilities ?? []) : [])
         let touch = connected && (windowedView != nil || guest.contains("touch"))
         let ownedLocation = guest.contains("location_owned")
-        let cameraReady = guest.contains("vcam_receipt_v3") && cameraServer?.isConnected == true
+        let cameraReady = guest.contains("vcam_dual_receipt_v3") && cameraServer?.isConnected == true
         let posixShellAvailable = connected && guest.contains("shell_exec")
         let shellAvailable = connected && (guest.contains("shell_exec") || guest.contains("autophone_shell_operations_v1"))
         let commands: [String: Bool] = [

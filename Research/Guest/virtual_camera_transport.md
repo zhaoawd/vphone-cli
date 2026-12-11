@@ -197,6 +197,7 @@ Duo automation presents each image to both cameras. After copying pixels,
 `libvcamcaptured` writes `vphone-vcam-observe.shm` for Back and
 `vphone-vcam-observe-front.shm` for Front. The updated `vphoned` confirms
 `camera.receipt` only when both cameras have copied the requested presentation.
+The host requires the guest capability `vcam_dual_receipt_v3` for these receipts. Older guests advertise only `vcam_receipt_v3` and confirm Back alone.
 The v3 indices refer to Back, and the observed timestamp is the later copy time.
 A receiver that only writes the Back record cannot confirm a new presentation.
 

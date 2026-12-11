@@ -84,6 +84,7 @@ enum GuestAPI {
         "port_forward",
         "camera",
         "vcam_receipt_v3",
+        "vcam_dual_receipt_v3",
         "screenshot",
         "device_info",
         "display",
