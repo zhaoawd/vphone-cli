@@ -543,6 +543,15 @@ struct VPhoneCustomFirmwareInstaller {
             // pool also drains Foundation and MachOKit objects that map the
             // guest's shared cache during in-process patching.
             let systemRoot = try openGuestVolume("system", device: "\(container)s1", in: work)
+            // The library and its cache-bound metadata form one installation.
+            // Never update or remove an existing pair without a transaction,
+            // even when its receipt is missing. No writes have reached this
+            // volume yet. A first install without a clone skips this repair.
+            if !cloned,
+               try systemRoot.exists("usr/lib/libvphonevideodecode.dylib")
+                || systemRoot.exists(String(FirmwareGuestSystemPatchSet.videoDecoderFlowMarker.dropFirst())) {
+                throw ValidationError("PV video decoder updates need a private APFS disk clone so the library and metadata change together; the original disk was left untouched.")
+            }
             let xartRoot = try openGuestVolume("xart", device: "\(container)s3", in: work)
             // `launchd.plist.bak` exists only after a full install's first
             // `installVphoned`, so it is the signal that the guest is not
@@ -584,6 +593,7 @@ struct VPhoneCustomFirmwareInstaller {
                     notApplicable: &notApplicableGuest,
                     kernelPatches: receiptKernel,
                     environmentOnly: false,
+                    privateClone: cloned,
                     strict: isOTAUpdate,
                 )
                 if isOTAUpdate { liveGuest.insert(FirmwareGuestSystemPatchSet.otaUserland) }
@@ -608,6 +618,7 @@ struct VPhoneCustomFirmwareInstaller {
                     notApplicable: &notApplicableGuest,
                     kernelPatches: receiptKernel,
                     environmentOnly: true,
+                    privateClone: cloned,
                 )
             }
             if liveGuest.contains(FirmwareGuestSystemPatchSet.homePodOTAUserland)
@@ -1389,12 +1400,15 @@ struct VPhoneCustomFirmwareInstaller {
         notApplicable: inout Set<String>,
         kernelPatches: Set<String>?,
         environmentOnly: Bool,
+        privateClone: Bool,
         strict: Bool = false,
     ) throws -> Set<String> {
         var live = Set<String>()
         var failures: [String] = []
         var skippedGLES = Set<String>()
         var preservedGLES = Set<String>()
+        let nativeX1 = CustomFirmwareArm64eX1.hostSupportsNativeExecution()
+        let skippedX1 = nativeX1 ? FirmwareGuestSystemPatchSet.arm64eX1UserspaceLoweringPatches : []
 
         // Whether the VM's plan (its guest half re-resolved from the current
         // selection) turned this guest patch on. A VM with no plan gets every
@@ -1403,7 +1417,7 @@ struct VPhoneCustomFirmwareInstaller {
         // require an explicit plan.
         func on(_ identifier: String) -> Bool {
             if preservedGLES.contains(identifier) { return priorGuest.contains(identifier) }
-            if skippedGLES.contains(identifier) { return false }
+            if skippedGLES.contains(identifier) || skippedX1.contains(identifier) { return false }
             guard let plan else {
                 return !FirmwareGuestSystemPatchSet.settingsRowPatches.contains(identifier)
                     && identifier != FirmwareGuestSystemPatchSet.gyroscope
@@ -1529,6 +1543,12 @@ struct VPhoneCustomFirmwareInstaller {
             try installCryptexes(restore: restore, system: system, work: work, owner: owner, replaceExisting: strict)
         }
         let version = try productVersion(system: system)
+        if nativeX1, version.hasPrefix("27.") || !priorGuest.isDisjoint(with: skippedX1) {
+            print("  [·] ARM64E_X1 userspace lowering: skipped, this Mac executes FEAT_PAuth_LR and FEAT_CPA natively")
+            if version.hasPrefix("27.") {
+                notApplicable.formUnion(skippedX1)
+            }
+        }
         let wallpaper = FirmwareGuestSystemPatchSet.ios17Wallpaper
         if version == "17.7" {
             let enabled = on(wallpaper)
@@ -1625,8 +1645,8 @@ struct VPhoneCustomFirmwareInstaller {
         var residualCount = 0
         for image in images {
             let legacyOwned = hadAggregate && image.path.hasPrefix(FirmwareGuestSystemPatchSet.accessibilityBundlesPath + "/")
-            let enabled = image.identifier == aggregate ? on(aggregate)
-                : (plan == nil ? guestDevice.family == .iPhone : on(image.identifier))
+            let enabled = !nativeX1 && (image.identifier == aggregate ? on(aggregate)
+                : (plan == nil ? guestDevice.family == .iPhone : on(image.identifier)))
             do {
                 let outcome = try CustomFirmwareArm64eX1Installation.update(
                     system: system, identifier: image.identifier, path: image.path, bundle: image.bundle,
@@ -2240,7 +2260,7 @@ struct VPhoneCustomFirmwareInstaller {
         try applyDyldPatches(
             dyld.filter { !preservedGLES.contains($0.id) },
             dsc: dsc, cacheRelative: cacheRelative, system: system, plan: plan, priorGuest: priorGuest,
-            disabled: skippedGLES,
+            disabled: skippedGLES.union(skippedX1),
             live: &live, failures: &failures,
         )
         try requireX1Bootstrap()
@@ -3121,6 +3141,49 @@ struct VPhoneCustomFirmwareInstaller {
             } else {
                 try system.removeItem(safariRenderingMarker)
             }
+        }
+
+        // Resolve after the cache patchers, including arm64e-X1 lowering: the
+        // metadata contains the bytes that will actually execute in the guest.
+        let videoFlow = FirmwareGuestSystemPatchSet.videoDecoderFlow
+        let videoMarker = String(FirmwareGuestSystemPatchSet.videoDecoderFlowMarker.dropFirst())
+        let videoLibrary = "usr/lib/libvphonevideodecode.dylib"
+        var videoMetadata: Data?
+        if on(videoFlow) {
+            if privateClone {
+                // Discovery never fails an install: this is an optional repair.
+                // An unsupported layout is not applicable; any other discovery
+                // error leaves it off and pending, and the else branch below
+                // removes a pair installed for an earlier cache.
+                do {
+                    videoMetadata = try DyldSharedCacheVideoDecodeMetadata.metadata(directory: URL(fileURLWithPath: dsc))
+                } catch where DyldSharedCacheVideoDecodeMetadata.isUnsupportedLayout(error) {
+                    notApplicable.insert(videoFlow)
+                    print("  [·] \(videoFlow): unsupported cache; skipping repair: \(error)")
+                } catch {
+                    print("  [!] \(videoFlow): cache discovery failed; leaving the repair off: \(error)")
+                }
+            } else {
+                // The preflight above ruled out an existing pair. Leave this
+                // patch pending, not falsely live or permanently inapplicable.
+                failures.append(videoFlow)
+                print("  [!] \(videoFlow): skipped; installing the library and metadata requires a private APFS disk clone")
+            }
+        }
+        // Do not isolate these writes: any failure must discard the private
+        // disk clone, rather than publish half a pair with the prior receipt.
+        if let metadata = videoMetadata {
+            try system.replaceFile(videoLibrary, fromFileAt: VPhoneGuestBinaries.resolve("libvphonevideodecode.dylib"),
+                                   mode: 0o755, owner: Self.guestOwner)
+            // Written last: a library without verified metadata is inactive.
+            try system.writeFile(videoMarker, contents: metadata, mode: 0o644, owner: Self.guestOwner)
+            live.insert(videoFlow)
+            print("  [+] \(videoFlow): installed UUID-checked decoder metadata")
+        } else if privateClone {
+            // Opt-out or an unsupported replacement cache deactivates both
+            // files, including stale metadata from a previously supported OS.
+            try system.removeItem(videoMarker)
+            try system.removeItem(videoLibrary)
         }
 
         if !failures.isEmpty {

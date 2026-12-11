@@ -9,6 +9,7 @@
 
 static void vpShowInnerDisplay(BOOL shown);
 static void vpFollowInnerPages(void);
+static void vpFollowPanelOwner(void);
 static void vpHoldPanel(void);
 static void vpPrewarmPanelHoldContext(unsigned attempt);
 static void vpWatchNativePanelContent(void);
@@ -59,11 +60,20 @@ static BOOL vpPanelAwakeFoldEligible(void);
 static void vpSetInnerPrewarm(BOOL enabled);
 static void vpApplyPanelStates(id primaryCompletion, id innerCompletion);
 
-// The cover until the inner display is resolved and holds the primary content.
+// Keep the swap destination only until the coordinator catches up or a new
+// transition starts. A previous fold's destination must not own a later fold.
+static __weak id vpPrimarySceneFromSwap;
+
 static BOOL vpInnerOwnsPanel(void) {
-    id innerScene = vpSpringBoardWindowScene(YES);
     id coordinator = vpReadObject(vpReadObject(objc_getClass("UIApplication"), "sharedApplication"), "displayContentModeCoordinator");
-    return innerScene && vpReadObject(coordinator, "primaryWindowScene") == innerScene;
+    id primary = vpReadObject(coordinator, "primaryWindowScene");
+    id swapTarget = vpPrimarySceneFromSwap;
+    if (swapTarget) {
+        if (swapTarget == primary) vpPrimarySceneFromSwap = nil;
+        else if (vpPrimaryWantedState && vpInnerWantedState) return vpSceneIsOnInnerDisplay(swapTarget);
+    }
+    id innerScene = vpSpringBoardWindowScene(YES);
+    return innerScene && primary == innerScene;
 }
 
 static unsigned int vpStateControlDisplayId(id control) {
@@ -235,6 +245,7 @@ static void vpSharedScanoutTransition(id self, SEL selector, long long state, id
         vpPrimaryWantedState = state;
         if (vpInnerOwnedPanel == 0) vpReleaseHandoff(@"cover asked");
         vpApplyPanelStates(completion, nil);
+        if (state && vpInnerWantedState) vpFollowPanelOwner();
         return;
     }
     id innerDisplay = nil;
@@ -248,6 +259,7 @@ static void vpSharedScanoutTransition(id self, SEL selector, long long state, id
     vpInnerWantedState = state;
     if (vpInnerOwnedPanel == 1) vpReleaseHandoff(@"inner display asked");
     vpApplyPanelStates(nil, completion);
+    if (state && vpPrimaryWantedState) vpFollowPanelOwner();
 }
 
 // A fold moves the primary content to the other panel, which takes the
@@ -295,8 +307,27 @@ static void vpApplyPanelOwner(void) {
     vpApplyPanelStates(nil, nil);
 }
 
+// An interactive transition can return before its actual swap. Reconcile the
+// committed primary scene while it settles, including swaps that never call
+// SpringBoard's observer. There is no timer between transitions.
+static NSTimeInterval vpPanelOwnerCheckUntil;
+static BOOL vpPanelOwnerCheckPending;
+
+static void vpCheckPanelOwner(void) {
+    vpApplyPanelOwner();
+    vpPanelOwnerCheckPending = NSProcessInfo.processInfo.systemUptime < vpPanelOwnerCheckUntil;
+    if (vpPanelOwnerCheckPending) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 30), dispatch_get_main_queue(), ^{
+            vpCheckPanelOwner();
+        });
+    }
+}
+
 static void vpFollowPanelOwner(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{ vpApplyPanelOwner(); });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        vpPanelOwnerCheckUntil = NSProcessInfo.processInfo.systemUptime + 1.5;
+        if (!vpPanelOwnerCheckPending) vpCheckPanelOwner();
+    });
 }
 
 // SpringBoard's fold effect fades the panel being folded away to black and
@@ -329,6 +360,7 @@ static id vpSuppressedFoldSettings;
 static unsigned vpSuppressedFoldDimming;
 
 static void vpResetFoldTransition(void) {
+    vpPrimarySceneFromSwap = nil;
     vpEndSceneSnapshot();
     vpPreparingOpeningPage = NO;
     vpPreparedOpeningPage = nil;
@@ -374,6 +406,7 @@ static NSString *vpTransitionStyleName(id context) {
 }
 
 static void vpFollowContentModeTransition(id self, SEL selector, id transitionCoordinator) {
+    vpPrimarySceneFromSwap = nil;
     vpRefreshPanelOrientationLock();
     id context = vpReadObject(transitionCoordinator, "currentContext");
     if (vpFoldTraceEnabled()) {
@@ -468,6 +501,13 @@ static void vpFollowPrimarySwap(id self, SEL selector, id coordinator, id from, 
             vpHoldPanel();
     }
     ((void (*)(id, SEL, id, id, id, id))vpOriginalHandlePrimarySwap)(self, selector, coordinator, from, to, lockProvider);
+    id identity = vpReadObject(vpReadObject(vpReadObject(vpReadObject(to, "_FBSScene"), "settings"),
+                                            "displayConfiguration"), "identity");
+    BOOL isInner = vpIsInnerDisplayIdentity(identity);
+    BOOL isCover = [[identity description] isEqual:@"Main"];
+    vpPrimarySceneFromSwap = (isInner || isCover) ? to : nil;
+    vpFoldDisplayLog([NSString stringWithFormat:@"inner display: primary swap target %@",
+        isInner ? @"inner" : isCover ? @"cover" : @"unrecognized"]);
     vpApplyPanelOwner();
 }
 

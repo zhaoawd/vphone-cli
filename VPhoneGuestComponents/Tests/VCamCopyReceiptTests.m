@@ -19,15 +19,16 @@ int main(void) {
     NSCAssert([vp_vcam_status(@{})[@"vphoned_published_frame_index"] intValue] == 0, @"initially unpublished");
 
     uint8_t *frame = calloc(1, VPHONE_VCAM_SHM_HEADER_SIZE + 4);
-    s_shm_base = frame;
-    vcc_shm_base = frame;
-    s_publisher_started_at_ns = vvc_mono_ns();
+    atomic_store(&s_shm_base[VPHONE_VCAM_CAMERA_BACK], frame);
+    vcc_receivers[VPHONE_VCAM_CAMERA_BACK].shm_base = frame;
+    atomic_store(&s_publisher_started_at_ns, vvc_mono_ns());
     uint8_t pixels[] = {12, 34, 56, 255}, identifier[16];
     NSUUID *first = NSUUID.UUID;
     [first getUUIDBytes:identifier];
-    publish_frame(1, 1, 4, kCVPixelFormatType_32BGRA, 1, "reused", identifier, pixels, sizeof(pixels));
+    publish_frame(VPHONE_VCAM_CAMERA_BACK, 1, 1, 4, kCVPixelFormatType_32BGRA, 1, "reused", identifier, pixels, sizeof(pixels));
     NSCAssert([vp_vcam_status(@{})[@"libvcam_observed_frame_index"] intValue] == 0, @"publication alone is insufficient");
-    NSCAssert(vcc_shm_read_latest() && !memcmp(vcc_latest_frame.pixels, pixels, sizeof(pixels)), @"pixel copy");
+    NSCAssert(vcc_shm_read_latest(VPHONE_VCAM_CAMERA_BACK) &&
+              !memcmp(vcc_latest_frame[VPHONE_VCAM_CAMERA_BACK].pixels, pixels, sizeof(pixels)), @"pixel copy");
     NSDictionary *receipt = vp_vcam_status(@{});
     NSCAssert([receipt[@"generation"] isEqual:@"reused"] && [receipt[@"presentation_id"] isEqual:first.UUIDString], @"source binding");
     NSCAssert([receipt[@"libvcam_observed_frame_index"] intValue] == 1 &&
@@ -37,9 +38,9 @@ int main(void) {
 
     NSUUID *second = NSUUID.UUID;
     [second getUUIDBytes:identifier];
-    publish_frame(1, 1, 4, kCVPixelFormatType_32BGRA, 2, "reused", identifier, pixels, sizeof(pixels));
+    publish_frame(VPHONE_VCAM_CAMERA_BACK, 1, 1, 4, kCVPixelFormatType_32BGRA, 2, "reused", identifier, pixels, sizeof(pixels));
     NSCAssert([vp_vcam_status(@{})[@"libvcam_observed_frame_index"] intValue] == 0, @"old presentation cannot confirm replacement");
-    NSCAssert(vcc_shm_read_latest(), @"copy replacement");
+    NSCAssert(vcc_shm_read_latest(VPHONE_VCAM_CAMERA_BACK), @"copy replacement");
     receipt = vp_vcam_status(@{});
     NSCAssert([receipt[@"presentation_id"] isEqual:second.UUIDString] &&
               [receipt[@"libvcam_observed_frame_index"] intValue] == 2, @"replacement confirmed");

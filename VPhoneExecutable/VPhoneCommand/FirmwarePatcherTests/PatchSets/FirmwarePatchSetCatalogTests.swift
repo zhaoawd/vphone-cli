@@ -432,6 +432,45 @@ struct FirmwarePatchSetCatalogTests {
     }
 
     @Test
+    func `minimal gates arm64e.x1 guests on native-X1 silicon and subtype-12 kernel admission`() throws {
+        let minimal27 = try VPhonePatchPlan.resolve(
+            preset: FirmwarePatchSetCatalog.minimalPreset,
+            patchSets: FirmwarePatchSetCatalog.bundled,
+            iOSBase: VPhoneVersion("27.2"),
+            cloudOS: VPhoneVersion("27.2"),
+        )
+        #expect(minimal27.isEnabled("kernel-boot-arm64e_x1"))
+        #expect(minimal27.isEnabled("devicetree-cfw-ipad_artwork"))
+        #expect(FirmwareRestoreImagePatchSet.hostRefusal(
+            plan: minimal27, device: .iPhone19_4, hostSupportsNativeX1: true,
+        ) == nil)
+        let nonX1Refusal = try #require(FirmwareRestoreImagePatchSet.hostRefusal(
+            plan: minimal27, device: .iPhone19_4, hostSupportsNativeX1: false,
+        ))
+        #expect(nonX1Refusal.contains("FEAT_PAuth_LR"))
+        #expect(FirmwareRestoreImagePatchSet.hostRefusal(
+            plan: minimal27, device: .iPhone17_3, hostSupportsNativeX1: false,
+        ) == nil)
+
+        let blockedX1 = try VPhonePatchPlan.resolve(
+            preset: FirmwarePatchSetCatalog.minimalPreset,
+            patchSets: FirmwarePatchSetCatalog.bundled,
+            iOSBase: VPhoneVersion("27.2"),
+            cloudOS: VPhoneVersion("27.2"),
+            blocked: ["kernel-boot-arm64e_x1"],
+        )
+        let blockedRefusal = try #require(FirmwareRestoreImagePatchSet.hostRefusal(
+            plan: blockedX1, device: .iPhone19_4, hostSupportsNativeX1: true,
+        ))
+        #expect(blockedRefusal.contains("EBADARCH"))
+
+        let duo26Refusal = try #require(FirmwareRestoreImagePatchSet.cloudOSRefusal(
+            plan: minimal27, family: .iPhone, iOSBase: VPhoneVersion("27.2"), cloudOS: VPhoneVersion("26.4"), device: .iPhone19_4,
+        ))
+        #expect(!duo26Refusal.contains("needs no patch"))
+    }
+
+    @Test
     func `The presets naming the restore image set include the audio payload`() throws {
         func enabled(_ preset: VPhonePatchPreset) throws -> Set<String> {
             try VPhonePatchPlan.resolve(
@@ -928,6 +967,44 @@ struct FirmwarePatchSetCatalogTests {
                 iOSBase: VPhoneVersion("27.0"), cloudOS: VPhoneVersion("26.4"),
             )
             #expect(!plan.isEnabled(patch))
+        }
+    }
+
+    @Test
+    func `Standard enables VirtIO memory balloon on every base while tvOS and visionOS stay off`() throws {
+        let patch = FirmwarePatchSetCatalog.virtioBalloonPatch
+        #expect(!FirmwarePatchSetCatalog.manualOnlyPatches.contains(patch))
+        for base in ["18.6.2", "26.4", "26.6.2", "27.0.1", "27.2"] {
+            for cloud in ["26.1", "26.4", "27.2"] {
+                let plan = try VPhonePatchPlan.resolve(
+                    preset: FirmwarePatchSetCatalog.standardPreset,
+                    patchSets: FirmwarePatchSetCatalog.bundled,
+                    iOSBase: VPhoneVersion(base), cloudOS: VPhoneVersion(cloud),
+                )
+                #expect(plan.isEnabled(patch), "\(patch) on \(base)/\(cloud)")
+            }
+        }
+        let blocked = try VPhonePatchPlan.resolve(
+            preset: FirmwarePatchSetCatalog.standardPreset,
+            patchSets: FirmwarePatchSetCatalog.bundled,
+            iOSBase: VPhoneVersion("27.0.1"), cloudOS: VPhoneVersion("26.4"),
+            blocked: [patch],
+        )
+        #expect(!blocked.isEnabled(patch))
+        for preset in [
+            FirmwarePatchSetCatalog.tvOSPreset,
+            FirmwarePatchSetCatalog.tvOS4KPreset,
+            FirmwarePatchSetCatalog.homeViewPreset,
+            FirmwarePatchSetCatalog.homePodMiniPreset,
+            FirmwarePatchSetCatalog.visionOSPreset,
+            FirmwarePatchSetCatalog.minimalPreset,
+            FirmwarePatchSetCatalog.watchOSPreset,
+        ] {
+            let plan = try VPhonePatchPlan.resolve(
+                preset: preset, patchSets: FirmwarePatchSetCatalog.bundled,
+                iOSBase: VPhoneVersion("27.0.1"), cloudOS: VPhoneVersion("26.4"),
+            )
+            #expect(!plan.isEnabled(patch), "\(preset.identifier)")
         }
     }
 

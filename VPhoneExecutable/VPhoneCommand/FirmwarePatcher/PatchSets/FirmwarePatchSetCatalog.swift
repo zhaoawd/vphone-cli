@@ -118,6 +118,14 @@ public enum FirmwarePatchSetCatalog {
     /// `Research/Guest/gpu_acceleration.md`.
     public static let paravirtGLESPatch = "kernel-cfw-paravirt_gles_renderer"
 
+    /// VirtIO memory balloon: fixes `AppleVirtIOBalloonMemory`'s 4 KiB PFN /
+    /// 16 KiB hardware-page ratio (`0x4000 / PAGE_SIZE == 1` instead of `4` on
+    /// arm64e) across inflate and deflate, and allocates unzeroed single-page
+    /// balloon descriptors so boot-time ceiling reservations stay unfaulted in
+    /// host Stage-2 memory until deflated. On in `standard`. See
+    /// `Research/Host/virtio_memory_balloon.md`.
+    public static let virtioBalloonPatch = "kernel-cfw-virtio_balloon"
+
     /// Identifiers an installed bundle declared that a later one renamed, old to new.
     ///
     /// A VM's `PatchSelection.plist` and `PatchReceipt.plist` outlive the bundle
@@ -261,7 +269,10 @@ public enum FirmwarePatchSetCatalog {
     /// validated port of: display, camera, audio, sensors, the GPU driver (a
     /// plain-arm64 HD cannot load it), debugserver, the environment hooks, and
     /// the iPhone 19 ARM64E_X1 boot path.
+    /// The standalone X1 images join from their table, so a new entry is blocked
+    /// here without a second list.
     public static let tvOSBlockedPatches: Set<String> = Set(FirmwareGuestSystemPatchSet.arm64eX1OptionalImages.map(\.identifier)).union([
+        FirmwareGuestSystemPatchSet.videoDecoderFlow,
         FirmwareGuestSystemPatchSet.glesDepthClip,
         FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility,
         CustomFirmwareRemotePairing.patchID,
@@ -274,6 +285,7 @@ public enum FirmwarePatchSetCatalog {
         FirmwareGuestSystemPatchSet.afscLZ4Fallback,
         paravirtTask3Patch,
         paravirtGLESPatch,
+        virtioBalloonPatch,
         FirmwareGuestSystemPatchSet.arm64eX1CacheBootstrap,
         FirmwareGuestSystemPatchSet.arm64eX1CacheRemaining,
         FirmwareGuestSystemPatchSet.arm64eX1CIBarcode,
@@ -425,10 +437,22 @@ public enum FirmwarePatchSetCatalog {
         "devicetree-cfw-home_button_type",
         "devicetree-cfw-artwork_device_subtype",
         "devicetree-cfw-island_notch_location",
+        "devicetree-cfw-ipad_artwork",
+        "devicetree-cfw-ipad_product",
+        "devicetree-cfw-ipad_buttons",
+        "devicetree-cfw-ipad_identity",
+        "devicetree-cfw-ipad_audio",
         "devicetree-cfw-product_haptics_node",
         "devicetree-cfw-product_audio_microphone_array",
         "devicetree-cfw-watch_companion",
     ]
+
+    /// The kernel patch ``minimalPreset`` keeps for `arm64e.x1` guests (`iPhone19,*`):
+    /// the research-board kernel boots with `cpu_subtype == 2`, so `ml_grade_binary`
+    /// needs subtype-12 admission to exec `/sbin/launchd`. Marked not-applicable on
+    /// plain `arm64e` guests (`FirmwarePipeline.resolveFirmwareApplicability`), so
+    /// their kernel stays unpatched.
+    public static let minimalKernelPatches: Set<String> = ["kernel-boot-arm64e_x1"]
 
     /// The boot chain patches ``minimalPreset`` and ``watchOSPreset`` keep: iBEC's
     /// and LLB's. A stock LLB boots a guest with 8192 MB, but with 4096 MB
@@ -457,17 +481,17 @@ public enum FirmwarePatchSetCatalog {
     /// take it.
     public static let keptNVRAMPatches: Set<String> = ["llb-exp-nvram_scrub_bypass"]
 
-    /// A guest on a stock kernel and TXM, with only iBEC and LLB patched
+    /// A guest on a stock TXM and (bar `kernel-boot-arm64e_x1` on an `arm64e.x1`
+    /// guest) a stock kernel, with only iBEC and LLB patched
     /// (``minimalBootChainPatches``): the system is customised before the
     /// restore instead (``FirmwareRestoreImagePatchSet``), and nothing after
-    /// it. It names the two kernel sets but selects nothing from them, so the
-    /// kernel stays stock and no kernel patcher is built; naming them is what
-    /// lets a machine turn on ``userspaceDebugging``. No guest set is named.
+    /// it. Naming both kernel sets also lets a machine turn on
+    /// ``userspaceDebugging``. No guest set is named.
     /// The shipped `minimal.plist` must match this.
     public static let minimalPreset = VPhonePatchPreset(
         identifier: VPhonePatchPreset.minimalIdentifier,
         title: "Minimal",
-        summary: "No kernel or TXM patches and only iBEC and LLB in the boot chain: the restore installs a resealed system with vphoned, the GPU driver and activation, and nothing writes it afterwards.",
+        summary: "No kernel or TXM patches (except subtype-12 admission on an arm64e.x1 guest) and only iBEC and LLB in the boot chain: the restore installs a resealed system with vphoned, the GPU driver and activation, and nothing writes it afterwards.",
         patchSets: [
             .bundled(FirmwareBootChainPatchSet.identifier),
             .bundled(FirmwareKernelBasePatchSet.identifier),
@@ -480,6 +504,7 @@ public enum FirmwarePatchSetCatalog {
             minimalBootChainPatches
                 .union(keptNVRAMPatches)
                 .union(minimalDeviceTreePatches)
+                .union(minimalKernelPatches)
                 .union(FirmwareResearchBoardPatchSet.manifest.patches.map(\.identifier))
                 .union(FirmwareRestoreImagePatchSet.presetPatches)
                 .subtracting([FirmwareRestoreImagePatchSet.launchdCacheLoader]),
@@ -550,7 +575,7 @@ public enum FirmwarePatchSetCatalog {
             manualOnlyPatches.subtracting(visionOSGuestPatches)
                 .union(Set(allDeclarations.filter { !$0.target.isBootChain }.map(\.identifier)).subtracting(visionOSGuestPatches))
                 .union(Set(FirmwareDeviceTreePatchSet.manifest.patches.map(\.identifier)).subtracting(visionOSDeviceTreePatches))
-                .union([proMotionPatch, paravirtTask3Patch]),
+                .union([proMotionPatch, paravirtTask3Patch, virtioBalloonPatch]),
         ),
     )
 

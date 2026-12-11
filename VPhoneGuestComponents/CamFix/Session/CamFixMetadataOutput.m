@@ -83,6 +83,7 @@
 @property(nonatomic, weak) id session;
 @property(nonatomic, weak) id delegate;
 @property(nonatomic, strong) dispatch_queue_t queue;
+@property(nonatomic) int cam;
 @property(nonatomic) uint64_t revision;
 @property(nonatomic) uint64_t epoch;
 @property(nonatomic, copy) NSString *presentation;
@@ -174,13 +175,18 @@ static id cfx_metadata_delegate(id output) {
   return reference.value;
 }
 
-static BOOL cfx_metadata_output_is_for_vcam(id output) {
-  if (cfx_output_is_for_vcam(output)) return YES;
+static int cfx_metadata_output_vcam_index(id output) {
+  int cam = cfx_output_vcam_index(output);
+  if (cam >= 0) return cam;
   VPhoneWeakReference *reference =
       objc_getAssociatedObject(output, CFX_METADATA_SESSION_KEY);
   id session = reference.value;
-  if (session && cfx_session_is_for_vcam(session)) return YES;
-  return NO;
+  if (session) return cfx_session_vcam_index(session);
+  return -1;
+}
+
+static BOOL cfx_metadata_output_is_for_vcam(id output) {
+  return cfx_metadata_output_vcam_index(output) >= 0;
 }
 
 static void cfx_bind_output_to_session(id output, id session) {
@@ -251,8 +257,8 @@ static void cfx_setMetadataTypes_hook(id self, SEL _cmd, NSArray *types) {
          (unsigned long)accepted.count, (unsigned long)types.count, self);
 }
 
-static NSString *cfx_decode_qr_from_shm(void) {
-  CGImageRef image = cfx_build_cgimage_from_shm();
+static NSString *cfx_decode_qr_from_shm(int cam) {
+  CGImageRef image = cfx_build_cgimage_from_shm(cam);
   if (!image) return nil;
   if (!cfx_qr_detector) {
     cfx_qr_detector = [CIDetector detectorOfType:CIDetectorTypeQRCode
@@ -276,13 +282,23 @@ static void cfx_drive_metadata_once(void) {
     outputs = cfx_metadata_outputs.allObjects;
   }
   if (outputs.count == 0) return;
-  uint64_t frameIndex = cfx_shm_latest_frame_index();
-  NSString *presentation = cfx_shm_presentation_id();
-  if (frameIndex == 0 || presentation.length == 0) return;
+
+  uint64_t frameIndexes[VPHONE_VCAM_CAMERA_COUNT] = {0};
+  NSString *presentations[VPHONE_VCAM_CAMERA_COUNT] = {nil};
+  BOOL queried[VPHONE_VCAM_CAMERA_COUNT] = {NO};
 
   NSMutableArray *eligible = [NSMutableArray array];
   for (id output in outputs) {
-    if (!cfx_metadata_output_is_for_vcam(output)) continue;
+    int cam = cfx_metadata_output_vcam_index(output);
+    if (cam < 0 || cam >= VPHONE_VCAM_CAMERA_COUNT) continue;
+    if (!queried[cam]) {
+      queried[cam] = YES;
+      frameIndexes[cam] = cfx_shm_latest_frame_index(cam);
+      presentations[cam] = cfx_shm_presentation_id(cam);
+    }
+    uint64_t frameIndex = frameIndexes[cam];
+    NSString *presentation = presentations[cam];
+    if (frameIndex == 0 || presentation.length == 0) continue;
     id session = cfx_metadata_session(output);
     uint64_t epoch = 0;
     if (!cfx_metadata_session_running(session, &epoch)) continue;
@@ -291,10 +307,11 @@ static void cfx_drive_metadata_once(void) {
       id delegate = cfx_metadata_delegate(output);
       if (![types containsObject:AVMetadataObjectTypeQRCode] || !delegate) continue;
       VPhoneMetadataOutputState *state = cfx_metadata_state(output);
-      NSString *frame = [NSString stringWithFormat:@"%@/%llu/%llu", presentation, epoch, frameIndex];
+      NSString *frame = [NSString stringWithFormat:@"%d/%@/%llu/%llu", cam, presentation, epoch, frameIndex];
       if ([state.seenFrame isEqual:frame]) continue;
       state.seenFrame = frame;
       VPhoneMetadataDelivery *delivery = [VPhoneMetadataDelivery new];
+      delivery.cam = cam;
       delivery.output = output; delivery.session = session; delivery.delegate = delegate;
       delivery.queue = objc_getAssociatedObject(output, CFX_METADATA_QUEUE_KEY) ?: dispatch_get_main_queue();
       delivery.revision = state.revision; delivery.epoch = epoch; delivery.presentation = presentation;
@@ -303,12 +320,23 @@ static void cfx_drive_metadata_once(void) {
   }
   if (eligible.count == 0) return;
 
-  NSString *payload = cfx_decode_qr_from_shm();
-  if (payload.length == 0 || ![presentation isEqual:cfx_shm_presentation_id()]) return;
-  VPhoneQRMetadataObject *metadata =
-      [[VPhoneQRMetadataObject alloc] initWithStringValue:payload];
+  NSString *payloads[VPHONE_VCAM_CAMERA_COUNT] = {nil};
+  BOOL decoded[VPHONE_VCAM_CAMERA_COUNT] = {NO};
 
   for (VPhoneMetadataDelivery *delivery in eligible) {
+    int cam = delivery.cam;
+    if (!decoded[cam]) {
+      decoded[cam] = YES;
+      NSString *candidate = cfx_decode_qr_from_shm(cam);
+      if (candidate.length > 0 && [delivery.presentation isEqual:cfx_shm_presentation_id(cam)]) {
+        payloads[cam] = candidate;
+      }
+    }
+    NSString *payload = payloads[cam];
+    if (payload.length == 0) continue;
+    NSString *presentation = delivery.presentation;
+    VPhoneQRMetadataObject *metadata =
+        [[VPhoneQRMetadataObject alloc] initWithStringValue:payload];
     id output = delivery.output;
     id delegate = delivery.delegate;
     SEL callback = @selector(captureOutput:didOutputMetadataObjects:fromConnection:);
@@ -332,7 +360,7 @@ static void cfx_drive_metadata_once(void) {
       id session = delivery.session;
       uint64_t epoch = 0;
       if (!output || !delegate || !cfx_metadata_session_running(session, &epoch) ||
-          epoch != delivery.epoch || ![delivery.presentation isEqual:cfx_shm_presentation_id()]) return;
+          epoch != delivery.epoch || ![delivery.presentation isEqual:cfx_shm_presentation_id(cam)]) return;
       @synchronized(output) {
         NSArray *types = objc_getAssociatedObject(output, CFX_METADATA_TYPES_KEY);
         if (cfx_metadata_state(output).revision != delivery.revision ||
@@ -342,8 +370,8 @@ static void cfx_drive_metadata_once(void) {
       ((void (*)(id, SEL, id, id, id))objc_msgSend)(
           delegate, callback, output, @[metadata], connection);
     });
-    cfxlog(@"[metadata] delivered QR frame=%llu output=%p",
-           frameIndex, output);
+    cfxlog(@"[metadata] delivered QR cam=%d frame=%llu output=%p",
+           cam, frameIndexes[cam], output);
   }
 }
 

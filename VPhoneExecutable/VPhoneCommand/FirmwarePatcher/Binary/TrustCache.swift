@@ -91,17 +91,11 @@ struct TrustCache: Equatable {
 
     // MARK: - Constraint Categories
 
-    /// This cache as version 2, every entry with the category Apple's own
-    /// caches give its CDHash, and every original flag bit (such as `0x01`
-    /// `CS_TRUST_CACHE_AMFID` on `amfid`) preserved onto any scan duplicate
-    /// `cryptexctl` emitted without it.
-    ///
-    /// A binary the merge left alone has the CDHash it had in the IPSW, so its
-    /// category and flags are in `originals`. A binary the merge patched and
-    /// signed again has a new CDHash; `inherited` maps it to the CDHashes it
-    /// had before, and it gets their category. Anything else — vphoned, the
-    /// GPU driver, an Apple binary Apple left out of its caches — keeps 0, as
-    /// before. Entries, their order and the UUID stay as they are.
+    /// Convert to version 2, preserving entry order and the cache UUID.
+    /// For an exact CDHash match, copy the original constraint category and
+    /// merge the original flags into the entry's existing flags.
+    /// A re-signed entry can inherit its original slices' category when they
+    /// agree. It keeps its own flags. Unresolved categories default to zero.
     func withConstraintCategories(from originals: [TrustCache], inherited: [Data: [Data]] = [:]) -> TrustCache {
         var categories: [Data: UInt8] = [:]
         var originalFlags: [Data: UInt8] = [:]

@@ -161,6 +161,223 @@ struct ManifestTests {
         #expect(edited.updating(bluetoothCapture: !enabled).capturesBluetooth == !enabled)
     }
 
+    // MARK: - cameraSources
+
+    @Test func `old manifests have no camera sources`() throws {
+        let data = try PropertyListEncoder().encode(sampleManifest())
+        let plist = try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        #expect(plist["cameraSources"] == nil)
+        let loaded = try PropertyListDecoder().decode(VPhoneVirtualMachineManifest.self, from: data)
+        #expect(loaded.cameraSources == nil)
+    }
+
+    @Test func `camera sources survive plist and unrelated edits`() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let sources = [
+            VPhoneCameraSource(kind: .systemCamera, cameraDeviceID: "cam-1", rotation: 1, back: true),
+            VPhoneCameraSource(kind: .videoFile, videoPath: "/tmp/clip.mov", front: true),
+            VPhoneCameraSource(kind: .testPattern),
+        ]
+        let url = dir.appendingPathComponent("config.plist")
+        try sampleManifest().updating(cameraSources: sources).write(to: url)
+        let loaded = try VPhoneVirtualMachineManifest.load(from: url)
+        #expect(loaded.cameraSources == sources)
+
+        let edited = loaded.updating(cpuCount: 4, syncsHostLocation: true)
+        #expect(edited.cameraSources == sources)
+        #expect(edited.updating(guestDevice: .default).cameraSources == sources)
+        #expect(edited.updating(romImages: .default).cameraSources == sources)
+
+        var rotated = sources
+        rotated[0].rotation = 3
+        try edited.updating(cameraSources: rotated).write(to: url)
+        #expect(try VPhoneVirtualMachineManifest.load(from: url).cameraSources == rotated)
+
+        try edited.updating(cameraSources: []).write(to: url)
+        #expect(try VPhoneVirtualMachineManifest.load(from: url).cameraSources == [])
+    }
+
+    /// Bad entries are dropped, a bad rotation is 0, and the sides are
+    /// normalized; the manifest still loads.
+    @Test func `bad camera sources never stop the config loading`() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("config.plist")
+        try sampleManifest().write(to: url)
+        var plist = try #require(PropertyListSerialization.propertyList(
+            from: Data(contentsOf: url), format: nil,
+        ) as? [String: Any])
+        plist["cameraSources"] = [
+            ["kind": "hologram", "front": true, "back": true],
+            ["kind": "videoFile", "front": true, "back": true],
+            ["kind": "videoFile", "videoPath": "", "front": true, "back": false],
+            ["kind": "systemCamera", "rotation": 9, "front": false, "back": false],
+            ["kind": "testPattern", "front": "yes", "back": false],
+            ["kind": "videoFile", "videoPath": "relative.mov", "front": false, "back": false],
+        ]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: url)
+
+        let loaded = try VPhoneVirtualMachineManifest.load(from: url)
+        let sources = try #require(loaded.cameraSources)
+        #expect(sources.map(\.kind) == [.systemCamera, .videoFile])
+        #expect(sources[0].rotation == 0)
+        #expect(sources[1].videoPath == "relative.mov")
+        #expect(sources.filter(\.front).count == 1)
+        #expect(sources.filter(\.back).count == 1)
+        #expect(sources[0].front && sources[0].back)
+
+        plist["cameraSources"] = "not a list"
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: url)
+        #expect(try VPhoneVirtualMachineManifest.load(from: url).cameraSources == nil)
+    }
+
+    @Test func `minimum memory floor survives plist, unrelated edits, and clearing`() throws {
+        let floorBytes: UInt64 = 4096 * 1024 * 1024
+        let defaultData = try PropertyListEncoder().encode(sampleManifest())
+        let defaultPlist = try #require(PropertyListSerialization.propertyList(from: defaultData, format: nil) as? [String: Any])
+        #expect(defaultPlist["minimumMemorySize"] == nil)
+
+        let data = try PropertyListEncoder().encode(sampleManifest().updating(minimumMemorySize: .some(floorBytes)))
+        let loaded = try PropertyListDecoder().decode(VPhoneVirtualMachineManifest.self, from: data)
+        #expect(loaded.minimumMemorySize == floorBytes)
+        let edited = loaded.updating(cpuCount: 4, syncsHostLocation: true)
+        #expect(edited.minimumMemorySize == floorBytes)
+        #expect(edited.updating(guestDevice: .default).minimumMemorySize == floorBytes)
+        #expect(edited.updating(romImages: .default).minimumMemorySize == floorBytes)
+        #expect(edited.updating(minimumMemorySize: .some(nil)).minimumMemorySize == nil)
+    }
+
+    @Test func `balloon watermarks adapt to small and large targets without oscillation`() {
+        let mib: UInt64 = 1024 * 1024
+        #expect(VPhoneVirtualMachineManifest.minimumAllowedElasticMemorySize == 1536 * mib)
+
+        // Small 2 GiB VM at 1.5 GiB floor: stays stable with ~400-700 MiB free.
+        let small = VPhoneBalloonWatermarks(targetGuestMemoryBytes: 1536 * mib, maxMemoryBytes: 2048 * mib)
+        #expect(small.criticalThresholdBytes == 192 * mib)
+        #expect(small.burstThresholdBytes == 320 * mib)
+        #expect(small.reclaimStepBytes == 128 * mib)
+        #expect(small.burstStepBytes == 256 * mib)
+        #expect(small.settleReclaimThresholdBytes == 576 * mib)
+
+        // Elastic 4 GiB / 2 GiB VM: 700 MiB free at floor neither expands nor oscillates.
+        let elastic4G = VPhoneBalloonWatermarks(targetGuestMemoryBytes: 2048 * mib, maxMemoryBytes: 4096 * mib)
+        #expect(elastic4G.burstThresholdBytes < 400 * mib)
+        #expect(elastic4G.settleReclaimThresholdBytes < 700 * mib)
+
+        // Large 8 GiB target preserves the original verified watermarks.
+        let large = VPhoneBalloonWatermarks(targetGuestMemoryBytes: 8192 * mib, maxMemoryBytes: 8192 * mib)
+        #expect(large.criticalThresholdBytes == 640 * mib)
+        #expect(large.urgentDriftThresholdBytes == 896 * mib)
+        #expect(large.burstThresholdBytes == 1152 * mib)
+        #expect(large.reclaimStepBytes == 256 * mib)
+        #expect(large.burstStepBytes == 512 * mib)
+        #expect(large.settleReclaimThresholdBytes == 1664 * mib)
+
+        // Anti-oscillation invariant across all common VM envelopes:
+        // reclaiming one step always leaves at least 128 MiB above the burst band.
+        for maxMB: UInt64 in [2048, 3072, 4096, 6144, 8192, 16384] {
+            for targetMB: UInt64 in [1536, 2048, 3072, 4096, 6144, 8192] where targetMB <= maxMB {
+                let w = VPhoneBalloonWatermarks(
+                    targetGuestMemoryBytes: targetMB * mib,
+                    maxMemoryBytes: maxMB * mib,
+                )
+                #expect(w.criticalThresholdBytes < w.urgentDriftThresholdBytes)
+                #expect(w.urgentDriftThresholdBytes < w.burstThresholdBytes)
+                #expect(w.settleReclaimThresholdBytes - w.reclaimStepBytes >= w.burstThresholdBytes + 128 * mib)
+                #expect(w.pressureReclaimThresholdBytes - w.pressureStepBytes >= w.burstThresholdBytes + 128 * mib)
+            }
+        }
+    }
+
+    @Test func `guest pressure polling stays off when unballooned and host pressure is normal`() {
+        let mib: UInt64 = 1024 * 1024
+        let maxMem: UInt64 = 4096 * mib
+
+        // Default unballooned steady state: zero idle VSOCK wakeups.
+        #expect(!VPhoneBalloonWatermarks.shouldPollGuestPressure(
+            driverReady: true,
+            autoMode: true,
+            hostPressureActive: false,
+            inflatedPages16K: 0,
+            targetPFNs: 0,
+            minimumFloorBytes: nil,
+            memorySizeBytes: maxMem,
+        ))
+
+        // Floor equal to max memory is effectively unballooned.
+        #expect(!VPhoneBalloonWatermarks.shouldPollGuestPressure(
+            driverReady: true,
+            autoMode: true,
+            hostPressureActive: false,
+            inflatedPages16K: 0,
+            targetPFNs: 0,
+            minimumFloorBytes: maxMem,
+            memorySizeBytes: maxMem,
+        ))
+
+        // Before DRIVER_OK, never poll even with a floor configured.
+        #expect(!VPhoneBalloonWatermarks.shouldPollGuestPressure(
+            driverReady: false,
+            autoMode: true,
+            hostPressureActive: true,
+            inflatedPages16K: 0,
+            targetPFNs: 524_288,
+            minimumFloorBytes: 2048 * mib,
+            memorySizeBytes: maxMem,
+        ))
+
+        // Host warning/critical pressure wakes polling immediately.
+        #expect(VPhoneBalloonWatermarks.shouldPollGuestPressure(
+            driverReady: true,
+            autoMode: true,
+            hostPressureActive: true,
+            inflatedPages16K: 0,
+            targetPFNs: 0,
+            minimumFloorBytes: nil,
+            memorySizeBytes: maxMem,
+        ))
+
+        // Configured elastic floor below max memory enables polling.
+        #expect(VPhoneBalloonWatermarks.shouldPollGuestPressure(
+            driverReady: true,
+            autoMode: true,
+            hostPressureActive: false,
+            inflatedPages16K: 0,
+            targetPFNs: 0,
+            minimumFloorBytes: 2048 * mib,
+            memorySizeBytes: maxMem,
+        ))
+
+        // Inflated balloon pages keep polling active even in manual mode.
+        #expect(VPhoneBalloonWatermarks.shouldPollGuestPressure(
+            driverReady: true,
+            autoMode: false,
+            hostPressureActive: false,
+            inflatedPages16K: 1024,
+            targetPFNs: 4096,
+            minimumFloorBytes: nil,
+            memorySizeBytes: maxMem,
+        ))
+
+        // Manual mode at full RAM does not poll.
+        #expect(!VPhoneBalloonWatermarks.shouldPollGuestPressure(
+            driverReady: true,
+            autoMode: false,
+            hostPressureActive: true,
+            inflatedPages16K: 0,
+            targetPFNs: 0,
+            minimumFloorBytes: 2048 * mib,
+            memorySizeBytes: maxMem,
+        ))
+    }
+
     @Test func `network config round trips through plist`() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)

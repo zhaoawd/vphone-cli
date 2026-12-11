@@ -127,15 +127,17 @@ jobs:
             .build/XcodeBundle/Build/Products/Debug/VPhone.bundle
 
       # Xcode before 27 drops arm64e.x1 without a warning, and M6 hosts need
-      # that slice of the AMFI allowlist tool.
-      - name: Verify vphone-escalator slices
+      # that slice of the AMFI allowlist tool and the kmutil shim.
+      - name: Verify arm64e.x1 host slices
         run: |
           set -euo pipefail
-          helper=.build/XcodeBundle/Build/Products/Debug/VPhone.bundle/Contents/MacOS/vphone-escalator
-          archs=" $(lipo -archs "$helper") "
-          echo "vphone-escalator:$archs"
-          for arch in arm64e arm64e.x1; do
-            [[ "$archs" == *" $arch "* ]] || { echo "::error::vphone-escalator lacks $arch"; exit 1; }
+          macos=.build/XcodeBundle/Build/Products/Debug/VPhone.bundle/Contents/MacOS
+          for name in vphone-escalator libvphone-kmutil-shim.dylib; do
+            archs=" $(lipo -archs "$macos/$name") "
+            echo "$name:$archs"
+            for arch in arm64e arm64e.x1; do
+              [[ "$archs" == *" $arch "* ]] || { echo "::error::$name lacks $arch"; exit 1; }
+            done
           done
 
       - name: Host health probe tests
@@ -292,6 +294,7 @@ jobs:
             -only-testing:VPhoneCoreKitTests/VPhoneHCIPacketStageTests \
             -only-testing:VPhoneCoreKitTests/VPhoneHCIWriteBufferTests \
             -only-testing:VPhoneCoreKitTests/VPhoneUSBHCIReassemblerTests \
+            -only-testing:VPhoneCoreKitTests/CameraSourceListTests \
             -only-testing:VPhoneCoreKitTests/VPhoneGuestEnvironmentTests
           xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj -scheme VPhoneArchiveKitTests \
             -configuration Debug -destination 'platform=macOS,arch=arm64' \
@@ -337,7 +340,12 @@ jobs:
             -only-testing:FirmwarePatcherTests/FirmwareAccessibilityPatchTests \
             -only-testing:FirmwarePatcherTests/FirmwareDebugLibraryPatchTests \
             -only-testing:FirmwarePatcherTests/TXMExecutableRemapTests \
-            -only-testing:FirmwarePatcherTests/TXMMissingProfileTests
+            -only-testing:FirmwarePatcherTests/TXMMissingProfileTests \
+            -only-testing:FirmwarePatcherTests/VideoDecodeMetadataTests \
+            -only-testing:FirmwarePatcherTests/KernelVirtioBalloonTests \
+            -only-testing:FirmwarePatcherTests/KernelCustomFirmwarePatchArm64eX1Tests \
+            -only-testing:FirmwarePatcherTests/KernelCacheMixerTests \
+            -only-testing:FirmwarePatcherTests/PatchScopeTests
 
       - name: Code signing tests
         run: |
@@ -379,11 +387,14 @@ jobs:
           make -C VPhoneGuestComponents test-vcam-dataplane
           make -C VPhoneGuestComponents test-vcam-prewarm
           make -C VPhoneGuestComponents test-vcam-drive-gate
+          make -C VPhoneGuestComponents test-vcam-cameras
           make -C VPhoneGuestComponents test-camfix-geometry
           make -C VPhoneGuestComponents test-camfix-session-reference
           make -C VPhoneGuestComponents test-fold-display-samples
           make -C VPhoneGuestComponents test-fold-display-wake
           make -C VPhoneGuestComponents test-fold-display-panel-power
+          make -C VPhoneGuestComponents test-video-decode-flow
+          make -C VPhoneGuestComponents test-video-decode-hooks
 
       - name: Build and verify Launchpad
         run: |

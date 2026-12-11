@@ -70,6 +70,8 @@ public enum FirmwareGuestSystemPatchSet {
     public static let followUpGroups = "system-preferences-cfw-followup_groups"
     public static let signInSheets = "system-apps-cfw-signin_sheets"
     public static let innerCutout = "system-springboard-exp-inner_cutout"
+    public static let videoDecoderFlow = "system-videocodecd-cfw-pv_decoder_flow"
+    public static let videoDecoderFlowMarker = "/usr/lib/vphone-video-decoder"
     public static let arm64eX1DyldBootstrap = "system-dyld-boot-arm64e_x1_bootstrap"
     public static let arm64eX1CacheBootstrap = "dyld-boot-arm64e_x1_bootstrap"
     public static let arm64eX1CacheRemaining = "dyld-cfw-arm64e_x1_cache"
@@ -167,6 +169,23 @@ public enum FirmwareGuestSystemPatchSet {
     /// Shared by installation and CLI lookup so declared optional images cannot
     /// accidentally keep using the non-strict bootstrap conversion path.
     public static let arm64eX1OptionalImages = arm64eX1DebugImages + arm64eX1AccessibilityImages
+
+    /// Userspace ARM64E_X1 static lowering patches. On a host that executes
+    /// FEAT_PAuth_LR and FEAT_CPA natively (matching `vp_probe_native_x1` in
+    /// `VPhoneX1Exception.c`), PID 1 installs no runtime X1 trap handler and
+    /// standalone binaries run natively, so lowering shared-cache or bootstrap
+    /// images would mix SP-only and SP+PC PAC frames in one process.
+    public static let arm64eX1UserspaceLoweringPatches: Set<String> = Set([
+        arm64eX1DyldBootstrap,
+        arm64eX1CacheBootstrap,
+        arm64eX1CacheRemaining,
+        arm64eX1LaunchdBootstrap,
+        arm64eX1FsckBootstrap,
+        arm64eX1MountBootstrap,
+        arm64eX1CIBarcode,
+        arm64eX1HomePopAccessibility,
+        arm64eX1AccessibilityRemaining,
+    ] + arm64eX1OptionalImages.map(\.identifier))
 
     public static let paravirtGPUIndexOffset = "system-paravirt_gpu-cfw-heap_index_offset"
     public static let paravirtGPUPrimitiveRestart = "system-paravirt_gpu-cfw-primitive_restart"
@@ -1117,6 +1136,13 @@ public enum FirmwareGuestSystemPatchSet {
                 """,
                 target: .guestFile(path: "/usr/lib/libinnercutoutfix.dylib"),
                 applicability: VPhonePatchApplicability(iOSBase: .release(major: 27, minor: 1)),
+            ),
+
+            VPhonePatchDeclaration(
+                identifier: videoDecoderFlow,
+                title: "PV video decoder flow",
+                summary: "Keeps pixel-buffer requests moving during frame-output backpressure in videocodecd, protects decoder lifetime, and excludes output callbacks from decode-reply timeouts. Enabled by standard; skips unsupported cache layouts. Requires an arm64e iOS/iPadOS cache and UUID-checked metadata. Removing the library and metadata restores native behavior at the next daemon launch.",
+                target: .guestFile(path: "/usr/lib/libvphonevideodecode.dylib"),
             ),
 
             // MARK: Motion

@@ -7,7 +7,15 @@
 // All guest camera runtime data lives in the mobile media area, regardless
 // of how the VM was installed.
 #define VPHONE_VCAM_DIRECTORY "/var/mobile/Media/SimulatedCamera"
+
+// The guest publishes two cameras. Index 0 is the Back camera
+// (uniqueID vphone:vcam:0), index 1 the Front camera (vphone:vcam:1).
+// Each has its own frame file with the same layout, seqlock and notify name.
+#define VPHONE_VCAM_CAMERA_COUNT 2
+#define VPHONE_VCAM_CAMERA_BACK 0
+#define VPHONE_VCAM_CAMERA_FRONT 1
 #define VPHONE_VCAM_SHM_PATH VPHONE_VCAM_DIRECTORY "/vphone-vcam-frame.shm"
+#define VPHONE_VCAM_FRONT_SHM_PATH VPHONE_VCAM_DIRECTORY "/vphone-vcam-frame-front.shm"
 #define VPHONE_VCAM_DAEMON_LOG_PATH VPHONE_VCAM_DIRECTORY "/vphone-vcam.log"
 #define VPHONE_VCAM_CAPTURE_LOG_PATH VPHONE_VCAM_DIRECTORY "/vcamcaptured.log"
 #define VPHONE_VCAM_APP_LOG_PATH VPHONE_VCAM_DIRECTORY "/camfix.log"
@@ -49,5 +57,14 @@ typedef struct __attribute__((packed)) {
   uint8_t presentation_id[16];
 } vphone_vcam_observe_header_t;
 _Static_assert(sizeof(vphone_vcam_observe_header_t) == VPHONE_VCAM_OBSERVE_SHM_SIZE, "camera observe layout");
+
+// The frame file of a camera, or NULL when the index is out of range.
+static inline const char *vphone_vcam_shm_path(int cam) {
+  switch (cam) {
+    case VPHONE_VCAM_CAMERA_BACK: return VPHONE_VCAM_SHM_PATH;
+    case VPHONE_VCAM_CAMERA_FRONT: return VPHONE_VCAM_FRONT_SHM_PATH;
+    default: return NULL;
+  }
+}
 
 #endif

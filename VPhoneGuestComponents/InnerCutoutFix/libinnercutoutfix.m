@@ -66,11 +66,15 @@ static id vpExclusionArea(UIScreen *screen, SEL selector) {
     vpCalls++;
     CGSize native = screen.nativeBounds.size;
     BOOL innerSize = vpNear(native.width, 2007) && vpNear(native.height, 2853);
-    if (screen != UIScreen.mainScreen || !innerSize || !vpIsInnerSizePill(original)) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    BOOL isMainScreen = (screen == UIScreen.mainScreen);
+#pragma clang diagnostic pop
+    if (!isMainScreen || !innerSize || !vpIsInnerSizePill(original)) {
         if (!vpReportedUnsupported) {
             vpReportedUnsupported = YES;
             vpLog([NSString stringWithFormat:@"not applied: unsupported configuration (main screen %d, native %@, cutout %@)",
-                   screen == UIScreen.mainScreen, NSStringFromCGSize(native), original]);
+                   isMainScreen, NSStringFromCGSize(native), original]);
         }
         return original;
     }

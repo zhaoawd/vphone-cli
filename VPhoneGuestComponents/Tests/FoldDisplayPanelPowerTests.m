@@ -40,6 +40,8 @@ void vpRefreshPanelOrientationLock(void) { orientationRefreshes++; }
 static id fixtureInnerScene, fixtureCoverScene;
 id vpSpringBoardWindowScene(BOOL inner) { return inner ? fixtureInnerScene ?: @"inner" : fixtureCoverScene ?: @"cover"; }
 BOOL vpIsInnerDisplay(id display) { return display == fixtureDisplay; }
+BOOL vpIsInnerDisplayIdentity(id identity) { return [[identity description] isEqual:vpInnerDisplayName]; }
+BOOL vpSceneIsOnInnerDisplay(id scene) { return scene == vpSpringBoardWindowScene(YES); }
 static id fixtureCloakView, fixtureFoldWindow, fixtureSnapshotContainer;
 static id fixtureAppHandles, fixtureScreenLock;
 
@@ -59,7 +61,9 @@ id vpReadObject(id object, const char *name) {
     if ([object isKindOfClass:NSDictionary.class]) return object[@(name)];
     if ((!strcmp(name, "windows") || !strcmp(name, "currentContext") || !strcmp(name, "rootSettings") ||
          !strcmp(name, "swapTargetWindowScene") || !strcmp(name, "backgroundColor") ||
-         !strcmp(name, "window") || !strcmp(name, "contents") || !strcmp(name, "subviews") || !strcmp(name, "windowScene") || !strcmp(name, "layer") || !strcmp(name, "context")) &&
+         !strcmp(name, "window") || !strcmp(name, "contents") || !strcmp(name, "subviews") || !strcmp(name, "windowScene") ||
+         !strcmp(name, "layer") || !strcmp(name, "context") || !strcmp(name, "_FBSScene") || !strcmp(name, "settings") ||
+         !strcmp(name, "displayConfiguration") || !strcmp(name, "identity")) &&
         [object respondsToSelector:sel_registerName(name)]) return [object valueForKey:@(name)];
     return nil;
 }
@@ -108,6 +112,7 @@ id vpReadObject(id object, const char *name) {
 @end
 @interface FoldFixtureScene : NSObject
 @property(nonatomic, copy) NSArray *windows;
+@property(nonatomic, strong) id _FBSScene;
 @end
 @implementation FoldFixtureScene
 @end
@@ -1057,6 +1062,7 @@ int main(void) { @autoreleasepool {
     dispatch_source_cancel(vpPanelHoldWatch);
     vpPanelHoldWatch=nil;
     vpPanelHold=nil;
+    vpPanelOwnerCheckUntil = 0;
     // Awake transitions keep snapshot cloak transparent and avoid deferring the arriving effect;
     // panel-off transitions preserve native cloak opacity and defer behavior.
     FoldCloakView *cloakView = [FoldCloakView new];

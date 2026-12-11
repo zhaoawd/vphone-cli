@@ -51,7 +51,7 @@ struct TrustCacheTests {
         ]))
         let os = try TrustCache(payload: Self.payload(version: 2, entries: [
             (hash(0x10), 2, 0, 2),
-            (hash(0x31), 2, 0, 5),
+            (hash(0x31), 2, 0x01, 5),
         ]))
         let cryptex = try TrustCache(payload: Self.payload(version: 2, entries: [(hash(0x20), 2, 0, 14)]))
 
@@ -65,6 +65,9 @@ struct TrustCacheTests {
         #expect(cache.entries.map(\.cdHash) == generated.entries.map(\.cdHash))
         #expect(cache.entries.map(\.flags) == generated.entries.map(\.flags))
         #expect(cache.entries.map(\.hashType) == generated.entries.map(\.hashType))
+        let resigned = try #require(cache.entries.first { $0.cdHash == hash(0x30) })
+        #expect(resigned.constraintCategory == 5)
+        #expect(resigned.flags == 0xC0)
         #expect(cache.payload.count == 24 + 5 * 24)
     }
 

@@ -130,7 +130,7 @@ struct FirmwareX1TXMSyncPreflightTests {
             _ = try VPhonePatchPlan.resolve(preset: legacy, patchSets: combined,
                 iOSBase: VPhoneVersion("27.1"), cloudOS: VPhoneVersion("26.4"))
         } catch let error as VPhonePatchPlanError {
-            if case let .unknownPatch(_, id) = error, id == aggregate { aggregateReplacementRefused = true }
+            if case let .unknownPatch(_, id, _, _) = error, id == aggregate { aggregateReplacementRefused = true }
         }
         #expect(aggregateReplacementRefused)
 
@@ -149,7 +149,7 @@ struct FirmwareX1TXMSyncPreflightTests {
             _ = try VPhonePatchPlan.resolve(preset: oldTXMSelection, patchSets: renamed,
                 iOSBase: VPhoneVersion("27.1"), cloudOS: VPhoneVersion("26.4"))
         } catch let error as VPhonePatchPlanError {
-            if case let .unknownPatch(_, id) = error, id == oldID { txmRenameRefused = true }
+            if case let .unknownPatch(_, id, _, _) = error, id == oldID { txmRenameRefused = true }
         }
         #expect(txmRenameRefused)
         try Self.save("selection-migration-negative.json", ["legacy_aggregate_disabled": true,

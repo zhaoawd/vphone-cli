@@ -75,15 +75,17 @@ static BOOL testSessionDeallocated;
 @interface AVMetadataMachineReadableCodeObject : AVMetadataObject @end
 @implementation AVMetadataMachineReadableCodeObject @end
 
+#define VPHONE_VCAM_CAMERA_COUNT 2
 static NSString *testPayload;
 static uint64_t testFrame = 1;
 static NSString *testPresentation = @"presentation-A";
 static void cfxlog(NSString *format, ...) { (void)format; }
-static BOOL cfx_output_is_for_vcam(id output) { (void)output; return NO; }
-static BOOL cfx_session_is_for_vcam(id session) { return [session isKindOfClass:AVCaptureSession.class]; }
-static uint64_t cfx_shm_latest_frame_index(void) { return testFrame; }
-static NSString *cfx_shm_presentation_id(void) { return testPresentation; }
-static CGImageRef cfx_build_cgimage_from_shm(void) {
+static int cfx_output_vcam_index(id output) { (void)output; return -1; }
+static int cfx_session_vcam_index(id session) { return [session isKindOfClass:AVCaptureSession.class] ? 0 : -1; }
+static uint64_t cfx_shm_latest_frame_index(int cam) { return cam == 0 ? testFrame : 0; }
+static NSString *cfx_shm_presentation_id(int cam) { return cam == 0 ? testPresentation : nil; }
+static CGImageRef cfx_build_cgimage_from_shm(int cam) {
+  if (cam != 0) return NULL;
   static CIContext *context;
   if (!context) context = [CIContext contextWithOptions:@{kCIContextUseSoftwareRenderer: @YES}];
   CGRect bounds = CGRectMake(0, 0, 320, 320);
