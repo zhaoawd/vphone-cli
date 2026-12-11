@@ -1,5 +1,19 @@
 # Duo M5 当前任务
 
+## 2026-12-11 `f4625cd1` 隔离 Duo VM 验收记录
+
+**整机验收受阻，三项均待验证。** 在干净的 `f4625cd1` 工作树用 Xcode 构建了 `VPhone` Debug Bundle，`codesign --verify --deep --strict` 通过。该 Bundle 的 `vphone-cli host preflight` 在实际宿主上退出 1，报告 `AMFI blocked vphone-vm`。本次构建的 `vphone-vm` CDHash 为 `79e39690a909890a183d86870f4fd65e5f543a79`。
+
+默认机器库的六台 VM 中未找到 Duo，Launchpad 登记的三个历史 Duo 机器库目录均已不存在。本地缓存有 iPhone19,4 的 27.1 和 27.2 恢复固件；本轮未找到可克隆的 Duo 系统盘。本次未启动或改写现有 VM。
+
+| 验收项 | 本轮已取得的证据 | 仍需在隔离 Duo VM 上验证 |
+| --- | --- | --- |
+| 切屏重启后配置保留 | 运行 `Regression/display-config.zsh`，用本次 Bundle 的 CLI 写入隔离清单。另用独立 CLI 进程依次选择 inner、outer、fold，每次重新读取磁盘清单，移除 `screenConfig` 后与基线逐字节相同，包括双摄来源、1536 MiB 内存下限和两个蓝牙开关。 | 每次切屏并重启 VM 后，核对实际屏幕、重新加载的配置和两路摄像头。 |
+| 前后摄像头中性帧回执 | `make -C VPhoneGuestComponents test-vcam-copy-receipt` 通过。测试帧仅由一侧复制时回执未确认，两侧复制匹配的呈现后才确认。宿主 `run-camera-automation-tests.zsh` 中的中性帧停流策略用例也通过。 | 用同一次中性帧呈现的 UUID 和代号，关联客体两路复制记录与对外回执，核对回执时间。 |
+| 切换摄像头或停流后的旧二维码、旧帧 | `make -C VPhoneGuestComponents test-camfix-metadata` 的 24 项检查通过，覆盖先排队再切换绑定，旧回调被丢弃、新绑定仍可投递。宿主自动化测试在取帧期间停止呈现并恢复取帧，对端套接字未收到旧帧。 | 在运行中的客体应用分别记录切换和停流前后的二维码委托事件、视频帧及呈现标识；当前没有应用侧观测。 |
+
+本地日志和清单在工作树的 `.build/e2e-f4625cd1-20261211/`，含 `build.log`、`host-preflight.log`、`sha256.txt`、`display-reload/`、`receipt.log`、`metadata.log` 和 `camera-host.log`。
+
 ## 2026-12-11 合并评审修复（基于 `207b50c6`）
 
 | 问题 | 修改和回归结果 |
