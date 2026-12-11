@@ -1,5 +1,17 @@
 # Duo M5 当前任务
 
+## 2026-12-12 修复 `libvphonebthci.dylib` 在 `arm64e.x1`（Duo 27.1 `24A94425`）上的定位失败并完成 `CSR8510 A10` 实机闭环
+
+- **根因**：`iPhone19,4` 27.1（`24A94425`）的 `/usr/sbin/bluetoothd` 为 `arm64e.x1` 切片，函数入口指令为 `PACIBSPPC`（`0xdac1a7fe`；全镜像 27,369 处，含 `BTVirtualTransportRegisterCBs` `0x1003bcf40`、`lock` `0x100003a30`、`unlock` `0x100010f84`）。`libvphonebthci.dylib` 构造函数在 `bluetoothd` 主程序执行前扫描 `__TEXT,__text`（早于 M5 上的按需 X1 异常降级，原生 M6 宿主更不会降级），而 `VPhoneBTHCILocator.c` 仅匹配 `PACIBSP`（`0xd503237f`），导致定位返回 0、五个回调槽位全空且未创建 `/private/var/mobile/vphone-bthci.sock`，进而触发 `bluetoothd` `SIGABRT`。
+- **修复与单测**：`VPhoneGuestComponents/BTHCITransport/VPhoneBTHCILocator.c` 改为统一识别 `PACIBSP`（`0xd503237f`）、`PACIBSPPC`（`0xdac1a7fe`）与 `PACNBIBSPPC`（`0xdac187fe`）入口，并在 `findFunction` 窗口内遇到下一个入口指令时提前终止避免相邻短函数误报；`Tests/BTHCITransportTests.c` 补充 `24A94425` 实机指令字、`PACNBIBSPPC`、混合降级/未降级入口及前邻短函数回归；同步更新 `Research/Guest/bluetooth_hci_transport.md`。
+- **离线验证**：直接对真实 `24A94425` `bluetoothd` 运行 `VPhoneBTHCILocate` 唯一命中（`slots=0x100c30328`、`lock=0x100003a30`、`unlock=0x100010f84`）；`BTHCITransportTests` 与 `BTHCIShimTests` 全部通过；`VPhone` Debug Bundle 构建、`ValidateBundle.sh` 与 `codesign --verify --deep --strict` 通过。
+- **实机闭环（隔离 Duo 27.1 + `CSR8510 A10` `0a12:0001`）**：将本地构建装入 Launchpad（`2.19.0-local.556c7f20`，保留原默认 Bundle `2.19.0-local.7066b7f9`），在独立库 `.build/duo-e2e-bt` 恢复隔离机 `duo-bt`（`iPhone19,4` 27.1 `24A94425` + `cloudOS 26.4` `23E5207q`，`+system-bluetoothd-exp-hci_transport -system-bluetoothd-cfw-btvc_le_connection`），开启 `--hardware-bluetooth --bluetooth-capture` 无头启动并验证：
+  - 首启清理与蓝牙启动全程 **0 次 `bluetoothd` 崩溃**，`com.apple.bluetoothd`（PID `81`）持续在线，`/private/var/mobile/vphone-bthci.sock` 正常建立（权限 `0600`），`device.info` 秒回无阻塞。
+  - 宿主日志确认 `[bluetooth-hci] using CSR8510 A10 (0a12:0001, serial none, location 0x02100000)`、`[bluetooth-hci] guest connected` 及 `0x0c5b`/`0x0c63`/LE 事件掩码适配。
+  - 解锁进入「设置 › 蓝牙」实测蓝牙开关为开且显示可被发现，扫描直接发现 4 台周边真实设备（3 台 BLE + 1 台 Classic BR/EDR）。
+  - `bluetooth-hci.btsnoop` 累计捕获 **5,396** 包（`txCmd=153`、`rxEvt=5,243`；`cmdComplete ok=144 / err=0`、`cmdStatus ok=9 / err=0`；`leAdvReports=5,082`、`inquiryResults=1`）。
+  - 收尾：`duo-bt` 已干净停机（`lsof +D` 0 句柄），临时目录 `.build/duo-e2e-bt` 已删除，证据归档于工作树 `.build/e2e-bthci-x1-20261212/`。
+
 ## 2026-12-11 `f4625cd1` 隔离 Duo VM 端到端验收记录
 
 **隔离 Duo VM 整机端到端验收三项重点全部通过（存在下述未覆盖边界）。** 受测 Bundle 为干净 `f4625cd1` 工作树构建的 `VPhone` Debug Bundle（`VPhoneBuildHash=f4625cd1`，`codesign --verify --deep --strict` 通过，`vphone-cli` CDHash `9473bf7e444c36979f480951b2ac70be223863df`，`vphone-vm` CDHash `79e39690a909890a183d86870f4fd65e5f543a79`）。此前直接对构建目录运行 `vphone-cli host preflight` 报 `AMFI blocked vphone-vm`；本轮通过 `vphone-launchpad-cli bundle install-local ... --keep-default` 装入 Launchpad 为 `2.19.0-local.5191c627`（保留原默认 Bundle `2.19.0-local.7066b7f9` 未变，helper 放行与预检均通过）。
