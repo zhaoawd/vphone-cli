@@ -1,18 +1,18 @@
 # Duo M5 当前任务
 
-## 2026-12-11 `f4625cd1` 隔离 Duo VM 验收记录
+## 2026-12-11 `f4625cd1` 隔离 Duo VM 端到端验收记录
 
-**整机验收受阻，三项均待验证。** 在干净的 `f4625cd1` 工作树用 Xcode 构建了 `VPhone` Debug Bundle，`codesign --verify --deep --strict` 通过。该 Bundle 的 `vphone-cli host preflight` 在实际宿主上退出 1，报告 `AMFI blocked vphone-vm`。本次构建的 `vphone-vm` CDHash 为 `79e39690a909890a183d86870f4fd65e5f543a79`。
+**隔离 Duo VM 整机端到端验收三项重点全部通过（存在下述未覆盖边界）。** 受测 Bundle 为干净 `f4625cd1` 工作树构建的 `VPhone` Debug Bundle（`VPhoneBuildHash=f4625cd1`，`codesign --verify --deep --strict` 通过，`vphone-cli` CDHash `9473bf7e444c36979f480951b2ac70be223863df`，`vphone-vm` CDHash `79e39690a909890a183d86870f4fd65e5f543a79`）。此前直接对构建目录运行 `vphone-cli host preflight` 报 `AMFI blocked vphone-vm`；本轮通过 `vphone-launchpad-cli bundle install-local ... --keep-default` 装入 Launchpad 为 `2.19.0-local.5191c627`（保留原默认 Bundle `2.19.0-local.7066b7f9` 未变，helper 放行与预检均通过）。
 
-默认机器库的六台 VM 中未找到 Duo，Launchpad 登记的三个历史 Duo 机器库目录均已不存在。本地缓存有 iPhone19,4 的 27.1 和 27.2 恢复固件；本轮未找到可克隆的 Duo 系统盘。本次未启动或改写现有 VM。
+因默认机器库中无现成 Duo 副本且历史 Duo 机器库目录已不存在，本轮在独立隔离库 `~/github/vphone-cli/.build/duo-e2e-f4625cd1` 使用本地缓存 IPSW（`iPhone19,4` iOS `27.1` `24A94425` + `cloudOS 26.4` `23E5207q`、`standard` 预设、`--no-template`）新建隔离 Duo VM `duo`（11/11 步全部通过）。未启动或修改任何既有 VM。
 
-| 验收项 | 本轮已取得的证据 | 仍需在隔离 Duo VM 上验证 |
+| 验收项 | 实机端到端验收结果（隔离 Duo 27.1） | 仍未覆盖项 |
 | --- | --- | --- |
-| 切屏重启后配置保留 | 运行 `Regression/display-config.zsh`，用本次 Bundle 的 CLI 写入隔离清单。另用独立 CLI 进程依次选择 inner、outer、fold，每次重新读取磁盘清单，移除 `screenConfig` 后与基线逐字节相同，包括双摄来源、1536 MiB 内存下限和两个蓝牙开关。 | 每次切屏并重启 VM 后，核对实际屏幕、重新加载的配置和两路摄像头。 |
-| 前后摄像头中性帧回执 | `make -C VPhoneGuestComponents test-vcam-copy-receipt` 通过。测试帧仅由一侧复制时回执未确认，两侧复制匹配的呈现后才确认。宿主 `run-camera-automation-tests.zsh` 中的中性帧停流策略用例也通过。 | 用同一次中性帧呈现的 UUID 和代号，关联客体两路复制记录与对外回执，核对回执时间。 |
-| 切换摄像头或停流后的旧二维码、旧帧 | `make -C VPhoneGuestComponents test-camfix-metadata` 的 24 项检查通过，覆盖先排队再切换绑定，旧回调被丢弃、新绑定仍可投递。宿主自动化测试在取帧期间停止呈现并恢复取帧，对端套接字未收到旧帧。 | 在运行中的客体应用分别记录切换和停流前后的二维码委托事件、视频帧及呈现标识；当前没有应用侧观测。 |
+| 切屏重启后配置仍保留 | **通过。** 写入非默认基线（1536 MiB 弹性内存下限 `minimumMemorySize=1610612736`、`holdsDeveloperTunnel=true`、`bluetoothCapture=true`、双独立 `cameraSources`：后置 `videoFile` + 前置 `testPattern`），用 `2.19.0-local.5191c627` CLI 依次执行 `--display inner` → `outer` → `fold` 并各冷启动一次。宿主 `display.geometry`（`configured_pixels`/`capture_pixels`/`screenshot_pixels`）与客体 `device.screen` 实测匹配：`inner` `2007×2853`（`669×951 @3x`，`display-choice=inner`）、`outer` `1398×2034`（`466×678 @3x`，`display-choice=outer`）、`fold` `1398×2034`（无 `display-choice`）；启动日志确认 `[developer-tunnel] holding the CoreDevice tunnel`。每次重启后客体探针均原生发现两路虚拟摄像头（`vphone:vcam:0`/`vphone:vcam:1`），切屏前后及停机后移除 `screenConfig` 的 `config.plist` 与基线逐字节一致。 | 本机无物理 USB 蓝牙适配器，未携带 `hardwareBluetooth=true` 做实机冷启动（该项已由离线 `display-config.zsh` 覆盖）；三轮均为 `--headless`，未覆盖有窗口（GUI）渲染及折叠/展开实时面板交接。 |
+| 前后摄像头中性帧回执 | **通过。** 在 `fold` 会话（探针 PID `825`）分别实测 `camera_stop(policy="neutral")` 与显式 `camera_present(role="neutral")`，停流冻结后直接拉取客体四份 SHM（`vphone-vcam-frame{,-front}.shm` 与 `vphone-vcam-observe{,-front}.shm`）并与 `camera.receipt` 对账：<br>1) `policy="neutral"`：前后发布与复制帧号均为 `707`，后置复制 `151368506000 ns`、前置复制 `151368701000 ns`（晚 195 µs），v3 对外回执与 `camera.receipt` 的 `libvcam_observed_at_ns` 均精确为 `151368701000`（`max(back, front)`）；后续 5.25 s 内 0 条二维码回调，客体帧均值亮度 `255`。<br>2) 显式 `camera_present(role="neutral")`：前后帧号均为 `708`，后置 `157074941000 ns`、前置 `157075315000 ns`（晚 374 µs），v3 回执与 `camera.receipt` 均精确为 `157075315000`。 | 未在运行客体中人为截短或冻结单侧 `observe.shm` 做非对称单侧故障注入（单侧未复制拒绝回执由客体单测 `test-vcam-copy-receipt` 覆盖）。 |
+| 切换摄像头或停流后无旧二维码回调、无旧帧 | **通过。** 客体双摄探针（`AVCaptureMetadataOutput` + `AVCaptureVideoDataOutput`）实测：<br>1) 切摄去重与重置：`Back → Front`（`switch_epoch 1 → 2`）后 `vphone:vcam:1` 正常收到 `QR-A`，切换后旧后置 0 条回调。<br>2) 暂停委托队列切摄竞态：`Front`（`cam=1`）暂停 `metadataQueue` 后投递 `QR-B`（`frame=712`），`camfix.log` 实证已入队 `[metadata] delivered QR cam=1 frame=712`；随即覆盖白色中性帧并在恢复前切至 `Back`（`cam=0`，`switch_epoch 3`），恢复后 3 s 内 `QR-B` 委托回调为 `0`（确认被绑定复核丢弃），随后 `QR-C`（`frame=752`）在 `Back` 正常回调 1 次。<br>3) 切摄视频帧：`Back` 暗红帧（亮度 `56`）切至 `Front` 白色中性帧（亮度 `255`），1.5 s 内 0 帧暗帧回流。<br>4) 15 fps 循环双二维码 MOV 停流：双码（`VID-1`/`VID-2`）正常回调、帧号 `779 → 812`；中途 `camera_stop(policy="keep_last")` 后 5.25 s 两次拉取前后发布 SHM，两路均冻结在 `frame_index=812`、`seq=3248`（0 帧晚到）且 0 条新增二维码回调；中途 `camera_stop(policy="neutral")`（帧号 `832`）后 5.25 s 内 0 条旧二维码回调且均值亮度 `255`；停流后投递 `QR-D`（`frame=875`）正常恢复。全程无探针、`cameracaptured`、`vphoned` 或 `SpringBoard` 崩溃报告。 | 未在真实 `vphone-vm` 进程内人为卡住视频解码线程制造阻塞停流竞态（由宿主套接字对测试 `run-camera-automation-tests.zsh` 覆盖）；未测 GUI Camera 菜单 `setSources` 切换多路来源；未复测 `iPhone19,4` 27.2 或其他机型配对；四语文档 Argon 审阅仍待进行。 |
 
-本地日志和清单在工作树的 `.build/e2e-f4625cd1-20261211/`，含 `build.log`、`host-preflight.log`、`sha256.txt`、`display-reload/`、`receipt.log`、`metadata.log` 和 `camera-host.log`。
+**收尾与证据**：隔离机已正常停机，`lsof +D` 确认 0 打开句柄，临时 VM 目录 `~/github/vphone-cli/.build/duo-e2e-f4625cd1` 已删除，Launchpad 仍保留原默认 Bundle 且运行中 VM 为 0。完整离线与实机证据归档于工作树 `.build/e2e-f4625cd1-20261211/`（含 `live/display-reboot/display-reboot-report.json`、`live/camera-e2e/camera-e2e-report.json`、`live/guest-logs/{vphone-vcam,vcamcaptured,camfix}.log` 及各阶段 plist/SHM 快照）。
 
 ## 2026-12-11 合并评审修复（基于 `207b50c6`）
 
