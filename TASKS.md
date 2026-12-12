@@ -4,7 +4,7 @@
 
 **`93e2b3e8` 已通过 `cam57` 无头整机验收。** 启动预检阻塞已解除。外屏与横向内屏截图、触控、双摄回执、二维码回调和循环视频停流均通过。此次更新了宿主程序与来宾环境，沿用原启动链。未复测有窗口 GUI 或混合版本切换。
 
-`duo-integration-20261030` 已包含上游 `41d8e2fa`。在 `57ed03c8` 上完成五个代码与测试提交，最后一个为 `63e5e452`。本轮构建对应 `93e2b3e8`，后续仅更新任务记录。远端 Duo 上次核对为 `0280787f`。
+`duo-integration-20261030` 已包含上游 `41d8e2fa`。在 `57ed03c8` 上完成五个代码与测试提交，最后一个为 `63e5e452`。无头验收使用已安装的 `93e2b3e8`。新打包脚本在独立目录构建 `9f5bdb8a`，未替换已安装版本。远端 Duo 本次核对为 `0280787f`。
 
 ### 功能与验证结果
 
@@ -25,7 +25,7 @@
 
 **启动与退出**　构建目录首次预检返回 `AMFI blocked vphone-vm`。据本轮验收报告，安装后 Launchpad 的策略检查和预检均通过，默认 Bundle 未变。`vphoned` 在 6 秒内应答，运行时摘要与 Bundle 一致，具备 `vcam_dual_receipt_v3` 和 `display_capture_active`。已独立复核构建目录和已安装副本的 `VPhoneBuildHash`、两个可执行文件的 CDHash 及 `host preflight`。两份 Bundle 内的 `vphoned` 与隔离机暂存的 `.vphoned.signed` 具有相同的 SHA-256 摘要。维护日志确认来宾环境更新完成。启动日志记录了连接、截图、摄像头呈现与停流，最后为 `[vphone] Guest stopped` 和 `vm launch exited with status 0`。套接字已关闭。
 
-下表数值来自本轮验收报告。临时测试程序与截图已清理，以下记录未重新测量。双摄与二维码已有 [实时回归脚本](VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-live.zsh)，本次显示、手势和循环视频的完整整机用例尚未保存到仓库。
+下表数值来自本轮验收报告。临时测试程序与截图已清理，以下记录未重新测量。双摄与二维码已有 [实时回归脚本](VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-live.zsh)，后续在 `f25019fa` 补充了可重复运行的显示、手势和循环视频测试，结果单独记录。
 
 | 检查项 | 设置与结果 |
 | --- | --- |
@@ -39,7 +39,7 @@
 
 **坐标依据**　无头模式内屏另返回 `capture_pixels = [2034, 1398]`。[宿主实现](VPhoneExecutable/VPhoneVirtualization/UI/VPhoneHostAutomationServer.swift) 通过 [来宾接口](VPhoneExecutable/VPhoneVirtualization/UI/GuestCommunication/VPhoneGuestControl.swift) 解码 `screen.screenshot` 的 JPEG 得到此值，随后根据活动面板和方向计算 `screenshot_pixels`。两次采样的尺寸差异原因未查明。验收按 `screenshot_pixels` 核对正向 PNG 和输入坐标。
 
-**独立的整包校验问题**　构建目录的 `codesign --verify --deep --strict` 通过。当前用户校验已安装整包时返回 `Permission denied`，分别校验 `vphone-cli`、`vphone-vm` 均通过。安装副本中仅 `Contents/Resources/Licenses/packages/manifest.tsv` 无法读取，属主为 root，权限为 `0600`。其余 226 个常规文件内容与 5 个符号链接目标均与构建目录一致。本机原地排序可将清单权限从 `0644` 改为 `0600`。隔离副本中仅改变清单可读性即可复现并消除校验错误。未修改已安装副本。
+**已安装版本的整包校验问题**　构建目录的 `codesign --verify --deep --strict` 通过。当前用户校验已安装整包时返回 `Permission denied`，分别校验 `vphone-cli`、`vphone-vm` 均通过。安装副本中仅 `Contents/Resources/Licenses/packages/manifest.tsv` 无法读取，属主为 root，权限为 `0600`。其余 226 个常规文件内容与 5 个符号链接目标均与构建目录一致。本机原地排序可将清单权限从 `0644` 改为 `0600`。隔离副本中仅改变清单可读性即可复现并消除校验错误。未修改已安装副本。
 
 ### 早期对照与回归
 
@@ -51,30 +51,50 @@
 - **显示与触控**　用测试程序运行从新宿主代码提取的处理逻辑，经隔离机转发真实显示与触控 RPC。外屏 ID 1 的 PNG 为 1398 × 2034。内屏 ID 7 旋转 90°，原始图为 2007 × 2853，输出为 2853 × 2007，预览为 951 × 669。两屏均返回无损标记且与 `display.geometry` 一致。用内屏截图坐标 `(330, 1464)` 点击后，设置从 General 切换至 Accessibility。实际点击为一次交互检查，切屏和异常回包另由固定测试覆盖。
 - **撤销记录**　原 CLI 对无匹配项仍尝试读取不存在的缓存文件，5 组中该组失败。修复后无匹配的普通执行和 `--dry-run` 均保留原日志，另 4 组迁移及撤销顺序组合均通过。
 
-### 分支与文档
+### 2026-12-12 分支审阅与修复
 
-| 对象 | 已核对的结果 | 下一步 |
+以下候选均为本地分支。没有推送、创建 PR 或改动已安装的应用。
+
+| 分支与提交 | 结果 | 验证范围与限制 |
 | --- | --- | --- |
-| `codex/signer-atomic-slice-upgrades`（`3912102c`） | 已复现长文件名与混合签名切片问题。最终 `VPhoneSignTests` 4 个套件 41 项通过，另有 2 项 C 测试和 Bundle 签名验证通过。CMS 使用模拟签名，未验证真实证书和来宾安装。 | 本地独立分支，待审阅。 |
-| `codex/launchpad-live-preflight`（`5851fb8c`） | 16 个测试脚本、启动准入连续 50 轮、模拟依赖的集成检查及构建通过。未用此分支启动 VM。独立分支保留上游最低版本 2.16.0，Duo 为 2.18.0。 | 本地独立分支，待审阅。 |
-| Swift 测试服务器候选 | 基于 `41d8e2fa` 提取 Duo 的两个测试文件，`git apply --check --whitespace=error-all` 通过。隔离快照执行 `zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh`，145 项通过。 | 仅生成本地差异文件，未改变上游 CI。 |
-| 四语手册 | 已同步截图与坐标说明，修订日文 cloudOS 选择说明。144 份文档路径、每语种 35 个侧栏项及 916 个本地链接目标通过检查。网站构建同步 367 页、9 张图片。 | `77a7c448` 后两页四语共 8 份文件待 Argon 人工增量审阅。未检查网页锚点或外链可达性。 |
+| `codex/signer-atomic-slice-upgrades`（`3912102c`） | 已审阅同目录替换、元数据和切片保留。既有签名器 41 项及两项 C 测试通过，未发现常规文件场景的阻塞问题。 | CMS 使用模拟签名，未验证真实证书、跨用户属主或来宾安装。非普通文件仍可能阻塞读取，符号链接的处理规则待确认。既有失败测试覆盖解析失败，未覆盖重命名失败后的临时文件清理。 |
+| `codex/launchpad-live-preflight`（`5b3d6e7d`） | Duo 同步至 `e3179cac`。两个分支的 Debug 构建和各 16 个测试脚本通过，含 20 个启动检查用例。独立分支增加 CI 步骤。 | 依赖模拟测试，未通过新 Launchpad 启动 VM。独立分支最低版本仍为 2.16.0，Duo 仍为 2.18.0，保留 Duo 的 `pingWithin`。 |
+| `codex/swift-methods-live-stub`（`7a88ad18`） | Duo 为 `ee0f11ee`。旧夹具错误接受携带 JSON 的 GET，返回 200 并记入调用。新夹具返回 405，不消耗场景回复，日志与选取回复使用同一把锁。 | 独立快照的回环测试 147 项通过，含原有 145 项。仅验证测试服务器。 |
+| `codex/package-notice-manifest-mode`（`a220c1da`） | Duo 为 `9f5bdb8a`。新增断言在旧脚本上失败。排序后显式设置清单为 `0644`，回归通过。Debug Bundle 准入和整包签名校验通过，清单与旧版逐字节一致。 | 构建产物中的常规文件都允许其他用户读取。尚未以 root 属主安装新产物复验，已安装的 `93e2b3e8` 仍有原权限问题。 |
+| `codex/manual-sidebar-order`（`4beeea82`） | 上游基线的中、日、韩目录中蓝牙页顺序与英文不同。独立分支只移动这三个目录项，四语各 34 项顺序一致。 | 该差异在 `41d8e2fa` 已存在。Duo 早前已修复，未重复应用。 |
+
+**启动检查失效**　模拟中让旧检查挂起，将模拟宿主状态改为失败后清除该版本缓存。旧实现只探测一次，后发请求仍成功。修复后同版本的完整检查与启动检查一并失效，新请求发起第二次探测并返回失败。旧结果未写回，其他版本不受影响。用实际调用方的代码片段做隔离模拟，单个版本失效后队列继续处理下一台机器，任务本身取消时停止整组启动。
+
+**手册**　已同步默认版本选择、每次启动前预检、并发共享和跳过检查的四语说明。Duo 的 144 份文档路径、每语种 35 个侧栏项和 916 个本地链接目标通过检查，网站构建同步 367 页及 9 张图片。`77a7c448` 后的 `firmware/compatibility.md`、`launchpad/launchpad-cli.md` 与 `launchpad/core-bundles.md` 共 12 份文件仍需 Argon 人工增量审阅。未检查网页锚点或外链。
+
+### 固定整机回归（`f25019fa`）
+
+在已有的 `cam57` 上直接启动 `93e2b3e8`，通过实际宿主套接字测试。已正常关机，进程退出码 0。以下与前一轮临时程序的结果分开记录。
+
+- [双屏脚本](VPhoneExecutable/VPhoneVirtualization/Tests/run-display-live.zsh) 解析原始 PNG、预览 JPEG、输入附图和几何字段。第一次外屏滑动后 Settings 标题移出画面，测试无法识别页面。增加多个独立列表项识别后，两轮通过。第一轮从 General 切换到 Accessibility，第二轮反向切换。两轮均通过外屏和内屏列表位移检查及合盖回切。此次内屏滑动验证右侧详情列表，前一轮验证左侧栏。
+- [循环视频用例](VPhoneExecutable/VPhoneVirtualization/Tests/CameraLoopTests.swift) 生成 1 秒 15 fps 的 H.264 MOV，核对双路同帧复制及后摄画面中心至少三次明暗切换。两轮中性帧后停流分别冻结在帧号 24 和 79，直接停流分别冻结在帧号 47 和 104。每次停流后均核对回执并每秒采样一次，观察至少 5.04 秒，未发现晚到帧。当前 SDK 对测试使用的部分 AVAssetWriter 接口给出弃用警告。
+- 普通停流复测两路均停在帧号 49。二维码复测两路停在帧号 54，收到预期回调，复制后 5.148 秒无新增回调。
 
 ### 回归入口
 
-以下为 Duo 工作树内的复测命令。`OUT` 为独立的绝对输出目录，`SOCKET` 为隔离机的 `vphone.sock` 路径。实时测试需要已构建的 Debug VPhoneCoreKit、隔离机套接字和空闲的虚拟摄像头。`--qr` 还要求前台运行已获虚拟摄像头权限的 `CameraQRProbe`。混合版本通过脚本第二参数指定旧版来宾二进制的 SHA-256，脚本本身不切换软件。元数据测试在沙箱内 24 项有 20 项失败，宿主运行同一命令 24 项全部通过，沙箱内失败原因未查明。
+以下为 Duo 工作树内的复测命令。`OUT` 为独立的绝对输出目录，`SOCKET` 为隔离机的 `vphone.sock` 路径。显示测试需要英文 Settings，`DISPLAY_OUT` 应为独立的空证据目录绝对路径。实时测试需要已构建的 Debug VPhoneCoreKit、隔离机套接字和空闲的虚拟摄像头。`--qr` 还要求前台运行已获虚拟摄像头权限的 `CameraQRProbe`。混合版本通过脚本第二参数指定旧版来宾二进制的 SHA-256，脚本本身不切换软件。元数据测试在沙箱内 24 项有 20 项失败，宿主运行同一命令 24 项全部通过，沙箱内失败原因未查明。
 
 ```sh
 TEST_RUNNER_VPHONE_LARGE_SPARSE_TRANSFER=1 xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj \
   -scheme VPhoneArchiveKitTests -configuration Debug -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath .build/XcodeKit -disableAutomaticPackageResolution -skipPackageUpdates test
+zsh scripts/tests/stage-package-notices-tests.zsh
+zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh
+zsh VPhoneLaunchpad/Tests/LaunchAdmissionTests.sh
 zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-automation-tests.zsh
 make -C VPhoneGuestComponents test-vcam-copy-receipt
 make -C VPhoneGuestComponents test-camfix-metadata
 zsh VPhoneGuestComponents/Tests/CameraQRProbe/build.zsh "$OUT"
 zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-live.zsh "$SOCKET"
 zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-live.zsh "$SOCKET" --qr
+zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-live.zsh "$SOCKET" --video
 zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh
+zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-display-live.zsh "$SOCKET" "$DISPLAY_OUT"
 xcodebuild -workspace VPhone.xcworkspace -configuration Debug -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath .build/XcodeBundle -disableAutomaticPackageResolution -skipPackageUpdates \
   -scheme FirmwarePatcherTests -only-testing:FirmwarePatcherTests/DyldSharedCacheUndoLogTests \
@@ -94,10 +114,11 @@ npm --prefix VPhoneWebsite run build
 ### 建议顺序
 
 1. [x] 完成 `93e2b3e8` 在现有隔离机的无头启动、双屏输入、双摄和循环视频停流验收。保留[早期 RPC 验收](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md)作对照。
-2. [ ] 优先审阅签名器、Launchpad 和 Swift 测试服务器独立改动。另行评审许可清单权限修复。隔离测试中新增的权限断言在原脚本上失败，显式设置 `0644` 后通过，尚未合入或重新安装验证。
-3. [ ] 将显示、手势和循环视频的整机检查保存为可重复执行的用例。按需补测新宿主的 GUI 和混合版本切换。
-4. [ ] 取得 `24A435` 原始 DSC 后，复跑依赖样本的 15 项测试，验证完整安装和两种撤销顺序。
-5. [ ] 对外同步前完成人工增量审阅，核对 `72ae74d5`、`6d4757c6`、`bafb9693`、`8828d2b8` 中的设备或会话标识。未改写历史。按上游审阅结果逐项复核差异。自用范围内继续延后 Developer ID 签名与公证、物理 USB/DFU 恢复。
+2. [x] 完成本轮签名器、Launchpad、Swift 测试服务器与许可清单审阅。已修复启动缓存失效、测试服务器请求方法和许可清单权限问题。
+3. [x] 保存双屏、手势和循环视频回归并在无头模式下复跑。GUI 和混合版本切换仍保留此前的验证范围。
+4. [ ] 下次更新测试环境时，核对新安装包的清单权限与普通用户整包校验，复测 Launchpad 从同版本检查失效到再次启动的流程。签名器优先补非普通文件与重命名失败回归。
+5. [ ] 取得 `24A435` 原始 DSC 后，复跑依赖样本的 15 项测试，验证完整安装和两种撤销顺序。本次未设置 `VPHONE_DSC_PRISTINE`，仓库和本机 vphone 缓存目录均未找到该样本。
+6. [ ] 对外同步前完成人工增量审阅，核对 `72ae74d5`、`6d4757c6`、`bafb9693`、`8828d2b8` 中的设备或会话标识。未改写历史。按上游审阅结果逐项复核差异。自用范围内继续延后 Developer ID 签名与公证、物理 USB/DFU 恢复。
 
 ## 2026-12-12 四语手册 Argon 审阅与修复（覆盖 `9ce049e0..77a7c448` 全部增量）
 
