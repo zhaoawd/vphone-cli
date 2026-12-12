@@ -307,23 +307,30 @@ final class VPhoneLaunchpadCoreBundle {
     /// checked the first time a machine needs it, since its policy exception
     /// or AMFI admission may be gone after a restart.
     private var checkedThisSession: Set<String> = []
-    private let checks = VPhoneLaunchpadSharedChecks<Void>()
     private let launchAdmission = VPhoneLaunchpadLaunchAdmission()
 
-    /// True when `version` passed, or was accepted, since Launchpad started,
-    /// so `prepare` returns without checking it again.
+    /// A completed check lets non-launch commands reuse the session result.
+    /// VM launches still refresh admission unless the user chose Skip.
     func isChecked(_ version: String) -> Bool {
-        checkedThisSession.contains(version) && !checks.isChecking(version)
+        checkedThisSession.contains(version) && !launchAdmission.fullChecks.isChecking(version)
     }
 
-    /// Makes sure `version` can run a machine: installed, supported, and
-    /// checked in this session. Checks of one version are shared by every
-    /// caller waiting on it.
-    func prepare(_ version: String) async throws {
+    /// Initial preparation includes the execution policy check. A later VM
+    /// launch still needs a live preflight because AMFI admission can expire
+    /// within a Launchpad session. Other commands can reuse the session check.
+    func prepare(_ version: String, forLaunch: Bool = false) async throws {
+        try Task.checkCancellation()
         try requireInstalledAndCompatible(version)
-        if checks.isChecking(version) || !checkedThisSession.contains(version) {
+        let generation = launchAdmission.generation(for: version)
+        if !isChecked(version) {
             try await check(version)
+        } else if forLaunch {
+            try await preflight(version, forLaunch: true)
         }
+
+        try Task.checkCancellation()
+        guard generation == launchAdmission.generation(for: version) else { throw CancellationError() }
+        try requireInstalledAndCompatible(version)
         guard isUsable(version) else {
             throw VPhoneLaunchpadError(
                 String(localized: "VPhone.bundle \(version) did not pass host preflight."),
@@ -332,51 +339,27 @@ final class VPhoneLaunchpadCoreBundle {
         }
     }
 
-    /// Makes sure `version` is currently admitted to launch `vphone-vm`.
-    ///
-    /// First-in-session checks still run the full bundle verification; for a
-    /// version already checked in this session (and not explicitly skipped via
-    /// `isAccepted`), this probes `host preflight --quiet` once per in-flight
-    /// wave and re-applies AMFI admission through the root helper if AMFI
-    /// refuses `vphone-vm`.
-    func prepareForLaunch(_ version: String) async throws {
-        try Task.checkCancellation()
-        try requireInstalledAndCompatible(version)
-        if checks.isChecking(version) || !checkedThisSession.contains(version) {
-            try await check(version)
-            try Task.checkCancellation()
-            try requireInstalledAndCompatible(version)
-            guard isUsable(version) else {
-                throw VPhoneLaunchpadError(
-                    String(localized: "VPhone.bundle \(version) did not pass host preflight."),
-                    detail: installed.first { $0.version == version }?.preflightDetail,
-                )
-            }
-            return
-        }
-        if isAccepted(version) {
-            return
-        }
-
+    /// Full verification checks host policy before probing. A subsequent
+    /// launch needs that check only if the probe requests the existing helper.
+    private func preflight(_ version: String, forLaunch: Bool) async throws {
         let commandLine = VPhoneLaunchpadCommandLine(
             executable: VPhoneLaunchpadBundleStore.executable(version: version, named: "vphone-cli"),
             history: history,
         )
-        let outcome = try await launchAdmission.ensureAdmitted(
+        _ = try await launchAdmission.ensureAdmitted(
             version: version,
-            isAccepted: isAccepted(version),
+            isAccepted: forLaunch && isAccepted(version),
             probe: { isConfirmation in
                 let result = try await commandLine.run(
                     ["host", "preflight", "--quiet"],
-                    recordInHistory: isConfirmation,
+                    recordInHistory: !forLaunch || isConfirmation,
                 )
-                return VPhoneLaunchpadLaunchAdmission.ProbeResult(
-                    succeeded: result.succeeded,
-                    lines: result.lines,
-                )
+                return .init(succeeded: result.succeeded, lines: result.lines)
             },
             requireHostReady: {
-                try await Task.detached { try VPhoneLaunchpadHostPolicy.requireReady() }.value
+                if forLaunch {
+                    try await Task.detached { try VPhoneLaunchpadHostPolicy.requireReady() }.value
+                }
             },
             allowVirtualMachine: { [helper] in
                 try await helper.allowVirtualMachine(bundleVersion: version)
@@ -385,20 +368,6 @@ final class VPhoneLaunchpadCoreBundle {
                 self?.recordLaunchAdmission(version, outcome: outcome)
             },
         )
-        try Task.checkCancellation()
-        try requireInstalledAndCompatible(version)
-        switch outcome {
-        case .passed:
-            return
-        case let .failed(detail):
-            guard !isAccepted(version) else {
-                return
-            }
-            throw VPhoneLaunchpadError(
-                String(localized: "VPhone.bundle \(version) did not pass host preflight."),
-                detail: detail,
-            )
-        }
     }
 
     private func requireInstalledAndCompatible(_ version: String) throws {
@@ -449,7 +418,7 @@ final class VPhoneLaunchpadCoreBundle {
     /// of it already running, so a machine started during the launch check
     /// does not run a second preflight beside it.
     func check(_ version: String) async throws {
-        try await checks.run(version) {
+        try await launchAdmission.fullChecks.run(version) {
             await self.verify(version, showsProgress: false)
         }
     }
@@ -457,6 +426,7 @@ final class VPhoneLaunchpadCoreBundle {
     /// Drops a version's cached preflight pass, so the next check or launch
     /// runs live preflight again without overwriting its current status first.
     func invalidateCheck(_ version: String) {
+        launchAdmission.invalidate(version)
         checkedThisSession.remove(version)
         var passed = UserDefaults.standard.dictionary(forKey: Self.passedVersionsKey) as? [String: String] ?? [:]
         passed[version] = nil
@@ -505,7 +475,6 @@ final class VPhoneLaunchpadCoreBundle {
             }
             return
         }
-        defer { if !Task.isCancelled { recordCheck(version) } }
         if showsProgress {
             update(version) {
                 $0.policy = .running
@@ -526,36 +495,16 @@ final class VPhoneLaunchpadCoreBundle {
             }
         }
 
-        let commandLine = VPhoneLaunchpadCommandLine(
-            executable: VPhoneLaunchpadBundleStore.executable(version: version, named: "vphone-cli"),
-            history: history,
-        )
+        let generation = launchAdmission.generation(for: version)
         do {
             try await Task.detached { try VPhoneLaunchpadHostPolicy.requireReady() }.value
             try Task.checkCancellation()
-            var result = try await commandLine.run(["host", "preflight", "--quiet"])
-            try Task.checkCancellation()
-            if result.lines.contains(where: VPhoneLaunchpadLaunchAdmission.ProbeResult.isAMFIBlockedLine) {
-                try await helper.allowVirtualMachine(bundleVersion: version)
-                try Task.checkCancellation()
-                result = try await commandLine.run(["host", "preflight", "--quiet"])
-            }
-            try Task.checkCancellation()
-            let failure = result.lines.joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            update(version) {
-                $0.preflight = result.succeeded ? .passed : .failed
-                $0.preflightDetail = result.succeeded
-                    ? String(localized: "Passed")
-                    : (failure.isEmpty ? String(localized: "Preflight failed") : failure)
-                    .replacingOccurrences(of: "Error: ", with: "")
-            }
+            guard generation == launchAdmission.generation(for: version) else { return }
+            try await preflight(version, forLaunch: false)
         } catch {
+            guard generation == launchAdmission.generation(for: version) else { return }
             if Task.isCancelled && !showsProgress { return }
-            update(version) {
-                $0.preflight = .failed
-                $0.preflightDetail = error.localizedDescription
-            }
+            recordLaunchAdmission(version, outcome: .failed(detail: error.localizedDescription))
         }
     }
 

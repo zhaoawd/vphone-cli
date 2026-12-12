@@ -5,11 +5,11 @@ private struct TestError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-private final class Gate: @unchecked Sendable {
+@MainActor
+private final class Gate {
     private var continuation: CheckedContinuation<Void, Never>?
     private var isOpen = false
 
-    @MainActor
     func wait() async {
         if isOpen { return }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -17,7 +17,6 @@ private final class Gate: @unchecked Sendable {
         }
     }
 
-    @MainActor
     func open() {
         isOpen = true
         let pending = continuation
@@ -43,7 +42,114 @@ struct LaunchAdmissionTests {
         try await testSubsequentWaveRunsFreshProbe()
         try await testLastCancellationDuringProbe()
         try await testCancelledFullCheckWaiterReturnsWhilePeerIsBlocked()
-        print("Launch admission tests passed: 13/13 cases")
+        try await testInvalidationReplacesBothChecksBeforeOldProbeReturns()
+        try await testInvalidationIsScopedToOneVersion()
+        try await testDifferentVersionsRunIndependently()
+        try await testHostPolicyRefusalStopsRecovery()
+        try await testSimilarNamesDoNotTriggerHelper()
+        try await testNestedErrorDetailsArePreserved()
+        try await testOnlyPrimaryDiagnosticCanRequestRecovery()
+        print("Launch admission tests passed")
+    }
+
+    static func testInvalidationReplacesBothChecksBeforeOldProbeReturns() async throws {
+        let admission = VPhoneLaunchpadLaunchAdmission()
+        let version = "2.19.0"
+        let original = admission.generation(for: version)
+        let entered = Gate(), release = Gate(), returned = Gate()
+        let joined = Gate(), releaseCheck = Gate(), checkReturned = Gate()
+        let nextEntered = Gate(), nextRelease = Gate()
+        var probes = 0
+        var completed: [VPhoneLaunchpadLaunchAdmission.Outcome] = []
+        let launch: @MainActor () async throws -> VPhoneLaunchpadLaunchAdmission.Outcome = {
+            try await admission.ensureAdmitted(
+                version: version, isAccepted: false,
+                probe: { _ in
+                    probes += 1
+                    if probes == 1 {
+                        entered.open()
+                        await release.wait()
+                        precondition(Task.isCancelled)
+                        returned.open()
+                        return .init(succeeded: true, lines: [])
+                    }
+                    nextEntered.open()
+                    await nextRelease.wait()
+                    return .init(succeeded: false, lines: ["Error: new failure"])
+                },
+                requireHostReady: { preconditionFailure() },
+                allowVirtualMachine: { preconditionFailure() },
+                onComplete: { completed.append($0) },
+            )
+        }
+        let first = Task { @MainActor in try await launch() }
+        await entered.wait()
+        let full = Task { @MainActor in
+            try await admission.fullChecks.run(version) {
+                joined.open()
+                do {
+                    _ = try await launch()
+                    preconditionFailure("Invalidated check succeeded")
+                } catch {
+                    precondition(error is CancellationError && Task.isCancelled)
+                }
+                await releaseCheck.wait()
+                checkReturned.open()
+            }
+        }
+        await joined.wait()
+        admission.invalidate(version)
+        precondition(admission.generation(for: version) != original)
+        precondition(!admission.isChecking(version) && !admission.fullChecks.isChecking(version))
+        do { _ = try await first.value; preconditionFailure() } catch is CancellationError {}
+        do { try await full.value; preconditionFailure() } catch is CancellationError {}
+
+        let replacement = Task { @MainActor in
+            try await admission.fullChecks.run(version) {
+                let outcome = try? await launch()
+                precondition(outcome == .failed(detail: "new failure"))
+            }
+        }
+        await nextEntered.wait()
+        release.open()
+        releaseCheck.open()
+        await returned.wait()
+        await checkReturned.wait()
+        precondition(admission.isChecking(version) && admission.fullChecks.isChecking(version))
+        precondition(completed.isEmpty)
+        nextRelease.open()
+        try await replacement.value
+        precondition(probes == 2 && completed == [.failed(detail: "new failure")])
+        precondition(!admission.isChecking(version) && !admission.fullChecks.isChecking(version))
+    }
+
+    static func testInvalidationIsScopedToOneVersion() async throws {
+        let admission = VPhoneLaunchpadLaunchAdmission()
+        let version = "2.19.1"
+        let original = admission.generation(for: version)
+        let entered = Gate(), release = Gate()
+        let other = Task { @MainActor in
+            try await admission.fullChecks.run(version) {
+                let outcome = try? await admission.ensureAdmitted(
+                    version: version, isAccepted: false,
+                    probe: { _ in
+                        entered.open()
+                        await release.wait()
+                        precondition(!Task.isCancelled)
+                        return .init(succeeded: true, lines: [])
+                    },
+                    requireHostReady: { preconditionFailure() },
+                    allowVirtualMachine: { preconditionFailure() },
+                )
+                precondition(outcome == .passed(recoveredAMFI: false))
+            }
+        }
+        await entered.wait()
+        admission.invalidate("2.19.0")
+        precondition(admission.isChecking(version) && admission.fullChecks.isChecking(version))
+        precondition(admission.generation(for: version) == original)
+        release.open()
+        try await other.value
     }
 
     static func testLastCancellationDuringProbe() async throws {
@@ -53,7 +159,7 @@ struct LaunchAdmissionTests {
         let returned = Gate()
         let launch = Task { @MainActor in
             try await admission.ensureAdmitted(
-                version: "2.18.0",
+                version: "2.16.0",
                 isAccepted: false,
                 probe: { _ in
                     entered.open()
@@ -73,7 +179,7 @@ struct LaunchAdmissionTests {
             _ = try await launch.value
             fatalError("Cancelled launch returned success")
         } catch is CancellationError {}
-        precondition(!admission.isChecking("2.18.0"))
+        precondition(!admission.isChecking("2.16.0"))
         release.open()
         await returned.wait()
     }
@@ -84,7 +190,7 @@ struct LaunchAdmissionTests {
         let release = Gate()
         let joining = Gate()
         let peer = Task { @MainActor in
-            try await checks.run("2.18.0") {
+            try await checks.run("2.16.0") {
                 entered.open()
                 await release.wait()
                 precondition(!Task.isCancelled)
@@ -93,7 +199,7 @@ struct LaunchAdmissionTests {
         await entered.wait()
         let launch = Task { @MainActor in
             joining.open()
-            try await checks.run("2.18.0") { preconditionFailure("Duplicate full check") }
+            try await checks.run("2.16.0") { preconditionFailure("Duplicate full check") }
         }
         await joining.wait()
         launch.cancel()
@@ -101,10 +207,10 @@ struct LaunchAdmissionTests {
             try await launch.value
             fatalError("Cancelled waiter returned success")
         } catch is CancellationError {}
-        precondition(checks.isChecking("2.18.0"))
+        precondition(checks.isChecking("2.16.0"))
         release.open()
         try await peer.value
-        precondition(!checks.isChecking("2.18.0"))
+        precondition(!checks.isChecking("2.16.0"))
     }
 
     static func testCleanPass() async throws {
@@ -115,7 +221,7 @@ struct LaunchAdmissionTests {
         var completed: [VPhoneLaunchpadLaunchAdmission.Outcome] = []
 
         let outcome = try await admission.ensureAdmitted(
-            version: "2.18.0",
+            version: "2.16.0",
             isAccepted: false,
             probe: { isConfirmation in
                 probeCalls.append(isConfirmation)
@@ -131,7 +237,7 @@ struct LaunchAdmissionTests {
         precondition(hostReadyCalls == 0)
         precondition(allowCalls == 0)
         precondition(completed == [.passed(recoveredAMFI: false)])
-        precondition(!admission.isChecking("2.18.0"))
+        precondition(!admission.isChecking("2.16.0"))
     }
 
     static func testAMFIRecovery() async throws {
@@ -142,14 +248,15 @@ struct LaunchAdmissionTests {
         var completed: [VPhoneLaunchpadLaunchAdmission.Outcome] = []
 
         let outcome = try await admission.ensureAdmitted(
-            version: "2.18.0",
+            version: "2.16.0",
             isAccepted: false,
             probe: { isConfirmation in
                 probeCalls.append(isConfirmation)
                 if !isConfirmation {
                     return .init(succeeded: false, lines: [
+                        "Warning: preflight warning",
                         "Error: AMFI blocked vphone-vm, so the VM could not start.",
-                        "Binary: /Library/Application Support/vphone-launchpad/Bundles/2.18.0/VPhone.bundle/Contents/MacOS/vphone-vm",
+                        "Binary: /Library/Application Support/vphone-launchpad/Bundles/2.16.0/VPhone.bundle/Contents/MacOS/vphone-vm",
                         "The VM signature matches the saved Entitlements requirement. The cause of the launch refusal is unknown.",
                     ])
                 }
@@ -173,7 +280,7 @@ struct LaunchAdmissionTests {
         var allowCalls = 0
 
         let outcome = try await admission.ensureAdmitted(
-            version: "2.18.0",
+            version: "2.16.0",
             isAccepted: false,
             probe: { isConfirmation in
                 probeCalls.append(isConfirmation)
@@ -202,7 +309,7 @@ struct LaunchAdmissionTests {
         let nestedVM = "This Mac is running inside a VM, so vphone-vm cannot start a guest."
 
         let outcome = try await admission.ensureAdmitted(
-            version: "2.18.0",
+            version: "2.16.0",
             isAccepted: false,
             probe: { _ in .init(succeeded: false, lines: ["Error: \(nestedVM)"]) },
             requireHostReady: { hostReadyCalls += 1 },
@@ -220,7 +327,7 @@ struct LaunchAdmissionTests {
         let line = "[guest] printed AMFI blocked vphone-vm in serial output"
 
         let outcome = try await admission.ensureAdmitted(
-            version: "2.18.0",
+            version: "2.16.0",
             isAccepted: false,
             probe: { _ in .init(succeeded: false, lines: [line]) },
             requireHostReady: {},
@@ -236,7 +343,7 @@ struct LaunchAdmissionTests {
         var probeCalls: [Bool] = []
 
         let outcome = try await admission.ensureAdmitted(
-            version: "2.18.0",
+            version: "2.16.0",
             isAccepted: false,
             probe: { isConfirmation in
                 probeCalls.append(isConfirmation)
@@ -257,7 +364,7 @@ struct LaunchAdmissionTests {
         var completeCalls = 0
 
         let outcome = try await admission.ensureAdmitted(
-            version: "2.18.0",
+            version: "2.16.0",
             isAccepted: true,
             probe: { _ in
                 probeCalls += 1
@@ -284,7 +391,7 @@ struct LaunchAdmissionTests {
 
         let runOne: @MainActor () async throws -> VPhoneLaunchpadLaunchAdmission.Outcome = {
             try await admission.ensureAdmitted(
-                version: "2.18.0",
+                version: "2.16.0",
                 isAccepted: false,
                 probe: { isConfirmation in
                     probeCalls.append(isConfirmation)
@@ -305,10 +412,12 @@ struct LaunchAdmissionTests {
 
         let first = Task { @MainActor in try await runOne() }
         await allowEntered.wait()
-        precondition(admission.isChecking("2.18.0"))
-        let second = Task { @MainActor in try await runOne() }
-        let third = Task { @MainActor in try await runOne() }
-        await Task.yield()
+        precondition(admission.isChecking("2.16.0"))
+        let secondJoined = Gate(), thirdJoined = Gate()
+        let second = Task { @MainActor in secondJoined.open(); return try await runOne() }
+        let third = Task { @MainActor in thirdJoined.open(); return try await runOne() }
+        await secondJoined.wait()
+        await thirdJoined.wait()
 
         allowRelease.open()
         let outcomes = try await [first.value, second.value, third.value]
@@ -320,7 +429,7 @@ struct LaunchAdmissionTests {
         precondition(probeCalls == [false, true])
         precondition(allowCalls == 1)
         precondition(completeCalls == 1)
-        precondition(!admission.isChecking("2.18.0"))
+        precondition(!admission.isChecking("2.16.0"))
     }
 
     static func testCancellingOneWaiterDoesNotCancelPeerOrLaunch() async throws {
@@ -331,7 +440,7 @@ struct LaunchAdmissionTests {
 
         let runOne: @MainActor () async throws -> VPhoneLaunchpadLaunchAdmission.Outcome = {
             try await admission.ensureAdmitted(
-                version: "2.18.0",
+                version: "2.16.0",
                 isAccepted: false,
                 probe: { isConfirmation in
                     if !isConfirmation {
@@ -350,8 +459,12 @@ struct LaunchAdmissionTests {
 
         let cancelledWaiter = Task { @MainActor in try await runOne() }
         await allowEntered.wait()
-        let peerWaiter = Task { @MainActor in try await runOne() }
-        await Task.yield()
+        let peerJoined = Gate()
+        let peerWaiter = Task { @MainActor in
+            peerJoined.open()
+            return try await runOne()
+        }
+        await peerJoined.wait()
 
         cancelledWaiter.cancel()
         do {
@@ -361,7 +474,7 @@ struct LaunchAdmissionTests {
             // Expected immediately while shared allowVirtualMachine is still blocked.
         }
 
-        precondition(admission.isChecking("2.18.0"))
+        precondition(admission.isChecking("2.16.0"))
         allowRelease.open()
         let peerOutcome = try await peerWaiter.value
         precondition(peerOutcome == .passed(recoveredAMFI: true))
@@ -375,7 +488,7 @@ struct LaunchAdmissionTests {
         let task = Task { @MainActor in
             withUnsafeCurrentTask { $0?.cancel() }
             return try await admission.ensureAdmitted(
-                version: "2.18.0",
+                version: "2.16.0",
                 isAccepted: false,
                 probe: { _ in
                     probeCalls += 1
@@ -401,7 +514,7 @@ struct LaunchAdmissionTests {
 
         let runWave: @MainActor () async throws -> VPhoneLaunchpadLaunchAdmission.Outcome = {
             try await admission.ensureAdmitted(
-                version: "2.18.0",
+                version: "2.16.0",
                 isAccepted: false,
                 probe: { isConfirmation in
                     if blocked, !isConfirmation {
@@ -431,5 +544,82 @@ struct LaunchAdmissionTests {
         let third = try await runWave()
         precondition(third == .passed(recoveredAMFI: false))
         precondition(allowCalls == 1)
+    }
+
+    static func testDifferentVersionsRunIndependently() async throws {
+        let admission = VPhoneLaunchpadLaunchAdmission()
+        let entered = Gate(), release = Gate()
+        let first = Task { @MainActor in
+            try await admission.ensureAdmitted(
+                version: "2.16.0", isAccepted: false,
+                probe: { _ in
+                    entered.open()
+                    await release.wait()
+                    return .init(succeeded: true, lines: [])
+                },
+                requireHostReady: { preconditionFailure() },
+                allowVirtualMachine: { preconditionFailure() },
+            )
+        }
+        await entered.wait()
+        let other = try await admission.ensureAdmitted(
+            version: "2.16.1", isAccepted: false,
+            probe: { _ in .init(succeeded: false, lines: ["Error: missing bundle"]) },
+            requireHostReady: { preconditionFailure() },
+            allowVirtualMachine: { preconditionFailure() },
+        )
+        precondition(other == .failed(detail: "missing bundle"))
+        precondition(admission.isChecking("2.16.0"))
+        release.open()
+        let result = try await first.value
+        precondition(result == .passed(recoveredAMFI: false))
+    }
+
+    static func testHostPolicyRefusalStopsRecovery() async throws {
+        let result = try await VPhoneLaunchpadLaunchAdmission().ensureAdmitted(
+            version: "2.16.0", isAccepted: false,
+            probe: { _ in .init(succeeded: false, lines: ["Error: AMFI blocked vphone-vm"]) },
+            requireHostReady: { throw TestError(message: "Host setup incomplete") },
+            allowVirtualMachine: { preconditionFailure("Host setup failed") },
+        )
+        precondition(result == .failed(detail: "Host setup incomplete"))
+    }
+
+    static func testSimilarNamesDoNotTriggerHelper() async throws {
+        var allowCalls = 0
+        let outcome = try await VPhoneLaunchpadLaunchAdmission().ensureAdmitted(
+            version: "2.16.0", isAccepted: false,
+            probe: { _ in .init(succeeded: false, lines: ["Error: AMFI blocked vphone-vm-test"]) },
+            requireHostReady: {},
+            allowVirtualMachine: { allowCalls += 1 },
+        )
+        precondition(allowCalls == 0, "An unrelated executable triggered the helper")
+        precondition(outcome == .failed(detail: "AMFI blocked vphone-vm-test"))
+    }
+
+    static func testNestedErrorDetailsArePreserved() async throws {
+        let outcome = try await VPhoneLaunchpadLaunchAdmission().ensureAdmitted(
+            version: "2.16.0", isAccepted: false,
+            probe: { _ in .init(succeeded: false, lines: ["Error: probe failed", "Detail: Error: unreadable"]) },
+            requireHostReady: { preconditionFailure() },
+            allowVirtualMachine: { preconditionFailure() },
+        )
+        precondition(outcome == .failed(detail: "probe failed\nDetail: Error: unreadable"))
+    }
+
+    static func testOnlyPrimaryDiagnosticCanRequestRecovery() async throws {
+        let output = [
+            "Error: vphone-vm could not start (exit code 1). AMFI did not block it.",
+            "Error: AMFI blocked vphone-vm, so the VM could not start.",
+        ]
+        var allowCalls = 0
+        let outcome = try await VPhoneLaunchpadLaunchAdmission().ensureAdmitted(
+            version: "2.16.0", isAccepted: false,
+            probe: { _ in .init(succeeded: false, lines: output) },
+            requireHostReady: {},
+            allowVirtualMachine: { allowCalls += 1 },
+        )
+        precondition(allowCalls == 0, "Nested output triggered the helper")
+        precondition(outcome == .failed(detail: String(output.joined(separator: "\n").dropFirst("Error: ".count))))
     }
 }

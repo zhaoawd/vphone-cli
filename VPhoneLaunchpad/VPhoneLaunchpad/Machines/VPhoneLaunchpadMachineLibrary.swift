@@ -496,9 +496,10 @@ final class VPhoneLaunchpadMachineLibrary {
             }
         }
         do {
-            try await bundles.prepareForLaunch(version)
+            try await bundles.prepare(version, forLaunch: true)
         } catch {
-            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            // Invalidation cancels one version's check, not the whole launch queue.
+            if Task.isCancelled { throw CancellationError() }
             throw VPhoneLaunchpadError(
                 String(localized: "Unable to Start \(machine.name)"),
                 detail: VPhoneLaunchpadError.message(for: error),

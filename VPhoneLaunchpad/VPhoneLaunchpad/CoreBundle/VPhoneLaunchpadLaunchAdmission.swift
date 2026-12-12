@@ -5,8 +5,7 @@ import Foundation
 /// Concurrent launches bound to the same bundle version share one in-flight
 /// probe and, when AMFI refuses `vphone-vm`, one root-helper re-admission and
 /// follow-up confirmation probe. Non-AMFI failures preserve their original
-/// details without calling the helper, and accepted (`Skip`) versions keep
-/// their existing bypass semantics.
+/// details without calling the helper. Launches respect the user's Skip choice.
 @MainActor
 final class VPhoneLaunchpadLaunchAdmission {
     struct ProbeResult: Sendable, Equatable {
@@ -14,7 +13,12 @@ final class VPhoneLaunchpadLaunchAdmission {
         let lines: [String]
 
         var isAMFIBlocked: Bool {
-            lines.contains(where: Self.isAMFIBlockedLine)
+            // Warnings may precede the CLI diagnostic. Later lines can be
+            // output from a failed child, including its own error messages.
+            let diagnostic = lines.first { $0.hasPrefix("Error: ") || $0.hasPrefix("error: ") }
+            let message = diagnostic.map { String($0.dropFirst("Error: ".count)) } ?? lines.first
+            return message == "AMFI blocked vphone-vm"
+                || message == "AMFI blocked vphone-vm, so the VM could not start."
         }
 
         var failureDetail: String {
@@ -23,13 +27,7 @@ final class VPhoneLaunchpadLaunchAdmission {
             guard !joined.isEmpty else {
                 return String(localized: "Preflight failed")
             }
-            return joined.replacingOccurrences(of: "Error: ", with: "")
-        }
-
-        static func isAMFIBlockedLine(_ line: String) -> Bool {
-            line.hasPrefix("Error: AMFI blocked vphone-vm")
-                || line.hasPrefix("error: AMFI blocked vphone-vm")
-                || line.hasPrefix("AMFI blocked vphone-vm")
+            return joined.hasPrefix("Error: ") ? String(joined.dropFirst("Error: ".count)) : joined
         }
     }
 
@@ -38,7 +36,21 @@ final class VPhoneLaunchpadLaunchAdmission {
         case failed(detail: String)
     }
 
+    let fullChecks = VPhoneLaunchpadSharedChecks<Void>()
     private let checks = VPhoneLaunchpadSharedChecks<Outcome>()
+    private var generations: [String: UInt64] = [:]
+
+    func generation(for version: String) -> UInt64 {
+        generations[version, default: 0]
+    }
+
+    /// A failed VM exit invalidates both kinds of in-flight work. Callers
+    /// already resumed, or still checking host policy, compare generations.
+    func invalidate(_ version: String) {
+        generations[version, default: 0] &+= 1
+        fullChecks.invalidate(version)
+        checks.invalidate(version)
+    }
 
     func isChecking(_ version: String) -> Bool {
         checks.isChecking(version)
@@ -119,6 +131,15 @@ final class VPhoneLaunchpadSharedChecks<Value: Sendable> {
         entries[version] != nil
     }
 
+    func invalidate(_ version: String) {
+        guard let entry = entries.removeValue(forKey: version) else { return }
+        entry.task?.cancel()
+        for waiter in entry.waiters.values {
+            waiter.resume(throwing: CancellationError())
+        }
+        entry.waiters.removeAll()
+    }
+
     func run(_ version: String, operation: @escaping @MainActor () async -> Value) async throws -> Value {
         try Task.checkCancellation()
         let id = UUID()
@@ -152,8 +173,7 @@ final class VPhoneLaunchpadSharedChecks<Value: Sendable> {
                       let waiter = entry.waiters.removeValue(forKey: id)
                 else { return }
                 if entry.waiters.isEmpty {
-                    self.entries[version] = nil
-                    entry.task?.cancel()
+                    self.invalidate(version)
                 }
                 waiter.resume(throwing: CancellationError())
             }

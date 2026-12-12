@@ -507,7 +507,7 @@ final class VPhoneLaunchpadCreationPipeline {
 
         case .bootDFU:
             try Task.checkCancellation()
-            try await bundles.prepareForLaunch(version)
+            try await bundles.prepare(version, forLaunch: true)
             try Task.checkCancellation()
             guard FileManager.default.fileExists(atPath: bundle.path) else {
                 throw VPhoneLaunchpadError(String(localized: "\(name) is no longer present."))
@@ -596,7 +596,7 @@ final class VPhoneLaunchpadCreationPipeline {
         case .setUpTemplate:
             try await stopIfRunning(target, commandLine: commandLine)
             try Task.checkCancellation()
-            try await bundles.prepareForLaunch(version)
+            try await bundles.prepare(version, forLaunch: true)
             try Task.checkCancellation()
             guard FileManager.default.fileExists(atPath: bundle.path) else {
                 throw VPhoneLaunchpadError(String(localized: "\(name) is no longer present."))

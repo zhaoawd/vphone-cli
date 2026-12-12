@@ -93,7 +93,11 @@ The **default** bundle (formerly "active") decides only:
 - which version `vm create` binds when `--bundle` is not given;
 - what `exec` and library-wide commands run with.
 
-A new install becomes the default unless you pass `--keep-default`. The first start of a machine in a Launchpad session checks its bundle once (execution policy exception, AMFI, host preflight).
+A new install becomes the default unless you pass `--keep-default`. If no default is saved or the saved version is missing or incompatible, Launchpad uses the highest compatible version installed.
+
+Launchpad checks the default bundle when the app starts. The first check of each version in a session covers the execution policy exception and host preflight, including AMFI.
+
+Before each machine start, Launchpad checks the version bound to that machine. If the version has already been checked in this session, Launchpad runs host preflight again unless you selected **Skip** for that version. Concurrent starts using the same version share any check already in progress.
 
 ## Version names
 
