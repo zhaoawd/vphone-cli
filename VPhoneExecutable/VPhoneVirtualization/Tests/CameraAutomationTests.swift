@@ -139,14 +139,27 @@ private final class PausedFrameProducer: VPhoneFrameProducer {
         precondition(neutral["ok"] as? Bool == true && neutral["role"] as? String == "neutral")
         precondition(neutral["generation"] as? String != "session" && neutral["transport_receipt"] != nil)
 
+        // Keep the confirmed presentation alive while the guest loses dual-camera support.
+        let generation = neutral["generation"] as! String
+        let presentationID = neutral["presentation_id"] as! String
         control.guestCapabilities = ["vcam_receipt_v3"]
-        let legacyStatus = await automation.handle("camera_status", ["generation": camera.currentGeneration])
+        let legacyStatus = await automation.handle("camera_status", ["generation": generation, "presentation_id": presentationID])
+        precondition(legacyStatus["ok"] as? Bool == true && legacyStatus["matches_requested"] as? Bool == true)
         precondition(legacyStatus["transport_receipt"] == nil, "legacy Back-only receipt accepted")
-        let previousID = camera.presentationID
-        let legacyNeutral = await automation.handle("camera_stop", ["generation": camera.currentGeneration, "policy": "neutral"])
-        precondition(legacyNeutral["ok"] as? Bool == false && camera.presentationID == previousID)
+        let notOwner = "generation or presentation does not own camera source"
+        for (requestedGeneration, requestedID, expectedError) in [
+            ("session", presentationID, notOwner),
+            (generation, id, notOwner),
+            (generation, presentationID, "neutral stop requires dual-camera copy receipts"),
+        ] {
+            let rejected = await automation.handle("camera_stop", [
+                "generation": requestedGeneration, "presentation_id": requestedID, "policy": "neutral",
+            ])
+            precondition(rejected["ok"] as? Bool == false && rejected["error"] as? String == expectedError)
+            precondition(camera.isStreaming && camera.currentGeneration == generation && camera.presentationID == presentationID)
+        }
         let legacyPresent = await automation.handle("camera_present", present)
-        precondition(legacyPresent["ok"] as? Bool == false && camera.presentationID == previousID)
+        precondition(legacyPresent["ok"] as? Bool == false && camera.presentationID == presentationID)
         control.guestCapabilities.append("vcam_dual_receipt_v3")
 
         control.replaceDuringRead = true
