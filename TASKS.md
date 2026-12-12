@@ -2,6 +2,27 @@
 
 ## 2026-12-12 本地集成与剩余工作
 
+### 11 个分支组合构建与全新安装
+
+本地组合分支 `codex/local-integration-20261212`（`4fdabcb0`）与上轮临时索引生成的 Git 树相同（`985b6fbe`）。组合分支和 Duo（`ea3500a4`）分别构建了 Debug `VPhone` 与 `VPhoneLaunchpad`。组合分支的许可清单回归和 17 个 Launchpad 测试脚本全部通过。
+
+使用已安装的 Launchpad 执行 `bundle install-local --keep-default`。两个 Bundle 均通过策略检查、宿主预检和严格签名验证。Duo 安装为 `2.19.0-local.7b4ca4b0`，组合版安装为 `2.19.0-local.c03a923f`。分别核对了 207 和 206 个普通文件的内容、所有者和可读权限，以及各 5 个符号链接的目标。两份许可清单均为 `root 0644`。
+
+- **Duo 全新安装**　`fresh12` 使用 `iPhone19,4`、iOS 27.1 `24A94425`、cloudOS 26.4 `23E5207q`、`standard` 和 `--no-template`。创建流程 11 步全部通过。宿主、来宾环境和启动链均绑定本次安装的 Duo 版本。首次启动和无头冷启动的 `vphoned` 摘要均与 Bundle 一致。冷启动 5 秒后应答，外屏为 1398 × 2034，输入方向为 0°。
+- **关机状态**　已安装的 Launchpad 首次停止 `fresh12` 后，返回值及紧接着的列表仍显示 `running`，当时控制套接字已消失，日志退出码为 0。刷新确认 `stopped` 后才执行冷启动。冷启动后关机直接返回 `stopped`，退出码为 0。
+
+- **组合版安装进度**　`rc12` 使用 `iPhone17,3`、iOS 27.0 RC `24A435`、cloudOS 26.4 `23E5207q`、`standard` 和 `--no-template`。组合版 `4fdabcb0` 已完成系统恢复、停止 DFU。开始 `installCFW` 时可用空间约 40 GiB，[安装器](VPhoneExecutable/VPhoneCommand/VPhoneCommand/Firmware/VPhoneCustomFirmwareInstaller.swift)要求完整安装时可用空间超过 50 GiB，来宾环境尚未安装。待授权清理本轮测试数据后，在原 Launchpad 会话执行 `vphone-launchpad-cli vm create rc12 --root "$LIB" --from installCFW`，再核对首次启动、来宾摘要、关机和冷启动。此处 `$LIB` 为本轮隔离库。
+- 两台机器均在系统恢复成功后的自动重启中记录了一次 `initproc failed to start`，时间在来宾环境安装前。该阶段见[宿主存储说明](Research/Host/disk_space.md#open-items)和 [Launchpad 的 stopDFU](VPhoneLaunchpad/VPhoneLaunchpad/Machines/VPhoneLaunchpadCreationPipeline.swift)。两次日志均未给出具体缺失文件。已复核默认版本仍为 `2.19.0-local.7066b7f9`，所有既有 VM 的三个版本绑定均未改变。
+
+### 整机导入与冷启动
+
+- **复现**　组合版 `4fdabcb0` 使用 `vm export` 导出已关机的 `fresh12`，默认 Zstd 归档为 11,940,199,601 字节。两次导入均报告 `Write failed` 并自动清理暂存目录。第二次采样时，逻辑长度停在 18,765,205,504 字节，分配量从约 18.8 GB 增长到 26.6 GB。发送取消信号后仍观察到可用空间降至约 117 MiB，写入失败后自动清理。源盘在该位置之后有一段 43,223,633,920 字节的空洞。小型样本未复现空间耗尽。
+- **修订与回归**　[稀疏写入](VPhoneKit/VPhoneArchiveKit/Archive/VPhoneArchiveExtractor.swift)在支持空洞的卷上先为新建的空普通文件设置逻辑长度，避免跨过长空洞时再扩展部分写入的文件。只对启用稀疏恢复的导入生效。[新增测试](VPhoneKit/VPhoneArchiveKitTests/BundleTransferTests.swift)在数据块写入期间检查逻辑长度和采样分配量，并比较内容。旧实现首块长度断言失败，修订后通过。独立分支 `6f831ed8` 和 Duo `5166f680` 各通过 ArchiveKit 默认 7 个套件 108 项。本轮未启用可选的 64 GiB 合成盘和旧机克隆测试。
+- **整机复测**　合入修订的组合版 `dcb7a186` 重新构建了 Debug Bundle 和 Launchpad，Bundle 严格签名验证通过。用构建目录的 CLI 将同一归档导入另一测试库，命名为 `imported12`。导入期间采样最高分配量为 19,492,409,344 字节。首次启动前，[校验脚本](Research/Integration/duo_m5_20261030/Regression/verify-imported-vm.zsh)对 10 个关键文件和磁盘逐字节比较通过。两盘逻辑长度均为 64,000,000,000 字节，实际分配量分别为 19,840,409,600 和 19,450,331,136 字节，另行核对的秒级修改时间一致。脚本也拒绝了单字节差异和丢失空洞的同内容样本。
+- **启动结果**　原机保持关机。使用独立套接字的 Duo Debug Launchpad 启动副本，宿主、来宾和启动链均保留 `ea3500a4` 对应版本。无头启动 6 秒后应答，来宾摘要与 Bundle 一致，外屏为 1398 × 2034。关机直接返回 `stopped`、`panicked: false`、`controlSocket: null`，日志退出码为 0。此次验证的是组合版的归档传输与 Duo 副本的启动。未在非 APFS 卷上复测。
+
+### 早期整机验收范围
+
 **`93e2b3e8` 已通过 `cam57` 无头整机验收。** 启动预检阻塞已解除。外屏与横向内屏截图、触控、双摄回执、二维码回调和循环视频停流均通过。此次更新了宿主程序与来宾环境，沿用原启动链。未复测有窗口 GUI 或混合版本切换。
 
 `duo-integration-20261030` 已包含上游 `41d8e2fa`。在 `57ed03c8` 上完成五个代码与测试提交，最后一个为 `63e5e452`。无头验收使用已安装的 `93e2b3e8`。构建 `9f5bdb8a` 已作为新版本并行安装，默认版本未变。远端 Duo 本次核对为 `0280787f`。
@@ -10,16 +31,16 @@
 
 | 功能 | 结果 | 验证范围与限制 |
 | --- | --- | --- |
-| [#1042 稀疏磁盘导入](https://github.com/Lakr233/vphone-cli/pull/1042) | `cb9471b5` 已同步 `70f3c8b0`。新增真实盘回归后，独立分支 `3e3267cd` 的 ArchiveKit 7 个套件、107 项全部通过，含 64 GiB 合成盘与真实盘克隆。 | 仅 VM 导入启用稀疏恢复。本轮补测 APFS 真实盘克隆，详情见下。未测非 APFS 卷。 |
+| [#1042 稀疏磁盘导入](https://github.com/Lakr233/vphone-cli/pull/1042) | `cb9471b5` 已同步 `70f3c8b0`。新增真实盘回归后，独立分支 `3e3267cd` 的 ArchiveKit 7 个套件、107 项全部通过，含 64 GiB 合成盘与真实盘克隆。 | 仅 VM 导入启用稀疏恢复。已补测 APFS 真实盘克隆和完整 VM 导入后的冷启动。未测非 APFS 卷。 |
 | 双摄停流与旧版兼容 | `90abcdf2`、`63e5e452` 增加自动化和隔离 VM 回归。`93e2b3e8` 的双摄回执、二维码和两种循环视频停流方式均通过。 | 混合版本拒绝与恢复由 `57ed03c8` 宿主与 `908f543b` 来宾验证。未在新宿主上复测混合版本或暂停委托队列切摄。 |
 | [#1040 截图与触控](https://github.com/Lakr233/vphone-cli/pull/1040) | `19cd7378` 已适配 `c886f72c`。裁切、格式冲突、截图期间切屏和预览映射回归通过。`93e2b3e8` 经实际宿主套接字验证双屏无损截图、点击、滑动和合盖回切。 | 覆盖无头模式下的外屏和横向内屏。窗口模式未在此版本复测。 |
-| [#1041 DSC 撤销](https://github.com/Lakr233/vphone-cli/pull/1041) | `c88d32d2` 已同步 `265619f3` 的无匹配提前返回和两种撤销顺序测试。Duo 与独立分支各通过 6 个套件 43 项，含此前缺少 `24A435` 样本的 15 项。此前 5 组 CLI 检查通过。 | 保留 Duo 安装器处理旧记录的逻辑。未验证完整安装。 |
+| [#1041 DSC 撤销](https://github.com/Lakr233/vphone-cli/pull/1041) | `c88d32d2` 已同步 `265619f3` 的无匹配提前返回和两种撤销顺序测试。Duo 与独立分支各通过 6 个套件 43 项，含此前缺少 `24A435` 样本的 15 项。此前 5 组 CLI 检查通过。 | 保留 Duo 安装器处理旧记录的逻辑。组合版完整安装进度见上文。 |
 | [#1038 环境更新](https://github.com/Lakr233/vphone-cli/pull/1038) | `636abe5a` 独立分支记录 93 项通过。Duo 已验证缺失计划时拒绝更新和有效计划正对照。 | 后续合并保留 Duo 对旧计划的兼容处理。 |
 | [#1039 蓝牙](https://github.com/Lakr233/vphone-cli/pull/1039) | `d5302aab` 涉及的 3 个文件与 Duo 一致。既有 CSR8510 A10 隔离机扫描记录包含 4 台设备。 | 未覆盖实际蓝牙配对。 |
 
 2026-12-12 的 GitHub 查询显示 [#1025](https://github.com/Lakr233/vphone-cli/pull/1025) 已合并。本轮复核时上游 `main` 为 `41d8e2fa`。上表五个 PR 均处于开放状态，均已结束草稿阶段，远端 CI 通过，审阅和评论数均为 0。本地后续提交未推送。
 
-**本地分支组合检查**　以该上游版本为基线，在单独的 Git 索引依次应用 #1038 至 #1042 的本地功能分支和下方六个独立分支。截图说明已在本地 #1040 中。11 个分支共涉及 57 个文件，未发现合并冲突，`git diff --cached --check` 通过。组合后的四语手册各 35 页，侧栏各 34 项且顺序一致，897 个本地链接目标均存在。未对临时组合结果执行整包构建。
+**本地分支组合检查**　以该上游版本为基线，在单独的 Git 索引依次应用 #1038 至 #1042 的本地功能分支和下方六个独立分支。截图说明已在本地 #1040 中。11 个分支共涉及 57 个文件，未发现合并冲突，`git diff --cached --check` 通过。组合后的四语手册各 35 页，侧栏各 34 项且顺序一致，897 个本地链接目标均存在。后续以相同 Git 树完成整包构建，见上文。
 
 ### `24A435` 原始缓存回归
 
@@ -116,6 +137,8 @@ xcodebuild -workspace VPhone.xcworkspace -scheme VPhoneSignTests -configuration 
   -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/XcodeBundle -disableAutomaticPackageResolution -skipPackageUpdates test
 zsh scripts/tests/stage-package-notices-tests.zsh
 zsh Research/Integration/duo_m5_20261030/Regression/verify-installed-bundle.zsh "$BUILT_BUNDLE" "$INSTALLED_BUNDLE"
+# 在两机都已停止、导入机尚未启动时运行
+zsh Research/Integration/duo_m5_20261030/Regression/verify-imported-vm.zsh "$LIB/fresh12" "$IMPORTS/imported12"
 zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh
 zsh VPhoneLaunchpad/Tests/LaunchAdmissionTests.sh
 zsh VPhoneLaunchpad/Tests/MachineRefreshTests.sh
@@ -152,9 +175,12 @@ npm --prefix VPhoneWebsite run build
 2. [x] 完成本轮签名器、Launchpad、Swift 测试服务器与许可清单审阅。已修复启动缓存失效、测试服务器请求方法和许可清单权限问题。
 3. [x] 保存双屏、手势和循环视频回归并在无头模式下复跑。GUI 和混合版本切换仍保留此前的验证范围。
 4. [x] 签名器失败路径、已安装 Bundle 权限和新 Launchpad 的实际启动及失败后恢复均已验证。
-5. [x] 取得 `24A435` 原始 DSC。依赖样本的 15 项和含两种撤销顺序的 28 项回归均通过。完整安装仍未验收，需单独验证。
+5. [x] 取得 `24A435` 原始 DSC。依赖样本的 15 项和含两种撤销顺序的 28 项回归均通过。
 6. [x] 已按用户提供的 Gemini 复核意见修订四语手册并合入本地功能分支。
 7. [x] 核对 `72ae74d5`、`6d4757c6`、`bafb9693`、`8828d2b8` 的新增内容。当前记录已省略这四个提交涉及的 4 个设备 UDID、2 个相机呈现 UUID 及 7 个截短标识，本机构建路径改为以用户主目录为起点。以 `41d8e2fa` 为基线复查上述七个候选分支的提交消息和差异，未匹配到这些标识或对应的用户目录前缀。原提交历史保留这些值，未做全仓敏感信息审计。
+
+8. [x] 构建 11 个分支的组合版本，完成 Duo 全新安装、冷启动及真实归档导入后的副本启动。
+9. [ ] 待磁盘空间满足安装条件，使用原 Launchpad 会话从 `installCFW` 继续 `rc12` 的 `24A435` 安装和启动验证。
 
 自用范围内继续延后 Developer ID 签名与公证、物理 USB/DFU 恢复。
 
