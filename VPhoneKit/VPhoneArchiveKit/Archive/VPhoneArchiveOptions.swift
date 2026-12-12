@@ -67,9 +67,8 @@ public struct VPhoneArchiveExtractOptions: Sendable {
     /// Restore ACLs and BSD file flags as well as mode bits.
     public var extendedMetadata: Bool
 
-    /// Recreate zero-filled blocks as holes even when the archive has no
-    /// sparse map. Host VM imports need this for existing GNU tar exports.
-    public var sparseFiles: Bool
+    /// VM exports use GNU tar and can contain zero-filled holes without a sparse map.
+    var sparseFiles = false
 
     public init(
         ownership: VPhoneArchiveOwnership,
@@ -77,14 +76,12 @@ public struct VPhoneArchiveExtractOptions: Sendable {
         noOverwriteDir: Bool = false,
         macMetadata: Bool = false,
         extendedMetadata: Bool = false,
-        sparseFiles: Bool = false,
     ) {
         self.ownership = ownership
         self.exactPermissions = exactPermissions
         self.noOverwriteDir = noOverwriteDir
         self.macMetadata = macMetadata
         self.extendedMetadata = extendedMetadata
-        self.sparseFiles = sparseFiles
     }
 
     /// Unpacking onto a mounted guest volume, as root.
@@ -113,7 +110,7 @@ public struct VPhoneArchiveExtractOptions: Sendable {
     /// home directory. So `exactPermissions` stays off, the process umask
     /// applies, and setuid/setgid/sticky are dropped.
     ///
-    /// These permissions match `/usr/bin/tar -xf` (no `-p`), which is what
+    /// This is exactly what `/usr/bin/tar -xf` (no `-p`) gave, which is what
     /// `vm import` used to shell out to. It is a deliberate contract, not a
     /// default nobody looked at: `hostPresetNeverRestoresSetuid` fails if the
     /// flag ever comes back.
@@ -123,7 +120,6 @@ public struct VPhoneArchiveExtractOptions: Sendable {
         noOverwriteDir: false,
         macMetadata: false,
         extendedMetadata: false,
-        sparseFiles: true,
     )
 
     /// The libarchive `archive_write_disk` flags for these options.
