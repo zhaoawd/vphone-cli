@@ -2,22 +2,46 @@
 
 ## 2026-12-12 本地集成与剩余工作
 
-`duo-integration-20261030` 已包含上游 `41d8e2fa`。本次在 `57ed03c8` 上完成五个代码与测试提交，最后一个为 `63e5e452`。远端 Duo 仍为 `0280787f`。以下注明每项验证实际使用的版本，后文保留历史记录。
+**`93e2b3e8` 已通过 `cam57` 无头整机验收。** 启动预检阻塞已解除。外屏与横向内屏截图、触控、双摄回执、二维码回调和循环视频停流均通过。此次更新了宿主程序与来宾环境，沿用原启动链。未复测有窗口 GUI 或混合版本切换。
+
+`duo-integration-20261030` 已包含上游 `41d8e2fa`。在 `57ed03c8` 上完成五个代码与测试提交，最后一个为 `63e5e452`。本轮构建对应 `93e2b3e8`，后续仅更新任务记录。远端 Duo 上次核对为 `0280787f`。
 
 ### 功能与验证结果
 
 | 功能 | 结果 | 验证范围与限制 |
 | --- | --- | --- |
 | [#1042 稀疏磁盘导入](https://github.com/Lakr233/vphone-cli/pull/1042) | `cb9471b5` 已同步 `70f3c8b0`，ArchiveKit 7 个套件 106 项通过，含 64 GiB 合成盘。 | 仅 VM 导入启用稀疏恢复。未测试实际 VM 磁盘和非 APFS 卷。 |
-| 双摄停流与旧版兼容 | `90abcdf2`、`63e5e452` 增加自动化和隔离 VM 回归。隔离 VM 上同版本双路回执、混合版本拒绝与恢复、三轮应用二维码回调均通过。 | 运行版本为 `57ed03c8`，混合测试仅将来宾的 `vphoned` 临时换成 `908f543b`。未复测其他系统配对、循环视频或暂停委托队列切摄。 |
-| [#1040 截图与触控](https://github.com/Lakr233/vphone-cli/pull/1040) | `19cd7378` 已适配 `c886f72c`。横向内屏、裁切、格式冲突、截图期间切屏、预览与输入映射回归通过。 | 新处理逻辑通过测试程序与运行中的 `57ed03c8` 来宾通信。干净提交 `93e2b3e8` 的 Debug Bundle 构建、准入和签名检查通过，但启动预检返回 `AMFI blocked vphone-vm`。新宿主整机启动待验证。 |
+| 双摄停流与旧版兼容 | `90abcdf2`、`63e5e452` 增加自动化和隔离 VM 回归。`93e2b3e8` 的双摄回执、二维码和两种循环视频停流方式均通过。 | 混合版本拒绝与恢复由 `57ed03c8` 宿主与 `908f543b` 来宾验证。未在新宿主上复测混合版本或暂停委托队列切摄。 |
+| [#1040 截图与触控](https://github.com/Lakr233/vphone-cli/pull/1040) | `19cd7378` 已适配 `c886f72c`。裁切、格式冲突、截图期间切屏和预览映射回归通过。`93e2b3e8` 经实际宿主套接字验证双屏无损截图、点击、滑动和合盖回切。 | 覆盖无头模式下的外屏和横向内屏。窗口模式未在此版本复测。 |
 | [#1041 DSC 撤销](https://github.com/Lakr233/vphone-cli/pull/1041) | `c88d32d2` 已同步 `265619f3` 的无匹配提前返回和两种撤销顺序测试。4 个套件 28 项、5 组 CLI 检查通过。 | 保留 Duo 安装器处理旧记录的逻辑。未取得 `24A435` 原始缓存。此前独立分支全套 43 项中，15 项因缺少样本失败。未验证完整安装。 |
 | [#1038 环境更新](https://github.com/Lakr233/vphone-cli/pull/1038) | `636abe5a` 独立分支记录 93 项通过。Duo 已验证缺失计划时拒绝更新和有效计划正对照。 | 后续合并保留 Duo 对旧计划的兼容处理。 |
 | [#1039 蓝牙](https://github.com/Lakr233/vphone-cli/pull/1039) | `d5302aab` 涉及的 3 个文件与 Duo 一致。既有 CSR8510 A10 隔离机扫描记录包含 4 台设备。 | 未覆盖实际蓝牙配对。 |
 
-GitHub 本次查询显示 [#1025](https://github.com/Lakr233/vphone-cli/pull/1025) 已合并。上表五个 PR 均处于开放状态，均已结束草稿阶段，CI 通过，审阅记录为 0。Duo 的本地提交未推送。
+2026-12-12 的 GitHub 查询显示 [#1025](https://github.com/Lakr233/vphone-cli/pull/1025) 已合并。上表五个 PR 当时均处于开放状态，均已结束草稿阶段，CI 通过，审阅记录为 0。Duo 的本地提交未推送。
 
-### 关键对照
+### `93e2b3e8` 无头整机验收
+
+**环境与版本**　隔离机 `cam57` 使用 `iPhone19,4`、iOS 27.1 `24A94425`、cloudOS 26.4 `23E5207q` 和 standard 预设。`launchpad.json` 中的 `bundle`、`guestEnvironment` 均为 `2.19.0-local.a8232c4b`，`bootChain` 保留 `2.19.0-local.850b3674`。这次验证覆盖已有 VM 的版本切换与来宾环境更新，未验证用新 Bundle 从头恢复。
+
+**启动与退出**　构建目录首次预检返回 `AMFI blocked vphone-vm`。据本轮验收报告，安装后 Launchpad 的策略检查和预检均通过，默认 Bundle 未变。`vphoned` 在 6 秒内应答，运行时摘要与 Bundle 一致，具备 `vcam_dual_receipt_v3` 和 `display_capture_active`。已独立复核构建目录和已安装副本的 `VPhoneBuildHash`、两个可执行文件的 CDHash 及 `host preflight`。两份 Bundle 内的 `vphoned` 与隔离机暂存的 `.vphoned.signed` 具有相同的 SHA-256 摘要。维护日志确认来宾环境更新完成。启动日志记录了连接、截图、摄像头呈现与停流，最后为 `[vphone] Guest stopped` 和 `vm launch exited with status 0`。套接字已关闭。
+
+下表数值来自本轮验收报告。临时测试程序与截图已清理，以下记录未重新测量。双摄与二维码已有 [实时回归脚本](VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-live.zsh)，本次显示、手势和循环视频的完整整机用例尚未保存到仓库。
+
+| 检查项 | 设置与结果 |
+| --- | --- |
+| 外屏与合盖回切 | `closed`，ID 1，`input_orientation = 0`。无损 PNG 1398 × 2034，预览 466 × 678。滑动 `(700, 1500) → (700, 500)` 后平均像素差 13.64。内屏测试后合盖，截图尺寸和输入方向恢复为外屏值。 |
+| 横向内屏 | `open`，ID 7，`input_orientation = 90`。`screenshot_pixels = [2853, 2007]`，无损 PNG 2853 × 2007，预览 951 × 669。 |
+| 内屏点击与滑动 | 按正向截图坐标点击 `(480, 1423)`，设置从 General 切换到 Accessibility。滑动 `(330, 1600) → (330, 500)` 后左栏显示从 Display & Brightness 到 Privacy & Security 的条目。报告记录了截图目视核对，两次平均像素差分别为 9.34、6.07。 |
+| 双摄复制回执 | 前后摄像头均停在帧号 2、序号 8，5.053 秒内未变化。 |
+| 二维码回调 | 前台 `CameraQRProbe` 收到匹配回调后切换至中性帧并停流。两路帧号 7、序号 28，5.054 秒内未变化。复制完成后 5.156 秒内新增回调为 0。 |
+| 循环视频，中性帧后停流 | 1 秒、15 fps 的 H.264 MOV 循环播放超过片长。两路从帧号 14、序号 56 推进到帧号 40、序号 160。`neutral` 后执行 `keep_last`，两路停在帧号 41、序号 164，与 `camera.receipt` 一致，5.055 秒内无晚到帧。 |
+| 循环视频，直接停流 | 同一规格的循环视频直接执行 `keep_last`。两路停在帧号 68、序号 272，5.066 秒内无晚到帧。 |
+
+**坐标依据**　无头模式内屏另返回 `capture_pixels = [2034, 1398]`。[宿主实现](VPhoneExecutable/VPhoneVirtualization/UI/VPhoneHostAutomationServer.swift) 通过 [来宾接口](VPhoneExecutable/VPhoneVirtualization/UI/GuestCommunication/VPhoneGuestControl.swift) 解码 `screen.screenshot` 的 JPEG 得到此值，随后根据活动面板和方向计算 `screenshot_pixels`。两次采样的尺寸差异原因未查明。验收按 `screenshot_pixels` 核对正向 PNG 和输入坐标。
+
+**独立的整包校验问题**　构建目录的 `codesign --verify --deep --strict` 通过。当前用户校验已安装整包时返回 `Permission denied`，分别校验 `vphone-cli`、`vphone-vm` 均通过。安装副本中仅 `Contents/Resources/Licenses/packages/manifest.tsv` 无法读取，属主为 root，权限为 `0600`。其余 226 个常规文件内容与 5 个符号链接目标均与构建目录一致。本机原地排序可将清单权限从 `0644` 改为 `0600`。隔离副本中仅改变清单可读性即可复现并消除校验错误。未修改已安装副本。
+
+### 早期对照与回归
 
 - **稀疏磁盘**　使用相同的 `BundleTransferTests` 对比 `57ed03c8` 和修复版。Zstd、XZ 各测试 16、32、48、64 KiB 四种空洞，每个合成盘含 256 个空洞。原实现的 8 组均在导入后分配完整逻辑长度，64 KiB 组从 4,112 KiB 增至 20,496 KiB。改为按文件偏移对齐到 4 KiB 后，8 组均保持 4,112 KiB。64 GiB 尾部空洞用例前后均为 20 KiB。测试日志有一条 `VPhoneProcessRunner` 线程优先级告警，未测量其性能影响。
 - **隔离机**　使用已安装的 `2.19.0-local.850b3674`（`57ed03c8`）单独创建 `cam57`，机型 `iPhone19,4`，iOS 27.1 `24A94425`，cloudOS 26.4 `23E5207q`，standard。创建日志中有一条 DFU 阶段的 `initproc failed to start` panic，原因未查明。创建流程最终 11 项通过。测试结束已正常关停，保留隔离库供复测。
@@ -69,9 +93,11 @@ npm --prefix VPhoneWebsite run build
 
 ### 建议顺序
 
-1. [ ] 在新 Bundle 的 `host preflight` 通过的环境，直接启动隔离机。从实际宿主套接字复跑外屏、横向内屏、点击与滑动、双摄回执和二维码。再用循环视频检查停流。此前的 [RPC 验收](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md) 和本次测试程序均不能替代新 Bundle 整机验收。
-2. [ ] 取得 `24A435` 原始 DSC 后，复跑依赖样本的测试，验证完整安装和两种撤销顺序。样本缺失时继续独立审阅签名器、Launchpad 与 Swift 测试服务器。
-3. [ ] 对外同步前完成人工增量审阅，核对 `72ae74d5`、`6d4757c6`、`bafb9693`、`8828d2b8` 中的设备或会话标识。未改写历史。按上游审阅结果逐项复核差异。自用范围内继续延后 Developer ID 签名与公证、物理 USB/DFU 恢复。
+1. [x] 完成 `93e2b3e8` 在现有隔离机的无头启动、双屏输入、双摄和循环视频停流验收。保留[早期 RPC 验收](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md)作对照。
+2. [ ] 优先审阅签名器、Launchpad 和 Swift 测试服务器独立改动。另行评审许可清单权限修复。隔离测试中新增的权限断言在原脚本上失败，显式设置 `0644` 后通过，尚未合入或重新安装验证。
+3. [ ] 将显示、手势和循环视频的整机检查保存为可重复执行的用例。按需补测新宿主的 GUI 和混合版本切换。
+4. [ ] 取得 `24A435` 原始 DSC 后，复跑依赖样本的 15 项测试，验证完整安装和两种撤销顺序。
+5. [ ] 对外同步前完成人工增量审阅，核对 `72ae74d5`、`6d4757c6`、`bafb9693`、`8828d2b8` 中的设备或会话标识。未改写历史。按上游审阅结果逐项复核差异。自用范围内继续延后 Developer ID 签名与公证、物理 USB/DFU 恢复。
 
 ## 2026-12-12 四语手册 Argon 审阅与修复（覆盖 `9ce049e0..77a7c448` 全部增量）
 
