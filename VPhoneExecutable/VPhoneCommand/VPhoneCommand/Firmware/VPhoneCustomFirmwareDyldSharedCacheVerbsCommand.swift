@@ -1108,13 +1108,17 @@ struct VPhoneCustomFirmwareDyldSharedCacheRevertCommand: ParsableCommand {
             print("  [=] no dyld undo log at \(undoLog); nothing to revert")
             return
         }
+        let wanted = Set(patches)
+        guard !wanted.intersection(stored.patchIDs).isEmpty else {
+            print("  [=] dyld undo log has no records for the patches to revert; nothing to do")
+            return
+        }
         // Normalize before restoring any patch. Reverting a separate patch
         // also removes the record that identifies its false X1 entries.
         let log = try stored.convertingRunsToWords(
             of: DyldSharedCacheArm64eX1BootstrapPatcher.wordUndoPatchIDs,
             in: chunksDirectory,
         ) ?? stored
-        let wanted = Set(patches)
         let present = wanted.intersection(log.patchIDs)
         guard !present.isEmpty else {
             print("  [=] dyld undo log has no records for the patches to revert; nothing to do")

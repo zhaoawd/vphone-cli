@@ -394,8 +394,10 @@ struct DyldSharedCacheUndoWordsTests {
         }
     }
 
-    @Test
-    func `Migrating a page and repairing an existing sidecar preserve a separate patch on that page`() throws {
+    @Test(arguments: [false, true], [false, true])
+    func `X1 migration preserves independent writes in either revert order`(
+        alreadyConverted: Bool, revertOtherFirst: Bool,
+    ) throws {
         try withCache { dir, chunk in
             let pristine = try Data(contentsOf: chunk)
             let x1 = "x1"
@@ -414,20 +416,45 @@ struct DyldSharedCacheUndoWordsTests {
                 records: [other], words: [x1: words([(x1Address, 0x4004), (otherAddress, 0x4008)])],
             )
             let url = dir.appendingPathComponent(".vphone-dsc-undo.json")
-            try badSidecar.write(log: url)
-            let migrated = try #require(try DyldSharedCacheUndoLog.load(log: url))
+            try (alreadyConverted ? badSidecar : legacy).write(log: url)
+            try overwrite(chunk, at: [0x4004], with: [0xBB, 0xBB, 0xBB, 0xBB])
+            try overwrite(chunk, at: [0x4008], with: [0xAA, 0xAA, 0xAA, 0xAA])
+            let input = try #require(try DyldSharedCacheUndoLog.load(log: url))
+            let converted = try input.convertingRunsToWords(of: [x1], in: dir) ?? input
+            #expect(converted.records == [other])
+            #expect(converted.words[x1]?.addresses == [x1Address])
+            #expect(try converted.convertingRunsToWords(of: [x1], in: dir) == nil)
 
-            for input in [legacy, migrated] {
-                try overwrite(chunk, at: [0x4004], with: [0x1F, 0x20, 0x03, 0xD5])
-                try overwrite(chunk, at: [0x4008], with: [0xAA, 0xAA, 0xAA, 0xAA])
-                let converted = try #require(try input.convertingRunsToWords(of: [x1], in: dir))
-                #expect(converted.records == [other])
-                #expect(converted.words[x1]?.addresses == [x1Address])
-                #expect(try converted.convertingRunsToWords(of: [x1], in: dir) == nil)
-                try converted.restore(patchIDs: [x1], in: dir)
-                #expect(try word(in: chunk, at: 0x4004) == 0x4004)
+            let first: Set<String> = revertOtherFirst ? ["other"] : [x1]
+            try converted.restore(patchIDs: first, in: dir)
+            try converted.removing(patchIDs: first).write(log: url)
+            let remaining = try #require(try DyldSharedCacheUndoLog.load(log: url))
+            if revertOtherFirst {
+                #expect(try word(in: chunk, at: 0x4004) == 0xBBBB_BBBB)
+                #expect(try word(in: chunk, at: 0x4008) == 0x4008)
+                // The other record is gone. A later write must survive the X1 revert.
+                try overwrite(chunk, at: [0x4008], with: [0xCC, 0xCC, 0xCC, 0xCC])
+                try remaining.restore(patchIDs: [x1], in: dir)
+                #expect(try word(in: chunk, at: 0x4008) == 0xCCCC_CCCC)
+            } else {
                 #expect(try word(in: chunk, at: 0x4008) == 0xAAAA_AAAA)
+                try remaining.restore(patchIDs: ["other"], in: dir)
+                #expect(try word(in: chunk, at: 0x4008) == 0x4008)
             }
+            #expect(try word(in: chunk, at: 0x4004) == 0x4004)
+        }
+    }
+
+    @Test
+    func `A matching original at a different file offset cannot claim an X1 word`() throws {
+        try withCache { dir, chunk in
+            let address = Self.base + 0x4004
+            let other = DyldSharedCacheUndoLog.Record(
+                patchID: "other", chunk: chunk.lastPathComponent, fileOffset: 0x4008, vma: address,
+                original: try Data(contentsOf: chunk).subdata(in: 0x4004 ..< 0x4008),
+            )
+            let log = DyldSharedCacheUndoLog(records: [other], words: ["x1": words([(address, 0x4004)])])
+            #expect(try log.convertingRunsToWords(of: ["x1"], in: dir) == nil)
         }
     }
 
