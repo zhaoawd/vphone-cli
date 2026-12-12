@@ -144,7 +144,7 @@ struct VPhoneCameraLiveTests {
         throw Failure("CameraQRProbe did not report the test QR code")
     }
 
-    func verify(source: URL, legacyHash: String?, qr: String?) throws {
+    func verify(source: URL, legacyHash: String?, qr: String?, directStop: Bool = false) throws {
         var journalPath: String?
         if qr != nil {
             let info = try VPhoneControlSocket.rpc("apps.info", params: ["bundle_id": "com.vphone.tests.duo-camera-qr"],
@@ -163,12 +163,27 @@ struct VPhoneCameraLiveTests {
         defer {
             if let owner { _ = try? request(["t": "camera_stop", "policy": "keep_last", "generation": owner]) }
         }
+        let video = source.pathExtension == "mov"
         let presented = try request(["t": "camera_present", "role": qr == nil ? "test" : "qr", "fps": 15,
+                                     "source": video ? "video" : "image",
                                      "generation": generation, "path": source.path])
         guard let initialID = presented["presentation_id"] as? String else { throw Failure("Missing initial ID") }
         if let legacyHash {
             try verifyLegacyStop(generation: generation, id: initialID, expectedHash: legacyHash)
             return
+        }
+        if video {
+            guard presented["source"] as? String == "videoFile", let id = UUID(uuidString: initialID) else {
+                throw Failure("A looping video presentation was not selected")
+            }
+            let last = try verifyLoop(generation: generation, id: id)
+            if directStop {
+                print("Stopping the video directly with keep_last")
+                _ = try stopAndObserve(generation: generation, id: id, lastVideoFrame: last)
+                owner = nil
+                return
+            }
+            print("Replacing the video with a neutral frame before keep_last")
         }
         let before: Journal?
         if let qr, let journalPath {
@@ -186,24 +201,8 @@ struct VPhoneCameraLiveTests {
               receipt["semantics"] as? String == "presentation_frame_copied" else {
             throw Failure("Neutral frame has no matching transport receipt")
         }
-        let stopped = try request(["t": "camera_stop", "policy": "keep_last", "generation": next,
-                                   "presentation_id": rawID])
-        guard stopped["streaming"] as? Bool == false else { throw Failure("Camera still streaming") }
+        let copyTime = try stopAndObserve(generation: next, id: id)
         owner = nil
-        let frames = try snapshot(generation: next, id: id)
-        let frozen = try VPhoneControlSocket.rpc("camera.receipt", params: [:], socketPath: socket, timeout: 5)
-        guard let copyTime = frames.map(\.copiedAt).max(), frames[0].frame == frames[1].frame,
-              frozen["presentation_id"] as? String == rawID, frozen["generation"] as? String == next,
-              (frozen["libvcam_observed_frame_index"] as? NSNumber)?.uint64Value == frames[0].frame,
-              (frozen["libvcam_observed_at_ns"] as? NSNumber)?.uint64Value == copyTime else {
-            throw Failure("Frozen receipt differs from the two camera copies")
-        }
-        let start = ContinuousClock.now
-        for _ in 0 ..< 5 {
-            Thread.sleep(forTimeInterval: 1)
-            guard try snapshot(generation: next, id: id) == frames else { throw Failure("Frame changed after stop") }
-        }
-        print("Back \(frames[0]), Front \(frames[1]), unchanged for \(start.duration(to: .now))")
         if let before, let journalPath {
             let deadline = ContinuousClock.now + .seconds(2)
             guard before.monotonicNs <= copyTime else { throw Failure("Scanner and receipt clocks disagree") }
@@ -222,18 +221,52 @@ struct VPhoneCameraLiveTests {
         }
     }
 
-    static func main() {
-        do { try run() } catch {
+    func stopAndObserve(generation: String, id: UUID, lastVideoFrame: UInt64? = nil) throws -> UInt64 {
+        let stopped = try request(["t": "camera_stop", "policy": "keep_last", "generation": generation,
+                                   "presentation_id": id.uuidString])
+        guard stopped["streaming"] as? Bool == false else { throw Failure("Camera still streaming") }
+        let frames = try snapshot(generation: generation, id: id)
+        let frozen = try VPhoneControlSocket.rpc("camera.receipt", params: [:], socketPath: socket, timeout: 5)
+        guard let copyTime = frames.map(\.copiedAt).max(), frames[0].frame == frames[1].frame,
+              frames[0].frame >= (lastVideoFrame ?? 0),
+              frozen["presentation_id"] as? String == id.uuidString, frozen["generation"] as? String == generation,
+              (frozen["libvcam_observed_frame_index"] as? NSNumber)?.uint64Value == frames[0].frame,
+              (frozen["libvcam_observed_at_ns"] as? NSNumber)?.uint64Value == copyTime else {
+            throw Failure("Frozen receipt differs from the two camera copies")
+        }
+        let start = ContinuousClock.now
+        for _ in 0 ..< 5 {
+            Thread.sleep(forTimeInterval: 1)
+            guard try snapshot(generation: generation, id: id) == frames else { throw Failure("Frame changed after stop") }
+        }
+        print("Back \(frames[0]), Front \(frames[1]), unchanged for \(start.duration(to: .now))")
+        return copyTime
+    }
+
+    static func main() async {
+        do { try await run() } catch {
             FileHandle.standardError.write(Data("Camera regression failed: \(error)\n".utf8))
             exit(1)
         }
     }
 
-    static func run() throws {
+    static func run() async throws {
         guard (2...3).contains(CommandLine.arguments.count) else {
-            throw Failure("Pass an isolated VM's vphone.sock path and optionally --qr or a legacy agent SHA-256")
+            throw Failure("Pass an isolated VM's vphone.sock path and optionally --qr, --video or a legacy agent SHA-256")
         }
         let option = CommandLine.arguments.dropFirst(2).first
+        if option == "--video" {
+            let movie = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+            defer { try? FileManager.default.removeItem(at: movie) }
+            try await writeLoop(to: movie)
+            let test = Self(socket: CommandLine.arguments[1])
+            try test.verify(source: movie, legacyHash: nil, qr: nil)
+            try test.verify(source: movie, legacyHash: nil, qr: nil, directStop: true)
+            return
+        }
+        if let option, option != "--qr", !(option.utf8.count == 64 && option.allSatisfy(\.isHexDigit)) {
+            throw Failure("Expected --video, --qr or a legacy agent SHA-256")
+        }
         let qr = option == "--qr" ? UUID().uuidString : nil
         let image: CIImage
         if let qr {
