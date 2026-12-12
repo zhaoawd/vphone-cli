@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage.CIFilterBuiltins
 import VPhoneCoreKit
 
 /// Run on an idle test VM. Compare the public receipt with both guest memory
@@ -97,7 +98,62 @@ struct VPhoneCameraLiveTests {
         throw Failure("Timed out waiting for the legacy guest")
     }
 
-    func verify(source: URL, legacyHash: String?) throws {
+    // CameraQRProbe updates the journal every 250 ms, even without a callback.
+    // Use its clock and session so a paused or relaunched app cannot pass.
+    struct Journal: Decodable {
+        struct Event: Decodable, Equatable {
+            let sessionID: String
+            let type: String
+            let stringValue: String
+            let monotonicNs: UInt64
+
+            enum CodingKeys: String, CodingKey {
+                case sessionID = "session_id", type, stringValue = "string_value", monotonicNs = "monotonic_ns"
+            }
+        }
+        let running: Bool
+        let sessionID: String
+        let monotonicNs: UInt64
+        let events: [Event]
+
+        enum CodingKeys: String, CodingKey {
+            case sessionID = "session_id", monotonicNs = "monotonic_ns", running, events
+        }
+    }
+
+    func journal(_ path: String) throws -> Journal {
+        let file = try VPhoneControlSocket.rpc("files.read", params: ["path": path], socketPath: socket, timeout: 5)
+        guard let json = file["content"] as? String, file["truncated"] as? Bool == false else {
+            throw Failure("CameraQRProbe journal missing or truncated")
+        }
+        let value = try JSONDecoder().decode(Journal.self, from: Data(json.utf8))
+        guard value.running else { throw Failure("Scanner is not running") }
+        return value
+    }
+
+    func waitForCode(_ value: String, path: String) throws -> Journal {
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            let result = try journal(path)
+            if let event = result.events.last, event.sessionID == result.sessionID,
+               event.type == "org.iso.QRCode", event.stringValue == value, event.monotonicNs <= result.monotonicNs {
+                return result
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while ContinuousClock.now < deadline
+        throw Failure("CameraQRProbe did not report the test QR code")
+    }
+
+    func verify(source: URL, legacyHash: String?, qr: String?) throws {
+        var journalPath: String?
+        if qr != nil {
+            let info = try VPhoneControlSocket.rpc("apps.info", params: ["bundle_id": "com.vphone.tests.duo-camera-qr"],
+                                                  socketPath: socket, timeout: 5)
+            guard let root = info["data_path"] as? String, root.hasPrefix("/") else {
+                throw Failure("CameraQRProbe is not installed")
+            }
+            journalPath = root + "/Documents/journal.json"
+        }
         let generation = UUID().uuidString
         let status = try request(["t": "camera_status", "generation": generation])
         guard status["streaming"] as? Bool == false, status["connected"] as? Bool == true else {
@@ -107,12 +163,18 @@ struct VPhoneCameraLiveTests {
         defer {
             if let owner { _ = try? request(["t": "camera_stop", "policy": "keep_last", "generation": owner]) }
         }
-        let presented = try request(["t": "camera_present", "role": "test", "fps": 15,
+        let presented = try request(["t": "camera_present", "role": qr == nil ? "test" : "qr", "fps": 15,
                                      "generation": generation, "path": source.path])
         guard let initialID = presented["presentation_id"] as? String else { throw Failure("Missing initial ID") }
         if let legacyHash {
             try verifyLegacyStop(generation: generation, id: initialID, expectedHash: legacyHash)
             return
+        }
+        let before: Journal?
+        if let qr, let journalPath {
+            before = try waitForCode(qr, path: journalPath)
+        } else {
+            before = nil
         }
         let neutral = try request(["t": "camera_stop", "policy": "neutral", "generation": generation,
                                    "presentation_id": initialID])
@@ -130,9 +192,10 @@ struct VPhoneCameraLiveTests {
         owner = nil
         let frames = try snapshot(generation: next, id: id)
         let frozen = try VPhoneControlSocket.rpc("camera.receipt", params: [:], socketPath: socket, timeout: 5)
-        guard frozen["presentation_id"] as? String == rawID, frozen["generation"] as? String == next,
+        guard let copyTime = frames.map(\.copiedAt).max(), frames[0].frame == frames[1].frame,
+              frozen["presentation_id"] as? String == rawID, frozen["generation"] as? String == next,
               (frozen["libvcam_observed_frame_index"] as? NSNumber)?.uint64Value == frames[0].frame,
-              (frozen["libvcam_observed_at_ns"] as? NSNumber)?.uint64Value == frames.map(\.copiedAt).max() else {
+              (frozen["libvcam_observed_at_ns"] as? NSNumber)?.uint64Value == copyTime else {
             throw Failure("Frozen receipt differs from the two camera copies")
         }
         let start = ContinuousClock.now
@@ -141,6 +204,22 @@ struct VPhoneCameraLiveTests {
             guard try snapshot(generation: next, id: id) == frames else { throw Failure("Frame changed after stop") }
         }
         print("Back \(frames[0]), Front \(frames[1]), unchanged for \(start.duration(to: .now))")
+        if let before, let journalPath {
+            let deadline = ContinuousClock.now + .seconds(2)
+            guard before.monotonicNs <= copyTime else { throw Failure("Scanner and receipt clocks disagree") }
+            repeat {
+                let after = try journal(journalPath)
+                guard after.sessionID == before.sessionID, after.events == before.events else {
+                    throw Failure("Scanner session or callbacks changed after neutral stop")
+                }
+                if after.monotonicNs >= copyTime + 5_000_000_000 {
+                    print("QR callback received, no further callbacks for \(after.monotonicNs - copyTime) ns after copy")
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+            } while ContinuousClock.now < deadline
+            throw Failure("Scanner heartbeat did not advance for five seconds after neutral copy")
+        }
     }
 
     static func main() {
@@ -152,15 +231,23 @@ struct VPhoneCameraLiveTests {
 
     static func run() throws {
         guard (2...3).contains(CommandLine.arguments.count) else {
-            throw Failure("Pass an isolated VM's vphone.sock path and optionally a legacy agent SHA-256")
+            throw Failure("Pass an isolated VM's vphone.sock path and optionally --qr or a legacy agent SHA-256")
         }
-        let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8,
-                                     samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
-                                     bytesPerRow: 0, bitsPerPixel: 0)!
-        memset(image.bitmapData!, 0, image.bytesPerRow * image.pixelsHigh)
+        let option = CommandLine.arguments.dropFirst(2).first
+        let qr = option == "--qr" ? UUID().uuidString : nil
+        let image: CIImage
+        if let qr {
+            let generator = CIFilter.qrCodeGenerator()
+            generator.message = Data(qr.utf8)
+            guard let code = generator.outputImage else { throw Failure("Cannot generate QR code") }
+            let padded = code.composited(over: CIImage(color: .white)).cropped(to: code.extent.insetBy(dx: -6, dy: -6))
+            image = padded.transformed(by: CGAffineTransform(scaleX: 16, y: 16))
+        } else {
+            image = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        }
         let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
-        try image.representation(using: .png, properties: [:])!.write(to: source, options: .withoutOverwriting)
+        try CIContext().writePNGRepresentation(of: image, to: source, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
         defer { try? FileManager.default.removeItem(at: source) }
-        try Self(socket: CommandLine.arguments[1]).verify(source: source, legacyHash: CommandLine.arguments.dropFirst(2).first)
+        try Self(socket: CommandLine.arguments[1]).verify(source: source, legacyHash: qr == nil ? option : nil, qr: qr)
     }
 }

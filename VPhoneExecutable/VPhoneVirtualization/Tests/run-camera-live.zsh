@@ -1,7 +1,9 @@
 #!/bin/zsh
 # vphone-tier: live
 # Run after building VPhoneCoreKit (Debug). Only use an isolated VM with an idle camera.
-# An optional second argument is the SHA-256 of a legacy vphoned. When the test
+# Pass --qr as the second argument with CameraQRProbe running in the foreground
+# and authorized to read the virtual camera to also verify the app callbacks.
+# Alternatively pass the SHA-256 of a legacy vphoned. When the test
 # reports that it is waiting, stage that build on the test VM, then restore it
 # to the original build after the test. The test never changes guest software.
 set -euo pipefail
