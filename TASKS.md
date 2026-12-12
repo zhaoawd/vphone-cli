@@ -10,14 +10,16 @@
 
 | 功能 | 结果 | 验证范围与限制 |
 | --- | --- | --- |
-| [#1042 稀疏磁盘导入](https://github.com/Lakr233/vphone-cli/pull/1042) | `cb9471b5` 已同步 `70f3c8b0`，ArchiveKit 7 个套件 106 项通过，含 64 GiB 合成盘。 | 仅 VM 导入启用稀疏恢复。未测试实际 VM 磁盘和非 APFS 卷。 |
+| [#1042 稀疏磁盘导入](https://github.com/Lakr233/vphone-cli/pull/1042) | `cb9471b5` 已同步 `70f3c8b0`。新增真实盘回归后，独立分支 `3e3267cd` 的 ArchiveKit 7 个套件、107 项全部通过，含 64 GiB 合成盘与真实盘克隆。 | 仅 VM 导入启用稀疏恢复。本轮补测 APFS 真实盘克隆，详情见下。未测非 APFS 卷。 |
 | 双摄停流与旧版兼容 | `90abcdf2`、`63e5e452` 增加自动化和隔离 VM 回归。`93e2b3e8` 的双摄回执、二维码和两种循环视频停流方式均通过。 | 混合版本拒绝与恢复由 `57ed03c8` 宿主与 `908f543b` 来宾验证。未在新宿主上复测混合版本或暂停委托队列切摄。 |
 | [#1040 截图与触控](https://github.com/Lakr233/vphone-cli/pull/1040) | `19cd7378` 已适配 `c886f72c`。裁切、格式冲突、截图期间切屏和预览映射回归通过。`93e2b3e8` 经实际宿主套接字验证双屏无损截图、点击、滑动和合盖回切。 | 覆盖无头模式下的外屏和横向内屏。窗口模式未在此版本复测。 |
 | [#1041 DSC 撤销](https://github.com/Lakr233/vphone-cli/pull/1041) | `c88d32d2` 已同步 `265619f3` 的无匹配提前返回和两种撤销顺序测试。Duo 与独立分支各通过 6 个套件 43 项，含此前缺少 `24A435` 样本的 15 项。此前 5 组 CLI 检查通过。 | 保留 Duo 安装器处理旧记录的逻辑。未验证完整安装。 |
 | [#1038 环境更新](https://github.com/Lakr233/vphone-cli/pull/1038) | `636abe5a` 独立分支记录 93 项通过。Duo 已验证缺失计划时拒绝更新和有效计划正对照。 | 后续合并保留 Duo 对旧计划的兼容处理。 |
 | [#1039 蓝牙](https://github.com/Lakr233/vphone-cli/pull/1039) | `d5302aab` 涉及的 3 个文件与 Duo 一致。既有 CSR8510 A10 隔离机扫描记录包含 4 台设备。 | 未覆盖实际蓝牙配对。 |
 
-2026-12-12 的 GitHub 查询显示 [#1025](https://github.com/Lakr233/vphone-cli/pull/1025) 已合并。上表五个 PR 当时均处于开放状态，均已结束草稿阶段，CI 通过，审阅记录为 0。Duo 的本地提交未推送。
+2026-12-12 的 GitHub 查询显示 [#1025](https://github.com/Lakr233/vphone-cli/pull/1025) 已合并。本轮复核时上游 `main` 为 `41d8e2fa`。上表五个 PR 均处于开放状态，均已结束草稿阶段，远端 CI 通过，审阅和评论数均为 0。本地后续提交未推送。
+
+**本地分支组合检查**　以该上游版本为基线，在单独的 Git 索引依次应用 #1038 至 #1042 的本地功能分支和下方六个独立分支。截图说明已在本地 #1040 中。11 个分支共涉及 57 个文件，未发现合并冲突，`git diff --cached --check` 通过。组合后的四语手册各 35 页，侧栏各 34 项且顺序一致，897 个本地链接目标均存在。未对临时组合结果执行整包构建。
 
 ### `24A435` 原始缓存回归
 
@@ -52,6 +54,7 @@
 ### 早期对照与回归
 
 - **稀疏磁盘**　使用相同的 `BundleTransferTests` 对比 `57ed03c8` 和修复版。Zstd、XZ 各测试 16、32、48、64 KiB 四种空洞，每个合成盘含 256 个空洞。原实现的 8 组均在导入后分配完整逻辑长度，64 KiB 组从 4,112 KiB 增至 20,496 KiB。改为按文件偏移对齐到 4 KiB 后，8 组均保持 4,112 KiB。64 GiB 尾部空洞用例前后均为 20 KiB。测试日志有一条 `VPhoneProcessRunner` 线程优先级告警，未测量其性能影响。
+- **真实磁盘归档**　Duo `0bcab8fd` 新增显式启用的 [BundleTransferTests](VPhoneKit/VPhoneArchiveKitTests/BundleTransferTests.swift) 用例。使用已停止且无磁盘占用的 `cam57`，将 `Disk.img` 的 APFS 克隆放入独立测试 VM 目录。只修改克隆的时间戳。使用 Zstd 导出，导入另一临时库，逐字节比较数据、核对逻辑长度、修改时间和空洞保留。第一次会话中断，未计入结果。复跑时，Duo 原盘与导入盘逻辑长度均为 64,000,000,000 字节，实际分配由 20,997,500,928 字节变为 20,605,616,128 字节。原盘 inode、大小、块数、修改时间及状态变更时间未变。该轮未开启 64 GiB 合成盘。独立分支 `3e3267cd` 同时开启两项，真实盘导入后实际分配为 20,622,376,960 字节，64 GiB 合成盘前后均为 20,480 字节。两轮真实盘测试的逐字节比较、修改时间及原盘元数据检查均通过。两轮实际分配差异的原因未查明。没有启动导入盘，未测试真实盘的 XZ 归档。
 - **隔离机**　使用已安装的 `2.19.0-local.850b3674`（`57ed03c8`）单独创建 `cam57`，机型 `iPhone19,4`，iOS 27.1 `24A94425`，cloudOS 26.4 `23E5207q`，standard。创建日志中有一条 DFU 阶段的 `initproc failed to start` panic，原因未查明。创建流程最终 11 项通过。测试结束已正常关停，保留隔离库供复测。
 - **同版本双摄**　每轮核对前后摄像头发布和复制记录的 `generation`、`presentation_id`、帧号，核对 `camera.receipt` 的时间等于两路复制时间的较大值。中性帧后执行 `keep_last`。前三轮前后帧号分别为 2/2、4/4、6/6，序号分别为 8、16、24，各观察至少 5.05 秒，无变化。
 - **混合版本**　在有效呈现保持期间切换来宾版本，按运行中二进制摘要和能力列表核对版本。旧版仅支持 `vcam_receipt_v3`，同一所有者请求中性帧停流得到 `neutral stop requires dual-camera copy receipts`，原呈现和视频流保持。恢复 `57ed03c8` 并核对摘要后，帧号 2/2、序号 8 保持约 5.059 秒。
@@ -66,7 +69,7 @@
 | 分支与提交 | 结果 | 验证范围与限制 |
 | --- | --- | --- |
 | `codex/signer-atomic-slice-upgrades`（`8460706b`） | Duo 为 `592b1aae`。旧实现签名 FIFO 时等待 3 秒仍未返回，签名时将符号链接替换为普通文件。改用非阻塞打开并检查文件描述符，拒绝目录、FIFO 和末级符号链接。独立分支 44 项、Duo 42 项通过。 | 模拟 CMS 回调在读取后移走测试文件，原路径改为目录，触发真实 `rename` 失败。原文件内容和同前缀的无关文件保持不变，未残留临时文件。未测真实证书和跨用户属主。 |
-| `codex/launchpad-live-preflight`（`e5ab61aa`） | Duo 同步至 `e3179cac`。两个分支的 Debug 构建和各 16 个测试脚本通过，含 20 个启动检查用例。独立分支增加 CI 步骤。 | 已通过两份 Debug 构建完成实际无头启动，详情见下。独立分支最低版本仍为 2.16.0，Duo 仍为 2.18.0，保留 Duo 的 `pingWithin`。 |
+| `codex/launchpad-live-preflight`（`0363900c`） | Duo 为 `a50d97f0`。两个分支的 Debug 构建和各 17 个测试脚本通过，含 20 个启动检查用例及关机时的刷新回归。 | 已通过两份 Debug 构建完成实际无头启动，详情见下。独立分支最低版本仍为 2.16.0，Duo 仍为 2.18.0，保留 Duo 的 `pingWithin`。 |
 | `codex/swift-methods-live-stub`（`7a88ad18`） | Duo 为 `ee0f11ee`。旧夹具错误接受携带 JSON 的 GET，返回 200 并记入调用。新夹具返回 405，不消耗场景回复，日志与选取回复使用同一把锁。 | 独立快照的回环测试 147 项通过，含原有 145 项。仅验证测试服务器。 |
 | `codex/package-notice-manifest-mode`（`a220c1da`） | Duo 为 `9f5bdb8a`。新增断言在旧脚本上失败。排序后显式设置清单为 `0644`，回归通过。Debug Bundle 准入和整包签名校验通过，清单与旧版逐字节一致。 | 新版本安装后通过普通用户整包校验。旧版 `93e2b3e8` 仍保留原权限，作为失败对照。 |
 | `codex/manual-sidebar-order`（`4beeea82`） | 上游基线的中、日、韩目录中蓝牙页顺序与英文不同。独立分支只移动这三个目录项，四语各 34 项顺序一致。 | 该差异在 `41d8e2fa` 已存在。Duo 早前已修复，未重复应用。 |
@@ -78,6 +81,10 @@
 - Duo Debug Launchpad 使用独立控制套接字。新旧 Bundle 的来宾资源逐项比较一致，临时将隔离机 `cam57` 绑定至新宿主，保留来宾环境与启动链。连续三次无头启动，`vphoned` 在 6、4、4 秒后应答，摘要均匹配。第三次观察到该实例启动 `host preflight --quiet`，随后经 launcher 和新 Bundle 的 CLI 启动 VM。三次均正常退出，状态码 0。原绑定文件已逐字节复核。
 - 独立分支 Debug Launchpad 用 `vm write-manifest` 生成仅有清单的隔离夹具。夹具因缺少 ROM 退出，状态码 1。同会话再启动绑定到同版本 `2.19.0-local.a8232c4b` 的 `cam57`，4 秒后应答。复测失败和恢复期间观察到 3 个独立的宿主预检进程。一次 `vm stop` 的即时响应仍为 `running`，原因未查明。实际关机日志退出码 0，后续 `vm list` 确认为 `stopped`。
 - 两份 Debug 构建均报告 `hostReady: false`，未用它们安装或升级 helper。实际启动使用已安装、预检通过的版本。未复测窗口渲染、同版本并发启动或发布签名。此次安装的 Bundle 不含后续签名器提交。
+
+**关机与刷新并发**　原始实机日志缺少刷新时序，无法确定当时的具体触发顺序。隔离复现使用实际 `stopMachine`、`stop`、`state(of:)` 与刷新入口，暂停模拟的磁盘占用扫描。旧扫描已采到运行状态时，关机后的刷新因 `isRefreshing` 直接返回，5 次均在关机后报告 `running`。不重叠时报告 `stopped`。修复后，主动请求等待一次尚未采样的扫描，多个请求可共用下一次扫描，定时轮询复用正在进行的扫描。[回归](VPhoneLaunchpad/Tests/MachineRefreshTests.swift) 先在旧的刷新逻辑下失败，修复后通过。原隔离复现连续 100 次均报告 `stopped`。
+
+两个分支分别以独立控制套接字启动 Debug Launchpad，绑定不变。对已关机的 `cam57` 各执行三轮 `vm start --headless --wait` 和 `vm stop`。关机期间独立分支和 Duo 分别执行 71、52 次 `vm list`。六次停机回复均为 `state: stopped`、`panicked: false`、`controlSocket: null`。后续列表确认已停止，日志退出码均为 0。原始绑定逐字节一致。未覆盖真实强制停机。
 
 **启动检查失效**　模拟中让旧检查挂起，将模拟宿主状态改为失败后清除该版本缓存。旧实现只探测一次，后发请求仍成功。修复后同版本的完整检查与启动检查一并失效，新请求发起第二次探测并返回失败。旧结果未写回，其他版本不受影响。用实际调用方的代码片段做隔离模拟，单个版本失效后队列继续处理下一台机器，任务本身取消时停止整组启动。
 
@@ -100,6 +107,8 @@
 以下为 Duo 工作树内的复测命令。`OUT` 为独立的绝对输出目录，`SOCKET` 为隔离机的 `vphone.sock` 路径。显示测试需要英文 Settings，`DISPLAY_OUT` 应为独立的空证据目录绝对路径。实时测试需要已构建的 Debug VPhoneCoreKit、隔离机套接字和空闲的虚拟摄像头。`--qr` 还要求前台运行已获虚拟摄像头权限的 `CameraQRProbe`。混合版本通过脚本第二参数指定旧版来宾二进制的 SHA-256，脚本本身不切换软件。元数据测试在沙箱内 24 项有 20 项失败，宿主运行同一命令 24 项全部通过，沙箱内失败原因未查明。
 
 ```sh
+# STOPPED_VM_DISK 指向已关机且无占用的隔离机 Disk.img，需与测试临时目录位于同一 APFS 卷。
+TEST_RUNNER_VPHONE_SPARSE_DISK_FIXTURE="${STOPPED_VM_DISK:?}" \
 TEST_RUNNER_VPHONE_LARGE_SPARSE_TRANSFER=1 xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj \
   -scheme VPhoneArchiveKitTests -configuration Debug -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath .build/XcodeKit -disableAutomaticPackageResolution -skipPackageUpdates test
@@ -109,6 +118,7 @@ zsh scripts/tests/stage-package-notices-tests.zsh
 zsh Research/Integration/duo_m5_20261030/Regression/verify-installed-bundle.zsh "$BUILT_BUNDLE" "$INSTALLED_BUNDLE"
 zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh
 zsh VPhoneLaunchpad/Tests/LaunchAdmissionTests.sh
+zsh VPhoneLaunchpad/Tests/MachineRefreshTests.sh
 zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-automation-tests.zsh
 make -C VPhoneGuestComponents test-vcam-copy-receipt
 make -C VPhoneGuestComponents test-camfix-metadata
