@@ -158,7 +158,14 @@ When `guestEnvironmentBundle` differs from `bundle`, host and guest come from di
 
 ## Touch coordinates and display geometry
 
-Touch coordinates for `guest send` refer to the **full upright screenshot** that `t:screenshot` returns: after a quarter turn its width and height swap. The host converts that point into fixed-panel HID coordinates for both GUI and headless launches. A swipe keeps the geometry sampled at its start. If the geometry changes across a screenshot, you get an error rather than an image with ambiguous input coordinates.
+Use the **full-resolution screenshot in the current interface orientation** for `guest send` touch coordinates. A 90° rotation swaps the width and height. In both GUI and headless launches, the host maps taps and swipes to fixed-panel HID coordinates. A swipe keeps the geometry sampled at its start. If the geometry or a verified display identity changes during capture, `t:screenshot` returns an error.
+
+By default, `t:screenshot` saves a JPEG on the Mac desktop. Set `path` to choose a destination or `"save": false` to get just the preview and screen information. `format` accepts `"jpeg"`, `"jpg"` or `"png"`. If omitted, a `.png` extension selects PNG and other paths use JPEG. A conflicting JPEG or PNG extension causes an error. Files are written atomically.
+
+`result.screen` gives the full image's `width` and `height` in pixels. Divide each by `scale` and round down for the JPEG preview size. A verified display also supplies `display_id` and `point_scale` (pixels per guest point).
+
+- **Standard displays.** The host omits both fields for a cropped view or when it cannot verify the main display via `display.metrics` and `display.modes` before capture. A PNG saved directly from a single, unrotated, uncropped display frame has `result.lossless: true`. If the view is rotated or cropped, multiple displays are present, or the frame is unavailable, the host converts the guest JPEG to PNG and omits `result.lossless`.
+- **Duo.** Screenshots and touch input use the active inner or outer display. The host requires a verified panel and orientation. It rotates the native `display.capture_active` image in 90° increments to match the interface. A PNG saved from this image has `result.lossless: true` even after rotation. If native capture is unavailable, a matching guest JPEG can supply the image without `result.lossless`. A detected panel switch or inconsistent capture data causes an error.
 
 To diagnose rotated coordinate mismatches, read the geometry:
 

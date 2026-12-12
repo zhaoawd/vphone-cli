@@ -26,7 +26,7 @@ not there yet.
 | Request | Does |
 | --- | --- |
 | `{"t":"ping"}` | Checks that vphoned answers |
-| `{"t":"screenshot","path":"/abs/shot.png"}` | Full-resolution capture to `path` (PNG or JPEG by extension). Without `path` it saves to the Desktop |
+| `{"t":"screenshot","path":"/abs/shot.png"}` | Saves a full-resolution screenshot atomically. The optional `format` accepts `png`, `jpeg` or `jpg`. A conflicting extension fails. Without a path or format the default is a JPEG on the Desktop. Set `"save":false` for a preview and screen geometry only. |
 | `{"t":"display.geometry"}` | Reports `configured_pixels` and `windowed`. When available, the reply includes `capture_pixels`, `screenshot_pixels` and `input_orientation`. A windowed launch can also report `view` geometry. |
 | `{"t":"tap","x":645,"y":1398}` | Tap |
 | `{"t":"swipe","x1":645,"y1":2600,"x2":645,"y2":1400,"ms":300}` | Swipe; `ms` defaults to 300 |
@@ -80,9 +80,20 @@ that goes away altogether hangs the terminal up. The VM window's **Diagnostics
 
 ## Replies and the attached screen
 
-Success is `{"ok":true}`, with `result` for `rpc`, `path` for `screenshot`, and
+Success is `{"ok":true}`, with `result` for `rpc` and `screenshot`, `path` for saved screenshots, and
 `image` when a screen is attached. Failure is `{"ok":false,"error":"…"}`.
 
+- `screenshot` returns the upright pixel dimensions `result.screen.width` and
+  `height`. Divide each by `scale` and round down for the JPEG preview size.
+  A verified display also supplies `display_id` and `point_scale` (pixels per
+  guest point). An uncropped single display can supply a screenshot without
+  these two fields if its identity is unavailable before capture. A change to
+  verified identity or geometry during capture fails the request.
+- A PNG saved directly from an upright single display or from Duo's native
+  panel capture has `result.lossless: true`. Duo rotates its native raster in
+  quarter turns to match the interface. It can use the guest JPEG when native
+  capture is unsupported or explicitly unavailable. An invalid native reply
+  fails the screenshot request. A PNG converted from a guest JPEG omits `lossless`.
 - `image` is a **small color JPEG, base64**: the screen at reduced
   size and low quality, meant for a quick "did something change" glance. It is
   not the real screen. For anything you must read (small text, exact colors,
@@ -91,18 +102,19 @@ Success is `{"ok":true}`, with `result` for `rpc`, `path` for `screenshot`, and
 - `tap`, `swipe`, `key` and `type` attach one by default, 500 ms after the
   action. Add `"screen":false` to skip it; add `"delay":<ms>` for slow
   animations. `rpc` attaches none unless `"screen":true` (CLI: `guest rpc … --screen`).
+  On Duo this preview uses the same upright active panel as `screenshot`.
+  If the preview fails after a successful action, the reply keeps `ok: true`
+  and omits `image`. Request a fresh screenshot before the next action.
 - For an ordered gesture sequence, wait for each reply before sending the next.
 
 ## Coordinates
 
-Host `tap` and `swipe` use top-left pixel coordinates in the host input viewport.
-Read `display.geometry` on the socket for its oriented `screenshot_pixels`.
-A foldable guest uses one fixed host display for the cover and inner panels.
-A host `screenshot` of Duo reports the active panel's `width`, `height` and
-`display_id` in `result.screen`. These dimensions can differ from the host
-viewport. After a fold or rotation, request fresh geometry and a fresh screenshot.
-If capture reports `active display geometry changed or is unavailable`, wait for
-the panel to settle and retry.
+Host `tap` and `swipe` use full-resolution, upright screenshot pixels, starting
+at the top left. Read `display.geometry` on the socket for `screenshot_pixels`
+and `input_orientation`. On Duo the configured host framebuffer can stay at
+1398 × 2034 while the active landscape inner panel takes input at 2853 × 2007.
+Use the latter dimensions for this example. After a fold or rotation, wait
+for the panel to settle and request fresh geometry and a fresh screenshot.
 
 For actions on that panel, `guest rpc myphone device.screen` reports the guest
 point geometry. Guest `input.tap` and `input.swipe` (`from`/`to` pairs) use
