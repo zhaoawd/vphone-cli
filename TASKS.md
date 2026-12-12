@@ -4,7 +4,7 @@
 
 **`93e2b3e8` 已通过 `cam57` 无头整机验收。** 启动预检阻塞已解除。外屏与横向内屏截图、触控、双摄回执、二维码回调和循环视频停流均通过。此次更新了宿主程序与来宾环境，沿用原启动链。未复测有窗口 GUI 或混合版本切换。
 
-`duo-integration-20261030` 已包含上游 `41d8e2fa`。在 `57ed03c8` 上完成五个代码与测试提交，最后一个为 `63e5e452`。无头验收使用已安装的 `93e2b3e8`。新打包脚本在独立目录构建 `9f5bdb8a`，未替换已安装版本。远端 Duo 本次核对为 `0280787f`。
+`duo-integration-20261030` 已包含上游 `41d8e2fa`。在 `57ed03c8` 上完成五个代码与测试提交，最后一个为 `63e5e452`。无头验收使用已安装的 `93e2b3e8`。构建 `9f5bdb8a` 已作为新版本并行安装，默认版本未变。远端 Duo 本次核对为 `0280787f`。
 
 ### 功能与验证结果
 
@@ -53,19 +53,27 @@
 
 ### 2026-12-12 分支审阅与修复
 
-以下候选均为本地分支。没有推送、创建 PR 或改动已安装的应用。
+以下候选均为本地分支。未推送或创建 PR。通过已有 Launchpad 安装新 Bundle，未替换已安装的 Launchpad。
 
 | 分支与提交 | 结果 | 验证范围与限制 |
 | --- | --- | --- |
-| `codex/signer-atomic-slice-upgrades`（`3912102c`） | 已审阅同目录替换、元数据和切片保留。既有签名器 41 项及两项 C 测试通过，未发现常规文件场景的阻塞问题。 | CMS 使用模拟签名，未验证真实证书、跨用户属主或来宾安装。非普通文件仍可能阻塞读取，符号链接的处理规则待确认。既有失败测试覆盖解析失败，未覆盖重命名失败后的临时文件清理。 |
-| `codex/launchpad-live-preflight`（`5b3d6e7d`） | Duo 同步至 `e3179cac`。两个分支的 Debug 构建和各 16 个测试脚本通过，含 20 个启动检查用例。独立分支增加 CI 步骤。 | 依赖模拟测试，未通过新 Launchpad 启动 VM。独立分支最低版本仍为 2.16.0，Duo 仍为 2.18.0，保留 Duo 的 `pingWithin`。 |
+| `codex/signer-atomic-slice-upgrades`（`8460706b`） | Duo 为 `592b1aae`。旧实现签名 FIFO 时等待 3 秒仍未返回，签名时将符号链接替换为普通文件。改用非阻塞打开并检查文件描述符，拒绝目录、FIFO 和末级符号链接。独立分支 44 项、Duo 42 项通过。 | 模拟 CMS 回调在读取后移走测试文件，原路径改为目录，触发真实 `rename` 失败。原文件内容和同前缀的无关文件保持不变，未残留临时文件。未测真实证书和跨用户属主。 |
+| `codex/launchpad-live-preflight`（`5b3d6e7d`） | Duo 同步至 `e3179cac`。两个分支的 Debug 构建和各 16 个测试脚本通过，含 20 个启动检查用例。独立分支增加 CI 步骤。 | 已通过两份 Debug 构建完成实际无头启动，详情见下。独立分支最低版本仍为 2.16.0，Duo 仍为 2.18.0，保留 Duo 的 `pingWithin`。 |
 | `codex/swift-methods-live-stub`（`7a88ad18`） | Duo 为 `ee0f11ee`。旧夹具错误接受携带 JSON 的 GET，返回 200 并记入调用。新夹具返回 405，不消耗场景回复，日志与选取回复使用同一把锁。 | 独立快照的回环测试 147 项通过，含原有 145 项。仅验证测试服务器。 |
-| `codex/package-notice-manifest-mode`（`a220c1da`） | Duo 为 `9f5bdb8a`。新增断言在旧脚本上失败。排序后显式设置清单为 `0644`，回归通过。Debug Bundle 准入和整包签名校验通过，清单与旧版逐字节一致。 | 构建产物中的常规文件都允许其他用户读取。尚未以 root 属主安装新产物复验，已安装的 `93e2b3e8` 仍有原权限问题。 |
+| `codex/package-notice-manifest-mode`（`a220c1da`） | Duo 为 `9f5bdb8a`。新增断言在旧脚本上失败。排序后显式设置清单为 `0644`，回归通过。Debug Bundle 准入和整包签名校验通过，清单与旧版逐字节一致。 | 新版本安装后通过普通用户整包校验。旧版 `93e2b3e8` 仍保留原权限，作为失败对照。 |
 | `codex/manual-sidebar-order`（`4beeea82`） | 上游基线的中、日、韩目录中蓝牙页顺序与英文不同。独立分支只移动这三个目录项，四语各 34 项顺序一致。 | 该差异在 `41d8e2fa` 已存在。Duo 早前已修复，未重复应用。 |
+| `codex/manual-cloudos-guidance`（`1600fb04`） | 四语手册按设备与系统版本说明推荐 cloudOS，核对上游目录与 CLI 表头。 | 仅包含固件选择说明。 |
+| `codex/manual-screenshot-followup`（`7995219d`） | 四语截图说明保留常规显示器的格式、预览与坐标规则。 | 依赖 #1040 的 `c886f72c`，排除 Duo 专属段落。 |
+
+**安装与启动实测**　`9f5bdb8a` 通过已安装的 Launchpad 执行 `bundle install-local --keep-default`，生成 `2.19.0-local.b9181fe6`，默认版本仍为 `2.19.0-local.7066b7f9`。策略与宿主预检均通过。[安装校验脚本](Research/Integration/duo_m5_20261030/Regression/verify-installed-bundle.zsh) 在旧副本的 `root 0600` 清单上失败。新副本清单为 `root:wheel 0644`，207 个普通文件均为 root 所有、其他用户可读，内容及 5 个符号链接目标与构建目录一致。普通用户执行 `codesign --verify --deep --strict` 通过。
+
+- Duo Debug Launchpad 使用独立控制套接字。新旧 Bundle 的来宾资源逐项比较一致，临时将隔离机 `cam57` 绑定至新宿主，保留来宾环境与启动链。连续三次无头启动，`vphoned` 在 6、4、4 秒后应答，摘要均匹配。第三次观察到该实例启动 `host preflight --quiet`，随后经 launcher 和新 Bundle 的 CLI 启动 VM。三次均正常退出，状态码 0。原绑定文件已逐字节复核。
+- 独立分支 Debug Launchpad 用 `vm write-manifest` 生成仅有清单的隔离夹具。夹具因缺少 ROM 退出，状态码 1。同会话再启动绑定到同版本 `2.19.0-local.a8232c4b` 的 `cam57`，4 秒后应答。复测失败和恢复期间观察到 3 个独立的宿主预检进程。一次 `vm stop` 的即时响应仍为 `running`，原因未查明。实际关机日志退出码 0，后续 `vm list` 确认为 `stopped`。
+- 两份 Debug 构建均报告 `hostReady: false`，未用它们安装或升级 helper。实际启动使用已安装、预检通过的版本。未复测窗口渲染、同版本并发启动或发布签名。此次安装的 Bundle 不含后续签名器提交。
 
 **启动检查失效**　模拟中让旧检查挂起，将模拟宿主状态改为失败后清除该版本缓存。旧实现只探测一次，后发请求仍成功。修复后同版本的完整检查与启动检查一并失效，新请求发起第二次探测并返回失败。旧结果未写回，其他版本不受影响。用实际调用方的代码片段做隔离模拟，单个版本失效后队列继续处理下一台机器，任务本身取消时停止整组启动。
 
-**手册**　已同步默认版本选择、每次启动前预检、并发共享和跳过检查的四语说明。Duo 的 144 份文档路径、每语种 35 个侧栏项和 916 个本地链接目标通过检查，网站构建同步 367 页及 9 张图片。`77a7c448` 后的 `firmware/compatibility.md`、`launchpad/launchpad-cli.md` 与 `launchpad/core-bundles.md` 共 12 份文件仍需 Argon 人工增量审阅。未检查网页锚点或外链。
+**手册**　已同步默认版本选择、每次启动前预检、并发共享和跳过检查的四语说明。Duo 的 144 份文档路径、每语种 35 个侧栏项和 916 个本地链接目标通过检查，网站构建同步 367 页及 9 张图片。`77a7c448` 后的 `firmware/compatibility.md`、`launchpad/launchpad-cli.md` 与 `launchpad/core-bundles.md` 共 12 份文件仍需 Argon 人工增量审阅。审阅范围固定为 `77a7c448..592b1aae` 的 40 个非空新增段落，已逐段对照。日译复述主语时多出现一次 `vphone600ap`，其余行内代码项及次数一致。以 `41d8e2fa` 为基线在临时索引组合应用前六项，加入 #1040 后再应用截图说明，无冲突。组合结果的 36 个通用段落与审阅稿逐字一致，四语各 34 个侧栏项，788 个手册目录内链接目标通过。七个分支均不包含下方列出的四个历史提交。未检查网页锚点或外链。
 
 ### 固定整机回归（`f25019fa`）
 
@@ -83,7 +91,10 @@
 TEST_RUNNER_VPHONE_LARGE_SPARSE_TRANSFER=1 xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj \
   -scheme VPhoneArchiveKitTests -configuration Debug -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath .build/XcodeKit -disableAutomaticPackageResolution -skipPackageUpdates test
+xcodebuild -workspace VPhone.xcworkspace -scheme VPhoneSignTests -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/XcodeBundle -disableAutomaticPackageResolution -skipPackageUpdates test
 zsh scripts/tests/stage-package-notices-tests.zsh
+zsh Research/Integration/duo_m5_20261030/Regression/verify-installed-bundle.zsh "$BUILT_BUNDLE" "$INSTALLED_BUNDLE"
 zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh
 zsh VPhoneLaunchpad/Tests/LaunchAdmissionTests.sh
 zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-automation-tests.zsh
@@ -116,7 +127,7 @@ npm --prefix VPhoneWebsite run build
 1. [x] 完成 `93e2b3e8` 在现有隔离机的无头启动、双屏输入、双摄和循环视频停流验收。保留[早期 RPC 验收](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md)作对照。
 2. [x] 完成本轮签名器、Launchpad、Swift 测试服务器与许可清单审阅。已修复启动缓存失效、测试服务器请求方法和许可清单权限问题。
 3. [x] 保存双屏、手势和循环视频回归并在无头模式下复跑。GUI 和混合版本切换仍保留此前的验证范围。
-4. [ ] 下次更新测试环境时，核对新安装包的清单权限与普通用户整包校验，复测 Launchpad 从同版本检查失效到再次启动的流程。签名器优先补非普通文件与重命名失败回归。
+4. [x] 签名器失败路径、已安装 Bundle 权限和新 Launchpad 的实际启动及失败后恢复均已验证。
 5. [ ] 取得 `24A435` 原始 DSC 后，复跑依赖样本的 15 项测试，验证完整安装和两种撤销顺序。本次未设置 `VPHONE_DSC_PRISTINE`，仓库和本机 vphone 缓存目录均未找到该样本。
 6. [ ] 对外同步前完成人工增量审阅，核对 `72ae74d5`、`6d4757c6`、`bafb9693`、`8828d2b8` 中的设备或会话标识。未改写历史。按上游审阅结果逐项复核差异。自用范围内继续延后 Developer ID 签名与公证、物理 USB/DFU 恢复。
 
