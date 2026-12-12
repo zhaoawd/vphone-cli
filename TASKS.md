@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | [#1042 稀疏磁盘导入](https://github.com/Lakr233/vphone-cli/pull/1042) | `cb9471b5` 已同步 `70f3c8b0`，ArchiveKit 7 个套件 106 项通过，含 64 GiB 合成盘。 | 仅 VM 导入启用稀疏恢复。未测试实际 VM 磁盘和非 APFS 卷。 |
 | 双摄停流与旧版兼容 | `90abcdf2`、`63e5e452` 增加自动化和隔离 VM 回归。隔离 VM 上同版本双路回执、混合版本拒绝与恢复、三轮应用二维码回调均通过。 | 运行版本为 `57ed03c8`，混合测试仅将来宾的 `vphoned` 临时换成 `908f543b`。未复测其他系统配对、循环视频或暂停委托队列切摄。 |
-| [#1040 截图与触控](https://github.com/Lakr233/vphone-cli/pull/1040) | `19cd7378` 已适配 `c886f72c`。横向内屏、裁切、格式冲突、截图期间切屏、预览与输入映射回归通过。 | 新处理逻辑通过测试程序与运行中的 `57ed03c8` 来宾通信。完整 Debug Bundle 构建、准入和签名检查通过，但启动预检返回 `AMFI blocked vphone-vm`。新宿主整机启动待验证。 |
+| [#1040 截图与触控](https://github.com/Lakr233/vphone-cli/pull/1040) | `19cd7378` 已适配 `c886f72c`。横向内屏、裁切、格式冲突、截图期间切屏、预览与输入映射回归通过。 | 新处理逻辑通过测试程序与运行中的 `57ed03c8` 来宾通信。干净提交 `93e2b3e8` 的 Debug Bundle 构建、准入和签名检查通过，但启动预检返回 `AMFI blocked vphone-vm`。新宿主整机启动待验证。 |
 | [#1041 DSC 撤销](https://github.com/Lakr233/vphone-cli/pull/1041) | `c88d32d2` 已同步 `265619f3` 的无匹配提前返回和两种撤销顺序测试。4 个套件 28 项、5 组 CLI 检查通过。 | 保留 Duo 安装器处理旧记录的逻辑。未取得 `24A435` 原始缓存。此前独立分支全套 43 项中，15 项因缺少样本失败。未验证完整安装。 |
 | [#1038 环境更新](https://github.com/Lakr233/vphone-cli/pull/1038) | `636abe5a` 独立分支记录 93 项通过。Duo 已验证缺失计划时拒绝更新和有效计划正对照。 | 后续合并保留 Duo 对旧计划的兼容处理。 |
 | [#1039 蓝牙](https://github.com/Lakr233/vphone-cli/pull/1039) | `d5302aab` 涉及的 3 个文件与 Duo 一致。既有 CSR8510 A10 隔离机扫描记录包含 4 台设备。 | 未覆盖实际蓝牙配对。 |
@@ -31,14 +31,14 @@ GitHub 本次查询显示 [#1025](https://github.com/Lakr233/vphone-cli/pull/102
 
 | 对象 | 已核对的结果 | 下一步 |
 | --- | --- | --- |
-| `codex/signer-atomic-slice-upgrades`（`3912102c`） | 已复现长文件名与混合签名切片问题。修复后 `VPhoneSignTests` 4 个套件 40 项通过，Bundle 签名验证通过。 | 本地独立分支，待审阅。 |
-| `codex/launchpad-live-preflight`（`5851fb8c`） | 16 组测试、启动准入连续 50 轮、集成检查及构建通过。独立分支保留上游最低版本 2.16.0，Duo 为 2.18.0。 | 本地独立分支，待审阅。 |
+| `codex/signer-atomic-slice-upgrades`（`3912102c`） | 已复现长文件名与混合签名切片问题。最终 `VPhoneSignTests` 4 个套件 41 项通过，另有 2 项 C 测试和 Bundle 签名验证通过。CMS 使用模拟签名，未验证真实证书和来宾安装。 | 本地独立分支，待审阅。 |
+| `codex/launchpad-live-preflight`（`5851fb8c`） | 16 个测试脚本、启动准入连续 50 轮、模拟依赖的集成检查及构建通过。未用此分支启动 VM。独立分支保留上游最低版本 2.16.0，Duo 为 2.18.0。 | 本地独立分支，待审阅。 |
 | Swift 测试服务器候选 | 基于 `41d8e2fa` 提取 Duo 的两个测试文件，`git apply --check --whitespace=error-all` 通过。隔离快照执行 `zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh`，145 项通过。 | 仅生成本地差异文件，未改变上游 CI。 |
 | 四语手册 | 已同步截图与坐标说明，修订日文 cloudOS 选择说明。144 份文档路径、每语种 35 个侧栏项及 916 个本地链接目标通过检查。网站构建同步 367 页、9 张图片。 | `77a7c448` 后两页四语共 8 份文件待 Argon 人工增量审阅。未检查网页锚点或外链可达性。 |
 
 ### 回归入口
 
-以下为 Duo 工作树内的复测命令。请将 OUT 设为独立的绝对输出目录，SOCKET 设为隔离机的 vphone.sock 路径。实时测试需要已构建的 Debug VPhoneCoreKit、隔离机套接字和空闲的虚拟摄像头。`--qr` 还要求前台运行已获虚拟摄像头权限的 `CameraQRProbe`。混合版本通过脚本第二参数指定旧版来宾二进制的 SHA-256，脚本本身不切换软件。元数据测试在沙箱内 24 项有 20 项失败，宿主运行同一命令 24 项全部通过，沙箱内失败原因未查明。
+以下为 Duo 工作树内的复测命令。`OUT` 为独立的绝对输出目录，`SOCKET` 为隔离机的 `vphone.sock` 路径。实时测试需要已构建的 Debug VPhoneCoreKit、隔离机套接字和空闲的虚拟摄像头。`--qr` 还要求前台运行已获虚拟摄像头权限的 `CameraQRProbe`。混合版本通过脚本第二参数指定旧版来宾二进制的 SHA-256，脚本本身不切换软件。元数据测试在沙箱内 24 项有 20 项失败，宿主运行同一命令 24 项全部通过，沙箱内失败原因未查明。
 
 ```sh
 TEST_RUNNER_VPHONE_LARGE_SPARSE_TRANSFER=1 xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj \
@@ -62,6 +62,8 @@ xcodebuild -workspace VPhone.xcworkspace -scheme VPhone -configuration Debug \
   -disableAutomaticPackageResolution -skipPackageUpdates build
 swift Research/Integration/duo_m5_20261030/Regression/DSCUnmatchedRevert.swift \
   .build/XcodeBundle/Build/Products/Debug/VPhone.bundle/Contents/MacOS/vphone-cli
+codesign --verify --deep --strict .build/XcodeBundle/Build/Products/Debug/VPhone.bundle
+.build/XcodeBundle/Build/Products/Debug/VPhone.bundle/Contents/MacOS/vphone-cli host preflight
 npm --prefix VPhoneWebsite run build
 ```
 
