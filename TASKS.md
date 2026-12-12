@@ -13,11 +13,19 @@
 | [#1042 稀疏磁盘导入](https://github.com/Lakr233/vphone-cli/pull/1042) | `cb9471b5` 已同步 `70f3c8b0`，ArchiveKit 7 个套件 106 项通过，含 64 GiB 合成盘。 | 仅 VM 导入启用稀疏恢复。未测试实际 VM 磁盘和非 APFS 卷。 |
 | 双摄停流与旧版兼容 | `90abcdf2`、`63e5e452` 增加自动化和隔离 VM 回归。`93e2b3e8` 的双摄回执、二维码和两种循环视频停流方式均通过。 | 混合版本拒绝与恢复由 `57ed03c8` 宿主与 `908f543b` 来宾验证。未在新宿主上复测混合版本或暂停委托队列切摄。 |
 | [#1040 截图与触控](https://github.com/Lakr233/vphone-cli/pull/1040) | `19cd7378` 已适配 `c886f72c`。裁切、格式冲突、截图期间切屏和预览映射回归通过。`93e2b3e8` 经实际宿主套接字验证双屏无损截图、点击、滑动和合盖回切。 | 覆盖无头模式下的外屏和横向内屏。窗口模式未在此版本复测。 |
-| [#1041 DSC 撤销](https://github.com/Lakr233/vphone-cli/pull/1041) | `c88d32d2` 已同步 `265619f3` 的无匹配提前返回和两种撤销顺序测试。4 个套件 28 项、5 组 CLI 检查通过。 | 保留 Duo 安装器处理旧记录的逻辑。未取得 `24A435` 原始缓存。此前独立分支全套 43 项中，15 项因缺少样本失败。未验证完整安装。 |
+| [#1041 DSC 撤销](https://github.com/Lakr233/vphone-cli/pull/1041) | `c88d32d2` 已同步 `265619f3` 的无匹配提前返回和两种撤销顺序测试。Duo 与独立分支各通过 6 个套件 43 项，含此前缺少 `24A435` 样本的 15 项。此前 5 组 CLI 检查通过。 | 保留 Duo 安装器处理旧记录的逻辑。未验证完整安装。 |
 | [#1038 环境更新](https://github.com/Lakr233/vphone-cli/pull/1038) | `636abe5a` 独立分支记录 93 项通过。Duo 已验证缺失计划时拒绝更新和有效计划正对照。 | 后续合并保留 Duo 对旧计划的兼容处理。 |
 | [#1039 蓝牙](https://github.com/Lakr233/vphone-cli/pull/1039) | `d5302aab` 涉及的 3 个文件与 Duo 一致。既有 CSR8510 A10 隔离机扫描记录包含 4 台设备。 | 未覆盖实际蓝牙配对。 |
 
 2026-12-12 的 GitHub 查询显示 [#1025](https://github.com/Lakr233/vphone-cli/pull/1025) 已合并。上表五个 PR 当时均处于开放状态，均已结束草稿阶段，CI 通过，审阅记录为 0。Duo 的本地提交未推送。
+
+### `24A435` 原始缓存回归
+
+从[固件目录](VPhoneKit/VPhoneCoreKit/Firmware/VPhoneFirmwareCatalog.swift)所列的 Apple 地址取得 `iPhone17,3_27.0_24A435_Restore.ipsw`，文件长度 12,343,962,229 字节。`BuildManifest.plist` 的 `ProductBuildVersion` 为 `24A435`。使用 `ipsw extract --dyld --dyld-arch arm64e` 提取原始缓存。主缓存 SHA-256 为 `f9980b666544e474403111579951f2cd706259858a8b0b8760ad9fd924ed687c`。
+
+在 Duo `0be78f05` 和独立分支 `265619f3` 上，通过 `TEST_RUNNER_VPHONE_DSC_PRISTINE` 指定同一份缓存。两次均使用项目已有的固定参考值，未开启可选跳过。各自的 43 项测试均通过。79 个分片、103 个映射、416 次读取均符合预期，其中 206 次读取恰好结束于映射边界。包含 `.symbols` 在内的 80 个文件在两轮测试前后的 SHA-256 清单均一致。
+
+在两个工作树的 `ipsws/ref_extract/dsc_pristine` 中保留 APFS 克隆，均已逐文件核对摘要。Duo 清除样本路径和跳过选项后，单独复跑 `DyldSharedCacheFlatAddressingTests` 和 `DyldSharedCacheCodeSignatureTests`，默认目录上的 15 项均通过。原始固件与缓存未纳入 Git。
 
 ### `93e2b3e8` 无头整机验收
 
@@ -111,7 +119,9 @@ xcodebuild -workspace VPhone.xcworkspace -configuration Debug -destination 'plat
   -scheme FirmwarePatcherTests -only-testing:FirmwarePatcherTests/DyldSharedCacheUndoLogTests \
   -only-testing:FirmwarePatcherTests/DyldSharedCacheUndoWordsTests \
   -only-testing:FirmwarePatcherTests/DyldSharedCacheOutdatedImplementationTests \
-  -only-testing:FirmwarePatcherTests/DyldSharedCacheBatchedPageRunTests test
+  -only-testing:FirmwarePatcherTests/DyldSharedCacheBatchedPageRunTests \
+  -only-testing:FirmwarePatcherTests/DyldSharedCacheFlatAddressingTests \
+  -only-testing:FirmwarePatcherTests/DyldSharedCacheCodeSignatureTests test
 xcodebuild -workspace VPhone.xcworkspace -scheme VPhone -configuration Debug \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/XcodeBundle \
   -disableAutomaticPackageResolution -skipPackageUpdates build
@@ -128,7 +138,7 @@ npm --prefix VPhoneWebsite run build
 2. [x] 完成本轮签名器、Launchpad、Swift 测试服务器与许可清单审阅。已修复启动缓存失效、测试服务器请求方法和许可清单权限问题。
 3. [x] 保存双屏、手势和循环视频回归并在无头模式下复跑。GUI 和混合版本切换仍保留此前的验证范围。
 4. [x] 签名器失败路径、已安装 Bundle 权限和新 Launchpad 的实际启动及失败后恢复均已验证。
-5. [ ] 取得 `24A435` 原始 DSC 后，复跑依赖样本的 15 项测试，验证完整安装和两种撤销顺序。本次未设置 `VPHONE_DSC_PRISTINE`，仓库和本机 vphone 缓存目录均未找到该样本。
+5. [x] 取得 `24A435` 原始 DSC。依赖样本的 15 项和含两种撤销顺序的 28 项回归均通过。完整安装仍未验收，需单独验证。
 6. [ ] 对外同步前完成人工增量审阅，核对 `72ae74d5`、`6d4757c6`、`bafb9693`、`8828d2b8` 中的设备或会话标识。未改写历史。按上游审阅结果逐项复核差异。自用范围内继续延后 Developer ID 签名与公证、物理 USB/DFU 恢复。
 
 ## 2026-12-12 四语手册 Argon 审阅与修复（覆盖 `9ce049e0..77a7c448` 全部增量）
