@@ -1,6 +1,77 @@
 # Duo M5 当前任务
 
-## 2026-12-12 四语手册 Argon 审阅与修复（覆盖 `9ce049e0..HEAD` 全部增量）
+## 2026-12-12 本地集成与剩余工作
+
+`duo-integration-20261030` 已包含上游 `41d8e2fa`。本次在 `57ed03c8` 上完成五个代码与测试提交，最后一个为 `63e5e452`。远端 Duo 仍为 `0280787f`。以下注明每项验证实际使用的版本，后文保留历史记录。
+
+### 功能与验证结果
+
+| 功能 | 结果 | 验证范围与限制 |
+| --- | --- | --- |
+| [#1042 稀疏磁盘导入](https://github.com/Lakr233/vphone-cli/pull/1042) | `cb9471b5` 已同步 `70f3c8b0`，ArchiveKit 7 个套件 106 项通过，含 64 GiB 合成盘。 | 仅 VM 导入启用稀疏恢复。未测试实际 VM 磁盘和非 APFS 卷。 |
+| 双摄停流与旧版兼容 | `90abcdf2`、`63e5e452` 增加自动化和隔离 VM 回归。隔离 VM 上同版本双路回执、混合版本拒绝与恢复、三轮应用二维码回调均通过。 | 运行版本为 `57ed03c8`，混合测试仅将来宾的 `vphoned` 临时换成 `908f543b`。未复测其他系统配对、循环视频或暂停委托队列切摄。 |
+| [#1040 截图与触控](https://github.com/Lakr233/vphone-cli/pull/1040) | `19cd7378` 已适配 `c886f72c`。横向内屏、裁切、格式冲突、截图期间切屏、预览与输入映射回归通过。 | 新处理逻辑通过测试程序与运行中的 `57ed03c8` 来宾通信。完整 Debug Bundle 构建、准入和签名检查通过，但启动预检返回 `AMFI blocked vphone-vm`。新宿主整机启动待验证。 |
+| [#1041 DSC 撤销](https://github.com/Lakr233/vphone-cli/pull/1041) | `c88d32d2` 已同步 `265619f3` 的无匹配提前返回和两种撤销顺序测试。4 个套件 28 项、5 组 CLI 检查通过。 | 保留 Duo 安装器处理旧记录的逻辑。未取得 `24A435` 原始缓存。此前独立分支全套 43 项中，15 项因缺少样本失败。未验证完整安装。 |
+| [#1038 环境更新](https://github.com/Lakr233/vphone-cli/pull/1038) | `636abe5a` 独立分支记录 93 项通过。Duo 已验证缺失计划时拒绝更新和有效计划正对照。 | 后续合并保留 Duo 对旧计划的兼容处理。 |
+| [#1039 蓝牙](https://github.com/Lakr233/vphone-cli/pull/1039) | `d5302aab` 涉及的 3 个文件与 Duo 一致。既有 CSR8510 A10 隔离机扫描记录包含 4 台设备。 | 未覆盖实际蓝牙配对。 |
+
+GitHub 本次查询显示 [#1025](https://github.com/Lakr233/vphone-cli/pull/1025) 已合并。上表五个 PR 均处于开放状态，均已结束草稿阶段，CI 通过，审阅记录为 0。Duo 的本地提交未推送。
+
+### 关键对照
+
+- **稀疏磁盘**　使用相同的 `BundleTransferTests` 对比 `57ed03c8` 和修复版。Zstd、XZ 各测试 16、32、48、64 KiB 四种空洞，每个合成盘含 256 个空洞。原实现的 8 组均在导入后分配完整逻辑长度，64 KiB 组从 4,112 KiB 增至 20,496 KiB。改为按文件偏移对齐到 4 KiB 后，8 组均保持 4,112 KiB。64 GiB 尾部空洞用例前后均为 20 KiB。测试日志有一条 `VPhoneProcessRunner` 线程优先级告警，未测量其性能影响。
+- **隔离机**　使用已安装的 `2.19.0-local.850b3674`（`57ed03c8`）单独创建 `cam57`，机型 `iPhone19,4`，iOS 27.1 `24A94425`，cloudOS 26.4 `23E5207q`，standard。创建日志中有一条 DFU 阶段的 `initproc failed to start` panic，原因未查明。创建流程最终 11 项通过。测试结束已正常关停，保留隔离库供复测。
+- **同版本双摄**　每轮核对前后摄像头发布和复制记录的 `generation`、`presentation_id`、帧号，核对 `camera.receipt` 的时间等于两路复制时间的较大值。中性帧后执行 `keep_last`。前三轮前后帧号分别为 2/2、4/4、6/6，序号分别为 8、16、24，各观察至少 5.05 秒，无变化。
+- **混合版本**　在有效呈现保持期间切换来宾版本，按运行中二进制摘要和能力列表核对版本。旧版仅支持 `vcam_receipt_v3`，同一所有者请求中性帧停流得到 `neutral stop requires dual-camera copy receipts`，原呈现和视频流保持。恢复 `57ed03c8` 并核对摘要后，帧号 2/2、序号 8 保持约 5.059 秒。
+- **应用回调**　在隔离机前台运行仓库的 `CameraQRProbe`。三轮各投递一个新码，收到匹配回调后切换至中性帧并停流。前后帧号分别为 7/7、12/12、14/14。依据来宾单调时钟，同一扫描会话的心跳在双路复制完成后分别持续 5.233、5.163、5.132 秒，三轮新增回调均为 0。最后复跑普通停流，帧号 16/16、序号 64 保持 5.053 秒。
+- **显示与触控**　用测试程序运行从新宿主代码提取的处理逻辑，经隔离机转发真实显示与触控 RPC。外屏 ID 1 的 PNG 为 1398 × 2034。内屏 ID 7 旋转 90°，原始图为 2007 × 2853，输出为 2853 × 2007，预览为 951 × 669。两屏均返回无损标记且与 `display.geometry` 一致。用内屏截图坐标 `(330, 1464)` 点击后，设置从 General 切换至 Accessibility。实际点击为一次交互检查，切屏和异常回包另由固定测试覆盖。
+- **撤销记录**　原 CLI 对无匹配项仍尝试读取不存在的缓存文件，5 组中该组失败。修复后无匹配的普通执行和 `--dry-run` 均保留原日志，另 4 组迁移及撤销顺序组合均通过。
+
+### 分支与文档
+
+| 对象 | 已核对的结果 | 下一步 |
+| --- | --- | --- |
+| `codex/signer-atomic-slice-upgrades`（`3912102c`） | 已复现长文件名与混合签名切片问题。修复后 `VPhoneSignTests` 4 个套件 40 项通过，Bundle 签名验证通过。 | 本地独立分支，待审阅。 |
+| `codex/launchpad-live-preflight`（`5851fb8c`） | 16 组测试、启动准入连续 50 轮、集成检查及构建通过。独立分支保留上游最低版本 2.16.0，Duo 为 2.18.0。 | 本地独立分支，待审阅。 |
+| Swift 测试服务器候选 | 基于 `41d8e2fa` 提取 Duo 的两个测试文件，`git apply --check --whitespace=error-all` 通过。隔离快照执行 `zsh VPhoneDaemon/Tests/run-methods-live-stub-tests.sh`，145 项通过。 | 仅生成本地差异文件，未改变上游 CI。 |
+| 四语手册 | 已同步截图与坐标说明，修订日文 cloudOS 选择说明。144 份文档路径、每语种 35 个侧栏项及 916 个本地链接目标通过检查。网站构建同步 367 页、9 张图片。 | `77a7c448` 后两页四语共 8 份文件待 Argon 人工增量审阅。未检查网页锚点或外链可达性。 |
+
+### 回归入口
+
+以下为 Duo 工作树内的复测命令。请将 OUT 设为独立的绝对输出目录，SOCKET 设为隔离机的 vphone.sock 路径。实时测试需要已构建的 Debug VPhoneCoreKit、隔离机套接字和空闲的虚拟摄像头。`--qr` 还要求前台运行已获虚拟摄像头权限的 `CameraQRProbe`。混合版本通过脚本第二参数指定旧版来宾二进制的 SHA-256，脚本本身不切换软件。元数据测试在沙箱内 24 项有 20 项失败，宿主运行同一命令 24 项全部通过，沙箱内失败原因未查明。
+
+```sh
+TEST_RUNNER_VPHONE_LARGE_SPARSE_TRANSFER=1 xcodebuild -project VPhoneKit/VPhoneKit.xcodeproj \
+  -scheme VPhoneArchiveKitTests -configuration Debug -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath .build/XcodeKit -disableAutomaticPackageResolution -skipPackageUpdates test
+zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-automation-tests.zsh
+make -C VPhoneGuestComponents test-vcam-copy-receipt
+make -C VPhoneGuestComponents test-camfix-metadata
+zsh VPhoneGuestComponents/Tests/CameraQRProbe/build.zsh "$OUT"
+zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-live.zsh "$SOCKET"
+zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-camera-live.zsh "$SOCKET" --qr
+zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-screenshot-tests.zsh
+xcodebuild -workspace VPhone.xcworkspace -configuration Debug -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath .build/XcodeBundle -disableAutomaticPackageResolution -skipPackageUpdates \
+  -scheme FirmwarePatcherTests -only-testing:FirmwarePatcherTests/DyldSharedCacheUndoLogTests \
+  -only-testing:FirmwarePatcherTests/DyldSharedCacheUndoWordsTests \
+  -only-testing:FirmwarePatcherTests/DyldSharedCacheOutdatedImplementationTests \
+  -only-testing:FirmwarePatcherTests/DyldSharedCacheBatchedPageRunTests test
+xcodebuild -workspace VPhone.xcworkspace -scheme VPhone -configuration Debug \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/XcodeBundle \
+  -disableAutomaticPackageResolution -skipPackageUpdates build
+swift Research/Integration/duo_m5_20261030/Regression/DSCUnmatchedRevert.swift \
+  .build/XcodeBundle/Build/Products/Debug/VPhone.bundle/Contents/MacOS/vphone-cli
+npm --prefix VPhoneWebsite run build
+```
+
+### 建议顺序
+
+1. [ ] 在新 Bundle 的 `host preflight` 通过的环境，直接启动隔离机。从实际宿主套接字复跑外屏、横向内屏、点击与滑动、双摄回执和二维码。再用循环视频检查停流。此前的 [RPC 验收](Research/Integration/duo_m5_20261030/AUTOPHONE_RPC_20261130.md) 和本次测试程序均不能替代新 Bundle 整机验收。
+2. [ ] 取得 `24A435` 原始 DSC 后，复跑依赖样本的测试，验证完整安装和两种撤销顺序。样本缺失时继续独立审阅签名器、Launchpad 与 Swift 测试服务器。
+3. [ ] 对外同步前完成人工增量审阅，核对 `72ae74d5`、`6d4757c6`、`bafb9693`、`8828d2b8` 中的设备或会话标识。未改写历史。按上游审阅结果逐项复核差异。自用范围内继续延后 Developer ID 签名与公证、物理 USB/DFU 恢复。
+
+## 2026-12-12 四语手册 Argon 审阅与修复（覆盖 `9ce049e0..77a7c448` 全部增量）
 
 - **审阅范围**：自 2026-12-06 签核基线（`9ce049e0`）以来的全部 16 份增量文件（`Documents/{en,zh,ja,ko}/{README,firmware/compatibility,launchpad/core-bundles,machines/bluetooth-hci}.md`），以及全库 144 份文件（36 页 × 4 语）的结构、侧边栏顺序与相对链接校验。
 - **检出并修复的缺陷（8 份文件）**：
