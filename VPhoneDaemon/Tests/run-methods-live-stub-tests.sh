@@ -37,11 +37,20 @@ stub_start() {
 stub_stop() { kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true; spid=; }
 # run_live [VAR=value ...]: runs the script against the stub; fills out, err, rc.
 run_live() {
-  env VPHONE_LIVE_BASE_URL=$base VPHONE_LIVE_TOKEN=$token VPHONE_LIVE_CATALOG=$work/cat.tsv TMPDIR=$tmpd "$@" \
+  env NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 VPHONE_LIVE_BASE_URL=$base VPHONE_LIVE_TOKEN=$token VPHONE_LIVE_CATALOG=$work/cat.tsv TMPDIR=$tmpd "$@" \
     zsh "$live" > "$work/out" 2> "$work/err" && rc=0 || rc=$?
 }
 # case_run <name> <scenario json> <env...>: starts the stub, runs, stops the stub.
 case_run() { case_name=$1; stub_start "$2"; shift 2; run_live "$@"; stub_stop; }
+
+# The fixture must not accept a request that uses the wrong HTTP method.
+case_name=wrong-http-method
+stub_start '{"m":{"result":{}}}'
+status_code=$(curl --noproxy '*' --max-time 3 -sS -o /dev/null -w '%{http_code}' -X GET \
+  -H "Authorization: Bearer $token" -d '{"method":"m"}' "$base/v1/rpc")
+[[ $status_code == 405 ]] && ok || bad "wrong HTTP method returned $status_code"
+calls_are ''
+stub_stop
 
 # --- single-reply mutations ---------------------------------------------------
 catalog_one() { printf '%s\tnever\t-\t-\t%s\tread\n' "$1" "$2" > "$work/cat.tsv"; }

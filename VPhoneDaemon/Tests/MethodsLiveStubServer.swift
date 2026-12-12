@@ -28,7 +28,12 @@ final class MethodsLiveStubServer: @unchecked Sendable {
             }
             let headerEnd = received.range(of: boundary)!.upperBound
             let header = String(decoding: received[..<headerEnd], as: UTF8.self)
-            let fields = header.components(separatedBy: "\r\n").dropFirst().compactMap { line -> (String, String)? in
+            let lines = header.components(separatedBy: "\r\n")
+            guard lines.first?.hasPrefix("POST ") == true else {
+                send(client, status: 405, body: Data("{}".utf8))
+                return
+            }
+            let fields = lines.dropFirst().compactMap { line -> (String, String)? in
                 guard let colon = line.firstIndex(of: ":") else { return nil }
                 return (line[..<colon].lowercased(), line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
             }
@@ -46,15 +51,7 @@ final class MethodsLiveStubServer: @unchecked Sendable {
             let body = received.subdata(in: headerEnd ..< headerEnd + length)
             let request = try JSONSerialization.jsonObject(with: body) as? [String: Any] ?? [:]
             let method = request["method"] as? String ?? ""
-            logLock.lock()
-            do {
-                let file = try FileHandle(forWritingTo: URL(fileURLWithPath: callLog))
-                defer { try? file.close() }
-                try file.seekToEnd()
-                try file.write(contentsOf: Data((method + "\n").utf8))
-                logLock.unlock()
-            } catch { logLock.unlock(); throw error }
-            guard let entry = nextEntry(for: method) else {
+            guard let entry = try recordAndSelectReply(for: method) else {
                 try sendJSON(client, status: 400, ["type": "response", "error": ["code": "unknown_method", "message": "Unknown method"]]); return
             }
             if entry["drop"] != nil { return }
@@ -70,9 +67,13 @@ final class MethodsLiveStubServer: @unchecked Sendable {
         } catch { send(client, status: 500, body: Data("{}".utf8)) }
     }
 
-    func nextEntry(for method: String) -> [String: Any]? {
+    func recordAndSelectReply(for method: String) throws -> [String: Any]? {
         logLock.lock()
         defer { logLock.unlock() }
+        let file = try FileHandle(forWritingTo: URL(fileURLWithPath: callLog))
+        defer { try? file.close() }
+        try file.seekToEnd()
+        try file.write(contentsOf: Data((method + "\n").utf8))
         guard let value = scenario[method] else { return nil }
         if let replies = value as? [[String: Any]] {
             guard !replies.isEmpty else { return nil }
