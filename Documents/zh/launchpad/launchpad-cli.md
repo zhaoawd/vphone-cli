@@ -160,12 +160,12 @@ Launchpad 从这次创建所用的 bundle 中读取该目录，拒绝没有任�
 
 `guest send` 的触摸坐标以**按当前界面方向显示的全分辨率截图**为准。旋转 90° 后，宽度和高度互换。无论以图形界面还是无界面模式启动，宿主机都会将点击和滑动坐标转换为固定面板的 HID 坐标。滑动沿用开始时的几何信息。如果截图期间几何信息或已验证的显示器标识发生变化，`t:screenshot` 会返回错误。
 
-`t:screenshot` 默认将 JPEG 文件保存到 Mac 桌面。可用 `path` 指定保存位置，或设置 `"save": false` 仅获取预览图和屏幕信息。`format` 支持 `"jpeg"`、`"jpg"` 和 `"png"`。省略此字段时，扩展名为 `.png` 的路径使用 PNG，其余路径使用 JPEG。JPEG 或 PNG 扩展名与指定格式冲突时，请求会返回错误。文件采用原子写入。
+`t:screenshot` 默认将 JPEG 文件存储到 Mac 桌面。可用 `path` 指定存储位置，或设置 `"save": false` 仅获取预览图和屏幕信息。`format` 支持 `"jpeg"`、`"jpg"` 和 `"png"`。省略此字段时，扩展名为 `.png` 的路径使用 PNG，其余路径使用 JPEG。JPEG 或 PNG 扩展名与指定格式冲突时，请求会返回错误。文件采用原子写入。
 
-`result.screen` 中的 `width` 和 `height` 表示原图的像素宽度和高度。将两者分别除以 `scale` 并向下取整，即可得到 JPEG 预览图的尺寸。验证显示器身份后，回复还包含 `display_id` 和 `point_scale`。后者表示客户机每个逻辑点对应的像素数。
+`result.screen` 中的 `width` 和 `height` 表示原图的像素宽度和高度。将两者分别除以 `scale` 并向下取整，即可得到 JPEG 预览图的尺寸。验证显示器身份后，`result.screen` 还包含 `display_id` 和 `point_scale`。后者表示客户机每个逻辑点对应的像素数。
 
-- **常规显示器。** 如果画面经过裁剪，或宿主机在截图前无法通过 `display.metrics` 和 `display.modes` 验证主显示器，回复会省略这两个字段。单屏画面未经旋转或裁剪时，直接从显示帧保存的 PNG 带有 `result.lossless: true`。画面经过旋转或裁剪、有多个显示器或无法获取显示帧时，宿主机将客户机的 JPEG 转为 PNG，并省略 `result.lossless`。
-- **Duo。** 截图和触摸输入均使用当前活动的内屏或外屏。宿主机必须能确认活动面板及其方向。它以 90° 为单位旋转 `display.capture_active` 的原始图像，使其与界面方向一致。用该图像保存 PNG 时，即使经过旋转，回复也包含 `result.lossless: true`。原生采集不可用时，可使用尺寸匹配的客户机 JPEG，此时回复省略 `result.lossless`。检测到面板切换或采集数据不一致时，请求会返回错误。
+- **常规显示器。** 如果画面经过裁剪，或宿主机在截图前无法通过 `display.metrics` 和 `display.modes` 验证主显示器，`result.screen` 会省略这两个字段。单屏画面未经旋转或裁剪时，直接从显示帧存储的 PNG 带有 `result.lossless: true`。画面经过旋转或裁剪、有多个显示器或无法获取显示帧时，宿主机将客户机的 JPEG 转为 PNG，并省略 `result.lossless`。
+- **Duo。** 截图和触摸输入均使用当前活动的内屏或外屏。宿主机必须能确认活动面板及其方向。它以 90° 为单位旋转 `display.capture_active` 的原始图像，使其与界面方向一致。用该图像存储 PNG 时，即使经过旋转，回复也包含 `result.lossless: true`。原生采集不可用时，可使用尺寸匹配的客户机 JPEG，此时回复省略 `result.lossless`。检测到面板切换或采集数据不一致时，请求会返回错误。
 
 要诊断旋转后坐标不匹配的问题，请读取几何信息：
 

@@ -162,9 +162,9 @@ Use the **full-resolution screenshot in the current interface orientation** for 
 
 By default, `t:screenshot` saves a JPEG on the Mac desktop. Set `path` to choose a destination or `"save": false` to get just the preview and screen information. `format` accepts `"jpeg"`, `"jpg"` or `"png"`. If omitted, a `.png` extension selects PNG and other paths use JPEG. A conflicting JPEG or PNG extension causes an error. Files are written atomically.
 
-`result.screen` gives the full image's `width` and `height` in pixels. Divide each by `scale` and round down for the JPEG preview size. A verified display also supplies `display_id` and `point_scale` (pixels per guest point).
+`result.screen` gives the full image's `width` and `height` in pixels. Divide each by `scale` and round down for the JPEG preview size. When the host verifies the display, `result.screen` also includes `display_id` and `point_scale` (pixels per guest point).
 
-- **Standard displays.** The host omits both fields for a cropped view or when it cannot verify the main display via `display.metrics` and `display.modes` before capture. A PNG saved directly from a single, unrotated, uncropped display frame has `result.lossless: true`. If the view is rotated or cropped, multiple displays are present, or the frame is unavailable, the host converts the guest JPEG to PNG and omits `result.lossless`.
+- **Standard displays.** If the view is cropped or the host cannot verify the main display via `display.metrics` and `display.modes` before capture, `result.screen` omits both fields. A PNG saved directly from a single, unrotated, uncropped display frame has `result.lossless: true`. If the view is rotated or cropped, multiple displays are present, or the frame is unavailable, the host converts the guest JPEG to PNG and omits `result.lossless`.
 - **Duo.** Screenshots and touch input use the active inner or outer display. The host requires a verified panel and orientation. It rotates the native `display.capture_active` image in 90° increments to match the interface. A PNG saved from this image has `result.lossless: true` even after rotation. If native capture is unavailable, a matching guest JPEG can supply the image without `result.lossless`. A detected panel switch or inconsistent capture data causes an error.
 
 To diagnose rotated coordinate mismatches, read the geometry:

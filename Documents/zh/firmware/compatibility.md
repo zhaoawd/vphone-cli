@@ -32,7 +32,7 @@ vphone-cli fw catalog
 
 ### 使用哪个 cloudOS
 
-请按设备和系统版本选择 `vphone-cli fw catalog` 的 `recommended cloudOS` 列所列的版本。cloudOS 26.4 beta（`26.4-23E5207q`）是包含 `vphone600ap` 的最新 cloudOS，客户机的内核、SEP 和设备树都来自这一身份，而且除了 `vphone-cli` 之外不需要任何其他东西。目录将 iPhone17,3 的 iOS 27.0、27.0.1 和 27.2 版本与 cloudOS 27.2（`27.2-24B115`）配对，因为 iOS 27 会写入 SplashBoard 快照等 decmpfs `type 16`（LZ4）文件，而 26.4 内核无法打开它们（返回 `EIO`）。基于 26.4 内核创建的客户机必须重建才能读取这些文件。
+请按设备和系统版本选择 `vphone-cli fw catalog` 的 `recommended cloudOS` 列给出的版本。cloudOS 26.4 beta（`26.4-23E5207q`）是包含 `vphone600ap` 的最新 cloudOS，客户机的内核、SEP 和设备树都来自这一身份，而且除了 `vphone-cli` 之外不需要任何其他东西。目录将 iPhone17,3 的 iOS 27.0、27.0.1 和 27.2 版本与 cloudOS 27.2（`27.2-24B115`）配对，因为 iOS 27 会写入 SplashBoard 快照等 decmpfs `type 16`（LZ4）文件，而 26.4 内核无法打开它们（返回 `EIO`）。基于 26.4 内核创建的客户机必须重建才能读取这些文件。
 
 之后的所有 cloudOS（2026-10-03 核查）都只列出 PCC 主板和 `vresearch101ap`：`SupportedProductTypes` 中已没有 `iPhone99,11`，也没有 `kernelcache.*.vphone600`、`sep-firmware.vphone600` 或 `DeviceTree.vphone600ap`。在这类 cloudOS 上由研究主板代替（Research Board 补丁集）：
 
