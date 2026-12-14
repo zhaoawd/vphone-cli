@@ -29,6 +29,9 @@ private func resetSemanticInput() {
     SemanticInputWitness.truncated = false
     SemanticInputWitness.queriedWidths = []
     SemanticInputWitness.afterQuery = nil
+    IcliAXWitness.displayHitReply = nil
+    IcliAXWitness.afterDisplayHit = nil
+    IcliAXWitness.displayHitCalls = []
 }
 
 private func changeMonitor(_ changes: [String: Any]) {
@@ -212,33 +215,135 @@ private func homeScreenQueryTest() throws {
         precondition(PointInputWitness.points.isEmpty)
     }
 
-    // ui.element_at: one wrapper call with the verified pid; out-of-screen refused before it.
+    // ui.element_at: display-scoped hit test against the active monitor (951x669, display 7) and verified pid.
     resetHomeScreen()
-    let hit = try GuestAPI.executeInterface(.uiElementAt, ["x": 500, "y": 300])
-    precondition((hit["element"] as! [String: Any])["label"] as? String == "Settings" && hit["x"] as? Int == 900)
-    precondition(IcliAXWitness.pointCalls.count == 1 && IcliAXWitness.pointCalls[0].pid == 99
-        && IcliAXWitness.pointCalls[0].x == 500 && IcliAXWitness.pointCalls[0].y == 300)
-    for point in [[-1, 10], [10, -1], [678, 10], [10, 466]] {
+    changeMonitor(["display_id": 7])
+    let hit = try GuestAPI.executeInterface(.uiElementAt, ["x": 900, "y": 300])
+    precondition((hit["element"] as! [String: Any])["label"] as? String == "Settings"
+        && hit["pid"] as? Int == 99 && hit["x"] as? Double == 900)
+    precondition(IcliAXWitness.displayHitCalls.count == 1 && IcliAXWitness.displayHitCalls[0].pid == 99
+        && IcliAXWitness.displayHitCalls[0].displayID == 7
+        && IcliAXWitness.displayHitCalls[0].x == 900 && IcliAXWitness.displayHitCalls[0].y == 300
+        && IcliAXWitness.displayHitCalls[0].width == 669 && IcliAXWitness.displayHitCalls[0].height == 951
+        && IcliAXWitness.displayHitCalls[0].degrees == 90 && IcliAXWitness.displayHitCalls[0].fixedSpace == true)
+    for point in [[-1, 10], [10, -1], [951, 10], [10, 669]] {
         precondition(failureMessage { _ = try GuestAPI.executeInterface(.uiElementAt, ["x": point[0], "y": point[1]]) }
             == "coordinates must be finite points inside the screen")
     }
-    precondition(IcliAXWitness.pointCalls.count == 1)
+    precondition(IcliAXWitness.displayHitCalls.count == 1)
+    IcliAXWitness.displayHitReply = ["error": "no element"]
+    precondition(failureMessage { _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 5, "y": 5]) } == "no element")
+
+    // Display or foreground changes mid-hit fail confirmation.
+    resetHomeScreen()
+    changeMonitor(["display_id": 7])
+    IcliAXWitness.afterDisplayHit = { changeMonitor(["display_id": 1]) }
+    rejects { _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 5, "y": 5]) }
+
+    // Foreground application on display 7 uses the same display-scoped path in window space.
+    resetSemanticInput()
+    changeMonitor(["display_id": 7])
+    let appHit = try GuestAPI.executeInterface(.uiElementAt, ["x": 900, "y": 300])
+    precondition(appHit["pid"] as? Int == 42 && IcliAXWitness.displayHitCalls.count == 1
+        && IcliAXWitness.displayHitCalls[0].displayID == 7 && IcliAXWitness.displayHitCalls[0].fixedSpace == false)
+
+    // Primary-display fallback when display-scoped hit testing is absent on display 1.
+    resetHomeScreen()
+    changeMonitor(["display_id": 1])
+    IcliAXWitness.displayHitReply = ["fallback": true]
+    _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 500, "y": 300])
+    precondition(IcliAXWitness.pointCalls.count == 1 && IcliAXWitness.pointCalls[0].pid == 99)
     for json: String? in [nil, "garbage", "[1]"] {
         IcliAXWitness.elementAtJSON = json
         precondition(failureMessage { _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 5, "y": 5]) } == "invalid AX response")
     }
     IcliAXWitness.elementAtJSON = #"{"error":"no element"}"#
     precondition(failureMessage { _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 5, "y": 5]) } == "no element")
-    // An app in front keeps IcliKit's query.
     resetSemanticInput()
+    changeMonitor(["display_id": 1])
+    IcliAXWitness.displayHitReply = ["fallback": true]
     _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 500, "y": 300])
-    precondition(IcliAXWitness.pointCalls.count == 5)
+    precondition(IcliAXWitness.pointCalls.count == 5 && SemanticInputWitness.queriedWidths == [951]
+        && !icli_interface_geometry_current(nil))
+    changeMonitor(["display_id": 7])
+    rejects { _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 500, "y": 300]) }
+    precondition(SemanticInputWitness.queriedWidths == [951] && !icli_interface_geometry_current(nil))
+}
+
+private func primaryDisplayHitTests() throws {
+    let pixels = ["x": 0, "y": 0, "width": 1398, "height": 2034]
+    let panel: [String: Any] = ["displayId": 1, "bounds": pixels]
+    let wireless: [String: Any] = ["displayId": 2, "displayType": 2, "empty_bounds": true]
+    let second: [String: Any] = ["displayId": 7, "bounds": pixels]
+    let point = ["x": 500, "y": 300]
+
+    // The same foreground scene and point on a single panel and on each
+    // Duo panel. The cover and the single display both report display 1.
     resetSemanticInput()
+    LayoutWitness.layout["cadisplays"] = [panel]
+    _ = try GuestAPI.executeInterface(.uiElementAt, point)
+    precondition(SemanticInputWitness.queriedWidths == [678] && IcliAXWitness.displayHitCalls.isEmpty)
+    LayoutWitness.layout["cadisplays"] = [panel, second]
+    for displayID in [1, 7] {
+        changeMonitor(["display_id": displayID])
+        let hit = try GuestAPI.executeInterface(.uiElementAt, point)
+        precondition(hit["pid"] as? Int == 42)
+    }
+    precondition(IcliAXWitness.displayHitCalls.map(\.displayID) == [1, 7]
+        && IcliAXWitness.displayHitCalls.allSatisfy { $0.x == 500 && $0.y == 300 }
+        && SemanticInputWitness.queriedWidths == [678])
+
+    resetSemanticInput()
+    LayoutWitness.layout["cadisplays"] = [panel, wireless]
+    let monitor = (LayoutWitness.layout["monitors"] as! [[String: Any]])[0]
+    let scenes = monitor["application_scenes"] as! [[String: Any]]
+    changeMonitor(["application_scenes": scenes + scenes])
+    // A primary-display point query never required a unique app scene. Keep
+    // Icli's own 678-point coordinates even when FrontBoard reports 951.
+    let hit = try GuestAPI.executeInterface(.uiElementAt, point)
+    precondition(hit["pid"] == nil && hit["x"] as? Double == 500)
+    precondition(SemanticInputWitness.queriedWidths == [678] && IcliAXWitness.displayHitCalls.isEmpty)
+    rejects { _ = try GuestAPI.executeInterface(.uiTree, [:]) }
+    rejects { _ = try GuestAPI.executeInterface(.uiTapElement, ["identifier": "reader-controls"]) }
+    precondition(PointInputWitness.points.isEmpty)
+
+    // Display 1 can also be the cover of a folded phone. An incomplete
+    // inventory or a second integrated panel cannot justify this fallback.
+    for displays in [[], [second], [panel, second], [panel, ["displayId": 7, "empty_bounds": true]],
+                     [panel] + Array(repeating: wireless, count: 15)] {
+        LayoutWitness.layout["cadisplays"] = displays
+        rejects { _ = try GuestAPI.executeInterface(.uiElementAt, point) }
+    }
+    LayoutWitness.layout["cadisplays"] = [panel]
+    changeMonitor(["display_id": 7])
+    rejects { _ = try GuestAPI.executeInterface(.uiElementAt, point) }
+    precondition(SemanticInputWitness.queriedWidths == [678] && IcliAXWitness.displayHitCalls.isEmpty)
+
+    resetSemanticInput()
+    LayoutWitness.layout = unorientedLayout()
+    LayoutWitness.layout["cadisplays"] = [panel]
+    _ = try GuestAPI.executeInterface(.uiElementAt, point)
+    precondition(SemanticInputWitness.queriedWidths == [678] && !icli_interface_geometry_current(nil))
+    SemanticInputWitness.afterQuery = { LayoutWitness.layout["cadisplays"] = [panel, second] }
+    rejects { _ = try GuestAPI.executeInterface(.uiElementAt, point) }
+    LayoutWitness.layout["cadisplays"] = [panel]
+    SemanticInputWitness.afterQuery = { SemanticInputWitness.apps[0]["pid"] = 43 }
+    rejects { _ = try GuestAPI.executeInterface(.uiElementAt, point) }
+
+    resetHomeScreen()
+    LayoutWitness.layout["cadisplays"] = [panel]
+    changeMonitor(["elements_available": false])
+    _ = try GuestAPI.executeInterface(.uiElementAt, point)
+    precondition(IcliAXWitness.pointCalls.count == 1 && IcliAXWitness.pointCalls[0].pid == 99)
+    rejects { _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 678, "y": 10]) }
+    precondition(IcliAXWitness.pointCalls.count == 1 && IcliAXWitness.displayHitCalls.isEmpty)
 }
 
 func semanticGeometryTests() throws {
     try homeScreenQueryTest()
+    try primaryDisplayHitTests()
     resetSemanticInput()
+    changeMonitor(["display_id": 7])
     // Real guest dispatch, pinned Icli scope and C conversion. The screenshot
     // fallback is 678x466, but AX points belong to the active 951x669 display.
     let result = try GuestMethodArea.dispatch([.make(InterfaceMethod.self, GuestAPI.executeInterface)],
@@ -267,9 +372,10 @@ func semanticGeometryTests() throws {
     _ = try GuestAPI.executeInterface(.uiWaitGone, ["identifier": "absent", "timeout_ms": 0])
     precondition(SemanticInputWitness.queriedWidths.allSatisfy { $0 == 951 })
     let observations = LayoutWitness.semanticReads
-    _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 500, "y": 300])
-    precondition(LayoutWitness.semanticReads == observations && SemanticInputWitness.queriedWidths.last == 678,
-                 "point hit testing changed its existing coordinate contract")
+    let innerHit = try GuestAPI.executeInterface(.uiElementAt, ["x": 900, "y": 300])
+    precondition(LayoutWitness.semanticReads == observations + 2
+        && innerHit["pid"] as? Int == 42 && !icli_interface_geometry_current(nil),
+                 "point hit testing did not bind to and confirm the active semantic display")
 
     resetSemanticInput()
     SemanticInputWitness.axPID = 43

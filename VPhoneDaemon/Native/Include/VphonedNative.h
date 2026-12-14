@@ -298,6 +298,12 @@ NSDictionary * _Null_unspecified vp_ax_hierarchy(int pid, int maxElements, int m
 NSString * _Nullable vp_icli_ax_elements(int pid, int maxElements);
 NSString * _Nullable vp_icli_ax_element_at(int pid, double x, double y);
 
+/// Display-scoped accessibility hit test at oriented interface coordinates `(x, y)` on `displayID`.
+/// `width` and `height` are upright reference point dimensions. SpringBoard reports AX frames
+/// in fixed display space, so its caller sets `fixedSpace`.
+NSDictionary<NSString *, id> * _Nonnull vp_ax_display_element_at(
+    int pid, unsigned int displayID, double x, double y, double width, double height, int degrees, bool fixedSpace);
+
 /// Resolves one element of `pid`'s accessibility tree by `selector` (text, identifier, role,
 /// match, index, path) and performs `operation` (op: attributes, action, focus, set_value).
 /// Returns the result, or `{error, message, count?}` with error one of not_found, ambiguous,

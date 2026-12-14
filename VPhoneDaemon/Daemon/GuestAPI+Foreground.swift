@@ -48,7 +48,7 @@ extension GuestAPI {
     private static func springboardPID() throws -> Int {
         let rows = (try? listProcesses(filter: "SpringBoard"))?["processes"] as? [[String: Any]] ?? []
         let matches = rows.filter { $0["executable"] as? String == springboardExecutable }
-        guard matches.count == 1, let pid = matches[0]["pid"] as? Int, pid > 1 else {
+        guard matches.count == 1, let pid = foregroundPID(matches[0]["pid"]) else {
             throw IcliError.unavailable(uniqueProcess)
         }
         return pid
@@ -59,10 +59,16 @@ extension GuestAPI {
             throw IcliError.unavailable("Cannot verify the foreground application for accessibility input")
         }
         let matches = apps.filter { $0["bundle_id"] as? String == bundle }
-        guard matches.count == 1, let number = matches[0]["pid"] as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
+        guard matches.count == 1, let pid = foregroundPID(matches[0]["pid"]) else {
+            throw IcliError.unavailable(uniqueProcess)
+        }
+        return pid
+    }
+
+    private static func foregroundPID(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
               let pid = Int(exactly: number.doubleValue), pid > 1, pid <= Int(Int32.max)
-        else { throw IcliError.unavailable(uniqueProcess) }
+        else { return nil }
         return pid
     }
 

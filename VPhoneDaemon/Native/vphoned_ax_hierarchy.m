@@ -169,7 +169,7 @@ VPAxFunctions vp_ax_load_functions(void) {
 #define LOAD(M,N) f.M=(typeof(f.M))(ax?dlsym(ax,N):NULL)
  LOAD(createApp,"_AXUIElementCreateAppElementWithPid");LOAD(copy,"AXUIElementCopyAttributeValue");
  LOAD(setTimeout,"AXUIElementSetMessagingTimeout");LOAD(elementTypeID,"AXUIElementGetTypeID");
- LOAD(valueTypeID,"AXValueGetTypeID");LOAD(getValue,"AXValueGetValue");
+ LOAD(valueTypeID,"AXValueGetTypeID");LOAD(getValue,"AXValueGetValue");LOAD(getPid,"AXUIElementGetPid");
 #undef LOAD
  return f;
 }

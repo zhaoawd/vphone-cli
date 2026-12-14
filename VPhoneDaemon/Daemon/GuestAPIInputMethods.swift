@@ -118,6 +118,7 @@ enum InterfaceMethod: String, GuestMethod {
         case .uiElementAt: MethodSpec(.required("x", .number, "Screen x in points, inside the screen", min: 0), .required("y", .number, "Screen y in points, inside the screen", min: 0),
                                            summary: "Return the accessibility element at a screen point.", result: [.optional("element", .object),
                                                .hidden("error", .string),
+                                               .optional("pid", .integer),
                                                .optional("source", .string),
                                                .optional("x", .number),
                                                .optional("y", .number)])

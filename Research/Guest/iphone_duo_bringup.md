@@ -5744,16 +5744,39 @@ default-main display is the sole panel with usable bounds. Dormant wireless
 outputs (CADisplay type 2) with verified zero bounds do not count. An
 unreadable or capped display inventory, a second panel, or mismatched frames
 prevents this fallback. Explicit point input retains its existing
-unknown-orientation fallback. Point hit testing (`ui.element_at`), capture,
-OCR, normalized input and the opt-in nested diagnostic tree keep their
-existing coordinate contracts. Icli's point hit test does not return the
-queried PID, so it cannot provide the ownership check required for this binding.
+unknown-orientation fallback. Capture, OCR, normalized input and the opt-in
+nested diagnostic tree keep their existing coordinate contracts.
+
+For `ui.element_at`, a single primary display keeps Icli's point query and
+coordinate space even if FrontBoard reports multiple app scenes or no
+orientation. The default-main monitor and the sole panel in a complete
+CADisplay inventory must both report display 1. The handler checks the
+foreground process and display again after the query. A folded Duo can also
+report display 1 while the other integrated panel is unlit.
+
+Otherwise `ui.element_at` binds the query to `SemanticGeometry` and passes the
+active display ID to `+[AXUIElement uiElementAtCoordinate:displayId:]`. For a
+nonempty hit, the native handler calls `AXUIElementGetPid` once and compares
+the result with the verified foreground PID. Swift then takes a fresh
+snapshot to confirm the foreground process, scene and display. If the class
+method is missing, a bound query on display 1 can use Icli with that
+geometry. A query on any other display never falls back to display 1.
+
+To compare `ui.element_at` on a Duo guest, run the baseline and candidate
+daemons on the same OS build. For each daemon, open the same Settings page
+on each panel. Record the active `display_id`, orientation and foreground
+process. Choose one point inside both panels where the visible controls
+differ. Use the same `x` and `y` in screen points for all four queries.
+Compare each returned label or identifier with the control at that point
+on the active panel. Record any error and check the returned `pid`, when
+present, against that run's foreground process.
 
 `VPhoneDaemon/Tests/run-point-geometry-tests.sh --icli <pinned-checkout>`
 compiles the real handlers, pinned Icli selector functions and C coordinate
 conversion with AX/HID boundary fixtures. It covers the wrong-tap regression,
 right-edge selection, single-panel orientation 0, ownership changes,
-ambiguous scenes, and fresh geometry between wait polls. Running it with
+ambiguous scenes, display changes during a point query, and fresh geometry
+between wait polls. Running it with
 `--input-source` set to the previous handler fails the (587, 48) conversion
 assertion. The native admission test also exercises both layout entry points
 sharing one bounded admission slot.
