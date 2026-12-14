@@ -1,4 +1,68 @@
-# visionOS 26.4 native UI bring-up
+# visionOS native UI bring-up
+
+## visionOS 27.2.1 on cloudOS 27.2
+
+The tested guest uses the `RealityDevice14,1` restore IPSW for visionOS 27.2.1
+(`24N124`) and the cloudOS 27.2 IPSW (`24B115`). The `27.2_24B119` kernelcache
+recipe supplies the virtual hardware kexts and the GPU driver comes from a
+temporary restore of `24B115`. On the Mac mini M6 running macOS 27.0, this
+pairing reached the native Home View and Settings About after an ordinary
+cold boot. Mouse clicks opened Settings and switched through Home View to
+Safari, which loaded `apple.com`. The host window reported 60 fps when those
+views settled, with brief dips during app launches.
+
+![Native visionOS 27.2.1 Home View after cold boot](Assets/visionos-27.2.1-home.png)
+
+Automated mouse-wheel input did not move the Safari page in this check.
+
+Build and install the core bundle with these selections, then set
+`visionos_ipsw` and `cloudos_ipsw` to the two local IPSW paths. With an
+unmodified Launchpad 2.18.0, use the following command and set
+`visionos_bundle` to the installed local core bundle version.
+
+```sh
+vphone-launchpad-cli vm create VisionPro-27.2.1 --bundle "$visionos_bundle" \
+  --device RealityDevice14,1 --preset visionos --no-template --slim off \
+  --iphone-source "$visionos_ipsw" --cloudos-source "$cloudos_ipsw" \
+  --cpu 4 --memory 6144 \
+  --allow preboot-exp-visionos_virtual_product \
+  --allow system-launchd-exp-visionos_uxm_ipc \
+  --allow system-launchd-exp-visionos_hmd_properties_ipc \
+  --allow system-launchd-exp-visionos_hmd_presentable_ipc \
+  --allow system-launchd-exp-visionos_hmd_system_setter_ipc \
+  --allow system-datamigrator-exp-visionos_windowless_progress
+```
+
+Let the native migrator finish and check `setup.status` for
+`data_migration_done: true`. In the tested VM, the mobile preference
+`com.apple.userexperiencemanagerd/PluginDenyList` included
+`RealityCameraUXMPlugin.plugin`, and `com.apple.purplebuddy/ForceNoBuddy` was
+`true`. Both keys were originally absent. Use the guest settings API to read
+each original value first. When trying the experiment, preserve other array
+entries. Restore the original values or remove keys that were originally
+absent to undo it. Restart the VM after applying the preferences.
+
+The matching cloudOS 27.2 guest had an active host framebuffer. The 26.4
+donor also booted 24N124 and completed native data migration with the
+windowless selection, but the host display API returned no frame in that
+configuration. The desktop procedure above uses the 27.2 donor.
+
+Use the host window or the host display API to validate output. The guest
+screenshot RPC can show the empty iPad compatibility surface while the native
+visionOS desktop is visible in the host window.
+
+### Duo M5 Pro verification (2026-12-05)
+
+Launchpad reads a local guest IPSW's identity from its `BuildManifest.plist`,
+including when the file was renamed, and labels `RealityDevice14,1` as
+**Apple Vision Pro** with its visionOS version and build. On 2026-12-05, Duo
+branch build `1bddd251` (`2.19.0-local.73013af7`) independently completed this
+cold-boot pairing on Apple M5 Pro (`vp272-986`), verifying native Home View,
+Settings › General › About (`visionOS 27.2.1`), and Safari loading `apple.com`
+via the host framebuffer capture. See
+[the Duo 2026-12-05 acceptance record](../Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#986-vision-pro-272-受限显示-ipclaunchpad-截断修复与原生桌面整机验收).
+
+## visionOS 26.4
 
 Experimental pairing: RealityDevice14,1 / N301AP, visionOS 26.4 (23O247),
 with the cloudOS/PCC 26.4 research kernel and boot chain. The guest retains
@@ -14,62 +78,6 @@ by the [frame-pacing follow-up](visionos_frame_pacing.md).
 [Demonstration](https://x.com/onyxaxisowo/status/2118615639074263175)
 
 ![Native Home](Assets/visionos-26.4-home.png)
-
-## Upstream visionOS 27.2.1 cold boot
-
-Upstream PR #986 recorded a cold boot of RealityDevice14,1 on visionOS 27.2.1 (24N124) and cloudOS 27.2 (24B115). On a Mac mini M6 with macOS 27.0, clicks opened Settings and Safari, and Safari loaded apple.com. The settled window reported 60 fps. Automated wheel input did not scroll Safari. This screenshot comes from that upstream run. The corresponding cold boot remains unverified on Duo.
-
-The upstream comparison used the same visionOS build with two cloudOS donors.
-With the 26.4 donor the guest completed data migration, but the host display API
-returned no frame. With the 27.2 donor the host framebuffer showed the native
-desktop. To check a Duo run, record the donor build and inspect the host window
-or host display capture. The guest screenshot RPC can return the empty iPad
-compatibility surface while the native desktop is visible on the host.
-
-![Upstream native Home View after cold boot on visionOS 27.2.1](Assets/visionos-27.2.1-home.png)
-
-### Firmware selection in Duo Launchpad 2.19
-
-The bundled `vphone-cli fw catalog --json` has no pairing for
-`RealityDevice14,1`. When preparing this configuration, supply both local
-sources. The guest IPSW is visionOS 27.2.1 (24N124) for `RealityDevice14,1`
-and the donor IPSW is cloudOS 27.2 (24B115). Launchpad reads a local guest's
-identity from its `BuildManifest.plist`, including when the file was renamed.
-The IPSW cache labels the guest **Apple Vision Pro** and shows its visionOS
-version and build.
-
-In the 2.19 CLI, these sources correspond to `--iphone-source` and
-`--cloudos-source`. Selecting `--device RealityDevice14,1` defaults to the
-`visionos` preset and a standalone restore. Omit slimming switches. In
-particular, the explicit `--slim off` used in the upstream Launchpad 2.18
-example is rejected here. With Launchpad 2.19 and a local bundle carrying the
-27.2 display-service selections, the reproducible creation command is:
-
-```sh
-vphone-launchpad-cli vm create VisionPro-27.2.1 --bundle "$visionos_bundle" \
-  --device RealityDevice14,1 --preset visionos --no-template \
-  --iphone-source "$visionos_ipsw" --cloudos-source "$cloudos_ipsw" \
-  --cpu 4 --memory 6144 \
-  --allow preboot-exp-visionos_virtual_product \
-  --allow system-launchd-exp-visionos_uxm_ipc \
-  --allow system-launchd-exp-visionos_hmd_properties_ipc \
-  --allow system-launchd-exp-visionos_hmd_presentable_ipc \
-  --allow system-launchd-exp-visionos_hmd_system_setter_ipc \
-  --allow system-datamigrator-exp-visionos_windowless_progress
-```
-
-Let the native migrator finish and check `setup.status` for
-`data_migration_done: true`. In the upstream tested VM, the mobile preference
-`com.apple.userexperiencemanagerd/PluginDenyList` included
-`RealityCameraUXMPlugin.plugin`, and `com.apple.purplebuddy/ForceNoBuddy` was
-`true` (both keys were originally absent; read original values via the guest
-settings API first and preserve unrelated array entries, then restart the VM).
-Firmware recognition and option selection can be checked independently of a
-restore. On 2026-12-05, Duo branch build `1bddd251` (`2.19.0-local.73013af7`)
-independently completed this cold-boot pairing on Apple M5 Pro (`vp272-986`),
-verifying native Home View, Settings › General › About (`visionOS 27.2.1`),
-and Safari loading `apple.com` via the host framebuffer capture. See
-[the Duo 2026-12-05 acceptance record](../Integration/duo_m5_20261030/SYNC_AND_ACCEPTANCE_20261130.md#986-vision-pro-272-受限显示-ipclaunchpad-截断修复与原生桌面整机验收).
 
 ## Verified checkpoint
 
