@@ -1213,6 +1213,14 @@ The [optional guest SOCKS5 add-on](../Addons/SOCKS5/README.md) applies its UDP a
 > log; it does not rewrite cache contents. See the
 > [Duo reproduction and validation](Integration/duo_m5_20261030/UPSTREAM_DISPLAY_SYNC_20261104.md#x1-回滚与恢复树发布验证2026-11-04).
 
+> **X1 undo ownership on shared pages.** A difference from an old page
+> snapshot can also come from another patch. During conversion and before
+> reverting any patch, the CLI removes an X1 word if another patch recorded
+> the same original at the same virtual address, chunk and file offset.
+> This also repairs previously converted word logs while the other record
+> is still available. Reverting that other patch first removes the evidence
+> needed for repair, so the CLI checks ownership before removing records.
+
 > **ARM64E_X1 plan cache and batched page runs (2026-11-23):** the two X1
 > cache patches write the same bytes; how long they take changed. Measured on
 > the pristine iPhone19,4 27.2 (24B91020) SystemOS cache on an M5 Pro under a
