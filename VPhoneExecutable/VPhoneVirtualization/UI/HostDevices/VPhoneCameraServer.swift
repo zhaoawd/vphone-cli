@@ -118,6 +118,10 @@ final class VPhoneCameraServer {
     private var presentationProducer: (any VPhoneFrameProducer)?
     private var presentationKind: SourceKind = .off
     private var timer: DispatchSourceTimer?
+    private var leaseTimer: DispatchSourceTimer?
+    private var leaseTTLMs: Int?
+    private var leaseDeadlineUptime: TimeInterval?
+    private var leaseExpired = false
     /// Keeps App Nap from throttling the frame timer while the VM window is
     /// in the background.
     private var streamingActivity: NSObjectProtocol?
@@ -302,14 +306,16 @@ final class VPhoneCameraServer {
                                  generation: generation, role: role, fps: fps)
     }
 
-    func presentNeutral(generation: String, fps: Double) -> Bool {
+    func presentNeutral(generation: String, fps: Double, preserveLeaseExpired: Bool = false) -> Bool {
         beginPresentation(VPhoneNeutralFrameProducer(width: Self.defaultWidth, height: Self.defaultHeight),
-                          sourceKind: .image, generation: generation, role: "neutral", fps: fps)
+                          sourceKind: .image, generation: generation, role: "neutral", fps: fps,
+                          preserveLeaseExpired: preserveLeaseExpired)
     }
 
     private func beginPresentation(_ producer: any VPhoneFrameProducer,
                                    sourceKind: SourceKind,
-                                   generation: String, role: String, fps: Double) -> Bool {
+                                   generation: String, role: String, fps: Double,
+                                   preserveLeaseExpired: Bool = false) -> Bool {
         guard isConnected else { return false }
         stopStreaming()
         do {
@@ -323,12 +329,53 @@ final class VPhoneCameraServer {
         currentGeneration = generation
         presentationID = UUID().uuidString
         currentRole = role
+        if !preserveLeaseExpired { leaseExpired = false }
         if role == "qr" { mayRetainQR = true }
         self.fps = min(30.0, max(1.0, fps))
         wireFrameIndex = 0
         scheduleStreamingTimer(interval: 1.0 / self.fps)
         print("[camera] present gen=\(generation) role=\(role) fps=\(self.fps)")
         return isConnected
+    }
+
+    /// Arm or renew a host-side lease watchdog for the active presentation. When
+    /// the deadline elapses without renewal or stop, clears the lease and invokes
+    /// `onExpire` on the main actor so QR presentations downgrade to neutral and
+    /// release `.latencyCritical` streaming activity even if the client died.
+    @discardableResult
+    func armLease(
+        generation: String,
+        presentationID: String,
+        ttlMs: Int,
+        onExpire: @escaping @MainActor (_ generation: String, _ presentationID: String) -> Void,
+    ) -> Bool {
+        guard timer != nil, currentGeneration == generation, self.presentationID == presentationID, ttlMs > 0 else {
+            return false
+        }
+        clearLease()
+        leaseTTLMs = ttlMs
+        leaseDeadlineUptime = ProcessInfo.processInfo.systemUptime + Double(ttlMs) / 1000.0
+        leaseExpired = false
+        let watchdog = DispatchSource.makeTimerSource(queue: .main)
+        watchdog.schedule(deadline: .now() + .milliseconds(ttlMs), leeway: .milliseconds(5))
+        watchdog.setEventHandler { [weak self] in
+            guard let self else { return }
+            guard self.currentGeneration == generation, self.presentationID == presentationID else { return }
+            self.clearLease()
+            self.leaseExpired = true
+            print("[camera] lease expired gen=\(generation) presentation=\(presentationID)")
+            onExpire(generation, presentationID)
+        }
+        leaseTimer = watchdog
+        watchdog.resume()
+        return true
+    }
+
+    private func clearLease() {
+        leaseTimer?.cancel()
+        leaseTimer = nil
+        leaseTTLMs = nil
+        leaseDeadlineUptime = nil
     }
 
     /// Stop host production only if `generation` owns the source. The guest
@@ -360,7 +407,7 @@ final class VPhoneCameraServer {
     /// half is added by the host-control layer from the guest `camera.receipt` reply.
     func hostStatus(generation: String) -> [String: Any] {
         let kind = activeSourceKind
-        return [
+        var status: [String: Any] = [
             "source": kind.rawValue,
             "role": kind == .off && mayRetainQR ? "qr" : currentRole,
             "generation": currentGeneration,
@@ -372,7 +419,16 @@ final class VPhoneCameraServer {
             "host_scheduled_frame_index": Int(wireFrameIndex),
             "host_frame_index_semantics": "scheduled_tick",
             "matches_requested": currentGeneration == generation,
+            "lease_active": leaseDeadlineUptime != nil,
+            "lease_expired": leaseExpired,
         ]
+        if let ttl = leaseTTLMs {
+            status["lease_ttl_ms"] = ttl
+        }
+        if let deadline = leaseDeadlineUptime {
+            status["lease_remaining_ms"] = max(0, Int(((deadline - ProcessInfo.processInfo.systemUptime) * 1000.0).rounded()))
+        }
+        return status
     }
 
     func confirmCopied(generation: String, presentationID: String) {
@@ -475,6 +531,7 @@ final class VPhoneCameraServer {
     }
 
     func stopStreaming() {
+        clearLease()
         fence.invalidate()
         presentationProducer?.stop()
         presentationProducer = nil

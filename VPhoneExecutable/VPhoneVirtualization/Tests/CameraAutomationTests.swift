@@ -165,9 +165,39 @@ private final class PausedFrameProducer: VPhoneFrameProducer {
         control.replaceDuringRead = true
         let replaced = await automation.handle("camera_present", present)
         precondition(replaced["ok"] as? Bool == false && replaced["transport_receipt"] == nil)
+
+        // Lease watchdog: invalid TTLs rejected without disturbing active stream.
+        for badTTL: Any in [true, "1000", 50, 0, 3_600_001, 150.5] {
+            var badPresent = present
+            badPresent["lease_ttl_ms"] = badTTL
+            let rejected = await automation.handle("camera_present", badPresent)
+            precondition(rejected["ok"] as? Bool == false && (rejected["error"] as? String)?.contains("lease_ttl_ms") == true)
+        }
+
+        // Lease watchdog: QR presentation expires -> scrubs to neutral -> stops streaming & clears mayRetainQR.
+        var leasedPresent = present
+        leasedPresent["generation"] = "leased"
+        leasedPresent["lease_ttl_ms"] = 120
+        let leased = await automation.handle("camera_present", leasedPresent)
+        precondition(leased["ok"] as? Bool == true && leased["lease_active"] as? Bool == true && leased["lease_ttl_ms"] as? Int == 120)
+        // Renew lease once via camera_status before expiry.
+        let leasedID = leased["presentation_id"] as! String
+        let renewed = await automation.handle("camera_status", ["generation": "leased", "presentation_id": leasedID, "lease_ttl_ms": 150])
+        precondition(renewed["ok"] as? Bool == true && renewed["lease_active"] as? Bool == true && renewed["lease_ttl_ms"] as? Int == 150)
+        // Wait for lease expiration + neutral copy confirmation + stopStreaming.
+        let leaseDeadline = ContinuousClock.now + .seconds(3)
+        while camera.isStreaming || camera.hostStatus(generation: "leased")["lease_expired"] as? Bool != true {
+            precondition(ContinuousClock.now < leaseDeadline, "camera lease did not expire and scrub to neutral")
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let afterExpiry = camera.hostStatus(generation: "leased")
+        precondition(afterExpiry["streaming"] as? Bool == false, "expired lease kept streaming active")
+        precondition(afterExpiry["role"] as? String == "neutral", "expired QR lease failed to scrub to neutral")
+        precondition(afterExpiry["lease_active"] as? Bool == false && afterExpiry["lease_expired"] as? Bool == true)
+
         camera.disconnect()
         try await stopDuringFrameProduction()
         try await stopDuringSocketWrite()
-        print("Camera presentation, dual-camera receipts, legacy guests, and cancellation during decode and socket writes passed")
+        print("Camera presentation, dual-camera receipts, lease watchdog, legacy guests, and cancellation during decode and socket writes passed")
     }
 }

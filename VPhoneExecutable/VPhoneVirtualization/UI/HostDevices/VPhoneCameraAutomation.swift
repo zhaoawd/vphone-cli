@@ -11,6 +11,64 @@ final class VPhoneCameraAutomation {
         control?.guestCapabilities.contains("vcam_dual_receipt_v3") == true
     }
 
+    private static let leaseTTLRange = 100 ... 3_600_000
+
+    private static func parseLeaseTTL(_ raw: Any?) -> (valid: Bool, value: Int?) {
+        guard let raw else { return (true, nil) }
+        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue.isFinite, number.doubleValue.rounded() == number.doubleValue,
+              let ms = Int(exactly: number.doubleValue), leaseTTLRange.contains(ms)
+        else { return (false, nil) }
+        return (true, ms)
+    }
+
+    private static func armWatchdog(
+        camera: VPhoneCameraServer,
+        control: VPhoneGuestControl?,
+        generation: String,
+        presentationID: String,
+        ttlMs: Int,
+    ) {
+        let shouldScrubToNeutral = camera.currentRole != "neutral"
+        camera.armLease(generation: generation, presentationID: presentationID, ttlMs: ttlMs) { [weak camera, weak control] expiredGen, expiredPres in
+            guard let camera else { return }
+            Task { @MainActor in
+                await expireLease(
+                    camera: camera,
+                    control: control,
+                    generation: expiredGen,
+                    presentationID: expiredPres,
+                    scrubToNeutral: shouldScrubToNeutral,
+                )
+            }
+        }
+    }
+
+    private static func expireLease(
+        camera: VPhoneCameraServer,
+        control: VPhoneGuestControl?,
+        generation: String,
+        presentationID: String,
+        scrubToNeutral: Bool,
+    ) async {
+        guard camera.currentGeneration == generation, camera.presentationID == presentationID else { return }
+        guard scrubToNeutral, let control, control.isConnected,
+              control.guestCapabilities.contains("vcam_dual_receipt_v3") else {
+            camera.stopStreaming()
+            return
+        }
+        let neutral = UUID().uuidString
+        guard camera.presentNeutral(generation: neutral, fps: 8, preserveLeaseExpired: true) else {
+            camera.stopStreaming()
+            return
+        }
+        let helper = VPhoneCameraAutomation(camera: camera, control: control)
+        _ = await helper.confirmation(generation: neutral)
+        if camera.currentGeneration == neutral {
+            camera.stopStreaming()
+        }
+    }
+
     func handle(_ type: String, _ json: [String: Any]) async -> [String: Any] {
         guard let generation = json["generation"] as? String, !generation.isEmpty,
               generation.utf8.count < 80, !generation.utf8.contains(0) else {
@@ -35,6 +93,10 @@ final class VPhoneCameraAutomation {
             return await confirmation(generation: neutral)
         }
         if type == "camera_present" {
+            let parsedLease = Self.parseLeaseTTL(json["lease_ttl_ms"])
+            guard parsedLease.valid else {
+                return ["ok": false, "error": "lease_ttl_ms must be an integer in 100...3600000"]
+            }
             guard let path = json["path"] as? String, path.hasPrefix("/"),
                   FileManager.default.fileExists(atPath: path),
                   let role = json["role"] as? String, ["neutral", "qr", "test"].contains(role),
@@ -49,12 +111,27 @@ final class VPhoneCameraAutomation {
                 ? camera.present(videoPath: path, generation: generation, role: role, fps: fps.doubleValue)
                 : camera.present(imagePath: path, generation: generation, role: role, fps: fps.doubleValue)
             guard presented else { return ["ok": false, "error": "camera source could not start"] }
+            if let ttlMs = parsedLease.value {
+                Self.armWatchdog(camera: camera, control: control, generation: generation, presentationID: camera.presentationID, ttlMs: ttlMs)
+            }
             return await confirmation(generation: generation)
         }
         guard type == "camera_status" else { return ["ok": false, "error": "unknown camera operation"] }
+        let parsedLease = Self.parseLeaseTTL(json["lease_ttl_ms"])
+        guard parsedLease.valid else {
+            return ["ok": false, "error": "lease_ttl_ms must be an integer in 100...3600000"]
+        }
         let initial = camera.hostStatus(generation: generation)
         if let expected = json["presentation_id"], expected as? String != initial["presentation_id"] as? String {
             return ["ok": false, "error": "presentation does not own camera source"]
+        }
+        if let ttlMs = parsedLease.value {
+            guard initial["matches_requested"] as? Bool == true,
+                  let presID = initial["presentation_id"] as? String, !presID.isEmpty,
+                  camera.isStreaming else {
+                return ["ok": false, "error": "generation or presentation does not own an active camera source"]
+            }
+            Self.armWatchdog(camera: camera, control: control, generation: generation, presentationID: presID, ttlMs: ttlMs)
         }
         let copy = await receipt(generation: generation)
         var status = camera.hostStatus(generation: generation)
