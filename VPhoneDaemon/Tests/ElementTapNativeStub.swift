@@ -60,10 +60,10 @@ public func vp_element_tap_in_context(_ pid: Int32, _ element: [String: Any]) ->
 public func vp_springboard_pid() -> Int32 { Int32(TestIcli.springboardPID) }
 
 public func vp_ax_display_element_at(_ pid: Int32, _ displayID: UInt32, _ x: Double, _ y: Double,
-                                     _ width: Double, _ height: Double, _ degrees: Int32) -> [String: Any] {
+                                     _ width: Double, _ height: Double, _ degrees: Int32, _ fixedSpace: Bool) -> [String: Any] {
     TestIcli.afterQuery?()
     return ["source": "ax", "pid": Int(pid), "element": TestIcli.elements.first ?? [:],
-            "x": x, "y": y, "test_display_id": Int(displayID)]
+            "x": x, "y": y, "test_display_id": Int(displayID), "test_fixed_space": fixedSpace]
 }
 
 public func vp_ax_elements_json(_ pid: Int32, _ maxElements: Int32) -> UnsafeMutablePointer<CChar>? {

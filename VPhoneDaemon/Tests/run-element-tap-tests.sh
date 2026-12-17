@@ -15,8 +15,8 @@ trap '/bin/rm -rf "$temporary"' EXIT
     -o "$temporary/element-tap-context-tests"
 "$temporary/element-tap-context-tests"
 
-/usr/bin/xcrun --sdk macosx clang -fobjc-arc -framework Foundation -framework CoreGraphics \
-    "$daemon/Native/vphoned_element_tap.m" "$daemon/Tests/AXDisplayHitTests.m" \
+/usr/bin/xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics \
+    "$daemon/Native/vphoned_icli_ax.m" "$daemon/Tests/AXDisplayHitTests.m" \
     -o "$temporary/ax-display-hit-tests"
 "$temporary/ax-display-hit-tests"
 

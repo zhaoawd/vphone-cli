@@ -18,8 +18,14 @@ public func vp_display_layout_for_application(_ bundle: String) -> [String: Any]
 public enum IcliAXWitness {
     nonisolated(unsafe) public static var elementsJSON: String?
     nonisolated(unsafe) public static var elementAtJSON: String?
+    nonisolated(unsafe) public static var displayHitReply: [String: Any]?
+    nonisolated(unsafe) public static var afterDisplayHit: (() -> Void)?
     nonisolated(unsafe) public static var elementCalls: [(pid: Int32, max: Int32)] = []
     nonisolated(unsafe) public static var pointCalls: [(pid: Int32, x: Double, y: Double)] = []
+    nonisolated(unsafe) public static var displayHitCalls: [(
+        pid: Int32, displayID: UInt32, x: Double, y: Double,
+        width: Double, height: Double, degrees: Int32, fixedSpace: Bool
+    )] = []
 }
 public func vp_icli_ax_elements(_ pid: Int32, _ maxElements: Int32) -> String? {
     IcliAXWitness.elementCalls.append((pid, maxElements))
@@ -28,6 +34,17 @@ public func vp_icli_ax_elements(_ pid: Int32, _ maxElements: Int32) -> String? {
 public func vp_icli_ax_element_at(_ pid: Int32, _ x: Double, _ y: Double) -> String? {
     IcliAXWitness.pointCalls.append((pid, x, y))
     return IcliAXWitness.elementAtJSON
+}
+public func vp_ax_display_element_at(
+    _ pid: Int32, _ displayID: UInt32, _ x: Double, _ y: Double,
+    _ width: Double, _ height: Double, _ degrees: Int32, _ fixedSpace: Bool
+) -> [String: Any] {
+    IcliAXWitness.displayHitCalls.append((pid, displayID, x, y, width, height, degrees, fixedSpace))
+    IcliAXWitness.afterDisplayHit?()
+    if let reply = IcliAXWitness.displayHitReply {
+        return reply
+    }
+    return ["source": "ax", "pid": Int(pid), "element": ["label": "Settings"], "x": x, "y": y]
 }
 public func vp_springboard_pid() -> Int32 { 0 }
 public func vp_hid_touch_edge(_ phase: Int32, _ x: Double, _ y: Double, _ edge: Int32) { LayoutWitness.edgeEvents += 1 }

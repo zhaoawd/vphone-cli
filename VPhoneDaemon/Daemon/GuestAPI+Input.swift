@@ -166,7 +166,14 @@ extension GuestAPI {
             }
             let pid = foreground.pid
             let result = vp_ax_display_element_at(Int32(pid), identifier.uint32Value, x, y,
-                                                 before.width, before.height, Int32(before.degrees))
+                                                 before.width, before.height, Int32(before.degrees),
+                                                 isShellBoard(foreground.bundle))
+            if result["fallback"] as? Bool == true {
+                guard identifier.uint32Value == 1 else {
+                    throw IcliError.unavailable("Display-scoped AX hit testing unavailable")
+                }
+                return try elementAtForeground(x: x, y: y)
+            }
             if let error = result["error"] as? String { throw IcliError.failed(error) }
             guard before == (try elementTapDisplay()),
                   try verifiedForeground() == foreground,

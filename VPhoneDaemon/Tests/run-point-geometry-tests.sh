@@ -50,3 +50,8 @@ sed -n '/^public struct ElementSelector {/,/^func validatePoint(/p' "$icli/Sourc
 cat "$host" "$daemon/Tests/PointGeometry/HostLockTests.swift" > "$temporary/HostLockTests.swift"
 "${compiler[@]}" "${flags[@]}" -parse-as-library "$temporary/HostLockTests.swift" -o "$temporary/lock-tests"
 "$temporary/lock-tests"
+if [[ $(uname -s) == Darwin ]]; then
+    "${cc[@]}" -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics \
+        "$daemon/Native/vphoned_icli_ax.m" "$daemon/Tests/AXDisplayHitTests.m" -o "$temporary/ax-display-hit-tests"
+    "$temporary/ax-display-hit-tests"
+fi

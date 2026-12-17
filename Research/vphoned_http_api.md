@@ -1373,17 +1373,20 @@ the named accessibility action, `focus` moves the assistive-technology cursor,
 the params and results. An `action` name the guest does not know is an
 `invalid_param` error on the wire whose message lists the known actions.
 
-At the Home Screen the foreground is SpringBoard, not an app, and IcliKit's own
-element helper needs a verified frontmost app. The flat `ui.*` reads and
-`ui.element_at` therefore take a daemon-side path: `readSemanticElements` has a
-SpringBoard branch that calls `vp_icli_ax_elements` and `vp_icli_ax_element_at`
-in `Native/vphoned_icli_ax.m`, thin wrappers over the `icli_ax_elements_json`
-and `icli_ax_element_at_json` symbols that IcliKit already links, against
-SpringBoard's pid. Observed on a live iOS 27.0.1 guest at the Home Screen
-(after a hardware `home` key): `apps.foreground` reports
-`com.apple.springboard` with `verified: false`, and the flat `ui.tree` and
-`ui.element_at` answer from the Home Screen where they used to fail with
-`unavailable`.
+At the Home Screen the foreground is SpringBoard. IcliKit's element helper
+needs a verified frontmost app, so `readSemanticElements` calls
+`vp_icli_ax_elements` with SpringBoard's PID. On a live iOS 27.0.1 guest,
+after a hardware `home` key, `apps.foreground` reported
+`com.apple.springboard` with `verified: false`. The flat `ui.tree` and
+`ui.element_at` calls returned Home Screen results.
+
+`ui.element_at` accepts screen points in the current interface orientation.
+On a verified single primary display it keeps IcliKit's `elementAt` for apps
+and `vp_icli_ax_element_at` for SpringBoard, even without a unique app scene.
+On other layouts it uses the active FrontBoard display ID and checks the
+owner of a nonempty AX hit. A display-scoped reply includes the foreground
+`pid`. The Icli paths omit it. If the display-scoped selector is absent, only
+a query bound to display 1 can use Icli with the bound geometry.
 
 ### AX attribute and action ids
 
