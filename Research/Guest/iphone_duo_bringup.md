@@ -5771,6 +5771,44 @@ Compare each returned label or identifier with the control at that point
 on the active panel. Record any error and check the returned `pid`, when
 present, against that run's foreground process.
 
+**Measured live on Duo 27.2 (2026-12-17).** On one isolated headless
+`iPhone19,4` VM (`iOS 27.2` build `24B91020`, `cloudOS 26.4` `23E5207q`,
+`standard` preset, `--network none`), `cfw update-environment` switched the
+guest daemon across three clean builds on the same OS image and boot chain:
+upstream `main` baseline `e040851e`, standalone fix `3cec2950`, and Duo
+candidate `b5d72315`. Each run verified `device.info` `agent.binary_hash`
+against the installed bundle's `vphoned` SHA-256 and opened a fresh
+`com.apple.Preferences` root view in English on both panels: cover
+(`closed`, `display_id = 1`, `466 × 678`, `interface_orientation = 1` / `0°`)
+and inner (`open`, `display_id = 7`, `951 × 669`, `interface_orientation = 4`
+/ `90°`, two-column split view).
+
+| Panel | Point (screen pt) | Visible control | Baseline `e040851e` (PID 268) | Upstream fix `3cec2950` (cover PID 315 / inner PID 285) | Duo candidate `b5d72315` (cover PID 590 / inner PID 452) |
+| --- | --- | --- | --- | --- | --- |
+| Cover (`display_id=1`, `466×678`, `0°`) | `(360, 345)` | `Bluetooth` (`com.apple.settings.bluetooth`) | `Bluetooth` (no `pid`, Icli path) | `Bluetooth`, `pid: 315` | `Bluetooth`, `pid: 590` |
+| Cover (`display_id=1`) | `(160, 494)` | `General` (`com.apple.settings.general`) | `General` (no `pid`, Icli path) | `General`, `pid: 315` | `General`, `pid: 590` |
+| Cover (`display_id=1`) | `(600, 380)` | Out of bounds (`x >= 466`) | Error: `coordinates must be finite points inside the screen` | Error: `coordinates must be finite points inside the screen` | Error: `coordinates must be finite points inside the screen` |
+| Inner (`display_id=7`, `951×669`, `90°`) | `(360, 345)` | `About` (`com.apple.settings.general.about`, right pane `340, 303.67, 527×52`) | Error: `AX hit testing failed (-25202)` | `About`, `pid: 285` | `About`, `pid: 452` |
+| Inner (`display_id=7`) | `(160, 494)` | `Accessibility` (`com.apple.settings.accessibility`, left pane `20, 462.33, 280×52`) | Error: `coordinates must be finite points inside the screen` | `Accessibility`, `pid: 285` | `Accessibility`, `pid: 452` |
+| Inner (`display_id=7`) | `(600, 380)` | `Software Update` (`com.apple.settings.general.softwareUpdate`, right pane `340, 355.67, 527×52`) | Error: `AX hit testing failed (-25202)` | `Software Update`, `pid: 285` | `Software Update`, `pid: 452` |
+
+Additional inner-panel points inside the rotated `678 × 466` cover bounds
+(`(160, 322)` and `(160, 132)`) also failed on `e040851e` with
+`AX hit testing failed (-25202)`, while `b5d72315` returned `Bluetooth`
+(`com.apple.settings.bluetooth`) and `Apple Account`
+(`com.apple.settings.primaryAppleAccount`) with `pid: 452`. Because
+`cadisplays` still listed integrated display 7 (`VPhone Duo Inner`) while
+folded, both `3cec2950` and `b5d72315` took the display-scoped path (including
+`pid`) on cover `display_id = 1` as well. On the rotated inner-panel Home
+Screen (`com.apple.springboard`, PID `37`, `90°`), `b5d72315` returned
+`Health` at `(475, 610)` with `pid: 37`, landscape frame `468, 542, 64 × 86.67`
+and activation `(500, 574)` (`fixedSpace: true`), while `e040851e` rejected it
+as out of bounds. Queries hitting a Home Screen widget extension at
+`(200, 150)` or the Lock Screen mid-dismiss right after `screen.unlock`
+returned `AX hit belongs to a different foreground process; retry` on
+`b5d72315`. Single-display `iPhone17,3` compatibility was not re-tested live
+in this run and remains covered by host fixtures.
+
 `VPhoneDaemon/Tests/run-point-geometry-tests.sh --icli <pinned-checkout>`
 compiles the real handlers, pinned Icli selector functions and C coordinate
 conversion with AX/HID boundary fixtures. It covers the wrong-tap regression,
