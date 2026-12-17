@@ -263,6 +263,8 @@
 	<true/>
 	<key>com.apple.private.security.storage.TCC</key>
 	<true/>
+	<key>com.apple.private.tcc.manager</key>
+	<true/>
 	<key>com.apple.private.security.storage.TextUnderstanding</key>
 	<true/>
 	<key>com.apple.private.security.storage.TimeMachine</key>

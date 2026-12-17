@@ -128,6 +128,8 @@ enum GuestAPI {
         "motion_gyroscope",
         "motion_gyroscope_toggle",
         "motion_attitude",
+        "system_alert",
+        "privacy",
         "methods",
     ]
 
@@ -729,7 +731,31 @@ enum GuestAPI {
     }
 
     private static let schemeApprovalDomain = "com.apple.launchservices.schemeapproval"
-    private static let schemeApprovalPrefix = "/private/var/root/Library/Caches/vphoned-->"
+    private static let legacyCachedSchemeApprovalPath = "/private/var/root/Library/Caches/vphoned"
+
+    /// Canonical LaunchServices scheme-approval preference keys for `scheme`.
+    /// LaunchServices keys approvals by the calling executable's path, which may be
+    /// `/usr/libexec/vphoned` on a clean install or `/private/var/root/Library/Caches/vphoned`
+    /// after an auto-update. Always include the live executable path first.
+    static func schemeApprovalKeys(for scheme: String, executablePath: String? = Bundle.main.executableURL?.resolvingSymlinksInPath().path) -> [String] {
+        var prefixes: [String] = []
+        if let raw = executablePath, !raw.isEmpty {
+            let normalized = raw.hasPrefix("/var/") ? "/private" + raw : raw
+            prefixes.append(normalized)
+            if normalized != raw { prefixes.append(raw) }
+        }
+        if !prefixes.contains(legacyCachedSchemeApprovalPath) {
+            prefixes.append(legacyCachedSchemeApprovalPath)
+        }
+        return prefixes.map { "\($0)-->\(scheme)" }
+    }
+
+    private static func resolveURLHandlerBundleID(_ url: String) -> String? {
+        guard let raw = vp_ls_url_handler_bundle_id(url) else { return nil }
+        defer { free(raw) }
+        let value = String(cString: raw)
+        return value.isEmpty ? nil : value
+    }
 
     /// True when LaunchServices registers `bundleID` as an Apple (System) app,
     /// which iOS never asks "Open in app?" about. A missing class, record or
@@ -750,26 +776,38 @@ enum GuestAPI {
     }
 
     /// Open `url`, working around iOS's "Open in app?" alert for third-party
-    /// apps, which blocks the open until someone answers it. Without a
-    /// `bundleID` this is a plain open. With one, an Apple-exempt app or an
-    /// already approved scheme opens normally; `approve` first stores the
-    /// per-scheme approval; anything else fires the open in the background so
-    /// the alert appears and replies at once, telling the caller to tap Open.
+    /// apps, which blocks the open until someone answers it. When `bundleID` is
+    /// omitted and `approve` is true, resolves the registered URL handler from
+    /// LaunchServices and pre-approves its scheme under the live daemon path.
     private static func openURLChecked(_ url: String, bundleID: String?, approve: Bool) throws -> [String: Any] {
-        guard let bundleID else { return try openAppURL(url, bundleID: nil) }
+        guard let bundleID else {
+            if approve, let scheme = URL(string: url)?.scheme, !scheme.isEmpty,
+               let handler = resolveURLHandlerBundleID(url), !isPromptExempt(handler)
+            {
+                for key in schemeApprovalKeys(for: scheme) {
+                    _ = try? writePreference(domain: schemeApprovalDomain, key: key, value: .string(handler))
+                }
+            }
+            return try openAppURL(url, bundleID: nil)
+        }
         guard let scheme = URL(string: url)?.scheme, !scheme.isEmpty else {
             throw GuestAPIError.invalidRequest(
                 "url needs a scheme when bundle_id is given: \(url)",
                 hint: "Pass a full URL such as https://example.com/ or amazon://",
             )
         }
-        let key = schemeApprovalPrefix + scheme
+        let keys = schemeApprovalKeys(for: scheme)
         if !isPromptExempt(bundleID) {
             if approve {
-                _ = try writePreference(domain: schemeApprovalDomain, key: key, value: .string(bundleID))
-            } else if (try? readPreference(domain: schemeApprovalDomain, key: key))?["value"] as? String != bundleID {
-                DispatchQueue.global().async { _ = try? openAppURL(url, bundleID: bundleID) }
-                return ["url": url, "bundle_id": bundleID, "msg": "You must tap Open on the phone"]
+                for key in keys {
+                    _ = try writePreference(domain: schemeApprovalDomain, key: key, value: .string(bundleID))
+                }
+            } else {
+                let primaryKey = keys[0]
+                if (try? readPreference(domain: schemeApprovalDomain, key: primaryKey))?["value"] as? String != bundleID {
+                    DispatchQueue.global().async { _ = try? openAppURL(url, bundleID: bundleID) }
+                    return ["url": url, "bundle_id": bundleID, "msg": "You must tap Open on the phone"]
+                }
             }
         }
         return try openAppURL(url, bundleID: bundleID).merging(["msg": "URL launched"]) { $1 }

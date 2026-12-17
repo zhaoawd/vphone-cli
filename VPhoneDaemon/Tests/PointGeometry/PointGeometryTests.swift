@@ -51,7 +51,7 @@ enum GuestAPI {
                 throw GuestAPIError.invalidRequest("timeout_ms must be 0–60000")
             }
             return try waitForSemanticElement(selector(params), appear: m == .uiWait, timeout: timeout / 1000)
-        case .uiOcr, .uiDescribe:
+        case .uiOcr, .uiDescribe, .uiSystemAlert:
             return [:]
         case .uiElementActivate, .uiElementFocus, .uiElementSetValue, .uiElementAttributes:
             return try executeElement(m, params)

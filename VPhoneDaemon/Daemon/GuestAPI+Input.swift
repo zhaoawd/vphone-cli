@@ -58,6 +58,23 @@ extension GuestAPI {
             return try describeScreen()
         case .uiElementActivate, .uiElementFocus, .uiElementSetValue, .uiElementAttributes:
             return try executeElement(m, params)
+        case .uiSystemAlert:
+            let action = optionalString(params, "action") ?? "inspect"
+            let button = optionalString(params, "button")
+            let foregroundPID = (try? verifiedForeground().pid) ?? 0
+            return try systemAlertResult(vp_ax_system_alert(Int32(foregroundPID), action, button) as? [String: Any])
+        }
+    }
+
+    private static func systemAlertResult(_ native: [String: Any]?) throws -> [String: Any] {
+        guard let native else { throw GuestAPIError.operationFailed("Native system alert call returned nothing") }
+        guard let code = native["error"] as? String else { return native }
+        let message = native["message"] as? String ?? code
+        switch code {
+        case "invalid_request": throw GuestAPIError.invalidRequest(message)
+        case "not_found": throw GuestAPIError.notFound(message)
+        case "unavailable": throw GuestAPIError.unavailable(message)
+        default: throw GuestAPIError.operationFailed(message)
         }
     }
 

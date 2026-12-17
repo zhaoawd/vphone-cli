@@ -17,7 +17,7 @@ static BOOL jsonBool(id v, BOOL expected) {
 
 // Fake libAccessibility: every symbol the resolver names is backed by plain state, so the table's
 // lookup, setter calls and read-back run on macOS. Symbol names are written out here, not imported.
-static Boolean bools[5];
+static Boolean bools[7];
 static NSString *storedSize;          // nil is the never-set state
 static NSMutableSet *missing;         // symbol names the resolver refuses
 static NSMutableArray *setterCalls;
@@ -33,11 +33,15 @@ static Boolean get1(void) {tick();return bools[1];}
 static Boolean get2(void) {tick();return bools[2];}
 static Boolean get3(void) {tick();return bools[3];}
 static Boolean get4(void) {tick();return bools[4];}
+static Boolean get5(void) {tick();return bools[5];}
+static Boolean get6(void) {tick();return bools[6];}
 static void set0(Boolean v) {bools[0]=v;[setterCalls addObject:@"voiceover"];}
 static void set1(Boolean v) {bools[1]=v;[setterCalls addObject:@"assistive_touch"];}
 static void set2(Boolean v) {bools[2]=v;[setterCalls addObject:@"switch_control"];}
 static void set3(Boolean v) {bools[3]=v;[setterCalls addObject:@"reduce_motion"];}
 static void set4(Boolean v) {bools[4]=v;[setterCalls addObject:@"full_keyboard_access"];}
+static void set5(Boolean v) {bools[5]=v;[setterCalls addObject:@"application_accessibility"];}
+static void set6(Boolean v) {bools[6]=v;[setterCalls addObject:@"automation"];}
 static CFStringRef getSize(void) {tick();return storedSize?(CFStringRef)CFBridgingRetain(storedSize):NULL;}
 static void setSize(CFStringRef v) {storedSize=corruptSetter?@"UICTContentSizeCategoryUnspecified":(v?(__bridge NSString *)v:nil);[setterCalls addObject:@"text_size"];}
 
@@ -49,6 +53,8 @@ static void *resolve(const char *name) {
   {"_AXSAssistiveTouchScannerEnabled",get2},{"_AXSAssistiveTouchScannerSetEnabled",set2},
   {"_AXSReduceMotionEnabled",get3},{"_AXSSetReduceMotionEnabled",set3},
   {"_AXSFullKeyboardAccessEnabled",get4},{"_AXSFullKeyboardAccessSetEnabled",set4},
+  {"_AXSApplicationAccessibilityEnabled",get5},{"_AXSApplicationAccessibilitySetEnabled",set5},
+  {"_AXSAutomationEnabled",get6},{"_AXSSetAutomationEnabled",set6},
   {"_AXSCopyPreferredContentSizeCategoryName",getSize},{"_AXSSetPreferredContentSizeCategoryName",setSize},
  };
  for(size_t i=0;i<sizeof(table)/sizeof(table[0]);++i) if(!strcmp(table[i].name,name)) return table[i].fn;
@@ -65,7 +71,7 @@ int main(void) {@autoreleasepool {
  reset();bools[2]=1;
  NSDictionary *r=get(nil);
  CHECK([r[@"unavailable"] count]==0);
- CHECK([r[@"features"] count]==6);
+ CHECK([r[@"features"] count]==8);
  BOOLCHECK(r[@"features"][@"switch_control"],YES);
  BOOLCHECK(r[@"features"][@"voiceover"],NO);
  CHECK([r[@"features"][@"text_size"] isEqual:@"l"]);
@@ -83,7 +89,7 @@ int main(void) {@autoreleasepool {
  // unavailable row: a missing getter or setter reports unavailable, and set fails unavailable
  reset();[missing addObject:@"_AXSVoiceOverTouchEnabled"];
  r=get(nil);
- CHECK([r[@"unavailable"] isEqual:@[@"voiceover"]] && r[@"features"][@"voiceover"]==nil && [r[@"features"] count]==5);
+ CHECK([r[@"unavailable"] isEqual:@[@"voiceover"]] && r[@"features"][@"voiceover"]==nil && [r[@"features"] count]==7);
  reset();[missing addObject:@"_AXSAssistiveTouchSetEnabled"];
  CHECK([get(@"assistive_touch")[@"unavailable"] isEqual:@[@"assistive_touch"]]);
  r=set(@"assistive_touch",@YES);
@@ -94,7 +100,7 @@ int main(void) {@autoreleasepool {
  // unmapped stored text size is reported in unavailable for text_size only
  reset();storedSize=@"UICTContentSizeCategoryUnspecified";
  r=get(nil);
- CHECK([r[@"unavailable"] isEqual:@[@"text_size"]] && r[@"features"][@"text_size"]==nil && [r[@"features"] count]==5);
+ CHECK([r[@"unavailable"] isEqual:@[@"text_size"]] && r[@"features"][@"text_size"]==nil && [r[@"features"] count]==7);
  r=get(@"text_size");
  CHECK([r[@"unavailable"] isEqual:@[@"text_size"]] && [r[@"features"] count]==0);
 
@@ -179,6 +185,14 @@ int main(void) {@autoreleasepool {
  // a fresh guest accepts a set and reads it back
  reset();
  r=set(@"full_keyboard_access",@YES);
+ BOOLCHECK(r[@"value"],YES);
+ reset();
+ r=set(@"application_accessibility",@YES);
+ CHECK(bools[5]==1);
+ BOOLCHECK(r[@"value"],YES);
+ reset();
+ r=set(@"automation",@YES);
+ CHECK(bools[6]==1);
  BOOLCHECK(r[@"value"],YES);
  puts("accessibility settings tests passed");
 }}

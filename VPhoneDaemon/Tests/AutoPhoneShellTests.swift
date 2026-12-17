@@ -113,7 +113,7 @@ import os
                         precondition(method == .appsLaunch && args["bundle_id"] as? String == id)
                         return ["frontmost_verified": true, "pid": 42]
                     case let .url(url):
-                        precondition(method == .appsOpenUrl && args["url"] as? String == url)
+                        precondition(method == .appsOpenUrl && args["url"] as? String == url && args["approve"] as? Bool == true)
                         return ["url": url]
                     }
                 }

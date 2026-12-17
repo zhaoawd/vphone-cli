@@ -594,7 +594,7 @@ request carries `"force": true`.
 | Device | `device.snapshot`, `device.info` (snapshot plus network, screen, rotation, brightness, volume, low power, Developer Mode (the last answer amfid gave, refreshed in the background every 30 s; `{}` until it answers, and always on the tvOS 26.6 and HomePod 27.0 guests checked, whose amfid does not; `developer_mode.status` asks amfid directly and waits up to 10 s), agent, `device_name`, `ios_build`, `udid` — the `udid.set` override, else the guest's own UDID as usbmuxd lists it), `device.screen`, `device.network`, `device.displays` (a flat IOService probe of every display-ish object with its small properties — what the display stack bound; built for the foldable display work: `AppleParavirtGPU` `DisplayPortCount`, and each `AppleParavirtDisplay` width/height/`primary`), `device.ioreg {plane}`, `device.environment`, `device.basebin {archive?}` |
 | Display, audio | `display.pose` (read-only SpringBoard pose snapshot: orientation, device_orientation, hinge, tabletop; reports unavailable for an unsupported ABI), `display.modes` (read-only CoreAnimation display bounds, native size, current/available modes, and virtual-mode selector availability; availability does not prove a mode change is supported), `display.brightness {value?}`, `display.rotation {orientation?}`, `display.posture {hinge, orientation?, tabletop?}` (a foldable guest's pose through SpringBoard's test-automation override, see below; capability `device_pose`), `display.orientation` (SpringBoard's interface orientation without a screen capture, for polling; `degrees` is null while SpringBoard has no answer; `device_degrees`, present while the gravity provider runs, is the way the device is held in the interface degrees that match it, which differs from `degrees` while the app in front or the rotation lock keeps the interface from following; on a foldable `fold_angle` is the virtual hinge's angle, so a host can follow folds it did not ask for, and `screen_off` whether the panel is dark, so a host can keep the panel's frame from before off its window as it comes on (SpringBoard has the screen off and FoldDisplay saw the panel go off since it was last lit; the always-on Lock Screen keeps the panel on and is not dark); capability `display_orientation`), `display.rotation_lock {locked}`, `display.auto_lock`, `display.auto_lock.set {seconds}` (writes the mobile UserSettings input through cfprefsd and posts profiled's effective-settings notification, and returns an immediate readback; the caller must verify the effective value), `screen.unlock {passcode?, timeout_ms?}` (the display on and the Lock Screen passed, see below; capability `screen_unlock`), `audio.volume {value?, category?}`, `audio.state` |
 | Input | `input.touch`, `input.hid {page, usage, down?, long_press?}`, `input.button {name}`, `input.key {name}`, `input.type {text, delay_ms?}`, `input.paste {text}`, `input.tap`, `input.double_tap`, `input.long_press`, `input.swipe {from: [x, y], to: [x, y], seconds?, steps?}`, `input.drag {points}` (answers `count`), `input.touch_sequence {events}` — gesture coordinates are screen points; `input.pointer {x, y, seq?, buttons?}`, `input.scroll {phase, dx?, dy?, x?, y?}` (capabilities `pointer_scroll` and `pointer_buttons`, see below) |
-| UI | `ui.tree` (alias `accessibility.tree`), `ui.element_at`, `ui.tap_element`, `ui.element.activate {selector, action?}`, `ui.element.focus {selector}`, `ui.element.set_value {selector, value}`, `ui.element.attributes {selector}` (selector: `text`, `identifier`, `role`, `match?`, `index?` or `path`), `ui.wait`, `ui.wait_gone`, `ui.ocr {languages?, min_confidence?}`, `ui.describe`, `screen.screenshot {max_dimension?, quality?, region?}`; `accessibility.get {feature?}`, `accessibility.set {feature, value}` (see "Element actions and accessibility settings") |
+| UI | `ui.tree` (alias `accessibility.tree`), `ui.element_at`, `ui.tap_element`, `ui.system_alert {action?, button?}`, `ui.element.activate {selector, action?}`, `ui.element.focus {selector}`, `ui.element.set_value {selector, value}`, `ui.element.attributes {selector}` (selector: `text`, `identifier`, `role`, `match?`, `index?` or `path`), `ui.wait`, `ui.wait_gone`, `ui.ocr {languages?, min_confidence?}`, `ui.describe`, `screen.screenshot {max_dimension?, quality?, region?}`; `accessibility.get {feature?}`, `accessibility.set {feature, value}` (see "Element actions and accessibility settings"); `privacy.grant {bundle_id, service, status?}`, `privacy.reset {bundle_id, service?}`, `privacy.list {bundle_id?, service?}` |
 | Processes | `processes.list {filter?, limit?, cursor?}`, `processes.kill {pid, signal?}` **force**, `processes.spawn {executable, arguments?, timeout_ms?, max_output_bytes?, max_capture_bytes?}`, `processes.output {output_id, stream, offset?, limit?, binary?}`, `processes.output_release {output_id}`, `memory.jetsam`, `memory.pressure` (only the three kernel memory sysctls, for polling) |
 | launchd | `services.list {limit?, cursor?}`, `status`, `print`, `dump {limit?, cursor?}`, `disabled`, `start`, `enable`, `load`, `profile` (see below), `kickstart {label, kill?}` (`launchctl kickstart`, capability `service_kickstart`, see below); `services.stop`, `disable`, `remove`, `signal`, `unload`, `profile.apply {profile, groups?, allow?}` **force**, and `kickstart` with `kill` **force**; `launchd.getenv`, `setenv`, `unsetenv`. On tvOS, which never enables user sessions, they read the system domain alone; before icli 0.8.6 the foreground-user lookup trapped there and killed vphoned |
 | Logs | `logs.syslog {seconds, process?, level?, max_lines?, subsystem?, category?, message_contains?}` (a bounded capture of at most 60 s; filters apply before the line cap), `logs.crashes {bundle_id?, limit?, cursor?}`, `logs.crash {path}` |
@@ -1384,9 +1384,29 @@ after a hardware `home` key, `apps.foreground` reported
 On a verified single primary display it keeps IcliKit's `elementAt` for apps
 and `vp_icli_ax_element_at` for SpringBoard, even without a unique app scene.
 On other layouts it uses the active FrontBoard display ID and checks the
-owner of a nonempty AX hit. A display-scoped reply includes the foreground
-`pid`. The Icli paths omit it. If the display-scoped selector is absent, only
-a query bound to display 1 can use Icli with the bound geometry.
+owner of a nonempty AX hit. A display-scoped reply includes the hit owner
+`pid`; when the hit belongs to a hosted remote view (`RBSProcessHandle` host
+chain reaching the foreground process, e.g. `WKWebView` `WebContent`,
+`SFSafariViewController`, `PHPicker`, Widgets) or an active SpringBoard /
+`UserNotificationCenter` system alert overlay, the reply admits it and adds
+`foreground_pid`, `owner_bundle_id`, and `owner_relation` (`hosted_child` or
+`system_alert`). Unrelated foreign PIDs are refused with the actual PID and
+owner bundle in the error message. The Icli paths omit `pid`. If the
+display-scoped selector is absent, only a query bound to display 1 can use
+Icli with the bound geometry.
+
+`ui.system_alert` inspects or activates buttons (`inspect`, `tap`, `accept`,
+`dismiss`) on a visible SpringBoard or `UserNotificationCenter` system alert
+overlay via `AXUIElementPerformAction(2010)` without relying on screen
+coordinates.
+
+`privacy.grant`, `privacy.reset`, and `privacy.list` manage TCC and
+CoreLocation privacy authorizations (`camera`, `microphone`, `photos`,
+`photos_add`, `contacts`, `calendar`, `reminders`, `bluetooth`,
+`local_network`, `speech`, `media_library`, `motion`, `face_id`, `pasteboard`,
+`user_tracking`, `location`, or raw `kTCCService*`). On a live guest they try
+`TCC.framework` / `CoreLocation` first and fall back to dynamic-schema SQLite
+updates on `/var/mobile/Library/TCC/TCC.db`.
 
 ### AX attribute and action ids
 
@@ -1453,16 +1473,21 @@ and the getter read the original again. Bool setters take a `Boolean`.
 | `switch_control` | `_AXSAssistiveTouchScannerEnabled` | `_AXSAssistiveTouchScannerSetEnabled` | 0 -> 1 -> 0 |
 | `reduce_motion` | `_AXSReduceMotionEnabled` | `_AXSSetReduceMotionEnabled` | 0 -> 1 -> 0 |
 | `full_keyboard_access` | `_AXSFullKeyboardAccessEnabled` | `_AXSFullKeyboardAccessSetEnabled` | 0 -> 1 -> 0 |
+| `application_accessibility` | `_AXSApplicationAccessibilityEnabled` | `_AXSApplicationAccessibilitySetEnabled` | 0 -> 1 -> 0 |
+| `automation` | `_AXSAutomationEnabled` | `_AXSSetAutomationEnabled` | 0 -> 1 -> 0 |
 | `text_size` | `_AXSCopyPreferredContentSizeCategoryName` (returns a +1 `CFString`) | `_AXSSetPreferredContentSizeCategoryName` (takes a `CFString`) | unset -> `UICTContentSizeCategoryXXXL` -> `UICTContentSizeCategoryL` |
 
-All six pairs resolve on this guest, so none is marked unavailable. The text size
-getter returns NULL on a guest whose size was never set (the state of this guest
-before the test); passing NULL to the setter returns it to that unset state.
-The probe returned the guest to its starting values.
+All eight pairs resolve on this guest, so none is marked unavailable. Enabling
+`application_accessibility` and `automation` persistently keeps `vp_ax_with_enabled`
+from toggling AX off after nested tree or element calls, which prevents async
+semantics trees (Flutter, React Native, lazy WebViews) from tearing down between
+RPCs. The text size getter returns NULL on a guest whose size was never set
+(the state of this guest before the test); passing NULL to the setter returns
+it to that unset state. The probe returned the guest to its starting values.
 
-`accessibility.get` reads one `feature`, or all six when it is omitted, and
+`accessibility.get` reads one `feature`, or all eight when it is omitted, and
 `accessibility.set` changes one persistently; `methods.list` defines the
-params and results. `text_size` reports `l` when the getter returns NULL
+params and shapes. `text_size` reports `l` when the getter returns NULL
 (never set).
 
 `accessibility.set` calls the setter, reads the value back, waits 2 seconds

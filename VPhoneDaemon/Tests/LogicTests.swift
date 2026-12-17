@@ -288,6 +288,8 @@ enum LogicTests {
         expectEqual(getCode(["feature": "brightness"]), "invalid_param", "get unknown feature")
         expectEqual(getCode(["feature": 3]), "invalid_param", "get non-string feature")
         expectEqual(setCode(["feature": "voiceover", "value": true]).code, "ok", "set bool")
+        expectEqual(setCode(["feature": "application_accessibility", "value": true]).code, "ok", "set application_accessibility")
+        expectEqual(setCode(["feature": "automation", "value": true]).code, "ok", "set automation")
         expectEqual(setCode(["feature": "reduce_motion", "value": false]).code, "ok", "set bool false")
         expectEqual(setCode(["feature": "text_size", "value": "ax5"]).code, "ok", "set text size")
         let unknown = setCode(["feature": "brightness", "value": true])

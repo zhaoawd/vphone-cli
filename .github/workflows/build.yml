@@ -608,6 +608,7 @@ jobs:
             "Cached binary identity regressions|VPhoneDaemon/Tests/run-cached-binary-identity-tests.sh"
             "Cached binary confirmation regressions|VPhoneDaemon/Tests/run-cached-binary-confirmation-tests.sh"
             "Accessibility settings regressions|VPhoneDaemon/Tests/run-accessibility-settings-tests.sh"
+            "TCC regressions|VPhoneDaemon/Tests/run-tcc-tests.sh"
             "Guest element regressions|VPhoneDaemon/Tests/run-element-tests.sh"
             "Element tap regressions|VPhoneDaemon/Tests/run-element-tap-tests.sh"
             "visionOS runtime regressions|VPhoneDaemon/Tests/run-visionos-runtime-tests.sh"

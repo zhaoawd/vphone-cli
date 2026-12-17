@@ -17,7 +17,7 @@ enum GuestAutoPhoneShell {
                     throw GuestAPIError.operationFailed("Guest could not confirm the requested app in the foreground")
                 }
             case let .url(url):
-                _ = try rpc(.appsOpenUrl, ["url": url])
+                _ = try rpc(.appsOpenUrl, ["url": url, "approve": true])
             }
         }
     }

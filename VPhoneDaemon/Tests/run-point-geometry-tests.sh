@@ -52,6 +52,7 @@ cat "$host" "$daemon/Tests/PointGeometry/HostLockTests.swift" > "$temporary/Host
 "$temporary/lock-tests"
 if [[ $(uname -s) == Darwin ]]; then
     "${cc[@]}" -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics \
-        "$daemon/Native/vphoned_icli_ax.m" "$daemon/Tests/AXDisplayHitTests.m" -o "$temporary/ax-display-hit-tests"
+        "$daemon/Native/vphoned_ax_alert.m" "$daemon/Native/vphoned_icli_ax.m" "$daemon/Tests/AXDisplayHitTests.m" \
+        -o "$temporary/ax-display-hit-tests"
     "$temporary/ax-display-hit-tests"
 fi

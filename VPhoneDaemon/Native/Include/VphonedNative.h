@@ -241,6 +241,8 @@ int vp_apfs_snapshot_delete(const char * _Null_unspecified mount, const char * _
 char * _Null_unspecified vp_ls_register_system_app(const char * _Null_unspecified app_path, const char * _Null_unspecified container_path, char * _Null_unspecified * _Null_unspecified method);
 char * _Null_unspecified vp_ls_system_app_state(const char * _Null_unspecified bundle_id);
 char * _Null_unspecified vp_ls_unregister_system_app(const char * _Null_unspecified bundle_id, const char * _Null_unspecified app_path);
+/// First installed bundle identifier registered to open `url_string` in LaunchServices, or NULL.
+char * _Nullable vp_ls_url_handler_bundle_id(const char * _Null_unspecified url_string);
 
 #ifdef __OBJC__
 /// Read-only HID service geometry and report descriptors; no event is sent.
@@ -336,6 +338,15 @@ NSDictionary * _Null_unspecified vp_ax_element(int pid, NSDictionary * _Null_uns
 /// of invalid_request, unavailable, ax_failure.
 NSDictionary * _Null_unspecified vp_ax_settings_get(NSString * _Null_unspecified feature);
 NSDictionary * _Null_unspecified vp_ax_settings_set(NSString * _Null_unspecified feature, id _Null_unspecified value);
+
+/// Inspect or act (`inspect`, `tap`, `accept`, `dismiss`) on a visible SpringBoard or
+/// UserNotificationCenter system alert overlay.
+NSDictionary * _Null_unspecified vp_ax_system_alert(int foregroundPID, NSString * _Nonnull action, NSString * _Nullable button);
+
+/// Grant, reset, or list TCC / CoreLocation privacy authorizations for guest apps.
+NSDictionary * _Null_unspecified vp_tcc_grant(NSString * _Nonnull bundleID, NSString * _Nonnull service, NSString * _Nonnull status);
+NSDictionary * _Null_unspecified vp_tcc_reset(NSString * _Nonnull bundleID, NSString * _Nullable service);
+NSDictionary * _Null_unspecified vp_tcc_list(NSString * _Nullable bundleID, NSString * _Nullable service);
 
 /// `interface`'s IPv4 settings in configd's network preferences: `method`
 /// (dhcp or manual), `address`, `subnet_mask`, `router`, `dns`, and `managed`

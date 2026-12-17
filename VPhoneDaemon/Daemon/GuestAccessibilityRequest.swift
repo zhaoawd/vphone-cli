@@ -8,7 +8,15 @@ import Foundation
 /// the guest, so `VPhoneDaemon/Tests/run-logic-tests.sh` builds this file on
 /// the Mac.
 enum GuestAccessibilityRequest {
-    static let boolFeatures = ["voiceover", "assistive_touch", "switch_control", "reduce_motion", "full_keyboard_access"]
+    static let boolFeatures = [
+        "voiceover",
+        "assistive_touch",
+        "switch_control",
+        "reduce_motion",
+        "full_keyboard_access",
+        "application_accessibility",
+        "automation",
+    ]
     static let textSizes = ["xs", "s", "m", "l", "xl", "xxl", "xxxl", "ax1", "ax2", "ax3", "ax4", "ax5"]
     static var features: [String] { boolFeatures + ["text_size"] }
 

@@ -10,6 +10,7 @@ extension GuestAPI {
             .make(InputMethod.self, executeInput),
             .make(InterfaceMethod.self, executeInterface),
             .make(AccessibilityMethod.self, executeAccessibility),
+            .make(PrivacyMethod.self, executePrivacy),
             .make(ProcessMethod.self, executeProcess),
             .make(ServiceMethod.self, executeService),
             .make(LogMethod.self, executeLog),

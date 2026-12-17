@@ -123,3 +123,7 @@ public func vp_icli_ax_element_at(_ pid: Int32, _ x: Double, _ y: Double) -> Str
 public func vp_ax_element(_ pid: Int32, _ selector: [String: Any], _ operation: [String: Any]) -> [AnyHashable: Any]? {
     nil
 }
+
+public func vp_ax_system_alert(_ foregroundPID: Int32, _ action: String, _ button: String?) -> [AnyHashable: Any]? {
+    ["present": false, "pid": 0, "owner_bundle_id": "", "title": "", "message": "", "buttons": [], "tapped": false]
+}
