@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Drift check: builds and runs ResultSchemaCheck against the icli checkout SwiftPM
 # resolved for this build. No guest and no network are needed.
-# Test overrides: RESULT_SCHEMA_REPO_ROOT, RESULT_SCHEMA_PACKAGE, RESULT_SCHEMA_TEST_USER_HOME.
+# Test overrides: RESULT_SCHEMA_REPO_ROOT, RESULT_SCHEMA_PACKAGE, RESULT_SCHEMA_BIN, RESULT_SCHEMA_TEST_USER_HOME, HOME.
 
 usage() {
   print -r -- "usage: run-result-schema-check.sh [--icli <dir>] [--method <prefix>] [--skip-build] [--help]"
@@ -55,12 +55,17 @@ fi
 [[ -n "$head" ]] || die "cannot read icli pin from $icli"
 [[ "$head" == "$pin" ]] || die "icli revision mismatch: checkout $head pin $pin"
 
-if (( ! skip_build )); then
-  /usr/bin/xcrun swift build --package-path "$package" -c release --product ResultSchemaCheck >&2 || die "tool build failed"
+if [[ -n "${RESULT_SCHEMA_BIN:-}" && -x "$RESULT_SCHEMA_BIN" ]]; then
+  tool="$RESULT_SCHEMA_BIN"
+else
+  if (( ! skip_build )); then
+    /usr/bin/xcrun swift build --package-path "$package" -c release --product ResultSchemaCheck >&2 || die "tool build failed"
+  fi
+  bin=$(/usr/bin/xcrun swift build --package-path "$package" -c release --show-bin-path) || die "tool build failed"
+  tool="$bin/ResultSchemaCheck"
+  [[ -x "$tool" ]] || die "ResultSchemaCheck executable missing: $tool"
 fi
-bin=$(/usr/bin/xcrun swift build --package-path "$package" -c release --show-bin-path) || die "tool build failed"
-[[ -x "$bin/ResultSchemaCheck" ]] || die "ResultSchemaCheck executable missing: $bin/ResultSchemaCheck"
 
 args=(--repo "$root" --icli "$icli")
 [[ -n "$method" ]] && args+=(--method "$method")
-exec "$bin/ResultSchemaCheck" "${args[@]}"
+exec "$tool" "${args[@]}"

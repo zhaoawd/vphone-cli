@@ -255,6 +255,16 @@ struct VPhoneCustomFirmwareInstaller {
         if effectiveEnabled.contains(FirmwareGuestSystemPatchSet.homeViewProfileLookup), device.family != .homeView {
             throw ValidationError("HomeView guest-profile keybag access requires a HomeView guest.")
         }
+        if effectiveEnabled.contains(FirmwareGuestDisplayPatchSet.homeViewSwapEnd), device.family != .homeView {
+            throw ValidationError("The HomeView framebuffer layout requires a HomeView guest.")
+        }
+        if effectiveEnabled.contains(FirmwareGuestSystemPatchSet.homeViewCampoDisplay), device.family != .homeView {
+            throw ValidationError("The Siri AI display adapter requires a HomeView guest.")
+        }
+        if !effectiveEnabled.isDisjoint(with: [FirmwareGuestSystemPatchSet.homeViewNetwork, FirmwareGuestSystemPatchSet.homeViewWidgetFallback, FirmwareGuestSystemPatchSet.homeViewHomeGesture]),
+           device.family != .homeView {
+            throw ValidationError("BreadBoard adapters require a HomeView guest.")
+        }
         if effectiveEnabled.contains(FirmwareGuestSystemPatchSet.homeViewDisplayLookups), device.family != .homeView {
             throw ValidationError("BreadBoard display access is supported only for a HomeView guest.")
         }
@@ -335,6 +345,12 @@ struct VPhoneCustomFirmwareInstaller {
             }
             guard saved else { throw ValidationError("OTA update needs a stopped disk/SEP/NVRAM snapshot.") }
         }
+        // On an environment update the restore tree can be gone. Only an
+        // existing OTA installation should ever reapply the staged payload.
+        let tvOTA = FirmwareGuestSystemPatchSet.tvOTAUserland
+        let nativeHomeView = device.family == .homeView && (mode == .full
+            ? guestDevice(of: restore).family == .homeView
+            : !(receiptGuest ?? priorFallback).contains(tvOTA))
         if device.usesTVOS {
             guard let plan else {
                 throw ValidationError("tvOS installation needs an explicit patch plan. Resolve a TV selection with `fw set-patches` and `fw patch` first.")
@@ -352,8 +368,8 @@ struct VPhoneCustomFirmwareInstaller {
             }
             // Without the swap the base device's userland would boot on this
             // one, which panics at first boot.
-            if mode == .full, let base = device.restoreBase, !plan.enabledPatches.contains(FirmwareGuestSystemPatchSet.tvOTAUserland) {
-                throw ValidationError("\(device.productType) has no IPSW of its own, and \(FirmwareGuestSystemPatchSet.tvOTAUserland) is not in its patch plan, so the \(base.productType) userland would boot on it. Allow it with `fw set-patches`, then run `fw patch` again.")
+            if mode == .full, let base = device.otaRestoreBase, !nativeHomeView, !plan.isEnabled(tvOTA) {
+                throw ValidationError("Restoring \(device.productType) over \(base.productType) requires \(tvOTA). Allow it with `fw set-patches`, then run `fw patch` again.")
             }
         }
         // Before any disk work, so what it says is not buried under it.
@@ -533,6 +549,7 @@ struct VPhoneCustomFirmwareInstaller {
         // it, so what it holds at the end is exactly the `Guest` part.
         var liveGuest = Set<String>()
         var notApplicableGuest = Set<String>()
+        if nativeHomeView { notApplicableGuest.insert(tvOTA) }
         // Resolved once the system volume is mounted (it needs the "was
         // installed" signal there), then used again by the Preboot pass.
         var priorGuest = Set<String>()
@@ -817,7 +834,11 @@ struct VPhoneCustomFirmwareInstaller {
         try requireFreeSpace(at: [bundlePath, work.url.path])
 
         let (patched, enabledKernelPatches) = try patchedKernelcacheForUpdate(
-            in: bundleDirectory, path: bundlePath, owner: callerUID, work: work,
+            in: bundleDirectory,
+            path: bundlePath,
+            owner: callerUID,
+            work: work,
+            recordedPlan: recordedPlan,
         )
 
         let image: URL
@@ -956,13 +977,13 @@ struct VPhoneCustomFirmwareInstaller {
         path bundlePath: String,
         owner: uid_t?,
         work: WorkDirectory,
+        recordedPlan: VPhoneVirtualMachinePatchPlan?,
     ) throws -> (payload: Data, enabledKernelPatches: Set<String>) {
         // Its originals hold the research board's kernel, not the mix, and
         // rebuilding the mix needs the user's cache and kmutil. `fw patch`,
         // run as the user, re-mixes and re-patches it into the restore tree
         // with the current selection; the update installs that one.
-        let plan = try VPhoneVirtualMachinePatchPlan.read(in: bundleDirectory, requiredForEnvironmentUpdate: false)
-        if plan?.isEnabled(FirmwareResearchBoardPatchSet.kernelMix) == true {
+        if let recordedPlan, recordedPlan.isEnabled(FirmwareResearchBoardPatchSet.kernelMix) {
             guard let restore = try? restoreTree(in: bundleDirectory, path: bundlePath, owner: owner),
                   let manifestData = try? restore.readData("BuildManifest.plist"),
                   let manifest = try? PropertyListSerialization.propertyList(from: manifestData, format: nil) as? [String: Any],
@@ -981,7 +1002,7 @@ struct VPhoneCustomFirmwareInstaller {
                 )
             }
             print("  [*] kernelcache mix taken from the restore tree (as `fw patch` last patched it)")
-            return (data, Set(plan?.enabledPatches ?? []))
+            return (data, Set(recordedPlan.enabledPatches))
         }
         let selection = (try? bundleDirectory.readData(VPhonePatchPresetStore.selectionFileName))
             .flatMap { try? PropertyListDecoder().decode(VPhoneVirtualMachinePatchSelection.self, from: $0) }
@@ -1013,8 +1034,8 @@ struct VPhoneCustomFirmwareInstaller {
             )
             let changed = try pipeline.patchKernelcacheFile(
                 at: copy,
-                iOSBase: plan?.iOSBaseVersion.flatMap(VPhoneVersion.init),
-                cloudOS: plan?.cloudOSVersion.flatMap(VPhoneVersion.init),
+                iOSBase: recordedPlan?.iOSBaseVersion.flatMap(VPhoneVersion.init),
+                cloudOS: recordedPlan?.cloudOSVersion.flatMap(VPhoneVersion.init),
             )
             print("  [*] kernelcache re-patched from \(VPhoneBundleOperations.firmwareOriginalsDirectoryName)"
                 + (changed ? "" : " (preset leaves every kernel patch off)"))
@@ -1026,7 +1047,7 @@ struct VPhoneCustomFirmwareInstaller {
            let data = try? restore.readData("kernelcache.research.vphone600")
         {
             print("  [*] kernelcache taken from the restore tree")
-            return (data, Set(plan?.enabledPatches ?? []))
+            return (data, Set(recordedPlan?.enabledPatches ?? []))
         }
         throw ValidationError(
             "No kernelcache to install: this VM has no \(VPhoneBundleOperations.firmwareOriginalsDirectoryName) and no restore tree. Remove the restore tree and run `fw prepare` + `fw patch`, or recreate the VM.",
@@ -1425,6 +1446,7 @@ struct VPhoneCustomFirmwareInstaller {
                     && identifier != FirmwareGuestSystemPatchSet.attitude
                     && identifier != FirmwareGuestSystemPatchSet.hinge
                     && identifier != FirmwareGuestSystemPatchSet.bluetoothHCITransport
+                    && identifier != FirmwareGuestSystemPatchSet.homeViewCampoDisplay
                     && identifier != FirmwareGuestSystemPatchSet.foldGuard
                     && identifier != FirmwareGuestSystemPatchSet.ios17Desktop
                     && identifier != FirmwareGuestSystemPatchSet.ios16MachPorts
@@ -1512,7 +1534,7 @@ struct VPhoneCustomFirmwareInstaller {
         }
 
         // First, so every later step patches the userland that will boot.
-        if guestDevice.usesTVOS {
+        if guestDevice.usesTVOS, !notApplicable.contains(FirmwareGuestSystemPatchSet.tvOTAUserland) {
             let identifier = guestDevice.family == .homePod
                 ? FirmwareGuestSystemPatchSet.homePodOTAUserland : FirmwareGuestSystemPatchSet.tvOTAUserland
             if on(identifier) {
@@ -1543,6 +1565,7 @@ struct VPhoneCustomFirmwareInstaller {
             try installCryptexes(restore: restore, system: system, work: work, owner: owner, replaceExisting: strict)
         }
         let version = try productVersion(system: system)
+        let homeView273 = guestDevice.family == .homeView && FirmwareGuestDisplayPatchSet.homeView273.matches(VPhoneVersion(version))
         if nativeX1, version.hasPrefix("27.") || !priorGuest.isDisjoint(with: skippedX1) {
             print("  [·] ARM64E_X1 userspace lowering: skipped, this Mac executes FEAT_PAuth_LR and FEAT_CPA natively")
             if version.hasPrefix("27.") {
@@ -2135,6 +2158,14 @@ struct VPhoneCustomFirmwareInstaller {
                 ("dyld-boot-xpc_lwcr", "patch-xpc-lwcr", [dsc]),
                 ("dyld-boot-lockdown_mode", "patch-lockdown-mode", [dsc]),
             ]
+            // 27.3 (24C69 / 24V669) moved the frame token inside a larger 0x830
+            // transaction. Present the aligned 0x6e0 region to the 27 swap handler
+            // on cloudOS 26.4.
+            if homeView273 {
+                dyld.append((FirmwareGuestDisplayPatchSet.homeViewSwapEnd, "patch-iomfb-swapend", [dsc, "--target-size", "0x6e0"]))
+            } else {
+                dyld.append(("dyld-boot-iomfb_swapend", "patch-iomfb-swapend", [dsc, "--target-size", "0x6e0"]))
+            }
         } else if version.hasPrefix("26.0") || version.hasPrefix("18.") || version.hasPrefix("17.") || version.hasPrefix("16.") {
             dyld.append(("dyld-boot-iomfb_swapend", "patch-iomfb-swapend", [dsc, "--target-size", "0x560"]))
         }
@@ -2948,21 +2979,63 @@ struct VPhoneCustomFirmwareInstaller {
             }
         }
 
-        let homeViewDisplay = FirmwareGuestSystemPatchSet.homeViewDisplayLookups
-        isolate([homeViewDisplay]) {
-            let bundle = "System/Library/CoreServices/BreadBoard.app"
-            let executable = "\(bundle)/BreadBoard"
-            if on(homeViewDisplay), guestDevice.family == .homeView {
-                try patchHomeViewMachLookups(system: system, work: work, target: executable,
-                    services: CustomFirmwareMachLookupExceptions.homeViewServices, backupSafe: backupSafe(homeViewDisplay))
-                try sealGuestBundle(system: system, bundle: bundle, preserveEntitlements: true)
-                live.insert(homeViewDisplay)
-            } else if priorGuest.contains(homeViewDisplay) {
-                guard try revertMachO(system: system, work: work, path: executable, bundle: bundle, preserveEntitlements: true) else {
-                    live.insert(homeViewDisplay)
-                    throw ValidationError("BreadBoard has no executable backup; cannot restore its original entitlements.")
+        // HomeView 24V669 ships com.apple.campo as Siri AI. Keep its
+        // service list independent of BreadBoard's compiler and icon lookups.
+        let shellServices = homeView273 ? CustomFirmwareMachLookupExceptions.homeView273Services : CustomFirmwareMachLookupExceptions.homeViewServices
+        let network = FirmwareGuestSystemPatchSet.homeViewNetwork
+        let widgets = FirmwareGuestSystemPatchSet.homeViewWidgetFallback
+        let gesture = FirmwareGuestSystemPatchSet.homeViewHomeGesture
+        for (id, bundle, name, services) in [
+            (FirmwareGuestSystemPatchSet.homeViewDisplayLookups, "System/Library/CoreServices/BreadBoard.app", "BreadBoard", shellServices),
+            (FirmwareGuestSystemPatchSet.homeViewCampoDisplay, "Applications/Siri AI.app", "Siri AI", CustomFirmwareMachLookupExceptions.services),
+        ] {
+            let shell = id == FirmwareGuestSystemPatchSet.homeViewDisplayLookups
+            let selections = shell && homeView273 ? [id, network, widgets, gesture] : [id]
+            isolate(selections) {
+                let executable = "\(bundle)/\(name)"
+                let display = guestDevice.family == .homeView && on(id)
+                let wired = shell && homeView273 && plan?.isEnabled(network) == true
+                let fallback = shell && homeView273 && plan?.isEnabled(widgets) == true
+                let homeGesture = shell && homeView273 && plan?.isEnabled(gesture) == true
+                let installLibrary = wired || fallback || homeGesture
+                let path = String(FirmwareGuestSystemPatchSet.homeViewLibrary.dropFirst())
+                let policy = String(FirmwareGuestSystemPatchSet.homeViewPolicy.dropFirst())
+                if fallback {
+                    try patchCopy(of: CustomFirmwareTVSetup.homeViewPath, in: system, work: work,
+                                  verb: "patch-tv-setup", arguments: ["--homeview-widgets"], backupSafe: true)
+                } else if shell, priorGuest.contains(widgets) {
+                    try revertCopy(of: CustomFirmwareTVSetup.homeViewPath, in: system)
                 }
-                print("  [+] \(homeViewDisplay): restored BreadBoard from backup")
+                if display || installLibrary {
+                    if installLibrary {
+                        let payload = try VPhoneGuestBinaries.resolve("libvphonehomeview.dylib")
+                        try system.replaceFile(path, fromFileAt: payload, mode: 0o755, owner: Self.guestOwner)
+                        _ = try system.directory("usr/share/vphone", create: true, mode: 0o755)
+                        let flags = try PropertyListSerialization.data(fromPropertyList: [
+                            "WiredNetwork": wired, "WidgetFallback": fallback, "HomeGesture": homeGesture,
+                        ], format: .binary, options: 0)
+                        try system.writeFile(policy, contents: flags, mode: 0o644, owner: Self.guestOwner)
+                    }
+                    // Recompose the shared executable from its original on every selection change.
+                    try patchHomeViewMachLookups(system: system, work: work, target: executable,
+                        services: display ? services : [], backupSafe: priorGuest.isDisjoint(with: selections),
+                        rebuildShell: shell && homeView273, installLibrary: installLibrary)
+                    try sealGuestBundle(system: system, bundle: bundle, preserveEntitlements: true)
+                    if display { live.insert(id) }
+                    if wired { live.insert(network) }
+                    if fallback { live.insert(widgets) }
+                    if homeGesture { live.insert(gesture) }
+                } else if !priorGuest.isDisjoint(with: selections) {
+                    guard try revertMachO(system: system, work: work, path: executable, bundle: bundle, preserveEntitlements: true) else {
+                        live.formUnion(priorGuest.intersection(selections))
+                        throw ValidationError("\(name) has no executable backup; cannot restore its original entitlements.")
+                    }
+                    print("  [+] \(id): restored \(name) from backup")
+                }
+                if shell, !installLibrary, !priorGuest.isDisjoint(with: [network, widgets, gesture]) {
+                    try system.removeItem(path)
+                    try system.removeItem(policy)
+                }
             }
         }
 
@@ -3060,6 +3133,18 @@ struct VPhoneCustomFirmwareInstaller {
                 try system.removeItem(personaMarker)
             }
         } }
+
+        let wirelessPerceptionPatch = FirmwareGuestSystemPatchSet.backboardWirelessPerception
+        let wirelessPerceptionMarker = String(FirmwareGuestSystemPatchSet.backboardWirelessPerceptionMarker.dropFirst())
+        isolate([wirelessPerceptionPatch]) {
+            if on(wirelessPerceptionPatch) {
+                try system.writeFile(wirelessPerceptionMarker, contents: Data("1\n".utf8), mode: 0o644, owner: Self.guestOwner)
+                live.insert(wirelessPerceptionPatch)
+                print("  [+] \(wirelessPerceptionPatch): enabled scoped WirelessPerception lookup")
+            } else {
+                try system.removeItem(wirelessPerceptionMarker)
+            }
+        }
 
         // SystemHook sets FS_CACHE_REUSE_ON_REBOOT while this marker exists.
         let metalCachePatch = FirmwareGuestSystemPatchSet.metalCacheReuse
@@ -3413,7 +3498,7 @@ struct VPhoneCustomFirmwareInstaller {
                 named: plan.presetIdentifier,
                 vmCopy: try? bundleDirectory.readData(VPhonePatchPresetStore.vmPresetFileName),
             ),
-            let effective = FirmwareGuestPatchResolution.effectiveEnabled(
+            let selected = FirmwareGuestPatchResolution.effectiveEnabled(
                 preset: preset,
                 planEnabled: Set(plan.enabledPatches),
                 iOSBaseVersion: plan.iOSBaseVersion,
@@ -3425,6 +3510,7 @@ struct VPhoneCustomFirmwareInstaller {
             print("[!] Preset \(plan.presetIdentifier) does not resolve from bundled sets; applying the plan as recorded")
             return plan
         }
+        let effective = selected.subtracting(plan.notApplicablePatches)
         let planEnabled = Set(plan.enabledPatches)
         for added in effective.subtracting(planEnabled).sorted() {
             print("[*] \(added): on in the current selection, newer than this VM's patch plan")
@@ -5145,26 +5231,40 @@ struct VPhoneCustomFirmwareInstaller {
         return true
     }
 
-    /// Returns whether the patch was applied (false when Campo or its
-    /// entitlements are absent, so the caller does not record it live).
-    @discardableResult
-    /// BreadBoard 27.2 traps in BKSDisplayServicesStart under the 26.4
-    /// temporary-sandbox profile; userprofilesd also lacks its keybag lookup.
+    /// BreadBoard and Siri AI can trap in BKSDisplayServicesStart under the
+    /// 26.4 temporary sandbox. Userprofilesd also lacks its keybag lookup.
     /// Merge only the selected service names and retain donor entitlements.
-    private func patchHomeViewMachLookups(system: VPhoneConfinedDirectory, work: WorkDirectory, target: String, services: [String], backupSafe: Bool) throws {
+    private func patchHomeViewMachLookups(system: VPhoneConfinedDirectory, work: WorkDirectory, target: String,
+                                         services: [String], backupSafe: Bool, rebuildShell: Bool = false, installLibrary: Bool = false) throws {
         let name = (target as NSString).lastPathComponent
-        guard let staged = try stageOptional(target, from: system, work: work, label: name),
+        if rebuildShell {
+            try backupEntitlementTarget(target, in: system, backupSafe: backupSafe)
+        }
+        let original = rebuildShell ? target + ".bak" : target
+        guard let staged = try stageOptional(original, from: system, work: work, label: name),
               let source = try VPhoneSigner.entitlements(ofFileAt: staged).first(where: { !$0.isEmpty }) else {
             throw ValidationError("HomeView service access requires \(name) and its original entitlements.")
         }
         let entitlements = work.file("\(name).entitlements")
         try source.write(to: entitlements)
-        try CustomFirmwareMachLookupExceptions.merge(at: entitlements, services: services)
-        try backupEntitlementTarget(target, in: system, backupSafe: backupSafe)
+        if !services.isEmpty {
+            try CustomFirmwareMachLookupExceptions.merge(at: entitlements, services: services)
+        }
+        if !rebuildShell { try backupEntitlementTarget(target, in: system, backupSafe: backupSafe) }
+        if installLibrary {
+            var data = try Data(contentsOf: staged)
+            try CustomFirmwareInjectDylib.prepareHomeViewHeader(&data)
+            let changes = try CustomFirmwareInjectDylib.inject(dylibPath: FirmwareGuestSystemPatchSet.homeViewLibrary, into: &data)
+            for change in changes {
+                print("  [+] BreadBoard: empty data-in-code command and padding -> HomeView library at \(change.loadCommandOffset)")
+            }
+            try data.write(to: staged)
+        }
         try VPhoneSigner.sign(fileAt: staged, options: .init(entitlements: Data(contentsOf: entitlements), style: .appleAdHoc))
         try system.replaceFile(target, fromFileAt: staged, mode: 0o755, owner: Self.guestOwner)
     }
 
+    /// False when Campo or its entitlements are absent.
     private func patchCampo(system: VPhoneConfinedDirectory, work: WorkDirectory, backupSafe: Bool) throws -> Bool {
         let target = "Applications/Campo.app/Campo"
         guard let staged = try stageOptional(target, from: system, work: work, label: "Campo") else { return false }
