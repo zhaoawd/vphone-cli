@@ -18,9 +18,9 @@ import VPhonePatchKit
 
 @Suite("Bundled patch set catalogue")
 struct FirmwarePatchSetCatalogTests {
-    @Test func `static Duo inner cutout is opt in and limited to its measured release`() throws {
+    @Test func `static Duo inner cutout is opt in and available from iOS 27 point 1 onward`() throws {
         let identifier = FirmwareGuestSystemPatchSet.innerCutout
-        for base in ["18.6.2", "26.4", "27.0.1", "27.1", "27.1.1", "27.2", "28.0"] {
+        for base in ["18.6.2", "26.4", "27.0.1", "27.1", "27.1.1", "27.2", "27.3", "28.0"] {
             for enabled in [false, true] {
                 var preset = FirmwarePatchSetCatalog.standardPreset
                 if enabled { preset.selection = preset.selection.allowing([identifier]) }
@@ -28,7 +28,7 @@ struct FirmwarePatchSetCatalogTests {
                     preset: preset, patchSets: FirmwarePatchSetCatalog.bundled,
                     iOSBase: VPhoneVersion(base), cloudOS: VPhoneVersion("26.4"),
                 )
-                let supported = base == "27.1" || base.hasPrefix("27.1.")
+                let supported = VPhoneVersionRequirement.atLeast(major: 27, minor: 1).matches(VPhoneVersion(base))
                 #expect(plan.isEnabled(identifier) == (enabled && supported))
             }
         }
@@ -128,8 +128,8 @@ struct FirmwarePatchSetCatalogTests {
     }
 
     @Test(arguments: [FirmwareGuestSystemPatchSet.arm64eX1CIBarcode, FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining, FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility])
-    func `Standalone X1 lowering is scoped to the measured base and can be disabled`(identifier: String) throws {
-        for base in ["26.4", "27.0.1", "27.1", "27.1.1", "27.2", "28.0"] {
+    func `Standalone X1 lowering applies from iOS 27 point 1 onward and can be disabled`(identifier: String) throws {
+        for base in ["26.4", "27.0.1", "27.1", "27.1.1", "27.2", "27.3", "28.0"] {
             for blocked in [false, true] {
                 var preset = FirmwarePatchSetCatalog.standardPreset
                 if blocked {
@@ -141,7 +141,7 @@ struct FirmwarePatchSetCatalogTests {
                     iOSBase: VPhoneVersion(base),
                     cloudOS: VPhoneVersion("26.4"),
                 )
-                let supported = base == "27.1" || base.hasPrefix("27.1.")
+                let supported = VPhoneVersionRequirement.atLeast(major: 27, minor: 1).matches(VPhoneVersion(base))
                 #expect(plan.isEnabled(identifier) == (supported && !blocked))
             }
         }

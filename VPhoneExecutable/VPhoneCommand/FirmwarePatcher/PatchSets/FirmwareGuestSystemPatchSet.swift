@@ -868,7 +868,7 @@ public enum FirmwareGuestSystemPatchSet {
                 Its X1 instructions are outside the shared cache and can fault in app processes.
                 """,
                 target: .guestExecutable(path: "/" + homePopAccessibilityExecutablePath),
-                applicability: VPhonePatchApplicability(iOSBase: .release(major: 27, minor: 1)),
+                applicability: VPhonePatchApplicability(iOSBase: .atLeast(major: 27, minor: 1)),
             ),
             VPhonePatchDeclaration(
                 identifier: arm64eX1CIBarcode,
@@ -879,18 +879,18 @@ public enum FirmwareGuestSystemPatchSet {
                 its remaining X1 instruction faults.
                 """,
                 target: .guestExecutable(path: "/" + ciBarcodeExecutablePath),
-                applicability: VPhonePatchApplicability(iOSBase: .release(major: 27, minor: 1)),
+                applicability: VPhonePatchApplicability(iOSBase: .atLeast(major: 27, minor: 1)),
             ),
             VPhonePatchDeclaration(
                 identifier: arm64eX1AccessibilityRemaining,
                 title: "ARM64E_X1 remaining accessibility bundles",
                 summary: """
                 Lowers standalone accessibility executables outside the independent inventory, \
-                preserving the former directory coverage on iOS 27.1. Uses each image's pristine \
+                preserving directory coverage on iOS 27.1 and later. Uses each image's pristine \
                 backup for complete conversion and restores it when deselected.
                 """,
                 target: .guestExecutable(path: "/" + accessibilityBundlesPath),
-                applicability: VPhonePatchApplicability(iOSBase: .release(major: 27, minor: 1)),
+                applicability: VPhonePatchApplicability(iOSBase: .atLeast(major: 27, minor: 1)),
             ),
 
             VPhonePatchDeclaration(
@@ -1179,10 +1179,10 @@ public enum FirmwareGuestSystemPatchSet {
                 bar provider and touches reach apps. This is a simulator reference value, \
                 not a calibrated camera position. SystemHook skips it while the fold \
                 display is installed. Removing the library restores the original behavior \
-                after SpringBoard restarts. Off in standard; measured on iOS 27.1.
+                after SpringBoard restarts. Off in standard; available on iOS 27.1 and later.
                 """,
                 target: .guestFile(path: "/usr/lib/libinnercutoutfix.dylib"),
-                applicability: VPhonePatchApplicability(iOSBase: .release(major: 27, minor: 1)),
+                applicability: VPhonePatchApplicability(iOSBase: .atLeast(major: 27, minor: 1)),
             ),
 
             VPhonePatchDeclaration(

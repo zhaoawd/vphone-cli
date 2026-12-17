@@ -1616,51 +1616,31 @@ struct VPhoneCustomFirmwareInstaller {
             try requireX1Bootstrap()
         }
 
-        // UIKit loads this standalone accessibility bundle into app processes. Like
-        // CIBarcode, it must be lowered on disk; the inherited trap handler is not
-        // a reliable fallback. machO preserves the backup and re-seals the bundle.
-        if version.hasPrefix("27.1.") || version == "27.1"
-            || priorGuest.contains(FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility)
-        {
-            machO(
-                FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility,
-                path: FirmwareGuestSystemPatchSet.homePopAccessibilityExecutablePath,
-                verbs: ["patch-arm64e-x1"],
-                preserveEntitlements: true,
-                bundle: FirmwareGuestSystemPatchSet.homePopAccessibilityBundlePath,
-            )
-        }
-
-        // CIBarcode is a standalone Core Image plug-in, outside the shared cache.
-        // Lower it ahead of time rather than relying on an application's inherited
-        // exception handler to translate these instructions at runtime.
-        // The normal Mach-O path keeps a pristine backup and re-seals the bundle;
-        // deselecting the declaration restores it on the next environment update.
-        if version.hasPrefix("27.1.") || version == "27.1"
-            || priorGuest.contains(FirmwareGuestSystemPatchSet.arm64eX1CIBarcode)
-        {
-            machO(
-                FirmwareGuestSystemPatchSet.arm64eX1CIBarcode,
-                path: FirmwareGuestSystemPatchSet.ciBarcodeExecutablePath,
-                verbs: ["patch-arm64e-x1"],
-                preserveEntitlements: true,
-                bundle: FirmwareGuestSystemPatchSet.ciBarcodeBundlePath,
-            )
-        }
-
-        // Independent targets take ownership only after their update succeeds.
-        // A new residual declaration owns unlisted images. The legacy receipt
-        // remains live if any transfer fails.
+        // Independent standalone X1 images (HomePop, CIBarcode, the 35 accessibility
+        // plug-ins, debug libraries) and any remaining accessibility X1 bundles go
+        // through CustomFirmwareArm64eX1Installation so missing files or ordinary
+        // arm64e images on 27.1+ guests stay untouched (.notApplicable) without
+        // disturbing Apple's bundle seal.
+        let atLeast271 = VPhoneVersionRequirement.atLeast(major: 27, minor: 1).matches(VPhoneVersion(version))
         let legacyAggregate = FirmwareGuestSystemPatchSet.arm64eX1AccessibilityBundles
         let aggregate = FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining
         let hadAggregate = priorGuest.contains(legacyAggregate)
         let homePop = (identifier: FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility,
                        path: FirmwareGuestSystemPatchSet.homePopAccessibilityExecutablePath,
                        bundle: Optional(FirmwareGuestSystemPatchSet.homePopAccessibilityBundlePath))
-        let independent = FirmwareGuestSystemPatchSet.arm64eX1OptionalImages + [homePop]
+        let ciBarcode = (identifier: FirmwareGuestSystemPatchSet.arm64eX1CIBarcode,
+                         path: FirmwareGuestSystemPatchSet.ciBarcodeExecutablePath,
+                         bundle: Optional(FirmwareGuestSystemPatchSet.ciBarcodeBundlePath))
+        var independent = FirmwareGuestSystemPatchSet.arm64eX1OptionalImages
+        if atLeast271 || priorGuest.contains(homePop.identifier) {
+            independent.append(homePop)
+        }
+        if atLeast271 || priorGuest.contains(ciBarcode.identifier) {
+            independent.append(ciBarcode)
+        }
         let independentPaths = Set(independent.map(\.path))
         var images = independent
-        if version == "27.1" || version.hasPrefix("27.1.") || hadAggregate || priorGuest.contains(aggregate) {
+        if atLeast271 || hadAggregate || priorGuest.contains(aggregate) {
             images += try accessibilityX1Executables(system: system)
                 .filter { !independentPaths.contains($0.executable) }
                 .map { (identifier: aggregate, path: $0.executable, bundle: Optional($0.bundle)) }

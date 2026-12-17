@@ -9353,3 +9353,27 @@ Settings, Safari) and `cloudOS 26.4 (23E5207q)` (`cfw install` with both
 patches, `vm template setup --strict` settling in 10s, Home & Settings at
 1179×2556 @3x, `vphone-launchdhook-sandbox.log` recording `allow mach-lookup
 com.apple.wirelessperception.session`, zero panics).
+
+## 2026-12-17: widen standalone X1 accessibility, CIBarcode and Duo inner-cutout gates to iOS 27.1+
+
+`system-homepopaccessibility-cfw-arm64e_x1`, `system-cibarcode-cfw-arm64e_x1`,
+`system-accessibilitybundles-cfw-arm64e_x1_remaining`, and
+`system-springboard-exp-inner_cutout` were previously pinned to
+`iOSBase: .release(major: 27, minor: 1)` in both `FirmwareGuestSystemPatchSet`
+and `VPhoneCustomFirmwareInstaller`. On iOS 27.2+ `ARM64E_X1` guests (such as
+Duo `24B91020`), that skipped static on-disk X1 lowering for off-cache
+accessibility bundles outside the 35 individually listed plug-ins and made the
+opt-in static inner-cutout compatibility dylib unavailable.
+
+**Change.**
+- Widened all four declarations to `VPhonePatchApplicability(iOSBase: .atLeast(major: 27, minor: 1))`
+  (preserving `standard`'s opt-out for `inner_cutout` and the TV/HomePod/HomeView/watchOS/visionOS
+  opt-outs for the X1 standalone images).
+- Routed `arm64eX1HomePopAccessibility` and `arm64eX1CIBarcode` alongside the
+  35 independent accessibility plug-ins and `arm64eX1AccessibilityRemaining`
+  through `CustomFirmwareArm64eX1Installation.update` gated on
+  `VPhoneVersionRequirement.atLeast(major: 27, minor: 1)`, so absent images and
+  ordinary `arm64e` (non-X1) binaries on iOS 27.2/27.3 return `.notApplicable`
+  without writing backups or disturbing Apple's bundle seals.
+- Updated `FirmwarePatchSetCatalogTests` to verify `27.1+` applicability and
+  pre-`27.1` exclusion (`18.6.2`, `26.4`, `27.0.1`).
