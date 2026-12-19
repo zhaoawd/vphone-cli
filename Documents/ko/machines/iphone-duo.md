@@ -21,3 +21,15 @@ vphone-cli vm config duo --display inner
 `vm config --display`는 저장된 디스플레이 설정을 변경합니다. `vphone-cli fw patches duo`로 게스트 패치를 확인하고, 패치 선택을 변경할 때 기존 재정의 설정을 유지하세요. 가상 머신을 끈 상태에서 [게스트 패치 업데이트 절차](../../../Research/Firmware/post_creation_patch_changes.md)를 따르세요. 선택 사항인 `system-springboard-exp-inner_cutout` 패치는 `standard`에서 꺼져 있습니다. 접이식 디스플레이 라이브러리가 설치되어 있으면 SystemHook이 이 패치를 로드하지 않습니다.
 
 검증한 구성과 빌드는 [Duo 검증 기록](../../../Research/Integration/duo_m5_20261030/README.md)을 참고하세요.
+
+## 백엔드 선택
+
+`config.plist`의 `guestProductType`이 `iPhone19,4`이고 `backend`가 없으면 `pv3`를 사용합니다. 기존 설정을 마이그레이션할 필요가 없습니다. 저장한 `backend`가 모델 기본값보다 우선합니다. `--display`를 변경해도 백엔드 설정은 유지됩니다.
+
+이번에만 Hypervisor로 시작하려면 `vm launch`에서 지정하세요. 설정을 저장하려면 가상 머신을 중지한 후 `vm config`를 사용하세요. DFU는 항상 `pv3`를 사용합니다.
+
+```sh
+vphone-cli vm launch duo --backend hypervisor   # 이번에만 Hypervisor로 시작
+vphone-cli vm config duo --backend hypervisor   # Hypervisor로 저장
+vphone-cli vm config duo --backend pv3          # PV=3로 저장
+```

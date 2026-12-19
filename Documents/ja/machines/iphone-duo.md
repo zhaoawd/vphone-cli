@@ -21,3 +21,15 @@ vphone-cli vm config duo --display inner
 `vm config --display` は保存済みの表示設定を変更します。`vphone-cli fw patches duo` でゲストパッチを確認し、選択を変更するときは既存の上書き指定を保持してください。仮想マシンを停止した状態で[ゲストパッチの更新手順](../../../Research/Firmware/post_creation_patch_changes.md)に従います。オプションの `system-springboard-exp-inner_cutout` は `standard` では無効です。折りたたみ表示ライブラリがインストールされている間、SystemHook はこのパッチを読み込みません。
 
 検証済みの構成とビルドは [Duo の検証記録](../../../Research/Integration/duo_m5_20261030/README.md)をご覧ください。
+
+## バックエンドの選択
+
+`config.plist` の `guestProductType` が `iPhone19,4` で `backend` がない場合は `pv3` を使用します。既存の設定を移行する必要はありません。保存済みの `backend` が機種のデフォルトより優先されます。`--display` を変更してもバックエンドの設定は保持されます。
+
+今回の起動だけ Hypervisor を使うには `vm launch` で指定します。設定を保存するには仮想マシンを停止して `vm config` を使います。DFU では常に `pv3` を使用します。
+
+```sh
+vphone-cli vm launch duo --backend hypervisor   # 今回だけ Hypervisor で起動
+vphone-cli vm config duo --backend hypervisor   # Hypervisor を保存
+vphone-cli vm config duo --backend pv3          # PV=3 を保存
+```

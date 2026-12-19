@@ -37,6 +37,7 @@ struct LaunchAdmissionTests {
         try await testHelperFailurePreservesDetail()
         try await testAcceptedSkipSemanticsPreserved()
         try await testConcurrentLaunchesShareSingleInFlightCheck()
+        try await testBackendIsolation()
         try await testCancellingOneWaiterDoesNotCancelPeerOrLaunch()
         try await testAlreadyCancelledCallerDoesNotProbe()
         try await testSubsequentWaveRunsFreshProbe()
@@ -50,6 +51,45 @@ struct LaunchAdmissionTests {
         try await testNestedErrorDetailsArePreserved()
         try await testOnlyPrimaryDiagnosticCanRequestRecovery()
         print("Launch admission tests passed")
+    }
+
+    static func testBackendIsolation() async throws {
+        let admission = VPhoneLaunchpadLaunchAdmission()
+        let entered = Gate(), release = Gate()
+        let version = "2.22.0"
+        let pv3 = Task { @MainActor in
+            try await admission.ensureAdmitted(
+                version: version, usesPV3: true, isAccepted: false,
+                probe: { _ in
+                    entered.open()
+                    await release.wait()
+                    return .init(succeeded: true, lines: [])
+                },
+                requireHostReady: { preconditionFailure() },
+                allowVirtualMachine: { preconditionFailure() },
+            )
+        }
+        await entered.wait()
+        var hypervisorProbes = 0
+        let joining = Gate()
+        let hypervisor = Task { @MainActor in
+            joining.open()
+            return try await admission.ensureAdmitted(
+                version: version, usesPV3: false, isAccepted: false,
+                probe: { _ in
+                    hypervisorProbes += 1
+                    return .init(succeeded: false, lines: ["Error: AMFI blocked vphone-vm"])
+                },
+                requireHostReady: { preconditionFailure("Hypervisor requested PV=3 host policy") },
+                allowVirtualMachine: { preconditionFailure("Hypervisor requested the PV=3 helper") },
+            )
+        }
+        await joining.wait()
+        release.open()
+        let outcomes = try await [pv3.value, hypervisor.value]
+        precondition(hypervisorProbes == 1)
+        precondition(outcomes == [.passed(recoveredAMFI: false), .failed(detail: "AMFI blocked vphone-vm")])
+        precondition(!admission.isChecking(version))
     }
 
     static func testInvalidationReplacesBothChecksBeforeOldProbeReturns() async throws {

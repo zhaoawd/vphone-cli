@@ -23,8 +23,8 @@ extension VPhoneMenuController {
     private func memoryDumpAvailability() -> VPhoneMemoryDump.MenuAvailability {
         guard let vm else { return .init(cores: false, physical: false) }
         return .init(
-            cores: VPhoneMemoryDump.isSupported(by: vm.virtualMachine),
-            physical: VPhoneGuestPhysicalMemory.isSupported(by: vm.virtualMachine),
+            cores: VPhoneMemoryDump.supportsVirtualizationCores(by: vm),
+            physical: vm.hypervisorBackend != nil || vm.virtualMachine.map { VPhoneGuestPhysicalMemory.isSupported(by: $0) } == true,
         )
     }
 
@@ -38,10 +38,10 @@ extension VPhoneMenuController {
 
     @objc func saveMemoryDump() {
         let availability = memoryDumpAvailability()
-        guard vm != nil, !isSavingMemoryDump, availability.anySupported else { return }
+        guard let vm, !isSavingMemoryDump, availability.anySupported else { return }
         let panel = Self.memoryDumpPanel(message: VPhoneLocalization.format(
             "Saves into a new folder here, up to %@. The guest pauses for 10–20 seconds.",
-            VPhoneMemoryDump.Failure.gigabytes(VPhoneMemoryDump.spaceNeeded(memorySize: vm?.memorySize ?? 0)),
+            VPhoneMemoryDump.Failure.gigabytes(VPhoneMemoryDump.spaceNeeded(memorySize: vm.memorySize)),
         ))
         let defaults = UserDefaults.standard
         let selection = availability.physicalSelection(preferred: defaults.bool(forKey: Self.physicalDumpKey))

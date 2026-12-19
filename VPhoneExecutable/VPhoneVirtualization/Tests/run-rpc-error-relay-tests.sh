@@ -13,7 +13,7 @@ trap 'rm -rf "$out"' EXIT
 # Test the production handlers with embedded NIO channels. Replace only the
 # Virtualization connection held by the relay, and the guest's fallback routes.
 {
-    printf '%s\n' 'import Foundation' 'import NIOCore' 'final class VZVirtioSocketConnection {}'
+    printf '%s\n' 'import Foundation' 'import NIOCore' 'final class VZVirtioSocketConnection {}' 'typealias VPhoneGuestSocketConnection = VZVirtioSocketConnection'
     sed -n '/^private final class ByteRelay:/,$p' "$relay" | sed '1s/^private //'
 } > "$out/ByteRelay.swift"
 awk '/^    func errorCaught\(/ { capture = 1 } capture { print } capture && /^    }/ { exit }' \

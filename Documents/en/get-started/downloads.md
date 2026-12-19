@@ -78,6 +78,7 @@ Launchpad refuses a `VPhone.bundle` that is too old for it, but it may still lis
 
 | Series | Adds | Note |
 | --- | --- | --- |
+| 2.22 | Per-backend host preflight | Pair Launchpad 2.22 with a 2.22 bundle. Machines bound to older bundles keep their bindings until you select another version. |
 | 2.15 | HomeView | Use Launchpad 2.15 with its bundle so New Machine selects the `homeview` preset for `HomeAccessory17,1` and `HomeAccessory17,2`. |
 | 2.14 | Patch presets from a file: **Other…** in the preset picker, or `--preset <path>` | Launchpad 2.14 needs a 2.14 bundle. |
 | 2.13 | Apple TV 4K (4th generation) | Use Launchpad 2.13 with its bundle so New Machine selects the `tvos-4k` preset for `AppleTV18,1`. |

@@ -29,8 +29,21 @@ do {
     switch command {
     case let boot as VPhoneBootCommand:
         // `boot` is a request for a guest, not work this process does. Hand it
-        // to vphone-vm and report back whatever the guest exits with.
-        let status = try VPhoneGuestLaunchPlanner().run(boot.bootArguments)
+        // to the selected backend (always PV=3 for DFU) and report its status.
+        let manifest = try VPhoneVirtualMachineManifest.load(from: boot.config)
+        let bundle = VPhoneBundle(url: boot.config.deletingLastPathComponent(), manifest: manifest)
+        let backend: VPhoneBackend = boot.dfu ? .pv3 : (boot.backend ?? manifest.effectiveBackend)
+        if boot.dfu, boot.backend == .hypervisor {
+            throw ValidationError("`--dfu` requires `--backend pv3` (`vphone-vm`).")
+        }
+        if backend == .hypervisor {
+            try VPhoneHypervisorBootPlanner.validateUnsupportedOptions(boot: boot)
+            try VPhoneHypervisorBootPlanner.stageFirmwareIfNeeded(for: bundle)
+        }
+        let cwd: URL? = boot.vphonedBin == ".vphoned.signed" ? bundle.url : nil
+        let launcher = try VPhoneGuestLaunchPlanner(backend: backend)
+        defer { VPhoneLaunchLayout.removeStaleSockets(in: bundle.url) }
+        let status = try launcher.run(boot.bootArguments, cwd: cwd)
         if status != 0 {
             throw ExitCode(status)
         }

@@ -41,9 +41,10 @@ import Foundation
         check("fold state and guest capabilities clear immediately",
               long.foldAngle == nil && long.foldPosition == nil && long.foldSweepSeconds == 0 &&
                   long.guestCapabilities.isEmpty && disconnects == 1)
+        stopped.transport = 1
         stopped.stop()
         check("stopping during the hold clears both directions immediately",
-              stopped.interfaceOrientation == nil && stopped.deviceOrientation == nil)
+              stopped.transport == nil && stopped.interfaceOrientation == nil && stopped.deviceOrientation == nil)
 
         await short.probe()
         check("reconnection preserves both directions",

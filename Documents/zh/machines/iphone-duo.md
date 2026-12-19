@@ -21,3 +21,15 @@ vphone-cli vm config duo --display inner
 `vm config --display` 修改已保存的显示配置。运行 `vphone-cli fw patches duo` 检查客户机补丁，变更选择时保留其他覆盖项，并在虚拟机关闭时按[客户机补丁更新流程](../../../Research/Firmware/post_creation_patch_changes.md)应用。可选补丁 `system-springboard-exp-inner_cutout` 在 `standard` 中默认关闭。安装折叠显示库时，SystemHook 不加载该补丁。
 
 已验证的配置和构建版本见 [Duo 验证记录](../../../Research/Integration/duo_m5_20261030/README.md)。
+
+## 选择后端
+
+如果 `config.plist` 中的 `guestProductType` 为 `iPhone19,4` 且没有 `backend` 字段，虚拟机默认使用 `pv3`。现有配置无需迁移。已保存的 `backend` 优先于机型默认值。修改 `--display` 会保留后端设置。
+
+使用 `vm launch` 可以仅在本次启动时选择 Hypervisor。停止虚拟机后，可用 `vm config` 保存后端设置。DFU 固定使用 `pv3`。
+
+```sh
+vphone-cli vm launch duo --backend hypervisor   # 本次启动使用 Hypervisor
+vphone-cli vm config duo --backend hypervisor   # 保存 Hypervisor 设置
+vphone-cli vm config duo --backend pv3          # 保存 PV=3 设置
+```

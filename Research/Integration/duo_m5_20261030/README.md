@@ -1,5 +1,7 @@
 # iPhone Duo / M5 integration, 2026-10-30
 
+2026-12-19: [main integration, Duo backend selection and regression results](UPSTREAM_SYNC_20261219.md).
+
 2026-11-16 status: [overall progress and remaining validation](OVERALL_PORT_20261116.md#当前整体进度).
 
 2026-11-02 follow-up: [ui.tap_element active-panel coordinates](ELEMENT_TAP.md).

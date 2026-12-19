@@ -17,6 +17,19 @@ public struct VPhoneLaunchLayout: Sendable {
         resources.vphoned
     }
 
+    /// The VM process can exit before all of its Unix listeners unlink their paths.
+    public static func removeStaleSockets(in directory: URL) {
+        for name in [
+            "vphone.sock",
+            VPhoneHypervisorBootPlanner.vsockSocketFileName,
+            VPhoneHypervisorBootPlanner.cameraSocketFileName,
+            VPhoneHypervisorBootPlanner.usbSocketFileName,
+            VPhoneHypervisorBootPlanner.usbmuxdSocketFileName,
+        ] {
+            VPhoneUnixSocket.removeStale(at: directory.appendingPathComponent(name).path)
+        }
+    }
+
     /// Copy the built vphoned for the machine's guest family into the bundle
     /// if present and different.
     @discardableResult
@@ -128,7 +141,7 @@ public struct VPhoneProcessHolder: Equatable, Sendable, CustomStringConvertible 
         guard let executablePath, !executablePath.isEmpty else { return .other }
         let components = (executablePath as NSString).pathComponents
         switch components.last {
-        case "vphone-vm":
+        case "vphone-vm", "vphone-hv":
             return .virtualMachine
         case virtualizationServiceName where components.contains("Virtualization.framework"):
             return .virtualizationService
@@ -213,7 +226,7 @@ public enum VPhoneGuestProcesses {
     /// if the process is not `vphone-vm` or has no `--config`.
     static func configPath(in arguments: [String]) -> String? {
         guard let executable = arguments.first,
-              (executable as NSString).lastPathComponent == "vphone-vm"
+              ["vphone-vm", "vphone-hv"].contains((executable as NSString).lastPathComponent)
         else { return nil }
         for (index, argument) in arguments.enumerated().dropFirst() {
             let value: String

@@ -21,3 +21,15 @@ The default is `fold`. In that mode, the VM starts on the cover panel and the gu
 `vm config --display` changes the saved display configuration. Run `vphone-cli fw patches duo` to check the guest patches, keep existing overrides when changing the selection, and follow the [guest patch update procedure](../../../Research/Firmware/post_creation_patch_changes.md) while the VM is off. The optional patch `system-springboard-exp-inner_cutout` is disabled in `standard` and SystemHook skips it while the fold display library is installed.
 
 See the [Duo verification record](../../../Research/Integration/duo_m5_20261030/README.md) for the configurations and builds tested.
+
+## Backend selection
+
+When `config.plist` identifies an iPhone Duo (`guestProductType` is `iPhone19,4`) and omits `backend`, the VM uses `pv3`. Existing configurations need no migration. A saved `backend` takes precedence over the model default. Changing `--display` preserves this setting.
+
+Use `vm launch` to try Hypervisor for one launch. Use `vm config` while the machine is stopped to save a choice. DFU always uses `pv3`.
+
+```sh
+vphone-cli vm launch duo --backend hypervisor   # Use Hypervisor once
+vphone-cli vm config duo --backend hypervisor   # Save Hypervisor
+vphone-cli vm config duo --backend pv3          # Save PV=3
+```

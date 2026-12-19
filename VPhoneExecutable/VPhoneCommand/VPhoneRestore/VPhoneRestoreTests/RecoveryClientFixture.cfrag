@@ -43,10 +43,17 @@ int main(void) {
     usb_client.device_info.ecid = 1;
     failures += check("KIS ECID mismatch", 2, IRECV_E_NO_DEVICE, 1);
     failures += check("successful open publishes the client", 1, IRECV_E_SUCCESS, 0);
+    socket_path = "fixture.sock";
+    usb_client.mode = IRECV_K_DFU_MODE;
+    failures += check("socket ECID mismatch does not fall back to USB", 2, IRECV_E_NO_DEVICE, 0);
+    open_result = IRECV_E_NO_DEVICE;
+    failures += check("socket open skips USB discovery", 1, IRECV_E_SUCCESS, 0);
+    config_result = IRECV_E_USB_CONFIGURATION;
+    failures += check("socket configuration failure closes the client", 1, IRECV_E_USB_CONFIGURATION, 1);
 #ifdef HAVE_IOKIT
-    printf("Recovery client (IOKit fixture): %d/8 passed\n", 8 - failures);
+    printf("Recovery client (IOKit fixture): %d/11 passed\n", 11 - failures);
 #else
-    printf("Recovery client (libusb fixture): %d/7 passed\n", 7 - failures);
+    printf("Recovery client (libusb fixture): %d/10 passed\n", 10 - failures);
 #endif
     return failures != 0;
 }

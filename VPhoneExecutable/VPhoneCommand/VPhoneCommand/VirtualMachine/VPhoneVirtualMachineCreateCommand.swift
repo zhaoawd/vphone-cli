@@ -78,6 +78,8 @@ struct VPhoneVirtualMachineCreateCommand: ParsableCommand {
     @Option(name: .long, help: "Unlock the guest when it starts: on | off (default)")
     var unlockAtStartup: String?
     @Flag(name: .long, help: "Give the guest a USB Bluetooth dongle from the Mac at boot") var hardwareBluetooth = false
+    @Option(name: .long, help: "Virtualization backend: pv3 (Duo default) | hypervisor (Full SIP, default for other devices)")
+    var backend: VPhoneBackend?
     @Option(help: ArgumentHelp("Clone the VM from this template (vm template list)", valueName: "id"))
     var template: String?
     @Flag(help: "Build the VM on its own, with SEP and Data volume keys of its own, instead of from a template")
@@ -216,23 +218,23 @@ struct VPhoneVirtualMachineCreateCommand: ParsableCommand {
         patchPreset: (preset: VPhonePatchPreset, file: VPhonePatchPreset?),
         networkMode: VPhoneVirtualMachineManifest.NetworkConfig.NetworkMode?,
         unlocks: Bool?,
+        bootBackend: VPhoneBackend?,
     ) {
         if let device, VPhoneGuestDevice.named(device) == nil {
             throw ValidationError("vphone runs \(VPhoneGuestDevice.known.map(\.productType).joined(separator: ", ")) guests, not \(device).")
         }
-        if let template {
-            _ = try VPhoneMachineTemplates.template(template, in: lib.library)
-        }
+        let source = try template.map { try VPhoneMachineTemplates.template($0, in: lib.library).bundle() }
         return try (
             resolvedPreset(),
             network.map(VPhoneVirtualMachineConfigCommand.parseMode),
             unlockAtStartup.map { try VPhoneVirtualMachineConfigCommand.parseSwitch($0, option: "--unlock-at-startup") },
+            backend ?? source?.manifest.effectiveBackend ?? selectedGuest.map { .default(for: $0) },
         )
     }
 
     func run() throws {
         let resources = VPhoneResources.resolve()
-        let (patchPreset, networkMode, unlocks) = try checkOptions()
+        let (patchPreset, networkMode, unlocks, bootBackend) = try checkOptions()
         let templateUse: VPhoneVirtualMachineCreator.TemplateUse = if let template {
             .identifier(template)
         } else if noTemplate || buildsWithoutTemplate || customisesRestoredSystem {
@@ -241,14 +243,12 @@ struct VPhoneVirtualMachineCreateCommand: ParsableCommand {
             .automatic
         }
 
-        // Resolved up front: a create boots the guest four times, and this is
-        // also where a missing vphone-vm should be reported — before any of the
-        // long-running download and patch work, not after it. A clone from a
-        // named template that skips its first boot starts no guest at all.
+        // A remote donor may only identify the device after firmware preparation.
+        // A named clone with --skip-first-boot needs no launcher at all.
         let launcher: VPhoneGuestLaunchPlanner? = if case .identifier = templateUse, skipFirstBoot {
             nil
         } else {
-            try VPhoneGuestLaunchPlanner()
+            try bootBackend.map { try VPhoneGuestLaunchPlanner(backend: $0) }
         }
 
         var sources = VPhoneFirmwareSources(iphoneSource: nil, cloudosSource: nil)
@@ -317,6 +317,7 @@ struct VPhoneVirtualMachineCreateCommand: ParsableCommand {
             skipsFirstBoot: skipFirstBoot,
             bootstrapLayout: bootstrap,
             slimming: slimming.resolve(),
+            backend: backend,
         ))
         if let created = try? lib.library.bundle(named: name) {
             VPhonePatchPresetStore.warnOnBluetoothMismatch(created)

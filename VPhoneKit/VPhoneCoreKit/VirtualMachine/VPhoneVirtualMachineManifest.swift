@@ -65,6 +65,35 @@ enum VPhoneRuntimeVersion {
     }
 }
 
+/// The virtualization backend used to boot a VM.
+///
+/// Hypervisor is the general default. Duo keeps its original PV=3 display
+/// path until the owner selects Hypervisor. DFU always uses PV=3.
+public enum VPhoneBackend: String, Codable, CaseIterable, Sendable {
+    case hypervisor
+    case pv3
+
+    public static let `default`: VPhoneBackend = .hypervisor
+
+    public static func `default`(for device: VPhoneGuestDevice) -> VPhoneBackend {
+        device == .iPhone19_4 ? .pv3 : .default
+    }
+
+    public var executableName: String {
+        switch self {
+        case .hypervisor: "vphone-hv"
+        case .pv3: "vphone-vm"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .hypervisor: "Hypervisor (vphone-hv, Full-SIP)"
+        case .pv3: "Virtualization PV=3 (vphone-vm)"
+        }
+    }
+}
+
 /// VPhoneVirtualMachineManifest represents the on-disk VM configuration manifest.
 /// Structure extends security-pcc's VMBundle.Config format with a vphone schema marker.
 public struct VPhoneVirtualMachineManifest: Codable, Sendable {
@@ -202,6 +231,16 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
     /// The guest device `fw patch` presents in the device tree.
     public var guestDevice: VPhoneGuestDevice {
         VPhoneGuestDevice.named(guestProductType) ?? .default
+    }
+
+    // MARK: - Backend
+
+    /// Only an explicit choice overrides the device default. Older manifests
+    /// omit this key and need no migration on disk.
+    public let backend: VPhoneBackend?
+
+    public var effectiveBackend: VPhoneBackend {
+        backend ?? .default(for: guestDevice)
     }
 
     // MARK: - Nested Types
@@ -544,6 +583,7 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
         hardwareBluetooth: Bool? = nil,
         bluetoothCapture: Bool? = nil,
         cameraSources: [VPhoneCameraSource]? = nil,
+        backend: VPhoneBackend? = nil,
     ) {
         schemaVersion = Self.currentSchemaVersion
         self.platformType = platformType
@@ -566,6 +606,7 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
         self.hardwareBluetooth = hardwareBluetooth
         self.bluetoothCapture = bluetoothCapture
         self.cameraSources = cameraSources
+        self.backend = backend
     }
 
     // MARK: - Creation
@@ -583,12 +624,14 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
         cpuCount: UInt = 8,
         memoryMB: UInt64 = 8192,
         platformFusing: PlatformFusing? = nil,
+        backend: VPhoneBackend? = nil,
     ) -> VPhoneVirtualMachineManifest {
         VPhoneVirtualMachineManifest(
             platformFusing: platformFusing,
             cpuCount: cpuCount,
             memorySize: memoryMB * 1024 * 1024,
             romImages: .default,
+            backend: backend,
         )
     }
 
@@ -740,6 +783,7 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
         hardwareBluetooth: Bool? = nil,
         bluetoothCapture: Bool? = nil,
         cameraSources: [VPhoneCameraSource]? = nil,
+        backend: VPhoneBackend? = nil,
     ) -> VPhoneVirtualMachineManifest {
         VPhoneVirtualMachineManifest(
             platformType: platformType,
@@ -762,6 +806,7 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
             hardwareBluetooth: hardwareBluetooth ?? self.hardwareBluetooth,
             bluetoothCapture: bluetoothCapture ?? self.bluetoothCapture,
             cameraSources: cameraSources ?? self.cameraSources,
+            backend: backend ?? self.backend,
         )
     }
 
@@ -795,6 +840,7 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
             hardwareBluetooth: hardwareBluetooth,
             bluetoothCapture: bluetoothCapture,
             cameraSources: cameraSources,
+            backend: backend,
         )
     }
 
@@ -823,6 +869,7 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
             hardwareBluetooth: hardwareBluetooth,
             bluetoothCapture: bluetoothCapture,
             cameraSources: cameraSources,
+            backend: backend,
         )
     }
 }

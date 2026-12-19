@@ -16,20 +16,7 @@ func vphoneWithGuestPaused<T: Sendable>(
     _ vm: VPhoneVirtualMachine,
     _ body: @escaping @Sendable () throws -> T,
 ) async throws -> (value: T, pausedSeconds: Double, resumeFailure: String?) {
-    nonisolated(unsafe) let machine = vm.virtualMachine
-    return try await vphoneRunWithGuestPaused(
-        state: { machine.state },
-        canPause: { machine.canPause },
-        pause: { try await machine.pause() },
-        resume: { try await machine.resume() },
-        onResumed: {
-            NotificationCenter.default.post(name: VPhoneMemoryDump.guestResumedNotification, object: nil)
-        },
-        onStillPaused: { started in
-            vm.adoptPausedStateIfNeeded(since: started)
-        },
-        body,
-    )
+    try await vm.withGuestPaused(body)
 }
 
 @MainActor
@@ -213,10 +200,10 @@ struct VPhonePhysicalMemoryDump {
 
     @MainActor
     static func save(from vm: VPhoneVirtualMachine, machineName: String, to folder: URL) async throws -> Self {
-        try VPhoneMemoryDump.beginSaving(vm.virtualMachine)
-        defer { VPhoneMemoryDump.endSaving(vm.virtualMachine) }
-        let mapped = try await VPhoneGuestPhysicalMemory.map(vm.virtualMachine)
-        let stubPort = VPhoneGuestDebugStub.port(of: vm.virtualMachine)
+        try VPhoneMemoryDump.beginSaving(vm)
+        defer { VPhoneMemoryDump.endSaving(vm) }
+        let mapped = try await vm.mapPhysicalMemory()
+        let stubPort = vm.gdbDebugPort
         let size = [mapped.carveOut, mapped.dram].compactMap(\.self).reduce(0) { $0 + $1.size }
         try VPhoneMemoryDump.prepare(folder, needed: size + (256 << 20))
         let file = folder.appendingPathComponent("physical.elf")
@@ -534,10 +521,10 @@ struct VPhoneProcessMemoryDump {
         expectedName: ExpectedName?,
         to folder: URL,
     ) async throws -> Self {
-        try VPhoneMemoryDump.beginSaving(vm.virtualMachine)
-        defer { VPhoneMemoryDump.endSaving(vm.virtualMachine) }
-        let memory = try await VPhoneGuestPhysicalMemory.map(vm.virtualMachine)
-        let stubPort = VPhoneGuestDebugStub.port(of: vm.virtualMachine)
+        try VPhoneMemoryDump.beginSaving(vm)
+        defer { VPhoneMemoryDump.endSaving(vm) }
+        let memory = try await vm.mapPhysicalMemory()
+        let stubPort = vm.gdbDebugPort
         try VPhoneMemoryDump.prepare(folder, needed: spaceNeededBeforePause)
         do {
             print("[memdump] Saving the memory of pid \(pid) to \(folder.path)")

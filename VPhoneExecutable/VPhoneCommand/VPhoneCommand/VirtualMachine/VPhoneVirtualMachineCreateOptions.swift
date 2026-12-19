@@ -56,6 +56,8 @@ public extension VPhoneVirtualMachineCreator {
         /// What a template built for this create is slimmed of; part of the
         /// key it is looked up by.
         public var slimming: VPhoneMachineTemplateSlimming
+        /// An explicit choice. The selected guest may only be known after preparation.
+        public var backend: VPhoneBackend?
 
         public init(
             name: String,
@@ -81,6 +83,7 @@ public extension VPhoneVirtualMachineCreator {
             skipsFirstBoot: Bool = false,
             bootstrapLayout: String? = nil,
             slimming: VPhoneMachineTemplateSlimming = VPhoneTemplateSlimmingRequest.defaultSlimming,
+            backend: VPhoneBackend? = nil,
         ) {
             self.name = name
             self.iphoneSource = iphoneSource
@@ -105,6 +108,7 @@ public extension VPhoneVirtualMachineCreator {
             self.skipsFirstBoot = skipsFirstBoot
             self.bootstrapLayout = bootstrapLayout
             self.slimming = slimming
+            self.backend = backend
         }
     }
 }

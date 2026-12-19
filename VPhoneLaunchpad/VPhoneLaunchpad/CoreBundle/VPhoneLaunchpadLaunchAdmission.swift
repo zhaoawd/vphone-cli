@@ -2,7 +2,7 @@ import Foundation
 
 /// Coordinates live AMFI admission checks at VM launch entry points.
 ///
-/// Concurrent launches bound to the same bundle version share one in-flight
+/// Concurrent launches of the same backend and bundle version share one in-flight
 /// probe and, when AMFI refuses `vphone-vm`, one root-helper re-admission and
 /// follow-up confirmation probe. Non-AMFI failures preserve their original
 /// details without calling the helper. Launches respect the user's Skip choice.
@@ -37,7 +37,8 @@ final class VPhoneLaunchpadLaunchAdmission {
     }
 
     let fullChecks = VPhoneLaunchpadSharedChecks<Void>()
-    private let checks = VPhoneLaunchpadSharedChecks<Outcome>()
+    private let pv3Checks = VPhoneLaunchpadSharedChecks<Outcome>()
+    private let hypervisorChecks = VPhoneLaunchpadSharedChecks<Outcome>()
     private var generations: [String: UInt64] = [:]
 
     func generation(for version: String) -> UInt64 {
@@ -49,21 +50,22 @@ final class VPhoneLaunchpadLaunchAdmission {
     func invalidate(_ version: String) {
         generations[version, default: 0] &+= 1
         fullChecks.invalidate(version)
-        checks.invalidate(version)
+        pv3Checks.invalidate(version)
+        hypervisorChecks.invalidate(version)
     }
 
     func isChecking(_ version: String) -> Bool {
-        checks.isChecking(version)
+        pv3Checks.isChecking(version) || hypervisorChecks.isChecking(version)
     }
 
-    /// Verifies that `version` is currently admitted to launch `vphone-vm`,
-    /// sharing any in-flight check for the same version.
+    /// Only PV=3 checks may request helper admission for `vphone-vm`.
     ///
     /// Cancelling the caller's task wakes that caller immediately with
     /// `CancellationError` while allowing other concurrent waiters on the same
     /// version to finish.
     func ensureAdmitted(
         version: String,
+        usesPV3: Bool = true,
         isAccepted: Bool,
         probe: @escaping @MainActor (_ isConfirmation: Bool) async throws -> ProbeResult,
         requireHostReady: @escaping @MainActor () async throws -> Void,
@@ -75,8 +77,10 @@ final class VPhoneLaunchpadLaunchAdmission {
             return .passed(recoveredAMFI: false)
         }
 
+        let checks = usesPV3 ? pv3Checks : hypervisorChecks
         return try await checks.run(version) {
             let outcome = await Self.evaluate(
+                usesPV3: usesPV3,
                 probe: probe,
                 requireHostReady: requireHostReady,
                 allowVirtualMachine: allowVirtualMachine,
@@ -89,6 +93,7 @@ final class VPhoneLaunchpadLaunchAdmission {
     }
 
     private static func evaluate(
+        usesPV3: Bool,
         probe: @MainActor (_ isConfirmation: Bool) async throws -> ProbeResult,
         requireHostReady: @MainActor () async throws -> Void,
         allowVirtualMachine: @MainActor () async throws -> Void,
@@ -98,7 +103,7 @@ final class VPhoneLaunchpadLaunchAdmission {
             if initial.succeeded {
                 return .passed(recoveredAMFI: false)
             }
-            guard initial.isAMFIBlocked else {
+            guard usesPV3, initial.isAMFIBlocked else {
                 return .failed(detail: initial.failureDetail)
             }
             try Task.checkCancellation()

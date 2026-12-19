@@ -78,6 +78,7 @@ Launchpad는 자신에게 너무 오래된 `VPhone.bundle`은 거부하지만, �
 
 | 시리즈 | 추가된 기능 | 참고 |
 | --- | --- | --- |
+| 2.22 | 백엔드별 호스트 사전 점검 | Launchpad 2.22에는 2.22 시리즈 번들을 사용하세요. 이전 번들에 연결된 가상 머신은 다른 버전을 선택할 때까지 기존 연결을 유지합니다. |
 | 2.15 | HomeView | New Machine이 `HomeAccessory17,1`과 `HomeAccessory17,2`에 `homeview` 프리셋을 선택하도록 Launchpad 2.15를 같은 시리즈의 번들과 함께 사용하세요. |
 | 2.14 | 파일에서 패치 프리셋 불러오기: 프리셋 선택기의 **Other…** 또는 `--preset <path>` | Launchpad 2.14에는 2.14 번들이 필요합니다. |
 | 2.13 | Apple TV 4K(4세대) | New Machine이 `AppleTV18,1`에 `tvos-4k` 프리셋을 선택하도록 Launchpad 2.13을 같은 시리즈의 번들과 함께 사용하세요. |

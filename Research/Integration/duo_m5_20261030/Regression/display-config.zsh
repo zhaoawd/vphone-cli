@@ -5,10 +5,14 @@ set -euo pipefail
 
 repo_root="$(cd "${0:a:h}/../../../.." && pwd)"
 cli_path="${1:?usage: display-config.zsh <vphone-cli> [new-evidence-directory]}"
+cli_path="${cli_path:a}"
 evidence_root="${2:-$repo_root/.build/validation/display/cli-$(uuidgen)}"
 [[ -x "$cli_path" ]] || { print -u2 "CLI is not executable: $cli_path"; exit 1; }
 [[ ! -e "$evidence_root" ]] || { print -u2 "Evidence directory must be new: $evidence_root"; exit 1; }
 mkdir -p "$evidence_root/library/duo" "$evidence_root/library/plain"
+export CFFIXED_USER_HOME="$evidence_root/home" VPHONE_LIBRARY_ROOT="$evidence_root/library"
+export VPHONE_MAX_CONCURRENT_VMS=0 VPHONE_MAX_VM_MEMORY_MB=0 VPHONE_MAX_TOTAL_MEMORY_MB=0
+mkdir "$CFFIXED_USER_HOME"
 library_root="$evidence_root/library"
 duo_config="$library_root/duo/config.plist"
 plain_config="$library_root/plain/config.plist"
@@ -34,10 +38,38 @@ expect_screen() {
     expect_value "$duo_config" guestProductType iPhone19,4
     expect_value "$duo_config" cpuCount 8
 }
+expect_backend() {
+    "$cli_path" vm info "$1" -l "$library_root" --json > "$evidence_root/info.json"
+    expect_value "$evidence_root/info.json" backend "$2"
+}
+# The isolated CLI has no VM binaries. Its missing-companion error identifies
+# the selected executable before any firmware staging or guest launch.
+probe_dir="$(mktemp -d)"
+trap 'rm -rf "$probe_dir"' EXIT
+cp "$cli_path" "$probe_dir/vphone-cli"
+for framework in "${cli_path:h}/VPhonePatchKit.framework" "${cli_path:h:h}/Frameworks/VPhonePatchKit.framework"; do
+    if [[ -d "$framework" ]]; then
+        ln -s "$framework" "$probe_dir/VPhonePatchKit.framework"
+        break
+    fi
+done
+expect_launcher() {
+    local tag="$1" name="$2" executable="$3"; shift 3
+    cp "$library_root/$name/config.plist" "$evidence_root/before-launch.plist"
+    expect_failure "$tag" "$probe_dir/vphone-cli" vm launch "$name" -l "$library_root" "$@"
+    grep -qF "$executable not found at " "$evidence_root/$tag.log"
+    cmp "$library_root/$name/config.plist" "$evidence_root/before-launch.plist"
+}
 
 "$cli_path" vm write-manifest --vm-dir "$library_root/duo" > "$evidence_root/create-duo.log"
 "$cli_path" vm write-manifest --vm-dir "$library_root/plain" > "$evidence_root/create-plain.log"
 /usr/bin/plutil -insert guestProductType -string iPhone19,4 "$duo_config"
+expect_backend duo pv3
+expect_backend plain hypervisor
+expect_launcher legacy-default duo vphone-vm
+expect_launcher plain-default plain vphone-hv
+expect_launcher once-hypervisor duo vphone-hv --backend hypervisor
+expect_launcher still-pv3 duo vphone-vm
 /usr/bin/plutil -insert cameraSources -json '[{"kind":"testPattern","front":true,"back":true}]' "$duo_config"
 run_config duo --memory-min 1536 --hardware-bluetooth --bluetooth-capture > "$evidence_root/configure.log"
 expect_value "$duo_config" minimumMemorySize 1610612736
@@ -55,7 +87,7 @@ cmp "$evidence_root/original.plist" "$evidence_root/inner.plist"
 
 # Invalid display options must fail before writing any unrelated edit.
 cp "$duo_config" "$evidence_root/before-invalid.plist"
-expect_failure invalid-display run_config duo --display invalid --cpu 3
+expect_failure invalid-display run_config duo --display invalid --cpu 3 --backend hypervisor
 cmp "$duo_config" "$evidence_root/before-invalid.plist"
 [[ "$(<"$library_root/duo/display-choice")" == inner ]]
 
@@ -79,9 +111,33 @@ expect_value "$duo_config" holdsDeveloperTunnel false
 [[ "$(<"$library_root/duo/display-choice")" == outer ]]
 
 cp "$plain_config" "$evidence_root/before-unsupported.plist"
-expect_failure single-display run_config plain --display inner --cpu 3
+expect_failure single-display run_config plain --display inner --cpu 3 --backend pv3
 cmp "$plain_config" "$evidence_root/before-unsupported.plist"
 [[ ! -e "$library_root/plain/display-choice" ]]
 
-print 'Display CLI regression: passed (inner/outer/fold, developer tunnel persistence, unchanged fields, invalid options, unsupported guest)'
+# Old Duo manifests keep an absent backend even after unrelated settings edits.
+expect_failure implicit-backend /usr/bin/plutil -extract backend raw -o - "$duo_config"
+expect_backend duo pv3
+for backend in hypervisor pv3; do
+    run_config duo --backend "$backend" --display inner > "$evidence_root/$backend-inner.log"
+    expect_screen 2007 2853
+    expect_backend duo "$backend"
+    if [[ "$backend" == hypervisor ]]; then
+        expect_launcher saved-hypervisor duo vphone-hv
+        expect_launcher dfu-forces-pv3 duo vphone-vm --dfu
+        expect_launcher once-pv3 duo vphone-vm --backend pv3
+    else
+        expect_launcher saved-pv3 duo vphone-vm
+    fi
+    for mode in outer fold; do
+        run_config duo --display "$mode" > "$evidence_root/$backend-$mode.log"
+        expect_screen 1398 2034
+        expect_value "$duo_config" backend "$backend"
+        expect_backend duo "$backend"
+    done
+done
+expect_failure dfu-hypervisor "$cli_path" vm launch duo -l "$library_root" --backend hypervisor --dfu
+grep -q 'requires `--backend pv3`' "$evidence_root/dfu-hypervisor.log"
+
+print 'Display CLI regression: passed (device defaults, backend selection, inner/outer/fold, developer tunnel persistence, unchanged fields, invalid options, unsupported guest)'
 print "Evidence: $evidence_root"

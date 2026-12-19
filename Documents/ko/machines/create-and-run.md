@@ -41,6 +41,7 @@ vphone-cli vm create myphone \
 | `--preset` | 패치 프리셋 이름 또는 프리셋 plist 경로(기본값 `standard`). 각 프리셋이 적용하는 패치는 `fw patches`로 확인하세요. |
 | `--cpu` | CPU 코어 수(기본값 8). |
 | `--memory` | 메모리(MB, 기본값 8192). |
+| `--backend` | [iPhone Duo](iphone-duo.md)의 기본값은 `pv3`(`vphone-vm`)이고 다른 모델의 기본값은 `hypervisor`(`vphone-hv`, Full SIP)입니다. DFU는 `pv3`를 사용합니다. |
 | `--network` | `nat`(기본값), `bridged`, `tunnel`, `none`. |
 | `--unlock-at-startup` | `on` 또는 `off`(기본값). |
 | `--no-template` | 템플릿에서 복제하지 않고 가상 머신을 단독으로 만듭니다. |
@@ -72,16 +73,14 @@ vphone-cli vm stop myphone    # run from another terminal to stop it
 
 `vm launch --detach [--timeout <seconds>]`는 가상 머신을 자체 세션에서 시작하므로 터미널을 닫아도 멈추지 않으며, vphoned를 기다립니다. `pid <n>`과 `log <path>`를 출력하고, 가상 머신의 출력을 `~/Library/Logs/vphone-launchpad/<name>.log`(기본값이 아닌 라이브러리에서는 `<name>-<digest>.log`. 시작할 때마다 비워지며, `vphone-launchpad-cli vm log <name>`가 읽는 파일입니다)에 덧붙인 뒤 `vphoned answered after <n>s`를 출력하고 0으로 종료합니다. 가상 머신이 먼저 종료되거나, 로그에 커널 패닉이 표시되거나, vphoned가 응답하기 전에 `--timeout`(기본값 300)이 지나면 1로 종료합니다. 패닉이나 시간 초과 후에도 가상 머신은 계속 실행됩니다. 출력된 중지 명령을 사용하세요. 시작할 때 `-l`을 지정했다면 해당 라이브러리 경로도 포함됩니다. 이미 사용 중인 머신은 거부되어 1로 종료하며, `--detach`는 `--dfu`와 함께 사용할 수 없습니다.
 
-다음은 모두 게스트를 정상적으로 종료합니다(vphoned `system.shutdown`).
+`vphone-cli vm stop`은 두 백엔드(`--backend hypervisor` 및 `--backend pv3`) 모두에서 먼저 vphoned를 통해 게스트의 정상 종료(`system.shutdown`)를 요청한 뒤, 대기 시간 안에 종료되지 않으면 가상 머신 프로세스에 신호를 보냅니다.
 
-- 가상 머신 창 닫기
-- ⌘Q
-- `vm stop`
-- `vm launch`를 실행한 터미널에서 Control-C
+창 닫기나 터미널 단축키의 동작은 백엔드에 따라 다릅니다.
 
-가상 머신은 게스트가 멈추면 종료되며, 15초가 지나도 멈추지 않으면 그때 종료됩니다. DFU 상태이거나 아직 시작 중인 게스트처럼 vphoned가 응답할 수 없는 게스트는 전원을 뽑은 것처럼 즉시 꺼집니다. Control-C를 한 번 더 누르면 기다리지 않고 끕니다.
+- **`vphone-hv`(`--backend hypervisor`):** GUI 창 닫기, ⌘Q, 또는 `vm launch` 터미널에서의 Control-C는 `Hypervisor.framework` VMM을 직접 중지합니다(종료 시 스토리지를 플러시합니다). 먼저 `vphoned`를 통해 게스트의 정상 `system.shutdown`을 수행하려면 `vphone-cli vm stop <name>`을 사용하세요.
+- **`vphone-vm`(`--backend pv3`):** 가상 머신 창 닫기, ⌘Q, `vm stop`, `vm launch` 터미널에서의 Control-C 모두 먼저 vphoned `system.shutdown`을 보냅니다. 가상 머신은 게스트가 멈추면 종료되며, 15초가 지나도 멈추지 않으면 그때 종료됩니다. DFU 상태이거나 아직 시작 중인 게스트처럼 vphoned가 응답할 수 없는 게스트는 전원을 뽑은 것처럼 즉시 꺼집니다. Control-C를 한 번 더 누르면 기다리지 않고 끕니다.
 
-`vm stop`은 머신 자신의 프로세스인 `vphone-vm`과 Virtualization의 가상 머신 서비스에만 신호를 보냅니다. 크기를 측정하는 Launchpad, Spotlight, 백업 도구처럼 디스크를 열고 있는 다른 프로그램은 이름만 표시하고 그대로 둡니다. 머신이 SIGINT로 종료되었든 강제로 종료되었든, `vm stop`은 그 뒤 머신의 프로세스가 종료되어 디스크, SEP 저장소, nvram 파일과 제어 소켓을 놓을 때까지 약 3초(여기에 매번 확인하는 데 걸리는 시간이 더해집니다) 기다립니다. 그런 프로세스가 아직 남아 있거나 제어 소켓이 아직 사용 중이면 `vm stop`은 표준 오류에 그것을 표시하고 1로 종료하며, 그렇지 않으면 `stopped`를 출력하고 0으로 종료합니다.
+`vm stop`은 머신 자신의 프로세스인 `vphone-hv`, `vphone-vm`, Virtualization의 가상 머신 서비스에만 신호를 보냅니다. 크기를 측정하는 Launchpad, Spotlight, 백업 도구처럼 디스크를 열고 있는 다른 프로그램은 이름만 표시하고 그대로 둡니다. 머신이 정상 종료되었든, SIGINT로 종료되었든, 강제로 종료되었든, `vm stop`은 그 뒤 머신의 프로세스가 종료되어 디스크, SEP 저장소, nvram 파일과 제어 소켓을 놓을 때까지 약 3초(여기에 매번 확인하는 데 걸리는 시간이 더해집니다) 기다립니다. 그런 프로세스가 아직 남아 있거나 제어 소켓이 아직 사용 중이면 `vm stop`은 표준 오류에 그것을 표시하고 1로 종료하며, 그렇지 않으면 `stopped`를 출력하고 0으로 종료합니다.
 
 ## 제어 소켓
 

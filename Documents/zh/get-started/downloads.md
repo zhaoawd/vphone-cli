@@ -78,6 +78,7 @@ Launchpad 会拒绝对它来说过旧的 `VPhone.bundle`，但仍可能列出更
 
 | 系列 | 新增 | 说明 |
 | --- | --- | --- |
+| 2.22 | 按后端执行宿主机预检 | Launchpad 2.22 需搭配 2.22 系列的 Bundle。已绑定旧版 Bundle 的虚拟机会保留原绑定，直到用户选择其他版本。 |
 | 2.15 | HomeView | 请将 Launchpad 2.15 与同系列的 bundle 搭配使用，这样 New Machine 会为 `HomeAccessory17,1` 和 `HomeAccessory17,2` 选择 `homeview` 预设。 |
 | 2.14 | 从文件载入补丁预设：预设选择器中的 **Other…**，或 `--preset <path>` | Launchpad 2.14 需要 2.14 的 bundle。 |
 | 2.13 | Apple TV 4K（第 4 代） | 请将 Launchpad 2.13 与同系列的 bundle 搭配使用，这样 New Machine 会为 `AppleTV18,1` 选择 `tvos-4k` 预设。 |

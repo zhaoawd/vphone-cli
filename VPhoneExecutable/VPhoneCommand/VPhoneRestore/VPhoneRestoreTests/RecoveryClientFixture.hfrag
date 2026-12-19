@@ -17,6 +17,7 @@ struct fixture_iokit {
 #endif
 struct client {
     int mode;
+    int is_vphone_socket;
 #ifdef HAVE_IOKIT
     struct fixture_iokit **handle;
     void *async_event_source;
@@ -25,6 +26,15 @@ struct client {
     void (*connected_callback)(irecv_client_t, const irecv_event_t *);
 };
 static struct client usb_client;
+static const char *socket_path;
+static const char *vphone_usb_socket_get_path(void) { return socket_path; }
+static irecv_error_t vphone_socket_open_with_ecid(irecv_client_t *out, uint64_t ecid, const char *path) {
+    assert(path == socket_path && path && *out == NULL);
+    if (ecid != usb_client.device_info.ecid) return IRECV_E_NO_DEVICE;
+    usb_client.is_vphone_socket = 1;
+    *out = &usb_client;
+    return IRECV_E_SUCCESS;
+}
 static int closes;
 static int libirecovery_debug;
 static irecv_error_t open_result, config_result, interface_result, kis_init_result, kis_info_result;
@@ -32,6 +42,7 @@ static irecv_error_t open_result, config_result, interface_result, kis_init_resu
 static irecv_error_t async_result;
 static int frees;
 static irecv_error_t create_async_source(struct fixture_iokit **handle, void **source) {
+    assert(!usb_client.is_vphone_socket);
     assert(handle && *handle && source);
     *source = NULL;
     return async_result;

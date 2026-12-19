@@ -926,6 +926,8 @@ struct VPhoneTCPForwarderTests {
         let port: UInt16
         private let recordedConnect = Box<[UInt8]?>(nil)
         private let recordedAuth = Box<[UInt8]?>(nil)
+        private let acceptedCount = Box(0)
+        var acceptedConnections: Int { acceptedCount.withLock { $0 } }
         private let stopped = Box(false)
 
         /// The first CONNECT request the proxy received, VER…PORT.
@@ -966,6 +968,7 @@ struct VPhoneTCPForwarderTests {
 
             let connect = recordedConnect
             let auth = recordedAuth
+            let acceptedCount = acceptedCount
             let stopped = stopped
             Thread {
                 defer { close(descriptor) }
@@ -978,6 +981,7 @@ struct VPhoneTCPForwarderTests {
                     let client = accept(descriptor, nil, nil)
                     guard client >= 0 else { continue }
                     accepted += 1
+                    acceptedCount.withLock { $0 = accepted }
                     Thread {
                         defer { close(client) }
                         Self.serve(client, behavior: behavior, connect: connect, auth: auth)
@@ -1462,12 +1466,22 @@ struct VPhoneTCPForwarderTests {
         driver.start()
         defer { driver.stop() }
 
-        for index in 0 ..< 257 {
+        // Drain the stub's listen queue in batches. macOS can cap its backlog
+        // below 256, resetting loopback connections before the forwarder fills.
+        for index in 0 ..< 256 {
             driver.openFlow(guestPort: UInt16(20000 + index))
+            let opened = index + 1
+            if opened.isMultiple(of: 32) {
+                guard driver.waitUntil("proxy to accept \(opened) flows", {
+                    proxy.acceptedConnections == opened
+                }) else { return }
+            }
         }
-
         #expect(driver.connectionCount == 256)
-        #expect(driver.wasReset(UInt16(20000 + 256)))
+        let overflowPort: UInt16 = 20000 + 256
+        driver.openFlow(guestPort: overflowPort)
+        #expect(driver.connectionCount == 256)
+        #expect(driver.wasReset(overflowPort))
     }
 
     /// A `.failed` upstream fails every flow closed and the forwarder logs

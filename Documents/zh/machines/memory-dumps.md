@@ -99,7 +99,9 @@ printf '%s\n' '{"t":"process.dump","pid":36,"name":"SpringBoard","path":"/Users/
 - 客户机暂停期间其时钟停止走动。客户机恢复运行后，`vphone-vm` 会立即把它的时钟调回 Mac 的时间。
 - 同一台虚拟机一次只能存储一个转储。
 
-内核与 vCPU 核心文件需要 Virtualization 框架能够写出内存核心文件的 macOS。macOS 27.2 可以；不支持的 macOS 上，不带 `"physical":true` 的 `memory.dump` 会说明原因，但只要支持物理 RAM 映射，菜单项仍可用且 **物理内存映像** 选项会固定为选中（仅在两种格式都不支持时菜单项才不可用）。物理内存映像和进程转储从运行虚拟机的 Virtualization 进程中读取客户机 RAM，因此需要关闭系统完整性保护的调试限制，这也是 [宿主机设置](../get-started/host-setup.md) 已经要求的。
+使用 `hypervisor` 时，`memory.dump` 仅支持物理内存映像。请指定 `"physical":true`。菜单会自动选中此格式。
+
+使用 `pv3` 时，内核与 vCPU 核心文件需要 Virtualization 框架能够写出内存核心文件的 macOS。macOS 27.2 可以；不支持的 macOS 上，不带 `"physical":true` 的 `memory.dump` 会说明原因，但只要支持物理 RAM 映射，菜单项仍可用且 **物理内存映像** 选项会固定为选中（仅在两种格式都不支持时菜单项才不可用）。物理内存映像和进程转储从运行虚拟机的 Virtualization 进程中读取客户机 RAM，因此需要关闭系统完整性保护的调试限制，这也是 [宿主机设置](../get-started/legacy-sip-host-setup.md) 已经要求的。
 
 关于转储的实现方式和测量结果，请参阅 [`Research/Host/memory_dump.md`](../../../Research/Host/memory_dump.md) 和 [`Research/Host/process_memory_dump.md`](../../../Research/Host/process_memory_dump.md)。
 

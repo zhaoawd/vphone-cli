@@ -511,7 +511,7 @@ final class VPhoneLaunchpadCreationPipeline {
 
         case .bootDFU:
             try Task.checkCancellation()
-            try await bundles.prepare(version, forLaunch: true)
+            try await bundles.prepare(version, forLaunch: .pv3)
             try Task.checkCancellation()
             guard FileManager.default.fileExists(atPath: bundle.path) else {
                 throw VPhoneLaunchpadError(String(localized: "\(name) is no longer present."))
@@ -600,7 +600,7 @@ final class VPhoneLaunchpadCreationPipeline {
         case .setUpTemplate:
             try await stopIfRunning(target, commandLine: commandLine)
             try Task.checkCancellation()
-            try await bundles.prepare(version, forLaunch: true)
+            let backend = try await bundles.prepareLaunch(version, in: bundle)
             try Task.checkCancellation()
             guard FileManager.default.fileExists(atPath: bundle.path) else {
                 throw VPhoneLaunchpadError(String(localized: "\(name) is no longer present."))
@@ -613,7 +613,8 @@ final class VPhoneLaunchpadCreationPipeline {
                 Task { @MainActor in self?.setupStage = text }
             }
             defer { setupStage = nil }
-            _ = try await runReporting(VPhoneLaunchpadTemplateCommands.setup(name, options.slimming) + library, onLine: stage)
+            let arguments = VPhoneLaunchpadTemplateCommands.setup(name, options.slimming) + ["--backend", backend.rawValue]
+            _ = try await runReporting(arguments + library, onLine: stage)
             // Slimmed without a template: the record the setup boot wrote is
             // for adopting, which this machine is not, so it goes and the
             // machine is an ordinary one, as a clone is.
@@ -669,7 +670,7 @@ final class VPhoneLaunchpadCreationPipeline {
     /// left running by First boot, as `vm create --bootstrap` runs them.
     /// Returns the line to log.
     private func runBootstrap(_ method: String, layout: String?, within seconds: Int) async throws -> String {
-        let socketPath = machine.url.appendingPathComponent("vphone.sock").path
+        let bundleURL = machine.url
         let name = options.name
         // The machine First boot left running. Nil when Launchpad did not
         // start it, which leaves the panic check alone to notice a dead guest.
@@ -688,7 +689,7 @@ final class VPhoneLaunchpadCreationPipeline {
                 Thread.detachNewThread {
                     do {
                         continuation.resume(returning: try Self.bootstrap(
-                            method, layout: layout, machine: name, socketPath: socketPath, within: seconds,
+                            method, layout: layout, machine: name, bundleURL: bundleURL, within: seconds,
                             cancelled: { cancelled.withLock { $0 } }, stopped: stopped,
                         ))
                     } catch {
@@ -714,14 +715,14 @@ final class VPhoneLaunchpadCreationPipeline {
         _ method: String,
         layout: String?,
         machine: String,
-        socketPath: String,
+        bundleURL: URL,
         within seconds: Int,
         cancelled: @Sendable () -> Bool,
         stopped: @Sendable () -> Bool,
     ) throws -> String {
         // A step is retried on its own, by which time the machine First boot
         // left running may have been stopped.
-        guard VPhoneControlSocket.ping(socketPath: socketPath) else {
+        guard VPhoneControlSocket.pingAny(in: bundleURL) else {
             throw VPhoneLaunchpadError(String(localized: "vphoned does not answer on \(machine). Start the machine, then retry this step."))
         }
         let params: [String: Any] = layout.map { ["layout": $0] } ?? [:]
@@ -729,7 +730,7 @@ final class VPhoneLaunchpadCreationPipeline {
         // the packages.
         let isPackages = method == "bootstrap.packages"
         do {
-            return summary(try VPhoneControlSocket.rpc(method, params: params, socketPath: socketPath, timeout: seconds))
+            return summary(try VPhoneControlSocket.rpcAny(method, params: params, in: bundleURL, timeout: seconds))
         } catch let error as VPhoneGuestCallError where error.kind == .refused {
             guard error.code == Self.alreadyInstalledCode
                 || error.message.hasPrefix("Irisin bootstrap already completed")
@@ -754,7 +755,7 @@ final class VPhoneLaunchpadCreationPipeline {
             if stopped() {
                 throw VPhoneLaunchpadError(String(localized: "\(machine) stopped while the bootstrap was installing."))
             }
-            if let status = try? VPhoneControlSocket.rpc("bootstrap.status", params: [:], socketPath: socketPath, timeout: 10),
+            if let status = try? VPhoneControlSocket.rpcAny("bootstrap.status", params: [:], in: bundleURL, timeout: 10),
                (status["packages"] != nil) == isPackages
             {
                 switch status["phase"] as? String {
@@ -912,11 +913,11 @@ final class VPhoneLaunchpadCreationPipeline {
         append("$ vphone-cli vm launch \(name)")
         let child = try await library.start(machine)
         try Task.checkCancellation()
-        let socket = machine.url.appendingPathComponent("vphone.sock").path
+        let bundleURL = machine.url
         append("waiting for vphoned")
         let machine = machine
         let outcome = await Self.waitForGuest(
-            socketPath: socket,
+            bundleURL: bundleURL,
             budget: .attempts(300),
             pollInterval: 1,
             panicked: { DispatchQueue.main.sync { MainActor.assumeIsolated { library.panicked.contains(machine) } } },
@@ -982,7 +983,7 @@ final class VPhoneLaunchpadCreationPipeline {
     /// state through `DispatchQueue.main.sync`; cancelling the calling task stops
     /// the wait at its next poll.
     nonisolated static func waitForGuest(
-        socketPath: String,
+        bundleURL: URL,
         budget: VPhoneGuestWait.Budget,
         pollInterval: TimeInterval,
         panicked: @escaping @Sendable () -> Bool,
@@ -998,7 +999,7 @@ final class VPhoneLaunchpadCreationPipeline {
                     continuation.resume(returning: VPhoneGuestWait.run(
                         budget: budget,
                         pollInterval: pollInterval,
-                        pingWithin: { VPhoneControlSocket.ping(socketPath: socketPath, within: $0) },
+                        pingWithin: { VPhoneControlSocket.pingAny(in: bundleURL, within: $0) },
                         exited: exited,
                         panicked: panicked,
                         cancelled: { cancelled.withLock { $0 } },

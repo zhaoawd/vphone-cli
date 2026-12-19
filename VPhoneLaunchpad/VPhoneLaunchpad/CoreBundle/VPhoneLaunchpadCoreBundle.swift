@@ -1,6 +1,7 @@
 import ExecutionPolicy
 import Foundation
 import Observation
+import VPhoneCoreKit
 
 /// The second stage: installed VPhone.bundle versions, the default one, and
 /// installing new ones from GitHub releases.
@@ -315,17 +316,43 @@ final class VPhoneLaunchpadCoreBundle {
         checkedThisSession.contains(version) && !launchAdmission.fullChecks.isChecking(version)
     }
 
-    /// Initial preparation includes the execution policy check. A later VM
-    /// launch still needs a live preflight because AMFI admission can expire
-    /// within a Launchpad session. Other commands can reuse the session check.
-    func prepare(_ version: String, forLaunch: Bool = false) async throws {
+    /// Pin the same backend for preflight and launch, even if the machine's
+    /// settings change while a shared preflight is in progress.
+    func prepareLaunch(_ version: String, in directory: URL) async throws -> VPhoneBackend {
+        let backend = try await Task.detached {
+            let config = directory.appendingPathComponent("config.plist")
+            guard try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: config) else {
+                throw VPhoneManifestError.loadFailed(path: config.path)
+            }
+            return try VPhoneVirtualMachineManifest.load(from: config).effectiveBackend
+        }.value
+        try await prepare(version, forLaunch: backend)
+        return backend
+    }
+
+    /// The store's status describes the default backend. Never use it to
+    /// admit or reject a PV=3 launch, including a DFU restore.
+    func prepare(_ version: String, forLaunch backend: VPhoneBackend? = nil) async throws {
         try Task.checkCancellation()
         try requireInstalledAndCompatible(version)
         let generation = launchAdmission.generation(for: version)
-        if !isChecked(version) {
+        if let backend, backend != .default {
+            if !isChecked(version) { applyExecutionPolicy(version) }
+            let outcome = try await preflight(version, backend: backend, forLaunch: true)
+            try Task.checkCancellation()
+            guard generation == launchAdmission.generation(for: version) else { throw CancellationError() }
+            try requireInstalledAndCompatible(version)
+            if case let .failed(detail) = outcome {
+                throw VPhoneLaunchpadError(
+                    String(localized: "VPhone.bundle \(version) did not pass host preflight."),
+                    detail: detail,
+                )
+            }
+            return
+        } else if !isChecked(version) {
             try await check(version)
-        } else if forLaunch {
-            try await preflight(version, forLaunch: true)
+        } else if let backend {
+            _ = try await preflight(version, backend: backend, forLaunch: true)
         }
 
         try Task.checkCancellation()
@@ -339,32 +366,32 @@ final class VPhoneLaunchpadCoreBundle {
         }
     }
 
-    /// Full verification checks host policy before probing. A subsequent
-    /// launch needs that check only if the probe requests the existing helper.
-    private func preflight(_ version: String, forLaunch: Bool) async throws {
+    private func preflight(
+        _ version: String, backend: VPhoneBackend, forLaunch: Bool,
+    ) async throws -> VPhoneLaunchpadLaunchAdmission.Outcome {
         let commandLine = VPhoneLaunchpadCommandLine(
             executable: VPhoneLaunchpadBundleStore.executable(version: version, named: "vphone-cli"),
             history: history,
         )
-        _ = try await launchAdmission.ensureAdmitted(
+        return try await launchAdmission.ensureAdmitted(
             version: version,
+            usesPV3: backend == .pv3,
             isAccepted: forLaunch && isAccepted(version),
             probe: { isConfirmation in
                 let result = try await commandLine.run(
-                    ["host", "preflight", "--quiet"],
+                    ["host", "preflight", "--quiet", "--backend", backend.rawValue],
                     recordInHistory: !forLaunch || isConfirmation,
                 )
                 return .init(succeeded: result.succeeded, lines: result.lines)
             },
             requireHostReady: {
-                if forLaunch {
-                    try await Task.detached { try VPhoneLaunchpadHostPolicy.requireReady() }.value
-                }
+                try await Task.detached { try VPhoneLaunchpadHostPolicy.requireReady() }.value
             },
             allowVirtualMachine: { [helper] in
                 try await helper.allowVirtualMachine(bundleVersion: version)
             },
             onComplete: { [weak self] outcome in
+                guard backend == .default else { return }
                 self?.recordLaunchAdmission(version, outcome: outcome)
             },
         )
@@ -462,8 +489,7 @@ final class VPhoneLaunchpadCoreBundle {
         }
     }
 
-    /// Adds the execution policy exception, allows an AMFI-refused VM through
-    /// the root helper, and runs host preflight again for confirmation.
+    /// Adds the execution policy exception and probes the default backend.
     /// Without `showsProgress`, a bundle that passed before is not marked
     /// running meanwhile.
     func verify(_ version: String, showsProgress: Bool = true) async {
@@ -481,6 +507,18 @@ final class VPhoneLaunchpadCoreBundle {
                 $0.preflight = .running
             }
         }
+        applyExecutionPolicy(version)
+        let generation = launchAdmission.generation(for: version)
+        do {
+            _ = try await preflight(version, backend: .default, forLaunch: false)
+        } catch {
+            guard generation == launchAdmission.generation(for: version) else { return }
+            if Task.isCancelled && !showsProgress { return }
+            recordLaunchAdmission(version, outcome: .failed(detail: error.localizedDescription))
+        }
+    }
+
+    private func applyExecutionPolicy(_ version: String) {
         let bundle = VPhoneLaunchpadBundleStore.bundle(version: version)
         do {
             try EPExecutionPolicy().addException(for: bundle)
@@ -493,18 +531,6 @@ final class VPhoneLaunchpadCoreBundle {
                 $0.policy = .failed
                 $0.policyDetail = "no exception"
             }
-        }
-
-        let generation = launchAdmission.generation(for: version)
-        do {
-            try await Task.detached { try VPhoneLaunchpadHostPolicy.requireReady() }.value
-            try Task.checkCancellation()
-            guard generation == launchAdmission.generation(for: version) else { return }
-            try await preflight(version, forLaunch: false)
-        } catch {
-            guard generation == launchAdmission.generation(for: version) else { return }
-            if Task.isCancelled && !showsProgress { return }
-            recordLaunchAdmission(version, outcome: .failed(detail: error.localizedDescription))
         }
     }
 

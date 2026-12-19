@@ -31,6 +31,9 @@ nonisolated enum VPhoneLaunchpadBundleStore {
     /// The Mach-O files whose cdhash the receipt records at install time and
     /// the helper checks again before running anything as root.
     static let pinnedExecutables = ["vphone-cli", "vphone-vm"]
+
+    /// Record the Hypervisor executable in receipts whenever it is present.
+    static let optionalPinnedExecutables = ["vphone-hv"]
 }
 
 // MARK: - Receipt
@@ -73,7 +76,8 @@ nonisolated enum VPhoneLaunchpadNames {
     /// Minimum bundle version for Launchpad's CLI and receipt contract.
     /// Series 2.14: `--preset` takes the path of a preset plist.
     /// Series 2.16: `vm create` of an Apple Vision Pro selects the `visionos` preset.
-    private static let minimumBundleComponents = (2, 16, 0)
+    /// Series 2.22: host preflight selects a backend for each launch.
+    private static let minimumBundleComponents = (2, 22, 0)
     static let minimumBundleVersion =
         "\(minimumBundleComponents.0).\(minimumBundleComponents.1).\(minimumBundleComponents.2)"
 

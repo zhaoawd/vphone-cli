@@ -162,6 +162,7 @@ done
 /bin/rm -rf "$frameworks/VPhonePatchKit.framework"
 /bin/cp -R "$command_products/VPhonePatchKit.framework" "$frameworks/VPhonePatchKit.framework"
 /bin/cp "$TARGET_BUILD_DIR/vphone-vm" "$macos/vphone-vm"
+/bin/cp "$TARGET_BUILD_DIR/vphone-hv" "$macos/vphone-hv"
 # The terminal window's resources. libghostty is a static library, so nothing
 # is embedded for it, but GhosttyTerminal reads its Ghostty directory and its
 # compiled terminfo through Bundle.module. That searches Bundle.main's
@@ -349,6 +350,8 @@ compatibility_library="$(/usr/bin/xcrun swift-stdlib-tool --print \
 /bin/cp "$compatibility_library" "$macos/libswiftCompatibilitySpan.vphone.dylib"
 /usr/bin/install_name_tool -change @rpath/libswiftCompatibilitySpan.dylib \
     @loader_path/libswiftCompatibilitySpan.vphone.dylib "$macos/vphone-vm"
+/usr/bin/install_name_tool -change @rpath/libswiftCompatibilitySpan.dylib \
+    @loader_path/libswiftCompatibilitySpan.vphone.dylib "$macos/vphone-hv"
 /bin/rm -f "$frameworks/libswiftCompatibilitySpan.dylib"
 
 /usr/bin/codesign --force --sign - "$frameworks/VPhonePatchKit.framework"
@@ -363,6 +366,7 @@ compatibility_library="$(/usr/bin/xcrun swift-stdlib-tool --print \
 /usr/bin/codesign --force --sign - "$macos/libswiftCompatibilitySpan.vphone.dylib"
 /usr/bin/codesign --force --sign - "$macos/libvphone-kmutil-shim.dylib"
 /usr/bin/codesign --force --sign - --entitlements "$root/VPhoneExecutable/VPhoneVirtualization/Resources/VPhoneVirtualization.entitlements" "$macos/vphone-vm"
+/usr/bin/codesign --force --sign - --entitlements "$root/VPhoneHypervisor/entitlements.plist" "$macos/vphone-hv"
 # locationd keeps the requirement a client first registered with and turns
 # away a client with another one while that one still runs. An ad hoc
 # signature's implicit requirement is its cdhash, so each build would be a
