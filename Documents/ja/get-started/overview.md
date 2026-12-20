@@ -19,7 +19,7 @@ vphone-cli はセキュリティ研究、リバースエンジニアリング、
 
 ## 必要なもの
 
-- macOS 15 以降を搭載した物理 Apple Silicon Mac。macOS の仮想マシン上では動作しません。
+- Apple Silicon Mac の実機を使います。Hypervisor には macOS 15.2 以降が必要です。
 - 空きディスク容量。仮想マシンごとに標準で 64 GB の仮想ディスクを使い、ファームウェアにも別途容量が必要です。
 - ネットワーク接続。システムの復元時に署名チケットをオンラインで取得します。
 - **Full SIP にそのまま対応：** `VPhoneHypervisor` を使えば `csrutil status: enabled` のまま動作します（公開エンタイトルメント `com.apple.security.hypervisor` のみ。macOS 復旧や AMFI 許可リストは不要）。詳しくは[ホストの設定](host-setup.md)をご覧ください。旧 `Virtualization.framework` PV=3（`vphone-vm`）バックエンドの手順は[旧ホスト設定](legacy-sip-host-setup.md)にアーカイブされています。
@@ -31,7 +31,7 @@ vphone-cli はセキュリティ研究、リバースエンジニアリング、
 | `vphone-hv` | `com.apple.security.hypervisor` のみで動作する Full SIP `Hypervisor.framework` VMM（`VPhoneHypervisor`。`VPhone.bundle` 同梱かつ単体ビルド対応）。 |
 | `vphone-launchpad` | `VPhone.bundle` のダウンロードとインストール、マシン管理を行う Mac アプリです。別途配布されます。 |
 | `vphone-cli` | ファームウェアの準備、パッチの適用、システムの復元、仮想マシンの管理を行います。 |
-| `vphone-vm` | `Virtualization.framework` PV=3 バックエンド（`--backend pv3`）。[iPhone Duo](../machines/iphone-duo.md) のデフォルトであり、DFU に必要です。 |
+| `vphone-vm` | `Virtualization.framework` の PV=3 バックエンドは [iPhone Duo](../machines/iphone-duo.md) の既定値です。両方のバックエンドが DFU に対応します。 |
 | `vphoned` | 仮想マシン内の制御サービスです。ウィンドウの機能と API はこれを通じて動作します。 |
 
 `vphone-cli`、`vphone-hv`、`vphone-vm`、`vphoned` は `VPhone.bundle` にまとめて同梱されています。Launchpad はこのバンドル内の `vphone-cli` を使って各仮想マシンを操作します。ターミナルから `vphone-cli` を直接実行することもできます。

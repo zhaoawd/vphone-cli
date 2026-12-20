@@ -146,11 +146,29 @@ public struct VPhoneRestoreInfo: Codable, Equatable, Sendable {
 
     /// The newest `iPhone*_Restore` entry that `lstat` reports as a folder.
     static func findRestoreDirectory(in directory: VPhoneConfinedDirectory) -> String? {
+        restoreDirectories(in: directory).max()
+    }
+
+    private static func restoreDirectories(in directory: VPhoneConfinedDirectory) -> [String] {
         let entries = (try? directory.entries()) ?? []
         return entries
             .filter { $0.hasPrefix("iPhone") && $0.hasSuffix("_Restore") }
             .filter { (try? directory.isDirectory($0)) == true }
-            .max()
+    }
+
+    /// The hybrid manifest has one identity. A standalone ramdisk may have
+    /// no restore tree, in which case leave the DeviceTree template alone.
+    static func restoreOSLongVersion(in bundle: VPhoneBundle) -> String? {
+        guard let directory = readableDirectory(of: bundle) else { return nil }
+        let names = restoreDirectories(in: directory)
+        guard names.count == 1, let restore = try? directory.directory(names[0]),
+              let data = try? restore.readData("BuildManifest.plist"),
+              let root = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let identities = root["BuildIdentities"] as? [[String: Any]], identities.count == 1,
+              let version = identities[0]["Ap,OSLongVersion"] as? String, version.utf8.count <= 64,
+              version.wholeMatch(of: /[0-9]+(?:\.[0-9]+)*(?:,[0-9]+)?/) != nil
+        else { return nil }
+        return version
     }
 
     private static func readVersion(_ name: String, in directory: VPhoneConfinedDirectory) -> OSVersion? {

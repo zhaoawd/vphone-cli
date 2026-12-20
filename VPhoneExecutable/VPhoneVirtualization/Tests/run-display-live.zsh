@@ -1,7 +1,8 @@
 #!/bin/zsh
 # vphone-tier: live
 # Use an isolated Duo VM with English Settings. Pass its socket and an empty
-# directory for screenshots. The test ends with the cover display active.
+# directory for screenshots. Append --setup-languages to scroll the initial
+# language list instead. The test ends with the cover display active.
 set -euo pipefail
 tests=${0:a:h}
 root=${tests:h:h:h}

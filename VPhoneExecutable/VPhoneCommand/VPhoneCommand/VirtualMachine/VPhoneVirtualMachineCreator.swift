@@ -98,7 +98,7 @@ public struct VPhoneVirtualMachineCreator {
     /// template the options resolve to, built first into `.templates` when
     /// there is none (the default); or a clone of a template named by its
     /// identifier. A clone takes a fraction of a second and needs neither
-    /// root nor an IPSW.
+    /// an IPSW nor a restore.
     public func run(_ options: Options) throws {
         // Fail fast on a nested-VM host — PV=3 guest boot can't nest, and the whole
         // create pipeline (download + patch + restore) is wasted otherwise. Mirrors
@@ -208,7 +208,11 @@ public struct VPhoneVirtualMachineCreator {
         try runFWPatch(presetIdentifier: options.patchPreset, bundleURL: bundleURL, verbosity: v)
 
         print("\n=== Restore phase ===")
-        try runRestorePhase(bundleURL: bundleURL, verbosity: v)
+        try runRestorePhase(
+            bundleURL: bundleURL,
+            launcher: requireLauncher(for: VPhoneBundle.load(at: bundleURL), override: options.backend),
+            verbosity: v,
+        )
 
         print("[*] Waiting 5s for cleanup before CFW install...")
         Thread.sleep(forTimeInterval: 5)
@@ -481,16 +485,6 @@ public struct VPhoneVirtualMachineCreator {
         return try VPhoneGuestLaunchPlanner(backend: backend)
     }
 
-    /// USB DFU restore runs through Virtualization.framework (`vphone-vm --dfu`).
-    /// Resolved lazily here so template cloning, first-boot verification, and
-    /// Full-SIP `vphone-hv` flows never require PV=3 or AMFI allowlisting.
-    private func requireDFULauncher() throws -> VPhoneGuestLaunchPlanner {
-        if let launcher, launcher.backend == .pv3 {
-            return launcher
-        }
-        return try VPhoneGuestLaunchPlanner(backend: .pv3)
-    }
-
     // MARK: - trace
 
     /// Internal spawn/outcome trace, gated on `.trace` (`-vvv`). Never prints
@@ -581,12 +575,15 @@ public struct VPhoneVirtualMachineCreator {
 
     // MARK: - restore phase
 
-    private func runRestorePhase(bundleURL: URL, verbosity v: VPhoneVerbosity) throws {
+    private func runRestorePhase(
+        bundleURL: URL, launcher dfuLauncher: VPhoneGuestLaunchPlanner, verbosity v: VPhoneVerbosity,
+    ) throws {
         let configURL = bundleURL.appendingPathComponent("config.plist")
         print("[*] Starting DFU boot in background...")
         // Guest serial is never teed during `vm create` (echo: false); the
         // managed process still reads it internally for panic/prompt matching.
-        let (dfuExe, dfuArgs) = try requireDFULauncher().plan(["--config", configURL.path, "--dfu"])
+        let dfuBoot = VPhoneBootCommand(config: configURL, dfu: true, backend: dfuLauncher.backend)
+        let (dfuExe, dfuArgs) = dfuLauncher.plan(dfuBoot.bootArguments)
         trace("spawn \(dfuExe.path) \(dfuArgs.joined(separator: " ")) (guest serial: off)", v)
         let dfu = VPhoneManagedProcess(dfuExe, dfuArgs, cwd: bundleURL, echo: false)
         try dfu.start()

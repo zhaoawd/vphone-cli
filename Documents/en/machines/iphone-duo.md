@@ -26,7 +26,7 @@ See the [Duo verification record](../../../Research/Integration/duo_m5_20261030/
 
 When `config.plist` identifies an iPhone Duo (`guestProductType` is `iPhone19,4`) and omits `backend`, the VM uses `pv3`. Existing configurations need no migration. A saved `backend` takes precedence over the model default. Changing `--display` preserves this setting.
 
-Use `vm launch` to try Hypervisor for one launch. Use `vm config` while the machine is stopped to save a choice. DFU always uses `pv3`.
+Use `vm launch` to override the backend for one normal or DFU boot. Use `vm config` on a stopped VM to save it. For a new machine, pass `--backend hypervisor` to `vm create` to use Hypervisor from DFU through first boot.
 
 ```sh
 vphone-cli vm launch duo --backend hypervisor   # Use Hypervisor once

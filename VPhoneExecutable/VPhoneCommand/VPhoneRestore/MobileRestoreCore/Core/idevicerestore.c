@@ -44,6 +44,7 @@
 #include <libtatsu/tss.h>
 
 #include "ace3.h"
+#include "vphone_restore_bridge.h"
 #include "dfu.h"
 #include "img3.h"
 #include "img4.h"
@@ -279,7 +280,7 @@ static void idevice_event_cb(const idevice_event_t *event, void *userdata)
 		if (client->ignore_device_add_events) {
 			return;
 		}
-		if (normal_check_mode(client) == 0) {
+		if (!(client->flags & FLAG_VPHONE_RESTORE_ONLY) && normal_check_mode(client) == 0) {
 			mutex_lock(&client->device_event_mutex);
 			client->mode = MODE_NORMAL;
 			logger(LL_DEBUG, "%s: device %016" PRIx64 " (udid: %s) connected in normal mode\n", __func__, client->ecid, client->udid);
@@ -292,7 +293,7 @@ static void idevice_event_cb(const idevice_event_t *event, void *userdata)
 			cond_signal(&client->device_event_cond);
 			mutex_unlock(&client->device_event_mutex);
 		}
-		if (!client->device) {
+		if (client->mode != MODE_RESTORE && !client->device) {
 			client->device = get_irecv_device(client);
 		}
 	} else if (event->event == IDEVICE_DEVICE_REMOVE) {
@@ -395,7 +396,9 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
 
 	idevicerestore_progress(client, RESTORE_STEP_DETECT, 0.0);
 
-	if (!client->irecv_e_ctx) {
+	/* A directly booted VM has no DFU socket. Subscribing libirecovery
+	   here would enumerate the host's physical DFU/Recovery devices. */
+	if (!(client->flags & FLAG_VPHONE_RESTORE_ONLY) && !client->irecv_e_ctx) {
 		irecv_device_event_subscribe(&client->irecv_e_ctx, irecv_event_cb, client);
 	}
 
@@ -505,7 +508,9 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
 	}
 
 	// discover the device type
-	client->device = get_irecv_device(client);
+	if (client->device == NULL) {
+		client->device = get_irecv_device(client);
+	}
 	if (client->device == NULL) {
 		logger(LL_ERROR, "Unable to discover device type\n");
 		return -1;
@@ -885,6 +890,11 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
 	logger(LL_INFO, "IPSW Product Build: %s Major: %d\n", client->build, client->build_major);
 
 	client->image4supported = is_image4_supported(client);
+	/* The legacy nonce retry requires a Recovery connection. */
+	if ((client->flags & FLAG_VPHONE_RESTORE_ONLY) && client->image4supported != 1) {
+		logger(LL_ERROR, "Cannot confirm Image4 support for direct restore.\n");
+		return -1;
+	}
 	logger(LL_INFO, "Device supports Image4: %s\n", (client->image4supported) ? "true" : "false");
 
 	// choose whether this is an upgrade or a restore (default to upgrade)
@@ -1234,7 +1244,8 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
 			}
 		}
 
-		if (client->build_major > 8) {
+		/* Direct restore only needs a live nonce on a TSS cache miss. */
+		if (client->build_major > 8 && !(client->flags & FLAG_VPHONE_RESTORE_ONLY)) {
 			unsigned char* nonce = NULL;
 			unsigned int nonce_size = 0;
 			if (get_ap_nonce(client, &nonce, &nonce_size) < 0) {
@@ -1571,7 +1582,8 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
 	}
 
 	/* special handling of older AppleTVs as they enter Recovery mode on boot when plugged in to USB */
-	if ((strncmp(client->device->product_type, "AppleTV", 7) == 0) && (client->device->product_type[7] < '5')) {
+	if (!(client->flags & FLAG_VPHONE_RESTORE_ONLY) &&
+	    (strncmp(client->device->product_type, "AppleTV", 7) == 0) && (client->device->product_type[7] < '5')) {
 		if (recovery_client_new(client) == 0) {
 			if (recovery_set_autoboot(client, 1) == 0) {
 				recovery_send_reset(client);
@@ -2174,6 +2186,23 @@ int get_ap_nonce(struct idevicerestore_client_t* client, unsigned char** nonce, 
 			return -1;
 		}
 		break;
+	case _MODE_RESTORE:
+		if (client->flags & FLAG_VPHONE_RESTORE_ONLY) {
+			unsigned char ap_nonce[32];
+			if (!vphone_restore_ap_nonce(client->udid, client->ecid, ap_nonce)) {
+				logger(LL_ERROR, "No valid ApNonce from the target VM in Restore mode. Cannot request a new SHSH.\n");
+				return -1;
+			}
+			*nonce = malloc(sizeof(ap_nonce));
+			if (!*nonce) return -1;
+			memcpy(*nonce, ap_nonce, sizeof(ap_nonce));
+			*nonce_size = sizeof(ap_nonce);
+			logger(LL_INFO, "Read ApNonce from the target VM's restore service\n");
+			return 0;
+		}
+		logger(LL_INFO, "Getting ApNonce failed\n");
+		logger(LL_ERROR, "Device is in an invalid state\n");
+		return -1;
 
 	default:
 		logger(LL_INFO, "Getting ApNonce failed\n");
@@ -2219,6 +2248,23 @@ int get_sep_nonce(struct idevicerestore_client_t* client, unsigned char** nonce,
 			return -1;
 		}
 		break;
+	case _MODE_RESTORE:
+		if (client->flags & FLAG_VPHONE_RESTORE_ONLY) {
+			unsigned char rom_nonce[20];
+			if (!vphone_restore_sep_nonce(client->ecid, rom_nonce)) {
+				logger(LL_ERROR, "Failed to read SepNonce from the target VM's SEP ROM\n");
+				return -1;
+			}
+			*nonce = malloc(sizeof(rom_nonce));
+			if (!*nonce) return -1;
+			memcpy(*nonce, rom_nonce, sizeof(rom_nonce));
+			*nonce_size = sizeof(rom_nonce);
+			logger(LL_INFO, "Read SepNonce from the target VM's SEP ROM\n");
+			break;
+		}
+		logger(LL_INFO, "Getting SepNonce failed\n");
+		logger(LL_ERROR, "Device is in an invalid state\n");
+		return -1;
 
 	default:
 		logger(LL_INFO, "Getting SepNonce failed\n");
@@ -2456,9 +2502,17 @@ int get_tss_response(struct idevicerestore_client_t* client, plist_t build_ident
 	if (*tss) {
 		logger(LL_INFO, "Using cached SHSH\n");
 		return 0;
-	} else {
-		logger(LL_INFO, "Trying to fetch new SHSH blob\n");
 	}
+
+	if (client->flags & FLAG_VPHONE_RESTORE_ONLY) {
+		unsigned char* nonce = NULL;
+		unsigned int size = 0;
+		if (client->mode != MODE_RESTORE || get_ap_nonce(client, &nonce, &size) < 0) return -1;
+		free(client->nonce);
+		client->nonce = nonce;
+		client->nonce_size = size;
+	}
+	logger(LL_INFO, "Trying to fetch new SHSH blob\n");
 
 	/* populate parameters */
 	plist_t parameters = plist_new_dict();
@@ -2472,7 +2526,10 @@ int get_tss_response(struct idevicerestore_client_t* client, plist_t build_ident
 	if (!plist_dict_get_item(parameters, "SepNonce")) {
 		unsigned char* sep_nonce = NULL;
 		unsigned int sep_nonce_size = 0;
-		get_sep_nonce(client, &sep_nonce, &sep_nonce_size);
+		if (get_sep_nonce(client, &sep_nonce, &sep_nonce_size) < 0 && (client->flags & FLAG_VPHONE_RESTORE_ONLY)) {
+			plist_free(parameters);
+			return -1;
+		}
 		if (sep_nonce) {
 			plist_dict_set_item(parameters, "ApSepNonce", plist_new_data((const char*)sep_nonce, sep_nonce_size));
 			free(sep_nonce);
@@ -2923,7 +2980,10 @@ int personalize_component(struct idevicerestore_client_t* client, const char *co
 
 	if (tss_response && plist_dict_get_item(tss_response, "ApImg4Ticket")) {
 		/* stitch ApImg4Ticket into IMG4 file */
-		img4_stitch_component(component_name, component_data, component_size, client->parameters, tss_response, &stitched_component, &stitched_component_size);
+		if (img4_stitch_component(component_name, component_data, component_size, client->parameters, tss_response, &stitched_component, &stitched_component_size) < 0) {
+			logger(LL_ERROR, "Unable to personalize IMG4 component %s\n", component_name);
+			return -1;
+		}
 	} else {
 		/* try to get blob for current component from tss response */
 		if (tss_response && tss_response_get_blob_by_entry(tss_response, component_name, (unsigned char**)&component_blob) < 0) {

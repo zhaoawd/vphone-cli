@@ -19,8 +19,8 @@ import VPhoneCoreKit
 /// from the display. Headless, taps and swipes go to vphoned's `input.touch`
 /// and the image comes from the guest's `screen.screenshot`.
 ///
-/// Every response includes an `"image"` field with a compact base64-encoded
-/// color JPEG of the current screen (unless `"screen":false` is sent).
+/// Input replies can attach a compact JPEG unless `"screen":false` is sent.
+/// On Duo, `result.screen` describes the panel that supplied this preview.
 ///
 /// Supported commands:
 ///   {"t":"capabilities"}                        → guest connectivity and supported host commands
@@ -107,6 +107,8 @@ class VPhoneHostAutomationServer {
 
     private let socketPath: String
     private var listenFD: Int32 = -1
+    private var isStopped = false
+    private var inFlightTasks: [UUID: Task<Void, Never>] = [:]
     private let acceptQueue = DispatchQueue(label: "vphone.hostcontrol.accept")
     private nonisolated static let clientQueue = DispatchQueue(
         label: "vphone.hostcontrol.client",
@@ -164,6 +166,7 @@ class VPhoneHostAutomationServer {
         self.screenHeight = screenHeight
         self.foldableGuest = foldableGuest
 
+        isStopped = false
         VPhoneUnixSocket.removeStale(at: socketPath)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -232,6 +235,7 @@ class VPhoneHostAutomationServer {
     }
 
     func stop() {
+        isStopped = true
         boundSocket?.unlinkIfUnchanged()
         boundSocket = nil
         if listenFD >= 0 {
@@ -240,6 +244,35 @@ class VPhoneHostAutomationServer {
             close(listenFD)
             listenFD = -1
         }
+    }
+
+    /// Stops accepting new connections and awaits any in-flight command tasks
+    /// (e.g. screenshots or direct-mapped memory dumps) before tearing down the VM.
+    func stopAndDrain() async {
+        stop()
+        while !inFlightTasks.isEmpty {
+            let pending = Array(inFlightTasks.values)
+            for task in pending {
+                await task.value
+            }
+        }
+    }
+
+    private func handleClientCommand(_ line: String, completion: @escaping @Sendable (Data) -> Void) {
+        guard !isStopped else {
+            completion(Self.reply(ok: false, error: "host control stopped"))
+            return
+        }
+        let taskID = UUID()
+        let task = Task { @MainActor [weak self] in
+            defer { self?.inFlightTasks.removeValue(forKey: taskID) }
+            if let self, !self.isStopped {
+                completion(await self.respond(to: line))
+            } else {
+                completion(Self.reply(ok: false, error: "host control stopped"))
+            }
+        }
+        inFlightTasks[taskID] = task
     }
 
     // MARK: - Commands
@@ -356,8 +389,8 @@ class VPhoneHostAutomationServer {
                     return Self.reply(ok: false, error: failure.message, guestError: failure.body)
                 }
                 let wantRPCScreen = json["screen"] as? Bool ?? false
-                let image = wantRPCScreen ? await settledCompactScreenshot(delayMs: screenDelay) : nil
-                return Self.reply(ok: true, image: image, result: result)
+                let preview = wantRPCScreen ? await settledCompactScreenshot(delayMs: screenDelay) : nil
+                return Self.reply(ok: true, image: preview?.image, result: result)
 
             case "push":
                 guard let local = json["local"] as? String, local.hasPrefix("/"),
@@ -523,8 +556,9 @@ class VPhoneHostAutomationServer {
             return Self.reply(ok: false, error: "\(error)")
         }
 
-        let image = wantScreen ? await settledCompactScreenshot(delayMs: screenDelay) : nil
-        return Self.reply(ok: true, image: image)
+        let preview = wantScreen ? await settledCompactScreenshot(delayMs: screenDelay) : nil
+        let result = preview?.screen.map { ["screen": $0] }
+        return Self.reply(ok: true, image: preview?.image, result: result)
     }
 
     private func connectedControl() throws -> VPhoneGuestControl {
@@ -673,6 +707,11 @@ class VPhoneHostAutomationServer {
         let displayID: Int
         let pointScale: Double
 
+        func descriptor(for frame: CGImage, scale: Int) -> [String: Any] {
+            ["width": frame.width, "height": frame.height, "scale": scale,
+             "display_id": displayID, "point_scale": pointScale]
+        }
+
         init(metrics: [String: Any], degrees: Int) throws {
             guard let orientation = VPhoneDisplayOrientation(rawValue: degrees),
                   metrics["source"] as? String == "frontboard_default_main",
@@ -792,8 +831,7 @@ class VPhoneHostAutomationServer {
     private func activePanelReply(shouldSave: Bool, wantsPNG: Bool, outputPath: String?) async throws -> Data {
         let (panel, frame, originalPNG, jpeg) = try await activePanelCapture()
         guard let preview = compactJPEG(frame) else { throw HostControlError.inputGeometryUnavailable }
-        let screen: [String: Any] = ["width": frame.width, "height": frame.height, "scale": Self.compactScale,
-                                     "display_id": panel.displayID, "point_scale": panel.pointScale]
+        let screen = panel.descriptor(for: frame, scale: Self.compactScale)
         var result: [String: Any] = ["screen": screen]
         guard shouldSave else { return Self.reply(ok: true, image: preview, result: result) }
         let url: URL
@@ -1206,21 +1244,17 @@ class VPhoneHostAutomationServer {
 
     // MARK: - Compact Screenshot
 
-    private func settledCompactScreenshot(delayMs: Int) async -> String? {
+    private func settledCompactScreenshot(delayMs: Int) async -> (image: String, screen: [String: Any]?)? {
         try? await Task.sleep(for: .milliseconds(delayMs))
-        return await captureCompactScreenshot()
-    }
-
-    /// Capture current screen as a small color JPEG, returned as base64.
-    private func captureCompactScreenshot() async -> String? {
         // The input has already completed. Omit a failed preview without
         // reporting an input error that might make the caller retry the tap.
         if foldableGuest {
-            guard let capture = try? await activePanelCapture() else { return nil }
-            return compactJPEG(capture.frame)
+            guard let capture = try? await activePanelCapture(),
+                  let image = compactJPEG(capture.frame) else { return nil }
+            return (image, capture.panel.descriptor(for: capture.frame, scale: Self.compactScale))
         }
-        guard let cgImage = await captureScreenImage() else { return nil }
-        return compactJPEG(cgImage)
+        guard let frame = await captureScreenImage(), let image = compactJPEG(frame) else { return nil }
+        return (image, nil)
     }
 
     private func compactJPEG(_ cgImage: CGImage) -> String? {
@@ -1387,16 +1421,20 @@ class VPhoneHostAutomationServer {
                 }
             }
         }
-        let admittedCommand = command
-        Task { @MainActor in
-            let response = await controller?.respond(to: admittedCommand)
-                ?? reply(ok: false, error: "host control stopped")
+        let completion: @Sendable (Data) -> Void = { response in
             clientQueue.async {
                 state.finish()
                 write(response, to: fd)
                 close(fd)
                 releaseConnection?()
             }
+        }
+        Task { @MainActor [command] in
+            guard let controller else {
+                completion(reply(ok: false, error: "host control stopped"))
+                return
+            }
+            controller.handleClientCommand(command, completion: completion)
         }
     }
 

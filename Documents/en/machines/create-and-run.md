@@ -26,7 +26,7 @@ vphone-cli vm create myphone \
 Creation runs these stages: prepare, firmware patch, online DFU restore, host-mounted CFW installation, first GUI boot.
 
 - It needs network access for the restore ticket.
-- CFW installation needs root. The bundle has no authorization dialog or privilege helper, so you provide root yourself.
+- Run CFW installation as the VM owner. The standalone CLI needs no `sudo` for this step.
 - The default virtual disk is 64 GB.
 
 Success ends with `[+] First boot: vphoned ping succeeded.` and `CFW VM created; vphoned connected. Guest user environment is untouched.` The VM is then stopped: the ping proves that vphoned answered during that boot, and no running VM is left behind.
@@ -41,7 +41,7 @@ Success ends with `[+] First boot: vphoned ping succeeded.` and `CFW VM created;
 | `--preset` | Patch preset name, or path to a preset plist (default `standard`). Run `fw patches` to see what each one applies. |
 | `--cpu` | CPU cores (default 8). |
 | `--memory` | Memory in MB (default 8192). |
-| `--backend` | `pv3` (`vphone-vm`) by default on [iPhone Duo](iphone-duo.md), `hypervisor` (`vphone-hv`, Full SIP) by default on other models. DFU uses `pv3`. |
+| `--backend` | Both normal and DFU launches use `pv3` by default on [iPhone Duo](iphone-duo.md) and `hypervisor` on other models. |
 | `--network` | `nat` (default), `bridged`, `tunnel` or `none`. |
 | `--unlock-at-startup` | `on` or `off` (default). |
 | `--no-template` | Build the VM on its own instead of cloning it from a template. |

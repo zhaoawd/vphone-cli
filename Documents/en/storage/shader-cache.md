@@ -32,11 +32,11 @@ Changing the Core Bundle binding alone does not update the installed kernel.
 
 ### With vphone-cli alone
 
-With the machine off, run the new bundle's commands with root authorization:
+Stop the machine and run the new bundle’s commands as the VM owner.
 
 ```sh
-sudo vphone-cli cfw update-environment Lychee
-sudo vphone-cli cfw update-kernel Lychee
+vphone-cli cfw update-environment Lychee
+vphone-cli cfw update-kernel Lychee
 ```
 
 `vphone-cli fw patches Lychee` shows pending patches. Both update commands apply the machine's current selection, including any other pending guest or kernel changes.

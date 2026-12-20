@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import VPhoneRestore
@@ -19,6 +20,8 @@ import Testing
 /// spread through the other suites.
 @Suite(.serialized)
 struct RestoreRunnerTests {
+    typealias Scope = VPhoneUSBSocketScope
+
     // MARK: - Fixtures
 
     /// Thread-safe, because the callbacks come off idevicerestore's worker
@@ -63,6 +66,156 @@ struct RestoreRunnerTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         return try body(root)
+    }
+
+    func withListener<T>(at url: URL, _ body: (Int32) throws -> T) throws -> T {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = url.path.utf8CString
+        try #require(bytes.count <= MemoryLayout.size(ofValue: address.sun_path))
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            for (index, byte) in bytes.enumerated() {
+                buffer[index] = UInt8(bitPattern: byte)
+            }
+        }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        let result = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        try #require(result == 0)
+        try #require(Darwin.listen(fd, 8) == 0)
+        return try body(fd)
+    }
+
+    private func environment(_ name: String) -> String? {
+        getenv(name).map { String(cString: $0) }
+    }
+
+    // MARK: - Direct RestoreRamDisk
+
+    @Test func `direct restore requires a nonzero ECID before entering the C bridge`() {
+        let vm = URL(fileURLWithPath: "/nonexistent/vphone")
+        let options = VPhoneRestoreOptions(
+            restoreDirectory: vm,
+            usbmuxdSocketURL: Scope.usbmuxdSocketURL(in: vm),
+        )
+        #expect(throws: VPhoneRestoreBackendError.directRestoreRequiresECID) {
+            try VPhoneRestoreRunner.run(options)
+        }
+    }
+
+    @Test func `a vanished direct restore socket is rejected by the C bridge`() {
+        let vm = URL(fileURLWithPath: "/nonexistent/vphone")
+        let options = VPhoneRestoreOptions(
+            restoreDirectory: vm,
+            ecid: 1,
+            usbmuxdSocketURL: Scope.usbmuxdSocketURL(in: vm),
+        )
+        let collector = Collector()
+        #expect(throws: VPhoneRestoreBackendError.self) {
+            try VPhoneRestoreRunner.run(options, onEvent: { collector.record($0) })
+        }
+        #expect(collector.errorMessages.contains { $0.contains("VM usbmuxd socket") })
+    }
+
+    @Test func `socket discovery handles mux only and dual endpoints and rejects stale mux`() throws {
+        let vm = URL(fileURLWithPath: "/tmp/vp-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: vm, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: vm) }
+        let usb = Scope.socketURL(in: vm)
+        let mux = Scope.usbmuxdSocketURL(in: vm)
+        let absent = try Scope.restoreSockets(in: vm)
+        #expect(absent.usb == nil)
+        #expect(absent.usbmuxd == nil)
+        #expect(throws: VPhoneRestoreBackendError.socketUnavailable(mux)) {
+            try Scope.restoreSockets(in: vm, requireDirect: true)
+        }
+        try withListener(at: mux) { _ in
+            let direct = try Scope.restoreSockets(in: vm, requireDirect: true)
+            #expect(direct.usb == nil)
+            #expect(direct.usbmuxd == mux)
+            #expect(throws: VPhoneRestoreBackendError.socketUnavailable(usb)) {
+                try VPhoneRestoreService.recoveryProbe(ecid: 1, timeout: 0, vmDir: vm)
+            }
+            try withListener(at: usb) { _ in
+                let dual = try Scope.restoreSockets(in: vm)
+                #expect(dual.usb == usb)
+                #expect(dual.usbmuxd == mux)
+                #expect(throws: VPhoneRestoreBackendError.socketUnavailable(mux)) {
+                    try Scope.restoreSockets(in: vm, requireDirect: true)
+                }
+            }
+            let staleUSB = try Scope.restoreSockets(in: vm)
+            #expect(staleUSB.usb == nil)
+            #expect(staleUSB.usbmuxd == mux)
+        }
+        #expect(throws: VPhoneRestoreBackendError.socketUnavailable(mux)) {
+            try Scope.restoreSockets(in: vm)
+        }
+        try FileManager.default.removeItem(at: mux)
+        #expect(throws: VPhoneRestoreBackendError.socketUnavailable(usb)) {
+            try Scope.restoreSockets(in: vm)
+        }
+    }
+
+    @Test func `nested socket scopes restore the USB override and mux environment on failure`() throws {
+        let vm = URL(fileURLWithPath: "/tmp/outer")
+        let usb = Scope.socketURL(in: vm)
+        let mux = Scope.usbmuxdSocketURL(in: vm)
+        let previousUSB = environment(Scope.environmentVariable)
+        let previousMux = environment(Scope.usbmuxdEnvironmentVariable)
+        try Scope.withSockets(usbSocketURL: usb, usbmuxdSocketURL: mux) {
+            let inner = URL(fileURLWithPath: "/tmp/inner")
+            #expect(throws: VPhoneRestoreBackendError.recoveryDeviceUnreadable) {
+                try Scope.withSockets(usbSocketURL: nil, usbmuxdSocketURL: inner) {
+                    #expect(Scope.currentResolvedPath() == usb.path)
+                    #expect(environment(Scope.usbmuxdEnvironmentVariable) == "UNIX:\(inner.path)")
+                    throw VPhoneRestoreBackendError.recoveryDeviceUnreadable
+                }
+            }
+            let tooLong = vm.appendingPathComponent(String(repeating: "x", count: 128))
+            #expect(throws: VPhoneRestoreBackendError.socketUnavailable(tooLong)) {
+                try Scope.withSockets(usbSocketURL: inner, usbmuxdSocketURL: tooLong) {
+                    Issue.record("Entered a scope with an unusable socket path")
+                }
+            }
+            #expect(Scope.currentResolvedPath() == usb.path)
+            #expect(environment(Scope.environmentVariable) == previousUSB)
+            #expect(environment(Scope.usbmuxdEnvironmentVariable) == "UNIX:\(mux.path)")
+        }
+        #expect(environment(Scope.environmentVariable) == previousUSB)
+        #expect(environment(Scope.usbmuxdEnvironmentVariable) == previousMux)
+    }
+
+    @Test func `a long VM socket path remains addressable throughout the scope`() throws {
+        try withTemporaryDirectory { root in
+            let vm = root.appendingPathComponent(String(repeating: "a", count: 110), isDirectory: true)
+            try FileManager.default.createDirectory(at: vm, withIntermediateDirectories: false)
+            let usb = Scope.socketURL(in: vm)
+            let mux = Scope.usbmuxdSocketURL(in: vm)
+            let aliases = try Scope.withSockets(usbSocketURL: usb, usbmuxdSocketURL: mux) {
+                let usbPath = try #require(Scope.currentResolvedPath())
+                let shortUSB = URL(fileURLWithPath: usbPath)
+                let address = try #require(environment(Scope.usbmuxdEnvironmentVariable))
+                try #require(address.hasPrefix("UNIX:/"))
+                let short = URL(fileURLWithPath: String(address.dropFirst("UNIX:".count)))
+                try withListener(at: shortUSB) { _ in
+                    try withListener(at: short) { _ in
+                        let found = try Scope.restoreSockets(in: vm)
+                        #expect(found.usb == usb)
+                        #expect(found.usbmuxd == mux)
+                    }
+                }
+                return [shortUSB, short]
+            }
+            for alias in aliases {
+                #expect(!FileManager.default.fileExists(atPath: alias.deletingLastPathComponent().path))
+            }
+        }
     }
 
     // MARK: - Restore directory

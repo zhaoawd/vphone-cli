@@ -44,9 +44,18 @@ public struct VPhoneRestoreOptions: Sendable, Equatable {
     public var debugLevel: Int32
 
     /// Optional live Full-SIP VirtualUSB socket (`<vmDir>/vphone-usb.sock`).
-    /// When set, `VPhoneRestoreRunner` scopes `VPHONE_USB_SOCKET` around the
-    /// restore call so `libirecovery` connects directly to `vphone-hv`.
+    /// The runner overrides the socket path in MobileRecoveryCore for the
+    /// whole restore, including DFU and Recovery reconnects.
     public var usbSocketURL: URL?
+
+    /// Optional live Full-SIP usbmuxd socket (`<vmDir>/vphone-usbmuxd.sock`).
+    /// When set, `VPhoneRestoreRunner` scopes `USBMUXD_SOCKET_ADDRESS=UNIX:<path>`
+    /// so `libimobiledevice`/`idevicerestore` connects to `restored_external`.
+    public var usbmuxdSocketURL: URL?
+
+    /// A directly booted RestoreRamDisk exposes only usbmuxd. The ordinary
+    /// hypervisor boot exposes both sockets, including during DFU.
+    var directRestore: Bool { usbmuxdSocketURL != nil && usbSocketURL == nil }
 
     public init(
         restoreDirectory: URL,
@@ -59,6 +68,7 @@ public struct VPhoneRestoreOptions: Sendable, Equatable {
         keepPers: Bool = false,
         debugLevel: Int32 = 0,
         usbSocketURL: URL? = nil,
+        usbmuxdSocketURL: URL? = nil,
     ) {
         self.restoreDirectory = restoreDirectory
         self.cacheDirectory = cacheDirectory
@@ -70,6 +80,7 @@ public struct VPhoneRestoreOptions: Sendable, Equatable {
         self.keepPers = keepPers
         self.debugLevel = debugLevel
         self.usbSocketURL = usbSocketURL
+        self.usbmuxdSocketURL = usbmuxdSocketURL
     }
 }
 
@@ -97,6 +108,7 @@ public extension VPhoneRestoreOptions {
         options.ticket_path = strings.duplicate(ticketPath?.path)
         options.shsh_only = shshOnly
         options.keep_pers = keepPers
+        options.allow_restore_mode = directRestore
         options.debug_level = debugLevel
         return try body(options)
     }

@@ -30,7 +30,7 @@ extension VPhoneVerbosity {
 struct VPhoneRestoreCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "restore",
-        abstract: "DFU-restore firmware into a VM bundle (requires a running DFU boot)",
+        abstract: "Restore firmware into a VM running in DFU or from a restore ramdisk",
     )
 
     @OptionGroup var lib: VPhoneLibraryOption
@@ -79,10 +79,17 @@ struct VPhoneRestoreCommand: ParsableCommand {
             do { try VPhoneHostFilePermissions.makeAccessible(at: bundle.url) }
             catch { fputs("warning: could not set VM file permissions: \(error)\n", stderr) }
         }
-        guard let ecidText = VPhoneRestoreOperations.resolveECID(explicit: ecid, bundle: bundle) else {
-            throw VPhoneRestoreError.ecidUnresolved
+        let ecidText = VPhoneRestoreOperations.resolveECID(explicit: ecid, bundle: bundle)
+        let requested = try VPhoneRestoreIdentity.parseECID(ecidText)
+        let direct = VPhoneHypervisorBootPlanner.liveUSBMuxdSocketURL(in: bundle.url) != nil
+            && VPhoneHypervisorBootPlanner.liveUSBSocketURL(in: bundle.url) == nil
+        let ecidValue: UInt64?
+        if direct {
+            ecidValue = try VPhoneRestoreOperations.restoreRamdiskECID(requested: requested, bundle: bundle)
+        } else {
+            guard ecidText != nil else { throw VPhoneRestoreError.ecidUnresolved }
+            ecidValue = requested
         }
-        let ecidValue = try VPhoneRestoreIdentity.parseECID(ecidText)
         let onEvent = VPhoneRestoreConsole.handler(level: v.restoreLogLevel)
         if v.tracesInternals {
             let ecidLabel = ecidValue.map { "0x" + VPhoneRestoreIdentity.formatECID($0) } ?? "(any attached device)"
@@ -95,6 +102,7 @@ struct VPhoneRestoreCommand: ParsableCommand {
                 ecid: ecidValue,
                 udid: udid,
                 out: nil,
+                requireDirect: direct,
                 debugLevel: v.restoreDebugLevel,
                 onEvent: onEvent,
             )
@@ -103,10 +111,10 @@ struct VPhoneRestoreCommand: ParsableCommand {
 
         var ticket: URL?
         if offline {
-            let fm = FileManager.default
-            let shshes = ((try? fm.contentsOfDirectory(at: bundle.url, includingPropertiesForKeys: nil)) ?? [])
-                .filter { $0.pathExtension == "shsh" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-            guard let shsh = shshes.first else { throw VPhoneRestoreError.noSHSH }
+            let shsh = try VPhoneRestoreOperations.cachedSHSH(
+                matching: VPhoneRestoreLayout.shshOutput(vmDir: bundle.url, ecid: ecidValue),
+                allowLegacyName: !direct,
+            )
             // `VPhoneRestoreLayout.findRestoreDirectory`, not a local glob that
             // sorts and takes the first. This path used to do the latter, which
             // is Python's rule and the one the port deliberately replaced —
@@ -126,12 +134,16 @@ struct VPhoneRestoreCommand: ParsableCommand {
             udid: udid,
             erase: true,
             ticketPath: ticket,
+            requireDirect: direct,
             debugLevel: v.restoreDebugLevel,
             onEvent: onEvent,
         )
         VPhoneHypervisorBootPlanner.invalidateStagedFirmware(in: bundle.url)
         recordRestoreVersions(bundle: bundle)
         recordRestoredPatches(bundle: bundle)
+        if direct, let ecidValue {
+            try VPhoneRestoreOperations.saveRestoredECID(ecidValue, in: bundle.url)
+        }
     }
 
     /// Snapshot the just-restored iOS + cloudOS versions to `restore-info.json`,
@@ -330,7 +342,7 @@ struct VPhoneCustomFirmwareInstallCommand: ParsableCommand {
 
         \(installAndKernelUpdatePlanHelp)
 
-        Needs a prepared restore tree and root; the VM must be powered off.
+        Run as the VM owner with a prepared restore tree and the VM powered off.
         """,
     )
 
@@ -341,7 +353,7 @@ struct VPhoneCustomFirmwareInstallCommand: ParsableCommand {
         help: "Keep the extracted firmware after install (default: removed to save space)",
     )
     var keepArtifacts = false
-    @Option(name: .customLong("work-parent"), help: "Root-owned private CFW temporary directory")
+    @Option(name: .customLong("work-parent"), help: "Parent directory for private CFW temporary files")
     var workParent = VPhoneCustomFirmwareInstaller.defaultWorkParent
 
     func run() throws {
@@ -437,13 +449,13 @@ struct VPhoneCustomFirmwareUpdateKernelCommand: ParsableCommand {
         On an older VM without a plan, `fw set-patches` writes PatchSelection.plist,
         so the next kernel update will require a matching PatchPlan.plist.
 
-        Needs root, and the VM must be powered off.
+        Run as the VM owner with the VM powered off.
         """,
     )
 
     @OptionGroup var lib: VPhoneLibraryOption
     @Argument(help: "VM name") var name: String?
-    @Option(name: .customLong("work-parent"), help: "Root-owned private CFW temporary directory")
+    @Option(name: .customLong("work-parent"), help: "Parent directory for private CFW temporary files")
     var workParent = VPhoneCustomFirmwareInstaller.defaultWorkParent
 
     func run() throws {
@@ -491,14 +503,14 @@ struct VPhoneCustomFirmwareUpdateEnvironmentCommand: ParsableCommand {
         skipped with a [!] line naming the fix.
 
         Use it to move an existing VM onto a newer bundle, or to apply a
-        `fw set-patches` change, without rebuilding it. Needs root, and the VM
+        `fw set-patches` change, without rebuilding it. The VM
         must be powered off.
         """,
     )
 
     @OptionGroup var lib: VPhoneLibraryOption
     @Argument(help: "VM name") var name: String?
-    @Option(name: .customLong("work-parent"), help: "Root-owned private CFW temporary directory")
+    @Option(name: .customLong("work-parent"), help: "Parent directory for private CFW temporary files")
     var workParent = VPhoneCustomFirmwareInstaller.defaultWorkParent
 
     func run() throws {

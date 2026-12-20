@@ -26,7 +26,7 @@ vphone-cli vm create myphone \
 创建过程依次经过以下阶段：准备、固件补丁、在线 DFU 恢复、在宿主机上装载并安装 CFW、首次图形界面启动。
 
 - 需要联网获取恢复票据。
-- 安装 CFW 需要 root 权限。bundle 不带授权对话框或提权辅助程序，因此需要你自己提供 root 权限。
+- 虚拟机所有者使用独立 CLI 安装 CFW 时无需 `sudo`。
 - 默认虚拟磁盘为 64 GB。
 
 成功时会以 `[+] First boot: vphoned ping succeeded.` 和 `CFW VM created; vphoned connected. Guest user environment is untouched.` 结束。之后虚拟机会停止：这次 ping 证明 vphoned 在该次启动中作出了响应，同时不会留下运行中的虚拟机。
@@ -41,7 +41,7 @@ vphone-cli vm create myphone \
 | `--preset` | 补丁预设名称，或预设 plist 的路径（默认 `standard`）。运行 `fw patches` 查看每个预设应用哪些补丁。 |
 | `--cpu` | CPU 核心数（默认 8）。 |
 | `--memory` | 内存，单位为 MB（默认 8192）。 |
-| `--backend` | [iPhone Duo](iphone-duo.md) 默认使用 `pv3`（`vphone-vm`），其他机型默认使用 `hypervisor`（`vphone-hv`，Full SIP）。DFU 使用 `pv3`。 |
+| `--backend` | 普通启动和 DFU 启动使用同一后端设置。[iPhone Duo](iphone-duo.md) 默认使用 `pv3`，其他机型默认使用 `hypervisor`。 |
 | `--network` | `nat`（默认）、`bridged`、`tunnel` 或 `none`。 |
 | `--unlock-at-startup` | `on` 或 `off`（默认）。 |
 | `--no-template` | 单独构建虚拟机，不从模板克隆。 |

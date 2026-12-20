@@ -19,7 +19,7 @@ vphone-cli runs iOS and cloudOS on Apple Silicon Macs for security research, rev
 
 ## Requirements
 
-- A physical Apple Silicon Mac running macOS 15 or newer. It does not work in a macOS VM.
+- Use a physical Apple Silicon Mac. Hypervisor requires macOS 15.2 or later.
 - Free disk space. Each VM has a 64 GB virtual disk by default, and firmware takes more.
 - A network connection. Restoring the system fetches signing tickets online.
 - **Full SIP supported:** Keep `csrutil status: enabled` with `VPhoneHypervisor` (public `com.apple.security.hypervisor` entitlement only — no macOS Recovery changes or AMFI allowlist needed). See [Host Setup](host-setup.md). For the legacy `Virtualization.framework` PV=3 (`vphone-vm`) backend, see [Legacy Host Setup](legacy-sip-host-setup.md).
@@ -31,7 +31,7 @@ vphone-cli runs iOS and cloudOS on Apple Silicon Macs for security research, rev
 | `vphone-hv` | Full-SIP `Hypervisor.framework` VMM (`VPhoneHypervisor`) using only `com.apple.security.hypervisor` (bundled in `VPhone.bundle` and buildable standalone). |
 | `vphone-launchpad` | A Mac app that downloads and installs `VPhone.bundle` and manages machines. Released separately. |
 | `vphone-cli` | Prepares firmware, patches it, restores the system, and manages VMs. |
-| `vphone-vm` | The `Virtualization.framework` PV=3 backend (`--backend pv3`) is the default on [iPhone Duo](../machines/iphone-duo.md) and is required for DFU. |
+| `vphone-vm` | The `Virtualization.framework` PV=3 backend is the default on [iPhone Duo](../machines/iphone-duo.md). Both backends support DFU. |
 | `vphoned` | The control service inside the VM. The window's features and the API work through it. |
 
 `vphone-cli`, `vphone-hv`, `vphone-vm` and `vphoned` ship together in `VPhone.bundle`. Launchpad drives each VM through the `vphone-cli` inside that bundle; you can also run `vphone-cli` yourself in Terminal.

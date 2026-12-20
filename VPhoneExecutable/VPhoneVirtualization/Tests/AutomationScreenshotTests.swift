@@ -21,6 +21,7 @@ extension FixtureServer {
             let requestID = params["request_id"] as? String ?? ""
             if params["cmd"] as? String == "sleep 30" {
                 try? await Task.sleep(nanoseconds: 250_000_000)
+                finishedShellRequest = true
             }
             return Self.reply(ok: true, result: ["request_id": requestID])
         }
@@ -261,6 +262,13 @@ extension FixtureServer {
         }.value
         precondition(server.control?.cancelledRequestIDs.contains(where: { UUID(uuidString: $0) != nil }) == true,
                      "client disconnect during shell.exec must forward shell.cancel")
+        await server.stopAndDrain()
+        precondition(server.finishedShellRequest, "a restart must drain the disconnected shell.exec before releasing the VM")
+        let afterStop = try await Task.detached {
+            try server.exchange("{\"t\":\"large-reply\"}\n")
+        }.value
+        let stopped = try JSONSerialization.jsonObject(with: afterStop) as! [String: Any]
+        precondition(stopped["ok"] as? Bool == false && stopped["error"] as? String == "host control stopped")
         precondition(server.dispatchedSocketRequests == 3, "each complete ordinary request dispatched exactly once")
         let caps = try await response(["t": "capabilities"])
         let commands = caps["commands"] as! [String: Bool]
@@ -385,6 +393,13 @@ extension FixtureServer {
         let swiped = try await send(swipe)
         precondition(swiped["ok"] as? Bool == true && view.swipePoints == [CGPoint(x: 1200, y: 1053), CGPoint(x: 300, y: 753)])
         precondition(swiped["image"] as? String == previewOnly["image"] as? String, "Wrong Duo swipe preview")
+        // AutoPhone validates the attached JPEG against result.screen. Without
+        // it, the configured cover dimensions are used even on the inner panel.
+        for response in [tapped, swiped] {
+            precondition(response["result"] != nil, "Duo input preview missing result.screen")
+            verifyCoordinateContract(reply: response, expectedWidth: 2853, expectedHeight: 2007, expectedDisplayID: 7,
+                                     expectedPointScale: 3, savedPath: nil, expectedFileType: nil)
+        }
         precondition(view.inputPanelSize == CGSize(width: 2007, height: 2853))
         // Input succeeded before the optional preview. Attach the same active
         // panel as a screenshot, and never save it or retry a failed input.
@@ -393,10 +408,12 @@ extension FixtureServer {
         guest.onCapture = { captureCount += 1 }
         let silent = try await send(tap.merging(["screen": false]) { _, new in new })
         precondition(silent["ok"] as? Bool == true && silent["image"] == nil && captureCount == 0)
+        precondition(silent["result"] == nil)
         guest.capture = [:]
         view.tapPoint = nil
         let missingPreview = try await send(tap)
         precondition(missingPreview["ok"] as? Bool == true && missingPreview["image"] == nil && captureCount == 1)
+        precondition(missingPreview["result"] == nil)
         precondition(view.tapPoint == CGPoint(x: 1200, y: 1053))
         guest.capture = nativeCapture
         guest.onCapture = nil
@@ -408,6 +425,8 @@ extension FixtureServer {
         precondition(headless["ok"] as? Bool == true && guest.touches == Array(repeating: CGPoint(x: 1200.0 / 2007, y: 1053.0 / 2853), count: 2))
 
         precondition(headless["image"] as? String == previewOnly["image"] as? String)
+        verifyCoordinateContract(reply: headless, expectedWidth: 2853, expectedHeight: 2007, expectedDisplayID: 7,
+                                 expectedPointScale: 3, savedPath: nil, expectedFileType: nil)
         for (orientation, frontboard) in [(VPhoneDisplayOrientation.landscapeRight, 3), (.upsideDown, 2)] {
             guest.orientation = orientation
             let rotatedBounds = orientation.isSideways ? bounds : reference

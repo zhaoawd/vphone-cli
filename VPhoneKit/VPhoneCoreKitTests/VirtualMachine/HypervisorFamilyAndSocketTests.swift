@@ -151,6 +151,70 @@ struct HypervisorFamilyAndSocketTests {
         }
     }
 
+    // MARK: - Restore ramdisk
+
+    @Test func `restore boots the ramdisk with the AP ticket hash and machine sockets, leaving SEP in ROM`() throws {
+        let root = URL(fileURLWithPath: "/tmp/vp-restore-\(UUID().uuidString)", isDirectory: true)
+        let fw = root.appendingPathComponent("hv-restore-fw", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: fw, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let manifest = VPhoneVirtualMachineManifest(
+            cpuCount: 4, memorySize: 4096 * 1024 * 1024, diskImage: "My Disk.img",
+            romImages: .init(avpBooter: "OpenAVB.bin", avpSEPBooter: "OpenSEP.bin"),
+            sepStorage: "My SEPStorage", guestProductType: "iPhone19,4",
+        )
+        let bundle = VPhoneBundle(url: root, manifest: manifest)
+        try manifest.write(to: bundle.configURL)
+        let config = try Data(contentsOf: bundle.configURL)
+        for name in [manifest.diskImage, "OpenSEP.bin"] {
+            try Data([1]).write(to: root.appendingPathComponent(name))
+        }
+        for name in ["sptm", "txm", "kc", "dt", "trustcache", "sep-firmware"] {
+            try Data([1]).write(to: fw.appendingPathComponent("\(name).im4p"))
+        }
+        func plan(ticket: Data) throws -> [String] {
+            let shsh = try PropertyListSerialization.data(
+                fromPropertyList: ["ApImg4Ticket": ticket], format: .binary, options: 0,
+            )
+            return try VPhoneHypervisorBootPlanner.restoreRamdiskArguments(
+                for: bundle, ecid: 0xFEDCBA9876543210, shsh: shsh, resources: VPhoneResources(base: root),
+            )
+        }
+        let ticket = Data("abc".utf8)
+        #expect(throws: VPhoneHypervisorBootPlanner.Error.self) { try plan(ticket: ticket) }
+        try Data([1]).write(to: fw.appendingPathComponent("ramdisk.im4p"))
+        #expect(throws: VPhoneHypervisorBootPlanner.Error.self) { try plan(ticket: Data()) }
+        let args = try plan(ticket: ticket)
+        #expect(args == [
+            "--config", bundle.configURL.path, "--fw-dir", fw.path,
+            "--smp", "4", "--dram-mb", "4096",
+            "--disk", root.path + "/My Disk.img", "--opensep", root.path + "/OpenSEP.bin",
+            "--sep-storage", root.path + "/My SEPStorage", "--ecid", "0xFEDCBA9876543210",
+            "--boot-manifest-hash", "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+            "--no-balloon", "--vsock-sock", root.path + "/vphone-vsock.sock",
+            "--usbmuxd-sock", root.path + "/vphone-usbmuxd.sock", "--headless", "--wd", "0",
+        ])
+        #expect(try Data(contentsOf: bundle.configURL) == config)
+        #expect(!fm.fileExists(atPath: root.path + "/hv-fw"))
+
+        let restore = root.appendingPathComponent("iPhone19,4_Test_Restore", isDirectory: true)
+        try fm.createDirectory(at: restore, withIntermediateDirectories: true)
+        let build = try PropertyListSerialization.data(
+            fromPropertyList: ["BuildIdentities": [["Ap,OSLongVersion": "23.4.2.1.1,0"]]], format: .binary, options: 0,
+        )
+        try build.write(to: restore.appendingPathComponent("BuildManifest.plist"))
+        #expect(try plan(ticket: ticket) == args + ["--restore-os-version", "23.4.2.1.1,0"])
+
+        let mux = VPhoneHypervisorBootPlanner.usbmuxdSocketURL(in: root)
+        try Data([1]).write(to: mux)
+        #expect(throws: VPhoneHypervisorBootPlanner.Error.self) { try plan(ticket: ticket) }
+        #expect(try Data(contentsOf: mux) == Data([1]))
+        try fm.removeItem(at: mux)
+        try fm.createSymbolicLink(at: root.appendingPathComponent(manifest.sepStorage), withDestinationURL: bundle.configURL)
+        #expect(throws: VPhoneManifestError.self) { try plan(ticket: ticket) }
+    }
+
     // MARK: - VirtualUSB & usbmuxd Socket Derivation and Liveness
 
     @Test func `hypervisor boot planner derives canonical USB and usbmuxd socket paths and environment names`() {
@@ -160,9 +224,28 @@ struct HypervisorFamilyAndSocketTests {
         #expect(VPhoneHypervisorBootPlanner.usbSocketURL(in: vmDir).path == "/tmp/example-vm/vphone-usb.sock")
         #expect(VPhoneHypervisorBootPlanner.usbmuxdSocketURL(in: vmDir).path == "/tmp/example-vm/vphone-usbmuxd.sock")
         #expect(
-            VPhoneHypervisorBootPlanner.usbmuxdEnvironmentAssignment(in: vmDir)
-                == "USBMUXD_SOCKET_ADDRESS=/tmp/example-vm/vphone-usbmuxd.sock",
+            VPhoneHypervisorBootPlanner.usbmuxdSocketAddress(in: vmDir)
+                == "UNIX:/tmp/example-vm/vphone-usbmuxd.sock",
         )
+        #expect(
+            VPhoneHypervisorBootPlanner.usbmuxdEnvironmentAssignment(in: vmDir)
+                == "USBMUXD_SOCKET_ADDRESS=UNIX:/tmp/example-vm/vphone-usbmuxd.sock",
+        )
+    }
+
+    @Test func `hypervisor boot command supports dfu mode without rejection`() throws {
+        let vmDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vphone-hv-dfu-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: vmDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: vmDir) }
+
+        let configURL = vmDir.appendingPathComponent("config.plist")
+        try VPhoneVirtualMachineManifest.newVM(backend: .hypervisor).write(to: configURL)
+
+        var boot = VPhoneBootCommand(config: configURL, dfu: true, backend: .hypervisor)
+        #expect(boot.noGraphics)
+        #expect(boot.bootArguments == ["--config", configURL.path, "--dfu", "--backend", "hypervisor"])
+        try boot.validate()
     }
 
     @Test func `live USB and usbmuxd socket probes distinguish listening sockets from missing or stale files`() throws {

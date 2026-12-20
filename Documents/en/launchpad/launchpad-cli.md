@@ -167,6 +167,8 @@ By default, `t:screenshot` saves a JPEG on the Mac desktop. Set `path` to choose
 - **Standard displays.** If the view is cropped or the host cannot verify the main display via `display.metrics` and `display.modes` before capture, `result.screen` omits both fields. A PNG saved directly from a single, unrotated, uncropped display frame has `result.lossless: true`. If the view is rotated or cropped, multiple displays are present, or the frame is unavailable, the host converts the guest JPEG to PNG and omits `result.lossless`.
 - **Duo.** Screenshots and touch input use the active inner or outer display. The host requires a verified panel and orientation. It rotates the native `display.capture_active` image in 90° increments to match the interface. A PNG saved from this image has `result.lossless: true` even after rotation. If native capture is unavailable, a matching guest JPEG can supply the image without `result.lossless`. A detected panel switch or inconsistent capture data causes an error.
 
+When a `tap` or `swipe` reply includes a JPEG preview, use its `result.screen` to validate that image. `capabilities.screen` describes the configured panel and can differ from the active panel. A successful input can return without a preview. Request a new screenshot in that case to avoid repeating the input.
+
 To diagnose rotated coordinate mismatches, read the geometry:
 
 ```sh

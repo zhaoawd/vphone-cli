@@ -1,6 +1,8 @@
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 typedef enum {
     IRECV_E_SUCCESS, IRECV_E_UNABLE_TO_CONNECT, IRECV_E_NO_DEVICE,
@@ -27,9 +29,15 @@ struct client {
 };
 static struct client usb_client;
 static const char *socket_path;
-static const char *vphone_usb_socket_get_path(void) { return socket_path; }
+static bool vphone_usb_socket_copy_path(char *out, size_t capacity) {
+    assert(out && capacity);
+    out[0] = '\0';
+    if (!socket_path || !*socket_path || strlen(socket_path) >= capacity) return false;
+    memcpy(out, socket_path, strlen(socket_path) + 1);
+    return true;
+}
 static irecv_error_t vphone_socket_open_with_ecid(irecv_client_t *out, uint64_t ecid, const char *path) {
-    assert(path == socket_path && path && *out == NULL);
+    assert(path && socket_path && strcmp(path, socket_path) == 0 && *out == NULL);
     if (ecid != usb_client.device_info.ecid) return IRECV_E_NO_DEVICE;
     usb_client.is_vphone_socket = 1;
     *out = &usb_client;

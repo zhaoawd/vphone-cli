@@ -19,6 +19,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -410,17 +411,17 @@ int img4_stitch_component(const char* component_name, const void* component_data
 	unsigned int blob_header_size = 0;
 	unsigned char* img4header = NULL;
 	unsigned int img4header_size = 0;
-	unsigned int content_size;
 	unsigned char* outbuf;
 	unsigned char* p;
 	unsigned char* blob = NULL;
 	unsigned int blob_size = 0;
 
-	if (!component_name || !component_data || component_size == 0 || !tss_response || !img4_data || !img4_size) {
+	if (!component_name || !component_data || component_size == 0 || component_size > UINT_MAX || !tss_response || !img4_data || !img4_size) {
 		return -1;
 	}
 
-	if (tss_response_get_ap_img4_ticket(tss_response, &blob, &blob_size) != 0) {
+	if (tss_response_get_ap_img4_ticket(tss_response, &blob, &blob_size) != 0 || !blob || !blob_size) {
+		free(blob);
 		logger(LL_ERROR, "%s: Failed to get ApImg4Ticket from TSS response\n", __func__);
 		return -1;
 	}
@@ -462,6 +463,7 @@ int img4_stitch_component(const char* component_name, const void* component_data
 		}
 	} else {
 		logger(LL_ERROR, "Personalization failed for component '%s': Tag not found\n", component_name);
+		free(blob);
 		return -1;
 	}
 
@@ -480,21 +482,25 @@ int img4_stitch_component(const char* component_name, const void* component_data
 		plist_t dt = plist_dict_get_item(tbm_dict, "ucon");
 		if (!dt) {
 			logger(LL_ERROR, "%s: Missing ucon node in %s-TBM dictionary\n", __func__, component_name);
+			free(blob);
 			return -1;
 		}
 		ucon_data = plist_get_data_ptr(dt, &ucon_size);
 		if (!ucon_data) {
 			logger(LL_ERROR, "%s: Missing ucon data in %s-TBM dictionary\n", __func__, component_name);
+			free(blob);
 			return -1;
 		}
 		dt = plist_dict_get_item(tbm_dict, "ucer");
 		if (!dt) {
 			logger(LL_ERROR, "%s: Missing ucer data node in %s-TBM dictionary\n", __func__, component_name);
+			free(blob);
 			return -1;
 		}
 		ucer_data = plist_get_data_ptr(dt, &ucer_size);
 		if (!ucer_data) {
 			logger(LL_ERROR, "%s: Missing ucer data in %s-TBM dictionary\n", __func__, component_name);
+			free(blob);
 			return -1;
 		}
 	}
@@ -678,13 +684,24 @@ int img4_stitch_component(const char* component_name, const void* component_data
 	asn1_create_element_header(ASN1_CONTEXT_SPECIFIC|ASN1_CONSTRUCTED, blob_size, &blob_header, &blob_header_size);
 
 	// calculate the size for the final IMG4 file (asn1 sequence)
-	content_size = (unsigned int)(magic_header_size + IMG4_MAGIC_SIZE + component_size + blob_header_size + blob_size + additional_size);
+	const size_t content_size = component_size + magic_header_size + IMG4_MAGIC_SIZE + blob_header_size + blob_size + additional_size;
+	// The DER writer and restore transport use 32-bit sizes. Reserve up to
+	// six bytes for the outer sequence tag and length before narrowing.
+	if (content_size > UINT_MAX - 6U) {
+		logger(LL_ERROR, "IMG4 component %s exceeds the restore size limit\n", component_name);
+		free(blob);
+		free(magic_header);
+		free(blob_header);
+		free(additional_data);
+		return -1;
+	}
 
 	// create element header for the final IMG4 asn1 blob
-	asn1_create_element_header(ASN1_SEQUENCE|ASN1_CONSTRUCTED, content_size, &img4header, &img4header_size);
+	asn1_create_element_header(ASN1_SEQUENCE|ASN1_CONSTRUCTED, (unsigned int)content_size, &img4header, &img4header_size);
 
 	outbuf = (unsigned char*)malloc(img4header_size + content_size);
 	if (!outbuf) {
+		free(blob);
 		if (magic_header) {
 			free(magic_header);
 		}
@@ -712,6 +729,7 @@ int img4_stitch_component(const char* component_name, const void* component_data
 	memcpy(p, blob_header, blob_header_size);
 	p += blob_header_size;
 	memcpy(p, blob, blob_size);
+	free(blob);
 	p += blob_size;
 	if (additional_size) {
 		memcpy(p, additional_data, additional_size);

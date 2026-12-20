@@ -69,6 +69,19 @@ expect_backend plain hypervisor
 expect_launcher legacy-default duo vphone-vm
 expect_launcher plain-default plain vphone-hv
 expect_launcher once-hypervisor duo vphone-hv --backend hypervisor
+expect_launcher dfu-duo-default duo vphone-vm --dfu
+expect_launcher dfu-plain-default plain vphone-hv --dfu
+expect_launcher dfu-duo-hypervisor duo vphone-hv --dfu --backend hypervisor
+expect_launcher ramdisk duo vphone-hv --restore-ramdisk --ecid 0x1234
+expect_failure ramdisk-pv3 "$probe_dir/vphone-cli" vm launch duo -l "$library_root" --restore-ramdisk --backend pv3
+expect_failure ramdisk-dfu "$probe_dir/vphone-cli" vm launch duo -l "$library_root" --restore-ramdisk --dfu
+expect_failure ramdisk-detach "$probe_dir/vphone-cli" vm launch duo -l "$library_root" --restore-ramdisk --detach
+for combination in pv3 dfu detach; do
+    grep -qF -- '--restore-ramdisk requires' "$evidence_root/ramdisk-$combination.log"
+done
+expect_failure ecid-alone "$probe_dir/vphone-cli" vm launch duo -l "$library_root" --ecid 0x1234
+grep -qF -- '--ecid requires --restore-ramdisk' "$evidence_root/ecid-alone.log"
+cmp "$duo_config" "$evidence_root/before-launch.plist"
 expect_launcher still-pv3 duo vphone-vm
 /usr/bin/plutil -insert cameraSources -json '[{"kind":"testPattern","front":true,"back":true}]' "$duo_config"
 run_config duo --memory-min 1536 --hardware-bluetooth --bluetooth-capture > "$evidence_root/configure.log"
@@ -124,7 +137,8 @@ for backend in hypervisor pv3; do
     expect_backend duo "$backend"
     if [[ "$backend" == hypervisor ]]; then
         expect_launcher saved-hypervisor duo vphone-hv
-        expect_launcher dfu-forces-pv3 duo vphone-vm --dfu
+        expect_launcher dfu-default-saved-hypervisor duo vphone-hv --dfu
+        expect_launcher dfu-explicit-pv3 duo vphone-vm --dfu --backend pv3
         expect_launcher once-pv3 duo vphone-vm --backend pv3
     else
         expect_launcher saved-pv3 duo vphone-vm
@@ -136,8 +150,13 @@ for backend in hypervisor pv3; do
         expect_backend duo "$backend"
     done
 done
-expect_failure dfu-hypervisor "$cli_path" vm launch duo -l "$library_root" --backend hypervisor --dfu
-grep -q 'requires `--backend pv3`' "$evidence_root/dfu-hypervisor.log"
+expect_launcher dfu-default-saved-pv3 duo vphone-vm --dfu
+expect_launcher dfu-override-saved-pv3 duo vphone-hv --backend hypervisor --dfu
+expect_failure dfu-detach "$probe_dir/vphone-cli" vm launch duo -l "$library_root" --backend hypervisor --dfu --detach
+grep -qF -- '`--detach` is unavailable with `--dfu`' "$evidence_root/dfu-detach.log"
+expect_failure dfu-ecid "$probe_dir/vphone-cli" vm launch duo -l "$library_root" --backend hypervisor --dfu --ecid 0x1234
+grep -qF -- "--ecid requires --restore-ramdisk" "$evidence_root/dfu-ecid.log"
+cmp "$duo_config" "$evidence_root/before-launch.plist"
 
 print 'Display CLI regression: passed (device defaults, backend selection, inner/outer/fold, developer tunnel persistence, unchanged fields, invalid options, unsupported guest)'
 print "Evidence: $evidence_root"

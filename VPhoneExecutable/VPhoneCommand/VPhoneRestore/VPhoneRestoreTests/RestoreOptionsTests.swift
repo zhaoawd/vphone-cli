@@ -20,6 +20,7 @@ struct RestoreOptionsTests {
         var erase: Bool
         var shshOnly: Bool
         var keepPers: Bool
+        var allowRestoreMode: Bool
         var debugLevel: Int32
         var hasLogCallback: Bool
         var hasProgressCallback: Bool
@@ -37,6 +38,7 @@ struct RestoreOptionsTests {
                 erase: c.erase,
                 shshOnly: c.shsh_only,
                 keepPers: c.keep_pers,
+                allowRestoreMode: c.allow_restore_mode,
                 debugLevel: c.debug_level,
                 hasLogCallback: c.log_cb != nil,
                 hasProgressCallback: c.progress_cb != nil,
@@ -93,8 +95,23 @@ struct RestoreOptionsTests {
         #expect(c.ecid == 0)
         #expect(!c.shshOnly)
         #expect(!c.keepPers)
+        #expect(!c.allowRestoreMode)
         #expect(c.debugLevel == 0)
         #expect(c.ticketPath == nil)
+    }
+
+    @Test func `only a VM with usbmuxd and no VirtualUSB uses direct restore`() {
+        let vm = URL(fileURLWithPath: "/tmp/vm")
+        var options = VPhoneRestoreOptions(
+            restoreDirectory: vm.appendingPathComponent("iPhone17,3_Restore"),
+            ecid: 1,
+            usbmuxdSocketURL: VPhoneUSBSocketScope.usbmuxdSocketURL(in: vm),
+        )
+        #expect(snapshot(options).allowRestoreMode)
+        options.usbSocketURL = VPhoneUSBSocketScope.socketURL(in: vm)
+        #expect(!snapshot(options).allowRestoreMode)
+        options.usbmuxdSocketURL = nil
+        #expect(!snapshot(options).allowRestoreMode)
     }
 
     @Test func `update in place clears erase`() {

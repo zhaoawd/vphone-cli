@@ -26,7 +26,7 @@ vphone-cli vm create myphone \
 생성은 준비, 펌웨어 패치, 온라인 DFU 복원, 호스트에서 마운트한 CFW 설치, 첫 GUI 부팅 순서로 진행됩니다.
 
 - 복원 티켓을 받기 위해 네트워크 연결이 필요합니다.
-- CFW 설치에는 root 권한이 필요합니다. 번들에는 인증 대화상자나 권한 도우미가 없으므로 root 권한은 사용자가 직접 제공해야 합니다.
+- 가상 머신 소유자가 독립 실행형 CLI로 CFW를 설치할 때는 `sudo`가 필요하지 않습니다.
 - 기본 가상 디스크 크기는 64 GB입니다.
 
 성공하면 `[+] First boot: vphoned ping succeeded.`와 `CFW VM created; vphoned connected. Guest user environment is untouched.`가 출력되며 끝납니다. 그런 다음 가상 머신은 중지됩니다. ping은 그 부팅 중에 vphoned가 응답했다는 것을 확인하며, 실행 중인 가상 머신은 남지 않습니다.
@@ -41,7 +41,7 @@ vphone-cli vm create myphone \
 | `--preset` | 패치 프리셋 이름 또는 프리셋 plist 경로(기본값 `standard`). 각 프리셋이 적용하는 패치는 `fw patches`로 확인하세요. |
 | `--cpu` | CPU 코어 수(기본값 8). |
 | `--memory` | 메모리(MB, 기본값 8192). |
-| `--backend` | [iPhone Duo](iphone-duo.md)의 기본값은 `pv3`(`vphone-vm`)이고 다른 모델의 기본값은 `hypervisor`(`vphone-hv`, Full SIP)입니다. DFU는 `pv3`를 사용합니다. |
+| `--backend` | 일반 부팅과 DFU 부팅 모두 [iPhone Duo](iphone-duo.md)는 `pv3`를, 다른 모델은 `hypervisor`를 기본값으로 사용합니다. |
 | `--network` | `nat`(기본값), `bridged`, `tunnel`, `none`. |
 | `--unlock-at-startup` | `on` 또는 `off`(기본값). |
 | `--no-template` | 템플릿에서 복제하지 않고 가상 머신을 단독으로 만듭니다. |

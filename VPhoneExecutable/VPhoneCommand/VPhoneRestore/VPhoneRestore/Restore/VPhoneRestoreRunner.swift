@@ -9,6 +9,8 @@ import MobileRestoreCore
 /// Everything above this — `VPhoneRestoreService` — is about which directory and
 /// which ticket; everything below it is idevicerestore.
 public enum VPhoneRestoreRunner {
+    private static let runLock = NSLock()
+
     /// Runs one restore to completion.
     ///
     /// Three things about this call are not negotiable, and all three come from
@@ -27,8 +29,18 @@ public enum VPhoneRestoreRunner {
         _ options: VPhoneRestoreOptions,
         onEvent: @escaping VPhoneRestoreEventHandler = { _ in },
     ) throws {
+        // Refuse a second restore before it queues on the environment lock.
+        guard runLock.try() else { throw VPhoneRestoreBackendError.restoreAlreadyRunning }
+        defer { runLock.unlock() }
+        if options.directRestore, options.ecid == 0 {
+            throw VPhoneRestoreBackendError.directRestoreRequiresECID
+        }
+
         let sink = VPhoneRestoreEventSink(onEvent)
-        let result = VPhoneUSBSocketScope.withSocket(options.usbSocketURL) {
+        let result = try VPhoneUSBSocketScope.withSockets(
+            usbSocketURL: options.usbSocketURL,
+            usbmuxdSocketURL: options.usbmuxdSocketURL,
+        ) {
             options.withCOptions { base -> Int32 in
                 var c = base
                 c.context = Unmanaged.passUnretained(sink).toOpaque()

@@ -36,9 +36,8 @@ struct VPhonePatchSetCommand: ParsableCommand {
         Shipped presets never do this, so such a preset goes in
         ~/.vphone/patches_presets/ and is selected with --preset.
 
-        A loaded set can patch the boot chain only. The guest half of an install
-        runs as root and loads no external set, so a guest-side declaration would
-        promise a patch that never runs and is refused at import.
+        A loaded set can patch the boot chain only. The guest installer loads
+        no external sets, so import rejects guest-side declarations.
         """,
         subcommands: [
             VPhonePatchSetListCommand.self,

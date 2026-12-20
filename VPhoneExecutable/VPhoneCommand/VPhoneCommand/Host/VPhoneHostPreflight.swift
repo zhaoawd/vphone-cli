@@ -15,6 +15,13 @@ enum VPhoneHostPreflight {
         {
             throw ValidationError("This Mac is running inside a VM, so \(backend.executableName) cannot start a guest. Run it on a macOS host that is not itself a VM.")
         }
+        if backend == .hypervisor {
+            // vphone-hv calls hv_vm_create(NULL). Nested EL2 support is not
+            // required by this configuration and cannot predict DFU support.
+            guard #available(macOS 15.2, *) else {
+                throw ValidationError("vphone-hv needs macOS 15.2 or later.")
+            }
+        }
         return try VPhoneGuestLaunchPlanner(backend: backend)
     }
 }

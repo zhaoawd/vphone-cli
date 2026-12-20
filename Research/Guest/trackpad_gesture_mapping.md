@@ -30,13 +30,22 @@ writes through to the window's view; persisted as `trackpadGesturesEnabled`
 
 ## Injection paths
 
-`sendTouchEvent(phase:localPoints:swipeAim:allowOutside:timestamp:)` fans out to
-whichever touch channel the running base uses:
+`sendTouchEvent(phase:localPoints:swipeAim:allowOutside:timestamp:)` chooses
+the route on finger down and keeps it through finger up.
 
 | Base                              | Channel                                                          |
 | --------------------------------- | ---------------------------------------------------------------- |
-| iOS 18 (`useGuestTouchInjection`) | vphoned `input.touch` (one finger, icli) / `input.touch2` (two fingers, `vp_hid_touch2` in `VPhoneDaemon/Native/vphoned_touch.m`) |
-| iOS 26                            | Native VZ `_VZTouch(view:index:phase:location:swipeAim:timestamp:)` × N inside one `_VZMultiTouchEvent` |
+| Hypervisor or PV=3 before iOS 26, with guest touch support | vphoned `input.touch` (one finger, icli) / `input.touch2` (two fingers, `vp_hid_touch2` in `VPhoneDaemon/Native/vphoned_touch.m`) |
+| PV=3, iOS 26 and later | Native VZ `_VZTouch(view:index:phase:location:swipeAim:timestamp:)` × N inside one `_VZMultiTouchEvent`. A single-finger edge gesture uses vphoned when it advertises `touch_edge`. |
+
+On Hypervisor, AppleVirtIOInput exposes `VirtIO Multi-Touch` as a mouse
+(HID page 1, usage 2). The session input device remains a fallback while
+vphoned is disconnected. For iOS and iPadOS, `vphoned_touchscreen.m`
+registers a main touchscreen (page 13, usage 4) when that mouse appears
+and there is no touchscreen. The virtual touchscreen supplies a routing
+target for injected events and sends no reports. PV=3 can start before
+its USB driver, so an empty service list alone cannot trigger registration.
+The opt-in iOS 16.6 lab retains its separate eligibility check.
 
 A guest that predates `touch2` advertises no `touch2` capability
 (`VPhoneGuestControl.supportsMultiTouch`), so pinch degrades to a single-finger

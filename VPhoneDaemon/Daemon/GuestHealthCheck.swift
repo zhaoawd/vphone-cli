@@ -26,8 +26,10 @@ final class GuestHealthCheck: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let worker = DispatchQueue(label: "vphoned.health.producer", qos: .utility)
-    private let deadlines = DispatchQueue(label: "vphoned.health.deadlines", qos: .utility)
+    // During first boot, background CPU contention can delay the health
+    // report past the host's deadline. Keep its timer at the same priority.
+    private let worker = DispatchQueue(label: "vphoned.health.producer", qos: .userInitiated)
+    private let deadlines = DispatchQueue(label: "vphoned.health.deadlines", qos: .userInitiated)
     private let timeout: DispatchTimeInterval
     private let maximumWaiters: Int
     private var current: Attempt?

@@ -32,11 +32,11 @@ vphone-launchpad-cli vm start Lychee --wait
 
 ### 只用 vphone-cli
 
-在虚拟机关闭时，以 root 授权运行新 bundle 中的命令：
+停止虚拟机后，以虚拟机所有者的身份运行新版 Bundle 中的命令。
 
 ```sh
-sudo vphone-cli cfw update-environment Lychee
-sudo vphone-cli cfw update-kernel Lychee
+vphone-cli cfw update-environment Lychee
+vphone-cli cfw update-kernel Lychee
 ```
 
 `vphone-cli fw patches Lychee` 会显示待应用的补丁。两条更新命令都会应用虚拟机当前的选择，包括其他待应用的客户机或内核更改。

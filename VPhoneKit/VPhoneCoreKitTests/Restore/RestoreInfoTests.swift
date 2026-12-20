@@ -56,6 +56,31 @@ struct RestoreInfoTests {
         #expect(info?.cloudOS == .init(version: "26.4", build: "23E5207q"))
     }
 
+    @Test func `restore long version requires a single unambiguous hybrid build identity`() throws {
+        let b = try makeBundle()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: b.url) }
+        let dir = b.url.appendingPathComponent("iPhone19,4_Test_Restore")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let manifest = dir.appendingPathComponent("BuildManifest.plist")
+        func write(_ versions: [String]) throws {
+            let identities = versions.map { ["Ap,OSLongVersion": $0] }
+            try PropertyListSerialization.data(
+                fromPropertyList: ["BuildIdentities": identities], format: .binary, options: 0,
+            ).write(to: manifest)
+        }
+        for bad in ["", "23..5,0", "23.5,1,0", "23.5,0\0x", "23.5--debug", String(repeating: "1", count: 65)] {
+            try write([bad])
+            #expect(VPhoneRestoreInfo.restoreOSLongVersion(in: b) == nil)
+        }
+        try write(["23.4.2.1.1,0", "23.5.207.5.17,0"])
+        #expect(VPhoneRestoreInfo.restoreOSLongVersion(in: b) == nil)
+        try write(["23.5.207.5.17,0"])
+        #expect(VPhoneRestoreInfo.restoreOSLongVersion(in: b) == "23.5.207.5.17,0")
+        try fm.createDirectory(at: b.url.appendingPathComponent("iPhone_Other_Restore"), withIntermediateDirectories: true)
+        #expect(VPhoneRestoreInfo.restoreOSLongVersion(in: b) == nil)
+    }
+
     @Test func `derive nil when no restore dir`() throws {
         let b = try makeBundle()
         defer { try? FileManager.default.removeItem(at: b.url) }

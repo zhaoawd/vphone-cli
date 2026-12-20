@@ -56,7 +56,7 @@ struct LaunchAdmissionTests {
     static func testBackendIsolation() async throws {
         let admission = VPhoneLaunchpadLaunchAdmission()
         let entered = Gate(), release = Gate()
-        let version = "2.22.0"
+        let version = "2.23.0"
         let pv3 = Task { @MainActor in
             try await admission.ensureAdmitted(
                 version: version, usesPV3: true, isAccepted: false,

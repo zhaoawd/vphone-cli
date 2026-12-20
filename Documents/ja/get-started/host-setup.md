@@ -1,14 +1,14 @@
 # ホストの設定
 
-バックエンドが未設定の場合、[iPhone Duo](../machines/iphone-duo.md) は `pv3`、他の機種は `hypervisor` を使用します。Duo で `vphone-hv` を使うには `--backend hypervisor` を指定します。DFU には `pv3` が必要です。
+設定にバックエンドがない場合、[iPhone Duo](../machines/iphone-duo.md) は `pv3`、他の機種は `hypervisor` を使用します。通常起動と DFU 起動の両方に選択したバックエンドが適用されます。
 
-**完全なシステム整合性保護（Full SIP、`csrutil status: enabled`）**を有効にしたまま、Apple Silicon Mac 上で `vphone-hv` を使って既存の仮想マシンやテンプレートベースの仮想マシンを起動できます（`vm create --template`、`vm launch`）。macOS 復旧での変更、`csrutil` フラグ、`nvram boot-args`、AMFI 許可リストは不要です。生の IPSW から新しい仮想マシンをゼロから復元する場合（`vphone-vm --dfu` による DFU 復元）は現在も従来の PV=3 バックエンドを使用するため、[旧ホスト設定（SIP 緩和 / PV=3・アーカイブ）](legacy-sip-host-setup.md)を参照してください。
+Duo で SIP を有効にしたまま `vphone-hv` を使うには `--backend hypervisor` を指定します。AMFI の許可リストは不要です。`pv3` については[従来のホスト設定](legacy-sip-host-setup.md)を参照してください。
 
-macOS 15 以降を搭載した Apple Silicon Mac（M3 / M4 / M5 / M6 で検証済み）が必要です。
+Hypervisor には macOS 15.2 以降を搭載した Apple Silicon Mac の実機が必要です。
 
 ## 推奨：Full SIP 対応の `VPhoneHypervisor`（`vphone-hv`）
 
-`VPhoneHypervisor` は `VPhone.bundle/Contents/MacOS/vphone-hv` に同梱され、`vphone-cli` のバックエンド（`--backend hypervisor`）として動作するほか、単体ビルドも可能です。Apple 公開の `Hypervisor.framework` 上で未改変の Apple `vresearch1` / `vphone600`（`SPTM -> TXM -> XNU -> arm64e EL0`）スタックを直接実行し、必要なのは**公開エンタイトルメント `com.apple.security.hypervisor` のみ**です。既存の仮想マシンやテンプレートからの起動はすべて Full SIP 環境で動作し、生の IPSW からの DFU 復元のみ引き続き `vphone-vm --dfu`（`--backend pv3`）を使用します。
+`VPhoneHypervisor` は `VPhone.bundle/Contents/MacOS/vphone-hv` として配布され、単独でもビルドできます。`Hypervisor.framework` と公開エンタイトルメント `com.apple.security.hypervisor` を使用します。仮想マシンを停止してから、所有者のアカウントで `vphone-cli cfw install`、`cfw update-environment`、`cfw update-kernel` を実行できます。Launchpad は引き続き特権ヘルパーを使用します。
 
 ### 要件
 

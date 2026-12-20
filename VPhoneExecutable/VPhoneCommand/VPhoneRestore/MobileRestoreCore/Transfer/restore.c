@@ -292,17 +292,54 @@ irecv_device_t restore_get_irecv_device(struct idevicerestore_client_t* client)
 	}
 
 	restore_error = restored_get_value(restore, "HardwareModel", &node);
-	restored_client_free(restore);
-	idevice_free(device);
-	if (restore_error != RESTORE_E_SUCCESS || !node || plist_get_node_type(node) != PLIST_STRING) {
-		logger(LL_ERROR, "Unable to get HardwareModel from restored\n");
+	if (restore_error == RESTORE_E_SUCCESS && node && plist_get_node_type(node) == PLIST_STRING) {
+		plist_get_string_val(node, &model);
+		irecv_devices_get_device_by_hardware_model(model, &irecv_device);
+		free(model);
+	}
+	if (node) {
 		plist_free(node);
-		return NULL;
+		node = NULL;
 	}
 
-	plist_get_string_val(node, &model);
-	irecv_devices_get_device_by_hardware_model(model, &irecv_device);
-	free(model);
+	/* vphone: RestoreDeviceTree for vphone600ap reports HardwareModel
+	   "VPHONE600AP", whereas libirecovery and BuildManifest.plist identify
+	   the same ChipID/BoardID (0xFE01/0x90) as "vresearch101ap". Fall back
+	   to matching (ChipID, BoardID) from restored's HardwareInfo, matching
+	   DFU/Recovery's irecv_devices_get_device_by_client() behavior. */
+	if (irecv_device == NULL && (client->flags & FLAG_VPHONE_RESTORE_ONLY)) {
+		plist_t hwinfo = NULL;
+		if (restored_query_value(restore, "HardwareInfo", &hwinfo) == RESTORE_E_SUCCESS && hwinfo) {
+			uint64_t cpid = 0;
+			uint64_t bdid = 0;
+			plist_t p_cpid = plist_dict_get_item(hwinfo, "ChipID");
+			plist_t p_bdid = plist_dict_get_item(hwinfo, "BoardID");
+			if (p_cpid && plist_get_node_type(p_cpid) == PLIST_UINT) {
+				plist_get_uint_val(p_cpid, &cpid);
+			}
+			if (p_bdid && plist_get_node_type(p_bdid) == PLIST_UINT) {
+				plist_get_uint_val(p_bdid, &bdid);
+			}
+			plist_free(hwinfo);
+			if (cpid == 0xFE01 && bdid == 0x90) {
+				irecv_device_t all = irecv_devices_get_all();
+				for (int i = 0; all && all[i].product_type != NULL; i++) {
+					if (all[i].chip_id == (unsigned int)cpid &&
+					    all[i].board_id == (unsigned int)bdid) {
+						irecv_device = &all[i];
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	restored_client_free(restore);
+	idevice_free(device);
+	if (irecv_device == NULL) {
+		logger(LL_ERROR, "Unable to get HardwareModel from restored\n");
+		return NULL;
+	}
 
 	return irecv_device;
 }
@@ -341,6 +378,7 @@ int restore_is_image4_supported(struct idevicerestore_client_t* client)
 			result = b;
 		}
 	}
+	plist_free(hwinfo);
 	restored_client_free(restore);
 	idevice_free(device);
 
@@ -4378,11 +4416,15 @@ int restore_send_personalized_boot_object_v3(struct idevicerestore_client_t* cli
 	}
 	free(data);
 
-	_restore_send_file_data(&rctx, NULL, 0, size-i, size);
+	int done_result = _restore_send_file_data(&rctx, NULL, 0, size-i, size);
 	finalize_progress(rctx.tag);
 
 	_restore_service_free(service);
 
+	if (done_result < 0) {
+		logger(LL_ERROR, "Unable to finish sending component %s\n", component);
+		return -1;
+	}
 	logger(LL_INFO, "Done sending %s\n", component);
 	return 0;
 }

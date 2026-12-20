@@ -593,6 +593,7 @@ jobs:
             "Active display capture regressions|VPhoneDaemon/Tests/run-display-capture-tests.sh"
             "Active display metrics regressions|VPhoneDaemon/Tests/run-display-metrics-tests.sh"
             "Active display layout regressions|VPhoneDaemon/Tests/run-display-layout-tests.sh"
+            "Touchscreen registration regressions|VPhoneDaemon/Tests/run-touchscreen-tests.sh"
             "Process capture pipe regressions|VPhoneDaemon/Tests/run-process-pipe-tests.sh"
             "Process output capture regressions|VPhoneDaemon/Tests/run-process-output-tests.sh"
             "VSOCK outbound packet bound regressions|VPhoneDaemon/Tests/run-vsock-write-tests.sh"

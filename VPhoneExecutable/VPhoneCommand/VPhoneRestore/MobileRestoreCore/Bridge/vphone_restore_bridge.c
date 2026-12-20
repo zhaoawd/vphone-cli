@@ -534,6 +534,9 @@ static int vphone_drive_idevicerestore(const struct vphone_restore_options *opti
     if (options->keep_pers) {
         flags |= FLAG_KEEP_PERS;
     }
+    if (options->allow_restore_mode) {
+        flags |= FLAG_ALLOW_RESTORE_MODE | FLAG_VPHONE_RESTORE_ONLY;
+    }
     if (options->debug_level > 0) {
         flags |= FLAG_DEBUG;
     }
@@ -647,6 +650,16 @@ int vphone_restore_run(const struct vphone_restore_options *options)
      * zip.h). Saying so here, where the message can name the real problem, is
      * better than letting zip_open() report it four layers down.
      */
+    if (options->allow_restore_mode) {
+        const char *address = getenv("USBMUXD_SOCKET_ADDRESS");
+        if (!options->ecid || !address || strncmp(address, "UNIX:/", 6) != 0 ||
+            lstat(address + 5, &st) != 0 || !S_ISSOCK(st.st_mode)) {
+            logger(LL_ERROR, "Direct restore requires a nonzero ECID and a VM usbmuxd socket\n");
+            result = VPHONE_RESTORE_E_INVALID_ARG;
+            goto done;
+        }
+    }
+
     if (!options->restore_dir || options->restore_dir[0] == '\0') {
         logger(LL_ERROR, "No restore directory was given\n");
         result = VPHONE_RESTORE_E_NO_RESTORE_DIR;

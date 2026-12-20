@@ -77,7 +77,7 @@ public enum VPhoneRecoveryProbe {
     ///   - isRecovery: `true` waits for recovery mode only, `false` for
     ///     DFU/WTF only, `nil` for either.
     ///   - usbSocketURL: optional live Full-SIP VirtualUSB socket
-    ///     (`<vmDir>/vphone-usb.sock`) scoped into `VPHONE_USB_SOCKET` for the
+    ///     (`<vmDir>/vphone-usb.sock`) used by MobileRecoveryCore for the
     ///     duration of the probe.
     @discardableResult
     public static func probe(

@@ -26,7 +26,7 @@ vphone-cli vm config duo --display inner
 
 `config.plist` の `guestProductType` が `iPhone19,4` で `backend` がない場合は `pv3` を使用します。既存の設定を移行する必要はありません。保存済みの `backend` が機種のデフォルトより優先されます。`--display` を変更してもバックエンドの設定は保持されます。
 
-今回の起動だけ Hypervisor を使うには `vm launch` で指定します。設定を保存するには仮想マシンを停止して `vm config` を使います。DFU では常に `pv3` を使用します。
+`vm launch` で今回の通常起動または DFU 起動のバックエンドを指定できます。設定を保存するには仮想マシンを停止して `vm config` を使います。新規作成時に `vm create` に `--backend hypervisor` を指定すると、DFU から初回起動まで Hypervisor が使われます。
 
 ```sh
 vphone-cli vm launch duo --backend hypervisor   # 今回だけ Hypervisor で起動

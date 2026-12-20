@@ -167,6 +167,8 @@ Launchpad 从这次创建所用的 bundle 中读取该目录，拒绝没有任�
 - **常规显示器。** 如果画面经过裁剪，或宿主机在截图前无法通过 `display.metrics` 和 `display.modes` 验证主显示器，`result.screen` 会省略这两个字段。单屏画面未经旋转或裁剪时，直接从显示帧存储的 PNG 带有 `result.lossless: true`。画面经过旋转或裁剪、有多个显示器或无法获取显示帧时，宿主机将客户机的 JPEG 转为 PNG，并省略 `result.lossless`。
 - **Duo。** 截图和触摸输入均使用当前活动的内屏或外屏。宿主机必须能确认活动面板及其方向。它以 90° 为单位旋转 `display.capture_active` 的原始图像，使其与界面方向一致。用该图像存储 PNG 时，即使经过旋转，回复也包含 `result.lossless: true`。原生采集不可用时，可使用尺寸匹配的客户机 JPEG，此时回复省略 `result.lossless`。检测到面板切换或采集数据不一致时，请求会返回错误。
 
+`tap` 或 `swipe` 的回复包含 JPEG 预览时，请使用该回复的 `result.screen` 校验图像。`capabilities.screen` 表示配置的面板，可能与当前活动面板不同。若输入成功但回复未附预览，请单独请求截图，避免重复输入。
+
 要诊断旋转后坐标不匹配的问题，请读取几何信息：
 
 ```sh

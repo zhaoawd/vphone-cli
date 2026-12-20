@@ -140,10 +140,8 @@ class VPhoneVirtualMachineView: VZVirtualMachineView {
     }
 
     private var currentTouchSwipeAim: Int = 0
-    /// The touch in flight started at a screen edge and goes through vphoned,
-    /// which can mark it as an edge touch. Decided when the finger goes down and
-    /// kept until it lifts, so one touch never switches injection path.
-    private var edgeTouchViaGuest = false
+    /// Keep the route chosen on finger down through the matching lift.
+    private var touchViaGuest = false
     private var isDragHighlightVisible = false
 
     /// Synthetic guest finger driven by an in-flight trackpad scroll gesture.
@@ -1289,9 +1287,8 @@ var panel = normalizeCoordinate(localPoint)
     /// The touch starts a hair inside the left edge on purpose: the system only
     /// reads a drag as the back gesture when the touch *begins* in the
     /// screen-edge zone. It goes through `injectSwipe`, which is always a
-    /// touch, even where a Mac click is the guest pointer's, and follows
-    /// whichever injection path the running base uses (vphoned on iOS 18, the
-    /// native VZ multitouch path on 26 and later).
+    /// touch, even where a Mac click is the guest pointer's. It follows
+    /// the same route as a manual edge swipe.
     /// True while a back swipe is in flight. A second press during one cannot
     /// stack another gesture on top of it, which is what made a double press
     /// look like nothing happened.
@@ -1358,24 +1355,20 @@ var panel = normalizeCoordinate(localPoint)
         guard !localPoints.isEmpty else { return false }
         let normalized = localPoints.map { normalizeCoordinate($0, allowOutside: allowOutside) }
 
-        // A single finger that starts at a screen edge goes through vphoned
-        // when the guest can flag it as an edge touch. The native path cannot:
-        // VZ forwards `swipeAim` to its USB touchscreen, whose HID report has
-        // no field for it, so UIKit's edge-pan recognizers (SpringBoard's home
-        // gesture) never begin. The choice is made on the down and kept until
-        // the lift.
+        // Hypervisor and older PV=3 bases need guest digitizer events.
+        // Even on newer PV=3 bases, only vphoned can carry the edge flags
+        // that start UIKit's edge-pan recognizers.
         if phase == 0 {
-            edgeTouchViaGuest = localPoints.count == 1 && swipeAim != 0
-                && control?.supportsEdgeTouch == true
+            let hypervisor = virtualMachine == nil && hypervisorBackend != nil
+            touchViaGuest = control?.useGuestTouchInjection(hypervisor: hypervisor) == true
+                || (localPoints.count == 1 && swipeAim != 0 && control?.supportsEdgeTouch == true)
         }
         defer {
-            if phase == 3 { edgeTouchViaGuest = false }
+            if phase == 3 || phase == 4 { touchViaGuest = false }
         }
 
-        // iOS 18 bases: the VZ USB touchscreen dext emits no digitizer events on
-        // the 26.x kernel, so route touches through vphoned's guest-side HID
-        // injection. 26.x bases fall through to the native VZ multitouch path.
-        if let control, control.useGuestTouchInjection || edgeTouchViaGuest {
+        if touchViaGuest {
+            guard let control, control.isConnected else { return false }
             if normalized.count >= 2, control.supportsMultiTouch {
                 control.sendTouch2(
                     phase: phase,
@@ -1389,6 +1382,7 @@ var panel = normalizeCoordinate(localPoint)
                 let point = normalized[0]
                 control.sendTouch(
                     phase: phase, x: Double(point.x), y: Double(point.y), edge: swipeAim,
+                    dragTime: hypervisorBackend != nil ? timestamp : nil,
                 )
             }
             return true

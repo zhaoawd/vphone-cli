@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import VPhoneCoreKit
+import VPhoneRestore
 
 struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -10,7 +11,11 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
 
     @OptionGroup var lib: VPhoneLibraryOption
     @Argument(help: "VM name") var name: String?
-    @Flag(name: .shortAndLong, help: "Boot into DFU mode (headless)") var dfu = false
+    @Flag(name: .shortAndLong, help: "Boot into DFU mode (headless, uses the selected backend)") var dfu = false
+    @Flag(help: "Boot hv-restore-fw in the foreground with vphone-hv (headless). Requires the matching cached .shsh.")
+    var restoreRamdisk = false
+    @Option(help: "Hex ECID for --restore-ramdisk (defaults to the VM's existing identity)")
+    var ecid: String?
     @Flag(name: .customLong("headless"), help: "Boot without a VM window or menu bar") var headless = false
     @Option(help: "Expose the guest HTTP/WebSocket API on host:port (for example 127.0.0.1:8765)")
     var apiListen: String?
@@ -32,14 +37,21 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
     var inheritedLaunchLock = false
 
     func validate() throws {
+        if restoreRamdisk {
+            guard backend != .pv3, !dfu, !detach else {
+                throw ValidationError("--restore-ramdisk requires the foreground hypervisor backend and cannot use --dfu or --detach.")
+            }
+            guard apiListen == nil, bluetoothSerial == nil, kernelDebugPort == nil else {
+                throw ValidationError("--api-listen, --bluetooth-serial and --kernel-debug-port are unavailable with --restore-ramdisk.")
+            }
+        } else if ecid != nil {
+            throw ValidationError("--ecid requires --restore-ramdisk.")
+        }
         if dfu, bluetoothSerial != nil {
             throw ValidationError("--bluetooth-serial is unavailable with --dfu.")
         }
         if dfu, apiListen != nil {
             throw ValidationError("`--api-listen` is unavailable with `--dfu`.")
-        }
-        if dfu, backend == .hypervisor {
-            throw ValidationError("`--dfu` requires `--backend pv3` (`vphone-vm`).")
         }
         if timeout != nil, !detach {
             throw ValidationError("`--timeout` needs `--detach`.")
@@ -75,7 +87,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         if detach { return try runDetached(bundle, lock: launchLock) }
         try VPhoneMachineTemplates.requireBootable(bundleURL: bundle.url)
         try checkHostLimits(for: bundle)
-        if !dfu { VPhonePatchPresetStore.warnOnBluetoothMismatch(bundle) }
+        if !dfu, !restoreRamdisk { VPhonePatchPresetStore.warnOnBluetoothMismatch(bundle) }
         defer {
             do { try VPhoneHostFilePermissions.makeAccessible(at: bundle.url) }
             catch { fputs("warning: could not set VM file permissions: \(error)\n", stderr) }
@@ -83,7 +95,11 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         let resources = projectRoot.map { VPhoneResources(base: URL(fileURLWithPath: $0)) } ?? .resolve()
         let layout = VPhoneLaunchLayout(resources: resources)
 
-        let effectiveBackend: VPhoneBackend = dfu ? .pv3 : (backend ?? bundle.manifest.effectiveBackend)
+        let effectiveBackend: VPhoneBackend = if restoreRamdisk {
+            .hypervisor
+        } else {
+            backend ?? bundle.manifest.effectiveBackend
+        }
 
         // The guest runs in `vphone-hv` (Full SIP) or `vphone-vm` (PV=3),
         // not in this process — preflight checks the companion for the chosen
@@ -95,7 +111,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
             FileHandle.standardError.write(Data("error: \(error)\n".utf8))
             throw ExitCode(1)
         }
-        if !dfu {
+        if !dfu, !restoreRamdisk {
             // A system the restore installed customised (`minimal`) is sealed and
             // boots on a stock AMFI: a vphoned the host pushed would never run,
             // and the host would push it again on every probe. Without the
@@ -107,20 +123,34 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
             }
         }
 
-        let boot = VPhoneBootCommand(
-            config: bundle.configURL,
-            dfu: dfu,
-            headless: headless,
-            apiListen: apiListen,
-            bluetoothSerial: bluetoothSerial,
-            kernelDebugPort: kernelDebugPort,
-            backend: effectiveBackend,
-        )
-        if effectiveBackend == .hypervisor {
-            try VPhoneHypervisorBootPlanner.validateUnsupportedOptions(boot: boot)
-            try VPhoneHypervisorBootPlanner.stageFirmwareIfNeeded(for: bundle)
+        let args: [String]
+        if restoreRamdisk {
+            try VPhoneBundleActivity.requireStopped(bundle)
+            let requested = try VPhoneRestoreIdentity.parseECID(VPhoneRestoreOperations.resolveECID(explicit: ecid, bundle: bundle))
+            let identity = try VPhoneRestoreOperations.restoreRamdiskECID(requested: requested, bundle: bundle)
+            let ticket = try VPhoneRestoreOperations.cachedSHSH(
+                matching: VPhoneRestoreLayout.shshOutput(vmDir: bundle.url, ecid: identity),
+            )
+            let shsh = try VPhoneRestoreTicket.plistData(of: Data(contentsOf: ticket), at: ticket)
+            args = try VPhoneHypervisorBootPlanner.restoreRamdiskArguments(
+                for: bundle, ecid: identity, shsh: shsh, resources: resources,
+            )
+            print("[restore] Booting the restore ramdisk for ECID 0x\(VPhoneRestoreIdentity.formatECID(identity))")
+        } else {
+            let boot = VPhoneBootCommand(
+                config: bundle.configURL,
+                dfu: dfu,
+                headless: headless,
+                apiListen: apiListen,
+                bluetoothSerial: bluetoothSerial,
+                kernelDebugPort: kernelDebugPort,
+                backend: effectiveBackend,
+            )
+            if effectiveBackend == .hypervisor, !dfu {
+                try VPhoneHypervisorBootPlanner.stageFirmwareIfNeeded(for: bundle)
+            }
+            args = boot.bootArguments
         }
-        let args = boot.bootArguments
 
         if v.tracesInternals {
             let (exe, spawned) = launcher.plan(args)
@@ -132,8 +162,10 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         // the terminal to the child, which is what lets Ctrl-C reach the guest.
         defer {
             VPhoneLaunchLayout.removeStaleSockets(in: bundle.url)
-            do { try VPhoneShaderCache.checkpoint(machineDirectory: bundle.url) }
-            catch { fputs("warning: could not save shader cache: \(error)\n", stderr) }
+            if !restoreRamdisk {
+                do { try VPhoneShaderCache.checkpoint(machineDirectory: bundle.url) }
+                catch { fputs("warning: could not save shader cache: \(error)\n", stderr) }
+            }
         }
         throw try ExitCode(launcher.run(args, cwd: bundle.url))
     }
@@ -158,19 +190,6 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
     /// console log, then waits for vphoned to answer.
     private func runDetached(_ bundle: VPhoneBundle, lock: VPhoneMachineLaunchLock) throws {
         let name = bundle.name
-        let effectiveBackend = backend ?? bundle.manifest.effectiveBackend
-        if effectiveBackend == .hypervisor {
-            let boot = VPhoneBootCommand(
-                config: bundle.configURL,
-                dfu: dfu,
-                headless: headless,
-                apiListen: apiListen,
-                bluetoothSerial: bluetoothSerial,
-                kernelDebugPort: kernelDebugPort,
-                backend: effectiveBackend,
-            )
-            try VPhoneHypervisorBootPlanner.validateUnsupportedOptions(boot: boot)
-        }
         let log = VPhoneMachineConsoleLog.url(
             libraryRoot: VPhoneMachineConsoleLog.canonical(lib.library.root),
             name: name,
@@ -237,8 +256,8 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         switch outcome {
         case let .answered(seconds):
             print("vphoned answered after \(seconds)s")
-            if let usbmuxd = VPhoneHypervisorBootPlanner.liveUSBMuxdSocketURL(in: bundle.url) {
-                print("usbmuxd \(VPhoneHypervisorBootPlanner.usbmuxdSocketEnvironmentVariable)=\(usbmuxd.path)")
+            if VPhoneHypervisorBootPlanner.liveUSBMuxdSocketURL(in: bundle.url) != nil {
+                print("usbmuxd \(VPhoneHypervisorBootPlanner.usbmuxdEnvironmentAssignment(in: bundle.url))")
             }
         case .exited:
             let how = status.map(VPhoneDetachedProcess.describe(status:)) ?? "unknown"

@@ -49,6 +49,9 @@ public enum VPhoneRestoreBackendError: Error, Equatable {
     /// `VPHONE_RESTORE_E_BUSY`: one restore at a time, per the C bridge.
     case restoreAlreadyRunning
 
+    case directRestoreRequiresECID
+    case socketUnavailable(URL)
+
     /// `VPHONE_RESTORE_E_NO_RESTORE_DIR` from the bridge, which checks the
     /// path again on its own side and also rejects a `.ipsw` archive.
     case restoreDirectoryUnusable(URL)
@@ -93,6 +96,10 @@ extension VPhoneRestoreBackendError: CustomStringConvertible {
             "The device disconnected while it was being read. Reconnect it, then try again."
         case .restoreAlreadyRunning:
             "Another restore is already running. Wait for it to finish, then try again."
+        case .directRestoreRequiresECID:
+            "A directly booted RestoreRamDisk requires a nonzero VM ECID. Specify --ecid."
+        case let .socketUnavailable(url):
+            "Unable to use the VM socket at \(url.path). Check that the VM is running."
         case let .restoreDirectoryUnusable(dir):
             "Unable to use \(dir.path) as a restore directory. Choose an extracted iPhone*_Restore directory, not an .ipsw archive."
         case let .ticketUnreadable(path):

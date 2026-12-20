@@ -23,6 +23,40 @@ import Foundation
                 failed += 1
             }
         }
+        let touch = OrientationControl()
+        touch.guestCapabilities = ["touch"]
+        check("disconnected guest cannot take Hypervisor touches", !touch.useGuestTouchInjection(hypervisor: true))
+        touch.isConnected = true
+        for version in ["18.6", "26.5", "27.2"] {
+            touch.guestIOSVersion = version
+            check("Hypervisor uses guest touch on \(version)", touch.useGuestTouchInjection(hypervisor: true))
+            check("PV=3 keeps the version-specific route on \(version)",
+                  touch.useGuestTouchInjection(hypervisor: false) == (version == "18.6"))
+        }
+        touch.guestCapabilities = []
+        check("Hypervisor requires the guest touch capability", !touch.useGuestTouchInjection(hypervisor: true))
+
+        var drag = OrientationControl.DragStart()
+        let start = CGPoint(x: 0.5, y: 0.75)
+        let end = CGPoint(x: 0.5, y: 0.25)
+        func begin() { _ = drag.intermediatePoints(phase: 0, point: start, time: 1) }
+        begin()
+        check("tap adds no moves", drag.intermediatePoints(phase: 3, point: start, time: 1.001).isEmpty)
+        begin()
+        check("stationary first move", drag.intermediatePoints(phase: 1, point: start, time: 1.0001).isEmpty)
+        let moves = drag.intermediatePoints(phase: 1, point: end, time: 1.001)
+        check("coalesced drag preserves direction", moves.count == 4 && moves.allSatisfy { $0.x == 0.5 } &&
+              zip(moves, moves.dropFirst()).allSatisfy { $0.y > $1.y })
+        check("no repeated moves on lift", drag.intermediatePoints(phase: 3, point: end, time: 1.002).isEmpty)
+        begin()
+        check("displacement at lift includes endpoint", drag.intermediatePoints(phase: 3, point: end, time: 1.001).last == end)
+        begin()
+        check("sampled stroke is unchanged", drag.intermediatePoints(phase: 1, point: end, time: 1.02).isEmpty)
+        begin()
+        let nearby = CGPoint(x: 0.51, y: 0.75)
+        check("small movement needs no interpolation", drag.intermediatePoints(phase: 1, point: nearby, time: 1.002).isEmpty)
+        check("later moves are unchanged", drag.intermediatePoints(phase: 1, point: end, time: 1.003).isEmpty)
+
         var longUpdates: [VPhoneDisplayOrientation?] = []
         var shortUpdates: [VPhoneDisplayOrientation?] = []
         long.observeInterfaceOrientation { longUpdates.append($0) }

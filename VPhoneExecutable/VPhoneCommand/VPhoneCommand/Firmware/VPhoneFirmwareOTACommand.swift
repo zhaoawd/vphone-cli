@@ -15,7 +15,7 @@ struct VPhoneFirmwareOTACommand: ParsableCommand {
         abstract: "Checkpoint, prepare, verify or roll back a data-preserving full OTA",
         discussion: """
         Sequence: capture (running), checkpoint (stopped), quiesce (running),
-        prepare (stopped), cfw install (stopped, existing root helper), then
+        prepare (stopped), cfw install (stopped), then
         complete (running). rollback requires a stopped machine and restores
         disk/SEP/NVRAM plus host configuration. A journal and one APFS snapshot
         are retained. Memory and network settings are preserved.

@@ -26,7 +26,7 @@ vphone-cli vm create myphone \
 作成は次の段階で進みます：準備、ファームウェアへのパッチ適用、オンラインでの DFU 復元、ホスト側でマウントしての CFW インストール、GUI での初回起動。
 
 - 復元チケットを取得するためにネットワーク接続が必要です。
-- CFW のインストールには root 権限が必要です。バンドルには認証ダイアログも権限昇格用のヘルパーもないため、root 権限は自分で用意してください。
+- 仮想マシンの所有者が単独の CLI から CFW をインストールする際に `sudo` は不要です。
 - 仮想ディスクの標準サイズは 64 GB です。
 
 成功すると、最後に `[+] First boot: vphoned ping succeeded.` と `CFW VM created; vphoned connected. Guest user environment is untouched.` が表示されます。その後、仮想マシンは停止します。ping はその起動中に vphoned が応答したことを確かめるもので、実行中の仮想マシンは残りません。
@@ -41,7 +41,7 @@ vphone-cli vm create myphone \
 | `--preset` | パッチプリセットの名前、またはプリセットの plist のパス（標準は `standard`）。各プリセットが適用するパッチは `fw patches` で確認できます。 |
 | `--cpu` | CPU コア数（標準は 8）。 |
 | `--memory` | メモリ（MB、標準は 8192）。 |
-| `--backend` | [iPhone Duo](iphone-duo.md) のデフォルトは `pv3`（`vphone-vm`）、他の機種は `hypervisor`（`vphone-hv`、Full SIP）です。DFU では `pv3` を使用します。 |
+| `--backend` | 通常起動と DFU 起動の既定値は [iPhone Duo](iphone-duo.md) が `pv3`、他の機種が `hypervisor` です。 |
 | `--network` | `nat`（標準）、`bridged`、`tunnel`、`none` のいずれか。 |
 | `--unlock-at-startup` | `on` または `off`（標準）。 |
 | `--no-template` | テンプレートから複製せず、仮想マシンを単独で作成します。 |

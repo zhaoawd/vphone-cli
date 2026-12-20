@@ -6,6 +6,8 @@
 #define VPHONE_SPI_PL061        37U
 
 /* ---------- VirtIO PCI Peripheral Extensions (vphone_hv_pci.c) ---------- */
+/* Must be called during bus initialization before attaching any VirtIO-blk device. */
+void vphone_pci_set_ram_fd(vphone_pci_bus_t *bus, int ram_fd);
 int  vphone_pci_attach_net_fd(vphone_pci_bus_t *bus, const uint8_t mac[6], int dgram_fd);
 int  vphone_pci_attach_rng(vphone_pci_bus_t *bus);
 int  vphone_pci_attach_input_touch(vphone_pci_bus_t *bus);
@@ -13,7 +15,9 @@ int  vphone_pci_attach_input_kbd(vphone_pci_bus_t *bus);
 int  vphone_pci_attach_snd(vphone_pci_bus_t *bus);
 int  vphone_pci_attach_snd_ex(vphone_pci_bus_t *bus, bool headless);
 int  vphone_pci_attach_balloon(vphone_pci_bus_t *bus, uint64_t min_dram_bytes);
+int  vphone_pci_attach_fs(vphone_pci_bus_t *bus, const char *tag, const char *root_path);
 int  vphone_pci_vsock_add_port(vphone_pci_bus_t *bus, uint32_t guest_port, const char *unix_sock);
+bool vphone_hv_boot_map_dram(void);
 
 int  vphone_pci_net_set_link(vphone_pci_bus_t *bus, bool up);
 bool vphone_pci_net_get_link(vphone_pci_bus_t *bus);
@@ -32,6 +36,7 @@ void vphone_pci_input_key(vphone_pci_bus_t *bus, uint16_t keycode, bool down);
 #define VPHONE_PCI_VENDOR_APPLE     0x106bU
 #define VPHONE_PCI_DEV_AVP_USB      0x1a01U
 #define VPHONE_PCI_DEV_AVP_VT       0x1a03U
+#define VPHONE_PCI_DEV_AVP_POWER    0x1a07U
 #define VPHONE_PCI_DEV_AVP_SCALER   0x1a0bU
 
 #define VPHONE_PCI_SLOT_BLK         1U
@@ -45,6 +50,20 @@ void vphone_pci_input_key(vphone_pci_bus_t *bus, uint16_t keycode, bool down);
 #define VPHONE_PCI_SLOT_VT          9U
 #define VPHONE_PCI_SLOT_SCALER      10U
 #define VPHONE_PCI_SLOT_USB         11U
+#define VPHONE_PCI_SLOT_UTIL_BLK    12U
+#define VPHONE_PCI_SLOT_FS          13U
+#define VPHONE_PCI_SLOT_POWER       14U
+
+/* ---------- Apple Virtual Platform Power Source (vphone_hv_pci_power.c) ---------- */
+typedef struct vphone_pci_power vphone_pci_power_t;
+
+vphone_pci_power_t *vphone_pci_power_attach(vphone_pci_bus_t *bus);
+void                vphone_pci_power_destroy(vphone_pci_power_t *p);
+void                vphone_pci_power_set(vphone_pci_power_t *p,
+                                         double charge,
+                                         bool external_power,
+                                         bool is_charging);
+uint64_t            vphone_pci_power_updates_sent(const vphone_pci_power_t *p);
 
 #define VPHONE_PCI_MAX_IOV          128U
 

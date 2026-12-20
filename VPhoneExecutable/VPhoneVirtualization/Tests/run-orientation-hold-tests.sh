@@ -12,7 +12,7 @@ awk '
     /^    var interfaceOrientation:/ { capture = 1 }
     /^    \/\/\/ The fold.s settled angle/ { capture = 0 }
     /^    func rotate\(toFirstOf/ { capture = 1 }
-    /^    var useGuestTouchInjection:/ { capture = 0 }
+    /^    func connect\(transport:/ { capture = 0 }
     /^    func stop\(\)/ { capture = 1 }
     /^    func sendHIDPress\(/ { capture = 0 }
     capture {

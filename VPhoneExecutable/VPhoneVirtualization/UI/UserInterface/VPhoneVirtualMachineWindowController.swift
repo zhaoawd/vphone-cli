@@ -84,6 +84,10 @@ class VPhoneVirtualMachineWindowController: NSObject, NSWindowDelegate {
         if let vz = vm.virtualMachine {
             view.virtualMachine = vz
         } else if let hv = vm.hypervisorBackend {
+            // Without an attached VZ machine this view has no intrinsic guest
+            // size. Keep the frame assigned by VPhoneDisplayContainerView
+            // when AppKit updates the window's constraints.
+            view.translatesAutoresizingMaskIntoConstraints = true
             view.hypervisorBackend = hv
         }
         view.hardwareKeyboardEnabled = hardwareKeyboardEnabled

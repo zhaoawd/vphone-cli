@@ -102,6 +102,11 @@ import ImageIO
 
 @MainActor final class FixtureServer {
     var dispatchedSocketRequests = 0
+    var finishedShellRequest = false
+    private var listenFD: Int32 = -1
+    private var boundSocket: VPhoneUnixSocket.BoundPath?
+    private var isStopped = false
+    private var inFlightTasks: [UUID: Task<Void, Never>] = [:]
     var cameraServer: FixtureControl?
     var foldableGuest = false
     private enum HostControlError: Error, CustomStringConvertible {

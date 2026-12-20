@@ -1,14 +1,14 @@
 # 宿主机设置
 
-未保存后端设置时，[iPhone Duo](../machines/iphone-duo.md) 默认使用 `pv3`，其他机型默认使用 `hypervisor`。Duo 可通过 `--backend hypervisor` 选择 `vphone-hv`。DFU 需要 `pv3`。
+未保存后端时，[iPhone Duo](../machines/iphone-duo.md) 默认使用 `pv3`，其他机型默认使用 `hypervisor`。普通启动和 DFU 启动均使用所选后端。
 
-在保持 **完整系统完整性保护（Full SIP，`csrutil status: enabled`）** 的情况下，通过 `vphone-hv` 在 Apple Silicon Mac 上启动已有虚拟机或从模板创建虚拟机（`vm create --template`、`vm launch`）——无需进入 macOS 恢复环境，无需修改 `csrutil` 或 `nvram boot-args`，也无需配置 AMFI 允许列表。从原始 IPSW 全新恢复虚拟机（通过 `vphone-vm --dfu` 执行 DFU 恢复）目前仍使用旧版 PV=3 后端，详见[旧版宿主机设置（放宽 SIP / PV=3，已归档）](legacy-sip-host-setup.md)。
+在 Duo 上指定 `--backend hypervisor`，可在启用 SIP 的情况下使用 `vphone-hv`，无需配置 AMFI 允许列表。`pv3` 的要求见[旧版主机设置](legacy-sip-host-setup.md)。
 
-你需要一台运行 macOS 15 或更新版本的 Apple Silicon Mac（已在 M3 / M4 / M5 / M6 实测通过）。
+Hypervisor 需要运行 macOS 15.2 或更高版本的实体 Apple Silicon Mac。
 
 ## 推荐：Full SIP 方案（`VPhoneHypervisor` / `vphone-hv`）
 
-`VPhoneHypervisor` 已随 `VPhone.bundle/Contents/MacOS/vphone-hv` 打包并作为 `vphone-cli` 的可选后端（`--backend hypervisor`），同时也支持独立编译。它直接基于 Apple 公开的 `Hypervisor.framework` 运行未修改的 Apple `vresearch1` / `vphone600`（`SPTM -> TXM -> XNU -> arm64e EL0`）固件栈，**仅需公开的 `com.apple.security.hypervisor` 授权**。启动已有虚拟机或基于模板的虚拟机可全程在 Full SIP 下运行，而从原始 IPSW 执行 DFU 恢复目前仍需使用 `vphone-vm --dfu`（`--backend pv3`）。
+`VPhoneHypervisor` 随 `VPhone.bundle/Contents/MacOS/vphone-hv` 分发，也可单独构建。它使用 `Hypervisor.framework` 和公开的 `com.apple.security.hypervisor` 授权。虚拟机停止后，虚拟机所有者可直接执行 `vphone-cli cfw install`、`cfw update-environment` 和 `cfw update-kernel`。Launchpad 仍使用特权辅助程序。
 
 ### 前置条件
 

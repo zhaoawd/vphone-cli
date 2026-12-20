@@ -19,7 +19,7 @@ vphone-cli 在 Apple Silicon Mac 上运行 iOS 与 cloudOS，适用于安全研�
 
 ## 系统要求
 
-- 一台实体 Apple Silicon Mac，运行 macOS 15 或更新版本。无法在 macOS 虚拟机中使用。
+- 使用实体 Apple Silicon Mac。Hypervisor 需要 macOS 15.2 或更高版本。
 - 足够的磁盘空间。每台虚拟机默认使用 64 GB 虚拟磁盘，固件另外占用空间。
 - 网络连接。恢复系统时需要在线获取签名票据。
 - **原生支持 Full SIP**：使用 `VPhoneHypervisor` 可保持 `csrutil status: enabled`（仅需公开的 `com.apple.security.hypervisor` 授权，无需进入 macOS 恢复环境或配置 AMFI 允许列表）。详情见[宿主机设置](host-setup.md)；旧版 `Virtualization.framework` PV=3（`vphone-vm`）后端的配置步骤已归档至[旧版宿主机设置](legacy-sip-host-setup.md)。
@@ -31,7 +31,7 @@ vphone-cli 在 Apple Silicon Mac 上运行 iOS 与 cloudOS，适用于安全研�
 | `vphone-hv` | Full SIP `Hypervisor.framework` 虚拟机监控程序（`VPhoneHypervisor`），仅需 `com.apple.security.hypervisor`（已内置于 `VPhone.bundle`，也支持独立编译）。 |
 | `vphone-launchpad` | Mac App，负责下载和安装 `VPhone.bundle` 并管理虚拟机。单独发布。 |
 | `vphone-cli` | 准备固件、打补丁、恢复系统、管理虚拟机。 |
-| `vphone-vm` | `Virtualization.framework` PV=3 后端（`--backend pv3`）。[iPhone Duo](../machines/iphone-duo.md) 默认使用此后端，DFU 必须使用此后端。 |
+| `vphone-vm` | `Virtualization.framework` PV=3 后端是 [iPhone Duo](../machines/iphone-duo.md) 的默认后端。两个后端均支持 DFU。 |
 | `vphoned` | 虚拟机中的控制服务。窗口中的功能和 API 都通过它实现。 |
 
 `vphone-cli`、`vphone-hv`、`vphone-vm` 和 `vphoned` 一起包含在 `VPhone.bundle` 中。Launchpad 通过该 bundle 中的 `vphone-cli` 管理每台虚拟机；你也可以在终端中直接运行 `vphone-cli`。

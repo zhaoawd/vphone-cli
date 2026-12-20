@@ -21,9 +21,9 @@ import VPhoneCoreKit
 /// `vm template trim`, `vm template setup` and `vm template adopt`. The
 /// helper's root surface stays `cfw install`: it runs on that temporary
 /// machine before it is adopted, and the trim, the setup boot and the adopt
-/// run as the user. The setup boot's `vphone-vm` is started by `vphone-cli`,
-/// a child of Launchpad like the DFU boot, not through the launcher, so it
-/// is Launchpad's responsibility while it runs, headless.
+/// run as the user. The setup boot uses the machine's configured backend.
+/// Like the DFU boot, it runs headless under Launchpad's `vphone-cli` child
+/// and remains Launchpad's responsibility while it runs.
 ///
 /// The template is built with the boot-chain patch overrides only. Guest
 /// patch overrides are recorded on the clone with `fw set-patches` and
@@ -277,9 +277,8 @@ final class VPhoneLaunchpadCreationPipeline {
             statuses[step] = .running
             let began = Date()
             do {
-                // `vm launch --dfu` needs the bundle's policy exception and
-                // AMFI admission, so the version is checked before any step
-                // runs. A failure shows on the step that was about to run.
+                // Prepare the bundle before running any step. DFU and setup
+                // check their respective backends immediately before launch.
                 if step == first {
                     try await prepareBundle()
                 }
@@ -511,12 +510,12 @@ final class VPhoneLaunchpadCreationPipeline {
 
         case .bootDFU:
             try Task.checkCancellation()
-            try await bundles.prepare(version, forLaunch: .pv3)
+            let backend = try await bundles.prepareLaunch(version, in: bundle)
             try Task.checkCancellation()
             guard FileManager.default.fileExists(atPath: bundle.path) else {
                 throw VPhoneLaunchpadError(String(localized: "\(name) is no longer present."))
             }
-            let arguments = ["vm", "launch", name, "--dfu"] + library
+            let arguments = ["vm", "launch", name, "--dfu", "--backend", backend.rawValue] + library
             append("$ \(VPhoneLaunchpadCommandLine.display(arguments))")
             dfuPanicked = false
             dfu = try commandLine.start(
@@ -544,9 +543,14 @@ final class VPhoneLaunchpadCreationPipeline {
             for attempt in 1 ... 90 {
                 try Task.checkCancellation()
                 try requireDFURunning()
+                var environment: [String: String] = [:]
+                if let socket = VPhoneHypervisorBootPlanner.liveUSBSocketURL(in: bundle) {
+                    environment[VPhoneHypervisorBootPlanner.usbSocketEnvironmentVariable] = socket.path
+                }
                 let result = try await commandLine.run(
                     ["recovery-probe", "--ecid", ecid, "--timeout", "2"],
                     recordInHistory: attempt == 1,
+                    environment: environment,
                 )
                 if result.succeeded {
                     append("device endpoint is reachable")

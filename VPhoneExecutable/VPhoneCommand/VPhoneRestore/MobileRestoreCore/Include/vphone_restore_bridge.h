@@ -138,6 +138,11 @@ struct vphone_restore_options {
      * Upstream's -k/--keep-pers. */
     bool keep_pers;
 
+    /* A directly booted RestoreRamDisk accepts only restored over the VM's
+     * scoped USBMUXD_SOCKET_ADDRESS=UNIX:<path> and requires a nonzero ECID.
+     * Do not enumerate DFU, Recovery or normal-mode devices in this case. */
+    bool allow_restore_mode;
+
     /* 0 is normal output. 1 or more turns on idevicerestore's debug logging,
      * which is what raises the log callback's level ceiling to DEBUG. */
     int debug_level;
@@ -159,6 +164,14 @@ struct vphone_restore_options {
  * negative idevicerestore result.
  */
 int vphone_restore_run(const struct vphone_restore_options *options);
+
+/* Read a 32-byte AP nonce from the target VM's restored service.
+ * A missing value, zero placeholder or ECID mismatch fails the lookup. */
+bool vphone_restore_ap_nonce(const char *udid, uint64_t ecid, uint8_t nonce[32]);
+
+/* Read the VM's 20-byte SEP nonce from the scoped usbmuxd socket.
+ * Returns false if the reply is invalid or identifies a different ECID. */
+bool vphone_restore_sep_nonce(uint64_t ecid, uint8_t nonce[20]);
 
 /* --- OpenAVB ----------------------------------------------------------- */
 

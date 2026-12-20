@@ -68,7 +68,7 @@ enum VPhoneRuntimeVersion {
 /// The virtualization backend used to boot a VM.
 ///
 /// Hypervisor is the general default. Duo keeps its original PV=3 display
-/// path until the owner selects Hypervisor. DFU always uses PV=3.
+/// path until the owner selects Hypervisor.
 public enum VPhoneBackend: String, Codable, CaseIterable, Sendable {
     case hypervisor
     case pv3

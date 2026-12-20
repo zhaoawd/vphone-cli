@@ -71,6 +71,8 @@ curl --unix-socket /tmp/vphone_vsock.sock http://localhost/v1/health
 | `--sep-storage <path>` | `<fw-dir>/sep_storage.bin` | Override backing `SEPStorage` file path (isolated per machine) |
 | `--opensep <path>` | `<fw-dir>/OpenSEP.bin` | Override `OpenSEP.bin` image path |
 | `--config <path>` | none | Machine `config.plist` path tag for `vphone-cli` process ownership and `vm stop` |
+| `--dfu` | off | Start OpenAVB in DFU mode with `--rom` and OpenSEP |
+| `--usb-sock <path>` | none | Per-machine VirtualUSB socket for DFU and Recovery |
 | `--wd <sec>` | `14` | Bounded watchdog duration in seconds (`0` disables watchdog) |
 | `--verbose` | off | Verbose VMM trap logging |
 
@@ -78,4 +80,6 @@ curl --unix-socket /tmp/vphone_vsock.sock http://localhost/v1/health
 
 `VPhone.bundle` builds and stages `Contents/MacOS/vphone-hv` (ad hoc signed with **only** `com.apple.security.hypervisor = true`, enforced by `ValidateBundle.sh`). `VPhoneHypervisor/` also builds independently.
 
-The CLI uses `hypervisor` by default except on [iPhone Duo](../Documents/en/machines/iphone-duo.md) (`iPhone19,4`), which defaults to `pv3`. A saved backend overrides the model default. Pass `--backend hypervisor` to `vm launch` to select it for one boot or to `vm config` to save it. DFU requires `vphone-vm` (`pv3`).
+The CLI uses `hypervisor` by default except on [iPhone Duo](../Documents/en/machines/iphone-duo.md) (`iPhone19,4`), which defaults to `pv3`. Both normal and DFU launches honor the machine's saved backend. Pass `--backend hypervisor` to `vm launch` to select it for one boot or to `vm config` to save it.
+
+For a prepared Duo machine, use `vphone-cli vm launch <name> --backend hypervisor --dfu` and run `vphone-cli restore <name>` in another terminal. Restore uses the machine's `vphone-usb.sock` for DFU and Recovery and `vphone-usbmuxd.sock` for Restore OS. Stop the VM after restore before running `vphone-cli cfw install <name>` as the machine owner.

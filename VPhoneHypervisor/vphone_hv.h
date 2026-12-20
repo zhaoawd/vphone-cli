@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "vphone_hv_blkio_options.h"
+
 /* Core physical memory constants (vphone600ap / vresearch101ap) */
 #define VPHONE_DRAM_BASE        0x80000000ULL
 #define VPHONE_PAGE_SZ          0x4000ULL
@@ -14,7 +16,9 @@
 #define VPHONE_ALIGN4(x)        (((x) + 3ULL) & ~3ULL)
 #define VPHONE_MAX_AP_CPUS      8U
 
-/* vmapple1 / vresearch1 MMIO map */
+/* vmapple1 / vresearch1 MMIO & boot memory map */
+#define VPHONE_ROM_BASE         0x00100000ULL
+#define VPHONE_ROM_SIZE         0x00080000ULL
 #define VPHONE_GICD_BASE        0x10000000ULL
 #define VPHONE_GICR_BASE        0x10010000ULL
 #define VPHONE_GICM_BASE        0x1fff0000ULL
@@ -24,16 +28,22 @@
 #define VPHONE_PL031_BASE       0x20050000ULL
 #define VPHONE_PL061_BASE       0x20060000ULL
 #define VPHONE_PVPANIC_BASE     0x20070000ULL
+#define VPHONE_SIMPLE_BLK_ROOT_BASE 0x30000000ULL
+#define VPHONE_SIMPLE_BLK_UTIL_BASE 0x30010000ULL
+#define VPHONE_SIMPLE_BLK_SIZE      0x1000ULL
 #define VPHONE_GFX_BASE         0x30200000ULL
 #define VPHONE_IOSFC_BASE       0x30210000ULL
 #define VPHONE_AES_BASE         0x30220000ULL
+#define VPHONE_PMGR_AON_SEC_BASE 0x30230000ULL
 #define VPHONE_AVP_RTC_BASE     0x30240000ULL
 #define VPHONE_SEP_MBOX_BASE    0x30250000ULL
 #define VPHONE_AVP_CTRR_BASE    0x30260000ULL
 #define VPHONE_PCIE_ECAM_BASE   0x40000000ULL
 #define VPHONE_PCIE_ECAM_SIZE   0x10000000ULL
 #define VPHONE_PCIE_MMIO_BASE   0x50000000ULL
-#define VPHONE_PCIE_MMIO_SIZE   0x2fff0000ULL
+#define VPHONE_PCIE_MMIO_SIZE   0x20000000ULL
+#define VPHONE_SRAM_BASE        0x70000000ULL
+#define VPHONE_SRAM_SIZE        0x10000000ULL
 
 /* GIC SPI interrupt numbers from DeviceTree */
 #define VPHONE_SPI_UART0        32U
@@ -54,6 +64,23 @@ vphone_pci_bus_t *vphone_pci_create(uint8_t *ram, uint64_t dram_base, uint64_t d
                                     vphone_msi_fn msi_cb, void *msi_ctx);
 void     vphone_pci_destroy(vphone_pci_bus_t *bus);
 int      vphone_pci_attach_blk(vphone_pci_bus_t *bus, const char *img_path, bool read_only);
+int      vphone_pci_attach_util_blk(vphone_pci_bus_t *bus, uint8_t *memory, uint64_t size, pthread_mutex_t *lock);
+int      vphone_pci_attach_blk_ex(
+    vphone_pci_bus_t *bus,
+    uint8_t slot,
+    const char *img_path,
+    bool read_only,
+    uint8_t apple_role
+);
+/* img_path may also be a URL served by the asynchronous engine (vphone_hv_blkio.h); opts may be NULL. */
+int      vphone_pci_attach_blk_opts(
+    vphone_pci_bus_t *bus,
+    uint8_t slot,
+    const char *img_path,
+    bool read_only,
+    uint8_t apple_role,
+    const vphone_blkio_options_t *opts
+);
 int      vphone_pci_attach_vsock(vphone_pci_bus_t *bus, uint64_t guest_cid, const char *unix_sock);
 int      vphone_pci_attach_net(vphone_pci_bus_t *bus, const uint8_t mac[6]);
 bool     vphone_pci_handles_ipa(const vphone_pci_bus_t *bus, uint64_t ipa);
@@ -69,7 +96,7 @@ vphone_pg_bridge_t *vphone_pg_create(uint8_t *ram, uint64_t dram_base, uint64_t 
                                      uint32_t width, uint32_t height,
                                      vphone_spi_fn spi_cb, void *spi_ctx);
 vphone_pg_bridge_t *vphone_pg_create_ex(uint8_t *ram, uint64_t dram_base, uint64_t dram_size,
-                                        uint32_t width, uint32_t height, uint32_t ppi,
+                                        uint32_t width, uint32_t height, uint32_t ppi, uint32_t scale,
                                         vphone_spi_fn spi_cb, void *spi_ctx);
 void     vphone_pg_destroy(vphone_pg_bridge_t *pg);
 bool     vphone_pg_handles_ipa(uint64_t ipa);
@@ -99,6 +126,7 @@ int      vphone_sep_start(vphone_sep_t *sep);
 int      vphone_sep_bootstrap_sepos(vphone_sep_t *sep, uint64_t staging_pa);
 int      vphone_sep_pause(vphone_sep_t *sep);
 int      vphone_sep_resume(vphone_sep_t *sep);
+bool     vphone_sep_copy_nonce(vphone_sep_t *sep, uint8_t nonce[20]);
 void     vphone_sep_stop(vphone_sep_t *sep);
 void     vphone_sep_destroy(vphone_sep_t *sep);
 void     vphone_sep_set_ecid(vphone_sep_t *sep, uint64_t ecid);
@@ -157,6 +185,7 @@ vphone_dt_node_t *vphone_dt_find(vphone_dt_node_t *node, const char *name);
 void              vphone_dt_set_prop(vphone_dt_node_t *node, const char *name, const void *val, uint32_t len);
 uint32_t          vphone_dt_prop_len(const vphone_dt_node_t *node, const char *name);
 void              vphone_dt_set_range(vphone_dt_node_t *node, const char *name, uint64_t a, uint64_t b);
+void              vphone_dt_remove_child(vphone_dt_node_t *parent, const char *name);
 void              vphone_dt_remove_prop(vphone_dt_node_t *node, const char *name);
 void              vphone_dt_trim_cpus(vphone_dt_node_t *root, uint32_t max_cpus);
 void              vphone_dt_relocate_gic(vphone_dt_node_t *root, uint64_t gicd_base, uint64_t gicr_base);
@@ -165,27 +194,47 @@ void              vphone_dt_populate_nvram(vphone_dt_node_t *chosen);
 size_t            vphone_dt_serialize(const vphone_dt_node_t *root, uint8_t *out);
 
 /* ---------- Track 3B: O(1) Dirty-VA Incremental Shadow TTBR0 (vphone_hv_shadow.c) ---------- */
-#define VPHONE_SHADOW_ARENA_SZ  (512ULL * 1024 * 1024)
+#define VPHONE_SHADOW_ARENA_SZ  (256ULL * 1024 * 1024)
 #define VPHONE_SHADOW_PAGES     (VPHONE_SHADOW_ARENA_SZ / VPHONE_PAGE_SZ)
 #define VPHONE_DIRTY_RING_SZ    16U
+
+#define VPHONE_SHADOW_INV_L1     (1U << 0)
+#define VPHONE_SHADOW_INV_L2     (1U << 1)
+#define VPHONE_SHADOW_INV_L3     (1U << 2)
+#define VPHONE_SHADOW_INV_SHARED (1U << 3)
 
 typedef struct vphone_shadow vphone_shadow_t;
 
 vphone_shadow_t *vphone_shadow_create(uint8_t *guest_ram, uint64_t dram_base, uint64_t dram_size,
                                       uint64_t shadow_ipa_base);
 void     vphone_shadow_destroy(vphone_shadow_t *sh);
+void     vphone_shadow_set_bank_switch_cb(vphone_shadow_t *sh, void (*cb)(void));
 uint64_t vphone_shadow_sync_full(vphone_shadow_t *sh, uint64_t guest_l1_pa,
                                  uint64_t sprr_el0, uint64_t sprr_el1, bool *out_tlbi);
-bool     vphone_shadow_sync_sprr(vphone_shadow_t *sh, uint64_t guest_l1_pa,
-                                 uint64_t sprr_el0, uint64_t sprr_el1, bool *out_tlbi);
+uint64_t vphone_shadow_sync_full_coherent(vphone_shadow_t *sh, uint64_t guest_l1_pa,
+                                          uint64_t sprr_el0, uint64_t sprr_el1,
+                                          uint64_t root_ep, uint64_t nf_seq,
+                                          uint64_t root_va, uint64_t shared_va, bool *out_tlbi);
 uint64_t vphone_shadow_arena_gen(const vphone_shadow_t *sh);
+void     vphone_shadow_mark_known_root(uint64_t guest_l1_pa);
+bool     vphone_shadow_is_known_root(uint64_t guest_l1_pa);
 uint64_t vphone_shadow_get_l2_owner(uint64_t g_l2_pa);
 void     vphone_shadow_mark_shared_l2(uint64_t g_l2_pa);
 void     vphone_shadow_bump_shared_l2_gen(void);
+void     vphone_shadow_bump_l3_dirty_gen(void);
 bool     vphone_shadow_sync_va(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t va,
                                uint64_t sprr_el0, uint64_t sprr_el1, bool *out_tlbi);
 bool     vphone_shadow_sync_range(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t start_va,
                                   uint32_t npages, uint64_t sprr_el0, uint64_t sprr_el1, bool *out_tlbi);
+bool     vphone_shadow_apply_published_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
+                                             uint64_t start_va, uint32_t npages,
+                                             uint64_t prev_rv, uint64_t new_rv,
+                                             bool *out_tlbi, uint64_t *out_agen);
+bool     vphone_shadow_apply_shared_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
+                                          uint64_t start_va, uint32_t npages,
+                                          uint64_t prev_sv, uint64_t new_sv,
+                                          bool *out_tlbi, uint64_t *out_agen);
+uint32_t vphone_shadow_invalidate_pa(vphone_shadow_t *sh, uint64_t guest_pa, uint64_t *out_owner_l1);
 void     vphone_shadow_reset_globals(void);
 void     vphone_shadow_get_stats(const vphone_shadow_t *sh, uint32_t *roots, uint64_t *pages,
                                  uint64_t *full_syncs, uint64_t *va_syncs,

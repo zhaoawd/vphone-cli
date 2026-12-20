@@ -1,4 +1,5 @@
 import ArgumentParser
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -32,7 +33,8 @@ public struct VPhoneBootCommand: ParsableCommand {
         discussion: """
         Boots a virtual iPhone from a manifest plist that describes all paths
         and hardware, using `vphone-hv` (Full-SIP Hypervisor.framework)
-        or `vphone-vm` (Virtualization.framework PV=3, default for Duo and required for `--dfu`).
+        or `vphone-vm` (Virtualization.framework PV=3, default for Duo).
+        DFU uses the selected backend. Use `--dfu --backend hypervisor` for Full-SIP DFU.
 
         `vphone-cli` carries no entitlements itself, so it launches normally
         and starts the selected companion binary for you.
@@ -131,7 +133,7 @@ public struct VPhoneBootCommand: ParsableCommand {
         // screen, so say so before booting it.
         if !dfu, VPhoneRestoreInfo.customFirmwareInstalled(inBundle: bundle) == false {
             throw BundleStateError(
-                "CFW installation on this VM did not complete, so it cannot boot. Run `sudo vphone-cli cfw install \(bundle.name)`, then launch it again.",
+                "CFW installation on this VM did not complete, so it cannot boot. Run `vphone-cli cfw install \(bundle.name)`, then launch it again.",
             )
         }
 
@@ -143,13 +145,6 @@ public struct VPhoneBootCommand: ParsableCommand {
 
         if dfu, apiListen != nil {
             throw ValidationError("`--api-listen` is unavailable with `--dfu`.")
-        }
-        if backend == .hypervisor {
-            do {
-                try VPhoneHypervisorBootPlanner.validateUnsupportedOptions(boot: self)
-            } catch {
-                throw ValidationError("\(error)")
-            }
         }
         if let apiListen {
             let address = URLComponents(string: "tcp://\(apiListen)")
@@ -256,13 +251,23 @@ public enum VPhoneHypervisorBootPlanner {
         "dt.raw", "dt.im4p",
         "trustcache.raw", "trustcache.im4p",
         "sep-firmware.raw", "sep-firmware.im4p",
+        "root_hash.raw", "root_hash.im4p",
     ]
+    /// The System volume's root hash. `vphone-hv` forwards it to the kernel as
+    /// iBoot does, in `/chosen/system-volume-auth-blob` and, as the root
+    /// snapshot's name, `/chosen/root-snapshot-name`. A sealed volume (the
+    /// Minimal preset) cannot boot without it.
+    public static let rootHashFileName = "root_hash.img4"
+    /// The `.staged-manifest` key recording whether staging found a root hash
+    /// on Preboot. Firmware staged before it existed has no such line and is
+    /// staged again, so it gains the root hash.
+    static let stagedRootHashKey = "system-volume-root-hash"
 
     public enum Error: Swift.Error, CustomStringConvertible, LocalizedError {
         case missingBootManifestHash(URL)
         case missingStagedFirmware(URL, missing: [String])
+        case invalidRestoreInput(String)
         case prebootStagingFailed(String)
-        case unsupportedOption(String)
 
         public var description: String {
             switch self {
@@ -272,7 +277,7 @@ public enum VPhoneHypervisorBootPlanner {
                 "Missing staged hypervisor firmware in \(dir.path): \(missing.joined(separator: ", "))."
             case let .prebootStagingFailed(reason):
                 "Could not stage hypervisor firmware from Preboot: \(reason)"
-            case let .unsupportedOption(reason):
+            case let .invalidRestoreInput(reason):
                 reason
             }
         }
@@ -332,10 +337,18 @@ public enum VPhoneHypervisorBootPlanner {
         return url
     }
 
-    /// Environment variable assignment (`USBMUXD_SOCKET_ADDRESS=<path>`) for host
-    /// libimobiledevice tools targeting this Full-SIP VM.
+    /// `libusbmuxd` socket address (`UNIX:<path>`) for host libimobiledevice
+    /// tools targeting this Full-SIP VM. `libusbmuxd`'s `connect_usbmuxd_socket`
+    /// requires the `UNIX:` prefix to open a Unix domain socket rather than
+    /// parsing a TCP `host:port` endpoint.
+    public static func usbmuxdSocketAddress(in bundleURL: URL) -> String {
+        "UNIX:\(usbmuxdSocketURL(in: bundleURL).path)"
+    }
+
+    /// Environment variable assignment (`USBMUXD_SOCKET_ADDRESS=UNIX:<path>`)
+    /// for host libimobiledevice tools targeting this Full-SIP VM.
     public static func usbmuxdEnvironmentAssignment(in bundleURL: URL) -> String {
-        "\(usbmuxdSocketEnvironmentVariable)=\(usbmuxdSocketURL(in: bundleURL).path)"
+        "\(usbmuxdSocketEnvironmentVariable)=\(usbmuxdSocketAddress(in: bundleURL))"
     }
 
     /// True if `text` is a 96-hex-character (48-byte SHA-384) boot-manifest-hash.
@@ -358,15 +371,21 @@ public enum VPhoneHypervisorBootPlanner {
     /// Reads the `boot-manifest-hash` recorded in `<bundle>/hv-fw/.staged-manifest`,
     /// or `nil` when no staged manifest exists.
     public static func readStagedManifestHash(in bundleURL: URL) -> String? {
+        guard let hash = readStagedManifestValue("boot-manifest-hash", in: bundleURL) else { return nil }
+        return isBootManifestHash(hash) ? hash : nil
+    }
+
+    /// The value of the first `key=value` line for `key` in
+    /// `<bundle>/hv-fw/.staged-manifest`, or `nil` when there is none.
+    static func readStagedManifestValue(_ key: String, in bundleURL: URL) -> String? {
         let url = firmwareDirectory(in: bundleURL).appendingPathComponent(stagedManifestFileName)
         guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         for line in raw.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if let value = trimmed.split(separator: "=", maxSplits: 1).dropFirst().first,
-               trimmed.hasPrefix("boot-manifest-hash=")
+               trimmed.hasPrefix("\(key)=")
             {
-                let hash = String(value).trimmingCharacters(in: .whitespaces)
-                return isBootManifestHash(hash) ? hash : nil
+                return String(value).trimmingCharacters(in: .whitespaces)
             }
         }
         return nil
@@ -374,7 +393,8 @@ public enum VPhoneHypervisorBootPlanner {
 
     /// Whether `<bundle>/hv-fw/` has all required direct-boot components, a
     /// valid 96-hex `boot-manifest-hash.txt`, no `.staged-manifest` mismatch,
-    /// and no stale `.raw`/`.im4p` shadow files overriding staged `.img4` payloads.
+    /// the System volume root hash when staging found one, and no stale
+    /// `.raw`/`.im4p` shadow files overriding staged `.img4` payloads.
     public static func hasStagedFirmware(in bundleURL: URL) -> Bool {
         guard let bmh = readBootManifestHash(in: bundleURL) else { return false }
         let fwDir = firmwareDirectory(in: bundleURL)
@@ -383,6 +403,13 @@ public enum VPhoneHypervisorBootPlanner {
         let manifestPath = fwDir.appendingPathComponent(stagedManifestFileName).path
         if fm.fileExists(atPath: manifestPath) {
             guard readStagedManifestHash(in: bundleURL) == bmh else { return false }
+            // Staged before the root hash was, or the root hash it found is gone.
+            switch readStagedManifestValue(stagedRootHashKey, in: bundleURL) {
+            case "none": break
+            case rootHashFileName:
+                guard fm.isReadableFile(atPath: fwDir.appendingPathComponent(rootHashFileName).path) else { return false }
+            default: return false
+            }
             // A staged directory must not retain stale `.raw`/`.im4p` files that
             // take precedence over freshly staged `.img4` payloads in `vphone-hv`.
             if allAlternateShadowFiles.contains(where: { fm.fileExists(atPath: fwDir.appendingPathComponent($0).path) }) {
@@ -401,19 +428,6 @@ public enum VPhoneHypervisorBootPlanner {
     public static func invalidateStagedFirmware(in bundleURL: URL) {
         let fwDir = firmwareDirectory(in: bundleURL)
         try? FileManager.default.removeItem(at: fwDir)
-    }
-
-    /// Rejects CLI boot options that are PV=3-only (`--dfu`) when `--backend hypervisor`
-    /// is requested explicitly. All normal boot options (`--headless`, `--api-listen`,
-    /// `--bluetooth-serial`, `--kernel-debug-port`, `--vphoned-bin`, `--install-ipa`)
-    /// are supported identically by `vphone-hv` and `vphone-vm`.
-    public static func validateUnsupportedOptions(boot: VPhoneBootCommand?) throws {
-        guard let boot else { return }
-        if boot.dfu {
-            throw Error.unsupportedOption(
-                "`--dfu` is not supported by the hypervisor backend (`vphone-hv`); pass `--backend pv3` to use `vphone-vm`.",
-            )
-        }
     }
 
     private static let requiredGroups: [(label: String, candidates: [String])] = [
@@ -444,6 +458,64 @@ public enum VPhoneHypervisorBootPlanner {
         }
         let fallback = VPhoneSEPROM.openSEPSource(resources: resources)
         return FileManager.default.isReadableFile(atPath: fallback.path) ? fallback : nil
+    }
+
+    // MARK: - Restore ramdisk
+
+    /// The C entry point boots rd=md0 from the prepared restore tree. The
+    /// guest's SEP booter needs the ROM, so leave SEPOS startup to the guest.
+    public static func restoreRamdiskArguments(
+        for bundle: VPhoneBundle, ecid: UInt64, shsh: Data, resources: VPhoneResources = .resolve(),
+    ) throws -> [String] {
+        guard ecid != 0 else { throw VPhoneRestoreError.ecidUnresolved }
+        guard let plist = try? PropertyListSerialization.propertyList(from: shsh, format: nil) as? [String: Any],
+              let ticket = plist["ApImg4Ticket"] as? Data, !ticket.isEmpty
+        else { throw Error.invalidRestoreInput("The saved SHSH must contain a nonempty ApImg4Ticket.") }
+        let bootHash = SHA384.hash(data: ticket).map { String(format: "%02x", $0) }.joined()
+        let fwDir = bundle.url.appendingPathComponent("hv-restore-fw", isDirectory: true)
+        var missing = missingRequiredFirmware(in: fwDir)
+        if !["ramdisk.raw", "ramdisk.im4p", "ramdisk.img4"].contains(where: {
+            FileManager.default.isReadableFile(atPath: fwDir.appendingPathComponent($0).path)
+        }) {
+            missing.append("ramdisk")
+        }
+        guard missing.isEmpty else { throw Error.missingStagedFirmware(fwDir, missing: missing) }
+
+        let manifest = bundle.manifest
+        let disk = try manifest.resolve(path: manifest.diskImage, in: bundle.url)
+        let storage = try manifest.resolve(path: manifest.sepStorage, in: bundle.url)
+        guard try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: disk) else {
+            throw Error.invalidRestoreInput("Missing disk image at \(disk.path).")
+        }
+        try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: storage)
+        guard let rom = resolveOpenSEP(for: bundle, resources: resources),
+              try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: rom)
+        else { throw Error.invalidRestoreInput("OpenSEP.bin is required for a restore ramdisk boot.") }
+
+        // The standalone C listeners unlink their paths before binding.
+        let vsock = vsockSocketURL(in: bundle.url)
+        let mux = usbmuxdSocketURL(in: bundle.url)
+        for socket in [vsock, mux] {
+            guard socket.path.utf8CString.count <= VPhoneUnixSocket.maximumPathLength else {
+                throw Error.invalidRestoreInput("Socket path too long: \(socket.path)")
+            }
+            guard VPhoneVirtualMachineManifest.fileKind(at: socket) == .missing
+                || VPhoneUnixSocket.BoundPath(socket.path)?.isLive == false
+            else { throw Error.invalidRestoreInput("Socket path already in use: \(socket.path)") }
+        }
+
+        var arguments = [
+            "--config", bundle.configURL.path, "--fw-dir", fwDir.path,
+            "--smp", String(manifest.cpuCount), "--dram-mb", String(manifest.memorySize / (1024 * 1024)),
+            "--disk", disk.path, "--opensep", rom.path, "--sep-storage", storage.path,
+            "--ecid", String(format: "0x%016llX", ecid), "--boot-manifest-hash", bootHash,
+            "--no-balloon", "--vsock-sock", vsock.path, "--usbmuxd-sock", mux.path,
+            "--headless", "--wd", "0",
+        ]
+        if let version = VPhoneRestoreInfo.restoreOSLongVersion(in: bundle) {
+            arguments += ["--restore-os-version", version]
+        }
+        return arguments
     }
 
     // MARK: - Preboot Staging
@@ -513,6 +585,14 @@ public enum VPhoneHypervisorBootPlanner {
                 "usr/standalone/firmware/sep-firmware.img4",
                 "usr/standalone/firmware/FUD/sep-firmware.img4",
                 "usr/standalone/firmware/FUD/SEP.img4",
+            ],
+        ),
+        ComponentSpec(
+            outputName: rootHashFileName,
+            fourcc: "isys",
+            required: false,
+            candidatePaths: [
+                "usr/standalone/firmware/root_hash.img4",
             ],
         ),
     ]
@@ -595,6 +675,7 @@ public enum VPhoneHypervisorBootPlanner {
         }
 
         var missing: [String] = []
+        var stagedRootHash = false
         for spec in prebootComponents {
             let directPath = spec.candidatePaths
                 .map { "\(bootHash)/\($0)" }
@@ -610,6 +691,7 @@ public enum VPhoneHypervisorBootPlanner {
             }
             let payload = try root.readData(sourcePath)
             try payload.write(to: destinationDir.appendingPathComponent(spec.outputName), options: .atomic)
+            if spec.outputName == rootHashFileName { stagedRootHash = true }
         }
 
         guard missing.isEmpty else {
@@ -622,7 +704,8 @@ public enum VPhoneHypervisorBootPlanner {
             to: destinationDir.appendingPathComponent(bootManifestHashFileName),
             options: .atomic,
         )
-        try Data("boot-manifest-hash=\(bootHash)\n".utf8).write(
+        let rootHashRecord = stagedRootHash ? rootHashFileName : "none"
+        try Data("boot-manifest-hash=\(bootHash)\n\(stagedRootHashKey)=\(rootHashRecord)\n".utf8).write(
             to: destinationDir.appendingPathComponent(stagedManifestFileName),
             options: .atomic,
         )

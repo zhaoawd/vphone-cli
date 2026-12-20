@@ -60,6 +60,7 @@ final class VPhoneGuestControl {
     @ObservationIgnored private var transport: VPhoneGuestTransport?
     @ObservationIgnored private var monitor: Task<Void, Never>?
     @ObservationIgnored private var orderedInput: Task<Void, Never>?
+    @ObservationIgnored private var dragStart = DragStart()
     @ObservationIgnored private var orderedLocation: Task<Void, Never>?
     @ObservationIgnored private var locationGeneration: UInt64 = 0
     @ObservationIgnored var isHomePodGuest = false
@@ -307,11 +308,39 @@ final class VPhoneGuestControl {
         }
     }
 
-    var useGuestTouchInjection: Bool {
-        guard isConnected, guestCapabilities.contains("touch"),
-              let major = guestIOSVersion.flatMap({ Int($0.split(separator: ".").first ?? "") })
-        else { return false }
+    /// AppleVirtIOInput publishes vphone-hv's absolute input device as a mouse.
+    /// PV=3 has a native USB touchscreen on the newer iOS bases.
+    func useGuestTouchInjection(hypervisor: Bool) -> Bool {
+        guard isConnected, guestCapabilities.contains("touch") else { return false }
+        if hypervisor { return true }
+        guard let major = guestIOSVersion.flatMap({ Int($0.split(separator: ".").first ?? "") }) else { return false }
         return major < 26
+    }
+
+    /// A coalesced mouse drag can arrive as down, one large move and up
+    /// within a single frame. Preserve its direction even when AppKit only
+    /// delivers the final displacement on lift. Leave sampled strokes alone.
+    struct DragStart {
+        private var down: (point: CGPoint, time: TimeInterval)?
+
+        mutating func intermediatePoints(phase: Int, point: CGPoint, time: TimeInterval) -> [CGPoint] {
+            if phase == 0 {
+                down = (point, time)
+                return []
+            }
+            guard let start = down else { return [] }
+            if phase == 1, point == start.point { return [] }
+            down = nil
+            let dx = point.x - start.point.x, dy = point.y - start.point.y
+            guard time >= start.time, time - start.time < 1.0 / 60,
+                  max(abs(dx), abs(dy)) >= 0.04 else { return [] }
+            // Interpolate only the missing positions. An up event carries
+            // no HID position change, so it needs the final move as well.
+            return (1 ... (phase == 1 ? 4 : 5)).map { step in
+                let fraction = CGFloat(step) / 5
+                return CGPoint(x: start.point.x + dx * fraction, y: start.point.y + dy * fraction)
+            }
+        }
     }
 
     func connect(transport: VPhoneGuestTransport) {
@@ -354,8 +383,10 @@ final class VPhoneGuestControl {
                 response = try await http(method: "GET", path: "/v1/health")
             }
             try Task.checkCancellation()
-            guard response.status == 200,
-                  let info = try JSONSerialization.jsonObject(with: response.body) as? [String: Any],
+            guard response.status == 200 else {
+                throw ControlError.protocolError("GET /v1/health returned HTTP \(response.status)")
+            }
+            guard let info = try JSONSerialization.jsonObject(with: response.body) as? [String: Any],
                   info["api_version"] as? Int == 1
             else {
                 throw ControlError.protocolError("incompatible guest API")
@@ -540,7 +571,7 @@ final class VPhoneGuestControl {
     /// encoding (1 top, 2 bottom, 4 right, 8 left, 0 none). A guest with
     /// `touch_edge` injects such a touch with the digitizer edge flags UIKit's
     /// screen-edge gestures (home, Control Center) require.
-    func sendTouch(phase: Int, x: Double, y: Double, edge: Int = 0) {
+    func sendTouch(phase: Int, x: Double, y: Double, edge: Int = 0, dragTime: TimeInterval? = nil) {
         let name =
             switch phase {
             case 0: "down"
@@ -550,6 +581,16 @@ final class VPhoneGuestControl {
         var params: [String: Any] = ["phase": name, "x": x, "y": y, "normalized": true]
         if edge != 0, supportsEdgeTouch {
             params["edge"] = edge
+        }
+        if let dragTime {
+            let points = dragStart.intermediatePoints(phase: phase, point: CGPoint(x: x, y: y), time: dragTime)
+            for point in points {
+                var move = params
+                move["phase"] = "move"
+                move["x"] = Double(point.x)
+                move["y"] = Double(point.y)
+                enqueueInput("input.touch", params: move, delay: .milliseconds(12))
+            }
         }
         enqueueInput("input.touch", params: params)
     }
@@ -735,10 +776,11 @@ final class VPhoneGuestControl {
         enqueueInput("input.scroll", params: params)
     }
 
-    private func enqueueInput(_ method: String, params: [String: Any]) {
+    private func enqueueInput(_ method: String, params: [String: Any], delay: Duration? = nil) {
         let previous = orderedInput
         orderedInput = Task {
             await previous?.value
+            if let delay { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled else { return }
             do { _ = try await call(method, params: params) } catch { print("[control] \(method): \(error)") }
         }
