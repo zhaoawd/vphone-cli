@@ -86,18 +86,16 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
     func startVirtualMachine() async throws {
         var options = try command.resolveOptions()
         let limits = VPhoneHostLimits.load()
-        if limits.isEnabled {
-            let admission = try VPhoneHostAdmission.admit(
-                configURL: options.configURL,
-                requestedMemoryBytes: options.memorySize,
-                limits: limits,
-            )
-            hasHostAdmission = true
-            if let originalBytes = admission.clampedFromBytes {
-                print("[vphone-limits] Clamping VM memory from \(originalBytes / 1024 / 1024) MiB to \(limits.maxVMMemoryMB) MiB")
-            }
-            options.memorySize = admission.effectiveMemoryBytes
+        let admission = try VPhoneHostAdmission.admit(
+            configURL: options.configURL,
+            requestedMemoryBytes: options.memorySize,
+            limits: limits,
+        )
+        hasHostAdmission = limits.isEnabled
+        if let originalBytes = admission.clampedFromBytes {
+            print("[vphone-limits] Clamping VM memory from \(originalBytes / 1024 / 1024) MiB to \(limits.maxVMMemoryMB) MiB")
         }
+        options.memorySize = admission.effectiveMemoryBytes
 
         print("=== vphone-cli ===")
         print("Disk    : \(options.diskURL.path)")

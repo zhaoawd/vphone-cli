@@ -19,8 +19,17 @@ public struct VPhoneHostLimits: Codable, Equatable, Sendable {
     public static let limitsFileName = "limits.json"
     public static let lockFileName = ".vm-admission.lock"
     public static let stateFileName = ".vm-admission-state.json"
-    /// Platform minimum memory floor used when enforcing caps (128 MiB).
-    public static let minimumAllowedMemoryBytes: UInt64 = 128 * 1024 * 1024
+    /// Smallest explicit DRAM size accepted by vphone_hv_session.c.
+    public static let minimumAllowedMemoryBytes: UInt64 = 512 * 1024 * 1024
+
+    /// The session substitutes 2 GiB for smaller requests and rounds DRAM up
+    /// to a 16 KiB guest page. Budget that size before considering a clamp.
+    fileprivate static func sessionMemoryBytes(_ bytes: UInt64) throws -> UInt64 {
+        guard bytes >= minimumAllowedMemoryBytes else { return 2048 * 1024 * 1024 }
+        let mask: UInt64 = 16 * 1024 - 1
+        guard bytes <= UInt64.max - mask else { throw POSIXError(.EOVERFLOW) }
+        return (bytes + mask) & ~mask
+    }
 
     public var maxConcurrentVMs: Int
     public var maxVMMemoryMB: UInt64
@@ -144,13 +153,12 @@ public struct VPhoneHostLimits: Codable, Equatable, Sendable {
         configURL: URL,
         runningVMs: [RunningVM],
     ) throws -> AdmissionDecision {
-        let minimumBytes = isEnabled ? VPhoneHostLimits.minimumAllowedMemoryBytes : 0
-        var effectiveMemoryBytes = max(requestedMemoryBytes, minimumBytes)
+        var effectiveMemoryBytes = try Self.sessionMemoryBytes(requestedMemoryBytes)
         var clampedFromBytes: UInt64?
 
         if isEnabled, maxVMMemoryMB > 0, effectiveMemoryBytes > maxVMMemoryBytes {
-            if clampMemoryToMax && maxVMMemoryBytes >= minimumBytes {
-                clampedFromBytes = requestedMemoryBytes
+            if clampMemoryToMax && maxVMMemoryBytes >= Self.minimumAllowedMemoryBytes {
+                clampedFromBytes = effectiveMemoryBytes
                 effectiveMemoryBytes = maxVMMemoryBytes
             } else {
                 throw VPhoneHostLimitsError.perVMMemoryLimitExceeded(
@@ -379,7 +387,9 @@ public enum VPhoneHostAdmission {
         var registered: [VPhoneHostLimits.RunningVM] = []
         var running: [VPhoneHostLimits.RunningVM] = []
         for process in discoverExternal() where process.pid != excludingPID {
-            if let entry = entries.first(where: { $0.pid == process.pid && $0.configPath == process.configPath }) {
+            if var entry = entries.first(where: { $0.pid == process.pid && $0.configPath == process.configPath }) {
+                // A pre-upgrade process may have recorded its pre-session request.
+                entry.effectiveMemoryBytes = try VPhoneHostLimits.sessionMemoryBytes(entry.effectiveMemoryBytes)
                 registered.append(entry)
                 running.append(entry)
             } else if !isPending(pid: process.pid, userDataRoot: userDataRoot) {
@@ -402,7 +412,9 @@ public enum VPhoneHostAdmission {
     static func runningMemory(pid: Int32, configPath: String) throws -> UInt64 {
         let unknown = VPhoneHostLimitsError.unknownRunningMemory(pid: pid, configPath: configPath)
         guard let start = processStart(pid) else { throw unknown }
-        if let bytes = MemoryAllocation.read(pid: pid, start: start) { return bytes }
+        if let bytes = MemoryAllocation.read(pid: pid, start: start) {
+            return try VPhoneHostLimits.sessionMemoryBytes(bytes)
+        }
 
         // Older unlimited VMs did not publish an allocation. Their manifest is
         // usable only if it still predates the process. Inspect the same inode
@@ -417,7 +429,7 @@ public enum VPhoneHostAdmission {
               [info.st_ctimespec, info.st_mtimespec].allSatisfy({
                   ($0.tv_sec, $0.tv_nsec) < (start.tv_sec, Int(start.tv_usec) * 1000)
               }) else { throw unknown }
-        return max(memory.memorySize, VPhoneHostLimits.minimumAllowedMemoryBytes)
+        return try VPhoneHostLimits.sessionMemoryBytes(memory.memorySize)
     }
 
     // A contender holds this lock until its admission finishes. Process exit releases

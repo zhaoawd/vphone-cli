@@ -95,15 +95,54 @@ struct VPhoneHostLimitsTests {
     }
 
     @Test
-    func platformMemoryFloorCountsAgainstTheCap() {
-        let minimum = VPhoneHostLimits.minimumAllowedMemoryBytes
-        let limits = VPhoneHostLimits(maxVMMemoryMB: 1)
+    func hypervisorMemoryFloorCountsAgainstTheCap() throws {
         let config = URL(fileURLWithPath: "/fixture/config.plist")
-        #expect(throws: VPhoneHostLimitsError.perVMMemoryLimitExceeded(
-            requestedMB: minimum / mib, maxMB: 1, configPath: config.path,
-        )) {
-            _ = try limits.evaluate(requestedMemoryBytes: 1, configURL: config, runningVMs: [])
+        for cap: UInt64 in [1, 128, 256, 511] {
+            let limits = VPhoneHostLimits(maxVMMemoryMB: cap)
+            #expect(throws: VPhoneHostLimitsError.perVMMemoryLimitExceeded(
+                requestedMB: 8192, maxMB: cap, configPath: config.path,
+            )) {
+                _ = try limits.evaluate(requestedMemoryBytes: 8192 * mib, configURL: config, runningVMs: [])
+            }
         }
+        let boundary = VPhoneHostLimits(maxVMMemoryMB: 512, maxTotalMemoryMB: 512)
+        let decision = try boundary.evaluate(requestedMemoryBytes: 8192 * mib, configURL: config, runningVMs: [])
+        #expect(decision.effectiveMemoryBytes == 512 * mib)
+        #expect(decision.totalCommittedMemoryBytes == 512 * mib)
+    }
+
+    @Test
+    func smallManifestRequestsUseTheHypervisorDefaultBeforeBudgeting() throws {
+        let config = URL(fileURLWithPath: "/fixture/config.plist")
+        let total = VPhoneHostLimits(maxTotalMemoryMB: 2047)
+        #expect(throws: VPhoneHostLimitsError.totalMemoryBudgetExceeded(
+            runningMB: 0, requestedMB: 2048, maxTotalMB: 2047, running: [],
+        )) {
+            _ = try total.evaluate(requestedMemoryBytes: 511 * mib, configURL: config, runningVMs: [])
+        }
+        let unlimited = VPhoneHostLimits()
+        let fallback = try unlimited.evaluate(requestedMemoryBytes: 0, configURL: config, runningVMs: [])
+        #expect(fallback.effectiveMemoryBytes == 2048 * mib)
+        let rounded = try total.evaluate(requestedMemoryBytes: 512 * mib + 1, configURL: config, runningVMs: [])
+        #expect(rounded.totalCommittedMemoryBytes == 512 * mib + 16384)
+        #expect(throws: POSIXError(.EOVERFLOW)) {
+            _ = try unlimited.evaluate(requestedMemoryBytes: .max, configURL: config, runningVMs: [])
+        }
+    }
+
+    @Test
+    func previouslyRegisteredSmallAllocationCountsAsTwoGiB() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let entry = VPhoneHostLimits.RunningVM(pid: 1001, configPath: "/existing/config.plist", effectiveMemoryBytes: 256 * mib)
+        try JSONEncoder().encode(["entries": [entry]]).write(to: root.appendingPathComponent(VPhoneHostLimits.stateFileName))
+        let decision = try VPhoneHostAdmission.admit(
+            pid: 1002, configURL: root.appendingPathComponent("new.plist"),
+            requestedMemoryBytes: 512 * mib, userDataRoot: root, limits: .init(maxTotalMemoryMB: 2560),
+            discoverExternal: { [(entry.pid, entry.configPath)] },
+        )
+        #expect(decision.totalCommittedMemoryBytes == 2560 * mib)
     }
 
     @Test
