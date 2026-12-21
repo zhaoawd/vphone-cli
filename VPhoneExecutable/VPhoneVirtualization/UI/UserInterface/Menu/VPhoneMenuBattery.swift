@@ -62,6 +62,14 @@ extension VPhoneMenuController {
         return item
     }
 
+    func applyCurrentBatteryState() {
+        if batterySyncEnabled {
+            syncBatteryFromHost()
+        } else {
+            vm?.setBattery(charge: currentBatteryCharge(), connectivity: currentBatteryConnectivity())
+        }
+    }
+
     @objc func setBatteryLevel(_ sender: NSMenuItem) {
         batteryLevelMenuItems.forEach { $0.state = $0 === sender ? .on : .off }
         let charge = Double(sender.tag)
@@ -110,16 +118,16 @@ extension VPhoneMenuController {
 
     func syncBatteryFromHost() {
         guard batterySyncEnabled else { return }
-        guard let (charge, connectivity) = hostBatteryState() else {
+        guard let (charge, connectivity, isCharging) = hostBatteryState() else {
             batterySyncStatusItem?.title = VPhoneLocalization.text("Status: no host battery")
             return
         }
-        vm?.setBattery(charge: charge, connectivity: connectivity)
+        vm?.setBattery(charge: charge, connectivity: connectivity, isCharging: isCharging)
         updateStatusLabel(charge: charge, connectivity: connectivity)
-        print("[battery] sync \(Int(charge))%, connectivity=\(connectivity)")
+        print("[battery] sync \(Int(charge))%, connectivity=\(connectivity), charging=\(isCharging)")
     }
 
-    private func hostBatteryState() -> (charge: Double, connectivity: Int)? {
+    private func hostBatteryState() -> (charge: Double, connectivity: Int, isCharging: Bool)? {
         let snapshot = IOPSCopyPowerSourcesInfo().takeRetainedValue()
         let sources = IOPSCopyPowerSourcesList(snapshot).takeRetainedValue() as [CFTypeRef]
         for source in sources {
@@ -133,7 +141,8 @@ extension VPhoneMenuController {
             let capacity = info[kIOPSCurrentCapacityKey as String] as? Int ?? 100
             let state = info[kIOPSPowerSourceStateKey as String] as? String ?? kIOPSACPowerValue
             let connectivity = (state == kIOPSACPowerValue) ? 1 : 2
-            return (Double(capacity), connectivity)
+            let isCharging = (info[kIOPSIsChargingKey as String] as? Bool) ?? (connectivity == 1 && capacity < 100)
+            return (Double(capacity), connectivity, isCharging)
         }
         return nil
     }

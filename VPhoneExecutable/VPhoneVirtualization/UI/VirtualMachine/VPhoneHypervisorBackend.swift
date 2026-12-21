@@ -29,6 +29,7 @@ public struct VPhoneHypervisorHooks: @unchecked Sendable {
     public let sessionIsPaused: @convention(c) (Session?) -> Bool
     public let sessionSetNetLink: @convention(c) (Session?, Bool) -> Int32
     public let sessionGetNetLink: @convention(c) (Session?) -> Bool
+    public let sessionSetBattery: @convention(c) (Session?, Double, Bool, Bool) -> Void
     public let sessionBalloonQuery: @convention(c) (
         Session?,
         UnsafeMutablePointer<UInt64>?,
@@ -66,6 +67,7 @@ public struct VPhoneHypervisorHooks: @unchecked Sendable {
         sessionIsPaused: @escaping @convention(c) (Session?) -> Bool,
         sessionSetNetLink: @escaping @convention(c) (Session?, Bool) -> Int32,
         sessionGetNetLink: @escaping @convention(c) (Session?) -> Bool,
+        sessionSetBattery: @escaping @convention(c) (Session?, Double, Bool, Bool) -> Void,
         sessionBalloonQuery: @escaping @convention(c) (
             Session?,
             UnsafeMutablePointer<UInt64>?,
@@ -102,6 +104,7 @@ public struct VPhoneHypervisorHooks: @unchecked Sendable {
         self.sessionIsPaused = sessionIsPaused
         self.sessionSetNetLink = sessionSetNetLink
         self.sessionGetNetLink = sessionGetNetLink
+        self.sessionSetBattery = sessionSetBattery
         self.sessionBalloonQuery = sessionBalloonQuery
         self.sessionBalloonConfigure = sessionBalloonConfigure
         self.sessionGetGdbPort = sessionGetGdbPort
@@ -442,6 +445,13 @@ final class VPhoneHypervisorBackend: @unchecked Sendable {
         guard let session = activeSession else { throw BackendError.sessionDestroyed }
         let rc = hooks.sessionSetNetLink(session, up)
         guard rc == 0 else { throw BackendError.networkLinkFailed(rc) }
+    }
+
+    // MARK: - Power Source
+
+    func setBattery(charge: Double, externalPower: Bool, isCharging: Bool) {
+        guard let session = activeSession else { return }
+        hooks.sessionSetBattery(session, charge, externalPower, isCharging)
     }
 
     // MARK: - Balloon

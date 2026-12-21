@@ -861,18 +861,32 @@ class VPhoneVirtualMachine: NSObject, VZVirtualMachineDelegate {
     /// Update the synthetic battery charge and connectivity at runtime.
     /// - Parameters:
     ///   - charge: Battery percentage (0.0–100.0).
-    ///   - connectivity: 1 = charging, 2 = disconnected.
-    func setBattery(charge: Double, connectivity: Int) {
-        guard let source = batterySource else { return }
-        // Reapplying connectivity can wake the guest's always-on Lock Screen
-        // even when syncing only the charge or refreshing the menu.
-        if batteryState.charge != charge {
-            Dynamic(source).setCharge(charge)
-            batteryState.charge = charge
-        }
-        if batteryState.connectivity != connectivity {
-            Dynamic(source).setConnectivity(connectivity)
-            batteryState.connectivity = connectivity
+    ///   - connectivity: 1 = charging/external power, 2 = disconnected.
+    ///   - isCharging: Explicit charging flag when known (e.g. from host IOKit);
+    ///     defaults to charging whenever on external power below 100%.
+    func setBattery(charge: Double, connectivity: Int, isCharging: Bool? = nil) {
+        switch backend {
+        case .pv3:
+            guard let source = batterySource else { return }
+            // Reapplying connectivity can wake the guest's always-on Lock Screen
+            // even when syncing only the charge or refreshing the menu.
+            if batteryState.charge != charge {
+                Dynamic(source).setCharge(charge)
+                batteryState.charge = charge
+            }
+            if batteryState.connectivity != connectivity {
+                Dynamic(source).setConnectivity(connectivity)
+                batteryState.connectivity = connectivity
+            }
+        case .hypervisor:
+            let externalPower = connectivity == 1
+            let charging = externalPower && (isCharging ?? (charge < 100.0))
+            hypervisorBackend?.setBattery(
+                charge: charge,
+                externalPower: externalPower,
+                isCharging: charging,
+            )
+            batteryState = (charge: charge, connectivity: connectivity)
         }
     }
 

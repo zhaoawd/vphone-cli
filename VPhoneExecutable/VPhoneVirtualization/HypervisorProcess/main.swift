@@ -39,6 +39,7 @@ let hypervisorHooks = VPhoneHypervisorHooks(
     sessionIsPaused: vphone_hv_session_is_paused,
     sessionSetNetLink: vphone_hv_session_set_net_link,
     sessionGetNetLink: vphone_hv_session_get_net_link,
+    sessionSetBattery: vphone_hv_session_set_battery,
     sessionBalloonQuery: vphone_hv_session_balloon_query,
     sessionBalloonConfigure: vphone_hv_session_balloon_configure,
     sessionGetGdbPort: vphone_hv_session_get_gdb_port,

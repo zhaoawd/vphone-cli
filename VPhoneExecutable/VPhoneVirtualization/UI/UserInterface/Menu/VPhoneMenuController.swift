@@ -17,6 +17,7 @@ class VPhoneMenuController {
             updatePauseItem()
             hardwareKeyboardItem?.state = vm?.usesHardwareKeyboard == true ? .on : .off
             hardwareKeyboardItem?.isEnabled = vm != nil
+            applyCurrentBatteryState()
             if let vm, let item = hardwareKeyboardItem {
                 let count = (Dynamic(vm.virtualMachine)._keyboards.asObject as? NSArray)?.count
                 print("[keyboard] Menu checked: \(item.state == .on), active keyboards: \(count.map(String.init) ?? "unknown")")
