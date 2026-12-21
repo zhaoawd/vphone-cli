@@ -58,6 +58,15 @@ struct CustomFirmwareArm64eX1AuditTests {
         #expect(!after.needsAttention)
     }
 
+    @Test func `unlisted accessibility images retain the legacy directory owner`() throws {
+        let fixture = try Installation.Fixture()
+        defer { fixture.remove() }
+        let path = FirmwareGuestSystemPatchSet.accessibilityBundlesPath + "/Extra.axbundle/Extra"
+        try fixture.write(Installation.library(fileType: 8), at: path)
+        let report = try CustomFirmwareArm64eX1Audit.scan(root: fixture.url)
+        #expect(report.images.only?.declarations == [FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining])
+    }
+
     @Test func `incomplete and failed analysis cannot produce a clean audit`() throws {
         let fixture = try Installation.Fixture()
         defer { fixture.remove() }

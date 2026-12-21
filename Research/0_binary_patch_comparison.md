@@ -8909,3 +8909,10 @@ Checked on an M4 with iPhone17,3, iOS 26.6.2 (23G90) on cloudOS 26.4
 restaged its firmware (`system-volume-root-hash=root_hash.img4`), logged
 `authenticate_root_hash:699: disk1s1 successfully validated on-disk root hash`
 and had vphoned answering after 17 s.
+
+## 2026-12-21: Duo static inner-cutout and iOS 27.1+ standalone X1 accessibility coverage
+
+Migrated the opt-in `system-springboard-exp-inner_cutout` (`libinnercutoutfix.dylib`) and `system-accessibilitybundles-cfw-arm64e_x1_remaining` declarations, plus `FirmwarePatchSelectionCompatibility` migration for the retired directory ID `system-accessibilitybundles-cfw-arm64e_x1`, onto the single-backend 3.1+ branch (`duo-integration-20261221`).
+
+- `system-springboard-exp-inner_cutout` is manual-only (blocked in `standard` and non-iOS presets), gated to `iOSBase: .atLeast(major: 27, minor: 1)` on foldable guests, and skipped by `SystemHook` whenever `libvphonefolddisplay.dylib` is installed.
+- `system-homepopaccessibility-cfw-arm64e_x1`, `system-cibarcode-cfw-arm64e_x1`, and `system-accessibilitybundles-cfw-arm64e_x1_remaining` are widened to `iOSBase: .atLeast(major: 27, minor: 1)` and routed through `CustomFirmwareArm64eX1Installation.update`, leaving absent or ordinary `arm64e` binaries untouched (`.notApplicable`).

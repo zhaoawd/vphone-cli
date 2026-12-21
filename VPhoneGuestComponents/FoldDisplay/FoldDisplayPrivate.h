@@ -8,6 +8,7 @@
 // dylib: it links across files but stays out of the export table.
 
 #import <Foundation/Foundation.h>
+#include "FoldDisplayGeometry.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -54,10 +55,18 @@ BOOL vpSceneIsOnInnerDisplay(id scene);
 /// display, or on Main.
 id vpSpringBoardWindowScene(BOOL inner);
 void vpInstallInnerDisplayAdapter(void);
+void vpRefreshPanelOrientationLock(void);
 
 // MARK: - FoldDisplayPanel.m
 
 void vpInstallSharedPanel(void);
+BOOL vpPanelIsAlwaysOn(void);
+void vpInstallAlwaysOnWakePolicy(void);
+
+// MARK: - FoldDisplayTrace.m
+
+BOOL vpFoldTraceEnabled(void);
+void vpFoldTrace(NSString *event, void *surface, id layer, NSDictionary *fields);
 
 // MARK: - FoldDisplayStatusBar.m
 

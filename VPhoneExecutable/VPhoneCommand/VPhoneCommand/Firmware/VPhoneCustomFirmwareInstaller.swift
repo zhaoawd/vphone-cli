@@ -725,6 +725,7 @@ struct VPhoneCustomFirmwareInstaller {
         }
         if !Self.isFoldable(device) {
             notApplicableGuest.insert(FirmwareGuestSystemPatchSet.prebootFoldableVMSubtype)
+            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.innerCutout)
             notApplicableGuest.insert(FirmwareGuestSystemPatchSet.prebootFoldableProductId)
             notApplicableGuest.insert(FirmwareGuestSystemPatchSet.prebootFoldableDisplays)
             notApplicableGuest.insert(FirmwareGuestSystemPatchSet.hinge)
@@ -1782,64 +1783,65 @@ struct VPhoneCustomFirmwareInstaller {
             try requireX1Bootstrap()
         }
 
-        // UIKit loads this standalone accessibility bundle into app processes. Like
-        // CIBarcode, it must be lowered on disk; the inherited trap handler is not
-        // a reliable fallback. machO preserves the backup and re-seals the bundle.
-        if version.hasPrefix("27.1.") || version == "27.1"
-            || priorGuest.contains(FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility)
-        {
-            machO(
-                FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility,
-                path: FirmwareGuestSystemPatchSet.homePopAccessibilityExecutablePath,
-                verbs: ["patch-arm64e-x1"],
-                preserveEntitlements: true,
-                bundle: FirmwareGuestSystemPatchSet.homePopAccessibilityBundlePath,
-            )
+        // Independent standalone X1 images (HomePop, CIBarcode, the 35 accessibility
+        // plug-ins, debug libraries) and any remaining accessibility X1 bundles go
+        // through CustomFirmwareArm64eX1Installation so missing files or ordinary
+        // arm64e images on 27.1+ guests stay untouched (.notApplicable) without
+        // disturbing Apple's bundle seal.
+        let atLeast271 = VPhoneVersionRequirement.atLeast(major: 27, minor: 1).matches(VPhoneVersion(version))
+        let legacyAggregate = FirmwareGuestSystemPatchSet.arm64eX1AccessibilityBundles
+        let aggregate = FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining
+        let hadAggregate = priorGuest.contains(legacyAggregate)
+        let homePop = (identifier: FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility,
+                       path: FirmwareGuestSystemPatchSet.homePopAccessibilityExecutablePath,
+                       bundle: Optional(FirmwareGuestSystemPatchSet.homePopAccessibilityBundlePath))
+        let ciBarcode = (identifier: FirmwareGuestSystemPatchSet.arm64eX1CIBarcode,
+                         path: FirmwareGuestSystemPatchSet.ciBarcodeExecutablePath,
+                         bundle: Optional(FirmwareGuestSystemPatchSet.ciBarcodeBundlePath))
+        var independent = FirmwareGuestSystemPatchSet.arm64eX1OptionalImages
+        if atLeast271 || priorGuest.contains(homePop.identifier) {
+            independent.append(homePop)
         }
-
-        // CIBarcode is a standalone Core Image plug-in, outside the shared cache.
-        // Lower it ahead of time rather than relying on an application's inherited
-        // exception handler to translate these instructions at runtime.
-        // The normal Mach-O path keeps a pristine backup and re-seals the bundle;
-        // deselecting the declaration restores it on the next environment update.
-        if version.hasPrefix("27.1.") || version == "27.1"
-            || priorGuest.contains(FirmwareGuestSystemPatchSet.arm64eX1CIBarcode)
-        {
-            machO(
-                FirmwareGuestSystemPatchSet.arm64eX1CIBarcode,
-                path: FirmwareGuestSystemPatchSet.ciBarcodeExecutablePath,
-                verbs: ["patch-arm64e-x1"],
-                preserveEntitlements: true,
-                bundle: FirmwareGuestSystemPatchSet.ciBarcodeBundlePath,
-            )
+        if atLeast271 || priorGuest.contains(ciBarcode.identifier) {
+            independent.append(ciBarcode)
         }
-
-        // Debuggers and app crash reporters can receive standalone debug and
-        // accessibility images' X1 faults before the inherited translator.
-        // Inspect the actual image after cryptex installation; older arm64e
-        // libraries must not be backed up or re-signed.
-        for image in FirmwareGuestSystemPatchSet.arm64eX1OptionalImages {
-            let enabled = !nativeX1 && (plan == nil ? guestDevice.family == .iPhone : on(image.identifier))
+        let independentPaths = Set(independent.map(\.path))
+        var images = independent
+        if atLeast271 || hadAggregate || priorGuest.contains(aggregate) {
+            images += try accessibilityX1Executables(system: system)
+                .filter { !independentPaths.contains($0.executable) }
+                .map { (identifier: aggregate, path: $0.executable, bundle: Optional($0.bundle)) }
+        }
+        var residualCount = 0
+        for image in images {
+            let legacyOwned = hadAggregate && image.path.hasPrefix(FirmwareGuestSystemPatchSet.accessibilityBundlesPath + "/")
+            let enabled = !nativeX1 && (image.identifier == aggregate ? on(aggregate)
+                : (plan == nil ? guestDevice.family == .iPhone : on(image.identifier)))
             do {
                 let outcome = try CustomFirmwareArm64eX1Installation.update(
-                    system: system,
-                    identifier: image.identifier, path: image.path, bundle: image.bundle,
-                    enabled: enabled, priorApplied: priorGuest.contains(image.identifier),
+                    system: system, identifier: image.identifier, path: image.path, bundle: image.bundle,
+                    enabled: enabled, priorApplied: priorGuest.contains(image.identifier) || legacyOwned,
                     sealBundle: { try sealGuestBundle(system: system, bundle: $0, preserveEntitlements: true) },
                 )
                 switch outcome {
-                case .applied, .notRevertible: live.insert(image.identifier)
+                case .applied: live.insert(image.identifier)
+                case .notRevertible:
+                    live.insert(image.identifier)
+                    if legacyOwned { live.insert(legacyAggregate) }
                 case .notApplicable: notApplicable.insert(image.identifier)
                 case .inactive: break
                 }
+                if image.identifier == aggregate { residualCount += 1 }
             } catch let error as CustomFirmwareArm64eX1Installation.RollbackFailure {
                 throw error
             } catch {
                 failures.append(image.identifier)
                 print("  [!] \(image.identifier): patch step failed, left in its prior state: \(error)")
                 if priorGuest.contains(image.identifier) { live.insert(image.identifier) }
+                if legacyOwned { live.insert(aggregate) }
             }
         }
+        if residualCount == 0, !live.contains(aggregate) { notApplicable.insert(aggregate) }
 
         // 0. A cache whose span alone overruns the guest kernel's shared region
         //    maps at no slide, and the guest panics on first boot. Refuse before
@@ -2210,6 +2212,7 @@ struct VPhoneCustomFirmwareInstaller {
         for (identifier, library) in [
             (FirmwareGuestSystemPatchSet.followUpGroups, "libprefsfix.dylib"),
             (FirmwareGuestSystemPatchSet.signInSheets, "libsigninfix.dylib"),
+            (FirmwareGuestSystemPatchSet.innerCutout, "libinnercutoutfix.dylib"),
             (FirmwareGuestSystemPatchSet.gyroscope, "libvphonegyro.dylib"),
             (FirmwareGuestSystemPatchSet.accelerometer, "libvphoneaccelerometer.dylib"),
             (FirmwareGuestSystemPatchSet.attitude, "libvphoneattitude.dylib"),
@@ -2229,6 +2232,7 @@ struct VPhoneCustomFirmwareInstaller {
                 let foldOnly = identifier == FirmwareGuestSystemPatchSet.hinge
                     || identifier == FirmwareGuestSystemPatchSet.foldGuard
                     || identifier == FirmwareGuestSystemPatchSet.foldDisplay
+                    || identifier == FirmwareGuestSystemPatchSet.innerCutout
                 let wanted = on(identifier)
                     && (!foldOnly || Self.isFoldable(guestDevice))
                 if wanted {
@@ -5388,6 +5392,39 @@ struct VPhoneCustomFirmwareInstaller {
         }
         print("  [+] \(identifier): restored standalone and cached dyld")
         return false
+    }
+
+    /// The accessibility bundles whose executable is on the system volume and
+    /// is arm64e.x1 (cpusubtype 12), or keeps a backup from an earlier run.
+    /// A bundle with no executable here has its code in the shared cache.
+    private func accessibilityX1Executables(system: VPhoneConfinedDirectory) throws -> [(bundle: String, executable: String)] {
+        let root = FirmwareGuestSystemPatchSet.accessibilityBundlesPath
+        guard try system.isDirectory(root) else { return [] }
+        var found: [(bundle: String, executable: String)] = []
+        for name in try system.directory(root).entries().sorted() {
+            let bundle = root + "/" + name
+            guard try system.isDirectory(bundle),
+                  let info = try? system.readData(bundle + "/Info.plist"),
+                  let plist = (try? PropertyListSerialization.propertyList(from: info, format: nil)) as? [String: Any],
+                  let executableName = plist["CFBundleExecutable"] as? String,
+                  !executableName.isEmpty, !executableName.contains("/")
+            else { continue }
+            let executable = bundle + "/" + executableName
+            guard try system.isRegularFile(executable) else { continue }
+            if try system.exists(executable + ".bak") || CustomFirmwareArm64eX1Audit.needsInspection(try system.readData(executable)) {
+                found.append((bundle, executable))
+            }
+        }
+        return found
+    }
+
+    /// A thin 64-bit arm64e Mach-O whose subtype is X1.
+    static func isArm64eX1(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        func word(_ offset: Int) -> UInt32 {
+            data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+        }
+        return word(0) == 0xFEED_FACF && word(4) == 0x0100_000C && word(8) & 0x00FF_FFFF == 12
     }
 
     /// Re-seal a code-signed bundle on the mounted guest system volume.

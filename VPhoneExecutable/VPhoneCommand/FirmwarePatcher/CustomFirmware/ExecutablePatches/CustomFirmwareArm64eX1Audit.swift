@@ -65,13 +65,16 @@ public enum CustomFirmwareArm64eX1Audit {
             // pread leaves the verified descriptor at its start. Do not reopen
             // the path or follow a link between discovery and analysis.
             var data = try FileHandle(fileDescriptor: file.descriptor, closeOnDealloc: false).readToEnd() ?? Data()
-            let ids = declarations.compactMap { declaration -> String? in
+            let exactIDs = declarations.compactMap { declaration -> String? in
                 switch declaration.target {
                 case let .guestExecutable(target), let .guestFile(target):
                     target == "/" + path ? declaration.identifier : nil
                 default: nil
                 }
             }.sorted()
+            let aggregate = FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining
+            let ids = exactIDs.isEmpty && path.hasPrefix(FirmwareGuestSystemPatchSet.accessibilityBundlesPath + "/")
+                ? declarations.filter { $0.identifier == aggregate }.map(\.identifier) : exactIDs
             let size = data.count
             do {
                 guard try containsX1(data, types: types) else { return }
@@ -122,6 +125,10 @@ public enum CustomFirmwareArm64eX1Audit {
         return report
     }
 
+    public static func needsInspection(_ data: Data) throws -> Bool {
+        try containsX1(data, types: [2, 6, 8])
+    }
+
     private static func isX1(_ data: Data, at offset: Int) -> Bool {
         data.count >= 32 && offset >= 0 && offset <= data.count - 32
             && data.loadLE(UInt32.self, at: offset) == 0xFEED_FACF
@@ -131,7 +138,7 @@ public enum CustomFirmwareArm64eX1Audit {
 
     /// Cheap architecture/type selection only. The production converter still
     /// validates universal ranges, overlaps and architecture/header agreement.
-    private static func containsX1(_ data: Data, types: Set<UInt32>) throws -> Bool {
+    static func containsX1(_ data: Data, types: Set<UInt32>) throws -> Bool {
         guard data.count >= 32 else { throw PatcherError.invalidFormat("truncated Mach-O") }
         let magic = data.loadLE(UInt32.self, at: 0)
         if magic == 0xFEED_FACF {

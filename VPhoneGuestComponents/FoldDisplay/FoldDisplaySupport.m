@@ -17,14 +17,11 @@ void vpFoldDisplayLog(NSString *line) {
     // backboardd runs as root while SpringBoard runs as mobile; keep the log
     // world-writable so root creation never silences SpringBoard.
     fchmod(fd, 0666);
-    time_t now = time(NULL);
-    struct tm local = {0};
-    localtime_r(&now, &local);
-    char stamp[16];
-    snprintf(stamp, sizeof(stamp), "%02d:%02d:%02d", local.tm_hour, local.tm_min, local.tm_sec);
+    // Epoch seconds to the millisecond so fold events within one second align
+    // cleanly with recordings.
     const char *bytes = line.UTF8String;
     if (bytes)
-        dprintf(fd, "%s %s\n", stamp, bytes);
+        dprintf(fd, "%.3f %s\n", NSDate.date.timeIntervalSince1970, bytes);
     close(fd);
 }
 

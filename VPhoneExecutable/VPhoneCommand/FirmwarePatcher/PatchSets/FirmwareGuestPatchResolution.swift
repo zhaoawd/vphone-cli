@@ -305,7 +305,7 @@ public enum FirmwareGuestPatchResolution {
         blocked: Set<String>,
         allowed: Set<String>,
     ) -> Set<String>? {
-        guard let resolved = try? VPhonePatchPlan.resolve(
+        guard let resolved = try? FirmwarePatchSetCatalog.resolve(
             preset: preset,
             patchSets: FirmwarePatchSetCatalog.bundled,
             iOSBase: VPhoneVersion(iOSBaseVersion),

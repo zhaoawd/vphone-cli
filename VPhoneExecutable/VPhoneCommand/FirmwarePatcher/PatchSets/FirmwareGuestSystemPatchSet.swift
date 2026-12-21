@@ -73,6 +73,7 @@ public enum FirmwareGuestSystemPatchSet {
     public static let cellular = "system-apps-cfw-cellular"
     public static let followUpGroups = "system-preferences-cfw-followup_groups"
     public static let signInSheets = "system-apps-cfw-signin_sheets"
+    public static let innerCutout = "system-springboard-exp-inner_cutout"
     public static let videoDecoderFlow = "system-videocodecd-cfw-pv_decoder_flow"
     public static let videoDecoderFlowMarker = "/usr/lib/vphone-video-decoder"
     public static let arm64eX1DyldBootstrap = "system-dyld-boot-arm64e_x1_bootstrap"
@@ -90,6 +91,10 @@ public enum FirmwareGuestSystemPatchSet {
         homePopAccessibilityBundlePath + "/SpringBoardHomePopAccessibility"
     public static let ciBarcodeBundlePath = "System/Library/CoreImage/CIBarcode.cifilter"
     public static let ciBarcodeExecutablePath = ciBarcodeBundlePath + "/CIBarcode"
+    public static let arm64eX1AccessibilityRemaining = "system-accessibilitybundles-cfw-arm64e_x1_remaining"
+    /// Retired directory identifier, retained only for migration of existing records.
+    public static let arm64eX1AccessibilityBundles = "system-accessibilitybundles-cfw-arm64e_x1"
+    public static let accessibilityBundlesPath = "System/Library/AccessibilityBundles"
 
     /// Standalone debugger libraries and their dependencies, outside the shared
     /// cache. Select by the installed binary's X1 instructions, not its OS label.
@@ -183,6 +188,7 @@ public enum FirmwareGuestSystemPatchSet {
         arm64eX1MountBootstrap,
         arm64eX1CIBarcode,
         arm64eX1HomePopAccessibility,
+        arm64eX1AccessibilityRemaining,
     ] + arm64eX1OptionalImages.map(\.identifier))
 
     public static let paravirtGPUIndexOffset = "system-paravirt_gpu-cfw-heap_index_offset"
@@ -864,7 +870,7 @@ public enum FirmwareGuestSystemPatchSet {
                 Its X1 instructions are outside the shared cache and can fault in app processes.
                 """,
                 target: .guestExecutable(path: "/" + homePopAccessibilityExecutablePath),
-                applicability: VPhonePatchApplicability(iOSBase: .release(major: 27, minor: 1)),
+                applicability: VPhonePatchApplicability(iOSBase: .atLeast(major: 27, minor: 1)),
             ),
             VPhonePatchDeclaration(
                 identifier: arm64eX1CIBarcode,
@@ -875,7 +881,18 @@ public enum FirmwareGuestSystemPatchSet {
                 its remaining X1 instruction faults.
                 """,
                 target: .guestExecutable(path: "/" + ciBarcodeExecutablePath),
-                applicability: VPhonePatchApplicability(iOSBase: .release(major: 27, minor: 1)),
+                applicability: VPhonePatchApplicability(iOSBase: .atLeast(major: 27, minor: 1)),
+            ),
+            VPhonePatchDeclaration(
+                identifier: arm64eX1AccessibilityRemaining,
+                title: "ARM64E_X1 remaining accessibility bundles",
+                summary: """
+                Lowers standalone accessibility executables outside the independent inventory, \
+                preserving directory coverage on iOS 27.1 and later. Uses each image's pristine \
+                backup for complete conversion and restores it when deselected.
+                """,
+                target: .guestExecutable(path: "/" + accessibilityBundlesPath),
+                applicability: VPhonePatchApplicability(iOSBase: .atLeast(major: 27, minor: 1)),
             ),
 
             VPhonePatchDeclaration(
@@ -1150,6 +1167,23 @@ public enum FirmwareGuestSystemPatchSet {
                 title: "Suppress sign-in sheets",
                 summary: "Installs libsigninfix.dylib, loaded by SystemHook into every app. Drops Apple Account, iCloud, Game Center and Media & Purchases sign-in sheets; account daemons are untouched. Removing the library restores the sheets on the next app launch.",
                 target: .guestFile(path: "/usr/lib/libsigninfix.dylib"),
+            ),
+
+            // MARK: Static foldable inner screen
+
+            VPhonePatchDeclaration(
+                identifier: innerCutout,
+                title: "Duo inner-screen UI compatibility (experimental)",
+                summary: """
+                Installs libinnercutoutfix.dylib for an iPhone Duo booted statically at \
+                2007x2853. For the measured main-screen island shape only, reports the \
+                simulator's 37 pt cutout so SpringBoard selects the inner-screen status \
+                bar provider and touches reach apps. This is a simulator reference value, \
+                not a calibrated camera position. SystemHook skips it while the fold \
+                display is installed. Foldable guests only.
+                """,
+                target: .guestFile(path: "/usr/lib/libinnercutoutfix.dylib"),
+                applicability: VPhonePatchApplicability(iOSBase: .atLeast(major: 27, minor: 1)),
             ),
 
             VPhonePatchDeclaration(

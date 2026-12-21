@@ -226,6 +226,7 @@ guest_compatibility_library="$(/usr/bin/xcrun swift-stdlib-tool --print \
 /bin/cp "$guest_products/devicename/libdevicename.dylib" "$guest/libdevicename.dylib"
 /bin/cp "$guest_products/prefsfix/libprefsfix.dylib" "$guest/libprefsfix.dylib"
 /bin/cp "$guest_products/signinfix/libsigninfix.dylib" "$guest/libsigninfix.dylib"
+/bin/cp "$guest_products/innercutoutfix/libinnercutoutfix.dylib" "$guest/libinnercutoutfix.dylib"
 /bin/cp "$guest_products/ios17desktop/libvphoneios17desktop.dylib" "$guest/libvphoneios17desktop.dylib"
 /bin/cp "$guest_products/ios16migration/libvphoneios16migration.dylib" "$guest/libvphoneios16migration.dylib"
 /bin/cp "$guest_products/ios16desktop/libvphoneios16desktop.dylib" "$guest/libvphoneios16desktop.dylib"

@@ -587,8 +587,9 @@ struct VPhoneFirmwareSetPatchesCommand: ParsableCommand {
                 "No patch declares \(unknown.joined(separator: ", ")). Run `fw patches` for the identifiers.",
             )
         }
+        let overrides = FirmwarePatchSetCatalog.migratedOverrides(blocked: Set(block), allowed: Set(allow))
         let uncarried = VPhonePatchScope.uncarriedPatchMessages(
-            ids: Set(block + allow).sorted(),
+            ids: overrides.blocked.union(overrides.allowed).sorted(),
             in: FirmwarePatchSetCatalog.bundled,
             preset: resolved,
             presets: FirmwarePatchSetCatalog.builtInPresets,
@@ -603,8 +604,14 @@ struct VPhoneFirmwareSetPatchesCommand: ParsableCommand {
 
         // Only differences reach the plist, whatever the caller passed.
         let included = VPhonePatchCatalogReport.patchesInPreset(resolved)
-        selection.blockedPatches = Set(block).intersection(included).sorted()
-        selection.allowedPatches = Set(allow).subtracting(included).sorted()
+        let desired = FirmwarePatchSetCatalog.currentSelection(resolved.selection)
+            .allowing(overrides.allowed).blocking(overrides.blocked)
+        let presetSets = Set(resolved.patchSets.map(\.identifier))
+        let selectable = Set(FirmwarePatchSetCatalog.bundled.filter { presetSets.contains($0.identifier) }
+            .flatMap { $0.patches.map(\.identifier) })
+        let active = selectable.filter { desired.includes($0) }
+        selection.blockedPatches = included.subtracting(active).sorted()
+        selection.allowedPatches = active.subtracting(included).sorted()
 
         let essential = Set(declarations.filter(\.bootEssential).map(\.identifier))
         let essentialOff = Set(selection.blockedPatches).intersection(essential).sorted()
@@ -744,7 +751,7 @@ struct VPhoneFirmwareExportPresetCommand: ParsableCommand {
         exported.identifier = identifier
         exported.title = "\(original.title), modified"
         // As VPhonePatchPlan.resolve composes a VM's overrides.
-        exported.selection = original.selection.allowing(allowed).blocking(blocked)
+        exported.selection = FirmwarePatchSetCatalog.currentSelection(original.selection, blocked: blocked, allowed: allowed)
         try exported.encodedPlist().write(to: url, options: .atomic)
         print("[fw export-preset] wrote \(identifier) to \(url.path) (from \(original.identifier), \(blocked.count) off, \(allowed.count) on)")
     }

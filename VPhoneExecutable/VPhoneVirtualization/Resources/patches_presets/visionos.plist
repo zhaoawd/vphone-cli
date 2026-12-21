@@ -187,6 +187,8 @@
 			<string>system-homepod-exp-top_cap</string>
 			<string>system-homepod-exp-welcome</string>
 			<string>system-homepopaccessibility-cfw-arm64e_x1</string>
+			<string>system-accessibilitybundles-cfw-arm64e_x1_remaining</string>
+			<string>system-springboard-exp-inner_cutout</string>
 			<string>system-accessibilitysettingspopaccessibility-cfw-arm64e_x1</string>
 			<string>system-accessibilityuiservicepopaccessibility-cfw-arm64e_x1</string>
 			<string>system-accessibilityutilitiespopaccessibility-cfw-arm64e_x1</string>

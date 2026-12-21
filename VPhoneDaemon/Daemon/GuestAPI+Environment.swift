@@ -23,6 +23,7 @@ extension GuestAPI {
         "libdevicename.dylib",
         "libprefsfix.dylib",
         "libsigninfix.dylib", "libvphoneios17desktop.dylib", "libvphoneios16migration.dylib", "libvphoneios16desktop.dylib",
+        "libinnercutoutfix.dylib",
         "libvphonefolddisplay.dylib",
         "libvphonefoldguard.dylib",
         "libvphonehinge.dylib",
@@ -37,6 +38,7 @@ extension GuestAPI {
     static let environmentSelectedLibraries: Set = [
         "libvphonevideodecode.dylib",
         "libprefsfix.dylib", "libsigninfix.dylib", "libvphoneios17desktop.dylib", "libvphoneios16migration.dylib", "libvphoneios16desktop.dylib",
+        "libinnercutoutfix.dylib",
         "libvphonegyro.dylib", "libvphoneaccelerometer.dylib", "libvphoneattitude.dylib",
         "libvphonecellular.dylib",
         "libvphonememorywarning.dylib",

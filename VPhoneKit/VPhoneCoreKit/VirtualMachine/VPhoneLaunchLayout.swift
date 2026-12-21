@@ -188,18 +188,36 @@ public enum VPhoneGuestProcesses {
     /// after resolving symbolic links on both sides.
     public static func virtualMachinePIDs(config: URL) -> [Int32] {
         let target = config.resolvingSymlinksInPath().standardizedFileURL.path
-        return allPIDs().filter { pid in
-            guard pid != getpid(), let arguments = arguments(of: pid) else { return false }
-            return runsMachine(arguments, configPath: target)
+        return allRunningVirtualMachines().compactMap { entry in
+            entry.configPath == target ? entry.pid : nil
+        }
+    }
+
+    /// Every other `vphone-vm` or `vphone-hv` of this user along with its
+    /// standardized `--config` path.
+    static func allRunningVirtualMachines() -> [(pid: Int32, configPath: String)] {
+        let selfPID = getpid()
+        return allPIDs().compactMap { pid in
+            guard pid != selfPID,
+                  let arguments = arguments(of: pid),
+                  let configPath = configPath(in: arguments)
+            else { return nil }
+            return (pid: pid, configPath: configPath)
         }
     }
 
     /// Whether an argument vector is a `vphone-vm` or `vphone-hv` started with
     /// `--config` at `configPath` (already resolved and standardized).
-    static func runsMachine(_ arguments: [String], configPath: String) -> Bool {
-        guard let executable = arguments.first else { return false }
-        let name = (executable as NSString).lastPathComponent
-        guard name == "vphone-vm" || name == "vphone-hv" else { return false }
+    static func runsMachine(_ arguments: [String], configPath targetPath: String) -> Bool {
+        configPath(in: arguments) == targetPath
+    }
+
+    /// Standardized `--config` path from a `vphone-vm` or `vphone-hv` argument
+    /// vector, or nil if the process is neither or has no `--config`.
+    static func configPath(in arguments: [String]) -> String? {
+        guard let executable = arguments.first,
+              ["vphone-vm", "vphone-hv"].contains((executable as NSString).lastPathComponent)
+        else { return nil }
         for (index, argument) in arguments.enumerated().dropFirst() {
             let value: String
             if argument == "--config", index + 1 < arguments.count {
@@ -209,10 +227,9 @@ public enum VPhoneGuestProcesses {
             } else {
                 continue
             }
-            let path = URL(fileURLWithPath: value).resolvingSymlinksInPath().standardizedFileURL.path
-            return path == configPath
+            return URL(fileURLWithPath: value).resolvingSymlinksInPath().standardizedFileURL.path
         }
-        return false
+        return nil
     }
 
     /// The argument vector in a `KERN_PROCARGS2` buffer: a 32-bit `argc`,

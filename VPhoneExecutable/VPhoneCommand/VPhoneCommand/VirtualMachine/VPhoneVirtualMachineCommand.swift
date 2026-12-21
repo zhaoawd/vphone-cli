@@ -1,4 +1,5 @@
 import ArgumentParser
+import FirmwarePatcher
 import Foundation
 import VPhoneCoreKit
 
@@ -175,6 +176,7 @@ struct VPhoneVirtualMachineInfoCommand: ParsableCommand {
             print("location: \(report.syncsHostLocation ? "on" : "off")")
             print("developer tunnel: \(report.holdsDeveloperTunnel ? "on" : "off")")
             print("hardware bluetooth: \(report.usesHardwareBluetooth ? "on" : "off")\(report.capturesBluetooth ? ", capture" : "")")
+            print("display: \(VPhoneDisplayOption.describe(bundle))")
             if let snapshots = try? VPhoneMachineSnapshots.list(of: bundle), !snapshots.isEmpty {
                 print("snapshots: \(snapshots.count)")
             }
@@ -263,6 +265,12 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
         by running /usr/bin/devicectl against it, so Xcode and Instruments list the guest as \
         online instead of offline. Applies from the next start; in a VM window, Diagnostics > \
         Keep Developer Tunnel Open changes it at once.
+
+        --display fold (the default) boots a foldable guest (iPhone Duo) on its cover, 1398x2034 at \
+        460 ppi, for system-springboard-cfw-fold_display to show the inner display on it while \
+        open and switch between them with display.posture. --display outer and --display inner boot \
+        that one display statically instead, from the next start. At the static inner size touches reach \
+        apps only with system-springboard-exp-inner_cutout live and the fold display off.
         """,
     )
 
@@ -297,6 +305,8 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
     var syncHostLocation: String?
     @Option(name: .long, help: "Hold the guest's CoreDevice tunnel open for Xcode and Instruments: on | off (default)")
     var developerTunnel: String?
+    @Option(name: .long, help: VPhoneDisplayOption.help)
+    var display: String?
     @Option(name: .long, help: "Redirect tunnel-mode guest TCP through a SOCKS5 proxy: socks5://user:pass@host:port")
     var intercept: String?
     @Flag(name: .long, help: "Stop redirecting guest TCP through a proxy")
@@ -358,10 +368,14 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
                 throw ValidationError(error.description)
             }
         }
+        // Validate display arguments before updateConfig writes any other edit.
+        if let display {
+            _ = try VPhoneDisplayOption.selection(display, for: priorManifest.guestDevice)
+        }
         let unlocks = try unlockAtStartup.map { try Self.parseSwitch($0, option: "--unlock-at-startup") }
         let syncsLocation = try syncHostLocation.map { try Self.parseSwitch($0, option: "--sync-host-location") }
         let holdsTunnel = try developerTunnel.map { try Self.parseSwitch($0, option: "--developer-tunnel") }
-        let updated = try VPhoneBundleOperations.updateConfig(
+        var current = try VPhoneBundleOperations.updateConfig(
             bundleNamed: name,
             in: lib.library,
             cpuCount: cpu,
@@ -374,6 +388,14 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
             hardwareBluetooth: bluetooth.hardware,
             bluetoothCapture: bluetooth.capture,
         )
+        if let display {
+            current = try VPhoneDisplayOption.apply(display, to: current)
+            print("display: \(VPhoneDisplayOption.describe(current)), from the next start")
+            if let warning = VPhoneDisplayOption.warning(for: display, bundle: current) {
+                print(warning)
+            }
+        }
+        let updated = current
         let m = updated.manifest
         // Leaving tunnel mode dropped a prior intercept rather than failing.
         if interceptResult.proxyingDisabled {
@@ -583,6 +605,82 @@ struct VPhoneVirtualMachineDeleteCommand: ParsableCommand {
             let size = VPhoneSystemTrim.formatBytes(VPhoneMachineTemplates.allocatedBytes(of: template.url))
             print("note: template \(template.identifier) (~\(size)) is no longer used by any machine; "
                 + "remove it with `vphone-cli vm template delete \(template.identifier)`")
+        }
+    }
+}
+
+// MARK: - --display
+
+/// `--display` of `vm config`: how a foldable guest's one paravirtual display
+/// boots. `fold` (the default) boots it as the cover, onto which the fold
+/// display shows the inner display while open; `outer` and `inner` boot that
+/// one display statically, recorded as `VPhoneFoldableDisplayChoice`.
+enum VPhoneDisplayOption {
+    static let help: ArgumentHelp = "Display a foldable guest boots: fold | outer | inner (from the next start)"
+
+    /// Apply `argument` to this VM: its screen in config.plist and the static
+    /// choice beside it.
+    static func apply(_ argument: String, to bundle: VPhoneBundle) throws -> VPhoneBundle {
+        let (choice, screen) = try selection(argument, for: bundle.manifest.guestDevice)
+        let updated = try VPhoneBundleOperations.setScreen(screen, in: bundle)
+        try VPhoneFoldableDisplayChoice.write(choice, in: bundle.url)
+        return updated
+    }
+
+    static func selection(
+        _ argument: String,
+        for device: VPhoneGuestDevice,
+    ) throws -> (VPhoneFoldableDisplayChoice?, VPhoneVirtualMachineManifest.ScreenConfig) {
+        guard let inner = device.innerScreen else {
+            throw ValidationError("--display: \(device.productName) has one display")
+        }
+        let choice: VPhoneFoldableDisplayChoice?
+        let screen: VPhoneVirtualMachineManifest.ScreenConfig
+        switch argument.lowercased() {
+        case "fold": (choice, screen) = (nil, device.screen)
+        case "outer": (choice, screen) = (.outer, device.screen)
+        case "inner": (choice, screen) = (.inner, inner)
+        default: throw ValidationError("--display must be fold, outer or inner")
+        }
+        return (choice, screen)
+    }
+
+    /// `fold 1398x2034 @460 ppi` or `inner …`, for listings; `custom` for a
+    /// static choice whose screen matches neither display.
+    static func describe(_ bundle: VPhoneBundle) -> String {
+        let screen = bundle.manifest.screenConfig
+        let size = "\(screen.width)x\(screen.height) @\(screen.pixelsPerInch) ppi"
+        let device = VPhoneGuestDevice.named(bundle.manifest.guestProductType) ?? .default
+        guard let inner = device.innerScreen else { return size }
+        guard VPhoneFoldableDisplayChoice.read(in: bundle.url) != nil else { return "fold \(size)" }
+        let name = screen == inner ? "inner" : screen == device.screen ? "outer" : "custom"
+        return "\(name) \(size)"
+    }
+
+    /// What the guest's live patches lack for `argument`, or nil. The fold
+    /// needs the fold display; a static inner screen needs the inner cutout
+    /// patch, and SystemHook skips that patch while the fold display is
+    /// installed.
+    static func warning(for argument: String, bundle: VPhoneBundle) -> String? {
+        let live = VPhonePatchPresetStore.receipt(forVM: bundle.url)?.parts["Guest"]?.patches ?? []
+        let fold = FirmwareGuestSystemPatchSet.foldDisplay
+        let cutout = FirmwareGuestSystemPatchSet.innerCutout
+        let update = "then run `vphone-cli cfw update-environment` with the machine off."
+        switch argument.lowercased() {
+        case "fold" where !live.contains(fold):
+            return "[!] \(fold) is not live in this guest: the inner display is not composited. " +
+                "Select it with `fw set-patches --allow \(fold)`, " + update
+        case "outer" where live.contains(fold):
+            return "[!] \(fold) is live in this guest, so the guest can still fold to its inner display. " +
+                "For a static outer display, turn it off with `fw set-patches --block \(fold)`, " + update
+        case "inner" where live.contains(fold):
+            return "[!] \(fold) is live in this guest, so SystemHook does not load \(cutout). " +
+                "Turn it off with `fw set-patches --block \(fold) --allow \(cutout)`, " + update
+        case "inner" where !live.contains(cutout):
+            return "[!] \(cutout) is not live in this guest: at the inner size touches do not reach " +
+                "the Home screen or apps. Select it with `fw set-patches --allow \(cutout)`, " + update
+        default:
+            return nil
         }
     }
 }

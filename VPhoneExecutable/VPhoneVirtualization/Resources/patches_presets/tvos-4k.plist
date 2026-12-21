@@ -88,6 +88,7 @@
 			<string>system-homepod-exp-setup_bypass</string>
 			<string>system-homepod-exp-airplay_vm</string>
 			<string>system-homepod-exp-welcome</string>
+			<string>system-springboard-exp-inner_cutout</string>
 			<string>system-homepod-exp-siri_speech</string>
 			<string>system-homepod-exp-ota_userland</string>
 			<string>system-homepod-exp-sound_glow</string>
@@ -137,6 +138,7 @@
 			<string>dyld-cfw-arm64e_x1_cache</string>
 			<string>system-cibarcode-cfw-arm64e_x1</string>
 			<string>system-homepopaccessibility-cfw-arm64e_x1</string>
+			<string>system-accessibilitybundles-cfw-arm64e_x1_remaining</string>
 			<string>system-accessibilitysettingspopaccessibility-cfw-arm64e_x1</string>
 			<string>system-accessibilityuiservicepopaccessibility-cfw-arm64e_x1</string>
 			<string>system-accessibilityutilitiespopaccessibility-cfw-arm64e_x1</string>

@@ -26,6 +26,8 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
     var detach = false
     @Option(parsing: .unconditional, help: "With --detach: seconds to wait for vphoned (default 300)")
     var timeout: Int?
+    @Flag(name: .customLong("inherited-launch-lock"), help: .hidden)
+    var inheritedLaunchLock = false
 
     func validate() throws {
         if dfu, bluetoothSerial != nil {
@@ -49,7 +51,6 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
     private var timeoutSeconds: Int { timeout ?? 300 }
 
     func run() throws {
-        if detach { return try runDetached() }
         let v = VPhoneVerbosity(count: verboseCount)
         if name == nil {
             let scan = try lib.library.scan()
@@ -60,6 +61,13 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
         let bundle = try lib.library.bundle(named: name)
         try VPhoneMachineTemplates.requireBootable(bundleURL: bundle.url)
+        let launchLock: VPhoneMachineLaunchLock
+        do {
+            launchLock = try VPhoneMachineLaunchLock(directory: bundle.url, inherited: inheritedLaunchLock)
+        } catch let error as POSIXError where error.code == .EWOULDBLOCK {
+            throw fail("\(bundle.name): another launch is already in progress.")
+        }
+        if detach { return try runDetached(bundle, lock: launchLock) }
         if !dfu { VPhonePatchPresetStore.warnOnBluetoothMismatch(bundle) }
         defer {
             do { try VPhoneHostFilePermissions.makeAccessible(at: bundle.url) }
@@ -77,6 +85,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
             FileHandle.standardError.write(Data("error: \(error)\n".utf8))
             throw ExitCode(1)
         }
+        try checkHostLimits(for: bundle)
         if !dfu {
             // A system the restore installed customised (`minimal`) is sealed and
             // boots on a stock AMFI: a vphoned the host pushed would never run,
@@ -114,7 +123,20 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
             do { try VPhoneShaderCache.checkpoint(machineDirectory: bundle.url) }
             catch { fputs("warning: could not save shader cache: \(error)\n", stderr) }
         }
-        throw try ExitCode(launcher.run(args, cwd: bundle.url))
+        throw try withExtendedLifetime(launchLock) {
+            try ExitCode(launcher.run(args, cwd: bundle.url))
+        }
+    }
+
+    private func checkHostLimits(for bundle: VPhoneBundle) throws {
+        do {
+            _ = try VPhoneHostAdmission.preflightCheck(
+                configURL: bundle.configURL,
+                requestedMemoryBytes: bundle.manifest.memorySize,
+            )
+        } catch let error as VPhoneHostLimitsError {
+            throw fail("error: \(error.localizedDescription)")
+        }
     }
 
     private func fail(_ message: String) -> ExitCode {
@@ -124,9 +146,8 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
 
     /// Re-runs this command as a detached child that logs to Launchpad's
     /// console log, then waits for vphoned to answer.
-    private func runDetached() throws {
-        let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
-        let bundle = try lib.library.bundle(named: name)
+    private func runDetached(_ bundle: VPhoneBundle, lock: VPhoneMachineLaunchLock) throws {
+        let name = bundle.name
         let log = VPhoneMachineConsoleLog.url(
             libraryRoot: VPhoneMachineConsoleLog.canonical(lib.library.root),
             name: name,
@@ -138,15 +159,19 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         do { try VPhoneBundleActivity.requireStopped(bundle, waitingForReaders: VPhoneBundleActivity.readerWait) } catch let error as VPhoneBundleActivityError {
             throw fail("\(error)")
         }
+        try checkHostLimits(for: bundle)
 
-        var arguments = ["vm", "launch", name]
-        if let root = lib.libraryRoot { arguments += ["-l", root] }
+        var arguments = ["vm", "launch"]
+        if !name.hasPrefix("-") { arguments.append(name) }
+        arguments.append("--inherited-launch-lock")
+        if lib.libraryRoot != nil { arguments += ["-l", lib.library.root.standardizedFileURL.path] }
         if headless { arguments.append("--headless") }
         if let apiListen { arguments += ["--api-listen", apiListen] }
         if let bluetoothSerial { arguments += ["--bluetooth-serial", bluetoothSerial] }
         if let kernelDebugPort { arguments += ["--kernel-debug-port", String(kernelDebugPort)] }
         if let projectRoot { arguments += ["-p", projectRoot] }
         arguments += Array(repeating: "-v", count: verboseCount)
+        if name.hasPrefix("-") { arguments += ["--", name] }
 
         let pid: pid_t
         do {
@@ -159,6 +184,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
                 arguments: arguments,
                 logFile: log,
                 disclaim: false,
+                launchLock: lock,
             )
         } catch {
             let reason = (error as? VPhoneDetachedProcess.SpawnError)?.description ?? "\(error.localizedDescription) (\(log.path))"
@@ -173,7 +199,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         let outcome = VPhoneGuestWait.run(
             budget: .seconds(timeoutSeconds),
             pollInterval: 1,
-            ping: { VPhoneControlSocket.pingAny(in: bundle.url) },
+            pingWithin: { VPhoneControlSocket.pingAny(in: bundle.url, within: $0) },
             exited: {
                 if status == nil { status = VPhoneDetachedProcess.exitStatus(pid: pid) }
                 return status != nil
@@ -182,7 +208,8 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
             cancelled: { false },
             progress: { _ in },
         )
-        let stop = "stop it with `vphone-cli vm stop \(name)`"
+        let stopCommand = VPhoneShellCommand.stopMachine(name, in: lib.libraryRoot == nil ? nil : lib.library.root)
+        let stop = "stop it with `\(stopCommand)`"
         switch outcome {
         case let .answered(seconds):
             print("vphoned answered after \(seconds)s")

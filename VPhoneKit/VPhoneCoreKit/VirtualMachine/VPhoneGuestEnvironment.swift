@@ -19,6 +19,7 @@ public enum VPhoneGuestEnvironment {
         "libdevicename.dylib",
         "libprefsfix.dylib",
         "libsigninfix.dylib", "libvphoneios17desktop.dylib", "libvphoneios16migration.dylib", "libvphoneios16desktop.dylib",
+        "libinnercutoutfix.dylib",
         "libvphonefolddisplay.dylib",
         "libvphonefoldguard.dylib",
         "libvphonehinge.dylib",
@@ -42,6 +43,7 @@ public enum VPhoneGuestEnvironment {
     public static let selectedLibraries: Set<String> = [
         "libvphonevideodecode.dylib",
         "libprefsfix.dylib", "libsigninfix.dylib", "libvphoneios17desktop.dylib", "libvphoneios16migration.dylib", "libvphoneios16desktop.dylib",
+        "libinnercutoutfix.dylib",
         "libvphonegyro.dylib", "libvphoneaccelerometer.dylib", "libvphoneattitude.dylib",
         "libvphonecellular.dylib",
         "libvphonememorywarning.dylib",

@@ -55,9 +55,10 @@ public struct VPhoneVirtualMachinePatchPlan: Codable, Sendable, Hashable {
         patchSets = try container.decodeIfPresent([String].self, forKey: .patchSets) ?? []
         // The installer uses this list to recognise a sealed restore image.
         // Only an explicit empty array records that no patches were enabled.
-        enabledPatches = try FirmwarePatchSetCatalog.currentIdentifiers(
-            container.decode([String].self, forKey: .enabledPatches),
-        )
+        // Plans carry selection, so the retired directory expands here. Receipt
+        // decoding keeps its old ownership until installation.
+        let recorded = try container.decode([String].self, forKey: .enabledPatches)
+        enabledPatches = FirmwarePatchSetCatalog.currentSelection(.allow(Set(recorded))).namedIdentifiers.sorted()
         notApplicablePatches = try FirmwarePatchSetCatalog.currentIdentifiers(
             container.decodeIfPresent([String].self, forKey: .notApplicablePatches) ?? [],
         )
