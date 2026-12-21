@@ -60,14 +60,15 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         }
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
         let bundle = try lib.library.bundle(named: name)
-        try VPhoneMachineTemplates.requireBootable(bundleURL: bundle.url)
         let launchLock: VPhoneMachineLaunchLock
         do {
             launchLock = try VPhoneMachineLaunchLock(directory: bundle.url, inherited: inheritedLaunchLock)
-        } catch let error as POSIXError where error.code == .EWOULDBLOCK {
-            throw fail("\(bundle.name): another launch is already in progress.")
+        } catch let error as POSIXError where error.code.rawValue == EWOULDBLOCK {
+            throw fail("VM '\(name)' is running or starting. Stop the VM, then try again.")
         }
+        defer { withExtendedLifetime(launchLock) {} }
         if detach { return try runDetached(bundle, lock: launchLock) }
+        try VPhoneMachineTemplates.requireBootable(bundleURL: bundle.url)
         if !dfu { VPhonePatchPresetStore.warnOnBluetoothMismatch(bundle) }
         defer {
             do { try VPhoneHostFilePermissions.makeAccessible(at: bundle.url) }
