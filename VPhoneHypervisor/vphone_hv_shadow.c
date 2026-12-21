@@ -31,10 +31,14 @@
 #define PTE_PA_MASK          0x0000ffffffffc000ULL
 #define PTE_EL0_PERM_MASK    ((3ULL << 6) | (1ULL << 53) | (1ULL << 54))
 #define PTE_EL0_RX           ((3ULL << 6) | (1ULL << 53))
-#define CODE_COPY_MAX        2048U
+#define CODE_COPY_MAX        16384U
 #define CODE_COPY_CHUNK_PGS  256U
 #define CODE_COPY_NUM_CHUNKS (CODE_COPY_MAX / CODE_COPY_CHUNK_PGS)
 #define CODE_COPY_SZ         ((size_t)CODE_COPY_MAX * VPHONE_PAGE_SZ)
+
+_Static_assert(CODE_COPY_MAX < 65535U && CODE_COPY_NUM_CHUNKS <= 64U &&
+                   (CODE_COPY_MAX % CODE_COPY_CHUNK_PGS) == 0U,
+               "CODE_COPY_MAX must fit in uint16_t 1-based slots and 64-bit chunk mask");
 
 _Static_assert(VPHONE_SHADOW_PAGES <= 32767 && (VPHONE_SHADOW_PAGES % SHADOW_BANKS) == 0,
                "VPHONE_SHADOW_PAGES must fit in int16_t two-bank indices");
@@ -213,7 +217,8 @@ struct vphone_shadow {
     uint8_t  *code_orig, *code_copy; /* what each page held when it was copied, and the copy that EL0 runs */
     uint64_t *code_hash;             /* 64-bit NEON fingerprint of code_orig[i] for O(1) dedup filtering */
     uint16_t *copy_of_page;          /* by guest page: number of its copy plus one, or 0 */
-    uint32_t copy_cnt, code_chunk_mapped_mask;
+    uint32_t copy_cnt;
+    uint64_t code_chunk_mapped_mask;
 };
 
 static inline bool valid_pa(const vphone_shadow_t *sh, uint64_t pa) {
@@ -1084,7 +1089,7 @@ static void map_code_copies(vphone_shadow_t *sh) {
     if (orig != MAP_FAILED && copy != MAP_FAILED && hashes && of_page &&
         hv_vm_map(copy, code_copy_ipa(sh), chunk0_sz, HV_MEMORY_READ | HV_MEMORY_EXEC) == HV_SUCCESS) {
         sh->code_orig = orig; sh->code_copy = copy; sh->code_hash = hashes; sh->copy_of_page = of_page;
-        sh->code_chunk_mapped_mask = 1U;
+        sh->code_chunk_mapped_mask = 1ULL;
         return;
     }
     if (orig != MAP_FAILED) munmap(orig, CODE_COPY_SZ);
@@ -1096,13 +1101,13 @@ static void map_code_copies(vphone_shadow_t *sh) {
 static bool ensure_code_copy_chunk(vphone_shadow_t *sh, uint32_t slot) {
     uint32_t chunk = slot / CODE_COPY_CHUNK_PGS;
     if (chunk >= CODE_COPY_NUM_CHUNKS) return false;
-    if (sh->code_chunk_mapped_mask & (1U << chunk)) return true;
+    if (sh->code_chunk_mapped_mask & (1ULL << chunk)) return true;
     size_t chunk_sz = (size_t)CODE_COPY_CHUNK_PGS * VPHONE_PAGE_SZ;
     size_t chunk_off = (size_t)chunk * chunk_sz;
     if (hv_vm_map(sh->code_copy + chunk_off, code_copy_ipa(sh) + chunk_off, chunk_sz,
                   HV_MEMORY_READ | HV_MEMORY_EXEC) != HV_SUCCESS)
         return false;
-    sh->code_chunk_mapped_mask |= (1U << chunk);
+    sh->code_chunk_mapped_mask |= (1ULL << chunk);
     return true;
 }
 
@@ -1376,7 +1381,7 @@ void vphone_shadow_destroy(vphone_shadow_t *sh) {
     if (sh->copy_of_page) {
         size_t chunk_sz = (size_t)CODE_COPY_CHUNK_PGS * VPHONE_PAGE_SZ;
         for (uint32_t c = 0; c < CODE_COPY_NUM_CHUNKS; c++) {
-            if (sh->code_chunk_mapped_mask & (1U << c))
+            if (sh->code_chunk_mapped_mask & (1ULL << c))
                 (void)hv_vm_unmap(code_copy_ipa(sh) + (size_t)c * chunk_sz, chunk_sz);
         }
         munmap(sh->code_orig, CODE_COPY_SZ); munmap(sh->code_copy, CODE_COPY_SZ);
