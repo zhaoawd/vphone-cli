@@ -3,6 +3,7 @@ import IcliKit
 import IcliPrivate
 import VphonedNative
 
+
 enum GuestAPI {
     static let interfaceLock = NSRecursiveLock()
     static func nestedHierarchy(_ params: [String: Any]) throws -> [String: Any] { [:] }
@@ -17,6 +18,45 @@ enum GuestAPI {
     static func optionalString(_ p: [String: Any], _ k: String) -> String? { p[k] as? String }
     static func bool(_ p: [String: Any], _ k: String, default d: Bool = false) -> Bool { GuestMethodArea.flag(p, k, default: d) }
     static func touchPhaseCode(_ phase: TouchPhase) -> Int32 { switch phase { case .down: 0; case .move: 1; case .up: 3 } }
+
+    private static func selector(_ params: [String: Any]) throws -> ElementSelector {
+        try ElementSelector(
+            text: optionalString(params, "text"),
+            identifier: optionalString(params, "identifier"),
+            role: optionalString(params, "role"),
+            match: optionalString(params, "match") ?? "contains",
+            index: (params["index"] as? NSNumber)?.intValue ?? 0
+        )
+    }
+
+    static func executeInterface(_ m: InterfaceMethod, _ params: [String: Any]) throws -> [String: Any] {
+        interfaceLock.lock()
+        defer { interfaceLock.unlock() }
+        switch m {
+        case .uiTree, .accessibilityTree:
+            if bool(params, "nested") { return try nestedHierarchy(params) }
+            return try semanticElements(
+                maxElements: (params["max_elements"] as? NSNumber)?.intValue ?? 500,
+                visibleOnly: bool(params, "visible_only", default: true),
+                clickableOnly: bool(params, "clickable_only"),
+                limit: (params["limit"] as? NSNumber)?.intValue
+            )
+        case .uiElementAt:
+            return try elementAtForeground(x: requiredNumber(params, "x"), y: requiredNumber(params, "y"))
+        case .uiTapElement:
+            return try tapSemanticElement(selector(params))
+        case .uiWait, .uiWaitGone:
+            let timeout = number(params, "timeout_ms", default: 10000)
+            guard timeout.isFinite, (0 ... 60000).contains(timeout) else {
+                throw GuestAPIError.invalidRequest("timeout_ms must be 0–60000")
+            }
+            return try waitForSemanticElement(selector(params), appear: m == .uiWait, timeout: timeout / 1000)
+        case .uiOcr, .uiDescribe, .uiSystemAlert:
+            return [:]
+        case .uiElementActivate, .uiElementFocus, .uiElementSetValue, .uiElementAttributes:
+            return try executeElement(m, params)
+        }
+    }
 }
 
 func layout(orientation: Int = 4) -> [String: Any] {
@@ -76,10 +116,10 @@ func rejects(_ operation: () throws -> Void) {
                                                       "points": [[600, 300], [500, 200]]])
             }
             _ = try GuestAPI.executeTouch(["phase": "down", "x": 600, "y": 300, "normalized": false])
-            _ = try GuestAPI.executeInput(.inputTouchSequence,
+            _ = try GuestAPI.executeInput(InputMethod(rawValue: "input.touch_sequence")!,
                                          ["normalized": false, "events": [["phase": "down", "x": 600, "y": 300]]])
             let inputs = PointInputWitness.points.count
-            rejects { _ = try GuestAPI.executeInput(.inputTap, ["x": 900, "y": 300]) }
+            rejects { _ = try GuestAPI.executeInput(InputMethod(rawValue: "input.tap")!, ["x": 900, "y": 300]) }
             precondition(PointInputWitness.points.count == inputs, "fallback bypassed Icli point bounds")
             precondition(!icli_interface_geometry_current(nil), "fallback installed an active override")
         } catch {
@@ -120,16 +160,16 @@ func rejects(_ operation: () throws -> Void) {
         rejects { _ = try GuestPointGeometry.geometry(from: [:]) }
         LayoutWitness.layout = layout(orientation: 0)
         let before = LayoutWitness.reads
-        rejects { _ = try GuestAPI.executeInput(.inputTap, ["x": "invalid", "y": 1]) }
-        rejects { _ = try GuestAPI.executeInput(.inputDrag, ["points": [[1]]]) }
-        rejects { _ = try GuestAPI.executeInput(.inputTouchSequence, ["events": [["phase": "bad", "x": 0, "y": 0]]]) }
+        rejects { _ = try GuestAPI.executeInput(InputMethod(rawValue: "input.tap")!, ["x": "invalid", "y": 1]) }
+        rejects { _ = try GuestAPI.executeInput(InputMethod(rawValue: "input.drag")!, ["points": [[1]]]) }
+        rejects { _ = try GuestAPI.executeInput(InputMethod(rawValue: "input.touch_sequence")!, ["events": [["phase": "bad", "x": 0, "y": 0]]]) }
         precondition(LayoutWitness.reads == before, "invalid parameters reached layout observation")
-        _ = try GuestAPI.executeInput(.inputTouchSequence, ["events": [["phase": "down", "x": 0.5, "y": 0.5]]])
+        _ = try GuestAPI.executeInput(InputMethod(rawValue: "input.touch_sequence")!, ["events": [["phase": "down", "x": 0.5, "y": 0.5]]])
         _ = try GuestAPI.executeTouch(["phase": "down", "x": 0.5, "y": 0.5])
         let edge = try GuestAPI.executeTouch(["phase": "down", "edge": 1, "normalized": true, "x": 0.5, "y": 0.5])
         precondition(edge["phase"] as? String == "down" && edge["edge"] as? Int == 1)
         rejects { _ = try GuestAPI.executeTouch(["phase": "down", "edge": 1, "normalized": false]) }
-        _ = try GuestAPI.executeInput(.inputButton, ["name": "home"])
+        _ = try GuestAPI.executeInput(InputMethod(rawValue: "input.button")!, ["name": "home"])
         _ = try GuestAPI.executeInterface(.uiTree, ["nested": true])
         precondition(LayoutWitness.reads == before, "normalized, native or nested AX operations acquired point geometry")
         let state = GuestAPI.activeScreenState()
@@ -141,7 +181,7 @@ func rejects(_ operation: () throws -> Void) {
         precondition(PointInputWitness.snapshotReads == snapshots, "device.info repeated its existing snapshot")
         LayoutWitness.layout = layout()
         for flag: Any in [false, NSNumber(value: 0)] {
-            _ = try GuestAPI.executeInput(.inputTouchSequence, ["normalized": flag, "events": [["phase": "down", "x": 900, "y": 300]]])
+            _ = try GuestAPI.executeInput(InputMethod(rawValue: "input.touch_sequence")!, ["normalized": flag, "events": [["phase": "down", "x": 900, "y": 300]]])
             _ = try GuestAPI.executeTouch(["phase": "down", "normalized": flag, "x": 900, "y": 300])
         }
         for method in [InputMethod.inputDoubleTap, .inputLongPress, .inputSwipe, .inputDrag] {

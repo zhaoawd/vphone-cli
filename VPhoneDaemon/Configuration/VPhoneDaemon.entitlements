@@ -35,6 +35,8 @@
 	<true/>
 	<key>com.apple.QuartzCore.cache-asynchronous</key>
 	<true/>
+	<key>com.apple.QuartzCore.display-state</key>
+	<true/>
 	<key>com.apple.QuartzCore.displayable-context</key>
 	<true/>
 	<key>com.apple.QuartzCore.global-capture</key>
@@ -260,6 +262,8 @@
 	<key>com.apple.private.security.storage.SymptomFramework</key>
 	<true/>
 	<key>com.apple.private.security.storage.TCC</key>
+	<true/>
+	<key>com.apple.private.tcc.manager</key>
 	<true/>
 	<key>com.apple.private.security.storage.TextUnderstanding</key>
 	<true/>

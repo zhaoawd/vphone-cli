@@ -32,9 +32,16 @@ enum GuestSystemAppPolicy {
     /// Only Apple's apps are removable system apps. The identifier also names
     /// the backup files, so it is limited to reverse-DNS characters.
     static func validateBundleID(_ bundleID: String) throws(GuestSystemAppPolicyError) {
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+        // Check ASCII bytes with an inline closure rather than passing
+        // CharacterSet.contains directly to unicodeScalars.allSatisfy: Swift 6.4
+        // (Xcode 27.1) emits the same coalesced specialization symbol for
+        // unicodeScalars.allSatisfy(_:) and unicodeScalars.contains(where:) across
+        // object files, so the linker can fold them and invert allSatisfy.
         guard !bundleID.isEmpty, bundleID.count <= 255,
-              bundleID.unicodeScalars.allSatisfy(allowed.contains),
+              bundleID.utf8.allSatisfy({ byte in
+                  (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90)
+                      || (byte >= 48 && byte <= 57) || byte == 46 || byte == 45
+              }),
               !bundleID.contains("..")
         else {
             throw .invalidBundleID(bundleID)

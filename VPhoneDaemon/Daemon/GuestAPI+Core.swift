@@ -19,6 +19,30 @@ extension GuestAPI {
             return try activeScreenInfo()
         case .screenScreenshot:
             return try sizedScreenshot(try GuestScreenshotSizing.parse(params))
+        case .shellCancel:
+            return try GuestShellCommands.shared.cancelReply(params)
+        case .shellExec:
+            guard !GuestRuntimePlatform.isVisionOS else {
+                throw GuestAPIError.unavailable("shell.exec is unavailable on visionOS")
+            }
+            let allowAutoPhone = !GuestRuntimePlatform.autoPhoneCapabilities.isEmpty
+            return try GuestShellCommands.shared.dispatch(
+                params,
+                autoPhone: allowAutoPhone ? { request in
+                    try GuestAutoPhoneShell.executeIfMatched(
+                        command: request.command,
+                        timeoutMS: request.timeoutMS,
+                        requestID: request.requestID,
+                        bootSession: GuestMobileGestaltCache.bootSession,
+                        processes: {
+                            guard let rows = try listProcesses(filter: nil)["processes"] as? [[String: Any]]
+                            else { throw POSIXError(.ENODATA) }
+                            return rows
+                        },
+                        open: { try $0.open(using: executeCore) }
+                    )
+                } : nil
+            )
         case .appsList:
             let filter = params["filter"] as? String ?? "all"
             let apps = try listedApps()
@@ -115,7 +139,7 @@ extension GuestAPI {
             return [
                 "bundle_id": id,
                 "name": name,
-                "pid": running.first(where: { $0["bundle_id"] as? String == id })?["pid"] ?? 0,
+                "pid": (front["pid"] as? Int) ?? (running.first(where: { $0["bundle_id"] as? String == id })?["pid"] ?? 0),
                 "verified": front["verified"] ?? false,
                 "source": front["source"] ?? "",
             ]
@@ -125,22 +149,15 @@ extension GuestAPI {
                 bundleID: params["bundle_id"] as? String,
                 approve: params["approve"] as? Bool ?? false,
             )
+        case .appsInstallPreflight:
+            return try installPreflight()
         case .appsInstall:
             let path = try string(params, "path")
             let certificate = params["cert_path"] as? String ?? ""
             let registration: AppRegistrationType = params["registration"] as? String == "System" ? .system : .user
-            defer {
-                try? FileManager.default.removeItem(atPath: path)
-                if !certificate.isEmpty {
-                    try? FileManager.default.removeItem(atPath: certificate)
-                }
+            return try GuestInstallInputs.consume(ipa: path, certificate: certificate) {
+                try installAppPackage(path, registration: registration, certificate: certificate)
             }
-            var result = try installIPAInContainer(path, registration: registration) { app in
-                try signAppForInstall(app, certificate: certificate)
-            }
-            let id = result["bundle_id"] as? String ?? "app"
-            result["msg"] = "Installed \(id) as a \(registration.rawValue) app."
-            return result
         case .bootstrapInstall:
             let layout = try string(params, "layout")
             if GuestRuntimePlatform.isVisionOS, layout != "rootless" {
@@ -363,6 +380,15 @@ extension GuestAPI {
         case .methodsList:
             return GuestMethodArea.catalog(areas)
         }
+    }
+
+    private static func installAppPackage(_ path: String, registration: AppRegistrationType, certificate: String) throws -> [String: Any] {
+        var result = try installIPAInContainer(path, registration: registration) { app in
+            try signAppForInstall(app, certificate: certificate)
+        }
+        let id = result["bundle_id"] as? String ?? "app"
+        result["msg"] = "Installed \(id) as a \(registration.rawValue) app."
+        return result
     }
 
     private static func signAppForInstall(_ app: String, certificate: String) throws {

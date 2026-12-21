@@ -1,6 +1,9 @@
 import CoreFoundation
 import Foundation
 import IcliKit
+#if canImport(VphonedNative)
+import VphonedNative
+#endif
 
 // MARK: - Verified foreground
 
@@ -19,12 +22,18 @@ struct ForegroundApp: Equatable {
 
 extension GuestAPI {
     static let springboardBundle = "com.apple.springboard"
+    static let pineboardBundle = "com.apple.PineBoard"
     private static let springboardExecutable = "/System/Library/CoreServices/SpringBoard.app/SpringBoard"
 
+    static func isShellBoard(_ bundle: String) -> Bool {
+        bundle == springboardBundle || bundle == pineboardBundle
+    }
+
     /// The foreground process for accessibility work. A verified result is
-    /// used as reported. An unverified one is accepted only for SpringBoard's
-    /// own UI (Home Screen, Lock Screen), when `frontmostApp()` reports it
-    /// without a verified source; every other unverified result fails.
+    /// used as reported (respecting Duo's already-verified `front["pid"]`).
+    /// An unverified one is accepted only for SpringBoard/PineBoard's own UI
+    /// (Home Screen, Lock Screen), when `frontmostApp()` reports it without a
+    /// verified source; every other unverified result fails.
     static func verifiedForeground() throws -> ForegroundApp {
         let front = frontmostApp()
         let source = front["source"] as? String ?? ""
@@ -32,12 +41,21 @@ extension GuestAPI {
             throw IcliError.unavailable("Cannot verify the foreground application for accessibility input")
         }
         let verified = foregroundBoolean(front["verified"])
-        let springboard = verified == false && bundle == springboardBundle
+        let shellBoard = verified == false && isShellBoard(bundle)
             && (source == "unavailable" || source == "springboard_query")
-        guard verified == true || springboard else {
+        guard verified == true || shellBoard else {
             throw IcliError.unavailable("Cannot verify the foreground application for accessibility input")
         }
-        let pid = bundle == springboardBundle ? try springboardPID() : try appPID(bundle)
+        let pid: Int
+        if verified == true, let directPID = foregroundPID(front["pid"]) {
+            pid = directPID
+        } else if bundle == springboardBundle {
+            pid = try springboardPID()
+        } else if bundle == pineboardBundle {
+            pid = try pineboardPID()
+        } else {
+            pid = try appPID(bundle)
+        }
         return ForegroundApp(bundle: bundle, pid: pid, verified: verified == true, source: source)
     }
 
@@ -48,7 +66,22 @@ extension GuestAPI {
     private static func springboardPID() throws -> Int {
         let rows = (try? listProcesses(filter: "SpringBoard"))?["processes"] as? [[String: Any]] ?? []
         let matches = rows.filter { $0["executable"] as? String == springboardExecutable }
-        guard matches.count == 1, let pid = matches[0]["pid"] as? Int, pid > 1 else {
+        guard matches.count == 1, let pid = foregroundPID(matches[0]["pid"]) else {
+            throw IcliError.unavailable(uniqueProcess)
+        }
+        return pid
+    }
+
+    /// PineBoard is not listed by `runningApps()`; resolve it via native
+    /// `vp_springboard_pid()` when linked (or the process list in host tests).
+    private static func pineboardPID() throws -> Int {
+        #if canImport(VphonedNative)
+        let nativePID = Int(vp_springboard_pid())
+        if nativePID > 1 { return nativePID }
+        #endif
+        let rows = (try? listProcesses(filter: "PineBoard"))?["processes"] as? [[String: Any]] ?? []
+        let matches = rows.filter { ($0["executable"] as? String)?.hasSuffix("/PineBoard") == true }
+        guard matches.count == 1, let pid = foregroundPID(matches[0]["pid"]) else {
             throw IcliError.unavailable(uniqueProcess)
         }
         return pid
@@ -59,10 +92,16 @@ extension GuestAPI {
             throw IcliError.unavailable("Cannot verify the foreground application for accessibility input")
         }
         let matches = apps.filter { $0["bundle_id"] as? String == bundle }
-        guard matches.count == 1, let number = matches[0]["pid"] as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
+        guard matches.count == 1, let pid = foregroundPID(matches[0]["pid"]) else {
+            throw IcliError.unavailable(uniqueProcess)
+        }
+        return pid
+    }
+
+    private static func foregroundPID(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
               let pid = Int(exactly: number.doubleValue), pid > 1, pid <= Int(Int32.max)
-        else { throw IcliError.unavailable(uniqueProcess) }
+        else { return nil }
         return pid
     }
 

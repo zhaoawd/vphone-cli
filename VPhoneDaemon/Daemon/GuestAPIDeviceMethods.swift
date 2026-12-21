@@ -2,6 +2,7 @@ import Foundation
 
 enum DeviceMethod: String, GuestMethod {
     case deviceInfo = "device.info"
+    case agentSelfIdentity = "agent.self_identity"
     case deviceNetwork = "device.network"
     case networkIpv4Get = "network.ipv4.get"
     case networkIpv4Set = "network.ipv4.set"
@@ -47,6 +48,10 @@ enum DeviceMethod: String, GuestMethod {
 
     var spec: MethodSpec {
         switch self {
+        case .agentSelfIdentity: MethodSpec(summary: "Measure this agent's executable and identify this process at request time", result: [
+            .required("binary_sha256", .string), .required("boot_id", .string),
+            .required("path", .string), .required("pid", .integer), .required("start_time", .number),
+        ])
         case .deviceInfo: MethodSpec(summary: "Get a full device snapshot: model, OS, uptime, battery, network, screen, brightness, volume, lock and Developer Mode", result: [.required("agent", .object),
                                               .required("battery", .object),
                                               .required("boot_session_uuid", .string),
@@ -118,7 +123,9 @@ enum DeviceMethod: String, GuestMethod {
                                                  .optional("bounds", .object).open(),
                                                  .optional("reference_bounds", .object).open(),
                                                  .optional("point_scale", .number)])
-        case .displayCaptureActive: MethodSpec(summary: "Capture the active display surface as an image with capture diagnostics", result: [.required("available", .boolean),
+        case .displayCaptureActive: MethodSpec(.optional("sample_only", .boolean, "Return a row-major 64×64 grid of 8-bit luma samples as base64 instead of PNG"),
+                                                summary: "Capture the active display surface as a PNG or a 64×64 luma grid",
+                                                result: [.required("available", .boolean),
                                                        .optional("reason", .string),
                                                        .optional("state", .string),
                                                        .optional("format", .string),
@@ -137,8 +144,11 @@ enum DeviceMethod: String, GuestMethod {
                                                        .optional("capture_content_verified", .boolean),
                                                        .optional("renderer", .string),
                                                        .optional("renderer_status", .string),
+                                                       .optional("render_started_uptime", .number),
+                                                       .optional("render_finished_uptime", .number),
                                                        .optional("source", .object).open(),
                                                        .optional("source_after", .object).open(),
+                                                       .optional("source_attempts", .integer),
                                                        .optional("identity_binding", .string),
                                                        .optional("attribution_limit", .string)])
         case .displayExternalStatus: MethodSpec(summary: "Read whether the virtual external display is enabled and its size", result: [.required("enabled", .any),
@@ -228,7 +238,8 @@ enum DeviceMethod: String, GuestMethod {
                                                        .required("locked", .boolean),
                                                        .required("name", .string)])
         case .displayAutoLock: MethodSpec(summary: "Read the Auto-Lock timeout in seconds", result: [.required("auto_lock_seconds", .integer).nullable(), .required("lock_screen_minimum_seconds", .integer).nullable(), .required("never", .boolean)])
-        case .displayAutoLockSet: MethodSpec(.required("seconds", .integer, "Auto-Lock timeout in seconds; 0 means never", min: 0, max: 2147483647), summary: "Set the Auto-Lock timeout in seconds; 0 means never", result: [.required("auto_lock_seconds", .integer).nullable(),
+        case .displayAutoLockSet: MethodSpec(.optional("seconds", .integer, "Auto-Lock timeout in seconds; 0 means never", min: 0, max: 2147483647),
+                                                         .optional("never", .boolean, "True requests Auto-Lock Never when seconds is omitted"), summary: "Set the Auto-Lock timeout in seconds; 0 means never", result: [.required("auto_lock_seconds", .integer).nullable(),
                                                       .required("lock_screen_minimum_seconds", .integer).nullable(),
                                                       .required("never", .boolean),
                                                       .required("requested_auto_lock_seconds", .integer)])

@@ -154,7 +154,7 @@ extension GuestAPI {
     /// called with the nonblocking stdout and stderr read ends while the program runs and
     /// once after it ends; without one, both outputs are captured in memory up to
     /// GuestProcessSpawnPolicy.outputLimit.
-    static func runProgram(_ executable: String, _ arguments: [String], timeout: Double,
+    static func runProgram(_ executable: String, _ arguments: [String], timeout: Double, isInstallDiagnostic: Bool = false,
                            drain: ((_ stdout: Int32, _ stderr: Int32) -> Void)? = nil) throws -> ProgramRun {
         let stdoutPipe: GuestProcessPipe
         let stderrPipe: GuestProcessPipe
@@ -178,7 +178,9 @@ extension GuestAPI {
         vp_spawn_file_actions_addclose(&actions, stdoutPipe.readEnd)
         vp_spawn_file_actions_addclose(&actions, stderrPipe.readEnd)
         var pid: pid_t = 0
-        let spawnError = vp_spawn(&pid, executable, &actions, nil, &argv, environ)
+        let spawnError = isInstallDiagnostic ? vp_spawn_install_diagnostic(&pid, &actions, &argv)
+            : vp_spawn(&pid, executable, &actions, nil, &argv, environ)
+        if isInstallDiagnostic, spawnError != 0 { throw GuestInstallPreflight.Failure.unavailable }
         guard spawnError == 0 else { throw GuestAPIError.fromErrno(spawnError, "posix_spawn: " + String(cString: strerror(spawnError))) }
         stdoutPipe.closeWriteEnd(); stderrPipe.closeWriteEnd()
 
@@ -260,7 +262,12 @@ extension GuestAPI {
             guard let pid = row["pid"] as? Int else { return nil }
             var usage = VPProcessUsage()
             guard vp_process_usage(Int32(pid), &usage) else { return nil }
+            let comm = withUnsafeBytes(of: &usage.comm) { Data($0.prefix { $0 != 0 }) }
+            // Skip rows renamed between the list and per-PID sysctl snapshots.
+            let name = String(data: comm, encoding: .utf8) ?? String(data: comm, encoding: .isoLatin1)
+            guard let listed = row["name"] as? String, let name, listed.utf8.elementsEqual(name.utf8) else { return nil }
             var process = row
+            process["p_comm_base64"] = comm.base64EncodedString()
             process["ppid"] = Int(usage.ppid)
             process["uid"] = Int(usage.uid)
             process["start_time"] = usage.start_time

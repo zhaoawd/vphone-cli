@@ -4,8 +4,10 @@
 #include <stdint.h>
 #include <spawn.h>
 #include <sys/types.h>
+#include "VPhoneShellExec.h"
 #ifdef __OBJC__
 #import <Foundation/Foundation.h>
+#import "../vphoned_element_tap.h"
 #endif
 
 // MARK: - Spawning
@@ -168,6 +170,20 @@ bool vp_devicehub_is_foldable(void);
 /// hinge's host controls into CoreMotion and SpringBoard reads its pose from
 /// there; otherwise only the test-automation pose override reaches it.
 bool vp_core_motion_hinge(void);
+/// Verified backboardd PID and process start time, nil while unavailable.
+#ifdef __OBJC__
+NSString * _Nullable vp_backboardd_epoch(void);
+#endif
+
+/// Kernel identity of the single system SpringBoard. An ambiguous or missing
+/// process is an error, including during a restart.
+int vp_springboard_identity(pid_t * _Nonnull pid, int64_t * _Nonnull seconds,
+                            int32_t * _Nonnull microseconds);
+/// Only the receipt-pinned installation diagnostic may run. Verify the kernel
+/// code identity before its first instruction, even if its path was replaced.
+int vp_spawn_install_diagnostic(pid_t * _Nonnull pid,
+                                const posix_spawn_file_actions_t _Nullable * _Nonnull actions,
+                                char * _Nullable const argv[_Nonnull]);
 
 /// Ask launchd to shut the guest down and halt. Returns 0 once the request is
 /// accepted, otherwise an errno value. Needs root.
@@ -199,6 +215,7 @@ typedef struct {
     uint64_t footprint_bytes;
     uint64_t resident_bytes;
     bool has_task_info;
+    uint8_t comm[17]; // kinfo_proc.p_comm, including the NUL terminator
 } VPProcessUsage;
 
 /// Identity and resource usage for one process. Returns false when the process is gone.
@@ -234,6 +251,8 @@ int vp_apfs_snapshot_delete(const char * _Null_unspecified mount, const char * _
 char * _Null_unspecified vp_ls_register_system_app(const char * _Null_unspecified app_path, const char * _Null_unspecified container_path, char * _Null_unspecified * _Null_unspecified method);
 char * _Null_unspecified vp_ls_system_app_state(const char * _Null_unspecified bundle_id);
 char * _Null_unspecified vp_ls_unregister_system_app(const char * _Null_unspecified bundle_id, const char * _Null_unspecified app_path);
+/// First installed bundle identifier registered to open `url_string` in LaunchServices, or NULL.
+char * _Nullable vp_ls_url_handler_bundle_id(const char * _Null_unspecified url_string);
 
 #ifdef __OBJC__
 /// Read-only HID service geometry and report descriptors; no event is sent.
@@ -280,7 +299,8 @@ NSDictionary<NSString *, id> * _Nonnull vp_display_layout_for_application(NSStri
 /// Raw pixels for a uniquely bound active display, without resizing or rotation.
 /// The response deadline does not release admission while a private call runs.
 /// Matching metadata is not an atomic epoch or proof of content/color fidelity.
-NSDictionary<NSString *, id> * _Nonnull vp_display_capture_active(void);
+NSDictionary<NSString *, id> * _Nonnull vp_display_capture_active(BOOL sampleOnly);
+NSDictionary<NSString *, id> * _Nonnull vp_display_layout_for_capture(void);
 NSDictionary<NSString *, id> * _Nonnull vp_external_display_status(void);
 NSDictionary<NSString *, id> * _Nonnull vp_external_display_diagnostics(void);
 NSDictionary<NSString *, id> * _Nonnull vp_external_display_configure(BOOL enabled, NSInteger width, NSInteger height);
@@ -317,6 +337,12 @@ NSDictionary * _Null_unspecified vp_ax_hierarchy(int pid, int maxElements, int m
 NSString * _Nullable vp_icli_ax_elements(int pid, int maxElements);
 NSString * _Nullable vp_icli_ax_element_at(int pid, double x, double y);
 
+/// Display-scoped accessibility hit test at oriented interface coordinates `(x, y)` on `displayID`.
+/// `width` and `height` are upright reference point dimensions. SpringBoard reports AX frames
+/// in fixed display space, so its caller sets `fixedSpace`.
+NSDictionary<NSString *, id> * _Nonnull vp_ax_display_element_at(
+    int pid, unsigned int displayID, double x, double y, double width, double height, int degrees, bool fixedSpace);
+
 /// Resolves one element of `pid`'s accessibility tree by `selector` (text, identifier, role,
 /// match, index, path) and performs `operation` (op: attributes, action, focus, set_value).
 /// Returns the result, or `{error, message, count?}` with error one of not_found, ambiguous,
@@ -328,6 +354,15 @@ NSDictionary * _Null_unspecified vp_ax_element(int pid, NSDictionary * _Null_uns
 /// of invalid_request, unavailable, ax_failure.
 NSDictionary * _Null_unspecified vp_ax_settings_get(NSString * _Null_unspecified feature);
 NSDictionary * _Null_unspecified vp_ax_settings_set(NSString * _Null_unspecified feature, id _Null_unspecified value);
+
+/// Inspect or act (`inspect`, `tap`, `accept`, `dismiss`) on a visible SpringBoard or
+/// UserNotificationCenter system alert overlay.
+NSDictionary * _Null_unspecified vp_ax_system_alert(int foregroundPID, NSString * _Nonnull action, NSString * _Nullable button);
+
+/// Grant, reset, or list TCC / CoreLocation privacy authorizations for guest apps.
+NSDictionary * _Null_unspecified vp_tcc_grant(NSString * _Nonnull bundleID, NSString * _Nonnull service, NSString * _Nonnull status);
+NSDictionary * _Null_unspecified vp_tcc_reset(NSString * _Nonnull bundleID, NSString * _Nullable service);
+NSDictionary * _Null_unspecified vp_tcc_list(NSString * _Nullable bundleID, NSString * _Nullable service);
 
 /// `interface`'s IPv4 settings in configd's network preferences: `method`
 /// (dhcp or manual), `address`, `subnet_mask`, `router`, `dns`, and `managed`

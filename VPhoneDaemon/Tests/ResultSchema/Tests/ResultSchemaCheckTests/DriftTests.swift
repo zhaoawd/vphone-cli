@@ -259,6 +259,17 @@ final class DriftTests: XCTestCase {
 
     // MARK: unresolvable inputs
 
+    func testCommaSeparatedCaseUsesItsEnclosingEnum() throws {
+        try mutate("repo/VPhoneDaemon/Daemon/GuestAPI.swift", "case clipboardGet", #"case other = "clipboard.other", clipboardGet"#)
+        try mutate(Self.clipPath, #""count": count]"#, #""count": count, "extra": 1]"#)
+        let report = check(method: "clipboard.get")
+        XCTAssertEqual(report.exitCode, 1)
+        XCTAssertEqual(report.stderr, [])
+        XCTAssertEqual(report.stdout, [
+            #"\#(Self.clip) added key "extra" (integer); add .required("extra", .integer) or .optional("extra", .integer) to \#(Self.clipPlace)"#
+        ])
+    }
+
     func testMissingOrAmbiguousEnumCase() throws {
         try mutate("repo/VPhoneDaemon/Daemon/GuestAPI.swift", "    case clipboardGet = \"clipboard.get\"\n", "")
         try mutate(Self.devicePath, ", \"model\": \"iPhone\"]", ", \"model\": \"iPhone\", \"q\": 1]")

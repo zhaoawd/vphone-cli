@@ -13,6 +13,27 @@ extension GuestAPI {
 
     static func executeDevice(_ m: DeviceMethod, _ params: [String: Any]) throws -> [String: Any] {
         switch m {
+        case .agentSelfIdentity:
+            guard params.isEmpty else {
+                throw GuestAPIError.invalidRequest("agent.self_identity accepts no parameters")
+            }
+            let pid = getpid()
+            var usage = VPProcessUsage()
+            var boot = [UInt8](repeating: 0, count: 64)
+            var size = boot.count
+            guard let url = Bundle.main.executableURL, url.isFileURL,
+                  vp_process_usage(pid, &usage), usage.start_time.isFinite, usage.start_time > 0,
+                  sysctlbyname("kern.bootsessionuuid", &boot, &size, nil, 0) == 0,
+                  let bootID = UUID(uuidString: String(decoding: boot.prefix { $0 != 0 }, as: UTF8.self))
+            else { throw GuestAPIError.operationFailed("Agent process identity unavailable") }
+            let digest: String = try GuestExecutableDigest.measure(url)
+            guard digest == binaryHash else {
+                throw GuestAPIError.operationFailed("Agent executable identity changed")
+            }
+            let executablePath: String = url.path
+            let startTime: Double = usage.start_time
+            return ["binary_sha256": digest, "boot_id": bootID.uuidString,
+                    "path": executablePath, "pid": Int(pid), "start_time": startTime]
         case .deviceInfo:
             var info = try collectDeviceSnapshot()
             info["jailbreak"] = jailbreakInfo()
@@ -81,7 +102,7 @@ extension GuestAPI {
         case .displayMetrics:
             return GuestDisplayMetrics.report(from: vp_display_layout())
         case .displayCaptureActive:
-            return vp_display_capture_active()
+            return vp_display_capture_active(params["sample_only"] as? Bool == true)
         case .displayExternalStatus:
             return try GuestAPIError.inBandFailure(vp_external_display_status(), as: { .unavailable($0) })
         case .displayExternalDiagnostics:
@@ -169,10 +190,7 @@ extension GuestAPI {
         case .displayAutoLock:
             return GuestLockScreenIdle.describe()
         case .displayAutoLockSet:
-            guard let seconds = (params["seconds"] as? NSNumber)?.intValue else {
-                throw GuestAPIError.invalidRequest("seconds must be an integer")
-            }
-            return try GuestLockScreenIdle.setAutoLockSeconds(seconds)
+            return try setAutoLock(params)
         case .screenUnlock:
             return try GuestScreenUnlock.unlock(
                 passcode: optionalString(params, "passcode"),
@@ -392,7 +410,8 @@ extension GuestAPI {
         if relayed {
             if let current = vp_hinge_get()["angle"] as? Double,
                hingeState(for: current) == 1,
-               hingeState(for: angle!) != 1 {
+               hingeState(for: angle!) != 1,
+               GuestScreenUnlock.panelIsDark {
                 // Opening a closed device wakes it; the hinge sensor's own wake
                 // flag does that on hardware, and the host controls cannot set
                 // it. SpringBoard's pose provider publishes a pose in motion only

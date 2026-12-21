@@ -386,9 +386,19 @@ private final class HTTPJob: @unchecked Sendable {
         self.request = request
         self.hub = hub
         self.keepAlive = keepAlive
+        if request.method == "shell.exec", let identifier = request.params["request_id"] as? String {
+            channel.closeFuture.whenComplete { _ in
+                GuestShellCommands.shared.cancel(identifier)
+            }
+        }
     }
 
     func run() {
+        guard GuestRenderServerLifecycle.shared.beginRequest() else {
+            GuestHyperTextHandler.send(APIWire.error("Render server changed; reconnecting the guest agent", status: 503), on: channel)
+            return
+        }
+        defer { GuestRenderServerLifecycle.shared.endRequest() }
         let reply = APIWire.execute(request)
         if reply.status == 200 {
             hub.broadcast(name: "operation.completed", data: ["method": request.method])

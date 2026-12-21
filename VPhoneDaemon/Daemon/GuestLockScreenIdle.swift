@@ -31,7 +31,8 @@ enum GuestLockScreenIdle {
     /// profiled's merged settings for user mobile. It rewrites the file and
     /// then posts `changedNotification`; ManagedConfiguration's own clients
     /// re-read it on the same signal.
-    private static let settingsPath = "/var/mobile/Library/UserConfigurationProfiles/EffectiveUserSettings.plist"
+    nonisolated(unsafe) static var settingsPath = "/var/mobile/Library/UserConfigurationProfiles/EffectiveUserSettings.plist"
+    nonisolated(unsafe) static var submitAutoLock: (Int) throws -> Void = commitThroughProfiled
     private static let changedNotification = "com.apple.managedconfiguration.effectivesettingschanged"
     private static let domain = "com.apple.springboard"
     private static let key = "SBMinimumLockscreenIdleTime"
@@ -85,7 +86,7 @@ enum GuestLockScreenIdle {
             throw IcliError.failed("Auto-Lock seconds must be between 0 and Int32.max")
         }
         let target = seconds == 0 ? never : seconds
-        try commitThroughProfiled(target)
+        try submitAutoLock(target)
         let deadline = Date().addingTimeInterval(3)
         while autoLockSeconds() != target {
             guard Date() < deadline else {

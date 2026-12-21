@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import MachO
 
 /// visionOS runs the iOS agent through its iPad compatibility environment.
 /// Compile-time os(iOS) alone must not select iPhone startup policy there.
@@ -24,6 +25,21 @@ enum GuestRuntimePlatform {
     static func isVisionOS(productName: String?, machine: String = "") -> Bool {
         productName == "xrOS" || productName == "visionOS" || machine.hasPrefix("RealityDevice")
     }
+
+    // The watchOS daemon is the iOS build with a watchOS LC_BUILD_VERSION.
+    static func supportsAutoPhone(executablePlatform: UInt32?, isVisionOS: Bool) -> Bool {
+        executablePlatform == UInt32(PLATFORM_IOS) && !isVisionOS
+    }
+
+    static let autoPhoneCapabilities: [String] = {
+        #if os(iOS)
+            guard supportsAutoPhone(executablePlatform: GuestBootstrapPlatform.mainExecutablePlatform(), isVisionOS: isVisionOS)
+            else { return [] }
+            return ["autophone_shell_operations_v1", GuestInstallPreflight.capability]
+        #else
+            return []
+        #endif
+    }()
 
     static let visionOSCapabilities = [
         "hid", "apps", "url", "ipa_install", "bootstrap_install", "bootstrap_packages",

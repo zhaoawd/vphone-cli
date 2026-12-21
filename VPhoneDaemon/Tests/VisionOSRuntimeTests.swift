@@ -1,4 +1,5 @@
 import Foundation
+import MachO
 
 @main
 struct VisionOSRuntimeTests {
@@ -11,9 +12,14 @@ struct VisionOSRuntimeTests {
         for name: String? in [nil, "iPhone OS", "iOS", "tvOS", "darwinOS", "visionOS Simulator"] {
             precondition(!GuestRuntimePlatform.isVisionOS(productName: name))
         }
+        precondition(GuestRuntimePlatform.supportsAutoPhone(executablePlatform: UInt32(PLATFORM_IOS), isVisionOS: false))
+        precondition(!GuestRuntimePlatform.supportsAutoPhone(executablePlatform: UInt32(PLATFORM_IOS), isVisionOS: true))
+        for platform: UInt32? in [UInt32(PLATFORM_WATCHOS), UInt32(PLATFORM_TVOS), nil] {
+            precondition(!GuestRuntimePlatform.supportsAutoPhone(executablePlatform: platform, isVisionOS: false))
+        }
         let capabilities = Set(GuestRuntimePlatform.visionOSCapabilities)
         precondition(capabilities.isSuperset(of: ["apps", "url", "ipa_install", "bootstrap_install", "bootstrap_uninstall", "bootstrap_rootless_only"]))
         precondition(capabilities.isDisjoint(with: ["camera", "touch", "keychain", "location", "screen_unlock", "environment_update"]))
-        print("visionOS runtime classification and capability policy passed")
+        print("visionOS runtime classification and AutoPhone platform checks passed")
     }
 }

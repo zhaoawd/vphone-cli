@@ -130,6 +130,41 @@ private final class ArmProbe: SyntaxVisitor {
     }
 }
 
+/// Index the method declarations and paged spec arms once per drift check.
+private struct GuestMethodIndex {
+    typealias Target = (enumName: String, caseName: String)
+    private var targets: [String: [Target]] = [:]
+    private(set) var pagedCases: Set<String> = []
+
+    init(daemon: URL) {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: daemon.path)) ?? []
+        for file in files where file.hasPrefix("GuestAPI") && file.hasSuffix(".swift") {
+            guard let text = try? String(contentsOf: daemon.appendingPathComponent(file), encoding: .utf8) else { continue }
+            var enumName = "?"
+            for match in text.matches(of: #/\benum\s+([A-Za-z_][A-Za-z0-9_]*)|(?:\bcase\s+|,\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"\n]*)"/#) {
+                if let name = match.1 {
+                    enumName = String(name)
+                } else if let caseName = match.2, let method = match.3 {
+                    targets[String(method), default: []].append((enumName, String(caseName)))
+                }
+            }
+
+            // Dispatch supplies the paging keys for any spec arm that declares paged:.
+            guard text.contains("paged:") else { continue }
+            for arm in text.matches(of: #/case \.([A-Za-z_][A-Za-z0-9_]*):/#) {
+                let rest = text[arm.range.upperBound...]
+                let end = ["\n        case ", "\n        }\n"].compactMap { rest.range(of: $0)?.lowerBound }.min() ?? rest.endIndex
+                if rest[..<end].contains("paged:") { pagedCases.insert(String(arm.1)) }
+            }
+        }
+    }
+
+    func uniqueCase(for method: String) -> Target? {
+        guard let matches = targets[method], matches.count == 1 else { return nil }
+        return matches[0]
+    }
+}
+
 /// Compares the keys extracted from each producer to the declared schema.
 public enum DriftCheck {
     static let tail = "; fix the entry in result-producers.tsv"
@@ -159,47 +194,6 @@ public enum DriftCheck {
                 name: name, type: type, nullable: nullable, optional: flags.contains("?"), hidden: flags.contains("~"), open: flags.contains("*"))
         }
         return keys
-    }
-
-    /// `<Enum>.<case>` for `case x = "<method>"` in `GuestAPI*.swift`; nil unless exactly one match.
-    static func enumCase(method: String, daemon: URL) -> (enumName: String, caseName: String)? {
-        let names = ((try? FileManager.default.contentsOfDirectory(atPath: daemon.path)) ?? [])
-            .filter { $0.hasPrefix("GuestAPI") && $0.hasSuffix(".swift") }.sorted()
-        let escaped = NSRegularExpression.escapedPattern(for: method)
-        guard let pattern = try? NSRegularExpression(pattern: "(?:\\bcase\\s+|,\\s*)([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*\"\(escaped)\"") else { return nil }
-        let enumPattern = try? NSRegularExpression(pattern: "\\benum\\s+([A-Za-z_][A-Za-z0-9_]*)")
-        var matches: [(String, String)] = []
-        for name in names {
-            guard let text = try? String(contentsOf: daemon.appendingPathComponent(name), encoding: .utf8) else { continue }
-            let whole = NSRange(text.startIndex..., in: text)
-            for match in pattern.matches(in: text, range: whole) {
-                guard let caseRange = Range(match.range(at: 1), in: text) else { continue }
-                let before = NSRange(location: 0, length: match.range.location)
-                let enumName = enumPattern?.matches(in: text, range: before).last
-                    .flatMap { Range($0.range(at: 1), in: text) }.map { String(text[$0]) } ?? "?"
-                matches.append((enumName, String(text[caseRange])))
-            }
-        }
-        return matches.count == 1 ? matches[0] : nil
-    }
-
-    /// True when the spec arm `case .<caseName>:` in `GuestAPI*.swift` declares `paged:`; dispatch adds
-    /// `total`, `truncated` and `next_cursor`, so no executor produces them.
-    static func isPaged(caseName: String, daemon: URL) -> Bool {
-        let names = ((try? FileManager.default.contentsOfDirectory(atPath: daemon.path)) ?? [])
-            .filter { $0.hasPrefix("GuestAPI") && $0.hasSuffix(".swift") }
-        let marker = "case .\(caseName):"
-        for name in names {
-            guard let text = try? String(contentsOf: daemon.appendingPathComponent(name), encoding: .utf8) else { continue }
-            var from = text.startIndex
-            while let found = text.range(of: marker, range: from ..< text.endIndex) {
-                let rest = text[found.upperBound...]
-                let end = ["\n        case ", "\n        }\n"].compactMap { rest.range(of: $0)?.lowerBound }.min() ?? rest.endIndex
-                if rest[..<end].contains("paged:") { return true }
-                from = found.upperBound
-            }
-        }
-        return false
     }
 
     /// Runs every producer of the selected methods and compares it to the catalog.
@@ -236,7 +230,7 @@ public enum DriftCheck {
         }
 
         let workspace = Workspace(repo: repo, icli: icli)
-        let daemon = repo.appendingPathComponent("VPhoneDaemon/Daemon")
+        let index = GuestMethodIndex(daemon: repo.appendingPathComponent("VPhoneDaemon/Daemon"))
         var findings: [(method: String, key: String, order: Int, line: String)] = []
         var unresolvable = false
         func diagnose(_ message: String) {
@@ -250,11 +244,11 @@ public enum DriftCheck {
             if declared == nil {
                 diagnose("unresolvable declaration: \(method) methods-catalog.tsv line \(cells[method]!.line)")
             }
-            guard let target = enumCase(method: method, daemon: daemon) else {
+            guard let target = index.uniqueCase(for: method) else {
                 diagnose("no enum case: \(method); add case x = \"\(method)\" in GuestAPI*.swift")
                 continue
             }
-            if isPaged(caseName: target.caseName, daemon: daemon) {
+            if index.pagedCases.contains(target.caseName) {
                 for key in ["total", "truncated", "next_cursor"] { declared?.removeValue(forKey: key) }
             }
             var perProducer: [(entry: ProducerEntry, keys: KeyMap)] = []

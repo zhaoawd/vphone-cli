@@ -19,6 +19,8 @@ enum GuestAPIError: Error, CustomStringConvertible {
     /// The guest's Location Services switch is off, so locationd gives no
     /// client a location. `location.services {enabled:true}` turns it on.
     case locationServicesOff
+    case locationReadbackUnconfirmed(String)
+    case locationSourceFailure(code: String, message: String)
 
     var description: String {
         switch self {
@@ -26,7 +28,7 @@ enum GuestAPIError: Error, CustomStringConvertible {
              let .unavailable(message, _), let .permission(message, _), let .forceRequired(message, _): message
         case let .unsupportedMethod(method, _):
             "Unknown method: \(method.count > 64 ? String(method.prefix(64)) + "…" : method)"
-        case let .alreadyDone(_, message): message
+        case let .alreadyDone(_, message), let .locationReadbackUnconfirmed(message), let .locationSourceFailure(_, message): message
         case .locationServicesOff:
             "Location Services are turned off in the guest. Turn them on with location.services {enabled:true}."
         }
@@ -40,7 +42,8 @@ enum GuestAPIError: Error, CustomStringConvertible {
         case .permission: "permission"
         case .forceRequired: "force_required"
         case .operationFailed: "invalid_operation"
-        case let .alreadyDone(code, _): code
+        case let .alreadyDone(code, _), let .locationSourceFailure(code, _): code
+        case .locationReadbackUnconfirmed: "location_readback_unconfirmed"
         case .locationServicesOff: "location_services_off"
         }
     }
@@ -50,7 +53,7 @@ enum GuestAPIError: Error, CustomStringConvertible {
         switch self {
         case let .invalidRequest(_, hint), let .unsupportedMethod(_, hint), let .operationFailed(_, hint),
              let .notFound(_, hint), let .unavailable(_, hint), let .permission(_, hint), let .forceRequired(_, hint): hint
-        case .alreadyDone, .locationServicesOff: nil
+        case .alreadyDone, .locationServicesOff, .locationReadbackUnconfirmed, .locationSourceFailure: nil
         }
     }
 
@@ -220,7 +223,7 @@ struct GuestMethodArea {
     /// are removed before the area runs, so `admit` still rejects every other undeclared param.
     static func dispatch(
         _ areas: [GuestMethodArea], method: String, params: [String: Any],
-        observer: () throws -> [String: Any]?,
+        observer: () throws -> [String: Any]? = { nil },
     ) throws -> [String: Any] {
         let method = GuestLegacyNames.methods[method] ?? method
         let observable = isObservable(method)
@@ -374,7 +377,7 @@ struct GuestMethodArea {
             }
             return entry
         }
-        return ["methods": methods]
+        return ["scope": "guest", "complete": true, "methods": methods]
     }
 }
 
@@ -418,13 +421,17 @@ enum GuestLegacyNames {
         var params = params
         for (old, new) in seconds[method] ?? [] {
             guard let value = params.removeValue(forKey: old), params[new] == nil else { continue }
-            params[new] = (value as? NSNumber).map { NSNumber(value: $0.doubleValue * 1000) } ?? value
+            params[new] = (value as? NSNumber).flatMap {
+                CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : NSNumber(value: $0.doubleValue * 1000)
+            } ?? value
         }
         if method == "input.swipe" {
             let ends = ["x1", "y1", "x2", "y2"].map { params[$0] }
             if params["from"] == nil, params["to"] == nil, let x1 = ends[0], let y1 = ends[1], let x2 = ends[2], let y2 = ends[3] {
                 params["from"] = [x1, y1]
                 params["to"] = [x2, y2]
+            }
+            if params["from"] != nil, params["to"] != nil {
                 for key in ["x1", "y1", "x2", "y2"] { params.removeValue(forKey: key) }
             }
         }

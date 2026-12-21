@@ -1,18 +1,20 @@
 #!/bin/zsh
 set -euo pipefail
+setopt NO_BG_NICE
 
 # Reads the method enums of vphoned's guest API from the Swift sources, with
 # no guest and no build: --list prints the raw values one file declares,
 # --specs and --forces print what the enums declare, and a plain run checks
 # that no method name is declared twice and that every method the HTTP route
-# table names is declared; --self-test mutates a copy of the sources to prove
-# each failing check fires. Checks 6, 8, 10 and 11 compare against methods-catalog.tsv
+# table names is declared; --self-test [--jobs N] mutates a copy of the sources
+# to prove each failing check fires. Checks 6, 8, 10 and 11 compare against methods-catalog.tsv
 # beside this script (method, force, params, force action text, result, live; tab separated).
 # --results <dir> <catalog> runs only check 11 (result schemas and live classes) on those files. Check 11 compiles
 # MethodsHarness.swift over the method enums and compares its result cells with the catalog; --write-results rewrites
 # only the result column of the catalog from the same output.
 
 declare -a files
+declare -A spec_rows_by_file=()
 default_dir="${0:a:h:h}/Daemon"
 script="${0:a}"
 
@@ -117,7 +119,7 @@ file_specs() {
     ' "$1"
 }
 
-# "<raw><tab><arm body>" for every spec arm of every case of one file; newlines in a body become spaces.
+# "<raw><tab><arm body>" for every spec arm in the given files; newlines in a body become spaces.
 file_arms() {
     /usr/bin/awk '
         function finish(   i, n, labels) {
@@ -126,6 +128,7 @@ file_arms() {
             for (i = 1; i <= n; i++) out[labels[i]] = armBody
             arm = ""
         }
+        FNR == 1 { inside = insideSpec = 0; arm = ""; delete raw; delete out }
         $0 ~ ENVIRON["enum_re"] { inside = 1; insideSpec = 0; next }
         inside && /^\}/ { finish(); inside = 0; insideSpec = 0
             for (name in raw) if (name in out) print raw[name] "\t" out[name]
@@ -147,7 +150,7 @@ file_arms() {
             next
         }
         insideSpec && arm != "" { armBody = armBody " " $0 }
-    ' "$1"
+    ' /dev/null "$@"
 }
 
 spec_files() {
@@ -155,14 +158,32 @@ spec_files() {
     files=("$dir"/GuestAPI*.swift(N))
 }
 
+# The full check reads each file once in spec mode. Reparse failed inputs at
+# their normal call sites so each check retains its diagnostics and exit status.
+spec_rows_for_file() {
+    if (( ${+spec_rows_by_file[$1]} )); then
+        [[ -z "${spec_rows_by_file[$1]}" ]] || print -r -- "${spec_rows_by_file[$1]}"
+    else
+        file_specs "$1"
+    fi
+}
+
 # "<raw> <force> <params>" for every method of every enum file, sorted.
 all_specs() {
-    for file in $files; do file_specs "$file"; done | /usr/bin/sort
+    for file in $files; do spec_rows_for_file "$file"; done | /usr/bin/sort
 }
 
 # "<raw> <force>" for the methods that need force, sorted.
 forced_methods() {
     all_specs | /usr/bin/awk '$2 != "never" { print $1, $2 }'
+}
+
+check_catalog_format() {
+    if [[ -r "$1" ]] && /usr/bin/awk -F'\t' 'NF != 6 { bad = 1; exit } END { exit (bad || NR == 0) }' "$1"; then
+        return 0
+    fi
+    print -r -- "FAIL catalog: $1 is missing, unreadable or malformed"
+    return 1
 }
 
 # "<method><tab><result cell>" for every method the GuestAPI*Methods.swift files of dir $1 declare, sorted by name: the
@@ -173,6 +194,7 @@ harness_cells() {
     local dir="$1" here="${script:h}" spec="$1/GuestMethodSpec.swift"
     [[ -f "$spec" ]] || spec="$default_dir/GuestMethodSpec.swift"
     local work="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/vphone-methods-harness.XXXXXX")"
+    local module_cache="${VPHONE_METHODS_MODULE_CACHE:-$work/mc}"
     local -a enum_files=("$dir"/GuestAPI*Methods.swift(N))
     {
         print 'nonisolated(unsafe) let kinds: [GuestMethodArea] = ['
@@ -180,7 +202,7 @@ harness_cells() {
         print ']'
     } > "$work/kinds.swift"
     local output code=0
-    output="$(/usr/bin/xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -module-cache-path "$work/mc" \
+    output="$(/usr/bin/xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -module-cache-path "$module_cache" \
         "$spec" $enum_files "$here/GuestAPIStub.swift" "$here/MethodsHarness.swift" "$work/kinds.swift" -o "$work/harness" 2>&1)" || code=$?
     if (( code != 0 )); then
         print -r -- "FAIL harness: build failed: ${output//$'\n'/ }"
@@ -206,25 +228,35 @@ check_docs() {
 # Check 11: prints one FAIL line per finding comparing the result and live columns of catalog $2 with the specs in dir $1.
 # The result column must equal the harness cell of the method (both must exist); the live column must be a valid class.
 check_results() {
-    local cells; cells="$(harness_cells "$1")" || { print -r -- "$cells"; return 0; }
+    local cells code=0
+    cells="$(harness_cells "$1")" || { print -r -- "$cells"; return 1; }
     local cells_file="$(/usr/bin/mktemp "${TMPDIR:-/tmp}/vphone-methods-results.XXXXXX")"
     print -r -- "$cells" > "$cells_file"
-    LC_ALL=C /usr/bin/awk -F'\t' -v cells="$cells_file" '
+    compare_result_cells "$cells_file" "$2" || code=$?
+    /bin/rm -f "$cells_file"
+    return $code
+}
+
+compare_result_cells() {
+    LC_ALL=C /usr/bin/awk -F'\t' -v cells="$1" '
+        function fail(message) { print "FAIL " message; bad = 1 }
         BEGIN { while ((getline line < cells) > 0) { split(line, field, "\t"); cell[field[1]] = field[2] } }
         {
             m = $1; force = $2; params = $3; res = $5; live = $6
-            if (live !~ /^(read|mutating|excluded:.+)$/) print "FAIL live: " m " has invalid live value \"" live "\""
+            if (live !~ /^(read|mutating|excluded:.+)$/) fail("live: " m " has invalid live value \"" live "\"")
             else if (live == "read") {
-                if (force != "never") print "FAIL live: " m " is read but has force " force
-                if (params ~ /!/) print "FAIL live: " m " is read but has a required param"
+                if (force != "never") fail("live: " m " is read but has force " force)
+                if (params ~ /!/) fail("live: " m " is read but has a required param")
             }
             rows[m] = 1
-            if (!(m in cell)) print "FAIL result: " m " has no harness cell"
-            else if (cell[m] != res) print "FAIL result: " m " differs from the catalog: swift " cell[m] " catalog " res
+            if (!(m in cell)) fail("result: " m " has no harness cell")
+            else if (cell[m] != res) fail("result: " m " differs from the catalog: swift " cell[m] " catalog " res)
         }
-        END { for (m in cell) if (!(m in rows)) print "FAIL result: " m " has a harness cell but no catalog row" }
+        END {
+            for (m in cell) if (!(m in rows)) fail("result: " m " has a harness cell but no catalog row")
+            if (bad) exit 1
+        }
     ' "$2"
-    /bin/rm -f "$cells_file"
 }
 
 # --write-results: rewrites only the result column (5) of catalog $2 from the harness cells of dir $1.
@@ -242,10 +274,9 @@ write_results() {
 }
 
 # Check 13: the sort order of the paged methods whose order is not executor order. Prints one
-# FAIL line per method whose spec arm in dir $1 does not declare the expected `order:` in its `paged:`.
+# FAIL line per method whose spec arm does not declare the expected `order:` in its `paged:`.
 check_orders() {
-    spec_files "$1"
-    for file in $files; do file_arms "$file"; done | /usr/bin/awk -F'\t' '
+    /usr/bin/awk -F'\t' '
         BEGIN {
             want["apps.list"] = "order: .keys([\"bundle_id\", \"path\"])"
             want["processes.list"] = "order: .keys([\"pid\"])"
@@ -257,8 +288,8 @@ check_orders() {
 }
 
 # Runs this script on a mutated copy of the daemon sources and asserts it exits
-# non-zero and names the offender: $1 label, $2 expected text, $3 file in the copy,
-# the rest an awk program that rewrites that file.
+# non-zero and names the offender. Arguments are label, expected text, filename,
+# awk program, source directory and an optional command to run on the copy.
 mutation_case() {
     local label="$1" expect="$2" target="$3" program="$4" source="$5"
     local copy="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/vphone-methods-selftest.XXXXXX")"
@@ -266,7 +297,10 @@ mutation_case() {
     /usr/bin/awk "$program" "$copy/$target" > "$copy/mutated"
     /bin/mv "$copy/mutated" "$copy/$target"
     local output code=0
-    output="$(/bin/zsh "$script" "$copy" 2>&1)" || code=$?
+    # Static mutations use the checks without the Swift harness. The inherited-environment case uses the CLI.
+    shift 5
+    (( $# )) || set -- run_method_checks 0
+    output="$("$@" "$copy" 2>&1)" || code=$?
     /bin/rm -rf "$copy"
     if (( code != 0 )) && [[ "$output" == *"$expect"* ]]; then
         print "PASS self-test: $label"
@@ -274,6 +308,55 @@ mutation_case() {
     fi
     print "FAIL self-test: $label (exit $code, wanted output containing: $expect)"
     return 1
+}
+
+default_self_test_jobs() {
+    if [[ -n "${VPHONE_METHODS_JOBS:-}" ]]; then
+        print -r -- "$VPHONE_METHODS_JOBS"
+        return 0
+    fi
+    local ncpu
+    ncpu="$(/usr/sbin/sysctl -n hw.ncpu 2>/dev/null || print 4)"
+    if [[ "$ncpu" == <-> ]] && (( ncpu > 0 && ncpu < 4 )); then
+        print -r -- "$ncpu"
+    else
+        print 4
+    fi
+}
+
+queue_self_test() {
+    if (( job_limit <= 1 )); then
+        "$@" || bad=1
+        return 0
+    fi
+    while (( ${#job_pids} >= job_limit )); do
+        wait "${job_pids[1]}" || true
+        shift job_pids
+    done
+    job_count=$((job_count + 1))
+    local slot="$job_count"
+    (
+        local rc=0
+        "$@" > "$job_dir/$slot.out" 2>&1 || rc=$?
+        print -r -- "$rc" > "$job_dir/$slot.rc"
+    ) &
+    job_pids+=($!)
+}
+
+flush_self_tests() {
+    (( job_limit > 1 )) || return 0
+    local pid i rc
+    for pid in "${job_pids[@]}"; do
+        wait "$pid" || true
+    done
+    job_pids=()
+    for (( i = 1; i <= job_count; i++ )); do
+        [[ -f "$job_dir/$i.out" ]] && /bin/cat "$job_dir/$i.out"
+        rc=1
+        [[ -f "$job_dir/$i.rc" ]] && rc="$(<"$job_dir/$i.rc")"
+        (( rc == 0 )) || bad=1
+    done
+    job_count=0
 }
 
 # Writes the four-method fixture (spec file plus catalog.tsv) into dir $1.
@@ -300,18 +383,19 @@ fix.epsilon	never	q:string,limit:integer,cursor:string	-	next_cursor:string?,row
 }
 
 # Check 11 mutations run on a four-method fixture (spec file plus catalog) so they hold whatever the real specs
-# declare: $1 label, $2 expected text ("" = must pass), $3 swift|catalog, $4 sed -E program applied to that file.
+# declare. Catalog-only cases reuse the cells generated from the unchanged Swift fixture.
 result_case() {
-    local label="$1" expect="$2" target="$3" program="$4"
-    local copy="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/vphone-results-selftest.XXXXXX")"
-    result_fixture "$copy"
-    local file="$copy/catalog.tsv"
-    [[ "$target" == swift ]] && file="$copy/GuestAPIFixtureMethods.swift"
-    /usr/bin/sed -E "$program" "$file" > "$copy/mutated"
-    /bin/mv "$copy/mutated" "$file"
+    local fixture="$1" label="$2" expect="$3" target="$4" program="$5"
+    local work_dir="$fixture/mutated-$label"
     local output code=0
-    output="$(/bin/zsh "$script" --results "$copy" "$copy/catalog.tsv" 2>&1)" || code=$?
-    /bin/rm -rf "$copy"
+    /bin/mkdir -p "$work_dir" || return 1
+    if [[ "$target" == swift ]]; then
+        /usr/bin/sed -E "$program" "$fixture/GuestAPIFixtureMethods.swift" > "$work_dir/GuestAPIFixtureMethods.swift" || return 1
+        output="$(/bin/zsh "$script" --results "$work_dir" "$fixture/catalog.tsv" 2>&1)" || code=$?
+    else
+        /usr/bin/sed -E "$program" "$fixture/catalog.tsv" > "$work_dir/catalog.tsv" || return 1
+        output="$(compare_result_cells "$fixture/cells.tsv" "$work_dir/catalog.tsv" 2>&1)" || code=$?
+    fi
     if [[ -z "$expect" ]]; then
         if (( code == 0 )) && [[ -z "$output" ]]; then print "PASS self-test: $label"; return 0; fi
     elif (( code != 0 )) && [[ "$output" == *"$expect"* ]]; then
@@ -321,23 +405,35 @@ result_case() {
     return 1
 }
 
-self_test_results() {
-    local bad=0
-    result_case results-baseline "" catalog 's/x^//' || bad=1
-    result_case result-type-change "FAIL result: fix.alpha differs from the catalog" swift 's/\.optional\("a", \.integer\)/.optional("a", .string)/' || bad=1
-    result_case catalog-result-edited "FAIL result: fix.alpha differs from the catalog: swift a:integer?,b:string,c:any~*,n:string:null catalog a:string?,b:string,c:any~*,n:string:null" catalog 's/a:integer\?/a:string?/' || bad=1
-    result_case nullable-dropped "FAIL result: fix.alpha differs from the catalog" swift 's/\.nullable\(\)//' || bad=1
-    result_case reordered-swift-keys "" swift 's/\.required\("b", \.string\), \.optional\("a", \.integer\)/.optional("a", .integer), .required("b", .string)/' || bad=1
-    result_case omitted-result "FAIL result: fix.beta differs from the catalog: swift missing catalog -" swift 's/, result: \[\]\)/)/' || bad=1
-    result_case catalog-row-deleted "FAIL result: fix.beta has a harness cell but no catalog row" catalog '/^fix\.beta/d' || bad=1
-    result_case catalog-row-bogus "FAIL result: fix.delta has no harness cell" catalog '/^fix\.gamma/{p;s/fix\.gamma/fix.delta/;}' || bad=1
-    result_case live-read-forced "FAIL live: fix.beta is read but has force always" catalog '/^fix.beta/s/mutating$/read/' || bad=1
-    result_case live-read-required-param "FAIL live: fix.gamma is read but has a required param" catalog 's/excluded:needs params$/read/' || bad=1
-    result_case live-capitalised "FAIL live: fix.beta has invalid live value \"Read\"" catalog '/^fix.beta/s/mutating$/Read/' || bad=1
-    result_case live-empty-reason "FAIL live: fix.gamma has invalid live value \"excluded:\"" catalog 's/excluded:needs params$/excluded:/' || bad=1
-    result_case paged-spec-drops-keys "FAIL result: fix.epsilon differs from the catalog" catalog 's/,total:integer,truncated:boolean/,total:integer/' || bad=1
+self_test_results() (
+    local fixture job_dir job_limit="${1:-1}" job_count=0 bad=0
+    local -a job_pids=()
+    fixture="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/vphone-results-selftest.XXXXXX")" || return 1
+    trap '/bin/rm -rf "$fixture"' EXIT
+    job_dir="$fixture/jobs"
+    /bin/mkdir -p "$job_dir" || return 1
+    result_fixture "$fixture" || return 1
+    if ! harness_cells "$fixture" > "$fixture/cells.tsv"; then
+        /bin/cat "$fixture/cells.tsv" >&2
+        return 1
+    fi
+
+    queue_self_test result_case "$fixture" results-baseline "" catalog 's/x^//'
+    queue_self_test result_case "$fixture" result-type-change "FAIL result: fix.alpha differs from the catalog" swift 's/\.optional\("a", \.integer\)/.optional("a", .string)/'
+    queue_self_test result_case "$fixture" catalog-result-edited "FAIL result: fix.alpha differs from the catalog: swift a:integer?,b:string,c:any~*,n:string:null catalog a:string?,b:string,c:any~*,n:string:null" catalog 's/a:integer\?/a:string?/'
+    queue_self_test result_case "$fixture" nullable-dropped "FAIL result: fix.alpha differs from the catalog" swift 's/\.nullable\(\)//'
+    queue_self_test result_case "$fixture" reordered-swift-keys "" swift 's/\.required\("b", \.string\), \.optional\("a", \.integer\)/.optional("a", .integer), .required("b", .string)/'
+    queue_self_test result_case "$fixture" omitted-result "FAIL result: fix.beta differs from the catalog: swift missing catalog -" swift 's/, result: \[\]\)/)/'
+    queue_self_test result_case "$fixture" catalog-row-deleted "FAIL result: fix.beta has a harness cell but no catalog row" catalog '/^fix\.beta/d'
+    queue_self_test result_case "$fixture" catalog-row-bogus "FAIL result: fix.delta has no harness cell" catalog '/^fix\.gamma/{p;s/fix\.gamma/fix.delta/;}'
+    queue_self_test result_case "$fixture" live-read-forced "FAIL live: fix.beta is read but has force always" catalog '/^fix.beta/s/mutating$/read/'
+    queue_self_test result_case "$fixture" live-read-required-param "FAIL live: fix.gamma is read but has a required param" catalog 's/excluded:needs params$/read/'
+    queue_self_test result_case "$fixture" live-capitalised "FAIL live: fix.beta has invalid live value \"Read\"" catalog '/^fix.beta/s/mutating$/Read/'
+    queue_self_test result_case "$fixture" live-empty-reason "FAIL live: fix.gamma has invalid live value \"excluded:\"" catalog 's/excluded:needs params$/excluded:/'
+    queue_self_test result_case "$fixture" paged-spec-drops-keys "FAIL result: fix.epsilon differs from the catalog" catalog 's/,total:integer,truncated:boolean/,total:integer/'
+    flush_self_tests
     return $bad
-}
+)
 
 # --write-results must change only column 5 of a stale catalog and be idempotent.
 self_test_write_results() {
@@ -374,62 +470,393 @@ self_test_docs() {
     return $bad
 }
 
-self_test() {
-    local source="${1:-$default_dir}" bad=0
-    mutation_case duplicate "FAIL duplicate: time.timezone" GuestAPIClockMethods.swift \
-        '{ sub(/= "time.clock"/, "= \"time.timezone\"") } 1' "$source" || bad=1
-    mutation_case route "FAIL route: time.clock" GuestAPIClockMethods.swift \
-        '{ sub(/= "time.clock"/, "= \"time.clock2\"") } 1' "$source" || bad=1
-    mutation_case legacy "FAIL legacy: GuestMethodSpec.swift:" GuestMethodSpec.swift \
-        '{ print } END { print "func legacy() { try requireForce(params, \"x\") }" }' "$source" || bad=1
-    mutation_case unregistered "FAIL unregistered: GuestAPI+Extended.swift:" GuestAPI+Extended.swift \
-        '!done && /^ *\.make\(/ { sub(/\.make\(/, "GuestMethodArea(entries: { [] }, execute: x) // "); done = 1 } 1' "$source" || bad=1
-    mutation_case capability 'FAIL capability: found 0 "methods"' GuestAPI.swift \
-        'index($0, "\"methods\",") { next } 1' "$source" || bad=1
-    mutation_case force "FAIL force: processes.kill" GuestAPIProcessMethods.swift \
-        '/case \.processesKill/ { inKill = 1 } inKill && /force: \.always/ { sub(/force: \.always/, "force: .never"); inKill = 0 } 1' "$source" || bad=1
-    mutation_case params "FAIL params: processes.list" GuestAPIProcessMethods.swift \
-        '{ sub(/\.optional\("filter", \.string/, ".required(\"filter\", .string") } 1' "$source" || bad=1
-    mutation_case order "FAIL order: apps.list" GuestAPICoreMethods.swift \
-        '{ sub(/order: \.keys\(\["bundle_id", "path"\]\)/, "order: .keep") } 1' "$source" || bad=1
-    mutation_case undeclared-key "FAIL undeclared-key: GuestAPI+Log.swift process" GuestAPILogMethods.swift \
-        '{ sub(/\.optional\("process", \.string/, ".optional(\"unrelated\", .string") } 1' "$source" || bad=1
-    mutation_case message-text "FAIL message: system.shutdown" GuestAPIAppDetailMethods.swift \
-        '{ sub(/"shut down the guest"/, "\"shut the guest down\"") } 1' "$source" || bad=1
-    mutation_case message-validation "FAIL message: services.stop" GuestAPIServiceMethods.swift \
-        '/case \.servicesStop:/ { inStop = 1 } inStop && /force: \.always/ { sub(/\{ p in try "stop [^}]*\}/, "{ _ in \"stop it\" }"); inStop = 0 } 1' "$source" || bad=1
-    mutation_case empty-summary "FAIL description: time.clock summary is empty" GuestAPIClockMethods.swift \
-        '/case \.timeClock/ { on = 1 } on && sub(/summary: "[^"]*"/, "summary: \"\"") { on = 0 } 1' "$source" || bad=1
-    mutation_case empty-param-description "FAIL description: time.clock.time param is empty" GuestAPIClockMethods.swift \
-        '{ sub(/\.optional\("time", \.number, "[^"]*"/, ".optional(\"time\", .number, \"\"") } 1' "$source" || bad=1
-    mutation_case empty-force-text "FAIL description: processes.kill force is empty" GuestAPIProcessMethods.swift \
-        '/case \.processesKill/ { on = 1 } on && sub(/force: \.always\("[^"]*"/, "force: .always(\"\"") { on = 0 } 1' "$source" || bad=1
-    mutation_case long-description "FAIL description: time.clock summary is over 120 characters (121)" GuestAPIClockMethods.swift \
+catalog_format_case() {
+    local catalog="$1" label="$2" expected_code="$3" contents="$4"
+    local code=0 output expected_output=""
+    printf '%s' "$contents" > "$catalog" || return 1
+    output="$(check_catalog_format "$catalog")" || code=$?
+    if (( expected_code != 0 )); then
+        expected_output="FAIL catalog: $catalog is missing, unreadable or malformed"
+    fi
+    if [[ $code == $expected_code && "$output" == "$expected_output" ]]; then
+        print "PASS self-test: catalog-$label"
+        return 0
+    fi
+    print "FAIL self-test: catalog-$label (exit $code, got: $output)"
+    return 1
+}
+
+self_test_catalog_format() (
+    local catalog bad=0 valid=$'method\tnever\t-\t-\t-\tread\n'
+    catalog="$(/usr/bin/mktemp "${TMPDIR:-/tmp}/vphone-catalog-format.XXXXXX")" || return 1
+    trap '/bin/rm -f "$catalog"' EXIT
+    catalog_format_case "$catalog" valid 0 "$valid" || bad=1
+    catalog_format_case "$catalog" empty 1 "" || bad=1
+    catalog_format_case "$catalog" short 1 $'bad\n' || bad=1
+    catalog_format_case "$catalog" mixed 1 "$valid"$'bad\n' || bad=1
+    catalog_format_case "$catalog" extra-column 1 $'a\tb\tc\td\te\tf\tg\n' || bad=1
+    return $bad
+)
+
+self_test() (
+    local source="" job_limit="" work job_dir mc_dir job_count=0 bad=0
+    local -a job_pids=()
+    while (( $# > 0 )); do
+        case "$1" in
+            --jobs)
+                (( $# >= 2 )) || { print -ru2 -- "usage: run-methods-tests.sh --self-test [--jobs N] [dir]"; return 2; }
+                job_limit="$2"
+                shift 2
+                ;;
+            --jobs=*)
+                job_limit="${1#--jobs=}"
+                shift
+                ;;
+            -*)
+                print -ru2 -- "usage: run-methods-tests.sh --self-test [--jobs N] [dir]"
+                return 2
+                ;;
+            *)
+                if [[ -n "$source" ]]; then
+                    print -ru2 -- "usage: run-methods-tests.sh --self-test [--jobs N] [dir]"
+                    return 2
+                fi
+                source="$1"
+                shift
+                ;;
+        esac
+    done
+    source="${source:-$default_dir}"
+    job_limit="${job_limit:-$(default_self_test_jobs)}"
+    if [[ "$job_limit" != <-> ]] || (( job_limit < 1 )); then
+        print -ru2 -- "FAIL self-test: invalid --jobs value: $job_limit"
+        return 2
+    fi
+
+    work="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/vphone-methods-selftest-run.XXXXXX")" || return 1
+    trap '/bin/rm -rf "$work"' EXIT
+    job_dir="$work/jobs"
+    mc_dir="$work/mc"
+    /bin/mkdir -p "$job_dir" "$mc_dir" || return 1
+    export VPHONE_METHODS_MODULE_CACHE="${VPHONE_METHODS_MODULE_CACHE:-$mc_dir}"
+
+    queue_self_test mutation_case duplicate "FAIL duplicate: time.timezone" GuestAPIClockMethods.swift \
+        '{ sub(/= "time.clock"/, "= \"time.timezone\"") } 1' "$source"
+    queue_self_test mutation_case route "FAIL route: time.clock" GuestAPIClockMethods.swift \
+        '{ sub(/= "time.clock"/, "= \"time.clock2\"") } 1' "$source"
+    queue_self_test mutation_case legacy "FAIL legacy: GuestMethodSpec.swift:" GuestMethodSpec.swift \
+        '{ print } END { print "func legacy() { try requireForce(params, \"x\") }" }' "$source"
+    queue_self_test mutation_case unregistered "FAIL unregistered: GuestAPI+Extended.swift:" GuestAPI+Extended.swift \
+        '!done && /^ *\.make\(/ { sub(/\.make\(/, "GuestMethodArea(entries: { [] }, execute: x) // "); done = 1 } 1' "$source"
+    queue_self_test mutation_case capability 'FAIL capability: found 0 "methods"' GuestAPI.swift \
+        'index($0, "\"methods\",") { next } 1' "$source"
+    queue_self_test mutation_case force "FAIL force: processes.kill" GuestAPIProcessMethods.swift \
+        '/case \.processesKill/ { inKill = 1 } inKill && /force: \.always/ { sub(/force: \.always/, "force: .never"); inKill = 0 } 1' "$source"
+    queue_self_test mutation_case params "FAIL params: processes.list" GuestAPIProcessMethods.swift \
+        '{ sub(/\.optional\("filter", \.string/, ".required(\"filter\", .string") } 1' "$source"
+    queue_self_test mutation_case order "FAIL order: apps.list" GuestAPICoreMethods.swift \
+        '{ sub(/order: \.keys\(\["bundle_id", "path"\]\)/, "order: .keep") } 1' "$source"
+    queue_self_test mutation_case undeclared-key "FAIL undeclared-key: GuestAPI+Log.swift process" GuestAPILogMethods.swift \
+        '{ sub(/\.optional\("process", \.string/, ".optional(\"unrelated\", .string") } 1' "$source"
+    queue_self_test mutation_case message-text "FAIL message: system.shutdown" GuestAPIAppDetailMethods.swift \
+        '{ sub(/"shut down the guest"/, "\"shut the guest down\"") } 1' "$source"
+    queue_self_test mutation_case message-validation "FAIL message: services.stop" GuestAPIServiceMethods.swift \
+        '/case \.servicesStop:/ { inStop = 1 } inStop && /force: \.always/ { sub(/\{ p in try "stop [^}]*\}/, "{ _ in \"stop it\" }"); inStop = 0 } 1' "$source"
+    queue_self_test mutation_case empty-summary "FAIL description: time.clock summary is empty" GuestAPIClockMethods.swift \
+        '/case \.timeClock/ { on = 1 } on && sub(/summary: "[^"]*"/, "summary: \"\"") { on = 0 } 1' "$source"
+    queue_self_test mutation_case empty-param-description "FAIL description: time.clock.time param is empty" GuestAPIClockMethods.swift \
+        '{ sub(/\.optional\("time", \.number, "[^"]*"/, ".optional(\"time\", .number, \"\"") } 1' "$source"
+    queue_self_test mutation_case empty-force-text "FAIL description: processes.kill force is empty" GuestAPIProcessMethods.swift \
+        '/case \.processesKill/ { on = 1 } on && sub(/force: \.always\("[^"]*"/, "force: .always(\"\"") { on = 0 } 1' "$source"
+    queue_self_test mutation_case long-description "FAIL description: time.clock summary is over 120 characters (121)" GuestAPIClockMethods.swift \
         'BEGIN { long = sprintf("%121s", ""); gsub(/ /, "x", long) }
-         /case \.timeClock/ { on = 1 } on && sub(/summary: "[^"]*"/, "summary: \"" long "\"") { on = 0 } 1' "$source" || bad=1
-    mutation_case long-param-description "FAIL description: time.clock.time param is over 120 characters (121)" GuestAPIClockMethods.swift \
+         /case \.timeClock/ { on = 1 } on && sub(/summary: "[^"]*"/, "summary: \"" long "\"") { on = 0 } 1' "$source"
+    queue_self_test mutation_case long-param-description "FAIL description: time.clock.time param is over 120 characters (121)" GuestAPIClockMethods.swift \
         'BEGIN { long = sprintf("%121s", ""); gsub(/ /, "x", long) }
-         { sub(/\.optional\("time", \.number, "[^"]*"/, ".optional(\"time\", .number, \"" long "\"") } 1' "$source" || bad=1
-    mutation_case empty-when-force-text "FAIL description: services.kickstart force is empty" GuestAPIServiceMethods.swift \
-        '/case \.servicesKickstart/ { on = 1 } on && sub(/force: \.when\("kill", "[^"]*"/, "force: .when(\"kill\", \"\"") { on = 0 } 1' "$source" || bad=1
-    mutation_case newline-description "FAIL description: time.clock summary contains a newline" GuestAPIClockMethods.swift \
-        '/case \.timeClock/ { on = 1 } on && sub(/summary: "[^"]*"/, "summary: \"a\nb\"") { on = 0 } 1' "$source" || bad=1
-    mutation_case newline-param-description "FAIL description: time.clock.time param contains a newline" GuestAPIClockMethods.swift \
-        '{ sub(/\.optional\("time", \.number, "[^"]*"/, ".optional(\"time\", .number, \"a\\nb\"") } 1' "$source" || bad=1
-    mutation_case long-force-text "FAIL description: processes.kill force is over 120 characters (121)" GuestAPIProcessMethods.swift \
+         { sub(/\.optional\("time", \.number, "[^"]*"/, ".optional(\"time\", .number, \"" long "\"") } 1' "$source"
+    queue_self_test mutation_case empty-when-force-text "FAIL description: services.kickstart force is empty" GuestAPIServiceMethods.swift \
+        '/case \.servicesKickstart/ { on = 1 } on && sub(/force: \.when\("kill", "[^"]*"/, "force: .when(\"kill\", \"\"") { on = 0 } 1' "$source"
+    queue_self_test mutation_case newline-description "FAIL description: time.clock summary contains a newline" GuestAPIClockMethods.swift \
+        '/case \.timeClock/ { on = 1 } on && sub(/summary: "[^"]*"/, "summary: \"a\nb\"") { on = 0 } 1' "$source"
+    queue_self_test mutation_case newline-param-description "FAIL description: time.clock.time param contains a newline" GuestAPIClockMethods.swift \
+        '{ sub(/\.optional\("time", \.number, "[^"]*"/, ".optional(\"time\", .number, \"a\\nb\"") } 1' "$source"
+    queue_self_test mutation_case long-force-text "FAIL description: processes.kill force is over 120 characters (121)" GuestAPIProcessMethods.swift \
         'BEGIN { long = sprintf("%121s", ""); gsub(/ /, "x", long) }
-         /case \.processesKill/ { on = 1 } on && sub(/force: \.always\("[^"]*"/, "force: .always(\"" long "\"") { on = 0 } 1' "$source" || bad=1
-    mutation_case newline-force-text "FAIL description: processes.kill force contains a newline" GuestAPIProcessMethods.swift \
-        '/case \.processesKill/ { on = 1 } on && sub(/force: \.always\("[^"]*"/, "force: .always(\"a\\nb\"") { on = 0 } 1' "$source" || bad=1
-    self_test_results || bad=1
+         /case \.processesKill/ { on = 1 } on && sub(/force: \.always\("[^"]*"/, "force: .always(\"" long "\"") { on = 0 } 1' "$source"
+    queue_self_test mutation_case newline-force-text "FAIL description: processes.kill force contains a newline" GuestAPIProcessMethods.swift \
+        '/case \.processesKill/ { on = 1 } on && sub(/force: \.always\("[^"]*"/, "force: .always(\"a\\nb\"") { on = 0 } 1' "$source"
+    flush_self_tests
+    self_test_results "$job_limit" || bad=1
+    mutation_case inherited-env-result "FAIL result: time.clock differs from the catalog" GuestAPIClockMethods.swift \
+        '{ sub(/[.]optional\("offset", [.]number\)/, ".optional(\"offset\", .string)") } 1' "$source" \
+        /usr/bin/env VPHONE_METHODS_SELF_TEST_SKIP_RESULTS=1 /bin/zsh "$script" || bad=1
     self_test_write_results || bad=1
     self_test_docs || bad=1
+    self_test_catalog_format || bad=1
     return $bad
-}
+)
+
+run_method_checks() (
+    local include_results="$1" dir="$2"
+    spec_files "$dir"
+    failures=0
+
+    declare -a names
+    declare -A names_by_file
+    for file in $files; do
+        names_by_file[$file]="$(raw_values "$file")"
+        names+=("${(@f)names_by_file[$file]}")
+        if [[ -z "${names_by_file[$file]}" ]]; then
+            spec_rows_by_file[$file]=""
+        elif rows="$(file_specs "$file" 2>/dev/null)"; then
+            spec_rows_by_file[$file]="$rows"
+        fi
+    done
+    names=("${(@)names:#}")
+
+    if (( ${#names} == 0 )); then
+        print "FAIL enum: none found"
+        failures=$((failures + 1))
+    fi
+
+    # 1. duplicate
+    for name in ${(f)"$(print -rl -- $names | /usr/bin/sort | /usr/bin/uniq -d)"}; do
+        [[ -n "$name" ]] || continue
+        print "FAIL duplicate: $name"
+        failures=$((failures + 1))
+    done
+
+    # 2. route
+    routed="$(/usr/bin/awk '
+        /private static func route\(/ { inside = 1; found = 1; next }
+        inside && /^ *default:/ { inside = 0 }
+        inside {
+            rest = $0
+            while (match(rest, /"[a-z_0-9]+(\.[a-z_0-9]+)+"/)) {
+                name = substr(rest, RSTART + 1, RLENGTH - 2)
+                rest = substr(rest, RSTART + RLENGTH)
+                print name
+            }
+        }
+    ' "$dir/GuestHyperTextHandler.swift" 2>/dev/null | /usr/bin/awk '!seen[$0]++' || true)"
+    if [[ -z "$routed" ]]; then
+        print "FAIL route: no route table found"
+        failures=$((failures + 1))
+    else
+        for name in ${(f)routed}; do
+            if (( ! ${names[(Ie)$name]} )); then
+                print "FAIL route: $name"
+                failures=$((failures + 1))
+            fi
+        done
+    fi
+
+    # 3. undeclared-key: a key read from params that the specs of the file or of its GuestAPI<Area>Methods.swift pair
+    # (GuestAPI+<Area>.swift reads, the pair declares) do not declare
+    for file in $files; do
+        pair="${file:h}/GuestAPI${${file:t:r}#GuestAPI+}Methods.swift"
+        [[ "${file:t}" == GuestAPI+* && -f "$pair" ]] || pair=""
+        [[ -n "${names_by_file[$file]}" || -n "$pair" ]] || continue
+        declared_keys="$({ spec_rows_for_file "$file"; [[ -z "$pair" ]] || spec_rows_for_file "$pair" } | /usr/bin/awk '$3 != "-" { n = split($3, p, ","); for (i = 1; i <= n; i++) { split(p[i], q, ":"); print q[1] } }' || true)"
+        for key in ${(f)"$(/usr/bin/env declared_keys="$declared_keys" /usr/bin/awk '
+            BEGIN { n = split(ENVIRON["declared_keys"], d, "\n"); for (i = 1; i <= n; i++) have[d[i]] = 1 }
+            /params(, "[^"]+"|\["[^"]+"\])/ {
+                rest = $0
+                while (match(rest, /params(, "[^"]+"|\["[^"]+"\])/)) {
+                    token = substr(rest, RSTART, RLENGTH)
+                    rest = substr(rest, RSTART + RLENGTH)
+                    split(token, part, "\"")
+                    read[part[2]] = 1
+                }
+            }
+            END { for (key in read) if (!(key in have)) print key }
+        ' "$file" | /usr/bin/sort)"}; do
+            print "FAIL undeclared-key: ${file:t} $key"
+            failures=$((failures + 1))
+        done
+    done
+
+    # 4. legacy: the string-dispatch idioms the enums replaced
+    while IFS= read -r finding; do
+        [[ -n "$finding" ]] || continue
+        print "FAIL legacy: $finding"
+        failures=$((failures + 1))
+    done < <(/usr/bin/awk '
+            FNR == 1 { file = FILENAME; sub(/^.*\//, "", file); inside = pending = 0 }
+            /requireForce\(/ { print file ":" FNR " requireForce(" }
+            file !~ /^GuestAPI/ { next }
+            pending && /^ *return nil$/ { print file ":" pending " default: return nil" }
+            { pending = 0 }
+            /func .*[(, ]method: String/ { inside = 1; next }
+            inside && $0 == "    }" { inside = 0; next }
+            !inside { next }
+            /switch method/ { print file ":" FNR " switch method" }
+            /method ==/ { print file ":" FNR " method ==" }
+            /method !=/ { print file ":" FNR " method !=" }
+            /contains\(method\)/ { print file ":" FNR " contains(method)" }
+            /^ *default: *return nil *$/ { print file ":" FNR " default: return nil" }
+            /^ *default: *$/ { pending = FNR }
+        ' /dev/null "$dir"/*.swift(N))
+
+    # 5. unregistered: every enum has a .make entry in the area table
+    makes=0
+    if [[ -f "$dir/GuestAPI+Extended.swift" ]]; then
+        makes=$(/usr/bin/grep -c '^ *\.make(' "$dir/GuestAPI+Extended.swift" || true)
+        while IFS= read -r finding; do
+            [[ -n "$finding" ]] || continue
+            print "FAIL unregistered: GuestAPI+Extended.swift:$finding"
+            failures=$((failures + 1))
+        done < <(/usr/bin/awk '/GuestMethodArea\(entries:/ { print FNR " GuestMethodArea(entries:" }' "$dir/GuestAPI+Extended.swift")
+    fi
+    enums=$(/usr/bin/awk '$0 ~ ENVIRON["enum_re"] { n++ } END { print n+0 }' /dev/null "${files[@]}")
+    if (( makes != enums )); then
+        print "FAIL unregistered: $makes .make entries vs $enums enums"
+        failures=$((failures + 1))
+    fi
+
+    # 6. force: the methods that need force: true, from the force column of the catalog.
+    # A missing, unreadable or malformed catalog is a failure of its own; checks 6, 8, 10 and 11 then cannot run.
+    catalog="${script:h}/methods-catalog.tsv"
+    catalog_ok=1
+    if ! check_catalog_format "$catalog"; then
+        failures=$((failures + 1))
+        catalog_ok=0
+    fi
+    if (( catalog_ok )); then
+        declare -A expected_force found_force
+        for line in ${(f)"$(/usr/bin/awk -F'\t' '$2 != "never" { k = $2; sub(/:.*/, "", k); print $1, k }' "$catalog")"}; do
+            expected_force[${line% *}]=${line#* }
+        done
+        for line in ${(f)"$(forced_methods)"}; do found_force[${line% *}]=${line#* }; done
+        for raw in ${(ko)found_force}; do
+            if [[ "${expected_force[$raw]:-never}" != "${found_force[$raw]}" ]]; then
+                print "FAIL force: $raw expected ${expected_force[$raw]:-never} found ${found_force[$raw]}"
+                failures=$((failures + 1))
+            fi
+        done
+        for raw in ${(ko)expected_force}; do
+            if (( ! ${+found_force[$raw]} )); then
+                print "FAIL force: $raw expected ${expected_force[$raw]} found never"
+                failures=$((failures + 1))
+            fi
+        done
+    fi
+
+    # 7. Both iOS health replies use the cached list containing "methods" once.
+    listed_methods=$(/usr/bin/awk '
+        /let cachedIOSPrefixCapabilities:/ { prefix = 1 }
+        prefix && /^    ]$/ { prefix = 0 }
+        prefix && index($0, "\"methods\",") { count++ }
+        /let cachedIOSCapabilitiesWithoutPointer:/ { arm = 1; next }
+        /let cachedIOSCapabilitiesWithPointer:/ { arm = 2; next }
+        arm && NF { uses[arm] = index($0, "cachedIOSPrefixCapabilities") > 0; arm = 0 }
+        /func health\(/ { health = 1 }
+        health && /cachedIOSCapabilitiesWithPointer.*cachedIOSCapabilitiesWithoutPointer/ { selects = 1 }
+        health && /"capabilities": capabilities,/ { reports = 1 }
+        health && $0 == "    }" { health = 0 }
+        END { print uses[1] && uses[2] && selects && reports ? count + 0 : 0 }
+    ' "$dir/GuestAPI.swift" 2>/dev/null || print 0)
+    if [[ "$listed_methods" != 1 ]]; then
+        print "FAIL capability: found $listed_methods \"methods\", in health(), expected 1"
+        failures=$((failures + 1))
+    fi
+
+    # 8. params: every method's declared params and force kind equal its catalog row.
+    if (( catalog_ok )); then
+        catalog_specs="$(/usr/bin/awk -F'\t' '{ k = $2; sub(/:.*/, "", k); print $1, k, $3 }' "$catalog" | /usr/bin/sort)"
+        for offender in ${(f)"$(/usr/bin/diff <(print -r -- "$catalog_specs") <(all_specs) | /usr/bin/awk '/^[<>]/ { print $2 }' | /usr/bin/sort -u)"}; do
+            print "FAIL params: $offender differs from the catalog"
+            failures=$((failures + 1))
+        done
+    fi
+
+    # 10. message: the force action text of every catalog row that has one (column 4, "-" for none) appears in the
+    # method's spec arm. Text naming `<label>`, `<path>` or `<directory>` must read that param with
+    # `try GuestAPI.string(p, "k")`, which is what validates a required param before the force error.
+    arm_rows="$(file_arms "${files[@]}")"
+    if (( catalog_ok )); then
+        declare -A arm_body
+        for line in ${(f)arm_rows}; do arm_body[${line%%$'\t'*}]=${line#*$'\t'}; done
+        for line in ${(f)"$(/usr/bin/awk -F'\t' '$4 != "-" { print $1 "\t" $4 }' "$catalog")"}; do
+            raw=${line%%$'\t'*}
+            text=${line#*$'\t'}
+            plain=1
+            for key in label path directory; do
+                if [[ "$text" == *"\`<$key>\`"* ]]; then
+                    text="try \"${text//\`<$key>\`/\\(GuestAPI.string(p, \"$key\"))}\""
+                    plain=0
+                fi
+            done
+            (( plain )) && text="\"$text\""
+            if [[ "${arm_body[$raw]:-}" != *"$text"* ]]; then
+                print "FAIL message: $raw action text is not $text"
+                failures=$((failures + 1))
+            fi
+        done
+    fi
+
+    # 11. results and live: each method's `result:` declaration equals the catalog's result column (keys sorted, name:type
+    # plus ? ~ * flags, "-" for none) and every row has a valid live class (read only without force or required params).
+    if (( catalog_ok && include_results )); then
+        for finding in ${(f)"$(check_results "$dir" "$catalog")"}; do
+            print -r -- "$finding"
+            failures=$((failures + 1))
+        done
+    fi
+
+    # 13. order: apps.list, processes.list and files.find declare their sort order
+    for finding in ${(f)"$(check_orders <<< "$arm_rows")"}; do
+        print -r -- "$finding"
+        failures=$((failures + 1))
+    done
+
+    # 12. docs: the guest-control references do not restate result shapes
+    docs_root="${script:h:h:h}"
+    for finding in ${(f)"$(check_docs "$docs_root/Skills/vphone-guest-control/references/rpc-methods.md" "$docs_root/Research/vphoned_http_api.md")"}; do
+        print -r -- "$finding"
+        failures=$((failures + 1))
+    done
+
+    # 13. description: every method summary, param description and (force != never) force text is non-empty, at most
+    # 120 characters and one line. Compile time covers a missing description; this covers the rest.
+    for file in $files; do
+        [[ -n "${names_by_file[$file]}" ]] || continue
+        while IFS=$'\t' read -r raw field param text; do
+            [[ -n "$raw" ]] || continue
+            subject="$raw"
+            [[ "$field" == param ]] && subject="$raw.$param"
+            reason=""
+            if [[ -z "$text" ]]; then reason="is empty"
+            elif [[ "$text" == *$'\001'* || "$text" == *'\n'* ]]; then reason="contains a newline"
+            elif (( ${#text} > 120 )); then reason="is over 120 characters (${#text})"
+            fi
+            if [[ -n "$reason" ]]; then
+                print "FAIL description: $subject $field $reason (fill it in ${file:t})"
+                failures=$((failures + 1))
+            fi
+        done < <(file_specs "$file" desc)
+    done
+
+    # 9. size: the catalog stays far below the 1 MiB request/response body limit (estimated from the specs)
+    estimate=$(all_specs | /usr/bin/awk '{
+        total += 50 + length($1)
+        if ($3 == "-") next
+        count = split($3, params, ",")
+        for (i = 1; i <= count; i++) { split(params[i], parts, ":"); total += 55 + length(parts[1]) + length(parts[2]) }
+    } END { print total + 0 }')
+    if (( estimate > 262144 )); then
+        print "FAIL size: catalog estimated at $estimate bytes, limit 262144"
+        failures=$((failures + 1))
+    fi
+
+    print "methods: ${#names} names, $failures failures"
+    (( failures == 0 ))
+)
 
 case "${1:-}" in
     --self-test)
-        self_test "${2:-}"
+        shift
+        self_test "$@"
         exit $?
         ;;
     --write-results)
@@ -437,9 +864,7 @@ case "${1:-}" in
         exit $?
         ;;
     --results)
-        findings="$(check_results "$2" "$3")"
-        [[ -z "$findings" ]] || print -r -- "$findings"
-        [[ -z "$findings" ]]
+        check_results "$2" "$3"
         exit $?
         ;;
     --list)
@@ -463,246 +888,4 @@ case "${1:-}" in
         ;;
 esac
 
-dir="${1:-$default_dir}"
-spec_files "$dir"
-failures=0
-
-declare -a names
-for file in $files; do
-    names+=("${(@f)$(raw_values "$file")}")
-done
-names=("${(@)names:#}")
-
-if (( ${#names} == 0 )); then
-    print "FAIL enum: none found"
-    failures=$((failures + 1))
-fi
-
-# 1. duplicate
-for name in ${(f)"$(print -rl -- $names | /usr/bin/sort | /usr/bin/uniq -d)"}; do
-    [[ -n "$name" ]] || continue
-    print "FAIL duplicate: $name"
-    failures=$((failures + 1))
-done
-
-# 2. route
-routed="$(/usr/bin/awk '
-    /private static func route\(/ { inside = 1; found = 1; next }
-    inside && /^ *default:/ { inside = 0 }
-    inside {
-        rest = $0
-        while (match(rest, /"[a-z_0-9]+(\.[a-z_0-9]+)+"/)) {
-            name = substr(rest, RSTART + 1, RLENGTH - 2)
-            rest = substr(rest, RSTART + RLENGTH)
-            print name
-        }
-    }
-' "$dir/GuestHyperTextHandler.swift" 2>/dev/null | /usr/bin/awk '!seen[$0]++' || true)"
-if [[ -z "$routed" ]]; then
-    print "FAIL route: no route table found"
-    failures=$((failures + 1))
-else
-    for name in ${(f)routed}; do
-        if (( ! ${names[(Ie)$name]} )); then
-            print "FAIL route: $name"
-            failures=$((failures + 1))
-        fi
-    done
-fi
-
-# 3. undeclared-key: a key read from params that the specs of the file or of its GuestAPI<Area>Methods.swift pair
-# (GuestAPI+<Area>.swift reads, the pair declares) do not declare
-for file in $files; do
-    pair="${file:h}/GuestAPI${${file:t:r}#GuestAPI+}Methods.swift"
-    [[ "${file:t}" == GuestAPI+* && -f "$pair" ]] || pair=""
-    [[ -n "$(raw_values "$file")" || -n "$pair" ]] || continue
-    declared_keys="$({ file_specs "$file"; [[ -z "$pair" ]] || file_specs "$pair" } | /usr/bin/awk '$3 != "-" { n = split($3, p, ","); for (i = 1; i <= n; i++) { split(p[i], q, ":"); print q[1] } }' || true)"
-    for key in ${(f)"$(/usr/bin/env declared_keys="$declared_keys" /usr/bin/awk '
-        BEGIN { n = split(ENVIRON["declared_keys"], d, "\n"); for (i = 1; i <= n; i++) have[d[i]] = 1 }
-        /params(, "[^"]+"|\["[^"]+"\])/ {
-            rest = $0
-            while (match(rest, /params(, "[^"]+"|\["[^"]+"\])/)) {
-                token = substr(rest, RSTART, RLENGTH)
-                rest = substr(rest, RSTART + RLENGTH)
-                split(token, part, "\"")
-                read[part[2]] = 1
-            }
-        }
-        END { for (key in read) if (!(key in have)) print key }
-    ' "$file" | /usr/bin/sort)"}; do
-        print "FAIL undeclared-key: ${file:t} $key"
-        failures=$((failures + 1))
-    done
-done
-
-# 4. legacy: the string-dispatch idioms the enums replaced
-for file in "$dir"/*.swift(N); do
-    while IFS= read -r finding; do
-        [[ -n "$finding" ]] || continue
-        print "FAIL legacy: $finding"
-        failures=$((failures + 1))
-    done < <(/usr/bin/awk -v file="${file:t}" '
-        /requireForce\(/ { print file ":" FNR " requireForce(" }
-        file !~ /^GuestAPI/ { next }
-        pending && /^ *return nil$/ { print file ":" pending " default: return nil" }
-        { pending = 0 }
-        /func .*[(, ]method: String/ { inside = 1; next }
-        inside && $0 == "    }" { inside = 0; next }
-        !inside { next }
-        /switch method/ { print file ":" FNR " switch method" }
-        /method ==/ { print file ":" FNR " method ==" }
-        /method !=/ { print file ":" FNR " method !=" }
-        /contains\(method\)/ { print file ":" FNR " contains(method)" }
-        /^ *default: *return nil *$/ { print file ":" FNR " default: return nil" }
-        /^ *default: *$/ { pending = FNR }
-    ' "$file")
-done
-
-# 5. unregistered: every enum has a .make entry in the area table
-makes=0
-enums=0
-if [[ -f "$dir/GuestAPI+Extended.swift" ]]; then
-    makes=$(/usr/bin/grep -c '^ *\.make(' "$dir/GuestAPI+Extended.swift" || true)
-    while IFS= read -r finding; do
-        [[ -n "$finding" ]] || continue
-        print "FAIL unregistered: GuestAPI+Extended.swift:$finding"
-        failures=$((failures + 1))
-    done < <(/usr/bin/awk '/GuestMethodArea\(entries:/ { print FNR " GuestMethodArea(entries:" }' "$dir/GuestAPI+Extended.swift")
-fi
-for file in $files; do
-    enums=$((enums + $(/usr/bin/grep -Ec "$enum_re" "$file" || true)))
-done
-if (( makes != enums )); then
-    print "FAIL unregistered: $makes .make entries vs $enums enums"
-    failures=$((failures + 1))
-fi
-
-# 6. force: the methods that need force: true, from the force column of the catalog.
-# A missing, unreadable or malformed catalog is a failure of its own; checks 6, 8, 10 and 11 then cannot run.
-catalog="${0:a:h}/methods-catalog.tsv"
-catalog_ok=1
-if [[ ! -r "$catalog" ]] || ! /usr/bin/awk -F'\t' 'NF != 6 { exit 1 } END { exit NR == 0 }' "$catalog"; then
-    print "FAIL catalog: $catalog is missing, unreadable or malformed"
-    failures=$((failures + 1))
-    catalog_ok=0
-fi
-if (( catalog_ok )); then
-    declare -A expected_force found_force
-    for line in ${(f)"$(/usr/bin/awk -F'\t' '$2 != "never" { k = $2; sub(/:.*/, "", k); print $1, k }' "$catalog")"}; do
-        expected_force[${line% *}]=${line#* }
-    done
-    for line in ${(f)"$(forced_methods)"}; do found_force[${line% *}]=${line#* }; done
-    for raw in ${(ko)found_force}; do
-        if [[ "${expected_force[$raw]:-never}" != "${found_force[$raw]}" ]]; then
-            print "FAIL force: $raw expected ${expected_force[$raw]:-never} found ${found_force[$raw]}"
-            failures=$((failures + 1))
-        fi
-    done
-    for raw in ${(ko)expected_force}; do
-        if (( ! ${+found_force[$raw]} )); then
-            print "FAIL force: $raw expected ${expected_force[$raw]} found never"
-            failures=$((failures + 1))
-        fi
-    done
-fi
-
-# 7. capability: the capability lists health() reports name "methods" exactly once
-listed_methods=$(/usr/bin/awk '
-    index($0, "\"methods\",") { count++ }
-    END { print count + 0 }
-' "$dir/GuestAPI.swift" 2>/dev/null || print 0)
-if [[ "$listed_methods" != 1 ]]; then
-    print "FAIL capability: found $listed_methods \"methods\", in the capability lists, expected 1"
-    failures=$((failures + 1))
-fi
-
-# 8. params: every method's declared params and force kind equal its catalog row.
-if (( catalog_ok )); then
-    catalog_specs="$(/usr/bin/awk -F'\t' '{ k = $2; sub(/:.*/, "", k); print $1, k, $3 }' "$catalog" | /usr/bin/sort)"
-    for offender in ${(f)"$(/usr/bin/diff <(print -r -- "$catalog_specs") <(all_specs) | /usr/bin/awk '/^[<>]/ { print $2 }' | /usr/bin/sort -u)"}; do
-        print "FAIL params: $offender differs from the catalog"
-        failures=$((failures + 1))
-    done
-fi
-
-# 10. message: the force action text of every catalog row that has one (column 4, "-" for none) appears in the
-# method's spec arm. Text naming `<label>`, `<path>` or `<directory>` must read that param with
-# `try GuestAPI.string(p, "k")`, which is what validates a required param before the force error.
-if (( catalog_ok )); then
-    declare -A arm_body
-    for file in $files; do
-        for line in ${(f)"$(file_arms "$file")"}; do arm_body[${line%%$'\t'*}]=${line#*$'\t'}; done
-    done
-    for line in ${(f)"$(/usr/bin/awk -F'\t' '$4 != "-" { print $1 "\t" $4 }' "$catalog")"}; do
-        raw=${line%%$'\t'*}
-        text=${line#*$'\t'}
-        plain=1
-        for key in label path directory; do
-            if [[ "$text" == *"\`<$key>\`"* ]]; then
-                text="try \"${text//\`<$key>\`/\\(GuestAPI.string(p, \"$key\"))}\""
-                plain=0
-            fi
-        done
-        (( plain )) && text="\"$text\""
-        if [[ "${arm_body[$raw]:-}" != *"$text"* ]]; then
-            print "FAIL message: $raw action text is not $text"
-            failures=$((failures + 1))
-        fi
-    done
-fi
-
-# 11. results and live: each method's `result:` declaration equals the catalog's result column (keys sorted, name:type
-# plus ? ~ * flags, "-" for none) and every row has a valid live class (read only without force or required params).
-if (( catalog_ok )); then
-    for finding in ${(f)"$(check_results "$dir" "$catalog")"}; do
-        print -r -- "$finding"
-        failures=$((failures + 1))
-    done
-fi
-
-# 13. order: apps.list, processes.list and files.find declare their sort order
-for finding in ${(f)"$(check_orders "$dir")"}; do
-    print -r -- "$finding"
-    failures=$((failures + 1))
-done
-
-# 12. docs: the guest-control references do not restate result shapes
-docs_root="${0:a:h:h:h}"
-for finding in ${(f)"$(check_docs "$docs_root/Skills/vphone-guest-control/references/rpc-methods.md" "$docs_root/Research/vphoned_http_api.md")"}; do
-    print -r -- "$finding"
-    failures=$((failures + 1))
-done
-
-# 13. description: every method summary, param description and (force != never) force text is non-empty, at most
-# 120 characters and one line. Compile time covers a missing description; this covers the rest.
-for file in $files; do
-    while IFS=$'\t' read -r raw field param text; do
-        [[ -n "$raw" ]] || continue
-        subject="$raw"
-        [[ "$field" == param ]] && subject="$raw.$param"
-        reason=""
-        if [[ -z "$text" ]]; then reason="is empty"
-        elif [[ "$text" == *$'\001'* || "$text" == *'\n'* ]]; then reason="contains a newline"
-        elif (( ${#text} > 120 )); then reason="is over 120 characters (${#text})"
-        fi
-        if [[ -n "$reason" ]]; then
-            print "FAIL description: $subject $field $reason (fill it in ${file:t})"
-            failures=$((failures + 1))
-        fi
-    done < <(file_specs "$file" desc)
-done
-
-# 9. size: the catalog stays far below the 1 MiB request/response body limit (estimated from the specs)
-estimate=$(all_specs | /usr/bin/awk '{
-    total += 50 + length($1)
-    if ($3 == "-") next
-    count = split($3, params, ",")
-    for (i = 1; i <= count; i++) { split(params[i], parts, ":"); total += 55 + length(parts[1]) + length(parts[2]) }
-} END { print total + 0 }')
-if (( estimate > 262144 )); then
-    print "FAIL size: catalog estimated at $estimate bytes, limit 262144"
-    failures=$((failures + 1))
-fi
-
-print "methods: ${#names} names, $failures failures"
-(( failures == 0 )) || exit 1
+run_method_checks 1 "${1:-$default_dir}"

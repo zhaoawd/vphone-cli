@@ -288,6 +288,8 @@ enum LogicTests {
         expectEqual(getCode(["feature": "brightness"]), "invalid_param", "get unknown feature")
         expectEqual(getCode(["feature": 3]), "invalid_param", "get non-string feature")
         expectEqual(setCode(["feature": "voiceover", "value": true]).code, "ok", "set bool")
+        expectEqual(setCode(["feature": "application_accessibility", "value": true]).code, "ok", "set application_accessibility")
+        expectEqual(setCode(["feature": "automation", "value": true]).code, "ok", "set automation")
         expectEqual(setCode(["feature": "reduce_motion", "value": false]).code, "ok", "set bool false")
         expectEqual(setCode(["feature": "text_size", "value": "ax5"]).code, "ok", "set text size")
         let unknown = setCode(["feature": "brightness", "value": true])
@@ -1848,21 +1850,22 @@ enum LogicTests {
         expectEqual(FixtureMethod.empty.spec.result?.count ?? -1, 0, "result: [] reads back empty")
 
         let catalog = GuestMethodArea.catalog([area])
-        let expected: [String: Any] = ["methods": [
+        let expectedMethods: [[String: Any]] = [
             ["name": "fixture.echo", "description": "echo fixture", "params": [
-                ["name": "a", "type": "string", "required": true, "description": "a"],
-                ["name": "b", "type": "integer", "required": false, "description": "b"],
-            ], "force": "never"],
-            ["name": "fixture.always", "description": "always fixture", "params": [["name": "a", "type": "string", "required": true, "description": "a"]], "force": "always", "force_action": "act on <a>"],
-            ["name": "fixture.when", "description": "when fixture", "params": [["name": "kill", "type": "boolean", "required": false, "description": "kill"]], "force": "when:kill", "force_action": "kill fixture"],
-            ["name": "fixture.varies", "description": "varies fixture", "params": [["name": "userspace", "type": "boolean", "required": false, "description": "userspace"]], "force": "always", "force_action": "reboot fixture"],
-            ["name": "fixture.declared", "description": "declared fixture", "params": [["name": "a", "type": "string", "required": true, "description": "a"]], "force": "never", "result": [
-                ["name": "e", "type": "object", "required": true, "open": true, "nullable": false],
-                ["name": "x", "type": "integer", "required": true, "open": false, "nullable": false],
-                ["name": "z", "type": "boolean", "required": false, "open": false, "nullable": false],
-            ]],
+                ["name": "a", "type": "string", "required": true, "description": "a"] as [String: Any],
+                ["name": "b", "type": "integer", "required": false, "description": "b"] as [String: Any],
+            ] as [[String: Any]], "force": "never"],
+            ["name": "fixture.always", "description": "always fixture", "params": [["name": "a", "type": "string", "required": true, "description": "a"] as [String: Any]] as [[String: Any]], "force": "always", "force_action": "act on <a>"],
+            ["name": "fixture.when", "description": "when fixture", "params": [["name": "kill", "type": "boolean", "required": false, "description": "kill"] as [String: Any]] as [[String: Any]], "force": "when:kill", "force_action": "kill fixture"],
+            ["name": "fixture.varies", "description": "varies fixture", "params": [["name": "userspace", "type": "boolean", "required": false, "description": "userspace"] as [String: Any]] as [[String: Any]], "force": "always", "force_action": "reboot fixture"],
+            ["name": "fixture.declared", "description": "declared fixture", "params": [["name": "a", "type": "string", "required": true, "description": "a"] as [String: Any]] as [[String: Any]], "force": "never", "result": [
+                ["name": "e", "type": "object", "required": true, "open": true, "nullable": false] as [String: Any],
+                ["name": "x", "type": "integer", "required": true, "open": false, "nullable": false] as [String: Any],
+                ["name": "z", "type": "boolean", "required": false, "open": false, "nullable": false] as [String: Any],
+            ] as [[String: Any]]],
             ["name": "fixture.empty", "description": "empty fixture", "params": [] as [[String: Any]], "force": "never", "result": [] as [[String: Any]]],
-        ]]
+        ]
+        let expected: [String: Any] = ["scope": "guest", "complete": true, "methods": expectedMethods]
         expectEqual(json(catalog), json(expected), "catalog")
 
         // catalog and dispatcher agree
@@ -2206,9 +2209,11 @@ enum LogicTests {
     }
 
     /// Every outcome of the verified-foreground check, through the shared IcliKit stub.
-    /// `runningApps()` never lists SpringBoard; its pid comes from the process list.
+    /// `runningApps()` never lists SpringBoard or PineBoard; Duo's verified `front["pid"]`
+    /// is respected directly and unverified SpringBoard resolves from the process list.
     static func foregroundOutcomes() throws {
         let board = "com.apple.springboard"
+        let pineboard = "com.apple.PineBoard"
         let boardExecutable = "/System/Library/CoreServices/SpringBoard.app/SpringBoard"
         func setForeground(_ front: [String: Any], pid: Any = 99) {
             SemanticInputWitness.foreground = front
@@ -2222,6 +2227,23 @@ enum LogicTests {
         setForeground(["bundle_id": board, "verified": true, "source": "ax"])
         front = try GuestAPI.verifiedForeground()
         expect(front.pid == 99 && front.verified, "foreground: verified springboard takes its pid from the process list")
+        // Duo's GuestFrontmostApp supplies a verified direct pid for SpringBoard and PineBoard.
+        setForeground(["bundle_id": board, "verified": true, "source": "runningboard", "pid": 555])
+        SemanticInputWitness.processes = []
+        front = try GuestAPI.verifiedForeground()
+        expect(front.bundle == board && front.pid == 555 && front.verified, "foreground: verified springboard respects direct front pid")
+        setForeground(["bundle_id": pineboard, "verified": true, "source": "runningboard", "pid": 666])
+        SemanticInputWitness.processes = []
+        front = try GuestAPI.verifiedForeground()
+        expect(front.bundle == pineboard && front.pid == 666 && front.verified, "foreground: verified pineboard respects direct front pid")
+        // PineBoard without a direct pid never reads runningApps().
+        setForeground(["bundle_id": pineboard, "verified": true, "source": "ax"])
+        SemanticInputWitness.processes = []
+        SemanticInputWitness.apps.append(["bundle_id": pineboard, "pid": 777])
+        do { _ = try GuestAPI.verifiedForeground(); expect(false, "foreground accepted: pineboard only in runningApps") } catch {}
+        SemanticInputWitness.processes = [["executable": "/Applications/PineBoard.app/PineBoard", "pid": 777]]
+        front = try GuestAPI.verifiedForeground()
+        expect(front.bundle == pineboard && front.pid == 777 && front.verified, "foreground: pineboard resolves from process list when native absent")
         // Unverified SpringBoard is accepted for exactly the two non-app sources.
         for source in ["unavailable", "springboard_query"] {
             setForeground(["bundle_id": board, "verified": false, "source": source])

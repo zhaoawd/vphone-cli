@@ -40,6 +40,7 @@
 - (BOOL)isPlaceholder;
 - (BOOL)isInstalled;
 - (BOOL)unregisterApplication:(NSURL *)url;
+- (NSArray *)applicationsAvailableForOpeningURL:(NSURL *)url;
 @end
 
 // allInstalledApplications deliberately excludes OTA placeholders. Enumerate
@@ -173,4 +174,26 @@ char *vp_ls_register_system_app(const char *app_path, const char *container_path
         return strdup([NSString stringWithFormat:@"LaunchServices does not list %@ at %@ after registration", bundleID,
                                                  path].UTF8String);
     }
+}
+
+char *vp_ls_url_handler_bundle_id(const char *url_string) {
+    @autoreleasepool { @try {
+        if (!url_string || !url_string[0]) return NULL;
+        NSURL *url = [NSURL URLWithString:@(url_string)];
+        if (!url || !url.scheme.length) return NULL;
+        Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+        id workspace = [workspaceClass respondsToSelector:@selector(defaultWorkspace)]
+            ? [workspaceClass defaultWorkspace] : nil;
+        if (!workspace || ![workspace respondsToSelector:@selector(applicationsAvailableForOpeningURL:)]) return NULL;
+        NSArray *apps = [workspace applicationsAvailableForOpeningURL:url];
+        if (![apps isKindOfClass:NSArray.class] || apps.count == 0) return NULL;
+        for (id proxy in apps) {
+            if (![proxy respondsToSelector:@selector(applicationIdentifier)]) continue;
+            NSString *ident = [proxy applicationIdentifier];
+            if ([ident isKindOfClass:NSString.class] && ident.length) {
+                return strdup(ident.UTF8String);
+            }
+        }
+        return NULL;
+    } @catch (NSException *exception) { return NULL; } }
 }

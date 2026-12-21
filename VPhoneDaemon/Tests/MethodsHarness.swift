@@ -1,5 +1,15 @@
 import Foundation
 
+// Only the method catalog is constructed in this harness.
+enum GuestPaging {
+    static let defaultLimit = 200
+    static let maxLimit = 1000
+    static func apply(_ r: [String: Any], _ p: MethodSpec.Paged, _ q: [String: Any]) throws -> [String: Any] { r }
+}
+enum GuestProcessSpawnPolicy {
+    static let outputLimit = 64 * 1024
+}
+
 // Prints "<method><tab><result cell>" for every method, sorted by name. The cell lists the result keys sorted by name
 // as name:type[:null][?|~][*] (? optional, ~ hidden, * open), "-" when empty and "missing" when undeclared; a paged
 // method also lists the paging keys dispatch adds. Compiled

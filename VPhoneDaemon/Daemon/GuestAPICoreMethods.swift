@@ -4,6 +4,8 @@ enum CoreMethod: String, GuestMethod {
     case deviceSnapshot = "device.snapshot"
     case deviceScreen = "device.screen"
     case screenScreenshot = "screen.screenshot"
+    case shellCancel = "shell.cancel"
+    case shellExec = "shell.exec"
     case appsList = "apps.list"
     case appsSearch = "apps.search"
     case appsRefresh = "apps.refresh"
@@ -13,6 +15,7 @@ enum CoreMethod: String, GuestMethod {
     case appsForeground = "apps.foreground"
     case appsOpenUrl = "apps.open_url"
     case appsInstall = "apps.install"
+    case appsInstallPreflight = "apps.install_preflight"
     case bootstrapInstall = "bootstrap.install"
     case bootstrapPackages = "bootstrap.packages"
     case bootstrapStatus = "bootstrap.status"
@@ -97,6 +100,24 @@ enum CoreMethod: String, GuestMethod {
                                           .required("unchanged", .array),
                                           .required("unregistered", .array),
                                           .required("unverified", .array)])
+        case .shellCancel:
+            MethodSpec(.required("request_id", .string, "UUID of the shell.exec request to cancel"),
+                       summary: "Cancel an active or queued shell.exec command by request_id.",
+                       result: [.required("cancelled", .boolean)])
+        case .shellExec:
+            MethodSpec(.required("cmd", .string, "POSIX shell command or AutoPhone operation string to run"),
+                       .optional("cwd", .string, "Absolute guest working directory"),
+                       .optional("request_id", .string, "UUID identifying this request for cancellation"),
+                       .optional("timeout_ms", .integer, "Milliseconds before killing or timing out the command", default: 30000, min: 1, max: 120000),
+                       summary: "Run a one-shot AutoPhone operation or POSIX shell command and return bounded stdout, stderr and exit status.", result: [
+                           .required("cancelled", .boolean),
+                           .required("exit_code", .integer),
+                           .required("request_id", .string),
+                           .required("stderr", .string),
+                           .required("stderr_truncated", .boolean),
+                           .required("stdout", .string),
+                           .required("stdout_truncated", .boolean),
+                           .required("timed_out", .boolean)])
         case .appsLaunch: MethodSpec(.required("bundle_id", .string, "Bundle id of the app to launch"),
                                      .optional("url", .string, "URL to open in the app instead of a plain launch"),
                                      .optional("approve", .boolean, "Needs bundle_id and url. Stores a per-scheme approval; unapproved, the user must tap Open on the phone.", default: false),
@@ -126,6 +147,12 @@ enum CoreMethod: String, GuestMethod {
                                        .optional("bundle_id", .string, "Bundle id of the app that should handle the URL; the default handler when omitted"),
                                       .optional("approve", .boolean, "Needs bundle_id. Stores a per-scheme approval so the open does not prompt; nothing is written for Apple apps.", default: false),
                                        summary: "Open a URL, optionally in a specific app.", result: [.optional("bundle_id", .string).nullable(), .optional("msg", .string), .required("url", .string)])
+        case .appsInstallPreflight:
+            MethodSpec(summary: "Check the installation diagnostic and count SpringBoard residue before staging an IPA.", result: [
+                .required("verdict", .string), .required("complete", .boolean), .required("tag255_control_seen", .boolean),
+                .required("control_regions", .integer), .required("regions_total", .integer), .required("tag255_count", .integer),
+                .required("springboard_before", .object), .required("springboard_after", .object),
+            ])
         case .appsInstall:
             MethodSpec(.required("path", .string, "Guest path of the IPA file; it is deleted after install"),
                        .optional("cert_path", .string, "Guest path of a signing certificate; deleted after install"),
@@ -380,7 +407,7 @@ enum CoreMethod: String, GuestMethod {
                        summary: "Delete a keychain item.", result: [.required("ok", .boolean), .required("removed", .boolean)])
         case .agentApplyUpdate: MethodSpec(.required("sha256", .string, "SHA-256 hex digest of the staged vphoned update"),
                                            summary: "Install the staged vphoned update and restart the agent.", result: [.required("restarting", .boolean)])
-        case .methodsList: MethodSpec(summary: "List every method with its description, params, result shape, and force requirement.", result: [.required("methods", .array)])
+        case .methodsList: MethodSpec(summary: "List every method with its description, params, result shape, and force requirement.", result: [.required("methods", .array).open(), .required("scope", .string), .required("complete", .boolean)])
         }
     }
 }

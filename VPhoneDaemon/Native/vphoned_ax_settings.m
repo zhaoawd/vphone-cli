@@ -16,6 +16,8 @@ static const VPAxSettingRow kRows[]={
  {"switch_control",NO,"_AXSAssistiveTouchScannerEnabled","_AXSAssistiveTouchScannerSetEnabled"},
  {"reduce_motion",NO,"_AXSReduceMotionEnabled","_AXSSetReduceMotionEnabled"},
  {"full_keyboard_access",NO,"_AXSFullKeyboardAccessEnabled","_AXSFullKeyboardAccessSetEnabled"},
+ {"application_accessibility",NO,"_AXSApplicationAccessibilityEnabled","_AXSApplicationAccessibilitySetEnabled"},
+ {"automation",NO,"_AXSAutomationEnabled","_AXSSetAutomationEnabled"},
  {"text_size",YES,"_AXSCopyPreferredContentSizeCategoryName","_AXSSetPreferredContentSizeCategoryName"},
 };
 #define ROW_COUNT (sizeof(kRows)/sizeof(kRows[0]))

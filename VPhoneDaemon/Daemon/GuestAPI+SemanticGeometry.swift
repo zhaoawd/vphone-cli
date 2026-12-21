@@ -33,15 +33,23 @@ private struct SemanticGeometry {
 
     static func current() throws -> Self {
         let foreground = try GuestAPI.verifiedForeground()
+        return try bind(foreground, layout: layout(for: foreground))
+    }
+
+    static func layout(for foreground: ForegroundApp) throws -> [String: Any] {
         let layout = vp_display_layout_for_application(foreground.bundle)
-        guard try GuestAPI.verifiedForeground() == foreground,
-              let monitors = layout["monitors"] as? [[String: Any]], let monitor = monitors.first,
+        guard try GuestAPI.verifiedForeground() == foreground else { throw sceneError }
+        return layout
+    }
+
+    static func bind(_ foreground: ForegroundApp, layout: [String: Any]) throws -> Self {
+        guard let monitors = layout["monitors"] as? [[String: Any]], let monitor = monitors.first,
               semanticBoolean(monitor["elements_available"]) == true,
               semanticBoolean(monitor["elements_truncated"]) == false,
               let scenes = monitor["application_scenes"] as? [[String: Any]]
         else { throw sceneError }
-        // SpringBoard's own UI has no application scene: geometry comes from the monitor alone.
-        if foreground.bundle == GuestAPI.springboardBundle, scenes.isEmpty {
+        // SpringBoard/PineBoard's own UI has no application scene: geometry comes from the monitor alone.
+        if GuestAPI.isShellBoard(foreground.bundle), scenes.isEmpty {
             return try sceneless(foreground: foreground, layout: layout, monitor: monitor)
         }
         guard scenes.count == 1,
@@ -54,13 +62,17 @@ private struct SemanticGeometry {
         guard CGRect(x: 0, y: 0, width: geometry.width, height: geometry.height).contains(frame),
               CGRect(x: 0, y: 0, width: geometry.referenceWidth, height: geometry.referenceHeight).contains(reference)
         else { throw IcliError.unavailable("Foreground scene is outside the active display") }
-        let keys = ["display_id", "hardware_identifier", "bounds", "reference_bounds", "point_scale", "interface_orientation"]
-        var identity = monitor.filter { keys.contains($0.key) }
+        var identity = displayIdentity(monitor)
         identity["scene"] = scene
         return Self(foreground: foreground, geometry: geometry, sceneFrame: frame, identity: NSDictionary(dictionary: identity))
     }
 
     private static let sceneError = IcliError.unavailable("Cannot bind accessibility coordinates to a unique foreground scene")
+
+    private static func displayIdentity(_ monitor: [String: Any]) -> [String: Any] {
+        let keys = ["display_id", "hardware_identifier", "bounds", "reference_bounds", "point_scale", "interface_orientation"]
+        return monitor.filter { keys.contains($0.key) }
+    }
 
     private static func sceneless(foreground: ForegroundApp, layout: [String: Any],
                                   monitor: [String: Any]) throws -> Self {
@@ -71,16 +83,23 @@ private struct SemanticGeometry {
         guard let degrees = [0.0: 0, 1.0: 0, 2.0: 180, 3.0: 270, 4.0: 90][orientation] else { throw sceneError }
         let geometry = try InterfaceGeometry(width: bounds.width, height: bounds.height, referenceWidth: reference.width,
                                              referenceHeight: reference.height, scale: scale, orientation: degrees)
-        let keys = ["display_id", "hardware_identifier", "bounds", "reference_bounds", "point_scale", "interface_orientation"]
         return Self(foreground: foreground, geometry: geometry,
                     sceneFrame: CGRect(x: 0, y: 0, width: bounds.width, height: bounds.height),
-                    identity: NSDictionary(dictionary: monitor.filter { keys.contains($0.key) }))
+                    identity: NSDictionary(dictionary: displayIdentity(monitor)))
     }
 
-    // FrontBoard can report orientation zero on a single-display phone. Use
-    // native axes only when the full-screen scene agrees in both spaces.
-    private static func nativeGeometry(layout: [String: Any], monitor: [String: Any],
-                                       frame: CGRect, reference: CGRect) throws -> InterfaceGeometry {
+    // Display 1 alone cannot distinguish a single panel from a folded Duo.
+    static func singlePrimaryIdentity(in layout: [String: Any]) -> NSDictionary? {
+        guard semanticBoolean(layout["available"]) == true,
+              let monitors = layout["monitors"] as? [[String: Any]], monitors.count == 1,
+              let monitor = monitors.first, semanticBoolean(monitor["available"]) == true,
+              monitor["monitor_source"] as? String == "default_main",
+              semanticNumber(monitor["display_id"]) == 1, (try? soleDisplayID(in: layout)) == 1
+        else { return nil }
+        return NSDictionary(dictionary: displayIdentity(monitor))
+    }
+
+    private static func soleDisplayID(in layout: [String: Any]) throws -> Double? {
         guard let displays = layout["cadisplays"] as? [[String: Any]], displays.count < 16 else {
             throw IcliError.unavailable("Cannot verify a complete display inventory for an unoriented scene")
         }
@@ -89,8 +108,15 @@ private struct SemanticGeometry {
         let candidates = displays.filter {
             semanticNumber($0["displayType"]) != 2 || semanticBoolean($0["empty_bounds"]) != true
         }
-        guard candidates.count == 1, let display = candidates.first, semanticRect(display["bounds"]) != nil,
-              let id = semanticNumber(display["displayId"]), id == semanticNumber(monitor["display_id"]),
+        guard candidates.count == 1, let display = candidates.first, semanticRect(display["bounds"]) != nil else { return nil }
+        return semanticNumber(display["displayId"])
+    }
+
+    // FrontBoard can report orientation zero on a single-display phone. Use
+    // native axes only when the full-screen scene agrees in both spaces.
+    private static func nativeGeometry(layout: [String: Any], monitor: [String: Any],
+                                       frame: CGRect, reference: CGRect) throws -> InterfaceGeometry {
+        guard let id = try soleDisplayID(in: layout), id == semanticNumber(monitor["display_id"]),
               frame == semanticRect(monitor["bounds"]), reference == semanticRect(monitor["reference_bounds"]),
               frame == reference, let scale = semanticNumber(monitor["point_scale"]) else {
             throw IcliError.unavailable("An unoriented scene requires one display with matching native and scene bounds")
@@ -121,10 +147,10 @@ extension GuestAPI {
                                             clickableOnly: Bool = false, limit: Int? = nil) throws -> ([String: Any], SemanticGeometry) {
         let snapshot = try SemanticGeometry.current()
         let result = try withInterfaceGeometry(snapshot.geometry) {
-            snapshot.foreground.bundle == springboardBundle
+            isShellBoard(snapshot.foreground.bundle)
                 ? try springboardElements(pid: snapshot.foreground.pid, maxElements: maxElements,
                                           visibleOnly: visibleOnly, clickableOnly: clickableOnly, limit: limit)
-                : try uiElements(maxElements: maxElements, visibleOnly: visibleOnly, clickableOnly: clickableOnly, limit: limit)
+                : try IcliKit.uiElements(maxElements: maxElements, visibleOnly: visibleOnly, clickableOnly: clickableOnly, limit: limit)
         }
         guard result["source"] as? String == "ax", semanticNumber(result["pid"]) == Double(snapshot.foreground.pid) else {
             throw IcliError.unavailable("Accessibility query did not belong to the verified foreground process")
@@ -158,10 +184,52 @@ extension GuestAPI {
         return result
     }
 
-    /// `ui.element_at`: IcliKit's query, except at SpringBoard, which it cannot address.
+    /// A point on a verified single primary display uses Icli's original
+    /// coordinates even when FrontBoard cannot identify one application scene.
     static func elementAtForeground(x: Double, y: Double) throws -> [String: Any] {
         let foreground = try verifiedForeground()
-        guard foreground.bundle == springboardBundle else { return try elementAt(x: x, y: y) }
+        let layout = try SemanticGeometry.layout(for: foreground)
+        if let identity = SemanticGeometry.singlePrimaryIdentity(in: layout) {
+            let result = try primaryElementAt(foreground, x: x, y: y)
+            let after = try SemanticGeometry.layout(for: foreground)
+            guard let current = SemanticGeometry.singlePrimaryIdentity(in: after), identity.isEqual(current) else {
+                throw IcliError.unavailable("Display changed during the accessibility query")
+            }
+            return result
+        }
+
+        let snapshot = try SemanticGeometry.bind(foreground, layout: layout)
+        guard x.isFinite, y.isFinite, x >= 0, y >= 0,
+              x < snapshot.geometry.width, y < snapshot.geometry.height
+        else { throw IcliError.failed("coordinates must be finite points inside the screen") }
+        guard let rawDisplay = semanticNumber(snapshot.identity["display_id"]),
+              rawDisplay > 0, rawDisplay <= Double(UInt32.max), rawDisplay.rounded() == rawDisplay
+        else { throw IcliError.unavailable("Active AX display identity unavailable") }
+        let displayID = UInt32(rawDisplay)
+        let result = try withInterfaceGeometry(snapshot.geometry) { () throws -> [String: Any] in
+            let hit = vp_ax_display_element_at(
+                Int32(foreground.pid),
+                displayID,
+                x,
+                y,
+                snapshot.geometry.referenceWidth,
+                snapshot.geometry.referenceHeight,
+                Int32(snapshot.geometry.orientation),
+                isShellBoard(foreground.bundle),
+            )
+            if hit["fallback"] as? Bool == true {
+                guard displayID == 1 else { throw IcliError.unavailable("Display-scoped AX hit testing unavailable") }
+                return try primaryElementAt(foreground, x: x, y: y)
+            }
+            if let error = hit["error"] as? String { throw IcliError.failed(error) }
+            return hit
+        }
+        try snapshot.confirm()
+        return result
+    }
+
+    private static func primaryElementAt(_ foreground: ForegroundApp, x: Double, y: Double) throws -> [String: Any] {
+        guard isShellBoard(foreground.bundle) else { return try IcliKit.elementAt(x: x, y: y) }
         let screen = screenInfo()
         guard x.isFinite, y.isFinite, x >= 0, y >= 0,
               let width = (screen["width"] as? NSNumber)?.doubleValue, x < width,

@@ -78,6 +78,7 @@ enum InterfaceMethod: String, GuestMethod {
     case uiElementFocus = "ui.element.focus"
     case uiElementSetValue = "ui.element.set_value"
     case uiElementAttributes = "ui.element.attributes"
+    case uiSystemAlert = "ui.system_alert"
 
 
     var spec: MethodSpec {
@@ -118,6 +119,10 @@ enum InterfaceMethod: String, GuestMethod {
         case .uiElementAt: MethodSpec(.required("x", .number, "Screen x in points, inside the screen", min: 0), .required("y", .number, "Screen y in points, inside the screen", min: 0),
                                            summary: "Return the accessibility element at a screen point.", result: [.optional("element", .object),
                                                .hidden("error", .string),
+                                               .optional("foreground_pid", .integer),
+                                               .optional("owner_bundle_id", .string),
+                                               .optional("owner_relation", .string),
+                                               .optional("pid", .integer),
                                                .optional("source", .string),
                                                .optional("x", .number),
                                                .optional("y", .number)])
@@ -189,6 +194,19 @@ enum InterfaceMethod: String, GuestMethod {
                        result: [.required("enabled", .boolean), .required("focused", .boolean), .required("frame", .object),
                                 .required("identifier", .string), .required("label", .string), .required("path", .array),
                                 .required("pid", .integer), .required("role", .string), .required("value", .string)])
+        case .uiSystemAlert:
+            MethodSpec(.optional("action", .string, "Inspect or act on the alert: inspect, tap, accept, or dismiss",
+                                 values: ["inspect", "tap", "accept", "dismiss"], default: "inspect"),
+                       .optional("button", .string, "Exact or substring alert button label to activate when action is tap"),
+                       summary: "Inspect or activate a button on a visible SpringBoard or UserNotificationCenter system alert.",
+                       result: [.required("buttons", .array),
+                                .required("message", .string),
+                                .required("owner_bundle_id", .string),
+                                .required("pid", .integer),
+                                .required("present", .boolean),
+                                .required("tapped", .boolean),
+                                .optional("tapped_button", .string),
+                                .required("title", .string)])
         }
     }
 }
