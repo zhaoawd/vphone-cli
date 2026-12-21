@@ -195,7 +195,14 @@ extension VPhoneHostAutomationServer {
             if finished { return nil }
             var byte: UInt8 = 0
             let count = recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
-            if count == 0 || count > 0 { return true }
+            if count == 0 {
+                // Darwin also reports POLLHUP for a peer that only closed its
+                // write half. Probe the reply direction without sending data.
+                // acceptLoop sets F_SETNOSIGPIPE before starting the monitor.
+                return send(descriptor, &byte, 0, MSG_DONTWAIT) < 0
+                    && (errno == EPIPE || errno == ECONNRESET || errno == ENOTCONN)
+            }
+            if count > 0 { return true }
             return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR
         }
     }

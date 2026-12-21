@@ -19,6 +19,9 @@ extension FixtureServer {
            object["t"] as? String == "rpc", object["method"] as? String == "shell.exec" {
             let params = object["params"] as? [String: Any] ?? [:]
             let requestID = params["request_id"] as? String ?? ""
+            if params["cmd"] as? String == "delayed reply" {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
             if params["cmd"] as? String == "sleep 30" {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 finishedShellRequest = true
@@ -233,6 +236,7 @@ extension FixtureServer {
             precondition(data.last == 0x0A)
             return try JSONSerialization.jsonObject(with: data) as! [String: Any]
         }
+        let explicitID = UUID().uuidString
         try await Task.detached {
             let unfinished = #"{"t":"large-reply"}"#
             let expired = try server.exchange(unfinished, .expireInput)
@@ -259,12 +263,15 @@ extension FixtureServer {
             let injectedJSON = try JSONSerialization.jsonObject(with: injectedReply) as! [String: Any]
             let injectedID = (injectedJSON["result"] as? [String: String])?["request_id"] ?? ""
             precondition(UUID(uuidString: injectedID) != nil, "host must inject a UUID request_id")
-            let explicitID = UUID().uuidString
+            let halfID = UUID().uuidString
+            let halfReply = try server.exchange("{\"t\":\"rpc\",\"method\":\"shell.exec\",\"params\":{\"cmd\":\"delayed reply\",\"request_id\":\"\(halfID)\"}}\n", .endInput)
+            let halfJSON = try JSONSerialization.jsonObject(with: halfReply) as! [String: Any]
+            precondition((halfJSON["result"] as? [String: String])?["request_id"] == halfID)
             _ = try server.exchange("{\"t\":\"rpc\",\"method\":\"shell.exec\",\"params\":{\"cmd\":\"sleep 30\",\"request_id\":\"\(explicitID)\"}}\n", .disconnectImmediately)
             try await Task.sleep(nanoseconds: 150_000_000)
         }.value
-        precondition(server.control?.cancelledRequestIDs.contains(where: { UUID(uuidString: $0) != nil }) == true,
-                     "client disconnect during shell.exec must forward shell.cancel")
+        precondition(server.control?.cancelledRequestIDs == [explicitID],
+                     "only a full disconnect during shell.exec must forward shell.cancel")
         await server.stopAndDrain()
         precondition(server.finishedShellRequest, "a restart must drain the disconnected shell.exec before releasing the VM")
         let afterStop = try await Task.detached {
