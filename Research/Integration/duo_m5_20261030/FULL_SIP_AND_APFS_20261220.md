@@ -216,3 +216,14 @@ zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-display-live.zsh "$socket" "
 - **实体 AppKit 窗口快速拖动（`CGEvent`）**：在具备 `CGPreflightPostEventAccess() == true` 的会话中定位前台 `vphone-hv` 实体窗口（`duo-m5-a`），向内容区直接投递真实系统级 `CGEvent` 鼠标事件（外屏 `488×710` 窗口 4 轮、内屏旋转 `710×488` 窗口 4 轮，覆盖 `coalesced1` `0.02–0.03 ms`、`coalesced0` `0.02–0.03 ms`、`coalesced2` `3.68–3.75 ms`，拖幅为视口高度 8%），8/8 全部正常滚动 `Settings > General` 列表（外屏位移 `-394 / +373 / +394 pt` 及有序索引推进 `7.0 → 17.0`；内屏位移 `-437 / +377 / -408 / +467 pt`），无一例误触进入子页面（证据 `.build/m5-fullsip-20261220/evidence/real-appkit-fast-drag-4`）。
 - **虚拟摄像头与干净停机**：同一次 Full SIP 启动下 `run-camera-live.zsh` 静态图（前后摄帧号 `2`，保持 5.07 s）及 `--video` 15 fps 循环视频两种停止策略（`5 → 25` 含 3 次亮度变化、中性帧替换后帧 `26` 保持 5.06 s；`29 → 49` 含 3 次亮度变化、直接 `keep_last` 后帧 `49` 保持 5.06 s）一次通过。`vm stop duo-m5-a` 正常卸载全部 APFS 卷并记录 `ApplePSCI - system off` 与 `[vphone] Guest stopped (stopped)`，`display-posture.plist` 恢复为 `closed`，无残留套接字。
 - **离线套件复跑**：`run-system-maintenance-tests.sh`（148/148 + 13/13）、`run-autophone-shell-tests.zsh`、`run-touchscreen-tests.sh`、`run-orientation-hold-tests.sh`（26/26）、`run-automation-screenshot-tests.zsh`、`display-config.zsh`、`codesign --verify --deep --strict` 全部通过。未在本机 Full SIP 宿主机上改动 SIP 或放行 `vphone-vm` 跑 PV=3。
+
+### 上游 3.1.1 PR #1120 页级 `PAuth_LR` 降级移植与 M5 实机复验
+
+2026-12-21，在 `duo-integration-20261030` 上移植上游 3.1.1 PR #1120（`c153c170`，含 `7e6a9121`、`d886ae58`；本地提交 `655bf3c4`），为 `LaunchHook/VPhoneX1Exception.c` 与 `VPhoneX1Lowering.{h,c}` 补齐页级 `PAuth_LR` 成对降级，并在同一台 M5 Pro（Full SIP `enabled`、非 root）与隔离机器 `duo-m5-a` 上完成实机复验：
+
+- **构建与单测**：`make -C VPhoneGuestComponents test-x1-lowering` 通过（`X1LoweringTests: PASS`，`-Wall -Wextra -Werror`）；`VPhone` scheme（Debug, arm64）36 s 增量重编通过，`Bundle admission passed` 与 `codesign --verify --deep --strict` 通过；封入的 `launchdhook-vphone.dylib` 为 `109,392` B（SHA-256 `12ce6c85834d0a87b3ea657b044b01cfe7c12f94ce01f64cc7ff089eee4c6444`），`vphoned` 维持 `f8387b5b52afcf4c8ff792ea09198ddc64ec6d0c4415daca6af9fbe2c60cab50`。
+- **免 `sudo` 更新与 `locationd` 稳定性对照**：
+  - 执行 `cfw update-environment duo-m5-a`（41 s，退出码 0）并重生成 `hv-fw/`（`C8F8E86A2514…`）；启动后确认客体 `/usr/lib/launchdhook-vphone.dylib` 为 `109,392` B、`0755`。
+  - 修复前同一机器的 `CrashReporter` 中留有 `locationd-2026-12-20-235807.ips`（59,927 B）与 `locationd-2026-12-21-001204.ips`（10,000 B）两份崩溃记录。
+  - 修复后执行 `vm launch duo-m5-a --backend hypervisor --headless --detach`：12 s 收到 `vphoned` 响应（`iOS 27.2.0`，`192.168.127.3`）；`locationd` 启动于初始 PID `66`（晚于 `SpringBoard` PID `37` 仅 0.13 s），`location.services` 即时响应（`enabled: false`）；`display.posture` `open`（`180°`，`source: "coremotion"`，`dispatch_failures: 0`）→ `closed`（`0°`）往返后 `locationd` 仍保持 PID `66`，整轮启动日志无任何 `locationd watchdog` 击杀记录，`CrashReporter` 无新增 `locationd-*.ips`。
+- **干净停机**：`vm stop duo-m5-a` 正常卸载全部 APFS 卷并记录 `ApplePSCI - system off` 与 `[vphone] Guest stopped (stopped)`，`display-posture.plist` 复位为 `closed`，机器目录无残留套接字。
