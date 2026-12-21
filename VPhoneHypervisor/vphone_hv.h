@@ -143,7 +143,7 @@ typedef void (*vphone_smp_run_fn)(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_
 
 vphone_smp_t *vphone_smp_create(uint32_t num_cpus, vphone_smp_run_fn run_fn, void *user_ctx);
 void          vphone_smp_destroy(vphone_smp_t *smp);
-void          vphone_smp_register_cpu0(vphone_smp_t *smp, hv_vcpu_t vcpu, uint64_t gicr_base);
+int           vphone_smp_register_cpu0(vphone_smp_t *smp, hv_vcpu_t vcpu, uint64_t gicr_base);
 uint64_t      vphone_smp_get_gicr(const vphone_smp_t *smp, uint32_t cpu_id);
 void          vphone_smp_kick_all(vphone_smp_t *smp);
 uint64_t      vphone_smp_handle_psci(vphone_smp_t *smp, uint32_t caller_cpu,
@@ -219,6 +219,7 @@ uint64_t vphone_shadow_sync_full_coherent(vphone_shadow_t *sh, uint64_t guest_l1
 uint64_t vphone_shadow_eff_perm_key(uint64_t sprr_el0, uint64_t sprr_el1);
 uint64_t vphone_shadow_arena_gen(const vphone_shadow_t *sh);
 uint16_t vphone_shadow_root_tag(const vphone_shadow_t *sh, uint64_t shadow_root_pa);
+uint64_t vphone_shadow_lookup_pte(const vphone_shadow_t *sh, uint64_t shadow_root_ipa, uint64_t va);
 void     vphone_shadow_mark_known_root(uint64_t guest_l1_pa);
 bool     vphone_shadow_is_known_root(uint64_t guest_l1_pa);
 uint64_t vphone_shadow_get_l2_owner(uint64_t g_l2_pa);

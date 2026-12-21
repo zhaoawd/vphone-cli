@@ -131,6 +131,7 @@ do {
             GuestMobileGestaltCache.presentAlwaysOnDisplayOnStartup()
             GuestIconServicesCache.dropIfOlderThanGPUOnStartup()
             GuestCoreAnimationCompression.applyOnStartup()
+            GuestWebGPU.allowOnStartup()
             GuestVirtualAudioProduct.storeOnStartup()
             GuestFoldPose.startOnStartup()
             if vp_core_motion_hinge() {
