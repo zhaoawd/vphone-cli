@@ -40,6 +40,18 @@ extension VPhoneHostAutomationServer {
                 // put it on the Mac clipboard.
                 captureView?.clipboardSync?.adoptGuestClipboard()
 
+            case "camera_present", "camera_status", "camera_stop":
+                guard let cameraServer, let control else { return Self.makeReply(ok: false, error: "camera unavailable") }
+                let result = await VPhoneCameraAutomation(camera: cameraServer, control: control).handle(type, json)
+                if result["ok"] as? Bool == true { return Self.makeReply(ok: true, result: result) }
+                return try JSONSerialization.data(withJSONObject: result) + [0x0A]
+
+            case "location_source_set", "location_stream_start", "location_stream_push", "location_source_control", "location_source_status", "location_source_stop":
+                guard let systemLocation else { return Self.makeReply(ok: false, error: "location controller unavailable") }
+                let value = await systemLocation.handle(type, json)
+                if value["ok"] as? Bool == true { return Self.makeReply(ok: true, result: value) }
+                return try JSONSerialization.data(withJSONObject: value) + [0x0A]
+
             case "rpc":
                 guard let method = json["method"] as? String, !method.isEmpty else {
                     return Self.makeReply(ok: false, error: "rpc requires method (a vphoned method such as input.key)")
@@ -55,8 +67,8 @@ extension VPhoneHostAutomationServer {
                     return Self.makeReply(ok: false, error: failure.message, guestError: failure.body)
                 }
                 let wantRPCScreen = json["screen"] as? Bool ?? false
-                let image = wantRPCScreen ? await settledCompactScreenshot(delayMs: screenDelay) : nil
-                return Self.makeReply(ok: true, image: image, result: result)
+                let preview = wantRPCScreen ? await settledCompactScreenshot(delayMs: screenDelay) : nil
+                return Self.makeReply(ok: true, image: preview?.image, result: result)
 
             case "push":
                 guard let local = json["local"] as? String, local.hasPrefix("/"),
@@ -218,12 +230,12 @@ extension VPhoneHostAutomationServer {
                 guard let virtualMachine else {
                     return Self.makeReply(ok: false, error: "the VM is not running")
                 }
-                guard let pid = (json["pid"] as? NSNumber)?.int32Value, pid > 0,
+                guard let pid = VPhoneProcessMemoryDump.parsePID(json["pid"]),
                       let path = json["path"] as? String, path.hasPrefix("/")
                 else {
                     return Self.makeReply(
                         ok: false,
-                        error: "process.dump requires pid (above 0) and path (an absolute host path for a new folder)",
+                        error: "process.dump requires pid (a positive 32-bit integer) and path (an absolute host path for a new folder)",
                     )
                 }
                 let machine = URL(fileURLWithPath: socketPath).deletingLastPathComponent().lastPathComponent
@@ -231,7 +243,7 @@ extension VPhoneHostAutomationServer {
                     from: virtualMachine,
                     machineName: machine,
                     pid: pid,
-                    expectedName: json["name"] as? String,
+                    expectedName: .init(text: json["name"] as? String),
                     to: URL(fileURLWithPath: path).standardizedFileURL,
                 )
                 return Self.makeReply(ok: true, path: dump.folder.path, result: [

@@ -163,6 +163,29 @@ extension VPhoneVirtualMachineView {
         screenHeight: Int,
         durationMs: Int = 300,
     ) {
+        Task { @MainActor [weak self] in
+            await self?.performSwipe(
+                fromX: fromX,
+                fromY: fromY,
+                toX: toX,
+                toY: toY,
+                screenWidth: screenWidth,
+                screenHeight: screenHeight,
+                durationMs: durationMs,
+            )
+        }
+    }
+
+    /// Perform a swipe and return once the lift event has been enqueued.
+    func performSwipe(
+        fromX: Double,
+        fromY: Double,
+        toX: Double,
+        toY: Double,
+        screenWidth: Int,
+        screenHeight: Int,
+        durationMs: Int = 300,
+    ) async {
         let startLocal = pixelToLocal(
             pixelX: fromX,
             pixelY: fromY,
@@ -173,22 +196,30 @@ extension VPhoneVirtualMachineView {
 
         let steps = max(10, durationMs / 16)
         let stepInterval = Double(durationMs) / Double(steps) / 1000.0
+        let clock = ContinuousClock()
+        let start = clock.now
 
         beginTouch(at: startLocal)
 
+        // Pace each step against ContinuousClock with tight tolerance instead of
+        // queueing N asyncAfter timers at t=0: GCD's default 10% leeway coalesces
+        // the final steps of a long swipe into a single burst before lift, which
+        // turns a slow drag into an unintended high-velocity fling.
         for i in 1 ... steps {
+            try? await Task.sleep(
+                until: start + .seconds(stepInterval * Double(i)),
+                tolerance: .milliseconds(2),
+                clock: clock,
+            )
             let t = Double(i) / Double(steps)
             let pt = NSPoint(
                 x: startLocal.x + (endLocal.x - startLocal.x) * t,
                 y: startLocal.y + (endLocal.y - startLocal.y) * t,
             )
-            DispatchQueue.main.asyncAfter(deadline: .now() + stepInterval * Double(i)) { [weak self] in
-                guard let self else { return }
-                if i < steps {
-                    sendTouchEvent(phase: 1, localPoint: pt)
-                } else {
-                    endTouch(at: pt)
-                }
+            if i < steps {
+                sendTouchEvent(phase: 1, localPoint: pt)
+            } else {
+                endTouch(at: pt)
             }
         }
     }
@@ -250,11 +281,11 @@ extension VPhoneVirtualMachineView {
 
     @discardableResult
     func sendTouchEvent(
-        phase: Int, localPoint: NSPoint, allowOutside: Bool = false,
+        phase: Int, localPoint: NSPoint, allowOutside: Bool = false, dragTime: TimeInterval? = nil,
     ) -> Bool {
         sendTouchEvent(
             phase: phase, localPoints: [localPoint], swipeAim: currentTouchSwipeAim,
-            allowOutside: allowOutside,
+            allowOutside: allowOutside, dragTime: dragTime,
         )
     }
 
@@ -267,7 +298,7 @@ extension VPhoneVirtualMachineView {
     /// it has passed the window edge.
     @discardableResult
     func sendTouchEvent(
-        phase: Int, localPoints: [NSPoint], swipeAim: Int, allowOutside: Bool = false,
+        phase: Int, localPoints: [NSPoint], swipeAim: Int, allowOutside: Bool = false, dragTime: TimeInterval? = nil,
     ) -> Bool {
         guard !localPoints.isEmpty else { return false }
         let normalized = localPoints.map { normalizeCoordinate($0, allowOutside: allowOutside) }
@@ -284,7 +315,7 @@ extension VPhoneVirtualMachineView {
                 || (localPoints.count == 1 && swipeAim != 0 && control?.supportsEdgeTouch == true)
         }
         defer {
-            if phase == 3 { touchViaGuest = false }
+            if phase == 3 || phase == 4 { touchViaGuest = false }
         }
 
         if let control, touchViaGuest {
@@ -301,6 +332,7 @@ extension VPhoneVirtualMachineView {
                 let point = normalized[0]
                 control.sendTouch(
                     phase: phase, x: Double(point.x), y: Double(point.y), edge: swipeAim,
+                    dragTime: dragTime,
                 )
             }
             return true

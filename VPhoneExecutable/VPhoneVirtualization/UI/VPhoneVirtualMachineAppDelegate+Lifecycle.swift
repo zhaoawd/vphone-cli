@@ -104,8 +104,8 @@ extension VPhoneVirtualMachineAppDelegate {
         cameraServer?.disconnect()
         bluetoothIdentity?.cancel()
         bluetoothHCIServer?.stop()
-        vm?.setControlSocketPath(nil)
         hostAutomationServer?.stop()
+        vm?.setControlSocket(nil)
         portForwarder?.stop()
         apiProxy?.stop()
         control?.stop()
@@ -141,6 +141,7 @@ extension VPhoneVirtualMachineAppDelegate {
         NSApp.mainMenu = nil
         windowController = nil
         menuController = nil
+        shellWindowController = nil
         fileWindowController = nil
         keychainWindowController = nil
         appWindowController = nil
@@ -154,8 +155,10 @@ extension VPhoneVirtualMachineAppDelegate {
         bluetoothIdentity = nil
         hostAutomationServer = nil
         apiProxy = nil
+        portForwarder = nil
         control = nil
         vm = nil
+        releaseHostAdmission()
     }
 
     @MainActor
@@ -169,6 +172,7 @@ extension VPhoneVirtualMachineAppDelegate {
         do {
             try await startVirtualMachine()
         } catch {
+            releaseHostAdmission()
             print("[vphone] Unable to restart Hypervisor session after guest reboot: \(error.localizedDescription)")
             if command.noGraphics {
                 exit(EXIT_FAILURE)
@@ -203,6 +207,7 @@ extension VPhoneVirtualMachineAppDelegate {
         do {
             try await startVirtualMachine()
         } catch {
+            releaseHostAdmission()
             VPhoneAlert.present(
                 title: "Unable to Restart Virtual Machine",
                 message: VPhoneLocalization.format("The virtual machine stopped and the keyboard setting was saved. Launch this machine again. Unable to restart: %@", error.localizedDescription),
@@ -242,6 +247,14 @@ extension VPhoneVirtualMachineAppDelegate {
         batteryController?.stop()
         stopAllHostPeripherals()
         vm?.stopHostDevices()
+        releaseHostAdmission()
+    }
+
+    func releaseHostAdmission() {
+        memoryAllocation = nil
+        guard hasHostAdmission else { return }
+        VPhoneHostAdmission.release()
+        hasHostAdmission = false
     }
 
     /// Quitting shuts the guest down first and turns the virtual machine off

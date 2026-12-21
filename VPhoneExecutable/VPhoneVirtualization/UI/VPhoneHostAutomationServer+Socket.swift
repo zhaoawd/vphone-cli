@@ -14,15 +14,29 @@ extension VPhoneHostAutomationServer {
         control: VPhoneGuestControl,
         screenWidth: Int,
         screenHeight: Int,
+        foldableGuest: Bool = false,
     ) -> Bool {
         self.captureView = captureView
         self.screenRecorder = screenRecorder
         self.control = control
+        self.systemLocation = VPhoneSystemLocationAutomation(
+            control: control,
+            stateURL: URL(fileURLWithPath: socketPath).deletingLastPathComponent().appendingPathComponent("autophone-location-source.json"),
+            ownershipCheck: { [weak self, weak control] in
+                guard control?.syncsHostLocation != true, self?.locationProvider?.isReplaying != true else {
+                    throw VPhoneSystemLocationError(code: "location_owner_conflict", message: "GUI location source is active")
+                }
+            },
+        )
+        if control.isConnected {
+            Task { [weak self] in await self?.systemLocation?.controller.reapplyAfterReconnect() }
+        }
         self.screenWidth = screenWidth
         self.screenHeight = screenHeight
+        self.foldableGuest = foldableGuest
 
         isStopped = false
-        unlink(socketPath)
+        VPhoneUnixSocket.removeStale(at: socketPath)
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
@@ -62,12 +76,24 @@ extension VPhoneHostAutomationServer {
             return false
         }
 
+        guard let entry = VPhoneUnixSocket.BoundPath(socketPath) else {
+            close(fd)
+            return false
+        }
+        guard chmod(socketPath, 0o600) == 0 else {
+            print("[hostctl] chmod failed: \(String(cString: strerror(errno)))")
+            entry.unlinkIfUnchanged()
+            close(fd)
+            return false
+        }
         guard listen(fd, SOMAXCONN) == 0 else {
             print("[hostctl] listen failed: \(String(cString: strerror(errno)))")
+            entry.unlinkIfUnchanged()
             close(fd)
             return false
         }
 
+        boundSocket = entry
         listenFD = fd
         print("[hostctl] listening on \(socketPath)")
 
@@ -80,13 +106,14 @@ extension VPhoneHostAutomationServer {
 
     func stop() {
         isStopped = true
+        boundSocket?.unlinkIfUnchanged()
+        boundSocket = nil
         if listenFD >= 0 {
             // Wake the blocked accept before a VM restart creates a new socket.
             shutdown(listenFD, SHUT_RDWR)
             close(listenFD)
             listenFD = -1
         }
-        unlink(socketPath)
     }
 
     /// Stops accepting new connections and awaits any in-flight command tasks
@@ -101,19 +128,18 @@ extension VPhoneHostAutomationServer {
         }
     }
 
-    func handleClientCommand(fd: Int32, line: String) {
+    func handleClientCommand(_ line: String, completion: @escaping @Sendable (Data) -> Void) {
+        guard !isStopped else {
+            completion(Self.makeReply(ok: false, error: "host control stopped"))
+            return
+        }
         let taskID = UUID()
         let task = Task { @MainActor [weak self] in
             defer { self?.inFlightTasks.removeValue(forKey: taskID) }
-            let response: Data
             if let self, !self.isStopped {
-                response = await self.respond(to: line)
+                completion(await self.respond(to: line))
             } else {
-                response = Self.makeReply(ok: false, error: "host control stopped")
-            }
-            Self.clientQueue.async {
-                Self.write(response, to: fd)
-                close(fd)
+                completion(Self.makeReply(ok: false, error: "host control stopped"))
             }
         }
         inFlightTasks[taskID] = task
@@ -132,7 +158,12 @@ extension VPhoneHostAutomationServer {
                 }
                 break
             }
-            guard fcntl(clientFD, F_SETNOSIGPIPE, 1) != -1 else {
+            var peerUID: uid_t = 0
+            var peerGID: gid_t = 0
+            guard getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == geteuid(),
+                  fcntl(clientFD, F_SETNOSIGPIPE, 1) != -1,
+                  connections.wait(timeout: .now()) == .success
+            else {
                 close(clientFD)
                 continue
             }
@@ -143,38 +174,111 @@ extension VPhoneHostAutomationServer {
                            socklen_t(MemoryLayout<timeval>.size)) == 0
             else {
                 close(clientFD)
+                connections.signal()
                 continue
             }
             clientQueue.async {
-                serveClient(clientFD, controller: controller)
+                serveClient(clientFD, controller: controller, releaseConnection: { connections.signal() })
             }
+        }
+    }
+
+    private final class ClientState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var finished = false
+        let descriptor: Int32
+        init(_ descriptor: Int32) { self.descriptor = descriptor }
+        func finish() { lock.lock(); finished = true; lock.unlock() }
+        func disconnected() -> Bool? {
+            lock.lock()
+            defer { lock.unlock() }
+            if finished { return nil }
+            var byte: UInt8 = 0
+            let count = recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+            if count == 0 || count > 0 { return true }
+            return errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR
         }
     }
 
     /// Socket reads and writes block, so they stay on `clientQueue`; only the
     /// command itself runs on the main actor, where it awaits without
     /// holding a thread.
-    nonisolated static func serveClient(_ fd: Int32, controller: VPhoneHostAutomationServer?) {
+    nonisolated static func serveClient(
+        _ fd: Int32,
+        controller: VPhoneHostAutomationServer?,
+        releaseConnection: (@Sendable () -> Void)? = nil,
+    ) {
         guard let (line, typedAhead) = readCommand(from: fd) else {
             close(fd)
+            releaseConnection?()
             return
         }
         // A shell has no reply: the connection becomes the terminal, so it
         // leaves the one-line protocol here and never comes back to it.
         if let request = shellRequest(in: line) {
             relayShell(fd, request: request, typedAhead: typedAhead, controller: controller)
+            releaseConnection?()
             return
         }
-        Task { @MainActor in
-            if let controller {
-                controller.handleClientCommand(fd: fd, line: line)
-            } else {
-                let response = makeReply(ok: false, error: "host control stopped")
-                clientQueue.async {
-                    write(response, to: fd)
+        guard typedAhead.isEmpty else {
+            write(makeReply(ok: false, error: "one request per connection"), to: fd)
+            close(fd)
+            releaseConnection?()
+            return
+        }
+        var command = line
+        var shellID: String?
+        if let data = line.data(using: .utf8),
+           var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           object["t"] as? String == "rpc", object["method"] as? String == "shell.exec",
+           object["params"] == nil || object["params"] is [String: Any]
+        {
+            var params = object["params"] as? [String: Any] ?? [:]
+            if let existing = params["request_id"] as? String, UUID(uuidString: existing) != nil {
+                shellID = existing
+            } else if params["request_id"] == nil {
+                let generated = UUID().uuidString
+                shellID = generated
+                params["request_id"] = generated
+                object["params"] = params
+                if let wire = try? JSONSerialization.data(withJSONObject: object), wire.count < maximumRequestLength {
+                    command = String(decoding: wire, as: UTF8.self)
+                } else {
+                    write(makeReply(ok: false, error: "shell.exec request exceeds 1 MiB"), to: fd)
                     close(fd)
+                    releaseConnection?()
+                    return
                 }
             }
+        }
+        let state = ClientState(fd)
+        if let shellID {
+            clientQueue.async {
+                while let disconnected = state.disconnected() {
+                    if disconnected {
+                        Task { @MainActor in
+                            _ = try? await controller?.control?.rpcAfterQueuedInput("shell.cancel", params: ["request_id": shellID])
+                        }
+                        break
+                    }
+                    usleep(25000)
+                }
+            }
+        }
+        let completion: @Sendable (Data) -> Void = { response in
+            clientQueue.async {
+                state.finish()
+                write(response, to: fd)
+                close(fd)
+                releaseConnection?()
+            }
+        }
+        Task { @MainActor [command] in
+            guard let controller else {
+                completion(makeReply(ok: false, error: "host control stopped"))
+                return
+            }
+            controller.handleClientCommand(command, completion: completion)
         }
     }
 
@@ -188,8 +292,9 @@ extension VPhoneHostAutomationServer {
         var accumulated = Data()
 
         while accumulated.count < maximumRequestLength {
-            let n = read(fd, &buffer, buffer.count)
-            guard n > 0 else { break }
+            let n = read(fd, &buffer, min(buffer.count, maximumRequestLength - accumulated.count))
+            if n < 0, errno == EINTR { continue }
+            guard n > 0 else { return nil }
             accumulated.append(contentsOf: buffer[..<n])
             if buffer[..<n].contains(0x0A) {
                 break
@@ -200,8 +305,7 @@ extension VPhoneHostAutomationServer {
             guard let line = String(data: accumulated[..<nlRange], encoding: .utf8) else { return nil }
             return (line, Data(accumulated[accumulated.index(after: nlRange)...]))
         }
-        guard !accumulated.isEmpty, let line = String(data: accumulated, encoding: .utf8) else { return nil }
-        return (line, Data())
+        return nil
     }
 
     // MARK: - Interactive Shell

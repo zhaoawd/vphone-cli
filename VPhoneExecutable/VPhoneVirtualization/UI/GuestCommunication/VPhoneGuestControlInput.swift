@@ -74,11 +74,37 @@ extension VPhoneGuestControl {
         }
     }
 
+    /// A coalesced mouse drag can arrive as down, one large move and up
+    /// within a single frame. Preserve its direction even when AppKit only
+    /// delivers the final displacement on lift. Leave sampled strokes alone.
+    struct DragStart {
+        private var down: (point: CGPoint, time: TimeInterval)?
+
+        mutating func intermediatePoints(phase: Int, point: CGPoint, time: TimeInterval) -> [CGPoint] {
+            if phase == 0 {
+                down = (point, time)
+                return []
+            }
+            guard let start = down else { return [] }
+            if phase == 1, point == start.point { return [] }
+            down = nil
+            let dx = point.x - start.point.x, dy = point.y - start.point.y
+            guard time >= start.time, time - start.time < 1.0 / 60,
+                  max(abs(dx), abs(dy)) >= 0.04 else { return [] }
+            // Interpolate only the missing positions. An up event carries
+            // no HID position change, so it needs the final move as well.
+            return (1 ... (phase == 1 ? 4 : 5)).map { step in
+                let fraction = CGFloat(step) / 5
+                return CGPoint(x: start.point.x + dx * fraction, y: start.point.y + dy * fraction)
+            }
+        }
+    }
+
     /// `edge` is the screen edge the touch started at, in swipeAim
     /// encoding (1 top, 2 bottom, 4 right, 8 left, 0 none). A guest with
     /// `touch_edge` injects such a touch with the digitizer edge flags UIKit's
     /// screen-edge gestures (home, Control Center) require.
-    func sendTouch(phase: Int, x: Double, y: Double, edge: Int = 0) {
+    func sendTouch(phase: Int, x: Double, y: Double, edge: Int = 0, dragTime: TimeInterval? = nil) {
         let name =
             switch phase {
             case 0: "down"
@@ -89,7 +115,22 @@ extension VPhoneGuestControl {
         if edge != 0, supportsEdgeTouch {
             params["edge"] = edge
         }
-        if phase == 1 {
+        var interpolated = false
+        if let dragTime {
+            let points = dragStart.intermediatePoints(phase: phase, point: CGPoint(x: x, y: y), time: dragTime)
+            if !points.isEmpty {
+                interpolated = true
+                openTouch = nil
+                for point in points {
+                    var move = params
+                    move["phase"] = "move"
+                    move["x"] = Double(point.x)
+                    move["y"] = Double(point.y)
+                    enqueueInput("input.touch", params: move, delay: .milliseconds(12))
+                }
+            }
+        }
+        if phase == 1, !interpolated {
             if let open = openTouch {
                 open.params = params
                 return
@@ -284,10 +325,11 @@ extension VPhoneGuestControl {
         enqueueInput("input.scroll", params: params)
     }
 
-    func enqueueInput(_ method: String, params: [String: Any]) {
+    func enqueueInput(_ method: String, params: [String: Any], delay: Duration? = nil) {
         let previous = orderedInput
         orderedInput = Task {
             await previous?.value
+            if let delay { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled else { return }
             do { _ = try await call(method, params: params) } catch { print("[control] \(method): \(error)") }
         }

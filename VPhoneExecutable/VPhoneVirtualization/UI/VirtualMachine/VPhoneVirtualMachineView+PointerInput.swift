@@ -103,7 +103,7 @@ extension VPhoneVirtualMachineView {
         if guestPointerFollowsMouse {
             NSCursor.arrow.set()
         }
-        if beginTouch(at: localPoint) {
+        if beginTouch(at: localPoint, dragTime: event.timestamp) {
             return
         }
         super.mouseDown(with: event)
@@ -112,7 +112,7 @@ extension VPhoneVirtualMachineView {
     override func mouseDragged(with event: NSEvent) {
         if isMouseCaptured { advanceCapturedMouse(event) }
         let localPoint = convert(event.locationInWindow, from: nil)
-        if dragPointer(to: localPoint) || sendTouchEvent(phase: 1, localPoint: localPoint) {
+        if dragPointer(to: localPoint) || sendTouchEvent(phase: 1, localPoint: localPoint, dragTime: event.timestamp) {
             return
         }
         super.mouseDragged(with: event)
@@ -126,7 +126,7 @@ extension VPhoneVirtualMachineView {
             }
             return
         }
-        if !endTouch(at: localPoint) {
+        if !endTouch(at: localPoint, dragTime: event.timestamp) {
             super.mouseUp(with: event)
         }
         // Bring the guest's pointer back where the finger lifted.
@@ -267,7 +267,7 @@ extension VPhoneVirtualMachineView {
     /// Puts a finger down at `localPoint`, after ending every other input that
     /// would fight it for the same slot. False when there is no touch path.
     @discardableResult
-    func beginTouch(at localPoint: NSPoint) -> Bool {
+    func beginTouch(at localPoint: NSPoint, dragTime: TimeInterval? = nil) -> Bool {
         finishScrollTouch()
         if nativeScrollActive {
             endNativeScroll()
@@ -275,13 +275,13 @@ extension VPhoneVirtualMachineView {
         }
         releaseSecondaryPress()
         currentTouchSwipeAim = hitTestEdge(at: localPoint)
-        return sendTouchEvent(phase: 0, localPoint: localPoint)
+        return sendTouchEvent(phase: 0, localPoint: localPoint, dragTime: dragTime)
     }
 
     @discardableResult
-    func endTouch(at localPoint: NSPoint) -> Bool {
+    func endTouch(at localPoint: NSPoint, dragTime: TimeInterval? = nil) -> Bool {
         defer { currentTouchSwipeAim = 0 }
-        return sendTouchEvent(phase: 3, localPoint: localPoint)
+        return sendTouchEvent(phase: 3, localPoint: localPoint, dragTime: dragTime)
     }
 
 }

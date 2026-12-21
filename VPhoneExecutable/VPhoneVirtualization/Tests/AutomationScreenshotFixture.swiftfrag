@@ -43,38 +43,79 @@ import ImageIO
         swipePoints = [CGPoint(x: fromX, y: fromY), CGPoint(x: toX, y: toY)]
         inputPanelSize = CGSize(width: screenWidth, height: screenHeight)
     }
+
+    func performSwipe(fromX: Double, fromY: Double, toX: Double, toY: Double, screenWidth: Int, screenHeight: Int, durationMs: Int) async {
+        injectSwipe(fromX: fromX, fromY: fromY, toX: toX, toY: toY, screenWidth: screenWidth, screenHeight: screenHeight, durationMs: durationMs)
+    }
 }
 
 @MainActor final class FixtureControl {
+    var capture: [String: Any] = [:]
     var modes: [String: Any] = [:]
     var metrics: [String: Any] = [:]
     var isConnected = true
+    var guestCapabilities = ["screenshot", "location", "display_capture_active"]
     var jpegData: Data
     var orientation = VPhoneDisplayOrientation.portrait
+    var onCapture: (() -> Void)?
     var onScreenshotJPEG: (() -> Void)?
+    var touches: [CGPoint] = []
+    var relayGuestRPC = false
+    var cancelledRequestIDs: [String] = []
 
-    init(jpegData: Data) {
+    init(jpegData: Data = Data()) {
         self.jpegData = jpegData
     }
 
+    func rpcAfterQueuedInput(_ method: String, params: [String: Any]) async throws -> [String: Any] {
+        if method == "shell.cancel", let id = params["request_id"] as? String {
+            cancelledRequestIDs.append(id)
+            return ["cancelled": true]
+        }
+        return try await rpcAfterQueuedInput(method)
+    }
+
     func rpcAfterQueuedInput(_ method: String) async throws -> [String: Any] {
+        if relayGuestRPC {
+            let data = try JSONSerialization.data(withJSONObject: ["method": method])
+            FileHandle.standardOutput.write(data + [0x0A])
+            guard let line = readLine(), let value = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+            else { throw CocoaError(.fileReadCorruptFile) }
+            return value
+        }
+        if method == "display.capture_active" { onCapture?() }
         switch method {
-        case "display.orientation": ["degrees": orientation.rawValue]
-        case "display.metrics": metrics
-        case "display.modes": modes
+        case "display.orientation": return ["degrees": orientation.rawValue]
+        case "display.capture_active": return capture
+        case "display.metrics": return metrics
+        case "display.modes": return modes
         default: throw CocoaError(.featureUnsupported)
         }
     }
 
     func screenshotJPEG() async throws -> Data {
         onScreenshotJPEG?()
-        return jpegData
+        guard relayGuestRPC else { return jpegData }
+        let reply = try await rpcAfterQueuedInput("screen.screenshot")
+        guard let encoded = reply["data"] as? String, let data = Data(base64Encoded: encoded)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return data
     }
 
-    func sendTouch(phase: Int, x: Double, y: Double) { preconditionFailure("Expected windowed input") }
+    func sendTouch(phase: Int, x: Double, y: Double) { touches.append(CGPoint(x: x, y: y)) }
+    func waitForQueuedInput() async {}
 }
 
 @MainActor final class FixtureServer {
+    var dispatchedSocketRequests = 0
+    var finishedShellRequest = false
+    var listenFD: Int32 = -1
+    var boundSocket: VPhoneUnixSocket.BoundPath?
+    var isStopped = false
+    var inFlightTasks: [UUID: Task<Void, Never>] = [:]
+    var cameraServer: FixtureControl?
+    var foldableGuest = false
+
     private enum HostControlError: Error, CustomStringConvertible {
         case guestNotConnected
         case inputGeometryUnavailable
@@ -88,8 +129,8 @@ import ImageIO
     }
 
     static let compactScale = 3
-    let screenWidth: Int
-    let screenHeight: Int
+    var screenWidth: Int
+    var screenHeight: Int
     let control: FixtureControl?
     var windowedView: FixtureView?
     var virtualMachine: FixtureVirtualMachine?

@@ -4,6 +4,8 @@ import VPhoneCoreKit
 
 class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
     var command: VPhoneBootCommand
+    var hasHostAdmission = false
+    var memoryAllocation: VPhoneHostAdmission.MemoryAllocation?
     var vm: VPhoneVirtualMachine?
     var control: VPhoneGuestControl?
     var windowController: VPhoneVirtualMachineWindowController?
@@ -73,6 +75,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             do {
                 try await self.startVirtualMachine()
             } catch {
+                self.releaseHostAdmission()
                 print("[vphone] Fatal: \(error)")
                 exit(EXIT_FAILURE)
             }
@@ -81,7 +84,20 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     func startVirtualMachine() async throws {
-        let options = try command.resolveOptions()
+        var options = try command.resolveOptions()
+        let limits = VPhoneHostLimits.load()
+        if limits.isEnabled {
+            let admission = try VPhoneHostAdmission.admit(
+                configURL: options.configURL,
+                requestedMemoryBytes: options.memorySize,
+                limits: limits,
+            )
+            hasHostAdmission = true
+            if let originalBytes = admission.clampedFromBytes {
+                print("[vphone-limits] Clamping VM memory from \(originalBytes / 1024 / 1024) MiB to \(limits.maxVMMemoryMB) MiB")
+            }
+            options.memorySize = admission.effectiveMemoryBytes
+        }
 
         print("=== vphone-cli ===")
         print("Disk    : \(options.diskURL.path)")
@@ -118,6 +134,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
         let bluetooth = try await selectBluetoothController(
             for: vm, machineDirectory: options.configURL.deletingLastPathComponent(),
         )
+        memoryAllocation = VPhoneHostAdmission.MemoryAllocation(bytes: vm.memorySize)
 
         try await vm.start(forceDFU: command.dfu)
 
@@ -406,6 +423,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
 
             // Wire location toggle through onConnect/onDisconnect
             control.onConnect = { [weak self, weak mc, weak wc, weak provider = locationProvider, weak timeZoneSync, weak clockSync, weak hostAudioLatencySync, weak developerTunnel] caps in
+                Task { [weak self] in await self?.hostAutomationServer?.systemLocation?.controller.reapplyAfterReconnect() }
                 wc?.guestConnectionChanged(connected: true)
                 mc?.updateConnectAvailability(available: true)
                 mc?.updateExternalDisplayAvailability(available: true)
@@ -483,6 +501,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
         } else if !command.dfu {
             // Headless mode: no menu, so the machine's setting alone decides.
             control.onConnect = { [weak self, weak control, weak provider = locationProvider, weak timeZoneSync, weak clockSync, weak hostAudioLatencySync, weak developerTunnel] caps in
+                Task { [weak self] in await self?.hostAutomationServer?.systemLocation?.controller.reapplyAfterReconnect() }
                 if !caps.contains("location") {
                     print("[location] guest does not support location simulation")
                 } else if control?.syncsHostLocation == true {
@@ -520,14 +539,25 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             .deletingLastPathComponent()
             .appendingPathComponent("vphone.sock").path
         let server = VPhoneHostAutomationServer(socketPath: socketPath)
-        if server.start(
+        server.start(
             captureView: windowController?.captureView,
             screenRecorder: screenRecorder,
             control: control,
             screenWidth: options.screenWidth,
             screenHeight: options.screenHeight,
-        ) {
-            vm.setControlSocketPath(socketPath)
+            foldableGuest: options.isFoldableGuest,
+        )
+        vm.setControlSocket(server.boundSocket)
+        server.cameraServer = cameraServer
+        server.locationProvider = locationProvider
+        locationProvider?.automationLocationIsActive = { [weak server] in
+            server?.systemLocation?.controller.requiresExplicitSourceSelection == true
+        }
+        locationProvider?.selectGUISource = { [weak server] commit in
+            guard let controller = server?.systemLocation?.controller else {
+                throw VPhoneSystemLocationError(code: "location_guest_unavailable", message: "location controller unavailable")
+            }
+            try await controller.selectGUISource(commit)
         }
         server.virtualMachine = vm
         server.batteryController = batteryController

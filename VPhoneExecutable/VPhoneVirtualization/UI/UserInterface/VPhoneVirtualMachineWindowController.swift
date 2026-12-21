@@ -152,11 +152,6 @@ class VPhoneVirtualMachineWindowController: NSObject, NSWindowDelegate {
         // of inheriting the last frame another VM saved.
         let sceneName = "vphone-scene-\(sceneIdentifier)"
         window.identifier = NSUserInterfaceItemIdentifier(sceneName)
-        if !window.setFrameUsingName(sceneName) {
-            window.center()
-        }
-        window.setFrameAutosaveName(sceneName)
-        setMinimumContentSize(for: .portrait, on: window)
         observeKeyState(of: window)
 
         // An empty unified toolbar gives the title bar its full height. The Home
@@ -176,6 +171,15 @@ class VPhoneVirtualMachineWindowController: NSObject, NSWindowDelegate {
         }
         pinWindowButtons(in: window)
         installTitle(name, in: window, trailingInset: trailingInset)
+
+        // The saved frame includes the toolbar and titlebar accessory.
+        // Restore it after those are installed so their height is accounted
+        // for once, rather than being lost from the content on each launch.
+        if !window.setFrameUsingName(sceneName) {
+            window.center()
+        }
+        window.setFrameAutosaveName(sceneName)
+        setMinimumContentSize(for: .portrait, on: window)
 
         let controller = NSWindowController(window: window)
         controller.showWindow(nil)
@@ -371,10 +375,12 @@ class VPhoneVirtualMachineWindowController: NSObject, NSWindowDelegate {
               let control, control.isConnected, !control.isChangingOrientation,
               control.guestCapabilities.contains("display_orientation")
         else { return }
+        let connection = control.connectionGeneration
         orientationPollInFlight = true
         Task {
             defer { orientationPollInFlight = false }
-            guard let result = try? await control.call("display.orientation") else { return }
+            guard let result = try? await control.call("display.orientation"),
+                  connection == control.connectionGeneration else { return }
             // A foldable guest reports where its hinge is. DeviceHub's slider
             // moves it as it animates, so the window takes a fold once two
             // reads agree, rather than reshaping at each step of a sweep.
