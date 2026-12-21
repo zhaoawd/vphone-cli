@@ -81,6 +81,13 @@ int cfx_output_vcam_index(id output) {
         }
       }
     }
+    if ([output respondsToSelector:@selector(session)]) {
+      id session = [output valueForKey:@"session"];
+      if (session) {
+        int cam = cfx_session_vcam_index(session);
+        if (cam >= 0) return cam;
+      }
+    }
   } @catch (NSException *e) {
     cfxlog(@"connection probe exception: %@", e);
   }

@@ -45,6 +45,8 @@ CFX_HIDDEN CMSampleBufferRef cfx_build_oriented_cmsb(int cam, uint32_t fmt_out, 
                                                      int extra_turns, BOOL mirror,
                                                      uint32_t *outW, uint32_t *outH);
 CFX_HIDDEN BOOL cfx_shm_frame_size(int cam, uint32_t *w, uint32_t *h);
+CFX_HIDDEN uint64_t cfx_shm_latest_frame_index(int cam);
+CFX_HIDDEN NSString *cfx_shm_presentation_id(int cam);
 CFX_HIDDEN CGImageRef cfx_build_cgimage_from_shm(int cam) CF_RETURNS_RETAINED;
 CFX_HIDDEN NSData *cfx_jpeg_from_cgimage(CGImageRef img);
 CFX_HIDDEN IOSurfaceRef cfx_build_iosurface_from_shm(int cam, uint32_t *outW, uint32_t *outH) CF_RETURNS_RETAINED;
@@ -102,6 +104,7 @@ CFX_HIDDEN void cfx_install_session_guards(void);
 CFX_HIDDEN void cfx_install_input_diagnostics(void);
 CFX_HIDDEN void cfx_install_session_state_lies(void);
 CFX_HIDDEN void cfx_install_asset_writer_settings(void);
+CFX_HIDDEN void cfx_install_metadata_output_hooks(void);
 CFX_HIDDEN BOOL cfx_output_frame_size(id out, uint32_t *w, uint32_t *h);
 
 #endif

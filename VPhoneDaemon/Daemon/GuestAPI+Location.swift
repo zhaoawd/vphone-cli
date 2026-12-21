@@ -1,8 +1,27 @@
 import CoreLocation
 import Foundation
+import IcliKit
+import IcliSystem
 import ObjectiveC
 
 extension GuestAPI {
+    static func confirmedLocation(_ params: [String: Any]) throws -> [String: Any] {
+        let latitude = number(params, "latitude")
+        let longitude = number(params, "longitude")
+        do {
+            return try GuestLocationReadback.set(latitude: latitude, longitude: longitude, simulate: {
+                try simulateLocation(latitude: latitude, longitude: longitude,
+                    altitude: number(params, "altitude", default: 0),
+                    horizontalAccuracy: number(params, "horizontal_accuracy", default: 5),
+                    verticalAccuracy: number(params, "vertical_accuracy", default: 5),
+                    speed: (params["speed"] as? NSNumber)?.doubleValue,
+                    course: (params["course"] as? NSNumber)?.doubleValue)
+            }, clear: { try clearSimulatedLocation() })
+        } catch let failure as GuestLocationReadback.Failure {
+            throw GuestAPIError.locationReadbackUnconfirmed(failure.description)
+        }
+    }
+
     /// The guest's Location Services switch as locationd reports it.
     static func locationServices() -> [String: Any] {
         let enabled: Bool = CLLocationManager.locationServicesEnabled()

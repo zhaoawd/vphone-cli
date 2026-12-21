@@ -64,6 +64,11 @@
  *     finish callbacks, so Camera.app's VIDEO mode saves a movie.
  *     (Movie/CamFixMovieRecording.m)
  *
+ * 12. AVCaptureMetadataOutput QR code synthesis: advertises QR metadata
+ *     support on vcam-bound outputs and decodes QR payloads from shm frames
+ *     at most once per consumption window.
+ *     (Session/CamFixMetadataOutput.m)
+ *
  * Frames come from the vphoned shared frame file of the camera each session
  * or output is bound to (Back vphone:vcam:0, Front vphone:vcam:1), through
  * the shared data plane (Frame/CamFixFrameSource.m). Diagnostics go to the shared camera
@@ -95,6 +100,7 @@ static void cfx_install_all_hooks(void) {
     cfx_install_setActiveFormat_hook();
     cfx_install_exposure_hooks();
     cfx_install_asset_writer_settings();
+    cfx_install_metadata_output_hooks();
     cfx_install_capturePhoto_hook();
     cfx_install_moment_capture_hooks();
     cfx_install_session_guards();

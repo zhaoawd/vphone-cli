@@ -35,9 +35,17 @@
 #include <sys/types.h>
 #include <sys/vsock.h>
 #include <unistd.h>
+#include <time.h>
+
+static _Atomic uint64_t s_publisher_started_at_ns;
+static uint64_t vvc_mono_ns(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 
 static pthread_once_t s_start_once = PTHREAD_ONCE_INIT;
-static uint8_t       *s_shm_base[VPHONE_VCAM_CAMERA_COUNT];
+static _Atomic(uint8_t *) s_shm_base[VPHONE_VCAM_CAMERA_COUNT];
 static int            s_notify_token = -1;
 /* Opened once, relative to the camera directory, by open_shm(). Until then
  * log lines go to NSLog. */
@@ -192,7 +200,9 @@ static int open_shm(int cam) {
   }
   /* Zero the header on first init so seq starts at 0. */
   memset(base, 0, VPHONE_VCAM_SHM_HEADER_SIZE);
-  s_shm_base[cam] = (uint8_t *)base;
+  uint64_t expected_start = 0;
+  atomic_compare_exchange_strong(&s_publisher_started_at_ns, &expected_start, vvc_mono_ns());
+  atomic_store(&s_shm_base[cam], (uint8_t *)base);
   return 0;
 }
 
@@ -215,15 +225,18 @@ static void publish_frame(int cam,
                           uint32_t bpr,
                           uint32_t fmt,
                           uint64_t ts_ns,
+                          const char *generation,
+                          const uint8_t presentation_id[16],
                           const uint8_t *pixels,
                           size_t pixel_len) {
-  if (!vphone_vcam_index_valid(cam) || !s_shm_base[cam]) return;
+  uint8_t *base = vphone_vcam_index_valid(cam) ? atomic_load(&s_shm_base[cam]) : NULL;
+  if (!base) return;
   if (pixel_len > VPHONE_VCAM_SHM_MAX_PIXELS) {
     vvc_logf("vphoned_vcam: frame too large: %zu", pixel_len);
     return;
   }
-  vphone_vcam_shm_header_t *hdr = (vphone_vcam_shm_header_t *)s_shm_base[cam];
-  uint8_t *dst = s_shm_base[cam] + VPHONE_VCAM_SHM_HEADER_SIZE;
+  vphone_vcam_shm_header_t *hdr = (vphone_vcam_shm_header_t *)base;
+  uint8_t *dst = base + VPHONE_VCAM_SHM_HEADER_SIZE;
 
   uint64_t prev_seq = atomic_load_explicit(
       (_Atomic uint64_t *)&hdr->seq, memory_order_acquire);
@@ -240,6 +253,10 @@ static void publish_frame(int cam,
   hdr->pixel_format = fmt;
   hdr->timestamp_ns = ts_ns;
   hdr->frame_index += 1;
+  hdr->published_at_ns = vvc_mono_ns();
+  memset(hdr->generation, 0, sizeof(hdr->generation));
+  if (generation) strlcpy(hdr->generation, generation, sizeof(hdr->generation));
+  memcpy(hdr->presentation_id, presentation_id, 16);
   hdr->pixels_length = (uint32_t)pixel_len;
   memcpy(dst, pixels, pixel_len);
 
@@ -296,6 +313,16 @@ static void handle_client(int fd) {
       uint32_t bpr = (uint32_t)[hdict[@"bpr"] unsignedIntValue];
       uint32_t fmt = (uint32_t)[hdict[@"fmt"] unsignedIntValue];
       uint64_t ts  = (uint64_t)[hdict[@"ts"]  unsignedLongLongValue];
+      char generation[VPHONE_VCAM_GENERATION_MAX] = {0};
+      id value = hdict[@"gen"];
+      if ([value isKindOfClass:NSString.class] && [(NSString *)value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] < sizeof(generation))
+        strlcpy(generation, [(NSString *)value UTF8String], sizeof(generation));
+      uint8_t presentation_id[16] = {0};
+      value = hdict[@"presentation_id"];
+      if ([value isKindOfClass:NSString.class]) {
+        NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:value];
+        if (uuid) [uuid getUUIDBytes:presentation_id];
+      }
       id cams = hdict[@"cams"];
 
       if (!hdict || jerr || w == 0 || h == 0 || bpr == 0 ||
@@ -317,7 +344,9 @@ static void handle_client(int fd) {
         continue;
       }
       for (int cam = 0; cam < VPHONE_VCAM_CAMERA_COUNT; cam++) {
-        if (mask & (1u << cam)) publish_frame(cam, w, h, bpr, fmt, ts, pixel_buf, pixel_len);
+        if (mask & (1u << cam)) {
+          publish_frame(cam, w, h, bpr, fmt, ts, generation, presentation_id, pixel_buf, pixel_len);
+        }
       }
       if (s_notify_token >= 0) {
         notify_post(VPHONE_VCAM_NOTIFY_NAME);
@@ -346,7 +375,7 @@ static void *listener_thread(__unused void *unused) {
   for (;;) {
     bool ready = true;
     for (int cam = 0; cam < VPHONE_VCAM_CAMERA_COUNT; cam++) {
-      if (s_shm_base[cam]) continue;
+      if (atomic_load(&s_shm_base[cam])) continue;
       @autoreleasepool {
         if (open_shm(cam) < 0) ready = false;
       }
@@ -402,4 +431,94 @@ static void start_listener_once(void) {
 void vp_vcam_start(void) {
   vvc_logf("vphoned_vcam: vp_vcam_start called (pid=%d)", getpid());
   pthread_once(&s_start_once, start_listener_once);
+}
+
+// MARK: - vcam_status (guest half of the two-level transport receipt)
+
+/* Read the observe shm with seq-stability discipline. Returns YES if a
+ * stable snapshot was captured. The file is created lazily by
+ * libvcamcaptured after it observes its first frame, so a missing file is
+ * a normal "not observed yet" state, not an error. */
+static BOOL read_observe_snapshot(int cam, vphone_vcam_observe_header_t *snapshot) {
+  const char *path = cam == VPHONE_VCAM_CAMERA_BACK ? VPHONE_VCAM_OBSERVE_SHM_PATH : VPHONE_VCAM_FRONT_OBSERVE_SHM_PATH;
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+  if (fd < 0) return NO;
+  struct stat st;
+  if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < VPHONE_VCAM_OBSERVE_SHM_SIZE) {
+    close(fd);
+    return NO;
+  }
+  /* The observer owns this file. Short reads after a restart or truncation
+   * are an absent receipt. Never dereference a mapping that it can shrink. */
+  BOOL ok = NO;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    uint64_t before, after;
+    vphone_vcam_observe_header_t observed;
+    if (pread(fd, &before, sizeof(before), 0) != sizeof(before) || before == 0 || (before & 1)) continue;
+    if (pread(fd, &observed, sizeof(observed), 0) != sizeof(observed) ||
+        pread(fd, &after, sizeof(after), 0) != sizeof(after) ||
+        observed.seq != before || after != before) continue;
+    observed.observed_generation[VPHONE_VCAM_GENERATION_MAX - 1] = '\0';
+    *snapshot = observed;
+    ok = YES;
+    break;
+  }
+  close(fd);
+  return ok;
+}
+
+static BOOL read_published_snapshot(int cam, vphone_vcam_shm_header_t *snapshot) {
+  const uint8_t *base = atomic_load(&s_shm_base[cam]);
+  if (!base) return NO;
+  const vphone_vcam_shm_header_t *header = (const vphone_vcam_shm_header_t *)base;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    uint64_t before = atomic_load_explicit((const _Atomic uint64_t *)&header->seq, memory_order_acquire);
+    if (before & 1) continue;
+    memcpy(snapshot, header, sizeof(*snapshot));
+    uint64_t after = atomic_load_explicit((const _Atomic uint64_t *)&header->seq, memory_order_acquire);
+    if (before == after) {
+      snapshot->generation[VPHONE_VCAM_GENERATION_MAX - 1] = '\0';
+      return YES;
+    }
+  }
+  return NO;
+}
+
+static BOOL confirms_publication(const vphone_vcam_observe_header_t *record, const vphone_vcam_shm_header_t *published,
+                                 uint64_t publisher_started) {
+  return record->observed_at_ns >= publisher_started &&
+      record->observed_frame_index > 0 && record->observed_frame_index <= published->frame_index &&
+      !strcmp(record->observed_generation, published->generation) &&
+      !memcmp(record->presentation_id, published->presentation_id, sizeof(record->presentation_id));
+}
+
+NSDictionary *vp_vcam_status(NSDictionary *msg) {
+  (void)msg;
+  vphone_vcam_shm_header_t back = {0}, front = {0};
+  if (!read_published_snapshot(VPHONE_VCAM_CAMERA_BACK, &back)) {
+    return @{@"generation": @"", @"vphoned_published_frame_index": @0, @"libvcam_observed_frame_index": @0,
+             @"vphoned_published_at_ns": @0, @"libvcam_observed_at_ns": @0};
+  }
+
+  // Automation presents to both cameras. Report the Back sequence in v3;
+  // the Front sequence advances independently when the two sources differ.
+  uint64_t started = atomic_load(&s_publisher_started_at_ns);
+  const uint8_t empty_id[16] = {0};
+  vphone_vcam_observe_header_t backCopy = {0}, frontCopy = {0};
+  BOOL haveBack = read_observe_snapshot(VPHONE_VCAM_CAMERA_BACK, &backCopy);
+  BOOL copied = haveBack && started && back.generation[0] && memcmp(back.presentation_id, empty_id, 16) != 0 &&
+      confirms_publication(&backCopy, &back, started) &&
+      read_published_snapshot(VPHONE_VCAM_CAMERA_FRONT, &front) &&
+      !strcmp(back.generation, front.generation) && !memcmp(back.presentation_id, front.presentation_id, 16) &&
+      read_observe_snapshot(VPHONE_VCAM_CAMERA_FRONT, &frontCopy) && confirms_publication(&frontCopy, &front, started);
+  NSString *presentation = [[NSUUID alloc] initWithUUIDBytes:back.presentation_id].UUIDString;
+  uint64_t publishedIndex = back.frame_index;
+  uint64_t publishedAt = back.published_at_ns;
+  uint64_t copiedIndex = copied ? backCopy.observed_frame_index : 0;
+  uint64_t copiedAt = copied ? MAX(backCopy.observed_at_ns, frontCopy.observed_at_ns) : 0;
+  uint64_t observedCount = backCopy.observed_count;
+  return @{@"presentation_id": presentation, @"generation": [NSString stringWithUTF8String:back.generation] ?: @"",
+           @"vphoned_published_frame_index": @(publishedIndex), @"vphoned_published_at_ns": @(publishedAt),
+           @"libvcam_observed_frame_index": @(copiedIndex), @"libvcam_observed_at_ns": @(copiedAt),
+           @"libvcam_observed_count": @(observedCount)};
 }

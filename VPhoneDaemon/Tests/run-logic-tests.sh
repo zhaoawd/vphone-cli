@@ -34,6 +34,8 @@ trap '/bin/rm -rf "$temporary"' EXIT
     "$daemon/Daemon/Bootstrap/GuestBootstrapRecord.swift" \
     "$daemon/Daemon/GuestLoginShellRule.swift" \
     "$daemon/Daemon/GuestSetupAssistantState.swift" \
+    "$daemon/Daemon/GuestLocationReadback.swift" \
+    "$daemon/Daemon/GuestOwnedLocation.swift" \
     "$daemon/Daemon/GuestHomeViewDistancePolicy.swift" \
     "$daemon/Daemon/GuestMobileGestaltAnswers.swift" \
     "$daemon/Daemon/GuestSettingsValue.swift" \
