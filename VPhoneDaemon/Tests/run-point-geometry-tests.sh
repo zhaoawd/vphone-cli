@@ -42,7 +42,7 @@ sed -n '/^public struct ElementSelector {/,/^func validatePoint(/p' "$icli/Sourc
     "$daemon/Tests/PointGeometry/NativeTestSupport.swift" -o "$temporary/libVphonedNative.$extension"
 "${compiler[@]}" "${flags[@]}" -parse-as-library -lIcliKit -lVphonedNative -Xlinker -rpath -Xlinker "$temporary" \
     "$daemon/Daemon/GuestMethodSpec.swift" "$daemon/Daemon/GuestPaging.swift" "$daemon/Daemon/GuestAPIInputMethods.swift" \
-    "$daemon/Daemon/GuestPointGeometry.swift" "$daemon/Daemon/GuestDuoMethod.swift" \
+    "$daemon/Daemon/GuestPointGeometry.swift" \
     "$daemon/Daemon/GuestAPI+PointGeometry.swift" "$input" "$daemon/Tests/PointGeometry/PointGeometryTests.swift" \
     "$daemon/Daemon/GuestAPI+SemanticGeometry.swift" "$daemon/Daemon/GuestAPI+Foreground.swift" "$daemon/Tests/PointGeometry/SemanticGeometryTests.swift" \
     -o "$temporary/point-tests"

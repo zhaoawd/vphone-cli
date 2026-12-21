@@ -24,12 +24,16 @@ enum DisplayMetricsTests {
         precondition((report["bounds"] as? [String: Double])?["width"] == 744)
         precondition((report["reference_bounds"] as? [String: Double])?["height"] == 1133)
         precondition(report["interface_orientation"] == nil && report["geometry_available"] == nil)
-        let catalog = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: GuestDuoMethod.catalog()))
+        let reply = try GuestMethodArea.dispatch(GuestAPI.areas, method: "methods.list", params: [:])
+        let catalog = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: reply))
             as! [String: Any]
-        precondition(catalog["scope"] as? String == "duo_display" && catalog["complete"] as? Bool == false)
+        precondition(catalog["scope"] as? String == "guest" && catalog["complete"] as? Bool == true,
+                     "methods.list must describe the full guest catalog")
         let methods = catalog["methods"] as! [[String: Any]]
         let names = methods.map { $0["name"] as! String }
-        precondition(names == Array(Set(names)).sorted())
+        let expected = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
+            .split(separator: "\n").map { String($0.prefix { $0 != "\t" }) }
+        precondition(names.sorted() == expected.sorted() && Set(names).count == names.count)
         func fields(_ name: String, _ kind: String = "result") -> [[String: Any]] {
             methods.first { $0["name"] as? String == name }![kind] as! [[String: Any]]
         }
@@ -126,6 +130,6 @@ enum DisplayMetricsTests {
         // ambiguous FrontBoard source. It is an independent inventory.
         missing["cadisplays"] = [["displayId": 1, "pointScale": 2]]
         refuses(missing)
-        print("Display metrics behavior checks passed")
+        print("Display metrics and methods.list checks passed (\(names.count) registered methods)")
     }
 }

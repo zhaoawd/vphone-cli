@@ -46,7 +46,6 @@ done
     "$daemon/Daemon/GuestAPI+Foreground.swift" \
     "$daemon/Daemon/GuestElementRequest.swift" "$daemon/Daemon/GuestAPI+Element.swift" \
     "${VPHONE_ELEMENT_TAP_INPUT:-$daemon/Daemon/GuestAPI+Input.swift}" \
-    "$daemon/Daemon/GuestDuoMethod.swift" \
     "$daemon/Daemon/GuestFrontmostApp.swift" \
     "$daemon/Daemon/GuestElementTap.swift" "$daemon/Tests/ElementTapAPITests.swift" \
     -o "$temporary/element-tap-api-tests"
