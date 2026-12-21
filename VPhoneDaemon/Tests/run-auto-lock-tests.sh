@@ -17,6 +17,7 @@ trap '/bin/rm -rf "$temporary"' EXIT
     -lIcliKit -Xlinker -rpath -Xlinker "$temporary" \
     "$daemon/Daemon/GuestMethodSpec.swift" "$daemon/Daemon/GuestPaging.swift" \
     "${VPHONE_AUTO_LOCK_METHODS:-$daemon/Daemon/GuestAPIDeviceMethods.swift}" \
+    "$daemon/Daemon/GuestRuntimePlatform.swift" \
     "$daemon/Daemon/GuestLockScreenIdle.swift" \
     "$daemon/Daemon/GuestAPI+AutoLock.swift" \
     "$daemon/Tests/AutoLockTests.swift" \
