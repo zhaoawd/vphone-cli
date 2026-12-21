@@ -1254,17 +1254,28 @@ var panel = normalizeCoordinate(localPoint)
 
         let steps = max(10, durationMs / 16)
         let stepInterval = Double(durationMs) / Double(steps) / 1000.0
+        let clock = ContinuousClock()
+        let start = clock.now
 
         beginTouch(at: startLocal, timestamp: ProcessInfo.processInfo.systemUptime)
 
-        for i in 1 ... steps {
-            let t = Double(i) / Double(steps)
-            let pt = NSPoint(
-                x: startLocal.x + (endLocal.x - startLocal.x) * t,
-                y: startLocal.y + (endLocal.y - startLocal.y) * t,
-            )
-            DispatchQueue.main.asyncAfter(deadline: .now() + stepInterval * Double(i)) { [weak self] in
+        // Pace each step against ContinuousClock with tight tolerance instead of
+        // queueing N asyncAfter timers at t=0: GCD's default 10% leeway coalesces
+        // the final steps of a long swipe into a single burst before lift, which
+        // turns a slow drag into an unintended high-velocity fling.
+        Task { @MainActor [weak self] in
+            for i in 1 ... steps {
+                try? await Task.sleep(
+                    until: start + .seconds(stepInterval * Double(i)),
+                    tolerance: .milliseconds(2),
+                    clock: clock,
+                )
                 guard let self else { return }
+                let t = Double(i) / Double(steps)
+                let pt = NSPoint(
+                    x: startLocal.x + (endLocal.x - startLocal.x) * t,
+                    y: startLocal.y + (endLocal.y - startLocal.y) * t,
+                )
                 let now = ProcessInfo.processInfo.systemUptime
                 if i < steps {
                     sendTouchEvent(phase: 1, localPoint: pt, timestamp: now)

@@ -184,3 +184,35 @@ zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-display-live.zsh "$socket" "
 
 - **AutoPhone MCP 复验。** 独立 `vphone-mcp`（`upstream_v1`，`local_lock`）在第十三次启动的内屏（`inside13`、`short13`，JPEG `951×669`）完成截图、700 ms 上下滑动、点击 English 进入国家或地区页、点击 `(204, 72)` 返回语言页及 50 ms 快速上下滑动；折回外屏后（`cover13`，JPEG `466×678`）完成截图、700 ms 滑动、点击 English 进入国家或地区页及点击 `(418, 197)` 返回语言页；第十一次启动外屏（`cover11`）亦通过。所有内联预览均通过未修改的 AutoPhone 几何校验。第十三次启动停机时日志记录 `ApplePSCI - system off` 与 `[vphone] Guest stopped (stopped)`，`display-posture.plist` 恢复为 `closed`，控制与虚拟设备套接字均已清理。
 - **PV=3、离线套件与遗留边界。** 本次复跑通过的离线与单元测试包括：`run-touchscreen-tests.sh`（覆盖 PV=3 延迟 USB 驱动不误注册虚拟触摸屏）、`run-orientation-hold-tests.sh`（26/26，覆盖 PV=3 在 iOS 18.6/26.5/27.2 保持原有分版本触控路由）、`run-automation-screenshot-tests.zsh`、`run-camera-automation-tests.zsh`、`run-mouse-mode-tests.sh`、`run-health-probe-tests.sh`、`run-display-layout-tests.sh`、`run-display-metrics-tests.sh`、`run-homepod-hid-tests.sh`、`run-autophone-shell-tests.zsh`、`run-health-tests.sh`、`display-config.zsh`、Launchpad 七组脚本（`BundleNames`、`LaunchAdmission`、`FirmwareAdmission`、`Templates`、`HostPolicy`、`LauncherPolicy`、`MachineRefresh`）、`codesign --verify --deep --strict`、`host preflight --backend hypervisor` 以及 `npm --prefix VPhoneWebsite run build`（同步 415 页、9 张图片，构建成功）。实机 PV=3 启动仍因当前 `vphone-vm`（CDHash `b2e3d3f348ee259b97e4f5d40b4ac7beef93cf54`）未加入 AMFI 允许列表而被拒，本次未执行 `sudo vphone-escalator allow`、未替换已安装的正式版 Launchpad（2.15.0），亦未修改宿主机 SIP。`duo1` 继续停留在初始设置语言列表，未代用户完成系统设置，完整系统界面（如“设置”主/详情双栏）验证仍待后续在已激活或克隆镜像上补测。
+
+## M5 Pro 完整 SIP 实机验证与缺陷修复
+
+2026-12-20 至 21 日，在 Apple M5 Pro、macOS 27.2（`26B123`）、Xcode 27.1（`27A9269`）、**完整 SIP（`csrutil status: enabled`）**、非 root 账号下，于独立机器库（`.build/m5-fullsip-20261220/machines`）对 `duo-integration-20261030`（自 `fe9fbd6d` 起步）完成端到端补验，复用本地缓存的 `iPhone19,4` 27.2（`24B91020`）与 `cloudOS` 26.4（`23E5207q`）IPSW，未触碰既有 `~/.vphone/machines/` 与已安装的 Launchpad。
+
+### 端到端 `vm create` 与模板克隆（Full SIP、非 root）
+
+1. **首轮 `vm create duo-m5-a --device iPhone19,4 --backend hypervisor`**：
+   - `fw prepare`、`fw patch`、Hypervisor 标准 DFU 恢复（`Status: Restore Finished`）、免 `sudo` `cfw install`（含 APFS inode 权限回写与 `hv-fw` 预置）、免 `sudo` 离线裁剪（`standard/1/en,zh,zh-Hans` 删除 1.06 GB）以及 Template setup boot 的快照删除（`orig-fs.disabled.rn-*`）、跳过 Setup Assistant 与首次数据迁移稳定（230 s）均在 Full SIP 非 root 下直接通过。
+   - 在 `c. remove system apps` 暴露出一处 **Swift 6.4 / Xcode 27.1 编译器特化符号碰撞缺陷**：`GuestSystemAppPolicy.validateBundleID` 的 `bundleID.unicodeScalars.allSatisfy(allowed.contains)` 将内联后的否定谓词特化到与 `GuestAutoPhoneShell.swift`、`GuestAutoPhonePackageInbox.swift` 中 `unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)` 完全相同的弱符号 `_$sSTsE8contains5whereS2b7ElementQzKXE_tKFSS17UnicodeScalarViewV_Tg504$ss7d2O6E38VSbs5Error_pIgydzo_ADSbsAE_pIegndzo_TRs0D0O0E0VSbs0J0_pIgydzo_Tf1cn_n`。链接器按首个 `.o` 折叠后，将 `validateBundleID` 的 `allSatisfy` 语义反转为 `contains`，导致全部 10 个合法 `com.apple.*` ID 被误报为 `is not a bundle identifier`。
+   - **修复与复验**：将 `GuestSystemAppPolicy.validateBundleID` 改为显式 ASCII `utf8.allSatisfy` 闭包，并将 `GuestAutoPhoneShell.swift`、`GuestAutoPhonePackageInbox.swift` 的 `CharacterSet.contains` 参数改为显式闭包。重编后核对全部 `VPhoneDaemon` 目标 `.o` 文件已无碰撞的 `UnicodeScalarView` `_TR.*Tf1cn_n` 符号（新版 `vphoned` SHA-256 `f8387b5b52afcf4c8ff792ea09198ddc64ec6d0c4415daca6af9fbe2c60cab50`）。
+2. **模板冻结与二次克隆**：
+   - 对未完成构建执行 `vm template setup .building-13b02b31a9f1-... --backend hypervisor --window`：1 m 14 s 完成并冻结模板 `13b02b31a9f1`（19.70 GB；10/10 系统应用移除、137 项服务禁用、20 s 重启校验、4 s 停机）。
+   - 执行 `vm create duo-m5-a --device iPhone19,4 --backend hypervisor` 自动命中模板 `13b02b31a9f1` 完成克隆与首启 `vphoned` 握手（总耗时 15 s）；执行 `vm create duo-m5-b --template 13b02b31a9f1 --backend hypervisor --skip-first-boot` 完成瞬时克隆（耗时 0.151 s）。两台机器均记录 `backend=hypervisor`、`bootROM=openavb`、`sepROM=opensep`、`templateMatch=current`。
+
+### 英文 Settings 双栏界面回归与 `injectSwipe` 步进修复
+
+- 在窗口模式启动 `duo-m5-a`（`vphoned` 13 s 就绪）运行 `run-display-live.zsh`（完整英文 Settings 双栏回归）时，定位到两处问题并一并修复：
+  1. **GCD 尾段定时器合并导致慢滑甩动**：`VPhoneVirtualMachineView.injectSwipe` 在 `t = 0` 一次性提交 50 个 `DispatchQueue.main.asyncAfter`（步长 16 ms），受 GCD 默认 10% 容差（800 ms 末尾约 80 ms）影响，本机实测第 42–50 步被合并成 `dt = 0.0 ms` 的突发脉冲，且末步落在 837.7 ms，把 200 pt / 800 ms 慢滑放大为 677–900 pt 惯性甩动。改为基于 `ContinuousClock` 与 `tolerance: .milliseconds(2)` 逐帧步进，并在 `VPhoneHostAutomationServer.swipe` 统一收口 `waitForQueuedInput()` 后，末步实测稳定为 `dt ≈ 14–20 ms`。
+  2. **iOS 27.2 详情栏滚动后标题滚出视口**：实测截图确认 iOS 27.2 内屏 `General` / `Accessibility` 滚动后顶部标题栏不驻留文字。在 `DisplayLiveTests.Page` 中补充与外屏 `Settings` 一致的“同列至少 3 个特征行”识别兜底，未放宽像素、几何、方向或位移校验。
+- 修复并重编后，在 `duo-m5-a` 窗口模式背靠背完成两轮 `run-display-live.zsh` 全流程回归（证据 `.build/m5-fullsip-20261220/evidence/settings-live-10` 与 `settings-live-11`）：
+
+| 轮次 | 外屏 ID 1（`1398×2034` / `466×678`） | 内屏 ID 7（`2853×2007` / `951×669`，90°） | 折回外屏 ID 1 |
+| --- | --- | --- | --- |
+| `settings-live-10` | `Settings` 8 行 `-179 ~ -180 pt` | 侧栏点击 `General → Accessibility`；`Accessibility` 5 行 `-184 ~ -185 pt` | 通过（`view_bounds 487.994×710`） |
+| `settings-live-11` | `Accessibility` 3 行 `-362 pt` | 侧栏点击 `Accessibility → General`；`General` 4 行 `-300 ~ -301 pt` | 通过（`view_bounds 487.994×710`） |
+
+### 实体 macOS AppKit 窗口快速拖动与虚拟摄像头复验
+
+- **实体 AppKit 窗口快速拖动（`CGEvent`）**：在具备 `CGPreflightPostEventAccess() == true` 的会话中定位前台 `vphone-hv` 实体窗口（`duo-m5-a`），向内容区直接投递真实系统级 `CGEvent` 鼠标事件（外屏 `488×710` 窗口 4 轮、内屏旋转 `710×488` 窗口 4 轮，覆盖 `coalesced1` `0.02–0.03 ms`、`coalesced0` `0.02–0.03 ms`、`coalesced2` `3.68–3.75 ms`，拖幅为视口高度 8%），8/8 全部正常滚动 `Settings > General` 列表（外屏位移 `-394 / +373 / +394 pt` 及有序索引推进 `7.0 → 17.0`；内屏位移 `-437 / +377 / -408 / +467 pt`），无一例误触进入子页面（证据 `.build/m5-fullsip-20261220/evidence/real-appkit-fast-drag-4`）。
+- **虚拟摄像头与干净停机**：同一次 Full SIP 启动下 `run-camera-live.zsh` 静态图（前后摄帧号 `2`，保持 5.07 s）及 `--video` 15 fps 循环视频两种停止策略（`5 → 25` 含 3 次亮度变化、中性帧替换后帧 `26` 保持 5.06 s；`29 → 49` 含 3 次亮度变化、直接 `keep_last` 后帧 `49` 保持 5.06 s）一次通过。`vm stop duo-m5-a` 正常卸载全部 APFS 卷并记录 `ApplePSCI - system off` 与 `[vphone] Guest stopped (stopped)`，`display-posture.plist` 恢复为 `closed`，无残留套接字。
+- **离线套件复跑**：`run-system-maintenance-tests.sh`（148/148 + 13/13）、`run-autophone-shell-tests.zsh`、`run-touchscreen-tests.sh`、`run-orientation-hold-tests.sh`（26/26）、`run-automation-screenshot-tests.zsh`、`display-config.zsh`、`codesign --verify --deep --strict` 全部通过。未在本机 Full SIP 宿主机上改动 SIP 或放行 `vphone-vm` 跑 PV=3。

@@ -28,7 +28,7 @@ struct GuestAutoPhonePackageInbox: Sendable {
 
     static func isStagedIPA(_ name: String) -> Bool {
         guard name.utf8.count <= Int(NAME_MAX), !name.contains("/"), !name.utf8.contains(0),
-              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              !name.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
               name.hasSuffix(".ipa"), let dash = name.dropLast(4).lastIndex(of: "-"), dash > name.startIndex
         else { return false }
         let token = name[name.index(after: dash)...].dropLast(4).utf8

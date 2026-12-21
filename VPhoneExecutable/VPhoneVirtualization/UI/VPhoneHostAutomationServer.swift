@@ -622,7 +622,8 @@ class VPhoneHostAutomationServer {
                 screenHeight: Int(geometry.panel.height),
                 durationMs: durationMs,
             )
-            try? await Task.sleep(for: .milliseconds(durationMs))
+            try? await Task.sleep(for: .milliseconds(durationMs + 20), tolerance: .milliseconds(2))
+            await control?.waitForQueuedInput()
             return
         }
         let control = try touchControl()
@@ -630,16 +631,23 @@ class VPhoneHostAutomationServer {
         let end = normalizedPoint(pixelX: last.x, pixelY: last.y, panel: geometry.panel)
         // Same step count and spacing as `injectSwipe`.
         let steps = max(10, durationMs / 16)
-        let stepInterval = Double(durationMs) / Double(steps)
+        let stepInterval = Double(durationMs) / Double(steps) / 1000.0
+        let clock = ContinuousClock()
+        let began = clock.now
 
         control.sendTouch(phase: 0, x: start.x, y: start.y)
         for i in 1 ... steps {
-            try? await Task.sleep(for: .milliseconds(stepInterval))
+            try? await Task.sleep(
+                until: began + .seconds(stepInterval * Double(i)),
+                tolerance: .milliseconds(2),
+                clock: clock,
+            )
             let t = Double(i) / Double(steps)
             let x = start.x + (end.x - start.x) * t
             let y = start.y + (end.y - start.y) * t
             control.sendTouch(phase: i < steps ? 1 : 3, x: x, y: y)
         }
+        await control.waitForQueuedInput()
     }
 
     /// Headless touches go through vphoned's `input.touch`.

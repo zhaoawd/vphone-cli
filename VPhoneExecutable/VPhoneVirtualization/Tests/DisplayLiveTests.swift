@@ -190,15 +190,29 @@ struct VPhoneDisplayLiveTests {
         init(_ labels: [Label], _ panel: Panel) throws {
             let column = panel == .outer ? 0 : 320
             let titles = labels.filter { (column ... (column + 320)).contains($0.x) && $0.y < 235 }.map(\.text)
-            // The title scrolls off the cover screen. Identify the root by
-            // multiple distinct rows, including when General is a list item.
+            // The title scrolls off both the cover screen and scrolled iOS 27.2
+            // detail panes. Identify the page by its visible title, or by at
+            // least three distinct rows aligned in the active column.
+            let columnRows = Set(labels.filter { abs($0.x - column - 80) <= 12 }.map(\.text))
             let rootRows = Set(["Airplane Mode", "Bluetooth", "Battery", "Appearance", "Camera", "Control Center",
                                 "Display & Brightness", "Home Screen & App Library", "Privacy & Security"])
-            let visibleRootRows = rootRows.intersection(labels.filter { abs($0.x - 80) <= 12 }.map(\.text))
+            let generalRows = Set(["About", "Software Update", "iPhone Storage", "AppleCare & Warranty", "AirDrop",
+                                   "AirPlay & Continuity", "Picture in Picture", "Screen Capture", "CarPlay",
+                                   "AutoFill & Passwords", "Background App Refresh", "Date & Time", "Dictionary", "Fonts"])
+            let accessibilityRows = Set(["VoiceOver", "Zoom", "Hover Text", "Display & Text Size", "Motion",
+                                         "Read & Speak", "Live Recognition", "Audio Descriptions", "Touch",
+                                         "Switch Control", "Voice Control", "AssistiveTouch", "Subtitles & Captioning"])
+            let visibleRootRows = rootRows.intersection(columnRows)
+            let visibleGeneralRows = generalRows.intersection(columnRows)
+            let visibleAccessibilityRows = accessibilityRows.intersection(columnRows)
             if panel == .outer && (titles.contains("Settings") || visibleRootRows.count >= 3) {
                 title = "Settings"
             } else if let detail = ["General", "Accessibility"].first(where: titles.contains) {
                 title = detail
+            } else if visibleGeneralRows.count >= 3 {
+                title = "General"
+            } else if visibleAccessibilityRows.count >= 3 {
+                title = "Accessibility"
             } else {
                 throw Failure("Unrecognized Settings page. Inspect the PNG and open English Settings > General before retrying.")
             }

@@ -186,14 +186,14 @@ enum GuestAutoPhoneShell {
     private static func argument(after prefix: String, in text: String) -> String? {
         guard text.hasPrefix(prefix) else { return nil }
         let word = String(text.dropFirst(prefix.count))
-        guard !word.isEmpty, !word.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
+        guard !word.isEmpty, !word.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
         if word.first == "'", word.last == "'", word.count >= 2 {
             let parts = word.dropFirst().dropLast().components(separatedBy: "'\"'\"'")
             guard !parts.contains(where: { $0.contains("'") }) else { return nil }
             return parts.joined(separator: "'")
         }
         let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-")
-        return word.unicodeScalars.allSatisfy(safe.contains) ? word : nil
+        return word.unicodeScalars.allSatisfy({ safe.contains($0) }) ? word : nil
     }
 
     private static func perform(

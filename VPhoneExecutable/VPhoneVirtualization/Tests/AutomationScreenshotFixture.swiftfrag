@@ -58,6 +58,7 @@ import ImageIO
     var onScreenshotJPEG: (() -> Void)?
     var touches: [CGPoint] = []
     func sendTouch(phase: Int, x: Double, y: Double) { touches.append(CGPoint(x: x, y: y)) }
+    func waitForQueuedInput() async {}
     var relayGuestRPC = false
     var cancelledRequestIDs: [String] = []
     func rpcAfterQueuedInput(_ method: String, params: [String: Any]) async throws -> [String: Any] {
