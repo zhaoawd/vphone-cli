@@ -64,14 +64,14 @@ expect_launcher() {
 "$cli_path" vm write-manifest --vm-dir "$library_root/duo" > "$evidence_root/create-duo.log"
 "$cli_path" vm write-manifest --vm-dir "$library_root/plain" > "$evidence_root/create-plain.log"
 /usr/bin/plutil -insert guestProductType -string iPhone19,4 "$duo_config"
-expect_backend duo pv3
+expect_backend duo hypervisor
 expect_backend plain hypervisor
-expect_launcher legacy-default duo vphone-vm
+expect_launcher duo-default duo vphone-hv
 expect_launcher plain-default plain vphone-hv
-expect_launcher once-hypervisor duo vphone-hv --backend hypervisor
-expect_launcher dfu-duo-default duo vphone-vm --dfu
+expect_launcher once-pv3-from-default duo vphone-vm --backend pv3
+expect_launcher dfu-duo-default duo vphone-hv --dfu
 expect_launcher dfu-plain-default plain vphone-hv --dfu
-expect_launcher dfu-duo-hypervisor duo vphone-hv --dfu --backend hypervisor
+expect_launcher dfu-duo-pv3 duo vphone-vm --dfu --backend pv3
 expect_launcher ramdisk duo vphone-hv --restore-ramdisk --ecid 0x1234
 expect_failure ramdisk-pv3 "$probe_dir/vphone-cli" vm launch duo -l "$library_root" --restore-ramdisk --backend pv3
 expect_failure ramdisk-dfu "$probe_dir/vphone-cli" vm launch duo -l "$library_root" --restore-ramdisk --dfu
@@ -82,7 +82,7 @@ done
 expect_failure ecid-alone "$probe_dir/vphone-cli" vm launch duo -l "$library_root" --ecid 0x1234
 grep -qF -- '--ecid requires --restore-ramdisk' "$evidence_root/ecid-alone.log"
 cmp "$duo_config" "$evidence_root/before-launch.plist"
-expect_launcher still-pv3 duo vphone-vm
+expect_launcher still-hypervisor duo vphone-hv
 /usr/bin/plutil -insert cameraSources -json '[{"kind":"testPattern","front":true,"back":true}]' "$duo_config"
 run_config duo --memory-min 1536 --hardware-bluetooth --bluetooth-capture > "$evidence_root/configure.log"
 expect_value "$duo_config" minimumMemorySize 1610612736
@@ -128,9 +128,9 @@ expect_failure single-display run_config plain --display inner --cpu 3 --backend
 cmp "$plain_config" "$evidence_root/before-unsupported.plist"
 [[ ! -e "$library_root/plain/display-choice" ]]
 
-# Old Duo manifests keep an absent backend even after unrelated settings edits.
+# Duo manifests with no saved backend keep it absent after unrelated edits and default to hypervisor.
 expect_failure implicit-backend /usr/bin/plutil -extract backend raw -o - "$duo_config"
-expect_backend duo pv3
+expect_backend duo hypervisor
 for backend in hypervisor pv3; do
     run_config duo --backend "$backend" --display inner > "$evidence_root/$backend-inner.log"
     expect_screen 2007 2853

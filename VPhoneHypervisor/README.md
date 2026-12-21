@@ -80,6 +80,6 @@ curl --unix-socket /tmp/vphone_vsock.sock http://localhost/v1/health
 
 `VPhone.bundle` builds and stages `Contents/MacOS/vphone-hv` (ad hoc signed with **only** `com.apple.security.hypervisor = true`, enforced by `ValidateBundle.sh`). `VPhoneHypervisor/` also builds independently.
 
-The CLI uses `hypervisor` by default except on [iPhone Duo](../Documents/en/machines/iphone-duo.md) (`iPhone19,4`), which defaults to `pv3`. Both normal and DFU launches honor the machine's saved backend. Pass `--backend hypervisor` to `vm launch` to select it for one boot or to `vm config` to save it.
+The CLI uses `hypervisor` by default on every model, including [iPhone Duo](../Documents/en/machines/iphone-duo.md) (`iPhone19,4`). Both normal and DFU launches honor the machine's saved backend. Pass `--backend pv3` to `vm launch` to select PV=3 for one boot or to `vm config` to save it.
 
-For a prepared Duo machine, use `vphone-cli vm launch <name> --backend hypervisor --dfu` and run `vphone-cli restore <name>` in another terminal. Restore uses the machine's `vphone-usb.sock` for DFU and Recovery and `vphone-usbmuxd.sock` for Restore OS. Stop the VM after restore before running `vphone-cli cfw install <name>` as the machine owner.
+For a prepared Duo machine, use `vphone-cli vm launch <name> --dfu` and run `vphone-cli restore <name>` in another terminal. Restore uses the machine's `vphone-usb.sock` for DFU and Recovery and `vphone-usbmuxd.sock` for Restore OS. Stop the VM after restore before running `vphone-cli cfw install <name>` as the machine owner.

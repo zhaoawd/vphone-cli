@@ -41,7 +41,7 @@ vphone-cli vm create myphone \
 | `--preset` | パッチプリセットの名前、またはプリセットの plist のパス（標準は `standard`）。各プリセットが適用するパッチは `fw patches` で確認できます。 |
 | `--cpu` | CPU コア数（標準は 8）。 |
 | `--memory` | メモリ（MB、標準は 8192）。 |
-| `--backend` | 通常起動と DFU 起動の既定値は [iPhone Duo](iphone-duo.md) が `pv3`、他の機種が `hypervisor` です。 |
+| `--backend` | 通常起動と DFU 起動の既定値は [iPhone Duo](iphone-duo.md) を含むすべての機種で `hypervisor` です。従来の PV=3 バックエンドを使う場合は `pv3` を指定します。 |
 | `--network` | `nat`（標準）、`bridged`、`tunnel`、`none` のいずれか。 |
 | `--unlock-at-startup` | `on` または `off`（標準）。 |
 | `--no-template` | テンプレートから複製せず、仮想マシンを単独で作成します。 |

@@ -79,7 +79,7 @@ struct VPhoneVirtualMachineCreateCommand: ParsableCommand {
     @Option(name: .long, help: "Unlock the guest when it starts: on | off (default)")
     var unlockAtStartup: String?
     @Flag(name: .long, help: "Give the guest a USB Bluetooth dongle from the Mac at boot") var hardwareBluetooth = false
-    @Option(name: .long, help: "Virtualization backend: pv3 (Duo default) | hypervisor (Full SIP, default for other devices)")
+    @Option(name: .long, help: "Virtualization backend: hypervisor (default, Full SIP) | pv3 (Virtualization.framework PV=3)")
     var backend: VPhoneBackend?
     @Option(help: ArgumentHelp("Clone the VM from this template (vm template list)", valueName: "id"))
     var template: String?

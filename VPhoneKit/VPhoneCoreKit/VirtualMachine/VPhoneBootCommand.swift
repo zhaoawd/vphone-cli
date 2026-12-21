@@ -32,9 +32,9 @@ public struct VPhoneBootCommand: ParsableCommand {
         abstract: "Boot a virtual iPhone",
         discussion: """
         Boots a virtual iPhone from a manifest plist that describes all paths
-        and hardware, using `vphone-hv` (Full-SIP Hypervisor.framework)
-        or `vphone-vm` (Virtualization.framework PV=3, default for Duo).
-        DFU uses the selected backend. Use `--dfu --backend hypervisor` for Full-SIP DFU.
+        and hardware, using `vphone-hv` (Full-SIP Hypervisor.framework, default)
+        or `vphone-vm` (Virtualization.framework PV=3).
+        DFU uses the selected backend. Use `--dfu --backend pv3` for PV=3 DFU.
 
         `vphone-cli` carries no entitlements itself, so it launches normally
         and starts the selected companion binary for you.
@@ -75,7 +75,7 @@ public struct VPhoneBootCommand: ParsableCommand {
     )
     public var installIPA: URL?
 
-    @Option(help: "Virtualization backend override: pv3 (Duo default) | hypervisor (Full SIP, default for other devices)")
+    @Option(help: "Virtualization backend override: hypervisor (default, Full SIP) | pv3 (Virtualization.framework PV=3)")
     public var backend: VPhoneBackend?
 
     public init() {}

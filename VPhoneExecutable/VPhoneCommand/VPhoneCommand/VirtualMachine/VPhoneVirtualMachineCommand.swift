@@ -219,7 +219,7 @@ struct VPhoneVirtualMachineNewCommand: ParsableCommand {
     @Option(name: .shortAndLong, help: "Disk size (GB)") var diskSize: UInt64 = 64
     @Option(name: .shortAndLong, help: VPhoneBootROMOption.help) var rom: String?
     @Option(name: .shortAndLong, help: VPhoneSEPROMOption.help) var seprom: String?
-    @Option(name: .long, help: "Virtualization backend: pv3 (Duo default) | hypervisor (Full SIP, default for other devices)") var backend: VPhoneBackend?
+    @Option(name: .long, help: "Virtualization backend: hypervisor (default, Full SIP) | pv3 (Virtualization.framework PV=3)") var backend: VPhoneBackend?
 
     func run() throws {
         let spec = VPhoneBundleOperations.NewBundleConfiguration(
@@ -340,7 +340,7 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
     var seprom: String?
     @Option(name: .long, help: VPhoneDisplayOption.help)
     var display: String?
-    @Option(name: .long, help: "Virtualization backend: pv3 (Duo default) | hypervisor (Full SIP, default for other devices)")
+    @Option(name: .long, help: "Virtualization backend: hypervisor (default, Full SIP) | pv3 (Virtualization.framework PV=3)")
     var backend: VPhoneBackend?
     @Option(name: .long, help: "Redirect tunnel-mode guest TCP through a SOCKS5 proxy: socks5://user:pass@host:port")
     var intercept: String?

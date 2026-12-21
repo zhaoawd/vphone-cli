@@ -644,16 +644,16 @@ struct ManifestTests {
         #expect(again.networkConfig.interceptDNS == "1.1.1.1")
     }
 
-    @Test func `legacy Duo keeps PV3 without writing a backend and honors explicit choices`() throws {
+    @Test func `Duo defaults to hypervisor without writing a backend and honors explicit choices`() throws {
         let original = sampleManifest().updating(guestDevice: .iPhone19_4)
         let data = try PropertyListEncoder().encode(original)
         let legacy = try PropertyListDecoder().decode(VPhoneVirtualMachineManifest.self, from: data)
         #expect(legacy.backend == nil)
-        #expect(legacy.effectiveBackend == .pv3)
+        #expect(legacy.effectiveBackend == .hypervisor)
         let inner = try #require(legacy.guestDevice.innerScreen)
         let edited = legacy.updating(screenConfig: inner).updating(cpuCount: 4)
         #expect(edited.backend == nil)
-        #expect(edited.effectiveBackend == .pv3)
+        #expect(edited.effectiveBackend == .hypervisor)
         #expect(edited.updating(guestDevice: .default).effectiveBackend == .hypervisor)
         for backend in VPhoneBackend.allCases {
             let selected = edited.updating(backend: backend).updating(screenConfig: original.screenConfig)

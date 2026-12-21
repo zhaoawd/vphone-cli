@@ -25,7 +25,7 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
     var kernelDebugPort: Int?
     @Option(name: .shortAndLong, help: "Resource base override (default: inferred from the running binary path)")
     var projectRoot: String?
-    @Option(name: .long, help: "Virtualization backend override: pv3 (Duo default) | hypervisor (Full SIP, default for other devices)")
+    @Option(name: .long, help: "Virtualization backend override: hypervisor (default, Full SIP) | pv3 (Virtualization.framework PV=3)")
     var backend: VPhoneBackend?
     @Flag(name: .customShort("v"), help: "Increase verbosity: -v tool detail, -vv guest serial, -vvv internal trace")
     var verboseCount: Int

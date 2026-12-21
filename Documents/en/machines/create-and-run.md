@@ -41,7 +41,7 @@ Success ends with `[+] First boot: vphoned ping succeeded.` and `CFW VM created;
 | `--preset` | Patch preset name, or path to a preset plist (default `standard`). Run `fw patches` to see what each one applies. |
 | `--cpu` | CPU cores (default 8). |
 | `--memory` | Memory in MB (default 8192). |
-| `--backend` | Both normal and DFU launches use `pv3` by default on [iPhone Duo](iphone-duo.md) and `hypervisor` on other models. |
+| `--backend` | Both normal and DFU launches use `hypervisor` by default on every model, including [iPhone Duo](iphone-duo.md). Pass `pv3` to select the legacy PV=3 backend. |
 | `--network` | `nat` (default), `bridged`, `tunnel` or `none`. |
 | `--unlock-at-startup` | `on` or `off` (default). |
 | `--no-template` | Build the VM on its own instead of cloning it from a template. |

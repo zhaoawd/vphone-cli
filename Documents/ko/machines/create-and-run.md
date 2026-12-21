@@ -41,7 +41,7 @@ vphone-cli vm create myphone \
 | `--preset` | 패치 프리셋 이름 또는 프리셋 plist 경로(기본값 `standard`). 각 프리셋이 적용하는 패치는 `fw patches`로 확인하세요. |
 | `--cpu` | CPU 코어 수(기본값 8). |
 | `--memory` | 메모리(MB, 기본값 8192). |
-| `--backend` | 일반 부팅과 DFU 부팅 모두 [iPhone Duo](iphone-duo.md)는 `pv3`를, 다른 모델은 `hypervisor`를 기본값으로 사용합니다. |
+| `--backend` | 일반 부팅과 DFU 부팅 모두 [iPhone Duo](iphone-duo.md)를 포함한 모든 모델에서 `hypervisor`를 기본값으로 사용합니다. 기존 PV=3 백엔드가 필요하면 `pv3`를 지정하세요. |
 | `--network` | `nat`(기본값), `bridged`, `tunnel`, `none`. |
 | `--unlock-at-startup` | `on` 또는 `off`(기본값). |
 | `--no-template` | 템플릿에서 복제하지 않고 가상 머신을 단독으로 만듭니다. |

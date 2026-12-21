@@ -1,8 +1,8 @@
 # Host Setup
 
-With no saved backend, [iPhone Duo](../machines/iphone-duo.md) uses `pv3` and other models use `hypervisor`. Both normal and DFU launches use the selected backend.
+With no saved backend, every model — including [iPhone Duo](../machines/iphone-duo.md) — uses `hypervisor`. Both normal and DFU launches use the selected backend.
 
-Use `--backend hypervisor` on Duo to run `vphone-hv` with SIP enabled. This path requires no AMFI allowlist. For `pv3`, see [Legacy Host Setup](legacy-sip-host-setup.md).
+`hypervisor` runs `vphone-hv` with SIP enabled and requires no AMFI allowlist. Pass `--backend pv3` when you need the legacy PV=3 backend; see [Legacy Host Setup](legacy-sip-host-setup.md).
 
 Hypervisor requires a physical Apple Silicon Mac running macOS 15.2 or later.
 

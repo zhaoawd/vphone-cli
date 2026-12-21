@@ -75,8 +75,8 @@ public enum VPhoneBackend: String, Codable, CaseIterable, Sendable {
 
     public static let `default`: VPhoneBackend = .hypervisor
 
-    public static func `default`(for device: VPhoneGuestDevice) -> VPhoneBackend {
-        device == .iPhone19_4 ? .pv3 : .default
+    public static func `default`(for _: VPhoneGuestDevice) -> VPhoneBackend {
+        .default
     }
 
     public var executableName: String {

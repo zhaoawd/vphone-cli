@@ -1,8 +1,8 @@
 # 宿主机设置
 
-未保存后端时，[iPhone Duo](../machines/iphone-duo.md) 默认使用 `pv3`，其他机型默认使用 `hypervisor`。普通启动和 DFU 启动均使用所选后端。
+未保存后端时，包括 [iPhone Duo](../machines/iphone-duo.md) 在内的所有机型默认均使用 `hypervisor`。普通启动和 DFU 启动均使用所选后端。
 
-在 Duo 上指定 `--backend hypervisor`，可在启用 SIP 的情况下使用 `vphone-hv`，无需配置 AMFI 允许列表。`pv3` 的要求见[旧版主机设置](legacy-sip-host-setup.md)。
+`hypervisor` 在启用 SIP 的情况下运行 `vphone-hv`，无需配置 AMFI 允许列表。如需使用旧版 PV=3 后端，可显式传入 `--backend pv3`，详见[旧版主机设置](legacy-sip-host-setup.md)。
 
 Hypervisor 需要运行 macOS 15.2 或更高版本的实体 Apple Silicon Mac。
 

@@ -1,8 +1,8 @@
 # 호스트 설정
 
-저장한 백엔드가 없으면 [iPhone Duo](../machines/iphone-duo.md)는 `pv3`를, 다른 모델은 `hypervisor`를 사용합니다. 일반 부팅과 DFU 부팅 모두 선택한 백엔드를 사용합니다.
+저장한 백엔드가 없으면 [iPhone Duo](../machines/iphone-duo.md)를 포함한 모든 모델이 `hypervisor`를 사용합니다. 일반 부팅과 DFU 부팅 모두 선택한 백엔드를 사용합니다.
 
-Duo에서 SIP를 켠 상태로 `vphone-hv`를 사용하려면 `--backend hypervisor`를 지정하세요. AMFI 허용 목록은 필요하지 않습니다. `pv3`는 [기존 호스트 설정](legacy-sip-host-setup.md)을 참고하세요.
+`hypervisor`는 SIP를 켠 상태로 `vphone-hv`를 실행하며 AMFI 허용 목록이 필요하지 않습니다. 기존 PV=3 백엔드가 필요하면 `--backend pv3`를 지정하세요. 자세한 내용은 [기존 호스트 설정](legacy-sip-host-setup.md)을 참고하세요.
 
 Hypervisor에는 macOS 15.2 이상을 실행하는 실제 Apple Silicon Mac이 필요합니다.
 

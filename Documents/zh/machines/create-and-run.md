@@ -41,7 +41,7 @@ vphone-cli vm create myphone \
 | `--preset` | 补丁预设名称，或预设 plist 的路径（默认 `standard`）。运行 `fw patches` 查看每个预设应用哪些补丁。 |
 | `--cpu` | CPU 核心数（默认 8）。 |
 | `--memory` | 内存，单位为 MB（默认 8192）。 |
-| `--backend` | 普通启动和 DFU 启动使用同一后端设置。[iPhone Duo](iphone-duo.md) 默认使用 `pv3`，其他机型默认使用 `hypervisor`。 |
+| `--backend` | 普通启动和 DFU 启动使用同一后端设置。包括 [iPhone Duo](iphone-duo.md) 在内的所有机型默认均使用 `hypervisor`，如需旧版 PV=3 后端可显式指定 `pv3`。 |
 | `--network` | `nat`（默认）、`bridged`、`tunnel` 或 `none`。 |
 | `--unlock-at-startup` | `on` 或 `off`（默认）。 |
 | `--no-template` | 单独构建虚拟机，不从模板克隆。 |

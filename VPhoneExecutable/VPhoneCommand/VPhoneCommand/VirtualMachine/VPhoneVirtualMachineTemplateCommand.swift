@@ -379,7 +379,7 @@ struct VPhoneVirtualMachineTemplateSetupCommand: ParsableCommand {
     @Flag(help: "Show the VM window while it boots") var window = false
     @Flag(help: "Fail instead of warning when the setup boot falls short of the requested slimming (an app not removed)")
     var strict = false
-    @Option(name: .long, help: "Virtualization backend override: pv3 (Duo default) | hypervisor (Full SIP, default for other devices)")
+    @Option(name: .long, help: "Virtualization backend override: hypervisor (default, Full SIP) | pv3 (Virtualization.framework PV=3)")
     var backend: VPhoneBackend?
     @Flag(name: .customShort("v"), help: "Increase verbosity: -vvv internal trace")
     var verboseCount: Int
