@@ -544,15 +544,16 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             .deletingLastPathComponent()
             .appendingPathComponent("vphone.sock").path
         let server = VPhoneHostAutomationServer(socketPath: socketPath)
-        server.start(
+        if server.start(
             captureView: windowController?.captureView,
             screenRecorder: screenRecorder,
             control: control,
             screenWidth: options.screenWidth,
             screenHeight: options.screenHeight,
             foldableGuest: options.isFoldableGuest,
-        )
-        vm.setControlSocket(server.boundSocket)
+        ) {
+            vm.setControlSocket(server.boundSocket)
+        }
         server.cameraServer = cameraServer
         server.locationProvider = locationProvider
         locationProvider?.automationLocationIsActive = { [weak server] in
