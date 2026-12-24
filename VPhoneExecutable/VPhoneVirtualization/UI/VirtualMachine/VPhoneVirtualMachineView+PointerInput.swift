@@ -33,7 +33,7 @@ extension VPhoneVirtualMachineView {
         // Always, not only in the key window: a VM window opened behind
         // another app, or not yet clicked, should still show hover.
         let area = NSTrackingArea(
-            rect: .zero, options: [.mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect], owner: self,
+            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect], owner: self,
         )
         addTrackingArea(area)
         pointerTrackingArea = area
@@ -62,6 +62,14 @@ extension VPhoneVirtualMachineView {
             Self.hiddenCursor.set()
         }
         control.movePointer(to: pointerPoint(convert(event.locationInWindow, from: nil)))
+    }
+
+    /// The device drawn around the display has no cursor of its own to set.
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if !isMouseCaptured, NSCursor.current == Self.hiddenCursor {
+            NSCursor.arrow.set()
+        }
     }
 
     /// The guest's pointer stands in for the Mac's over the display, so the
@@ -146,7 +154,7 @@ extension VPhoneVirtualMachineView {
     /// no pointer, so it is replayed as a touch-and-hold, which is what opens
     /// the same menu by finger. A click released before the hold registers is
     /// kept down until it has. Holding and dragging carries on as a drag, as a
-    /// finger would. Device > Right Click Presses Home replaces all of this
+    /// finger would. Device > Input > Right Click Presses Home replaces all of this
     /// with the Home press a right click was before.
     override func rightMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)

@@ -59,6 +59,12 @@ public struct VPhoneBootCommand: ParsableCommand {
     @Option(help: "Use a 921600-baud H4 serial controller instead of a USB dongle (requires hardware Bluetooth)")
     public var bluetoothSerial: String?
 
+    @Option(
+        name: .customLong("bluetooth-tcp"),
+        help: "Connect to an H4-over-TCP controller on host:port (plaintext; use loopback or a trusted tunnel; requires hardware Bluetooth)",
+    )
+    public var bluetoothTCP: String?
+
     @Option(help: "Kernel GDB debug stub port on host (omit for system-assigned port; valid: 6000...65535)")
     public var kernelDebugPort: Int?
 
@@ -71,7 +77,10 @@ public struct VPhoneBootCommand: ParsableCommand {
     )
     public var installIPA: URL?
 
-    @Option(name: .customLong("snapshot-load"), help: "Restore VM from a warm snapshot directory")
+    @Option(
+        name: .customLong("snapshot-load"),
+        help: "Restore VM from a warm snapshot directory. Puts the machine's disk back to the moment of saving; anything the guest wrote since then is lost.",
+    )
     public var snapshotLoad: String?
 
     public init() {}
@@ -84,6 +93,7 @@ public struct VPhoneBootCommand: ParsableCommand {
         headless: Bool = false,
         apiListen: String? = nil,
         bluetoothSerial: String? = nil,
+        bluetoothTCP: String? = nil,
         kernelDebugPort: Int? = nil,
         vphonedBin: String = ".vphoned.signed",
         installIPA: URL? = nil,
@@ -94,6 +104,7 @@ public struct VPhoneBootCommand: ParsableCommand {
         self.headless = headless
         self.apiListen = apiListen
         self.bluetoothSerial = bluetoothSerial
+        self.bluetoothTCP = bluetoothTCP
         self.kernelDebugPort = kernelDebugPort
         self.vphonedBin = vphonedBin
         self.installIPA = installIPA
@@ -111,12 +122,22 @@ public struct VPhoneBootCommand: ParsableCommand {
 
     public mutating func validate() throws {
         let manifest = try VPhoneVirtualMachineManifest.load(from: config)
+        if bluetoothSerial != nil, bluetoothTCP != nil {
+            throw ValidationError("--bluetooth-serial and --bluetooth-tcp cannot be used together.")
+        }
         if bluetoothSerial != nil, dfu || !manifest.usesHardwareBluetooth {
             throw ValidationError("--bluetooth-serial requires hardware Bluetooth and a normal boot.")
+        }
+        if bluetoothTCP != nil, dfu || !manifest.usesHardwareBluetooth {
+            throw ValidationError("--bluetooth-tcp requires hardware Bluetooth and a normal boot.")
+        }
+        if let bluetoothTCP, VPhoneBluetoothTCPEndpoint.parse(bluetoothTCP) == nil {
+            throw ValidationError("`--bluetooth-tcp` requires host:port with a nonzero port, for example 127.0.0.1:6402.")
         }
         let bundle = VPhoneBundle(url: config.deletingLastPathComponent(), manifest: manifest)
         // In DFU too: a restore would rewrite the disk every clone shares.
         try VPhoneMachineTemplates.requireBootable(bundleURL: bundle.url)
+        try requireDiskSupport(of: bundle)
         if !dfu,
            let existingVariant = VPhoneRestoreInfo.load(fromBundle: bundle)?.variant,
            existingVariant != "jb"
@@ -165,6 +186,17 @@ public struct VPhoneBootCommand: ParsableCommand {
         }
     }
 
+    /// The boots `vphone-hv` can only do with a local disk image: its DFU ROM
+    /// and its warm snapshots read the image as a file.
+    public func requireDiskSupport(of bundle: VPhoneBundle) throws {
+        if dfu {
+            try bundle.requireLocalDisk(for: "a DFU boot")
+        }
+        if snapshotLoad?.isEmpty == false {
+            try bundle.requireLocalDisk(for: "restoring a warm snapshot")
+        }
+    }
+
     // MARK: - Forwarding
 
     /// This command rendered back into arguments for `vphone-hv`.
@@ -190,6 +222,9 @@ public struct VPhoneBootCommand: ParsableCommand {
         }
         if let bluetoothSerial {
             args += ["--bluetooth-serial", bluetoothSerial]
+        }
+        if let bluetoothTCP {
+            args += ["--bluetooth-tcp", bluetoothTCP]
         }
         if vphonedBin != ".vphoned.signed" {
             args += ["--vphoned-bin", vphonedBin]
@@ -258,6 +293,21 @@ public enum VPhoneHypervisorBootPlanner {
     /// staged again, so it gains the root hash.
     static let stagedRootHashKey = "system-volume-root-hash"
 
+    /// Removes the sockets a VM process bound in the machine's folder. A
+    /// process that was killed leaves them, and those of root refuse the user
+    /// who launches the machine next. Call it once the process is gone.
+    public static func removeSockets(in bundleURL: URL) {
+        for name in [
+            "vphone.sock",
+            vsockSocketFileName,
+            cameraSocketFileName,
+            usbSocketFileName,
+            usbmuxdSocketFileName,
+        ] {
+            _ = unlink(bundleURL.appendingPathComponent(name).path)
+        }
+    }
+
     public enum Error: Swift.Error, CustomStringConvertible, LocalizedError {
         case missingBootManifestHash(URL)
         case missingStagedFirmware(URL, missing: [String])
@@ -285,6 +335,13 @@ public enum VPhoneHypervisorBootPlanner {
     /// Shared by `vphone-cli` and `VPhoneVirtualMachineKit`.
     public static func stagedFirmwareDirectory(for bundleURL: URL) -> URL {
         firmwareDirectory(in: bundleURL)
+    }
+
+    /// The directory `bundle` boots from: `<bundle>/hv-fw/`, or
+    /// `MachineState/hv-fw/` with a remote disk, whose Preboot volume this Mac
+    /// cannot read.
+    public static func stagedFirmwareDirectory(for bundle: VPhoneBundle) -> URL {
+        firmwareDirectory(in: bundle.manifest.hasRemoteDisk ? VPhoneMachineState.directory(in: bundle.url) : bundle.url)
     }
 
     public static func vsockSocketURL(in bundleURL: URL) -> URL {
@@ -464,6 +521,52 @@ public enum VPhoneHypervisorBootPlanner {
         }
         let fallback = VPhoneSEPROM.openSEPSource(resources: resources)
         return FileManager.default.isReadableFile(atPath: fallback.path) ? fallback : nil
+    }
+
+    // MARK: - Boot Arguments
+
+    /// Kernel arguments a guest needs because its userland is not the release
+    /// its cloudOS kernel belongs to. Empty when it needs none.
+    ///
+    /// A restore boots through iBEC and LLB, which carry them in their patched
+    /// boot-args string; a direct boot runs neither and adds them to its own line.
+    ///
+    /// - iOS 16 to 18: `if_attach_nx=0x3` keeps Network.framework on BSD sockets.
+    ///   It cannot use the newer kernel's Skywalk channels: every program that
+    ///   opens a connection would crash in `os_channel_create_extended`.
+    /// - visionOS 26.4 on cloudOS 26.4, the tested pair: `ool_port_array_enforced=0`
+    ///   is the default of the XR kernel. Its communications services send
+    ///   descriptors the cloudOS default rejects.
+    public static func compatibilityBootArguments(for guest: VPhoneGuestDevice, iOS: String?, cloudOS: String?) -> String {
+        /// `26.4.0` and `26.4` are one release.
+        func release(_ version: String?) -> [Int] {
+            var numbers = (version ?? "").split(separator: ".").map { Int($0) ?? -1 }
+            while numbers.last == 0 { numbers.removeLast() }
+            return numbers
+        }
+        if let major = release(iOS).first, (16 ... 18).contains(major) {
+            return "if_attach_nx=0x3"
+        }
+        if guest.family == .vision, release(iOS) == [26, 4], release(cloudOS) == [26, 4] {
+            return "ool_port_array_enforced=0"
+        }
+        return ""
+    }
+
+    /// What a direct boot of `bundle` adds to the kernel's default line, by the
+    /// versions the machine was restored with. Nil leaves that line as it is:
+    /// for a guest that needs nothing, for DFU, where iBoot builds the line, and
+    /// when no version is recorded.
+    public static func bootArguments(for bundle: VPhoneBundle, isDFU: Bool) -> String? {
+        guard !isDFU else { return nil }
+        guard let restored = VPhoneRestoreInfo.load(fromBundle: bundle) else {
+            print("[vphone] No restored version is recorded for this machine; its kernel starts with the default boot arguments")
+            return nil
+        }
+        let arguments = compatibilityBootArguments(
+            for: bundle.manifest.guestDevice, iOS: restored.ios.version, cloudOS: restored.cloudOS.version,
+        )
+        return arguments.isEmpty ? nil : arguments
     }
 
     // MARK: - Preboot Staging
@@ -663,7 +766,17 @@ public enum VPhoneHypervisorBootPlanner {
     /// Lazily stages `<bundle>/hv-fw/` from the VM's `Disk.img` Preboot volume
     /// when not already staged. Uses a read-only `diskutil` attach/mount and
     /// needs no root privileges.
+    ///
+    /// With a remote disk nothing is staged: this checks what `MachineState`
+    /// was given (``VPhoneMachineState``) and never writes to it.
     public static func stageFirmwareIfNeeded(for bundle: VPhoneBundle) throws {
+        if bundle.manifest.hasRemoteDisk {
+            try VPhoneMachineState.requireBootable(in: bundle.url)
+            if let identity = try VPhoneMachineIdentity.load(in: bundle.url) {
+                try VPhoneMachineIdentity.requireAgreement(identity, with: bundle)
+            }
+            return
+        }
         if hasStagedFirmware(in: bundle.url) {
             return
         }
@@ -681,18 +794,24 @@ public enum VPhoneHypervisorBootPlanner {
         }
         let work = URL(fileURLWithPath: workPath, isDirectory: true)
         let mountPoint = work.appendingPathComponent("preboot", isDirectory: true)
+        VPhoneWorkFolderGuard.shared.made(work)
         defer {
             _ = rmdir(mountPoint.path)
             _ = rmdir(work.path)
+            // Whatever could not be cleaned up: a machine can start next, and the
+            // guard would wait beside it and then eject its disk.
+            VPhoneWorkFolderGuard.shared.forget(work, disk)
         }
         guard mkdir(mountPoint.path, 0o700) == 0 else {
             throw Error.prebootStagingFailed("cannot create mount point: \(String(cString: strerror(errno)))")
         }
 
-        let attach = try VPhoneProcessRunner.runCapturing(
-            URL(fileURLWithPath: "/usr/sbin/diskutil"),
-            ["image", "attach", "-readOnly", "-noMount", disk.path],
-        )
+        let attach = try VPhoneWorkFolderGuard.shared.attaching(disk) {
+            try VPhoneProcessRunner.runCapturing(
+                URL(fileURLWithPath: "/usr/sbin/diskutil"),
+                ["image", "attach", "-readOnly", "-noMount", disk.path],
+            )
+        }
         let disks = VPhoneGuestDiskLayout.attachedDisks(fromAttachOutput: attach.stdout)
         guard attach.succeeded, let whole = disks.wholeDisk, VPhoneGuestDiskLayout.isDeviceName(whole) else {
             if let leftover = disks.wholeDisk.flatMap({ VPhoneGuestDiskLayout.isDeviceName($0) ? $0 : nil }) {
@@ -720,18 +839,16 @@ public enum VPhoneHypervisorBootPlanner {
             throw Error.prebootStagingFailed("\(store) is not an APFS physical store")
         }
 
-        let listResult = try VPhoneProcessRunner.runCapturing(
-            URL(fileURLWithPath: "/usr/sbin/diskutil"),
-            ["apfs", "list", "-plist", container],
-        )
-        guard listResult.succeeded else {
-            throw Error.prebootStagingFailed("diskutil apfs list failed for \(container)")
+        let prebootDevice = try VPhoneGuestDiskLayout.prebootVolume(ofContainer: container, physicalStore: store) {
+            let listResult = try VPhoneProcessRunner.runCapturing(
+                URL(fileURLWithPath: "/usr/sbin/diskutil"),
+                ["apfs", "list", "-plist", container],
+            )
+            guard listResult.succeeded else {
+                throw Error.prebootStagingFailed("diskutil apfs list failed for \(container)")
+            }
+            return Data(listResult.stdout.utf8)
         }
-        let prebootDevice = try VPhoneGuestDiskLayout.prebootVolume(
-            fromAPFSList: Data(listResult.stdout.utf8),
-            container: container,
-            physicalStore: store,
-        )
 
         let mountResult = try VPhoneProcessRunner.runCapturing(
             URL(fileURLWithPath: "/usr/sbin/diskutil"),

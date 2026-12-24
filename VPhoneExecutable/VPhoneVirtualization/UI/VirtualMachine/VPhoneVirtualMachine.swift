@@ -101,7 +101,7 @@ class VPhoneVirtualMachine: NSObject {
     struct Options {
         var configURL: URL
         var nvramURL: URL
-        var diskURL: URL
+        var disk: VPhoneMachineDisk
         var cpuCount: Int = 8
         var memorySize: UInt64 = 8 * 1024 * 1024 * 1024
         var minimumMemorySize: UInt64?
@@ -115,6 +115,8 @@ class VPhoneVirtualMachine: NSObject {
         var headless = false
         var snapshotLoadDir: String? = nil
         var guestFamily: VPhoneGuestDevice.Family = .iPhone
+        /// The device the window draws around the guest's screen.
+        var guestDevice: VPhoneGuestDevice? = nil
         /// The guest runs iPadOS: Esc is a key there, not the back gesture.
         var isPadGuest = false
         var usesTVOS = false
@@ -192,6 +194,12 @@ class VPhoneVirtualMachine: NSObject {
                 print("[vphone] Could not record the bundled OpenAVB and OpenSEP in this machine: \(error). Booting them from the bundle.")
                 manifest = try VPhoneVirtualMachineManifest.load(from: options.configURL)
             }
+        }
+
+        // With a remote disk the identity is recorded in MachineState first,
+        // and nothing below is left to generate.
+        if options.disk.isRemote {
+            manifest = try VPhoneMachineIdentity.settle(VPhoneBundle(url: bundleURL, manifest: manifest)).manifest
         }
 
         // --- MAC: generated once, then kept, like the machine identifier ---
@@ -339,11 +347,6 @@ class VPhoneVirtualMachine: NSObject {
         ])
     }
 
-    /// Loopback TCP port of the kernel GDB debug stub, if active.
-    var gdbDebugPort: Int? {
-        hypervisorBackend.gdbDebugPort
-    }
-
     /// Current guest framebuffer dimensions in pixels, when available.
     var displayPixelSize: CGSize? {
         let (w, h) = hypervisorBackend.displaySize
@@ -378,7 +381,7 @@ class VPhoneVirtualMachine: NSObject {
     /// Runs `body` while the guest is paused so memory reads see one consistent
     /// snapshot, then resumes if the guest was running before.
     func withGuestPaused<T: Sendable>(
-        _ body: @escaping @Sendable () throws -> T,
+        _ body: @escaping @Sendable (_ debugStubPort: Int?) throws -> T,
     ) async throws -> (value: T, pausedSeconds: Double, resumeFailure: String?) {
         let hv = hypervisorBackend
         guard hv.isRunning else {
@@ -389,7 +392,7 @@ class VPhoneVirtualMachine: NSObject {
             try await Task.detached(priority: .userInitiated) { try hv.pause() }.value
         }
         let started = Date()
-        let result = await Task.detached(priority: .userInitiated) { Result { try body() } }.value
+        let result = await Task.detached(priority: .userInitiated) { Result { try hv.withDebugStubPort(body) } }.value
         let seconds = Date().timeIntervalSince(started)
         var resumeFailure: String?
         if wasRunning {
@@ -449,8 +452,10 @@ class VPhoneVirtualMachine: NSObject {
         guard try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: options.configURL) else {
             throw VPhoneManifestError.loadFailed(path: options.configURL.path)
         }
-        guard try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: options.diskURL) else {
-            throw VPhoneVirtualMachineError.diskNotFound(options.diskURL.path)
+        if case let .image(image) = options.disk {
+            guard try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: image) else {
+                throw VPhoneVirtualMachineError.diskNotFound(image.path)
+            }
         }
         for url in [options.nvramURL, options.sepStorageURL] {
             try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: url)
@@ -465,19 +470,11 @@ class VPhoneVirtualMachine: NSObject {
     }
 
     static func readECIDFromMachineIdentifierData(_ data: Data) -> UInt64? {
-        guard !data.isEmpty,
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let number = plist["ECID"] as? NSNumber
-        else { return nil }
-        return number.uint64Value
+        VPhoneMachineIdentity.ecid(from: data)
     }
 
     static func encodeMachineIdentifierData(ecid: UInt64) throws -> Data {
-        try PropertyListSerialization.data(
-            fromPropertyList: ["ECID": NSNumber(value: ecid)],
-            format: .binary,
-            options: 0,
-        )
+        try VPhoneMachineIdentity.machineIdentifier(ecid: ecid)
     }
 
     static func prepareIdentityArtifacts(

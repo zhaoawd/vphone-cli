@@ -35,6 +35,9 @@ public struct VPhoneBundleReport: Codable, Equatable, Sendable {
     public let usesHardwareBluetooth: Bool
     /// Whether vphone-hv records the guest's Bluetooth HCI traffic. Always present.
     public let capturesBluetooth: Bool
+    /// The URL of the machine's remote disk, or nil for a disk image.
+    /// `diskSizeBytes` is 0 with one.
+    public let remoteDisk: String?
 
     public init(bundle: VPhoneBundle) {
         name = bundle.name
@@ -53,13 +56,24 @@ public struct VPhoneBundleReport: Codable, Equatable, Sendable {
         udid = VPhoneRestoreOperations.resolveUDID(bundle: bundle)
         unlocksAtStartup = bundle.manifest.unlocksScreenAtStartup
         let source = VPhoneMachineTemplates.readSource(inBundle: bundle.url)
-        template = source?.identifier
         // A machine lives directly in its library's root.
         let library = VPhoneLibrary(root: bundle.url.deletingLastPathComponent())
-        templateMatch = source.map { VPhoneMachineTemplates.match(of: $0, in: library) }
+        if let source {
+            if let found = VPhoneMachineTemplates.matchingTemplate(for: source, in: library) {
+                template = found.isClone ? found.template.identifier : source.identifier
+                templateMatch = found.isClone ? .current : .earlierBuild
+            } else {
+                template = source.identifier
+                templateMatch = .deleted
+            }
+        } else {
+            template = nil
+            templateMatch = nil
+        }
         syncsHostLocation = bundle.manifest.sharesHostLocation
         holdsDeveloperTunnel = bundle.manifest.keepsDeveloperTunnelOpen
         usesHardwareBluetooth = bundle.manifest.usesHardwareBluetooth
         capturesBluetooth = bundle.manifest.capturesBluetooth
+        remoteDisk = bundle.manifest.hasRemoteDisk ? bundle.manifest.diskImage : nil
     }
 }

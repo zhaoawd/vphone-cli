@@ -25,21 +25,21 @@ vphone-cli vm create phone-c --template 3f2a91c0d4e7 --cpu 4 --memory 6144
 
 - ゲストのデバイス
 - iOS と cloudOS のバージョンとビルド
-- パッチプリセットと、それが解決されるブートチェーンのパッチ。バンドルに同梱されていないプリセット（プリセットファイル、または `~/.vphone/patches_presets` にあるもの）の場合は、ゲストのパッチも含め、解決されるすべてのパッチが含まれます。このようなプリセットは同じ識別子のまま内容が変わることがあり、複製はテンプレートのゲストパッチを引き継ぐためです
-- バンドルのシリーズ（3.0.x なら `3.0`）。そのため、2.x で作成したテンプレートは 3.0 では再利用されません
+- パッチプリセットと、その復元時の固定パッチ（および明示的な VM ごとのブートチェーン上書き設定）。バンドルに同梱されていないプリセット（プリセットファイル、または `~/.vphone/patches_presets` にあるもの）の場合は、ゲストのパッチも含め、解決されるすべての非 DFU パッチが含まれます。このようなプリセットは同じ識別子のまま内容が変わることがあり、複製はテンプレートのゲストパッチを引き継ぐためです
+- 復元レイアウトのリビジョン（`RestoreRevision`）。復元処理の変更により既存テンプレートのオフラインアップグレードができなくなった場合にのみ引き上げられます
 - ディスクサイズ
 - ゲストの System ボリュームから削減するもの（`--trim`）と残す言語
 - 下記の軽量化のスイッチ
 
 CPU、メモリ、画面、ネットワークはキーに含まれません。
 
-ビルドは、IPSW がローカルのファイルであるか、すでに IPSW キャッシュにある場合はその IPSW から求めます。それ以外の場合は、[`vm template find`](template-building.md) と同じ方法で、同じ 2 つのソースで記録されたテンプレートから求めます。削除されたローカルの IPSW は、存在しないものとして扱われます。
+[`vm template find`](template-building.md#テンプレートを検索する) は、指定したオプションから求められるキーを表示します。IPSW を削除した後でも、同じ 2 つのソースが記録されたテンプレートがあれば使えます。
 
 ### テンプレートの作成
 
 一致するテンプレートがない場合、処理全体が `.templates/.building-<id>-<uuid>/` で実行されます：`cfw install`、オフラインでの削減、そしてセットアップ起動。結果は凍結され、1 回の操作で `<library>/.templates/<id>/` に名前が変更されます。
 
-- 復元ツリーは、`--keep-artifacts` の指定にかかわらず、凍結の前に削除されます。残しておくと約 11 GB がテンプレートの存続期間中ずっと占有され、どの複製もそれを使えないためです。`--keep-artifacts` で復元ツリーが残るのは `--no-template` の場合だけです。`vm template adopt` も復元ツリーを削除します。
+- 復元ツリーは、`--keep-artifacts` の指定にかかわらず、凍結の前に削除されます。`--keep-artifacts` で復元ツリーが残るのは `--no-template` の場合だけです。`vm template adopt` も復元ツリーを削除します。
 - 同じキーで 2 つ目の `vm create` を実行すると、2 つ目のコピーを復元せずに最初の処理を待ちます。
 - 失敗した作成処理は、調査できるように作業用フォルダに残ります。
 
@@ -84,12 +84,12 @@ CPU、メモリ、画面、ネットワークはキーに含まれません。
 | `--slim on\|off` | on | `off` にすると何も削減せず、すべてのアプリとサービスを残します。セットアップ起動は引き続き実行され、セットアップが省かれ、スナップショットが削除されます。 |
 | `--trim none\|conservative\|standard` | standard | 上記のオフラインでの削減。 |
 | `--keep-languages <list>` | `en,zh-Hans,zh` | `--trim standard` が残す言語。 |
-| `--service-profile trimmed\|none` | trimmed | vphoned の trimmed プロファイル：App Store のデーモンやサインインのフォローアップを含む約 140 個の launchd ジョブをオフにします。このプロファイルの iPhone は Apple Watch とペアリングできません（`Research/Guest/watch_pairing.md` をご覧ください）。 |
+| `--service-profile trimmed\|none` | trimmed | vphoned の trimmed プロファイル：App Store のデーモンやサインインのフォローアップを含む約 140 個の launchd ジョブをオフにします。このプロファイルの iPhone は Apple Watch とペアリングできません。[Apple Watch のペアリングに関する記録](../../../Research/Guest/watch_pairing.md)をご覧ください。 |
 | `--remove-apps on\|off` | on | App Store、ホーム、TV、News、FaceTime、iTunes Store、メッセージ、ゲーム、探す、ウォレットを削除します。カメラと電話は残ります。 |
 | `--keep-apps <ids>` | なし | そのリストのうち残すアプリのバンドル ID をコンマ区切りで指定します（`com.apple.findmy,com.apple.Passbook`）。 |
 | `--accounts-off` | off | `akd`、`amsaccountsd`、`appleaccountd` もオフにします。ゲストは Apple アカウントにサインインできなくなります。 |
 
-それぞれの選択はキーに含まれるため、軽量化の内容が異なるテンプレートは共存でき、それぞれを求める作成処理にだけ使われます。サービスプロファイルの制限については、[Apple Watch のペアリングに関する記録](../../../Research/Guest/watch_pairing.md)をご覧ください。
+それぞれの選択はキーに含まれるため、軽量化の内容が異なるテンプレートは共存でき、それぞれを求める作成処理にだけ使われます。
 
 削除したアプリとプロファイルは、複製で `vphone-launchpad-cli guest rpc` または Launchpad の **Guest System** を使って元に戻せます。
 
@@ -114,17 +114,37 @@ CPU、メモリ、画面、ネットワークはキーに含まれません。
 ## テンプレートを管理する
 
 ```sh
-vphone-cli vm template list              # id, key summary, STALE with the reasons
+vphone-cli vm template list              # id, key summary, UPGRADE AVAILABLE / UPGRADABLE / STALE with reasons
 vphone-cli vm template show <id> --json
+vphone-cli vm template upgrade <id>      # upgrade a template offline (no root, no IPSW, no guest boot)
+vphone-cli vm template upgrade --all     # upgrade every upgradable template in the library
 vphone-cli vm template trim myphone --tier standard   # trim a stopped VM before adopting it
 vphone-cli vm template setup myphone     # the setup boot, on a stopped VM
 vphone-cli vm template adopt myphone     # freeze a stopped, newly created VM into a template
 vphone-cli vm template delete <id>
 ```
 
-### 古くなったテンプレート
+### テンプレートのアップグレードと古くなったテンプレート
 
-この `vphone-cli` が別のバンドルシリーズに属する場合、キーの形式が古い場合、プリセットが別のブートチェーンのパッチに解決されるようになった場合、またはパッチの記録が計画と一致しない場合、テンプレートは古くなったもの（STALE）として表示されます。古くなったテンプレートは使われません。そのキーで `vm create` を実行すると失敗し、そのテンプレートの名前が表示されます。削除すれば、次の `vm create` で新しいテンプレートが作られます。
+以前の `VPhone.bundle` で作ったテンプレートは、作り直さずにアップグレードします。`vm create` と Launchpad の New Machine は、複製の前に自動でアップグレードします。アップグレードすると、`vphoned`、ゲストのライブラリ、パッチが、インストール済みのバンドルと同じ状態になります。IPSW も root も不要で、ゲストは起動せず、Data ボリュームも変更しません。そのテンプレートからすでに複製したマシンには影響しません。前もってアップグレードするには `vm template upgrade` を使います。
+
+`vm template list` は、最新でないテンプレートに印を付けます。
+
+| 状態 | 意味 |
+| --- | --- |
+| `UPGRADE AVAILABLE` | そのまま使えます。アップグレードが残っています。 |
+| `UPGRADABLE` | アップグレードするまで使えません。2.9 から 3.3 で作ったテンプレートは、通常この状態です。 |
+| `STALE` | アップグレードできず、作り直す必要があります。 |
+
+`--all` は、最初に失敗したテンプレートで停止し、残りは試しません。残りは識別子を指定してアップグレードしてください。Control-C で中断したアップグレードは、`vm template list` に `.building-…` の項目を残します。`vm template delete <name>` で削除してください。
+
+アップグレードはコピーに対して行い、成功した後にだけ元のテンプレートと置き換えます。アップグレードに失敗すると、`vm create` は警告を表示し、今のテンプレートをそのまま複製します。`UPGRADABLE` のテンプレートの場合は作り直します。
+
+`--no-template-upgrade` を指定すると、`vm create` はアップグレードせずに複製します。テンプレートが `UPGRADABLE` の場合は停止します。
+
+テンプレートが `STALE` になるのは、2.9 より前に作られた場合、プリセットがもう存在しない場合、復元でしか適用できないパッチが変わった場合、または `FirmwareOriginals/` フォルダにアップグレードに必要なファイルがない場合です。より新しい `VPhone.bundle` で作ったテンプレートも `STALE` と表示されますが、この場合 `vm create` は停止し、テンプレートには手を加えません。
+
+そのほかの `STALE` のテンプレートでは、`vm create` は警告を表示し、IPSW が Mac になければダウンロードして（多くの場合 10 GB を超えます）、新しいテンプレートを作ります。古いテンプレートは、それが成功した後にだけ置き換えられます。
 
 ### 仮想マシンを adopt する
 
@@ -134,11 +154,11 @@ vphone-cli vm template delete <id>
 
 ### 凍結されたテンプレートは起動しない
 
-`vm launch` と `vphone-hv` は、DFU であっても凍結されたテンプレートを拒否します。マシン名で `.templates` の中を指定することはできないため、`vm launch`、`clone`、`export`、`rename`、`delete` が誤ってテンプレートを対象にすることはありません。凍結後にテンプレートが起動すると、以降のすべての複製が引き継ぐブロックに状態が書き込まれ、それ以前に作られた複製はそれらのブロックを共有しなくなります。
+`vm launch` と `vphone-hv` は、DFU であっても凍結されたテンプレートを拒否します。テンプレートが起動すると、以降のすべての複製が引き継ぐブロックに状態が書き込まれるためです。マシン名で `.templates` の中を指定することはできないため、`vm launch`、`clone`、`export`、`rename`、`delete` が誤ってテンプレートを対象にすることはありません。
 
 ### テンプレートを使っているマシン
 
-テンプレートから複製したマシンは、そのテンプレートを `TemplateSource.plist` に記録します。そのマシンを `vm clone` するとこの記録は残り（コピーもテンプレートのブロックを共有するため）、`vm export` では含まれません（読み込んだマシンは何も共有しないため）。記録にはテンプレートのビルドも含まれるため、テンプレートを削除して同じキーで作り直した場合、古いテンプレートから複製したマシンは数に入りません。それらは新しいテンプレートのブロックを共有していないためです。
+テンプレートから複製したマシンは、そのテンプレートを `TemplateSource.plist` に記録します。そのマシンを `vm clone` するとこの記録は残り（コピーもテンプレートのブロックを共有するため）、`vm export` では含まれません（読み込んだマシンは何も共有しないため）。テンプレートを削除して同じキーで作り直した場合、古いテンプレートから複製したマシンは数に入りません。
 
 `vm template list` と `show` は、各テンプレートを使っているマシンとディスク上のサイズを表示し、`vm info` はマシンのテンプレートを表示します。まだ存在するテンプレートから複製された最後のマシンを `vm delete` で削除すると、その旨が表示されます。テンプレート自体が削除されることはありません。
 
@@ -150,7 +170,7 @@ note: template 3f2a91c0d4e7 (~17.40 GB) is no longer used by any machine; remove
 
 `vm template delete <id>` はテンプレートを削除します。そこから複製したマシンは引き続き動作します。それらのマシンがまだテンプレートと共有しているブロックは、マシンがそのブロックを変更するか削除されたときに初めて解放されるため、複製が残っている間は、テンプレートを削除しても解放される容量はそのサイズより少なくなります。
 
-表示されるメモで、どちらの場合かがわかります。テンプレートを使っているマシンがあり、共有ブロックはそれらのマシンが変更するか削除されるまで割り当てられたままになる場合と、使っているマシンがなく、削除するとそのブロックが解放される場合です。テンプレートが存在していた間に作成されたローカルの Time Machine スナップショットは、期限が切れるまでそれらのブロックを保持することがあります。`--json` と `--force` を指定すると、同じ情報が出力されます。
+表示されるメモで、どちらの場合かがわかります。`--json` と `--force` を指定すると、同じ情報が出力されます。テンプレートが存在していた間に作成されたローカルの Time Machine スナップショットは、期限が切れるまでブロックを保持することがあります。
 
 テンプレートは `vm list` には表示されませんが、ディスク容量を使います。`~/.vphone/machines/.templates` を確認してください。また、`du` はテンプレートとその各複製をそれぞれフルサイズで数えることに注意してください。
 

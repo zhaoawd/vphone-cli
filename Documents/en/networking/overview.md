@@ -12,7 +12,7 @@ Each VM has one network mode. This page shows how to pick it and how to unplug a
 
 In `nat` and `tunnel` the guest's network card is implemented inside `vphone-hv`, and the guest's connections follow the Mac's routing table like any other app's, so a VPN or a proxy app on the Mac carries them. See [How it works](tunnel.md#how-it-works).
 
-The mode is stored in the VM's `config.plist` and read when the VM starts, so a change applies from the next launch. A machine set to `bridged` in 2.x starts in `nat`, and its fixed address is dropped because it belonged to the LAN; give it a new one with `vm config --ip` if you need one.
+A change of mode applies the next time the VM starts.
 
 ## Choose a mode
 
@@ -49,7 +49,7 @@ The guest sees the link drop and come back. The same request is available on `vp
 
 ## Network Conditioner
 
-Open **Features → Network Conditioner** on a running NAT or tunnel VM. The settings apply to both directions of that VM's Ethernet traffic, including DNS and DHCP. The Mac, other VMs and the guest control socket stay reachable. Settings last until the VM stops.
+Open **Features → Network Conditioner…** on a running NAT or tunnel VM. The settings apply to both directions of that VM's Ethernet traffic, including DNS and DHCP. The Mac, other VMs and the guest control socket stay reachable. Settings last until the VM stops.
 
 ```sh
 vphone-cli vm network Clementine --profile poor-wifi

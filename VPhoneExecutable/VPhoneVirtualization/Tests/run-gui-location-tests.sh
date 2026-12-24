@@ -20,7 +20,6 @@ trap '/bin/rm -rf "$temporary"' EXIT
     "$tests/../UI/HostDevices/VPhoneOwnedLocationGuestAdapter.swift" \
     "$tests/../UI/HostDevices/VPhoneLocationProvider.swift" \
     "$tests/../UI/UserInterface/VPhoneLocalization.swift" \
-    "$tests/../UI/UserInterface/Panels/Location/VPhoneLocationView.swift" \
     "$tests/../UI/UserInterface/Menu/VPhoneMenuLocation.swift" \
     "$tests/GUILocationSelectionTests.swift" -o "$temporary/gui-location-tests"
 

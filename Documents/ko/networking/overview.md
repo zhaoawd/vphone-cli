@@ -12,7 +12,7 @@
 
 `nat`와 `tunnel`에서는 게스트의 네트워크 카드가 `vphone-hv` 안에 구현되며, 게스트의 연결은 다른 앱과 마찬가지로 Mac의 라우팅 테이블을 따르므로 Mac의 VPN이나 프록시 앱이 이를 전달합니다. [동작 원리](tunnel.md#동작-원리)를 참고하세요.
 
-모드는 가상 머신의 `config.plist`에 저장되고 가상 머신이 시작될 때 읽히므로, 변경 사항은 다음 시작부터 적용됩니다. 2.x에서 `bridged`로 설정한 머신은 `nat`로 시작하며, 고정 주소는 LAN에 속한 주소였으므로 삭제됩니다. 필요하면 `vm config --ip`로 새 주소를 지정하세요.
+모드를 바꾸면 가상 머신을 다음에 시작할 때 적용됩니다.
 
 ## 모드 선택하기
 
@@ -49,7 +49,7 @@ vphone-cli vm network <name> --link up     # plug it back in
 
 ## 네트워크 조절기
 
-실행 중인 NAT 또는 터널 가상 머신에서 **기능 → 네트워크 조절기**를 엽니다. 설정은 DNS와 DHCP를 포함해 해당 가상 머신의 양방향 이더넷 트래픽에 적용됩니다. Mac, 다른 가상 머신, 게스트 제어 소켓은 계속 연결할 수 있습니다. 설정은 가상 머신이 중지될 때까지 유지됩니다.
+실행 중인 NAT 또는 터널 가상 머신에서 **기능 → 네트워크 조절기…**를 엽니다. 설정은 DNS와 DHCP를 포함해 해당 가상 머신의 양방향 이더넷 트래픽에 적용됩니다. Mac, 다른 가상 머신, 게스트 제어 소켓은 계속 연결할 수 있습니다. 설정은 가상 머신이 중지될 때까지 유지됩니다.
 
 ```sh
 vphone-cli vm network Clementine --profile poor-wifi
@@ -71,6 +71,7 @@ Launchpad에서는 `vphone-launchpad-cli exec --bundle <version> vm network Clem
 
 ## 함께 보기
 
+- [선택 사항인 게스트 SOCKS5 서버](../../../Addons/SOCKS5/README.md): NAT 게스트를 거치는 TCP 연결과 UDP 데이터그램
 - [터널 모드](tunnel.md): SOCKS5 프록시를 거치는 게스트 연결
 - [MAC 및 IP 주소](addresses.md): 저장된 MAC과 고정 주소
 - [포트 포워딩](port-forwarding.md): Mac의 포트를 게스트로 전달하기

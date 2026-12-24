@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import VPhoneInterfaceKit
 
 /// Owns the host checks, the installed bundles and the machine library. The
 /// window always shows the machines; Host Setup and Core Bundle are sheets
@@ -37,6 +38,8 @@ final class VPhoneLaunchpadModel {
     let bundles: VPhoneLaunchpadCoreBundle
     let machines: VPhoneLaunchpadMachineLibrary
     let leases: VPhoneLaunchpadLeases
+    /// Machines connected to this Mac over USB, and the client for it.
+    let usb: VPhoneLaunchpadUSBConnections
     /// IPSWs dropped on the window or opened with Launchpad, copied into the cache.
     let ipswImport = VPhoneLaunchpadIPSWImport()
 
@@ -46,11 +49,19 @@ final class VPhoneLaunchpadModel {
     private(set) var isStarted = false
 
     init() {
+        VPhoneFormWording.details = String(localized: "Details…")
+        VPhoneFormWording.copy = String(localized: "Copy")
         libraryRoot = URL(fileURLWithPath: VPhoneLaunchpadMachineLocations.defaultRoot, isDirectory: true)
         host = VPhoneLaunchpadHostSetup(helper: helper, libraryRoot: libraryRoot)
         bundles = VPhoneLaunchpadCoreBundle(helper: helper, history: history)
         machines = VPhoneLaunchpadMachineLibrary(bundles: bundles, helper: helper)
         leases = VPhoneLaunchpadLeases(bundles: bundles, machines: machines, helper: helper)
+        usb = VPhoneLaunchpadUSBConnections(machines: .init(
+            running: { [machines] in machines.machines.map(\.path).filter { machines.state(of: $0) == .running } },
+            service: { VPhoneLaunchpadUSBService(machine: $0.url) },
+            log: { VPhoneLaunchpadMachineLibrary.consoleLog($0, suffix: "-usb") },
+            report: { [machines] in machines.actionError = $0 },
+        ))
         bundles.activeMachines = { [machines] version in machines.activeMachineNames(boundTo: version) }
     }
 
@@ -67,10 +78,8 @@ final class VPhoneLaunchpadModel {
         panel = nil
     }
 
-    /// Called when a panel's sheet starts to close. On macOS that is the same
-    /// update that cleared `panel`, while the sheet is still attached; setting
-    /// `next` here would swap it into the closing sheet. The next turn of the
-    /// main actor runs after the sheet has gone.
+    /// Called once a panel's sheet has closed. `next` opens on the next turn of
+    /// the main actor, after the window is done with the old sheet.
     func panelDidDismiss() {
         guard let next = queuedPanel else {
             return
@@ -135,6 +144,7 @@ final class VPhoneLaunchpadModel {
             await bundles.checkDefault()
         }
         await listed
+        usb.startMonitoring()
         // An unfinished install reopens its own sheet instead.
         if panel == nil {
             if bundles.progress == nil || bundles.progress?.isFinished == true {
@@ -174,7 +184,7 @@ final class VPhoneLaunchpadModel {
 
     /// A sheet or a delete confirmation the shared actions menu asked for,
     /// possibly from the menu bar. The machine list presents it and clears it.
-    var machineSheetRequest: VPhoneLaunchpadMachinesView.Sheet?
+    var machineSheetRequest: VPhoneLaunchpadMachinesController.Sheet?
     var deletionRequest: [VPhoneLaunchpadMachinePath] = []
 
     // MARK: - Bundle install

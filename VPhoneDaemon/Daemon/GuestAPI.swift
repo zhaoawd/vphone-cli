@@ -422,28 +422,6 @@ enum GuestAPI {
         return value.isEmpty ? nil : value
     }
 
-    /// True when LaunchServices registers `bundleID` as an Apple (System) app,
-    /// which iOS never asks "Open in app?" about. A missing class, record or
-    /// error counts as not exempt.
-    static func isPromptExempt(_ bundleID: String) -> Bool {
-        guard let cls = NSClassFromString("LSApplicationRecord"),
-              let allocated = (cls as AnyObject).perform(NSSelectorFromString("alloc"))?.takeUnretainedValue()
-        else { return false }
-        let selector = NSSelectorFromString("initWithBundleIdentifier:allowPlaceholder:error:")
-        guard allocated.responds(to: selector) else { return false }
-        typealias Init = @convention(c) (
-            AnyObject, Selector, NSString, Bool, UnsafeMutablePointer<NSError?>?
-        ) -> Unmanaged<AnyObject>?
-        let imp = unsafeBitCast(class_getMethodImplementation(type(of: allocated), selector), to: Init.self)
-        var error: NSError?
-        guard let record = imp(
-            allocated, selector, bundleID as NSString, false, &error
-        )?.takeRetainedValue() as? NSObject,
-              error == nil
-        else { return false }
-        return record.value(forKey: "isAppleInternal") as? Bool ?? false
-    }
-
     /// Open `url`, working around iOS's "Open in app?" alert for third-party
     /// apps, which blocks the open until someone answers it. When `bundleID` is
     /// omitted and `approve` is true, resolves the registered URL handler from

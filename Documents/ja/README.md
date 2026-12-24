@@ -8,7 +8,7 @@ vphone を初めて使う場合は、[概要](get-started/overview.md)を読ん�
 | --- | --- |
 | [概要](get-started/overview.md) | vphone の概要、必要な環境、同梱されるプログラム |
 | [クイックスタート](get-started/quick-start.md) | Launchpad またはコーディングエージェントで最初の仮想マシンを作る |
-| [ホストの設定](get-started/host-setup.md) | Mac に必要なもの：M2 以降、macOS 15.2 以降、SIP は有効のまま |
+| [ホストの設定](get-started/host-setup.md) | Mac に必要なもの：Apple Silicon、macOS 15.2 以降、SIP は有効のまま |
 | [ダウンロード](get-started/downloads.md) | 公証済みの Launchpad バージョンと対応する `VPhone.bundle` バージョン |
 
 ## マシン
@@ -16,6 +16,7 @@ vphone を初めて使う場合は、[概要](get-started/overview.md)を読ん�
 | ページ | 内容 |
 | --- | --- |
 | [作成と実行](machines/create-and-run.md) | ターミナルでの仮想マシンの作成、起動、停止 |
+| [Xcode と Finder](machines/xcode-and-finder.md) | 実行中のゲストを Xcode、Finder、`devicectl` で使う |
 | [自動化 API](machines/automation-api.md) | 任意で有効にできるローカルの HTTP と WebSocket インターフェース |
 | [Bluetooth HCI トランスポート](machines/bluetooth-hci.md) | Mac に接続した USB Bluetooth ドングルでゲストに本物の Bluetooth を与える |
 | [デバイス名と時計](machines/device-name-and-clock.md) | ゲストが仮想マシン名と Mac の時計から受け取るもの |
@@ -41,6 +42,7 @@ vphone を初めて使う場合は、[概要](get-started/overview.md)を読ん�
 | [テンプレート](storage/templates.md) | 1 回の復元を複数の仮想マシンで再利用する |
 | [テンプレートの作成](storage/template-building.md) | 仮想マシンをテンプレートにする方法とテンプレートの検索 |
 | [ディスク容量の共有](storage/sharing-disk-space.md) | 別々に復元した仮想マシンに使う `vm rebase` |
+| [リモートディスク](storage/remote-disks.md) | ディスクが NBD サーバー上にある仮想マシンの作成 |
 | [複数マシンの一括作成](storage/many-machines.md) | plist から実行する `vm create-bulk` |
 | [シェーダキャッシュ](storage/shader-cache.md) | 既存の仮想マシンでの永続シェーダキャッシュ |
 
@@ -59,6 +61,7 @@ vphone を初めて使う場合は、[概要](get-started/overview.md)を読ん�
 
 | ページ | 内容 |
 | --- | --- |
+| [USB 接続](launchpad/usb-connection.md) | 実行中の仮想マシンを USB で Finder と Xcode に表示する |
 | [Launchpad コマンドライン](launchpad/launchpad-cli.md) | `vphone-launchpad-cli` で Launchpad を操作する |
 | [Core Bundle とローカルビルド](launchpad/core-bundles.md) | マシンとバンドルの紐付け、ローカルビルドのテスト |
 | [バンドルの組み込み](launchpad/bundle-integration.md) | `VPhone.bundle` の中身と、アプリからの使い方 |
@@ -68,5 +71,12 @@ vphone を初めて使う場合は、[概要](get-started/overview.md)を読ん�
 | ページ | 内容 |
 | --- | --- |
 | [トラブルシューティング](help/troubleshooting.md) | 起動の拒否、復元の失敗、ゲストの問題 |
+
+## レガシー（非推奨）
+
+| ページ | 内容 |
+| --- | --- |
+| [レガシーバージョン（非推奨）](legacy/versions.md) | 2.x のマシンを現在のバージョンに移す方法、以前のダウンロード |
+| [レガシーのファームウェアテスト結果（非推奨）](legacy/firmware-results.md) | 2.x 以前で行ったファームウェアのテスト結果 |
 
 実装メモ、パッチの記録、API の完全なリファレンスは[研究記録](../../Research/README.md)にあります（英語のみ）。

@@ -4,13 +4,13 @@
 
 ## `host preflight` 失败，或虚拟机无法启动
 
-vphone 只能在搭载 M2 或更新芯片、运行 macOS 15.2 或更新版本的实体 Mac 上运行。从你使用的 `VPhone.bundle` 中运行预检：
+vphone 只能在运行 macOS 15.2 或更新版本的实体 Apple Silicon Mac 上运行。从你使用的 `VPhone.bundle` 中运行预检：
 
 ```sh
 vphone-cli host preflight
 ```
 
-它会指出缺少什么。`vphone-hv` 不会在搭载 M1 的 Mac 上启动，也无法在 macOS 虚拟机中运行。搭载 M1 的 Mac 请使用 2.x 版本，见[下载](../get-started/downloads.md#2x-版本)。如果 `vphone-hv` 缺少 `com.apple.security.hypervisor` 授权，说明 bundle 已损坏或被重新签名；请重新安装 bundle。
+它会指出缺少什么。`vphone-hv` 无法在 macOS 虚拟机中运行。如果提示这台 Mac 需要 M2 或 M3 芯片，请安装 vphone 3.3.0 或更新版本，它也支持 M1 和 M2。如果 `vphone-hv` 缺少 `com.apple.security.hypervisor` 授权，说明 bundle 已损坏或被重新签名；请重新安装 bundle。
 
 ## `vm create` 打印了 vphoned 成功信息，但没有虚拟机在运行
 
@@ -24,11 +24,29 @@ vphone-cli vm launch <name>
 
 ## 停在“Press home to continue”
 
-点击虚拟机窗口标题栏中的主屏幕按钮。当前的 JB 流程不会安装 VNC 服务器。
+点击虚拟机窗口标题栏中的主屏幕按钮。
 
 ## App 因 `EXC_GUARD` / `GUARD_TYPE_MACH_PORT` 退出
 
 内核补丁 `kernel-boot-thread_guard_violation` 会阻止致命的 Mach 端口守卫投递。它只适用于 iOS 16、17 或 18 基础系统；iOS 18 基础系统需要它才能启动，所有预设都会在这类系统上开启它。其他基础系统无法选择这个补丁，因此在 26.x 基础系统上触发这个守卫的 App 仍会退出。见 [issue #291](https://github.com/Lakr233/vphone-cli/issues/291)。
+
+## iOS 27.3 的虚拟机窗口一直是黑的
+
+如果客户机环境来自 `VPhone.bundle` 3.2.2 或更早版本，虚拟机就无法显示 cloudOS 27.2 上的 iOS 27.3。客户机在正常运行，它的截图里也有画面。请用 3.3.0 或更新版本更新客户机环境。虚拟机的数据会保留。更新需要 10 GB 可用磁盘空间。
+
+在 Launchpad 中，[把虚拟机迁移到新版本](../get-started/downloads.md#把虚拟机迁移到新系列)，并保持 **Update guest environment**（更新客户机环境）打开。如果虚拟机已经在使用新版本，请停止它，然后在菜单中选择 **Update Guest Environment**（更新客户机环境）。
+
+在终端中，使用新 bundle 里的 `vphone-cli`：
+
+```sh
+vphone-cli vm stop myphone
+vphone-cli cfw update-environment myphone
+vphone-cli vm launch myphone
+```
+
+## Mac 的键盘在客户机中没有反应
+
+请确认 **设备 > 输入 > 使用硬件键盘** 已打开。`VPhone.bundle` 3.0 到 3.2.2 会丢失所有按键；如果虚拟机来自其中某个版本，请按上面的方法更新它。
 
 ## 恢复或首次启动失败
 
@@ -48,6 +66,8 @@ vphone-cli vm launch <name>
 
 ## Xcode 或 Instruments 把客户机列为离线
 
+如果客户机根本没有列出，需要先接入它；见 [Xcode 与访达](../machines/xcode-and-finder.md)。
+
 CoreDevice 把客户机配对为有线设备，但只在有程序占用隧道时才让它保持连接。没有隧道时，`xcrun xctrace list devices` 会把客户机列在“Devices Offline”下，`xctrace record --device <UDID>` 会等待设备启动，约 30 秒后放弃。Instruments 只会提出连接网络设备，不会连接有线设备。
 
 让 `vphone-hv` 在客户机运行期间保持隧道开启：
@@ -62,15 +82,6 @@ CoreDevice 把客户机配对为有线设备，但只在有程序占用隧道时
   这会从下次启动起生效。`vm info` 会以 `developer tunnel` 显示这项设置。
 
 vphoned 响应后，`vphone-hv` 会针对客户机运行 `/usr/bin/devicectl`，并在该进程每次退出时重新启动它。如果 Mac 上没有 `/usr/bin/devicectl`，虚拟机日志会显示一行 `[developer-tunnel]`，且不会保持隧道开启。
-
-不支持这项设置的 bundle 可以改在终端中保持隧道。从 `vphone-cli vm info <name>` 取得客户机的 UDID，然后让下面的命令一直运行：
-
-```sh
-/usr/bin/devicectl device notification observe --device <UDID> \
-  --name com.vphone.keepalive --session-timeout 3500 --timeout 3600
-```
-
-`--session-timeout` 必须小于 `--timeout`。命令会在一小时后退出，届时再运行一次。
 
 隧道建立后的一分钟左右，`xctrace record --attach` 可能因 `Cannot find process matching name` 或 `Cannot find process for provided pid` 失败。稍等片刻再试。
 

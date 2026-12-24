@@ -10,15 +10,13 @@
 vphone-cli vm rename myphone <new-name>
 ```
 
-客户机会把虚拟机的名称作为设备名称显示，包括在 Xcode 的设备列表和 `xcrun devicectl list devices` 中。
+客户机会把虚拟机的名称作为设备名称显示。客户机[接入 Mac](xcode-and-finder.md) 时，访达、Xcode 和 `xcrun devicectl list devices` 也会显示这个名称。
 
 - 无法在客户机内部，或通过访达、Xcode、`idevicename` 重命名设备。这些地方的重命名会报告成功，但实际上什么都不会改变。
 - 运行 `vm rename` 后，访达和 `ideviceinfo` 会在虚拟机启动后立即显示新名称。Xcode 和 `devicectl` 在设备出现时读取名称，可能要到再下一次启动才显示新名称。
 - 如果虚拟机名称超过 255 个 UTF-8 字节或包含控制字符，则不会被使用；此时客户机显示它自己的名称。
 
 每次启动几秒后，`vphone-hv` 连接到 vphoned 时都会把名称传给客户机，客户机会保留这个名称供下次启动使用。客户机自己的名称仍保存在其偏好设置中，不会被改动。
-
-现有虚拟机迁移到带有此功能的 bundle 后，会在环境更新时获得新的客户机库，并从之后的那次启动开始使用。
 
 实现细节见 [`Research/Guest/device_name_pinning.md`](../../../Research/Guest/device_name_pinning.md)。
 

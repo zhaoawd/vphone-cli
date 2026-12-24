@@ -1,36 +1,37 @@
 # Host Setup
 
-Check that your Mac can run vphone. vphone runs guests with `vphone-hv`, which uses Apple's public `Hypervisor.framework`, so System Integrity Protection (SIP) stays fully enabled.
+Check that your Mac can run vphone. You change no host security setting: System Integrity Protection (SIP) stays fully enabled, with no macOS Recovery step, no `csrutil` and no boot-args.
 
 ## Requirements
 
-- An Apple Silicon Mac with an M2 chip or newer. vphone is checked on M2, M3, M4, M5 and M6.
+- An Apple Silicon Mac. vphone is checked on M1, M2, M3, M4, M5 and M6.
 - macOS 15.2 or newer.
 - A physical Mac. `vphone-hv` does not run inside a macOS VM.
 
-You do not change any host security setting: no macOS Recovery, no `csrutil` and no boot-args.
-
 ## Macs with M1
 
-vphone 3.x does not start on M1, where it has not been tested. Keep using a 2.x release on those Macs. 2.x releases stay available for download; see [Downloads](downloads.md#version-2x). They need SIP relaxed, as described in [the 2.21 manual's Host Setup](https://github.com/Lakr233/vphone-cli/blob/2.21.0/Documents/en/get-started/host-setup.md).
+M1 needs vphone 3.3.0 or newer. Earlier 3.x releases refuse to start on it.
+
+16 GB of memory is recommended. On a Mac with 8 GB, give a machine 4 GB (`--memory 4096`) and run one machine at a time. Under heavy load iOS can end apps there.
 
 ## Check the Mac
 
-`vphone-hv` ships in `VPhone.bundle/Contents/MacOS` and carries only the public `com.apple.security.hypervisor` entitlement. Every machine runs on it: `vm create`, `vm launch`, DFU restore, template setup and **New Machine** in Launchpad.
-
-Check that it can start on this Mac:
+Every machine runs in `vphone-hv`, which ships in `VPhone.bundle/Contents/MacOS` and carries only the public `com.apple.security.hypervisor` entitlement. Check that it can start on this Mac:
 
 ```sh
 vphone-cli host preflight
 ```
 
-The preflight fails when the Mac has an M1 chip, runs a macOS older than 15.2, or is itself a VM, or when `vphone-hv` is missing its entitlement.
+The preflight fails when the Mac runs a macOS older than 15.2 or is itself a VM, or when `vphone-hv` is missing its entitlement.
 
 ## Administrator password
 
-`vphone-cli` creates, updates and runs machines as you, without `sudo`. For a completely `sudo`-less workflow with no administrator password or Touch ID prompt at all, download `VPhone.bundle` and invoke `VPhone.bundle/Contents/MacOS/vphone-cli` by hand (see [Create and Run a VM](../machines/create-and-run.md)).
+`vphone-cli` creates, updates and runs machines as you, without `sudo`. To work with no administrator password or Touch ID prompt at all, download `VPhone.bundle` and run `VPhone.bundle/Contents/MacOS/vphone-cli` yourself (see [Create and Run a VM](../machines/create-and-run.md)).
 
-Launchpad intentionally keeps its `SMJobBless` privileged helper and asks for an administrator password or Touch ID when installing the helper and authorizing privileged operations. `vphone-launchpad-launcher` lets guests reuse Launchpad's microphone, camera and location permissions, so Launchpad stores Core Bundles in a root-owned directory (`/Library/Application Support/vphone-launchpad/Bundles`) to prevent local unprivileged processes from replacing bundle binaries and borrowing those permissions. Replacing that root-owned store with Developer ID signature verification would require submitting `VPhone.bundle` for Apple notarization, which is unsuitable because `VPhone.bundle` contains code that patches firmware and system components and is prone to antivirus false positives. `VPhone.bundle` therefore stays ad hoc signed, and Launchpad keeps its helper architecture.
+Launchpad asks for an administrator password or Touch ID to install its privileged helper and to authorize privileged operations. The reasons:
+
+- Guests started by Launchpad use its microphone, camera and location permissions. Launchpad therefore keeps Core Bundles in a root-owned folder, `/Library/Application Support/vphone-launchpad/Bundles`, so that no other program running as you can replace a bundle and borrow those permissions.
+- Checking a Developer ID signature instead would need a notarized `VPhone.bundle`. The bundle contains code that patches firmware and system components, which antivirus software can flag by mistake, so it stays ad hoc signed.
 
 ## Build vphone-hv on its own
 

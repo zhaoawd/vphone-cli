@@ -31,7 +31,7 @@ struct MachineTemplatesTests {
         )
     }
 
-    /// A stopped machine with the files a created one has.
+    /// A stopped machine with the files a created one has, and a pair record.
     @discardableResult
     private func makeMachine(_ name: String, in fixture: Fixture, library: VPhoneLibrary? = nil) throws -> VPhoneBundle {
         let bundle = try VPhoneBundleOperations.create(
@@ -44,6 +44,9 @@ struct MachineTemplatesTests {
         try Data([1, 2, 3]).write(to: bundle.url.appendingPathComponent("nvram.bin"))
         try Data([4]).write(to: bundle.url.appendingPathComponent("udid-prediction.txt"))
         try Data().write(to: bundle.url.appendingPathComponent("vphone.sock"))
+        let records = bundle.url.appendingPathComponent("PairRecords")
+        try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
+        try Data([6]).write(to: records.appendingPathComponent("0000FE01AA.plist"))
         let manifest = bundle.manifest.updating(
             machineIdentifier: Data([9, 9]),
             networkConfig: bundle.manifest.networkConfig.with(
@@ -90,8 +93,9 @@ struct MachineTemplatesTests {
         #expect(template.record.frozenAt != nil)
         #expect(!exists(source.url))
         #expect(try Data(contentsOf: template.url.appendingPathComponent("Disk.img")) == disk)
-        // The stopped machine's stale socket does not travel.
+        // The stopped machine's stale socket and pair records do not travel.
         #expect(!exists(template.url.appendingPathComponent("vphone.sock")))
+        #expect(!exists(template.url.appendingPathComponent("PairRecords")))
 
         // Gone from every listing of machines, present in the template listing.
         #expect(try fixture.library.bundles().isEmpty)
@@ -110,7 +114,7 @@ struct MachineTemplatesTests {
         #expect(fd >= 0)
         defer { close(fd) }
 
-        #expect(throws: VPhoneBundleActivityError.running(name: "src", pids: [getpid()])) {
+        expectHeldByThisProcess("src") {
             try VPhoneMachineTemplates.adopt(machineNamed: "src", in: fixture.library, record: record())
         }
         #expect(exists(source.url))
@@ -201,6 +205,7 @@ struct MachineTemplatesTests {
         #expect(template.record.steps.snapshotDeleted)
         #expect(!exists(build.stagingURL))
         #expect(!exists(template.url.appendingPathComponent("vphone.sock")))
+        #expect(!exists(template.url.appendingPathComponent("PairRecords")))
         listing = try VPhoneMachineTemplates.list(in: fixture.library)
         #expect(listing.templates.map(\.identifier) == [key.identifier])
         #expect(listing.staging.isEmpty)
@@ -312,6 +317,8 @@ struct MachineTemplatesTests {
         try makeMachine("src", in: fixture)
         let template = try VPhoneMachineTemplates.adopt(machineNamed: "src", in: fixture.library, record: record())
         let templateConfig = try Data(contentsOf: template.url.appendingPathComponent("config.plist"))
+        let nvram = NVRAMFixture.file(first: "a=1", second: "a=2")
+        try nvram.write(to: template.url.appendingPathComponent("nvram.bin"))
 
         let clone = try VPhoneMachineTemplates.cloneMachine(from: template, to: "phone-a", in: fixture.library)
         #expect(clone.url == fixture.library.url(forName: "phone-a"))
@@ -325,10 +332,13 @@ struct MachineTemplatesTests {
         // The mDNS name derived from the machine the template came from follows to the clone.
         #expect(clone.manifest.networkConfig.localHostName == VPhoneNetworking.localHostName(forVMName: "phone-a"))
         // The state files made by the restore are the template's.
-        for name in ["Disk.img", "SEPStorage", "nvram.bin"] {
+        for name in ["Disk.img", "SEPStorage"] {
             #expect(try Data(contentsOf: clone.url.appendingPathComponent(name))
                 == Data(contentsOf: template.url.appendingPathComponent(name)), "\(name)")
         }
+        // So is the boot firmware, but not what the template's guest saved in the NVRAM.
+        #expect(try Data(contentsOf: clone.url.appendingPathComponent("nvram.bin")) == NVRAMFixture.file(first: nil, second: nil))
+        #expect(try Data(contentsOf: template.url.appendingPathComponent("nvram.bin")) == nvram)
 
         // What `vm create --template` sets afterwards, through `vm config`'s path.
         let configured = try VPhoneBundleOperations.updateConfig(
@@ -377,7 +387,7 @@ struct MachineTemplatesTests {
         #expect(fd >= 0)
         defer { close(fd) }
 
-        #expect(throws: VPhoneBundleActivityError.running(name: template.identifier, pids: [getpid()])) {
+        expectHeldByThisProcess(template.identifier) {
             try VPhoneMachineTemplates.cloneMachine(from: template, to: "phone", in: fixture.library)
         }
         #expect(!exists(fixture.library.url(forName: "phone")))
@@ -410,24 +420,35 @@ struct MachineTemplatesTests {
 
     // MARK: - Staleness
 
-    @Test func `stale reasons name the series, the resolution and the drift`() throws {
+    @Test func `stale reasons name the format, the restore revision, the resolution and the drift`() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
         try makeMachine("src", in: fixture)
         let key = MachineTemplateKeyTests.key()
         let template = try VPhoneMachineTemplates.adopt(machineNamed: "src", in: fixture.library, record: record(key))
 
+        // Format-3 templates are decoupled from bundle series.
         #expect(template.staleReasons(currentSeries: "2.8", freshKey: key).isEmpty)
-        // A fresh key for another series differs only in the series, which is reported once.
-        #expect(template.staleReasons(currentSeries: "2.9", freshKey: key).count == 1)
+        #expect(template.staleReasons(currentSeries: "9.9", freshKey: key).isEmpty)
 
         var changed = key
         changed.bootChainPlanDigest = "abd"
+        changed.restoreRevision = 2
         let reasons = template.staleReasons(currentSeries: "2.8", freshKey: changed, driftedPatches: ["kernel-x"])
         #expect(reasons.count == 2)
         #expect(reasons[0].contains("boot-chain plan"))
+        #expect(reasons[0].contains("restore revision"))
         #expect(reasons[1].contains("kernel-x"))
         #expect(template.staleReasons(currentSeries: "2.8", freshKey: nil).count == 1)
+
+        // Legacy format-2 template reports format and series mismatch.
+        try makeMachine("legacy", in: fixture)
+        let legacyKey = MachineTemplateKeyTests.key(formatVersion: 2, series: "2.8")
+        let legacy = try VPhoneMachineTemplates.adopt(machineNamed: "legacy", in: fixture.library, record: record(legacyKey))
+        let legacyReasons = legacy.staleReasons(currentSeries: "3.3", freshKey: key)
+        #expect(legacyReasons.count == 2)
+        #expect(legacyReasons[0].contains("format 2"))
+        #expect(legacyReasons[1].contains("bundle series 2.8"))
     }
 
     // MARK: - Trim and the snapshot
@@ -615,6 +636,29 @@ struct MachineTemplatesTests {
         #expect(VPhoneMachineTemplates.templates(builtFrom: elsewhere, in: fixture.library).isEmpty)
     }
 
+    @Test func `a template may turn up when one of the device exists or one is being built`() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanUp() }
+        func mayFind(_ device: String?) -> Bool {
+            VPhoneMachineTemplates.mayFindTemplate(for: device, in: fixture.library)
+        }
+        #expect(!mayFind(nil))
+
+        let key = MachineTemplateKeyTests.key()
+        let lock = try VPhoneMachineTemplates.lock(key.identifier, in: fixture.library, wait: false)
+        _ = try VPhoneMachineTemplates.beginBuild(key, in: fixture.library)
+        // Whatever it builds: its device is known only with its key.
+        #expect(mayFind("iPad16,1"))
+        // A failed build that was left behind is none.
+        lock.release()
+        #expect(!mayFind("iPhone17,3"))
+
+        try makeMachine("one", in: fixture)
+        try VPhoneMachineTemplates.adopt(machineNamed: "one", in: fixture.library, record: record(MachineTemplateKeyTests.key(disk: 128)))
+        #expect(mayFind("iPhone17,3") && mayFind(nil))
+        #expect(!mayFind("iPad16,1"))
+    }
+
     @Test func `builds come from the IPSWs first, then from a template with the same sources, and never from a download`() throws {
         let fixture = try makeFixture()
         defer { fixture.cleanUp() }
@@ -798,5 +842,142 @@ struct MachineTemplatesTests {
         let frozen = try VPhoneMachineTemplates.freeze(build)
         #expect(frozen.record.build != nil)
         #expect(try VPhoneMachineTemplates.template(frozen.identifier, in: fixture.library).record.build == frozen.record.build)
+    }
+
+    // MARK: - Upgrade staging, RENAME_SWAP and lineage
+
+    @Test func `in-place upgrade swaps atomically via RENAME_SWAP and keeps existing clones linked`() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanUp() }
+        try makeMachine("src", in: fixture)
+        let original = try VPhoneMachineTemplates.adopt(
+            machineNamed: "src",
+            in: fixture.library,
+            record: record(),
+            now: Date(timeIntervalSince1970: 1_800_000_100),
+        )
+        let originalBuild = try #require(original.record.build)
+        let preClone = try VPhoneMachineTemplates.cloneMachine(from: original, to: "pre-clone", in: fixture.library)
+
+        let build = try VPhoneMachineTemplates.beginUpgradeStaging(
+            for: original.key,
+            from: original,
+            in: fixture.library,
+        )
+        let upgradedDisk = Data([0xD1, 0x5C, 0x00, 0x02])
+        try upgradedDisk.write(to: build.bundleURL.appendingPathComponent("Disk.img"))
+
+        var updatedRecord = original.record
+        updatedRecord.builtWithBundleVersion = "3.4.0"
+        let committed = try VPhoneMachineTemplates.commitUpgrade(
+            build,
+            replacing: original.identifier,
+            record: updatedRecord,
+            now: Date(timeIntervalSince1970: 1_800_000_200),
+        )
+
+        #expect(committed.identifier == original.identifier)
+        #expect(committed.record.builtWithBundleVersion == "3.4.0")
+        #expect(committed.record.build != originalBuild)
+        #expect(committed.record.previousBuilds == [originalBuild])
+        #expect(committed.record.previousIdentifiers.isEmpty)
+        #expect(try Data(contentsOf: committed.url.appendingPathComponent("Disk.img")) == upgradedDisk)
+        // No staging or temporary .replacing folders remain.
+        let entries = try FileManager.default.contentsOfDirectory(
+            atPath: VPhoneMachineTemplates.directory(in: fixture.library).path,
+        )
+        #expect(!entries.contains { $0.hasPrefix(".building-") || $0.hasPrefix(".replacing-") })
+
+        // Pre-upgrade clone still matches `.current`, counts in `usage`, and triggers `unusedTemplate`.
+        let preReport = VPhoneBundleReport(bundle: preClone)
+        #expect(preReport.template == committed.identifier)
+        #expect(preReport.templateMatch == .current)
+        let postClone = try VPhoneMachineTemplates.cloneMachine(from: committed, to: "post-clone", in: fixture.library)
+        #expect(VPhoneMachineTemplates.usage(in: fixture.library) == [committed.identifier: ["post-clone", "pre-clone"]])
+
+        try VPhoneBundleOperations.delete(bundleNamed: "post-clone", in: fixture.library)
+        let preSource = VPhoneMachineTemplates.readSource(inBundle: preClone.url)
+        try VPhoneBundleOperations.delete(bundleNamed: "pre-clone", in: fixture.library)
+        #expect(VPhoneMachineTemplates.unusedTemplate(after: preSource, in: fixture.library)?.identifier == committed.identifier)
+    }
+
+    @Test func `cross-identifier upgrade preserves previousIdentifiers and previousBuilds for existing clones`() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanUp() }
+        let oldKey = MachineTemplateKeyTests.key(formatVersion: 2, series: "3.3")
+        let newKey = MachineTemplateKeyTests.key()
+        #expect(oldKey.identifier != newKey.identifier)
+
+        try makeMachine("src", in: fixture)
+        let original = try VPhoneMachineTemplates.adopt(
+            machineNamed: "src",
+            in: fixture.library,
+            record: record(oldKey),
+            now: Date(timeIntervalSince1970: 1_800_000_100),
+        )
+        let originalBuild = try #require(original.record.build)
+        let oldClone = try VPhoneMachineTemplates.cloneMachine(from: original, to: "old-clone", in: fixture.library)
+
+        let build = try VPhoneMachineTemplates.beginUpgradeStaging(
+            for: newKey,
+            from: original,
+            in: fixture.library,
+        )
+        var updatedRecord = original.record
+        updatedRecord.key = newKey
+        updatedRecord.identifier = newKey.identifier
+        let migrated = try VPhoneMachineTemplates.commitUpgrade(
+            build,
+            replacing: original.identifier,
+            record: updatedRecord,
+            now: Date(timeIntervalSince1970: 1_800_000_200),
+        )
+
+        #expect(migrated.identifier == newKey.identifier)
+        #expect(!exists(original.url))
+        #expect(migrated.record.previousIdentifiers == [oldKey.identifier])
+        #expect(migrated.record.previousBuilds == [originalBuild])
+
+        let report = VPhoneBundleReport(bundle: oldClone)
+        #expect(report.template == newKey.identifier)
+        #expect(report.templateMatch == .current)
+        #expect(VPhoneMachineTemplates.usage(in: fixture.library) == [newKey.identifier: ["old-clone"]])
+    }
+
+    @Test func `freeze and adopt with replacingExisting swap over an existing template atomically`() throws {
+        let fixture = try makeFixture()
+        defer { fixture.cleanUp() }
+        let key = MachineTemplateKeyTests.key()
+        try makeMachine("old-src", in: fixture)
+        let old = try VPhoneMachineTemplates.adopt(machineNamed: "old-src", in: fixture.library, record: record(key))
+        let oldBuild = try #require(old.record.build)
+
+        // Build replacement while old stays intact.
+        let build = try VPhoneMachineTemplates.beginBuild(key, in: fixture.library, allowExisting: true)
+        try makeMachine(key.identifier, in: fixture, library: build.library)
+        let replacementDisk = Data([0xD1, 0x5C, 0x99, 0x01])
+        try replacementDisk.write(to: build.bundleURL.appendingPathComponent("Disk.img"))
+        try VPhoneMachineTemplates.writeRecord(record(key, source: "rebuilt"), inBundle: build.bundleURL)
+        #expect(exists(old.url))
+
+        let frozen = try VPhoneMachineTemplates.freeze(build, replacingExisting: true)
+        #expect(frozen.identifier == key.identifier)
+        #expect(frozen.record.build != oldBuild)
+        #expect(try Data(contentsOf: frozen.url.appendingPathComponent("Disk.img")) == replacementDisk)
+        #expect(!exists(build.stagingURL))
+
+        // Adopt replacement over existing.
+        let fresh = try makeMachine("fresh-src", in: fixture)
+        let freshDisk = Data([0xD1, 0x5C, 0x99, 0x02])
+        try freshDisk.write(to: fresh.url.appendingPathComponent("Disk.img"))
+        let adopted = try VPhoneMachineTemplates.adopt(
+            machineNamed: "fresh-src",
+            in: fixture.library,
+            record: record(key, source: "fresh-src"),
+            replacingExisting: true,
+        )
+        #expect(adopted.identifier == key.identifier)
+        #expect(try Data(contentsOf: adopted.url.appendingPathComponent("Disk.img")) == freshDisk)
+        #expect(!exists(fresh.url))
     }
 }

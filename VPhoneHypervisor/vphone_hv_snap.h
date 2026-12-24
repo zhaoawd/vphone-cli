@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 #define VPHONE_SNAP_MAGIC       0x5650534E50303031ULL /* "VPSNP001" */
-#define VPHONE_SNAP_VERSION     8U
+#define VPHONE_SNAP_VERSION     11U
 
 #define VPHONE_SNAP_SYSREG_COUNT 104U
 #define VPHONE_SNAP_ICCREG_COUNT 9U
@@ -18,6 +18,7 @@
 #define VPHONE_SNAP_HW_AFSR0    (1U << 4)
 #define VPHONE_SNAP_HW_MDCCINT  (1U << 5)
 #define VPHONE_SNAP_HW_SCXTNUM1 (1U << 6)
+#define VPHONE_SNAP_HW_AFSR1    (1U << 7)
 
 static const hv_sys_reg_t k_vphone_snap_sysregs[VPHONE_SNAP_SYSREG_COUNT] = {
     HV_SYS_REG_SP_EL0,
@@ -144,6 +145,14 @@ typedef struct {
     uint64_t smcr_el1;
 } vphone_hv_vcpu_arch_snap_t;
 
+/* Both must run on the thread that created the vCPU. */
+void vphone_hv_snap_capture_vcpu_arch(hv_vcpu_t v, vphone_hv_vcpu_arch_snap_t *out);
+void vphone_hv_snap_restore_vcpu_arch(hv_vcpu_t v, const vphone_hv_vcpu_arch_snap_t *in);
+
+/* Copies the allocated ranges of a snapshot's ram.base into fresh (zeroed) guest DRAM. The file must
+ * be exactly `size` bytes long. Returns 0 or an errno value. */
+int vphone_hv_snap_read_ram_base(const char *path, uint8_t *ram, uint64_t size);
+
 /* Cross-module snapshot save/load hooks */
 struct vphone_pci_bus;
 struct vphone_pg_bridge;
@@ -156,10 +165,15 @@ int vphone_pci_save_state(const struct vphone_pci_bus *bus, const char *path);
 int vphone_pci_load_state(struct vphone_pci_bus *bus, const char *path);
 int vphone_pci_validate_state_file(const char *path);
 int vphone_pci_flush_blk(struct vphone_pci_bus *bus);
+uint64_t vphone_pci_get_blk_size(struct vphone_pci_bus *bus);
 int vphone_pci_quiesce_workers(struct vphone_pci_bus *bus);
 void vphone_pci_resume_workers(struct vphone_pci_bus *bus);
+/* Call after the interrupt controller has its state back and before any vCPU runs. */
+void vphone_pci_notify_restored(struct vphone_pci_bus *bus);
 void vphone_usb_quiesce(struct vphone_usb *usb);
 void vphone_usb_resume(struct vphone_usb *usb);
+/* Device config word (non-zero = disabled by the guest); only between quiesce and resume. */
+bool vphone_usb_quiesced_disabled(const struct vphone_usb *usb);
 
 int vphone_pg_save_state(struct vphone_pg_bridge *pg, const char *pg_path, const char *iosfc_path);
 void vphone_pg_extract_ui_state(struct vphone_pg_bridge *pg, void **out_metal_layer,

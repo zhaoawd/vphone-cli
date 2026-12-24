@@ -142,11 +142,12 @@ typedef enum {
 } dev_kind_t;
 typedef struct { uint16_t size, msix_vector, enable, last_avail_idx; uint64_t ring_addr[3]; } virtq_t;
 typedef struct {
-    bool active, is_loopback, connecting, pending_shut_wr, credit_pending;
+    bool active, is_loopback, connecting, pending_shut_wr, credit_pending, credit_requested;
     int fd;
     uint64_t local_cid, peer_cid, connect_ms;
     uint32_t local_port, peer_port;
     uint32_t rx_cnt, last_cred_rx, tx_cnt, peer_buf_alloc, peer_fwd_cnt, shutdown_flags;
+    uint32_t credit_requests, piggyback_updates;
     uint8_t *out_buf;
     uint32_t out_len, out_off, out_cap;
 } vsock_conn_t;
@@ -194,7 +195,8 @@ struct vphone_pci_dev {
     union {
         struct {
             int fd; bool read_only; uint64_t base_offset, size_bytes; struct virtio_blk_config cfg;
-            pthread_cond_t cond; pthread_t thread; bool thread_running, stop;
+            pthread_cond_t cond; pthread_t thread; bool thread_running;
+            _Atomic bool stop; /* Set under the lock; the worker also polls it without */
             _Atomic uint32_t kicked, sleeping;
             void *batch;
             struct vphone_pci_blkio *engine; /* Serves the disk instead of fd when set */
@@ -248,6 +250,7 @@ struct vphone_pci_dev {
         struct {
             vphone_pci_custom_virtio_ops_t ops;
             void *ctx;
+            uint8_t snap_state;
         } custom;
     } u;
 };
@@ -258,7 +261,6 @@ struct vphone_pci_bus {
     pthread_mutex_t quiesce_lock;
     pthread_cond_t  quiesce_cv;
     uint8_t *guest_ram; uint64_t dram_base, dram_size;
-    int ram_fd;
     uint8_t *ram_shared;
     vphone_msi_fn msi_cb; void *msi_ctx;
     _Atomic uint64_t r_cnt, w_cnt, msi_cnt, fb_cnt;
@@ -290,13 +292,23 @@ void  vphone_pci_int_blkio_bind(vphone_pci_dev_t *dev, struct vphone_pci_blkio *
 void *vphone_pci_int_blkio_worker(void *arg);
 void  vphone_pci_int_blkio_on_reset_locked(vphone_pci_dev_t *dev);
 void  vphone_pci_int_blkio_wake_locked(vphone_pci_dev_t *dev);
+int      vphone_pci_int_blkio_flush(vphone_pci_dev_t *dev);
+uint64_t vphone_pci_int_blkio_size(const struct vphone_pci_blkio *b);
 void  vphone_pci_int_blkio_close(struct vphone_pci_blkio *b);
 void  vphone_pci_int_blk_measure(vphone_pci_dev_t *dev, const vq_chain_t *ch, uint64_t t_pop, uint8_t status, uint32_t depth);
 
 /* VirtIO-vsock & VirtIO-net backend entrypoints (vphone_hv_pci_net.c) */
-void vphone_pci_int_vsock_close_conn_locked(vsock_conn_t *c);
+typedef struct {
+    bool requesting;
+    uint32_t peer_port, local_port, tx_cnt, peer_fwd_cnt, peer_buf_alloc;
+    uint32_t credit_requests, piggyback_updates;
+} vsock_credit_log_t;
+bool vphone_pci_int_vsock_close_conn_locked(vsock_conn_t *c, vsock_credit_log_t *log_out);
+void vphone_pci_int_vsock_log_flush(const vsock_credit_log_t *logs, uint32_t count);
 void vphone_pci_int_vsock_wakeup_worker(vphone_pci_dev_t *dev);
-void vphone_pci_int_vsock_handle_tx_locked(vphone_pci_dev_t *dev, pending_irq_t *irqs, uint32_t *nirq, uint32_t max_irqs);
+void vphone_pci_int_vsock_handle_tx_locked(vphone_pci_dev_t *dev, pending_irq_t *irqs, uint32_t *nirq,
+                                           uint32_t max_irqs, vsock_credit_log_t *logs, uint32_t *nlog,
+                                           uint32_t max_logs);
 void vphone_pci_int_net_wakeup_worker(vphone_pci_dev_t *dev);
 void vphone_pci_int_net_handle_tx_locked(vphone_pci_dev_t *dev, pending_irq_t *irq);
 

@@ -36,16 +36,18 @@ extension VPhoneMenuController {
         captureView.setMouseCaptured(!captureView.isMouseCaptured)
     }
 
-    @objc func releaseMouseCapture() {
-        captureView?.setMouseCaptured(false)
+    /// One row for both directions. Only Release Mouse has the shortcut: capture
+    /// starts from the menu, never from a key.
+    func updateMouseCaptureItem(captured: Bool) {
+        mouseCaptureItem?.title = VPhoneLocalization.text(captured ? "Release Mouse" : "Capture Mouse")
+        mouseCaptureItem?.keyEquivalent = captured ? "m" : ""
+        mouseCaptureItem?.keyEquivalentModifierMask = [.control, .option]
     }
 
     func updateExternalDisplayAvailability(available: Bool) {
-        let enabled = available && supportsExternalDisplay
-        externalDisplayItem?.isHidden = !supportsExternalDisplay
-        externalDisplayItem?.isEnabled = enabled
+        externalDisplayItem?.isEnabled = available
         for item in externalDisplayItem?.submenu?.items ?? [] {
-            item.isEnabled = enabled
+            item.isEnabled = available
         }
     }
 
@@ -56,10 +58,11 @@ extension VPhoneMenuController {
         Task {
             do { try await externalDisplayWindow.connect(width: width, height: height) }
             catch {
-                let alert = NSAlert()
-                alert.messageText = "Could Not Connect External Display"
-                alert.informativeText = error.localizedDescription
-                alert.runModal()
+                VPhoneAlert.present(
+                    title: "Unable to Connect External Display",
+                    message: error.localizedDescription,
+                    style: .warning,
+                )
             }
         }
     }
@@ -91,6 +94,15 @@ extension VPhoneMenuController {
         VPhoneFrameRateDisplay.isEnabled = enabled
         sender.state = enabled ? .on : .off
         onFrameRateDisplayChange?(enabled)
+    }
+
+    /// Draws the device around the guest's screen. Persisted.
+    @objc func toggleDeviceFrameDisplay(_ sender: NSMenuItem) {
+        // Another machine's window may have changed the setting since.
+        let enabled = sender.state != .on
+        VPhoneDeviceFrameDisplay.isEnabled = enabled
+        sender.state = enabled ? .on : .off
+        onDeviceFrameDisplayChange?(enabled)
     }
 
     // MARK: - Restart
@@ -166,18 +178,13 @@ extension VPhoneMenuController {
     // MARK: - visionOS Environment
 
     func buildVisionOSImmersionMenu() -> NSMenuItem {
-        let item = NSMenuItem(title: "Environment Immersion", action: nil, keyEquivalent: "")
-        item.image = menuSymbol("mountain.2")
-        let menu = NSMenu(title: "Environment Immersion")
-        menu.autoenablesItems = false
         visionOSImmersionChoices = VPhoneVisionOSImmersionModel.Level.allCases.map { level in
             let choice = makeItem(level.title, action: #selector(setVisionOSImmersion(_:)))
             choice.representedObject = level.rawValue
             choice.isEnabled = false
-            menu.addItem(choice)
             return choice
         }
-        item.submenu = menu
+        let item = makeSubmenu("Environment Immersion", symbol: "mountain.2", [visionOSImmersionChoices])
         item.isHidden = true
         item.isEnabled = false
         item.toolTip = VPhoneLocalization.text("Choose an environment in Home View, then adjust its immersion.")

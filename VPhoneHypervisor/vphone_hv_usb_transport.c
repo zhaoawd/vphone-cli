@@ -285,6 +285,11 @@ static void usb_handle_vq1_packet(vphone_usb_t *usb, const uint8_t *buf, uint32_
         }
         break;
     case VPHONE_USB_CMD_RESET_COMPLETE:
+        for (uint32_t i = 0; i < USB_MAX_EP_SLOTS; i++) { /* a reset ends every transfer */
+            if (!usb->eps[i].pause_pending) continue;
+            usb->eps[i].pause_pending = false;
+            pthread_cond_broadcast(&usb->eps[i].done_cv);
+        }
         if (usb->reset_in_flight && !usb->reset_completed) {
             usb->reset_completed = true;
             pthread_cond_broadcast(&usb->reset_cv);
@@ -556,6 +561,21 @@ void vphone_usb_pci_status_change(vphone_usb_t *usb, uint8_t status) {
     if (driver_ok) {
         vphone_usb_int_drain_vq0(usb);
     }
+}
+
+void vphone_usb_restore_attach(vphone_usb_t *usb, uint8_t status, bool disabled) {
+    if (!usb) return;
+    pthread_mutex_lock(&usb->lock);
+    if ((status & 0x04U) != 0U && usb->has_vq_ops) {
+        usb->transport = USB_TRANSPORT_PCI;
+        usb->disabled = disabled ? 1U : 0U;
+        if (!disabled) {
+            usb->guest_present = true;
+            usb->restore_reset = USB_RESTORE_RESET_PENDING;
+            pthread_cond_broadcast(&usb->mux_rx_cv);
+        }
+    }
+    pthread_mutex_unlock(&usb->lock);
 }
 
 void vphone_usb_vq_notify(vphone_usb_t *usb, uint16_t qidx) {

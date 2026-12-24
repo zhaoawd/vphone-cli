@@ -8,7 +8,7 @@
 | --- | --- |
 | [概览](get-started/overview.md) | vphone 是什么、需要什么，以及随附的各个程序 |
 | [快速开始](get-started/quick-start.md) | 用 Launchpad 或编程 Agent 创建第一台虚拟机 |
-| [宿主机设置](get-started/host-setup.md) | Mac 需要满足的条件：M2 或更新芯片、macOS 15.2 或更新版本、SIP 保持开启 |
+| [宿主机设置](get-started/host-setup.md) | Mac 需要满足的条件：Apple Silicon、macOS 15.2 或更新版本、SIP 保持开启 |
 | [下载](get-started/downloads.md) | 已公证的 Launchpad 版本及匹配的 `VPhone.bundle` 版本 |
 
 ## 虚拟机
@@ -16,6 +16,7 @@
 | 页面 | 用途 |
 | --- | --- |
 | [创建与运行](machines/create-and-run.md) | 在终端中创建、启动和停止虚拟机 |
+| [Xcode 与访达](machines/xcode-and-finder.md) | 在 Xcode、访达和 `devicectl` 中使用运行中的客户机 |
 | [自动化 API](machines/automation-api.md) | 可选的本机 HTTP 和 WebSocket 接口 |
 | [蓝牙 HCI 传输](machines/bluetooth-hci.md) | 通过插在 Mac 上的 USB 蓝牙适配器为客户机提供真实蓝牙 |
 | [设备名称与时钟](machines/device-name-and-clock.md) | 客户机从虚拟机名称和 Mac 时钟获取哪些信息 |
@@ -41,6 +42,7 @@
 | [模板](storage/templates.md) | 一次恢复，供多台虚拟机复用 |
 | [构建模板](storage/template-building.md) | 把虚拟机制作成模板，以及查找模板 |
 | [共享磁盘空间](storage/sharing-disk-space.md) | 对分别恢复的虚拟机使用 `vm rebase` |
+| [远程磁盘](storage/remote-disks.md) | 创建磁盘位于 NBD 服务器上的虚拟机 |
 | [批量创建虚拟机](storage/many-machines.md) | 从 plist 运行 `vm create-bulk` |
 | [着色器缓存](storage/shader-cache.md) | 为现有虚拟机启用持久的着色器缓存 |
 
@@ -59,6 +61,7 @@
 
 | 页面 | 用途 |
 | --- | --- |
+| [USB 连接](launchpad/usb-connection.md) | 通过 USB 让运行中的虚拟机出现在访达和 Xcode 中 |
 | [Launchpad 命令行](launchpad/launchpad-cli.md) | 用 `vphone-launchpad-cli` 操作 Launchpad |
 | [Core Bundle 与本地构建](launchpad/core-bundles.md) | 把虚拟机绑定到 bundle，测试本地构建 |
 | [Bundle 集成](launchpad/bundle-integration.md) | `VPhone.bundle` 包含什么，以及 App 如何使用它 |
@@ -68,5 +71,12 @@
 | 页面 | 用途 |
 | --- | --- |
 | [故障排查](help/troubleshooting.md) | 启动被拒、恢复失败、客户机问题 |
+
+## 旧版本（已弃用）
+
+| 页面 | 用途 |
+| --- | --- |
+| [旧版本（已弃用）](legacy/versions.md) | 把 2.x 虚拟机迁移到当前版本，下载旧版本 |
+| [旧版固件测试结果（已弃用）](legacy/firmware-results.md) | 用 2.x 或更早版本得到的固件测试结果 |
 
 实现说明、补丁记录和完整的 API 参考见[研究记录](../../Research/README.md)，仅提供英文版。

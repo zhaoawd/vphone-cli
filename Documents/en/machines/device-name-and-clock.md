@@ -10,15 +10,13 @@ To change the name the guest shows, rename the VM:
 vphone-cli vm rename myphone <new-name>
 ```
 
-The guest shows the VM's name as its device name, in Xcode's device list and in `xcrun devicectl list devices`.
+The guest shows the VM's name as its device name. While it is [attached to your Mac](xcode-and-finder.md), Finder, Xcode and `xcrun devicectl list devices` show that name too.
 
 - You cannot rename the device from inside the guest, or from Finder, Xcode or `idevicename`. A rename there reports success and changes nothing.
 - After `vm rename`, Finder and `ideviceinfo` show the new name as soon as the machine is up. Xcode and `devicectl` read the name when the device appears and may show the old name until the following boot.
 - A VM name of more than 255 UTF-8 bytes, or with a control character, is not used; the guest then shows its own name.
 
 `vphone-hv` hands the name to the guest each time it connects to vphoned, a few seconds into every boot, and the guest keeps it for the next boot. The guest's own name stays in its preferences, untouched.
-
-An existing machine moved to a bundle with this feature receives the guest library with its environment update and uses it from the boot after that.
 
 For the implementation, see [`Research/Guest/device_name_pinning.md`](../../../Research/Guest/device_name_pinning.md).
 

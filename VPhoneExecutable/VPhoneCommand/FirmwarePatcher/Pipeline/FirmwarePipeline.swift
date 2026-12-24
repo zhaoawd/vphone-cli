@@ -149,6 +149,25 @@ public final class FirmwarePipeline {
 
     public private(set) var notApplicablePatches: Set<String> = []
 
+    /// Component names whose pristine IM4Ps are kept in `FirmwareOriginals`
+    /// even when no patch is enabled for them, so `cfw update-preboot` and
+    /// offline template upgrades can patch them later without a restore tree.
+    private static let directBootPrebootComponentNames: Set<String> = [
+        "kernelcache",
+        "TXM",
+        VPhoneFirmwareComponent.sptm.rawValue,
+        "DeviceTree",
+        "GuestDeviceTree",
+    ]
+
+    /// Selected kernel patches that are not in the kernelcache this run patched:
+    /// they found no place, or are not meant for that kernel. Patching the same
+    /// kernelcache again does not add them.
+    public private(set) var unplacedPatches: Set<String> = []
+
+    /// What the patchers of the last component found already changed.
+    private var patchesInPlace: Set<String> = []
+
     // MARK: - Init
 
     public init(
@@ -312,16 +331,7 @@ public final class FirmwarePipeline {
     /// cloudOS version, not the iOS base. Returns whether any patch applied.
     @discardableResult
     public func patchKernelcacheFile(at url: URL, iOSBase: VPhoneVersion?, cloudOS: VPhoneVersion?) throws -> Bool {
-        baseProductVersion = iOSBase
-        cloudOSProductVersion = cloudOS
-        let plan = try resolvePlan(iOSBase: iOSBase, cloudOS: cloudOS)
-        resolvedPlan = plan
-        notApplicablePatches = []
-        if plan?.isEnabled("kernel-boot-arm64e_x1") ?? false,
-           !readGuestDevice(vmDirectory).hasArm64eX1Userland
-        {
-            notApplicablePatches.insert("kernel-boot-arm64e_x1")
-        }
+        let plan = try resolveKernelPlan(iOSBase: iOSBase, cloudOS: cloudOS)
         let gate = plan.map {
             VPhonePatchGate(
                 declared: Set($0.declarations.map(\.identifier)),
@@ -347,6 +357,146 @@ public final class FirmwarePipeline {
             patcherFactories: kernel.patcherFactories,
             expectsPatches: expectsPatches(for: "kernelcache", plan: plan),
         )
+        noteUnplacedPatches(component: "kernelcache", records: records, plan: plan)
+        guard !records.isEmpty else { return false }
+        try loader.save(patched, to: url)
+        return true
+    }
+
+    /// The plan ``patchKernelcacheFile(at:iOSBase:cloudOS:)`` patches by, with
+    /// the kernel patch this guest has no use for in ``notApplicablePatches``.
+    @discardableResult
+    public func resolveKernelPlan(iOSBase: VPhoneVersion?, cloudOS: VPhoneVersion?) throws -> VPhonePatchPlan? {
+        baseProductVersion = iOSBase
+        cloudOSProductVersion = cloudOS
+        let plan = try resolvePlan(iOSBase: iOSBase, cloudOS: cloudOS)
+        resolvedPlan = plan
+        notApplicablePatches = []
+        if plan?.isEnabled("kernel-boot-arm64e_x1") ?? false,
+           !readGuestDevice(vmDirectory).hasArm64eX1Userland
+        {
+            notApplicablePatches.insert("kernel-boot-arm64e_x1")
+        }
+        return plan
+    }
+
+    /// The kernel patches live once the kernelcache patched by that plan boots,
+    /// for the receipt. A patch without a use here must stay out: the plan
+    /// leaves it out too, so `fw patches` would show it as pending for good.
+    ///
+    /// - Parameter mixed: whether the VM boots a kernelcache mix. It does so
+    ///   whatever the selection says, and no other VM has that patch.
+    public func liveKernelPatches(mixed: Bool) -> Set<String> {
+        let live = (resolvedPlan?.enabled ?? []).subtracting(notApplicablePatches).subtracting(unplacedPatches)
+        let mix: Set = [FirmwareResearchBoardPatchSet.kernelMix]
+        return mixed ? live.union(mix) : live.subtracting(mix)
+    }
+
+    /// Patch one direct-boot Preboot component (`kernelcache`, `TXM`, `SPTM`,
+    /// or `DeviceTree`) in place from a writable copy of its `FirmwareOriginals`
+    /// IM4P without a restore tree. Used by `cfw update-preboot` and offline
+    /// template upgrades so post-restore firmware updates replace only the
+    /// Preboot IMG4 payload.
+    @discardableResult
+    public func patchPrebootComponentFile(
+        _ component: VPhoneFirmwareComponent,
+        at url: URL,
+        boardTreeURL: URL? = nil,
+        installsGuestTree: Bool = false,
+        iOSBase: VPhoneVersion?,
+        cloudOS: VPhoneVersion?,
+    ) throws -> Bool {
+        if component == .kernelcache {
+            return try patchKernelcacheFile(at: url, iOSBase: iOSBase, cloudOS: cloudOS)
+        }
+        baseProductVersion = iOSBase
+        cloudOSProductVersion = cloudOS
+        let plan = try resolvePlan(iOSBase: iOSBase, cloudOS: cloudOS)
+        resolvedPlan = plan
+        notApplicablePatches = []
+        unplacedPatches = []
+        if plan?.isEnabled("kernel-boot-arm64e_x1") ?? false,
+           !readGuestDevice(vmDirectory).hasArm64eX1Userland
+        {
+            notApplicablePatches.insert("kernel-boot-arm64e_x1")
+        }
+        if plan?.isEnabled(TXMDevPatcher.precheckAdmissionID) == true,
+           plan?.isEnabled(TXMDevPatcher.executableRemapID) == true
+        {
+            notApplicablePatches.insert(TXMDevPatcher.executableRemapID)
+        }
+        let gate = plan.map {
+            VPhonePatchGate(
+                declared: Set($0.declarations.map(\.identifier)),
+                enabled: $0.enabled.subtracting(notApplicablePatches),
+            )
+        } ?? .unrestricted
+
+        let componentName: String
+        let factories: [(Data, Bool) throws -> any Patcher]
+        switch component {
+        case .txm:
+            let components = try buildComponentList(restoreDir: vmDirectory, iOSBase: iOSBase, plan: plan, gate: gate)
+            guard let match = components.first(where: { $0.name == "TXM" }) else {
+                throw PatcherError.invalidFormat("this build has no TXM component to patch")
+            }
+            componentName = match.name
+            factories = match.patcherFactories
+        case .sptm:
+            let components = try buildComponentList(restoreDir: vmDirectory, iOSBase: iOSBase, plan: plan, gate: gate)
+            guard let match = components.first(where: { $0.name == VPhoneFirmwareComponent.sptm.rawValue }) else {
+                // SPTM is only patched on cloudOS 18; on later releases the
+                // pristine file is already the wanted payload.
+                return false
+            }
+            componentName = match.name
+            factories = match.patcherFactories
+        case .deviceTree:
+            let includeDeviceTree = plan?.includesPatchSet(FirmwareDeviceTreePatchSet.identifier) ?? true
+            let guestDevice = readGuestDevice(vmDirectory)
+            let dtIncludeIdentity = variant == .jb || variant == .exp
+            let convertsResearchBoard = (plan?.includesPatchSet(FirmwareResearchBoardPatchSet.identifier) ?? false)
+                && !notApplicablePatches.contains(FirmwareResearchBoardPatchSet.deviceTreeConversion)
+            componentName = installsGuestTree ? "GuestDeviceTree" : "DeviceTree"
+            if includeDeviceTree {
+                let sourceTreeData: Data? = try boardTreeURL.map { try loader.load(from: $0) }
+                factories = [{ data, verbose in
+                    let p = DeviceTreePatcher(
+                        data: data,
+                        verbose: verbose,
+                        includeIdentityPatches: dtIncludeIdentity,
+                        device: guestDevice,
+                        role: installsGuestTree ? .installed : .shared,
+                        sourceTree: sourceTreeData,
+                    )
+                    p.gate = gate
+                    p.convertsResearchBoard = convertsResearchBoard
+                    return p
+                }]
+            } else {
+                factories = []
+            }
+        default:
+            throw PatcherError.invalidFormat("\(component.rawValue) cannot be re-patched offline from FirmwareOriginals")
+        }
+
+        guard !factories.isEmpty else {
+            return false
+        }
+        let payload = try loader.load(from: url)
+        let (patched, records) = try patchData(
+            payload,
+            componentName: componentName,
+            patcherFactories: factories,
+            expectsPatches: expectsPatches(for: componentName, plan: plan),
+        )
+        if component == .deviceTree,
+           plan?.isEnabled(FirmwareResearchBoardPatchSet.deviceTreeConversion) == true,
+           !records.contains(where: { $0.patchID == FirmwareResearchBoardPatchSet.deviceTreeConversion })
+        {
+            notApplicablePatches.insert(FirmwareResearchBoardPatchSet.deviceTreeConversion)
+        }
+        noteUnplacedPatches(component: componentName, records: records, plan: plan)
         guard !records.isEmpty else { return false }
         try loader.save(patched, to: url)
         return true
@@ -388,10 +538,16 @@ public final class FirmwarePipeline {
                        in: baseDir,
                        patterns: component.searchPatterns,
                        label: component.name,
-                   ),
-                   try restorePristine(to: fileURL)
+                   )
                 {
-                    log("  [+] \(component.name): unpatched image restored")
+                    if try restorePristine(to: fileURL) {
+                        log("  [+] \(component.name): unpatched image restored")
+                    } else if Self.directBootPrebootComponentNames.contains(component.name) {
+                        // Keep pristine direct-boot Preboot components even when
+                        // a preset leaves their patches off, so a later offline
+                        // update can turn patches on without a restore tree.
+                        _ = try? pristineInput(for: fileURL)
+                    }
                 }
                 continue
             }
@@ -442,6 +598,7 @@ public final class FirmwarePipeline {
                 discardStash(for: fileURL)
                 throw staleFirmwareError(component: component.name, underlying: error)
             }
+            noteUnplacedPatches(component: component.name, records: componentRecords, plan: plan)
 
             if let replacementRecord {
                 // Already in place; the patchers' result, if any, is saved into it.
@@ -489,10 +646,14 @@ public final class FirmwarePipeline {
     ) throws -> (Data, [PatchRecord]) {
         var currentData = rawData
         var componentRecords: [PatchRecord] = []
+        patchesInPlace = []
 
         for makePatcher in patcherFactories {
             let patcher = try makePatcher(currentData, verbose)
             let records = try patcher.findAll()
+            if let kernel = patcher as? KernelPatcherBase {
+                patchesInPlace.formUnion(kernel.patchesInPlace)
+            }
 
             guard !records.isEmpty else {
                 // A patcher that found nothing is a failure — unless the preset
@@ -513,6 +674,38 @@ public final class FirmwarePipeline {
         }
 
         return (currentData, componentRecords)
+    }
+
+    /// Find and name the selected kernel patches that are not in the kernelcache.
+    ///
+    /// Only the kernelcache: its patchers go on without a patch that finds no
+    /// place, and leave one line about it in the detailed log. Not marked as a
+    /// warning: it would come back with every update on such a kernel, and the
+    /// guest boots.
+    ///
+    /// `kernel-boot-shared_region_size` is not tried on a cloudOS 27 kernel, which
+    /// has the wider region itself. It still counts as placed there: by its name in
+    /// the receipt `cfw install` knows that the kernel maps a cache over 6 GiB, and
+    /// so do 3.3.0 to 3.3.2.
+    func noteUnplacedPatches(component: String, records: [PatchRecord], plan: VPhonePatchPlan?) {
+        guard component == VPhoneFirmwareComponent.kernelcache.rawValue, let plan else { return }
+        var placed = patchesInPlace
+        if let major = cloudOSProductVersion?.major, major >= 27 {
+            placed.insert("kernel-boot-shared_region_size")
+        }
+        let unplaced = plan.declarations.filter { declaration in
+            declaration.target == .firmware(.kernelcache)
+                // The mix is the kernelcache itself, not a change in it.
+                && declaration.identifier != FirmwareResearchBoardPatchSet.kernelMix
+                && plan.isEnabled(declaration.identifier)
+                && !notApplicablePatches.contains(declaration.identifier)
+                && !placed.contains(declaration.identifier)
+                && !records.contains { declaration.covers(recordIdentifier: $0.patchID) }
+        }
+        unplacedPatches = Set(unplaced.map(\.identifier))
+        guard !unplaced.isEmpty else { return }
+        print("[*] Selected, but not used on this kernelcache: "
+            + unplacedPatches.sorted().joined(separator: ", "))
     }
 
     // MARK: - Preset Resolution

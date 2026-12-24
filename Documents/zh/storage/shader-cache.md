@@ -6,7 +6,7 @@
 
 ## 为现有虚拟机开启
 
-安装包含此功能的 Core Bundle，并把已停止的虚拟机绑定到它。然后更新客户机环境和内核。两项更新都会保留客户机的数据；不需要重新恢复，也不需要 `fw patch`。
+把已停止的虚拟机绑定到当前的 Core Bundle，然后更新客户机环境和内核。两项更新都会保留客户机的数据；不需要重新恢复，也不需要 `fw patch`。
 
 ### 在 Launchpad 中
 
@@ -41,9 +41,9 @@ vphone-cli cfw update-kernel Lychee
 
 `vphone-cli fw patches Lychee` 会显示待应用的补丁。两条更新命令都会应用虚拟机当前的选择，包括其他待应用的客户机或内核更改。
 
-### 没有原始内核的旧虚拟机
+### 没有原始内核的虚拟机
 
-如果虚拟机的 `FirmwareOriginals` 中没有原始内核，需要先用新 bundle 运行 `fw prepare` 和 `fw patch`，让备用恢复目录包含更新后的内核。然后运行 `cfw update-kernel`。不要运行 `restore`。
+较旧的虚拟机，或从未使用 `--include-ipsw` 导出的归档导入的虚拟机，其 `FirmwareOriginals` 中可能没有原始内核。需要先用新 bundle 运行 `fw prepare` 和 `fw patch`，它们会保留一份原始内核。然后运行 `cfw update-kernel`。不要运行 `restore`。
 
 ## 重置宿主机缓存
 

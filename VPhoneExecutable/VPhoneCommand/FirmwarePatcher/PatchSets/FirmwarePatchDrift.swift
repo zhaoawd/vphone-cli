@@ -27,9 +27,11 @@ public enum FirmwarePatchDelivery: String, Sendable, Hashable, CaseIterable, Cod
     /// re-patches it from the VM's FirmwareOriginals and swaps its IM4P into
     /// Preboot under the signed manifest, with no restore and no erase.
     case updateKernel = "update-kernel"
-    /// iBSS and iBEC are used only while restoring, LLB lives in NOR, and TXM
-    /// and DeviceTree are personalized into Preboot by the restore, which
-    /// erases. Nothing else writes them.
+    /// The rest of the boot chain, which a restore writes, erasing the guest.
+    /// iBSS, iBEC, LLB and the restore RAM disk are used only while restoring.
+    /// `cfw update-preboot` writes TXM, SPTM and the DeviceTree without one;
+    /// they keep this value, which Launchpad reads as "not applied here", and
+    /// `fw patches` names the command.
     case restore
     /// Everything `cfw install` writes into the guest volumes.
     case updateEnvironment = "update-environment"
@@ -119,6 +121,9 @@ public enum FirmwarePatchDrift {
         /// Whether it is live in the guest; nil when the receipt does not
         /// record its part.
         public let applied: Bool?
+        /// Whether the receipt says that this guest has no use for it: neither
+        /// live nor pending, on or off.
+        public let notApplicable: Bool
         /// Whether the guest's restore installed a customised system, which
         /// changes what delivers a kernelcache patch.
         public let restoredCustomisedSystem: Bool
@@ -133,7 +138,7 @@ public enum FirmwarePatchDrift {
         /// Whether the wanted state still has to reach the guest. Nil when
         /// nothing records what the guest has.
         public var isPending: Bool? {
-            reference.map { $0 != wanted }
+            notApplicable ? false : reference.map { $0 != wanted }
         }
 
         public var delivery: FirmwarePatchDelivery {
@@ -171,17 +176,14 @@ public enum FirmwarePatchDrift {
         return declarations.map { declaration in
             let part = partOf(declaration.target)
             let isWanted = wanted.contains(declaration.identifier)
-            // A patch the guest has nothing for reads as whatever is wanted,
-            // so turning it on or off is never reported as pending.
-            var isApplied = applied?[part].map {
-                notApplicable.contains(declaration.identifier) ? isWanted : $0.contains(declaration.identifier)
-            }
+            var isApplied = applied?[part].map { $0.contains(declaration.identifier) }
             if let standIn = standIns[declaration.identifier],
                let standInTarget = targets[standIn],
                applied?[partOf(standInTarget)]?.contains(standIn) == true
             {
                 isApplied = true
             }
+            let isNotApplicable = isApplied == false && notApplicable.contains(declaration.identifier)
             return PatchState(
                 identifier: declaration.identifier,
                 target: declaration.target,
@@ -189,6 +191,7 @@ public enum FirmwarePatchDrift {
                 wanted: isWanted,
                 planned: planned.map { $0.contains(declaration.identifier) },
                 applied: isApplied,
+                notApplicable: isNotApplicable,
                 restoredCustomisedSystem: restoredCustomisedSystem,
             )
         }

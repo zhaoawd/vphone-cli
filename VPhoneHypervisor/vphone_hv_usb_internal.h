@@ -33,7 +33,6 @@ enum {
     USBMUX_MAX_CLIENTS         = 32,
     USBMUX_MAX_MSG             = 256 * 1024,
     USBMUX_CLIENT_MAX_OUT      = 1024 * 1024,
-    USBMUX_MAX_PAIR_RECORDS    = 4,
     USBMUX_HDR_LEN             = 16,
     USBMUX_VERSION_BINARY      = 0,
     USBMUX_VERSION_PLIST       = 1,
@@ -64,6 +63,13 @@ typedef enum {
     USB_TRANSPORT_SIMPLE = 1,
     USB_TRANSPORT_PCI    = 2,
 } usb_transport_t;
+
+/* Bus reset owed to a guest that was restored from a snapshot. */
+typedef enum {
+    USB_RESTORE_RESET_NONE    = 0,
+    USB_RESTORE_RESET_PENDING = 1,
+    USB_RESTORE_RESET_RUNNING = 2,
+} usb_restore_reset_t;
 
 typedef struct __attribute__((packed)) {
     uint64_t addr;
@@ -148,6 +154,7 @@ typedef struct {
     bool           completed;
     bool           paused;
     bool           pause_pending;
+    bool           cancelled;
     uint32_t       generation;
     uint32_t       active_gen;
     int32_t        status;
@@ -156,13 +163,6 @@ typedef struct {
     uint32_t       rx_cap;
     pthread_cond_t done_cv;
 } usb_ep_slot_t;
-
-typedef struct {
-    bool     used;
-    char     udid[128];
-    uint8_t *data;
-    size_t   len;
-} usbmux_pair_record_t;
 
 typedef enum {
     USBMUX_CLI_CONTROL  = 0,
@@ -232,6 +232,7 @@ struct vphone_usb {
     usb_ep_slot_t       eps[USB_MAX_EP_SLOTS];
     bool                reset_in_flight;
     bool                reset_completed;
+    usb_restore_reset_t restore_reset;
 
     /* Enumerated USB device identity */
     bool                guest_present;
@@ -253,6 +254,13 @@ struct vphone_usb {
     char                product_string[128];
     char                buid[64];
 
+    /* While a USB/IP client has the device, only its transfers reach the guest. */
+    bool                exported;
+    struct vphone_usb_export *usb_export;
+    bool                guest_paused;
+    uint64_t            guest_resumed_ns;
+    pthread_mutex_t     export_lock; /* one start or stop at a time */
+
     /* DFU/Recovery Unix RPC server */
     char               *usb_sock_path;
     int                 usb_listen_fd;
@@ -270,7 +278,6 @@ struct vphone_usb {
     pthread_t           usbmuxd_thread;
     bool                usbmuxd_thread_running;
     usbmux_client_t     usbmux_clients[USBMUX_MAX_CLIENTS];
-    usbmux_pair_record_t pair_records[USBMUX_MAX_PAIR_RECORDS];
     uint16_t            next_mux_sport;
     pthread_mutex_t     mux_tx_lock;
     uint16_t            mux_tx_pkt_seq;
@@ -328,7 +335,20 @@ int32_t vphone_usb_int_do_bulk_transfer(vphone_usb_t *usb,
                                         uint32_t length, uint32_t timeout_ms,
                                         uint32_t *out_transferred);
 int32_t vphone_usb_int_do_bus_reset(vphone_usb_t *usb, uint32_t timeout_ms);
+/* The same for the USB/IP client, which has the device to itself. */
+int32_t vphone_usb_int_export_control_transfer(vphone_usb_t *usb, const uint8_t setup[8], uint8_t *data,
+                                               uint32_t timeout_ms, uint32_t *out_transferred);
+int32_t vphone_usb_int_export_bulk_transfer(vphone_usb_t *usb, uint8_t endpoint, uint8_t *data,
+                                            uint32_t length, uint32_t *out_transferred);
+int32_t vphone_usb_int_export_bus_reset(vphone_usb_t *usb, uint32_t timeout_ms);
+/* Ends every bulk transfer soon. Those that move data at this moment may lose it. */
+void vphone_usb_int_cancel_bulk_transfers_locked(vphone_usb_t *usb, bool writes_too);
+bool vphone_usb_int_bulk_idle_locked(const vphone_usb_t *usb);
 bool vphone_usb_int_ensure_enumerated(vphone_usb_t *usb);
+
+/* vphone_hv_usb_export.c */
+void vphone_usb_int_export_device_gone_locked(vphone_usb_t *usb);
+void vphone_usb_int_export_destroy(vphone_usb_t *usb);
 
 /* vphone_hv_usb_rpc.c */
 void *vphone_usb_int_rpc_server_main(void *arg);
@@ -336,6 +356,13 @@ void *vphone_usb_int_rpc_server_main(void *arg);
 /* vphone_hv_usb_mux_plist.c */
 bool vphone_usb_int_usbmux_client_queue_bytes_locked(usbmux_client_t *cli,
                                                      const void *data, size_t len);
+/* Pair records (vphone_hv_usb_pair.c). The path is where the record of `id`, a UDID, is kept. */
+bool  vphone_usb_int_pair_records_allowed(int cfd);
+bool  vphone_usb_int_pair_record_path(const vphone_usb_t *usb, const char *id, char *out, size_t out_sz);
+char *vphone_usb_int_pair_record_load(const char *path);
+bool  vphone_usb_int_pair_record_save(const char *path, const char *request);
+bool  vphone_usb_int_pair_record_delete(const char *path);
+
 void vphone_usb_int_usbmux_client_queue_result_locked(usbmux_client_t *cli,
                                                       uint32_t tag, int number);
 void vphone_usb_int_usbmux_handle_plist_request(vphone_usb_t *usb, usbmux_client_t *cli,

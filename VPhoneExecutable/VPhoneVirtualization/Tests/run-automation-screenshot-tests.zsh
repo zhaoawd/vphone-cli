@@ -8,6 +8,10 @@ socket="$ui/VPhoneHostAutomationServer+Socket.swift"
 recorder="$ui/HostDevices/VPhoneScreenRecorder.swift"
 out="$tests/../../../.build/screenshot-tests"
 mkdir -p "$out"
+{
+    print 'import Foundation'
+    sed -n '/^public enum VPhoneGuestProcesses {/,/^}/p' "$tests/../../../VPhoneKit/VPhoneCoreKit/VirtualMachine/VPhoneLaunchLayout.swift"
+} > "$out/GuestProcesses.swift"
 
 # Compile the production screenshot, geometry and touch handlers against the
 # fixture display and guest control with the same Swift 6 concurrency checks.
@@ -38,6 +42,7 @@ mkdir -p "$out"
 
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -warnings-as-errors \
     -module-cache-path "$out/modules" \
+    "$out/GuestProcesses.swift" \
     "$tests/../../../VPhoneKit/VPhoneCoreKit/Process/VPhoneUnixSocket.swift" \
     "$tests/../../../VPhoneKit/VPhoneCoreKit/VirtualMachine/VPhoneDisplayOrientation.swift" \
     "$out/Fixture.swift" -o "$out/screenshot-tests"

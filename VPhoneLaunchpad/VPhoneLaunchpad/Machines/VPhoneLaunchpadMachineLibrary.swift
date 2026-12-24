@@ -112,7 +112,7 @@ final class VPhoneLaunchpadMachineLibrary {
     func state(of machine: Path) -> RunState {
         // The machine, or the temporary machine a template is built in.
         if let creation = creation(for: machine), creation.isRunning, let step = creation.current {
-            return .busy(step.title)
+            return .busy(step.activity)
         }
         if let activity = activities[machine] {
             return .busy(activity)
@@ -249,8 +249,23 @@ final class VPhoneLaunchpadMachineLibrary {
         diskHolders = await Task.detached { Self.diskHolders(paths) }.value
         // A stopped machine's guest boots afresh when it starts again.
         pendingGuestRestarts = pendingGuestRestarts.filter { state(of: $0.key) != .stopped }
+        noteLateFirstBoots()
         await loadBindings(paths)
         refreshDiskUsage()
+    }
+
+    /// Ends the failure of a First Boot whose guest answers after all, whoever
+    /// started the machine.
+    private func noteLateFirstBoots() {
+        for (machine, creation) in creations where creation.awaitsGuest && state(of: machine) == .running {
+            // An answer can take two seconds, which no refresh waits for.
+            Task {
+                let answers = await Task.detached { VPhoneControlSocket.pingAny(in: machine.url) }.value
+                if answers, creations[machine] === creation, state(of: machine) == .running {
+                    await creation.guestAnswered()
+                }
+            }
+        }
     }
 
     /// Every process other than Launchpad holding each machine's disk image,
@@ -264,7 +279,11 @@ final class VPhoneLaunchpadMachineLibrary {
             let manifest = NSDictionary(contentsOf: bundle.appendingPathComponent("config.plist"))
             // Only a plain file name inside the bundle: a crafted manifest must
             // not point lsof, and then `vm stop`, at another path.
-            let disk = (manifest?["diskImage"] as? String).flatMap(Self.plainFileName) ?? "Disk.img"
+            // A VM process holds the cache file of a remote disk (a URL) the
+            // way it holds an image (VPhoneRemoteDisk.cacheFileName).
+            let disk = (manifest?["diskImage"] as? String).flatMap { name in
+                name.contains("://") ? "RemoteDisk.cache" : Self.plainFileName(name)
+            } ?? "Disk.img"
             diskOwners[bundle.appendingPathComponent(disk).path] = machine
         }
         guard !diskOwners.isEmpty else {
@@ -395,7 +414,7 @@ final class VPhoneLaunchpadMachineLibrary {
                     updatesEnvironment: updates,
                     otherDiskHolders: { await currentOtherDiskHolders(of: machine) },
                     bind: { try bind(machine, binding) },
-                    // A failed update says first which layer moved.
+                    // A failed update says which layer moved.
                     updateEnvironment: {
                         willUpdate(machine)
                         return await updateGuestEnvironment(machine) { failure in
@@ -653,7 +672,7 @@ final class VPhoneLaunchpadMachineLibrary {
     /// Runs one of the helper's maintenance commands with the machine shown
     /// busy. Each line goes to the machine's console log, as it always has,
     /// to the run's own log, which its sheet follows, and to `forward`; the
-    /// few that mark a step or a warning reach the run itself. A failure is recorded on the
+    /// few that warn reach the run itself. A failure is recorded on the
     /// run in the words its sheet and an alert use; what the helper throws is
     /// thrown on.
     func runMaintenance(
@@ -662,6 +681,7 @@ final class VPhoneLaunchpadMachineLibrary {
         _ command: (@escaping @Sendable (String) -> Void) async throws -> Int32,
     ) async throws -> Int32 {
         let machine = run.machine
+        let previous = maintenance[machine]
         maintenance[machine] = run
         activities[machine] = run.kind.activity
         defer { activities[machine] = nil }
@@ -674,7 +694,7 @@ final class VPhoneLaunchpadMachineLibrary {
             Self.append(line, to: console)
             log.write(line)
             forward?(line)
-            if VPhoneLaunchpadMaintenanceProgress.isNotable(line) {
+            if VPhoneLaunchpadMaintenanceWarnings.isWarning(line) {
                 Task { @MainActor in run?.read(line) }
             }
         }
@@ -683,14 +703,19 @@ final class VPhoneLaunchpadMachineLibrary {
             if status != 0 {
                 run.failure = VPhoneLaunchpadError(run.kind.failure, detail: log.tail)
             }
-            run.finish(succeeded: status == 0)
+            run.finish(status == 0 ? .succeeded : .failed)
+            if status == 0 {
+                creation(for: machine)?.maintained(by: run.kind)
+            }
             return status
         } catch {
-            if !(error is CancellationError) {
+            if error is CancellationError {
+                run.cancel(after: previous)
+            } else {
                 run.failure = error as? VPhoneLaunchpadError
                     ?? VPhoneLaunchpadError(run.kind.failure, detail: error.localizedDescription)
+                run.finish(.failed)
             }
-            run.finish(succeeded: false)
             throw error
         }
     }
@@ -799,7 +824,12 @@ final class VPhoneLaunchpadMachineLibrary {
         if let child = launched[machine] {
             return child.isRunning
         }
-        return await Task.detached { Self.diskHolders([machine])[machine, default: []].contains(where: \.runsMachine) }.value
+        return await Task.detached { Self.isDiskOfRunningMachine(machine) }.value
+    }
+
+    /// Whether a VM process holds the machine's disk, asked of `lsof` now.
+    nonisolated static func isDiskOfRunningMachine(_ machine: Path) -> Bool {
+        diskHolders([machine])[machine, default: []].contains(where: \.runsMachine)
     }
 
     // MARK: - Edits
@@ -849,7 +879,9 @@ final class VPhoneLaunchpadMachineLibrary {
 
     func rename(_ machine: Path, to newName: String) async {
         if await perform(String(localized: "Renaming…"), on: machine, ["vm", "rename", machine.name, newName] + machine.libraryArguments) {
-            selection = [Path(libraryRoot: machine.libraryRoot, name: newName)]
+            let renamed = Path(libraryRoot: machine.libraryRoot, name: newName)
+            moveRecords(of: machine, to: renamed)
+            selection = [renamed]
         }
     }
 
@@ -875,15 +907,74 @@ final class VPhoneLaunchpadMachineLibrary {
                 ["vm", "delete", machine.name, "--force"] + machine.libraryArguments,
                 anyBundle: true,
             )
-            // A creation that stopped short goes with its machine; kept, it
-            // would still claim its IPSWs in Downloaded Firmware.
-            discardCreation(machine)
+            removeRecords(of: machine)
             if let notice = VPhoneLaunchpadTemplateNotice.parse(result.lines, libraryRoot: machine.libraryRoot) {
                 templateNotice = notice
             }
         } catch {
             if !(error is CancellationError) {
                 actionError = VPhoneLaunchpadError(actionFailure: error)
+            }
+        }
+    }
+
+    // MARK: - Records of a machine
+
+    /// The logs only Launchpad writes. The console log, which has no suffix,
+    /// is that of `vphone-cli vm launch --detach` too, and starts empty at
+    /// each launch.
+    private static let ownLogSuffixes = ["-create", "-patch", "-dfu", "-maintenance", "-usb"]
+
+    /// Launchpad's own logs of a machine by suffix, without those that are
+    /// also a log of another machine: `a-patch.log` is the patch log of `a`
+    /// and the console log of `a-patch`.
+    private func ownLogs(of machine: Path, sharedWith renamed: Path? = nil) -> [String: URL] {
+        func log(_ machine: Path, _ suffix: String) -> URL {
+            VPhoneLaunchpadConsoleLog.url(libraryRoot: machine.libraryRoot, name: machine.name, suffix: suffix)
+        }
+        let others = Set(machines.map(\.path)).union(creations.keys).subtracting([machine, renamed ?? machine])
+        let taken = Set(others.flatMap { other in
+            ([""] + Self.ownLogSuffixes).map { log(other, $0).path.lowercased() }
+        })
+        return Dictionary(uniqueKeysWithValues: Self.ownLogSuffixes.map { ($0, log(machine, $0)) })
+            .filter { !taken.contains($0.value.path.lowercased()) }
+    }
+
+    /// The next machine of a deleted one's name starts without its creation,
+    /// its maintenance and its logs.
+    private func removeRecords(of machine: Path) {
+        // Kept, it would still claim its IPSWs in Downloaded Firmware.
+        discardCreation(machine)
+        maintenance[machine] = nil
+        panicked.remove(machine)
+        for log in ownLogs(of: machine).values {
+            try? FileManager.default.removeItem(at: log)
+        }
+    }
+
+    /// A renamed machine keeps its maintenance and its logs. Its creation ends
+    /// here: a retry would ask for the old name.
+    private func moveRecords(of machine: Path, to renamed: Path) {
+        discardCreation(machine)
+        maintenance[renamed] = maintenance.removeValue(forKey: machine)
+        if panicked.remove(machine) != nil {
+            panicked.insert(renamed)
+        }
+        let files = FileManager.default
+        let before = ownLogs(of: machine, sharedWith: renamed)
+        let after = ownLogs(of: renamed, sharedWith: machine)
+        for suffix in Self.ownLogSuffixes {
+            let old = before[suffix], new = after[suffix]
+            // Left by an earlier machine of the new name. With only the case
+            // changed it is the same file.
+            if let new, new.path.lowercased() != old?.path.lowercased() {
+                try? files.removeItem(at: new)
+            }
+            guard let old else { continue }
+            if let new {
+                try? files.moveItem(at: old, to: new)
+            } else {
+                try? files.removeItem(at: old)
             }
         }
     }
@@ -1082,6 +1173,16 @@ final class VPhoneLaunchpadMachineLibrary {
             String(localized: "Deleting template…"),
             on: nil,
             VPhoneLaunchpadTemplateCommands.delete(identifier) + ["--library-root", root],
+        )
+        await refreshTemplates()
+    }
+
+    /// Refreshes a template offline to match the current Core Bundle.
+    func upgradeTemplate(_ identifier: String, in root: String) async throws {
+        try await performChecked(
+            String(localized: "Upgrading template…"),
+            on: nil,
+            VPhoneLaunchpadTemplateCommands.upgrade(identifier) + ["--library-root", root],
         )
         await refreshTemplates()
     }
@@ -1513,6 +1614,11 @@ final class VPhoneLaunchpadMachineLibrary {
             })
         }
 
+        /// A machine with another binding, such as to a bundle that is gone.
+        func applyPreview(_ binding: VPhoneLaunchpadMachineBinding, of machine: Path) {
+            bindings[machine] = binding
+        }
+
         /// Disk use for the mock machines.
         func applyPreviewDiskUsage() {
             let research = VPhoneLaunchpadPreview.path("research-01")
@@ -1523,10 +1629,11 @@ final class VPhoneLaunchpadMachineLibrary {
             diskUsageMeasured = Date()
         }
 
-        func applyPreviewTemplates() {
-            templates = VPhoneLaunchpadPreview.templates
-            templateBuilds = (VPhoneLaunchpadPreview.templateList?.building ?? []).map { (VPhoneLaunchpadMachineLocations.defaultRoot, $0) }
-            templatesError = nil
+        /// - Parameter list: nil is one that was not read yet.
+        func applyPreviewTemplates(_ list: VPhoneLaunchpadTemplateList? = VPhoneLaunchpadPreview.templateList, error: String? = nil) {
+            templates = list?.templates
+            templateBuilds = (list?.building ?? []).map { (VPhoneLaunchpadMachineLocations.defaultRoot, $0) }
+            templatesError = error
             templateUsage = [
                 "52b1fcc75e0c@\(libraryRoot)": VPhoneLaunchpadDiskUsage(allocated: 17_580_000_000, exclusive: 106_000_000),
                 "9d04a7c3e1b2@\(libraryRoot)": VPhoneLaunchpadDiskUsage(allocated: 19_310_000_000, exclusive: 19_310_000_000),
@@ -1537,6 +1644,11 @@ final class VPhoneLaunchpadMachineLibrary {
         /// What deleting the last machine of a template leaves to say.
         func applyPreviewNotice() {
             templateNotice = VPhoneLaunchpadTemplateNotice(id: "9d04a7c3e1b2", size: "19.31 GB", libraryRoot: libraryRoot)
+        }
+
+        /// The mock list with more machines, all of them stopped.
+        func applyPreview(adding more: [VPhoneLaunchpadMachine]) {
+            machines += more
         }
 
         /// The mock list without one machine, as a refresh leaves it after

@@ -20,8 +20,10 @@ The identity is the ECID, and only the ECID. Clearing `machineIdentifier`
 lockdown reporting `ActivationState: Activated`. It survives a second boot and
 runs beside another clone of the same source.
 
-`nvram.bin`, `SEPStorage` and the disk image must stay exactly as copied. They
-come from one restore and cannot be regenerated separately.
+`SEPStorage`, the disk image and the boot firmware in `nvram.bin` must stay
+exactly as copied. They come from one restore and cannot be regenerated
+separately. The guest's NVRAM is in `nvram.bin` too and belongs to the identity: a
+copy with a new one starts with it empty ([guest NVRAM](guest_nvram.md)).
 
 ## Where identity lives
 
@@ -33,7 +35,7 @@ come from one restore and cannot be regenerated separately.
 | `config.plist` `networkConfig.macAddress` | The NIC's MAC, and with it the NAT DHCP lease. Generated and saved on first start when empty. | Cleared |
 | `config.plist` `ipv4`, `portForwards`, `localHostName` | A fixed address, host ports and a `.local` name. Two running machines cannot share any of them. | Cleared; a `.local` name derived from the old machine name is re-derived from the new one |
 | `udid-prediction.txt` | Output derived from the ECID, rewritten on every start. | Deleted |
-| `nvram.bin` (`VZMacAuxiliaryStorage`, 33 MB) | The NOR boot images restore wrote (LLB, iBoot, with their IM4M, whose `ECID` property holds the old ECID) and the NVRAM variables. An empty one has no boot firmware. | Kept |
+| `nvram.bin` (`VZMacAuxiliaryStorage`, 33 MB) | The NOR boot images restore wrote (LLB, iBoot, with their IM4M, whose `ECID` property holds the old ECID) and the NVRAM variables. An empty one has no boot firmware. | Boot images kept, NVRAM emptied |
 | `SEPStorage` (512 KB) | The virtual SEP's persistent store: a 32-byte per-machine secret at 0x20, A/B records at 0x1000 and 0x8000 holding the ECID and boot-manifest hash, anti-replay records from 0x2000. | Kept |
 | Patch receipts, `restore-info.json`, `FirmwareOriginals/`, ROMs, `launchpad.json` | Nothing identity related. | Kept |
 | `vphone.sock`, `Snapshots/` | The source's control socket and its snapshot history. | Deleted by every clone |
@@ -149,6 +151,9 @@ space is in [disk space](disk_space.md).
   then `idevicepair pair` worked. Copying the host's pair record
   (`/var/db/lockdown/<old UDID>.plist`) to the new UDID might skip the
   prompt; it needs root, so a Launchpad helper verb, and was not tried.
+  The records of tools that use the machine's own usbmuxd (`PairRecords`) are
+  not cloned either: the copy's Data volume still trusts their keys, so with
+  them it would hand out access to the source.
 - A plain clone keeps the source's ECID and MAC, so it has the same UDID and
   competes for the same DHCP lease if both run: it is a backup, not a second
   machine.

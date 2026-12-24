@@ -6,7 +6,7 @@ New machines created with the Standard preset enable the Task3 kernel patch and 
 
 ## Turn it on for an existing machine
 
-Install a Core Bundle that contains this feature, and bind the stopped machine to it. Then update the guest environment and the kernel. Both updates keep the guest's data; no restore or `fw patch` is needed.
+Bind the stopped machine to the current Core Bundle, then update the guest environment and the kernel. Both updates keep the guest's data; no restore or `fw patch` is needed.
 
 ### In Launchpad
 
@@ -41,9 +41,9 @@ vphone-cli cfw update-kernel Lychee
 
 `vphone-cli fw patches Lychee` shows pending patches. Both update commands apply the machine's current selection, including any other pending guest or kernel changes.
 
-### Older machines without a pristine kernel
+### Machines without a pristine kernel
 
-A machine with no pristine kernel in `FirmwareOriginals` needs `fw prepare` and `fw patch` with the new bundle first, so the fallback restore tree contains the updated kernel. Then run `cfw update-kernel`. Do not run `restore`.
+An older machine, or one imported from an archive made without `--include-ipsw`, can have no pristine kernel in `FirmwareOriginals`. It needs `fw prepare` and `fw patch` with the new bundle first, which keep one. Then run `cfw update-kernel`. Do not run `restore`.
 
 ## Reset the host cache
 

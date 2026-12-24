@@ -376,6 +376,26 @@ struct BundleTransferTests {
         }
     }
 
+    /// They hold the private keys the machine trusts, and the archive may go to
+    /// somebody else.
+    @Test func `export leaves pair records behind`() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lib = VPhoneLibrary(root: root)
+        let b = try makeBundle("orig", in: lib)
+        let records = b.url.appendingPathComponent("PairRecords")
+        try FileManager.default.createDirectory(at: records, withIntermediateDirectories: false)
+        try Data([6]).write(to: records.appendingPathComponent("0000FE01AA.plist"))
+
+        for includeIPSW in [false, true] {
+            let archive = root.appendingPathComponent("orig-\(includeIPSW).tgz")
+            try VPhoneBundleTransfer.export(bundleNamed: "orig", to: archive, includeIPSW: includeIPSW, in: lib)
+            let members = try VPhoneArchiveReader.entries(of: archive).map(\.path)
+            #expect(!members.contains { $0.contains("PairRecords") })
+            #expect(members.contains("orig/Disk.img"))
+        }
+    }
+
     /// A machine prepared while IPSWs were cached inside it still carries them.
     /// They are a cache, so they stay out even with `--include-ipsw`, which is
     /// about the restore tree; so do staging directories left by a failed detach.
@@ -425,6 +445,33 @@ struct BundleTransferTests {
                 in: VPhoneLibrary(root: root.appendingPathComponent("library")),
             )
         }
+    }
+
+    /// Its disk is not in the folder, and an archive that names a server must
+    /// not make this Mac attach it.
+    @Test func `a machine on a remote disk is neither exported nor imported`() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = VPhoneLibrary(root: root.appendingPathComponent("library"))
+        let bundle = try makeBundle("remote", in: library)
+        let config = try #require(NSMutableDictionary(contentsOf: bundle.configURL))
+        config["diskImage"] = "nbd://192.0.2.10/vm-1"
+        config["remoteDisk"] = ["reconnectTimeoutSeconds": 60]
+        config["nvramStorage"] = "MachineState/nvram.bin"
+        config["sepStorage"] = "MachineState/SEPStorage"
+        #expect(config.write(to: bundle.configURL, atomically: true))
+
+        let archive = root.appendingPathComponent("remote.tzst")
+        #expect(throws: VPhoneRemoteDiskError.self) {
+            try VPhoneBundleTransfer.export(bundleNamed: "remote", to: archive, includeIPSW: false, in: library)
+        }
+        #expect(!FileManager.default.fileExists(atPath: archive.path))
+
+        try VPhoneArchiveWriter.create(archive: archive, from: bundle.url, topLevel: "remote", compression: .gzip(level: 1))
+        #expect(throws: VPhoneBundleTransferError.self) {
+            try VPhoneBundleTransfer.importArchive(from: archive, name: "copy", in: library)
+        }
+        #expect(!FileManager.default.fileExists(atPath: library.url(forName: "copy").path))
     }
 
     @Test func `import rejects invalid manifest without reserving name`() throws {

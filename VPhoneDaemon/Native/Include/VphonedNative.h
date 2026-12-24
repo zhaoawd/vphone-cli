@@ -123,9 +123,14 @@ char * _Null_unspecified vp_benchmark_copy_json(const char * _Null_unspecified p
 /// safe to call more than once; returns false (injection then stays a no-op)
 /// on bases that do not expose the private symbols.
 bool vp_hid_load(void);
-/// Register a HID touchscreen on an iPhone or iPad guest that has none, the
-/// route backboardd needs for injected touches (vphoned_touchscreen.m).
+/// Register a HID touchscreen on a guest that has none, the route backboardd
+/// needs for injected touches (vphoned_touchscreen.m). The caller decides which
+/// guests get one: `GuestRuntimePlatform.registersTouchscreen`.
 void vp_touchscreen_start(void);
+/// Give the guest a HID keyboard fed by the VirtIO keyboard, which iOS runs no
+/// event driver on, from the first key typed (vphoned_keyboard.m). Logs one
+/// line, whatever the outcome.
+void vp_keyboard_start(void);
 /// Register the opt-in iOS 16 lab's missing main touchscreen service.
 void vp_ios16_touchscreen_start(void);
 /// Maintain the explicitly selected fresh ephemeral lab's UI-only lease.
@@ -267,9 +272,10 @@ BOOL vp_gyro_set(double x, double y, double z, bool enabled);
 NSDictionary * _Nonnull vp_accelerometer_get(void);
 BOOL vp_accelerometer_set_orientation(NSString * _Nonnull spec);
 /// The virtual hinge HID provider behind display.posture: the fold angle
-/// (degrees, closed 0) and whether the provider in backboardd is enumerated
-/// and current.
-NSDictionary * _Nonnull vp_hinge_get(void);
+/// (degrees, closed 0) and the device orientation it stores (1 portrait … 6
+/// face down, 0 before any), whether they were ever stored, and whether the
+/// provider in backboardd is enumerated and current.
+NSDictionary<NSString *, id> * _Nonnull vp_hinge_get(void);
 /// On an iPhone Duo, hand every control Xcode's DeviceHub sends (a decoded
 /// dictionary with `source`, `type` and `value`) to `handler`, on a serial
 /// queue of its own. False on any other device or without the HID API.

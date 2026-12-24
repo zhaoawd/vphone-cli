@@ -34,8 +34,8 @@ static uint32_t        g_ro_seg_cnt = 0U;
 
 bool vphone_hv_boot_handle_ro_write_fault(uint64_t ipa);
 
-static bool prefill_shm_page(int shm_fd, const void *src, uint64_t ram_off) {
-    void *alias = mmap(NULL, VPHONE_PAGE_SZ, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, (off_t)ram_off);
+static bool prefill_shm_page(const void *src, uint64_t ram_off) {
+    void *alias = vphone_hv_ram_map(NULL, VPHONE_PAGE_SZ, ram_off);
     if (alias == MAP_FAILED) return false;
     memcpy(alias, src, VPHONE_PAGE_SZ);
     __asm__ volatile("dsb ishst" ::: "memory");
@@ -98,10 +98,7 @@ static bool map_cached_ro_fd(int fd, uint64_t gpa, uint64_t len) {
     void *m = mmap(vphone_hv_g_ram + ram_off, (size_t)len, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE, fd, 0);
     if (m == MAP_FAILED) {
         free(promoted);
-        if (vphone_hv_g_ram_fd >= 0) {
-            (void)mmap(vphone_hv_g_ram + ram_off, (size_t)len, PROT_READ | PROT_WRITE,
-                       MAP_FIXED | MAP_SHARED, vphone_hv_g_ram_fd, (off_t)ram_off);
-        }
+        (void)vphone_hv_ram_map(vphone_hv_g_ram + ram_off, (size_t)len, ram_off);
         return false;
     }
     sys_icache_invalidate(vphone_hv_g_ram + ram_off, (size_t)len);
@@ -264,13 +261,12 @@ bool vphone_hv_boot_map_dram(void) {
 }
 
 static bool promote_ro_page_locked(ro_cache_seg_t *seg, size_t pidx, uint16_t init_mask) {
-    if (vphone_hv_g_ram_fd < 0) return false;
     uint64_t db = vphone_hv_g_dram_base;
     size_t npages = (size_t)(seg->len / VPHONE_PAGE_SZ);
     uint64_t pa = seg->gpa + (uint64_t)pidx * VPHONE_PAGE_SZ;
     uint64_t ram_off = pa - db;
 
-    if (!prefill_shm_page(vphone_hv_g_ram_fd, vphone_hv_g_ram + ram_off, ram_off)) {
+    if (!prefill_shm_page(vphone_hv_g_ram + ram_off, ram_off)) {
         return false;
     }
 
@@ -288,9 +284,7 @@ static bool promote_ro_page_locked(ro_cache_seg_t *seg, size_t pidx, uint16_t in
         vphone_hv_vcpu_resume_peers_after_remap();
         return false;
     }
-    void *m = mmap(vphone_hv_g_ram + ram_off, VPHONE_PAGE_SZ,
-                   PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED,
-                   vphone_hv_g_ram_fd, (off_t)ram_off);
+    void *m = vphone_hv_ram_map(vphone_hv_g_ram + ram_off, VPHONE_PAGE_SZ, ram_off);
     if (m == MAP_FAILED) {
         if (seg->stage2_mapped) {
             (void)hv_vm_map(vphone_hv_g_ram + (r_start - db), r_start, r_end - r_start,
@@ -406,6 +400,7 @@ static void rewrite_gxf_insns(uint8_t *buf, size_t len, uint32_t flags) {
                  (w & 0xffffffe0U) == 0xd51002e0U || (w & 0xffffffe0U) == 0xd51003e0U ||
                  (vphone_hv_g_has_afsr0 && (w & 0xffffffe0U) == 0xd5185100U) ||
                  (!vphone_hv_g_has_afsr0 && vphone_hv_g_has_mdccint && (w & 0xffffffe0U) == 0xd5100200U) ||
+                 (vphone_hv_afsr1_backs_aspsr() && (w & 0xffffffe0U) == 0xd5185120U) ||
                  (vphone_hv_g_has_amair && (w & 0xffffffe0U) == 0xd518a300U) ||
                  (w & 0xffffffe0U) == 0xd518d020U ||
                  (vphone_hv_g_has_scxtnum0 && (w & 0xffffffe0U) == 0xd51bd0e0U) ||
@@ -421,8 +416,10 @@ static void rewrite_gxf_insns(uint8_t *buf, size_t len, uint32_t flags) {
             else if (vphone_hv_g_has_afsr0 && key == 0xd51efa80U) nw = 0xd5185100U | rt; /* MSR ASPSR_GL1  -> AFSR0_EL1 */
             else if (vphone_hv_g_has_mdccint && key == 0xd53efa80U) nw = 0xd5300200U | rt; /* MRS ASPSR_GL1 -> MDCCINT_EL1 */
             else if (vphone_hv_g_has_mdccint && key == 0xd51efa80U) nw = 0xd5100200U | rt; /* MSR ASPSR_GL1 -> MDCCINT_EL1 */
+            else if (vphone_hv_amair_backs_aspsr() && key == 0xd53efa80U) nw = 0xd538a300U | rt; /* MRS ASPSR_GL1 -> AMAIR_EL1 (M2 zero-exit) */
+            else if (vphone_hv_amair_backs_aspsr() && key == 0xd51efa80U) nw = 0xd518a300U | rt; /* MSR ASPSR_GL1 -> AMAIR_EL1 (M2 zero-exit) */
             else if ((vphone_hv_g_has_csv2_2 || vphone_hv_g_has_scxtnum0) && key == 0xd53ef1a0U) nw = 0xd53bd0e0U | rt; /* MRS SPRR_PERM_EL0 -> SCXTNUM_EL0 */
-            else if (vphone_hv_g_has_amair && key == 0xd53ef1c0U) nw = 0xd538a300U | rt; /* MRS SPRR_PERM_EL1 -> AMAIR_EL1 */
+            else if (vphone_hv_amair_backs_sprr1() && key == 0xd53ef1c0U) nw = 0xd538a300U | rt; /* MRS SPRR_PERM_EL1 -> AMAIR_EL1 */
             else if (vphone_hv_scxt1_backs_sprr1() && key == 0xd53ef1c0U) nw = 0xd538d0e0U | rt; /* MRS SPRR_PERM_EL1 -> SCXTNUM_EL1 */
             else if (key == 0xd53cf080U) nw = 0xd2800220U | rt; /* MRS S3_4_c15_c0_4 -> MOVZ Xt, #0x11 */
             else if (key == 0xd51cf080U) nw = 0xd503201fU;      /* MSR S3_4_c15_c0_4 -> NOP */
@@ -618,11 +615,43 @@ static int find_dead_scratch_gpr(const uint8_t *buf, size_t sz, size_t off, uint
     return -1;
 }
 
+enum {
+    FAST_SITE_MEM_LDR          = 0U,
+    FAST_SITE_MSR_ELIDE        = 1U,
+    FAST_SITE_SCTLR_LEAF       = 2U,
+    FAST_SITE_ASPSR_FUSED_CLR  = 3U,
+    FAST_SITE_ASPSR_WR_ZERO    = 4U,
+    FAST_SITE_ASPSR_WR_SCRATCH = 5U,
+    FAST_SITE_ASPSR_RD         = 6U,
+    FAST_SITE_GXF_STATUS_RD    = 7U,
+};
+
+static inline bool is_mov_zero_gpr(uint32_t w, uint32_t rt) {
+    return w == (0xd2800000U | rt) || /* movz Xt, #0 */
+           w == (0x52800000U | rt) || /* movz Wt, #0 */
+           w == (0xaa1f03e0U | rt);   /* mov  Xt, xzr */
+}
+
+static inline size_t sptm_site_stub_words(uint32_t kind) {
+    switch (kind) {
+    case FAST_SITE_MSR_ELIDE:        return 10U;
+    case FAST_SITE_SCTLR_LEAF:       return 9U;
+    case FAST_SITE_MEM_LDR:          return 6U;
+    case FAST_SITE_ASPSR_FUSED_CLR:  return 5U;
+    case FAST_SITE_ASPSR_WR_ZERO:    return 5U;
+    case FAST_SITE_ASPSR_WR_SCRATCH: return 4U;
+    case FAST_SITE_ASPSR_RD:         return 3U;
+    case FAST_SITE_GXF_STATUS_RD:    return 3U;
+    default:                         return 0U;
+    }
+}
+
 typedef struct {
     size_t   off;
     uint32_t rt;
     uint32_t scratch;
     uint32_t field_off;
+    uint32_t kind;
 } fast_mrs_site_t;
 
 static bool find_zero_cave_backward(const uint8_t *buf, size_t sz, size_t min_off, size_t need_bytes, size_t align, size_t *out_off) {
@@ -686,45 +715,123 @@ static void patch_images_in_buffers(
         &vctx->hooks
     );
 
-    /* Pre-scan hot MRS sites before rewrite_gxf_insns replaces them with HVC traps. */
-    fast_mrs_site_t kc_sites[64];
+    /* Pre-scan hot MRS/MSR sites before rewrite_gxf_insns replaces them with HVC traps. */
+    fast_mrs_site_t kc_sites[128];
     uint32_t kc_site_cnt = 0U;
+    bool want_sprr1 = !vphone_hv_amair_backs_sprr1() && !vphone_hv_scxt1_backs_sprr1();
     if (has_kc_rx && kc_rx_pa != 0ULL && kc_rx_pa != ~0ULL) {
         bool want_sprr0 = !(vphone_hv_g_has_csv2_2 || vphone_hv_g_has_scxtnum0);
         bool want_ttbr0 = !vphone_hv_scxt1_backs_ttbr0();
-        for (size_t o = 0; o + 4U <= (size_t)kc_rx_sz && kc_site_cnt < 64U; o += 4U) {
+        for (size_t o = 0; o + 4U <= (size_t)kc_rx_sz && kc_site_cnt < 128U; o += 4U) {
             uint32_t w = 0U; memcpy(&w, krx + o, 4);
             uint32_t key = w & ~0x1fU, rt = w & 0x1fU;
             uint32_t foff = UINT32_MAX;
             if (key == 0xd53ef300U) foff = 0x18U;                      /* MRS Xt, S3_6_c15_c3_0 */
             else if (want_sprr0 && key == 0xd53ef1a0U) foff = 0x00U;   /* MRS Xt, SPRR_PERM_EL0 */
+            else if (want_sprr1 && key == 0xd53ef1c0U) foff = 0x20U;   /* MRS Xt, SPRR_PERM_EL1 */
             else if (want_ttbr0 && key == 0xd5382000U) foff = 0x10U;   /* MRS Xt, TTBR0_EL1 */
             if (foff == UINT32_MAX || rt >= 31U) continue;
             int sc = find_dead_scratch_gpr(krx, (size_t)kc_rx_sz, o, rt);
             if (sc >= 0) {
-                kc_sites[kc_site_cnt++] = (fast_mrs_site_t){ .off = o, .rt = rt, .scratch = (uint32_t)sc, .field_off = foff };
+                kc_sites[kc_site_cnt++] = (fast_mrs_site_t){ .off = o, .rt = rt, .scratch = (uint32_t)sc, .field_off = foff, .kind = FAST_SITE_MEM_LDR };
             }
         }
     }
 
-    fast_mrs_site_t sptm_sites[16];
+    fast_mrs_site_t sptm_sites[256];
     uint32_t sptm_site_cnt = 0U;
     if (has_sptm_rx && sptm_rx_pa != 0ULL && sptm_rx_pa != ~0ULL) {
         bool want_sprr0 = !(vphone_hv_g_has_csv2_2 || vphone_hv_g_has_scxtnum0);
         bool want_ttbr0 = !vphone_hv_scxt1_backs_ttbr0();
-        for (size_t o = 4U; o + 8U <= (size_t)sptm_rx_sz && sptm_site_cnt < 16U; o += 4U) {
-            uint32_t pw = 0U, w = 0U, nw = 0U;
-            memcpy(&pw, srx + o - 4U, 4);
-            memcpy(&w,  srx + o, 4);
-            memcpy(&nw, srx + o + 4U, 4);
-            /* Exact C-callable leaf getter: BTI C; MRS X0, <reg>; RET */
-            if (pw != 0xd503245fU || nw != 0xd65f03c0U || (w & 0x1fU) != 0U) continue;
-            uint32_t key = w & ~0x1fU, foff = UINT32_MAX;
-            if (key == 0xd53ef300U) foff = 0x18U;
-            else if (want_sprr0 && key == 0xd53ef1a0U) foff = 0x00U;
-            else if (want_ttbr0 && key == 0xd5382000U) foff = 0x10U;
-            if (foff != UINT32_MAX) {
-                sptm_sites[sptm_site_cnt++] = (fast_mrs_site_t){ .off = o, .rt = 0U, .scratch = 1U, .field_off = foff };
+        bool want_afsr1_aspsr = vphone_hv_afsr1_backs_aspsr();
+        /* Pass 1: high-priority C-callable leaf getters/setters and ASPSR_GL1 sites. */
+        for (size_t o = 0U; o + 4U <= (size_t)sptm_rx_sz && sptm_site_cnt < 256U; o += 4U) {
+            uint32_t w = 0U;
+            memcpy(&w, srx + o, 4);
+            uint32_t key = w & ~0x1fU, rt = w & 0x1fU;
+
+            if (o >= 4U && o + 8U <= (size_t)sptm_rx_sz && rt == 0U) {
+                uint32_t pw = 0U, nw = 0U;
+                memcpy(&pw, srx + o - 4U, 4);
+                memcpy(&nw, srx + o + 4U, 4);
+                /* Exact C-callable leaf getter/setter: BTI C; MRS/MSR X0, <reg>; RET */
+                if (pw == 0xd503245fU && nw == 0xd65f03c0U) {
+                    if (key == 0xd51ef300U) {
+                        /* Elide redundant MSR S3_6_c15_c3_0, X0 traps against sptm_fast_state[cpu].s3_c15_c3_0
+                         * without touching guest watchpoint slots (DBGWVR0/1_EL1) or truncating 64-bit values. */
+                        sptm_sites[sptm_site_cnt++] = (fast_mrs_site_t){
+                            .off = o, .rt = 0U, .scratch = 1U, .field_off = 0x18U, .kind = FAST_SITE_MSR_ELIDE
+                        };
+                        continue;
+                    }
+                    if (key == 0xd5381000U) {
+                        /* Zero-exit live-hardware MRS X0, SCTLR_EL1 leaf getter with synthetic PAC/TSCXT masking. */
+                        sptm_sites[sptm_site_cnt++] = (fast_mrs_site_t){
+                            .off = o, .rt = 0U, .scratch = 1U, .field_off = 0x28U, .kind = FAST_SITE_SCTLR_LEAF
+                        };
+                        continue;
+                    }
+                    uint32_t foff = UINT32_MAX;
+                    if (key == 0xd53ef300U) foff = 0x18U;
+                    else if (want_sprr0 && key == 0xd53ef1a0U) foff = 0x00U;
+                    else if (want_sprr1 && key == 0xd53ef1c0U) foff = 0x20U;
+                    else if (want_ttbr0 && key == 0xd5382000U) foff = 0x10U;
+                    if (foff != UINT32_MAX) {
+                        sptm_sites[sptm_site_cnt++] = (fast_mrs_site_t){ .off = o, .rt = 0U, .scratch = 1U, .field_off = foff, .kind = FAST_SITE_MEM_LDR };
+                        continue;
+                    }
+                }
+            }
+
+            if (want_afsr1_aspsr && rt < 31U) {
+                if (key == 0xd53efa80U) {
+                    /* Check for fused triplet: MRS Xt, ASPSR_GL1; AND Xt, Xt, #~0x3; MSR ASPSR_GL1, Xt */
+                    if (o + 12U <= (size_t)sptm_rx_sz) {
+                        uint32_t w1 = 0U, w2 = 0U;
+                        memcpy(&w1, srx + o + 4U, 4);
+                        memcpy(&w2, srx + o + 8U, 4);
+                        if (w1 == (0x927ff800U | (rt << 5) | rt) && w2 == (0xd51efa80U | rt)) {
+                            sptm_sites[sptm_site_cnt++] = (fast_mrs_site_t){
+                                .off = o, .rt = rt, .scratch = rt, .field_off = 0U, .kind = FAST_SITE_ASPSR_FUSED_CLR
+                            };
+                            o += 8U;
+                            continue;
+                        }
+                    }
+                    sptm_sites[sptm_site_cnt++] = (fast_mrs_site_t){
+                        .off = o, .rt = rt, .scratch = rt, .field_off = 0U, .kind = FAST_SITE_ASPSR_RD
+                    };
+                    continue;
+                }
+                if (key == 0xd51efa80U) {
+                    uint32_t pw = 0U;
+                    if (o >= 4U) memcpy(&pw, srx + o - 4U, 4);
+                    if (o >= 4U && is_mov_zero_gpr(pw, rt)) {
+                        sptm_sites[sptm_site_cnt++] = (fast_mrs_site_t){
+                            .off = o, .rt = rt, .scratch = rt, .field_off = 0U, .kind = FAST_SITE_ASPSR_WR_ZERO
+                        };
+                    } else {
+                        int sc = find_dead_scratch_gpr(srx, (size_t)sptm_rx_sz, o, rt);
+                        if (sc >= 0) {
+                            sptm_sites[sptm_site_cnt++] = (fast_mrs_site_t){
+                                .off = o, .rt = rt, .scratch = (uint32_t)sc, .field_off = 0U, .kind = FAST_SITE_ASPSR_WR_SCRATCH
+                            };
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+        /* Pass 2: mask MRS Xt, GXF_STATUS to exact bit 0 when AFSR1_EL1 packs ASPSR_GL1 in bits [24:1]. */
+        if (want_afsr1_aspsr) {
+            for (size_t o = 0U; o + 4U <= (size_t)sptm_rx_sz && sptm_site_cnt < 256U; o += 4U) {
+                uint32_t w = 0U;
+                memcpy(&w, srx + o, 4);
+                if ((w & ~0x1fU) == 0xd53ef800U && (w & 0x1fU) < 31U) {
+                    sptm_sites[sptm_site_cnt++] = (fast_mrs_site_t){
+                        .off = o, .rt = w & 0x1fU, .scratch = w & 0x1fU, .field_off = 0U, .kind = FAST_SITE_GXF_STATUS_RD
+                    };
+                }
             }
         }
     }
@@ -837,8 +944,8 @@ static void patch_images_in_buffers(
     }
     if (has_sptm_rx && sptm_rx_sz >= 0x80ULL) {
         for (size_t o = (size_t)sptm_rx_sz - 0x80; o >= (size_t)sptm_rx_sz / 2; o -= 16) {
-            static const uint8_t z[120] = {0};
-            static const uint32_t stub[30] = {
+            static const uint8_t z[VPHONE_TLBI_STUB_SZ] = {0};
+            static const uint32_t stub[VPHONE_TLBI_STUB_SZ / 4U] = {
                 /* +0:   TLBI VMALLE1     */ 0xd5033a9fU, 0xd508871fU, 0xd503379fU, 0xd5033fdfU, 0xd40a0ae2U,
                 /* +20:  TLBI VAE1, X0    */ 0xd5033a9fU, 0xd5088720U, 0xd503379fU, 0xd5033fdfU, 0xd40a0ae2U,
                 /* +40:  TLBI ASIDE1, X0  */ 0xd5033a9fU, 0xd5088740U, 0xd503379fU, 0xd5033fdfU, 0xd40a0ae2U,
@@ -861,127 +968,301 @@ static void patch_images_in_buffers(
                               vctx->hooks.el0_ec0_hook_va >= vctx->kc_rx_va &&
                               vctx->hooks.ml_sign_state_va >= vctx->kc_rx_va &&
                               vctx->hooks.el0_ec0_ret_va >= vctx->kc_rx_va;
-        size_t stub_bytes = ((size_t)kc_site_cnt * 6U + (want_el0_tramp ? 40U : 0U)) * 4U;
-        stub_bytes = (stub_bytes + 31U) & ~(size_t)31U;
-        size_t cave_bytes = stub_bytes + VPHONE_FAST_STATE_SZ;
-        size_t cave_off = 0U;
-        if ((kc_site_cnt > 0U || want_el0_tramp) &&
-            find_zero_cave_backward(krx, (size_t)kc_rx_sz, (size_t)kc_rx_sz / 2U, cave_bytes, 32U, &cave_off)) {
-            size_t tbl_off = cave_off + stub_bytes;
-            size_t cur = cave_off;
-            bool any_used = false;
-            for (uint32_t i = 0; i < kc_site_cnt; i++) {
-                const fast_mrs_site_t *s = &kc_sites[i];
-                int64_t rel_to_stub = ((int64_t)cur - (int64_t)s->off) / 4;
-                int64_t rel_back    = ((int64_t)(s->off + 4U) - (int64_t)(cur + 20U)) / 4;
-                int64_t adr_delta   = (int64_t)tbl_off - (int64_t)(cur + 8U);
-                if (rel_to_stub < -(1LL << 25) || rel_to_stub >= (1LL << 25) ||
-                    rel_back    < -(1LL << 25) || rel_back    >= (1LL << 25) ||
-                    adr_delta   < -(1LL << 20) || adr_delta   >= (1LL << 20)) continue;
-                uint32_t stub[6] = {
-                    enc_mrs_mpidr(s->scratch),
-                    enc_and_imm_0x3f(s->scratch, s->scratch),
-                    enc_adr(s->rt, adr_delta),
-                    enc_add_lsl(s->rt, s->rt, s->scratch, 5U),
-                    enc_ldr_u64(s->rt, s->rt, s->field_off),
-                    enc_b(rel_back),
-                };
-                uint32_t br = enc_b(rel_to_stub);
-                memcpy(krx + cur, stub, sizeof(stub));
-                memcpy(krx + s->off, &br, 4);
-                cur += sizeof(stub);
-                any_used = true;
+        if (kc_site_cnt > 0U || want_el0_tramp) {
+            uint32_t use_kc_cnt = kc_site_cnt;
+            size_t stub_bytes = 0U, cave_bytes = 0U, cave_off = 0U;
+            bool cave_found = false;
+            for (;;) {
+                stub_bytes = (((size_t)use_kc_cnt * 6U + (want_el0_tramp ? 40U : 0U)) * 4U + 31U) & ~(size_t)31U;
+                cave_bytes = stub_bytes + VPHONE_FAST_STATE_SZ;
+                if (find_zero_cave_backward(krx, (size_t)kc_rx_sz, (size_t)kc_rx_sz / 2U, cave_bytes, 32U, &cave_off)) {
+                    cave_found = true;
+                    break;
+                }
+                if (use_kc_cnt == 0U) break;
+                use_kc_cnt /= 2U;
+                if (use_kc_cnt == 0U && !want_el0_tramp) break;
             }
-            if (want_el0_tramp) {
-                size_t hoff = (size_t)(vctx->hooks.el0_ec0_hook_va - vctx->kc_rx_va);
-                size_t soff = (size_t)(vctx->hooks.ml_sign_state_va - vctx->kc_rx_va);
-                size_t roff = (size_t)(vctx->hooks.el0_ec0_ret_va - vctx->kc_rx_va);
-                if (hoff + 4U <= (size_t)kc_rx_sz && soff < (size_t)kc_rx_sz && roff < (size_t)kc_rx_sz) {
-                    size_t toff = cur;
-                    uint32_t tr[40];
-                    uint32_t n = 0U;
-                    tr[n++] = enc_ldr_u64(9U, 19U, 0x108U);             /* ldr x9, [x19, #0x108] */
-                    uint32_t i_tb0 = n++;                               /* tbnz x9, #0, slow_hvc */
-                    uint32_t i_tb1 = n++;                               /* tbnz x9, #1, slow_hvc */
-                    tr[n++] = enc_movz_64(10U, 0x8000U, 1U);            /* movz x10, #0x8000, lsl #16 */
-                    tr[n++] = enc_movk_64(10U, 0x0001U, 2U);            /* movk x10, #1, lsl #32 -> 0x180000000 */
-                    tr[n++] = 0xcb0a012bU;                              /* sub x11, x9, x10 */
-                    tr[n++] = 0xeb0a017fU;                              /* cmp x11, x10 (len 0x180000000) */
-                    uint32_t i_bhs = n++;                               /* b.hs slow_hvc */
-                    tr[n++] = 0xd5087849U;                              /* at s1e0r, x9 */
-                    tr[n++] = 0xd5033fdfU;                              /* isb */
-                    tr[n++] = 0xd538740bU;                              /* mrs x11, par_el1 */
-                    uint32_t i_par = n++;                               /* tbnz x11, #0, slow_hvc */
-                    tr[n++] = 0xb840092aU;                              /* ldtr w10, [x9] */
-                    tr[n++] = enc_movz_32(12U, 0xf78dU, 0U);            /* movz w12, #0xf78d */
-                    tr[n++] = enc_movk_32(12U, 0x06a9U, 1U);            /* movk w12, #0x06a9, lsl #16 (0xd53ef1a0>>5) */
-                    tr[n++] = 0x6b4a159fU;                              /* cmp w12, w10, lsr #5 */
-                    uint32_t i_bne = n++;                               /* b.ne slow_hvc */
-                    tr[n++] = enc_mrs_mpidr(11U);                       /* mrs x11, mpidr_el1 */
-                    tr[n++] = enc_and_imm_0x3f(11U, 11U);               /* and x11, x11, #0x3f */
-                    uint32_t i_adr = n++;                               /* adr x12, kc_fast_state */
-                    tr[n++] = enc_add_lsl(12U, 12U, 11U, 5U);           /* add x12, x12, x11, lsl #5 */
-                    tr[n++] = enc_ldr_u64(12U, 12U, 8U);                /* ldr x12, [x12, #8] (normal_sprr0) */
-                    tr[n++] = enc_and_imm_0x1f(11U, 10U);               /* and x11, x10, #0x1f (rt) */
-                    tr[n++] = enc_cmp_imm64(11U, 31U);                  /* cmp x11, #31 */
-                    tr[n++] = enc_bcond(0x2U, 3);                       /* b.hs skip_rt */
-                    tr[n++] = enc_add_lsl(11U, 19U, 11U, 3U);           /* add x11, x19, x11, lsl #3 */
-                    tr[n++] = enc_str_u64(12U, 11U, 8U);                /* str x12, [x11, #8] */
-                    tr[n++] = enc_add_imm64(1U, 9U, 4U);                /* add x1, x9, #4 */
-                    tr[n++] = enc_str_u64(1U, 19U, 0x108U);             /* str x1, [x19, #0x108] */
-                    tr[n++] = 0xaa1303e0U;                              /* mov x0, x19 */
-                    tr[n++] = enc_ldr_u32(2U, 19U, 0x110U);             /* ldr w2, [x19, #0x110] */
-                    tr[n++] = enc_ldr_u64(3U, 19U, 0xf8U);              /* ldr x3, [x19, #0xf8] */
-                    tr[n++] = enc_ldr_u64(4U, 19U, 0x88U);              /* ldr x4, [x19, #0x88] */
-                    tr[n++] = enc_ldr_u64(5U, 19U, 0x90U);              /* ldr x5, [x19, #0x90] */
-                    uint32_t i_bl_sign = n++;                           /* bl ml_sign_state_va */
-                    uint32_t i_b_ret   = n++;                           /* b el0_ec0_ret_va */
-                    uint32_t i_slow    = n;
-                    tr[n++] = 0xd40a0b02U;                              /* hvc #0x5058 */
-                    uint32_t i_b_after = n++;                           /* b (el0_ec0_hook_va + 4) */
+            if (!cave_found) {
+                fprintf(stderr, "[VMM] WARN: no free space in kc_rx for fast-state cave (%zu bytes)\n", cave_bytes);
+            } else {
+                if (use_kc_cnt < kc_site_cnt) {
+                    fprintf(stderr, "[VMM] WARN: kc_rx fast-state cave reduced to %u/%u MRS stubs\n",
+                            use_kc_cnt, kc_site_cnt);
+                }
+                size_t tbl_off = cave_off + stub_bytes;
+                size_t cur = cave_off;
+                bool any_used = false;
+                for (uint32_t i = 0; i < use_kc_cnt; i++) {
+                    const fast_mrs_site_t *s = &kc_sites[i];
+                    int64_t rel_to_stub = ((int64_t)cur - (int64_t)s->off) / 4;
+                    int64_t rel_back    = ((int64_t)(s->off + 4U) - (int64_t)(cur + 20U)) / 4;
+                    int64_t adr_delta   = (int64_t)tbl_off - (int64_t)(cur + 8U);
+                    if (rel_to_stub < -(1LL << 25) || rel_to_stub >= (1LL << 25) ||
+                        rel_back    < -(1LL << 25) || rel_back    >= (1LL << 25) ||
+                        adr_delta   < -(1LL << 20) || adr_delta   >= (1LL << 20)) continue;
+                    uint32_t stub[6] = {
+                        enc_mrs_mpidr(s->scratch),
+                        enc_and_imm_0x3f(s->scratch, s->scratch),
+                        enc_adr(s->rt, adr_delta),
+                        enc_add_lsl(s->rt, s->rt, s->scratch, 6U),
+                        enc_ldr_u64(s->rt, s->rt, s->field_off),
+                        enc_b(rel_back),
+                    };
+                    uint32_t br = enc_b(rel_to_stub);
+                    memcpy(krx + cur, stub, sizeof(stub));
+                    memcpy(krx + s->off, &br, 4);
+                    cur += sizeof(stub);
+                    any_used = true;
+                }
+                if (want_el0_tramp) {
+                    size_t hoff = (size_t)(vctx->hooks.el0_ec0_hook_va - vctx->kc_rx_va);
+                    size_t soff = (size_t)(vctx->hooks.ml_sign_state_va - vctx->kc_rx_va);
+                    size_t roff = (size_t)(vctx->hooks.el0_ec0_ret_va - vctx->kc_rx_va);
+                    if (hoff + 4U <= (size_t)kc_rx_sz && soff < (size_t)kc_rx_sz && roff < (size_t)kc_rx_sz) {
+                        size_t toff = cur;
+                        uint32_t tr[40];
+                        uint32_t n = 0U;
+                        tr[n++] = enc_ldr_u64(9U, 19U, 0x108U);             /* ldr x9, [x19, #0x108] */
+                        uint32_t i_tb0 = n++;                               /* tbnz x9, #0, slow_hvc */
+                        uint32_t i_tb1 = n++;                               /* tbnz x9, #1, slow_hvc */
+                        tr[n++] = enc_movz_64(10U, 0x8000U, 1U);            /* movz x10, #0x8000, lsl #16 */
+                        tr[n++] = enc_movk_64(10U, 0x0001U, 2U);            /* movk x10, #1, lsl #32 -> 0x180000000 */
+                        tr[n++] = 0xcb0a012bU;                              /* sub x11, x9, x10 */
+                        tr[n++] = 0xeb0a017fU;                              /* cmp x11, x10 (len 0x180000000) */
+                        uint32_t i_bhs = n++;                               /* b.hs slow_hvc */
+                        tr[n++] = 0xd5087849U;                              /* at s1e0r, x9 */
+                        tr[n++] = 0xd5033fdfU;                              /* isb */
+                        tr[n++] = 0xd538740bU;                              /* mrs x11, par_el1 */
+                        uint32_t i_par = n++;                               /* tbnz x11, #0, slow_hvc */
+                        tr[n++] = 0xb840092aU;                              /* ldtr w10, [x9] */
+                        tr[n++] = enc_movz_32(12U, 0xf78dU, 0U);            /* movz w12, #0xf78d */
+                        tr[n++] = enc_movk_32(12U, 0x06a9U, 1U);            /* movk w12, #0x06a9, lsl #16 (0xd53ef1a0>>5) */
+                        tr[n++] = 0x6b4a159fU;                              /* cmp w12, w10, lsr #5 */
+                        uint32_t i_bne = n++;                               /* b.ne slow_hvc */
+                        tr[n++] = enc_mrs_mpidr(11U);                       /* mrs x11, mpidr_el1 */
+                        tr[n++] = enc_and_imm_0x3f(11U, 11U);               /* and x11, x11, #0x3f */
+                        uint32_t i_adr = n++;                               /* adr x12, kc_fast_state */
+                        tr[n++] = enc_add_lsl(12U, 12U, 11U, 6U);           /* add x12, x12, x11, lsl #6 */
+                        tr[n++] = enc_ldr_u64(12U, 12U, 8U);                /* ldr x12, [x12, #8] (normal_sprr0) */
+                        tr[n++] = enc_and_imm_0x1f(11U, 10U);               /* and x11, x10, #0x1f (rt) */
+                        tr[n++] = enc_cmp_imm64(11U, 31U);                  /* cmp x11, #31 */
+                        tr[n++] = enc_bcond(0x2U, 3);                       /* b.hs skip_rt */
+                        tr[n++] = enc_add_lsl(11U, 19U, 11U, 3U);           /* add x11, x19, x11, lsl #3 */
+                        tr[n++] = enc_str_u64(12U, 11U, 8U);                /* str x12, [x11, #8] */
+                        tr[n++] = enc_add_imm64(1U, 9U, 4U);                /* add x1, x9, #4 */
+                        tr[n++] = enc_str_u64(1U, 19U, 0x108U);             /* str x1, [x19, #0x108] */
+                        tr[n++] = 0xaa1303e0U;                              /* mov x0, x19 */
+                        tr[n++] = enc_ldr_u32(2U, 19U, 0x110U);             /* ldr w2, [x19, #0x110] */
+                        tr[n++] = enc_ldr_u64(3U, 19U, 0xf8U);              /* ldr x3, [x19, #0xf8] */
+                        tr[n++] = enc_ldr_u64(4U, 19U, 0x88U);              /* ldr x4, [x19, #0x88] */
+                        tr[n++] = enc_ldr_u64(5U, 19U, 0x90U);              /* ldr x5, [x19, #0x90] */
+                        uint32_t i_bl_sign = n++;                           /* bl ml_sign_state_va */
+                        uint32_t i_b_ret   = n++;                           /* b el0_ec0_ret_va */
+                        uint32_t i_slow    = n;
+                        tr[n++] = 0xd40a0b02U;                              /* hvc #0x5058 */
+                        uint32_t i_b_after = n++;                           /* b (el0_ec0_hook_va + 4) */
 
-                    int64_t rel_hook  = ((int64_t)toff - (int64_t)hoff) / 4;
-                    int64_t rel_sign  = ((int64_t)soff - (int64_t)(toff + (size_t)i_bl_sign * 4U)) / 4;
-                    int64_t rel_ret   = ((int64_t)roff - (int64_t)(toff + (size_t)i_b_ret * 4U)) / 4;
-                    int64_t rel_after = ((int64_t)(hoff + 4U) - (int64_t)(toff + (size_t)i_b_after * 4U)) / 4;
-                    int64_t adr_delta = (int64_t)tbl_off - (int64_t)(toff + (size_t)i_adr * 4U);
-                    if (rel_hook  >= -(1LL << 25) && rel_hook  < (1LL << 25) &&
-                        rel_sign  >= -(1LL << 25) && rel_sign  < (1LL << 25) &&
-                        rel_ret   >= -(1LL << 25) && rel_ret   < (1LL << 25) &&
-                        rel_after >= -(1LL << 25) && rel_after < (1LL << 25) &&
-                        adr_delta >= -(1LL << 20) && adr_delta < (1LL << 20)) {
-                        tr[i_tb0]     = enc_tbnz(9U, 0U, (int64_t)i_slow - (int64_t)i_tb0);
-                        tr[i_tb1]     = enc_tbnz(9U, 1U, (int64_t)i_slow - (int64_t)i_tb1);
-                        tr[i_bhs]     = enc_bcond(0x2U, (int64_t)i_slow - (int64_t)i_bhs);
-                        tr[i_par]     = enc_tbnz(11U, 0U, (int64_t)i_slow - (int64_t)i_par);
-                        tr[i_bne]     = enc_bcond(0x1U, (int64_t)i_slow - (int64_t)i_bne);
-                        tr[i_adr]     = enc_adr(12U, adr_delta);
-                        tr[i_bl_sign] = enc_bl(rel_sign);
-                        tr[i_b_ret]   = enc_b(rel_ret);
-                        tr[i_b_after] = enc_b(rel_after);
-                        memcpy(krx + toff, tr, (size_t)n * 4U);
-                        uint32_t br = enc_b(rel_hook);
-                        memcpy(krx + hoff, &br, 4);
-                        vctx->el0_ec0_hvc_va = vctx->kc_rx_va + toff + (size_t)i_slow * 4U;
-                        any_used = true;
+                        int64_t rel_hook  = ((int64_t)toff - (int64_t)hoff) / 4;
+                        int64_t rel_sign  = ((int64_t)soff - (int64_t)(toff + (size_t)i_bl_sign * 4U)) / 4;
+                        int64_t rel_ret   = ((int64_t)roff - (int64_t)(toff + (size_t)i_b_ret * 4U)) / 4;
+                        int64_t rel_after = ((int64_t)(hoff + 4U) - (int64_t)(toff + (size_t)i_b_after * 4U)) / 4;
+                        int64_t adr_delta = (int64_t)tbl_off - (int64_t)(toff + (size_t)i_adr * 4U);
+                        if (rel_hook  >= -(1LL << 25) && rel_hook  < (1LL << 25) &&
+                            rel_sign  >= -(1LL << 25) && rel_sign  < (1LL << 25) &&
+                            rel_ret   >= -(1LL << 25) && rel_ret   < (1LL << 25) &&
+                            rel_after >= -(1LL << 25) && rel_after < (1LL << 25) &&
+                            adr_delta >= -(1LL << 20) && adr_delta < (1LL << 20)) {
+                            tr[i_tb0]     = enc_tbnz(9U, 0U, (int64_t)i_slow - (int64_t)i_tb0);
+                            tr[i_tb1]     = enc_tbnz(9U, 1U, (int64_t)i_slow - (int64_t)i_tb1);
+                            tr[i_bhs]     = enc_bcond(0x2U, (int64_t)i_slow - (int64_t)i_bhs);
+                            tr[i_par]     = enc_tbnz(11U, 0U, (int64_t)i_slow - (int64_t)i_par);
+                            tr[i_bne]     = enc_bcond(0x1U, (int64_t)i_slow - (int64_t)i_bne);
+                            tr[i_adr]     = enc_adr(12U, adr_delta);
+                            tr[i_bl_sign] = enc_bl(rel_sign);
+                            tr[i_b_ret]   = enc_b(rel_ret);
+                            tr[i_b_after] = enc_b(rel_after);
+                            memcpy(krx + toff, tr, (size_t)n * 4U);
+                            uint32_t br = enc_b(rel_hook);
+                            memcpy(krx + hoff, &br, 4);
+                            vctx->el0_ec0_hvc_va = vctx->kc_rx_va + toff + (size_t)i_slow * 4U;
+                            any_used = true;
+                        }
                     }
                 }
+                if (any_used) vctx->kc_fast_state_pa = kc_rx_pa + tbl_off;
             }
-            if (any_used) vctx->kc_fast_state_pa = kc_rx_pa + tbl_off;
         }
     }
 
-    /* Emit sptm_rx per-vCPU fast-state table and leaf getter stubs (BTI C; MRS X0, <reg>; RET). */
+    /* Emit sptm_rx per-vCPU fast-state table, leaf MRS getter stubs, and MSR elision stubs. */
     if (has_sptm_rx && sptm_site_cnt > 0U && sptm_rx_pa != 0ULL && sptm_rx_pa != ~0ULL) {
-        size_t stub_bytes = (((size_t)sptm_site_cnt * 6U * 4U) + 31U) & ~(size_t)31U;
-        size_t cave_bytes = stub_bytes + VPHONE_FAST_STATE_SZ;
-        size_t cave_off = 0U;
-        if (find_zero_cave_backward(srx, (size_t)sptm_rx_sz, (size_t)sptm_rx_sz / 2U, cave_bytes, 32U, &cave_off)) {
+        uint32_t use_sptm_cnt = sptm_site_cnt;
+        size_t stub_bytes = 0U, cave_bytes = 0U, cave_off = 0U;
+        bool cave_found = false;
+        while (use_sptm_cnt > 0U) {
+            size_t total_words = 0U;
+            for (uint32_t i = 0; i < use_sptm_cnt; i++) {
+                total_words += sptm_site_stub_words(sptm_sites[i].kind);
+            }
+            stub_bytes = (total_words * 4U + 31U) & ~(size_t)31U;
+            cave_bytes = stub_bytes + VPHONE_FAST_STATE_SZ;
+            if (find_zero_cave_backward(srx, (size_t)sptm_rx_sz, (size_t)sptm_rx_sz / 2U, cave_bytes, 32U, &cave_off)) {
+                cave_found = true;
+                break;
+            }
+            use_sptm_cnt /= 2U;
+        }
+        if (!cave_found) {
+            fprintf(stderr, "[VMM] WARN: no free space in sptm_rx for fast-state cave (%zu bytes)\n", cave_bytes);
+        } else {
+            if (use_sptm_cnt < sptm_site_cnt) {
+                fprintf(stderr, "[VMM] WARN: sptm_rx fast-state cave reduced to %u/%u stubs\n",
+                        use_sptm_cnt, sptm_site_cnt);
+            }
             size_t tbl_off = cave_off + stub_bytes;
             size_t cur = cave_off;
             bool any_used = false;
-            for (uint32_t i = 0; i < sptm_site_cnt; i++) {
+            bool need_fast_tbl = false;
+            for (uint32_t i = 0; i < use_sptm_cnt; i++) {
                 const fast_mrs_site_t *s = &sptm_sites[i];
+                if (s->kind == FAST_SITE_MSR_ELIDE) {
+                    uint32_t orig_hvc = 0U;
+                    memcpy(&orig_hvc, srx + s->off, 4);
+                    if ((orig_hvc & 0xffe0001fU) != 0xd4000002U) continue;
+                    int64_t rel_to_stub = ((int64_t)cur - (int64_t)s->off) / 4;
+                    int64_t adr_delta   = (int64_t)tbl_off - (int64_t)(cur + 8U);
+                    if (rel_to_stub < -(1LL << 25) || rel_to_stub >= (1LL << 25) ||
+                        adr_delta   < -(1LL << 20) || adr_delta   >= (1LL << 20)) continue;
+                    /* Flag-preserving (EOR + CBNZ) 64-bit equality check against sptm_fast_state[cpu].s3_c15_c3_0.
+                     * Leaves X0 and NZCV intact on both fast return and HVC trap. */
+                    uint32_t stub[10] = {
+                        enc_mrs_mpidr(1U),                  /* mrs  x1, mpidr_el1 */
+                        enc_and_imm_0x3f(1U, 1U),           /* and  x1, x1, #0x3f */
+                        enc_adr(2U, adr_delta),             /* adr  x2, sptm_fast_state */
+                        enc_add_lsl(2U, 2U, 1U, 6U),        /* add  x2, x2, x1, lsl #6 */
+                        enc_ldr_u64(1U, 2U, s->field_off),  /* ldr  x1, [x2, #0x18] */
+                        0xca010001U,                        /* eor  x1, x0, x1 */
+                        0xb5000041U,                        /* cbnz x1, +8 (orig_hvc) */
+                        0xd65f03c0U,                        /* ret */
+                        orig_hvc,                           /* hvc  #0x8000 | (idx << 5) | 0 */
+                        0xd65f03c0U,                        /* ret */
+                    };
+                    uint32_t br = enc_b(rel_to_stub);
+                    memcpy(srx + cur, stub, sizeof(stub));
+                    memcpy(srx + s->off, &br, 4);
+                    cur += sizeof(stub);
+                    any_used = true;
+                    need_fast_tbl = true;
+                    continue;
+                }
+                if (s->kind == FAST_SITE_SCTLR_LEAF) {
+                    int64_t rel_to_stub = ((int64_t)cur - (int64_t)s->off) / 4;
+                    int64_t adr_delta   = (int64_t)tbl_off - (int64_t)(cur + 8U);
+                    if (rel_to_stub < -(1LL << 25) || rel_to_stub >= (1LL << 25) ||
+                        adr_delta   < -(1LL << 20) || adr_delta   >= (1LL << 20)) continue;
+                    /* Live hardware SCTLR_EL1 read masked with per-vCPU synthetic PAC/TSCXT state. */
+                    uint32_t stub[9] = {
+                        enc_mrs_mpidr(1U),                  /* mrs  x1, mpidr_el1 */
+                        enc_and_imm_0x3f(1U, 1U),           /* and  x1, x1, #0x3f */
+                        enc_adr(2U, adr_delta),             /* adr  x2, sptm_fast_state */
+                        enc_add_lsl(2U, 2U, 1U, 6U),        /* add  x2, x2, x1, lsl #6 */
+                        0xa9428841U,                        /* ldp  x1, x2, [x2, #0x28] */
+                        0xd5381000U,                        /* mrs  x0, sctlr_el1 */
+                        0x8a210000U,                        /* bic  x0, x0, x1 */
+                        0xaa020000U,                        /* orr  x0, x0, x2 */
+                        0xd65f03c0U,                        /* ret */
+                    };
+                    uint32_t br = enc_b(rel_to_stub);
+                    memcpy(srx + cur, stub, sizeof(stub));
+                    memcpy(srx + s->off, &br, 4);
+                    cur += sizeof(stub);
+                    any_used = true;
+                    need_fast_tbl = true;
+                    continue;
+                }
+                if (s->kind == FAST_SITE_ASPSR_FUSED_CLR) {
+                    uint32_t rt = s->rt;
+                    int64_t rel_to_stub = ((int64_t)cur - (int64_t)s->off) / 4;
+                    int64_t rel_back    = ((int64_t)(s->off + 12U) - (int64_t)(cur + 16U)) / 4;
+                    if (rel_to_stub < -(1LL << 25) || rel_to_stub >= (1LL << 25) ||
+                        rel_back    < -(1LL << 25) || rel_back    >= (1LL << 25)) continue;
+                    uint32_t stub[5] = {
+                        0xd5385120U | rt,                         /* mrs  Xt, afsr1_el1 */
+                        0x927df400U | (rt << 5) | rt,             /* and  Xt, Xt, #~0x6 */
+                        0xd5185120U | rt,                         /* msr  afsr1_el1, Xt */
+                        0xd341fc00U | (rt << 5) | rt,             /* lsr  Xt, Xt, #1 */
+                        enc_b(rel_back),                          /* b    site + 12 */
+                    };
+                    uint32_t br = enc_b(rel_to_stub), nop = 0xd503201fU;
+                    memcpy(srx + cur, stub, sizeof(stub));
+                    memcpy(srx + s->off, &br, 4);
+                    memcpy(srx + s->off + 4U, &nop, 4);
+                    memcpy(srx + s->off + 8U, &nop, 4);
+                    cur += sizeof(stub);
+                    any_used = true;
+                    continue;
+                }
+                if (s->kind == FAST_SITE_ASPSR_WR_ZERO) {
+                    uint32_t rt = s->rt;
+                    int64_t rel_to_stub = ((int64_t)cur - (int64_t)s->off) / 4;
+                    int64_t rel_back    = ((int64_t)(s->off + 4U) - (int64_t)(cur + 16U)) / 4;
+                    if (rel_to_stub < -(1LL << 25) || rel_to_stub >= (1LL << 25) ||
+                        rel_back    < -(1LL << 25) || rel_back    >= (1LL << 25)) continue;
+                    uint32_t stub[5] = {
+                        0xd5385120U | rt,                         /* mrs  Xt, afsr1_el1 */
+                        0x92400000U | (rt << 5) | rt,             /* and  Xt, Xt, #1 */
+                        0xd5185120U | rt,                         /* msr  afsr1_el1, Xt */
+                        0xd2800000U | rt,                         /* movz Xt, #0 */
+                        enc_b(rel_back),                          /* b    site + 4 */
+                    };
+                    uint32_t br = enc_b(rel_to_stub);
+                    memcpy(srx + cur, stub, sizeof(stub));
+                    memcpy(srx + s->off, &br, 4);
+                    cur += sizeof(stub);
+                    any_used = true;
+                    continue;
+                }
+                if (s->kind == FAST_SITE_ASPSR_WR_SCRATCH) {
+                    uint32_t rt = s->rt, sc = s->scratch;
+                    int64_t rel_to_stub = ((int64_t)cur - (int64_t)s->off) / 4;
+                    int64_t rel_back    = ((int64_t)(s->off + 4U) - (int64_t)(cur + 12U)) / 4;
+                    if (rel_to_stub < -(1LL << 25) || rel_to_stub >= (1LL << 25) ||
+                        rel_back    < -(1LL << 25) || rel_back    >= (1LL << 25)) continue;
+                    uint32_t stub[4] = {
+                        0xd5385120U | sc,                         /* mrs  Xsc, afsr1_el1 */
+                        0xb37f5c00U | (rt << 5) | sc,             /* bfi  Xsc, Xt, #1, #24 */
+                        0xd5185120U | sc,                         /* msr  afsr1_el1, Xsc */
+                        enc_b(rel_back),                          /* b    site + 4 */
+                    };
+                    uint32_t br = enc_b(rel_to_stub);
+                    memcpy(srx + cur, stub, sizeof(stub));
+                    memcpy(srx + s->off, &br, 4);
+                    cur += sizeof(stub);
+                    any_used = true;
+                    continue;
+                }
+                if (s->kind == FAST_SITE_ASPSR_RD || s->kind == FAST_SITE_GXF_STATUS_RD) {
+                    uint32_t rt = s->rt;
+                    int64_t rel_to_stub = ((int64_t)cur - (int64_t)s->off) / 4;
+                    int64_t rel_back    = ((int64_t)(s->off + 4U) - (int64_t)(cur + 8U)) / 4;
+                    if (rel_to_stub < -(1LL << 25) || rel_to_stub >= (1LL << 25) ||
+                        rel_back    < -(1LL << 25) || rel_back    >= (1LL << 25)) continue;
+                    uint32_t op2 = (s->kind == FAST_SITE_ASPSR_RD)
+                        ? (0xd341fc00U | (rt << 5) | rt)          /* lsr  Xt, Xt, #1 */
+                        : (0x92400000U | (rt << 5) | rt);         /* and  Xt, Xt, #1 */
+                    uint32_t stub[3] = {
+                        0xd5385120U | rt,                         /* mrs  Xt, afsr1_el1 */
+                        op2,
+                        enc_b(rel_back),                          /* b    site + 4 */
+                    };
+                    uint32_t br = enc_b(rel_to_stub);
+                    memcpy(srx + cur, stub, sizeof(stub));
+                    memcpy(srx + s->off, &br, 4);
+                    cur += sizeof(stub);
+                    any_used = true;
+                    continue;
+                }
                 int64_t rel_to_stub = ((int64_t)cur - (int64_t)s->off) / 4;
                 int64_t adr_delta   = (int64_t)tbl_off - (int64_t)(cur + 8U);
                 if (rel_to_stub < -(1LL << 25) || rel_to_stub >= (1LL << 25) ||
@@ -990,7 +1271,7 @@ static void patch_images_in_buffers(
                     enc_mrs_mpidr(1U),
                     enc_and_imm_0x3f(1U, 1U),
                     enc_adr(0U, adr_delta),
-                    enc_add_lsl(0U, 0U, 1U, 5U),
+                    enc_add_lsl(0U, 0U, 1U, 6U),
                     enc_ldr_u64(0U, 0U, s->field_off),
                     0xd65f03c0U, /* ret */
                 };
@@ -999,8 +1280,9 @@ static void patch_images_in_buffers(
                 memcpy(srx + s->off, &br, 4);
                 cur += sizeof(stub);
                 any_used = true;
+                need_fast_tbl = true;
             }
-            if (any_used) vctx->sptm_fast_state_pa = sptm_rx_pa + tbl_off;
+            if (any_used && need_fast_tbl) vctx->sptm_fast_state_pa = sptm_rx_pa + tbl_off;
         }
     }
 
@@ -1196,7 +1478,7 @@ bool vphone_hv_boot_load_dfu_rom(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_
 /* ==================== Rosetta-Style Persistent AOT Firmware Cache ==================== */
 
 #define VPHONE_AOT_MAGIC     0x313030544f415056ULL /* "VPAOT001" */
-#define VPHONE_AOT_ABI_VER   3U
+#define VPHONE_AOT_ABI_VER   5U
 #define VPHONE_AOT_RO_COUNT  7U
 #define VPHONE_AOT_MUT_COUNT 9U
 
@@ -1240,7 +1522,8 @@ static uint32_t aot_current_hw_mask(void) {
            (vphone_hv_g_has_mdccint  ? (1U << 4) : 0U) |
            (vphone_hv_g_has_scxtnum0 ? (1U << 5) : 0U) |
            (vphone_hv_g_has_scxtnum1 ? (1U << 6) : 0U) |
-           (fast_nopac_enabled()     ? (1U << 7) : 0U);
+           (fast_nopac_enabled()     ? (1U << 7) : 0U) |
+           (vphone_hv_g_has_afsr1    ? (1U << 8) : 0U);
 }
 
 static bool resolve_fw_candidate(const char *const *names, char *out_path, size_t cap) {
@@ -1633,7 +1916,7 @@ bool vphone_hv_boot_load_direct_fw(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
         return false;
     }
 
-    uint64_t dt_slot = VPHONE_ALIGN16K((uint64_t)dt_sz + 0x40000ULL);
+    uint64_t dt_slot = VPHONE_ALIGN16K((uint64_t)dt_sz + 0x40000ULL + VPHONE_NVRAM_BANK_MAX);
     uint64_t rd_slot = (!vphone_hv_g_boot_disk && rd_raw) ? VPHONE_ALIGN16K((uint64_t)rd_sz_raw) : 0ULL;
 
     char sptm_p[1024], txm_p[1024], kc_p[1024], tc_p[1024];
@@ -1863,6 +2146,11 @@ bool vphone_hv_boot_load_direct_fw(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
     vphone_dt_sanitize_templates(root); vphone_dt_trim_cpus(root, vphone_hv_g_smp_cpus); vphone_dt_remove_child(root, "vram");
     vphone_dt_node_t *chosen = vphone_dt_find(root, "chosen"), *mmap_n = vphone_dt_find(chosen, "memory-map"), *defs = vphone_dt_find(root, "defaults"), *mem_n = vphone_dt_find(root, "memory");
     uint64_t ecid = vphone_hv_g_ecid; uint32_t z32 = 0, dscl = vphone_hv_g_scale, cid = 0xfe01U, bid = 0x90U, sflag = atomic_load(&vphone_hv_g_use_sep) ? 1U : 0U;
+    uint32_t security_domain = 1U; // Match the platform identity without an iBoot handoff.
+    // iBoot selects the DDI trust root and publishes the certificate epoch.
+    // Without these, libimage4 uses the AP root or cannot evaluate CEPO.
+    uint32_t ddi_secure_boot = 1U;
+    uint32_t chip_epoch = 1U;
     uint8_t rseed[256], cl4[192];
     arc4random_buf(rseed, sizeof(rseed));
     arc4random_buf(cl4, sizeof(cl4));
@@ -1872,12 +2160,15 @@ bool vphone_hv_boot_load_direct_fw(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
     if (cl4_len < 64 || cl4_len > 192) cl4_len = 192;
     const struct { const char *k; const void *v; uint32_t s; } cp[] = {
         {"dram-base",&db,8},{"dram-size",&vphone_hv_g_dram_size,8},{"display-scale",&dscl,4},{"boot-manifest-hash",vphone_hv_g_bmh,48},{"kernel-ctrr-to-be-enabled",&z32,4},
+        {"security-domain",&security_domain,sizeof(security_domain)},
+        {"use-ddi-secure-boot",&ddi_secure_boot,sizeof(ddi_secure_boot)},
+        {"chip-epoch",&chip_epoch,sizeof(chip_epoch)},
         {"chip-id",&cid,4},{"board-id",&bid,4},{"unique-chip-id",&ecid,8},{"sepfw-load-at-boot",&sflag,4},{"protected-data-access",&sflag,4},{"random-seed",rseed,rseed_len},{"cl4-entropy",cl4,cl4_len}};
     for (size_t i = 0; i < sizeof(cp)/sizeof(cp[0]); i++) vphone_dt_set_prop(chosen, cp[i].k, cp[i].v, cp[i].s);
     (void)memset_s(rseed, sizeof(rseed), 0, sizeof(rseed));
     (void)memset_s(cl4, sizeof(cl4), 0, sizeof(cl4));
     if (mem_n) vphone_dt_set_range(mem_n, "reg", db, vphone_hv_g_dram_size);
-    vphone_dt_populate_nvram(chosen);
+    vphone_hv_g_nvram_saved = vphone_nvram_prepare_boot(root, vphone_hv_g_use_pci ? vphone_hv_g_nvram_path : NULL);
     forward_system_volume_root_hash(chosen);
     static const struct __attribute__((packed)) { uint64_t a, l; uint32_t w, s; } io[] = {
         {0x10000000ULL,0x10000000ULL,0x20000002U,0},{0x20000000ULL,0x10000000ULL,0x20000002U,0},{0x30000000ULL,0x10000000ULL,0x20000002U,0},{0x40000000ULL,0x40000000ULL,0xa0000002U,0}};

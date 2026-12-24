@@ -92,6 +92,10 @@ static inline bool is_exact_shared_l2(uint64_t g_l2_pa) {
     return false;
 }
 
+bool vphone_shadow_is_shared_l2(uint64_t g_l2_pa) {
+    return is_exact_shared_l2(g_l2_pa);
+}
+
 static inline uint32_t known_root_idx(uint64_t pa) {
     return (uint32_t)(((pa >> 14) * 11400714819323198485ULL) & (KNOWN_ROOT_SZ - 1U));
 }
@@ -196,6 +200,7 @@ void vphone_shadow_clear_l2_owner(uint64_t g_l2_pa) {
 // MARK: - Unified VM-Wide Shadow Pool Data Structures
 
 typedef void (*vphone_shadow_bank_switch_fn)(void);
+typedef void (*vphone_shadow_change_fn)(uint64_t va, uint32_t npages);
 
 typedef struct {
     uint64_t guest_pa, sprr0, sprr1, eff_key, shared_gen, last_sync_seq;
@@ -214,8 +219,11 @@ typedef struct {
 struct vphone_shadow {
     pthread_rwlock_t rwlock;
     shadow_leaf_lock_t leaf_locks[SHADOW_LEAF_LOCKS];
+    shadow_leaf_lock_t root_tag_locks[SHADOW_LEAF_LOCKS];
+    _Atomic uint64_t root_va_applied[1024], shared_va_applied;
     atomic_uint_fast64_t arena_gen;
     _Atomic vphone_shadow_bank_switch_fn on_bank_switch;
+    _Atomic vphone_shadow_change_fn on_change;
     uint8_t *guest_ram, *arena;
     uint64_t dram_base, dram_size, ipa_base, sync_seq;
     shadow_page_meta_t *meta;
@@ -439,6 +447,32 @@ void vphone_shadow_set_bank_switch_cb(vphone_shadow_t *sh, void (*cb)(void)) {
         atomic_store_explicit(&sh->on_bank_switch, cb, memory_order_release);
 }
 
+void vphone_shadow_set_change_cb(vphone_shadow_t *sh, void (*cb)(uint64_t va, uint32_t npages)) {
+    if (sh && atomic_load_explicit(&sh->on_change, memory_order_relaxed) != cb)
+        atomic_store_explicit(&sh->on_change, cb, memory_order_release);
+}
+
+/* A valid entry was changed or removed, so a TLB may hold the old translation: tell the host before
+ * the lock is released. Whoever takes the lock next finds the entry already up to date and could not
+ * know otherwise. `npages` 0 stands for everything: a table that left the shadow took all its pages along,
+ * and other CPUs may be in calls for any of them, so it counts as everything too.
+ * A note stands for the changes before it only. Another CPU may flush and settle it at once, also under the read
+ * lock, so every change needs a note after it, before the lock of its table is released. */
+static inline void note_change(vphone_shadow_t *sh, uint64_t va, uint32_t npages) {
+    atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
+    vphone_shadow_change_fn cb = atomic_load_explicit(&sh->on_change, memory_order_acquire);
+    if (cb) cb(va, npages);
+}
+
+/* What a call for a range changed: `pages`, entries of its own pages, and `tables`, a table or block on the way. */
+static inline void note_range_change(vphone_shadow_t *sh, uint64_t va, uint32_t npages, bool pages, bool tables,
+                                     bool *out_tlbi, bool *out_tables) {
+    if (tables) note_change(sh, 0ULL, 0U);
+    else if (pages) note_change(sh, va, npages ? npages : 1U);
+    if (out_tlbi) *out_tlbi = pages || tables;
+    if (out_tables) *out_tables = tables;
+}
+
 static bool find_or_alloc(vphone_shadow_t *sh, uint64_t gpa, uint64_t sprr0, uint64_t sprr1,
                           uint8_t level, bool alloc, uint32_t *out_idx, bool *out_reset) {
     uint64_t eff_key = vphone_shadow_eff_perm_key(sprr0, sprr1);
@@ -553,12 +587,14 @@ static uint32_t collect_gpa_variants(const vphone_shadow_t *sh, uint64_t gpa, ui
 
 // MARK: - Cacheless NEON Shadow Table Synchronization
 
-static inline void sync_l3_quad(vphone_shadow_t *sh, const uint64_t *g, uint64_t *s,
-                                const sprr_lut_t *lut, bool *tlbi) {
+static inline uint64_t sync_l3_quad(vphone_shadow_t *sh, const uint64_t *g, uint64_t *s,
+                                    const sprr_lut_t *lut, bool *tlbi) {
+    uint64_t added = 0ULL;
     for (uint32_t j = 0; j < 4U; j++) {
         uint64_t ns = shadow_leaf(sh, g[j], lut);
-        if (s[j] != ns) { if (s[j] & 3ULL) *tlbi = true; s[j] = ns; atomic_fetch_add_explicit(&sh->ptes, 1ULL, memory_order_relaxed); }
+        if (s[j] != ns) { if (s[j] & 3ULL) *tlbi = true; s[j] = ns; added++; }
     }
+    return added;
 }
 
 static void sync_l3_full(vphone_shadow_t *sh, uint64_t g_l3_pa, uint32_t sh_l3_idx,
@@ -571,6 +607,7 @@ static void sync_l3_full(vphone_shadow_t *sh, uint64_t g_l3_pa, uint32_t sh_l3_i
     }
     const uint64_t *g = guest_u64(sh, g_l3_pa);
     uint64_t *s = page_u64(sh, sh_l3_idx);
+    uint64_t pte_adds = 0ULL;
 
     if (!m->initialized) {
         for (uint32_t i = 0; i < 2048U; i += 8U) {
@@ -580,9 +617,10 @@ static void sync_l3_full(vphone_shadow_t *sh, uint64_t g_l3_pa, uint32_t sh_l3_i
             if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(gor)) == 0U, 1)) continue;
             for (uint32_t j = i; j < i + 8U; j++) {
                 uint64_t ns = shadow_leaf(sh, g[j], lut);
-                if (ns) { s[j] = ns; atomic_fetch_add_explicit(&sh->ptes, 1ULL, memory_order_relaxed); }
+                if (ns) { s[j] = ns; pte_adds++; }
             }
         }
+        if (pte_adds) atomic_fetch_add_explicit(&sh->ptes, pte_adds, memory_order_relaxed);
         m->initialized = 1U;
         m->shared_gen = cur_l3_gen;
         m->last_sync_seq = sync_seq;
@@ -597,9 +635,10 @@ static void sync_l3_full(vphone_shadow_t *sh, uint64_t g_l3_pa, uint32_t sh_l3_i
         uint64x2_t lo = vorrq_u64(vorrq_u64(g0, g1), vorrq_u64(s0, s1));
         uint64x2_t hi = vorrq_u64(vorrq_u64(g2, g3), vorrq_u64(s2, s3));
         if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(vorrq_u64(lo, hi))) == 0U, 1)) continue;
-        if (vmaxvq_u32(vreinterpretq_u32_u64(lo)) != 0U) sync_l3_quad(sh, g + i, s + i, lut, tlbi);
-        if (vmaxvq_u32(vreinterpretq_u32_u64(hi)) != 0U) sync_l3_quad(sh, g + i + 4U, s + i + 4U, lut, tlbi);
+        if (vmaxvq_u32(vreinterpretq_u32_u64(lo)) != 0U) pte_adds += sync_l3_quad(sh, g + i, s + i, lut, tlbi);
+        if (vmaxvq_u32(vreinterpretq_u32_u64(hi)) != 0U) pte_adds += sync_l3_quad(sh, g + i + 4U, s + i + 4U, lut, tlbi);
     }
+    if (pte_adds) atomic_fetch_add_explicit(&sh->ptes, pte_adds, memory_order_relaxed);
     m->shared_gen = cur_l3_gen;
     m->last_sync_seq = sync_seq;
 }
@@ -724,7 +763,140 @@ uint64_t vphone_shadow_sync_full_coherent(vphone_shadow_t *sh, uint64_t guest_l1
     } else if (finished) {
         sh->meta[sh_l1].tag_valid = 0U;
     }
-    if (!finished || tlbi) atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
+    if (!finished || tlbi) note_change(sh, 0ULL, 0U);
+    if (out_tlbi) *out_tlbi = finished ? tlbi : true;
+    uint64_t root_ipa = finished ? (sh->ipa_base + (uint64_t)sh_l1 * VPHONE_PAGE_SZ) : 0ULL;
+    __asm__ volatile("dsb ishst" ::: "memory");
+    pthread_rwlock_unlock(&sh->rwlock);
+    return root_ipa;
+}
+
+static inline uint32_t shadow_epoch_idx(uint64_t pa) {
+    return (uint32_t)(((pa >> 14) * 11400714819323198485ULL) & 1023U);
+}
+
+static inline bool shadow_sample_quiescent_tags(
+    const vphone_shadow_t *sh, uint64_t guest_l1_pa,
+    const _Atomic uint_fast64_t *ep_ptr, const _Atomic uint_fast64_t *nf_ptr,
+    const _Atomic uint_fast64_t *rd_ptr, const _Atomic uint_fast64_t *rp_ptr,
+    const _Atomic uint_fast64_t *sd_ptr, const _Atomic uint_fast64_t *sp_ptr,
+    uint64_t *ep, uint64_t *nf, uint64_t *ra, uint64_t *sa, uint64_t *rd_out, uint64_t *sd_out) {
+    *ep = ep_ptr ? atomic_load_explicit((_Atomic uint_fast64_t *)ep_ptr, memory_order_acquire) : 0ULL;
+    *nf = nf_ptr ? atomic_load_explicit((_Atomic uint_fast64_t *)nf_ptr, memory_order_acquire) : 0ULL;
+    if (!rd_ptr || !rp_ptr || !sd_ptr || !sp_ptr) {
+        *ra = ~0ULL; *sa = ~0ULL;
+        if (rd_out) *rd_out = ~0ULL;
+        if (sd_out) *sd_out = ~0ULL;
+        return false;
+    }
+    uint32_t eidx = shadow_epoch_idx(guest_l1_pa);
+    uint64_t cur_ra = atomic_load_explicit((_Atomic uint64_t *)&sh->root_va_applied[eidx], memory_order_acquire);
+    uint64_t cur_sa = atomic_load_explicit((_Atomic uint64_t *)&sh->shared_va_applied, memory_order_acquire);
+    uint64_t rd = atomic_load_explicit((_Atomic uint_fast64_t *)rd_ptr, memory_order_acquire);
+    uint64_t sd = atomic_load_explicit((_Atomic uint_fast64_t *)sd_ptr, memory_order_acquire);
+    uint64_t rp = atomic_load_explicit((_Atomic uint_fast64_t *)rp_ptr, memory_order_acquire);
+    uint64_t sp = atomic_load_explicit((_Atomic uint_fast64_t *)sp_ptr, memory_order_acquire);
+    if (rd == rp && sd == sp) {
+        *ra = cur_ra; *sa = cur_sa;
+        if (rd_out) *rd_out = rd;
+        if (sd_out) *sd_out = sd;
+        return true;
+    }
+    *ra = ~0ULL; *sa = ~0ULL;
+    if (rd_out) *rd_out = ~0ULL;
+    if (sd_out) *sd_out = ~0ULL;
+    return false;
+}
+
+uint64_t vphone_shadow_sync_full_coherent_atomic(
+    vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t sprr0, uint64_t sprr1,
+    const _Atomic uint_fast64_t *ep_ptr, const _Atomic uint_fast64_t *nf_ptr,
+    const _Atomic uint_fast64_t *rd_ptr, const _Atomic uint_fast64_t *rp_ptr,
+    const _Atomic uint_fast64_t *sd_ptr, const _Atomic uint_fast64_t *sp_ptr,
+    uint64_t *out_ep, uint64_t *out_nf, uint64_t *out_rv, uint64_t *out_sv, bool *out_tlbi) {
+    if (!sh || !valid_pa(sh, guest_l1_pa)) return 0ULL;
+    vphone_shadow_mark_known_root(guest_l1_pa);
+    uint64_t ep = 0ULL, nf = 0ULL, ra = ~0ULL, sa = ~0ULL, rd = ~0ULL, sd = ~0ULL;
+    pthread_rwlock_rdlock(&sh->rwlock);
+    if (shadow_sample_quiescent_tags(sh, guest_l1_pa, ep_ptr, nf_ptr, rd_ptr, rp_ptr, sd_ptr, sp_ptr, &ep, &nf, &ra, &sa, &rd, &sd)) {
+        uint32_t fast_l1 = 0;
+        if (find_or_alloc(sh, guest_l1_pa, sprr0, sprr1, 1U, false, &fast_l1, NULL)) {
+            os_unfair_lock *lk = &sh->leaf_locks[fast_l1 & (SHADOW_LEAF_LOCKS - 1U)].lock;
+            os_unfair_lock_lock(lk);
+            const shadow_page_meta_t *m = &sh->meta[fast_l1];
+            bool hit = (m->initialized && m->tag_valid && m->tag_ep == ep &&
+                        m->tag_nf == nf && m->tag_rv == ra && m->tag_sv == sa);
+            os_unfair_lock_unlock(lk);
+            if (hit) {
+                uint64_t fast_ipa = sh->ipa_base + (uint64_t)fast_l1 * VPHONE_PAGE_SZ;
+                if (out_ep) *out_ep = ep;
+                if (out_nf) *out_nf = nf;
+                if (out_rv) *out_rv = rd;
+                if (out_sv) *out_sv = sd;
+                if (out_tlbi) *out_tlbi = false;
+                pthread_rwlock_unlock(&sh->rwlock);
+                return fast_ipa;
+            }
+        }
+    }
+    pthread_rwlock_unlock(&sh->rwlock);
+
+    pthread_rwlock_wrlock(&sh->rwlock);
+    uint32_t sh_l1 = 0;
+    uint64_t ep_pre = 0ULL, nf_pre = 0ULL, ra_pre = ~0ULL, sa_pre = ~0ULL, rd_pre = ~0ULL, sd_pre = ~0ULL;
+    bool q_pre = shadow_sample_quiescent_tags(sh, guest_l1_pa, ep_ptr, nf_ptr, rd_ptr, rp_ptr, sd_ptr, sp_ptr,
+                                              &ep_pre, &nf_pre, &ra_pre, &sa_pre, &rd_pre, &sd_pre);
+    if (q_pre && find_or_alloc(sh, guest_l1_pa, sprr0, sprr1, 1U, false, &sh_l1, NULL)) {
+        const shadow_page_meta_t *m = &sh->meta[sh_l1];
+        if (m->initialized && m->tag_valid && m->tag_ep == ep_pre &&
+            m->tag_nf == nf_pre && m->tag_rv == ra_pre && m->tag_sv == sa_pre) {
+            uint64_t fast_ipa = sh->ipa_base + (uint64_t)sh_l1 * VPHONE_PAGE_SZ;
+            if (out_ep) *out_ep = ep_pre;
+            if (out_nf) *out_nf = nf_pre;
+            if (out_rv) *out_rv = rd_pre;
+            if (out_sv) *out_sv = sd_pre;
+            if (out_tlbi) *out_tlbi = false;
+            pthread_rwlock_unlock(&sh->rwlock);
+            return fast_ipa;
+        }
+    }
+    atomic_fetch_add_explicit(&sh->full_syncs, 1ULL, memory_order_relaxed);
+    bool seen = false;
+    for (uint32_t i = 0; i < sh->root_cnt; i++) if (sh->roots[i] == guest_l1_pa) { seen = true; break; }
+    if (!seen && sh->root_cnt < SHADOW_MAX_ROOTS) sh->roots[sh->root_cnt++] = guest_l1_pa;
+    sprr_lut_t lut;
+    build_sprr_lut(&lut, sprr0, sprr1);
+    bool tlbi = false, finished = false;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        bool reset = false;
+        if (!find_or_alloc(sh, guest_l1_pa, sprr0, sprr1, 1U, true, &sh_l1, &reset)) {
+            if (reset) { tlbi = true; continue; }
+            break;
+        }
+        sync_l1_tree(sh, guest_l1_pa, sh_l1, sprr0, sprr1, &lut, ++sh->sync_seq, &tlbi, &reset);
+        if (!reset) { finished = true; break; }
+        tlbi = true;
+    }
+    uint64_t ep_post = 0ULL, nf_post = 0ULL, ra_post = ~0ULL, sa_post = ~0ULL, rd_post = ~0ULL, sd_post = ~0ULL;
+    bool q_post = shadow_sample_quiescent_tags(sh, guest_l1_pa, ep_ptr, nf_ptr, rd_ptr, rp_ptr, sd_ptr, sp_ptr,
+                                               &ep_post, &nf_post, &ra_post, &sa_post, &rd_post, &sd_post);
+    bool stable = q_pre && q_post &&
+                  ep_pre == ep_post && nf_pre == nf_post &&
+                  ra_pre == ra_post && sa_pre == sa_post &&
+                  rd_pre == rd_post && sd_pre == sd_post;
+    if (finished && stable) {
+        shadow_page_meta_t *m = &sh->meta[sh_l1];
+        m->tag_ep = ep_pre; m->tag_nf = nf_pre; m->tag_rv = ra_pre; m->tag_sv = sa_pre;
+        m->tag_valid = 1U;
+    } else if (finished) {
+        sh->meta[sh_l1].tag_valid = 0U;
+    }
+    /* Return pre-walk epochs so any concurrent bump during sync_l1_tree forces re-check. */
+    if (out_ep) *out_ep = ep_pre;
+    if (out_nf) *out_nf = nf_pre;
+    if (out_rv) *out_rv = stable ? rd_pre : ~0ULL;
+    if (out_sv) *out_sv = stable ? sd_pre : ~0ULL;
+    if (!finished || tlbi) note_change(sh, 0ULL, 0U);
     if (out_tlbi) *out_tlbi = finished ? tlbi : true;
     uint64_t root_ipa = finished ? (sh->ipa_base + (uint64_t)sh_l1 * VPHONE_PAGE_SZ) : 0ULL;
     __asm__ volatile("dsb ishst" ::: "memory");
@@ -744,12 +916,14 @@ static inline void sync_l3_span(vphone_shadow_t *sh, uint32_t sh_l3, const uint6
     const shadow_page_meta_t *m3 = &sh->meta[sh_l3];
     uint64_t *s3 = page_u64(sh, sh_l3);
     uint32_t end = i3 + span;
+    uint64_t pte_adds = 0ULL;
     if (span <= 4U) {
         for (uint32_t j = i3; j < end; j++) {
             uint64_t ge = g3[j];
             uint64_t ns = ((ge & 3ULL) == 3ULL) ? with_code_copy(sh, translate_sprr_pte(ge, m3->sprr0, m3->sprr1)) : 0ULL;
-            if (s3[j] != ns) { if (s3[j] & 3ULL) *tlbi = true; s3[j] = ns; atomic_fetch_add_explicit(&sh->ptes, 1ULL, memory_order_relaxed); }
+            if (s3[j] != ns) { if (s3[j] & 3ULL) *tlbi = true; s3[j] = ns; pte_adds++; }
         }
+        if (pte_adds) atomic_fetch_add_explicit(&sh->ptes, pte_adds, memory_order_relaxed);
         return;
     }
     sprr_lut_t lut;
@@ -757,7 +931,7 @@ static inline void sync_l3_span(vphone_shadow_t *sh, uint32_t sh_l3, const uint6
     uint32_t j = i3;
     for (; (j & 7U) != 0U && j < end; j++) {
         uint64_t ns = shadow_leaf(sh, g3[j], &lut);
-        if (s3[j] != ns) { if (s3[j] & 3ULL) *tlbi = true; s3[j] = ns; atomic_fetch_add_explicit(&sh->ptes, 1ULL, memory_order_relaxed); }
+        if (s3[j] != ns) { if (s3[j] & 3ULL) *tlbi = true; s3[j] = ns; pte_adds++; }
     }
     for (; j + 8U <= end; j += 8U) {
         uint64x2_t g0 = vld1q_u64(g3 + j),      g1 = vld1q_u64(g3 + j + 2U);
@@ -767,13 +941,14 @@ static inline void sync_l3_span(vphone_shadow_t *sh, uint32_t sh_l3, const uint6
         uint64x2_t lo = vorrq_u64(vorrq_u64(g0, g1), vorrq_u64(s0, s1));
         uint64x2_t hi = vorrq_u64(vorrq_u64(g2, g3v), vorrq_u64(s2, s3v));
         if (__builtin_expect(vmaxvq_u32(vreinterpretq_u32_u64(vorrq_u64(lo, hi))) == 0U, 1)) continue;
-        if (vmaxvq_u32(vreinterpretq_u32_u64(lo)) != 0U) sync_l3_quad(sh, g3 + j, s3 + j, &lut, tlbi);
-        if (vmaxvq_u32(vreinterpretq_u32_u64(hi)) != 0U) sync_l3_quad(sh, g3 + j + 4U, s3 + j + 4U, &lut, tlbi);
+        if (vmaxvq_u32(vreinterpretq_u32_u64(lo)) != 0U) pte_adds += sync_l3_quad(sh, g3 + j, s3 + j, &lut, tlbi);
+        if (vmaxvq_u32(vreinterpretq_u32_u64(hi)) != 0U) pte_adds += sync_l3_quad(sh, g3 + j + 4U, s3 + j + 4U, &lut, tlbi);
     }
     for (; j < end; j++) {
         uint64_t ns = shadow_leaf(sh, g3[j], &lut);
-        if (s3[j] != ns) { if (s3[j] & 3ULL) *tlbi = true; s3[j] = ns; atomic_fetch_add_explicit(&sh->ptes, 1ULL, memory_order_relaxed); }
+        if (s3[j] != ns) { if (s3[j] & 3ULL) *tlbi = true; s3[j] = ns; pte_adds++; }
     }
+    if (pte_adds) atomic_fetch_add_explicit(&sh->ptes, pte_adds, memory_order_relaxed);
 }
 
 static void sync_l2_va_variant(vphone_shadow_t *sh, uint64_t g_l2, uint32_t sh_l2,
@@ -803,11 +978,11 @@ static void sync_l2_va_variant(vphone_shadow_t *sh, uint64_t g_l2, uint32_t sh_l
 
 static bool sync_range_variants_locked(vphone_shadow_t *sh, uint64_t guest_l1_pa,
                                        const uint32_t *l1_vars, uint32_t nl1,
-                                       uint64_t start_va, uint32_t npages, bool *out_tlbi) {
+                                       uint64_t start_va, uint32_t npages, bool *out_tlbi, bool *out_tables) {
     const uint64_t *g1 = guest_u64(sh, guest_l1_pa);
     uint64_t cur_va = start_va & ~(VPHONE_PAGE_SZ - 1ULL);
     uint32_t rem = npages ? npages : 1U;
-    bool tlbi = false, reset = false;
+    bool tlbi = false, tables = false, reset = false;
 
     while (rem > 0U && !reset) {
         uint32_t i1 = (uint32_t)((cur_va >> 36) & 0x7ffULL);
@@ -821,7 +996,7 @@ static bool sync_range_variants_locked(vphone_shadow_t *sh, uint64_t guest_l1_pa
             uint32_t sh_l1 = l1_vars[v], sh_l2 = 0;
             uint64_t cgpa = 0;
             if (link_child(sh, sh_l1, i1, e1, sh->meta[sh_l1].sprr0, sh->meta[sh_l1].sprr1,
-                           2U, &cgpa, &sh_l2, &tlbi, &reset)) {
+                           2U, &cgpa, &sh_l2, &tables, &reset)) {
                 g_l2 = cgpa;
                 has_l2 = true;
             }
@@ -836,7 +1011,7 @@ static bool sync_range_variants_locked(vphone_shadow_t *sh, uint64_t guest_l1_pa
 
         uint64_t e2 = guest_u64(sh, g_l2)[i2], seq = ++sh->sync_seq;
         for (uint32_t v = 0; v < nl2 && !reset; v++) {
-            sync_l2_va_variant(sh, g_l2, l2_vars[v], e2, i2, seq, &tlbi, &reset);
+            sync_l2_va_variant(sh, g_l2, l2_vars[v], e2, i2, seq, &tables, &reset);
         }
         if (reset) break;
 
@@ -856,11 +1031,10 @@ static bool sync_range_variants_locked(vphone_shadow_t *sh, uint64_t guest_l1_pa
         rem -= span;
     }
 
-    if (reset) { vphone_shadow_bump_l3_dirty_gen(); vphone_shadow_bump_shared_l2_gen(); if (out_tlbi) *out_tlbi = true; atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed); return false; }
+    if (reset) { vphone_shadow_bump_l3_dirty_gen(); vphone_shadow_bump_shared_l2_gen(); if (out_tlbi) *out_tlbi = true; if (out_tables) *out_tables = true; note_change(sh, 0ULL, 0U); return false; }
     __asm__ volatile("dsb ishst" ::: "memory");
     atomic_fetch_add_explicit(&sh->va_syncs, 1ULL, memory_order_relaxed);
-    if (tlbi) atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
-    if (out_tlbi) *out_tlbi = tlbi;
+    note_range_change(sh, start_va, npages, tlbi, tables, out_tlbi, out_tables);
     return true;
 }
 
@@ -941,20 +1115,23 @@ static bool try_sync_existing_l3_range_rdlocked(vphone_shadow_t *sh, uint64_t gu
             uint32_t sh_l3 = l3_vars[v];
             os_unfair_lock *lk = &sh->leaf_locks[sh_l3 & (SHADOW_LEAF_LOCKS - 1U)].lock;
             os_unfair_lock_lock(lk);
-            sync_l3_span(sh, sh_l3, g3, spans[s].i3, spans[s].span, &tlbi);
+            bool changed = false;
+            sync_l3_span(sh, sh_l3, g3, spans[s].i3, spans[s].span, &changed);
+            /* For every table, not only the first: another CPU may already have flushed what the last note stood for. */
+            if (changed) note_change(sh, start_va, npages ? npages : 1U);
+            tlbi |= changed;
             os_unfair_lock_unlock(lk);
         }
     }
 
     __asm__ volatile("dsb ishst" ::: "memory");
     atomic_fetch_add_explicit(&sh->va_syncs, 1ULL, memory_order_relaxed);
-    if (tlbi) atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
     if (out_tlbi) *out_tlbi = tlbi;
     return true;
 }
 
 static bool sync_range_locked(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t start_va,
-                              uint32_t npages, uint64_t sprr0, uint64_t sprr1, bool *out_tlbi) {
+                              uint32_t npages, uint64_t sprr0, uint64_t sprr1, bool *out_tlbi, bool *out_tables) {
     uint32_t caller_l1 = 0;
     if (!find_or_alloc(sh, guest_l1_pa, sprr0, sprr1, 1U, false, &caller_l1, NULL) ||
         !sh->meta[caller_l1].initialized)
@@ -964,14 +1141,15 @@ static bool sync_range_locked(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_
     uint32_t nl1 = collect_gpa_variants(sh, guest_l1_pa, 1U, true, l1_vars, SHADOW_MAX_VARS);
     if (nl1 == 0U || nl1 > SHADOW_MAX_VARS) return false;
     for (uint32_t v = 0; v < nl1; v++) sh->meta[l1_vars[v]].tag_valid = 0U;
-    return sync_range_variants_locked(sh, guest_l1_pa, l1_vars, nl1, start_va, npages, out_tlbi);
+    return sync_range_variants_locked(sh, guest_l1_pa, l1_vars, nl1, start_va, npages, out_tlbi, out_tables);
 }
 
 bool vphone_shadow_apply_published_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
                                          uint64_t start_va, uint32_t npages,
                                          uint64_t prev_rv, uint64_t new_rv,
-                                         bool *out_tlbi, uint64_t *out_agen) {
+                                         bool *out_tlbi, bool *out_tables, uint64_t *out_agen) {
     if (!sh || !valid_pa(sh, guest_l1_pa)) return false;
+    if (out_tables) *out_tables = false;
 
     /* Concurrent read-lock fast path: multiple vCPUs faulting on existing L3 tables proceed in parallel. */
     pthread_rwlock_rdlock(&sh->rwlock);
@@ -979,14 +1157,21 @@ bool vphone_shadow_apply_published_range(vphone_shadow_t *sh, uint64_t guest_l1_
     uint32_t rd_nl1 = collect_gpa_variants(sh, guest_l1_pa, 1U, true, rd_l1_vars, SHADOW_MAX_VARS);
     if (rd_nl1 > 0U && rd_nl1 <= SHADOW_MAX_VARS &&
         try_sync_existing_l3_range_rdlocked(sh, guest_l1_pa, rd_l1_vars, rd_nl1, start_va, npages, out_tlbi)) {
+        (void)prev_rv; (void)new_rv;
+        uint32_t eidx = shadow_epoch_idx(guest_l1_pa);
+        os_unfair_lock *tlk = &sh->root_tag_locks[eidx & (SHADOW_LEAF_LOCKS - 1U)].lock;
+        os_unfair_lock_lock(tlk);
+        uint64_t seq_prev = atomic_fetch_add_explicit(&sh->root_va_applied[eidx], 1ULL, memory_order_acq_rel);
+        uint64_t seq_next = seq_prev + 1ULL;
         for (uint32_t v = 0; v < rd_nl1; v++) {
             os_unfair_lock *lk = &sh->leaf_locks[rd_l1_vars[v] & (SHADOW_LEAF_LOCKS - 1U)].lock;
             os_unfair_lock_lock(lk);
             shadow_page_meta_t *m = &sh->meta[rd_l1_vars[v]];
-            if (new_rv != ~0ULL && m->tag_valid && m->tag_rv == prev_rv) m->tag_rv = new_rv;
+            if (m->tag_valid && m->tag_rv == seq_prev) m->tag_rv = seq_next;
             else m->tag_valid = 0U;
             os_unfair_lock_unlock(lk);
         }
+        os_unfair_lock_unlock(tlk);
         if (out_agen) *out_agen = atomic_load_explicit(&sh->arena_gen, memory_order_relaxed);
         pthread_rwlock_unlock(&sh->rwlock);
         return true;
@@ -1000,7 +1185,7 @@ bool vphone_shadow_apply_published_range(vphone_shadow_t *sh, uint64_t guest_l1_
         vphone_shadow_bump_l3_dirty_gen();
         vphone_shadow_bump_shared_l2_gen();
         if (out_tlbi) *out_tlbi = true;
-        atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
+        note_change(sh, 0ULL, 0U);
         pthread_rwlock_unlock(&sh->rwlock);
         return false;
     }
@@ -1035,22 +1220,25 @@ bool vphone_shadow_apply_published_range(vphone_shadow_t *sh, uint64_t guest_l1_
             vphone_shadow_bump_l3_dirty_gen();
             vphone_shadow_bump_shared_l2_gen();
             if (out_tlbi) *out_tlbi = true;
-            atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
+            note_change(sh, 0ULL, 0U);
             pthread_rwlock_unlock(&sh->rwlock);
             return false;
         }
         if (touched) __asm__ volatile("dsb ishst" ::: "memory");
-        if (tlbi) atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
+        if (tlbi) note_change(sh, start_va, npages ? npages : 1U);
         if (out_tlbi) *out_tlbi = tlbi;
         if (out_agen) *out_agen = atomic_load_explicit(&sh->arena_gen, memory_order_relaxed);
         pthread_rwlock_unlock(&sh->rwlock);
         return true;
     }
-    bool ok = sync_range_variants_locked(sh, guest_l1_pa, l1_vars, nl1, start_va, npages, out_tlbi);
+    bool ok = sync_range_variants_locked(sh, guest_l1_pa, l1_vars, nl1, start_va, npages, out_tlbi, out_tables);
     if (ok) {
+        uint32_t eidx = shadow_epoch_idx(guest_l1_pa);
+        uint64_t seq_prev = atomic_fetch_add_explicit(&sh->root_va_applied[eidx], 1ULL, memory_order_acq_rel);
+        uint64_t seq_next = seq_prev + 1ULL;
         for (uint32_t v = 0; v < nl1; v++) {
             shadow_page_meta_t *m = &sh->meta[l1_vars[v]];
-            if (new_rv != ~0ULL && m->tag_valid && m->tag_rv == prev_rv) m->tag_rv = new_rv;
+            if (m->tag_valid && m->tag_rv == seq_prev) m->tag_rv = seq_next;
             else m->tag_valid = 0U;
         }
         if (out_agen) *out_agen = atomic_load_explicit(&sh->arena_gen, memory_order_relaxed);
@@ -1062,8 +1250,9 @@ bool vphone_shadow_apply_published_range(vphone_shadow_t *sh, uint64_t guest_l1_
 bool vphone_shadow_apply_shared_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
                                       uint64_t start_va, uint32_t npages,
                                       uint64_t prev_sv, uint64_t new_sv,
-                                      bool *out_tlbi, uint64_t *out_agen) {
+                                      bool *out_tlbi, bool *out_tables, uint64_t *out_agen) {
     if (!sh || !valid_pa(sh, guest_l1_pa)) return false;
+    if (out_tables) *out_tables = false;
     pthread_rwlock_wrlock(&sh->rwlock);
     uint32_t l1_vars[SHADOW_MAX_VARS];
     uint32_t nl1 = collect_gpa_variants(sh, guest_l1_pa, 1U, true, l1_vars, SHADOW_MAX_VARS);
@@ -1071,7 +1260,7 @@ bool vphone_shadow_apply_shared_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
         vphone_shadow_bump_l3_dirty_gen();
         vphone_shadow_bump_shared_l2_gen();
         if (out_tlbi) *out_tlbi = true;
-        atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
+        note_change(sh, 0ULL, 0U);
         pthread_rwlock_unlock(&sh->rwlock);
         return false;
     }
@@ -1079,7 +1268,7 @@ bool vphone_shadow_apply_shared_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
     const uint64_t *g1 = guest_u64(sh, guest_l1_pa);
     uint64_t cur_va = start_va & ~(VPHONE_PAGE_SZ - 1ULL);
     uint32_t rem = npages ? npages : 1U, first_i1 = (uint32_t)((cur_va >> 36) & 0x7ffULL), last_i1 = first_i1;
-    bool tlbi = false, reset = false;
+    bool tlbi = false, tables = false, reset = false;
 
     while (rem > 0U && !reset) {
         uint32_t i1 = (uint32_t)((cur_va >> 36) & 0x7ffULL);
@@ -1092,10 +1281,18 @@ bool vphone_shadow_apply_shared_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
         for (uint32_t v = 0; v < nl1 && !reset; v++) {
             uint32_t sh_l2 = 0; uint64_t cgpa = 0;
             (void)link_child(sh, l1_vars[v], i1, e1, sh->meta[l1_vars[v]].sprr0,
-                             sh->meta[l1_vars[v]].sprr1, 2U, &cgpa, &sh_l2, &tlbi, &reset);
+                             sh->meta[l1_vars[v]].sprr1, 2U, &cgpa, &sh_l2, &tables, &reset);
         }
         if (reset) break;
         uint64_t g_l2 = e1 & PTE_PA_MASK;
+        if ((e1 & 3ULL) == 0ULL) {
+            uint64_t next_l1_va = ((cur_va >> 36) + 1ULL) << 36;
+            uint64_t skip_pgs = (next_l1_va > cur_va) ? ((next_l1_va - cur_va) / VPHONE_PAGE_SZ) : (uint64_t)rem;
+            uint32_t step = (skip_pgs < (uint64_t)rem) ? (uint32_t)skip_pgs : rem;
+            cur_va += (uint64_t)step * VPHONE_PAGE_SZ;
+            rem -= step;
+            continue;
+        }
         if ((e1 & 3ULL) != 3ULL || !valid_pa(sh, g_l2)) { reset = true; break; }
         mark_l2_owner(g_l2, 1ULL);
 
@@ -1105,7 +1302,7 @@ bool vphone_shadow_apply_shared_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
 
         uint64_t e2 = guest_u64(sh, g_l2)[i2], seq = ++sh->sync_seq;
         for (uint32_t v = 0; v < nl2 && !reset; v++) {
-            sync_l2_va_variant(sh, g_l2, l2_vars[v], e2, i2, seq, &tlbi, &reset);
+            sync_l2_va_variant(sh, g_l2, l2_vars[v], e2, i2, seq, &tables, &reset);
         }
         if (reset) break;
 
@@ -1128,11 +1325,14 @@ bool vphone_shadow_apply_shared_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
         vphone_shadow_bump_l3_dirty_gen();
         vphone_shadow_bump_shared_l2_gen();
         if (out_tlbi) *out_tlbi = true;
-        atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
+        note_change(sh, 0ULL, 0U);
         pthread_rwlock_unlock(&sh->rwlock);
         return false;
     }
 
+    (void)prev_sv; (void)new_sv;
+    uint64_t sv_prev = atomic_fetch_add_explicit(&sh->shared_va_applied, 1ULL, memory_order_acq_rel);
+    uint64_t sv_next = sv_prev + 1ULL;
     for (uint32_t r = 0; r < sh->root_cnt; r++) {
         uint64_t rpa = sh->roots[r];
         uint32_t rvars[SHADOW_MAX_VARS];
@@ -1141,7 +1341,7 @@ bool vphone_shadow_apply_shared_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
         for (uint32_t v = 0; v < nrv && v < SHADOW_MAX_VARS; v++) {
             shadow_page_meta_t *m = &sh->meta[rvars[v]];
             if (!m->tag_valid) continue;
-            bool linked_ok = (new_sv != ~0ULL && m->tag_sv == prev_sv && rg1 != NULL);
+            bool linked_ok = (m->tag_sv == sv_prev && rg1 != NULL);
             const uint64_t *s1_tbl = linked_ok ? page_u64(sh, rvars[v]) : NULL;
             for (uint32_t i1 = first_i1; linked_ok && i1 <= last_i1; i1++) {
                 if ((rg1[i1] & 3ULL) != 3ULL) continue;
@@ -1153,21 +1353,24 @@ bool vphone_shadow_apply_shared_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
                     if (!cm->in_use || cm->level != 2U || cm->guest_pa != (rg1[i1] & PTE_PA_MASK)) linked_ok = false;
                 }
             }
-            if (linked_ok) m->tag_sv = new_sv;
+            if (linked_ok) m->tag_sv = sv_next;
             else m->tag_valid = 0U;
         }
     }
 
     __asm__ volatile("dsb ishst" ::: "memory");
     atomic_fetch_add_explicit(&sh->va_syncs, 1ULL, memory_order_relaxed);
-    if (tlbi) atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
-    if (out_tlbi) *out_tlbi = tlbi;
+    note_range_change(sh, start_va, npages, tlbi, tables, out_tlbi, out_tables);
     if (out_agen) *out_agen = atomic_load_explicit(&sh->arena_gen, memory_order_relaxed);
     pthread_rwlock_unlock(&sh->rwlock);
     return true;
 }
 
-bool vphone_shadow_resync_root_variants(vphone_shadow_t *sh, uint64_t guest_l1_pa, bool *out_tlbi) {
+bool vphone_shadow_resync_root_variants_atomic(
+    vphone_shadow_t *sh, uint64_t guest_l1_pa,
+    const _Atomic uint_fast64_t *ep_ptr, const _Atomic uint_fast64_t *nf_ptr,
+    const _Atomic uint_fast64_t *rd_ptr, const _Atomic uint_fast64_t *rp_ptr,
+    const _Atomic uint_fast64_t *sd_ptr, const _Atomic uint_fast64_t *sp_ptr, bool *out_tlbi) {
     if (out_tlbi) *out_tlbi = false;
     if (!sh || !valid_pa(sh, guest_l1_pa)) return false;
     pthread_rwlock_wrlock(&sh->rwlock);
@@ -1176,7 +1379,7 @@ bool vphone_shadow_resync_root_variants(vphone_shadow_t *sh, uint64_t guest_l1_p
     if (nl1 > SHADOW_MAX_VARS) {
         vphone_shadow_bump_l3_dirty_gen();
         vphone_shadow_bump_shared_l2_gen();
-        atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
+        note_change(sh, 0ULL, 0U);
         if (out_tlbi) *out_tlbi = true;
         pthread_rwlock_unlock(&sh->rwlock);
         return false;
@@ -1185,6 +1388,9 @@ bool vphone_shadow_resync_root_variants(vphone_shadow_t *sh, uint64_t guest_l1_p
         pthread_rwlock_unlock(&sh->rwlock);
         return true;
     }
+    uint64_t ep_pre = 0ULL, nf_pre = 0ULL, rv_pre = ~0ULL, sv_pre = ~0ULL, rd_pre = ~0ULL, sd_pre = ~0ULL;
+    bool q_pre = shadow_sample_quiescent_tags(sh, guest_l1_pa, ep_ptr, nf_ptr, rd_ptr, rp_ptr, sd_ptr, sp_ptr,
+                                              &ep_pre, &nf_pre, &rv_pre, &sv_pre, &rd_pre, &sd_pre);
     bool tlbi = false, reset = false;
     for (uint32_t v = 0; v < nl1 && !reset; v++) {
         shadow_page_meta_t *m = &sh->meta[l1_vars[v]];
@@ -1197,16 +1403,39 @@ bool vphone_shadow_resync_root_variants(vphone_shadow_t *sh, uint64_t guest_l1_p
         vphone_shadow_bump_l3_dirty_gen();
         vphone_shadow_bump_shared_l2_gen();
         tlbi = true;
+    } else {
+        uint64_t ep_post = 0ULL, nf_post = 0ULL, rv_post = ~0ULL, sv_post = ~0ULL, rd_post = ~0ULL, sd_post = ~0ULL;
+        bool q_post = shadow_sample_quiescent_tags(sh, guest_l1_pa, ep_ptr, nf_ptr, rd_ptr, rp_ptr, sd_ptr, sp_ptr,
+                                                   &ep_post, &nf_post, &rv_post, &sv_post, &rd_post, &sd_post);
+        bool stable = q_pre && q_post &&
+                      ep_pre == ep_post && nf_pre == nf_post &&
+                      rv_pre == rv_post && sv_pre == sv_post &&
+                      rd_pre == rd_post && sd_pre == sd_post;
+        for (uint32_t v = 0; v < nl1; v++) {
+            shadow_page_meta_t *m = &sh->meta[l1_vars[v]];
+            if (!m->initialized) continue;
+            if (stable) {
+                m->tag_ep = ep_pre; m->tag_nf = nf_pre; m->tag_rv = rv_pre; m->tag_sv = sv_pre;
+                m->tag_valid = 1U;
+            } else {
+                m->tag_valid = 0U;
+            }
+        }
     }
     __asm__ volatile("dsb ishst" ::: "memory");
-    if (tlbi) atomic_fetch_add_explicit(&sh->tlbis, 1ULL, memory_order_relaxed);
+    if (tlbi) note_change(sh, 0ULL, 0U);
     if (out_tlbi) *out_tlbi = tlbi;
     pthread_rwlock_unlock(&sh->rwlock);
     return !reset;
 }
 
+bool vphone_shadow_resync_root_variants(vphone_shadow_t *sh, uint64_t guest_l1_pa, bool *out_tlbi) {
+    return vphone_shadow_resync_root_variants_atomic(sh, guest_l1_pa, NULL, NULL, NULL, NULL, NULL, NULL, out_tlbi);
+}
+
 static bool sync_range_concurrent(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t start_va,
-                                  uint32_t npages, uint64_t sprr0, uint64_t sprr1, bool *out_tlbi) {
+                                  uint32_t npages, uint64_t sprr0, uint64_t sprr1, bool *out_tlbi, bool *out_tables) {
+    if (out_tables) *out_tables = false;
     pthread_rwlock_rdlock(&sh->rwlock);
     uint32_t caller_l1 = 0;
     if (find_or_alloc(sh, guest_l1_pa, sprr0, sprr1, 1U, false, &caller_l1, NULL) &&
@@ -1228,7 +1457,7 @@ static bool sync_range_concurrent(vphone_shadow_t *sh, uint64_t guest_l1_pa, uin
     pthread_rwlock_unlock(&sh->rwlock);
 
     pthread_rwlock_wrlock(&sh->rwlock);
-    bool ok = sync_range_locked(sh, guest_l1_pa, start_va, npages, sprr0, sprr1, out_tlbi);
+    bool ok = sync_range_locked(sh, guest_l1_pa, start_va, npages, sprr0, sprr1, out_tlbi, out_tables);
     pthread_rwlock_unlock(&sh->rwlock);
     return ok;
 }
@@ -1236,13 +1465,14 @@ static bool sync_range_concurrent(vphone_shadow_t *sh, uint64_t guest_l1_pa, uin
 bool vphone_shadow_sync_va(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t va,
                            uint64_t sprr0, uint64_t sprr1, bool *out_tlbi) {
     if (!sh || !valid_pa(sh, guest_l1_pa)) return false;
-    return sync_range_concurrent(sh, guest_l1_pa, va, 1U, sprr0, sprr1, out_tlbi);
+    return sync_range_concurrent(sh, guest_l1_pa, va, 1U, sprr0, sprr1, out_tlbi, NULL);
 }
 
 bool vphone_shadow_sync_range(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t start_va,
-                              uint32_t npages, uint64_t sprr0, uint64_t sprr1, bool *out_tlbi) {
+                              uint32_t npages, uint64_t sprr0, uint64_t sprr1,
+                              bool *out_tlbi, bool *out_tables) {
     if (!sh || !valid_pa(sh, guest_l1_pa)) return false;
-    return sync_range_concurrent(sh, guest_l1_pa, start_va, npages ? npages : 1U, sprr0, sprr1, out_tlbi);
+    return sync_range_concurrent(sh, guest_l1_pa, start_va, npages ? npages : 1U, sprr0, sprr1, out_tlbi, out_tables);
 }
 
 // MARK: - Making Code Copies
@@ -1411,6 +1641,7 @@ static bool install_code_copy_for_va(vphone_shadow_t *sh, uint64_t guest_l1_pa, 
             atomic_store_explicit(&sh->copy_of_page[(pa - sh->dram_base) / VPHONE_PAGE_SZ], no, memory_order_relaxed);
             for (uint32_t v = 0; v < n; v++) sync_l3_span(sh, vars[v], g3, i3, 1U, &tlbi);
             __asm__ volatile("dsb ishst" ::: "memory");
+            if (tlbi) note_change(sh, va, 1U);
             ok = true;
         }
     }
@@ -1419,7 +1650,7 @@ static bool install_code_copy_for_va(vphone_shadow_t *sh, uint64_t guest_l1_pa, 
 }
 
 /* EL0 read SPRR_PERM_EL0 at va, in the guest page at pa. Returns whether va now leads to a copy; the CPU may still
- * hold the old translation. */
+ * hold the old translation, and so may others: the caller flushes va on every CPU. */
 bool vphone_shadow_copy_code(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t va, uint64_t pa) {
     return install_code_copy_for_va(sh, guest_l1_pa, va, pa, false, 0U, false);
 }
@@ -1547,6 +1778,7 @@ uint32_t vphone_shadow_invalidate_pa(vphone_shadow_t *sh, uint64_t guest_pa, uin
     }
     if (out_owner_l1 && !(flags & VPHONE_SHADOW_INV_SHARED)) *out_owner_l1 = single_owner;
     if (flags & VPHONE_SHADOW_INV_SHARED) vphone_shadow_bump_shared_l2_gen();
+    if (flags) note_change(sh, 0ULL, 0U);
     __asm__ volatile("dsb ishst" ::: "memory");
     pthread_rwlock_unlock(&sh->rwlock);
     return flags;
@@ -1557,7 +1789,10 @@ vphone_shadow_t *vphone_shadow_create(uint8_t *guest_ram, uint64_t dram_base,
     vphone_shadow_t *sh = calloc(1, sizeof(*sh));
     if (!sh) return NULL;
     if (pthread_rwlock_init(&sh->rwlock, NULL) != 0) { free(sh); return NULL; }
-    for (uint32_t i = 0; i < SHADOW_LEAF_LOCKS; i++) sh->leaf_locks[i].lock = OS_UNFAIR_LOCK_INIT;
+    for (uint32_t i = 0; i < SHADOW_LEAF_LOCKS; i++) {
+        sh->leaf_locks[i].lock = OS_UNFAIR_LOCK_INIT;
+        sh->root_tag_locks[i].lock = OS_UNFAIR_LOCK_INIT;
+    }
     atomic_init(&sh->arena_gen, 0ULL);
     atomic_init(&sh->on_bank_switch, NULL);
     sh->guest_ram = guest_ram; sh->dram_base = dram_base; sh->dram_size = dram_size; sh->ipa_base = ipa_base;

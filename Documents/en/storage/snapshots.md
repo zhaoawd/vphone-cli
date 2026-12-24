@@ -34,7 +34,7 @@ A revert is all or nothing. If it fails partway, it puts the machine's own files
 | Captured | Why |
 | --- | --- |
 | The disk image (`Disk.img`) | The guest's system and data |
-| `SEPStorage`, `nvram.bin` | Secure Enclave state and the boot chain's NVRAM, which must match the disk |
+| `SEPStorage`, `nvram.bin` | Secure Enclave state, and the boot firmware with the guest's NVRAM, which must match the disk |
 | `PatchReceipt.plist` | Which patches are live in the guest |
 | `restore-info.json` | The iOS version on the disk, and whether `cfw install` finished |
 
@@ -47,6 +47,27 @@ Not captured, and unchanged by a revert:
 - `config.plist`: the device identity, CPU, memory, network and other settings. Change them with `vm config` whenever you like; a revert does not undo that.
 - Patch choices (`PatchSelection.plist`), the restore tree, `FirmwareOriginals/` and the ROMs. These are inputs on the Mac, not guest state.
 - `launchpad.json`. Launchpad saves its own copy in the snapshot folder and puts it back itself. The CLI keeps any extra file in a snapshot folder untouched and deletes it with the snapshot.
+- `PairRecords/`: the pairing with tools of libimobiledevice, such as `idevicepair` and `ideviceinstaller`. After a revert to a snapshot from before the pairing, they say `Invalid HostID`. Run `idevicepair pair` to pair again.
+
+## Warm snapshots
+
+A warm snapshot also holds the memory of a running guest, so the guest carries on where it was instead of starting up. Save it through the machine's [control socket](../machines/create-and-run.md#control-socket) into a folder of its own, outside the machine's folder, and load it while the machine is stopped:
+
+```sh
+printf '%s\n' '{"t":"snapshot.save","path":"/Users/me/States/myphone","exit":true}' | nc -U ~/.vphone/machines/myphone/vphone.sock
+vphone-cli boot --config ~/.vphone/machines/myphone/config.plist --snapshot-load /Users/me/States/myphone
+```
+
+> [!WARNING]
+> Loading puts the machine's disk, `SEPStorage` and `nvram.bin` back to the moment of saving. Everything the guest wrote after that moment is lost, and you are not asked first. To keep it, take a `vphone-cli vm snapshot create` before you load.
+
+- `"exit":true` ends the VM once the state is saved. Without it, the guest runs on.
+- The folder must not exist yet; its parent must. `"overwrite":true` replaces a warm snapshot already at that path.
+- Loading keeps the warm snapshot, so you can load it again.
+- `vm launch` and Launchpad do not use warm snapshots. They start the guest from the machine's current disk.
+- `vm snapshot` does not list them, and deleting the machine leaves them in place. Delete the folder yourself.
+
+A warm snapshot loads only on the macOS build it was saved on, with the same CPU features, and with the machine's CPU count, memory and screen unchanged. Otherwise it is refused, and the machine stays as it was; a later `VPhone.bundle` may refuse it too, and 3.4 refuses those saved with 3.3 or earlier. After a macOS update, an old one is of no use, so use `vm snapshot` for anything you want to keep.
 
 ## Disk space
 

@@ -1,15 +1,12 @@
 import AppKit
-import SwiftUI
+import VPhoneInterfaceKit
 
 @main
 struct AttitudeDialTests {
     @MainActor static func main() {
         let preview = CommandLine.arguments.contains("--preview")
         let windows = preview || CommandLine.arguments.contains("--windows")
-        if windows {
-            _ = NSApplication.shared
-            NSApp.setActivationPolicy(.regular)
-        }
+        NSApplication.shared.setActivationPolicy(windows ? .regular : .prohibited)
         Task { @MainActor in
             let model = VPhoneMotionModel(ranges: [-180 ... 180, -90 ... 90, -180 ... 180], read: {
                 VPhoneMotionReply(configuration: .init(enabled: true), providerRunning: true)
@@ -41,10 +38,47 @@ struct AttitudeDialTests {
                 }
             }
             print("Attitude dials: angle bounds, axis isolation, disconnected input, wheel deltas, circular seam and screen-edge layout passed")
+            await checkForms()
             guard windows else { exit(0) }
             await checkWindows(model: model, preview: preview)
         }
-        if windows { NSApp.run() } else { dispatchMain() }
+        // Not `dispatchMain`: layout has to stay on the main thread.
+        NSApp.run()
+    }
+
+    /// A form keeps its height while it is open: what the fields take has its
+    /// line from the start, and shows there while one of them holds something else.
+    @MainActor static func checkForms() async {
+        for sensor in [VPhoneMotionSensor.gyroscope, .attitude, .accelerometer, .magnetometer, .altimeter] {
+            let model = VPhoneMotionModel(ranges: sensor.ranges, barometric: sensor == .altimeter, read: {
+                VPhoneMotionReply(configuration: .init(x: sensor == .altimeter ? VPhoneBarometer.standard : 0), providerRunning: true)
+            }, write: { VPhoneMotionReply(configuration: $0, providerRunning: true) })
+            await model.connectionChanged(true)
+            let page = VPhoneMotionController(model: model, sensor: sensor, connected: { true })
+            page.view.setFrameSize(NSSize(width: 460, height: 400))
+            let form = views(VPhoneFormView.self, in: page.view)[0]
+            func height() -> CGFloat {
+                page.view.layoutSubtreeIfNeeded()
+                return form.scrollView.documentView!.frame.height
+            }
+            func showsHint() -> Bool {
+                views(NSTextField.self, in: form).contains { !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.contains(VPhoneLocalization.text(sensor.rangeHint)) }
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+            let before = height()
+            assert(before > 0 && !showsHint(), "\(sensor)")
+            model.xText = "-"
+            try? await Task.sleep(for: .milliseconds(50))
+            assert(model.hasInvalidAxes && showsHint() && height() == before, "\(sensor): \(before) became \(height())")
+            model.xText = sensor == .altimeter ? "400" : "1"
+            try? await Task.sleep(for: .milliseconds(50))
+            assert(!model.hasInvalidAxes && !showsHint() && height() == before, "\(sensor): \(before) became \(height())")
+        }
+        print("Motion forms: the hint about a number comes and goes without moving the form passed")
+    }
+
+    @MainActor private static func views<View: NSView>(_ type: View.Type, in view: NSView) -> [View] {
+        view.subviews.flatMap { (($0 as? View).map { [$0] } ?? []) + views(type, in: $0) }
     }
 
     @MainActor static func checkWindows(model: VPhoneMotionModel, preview: Bool) async {
@@ -102,12 +136,23 @@ struct AttitudeDialTests {
             input.mouseUp(with: linearEvent(.leftMouseUp, point: NSPoint(x: 92, y: 92)))
         }
         inputWindow.close()
+
+        // The dial on screen shows the angle and answers accessibility actions.
+        let dial = roll.contentView as! VPhoneAttitudeDialView
+        assert(dial.isAccessibilityElement() && dial.accessibilityLabel() == VPhoneLocalization.text("Roll"))
+        try? await Task.sleep(for: .milliseconds(50))
+        assert(dial.accessibilityValue() as? String == (-10).formatted() + "°")
+        assert(dial.accessibilityPerformIncrement() && model.xValue == -9)
+        assert(dial.accessibilityPerformDecrement() && model.xValue == -10)
         print("Attitude dials: real circular drag, child attachment, focus, movement, resize, hover and rapid toggle passed")
         if preview {
             let editor = NSWindow(contentRect: NSRect(x: 100, y: 230, width: 480, height: 520), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             editor.title = "Device Attitude"
             editor.isReleasedWhenClosed = false
-            editor.contentView = NSHostingView(rootView: VPhoneMotionEditor(model: model, sensor: .attitude, attitudeDials: controller))
+            editor.contentViewController = VPhoneMotionController(
+                model: model, sensor: .attitude, connected: { model.isConnected }, attitudeDials: controller,
+            )
+            editor.setContentSize(NSSize(width: 480, height: 520))
             editor.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             while parent.isVisible, editor.isVisible {

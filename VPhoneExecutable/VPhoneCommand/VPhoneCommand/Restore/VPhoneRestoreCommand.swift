@@ -75,6 +75,7 @@ struct VPhoneRestoreCommand: ParsableCommand {
         let v = max(VPhoneVerbosity.info, VPhoneVerbosity(count: verboseCount))
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
         let bundle = try lib.library.bundle(named: name)
+        try bundle.requireLocalDisk(for: "a restore")
         defer {
             do { try VPhoneHostFilePermissions.makeAccessible(at: bundle.url) }
             catch { fputs("warning: could not set VM file permissions: \(error)\n", stderr) }
@@ -167,7 +168,8 @@ struct VPhoneRestoreCommand: ParsableCommand {
     /// wrote survives a restore until the next install records it again.
     private func recordRestoredPatches(bundle: VPhoneBundle) {
         let plan = VPhonePatchPresetStore.plan(forVM: bundle.url)
-        let parts = plan.map { FirmwarePatchDrift.restoredParts(enabledPatches: Set($0.enabledPatches)) } ?? [:]
+        let parts = plan.map { FirmwarePatchDrift.restoredParts(enabledPatches: $0.placedPatches) } ?? [:]
+        let unplaced = FirmwarePatchDrift.restoredParts(enabledPatches: Set(plan?.unplacedPatches ?? []))
         do {
             try VPhonePatchPresetStore.updateReceipt(forVM: bundle.url) { receipt in
                 receipt.record(
@@ -183,6 +185,7 @@ struct VPhoneRestoreCommand: ParsableCommand {
                         writer: "restore",
                         // No helper reads the running VPhone.bundle's version yet.
                         bundleVersion: nil,
+                        notApplicable: unplaced[component] ?? [],
                     )
                 }
             }
@@ -242,6 +245,7 @@ struct VPhoneCustomFirmwareCommand: ParsableCommand {
         subcommands: [
             VPhoneCustomFirmwareInstallCommand.self,
             VPhoneCustomFirmwareUpdateKernelCommand.self,
+            VPhoneCustomFirmwareUpdatePrebootCommand.self,
             VPhoneCustomFirmwareInstallRootCommand.self,
             VPhoneCustomFirmwareUpdateEnvironmentCommand.self,
             VPhoneCustomFirmwareFlipSnapshotCommand.self,
@@ -432,13 +436,15 @@ struct VPhoneCustomFirmwareUpdateKernelCommand: ParsableCommand {
         in Preboot as an IMG4; iBoot accepts a modified IM4P under the original
         signed IM4M — the same image4 bypass that lets `cfw install` rewrite the
         Preboot device tree — so this replaces the kernelcache's payload and
-        nothing else. No volume is reformatted, so the guest's data survives. It
-        is the one boot-chain change that reaches an installed guest without a
-        restore, which always erases (see `restore --no-erase`).
+        nothing else. No volume is reformatted, so the guest's data survives.
+        `cfw update-preboot` does the same for TXM, SPTM and the device tree. A
+        restore always erases (see `restore --no-erase`).
 
         With a valid plan and a pristine kernelcache in FirmwareOriginals,
         change the selection with `fw set-patches` or the Launchpad patch
-        editor, then run this command without rerunning `fw patch`.
+        editor, then run this command without rerunning `fw patch`. On a cloudOS
+        without vphone600 components the kernelcache is a mix (`fw kernelcache`),
+        which is taken from the cache or built again from FirmwareOriginals.
 
         \(installAndKernelUpdatePlanHelp)
 
@@ -464,6 +470,86 @@ struct VPhoneCustomFirmwareUpdateKernelCommand: ParsableCommand {
             workParent: workParent,
         )
         throw ExitCode(code)
+    }
+}
+
+struct VPhoneCustomFirmwareUpdatePrebootCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "update-preboot",
+        abstract: "Replace an installed VM's Preboot kernelcache, TXM, SPTM or device tree from FirmwareOriginals (VM must be off)",
+        discussion: """
+        Re-patches direct-boot Preboot firmware components (kernelcache, TXM,
+        SPTM and device tree) from the pristine copies kept in FirmwareOriginals
+        and replaces only each Preboot IMG4's IM4P payload while preserving its
+        signed IM4M manifest and every guest volume.
+
+        When --component is omitted, every direct-boot Preboot component with a
+        pristine copy in FirmwareOriginals is re-patched and updated if its
+        payload changed. When the device tree is updated, the new unrepaired
+        tree is written as devicetree.img4.bak and the VM's live Preboot
+        identity and device-tree repairs are re-applied on top so repairs stay
+        revertible.
+
+        \(installAndKernelUpdatePlanHelp)
+
+        The VM must be powered off.
+        """,
+    )
+
+    @OptionGroup var lib: VPhoneLibraryOption
+    @Argument(help: "VM name") var name: String?
+    @Option(
+        name: .customLong("component"),
+        help: ArgumentHelp("Preboot component to update: kernelcache | txm | sptm | devicetree (repeatable; default: all available)", valueName: "name"),
+    )
+    var components: [String] = []
+    @Option(name: .customLong("work-parent"), help: "Root-owned private CFW temporary directory")
+    var workParent = VPhoneCustomFirmwareInstaller.defaultWorkParent
+
+    func run() throws {
+        let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
+        let bundle = try lib.library.bundle(named: name)
+        let selected: Set<VPhoneFirmwareComponent>
+        if components.isEmpty {
+            let plan = VPhonePatchPresetStore.plan(forVM: bundle.url)
+            let isMix = plan?.isEnabled(FirmwareResearchBoardPatchSet.kernelMix) == true
+            selected = VPhoneCustomFirmwareInstaller.availableFirmwareOriginals(
+                among: VPhoneCustomFirmwareInstaller.allPrebootComponents,
+                in: bundle.url,
+                guestDevice: bundle.manifest.guestDevice,
+                kernelMixEnabled: isMix,
+            )
+            guard !selected.isEmpty else {
+                throw ValidationError(
+                    "No pristine Preboot components found in \(VPhoneBundleOperations.firmwareOriginalsDirectoryName).",
+                )
+            }
+        } else {
+            var parsed = Set<VPhoneFirmwareComponent>()
+            for raw in components {
+                switch raw.lowercased() {
+                case "kernelcache", "kernel":
+                    parsed.insert(.kernelcache)
+                case "txm":
+                    parsed.insert(.txm)
+                case "sptm":
+                    parsed.insert(.sptm)
+                case "devicetree", "dt":
+                    parsed.insert(.deviceTree)
+                default:
+                    throw ValidationError(
+                        "Unknown Preboot component '\(raw)'. Expected kernelcache, txm, sptm or devicetree.",
+                    )
+                }
+            }
+            selected = parsed
+        }
+        try VPhoneCustomFirmwareInstaller.updatePrebootComponents(
+            selected,
+            bundle: bundle.url,
+            resources: VPhoneResources.resolve(),
+            workParent: workParent,
+        )
     }
 }
 

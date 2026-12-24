@@ -1,15 +1,14 @@
 #import "Include/VphonedNative.h"
 
-#include <TargetConditionals.h>
 #include <dlfcn.h>
 #include <unistd.h>
 
 // backboardd routes the digitizer events vphoned injects (vphoned_touch.m)
 // through the guest's main touchscreen, and drops them as missing-digitizer
-// when there is none. An iPhone or iPad guest under vphone-hv has none: the
-// session's virtio input device is driven by AppleVirtIOInput, which knows
-// keyboards, mice and trackpads and publishes this one as a mouse (Generic
-// Desktop page, usage 2), and there is no USB touchscreen. iOS 16.6 (20G81)
+// when there is none. No guest under vphone-hv has one: the session's virtio
+// input device is driven by AppleVirtIOInput, which knows keyboards, mice and
+// trackpads and publishes this one as a mouse (Generic Desktop page, usage 2),
+// and there is no USB touchscreen as in 2.x. iOS 16.6 (20G81)
 // lacked it for another reason: Virtualization.framework's touchscreen needs a
 // DriverKit driver that cannot start on that base. Registering a HID
 // touchscreen gives the unchanged touch, edge and multi-finger injection a
@@ -70,16 +69,9 @@ static void register_touchscreen_once(NSString *product) {
 }
 
 void vp_touchscreen_start(void) {
-#if TARGET_OS_TV
-    // Apple TV and HomePod have no touchscreen to stand in for.
-    return;
-#else
-    // iOS and iPadOS only: the watchOS agent is this binary retagged, and a
-    // watch guest's touch input has not been checked against it.
-    NSString *product = [NSDictionary dictionaryWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"][@"ProductName"];
-    if (![product isEqualToString:@"iPhone OS"]) return;
+    // Which guests get one is `GuestRuntimePlatform.registersTouchscreen`: the
+    // tvOS agent also runs on HomeView, which has one, unlike Apple TV and HomePod.
     register_touchscreen_once(@"vphone touchscreen");
-#endif
 }
 
 void vp_ios16_touchscreen_start(void) {

@@ -131,6 +131,83 @@ void vphone_hv_kick_peer_cpus_for_l1(uint32_t self_id, uint64_t target_l1, bool 
     vphone_hv_kick_peer_cpus_for_l1s(self_id, target_l1 ? &target_l1 : NULL, target_l1 ? 1U : 0U, broadcast);
 }
 
+/* What each CPU has changed in the shadow tables and not yet flushed on every CPU: the TLBI kind in
+ * the low bits, the page address above. Only the CPU itself writes its entry.
+ * g_tlbi_owed_seq[c] increments under the shadow lock on every change; g_tlbi_flushed_seq[c] is
+ * advanced only AFTER a broadcast flush covering that sequence has completed on all CPUs, so later
+ * peers do not re-broadcast an already-globally-flushed debt while CPU c is still descheduled.
+ * So a sequence number stands only for changes made before it was published (note_change). */
+static _Atomic uint64_t g_tlbi_owed[VPHONE_MAX_AP_CPUS];
+static _Atomic uint64_t g_tlbi_owed_seq[VPHONE_MAX_AP_CPUS];
+static _Atomic uint64_t g_tlbi_flushed_seq[VPHONE_MAX_AP_CPUS];
+
+static inline void tlbi_advance_flushed_seq(uint32_t cpu_id, uint64_t seq) {
+    if (cpu_id >= VPHONE_MAX_AP_CPUS || seq == 0ULL) return;
+    uint64_t cur = atomic_load_explicit(&g_tlbi_flushed_seq[cpu_id], memory_order_acquire);
+    while (cur < seq) {
+        if (atomic_compare_exchange_weak_explicit(&g_tlbi_flushed_seq[cpu_id], &cur, seq,
+                                                  memory_order_acq_rel, memory_order_acquire))
+            break;
+    }
+}
+
+/* Runs under the shadow lock (vphone_shadow_set_change_cb). */
+static void shadow_on_change(uint64_t va, uint32_t npages) {
+    vphone_hv_ap_cpu_t *cpu = vphone_hv_t_cpu;
+    if (!cpu || vphone_hv_g_smp_cpus <= 1U) return;
+    uint32_t id = cpu->cpu_id;
+    uint64_t owed = atomic_load_explicit(&g_tlbi_owed[id], memory_order_relaxed);
+    uint8_t kind = (uint8_t)(owed & 7ULL);
+    uint64_t page = owed & ~(VPHONE_PAGE_SZ - 1ULL);
+    if (npages == 1U) vphone_hv_tlbi_merge(&kind, &page, TLBI_VAA_IS, va & ~(VPHONE_PAGE_SZ - 1ULL));
+    else vphone_hv_tlbi_merge(&kind, &page, TLBI_ALL_IS, 0ULL);
+    atomic_store_explicit(&g_tlbi_owed[id], (kind == TLBI_VAA_IS ? page : 0ULL) | kind, memory_order_release);
+    uint64_t next_seq = atomic_load_explicit(&g_tlbi_owed_seq[id], memory_order_relaxed) + 1ULL;
+    atomic_store_explicit(&g_tlbi_owed_seq[id], next_seq, memory_order_release);
+}
+
+/* XNU goes on after an SPTM call as if every TLB had dropped what is no longer mapped. The CPU that
+ * carried the change into the shadow owes that flush and may be another one, which has not got to it
+ * yet. This CPU saw nothing to flush then, so it does the other's flush as well. */
+void vphone_hv_tlbi_merge_owed_by_peers(uint32_t self_id, uint8_t *kind, uint64_t *va) {
+    vphone_hv_ap_cpu_t *self_cpu = (self_id < VPHONE_MAX_AP_CPUS) ? &vphone_hv_g_cpu_ctxs[self_id] : NULL;
+    for (uint32_t c = 0; c < vphone_hv_g_smp_cpus && c < VPHONE_MAX_AP_CPUS; c++) {
+        if (c == self_id) continue;
+        uint64_t seq = atomic_load_explicit(&g_tlbi_owed_seq[c], memory_order_acquire);
+        uint64_t owed = atomic_load_explicit(&g_tlbi_owed[c], memory_order_acquire);
+        uint64_t seq2 = atomic_load_explicit(&g_tlbi_owed_seq[c], memory_order_acquire);
+        if (seq2 != seq) {
+            seq = seq2;
+            owed = atomic_load_explicit(&g_tlbi_owed[c], memory_order_acquire);
+        }
+        uint8_t okind = (uint8_t)(owed & 7ULL);
+        if (okind == TLBI_NONE) continue;
+        uint64_t done = atomic_load_explicit(&g_tlbi_flushed_seq[c], memory_order_acquire);
+        if (seq <= done) continue;
+        vphone_hv_tlbi_merge(kind, va, okind, owed & ~(VPHONE_PAGE_SZ - 1ULL));
+        if (self_cpu && seq > self_cpu->tlbi_taken_seq[c]) {
+            self_cpu->tlbi_taken_seq[c] = seq;
+        }
+    }
+}
+
+/* Everything this CPU owed (and any peer debts it took over) has been flushed on every CPU. */
+void vphone_hv_tlbi_settle(uint32_t cpu_id) {
+    if (cpu_id < VPHONE_MAX_AP_CPUS) {
+        uint64_t self_seq = atomic_load_explicit(&g_tlbi_owed_seq[cpu_id], memory_order_acquire);
+        tlbi_advance_flushed_seq(cpu_id, self_seq);
+        atomic_store_explicit(&g_tlbi_owed[cpu_id], 0ULL, memory_order_release);
+        vphone_hv_ap_cpu_t *cpu = &vphone_hv_g_cpu_ctxs[cpu_id];
+        for (uint32_t c = 0; c < VPHONE_MAX_AP_CPUS; c++) {
+            uint64_t tseq = cpu->tlbi_taken_seq[c];
+            if (tseq) {
+                tlbi_advance_flushed_seq(c, tseq);
+                cpu->tlbi_taken_seq[c] = 0ULL;
+            }
+        }
+    }
+}
+
 static void shadow_on_bank_switch(void) {
     atomic_fetch_add_explicit(&vphone_hv_g_nested_full_seq, 1ULL, memory_order_release);
     vphone_hv_kick_peer_cpus_for_l1s(vphone_hv_t_cpu ? vphone_hv_t_cpu->cpu_id : UINT32_MAX, NULL, 0U, true);
@@ -196,7 +273,11 @@ void vphone_hv_resync_active_roots_for_shootdown(vphone_shadow_t *sh, uint64_t e
         }
         for (uint32_t i = 0; i < nroots; i++) {
             bool vt = false;
-            (void)vphone_shadow_resync_root_variants(sh, roots[i], &vt);
+            uint32_t reidx = vphone_hv_epoch_idx(roots[i]);
+            (void)vphone_shadow_resync_root_variants_atomic(
+                sh, roots[i], &vphone_hv_g_root_epoch[reidx], &vphone_hv_g_nested_full_seq,
+                &vphone_hv_g_root_va_done[reidx], &vphone_hv_g_root_va_pending[reidx],
+                &vphone_hv_g_shared_va_done, &vphone_hv_g_shared_va_pending, &vt);
         }
     }
     if (out_tlbi && out_tlbi_va)
@@ -235,20 +316,24 @@ void vphone_hv_publish_user_range(uint64_t root_pa, uint64_t va, uint32_t npages
 
     vphone_shadow_t *sh = vphone_hv_t_cpu ? vphone_hv_t_cpu->shadow : NULL;
     uint64_t self_asid = vphone_hv_t_cpu ? (vphone_hv_t_cpu->gxf.guest_ttbr0_el1 & 0xffff000000000000ULL) : 0ULL;
-    if (sh) vphone_shadow_set_bank_switch_cb(sh, shadow_on_bank_switch);
+    if (sh) {
+        vphone_shadow_set_bank_switch_cb(sh, shadow_on_bank_switch);
+        vphone_shadow_set_change_cb(sh, shadow_on_change);
+    }
     if (va_in_shared_l2) {
         uint64_t prev_sv = atomic_fetch_add_explicit(&vphone_hv_g_shared_va_pending, 1ULL, memory_order_seq_cst);
         uint64_t done_before = atomic_load_explicit(&vphone_hv_g_shared_va_done, memory_order_acquire);
         uint64_t new_sv = (done_before == prev_sv) ? (prev_sv + 1ULL) : ~0ULL;
-        bool vt = false; uint64_t cur_agen = 0ULL;
-        if (sh && vphone_shadow_apply_shared_range(sh, root_pa, va, np_count, prev_sv, new_sv, &vt, &cur_agen)) {
+        bool vt = false, tables = false; uint64_t cur_agen = 0ULL;
+        if (sh && vphone_shadow_apply_shared_range(sh, root_pa, va, np_count, prev_sv, new_sv, &vt, &tables, &cur_agen)) {
+            if (tables) np_flags = VPHONE_VA_RING_TABLE_OP;
             emit_va_ring_entry(1ULL, va, np_count | np_flags, cur_agen, vt ? 2U : 1U);
             atomic_fetch_add_explicit(&vphone_hv_g_shared_va_done, 1ULL, memory_order_release);
             if (vt || table_op) {
                 *kick_bcast = true;
                 if (out_tlbi && out_tlbi_va) {
                     vphone_hv_tlbi_merge(out_tlbi, out_tlbi_va,
-                                         (!table_op && np_count <= 1U) ? TLBI_VAA_IS : TLBI_ALL_IS, va);
+                                         (!table_op && !tables && np_count <= 1U) ? TLBI_VAA_IS : TLBI_ALL_IS, va);
                 }
             }
         } else {
@@ -264,8 +349,9 @@ void vphone_hv_publish_user_range(uint64_t root_pa, uint64_t va, uint32_t npages
         uint64_t prev_rv = atomic_fetch_add_explicit(&vphone_hv_g_root_va_pending[eidx], 1ULL, memory_order_seq_cst);
         uint64_t done_before = atomic_load_explicit(&vphone_hv_g_root_va_done[eidx], memory_order_acquire);
         uint64_t new_rv = (done_before == prev_rv) ? (prev_rv + 1ULL) : ~0ULL;
-        bool vt = false; uint64_t cur_agen = 0ULL;
-        if (sh && vphone_shadow_apply_published_range(sh, root_pa, va, np_count, prev_rv, new_rv, &vt, &cur_agen)) {
+        bool vt = false, tables = false; uint64_t cur_agen = 0ULL;
+        if (sh && vphone_shadow_apply_published_range(sh, root_pa, va, np_count, prev_rv, new_rv, &vt, &tables, &cur_agen)) {
+            if (tables) np_flags = VPHONE_VA_RING_TABLE_OP;
             emit_va_ring_entry(root_pa, va, np_count | np_flags, cur_agen, vt ? 2U : 1U);
             atomic_fetch_add_explicit(&vphone_hv_g_root_va_done[eidx], 1ULL, memory_order_release);
             if (vt || table_op) {
@@ -274,6 +360,8 @@ void vphone_hv_publish_user_range(uint64_t root_pa, uint64_t va, uint32_t npages
                 if (out_tlbi && out_tlbi_va) {
                     uint8_t ik = (!table_op && np_count <= 1U) ? TLBI_VAA_IS :
                                  ((root_pa == al1 && self_asid != 0ULL) ? TLBI_ASID_IS : TLBI_ALL_IS);
+                    /* A call for pages found a table changed. This CPU owes everything then, and its flush settles that. */
+                    if (tables && !table_op) ik = TLBI_ALL_IS;
                     vphone_hv_tlbi_merge(out_tlbi, out_tlbi_va, ik, va);
                 }
             }
@@ -325,7 +413,10 @@ static inline vphone_hv_root_cache_ent_t *root_cache_slot_for_insert(
 }
 
 uint64_t vphone_hv_sync_cpu_shadow_full(vphone_hv_ap_cpu_t *cpu, uint64_t root_pa, bool *out_tlbi) {
-    if (cpu->shadow) vphone_shadow_set_bank_switch_cb(cpu->shadow, shadow_on_bank_switch);
+    if (cpu->shadow) {
+        vphone_shadow_set_bank_switch_cb(cpu->shadow, shadow_on_bank_switch);
+        vphone_shadow_set_change_cb(cpu->shadow, shadow_on_change);
+    }
     if (cpu->last_sprr0 != cpu->gxf.normal_sprr_perm_el0 || cpu->last_sprr1 != cpu->gxf.normal_sprr_perm_el1)
         cpu->sprr_gen++;
     /* Register root and publish active L1 before sampling epochs/ring so concurrent writers
@@ -333,18 +424,14 @@ uint64_t vphone_hv_sync_cpu_shadow_full(vphone_hv_ap_cpu_t *cpu, uint64_t root_p
     vphone_shadow_mark_known_root(root_pa);
     atomic_store_explicit(&vphone_hv_g_ap_active_l1[cpu->cpu_id], root_pa, memory_order_seq_cst);
     uint32_t eidx = vphone_hv_epoch_idx(root_pa);
-    uint64_t ep = atomic_load_explicit(&vphone_hv_g_root_epoch[eidx], memory_order_acquire),
-             nfseq = atomic_load_explicit(&vphone_hv_g_nested_full_seq, memory_order_acquire),
-             r_done = atomic_load_explicit(&vphone_hv_g_root_va_done[eidx], memory_order_acquire),
-             s_done = atomic_load_explicit(&vphone_hv_g_shared_va_done, memory_order_acquire),
-             vseq = atomic_load_explicit(&vphone_hv_g_va_seq, memory_order_acquire),
-             r_pending = atomic_load_explicit(&vphone_hv_g_root_va_pending[eidx], memory_order_acquire),
-             s_pending = atomic_load_explicit(&vphone_hv_g_shared_va_pending, memory_order_acquire);
-    uint64_t rv = (r_done == r_pending) ? r_done : ~0ULL;
-    uint64_t sv = (s_done == s_pending) ? s_done : ~0ULL;
-    uint64_t sr = vphone_shadow_sync_full_coherent(
+    uint64_t vseq = atomic_load_explicit(&vphone_hv_g_va_seq, memory_order_acquire);
+    uint64_t ep = 0ULL, nfseq = 0ULL, rv = ~0ULL, sv = ~0ULL;
+    uint64_t sr = vphone_shadow_sync_full_coherent_atomic(
         cpu->shadow, root_pa, cpu->gxf.normal_sprr_perm_el0, cpu->gxf.normal_sprr_perm_el1,
-        ep, nfseq, rv, sv, out_tlbi);
+        &vphone_hv_g_root_epoch[eidx], &vphone_hv_g_nested_full_seq,
+        &vphone_hv_g_root_va_done[eidx], &vphone_hv_g_root_va_pending[eidx],
+        &vphone_hv_g_shared_va_done, &vphone_hv_g_shared_va_pending,
+        &ep, &nfseq, &rv, &sv, out_tlbi);
     cpu->gxf.active_shadow_guest_l1 = sr ? root_pa : 0; cpu->gxf.active_shadow_root_pa = sr;
     if (!sr) atomic_store_explicit(&vphone_hv_g_ap_active_l1[cpu->cpu_id], 0, memory_order_seq_cst);
     if (sr) {
@@ -377,18 +464,23 @@ bool vphone_hv_drain_va_ring_for_root(vphone_hv_ap_cpu_t *cpu, uint64_t root_pa,
         uint64_t cur_agen = vphone_shadow_arena_gen(cpu->shadow);
         uint8_t st = (uint8_t)(eapp & 3ULL);
         uint64_t agen = eapp >> 2;
-        bool vt = false;
+        bool vt = false, tables = false, found_here = false;
         if (st != 0U && agen == cur_agen) {
             vt = (st == 2U);
         } else {
             if (!vphone_shadow_sync_range(cpu->shadow, root_pa, eva, enp_count,
                                           cpu->gxf.normal_sprr_perm_el0,
-                                          cpu->gxf.normal_sprr_perm_el1, &vt)) {
-                if (vt) vphone_hv_tlbi_merge(out_tlbi, out_va, TLBI_ALL, 0);
+                                          cpu->gxf.normal_sprr_perm_el1, &vt, &tables)) {
+                if (vt) vphone_hv_tlbi_merge(out_tlbi, out_va, (vphone_hv_g_smp_cpus > 1U) ? TLBI_ALL_IS : TLBI_ALL, 0);
                 return false;
             }
+            table_op = table_op || tables;
+            found_here = vt && vphone_hv_g_smp_cpus > 1U;
         }
-        if (vt) {
+        if (found_here) {
+            /* Nobody has flushed this change yet, so the flush is for every CPU. */
+            vphone_hv_tlbi_merge(out_tlbi, out_va, (!table_op && enp_count <= 1U) ? TLBI_VAA_IS : TLBI_ALL_IS, eva);
+        } else if (vt) {
             uint8_t k = (!table_op && enp_count <= 1U) ? TLBI_VA : ((el1 == 1ULL) ? TLBI_ALL : TLBI_ASID);
             vphone_hv_tlbi_merge(out_tlbi, out_va, k, eva);
         }
@@ -492,6 +584,9 @@ void vphone_hv_arm_tlbi_or_jump(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu,
                         }
                     }
                     atomic_fetch_add_explicit(&vphone_hv_g_tlbi_cnt, 1ULL, memory_order_relaxed);
+                    /* A flush that waits in the guest stub settles at its HVC #0x5057, not here. */
+                    if (vphone_hv_t_cpu->gxf.deferred_tlbi == TLBI_NONE && !vphone_hv_t_cpu->gxf.pending_tlbi_stub)
+                        vphone_hv_tlbi_settle(vphone_hv_t_cpu->cpu_id);
                     hv_vcpu_set_reg(vcpu, HV_REG_PC, ret_pc);
                     return;
                 }
@@ -500,14 +595,17 @@ void vphone_hv_arm_tlbi_or_jump(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu,
         uint64_t sct1 = 0, tt1 = 0, ret_cpsr = 0;
         hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SCTLR_EL1, &sct1); hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TTBR1_EL1, &tt1);
         hv_vcpu_get_reg(vcpu, HV_REG_CPSR, &ret_cpsr);
-        bool stub_ok = (sct1 & 1ULL) && (ret_cpsr & 0xfULL) && vctx->tlbi_stub_pa && !vphone_hv_t_cpu->gxf.pending_tlbi_ret_pc;
+        bool stub_ok = (sct1 & 1ULL) && vctx->tlbi_stub_pa && !vphone_hv_t_cpu->gxf.pending_tlbi_stub;
         if (stub_ok && vphone_hv_t_cpu->tlbi_stub_tt1 != tt1) {
             if (vphone_hv_va_to_pa(tt1, vctx->tlbi_stub_va) == vctx->tlbi_stub_pa) vphone_hv_t_cpu->tlbi_stub_tt1 = tt1;
             else stub_ok = false;
         }
         if (stub_ok) {
+            vphone_hv_t_cpu->gxf.pending_tlbi_stub = true;
             vphone_hv_t_cpu->gxf.pending_tlbi_ret_pc = ret_pc; vphone_hv_t_cpu->gxf.pending_tlbi_cpsr = ret_cpsr;
-            hv_vcpu_set_reg(vcpu, HV_REG_CPSR, ret_cpsr | 0xc0ULL);
+            /* A guest app must not run on with the old translation either: the stub then runs at EL1h with
+             * every exception masked, touches no register but X0, and HVC #0x5057 goes back to the app. */
+            hv_vcpu_set_reg(vcpu, HV_REG_CPSR, (ret_cpsr & 0xfULL) ? (ret_cpsr | 0xc0ULL) : 0x3c5ULL);
             uint64_t asid = vphone_hv_t_cpu->gxf.guest_ttbr0_el1 & 0xffff000000000000ULL;
             if (tlbi_kind == TLBI_VA && asid != 0) {
                 vphone_hv_t_cpu->gxf.pending_tlbi_x0 = vphone_hv_get_gpr(0); vphone_hv_t_cpu->gxf.pending_tlbi_restore_x0 = true;
@@ -610,6 +708,11 @@ void vphone_hv_mmu_reset(void) {
     atomic_store(&vphone_hv_g_shared_va_done, 0ULL);
     atomic_store(&vphone_hv_g_nested_full_seq, 0ULL);
     atomic_store(&vphone_hv_g_va_seq, 0ULL);
-    for (uint32_t c = 0; c < VPHONE_MAX_AP_CPUS; c++)
+    for (uint32_t c = 0; c < VPHONE_MAX_AP_CPUS; c++) {
         atomic_store(&vphone_hv_g_ap_in_gxf[c], 0);
+        atomic_store(&g_tlbi_owed[c], 0ULL);
+        atomic_store(&g_tlbi_owed_seq[c], 0ULL);
+        atomic_store(&g_tlbi_flushed_seq[c], 0ULL);
+        memset(vphone_hv_g_cpu_ctxs[c].tlbi_taken_seq, 0, sizeof(vphone_hv_g_cpu_ctxs[c].tlbi_taken_seq));
+    }
 }

@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 // MARK: - Panels
 
@@ -82,7 +81,7 @@ final class VPhoneGuestPanelsWindowController {
                 autosaveName: "vphone-panel-device-info",
                 size: NSSize(width: 560, height: 720),
                 minSize: NSSize(width: 480, height: 420),
-            ) { VPhoneDeviceInfoView(model: model) }
+            ) { VPhoneDeviceInfoController(model: model) }
         case .processes:
             let model = VPhoneProcessesModel(control: control)
             model.onDumpMemory = { [weak self] row in
@@ -94,7 +93,7 @@ final class VPhoneGuestPanelsWindowController {
                 autosaveName: "vphone-panel-processes",
                 size: NSSize(width: 1240, height: 640),
                 minSize: NSSize(width: 640, height: 360),
-            ) { VPhoneProcessesView(model: model) }
+            ) { VPhoneProcessesController(model: model) }
         case .console:
             let model = VPhoneConsoleModel(control: control)
             return VPhoneGuestToolWindow(
@@ -102,7 +101,7 @@ final class VPhoneGuestPanelsWindowController {
                 autosaveName: "vphone-panel-console",
                 size: NSSize(width: 1000, height: 640),
                 minSize: NSSize(width: 760, height: 440),
-            ) { VPhoneConsoleView(model: model) }
+            ) { VPhoneConsoleController(model: model) }
         case .crashLogs:
             let model = VPhoneCrashLogsModel(control: control)
             return VPhoneGuestToolWindow(
@@ -110,7 +109,7 @@ final class VPhoneGuestPanelsWindowController {
                 autosaveName: "vphone-panel-crash-logs",
                 size: NSSize(width: 960, height: 600),
                 minSize: NSSize(width: 830, height: 440),
-            ) { VPhoneCrashLogsView(model: model) }
+            ) { VPhoneCrashLogsController(model: model) }
         case .services:
             let model = VPhoneServicesModel(control: control)
             return VPhoneGuestToolWindow(
@@ -118,14 +117,14 @@ final class VPhoneGuestPanelsWindowController {
                 autosaveName: "vphone-panel-services",
                 size: NSSize(width: 1000, height: 680),
                 minSize: NSSize(width: 760, height: 480),
-            ) { VPhoneServicesView(model: model) }
+            ) { VPhoneServicesController(model: model) }
         case .cellular:
             return VPhoneGuestToolWindow(
                 title: VPhoneLocalization.text("Cellular Services"),
                 autosaveName: "vphone-panel-cellular",
-                size: NSSize(width: 460, height: 620),
+                size: NSSize(width: 460, height: 590),
                 minSize: NSSize(width: 400, height: 440),
-            ) { VPhoneCellularView(control: control) }
+            ) { VPhoneCellularController(control: control) }
         case .controls:
             let model = VPhoneControlsModel(control: control)
             return VPhoneGuestToolWindow(
@@ -133,7 +132,7 @@ final class VPhoneGuestPanelsWindowController {
                 autosaveName: "vphone-panel-controls",
                 size: NSSize(width: 480, height: 640),
                 minSize: NSSize(width: 460, height: 400),
-            ) { VPhoneControlsView(model: model) }
+            ) { VPhoneControlsController(model: model) }
         case .altimeter:
             let model = VPhoneMotionModel(
                 ranges: VPhoneMotionSensor.altimeter.ranges,
@@ -145,9 +144,9 @@ final class VPhoneGuestPanelsWindowController {
             return VPhoneGuestToolWindow(
                 title: VPhoneLocalization.text("Barometer & Altimeter"),
                 autosaveName: "vphone-panel-altimeter",
-                size: NSSize(width: 460, height: 380),
-                minSize: NSSize(width: 400, height: 340),
-            ) { VPhoneMotionView(model: model, sensor: .altimeter, connected: { control.isConnected }) }
+                size: NSSize(width: 460, height: 340),
+                minSize: NSSize(width: 400, height: 320),
+            ) { VPhoneMotionController(model: model, sensor: .altimeter, connected: { control.isConnected }) }
         case .accelerometer, .magnetometer:
             let sensor: VPhoneMotionSensor = panel == .accelerometer ? .accelerometer : .magnetometer
             let model = VPhoneMotionModel(
@@ -159,9 +158,9 @@ final class VPhoneGuestPanelsWindowController {
             return VPhoneGuestToolWindow(
                 title: VPhoneLocalization.text(panel == .accelerometer ? "Accelerometer" : "Magnetometer"),
                 autosaveName: "vphone-panel-" + sensor.identifier,
-                size: NSSize(width: 460, height: 440),
-                minSize: NSSize(width: 400, height: 380),
-            ) { VPhoneMotionView(model: model, sensor: sensor, connected: { control.isConnected }) }
+                size: NSSize(width: 460, height: 380),
+                minSize: NSSize(width: 400, height: 340),
+            ) { VPhoneMotionController(model: model, sensor: sensor, connected: { control.isConnected }) }
         case .gyroscope:
             let model = VPhoneMotionModel(
                 read: { try await control.readGyroscope() },
@@ -170,9 +169,9 @@ final class VPhoneGuestPanelsWindowController {
             return VPhoneGuestToolWindow(
                 title: String(localized: "3D Gyroscope", bundle: VPhoneLocalization.bundle),
                 autosaveName: "vphone-panel-gyroscope",
-                size: NSSize(width: 440, height: 380),
-                minSize: NSSize(width: 400, height: 340),
-            ) { VPhoneMotionView(model: model, sensor: .gyroscope, connected: { control.isConnected }) }
+                size: NSSize(width: 440, height: 360),
+                minSize: NSSize(width: 400, height: 320),
+            ) { VPhoneMotionController(model: model, sensor: .gyroscope, connected: { control.isConnected }) }
         case .attitude:
             let model = VPhoneMotionModel(
                 ranges: VPhoneMotionSensor.attitude.ranges,
@@ -187,17 +186,17 @@ final class VPhoneGuestPanelsWindowController {
             return VPhoneGuestToolWindow(
                 title: String(localized: "Device Attitude", bundle: VPhoneLocalization.bundle),
                 autosaveName: "vphone-panel-attitude",
-                size: NSSize(width: 480, height: 520),
-                minSize: NSSize(width: 440, height: 480),
-            ) { VPhoneMotionView(model: model, sensor: .attitude, connected: { control.isConnected }, attitudeDials: dials) }
+                size: NSSize(width: 480, height: 430),
+                minSize: NSSize(width: 440, height: 400),
+            ) { VPhoneMotionController(model: model, sensor: .attitude, connected: { control.isConnected }, attitudeDials: dials) }
         case .foldPosture:
             let model = VPhoneFoldModel(control: control)
             return VPhoneGuestToolWindow(
                 title: String(localized: "Fold Posture", bundle: VPhoneLocalization.bundle),
                 autosaveName: "vphone-panel-fold-posture",
-                size: NSSize(width: 440, height: 560),
+                size: NSSize(width: 440, height: 600),
                 minSize: NSSize(width: 400, height: 480),
-            ) { VPhoneFoldView(model: model) }
+            ) { VPhoneFoldController(model: model) }
         }
     }
 }

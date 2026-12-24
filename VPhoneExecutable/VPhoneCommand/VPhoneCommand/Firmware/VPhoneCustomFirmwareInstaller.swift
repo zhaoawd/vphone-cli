@@ -37,17 +37,21 @@ struct VPhoneCustomFirmwareInstaller {
         /// from the VM's selection, keeping the original IM4M, so iBoot boots a
         /// re-patched kernel (the image4 bypass accepts a modified payload under
         /// the signed manifest, as it does for the Preboot device tree). No
-        /// volume is reformatted and the Data volume is untouched — the one
-        /// boot-chain change that reaches an installed guest without the erasing
-        /// restore. The kernelcache is re-patched from the pristine copy in
+        /// volume is reformatted and the Data volume is untouched. The
+        /// kernelcache is re-patched from the pristine copy in
         /// FirmwareOriginals, so no restore tree or prior `fw patch` is needed.
         case kernelUpdate
+        /// Re-patch one or more direct-boot Preboot components (`kernelcache`,
+        /// `TXM`, `SPTM`, `DeviceTree`) from `FirmwareOriginals` and swap their
+        /// IM4P payloads into Preboot, keeping each signed IM4M manifest.
+        case prebootUpdate
 
         var summary: String {
             switch self {
             case .full: "CFW system install"
             case .environmentOnly: "guest environment update"
             case .kernelUpdate: "guest kernel update"
+            case .prebootUpdate: "Preboot firmware update"
             }
         }
     }
@@ -100,6 +104,8 @@ struct VPhoneCustomFirmwareInstaller {
         mode: Mode = .full,
         workParent: String = defaultWorkParent,
     ) throws -> Int32 {
+        // A folder that does not load is left to the installer's own checks.
+        try (try? VPhoneBundle.load(at: bundle))?.requireLocalDisk(for: "a \(mode.summary)")
         try VPhoneCustomFirmwareInstaller(
             bundle: bundle,
             resources: resources,
@@ -107,6 +113,90 @@ struct VPhoneCustomFirmwareInstaller {
             workParent: workParent,
         ).run()
         return 0
+    }
+
+    /// The direct-boot Preboot components that `updatePrebootComponents` can
+    /// re-patch offline from `FirmwareOriginals`.
+    static let allPrebootComponents: Set<VPhoneFirmwareComponent> = [
+        .kernelcache,
+        .txm,
+        .sptm,
+        .deviceTree,
+    ]
+
+    /// Re-patch one or more direct-boot Preboot components (`kernelcache`,
+    /// `TXM`, `SPTM`, `DeviceTree`) from `FirmwareOriginals` and swap their
+    /// IM4P payloads into Preboot (keeping each signed IM4M manifest) without
+    /// erasing any volume. Used by `cfw update-preboot` and offline template
+    /// upgrades.
+    static func updatePrebootComponents(
+        _ components: Set<VPhoneFirmwareComponent>,
+        bundle: URL,
+        resources: VPhoneResources,
+        workParent: String = defaultWorkParent,
+    ) throws {
+        guard !components.isEmpty else { return }
+        try (try? VPhoneBundle.load(at: bundle))?.requireLocalDisk(for: "a Preboot firmware update")
+        try VPhoneCustomFirmwareInstaller(
+            bundle: bundle,
+            resources: resources,
+            mode: .prebootUpdate,
+            workParent: workParent,
+        ).runPrebootComponentsUpdate(components)
+    }
+
+    /// Which of `components` have a pristine IM4P (or kept kernelcache mix
+    /// inputs) inside `bundleURL/FirmwareOriginals`.
+    static func availableFirmwareOriginals(
+        among components: Set<VPhoneFirmwareComponent>,
+        in bundleURL: URL,
+        guestDevice: VPhoneGuestDevice,
+        kernelMixEnabled: Bool = false,
+    ) -> Set<VPhoneFirmwareComponent> {
+        let missing = Set(missingFirmwareOriginals(
+            for: components,
+            in: bundleURL,
+            guestDevice: guestDevice,
+            kernelMixEnabled: kernelMixEnabled,
+        ))
+        return components.subtracting(missing)
+    }
+
+    /// Which of `components` lack a pristine IM4P inside `bundleURL/FirmwareOriginals`
+    /// (and therefore cannot be re-patched offline without a restore).
+    static func missingFirmwareOriginals(
+        for components: Set<VPhoneFirmwareComponent>,
+        in bundleURL: URL,
+        guestDevice: VPhoneGuestDevice,
+        kernelMixEnabled: Bool = false,
+    ) -> [VPhoneFirmwareComponent] {
+        guard !components.isEmpty else { return [] }
+        guard let bundleDir = try? VPhoneConfinedDirectory(root: bundleURL.path) else {
+            return components.sorted { $0.rawValue < $1.rawValue }
+        }
+        var missing: [VPhoneFirmwareComponent] = []
+        for component in components.sorted(by: { $0.rawValue < $1.rawValue }) {
+            let found: Bool = switch component {
+            case .kernelcache:
+                if kernelMixEnabled {
+                    (try? FirmwarePipeline.keptResearchBoardKernelcache(in: bundleDir, guest: guestDevice)) != nil
+                } else {
+                    (try? firmwareOriginalsKernelcacheStatic(in: bundleDir)) != nil
+                }
+            case .txm:
+                (try? firmwareOriginalsTXMStatic(in: bundleDir)) != nil
+            case .sptm:
+                (try? firmwareOriginalsSPTMStatic(in: bundleDir)) != nil
+            case .deviceTree:
+                (try? firmwareOriginalsDeviceTreeStatic(in: bundleDir, guestDevice: guestDevice)) != nil
+            default:
+                false
+            }
+            if !found {
+                missing.append(component)
+            }
+        }
+        return missing
     }
 
     // MARK: - Work folder
@@ -120,9 +210,17 @@ struct VPhoneCustomFirmwareInstaller {
         let parentPath: String
         let url: URL
         let directory: VPhoneConfinedDirectory
+        let mountName: String?
+        let mountParentPath: String?
+        let mountURL: URL
+        let mountDirectory: VPhoneConfinedDirectory
 
         func file(_ name: String) -> URL {
             url.appendingPathComponent(name)
+        }
+
+        func mountPoint(_ name: String) -> URL {
+            mountURL.appendingPathComponent(name)
         }
     }
 
@@ -137,6 +235,10 @@ struct VPhoneCustomFirmwareInstaller {
         setvbuf(stdout, nil, _IOLBF, 0)
         if mode == .kernelUpdate {
             try runKernelUpdate()
+            return
+        }
+        if mode == .prebootUpdate {
+            try runPrebootComponentsUpdate(Self.allPrebootComponents)
             return
         }
         // Ownership checks apply when running as root with a known caller
@@ -293,8 +395,13 @@ struct VPhoneCustomFirmwareInstaller {
         if effectiveEnabled.contains(FirmwareGuestSystemPatchSet.homePodSiriSpeech), device.family != .homePod {
             throw ValidationError("The HomePod Siri-speech patch is supported only for a HomePod guest.")
         }
-        if !effectiveEnabled.isDisjoint(with: [FirmwareGuestSystemPatchSet.homePodCryptexStaging, FirmwareGuestSystemPatchSet.homePodCryptexClass, FirmwareGuestSystemPatchSet.homePodAdHocInstall]), device.family != .homePod {
-            throw ValidationError("The HomePod cryptex staging patch is supported only for a HomePod guest.")
+        if effectiveEnabled.contains(FirmwareGuestSystemPatchSet.homePodAdHocInstall), device.family != .homePod {
+            throw ValidationError("The HomePod local app signature patch is supported only for a HomePod guest.")
+        }
+        if !effectiveEnabled.isDisjoint(with: [FirmwareGuestSystemPatchSet.homePodCryptexStaging, FirmwareGuestSystemPatchSet.homePodCryptexClass]),
+           !Self.takesStagedDeveloperImage(device)
+        {
+            throw ValidationError("The developer image patches are supported only for a HomePod, Apple TV 4K or Vision Pro guest.")
         }
         if effectiveEnabled.contains(FirmwareGuestSystemPatchSet.homePodSoundGlow), device.family != .homePod {
             throw ValidationError("The HomePod Sound Glow patch is supported only for a HomePod guest.")
@@ -333,7 +440,7 @@ struct VPhoneCustomFirmwareInstaller {
             try requireOTAUpdate(ota: otaUserland, restore: restore, plan: plan, device: device)
             // System, kernel and TXM are published together on the same private
             // clone. Never require a separately bootable half-updated disk.
-            receiptKernel = Set(plan.enabledPatches)
+            receiptKernel = plan.placedPatches
             let snapshots = try bundleDirectory.directory(VPhoneMachineSnapshots.directoryName)
             let saved = try snapshots.entries().contains { name in
                 guard (try? snapshots.isDirectory(name)) == true,
@@ -381,10 +488,10 @@ struct VPhoneCustomFirmwareInstaller {
             do {
                 try removeWorkDirectory(work)
             } catch {
-                fputs("warning: left CFW work directory at \(work.url.path): \(error)\n", stderr)
+                fputs("warning: left CFW work directory at \(work.url.path)\(VPhoneWorkFolderGuard.shared.note): \(error)\n", stderr)
             }
         }
-        try requireFreeSpace(at: [bundlePath, work.url.path])
+        try requireFreeSpace(at: [bundlePath, work.url.path], device: device, hasOTA: hasOTAUserland)
         let boardDeviceTree = try stageBoardDeviceTree(in: bundleDirectory, work: work, device: device)
         if effectiveEnabled.contains(FirmwareGuestSystemPatchSet.homePodAudioProduct) {
             guard let boardDeviceTree else {
@@ -450,12 +557,9 @@ struct VPhoneCustomFirmwareInstaller {
             clearRecordedInstall(invokingUser: invokingUser)
         }
 
-        let attached = try tool(
-            "/usr/sbin/diskutil",
-            [
-                "image", "attach", "-noMount", image.path,
-            ],
-        )
+        let attached = try VPhoneWorkFolderGuard.shared.attaching(image) {
+            try tool("/usr/sbin/diskutil", ["image", "attach", "-noMount", image.path])
+        }
         // `diskutil image attach` prints the image's own disk and, on macOS 27, the APFS
         // container it synthesizes over it before that disk, so its first line is
         // no longer the image: the container's line carries the container's type
@@ -547,10 +651,10 @@ struct VPhoneCustomFirmwareInstaller {
         // s3 is the xART volume, which holds the gigalocker. The guest's Data
         // and User volumes are FileVault volumes locked to its SEP; the host
         // cannot mount them, so nothing here writes to them.
-        let system = work.file("system")
-        let xart = work.file("xart")
-        _ = try work.directory.directory("system", create: true, mode: 0o700)
-        _ = try work.directory.directory("xart", create: true, mode: 0o700)
+        let system = work.mountPoint("system")
+        let xart = work.mountPoint("xart")
+        _ = try work.mountDirectory.directory("system", create: true, mode: 0o700)
+        _ = try work.mountDirectory.directory("xart", create: true, mode: 0o700)
         var systemMounted = false
         var xartMounted = false
         defer {
@@ -576,6 +680,9 @@ struct VPhoneCustomFirmwareInstaller {
         // installed" signal there), then used again by the Preboot pass.
         var priorGuest = Set<String>()
         var installedOTAUserland: VPhoneRestoreInfo.OSVersion?
+        let guestKernelcache = {
+            try stageGuestKernelcache(volumes: volumes, work: work, otaRestore: isOTAUpdate ? restore : nil)
+        }
         try autoreleasepool {
             // Every descriptor on a guest volume lives in this scope, so none
             // is left open to hold the volume busy when it is unmounted. The
@@ -622,8 +729,8 @@ struct VPhoneCustomFirmwareInstaller {
                 priorGuest = []
             }
             switch mode {
-            case .kernelUpdate:
-                break // handled by runKernelUpdate, never reached here
+            case .kernelUpdate, .prebootUpdate:
+                break // handled by runKernelUpdate / runPrebootComponentsUpdate, never reached here
             case .full:
                 guard let restore else {
                     throw ValidationError("A full CFW install needs a prepared restore tree.")
@@ -643,6 +750,7 @@ struct VPhoneCustomFirmwareInstaller {
                     kernelPatches: receiptKernel,
                     environmentOnly: false,
                     privateClone: cloned,
+                    guestKernelcache: guestKernelcache,
                     strict: isOTAUpdate,
                 )
                 if isOTAUpdate { liveGuest.insert(FirmwareGuestSystemPatchSet.otaUserland) }
@@ -668,6 +776,7 @@ struct VPhoneCustomFirmwareInstaller {
                     kernelPatches: receiptKernel,
                     environmentOnly: true,
                     privateClone: cloned,
+                    guestKernelcache: guestKernelcache,
                 )
             }
             if liveGuest.contains(FirmwareGuestSystemPatchSet.homePodOTAUserland)
@@ -709,31 +818,10 @@ struct VPhoneCustomFirmwareInstaller {
         )
         liveGuest.formUnion(prebootResult.live)
         // Selected patches this guest has nothing for, so the receipt does not
-        // report them as missing forever: the board audio repair on an
-        // iPhone XS Max, which is not presented as its own board, the iPhone
-        // product repair on a non-iPhone, and the build spoof with no value set. A
-        // guest whose board tree could not be recovered is not among them: its
-        // repair is missing, and drift should keep saying so.
-        if !device.presentsBoard {
-            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.prebootBoardAudio)
-        }
-        if device.family != .iPhone {
-            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.prebootIPhoneProduct)
-        }
-        if device.family != .homePod {
-            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.homePodAudioProduct)
-        }
-        if !Self.isFoldable(device) {
-            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.prebootFoldableVMSubtype)
-            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.innerCutout)
-            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.prebootFoldableProductId)
-            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.prebootFoldableDisplays)
-            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.hinge)
-            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.foldGuard)
-        }
-        if !device.usesTVOS {
-            notApplicableGuest.insert(FirmwareGuestSystemPatchSet.tvTPRO)
-        }
+        // report them as missing forever: those for other models, and the build
+        // spoof with no value set. `applyGuestPatches` added the ones it found
+        // no program or no supported layout for.
+        notApplicableGuest.formUnion(FirmwareGuestPatchResolution.patchesForOtherDevices(than: device))
         if buildVersion?.isEmpty ?? true {
             notApplicableGuest.insert("system-systemversion-cfw-build_version")
         }
@@ -785,7 +873,7 @@ struct VPhoneCustomFirmwareInstaller {
             try work.directory.rename("Disk.img", to: "Disk.img", in: bundleDirectory)
         }
         if isOTAUpdate {
-            recordKernelcacheReceipt(enabled: effectiveEnabled, in: bundleDirectory,
+            recordKernelcacheReceipt(enabled: effectiveEnabled, unplaced: Set(plan?.unplacedPatches ?? []), in: bundleDirectory,
                                      owner: invokingUser.map { ($0.uid, $0.gid) })
             recordKernelcacheReceipt(enabled: effectiveEnabled, in: bundleDirectory,
                                      owner: invokingUser.map { ($0.uid, $0.gid) }, component: .txm)
@@ -845,8 +933,8 @@ struct VPhoneCustomFirmwareInstaller {
             }
         case .environmentOnly:
             print("[+] Guest environment updated; start the VM to pick it up")
-        case .kernelUpdate:
-            break // handled by runKernelUpdate
+        case .kernelUpdate, .prebootUpdate:
+            break // handled by runKernelUpdate / runPrebootComponentsUpdate
         }
     }
 
@@ -864,13 +952,12 @@ struct VPhoneCustomFirmwareInstaller {
 
     /// Replace only the Preboot kernelcache, keeping every volume.
     ///
-    /// The booting kernel lives in Preboot as an IMG4. `fw patch` has already
-    /// rebuilt `kernelcache.research.vphone600` in the restore tree with the
-    /// current selection; this swaps that IM4P into the Preboot IMG4 under its
-    /// signed IM4M (the image4 bypass accepts it, as for the device tree) and
-    /// nothing else. No volume is reformatted, so the guest's data survives —
-    /// the one boot-chain change that reaches an installed guest without the
-    /// erasing restore.
+    /// The booting kernel lives in Preboot as an IMG4. This patches the kernel
+    /// with the current selection (`patchedKernelcacheForUpdate`) and swaps that
+    /// IM4P into the Preboot IMG4 under its signed IM4M (the image4 bypass
+    /// accepts it, as for the device tree) and nothing else. No volume is
+    /// reformatted, so the guest's data survives — the one boot-chain change
+    /// that reaches an installed guest without the erasing restore.
     ///
     /// The disk plumbing (clone, attach, find the container, swap the clone
     /// back) mirrors `run()`; it is kept separate so this cannot affect the
@@ -889,26 +976,31 @@ struct VPhoneCustomFirmwareInstaller {
 
         let disk = try openDiskImage(in: bundleDirectory, path: bundlePath, owner: callerUID)
         let diskPath = (bundlePath as NSString).appendingPathComponent("Disk.img")
-        let busy = try VPhoneProcessRunner.runCapturing(
-            URL(fileURLWithPath: "/usr/sbin/lsof"), ["-t", "--", diskPath],
-        )
-        try Self.requireDiskUnused(lsofOutput: busy.stdout, rerun: "run the kernel update again")
+        func requireUnused() throws {
+            let busy = try VPhoneProcessRunner.runCapturing(
+                URL(fileURLWithPath: "/usr/sbin/lsof"), ["-t", "--", diskPath],
+            )
+            try Self.requireDiskUnused(lsofOutput: busy.stdout, rerun: "run the kernel update again")
+        }
+        try requireUnused()
 
         let work = try makeWorkDirectory(forBundlePath: bundlePath)
         defer {
             do { try removeWorkDirectory(work) } catch {
-                fputs("warning: left CFW work directory at \(work.url.path): \(error)\n", stderr)
+                fputs("warning: left CFW work directory at \(work.url.path)\(VPhoneWorkFolderGuard.shared.note): \(error)\n", stderr)
             }
         }
         try requireFreeSpace(at: [bundlePath, work.url.path])
 
-        let (patched, enabledKernelPatches) = try patchedKernelcacheForUpdate(
+        let (patched, enabledKernelPatches, unplacedKernelPatches) = try patchedKernelcacheForUpdate(
             in: bundleDirectory,
             path: bundlePath,
             owner: callerUID,
             work: work,
             recordedPlan: recordedPlan,
         )
+        // Building a mix takes minutes, enough to start the VM meanwhile.
+        try requireUnused()
 
         let image: URL
         let cloned = try work.directory.clone(disk, to: "Disk.img")
@@ -921,10 +1013,9 @@ struct VPhoneCustomFirmwareInstaller {
             image = try URL(fileURLWithPath: bundleDirectory.path).appendingPathComponent("Disk.img")
         }
 
-        let attached = try tool(
-            "/usr/sbin/diskutil",
-            ["image", "attach", "-noMount", image.path],
-        )
+        let attached = try VPhoneWorkFolderGuard.shared.attaching(image) {
+            try tool("/usr/sbin/diskutil", ["image", "attach", "-noMount", image.path])
+        }
         let devices = attached.split(whereSeparator: \.isNewline).compactMap { line -> (device: String, type: String)? in
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard fields.count >= 2, fields[0].hasPrefix("/dev/disk") else { return nil }
@@ -983,8 +1074,8 @@ struct VPhoneCustomFirmwareInstaller {
         }
 
         print("[*] \(mode.summary.capitalized): \(bundle.lastPathComponent)")
-        let mount = work.file("preboot")
-        _ = try work.directory.directory("preboot", create: true, mode: 0o700)
+        let mount = work.mountPoint("preboot")
+        _ = try work.mountDirectory.directory("preboot", create: true, mode: 0o700)
         var prebootMounted = false
         defer {
             if prebootMounted {
@@ -1071,6 +1162,7 @@ struct VPhoneCustomFirmwareInstaller {
         // Record the selected identifiers even when the bytes were already present.
         recordKernelcacheReceipt(
             enabled: enabledKernelPatches,
+            unplaced: unplacedKernelPatches,
             in: bundleDirectory,
             owner: invokingUser.map { ($0.uid, $0.gid) },
         )
@@ -1080,7 +1172,7 @@ struct VPhoneCustomFirmwareInstaller {
     /// The patched kernelcache (a bare IM4P) to install into Preboot, for the
     /// VM's current selection.
     ///
-    /// Preferred source: the pristine kernelcache in `FirmwareOriginals`,
+    /// Preferred source: the unpatched kernelcache `FirmwareOriginals` gives,
     /// re-patched here with the selection. This needs no restore tree, so it
     /// works on a VM in normal use, and reflects a `fw set-patches` made since
     /// the last `fw patch`. Root re-patches only for a bundled preset; a preset
@@ -1093,50 +1185,33 @@ struct VPhoneCustomFirmwareInstaller {
         owner: uid_t?,
         work: WorkDirectory,
         recordedPlan: VPhoneVirtualMachinePatchPlan?,
-    ) throws -> (payload: Data, enabledKernelPatches: Set<String>) {
-        // Its originals hold the research board's kernel, not the mix, and
-        // rebuilding the mix needs the user's cache and kmutil. `fw patch`,
-        // run as the user, re-mixes and re-patches it into the restore tree
-        // with the current selection; the update installs that one.
-        if let recordedPlan, recordedPlan.isEnabled(FirmwareResearchBoardPatchSet.kernelMix) {
-            guard let restore = try? restoreTree(in: bundleDirectory, path: bundlePath, owner: owner),
-                  let manifestData = try? restore.readData("BuildManifest.plist"),
-                  let manifest = try? PropertyListSerialization.propertyList(from: manifestData, format: nil) as? [String: Any],
-                  let identities = manifest["BuildIdentities"] as? [[String: Any]],
-                  case let paths = Set(identities.compactMap {
-                      (($0["Manifest"] as? [String: Any])?["KernelCache"] as? [String: Any])
-                          .flatMap { $0["Info"] as? [String: Any] }?["Path"] as? String
-                  }),
-                  paths.count == 1, let path = paths.first,
-                  !path.hasPrefix("/"), !path.split(separator: "/").contains(".."),
-                  let data = try? restore.readData(path)
-            else {
-                throw ValidationError(
-                    "This VM boots a kernelcache rebuilt from the research board's, and its restore tree holds none to install. "
-                        + "Run `fw patch` with the restore tree in place, then update the kernel again.",
-                )
-            }
-            print("  [*] kernelcache mix taken from the restore tree (as `fw patch` last patched it)")
-            return (data, Set(recordedPlan.enabledPatches))
-        }
+    ) throws -> (payload: Data, enabledKernelPatches: Set<String>, unplacedKernelPatches: Set<String>) {
+        let isMix = recordedPlan?.isEnabled(FirmwareResearchBoardPatchSet.kernelMix) == true
         let selection = (try? bundleDirectory.readData(VPhonePatchPresetStore.selectionFileName))
             .flatMap { try? PropertyListDecoder().decode(VPhoneVirtualMachinePatchSelection.self, from: $0) }
             ?? VPhoneVirtualMachinePatchSelection()
-        if let pristine = try firmwareOriginalsKernelcache(in: bundleDirectory),
-           let preset = VPhonePatchPresetStore.preset(
-               named: selection.presetIdentifier,
-               vmCopy: try? bundleDirectory.readData(VPhonePatchPresetStore.vmPresetFileName),
-           ),
-           !preset.patchSets.contains(where: {
-               if case .external = $0 {
-                   true
-               } else {
-                   false
-               }
-           })
+        // The restore tree's kernelcache was patched by `fw patch` running as
+        // the user.
+        func fromRestoreTree() -> (payload: Data, enabledKernelPatches: Set<String>, unplacedKernelPatches: Set<String>)? {
+            guard let restore = try? restoreTree(in: bundleDirectory, path: bundlePath, owner: owner),
+                  let path = isMix ? Self.manifestKernelcachePath(in: restore) : "kernelcache.research.vphone600",
+                  let data = try? restore.readData(path)
+            else { return nil }
+            print("  [*] kernelcache taken from the restore tree (as `fw patch` last patched it)")
+            return (data, recordedPlan?.placedPatches ?? [], Set(recordedPlan?.unplacedPatches ?? []))
+        }
+        if let preset = VPhonePatchPresetStore.preset(
+            named: selection.presetIdentifier,
+            vmCopy: try? bundleDirectory.readData(VPhonePatchPresetStore.vmPresetFileName),
+        ),
+            !preset.patchSets.contains(where: {
+                if case .external = $0 {
+                    true
+                } else {
+                    false
+                }
+            })
         {
-            try pristine.directory.copyFile(from: pristine.name, to: "kernelcache.im4p", in: work.directory)
-            let copy = work.file("kernelcache.im4p")
             let pipeline = FirmwarePipeline(
                 vmDirectory: URL(fileURLWithPath: bundlePath, isDirectory: true),
                 // The public firmware mode is JB; .regular would leave out the
@@ -1147,58 +1222,588 @@ struct VPhoneCustomFirmwareInstaller {
                 blockedPatches: Set(selection.blockedPatches),
                 allowedPatches: Set(selection.allowedPatches),
             )
-            let changed = try pipeline.patchKernelcacheFile(
-                at: copy,
-                iOSBase: recordedPlan?.iOSBaseVersion.flatMap(VPhoneVersion.init),
-                cloudOS: recordedPlan?.cloudOSVersion.flatMap(VPhoneVersion.init),
-            )
-            print("  [*] kernelcache re-patched from \(VPhoneBundleOperations.firmwareOriginalsDirectoryName)"
-                + (changed ? "" : " (preset leaves every kernel patch off)"))
-            return try (Data(contentsOf: copy), Set(pipeline.resolvedPlan?.enabled ?? []))
+            let iOSBase = recordedPlan?.iOSBaseVersion.flatMap(VPhoneVersion.init)
+            let cloudOS = recordedPlan?.cloudOSVersion.flatMap(VPhoneVersion.init)
+            let unpatched: URL?
+            do {
+                unpatched = try unpatchedKernelcache(isMix: isMix, in: bundleDirectory, work: work)
+            } catch where isMix && !(error is KernelCacheMixer.Stopped) {
+                // The tree holds the same kernel while the selection is the one
+                // `fw patch` had.
+                if try pipeline.resolveKernelPlan(iOSBase: iOSBase, cloudOS: cloudOS)?.enabled == recordedPlan?.selectedPatches,
+                   let patched = fromRestoreTree()
+                {
+                    print("  [!] The kernelcache mix could not be built, and the selection has not changed since: \(error)")
+                    return patched
+                }
+                throw mixFailure(error)
+            }
+            if let copy = unpatched {
+                let changed = try pipeline.patchKernelcacheFile(at: copy, iOSBase: iOSBase, cloudOS: cloudOS)
+                print("  [*] kernelcache re-patched from \(VPhoneBundleOperations.firmwareOriginalsDirectoryName)"
+                    + (changed ? "" : " (preset leaves every kernel patch off)"))
+                return try (
+                    Data(contentsOf: copy),
+                    pipeline.liveKernelPatches(mixed: isMix),
+                    pipeline.unplacedPatches.union(pipeline.notApplicablePatches),
+                )
+            }
         }
-        // No originals, or an external-set preset: the restore tree's kernelcache
-        // was patched by `fw patch` running as the user.
-        if let restore = try? restoreTree(in: bundleDirectory, path: bundlePath, owner: owner),
-           let data = try? restore.readData("kernelcache.research.vphone600")
-        {
-            print("  [*] kernelcache taken from the restore tree")
-            return (data, Set(recordedPlan?.enabledPatches ?? []))
+        // No originals, or an external-set preset.
+        if let patched = fromRestoreTree() {
+            return patched
         }
         throw ValidationError(
-            "No kernelcache to install: this VM has no \(VPhoneBundleOperations.firmwareOriginalsDirectoryName) and no restore tree. Remove the restore tree and run `fw prepare` + `fw patch`, or recreate the VM.",
+            "No kernelcache to install: the VM folder has none this command can patch (\(VPhoneBundleOperations.firmwareOriginalsDirectoryName) lacks it, or the preset names an external patch set) and no restore tree with a patched one. "
+                + "Run `fw prepare` with the IPSWs the VM was made from, then `fw patch`, and update the kernel again. "
+                + "Do not run `restore`: it erases the VM.",
         )
     }
 
-    /// The pristine kernelcache kept in `FirmwareOriginals/<tree>/`, or nil when
-    /// the VM was patched by a build that kept no originals. Reached without a
-    /// link anywhere on the way.
-    private func firmwareOriginalsKernelcache(
+    /// What to do when the mix cannot be built: as root, build it without sudo,
+    /// where the reason shows and nothing depends on who called.
+    private func mixFailure(_ error: any Error) -> any Error {
+        guard geteuid() == 0 else { return error }
+        let library = VPhoneLibraryOption.commandSuffix(libraryRoot: bundle.deletingLastPathComponent().path)
+        return ValidationError(
+            "The kernelcache this VM boots could not be built: \(error). "
+                + "Run `vphone-cli fw kernelcache \(bundle.lastPathComponent)\(library)` as your user, without sudo, then update the kernel again.",
+        )
+    }
+
+    /// The kernelcache `fw patch` starts from, copied into the work folder: the
+    /// original kept in `FirmwareOriginals`, or on a cloudOS without vphone600
+    /// components the mix built from the one kept there. Nil when the VM folder
+    /// does not hold what that takes.
+    private func unpatchedKernelcache(
+        isMix: Bool,
         in bundleDirectory: VPhoneConfinedDirectory,
-    ) throws -> (directory: VPhoneConfinedDirectory, name: String)? {
+        work: WorkDirectory,
+    ) throws -> URL? {
+        let copy = work.file("kernelcache.im4p")
+        guard isMix else {
+            let name = "kernelcache.research.vphone600"
+            guard let originals = FirmwarePipeline.keptOriginals(with: name, in: bundleDirectory) else { return nil }
+            try originals.copyFile(from: name, to: "kernelcache.im4p", in: work.directory)
+            return copy
+        }
+        guard let input = try FirmwarePipeline.keptResearchBoardKernelcache(
+            in: bundleDirectory, guest: configuredGuestDevice(in: bundleDirectory) ?? .default,
+        ) else { return nil }
+        let mixer = try KernelCacheMixer(recipes: .locate())
+        if let missing = try mixer.missingGuestDonor(for: input) {
+            print("  [!] \(VPhoneBundleOperations.firmwareOriginalsDirectoryName) has no \(missing), which this VM's kernelcache is built with")
+            return nil
+        }
+        try mixer.mixKept(input).write(to: copy)
+        return copy
+    }
+
+    /// The one kernelcache the restore tree's manifest boots.
+    private static func manifestKernelcachePath(in restore: VPhoneConfinedDirectory) -> String? {
+        guard let data = try? restore.readData("BuildManifest.plist"),
+              let manifest = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let identities = manifest["BuildIdentities"] as? [[String: Any]],
+              case let paths = Set(identities.compactMap {
+                  (($0["Manifest"] as? [String: Any])?["KernelCache"] as? [String: Any])
+                      .flatMap { $0["Info"] as? [String: Any] }?["Path"] as? String
+              }),
+              paths.count == 1, let path = paths.first,
+              !path.hasPrefix("/"), !path.split(separator: "/").contains("..")
+        else { return nil }
+        return path
+    }
+
+    private static func firmwareOriginalsTrees(in bundleDirectory: VPhoneConfinedDirectory) -> [VPhoneConfinedDirectory] {
         let originalsName = VPhoneBundleOperations.firmwareOriginalsDirectoryName
         guard (try? bundleDirectory.isDirectory(originalsName)) == true,
               let originals = try? bundleDirectory.directory(originalsName)
-        else { return nil }
-        for tree in (try? originals.entries()) ?? [] {
-            guard (try? originals.isDirectory(tree)) == true,
-                  let treeDir = try? originals.directory(tree),
-                  (try? treeDir.isRegularFile("kernelcache.research.vphone600")) == true
-            else { continue }
-            return (treeDir, "kernelcache.research.vphone600")
+        else { return [] }
+        return ((try? originals.entries()) ?? []).sorted().compactMap { tree in
+            guard (try? originals.isDirectory(tree)) == true else { return nil }
+            return try? originals.directory(tree)
+        }
+    }
+
+    private static func firmwareOriginalsKernelcacheStatic(
+        in bundleDirectory: VPhoneConfinedDirectory,
+    ) throws -> (directory: VPhoneConfinedDirectory, name: String)? {
+        for treeDir in firmwareOriginalsTrees(in: bundleDirectory) {
+            if (try? treeDir.isRegularFile("kernelcache.research.vphone600")) == true {
+                return (treeDir, "kernelcache.research.vphone600")
+            }
         }
         return nil
     }
 
+    private static func firmwareOriginalsTXMStatic(
+        in bundleDirectory: VPhoneConfinedDirectory,
+    ) throws -> (directory: VPhoneConfinedDirectory, path: String)? {
+        let candidates = [
+            "Firmware/txm.iphoneos.research.im4p",
+            "Firmware/txm.iphoneos.release.im4p",
+        ]
+        for treeDir in firmwareOriginalsTrees(in: bundleDirectory) {
+            for candidate in candidates where (try? treeDir.isRegularFile(candidate)) == true {
+                return (treeDir, candidate)
+            }
+        }
+        return nil
+    }
+
+    private static func firmwareOriginalsSPTMStatic(
+        in bundleDirectory: VPhoneConfinedDirectory,
+    ) throws -> (directory: VPhoneConfinedDirectory, path: String)? {
+        for treeDir in firmwareOriginalsTrees(in: bundleDirectory) {
+            guard (try? treeDir.isDirectory("Firmware")) == true,
+                  let fw = try? treeDir.directory("Firmware")
+            else { continue }
+            for entry in ((try? fw.entries()) ?? []).sorted()
+                where entry.hasPrefix("sptm.") && entry.hasSuffix(".im4p")
+                && (try? fw.isRegularFile(entry)) == true
+            {
+                return (treeDir, "Firmware/\(entry)")
+            }
+        }
+        return nil
+    }
+
+    private static func firmwareOriginalsDeviceTreeStatic(
+        in bundleDirectory: VPhoneConfinedDirectory,
+        guestDevice: VPhoneGuestDevice,
+    ) throws -> (directory: VPhoneConfinedDirectory, path: String, installsGuestTree: Bool, boardTreePath: String?)? {
+        for treeDir in firmwareOriginalsTrees(in: bundleDirectory) {
+            let boardPath: String? = (try? treeDir.isRegularFile(guestDevice.boardDeviceTreePath)) == true
+                ? guestDevice.boardDeviceTreePath
+                : nil
+            if (try? treeDir.isRegularFile(FirmwareManifest.guestDeviceTreePath)) == true {
+                return (treeDir, FirmwareManifest.guestDeviceTreePath, true, boardPath)
+            }
+            if (try? treeDir.isRegularFile("Firmware/all_flash/DeviceTree.vphone600ap.im4p")) == true {
+                return (treeDir, "Firmware/all_flash/DeviceTree.vphone600ap.im4p", false, boardPath)
+            }
+        }
+        return nil
+    }
+
+    /// Re-patch the requested direct-boot Preboot components (`kernelcache`,
+    /// `TXM`, `SPTM`, `DeviceTree`) from `FirmwareOriginals` and replace their
+    /// IM4P payloads inside Preboot's personalized IMG4 containers in a single
+    /// disk attach/mount pass.
+    ///
+    /// For `DeviceTree`, the freshly patched unrepaired tree is passed as the
+    /// clean base to `buildDeviceTree`, which writes the post-identity,
+    /// pre-repair tree to `devicetree.img4.bak` and re-applies the VM's live
+    /// Preboot repairs onto `devicetree.img4`. The VM stays immediately
+    /// bootable and repairs remain revertible on later environment updates and
+    /// template clones.
+    private func runPrebootComponentsUpdate(_ components: Set<VPhoneFirmwareComponent>) throws {
+        fflush(stdout)
+        setvbuf(stdout, nil, _IOLBF, 0)
+        let invokingUser = isPrivileged ? VPhoneInvokingUser.current : nil
+        let callerUID = invokingUser?.uid
+        let bundleDirectory = try pinBundle(owner: callerUID)
+        let bundlePath = try bundleDirectory.path
+        let recordedPlan = try VPhoneVirtualMachinePatchPlan.read(in: bundleDirectory, requiredForEnvironmentUpdate: false)
+        if Self.restoredCustomisedSystem(recordedPlan) {
+            throw Self.restoreImageRefusal(.prebootUpdate)
+        }
+        let guestPlan = resolveGuestSelection(recordedPlan, in: bundleDirectory)
+        let receipt = (try? bundleDirectory.readData(VPhonePatchPresetStore.receiptFileName))
+            .flatMap { try? VPhoneVirtualMachinePatchReceipt.decode($0) }
+        let priorGuest = receipt?.parts[VPhoneVirtualMachinePatchReceipt.guestPart].map { Set($0.patches) } ?? []
+
+        let disk = try openDiskImage(in: bundleDirectory, path: bundlePath, owner: callerUID)
+        let diskPath = (bundlePath as NSString).appendingPathComponent("Disk.img")
+        func requireUnused() throws {
+            let busy = try VPhoneProcessRunner.runCapturing(
+                URL(fileURLWithPath: "/usr/sbin/lsof"), ["-t", "--", diskPath],
+            )
+            try Self.requireDiskUnused(lsofOutput: busy.stdout, rerun: "run the Preboot update again")
+        }
+        try requireUnused()
+
+        let work = try makeWorkDirectory(forBundlePath: bundlePath)
+        defer {
+            do { try removeWorkDirectory(work) } catch {
+                fputs("warning: left CFW work directory at \(work.url.path)\(VPhoneWorkFolderGuard.shared.note): \(error)\n", stderr)
+            }
+        }
+        try requireFreeSpace(at: [bundlePath, work.url.path])
+
+        let selection = (try? bundleDirectory.readData(VPhonePatchPresetStore.selectionFileName))
+            .flatMap { try? PropertyListDecoder().decode(VPhoneVirtualMachinePatchSelection.self, from: $0) }
+            ?? VPhoneVirtualMachinePatchSelection()
+        guard let preset = VPhonePatchPresetStore.preset(
+            named: selection.presetIdentifier,
+            vmCopy: try? bundleDirectory.readData(VPhonePatchPresetStore.vmPresetFileName),
+        ) else {
+            throw ValidationError("Unknown patch preset '\(selection.presetIdentifier)'.")
+        }
+        guard !preset.patchSets.contains(where: {
+            if case .external = $0 { return true }
+            return false
+        }) else {
+            throw ValidationError("Offline Preboot firmware upgrade does not run external patch sets.")
+        }
+
+        let guestDevice = configuredGuestDevice(in: bundleDirectory) ?? .default
+        let boardDeviceTree = components.contains(.deviceTree)
+            ? try stageBoardDeviceTree(in: bundleDirectory, work: work, device: guestDevice)
+            : nil
+        let iOSBase = recordedPlan?.iOSBaseVersion.flatMap(VPhoneVersion.init)
+        let cloudOS = recordedPlan?.cloudOSVersion.flatMap(VPhoneVersion.init)
+
+        struct PreparedComponent {
+            let component: VPhoneFirmwareComponent
+            let fourcc: String
+            let payload: Data
+            let candidatePaths: [String]
+            let enabledPatches: Set<String>
+            let unplacedPatches: Set<String>
+        }
+
+        var prepared: [PreparedComponent] = []
+        for component in components.sorted(by: { $0.rawValue < $1.rawValue }) {
+            switch component {
+            case .kernelcache:
+                let kernel = try patchedKernelcacheForUpdate(
+                    in: bundleDirectory,
+                    path: bundlePath,
+                    owner: callerUID,
+                    work: work,
+                    recordedPlan: recordedPlan,
+                )
+                prepared.append(PreparedComponent(
+                    component: .kernelcache,
+                    fourcc: "krnl",
+                    payload: kernel.payload,
+                    candidatePaths: ["System/Library/Caches/com.apple.kernelcaches/kernelcache"],
+                    enabledPatches: kernel.enabledKernelPatches,
+                    unplacedPatches: kernel.unplacedKernelPatches,
+                ))
+            case .txm:
+                guard let pristine = try Self.firmwareOriginalsTXMStatic(in: bundleDirectory) else {
+                    throw ValidationError("No pristine TXM in \(VPhoneBundleOperations.firmwareOriginalsDirectoryName).")
+                }
+                let pipeline = FirmwarePipeline(
+                    vmDirectory: URL(fileURLWithPath: bundlePath, isDirectory: true),
+                    variant: .jb,
+                    verbose: true,
+                    preset: preset,
+                    blockedPatches: Set(selection.blockedPatches),
+                    allowedPatches: Set(selection.allowedPatches),
+                )
+                let fileName = "upgrade-txm.im4p"
+                try pristine.directory.copyFile(from: pristine.path, to: fileName, in: work.directory)
+                let copy = work.file(fileName)
+                _ = try pipeline.patchPrebootComponentFile(.txm, at: copy, iOSBase: iOSBase, cloudOS: cloudOS)
+                let live = (pipeline.resolvedPlan?.enabled ?? [])
+                    .subtracting(pipeline.notApplicablePatches)
+                    .subtracting(pipeline.unplacedPatches)
+                prepared.append(PreparedComponent(
+                    component: .txm,
+                    fourcc: "trxm",
+                    payload: try Data(contentsOf: copy),
+                    candidatePaths: [
+                        "usr/standalone/firmware/FUD/Ap,TrustedExecutionMonitor.img4",
+                        "usr/standalone/firmware/FUD/TrustedExecutionMonitor.img4",
+                        "usr/standalone/firmware/txm.img4",
+                    ],
+                    enabledPatches: live,
+                    unplacedPatches: pipeline.unplacedPatches.union(pipeline.notApplicablePatches),
+                ))
+            case .sptm:
+                guard let pristine = try Self.firmwareOriginalsSPTMStatic(in: bundleDirectory) else {
+                    throw ValidationError("No pristine SPTM in \(VPhoneBundleOperations.firmwareOriginalsDirectoryName).")
+                }
+                let pipeline = FirmwarePipeline(
+                    vmDirectory: URL(fileURLWithPath: bundlePath, isDirectory: true),
+                    variant: .jb,
+                    verbose: true,
+                    preset: preset,
+                    blockedPatches: Set(selection.blockedPatches),
+                    allowedPatches: Set(selection.allowedPatches),
+                )
+                let fileName = "upgrade-sptm.im4p"
+                try pristine.directory.copyFile(from: pristine.path, to: fileName, in: work.directory)
+                let copy = work.file(fileName)
+                _ = try pipeline.patchPrebootComponentFile(.sptm, at: copy, iOSBase: iOSBase, cloudOS: cloudOS)
+                let live = (pipeline.resolvedPlan?.enabled ?? [])
+                    .subtracting(pipeline.notApplicablePatches)
+                    .subtracting(pipeline.unplacedPatches)
+                prepared.append(PreparedComponent(
+                    component: .sptm,
+                    fourcc: "sptm",
+                    payload: try Data(contentsOf: copy),
+                    candidatePaths: [
+                        "usr/standalone/firmware/FUD/Ap,SecurePageTableMonitor.img4",
+                        "usr/standalone/firmware/FUD/Ap,SPTM.img4",
+                        "usr/standalone/firmware/FUD/SPTM.img4",
+                        "usr/standalone/firmware/SPTM.img4",
+                        "usr/standalone/firmware/sptm.img4",
+                    ],
+                    enabledPatches: live,
+                    unplacedPatches: pipeline.unplacedPatches.union(pipeline.notApplicablePatches),
+                ))
+            case .deviceTree:
+                guard let pristine = try Self.firmwareOriginalsDeviceTreeStatic(in: bundleDirectory, guestDevice: guestDevice) else {
+                    throw ValidationError("No pristine DeviceTree in \(VPhoneBundleOperations.firmwareOriginalsDirectoryName).")
+                }
+                let pipeline = FirmwarePipeline(
+                    vmDirectory: URL(fileURLWithPath: bundlePath, isDirectory: true),
+                    variant: .jb,
+                    verbose: true,
+                    preset: preset,
+                    blockedPatches: Set(selection.blockedPatches),
+                    allowedPatches: Set(selection.allowedPatches),
+                )
+                let fileName = "upgrade-devicetree.im4p"
+                try pristine.directory.copyFile(from: pristine.path, to: fileName, in: work.directory)
+                let copy = work.file(fileName)
+                var boardCopy: URL?
+                if let boardPath = pristine.boardTreePath {
+                    let boardName = "upgrade-board-devicetree.im4p"
+                    try pristine.directory.copyFile(from: boardPath, to: boardName, in: work.directory)
+                    boardCopy = work.file(boardName)
+                }
+                _ = try pipeline.patchPrebootComponentFile(
+                    .deviceTree,
+                    at: copy,
+                    boardTreeURL: boardCopy,
+                    installsGuestTree: pristine.installsGuestTree,
+                    iOSBase: iOSBase,
+                    cloudOS: cloudOS,
+                )
+                let live = (pipeline.resolvedPlan?.enabled ?? [])
+                    .subtracting(pipeline.notApplicablePatches)
+                    .subtracting(pipeline.unplacedPatches)
+                prepared.append(PreparedComponent(
+                    component: .deviceTree,
+                    fourcc: "dtre",
+                    payload: try Data(contentsOf: copy),
+                    candidatePaths: ["usr/standalone/firmware/devicetree.img4"],
+                    enabledPatches: live,
+                    unplacedPatches: pipeline.unplacedPatches.union(pipeline.notApplicablePatches),
+                ))
+            default:
+                throw ValidationError("\(component.rawValue) cannot be updated offline.")
+            }
+        }
+        try requireUnused()
+
+        let image: URL
+        let cloned = try work.directory.clone(disk, to: "Disk.img")
+        if cloned {
+            image = work.file("Disk.img")
+        } else {
+            guard try bundleDirectory.refersTo("Disk.img", file: disk) else {
+                throw ValidationError("The VM disk image changed during the Preboot firmware update. Try again.")
+            }
+            image = try URL(fileURLWithPath: bundleDirectory.path).appendingPathComponent("Disk.img")
+        }
+
+        let attached = try VPhoneWorkFolderGuard.shared.attaching(image) {
+            try tool("/usr/sbin/diskutil", ["image", "attach", "-noMount", image.path])
+        }
+        let devices = attached.split(whereSeparator: \.isNewline).compactMap { line -> (device: String, type: String)? in
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count >= 2, fields[0].hasPrefix("/dev/disk") else { return nil }
+            return (String(fields[0]), String(fields[1]))
+        }
+        let store = devices.first(where: { $0.type == "Apple_APFS" })?.device
+        let wholeDisk = devices.first(where: { $0.type == "GUID_partition_scheme" })?.device
+        let baseDisk = store.flatMap { device in
+            device.range(of: "s", options: .backwards).map { String(device[..<$0.lowerBound]) }
+        } ?? wholeDisk ?? devices.first?.device
+        guard let baseDisk, baseDisk.hasPrefix("/dev/disk") else {
+            throw ValidationError("Unable to attach the VM disk image. Try again.")
+        }
+        var diskAttached = true
+        defer {
+            if diskAttached,
+               (try? tool("/usr/sbin/diskutil", ["eject", baseDisk], quiet: true)) == nil
+            {
+                _ = try? tool("/usr/sbin/diskutil", ["unmountDisk", "force", baseDisk], quiet: true)
+                _ = try? tool("/usr/sbin/diskutil", ["eject", baseDisk], quiet: true)
+            }
+        }
+
+        let info = try tool("/usr/sbin/diskutil", ["info", "-plist", "\(baseDisk)s1"], quiet: true)
+        guard
+            let plist = try PropertyListSerialization.propertyList(from: Data(info.utf8), format: nil) as? [String: Any],
+            let container = plist["APFSContainerReference"] as? String,
+            container.hasPrefix("disk")
+        else {
+            throw ValidationError("Unable to read the VM disk image. Try again.")
+        }
+        let volumes = try containerVolumes(container, physicalStore: "\(baseDisk.dropFirst("/dev/".count))s1")
+        guard
+            let preboot = volumes.first(where: { ($0["Roles"] as? [String])?.contains("Preboot") == true }),
+            let prebootDevice = preboot["DeviceIdentifier"] as? String
+        else {
+            throw ValidationError("Unable to find the VM's Preboot volume.")
+        }
+        let prebootSelector = Self.volumeSelector(for: preboot, fallback: .role(VPhoneAPFSInodeTable.rolePreboot))
+        let prebootLedger: VPhoneAPFSOwnershipLedger? = if isPrivileged {
+            nil
+        } else {
+            try VPhoneAPFSOwnershipLedger(
+                originalInodes: VPhoneAPFSInodeTable.readVolumeInodes(imageAt: image, volume: prebootSelector),
+            )
+        }
+
+        let mount = work.mountPoint("preboot")
+        _ = try work.mountDirectory.directory("preboot", create: true, mode: 0o700)
+        var prebootMounted = false
+        defer {
+            if prebootMounted { unmountGuestVolumeBestEffort(mount) }
+        }
+        prebootMounted = true
+        try mountGuestVolume(prebootDevice, at: mount)
+
+        let stageHypervisorFirmware = (try? bundleDirectory.isDirectory(VPhoneHypervisorBootPlanner.firmwareDirectoryName)) == true
+        var anyChanged = false
+        try {
+            let root = try openGuestVolume("preboot", device: prebootDevice, in: work, ownershipLedger: prebootLedger)
+            let bootFolders = try root.entries().filter { name in
+                (try? root.isDirectory(name)) == true
+                    && (try? root.isRegularFile("\(name)/usr/standalone/firmware/devicetree.img4")) == true
+            }
+            guard bootFolders.count == 1, let bootFolder = bootFolders.first else {
+                throw ValidationError("Expected one Preboot boot folder, found \(bootFolders.count).")
+            }
+            for item in prepared {
+                guard let relative = item.candidatePaths.first(where: {
+                    (try? root.isRegularFile("\(bootFolder)/\($0)")) == true
+                }) else {
+                    throw ValidationError("Preboot volume has no \(item.component.rawValue) image to update.")
+                }
+                let fullPath = "\(bootFolder)/\(relative)"
+                guard let meta = try root.status(fullPath), meta.st_mode & S_IFMT == S_IFREG else {
+                    throw ValidationError("Preboot \(item.component.rawValue) is not a regular file.")
+                }
+                let current = try root.readData(fullPath)
+                if item.component == .deviceTree {
+                    let unrepaired = try CustomFirmwarePostRestoreDeviceTree.firmwareReplacingPayload(
+                        prebootIMG4: current,
+                        patchedComponent: item.payload,
+                        expectedFourcc: item.fourcc,
+                    ) ?? current
+                    var liveDT = Set<String>()
+                    let includeIdentity = guestPlan?.isEnabled(FirmwareGuestIdentityPatchSet.prebootDeviceTreeIdentity) == true
+                        || priorGuest.contains(FirmwareGuestIdentityPatchSet.prebootDeviceTreeIdentity)
+                    let (rewriteIdentity, repairGroup, repairsOn) = try deviceTreeRepairSelection(
+                        plan: guestPlan,
+                        priorGuest: priorGuest,
+                        guestDevice: guestDevice,
+                        includeIdentity: includeIdentity,
+                        boardDeviceTree: boardDeviceTree,
+                        live: &liveDT,
+                    )
+                    let dtChanged = try buildDeviceTree(
+                        fullPath,
+                        in: root,
+                        work: work,
+                        rewriteIdentity: rewriteIdentity,
+                        identity: FirmwareGuestIdentityPatchSet.prebootDeviceTreeIdentity,
+                        includeIdentity: includeIdentity,
+                        repairGroup: repairGroup,
+                        repairsOn: repairsOn,
+                        priorGuest: priorGuest,
+                        live: &liveDT,
+                        unrepairedBase: unrepaired,
+                    )
+                    if dtChanged {
+                        print("  [+] Preboot \(item.component.rawValue) updated (clean backup preserved), manifest kept")
+                        anyChanged = true
+                    } else {
+                        print("  [.] Preboot \(item.component.rawValue) already matches — no change")
+                    }
+                    continue
+                }
+                if let updated = try CustomFirmwarePostRestoreDeviceTree.firmwareReplacingPayload(
+                    prebootIMG4: current,
+                    patchedComponent: item.payload,
+                    expectedFourcc: item.fourcc,
+                ) {
+                    let staged = work.file("\(item.fourcc).updated")
+                    try updated.write(to: staged)
+                    try root.replaceFile(fullPath, fromFileAt: staged, mode: meta.st_mode & 0o7777, owner: (meta.st_uid, meta.st_gid))
+                    print("  [+] Preboot \(item.component.rawValue) updated (\(current.count) -> \(updated.count) bytes), manifest kept")
+                    anyChanged = true
+                } else {
+                    print("  [.] Preboot \(item.component.rawValue) already matches — no change")
+                }
+            }
+            if anyChanged, stageHypervisorFirmware {
+                do {
+                    let bootHash = try VPhoneHypervisorBootPlanner.stageFirmware(
+                        fromPreboot: root,
+                        into: work.file(VPhoneHypervisorBootPlanner.firmwareDirectoryName),
+                    )
+                    print("  [+] Staged hypervisor direct-boot firmware (boot-manifest-hash \(bootHash.prefix(12))…)")
+                } catch {
+                    fputs("warning: could not stage hypervisor firmware from Preboot: \(error)\n", stderr)
+                }
+            }
+        }()
+
+        try unmountGuestVolume(mount)
+        prebootMounted = false
+        _ = try tool("/usr/sbin/diskutil", ["eject", baseDisk], quiet: true)
+        diskAttached = false
+
+        if anyChanged, let prebootLedger {
+            try VPhoneAPFSInodeTable.applyLedger(prebootLedger, imageAt: image, volume: prebootSelector)
+        }
+        if cloned, anyChanged {
+            if isPrivileged {
+                try work.directory.setOwner("Disk.img", uid: disk.owner, gid: disk.group)
+            }
+            try work.directory.setMode("Disk.img", disk.mode & 0o777)
+            try work.directory.rename("Disk.img", to: "Disk.img", in: bundleDirectory)
+        }
+        if anyChanged {
+            if try work.directory.isDirectory(VPhoneHypervisorBootPlanner.firmwareDirectoryName) {
+                try installHypervisorFirmware(
+                    in: bundleDirectory,
+                    work: work,
+                    owner: invokingUser.map { ($0.uid, $0.gid) },
+                )
+            } else {
+                _ = try? bundleDirectory.removeItem(VPhoneHypervisorBootPlanner.firmwareDirectoryName)
+            }
+        }
+        for item in prepared {
+            recordKernelcacheReceipt(
+                enabled: item.enabledPatches,
+                unplaced: item.unplacedPatches,
+                in: bundleDirectory,
+                owner: invokingUser.map { ($0.uid, $0.gid) },
+                component: item.component,
+                writer: item.component == .kernelcache ? "cfw update-kernel" : "cfw update-preboot",
+            )
+        }
+    }
+
     /// Record the kernelcache part of the receipt with the kernel patches the
-    /// plan `fw patch` resolved. Best-effort, like `recordGuestReceipt`.
+    /// plan `fw patch` resolved, but for those in `unplaced`, which are not in
+    /// it. Best-effort, like `recordGuestReceipt`.
     private func recordKernelcacheReceipt(
         enabled: Set<String>,
+        unplaced: Set<String> = [],
         in bundleDirectory: VPhoneConfinedDirectory,
         owner: (uid: uid_t, gid: gid_t)?,
         component: VPhoneFirmwareComponent = .kernelcache,
+        writer: String? = nil,
     ) {
+        let placed = enabled.subtracting(unplaced)
         let kernelPatches = FirmwarePatchSetCatalog.allDeclarations
-            .filter { $0.target == .firmware(component) && enabled.contains($0.identifier) }
+            .filter { $0.target == .firmware(component) && placed.contains($0.identifier) }
+            .map(\.identifier)
+        let componentUnplaced = FirmwarePatchSetCatalog.allDeclarations
+            .filter { $0.target == .firmware(component) && unplaced.contains($0.identifier) }
             .map(\.identifier)
         do {
             var receipt = (try? bundleDirectory.readData(VPhonePatchPresetStore.receiptFileName))
@@ -1207,8 +1812,9 @@ struct VPhoneCustomFirmwareInstaller {
             receipt.record(
                 component.rawValue,
                 patches: kernelPatches,
-                writer: component == .kernelcache ? "cfw update-kernel" : "cfw install (full OTA)",
+                writer: writer ?? (component == .kernelcache ? "cfw update-kernel" : "cfw install (full OTA)"),
                 bundleVersion: bundleVersion,
+                notApplicable: Set(componentUnplaced),
             )
             try bundleDirectory.writeFile(
                 VPhonePatchPresetStore.receiptFileName,
@@ -1416,38 +2022,23 @@ struct VPhoneCustomFirmwareInstaller {
 
     /// The free space a run needs before it touches the disk. A full install
     /// unpacks cryptexes and the GPU bundle from a prepared restore tree into
-    /// an APFS clone of Disk.img, which takes tens of GiB. An environment or
-    /// kernel update writes only this bundle's guest files or one kernelcache
-    /// into that clone, so asking it for the same 50 GiB refused the update on
-    /// any Mac with a few VMs on it, while the update itself needed a small
-    /// fraction of that. 10 GiB still stops it on a volume that is close to
-    /// full.
-    static func requiredFreeSpaceGiB(for mode: Mode) -> Int64 {
-        switch mode {
-        case .full: 50
-        case .environmentOnly, .kernelUpdate: 10
+    /// an APFS clone of Disk.img (`VPhoneCreationSpace.customFirmwareInstallGiB`).
+    /// An environment or kernel update writes only this bundle's guest files or
+    /// one kernelcache into that clone. 10 GiB still stops it on a volume that
+    /// is close to full.
+    private func requireFreeSpace(at paths: [String], device: VPhoneGuestDevice = .default, hasOTA: Bool = false) throws {
+        let requiredGiB: Int64 = switch mode {
+        case .full: VPhoneCreationSpace.customFirmwareInstallGiB(family: device.family, hasOTA: hasOTA)
+        case .environmentOnly, .kernelUpdate, .prebootUpdate: 10
         }
-    }
-
-    private func requireFreeSpace(at paths: [String]) throws {
-        let requiredGiB = Self.requiredFreeSpaceGiB(for: mode)
         var seen = Set<dev_t>()
         for path in paths {
-            var metadata = stat()
-            guard stat(path, &metadata) == 0, seen.insert(metadata.st_dev).inserted else { continue }
-            var capacity =
-                try URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-                    .volumeAvailableCapacityForImportantUsage ?? 0
-            // Fallback: Some external volumes return 0 for volumeAvailableCapacityForImportantUsageKey.
-            // Use statfs as a fallback to get actual available space.
-            if capacity == 0 {
-                var fs = statfs()
-                if statfs(path, &fs) == 0 {
-                    capacity = Int64(fs.f_bavail) * Int64(fs.f_bsize)
-                    fputs("warning: Volume at \(path) reported 0 available space via resource keys, using statfs fallback: \(capacity / (1024 * 1024 * 1024)) GiB\n", stderr)
-                }
-            }
-            guard capacity > requiredGiB * 1024 * 1024 * 1024 else {
+            guard let volume = VPhoneVolumeSpace(containing: URL(fileURLWithPath: path)),
+                  seen.insert(volume.device).inserted else { continue }
+            guard mode == .full
+                ? volume.hasRoomForInstall(gibibytes: requiredGiB)
+                : volume.reclaimableBytes ?? 0 > requiredGiB << 30
+            else {
                 throw ValidationError("Less than \(requiredGiB) GiB of disk space is available on the volume holding \(path). Free up space, then run the \(mode.summary) again.")
             }
         }
@@ -1458,19 +2049,9 @@ struct VPhoneCustomFirmwareInstaller {
     /// The container's volumes, after confirming it sits on the disk just
     /// attached rather than some other container with the same number.
     private func containerVolumes(_ container: String, physicalStore: String) throws -> [[String: Any]] {
-        let output = try tool("/usr/sbin/diskutil", ["apfs", "list", "-plist", container], quiet: true)
-        guard
-            let plist = try PropertyListSerialization.propertyList(from: Data(output.utf8), format: nil)
-            as? [String: Any],
-            let containers = plist["Containers"] as? [[String: Any]],
-            let entry = containers.first(where: { $0["ContainerReference"] as? String == container }),
-            let stores = entry["PhysicalStores"] as? [[String: Any]],
-            stores.contains(where: { $0["DeviceIdentifier"] as? String == physicalStore }),
-            let volumes = entry["Volumes"] as? [[String: Any]]
-        else {
-            throw ValidationError("The APFS container \(container) is not on the attached VM disk. Try again.")
+        try VPhoneGuestDiskLayout.volumes(ofContainer: container, physicalStore: physicalStore) {
+            try Data(tool("/usr/sbin/diskutil", ["apfs", "list", "-plist", container], quiet: true).utf8)
         }
-        return volumes
     }
 
     /// Resolves a volume selector from a `diskutil apfs list -plist` volume
@@ -1532,6 +2113,45 @@ struct VPhoneCustomFirmwareInstaller {
 
     static let guestVolumeMountTimeout: TimeInterval = 120
 
+    /// A copy of the kernelcache the guest will boot: the one in its Preboot
+    /// volume, or the restore tree's when an OTA update is about to replace it.
+    private func stageGuestKernelcache(
+        volumes: [[String: Any]],
+        work: WorkDirectory,
+        otaRestore: VPhoneConfinedDirectory?,
+    ) throws -> URL {
+        let staged = work.file("guest-kernelcache")
+        if let otaRestore {
+            try otaRestore.readData("kernelcache.research.vphone600").write(to: staged)
+            return staged
+        }
+        guard
+            let preboot = volumes.first(where: { ($0["Roles"] as? [String])?.contains("Preboot") == true }),
+            let device = preboot["DeviceIdentifier"] as? String
+        else {
+            throw ValidationError("Unable to find the VM's Preboot volume. Restore the VM, then install CFW again.")
+        }
+        let mount = work.mountPoint("preboot-kernel")
+        _ = try work.mountDirectory.directory("preboot-kernel", create: true, mode: 0o700)
+        do {
+            try mountGuestVolume(device, at: mount)
+            // Every descriptor on the volume lives in this scope, so none holds
+            // it busy when it is unmounted.
+            let root = try openGuestVolume("preboot-kernel", device: device, in: work)
+            let candidates = try root.entries().map { "\($0)/System/Library/Caches/com.apple.kernelcaches/kernelcache" }
+                .filter { (try? root.isRegularFile($0)) == true }
+            guard candidates.count == 1, let kernelcache = candidates.first else {
+                throw ValidationError("Expected one kernelcache in the Preboot volume but found \(candidates.count).")
+            }
+            try root.readData(kernelcache).write(to: staged)
+        } catch {
+            unmountGuestVolumeBestEffort(mount)
+            throw error
+        }
+        try unmountGuestVolume(mount)
+        return staged
+    }
+
     private func unmountGuestVolume(_ mountPoint: URL) throws {
         if isPrivileged {
             _ = try tool("/sbin/umount", [mountPoint.path])
@@ -1564,7 +2184,7 @@ struct VPhoneCustomFirmwareInstaller {
         in work: WorkDirectory,
         ownershipLedger: VPhoneAPFSOwnershipLedger? = nil,
     ) throws -> VPhoneConfinedDirectory {
-        let root = try work.directory.mountedVolume(name, ownershipLedger: ownershipLedger)
+        let root = try work.mountDirectory.mountedVolume(name, ownershipLedger: ownershipLedger)
         let source = try root.mountedFrom()
         guard source == "/dev/\(device)" else {
             throw ValidationError("The VM disk image did not attach correctly. Try again.")
@@ -1614,6 +2234,7 @@ struct VPhoneCustomFirmwareInstaller {
         kernelPatches: Set<String>?,
         environmentOnly: Bool,
         privateClone: Bool,
+        guestKernelcache: () throws -> URL,
         strict: Bool = false,
     ) throws -> Set<String> {
         var live = Set<String>()
@@ -1621,7 +2242,8 @@ struct VPhoneCustomFirmwareInstaller {
         var skippedGLES = Set<String>()
         var preservedGLES = Set<String>()
         let nativeX1 = CustomFirmwareArm64eX1.hostSupportsNativeExecution()
-        let skippedX1 = nativeX1 ? FirmwareGuestSystemPatchSet.arm64eX1UserspaceLoweringPatches : []
+        let skippedX1 = FirmwareGuestPatchResolution.patchesReplacedByHost(runsX1Natively: nativeX1)
+        notApplicable.formUnion(skippedX1)
 
         // Whether the VM's plan (its guest half re-resolved from the current
         // selection) turned this guest patch on. A VM with no plan gets every
@@ -1762,9 +2384,6 @@ struct VPhoneCustomFirmwareInstaller {
         let homeView273 = guestDevice.family == .homeView && FirmwareGuestDisplayPatchSet.homeView273.matches(VPhoneVersion(version))
         if nativeX1, version.hasPrefix("27.") || !priorGuest.isDisjoint(with: skippedX1) {
             print("  [·] ARM64E_X1 userspace lowering: skipped, this Mac executes FEAT_PAuth_LR and FEAT_CPA natively")
-            if version.hasPrefix("27.") {
-                notApplicable.formUnion(skippedX1)
-            }
         }
         let wallpaper = FirmwareGuestSystemPatchSet.ios17Wallpaper
         if version == "17.7" {
@@ -1810,8 +2429,8 @@ struct VPhoneCustomFirmwareInstaller {
             try requireX1Bootstrap()
         }
 
-        // Independent standalone X1 images (HomePop, CIBarcode, the 35 accessibility
-        // plug-ins, debug libraries) and any remaining accessibility X1 bundles go
+        // Independent standalone X1 images (HomePop, CIBarcode, the accessibility
+        // plug-ins, debug libraries and forking programs) and any remaining accessibility X1 bundles go
         // through CustomFirmwareArm64eX1Installation so missing files or ordinary
         // arm64e images on 27.1+ guests stay untouched (.notApplicable) without
         // disturbing Apple's bundle seal.
@@ -1901,8 +2520,9 @@ struct VPhoneCustomFirmwareInstaller {
             throw overflow
         } catch {
             // Expected: the preflight looks for the plain arm64e cache file,
-            // and every iOS 27 guest ships a chunked X1 cache the later cache
-            // stage measures directly. Nothing to report.
+            // and a guest with X1 code ships a chunked X1 cache the later cache
+            // stage measures directly. Nothing to report. Other iOS 27 guests
+            // have the plain file, over 6 GiB on iPhone18,1 and iPhone18,2.
             print("  [·] shared region check skipped: the cache is not a plain \(cacheArchitecture) file")
         }
 
@@ -1959,7 +2579,7 @@ struct VPhoneCustomFirmwareInstaller {
                     } else {
                         try system.removeItem(marker)
                     }
-                    print("  [+] visionOS ForceNoBuddy policy \(enabled ? "enabled" : "removed; original key will be restored") by UID 501 on boot")
+                    print("  [+] visionOS desktop preferences \(enabled ? "set" : "off; original values will be restored") by UID 501 on boot")
                 }
             }
         }
@@ -2094,7 +2714,7 @@ struct VPhoneCustomFirmwareInstaller {
                 }
             }
         }
-        // HomePod deliberately excludes the iPhone environment. Inject only the
+        // These guests exclude the iPhone environment. Inject only the
         // cryptex staging compatibility, directly into its platform executable.
         let staging = FirmwareGuestSystemPatchSet.homePodCryptexStaging
         isolate([staging]) {
@@ -2102,21 +2722,29 @@ struct VPhoneCustomFirmwareInstaller {
             let libraryPath = String(library.dropFirst())
             let executable = "usr/libexec/cryptexd"
             if plan?.isEnabled(staging) == true {
-                guard guestDevice.family == .homePod else {
-                    throw ValidationError("HomePod cryptex staging requires a HomePod guest.")
+                guard Self.takesStagedDeveloperImage(guestDevice) else {
+                    throw ValidationError("Developer image staging requires a HomePod, Apple TV 4K or Vision Pro guest.")
                 }
-                let payload = try VPhoneGuestBinaries.resolve((library as NSString).lastPathComponent)
+                let name = (library as NSString).lastPathComponent
+                var payload = try VPhoneGuestBinaries.resolve(name)
+                if guestDevice.family == .vision {
+                    // The library is built for tvOS and uses nothing specific to it.
+                    let staged = work.file(name)
+                    try work.directory.writeFile(name, contents: Data(contentsOf: payload), mode: 0o600)
+                    try retargetGuestBinary(at: staged, to: MachOBuildPlatform.visionOS)
+                    payload = staged
+                }
                 try system.replaceFile(libraryPath, fromFileAt: payload, mode: 0o755, owner: Self.guestOwner)
                 try patchMachO(system: system, work: work, path: executable,
                                preserveEntitlements: true, injectedDylibPath: library)
                 live.insert(staging)
-            } else if guestDevice.family == .homePod || priorGuest.contains(staging) {
+            } else if Self.takesStagedDeveloperImage(guestDevice) || priorGuest.contains(staging) {
                 if try revertMachO(system: system, work: work, path: executable) {
                     print("  [+] \(staging): restored cryptexd from backup")
                 } else if priorGuest.contains(staging) {
                     // Keep the dependency while a patched daemon still needs it.
                     live.insert(staging)
-                    throw ValidationError("HomePod cryptex staging has no cryptexd backup; cannot safely remove its library.")
+                    throw ValidationError("Developer image staging has no cryptexd backup; cannot safely remove its library.")
                 }
                 try system.removeItem(libraryPath)
             }
@@ -2251,15 +2879,9 @@ struct VPhoneCustomFirmwareInstaller {
         ] {
             isolate([identifier]) {
                 let path = "usr/lib/" + library
-                // The hinge serves a foldable guest's CoreMotion, the guard
-                // exists only beside the foldable identity, and the display
-                // pad answers the fold layouts' two-display gate; on any other
-                // guest they would publish hooks nobody reads or a no-op that
-                // is not installed at all.
-                let foldOnly = identifier == FirmwareGuestSystemPatchSet.hinge
-                    || identifier == FirmwareGuestSystemPatchSet.foldGuard
-                    || identifier == FirmwareGuestSystemPatchSet.foldDisplay
-                    || identifier == FirmwareGuestSystemPatchSet.innerCutout
+                // On a guest that does not fold, these would publish hooks
+                // nobody reads or a no-op that is not installed at all.
+                let foldOnly = FirmwareGuestPatchResolution.foldableHooks.contains(identifier)
                 let wanted = on(identifier)
                     && (!foldOnly || Self.isFoldable(guestDevice))
                 if wanted {
@@ -2334,16 +2956,26 @@ struct VPhoneCustomFirmwareInstaller {
                 ("dyld-boot-xpc_lwcr", "patch-xpc-lwcr", [dsc]),
                 ("dyld-boot-lockdown_mode", "patch-lockdown-mode", [dsc]),
             ]
-            // 27.3 (24C69 / 24V669) moved the frame token inside a larger 0x830
-            // transaction. Present the aligned 0x6e0 region to the 27 swap handler
-            // on cloudOS 26.4.
-            if homeView273 {
-                dyld.append((FirmwareGuestDisplayPatchSet.homeViewSwapEnd, "patch-iomfb-swapend", [dsc, "--target-size", "0x6e0"]))
+            // 27.3 submits a larger swap in a new layout. What it has to become
+            // follows from the size this guest's kernel accepts. Without that
+            // size the entry is left out, so the cache keeps what it has.
+            let swapEnd = homeView273 ? FirmwareGuestDisplayPatchSet.homeViewSwapEnd : FirmwareGuestDisplayPatchSet.swapEnd
+            if plan?.isEnabled(swapEnd) ?? true {
+                isolate([swapEnd]) {
+                    try dyld.append((swapEnd, "patch-iomfb-swapend", [dsc, "--kernel", guestKernelcache().path]))
+                }
             } else {
-                dyld.append(("dyld-boot-iomfb_swapend", "patch-iomfb-swapend", [dsc, "--target-size", "0x6e0"]))
+                dyld.append((swapEnd, "patch-iomfb-swapend", [dsc]))
             }
         } else if version.hasPrefix("26.0") || version.hasPrefix("18.") || version.hasPrefix("17.") || version.hasPrefix("16.") {
-            dyld.append(("dyld-boot-iomfb_swapend", "patch-iomfb-swapend", [dsc, "--target-size", "0x560"]))
+            // The resize is for a cloudOS 26 kernel. A later one has a larger
+            // structure these releases have no conversion to.
+            if let cloudOS = VPhoneVersion(plan?.cloudOSVersion), cloudOS.major > 26 {
+                notApplicable.insert(FirmwareGuestDisplayPatchSet.swapEnd)
+            } else {
+                dyld.append((FirmwareGuestDisplayPatchSet.swapEnd, "patch-iomfb-swapend",
+                             [dsc, "--target-size", FirmwareGuestDisplayPatchSet.swapEndTargetSize]))
+            }
         }
         dyld += [
             (FirmwareGuestSystemPatchSet.ios16PortsLookup, "patch-ios16-mach-ports", [dsc]),
@@ -2458,6 +3090,9 @@ struct VPhoneCustomFirmwareInstaller {
             gpuInstalled: try system.isRegularFile("\(gpuPath)/\(pluginLeaf)"))
         skippedGLES = policy.skipped
         preservedGLES = policy.preserved
+        notApplicable.formUnion(FirmwareGuestPatchResolution.unsupportedGLESPatches(
+            skipped: skippedGLES, unavailable: unavailableGLES,
+        ))
         live.formUnion(priorGuest.intersection(preservedGLES))
         if !preservedGLES.isEmpty {
             print("  [·] GLES update prerequisites unavailable; preserving the installed GPU, compiler, renderer and cache group.")
@@ -2900,6 +3535,8 @@ struct VPhoneCustomFirmwareInstaller {
                     )
                     if patched {
                         live.insert(entry.id)
+                    } else {
+                        notApplicable.insert(entry.id)
                     }
                 }
             } else if !hadGraphBackup {
@@ -3447,6 +4084,10 @@ struct VPhoneCustomFirmwareInstaller {
             try system.removeItem(videoLibrary)
         }
 
+        notApplicable.formUnion(FirmwareGuestPatchResolution.patchesOfMissingPrograms {
+            (try? system.isRegularFile($0)) ?? true
+        })
+
         if !failures.isEmpty {
             print("[!] \(failures.count) guest patch(es) failed and were left in their prior state: \(Set(failures).sorted().joined(separator: ", "))")
             if strict {
@@ -3458,7 +4099,14 @@ struct VPhoneCustomFirmwareInstaller {
 
     /// A guest whose board has an Apple VM sub-type for its fold pose.
     static func isFoldable(_ device: VPhoneGuestDevice) -> Bool {
-        CustomFirmwarePostRestoreDeviceTree.foldableVMSubtypes.keys.contains(device.deviceClass.uppercased())
+        FirmwareGuestPatchResolution.isFoldable(device)
+    }
+
+    /// A guest whose developer image needs the native Cryptex class and that
+    /// can load the arm64e cryptexd library: a HomePod, a Vision Pro, or an
+    /// Apple TV other than the HD.
+    static func takesStagedDeveloperImage(_ device: VPhoneGuestDevice) -> Bool {
+        [.homePod, .vision].contains(device.family) || (device.family == .appleTV && !device.hasPlainArm64Userland)
     }
 
     /// Idempotent dyld patches whose receipts cannot identify stale implementations.
@@ -3757,10 +4405,10 @@ struct VPhoneCustomFirmwareInstaller {
                     quiet: true,
                 )
             }
-            let osMount = work.file("mnt-os")
-            let appMount = work.file("mnt-app")
-            _ = try work.directory.directory("mnt-os", create: true, mode: 0o700)
-            _ = try work.directory.directory("mnt-app", create: true, mode: 0o700)
+            let osMount = work.mountPoint("mnt-os")
+            let appMount = work.mountPoint("mnt-app")
+            _ = try work.mountDirectory.directory("mnt-os", create: true, mode: 0o700)
+            _ = try work.mountDirectory.directory("mnt-app", create: true, mode: 0o700)
             var osNeedsDetach = true
             defer {
                 if osNeedsDetach {
@@ -3777,7 +4425,7 @@ struct VPhoneCustomFirmwareInstaller {
             try attachCryptex(appImage, at: appMount)
             do {
                 for (mount, destination) in [("mnt-os", os), ("mnt-app", app)] {
-                    let source = try work.directory.mountedVolume(mount)
+                    let source = try work.mountDirectory.mountedVolume(mount)
                     // The restored rootfs has dangling Cryptex symlinks; they
                     // are removed as links. Set-ID bits are kept: this is
                     // Apple's content for the guest, the guest volume is
@@ -3829,14 +4477,14 @@ struct VPhoneCustomFirmwareInstaller {
             let key = try vphoneRunBlocking { try await VPhoneAEA.symmetricKey(of: image) }
             try tool("/usr/bin/aea", ["decrypt", "-i", image.path, "-o", plain.path, "-key-value", key], quiet: true)
         }
-        let mount = work.file("mnt-ota-apps")
-        _ = try work.directory.directory("mnt-ota-apps", create: true, mode: 0o700)
+        let mount = work.mountPoint("mnt-ota-apps")
+        _ = try work.mountDirectory.directory("mnt-ota-apps", create: true, mode: 0o700)
         try attachCryptex(plain, at: mount)
         var attached = true
         defer { if attached { try? detachImage(at: mount) } }
         // Scoped so the volume's directory descriptors close before detach.
         do {
-            let root = try work.directory.mountedVolume("mnt-ota-apps")
+            let root = try work.mountDirectory.mountedVolume("mnt-ota-apps")
             let apps = try root.directory("private/var/staged_system_apps")
             guard !(try apps.entries()).isEmpty else { throw ValidationError("Target OS has no staged system apps.") }
             let destination = "usr/local/share/vphone-ota/apps"
@@ -3867,10 +4515,16 @@ struct VPhoneCustomFirmwareInstaller {
         } catch {
             throw ValidationError("The Cryptex image \(relative) cannot be used for CFW install: \(error). Run fw prepare, then install CFW again.")
         }
-        if try !work.directory.clone(image, to: name) {
-            try work.directory.copy(image, to: name)
-        }
+        try stagePrivateCopy(of: image, as: name, work: work)
         return work.file(name)
+    }
+
+    /// Copy an already verified file into the work folder: an APFS clone, or
+    /// its bytes where the two are on different volumes.
+    private func stagePrivateCopy(of file: VPhoneConfinedFile, as name: String, work: WorkDirectory) throws {
+        if try !work.directory.clone(file, to: name) {
+            try work.directory.copy(file, to: name)
+        }
     }
 
     /// Cryptex images are only read from. Keep noowners and nosuid mount
@@ -3878,14 +4532,16 @@ struct VPhoneCustomFirmwareInstaller {
     /// work folder, and `copyTree`, which never follows a link and refuses
     /// device nodes.
     private func attachCryptex(_ image: URL, at mountPoint: URL) throws {
-        try tool(
-            "/usr/sbin/diskutil",
-            [
-                "image", "attach", "-readOnly", "-nobrowse", "-mountOptions", "noowners,nosuid",
-                "-mountPoint", mountPoint.path, image.path,
-            ],
-            quiet: true,
-        )
+        _ = try VPhoneWorkFolderGuard.shared.attaching(image) {
+            try tool(
+                "/usr/sbin/diskutil",
+                [
+                    "image", "attach", "-readOnly", "-nobrowse", "-mountOptions", "noowners,nosuid",
+                    "-mountPoint", mountPoint.path, image.path,
+                ],
+                quiet: true,
+            )
+        }
     }
 
     /// Replace the paravirtual GPU bundle with the one `fw prepare` staged in
@@ -4022,10 +4678,11 @@ struct VPhoneCustomFirmwareInstaller {
             throw ValidationError("\(identifier): OTAUserland has no payload.NNN chunks.")
         }
         // Private copies, so the archives root reads are the caller's files as
-        // they were when copied, not whatever the folder holds later.
+        // they were when copied, not whatever the folder holds later. Several
+        // gigabytes: clones where the volume allows it.
         for chunk in chunks {
             try work.directory.removeItem(chunk)
-            try ota.copyFile(from: chunk, to: chunk, in: work.directory)
+            try stagePrivateCopy(of: ota.openRegularFile(chunk), as: chunk, work: work)
         }
         let linkList: Data?
         if try ota.isRegularFile(VPhoneOTAArchive.hardLinkListName) {
@@ -4395,7 +5052,7 @@ struct VPhoneCustomFirmwareInstaller {
     }
 
     /// No dependency on vphoned or the display adapter: this one-shot owns only
-    /// the mobile ForceNoBuddy key, and remains inert without policy or journal.
+    /// the mobile ForceNoBuddy and PluginDenyList keys, and remains inert without policy or journal.
     private func installVisionOSPreferencesRuntime(system: VPhoneConfinedDirectory, work: WorkDirectory) throws {
         let helper = try VPhoneGuestBinaries.resolve("vphone-visionos-preferences")
         _ = try system.directory("usr/local/libexec", create: true, mode: 0o755)
@@ -4733,75 +5390,14 @@ struct VPhoneCustomFirmwareInstaller {
         }
 
         let identity = FirmwareGuestIdentityPatchSet.prebootDeviceTreeIdentity
-        var rewriteIdentity = false
-        if includeIdentity {
-            if guestDevice.presentsBoard {
-                print("  [·] \(identity): skipped, the device tree already presents \(guestDevice.productType)")
-            } else {
-                rewriteIdentity = enabled(identity)
-                if !rewriteIdentity {
-                    print("  [·] \(identity): off in the current selection")
-                }
-            }
-        } else if priorGuest.contains(identity) {
-            // With identity off, an environment update preserves the installed
-            // identity: the repair backup is already post-identity.
-            live.insert(identity)
-        }
-
-        // The repairs, which share the one devicetree.img4.
-        var repairGroup: [(id: String, verb: String, arguments: [String])] = []
-        if let boardDeviceTree {
-            if guestDevice.presentsBoard {
-                repairGroup.append((FirmwareGuestSystemPatchSet.prebootBoardAudio, "patch-dt-board-audio", [boardDeviceTree.path]))
-            }
-            // A board-presenting iPhone's restored tree takes the board's
-            // values only where vphone600 has a placeholder; Camera Control
-            // and the Action Button are added here.
-            if guestDevice.family == .iPhone {
-                repairGroup.append((FirmwareGuestSystemPatchSet.prebootIPhoneProduct, "patch-dt-iphone-product", [boardDeviceTree.path]))
-            }
-        }
-        if guestDevice.family == .homePod {
-            // Keep the repair in the inverse composition even with no donor
-            // when it is off: restoring the clean backup needs no source tree.
-            if enabled(FirmwareGuestSystemPatchSet.homePodAudioProduct), boardDeviceTree == nil {
-                throw ValidationError("HomePod audio identity needs its original donor device tree.")
-            }
-            if plan != nil || priorGuest.contains(FirmwareGuestSystemPatchSet.homePodCryptexClass) {
-                repairGroup.append((FirmwareGuestSystemPatchSet.homePodCryptexClass, "patch-dt-homepod-cryptex-class", []))
-            }
-            repairGroup.append((FirmwareGuestSystemPatchSet.homePodAudioProduct, "patch-dt-homepod-audio-product",
-                                boardDeviceTree.map { [$0.path] } ?? []))
-        }
-        if Self.isFoldable(guestDevice) {
-            // Keep the repair in the inverse composition even with no donor
-            // when it is off: restoring the clean backup needs no source tree.
-            if enabled(FirmwareGuestSystemPatchSet.prebootFoldableProductId), boardDeviceTree == nil {
-                throw ValidationError("Foldable product identity needs the board's own device tree.")
-            }
-            if enabled(FirmwareGuestSystemPatchSet.prebootFoldableDisplays), boardDeviceTree == nil {
-                throw ValidationError("Foldable panel nodes need the board's own device tree.")
-            }
-            repairGroup.append((FirmwareGuestSystemPatchSet.prebootFoldableVMSubtype, "patch-dt-foldable-vm-subtype", []))
-            repairGroup.append((FirmwareGuestSystemPatchSet.prebootFoldableProductId, "patch-dt-foldable-product-id",
-                                boardDeviceTree.map { [$0.path] } ?? []))
-            repairGroup.append((FirmwareGuestSystemPatchSet.prebootFoldableDisplays, "patch-dt-foldable-displays",
-                                boardDeviceTree.map { [$0.path] } ?? []))
-        }
-        if guestDevice.family == .vision {
-            repairGroup.append((FirmwareGuestSystemPatchSet.visionOSVirtualProduct, "patch-dt-visionos-virtual-product", []))
-        }
-        if [.iPhone, .iPad].contains(guestDevice.family) {
-            repairGroup.append((FirmwareGuestSystemPatchSet.prebootVirtualUSBDriverKit, "patch-dt-driverkit", []))
-        }
-        repairGroup.append((FirmwareGuestSystemPatchSet.prebootHaptics, "patch-dt-haptics", []))
-        repairGroup.append((FirmwareGuestSystemPatchSet.ios16EphemeralStorage, "patch-dt-ios16-ephemeral", []))
-        repairGroup.append((FirmwareGuestSystemPatchSet.prebootMicrophoneArray, "patch-dt-microphone-array", []))
-        let repairsOn = repairGroup.filter { enabled($0.id) }
-        for off in repairGroup where !enabled(off.id) {
-            print("  [·] \(off.id): off in the current selection")
-        }
+        let (rewriteIdentity, repairGroup, repairsOn) = try deviceTreeRepairSelection(
+            plan: plan,
+            priorGuest: priorGuest,
+            guestDevice: guestDevice,
+            includeIdentity: includeIdentity,
+            boardDeviceTree: boardDeviceTree,
+            live: &live,
+        )
 
         let buildID = "system-systemversion-cfw-build_version"
 
@@ -4819,8 +5415,8 @@ struct VPhoneCustomFirmwareInstaller {
         else {
             throw ValidationError("Unable to find the VM's Preboot volume. Restore the VM, then install CFW again.")
         }
-        let mount = work.file("preboot")
-        _ = try work.directory.directory("preboot", create: true, mode: 0o700)
+        let mount = work.mountPoint("preboot")
+        _ = try work.mountDirectory.directory("preboot", create: true, mode: 0o700)
         var prebootMounted = false
         defer {
             if prebootMounted {
@@ -4937,9 +5533,101 @@ struct VPhoneCustomFirmwareInstaller {
         return (live, wantsPrebootEdits)
     }
 
+    /// Resolves which Preboot device-tree identity and repair passes apply for
+    /// `guestDevice` under `plan`. Shared between `patchPreboot` and
+    /// `runPrebootComponentsUpdate`.
+    private func deviceTreeRepairSelection(
+        plan: VPhoneVirtualMachinePatchPlan?,
+        priorGuest: Set<String>,
+        guestDevice: VPhoneGuestDevice,
+        includeIdentity: Bool,
+        boardDeviceTree: URL?,
+        live: inout Set<String>,
+    ) throws -> (
+        rewriteIdentity: Bool,
+        repairGroup: [(id: String, verb: String, arguments: [String])],
+        repairsOn: [(id: String, verb: String, arguments: [String])],
+    ) {
+        func enabled(_ identifier: String) -> Bool {
+            if identifier == FirmwareGuestSystemPatchSet.ios16EphemeralStorage { return plan?.isEnabled(identifier) == true }
+            return plan?.isEnabled(identifier) ?? true
+        }
+
+        let identity = FirmwareGuestIdentityPatchSet.prebootDeviceTreeIdentity
+        var rewriteIdentity = false
+        if includeIdentity {
+            if guestDevice.presentsBoard {
+                print("  [·] \(identity): skipped, the device tree already presents \(guestDevice.productType)")
+            } else {
+                rewriteIdentity = enabled(identity)
+                if !rewriteIdentity {
+                    print("  [·] \(identity): off in the current selection")
+                }
+            }
+        } else if priorGuest.contains(identity) {
+            live.insert(identity)
+        }
+
+        var repairGroup: [(id: String, verb: String, arguments: [String])] = []
+        if let boardDeviceTree {
+            if guestDevice.presentsBoard {
+                repairGroup.append((FirmwareGuestSystemPatchSet.prebootBoardAudio, "patch-dt-board-audio", [boardDeviceTree.path]))
+            }
+            if guestDevice.family == .iPhone {
+                repairGroup.append((FirmwareGuestSystemPatchSet.prebootIPhoneProduct, "patch-dt-iphone-product", [boardDeviceTree.path]))
+            }
+        }
+        if Self.takesStagedDeveloperImage(guestDevice),
+           plan != nil || priorGuest.contains(FirmwareGuestSystemPatchSet.homePodCryptexClass)
+        {
+            repairGroup.append((FirmwareGuestSystemPatchSet.homePodCryptexClass, "patch-dt-homepod-cryptex-class", []))
+        }
+        if guestDevice.family == .homePod {
+            if enabled(FirmwareGuestSystemPatchSet.homePodAudioProduct), boardDeviceTree == nil {
+                throw ValidationError("HomePod audio identity needs its original donor device tree.")
+            }
+            repairGroup.append((FirmwareGuestSystemPatchSet.homePodAudioProduct, "patch-dt-homepod-audio-product",
+                                boardDeviceTree.map { [$0.path] } ?? []))
+        }
+        if Self.isFoldable(guestDevice) {
+            if enabled(FirmwareGuestSystemPatchSet.prebootFoldableProductId), boardDeviceTree == nil {
+                throw ValidationError("Foldable product identity needs the board's own device tree.")
+            }
+            if enabled(FirmwareGuestSystemPatchSet.prebootFoldableDisplays), boardDeviceTree == nil {
+                throw ValidationError("Foldable panel nodes need the board's own device tree.")
+            }
+            repairGroup.append((FirmwareGuestSystemPatchSet.prebootFoldableVMSubtype, "patch-dt-foldable-vm-subtype", []))
+            repairGroup.append((FirmwareGuestSystemPatchSet.prebootFoldableProductId, "patch-dt-foldable-product-id",
+                                boardDeviceTree.map { [$0.path] } ?? []))
+            repairGroup.append((FirmwareGuestSystemPatchSet.prebootFoldableDisplays, "patch-dt-foldable-displays",
+                                boardDeviceTree.map { [$0.path] } ?? []))
+        }
+        if guestDevice.family == .vision {
+            repairGroup.append((FirmwareGuestSystemPatchSet.visionOSVirtualProduct, "patch-dt-visionos-virtual-product", []))
+        }
+        if [.iPhone, .iPad].contains(guestDevice.family) {
+            repairGroup.append((FirmwareGuestSystemPatchSet.prebootVirtualUSBDriverKit, "patch-dt-driverkit", []))
+        }
+        repairGroup.append((FirmwareGuestSystemPatchSet.prebootHaptics, "patch-dt-haptics", []))
+        repairGroup.append((FirmwareGuestSystemPatchSet.ios16EphemeralStorage, "patch-dt-ios16-ephemeral", []))
+        repairGroup.append((FirmwareGuestSystemPatchSet.prebootMicrophoneArray, "patch-dt-microphone-array", []))
+        let repairsOn = repairGroup.filter { enabled($0.id) }
+        for off in repairGroup where !enabled(off.id) {
+            print("  [·] \(off.id): off in the current selection")
+        }
+        return (rewriteIdentity, repairGroup, repairsOn)
+    }
+
     /// Build the final device tree in staging and write it only if it differs
     /// from what is on disk, so an unchanged result does not bump the mtime. See
     /// `patchPreboot` for the ordering and backup rules this implements.
+    ///
+    /// When `unrepairedBase` is non-nil (from `runPrebootComponentsUpdate`),
+    /// it supplies the freshly patched, unrepaired Preboot IMG4 as the clean
+    /// base: `backupSafe` is true, so `devicetree.img4.bak` is updated with
+    /// `postIdentity` and all enabled repairs are applied on top. Returns
+    /// whether either `deviceTree` or `deviceTree.bak` changed on disk.
+    @discardableResult
     private func buildDeviceTree(
         _ deviceTree: String,
         in root: VPhoneConfinedDirectory,
@@ -4951,24 +5639,34 @@ struct VPhoneCustomFirmwareInstaller {
         repairsOn: [(id: String, verb: String, arguments: [String])],
         priorGuest: Set<String>,
         live: inout Set<String>,
-    ) throws {
+        unrepairedBase: Data? = nil,
+    ) throws -> Bool {
         guard let meta = try root.status(deviceTree), meta.st_mode & S_IFMT == S_IFREG else {
             throw ValidationError("\(deviceTree) on the VM is missing or is not a regular file. Restore the VM, then install CFW again.")
         }
         let currentBytes = try root.readData(deviceTree)
         let backup = "\(deviceTree).bak"
-        let hadRepairBackup = try root.exists(backup)
+        let hasExistingBackup = try root.exists(backup)
+        let hadRepairBackup = unrepairedBase != nil || hasExistingBackup
         // A backup is trustworthy only when the base it will describe is clean:
-        // one already existed, or no repair was live before this run.
+        // a freshly patched unrepaired tree was supplied, a backup already
+        // existed, or no repair was live before this run.
         let backupSafe = hadRepairBackup || repairGroup.allSatisfy { !priorGuest.contains($0.id) }
 
-        // Stage the base: the clean backup when there is one, else the tree as
-        // it stands now.
+        // Stage the base: the supplied unrepaired tree, else the clean backup
+        // when there is one, else the tree as it stands now.
         let folder = "dt-\(UUID().uuidString)"
         _ = try work.directory.directory(folder, create: true, mode: 0o700)
         defer { _ = try? work.directory.removeItem(folder) }
         let staged = work.file(folder).appendingPathComponent("devicetree.img4")
-        try (hadRepairBackup ? root.readData(backup) : currentBytes).write(to: staged)
+        let baseBytes: Data = if let unrepairedBase {
+            unrepairedBase
+        } else if hasExistingBackup {
+            try root.readData(backup)
+        } else {
+            currentBytes
+        }
+        try baseBytes.write(to: staged)
 
         // Identity first when selected, so the post-identity snapshot and
         // a later repair revert never undo it.
@@ -4992,20 +5690,24 @@ struct VPhoneCustomFirmwareInstaller {
         }
 
         let finalBytes = try Data(contentsOf: staged)
+        var changed = false
         // Write the tree only if it actually changed.
         if finalBytes != currentBytes {
             try root.replaceFile(
                 deviceTree, fromFileAt: staged,
                 mode: meta.st_mode & 0o7777, owner: (meta.st_uid, meta.st_gid),
             )
+            changed = true
         }
         // (Re)take the post-identity, pre-repair backup when the base was clean,
         // and only when it changed, so a no-op run leaves it untouched.
         if backupSafe {
             if try !root.exists(backup) || root.readData(backup) != postIdentity {
                 try root.writeFile(backup, contents: postIdentity, mode: meta.st_mode & 0o7777, owner: (meta.st_uid, meta.st_gid))
+                changed = true
             }
         }
+        return changed
     }
 
     /// The iPad's own device tree, `DeviceTree.<board>.im4p`, which `fw patch`
@@ -5754,15 +6456,65 @@ struct VPhoneCustomFirmwareInstaller {
         }
         // mkdtemp creates the folder 0700 for its caller. Re-check it
         // through a no-follow walk before mounting anything under it.
+        let workName = (path as NSString).lastPathComponent
+        let workURL = URL(fileURLWithPath: path, isDirectory: true)
         let directory = try VPhoneConfinedDirectory.pin(absolutePath: path, requireOwner: geteuid())
         guard try directory.metadata().st_mode & 0o077 == 0 else {
             throw ValidationError("The CFW work folder \(path) is accessible to other users. Try again.")
         }
+        // When a VM lives on an external APFS volume mounted with `noowners`
+        // (observed on macOS 27.2.1 26B131), rootless `diskutil mount` under
+        // that volume triggers kDAReturnNotPrivileged (0xf8da0009). Keep cloned
+        // Disk.img beside the bundle for zero-copy clonefile, while placing
+        // mount points under `workParent` (/private/var/tmp).
+        if effectiveParent != workParent {
+            do {
+                guard let canonicalMountParent = realpath(workParent, nil) else {
+                    throw ValidationError("The CFW mount folder parent \(workParent) does not exist.")
+                }
+                let resolvedMountParent = String(cString: canonicalMountParent)
+                free(canonicalMountParent)
+                _ = try VPhoneConfinedDirectory.pin(absolutePath: resolvedMountParent)
+                var mountTemplate = Array("\(resolvedMountParent)/vphone-cfw-mnt.XXXXXXXX".utf8CString)
+                let mountCreated = mountTemplate.withUnsafeMutableBufferPointer { buffer in
+                    mkdtemp(buffer.baseAddress!).map { String(cString: $0) }
+                }
+                guard let mountPath = mountCreated else {
+                    throw ValidationError("Unable to create a private mount folder in \(resolvedMountParent): \(String(cString: strerror(errno)))")
+                }
+                let mountDirectory = try VPhoneConfinedDirectory.pin(absolutePath: mountPath, requireOwner: geteuid())
+                guard try mountDirectory.metadata().st_mode & 0o077 == 0 else {
+                    try? VPhoneConfinedDirectory.pin(absolutePath: resolvedMountParent)
+                        .removeItem((mountPath as NSString).lastPathComponent)
+                    throw ValidationError("The CFW mount folder \(mountPath) is accessible to other users. Try again.")
+                }
+                VPhoneWorkFolderGuard.shared.made(workURL)
+                VPhoneWorkFolderGuard.shared.made(URL(fileURLWithPath: mountPath, isDirectory: true))
+                return WorkDirectory(
+                    name: workName,
+                    parentPath: resolvedParent,
+                    url: workURL,
+                    directory: directory,
+                    mountName: (mountPath as NSString).lastPathComponent,
+                    mountParentPath: resolvedMountParent,
+                    mountURL: URL(fileURLWithPath: mountPath, isDirectory: true),
+                    mountDirectory: mountDirectory,
+                )
+            } catch {
+                try? VPhoneConfinedDirectory.pin(absolutePath: resolvedParent).removeItem(workName)
+                throw error
+            }
+        }
+        VPhoneWorkFolderGuard.shared.made(workURL)
         return WorkDirectory(
-            name: (path as NSString).lastPathComponent,
+            name: workName,
             parentPath: resolvedParent,
-            url: URL(fileURLWithPath: path, isDirectory: true),
+            url: workURL,
             directory: directory,
+            mountName: nil,
+            mountParentPath: nil,
+            mountURL: workURL,
+            mountDirectory: directory,
         )
     }
 
@@ -5775,7 +6527,12 @@ struct VPhoneCustomFirmwareInstaller {
         }
         // Foundation drops the /private prefix when it resolves links, so
         // compare both spellings on each side.
-        let roots = Set([work.url.path, work.url.resolvingSymlinksInPath().path])
+        let roots = Set([
+            work.url.path,
+            work.url.resolvingSymlinksInPath().path,
+            work.mountURL.path,
+            work.mountURL.resolvingSymlinksInPath().path,
+        ])
         guard
             !mounts.contains(where: { mount in
                 [mount.path, mount.resolvingSymlinksInPath().path].contains { path in
@@ -5783,9 +6540,14 @@ struct VPhoneCustomFirmwareInstaller {
                 }
             })
         else {
-            throw ValidationError("A CFW volume is still mounted under \(work.url.path). Eject it, then try again.")
+            let label = work.mountName != nil ? "\(work.url.path) or \(work.mountURL.path)" : work.url.path
+            throw ValidationError("A CFW volume is still mounted under \(label). Eject it, then try again.")
         }
         try VPhoneConfinedDirectory.pin(absolutePath: work.parentPath).removeItem(work.name)
+        if let mountName = work.mountName, let mountParentPath = work.mountParentPath {
+            try VPhoneConfinedDirectory.pin(absolutePath: mountParentPath).removeItem(mountName)
+        }
+        VPhoneWorkFolderGuard.shared.cleanedUp()
     }
 
     private func detachImage(at mount: URL) throws {

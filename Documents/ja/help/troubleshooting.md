@@ -4,13 +4,13 @@
 
 ## `host preflight` が失敗する、または仮想マシンが起動しない
 
-vphone は、M2 チップ以降を搭載し macOS 15.2 以降が動作する物理 Mac でのみ動作します。使用している `VPhone.bundle` から事前チェックを実行します。
+vphone は、macOS 15.2 以降が動作する物理 Apple Silicon Mac でのみ動作します。使用している `VPhone.bundle` から事前チェックを実行します。
 
 ```sh
 vphone-cli host preflight
 ```
 
-足りないものが表示されます。`vphone-hv` は M1 搭載の Mac や macOS の仮想マシン内では起動しません。M1 では 2.x のリリースを使ってください。[ダウンロード](../get-started/downloads.md#バージョン-2x)をご覧ください。`com.apple.security.hypervisor` エンタイトルメントのない `vphone-hv` は、破損したバンドルか署名し直されたバンドルのものです。バンドルをインストールし直してください。
+足りないものが表示されます。`vphone-hv` は macOS の仮想マシン内では起動しません。M2 または M3 チップが必要だと表示される場合は、M1 と M2 にも対応した vphone 3.3.0 以降をインストールしてください。`com.apple.security.hypervisor` エンタイトルメントのない `vphone-hv` は、破損したバンドルか署名し直されたバンドルのものです。バンドルをインストールし直してください。
 
 ## `vm create` が vphoned の成功を表示したのに、仮想マシンが実行されていない
 
@@ -24,11 +24,29 @@ vphone-cli vm launch <name>
 
 ## 「Press home to continue」で止まる
 
-仮想マシンのウィンドウのタイトルバーにあるホームボタンをクリックします。現在の JB の手順では VNC サーバはインストールされません。
+仮想マシンのウィンドウのタイトルバーにあるホームボタンをクリックします。
 
 ## アプリが `EXC_GUARD` / `GUARD_TYPE_MACH_PORT` で終了する
 
 カーネルパッチ `kernel-boot-thread_guard_violation` は、致命的な Mach ポートガードの通知を止めます。このパッチは iOS 16、17、18 ベースでのみ適用されます。iOS 18 ベースでは起動に必要で、そこではすべてのプリセットでオンになっています。ほかのベースでは選択できないため、26.x ベースでこのガードに引っかかるアプリは引き続き終了します。[issue #291](https://github.com/Lakr233/vphone-cli/issues/291) をご覧ください。
+
+## iOS 27.3 で仮想マシンのウィンドウが真っ黒のまま
+
+ゲスト環境が `VPhone.bundle` 3.2.2 以前のものであるマシンは、cloudOS 27.2 上の iOS 27.3 を表示できません。ゲストは動作していて、ゲストのスクリーンショットには画面が写ります。3.3.0 以降でゲスト環境を更新してください。マシンのデータは残ります。更新には 10 GB の空きディスク容量が必要です。
+
+Launchpad では、**Update guest environment**（ゲスト環境を更新）をオンにして[マシンを新しいバージョンに移します](../get-started/downloads.md#マシンを新しいシリーズに移す)。マシンがすでに新しいバージョンで動いている場合は、マシンを停止し、メニューから **Update Guest Environment**（ゲスト環境を更新）を選びます。
+
+ターミナルでは、新しいバンドルの `vphone-cli` を使います。
+
+```sh
+vphone-cli vm stop myphone
+vphone-cli cfw update-environment myphone
+vphone-cli vm launch myphone
+```
+
+## Mac のキーボードがゲストで反応しない
+
+**デバイス > 入力 > ハードウェアキーボードを使用** がオンになっているか確認してください。`VPhone.bundle` 3.0 から 3.2.2 では、すべてのキー入力が失われていました。マシンがこれらのバージョンのものである場合は、上の手順で更新してください。
 
 ## 復元または初回起動に失敗する
 
@@ -48,6 +66,8 @@ vphone-cli vm launch <name>
 
 ## Xcode や Instruments でゲストがオフラインと表示される
 
+ゲストがまったく表示されない場合は、先に接続する必要があります。[Xcode と Finder](../machines/xcode-and-finder.md) をご覧ください。
+
 CoreDevice はゲストを有線デバイスとしてペアリングしますが、そのトンネルを維持するのは、いずれかのプログラムがトンネルを使っている間だけです。トンネルがないと、`xcrun xctrace list devices` ではゲストが「Devices Offline」に表示され、`xctrace record --device <UDID>` はデバイスの起動を待ち、約 30 秒であきらめます。Instruments が接続を提案するのはネットワークデバイスだけで、有線デバイスには提案しません。
 
 ゲストの実行中は `vphone-hv` にトンネルを開いたままにさせます。
@@ -62,15 +82,6 @@ CoreDevice はゲストを有線デバイスとしてペアリングしますが
   次回の起動から適用されます。`vm info` ではこの設定が `developer tunnel` として表示されます。
 
 vphoned が応答すると、`vphone-hv` はゲストに対して `/usr/bin/devicectl` を実行し、終了するたびに起動し直します。`/usr/bin/devicectl` のない Mac では、仮想マシンのログに `[developer-tunnel]` の行が 1 行表示され、トンネルは維持されません。
-
-この設定のない bundle では、代わりにターミナルからトンネルを維持できます。`vphone-cli vm info <name>` でゲストの UDID を確認し、次のコマンドを実行したままにします。
-
-```sh
-/usr/bin/devicectl device notification observe --device <UDID> \
-  --name com.vphone.keepalive --session-timeout 3500 --timeout 3600
-```
-
-`--session-timeout` は `--timeout` より小さくする必要があります。コマンドは 1 時間で終了するので、そのときにもう一度実行します。
 
 トンネルがつながってから 1 分ほどの間は、`xctrace record --attach` が `Cannot find process matching name` や `Cannot find process for provided pid` で失敗することがあります。少し待ってからやり直してください。
 

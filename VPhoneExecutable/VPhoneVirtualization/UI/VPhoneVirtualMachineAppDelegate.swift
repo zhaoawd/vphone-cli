@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import VPhoneCoreKit
+import VPhoneInterfaceKit
 
 class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
     var command: VPhoneBootCommand
@@ -50,6 +51,8 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_: Notification) {
+        VPhoneFormWording.details = VPhoneLocalization.string("Details…")
+        VPhoneFormWording.copy = VPhoneLocalization.string("Copy")
         NSApp.setActivationPolicy(command.noGraphics ? .prohibited : .regular)
         let name = VPhoneDockName.name(forConfig: command.config)
         VPhoneDockName.set(name)
@@ -82,7 +85,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
                 // A quit is waiting on the question; this answers it.
                 self?.answerStopQuestion()
             } else {
-                NSApp.terminate(nil)
+                VPhoneAlert.terminateUnasked()
             }
         }
         source.activate()
@@ -105,7 +108,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
         options.memorySize = admission.effectiveMemoryBytes
 
         print("=== vphone-cli ===")
-        print("Disk    : \(options.diskURL.path)")
+        print("Disk    : \(options.disk)")
         print("NVRAM   : \(options.nvramURL.path)")
         print("Config  : \(options.configURL.path)")
         print("CPU     : \(options.cpuCount)")
@@ -261,6 +264,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
                     .resolvingSymlinksInPath()
                     .path,
                 guestFamily: options.guestFamily,
+                guestDevice: options.guestDevice,
                 homePodGuest: options.isHomePodGuest,
                 usesTVOS: options.usesTVOS,
                 visionOSGuest: options.isVisionOSGuest,
@@ -325,10 +329,13 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
                 keySender: keySender,
                 control: control,
                 machine: options.configURL.deletingLastPathComponent(),
+                guest: VPhoneMenuGuest(
+                    family: options.guestFamily,
+                    isFoldable: options.isFoldableGuest,
+                    hasDeviceFrame: wc.supportsDeviceFrame,
+                ),
                 batteryController: batteryController,
-                supportsCamera: isMobileIOSOrIPadOS,
             )
-            mc.supportsExternalDisplay = isMobileIOSOrIPadOS
             mc.guestPanelsWindowController.displayWindow = wc.displayWindow
             mc.vm = vm
             if bluetoothIdentity != nil {
@@ -343,6 +350,9 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             }
             mc.onFrameRateDisplayChange = { [weak wc] enabled in
                 wc?.setFrameRateDisplay(enabled)
+            }
+            mc.onDeviceFrameDisplayChange = { [weak wc] enabled in
+                wc?.setDeviceFrameDisplay(enabled)
             }
             mc.onUnlockAtStartupChange = { [config = command.config] enabled in
                 let manifest = try VPhoneVirtualMachineManifest.load(from: config)
@@ -362,8 +372,6 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
             }
             mc.captureView = wc.captureView
             mc.onMouseCaptureChange = { [weak wc] _ in wc?.refreshSubtitle() }
-            mc.showsTVControls = options.isTVGuest
-            mc.showsWatchControls = options.isWatchGuest
             mc.onSessionPressed = { [weak shellWC, weak control] in
                 guard let shellWC, let control else { return }
                 shellWC.showWindow(control: control)

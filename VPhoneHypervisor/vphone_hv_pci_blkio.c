@@ -20,7 +20,6 @@
 
 #define REQ_CTXS      VIRTIO_Q_MAX_SZ
 #define BATCH_MAX     32U
-#define WINDOW_SPAN   (2ULL * 1024ULL * 1024ULL)
 #define DISCARD_SEGS  256U
 /* Requests with an extended header, sent to devices with Apple's vendor id. */
 #define T_APPLE_IN_EXT  0x100U
@@ -49,6 +48,8 @@ struct vphone_pci_blkio {
     uint64_t          base_offset; /* Added to every guest offset */
     uint64_t          gen;
     uint32_t          copies;      /* Threads touching guest memory right now */
+    uint32_t          inflight;      /* VirtIO contexts currently popped and not yet completed */
+    uint32_t          flush_waiters; /* Threads blocked in vphone_pci_int_blkio_flush */
     bool              plugged, completing;
     pthread_cond_t    cond;        /* copies fell to zero, or a context became free */
     struct blk_ctx   *ctxs;
@@ -63,30 +64,12 @@ int vphone_hv_last_disk_error(void) { return atomic_load(&g_last_error); }
 
 struct guest_seg { uint64_t rel; uint32_t len; };
 
-static void window_copy(vphone_pci_bus_t *bus, const struct guest_seg *s, uint32_t n, uint8_t *host, bool to_guest) {
-    for (uint32_t i = 0; i < n;) {
-        uint64_t lo = s[i].rel, hi = lo + s[i].len;
-        uint32_t j = i + 1U;
-        for (; j < n; j++) {
-            uint64_t a = s[j].rel < lo ? s[j].rel : lo, z = s[j].rel + s[j].len > hi ? s[j].rel + s[j].len : hi;
-            if (z - (a & ~(VPHONE_PAGE_SZ - 1ULL)) > WINDOW_SPAN) break;
-            lo = a;
-            hi = z;
-        }
-        /* As for local images: a short-lived alias of the shared RAM object, so that host mappings of
-         * guest pages do not count twice in the footprint. */
-        uint64_t base = lo & ~(VPHONE_PAGE_SZ - 1ULL);
-        uint8_t *win = MAP_FAILED;
-        if (bus->ram_fd >= 0) {
-            win = mmap(NULL, (size_t)(hi - base), PROT_READ | PROT_WRITE, MAP_SHARED, bus->ram_fd, (off_t)base);
-        }
-        uint8_t *g = win != MAP_FAILED ? win : bus->guest_ram + base;
-        for (; i < j; i++) {
-            uint8_t *p = g + (s[i].rel - base);
-            memcpy(to_guest ? p : host, to_guest ? host : p, s[i].len);
-            host += s[i].len;
-        }
-        if (win != MAP_FAILED) (void)munmap(win, (size_t)(hi - base));
+static void guest_copy(vphone_pci_bus_t *bus, const struct guest_seg *s, uint32_t n, uint8_t *host, bool to_guest) {
+    uint8_t *ram = bus->ram_shared ? bus->ram_shared : bus->guest_ram;
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t *p = ram + s[i].rel;
+        memcpy(to_guest ? p : host, to_guest ? host : p, s[i].len);
+        host += s[i].len;
     }
 }
 
@@ -113,7 +96,7 @@ static bool ctx_copy(vphone_blkio_req_t *req, uint64_t off, void *host, size_t l
     if (current) b->copies++;
     pthread_mutex_unlock(&b->dev->lock);
     if (!current) return false;
-    window_copy(bus, segs, n, host, to_caller);
+    guest_copy(bus, segs, n, host, to_caller);
     pthread_mutex_lock(&b->dev->lock);
     if (--b->copies == 0U) pthread_cond_broadcast(&b->cond);
     pthread_mutex_unlock(&b->dev->lock);
@@ -142,8 +125,9 @@ static void complete_locked(struct vphone_pci_blkio *b) {
             }
             free(c->extra);
             c->extra = NULL;
-            if (TAILQ_EMPTY(&b->free)) pthread_cond_broadcast(&b->cond);
+            bool wake = TAILQ_EMPTY(&b->free);
             TAILQ_INSERT_HEAD(&b->free, c, link);
+            if ((--b->inflight == 0U && b->flush_waiters > 0U) || wake) pthread_cond_broadcast(&b->cond);
         }
         pending_irq_t irq = {0};
         if (notify) vphone_pci_int_dev_prepare_irq_locked(dev, vq->msix_vector, 1U, &irq);
@@ -154,6 +138,7 @@ static void complete_locked(struct vphone_pci_blkio *b) {
         }
     }
     b->completing = false;
+    if (b->flush_waiters > 0U && b->inflight == 0U) pthread_cond_broadcast(&b->cond);
 }
 
 static void ctx_part_done(struct blk_ctx *c, uint8_t status) {
@@ -317,6 +302,7 @@ void *vphone_pci_int_blkio_worker(void *arg) {
             while (!dev->u.blk.stop && n < BATCH_MAX && (c = TAILQ_FIRST(&b->free)) &&
                    vphone_pci_int_vq_pop(dev->bus, &dev->vqs[0], &c->head, &c->chain)) {
                 TAILQ_REMOVE(&b->free, c, link);
+                b->inflight++;
                 c->gen = b->gen;
                 batch[n++] = c;
             }
@@ -382,8 +368,79 @@ void vphone_pci_int_blkio_on_reset_locked(vphone_pci_dev_t *dev) {
     while (b->copies > 0U) pthread_cond_wait(&b->cond, &dev->lock);
 }
 
+uint64_t vphone_pci_int_blkio_size(const struct vphone_pci_blkio *b) {
+    return (b && b->engine) ? vphone_blkio_size(b->engine) : 0ULL;
+}
+
 void vphone_pci_int_blkio_wake_locked(vphone_pci_dev_t *dev) {
     if (dev->u.blk.engine) pthread_cond_broadcast(&dev->u.blk.engine->cond);
+}
+
+struct blkio_sync_flush {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    bool            done;
+    int             status;
+};
+
+static void blkio_sync_flush_done(vphone_blkio_req_t *req, int status) {
+    struct blkio_sync_flush *sf = req->user;
+    pthread_mutex_lock(&sf->lock);
+    sf->status = status;
+    sf->done = true;
+    pthread_cond_signal(&sf->cond);
+    pthread_mutex_unlock(&sf->lock);
+}
+
+int vphone_pci_int_blkio_flush(vphone_pci_dev_t *dev) {
+    pthread_mutex_lock(&dev->lock);
+    struct vphone_pci_blkio *b = dev->u.blk.engine;
+    if (!b || dev->u.blk.stop) {
+        pthread_mutex_unlock(&dev->lock);
+        return -1;
+    }
+    b->flush_waiters++;
+    while (!dev->u.blk.stop && (b->inflight > 0U || b->completing || !TAILQ_EMPTY(&b->completed))) {
+        complete_locked(b);
+        if (b->inflight > 0U || b->completing) {
+            pthread_cond_wait(&b->cond, &dev->lock);
+        }
+    }
+    b->flush_waiters--;
+    bool stopped = dev->u.blk.stop;
+    vphone_blkio_t *engine = b->engine;
+    pthread_mutex_unlock(&dev->lock);
+    if (stopped || !engine) return -1;
+
+    /* Fast no-op on a freshly opened engine with no write-behind data (e.g. cold snapshot restore
+     * before GIC state is loaded). */
+    vphone_blkio_stats_t st;
+    vphone_blkio_get_stats(engine, &st);
+    if (st.writes == 0ULL && st.trims == 0ULL && st.backend_writes == 0ULL) return 0;
+
+    struct blkio_sync_flush sf = {
+        .lock = PTHREAD_MUTEX_INITIALIZER,
+        .cond = PTHREAD_COND_INITIALIZER,
+        .done = false,
+        .status = 0,
+    };
+    vphone_blkio_req_t req = {
+        .op = VPHONE_BLKIO_FLUSH,
+        .done = blkio_sync_flush_done,
+        .user = &sf,
+    };
+    vphone_blkio_submit(engine, &req);
+    vphone_blkio_kick(engine);
+
+    pthread_mutex_lock(&sf.lock);
+    while (!sf.done) {
+        pthread_cond_wait(&sf.cond, &sf.lock);
+    }
+    int status = sf.status;
+    pthread_mutex_unlock(&sf.lock);
+    pthread_cond_destroy(&sf.cond);
+    pthread_mutex_destroy(&sf.lock);
+    return status == 0 ? 0 : -1;
 }
 
 /* The worker has been joined. Ends only when every write is on the server, or the engine gave up. */

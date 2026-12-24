@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Stages Apple's paravirtual GPU bundle from a restored PCC System volume or
@@ -60,11 +61,12 @@ public enum VPhonePCCGPUDriver {
         }
     }
 
-    /// Decrypts (when `.aea`) and attaches a PCC System image read-only under
-    /// `<workParent>/.pcc-system-<UUID>/mount`, runs `body(mountPoint)`, then
-    /// detaches by `/dev/diskN` and removes the work directory ONLY if detach
-    /// succeeded. Returns `false` without mounting when `systemImage` is an AEA
-    /// image with no embedded key and `allowRemoteKey` is `false`.
+    /// Decrypts (when `.aea`) a PCC System image into
+    /// `<workParent>/.pcc-system-<UUID>`, attaches it read-only at a private
+    /// folder in `/private/var/tmp`, runs `body(mountPoint)`, then detaches by
+    /// `/dev/diskN` and removes both folders ONLY if detach succeeded.
+    /// Returns `false` without mounting when `systemImage` is an AEA image with
+    /// no embedded key and `allowRemoteKey` is `false`.
     static func withMountedPCCSystemImage(
         systemImage image: URL,
         in workParent: URL,
@@ -87,10 +89,22 @@ public enum VPhonePCCGPUDriver {
 
         let fm = FileManager.default
         // The preparer's outer cleanup retains .pcc-system-* directories
-        // when an image might still be attached.
+        // when an image might still be attached. Keep the decrypted image in
+        // `work`, while placing the mount point under /private/var/tmp so
+        // rootless `hdiutil attach` does not target an external `noowners` volume.
         let work = workParent.appending(path: ".pcc-system-\(UUID().uuidString)")
-        let mount = work.appending(path: "mount")
-        try fm.createDirectory(at: mount, withIntermediateDirectories: true)
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        var mountTemplate = Array("/private/var/tmp/vphone-pcc-gpu-mnt.XXXXXXXX".utf8CString)
+        let mountCreated = mountTemplate.withUnsafeMutableBufferPointer { buffer in
+            mkdtemp(buffer.baseAddress!).map { String(cString: $0) }
+        }
+        guard let mountCreated else {
+            try? fm.removeItem(at: work)
+            throw makeToolError("mkdtemp", "could not create PCC GPU mount directory: \(String(cString: strerror(errno)))")
+        }
+        let mount = URL(fileURLWithPath: mountCreated, isDirectory: true)
+        VPhoneWorkFolderGuard.shared.made(work)
+        VPhoneWorkFolderGuard.shared.made(mount)
         var mountAttempted = false
         var device: String?
         defer {
@@ -105,8 +119,10 @@ public enum VPhonePCCGPUDriver {
             // remove a possibly mounted image when its device is unknown.
             if detached {
                 try? fm.removeItem(at: work)
+                try? fm.removeItem(at: mount)
+                VPhoneWorkFolderGuard.shared.cleanedUp()
             } else {
-                fputs("warning: PCC system image may still be attached; left \(work.path)\n", stderr)
+                fputs("warning: PCC system image may still be attached; left \(work.path) and \(mount.path)\n", stderr)
             }
         }
 
@@ -123,11 +139,13 @@ public enum VPhonePCCGPUDriver {
         }
 
         mountAttempted = true
-        let output = try runImageTool(
-            "/usr/bin/hdiutil",
-            ["attach", "-plist", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount.path, disk.path],
-            makeToolError: makeToolError,
-        )
+        let output = try VPhoneWorkFolderGuard.shared.attaching(disk) {
+            try runImageTool(
+                "/usr/bin/hdiutil",
+                ["attach", "-plist", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount.path, disk.path],
+                makeToolError: makeToolError,
+            )
+        }
         let attachment = try PropertyListSerialization.propertyList(from: Data(output.utf8), format: nil) as? [String: Any]
         device = (attachment?["system-entities"] as? [[String: Any]])?
             .compactMap { $0["dev-entry"] as? String }

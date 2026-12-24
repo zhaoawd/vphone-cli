@@ -248,6 +248,10 @@ extension VPhoneVirtualMachineAppDelegate {
         stopAllHostPeripherals()
         vm?.stopHostDevices()
         releaseHostAdmission()
+        // NSApplication would exit 0.
+        if VPhoneHypervisorBackend.lostDiskWrites() {
+            exit(VPhoneHypervisorBackend.lostDiskWritesExitCode)
+        }
     }
 
     func releaseHostAdmission() {
@@ -380,7 +384,7 @@ extension VPhoneVirtualMachineAppDelegate {
         guestShutdownTimeoutTask?.cancel()
         guestShutdownTimeoutTask = nil
         powersOffOnQuit = true
-        NSApp.terminate(nil)
+        VPhoneAlert.terminateUnasked()
     }
 
     /// Only the VM window counts: a boot dialog shown before it exists runs app-modal, and its

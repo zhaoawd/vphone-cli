@@ -33,12 +33,19 @@ struct FirmwarePatchSetCatalogTests {
             }
         }
     }
-    @Test func `iOS 27 point 3 hybrid-kernel display and WirelessPerception patches apply only on cloudOS 26`() throws {
-        let cases: [(ios: String, cloudOS: String, expected: Bool)] = [
-            ("27.3", "26.4", true),
-            ("27.3", "27.2", false),
-            ("27.2", "26.4", false),
-            ("27.0.1", "26.4", false),
+
+    @Test func `iOS 27 point 3 converts its swap on every cloudOS and patches WirelessPerception only on cloudOS 26`() throws {
+        let cases: [(ios: String, cloudOS: String, swapEnd: Bool, wirelessPerception: Bool)] = [
+            ("27.3", "26.4", true, true),
+            ("27.3", "27.2", true, false),
+            ("27.3.1", "27.2", true, false),
+            ("27.4", "27.2", true, false),
+            ("27.2", "27.2", false, false),
+            ("27.2", "26.4", false, false),
+            ("27.0.1", "26.4", false, false),
+            ("26.5", "26.4", false, false),
+            ("26.0", "26.1", true, false),
+            ("18.6", "18.6", false, false),
         ]
         for c in cases {
             let plan = try VPhonePatchPlan.resolve(
@@ -47,11 +54,11 @@ struct FirmwarePatchSetCatalogTests {
                 iOSBase: VPhoneVersion(c.ios), cloudOS: VPhoneVersion(c.cloudOS),
             )
             #expect(
-                plan.isEnabled("dyld-boot-iomfb_swapend") == c.expected,
+                plan.isEnabled(FirmwareGuestDisplayPatchSet.swapEnd) == c.swapEnd,
                 "swapend for iOS \(c.ios) on cloudOS \(c.cloudOS)",
             )
             #expect(
-                plan.isEnabled(FirmwareGuestSystemPatchSet.backboardWirelessPerception) == c.expected,
+                plan.isEnabled(FirmwareGuestSystemPatchSet.backboardWirelessPerception) == c.wirelessPerception,
                 "wirelessperception for iOS \(c.ios) on cloudOS \(c.cloudOS)",
             )
         }
@@ -678,6 +685,11 @@ struct FirmwarePatchSetCatalogTests {
                     && $0.identifier != FirmwareGuestSystemPatchSet.homePodCryptexClass
                     && $0.identifier != FirmwareGuestSystemPatchSet.homePodAdHocInstall
                     && $0.identifier != "llb-exp-nvram_scrub_bypass"
+                    // The thread_set_state chain relaxations are blocked in every
+                    // preset, experimental included, so each is a deliberate choice.
+                    && $0.identifier != "kernel-exp-frida_tss_clause_exception"
+                    && $0.identifier != "kernel-exp-frida_tss_clause_audit"
+                    && $0.identifier != "kernel-exp-frida_tss_clause_debug_flavors"
                     && $0.applicability.matches(iOSBase: version, cloudOS: cloud)
             }.map(\.identifier))
             #expect(experimental.enabled.subtracting(standard.enabled) == applicableManual)
@@ -1079,9 +1091,17 @@ struct FirmwarePatchSetCatalogTests {
                 iOSBase: VPhoneVersion("26.4"),
                 cloudOS: VPhoneVersion(cloud),
             )
-            let on = FirmwareKernelFridaPatchSet.manifest.patches.allSatisfy {
-                plan.isEnabled($0.identifier)
-            }
+            // The patches 26.4 can carry that this preset still selects, which is
+            // the comparison both halves of this test are about: everything applies
+            // on 26.4 and only the syscall filter on 26.1. The thread_set_state
+            // chain relaxations are blocked here like everywhere else, and the MACF
+            // one is declared for cloudOS 27, so neither is in either set.
+            let experimentalBlocks: Set<String> =
+                if case let .block(blocked) = FirmwarePatchSetCatalog.experimentalPreset.selection { blocked } else { [] }
+            let on = FirmwareKernelFridaPatchSet.manifest.patches
+                .filter { $0.applicability.matches(iOSBase: VPhoneVersion("26.4"), cloudOS: VPhoneVersion("26.4")) }
+                .filter { !experimentalBlocks.contains($0.identifier) }
+                .allSatisfy { plan.isEnabled($0.identifier) }
             #expect(on == (cloud == "26.4"))
             #expect(plan.isEnabled("kernel-exp-frida_syscall_filter_off"))
             let standard = try VPhonePatchPlan.resolve(

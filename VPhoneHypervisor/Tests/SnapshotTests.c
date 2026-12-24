@@ -8,6 +8,8 @@
 #include <unistd.h>
 
 #include "../vphone_hv_main_internal.h"
+#include "../vphone_hv_pci_internal.h"
+#include <sys/socket.h>
 #include "../vphone_hv_snap.h"
 
 static void write_bytes(const char *path, const char *data) {
@@ -95,6 +97,141 @@ static void test_nbd_rejection(void) {
     assert(strstr(err, "virtio-fs") != NULL);
     vphone_hv_g_virtio_fs_path = NULL;
     printf("[PASS] test_nbd_and_virtio_fs_rejection (%s)\n", err);
+}
+
+typedef struct {
+    int     calls;
+    uint8_t status;
+    uint8_t snap_state;
+} custom_restore_log_t;
+
+static uint8_t custom_snap_save(vphone_pci_dev_t *dev, void *ctx) {
+    (void)dev;
+    return *(const uint8_t *)ctx;
+}
+
+static void custom_on_restored(vphone_pci_dev_t *dev, uint8_t status, uint8_t snap_state, void *ctx) {
+    (void)dev;
+    custom_restore_log_t *log = ctx;
+    log->calls++;
+    log->status = status;
+    log->snap_state = snap_state;
+}
+
+/* A custom device (the USB controller) hears about the restore, with the status the guest driver left. */
+static void test_custom_device_restore_notification(void) {
+    char dir[] = "/tmp/vphone-snap-custom-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/pci.bin", dir);
+
+    const size_t ram_size = 65536U;
+    uint8_t *ram = calloc(1, ram_size);
+    assert(ram != NULL);
+    const vphone_pci_custom_virtio_desc_t desc = {
+        .slot = VPHONE_PCI_SLOT_USB,
+        .vendor_id = VPHONE_PCI_VENDOR_APPLE,
+        .device_id = VPHONE_PCI_DEV_AVP_USB,
+        .num_queues = 2U,
+    };
+    const uint64_t status_reg = VPHONE_PCIE_MMIO_BASE + (VPHONE_PCI_SLOT_USB - 1U) * 0x20000ULL + 0x14ULL;
+
+    uint8_t state = 1U;
+    const vphone_pci_custom_virtio_ops_t save_ops = { .snap_save = custom_snap_save };
+    vphone_pci_bus_t *src = vphone_pci_create(ram, VPHONE_DRAM_BASE, ram_size, NULL, NULL);
+    assert(src != NULL);
+    assert(vphone_pci_attach_custom(src, &desc, &save_ops, &state) != NULL);
+    vphone_pci_mmio_write(src, VPHONE_PCIE_ECAM_BASE + ((uint64_t)VPHONE_PCI_SLOT_USB << 15) + 4U, 2U, 0x6U);
+    vphone_pci_mmio_write(src, status_reg, 1U, 0x0fU);
+    assert(vphone_pci_save_state(src, path) == 0);
+    vphone_pci_destroy(src);
+
+    custom_restore_log_t log = {0};
+    const vphone_pci_custom_virtio_ops_t load_ops = { .on_restored = custom_on_restored };
+    vphone_pci_bus_t *dst = vphone_pci_create(ram, VPHONE_DRAM_BASE, ram_size, NULL, NULL);
+    assert(dst != NULL);
+    assert(vphone_pci_attach_custom(dst, &desc, &load_ops, &log) != NULL);
+    assert(vphone_pci_load_state(dst, path) == 0);
+    assert(log.calls == 0); /* The interrupt controller is not restored yet */
+    vphone_pci_notify_restored(dst);
+    assert(log.calls == 1 && log.status == 0x0fU && log.snap_state == 1U);
+    vphone_pci_destroy(dst);
+
+    free(ram);
+    assert(vphone_snap_remove_tree(dir) == 0);
+    printf("[PASS] test_custom_device_restore_notification\n");
+}
+
+/* ram.base is copied into anonymous DRAM: data where the file has it, zeros in its holes. */
+static void test_read_ram_base(void) {
+    char dir[] = "/tmp/vphone-snap-ram-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    char path[512], link_path[512];
+    snprintf(path, sizeof(path), "%s/ram.base", dir);
+    snprintf(link_path, sizeof(link_path), "%s/link", dir);
+
+    /* 64 MiB, sparse, with data at the start, across the 8 MiB read size, and in the last page. */
+    const uint64_t size = 64ULL << 20;
+    const size_t page = 16384U, run = (9U << 20) + page;
+    const uint64_t mid = 24ULL << 20;
+    uint8_t *want = calloc(1, size), *got = calloc(1, size);
+    assert(want != NULL && got != NULL);
+    memset(want, 0x11, page);
+    for (size_t i = 0; i < run; i++) want[mid + i] = (uint8_t)(i * 31U + (i >> 14) + 1U);
+    memset(want + size - page, 0x33, page);
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    assert(fd >= 0);
+    assert(ftruncate(fd, (off_t)size) == 0);
+    assert(pwrite(fd, want, page, 0) == (ssize_t)page);
+    assert(pwrite(fd, want + mid, run, (off_t)mid) == (ssize_t)run);
+    assert(pwrite(fd, want + size - page, page, (off_t)(size - page)) == (ssize_t)page);
+    assert(fsync(fd) == 0);
+
+    assert(vphone_hv_snap_read_ram_base(path, got, size) == 0);
+    assert(memcmp(want, got, size) == 0);
+
+    /* Multi-hole >= 48 MiB allocated file exercises the parallel worker pread path. */
+    const uint64_t p_off1 = 4ULL << 20, p_len1 = 20ULL << 20;
+    const uint64_t p_off2 = 32ULL << 20, p_len2 = 24ULL << 20;
+    assert(ftruncate(fd, 0) == 0 && ftruncate(fd, (off_t)size) == 0);
+    memset(want, 0, size);
+    memset(got, 0, size);
+    for (size_t i = 0; i < p_len1; i++) want[p_off1 + i] = (uint8_t)((i * 17U + (i >> 12)) ^ 0x5aU);
+    for (size_t i = 0; i < p_len2; i++) want[p_off2 + i] = (uint8_t)((i * 29U + (i >> 13)) ^ 0xa5U);
+    assert(pwrite(fd, want + p_off1, p_len1, (off_t)p_off1) == (ssize_t)p_len1);
+    assert(pwrite(fd, want + p_off2, p_len2, (off_t)p_off2) == (ssize_t)p_len2);
+    assert(fsync(fd) == 0);
+    /* The caller's thread reads along and goes on to run the VM: it keeps its QoS class. */
+    const qos_class_t qos = qos_class_self();
+    assert(pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) == 0);
+    assert(vphone_hv_snap_read_ram_base(path, got, size) == 0);
+    assert(qos_class_self() == QOS_CLASS_USER_INTERACTIVE);
+    if (qos != QOS_CLASS_UNSPECIFIED) assert(pthread_set_qos_class_self_np(qos, 0) == 0);
+    assert(memcmp(want, got, size) == 0);
+
+    /* A file with no data at all leaves DRAM zeroed. */
+    assert(ftruncate(fd, 0) == 0 && ftruncate(fd, (off_t)size) == 0);
+    memset(got, 0, size);
+    memset(want, 0, size);
+    assert(vphone_hv_snap_read_ram_base(path, got, size) == 0);
+    assert(memcmp(want, got, size) == 0);
+
+    /* Any other size, a symlink and a missing file are refused. */
+    assert(ftruncate(fd, (off_t)(size - page)) == 0);
+    assert(vphone_hv_snap_read_ram_base(path, got, size) == EFTYPE);
+    assert(ftruncate(fd, (off_t)(size + page)) == 0);
+    assert(vphone_hv_snap_read_ram_base(path, got, size) == EFTYPE);
+    assert(ftruncate(fd, (off_t)size) == 0);
+    assert(symlink(path, link_path) == 0);
+    assert(vphone_hv_snap_read_ram_base(link_path, got, size) == ELOOP);
+    assert(unlink(path) == 0);
+    assert(vphone_hv_snap_read_ram_base(path, got, size) == ENOENT);
+
+    close(fd);
+    free(want);
+    free(got);
+    assert(vphone_snap_remove_tree(dir) == 0);
+    printf("[PASS] test_read_ram_base\n");
 }
 
 static void test_normalize_and_overwrite_safety(void) {
@@ -353,17 +490,18 @@ static void test_publish_dir_atomic_replace_and_rollback(void) {
 }
 
 static void test_snapshot_version_and_hw_regs_mask(void) {
-    assert(VPHONE_SNAP_VERSION == 8U);
+    assert(VPHONE_SNAP_VERSION == 11U);
     bool prev_dbg45 = vphone_hv_g_has_dbg45;
     bool prev_csv2_2 = vphone_hv_g_has_csv2_2;
     bool prev_scxtnum0 = vphone_hv_g_has_scxtnum0;
     bool prev_scxtnum1 = vphone_hv_g_has_scxtnum1;
     bool prev_amair = vphone_hv_g_has_amair;
     bool prev_afsr0 = vphone_hv_g_has_afsr0;
+    bool prev_afsr1 = vphone_hv_g_has_afsr1;
     bool prev_mdccint = vphone_hv_g_has_mdccint;
 
     vphone_hv_g_has_dbg45 = vphone_hv_g_has_csv2_2 = vphone_hv_g_has_scxtnum0 = vphone_hv_g_has_scxtnum1 = false;
-    vphone_hv_g_has_amair = vphone_hv_g_has_afsr0 = vphone_hv_g_has_mdccint = false;
+    vphone_hv_g_has_amair = vphone_hv_g_has_afsr0 = vphone_hv_g_has_afsr1 = vphone_hv_g_has_mdccint = false;
     assert(vphone_hv_snap_current_hw_regs_mask() == 0U);
 
     vphone_hv_g_has_dbg45 = true;
@@ -374,11 +512,12 @@ static void test_snapshot_version_and_hw_regs_mask(void) {
     vphone_hv_g_has_scxtnum1 = true;
     vphone_hv_g_has_amair = true;
     vphone_hv_g_has_afsr0 = true;
+    vphone_hv_g_has_afsr1 = true;
     vphone_hv_g_has_mdccint = true;
     assert(vphone_hv_snap_current_hw_regs_mask() ==
            (VPHONE_SNAP_HW_DBG45 | VPHONE_SNAP_HW_CSV2_2 | VPHONE_SNAP_HW_SCXTNUM0 |
             VPHONE_SNAP_HW_AMAIR | VPHONE_SNAP_HW_AFSR0 | VPHONE_SNAP_HW_MDCCINT |
-            VPHONE_SNAP_HW_SCXTNUM1));
+            VPHONE_SNAP_HW_SCXTNUM1 | VPHONE_SNAP_HW_AFSR1));
 
     vphone_hv_g_has_dbg45 = prev_dbg45;
     vphone_hv_g_has_csv2_2 = prev_csv2_2;
@@ -386,13 +525,464 @@ static void test_snapshot_version_and_hw_regs_mask(void) {
     vphone_hv_g_has_scxtnum1 = prev_scxtnum1;
     vphone_hv_g_has_amair = prev_amair;
     vphone_hv_g_has_afsr0 = prev_afsr0;
+    vphone_hv_g_has_afsr1 = prev_afsr1;
     vphone_hv_g_has_mdccint = prev_mdccint;
     printf("[PASS] test_snapshot_version_and_hw_regs_mask\n");
+}
+
+static void dummy_msi_cb(uint64_t addr, uint32_t data, uint32_t spi, void *ctx) {
+    (void)addr;
+    (void)data;
+    (void)spi;
+    (void)ctx;
+}
+
+static void test_pci_quiesce_load_resume_net_worker(void) {
+    char dir[] = "/tmp/vphone-snap-pci-wake-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+    char pci_path[512];
+    snprintf(pci_path, sizeof(pci_path), "%s/pci.bin", dir);
+
+    const size_t ram_sz = 1024U * 1024U;
+    uint8_t *ram = calloc(1, ram_sz);
+    assert(ram != NULL);
+
+    /* Layout inside guest RAM for VirtIO-net RX queue 0 (size 16):
+     *   desc  @ +0x1000 (16 * 16B = 256B)
+     *   avail @ +0x2000 (4 + 32B)
+     *   used  @ +0x3000 (4 + 128B)
+     *   rxbuf @ +0x4000 (2048B) */
+    const uint64_t desc_gpa  = VPHONE_DRAM_BASE + 0x1000ULL;
+    const uint64_t avail_gpa = VPHONE_DRAM_BASE + 0x2000ULL;
+    const uint64_t used_gpa  = VPHONE_DRAM_BASE + 0x3000ULL;
+    const uint64_t buf_gpa   = VPHONE_DRAM_BASE + 0x4000ULL;
+
+    struct virtq_desc { uint64_t addr; uint32_t len; uint16_t flags; uint16_t next; };
+    struct virtq_desc *desc = (struct virtq_desc *)(ram + 0x1000U);
+    desc[0].addr  = buf_gpa;
+    desc[0].len   = 2048U;
+    desc[0].flags = 2U; /* VIRTQ_DESC_F_WRITE */
+    desc[0].next  = 0U;
+
+    uint16_t *avail = (uint16_t *)(ram + 0x2000U);
+    avail[0] = 0U; /* flags */
+    avail[1] = 1U; /* idx = 1 available descriptor */
+    avail[2] = 0U; /* ring[0] = desc 0 */
+
+    volatile uint16_t *used = (volatile uint16_t *)(ram + 0x3000U);
+    used[0] = 0U;
+    used[1] = 0U; /* used->idx = 0 */
+
+    const uint8_t mac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+
+    /* 1. Create source bus, attach net device, configure active RX queue, and save pci.bin. */
+    int sv1[2] = { -1, -1 };
+    assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, sv1) == 0);
+    vphone_pci_bus_t *bus1 = vphone_pci_create(ram, VPHONE_DRAM_BASE, ram_sz, dummy_msi_cb, NULL);
+    assert(bus1 != NULL);
+    assert(vphone_pci_attach_net_fd(bus1, mac, sv1[0]) == 0);
+    vphone_pci_dev_t *d1 = &bus1->slots[3];
+    assert(d1->attached && d1->kind == DEV_KIND_NET);
+    pthread_mutex_lock(&d1->lock);
+    d1->device_status = 0x07U; /* ACKNOWLEDGE | DRIVER | DRIVER_OK */
+    d1->vqs[0].size = 16U;
+    d1->vqs[0].ring_addr[0] = desc_gpa;
+    d1->vqs[0].ring_addr[1] = avail_gpa;
+    d1->vqs[0].ring_addr[2] = used_gpa;
+    d1->vqs[0].last_avail_idx = 0U;
+    d1->vqs[0].enable = true;
+    pthread_mutex_unlock(&d1->lock);
+    assert(vphone_pci_save_state(bus1, pci_path) == 0);
+    vphone_pci_destroy(bus1);
+    close(sv1[1]);
+
+    /* 2. Create destination bus; net_worker_main starts with device_status == 0 and parks in
+     *    poll(pfds, 1, -1) watching only wakeup_pipe[0]. */
+    int sv2[2] = { -1, -1 };
+    assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, sv2) == 0);
+    vphone_pci_bus_t *bus2 = vphone_pci_create(ram, VPHONE_DRAM_BASE, ram_sz, dummy_msi_cb, NULL);
+    assert(bus2 != NULL);
+    assert(vphone_pci_attach_net_fd(bus2, mac, sv2[0]) == 0);
+    usleep(20000); /* Let net_worker_main enter poll() before state restore. */
+
+    /* 3. Follow the real VMM restore order: quiesce -> load -> resume (after GIC restore). */
+    assert(vphone_pci_quiesce_workers(bus2) == 0);
+    assert(vphone_pci_load_state(bus2, pci_path) == 0);
+    vphone_pci_resume_workers(bus2);
+
+    uint8_t frame[64];
+    for (size_t i = 0; i < sizeof(frame); i++) frame[i] = (uint8_t)(0xa0U + (i & 0x3fU));
+    assert(send(sv2[1], frame, sizeof(frame), 0) == (ssize_t)sizeof(frame));
+
+    bool received = false;
+    for (int attempt = 0; attempt < 100; attempt++) {
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (used[1] >= 1U) { received = true; break; }
+        usleep(5000);
+    }
+    assert(received);
+    /* virtio_net_hdr_v1 is 12 bytes followed by our 64-byte Ethernet frame. */
+    assert(memcmp(ram + 0x4000U + 12U, frame, sizeof(frame)) == 0);
+
+    vphone_pci_destroy(bus2);
+    close(sv2[1]);
+    free(ram);
+    assert(vphone_snap_remove_tree(dir) == 0);
+    printf("[PASS] test_pci_quiesce_load_resume_net_worker\n");
+}
+
+/* Capture a vCPU with SME state, then restore it into a new vCPU, as a snapshot load does. */
+static void test_vcpu_sme_state_round_trip(void) {
+    size_t svl = 0;
+    if (hv_sme_config_get_max_svl_bytes(&svl) != HV_SUCCESS || svl > 64U) {
+        printf("[SKIP] test_vcpu_sme_state_round_trip: this Mac has no usable SME\n");
+        return;
+    }
+    hv_return_t vm = hv_vm_create(NULL);
+    if (vm != HV_SUCCESS) {
+        printf("[SKIP] test_vcpu_sme_state_round_trip: hv_vm_create returned 0x%x\n", (unsigned)vm);
+        return;
+    }
+    /* EZT0 (bit 30), FA64 (bit 31) and LEN = 512 bits. */
+    const uint64_t smcr = 0xc0000003ULL, tpidr2 = 0x1122334455667788ULL;
+    uint8_t za[4096], got_za[4096];
+    memset(za, 0xa5, sizeof(za));
+    hv_sme_zt0_uchar64_t zt0, got_zt0;
+    memset(&zt0, 0x5a, sizeof(zt0));
+    hv_vcpu_sme_state_t st = {.streaming_sve_mode_enabled = false, .za_storage_enabled = true};
+
+    hv_vcpu_t v;
+    hv_vcpu_exit_t *ex;
+    assert(hv_vcpu_create(&v, &ex, NULL) == HV_SUCCESS);
+    assert(hv_vcpu_set_sys_reg(v, HV_SYS_REG_SMCR_EL1, smcr) == HV_SUCCESS);
+    assert(hv_vcpu_set_sys_reg(v, HV_SYS_REG_TPIDR2_EL0, tpidr2) == HV_SUCCESS);
+    assert(hv_vcpu_set_sme_state(v, &st) == HV_SUCCESS);
+    assert(hv_vcpu_set_sme_za_reg(v, za, svl * svl) == HV_SUCCESS);
+    assert(hv_vcpu_set_sme_zt0_reg(v, &zt0) == HV_SUCCESS);
+    vphone_hv_vcpu_arch_snap_t *snap = calloc(1, sizeof(*snap));
+    assert(snap != NULL);
+    vphone_hv_snap_capture_vcpu_arch(v, snap);
+    assert(hv_vcpu_destroy(v) == HV_SUCCESS);
+
+    assert(hv_vcpu_create(&v, &ex, NULL) == HV_SUCCESS);
+    uint64_t val = 0;
+    assert(hv_vcpu_get_sys_reg(v, HV_SYS_REG_SMCR_EL1, &val) == HV_SUCCESS && val != smcr);
+    vphone_hv_snap_restore_vcpu_arch(v, snap);
+    assert(hv_vcpu_get_sys_reg(v, HV_SYS_REG_SMCR_EL1, &val) == HV_SUCCESS);
+    assert(val == smcr);
+    assert(hv_vcpu_get_sys_reg(v, HV_SYS_REG_TPIDR2_EL0, &val) == HV_SUCCESS);
+    assert(val == tpidr2);
+    st.za_storage_enabled = false;
+    assert(hv_vcpu_get_sme_state(v, &st) == HV_SUCCESS);
+    assert(st.za_storage_enabled && !st.streaming_sve_mode_enabled);
+    assert(hv_vcpu_get_sme_za_reg(v, got_za, svl * svl) == HV_SUCCESS);
+    assert(memcmp(za, got_za, svl * svl) == 0);
+    assert(hv_vcpu_get_sme_zt0_reg(v, &got_zt0) == HV_SUCCESS);
+    assert(memcmp(&zt0, &got_zt0, sizeof(zt0)) == 0);
+    assert(hv_vcpu_destroy(v) == HV_SUCCESS);
+    assert(hv_vm_destroy() == HV_SUCCESS);
+    free(snap);
+    printf("[PASS] test_vcpu_sme_state_round_trip\n");
+}
+
+static void test_fast_vcpu_state_sprr1_layout(void) {
+    assert(sizeof(vphone_hv_fast_vcpu_t) == 64U);
+    assert(offsetof(vphone_hv_fast_vcpu_t, cur_sprr0) == 0x00U);
+    assert(offsetof(vphone_hv_fast_vcpu_t, normal_sprr0) == 0x08U);
+    assert(offsetof(vphone_hv_fast_vcpu_t, guest_ttbr0) == 0x10U);
+    assert(offsetof(vphone_hv_fast_vcpu_t, s3_c15_c3_0) == 0x18U);
+    assert(offsetof(vphone_hv_fast_vcpu_t, cur_sprr1) == 0x20U);
+    assert(offsetof(vphone_hv_fast_vcpu_t, sctlr_bic) == 0x28U);
+    assert(offsetof(vphone_hv_fast_vcpu_t, sctlr_orr) == 0x30U);
+
+    uint8_t *ram = calloc(1, 0x20000U);
+    assert(ram != NULL);
+    vphone_hv_vmm_ctx_t vctx;
+    memset(&vctx, 0, sizeof(vctx));
+    vctx.kc_fast_state_pa = VPHONE_DRAM_BASE + 0x4000ULL;
+    vctx.sptm_fast_state_pa = VPHONE_DRAM_BASE + 0x8000ULL;
+
+    uint8_t *prev_ram = vphone_hv_g_ram;
+    uint64_t prev_base = vphone_hv_g_dram_base;
+    uint64_t prev_sz = vphone_hv_g_dram_size;
+    const vphone_hv_vmm_ctx_t *prev_vctx = vphone_hv_g_active_vctx;
+    vphone_hv_g_ram = ram;
+    vphone_hv_g_dram_base = VPHONE_DRAM_BASE;
+    vphone_hv_g_dram_size = 0x20000ULL;
+    vphone_hv_g_active_vctx = &vctx;
+
+    vphone_hv_gxf_state_t gxf;
+    memset(&gxf, 0, sizeof(gxf));
+    gxf.normal_sprr_perm_el1 = 0x1122334455667788ULL;
+    gxf.sprr_perm_el1 = 0x8877665544332211ULL;
+    gxf.guarded = false;
+    vphone_hv_sync_fast_vcpu_state(2U, &gxf);
+
+    const vphone_hv_fast_vcpu_t *kslot =
+        (const vphone_hv_fast_vcpu_t *)(ram + 0x4000U + 2U * 64U);
+    const vphone_hv_fast_vcpu_t *sslot =
+        (const vphone_hv_fast_vcpu_t *)(ram + 0x8000U + 2U * 64U);
+    assert(kslot->cur_sprr1 == 0x1122334455667788ULL);
+    assert(sslot->cur_sprr1 == 0x1122334455667788ULL);
+
+    gxf.guarded = true;
+    vphone_hv_sync_fast_vcpu_state(2U, &gxf);
+    assert(kslot->cur_sprr1 == 0x8877665544332211ULL);
+    assert(sslot->cur_sprr1 == 0x8877665544332211ULL);
+
+    vphone_hv_g_ram = prev_ram;
+    vphone_hv_g_dram_base = prev_base;
+    vphone_hv_g_dram_size = prev_sz;
+    vphone_hv_g_active_vctx = prev_vctx;
+    free(ram);
+    printf("[PASS] test_fast_vcpu_state_sprr1_layout\n");
+}
+
+static void test_sptm_msr_elide_and_kc_cave_fallback(void) {
+    vphone_hv_reset_globals();
+    /* Simulate M2/M3 host where neither AMAIR nor SCXTNUM1 backs SPRR_PERM_EL1:
+     * has_amair = true, has_afsr0 = false, has_mdccint = false -> AMAIR backs ASPSR_GL1. */
+    vphone_hv_g_has_amair = true;
+    vphone_hv_g_has_afsr0 = false;
+    vphone_hv_g_has_mdccint = false;
+    vphone_hv_g_has_dbg45 = false;
+    vphone_hv_g_has_scxtnum0 = true;
+    vphone_hv_g_has_scxtnum1 = false;
+    assert(vphone_hv_amair_backs_aspsr());
+    assert(!vphone_hv_amair_backs_sprr1());
+
+    const size_t dram_sz = 0x40000U;
+    uint8_t *ram = calloc(1U, dram_sz);
+    assert(ram != NULL);
+    vphone_hv_g_ram = ram;
+    vphone_hv_g_dram_base = VPHONE_DRAM_BASE;
+    vphone_hv_g_dram_size = dram_sz;
+
+    /* Layout synthetic sptm_rx [0x4000..0xc000) and constrained kc_rx [0x10000..0x20000). */
+    const uint64_t srx_pa = VPHONE_DRAM_BASE + 0x4000ULL;
+    const uint64_t srx_sz = 0x8000ULL;
+    uint8_t *srx = ram + 0x4000U;
+
+    /* Leaf 1 at +0x100: BTI C; MRS X0, SPRR_PERM_EL1 (0xd53ef1c0); RET
+     * Leaf 2 at +0x110: BTI C; MSR S3_6_c15_c3_0, X0 (0xd51ef300); RET
+     * Guest watchpoint access at +0x120: MSR DBGWVR1_EL1, X3 (0xd51001c3) -> must stay untouched! */
+    const uint32_t sptm_code[] = {
+        0xd503245fU, 0xd53ef1c0U, 0xd65f03c0U, 0xd503201fU,
+        0xd503245fU, 0xd51ef300U, 0xd65f03c0U, 0xd503201fU,
+        0xd51001c3U, 0xd53001c4U,
+    };
+    memcpy(srx + 0x100U, sptm_code, sizeof(sptm_code));
+
+    /* Constrained kc_rx: 32 MRS X8, SPRR_PERM_EL1 sites (followed by MOV X9, #0 so X9 is dead
+     * scratch), with non-zero filler leaving only 4096 + 384 bytes of trailing zeros (enough for
+     * 16 stubs + 4 KiB table, forcing the 32 -> 16 progressive cave fallback). */
+    const uint64_t krx_pa = VPHONE_DRAM_BASE + 0x10000ULL;
+    const uint64_t krx_sz = 0x8000ULL;
+    uint8_t *krx = ram + 0x10000U;
+    for (uint32_t i = 0; i < 32U; i++) {
+        uint32_t seq[3] = {
+            0xd53ef1c8U, /* mrs x8, S3_6_c15_c1_6 */
+            0xd2800009U, /* mov x9, #0 (marks x9 dead scratch) */
+            0xd65f03c0U, /* ret */
+        };
+        memcpy(krx + 0x100U + i * 16U, seq, sizeof(seq));
+    }
+    /* Leave exactly VPHONE_FAST_STATE_SZ (512 B) + 384 B (16 * 24 B) = 896 B of trailing zeros. */
+    memset(krx + 0x4000U, 0xaa, (size_t)krx_sz - 0x4000U - (VPHONE_FAST_STATE_SZ + 384U));
+
+    vphone_hv_vmm_ctx_t vctx;
+    vphone_hv_patch_loaded_images(
+        &vctx, VPHONE_DRAM_BASE + dram_sz, 0xfffffe0000000000ULL,
+        ~0ULL, srx_pa, srx_sz, ~0ULL, 0ULL, ~0ULL, 0ULL,
+        krx_pa, krx_sz, ~0ULL, 0ULL, 0xfffffe0007000000ULL
+    );
+
+    assert(vctx.sptm_fast_state_pa != 0ULL);
+    assert(vctx.kc_fast_state_pa != 0ULL);
+
+    /* Guest watchpoint slot 1 instructions (DBGWVR1_EL1) must NOT be rewritten or NOPed. */
+    uint32_t wvr_wr = 0U, wvr_rd = 0U;
+    memcpy(&wvr_wr, srx + 0x120U, 4);
+    memcpy(&wvr_rd, srx + 0x124U, 4);
+    assert(wvr_wr == 0xd51001c3U);
+    assert(wvr_rd == 0xd53001c4U);
+
+    /* Verify MSR S3_6_c15_c3_0, X0 at srx + 0x114 was patched to a B into the 10-insn elision stub. */
+    uint32_t br_msr = 0U;
+    memcpy(&br_msr, srx + 0x114U, 4);
+    assert((br_msr >> 26) == 0x05U);
+    int64_t rel = ((int64_t)((int32_t)(br_msr << 6) >> 6)) * 4;
+    size_t stub_off = (size_t)((int64_t)0x114U + rel);
+    assert(stub_off + 40U <= (size_t)srx_sz);
+    uint32_t stub[10] = {0};
+    memcpy(stub, srx + stub_off, sizeof(stub));
+    assert(stub[0] == 0xd53800a1U); /* mrs  x1, mpidr_el1 */
+    assert(stub[1] == 0x92401421U); /* and  x1, x1, #0x3f */
+    assert(stub[3] == 0x8b011842U); /* add  x2, x2, x1, lsl #6 */
+    assert(stub[4] == 0xf9400c41U); /* ldr  x1, [x2, #0x18] */
+    assert(stub[5] == 0xca010001U); /* eor  x1, x0, x1 */
+    assert(stub[6] == 0xb5000041U); /* cbnz x1, +8 */
+    assert(stub[7] == 0xd65f03c0U); /* ret */
+    assert((stub[8] & 0xffe0001fU) == 0xd4000002U); /* hvc #0x8000|... */
+    assert(stub[9] == 0xd65f03c0U); /* ret */
+
+    /* Verify kc_rx progressive fallback patched the first 16 sites to B and left the remaining 16 as HVC. */
+    uint32_t kc_b_cnt = 0U, kc_hvc_cnt = 0U;
+    for (uint32_t i = 0; i < 32U; i++) {
+        uint32_t iw = 0U;
+        memcpy(&iw, krx + 0x100U + i * 16U, 4);
+        if ((iw >> 26) == 0x05U) kc_b_cnt++;
+        else if ((iw & 0xffe0001fU) == 0xd4000002U) kc_hvc_cnt++;
+    }
+    assert(kc_b_cnt == 16U && kc_hvc_cnt == 16U);
+
+    free(ram);
+    vphone_hv_reset_globals();
+    printf("[PASS] test_sptm_msr_elide_and_kc_cave_fallback\n");
+}
+
+static void test_afsr1_aspsr_and_sctlr_leaf_caves(void) {
+    vphone_hv_reset_globals();
+    /* 1. Verify per-silicon register assignment matrix when AFSR1_EL1 backs ASPSR_GL1. */
+    vphone_hv_g_has_dbg45 = true;
+    vphone_hv_g_has_afsr0 = false;
+    vphone_hv_g_has_mdccint = false;
+    vphone_hv_g_has_afsr1 = true;
+
+    /* M3: amair=1, scxt0=0, scxt1=0 -> AMAIR freed back to SPRR_PERM_EL1. */
+    vphone_hv_g_has_amair = true;
+    vphone_hv_g_has_scxtnum0 = false;
+    vphone_hv_g_has_scxtnum1 = false;
+    assert(vphone_hv_afsr1_backs_aspsr());
+    assert(!vphone_hv_amair_backs_aspsr());
+    assert(vphone_hv_amair_backs_sprr1());
+    assert(!vphone_hv_scxt1_backs_sprr1());
+    assert(!vphone_hv_scxt1_backs_ttbr0());
+
+    /* M4 / M5: amair=1, scxt0=1, scxt1=1 -> AMAIR backs SPRR_PERM_EL1 AND SCXTNUM1 backs TTBR0_EL1. */
+    vphone_hv_g_has_scxtnum0 = true;
+    vphone_hv_g_has_scxtnum1 = true;
+    assert(vphone_hv_afsr1_backs_aspsr());
+    assert(vphone_hv_amair_backs_sprr1());
+    assert(!vphone_hv_scxt1_backs_sprr1());
+    assert(vphone_hv_scxt1_backs_ttbr0());
+
+    /* M6: amair=0, scxt0=1, scxt1=1 -> SCXTNUM1 backs SPRR_PERM_EL1, AFSR1 backs ASPSR_GL1. */
+    vphone_hv_g_has_amair = false;
+    assert(vphone_hv_afsr1_backs_aspsr());
+    assert(!vphone_hv_amair_backs_sprr1());
+    assert(vphone_hv_scxt1_backs_sprr1());
+    assert(!vphone_hv_scxt1_backs_ttbr0());
+
+    /* 2. Verify sptm_rx cave patching for all ASPSR_GL1 patterns, GXF_STATUS, and SCTLR_EL1 leaf. */
+    const size_t dram_sz = 0x40000U;
+    uint8_t *ram = calloc(1U, dram_sz);
+    assert(ram != NULL);
+    vphone_hv_g_ram = ram;
+    vphone_hv_g_dram_base = VPHONE_DRAM_BASE;
+    vphone_hv_g_dram_size = dram_sz;
+
+    const uint64_t srx_pa = VPHONE_DRAM_BASE + 0x4000ULL;
+    const uint64_t srx_sz = 0x8000ULL;
+    uint8_t *srx = ram + 0x4000U;
+    const uint32_t code[] = {
+        /* +0x100: BTI C; MRS X0, SCTLR_EL1; RET */
+        0xd503245fU, 0xd5381000U, 0xd65f03c0U, 0xd503201fU,
+        /* +0x110: Fused MRS X9, ASPSR_GL1; AND X9, X9, #~0x3; MSR ASPSR_GL1, X9 */
+        0xd53efa89U, 0x927ff929U, 0xd51efa89U, 0xd503201fU,
+        /* +0x120: MOV X4, #0; MSR ASPSR_GL1, X4 */
+        0xd2800004U, 0xd51efa84U, 0xd503201fU, 0xd503201fU,
+        /* +0x130: General MSR ASPSR_GL1, X5 followed by MOV X6, #0 (dead scratch X6) */
+        0xd51efa85U, 0xd2800006U, 0xd503201fU, 0xd503201fU,
+        /* +0x140: Standalone MRS X1, ASPSR_GL1 */
+        0xd53efa81U, 0xd503201fU,
+        /* +0x148: MRS X8, GXF_STATUS */
+        0xd53ef808U, 0xd503201fU,
+    };
+    memcpy(srx + 0x100U, code, sizeof(code));
+
+    vphone_hv_vmm_ctx_t vctx;
+    vphone_hv_patch_loaded_images(
+        &vctx, VPHONE_DRAM_BASE + dram_sz, 0xfffffe0000000000ULL,
+        ~0ULL, srx_pa, srx_sz, ~0ULL, 0ULL, ~0ULL, 0ULL,
+        ~0ULL, 0ULL, ~0ULL, 0ULL, 0xfffffe0007000000ULL
+    );
+    assert(vctx.sptm_fast_state_pa != 0ULL);
+
+    /* Every patched site must now be an unconditional B into the zero-exit cave, with fused +4/+8 NOPed. */
+    const size_t branch_offs[] = { 0x104U, 0x110U, 0x124U, 0x130U, 0x140U, 0x148U };
+    for (size_t i = 0; i < sizeof(branch_offs) / sizeof(branch_offs[0]); i++) {
+        uint32_t iw = 0U;
+        memcpy(&iw, srx + branch_offs[i], 4);
+        assert((iw >> 26) == 0x05U);
+    }
+    uint32_t n1 = 0U, n2 = 0U;
+    memcpy(&n1, srx + 0x114U, 4);
+    memcpy(&n2, srx + 0x118U, 4);
+    assert(n1 == 0xd503201fU && n2 == 0xd503201fU);
+
+    free(ram);
+    vphone_hv_reset_globals();
+    printf("[PASS] test_afsr1_aspsr_and_sctlr_leaf_caves\n");
+}
+
+static void test_external_disk_snapshot_opt_in_and_blkio_flush(void) {
+    char dir[] = "/tmp/vphone-snap-ext-disk-XXXXXX";
+    assert(mkdtemp(dir) != NULL);
+
+    const char *prev_disk = vphone_hv_g_disk_path;
+    bool prev_ext = vphone_hv_g_external_disk_snapshot;
+    char err[256] = {0};
+
+    /* 1. Default (external_disk_snapshot == false) rejects nbd:// warm snapshots. */
+    vphone_hv_g_disk_path = "nbd://127.0.0.1:10809/root";
+    vphone_hv_g_external_disk_snapshot = false;
+    assert(vphone_hv_snapshot_save_impl(dir, true, false, err, sizeof(err)) != 0);
+    assert(strstr(err, "nbd://") != NULL);
+
+    /* 2. Opt-in (external_disk_snapshot == true) bypasses URL guard and proceeds to staging safety checks. */
+    vphone_hv_g_external_disk_snapshot = true;
+    err[0] = '\0';
+    assert(vphone_hv_snapshot_save_impl_ex(dir, true, false, true, err, sizeof(err)) != 0);
+    assert(strstr(err, "nbd://") == NULL);
+    assert(strstr(err, "non-snapshot") != NULL);
+
+    /* 3. vphone_pci_int_blkio_flush returns -1 cleanly when no blkio engine is attached. */
+    vphone_pci_dev_t dummy_dev;
+    memset(&dummy_dev, 0, sizeof(dummy_dev));
+    pthread_mutex_init(&dummy_dev.lock, NULL);
+    assert(vphone_pci_int_blkio_flush(&dummy_dev) == -1);
+    pthread_mutex_destroy(&dummy_dev.lock);
+
+    /* 4. vphone_pci_quiesce_workers clears quiesce_req if vphone_pci_flush_blk fails. */
+    {
+        uint8_t *fake_ram = calloc(1, 65536);
+        assert(fake_ram != NULL);
+        vphone_pci_bus_t *bus = vphone_pci_create(fake_ram, 0x800000000ULL, 65536ULL, NULL, NULL);
+        assert(bus != NULL);
+        bus->slots[VPHONE_PCI_SLOT_BLK].attached = true;
+        bus->slots[VPHONE_PCI_SLOT_BLK].kind = DEV_KIND_BLK;
+        bus->slots[VPHONE_PCI_SLOT_BLK].u.blk.fd = -1;
+        pthread_mutex_init(&bus->slots[VPHONE_PCI_SLOT_BLK].lock, NULL);
+        assert(vphone_pci_quiesce_workers(bus) != 0);
+        assert(!atomic_load(&bus->quiesce_req));
+        bus->slots[VPHONE_PCI_SLOT_BLK].attached = false;
+        pthread_mutex_destroy(&bus->slots[VPHONE_PCI_SLOT_BLK].lock);
+        vphone_pci_destroy(bus);
+        free(fake_ram);
+    }
+
+    vphone_hv_g_disk_path = prev_disk;
+    vphone_hv_g_external_disk_snapshot = prev_ext;
+    assert(vphone_snap_remove_tree(dir) == 0);
+    printf("[PASS] test_external_disk_snapshot_opt_in_and_blkio_flush\n");
 }
 
 int main(void) {
     test_write_clone_and_permissions();
     test_nbd_rejection();
+    test_custom_device_restore_notification();
+    test_read_ram_base();
     test_normalize_and_overwrite_safety();
     test_load_validation_rejects_bad_header();
     test_truncated_pci_and_sep_validators();
@@ -400,6 +990,12 @@ int main(void) {
     test_tx_swap_rollback_and_crash_journal_recovery();
     test_publish_dir_atomic_replace_and_rollback();
     test_snapshot_version_and_hw_regs_mask();
+    test_pci_quiesce_load_resume_net_worker();
+    test_vcpu_sme_state_round_trip();
+    test_fast_vcpu_state_sprr1_layout();
+    test_sptm_msr_elide_and_kc_cave_fallback();
+    test_afsr1_aspsr_and_sctlr_leaf_caves();
+    test_external_disk_snapshot_opt_in_and_blkio_flush();
     printf("ALL SNAPSHOT TESTS PASSED\n");
     return 0;
 }

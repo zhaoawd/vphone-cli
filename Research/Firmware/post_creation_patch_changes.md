@@ -53,7 +53,7 @@ Counts are declarations in `FirmwarePatcher/PatchSets/*.swift`.
 | iBSS, iBEC | 7 | restore tree only | DFU during a restore | irrelevant to an installed guest; only the next restore uses them |
 | LLB | 6 | NOR (personalized by idevicerestore, `LlbImageData`) | restore | needs a restore, which erases the guest: an in-place one cannot keep its data (`native_restore_architecture.md`, 2026-10-05) |
 | kernelcache | 54 | Preboot (personalized) | `cfw update-kernel` | Host-mounts Preboot and swaps the kernelcache IM4P under the original IM4M (the image4 bypass), data-preserving, no restore |
-| DeviceTree, TXM | 30 + 6 | Preboot (personalized) | restore | Preboot can be rewritten by a host mount (as the kernelcache now is); not yet wired for these two |
+| DeviceTree, TXM | 30 + 6 | Preboot (personalized) | `cfw update-preboot` | the same host mount as `cfw update-kernel`, data-preserving, no restore |
 | Guest (dyld cache, Mach-O, files, entitlements, Preboot DT) | 34 | System / Preboot volumes of `Disk.img` | `cfw install`, partly `cfw update-environment` | turning on works by re-running; turning off does nothing |
 
 Why turning a guest patch off does nothing today:
@@ -94,19 +94,39 @@ guest replaces the parts it wrote, recording the enabled identifiers, the verb,
 the bundle version and the date. A part a step wrote with nothing on is recorded
 empty, so "reverted" and "unknown" differ. A VM with no receipt is unknown, not
 empty. `NotApplicable` lists selected patches the guest has nothing for (the
-board audio repair on an iPhone, the build spoof with no value), which never
-count as drift.
+fold hooks on a model that does not fold, Campo on a system without it, the
+build spoof with no value), which are neither live nor drift. The rules are in
+`FirmwareGuestPatchResolution+NotApplicable.swift`; a patch that should have
+gone in and did not is never among them.
+
+The kernel part lists there the selected patches that are not in this
+kernelcache: they found no place, or are not meant for that kernel
+(`FirmwarePipeline.unplacedPatches`). On cloudOS 27.2 `kernel-cfw-display_promotion`
+is one of them. `fw patch` keeps them in the plan under `UnplacedPatches`, beside
+`EnabledPatches`, for the receipt the restore writes; `cfw update-kernel` finds
+them anew. A later release that finds the place does not show the patch as
+pending: update the kernel once to get it.
+
+Two kinds of patches write no record and still count as installed:
+
+- a patch that finds its change already made, such as
+  `kernel-boot-post_validation_unsigned` after `kernel-boot-post_validation`;
+- `kernel-boot-shared_region_size` on a cloudOS 27 kernel, which has the wider
+  region itself and is not patched. By this name in the receipt `cfw install` and
+  `cfw update-environment` know that the kernel maps a cache over 6 GiB, and so do
+  3.3.0 to 3.3.2. Without it they would refuse iPhone18,1 and iPhone18,2 with iOS 27.
 
 | Step | Parts it records |
 | --- | --- |
 | `restore` (success) | `iBSS`, `iBEC`, `LLB`, `TXM`, `kernelcache`, `DeviceTree` from `PatchPlan.plist`, and `Guest` as empty (the system volume is re-imaged) |
 | `cfw install`, `cfw update-environment` | `Guest` |
+| `cfw update-kernel`, `cfw update-preboot` | each boot-chain component they wrote |
 
 Nothing records `AVPBooter`; its drift is measured against the plan.
 
 **Report and guard.** `fw patches <vm>` compares selection, plan and receipt per
-patch; `--json` adds `part`, `wanted`, `planned`, `applied`, `pending`,
-`delivery` per patch and `planRecorded`, `receiptRecorded`, `receiptParts`,
+patch; `--json` adds `part`, `wanted`, `planned`, `applied`, `notApplicable`,
+`pending`, `delivery` per patch and `planRecorded`, `receiptRecorded`, `receiptParts`,
 `installed`, `pendingPatches` at the top, only when a VM is named, so a 2.5
 Launchpad and bundle stay interchangeable. The rule is `FirmwarePatchDrift`.
 `fw set-patches` on an installed VM lists each differing patch with the step that
@@ -152,16 +172,24 @@ with the VM's current selection, so it needs no restore tree and no prior
 `fw patch`: flow is `fw set-patches` (or the Launchpad patch editor) then
 `cfw update-kernel` (proven on test VMs 2026-10-05, including a VM with no
 restore tree — guest booted the re-patched kernel with its
-`/var/mobile/Documents` marker intact). TXM and
-DeviceTree live in Preboot too and could follow; the kernelcache was done first
-because a kernel patch is the common reason to change the boot chain.
+`/var/mobile/Documents` marker intact). On a cloudOS without vphone600
+components it first builds the mix from the research board's kernelcache kept
+there, or takes it from the cache.
 
-**A restore still erases, so the rest of the boot chain needs one.** TXM,
-DeviceTree, LLB, iBSS and iBEC change only through a restore, and AVPBooter only
-through `fw patch`. `restore --no-erase` cannot keep data: tried on a test VM on
-2026-10-05, restored in the cloudOS ramdisk repartitions whatever the host
-sends, so it now refuses (row 4 and "An in-place restore cannot keep a guest's
-data" in `Research/Restore/native_restore_architecture.md`).
+**So do TXM, SPTM and the DeviceTree.** `cfw update-preboot` does the same for
+every direct-boot component kept in `FirmwareOriginals`, or for those named with
+`--component`, in one mount. A new device tree is written unrepaired as
+`devicetree.img4.bak`, and the live Preboot repairs go on top of it. It refuses a
+machine restored with a customised system (`minimal`) and external patch sets,
+and records each component it wrote in the receipt. `vm template upgrade` uses
+the same code ([machine templates](../Host/machine_templates.md)).
+
+**A restore still erases, so the rest of the boot chain needs one.** LLB, iBSS
+and iBEC change only through a restore, and AVPBooter only through `fw patch`.
+`restore --no-erase` cannot keep data: tried on a test VM on 2026-10-05,
+restored in the cloudOS ramdisk repartitions whatever the host sends, so it now
+refuses (row 4 and "An in-place restore cannot keep a guest's data" in
+`Research/Restore/native_restore_architecture.md`).
 
 **Paired DeviceTree patches.** `devicetree-cfw-ipad_audio`,
 `devicetree-cfw-product_haptics_node` and
@@ -172,7 +200,12 @@ before them. `FirmwareGuestSystemPatchSet.prebootRepairs` names the pairs, and
 the drift report reads the tree patch as applied when its Preboot repair is
 live, so a VM restored before the tree patches no longer shows them as needing
 a restore. The Launchpad inspector says in the open how many boot-chain patches
-are pending and that a kernel patch applies with `cfw update-kernel` (keeping the data) while the rest need a restore that erases.
+are pending and that a kernel patch applies with `cfw update-kernel` (keeping
+the data). It applies none of the rest itself and points to
+`vphone-cli fw patches`, which names the step for each part:
+`cfw update-preboot` for TXM, SPTM and the DeviceTree (keeping the data),
+nothing for the parts used only while restoring, and a restore that erases for
+SEP, the filesystem and the manifest.
 
 ## Validation (2026-10-04)
 

@@ -53,6 +53,8 @@ enum LogicTests {
         settleVerdicts()
         dataMigrationRecord()
         deviceNameRule()
+        foldAngle()
+        foldedDeviceOrientation()
         pointerScroll()
         processSpawnPolicy()
         bootstrapProgramLookup()
@@ -67,6 +69,7 @@ enum LogicTests {
         locationReadback()
         ownedLocation()
         homeViewDistancePolicy()
+        promptExemption()
         locationServicesOffError()
         mobileGestaltAnswers()
         settingsValue()
@@ -1562,6 +1565,66 @@ enum LogicTests {
         expect(migrator.hasSuffix(GuestFirstBootSettle.dataMigratorSuffix), "the path seen on 27.0")
     }
 
+    // MARK: - Folded Device
+
+    /// `vp_device_pose_get`'s reply.
+    private static func pose(hinge: Int, orientation: Int = 1, available: Bool = true) -> [String: Any] {
+        ["available": available, "orientation": orientation, "device_orientation": NSNumber(value: Int32(orientation)),
+         "hinge": NSNumber(value: Int32(hinge)), "tabletop": 0]
+    }
+
+    /// `vp_hinge_get`'s reply for a guest that was never folded or turned.
+    private static var neverFolded: [String: Any] {
+        ["angle": 0.0, "orientation": 0, "enabled": false, "provider_running": true]
+    }
+
+    /// Where a foldable guest's hinge rests, which its turns need to know.
+    static func foldAngle() {
+        for (state, angle, name) in [
+            (1, 0.0, "closed"), (3, 180, "open"), (4, 180, "open, ambiguous"), (2, 100, "a book"),
+            (0, nil, "no hinge state yet"), (5, nil, "an unknown hinge state"),
+        ] as [(Int, Double?, String)] {
+            expectEqual(GuestFoldedDevice.angle(hinge: neverFolded) { pose(hinge: state) }, angle, "never folded, \(name)")
+        }
+        expectEqual(GuestFoldedDevice.angle(hinge: neverFolded) { pose(hinge: 1, available: false) }, nil, "no pose to read")
+        // A stored angle is the one the last fold ended at. The pose does not follow SpringBoard's own folds, so it is not asked.
+        var asked = false
+        for angle in [0.0, 37, 100, 180] {
+            let stored: [String: Any] = ["angle": angle, "orientation": 1, "enabled": true]
+            expectEqual(GuestFoldedDevice.angle(hinge: stored) { asked = true; return pose(hinge: 3) }, angle, "stored angle")
+        }
+        expect(!asked, "the pose was read although an angle is stored")
+    }
+
+    /// The way a foldable guest is turned, which the window's next turn starts from.
+    static func foldedDeviceOrientation() {
+        for closed in [true, false] {
+            for degrees in [0, 90, 180, 270] {
+                let orientation = GuestFoldedDevice.orientation(forInterfaceDegrees: degrees, closed: closed)
+                expectEqual(orientation.flatMap { GuestFoldedDevice.interfaceDegrees(for: $0, closed: closed) }, degrees, "there and back")
+            }
+            for orientation: Int32 in [0, 5, 6] {
+                expectEqual(GuestFoldedDevice.interfaceDegrees(for: orientation, closed: closed), nil, "no side")
+            }
+            expectEqual(GuestFoldedDevice.orientation(forInterfaceDegrees: 45, closed: closed), nil, "no quarter turn")
+        }
+        expectEqual(GuestFoldedDevice.interfaceDegrees(for: 1, closed: true), 0, "upright and closed")
+        expectEqual(GuestFoldedDevice.interfaceDegrees(for: 1, closed: false), 90, "upright and open")
+        expectEqual(GuestFoldedDevice.orientation(pose: pose(hinge: 1, orientation: 4)), 4, "the way SpringBoard has it")
+        expectEqual(GuestFoldedDevice.orientation(pose: pose(hinge: 1, available: false)), nil, "no pose to read")
+        // What the hinge is given for a turn. It passes on only an orientation that is new to it.
+        func given(_ wanted: Int32, stored: Int32?, held: Int32?) -> [Int32] {
+            GuestFoldedDevice.orientations(turningTo: wanted, stored: stored, held: held)
+        }
+        expectEqual(given(4, stored: 0, held: 1), [4], "never turned")
+        expectEqual(given(4, stored: 1, held: 1), [4], "an ordinary turn")
+        expectEqual(given(4, stored: 4, held: 1), [1, 4], "shut down while turned, started upright")
+        expectEqual(given(1, stored: 3, held: 1), [1], "back upright after such a start")
+        expectEqual(given(4, stored: 4, held: 4), [4], "already turned")
+        expectEqual(given(4, stored: 4, held: 0), [4], "SpringBoard has no orientation")
+        expectEqual(given(4, stored: 4, held: nil), [4], "no pose to read")
+    }
+
     // MARK: - Device Name
 
     static func deviceNameRule() {
@@ -2396,6 +2459,19 @@ enum LogicTests {
     enum DeclaredFixture: String, GuestMethod {
         case tap = "input.tap"
         var spec: MethodSpec { MethodSpec(.required("x", .number, "x"), .required("y", .number, "y"), summary: "fixture") }
+    }
+
+    /// The lookup of an app that is not installed hands back an autoreleased
+    /// error. Releasing it once too often ends this process at the pool drain.
+    static func promptExemption() {
+        let selector = NSSelectorFromString("initWithBundleIdentifier:allowPlaceholder:error:")
+        let record: AnyClass? = NSClassFromString("LSApplicationRecord")
+        expect(record?.instancesRespond(to: selector) == true, "LSApplicationRecord looks an app up by bundle ID")
+        for _ in 1 ... 20 {
+            autoreleasepool {
+                expect(!GuestAPI.isPromptExempt("wiki.qaq.vphone.not-installed"), "a missing app is not exempt")
+            }
+        }
     }
 
     /// observe through the real dispatch and the real unknown-param check of a `make`-built area with declared params.

@@ -7,9 +7,14 @@ mkdir -p "$out"
 
 # Most tests use the RPC fixture; the in-flight frame test supplies a socket pair.
 root="$tests/../../.."
+{
+    print 'import Foundation'
+    sed -n '/^public enum VPhoneGuestProcesses {/,/^}/p' "$root/VPhoneKit/VPhoneCoreKit/VirtualMachine/VPhoneLaunchLayout.swift"
+} > "$out/GuestProcesses.swift"
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -module-cache-path "$out/modules" \
     -emit-module -emit-library -static -module-name VPhoneCoreKit \
     -emit-module-path "$out/VPhoneCoreKit.swiftmodule" -o "$out/libVPhoneCoreKit.a" \
+    "$out/GuestProcesses.swift" \
     "$root/VPhoneKit/VPhoneCoreKit/Process/VPhoneUnixSocket.swift" \
     "$root/VPhoneKit/VPhoneCoreKit/VirtualMachine/VPhoneCameraSource.swift"
 cat "$devices/VPhoneCameraServer.swift" > "$out/CameraServer.swift"

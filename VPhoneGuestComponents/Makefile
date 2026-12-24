@@ -150,8 +150,8 @@ HOMEPODSETUP := $(STAGE)/homepodsetup/vphone-homepod-setup
 HOMEPODSETUP_SOURCES := $(call find_sources,HomePodSetup)
 HOMEPODSETUP_INPUTS := $(call find_headers,HomePodSetup) HomePodSetup/com.vphone.homepod-setup.plist
 VISIONOSPREFERENCES := $(STAGE)/visionospreferences/vphone-visionos-preferences
-VISIONOSPREFERENCES_SOURCES := $(call find_sources,VisionOSPreferences)
-VISIONOSPREFERENCES_INPUTS := $(call find_headers,VisionOSPreferences) VisionOSPreferences/com.vphone.visionos-preferences.plist
+VISIONOSPREFERENCES_SOURCES := $(call find_sources,VisionOSPreferences) HomePodSetup/HomePodSetupProcesses.m
+VISIONOSPREFERENCES_INPUTS := $(call find_headers,VisionOSPreferences) HomePodSetup/HomePodSetupProcesses.h VisionOSPreferences/com.vphone.visionos-preferences.plist
 HOMEVIEW := $(STAGE)/homeview/libvphonehomeview.dylib
 TVSETUPFOCUS := $(STAGE)/tvsetupfocus/libvphonetvsetupfocus.dylib
 TVSETUPFOCUS_SOURCES := $(call find_sources,TVSetupFocus)
@@ -582,10 +582,25 @@ test-accelerometer:
 		-o $(OUT)/AccelerometerTests Tests/AccelerometerTests.m Accelerometer/VPhoneOrientationSink.m -framework Foundation
 	@$(OUT)/AccelerometerTests
 
+# What every process is told about the Duo's render displays, and what the Mac
+# is shown of the external one.
+.PHONY: test-external-display
+test-external-display:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -arch arm64 -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function \
+		-o $(OUT)/ExternalDisplayTests Tests/ExternalDisplayTests.m FoldDisplay/FoldDisplaySupport.m \
+		-framework Foundation -framework CoreGraphics
+	@$(OUT)/ExternalDisplayTests
+	@$(OUT)/ExternalDisplayTests not-listed
+	xcrun --sdk macosx clang -arch arm64 -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function \
+		-o $(OUT)/ExternalPictureTests Tests/ExternalPictureTests.m FoldDisplay/FoldDisplaySupport.m \
+		-framework Foundation -framework CoreGraphics -framework QuartzCore
+	@$(OUT)/ExternalPictureTests
+
 # The hinge's transport and, on a Mac whose IOKit has them, the host-control
 # dictionaries serialized, read back and wrapped in a vendor-defined event as
 # the guest library does.
-test-hinge: test-hinge-sweep test-hinge-startup
+test-hinge: test-hinge-sweep test-hinge-startup test-external-display
 	@mkdir -p $(OUT)
 	xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -IHinge \
 		-o $(OUT)/HingeTests Tests/HingeTests.m -framework Foundation
@@ -957,8 +972,20 @@ test-boot-root:
 		-o $(OUT)/BootRootTests Tests/BootRootTests.c
 	@$(OUT)/BootRootTests
 
-.PHONY: test-x1-task-exceptions
-test-x1-task-exceptions:
+.PHONY: test-x1-exception-port test-x1-task-exceptions
+test-x1-exception-port:
+	@mkdir -p $(OUT)/generated/x1-exception-port
+	xcrun --sdk macosx mig -arch arm64 -isysroot $(MACOS_SDK) \
+		-server /dev/null -user /dev/null \
+		-sheader $(OUT)/generated/x1-exception-port/mach_excServer.h \
+		-header $(OUT)/generated/x1-exception-port/mach_exc.h $(MACH_EXC_DEFS)
+	xcrun --sdk macosx clang -arch arm64 -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-I$(OUT)/generated/x1-exception-port -ILaunchHook -o $(OUT)/X1ExceptionPortTests \
+		Tests/X1ExceptionPortTests.c LaunchHook/VPhoneX1Emulation.c LaunchHook/VPhoneX1Lowering.c
+	@$(OUT)/X1ExceptionPortTests
+
+# CI runs this one; it brings the port test along.
+test-x1-task-exceptions: test-x1-exception-port
 	@mkdir -p $(OUT)
 	xcrun --sdk macosx clang -Wall -Wextra -Werror -fsanitize=address,undefined \
 		-o $(OUT)/X1TaskExceptionTests Tests/X1TaskExceptionTests.c

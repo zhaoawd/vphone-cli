@@ -128,14 +128,27 @@ public struct VPhoneVirtualMachineCreator {
         case .none:
             try createIndependent(options, outputs: outputs)
         case let .identifier(identifier):
-            let template = try VPhoneMachineTemplates.template(identifier, in: library)
+            var template = try VPhoneMachineTemplates.template(identifier, in: library)
             let conflicts = options.templateRequest.conflicts(with: template.key)
             guard conflicts.isEmpty else {
                 throw VPhoneMachineTemplateError.conflicts(identifier: template.identifier, options: conflicts)
             }
-            // Named on purpose, so used; but not silently.
-            for reason in VPhoneMachineTemplateKeys.staleReasons(template) {
-                print("warning: template \(template.identifier) is stale: \(reason)")
+            let eval = VPhoneMachineTemplateKeys.evaluate(template)
+            if options.allowsTemplateUpgrade, eval.canUpgrade {
+                do {
+                    template = try VPhoneTemplateUpgrader.upgrade(
+                        template,
+                        in: library,
+                        resources: resources,
+                    ).template
+                } catch {
+                    print("warning: offline template upgrade failed (\(error)); continuing with existing template \(template.identifier)")
+                }
+            } else {
+                // Named on purpose, so used; but not silently.
+                for reason in eval.staleReasons {
+                    print("warning: template \(template.identifier) is stale: \(reason)")
+                }
             }
             try cloneFromTemplate(template, options: options, outputs: outputs)
         case .automatic:
@@ -165,6 +178,7 @@ public struct VPhoneVirtualMachineCreator {
     /// The full pipeline into the machine itself: `vm new`, firmware, restore,
     /// CFW and the first boot check. What `vm create` always did.
     private func createIndependent(_ options: Options, outputs: VPhoneCreatedOutputs) throws {
+        try requireSpace(options)
         print("\n=== vm new ===")
         let spec = VPhoneBundleOperations.NewBundleConfiguration(
             name: options.name,
@@ -182,6 +196,54 @@ public struct VPhoneVirtualMachineCreator {
             print("\n=== First boot check ===")
             try runBootAnalysis(bundleURL: bundle.url, bootstrapLayout: options.bootstrapLayout, verbosity: options.verbosity)
         }
+    }
+
+    /// The device of a creation as far as it is known without the IPSW.
+    private static func device(_ options: Options) -> VPhoneGuestDevice? {
+        VPhoneGuestDevice.named(options.device) ?? options.iphoneSource.flatMap(VPhoneFirmwareCatalog.device(ofSource:))
+    }
+
+    /// Refuses a build the disk cannot hold in any case before anything is
+    /// downloaded, instead of in `cfw install`, an hour later. When only the
+    /// estimate is not met, or when a template may still turn up
+    /// (`mayClone`), it warns and goes on. Returns whether it warned.
+    @discardableResult
+    private func requireSpace(_ options: Options, mayClone: Bool = false, warns: Bool = true) throws -> Bool {
+        guard let phone = options.iphoneSource, let cloud = options.cloudosSource else { return false }
+        let cache = options.ipswCacheDirectory
+        VPhoneIPSWCache.removeAbandonedDownloads(in: cache)
+        let device = Self.device(options)
+        let ota = VPhoneFirmwareCatalog.userlandOTA(source: options.otaSource ?? phone, device: device)
+        let hasOTA = ota != nil || options.otaSource != nil
+        let ipsw = VPhoneFirmwareCatalog.restoredIPSW(source: phone, device: device?.productType)
+        let version = (try? VPhoneIPSWCache.localArchive(ipsw, in: cache))?.version ?? VPhoneFirmwareCatalog.version(ofIPSW: ipsw)
+        let downloads = VPhoneCreationDownloads(
+            iPhoneSource: phone,
+            cloudOSSource: cloud,
+            otaSource: options.otaSource,
+            ota: ota,
+            device: device,
+            cache: cache,
+            isHere: { (try? VPhoneIPSWCache.localArchive($0, in: cache)) != nil },
+        )
+        let preset = try options.patchPresetFile ?? VPhonePatchPresetStore.resolve(options.patchPreset).preset
+        let restoredSystem = preset.patchSets.contains { $0.identifier == FirmwareRestoreImagePatchSet.identifier }
+        func shortage(_ space: VPhoneCreationSpace, _ free: (VPhoneVolumeSpace) -> Int64?) -> VPhoneCreationSpaceError? {
+            space.shortage(machines: library.root, cache: cache, downloads: downloads, restoredSystem: restoredSystem, free: free)
+        }
+
+        if !mayClone,
+           let error = shortage(.minimum(device: device, version: version, ota: ota, hasOTA: hasOTA), \.reclaimableBytes) {
+            throw error
+        }
+        guard warns, let short = shortage(.init(device: device, version: version, ota: ota, hasOTA: hasOTA), \.freeBytes) else {
+            return false
+        }
+        let step = restoredSystem ? "the restore" : "cfw install"
+        print("warning: \(short.warning) " + (mayClone
+                ? "A clone of a template takes far less; a new build can run out of space in \(step)."
+                : "It can run out of space in \(step)."))
+        return true
     }
 
     /// `fw prepare`, `fw patch`, the restore and `cfw install` into the machine
@@ -264,6 +326,7 @@ public struct VPhoneVirtualMachineCreator {
             throw ValidationError("Cannot build this template: \(slimming.problems.joined(separator: "; ")). Pass --trim none.")
         }
         let preset = try options.patchPresetFile ?? VPhonePatchPresetStore.resolve(options.patchPreset).preset
+        var resolver = templateResolver(options)
         // Resolved as vm template find resolves it: from the IPSWs when they
         // are local or cached, else from a template recorded with the same
         // sources. Nothing is downloaded unless no template matches and one
@@ -284,17 +347,23 @@ public struct VPhoneVirtualMachineCreator {
                 diskSizeGB: options.diskSizeGB,
                 slimming: slimming,
             )
-            if let found = try VPhoneMachineTemplates.template(for: key, in: library) {
+            if let found = try resolver.candidate(for: key) {
                 print("[*] Template key \(key.identifier): \(key.summary)")
                 if builds.origin == .template, let source = builds.template {
                     print("[*] Builds from template \(source), recorded with the same IPSW sources; nothing downloaded")
                 }
-                return try requireCurrent(found)
+                if let usable = try resolver.usable(found, holding: nil) {
+                    return usable
+                }
             }
         }
 
         // A build: it needs the IPSWs, so they are downloaded now when they
-        // are not here, and the key is taken from them.
+        // are not here, and the key is taken from them. Only then it is certain
+        // that no template fits, so the space is a reason to refuse now only when
+        // there is none that could.
+        let mayClone = VPhoneMachineTemplates.mayFindTemplate(for: Self.device(options)?.productType, in: library)
+        let warned = try requireSpace(options, mayClone: mayClone)
         let sources = try VPhoneFirmwarePreparer.resolveSources(
             iPhoneSource: phoneSource,
             cloudOSSource: cloudSource,
@@ -311,8 +380,10 @@ public struct VPhoneVirtualMachineCreator {
         )
         print("[*] Template key \(key.identifier): \(key.summary)")
 
-        if let found = try VPhoneMachineTemplates.template(for: key, in: library) {
-            return try requireCurrent(found)
+        if let found = try resolver.candidate(for: key),
+           let usable = try resolver.usable(found, holding: nil)
+        {
+            return usable
         }
         let lock: VPhoneMachineTemplateLock
         do {
@@ -323,11 +394,16 @@ public struct VPhoneVirtualMachineCreator {
         }
         defer { lock.release() }
         outputs.addDirectory(VPhoneMachineTemplates.directory(in: library))
-        // Built by the create that held the lock before this one.
-        if let found = try VPhoneMachineTemplates.template(for: key, in: library) {
-            return try requireCurrent(found)
+        // Built by the create that held the lock before this one, or outdated:
+        // then the new build replaces it once it has succeeded.
+        if let found = try resolver.candidate(for: key),
+           let usable = try resolver.usable(found, holding: lock)
+        {
+            return usable
         }
-        return try buildTemplate(key, options: options, outputs: outputs)
+        let replacingExisting = try VPhoneMachineTemplates.template(for: key, in: library) != nil
+        try requireSpace(options, warns: !warned)
+        return try buildTemplate(key, options: options, outputs: outputs, replacingExisting: replacingExisting)
     }
 
     /// What a template built for these options is slimmed by, part of its
@@ -339,13 +415,21 @@ public struct VPhoneVirtualMachineCreator {
         options.slimming
     }
 
-    private func requireCurrent(_ template: VPhoneMachineTemplate) throws -> VPhoneMachineTemplate {
-        let reasons = VPhoneMachineTemplateKeys.staleReasons(template)
-        guard reasons.isEmpty else {
-            throw VPhoneMachineTemplateError.stale(identifier: template.identifier, reasons: reasons)
-        }
-        print("[+] Using template \(template.identifier), built \(template.record.created.formatted(.iso8601))")
-        return template
+    private func templateResolver(_ options: Options) -> VPhoneMachineTemplateResolver {
+        VPhoneMachineTemplateResolver(
+            library: library,
+            allowsUpgrade: options.allowsTemplateUpgrade,
+            evaluate: { template in
+                let evaluation = VPhoneMachineTemplateKeys.evaluate(template)
+                return .init(
+                    staleReasons: evaluation.staleReasons,
+                    canUpgrade: evaluation.canUpgrade,
+                    isProtected: evaluation.fromNewerBundle || evaluation.unreadable,
+                )
+            },
+            upgradableMatch: { VPhoneMachineTemplateKeys.findUpgradableMatch(for: $0, in: library)?.template },
+            upgrade: { try VPhoneTemplateUpgrader.upgrade($0, in: library, resources: resources).template },
+        )
     }
 
     /// Builds the template for `key` in a staging folder in `.templates` and
@@ -358,9 +442,10 @@ public struct VPhoneVirtualMachineCreator {
         _ key: VPhoneMachineTemplateKey,
         options: Options,
         outputs: VPhoneCreatedOutputs,
+        replacingExisting: Bool = false,
     ) throws -> VPhoneMachineTemplate {
         print("\n=== Template build \(key.identifier) ===")
-        let build = try VPhoneMachineTemplates.beginBuild(key, in: library)
+        let build = try VPhoneMachineTemplates.beginBuild(key, in: library, allowExisting: replacingExisting)
         outputs.add(build.stagingURL)
         do {
             // The template keeps the default hardware; the machine cloned from
@@ -432,7 +517,7 @@ public struct VPhoneVirtualMachineCreator {
             // freeze refuses steps that do not match the key.
             try VPhoneTemplateBuildFinisher.requireRecordedKey(build, key: key)
             try outputs.handBack(build.stagingURL)
-            let template = try VPhoneMachineTemplates.freeze(build)
+            let template = try VPhoneMachineTemplates.freeze(build, replacingExisting: replacingExisting)
             outputs.replace(build.stagingURL, with: template.url)
             print("[+] Template \(template.identifier) frozen at \(template.url.path)")
             return template
@@ -560,6 +645,7 @@ public struct VPhoneVirtualMachineCreator {
                     iOSBase: pipeline.baseProductVersion,
                     cloudOS: pipeline.cloudOSProductVersion,
                     notApplicablePatches: pipeline.notApplicablePatches,
+                    unplacedPatches: pipeline.unplacedPatches,
                 ),
                 forVM: bundleURL,
             )
@@ -578,16 +664,11 @@ public struct VPhoneVirtualMachineCreator {
         let dfuBoot = VPhoneBootCommand(config: configURL, dfu: true)
         let (dfuExe, dfuArgs) = dfuLauncher.plan(dfuBoot.bootArguments)
         trace("spawn \(dfuExe.path) \(dfuArgs.joined(separator: " ")) (guest serial: off)", v)
-        let socketPath = bundleURL.appendingPathComponent("vphone.sock").path
-        let usbSocketPath = VPhoneHypervisorBootPlanner.usbSocketURL(in: bundleURL).path
-        let usbmuxdSocketPath = VPhoneHypervisorBootPlanner.usbmuxdSocketURL(in: bundleURL).path
         let dfu = VPhoneManagedProcess(dfuExe, dfuArgs, cwd: bundleURL, echo: false)
         try dfu.start()
         defer {
             dfu.terminate()
-            _ = unlink(socketPath)
-            _ = unlink(usbSocketPath)
-            _ = unlink(usbmuxdSocketPath)
+            VPhoneHypervisorBootPlanner.removeSockets(in: bundleURL)
         }
 
         let (udid, ecid) = try loadDeviceIdentity(bundleURL: bundleURL)
@@ -777,12 +858,11 @@ public struct VPhoneVirtualMachineCreator {
         let boot = VPhoneBootCommand(config: configURL)
         let (vmExe, vmArgs) = bootLauncher.plan(boot.bootArguments)
         trace("spawn \(vmExe.path) \(vmArgs.joined(separator: " ")) (guest serial: off)", v)
-        let socketPath = bundleURL.appendingPathComponent("vphone.sock").path
         let vm = VPhoneManagedProcess(vmExe, vmArgs, cwd: bundleURL, echo: false)
         try vm.start()
         defer {
             vm.terminate()
-            _ = unlink(socketPath)
+            VPhoneHypervisorBootPlanner.removeSockets(in: bundleURL)
         }
         let deadline = Date().addingTimeInterval(300)
         while Date() < deadline {

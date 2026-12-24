@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* Stub for vphone_hv_pci_vq.c standalone ASan+UBSan link without blkio backend. */
@@ -703,6 +705,218 @@ static void test_usb_cond_timedwait_clamps_far_deadline(void) {
     pthread_mutex_destroy(&ctx.mtx);
 }
 
+/* ---------- Test (i): A guest restored from a snapshot is reset, then enumerated ---------- */
+
+typedef struct {
+    mock_usb_vq_t *mock;
+    vphone_usb_t  *usb;
+    uint32_t       want;
+    uint8_t        types[16];
+} mock_guest_t;
+
+/* Answers `want` VQ0 events in order: RESET_COMPLETE, device descriptor, or STALL. */
+static void *mock_guest_main(void *arg) {
+    static const uint8_t dev_desc[18] = {
+        18, 0x01, 0x00, 0x02, 0, 0, 0, 64, 0xac, 0x05, 0xab, 0x12, 0, 0x27, 0, 0, 0, 1,
+    };
+    mock_guest_t *g = (mock_guest_t *)arg;
+    for (uint32_t i = 0; i < g->want; i++) {
+        mock_wait_vq0_pushed(g->mock, i + 1U);
+        usb_vq0_evt_hdr_t hdr;
+        uint8_t setup[8];
+        memcpy(&hdr, g->mock->vq0[i].buf, sizeof(hdr));
+        memcpy(setup, g->mock->vq0[i].buf + sizeof(hdr), sizeof(setup));
+        g->types[i] = hdr.type;
+        if (hdr.type == VPHONE_USB_EVT_RESET) {
+            mock_vq1_post_cmd(g->mock, VPHONE_USB_CMD_RESET_COMPLETE, 0U, NULL, 0U);
+        } else if (setup[1] == 0x06U && setup[3] == 0x01U) {
+            mock_vq1_post_cmd(g->mock, VPHONE_USB_CMD_RESPONSE, 0U, dev_desc, sizeof(dev_desc));
+        } else {
+            mock_vq1_post_cmd(g->mock, VPHONE_USB_CMD_STALL, 0U, NULL, 0U);
+        }
+        vphone_usb_vq_notify(g->usb, 1U);
+    }
+    return NULL;
+}
+
+static void test_usb_restore_attach_resets_then_enumerates(void) {
+    mock_usb_vq_t mock;
+    mock_usb_vq_init(&mock);
+    vphone_usb_vq_ops_t ops = { .pop_vq = mock_pop_vq, .push_vq = mock_push_vq };
+    vphone_usb_t *usb = vphone_usb_create(NULL, NULL, 0x12345678ULL, &ops, &mock);
+    assert(usb != NULL);
+    for (int i = 0; i < 8; i++) mock_vq0_post(&mock, 128U);
+
+    /* The guest driver had not started when the snapshot was saved: nothing to attach to. */
+    vphone_usb_restore_attach(usb, 0x03U, false);
+    assert(!vphone_usb_int_ensure_enumerated(usb));
+
+    /* The guest had disabled the controller: the config word survives and the bus stays quiet. */
+    vphone_usb_restore_attach(usb, 0x0fU, true);
+    assert(vphone_usb_pci_cfg_read(usb, 0U, 4U) == 1U);
+    assert(!vphone_usb_int_ensure_enumerated(usb));
+    assert(mock.vq0_pushed == 0U);
+
+    /* Running guest, no new DRIVER_OK: bus reset first, then device, language and config descriptors. */
+    vphone_usb_restore_attach(usb, 0x0fU, false);
+    mock_guest_t guest = { .mock = &mock, .usb = usb, .want = 4U };
+    pthread_t th;
+    assert(pthread_create(&th, NULL, mock_guest_main, &guest) == 0);
+    assert(vphone_usb_int_ensure_enumerated(usb));
+    assert(mock.vq0_pushed == guest.want); /* Without the reset the guest thread would wait forever */
+    assert(pthread_join(th, NULL) == 0);
+    assert(guest.types[0] == VPHONE_USB_EVT_RESET);
+    for (uint32_t i = 1U; i < guest.want; i++) assert(guest.types[i] == VPHONE_USB_EVT_TRANSFER);
+
+    vphone_usb_stats_t st;
+    vphone_usb_get_stats(usb, &st);
+    assert(st.connected && st.vid == 0x05acU && st.pid == 0x12abU && st.resets == 1U);
+
+    /* The reset is owed once. */
+    assert(vphone_usb_int_ensure_enumerated(usb));
+    assert(mock.vq0_pushed == guest.want);
+
+    vphone_usb_destroy(usb);
+    mock_usb_vq_destroy(&mock);
+}
+
+/* ---------- Test (j): usbmuxd pair records are saved, read back, replaced and deleted ---------- */
+
+static int pair_client_fd = -1; /* One end of a socket pair, whose peer is this process */
+
+static const char *pair_record_request(vphone_usb_t *usb, const char *type, const char *udid, const char *data) {
+    static char reply[1024];
+    char xml[1024];
+    int n = snprintf(xml, sizeof(xml), "<plist><dict><key>MessageType</key><string>%s</string>", type);
+    if (udid) n += snprintf(xml + n, sizeof(xml) - (size_t)n, "<key>PairRecordID</key><string>%s</string>", udid);
+    if (data) n += snprintf(xml + n, sizeof(xml) - (size_t)n, "<key>PairRecordData</key>\n\t%s", data);
+    snprintf(xml + n, sizeof(xml) - (size_t)n, "<key>DeviceID</key><integer>1</integer></dict></plist>");
+
+    usbmux_client_t *cli = &usb->usbmux_clients[0];
+    memset(cli, 0, sizeof(*cli));
+    cli->active = true;
+    cli->fd = pair_client_fd;
+    vphone_usb_int_usbmux_handle_plist_request(usb, cli, pair_client_fd, 7U, xml);
+
+    usbmuxd_hdr_t hdr;
+    assert(cli->out_len > sizeof(hdr));
+    memcpy(&hdr, cli->out_buf, sizeof(hdr));
+    assert(hdr.tag == 7U && hdr.length == cli->out_len); /* Exactly one reply */
+    size_t len = cli->out_len - sizeof(hdr);
+    assert(len < sizeof(reply));
+    memcpy(reply, cli->out_buf + sizeof(hdr), len);
+    reply[len] = '\0';
+    free(cli->out_buf);
+    memset(cli, 0, sizeof(*cli));
+    cli->fd = -1;
+    return reply;
+}
+
+static void test_usbmux_pair_records(void) {
+    static const char *const OK = "<integer>0</integer>";
+    static const char *const BAD = "<integer>1</integer>";
+    static const char *const MISSING = "<integer>2</integer>";
+    char root[] = "/tmp/vphone-pair.XXXXXX";
+    assert(mkdtemp(root) != NULL);
+    char sock[64], dir[64], file[96], victim[64];
+    snprintf(sock, sizeof(sock), "%s/mux.sock", root);
+    snprintf(dir, sizeof(dir), "%s/PairRecords", root);
+    snprintf(file, sizeof(file), "%s/0000FE01AA.plist", dir);
+    snprintf(victim, sizeof(victim), "%s/victim", root);
+
+    int ends[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, ends) == 0);
+    pair_client_fd = ends[0];
+
+    /* Without a server thread the requests below are the only users of `usb`. */
+    vphone_usb_t *usb = vphone_usb_create(NULL, NULL, 0x12345678ULL, NULL, NULL);
+    assert(usb != NULL && (usb->usbmuxd_sock_path = strdup(sock)) != NULL);
+
+    /* Nothing is created until there is a record to save. */
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01-AA", NULL), MISSING));
+    assert(strstr(pair_record_request(usb, "DeletePairRecord", "0000FE01-AA", NULL), OK));
+    assert(access(dir, F_OK) != 0);
+
+    /* The record comes back under PairRecordData, whichever way the UDID is written. */
+    mode_t mask = umask(0);
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "0000FE01-AA", "<data>\n\tQUJD\n\tREVG\n\t</data>"), OK));
+    umask(mask);
+    struct stat st;
+    /* The folder is as open as the machine's, but a record holds private keys: it is for this user only. */
+    assert(stat(dir, &st) == 0 && (st.st_mode & 07777) == 0777);
+    assert(stat(file, &st) == 0 && (st.st_mode & 07777) == 0600);
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01-AA", NULL),
+                  "<key>PairRecordData</key>\n\t<data>QUJD\n\tREVG\n\t</data>"));
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01AA", NULL), "QUJD"));
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01AAB", NULL), MISSING));
+
+    /* Another process finds it, and saving again replaces it. */
+    vphone_usb_destroy(usb);
+    usb = vphone_usb_create(NULL, NULL, 0x12345678ULL, NULL, NULL);
+    assert(usb != NULL && (usb->usbmuxd_sock_path = strdup(sock)) != NULL);
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01-AA", NULL), "QUJD"));
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "0000FE01AA", "<data>WFla</data>"), OK));
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01-AA", NULL), "<data>WFla</data>"));
+
+    /* Malformed requests are refused and leave the record alone. */
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "0000FE01AA", NULL), BAD));
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "0000FE01AA", "<data></data>"), BAD));
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "0000FE01AA", "<data>QUJD"), BAD));
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "0000FE01AA", "<data>QU<x/>JD</data>"), BAD));
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "0000FE01AA", "<string>QUJD</string>"), BAD));
+    assert(strstr(pair_record_request(usb, "SavePairRecord", NULL, "<data>QUJD</data>"), BAD));
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "", "<data>QUJD</data>"), BAD));
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01-AA", NULL), "<data>WFla</data>"));
+
+    /* A client that is not known to be this user or root gets no record and changes none. */
+    int unknown[2];
+    assert(pipe(unknown) == 0);
+    pair_client_fd = unknown[0];
+    const char *refused = pair_record_request(usb, "ReadPairRecord", "0000FE01-AA", NULL);
+    assert(strstr(refused, BAD) && !strstr(refused, "WFla"));
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "0000FE01AA", "<data>QUJD</data>"), BAD));
+    assert(strstr(pair_record_request(usb, "DeletePairRecord", "0000FE01AA", NULL), BAD));
+    assert(close(unknown[0]) == 0 && close(unknown[1]) == 0);
+    pair_client_fd = ends[0];
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01-AA", NULL), "<data>WFla</data>"));
+
+    /* The UDID names a file, so nothing that could be a path passes. */
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "../victim", "<data>QUJD</data>"), BAD));
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "a.b", NULL), BAD));
+    assert(strstr(pair_record_request(usb, "DeletePairRecord", "-", NULL), BAD));
+
+    assert(strstr(pair_record_request(usb, "DeletePairRecord", "0000FE01-AA", NULL), OK));
+    assert(access(file, F_OK) != 0);
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01AA", NULL), MISSING));
+
+    /* A damaged file and a link to somewhere else count as no record; saving replaces the link itself. */
+    static const char partial[] = "<key>PairRecordData</key><data>QU";
+    static const char whole[] = "<key>PairRecordData</key><data>QUJD</data>";
+    FILE *f = fopen(file, "w");
+    assert(f != NULL && fputs(partial, f) >= 0 && fclose(f) == 0);
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01AA", NULL), MISSING));
+    assert(unlink(file) == 0);
+    f = fopen(victim, "w");
+    assert(f != NULL && fputs(whole, f) >= 0 && fclose(f) == 0);
+    assert(symlink(victim, file) == 0);
+    assert(strstr(pair_record_request(usb, "ReadPairRecord", "0000FE01AA", NULL), MISSING));
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "0000FE01AA", "<data>WFla</data>"), OK));
+    assert(lstat(file, &st) == 0 && S_ISREG(st.st_mode));
+    assert(stat(victim, &st) == 0 && st.st_size == (off_t)strlen(whole));
+
+    /* A record that cannot be written is reported, not silently lost. */
+    assert(unlink(file) == 0 && rmdir(dir) == 0); /* No temporary file left behind */
+    assert(rename(victim, dir) == 0);
+    assert(strstr(pair_record_request(usb, "SavePairRecord", "0000FE01AA", "<data>WFla</data>"), BAD));
+
+    assert(strstr(pair_record_request(usb, "DeletePairRecord", "0000FE01AA", NULL), BAD));
+
+    assert(close(ends[0]) == 0 && close(ends[1]) == 0);
+    pair_client_fd = -1;
+    vphone_usb_destroy(usb);
+    assert(unlink(dir) == 0 && rmdir(root) == 0);
+}
+
 int main(void) {
     test_vq_pop_and_push_safety();
     test_usb_late_pause_complete_does_not_abort_inflight_bulk();
@@ -712,6 +926,8 @@ int main(void) {
     test_usb_mux_close_after_flush_allows_ack_rejects_data();
     test_usb_connect_syn_failure_after_concurrent_establish();
     test_usb_cond_timedwait_clamps_far_deadline();
+    test_usb_restore_attach_resets_then_enumerates();
+    test_usbmux_pair_records();
     printf("UsbTransportTests: all tests passed\n");
     return 0;
 }

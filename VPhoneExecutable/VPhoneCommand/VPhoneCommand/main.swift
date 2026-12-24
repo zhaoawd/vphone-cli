@@ -17,6 +17,11 @@ signal(SIGPIPE, SIG_IGN)
 // stderr follows the steps that led to it instead of coming before them.
 setvbuf(stdout, nil, _IOLBF, 0)
 
+VPhoneWorkFolderGuard.shared.use(
+    executable: VPhoneResources.runningExecutable(),
+    arguments: [VPhoneWorkFolderGuardCommand._commandName],
+)
+
 do {
     let command = try VPhoneCommand.parseAsRoot()
 
@@ -26,6 +31,7 @@ do {
         // to `vphone-hv` and report back whatever it exits with.
         let manifest = try VPhoneVirtualMachineManifest.load(from: boot.config)
         let bundle = VPhoneBundle(url: boot.config.deletingLastPathComponent(), manifest: manifest)
+        try boot.requireDiskSupport(of: bundle)
         if let snapDir = boot.snapshotLoad, !snapDir.isEmpty {
             try VPhoneBundleActivity.requireStopped(bundle)
         } else if !boot.dfu {

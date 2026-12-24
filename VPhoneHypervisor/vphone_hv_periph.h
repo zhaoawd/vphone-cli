@@ -6,8 +6,10 @@
 #define VPHONE_SPI_PL061        37U
 
 /* ---------- VirtIO PCI Peripheral Extensions (vphone_hv_pci.c) ---------- */
-/* Must be called during bus initialization before attaching any VirtIO-blk device. */
-void vphone_pci_set_ram_fd(vphone_pci_bus_t *bus, int ram_fd);
+/* `shared` is a second mapping of all of DRAM, which the bus then owns and its disks read and write
+ * through. Call it before attaching a VirtIO-blk device: false, with `shared` unmapped, once one is
+ * attached. */
+bool vphone_pci_set_ram_shared(vphone_pci_bus_t *bus, uint8_t *shared);
 int  vphone_pci_attach_net_fd(vphone_pci_bus_t *bus, const uint8_t mac[6], int dgram_fd);
 int  vphone_pci_attach_rng(vphone_pci_bus_t *bus);
 int  vphone_pci_attach_input_touch(vphone_pci_bus_t *bus);
@@ -54,6 +56,10 @@ void vphone_pci_input_key(vphone_pci_bus_t *bus, uint16_t keycode, bool down);
 #define VPHONE_PCI_SLOT_FS          13U
 #define VPHONE_PCI_SLOT_POWER       14U
 
+/* nvram.bin as Virtualization.framework makes it: a header, then the util disk. */
+#define VZ_AUX_STORAGE_MAGIC       0x271dad97feb3d5a5ULL
+#define VZ_AUX_STORAGE_DATA_OFFSET 0x4000ULL
+
 /* ---------- Apple Virtual Platform Power Source (vphone_hv_pci_power.c) ---------- */
 typedef struct vphone_pci_power vphone_pci_power_t;
 
@@ -99,6 +105,11 @@ typedef struct {
     void     (*cfg_write)(vphone_pci_dev_t *dev, uint32_t off, uint32_t sz, uint64_t val, void *ctx);
     /* Optional: invoked during vphone_pci_destroy() before slot mutex teardown. */
     void     (*on_destroy)(vphone_pci_dev_t *dev, void *ctx);
+    /* Optional: one byte of device state for the snapshot, read WITH dev->lock held and the device quiesced. */
+    uint8_t  (*snap_save)(vphone_pci_dev_t *dev, void *ctx);
+    /* Optional: the slot was loaded from a snapshot. Invoked WITHOUT dev->lock held, with the interrupt
+     * controller restored and before any vCPU runs. `snap_state` is the snap_save byte (0 if absent). */
+    void     (*on_restored)(vphone_pci_dev_t *dev, uint8_t status, uint8_t snap_state, void *ctx);
 } vphone_pci_custom_virtio_ops_t;
 
 typedef struct {

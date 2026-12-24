@@ -1,6 +1,6 @@
 #if DEBUG
     import AppKit
-    import SwiftUI
+    import VPhoneInterfaceKit
 
     /// Debug-only snapshot mode. Launched with VPHONE_LAUNCHPAD_SNAPSHOT_DIR
     /// set, the app fills every model with mock data, steps through each page
@@ -16,8 +16,15 @@
 
         static let sheetNotification = Notification.Name("VPhoneLaunchpadPreviewSheet")
         /// The pages New Machine and machine settings open on.
-        static var newMachinePage = VPhoneLaunchpadNewMachineView.Page.basic
-        static var machineSettingsPage = VPhoneLaunchpadMachineSettingsView.Page.general
+        static var newMachinePage = VPhoneLaunchpadNewMachineController.Page.basic
+        static var machineSettingsPage = VPhoneLaunchpadMachineSettingsController.Page.general
+        /// What reading a machine's patches does.
+        enum PatchReading {
+            case done, loading
+            case failed(String)
+        }
+
+        static var patchReading = PatchReading.done
         /// The patch choice New Machine opens with.
         static var newMachinePatches = VPhoneLaunchpadPatchSelection()
 
@@ -68,7 +75,7 @@
                 model.leases.applyPreview(orphans: 119)
                 await panel(model, .hostSetup, "04-host-setup-passed", suffix)
                 await standalone("04b-skill-install", suffix, size: NSSize(width: 520, height: 460)) {
-                    VPhoneLaunchpadSkillInstallView()
+                    VPhoneLaunchpadSkillInstallController()
                 }
 
                 model.machines.selection = [path("research-01")]
@@ -81,8 +88,7 @@
                 model.machines.applyPreview(creation: creation)
                 if let machine = model.machines.selected {
                     await standalone("05b-machine-inspector", suffix, size: NSSize(width: 380, height: 1500)) {
-                        VPhoneLaunchpadMachineInspector(machine: machine, onShowProgress: { _ in })
-                            .environment(model)
+                        controller(VPhoneLaunchpadMachineInspectorView(model: model, machine: machine, onShowProgress: { _ in }))
                     }
                 }
 
@@ -125,7 +131,7 @@
                 await sheet(.creation(path("ios27-rc")), "08h-creation-guest-patches", suffix)
                 creation.applyPreview(.restoring)
                 await standalone("08c-creation-log", suffix, size: NSSize(width: 960, height: 700)) {
-                    VPhoneLaunchpadConsoleView(title: "ios27-rc Creation Log", url: creation.logFile)
+                    VPhoneLaunchpadConsoleController(title: "ios27-rc Creation Log", url: creation.logFile)
                 }
                 model.machines.selection = [labMachine]
                 if let machine = model.machines.selected {
@@ -137,47 +143,36 @@
                     machineSettingsPage = .general
                 }
                 await standalone("09b-patch-settings", suffix, size: NSSize(width: 920, height: 680)) {
-                    VPhoneLaunchpadPatchSettingsView(initial: VPhoneLaunchpadPatchSelection()) { _ in }
-                        .environment(model)
+                    VPhoneLaunchpadPatchSettingsController(model: model, initial: VPhoneLaunchpadPatchSelection()) { _ in }
                 }
                 await standalone("09c-patch-settings-machine", suffix, size: NSSize(width: 920, height: 680)) {
-                    VPhoneLaunchpadPatchSettingsView(
+                    VPhoneLaunchpadPatchSettingsController(
+                        model: model,
                         initial: patchCatalog(preset: nil, machine: true)?.selection ?? VPhoneLaunchpadPatchSelection(),
                         machine: labMachine,
                     ) { _ in }
-                        .environment(model)
                 }
                 // Minimal offers the Userspace debugging box; the one turned on.
                 await standalone("09d-patch-settings-minimal", suffix, size: NSSize(width: 920, height: 680)) {
-                    VPhoneLaunchpadPatchSettingsView(
+                    VPhoneLaunchpadPatchSettingsController(
+                        model: model,
                         initial: VPhoneLaunchpadPatchSelection(
                             preset: VPhoneLaunchpadPatchSelection.minimalPreset,
                             allowed: ["filesystem-exp-debugserver", "kernel-cfw-debugger"],
                         ),
                     ) { _ in }
-                        .environment(model)
                 }
                 // New Machine's Patches page under Minimal: its features as
                 // boxes of their own, Userspace debugging on.
                 await standalone("09e-new-machine-patches-minimal", suffix, size: NSSize(width: 640, height: 560)) {
-                    Form {
-                        VPhoneLaunchpadNewMachineAdvancedView(
-                            page: .patches,
-                            usesTemplate: false,
-                            network: .constant("nat"),
-                            patches: .constant(VPhoneLaunchpadPatchSelection(
-                                preset: VPhoneLaunchpadPatchSelection.minimalPreset,
-                                allowed: ["filesystem-exp-debugserver", "kernel-cfw-debugger"],
-                            )),
-                            bootstrap: .constant(VPhoneLaunchpadBootstrapChoice()),
-                            keepArtifacts: .constant(false),
-                            patchCatalog: patchCatalog(preset: VPhoneLaunchpadPatchSelection.minimalPreset),
-                            patchCatalogError: nil,
-                            reloadPatches: {},
-                        )
-                    }
-                    .formStyle(.grouped)
-                    .environment(model)
+                    let form = VPhoneLaunchpadNewMachineForm(model: model)
+                    form.usesTemplate = false
+                    form.patches = VPhoneLaunchpadPatchSelection(
+                        preset: VPhoneLaunchpadPatchSelection.minimalPreset,
+                        allowed: ["filesystem-exp-debugserver", "kernel-cfw-debugger"],
+                    )
+                    form.patchCatalog = patchCatalog(preset: VPhoneLaunchpadPatchSelection.minimalPreset)
+                    return controller(VPhoneLaunchpadNewMachineAdvancedView(page: .patches, form: form))
                 }
                 await sheet(.clone(labMachine), "10-clone", suffix)
                 await sheet(.snapshots(labMachine), "10a-snapshots", suffix)
@@ -186,7 +181,7 @@
                 await sheet(.snapshots(labMachine), "10c-snapshots-empty", suffix)
                 snapshots = sampleSnapshots
                 await standalone("10d-take-snapshot", suffix, size: NSSize(width: 420, height: 330)) {
-                    VPhoneLaunchpadTakeSnapshotSheet(machine: labMachine, taken: Set(sampleSnapshots.map(\.name))) { _, _ in }
+                    VPhoneLaunchpadTakeSnapshotSheetController(machine: labMachine, taken: Set(sampleSnapshots.map(\.name))) { _, _ in }
                 }
                 await sheet(.console(path("research-01")), "12-console", suffix)
                 ipswSelection = ipswScan.ipsws[1].id
@@ -206,8 +201,53 @@
                 await shot("16-template-notice", suffix)
                 model.machines.templateNotice = nil
                 try? await Task.sleep(for: .milliseconds(800))
+                await usbConnection(model, suffix)
             }
             NSApp.terminate(nil)
+        }
+
+        /// Connecting a machine to this Mac: the client's install, each state
+        /// in the inspector, and the client in Host Setup.
+        private static func usbConnection(_ model: VPhoneLaunchpadModel, _ suffix: String) async {
+            let machine = path("research-01")
+            await sheet(.usbClient(machine), "17-usb-client", suffix)
+            model.usb.applyPreview(installation: .init(step: .download, received: 2_100_000))
+            await sheet(.usbClient(machine), "17a-usb-client-downloading", suffix)
+            model.usb.applyPreview(installation: .init(step: .check))
+            await sheet(.usbClient(machine), "17b-usb-client-checking", suffix)
+            let failures: [(String, VPhoneLaunchpadUSBClientInstaller.Step, VPhoneLaunchpadUSBClientProblem)] = [
+                ("17c-usb-client-offline", .download, .offline(URLError(.notConnectedToInternet).localizedDescription)),
+                ("17d-usb-client-wrong-digest", .download, .wrongDigest(
+                    expected: VPhoneLaunchpadUSBClientRelease.current.sha256,
+                    received: releases[0].sha256,
+                )),
+                ("17e-usb-client-untrusted", .check, .untrusted("code failed to satisfy specified code requirement(s)")),
+                ("17f-usb-client-newer-system", .check, .needsNewerSystem("28.0")),
+            ]
+            for (name, step, problem) in failures {
+                model.usb.applyPreview(installation: .init(step: step, error: problem.presented))
+                await sheet(.usbClient(machine), name, suffix)
+            }
+            let states: [(String, VPhoneLaunchpadUSBConnections.State)] = [
+                ("18-usb-not-connected", .disconnected), ("18a-usb-connecting", .connecting),
+                ("18b-usb-connected", .connected), ("18c-usb-needs-newer-bundle", .unsupported),
+            ]
+            for (name, state) in states {
+                model.usb.applyPreview([machine: state])
+                await standalone(name, suffix, size: NSSize(width: 360, height: 420)) {
+                    controller(VPhoneLaunchpadMachineInspectorView(model: model, machine: machines[0]) { _ in })
+                }
+            }
+            model.machines.actionError = VPhoneLaunchpadError(
+                String(localized: "Unable to Connect \(machine.name) over USB"),
+                detail: String(localized: "macOS did not recognize the machine in time. Try again."),
+            )
+            await shot("18d-usb-connect-failed", suffix)
+            model.machines.actionError = nil
+            try? await Task.sleep(for: .milliseconds(800))
+            model.usb.applyPreview(hasOwnClient: true)
+            await panel(model, .hostSetup, "19-host-setup-usb-client", suffix)
+            model.usb.applyPreview()
         }
 
         private static var mainWindow: NSWindow? {
@@ -226,7 +266,7 @@
             try? await Task.sleep(for: .milliseconds(800))
         }
 
-        private static func sheet(_ sheet: VPhoneLaunchpadMachinesView.Sheet, _ name: String, _ suffix: String) async {
+        private static func sheet(_ sheet: VPhoneLaunchpadMachinesController.Sheet, _ name: String, _ suffix: String) async {
             NotificationCenter.default.post(name: sheetNotification, object: sheet)
             await shot(name, suffix)
             NotificationCenter.default.post(name: sheetNotification, object: nil)
@@ -239,7 +279,7 @@
             _ name: String,
             _ suffix: String,
             size: NSSize,
-            @ViewBuilder content: () -> some View,
+            content: () -> NSViewController,
         ) async {
             let window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: size),
@@ -249,7 +289,8 @@
             )
             window.isReleasedWhenClosed = false
             window.appearance = NSApp.appearance
-            window.contentView = NSHostingView(rootView: content())
+            window.contentViewController = content()
+            window.setContentSize(size)
             window.orderFront(nil)
             try? await Task.sleep(for: .milliseconds(1500))
             if let directory = outputDirectory, let view = window.contentView,
@@ -260,6 +301,14 @@
                     .write(to: directory.appendingPathComponent("\(name)-\(suffix).png"))
             }
             window.close()
+        }
+
+        /// A view that has no controller of its own, filling a window.
+        private static func controller(_ content: NSView) -> NSViewController {
+            let controller = NSViewController()
+            controller.view = NSView()
+            controller.view.embed(content)
+            return controller
         }
 
         private static func shot(_ name: String, _ suffix: String) async {
@@ -281,10 +330,13 @@
 
         // MARK: - Mock data
 
+        /// This Launchpad's own series, so it can run every one of them.
+        private static let series = VPhoneLaunchpadNames.bundleSeries.map { "\($0.major).\($0.minor)" } ?? "0.0"
+
         static let releases: [VPhoneLaunchpadRelease] = [
-            release("2.0.2", "2026-09-25T09:10:00Z", "4be1f0c29a7d6e3b58c0a1d2e9f47b6c3d5a8e1f02b9c7d4e6a3f5b8c1d0e2a9", 16_170_112),
-            release("2.0.1", "2026-09-25T03:53:35Z", "98daa4d0b00a6188f87c698e73018d497ca34396f31f95e9e872dd93e488322f", 16_162_877),
-            release("2.0.0", "2026-09-24T19:56:17Z", "d57fd532e308dcc6901ec0d58e3a226da5e1a5ec022c2b2b3572894954f167b3", 16_160_944),
+            release("\(series).2", "2026-09-25T09:10:00Z", "4be1f0c29a7d6e3b58c0a1d2e9f47b6c3d5a8e1f02b9c7d4e6a3f5b8c1d0e2a9", 16_170_112),
+            release("\(series).1", "2026-09-25T03:53:35Z", "98daa4d0b00a6188f87c698e73018d497ca34396f31f95e9e872dd93e488322f", 16_162_877),
+            release("\(series).0", "2026-09-24T19:56:17Z", "d57fd532e308dcc6901ec0d58e3a226da5e1a5ec022c2b2b3572894954f167b3", 16_160_944),
         ]
 
         private static func release(_ version: String, _ date: String, _ sha256: String, _ size: Int64) -> VPhoneLaunchpadRelease {
@@ -424,15 +476,15 @@
 
         /// Stands in for `fw patches --json`. `preset` moves the Frida patches in
         /// and out of the preset, as the real report does. For a machine it adds
-        /// what a bundle reports about one: two boxes turned off since the guest
-        /// was built, one in the guest and one in the boot chain, both pending.
+        /// what a bundle reports about one: three boxes turned off since the guest
+        /// was built, in the guest, the kernel and the boot chain, all pending.
         static func patchCatalog(preset: String?, machine: Bool = false) -> VPhoneLaunchpadPatchCatalog? {
             let active = preset ?? "standard"
             let frida = active == "experimental"
             // Minimal leaves the kernel stock and offers userspace debugging.
             let minimal = active == "minimal"
-            let blocked = machine ? #"["kernel-cfw-debugger","dyld-cfw-camera"]"# : "[]"
-            let records = machine ? #""installed":true,"receiptRecorded":true,"pendingPatches":2,"# : ""
+            let blocked = machine ? #"["kernel-cfw-debugger","dyld-cfw-camera","ibss-cfw-serial_label"]"# : "[]"
+            let records = machine ? #""installed":true,"receiptRecorded":true,"pendingPatches":3,"# : ""
             func pending(_ part: String, _ value: Bool = false) -> String {
                 guard machine else { return "" }
                 // delivery is reported only for a pending patch, by part.
@@ -448,9 +500,9 @@
             let json = """
             {"activePreset":"\(active)","blockedPatches":\(blocked),"allowedPatches":[],\(records)
              "presets":[
-               {"identifier":"standard","title":"Standard","summary":"The patches every vphone VM needs to boot custom firmware, with a working display and camera.","patchSets":[]},
-               {"identifier":"experimental","title":"Experimental","summary":"Every patch this bundle declares, including the Frida Stalker relaxations.","patchSets":[]},
-               {"identifier":"minimal","title":"Minimal","summary":"A stock boot chain, kernel and TXM.","patchSets":[]}
+               {"identifier":"standard","title":"Standard","summary":"The patches every vphone VM needs to boot custom firmware, with a working display and camera.","patchSets":["com.vphone.patchset.bootchain","com.vphone.patchset.kernel.base","com.vphone.patchset.guest.system"]},
+               {"identifier":"experimental","title":"Experimental","summary":"Every patch this bundle declares, including the Frida Stalker relaxations.","patchSets":["com.vphone.patchset.bootchain","com.vphone.patchset.kernel.base","com.vphone.patchset.kernel.frida","com.vphone.patchset.guest.system"]},
+               {"identifier":"minimal","title":"Minimal","summary":"A stock boot chain, kernel and TXM.","patchSets":["com.vphone.patchset.bootchain","com.vphone.patchset.kernel.base","com.vphone.patchset.restore.image","com.vphone.patchset.guest.system"]}
              ],
              "features":[
                {"identifier":"userspace-debugging","title":"Userspace debugging","summary":"Binary patches to the kernel and TXM, and a re-signed debugserver, so it attaches to any process in the guest, Apple's daemons and platform binaries included. Developer Mode alone debugs only apps that allow it.","patches":["filesystem-exp-debugserver","kernel-cfw-debugger"],"available":\(minimal)},
@@ -458,7 +510,7 @@
              ],
              "patches":[
                {"identifier":"avpbooter-boot-dgst_bypass","title":"AVPBooter digest bypass","summary":"Accepts the resealed boot images instead of the stock digests.","patchSet":"com.vphone.patchset.bootchain","patchSetName":"Boot Chain","target":"AVPBooter","applicability":"any","bootEssential":true,"inPreset":true,"enabled":true\(pending("AVPBooter"))},
-               {"identifier":"ibss-cfw-serial_label","title":"iBSS serial label","summary":"Tags iBSS serial output so the boot log names its stage.","patchSet":"com.vphone.patchset.bootchain","patchSetName":"Boot Chain","target":"iBSS","applicability":"any","bootEssential":false,"inPreset":true,"enabled":true\(pending("iBSS"))},
+               {"identifier":"ibss-cfw-serial_label","title":"iBSS serial label","summary":"Tags iBSS serial output so the boot log names its stage.","patchSet":"com.vphone.patchset.bootchain","patchSetName":"Boot Chain","target":"iBSS","applicability":"any","bootEssential":false,"inPreset":true,"enabled":\(!machine)\(pending("iBSS", true))},
                {"identifier":"kernel-cfw-debugger","title":"Kernel debugger gate","summary":"Lets a debugger attach to any process in the guest.","patchSet":"com.vphone.patchset.kernel.base","patchSetName":"Kernel Base","target":"kernelcache","applicability":"any","bootEssential":false,"inPreset":\(!minimal),"enabled":\(!minimal)\(pending("kernelcache", true))},
                {"identifier":"filesystem-exp-debugserver","title":"debugserver","summary":"Re-signs the guest's debugserver before the reseal.","patchSet":"com.vphone.patchset.restore.image","patchSetName":"Restore Image","target":"Filesystem","applicability":"any","bootEssential":false,"inPreset":false,"enabled":false\(pending("Filesystem"))},
                {"identifier":"filesystem-exp-trusted_darwinos","title":"Trusted darwinOS environment","summary":"Restores the guest in the trusted darwinOS environment and adds cryptexctl.","patchSet":"com.vphone.patchset.restore.image","patchSetName":"Restore Image","target":"Filesystem","applicability":"any","bootEssential":false,"inPreset":false,"enabled":false\(pending("Filesystem"))},

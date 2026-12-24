@@ -10,15 +10,13 @@
 vphone-cli vm rename myphone <new-name>
 ```
 
-ゲストは仮想マシンの名前をデバイス名として表示します。Xcode のデバイス一覧や `xcrun devicectl list devices` でも同じ名前になります。
+ゲストは仮想マシンの名前をデバイス名として表示します。ゲストを [Mac に接続](xcode-and-finder.md)している間は、Finder、Xcode、`xcrun devicectl list devices` にも同じ名前が表示されます。
 
 - ゲストの中や、Finder、Xcode、`idevicename` からはデバイス名を変更できません。そこで名前を変更すると成功したと表示されますが、何も変わりません。
 - `vm rename` の後、Finder と `ideviceinfo` ではマシンが起動するとすぐに新しい名前が表示されます。Xcode と `devicectl` はデバイスが現れたときに名前を読み取るため、次の起動までは古い名前が表示されることがあります。
 - 仮想マシン名が UTF-8 で 255 バイトを超える場合や制御文字を含む場合は、その名前は使われず、ゲストは自身の名前を表示します。
 
 `vphone-hv` は、起動のたびに数秒後に vphoned に接続した時点で名前をゲストに渡し、ゲストは次の起動時にも使えるようにその名前を保持します。ゲスト自身の名前は環境設定に残り、変更されません。
-
-この機能を持つバンドルに移行した既存のマシンは、環境の更新とともにゲストライブラリを受け取り、その次の起動から使用します。
 
 実装については [`Research/Guest/device_name_pinning.md`](../../../Research/Guest/device_name_pinning.md) をご覧ください。
 

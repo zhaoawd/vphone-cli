@@ -1,6 +1,7 @@
 #pragma once
 
 #include <CoreGraphics/CGImage.h>
+#include <IOSurface/IOSurfaceRef.h>
 #include <Hypervisor/Hypervisor.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -108,6 +109,9 @@ void     vphone_pg_set_metal_layer(vphone_pg_bridge_t *pg, void *ca_metal_layer_
 void     vphone_pg_set_ui_visible(vphone_pg_bridge_t *pg, bool visible);
 void     vphone_pg_present_existing_frame(vphone_pg_bridge_t *pg);
 CGImageRef vphone_pg_copy_cgimage(vphone_pg_bridge_t *pg);
+IOSurfaceRef vphone_pg_copy_iosurface(vphone_pg_bridge_t *pg);
+vphone_pg_bridge_t *vphone_pg_retain(vphone_pg_bridge_t *pg);
+void vphone_pg_release(vphone_pg_bridge_t *pg);
 void     vphone_pg_get_display_size(const vphone_pg_bridge_t *pg, uint32_t *out_w, uint32_t *out_h);
 void     vphone_pg_get_stats(const vphone_pg_bridge_t *pg, uint64_t *gfx_r, uint64_t *gfx_w,
                              uint64_t *iosfc_r, uint64_t *iosfc_w, uint64_t *spi48, uint64_t *spi49);
@@ -119,9 +123,6 @@ typedef struct vphone_smp vphone_smp_t;
 vphone_sep_t *vphone_sep_create(uint8_t *ap_ram, uint64_t dram_base, uint64_t dram_size,
                                 const char *opensep_path, const char *sepfw_im4p_path,
                                 const char *storage_path, vphone_spi_fn spi_cb, void *spi_ctx);
-vphone_sep_t *vphone_sep_create_ex(uint8_t *ap_ram, int ap_ram_fd, uint64_t dram_base, uint64_t dram_size,
-                                   const char *opensep_path, const char *sepfw_im4p_path,
-                                   const char *storage_path, vphone_spi_fn spi_cb, void *spi_ctx);
 int      vphone_sep_start(vphone_sep_t *sep);
 int      vphone_sep_bootstrap_sepos(vphone_sep_t *sep, uint64_t staging_pa);
 int      vphone_sep_pause(vphone_sep_t *sep);
@@ -180,20 +181,31 @@ bool     vphone_fw_parse_macho(const uint8_t *raw, size_t len, vphone_macho_layo
 void     vphone_fw_find_hooks(const uint8_t *kc_rx, size_t kc_rx_sz, uint64_t kc_rx_va,
                               const uint8_t *sptm_rx, size_t sptm_rx_sz, uint64_t sptm_ro_pa,
                               uint64_t dram_base, vphone_dyn_hooks_t *out);
+/* Offset of q0 in the state the kernel saves for a trapped program, from the stores in its exception entry; 0 when
+ * they are not in `kc_rx` or do not agree. */
+uint32_t vphone_fw_find_saved_q0(const uint8_t *kc_rx, size_t kc_rx_sz);
 
 vphone_dt_node_t *vphone_dt_parse(const uint8_t *buf, size_t len);
 void              vphone_dt_free(vphone_dt_node_t *root);
 vphone_dt_node_t *vphone_dt_find(vphone_dt_node_t *node, const char *name);
 void              vphone_dt_set_prop(vphone_dt_node_t *node, const char *name, const void *val, uint32_t len);
 uint32_t          vphone_dt_prop_len(const vphone_dt_node_t *node, const char *name);
+const uint8_t    *vphone_dt_prop(const vphone_dt_node_t *node, const char *name, uint32_t *len);
 void              vphone_dt_set_range(vphone_dt_node_t *node, const char *name, uint64_t a, uint64_t b);
 void              vphone_dt_remove_child(vphone_dt_node_t *parent, const char *name);
 void              vphone_dt_remove_prop(vphone_dt_node_t *node, const char *name);
 void              vphone_dt_trim_cpus(vphone_dt_node_t *root, uint32_t max_cpus);
 void              vphone_dt_relocate_gic(vphone_dt_node_t *root, uint64_t gicd_base, uint64_t gicr_base);
 void              vphone_dt_sanitize_templates(vphone_dt_node_t *node);
-void              vphone_dt_populate_nvram(vphone_dt_node_t *chosen);
 size_t            vphone_dt_serialize(const vphone_dt_node_t *root, uint8_t *out);
+
+/* ---------- Guest NVRAM (vphone_hv_nvram.c) ---------- */
+#define VPHONE_NVRAM_BANK_MAX 0x80000U
+
+/* Give the kernel the NVRAM of a normal boot in /chosen: the newest bank in the file
+ * at `path`, or a new one. True if the guest can save it, which needs that file as
+ * the util disk. */
+bool vphone_nvram_prepare_boot(vphone_dt_node_t *root, const char *path);
 
 /* ---------- Track 3B: O(1) Dirty-VA Incremental Shadow TTBR0 (vphone_hv_shadow.c) ---------- */
 #define VPHONE_SHADOW_ARENA_SZ  (256ULL * 1024 * 1024)
@@ -211,8 +223,22 @@ vphone_shadow_t *vphone_shadow_create(uint8_t *guest_ram, uint64_t dram_base, ui
                                       uint64_t shadow_ipa_base);
 void     vphone_shadow_destroy(vphone_shadow_t *sh);
 void     vphone_shadow_set_bank_switch_cb(vphone_shadow_t *sh, void (*cb)(void));
+void     vphone_shadow_set_change_cb(vphone_shadow_t *sh, void (*cb)(uint64_t va, uint32_t npages));
 uint64_t vphone_shadow_sync_full(vphone_shadow_t *sh, uint64_t guest_l1_pa,
                                  uint64_t sprr_el0, uint64_t sprr_el1, bool *out_tlbi);
+#ifndef __OBJC__
+uint64_t vphone_shadow_sync_full_coherent_atomic(
+    vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t sprr0, uint64_t sprr1,
+    const _Atomic uint_fast64_t *ep_ptr, const _Atomic uint_fast64_t *nf_ptr,
+    const _Atomic uint_fast64_t *rd_ptr, const _Atomic uint_fast64_t *rp_ptr,
+    const _Atomic uint_fast64_t *sd_ptr, const _Atomic uint_fast64_t *sp_ptr,
+    uint64_t *out_ep, uint64_t *out_nf, uint64_t *out_rv, uint64_t *out_sv, bool *out_tlbi);
+bool vphone_shadow_resync_root_variants_atomic(
+    vphone_shadow_t *sh, uint64_t guest_l1_pa,
+    const _Atomic uint_fast64_t *ep_ptr, const _Atomic uint_fast64_t *nf_ptr,
+    const _Atomic uint_fast64_t *rd_ptr, const _Atomic uint_fast64_t *rp_ptr,
+    const _Atomic uint_fast64_t *sd_ptr, const _Atomic uint_fast64_t *sp_ptr, bool *out_tlbi);
+#endif
 uint64_t vphone_shadow_sync_full_coherent(vphone_shadow_t *sh, uint64_t guest_l1_pa,
                                           uint64_t sprr_el0, uint64_t sprr_el1,
                                           uint64_t root_ep, uint64_t nf_seq,
@@ -226,21 +252,23 @@ bool     vphone_shadow_is_known_root(uint64_t guest_l1_pa);
 uint64_t vphone_shadow_get_l2_owner(uint64_t g_l2_pa);
 void     vphone_shadow_clear_l2_owner(uint64_t g_l2_pa);
 void     vphone_shadow_mark_shared_l2(uint64_t g_l2_pa);
+bool     vphone_shadow_is_shared_l2(uint64_t g_l2_pa);
 void     vphone_shadow_bump_shared_l2_gen(void);
 void     vphone_shadow_bump_l3_dirty_gen(void);
 bool     vphone_shadow_resync_root_variants(vphone_shadow_t *sh, uint64_t guest_l1_pa, bool *out_tlbi);
 bool     vphone_shadow_sync_va(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t va,
                                uint64_t sprr_el0, uint64_t sprr_el1, bool *out_tlbi);
 bool     vphone_shadow_sync_range(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t start_va,
-                                  uint32_t npages, uint64_t sprr_el0, uint64_t sprr_el1, bool *out_tlbi);
+                                  uint32_t npages, uint64_t sprr_el0, uint64_t sprr_el1,
+                                  bool *out_tlbi, bool *out_tables);
 bool     vphone_shadow_apply_published_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
                                              uint64_t start_va, uint32_t npages,
                                              uint64_t prev_rv, uint64_t new_rv,
-                                             bool *out_tlbi, uint64_t *out_agen);
+                                             bool *out_tlbi, bool *out_tables, uint64_t *out_agen);
 bool     vphone_shadow_apply_shared_range(vphone_shadow_t *sh, uint64_t guest_l1_pa,
                                           uint64_t start_va, uint32_t npages,
                                           uint64_t prev_sv, uint64_t new_sv,
-                                          bool *out_tlbi, uint64_t *out_agen);
+                                          bool *out_tlbi, bool *out_tables, uint64_t *out_agen);
 bool     vphone_shadow_copy_code(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t va, uint64_t pa);
 bool     vphone_shadow_copy_x1_code(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t va, uint64_t pa,
                                     uint32_t fault_word_idx, bool also_sprr_scxtnum0);

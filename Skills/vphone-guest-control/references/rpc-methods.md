@@ -7,7 +7,7 @@ and puts the guest's own error (for example `guest not connected` or
 `Unknown method: …`) on stderr; when vphoned itself refused, the last stderr
 line is its error object as JSON (`vphone.sock` carries it as `guest_error`).
 `--screen` also returns the small screen image. Full catalog:
-`Research/vphoned_http_api.md` ("Method catalog").
+`Research/vphoned_http_api/method-catalog.md`.
 
 ## How to read methods.list
 
@@ -102,12 +102,17 @@ Names only; params come from `methods.list`. Prefer `ui.*` to coordinates.
 
 ## Installing an app
 
-Two routes with different meaning. Not `devicectl`: `xcrun devicectl device
-install app` times out against vphone guests.
+Two routes with different meaning. Not `devicectl`: it does not see a guest
+unless a USB/IP client has it attached to the Mac
+(`Documents/en/machines/xcode-and-finder.md`).
 
 - **Through installd** (what Xcode does; exercises the install gate):
   `USBMUXD_SOCKET_ADDRESS=UNIX:<machine folder>/vphone-usbmuxd.sock ideviceinstaller -u <UDID> install App.ipa`.
   The guest is not on the Mac's own usbmuxd. UDID: `vm list`.
+  The first use shows "Trust This Computer?" on the guest and fails until it is
+  accepted; the pairing then survives restarts, but clones, templates and
+  exports leave it out. On "Invalid HostID" the guest has forgotten it: run
+  `idevicepair pair` with the same address.
 - **Through vphoned:** `apps.install '{"path":"/private/var/tmp/App.ipa"}'`,
   optional `registration:"System"` and `cert_path`. `path` is a **guest** path
   and vphoned **deletes the file after installing**. It re-signs the bundle,
@@ -126,7 +131,7 @@ so a binary over about 700 KiB does not fit. For any size use
 `script.eval {source, timeout_ms?}` runs JavaScript with vphoned's identity in
 a separate session process. Use it only when no method covers the need;
 `script.info` says whether this guest has it. Details:
-`Research/vphoned_http_api.md` ("Scripting sessions").
+`Research/vphoned_http_api/scripting-sessions.md`.
 
 ## Raw HTTP and WebSocket
 

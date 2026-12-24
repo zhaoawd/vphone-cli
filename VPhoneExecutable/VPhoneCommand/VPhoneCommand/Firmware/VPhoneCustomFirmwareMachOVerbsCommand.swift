@@ -47,14 +47,16 @@ struct VPhoneCustomFirmwarePatchArm64eX1Command: ParsableCommand {
         commandName: "patch-arm64e-x1",
         abstract: "Lower X1 instructions in a supported standalone executable",
         discussion: """
-        Supports dyld, launchd, fsck, mount and CIBarcode by file name, and the \
-        accessibility bundles' executables with --patch-id. Other standalone userland \
-        instructions are handled on demand. Re-attests modified code pages.
+        Supports dyld, launchd, fsck, mount, CIBarcode, SpringBoardHomePopAccessibility \
+        and the standalone debug libraries, accessibility plug-ins and forking \
+        programs declared in the Guest System patch set. These optional images \
+        require a complete conversion. Use --patch-id for other accessibility bundles. \
+        Re-attests modified code pages.
         """,
     )
     /// For targets a file name cannot identify: the installer stages each
     /// accessibility bundle's executable under its own name.
-    @Option(name: .customLong("patch-id"), help: "Record identifier; only \(FirmwareGuestSystemPatchSet.arm64eX1AccessibilityBundles)")
+    @Option(name: .customLong("patch-id"), help: "Standalone X1 image or accessibility bundle record identifier")
     var patchID: String?
     @Argument(transform: URL.init(fileURLWithPath:)) var binary: URL
     func run() throws {
@@ -68,7 +70,7 @@ struct VPhoneCustomFirmwarePatchArm64eX1Command: ParsableCommand {
                 || patchID == FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining
                 || FirmwareGuestSystemPatchSet.arm64eX1OptionalImages.contains(where: { $0.identifier == patchID })
                 || patchID == FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility else {
-                throw ValidationError("--patch-id supports only \(FirmwareGuestSystemPatchSet.arm64eX1AccessibilityBundles)")
+                throw ValidationError("Unsupported standalone X1 patch identifier: \(patchID)")
             }
             try CustomFirmwareArm64eX1.patch(
                 fileAt: binary,
@@ -89,7 +91,10 @@ struct VPhoneCustomFirmwarePatchArm64eX1Command: ParsableCommand {
         case "CIBarcode": identifier = FirmwareGuestSystemPatchSet.arm64eX1CIBarcode
         default:
             guard let optionalImage else {
-                throw ValidationError("X1 static lowering requires a bootstrap image or a declared standalone image")
+                throw ValidationError(
+                    "X1 static lowering supports only dyld, launchd, fsck, mount, CIBarcode, "
+                        + "SpringBoardHomePopAccessibility and the images declared in the Guest System patch set",
+                )
             }
             identifier = optionalImage.identifier
         }

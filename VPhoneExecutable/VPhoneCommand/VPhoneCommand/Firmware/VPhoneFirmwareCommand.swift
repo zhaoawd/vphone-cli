@@ -311,6 +311,7 @@ struct VPhoneFirmwarePrepareCommand: ParsableCommand {
         }
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
         let bundle = try lib.library.bundle(named: name)
+        try bundle.requireLocalDisk(for: "preparing firmware")
         defer {
             try? VPhoneHostFilePermissions.makeAccessible(at: bundle.url)
         }
@@ -360,11 +361,12 @@ struct VPhoneFirmwarePatchCommand: ParsableCommand {
     func run() throws {
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
         let bundle = try lib.library.bundle(named: name)
+        try bundle.requireLocalDisk(for: "patching firmware")
         if geteuid() == 0 {
             let workspace = try FirmwarePatchWorkspace(machine: bundle.url, workParent: workParent)
             defer {
                 do { try workspace.remove() }
-                catch { fputs("warning: firmware work files remain at \(workspace.root.path): \(error)\n", stderr) }
+                catch { fputs("warning: firmware work files remain at \(workspace.root.path)\(VPhoneWorkFolderGuard.shared.note): \(error)\n", stderr) }
             }
             try patch(directory: workspace.machine, name: name)
             try workspace.publish()
@@ -409,11 +411,14 @@ struct VPhoneFirmwarePatchCommand: ParsableCommand {
         // A research board kernelcache is mixed as the user (`fw kernelcache`,
         // or here); root only takes the mix from the cache.
         if geteuid() == 0, !selection.blockedPatches.contains(FirmwareResearchBoardPatchSet.kernelMix),
-           let input = try FirmwarePipeline(vmDirectory: directory, variant: .jb).researchBoardKernelcache()
+           case let pipeline = FirmwarePipeline(vmDirectory: directory, variant: .jb),
+           // There is nothing to patch without the restore tree: say that first.
+           case _ = try pipeline.findRestoreDirectory(),
+           let input = try pipeline.researchBoardKernelcache()
         {
             let state = try KernelCacheMixer(recipes: .locate()).state(for: input)
             if state != .mixed {
-                throw ValidationError(KernelCacheMixer.linkInstructions.replacingOccurrences(of: "<vm>", with: name))
+                throw ValidationError(KernelCacheMixer.linkInstructions.replacingOccurrences(of: "<vm>", with: name + lib.commandSuffix))
             }
         }
 
@@ -439,6 +444,7 @@ struct VPhoneFirmwarePatchCommand: ParsableCommand {
                     iOSBase: pipeline.baseProductVersion,
                     cloudOS: pipeline.cloudOSProductVersion,
                     notApplicablePatches: pipeline.notApplicablePatches,
+                    unplacedPatches: pipeline.unplacedPatches,
                 ),
                 forVM: directory,
             )
@@ -540,13 +546,18 @@ struct VPhoneFirmwareSetPatchesCommand: ParsableCommand {
           AVPBooter                     nothing: every machine boots the
                                         bundle's OpenAVB, which is not patched.
           kernelcache                   `cfw update-kernel` (root), which keeps the
-                                        guest's data (no restore). On a VM whose
-                                        system was customised before its
-                                        restore (`minimal`), only a restore.
+                                        guest's data (no restore).
+          TXM, SPTM, DeviceTree         `cfw update-preboot`, which keeps the
+                                        guest's data (no restore).
           Guest (system, dyld cache,    `cfw update-environment` (root), which
           Preboot device tree)          applies this choice both on and off.
-          LLB, TXM, DeviceTree          only a restore, which erases the guest's data.
-          iBSS, iBEC                    used only while restoring.
+          iBSS, iBEC, LLB,              used only while restoring.
+          RestoreRamDisk
+          SEP, Filesystem, Manifest     only a restore, which erases the guest's data.
+
+        On a VM whose system was customised before its restore (`minimal`,
+        `watchos`), the kernelcache, TXM, SPTM and DeviceTree change only with a
+        restore as well.
 
         `fw patches <vm>` shows the same comparison at any time.
         """,
@@ -573,6 +584,7 @@ struct VPhoneFirmwareSetPatchesCommand: ParsableCommand {
     func run() throws {
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
         let bundle = try lib.library.bundle(named: name)
+        try bundle.requireLocalDisk(for: "changing its patches")
 
         var selection = VPhonePatchPresetStore.selection(forVM: bundle.url)
         let (resolved, presetFile) = try VPhonePatchPresetStore.resolve(preset ?? selection.presetIdentifier, forVM: bundle.url)
@@ -763,7 +775,10 @@ extension VPhoneLibraryOption {
     /// ` --library-root <root>` when one was given, for a command printed back
     /// to the user, so it finds the same VM.
     var commandSuffix: String {
-        guard let libraryRoot else { return "" }
+        libraryRoot.map(Self.commandSuffix(libraryRoot:)) ?? ""
+    }
+
+    static func commandSuffix(libraryRoot: String) -> String {
         let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "/._-~+@%:,="))
         let quoted = libraryRoot.unicodeScalars.allSatisfy(safe.contains)
             ? libraryRoot
@@ -814,6 +829,7 @@ struct VPhoneFirmwareKernelcacheCommand: ParsableCommand {
         }
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
         let bundle = try lib.library.bundle(named: name)
+        try bundle.requireLocalDisk(for: "building a kernelcache")
         let workspace = try geteuid() == 0 ? FirmwarePatchWorkspace(machine: bundle.url, workParent: workParent) : nil
         defer { try? workspace?.remove() }
         guard let input = try FirmwarePipeline(vmDirectory: workspace?.machine ?? bundle.url, variant: .jb).researchBoardKernelcache() else {
@@ -823,7 +839,7 @@ struct VPhoneFirmwareKernelcacheCommand: ParsableCommand {
         let mixer = try KernelCacheMixer(recipes: .locate())
         let state = try mixer.state(for: input)
         if state == .mixed {
-            print("[+] The kernelcache mix is ready; `fw patch` takes it from the cache.")
+            print("[+] The kernelcache mix is ready; `fw patch` and `cfw update-kernel` take it from the cache.")
             return
         }
         guard geteuid() != 0 else {
@@ -836,6 +852,6 @@ struct VPhoneFirmwareKernelcacheCommand: ParsableCommand {
             try mixer.stage(input)
         }
         try mixer.link(input)
-        print("[+] The kernelcache mix is ready; `fw patch` takes it from the cache.")
+        print("[+] The kernelcache mix is ready; `fw patch` and `cfw update-kernel` take it from the cache.")
     }
 }

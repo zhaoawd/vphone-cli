@@ -6,7 +6,7 @@ Standard 프리셋으로 만든 새 머신은 Task3 커널 패치와 게스트 M
 
 ## 기존 머신에서 켜기
 
-이 기능이 포함된 Core Bundle을 설치하고, 중지된 머신을 그 번들에 연결합니다. 그런 다음 게스트 환경과 커널을 업데이트합니다. 두 업데이트 모두 게스트의 데이터를 유지하며, 복원이나 `fw patch`가 필요하지 않습니다.
+중지된 머신을 현재 Core Bundle에 연결한 다음, 게스트 환경과 커널을 업데이트합니다. 두 업데이트 모두 게스트의 데이터를 유지하며, 복원이나 `fw patch`가 필요하지 않습니다.
 
 ### Launchpad에서
 
@@ -41,9 +41,9 @@ vphone-cli cfw update-kernel Lychee
 
 `vphone-cli fw patches Lychee`는 대기 중인 패치를 표시합니다. 두 업데이트 명령 모두 머신의 현재 선택을 적용하며, 대기 중인 다른 게스트나 커널 변경도 함께 적용됩니다.
 
-### 원본 커널이 없는 이전 머신
+### 원본 커널이 없는 머신
 
-`FirmwareOriginals`에 원본 커널이 없는 머신은 먼저 새 번들로 `fw prepare`와 `fw patch`를 실행하여 대체용 복원 트리에 업데이트된 커널이 들어가게 해야 합니다. 그런 다음 `cfw update-kernel`을 실행합니다. `restore`는 실행하지 마세요.
+이전 머신이나 `--include-ipsw` 없이 내보낸 아카이브에서 가져온 머신은 `FirmwareOriginals`에 원본 커널이 없을 수 있습니다. 이 경우 먼저 새 번들로 `fw prepare`와 `fw patch`를 실행하면 원본 커널이 보관됩니다. 그런 다음 `cfw update-kernel`을 실행합니다. `restore`는 실행하지 마세요.
 
 ## 호스트 캐시 초기화
 

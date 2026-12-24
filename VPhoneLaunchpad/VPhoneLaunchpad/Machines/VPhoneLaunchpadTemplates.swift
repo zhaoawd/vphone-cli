@@ -237,9 +237,20 @@ nonisolated enum VPhoneLaunchpadTemplateCommands {
     /// `--expect`: the id Find Template computed for this creation. The adopt
     /// fails, saying which part of the key differs, rather than save the
     /// build under another id.
-    static func adopt(_ machine: String, iphoneSource: String, cloudOSSource: String, expect: String?) -> [String] {
+    static func adopt(
+        _ machine: String,
+        iphoneSource: String,
+        cloudOSSource: String,
+        expect: String?,
+        replaceStale: Bool = false,
+    ) -> [String] {
         ["vm", "template", "adopt", machine, "--json", "--iphone-source", iphoneSource, "--cloudos-source", cloudOSSource]
             + (expect.map { ["--expect", $0] } ?? [])
+            + (replaceStale ? ["--replace-stale"] : [])
+    }
+
+    static func upgrade(_ identifier: String, json: Bool = false) -> [String] {
+        ["vm", "template", "upgrade", identifier] + (json ? ["--json"] : [])
     }
 
     /// `fw set-patches`: the template build's boot-chain overrides, or every
@@ -259,12 +270,6 @@ nonisolated enum VPhoneLaunchpadTemplateCommands {
 
     static func delete(_ identifier: String) -> [String] {
         ["vm", "template", "delete", identifier, "--force"]
-    }
-
-    /// The line a failed `vphone-cli` ends with (`Error: …`), the reason a
-    /// step failed in a sentence; nil when there is none.
-    static func failureLine(_ lines: [String]) -> String? {
-        lines.last { $0.hasPrefix("Error: ") }.map { String($0.dropFirst("Error: ".count)) }
     }
 }
 
@@ -400,7 +405,7 @@ nonisolated struct VPhoneLaunchpadTemplate: Decodable, Identifiable, Hashable, S
             tier != "none" || serviceProfile != "none" || !removedApps.isEmpty
         }
 
-        /// `Standard trim · Services trimmed · 10 apps removed`, or Not
+        /// `Standard trim, Services trimmed, 10 apps removed`, or Not
         /// slimmed.
         var summary: String {
             guard isSlimmed else {
@@ -421,7 +426,7 @@ nonisolated struct VPhoneLaunchpadTemplate: Decodable, Identifiable, Hashable, S
             if !removedApps.isEmpty {
                 parts.append(String(localized: "^[\(removedApps.count) app](inflect: true) removed"))
             }
-            return parts.joined(separator: " · ")
+            return parts.dropFirst().reduce(parts[0]) { String(localized: "\($0), \($1)") }
         }
     }
 
@@ -473,14 +478,60 @@ nonisolated struct VPhoneLaunchpadTemplate: Decodable, Identifiable, Hashable, S
     let allocatedBytes: Int64
     let machines: [String]
     let stale: Bool
-    let staleReasons: [String]
+    /// In English, as `vphone-cli` gives them.
+    private let reportedStaleReasons: [String]
+    let needsUpgrade: Bool
+    let canUpgrade: Bool
+    /// In English, as `vphone-cli` gives them.
+    private let reportedUpgradeReasons: [String]
+    let targetId: String?
+    let previousIds: [String]
     let sources: Sources?
     /// The library it was listed from. Not part of the JSON.
     var libraryRoot = ""
 
     private enum CodingKeys: String, CodingKey {
         case id, path, key, created, builtWithBundleVersion, bootChainBundleVersion, sourceMachine, allocatedBytes,
-             machines, stale, staleReasons, sources
+             machines, stale, needsUpgrade, canUpgrade, targetId, previousIds, sources
+        case reportedStaleReasons = "staleReasons"
+        case reportedUpgradeReasons = "upgradeReasons"
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        path = try container.decode(String.self, forKey: .path)
+        key = try container.decode(Key.self, forKey: .key)
+        created = try container.decode(Date.self, forKey: .created)
+        builtWithBundleVersion = try container.decodeIfPresent(String.self, forKey: .builtWithBundleVersion)
+        bootChainBundleVersion = try container.decodeIfPresent(String.self, forKey: .bootChainBundleVersion)
+        sourceMachine = try container.decodeIfPresent(String.self, forKey: .sourceMachine)
+        allocatedBytes = try container.decode(Int64.self, forKey: .allocatedBytes)
+        machines = try container.decode([String].self, forKey: .machines)
+        stale = try container.decode(Bool.self, forKey: .stale)
+        reportedStaleReasons = try container.decode([String].self, forKey: .reportedStaleReasons)
+        needsUpgrade = try container.decodeIfPresent(Bool.self, forKey: .needsUpgrade) ?? false
+        canUpgrade = try container.decodeIfPresent(Bool.self, forKey: .canUpgrade) ?? false
+        reportedUpgradeReasons = try container.decodeIfPresent([String].self, forKey: .reportedUpgradeReasons) ?? []
+        targetId = try container.decodeIfPresent(String.self, forKey: .targetId)
+        previousIds = try container.decodeIfPresent([String].self, forKey: .previousIds) ?? []
+        sources = try container.decodeIfPresent(Sources.self, forKey: .sources)
+    }
+
+    var staleReasons: [String] {
+        reportedStaleReasons.map(VPhoneLaunchpadReceivedText.translated)
+    }
+
+    var upgradeReasons: [String] {
+        reportedUpgradeReasons.map(VPhoneLaunchpadReceivedText.translated)
+    }
+
+    /// True when the CLI refused to touch this template because a newer Core
+    /// Bundle built it or its metadata could not be read.
+    var refusesReplacement: Bool {
+        reportedStaleReasons.contains {
+            $0.hasPrefix("built with newer bundle ") || $0 == "template bundle or patch plan cannot be read"
+        }
     }
 
     static func decoder() -> JSONDecoder {
@@ -548,9 +599,25 @@ nonisolated struct VPhoneLaunchpadTemplateFind: Decodable, Sendable {
     let id: String?
     let summary: String?
     let template: VPhoneLaunchpadTemplate?
+    let upgradeCandidate: VPhoneLaunchpadTemplate?
     let usable: Bool
     let building: Bool
     let reason: String?
+
+    static func decode(_ data: Data) throws -> Self {
+        try VPhoneLaunchpadTemplate.decoder().decode(Self.self, from: data)
+    }
+}
+
+/// `vm template upgrade --json`.
+nonisolated struct VPhoneLaunchpadTemplateUpgradeResult: Decodable, Sendable {
+    struct Entry: Decodable, Sendable {
+        let previousId: String
+        let template: VPhoneLaunchpadTemplate
+    }
+
+    let upgraded: [Entry]
+    let unchanged: [VPhoneLaunchpadTemplate]
 
     static func decode(_ data: Data) throws -> Self {
         try VPhoneLaunchpadTemplate.decoder().decode(Self.self, from: data)

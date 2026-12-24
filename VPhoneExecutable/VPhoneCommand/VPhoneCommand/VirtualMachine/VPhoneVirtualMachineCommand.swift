@@ -14,8 +14,10 @@ struct VPhoneVirtualMachineCommand: ParsableCommand {
             VPhoneVirtualMachineInfoCommand.self,
             VPhoneVirtualMachineNewCommand.self,
             VPhoneVirtualMachineConfigCommand.self,
+            VPhoneVirtualMachineStorageCommand.self,
             VPhoneMemoryWarningCommand.self,
             VPhoneVirtualMachineNetworkCommand.self,
+            VPhoneVirtualMachineUSBIPCommand.self,
             VPhoneVirtualMachinePauseCommand.self,
             VPhoneVirtualMachineResumeCommand.self,
             VPhoneVirtualMachineCACommand.self,
@@ -84,7 +86,8 @@ struct VPhoneVirtualMachineWriteManifestCommand: ParsableCommand {
         if FileManager.default.fileExists(atPath: configURL.path) {
             // An existing VM must already be v2; do not turn a legacy VM into
             // a v2 VM by replacing only its manifest.
-            _ = try VPhoneVirtualMachineManifest.load(from: configURL)
+            let existing = try VPhoneVirtualMachineManifest.load(from: configURL)
+            try VPhoneBundle(url: vmDirectory, manifest: existing).requireLocalDisk(for: "writing a fresh config.plist")
         } else if try !((FileManager.default.contentsOfDirectory(atPath: vmDirectory.path)).isEmpty) {
             throw ValidationError(
                 "This VM directory has data but no config.plist. write-manifest cannot upgrade an existing VM. Create the VM in a new directory.",
@@ -134,13 +137,13 @@ struct VPhoneVirtualMachineListCommand: ParsableCommand {
             print("No VMs in \(library.root.path). Create one with vm create.")
         } else {
             for r in reports {
-                let diskGB = r.diskSizeBytes / 1_000_000_000
+                let disk = r.remoteDisk == nil ? "\(r.diskSizeBytes / 1_000_000_000) GB disk" : "remote disk"
                 if let info = r.restoreInfo {
                     print(
-                        "\(r.name)  \(r.cpuCount) CPU  \(r.memoryMB) MB  \(diskGB) GB disk  iOS \(info.ios.version) / cloudOS \(info.cloudOS.version)",
+                        "\(r.name)  \(r.cpuCount) CPU  \(r.memoryMB) MB  \(disk)  iOS \(info.ios.version) / cloudOS \(info.cloudOS.version)",
                     )
                 } else {
-                    print("\(r.name)  \(r.cpuCount) CPU  \(r.memoryMB) MB  \(diskGB) GB disk")
+                    print("\(r.name)  \(r.cpuCount) CPU  \(r.memoryMB) MB  \(disk)")
                 }
             }
         }
@@ -170,7 +173,7 @@ struct VPhoneVirtualMachineInfoCommand: ParsableCommand {
             } else {
                 print("mem:   \(report.memoryMB) MB")
             }
-            print("disk:  \(report.diskSizeBytes) bytes")
+            print("disk:  \(report.remoteDisk ?? "\(report.diskSizeBytes) bytes")")
             print("net:   \(VPhoneNetworking.describe(report.network))")
             print("unlock: \(report.unlocksAtStartup ? "on" : "off")")
             print("location: \(report.syncsHostLocation ? "on" : "off")")
@@ -259,7 +262,7 @@ struct VPhoneVirtualMachineConfigCommand: ParsableCommand {
         --sync-host-location on has vphone-hv forward this Mac's location to the guest while it \
         runs, as a simulated location; macOS asks once for permission. The guest's own Location \
         Services switch is left alone: with it off, apps in the guest get no location. Applies \
-        from the next start; in a VM window, Location > Sync Host Location changes it at once.
+        from the next start; in a VM window, Features > Location > Sync with Host changes it at once.
 
         --developer-tunnel on has vphone-hv hold the guest's CoreDevice tunnel open while it runs, \
         by running /usr/bin/devicectl against it, so Xcode and Instruments list the guest as \
@@ -596,9 +599,13 @@ struct VPhoneVirtualMachineDeleteCommand: ParsableCommand {
                 return
             }
         }
-        let source = try VPhoneMachineTemplates.readSource(inBundle: lib.library.bundle(named: name).url)
+        let bundle = try lib.library.bundle(named: name)
+        let source = VPhoneMachineTemplates.readSource(inBundle: bundle.url)
         try VPhoneBundleOperations.delete(bundleNamed: name, in: lib.library)
         print("deleted \(name)")
+        if bundle.manifest.hasRemoteDisk {
+            print("note: its remote disk \(bundle.manifest.diskImage) was not touched")
+        }
         // Never deleted here: another create may want it, and rebuilding it
         // takes a restore.
         if let template = VPhoneMachineTemplates.unusedTemplate(after: source, in: lib.library) {

@@ -148,7 +148,7 @@ bool vphone_usb_int_is_boot_mode_pid(uint16_t pid) {
 }
 
 bool vphone_usb_int_is_usbmux_device_locked(const vphone_usb_t *usb) {
-    if (!usb->connected || usb->disabled) return false;
+    if (!usb->connected || usb->disabled || usb->exported) return false;
     if (usb->vid != USB_APPLE_VID) return false;
     if (usb->mux_ep_in != 0 && usb->mux_ep_out != 0) return true;
     return (usb->pid != 0 && !vphone_usb_int_is_boot_mode_pid(usb->pid));
@@ -212,8 +212,10 @@ void vphone_usb_int_disconnect_locked(vphone_usb_t *usb) {
     usb->serial_string[0] = '\0';
     usb->product_string[0] = '\0';
     usb->simple_vq0_head = usb->simple_vq0_tail = usb->simple_vq0_count = 0;
+    usb->restore_reset = USB_RESTORE_RESET_NONE;
     free_pending_events_locked(usb);
     abort_all_inflight_locked(usb, VPHONE_USB_STATUS_NO_DEVICE);
+    vphone_usb_int_export_device_gone_locked(usb);
     if (was_connected) {
         fprintf(stderr, "[USB] guest disconnected (was_connected=%d, pid=0x%04x)\n",
                 prev_connected ? 1 : 0, (unsigned)prev_pid);
@@ -237,6 +239,7 @@ vphone_usb_t *vphone_usb_create(const char *usb_sock_path,
     pthread_mutex_init(&usb->vq0_drain_lock, NULL);
     pthread_mutex_init(&usb->vq1_drain_lock, NULL);
     pthread_mutex_init(&usb->mux_tx_lock, NULL);
+    pthread_mutex_init(&usb->export_lock, NULL);
     pthread_cond_init(&usb->reset_cv, NULL);
     pthread_cond_init(&usb->rpc_workers_cv, NULL);
     pthread_cond_init(&usb->mux_rx_cv, NULL);
@@ -306,6 +309,8 @@ void vphone_usb_destroy(vphone_usb_t *usb) {
     abort_all_inflight_locked(usb, VPHONE_USB_STATUS_NO_DEVICE);
     pthread_mutex_unlock(&usb->lock);
 
+    vphone_usb_int_export_destroy(usb);
+
     vphone_usb_int_wakeup_pipe_signal(usb->usb_wakeup_pipe[1]);
     vphone_usb_int_wakeup_pipe_signal(usb->usbmuxd_wakeup_pipe[1]);
 
@@ -345,9 +350,6 @@ void vphone_usb_destroy(vphone_usb_t *usb) {
 
     pthread_mutex_lock(&usb->lock);
     free_pending_events_locked(usb);
-    for (int i = 0; i < USBMUX_MAX_PAIR_RECORDS; i++) {
-        free(usb->pair_records[i].data);
-    }
     pthread_mutex_unlock(&usb->lock);
 
     for (uint32_t i = 0; i < USB_MAX_EP_SLOTS; i++) {
@@ -356,6 +358,7 @@ void vphone_usb_destroy(vphone_usb_t *usb) {
     pthread_cond_destroy(&usb->mux_rx_cv);
     pthread_cond_destroy(&usb->rpc_workers_cv);
     pthread_cond_destroy(&usb->reset_cv);
+    pthread_mutex_destroy(&usb->export_lock);
     pthread_mutex_destroy(&usb->mux_tx_lock);
     pthread_mutex_destroy(&usb->vq1_drain_lock);
     pthread_mutex_destroy(&usb->vq0_drain_lock);
@@ -433,6 +436,10 @@ void vphone_usb_quiesce(vphone_usb_t *usb) {
     pthread_mutex_lock(&usb->vq0_drain_lock);
     pthread_mutex_lock(&usb->vq1_drain_lock);
     pthread_mutex_lock(&usb->lock);
+}
+
+bool vphone_usb_quiesced_disabled(const vphone_usb_t *usb) {
+    return usb && usb->disabled != 0U;
 }
 
 void vphone_usb_resume(vphone_usb_t *usb) {

@@ -258,6 +258,13 @@ public enum VPhoneBundleOperations {
         let network = edit.isEmpty
             ? nil
             : try VPhoneNetworking.merge(into: bundle.manifest.networkConfig, edit: edit)
+        // The guest has seen this MAC address, and so has every other Mac that
+        // ran the machine.
+        if bundle.manifest.hasRemoteDisk, let network, network.macAddress != bundle.manifest.networkConfig.macAddress,
+           try !bundle.manifest.machineIdentifier.isEmpty || VPhoneMachineIdentity.load(in: bundle.url) != nil
+        {
+            throw VPhoneRemoteDiskError.fixedIdentity(machine: name)
+        }
         let mappedMinMemory: UInt64?? = minimumMemoryMB.map { inner in
             inner.map { $0 * 1024 * 1024 }
         }
@@ -285,7 +292,10 @@ public enum VPhoneBundleOperations {
         in library: VPhoneLibrary,
     ) throws -> VPhoneBundle {
         try requireValidName(newName)
-        let src = try library.bundle(named: name).url
+        let source = try library.bundle(named: name)
+        // Whoever mounted the state volume knows it by its old path.
+        try requireStateUnmounted(source, to: "rename")
+        let src = source.url
         let dst = library.url(forName: newName)
         if FileManager.default.fileExists(atPath: dst.path) {
             throw VPhoneLibraryError.alreadyExists(name: newName)
@@ -313,8 +323,12 @@ public enum VPhoneBundleOperations {
     }
 
     public static func delete(bundleNamed name: String, in library: VPhoneLibrary) throws {
-        let url = try library.bundle(named: name).url
-        try FileManager.default.removeItem(at: url)
+        let bundle = try library.bundle(named: name)
+        guard !bundle.manifest.hasRemoteDisk else {
+            try deleteRemoteDiskMachine(bundle)
+            return
+        }
+        try FileManager.default.removeItem(at: bundle.url)
     }
 
     // MARK: - Clone
@@ -323,11 +337,12 @@ public enum VPhoneBundleOperations {
     /// source must be stopped, so its disk image, `SEPStorage` and `nvram.bin`
     /// are copied from one moment.
     ///
-    /// Without `newIdentity` the copy keeps the machine identifier, MAC address
-    /// and every other setting, so it cannot run beside its source: it is a
-    /// backup. With `newIdentity` the copy gets a new identity on its first
-    /// start (see `resetIdentity`) and drops the network settings that would
-    /// collide with the source's, listed by `networkSettingsClearedByNewIdentity`.
+    /// Without `newIdentity` the copy keeps the machine identifier, MAC address,
+    /// the guest's NVRAM and every other setting, so it cannot run beside its
+    /// source: it is a backup. With `newIdentity` the copy gets a new identity on
+    /// its first start (see `resetIdentity`), starts with an empty NVRAM and
+    /// drops the network settings that would collide with the source's, listed by
+    /// `networkSettingsClearedByNewIdentity`.
     @discardableResult
     public static func clone(
         bundleNamed name: String,
@@ -380,6 +395,8 @@ public enum VPhoneBundleOperations {
         afterCopy: () throws -> Void,
     ) throws -> VPhoneBundle {
         try requireValidName(newName)
+        // Two machines on one remote disk would destroy it.
+        try source.requireLocalDisk(for: "cloning it")
         let src = source.url
         let dst = library.url(forName: newName)
         let fm = FileManager.default
@@ -419,6 +436,7 @@ public enum VPhoneBundleOperations {
             var clone = try VPhoneBundle.load(at: dst)
             if newIdentity {
                 clone = try resetIdentity(of: clone, clonedFrom: name)
+                try clearNVRAM(of: clone)
             }
             try VPhoneHostFilePermissions.makeAccessible(at: dst)
             return clone
@@ -429,12 +447,14 @@ public enum VPhoneBundleOperations {
     }
 
     /// Left out of every clone: snapshots record the source's history, not
-    /// the copy's, the control socket is the stopped source's, and a
-    /// template's record would make its clone a template that never boots.
+    /// the copy's, the control socket is the stopped source's, the pair
+    /// records open the source to whoever gets the copy, and a template's
+    /// record would make its clone a template that never boots.
     private static let droppedFromClone: Set<String> = [
         VPhoneMachineSnapshots.directoryName,
         "vphone.sock",
         "vphone-vsock.sock",
+        VPhoneBundle.pairRecordsDirectoryName,
         VPhoneMachineTemplates.recordFileName,
     ]
 
@@ -487,7 +507,8 @@ public enum VPhoneBundleOperations {
     /// serial from that ECID at boot. `udid-prediction.txt` only records the
     /// old one and is rewritten on every start.
     ///
-    /// `nvram.bin`, `SEPStorage` and the disk image stay exactly as copied.
+    /// `SEPStorage`, the disk image and the boot firmware in `nvram.bin` stay
+    /// exactly as copied.
     /// The SEP's root secret lives in `SEPStorage`, and the xART gigalocker
     /// and the Data and User volume keys on the disk were all made from it by
     /// one restore: a fresh `SEPStorage` panics the SEP in AESS on the next
@@ -503,6 +524,14 @@ public enum VPhoneBundleOperations {
         try updated.write(to: bundle.configURL)
         try removeIfPresent(bundle.url.appendingPathComponent("udid-prediction.txt"))
         return VPhoneBundle(url: bundle.url, manifest: updated)
+    }
+
+    /// Empty the guest's NVRAM of a machine with a new identity. A machine that
+    /// was never restored has no `nvram.bin`.
+    static func clearNVRAM(of bundle: VPhoneBundle) throws {
+        let file = try bundle.manifest.resolve(path: bundle.manifest.nvramStorage, in: bundle.url)
+        guard try VPhoneVirtualMachineManifest.requireRegularFileIfPresent(at: file) else { return }
+        try VPhoneMachineNVRAM.clear(at: file)
     }
 
     /// Remove a file, directory or link without following it; a missing one
@@ -526,7 +555,8 @@ public enum VPhoneBundleOperations {
     /// Snapshots stay with the machine they were taken on: in an archive each
     /// one would be another full copy of the disk. A revert's staging folder
     /// is left behind only by a revert that was killed, and a rebase's staging
-    /// folder only by a rebase that was killed.
+    /// folder only by a rebase that was killed. Pair records hold private keys
+    /// (see `VPhoneBundle.pairRecordsDirectoryName`).
     ///
     /// Export itself is `VPhoneBundleTransfer` in `VPhoneArchiveKit` — it needs
     /// libarchive, and this does not. The list stays here because it describes
@@ -540,6 +570,7 @@ public enum VPhoneBundleOperations {
         VPhoneMachineSnapshots.directoryName,
         ".snapshot-revert-*",
         VPhoneDiskRebase.stagingPrefix + "*",
+        VPhoneBundle.pairRecordsDirectoryName,
         // An imported machine is a full copy that shares no block with the
         // template its source was cloned from.
         VPhoneMachineTemplates.sourceFileName,

@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import VPhoneCoreKit
 
-// Only transport, the host location helper, and alert presentation are faked.
+// Stub transport, the host location helper, and window and menu presentation.
 // Compile the real menu actions, provider, adapter, controller and guest owner.
 @MainActor
 final class VPhoneGuestControl {
@@ -68,13 +68,21 @@ final class VPhoneMenuController: NSObject {
     var locationCustomMenuItem: NSMenuItem?
     var locationWindowController: VPhoneLocationWindowController?
     var locationPresetMenuItem: NSMenuItem?
-    var locationReplayStartItem: NSMenuItem?
-    var locationReplayStopItem: NSMenuItem?
+    var locationReplayItem: NSMenuItem?
     init(control: VPhoneGuestControl) { self.control = control }
     func makeItem(_ title: String, action: Selector, symbol: String? = nil) -> NSMenuItem {
         NSMenuItem(title: title, action: action, keyEquivalent: "")
     }
     func menuSymbol(_ name: String) -> NSImage? { nil }
+    func makeSubmenu(_ title: String, symbol: String?, _ groups: [[NSMenuItem?]]) -> NSMenuItem {
+        NSMenuItem(title: title, action: nil, keyEquivalent: "")
+    }
+}
+
+@MainActor
+final class VPhoneLocationWindowController: NSWindowController {
+    init(onApply _: @escaping (Double, Double) -> Void) { super.init(window: nil) }
+    @available(*, unavailable) required init?(coder _: NSCoder) { fatalError() }
 }
 
 @MainActor
@@ -166,7 +174,7 @@ struct GUILocationSelectionTests {
                 sender.tag = 0
                 switch selection {
                 case "preset": menu.setLocationPreset(sender)
-                case "replay": menu.startLocationReplay(sender)
+                case "replay": menu.toggleLocationReplay()
                 case "stop":
                     control.syncsHostLocation = true
                     menu.locationMenuItem?.state = .on
@@ -197,7 +205,11 @@ struct GUILocationSelectionTests {
                 case "replay":
                     for _ in 0..<20 where control.lastLatitude == nil { await Task.yield() }
                     check(provider.isReplaying && control.lastLatitude == 37.334606, "replay must reach guest")
-                    check(menu.locationReplayStartItem?.state == .on, "replay menu must reflect the established source")
+                    check(menu.locationReplayItem?.title == VPhoneLocalization.text("Stop Route Replay"), "replay must offer stop")
+                    menu.toggleLocationReplay()
+                    await settle(menu)
+                    check(!provider.isReplaying && control.lastLatitude == nil, "stopping replay must clear guest location")
+                    check(menu.locationReplayItem?.title == VPhoneLocalization.text("Start Route Replay"), "stopped replay must offer start")
                 case "host":
                     check(helperStarts == 1 && saved == [true], "host forwarding must start and save once")
                     check(control.syncsHostLocation && menu.locationMenuItem?.state == .on, "host checkmark must follow success")
