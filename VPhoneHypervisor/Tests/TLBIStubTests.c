@@ -67,6 +67,7 @@ hv_return_t hv_vcpu_run(hv_vcpu_t vcpu) {
     return HV_SUCCESS;
 }
 
+#if VPHONE_SDK_HAS_HOST_TLBI
 static bool g_host_flush_works;
 
 hv_return_t hv_vcpu_invalidate_tlb(hv_vcpu_t vcpu, hv_tlbi_op_t op, uint64_t value) {
@@ -75,6 +76,7 @@ hv_return_t hv_vcpu_invalidate_tlb(hv_vcpu_t vcpu, hv_tlbi_op_t op, uint64_t val
     (void)value;
     return g_host_flush_works ? HV_SUCCESS : HV_ERROR;
 }
+#endif
 
 hv_return_t hv_vcpus_exit(hv_vcpu_t *vcpus, uint32_t count) {
     (void)vcpus;
@@ -217,6 +219,7 @@ static void test_debt_lasts_until_the_second_flush(uint8_t *ram, vphone_shadow_t
     assert(owed_to_cpu_1() == TLBI_NONE);
 }
 
+#if VPHONE_SDK_HAS_HOST_TLBI
 /* The host refused a flush, so the stub runs it. Before the stub is done the host flushes another page: that
  * does not pay for the first one. */
 static void test_host_flush_does_not_pay_for_the_stub(uint8_t *ram, vphone_shadow_t *sh) {
@@ -235,6 +238,8 @@ static void test_host_flush_does_not_pay_for_the_stub(uint8_t *ram, vphone_shado
         assert(owed_to_cpu_1() == TLBI_NONE);
     }
 }
+
+#endif
 
 // MARK: - Snapshot
 
@@ -471,7 +476,11 @@ int main(void) {
 
     test_second_flush_waits_for_the_stub();
     test_debt_lasts_until_the_second_flush(ram, sh);
+#if VPHONE_SDK_HAS_HOST_TLBI
     test_host_flush_does_not_pay_for_the_stub(ram, sh);
+#else
+    puts("Skipping host TLBI interaction test: requires macOS 27 SDK");
+#endif
     test_kick_is_not_lost(ram, sh, NULL);
     test_kick_is_not_lost(ram, sh, pause_and_resume);
     test_kick_is_not_lost(ram, sh, halt_and_step);

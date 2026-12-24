@@ -25,8 +25,10 @@ build_app() {
     cmp -s "$planner.new" "$planner" || mv "$planner.new" "$planner"
     local kit=("$repo"/VPhoneKit/VPhoneCoreKit/**/*.swift)
     kit=(${kit:#$boot} "$planner")
-    if [[ ! -f "$core/libVPhoneCoreKit.a" || -n "$(find $kit -newer "$core/libVPhoneCoreKit.a")" ]]; then
+    local removefile="$repo/VPhoneKit/VPhoneRemoveFile"
+    if [[ ! -f "$core/libVPhoneCoreKit.a" || -n "$(find $kit "$removefile" -newer "$core/libVPhoneCoreKit.a")" ]]; then
         xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos15.0 \
+            -I "$removefile" \
             -module-cache-path "$core/module-cache" -emit-module -emit-library -static -module-name VPhoneCoreKit \
             -emit-module-path "$core/VPhoneCoreKit.swiftmodule" -o "$core/libVPhoneCoreKit.a" $kit
     fi

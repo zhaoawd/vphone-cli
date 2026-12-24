@@ -554,6 +554,7 @@ void vphone_hv_arm_tlbi_or_jump(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu,
             vphone_hv_update_dbgbvr0(vcpu, &vphone_hv_t_cpu->gxf);
             return;
         }
+#if VPHONE_SDK_HAS_HOST_TLBI
         if (vphone_hv_g_has_host_tlbi && (vphone_hv_g_host_tlbi_all || tlbi_kind >= TLBI_VAA_IS)) {
             if (__builtin_available(macOS 27.0, *)) {
                 uint64_t asid = vphone_hv_t_cpu->gxf.guest_ttbr0_el1 & 0xffff000000000000ULL;
@@ -592,6 +593,7 @@ void vphone_hv_arm_tlbi_or_jump(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu,
                 }
             }
         }
+#endif
         uint64_t sct1 = 0, tt1 = 0, ret_cpsr = 0;
         hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SCTLR_EL1, &sct1); hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TTBR1_EL1, &tt1);
         hv_vcpu_get_reg(vcpu, HV_REG_CPSR, &ret_cpsr);

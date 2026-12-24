@@ -347,6 +347,7 @@ static hv_micro_result_t run_hv_micro_body(void) {
                         r.hvc_ns = ns / (double)done;
                         r.hvc_mops = ((double)done / 1e6) / (ns / 1e9);
                     }
+#if VPHONE_SDK_HAS_HOST_TLBI
                     if (vphone_hv_g_has_host_tlbi) {
                         if (__builtin_available(macOS 27.0, *)) {
                             const int tlbi_iters = 20000;
@@ -358,6 +359,7 @@ static hv_micro_result_t run_hv_micro_body(void) {
                             r.host_tlbi_ns = ticks_to_ns(tt1 - tt0) / (double)tlbi_iters;
                         }
                     }
+#endif
                     hv_vcpu_destroy(v);
                 }
                 hv_vm_unmap(ipa, VPHONE_PAGE_SZ);

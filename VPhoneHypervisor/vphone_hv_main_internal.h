@@ -136,6 +136,8 @@ extern const vphone_hv_vmm_ctx_t *vphone_hv_g_active_vctx;
 extern bool vphone_hv_g_has_csv2_2, vphone_hv_g_has_dbg45, vphone_hv_g_has_amair, vphone_hv_g_has_afsr0, vphone_hv_g_has_afsr1, vphone_hv_g_has_mdccint;
 extern bool vphone_hv_g_has_scxtnum0;
 extern bool vphone_hv_g_has_scxtnum1;
+/* Older SDKs only build the existing guest TLBI stub, even on a newer host. */
+#define VPHONE_SDK_HAS_HOST_TLBI (__MAC_OS_X_VERSION_MAX_ALLOWED >= 270000)
 extern bool vphone_hv_g_has_host_tlbi;
 extern bool vphone_hv_g_host_tlbi_all;
 extern bool vphone_hv_g_hw_regs_probed;

@@ -106,7 +106,7 @@ private final class VPhoneLaunchpadPromptView: NSView {
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.quinaryLabelColor.cgColor
+            layer?.backgroundColor = VPhoneDivider.subtleColor.cgColor
         }
     }
 }

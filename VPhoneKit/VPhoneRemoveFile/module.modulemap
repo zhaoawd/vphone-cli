@@ -1,0 +1,4 @@
+module VPhoneRemoveFile [system] {
+    header "VPhoneRemoveFile.h"
+    export *
+}

@@ -45,10 +45,10 @@ final class VPhoneRemoteFilePromise: NSObject, NSFilePromiseProviderDelegate {
         completionHandler: @escaping ((any Error)?) -> Void,
     ) {
         let completion = VPhoneRemoteFilePromiseCompletion(handler: completionHandler)
-        Task { [file, control] in
+        Task { @Sendable [path = file.path, name = file.name, control] in
             do {
-                let data = try await control.downloadFile(path: file.path)
-                try Self.write(data, named: file.name, to: url)
+                let data = try await control.downloadFile(path: path)
+                try Self.write(data, named: name, to: url)
                 completion.handler(nil)
             } catch {
                 completion.handler(error)

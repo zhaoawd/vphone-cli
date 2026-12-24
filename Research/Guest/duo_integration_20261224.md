@@ -25,3 +25,21 @@
 4. **保留在集成分支。** AutoPhone 专用协议与旧安装记录迁移依赖本分支的客户端和历史数据。静态内屏和扩大版本范围的固件改动需要按设备和版本验证。现有离线测试不能证明来宾能启动或切屏。
 
 上游已合入铰链启动保护（#1159）、X1 代码副本和分配优化（#1160、#1175）、VSOCK 背压（#1161）、分离启动超时（#1168）、录屏时间线（#1170）、Unix 套接字清理（#1172）和单机启动锁（#1174）。这些改动无需重复提交。
+
+## Xcode 26.4 兼容与验证范围
+
+合并提交为 `9b3dcbdb4`。以下验证包含其后的工具链兼容修改。建议将这些修改与 Duo 功能分开评审。若上游仍维护 Xcode 26.4，可先提交 SDK 条件编译和对应测试。
+
+- Swift 6.3 将 AppKit 的颜色属性导入为 `quinaryLabel`。表单初始化改用局部变量，文件拖出任务显式捕获可发送的值，测试数据的字节组合拆成两步。
+- macOS 26.4 SDK 的 Darwin 模块未导出 `removefile`。CoreKit 通过系统头文件调用同一个函数，保留挂载卷保护。编译器对未启用库演进时使用 `@_implementationOnly` 给出警告。
+- 旧 SDK 未声明 `hv_vcpu_invalidate_tlb`。使用旧 SDK 构建时走已有来宾 TLBI 路径，跳过依赖主机接口的交互测试。新版 SDK 仍保留运行时版本判断和功能探测。
+- `scripts/build-bundle.zsh` 的前缀映射使本机 AppIntents 工具找不到 `/^spm` 下的源文件。本次直接运行 `xcodebuild` 的 `VPhone` scheme，使用共享依赖目录，未启用前缀映射。Launchpad 使用其派生数据目录下的 `SourcePackages`，供许可证打包脚本读取。
+
+| 验证对象 | 结果 |
+| --- | --- |
+| Debug 构建 | `VPhone.bundle` 构建、准入检查和 `codesign --verify --deep --strict` 通过。Launchpad 未签名 Debug 构建通过。 |
+| Xcode 选定测试 | CoreKit 168 项、FirmwarePatcher 184 项全部通过。 |
+| 主机和来宾接口 | 234 个注册方法、92 项位置界面检查、五种语言的虚拟机菜单、分离启动、RPC 错误转发、双屏截图与触控、双摄像头回执和二维码测试通过。 |
+| 显示与虚拟化 | 折叠屏唤醒、电源切换、表面采样、来宾 TLBI、Shadow TLB、VSOCK 和代码副本测试通过。窗口移动测试在合并版和原版均失败，见上文。 |
+
+本次没有执行来宾启动、恢复或真实固件回归。构建产物中 `libvphone-kmutil-shim.dylib` 只有 `arm64e`，未验证 `arm64e.x1` 或 macOS 27 SDK 的主机 TLBI 路径。

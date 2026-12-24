@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+@_implementationOnly import VPhoneRemoveFile
 
 // MARK: - Machine state
 

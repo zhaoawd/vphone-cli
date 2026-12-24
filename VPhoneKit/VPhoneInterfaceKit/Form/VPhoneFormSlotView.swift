@@ -71,9 +71,10 @@ public final class VPhoneFormPagesView<Page: Hashable>: VPhoneFormSlotView {
     private let pages: [(page: Page, column: VPhoneFormColumnView)]
 
     public init(_ pages: [(page: Page, sections: [NSView])], selected: Page) {
-        self.pages = pages.map { ($0.page, VPhoneFormColumnView($0.sections)) }
+        let columns = pages.map { (page: $0.page, column: VPhoneFormColumnView($0.sections)) }
+        self.pages = columns
         self.selected = selected
-        super.init(self.pages.map(\.column))
+        super.init(columns.map(\.column))
         showSelected()
     }
 

@@ -69,7 +69,7 @@ final class VPhoneNetworkConditionerController: VPhoneGuestToolController {
         let stack = VPhoneStackView.vertical(spacing: 4, [])
         for (index, field) in fields.enumerated() {
             if index > 0 {
-                stack.addFullWidth(VPhoneDivider(color: .quinaryLabelColor))
+                stack.addFullWidth(VPhoneDivider(color: VPhoneDivider.subtleColor))
             }
             stack.addFullWidth(field)
         }

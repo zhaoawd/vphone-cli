@@ -176,6 +176,15 @@ public final class VPhoneSpacer: NSView {
 
 /// A one-point line in the separator color.
 public final class VPhoneDivider: NSBox {
+    /// Xcode 26 imports NSColor.quinaryLabelColor as quinaryLabel.
+    public static var subtleColor: NSColor {
+        #if compiler(>=6.4)
+            .quinaryLabelColor
+        #else
+            .quinaryLabel
+        #endif
+    }
+
     public init(vertical: Bool = false, color: NSColor = .separatorColor) {
         super.init(frame: .zero)
         boxType = .custom

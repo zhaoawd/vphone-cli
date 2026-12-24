@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+private import VPhoneRemoveFile
 import Testing
 @testable import VPhoneCoreKit
 

@@ -419,7 +419,7 @@ private final class VPhoneFormBox: NSView {
 public class VPhoneFormRow: NSView {
     public let titleLabel: VPhoneLabel
     private let subtitleLabel = VPhoneLabel("", .caption, truncation: .byTruncatingMiddle)
-    private let separator = VPhoneDivider(color: .quinaryLabelColor)
+    private let separator = VPhoneDivider(color: VPhoneDivider.subtleColor)
 
     /// A title and what belongs to it.
     public init(_ title: String, _ trailing: NSView? = nil, icon: NSView? = nil, help: String? = nil) {

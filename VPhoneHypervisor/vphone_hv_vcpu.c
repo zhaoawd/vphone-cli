@@ -2320,9 +2320,11 @@ void vphone_hv_probe_hw_scratch_regs(void) {
                     "[VMM] WARNING: hardware scratch probe exited early (%d/2 exits); DBGWVR2/3_EL1 unverified\n",
                     exits);
         }
+#if VPHONE_SDK_HAS_HOST_TLBI
         if (__builtin_available(macOS 27.0, *)) {
             vphone_hv_g_has_host_tlbi = (hv_vcpu_invalidate_tlb(v, HV_TLBI_OP_VMALLE1IS, 0ULL) == HV_SUCCESS);
         }
+#endif
         hv_vcpu_destroy(v);
     } else {
         vphone_hv_g_has_dbg45 = false;

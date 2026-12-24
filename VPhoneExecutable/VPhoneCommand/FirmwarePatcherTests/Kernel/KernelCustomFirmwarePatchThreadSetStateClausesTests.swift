@@ -65,8 +65,10 @@ struct KernelCustomFirmwarePatchThreadSetStateClausesTests {
         if withEntitlementString {
             var bytes = Array(entitlement.utf8) + [0]
             while bytes.count.isMultiple(of: 4) == false { bytes.append(0) }
-            block += stride(from: 0, to: bytes.count, by: 4).map {
-                UInt32(bytes[$0]) | UInt32(bytes[$0 + 1]) << 8 | UInt32(bytes[$0 + 2]) << 16 | UInt32(bytes[$0 + 3]) << 24
+            for index in stride(from: 0, to: bytes.count, by: 4) {
+                let low = UInt32(bytes[index]) | UInt32(bytes[index + 1]) << 8
+                let high = UInt32(bytes[index + 2]) | UInt32(bytes[index + 3]) << 8
+                block.append(low | high << 16)
             }
         }
 
