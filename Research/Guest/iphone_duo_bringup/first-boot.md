@@ -44,6 +44,70 @@ original instruction, registers, kernel flags and exception path.
 Kernel emulation has per-execution exception overhead. Native CSSC execution
 does not enter this fallback; PAuth/CPA retain the existing X1 conversion path.
 
+### At the exception vector (2026-12-24)
+
+That overhead is the kernel's whole way in and out: the saved state, the copyin
+and two signatures of the thread state. On an M1 one `cnt` took 127 ns in an
+`arm64e` program and 184 ns in one without pointer authentication. The Duo's
+system libraries use `cnt` in inner loops. libcompression counts bits for every
+block it unpacks, so `STExtractionService`, which unpacks the speech assets the
+guest downloads by itself, spent nearly all of its time in this path.
+
+`vphone-hv` now evaluates the same instructions in front of the kernel's
+handler (`VPhoneHypervisor/vphone_hv_cssc.c`). When it loads the kernelcache it
+finds the one vector table whose entries 8 to 11 branch to handlers that begin
+with `stp x0, x1, [sp, #-16]!`, puts its code into a zeroed cave of the kernel's
+text, and points entry 8 at it. The code takes only an undefined-instruction
+exception of a program that is not single-stepped and one of the instructions
+above. It works on the exception stack and returns over the VMM's own ERET
+sequence. Everything else goes to the kernel's handler with the registers as the
+vector left them, and the kernel's fallback stays in place behind it.
+
+The instruction is read with `ldtr`. The page can lose its access flag between
+the exception and that read, because the kernel clears the flag from any CPU to
+see which pages are in use. The read then faults inside the kernel, which is a
+panic. Entry 4 therefore checks first whether the fault came from this one
+`ldtr`. If it did, it puts the first exception back and hands it to the kernel,
+which reads the page in.
+
+A program without pointer authentication runs on a vector table of the VMM, whose
+entries turn pointer authentication on and go to the kernel's table. Most
+programs of others are of this kind, and so is `STExtractionService`. A second
+copy of the code lies directly behind that table and serves vector 8 there: it
+evaluates the instruction and returns with neither register changed. For
+everything else it puts `x0` and `x1` back and goes on to the entry as before.
+If there is no room behind the table, or a saved state is from an older version,
+these programs take the longer way over the kernel's table (95 ns).
+
+| one `cnt`, M1 | kernel's fallback | at the vector |
+| --- | ---: | ---: |
+| `arm64e` program | 127 ns | 35 ns |
+| `arm64` program | 184 ns | 35 ns |
+
+The system libraries themselves are slower on the Duo than on an iPhone guest,
+because reference counting, hashing and JSON use `umin`, `umax` and `ctz` all the
+time. On one M1 with both guests at rest, before the second copy: JSON 18.0 ms
+against 14.4 ms and a dictionary of strings 6.8 ms against 4.1 ms in an `arm64e`
+program, 24.3 ms against 15.1 ms and 10.6 ms against 4.2 ms in an `arm64` one.
+
+A fresh clone of a Duo unpacks downloaded assets and draws its widgets for the
+first time. CPU use of the whole guest after the start, % of one core, and the
+mean time to open four apps, in two runs of each version on one M1. 3.4.1 has the
+other changes for that version as well:
+
+| after | 3.4.0 | 3.4.1 | 3.4.0, opening | 3.4.1, opening |
+| --- | ---: | ---: | ---: | ---: |
+| 60 s | 398, 393 | 375, 333 | 4.1 s, 2.2 s | 2.6 s, 1.6 s |
+| 150 s | 374, 279 | 235, 130 | 4.8 s, 2.1 s | 2.1 s, 1.5 s |
+| 240 s | 374, 251 | 9, 8 | 3.9 s, 2.6 s | 1.4 s, 1.2 s |
+
+`make test-cssc` runs the assembled code on the Mac and compares it with plain
+C for every form, checks that all other exceptions and instructions are passed
+on unchanged, and covers the page that goes away. In the guest 1.68 million
+calls in each of six threads gave no wrong result. If a kernel's vectors look
+different, nothing is changed and the log says `scalar CSSC stays with the
+guest kernel`.
+
 ## Scope and inputs (2026-10-23)
 
 This experiment attempts to boot the iPhone Duo userland on the existing

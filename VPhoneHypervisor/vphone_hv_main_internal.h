@@ -57,7 +57,7 @@ typedef struct {
     uint32_t asid_tlb_state[65536];
     uint16_t asid_tlb_epoch;
     uint64_t asid_arena_gen;
-    uint32_t pending_op; uint64_t pending_x0, pending_x1, pending_x2, pending_x16;
+    uint32_t pending_op; uint64_t pending_x0, pending_x1, pending_x2, pending_x3, pending_x16;
     uint64_t hw_dbgwvr2;
     bool hw_dbgwvr2_valid;
     uint64_t tlbi_taken_seq[VPHONE_MAX_AP_CPUS];
@@ -122,7 +122,7 @@ void *vphone_hv_ram_map(void *addr, size_t len, uint64_t off);
 /* Allocates guest DRAM and, on a snapshot load, reads ram.base into it. NULL with the reason in err_buf. */
 uint8_t *vphone_hv_alloc_ram(uint64_t size, char *err_buf, size_t err_cap);
 extern uint8_t vphone_hv_g_mac[6];
-extern uint32_t vphone_hv_g_smp_cpus, vphone_hv_g_width, vphone_hv_g_height, vphone_hv_g_ppi, vphone_hv_g_scale;
+extern uint32_t vphone_hv_g_smp_cpus, vphone_hv_g_width, vphone_hv_g_height, vphone_hv_g_ppi, vphone_hv_g_scale, vphone_hv_g_refresh_hz;
 extern uint64_t vphone_hv_g_dram_base, vphone_hv_g_dram_size, vphone_hv_g_min_dram_size, vphone_hv_g_ecid, vphone_hv_g_boot_cntvct;
 extern int vphone_hv_g_wd_sec, vphone_hv_g_net_fd, vphone_hv_g_gdb_port;
 extern bool vphone_hv_g_boot_disk, vphone_hv_g_dfu_mode, vphone_hv_g_use_pci, vphone_hv_g_use_pg, vphone_hv_g_sepos_preboot, vphone_hv_g_verbose,
@@ -369,6 +369,10 @@ void     vphone_hv_handle_s3_access(vphone_hv_gxf_state_t *gxf, uint32_t is_r, u
 void     vphone_hv_sptm_on_genter(vphone_hv_ap_cpu_t *cpu, uint32_t gimm, uint64_t pc,
                                   uint64_t tid, uint64_t x16, uint64_t x0, uint64_t x1, uint64_t x2);
 uint32_t vphone_hv_sptm_on_gexit(vphone_hv_ap_cpu_t *cpu, uint64_t tid, uint64_t elr_gl1);
+uint32_t vphone_hv_sptm_take_replay(vphone_hv_ap_cpu_t *cpu, uint32_t pop);
+bool vphone_hv_unnest_is_ranged(const vphone_hv_ap_cpu_t *cpu);
+void vphone_hv_sptm_publish_unnest(const vphone_hv_ap_cpu_t *cpu, uint64_t al1, uint64_t *kick_l1s, uint32_t *kick_l1_cnt,
+                                   bool *kick_bcast, uint8_t *tlbi_k, uint64_t *tlbi_va);
 void     vphone_hv_sptm_handle_shared_or_nest_op(uint32_t pop, uint64_t x0, uint64_t x1, uint64_t x2,
                                                  uint64_t *kick_l1s, uint32_t *kick_l1_cnt, bool *kick_bcast,
                                                  uint8_t *tlbi_k, uint64_t *tlbi_va);

@@ -139,6 +139,46 @@ extension GuestAPI {
         ]
     }
 
+    /// Turns on what the recorded profile turned off by an older list and vphone never turns off now, and
+    /// starts it at once: a client may already be reconnecting to it without a pause. A guest whose record
+    /// holds no such label is left as it is.
+    static func enableOutdatedServicesOnStartup() {
+        serviceProfileLock.lock()
+        defer { serviceProfileLock.unlock() }
+        guard var record = GuestServiceProfile.readRecord() else { return }
+        let labels = GuestServiceProfile.outdated(record)
+        guard !labels.isEmpty,
+              let overrides = try? disabledServiceOverrides()["disabled"] as? [String: Bool]
+        else { return }
+        var enabled: [String] = [], failed: [String] = []
+        for label in labels where overrides[label] == true {
+            do {
+                _ = try setServiceEnabled(label, enabled: true)
+                enabled.append(label)
+            } catch {
+                NSLog("vphoned: cannot turn on %@: %@", label, serviceErrorMessage(error))
+                failed.append(label) // stays in the record for the next start
+            }
+        }
+        guard failed.count < labels.count else { return }
+        record.labels.removeAll { labels.contains($0) && !failed.contains($0) }
+        record.updated = Date()
+        do {
+            try GuestServiceProfile.writeRecord(record)
+        } catch {
+            NSLog("vphoned: cannot record the services turned on: %@", error.localizedDescription)
+        }
+        guard !enabled.isEmpty else { return }
+        let plists = enabled.map { "/System/Library/LaunchDaemons/\($0).plist" }
+            .filter(FileManager.default.fileExists(atPath:))
+        do {
+            if !plists.isEmpty { _ = try loadServices(plists, load: true, override: false) }
+        } catch {
+            NSLog("vphoned: they start with the next guest start: %@", serviceErrorMessage(error))
+        }
+        NSLog("vphoned: turned on %@, which an older service list had off", enabled.joined(separator: ", "))
+    }
+
     /// Labels launchd reports with a pid, in either domain. Empty when the
     /// list cannot be read; it only feeds `reboot_required`.
     private static func runningServiceLabels() -> Set<String> {

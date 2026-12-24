@@ -1247,6 +1247,12 @@ enum LogicTests {
                 target: labels, owned: v3, overrides: Dictionary(uniqueKeysWithValues: v3.map { ($0, true) }),
             )
             expectEqual(change.enable, ["com.apple.generativeexperiencesd"], "list version 3 guests get it back")
+            var record = GuestServiceProfile.Record(
+                profile: "trimmed", listVersion: 3, iosMajor: 27, groups: ["base"], allow: [], labels: v3, updated: Date(),
+            )
+            expectEqual(GuestServiceProfile.outdated(record), ["com.apple.generativeexperiencesd"], "and at the next start of vphoned")
+            record.labels = labels
+            expectEqual(GuestServiceProfile.outdated(record), [], "a current record has nothing to turn on")
         }
         expectEqual(trimmed?.labels, trimmed?.labels.sorted(), "labels sorted")
 
@@ -2379,8 +2385,8 @@ enum LogicTests {
     }
 
     /// Every outcome of the verified-foreground check, through the shared IcliKit stub.
-    /// `runningApps()` never lists SpringBoard or PineBoard; Duo's verified `front["pid"]`
-    /// is respected directly and unverified SpringBoard resolves from the process list.
+    /// Prefer a verified foreground PID. Resolve SpringBoard and PineBoard
+    /// separately from the applications returned by `GuestAppLookup.running()`.
     static func foregroundOutcomes() throws {
         let board = "com.apple.springboard"
         let pineboard = "com.apple.PineBoard"
@@ -2394,6 +2400,11 @@ enum LogicTests {
         setForeground(["bundle_id": "com.example.reader", "verified": true])
         var front = try GuestAPI.verifiedForeground()
         expect(front.bundle == "com.example.reader" && front.pid == 42 && front.verified, "foreground: verified app used as reported")
+        SemanticInputWitness.apps.append(["bundle_id": "com.example.reader", "pid": 43])
+        do { _ = try GuestAPI.verifiedForeground(); expect(false, "foreground accepted: ambiguous application PID") } catch {}
+        SemanticInputWitness.foreground["pid"] = 43
+        front = try GuestAPI.verifiedForeground()
+        expect(front.pid == 43 && front.verified, "foreground: prefer the verified PID over ambiguous app rows")
         setForeground(["bundle_id": board, "verified": true, "source": "ax"])
         front = try GuestAPI.verifiedForeground()
         expect(front.pid == 99 && front.verified, "foreground: verified springboard takes its pid from the process list")
@@ -2406,7 +2417,7 @@ enum LogicTests {
         SemanticInputWitness.processes = []
         front = try GuestAPI.verifiedForeground()
         expect(front.bundle == pineboard && front.pid == 666 && front.verified, "foreground: verified pineboard respects direct front pid")
-        // PineBoard without a direct pid never reads runningApps().
+        // PineBoard without a direct pid never uses the running app list.
         setForeground(["bundle_id": pineboard, "verified": true, "source": "ax"])
         SemanticInputWitness.processes = []
         SemanticInputWitness.apps.append(["bundle_id": pineboard, "pid": 777])
@@ -2446,7 +2457,7 @@ enum LogicTests {
         setForeground(unverifiedBoard)
         SemanticInputWitness.processes = nil
         do { _ = try GuestAPI.verifiedForeground(); expect(false, "foreground accepted: process list threw") } catch {}
-        // SpringBoard is never read from runningApps().
+        // SpringBoard is never read from the running apps.
         setForeground(unverifiedBoard)
         SemanticInputWitness.processes = []
         SemanticInputWitness.apps.append(["bundle_id": board, "pid": 99])

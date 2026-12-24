@@ -61,7 +61,7 @@ extension GuestAPI {
 
     private static let uniqueProcess = "Cannot verify a unique foreground process for accessibility input"
 
-    /// `runningApps()` never lists SpringBoard, so its pid comes from the
+    /// `GuestAppLookup.running()` never lists SpringBoard, so its pid comes from the
     /// process list: the one row whose executable is SpringBoard's.
     private static func springboardPID() throws -> Int {
         let rows = (try? listProcesses(filter: "SpringBoard"))?["processes"] as? [[String: Any]] ?? []
@@ -72,7 +72,7 @@ extension GuestAPI {
         return pid
     }
 
-    /// PineBoard is not listed by `runningApps()`; resolve it via native
+    /// Resolve PineBoard separately from the running applications via native
     /// `vp_springboard_pid()` when linked (or the process list in host tests).
     private static func pineboardPID() throws -> Int {
         #if canImport(VphonedNative)
@@ -88,10 +88,7 @@ extension GuestAPI {
     }
 
     private static func appPID(_ bundle: String) throws -> Int {
-        guard let apps = try runningApps()["apps"] as? [[String: Any]] else {
-            throw IcliError.unavailable("Cannot verify the foreground application for accessibility input")
-        }
-        let matches = apps.filter { $0["bundle_id"] as? String == bundle }
+        let matches = try GuestAppLookup.running().filter { $0["bundle_id"] as? String == bundle }
         guard matches.count == 1, let pid = foregroundPID(matches[0]["pid"]) else {
             throw IcliError.unavailable(uniqueProcess)
         }

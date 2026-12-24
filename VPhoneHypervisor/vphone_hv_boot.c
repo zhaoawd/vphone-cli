@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #define __STDC_WANT_LIB_EXT1__ 1
 #include "vphone_hv_main_internal.h"
+#include "vphone_hv_cssc.h"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <errno.h>
@@ -874,11 +875,13 @@ static void patch_images_in_buffers(
         }
     }
 
-    /* Allocate No-PAC VBAR in SPTM-rx before emitting final ERET trampolines. */
-    if (has_sptm_rx && sptm_rx_sz >= 0x800ULL) {
-        for (size_t o = (((size_t)sptm_rx_sz - 0x800) & ~0x7ffULL); o >= (size_t)sptm_rx_sz / 2; o -= 0x800) {
+    /* Allocate No-PAC VBAR in SPTM-rx before emitting final ERET trampolines: with room behind it for the
+     * CSSC code, or without if there is no such place. */
+    bool placed = false;
+    for (size_t room = 0x800U + vphone_hv_cssc_nopac_bytes(); has_sptm_rx && !placed; room = 0x800U) {
+        for (size_t o = sptm_rx_sz >= room ? (((size_t)sptm_rx_sz - room) & ~0x7ffULL) : 0; o >= (size_t)sptm_rx_sz / 2 && o > 0; o -= 0x800) {
             uint8_t *p = srx + o;
-            bool ok = true; for (size_t k = 0; k < 0x800; k++) if (p[k]) { ok = false; break; }
+            bool ok = true; for (size_t k = 0; k < room; k++) if (p[k]) { ok = false; break; }
             if (!ok) continue;
             for (uint32_t s = 0; s < 16U; s++) {
                 uint32_t w = 0xd4000002U | ((0x5060U + s) << 5);
@@ -886,8 +889,11 @@ static void patch_images_in_buffers(
             }
             vctx->nopac_vbar_pa = sptm_rx_pa + o;
             vctx->nopac_vbar_va = vb + (vctx->nopac_vbar_pa - vphone_hv_g_dram_base);
+            if (room > 0x800U) vphone_hv_cssc_put_nopac(p);
+            placed = true;
             break;
         }
+        if (room == 0x800U) break;
     }
     if (!vctx->nopac_vbar_va) fprintf(stderr, "[VMM] WARN: no free 2 KiB-aligned slot in SPTM-rx for No-PAC VBAR\n");
 
@@ -922,6 +928,8 @@ static void patch_images_in_buffers(
             }
             uint32_t h = 0xd408ec22U; memcpy(krx + p, &h, 4);
         }
+        if (!tramp_eret_skip || !vphone_hv_cssc_install(krx, (size_t)kc_rx_sz, tramp_off))
+            fprintf(stderr, "[VMM] WARN: scalar CSSC stays with the guest kernel\n");
     }
 
     if (has_kc_rx && vctx->hooks.serial_putc_off && vctx->hooks.serial_putc_off + 8ULL <= kc_rx_sz) {
@@ -1478,7 +1486,7 @@ bool vphone_hv_boot_load_dfu_rom(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_
 /* ==================== Rosetta-Style Persistent AOT Firmware Cache ==================== */
 
 #define VPHONE_AOT_MAGIC     0x313030544f415056ULL /* "VPAOT001" */
-#define VPHONE_AOT_ABI_VER   5U
+#define VPHONE_AOT_ABI_VER   7U
 #define VPHONE_AOT_RO_COUNT  7U
 #define VPHONE_AOT_MUT_COUNT 9U
 
