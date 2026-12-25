@@ -4,10 +4,12 @@ set -euo pipefail
 : "${1:?usage: run-detach-stop-hint-tests.zsh <vphone-cli>}"
 cli=${1:a}
 work=$(mktemp -d)
+work=${work:A}
 trap 'rm -rf "$work"' EXIT
 export CFFIXED_USER_HOME="$work/home" VPHONE_LIBRARY_ROOT="$work/default"
 export VPHONE_MAX_CONCURRENT_VMS=0 VPHONE_MAX_VM_MEMORY_MB=0 VPHONE_MAX_TOTAL_MEMORY_MB=0
 mkdir -p "$CFFIXED_USER_HOME" "$work/bin"
+cd "$work"
 for framework in "${cli:h}/VPhonePatchKit.framework" "${cli:h:h}/Frameworks/VPhonePatchKit.framework"; do
     if [[ -d "$framework" ]]; then
         ln -s "$framework" "$work/bin/VPhonePatchKit.framework"
@@ -18,7 +20,7 @@ export TEST_CLI="$work/bin/vphone-cli" TEST_CHILD="$work/child" TEST_REAL_CLI="$
 cp "$cli" "$TEST_REAL_CLI"
 
 # The real CLI pauses at the picker. Before it re-executes itself, substitute
-# the detached child in this temporary copy. No vphone-vm exists beside it.
+# the detached child in this temporary copy. No vphone-hv exists beside it.
 cat > "$work/pick.exp" <<'TCL'
 set timeout 15
 spawn -noecho $env(TEST_CLI) vm launch --detach --timeout 1 {*}$argv
@@ -39,7 +41,7 @@ TCL
 check_hint() {
     local name=$1 library=$VPHONE_LIBRARY_ROOT rc=0 hint log
     shift
-    (( $# == 0 )) || library=$2
+    (( $# == 0 )) || library=${2:A}
     mkdir -p "$library/$name"
     "$cli" vm write-manifest --vm-dir "$library/$name" > /dev/null
     # An unreadable template record refuses the real child before VM preflight.
@@ -84,13 +86,16 @@ SH
     cmp "$work/before" "$log"
     rm "$TEST_HOLD"
     hint=$(sed -n 's/^stop it with `\(.*\)`$/\1/p' "$work/lines")
-    [[ -n "$hint" ]]
-    /bin/zsh -fc 'vphone-cli() { printf "%s\0" "$@"; }; eval "$1"' -- "$hint" > "$work/actual"
-    [[ "$name" != -* ]] || set -- "$@" --
-    printf '%s\0' vm stop "$@" "$name" > "$work/expected"
-    cmp "$work/expected" "$work/actual"
+    [[ "$hint" == 'vphone-cli vm stop '* ]]
+    # Paste the hint from another directory. Only this temporary library has
+    # the chosen name. Its empty machine has no disk or running VM to stop.
+    ln -f "$TEST_REAL_CLI" "$TEST_CLI"
+    local stopped
+    stopped=$(cd / && PATH="$work/bin:$PATH" /bin/zsh -fc "$hint" </dev/null)
+    [[ "$stopped" == "$name: not running" ]] || { print -u2 -r -- "Unexpected hint: $hint"; return 1; }
 }
 
 check_hint 'default machine'
-check_hint "-guest's phone" -l "$work/Mac's library"
+check_hint "-guest's phone" -l "Mac's library"
+check_hint 'lab $HOME [1]' --library-root "$work/test machines"
 print 'Detached launch handoff, concurrent refusal, and timeout stop hints passed'

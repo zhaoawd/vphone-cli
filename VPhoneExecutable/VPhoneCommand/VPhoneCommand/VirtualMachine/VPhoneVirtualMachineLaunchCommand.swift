@@ -186,10 +186,13 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         }
         try checkHostLimits(for: bundle)
 
+        // The stop hint may be pasted in another directory. Use the same
+        // absolute library path for the detached child and the hint.
+        let libraryArguments = lib.libraryRoot == nil ? [] : ["-l", lib.library.root.standardizedFileURL.path]
         var arguments = ["vm", "launch"]
         if !name.hasPrefix("-") { arguments.append(name) }
         if lock != nil { arguments.append("--inherited-launch-lock") }
-        if lib.libraryRoot != nil { arguments += ["-l", lib.library.root.standardizedFileURL.path] }
+        arguments += libraryArguments
         if headless { arguments.append("--headless") }
         if let apiListen { arguments += ["--api-listen", apiListen] }
         if let bluetoothSerial { arguments += ["--bluetooth-serial", bluetoothSerial] }
@@ -237,8 +240,9 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
             cancelled: { false },
             progress: { _ in },
         )
-        let stopCommand = VPhoneShellCommand.stopMachine(name, in: lib.libraryRoot == nil ? nil : lib.library.root)
-        let stop = "stop it with `\(stopCommand)`"
+        let stopName = name.hasPrefix("-") ? ["--", name] : [name]
+        let stopArguments = ["vphone-cli", "vm", "stop"] + libraryArguments + stopName
+        let stop = "stop it with `\(stopArguments.map(Self.shellWord).joined(separator: " "))`"
         switch outcome {
         case let .answered(seconds):
             print("vphoned answered after \(seconds)s")
@@ -253,6 +257,12 @@ struct VPhoneVirtualMachineLaunchCommand: ParsableCommand {
         case .timedOut, .cancelled:
             throw fail("vphoned did not answer within \(timeoutSeconds)s; `\(name)` is still running (pid \(pid))\nlog: \(log.path)\n\(stop)")
         }
+    }
+
+    private static func shellWord(_ word: String) -> String {
+        let plain = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_./"))
+        if !word.isEmpty, word.unicodeScalars.allSatisfy(plain.contains) { return word }
+        return "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     /// The last 20 lines, from the final 64 KiB of the log.
