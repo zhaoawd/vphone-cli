@@ -11,9 +11,15 @@ final class VPhoneD16Bus {
         let device: VPhoneDART
     }
     private var banks: [Bank] = []
+    private var dartIRQs: [UInt32: [VPhoneDART]] = [:]
     private(set) var lastEvent: UInt32 = 0
     private(set) var events = 0
-    var irq: Bool { aic.pending }
+    var irq: Bool {
+        get throws {
+            try updateExternalLines()
+            return aic.pending
+        }
+    }
     var console: [UInt8] { uart.transmitted }
 
     init(board: VPhoneD16Board) throws {
@@ -24,11 +30,23 @@ final class VPhoneD16Bus {
         self.board = board
         uartIRQ = irq
         for (name, mappers) in Dictionary(grouping: board.dartMappers.values, by: \.controller) {
-            guard let dart = board.devices[name] else { throw VPhoneT8110Error("Missing DART \(name)") }
+            guard let dart = board.devices[name], dart.interrupts.count == 1, let line = dart.interrupts.first,
+                  line < VPhoneAIC2.lineCount, line != uartIRQ else {
+                throw VPhoneT8110Error("Missing DART or invalid IRQ for \(name)")
+            }
             for window in dart.windows {
                 let device = try VPhoneDART(controller: name, mappers: mappers)
                 banks.append(Bank(controller: name, window: window, device: device))
+                dartIRQs[line, default: []].append(device)
             }
+        }
+    }
+
+    private func updateExternalLines() throws {
+        // A DMA walk can fail without an MMIO write. Poll the level before
+        // each IRQ injection and AIC read. DCP and both display banks share it.
+        for (line, controllers) in dartIRQs {
+            try aic.setLine(line, high: controllers.contains(where: \.pending))
         }
     }
 
@@ -71,6 +89,7 @@ final class VPhoneD16Bus {
         switch try register(address, size: size) {
         case let .dart(dart, offset): return try UInt64(dart.read(offset))
         case let .aic(offset):
+            try updateExternalLines()
             let value = try aic.read(offset)
             if offset == VPhoneAIC2.event, value != 0 {
                 lastEvent = value

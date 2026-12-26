@@ -3,6 +3,7 @@ import Foundation
 private let physical: UInt64 = 0x8_0000_0000
 
 func testDART() throws {
+    try testDARTFaults()
     let ram = try uatMemory()
     let gpu = VPhoneDMA(ram, .uat(contexts: physical, context: 2))
     let mapping = VPhoneDARTMapper(controller: "dart-dcp", stream: 5, streamCount: 16,
@@ -51,6 +52,49 @@ func testDART() throws {
     try dart.write(0xC20, 1 << 5)
     try rejects { _ = try display.capture(at: iova, count: 1) }
     try rejects { try dart.write(0x1014, 2) }
+}
+
+private func testDARTFaults() throws {
+    let ram = try uatMemory()
+    let mapper = VPhoneDARTMapper(controller: "dart-dcp", stream: 5, streamCount: 16,
+                                  base: physical, size: 0x7_FFFF_0000)
+    let dart = try VPhoneDART(controller: mapper.controller, mappers: [mapper])
+    let display = try dart.client(stream: 5, ram: ram)
+    let iova: UInt64 = 0x8_0200_4000
+    let leaf = physical + page * 5 + 8
+    let entry = ((physical + page * 8) >> 4) | 0x000F_FF00_0000_0001
+    func acknowledge(_ expected: UInt32) throws {
+        try check(try dart.read(0x100) == expected && dart.pending)
+        try check(try dart.read(0x170) == 0x0200_4000 && dart.read(0x174) == 8)
+        try dart.write(0x100, expected)
+        try check(try dart.read(0x100) == 0 && !dart.pending)
+    }
+    try dart.write(0xC00, 1 << 5)
+    try dart.write(0x1014, 1)
+    try rejects { _ = try display.capture(at: iova, count: 4) }
+    try rejects { _ = try display.capture(at: iova + 8, count: 4) }
+    try check(try dart.read(0x1C0) == 32)
+    try dart.write(0x1C0, 32)
+    try check(try dart.read(0x1C0) == 0)
+    try acknowledge(0x8050_0001)
+    try dart.write(0x1414, UInt32((physical + page * 4) >> 12) | 1)
+    try rejects { _ = try display.capture(at: iova, count: 1) }
+    try acknowledge(0x8050_0004)
+    try ram.storeWord(((physical + page * 5) >> 4) | 1, at: physical + page * 4 + 1025 * 8)
+    try rejects { _ = try display.capture(at: iova, count: 1) }
+    try acknowledge(0x8050_0008)
+    try ram.storeWord(entry | 8, at: leaf)
+    try dart.write(0x104, 32)
+    try rejects { _ = try display.capture(at: iova, count: 1) }
+    try check(!dart.pending)
+    try dart.write(0x104, 0)
+    try acknowledge(0x8050_0020)
+    try ram.storeWord(entry | 4, at: leaf)
+    try rejects { _ = try display.destination(at: iova, count: 4) }
+    try acknowledge(0x9050_0010)
+    try ram.storeWord(entry, at: leaf)
+    _ = try display.capture(at: iova, count: 4)
+    try check(!dart.pending)
 }
 private let page: UInt64 = 0x4000
 

@@ -132,8 +132,8 @@ struct VPhoneDMA {
             case let .uat(contexts, index):
                 base = try uat(va, contexts, index, write, &pages)
             case let .dart(stream):
-                let root = try stream.root(for: va, length: length)
-                base = try dart(va, root, write, &pages)
+                let root = try stream.root(for: va, length: length, write: write)
+                base = try dart(va, root, stream, write, &pages)
             }
             try pages.track(ram, base)
             pages.ranges.append((base + offset) ..< (base + offset + length))
@@ -144,17 +144,18 @@ struct VPhoneDMA {
 
     /// DART2, 16 KiB pages and a 36-bit input address. Partial subpage
     /// descriptors need target measurements before they can be accepted.
-    private func dart(_ address: UInt64, _ root: UInt64, _ write: Bool,
+    private func dart(_ address: UInt64, _ root: UInt64, _ stream: VPhoneDART.Stream, _ write: Bool,
                       _ pages: inout Translation) throws -> UInt64 {
         let pointerMask: UInt64 = 0x003F_FFFF_FC00
         let directory = try pages.descriptor(ram, root + ((address >> 25) & 2047) * 8)
-        guard directory & 1 != 0 else { throw VPhoneT8110Error("Missing DART directory") }
+        guard directory & 1 != 0 else { throw stream.fault(.missingDirectory, at: address, write: write) }
         let table = (directory & pointerMask) << 4
         let entry = try pages.descriptor(ram, table + ((address >> 14) & 2047) * 8)
-        guard entry & 1 != 0, entry >> 40 == 0xFFF else {
-            throw VPhoneT8110Error("Missing DART page or unsupported subpage")
+        guard entry & 1 != 0 else { throw stream.fault(.missingPage, at: address, write: write) }
+        guard entry >> 40 == 0xFFF else { throw VPhoneT8110Error("Unsupported DART subpage") }
+        guard entry & (write ? 4 : 8) == 0 else {
+            throw stream.fault(write ? .writeDenied : .readDenied, at: address, write: write)
         }
-        guard entry & (write ? 4 : 8) == 0 else { throw VPhoneT8110Error("DART access denied") }
         return (entry & pointerMask) << 4
     }
 

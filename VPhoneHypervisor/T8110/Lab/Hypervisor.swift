@@ -147,7 +147,7 @@ struct VPhoneD16Diagnostic {
             case 1: // WFI
                 result.waitExits += 1
                 let until = try system(HV_SYS_REG_CNTV_CVAL_EL0)
-                guard !bus.irq, try system(HV_SYS_REG_CNTV_CTL_EL0) & 3 == 1 else {
+                guard try !bus.irq, try system(HV_SYS_REG_CNTV_CTL_EL0) & 3 == 1 else {
                     throw VPhoneT8110Error("Unexpected wait without timer")
                 }
                 mach_wait_until(min(until, deadline.rawValue))
@@ -160,7 +160,7 @@ struct VPhoneD16Diagnostic {
                 result.timerCount = try Int(truncatingIfNeeded: get(HV_REG_X7))
                 guard syndrome & 0xFFFF == 0, result.console == "DITT",
                       result.event == 0x10000 | bus.uartIRQ, result.irqCount == 1,
-                      try get(HV_REG_X6) == 1, result.timerCount == 2, !bus.irq else {
+                      try get(HV_REG_X6) == 1, result.timerCount == 2, try !bus.irq else {
                     throw VPhoneT8110Error("Guest assertion at 0x\(String(pc, radix: 16)), \(result)")
                 }
                 return result

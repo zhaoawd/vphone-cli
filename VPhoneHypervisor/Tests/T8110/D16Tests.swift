@@ -122,4 +122,28 @@ func testTargetTree(_ directory: URL) throws {
     try rejects { try bus.write(board.uart.base + 0x20, size: 8, value: 1) }
     print("Verified iPhone14,4 24A437 device tree and board links")
     try testReplayMemory(board)
+    try testSharedDARTIRQ(board)
+}
+
+private func testSharedDARTIRQ(_ board: VPhoneD16Board) throws {
+    let bus = try VPhoneD16Bus(board: board)
+    let ram = try VPhoneDeviceRAM(base: 0x8_0000_0000, size: 0x10000)
+    let windows = board.devices["dart-disp0"]!.windows
+    let bit: UInt64 = 1 << (469 % 32)
+    let enable = board.aic.base + VPhoneAIC2.maskClear + 4 * (469 / 32)
+    try bus.write(board.aic.base + 0x14, size: 4, value: 1)
+    try bus.write(enable, size: 4, value: bit)
+    for window in windows {
+        let display = try bus.client(mapper: "mapper-disp0", bank: window.index, ram: ram)
+        try bus.write(window.base + 0x1000, size: 4, value: 1)
+        try bus.write(window.base + 0xC00, size: 4, value: 1)
+        try rejects { _ = try display.capture(at: 0, count: 8) }
+    }
+    try check(bus.irq)
+    try check(try bus.read(board.aic.base + VPhoneAIC2.event, size: 4) == 0x101D5)
+    try bus.write(windows[0].base + 0x100, size: 4, value: 0x8000_0001)
+    try bus.write(enable, size: 4, value: bit)
+    try check(bus.irq)
+    try bus.write(windows[1].base + 0x100, size: 4, value: 0x8000_0001)
+    try check(!bus.irq)
 }
