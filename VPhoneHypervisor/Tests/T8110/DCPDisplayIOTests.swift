@@ -1,5 +1,6 @@
 func testASCDisplay(_ board: VPhoneD16Board) throws {
     try testDCPWalk()
+    try testDCPSwapTables()
     // LDR Xt, [Xn, #imm]! and STR Xt, [Xn, #imm]! in the A64 pre-index class.
     let read: UInt64 = 0x9200_0006, write = read | 64
     let fields: UInt32 = (0xF8 << 24) | (3 << 10) | (8 << 5)
@@ -405,9 +406,52 @@ private func testDCPModeSet(_ original: VPhoneDCPPipe, _ base: UInt64, _ other: 
     }
 }
 
+private func testDCPSwapTables() throws {
+    let syndrome: UInt64 = 0x9200_0046
+    let word: UInt32 = 0xB800_46E9 // STR W9, [X23], #4
+    guard let op = VPhoneARM64PostIndex(word: word, syndrome: syndrome) else {
+        throw TestFailure("Missing DCP post-index store")
+    }
+    try check(op.base == 23 && op.data == 9)
+    try check(op.writeback(base: 0x4000, far: 0x4000) == 0x4004)
+    try check(op.writeback(base: 0x4000, far: 0x4004) == nil)
+    try check(op.writeback(base: 0x4002, far: 0x4002) == nil)
+    try check(op.writeback(base: .max - 3, far: .max - 3) == nil)
+    for bit in 10 ..< 32 {
+        try check(VPhoneARM64PostIndex(word: word ^ (1 << bit), syndrome: syndrome) == nil)
+    }
+    for bad in [word | 31, word | (31 << 5), (word & ~31) | 23] {
+        try check(VPhoneARM64PostIndex(word: bad, syndrome: syndrome) == nil)
+    }
+    for bad in [syndrome ^ 64, syndrome ^ 1, syndrome | (1 << 24)] {
+        try check(VPhoneARM64PostIndex(word: word, syndrome: bad) == nil)
+    }
+
+    var tables = VPhoneDCPSwapTables(mode: .ltm)
+    try check(tables.access(1, 0x57700, 0) == nil)
+    try check(tables.access(0, 0x57700, nil) == nil)
+    try check(tables.access(0, 0x57700, 0, postIndex: true) == nil)
+    try check(tables.access(1, 0xA0200, 0, postIndex: true) == nil)
+    try check(tables.runs.isEmpty && tables.writes == 0)
+    for i in stride(from: 0, to: 0x900, by: 4) {
+        let offset = UInt64(0x57700 + i)
+        try check(tables.access(0, offset - 4, 0) == nil)
+        try check(tables.access(0, offset + 1, 0) == nil)
+        try check(tables.access(0, offset + 4, 0) == nil)
+        try check(tables.access(0, offset, UInt32(i)) == UInt32(i))
+    }
+    try check(tables.runs.count == 1 && tables.writes == 576)
+    try check(tables.runs[0].start == 0x57700 && tables.runs[0].end == 0x57FFC)
+    try check(tables.runs[0].firstValue == 0 && tables.runs[0].lastValue == 0x8FC)
+    try check(tables.access(0, 0x58000, 0) == nil && tables.access(0, 0x57FFC, nil) == nil)
+    try check(tables.access(0, 0x52000, 7) == 7 && tables.runs.count == 2)
+}
+
 private func testDCPPlane(_ initial: VPhoneDCPPipe, _ base: UInt64, _ other: UInt64) throws {
     var pipe = initial
     try check(!pipe.beginPlane())
+    try check(pipe.access(ipa: base + 0x57700, write: 0) == nil)
+    try check(pipe.access(ipa: other + 0xA0200, write: 0, postIndex: true) == nil)
     try check(pipe.access(ipa: base + 0x50238, write: nil) == nil)
     try check(pipe.access(ipa: other + 0x50238, write: 4) == nil)
     try check(pipe.access(ipa: base + 0x50238, write: 5) == nil)

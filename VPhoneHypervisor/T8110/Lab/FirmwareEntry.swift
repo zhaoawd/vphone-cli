@@ -418,6 +418,22 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit IOP pair")
                 continue
             }
+            if translated, fault.syndrome == 0x9200_0046, display?.pipe?.swapTables != nil,
+               case let .asc(_, image, _) = target, pc.isMultiple(of: 4),
+               image.codeBytes >= 4, pc - image.base <= UInt64(image.codeBytes - 4),
+               let operation = VPhoneARM64PostIndex(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome) {
+                let base = hv_reg_t(rawValue: HV_REG_X0.rawValue + operation.base)
+                let data = hv_reg_t(rawValue: HV_REG_X0.rawValue + operation.data)
+                var address: UInt64 = 0, operand: UInt64 = 0
+                try requireHV(hv_vcpu_get_reg(cpu, base, &address), "read DCP post-index base")
+                guard let next = operation.writeback(base: address, far: fault.virtual_address) else { break }
+                try requireHV(hv_vcpu_get_reg(cpu, data, &operand), "read DCP post-index data")
+                guard display?.pipe?.access(ipa: fault.physical_address, write: UInt32(truncatingIfNeeded: operand),
+                                            postIndex: true) != nil else { break }
+                try requireHV(hv_vcpu_set_reg(cpu, base, next), "commit DCP post-index writeback")
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance DCP post-index store")
+                continue
+            }
             if translated, display != nil, case let .asc(_, image, _) = target,
                pc.isMultiple(of: 4), image.codeBytes >= 4, pc - image.base <= UInt64(image.codeBytes - 4),
                let operation = VPhoneARM64PreIndex(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome) {
@@ -465,7 +481,7 @@ enum VPhoneFirmwareEntry {
                 } else if let value = display?.performance?.access(ipa: fault.physical_address,
                                                                   width: Int(access.width), write: access.store ? raw : nil) {
                     if peerMode?.placement != nil, display?.performance?.swapNotification != nil,
-                       display?.pipe?.plane == nil, display?.pipe?.beginPlane() != true {
+                       display?.pipe?.plane == nil, display?.pipe?.beginPlane(tables: peerMode?.tableMode) != true {
                         throw VPhoneT8110Error("PTD notification without completed mode programming")
                     }
                     result = value

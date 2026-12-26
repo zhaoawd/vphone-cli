@@ -1124,4 +1124,36 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         [[ $(dcp_observation accessIPA) == 0x230057700 && $(dcp_observation pipe.pending.store) == 0 ]]
         print "$probe recovered two matching layer addresses, 1080x2340 and stride $pitch"
     done
+    for probe in dcp-swap-tables dcp-swap-ltm; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == endingSwap && $(dcp_observation afk.sequence) == 8 ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == 1216 && $(dcp_observation afkProgress.tx.writer) == 1216 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 896 && $(dcp_observation afkProgress.rx.writer) == 896 ]]
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        [[ $(dcp_observation pipe.plane.writes) == 35 && $(dcp_observation pipe.log) == 247 ]]
+        [[ $(dcp_observation pipe.pending.reason) == unsupported && $(dcp_observation pipe.pending.width) == 4 ]]
+        (( $(dcp_observation pipe.swapTables.runs.0.start) == 0x57700 && $(dcp_observation pipe.swapTables.runs.0.end) == 0x57ffc ))
+        (( $(dcp_observation pipe.swapTables.runs.41.window) == 1 && $(dcp_observation pipe.swapTables.runs.41.lastValue) == 0x20008000 ))
+        if [[ $probe == dcp-swap-tables ]]; then
+            [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x2308a0200 ]]
+            [[ $(dcp_observation pipe.swapTables.writes) == 12967 && $(dcp_observation pipe.swapTables.runs) == 48 ]]
+            [[ $(dcp_observation pipe.swapTables.postIndexed) == 0 && $(dcp_observation pipe.pending.window) == 1 ]]
+            (( $(dcp_observation pipe.pending.store) == 0xfa079500 ))
+            print "$probe stopped before the first post-indexed table store"
+        else
+            [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x230088004 ]]
+            [[ $(dcp_observation pipe.swapTables.writes) == 41355 && $(dcp_observation pipe.swapTables.runs) == 70 ]]
+            [[ $(dcp_observation pipe.swapTables.postIndexed) == 4096 && $(dcp_observation pipe.pending.window) == 0 ]]
+            (( $(dcp_observation pipe.swapTables.runs.48.start) == 0xa0200 && $(dcp_observation pipe.swapTables.runs.48.end) == 0xa41fc ))
+            (( $(dcp_observation pipe.swapTables.runs.48.firstValue) == 0xfa079500 && $(dcp_observation pipe.swapTables.runs.48.lastValue) == 0 ))
+            for slot size region in 59 0x8c58 IMem 60 0xede4 DMem; do
+                [[ $(dcp_observation pipe.swapTables.runs.$slot.window) == 1 ]]
+                (( $(dcp_observation pipe.swapTables.runs.$slot.end) + 4 - $(dcp_observation pipe.swapTables.runs.$slot.start) == size ))
+                [[ $(dcp_observation syslog.records.$((slot+37)).message) == "IOMFB: load LTM M3 $region : size $size" ]]
+            done
+            (( $(dcp_observation pipe.swapTables.runs.67.start) == 0x46044 && $(dcp_observation pipe.swapTables.runs.67.firstValue) == 0x1120210 ))
+            print "$probe observed window 1 LTM M3 lengths and stopped on a window 0 read"
+        fi
+    done
 fi

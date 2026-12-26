@@ -293,13 +293,18 @@ struct VPhoneDCPPipe: Encodable {
     private(set) var modeStep = 0
     var modeCommandEnabled: Bool { modeSet == .panel && modeStep == 6 }
     private(set) var plane: VPhoneDCPPlane?
+    private(set) var swapTables: VPhoneDCPSwapTables?
 
-    mutating func beginPlane() -> Bool {
+    mutating func beginPlane(tables: VPhoneDCPSwapTables.Mode? = nil) -> Bool {
         guard modeCommandEnabled, plane == nil else { return false }
         plane = VPhoneDCPPlane()
+        swapTables = tables.map { VPhoneDCPSwapTables(mode: $0) }
         return true
     }
-    var accessCount: Int { log.count + (tunables?.reads ?? 0) + (tunables?.writes ?? 0) + (program?.writes ?? 0) }
+    var accessCount: Int {
+        let setup = log.count + (tunables?.reads ?? 0) + (tunables?.writes ?? 0)
+        return setup + (program?.writes ?? 0) + (swapTables?.writes ?? 0)
+    }
     private(set) var log = [Access]()
     private(set) var pending: Pending?
 
@@ -371,7 +376,7 @@ struct VPhoneDCPPipe: Encodable {
         return value
     }
 
-    mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
+    mutating func access(ipa: UInt64, write: UInt32?, postIndex: Bool = false) -> UInt32? {
         pending = nil
         guard ipa.isMultiple(of: 4) else { return nil }
         let bank: VPhoneD16Device.Window
@@ -379,7 +384,13 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= bank.base, ipa - bank.base <= bank.size - 4 else { return nil }
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
-        if var plane, !plane.complete {
+        if plane?.complete == true {
+            guard let result = swapTables?.access(bank.index, offset, write, postIndex: postIndex) else { return nil }
+            pending = nil
+            return result
+        }
+        guard !postIndex else { return nil }
+        if var plane {
             guard bank.index == 0, let write, plane.store(offset, value: write),
                   let value = record(.init(window: 0, offset: offset, write: true, value: write)) else { return nil }
             self.plane = plane

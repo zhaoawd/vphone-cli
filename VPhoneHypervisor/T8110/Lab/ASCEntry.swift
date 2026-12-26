@@ -43,6 +43,7 @@ enum VPhoneASCEntry {
         case swapBegin = "swap-begin", swapLayer = "swap-layer", swapEnd = "swap-end"
         case swapSelect = "swap-select", swapNotify = "swap-notify"
         case plane = "plane", planeLow = "plane-low", planeHigh = "plane-high", planePitch = "plane-pitch"
+        case swapTables = "swap-tables", swapLTM = "swap-ltm"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -65,7 +66,8 @@ enum VPhoneASCEntry {
                                   .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD,
                                   .panelTiming, .panelModes, .panelModeLimit, .panelSetMode,
                                   .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin, .swapLayer, .swapEnd,
-                                  .swapSelect, .swapNotify, .plane, .planeLow, .planeHigh, .planePitch]
+                                  .swapSelect, .swapNotify, .plane, .planeLow, .planeHigh, .planePitch,
+                                  .swapTables, .swapLTM]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -98,13 +100,20 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var tableMode: VPhoneDCPSwapTables.Mode? {
+            switch self {
+            case .swapTables: .tables
+            case .swapLTM: .ltm
+            default: nil
+            }
+        }
         var placement: VPhoneDCPBootLayer.Placement? {
             switch self {
             case .plane: .standard
             case .planeLow: .low
             case .planeHigh: .high
             case .planePitch: .pitch
-            default: nil
+            default: tableMode == nil ? nil : .standard
             }
         }
         var swapPerformance: VPhoneDCPPerformance.Swap? {
