@@ -228,6 +228,7 @@ private func testAFKHPD(_ boot: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMe
     setPower.putLE(UInt32(17), at: tx + 64)
     setPower[tx + 76] = 1
     try check(powered == setPower && panel.afk?.phase == .requestingPower)
+    let queuedPower = panel
     try powered.withUnsafeBytes {
         let progress = panel.afk?.progress(in: $0)
         try check(progress?.tx.reader == 0 && progress?.tx.writer == 128)
@@ -243,6 +244,7 @@ private func testAFKHPD(_ boot: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMe
     try powered.withUnsafeMutableBytes { try check(try !panel.sendAFK(.panelOn, in: $0)) }
     try powered.withUnsafeMutableBytes { try check(try !panel.sendAFK(.hpd, in: $0)) }
     try check(powered == setPower && panel.messagesForIOP == 0)
+    try testAFKPowerError(queuedPower, panel, powered)
     try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(.hpd, in: $0)) }
     try check(bytes == expected && peer.afk?.phase == .querying && peer.messagesForIOP == 1)
     let queued = peer
@@ -250,6 +252,20 @@ private func testAFKHPD(_ boot: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMe
     try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.hpd, in: $0)) }
     try check(bytes == expected && peer.messagesForIOP == 0)
     try testAFKHPDReply(queued, peer, bytes)
+}
+
+private func testAFKPowerError(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ request: Data) throws {
+    let rx = 16384, entry = rx + 192 + 192
+    let recv: UInt64 = 0x0085_00C0_0100_00C0
+    var bytes = request
+    bytes.putLE(UInt32(128), at: 64)
+    bytes.putLE(UInt32(256), at: rx + 128)
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 44), (8, 19), (16, 0x102), (32, 4), (36, 0x00C0_2004),
+        (40, 123), (48, 1), (56, 0xE000_02BC),
+    ] { bytes.putLE(value, at: entry + index) }
+    let reply = try testAFKReply(queued, sent, bytes, recv, next: 256, extraFields: [20, 24])
+    try check(reply.phase == .powerReply && reply.powerResult == 0xE000_02BC && reply.hpd == nil)
 }
 
 private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ request: Data) throws {
@@ -263,39 +279,53 @@ private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFO
         (0, 0x2050_4F49), (4, 64), (8, 19), (16, 0x102), (32, 24), (36, 0x00C0_2004),
         (48, 1), (60, 3), (64, 20), (68, 1), (72, 27), (76, 8),
     ] { bytes.putLE(value, at: entry + index) }
+    let reply = try testAFKReply(queued, sent, bytes, recv, next: 320, extraFields: [56, 60, 64, 68])
+    try check(reply.phase == .queried && reply.hpd?.connected == true && reply.powerResult == nil)
+    try check(reply.hpd?.timingCount == 27 && reply.hpd?.colorCount == 8)
+}
+
+private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ initial: Data,
+                          _ recv: UInt64, next: Int, extraFields: [Int]) throws -> VPhoneDCPAFK {
+    let rx = 16384, entry = rx + 192 + 192
+    var bytes = initial
     func receive(_ peer: inout VPhoneASCFIFOTrace, _ data: inout Data, _ word: UInt64, _ endpoint: UInt64 = 35) throws {
         try check(peer.transfer(.init(offset: 0x4820, first: word, second: endpoint)) != nil)
         try data.withUnsafeMutableBytes { try peer.receiveAFK($0) }
     }
-    let initial = bytes
+    func pending(_ peer: VPhoneASCFIFOTrace) throws {
+        try check(try peer.pendingMessages().count == 1 && peer.afk?.phase == sent.afk?.phase)
+        try check(peer.afk?.powerResult == nil && peer.afk?.hpd == nil && peer.afk?.readCursor == 192)
+    }
     for (word, ep): (UInt64, UInt64) in [(recv, 32), (recv ^ 1, 35), (recv ^ (1 << 16), 35), (recv ^ (1 << 32), 35)] {
         var bad = sent
         try receive(&bad, &bytes, word, ep)
-        try check(try bad.pendingMessages().count == 1 && bad.afk?.hpd == nil && bytes == initial)
+        try pending(bad)
+        try check(bytes == initial)
     }
     var early = queued
     try receive(&early, &bytes, recv)
-    try check(try early.pendingMessages().count == 1 && early.afk?.hpd == nil && bytes == initial)
-    for index in [64, 128, rx + 64, rx + 128, entry, entry + 4, entry + 8, entry + 12, entry + 16,
-                  entry + 17, entry + 32, entry + 36, entry + 37, entry + 38, entry + 48, entry + 52,
-                  entry + 56, entry + 60, entry + 64, entry + 68] {
+    try pending(early)
+    try check(bytes == initial)
+    let fields = [0, 4, 8, 12, 16, 17, 32, 36, 37, 38, 48, 52] + extraFields
+    for index in [64, 128, rx + 64, rx + 128] + fields.map({ entry + $0 }) {
         var bad = sent
         var changed = initial
         changed[index] ^= 2
         let before = changed
         try receive(&bad, &changed, recv)
-        try check(try bad.pendingMessages().count == 1 && bad.afk?.hpd == nil && changed == before)
+        try pending(bad)
+        try check(changed == before)
     }
     var good = sent
     try receive(&good, &bytes, recv)
-    try check(try good.pendingMessages().isEmpty && good.afk?.hpd?.connected == true)
-    try check(good.afk?.hpd?.timingCount == 27 && good.afk?.hpd?.colorCount == 8)
-    try check(good.afk?.readCursor == 320 && good.afk?.phase == .queried)
+    guard let reply = good.afk else { throw TestFailure("Missing AFK reply") }
+    try check(try good.pendingMessages().isEmpty && reply.readCursor == next)
     var expected = initial
-    expected.putLE(UInt32(320), at: rx + 64)
+    expected.putLE(UInt32(next), at: rx + 64)
     try check(bytes == expected)
     try receive(&good, &bytes, recv)
     try check(try good.pendingMessages().count == 1 && bytes == expected)
+    return reply
 }
 
 private func testAFKIBootAnnouncement(_ payload: Data) throws {

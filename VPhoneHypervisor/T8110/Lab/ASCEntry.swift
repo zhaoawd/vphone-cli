@@ -23,6 +23,7 @@ enum VPhoneASCEntry {
         case pipeTunables = "pipe-tunables", pipeReadback = "pipe-readback", pipeZero = "pipe-zero"
         case pipeSnapshot = "pipe-snapshot", pipeTables = "pipe-tables", pipeBlocks = "pipe-blocks"
         case pioBusy = "pio-busy", pioIdle = "pio-idle", pioSecond = "pio-second", pioThird = "pio-third"
+        case adsZero = "ads-zero", adsExpected = "ads-expected"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -36,7 +37,7 @@ enum VPhoneASCEntry {
                                   .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel, .panelPMGR,
                                   .pipeA0, .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle, .pipeBlank, .pipeTunables,
                                   .pipeReadback, .pipeZero, .pipeSnapshot, .pipeTables, .pipeBlocks,
-                                  .pioBusy, .pioIdle, .pioSecond, .pioThird]
+                                  .pioBusy, .pioIdle, .pioSecond, .pioThird, .adsZero, .adsExpected]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -66,13 +67,20 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var adsVersion: VPhoneDCPADS.Version? {
+            switch self {
+            case .adsZero: .zero
+            case .adsExpected: .expected
+            default: nil
+            }
+        }
         var pioDMA: VPhoneDCPPipe.PIODMA? {
             switch self {
             case .pioBusy: .busy
             case .pioIdle: .idle
             case .pioSecond: .second
             case .pioThird: .third
-            default: nil
+            default: adsVersion == nil ? nil : .idle
             }
         }
         var tunableMode: VPhoneDCPTunables.Mode? {
@@ -177,6 +185,7 @@ enum VPhoneASCEntry {
             }
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state,
                                              tunableMode: mode.tunableMode, pioDMA: mode.pioDMA)
+            if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
         }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
         let service = try mode.usesBuffers ?

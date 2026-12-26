@@ -12,7 +12,7 @@ struct VPhoneDCPAFK: Encodable {
     let opening: Opening
     enum Phase: String, Encodable {
         case awaitingInit, awaitingBuffer, offered, starting, started, announced
-        case requestingPower, querying, queried
+        case requestingPower, powerReply, querying, queried
     }
     enum Operation: UInt32 { case panelOn = 2, hpd = 3 }
     enum Action { case received, send(UInt64) }
@@ -24,6 +24,7 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var service: Service?
     private(set) var readCursor: Int?
     private(set) var hpd: HPD?
+    private(set) var powerResult: UInt32?
 
     struct Progress: Encodable {
         let tx, rx: Ring.Cursors
@@ -65,7 +66,7 @@ struct VPhoneDCPAFK: Encodable {
             guard tx != nil, rx != nil else { return .received }
             phase = .starting
             return .send(0xA3 << 48)
-        case .starting, .started, .announced, .requestingPower, .querying, .queried:
+        case .starting, .started, .announced, .requestingPower, .powerReply, .querying, .queried:
             return nil
         }
     }
@@ -78,7 +79,8 @@ struct VPhoneDCPAFK: Encodable {
         }
         let cursor = readCursor ?? 0
         let bytes = UnsafeRawBufferPointer(rings)
-        guard phase == .started || phase == .querying, let packet = rx.peek(bytes, cursor: cursor),
+        guard phase == .started || phase == .querying || phase == .requestingPower,
+              let packet = rx.peek(bytes, cursor: cursor),
               message.data == 0x85 << 48 | UInt64(cursor) << 32 | UInt64(packet.next) << 16 | UInt64(cursor)
         else { return false }
         if phase == .started {
@@ -86,10 +88,20 @@ struct VPhoneDCPAFK: Encodable {
             service = announcement
             phase = .announced
         } else {
-            guard let tx, tx.empty(in: bytes, cursor: 128), packet.channel == service?.channel,
-                  let reply = HPD(packet) else { return false }
-            hpd = reply
-            phase = .queried
+            guard let tx, tx.empty(in: bytes, cursor: 128), packet.channel == service?.channel else { return false }
+            if phase == .requestingPower {
+                // The status-only reply has no command echo. Correlate it
+                // with the sole request and the consumed TX entry.
+                let data = packet.body
+                guard packet.type == 0, data.count == 44, data.u64(0) == 0x102, data.u64(8) == 0,
+                      data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u64(32) == 1 else { return false }
+                powerResult = data.u32(40)
+                phase = .powerReply
+            } else {
+                guard let reply = HPD(packet) else { return false }
+                hpd = reply
+                phase = .queried
+            }
         }
         rx.consume(packet, in: rings)
         readCursor = packet.next

@@ -62,6 +62,38 @@ struct VPhoneDCPDisplayBank: Encodable {
     }
 }
 
+/// ADSHandler reads a version word one page below disp0 window 3.
+/// This experimental address is outside the AP tree's disp0 windows.
+struct VPhoneDCPADS: Encodable {
+    enum Version: UInt32, Encodable { case zero = 0, expected = 0x10000 }
+    let address: UInt64
+    let version: Version
+    private(set) var reads = 0
+
+    init(_ board: VPhoneD16Board, version: Version) throws {
+        guard let device = board.devices["disp0"], device.compatible == "disp0,t8110",
+              let anchor = device.windows.first(where: { $0.index == 3 }),
+              anchor.size == 0x4000, anchor.base >= anchor.size, anchor.base.isMultiple(of: anchor.size)
+        else { throw VPhoneT8110Error("Missing ADS address reference") }
+        let candidate = anchor.base - anchor.size
+        for device in board.devices.values {
+            for range in device.windows where range.base < anchor.base {
+                guard range.base <= candidate, range.size <= candidate - range.base else {
+                    throw VPhoneT8110Error("ADS probe overlaps a device window")
+                }
+            }
+        }
+        address = candidate
+        self.version = version
+    }
+
+    mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
+        guard ipa == address, write == nil, reads < 2 else { return nil }
+        reads += 1
+        return version.rawValue
+    }
+}
+
 /// Window 1 target 1 stores and the subsequent readback. Large tables
 /// have independent bounds so they cannot displace ordinary pipe events.
 struct VPhoneDCPTunables: Encodable {
@@ -408,6 +440,7 @@ struct VPhoneDCPDisplayIO {
     var bank: VPhoneDCPDisplayBank?
     var pmgr: VPhoneDCPPMGR?
     var pipe: VPhoneDCPPipe?
+    var ads: VPhoneDCPADS?
     private var control: UInt32 = 0
     private let emptySnapshot: Bool
 

@@ -709,4 +709,28 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         done
         print "$probe cleared eight PIODMA base pairs and reached the ADS version read"
     done
+    for probe in dcp-ads-zero dcp-ads-expected; do
+        result=$("$lab" "$probe" "$inputs")
+        (( $(dcp_observation ads.address) == 0x23133c000 ))
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == 128 && $(dcp_observation afkProgress.tx.writer) == 128 ]]
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        if [[ $probe == dcp-ads-zero ]]; then
+            [[ $(dcp_observation ads.version) == 0 && $(dcp_observation ads.reads) == 2 ]]
+            [[ $(dcp_observation stop) == wait && $(dcp_observation afk.phase) == powerReply ]]
+            [[ $(dcp_observation afkProgress.rx.reader) == 256 && $(dcp_observation afkProgress.rx.writer) == 256 ]]
+            [[ $(dcp_observation afk.readCursor) == 256 && $(dcp_observation receivedByAP.80.endpoint) == 35 ]]
+            (( $(dcp_observation afk.powerResult) == 0xe00002bc ))
+            (( $(dcp_observation receivedByAP.80.data) == 0x008500c0010000c0 ))
+            [[ $(dcp_observation syslog.records.46.message) == "IOMFB ADSHandler: wrong HW version. Expected 10000, saw 0" ]]
+            [[ $(dcp_observation syslog.records.52.message) == "start_hardware failed" ]]
+            print "$probe received a display power error on endpoint 35 and returned to WFI"
+        else
+            [[ $(dcp_observation ads.version) == 65536 && $(dcp_observation ads.reads) == 1 ]]
+            [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x230846030 ]]
+            [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation pipe.pending.window) == 1 ]]
+            [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+            print "$probe continued to window 1 +0x46030 with power pending"
+        fi
+    done
 fi
