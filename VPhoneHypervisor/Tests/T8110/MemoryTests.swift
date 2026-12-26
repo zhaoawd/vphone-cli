@@ -28,6 +28,13 @@ func testDART() throws {
     let partial = try display.capture(at: iova + 1, count: 2)
     try check(partial.data == Data([4, 5]))
     try check(partial.ranges == (try gpu.capture(at: va + 1, count: 2).ranges))
+    // One UAT mapping must not overwrite the tables used for scanout.
+    let scanout = try display.mapping(at: iova, count: 4)
+    try ram.storeWord(physical + page * 5 | uatRW, at: physical + page * 3 + 16)
+    try rejects { _ = try gpu.destination(at: va + page, count: 4, protecting: [scanout]) }
+    try ram.storeWord(((physical + page * 4) >> 4) | 0x000F_FF00_0000_0001, at: leaf)
+    try rejects { _ = try display.destination(at: iova, count: 4) }
+    try ram.storeWord(readWrite, at: leaf)
     try rejects { _ = try display.capture(at: iova & 0xFFFF_FFFF, count: 2) }
     try rejects { _ = try display.capture(at: iova | (1 << 36), count: 2) }
     try rejects { _ = try display.capture(at: iova, count: 0x4001) }
@@ -84,6 +91,10 @@ func testUATWrite() throws {
     try ram.storeWord(physical + 8 * page | uatRW, at: leaf)
     _ = try gpu.capture(at: va, count: 0x4001)
     try rejects { _ = try gpu.destination(at: va, count: 0x4001) }
+    for table in 0 ... 3 {
+        try ram.storeWord(physical + UInt64(table) * page | uatRW, at: leaf)
+        try rejects { _ = try gpu.destination(at: address, count: 4) }
+    }
 }
 
 // Independent, literal table indices for this VA. The adjacent virtual

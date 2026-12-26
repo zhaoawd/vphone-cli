@@ -1,0 +1,6 @@
+{
+    "version": { "major": 0, "minor": 3, "sub_minor": 0 },
+    "libraries": { "paths": [{ "label": "VPhone", "path": "Arithmetic.metallib" }] },
+    "pipelines": { "compute_pipelines": [{ "compute_function": "alias:VPhone#@FUNCTION@" }] },
+    "functions": {}
+}

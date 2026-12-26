@@ -12,6 +12,7 @@ extension T8110Lab {
         let device: String
         let width, height, stride, pages: Int
         let computePasses, draws: Int
+        let translatedCompute: [VPhoneAGXDispatch.Report]
         let maxReferenceError, maxExportError: Int
         let gpuMilliseconds: Double
     }
@@ -19,8 +20,13 @@ extension T8110Lab {
     static func replay(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL) throws -> ReplayReport {
         let memory = try VPhoneFrameMemory(trace, board: board)
         let guest = try VPhoneD16Diagnostic.run(board, frame: memory)
-        let work = try memory.prepare()
         let renderer = try VPhoneAGXRenderer()
+        let engine = VPhoneAGXComputeEngine(renderer: renderer)
+        let translated = try memory.runCompute { code, input, threads in
+            let result = try engine.execute(code, input: input, threads: threads)
+            return (result.values, result.cacheHit)
+        }
+        let work = try memory.prepare()
         let frame = try renderer.render(work.input)
         let layout = work.input.target
         let expected = work.input.reference()
@@ -39,11 +45,12 @@ extension T8110Lab {
         try savePNG(exported, layout, to: png)
         return ReplayReport(guest: guest, origin: trace.origin, device: renderer.device.name, width: layout.width,
                             height: layout.height, stride: IOSurfaceGetBytesPerRow(surface), pages: work.destination.ranges.count,
-                            computePasses: frame.computePasses, draws: frame.draws, maxReferenceError: referenceError,
+                            computePasses: frame.computePasses, draws: frame.draws, translatedCompute: translated,
+                            maxReferenceError: referenceError,
                             maxExportError: exportError, gpuMilliseconds: frame.gpuSeconds * 1000)
     }
 
-    private static func compare(_ data: Data, _ expected: Data, _ shape: VPhoneBGRASurface) throws -> Int {
+    private static func compare(_ data: Data, _ expected: Data, _ shape: VPhoneFrameSurface) throws -> Int {
         guard try data.count == shape.byteCount(), data.count == expected.count else {
             throw VPhoneT8110Error("Inconsistent frame sizes")
         }
@@ -62,7 +69,7 @@ extension T8110Lab {
         }
     }
 
-    private static func read(_ surface: IOSurface, _ shape: VPhoneBGRASurface) throws -> Data {
+    private static func read(_ surface: IOSurface, _ shape: VPhoneFrameSurface) throws -> Data {
         let pitch = IOSurfaceGetBytesPerRow(surface)
         guard IOSurfaceGetWidth(surface) == shape.width, IOSurfaceGetHeight(surface) == shape.height,
               pitch >= shape.width * 4, IOSurfaceLock(surface, .readOnly, nil) == 0 else {
@@ -79,7 +86,7 @@ extension T8110Lab {
         return result
     }
 
-    private static func savePNG(_ data: Data, _ shape: VPhoneBGRASurface, to url: URL) throws {
+    private static func savePNG(_ data: Data, _ shape: VPhoneFrameSurface, to url: URL) throws {
         let buffer = NSMutableData()
         let bitmap = CGBitmapInfo.byteOrder32Little.union(CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue))
         guard let space = CGColorSpace(name: CGColorSpace.sRGB), let provider = CGDataProvider(data: data as CFData),

@@ -15,7 +15,8 @@ struct VPhoneDMA {
 
     struct Snapshot {
         let data: Data
-        let ranges: [Range<UInt64>]
+        let mapping: Mapping
+        var ranges: [Range<UInt64>] { mapping.ranges }
     }
 
     private let ram: VPhoneDeviceRAM
@@ -29,12 +30,12 @@ struct VPhoneDMA {
     }
 
     func capture(at address: UInt64, count: Int) throws -> Snapshot {
-        let pages = try resolve(address, count: count, write: false)
+        let pages = try mapping(at: address, count: count)
         var data = Data(capacity: count)
         for range in pages.ranges {
             data.append(try ram.copy(at: range.lowerBound, count: range.count))
         }
-        return Snapshot(data: data, ranges: pages.ranges)
+        return Snapshot(data: data, mapping: pages)
     }
 
     struct Mapping {
@@ -43,6 +44,7 @@ struct VPhoneDMA {
         fileprivate let ram: VPhoneDeviceRAM
         fileprivate let epoch: UInt64
         fileprivate let revisions: [UInt64: UInt64]
+        fileprivate let tables: Set<UInt64>
         fileprivate let space: Space
         fileprivate let generation: UInt64
 
@@ -74,8 +76,17 @@ struct VPhoneDMA {
         }
     }
 
-    func destination(at address: UInt64, count: Int) throws -> Destination {
+    func destination(at address: UInt64, count: Int, protecting inputs: [Mapping] = []) throws -> Destination {
         let pages = try mapping(at: address, count: count, write: true)
+        var tables = pages.tables
+        for input in inputs {
+            guard input.ram === ram else { throw VPhoneT8110Error("Foreign DMA mapping") }
+            try input.validate()
+            tables.formUnion(input.tables)
+        }
+        guard !pages.ranges.contains(where: { tables.contains($0.lowerBound & ~Self.mask) }) else {
+            throw VPhoneT8110Error("DMA output aliases an active translation table")
+        }
         let sorted = pages.ranges.sorted { $0.lowerBound < $1.lowerBound }
         guard !zip(sorted, sorted.dropFirst()).contains(where: { $0.overlaps($1) }) else {
             throw VPhoneT8110Error("Overlapping DMA output ranges")
@@ -86,12 +97,13 @@ struct VPhoneDMA {
     func mapping(at address: UInt64, count: Int, write: Bool = false) throws -> Mapping {
         let pages = try resolve(address, count: count, write: write)
         return Mapping(ranges: pages.ranges, count: count, ram: ram, epoch: ram.epoch, revisions: pages.revisions,
-                       space: space, generation: space.generation)
+                       tables: pages.tables, space: space, generation: space.generation)
     }
 
     private struct Translation {
         var ranges: [Range<UInt64>] = []
         var revisions: [UInt64: UInt64] = [:]
+        var tables = Set<UInt64>()
 
         mutating func track(_ ram: VPhoneDeviceRAM, _ address: UInt64) throws {
             let page = address & ~VPhoneDMA.mask
@@ -99,6 +111,7 @@ struct VPhoneDMA {
         }
 
         mutating func descriptor(_ ram: VPhoneDeviceRAM, _ address: UInt64) throws -> UInt64 {
+            tables.insert(address & ~VPhoneDMA.mask)
             try track(ram, address)
             return try ram.word(at: address)
         }

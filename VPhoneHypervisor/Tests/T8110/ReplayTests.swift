@@ -1,6 +1,22 @@
 import Foundation
 
+func testFloatLayer() throws {
+    let target = VPhoneFrameSurface(address: 0x4000, width: 2, height: 1, stride: 8)
+    let source = VPhoneFrameSurface(address: 0x8000, width: 2, height: 1, stride: 36, format: .rgba32Float)
+    let layer = VPhoneRenderLayer(source: source, x: 0, y: 0, width: 2, height: 1, opacity: 255, operation: .copy)
+    var values: [Float] = [0.25, 0.5, 0.75, 1, 0, 1.25, -0.25, 1, 0]
+    let input = try VPhoneRenderInput(target: target, layers: [layer], pixels: [values.withUnsafeBytes { Data($0) }])
+    try check(input.reference() == Data([191, 128, 64, 255, 0, 255, 0, 255]))
+    values[0] = .nan
+    try rejects { _ = try VPhoneRenderInput(target: target, layers: [layer], pixels: [values.withUnsafeBytes { Data($0) }]) }
+    var bad = source
+    bad.stride = 16
+    try rejects { _ = try bad.byteCount() }
+    try rejects { _ = try VPhoneRenderInput(target: source, layers: [layer], pixels: [Data(count: 36)]) }
+}
+
 func testReplayMemory(_ board: VPhoneD16Board) throws {
+    try testShaderMemory(board)
     let source = try VPhoneFrameTrace.diagnostic(board)
     let data = try JSONEncoder().encode(source)
     let trace = try JSONDecoder().decode(VPhoneFrameTrace.self, from: data)
@@ -33,10 +49,52 @@ func testReplayMemory(_ board: VPhoneD16Board) throws {
     try rejects { _ = try VPhoneFrameMemory(invalid, board: board) }
 }
 
+func testShaderMemory(_ board: VPhoneD16Board) throws {
+    // vphone_scale from Shaders/Arithmetic.metal, metal-tt 27B47, applegpu_g14p.
+    let code = Data(base64Encoded: "chkQBAURwA4AyPIAOAA6AcgCAhAahcYCAQAaicSCAgB+DcoKgABFAcQOAMjyAIgA")!
+    var trace = try VPhoneFrameTrace.diagnostic(board, shader: code)
+    let bytes = try JSONEncoder().encode(trace)
+    let memory = try VPhoneFrameMemory(JSONDecoder().decode(VPhoneFrameTrace.self, from: bytes), board: board)
+    try memory.configureDisplay()
+    try rejects { _ = try memory.prepare() }
+    let stats = try memory.runCompute { fetched, input, threads in
+        try check(fetched == code && threads == 128 * 128 && input.count == 4 * threads)
+        let result = try VPhoneAGXComputeProgram(code: fetched).evaluate(input, threads: threads)
+        return (result, false)
+    }
+    try check(stats.count == 1 && stats[0].threads == 16384 && stats[0].byteCount == 48)
+    let frame = try memory.prepare()
+    try check(frame.input.pixels.last?.prefix(4) == Data([0, 0, 64, 255]))
+    let dispatch = trace.dispatches![0]
+    func invalid(_ change: (inout VPhoneAGXDispatch) -> Void) throws {
+        var bad = dispatch
+        change(&bad)
+        trace.dispatches = [bad]
+        var called = false
+        try rejects {
+            let broken = try VPhoneFrameMemory(trace, board: board)
+            try broken.configureDisplay()
+            _ = try broken.runCompute { _, _, _ in called = true; return ([], false) }
+        }
+        try check(!called)
+    }
+    try invalid { $0.outputAddress = $0.programAddress }
+    try invalid { $0.programAddress += 0x4000 }
+    try invalid { $0.byteCount = 4 }
+    try invalid { $0.inputAddress = nil }
+    try invalid { $0.threads = Int.max }
+    try invalid { $0.outputAddress += 4 }
+    trace.dispatches = [dispatch]
+    let mismatch = try VPhoneFrameMemory(trace, board: board)
+    try mismatch.configureDisplay()
+    try rejects { _ = try mismatch.runCompute { _, input, _ in (input, false) } }
+    try rejects { _ = try mismatch.prepare() }
+}
+
 func testMetalReplay() throws {
     let renderer = try VPhoneAGXRenderer()
-    let source = VPhoneBGRASurface(address: 0x10000, width: 3, height: 2, stride: 16)
-    let target = VPhoneBGRASurface(address: 0x18000, width: 73, height: 51, stride: 320)
+    let source = VPhoneFrameSurface(address: 0x10000, width: 3, height: 2, stride: 16)
+    let target = VPhoneFrameSurface(address: 0x18000, width: 73, height: 51, stride: 320)
     let background = VPhoneRenderLayer(source: source, x: -3, y: -6, width: 79, height: 60,
                                        opacity: 255, operation: .copy)
     let foreground = VPhoneRenderLayer(source: source, x: 13, y: 5, width: 30, height: 29,
@@ -55,8 +113,9 @@ func testMetalReplay() throws {
 }
 
 func testReferenceFrame() throws {
-    let image = VPhoneBGRASurface(address: 0x4000, width: 2, height: 1, stride: 12)
-    let target = VPhoneBGRASurface(address: 0x8000, width: 4, height: 2, stride: 20)
+    try testFloatLayer()
+    let image = VPhoneFrameSurface(address: 0x4000, width: 2, height: 1, stride: 12)
+    let target = VPhoneFrameSurface(address: 0x8000, width: 4, height: 2, stride: 20)
     let layer = VPhoneRenderLayer(source: image, x: -1, y: 0, width: 4, height: 2, opacity: 255, operation: .swapRedBlue)
     let pixels = Data([31, 63, 127, 255, 0, 10, 90, 128, 3, 3, 3, 3])
     let draw = try VPhoneRenderInput(target: target, layers: [layer], pixels: [pixels])

@@ -15,12 +15,14 @@ struct T8110Lab {
                 try report(capture.decode())
                 return
             }
-            guard arguments.count >= 3, ["inspect": 3, "verify": 3, "smoke": 3, "sample": 4, "replay": 5][arguments[1]] == arguments.count else {
+            let counts = ["inspect": 3, "verify": 3, "smoke": 3, "sample": 4, "shader-sample": 5, "replay": 5]
+            guard arguments.count >= 3, counts[arguments[1]] == arguments.count else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|smoke <firmware directory>
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>
+                       vphone-t8110-lab shader-sample <firmware directory> <G14P compute.gpulib> <trace.json>
                        vphone-t8110-lab replay <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -30,14 +32,22 @@ struct T8110Lab {
             case "replay":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4])))
-            case "sample":
-                let trace = try VPhoneFrameTrace.diagnostic(board)
+            case "sample", "shader-sample":
+                var shader: Data?
+                if arguments[1] == "shader-sample" {
+                    let archive = try VPhoneMetalArchive(readBytes(arguments[3], limit: VPhoneDeviceRAM.transferLimit))
+                    let matches = archive.programs.filter { $0.subtype == 0x172 && $0.stage == "compute" }
+                    guard matches.count == 1 else { throw VPhoneT8110Error("Expected one G14P compute program") }
+                    shader = matches[0].code
+                }
+                let trace = try VPhoneFrameTrace.diagnostic(board, shader: shader)
                 let data = try JSONEncoder().encode(trace)
-                try data.write(to: URL(fileURLWithPath: arguments[3]), options: .withoutOverwriting)
+                try data.write(to: URL(fileURLWithPath: arguments[arguments.count - 1]), options: .withoutOverwriting)
                 try report(["sampleBytes": data.count])
             case "verify": try report(VPhoneD16Firmware.inventory(directory))
             case "smoke": try report(VPhoneD16Diagnostic.run(board))
-            default: try report(board)
+            case "inspect": try report(board)
+            default: throw VPhoneT8110Error("Unknown command")
             }
         } catch {
             FileHandle.standardError.write(Data("vphone-t8110-lab: \(error)\n".utf8))

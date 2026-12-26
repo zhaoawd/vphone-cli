@@ -39,7 +39,7 @@ final class VPhoneAGXRenderer {
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
-    private func texture(_ layout: VPhoneBGRASurface, usage: MTLTextureUsage, storage: MTLStorageMode = .shared) throws -> MTLTexture {
+    private func texture(_ layout: VPhoneFrameSurface, usage: MTLTextureUsage, storage: MTLStorageMode = .shared) throws -> MTLTexture {
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: layout.width,
                                                                   height: layout.height, mipmapped: false)
         descriptor.storageMode = storage
@@ -48,8 +48,8 @@ final class VPhoneAGXRenderer {
         return texture
     }
 
-    func upload(_ image: VPhoneBGRASurface, _ data: Data) throws -> MTLTexture {
-        guard try image.byteCount() == data.count else { throw VPhoneT8110Error("Invalid upload size") }
+    func upload(_ image: VPhoneFrameSurface, _ data: Data) throws -> MTLTexture {
+        guard image.isBGRA, try image.byteCount() == data.count else { throw VPhoneT8110Error("Invalid upload size") }
         let result = try texture(image, usage: .shaderRead)
         let region = MTLRegionMake2D(0, 0, image.width, image.height)
         data.withUnsafeBytes { result.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: image.stride) }

@@ -3,13 +3,13 @@ import Foundation
 extension VPhoneFrameTrace {
     /// Original, deterministic calibration pattern. UAT and DART map
     /// neighboring scanout pages in swapped pairs to exercise both walks.
-    static func diagnostic(_ board: VPhoneD16Board) throws -> Self {
+    static func diagnostic(_ board: VPhoneD16Board, shader: Data? = nil) throws -> Self {
         let base: UInt64 = 0x8_0000_0000
         let page: UInt64 = 0x4000
         let stride = (board.width * 4 + 63) & ~63
-        let target = VPhoneBGRASurface(address: 0x20_0000, width: board.width, height: board.height, stride: stride)
-        let grid = VPhoneBGRASurface(address: 0x4000, width: 375, height: 812, stride: 1536)
-        let disc = VPhoneBGRASurface(address: 0x18_0000, width: 128, height: 128, stride: 512)
+        let target = VPhoneFrameSurface(address: 0x20_0000, width: board.width, height: board.height, stride: stride)
+        let grid = VPhoneFrameSurface(address: 0x4000, width: 375, height: 812, stride: 1536)
+        let disc = VPhoneFrameSurface(address: 0x18_0000, width: 128, height: 128, stride: 512)
         let display: UInt64 = 0x1_0000
         var tables = Data(count: Int(6 * page))
         func entry(_ table: Int, _ index: Int, _ value: UInt64) {
@@ -38,19 +38,46 @@ extension VPhoneFrameTrace {
             let pixels = try pattern(surface, circular: surface.address == disc.address)
             regions.append(.init(address: physical, data: pixels))
         }
-        regions.append(.init(address: base, data: tables))
-        let layers = [
+        var layers = [
             VPhoneRenderLayer(source: grid, x: 0, y: 0, width: board.width, height: board.height, opacity: 255, operation: .copy),
             VPhoneRenderLayer(source: disc, x: 114, y: 487, width: 896, height: 896, opacity: 255, operation: .copy),
             VPhoneRenderLayer(source: disc, x: -112, y: 1368, width: 704, height: 704, opacity: 201, operation: .swapRedBlue),
             VPhoneRenderLayer(source: disc, x: 676, y: 1670, width: 320, height: 320, opacity: 228, operation: .copy),
         ]
+        var dispatches: [VPhoneAGXDispatch]?
+        if let shader {
+            let program = try VPhoneAGXComputeProgram(code: shader)
+            guard program.inputWidth == 4, program.outputWidth == 4 else {
+                throw VPhoneT8110Error("The calibration image requires a float4 to float4 program")
+            }
+            let input: UInt64 = 0xD0_0000, output: UInt64 = 0xD4_0000, code: UInt64 = 0x1B_0000
+            let side = 128
+            var gradient = [Float]()
+            for y in 0 ..< side {
+                for x in 0 ..< side {
+                    gradient += [Float(x) / 128, Float(y) / 128, Float(x ^ y) / 128, 1]
+                }
+            }
+            let bytes = gradient.withUnsafeBytes { Data($0) }
+            regions.append(.init(address: base + input, data: bytes))
+            regions.append(.init(address: base + code, data: shader))
+            entry(3, Int(code / page), (base + code) | gpuFlags | 0x40)
+            for i in 0 ..< bytes.count / Int(page) {
+                let offset = UInt64(i) * page
+                entry(3, Int(input / page) + i, (base + input + offset) | gpuFlags | 0x40)
+                entry(3, Int(output / page) + i, (base + output + offset) | gpuFlags)
+            }
+            layers[3].source = .init(address: output, width: side, height: side, stride: side * 16, format: .rgba32Float)
+            dispatches = [.init(programAddress: code, byteCount: shader.count, inputAddress: input,
+                                outputAddress: output, threads: side * side)]
+        }
+        regions.append(.init(address: base, data: tables))
         return Self(version: 1, origin: .synthetic, ramBase: base, ramSize: 16 << 20, regions: regions,
                     contexts: base, context: 2, target: target, layers: layers, displayBank: 0,
-                    displayTTBR: UInt32((base + 4 * page) >> 12) | 1, displayAddress: display)
+                    displayTTBR: UInt32((base + 4 * page) >> 12) | 1, displayAddress: display, dispatches: dispatches)
     }
 
-    private static func pattern(_ surface: VPhoneBGRASurface, circular: Bool) throws -> Data {
+    private static func pattern(_ surface: VPhoneFrameSurface, circular: Bool) throws -> Data {
         var data = try Data(count: surface.byteCount())
         data.withUnsafeMutableBytes { raw in
             let pixels = raw.bindMemory(to: UInt8.self)

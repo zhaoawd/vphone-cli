@@ -1,20 +1,50 @@
 import Foundation
 
-/// Normalized linear, premultiplied BGRA8. This describes a host replay
+/// Linear, premultiplied surfaces. This describes a host replay
 /// operation, independent of the layout of an Apple work command.
-struct VPhoneBGRASurface: Codable {
+struct VPhoneFrameSurface: Codable {
+    enum Format: String, Codable {
+        case bgra8, rgba32Float
+    }
+
     var address: UInt64
     var width: Int
     var height: Int
     var stride: Int
+    var format: Format?
+    var isBGRA: Bool { (format ?? .bgra8) == .bgra8 }
 
     func byteCount() throws -> Int {
         guard (1 ... 4096).contains(width), (1 ... 4096).contains(height),
-              stride.isMultiple(of: 4), stride >= width * 4, stride <= VPhoneDeviceRAM.transferLimit / height,
+              stride.isMultiple(of: 4), stride >= width * (isBGRA ? 4 : 16), stride <= VPhoneDeviceRAM.transferLimit / height,
               address <= UInt64.max - UInt64(stride * height) else {
-            throw VPhoneT8110Error("Invalid BGRA dimensions, address or stride")
+            throw VPhoneT8110Error("Invalid surface dimensions, address or stride")
         }
         return stride * height
+    }
+
+    fileprivate func normalize(_ bytes: Data) throws -> (Self, Data) {
+        guard !isBGRA else { return (self, bytes) }
+        var image = self
+        image.format = .bgra8
+        image.stride = width * 4
+        var result = Data(count: image.stride * height)
+        try result.withUnsafeMutableBytes { raw in
+            let destination = raw.bindMemory(to: UInt8.self)
+            try bytes.withUnsafeBytes { source in
+                for y in 0 ..< height {
+                    for x in 0 ..< width {
+                        for channel in 0 ..< 4 {
+                            let offset = y * stride + x * 16 + (channel == 3 ? 3 : 2 - channel) * 4
+                            let component = source.loadUnaligned(fromByteOffset: offset, as: Float.self)
+                            guard component.isFinite else { throw VPhoneT8110Error("Non-finite RGBA32F input") }
+                            destination[y * image.stride + 4 * x + channel] = UInt8((min(1, max(0, component)) * 255).rounded())
+                        }
+                    }
+                }
+            }
+        }
+        return (image, result)
     }
 }
 
@@ -23,34 +53,39 @@ struct VPhoneRenderLayer: Codable {
         case copy, swapRedBlue
     }
 
-    var source: VPhoneBGRASurface
+    var source: VPhoneFrameSurface
     var x, y, width, height: Int
     var opacity: UInt8
     var operation: Operation
 }
 
 struct VPhoneRenderInput {
-    let target: VPhoneBGRASurface
+    let target: VPhoneFrameSurface
     let layers: [VPhoneRenderLayer]
     let pixels: [Data]
 
-    init(target: VPhoneBGRASurface, layers: [VPhoneRenderLayer], pixels: [Data]) throws {
+    init(target: VPhoneFrameSurface, layers: [VPhoneRenderLayer], pixels: [Data]) throws {
         _ = try target.byteCount()
-        guard (1 ... 32).contains(layers.count), layers.count == pixels.count else {
+        guard target.isBGRA, (1 ... 32).contains(layers.count), layers.count == pixels.count else {
             throw VPhoneT8110Error("Invalid render layer count")
         }
         var budget = VPhoneDeviceRAM.transferLimit
-        for (layer, data) in zip(layers, pixels) {
+        var normalized: [VPhoneRenderLayer] = [], buffers: [Data] = []
+        for (var layer, data) in zip(layers, pixels) {
             guard (-4096 ... 4096).contains(layer.x), (-4096 ... 4096).contains(layer.y),
                   (1 ... 8192).contains(layer.width), (1 ... 8192).contains(layer.height),
                   try layer.source.byteCount() == data.count, data.count <= budget else {
                 throw VPhoneT8110Error("Invalid source image or draw rectangle")
             }
             budget -= data.count
+            let (source, bytes) = try layer.source.normalize(data)
+            layer.source = source
+            normalized.append(layer)
+            buffers.append(bytes)
         }
         self.target = target
-        self.layers = layers
-        self.pixels = pixels
+        self.layers = normalized
+        self.pixels = buffers
     }
 
     /// Scalar reference for the normalized operations. Pixel centers, integer

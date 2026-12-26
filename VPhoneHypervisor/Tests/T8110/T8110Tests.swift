@@ -36,9 +36,12 @@ struct T8110Tests {
             try testG14Queue()
             try testReferenceFrame()
             try testMetalArchive()
+            try testAGXDecoderErrors()
             if CommandLine.arguments.dropFirst().first == "--metal" {
                 try testFrames()
                 try testMetalReplay()
+                let archives = CommandLine.arguments.dropFirst(2)
+                if !archives.isEmpty { try testAGXMetal(Array(archives)) }
             } else if CommandLine.arguments.dropFirst().first == "--archive" {
                 for path in CommandLine.arguments.dropFirst(2) { try testLocalArchive(URL(fileURLWithPath: path)) }
             } else if let directory = CommandLine.arguments.dropFirst().first {

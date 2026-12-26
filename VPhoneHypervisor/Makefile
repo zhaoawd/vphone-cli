@@ -71,7 +71,7 @@ T8110_LINK := -lcompression -framework Hypervisor -framework Metal -framework IO
 T8110_SWIFT := xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.2 \
                -module-cache-path "$(abspath $(OUT)/.build/T8110Modules)"
 
-.PHONY: test-t8110 test-t8110-metal t8110-lab
+.PHONY: test-t8110 test-t8110-metal test-t8110-shaders test-t8110-agx t8110-lab
 test-t8110: test-dt $(OUT)/T8110Tests
 	@$(OUT)/T8110Tests $(if $(T8110_INPUTS),"$(T8110_INPUTS)")
 
@@ -79,6 +79,13 @@ t8110-lab: $(OUT)/vphone-t8110-lab
 
 test-t8110-metal: $(OUT)/T8110Tests
 	@$(OUT)/T8110Tests --metal
+
+test-t8110-shaders: $(OUT)/T8110Tests
+	zsh Tests/T8110/Shaders/build.zsh "$(OUT)/.build/G14P"
+	@$(OUT)/T8110Tests --archive $(OUT)/.build/G14P/vphone_*.gpulib
+
+test-t8110-agx: test-t8110-shaders
+	@$(OUT)/T8110Tests --metal $(OUT)/.build/G14P/vphone_*.gpulib
 
 $(OUT)/ConsoleGuest.o: T8110/Lab/ConsoleGuest.S
 	@mkdir -p $(OUT)
@@ -263,7 +270,7 @@ test-usb-ip:
 	@$(OUT)/UsbExportTests-tsan
 
 clean:
-	rm -rf $(OUT)/.build/T8110Modules
+	rm -rf $(OUT)/.build/T8110Modules $(OUT)/.build/G14P
 	rm -f $(OUT)/DeviceTreeTests $(OUT)/T8110Tests $(OUT)/vphone-t8110-lab $(OUT)/ConsoleGuest.o
 	rm -f $(LIB_OBJS) $(MAIN_OBJ) $(LIB) $(TARGET) $(BENCH) $(OUT)/vphone_hv_bench.o $(BLKBENCH) $(OUT)/vphone_hv_blkbench.o \
 	  $(OUT)/PowerSourceTests $(OUT)/ShadowTLBITests $(OUT)/OwedFlushModel $(OUT)/TLBIStubTests $(OUT)/SepMboxTests $(OUT)/RamEntryTests $(OUT)/CodeCopyTests $(OUT)/VsockCreditTests $(OUT)/NvramBankTests $(OUT)/QoSTests $(OUT)/GpuTaskTests $(OUT)/UsbTransportTests $(OUT)/UsbIpTests $(OUT)/UsbExportTests $(OUT)/UsbExportTests-tsan $(OUT)/snapshot_tests \

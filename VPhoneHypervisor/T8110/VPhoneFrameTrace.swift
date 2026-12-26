@@ -11,11 +11,12 @@ struct VPhoneFrameTrace: Codable {
     let regions: [VPhoneCaptureRegion]
     let contexts: UInt64
     let context: UInt16
-    let target: VPhoneBGRASurface
+    let target: VPhoneFrameSurface
     let layers: [VPhoneRenderLayer]
     let displayBank: Int
     let displayTTBR: UInt32
     var displayAddress: UInt64
+    var dispatches: [VPhoneAGXDispatch]?
 }
 
 /// Prepare and publish on the vCPU owner. Only a VPhoneRenderInput needs
@@ -35,9 +36,11 @@ final class VPhoneFrameMemory {
     let stream: UInt32
     private let gpu: VPhoneDMA
     private let display: VPhoneDMA
+    private var computeReady = false
 
     init(_ trace: VPhoneFrameTrace, board: VPhoneD16Board) throws {
         guard trace.version == 1, (1 ... (256 << 20)).contains(trace.ramSize),
+              (trace.dispatches?.count ?? 0) <= 32,
               (1 ... 32).contains(trace.layers.count),
               let mapper = board.dartMappers["mapper-disp0"],
               let bank = board.devices[mapper.controller]?.windows.first(where: { $0.index == trace.displayBank })
@@ -49,6 +52,7 @@ final class VPhoneFrameMemory {
             guard budget >= 0 else { throw VPhoneT8110Error("Frame inputs exceed the replay budget") }
         }
         self.trace = trace
+        computeReady = trace.dispatches?.isEmpty ?? true
         bankBase = bank.base
         stream = mapper.stream
         ram = try VPhoneDeviceRAM(base: trace.ramBase, size: trace.ramSize)
@@ -64,15 +68,29 @@ final class VPhoneFrameMemory {
         try bus.write(bankBase + 0xC00, size: 4, value: 1 << stream)
     }
 
-    func prepare() throws -> Submission {
-        let count = try trace.target.byteCount()
-        let destination = try gpu.destination(at: trace.target.address, count: count)
-        let scanout = try display.mapping(at: trace.displayAddress, count: count)
-        guard destination.ranges == scanout.ranges else { throw VPhoneT8110Error("Mismatched scanout backing pages") }
-        let pixels = try trace.layers.map {
-            try gpu.capture(at: $0.source.address, count: $0.source.byteCount()).data
+    func runCompute(_ run: VPhoneAGXDispatch.Run) throws -> [VPhoneAGXDispatch.Report] {
+        guard let dispatches = trace.dispatches, !dispatches.isEmpty else { return [] }
+        computeReady = false
+        var budget = 64 << 20
+        let reports = try dispatches.map {
+            let scanout = try display.mapping(at: trace.displayAddress, count: trace.target.byteCount())
+            return try $0.execute(gpu, protecting: scanout, budget: &budget, run: run)
         }
-        let input = try VPhoneRenderInput(target: trace.target, layers: trace.layers, pixels: pixels)
+        computeReady = true
+        return reports
+    }
+
+    func prepare() throws -> Submission {
+        guard computeReady else { throw VPhoneT8110Error("Pending or failed compute dispatches") }
+        let count = try trace.target.byteCount()
+        let scanout = try display.mapping(at: trace.displayAddress, count: count)
+        let captures = try trace.layers.map {
+            try gpu.capture(at: $0.source.address, count: $0.source.byteCount())
+        }
+        let destination = try gpu.destination(at: trace.target.address, count: count,
+                                              protecting: [scanout] + captures.map(\.mapping))
+        guard destination.ranges == scanout.ranges else { throw VPhoneT8110Error("Mismatched scanout backing pages") }
+        let input = try VPhoneRenderInput(target: trace.target, layers: trace.layers, pixels: captures.map(\.data))
         return Submission(input: input, destination: destination, scanout: scanout, owner: ram)
     }
 

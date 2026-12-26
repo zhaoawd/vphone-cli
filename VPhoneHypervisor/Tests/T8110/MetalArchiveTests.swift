@@ -19,6 +19,7 @@ func testLocalArchive(_ url: URL) throws {
         try check(program.stage == "compute" && !program.code.isEmpty)
         try check(program.code.count.isMultiple(of: 2))
         try check(program.code == bytes[program.offset ..< (program.offset + program.code.count)])
+        try testAGXArithmetic(program.code, name: url.deletingPathExtension().lastPathComponent)
         print("GPU subtype \(program.subtype), \(program.stage) main, \(program.code.count) bytes")
     }
     try rejects { _ = try VPhoneMetalArchive(bytes.prefix(bytes.count / 2)) }
