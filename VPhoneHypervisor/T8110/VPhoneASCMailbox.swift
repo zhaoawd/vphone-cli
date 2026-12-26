@@ -161,6 +161,8 @@ struct VPhoneASCFIFOTrace {
     private(set) var awaitingReply = false
     private(set) var map = VPhoneRTKitEndpointMap()
     private(set) var requestedSystemEndpoints: [UInt8]?
+    enum Power: String, Encodable { case waitingForIOP, waitingForAP, online }
+    private(set) var power = Power.waitingForIOP
     private var box = VPhoneASCMailbox()
 
     init() throws { try box.write(0x44, 4, 0x10) }
@@ -180,17 +182,14 @@ struct VPhoneASCFIFOTrace {
     }
 
     mutating func receiveHello() throws {
-        guard receivedByAP.isEmpty, box.irqLevels[2] else { return }
-        var staged = self
-        let data = try staged.box.read(0x8830, 8)
-        let endpoint = try staged.box.read(0x8838, 8)
-        // This peer implements only version 12. Refuse malformed or
-        // incompatible offers and leave the original message pending.
-        guard endpoint == 0, data >> 32 == 1 << 20,
-              (data & 0xFFFF) <= 12, ((data >> 16) & 0xFFFF) >= 12 else { return }
-        staged.receivedByAP.append(.init(endpoint: 0, data: data))
-        staged.awaitingReply = true
-        self = staged
+        guard receivedByAP.isEmpty else { return }
+        try receive { peer, message in
+            let data = message.data
+            guard message.endpoint == 0, data >> 32 == 1 << 20,
+                  (data & 0xFFFF) <= 12, ((data >> 16) & 0xFFFF) >= 12 else { return false }
+            peer.awaitingReply = true
+            return true
+        }
     }
 
     mutating func replyToHello() throws {
@@ -206,16 +205,12 @@ struct VPhoneASCFIFOTrace {
     /// Commit the FIFO pop, bitmap and acknowledgement as a unit.
     /// A different protocol message remains visible in the snapshot.
     mutating func replyToMap() throws {
-        guard !receivedByAP.isEmpty, !awaitingReply, !map.complete,
-              box.irqLevels[2], box.pendingForIOP == 0 else { return }
-        var staged = self
-        let data = try staged.box.read(0x8830, 8)
-        let endpoint = try staged.box.read(0x8838, 8)
-        let message = VPhoneASCMailbox.Message(endpoint: UInt8(endpoint), data: data)
-        guard let reply = staged.map.accept(message) else { return }
-        try staged.submit(reply)
-        staged.receivedByAP.append(message)
-        self = staged
+        guard !receivedByAP.isEmpty, !awaitingReply, !map.complete, messagesForIOP == 0 else { return }
+        try receive { peer, message in
+            guard let reply = peer.map.accept(message) else { return false }
+            try peer.submit(reply)
+            return true
+        }
     }
 
     var messagesForIOP: Int { box.pendingForIOP }
@@ -232,19 +227,58 @@ struct VPhoneASCFIFOTrace {
         self = staged
     }
 
-    mutating func replyToBuffer(_ memory: VPhoneDCPServiceMemory) throws {
-        guard let requestedSystemEndpoints, box.irqLevels[2] else { return }
+    /// Dequeue a message only if its handler accepts it and any response
+    /// fits. An unsupported message stays at the head for the observation.
+    private mutating func receive(_ handle: (inout Self, VPhoneASCMailbox.Message) throws -> Bool) throws {
+        guard box.irqLevels[2] else { return }
         var staged = self
         let data = try staged.box.read(0x8830, 8)
         let ep = try UInt8(staged.box.read(0x8838, 8))
         let message = VPhoneASCMailbox.Message(endpoint: ep, data: data)
-        guard requestedSystemEndpoints.contains(ep),
-              receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | UInt64(ep) << 32 | 2)),
-              !receivedByAP.contains(where: { $0.endpoint == ep }),
-              let action = memory.action(message) else { return }
-        if case let .reply(word) = action { try staged.submit(word, endpoint: ep) }
+        guard try handle(&staged, message) else { return }
         staged.receivedByAP.append(message)
         self = staged
+    }
+
+    mutating func replyToBuffer(_ memory: VPhoneDCPServiceMemory) throws {
+        guard let requestedSystemEndpoints else { return }
+        try receive { peer, message in
+            let ep = message.endpoint
+            guard requestedSystemEndpoints.contains(ep),
+                  peer.receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | UInt64(ep) << 32 | 2)),
+                  !peer.receivedByAP.contains(where: { $0.endpoint == ep }),
+                  let action = memory.action(message) else { return false }
+            if case let .reply(word) = action { try peer.submit(word, endpoint: ep) }
+            return true
+        }
+    }
+
+    mutating func acknowledgeIOReport() throws {
+        try receive { peer, message in
+            guard message.endpoint == 4, message.data == 12 << 52 || message.data == 8 << 52,
+                  peer.receivedByIOP.contains(where: { $0.endpoint == 4 && $0.data >> 52 == 1 }) else { return false }
+            try peer.submit(message.data, endpoint: message.endpoint)
+            return true
+        }
+    }
+
+    mutating func advancePower() throws {
+        guard power != .online, map.complete, requestedSystemEndpoints != nil, messagesForIOP == 0 else { return }
+        try receive { peer, message in
+            let apOn = VPhoneASCMailbox.Message(endpoint: 0, data: 11 << 52 | 0x20)
+            switch peer.power {
+            case .waitingForIOP:
+                guard message == .init(endpoint: 0, data: 7 << 52 | 0x20),
+                      peer.receivedByIOP.first == .init(endpoint: 0, data: 6 << 52 | 0x220) else { return false }
+                try peer.submit(apOn.data)
+                peer.power = .waitingForAP
+            case .waitingForAP:
+                guard message == apOn, peer.receivedByIOP.contains(apOn) else { return false }
+                peer.power = .online
+            case .online: return false
+            }
+            return true
+        }
     }
 
     mutating func access(_ pending: VPhoneASCIOP.Pending) -> UInt64? {

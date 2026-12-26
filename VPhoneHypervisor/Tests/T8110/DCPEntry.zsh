@@ -341,4 +341,22 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     (( $(dcp_observation toAP.0.data) == 0x00c0000000000000 ))
     (( $(dcp_observation toAP.1.data) == 0x0080000000000000 ))
     print "dcp-buffers saw IOReport write into a separate page and send types 12 and 8"
+    result=$("$lab" dcp-ioreport "$inputs")
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+    for i in {10..21}; do
+        [[ $(dcp_observation receivedByIOP.$i.endpoint) == 4 ]]
+        (( $(dcp_observation receivedByIOP.$i.data) == ((i == 10 ? 12 : 8) << 52) ))
+        [[ $(dcp_observation receivedByIOP.$i.data) == $(dcp_observation receivedByAP.$((i - 5)).data) ]]
+    done
+    [[ $(dcp_observation toAP.0.endpoint) == 0 ]]
+    (( $(dcp_observation toAP.0.data) == 0x0070000000000020 ))
+    print "dcp-ioreport received the IOP power acknowledgement after 12 IOReport notifications"
+    result=$("$lab" dcp-power "$inputs")
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+    [[ $(dcp_observation power) == waitingForAP && $(dcp_observation receivedByIOP.22.endpoint) == 0 ]]
+    (( $(dcp_observation receivedByIOP.22.data) == 0x00b0000000000020 ))
+    [[ $(dcp_observation toAP.0.endpoint) == 2 && $(dcp_observation toAP.1.endpoint) == 2 ]]
+    (( $(dcp_observation toAP.0.data) == 0x008000008000003f ))
+    (( $(dcp_observation toAP.1.data) == 0x0010300000000000 ))
+    print "dcp-power received syslog setup while waiting for AP power acknowledgement"
 fi

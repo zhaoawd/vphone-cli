@@ -77,6 +77,7 @@ enum VPhoneFirmwareEntry {
         let pendingForIOP: Int?
         let endpointMap: VPhoneRTKitEndpointMap?
         let requestedSystemEndpoints: [UInt8]?
+        let power: VPhoneASCFIFOTrace.Power?
         let mailboxIRQ: [Bool]?
         let observedMDSCR: String?
         let physicalTimerControl: UInt64?
@@ -118,6 +119,7 @@ enum VPhoneFirmwareEntry {
         var reply = false
         var discover = false
         var services = false
+        var peerMode: VPhoneASCEntry.Mode?
         var delay: VPhoneASCEntry.Mode.Delay?
         var helloReadBeforeWait: Bool?
         var replyAtWaitPC: String?
@@ -130,6 +132,7 @@ enum VPhoneFirmwareEntry {
             fifo = try .init()
             delay = mode.delay
             services = mode.startsServices
+            peerMode = mode
             discover = mode == .epmap || services
             reply = mode.replyEnabled && delay == nil
             injectIRQ = mode.injectIRQ
@@ -185,6 +188,9 @@ enum VPhoneFirmwareEntry {
         var writes: [String] = []
         var reads: [String] = []
         var stores: [VPhoneASCPreload.DataStore] = []
+        // IOReport sends repeated notices. Each inbox entry can trigger
+        // another MDSCR_EL1 read in the IOP's interrupt handler.
+        let registerLimit = peerMode?.acknowledgesIOReport == true ? 256 : 32
         var pc: UInt64 = 0
         execution: while true {
             // Observe a completed drain even when the peer immediately
@@ -197,6 +203,8 @@ enum VPhoneFirmwareEntry {
             if discover { try fifo?.replyToMap() }
             if services { try fifo?.startSystemEndpoints() }
             if let service { try fifo?.replyToBuffer(service) }
+            if peerMode?.acknowledgesIOReport == true { try fifo?.acknowledgeIOReport() }
+            if peerMode?.requestsPower == true { try fifo?.advancePower() }
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }
@@ -205,7 +213,7 @@ enum VPhoneFirmwareEntry {
             try requireHV(hv_vcpu_run(cpu), "run isolated firmware entry")
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "firmware PC")
             let event = pointer.pointee
-            guard setup, writes.count + reads.count < 32, stores.count < 1024,
+            guard setup, writes.count + reads.count < registerLimit, stores.count < 1024,
                   event.reason == HV_EXIT_REASON_EXCEPTION else { break }
             let fault = event.exception
             let translated = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
@@ -437,6 +445,8 @@ enum VPhoneFirmwareEntry {
             let esr = exit.exception.syndrome
             syndrome = hex(esr)
             switch esr >> 26 & 63 {
+            case _ where writes.count + reads.count >= registerLimit: kind = "registerLimit"
+            case _ where stores.count >= 1024: kind = "storeLimit"
             case 0x30 where vectorObserver?.report != nil: kind = "guestDataAbort"
             case 1:
                 kind = "wait"
@@ -512,6 +522,7 @@ enum VPhoneFirmwareEntry {
                                receivedByIOP: fifo?.receivedByIOP, readingByIOP: fifo?.readingByIOP,
                                pendingForIOP: fifo?.messagesForIOP, endpointMap: discover ? fifo?.map : nil,
                                requestedSystemEndpoints: fifo?.requestedSystemEndpoints,
+                               power: peerMode?.requestsPower == true ? fifo?.power : nil,
                                mailboxIRQ: injectIRQ ? levels : nil,
                                observedMDSCR: observedMDSCR.map(hex),
                                physicalTimerControl: timer.accessed ? timer.control : nil,

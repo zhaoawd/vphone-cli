@@ -162,6 +162,11 @@ func testASCIOPMailbox(_ buffers: VPhoneDCPServiceMemory? = nil) throws {
         try check(live.receivedByAP.last?.endpoint == 1 && live.messagesForIOP == 0)
         try live.replyToBuffer(buffers)
         try check(live.receivedByAP.last?.endpoint == 4 && live.messagesForIOP == 1)
+        let notice = VPhoneASCFIFOTrace.Pair(offset: 0x4820, first: 12 << 52, second: 4)
+        var premature = live
+        try check(premature.transfer(notice) != nil)
+        try premature.acknowledgeIOReport()
+        try check(try premature.pendingMessages().count == 1 && premature.messagesForIOP == 1)
         try check(live.transfer(read)?.0 == 0x0010_4008_0154_8000 && live.receivedByIOP.last?.endpoint == 4)
         try check(live.receivedByIOP == live.sentByAP)
         for duplicate in [crash, report] {
@@ -170,6 +175,22 @@ func testASCIOPMailbox(_ buffers: VPhoneDCPServiceMemory? = nil) throws {
             try bad.replyToBuffer(buffers)
             try check(try bad.pendingMessages().count == 1 && bad.messagesForIOP == 0)
         }
+        for (data, ep): (UInt64, UInt64) in [(12 << 52 | 1, 4), (12 << 52, 0), (11 << 52, 4), (8 << 52, 1)] {
+            var bad = live
+            try check(bad.transfer(.init(offset: 0x4820, first: data, second: ep)) != nil)
+            try bad.acknowledgeIOReport()
+            try check(try bad.pendingMessages() == [.init(endpoint: UInt8(ep), data: data)] && bad.messagesForIOP == 0)
+        }
+        for word: UInt64 in [12 << 52, 8 << 52] {
+            try check(live.transfer(.init(offset: 0x4820, first: word, second: 4)) != nil)
+            try live.replyToBuffer(buffers)
+            try check(live.messagesForIOP == 0)
+            try live.acknowledgeIOReport()
+            try live.acknowledgeIOReport()
+            try check(live.messagesForIOP == 1 && live.transfer(read)?.0 == word)
+            try check(live.receivedByAP.last == live.receivedByIOP.last && live.receivedByIOP.last?.endpoint == 4)
+        }
+        try testDCPPower(live)
     }
     var box = VPhoneASCMailbox()
     try rejects { try box.writeIOP(0x4110, 4, 1) }
@@ -204,6 +225,32 @@ func testASCIOPMailbox(_ buffers: VPhoneDCPServiceMemory? = nil) throws {
     try box.write(0x44, 4, 0)
     try box.write(0x44, 4, 0x10)
     try rejects { try box.writeIOP(0x4828, 8, 1) }
+}
+
+private func testDCPPower(_ ready: VPhoneASCFIFOTrace) throws {
+    var peer = ready
+    let iop: UInt64 = 7 << 52 | 0x20
+    let ap: UInt64 = 11 << 52 | 0x20
+    try check(peer.power == .waitingForIOP)
+    for (word, ep): (UInt64, UInt64) in [(ap, 0), (iop, 4), (iop | 0x200, 0), (7 << 52, 0)] {
+        var bad = peer
+        try check(bad.transfer(.init(offset: 0x4820, first: word, second: ep)) != nil)
+        try bad.advancePower()
+        try check(try bad.pendingMessages().count == 1 && bad.messagesForIOP == 0 && bad.power == .waitingForIOP)
+    }
+    try check(peer.transfer(.init(offset: 0x4820, first: iop, second: 0)) != nil)
+    try peer.advancePower()
+    try peer.advancePower()
+    try check(peer.messagesForIOP == 1 && peer.power == .waitingForAP)
+    try check(peer.transfer(.init(offset: 0x4820, first: ap, second: 0)) != nil)
+    try peer.advancePower()
+    try check(try peer.pendingMessages().count == 1 && peer.power == .waitingForAP)
+    try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == ap)
+    try peer.advancePower()
+    try check(try peer.pendingMessages().isEmpty && peer.power == .online && peer.receivedByIOP == peer.sentByAP)
+    try check(peer.transfer(.init(offset: 0x4820, first: ap, second: 0)) != nil)
+    try peer.advancePower()
+    try check(try peer.pendingMessages().count == 1 && peer.power == .online && peer.messagesForIOP == 0)
 }
 
 func testASC() throws {
