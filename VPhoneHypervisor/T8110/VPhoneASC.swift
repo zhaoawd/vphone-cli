@@ -1,0 +1,61 @@
+/// One ASC per DT controller. The vCPU owns both sides of management
+/// messages. Application requests remain pending until a device handles
+/// them. There is no generic success response for a GPU or display request.
+final class VPhoneASC {
+    private var mailbox = VPhoneASCMailbox()
+    private(set) var service: VPhoneRTKit
+    private(set) var epoch: UInt64 = 0
+    private var requests = [VPhoneRTKit.Request]()
+    var irqLevels: [Bool] { mailbox.irqLevels }
+
+    init(_ role: VPhoneRTKit.Role) {
+        service = VPhoneRTKit(role)
+    }
+
+    func read(_ offset: UInt64, _ size: UInt32) throws -> UInt64 {
+        try mailbox.read(offset, size)
+    }
+
+    func write(_ offset: UInt64, _ size: UInt32, _ value: UInt64) throws {
+        let running = mailbox.running
+        try mailbox.write(offset, size, value)
+        if !mailbox.running {
+            if running { epoch &+= 1 }
+            service = VPhoneRTKit(service.role)
+            requests.removeAll()
+            return
+        }
+        if !running {
+            try mailbox.send(.init(endpoint: 0, data: service.hello))
+        }
+        guard let message = mailbox.receive() else { return }
+        var next = service
+        if message.endpoint == 0 {
+            if let reply = try next.manage(message.data) {
+                try mailbox.send(.init(endpoint: 0, data: reply))
+            }
+            if service.ready && !next.ready {
+                requests.removeAll()
+                epoch &+= 1
+            }
+        } else {
+            guard requests.count < 64 else { throw VPhoneT8110Error("ASC request queue full") }
+            requests.append(try next.request(message))
+        }
+        service = next
+    }
+
+    func pop() -> VPhoneRTKit.Request? {
+        requests.isEmpty ? nil : requests.removeFirst()
+    }
+
+    // Reserve an event first. Only publish once the owner has made every
+    // completion store visible. The closure must not reenter the mailbox.
+    func publishEvent(epoch: UInt64, updates: () throws -> Void) throws {
+        guard self.epoch == epoch, service.canNotify else { throw VPhoneT8110Error("Stale AGX completion") }
+        var pending = mailbox
+        try pending.send(.init(endpoint: 0x20, data: 0x42 << 48))
+        try updates()
+        mailbox = pending
+    }
+}

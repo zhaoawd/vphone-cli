@@ -1,0 +1,109 @@
+/// Explicit lab profile for the public RTKit 11/12 management messages.
+/// This endpoint set is deliberately small. It does not boot RTKit firmware.
+struct VPhoneRTKit {
+    enum Role: String, CaseIterable, Encodable {
+        case graphics = "gfx-asc", display = "dcp", storage = "ans"
+
+        var endpoints: [UInt8] {
+            switch self {
+            case .graphics: [0x20, 0x21]
+            case .display: [0x20, 0x37]
+            case .storage: []
+            }
+        }
+    }
+
+    enum Request: Equatable {
+        case initialize(UInt64)
+        case doorbell(UInt16)
+        case firmwareControl
+        case display(VPhoneASCMailbox.Message)
+    }
+
+    private enum Phase: Equatable {
+        case hello, map(Int), online
+    }
+
+    let role: Role
+    private var phase = Phase.hello
+    private var iopPower: UInt16 = 0
+    private var apPower: UInt16 = 0
+    private var initialized = false
+    private(set) var version: UInt16?
+    private(set) var started = Set<UInt8>()
+    var ready: Bool { phase == .online && iopPower == 0x20 && apPower == 0x20 }
+    var canNotify: Bool { role == .graphics && ready && initialized && started.contains(0x20) }
+    var hello: UInt64 { 1 << 52 | 12 << 16 | 11 }
+
+    init(_ role: Role) { self.role = role }
+
+    private var lastPage: Int { role.endpoints.isEmpty ? 0 : 1 }
+
+    private func map(_ page: Int) -> UInt64 {
+        var value = UInt64(8) << 52 | UInt64(page) << 32
+        if page == lastPage { value |= 1 << 51 }
+        if page == 0 { value |= 1 }
+        for ep in role.endpoints where ep / 32 == page { value |= 1 << (ep % 32) }
+        return value
+    }
+
+    mutating func manage(_ word: UInt64) throws -> UInt64? {
+        let type = word >> 52
+        let body = word & ((1 << 52) - 1)
+        let unsupported = VPhoneT8110Error("Unsupported \(role.rawValue) RTKit message 0x\(String(word, radix: 16))")
+        switch type {
+        case 2: // HELLO_REPLY
+            let choice = UInt16(truncatingIfNeeded: body)
+            guard phase == .hello, (11 ... 12).contains(choice), body >> 16 == choice else { throw unsupported }
+            version = choice
+            phase = .map(0)
+            return map(0)
+        case 3: return 4 << 52 | body
+        case 5:
+            let ep = UInt8(truncatingIfNeeded: body >> 32)
+            guard phase == .online, role.endpoints.contains(ep), body == UInt64(ep) << 32 | 2 else {
+                throw unsupported
+            }
+            started.insert(ep)
+            return nil
+        case 6: // IOP power
+            guard body == 0x220 || body == 0x20 || body == 0 else { throw unsupported }
+            if body == 0 { self = Self(role) } else { iopPower = 0x20 }
+            return 7 << 52 | UInt64(iopPower)
+        case 8:
+            guard case let .map(page) = phase else { throw unsupported }
+            let last = page == lastPage
+            let expected = UInt64(page) << 32 | (last ? 1 << 51 : 1)
+            guard body == expected else { throw unsupported }
+            if last {
+                phase = .online
+                return nil
+            }
+            phase = .map(page + 1)
+            return map(page + 1)
+        case 11: // AP power
+            guard phase == .online, body == 0x20 || body == 0 else { throw unsupported }
+            apPower = UInt16(body)
+            return word
+        default: throw unsupported
+        }
+    }
+
+    mutating func request(_ message: VPhoneASCMailbox.Message) throws -> Request {
+        guard ready, started.contains(message.endpoint) else {
+            throw VPhoneT8110Error("RTKit endpoint \(message.endpoint) is not active")
+        }
+        if role == .display { return .display(message) }
+        let body = message.data & ((1 << 48) - 1)
+        switch (message.endpoint, message.data >> 48) {
+        case (0x20, 0x81) where !initialized && body != 0 && body < (1 << 44):
+            initialized = true
+            return .initialize(body)
+        case (0x21, 0x83) where initialized && body <= UInt16.max:
+            return .doorbell(UInt16(body))
+        case (0x21, 0x84) where initialized && body == 0:
+            return .firmwareControl
+        default: throw VPhoneT8110Error("Unsupported AGX notification or initialization order")
+        }
+    }
+}

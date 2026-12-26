@@ -12,6 +12,11 @@ final class VPhoneD16Bus {
     }
     private var banks: [Bank] = []
     private var dartIRQs: [UInt32: [VPhoneDART]] = [:]
+    private struct Coprocessor {
+        let device: VPhoneD16Device
+        let asc: VPhoneASC
+    }
+    private var coprocessors: [VPhoneRTKit.Role: Coprocessor] = [:]
     private(set) var lastEvent: UInt32 = 0
     private(set) var events = 0
     var irq: Bool {
@@ -40,6 +45,25 @@ final class VPhoneD16Bus {
                 dartIRQs[line, default: []].append(device)
             }
         }
+        var occupied = Set(dartIRQs.keys)
+        occupied.insert(uartIRQ)
+        for role in VPhoneRTKit.Role.allCases {
+            guard let device = board.devices[role.rawValue], device.compatible == "iop,ascwrap-v4",
+                  device.windows.first?.index == 0, device.size >= 0x8840, device.interrupts.count >= 4 else {
+                throw VPhoneT8110Error("Invalid ASC description for \(role.rawValue)")
+            }
+            for line in device.interrupts.prefix(4) {
+                guard line < VPhoneAIC2.lineCount, occupied.insert(line).inserted else {
+                    throw VPhoneT8110Error("Invalid or conflicting ASC line \(line)")
+                }
+            }
+            coprocessors[role] = Coprocessor(device: device, asc: VPhoneASC(role))
+        }
+    }
+
+    func coprocessor(_ role: VPhoneRTKit.Role) throws -> VPhoneASC {
+        guard let instance = coprocessors[role] else { throw VPhoneT8110Error("Missing \(role.rawValue)") }
+        return instance.asc
     }
 
     private func updateExternalLines() throws {
@@ -47,6 +71,11 @@ final class VPhoneD16Bus {
         // each IRQ injection and AIC read. DCP and both display banks share it.
         for (line, controllers) in dartIRQs {
             try aic.setLine(line, high: controllers.contains(where: \.pending))
+        }
+        for item in coprocessors.values {
+            for (line, level) in zip(item.device.interrupts, item.asc.irqLevels) {
+                try aic.setLine(line, high: level)
+            }
         }
     }
 
@@ -66,6 +95,7 @@ final class VPhoneD16Bus {
         case aic(UInt64)
         case uart(UInt64)
         case dart(VPhoneDART, UInt64)
+        case asc(VPhoneASC, UInt64)
     }
 
     private func register(_ address: UInt64, size: UInt32) throws -> Register {
@@ -82,12 +112,18 @@ final class VPhoneD16Bus {
         }) {
             return .dart(bank.device, address - bank.window.base)
         }
+        if let item = coprocessors.values.first(where: {
+            address >= $0.device.base && address - $0.device.base < $0.device.size
+        }) {
+            return .asc(item.asc, address - item.device.base)
+        }
         throw VPhoneT8110Error("Unsupported \(size)-byte MMIO at 0x\(String(address, radix: 16))")
     }
 
     func read(_ address: UInt64, size: UInt32) throws -> UInt64 {
         switch try register(address, size: size) {
         case let .dart(dart, offset): return try UInt64(dart.read(offset))
+        case let .asc(asc, offset): return try asc.read(offset, size)
         case let .aic(offset):
             try updateExternalLines()
             let value = try aic.read(offset)
@@ -106,6 +142,7 @@ final class VPhoneD16Bus {
     func write(_ address: UInt64, size: UInt32, value: UInt64) throws {
         switch try register(address, size: size) {
         case let .dart(dart, offset): try dart.write(offset, UInt32(truncatingIfNeeded: value))
+        case let .asc(asc, offset): try asc.write(offset, size, value)
         case let .aic(offset):
             try aic.write(offset, UInt32(truncatingIfNeeded: value))
         case let .uart(offset):

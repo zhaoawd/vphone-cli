@@ -15,11 +15,11 @@ struct T8110Lab {
                 try report(capture.decode())
                 return
             }
-            let counts = ["inspect": 3, "verify": 3, "smoke": 3, "sample": 4, "shader-sample": 5,
+            let counts = ["inspect": 3, "verify": 3, "smoke": 3, "rtkit": 3, "sample": 4, "shader-sample": 5,
                           "cdm-sample": 5, "cdm": 4, "reference": 5, "replay": 5]
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count else {
                 throw VPhoneT8110Error("""
-                Usage: vphone-t8110-lab inspect|verify|smoke <firmware directory>
+                Usage: vphone-t8110-lab inspect|verify|smoke|rtkit <firmware directory>
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>
@@ -53,6 +53,9 @@ struct T8110Lab {
                 try data.write(to: URL(fileURLWithPath: arguments[arguments.count - 1]), options: .withoutOverwriting)
                 try report(["sampleBytes": data.count])
             case "verify": try report(VPhoneD16Firmware.inventory(directory))
+            case "rtkit":
+                let bus = try VPhoneD16Bus(board: board)
+                try report(VPhoneRTKit.Role.allCases.map { try VPhoneRTKitDiagnostic(bus, $0).start() })
             case "smoke": try report(VPhoneD16Diagnostic.run(board))
             case "inspect": try report(board)
             default: throw VPhoneT8110Error("Unknown command")

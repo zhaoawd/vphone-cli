@@ -123,6 +123,7 @@ func testTargetTree(_ directory: URL) throws {
     print("Verified iPhone14,4 24A437 device tree and board links")
     try testReplayMemory(board)
     try testSharedDARTIRQ(board)
+    try testD16Mailboxes(board)
 }
 
 private func testSharedDARTIRQ(_ board: VPhoneD16Board) throws {

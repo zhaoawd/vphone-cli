@@ -29,6 +29,7 @@ struct T8110Tests {
             try testFirmwareInventory()
             try testAIC()
             try testSamsungUART()
+            try testASC()
             try testPhysicalMemory()
             try testUATRead()
             try testUATWrite()
