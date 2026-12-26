@@ -335,13 +335,22 @@ struct VPhoneASCFIFOTrace {
         }
     }
 
-    mutating func discoverAFK(_ rings: UnsafeMutableRawBufferPointer) throws {
+    mutating func receiveAFK(_ rings: UnsafeMutableRawBufferPointer) throws {
         let start = VPhoneASCMailbox.Message(endpoint: VPhoneDCPAFK.endpoint, data: 0xA3 << 48)
-        guard box.irqLevels[2], receivedByIOP.contains(start) else { return }
+        guard box.irqLevels[2], messagesForIOP == 0, receivedByIOP.contains(start) else { return }
         try receive { peer, message in
             // No fallible operation after the RX cursor is committed.
-            peer.afk?.discover(message, rings) == true
+            peer.afk?.receive(message, rings) == true
         }
+    }
+
+    mutating func requestHPD(_ rings: UnsafeMutableRawBufferPointer) throws -> Bool {
+        guard afk?.phase == .announced, messagesForIOP == 0, !box.irqLevels[2] else { return false }
+        var staged = self
+        try staged.submit(0xA2 << 48, endpoint: VPhoneDCPAFK.endpoint)
+        guard staged.afk?.postHPD(rings) == true else { return false }
+        self = staged
+        return true
     }
 
     /// The opening word is specific to this observation. Do not treat

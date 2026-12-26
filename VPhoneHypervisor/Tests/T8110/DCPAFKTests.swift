@@ -15,6 +15,7 @@ func testAFKBuffer(_ online: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMemor
     try check(boot.transfer(ack) != nil)
     try boot.offerAFKMemory(memory)
     try check(boot.afk?.opening == .iBoot && boot.afk?.phase == .awaitingBuffer)
+    try testAFKHPD(boot, memory)
     var system = online
     try system.startDisplayEndpoint(32)
     try check(system.transfer(read)?.0 == 0x0050_0020_0000_0002)
@@ -106,6 +107,21 @@ private func testAFKRings(_ ready: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServic
     }
 }
 
+private func afkServicePayload() -> Data {
+    var payload = Data(count: 92)
+    for (index, value): (Int, UInt32) in [
+        (32, 0xD3), (36, 0x8100_0002), (40, 0x0900_000C), (56, 0x0400_0040),
+        (60, 3), (68, 0x0900_000F), (88, 0x8B00_0001),
+    ] { payload.putLE(value, at: index) }
+    for (start, name) in [(0, "disp0-service"), (44, "interface-id"), (72, "ep-has-desc-mgr")] {
+        payload.replaceSubrange(start ..< start + name.utf8.count, with: name.utf8)
+    }
+    // The fixed name slot and the property key can have nonzero padding.
+    payload[20] = 0xFE
+    payload[87] = 0xCD
+    return payload
+}
+
 private func testAFKDiscovery(_ starting: VPhoneASCFIFOTrace, _ shared: Data) throws {
     let ack: UInt64 = 0x0086_0000_0000_0000
     let receive: UInt64 = 0x0085_0000_0100_0000
@@ -115,19 +131,11 @@ private func testAFKDiscovery(_ starting: VPhoneASCFIFOTrace, _ shared: Data) th
     buffer.putLE(UInt32(256), at: ring + 256)
     for (index, value): (Int, UInt32) in [
         (0, 0x2050_4F49), (4, 116), (8, 7), (12, 0), (16, 0x0001_F000), (20, 108),
-        (72, 0xD3), (76, 0x8100_0002), (80, 0x0900_000C), (96, 0x0400_0040),
-        (100, 3), (108, 0x0900_000F), (128, 0x8B00_0001),
     ] { buffer.putLE(value, at: record + index) }
-    for (index, name) in [(40, "disp0-service"), (84, "interface-id"), (112, "ep-has-desc-mgr")] {
-        let start = record + index
-        buffer.replaceSubrange(start ..< start + name.utf8.count, with: name.utf8)
-    }
-    // The fixed name slot and the property key can have nonzero padding.
-    buffer[record + 60] = 0xFE
-    buffer[record + 127] = 0xCD
+    buffer.replaceSubrange(record + 40 ..< record + 132, with: afkServicePayload())
     func post(_ word: UInt64, to peer: inout VPhoneASCFIFOTrace, in data: inout Data) throws {
         try check(peer.transfer(.init(offset: 0x4820, first: word, second: 35)) != nil)
-        try data.withUnsafeMutableBytes { try peer.discoverAFK($0) }
+        try data.withUnsafeMutableBytes { try peer.receiveAFK($0) }
     }
     var early = starting
     let initial = buffer
@@ -162,8 +170,104 @@ private func testAFKDiscovery(_ starting: VPhoneASCFIFOTrace, _ shared: Data) th
     var expected = initial
     expected.putLE(UInt32(256), at: ring + 128)
     try check(buffer == expected && ready.messagesForIOP == 0)
+    try buffer.withUnsafeMutableBytes { try check(try !ready.requestHPD($0)) }
+    try check(buffer == expected && ready.messagesForIOP == 0)
     try post(receive, to: &ready, in: &buffer)
     try check(try ready.pendingMessages().count == 1 && buffer == expected)
+}
+
+private func testAFKHPD(_ boot: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMemory) throws {
+    var peer = boot
+    var bytes = Data(count: 32768)
+    let read = VPhoneASCFIFOTrace.Pair(offset: 0x4810, first: nil, second: nil)
+    let rx = 16384
+    bytes.putLE(UInt32(16192), at: 0)
+    bytes.putLE(UInt32(16192), at: rx)
+    for word: UInt64 in [0x0089_0000_0200_CAFE, 0x008A_0000_0100_CAFE, 0x008B_0100_0100_CAFE] {
+        try check(peer.transfer(.init(offset: 0x4820, first: word, second: 35)) != nil)
+        try bytes.withUnsafeBytes { try peer.offerAFKMemory(memory, rings: $0) }
+        if peer.messagesForIOP > 0 { try check(peer.transfer(read) != nil) }
+    }
+    try check(peer.afk?.phase == .starting)
+    try bytes.withUnsafeMutableBytes { try check(try !peer.requestHPD($0)) }
+    bytes.putLE(UInt32(192), at: rx + 128)
+    let at = rx + 192
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 132), (8, 19), (16, 2), (32, 92), (36, 0x0030_0004),
+    ] { bytes.putLE(value, at: at + index) }
+    bytes.replaceSubrange(at + 56 ..< at + 148, with: afkServicePayload())
+    for word: UInt64 in [0x0086_0000_0000_0000, 0x0085_0000_00C0_0000] {
+        try check(peer.transfer(.init(offset: 0x4820, first: word, second: 35)) != nil)
+        try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+    }
+    try check(peer.afk?.phase == .announced)
+    for index in [0, 64, 128, rx, rx + 64, rx + 128] {
+        var bad = bytes
+        bad.putLE(UInt32(256), at: index)
+        let before = bad
+        try bad.withUnsafeMutableBytes { try check(try !peer.requestHPD($0)) }
+        try check(peer.messagesForIOP == 0 && before == bad && peer.afk?.phase == .announced)
+    }
+    var expected = bytes
+    let tx = 192
+    expected.putLE(UInt32(128), at: 128)
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 60), (8, 19), (16, 0x102), (32, 20), (36, 0x00C0_1004),
+        (48, 1), (52, 284), (60, 3), (64, 16),
+    ] { expected.putLE(value, at: tx + index) }
+    try bytes.withUnsafeMutableBytes { try check(try peer.requestHPD($0)) }
+    try check(bytes == expected && peer.afk?.phase == .querying && peer.messagesForIOP == 1)
+    let queued = peer
+    try check(peer.transfer(read)?.0 == 0x00A2_0000_0000_0000 && peer.receivedByIOP.last?.endpoint == 35)
+    try bytes.withUnsafeMutableBytes { try check(try !peer.requestHPD($0)) }
+    try check(bytes == expected && peer.messagesForIOP == 0)
+    try testAFKHPDReply(queued, peer, bytes)
+}
+
+private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ request: Data) throws {
+    let rx = 16384
+    let entry = rx + 192 + 192
+    let recv: UInt64 = 0x0085_00C0_0140_00C0
+    var bytes = request
+    bytes.putLE(UInt32(128), at: 64)
+    bytes.putLE(UInt32(320), at: rx + 128)
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 64), (8, 19), (16, 0x102), (32, 24), (36, 0x00C0_2004),
+        (48, 1), (60, 3), (64, 20), (68, 1), (72, 27), (76, 8),
+    ] { bytes.putLE(value, at: entry + index) }
+    func receive(_ peer: inout VPhoneASCFIFOTrace, _ data: inout Data, _ word: UInt64, _ endpoint: UInt64 = 35) throws {
+        try check(peer.transfer(.init(offset: 0x4820, first: word, second: endpoint)) != nil)
+        try data.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+    }
+    let initial = bytes
+    for (word, ep): (UInt64, UInt64) in [(recv, 32), (recv ^ 1, 35), (recv ^ (1 << 16), 35), (recv ^ (1 << 32), 35)] {
+        var bad = sent
+        try receive(&bad, &bytes, word, ep)
+        try check(try bad.pendingMessages().count == 1 && bad.afk?.hpd == nil && bytes == initial)
+    }
+    var early = queued
+    try receive(&early, &bytes, recv)
+    try check(try early.pendingMessages().count == 1 && early.afk?.hpd == nil && bytes == initial)
+    for index in [64, 128, rx + 64, rx + 128, entry, entry + 4, entry + 8, entry + 12, entry + 16,
+                  entry + 17, entry + 32, entry + 36, entry + 37, entry + 38, entry + 48, entry + 52,
+                  entry + 56, entry + 60, entry + 64, entry + 68] {
+        var bad = sent
+        var changed = initial
+        changed[index] ^= 2
+        let before = changed
+        try receive(&bad, &changed, recv)
+        try check(try bad.pendingMessages().count == 1 && bad.afk?.hpd == nil && changed == before)
+    }
+    var good = sent
+    try receive(&good, &bytes, recv)
+    try check(try good.pendingMessages().isEmpty && good.afk?.hpd?.connected == true)
+    try check(good.afk?.hpd?.timingCount == 27 && good.afk?.hpd?.colorCount == 8)
+    try check(good.afk?.readCursor == 320 && good.afk?.phase == .queried)
+    var expected = initial
+    expected.putLE(UInt32(320), at: rx + 64)
+    try check(bytes == expected)
+    try receive(&good, &bytes, recv)
+    try check(try good.pendingMessages().count == 1 && bytes == expected)
 }
 
 private func testAFKIBootAnnouncement(_ payload: Data) throws {

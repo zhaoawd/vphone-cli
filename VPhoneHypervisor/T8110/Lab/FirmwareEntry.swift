@@ -230,7 +230,9 @@ enum VPhoneFirmwareEntry {
                 try fifo?.configureSyslog(service)
                 try fifo?.offerDisplayMemory(service)
                 try fifo?.offerAFKMemory(service, rings: rings.map(UnsafeRawBufferPointer.init))
-                if peerMode == .afkDiscover || peerMode == .afkIBoot, let rings { try fifo?.discoverAFK(rings) }
+                if peerMode == .afkDiscover || peerMode?.afkOpening == .iBoot, let rings {
+                    try fifo?.receiveAFK(rings)
+                }
                 if let command, let channel {
                     try fifo?.sendDisplayCommand(command, service, channel)
                     try fifo?.receiveDisplayAck(command)
@@ -243,7 +245,7 @@ enum VPhoneFirmwareEntry {
                 try fifo?.startDisplayEndpoint(endpoint)
             }
             if let link = peerMode?.afkLink {
-                try fifo?.beginAFK(link, opening: peerMode == .afkIBoot ? .iBoot : .reference)
+                try fifo?.beginAFK(link, opening: peerMode?.afkOpening ?? .reference)
             }
             let smcIRQ = smc?.hasReply == true && io?.canReceive(on: .smc) == true
             let activeLine = smcIRQ ? VPhoneASCIOP.InboxLine.smc : inboxLine
@@ -299,6 +301,12 @@ enum VPhoneFirmwareEntry {
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                io?.canReceive(on: .smc) == true, smc?.offerBuffer(service) == true {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC initialization")
+                continue
+            }
+            if translated, peerMode == .afkHPD, let rings, tuning?.contextPointer != nil,
+               fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
+               io?.canReceive(on: .nonempty) == true, try fifo?.requestHPD(rings) == true {
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for GET_HPD")
                 continue
             }
             let smcWindow = smc?.window

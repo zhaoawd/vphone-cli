@@ -16,7 +16,7 @@ enum VPhoneASCEntry {
         case bootDisplay = "boot-display", bootMailbox = "boot-mailbox", bootIO = "boot-io"
         case bootWake = "boot-wake", systemWake = "system-wake", iomfbWake = "iomfb-wake"
         case smcInit = "smc-init", afkBuffer = "afk-buffer", afkStart = "afk-start"
-        case afkDiscover = "afk-discover", afkIBoot = "afk-iboot"
+        case afkDiscover = "afk-discover", afkIBoot = "afk-iboot", afkHPD = "afk-hpd"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -26,7 +26,8 @@ enum VPhoneASCEntry {
                                   .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox, .epmap,
                                   .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs,
                                   .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO,
-                                  .bootWake, .systemWake, .iomfbWake, .smcInit, .afkBuffer, .afkStart, .afkDiscover, .afkIBoot]
+                                  .bootWake, .systemWake, .iomfbWake, .smcInit,
+                                  .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -56,12 +57,18 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var afkOpening: VPhoneDCPAFK.Opening? {
+            switch self {
+            case .afkBuffer, .afkStart, .afkDiscover: .reference
+            case .afkIBoot, .afkHPD: .iBoot
+            default: nil
+            }
+        }
         var afkLink: VPhoneDCPAFKLink? {
             switch self {
             case .systemWake: .system
             case .bootDisplay, .bootMailbox, .bootIO, .bootWake, .smcInit: .boot
-            case .afkBuffer, .afkStart, .afkDiscover, .afkIBoot: .boot
-            default: nil
+            default: afkOpening == nil ? nil : .boot
             }
         }
         var displayEndpoint: UInt8? {
@@ -75,7 +82,7 @@ enum VPhoneASCEntry {
         var displayBank: Bool { self == .bootIO || startAtWait || self == .smcInit || serviceLayout == .afk }
         var collectsLogs: Bool { self == .logs || displayEndpoint != nil }
         var serviceLayout: VPhoneDCPServiceMemory.Layout {
-            if self == .afkBuffer || self == .afkStart || self == .afkDiscover || self == .afkIBoot { return .afk }
+            if afkOpening != nil { return .afk }
             if self == .smcInit { return .smc }
             if self == .shared || self == .start { return .iomfb }
             return self == .syslog || collectsLogs ? .syslog : .report

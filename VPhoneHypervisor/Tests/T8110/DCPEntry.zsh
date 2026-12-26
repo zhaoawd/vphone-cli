@@ -528,4 +528,13 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     done
     (( $(dcp_observation receivedByAP.42.data) == 0x0085000000c00000 ))
     print "dcp-afk-iboot received an EPIC announcement on channel 1 after INIT with low word 8"
+    result=$("$lab" dcp-afk-hpd "$inputs")
+    [[ $(dcp_observation stop) == wait && $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation afk.phase) == queried && $(dcp_observation afk.readCursor) == 320 ]]
+    [[ $(dcp_observation afk.hpd.result) == 0 && $(dcp_observation afk.hpd.connected) == false ]]
+    [[ $(dcp_observation afk.hpd.timingCount) == 0 && $(dcp_observation afk.hpd.colorCount) == 0 ]]
+    [[ $(dcp_observation receivedByIOP.44.endpoint) == 35 && $(dcp_observation receivedByAP.43.endpoint) == 35 ]]
+    (( $(dcp_observation receivedByIOP.44.data) == 0x00a2000000000000 && $(dcp_observation receivedByAP.43.data) == 0x008500c0014000c0 ))
+    print "dcp-afk-hpd received a GET_HPD reply for display 0 with no attached panel"
 fi
