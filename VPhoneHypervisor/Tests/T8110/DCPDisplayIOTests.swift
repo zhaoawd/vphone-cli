@@ -225,6 +225,61 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         try testDCPPIODMA(board, revision, base, other)
     }
     try testDCPProgramming(board)
+    try testDCPDSI(board)
+}
+
+private func testDCPDSI(_ board: VPhoneD16Board) throws {
+    try rejects { try board.checkDisplayProbePage(.max) }
+    try rejects { try board.checkDisplayProbePage(1) }
+    try rejects { try board.checkDisplayProbePage(board.aic.base) }
+    var mask = try VPhoneDCPDisplayBank(board.devices["disp0"], timing: true)
+    var ports = try VPhoneDCPDisplayBank(board.devices["disp0"], timing: true, dsiPorts: true)
+    let field = mask.window.base + 0x2C
+    try check(mask.access(ipa: field, write: 0x1C8) == nil)
+    try check(ports.access(ipa: field, write: 0x1C8) == 0x1C8 && ports.access(ipa: field, write: 0x1C9) == nil)
+    let modes: [VPhoneDCPDSI.Mode] = [.setup, .held, .waiting, .partial, .stop, .ports]
+    for mode in modes {
+        var dsi = try VPhoneDCPDSI(board, mode: mode)
+        let base = dsi.base, top = base + 0x80000
+        try check(base == 0x2_3100_0000)
+        for invalid: UInt64 in [0, base - 4, base + 0x95, base + 0xd8, top + 0x20, top + 0x58, .max] {
+            try check(dsi.access(ipa: invalid, write: nil) == nil && dsi.access(ipa: invalid, write: 0) == nil)
+        }
+        try check(dsi.access(ipa: base + 0xb4, write: nil) == nil)
+        try check(dsi.access(ipa: top + 4, write: 16) == nil && dsi.access(ipa: base + 0xb0, write: 0) == nil)
+        try check(dsi.log.isEmpty)
+        for ipa in [top + 0x24, top + 0x5c, base + 0x94, base + 0xd0, base + 0xd4, top + 0x34] {
+            try check(dsi.access(ipa: ipa, write: nil) == 0)
+        }
+        try check(dsi.access(ipa: base + 0xb4, write: 3) == nil)
+        try check(dsi.access(ipa: base + 0xb4, write: 2) == 2 && dsi.access(ipa: base + 0xb4, write: nil) == 2)
+        if mode == .setup {
+            try check(dsi.access(ipa: base + 0xb8, write: nil) == nil)
+            continue
+        }
+        try check(dsi.access(ipa: base + 0xb8, write: nil) == 0)
+        try check(dsi.access(ipa: base + 0xb8, write: 0x10100) == nil)
+        try check(dsi.access(ipa: base + 0xb8, write: 0x100aa) == 0x100aa)
+        try check(dsi.access(ipa: base + 0xb8, write: nil) == 0x100aa)
+        try check(dsi.access(ipa: top + 0x34, write: 0x9200_30b4) == 0x9200_30b4)
+        try check(dsi.access(ipa: top + 0x34, write: nil) == (mode == .held ? 0x9200_30b4 : 0x9200_30b0))
+        if mode == .held {
+            for _ in dsi.log.count ..< 512 { try check(dsi.access(ipa: top + 0x34, write: nil) == 0x9200_30b4) }
+            try check(dsi.access(ipa: top + 0x34, write: nil) == nil && dsi.log.count == 512)
+            try check(dsi.pending?.offset == 0x80034 && dsi.full)
+            continue
+        }
+        try check(dsi.access(ipa: top + 4, write: nil) == (mode == .waiting ? 0 : 16))
+        if mode == .waiting { continue }
+        try check(dsi.access(ipa: base + 0xb0, write: nil) == (mode == .partial ? 0x94 : 0x294))
+        try check(dsi.access(ipa: base + 0xc0020, write: 0x3100006c) == nil)
+        if mode == .partial { continue }
+        try check(dsi.access(ipa: base + 4, write: 1) == 1)
+        try check(dsi.access(ipa: base + 0xc0020, write: 0x31000070) == nil)
+        try check(dsi.access(ipa: base + 0xc0020, write: 0x3100006c) == (mode == .ports ? 0x3100006c : nil))
+        try check(dsi.access(ipa: base + 0xc0028, write: 0x31000070) == (mode == .ports ? 0x31000070 : nil))
+        try check(dsi.access(ipa: base + 0xc0020, write: nil) == nil)
+    }
 }
 
 private func testDCPProgramming(_ board: VPhoneD16Board) throws {

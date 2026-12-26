@@ -32,10 +32,11 @@ struct VPhoneARM64PreIndex {
 struct VPhoneDCPDisplayBank: Encodable {
     let window: VPhoneD16Device.Window
     let timing: Bool
+    let dsiPorts: Bool
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
 
-    init(_ device: VPhoneD16Device?, timing: Bool = false) throws {
+    init(_ device: VPhoneD16Device?, timing: Bool = false, dsiPorts: Bool = false) throws {
         guard let device, device.compatible == "disp0,t8110",
               let window = device.windows.first(where: { $0.index == 4 }),
               window.base.isMultiple(of: 0x4000), window.size >= 0x78,
@@ -44,6 +45,7 @@ struct VPhoneDCPDisplayBank: Encodable {
         }
         self.window = window
         self.timing = timing
+        self.dsiPorts = dsiPorts
     }
 
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
@@ -54,6 +56,7 @@ struct VPhoneDCPDisplayBank: Encodable {
         case 0x74: 1
         case 0x34: 0x30
         case 0x2C where timing && (write == 0x40 || write == 0x1C0): write
+        case 0x2C where dsiPorts && write == 0x1C8: 0x1C8
         default: nil
         }
         guard log.count < 64, let write, let mask, write & ~mask == 0 else {
@@ -62,6 +65,20 @@ struct VPhoneDCPDisplayBank: Encodable {
         }
         log.append(.init(offset: offset, write: true, value: write))
         return write
+    }
+}
+
+extension VPhoneD16Board {
+    func checkDisplayProbePage(_ candidate: UInt64) throws {
+        guard candidate.isMultiple(of: 0x4000), candidate <= UInt64.max - 0x4000
+        else { throw VPhoneT8110Error("Invalid display probe page") }
+        for device in devices.values {
+            for range in device.windows where range.base < candidate + 0x4000 {
+                guard range.base <= candidate, range.size <= candidate - range.base else {
+                    throw VPhoneT8110Error("Display probe overlaps a device window")
+                }
+            }
+        }
     }
 }
 
@@ -79,13 +96,7 @@ struct VPhoneDCPADS: Encodable {
               anchor.size == 0x4000, anchor.base >= anchor.size, anchor.base.isMultiple(of: anchor.size)
         else { throw VPhoneT8110Error("Missing ADS address reference") }
         let candidate = anchor.base - anchor.size
-        for device in board.devices.values {
-            for range in device.windows where range.base < anchor.base {
-                guard range.base <= candidate, range.size <= candidate - range.base else {
-                    throw VPhoneT8110Error("ADS probe overlaps a device window")
-                }
-            }
-        }
+        try board.checkDisplayProbePage(candidate)
         address = candidate
         self.version = version
     }
@@ -466,6 +477,7 @@ struct VPhoneDCPDisplayIO {
     var performance: VPhoneDCPPerformance?
     var pipe: VPhoneDCPPipe?
     var ads: VPhoneDCPADS?
+    var dsi: VPhoneDCPDSI?
     private var control: UInt32 = 0
     private let emptySnapshot: Bool
 

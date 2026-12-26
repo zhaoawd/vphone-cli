@@ -66,6 +66,7 @@ enum VPhoneFirmwareEntry {
         let performance: VPhoneDCPPerformance?
         let pipe: VPhoneDCPPipe?
         let ads: VPhoneDCPADS?
+        let dsi: VPhoneDCPDSI?
         let panel: VPhoneDCPDisplayTarget?
         let heap: VPhoneDCPHeap?
         let heapPages: Int?
@@ -426,6 +427,8 @@ enum VPhoneFirmwareEntry {
                     result = UInt64(value)
                 } else if access.width == 4, let value = display?.ads?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
+                } else if access.width == 4, let value = display?.dsi?.access(ipa: fault.physical_address, write: write) {
+                    result = UInt64(value)
                 } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
                 } else if !access.store, let activeLine,
@@ -627,7 +630,7 @@ enum VPhoneFirmwareEntry {
                                afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
                                displayIO: display?.log,
                                displayBank: display?.bank, displayPMGR: display?.pmgr, performance: display?.performance,
-                               pipe: display?.pipe, ads: display?.ads,
+                               pipe: display?.pipe, ads: display?.ads, dsi: display?.dsi,
                                panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,

@@ -831,4 +831,39 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             print "$probe consumed SMC status $code and reached display PMGR +0x10"
         fi
     done
+    for probe entries target in dcp-dsi-setup 55 0x2310000b8 dcp-dsi-held 512 0x231080034 \
+        dcp-dsi-waiting 512 0x231080004 dcp-dsi-partial 512 0x2310000b0 dcp-dsi-stop 400 0x2310c0020 dcp-dsi-ports 406 wait; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation afkProgress.tx.reader) == 128 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+        [[ $(dcp_observation smc.gp13.consumed) == true && $(dcp_observation dsi.log) == $entries ]]
+        (( $(dcp_observation dsi.base) == 0x231000000 ))
+        if [[ $target != wait ]]; then [[ $(dcp_observation accessIPA) == $target ]]; fi
+        if (( entries == 512 )); then
+            [[ $(dcp_observation stop) == memoryRead && $(dcp_observation dsi.full) == true ]]
+            [[ $(dcp_observation dsi.log.511.write) == false ]]
+            case $probe in
+            dcp-dsi-held)    (( $(dcp_observation dsi.log.511.value) == 0x920030b4 )) ;;
+            dcp-dsi-waiting) (( $(dcp_observation dsi.log.511.value) == 0 )) ;;
+            dcp-dsi-partial) (( $(dcp_observation dsi.log.511.value) == 0x94 )) ;;
+            esac
+        elif [[ $probe == dcp-dsi-setup ]]; then
+            [[ $(dcp_observation stop) == memoryRead && $(dcp_observation dsi.full) == false ]]
+        else
+            (( $(dcp_observation dsi.log.383.value) == 0x920030b0 ))
+            (( $(dcp_observation dsi.log.397.value) == 0x10 && $(dcp_observation dsi.log.398.value) == 0x294 ))
+            if [[ $probe == dcp-dsi-stop ]]; then
+                [[ $(dcp_observation stop) == memoryWrite ]]
+                (( $(dcp_observation dsi.pending.store) == 0x3100006c ))
+            else
+                [[ $(dcp_observation stop) == wait && $(dcp_observation smc.requests) == 3 ]]
+                (( $(dcp_observation smc.requests.2.endpoint) == 32 && $(dcp_observation smc.requests.2.data) == 0x6750313200040011 ))
+                for idx offset value in 400 0xc0020 0x3100006c 401 0xc0028 0x31000070 402 0xc0024 0x3100006c 403 0xc002c 0x31000070; do
+                    (( $(dcp_observation dsi.log.$idx.offset) == offset && $(dcp_observation dsi.log.$idx.value) == value ))
+                done
+            fi
+        fi
+        print "$probe recorded $entries DSI accesses before $target"
+    done
 fi

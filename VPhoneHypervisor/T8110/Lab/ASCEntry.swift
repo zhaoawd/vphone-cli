@@ -29,6 +29,8 @@ enum VPhoneASCEntry {
         case m3Setup = "m3-setup", m3Zero = "m3-zero", m3Eight = "m3-eight"
         case m3PMGR = "m3-pmgr", m3PTD = "m3-ptd"
         case gp13Zero = "gp13-zero", gp13One = "gp13-one", gp13PMGR = "gp13-pmgr"
+        case dsiSetup = "dsi-setup", dsiHeld = "dsi-held", dsiWaiting = "dsi-waiting"
+        case dsiPartial = "dsi-partial", dsiStop = "dsi-stop", dsiPorts = "dsi-ports"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -44,7 +46,8 @@ enum VPhoneASCEntry {
                                   .pipeReadback, .pipeZero, .pipeSnapshot, .pipeTables, .pipeBlocks,
                                   .pioBusy, .pioIdle, .pioSecond, .pioThird, .adsZero, .adsExpected,
                                   .pipeRestore, .pipeProgram, .resetHeld, .resetClear,
-                                  .m3Setup, .m3Zero, .m3Eight, .m3PMGR, .m3PTD, .gp13Zero, .gp13One, .gp13PMGR]
+                                  .m3Setup, .m3Zero, .m3Eight, .m3PMGR, .m3PTD, .gp13Zero, .gp13One, .gp13PMGR,
+                                  .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -74,12 +77,24 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var dsi: VPhoneDCPDSI.Mode? {
+            switch self {
+            case .dsiSetup: .setup
+            case .dsiHeld: .held
+            case .dsiWaiting: .waiting
+            case .dsiPartial: .partial
+            case .dsiStop: .stop
+            case .dsiPorts: .ports
+            default: nil
+            }
+        }
+        var avSlot: Bool { self == .gp13PMGR || dsi != nil }
         var gp13: VPhoneDCPSMC.Response? {
             switch self {
             case .m3PTD: .observe
-            case .gp13Zero, .gp13PMGR: .zero
+            case .gp13Zero: .zero
             case .gp13One: .one
-            default: nil
+            default: avSlot ? .zero : nil
             }
         }
         var timing: VPhoneDCPPipeProgram.Timing? {
@@ -204,8 +219,11 @@ enum VPhoneASCEntry {
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
-        if mode.displayBank { display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"], timing: mode.timing != nil) }
-        if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board, avSlot: mode == .gp13PMGR) }
+        if mode.displayBank {
+            display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"], timing: mode.timing != nil,
+                                                     dsiPorts: mode.dsi == .ports)
+        }
+        if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board, avSlot: mode.avSlot) }
         if let revision = mode.pipeRevision {
             guard let board else { throw VPhoneT8110Error("Missing DCP display board") }
             let state: VPhoneDCPPipe.State = switch mode {
@@ -219,6 +237,7 @@ enum VPhoneASCEntry {
                                              tunableMode: mode.tunableMode, pioDMA: mode.pioDMA,
                                              programming: mode.programming, timing: mode.timing)
             if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
+            if let dsi = mode.dsi { display?.dsi = try VPhoneDCPDSI(board, mode: dsi) }
             if mode == .m3PMGR || mode.gp13 != nil {
                 display?.performance = try VPhoneDCPPerformance(board, notify: mode.gp13 != nil)
             }
