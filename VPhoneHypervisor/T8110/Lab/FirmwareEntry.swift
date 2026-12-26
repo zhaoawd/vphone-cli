@@ -55,6 +55,7 @@ enum VPhoneFirmwareEntry {
         let tuningProfile: String?
         let initialAON, finalAON, preLLCFlush: UInt32?
         let io: [VPhoneASCIOP.Access]?
+        let smc: VPhoneDCPSMCOutbox?
         let pendingIO: VPhoneASCIOP.Pending?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
         let panel: VPhoneDCPDisplayTarget?
@@ -114,6 +115,7 @@ enum VPhoneFirmwareEntry {
 
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
                         virtual: UInt64?, codeEnd: UInt64, io initial: VPhoneASCIOP? = nil,
+                        smc initialSMC: VPhoneDCPSMCOutbox? = nil,
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
                         service: VPhoneDCPServiceMemory? = nil,
                         syslog: UnsafeRawBufferPointer? = nil,
@@ -121,6 +123,7 @@ enum VPhoneFirmwareEntry {
                         traceEntry: UInt64? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
+        var smc = initialSMC
         var display = initialDisplay
         var fifo: VPhoneASCFIFOTrace?
         var pendingPair: VPhoneASCFIFOTrace.Pair?
@@ -227,6 +230,7 @@ enum VPhoneFirmwareEntry {
             if peerMode?.requestsPower == true { try fifo?.advancePower() }
             if peerMode?.collectsLogs == true, let syslog { try fifo?.collectSyslog(syslog) }
             if let endpoint = peerMode?.displayEndpoint { try fifo?.startDisplayEndpoint(endpoint) }
+            if peerMode?.displayEndpoint == 0x23 { try fifo?.beginBootDisplay() }
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }
@@ -262,10 +266,12 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "resume DCP on inbox IRQ")
                 continue
             }
-            if translated, fifo != nil, let io, case let .asc(_, image, _) = target,
+            let smcWindow = smc?.window
+            let toSMC = smcWindow.map { fault.physical_address >= $0.base && fault.physical_address - $0.base < $0.size } == true
+            if translated, fifo != nil, let window = toSMC ? smcWindow : io?.window, case let .asc(_, image, _) = target,
                pc.isMultiple(of: 4), pc - image.base <= UInt64(image.codeBytes - 4),
                let pair = VPhoneASCPair(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome),
-               fault.physical_address >= io.window.base, fault.physical_address - io.window.base <= io.window.size - 16,
+               fault.physical_address >= window.base, fault.physical_address - window.base <= window.size - 16,
                fault.physical_address.isMultiple(of: 16) {
                 func reg(_ field: UInt32) -> hv_reg_t { hv_reg_t(rawValue: HV_REG_X0.rawValue + field) }
                 func read(_ field: UInt32) throws -> UInt64 {
@@ -274,9 +280,17 @@ enum VPhoneFirmwareEntry {
                     return value
                 }
                 guard try read(pair.base) == fault.virtual_address, fault.virtual_address.isMultiple(of: 16) else { break }
-                let request = try VPhoneASCFIFOTrace.Pair(offset: fault.physical_address - io.window.base,
+                let request = try VPhoneASCFIFOTrace.Pair(offset: fault.physical_address - window.base,
                                                            first: pair.store ? read(pair.first) : nil,
                                                            second: pair.store ? read(pair.second) : nil)
+                if toSMC {
+                    guard smc?.send(request) == true else {
+                        pendingPair = request
+                        break
+                    }
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit DCP to SMC send")
+                    continue
+                }
                 guard let values = fifo?.transfer(request) else {
                     pendingPair = request
                     break
@@ -334,9 +348,12 @@ enum VPhoneFirmwareEntry {
                 }
                 let write = access.store ? UInt32(truncatingIfNeeded: raw) : nil
                 let result: UInt64?
-                if let request = io?.pending(ipa: fault.physical_address, width: access.width,
+                if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {
+                    result = UInt64(status)
+                } else if let request = io?.pending(ipa: fault.physical_address, width: access.width,
                                              store: access.store ? raw : nil),
-                   (0x4110 ... 0x4114).contains(request.offset) || (0x4810 ... 0x4828).contains(request.offset) {
+                   (0x4110 ... 0x4114).contains(request.offset) || (0x4810 ... 0x4828).contains(request.offset) ||
+                   (smc != nil && request.offset == 0x8114) {
                     result = fifo?.access(request)
                 } else if access.width == 8 {
                     result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
@@ -535,6 +552,7 @@ enum VPhoneFirmwareEntry {
                                rejectedPermissionWrite: rejected, sprrConfig: permissions.config == 0 ? nil : hex(permissions.config),
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush, io: io?.log,
+                               smc: smc,
                                pendingIO: pendingIO, displayIO: display?.log, panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,

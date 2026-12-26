@@ -81,7 +81,7 @@ struct VPhoneD16Board: Encodable {
 
         let ranges = try bus.words("ranges", UInt64.self)
         guard ranges.count.isMultiple(of: 3), !ranges.isEmpty else { throw VPhoneT8110Error("Invalid arm-io ranges") }
-        let names = ["aic", "uart0", "pmgr", "ans", "sart-ans", "sep", "dart-sep", "mtp", "dart-mtp",
+        let names = ["aic", "uart0", "pmgr", "smc", "ans", "sart-ans", "sep", "dart-sep", "mtp", "dart-mtp",
                      "sgx", "gfx-asc", "dcp", "disp0", "dart-dcp", "dart-disp0", "scaler0", "dart-scaler"]
         let aicHandle = try bus.child("aic").word("AAPL,phandle")
         var mappers: [UInt32: String] = [:]

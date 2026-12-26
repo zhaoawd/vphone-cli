@@ -420,4 +420,21 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation syslog.records.17.message) == *"start_hardware() failed"* ]]
     [[ $(dcp_observation syslog.records.19.index) == 19 && $(dcp_observation pendingForIOP) == 0 ]]
     print "dcp-start received the A401 ACK, one changed output byte and the missing iBoot driver diagnostic"
+    for probe in dcp-boot-display dcp-boot-mailbox; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation power) == online && $(dcp_observation changedTextPages) == 0 ]]
+        [[ $(dcp_observation receivedByIOP.24.endpoint) == 0 && $(dcp_observation receivedByIOP.25.endpoint) == 35 ]]
+        (( $(dcp_observation receivedByIOP.24.data) == 0x0050002300000002 ))
+        (( $(dcp_observation receivedByIOP.25.data) == 0x0080000000000000 ))
+        [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation syslog.records.14.index) == 14 ]]
+        [[ $(dcp_observation logPaddingChanged) == false && $(dcp_observation toAP) == 0 ]]
+        if [[ $probe == dcp-boot-display ]]; then
+            [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x23e40c110 ]]
+        else
+            [[ $(dcp_observation smc.statusReads) == 1 && $(dcp_observation smc.requests) == 1 ]]
+            (( $(dcp_observation smc.requests.0.endpoint) == 0x20 && $(dcp_observation smc.requests.0.data) == 0x80017 ))
+            [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x231344074 ]]
+        fi
+        print "$probe delivered AFK INIT on endpoint 35, stopped at $(dcp_observation accessIPA)"
+    done
 fi

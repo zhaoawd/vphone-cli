@@ -58,6 +58,9 @@ func testASCIOPMailbox(_ buffers: VPhoneDCPServiceMemory? = nil) throws {
     try check(trace.log.isEmpty)
     try check(trace.transfer(.init(offset: 0x4820, first: 35, second: 0x37))?.0 == 35)
     try check(trace.log.count == 2)
+    try check(trace.access(.init(offset: 0x8114, width: 8, store: nil)) == nil)
+    try check(trace.access(.init(offset: 0x8114, width: 4, store: 1)) == nil)
+    try check(trace.access(.init(offset: 0x8114, width: 4, store: nil)) == 0x100101)
     for _ in 0 ..< 2 { try check(try trace.pendingMessages() == [.init(endpoint: 0x37, data: 35)]) }
     try trace.replyToHello()
     try check(trace.receivedByAP.isEmpty && trace.messagesForIOP == 0)
@@ -119,13 +122,13 @@ func testASCIOPMailbox(_ buffers: VPhoneDCPServiceMemory? = nil) throws {
         try check(try bad.pendingMessages() == [.init(endpoint: UInt8(endpoint), data: word)])
     }
     let iomfb = buffers?.iomfbBase != nil
-    let lastPage: UInt64 = 0x0088_0001_8000_0001 | (iomfb ? 1 << 23 : 0)
+    let lastPage: UInt64 = 0x0088_0001_8000_0001 | (iomfb ? (1 << 23 | 1 << 3) : 0)
     try check(live.transfer(.init(offset: 0x4820, first: lastPage, second: 0)) != nil)
     try live.replyToMap()
     try live.startSystemEndpoints()
     try check(live.messagesForIOP == 1)
     try check(live.transfer(read)?.0 == 0x0088_0001_0000_0000)
-    try check(live.map.complete && live.map.endpoints.filter { $0 >= 32 } == (iomfb ? [32, 55, 63] : [32, 63]))
+    try check(live.map.complete && live.map.endpoints.filter { $0 >= 32 } == (iomfb ? [32, 35, 55, 63] : [32, 63]))
     let report = VPhoneASCFIFOTrace.Pair(offset: 0x4820, first: 0x0010_4000_0000_0000, second: 4)
     if let buffers {
         var early = live
@@ -265,9 +268,29 @@ private func testDCPPower(_ ready: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPServi
     try display.startDisplayEndpoint(32)
     try check(display.messagesForIOP == 0 && display.receivedByIOP.last?.endpoint == 0)
     if let base = buffers.iomfbBase { try testDCPSharedMemory(peer, buffers, base) }
+    try testDCPBootEndpoint(peer, advertised: buffers.iomfbBase != nil)
     try check(peer.transfer(.init(offset: 0x4820, first: ap, second: 0)) != nil)
     try peer.advancePower()
     try check(try peer.pendingMessages().count == 1 && peer.power == .online && peer.messagesForIOP == 0)
+}
+
+private func testDCPBootEndpoint(_ online: VPhoneASCFIFOTrace, advertised: Bool) throws {
+    var peer = online
+    let read = VPhoneASCFIFOTrace.Pair(offset: 0x4810, first: nil, second: nil)
+    try peer.beginBootDisplay()
+    try check(peer.messagesForIOP == 0)
+    try peer.startDisplayEndpoint(35)
+    try peer.beginBootDisplay()
+    try check(peer.messagesForIOP == (advertised ? 1 : 0))
+    if advertised {
+        try check(peer.transfer(read)?.0 == 0x0050_0023_0000_0002 && peer.receivedByIOP.last?.endpoint == 0)
+        try peer.beginBootDisplay()
+        try peer.beginBootDisplay()
+        try check(peer.messagesForIOP == 1)
+        try check(peer.transfer(read)?.0 == 0x0080_0000_0000_0000 && peer.receivedByIOP.last?.endpoint == 35)
+        try peer.beginBootDisplay()
+        try check(peer.messagesForIOP == 0)
+    }
 }
 
 private func testDCPSharedMemory(_ online: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPServiceMemory, _ base: UInt64) throws {

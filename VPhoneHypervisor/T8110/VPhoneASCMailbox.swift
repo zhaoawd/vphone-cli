@@ -1,3 +1,37 @@
+/// DCP's separate producer port on the SMC ASC. No SMC consumer runs
+/// in this experiment. A queued request remains pending for the entire run.
+struct VPhoneDCPSMCOutbox: Encodable {
+    let window: VPhoneD16Device.Window
+    private var queue = VPhoneASCMailbox.FIFO()
+    private(set) var requests = [VPhoneASCMailbox.Message]()
+    private(set) var statusReads = 0
+    private enum CodingKeys: CodingKey { case window, requests, statusReads }
+
+    init(_ device: VPhoneD16Device?) throws {
+        guard let device, device.compatible == "iop,ascwrap-v4",
+              let window = device.windows.first, window.index == 0,
+              window.size >= 0xC810, window.base <= UInt64.max - window.size else {
+            throw VPhoneT8110Error("Missing DCP to SMC mailbox window")
+        }
+        self.window = window
+    }
+
+    mutating func status(ipa: UInt64) -> UInt32? {
+        guard ipa == window.base + 0xC110, statusReads < 1024 else { return nil }
+        statusReads += 1
+        return UInt32(truncatingIfNeeded: queue.status)
+    }
+
+    mutating func send(_ pair: VPhoneASCFIFOTrace.Pair) -> Bool {
+        guard pair.offset == 0xC800, let data = pair.first, let target = pair.second,
+              let endpoint = UInt8(exactly: target), queue.count < 16 else { return false }
+        let message = VPhoneASCMailbox.Message(endpoint: endpoint, data: data)
+        do { try queue.push(message) } catch { return false }
+        requests.append(message)
+        return true
+    }
+}
+
 /// AP and IOP views of the same two ASC v4 FIFOs. Each producer stages
 /// a payload before the endpoint write. Each consumer pops only on the
 /// second read. No RTKit message is synthesized by this transport.
@@ -7,7 +41,7 @@ struct VPhoneASCMailbox {
         let data: UInt64
     }
 
-    private struct FIFO {
+    fileprivate struct FIFO {
         private var entries = [Message?](repeating: nil, count: 16)
         private(set) var head = 0
         private(set) var tail = 0
@@ -229,11 +263,20 @@ struct VPhoneASCFIFOTrace {
     }
 
     mutating func startDisplayEndpoint(_ endpoint: UInt8) throws {
-        guard power == .online, messagesForIOP == 0,
-              VPhoneRTKit.Role.display.endpoints.contains(endpoint), map.endpoints.contains(endpoint) else { return }
+        guard power == .online, messagesForIOP == 0, map.endpoints.contains(endpoint),
+              VPhoneRTKit.Role.display.endpoints.contains(endpoint) || endpoint == 35 else { return }
         let request: UInt64 = 5 << 52 | UInt64(endpoint) << 32 | 2
         guard !sentByAP.contains(.init(endpoint: 0, data: request)) else { return }
         try submit(request)
+    }
+
+    /// Probe the boot display service only after delivery of STARTEP
+    /// on the advertised reference endpoint. The iOS link is separate.
+    mutating func beginBootDisplay() throws {
+        guard power == .online, messagesForIOP == 0,
+              receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | 35 << 32 | 2)),
+              !sentByAP.contains(where: { $0.endpoint == 35 }) else { return }
+        try submit(0x80 << 48, endpoint: 35)
     }
 
     /// The opening word is specific to this observation. Do not treat
@@ -363,6 +406,10 @@ struct VPhoneASCFIFOTrace {
             if let store = pending.store {
                 try box.writeIOP(offset, width, store)
                 result = store
+            } else if offset == 0x8114 {
+                // The boot display probe also reads the AP view of the
+                // local outbox. Do not consume an AP message here.
+                result = try box.read(offset, width)
             } else {
                 // A payload read latches the head only. Record delivery
                 // after the matching endpoint read has committed the pop.

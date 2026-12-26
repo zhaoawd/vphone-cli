@@ -1,4 +1,5 @@
 func testASCIOP(_ board: VPhoneD16Board) throws {
+    try testDCPSMCOutbox(board)
     try testASCDisplay(board)
     let pair: UInt32 = (0xA9 << 24) | (27 << 10) | (8 << 5) | 19
     let write: UInt64 = 0x9200_0046
@@ -141,4 +142,26 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     _ = fifo.access(ipa: base + 0xA94, write: 32)
     try check(fifo.claimInbox(ipa: base + 0x818, line: .first, pending: true) == nil && fifo.inboxLimit)
     print("Verified DCP ASC register widths, fields and address range")
+}
+
+private func testDCPSMCOutbox(_ board: VPhoneD16Board) throws {
+    guard let smc = board.devices["smc"] else { throw TestFailure("Missing D16AP SMC") }
+    let base = smc.base
+    try check(base == 0x2_3E40_0000 && smc.size == 0x6C000)
+    try rejects { _ = try VPhoneDCPSMCOutbox(nil) }
+    try rejects { _ = try VPhoneDCPSMCOutbox(board.devices["uart0"]) }
+    var outbox = try VPhoneDCPSMCOutbox(smc)
+    try check(outbox.status(ipa: base + 0xC110) == 0x20001)
+    try check(outbox.status(ipa: base + 0x8110) == nil && outbox.status(ipa: base + 0xC114) == nil)
+    try check(outbox.status(ipa: 0) == nil && outbox.status(ipa: .max) == nil)
+    try check(!outbox.send(.init(offset: 0xC800, first: 1, second: 256)))
+    try check(!outbox.send(.init(offset: 0xC800, first: nil, second: nil)))
+    try check(!outbox.send(.init(offset: 0x4820, first: 1, second: 2)))
+    try check(outbox.requests.isEmpty)
+    for i in 0 ..< 16 {
+        try check(outbox.send(.init(offset: 0xC800, first: UInt64(i), second: 2)))
+    }
+    try check(!outbox.send(.init(offset: 0xC800, first: 16, second: 2)))
+    try check(outbox.status(ipa: base + 0xC110)! & 0x30000 == 0x10000)
+    try check(outbox.requests.count == 16 && outbox.requests.last == .init(endpoint: 2, data: 15))
 }

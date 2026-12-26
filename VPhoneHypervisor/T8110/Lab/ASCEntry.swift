@@ -12,7 +12,7 @@ enum VPhoneASCEntry {
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
         case delayed165, delayed166, ack165, ack166, adjacent, inbox, epmap
         case servicesEdge = "services-edge", services, buffers, ioreport, power, syslog, logs
-        case ep32, ep55, shared, start
+        case ep32, ep55, shared, start, bootDisplay = "boot-display", bootMailbox = "boot-mailbox"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -21,7 +21,7 @@ enum VPhoneASCEntry {
                                   .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer, .heap165, .heap166,
                                   .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox, .epmap,
                                   .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs,
-                                  .ep32, .ep55, .shared, .start]
+                                  .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -54,6 +54,7 @@ enum VPhoneASCEntry {
         var displayEndpoint: UInt8? {
             switch self {
             case .ep32: 0x20
+            case .bootDisplay, .bootMailbox: 0x23
             case .ep55, .shared, .start: 0x37
             default: nil
             }
@@ -93,6 +94,7 @@ enum VPhoneASCEntry {
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
             (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile) : nil
+        let smc = try mode == .bootMailbox ? VPhoneDCPSMCOutbox(board?.devices["smc"]) : nil
         let display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
@@ -153,7 +155,7 @@ enum VPhoneASCEntry {
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
-                                               io: io, display: display, service: service, syslog: log,
+                                               io: io, smc: smc, display: display, service: service, syslog: log,
                                                channel: channel, traceEntry: traceEntry) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
