@@ -30,6 +30,7 @@ struct VPhoneIcestormTuning {
     let initialAON: UInt32?
     private(set) var aon: UInt32?
     private(set) var preLLCFlush: UInt32?
+    var ehid10: UInt64? { state[.ehid10] }
 
     init(aon: UInt32? = nil) {
         initialAON = aon

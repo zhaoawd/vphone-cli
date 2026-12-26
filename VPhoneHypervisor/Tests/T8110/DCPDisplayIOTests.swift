@@ -1,0 +1,40 @@
+func testASCDisplay(_ board: VPhoneD16Board) throws {
+    // LDR Xt, [Xn, #imm]! and STR Xt, [Xn, #imm]! in the A64 pre-index class.
+    let read: UInt64 = 0x9200_0006, write = read | 64
+    let fields: UInt32 = (0xF8 << 24) | (3 << 10) | (8 << 5)
+    let load = fields | (1 << 22) | (8 << 12)
+    let store = fields | (8 << 12) | 9
+    guard let ldr = VPhoneARM64PreIndex(word: load, syndrome: read),
+          let str = VPhoneARM64PreIndex(word: store, syndrome: write),
+          let negative = VPhoneARM64PreIndex(word: fields | (504 << 12) | 2, syndrome: write)
+    else { throw TestFailure("Missing pre-index store or load") }
+    try check(ldr.base == 8 && ldr.data == 0 && !ldr.store && ldr.displacement == 8)
+    try check(str.base == 8 && str.data == 9 && str.store && str.matches(base: 16, far: 24))
+    try check(!ldr.matches(base: 0x1001, far: 0x1009) && !ldr.matches(base: 8, far: 24))
+    try check(!ldr.matches(base: UInt64.max - 7, far: 0))
+    try check(negative.displacement == -8 && negative.matches(base: 24, far: 16))
+    try check(!negative.matches(base: 0, far: UInt64.max - 7))
+    for word in [load | 8, load | 31, load | (31 << 5), load ^ (1 << 30),
+                 load | (1 << 21), load ^ (1 << 11), load ^ (1 << 10), store] {
+        try check(VPhoneARM64PreIndex(word: word, syndrome: read) == nil)
+    }
+    try check(VPhoneARM64PreIndex(word: load, syndrome: read | (1 << 24)) == nil)
+    try check(VPhoneARM64PreIndex(word: load, syndrome: read ^ 1) == nil)
+    try rejects { _ = try VPhoneDCPDisplayIO(board.devices["dcp"], dcp: nil) }
+    try rejects { _ = try VPhoneDCPDisplayIO(board.devices["disp0"], dcp: board.devices["disp0"]) }
+    var display = try VPhoneDCPDisplayIO(board.devices["disp0"], dcp: board.devices["dcp"])
+    let ipa = display.window.base + 0x120008
+    try check(ipa == 0x231920008)
+    try check(display.access(ipa: ipa, write: nil) == 0)
+    try check(display.access(ipa: ipa, write: 11) == 11)
+    try check(display.access(ipa: ipa - 8, write: 12) == nil)
+    try check(display.access(ipa: ipa, write: 1 << 32) == nil)
+    try check(display.access(ipa: ipa, write: nil) == 11 && display.log.count == 3)
+    var tuning = VPhoneIcestormTuning()
+    let ehid = display.window.base + 0x51838
+    try check(display.access(ipa: ehid, write: nil) == nil)
+    try check(display.access(ipa: ehid, write: 0, tuning: tuning) == nil)
+    try check(display.access(ipa: ehid, write: nil, tuning: tuning) == 0x3000528002788)
+    try check(tuning.write(VPhoneARM64SysRegister(esr: 0x6232_3C14)!, value: 37))
+    try check(display.access(ipa: ehid, write: nil, tuning: tuning) == 37)
+}

@@ -110,3 +110,11 @@ for initial in 0 1; do
     [[ $(dcp_observation stop) == memoryRead && $(dcp_observation syndrome) == 0x92000006 ]]
 done
 print "dcp-aon reproduced the disp0 indexed load with both counter control values"
+
+result=$("$lab" dcp-display "$inputs")
+[[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation finalAON) == 1 ]]
+[[ $(dcp_observation displayIO.0.offset) == 1179656 && $(dcp_observation displayIO.0.value) == 0 ]]
+[[ $(dcp_observation displayIO.1.offset) == 333880 && $(dcp_observation displayIO.1.value) == 844447076722568 ]]
+[[ $(dcp_observation stop) == counterLimit && $(dcp_observation counterReads) == 4096 ]]
+[[ $(dcp_observation counterReturnPC) == 0x33dc4 && $(dcp_observation pc) == 0x1c1dc ]]
+print "dcp-display reproduced the physical counter loop after both disp0 reads"

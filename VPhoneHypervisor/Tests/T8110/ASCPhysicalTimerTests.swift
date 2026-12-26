@@ -2,6 +2,12 @@ func testASCPhysicalTimer() throws {
     var timer = VPhoneASCPhysicalTimer()
     let write = VPhoneARM64SysRegister(esr: 0x6232f904)!
     let read = VPhoneARM64SysRegister(esr: 0x6232f905)!
+    let counter = VPhoneARM64SysRegister(esr: 0x6232f901)!
+    let invalid = VPhoneARM64SysRegister(esr: 0x6232f900)!
+    try check(timer.read(counter, now: 0x1_FFFF_FFFF) == 0x1_FFFF_FFFF)
+    try check(timer.read(counter, now: .max) == .max)
+    try check(!timer.write(invalid, value: 1, now: 0) && timer.read(invalid, now: 0) == nil)
+    try check(timer.read(VPhoneARM64SysRegister(esr: 0x6234f901)!, now: 1) == nil)
     let cval = VPhoneARM64SysRegister(esr: 0x6234f904)!
     let tval = VPhoneARM64SysRegister(esr: 0x6230f904)!
     let remaining = VPhoneARM64SysRegister(esr: 0x6230f905)!

@@ -1,4 +1,5 @@
 func testASCIOP(_ board: VPhoneD16Board) throws {
+    try testASCDisplay(board)
     try rejects { _ = try VPhoneASCIOP(board.devices["disp0"]) }
     var io = try VPhoneASCIOP(board.devices["dcp"])
     let base = io.window.base

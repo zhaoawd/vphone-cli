@@ -7,13 +7,19 @@ import Hypervisor
 enum VPhoneASCEntry {
     enum Mode: String {
         case first = "entry", setup, permissions, lock, tables, memory
-        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
+        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1, display
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
-                                  .control, .timer, .ipi, .mailbox, .aon0, .aon1]
+                                  .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
-        var initialAON: UInt32? { self == .aon0 ? 0 : (self == .aon1 ? 1 : nil) }
+        var initialAON: UInt32? {
+            switch self {
+            case .aon0, .display: 0
+            case .aon1: 1
+            default: nil
+            }
+        }
         var mailboxControl: Bool { self == .mailbox || initialAON != nil }
         var physicalTimer: Bool { self == .timer || self == .ipi || mailboxControl }
         var ascControl: Bool { self == .control || physicalTimer }
@@ -28,6 +34,7 @@ enum VPhoneASCEntry {
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control)
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile) : nil
+        let display = try mode == .display ? VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"]) : nil
         let size = pages.mappedBytes
         let data = pages.writable
         guard pages.executableBytes > image.entryOffset + pages.prefix, !data.isEmpty,
@@ -67,7 +74,8 @@ enum VPhoneASCEntry {
         let target = VPhoneFirmwareEntry.Target.asc(mode, image, payload)
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
-                                               virtual: image.base, codeEnd: base + UInt64(pages.executableBytes), io: io) {
+                                               virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
+                                               io: io, display: display) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {

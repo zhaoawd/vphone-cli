@@ -1,0 +1,71 @@
+import Foundation
+
+/// A data abort on a pre-indexed load or store may omit the instruction
+/// syndrome. Admit only the 64-bit immediate forms with distinct general
+/// registers. The guest's reported virtual address must match writeback.
+struct VPhoneARM64PreIndex {
+    let base, data: UInt32
+    let store: Bool
+    let displacement: Int
+
+    init?(word: UInt32, syndrome: UInt64) {
+        // Data abort from EL1, no valid instruction syndrome, stage-2
+        // translation fault. No sign extension, atomics or pair transfers.
+        guard syndrome & ~UInt64(0x40) == 0x9200_0006, word >> 24 == 0xF8,
+              word & (1 << 23 | 1 << 21) == 0, (word >> 10) & 3 == 3 else { return nil }
+        base = (word >> 5) & 31
+        data = word & 31
+        store = word & (1 << 22) == 0
+        guard base != data, base != 31, data != 31, store == (syndrome & 64 != 0) else { return nil }
+        displacement = Int(Int32(bitPattern: word << 11) >> 23)
+    }
+
+    func matches(base: UInt64, far: UInt64) -> Bool {
+        let (address, overflow) = displacement < 0 ? base.subtractingReportingOverflow(UInt64(-displacement)) :
+            base.addingReportingOverflow(UInt64(displacement))
+        return !overflow && address == far && far.isMultiple(of: 8)
+    }
+}
+
+/// A display register and a candidate EHID10 mirror. Offsets are relative
+/// to the D16AP disp0 aperture, which overlaps several other devices.
+/// Never map that window as RAM.
+struct VPhoneDCPDisplayIO {
+    struct Access: Encodable {
+        let offset: UInt64
+        let write: Bool
+        let value: UInt64
+    }
+
+    let window: VPhoneD16Device.Window
+    private(set) var log = [Access]()
+    private var control: UInt32 = 0
+
+    init(_ device: VPhoneD16Device?, dcp: VPhoneD16Device?) throws {
+        guard let device, device.compatible == "disp0,t8110",
+              let window = device.windows.first(where: { $0.index == 5 }),
+              window.base.isMultiple(of: 0x4000), window.base <= UInt64.max - window.size,
+              window.size >= 0x120010, let dcp, dcp.compatible == "iop,ascwrap-v4",
+              let bank = dcp.windows.first(where: { $0.index == 1 }),
+              bank.base == window.base + 0x50000, bank.size >= 0x1840 else {
+            throw VPhoneT8110Error("Missing D16AP display and DCP apertures")
+        }
+        self.window = window
+    }
+
+    mutating func access(ipa: UInt64, write: UInt64?, tuning: VPhoneIcestormTuning? = nil) -> UInt64? {
+        guard log.count < 64 else { return nil }
+        if ipa == window.base + 0x51838, write == nil, let value = tuning?.ehid10 {
+            log.append(.init(offset: 0x51838, write: false, value: value))
+            return value
+        }
+        guard ipa == window.base + 0x120008 else { return nil }
+        if let write {
+            guard let word = UInt32(exactly: write) else { return nil }
+            control = word
+        }
+        let value = UInt64(control)
+        log.append(.init(offset: ipa - window.base, write: write != nil, value: value))
+        return value
+    }
+}

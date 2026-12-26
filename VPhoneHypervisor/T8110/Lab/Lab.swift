@@ -5,6 +5,10 @@ struct T8110Lab {
     static func main() {
         do {
             let arguments = CommandLine.arguments
+            if arguments.count == 2, arguments[1] == "exclusive" {
+                try report(VPhoneExclusiveGuest.run())
+                return
+            }
             if arguments.count == 3, arguments[1] == "archive" {
                 let data = try readBytes(arguments[2], limit: VPhoneDeviceRAM.transferLimit)
                 try report(VPhoneMetalArchive(data).programs)
@@ -32,6 +36,7 @@ struct T8110Lab {
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab dcp-image|\(dcp.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab ap-map|ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>
+                       vphone-t8110-lab exclusive
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>

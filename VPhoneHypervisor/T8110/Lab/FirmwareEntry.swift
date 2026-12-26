@@ -40,7 +40,11 @@ enum VPhoneFirmwareEntry {
         let initialAON, finalAON, preLLCFlush: UInt32?
         let io: [VPhoneASCIOP.Access]?
         let pendingIO: VPhoneASCIOP.Pending?
+        let displayIO: [VPhoneDCPDisplayIO.Access]?
         let physicalTimerControl: UInt64?
+        let counterReads: Int
+        let counterTicks: UInt64?
+        let counterReturnPC: String?
         let osLocked: Bool?
         let accessIPA: String?
         let guestSyndrome: String
@@ -61,8 +65,10 @@ enum VPhoneFirmwareEntry {
 
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
                         virtual: UInt64?, codeEnd: UInt64, io initial: VPhoneASCIOP? = nil,
+                        display initialDisplay: VPhoneDCPDisplayIO? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
+        var display = initialDisplay
         var pendingIO: VPhoneASCIOP.Pending?
         var cpu: hv_vcpu_t = 0
         var pointer: UnsafeMutablePointer<hv_vcpu_exit_t>?
@@ -97,6 +103,10 @@ enum VPhoneFirmwareEntry {
         defer { timeout.cancel(); queue.sync {} }
         var permissions = VPhoneSPRR()
         var timer = VPhoneASCPhysicalTimer()
+        var counterReads = 0
+        var counterLimit = false
+        var counterStart: UInt64?
+        var counterEnd: UInt64 = 0, counterReturn: UInt64 = 0
         var rejected: String?
         var debug = VPhoneAPDebug()
         var tuning: VPhoneIcestormTuning?
@@ -117,6 +127,26 @@ enum VPhoneFirmwareEntry {
                 guard case let .asc(mode, image, _) = target, mode.translatedStores,
                       pc >= image.base, pc - image.base < codeEnd - physical else { break }
             } else if pc < physical || pc >= codeEnd { break }
+            if translated, display != nil, case let .asc(_, image, _) = target,
+               pc.isMultiple(of: 4), image.codeBytes >= 4, pc - image.base <= UInt64(image.codeBytes - 4),
+               let operation = VPhoneARM64PreIndex(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome) {
+                let base = hv_reg_t(rawValue: HV_REG_X0.rawValue + operation.base)
+                let data = hv_reg_t(rawValue: HV_REG_X0.rawValue + operation.data)
+                var address: UInt64 = 0, operand: UInt64 = 0
+                try requireHV(hv_vcpu_get_reg(cpu, base, &address), "read DCP indexed base")
+                guard operation.matches(base: address, far: fault.virtual_address) else { break }
+                if operation.store {
+                    try requireHV(hv_vcpu_get_reg(cpu, data, &operand), "read DCP indexed store")
+                }
+                guard let value = display?.access(ipa: fault.physical_address, write: operation.store ? operand : nil,
+                                                tuning: tuning) else { break }
+                if !operation.store {
+                    try requireHV(hv_vcpu_set_reg(cpu, data, value), "return DCP indexed load")
+                }
+                try requireHV(hv_vcpu_set_reg(cpu, base, fault.virtual_address), "commit DCP pre-index writeback")
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance DCP indexed access")
+                continue
+            }
             if translated, io != nil, fault.syndrome >> 25 == 0x49, fault.syndrome & 0x7FBF == 6 {
                 let access = vphone_mmio_access(fault.syndrome)
                 guard access.valid, !access.sse, (access.width == 4 && !access.sf) || (access.width == 8 && access.sf) else { break }
@@ -126,12 +156,18 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_get_reg(cpu, operand, &raw), "ASC register write operand")
                 }
                 let write = access.store ? UInt32(truncatingIfNeeded: raw) : nil
-                guard access.width == 4, let value = io?.access(ipa: fault.physical_address, write: write) else {
+                let result: UInt64?
+                if access.width == 8 {
+                    result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
+                } else {
+                    result = io?.access(ipa: fault.physical_address, write: write).map(UInt64.init)
+                }
+                guard let value = result else {
                     pendingIO = io?.pending(ipa: fault.physical_address, width: access.width, store: access.store ? raw : nil)
                     break
                 }
                 if !access.store, access.reg != 31 {
-                    try requireHV(hv_vcpu_set_reg(cpu, operand, UInt64(value)), "ASC register read result")
+                    try requireHV(hv_vcpu_set_reg(cpu, operand, value), "ASC register read result")
                 }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit ASC register access")
                 continue
@@ -160,15 +196,31 @@ enum VPhoneFirmwareEntry {
                 let response: UInt64?
                 switch target {
                 case .application: response = debug.read(register)
-                case let .asc(mode, _, _) where mode.physicalTimer && translated && register.isPhysicalTimer:
-                    response = timer.read(register, now: mach_absolute_time())
+                case let .asc(mode, _, _) where mode.physicalTimer && translated &&
+                    (register.isPhysicalTimer || register.isPhysicalCounter):
+                    if register.isPhysicalCounter {
+                        guard counterReads < 4096 else {
+                            counterLimit = true
+                            break execution
+                        }
+                        if counterReads.isMultiple(of: 256) {
+                            let link = hv_reg_t(rawValue: HV_REG_X0.rawValue + 30)
+                            try requireHV(hv_vcpu_get_reg(cpu, link, &counterReturn), "counter return address")
+                        }
+                        counterReads += 1
+                        counterEnd = mach_absolute_time()
+                        if counterStart == nil { counterStart = counterEnd }
+                        response = timer.read(register, now: counterEnd)
+                    } else {
+                        response = timer.read(register, now: mach_absolute_time())
+                    }
                 case .asc: response = translated ? tuning?.read(register) : nil
                 }
                 guard let value = response else { break }
                 if register.gpr != 31 {
                     try requireHV(hv_vcpu_set_reg(cpu, operand, value), "firmware system register result")
                 }
-                reads.append(register.name)
+                if !register.isPhysicalCounter || counterReads == 1 { reads.append(register.name) }
             } else {
                 var value: UInt64 = 0
                 if register.gpr != 31 {
@@ -216,7 +268,7 @@ enum VPhoneFirmwareEntry {
             switch esr >> 26 & 63 {
             case 1: kind = "wait"
             case 0x18:
-                kind = esr & 1 != 0 ? "systemRead" : "systemWrite"
+                kind = counterLimit ? "counterLimit" : (esr & 1 != 0 ? "systemRead" : "systemWrite")
                 systemRegister = VPhoneARM64SysRegister(esr: esr)?.name
             case 0x20:
                 kind = "instructionAbort"
@@ -259,7 +311,11 @@ enum VPhoneFirmwareEntry {
                                rejectedPermissionWrite: rejected, sprrConfig: permissions.config == 0 ? nil : hex(permissions.config),
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush, io: io?.log,
-                               pendingIO: pendingIO, physicalTimerControl: timer.accessed ? timer.control : nil,
+                               pendingIO: pendingIO, displayIO: display?.log,
+                               physicalTimerControl: timer.accessed ? timer.control : nil,
+                               counterReads: counterReads,
+                               counterTicks: counterStart.map { counterEnd &- $0 },
+                               counterReturnPC: counterStart == nil ? nil : hex(counterReturn),
                                osLocked: debug.locked, accessIPA: access,
                                guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)), guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)),
                                guestFaultAddress: hex(system(HV_SYS_REG_FAR_EL1)), vectorBase: hex(vectors),

@@ -13,6 +13,7 @@ struct VPhoneASCPhysicalTimer {
     func pending(now: UInt64) -> Bool { control & 2 == 0 && active(now: now) }
 
     func read(_ register: VPhoneARM64SysRegister, now: UInt64) -> UInt64? {
+        if register.read && register.isPhysicalCounter { return now }
         guard register.read, register.isPhysicalTimer else { return nil }
         switch register.op2 {
         case 0: return compare.map { ($0 &- now) & 0xffffffff }
@@ -40,6 +41,10 @@ struct VPhoneASCPhysicalTimer {
 }
 
 extension VPhoneARM64SysRegister {
+    var isPhysicalCounter: Bool {
+        op0 == 3 && op1 == 3 && crn == 14 && crm == 0 && op2 == 1
+    }
+
     var isPhysicalTimer: Bool {
         op0 == 3 && op1 == 3 && crn == 14 && crm == 2 && op2 <= 2
     }
