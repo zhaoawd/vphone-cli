@@ -20,3 +20,12 @@ for function_name in vphone_double vphone_solid vphone_scale vphone_sum; do
     "$tools/metal-tt" -target air64-apple-ios27.0 -arch applegpu_g14p -disable-disk-cache \
         "$function_name.mtlp-json" -o "$function_name.gpulib"
 done
+
+"$tools/metal" -target air64-apple-ios27.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+    -fmodules-cache-path="$out/modules" -std=metal3.2 -c "$src/Triangle.metal" -o Triangle.air
+"$tools/metallib" Triangle.air -o Triangle.metallib
+for color in amber cyan; do
+    sed "s/@FUNCTION@/vphone_$color/g" "$src/Render.mtlp-json.in" > "draw_$color.mtlp-json"
+    "$tools/metal-tt" -target air64-apple-ios27.0 -arch applegpu_g14p -disable-disk-cache \
+        "draw_$color.mtlp-json" -o "draw_$color.gpulib"
+done

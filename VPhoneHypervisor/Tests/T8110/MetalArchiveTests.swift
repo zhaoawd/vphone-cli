@@ -12,6 +12,11 @@ func testMetalArchive() throws {
 }
 
 func testLocalArchive(_ url: URL) throws {
+    if url.lastPathComponent.hasPrefix("draw_") {
+        let program = try loadDrawArchive(url)
+        print("\(url.lastPathComponent) vertex \(program.vertex.count) bytes, fragment \(program.fragment.count) bytes")
+        return
+    }
     let bytes = try Data(contentsOf: url)
     let archive = try VPhoneMetalArchive(bytes)
     try check(!archive.programs.isEmpty)

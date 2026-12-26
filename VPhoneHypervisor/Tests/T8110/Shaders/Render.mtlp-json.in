@@ -1,0 +1,10 @@
+{
+    "version": { "major": 0, "minor": 3, "sub_minor": 0 },
+    "libraries": { "paths": [{ "label": "VPhone", "path": "Triangle.metallib" }] },
+    "pipelines": { "render_pipelines": [{
+        "vertex_function": "alias:VPhone#vphone_clip",
+        "fragment_function": "alias:VPhone#@FUNCTION@",
+        "color_attachments": [{ "pixel_format": "BGRA8Unorm" }]
+    }] },
+    "functions": {}
+}

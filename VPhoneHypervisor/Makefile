@@ -82,10 +82,10 @@ test-t8110-metal: $(OUT)/T8110Tests
 
 test-t8110-shaders: $(OUT)/T8110Tests
 	zsh Tests/T8110/Shaders/build.zsh "$(OUT)/.build/G14P"
-	@$(OUT)/T8110Tests --archive $(OUT)/.build/G14P/vphone_*.gpulib
+	@$(OUT)/T8110Tests --archive $(OUT)/.build/G14P/vphone_*.gpulib $(OUT)/.build/G14P/draw_*.gpulib
 
 test-t8110-agx: test-t8110-shaders
-	@$(OUT)/T8110Tests --metal $(OUT)/.build/G14P/vphone_*.gpulib
+	@$(OUT)/T8110Tests --metal $(OUT)/.build/G14P/vphone_*.gpulib $(OUT)/.build/G14P/draw_*.gpulib
 
 test-t8110-submit: t8110-lab test-t8110-shaders
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }

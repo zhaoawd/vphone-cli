@@ -1,0 +1,95 @@
+import Foundation
+import Metal
+
+// metal-tt 27B47, applegpu_g14p. These are the two main functions of
+// vphone_clip and vphone_amber in our own Shaders/Triangle.metal.
+let clipCode = Data(base64Encoded: "BQGgDgDI8gA4ABEAgIARBIGAEQiCgJEMg4CIAA==")!
+let amberCode = Data(base64Encoded: "YoEAAIA/AEBiDQAAgD9iBQAAAD9iCQAAAD5IAMIASAwAAAkBAATw/IADiAA=")!
+
+func testDrawDecoder() throws {
+    let program = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode)
+    try check(program.lanes == [0, 1, 2, 3])
+    try check(program.color == [1, 0.5, 0.125, 1])
+    for i in 0 ..< clipCode.count {
+        try rejects { _ = try VPhoneAGXRenderProgram(vertex: clipCode.prefix(i), fragment: amberCode) }
+    }
+    for i in 0 ..< amberCode.count {
+        try rejects { _ = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode.prefix(i)) }
+    }
+    var vertex = clipCode
+    vertex[12] = 0x81
+    try rejects { _ = try VPhoneAGXRenderProgram(vertex: vertex, fragment: amberCode) }
+    for i in [14, 15, 26, 30, 35, 38, 41, 42] {
+        var fragment = amberCode
+        fragment[i] ^= 0x80
+        try rejects { _ = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: fragment) }
+    }
+    let target = VPhoneFrameSurface(address: 0x4000, width: 4, height: 4, stride: 24)
+    let vertices: [SIMD4<Float>] = [[-1, 1, 0, 1], [1, 1, 0, 1], [-1, -1, 0, 1]]
+    let mesh = try VPhoneAGXMesh(program: program, vertices: vertices, target: target)
+    let pixels = mesh.reference()
+    try check(pixels.count == 96)
+    for y in 0 ..< 4 {
+        for x in 0 ..< 6 {
+            let offset = y * 24 + x * 4
+            let expected = x + y < 3 ? Data([32, 128, 255, 255]) : Data(count: 4)
+            try check(pixels[offset ..< offset + 4] == expected)
+        }
+    }
+    let reversed = try VPhoneAGXMesh(program: program, vertices: vertices.reversed(), target: target)
+    try check(reversed.reference() == pixels)
+    try rejects { _ = try VPhoneAGXMesh(program: program, vertices: [], target: target) }
+    var invalid = vertices
+    invalid[0].x = .nan
+    try rejects { _ = try VPhoneAGXMesh(program: program, vertices: invalid, target: target) }
+    invalid[0] = [-1, 1, 0, 0]
+    try rejects { _ = try VPhoneAGXMesh(program: program, vertices: invalid, target: target) }
+}
+
+func loadDrawArchive(_ url: URL) throws -> VPhoneAGXRenderProgram {
+    let archive = try VPhoneMetalArchive(Data(contentsOf: url))
+    let program = try VPhoneAGXRenderProgram(archive)
+    let color = url.deletingPathExtension().lastPathComponent
+    switch color {
+    case "draw_amber": try check(program.color == [1, 0.5, 0.125, 1])
+    case "draw_cyan": try check(program.color == [0.125, 0.75, 1, 1])
+    default: throw TestFailure("Unknown render pipeline \(color)")
+    }
+    try check(program.lanes == [0, 1, 2, 3])
+    return program
+}
+
+func testAGXRenderMetal(_ archives: [String]) throws {
+    let renderer = try VPhoneAGXRenderer()
+    let engine = VPhoneAGXDrawEngine(renderer)
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Shaders/Triangle.metal")
+    let library = try renderer.device.makeLibrary(source: String(contentsOf: path, encoding: .utf8), options: nil)
+    let shapes: [[SIMD4<Float>]] = [
+        [[-1, 1, 0, 1], [1, 1, 0, 1], [-1, -1, 0, 1]],
+        [[-1, -1, 0, 1], [0.125, 0.75, 0, 1], [0.75, -0.25, 0, 1]],
+        [[-1, -1, 0, 1], [-1, -1, 0, 1], [0, 1, 0, 1]],
+        [[-1, -1, 0, 1], [1, -1, 0, 1], [1, 1, 0, 1],
+         [-1, -1, 0, 1], [1, 1, 0, 1], [-1, 1, 0, 1]],
+    ]
+    for path in archives {
+        let url = URL(fileURLWithPath: path)
+        let name = url.deletingPathExtension().lastPathComponent
+        let program = try loadDrawArchive(url)
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = library.makeFunction(name: "vphone_clip")
+        descriptor.fragmentFunction = library.makeFunction(name: name.replacingOccurrences(of: "draw_", with: "vphone_"))
+        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        let native = try renderer.device.makeRenderPipelineState(descriptor: descriptor)
+        for (i, vertices) in shapes.enumerated() {
+            let target = VPhoneFrameSurface(address: 0x4000, width: 256, height: 192, stride: 1088)
+            let mesh = try VPhoneAGXMesh(program: program, vertices: vertices, target: target)
+            let reference = mesh.reference()
+            let original = try engine.render(mesh, pipeline: native)
+            let translated = try engine.draw(mesh)
+            try check(translated.cacheHit == (i > 0))
+            try check(original == reference, "Scalar mismatch for \(name) shape \(i)")
+            try check(translated.bytes == original, "Translation mismatch for \(name) shape \(i)")
+        }
+        print("\(name): original and translated Metal matched CPU for \(shapes.count) shapes")
+    }
+}

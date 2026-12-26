@@ -39,11 +39,15 @@ struct T8110Tests {
             try testMetalArchive()
             try testAGXDecoderErrors()
             try testAGXCommands()
+            try testDrawDecoder()
             if CommandLine.arguments.dropFirst().first == "--metal" {
                 try testFrames()
                 try testMetalReplay()
                 let archives = CommandLine.arguments.dropFirst(2)
-                if !archives.isEmpty { try testAGXMetal(Array(archives)) }
+                let graphics = archives.filter { URL(fileURLWithPath: $0).lastPathComponent.hasPrefix("draw_") }
+                let compute = archives.filter { !graphics.contains($0) }
+                if !compute.isEmpty { try testAGXMetal(compute) }
+                if !graphics.isEmpty { try testAGXRenderMetal(graphics) }
             } else if CommandLine.arguments.dropFirst().first == "--archive" {
                 for path in CommandLine.arguments.dropFirst(2) { try testLocalArchive(URL(fileURLWithPath: path)) }
             } else if let directory = CommandLine.arguments.dropFirst().first {

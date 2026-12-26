@@ -125,21 +125,15 @@ private extension VPhoneAGXComputeProgram {
             }
         }
 
-        private mutating func memory(store: Bool) throws {
-            let register = bits(10, 6) | (bits(40, 2) << 6)
-            let base = bits(16, 4) | (bits(36, 4) << 4)
-            let index = bits(20, 4) | (bits(32, 4) << 4)
-            let mask = bits(52, 4)
-            let lanes = mask.nonzeroBitCount
-            guard bits(7, 3) == 2, bits(24, 8) == 14, bits(44, 4) == 12, bits(48, 4) == 2,
-                  bits(56, 8) == 0, register % 2 == 0, index % 2 == 0, index / 2 == gridX,
-                  (mask == 1 && bits(42, 2) == 0) || (mask == 15 && bits(42, 2) == 2) else {
+        private mutating func memory() throws {
+            guard let transfer = VPhoneAGXTransfer(word), transfer.index == gridX else {
                 throw fault("Unsupported device transfer, index or stride")
             }
-            if store {
+            let (base, register, lanes) = (transfer.base, transfer.register, transfer.lanes)
+            if transfer.store {
                 guard base == (inputWidth > 0 ? 4 : 0) else { throw fault("Unexpected output binding") }
                 for lane in 0 ..< lanes {
-                    guard let value = values[register / 2 + lane] else { throw fault("Undefined store source") }
+                    guard let value = values[register + lane] else { throw fault("Undefined store source") }
                     outputs.append(value)
                 }
             } else {
@@ -147,7 +141,7 @@ private extension VPhoneAGXComputeProgram {
                 inputWidth = lanes
                 for lane in 0 ..< lanes {
                     let value = emit(.input(lane))
-                    try assign(register / 2 + lane, value)
+                    try assign(register + lane, value)
                 }
                 waiting = true
             }
@@ -194,7 +188,7 @@ private extension VPhoneAGXComputeProgram {
                 gridX = try destination(28)
                 return "get_sr"
             case 0x05, 0x45:
-                try memory(store: opcode == 0x45)
+                try memory()
                 return opcode == 0x45 ? "device_store" : "device_load"
             case 0x38:
                 guard word == 0x38, waiting else { throw fault("Unexpected wait group") }

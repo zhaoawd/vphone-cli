@@ -39,7 +39,9 @@ final class VPhoneAGXRenderer {
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
-    private func texture(_ layout: VPhoneFrameSurface, usage: MTLTextureUsage, storage: MTLStorageMode = .shared) throws -> MTLTexture {
+    func texture(_ layout: VPhoneFrameSurface, usage: MTLTextureUsage, storage: MTLStorageMode = .shared) throws -> MTLTexture {
+        guard layout.isBGRA else { throw VPhoneT8110Error("Expected a BGRA8 texture") }
+        _ = try layout.byteCount()
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: layout.width,
                                                                   height: layout.height, mipmapped: false)
         descriptor.storageMode = storage
