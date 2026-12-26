@@ -58,6 +58,7 @@ final class VPhoneFrameMemory {
     private let display: VPhoneDMA
     private var computeReady = false
     private var guestSubmitted = false
+    private var submissionEpoch: UInt64?
     private(set) var completion: VPhoneG14Completion.Report?
     private(set) var graphicsCompletion: [VPhoneG14Completion.Report]?
 
@@ -143,8 +144,16 @@ final class VPhoneFrameMemory {
         return try stream.decode(VPhoneAGXCommandMemory(gpu).read)
     }
 
-    func runCompute(guestSubmitted: Bool = false, _ run: VPhoneAGXDispatch.Run) throws -> [VPhoneAGXDispatch.Report] {
+    func runCompute(guestSubmitted: Bool = false, continuing: Bool = false,
+                    _ run: VPhoneAGXDispatch.Run) throws -> [VPhoneAGXDispatch.Report] {
+        if continuing {
+            guard guestSubmitted, self.guestSubmitted, computeReady, graphicsCompletion?.count == 2,
+                  let submissionEpoch, try bus.coprocessor(.graphics).epoch == submissionEpoch else {
+                throw VPhoneT8110Error("Missing previous guest draw in this GFX session")
+            }
+        }
         computeReady = false
+        submissionEpoch = nil
         self.guestSubmitted = guestSubmitted
         completion = nil
         graphicsCompletion = nil
@@ -154,7 +163,7 @@ final class VPhoneFrameMemory {
         let stream: VPhoneG14CDM?
         if let submission = trace.submission {
             pending = try VPhoneG14Completion(submission, context: trace.context, firmware: firmware,
-                                             bus: bus, guestSubmitted: guestSubmitted)
+                                             bus: bus, guestSubmitted: guestSubmitted, continuing: continuing)
             stream = pending?.work.commands
         } else {
             guard !guestSubmitted else { throw VPhoneT8110Error("Guest submission requires a firmware queue") }
@@ -173,6 +182,7 @@ final class VPhoneFrameMemory {
             }
         }
         completion = try pending?.finish()
+        if guestSubmitted { submissionEpoch = try bus.coprocessor(.graphics).epoch }
         computeReady = true
         return reports
     }

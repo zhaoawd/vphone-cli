@@ -103,6 +103,7 @@ Lnext:
     cmp w6, #2
     b.ne Lfailed
     mov w25, #0
+    mov w1, #0                  // Additional CDM completions since the first draw
     cbz x12, LafterDraw
     // Both doorbells belong to the initialized GFX ASC. Wait for a
     // second mailbox IRQ carrying both TA and 3D completion flags.
@@ -115,6 +116,7 @@ Ldraw:
     isb
     mov w9, #3
     add w9, w9, w25, lsl #1
+    add w9, w9, w1
     cmp w6, w9
     b.ne Lfailed
 LafterDraw:
@@ -176,6 +178,8 @@ Lgraphics:
     cmp x8, x9
     b.ne Lfailed
     dmb sy
+    cmp w11, #2
+    b.eq LcheckFrameCompute
     cmp w6, #2
     b.hs LcheckDraw
     ldr w8, [x26]
@@ -201,7 +205,8 @@ LcheckStage:
     cmp w8, w19
     b.ne Lfailed
     ldp x17, x18, [x15, #24]
-    and x8, x25, #255
+    add x8, x25, x1
+    and x8, x8, #255
     mov x9, #56
     madd x17, x8, x9, x17
     ldrb w8, [x17]
@@ -312,6 +317,7 @@ LswapStart:
     cset w9, ne
     add w9, w9, #3
     add w9, w9, w25, lsl #1
+    add w9, w9, w1
     cmp w6, w9
     b.ne Lfailed
     b LnextFrame

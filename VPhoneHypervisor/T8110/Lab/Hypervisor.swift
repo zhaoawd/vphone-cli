@@ -24,6 +24,8 @@ struct VPhoneD16Diagnostic {
         var displayProgrammed = false
         var displaySwap: VPhoneDCPGuest.Report?
         var submittedCompute: [VPhoneAGXDispatch.Report]?
+        var computeSubmissions: Int?
+        var lastVertexDispatch: VPhoneAGXDispatch.Report?
         var completion: VPhoneG14Completion.Report?
         var graphicsCompletion: [VPhoneG14Completion.Report]?
     }
@@ -251,6 +253,7 @@ struct VPhoneD16Diagnostic {
         let queue = DispatchQueue(label: "vphone.d16.diagnostic.timeout")
         let watchdog = DispatchSource.makeTimerSource(queue: queue)
         let frames = display?.frameCount ?? 1
+        let frameCompute = display?.loop?.frameCompute != nil
         let milliseconds = (submits ? 15000 : 3000) + (frames - 1) * 350
         let deadline = DispatchTime.now() + .milliseconds(milliseconds)
         watchdog.schedule(deadline: deadline, repeating: .milliseconds(20))
@@ -301,8 +304,18 @@ struct VPhoneD16Diagnostic {
                         throw VPhoneT8110Error("Unexpected GPU doorbell")
                     }
                     result.submittedCompute = try frame.runCompute(guestSubmitted: true, compute)
+                    result.computeSubmissions = 1
                     result.completion = frame.completion
                     if !draws { try display?.graphicsCompleted() }
+                } else if graphics.hasComputeDoorbell {
+                    guard frameCompute, let display, let compute, let count = result.computeSubmissions,
+                          count < frames, result.graphicsCompletion != nil else {
+                        throw VPhoneT8110Error("Unexpected repeated compute doorbell")
+                    }
+                    result.lastVertexDispatch = try display.submitCompute(compute)
+                    result.computeSubmissions = count + 1
+                    result.completion = display.memory.completion
+                    result.graphicsCompletion = nil
                 } else if graphics.hasGraphicsPair {
                     guard let frame, draws, result.completion != nil,
                           result.graphicsCompletion == nil || display?.loop != nil else {
@@ -324,11 +337,13 @@ struct VPhoneD16Diagnostic {
                 var irqs = 1
                 if storage != nil { expected += "N"; irqs += 6 }
                 if submits { expected += "G"; irqs += 1 }
-                for _ in 0 ..< frames {
+                for index in 0 ..< frames {
+                    if frameCompute && index > 0 { expected += "G"; irqs += 1 }
                     if draws { expected += "R"; irqs += 1 }
                     if display != nil { expected += "P"; irqs += 1 }
                 }
-                guard syndrome & 0xFFFF == 0, result.console == expected,
+                guard !frameCompute || result.computeSubmissions == frames,
+                      syndrome & 0xFFFF == 0, result.console == expected,
                       result.event == expectedIRQ, result.irqCount == irqs,
                       try get(HV_REG_X6) == result.irqCount, result.timerCount == 2, try !bus.irq else {
                     let esr = try system(HV_SYS_REG_ESR_EL1)

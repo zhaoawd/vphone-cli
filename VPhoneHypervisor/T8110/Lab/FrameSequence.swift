@@ -138,6 +138,12 @@ extension T8110Lab {
         let compute: VPhoneAGXDispatch.Run = { code, input, threads in
             if let engine {
                 let result = try engine.execute(code, input: input, threads: threads)
+                if loop.frameCompute != nil, threads == 9 {
+                    guard result.cacheHit,
+                          try result.values == VPhoneAGXComputeProgram(code: code).evaluate(input, threads: threads) else {
+                        throw VPhoneT8110Error("Unexpected Metal vertex dispatch")
+                    }
+                }
                 return (result.values, result.cacheHit)
             }
             return (try VPhoneAGXComputeProgram(code: code).evaluate(input, threads: threads), false)

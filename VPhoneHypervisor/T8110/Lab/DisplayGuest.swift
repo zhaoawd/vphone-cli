@@ -60,11 +60,19 @@ final class VPhoneDCPGuest {
         try memory.ram.store(Data(repeating: 0xA5, count: 12), at: setup.shared + 0x3FC0 + 7012)
     }
 
+    func submitCompute(_ run: VPhoneAGXDispatch.Run) throws -> VPhoneAGXDispatch.Report {
+        guard let loop, !rendered, swaps > 0, swaps < frameCount, service?.idle == true else {
+            throw VPhoneT8110Error("Expected a display acknowledgement before the next compute job")
+        }
+        return try loop.runNextCompute(frame: swaps + 1, run)
+    }
+
     func graphicsCompleted() throws {
         guard !rendered, swaps < frameCount, memory.completion != nil else {
             throw VPhoneT8110Error("Unexpected GFX completion")
         }
         if swaps > 0 { try loop?.observeGuestStores() }
+        try loop?.validateDraw(frame: swaps + 1)
         try render()
         try loop?.validateCompletion(frame: swaps + 1)
         rendered = true

@@ -1,8 +1,8 @@
 import Foundation
 
 /// Repeated submissions are restricted to an internally built guest image.
-/// A trace file cannot grant the AP additional writable pages. One compute
-/// submission precedes the first draw. Every draw has its own DCP callback.
+/// A trace file cannot grant the AP additional writable pages. Every draw
+/// has its own DCP callback. Optional CDM work precedes each new draw.
 struct VPhoneG14Loop {
     let memory: VPhoneFrameMemory
     let count: Int
@@ -10,13 +10,14 @@ struct VPhoneG14Loop {
     let timing: VPhoneDCPAFK.Timing?
     let descriptor: Data
     let writablePages: [UInt64]
+    let frameCompute: VPhoneG14FrameCompute?
     private let first: VPhoneG14Graphics.Work
     private let vertices: VPhoneG14VertexDispatch?
 
     init(board: VPhoneD16Board, compute: Data, draw: VPhoneAGXRenderProgram, count: Int,
          background: VPhoneAGXRenderProgram? = nil, timing: VPhoneDCPAFK.Timing? = nil,
          doubleBuffered: Bool = false, computedVertices: Bool = false, linkedVDM: Bool = false,
-         indirectCDM: Bool = false, chainedCDM: Bool = false) throws {
+         indirectCDM: Bool = false, chainedCDM: Bool = false, frameCompute: Bool = false) throws {
         guard (2 ... 1024).contains(count), draw.operation == .sample,
               let graphics = board.devices["gfx-asc"], graphics.interrupts.count >= 4 else {
             throw VPhoneT8110Error("Expected a textured pipeline and 2...1024 frames")
@@ -27,11 +28,11 @@ struct VPhoneG14Loop {
         self.count = count
         self.timing = timing
         drawsPerFrame = background == nil ? 1 : 2
-        let generated = computedVertices ? VPhoneG14VertexDispatch(moving: true) : nil
+        let generated = computedVertices || frameCompute ? VPhoneG14VertexDispatch(moving: true, perFrame: frameCompute) : nil
         vertices = generated
         let trace = try VPhoneFrameTrace.diagnostic(board, shader: compute, useCDM: true, timing: timing,
                                                    vertices: generated, indirectCDM: indirectCDM, chainedCDM: chainedCDM)
-            .withFirmwareQueue()
+            .withFirmwareQueue(cyclic: frameCompute)
             .withGeometry(background ?? draw, textureLayout: .gpu, shape: background == nil ? .triangles : .rebind,
                           overlay: background == nil ? nil : draw, vertices: generated, linkedVDM: linkedVDM)
             .withGraphicsQueues(cyclic: true)
@@ -46,36 +47,57 @@ struct VPhoneG14Loop {
         let unmask = board.aic.base + VPhoneAIC2.maskClear + (irq / 32) * 4
         let page = UInt64(VPhoneDeviceRAM.pageSize)
         var pages = Set<UInt64>()
-        func writable(_ dma: VPhoneDMA, _ address: UInt64, _ length: Int) throws -> UInt64 {
+        func physical(_ dma: VPhoneDMA, _ address: UInt64, _ length: Int) throws -> UInt64 {
             let mapping = try dma.mapping(at: address, count: length)
             guard mapping.ranges.count == 1, let physical = mapping.ranges.first,
-                  physical.lowerBound.isMultiple(of: 8), physical.lowerBound >= trace.ramBase,
+                  physical.lowerBound.isMultiple(of: 4), physical.lowerBound >= trace.ramBase,
                   physical.upperBound <= trace.ramBase + UInt64(trace.ramSize) else {
                 throw VPhoneT8110Error("Invalid AP queue mapping")
             }
-            pages.insert(physical.lowerBound & ~(page - 1))
             return physical.lowerBound
+        }
+        func writable(_ dma: VPhoneDMA, _ address: UInt64, _ length: Int) throws -> UInt64 {
+            let ipa = try physical(dma, address, length)
+            guard ipa.isMultiple(of: 8), ipa % page + UInt64(length) <= page else {
+                throw VPhoneT8110Error("Unaligned AP queue mapping")
+            }
+            pages.insert(ipa & ~(page - 1))
+            return ipa
         }
         // Appended after the two immutable completion records. These
         // addresses are IPAs. The VDM stream itself remains UAT-addressed.
-        var bytes = Data(count: 120 + (computedVertices ? 0 : 64 * 36))
         // Move only the textured triangles. With two programs the VDM
         // stream and the background remain on a read-only guest page.
         let positions = work.commands.address + (background == nil ? 0 : page) + 0x800
-        let args: [UInt64] = try [
+        let pointer = generated?.computeBinding ?? generated?.binding ?? positions
+        var args: [UInt64] = try [
             UInt64(count), graphics.base + 0x8000, unmask, 1 << (irq % 32), 0x10000 | irq,
             writable(fw, work.eventState, 0x24),
             writable(fw, ta.channelState, 0x24), writable(fw, render.channelState, 0x24),
             writable(fw, ta.queuePointers, 0x44), writable(fw, render.queuePointers, 0x44),
             writable(fw, ta.workAddress, 0x59C), writable(fw, render.workAddress, 0x8FC),
-            writable(fw, work.barrier, 24), writable(app, generated?.binding ?? positions, computedVertices ? 16 : 9 * 16),
-            generated?.output ?? 0,
+            writable(fw, work.barrier, 24), writable(app, pointer, generated == nil ? 9 * 16 : 16),
+            frameCompute ? 1 : (generated?.output ?? 0),
         ]
-        guard args.count == 15, pages.count == 7, work.eventNext == 1 else {
+        if frameCompute, let generated {
+            let job = try VPhoneG14FrameCompute(frame, graphics: work, vertices: generated)
+            self.frameCompute = job
+            let item = job.first
+            args += try [
+                generated.input, job.launch.address, writable(fw, item.channelState, 0x24),
+                writable(fw, item.queuePointers, 0x44), writable(fw, item.workAddress, 0x29C),
+                physical(fw, item.stamp, 4), physical(fw, item.firmwareStamp, 4),
+                physical(fw, job.eventRing, 256 * 56),
+            ]
+        } else {
+            self.frameCompute = nil
+        }
+        guard args.count == (frameCompute ? 23 : 15), pages.count == (frameCompute ? 10 : 7), work.eventNext == 1 else {
             throw VPhoneT8110Error("Unexpected cyclic queue layout")
         }
+        var bytes = Data(count: args.count * 8 + (generated == nil ? 64 * 36 : 0))
         for (index, arg) in args.enumerated() { bytes.putLE(arg, at: index * 8) }
-        if !computedVertices {
+        if generated == nil {
             let geometry = try app.capture(at: positions, count: 9 * 16)
             for phase in 0 ..< 64 {
                 // Integral 256-pixel viewport coordinates, +/-16 pixels.
@@ -94,6 +116,36 @@ struct VPhoneG14Loop {
         for page in writablePages { try memory.ram.guestWrite(at: page, count: VPhoneDeviceRAM.pageSize) }
     }
 
+    func runNextCompute(frame: Int, _ run: VPhoneAGXDispatch.Run) throws -> VPhoneAGXDispatch.Report {
+        guard let frameCompute, (2 ... count).contains(frame),
+              let previous = memory.graphicsCompletion, previous.count == 2,
+              previous[0].stamp == first.tiler.stampValue + UInt32(frame - 2) * 256,
+              previous[1].stamp == first.render.stampValue + UInt32(frame - 2) * 256 else {
+            throw VPhoneT8110Error("Unexpected cyclic compute submission")
+        }
+        try observeGuestStores()
+        try frameCompute.validatePending(memory, index: UInt32(frame - 1))
+        let reports = try memory.runCompute(guestSubmitted: true, continuing: true, run)
+        guard reports.count == 1, reports[0].threads == 9, reports[0].outputBytes == 144 else {
+            throw VPhoneT8110Error("Unexpected CDM vertex output")
+        }
+        return reports[0]
+    }
+
+    func validateDraw(frame: Int) throws {
+        guard let frameCompute else { return }
+        guard (1 ... count).contains(frame), memory.graphicsCompletion == nil else {
+            throw VPhoneT8110Error("Unexpected draw before compute")
+        }
+        let n = UInt32(frame - 1)
+        try frameCompute.validateCompleted(memory, index: n)
+        let fw = VPhoneDMA(memory.ram, .uat(contexts: memory.trace.contexts, context: 0))
+        let state = try fw.capture(at: first.eventState, count: 0x24).data
+        guard state.u32(0) == (2 * n + 255) % 256, state.u32(32) == 2 * n % 256 else {
+            throw VPhoneT8110Error("Unexpected CDM event cursor at frame \(frame)")
+        }
+    }
+
     /// Cross-check both producer and consumer positions before allowing
     /// the next swap. A wrapped index alone never proves completion.
     func validateCompletion(frame: Int, acknowledged: Bool = false) throws {
@@ -106,12 +158,15 @@ struct VPhoneG14Loop {
         if let vertices, let binding = vertices.binding {
             let app = VPhoneDMA(memory.ram, .uat(contexts: memory.trace.contexts, context: memory.trace.context))
             let address = try app.capture(at: binding, count: 8).data.u64(0)
-            guard address == vertices.output + UInt64(n % 64) * 144 else {
+            guard address == vertices.output + (vertices.perFrame ? 0 : UInt64(n % 64) * 144) else {
                 throw VPhoneT8110Error("Unexpected generated position pointer at frame \(frame)")
             }
         }
-        let consumer = acknowledged ? UInt32(frame) : (frame == 1 ? 255 : n)
-        guard try word(first.eventState) == consumer % 256, try word(first.eventState + 32) == UInt32(frame % 256) else {
+        try frameCompute?.validateCompleted(memory, index: n)
+        let producer = frameCompute == nil ? n + 1 : 2 * n + 1
+        let prior = frameCompute == nil ? (n == 0 ? 255 : n % 256) : (2 * n + 255) % 256
+        let consumer = acknowledged ? producer % 256 : prior
+        guard try word(first.eventState) == consumer, try word(first.eventState + 32) == producer % 256 else {
             throw VPhoneT8110Error("Incorrect GPU event cursor at frame \(frame)")
         }
         for (i, stage) in [first.tiler, first.render].enumerated() {

@@ -3,7 +3,7 @@ import Foundation
 extension VPhoneFrameTrace {
     /// Synthetic reference firmware memory, separate from the application
     /// UAT context. Both submission rings and the event ring wrap on success.
-    func withFirmwareQueue() throws -> Self {
+    func withFirmwareQueue(cyclic: Bool = false) throws -> Self {
         guard origin == .synthetic, let stream = commandStream, stream.layout == .g14, submission == nil,
               let index = regions.firstIndex(where: { $0.address == contexts }), contexts == ramBase,
               regions[index].data.count >= 16, context == 2 else {
@@ -48,18 +48,21 @@ extension VPhoneFrameTrace {
         write(events, UInt32(255))
         write(events + 32, UInt32(255))
 
-        let message = messages + 255 * 64
-        write(message, UInt32(2))
-        write(message + 4, queue)
-        write(message + 12, UInt32(0))
-        write(message + 16, UInt32(67))
+        // A serial AP may reuse the same work only after consuming its event.
+        for i in (cyclic ? 0 : 255) ... 255 {
+            let message = messages + UInt64(i * 64)
+            write(message, UInt32(2))
+            write(message + 4, queue)
+            write(message + 12, UInt32((i + 1) % 4))
+            write(message + 16, UInt32(67))
+        }
         write(queue, pointers)
         write(queue + 8, ring)
         write(pointers, UInt32(3))
         write(pointers + 0x30, UInt32(3))
         write(pointers + 0x40, UInt32(0))
         write(pointers + 0x50, UInt32(4))
-        write(ring + 3 * 8, item)
+        for i in (cyclic ? 0 : 3) ... 3 { write(ring + UInt64(i * 8), item) }
         write(item, UInt32(3))
         write(item + 0x10, UInt32(context))
         write(item + 0x78, stream.address)

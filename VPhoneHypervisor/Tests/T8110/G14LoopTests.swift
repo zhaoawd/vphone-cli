@@ -117,4 +117,5 @@ func testG14Loop(_ board: VPhoneD16Board) throws {
     }
     print("Verified 64 CDM motion phases, a separate binding table and read-only vertex and command pages")
     print("Verified cyclic TA, 3D and event ring inputs for 260 frames")
+    try testG14FrameCompute(board, program, fill)
 }

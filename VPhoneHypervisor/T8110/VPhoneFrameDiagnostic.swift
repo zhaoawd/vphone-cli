@@ -148,8 +148,11 @@ extension VPhoneFrameTrace {
                     return pointer
                 }
                 func launch(_ controls: UInt64, input: UInt64, output: UInt64, threads: Int, local: Int,
-                            mode: VPhoneG14CDM.Mode) -> [UInt32] {
-                    let bindings = controls + 64
+                            mode: VPhoneG14CDM.Mode, bindingPage: UInt64? = nil) -> [UInt32] {
+                    let bindings = bindingPage ?? (controls + 64)
+                    if let bindingPage {
+                        entry(3, Int(bindingPage / page), (base + bindingPage) | gpuFlags | 0x40)
+                    }
                     let uniforms = [input, output]
                     let global: [UInt32] = [UInt32(threads), 1, 1], group: [UInt32] = [UInt32(local), 1, 1]
                     var words: [UInt32] = [2 | mode.rawValue << 27, UInt32(controls)]
@@ -189,7 +192,8 @@ extension VPhoneFrameTrace {
                     entry(3, Int(vertices.input / page), (base + vertices.input) | gpuFlags | 0x40)
                     entry(3, Int(vertices.output / page), (base + vertices.output) | gpuFlags)
                     commands += launch(controls + 128, input: vertices.input, output: vertices.output,
-                                       threads: vertices.threads, local: 4, mode: indirectCDM ? .indirectLocal : .direct)
+                                       threads: vertices.threads, local: vertices.perFrame ? 3 : 4,
+                                       mode: indirectCDM ? .indirectLocal : .direct, bindingPage: vertices.computeBinding)
                 }
                 commands += [2 << 29, 0]
                 entry(3, Int(packet / page), (base + packet) | gpuFlags | 0x40)

@@ -8,12 +8,14 @@ struct T8110Lab {
             let sequences = ["frames", "frames-metal", "dcp-frames", "dcp-frames-metal"]
             var computedVertices = false, doubleBuffered = false, displayIRQ = false
             var linkedVDM = false, indirectCDM = false, chainedCDM = false
-            var displayCycle = false
+            var displayCycle = false, frameCompute = false
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 let supportsCDM = sequence || ["cdm-sample", "submission-sample", "dcp-frame-sample"].contains(arguments[1])
                 if option == "--computed-vertices", !computedVertices, sequence || arguments[1] == "dcp-frame-sample" {
                     computedVertices = true
+                } else if option == "--frame-compute", !frameCompute, sequence {
+                    frameCompute = true
                 } else if option == "--double-buffer", !doubleBuffered, sequence {
                     doubleBuffered = true
                 } else if option == "--display-irq", !displayIRQ, sequence, arguments[1].hasPrefix("dcp-") {
@@ -31,6 +33,9 @@ struct T8110Lab {
                 arguments.removeLast()
             }
             if displayCycle { displayIRQ = true; doubleBuffered = true }
+            guard !frameCompute || !computedVertices else {
+                throw VPhoneT8110Error("Choose one vertex generation mode")
+            }
             guard !displayIRQ || doubleBuffered else {
                 throw VPhoneT8110Error("--display-irq requires --double-buffer and a DCP frame sequence")
             }
@@ -78,8 +83,8 @@ struct T8110Lab {
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--computed-vertices] [--linked-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
-                       vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices] [--linked-vdm] [--indirect-cdm] [--chained-cdm]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle] [--computed-vertices] [--linked-vdm] [--indirect-cdm] [--chained-cdm]
+                       vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices | --frame-compute] [--linked-vdm] [--indirect-cdm] [--chained-cdm]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle] [--computed-vertices | --frame-compute] [--linked-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -121,7 +126,7 @@ struct T8110Lab {
                                              background: twoPrograms ? renderShader(arguments[6]) : nil,
                                              timing: boot.map { try bootTiming($0, board) }, doubleBuffered: doubleBuffered,
                                              computedVertices: computedVertices, linkedVDM: linkedVDM, indirectCDM: indirectCDM,
-                                             chainedCDM: chainedCDM)
+                                             chainedCDM: chainedCDM, frameCompute: frameCompute)
                 try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot,
                                    displayIRQ: displayIRQ, displayCycle: displayCycle))
             case "replay", "present", "dcp-frame":

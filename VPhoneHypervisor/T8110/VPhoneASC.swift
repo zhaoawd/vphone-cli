@@ -15,6 +15,10 @@ final class VPhoneASC {
         guard requests.count == 2, case .initialize = requests[0], case .doorbell = requests[1] else { return false }
         return true
     }
+    var hasComputeDoorbell: Bool {
+        guard requests.count == 1, case let .doorbell(channel) = requests[0] else { return false }
+        return channel & 3 == 2
+    }
     var hasGraphicsPair: Bool {
         guard requests.count == 2, case .doorbell = requests[0], case .doorbell = requests[1] else { return false }
         return true

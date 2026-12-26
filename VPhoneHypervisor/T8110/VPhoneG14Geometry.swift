@@ -6,16 +6,22 @@ struct VPhoneG14VertexDispatch {
     let input: UInt64 = 0xDC_8000
     let output: UInt64 = 0xDC_C000
     let moving: Bool
-    var threads: Int { moving ? 64 * 9 : 12 }
+    let perFrame: Bool
+    var threads: Int { perFrame ? 9 : sourceCount }
+    private var sourceCount: Int { moving ? 64 * 9 : 12 }
     var binding: UInt64? { moving ? 0x1C_0000 : nil }
+    var computeBinding: UInt64? { perFrame ? 0x1F_0000 : nil }
 
-    init(moving: Bool = false) { self.moving = moving }
+    init(moving: Bool = false, perFrame: Bool = false) {
+        self.moving = moving || perFrame
+        self.perFrame = perFrame
+    }
 
     func source(for program: VPhoneAGXComputeProgram) throws -> Data {
         // Preimages of the reference positions under vphone_scale.
         // Check the actual shader before adding it to the command stream.
         var values = [Float](), expected = [Float]()
-        for slot in 0 ..< threads {
+        for slot in 0 ..< sourceCount {
             let x, y: Float
             if moving {
                 let phase = slot / 9, vertex = slot % 9
@@ -29,7 +35,7 @@ struct VPhoneG14VertexDispatch {
             values += [0, y * 4, (x - 0.25) * 2, 1]
             expected += [x, y, 0, 1]
         }
-        guard try program.evaluate(values, threads: threads) == expected else {
+        guard try program.evaluate(values, threads: sourceCount) == expected else {
             throw VPhoneT8110Error("Expected vphone_scale output for the diagnostic vertices")
         }
         return values.withUnsafeBytes { Data($0) }

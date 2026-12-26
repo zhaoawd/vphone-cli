@@ -13,20 +13,27 @@ struct VPhoneG14Completion {
     private let publication: VPhoneG14Publication
     var reservations: [VPhoneDMA.Mapping] { publication.reservations }
     init(_ notification: VPhoneG14Submission, context: UInt16,
-         firmware: VPhoneAGXCommandMemory, bus: VPhoneD16Bus, guestSubmitted: Bool) throws {
+         firmware: VPhoneAGXCommandMemory, bus: VPhoneD16Bus, guestSubmitted: Bool, continuing: Bool = false) throws {
         guard notification.initData < 1 << 44 else { throw VPhoneT8110Error("Invalid GFX InitData pointer") }
         let peer = guestSubmitted ? nil : try VPhoneRTKitDiagnostic(bus, .graphics)
         _ = try peer?.start()
         let controller = try bus.coprocessor(.graphics)
         try peer?.send(0x81 << 48 | notification.initData, endpoint: 0x20)
         try peer?.send(0x83 << 48 | UInt64(notification.channel), endpoint: 0x21)
-        guard controller.hasSubmission, case let .initialize(initData) = controller.pop(),
-              case let .doorbell(channel) = controller.pop(), initData == notification.initData,
-              channel == notification.channel else {
+        if continuing {
+            guard guestSubmitted, controller.hasComputeDoorbell else {
+                throw VPhoneT8110Error("Expected a single compute doorbell")
+            }
+        } else {
+            guard controller.hasSubmission, controller.pop() == .initialize(notification.initData) else {
+                throw VPhoneT8110Error("Missing AGX InitData")
+            }
+        }
+        let channel = notification.channel
+        guard controller.pop() == .doorbell(channel) else {
             throw VPhoneT8110Error("Missing AGX InitData or doorbell")
         }
-        let request = VPhoneG14Submission(layout: notification.layout, initData: initData, channel: channel)
-        let item = try request.decode(context: context, memory: firmware)
+        let item = try notification.decode(context: context, memory: firmware)
         work = item
         let stage = VPhoneG14Channels.Stage(channel: channel, channelState: item.channelState,
                                             queuePointers: item.queuePointers, workAddress: item.workAddress,

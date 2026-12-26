@@ -9,11 +9,12 @@ LnextFrame:
     add w25, w25, #1
     cmp w25, w27
     b.ne Lfailed
-    // The initial compute occupied slot 255. Consume its event and the
-    // first draw together, then acknowledge one draw per display callback.
+    // The initial compute occupied slot 255. At each display callback
+    // consume all completed jobs, including any additional CDM launches.
     ldr x15, [x12, #136]
     ldr w17, [x15, #32]
-    and w16, w25, #255
+    add w16, w25, w1
+    and w16, w16, #255
     cmp w17, w16
     b.ne Lfailed
     str w17, [x15]
@@ -27,10 +28,76 @@ LnextFrame:
     and x17, x25, #63
     ldr x16, [x12, #208]
     cbz x16, LinlineVertices
+    cmp x16, #1
+    b.eq LframeCompute
     mov x18, #144
     madd x16, x17, x18, x16
     str x16, [x15]
     b LadvanceStamps
+
+    // Select the next input through the CDM binding page. The VDM
+    // pointer and both command streams remain read-only. Restart at
+    // the last launch so the gradient is computed only once.
+LframeCompute:
+    ldp x16, x18, [x12, #216]
+    mov x19, #144
+    madd x16, x17, x19, x16
+    str x16, [x15]
+    ldp x15, x16, [x12, #232]
+    ldr x17, [x12, #248]
+    str x18, [x17, #0x78]
+    mov w8, #512
+    add w8, w8, w25, lsl #8
+    str w8, [x17, #0x298]
+    dmb sy
+    and w8, w25, #3
+    str w8, [x16, #0x40]
+    dmb sy
+    and w8, w25, #255
+    str w8, [x15, #32]
+    dmb sy
+    ldp x14, x21, [x12, #104]
+    ldp x22, x23, [x12, #120]
+    mov w11, #2
+    mov w20, #0x21
+    movz x17, #0x83, lsl #48
+    add x17, x17, #2
+    str x17, [x14, #0x800]
+    str x20, [x14, #0x808]
+    isb
+    cmp w1, w25
+    b.ne Lfailed
+    add w9, w25, w25, lsl #1
+    add w9, w9, #2
+    cmp w6, w9
+    b.ne Lfailed
+    b LadvanceStamps
+
+    // Check both stamps and event 67 before allowing the next TA pair.
+LcheckFrameCompute:
+    ldp x15, x16, [x12, #256]
+    ldr w8, [x15]
+    ldr w9, [x16]
+    cmp w8, w9
+    b.ne Lfailed
+    mov w9, #512
+    add w9, w9, w25, lsl #8
+    cmp w8, w9
+    b.ne Lfailed
+    ldr x15, [x12, #272]
+    add x8, x25, x1
+    and x8, x8, #255
+    mov x9, #56
+    madd x15, x8, x9, x15
+    ldr w8, [x15]
+    cmp w8, #1
+    b.ne Lfailed
+    ldr w8, [x15, #12]
+    cmp w8, #8
+    b.ne Lfailed
+    add w1, w1, #1
+    mov w9, #'G'
+    b LfinishGraphics
 
     // The control updates all nine X coordinates from an inline table.
 LinlineVertices:
