@@ -68,6 +68,8 @@ func testD16Manifest() throws {
 
 func testTargetTree(_ directory: URL) throws {
     let board = try VPhoneD16Board(directory: directory)
+    try testTargetPMGR(board)
+    try testTargetDCP(board)
     try check(board.width == 1125 && board.height == 2436)
     try check(board.cpuTypes == ["E", "E", "E", "E", "P", "P"])
     try check(board.uart.interrupts == [639])

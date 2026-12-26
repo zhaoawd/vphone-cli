@@ -70,19 +70,10 @@ extension VPhoneD16Firmware {
     }
 
     static func filesetEntries(_ raw: UnsafeRawBufferPointer) throws -> [String] {
-        let failure = VPhoneT8110Error("Invalid Mach-O load command metadata")
-        var cursor = MemoryLayout<mach_header_64>.size
-        guard raw.count >= cursor else { throw failure }
-        let header = raw.loadUnaligned(as: mach_header_64.self)
-        let end = cursor + Int(header.sizeofcmds)
-        guard header.magic == MH_MAGIC_64, end <= raw.count else { throw failure }
         var entries: [String] = []
-        for _ in 0 ..< header.ncmds {
-            guard end - cursor >= MemoryLayout<load_command>.size else { throw failure }
-            let command = raw.loadUnaligned(fromByteOffset: cursor, as: load_command.self)
-            let length = Int(command.cmdsize)
-            guard length >= 8, length.isMultiple(of: 8), length <= end - cursor else { throw failure }
+        try loadCommands(raw) { command, cursor, length in
             if command.cmd == LC_FILESET_ENTRY {
+                let failure = VPhoneT8110Error("Invalid Mach-O fileset entry")
                 let size = MemoryLayout<fileset_entry_command>.size
                 guard length >= size else { throw failure }
                 let record = raw.loadUnaligned(fromByteOffset: cursor, as: fileset_entry_command.self)
@@ -93,9 +84,25 @@ extension VPhoneD16Firmware {
                       let name = String(bytes: bytes[..<nul], encoding: .utf8) else { throw failure }
                 entries.append(name)
             }
+        }
+        return entries
+    }
+
+    static func loadCommands(_ raw: UnsafeRawBufferPointer, _ visit: (load_command, Int, Int) throws -> Void) throws {
+        let failure = VPhoneT8110Error("Invalid Mach-O load command metadata")
+        var cursor = MemoryLayout<mach_header_64>.size
+        guard raw.count >= cursor else { throw failure }
+        let header = raw.loadUnaligned(as: mach_header_64.self)
+        let end = cursor + Int(header.sizeofcmds)
+        guard header.magic == MH_MAGIC_64, end <= raw.count else { throw failure }
+        for _ in 0 ..< header.ncmds {
+            guard end - cursor >= MemoryLayout<load_command>.size else { throw failure }
+            let command = raw.loadUnaligned(fromByteOffset: cursor, as: load_command.self)
+            let length = Int(command.cmdsize)
+            guard length >= 8, length.isMultiple(of: 8), length <= end - cursor else { throw failure }
+            try visit(command, cursor, length)
             cursor += length
         }
         guard cursor == end else { throw failure }
-        return entries
     }
 }

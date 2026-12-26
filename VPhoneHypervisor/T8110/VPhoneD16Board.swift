@@ -11,6 +11,8 @@ struct VPhoneD16Device: Encodable {
     let windows: [Window]
     let interrupts: [UInt32]
     let mappers: [String]
+    let clockGates: [UInt32]
+    let powerGates: [UInt32]
 
     var base: UInt64 { windows[0].base }
     var size: UInt64 { windows[0].size }
@@ -31,6 +33,7 @@ struct VPhoneD16Board: Encodable {
     let cpuTypes: [String]
     let devices: [String: VPhoneD16Device]
     let dartMappers: [String: VPhoneDARTMapper]
+    let pmgr: VPhonePMGRLayout
     let templateSize: Int
 
     var aic: VPhoneD16Device { devices["aic"]! }
@@ -114,15 +117,52 @@ struct VPhoneD16Board: Encodable {
                 return mapper
             }
             result[name] = try VPhoneD16Device(compatible: node.string("compatible"), windows: windows,
-                                              interrupts: interrupts, mappers: links)
+                                              interrupts: interrupts, mappers: links,
+                                              clockGates: node.words("clock-gates", UInt32.self, optional: true),
+                                              powerGates: node.words("power-gates", UInt32.self, optional: true))
         }
         guard result["aic"]?.compatible == "aic,2", result["uart0"]?.compatible == "uart-1,samsung",
               result["sgx"]?.compatible == "gpu,t8110", result["gfx-asc"]?.mappers == ["mapper-gfx-asc"],
               result["disp0"]?.mappers == ["mapper-disp0", "mapper-disp0-piodma"],
               result["dcp"]?.mappers == ["mapper-dcp"], result["ans"]?.mappers == ["sart-ans"]
         else { throw VPhoneT8110Error("Incompatible D16AP devices") }
+        let power = try bus.child("pmgr")
+        guard let controller = result["pmgr"], controller.compatible == "pmgr1,t8110" else {
+            throw VPhoneT8110Error("Invalid PMGR controller")
+        }
+        pmgr = try VPhonePMGRLayout(records: Data(power.bytes("devices")),
+                                    registers: power.words("ps-regs", UInt32.self), windows: controller.windows)
         devices = result
         dartMappers = dart
+        for name in names { _ = try powerPath(name) }
+    }
+}
+
+extension VPhoneD16Board {
+    static func bootFields(_ raw: UnsafeBufferPointer<UInt8>) throws -> [String: VPhoneD16BootPlan.Field] {
+        _ = try Self(raw: raw)
+        guard let root = vphone_dt_parse(raw.baseAddress, raw.count) else { throw VPhoneT8110Error("Invalid tree") }
+        defer { vphone_dt_free(root) }
+        var fields: [String: VPhoneD16BootPlan.Field] = [:]
+        func collect(_ node: Node, _ path: String) throws {
+            var index: UInt32 = 0
+            var template = false
+            while let key = vphone_dt_prop_name_at(node.pointer, index, &template) {
+                index += 1
+                let name = String(cString: key)
+                let property = path + "/" + name
+                guard template || (path == "/chosen/memory-map" && name != "name" && name != "AAPL,phandle")
+                    || ["/memory/reg", "/chosen/board-id", "/chosen/chip-id"].contains(property) else { continue }
+                let bytes = try node.bytes(name)
+                guard fields[property] == nil else { throw VPhoneT8110Error("Ambiguous property \(property)") }
+                fields[property] = .init(bytes: bytes.count, template: template, zero: bytes.allSatisfy { $0 == 0 })
+            }
+            for child in node.children() {
+                try collect(child, path + "/" + child.string("name"))
+            }
+        }
+        try collect(Node(root), "")
+        return fields
     }
 }
 

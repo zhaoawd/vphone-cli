@@ -27,6 +27,9 @@ struct T8110Tests {
         do {
             try testD16Manifest()
             try testFirmwareInventory()
+            try testBootImage()
+            try testPMGRLayout()
+            try testDCPSwap()
             try testAIC()
             try testSamsungUART()
             try testASC()
@@ -50,6 +53,8 @@ struct T8110Tests {
                 if !graphics.isEmpty { try testAGXRenderMetal(graphics) }
             } else if CommandLine.arguments.dropFirst().first == "--archive" {
                 for path in CommandLine.arguments.dropFirst(2) { try testLocalArchive(URL(fileURLWithPath: path)) }
+            } else if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--boot" {
+                try testTargetBootPlan(URL(fileURLWithPath: CommandLine.arguments[2]))
             } else if let directory = CommandLine.arguments.dropFirst().first {
                 try testTargetTree(URL(fileURLWithPath: directory))
             }

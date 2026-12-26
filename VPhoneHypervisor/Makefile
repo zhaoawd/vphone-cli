@@ -75,6 +75,12 @@ T8110_SWIFT := xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-erro
 test-t8110: test-dt $(OUT)/T8110Tests
 	@$(OUT)/T8110Tests $(if $(T8110_INPUTS),"$(T8110_INPUTS)")
 
+.PHONY: test-t8110-boot
+test-t8110-boot: $(OUT)/T8110Tests t8110-lab
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@$(OUT)/T8110Tests --boot "$(T8110_INPUTS)"
+	@$(OUT)/vphone-t8110-lab stage "$(T8110_INPUTS)"
+
 t8110-lab: $(OUT)/vphone-t8110-lab
 
 test-t8110-metal: $(OUT)/T8110Tests

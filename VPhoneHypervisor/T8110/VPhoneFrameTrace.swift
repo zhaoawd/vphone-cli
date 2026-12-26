@@ -42,7 +42,7 @@ final class VPhoneFrameMemory {
     private var computeReady = false
     private(set) var completion: VPhoneG14Completion.Report?
 
-    init(_ trace: VPhoneFrameTrace, board: VPhoneD16Board) throws {
+    init(_ trace: VPhoneFrameTrace, board: VPhoneD16Board, reserveDisplayIPC: Bool = false) throws {
         guard trace.version == 1, (1 ... (256 << 20)).contains(trace.ramSize),
               (trace.dispatches?.count ?? 0) <= 32,
               trace.dispatches == nil || trace.commandStream == nil,
@@ -75,8 +75,14 @@ final class VPhoneFrameMemory {
         computeReady = trace.submission == nil && trace.commandStream == nil && (trace.dispatches?.isEmpty ?? true)
         bankBase = bank.base
         stream = mapper.stream
-        ram = try VPhoneDeviceRAM(base: trace.ramBase, size: trace.ramSize)
-        for span in try VPhoneCaptureRegion.validated(trace.regions) { try ram.store(span.data, at: span.address) }
+        let extra = reserveDisplayIPC ? VPhoneDCPMemory.scratchSize : 0
+        ram = try VPhoneDeviceRAM(base: trace.ramBase, size: trace.ramSize + extra)
+        for span in try VPhoneCaptureRegion.validated(trace.regions) {
+            guard span.address >= ram.base, span.data.count <= trace.ramSize,
+                  span.address - ram.base <= UInt64(trace.ramSize - span.data.count)
+            else { throw VPhoneT8110Error("Frame payload outside its declared RAM") }
+            try ram.store(span.data, at: span.address)
+        }
         bus = try VPhoneD16Bus(board: board)
         gpu = VPhoneDMA(ram, .uat(contexts: trace.contexts, context: trace.context))
         display = try bus.client(mapper: "mapper-disp0", bank: trace.displayBank, ram: ram)
@@ -168,14 +174,24 @@ final class VPhoneFrameMemory {
         return Submission(input: input, destination: destination, scanout: scanout, owner: ram)
     }
 
-    func publish(_ submission: Submission, bytes: Data) throws -> Data {
+    func commit(_ submission: Submission, bytes: Data) throws {
         guard submission.owner === ram else { throw VPhoneT8110Error("Foreign frame submission") }
         try submission.scanout.validate()
         try submission.destination.commit(bytes)
-        let frame = try display.capture(at: trace.displayAddress, count: bytes.count)
-        guard frame.ranges == submission.destination.ranges, frame.data == bytes else {
+    }
+
+    func scanout(expected: [Range<UInt64>]) throws -> Data {
+        let snapshot = try display.capture(at: trace.displayAddress, count: trace.target.byteCount())
+        guard snapshot.ranges == expected else { throw VPhoneT8110Error("Changed display mapping") }
+        return snapshot.data
+    }
+
+    func publish(_ submission: Submission, bytes: Data) throws -> Data {
+        try commit(submission, bytes: bytes)
+        let frame = try scanout(expected: submission.destination.ranges)
+        guard frame == bytes else {
             throw VPhoneT8110Error("Display and GPU disagree after completion")
         }
-        return frame.data
+        return frame
     }
 }

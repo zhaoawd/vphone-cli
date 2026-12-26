@@ -42,39 +42,60 @@ extension T8110Lab {
         let gpuMilliseconds: Double
     }
 
-    static func replay(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL) throws -> ReplayReport {
-        let memory = try VPhoneFrameMemory(trace, board: board)
+    static func replay(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL, present: Bool) throws -> ReplayReport {
+        let memory = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: present)
         let renderer = try VPhoneAGXRenderer()
         let engine = VPhoneAGXComputeEngine(renderer: renderer)
         let compute: VPhoneAGXDispatch.Run = { code, input, threads in
             let result = try engine.execute(code, input: input, threads: threads)
             return (result.values, result.cacheHit)
         }
-        let guest = try VPhoneD16Diagnostic.run(board, frame: memory, compute: compute)
+        let layout = trace.target
+        var result: (frame: VPhoneAGXRenderer.Frame, error: Int, pages: [Range<UInt64>])?
+        var output: (data: Data, stride: Int, error: Int)?
+        func render() throws {
+            let work = try memory.prepare()
+            let frame = try renderer.render(work.input)
+            let difference = try compare(frame.bytes, work.input.reference(), layout)
+            guard difference <= 1 else {
+                throw VPhoneT8110Error("Metal and CPU reference differ by \(difference) channel levels")
+            }
+            try memory.commit(work, bytes: frame.bytes)
+            result = (frame, difference, work.destination.ranges)
+        }
+        func export(_ shape: VPhoneFrameSurface, _ display: Data) throws {
+            guard let result, display == result.frame.bytes, shape.address == trace.displayAddress,
+                  shape.width == layout.width, shape.height == layout.height, shape.stride == layout.stride else {
+                throw VPhoneT8110Error("Scanout differs from the completed render target")
+            }
+            let texture = try renderer.upload(shape, display)
+            guard let job = renderer.output.enqueue(texture, on: renderer.queue), let surface = job.copyCompletedSurface() else {
+                throw VPhoneT8110Error("Failed to export the display surface")
+            }
+            let bytes = try read(surface, layout)
+            let difference = try compare(bytes, result.frame.bytes, layout)
+            guard difference == 0 else { throw VPhoneT8110Error("IOSurface differs from the render target") }
+            output = (bytes, IOSurfaceGetBytesPerRow(surface), difference)
+        }
+        let dcp = try present ? VPhoneDCPGuest(memory, render: render, sink: export) : nil
+        let guest = try VPhoneD16Diagnostic.run(board, frame: memory, display: dcp, compute: compute)
         let translated = try guest.submittedCompute ?? memory.runCompute(compute)
-        let work = try memory.prepare()
-        let frame = try renderer.render(work.input)
-        let layout = work.input.target
-        let expected = work.input.reference()
-        let referenceError = try compare(frame.bytes, expected, layout)
-        guard referenceError <= 1 else {
-            throw VPhoneT8110Error("Metal and CPU reference differ by \(referenceError) channel levels")
+        if !present {
+            try render()
+            var surface = layout
+            surface.address = trace.displayAddress
+            guard let result else { throw VPhoneT8110Error("No completed render") }
+            try export(surface, memory.scanout(expected: result.pages))
         }
-        let display = try memory.publish(work, bytes: frame.bytes)
-        let texture = try renderer.upload(layout, display)
-        guard let job = renderer.output.enqueue(texture, on: renderer.queue), let surface = job.copyCompletedSurface() else {
-            throw VPhoneT8110Error("Failed to export the display surface")
-        }
-        let exported = try read(surface, layout)
-        let exportError = try compare(exported, frame.bytes, layout)
-        guard exportError == 0 else { throw VPhoneT8110Error("IOSurface differs from the render target") }
-        try savePNG(exported, layout, to: png)
+        guard let result, let output else { throw VPhoneT8110Error("No display output") }
+        let frame = result.frame
+        try savePNG(output.data, layout, to: png)
         return ReplayReport(guest: guest, origin: trace.origin, device: renderer.device.name, width: layout.width,
-                            height: layout.height, stride: IOSurfaceGetBytesPerRow(surface), pages: work.destination.ranges.count,
+                            height: layout.height, stride: output.stride, pages: result.pages.count,
                             computePasses: frame.computePasses, draws: frame.draws,
                             privateDraws: frame.privateDraws, pipelineHits: frame.pipelineHits, translatedCompute: translated,
-                            completion: memory.completion, maxReferenceError: referenceError,
-                            maxExportError: exportError, gpuMilliseconds: frame.gpuSeconds * 1000)
+                            completion: memory.completion, maxReferenceError: result.error,
+                            maxExportError: output.error, gpuMilliseconds: frame.gpuSeconds * 1000)
     }
 
     private static func compare(_ data: Data, _ expected: Data, _ shape: VPhoneFrameSurface) throws -> Int {

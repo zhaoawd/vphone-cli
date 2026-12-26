@@ -7,6 +7,10 @@ final class VPhoneASC {
     private(set) var epoch: UInt64 = 0
     private var requests = [VPhoneRTKit.Request]()
     var irqLevels: [Bool] { mailbox.irqLevels }
+    var hasDisplayRequest: Bool {
+        if case .display = requests.first { return true }
+        return false
+    }
     var hasSubmission: Bool {
         guard requests.count == 2, case .initialize = requests[0], case .doorbell = requests[1] else { return false }
         return true
@@ -57,8 +61,19 @@ final class VPhoneASC {
     // completion store visible. The closure must not reenter the mailbox.
     func publishEvent(epoch: UInt64, updates: () throws -> Void) throws {
         guard self.epoch == epoch, service.canNotify else { throw VPhoneT8110Error("Stale AGX completion") }
+        try publish(.init(endpoint: 0x20, data: 0x42 << 48), updates: updates)
+    }
+
+    func displayReply(_ data: UInt64, epoch: UInt64, updates: () throws -> Void = {}) throws {
+        guard self.epoch == epoch, service.role == .display, service.ready, service.started.contains(0x37) else {
+            throw VPhoneT8110Error("Stale DCP completion")
+        }
+        try publish(.init(endpoint: 0x37, data: data), updates: updates)
+    }
+
+    private func publish(_ message: VPhoneASCMailbox.Message, updates: () throws -> Void) throws {
         var pending = mailbox
-        try pending.send(.init(endpoint: 0x20, data: 0x42 << 48))
+        try pending.send(message)
         try updates()
         mailbox = pending
     }

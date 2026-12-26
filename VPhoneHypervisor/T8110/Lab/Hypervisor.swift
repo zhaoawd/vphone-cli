@@ -18,7 +18,10 @@ struct VPhoneD16Diagnostic {
         var event: UInt32 = 0
         var timerCount = 0
         var waitExits = 0
+        var checkedRegions: [VPhoneD16BootStaging.Region]?
+        var checkedBytes: UInt64?
         var displayProgrammed = false
+        var displaySwap: VPhoneDCPGuest.Report?
         var submittedCompute: [VPhoneAGXDispatch.Report]?
         var completion: VPhoneG14Completion.Report?
     }
@@ -28,8 +31,9 @@ struct VPhoneD16Diagnostic {
     private let bus: VPhoneD16Bus
     private var result = Result()
 
-    static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil,
-                    compute: VPhoneAGXDispatch.Run? = nil) throws -> Result {
+    static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil, staging: VPhoneD16BootStaging? = nil,
+                    display: VPhoneDCPGuest? = nil, compute: VPhoneAGXDispatch.Run? = nil) throws -> Result {
+        if let display, display.memory !== frame { throw VPhoneT8110Error("Foreign DCP memory") }
         let bus = try frame?.bus ?? VPhoneD16Bus(board: board)
         try bus.receive(0x49)
         let size = Int(VPHONE_PAGE_SZ)
@@ -51,7 +55,28 @@ struct VPhoneD16Diagnostic {
         defer { hv_vcpu_destroy(cpu) }
         guard let state else { throw VPhoneT8110Error("Missing vCPU exit data") }
         var diagnostic = Self(cpu: cpu, state: state, bus: bus)
+        try diagnostic.set(HV_REG_X30, 0)
         try diagnostic.set(HV_REG_X14, 0)
+        if let staging {
+            guard frame == nil else { throw VPhoneT8110Error("Unexpected frame in staging test") }
+            let ram = staging.ram
+            return try ram.withReadOnlyMapping { bytes in
+                try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,
+                                        UInt64(HV_MEMORY_READ)), "map firmware data")
+                defer { hv_vm_unmap(ram.base, ram.size) }
+                try diagnostic.set(HV_REG_X30, ram.base)
+                try diagnostic.set(HV_REG_X11, UInt64(staging.regions.count))
+                var report = try diagnostic.execute(ipa, checkingMemory: true)
+                let checked = try diagnostic.get(HV_REG_X13)
+                guard checked == ram.size - VPhoneDeviceRAM.pageSize, try diagnostic.get(HV_REG_X11) == 0 else {
+                    throw VPhoneT8110Error("Incomplete guest memory check")
+                }
+                report.checkedRegions = staging.regions
+                report.checkedBytes = checked
+                report.program = "D16 read-only memory diagnostic"
+                return report
+            }
+        }
         guard let frame else {
             try diagnostic.set(HV_REG_X10, 0)
             return try diagnostic.execute(ipa)
@@ -64,12 +89,18 @@ struct VPhoneD16Diagnostic {
             try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), frame.ram.base, frame.ram.size,
                                     UInt64(HV_MEMORY_READ)), "map replay RAM")
             defer { hv_vm_unmap(frame.ram.base, frame.ram.size) }
+            if let display {
+                try requireHV(hv_vm_protect(display.setup.shared, 2 * VPhoneDeviceRAM.pageSize,
+                                             UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "DCP command pages")
+                try diagnostic.set(HV_REG_X30, display.setup.descriptor)
+            }
             try diagnostic.set(HV_REG_X10, frame.bankBase)
             try diagnostic.set(HV_REG_X11, UInt64(frame.trace.displayTTBR))
             try diagnostic.set(HV_REG_X12, ttbrAddress)
             let submits = frame.trace.submission != nil
             if submits { try diagnostic.configureSubmission(frame) }
-            var report = try diagnostic.execute(ipa, frame: frame, compute: compute)
+            var report = try diagnostic.execute(ipa, frame: frame, display: display, compute: compute)
+            report.displaySwap = try display?.finish(id: diagnostic.get(HV_REG_X27))
             guard try diagnostic.get(HV_REG_X13) == ttbr, submits ? report.completion != nil : report.mmio == 16 else {
                 throw VPhoneT8110Error("Guest DART initialization failed")
             }
@@ -90,6 +121,9 @@ struct VPhoneD16Diagnostic {
             return pages.ranges[0].lowerBound
         }
         try set(HV_REG_X14, graphics.base)
+        let gates = try bus.board.powerPath("gfx-asc")
+        guard gates.count == 1, let power = gates[0].address else { throw VPhoneT8110Error("Expected one GFX gate") }
+        try set(HV_REG_X15, power)
         try set(HV_REG_X21, bus.board.aic.base + VPhoneAIC2.maskClear + UInt64(line / 32) * 4)
         try set(HV_REG_X22, 1 << (line % 32))
         try set(HV_REG_X23, 0x10000 | UInt64(line))
@@ -131,11 +165,13 @@ struct VPhoneD16Diagnostic {
         result.mmio += 1
     }
 
-    private mutating func execute(_ ipa: UInt64, frame: VPhoneFrameMemory? = nil,
-                                  compute: VPhoneAGXDispatch.Run? = nil) throws -> Result {
+    private mutating func execute(_ ipa: UInt64, frame: VPhoneFrameMemory? = nil, checkingMemory: Bool = false,
+                                  display: VPhoneDCPGuest? = nil, compute: VPhoneAGXDispatch.Run? = nil) throws -> Result {
         let submits = frame?.trace.submission != nil
         let graphics = try bus.coprocessor(.graphics)
-        let expectedIRQ = submits ? UInt32(truncatingIfNeeded: try get(HV_REG_X23)) : 0x10000 | bus.uartIRQ
+        let expectedIRQ: UInt32
+        if let display { expectedIRQ = 0x10000 | display.setup.irq }
+        else { expectedIRQ = submits ? UInt32(truncatingIfNeeded: try get(HV_REG_X23)) : 0x10000 | bus.uartIRQ }
         let control = try system(HV_SYS_REG_SCTLR_EL1)
         try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SCTLR_EL1, control & ~1), "SCTLR_EL1")
         try requireHV(hv_vcpu_set_vtimer_offset(cpu, 0), "set timer offset")
@@ -192,16 +228,24 @@ struct VPhoneD16Diagnostic {
                     }
                     result.submittedCompute = try frame.runCompute(guestSubmitted: true, compute)
                     result.completion = frame.completion
+                    try display?.graphicsCompleted()
                 }
+                try display?.poll()
             case 0x16:
                 result.console = String(decoding: bus.console, as: UTF8.self)
                 result.event = bus.lastEvent
                 result.irqCount = bus.events
                 result.timerCount = try Int(truncatingIfNeeded: get(HV_REG_X7))
-                guard syndrome & 0xFFFF == 0, result.console == (submits ? "DITTG" : "DITT"),
-                      result.event == expectedIRQ, result.irqCount == (submits ? 2 : 1),
+                let expected = display != nil ? "DITTGP" : (checkingMemory ? "DITTM" : (submits ? "DITTG" : "DITT"))
+                let irqs = display != nil ? 3 : (submits ? 2 : 1)
+                guard syndrome & 0xFFFF == 0, result.console == expected,
+                      result.event == expectedIRQ, result.irqCount == irqs,
                       try get(HV_REG_X6) == result.irqCount, result.timerCount == 2, try !bus.irq else {
-                    throw VPhoneT8110Error("Guest assertion at 0x\(String(pc, radix: 16)), \(result)")
+                    let esr = try system(HV_SYS_REG_ESR_EL1)
+                    let elr = try system(HV_SYS_REG_ELR_EL1)
+                    let far = try system(HV_SYS_REG_FAR_EL1)
+                    let diagnostic = "ESR=0x\(String(esr, radix: 16)) ELR=0x\(String(elr, radix: 16)) FAR=0x\(String(far, radix: 16))"
+                    throw VPhoneT8110Error("Guest assertion at 0x\(String(pc, radix: 16)), \(diagnostic), \(result)")
                 }
                 return result
             default:

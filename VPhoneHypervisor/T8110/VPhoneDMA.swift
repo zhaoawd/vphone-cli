@@ -48,12 +48,27 @@ struct VPhoneDMA {
         fileprivate let space: Space
         fileprivate let generation: UInt64
 
-        func validate() throws {
+        /// A long-lived shared channel changes its data while the translation
+        /// must remain fixed until both peers agree to a replacement.
+        func validateTranslation() throws {
             guard ram.epoch == epoch, space.generation == generation else {
                 throw VPhoneT8110Error("DMA stream changed or reset")
             }
+            for page in tables where try ram.revision(at: page) != revisions[page] {
+                throw VPhoneT8110Error("DMA page tables changed")
+            }
+        }
+
+        func validate() throws {
+            try validateTranslation()
             for (page, revision) in revisions where try ram.revision(at: page) != revision {
                 throw VPhoneT8110Error("Stale DMA completion")
+            }
+        }
+
+        func checkIsolation(from other: Mapping) throws {
+            guard ram === other.ram, Set(revisions.keys).isDisjoint(with: other.revisions.keys) else {
+                throw VPhoneT8110Error("Shared DMA pages between independent streams")
             }
         }
     }

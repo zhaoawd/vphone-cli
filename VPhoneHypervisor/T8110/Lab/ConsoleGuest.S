@@ -37,9 +37,12 @@ Ltimer:
     isb
     cmp w7, #2
     b.lo Ltimer
+    cbnz x10, Ldisplay
+    cbnz x30, Lstage
+    b Ldone
+Ldisplay:
     // Optional display test. Read the UAT context from mapped guest RAM,
     // then program the display's stream 0. No AGX firmware ABI is implied.
-    cbz x10, Ldone
     ldr x13, [x12]
     tbz w13, #0, Lfailed
     str w11, [x10, #0x1400]
@@ -53,6 +56,12 @@ Ltimer:
 
     // Optional G14 test. The AP drives the ASC via the DT window. Keep
     // receive IRQ masked until the management replies have been consumed.
+    mov w8, #15
+    str w8, [x15]
+    ldr w8, [x15]
+    and w8, w8, #0xf0
+    cmp w8, #0xf0
+    b.ne Lfailed
     mov w8, #0x10
     str w8, [x14, #0x44]
     add x14, x14, #8, lsl #12
@@ -78,6 +87,8 @@ Lread:
 Lnext:
     cmp x15, x16
     b.lo Lstep
+    cmp w6, #2
+    b.eq Lswap
     mov w20, #0x20
     str x24, [x14, #0x800]
     str x20, [x14, #0x808]
@@ -88,10 +99,35 @@ Lnext:
     isb
     cmp w6, #2
     b.ne Lfailed
+    cbnz x30, Ldcp
 Ldone:
     hvc #0
 Lfailed:
     hvc #1
+
+    // x30 points to x11 diagnostic descriptors. Check all bytes, including
+    // zero-filled page tails, using the architectural CRC-32 instruction.
+Lstage:
+    mov x13, #0
+Lregion:
+    ldp x9, x15, [x30]
+    ldr x17, [x30, #16]
+    add x30, x30, #24
+    add x13, x13, x15
+    mov w8, #-1
+Lcrc:
+    ldr x16, [x9], #8
+    crc32x w8, w8, x16
+    subs x15, x15, #8
+    b.ne Lcrc
+    mvn w8, w8
+    cmp x8, x17
+    b.ne Lfailed
+    subs x11, x11, #1
+    b.ne Lregion
+    mov w8, #'M'
+    strb w8, [x0, #0x20]
+    b Ldone
 
 Lirq:
     ldr w9, [x4]
@@ -109,6 +145,8 @@ Lgraphics:
     cbz x14, Lfailed
     cmp w9, w23
     b.ne Lfailed
+    cmp w6, #2
+    b.eq Lpresented
     ldr x8, [x14, #0x830]
     ldr x9, [x14, #0x838]
     and x9, x9, #0xff
@@ -127,6 +165,131 @@ Lgraphics:
     str w22, [x21]
     mov w9, #'G'
     strb w9, [x0, #0x20]
+    add w6, w6, #1
+    eret
+
+    // The optional DCP descriptor supplies four power registers and three
+    // DART register/value pairs, then ASC, IPC and AIC parameters.
+Ldcp:
+    mov x10, x30
+    mov w11, #4
+LdcpPower:
+    ldr x15, [x10], #8
+    mov w8, #15
+    str w8, [x15]
+    ldr w8, [x15]
+    and w8, w8, #0xf0
+    cmp w8, #0xf0
+    b.ne Lfailed
+    subs w11, w11, #1
+    b.ne LdcpPower
+    mov w11, #3
+LdcpDart:
+    ldp x15, x16, [x10], #16
+    str w16, [x15]
+    subs w11, w11, #1
+    b.ne LdcpDart
+    ldp x14, x26, [x10]
+    ldp x24, x21, [x10, #16]
+    ldp x22, x23, [x10, #32]
+    mov w8, #16
+    str w8, [x14, #0x44]
+    add x14, x14, #8, lsl #12
+    adr x15, LdcpManagement
+    adr x16, LdcpManagementEnd
+    b Lstep
+
+Lswap:
+    mov x17, x24
+    mov x18, #1
+    bl LdcpCall
+    adr x15, LstartHeader
+    ldp w8, w9, [x15]
+    stp w8, w9, [x26]
+    mov w8, #8
+    str w8, [x26, #8]
+    movz x17, #36, lsl #32
+    movk x17, #0x202
+    mov x18, #0x242
+    bl LdcpCall
+    ldp w27, w8, [x26, #28]
+    cbnz w8, Lfailed
+    cbz w27, Lfailed
+
+    // The host prepared the plane fields. Copy the returned swap ID into
+    // the A407 record. Its header begins 64 bytes before a page boundary.
+    mov x15, #0x3fc0
+    add x15, x26, x15
+    adr x16, LsubmitHeader
+    ldp w8, w9, [x16]
+    stp w8, w9, [x15]
+    mov w8, #12
+    str w8, [x15, #8]
+    str w27, [x15, #164]
+    movz x17, #7024, lsl #32
+    movk x17, #0x3fc0, lsl #16
+    movk x17, #0x202
+    bl LdcpCall
+    // The A407 status word starts at response byte 5. Device accesses
+    // with the MMU off must be aligned, including this packed field.
+    ldr w8, [x15, #7016]
+    ldr w9, [x15, #7020]
+    extr w8, w9, w8, #8
+    cbnz w8, Lfailed
+    str w22, [x21]
+    isb
+    cmp w6, #3
+    b.ne Lfailed
+    b Ldone
+
+LdcpCall:
+    dmb sy
+    mov x8, #0x37
+    str x17, [x14, #0x800]
+    str x8, [x14, #0x808]
+    ldr w8, [x14, #0x114]
+    tbnz w8, #17, Lfailed
+    ldr x8, [x14, #0x830]
+    ldr x9, [x14, #0x838]
+    cmp x8, x18
+    b.ne Lfailed
+    and x9, x9, #0xff
+    cmp x9, #0x37
+    b.ne Lfailed
+    dmb sy
+    ret
+
+Lpresented:
+    ldr x8, [x14, #0x830]
+    ldr x9, [x14, #0x838]
+    and x9, x9, #0xff
+    cmp x9, #0x37
+    b.ne Lfailed
+    movz x9, #1763, lsl #32
+    movk x9, #0x302
+    cmp x8, x9
+    b.ne Lfailed
+    dmb sy
+    add x16, x26, #0x40, lsl #12
+    ldr w8, [x16]
+    adr x9, LswapCompleteTag
+    ldr w9, [x9]
+    cmp w8, w9
+    b.ne Lfailed
+    ldp w8, w9, [x16, #4]
+    cmp w8, #1751
+    b.ne Lfailed
+    cbnz w9, Lfailed
+    ldr w8, [x16, #12]
+    cmp w8, w27
+    b.ne Lfailed
+    mov x8, #0x342
+    mov x9, #0x37
+    str x8, [x14, #0x800]
+    str x9, [x14, #0x808]
+    str w22, [x21]
+    mov w8, #'P'
+    strb w8, [x0, #0x20]
     add w6, w6, #1
     eret
 
@@ -151,6 +314,24 @@ Lmanagement:
     .quad 0x0050002100000002, 0
     .quad 0x00b0000000000020, 0x00b0000000000020
 LmanagementEnd:
+LdcpManagement:
+    .quad 0, 0x00100000000c000b
+    .quad 0x0060000000000220, 0x0070000000000020
+    .quad 0x00200000000c000c, 0x0080000000000001
+    .quad 0x0080000000000001, 0x0088000100800001
+    .quad 0x0088000100000000, 0
+    .quad 0x0050002000000002, 0
+    .quad 0x0050003700000002, 0
+    .quad 0x00b0000000000020, 0x00b0000000000020
+LdcpManagementEnd:
+LstartHeader:
+    .ascii "604A"
+    .long 16
+LsubmitHeader:
+    .ascii "704A"
+    .long 7000
+LswapCompleteTag:
+    .ascii "985D"
 
 .p2align 11
 Lvectors:

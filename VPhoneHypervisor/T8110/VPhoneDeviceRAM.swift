@@ -31,6 +31,10 @@ final class VPhoneDeviceRAM {
 
     func invalidate() { epoch &+= 1 }
 
+    func guestWrite(at address: UInt64, count: Int) throws {
+        markWritten(try offset(address, count), count)
+    }
+
     private func offset(_ address: UInt64, _ count: Int) throws -> Int {
         guard count > 0, count <= Self.transferLimit, count <= size, address >= base,
               address - base <= UInt64(size - count)

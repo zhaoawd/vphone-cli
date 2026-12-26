@@ -58,6 +58,19 @@ func testG14Submission(_ board: VPhoneD16Board) throws {
     }
     try check(stale.completion == nil)
     try check(try stale.inspectSubmission().stampValue == 512)
+    let gated = try VPhoneFrameMemory(trace, board: board)
+    try gated.configureDisplay()
+    guard let address = try board.powerPath("gfx-asc").first?.address else { throw TestFailure("Missing GFX gate") }
+    var powerLost = false
+    try rejects {
+        _ = try gated.runCompute { bytes, input, count in
+            try gated.bus.write(address, size: 4, value: 0)
+            powerLost = true
+            return try scalar(bytes, input, count)
+        }
+    }
+    try check(powerLost && gated.completion == nil)
+    try check(try gated.inspectSubmission().stampValue == 512)
     var invalid = trace
     invalid.submission?.channel = 3
     try rejects { _ = try VPhoneFrameMemory(invalid, board: board).inspectSubmission() }

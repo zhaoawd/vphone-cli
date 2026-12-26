@@ -6,6 +6,7 @@ func testD16Mailboxes(_ board: VPhoneD16Board) throws {
     let gfx = board.devices["gfx-asc"]!.base
     let dcp = board.devices["dcp"]!.base
     let ans = board.devices["ans"]!.base
+    for role in VPhoneRTKit.Role.allCases { try bus.activate(role) }
     try bus.write(board.aic.base + 0x14, size: 4, value: 1)
     try bus.write(board.aic.base + VPhoneAIC2.maskClear + 4 * (irq / 32), size: 4, value: 1 << (irq % 32))
     try bus.write(gfx + 0x44, size: 4, value: 0x10)

@@ -5,6 +5,7 @@ final class VPhoneD16Bus {
     let uartIRQ: UInt32
     private var aic = VPhoneAIC2()
     private var uart = VPhoneSamsungUART()
+    private var pmgr: VPhonePMGR
     private struct Bank {
         let controller: String
         let window: VPhoneD16Device.Window
@@ -14,6 +15,7 @@ final class VPhoneD16Bus {
     private var dartIRQs: [UInt32: [VPhoneDART]] = [:]
     private struct Coprocessor {
         let device: VPhoneD16Device
+        let power: [UInt64]
         let asc: VPhoneASC
     }
     private var coprocessors: [VPhoneRTKit.Role: Coprocessor] = [:]
@@ -33,6 +35,7 @@ final class VPhoneD16Bus {
             throw VPhoneT8110Error("Invalid D16AP console or AIC window")
         }
         self.board = board
+        pmgr = try VPhonePMGR(board.pmgr)
         uartIRQ = irq
         for (name, mappers) in Dictionary(grouping: board.dartMappers.values, by: \.controller) {
             guard let dart = board.devices[name], dart.interrupts.count == 1, let line = dart.interrupts.first,
@@ -57,7 +60,17 @@ final class VPhoneD16Bus {
                     throw VPhoneT8110Error("Invalid or conflicting ASC line \(line)")
                 }
             }
-            coprocessors[role] = Coprocessor(device: device, asc: VPhoneASC(role))
+            let power = try board.powerPath(role.rawValue).compactMap(\.address)
+            guard !power.isEmpty else { throw VPhoneT8110Error("Missing PMGR path for \(role.rawValue)") }
+            coprocessors[role] = Coprocessor(device: device, power: power, asc: VPhoneASC(role))
+        }
+    }
+
+    func activate(_ role: VPhoneRTKit.Role) throws {
+        guard let controller = coprocessors[role] else { throw VPhoneT8110Error("Missing ASC") }
+        for address in controller.power {
+            try write(address, size: 4, value: 15)
+            guard try read(address, size: 4) & 0xF0 == 0xF0 else { throw VPhoneT8110Error("PMGR timeout") }
         }
     }
 
@@ -94,12 +107,14 @@ final class VPhoneD16Bus {
     private enum Register {
         case aic(UInt64)
         case uart(UInt64)
+        case pmgr
         case dart(VPhoneDART, UInt64)
         case asc(VPhoneASC, UInt64)
     }
 
     private func register(_ address: UInt64, size: UInt32) throws -> Register {
         let aic = board.aic, uart = board.uart
+        if size == 4, pmgr.contains(address) { return .pmgr }
         if address >= aic.base, address - aic.base < aic.size, size == 4 {
             return .aic(address - aic.base)
         }
@@ -115,6 +130,7 @@ final class VPhoneD16Bus {
         if let item = coprocessors.values.first(where: {
             address >= $0.device.base && address - $0.device.base < $0.device.size
         }) {
+            guard pmgr.active(item.power) else { throw VPhoneT8110Error("ASC accessed with inactive PMGR gate") }
             return .asc(item.asc, address - item.device.base)
         }
         throw VPhoneT8110Error("Unsupported \(size)-byte MMIO at 0x\(String(address, radix: 16))")
@@ -122,6 +138,7 @@ final class VPhoneD16Bus {
 
     func read(_ address: UInt64, size: UInt32) throws -> UInt64 {
         switch try register(address, size: size) {
+        case .pmgr: return try pmgr.read(address)
         case let .dart(dart, offset): return try UInt64(dart.read(offset))
         case let .asc(asc, offset): return try asc.read(offset, size)
         case let .aic(offset):
@@ -141,6 +158,13 @@ final class VPhoneD16Bus {
 
     func write(_ address: UInt64, size: UInt32, value: UInt64) throws {
         switch try register(address, size: size) {
+        case .pmgr:
+            try pmgr.write(address, value)
+            if value & 15 == 0 {
+                for item in coprocessors.values where item.power.contains(address) {
+                    try item.asc.write(0x44, 4, 0)
+                }
+            }
         case let .dart(dart, offset): try dart.write(offset, UInt32(truncatingIfNeeded: value))
         case let .asc(asc, offset): try asc.write(offset, size, value)
         case let .aic(offset):

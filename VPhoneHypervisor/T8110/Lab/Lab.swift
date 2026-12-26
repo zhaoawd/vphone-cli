@@ -17,25 +17,26 @@ struct T8110Lab {
             }
             let counts = ["inspect": 3, "verify": 3, "smoke": 3, "rtkit": 3, "sample": 4, "shader-sample": 5,
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
-                          "geometry-sample": 6, "reference": 5, "replay": 5]
+                          "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
+                          "display": 4, "present": 5]
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count else {
                 throw VPhoneT8110Error("""
-                Usage: vphone-t8110-lab inspect|verify|smoke|rtkit <firmware directory>
+                Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|smoke|rtkit <firmware directory>
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>
                        vphone-t8110-lab shader-sample|cdm-sample|submission-sample <firmware directory> <G14P compute.gpulib> <trace.json>
-                       vphone-t8110-lab cdm|submission|submit <firmware directory> <trace.json>
+                       vphone-t8110-lab cdm|submission|submit|display <firmware directory> <trace.json>
                        vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json>
-                       vphone-t8110-lab reference|replay <firmware directory> <trace.json> <frame.png>
+                       vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
             let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
             let board = try VPhoneD16Board(directory: directory)
             switch arguments[1] {
-            case "replay":
+            case "replay", "present":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
-                try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4])))
+                try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4]), present: arguments[1] == "present"))
             case "reference":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(reference(board, trace: trace, png: URL(fileURLWithPath: arguments[4])))
@@ -45,11 +46,23 @@ struct T8110Lab {
             case "submission":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(VPhoneFrameMemory(trace, board: board).inspectSubmission())
-            case "submit":
+            case "submit", "display":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 guard trace.submission != nil else { throw VPhoneT8110Error("Expected a queued compute frame") }
-                let memory = try VPhoneFrameMemory(trace, board: board)
-                try report(VPhoneD16Diagnostic.run(board, frame: memory) { code, input, threads in
+                let display = arguments[1] == "display"
+                let memory = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: display)
+                var expected: Data?
+                let dcp = try display ? VPhoneDCPGuest(memory, render: {
+                    let work = try memory.prepare()
+                    let bytes = work.input.reference()
+                    try memory.commit(work, bytes: bytes)
+                    expected = bytes
+                }, sink: { shape, bytes in
+                    guard shape.address == trace.displayAddress, bytes == expected else {
+                        throw VPhoneT8110Error("Unexpected DCP scanout")
+                    }
+                }) : nil
+                try report(VPhoneD16Diagnostic.run(board, frame: memory, display: dcp) { code, input, threads in
                     (try VPhoneAGXComputeProgram(code: code).evaluate(input, threads: threads), false)
                 })
             case "geometry-sample":
@@ -71,6 +84,10 @@ struct T8110Lab {
                 if queued { trace = try trace.withFirmwareQueue() }
                 try save(trace, path: arguments[arguments.count - 1])
             case "verify": try report(VPhoneD16Firmware.inventory(directory))
+            case "boot-plan": try report(VPhoneD16BootPlan(directory: directory))
+            case "stage":
+                let staging = try VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory))
+                try report(VPhoneD16Diagnostic.run(board, staging: staging))
             case "rtkit":
                 let bus = try VPhoneD16Bus(board: board)
                 try report(VPhoneRTKit.Role.allCases.map { try VPhoneRTKitDiagnostic(bus, $0).start() })

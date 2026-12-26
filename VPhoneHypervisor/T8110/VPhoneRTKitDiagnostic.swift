@@ -44,6 +44,7 @@ struct VPhoneRTKitDiagnostic {
     }
 
     func start() throws -> Report {
+        try bus.activate(role)
         try bus.write(base + 0x44, size: 4, value: 0)
         try bus.write(base + 0x44, size: 4, value: 16)
         let hello = try expect(1)
