@@ -75,14 +75,79 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
         }
     }
     print("Verified 24 cross-page U8/U16/U32 list and strip invalidation and missing-page cases")
+    try testVDMCommandPages(board, base: base, program: program)
+}
+
+/// Move only the VDM stream. Its indices, attributes and shader bindings
+/// remain on the original page, independent of either command page.
+private func testVDMCommandPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace,
+                                 program: VPhoneAGXRenderProgram) throws {
+    let trace = try base.withGeometry(program, textureLayout: .gpu, shape: .multi).withGraphicsQueues()
+    let page = UInt64(VPhoneDeviceRAM.pageSize)
+    let virtual: UInt64 = 0xF8_0000
+    let pte = trace.contexts + 3 * page + (virtual / page) * 8
+    let first = trace.ramBase + 0xFC_8000, second = trace.ramBase + 0xFC_0000
+    enum Placement: CaseIterable { case missing, stale, crossing, exactEnd }
+    for placement in Placement.allCases {
+        let frame = try VPhoneFrameMemory(trace, board: board)
+        let app = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: trace.context))
+        let fw = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: 0))
+        let job = try frame.inspectGraphics(reservingComputeSlot: true)
+        try check(job.commands.length == 112)
+        let bytes = try app.capture(at: job.commands.address, count: job.commands.length).data
+        // Either the second draw starts on the next page or the entire
+        // padded terminator ends immediately before an unmapped page.
+        let split = placement == .exactEnd ? bytes.count : 40
+        let address = virtual + page - UInt64(split)
+        try check(try frame.ram.word(at: pte) == 0 && frame.ram.word(at: pte + 8) == 0)
+        try frame.ram.storeWord(first | 0x00E0_0000_0000_0443, at: pte)
+        try frame.ram.store(bytes.prefix(split), at: first + page - UInt64(split))
+        if placement == .crossing || placement == .stale {
+            try frame.ram.storeWord(second | 0x00E0_0000_0000_0443, at: pte + 8)
+            try frame.ram.store(bytes.dropFirst(split), at: second)
+        }
+        var pointer = Data(count: 8)
+        pointer.putLE(address, at: 0)
+        try fw.destination(at: job.tiler.workAddress + 0xB0, count: 8).commit(pointer)
+        try frame.configureDisplay()
+        _ = try frame.runCompute { code, input, count in
+            (try VPhoneAGXComputeProgram(code: code).evaluate(input, threads: count), false)
+        }
+        let target = try app.mapping(at: trace.target.address, count: trace.target.byteCount())
+        let event = try fw.mapping(at: job.eventMessage, count: 56)
+        if placement == .missing {
+            try rejects { _ = try frame.inspectGraphics() }
+            try rejects { _ = try frame.prepare() }
+        } else {
+            let stream = try frame.inspectGraphics().commands
+            try check(stream.address == address && stream.length == bytes.count)
+            let pending = try frame.prepare()
+            try check(pending.input.geometry[stream.layer]?.triangleCount == 6)
+            let pixels = pending.input.reference()
+            if placement != .stale {
+                try check(try frame.publish(pending, bytes: pixels) == pixels)
+                try check(frame.graphicsCompletion?.map(\.event) == [17, 73])
+                continue
+            }
+            try frame.ram.store(Data([bytes[split] ^ 1]), at: second)
+            try rejects { try frame.commit(pending, bytes: pixels) }
+        }
+        try target.validate()
+        try event.validate()
+        try check(try fw.capture(at: job.tiler.stamp, count: 4).data.u32(0) == 0x200)
+        try check(try fw.capture(at: job.render.stamp, count: 4).data.u32(0) == 0x300)
+        try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0)
+        try check(frame.graphicsCompletion == nil)
+    }
+    print("Verified cross-page VDM draws, missing and stale headers, and exact page-end termination")
 }
 
 /// The prefix of each attribute array is on a deliberately unmapped
 /// UAT page. The first referenced slot is at the next page boundary.
 /// Permute the three groups to catch accidental vertex/UV reordering.
 func testSparseVertexPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace,
-                                   program: VPhoneAGXRenderProgram, reference: Data) throws {
-    let trace = try base.withGeometry(program, textureLayout: .gpu, shape: .u8).withGraphicsQueues()
+                           program: VPhoneAGXRenderProgram, reference: Data, shape: VPhoneG14Geometry) throws {
+    let trace = try base.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
     let frame = try VPhoneFrameMemory(trace, board: board)
     let app = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: trace.context))
     let job = try frame.inspectGraphics(reservingComputeSlot: true)
@@ -112,8 +177,14 @@ func testSparseVertexPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace,
         }
         pointers.putLE(start, at: offset)
     }
-    let indexVA = UInt64(try app.capture(at: list + 28, count: 4).data.u32(0))
-    let indices = try app.capture(at: indexVA, count: 18).data
+    if shape == .multi {
+        // The two direct strips use the first and last groups. The
+        // indexed list between them uses the middle group.
+        try publish(Data([UInt8(slots[0])]), at: list + 36)
+        try publish(Data([UInt8(slots[8])]), at: list + 76)
+    }
+    let indexVA = UInt64(try app.capture(at: list + (shape == .multi ? 44 : 28), count: 4).data.u32(0))
+    let indices = try app.capture(at: indexVA, count: shape.elements.count).data
     try publish(pointers, at: list + 0x400)
     try publish(Data(indices.map { UInt8(slots[Int($0)]) }), at: indexVA)
     try frame.configureDisplay()
@@ -127,5 +198,5 @@ func testSparseVertexPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace,
     let pixels = Data(count: try trace.target.byteCount())
     try rejects { try frame.commit(prepared, bytes: pixels) }
     try check(frame.graphicsCompletion == nil)
-    print("Verified sparse positions and UVs after unmapped UAT pages and stale UV rejection")
+    print("Verified sparse \(shape) positions and UVs after unmapped UAT pages and stale UV rejection")
 }

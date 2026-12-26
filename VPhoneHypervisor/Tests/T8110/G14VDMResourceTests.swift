@@ -2,6 +2,7 @@ import Foundation
 
 func testVDMResources(_ board: VPhoneD16Board) throws {
     let base = try VPhoneFrameTrace.diagnostic(board)
+    try testVDMDrawOrder(base, board)
     let pairs = [(colorVertex, colorFragment), (clipCode, readFragment), (uvVertex, textureFragment)]
     for (vs, fs) in pairs {
         let program = try VPhoneAGXRenderProgram(vertex: vs, fragment: fs)
@@ -97,4 +98,36 @@ func testVDMResources(_ board: VPhoneD16Board) throws {
     try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0)
     try check(frame.graphicsCompletion == nil)
     print("Verified G14 PPP varyings, USC textures and stale UAT resource rejection")
+}
+
+private func testVDMDrawOrder(_ base: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {
+    let program = try VPhoneAGXRenderProgram(vertex: colorVertex, fragment: colorFragment)
+    var trace = try base.withGeometry(program)
+    guard var stream = trace.geometry?.first,
+          let region = trace.regions.firstIndex(where: { $0.address == trace.ramBase + stream.address }) else {
+        throw TestFailure("Missing VDM color fixture")
+    }
+    var page = trace.regions[region].data
+    // Duplicate the direct draw before the padded terminator. Both draws
+    // use the center triangle, with opaque red and blue vertex colors.
+    page.putLE(UInt32(3), at: 28)
+    page.replaceSubrange(40 ..< 56, with: page.subdata(in: 24 ..< 40))
+    page.putLE(UInt32(6 << 29), at: 56)
+    stream.length += 16
+    trace.geometry = [stream]
+    page.replaceSubrange(0x800 ..< 0x830, with: page.subdata(in: 0x830 ..< 0x860))
+    for slot in 0 ..< 6 {
+        let color: SIMD4<Float> = slot < 3 ? [1, 0, 0, 1] : [0, 0, 1, 1]
+        for c in 0 ..< 4 { page.putLE(color[c].bitPattern, at: 0x900 + 16 * slot + 4 * c) }
+    }
+    for (first, second, expected): (UInt32, UInt32, UInt32) in [(0, 3, 0xFF00_00FF), (3, 0, 0xFFFF_0000)] {
+        page.putLE(first, at: 36)
+        page.putLE(second, at: 52)
+        trace.regions[region] = .init(address: trace.ramBase + stream.address, data: page)
+        let frame = try VPhoneFrameMemory(trace, board: board)
+        try frame.configureDisplay()
+        let input = try frame.prepare().input
+        try check(input.geometry[stream.layer]?.triangleCount == 2)
+        try check(input.pixels[stream.layer].u32(64 * 1024 + 128 * 4) == expected)
+    }
 }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Paired G14 TA and 3D doorbells using the same InitData as compute.
-/// Scope: one direct draw, one color attachment, no auxiliary pipelines.
+/// Scope: one VDM stream, one color attachment, no auxiliary pipelines.
 /// Only the two Start records are accepted as microsequence metadata.
 struct VPhoneG14Graphics: Codable {
     var tiler, render: UInt16
@@ -105,9 +105,11 @@ struct VPhoneG14Graphics: Codable {
             throw VPhoneT8110Error("Invalid G14 attachment extent, VDM or pipeline address")
         }
         let slot = try channels.eventSlot(reservingComputeSlot: reservingComputeSlot)
-        // The VDM header belongs to the submitting context. Retain that
-        // same page snapshot through the final validation and fence writes.
-        let length = try VPhoneG14VDM.streamLength(commands.read(encoder + 24, 4).u32(0))
+        // Retain every header page in the submitting context until the
+        // final validation and fence writes, including later draw records.
+        let length = try VPhoneG14VDM.scan { offset in
+            try commands.read(encoder + UInt64(offset), 4).u32(0)
+        }.length
         let vdm = VPhoneG14VDM(layout: .g14, address: encoder, length: length, shaderBase: shaderBase, layer: layer)
         return Work(tiler: tiling, render: rendering, barrier: c, startTiler: first, startRender: second,
                     tilesX: x, tilesY: y, cacheLines: cacheLines, eventState: slot.state,

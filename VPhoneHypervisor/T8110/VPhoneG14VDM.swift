@@ -11,52 +11,65 @@ struct VPhoneG14VDM: Codable {
     let shaderBase: UInt64
     var layer: Int
 
-    /// One PPP update, vertex state, one draw and the
-    /// 32-byte terminate block. Only a complete indexed list supplies
-    /// both the buffer pointer and its size in 32-bit words.
-    static func streamLength(_ header: UInt32) throws -> Int {
-        try format(header).length
+    // One PPP update and vertex state may serve several consecutive draws.
+    // Seek only the next record header so a short stream can end at a page boundary.
+    private static let drawLimit = 8
+    var validLength: Bool {
+        (72 ... 24 + Self.drawLimit * 24 + 32).contains(length) && length.isMultiple(of: 8)
     }
 
-    private static func format(_ header: UInt32) throws -> (length: Int, primitive: VPhoneAGXMesh.Primitive) {
-        guard let primitive = VPhoneAGXMesh.Primitive(rawValue: header >> 8 & 0xFF) else {
-            throw VPhoneT8110Error("Unsupported VDM primitive")
-        }
-        if header & 0xFFFF_00FF == 0x61C0_0000 { return (72, primitive) }
-        guard header & 0xFFF1_0000 == 0x61F0_0000, (header >> 17) & 7 <= 2 else {
-            throw VPhoneT8110Error("Unsupported VDM draw mode")
-        }
-        return (80, primitive)
+    struct Draw {
+        let offset: Int
+        let header: UInt32
+        let primitive: VPhoneAGXMesh.Primitive
+        let indexed: Bool
     }
 
-    private func draw(_ command: Data, read: (UInt64, Int, UInt64) throws -> Data) throws
-        -> (runs: [Range<Int>], indices: [UInt16]?, primitive: VPhoneAGXMesh.Primitive) {
-        let header = command.u32(24)
-        let (size, primitive) = try Self.format(header)
-        guard command.count == size, command.u32(size - 32) == 6 << 29,
-              command.suffix(28).allSatisfy({ $0 == 0 }) else {
+    static func scan(_ word: (Int) throws -> UInt32) throws -> (length: Int, draws: [Draw]) {
+        var offset = 24
+        var draws = [Draw]()
+        while true {
+            let header = try word(offset)
+            if header == 6 << 29 {
+                guard !draws.isEmpty else { throw VPhoneT8110Error("Empty VDM draw stream") }
+                return (offset + 32, draws)
+            }
+            guard draws.count < drawLimit,
+                  let primitive = VPhoneAGXMesh.Primitive(rawValue: header >> 8 & 0xFF) else {
+                throw VPhoneT8110Error("Unsupported VDM primitive or draw count")
+            }
+            let indexed = header & 0xFFFF_00FF != 0x61C0_0000
+            guard !indexed || (header & 0xFFF1_0000 == 0x61F0_0000 && (header >> 17) & 7 <= 2) else {
+                throw VPhoneT8110Error("Unsupported VDM draw mode")
+            }
+            draws.append(.init(offset: offset, header: header, primitive: primitive, indexed: indexed))
+            offset += indexed ? 24 : 16
+        }
+    }
+
+    func records(in command: Data) throws -> [Draw] {
+        guard validLength, command.count == length else { throw VPhoneT8110Error("Invalid VDM length") }
+        let stream = try Self.scan { offset in
+            guard offset <= length - 32 else { throw VPhoneT8110Error("Truncated VDM stream") }
+            return command.u32(offset)
+        }
+        guard stream.length == length, command.suffix(28).allSatisfy({ $0 == 0 }) else {
             throw VPhoneT8110Error("Invalid VDM extent or termination")
         }
-        let indexed = size == 80
-        let count = Int(command.u32(indexed ? 32 : 28))
-        guard primitive.triangleCount(count) != nil,
-              command.u32(indexed ? 36 : 32) == 1 else {
-            throw VPhoneT8110Error("Invalid triangle count or instancing")
-        }
-        if !indexed {
-            let first = Int(command.u32(36))
-            guard first <= 192 - count else { throw VPhoneT8110Error("Direct draw outside supported vertex range") }
-            return ([first ..< first + count], nil, primitive)
-        }
-        let buffer = UInt64(header & 255) << 32 | UInt64(command.u32(28))
-        let width = 1 << Int(header >> 17 & 7)
-        let words = UInt64(command.u32(44))
+        return stream.draws
+    }
+
+    private func indexSlots(_ command: Data, draw: Draw, count: Int,
+                            read: (UInt64, Int, UInt64) throws -> Data) throws -> [Int] {
+        let buffer = UInt64(draw.header & 255) << 32 | UInt64(command.u32(draw.offset + 4))
+        let width = 1 << Int(draw.header >> 17 & 7)
+        let words = UInt64(command.u32(draw.offset + 20))
         guard buffer != 0, words * 4 >= count * width, words * 4 <= VPhoneDeviceRAM.transferLimit,
               words * 4 <= (1 << 40) - buffer else {
             throw VPhoneT8110Error("Invalid VDM index buffer extent")
         }
         let bytes = try read(buffer, count * width, UInt64(width))
-        let base = Int(Int32(bitPattern: command.u32(40)))
+        let base = Int(Int32(bitPattern: command.u32(draw.offset + 16)))
         var slots = [Int]()
         for i in 0 ..< count {
             let raw: Int
@@ -68,6 +81,44 @@ struct VPhoneG14VDM: Codable {
             let adjusted = raw + base
             guard (0 ..< 192).contains(adjusted) else { throw VPhoneT8110Error("Index outside supported vertex range") }
             slots.append(adjusted)
+        }
+        return slots
+    }
+
+    private func draw(_ command: Data, read: (UInt64, Int, UInt64) throws -> Data) throws
+        -> (runs: [Range<Int>], indices: [UInt16]?, primitive: VPhoneAGXMesh.Primitive) {
+        let draws = try records(in: command)
+        var slots = [Int]()
+        for draw in draws {
+            let start = draw.offset
+            let count = Int(command.u32(start + (draw.indexed ? 8 : 4)))
+            guard let triangles = draw.primitive.triangleCount(count),
+                  command.u32(start + (draw.indexed ? 12 : 8)) == 1 else {
+                throw VPhoneT8110Error("Invalid triangle count or instancing")
+            }
+            let elements: [Int]
+            if draw.indexed {
+                elements = try indexSlots(command, draw: draw, count: count, read: read)
+            } else {
+                let first = Int(command.u32(start + 12))
+                guard first <= 192 - count else { throw VPhoneT8110Error("Direct draw outside supported vertex range") }
+                let range = first ..< first + count
+                if draws.count == 1 { return ([range], nil, draw.primitive) }
+                elements = Array(range)
+            }
+            if draws.count == 1 {
+                slots = elements
+            } else {
+                // Each strip restarts its winding. Preserve draw order while
+                // sharing one dense attribute table and one render operation.
+                guard slots.count + 3 * triangles <= 192 else {
+                    throw VPhoneT8110Error("VDM batch exceeds triangle list capacity")
+                }
+                for triangle in 0 ..< triangles {
+                    let (a, b, c) = draw.primitive.corners(triangle)
+                    slots += [elements[a], elements[b], elements[c]]
+                }
+            }
         }
         // The supported vertex programs fetch attributes by vertex ID.
         // Remap all attributes together, preserving primitive order and
@@ -82,7 +133,7 @@ struct VPhoneG14VDM: Codable {
                 runs.append(slot ..< slot + 1)
             }
         }
-        return (runs, slots.map { remap[$0] }, primitive)
+        return (runs, slots.map { remap[$0] }, draws.count == 1 ? draws[0].primitive : .triangles)
     }
 
     func decode(target: VPhoneFrameSurface, resource: VPhoneG14Queue.Reader? = nil,
@@ -96,7 +147,7 @@ struct VPhoneG14VDM: Codable {
             return data
         }
         _ = try target.byteCount()
-        guard target.isBGRA, address.isMultiple(of: 8), length == 72 || length == 80,
+        guard target.isBGRA, address.isMultiple(of: 8), validLength,
               shaderBase.isMultiple(of: 1 << 32), shaderBase < 1 << 40 else {
             throw VPhoneT8110Error("Invalid VDM geometry or shader heap")
         }

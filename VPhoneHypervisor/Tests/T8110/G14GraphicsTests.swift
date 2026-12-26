@@ -47,6 +47,10 @@ func testG14Graphics(_ board: VPhoneD16Board) throws {
     invalid.layers[job.commands.layer].source.stride += 4
     try rejects { _ = try VPhoneFrameMemory(invalid, board: board).inspectGraphics() }
     try rejects { _ = try basic.withGeometry(program).withGraphicsQueues() }
+    var truncated = try basic.withFirmwareQueue().withGeometry(program, shape: .multi)
+    truncated.geometry?[0].length = 80
+    try rejects { _ = try truncated.withGraphicsQueues() }
+    try testRemappedEncoder(queued, board)
     try check(try frame.inspectGraphics().tiler.stampValue == 0x300)
     try testGraphicsCompletion(trace, board)
     try testIndexedGraphics(basic, board)
@@ -54,16 +58,38 @@ func testG14Graphics(_ board: VPhoneD16Board) throws {
     print("Verified G14 TA, barrier, 3D, StartTA/Start3D and attachment binding")
 }
 
+private func testRemappedEncoder(_ sample: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {
+    var trace = sample
+    guard let source = trace.geometry?.first,
+          let region = trace.regions.firstIndex(where: { $0.address == trace.ramBase + source.address }),
+          let tables = trace.regions.firstIndex(where: { $0.address == trace.contexts }) else {
+        throw TestFailure("Missing synthetic VDM or UAT")
+    }
+    // Keep the encoder VA and move its page, including all referenced state.
+    let physical = trace.ramBase + 0xFC_8000
+    let page = VPhoneDeviceRAM.pageSize
+    let pte = 3 * page + Int(source.address / UInt64(page)) * 8
+    var data = trace.regions[tables].data
+    data.putLE(physical | 0x00E0_0000_0000_0443, at: pte)
+    trace.regions[tables] = .init(address: trace.contexts, data: data)
+    trace.regions[region] = .init(address: physical, data: trace.regions[region].data)
+    let converted = try trace.withGraphicsQueues()
+    let commands = try VPhoneFrameMemory(converted, board: board).inspectGraphics().commands
+    try check(commands.address == source.address && commands.length == source.length)
+    trace.geometry?[0].length = source.length + 16
+    try rejects { _ = try trace.withGraphicsQueues() }
+}
+
 private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {
     let program = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
     let queued = try basic.withFirmwareQueue()
     var reference: Data?
-    for shape: VPhoneG14Geometry in [.quads, .u8, .u16, .u32, .strip, .strip8, .strip16, .strip32] {
+    for shape: VPhoneG14Geometry in [.quads, .u8, .u16, .u32, .strip, .strip8, .strip16, .strip32, .multi] {
         let trace = try queued.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
         let frame = try VPhoneFrameMemory(trace, board: board)
         try frame.configureDisplay()
         let vdm = try frame.inspectGraphics(reservingComputeSlot: true).commands
-        try check(vdm.length == (shape.indexCode == nil ? 72 : 80))
+        try check(vdm.length == (shape == .multi ? 112 : (shape.indexCode == nil ? 72 : 80)))
         _ = try frame.runCompute { bytes, input, count in
             (try VPhoneAGXComputeProgram(code: bytes).evaluate(input, threads: count), false)
         }
@@ -82,9 +108,11 @@ private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Bo
             try check(mesh.indices?.count == (strip ? 16 : 18) && mesh.vertices.count == 12 && pixels == reference)
         }
     }
-    print("Verified direct and indexed U8/U16/U32 triangle lists and strips through TA and 3D")
+    print("Verified direct, indexed and mixed VDM draws through TA and 3D")
     guard let reference else { throw TestFailure("Missing expanded triangle reference") }
-    try testSparseVertexPages(board, base: queued, program: program, reference: reference)
+    for shape: VPhoneG14Geometry in [.u8, .multi] {
+        try testSparseVertexPages(board, base: queued, program: program, reference: reference, shape: shape)
+    }
 }
 
 private func testGraphicsCompletion(_ trace: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {

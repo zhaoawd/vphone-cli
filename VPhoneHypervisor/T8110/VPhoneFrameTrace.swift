@@ -21,6 +21,19 @@ struct VPhoneFrameTrace: Codable {
     var submission: VPhoneG14Submission?
     var geometry: [VPhoneG14VDM]?
     var graphics: VPhoneG14Graphics?
+
+    func makeRAM(reserveDisplayIPC: Bool = false) throws -> VPhoneDeviceRAM {
+        guard (1 ... (256 << 20)).contains(ramSize) else { throw VPhoneT8110Error("Invalid frame RAM size") }
+        let extra = reserveDisplayIPC ? VPhoneDCPMemory.scratchSize : 0
+        let ram = try VPhoneDeviceRAM(base: ramBase, size: ramSize + extra)
+        for span in try VPhoneCaptureRegion.validated(regions) {
+            guard span.address >= ram.base, span.data.count <= ramSize,
+                  span.address - ram.base <= UInt64(ramSize - span.data.count)
+            else { throw VPhoneT8110Error("Frame payload outside its declared RAM") }
+            try ram.store(span.data, at: span.address)
+        }
+        return ram
+    }
 }
 
 /// Prepare and publish on the vCPU owner. Only a VPhoneRenderInput needs
@@ -64,7 +77,7 @@ final class VPhoneFrameMemory {
     }
 
     init(_ trace: VPhoneFrameTrace, board: VPhoneD16Board, reserveDisplayIPC: Bool = false) throws {
-        guard trace.version == 1, (1 ... (256 << 20)).contains(trace.ramSize),
+        guard trace.version == 1,
               (trace.dispatches?.count ?? 0) <= 32,
               trace.dispatches == nil || trace.commandStream == nil,
               trace.submission == nil || (trace.dispatches == nil && trace.commandStream == nil),
@@ -72,7 +85,7 @@ final class VPhoneFrameMemory {
               (1 ... 32).contains(trace.layers.count),
               let mapper = board.dartMappers["mapper-disp0"],
               let bank = board.devices[mapper.controller]?.windows.first(where: { $0.index == trace.displayBank })
-        else { throw VPhoneT8110Error("Invalid frame schema, memory size or display bank") }
+        else { throw VPhoneT8110Error("Invalid frame schema or display bank") }
         _ = try trace.target.byteCount()
         var budget = VPhoneDeviceRAM.transferLimit
         for layer in trace.layers {
@@ -84,14 +97,7 @@ final class VPhoneFrameMemory {
         computeReady = trace.submission == nil && trace.commandStream == nil && (trace.dispatches?.isEmpty ?? true)
         bankBase = bank.base
         stream = mapper.stream
-        let extra = reserveDisplayIPC ? VPhoneDCPMemory.scratchSize : 0
-        ram = try VPhoneDeviceRAM(base: trace.ramBase, size: trace.ramSize + extra)
-        for span in try VPhoneCaptureRegion.validated(trace.regions) {
-            guard span.address >= ram.base, span.data.count <= trace.ramSize,
-                  span.address - ram.base <= UInt64(trace.ramSize - span.data.count)
-            else { throw VPhoneT8110Error("Frame payload outside its declared RAM") }
-            try ram.store(span.data, at: span.address)
-        }
+        ram = try trace.makeRAM(reserveDisplayIPC: reserveDisplayIPC)
         bus = try VPhoneD16Bus(board: board)
         gpu = VPhoneDMA(ram, .uat(contexts: trace.contexts, context: trace.context))
         display = try bus.client(mapper: "mapper-disp0", bank: trace.displayBank, ram: ram)

@@ -15,7 +15,7 @@ function cleanup_submission_test() {
     rm -f "$out"/{geometry.json,graphics.json,graphics-guest.json,graphics-metal.json,raw.png,ref.png,present.png}
     rm -f "$out"/{fill,read,tex,fade,tint,mix,wash,pre,reverse,cap}-{geometry.json,queues.json,report.json,frame.png}
     rm -f "$out"/{gpu,twiddled}-{geometry.json,queues.json,report.json,frame.png}
-    rm -f "$out"/{fill,tex}-{quads,u8,u16,u32,strip,strip8,strip16,strip32}-{geometry.json,queues.json,report.json,frame.png}
+    rm -f "$out"/{fill,tex}-{quads,u8,u16,u32,strip,strip8,strip16,strip32,multi}-{geometry.json,queues.json,report.json,frame.png}
     rmdir "$out"
 }
 trap cleanup_submission_test EXIT
@@ -86,12 +86,14 @@ done
 for fragment in fill tex; do
     layout=linear
     if [[ $fragment == tex ]]; then layout=gpu; fi
-    for shape in quads u8 u16 u32 strip strip8 strip16 strip32; do
+    for shape in quads u8 u16 u32 strip strip8 strip16 strip32 multi; do
         base="$out/$fragment-$shape"
         "$lab" geometry-sample "$inputs" "$out/queue.json" "${draw:h}/draw_$fragment.gpulib" "$base-geometry.json" "$layout" "$shape"
         "$lab" graphics-sample "$inputs" "$base-geometry.json" "$base-queues.json"
         "$lab" present "$inputs" "$base-queues.json" "$base-frame.png" > "$base-report.json"
         [[ $(plutil -extract guest.console raw -o - "$base-report.json") == DITTGRP ]]
+        [[ $(plutil -extract guest.irqCount raw -o - "$base-report.json") == 4 ]]
+        [[ $(plutil -extract guest.graphicsCompletion raw -o - "$base-report.json") == 2 ]]
         [[ $(plutil -extract guest.graphicsCompletion.0.event raw -o - "$base-report.json") == 17 ]]
         [[ $(plutil -extract guest.graphicsCompletion.1.event raw -o - "$base-report.json") == 73 ]]
         [[ $(plutil -extract privateDraws raw -o - "$base-report.json") == 1 ]]

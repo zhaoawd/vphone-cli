@@ -9,13 +9,17 @@ extension VPhoneFrameTrace {
         let extra: UInt64 = 0x8_00DD_0000
         guard origin == .synthetic, ramBase == 0x8_0000_0000, ramSize == 16 << 20, context == 2,
               submission?.channel == 2, submission?.initData == base + 0x4000, graphics == nil,
-              let source = geometry?.first, geometry?.count == 1, source.length == 72 || source.length == 80,
+              let source = geometry?.first, geometry?.count == 1, source.validLength,
               layers.indices.contains(source.layer),
               let pte = regions.firstIndex(where: { $0.address == root }),
               let fw = regions.firstIndex(where: { $0.address == root + 0xC000 }),
               regions[pte].data.count == 3 * 0x4000, regions[fw].data.count == 10 * 0x4000 else {
             throw VPhoneT8110Error("Expected a queued diagnostic with one VDM layer")
         }
+        // The synthetic TA item carries the encoder address only. Check
+        // the direct trace's declared extent before dropping that length.
+        let gpu = try VPhoneDMA(makeRAM(), .uat(contexts: contexts, context: context))
+        _ = try source.records(in: gpu.capture(at: source.address, count: source.length).data)
         let target = layers[source.layer].source
         let extent = try target.byteCount()
         let x = (target.width + 31) / 32, y = (target.height + 31) / 32

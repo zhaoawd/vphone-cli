@@ -14,12 +14,15 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
         throw TestFailure("Missing VDM layer")
     }
     try check(mesh.program == program && mesh.vertices.count == 9)
-    try check(try VPhoneG14VDM.streamLength(0x61C0_0900) == 72)
+    func singleLength(_ header: UInt32) throws -> Int {
+        try VPhoneG14VDM.scan { $0 == 24 ? header : 6 << 29 }.length
+    }
+    try check(try singleLength(0x61C0_0900) == 72)
     for width: UInt32 in 0 ... 2 {
-        try check(try VPhoneG14VDM.streamLength(0x61F0_0900 | width << 17) == 80)
+        try check(try singleLength(0x61F0_0900 | width << 17) == 80)
     }
     for header: UInt32 in [0x61C0_0901, 0x61C1_0900, 0x61F1_0900, 0x61F6_0900, 0x61C0_0B00, 0x61F0_0E00] {
-        try rejects { _ = try VPhoneG14VDM.streamLength(header) }
+        try rejects { _ = try singleLength(header) }
     }
     try check(frame.input.pixels[index] == mesh.reference())
     try check(frame.input.pixels[index].contains(128))
@@ -54,6 +57,48 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
         }
     }
     try check(try decode(page, stream).vertices == mesh.vertices)
+    // Three direct draws share a single state block. The order of
+    // the draws must survive sorting the attribute fetches.
+    var batch = page
+    var multiple = stream
+    multiple.length = 104
+    for (index, first) in [6, 0, 3].enumerated() {
+        let offset = 24 + 16 * index
+        batch.putLE(UInt32(0x61C0_0600), at: offset)
+        batch.putLE(UInt32(3), at: offset + 4)
+        batch.putLE(UInt32(1), at: offset + 8)
+        batch.putLE(UInt32(first), at: offset + 12)
+    }
+    batch.putLE(UInt32(6 << 29), at: 72)
+    let assembled = try decode(batch, multiple)
+    try check(assembled.vertices == mesh.vertices && assembled.indices == [6, 7, 8, 0, 1, 2, 3, 4, 5])
+    try check(assembled.reference() == mesh.reference())
+    for (offset, value): (Int, UInt32) in [(24, 6 << 29), (40, 0), (44, 2), (48, 0),
+                                           (52, 190), (56, 6 << 29), (72, 0), (100, 1)] {
+        var invalid = batch
+        invalid.putLE(value, at: offset)
+        try rejects { _ = try decode(invalid, multiple) }
+    }
+    // Restart strip winding after a draw with an odd triangle count.
+    var strips = batch
+    strips.putLE(UInt32(0x61C0_0900), at: 24)
+    strips.putLE(UInt32(0x61C0_0900), at: 40)
+    strips.putLE(UInt32(4), at: 44)
+    let restarted = try decode(strips, multiple)
+    try check(restarted.indices == [6, 7, 8, 0, 1, 2, 2, 1, 3, 3, 4, 5])
+    try rejects { _ = try VPhoneG14VDM.scan { $0 < 168 ? 0x61C0_0600 : 6 << 29 } }
+    var full = page
+    multiple.length = 248
+    for i in 0 ..< 8 {
+        let offset = 24 + i * 24
+        let words: [UInt32] = [0x61F0_0600, UInt32(stream.address + 0xB00), 24, 1, 0, 7]
+        for (j, word) in words.enumerated() { full.putLE(word, at: offset + j * 4) }
+    }
+    for i in 0 ..< 27 { full[0xB00 + i] = UInt8(i % 3) }
+    full.putLE(UInt32(6 << 29), at: 216)
+    try check(try decode(full, multiple).indices?.count == 192)
+    full.putLE(UInt32(27), at: 24 + 7 * 24 + 8)
+    try rejects { _ = try decode(full, multiple) }
     // The test reader implements a sparse position buffer. Any load
     // touching the gaps or fetching an unused prefix is an error.
     let externalVertices: UInt64 = 0x80_0000_0000

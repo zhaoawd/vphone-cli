@@ -3,12 +3,12 @@ import Foundation
 /// The list and strip fixtures cover the same three disjoint quads.
 /// Indexed draws share the vertex and varying tables.
 enum VPhoneG14Geometry: String {
-    case triangles, quads, u8, u16, u32, strip, strip8, strip16, strip32
+    case triangles, quads, u8, u16, u32, strip, strip8, strip16, strip32, multi
 
     var indexCode: Int? {
         switch self {
         case .triangles, .quads, .strip: nil
-        case .u8, .strip8: 0
+        case .u8, .strip8, .multi: 0
         case .u16, .strip16: 1
         case .u32, .strip32: 2
         }
@@ -23,6 +23,7 @@ enum VPhoneG14Geometry: String {
 
     var elements: [Int] {
         if self == .triangles { return Array(0 ..< 9) }
+        if self == .multi { return [4, 5, 6, 6, 5, 7] }
         if primitive == .triangleStrip {
             // Repeat the last and next corners at the two boundaries.
             return [0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 8, 9, 10, 11]
@@ -99,6 +100,10 @@ extension VPhoneFrameTrace {
             (varying ? 14 : 12) << 8, UInt32(gpu + 0x100),
             2 << 29 | 14, 2, UInt32(gpu + 0x200), outputs,
         ]
+        // In the multi-draw fixture the middle quad is an indexed list
+        // between two independent direct strips.
+        let strip = UInt32(3 << 29 | 7 << 22) | VPhoneAGXMesh.Primitive.triangleStrip.rawValue << 8
+        if shape == .multi { vdm += [strip, 4, 1, 0] }
         if let code = shape.indexCode {
             let width = 1 << code
             let header: UInt32 = 3 << 29 | 31 << 20 | UInt32(code << 17) | primitive
@@ -109,6 +114,7 @@ extension VPhoneFrameTrace {
         } else {
             vdm += [3 << 29 | 7 << 22 | primitive, count, 1, 0]
         }
+        if shape == .multi { vdm += [strip, 4, 1, 8] }
         vdm.append(6 << 29)
         for (index, word) in vdm.enumerated() { write(index * 4, word) }
         write(0x100, UInt32(1 << 23 | 1 << 11) | ppFlags)
