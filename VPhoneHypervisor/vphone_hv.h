@@ -178,6 +178,8 @@ typedef struct {
 typedef struct vphone_dt_node vphone_dt_node_t;
 
 uint8_t *vphone_fw_load_raw_or_im4p(const char *path, size_t *out_len);
+/* Decode the exact bytes the caller inspected. Caller frees the result. */
+uint8_t *vphone_fw_decode_raw_or_im4p(const uint8_t *data, size_t len, size_t *out_len);
 bool     vphone_fw_parse_macho(const uint8_t *raw, size_t len, vphone_macho_layout_t *out);
 void     vphone_fw_find_hooks(const uint8_t *kc_rx, size_t kc_rx_sz, uint64_t kc_rx_va,
                               const uint8_t *sptm_rx, size_t sptm_rx_sz, uint64_t sptm_ro_pa,
@@ -189,6 +191,8 @@ uint32_t vphone_fw_find_saved_q0(const uint8_t *kc_rx, size_t kc_rx_sz);
 vphone_dt_node_t *vphone_dt_parse(const uint8_t *buf, size_t len);
 void              vphone_dt_free(vphone_dt_node_t *root);
 vphone_dt_node_t *vphone_dt_find(vphone_dt_node_t *node, const char *name);
+/* Borrowed until the tree is mutated or freed. */
+const vphone_dt_node_t *vphone_dt_child_at(const vphone_dt_node_t *parent, uint32_t index);
 void              vphone_dt_set_prop(vphone_dt_node_t *node, const char *name, const void *val, uint32_t len);
 uint32_t          vphone_dt_prop_len(const vphone_dt_node_t *node, const char *name);
 const uint8_t    *vphone_dt_prop(const vphone_dt_node_t *node, const char *name, uint32_t *len);
@@ -199,6 +203,8 @@ void              vphone_dt_trim_cpus(vphone_dt_node_t *root, uint32_t max_cpus)
 void              vphone_dt_relocate_gic(vphone_dt_node_t *root, uint64_t gicd_base, uint64_t gicr_base);
 void              vphone_dt_sanitize_templates(vphone_dt_node_t *node);
 size_t            vphone_dt_serialize(const vphone_dt_node_t *root, uint8_t *out);
+/* For a firmware template round trip before board setup, keep the length flags. */
+size_t            vphone_dt_serialize_template(const vphone_dt_node_t *root, uint8_t *out);
 
 /* ---------- Guest NVRAM (vphone_hv_nvram.c) ---------- */
 #define VPHONE_NVRAM_BANK_MAX 0x80000U

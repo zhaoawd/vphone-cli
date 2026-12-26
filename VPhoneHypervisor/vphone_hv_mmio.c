@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_mmio_internal.h"
+#include "vphone_hv_mmio_access.h"
 #include "vphone_hv_snap.h"
 
 #include <stdio.h>
@@ -8,13 +9,6 @@
 #include <unistd.h>
 
 pthread_mutex_t vphone_hv_g_mmio_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static inline uint64_t apply_sse_sf(uint64_t v, uint32_t sz, uint32_t sse, uint32_t sf) {
-    if (sz < 8) v &= (1ULL << (sz * 8)) - 1ULL;
-    if (sse && sz < 8 && (v & (1ULL << (sz * 8 - 1)))) v |= ~((1ULL << (sz * 8)) - 1ULL);
-    return sf ? v : (v & 0xffffffffULL);
-}
-
 
 static uint32_t pl_id_read(uint32_t id0, uint32_t id2, uint64_t off) {
     static const uint32_t tail[7] = {0x10U, 0x00U, 0x00U, 0x0dU, 0xf0U, 0x05U, 0xb1U};
@@ -229,10 +223,12 @@ void vphone_hv_handle_mmio_trap(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu,
         if (vphone_hv_boot_handle_ro_write_fault(ipa)) return;
     }
     vphone_hv_t_cpu->mmio_cnt++;
-    if ((syn >> 24) & 1U) {
-        uint32_t sz = 1U << ((syn >> 22) & 3U), srt = (uint32_t)((syn >> 16) & 0x1fU);
-        if ((syn >> 6) & 1U) mmio_write(vctx, ipa, sz, vphone_hv_get_gpr(srt), pc, vphone_hv_t_cpu->cpu_id);
-        else vphone_hv_set_gpr(srt, apply_sse_sf(mmio_read(vctx, ipa, sz), sz, (uint32_t)((syn >> 21) & 1U), (uint32_t)((syn >> 15) & 1U)));
+    vphone_mmio_access_t access = vphone_mmio_access(syn);
+    if (access.valid) {
+        if (access.store)
+            mmio_write(vctx, ipa, access.width, vphone_hv_get_gpr(access.reg), pc, vphone_hv_t_cpu->cpu_id);
+        else
+            vphone_hv_set_gpr(access.reg, vphone_mmio_load_result(access, mmio_read(vctx, ipa, access.width)));
     } else {
         uint64_t ipc = vphone_hv_guest_va_to_pa_raw(vcpu, vphone_hv_t_cpu->gxf.guest_ttbr0_el1, pc);
         const uint8_t *ip = vphone_hv_gpa_to_host_const(ipc, 4);

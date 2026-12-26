@@ -58,6 +58,8 @@ static size_t decompress_lzss(uint8_t *dst, size_t dst_cap, const uint8_t *src, 
     return di;
 }
 
+static uint8_t *decode_owned(uint8_t *buf, size_t len, size_t *out_len);
+
 uint8_t *vphone_fw_load_raw_or_im4p(const char *path, size_t *out_len) {
     if (!path || !out_len) return NULL;
     *out_len = 0;
@@ -70,7 +72,20 @@ uint8_t *vphone_fw_load_raw_or_im4p(const char *path, size_t *out_len) {
     uint8_t *buf = malloc(len ? len : 1);
     if (!buf || (len && fread(buf, 1, len, f) != len)) { fclose(f); free(buf); return NULL; }
     fclose(f);
+    return decode_owned(buf, len, out_len);
+}
 
+uint8_t *vphone_fw_decode_raw_or_im4p(const uint8_t *data, size_t len, size_t *out_len) {
+    if (!out_len) return NULL;
+    *out_len = 0;
+    if (!data || !len) return NULL;
+    uint8_t *buf = malloc(len);
+    if (!buf) return NULL;
+    memcpy(buf, data, len);
+    return decode_owned(buf, len, out_len);
+}
+
+static uint8_t *decode_owned(uint8_t *buf, size_t len, size_t *out_len) {
     der_tlv_t top, t0;
     if (len < 16 || buf[0] != 0x30 || !parse_tlv(buf, len, 0, &top) || top.tag != 0x30 ||
         !parse_tlv(buf, top.end_off, top.val_off, &t0) || t0.tag != 0x16 || t0.val_len != 4) {
@@ -297,6 +312,7 @@ static vphone_dt_node_t *parse_dt_rec(const uint8_t *buf, size_t len, size_t *of
     if (!n) return NULL;
     uint32_t np = 0, nc = 0;
     memcpy(&np, buf + *off, 4); memcpy(&nc, buf + *off + 4, 4); *off += 8;
+    if (np > (len - *off) / 36 || nc > (len - *off) / 8) { free(n); return NULL; }
     if (np) {
         n->props = calloc(np, sizeof(dt_prop_t));
         if (!n->props) { free(n); return NULL; }
@@ -317,6 +333,7 @@ static vphone_dt_node_t *parse_dt_rec(const uint8_t *buf, size_t len, size_t *of
         *off += pad;
     }
     if (nc) {
+        if (nc > (len - *off) / 8) { vphone_dt_free(n); return NULL; }
         n->children = calloc(nc, sizeof(vphone_dt_node_t));
         if (!n->children) { vphone_dt_free(n); return NULL; }
         n->nchildren = nc;
@@ -361,6 +378,10 @@ void vphone_dt_remove_child(vphone_dt_node_t *parent, const char *name) {
             }
         }
     }
+}
+
+const vphone_dt_node_t *vphone_dt_child_at(const vphone_dt_node_t *parent, uint32_t index) {
+    return parent && index < parent->nchildren ? &parent->children[index] : NULL;
 }
 
 vphone_dt_node_t *vphone_dt_find(vphone_dt_node_t *node, const char *name) {
@@ -465,25 +486,34 @@ void vphone_dt_sanitize_templates(vphone_dt_node_t *node) {
     for (uint32_t i = 0; i < node->nchildren; i++) vphone_dt_sanitize_templates(&node->children[i]);
 }
 
-static void serialize_dt_rec(const vphone_dt_node_t *n, uint8_t *out, size_t *off) {
+static void serialize_dt_rec(const vphone_dt_node_t *n, uint8_t *out, size_t *off, bool keep_templates) {
     if (out) { memcpy(out + *off, &n->nprops, 4); memcpy(out + *off + 4, &n->nchildren, 4); }
     *off += 8;
     for (uint32_t i = 0; i < n->nprops; i++) {
         size_t al = (size_t)VPHONE_ALIGN4(n->props[i].len);
         if (out) {
             memcpy(out + *off, n->props[i].name, 32);
-            memcpy(out + *off + 32, &n->props[i].len, 4);
+            uint32_t length = n->props[i].len;
+            if (keep_templates && n->props[i].is_tpl) length |= 0x80000000U;
+            memcpy(out + *off + 32, &length, 4);
             if (n->props[i].len) memcpy(out + *off + 36, n->props[i].val, n->props[i].len);
             if (al > n->props[i].len) memset(out + *off + 36 + n->props[i].len, 0, al - n->props[i].len);
         }
         *off += 36 + al;
     }
-    for (uint32_t i = 0; i < n->nchildren; i++) serialize_dt_rec(&n->children[i], out, off);
+    for (uint32_t i = 0; i < n->nchildren; i++) serialize_dt_rec(&n->children[i], out, off, keep_templates);
 }
 
 size_t vphone_dt_serialize(const vphone_dt_node_t *root, uint8_t *out) {
     if (!root) return 0;
     size_t off = 0;
-    serialize_dt_rec(root, out, &off);
+    serialize_dt_rec(root, out, &off, false);
+    return off;
+}
+
+size_t vphone_dt_serialize_template(const vphone_dt_node_t *root, uint8_t *out) {
+    if (!root) return 0;
+    size_t off = 0;
+    serialize_dt_rec(root, out, &off, true);
     return off;
 }
