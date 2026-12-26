@@ -8,15 +8,17 @@ shaders=${3:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-dcp-frame.XXXXXXXX")
 function cleanup_dcp_frame_test() {
-    rm -f "$out"/boot-{fill,tex}-{queue.json,render.json,frame.png}
-    rm -f "$out"/boot-{fill,tex}-{dcp-frame,dcp-frame-reference}.{json,png}
+    rm -f "$out"/boot-{fill,tex,fill-tex,tex-fill}-{queue.json,render.json,frame.png}
+    rm -f "$out"/boot-{fill,tex,fill-tex,tex-fill}-{dcp-frame,dcp-frame-reference}.{json,png}
     rmdir "$out"
 }
 trap cleanup_dcp_frame_test EXIT
 
-for fragment in fill tex; do
+for fragment in fill tex fill-tex tex-fill; do
     base="$out/boot-$fragment"
-    "$lab" dcp-frame-sample "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_$fragment.gpulib" "$base-queue.json"
+    overlay=()
+    if [[ $fragment == *-* ]]; then overlay=("$shaders/draw_${fragment#*-}.gpulib"); fi
+    "$lab" dcp-frame-sample "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_${fragment%%-*}.gpulib" "$base-queue.json" "${overlay[@]}"
     "$lab" replay "$inputs" "$base-queue.json" "$base-frame.png" > "$base-render.json"
     [[ $(plutil -extract guest.console raw -o - "$base-render.json") == DITTGR ]]
     [[ $(plutil -extract guest.irqCount raw -o - "$base-render.json") == 3 ]]
@@ -26,6 +28,8 @@ for fragment in fill tex; do
     [[ $(plutil -extract width raw -o - "$base-render.json") == 1080 ]]
     [[ $(plutil -extract height raw -o - "$base-render.json") == 2340 ]]
     [[ $(plutil -extract pages raw -o - "$base-render.json") == 622 ]]
+    [[ $(plutil -extract privateDraws raw -o - "$base-render.json") == $((1 + ${#overlay})) ]]
+    [[ $(plutil -extract pipelineHits raw -o - "$base-render.json") == 0 ]]
     [[ $(plutil -extract maxExportError raw -o - "$base-render.json") == 0 ]]
     error=$(plutil -extract maxReferenceError raw -o - "$base-render.json")
     [[ $error == 0 || $error == 1 ]]
@@ -53,9 +57,18 @@ for fragment in fill tex; do
         done
     done
     [[ $(plutil -extract guest.console raw -o - "$base-dcp-frame.json") == DITTGR ]]
+    [[ $(plutil -extract privateDraws raw -o - "$base-dcp-frame.json") == $((1 + ${#overlay})) ]]
     [[ $(plutil -extract maxReferenceError raw -o - "$base-dcp-frame.json") == $error ]]
     [[ $(plutil -extract maxExportError raw -o - "$base-dcp-frame.json") == 0 ]]
     cmp "$base-frame.png" "$base-dcp-frame.png"
+    if [[ $fragment == *-* ]]; then
+        for control in fill tex; do
+            if cmp -s "$base-frame.png" "$out/boot-$control-frame.png"; then
+                print -u2 "$fragment produced the same frame as $control"
+                exit 1
+            fi
+        done
+    fi
     if [[ $error == 0 ]]; then cmp "$base-frame.png" "$base-dcp-frame-reference.png"; fi
     print "DCP accepted $fragment layers over the scalar and Metal render pages and preserved the output"
 done

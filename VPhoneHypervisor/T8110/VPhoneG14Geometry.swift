@@ -73,27 +73,17 @@ enum VPhoneG14Geometry: String {
 }
 
 extension VPhoneFrameTrace {
-    /// Place a synthetic VDM stream and two compiled G14P shader bodies
-    /// in a previously unused UAT page. The intermediate has no backing
-    /// page and is consumed only by the compositor in this frame.
-    func withGeometry(_ program: VPhoneAGXRenderProgram, textureLayout: VPhoneG14Texture.Layout = .linear,
-                      shape: VPhoneG14Geometry = .triangles) throws -> Self {
-        guard origin == .synthetic, ramBase == 0x8_0000_0000, geometry == nil,
-              let index = regions.firstIndex(where: { $0.address == contexts }),
-              contexts == ramBase, regions[index].data.count == 6 * 0x4000, context == 2 else {
-            throw VPhoneT8110Error("Expected an unmodified diagnostic template")
-        }
-        let gpu: UInt64 = 0xDC_0000
+    private static func geometryBlock(_ program: VPhoneAGXRenderProgram, gpu: UInt64,
+                                      textureLayout: VPhoneG14Texture.Layout, shape: VPhoneG14Geometry)
+        -> (page: Data, words: [UInt32], textured: Bool) {
         let count = UInt32(shape.elements.count)
         let primitive = shape.primitive.rawValue << 8
-        let target = VPhoneFrameSurface(address: 0xE0_0000, width: 256, height: 128, stride: 1024)
         var page = Data(count: 0x4000)
         func write<T: FixedWidthInteger>(_ offset: Int, _ value: T) {
             page.withUnsafeMutableBytes { $0.storeBytes(of: value.littleEndian, toByteOffset: offset, as: T.self) }
         }
         let channels = program.varyings.count
         let usesTexture = program.operation == .sample || program.operation == .read
-        guard usesTexture || textureLayout == .linear else { throw VPhoneT8110Error("Shader has no texture input") }
         let varying = channels > 0
         let outputs = UInt32(4 + channels) * 0x101
         let ppFlags: UInt32 = varying ? 1 << 17 | 1 << 18 : 0
@@ -137,8 +127,6 @@ extension VPhoneFrameTrace {
             bindVertices(2)
             vdm += [strip, 4, 1, 0]
         }
-        vdm.append(6 << 29)
-        for (index, word) in vdm.enumerated() { write(index * 4, word) }
         write(0x100, UInt32(1 << 23 | 1 << 11) | ppFlags)
         let viewport: [Float] = [128, 128, 64, -64, 0, 1]
         for (index, value) in viewport.enumerated() { write(0x108 + index * 4, value.bitPattern) }
@@ -180,12 +168,32 @@ extension VPhoneFrameTrace {
         page.replaceSubrange(0x500 ..< 0x500 + program.vertex.count, with: program.vertex)
         page.replaceSubrange(0x600 ..< 0x600 + program.fragment.count, with: program.fragment)
         shape.writeVertices(into: &page, operation: program.operation)
+        return (page, vdm, usesTexture)
+    }
+
+    /// The encoder shares a page with the first program. A second full
+    /// PPP binding uses its own page and draws triangles over the first mesh.
+    /// The intermediate remains private to the compositor.
+    func withGeometry(_ program: VPhoneAGXRenderProgram, textureLayout: VPhoneG14Texture.Layout = .linear,
+                      shape: VPhoneG14Geometry = .triangles, overlay: VPhoneAGXRenderProgram? = nil) throws -> Self {
+        guard origin == .synthetic, ramBase == 0x8_0000_0000, geometry == nil,
+              let index = regions.firstIndex(where: { $0.address == contexts }),
+              contexts == ramBase, regions[index].data.count == 6 * 0x4000, context == 2 else {
+            throw VPhoneT8110Error("Expected an unmodified diagnostic template")
+        }
+        let gpu: UInt64 = 0xDC_0000
+        let target = VPhoneFrameSurface(address: 0xE0_0000, width: 256, height: 128, stride: 1024)
+        var blocks = [Self.geometryBlock(program, gpu: gpu, textureLayout: textureLayout, shape: shape)]
+        if let overlay {
+            blocks.append(Self.geometryBlock(overlay, gpu: gpu + 0x4000, textureLayout: textureLayout, shape: .triangles))
+        }
+        let usesTexture = blocks.contains { $0.textured }
+        guard usesTexture || textureLayout == .linear else { throw VPhoneT8110Error("Shader has no texture input") }
+        let vdm = blocks.flatMap(\.words) + [6 << 29]
+        guard vdm.count * 4 + 28 <= 0x100 else { throw VPhoneT8110Error("VDM stream overlaps PPP data") }
+        for (i, word) in vdm.enumerated() { blocks[0].page.putLE(word, at: i * 4) }
         var result = self
         var tables = regions[index].data
-        let pte = 3 * 0x4000 + Int(gpu / 0x4000) * 8
-        guard tables.u64(pte) == 0 else { throw VPhoneT8110Error("Geometry page is already mapped") }
-        let entry = (ramBase + gpu) | 0x00E0_0000_0000_0443
-        tables.withUnsafeMutableBytes { $0.storeBytes(of: entry.littleEndian, toByteOffset: pte, as: UInt64.self) }
         if usesTexture {
             let texture: UInt64 = 0xF0_0000
             let tile = textureLayout == .linear ? nil :
@@ -212,8 +220,14 @@ extension VPhoneFrameTrace {
                 result.regions.append(.init(address: physical, data: Data(data[start ..< end])))
             }
         }
+        for (i, block) in blocks.enumerated() {
+            let va = gpu + UInt64(i) * 0x4000
+            let pte = 3 * 0x4000 + Int(va / 0x4000) * 8
+            guard tables.u64(pte) == 0 else { throw VPhoneT8110Error("Geometry page is already mapped") }
+            tables.putLE((ramBase + va) | 0x00E0_0000_0000_0443, at: pte)
+            result.regions.append(.init(address: ramBase + va, data: block.page))
+        }
         result.regions[index] = .init(address: contexts, data: tables)
-        result.regions.append(.init(address: ramBase + gpu, data: page))
         result.geometry = [.init(layout: .g14, address: gpu, length: vdm.count * 4 + 28, shaderBase: 0, layer: layers.count)]
         result.layers.append(.init(source: target, x: 402, y: 300, width: 320, height: 160, opacity: 255, operation: .copy))
         return result

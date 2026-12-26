@@ -30,7 +30,8 @@ struct T8110Lab {
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
             let asc = arguments.count == 3 && (gfx.contains(arguments[1]) || dcp.contains(arguments[1]))
             let geometryOptions = (7 ... 8).contains(arguments.count) && arguments[1] == "geometry-sample"
-            guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || asc else {
+            let overlaySample = arguments.count == 7 && arguments[1] == "dcp-frame-sample"
+            guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || overlaySample || asc else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
@@ -44,7 +45,7 @@ struct T8110Lab {
                        vphone-t8110-lab cdm|submission|graphics|submit|display <firmware directory> <trace.json>
                        vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled [triangles|quads|u8|u16|u32|strip|strip8|strip16|strip32|multi|rebind]]
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
-                       vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json>
+                       vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count>
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
@@ -69,20 +70,20 @@ struct T8110Lab {
                       afk.color?.bpp == 32, let timing = afk.timing else {
                     throw VPhoneT8110Error("Missing DCP boot display mode")
                 }
-                let archive = try VPhoneMetalArchive(readBytes(arguments[4], limit: VPhoneDeviceRAM.transferLimit))
-                let program = try VPhoneAGXRenderProgram(archive)
+                let program = try renderShader(arguments[4])
+                let overlay = overlaySample ? try renderShader(arguments[6]) : nil
+                let tiled = program.operation == .sample || overlay?.operation == .sample
                 let trace = try VPhoneFrameTrace.diagnostic(board, shader: computeShader(arguments[3]), useCDM: true,
                                                             timing: timing)
                     .withFirmwareQueue()
-                    .withGeometry(program, textureLayout: program.operation == .sample ? .gpu : .linear, shape: .rebind)
+                    .withGeometry(program, textureLayout: tiled ? .gpu : .linear, shape: .rebind, overlay: overlay)
                     .withGraphicsQueues()
                 _ = try VPhoneFrameMemory(trace, board: board).inspectGraphics(reservingComputeSlot: true)
                 try save(trace, path: arguments[5])
             case "frames", "frames-metal":
                 guard let count = Int(arguments[5]) else { throw VPhoneT8110Error("Invalid frame count") }
-                let archive = try VPhoneMetalArchive(readBytes(arguments[4], limit: VPhoneDeviceRAM.transferLimit))
                 let loop = try VPhoneG14Loop(board: board, compute: computeShader(arguments[3]),
-                                             draw: VPhoneAGXRenderProgram(archive), count: count)
+                                             draw: renderShader(arguments[4]), count: count)
                 try report(runLoop(loop, metal: arguments[1] == "frames-metal"))
             case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
@@ -128,7 +129,7 @@ struct T8110Lab {
                 })
             case "geometry-sample":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
-                let archive = try VPhoneMetalArchive(readBytes(arguments[4], limit: VPhoneDeviceRAM.transferLimit))
+                let program = try renderShader(arguments[4])
                 let layout: VPhoneG14Texture.Layout
                 switch geometryOptions ? arguments[6] : "linear" {
                 case "linear": layout = .linear
@@ -139,7 +140,7 @@ struct T8110Lab {
                 guard let shape = VPhoneG14Geometry(rawValue: arguments.count == 8 ? arguments[7] : "triangles") else {
                     throw VPhoneT8110Error("Unknown geometry fixture")
                 }
-                let updated = try trace.withGeometry(VPhoneAGXRenderProgram(archive), textureLayout: layout, shape: shape)
+                let updated = try trace.withGeometry(program, textureLayout: layout, shape: shape)
                 _ = try VPhoneFrameMemory(updated, board: board)
                 try save(updated, path: arguments[5])
             case "sample", "shader-sample", "cdm-sample", "submission-sample":
@@ -178,6 +179,10 @@ struct T8110Lab {
             FileHandle.standardError.write(Data("vphone-t8110-lab: \(error)\n".utf8))
             exit(1)
         }
+    }
+
+    static func renderShader(_ path: String) throws -> VPhoneAGXRenderProgram {
+        try VPhoneAGXRenderProgram(VPhoneMetalArchive(readBytes(path, limit: VPhoneDeviceRAM.transferLimit)))
     }
 
     static func computeShader(_ path: String) throws -> Data {

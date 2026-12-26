@@ -54,6 +54,7 @@ func testG14Graphics(_ board: VPhoneD16Board) throws {
     try check(try frame.inspectGraphics().tiler.stampValue == 0x300)
     try testGraphicsCompletion(trace, board)
     try testIndexedGraphics(basic, board)
+    try testProgramChanges(basic, board)
     try testG14IndexPages(board)
     print("Verified G14 TA, barrier, 3D, StartTA/Start3D and attachment binding")
 }
@@ -78,6 +79,59 @@ private func testRemappedEncoder(_ sample: VPhoneFrameTrace, _ board: VPhoneD16B
     try check(commands.address == source.address && commands.length == source.length)
     trace.geometry?[0].length = source.length + 16
     try rejects { _ = try trace.withGraphicsQueues() }
+}
+
+private func testProgramChanges(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {
+    let fill = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode)
+    let sample = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
+    let color = try VPhoneAGXRenderProgram(vertex: colorVertex, fragment: colorFragment)
+    let base = try basic.withFirmwareQueue()
+    try rejects { _ = try base.withGeometry(fill, textureLayout: .gpu, overlay: color) }
+    for (background, overlay) in [(fill, sample), (sample, fill), (sample, color), (color, sample)] {
+        let trace = try base.withGeometry(background, textureLayout: .gpu, shape: .rebind,
+                                          overlay: overlay).withGraphicsQueues()
+        let frame = try VPhoneFrameMemory(trace, board: board)
+        try frame.configureDisplay()
+        let job = try frame.inspectGraphics(reservingComputeSlot: true)
+        let stream = job.commands
+        try check(stream.length == 184)
+        _ = try frame.runCompute { bytes, input, count in
+            (try VPhoneAGXComputeProgram(code: bytes).evaluate(input, threads: count), false)
+        }
+        let app = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: trace.context))
+        let fw = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: 0))
+        let page = UInt64(VPhoneDeviceRAM.pageSize)
+        let pte = trace.contexts + 3 * page + (stream.address / page + 1) * 8
+        let entry = try frame.ram.word(at: pte)
+        try frame.ram.storeWord(0, at: pte)
+        try rejects { _ = try frame.prepare() }
+        try frame.ram.storeWord(entry, at: pte)
+        let pending = try frame.prepare()
+        guard let pass = pending.input.passes[stream.layer] else { throw TestFailure("Missing multi-program layer") }
+        try check(pass.meshes.map(\.program) == [background, overlay])
+        try check(pass.meshes.map(\.triangleCount) == [6, 3])
+        let back = pass.meshes[0].reference(), front = pass.meshes[1].reference(), pixels = pass.reference()
+        try check(pixels != back && pixels != front)
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            try check(pixels.u32(i) == (front[i + 3] == 255 ? front.u32(i) : back.u32(i)))
+        }
+        let target = try app.mapping(at: trace.target.address, count: trace.target.byteCount())
+        let event = try fw.mapping(at: job.eventMessage, count: 56)
+        let output = pending.input.reference()
+        let shader = trace.ramBase + stream.address + page + 0x600
+        let original = try frame.ram.word(at: shader)
+        try frame.ram.storeWord(original ^ 1, at: shader)
+        try rejects { try frame.commit(pending, bytes: output) }
+        try check(frame.graphicsCompletion == nil)
+        try target.validate()
+        try event.validate()
+        try frame.ram.storeWord(original, at: shader)
+        let recovered = try frame.prepare()
+        try check(recovered.input.reference() == output)
+        try check(try frame.publish(recovered, bytes: output) == output)
+        try check(frame.graphicsCompletion?.map(\.event) == [17, 73])
+    }
+    print("Verified G14 program changes through TA and 3D, missing second bindings and stale fragment programs")
 }
 
 private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {
