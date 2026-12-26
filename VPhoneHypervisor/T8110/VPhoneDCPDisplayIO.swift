@@ -66,25 +66,32 @@ struct VPhoneDCPDisplayBank: Encodable {
 /// hypotheses for the revision, not an identification of the panel.
 struct VPhoneDCPPipe: Encodable {
     enum Revision: UInt32, Encodable { case a0 = 0xE0000, e4 = 0xE4000 }
-    enum State { case revisionOnly, empty, canvas(VPhoneD16Board) }
+    enum State { case revisionOnly, empty, canvas(VPhoneD16Board, idle: Bool = false) }
     let revision: Revision
     let dimensions: UInt32?
+    let idle: Bool
     let window: VPhoneD16Device.Window
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
 
     init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly) throws {
         switch state {
-        case .revisionOnly: dimensions = nil
-        case .empty: dimensions = 0x0020_0020
-        case .canvas(let board):
+        case .revisionOnly:
+            dimensions = nil
+            idle = false
+        case .empty:
+            dimensions = 0x0020_0020
+            idle = false
+        case .canvas(let board, let idle):
+            self.idle = idle
             guard let width = UInt16(exactly: board.width), let height = UInt16(exactly: board.height) else {
                 throw VPhoneT8110Error("Invalid pipe dimensions")
             }
             dimensions = UInt32(width) << 16 | UInt32(height)
         }
+        let required: UInt64 = idle ? 0x50008 : (dimensions == nil ? 0x46024 : 0x48930)
         guard let device, device.compatible == "disp0,t8110",
-              let window = device.windows.first, window.index == 0, window.size >= (dimensions == nil ? 0x46024 : 0x48930),
+              let window = device.windows.first, window.index == 0, window.size >= required,
               window.base.isMultiple(of: 0x4000), window.base <= UInt64.max - window.size
         else { throw VPhoneT8110Error("Missing display pipe window") }
         self.window = window
@@ -96,7 +103,23 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= window.base, ipa - window.base <= window.size - 4, ipa.isMultiple(of: 4) else { return nil }
         let offset = ipa - window.base
         pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
-        guard log.count < 512, write == nil else { return nil }
+        guard log.count < 512 else { return nil }
+        if let write {
+            guard idle else { return nil }
+            // Capture the DCP configuration without synthesizing events.
+            switch offset {
+            case 0x126C0:
+                // Variable fields 7...17, 21...22, 25...26 and 28.
+                guard write & ~0x1663_FF80 == 0x000C_0064 else { return nil }
+            case 0x12CFC:
+                // Bit 12 is set with the M3 TSQ notification log.
+                guard write == 0x4140_901C else { return nil }
+            default: return nil
+            }
+            log.append(.init(offset: offset, write: true, value: write))
+            pending = nil
+            return write
+        }
         let value: UInt32
         switch offset {
         case 0x46020: value = revision.rawValue
@@ -107,6 +130,11 @@ struct VPhoneDCPPipe: Encodable {
         // four pairs of 16-bit values. This input has no previous state.
         case 0x48024, 0x4802C, 0x4892C:
             guard dimensions != nil else { return nil }
+            value = 0
+        // With bit 31 clear, there is no second size pair at +0x500dc.
+        // Supply a zero field for the subsequent bits 8...15 query.
+        case 0x50004, 0x4880C:
+            guard idle else { return nil }
             value = 0
         default: return nil
         }

@@ -434,6 +434,21 @@ private func testDCPSyslog(_ started: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPSe
     try check(peer.syslog?.records.first?.message == "loaded")
     try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == last)
     try check(peer.receivedByIOP.last == peer.receivedByAP.last)
+    // Service messages and logs may reuse the same FIFO slots. Limit
+    // the trace separately and preserve the next message at the limit.
+    let traceCount = 128
+    let before = peer.syslog?.records.count ?? 0
+    let remaining = traceCount - peer.sentByAP.count
+    for _ in 0 ..< remaining {
+        try check(peer.transfer(send) != nil)
+        try page.withUnsafeBytes { try peer.collectSyslog($0) }
+        try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == last)
+    }
+    try check(peer.sentByAP.count == traceCount && peer.messagesForIOP == 0)
+    try check(peer.transfer(send) != nil)
+    try rejects { try page.withUnsafeBytes { try peer.collectSyslog($0) } }
+    try check(try peer.pendingMessages().count == 1 && peer.messagesForIOP == 0)
+    try check(peer.syslog?.records.count == before + remaining)
 }
 
 func testASC() throws {

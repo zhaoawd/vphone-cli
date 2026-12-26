@@ -246,7 +246,10 @@ struct VPhoneASCFIFOTrace {
     init() throws { try box.write(0x44, 4, 0x10) }
 
     private mutating func submit(_ data: UInt64, endpoint: UInt8 = 0) throws {
-        guard sentByAP.count < 64, try box.read(0x8110, 4) & (1 << 16) == 0 else {
+        // The display power probes have already exchanged 64 messages
+        // before the first M3 TSQ notification configuration completes.
+        guard sentByAP.count < 128 else { throw VPhoneT8110Error("AP mailbox trace limit reached") }
+        guard try box.read(0x8110, 4) & (1 << 16) == 0 else {
             throw VPhoneT8110Error("No room for an AP mailbox message")
         }
         try box.write(0x8800, 8, data)

@@ -590,4 +590,18 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         fi
         print "$mode read the dimension pair and stopped at $next"
     done
+    result=$("$lab" dcp-pipe-idle "$inputs")
+    [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x230048050 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation pipe.log) == 27 ]]
+    [[ $(dcp_observation receivedByIOP) == 66 && $(dcp_observation receivedByAP) == 64 ]]
+    [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+    for idx in 8 11 14 17 20; do
+        [[ $(dcp_observation pipe.log.$idx.write) == true ]]
+        (( $(dcp_observation pipe.log.$idx.offset) == 0x126c0 && $(dcp_observation pipe.log.$idx.value) == 0xc0064 ))
+    done
+    (( $(dcp_observation pipe.log.21.offset) == 0x12cfc && $(dcp_observation pipe.log.21.value) == 0x4140901c ))
+    [[ $(dcp_observation syslog.records.34.message) == *"Enabled M3 TSQ events for release buffer notification" ]]
+    [[ $(dcp_observation syslog.records.36.message) == *"forcing refresh rate: disabled" ]]
+    print "dcp-pipe-idle recorded six writes and received 66 AP messages without extending the FIFO"
 fi

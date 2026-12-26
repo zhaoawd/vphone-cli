@@ -98,5 +98,22 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         var canvas = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board))
         try check(canvas.access(ipa: base + 0x46040, write: 0) == nil)
         try check(canvas.access(ipa: base + 0x46040, write: nil) == 1125 << 16 | 2436)
+        var idle = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, idle: true))
+        for offset: UInt64 in [0x50004, 0x4880c] {
+            try check(canvas.access(ipa: base + offset, write: nil) == nil)
+            try check(idle.access(ipa: base + offset, write: nil) == 0)
+            try check(idle.access(ipa: base + offset, write: 1) == nil && idle.pending?.store == 1)
+        }
+        try check(idle.access(ipa: base + 0x500dc, write: nil) == nil)
+        let control = base + 0x126c0
+        try check(canvas.access(ipa: control, write: 0xC0064) == nil)
+        try check(idle.access(ipa: control, write: 0xC0064) == 0xC0064)
+        try check(idle.log.last?.write == true && idle.log.last?.offset == 0x126c0)
+        try check(idle.access(ipa: control, write: 0x800C0064) == nil)
+        try check(idle.access(ipa: control, write: nil) == nil)
+        let events = base + 0x12cfc
+        try check(idle.access(ipa: events, write: 0x4140901c) == 0x4140901c)
+        try check(idle.access(ipa: events, write: 1) == nil)
+        try check(idle.access(ipa: events, write: nil) == nil)
     }
 }
