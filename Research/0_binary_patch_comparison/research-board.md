@@ -2,6 +2,24 @@
 
 # Boot ROMs, research board and NVRAM
 
+## D16AP DCP display target (2026-12-26)
+
+The [T8110 panel experiment](../Host/t8110.md#dcp-display-target)
+uses the DCP and iBoot components of the same D16AP Customer upgrade
+manifest, after checking their SHA-384 digests. The board component
+contains a single numeric display target name immediately after
+`dcp/iop-dcp-nub`. The name must also be present in DCP. The loader
+finds `_rtk_patchbay` in the data segment and parses the packed fields.
+
+| Field | Initial data | Private loader input |
+| --- | --- | --- |
+| dspT | 32 zero bytes | DispTarget52, NUL terminated and zero padded |
+
+The original firmware files and all instructions are unchanged. The test
+clears this field in a copy and checks equality with the entire initial
+payload. The unconfigured control remains available as `dcp-fifo`.
+No shipped patch, manifest, preset or restore operation changes.
+
 ## D16AP GFX runtime parameters (2026-12-26)
 
 The [isolated T8110 lab](../Host/t8110.md#gfx-table-address-and-length)

@@ -41,6 +41,53 @@ struct VPhoneRTKitParameters {
         }
         return offset
     }
+
+    func emptyField(_ tag: String, count: Int) throws -> Int {
+        guard let offset = offsets[tag], let field = fields[tag], field.count == count,
+              field.allSatisfy({ $0 == 0 }) else { throw VPhoneT8110Error("Expected empty RTKit field \(tag)") }
+        return offset
+    }
+}
+
+/// Obtain the panel name from the matching Customer board component.
+/// Only the fixed-width display name field in private DCP data changes.
+struct VPhoneDCPDisplayTarget: Encodable {
+    private enum CodingKeys: CodingKey { case tag, offset, initial, value }
+    let tag = "dspT"
+    let initial = ""
+    let offset: Int
+    let value: String
+    let preload: Data
+
+    static func name(in board: Data) throws -> String {
+        let marker = Data("dcp/iop-dcp-nub\0DispTarget".utf8)
+        guard let range = board.range(of: marker),
+              board.range(of: marker, in: range.upperBound ..< board.endIndex) == nil,
+              let end = board[range.upperBound...].prefix(4).firstIndex(of: 0), end > range.upperBound,
+              board[range.upperBound ..< end].allSatisfy({ (48 ... 57).contains($0) })
+        else { throw VPhoneT8110Error("No unique D16AP display target") }
+        return "DispTarget" + String(decoding: board[range.upperBound ..< end], as: UTF8.self)
+    }
+
+    init(directory: URL, image: VPhoneASCPreload) throws {
+        let firmware = try VPhoneD16Firmware(manifest: Data(contentsOf: directory.appendingPathComponent("BuildManifest.plist")))
+        guard image.tag == "dcp", let parameters = image.sections["_rtk_patchbay"],
+              parameters.offset >= image.codeBytes, let path = firmware.components["iBoot"],
+              path == "Firmware/all_flash/iBoot.d16.RELEASE.im4p"
+        else { throw VPhoneT8110Error("Missing D16AP display metadata") }
+        let component = try Data(contentsOf: directory.appendingPathComponent(path))
+        try firmware.verify(component, component: "iBoot")
+        value = try VPhoneD16Firmware.decoded(component) { try Self.name(in: Data($0)) }
+        let name = Data(value.utf8) + Data([0])
+        guard name.count <= 32, image.memory.range(of: name) != nil else {
+            throw VPhoneT8110Error("Board display target not found in DCP")
+        }
+        let args = try VPhoneRTKitParameters(image.memory[parameters.offset ..< parameters.offset + parameters.size])
+        offset = try parameters.offset + args.emptyField(tag, count: 32)
+        var data = image.memory
+        data.replaceSubrange(offset ..< offset + name.count, with: name)
+        preload = data
+    }
 }
 
 /// Compare the physical alias experiment with a loader-supplied PTPB

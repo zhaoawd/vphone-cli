@@ -22,6 +22,29 @@ func testDCPImage(_ directory: URL) throws {
         try check(dcp.runtime == "RTKit_release-3514.0.15.release")
         try check(dcp.base == 0 && dcp.entryOffset == 0 && dcp.codeBytes == 0x302000)
         try check(dcp.memory == original[0x1000...] && dcp.memory.count == 0x546000)
+        let path = directory.appendingPathComponent("Firmware/all_flash/iBoot.d16.RELEASE.im4p")
+        if FileManager.default.fileExists(atPath: path.path) {
+            let display = try VPhoneDCPDisplayTarget(directory: directory, image: dcp)
+            try check(display.tag == "dspT" && display.value == "DispTarget52" && display.initial.isEmpty)
+            let start = display.offset
+            try check(start >= dcp.codeBytes && display.preload.count == dcp.memory.count)
+            let name = Data("DispTarget52".utf8)
+            try check(display.preload[start ..< start + name.count] == name)
+            try check(display.preload[start + name.count ..< start + 32].allSatisfy { $0 == 0 })
+            var copy = display.preload
+            copy.replaceSubrange(start ..< start + 32, with: Data(count: 32))
+            try check(copy == dcp.memory)
+            var wrong = try Data(contentsOf: path)
+            wrong[0] ^= 1
+            try rejects { try release.verify(wrong, component: "iBoot") }
+            print("Verified D16AP display target and unchanged DCP bytes outside dspT")
+        }
+        let anchor = Data("dcp/iop-dcp-nub\0DispTarget52\0".utf8)
+        try check(try VPhoneDCPDisplayTarget.name(in: anchor) == "DispTarget52")
+        for bad in [Data(anchor.dropLast()), anchor + anchor, Data("DispTarget52\0".utf8),
+                    Data("dcp/iop-dcp-nub\0DispTargetNone\0".utf8)] {
+            try rejects { _ = try VPhoneDCPDisplayTarget.name(in: bad) }
+        }
         try check(dcp.mapping.executableBytes == 0x300000 && dcp.mapping.mappedBytes == 0x548000)
         try check(dcp.mapping.writable == 0x304000 ..< 0x544000)
         let aligned = try VPhoneASCPreload.Mapping(text: dcp.codeBytes, count: dcp.memory.count, alignData: true)

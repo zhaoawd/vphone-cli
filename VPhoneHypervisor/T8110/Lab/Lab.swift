@@ -54,7 +54,8 @@ struct T8110Lab {
                 if gfx.contains(arguments[1]) {
                     try report(VPhoneASCPreload.loadGFX(directory).map { try VPhoneASCEntry.run($0, mode: mode) })
                 } else {
-                    try report(VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode, board: board))
+                    try report(VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode, board: board,
+                                                  directory: directory))
                 }
                 return
             }

@@ -13,6 +13,7 @@ enum VPhoneFirmwareEntry {
         var data = 0
         var text = 0
         var tables: VPhoneGFXTableWindow?
+        var panel: VPhoneDCPDisplayTarget?
         var tablePages: Int?
         var firstDescriptor: String?
     }
@@ -45,6 +46,7 @@ enum VPhoneFirmwareEntry {
         let io: [VPhoneASCIOP.Access]?
         let pendingIO: VPhoneASCIOP.Pending?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
+        let panel: VPhoneDCPDisplayTarget?
         let fifoIO: [VPhoneASCFIFOTrace.Access]?
         let pendingPair: VPhoneASCFIFOTrace.Pair?
         let fifoMask: UInt32?
@@ -204,7 +206,7 @@ enum VPhoneFirmwareEntry {
                     firstSend = try MailboxSend(pc: hex(pc), syndrome: hex(fault.syndrome),
                                                 guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)),
                                                 guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)))
-                    if case .asc(.abort, _, _) = target, monitor != nil {
+                    if case let .asc(mode, _, _) = target, mode == .abort || mode.useDisplayTarget, monitor != nil {
                         vectorObserver = try VPhoneDCPVectorObserver(cpu: cpu, vectors: system(HV_SYS_REG_VBAR_EL1),
                                                                      text: image.codeBytes, traceEntry: traceEntry)
                     }
@@ -400,7 +402,7 @@ enum VPhoneFirmwareEntry {
         let vectors = try system(HV_SYS_REG_VBAR_EL1)
         let mmu = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
         var diagnostics: [VPhoneDCPVectorObserver.Diagnostic]?
-        if case let .asc(.abort, image, payload) = target, traceEntry == nil, vectorObserver?.report != nil {
+        if case let .asc(mode, image, payload) = target, traceEntry == nil, mode == .abort || mode.useDisplayTarget {
             diagnostics = VPhoneDCPVectorObserver.diagnostics(image, payload: payload)
         }
         var gfxTranslation: GFXTranslation?
@@ -424,7 +426,7 @@ enum VPhoneFirmwareEntry {
                                rejectedPermissionWrite: rejected, sprrConfig: permissions.config == 0 ? nil : hex(permissions.config),
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush, io: io?.log,
-                               pendingIO: pendingIO, displayIO: display?.log,
+                               pendingIO: pendingIO, displayIO: display?.log, panel: changes.panel,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
                                firstSend: firstSend, dataAbort: vectorObserver?.report, diagnostics: diagnostics,
                                toAP: fifo?.pendingMessages(),

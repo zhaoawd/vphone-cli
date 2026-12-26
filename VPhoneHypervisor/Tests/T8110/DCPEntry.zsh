@@ -210,3 +210,17 @@ result=$("$lab" dcp-callers "$inputs")
 [[ $(dcp_observation entries.0.lastReturn) == 902684 && $(dcp_observation entries.1.lastReturn) == 851524 ]]
 [[ $(dcp_observation entries.2.lastReturn) == 867956 ]]
 print "dcp-abort reproduced the DCPExpert startup fault and caller observations"
+
+if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
+    result=$("$lab" dcp-panel "$inputs")
+    [[ $(dcp_observation panel.tag) == dspT && $(dcp_observation panel.value) == DispTarget52 ]]
+    [[ $(dcp_observation pc) == 0x1e5c8 && $(dcp_observation accessIPA) == 0x231940008 ]]
+    [[ $(dcp_observation guestSyndrome) == 0x56000000 && $(dcp_observation guestFaultPC) == 0x26434 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation toAP.0.data) == $hello ]]
+    [[ $(dcp_observation diagnostics.3.text) == DCPExpertT8110start ]]
+    if dcp_observation dataAbort.returnPC >/dev/null 2>&1; then
+        print -u2 "Unexpected DCP data abort with board display target"
+        exit 1
+    fi
+    print "dcp-panel reached the display status read without the earlier DCPExpert data abort"
+fi
