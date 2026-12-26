@@ -93,6 +93,17 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     try check(!fifo.receiveUnmasked)
     try check(fifo.access(ipa: base + 0x80C, write: 1) == 1 && fifo.receiveUnmasked)
     try check(fifo.access(ipa: base + 0xA14, write: 0x60) == 0x60 && !fifo.receiveUnmasked)
+    var direct = fifo
+    try check(!direct.inboxIRQ(pending: false, line: .nonempty, edge: true))
+    try check(direct.inboxIRQ(pending: true, line: .nonempty, edge: true))
+    try check(direct.claimInbox(ipa: base + 0x818, line: .nonempty, pending: true) == 0x40000)
+    try check(direct.masks == fifo.masks && direct.fifoMask == 0x1101)
+    try check(!direct.inboxIRQ(pending: true, line: .nonempty, edge: true))
+    try check(!direct.inboxIRQ(pending: false, line: .nonempty, edge: true))
+    try check(direct.inboxIRQ(pending: true, line: .nonempty, edge: true))
+    try check(direct.access(ipa: base + 0x4100, write: 0x10) == 0x10)
+    try check(!direct.inboxIRQ(pending: true, line: .nonempty, edge: true))
+    try check(direct.claimInbox(ipa: base + 0x818, line: .nonempty, pending: true) == nil)
     try check(fifo.access(ipa: base + 0xA94, write: 0x60) == 0x60 && fifo.receiveUnmasked)
     try check(fifo.access(ipa: base + 0x4100, write: 0x10) == 0x10 && !fifo.receiveUnmasked)
     let line = VPhoneASCIOP.InboxLine.second

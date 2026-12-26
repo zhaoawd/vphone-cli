@@ -288,4 +288,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             print "$probe claimed two interrupts and left HELLO_REPLY queued"
         done
     done
+    result=$("$lab" dcp-adjacent "$inputs")
+    [[ $(dcp_observation io.51.value) == 262145 && $(dcp_observation io.52.offset) == 16640 ]]
+    [[ $(dcp_observation io.52.value) == 1 && $(dcp_observation pendingForIOP) == 1 ]]
+    result=$("$lab" dcp-inbox "$inputs")
+    [[ $(dcp_observation io.51.value) == 262144 && $(dcp_observation io.52.offset) == 16648 ]]
+    [[ $(dcp_observation io.52.value) == 16 && $(dcp_observation receivedByAP.0.data) == $hello ]]
+    [[ $(dcp_observation receivedByIOP.0.data) == $power && $(dcp_observation receivedByIOP.1.data) == $answer ]]
+    [[ $(dcp_observation receivedByIOP.1.endpoint) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+    [[ $(dcp_observation changedTextPages) == 0 ]]
+    [[ $(dcp_observation toAP.0.endpoint) == 0 ]]
+    bitmap=$(dcp_observation toAP.0.data)
+    (( bitmap == 0x008000000000051f ))
+    print "dcp-inbox consumed the power request and HELLO_REPLY and advertised EPMAP page 0"
 fi

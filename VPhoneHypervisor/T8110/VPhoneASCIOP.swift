@@ -31,7 +31,19 @@ struct VPhoneASCIOP {
     private(set) var masks = [UInt32](repeating: 0, count: 6)
     private(set) var ipi: UInt32 = 0
     private(set) var fifoMask: UInt32 = 0x1111
-    enum InboxLine: UInt32 { case first = 165, second = 166 }
+    // The two type-1 error interrupts use the normal mask bank. Type 4
+    // routes the mailbox directly. The adjacent event is a deliberate
+    // negative control for the same nonempty condition in the lab.
+    enum InboxLine: UInt32 {
+        case first = 0x100A5, second = 0x100A6
+        case nonempty = 0x40000, adjacent = 0x40001
+
+        var bankMask: (Int, UInt32)? {
+            guard rawValue >> 16 == 1 else { return nil }
+            let irq = rawValue & 0xFFF
+            return (Int(irq / 32), 1 << (irq % 32))
+        }
+    }
     private var claimedSinceEmpty = 0
     private(set) var inboxLimit = false
 
@@ -42,8 +54,9 @@ struct VPhoneASCIOP {
     }
 
     func canReceive(on line: InboxLine) -> Bool {
-        (values[0x80C] ?? 0) & 1 != 0 && profile == .fifo && fifoMask & 0x10 == 0 &&
-            masks[Int(line.rawValue / 32)] & (1 << (line.rawValue % 32)) == 0
+        guard (values[0x80C] ?? 0) & 1 != 0, profile == .fifo, fifoMask & 0x10 == 0 else { return false }
+        guard let (index, bit) = line.bankMask else { return true }
+        return masks[index] & bit == 0
     }
 
     mutating func claimInbox(ipa: UInt64, line: InboxLine, pending: Bool) -> UInt32? {
@@ -54,8 +67,8 @@ struct VPhoneASCIOP {
             return nil
         }
         claimedSinceEmpty += 1
-        let event = 0x1_0000 | line.rawValue
-        masks[Int(line.rawValue / 32)] |= 1 << (line.rawValue % 32)
+        let event = line.rawValue
+        if let (index, bit) = line.bankMask { masks[index] |= bit }
         log.append(.init(offset: 0x818, write: false, value: event))
         return event
     }
