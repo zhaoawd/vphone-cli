@@ -50,11 +50,16 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
     guard let page = regions.first(where: { $0.address == memoryBase })?.data else {
         throw TestFailure("Missing VDM test commands")
     }
-    func decode(_ data: Data, _ source: VPhoneG14VDM) throws -> VPhoneAGXMesh {
+    func decodePass(_ data: Data, _ source: VPhoneG14VDM) throws -> VPhoneAGXRenderPass {
         try source.decode(target: mesh.target) { va, count in
             guard va >= stream.address && va - stream.address < data.count else { throw VPhoneT8110Error("Read outside page") }
             return data.dropFirst(Int(va - stream.address)).prefix(count)
         }
+    }
+    func decode(_ data: Data, _ source: VPhoneG14VDM) throws -> VPhoneAGXMesh {
+        let pass = try decodePass(data, source)
+        try check(pass.meshes.count == 1)
+        return pass.meshes[0]
     }
     try check(try decode(page, stream).vertices == mesh.vertices)
     // Three direct draws share a single state block. The order of
@@ -119,6 +124,36 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
     multiple.length = 360
     let bound = try decode(rebound, multiple)
     try check(bound.indices?.count == 192 && bound.vertices.count == 24)
+    // Eight full PPP + VS + indexed draw records. Keep the last draw at
+    // 24 elements so all eight together just fit the 192-index budget.
+    var updates = rebound
+    for i in 0 ..< 8 {
+        let offset = 48 * i
+        updates.replaceSubrange(offset ..< offset + 8, with: rebound.prefix(8))
+        updates.replaceSubrange(offset + 8 ..< offset + 48, with: rebound[8 + i * 40 ..< 48 + i * 40])
+    }
+    updates.putLE(UInt32(24), at: 368)
+    updates.replaceSubrange(384 ..< 416, with: page[40 ..< 72])
+    var longest = stream
+    longest.length = 416
+    let pass = try decodePass(updates, longest)
+    try check(pass.meshes.count == 8 && pass.triangleCount == 64)
+    try check(pass.meshes.allSatisfy { $0.indices?.count == 24 && $0.vertices.count == 3 })
+    try check(pass.reference() == bound.reference())
+    let records = try longest.records(in: updates.prefix(416))
+    try check(records.map(\.ppp) == (0 ..< 8).map { $0 * 48 })
+    for (offset, value): (Int, UInt32) in [(48, 13 << 8), (48, 14 << 8), (52, 0), (56, 6 << 29),
+                                           (56, 0x61C0_0600), (56, 12 << 8), (72, 12 << 8), (72, 6 << 29),
+                                           (368, 27), (384, 12 << 8), (412, 1)] {
+        var invalid = updates
+        invalid.putLE(value, at: offset)
+        try rejects("invalid PPP draw at \(offset)") { _ = try decodePass(invalid, longest) }
+    }
+    for length in [72, 80, 88, 104, 408, 424] {
+        var truncated = longest
+        truncated.length = length
+        try rejects { _ = try decodePass(updates, truncated) }
+    }
     for i in 0 ..< 192 {
         try check(bound.vertices[Int(bound.indices![i])] == mesh.vertices[(i / 24 % 2) * 3 + i % 3])
     }
@@ -153,8 +188,8 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
             guard va >= source.address, va - source.address < buffer.count else { throw TestFailure("Bad sparse stream") }
             return buffer.dropFirst(Int(va - source.address)).prefix(size)
         }
-        try check(loaded == mapping && result.vertices == mesh.vertices)
-        return result
+        try check(loaded == mapping && result.meshes.count == 1 && result.meshes[0].vertices == mesh.vertices)
+        return result.meshes[0]
     }
     var shifted = page
     shifted.putLE(UInt32(183), at: 36)
@@ -203,7 +238,7 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
             guard va >= stream.address, va - stream.address < high.count else { throw VPhoneT8110Error("Bad reference") }
             return high.dropFirst(Int(va - stream.address)).prefix(size)
         }
-        try check(other.indices == expected)
+        try check(other.meshes.count == 1 && other.meshes[0].indices == expected)
         high[24] = 0xFF
         high.putLE(UInt32.max - 3, at: 28)
         try rejects { _ = try decode(high, indexed) }

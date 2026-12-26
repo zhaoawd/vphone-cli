@@ -88,16 +88,20 @@ private func testVDMCommandPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace
     let pte = trace.contexts + 3 * page + (virtual / page) * 8
     let first = trace.ramBase + 0xFC_8000, second = trace.ramBase + 0xFC_0000
     enum Placement: CaseIterable { case missing, stale, crossing, exactEnd }
-    for placement in Placement.allCases {
+    func exercise(_ placement: Placement, boundary: Int) throws {
         let frame = try VPhoneFrameMemory(trace, board: board)
         let app = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: trace.context))
         let fw = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: 0))
         let job = try frame.inspectGraphics(reservingComputeSlot: true)
         try check(job.commands.length == 112)
-        let bytes = try app.capture(at: job.commands.address, count: job.commands.length).data
-        // Either the second draw starts on the next page or the entire
-        // padded terminator ends immediately before an unmapped page.
-        let split = placement == .exactEnd ? bytes.count : 40
+        let captured = try app.capture(at: job.commands.address, count: job.commands.length)
+        // The second draw, second PPP update or its vertex state starts
+        // at a new page. Repeat the same program with one final terminator.
+        let repeated = boundary != 40
+        var bytes = Data()
+        if repeated { bytes.append(captured.data.dropLast(32)) }
+        bytes.append(captured.data)
+        let split = placement == .exactEnd ? bytes.count : boundary
         let address = virtual + page - UInt64(split)
         try check(try frame.ram.word(at: pte) == 0 && frame.ram.word(at: pte + 8) == 0)
         try frame.ram.storeWord(first | 0x00E0_0000_0000_0443, at: pte)
@@ -122,12 +126,14 @@ private func testVDMCommandPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace
             let stream = try frame.inspectGraphics().commands
             try check(stream.address == address && stream.length == bytes.count)
             let pending = try frame.prepare()
-            try check(pending.input.geometry[stream.layer]?.triangleCount == 6)
+            let pass = pending.input.passes[stream.layer]
+            try check(pass?.meshes.count == (repeated ? 2 : 1))
+            try check(pass?.triangleCount == (repeated ? 12 : 6))
             let pixels = pending.input.reference()
             if placement != .stale {
                 try check(try frame.publish(pending, bytes: pixels) == pixels)
                 try check(frame.graphicsCompletion?.map(\.event) == [17, 73])
-                continue
+                return
             }
             try frame.ram.store(Data([bytes[split] ^ 1]), at: second)
             try rejects { try frame.commit(pending, bytes: pixels) }
@@ -139,7 +145,12 @@ private func testVDMCommandPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace
         try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0)
         try check(frame.graphicsCompletion == nil)
     }
-    print("Verified cross-page VDM draws, missing and stale headers, and exact page-end termination")
+    for boundary in [40, 80, 88] {
+        for placement in Placement.allCases where boundary != 88 || placement != .exactEnd {
+            try exercise(placement, boundary: boundary)
+        }
+    }
+    print("Verified cross-page VDM draws, PPP updates, missing and stale states, and exact page-end termination")
 }
 
 /// The prefix of each attribute array is on a deliberately unmapped

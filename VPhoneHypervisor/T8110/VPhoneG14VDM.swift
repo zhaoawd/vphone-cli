@@ -11,14 +11,15 @@ struct VPhoneG14VDM: Codable {
     let shaderBase: UInt64
     var layer: Int
 
-    // One PPP update, at most one vertex state per draw, a padded terminator.
+    // At most one full PPP update and vertex state per draw, then a padded terminator.
     // Seek only the next record header so a short stream can end at a page boundary.
     private static let drawLimit = 8
     var validLength: Bool {
-        (72 ... 8 + Self.drawLimit * (16 + 24) + 32).contains(length) && length.isMultiple(of: 8)
+        (72 ... Self.drawLimit * (8 + 16 + 24) + 32).contains(length) && length.isMultiple(of: 8)
     }
 
     struct Draw {
+        let ppp: Int
         let state: Int
         let offset: Int
         let header: UInt32
@@ -27,13 +28,23 @@ struct VPhoneG14VDM: Codable {
     }
 
     static func scan(_ word: (Int) throws -> UInt32) throws -> (length: Int, draws: [Draw]) {
-        var state = 8, offset = 24
+        var ppp = 0, state = 8, offset = 24
         var draws = [Draw]()
         while true {
             let header = try word(offset)
             if header == 6 << 29 {
                 guard draws.last?.state == state else { throw VPhoneT8110Error("Missing draw after vertex state") }
                 return (offset + 32, draws)
+            }
+            if header >> 8 == 12 || header >> 8 == 14 {
+                guard draws.count < drawLimit, draws.last?.state == state,
+                      try word(offset + 8) == 0x4000_000E else {
+                    throw VPhoneT8110Error("Expected full VDM state after PPP update")
+                }
+                ppp = offset
+                state = offset + 8
+                offset += 24
+                continue
             }
             if header == 0x4000_000E {
                 guard draws.count < drawLimit, draws.last?.state == state else {
@@ -51,7 +62,7 @@ struct VPhoneG14VDM: Codable {
             guard !indexed || (header & 0xFFF1_0000 == 0x61F0_0000 && (header >> 17) & 7 <= 2) else {
                 throw VPhoneT8110Error("Unsupported VDM draw mode")
             }
-            draws.append(.init(state: state, offset: offset, header: header, primitive: primitive, indexed: indexed))
+            draws.append(.init(ppp: ppp, state: state, offset: offset, header: header, primitive: primitive, indexed: indexed))
             offset += indexed ? 24 : 16
         }
     }
@@ -68,7 +79,7 @@ struct VPhoneG14VDM: Codable {
         for draw in stream.draws where draw.offset == draw.state + 16 {
             let start = draw.state
             guard command.u32(start) == 0x4000_000E, command.u32(start + 4) == 2,
-                  command.u32(start + 8) & 63 == 0, command.u32(start + 12) == command.u32(20) else {
+                  command.u32(start + 8) & 63 == 0, command.u32(start + 12) == command.u32(draw.ppp + 20) else {
                 throw VPhoneT8110Error("Unsupported VDM vertex state or output change")
             }
         }
@@ -106,9 +117,9 @@ struct VPhoneG14VDM: Codable {
         let runs: [Range<Int>]
     }
 
-    private func draw(_ command: Data, read: (UInt64, Int, UInt64) throws -> Data) throws
+    private func draw(_ command: Data, draws: [Draw], triangleBudget: inout Int,
+                      read: (UInt64, Int, UInt64) throws -> Data) throws
         -> (groups: [Group], indices: [UInt16]?, primitive: VPhoneAGXMesh.Primitive) {
-        let draws = try records(in: command)
         var groups = [Group](), indices = [UInt16]()
         var vertexCount = 0
         var slots = [Int]()
@@ -119,6 +130,8 @@ struct VPhoneG14VDM: Codable {
                   command.u32(start + (draw.indexed ? 12 : 8)) == 1 else {
                 throw VPhoneT8110Error("Invalid triangle count or instancing")
             }
+            guard triangles <= triangleBudget else { throw VPhoneT8110Error("VDM batch exceeds triangle list capacity") }
+            triangleBudget -= triangles
             let elements: [Int]
             if draw.indexed {
                 elements = try indexSlots(command, draw: draw, count: count, read: read)
@@ -134,9 +147,6 @@ struct VPhoneG14VDM: Codable {
             } else {
                 // Each strip restarts its winding. Preserve draw order while
                 // sharing one dense attribute table and one render operation.
-                guard indices.count + slots.count + 3 * triangles <= 192 else {
-                    throw VPhoneT8110Error("VDM batch exceeds triangle list capacity")
-                }
                 for triangle in 0 ..< triangles {
                     let (a, b, c) = draw.primitive.corners(triangle)
                     slots += [elements[a], elements[b], elements[c]]
@@ -164,7 +174,31 @@ struct VPhoneG14VDM: Codable {
     }
 
     func decode(target: VPhoneFrameSurface, resource: VPhoneG14Queue.Reader? = nil,
-                read: VPhoneG14Queue.Reader) throws -> VPhoneAGXMesh {
+                read: VPhoneG14Queue.Reader) throws -> VPhoneAGXRenderPass {
+        _ = try target.byteCount()
+        guard target.isBGRA, address.isMultiple(of: 8), validLength,
+              address < 1 << 40, UInt64(length) <= (1 << 40) - address,
+              shaderBase.isMultiple(of: 1 << 32), shaderBase < 1 << 40 else {
+            throw VPhoneT8110Error("Invalid VDM geometry or shader heap")
+        }
+        let command = try read(address, length)
+        let draws = try records(in: command)
+        // A single strip uses its original vertices. Multi-draw streams
+        // share the 192-index triangle-list budget across all PPP records.
+        var budget = draws.count == 1 ? 192 - 2 : 192 / 3
+        var meshes = [VPhoneAGXMesh]()
+        var remaining = draws[...]
+        while let first = remaining.first {
+            let group = remaining.prefix { $0.ppp == first.ppp }
+            meshes.append(try decodeMesh(target: target, command: command, draws: Array(group),
+                                         triangleBudget: &budget, resource: resource, read: read))
+            remaining = remaining.dropFirst(group.count)
+        }
+        return try VPhoneAGXRenderPass(meshes)
+    }
+
+    private func decodeMesh(target: VPhoneFrameSurface, command: Data, draws: [Draw], triangleBudget: inout Int,
+                            resource: VPhoneG14Queue.Reader?, read: VPhoneG14Queue.Reader) throws -> VPhoneAGXMesh {
         func fetch(_ va: UInt64, _ count: Int, alignment: UInt64 = 4) throws -> Data {
             guard va.isMultiple(of: alignment), va < 1 << 40, count > 0, UInt64(count) <= (1 << 40) - va else {
                 throw VPhoneT8110Error("Invalid G14 geometry reference")
@@ -173,16 +207,11 @@ struct VPhoneG14VDM: Codable {
             guard data.count == count else { throw VPhoneT8110Error("Short geometry read") }
             return data
         }
-        _ = try target.byteCount()
-        guard target.isBGRA, address.isMultiple(of: 8), validLength,
-              shaderBase.isMultiple(of: 1 << 32), shaderBase < 1 << 40 else {
-            throw VPhoneT8110Error("Invalid VDM geometry or shader heap")
-        }
-        let command = try fetch(address, length)
-        let (groups, indices, primitive) = try draw(command, read: fetch)
-        let header = command.u32(0)
+        let (groups, indices, primitive) = try draw(command, draws: draws, triangleBudget: &triangleBudget, read: fetch)
+        let ppp = draws[0].ppp
+        let header = command.u32(ppp)
         let channels: Int
-        switch command.u32(20) {
+        switch command.u32(ppp + 20) {
         case 0x0404: channels = 0
         case 0x0606: channels = 2
         case 0x0808: channels = 4
@@ -191,7 +220,7 @@ struct VPhoneG14VDM: Codable {
         let varying = channels != 0
         let ppBytes = varying ? 56 : 48
         guard header >> 8 == ppBytes / 4 else { throw VPhoneT8110Error("Unsupported VDM PPP size") }
-        let pp = try fetch(UInt64(header & 255) << 32 | UInt64(command.u32(4)), ppBytes)
+        let pp = try fetch(UInt64(header & 255) << 32 | UInt64(command.u32(ppp + 4)), ppBytes)
         let flags: UInt32 = (1 << 23 | 1 << 11) | (varying ? 1 << 17 | 1 << 18 : 0)
         let fsWord = ppBytes - 16
         guard pp.u32(0) == flags, pp.u32(4) == 0, pp.u32(fsWord + 4) & 63 == 0, pp.u32(fsWord + 12) == 0 else {
