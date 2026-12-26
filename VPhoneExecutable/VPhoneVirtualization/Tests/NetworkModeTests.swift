@@ -6,9 +6,21 @@ import VPhoneCoreKit
 typealias Manifest = VPhoneVirtualMachineManifest
 
 @MainActor
+final class VPhoneHostLinkClient {
+    static let shared = VPhoneHostLinkClient()
+    var ports: [UInt16] = []
+    func start(port: UInt16) { ports.append(port) }
+}
+
+@MainActor
 final class VPhoneVirtualMachine {
     enum NetworkControlError: Error { case networkSwitchInProgress }
 
+    struct Backend {
+        var hostLinkPort: UInt16?
+    }
+
+    var hypervisorBackend = Backend()
     let configURL: URL
     let isDFU = false
     var isPaused = false
@@ -98,9 +110,26 @@ struct NetworkModeTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let url = folder.appendingPathComponent("config.plist")
         try await sameMode(url)
+        try await hostLinkOnSwitch(url)
         try await concurrentEdit(url)
         try await busyManifest(url)
         try await pauseDuringPolicy(url)
+    }
+
+    static func hostLinkOnSwitch(_ url: URL) async throws {
+        let app = VPhoneVirtualMachineAppDelegate()
+        let vm = try VPhoneVirtualMachine(url, mode: .off)
+        app.vm = vm
+        let config = vm.currentNetworkConfig.with(hostLinkPort: 3241)
+        try Manifest.load(from: url).updating(networkConfig: config).write(to: url)
+        _ = try await app.switchNetworkMode(to: .nat)
+        check(VPhoneHostLinkClient.shared.ports.isEmpty, "no client starts without a bound port")
+        _ = try await app.switchNetworkMode(to: .off)
+        vm.duringSwitch = { vm.hypervisorBackend.hostLinkPort = 3241 }
+        _ = try await app.switchNetworkMode(to: .tunnel)
+        let saved = try Manifest.load(from: url).networkConfig
+        check(saved.hostLinkPort == 3241 && saved.mode == .tunnel, "mode changes keep the host link configuration")
+        check(VPhoneHostLinkClient.shared.ports == [3241], "switching from none starts the client on the bound port")
     }
 
     static func sameMode(_ url: URL) async throws {

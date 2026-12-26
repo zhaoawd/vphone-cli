@@ -226,7 +226,7 @@ ui.element.set_value	VPhoneDaemon/Native/vphoned_ax_element.m#valueReport
 ui.element_at	VPhoneDaemon/Daemon/GuestAPI+SemanticGeometry.swift#primaryElementAt;VPhoneDaemon/Native/vphoned_icli_ax.m#displayHitReport
 ui.ocr	icli:IcliKit/Input/Screen.swift#recognizeScreen
 ui.system_alert	VPhoneDaemon/Native/vphoned_ax_alert.m#alertReport
-ui.tap_element	VPhoneDaemon/Daemon/GuestAPI+Input.swift#tapInterfaceElement;VPhoneDaemon/Daemon/GuestAPI+SemanticGeometry.swift#tapSemanticElement
+ui.tap_element	VPhoneDaemon/Daemon/GuestAPI+Input.swift#tapInterfaceElement
 ui.tree	VPhoneDaemon/Daemon/GuestAPI+SemanticGeometry.swift#foregroundElements;VPhoneDaemon/Daemon/GuestAPI+Hierarchy.swift#nestedHierarchy
 ui.wait	VPhoneDaemon/Daemon/GuestAPI+SemanticGeometry.swift#waitForSemanticElement
 ui.wait_gone	VPhoneDaemon/Daemon/GuestAPI+SemanticGeometry.swift#waitForSemanticElement

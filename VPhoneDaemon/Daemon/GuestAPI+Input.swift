@@ -6,15 +6,43 @@ import VphonedNative
 // MARK: - Buttons, Text, Gestures
 
 extension GuestAPI {
+    /// Text, gestures, keys, element taps and passcode entry share one turn so
+    /// two callers never interleave keystrokes or passcode digits.
+    static let inputTurn = GuestTurn()
+
+    static func acquireInputTurn(timeout: TimeInterval = 30) throws {
+        try inputTurn.acquire(
+            timeout: timeout,
+            busyMessage: "another input call is running; try again",
+            goneMessage: "the client disconnected before input ran",
+        )
+    }
+
+    static func releaseInputTurn() {
+        inputTurn.release()
+    }
+
     /// Gesture coordinates are screen points, as `device.screen` reports them.
     static func executeInput(_ m: InputMethod, _ params: [String: Any]) throws -> [String: Any] {
+        try acquireInputTurn()
+        defer { releaseInputTurn() }
         switch m {
         case .inputButton:
             return try pressButton(string(params, "name"))
         case .inputKey:
             return try pressKey(string(params, "name"))
         case .inputType:
-            var result = try typeText(string(params, "text"), delayMS: number(params, "delay_ms", default: 30))
+            var stopped = false
+            var result = try typeText(string(params, "text"), delayMS: number(params, "delay_ms", default: 30)) {
+                if GuestRequestContext.isCancelled {
+                    stopped = true
+                    return true
+                }
+                return false
+            }
+            if stopped {
+                throw GuestAPIError.operationFailed("input.type stopped because the client disconnected")
+            }
             result["stopped"] = nil // icli's addition, for callers that can stop it
             return result
         case .inputPaste:
@@ -67,6 +95,12 @@ extension GuestAPI {
 
     // MARK: - Accessibility and OCR
 
+    /// Serializes Vision text recognition (`ui.ocr` and `ui.describe`) so
+    /// concurrent callers do not stack multiple Vision recognition sessions
+    /// (~110 MiB each), while keeping `ui.ocr` off `interfaceLock`.
+    /// Lock order when both are needed (`ui.describe`): `interfaceLock` -> `ocrLock`.
+    static let ocrLock = NSLock()
+
     /// `observed` for `input.*` calls with `observe: true`. `executeInterface` takes `interfaceLock` itself.
     static func liveObservation(
         frontmost: () throws -> [String: Any] = { frontmostApp() },
@@ -76,54 +110,67 @@ extension GuestAPI {
     }
 
     static func executeInterface(_ m: InterfaceMethod, _ params: [String: Any]) throws -> [String: Any] {
-        interfaceLock.lock()
-        defer { interfaceLock.unlock() }
         switch m {
-        case .uiTree, .accessibilityTree:
-            if let value = params["nested"] {
-                guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
-                    throw GuestAPIError.invalidRequest("nested must be a boolean", hint: "true or false")
+        case .uiOcr:
+            try requireTextRecognition()
+            return try ocrLock.withLock {
+                try GuestTextRecognition.explained {
+                    try recognizeScreen(
+                        languages: params["languages"] as? [String] ?? ["en-US"],
+                        minConfidence: Float(number(params, "min_confidence", default: 0.3)),
+                    )
                 }
             }
-            if bool(params, "nested") {
-                return try nestedHierarchy(params)
-            }
-            return try uiElements(
-                maxElements: (params["max_elements"] as? NSNumber)?.intValue ?? 500,
-                visibleOnly: bool(params, "visible_only", default: true),
-                clickableOnly: bool(params, "clickable_only"),
-                limit: (params["limit"] as? NSNumber)?.intValue,
-            )
-        case .uiElementAt:
-            return try elementAt(x: requiredNumber(params, "x"), y: requiredNumber(params, "y"))
-        case .uiTapElement:
-            return try tapInterfaceElement(selector(params))
         case .uiWait, .uiWaitGone:
             // Checked here so the refusal names timeout_ms in milliseconds;
-            // IcliKit's own check speaks in seconds.
+            // IcliKit's own check speaks in seconds. Each poll locks
+            // `interfaceLock` only around its AX query, never while sleeping.
             let timeout = number(params, "timeout_ms", default: 10000)
             guard timeout.isFinite, (0 ... 60000).contains(timeout) else {
                 throw GuestAPIError.invalidRequest("timeout_ms must be 0–60000")
             }
             return try waitForSemanticElement(selector(params), appear: m == .uiWait, timeout: timeout / 1000)
-        case .uiOcr:
-            try requireTextRecognition()
-            return try GuestTextRecognition.explained {
-                try recognizeScreen(
-                    languages: params["languages"] as? [String] ?? ["en-US"],
-                    minConfidence: Float(number(params, "min_confidence", default: 0.3)),
+        case .uiTapElement:
+            return try tapInterfaceElement(selector(params))
+        case .uiTree, .accessibilityTree:
+            return try interfaceLock.withLock {
+                if let value = params["nested"] {
+                    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                        throw GuestAPIError.invalidRequest("nested must be a boolean", hint: "true or false")
+                    }
+                }
+                if bool(params, "nested") {
+                    return try nestedHierarchy(params)
+                }
+                return try uiElements(
+                    maxElements: (params["max_elements"] as? NSNumber)?.intValue ?? 500,
+                    visibleOnly: bool(params, "visible_only", default: true),
+                    clickableOnly: bool(params, "clickable_only"),
+                    limit: (params["limit"] as? NSNumber)?.intValue,
                 )
             }
+        case .uiElementAt:
+            return try interfaceLock.withLock {
+                try elementAt(x: requiredNumber(params, "x"), y: requiredNumber(params, "y"))
+            }
         case .uiDescribe:
-            try requireTextRecognition()
-            return try describeForeground()
+            return try interfaceLock.withLock {
+                try requireTextRecognition()
+                return try ocrLock.withLock {
+                    try describeForeground()
+                }
+            }
         case .uiElementActivate, .uiElementFocus, .uiElementSetValue, .uiElementAttributes:
-            return try executeElement(m, params)
+            return try interfaceLock.withLock {
+                try executeElement(m, params)
+            }
         case .uiSystemAlert:
-            let action = optionalString(params, "action") ?? "inspect"
-            let button = optionalString(params, "button")
-            let foregroundPID = (try? verifiedForeground().pid) ?? 0
-            return try systemAlertResult(vp_ax_system_alert(Int32(foregroundPID), action, button) as? [String: Any])
+            return try interfaceLock.withLock {
+                let action = optionalString(params, "action") ?? "inspect"
+                let button = optionalString(params, "button")
+                let foregroundPID = (try? verifiedForeground().pid) ?? 0
+                return try systemAlertResult(vp_ax_system_alert(Int32(foregroundPID), action, button) as? [String: Any])
+            }
         }
     }
 
@@ -268,7 +315,16 @@ extension GuestAPI {
     }
 
     private static func tapInterfaceElement(_ selector: ElementSelector) throws -> [String: Any] {
-        guard let before = try elementTapDisplay() else { return try tapSemanticElement(selector) }
+        // Resolve under interfaceLock, then release it before waiting for input.
+        let performTap = try interfaceLock.withLock { try prepareInterfaceTap(selector) }
+        try acquireInputTurn()
+        defer { releaseInputTurn() }
+        let element: [String: Any] = try performTap()
+        return ["tapped": true, "element": element]
+    }
+
+    private static func prepareInterfaceTap(_ selector: ElementSelector) throws -> () throws -> [String: Any] {
+        guard let before = try elementTapDisplay() else { return try prepareSemanticTap(selector) }
         let snapshot = try PanelGeometry(before)
         let source: GuestElementTap.Display?
         let inputScreen: [String: Any]?
@@ -307,14 +363,16 @@ extension GuestAPI {
             raw["frame"] = ["x": min(a.0, b.0), "y": min(a.1, b.1),
                             "width": abs(a.0 - b.0), "height": abs(a.1 - b.1)]
         }
-        try snapshot.confirm()
-        if let inputScreen, !NSDictionary(dictionary: screenInfo()).isEqual(to: inputScreen) {
-            throw GuestAPIError.operationFailed("Screen geometry changed during element query; retry")
+        return {
+            try snapshot.confirm()
+            if let inputScreen, !NSDictionary(dictionary: screenInfo()).isEqual(to: inputScreen) {
+                throw GuestAPIError.operationFailed("Screen geometry changed during element query; retry")
+            }
+            let sent = vp_element_tap_in_context(Int32(snapshot.foreground.pid), raw)
+            guard sent["tapped"] as? Bool == true else {
+                throw GuestAPIError.operationFailed(sent["error"] as? String ?? "AX context tap failed")
+            }
+            return element
         }
-        let sent = vp_element_tap_in_context(Int32(snapshot.foreground.pid), raw)
-        guard sent["tapped"] as? Bool == true else {
-            throw GuestAPIError.operationFailed(sent["error"] as? String ?? "AX context tap failed")
-        }
-        return ["tapped": true, "element": element]
     }
 }

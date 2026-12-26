@@ -196,6 +196,8 @@ extension VPhoneVirtualMachineAppDelegate {
     }
 
     func applicationWillTerminate(_: Notification) {
+        // Before the run loop turns below, where a retry could start a client.
+        VPhoneHostLinkClient.shared.stop()
         if let recorder = menuController?.screenRecorder, recorder.isRecording {
             var finished = false
             Task { @MainActor in

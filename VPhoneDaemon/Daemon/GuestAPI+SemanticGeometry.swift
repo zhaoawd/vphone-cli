@@ -139,8 +139,10 @@ extension GuestAPI {
     /// These observations cannot lock the OS scene against a later transition.
     static func semanticElements(maxElements: Int = 2000, visibleOnly: Bool = true,
                                  clickableOnly: Bool = false, limit: Int? = nil) throws -> [String: Any] {
-        try readSemanticElements(maxElements: maxElements, visibleOnly: visibleOnly,
-                                 clickableOnly: clickableOnly, limit: limit).0
+        let (result, snapshot) = try readSemanticElements(maxElements: maxElements, visibleOnly: visibleOnly,
+                                                         clickableOnly: clickableOnly, limit: limit)
+        try snapshot.confirm()
+        return result
     }
 
     private static func readSemanticElements(maxElements: Int = 2000, visibleOnly: Bool = true,
@@ -150,7 +152,6 @@ extension GuestAPI {
             try foregroundElements(pid: snapshot.foreground.pid, maxElements: maxElements,
                                    visibleOnly: visibleOnly, clickableOnly: clickableOnly, limit: limit)
         }
-        try snapshot.confirm()
         return (result, snapshot)
     }
 
@@ -293,25 +294,35 @@ extension GuestAPI {
         return hits.indices.contains(selector.index) ? hits[selector.index] : nil
     }
 
-    static func tapSemanticElement(_ selector: ElementSelector) throws -> [String: Any] {
+    static func prepareSemanticTap(_ selector: ElementSelector) throws -> () throws -> [String: Any] {
         let (result, snapshot) = try readSemanticElements()
         guard let hit = try semanticSelection(result, selector: selector) else { throw IcliError.failed("element not found") }
         guard let x = semanticNumber(hit["x"]), let y = semanticNumber(hit["y"]) else { throw IcliError.failed("element has no tap point") }
         guard snapshot.sceneFrame.contains(CGPoint(x: x, y: y)) else {
             throw IcliError.unavailable("Accessibility activation point is outside the verified foreground scene")
         }
-        _ = try withInterfaceGeometry(snapshot.geometry) { try tap(x: x, y: y) }
-        return ["tapped": true, "element": hit]
+        // The foreground can change while the tap waits for its input turn.
+        return {
+            try snapshot.confirm()
+            _ = try withInterfaceGeometry(snapshot.geometry) { try tap(x: x, y: y) }
+            return hit
+        }
     }
 
     static func waitForSemanticElement(_ selector: ElementSelector, appear: Bool, timeout: TimeInterval) throws -> [String: Any] {
         let started = ProcessInfo.processInfo.systemUptime
         repeat {
-            let result = try uiElements(maxElements: 2000)
+            if GuestRequestContext.isCancelled {
+                throw GuestAPIError.operationFailed("element wait stopped because the client disconnected")
+            }
+            let result = try interfaceLock.withLock { try uiElements(maxElements: 2000) }
             let hit = try semanticSelection(result, selector: selector)
             if (hit != nil) == appear {
                 return ["found": hit != nil, "disappeared": hit == nil,
                         "waited_ms": Int((ProcessInfo.processInfo.systemUptime - started) * 1000), "element": hit ?? [:]]
+            }
+            if GuestRequestContext.isCancelled {
+                throw GuestAPIError.operationFailed("element wait stopped because the client disconnected")
             }
             let remaining = timeout - (ProcessInfo.processInfo.systemUptime - started)
             if remaining <= 0 { break }

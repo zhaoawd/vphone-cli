@@ -118,7 +118,7 @@ public func touchSequence(_ events: [TouchEvent], normalized: Bool) throws -> [S
 }
 public func pressButton(_ name: String) throws -> [String: Any] { fatalError("unused") }
 public func pressKey(_ name: String) throws -> [String: Any] { fatalError("unused") }
-public func typeText(_ text: String, delayMS: Double) throws -> [String: Any] { fatalError("unused") }
+public func typeText(_ text: String, delayMS: Double, stopped: () -> Bool = { false }) throws -> [String: Any] { fatalError("unused") }
 public func pasteText(_ text: String) throws -> [String: Any] { fatalError("unused") }
 public func doubleTap(x: Double, y: Double, interval: Double) throws -> [String: Any] { fatalError("unused") }
 public func longPress(x: Double, y: Double, seconds: Double) throws -> [String: Any] { fatalError("unused") }

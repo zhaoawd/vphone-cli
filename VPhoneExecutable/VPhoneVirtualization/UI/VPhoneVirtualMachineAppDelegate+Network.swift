@@ -41,6 +41,10 @@ extension VPhoneVirtualMachineAppDelegate {
         network: VPhoneUserspaceNetwork?,
         applyToGuest: Bool,
     ) {
+        // Switching from none can give the switch its first host link port.
+        if applyToGuest, let port = vm?.hypervisorBackend.hostLinkPort {
+            VPhoneHostLinkClient.shared.start(port: port)
+        }
         control.guestIPv4Setting = applyToGuest ? (plan.guestIPv4 ?? .dhcp) : plan.guestIPv4
         control.guestLocalHostName = plan.localHostName
         let staticNames = {
