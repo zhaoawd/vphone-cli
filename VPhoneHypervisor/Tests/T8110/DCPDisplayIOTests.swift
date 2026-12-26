@@ -205,6 +205,43 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
             try check(probe.access(ipa: other + 0x50024, write: nil) == nil)
         }
         try testDCPTableReads(board, revision, base, other)
+        try testDCPPIODMA(board, revision, base, other)
+    }
+}
+
+private func testDCPPIODMA(_ board: VPhoneD16Board, _ revision: VPhoneDCPPipe.Revision,
+                           _ base: UInt64, _ other: UInt64) throws {
+    var control = try VPhoneDCPPipe(board.devices["disp0"], revision: revision,
+                                    state: .canvas(board, .blank), tunableMode: .blocks)
+    try check(control.access(ipa: base + 0x400b4, write: nil) == nil)
+    try check(control.access(ipa: base + 0x40000, write: 0) == nil)
+    for (input, version): (VPhoneDCPPipe.PIODMA, UInt32) in [(.idle, 0), (.busy, 0), (.second, 0x10001), (.third, 0x50000)] {
+        var pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, .blank),
+                                     tunableMode: .blocks, pioDMA: input)
+        try check(pipe.access(ipa: base + 0x400b4, write: nil) == version)
+        try check(pipe.access(ipa: other + 0x400b4, write: nil) == nil)
+        try check(pipe.access(ipa: base + 0x400b4, write: version) == nil)
+        try check(pipe.access(ipa: base + 0x40000, write: nil) == 0)
+        try check(pipe.access(ipa: base + 0x40000, write: 1) == 1)
+        try check(pipe.access(ipa: base + 0x40000, write: 2) == nil)
+        try check(pipe.access(ipa: base + 0x40000, write: nil) == 1)
+        try check(pipe.access(ipa: base + 0x4000c, write: nil) == (input == .busy ? 0x8000_0000 : 0))
+        try check(pipe.access(ipa: base + 0x40004, write: nil) == 0)
+        try check(pipe.access(ipa: base + 0x40008, write: 0x1f) == 0x1f)
+        try check(pipe.access(ipa: base + 0x40054, write: 7) == 7)
+        for offset: UInt64 in [0x40004, 0x40008, 0x4000c, 0x40014, 0x40044, 0x40054, 0x400ec, 0x40110] {
+            try check(pipe.access(ipa: base + offset, write: 0) == nil)
+        }
+        for offset: UInt64 in [0x40024, 0x40040, 0x400f0, 0x4010c] {
+            try check(pipe.access(ipa: base + offset, write: nil) == nil)
+            try check(pipe.access(ipa: base + offset, write: 1) == nil)
+            try check(pipe.access(ipa: base + offset, write: 0) == 0)
+        }
+        try check(pipe.access(ipa: base + 0x40014, write: nil) == nil)
+        try check(pipe.access(ipa: base + 0x40026, write: 0) == nil)
+        for _ in pipe.log.count ..< 512 { try check(pipe.access(ipa: base + 0x40004, write: nil) == 0) }
+        try check(pipe.access(ipa: base + 0x40000, write: 0) == nil)
+        try check(pipe.pending?.reason == .logFull && pipe.pioControl == 1)
     }
 }
 

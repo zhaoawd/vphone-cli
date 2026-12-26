@@ -685,4 +685,28 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         done
         print "$probe recorded $reads table reads including $zeros explicit zeros, stopped at $target"
     done
+    for probe version in dcp-pio-busy 0 dcp-pio-idle 0 dcp-pio-second 0x10001 dcp-pio-third 0x50000; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation stop) == memoryRead && $(dcp_observation afk.phase) == requestingPower ]]
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == 128 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+        [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+        (( $(dcp_observation pipe.log.113.offset) == 0x400b4 && $(dcp_observation pipe.log.113.value) == version ))
+        [[ $(dcp_observation pipe.log.125.write) == true && $(dcp_observation pipe.log.125.value) == 1 ]]
+        if [[ $probe == dcp-pio-busy ]]; then
+            [[ $(dcp_observation accessIPA) == 0x23004000c && $(dcp_observation pipe.pending.reason) == logFull ]]
+            [[ $(dcp_observation pipe.log) == 512 && $(dcp_observation pipe.pioControl) == 1 ]]
+            (( $(dcp_observation pipe.log.126.value) == 0x80000000 && $(dcp_observation pipe.log.511.value) == 0x80000000 ))
+            print "$probe polled +0x4000c until the ordinary log reached its limit"
+            continue
+        fi
+        [[ $(dcp_observation accessIPA) == 0x23133c000 && $(dcp_observation pipe.log) == 150 ]]
+        [[ $(dcp_observation pipe.pioControl) == 0 && $(dcp_observation pipe.tunables.reads) == 9692 ]]
+        for idx offset value in 124 0x40008 31 128 0x40054 7 130 0x40000 0 132 0x40024 0 133 0x400f0 0 \
+                                146 0x40040 0 147 0x4010c 0; do
+            [[ $(dcp_observation pipe.log.$idx.window) == 0 && $(dcp_observation pipe.log.$idx.write) == true ]]
+            (( $(dcp_observation pipe.log.$idx.offset) == offset && $(dcp_observation pipe.log.$idx.value) == value ))
+        done
+        print "$probe cleared eight PIODMA base pairs and reached the ADS version read"
+    done
 fi

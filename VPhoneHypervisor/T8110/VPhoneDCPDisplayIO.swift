@@ -219,6 +219,18 @@ struct VPhoneDCPPipe: Encodable {
     }
     enum Revision: UInt32, Encodable { case a0 = 0xE0000, e4 = 0xE4000 }
     enum Readback: String, Encodable { case dimensions, idle, blank }
+    // One input per packet format selected by figure_hw_version. The
+    // busy control holds bit 31 of the first status register high.
+    enum PIODMA: String, Encodable {
+        case idle, busy, second, third
+        var version: UInt32 {
+            switch self {
+            case .idle, .busy: 0
+            case .second: 0x10001
+            case .third: 0x50000
+            }
+        }
+    }
     enum State { case revisionOnly, empty, canvas(VPhoneD16Board, Readback = .dimensions) }
     let revision: Revision
     let dimensions: UInt32?
@@ -226,12 +238,16 @@ struct VPhoneDCPPipe: Encodable {
     private var idle: Bool { readback == .idle || readback == .blank }
     let window: VPhoneD16Device.Window
     let secondary: VPhoneD16Device.Window?
+    let pioDMA: PIODMA?
+    private(set) var pioControl: UInt32 = 0
     private(set) var tunables: VPhoneDCPTunables?
     private(set) var log = [Access]()
     private(set) var pending: Pending?
 
     init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly,
-         tunableMode: VPhoneDCPTunables.Mode? = nil) throws {
+         tunableMode: VPhoneDCPTunables.Mode? = nil, pioDMA: PIODMA? = nil) throws {
+        guard pioDMA == nil || tunableMode == .blocks else { throw VPhoneT8110Error("Missing pipe blocks for PIODMA") }
+        self.pioDMA = pioDMA
         if let tunableMode { tunables = .init(mode: tunableMode) }
         switch state {
         case .revisionOnly:
@@ -277,6 +293,9 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= bank.base, ipa - bank.base <= bank.size - 4 else { return nil }
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
+        if bank.index == 0, let pioDMA, (0x40000 ... 0x4010C).contains(offset) {
+            return accessPIODMA(pioDMA, offset: offset, write: write)
+        }
         if let write {
             guard idle else { return nil }
             // Capture the DCP configuration without synthesizing events.
@@ -334,6 +353,33 @@ struct VPhoneDCPPipe: Encodable {
         default: return nil
         }
         return record(.init(window: bank.index, offset: offset, write: false, value: value))
+    }
+
+    // PIODMA initialization only. Observe the eight base register pairs
+    // being cleared without executing transfers or issuing interrupts.
+    private mutating func accessPIODMA(_ input: PIODMA, offset: UInt64, write: UInt32?) -> UInt32? {
+        let value: UInt32
+        if let write {
+            switch offset {
+            case 0x40000: guard write <= 1 else { return nil }
+            case 0x40008: guard write == 0x1F else { return nil }
+            case 0x40054: guard write == 7 else { return nil }
+            case 0x40010, 0x40018 ... 0x40040, 0x400F0 ... 0x4010C: guard write == 0 else { return nil }
+            default: return nil
+            }
+            value = write
+        } else {
+            switch offset {
+            case 0x400B4: value = input.version
+            case 0x40000: value = pioControl
+            case 0x4000C: value = input == .busy ? 1 << 31 : 0
+            case 0x40004, 0x40010, 0x40018 ... 0x40020: value = 0
+            default: return nil
+            }
+        }
+        guard record(.init(window: 0, offset: offset, write: write != nil, value: value)) != nil else { return nil }
+        if offset == 0x40000, let write { pioControl = write }
+        return value
     }
 
     private mutating func record(_ access: Access) -> UInt32? {
