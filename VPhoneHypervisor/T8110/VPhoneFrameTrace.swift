@@ -12,13 +12,14 @@ struct VPhoneFrameTrace: Codable {
     let contexts: UInt64
     let context: UInt16
     let target: VPhoneFrameSurface
-    let layers: [VPhoneRenderLayer]
+    var layers: [VPhoneRenderLayer]
     let displayBank: Int
     let displayTTBR: UInt32
     var displayAddress: UInt64
     var dispatches: [VPhoneAGXDispatch]?
     var commandStream: VPhoneG14CDM?
     var submission: VPhoneG14Submission?
+    var geometry: [VPhoneG14VDM]?
 }
 
 /// Prepare and publish on the vCPU owner. Only a VPhoneRenderInput needs
@@ -55,6 +56,20 @@ final class VPhoneFrameMemory {
         for layer in trace.layers {
             budget -= try layer.source.byteCount()
             guard budget >= 0 else { throw VPhoneT8110Error("Frame inputs exceed the replay budget") }
+        }
+        var privateLayers = Set<Int>()
+        for stream in trace.geometry ?? [] {
+            guard trace.layers.indices.contains(stream.layer), privateLayers.insert(stream.layer).inserted,
+                  trace.layers[stream.layer].operation == .copy else {
+                throw VPhoneT8110Error("Unknown, duplicate or transformed VDM layer")
+            }
+            let source = trace.layers[stream.layer].source
+            let span = source.address ..< source.address + UInt64(try source.byteCount())
+            let others = trace.layers.indices.filter { $0 != stream.layer }.map { trace.layers[$0].source }
+            for other in others + [trace.target] {
+                let range = other.address ..< other.address + UInt64(try other.byteCount())
+                guard !span.overlaps(range) else { throw VPhoneT8110Error("Private VDM layer aliases another surface") }
+            }
         }
         self.trace = trace
         computeReady = trace.submission == nil && trace.commandStream == nil && (trace.dispatches?.isEmpty ?? true)
@@ -125,13 +140,31 @@ final class VPhoneFrameMemory {
         guard computeReady else { throw VPhoneT8110Error("Pending or failed compute dispatches") }
         let count = try trace.target.byteCount()
         let scanout = try display.mapping(at: trace.displayAddress, count: count)
-        let captures = try trace.layers.map {
-            try gpu.capture(at: $0.source.address, count: $0.source.byteCount())
+        var geometry = [Int: VPhoneAGXMesh]()
+        let commands = VPhoneAGXCommandMemory(gpu)
+        var work = 16 << 20
+        for stream in trace.geometry ?? [] {
+            let source = trace.layers[stream.layer].source
+            let mesh = try stream.decode(target: source, read: commands.read)
+            work -= source.width * source.height * (mesh.vertices.count / 3)
+            guard work >= 0 else { throw VPhoneT8110Error("Frame raster budget exceeded") }
+            geometry[stream.layer] = mesh
+        }
+        var mappings = [scanout] + commands.mappings
+        var pixels = [Data]()
+        for (index, layer) in trace.layers.enumerated() {
+            if let mesh = geometry[index] {
+                pixels.append(mesh.reference())
+            } else {
+                let capture = try gpu.capture(at: layer.source.address, count: layer.source.byteCount())
+                mappings.append(capture.mapping)
+                pixels.append(capture.data)
+            }
         }
         let destination = try gpu.destination(at: trace.target.address, count: count,
-                                              protecting: [scanout] + captures.map(\.mapping))
+                                              protecting: mappings)
         guard destination.ranges == scanout.ranges else { throw VPhoneT8110Error("Mismatched scanout backing pages") }
-        let input = try VPhoneRenderInput(target: trace.target, layers: trace.layers, pixels: captures.map(\.data))
+        let input = try VPhoneRenderInput(target: trace.target, layers: trace.layers, pixels: pixels, geometry: geometry)
         return Submission(input: input, destination: destination, scanout: scanout, owner: ram)
     }
 

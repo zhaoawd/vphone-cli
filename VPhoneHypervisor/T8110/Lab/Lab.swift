@@ -17,7 +17,7 @@ struct T8110Lab {
             }
             let counts = ["inspect": 3, "verify": 3, "smoke": 3, "rtkit": 3, "sample": 4, "shader-sample": 5,
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
-                          "reference": 5, "replay": 5]
+                          "geometry-sample": 6, "reference": 5, "replay": 5]
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|smoke|rtkit <firmware directory>
@@ -26,6 +26,7 @@ struct T8110Lab {
                        vphone-t8110-lab sample <firmware directory> <trace.json>
                        vphone-t8110-lab shader-sample|cdm-sample|submission-sample <firmware directory> <G14P compute.gpulib> <trace.json>
                        vphone-t8110-lab cdm|submission|submit <firmware directory> <trace.json>
+                       vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json>
                        vphone-t8110-lab reference|replay <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -51,6 +52,12 @@ struct T8110Lab {
                 try report(VPhoneD16Diagnostic.run(board, frame: memory) { code, input, threads in
                     (try VPhoneAGXComputeProgram(code: code).evaluate(input, threads: threads), false)
                 })
+            case "geometry-sample":
+                let trace: VPhoneFrameTrace = try readCapture(arguments[3])
+                let archive = try VPhoneMetalArchive(readBytes(arguments[4], limit: VPhoneDeviceRAM.transferLimit))
+                let updated = try trace.withGeometry(VPhoneAGXRenderProgram(archive))
+                _ = try VPhoneFrameMemory(updated, board: board)
+                try save(updated, path: arguments[5])
             case "sample", "shader-sample", "cdm-sample", "submission-sample":
                 var shader: Data?
                 if arguments[1] != "sample" {
@@ -62,9 +69,7 @@ struct T8110Lab {
                 let queued = arguments[1] == "submission-sample"
                 var trace = try VPhoneFrameTrace.diagnostic(board, shader: shader, useCDM: queued || arguments[1] == "cdm-sample")
                 if queued { trace = try trace.withFirmwareQueue() }
-                let data = try JSONEncoder().encode(trace)
-                try data.write(to: URL(fileURLWithPath: arguments[arguments.count - 1]), options: .withoutOverwriting)
-                try report(["sampleBytes": data.count])
+                try save(trace, path: arguments[arguments.count - 1])
             case "verify": try report(VPhoneD16Firmware.inventory(directory))
             case "rtkit":
                 let bus = try VPhoneD16Bus(board: board)
@@ -81,6 +86,12 @@ struct T8110Lab {
 
     static func readCapture<T: Decodable>(_ path: String) throws -> T {
         try JSONDecoder().decode(T.self, from: readBytes(path, limit: 96 << 20))
+    }
+
+    static func save(_ trace: VPhoneFrameTrace, path: String) throws {
+        let data = try JSONEncoder().encode(trace)
+        try data.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        try report(["sampleBytes": data.count])
     }
 
     static func readBytes(_ path: String, limit: Int) throws -> Data {

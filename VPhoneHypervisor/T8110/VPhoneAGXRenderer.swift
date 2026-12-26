@@ -8,6 +8,7 @@ final class VPhoneAGXRenderer {
         let bytes: Data
         let draws: Int
         let computePasses: Int
+        let privateDraws, pipelineHits: Int
         let gpuSeconds: Double
     }
 
@@ -16,6 +17,7 @@ final class VPhoneAGXRenderer {
     let output = VPhoneMetalOutput()
     private let pipeline: MTLRenderPipelineState
     private let swap: MTLComputePipelineState
+    private lazy var geometry = VPhoneAGXDrawEngine(self)
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
@@ -39,7 +41,8 @@ final class VPhoneAGXRenderer {
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
-    func texture(_ layout: VPhoneFrameSurface, usage: MTLTextureUsage, storage: MTLStorageMode = .shared) throws -> MTLTexture {
+    static func texture(_ layout: VPhoneFrameSurface, on device: MTLDevice,
+                        usage: MTLTextureUsage, storage: MTLStorageMode = .shared) throws -> MTLTexture {
         guard layout.isBGRA else { throw VPhoneT8110Error("Expected a BGRA8 texture") }
         _ = try layout.byteCount()
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: layout.width,
@@ -52,7 +55,7 @@ final class VPhoneAGXRenderer {
 
     func upload(_ image: VPhoneFrameSurface, _ data: Data) throws -> MTLTexture {
         guard image.isBGRA, try image.byteCount() == data.count else { throw VPhoneT8110Error("Invalid upload size") }
-        let result = try texture(image, usage: .shaderRead)
+        let result = try Self.texture(image, on: device, usage: .shaderRead)
         let region = MTLRegionMake2D(0, 0, image.width, image.height)
         data.withUnsafeBytes { result.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: image.stride) }
         return result
@@ -62,15 +65,22 @@ final class VPhoneAGXRenderer {
         let layout = input.target
         guard let command = queue.makeCommandBuffer() else { throw VPhoneT8110Error("No command buffer") }
         command.label = "AGX normalized frame"
-        let target = try texture(layout, usage: [.renderTarget, .shaderRead])
+        let target = try Self.texture(layout, on: device, usage: [.renderTarget, .shaderRead])
         var sources: [MTLTexture] = []
-        var passes = 0, draws = 0
-        for (layer, bytes) in zip(input.layers, input.pixels) {
+        var passes = 0, draws = 0, hits = 0
+        for (i, layer) in input.layers.enumerated() {
+            if let mesh = input.geometry[i] {
+                let texture = try Self.texture(mesh.target, on: device, usage: [.renderTarget, .shaderRead], storage: .private)
+                if try geometry.encode(mesh, to: texture, command: command) { hits += 1 }
+                sources.append(texture)
+                continue
+            }
+            let bytes = input.pixels[i]
             let source = try upload(layer.source, bytes)
             switch layer.operation {
             case .copy: sources.append(source)
             case .swapRedBlue:
-                let result = try texture(layer.source, usage: [.shaderRead, .shaderWrite], storage: .private)
+                let result = try Self.texture(layer.source, on: device, usage: [.shaderRead, .shaderWrite], storage: .private)
                 guard let encoder = command.makeComputeCommandEncoder() else { throw VPhoneT8110Error("No compute encoder") }
                 encoder.setComputePipelineState(swap)
                 encoder.setTexture(source, index: 0)
@@ -112,7 +122,8 @@ final class VPhoneAGXRenderer {
         var bytes = try Data(count: layout.byteCount())
         let region = MTLRegionMake2D(0, 0, layout.width, layout.height)
         bytes.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: layout.stride, from: region, mipmapLevel: 0) }
-        return Frame(bytes: bytes, draws: draws, computePasses: passes, gpuSeconds: command.gpuEndTime - command.gpuStartTime)
+        return Frame(bytes: bytes, draws: draws, computePasses: passes, privateDraws: input.geometry.count,
+                     pipelineHits: hits, gpuSeconds: command.gpuEndTime - command.gpuStartTime)
     }
 
     private static let source = """

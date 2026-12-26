@@ -8,43 +8,50 @@ final class VPhoneAGXDrawEngine {
         let program: VPhoneAGXRenderProgram
         let pipeline: MTLRenderPipelineState
     }
-    private let renderer: VPhoneAGXRenderer
+    private let device: MTLDevice
+    private let queue: MTLCommandQueue
     private var entries: [Entry] = []
 
-    init(_ renderer: VPhoneAGXRenderer) { self.renderer = renderer }
+    init(_ renderer: VPhoneAGXRenderer) {
+        device = renderer.device
+        queue = renderer.queue
+    }
 
-    func draw(_ mesh: VPhoneAGXMesh) throws -> (bytes: Data, cacheHit: Bool) {
-        let program = mesh.program
+    private func lookup(_ program: VPhoneAGXRenderProgram) throws -> (MTLRenderPipelineState, Bool) {
         let entry: Entry
         let hit: Bool
         if let i = entries.firstIndex(where: { $0.program == program }) {
             entry = entries.remove(at: i)
             hit = true
         } else {
-            let library = try renderer.device.makeLibrary(source: program.msl(), options: nil)
+            let library = try device.makeLibrary(source: program.msl(), options: nil)
             let descriptor = MTLRenderPipelineDescriptor()
             descriptor.vertexFunction = library.makeFunction(name: "translated_vs")
             descriptor.fragmentFunction = library.makeFunction(name: "translated_fs")
             descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-            let pipeline = try renderer.device.makeRenderPipelineState(descriptor: descriptor)
+            let pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
             entry = Entry(program: program, pipeline: pipeline)
             if entries.count == 64 { entries.removeFirst() }
             hit = false
         }
         entries.append(entry)
-        return (try render(mesh, pipeline: entry.pipeline), hit)
+        return (entry.pipeline, hit)
     }
 
-    func render(_ mesh: VPhoneAGXMesh, pipeline: MTLRenderPipelineState) throws -> Data {
-        let target = mesh.target
-        let texture = try renderer.texture(target, usage: .renderTarget)
+    func encode(_ mesh: VPhoneAGXMesh, to texture: MTLTexture, command: MTLCommandBuffer) throws -> Bool {
+        let (pipeline, hit) = try lookup(mesh.program)
+        try encode(mesh, pipeline: pipeline, to: texture, command: command)
+        return hit
+    }
+
+    private func encode(_ mesh: VPhoneAGXMesh, pipeline: MTLRenderPipelineState,
+                        to texture: MTLTexture, command: MTLCommandBuffer) throws {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].storeAction = .store
         pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
-        guard let command = renderer.queue.makeCommandBuffer(),
-              let encoder = command.makeRenderCommandEncoder(descriptor: pass)
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass)
         else { throw VPhoneT8110Error("Unable to encode translated geometry") }
         encoder.setRenderPipelineState(pipeline)
         mesh.vertices.withUnsafeBytes {
@@ -52,6 +59,18 @@ final class VPhoneAGXDrawEngine {
         }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mesh.vertices.count)
         encoder.endEncoding()
+    }
+
+    func draw(_ mesh: VPhoneAGXMesh) throws -> (bytes: Data, cacheHit: Bool) {
+        let (pipeline, hit) = try lookup(mesh.program)
+        return (try render(mesh, pipeline: pipeline), hit)
+    }
+
+    func render(_ mesh: VPhoneAGXMesh, pipeline: MTLRenderPipelineState) throws -> Data {
+        let target = mesh.target
+        let texture = try VPhoneAGXRenderer.texture(target, on: device, usage: .renderTarget)
+        guard let command = queue.makeCommandBuffer() else { throw VPhoneT8110Error("No geometry command buffer") }
+        try encode(mesh, pipeline: pipeline, to: texture, command: command)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {

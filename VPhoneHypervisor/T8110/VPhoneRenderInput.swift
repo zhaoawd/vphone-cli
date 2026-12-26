@@ -2,7 +2,7 @@ import Foundation
 
 /// Linear, premultiplied surfaces. This describes a host replay
 /// operation, independent of the layout of an Apple work command.
-struct VPhoneFrameSurface: Codable {
+struct VPhoneFrameSurface: Codable, Equatable {
     enum Format: String, Codable {
         case bgra8, rgba32Float
     }
@@ -63,8 +63,10 @@ struct VPhoneRenderInput {
     let target: VPhoneFrameSurface
     let layers: [VPhoneRenderLayer]
     let pixels: [Data]
+    let geometry: [Int: VPhoneAGXMesh]
 
-    init(target: VPhoneFrameSurface, layers: [VPhoneRenderLayer], pixels: [Data]) throws {
+    init(target: VPhoneFrameSurface, layers: [VPhoneRenderLayer], pixels: [Data],
+         geometry: [Int: VPhoneAGXMesh] = [:]) throws {
         _ = try target.byteCount()
         guard target.isBGRA, (1 ... 32).contains(layers.count), layers.count == pixels.count else {
             throw VPhoneT8110Error("Invalid render layer count")
@@ -84,6 +86,11 @@ struct VPhoneRenderInput {
             buffers.append(bytes)
         }
         self.target = target
+        for (index, mesh) in geometry {
+            guard layers.indices.contains(index), layers[index].source == mesh.target,
+                  layers[index].operation == .copy else { throw VPhoneT8110Error("Invalid VDM layer binding") }
+        }
+        self.geometry = geometry
         self.layers = normalized
         self.pixels = buffers
     }

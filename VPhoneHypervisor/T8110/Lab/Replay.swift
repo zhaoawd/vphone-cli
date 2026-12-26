@@ -35,6 +35,7 @@ extension T8110Lab {
         let device: String
         let width, height, stride, pages: Int
         let computePasses, draws: Int
+        let privateDraws, pipelineHits: Int
         let translatedCompute: [VPhoneAGXDispatch.Report]
         let completion: VPhoneG14Completion.Report?
         let maxReferenceError, maxExportError: Int
@@ -70,7 +71,8 @@ extension T8110Lab {
         try savePNG(exported, layout, to: png)
         return ReplayReport(guest: guest, origin: trace.origin, device: renderer.device.name, width: layout.width,
                             height: layout.height, stride: IOSurfaceGetBytesPerRow(surface), pages: work.destination.ranges.count,
-                            computePasses: frame.computePasses, draws: frame.draws, translatedCompute: translated,
+                            computePasses: frame.computePasses, draws: frame.draws,
+                            privateDraws: frame.privateDraws, pipelineHits: frame.pipelineHits, translatedCompute: translated,
                             completion: memory.completion, maxReferenceError: referenceError,
                             maxExportError: exportError, gpuMilliseconds: frame.gpuSeconds * 1000)
     }

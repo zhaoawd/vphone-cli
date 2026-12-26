@@ -89,6 +89,14 @@ func testAGXRenderMetal(_ archives: [String]) throws {
             try check(translated.cacheHit == (i > 0))
             try check(original == reference, "Scalar mismatch for \(name) shape \(i)")
             try check(translated.bytes == original, "Translation mismatch for \(name) shape \(i)")
+            let layer = VPhoneRenderLayer(source: target, x: 0, y: 0, width: 256, height: 192, opacity: 255, operation: .copy)
+            // Deliberately wrong CPU pixels. Private textures must not be replaced by an upload.
+            let input = try VPhoneRenderInput(target: target, layers: [layer], pixels: [Data(count: reference.count)],
+                                              geometry: [0: mesh])
+            let rendered = try renderer.render(input)
+            let cpu = try VPhoneRenderInput(target: target, layers: [layer], pixels: [reference])
+            try check(rendered.bytes == cpu.reference())
+            try check(rendered.privateDraws == 1 && rendered.pipelineHits == (i == 0 ? 0 : 1))
         }
         print("\(name): original and translated Metal matched CPU for \(shapes.count) shapes")
     }
