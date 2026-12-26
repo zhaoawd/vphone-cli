@@ -25,6 +25,17 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var readCursor: Int?
     private(set) var hpd: HPD?
 
+    struct Progress: Encodable {
+        let tx, rx: Ring.Cursors
+    }
+
+    // Sample both rings with the vCPU stopped. A consumed TX entry
+    // alone does not establish that DCP replied to the command.
+    func progress(in bytes: UnsafeRawBufferPointer) -> Progress? {
+        guard let tx = tx?.cursors(in: bytes), let rx = rx?.cursors(in: bytes) else { return nil }
+        return .init(tx: tx, rx: rx)
+    }
+
     // Keep the request's tag for the ring descriptors. The GETBUF_ACK
     // carries only the address of the allocation reserved by this run.
     mutating func negotiate(_ message: VPhoneASCMailbox.Message, _ memory: VPhoneDCPServiceMemory,
@@ -190,9 +201,22 @@ struct VPhoneDCPAFK: Encodable {
             Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: index, as: UInt32.self)))
         }
 
+        struct Cursors: Encodable {
+            let reader, writer: Int
+        }
+
+        func cursors(in bytes: UnsafeRawBufferPointer) -> Cursors? {
+            guard bytes.count == VPhoneDCPAFK.bufferSize, Self.read(bytes, offset) == capacity else { return nil }
+            let reader = Self.read(bytes, offset + blockSize)
+            let writer = Self.read(bytes, offset + 2 * blockSize)
+            guard reader < capacity, writer < capacity, reader.isMultiple(of: blockSize),
+                  writer.isMultiple(of: blockSize) else { return nil }
+            return .init(reader: reader, writer: writer)
+        }
+
         func empty(in bytes: UnsafeRawBufferPointer, cursor: Int = 0) -> Bool {
-            bytes.count == VPhoneDCPAFK.bufferSize && Self.read(bytes, offset) == capacity &&
-                Self.read(bytes, offset + blockSize) == cursor && Self.read(bytes, offset + 2 * blockSize) == cursor
+            guard let pair = cursors(in: bytes) else { return false }
+            return pair.reader == cursor && pair.writer == cursor
         }
 
         fileprivate func publishFirst(_ entry: Data, in bytes: UnsafeMutableRawBufferPointer) -> Bool {
@@ -212,11 +236,8 @@ struct VPhoneDCPAFK: Encodable {
         // The first service record is contiguous. A wrapped record
         // stays pending until this transport supports its framing.
         func peek(_ bytes: UnsafeRawBufferPointer, cursor: Int) -> Packet? {
-            guard bytes.count == VPhoneDCPAFK.bufferSize, Self.read(bytes, offset) == capacity else { return nil }
-            let reader = Self.read(bytes, offset + blockSize)
-            let writer = Self.read(bytes, offset + 2 * blockSize)
-            guard reader == cursor, reader < writer, writer < capacity,
-                  reader.isMultiple(of: blockSize), writer.isMultiple(of: blockSize) else { return nil }
+            guard let pair = cursors(in: bytes), pair.reader == cursor, pair.reader < pair.writer else { return nil }
+            let reader = pair.reader, writer = pair.writer
             let start = dataOffset + reader
             let size = Self.read(bytes, start + 4)
             guard Self.read(bytes, start) == 0x2050_4F49, size <= writer - reader - 16 else { return nil }

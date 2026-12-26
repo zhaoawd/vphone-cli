@@ -20,7 +20,8 @@ enum VPhoneASCEntry {
         case afkPanel = "afk-panel", panelPMGR = "panel-pmgr"
         case pipeA0 = "pipe-a0", pipeE4 = "pipe-e4", pipeEmpty = "pipe-empty"
         case pipeCanvas = "pipe-canvas", pipeIdle = "pipe-idle", pipeBlank = "pipe-blank"
-        case pipeTunables = "pipe-tunables"
+        case pipeTunables = "pipe-tunables", pipeReadback = "pipe-readback", pipeZero = "pipe-zero"
+        case pipeSnapshot = "pipe-snapshot"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -32,7 +33,8 @@ enum VPhoneASCEntry {
                                   .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO,
                                   .bootWake, .systemWake, .iomfbWake, .smcInit,
                                   .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel, .panelPMGR,
-                                  .pipeA0, .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle, .pipeBlank, .pipeTunables]
+                                  .pipeA0, .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle, .pipeBlank, .pipeTunables,
+                                  .pipeReadback, .pipeZero, .pipeSnapshot]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -62,11 +64,20 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var tunableMode: VPhoneDCPTunables.Mode? {
+            switch self {
+            case .pipeTunables: .trace
+            case .pipeReadback: .lastWrite
+            case .pipeZero: .zero
+            case .pipeSnapshot: .snapshot
+            default: nil
+            }
+        }
         var pipeRevision: VPhoneDCPPipe.Revision? {
             switch self {
             case .pipeA0: .a0
-            case .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle, .pipeBlank, .pipeTunables: .e4
-            default: nil
+            case .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle, .pipeBlank: .e4
+            default: tunableMode == nil ? nil : .e4
             }
         }
         var displayPower: Bool { self == .panelPMGR || pipeRevision != nil }
@@ -148,11 +159,11 @@ enum VPhoneASCEntry {
             case .pipeEmpty: .empty
             case .pipeCanvas: .canvas(board)
             case .pipeIdle: .canvas(board, .idle)
-            case .pipeBlank, .pipeTunables: .canvas(board, .blank)
-            default: .revisionOnly
+            case .pipeBlank: .canvas(board, .blank)
+            default: mode.tunableMode == nil ? .revisionOnly : .canvas(board, .blank)
             }
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state,
-                                             observeTunables: mode == .pipeTunables)
+                                             tunableMode: mode.tunableMode)
         }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
         let service = try mode.usesBuffers ?

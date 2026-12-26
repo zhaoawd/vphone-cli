@@ -59,6 +59,7 @@ enum VPhoneFirmwareEntry {
         let smc: VPhoneDCPSMC?
         let pendingIO: VPhoneASCIOP.Pending?
         let afk: VPhoneDCPAFK?
+        let afkProgress: VPhoneDCPAFK.Progress?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
         let displayBank: VPhoneDCPDisplayBank?
         let displayPMGR: VPhoneDCPPMGR?
@@ -608,7 +609,9 @@ enum VPhoneFirmwareEntry {
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush,
                                contextPointer: tuning?.contextPointer, io: io?.log, smc: smc,
-                               pendingIO: pendingIO, afk: fifo?.afk, displayIO: display?.log,
+                               pendingIO: pendingIO, afk: fifo?.afk,
+                               afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
+                               displayIO: display?.log,
                                displayBank: display?.bank, displayPMGR: display?.pmgr, pipe: display?.pipe, panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,

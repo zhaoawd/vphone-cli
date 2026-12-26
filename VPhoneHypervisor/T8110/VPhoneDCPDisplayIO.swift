@@ -65,6 +65,32 @@ struct VPhoneDCPDisplayBank: Encodable {
 /// Consecutive 32-bit stores from the target 1 tunable sequence. Keep the
 /// position relative to the ordinary pipe log, including intervening reads.
 struct VPhoneDCPTunables: Encodable {
+    enum Mode: String, Encodable { case trace, lastWrite, zero, snapshot }
+    private enum CodingKeys: CodingKey { case mode, window, writes, runs }
+    let mode: Mode
+    private var stored = [UInt64: UInt32]()
+
+    init(mode: Mode) { self.mode = mode }
+
+    // The D16AP routine copies 57 words and then reads the size pair.
+    // Only +0x46094 has no preceding write. Its zero input is a separate
+    // experiment, independent of the +0x46044 readback controls.
+    private static func snapshotField(_ offset: UInt64) -> Bool {
+        switch offset {
+        case 0x46040 ... 0x46044, 0x46088, 0x460E0 ... 0x460E4, 0x46124, 0x4615C, 0x461C4 ... 0x461CC,
+             0x461D4, 0x461DC ... 0x461F0, 0x46258 ... 0x46260, 0x462AC ... 0x462F8, 0x46318 ... 0x4631C,
+             0x46338 ... 0x46350, 0x46358, 0x46360 ... 0x4636C, 0x46378 ... 0x46380: true
+        default: false
+        }
+    }
+
+    func read(_ offset: UInt64) -> UInt32? {
+        guard mode != .trace, let first = stored[0x46044] else { return nil }
+        if offset == 0x46044 { return mode == .zero ? 0 : first }
+        guard mode == .snapshot else { return nil }
+        return offset == 0x46094 ? 0 : stored[offset]
+    }
+
     struct Run: Encodable {
         let logIndex: Int
         let start: UInt64
@@ -111,6 +137,7 @@ struct VPhoneDCPTunables: Encodable {
             guard runs.count < 128 else { return false }
             runs.append(.init(logIndex: logIndex, start: offset, firstValue: value, end: offset, lastValue: value))
         }
+        if mode != .trace && Self.snapshotField(offset) { stored[offset] = value }
         writes += 1
         return true
     }
@@ -147,8 +174,8 @@ struct VPhoneDCPPipe: Encodable {
     private(set) var pending: Pending?
 
     init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly,
-         observeTunables: Bool = false) throws {
-        if observeTunables { tunables = .init() }
+         tunableMode: VPhoneDCPTunables.Mode? = nil) throws {
+        if let tunableMode { tunables = .init(mode: tunableMode) }
         switch state {
         case .revisionOnly:
             dimensions = nil
@@ -174,7 +201,7 @@ struct VPhoneDCPPipe: Encodable {
         else { throw VPhoneT8110Error("Missing display pipe window") }
         self.window = window
         self.revision = revision
-        guard !observeTunables || readback == .blank else { throw VPhoneT8110Error("Missing pipe state for tunables") }
+        guard tunableMode == nil || readback == .blank else { throw VPhoneT8110Error("Missing pipe state for tunables") }
         if readback == .blank {
             guard let second = device.windows.dropFirst().first, second.index == 1,
                   second.base >= window.base + window.size, second.base.isMultiple(of: 0x4000),
@@ -215,6 +242,9 @@ struct VPhoneDCPPipe: Encodable {
             default: return nil
             }
             return record(.init(window: bank.index, offset: offset, write: true, value: write))
+        }
+        if bank.index == 1, let value = tunables?.read(offset) {
+            return record(.init(window: 1, offset: offset, write: false, value: value))
         }
         if bank.index == 1 && offset != 0x48050 && offset != 0x4880C { return nil }
         let value: UInt32

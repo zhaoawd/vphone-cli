@@ -636,4 +636,27 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation syslog.records.41.message) == "IOMFB: Writing tunables with target 1" ]]
     [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
     print "dcp-pipe-tunables recorded 13727 writes in 93 runs before the window 1 +0x46044 read"
+    for probe value in dcp-pipe-readback 0x1100210 dcp-pipe-zero 0; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x230846094 ]]
+        [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation pipe.log) == 49 ]]
+        [[ $(dcp_observation pipe.tunables.writes) == 13727 && $(dcp_observation pipe.pending.reason) == unsupported ]]
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation pipe.log.48.window) == 1 && $(dcp_observation pipe.log.48.write) == false ]]
+        (( $(dcp_observation pipe.log.48.offset) == 0x46044 && $(dcp_observation pipe.log.48.value) == value ))
+        print "$probe saved the first field, then requested window 1 +0x46094"
+    done
+    result=$("$lab" dcp-pipe-snapshot "$inputs")
+    [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x230850024 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation pipe.log) == 106 ]]
+    [[ $(dcp_observation afkProgress.tx.reader) == 128 && $(dcp_observation afkProgress.tx.writer) == 128 ]]
+    [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+    [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+    [[ $(dcp_observation pipe.pending.window) == 1 && $(dcp_observation pipe.pending.reason) == unsupported ]]
+    for idx offset value in 48 0x46044 0x1100210 49 0x46094 0 50 0x46088 0x63a0 104 0x4636c 0 105 0x46040 0x4380924; do
+        [[ $(dcp_observation pipe.log.$idx.window) == 1 && $(dcp_observation pipe.log.$idx.write) == false ]]
+        (( $(dcp_observation pipe.log.$idx.offset) == offset && $(dcp_observation pipe.log.$idx.value) == value ))
+    done
+    print "dcp-pipe-snapshot read 57 fields and the stored size, with the power command still pending"
 fi

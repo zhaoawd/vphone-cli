@@ -228,6 +228,17 @@ private func testAFKHPD(_ boot: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMe
     setPower.putLE(UInt32(17), at: tx + 64)
     setPower[tx + 76] = 1
     try check(powered == setPower && panel.afk?.phase == .requestingPower)
+    try powered.withUnsafeBytes {
+        let progress = panel.afk?.progress(in: $0)
+        try check(progress?.tx.reader == 0 && progress?.tx.writer == 128)
+        try check(progress?.rx.reader == 192 && progress?.rx.writer == 192)
+    }
+    for (index, value): (Int, UInt32) in [(0, 64), (64, 2), (128, 16192), (rx + 64, 193), (rx + 128, .max)] {
+        var malformed = powered
+        malformed.putLE(value, at: index)
+        try malformed.withUnsafeBytes { try check(panel.afk?.progress(in: $0) == nil) }
+    }
+    try powered.dropLast().withUnsafeBytes { try check(panel.afk?.progress(in: $0) == nil) }
     try check(panel.transfer(read)?.0 == 0x00A2_0000_0000_0000 && panel.receivedByIOP.last?.endpoint == 35)
     try powered.withUnsafeMutableBytes { try check(try !panel.sendAFK(.panelOn, in: $0)) }
     try powered.withUnsafeMutableBytes { try check(try !panel.sendAFK(.hpd, in: $0)) }

@@ -135,9 +135,9 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         try check(blank.access(ipa: other + 0x48050, write: 1) == nil && blank.pending?.store == 1)
         try check(blank.access(ipa: field, write: nil) == 0 && blank.pending == nil)
         try check(blank.access(ipa: other + 0x40000, write: 0) == nil)
-        try rejects { _ = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, observeTunables: true) }
+        try rejects { _ = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, tunableMode: .trace) }
         var capture = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, .blank),
-                                       observeTunables: true)
+                                       tunableMode: .trace)
         try check(capture.access(ipa: other + 0x40000, write: 0) == 0)
         try check(capture.access(ipa: other + 0x40000, write: nil) == nil)
         try check(capture.access(ipa: base + 0x40000, write: 0) == nil)
@@ -174,7 +174,7 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         for _ in 1 ..< 512 { try check(capture.access(ipa: field, write: nil) == 0) }
         try check(capture.access(ipa: field, write: nil) == nil && capture.pending?.reason == .logFull)
         var tables = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, .blank),
-                                      observeTunables: true)
+                                      tunableMode: .trace)
         for _ in 0 ..< 4 {
             for offset in stride(from: UInt64(0xa0200), through: 0xa41fc, by: 4) {
                 try check(tables.access(ipa: other + offset, write: 0) == 0)
@@ -183,5 +183,24 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         try check(tables.access(ipa: other + 0xa0200, write: 1) == nil)
         try check(tables.pending?.reason == .tunablesFull && tables.tunables?.writes == 16384)
         try check(tables.tunables?.runs.count == 4 && tables.tunables?.runs.last?.lastValue == 0)
+        for mode: VPhoneDCPTunables.Mode in [.trace, .lastWrite, .zero, .snapshot] {
+            var probe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision,
+                                         state: .canvas(board, .blank), tunableMode: mode)
+            try check(probe.access(ipa: other + 0x46044, write: nil) == nil)
+            try check(probe.access(ipa: other + 0x46094, write: nil) == nil)
+            try check(probe.access(ipa: base + 0x46044, write: 1) == nil)
+            try check(probe.access(ipa: other + 0x46046, write: 1) == nil)
+            try check(probe.access(ipa: other + 0x46044, write: 7) == 7)
+            try check(probe.access(ipa: other + 0x46044, write: 0xAA55) == 0xAA55)
+            try check(probe.access(ipa: other + 0x46044, write: nil) == (mode == .trace ? nil : mode == .zero ? 0 : 0xAA55))
+            try check(probe.access(ipa: base + 0x46044, write: nil) == nil)
+            try check(probe.access(ipa: other + 0x46094, write: nil) == (mode == .snapshot ? 0 : nil))
+            try check(probe.access(ipa: other + 0x46094, write: 0) == nil)
+            try check(probe.access(ipa: other + 0x46090, write: nil) == nil)
+            try check(probe.access(ipa: other + 0x46088, write: nil) == nil)
+            try check(probe.access(ipa: other + 0x46088, write: 9) == 9)
+            try check(probe.access(ipa: other + 0x46088, write: nil) == (mode == .snapshot ? 9 : nil))
+            try check(probe.tunables?.writes == 3)
+        }
     }
 }
