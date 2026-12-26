@@ -21,7 +21,7 @@ enum VPhoneASCEntry {
         case pipeA0 = "pipe-a0", pipeE4 = "pipe-e4", pipeEmpty = "pipe-empty"
         case pipeCanvas = "pipe-canvas", pipeIdle = "pipe-idle", pipeBlank = "pipe-blank"
         case pipeTunables = "pipe-tunables", pipeReadback = "pipe-readback", pipeZero = "pipe-zero"
-        case pipeSnapshot = "pipe-snapshot"
+        case pipeSnapshot = "pipe-snapshot", pipeTables = "pipe-tables", pipeBlocks = "pipe-blocks"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -34,7 +34,7 @@ enum VPhoneASCEntry {
                                   .bootWake, .systemWake, .iomfbWake, .smcInit,
                                   .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel, .panelPMGR,
                                   .pipeA0, .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle, .pipeBlank, .pipeTunables,
-                                  .pipeReadback, .pipeZero, .pipeSnapshot]
+                                  .pipeReadback, .pipeZero, .pipeSnapshot, .pipeTables, .pipeBlocks]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -70,6 +70,8 @@ enum VPhoneASCEntry {
             case .pipeReadback: .lastWrite
             case .pipeZero: .zero
             case .pipeSnapshot: .snapshot
+            case .pipeTables: .tables
+            case .pipeBlocks: .blocks
             default: nil
             }
         }

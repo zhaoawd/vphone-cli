@@ -62,11 +62,11 @@ struct VPhoneDCPDisplayBank: Encodable {
     }
 }
 
-/// Consecutive 32-bit stores from the target 1 tunable sequence. Keep the
-/// position relative to the ordinary pipe log, including intervening reads.
+/// Window 1 target 1 stores and the subsequent readback. Large tables
+/// have independent bounds so they cannot displace ordinary pipe events.
 struct VPhoneDCPTunables: Encodable {
-    enum Mode: String, Encodable { case trace, lastWrite, zero, snapshot }
-    private enum CodingKeys: CodingKey { case mode, window, writes, runs }
+    enum Mode: String, Encodable { case trace, lastWrite, zero, snapshot, tables, blocks }
+    private enum CodingKeys: CodingKey { case mode, window, writes, runs, reads, readRuns, zeroInputs }
     let mode: Mode
     private var stored = [UInt64: UInt32]()
 
@@ -87,12 +87,48 @@ struct VPhoneDCPTunables: Encodable {
     func read(_ offset: UInt64) -> UInt32? {
         guard mode != .trace, let first = stored[0x46044] else { return nil }
         if offset == 0x46044 { return mode == .zero ? 0 : first }
-        guard mode == .snapshot else { return nil }
+        guard mode == .snapshot || mode == .tables || mode == .blocks else { return nil }
+        guard Self.snapshotField(offset) || offset == 0x46094 else { return nil }
         return offset == 0x46094 ? 0 : stored[offset]
+    }
+
+    enum Source: String, Encodable { case stored, zero }
+
+    // Only gaps in the observed copies have explicit zero inputs. Missing
+    // writes within a stored range must still stop the probe.
+    private func source(_ offset: UInt64) -> Source? {
+        guard mode == .tables || mode == .blocks else { return nil }
+        switch offset {
+        case 0x50024 ... 0x5002C, 0x58024 ... 0x5802C, 0x10004C, 0xA0004 ... 0xA0038,
+             0xA0200 ... 0xA41FC, 0x110004 ... 0x11000C: return .stored
+        case 0x50038, 0x58038, 0x64004, 0x100004: return .zero
+        default: break
+        }
+        guard mode == .blocks else { return nil }
+        return switch offset {
+        case 0x80004 ... 0x80014, 0x82000 ... 0x82484, 0x825B0, 0x83000 ... 0x83484, 0x835B0,
+             0x4802C, 0x88008, 0x88018 ... 0x88294, 0x8A000 ... 0x8A62C,
+             0x90618, 0x90634, 0x90E24, 0x9000C, 0x90640, 0xAC008, 0xAC014,
+             0xF4004 ... 0xF4038, 0xF4200 ... 0xF81FC: .stored
+        case 0x110010 ... 0x11011C, 0x80000, 0x80018 ... 0x8002C, 0x82488 ... 0x825AC,
+             0x83488 ... 0x835AC, 0x81000 ... 0x81080, 0x48024, 0x4892C, 0x50004, 0x94004,
+             0x88004, 0x8800C ... 0x88014, 0x88298 ... 0x882A4, 0x90004 ... 0x90008, 0x90104: .zero
+        default: nil
+        }
+    }
+
+    func tableRead(_ offset: UInt64) -> (UInt32, Source)? {
+        guard stored[0x46044] != nil, let source = source(offset) else { return nil }
+        switch source {
+        case .stored: return stored[offset].map { ($0, source) }
+        case .zero: return (0, source)
+        }
     }
 
     struct Run: Encodable {
         let logIndex: Int
+        let accessIndex: Int
+        let source: Source?
         let start: UInt64
         let firstValue: UInt32
         var end: UInt64
@@ -101,6 +137,9 @@ struct VPhoneDCPTunables: Encodable {
     let window = 1
     private(set) var writes = 0
     private(set) var runs = [Run]()
+    private(set) var reads = 0
+    private(set) var readRuns = [Run]()
+    private(set) var zeroInputs = 0
 
     // Aligned offsets observed on D16AP with target 1. Preserve the holes
     // between adjacent tables. These stores have no modeled side effects.
@@ -128,17 +167,35 @@ struct VPhoneDCPTunables: Encodable {
         }
     }
 
-    mutating func record(_ offset: UInt64, value: UInt32, logIndex: Int) -> Bool {
-        guard writes < 16384 else { return false }
-        if let last = runs.last, last.logIndex == logIndex, last.end + 4 == offset {
+    // logIndex counts ordinary accesses. accessIndex includes both sets
+    // of runs and prevents merging across intervening reads or writes.
+    private static func append(_ offset: UInt64, value: UInt32, logIndex: Int, accessIndex: Int,
+                               source: Source?, to runs: inout [Run]) -> Bool {
+        if let last = runs.last, last.source == source, last.end + 4 == offset,
+           last.accessIndex + Int((offset - last.start) / 4) == accessIndex {
             runs[runs.count - 1].end = offset
             runs[runs.count - 1].lastValue = value
         } else {
             guard runs.count < 128 else { return false }
-            runs.append(.init(logIndex: logIndex, start: offset, firstValue: value, end: offset, lastValue: value))
+            runs.append(.init(logIndex: logIndex, accessIndex: accessIndex, source: source,
+                              start: offset, firstValue: value, end: offset, lastValue: value))
         }
-        if mode != .trace && Self.snapshotField(offset) { stored[offset] = value }
+        return true
+    }
+
+    mutating func record(_ offset: UInt64, value: UInt32, logIndex: Int) -> Bool {
+        guard writes < 16384, Self.append(offset, value: value, logIndex: logIndex,
+                                         accessIndex: logIndex + reads + writes, source: nil, to: &runs) else { return false }
+        if mode != .trace && (Self.snapshotField(offset) || source(offset) == .stored) { stored[offset] = value }
         writes += 1
+        return true
+    }
+
+    mutating func recordRead(_ offset: UInt64, value: UInt32, source: Source, logIndex: Int) -> Bool {
+        guard reads < 16384, Self.append(offset, value: value, logIndex: logIndex,
+                                        accessIndex: logIndex + reads + writes, source: source, to: &readRuns) else { return false }
+        reads += 1
+        if source == .zero { zeroInputs += 1 }
         return true
     }
 }
@@ -153,7 +210,7 @@ struct VPhoneDCPPipe: Encodable {
         let value: UInt32
     }
     struct Pending: Encodable {
-        enum Reason: String, Encodable { case unsupported, logFull, tunablesFull }
+        enum Reason: String, Encodable { case unsupported, logFull, tunablesFull, readbackFull }
         let window: Int
         let offset: UInt64
         let width = 4
@@ -245,6 +302,14 @@ struct VPhoneDCPPipe: Encodable {
         }
         if bank.index == 1, let value = tunables?.read(offset) {
             return record(.init(window: 1, offset: offset, write: false, value: value))
+        }
+        if bank.index == 1, let (value, source) = tunables?.tableRead(offset) {
+            guard tunables?.recordRead(offset, value: value, source: source, logIndex: log.count) == true else {
+                pending?.reason = .readbackFull
+                return nil
+            }
+            pending = nil
+            return value
         }
         if bank.index == 1 && offset != 0x48050 && offset != 0x4880C { return nil }
         let value: UInt32

@@ -201,6 +201,68 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
             try check(probe.access(ipa: other + 0x46088, write: 9) == 9)
             try check(probe.access(ipa: other + 0x46088, write: nil) == (mode == .snapshot ? 9 : nil))
             try check(probe.tunables?.writes == 3)
+            try check(probe.access(ipa: other + 0x50024, write: 5) == 5)
+            try check(probe.access(ipa: other + 0x50024, write: nil) == nil)
         }
+        try testDCPTableReads(board, revision, base, other)
+    }
+}
+
+private func testDCPTableReads(_ board: VPhoneD16Board, _ revision: VPhoneDCPPipe.Revision,
+                               _ base: UInt64, _ other: UInt64) throws {
+    for mode: VPhoneDCPTunables.Mode in [.tables, .blocks] {
+        var pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, .blank),
+                                     tunableMode: mode)
+        try check(pipe.access(ipa: other + 0x50038, write: nil) == nil)
+        try check(pipe.access(ipa: other + 0x46044, write: 7) == 7)
+        try check(pipe.access(ipa: other + 0x46094, write: nil) == 0)
+        try check(pipe.access(ipa: other + 0x50024, write: nil) == nil)
+        try check(pipe.access(ipa: other + 0x50038, write: 1) == nil)
+        try check(pipe.access(ipa: other + 0x50038, write: nil) == 0)
+        try check(pipe.access(ipa: base + 0x50038, write: nil) == nil)
+        for offset: UInt64 in [0x50030, 0x50036, 0xa003c, 0xa01fc, 0xa0202, 0xa4200,
+                               0x110120, 0x80030, 0x825b4, 0x835b4, 0x882ac, 0x8a630] {
+            try check(pipe.access(ipa: other + offset, write: nil) == nil)
+        }
+        try check(pipe.access(ipa: other + 0xa0200, write: 0) == 0)
+        for offset in stride(from: UInt64(0xa0200), through: 0xa41fc, by: 4) {
+            try check(pipe.access(ipa: other + offset, write: UInt32(offset)) == UInt32(offset))
+        }
+        for offset in stride(from: UInt64(0xa0200), through: 0xa41fc, by: 4) {
+            try check(pipe.access(ipa: other + offset, write: nil) == UInt32(offset))
+        }
+        try check(pipe.log.count == 1 && pipe.tunables?.reads == 4097 && pipe.tunables?.zeroInputs == 1)
+        try check(pipe.tunables?.readRuns.count == 2 && pipe.tunables?.readRuns.first?.source == .zero)
+        let run = pipe.tunables?.readRuns.last
+        try check(run?.start == 0xa0200 && run?.end == 0xa41fc && run?.logIndex == 1)
+        try check(run?.firstValue == 0xa0200 && run?.lastValue == 0xa41fc && run?.source == .stored)
+        var interleaved = pipe
+        try check(interleaved.access(ipa: other + 0x50024, write: 1) == 1)
+        try check(interleaved.access(ipa: other + 0x50024, write: nil) == 1)
+        try check(interleaved.access(ipa: other + 0x50028, write: 2) == 2)
+        try check(interleaved.access(ipa: other + 0x50028, write: nil) == 2)
+        try check(interleaved.tunables?.runs.last?.start == 0x50028)
+        try check(interleaved.tunables?.readRuns.last?.start == 0x50028)
+        try check(interleaved.tunables?.readRuns.last?.accessIndex == 4098 + 4097 + 1 + 3)
+        var limit = pipe
+        for _ in 0 ..< 126 { try check(limit.access(ipa: other + 0x50038, write: nil) == 0) }
+        try check(limit.access(ipa: other + 0x50038, write: nil) == nil)
+        try check(limit.pending?.reason == .readbackFull && limit.tunables?.zeroInputs == 127)
+        limit = pipe
+        for index in 4097 ..< 16384 {
+            try check(limit.access(ipa: other + 0xa0200 + UInt64(index % 4096) * 4, write: nil) != nil)
+        }
+        try check(limit.access(ipa: other + 0xa0200, write: nil) == nil)
+        try check(limit.pending?.reason == .readbackFull && limit.tunables?.reads == 16384)
+        try check(pipe.access(ipa: other + 0x11000c, write: 0) == 0)
+        try check(pipe.access(ipa: other + 0x11000c, write: nil) == 0)
+        try check(pipe.access(ipa: other + 0x110010, write: nil) == (mode == .blocks ? 0 : nil))
+        try check(pipe.tunables?.readRuns.count == (mode == .blocks ? 4 : 3))
+        try check(pipe.access(ipa: other + 0x80000, write: 0) == nil)
+        try check(pipe.access(ipa: other + 0x80000, write: nil) == (mode == .blocks ? 0 : nil))
+        try check(pipe.access(ipa: other + 0x82484, write: nil) == nil)
+        try check(pipe.access(ipa: other + 0x82488, write: nil) == (mode == .blocks ? 0 : nil))
+        try check(pipe.access(ipa: other + 0x882a8, write: 1) == 1)
+        try check(pipe.access(ipa: other + 0x882a8, write: nil) == nil)
     }
 }

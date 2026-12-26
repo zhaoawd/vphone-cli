@@ -659,4 +659,30 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         (( $(dcp_observation pipe.log.$idx.offset) == offset && $(dcp_observation pipe.log.$idx.value) == value ))
     done
     print "dcp-pipe-snapshot read 57 fields and the stored size, with the power command still pending"
+    for probe target bank entries reads zeros runs in \
+        dcp-pipe-tables 0x230910010 1 106 4124 4 10 \
+        dcp-pipe-blocks 0x2300400b4 0 113 9684 295 71; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == $target ]]
+        [[ $(dcp_observation pipe.pending.window) == $bank && $(dcp_observation pipe.pending.reason) == unsupported ]]
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation pipe.log) == $entries ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == 128 && $(dcp_observation afkProgress.tx.writer) == 128 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+        [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+        [[ $(dcp_observation pipe.tunables.writes) == 13727 && $(dcp_observation pipe.tunables.runs) == 93 ]]
+        [[ $(dcp_observation pipe.tunables.reads) == $reads && $(dcp_observation pipe.tunables.zeroInputs) == $zeros ]]
+        [[ $(dcp_observation pipe.tunables.readRuns) == $runs ]]
+        for idx src lower upper first order in 0 stored 0x50024 0x5002c 0x20002 13833 \
+            1 zero 0x50038 0x50038 0 13836 8 stored 0xa0200 0xa41fc 0xfa079500 13858 \
+            10 zero 0x110010 0x11011c 0 17957 15 zero 0x82488 0x825ac 0 18327 \
+            16 stored 0x825b0 0x825b0 0xffff 18401 70 stored 0xf4200 0xf81fc 0x15088700 19428; do
+            if (( idx >= runs )); then break; fi
+            run=pipe.tunables.readRuns.$idx
+            [[ $(dcp_observation $run.source) == $src && $(dcp_observation $run.accessIndex) == $order ]]
+            (( $(dcp_observation $run.start) == lower && $(dcp_observation $run.end) == upper ))
+            (( $(dcp_observation $run.firstValue) == first ))
+        done
+        print "$probe recorded $reads table reads including $zeros explicit zeros, stopped at $target"
+    done
 fi
