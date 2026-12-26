@@ -5,12 +5,14 @@ struct VPhoneDCPDSI: Encodable {
     enum Mode: String, Encodable { case setup, held, waiting, partial, stop, ports }
     let base: UInt64
     let mode: Mode
+    private let width, height: Int
+    private(set) var panel: VPhoneDCPDSIPanel?
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
     private(set) var full = false
     private(set) var commandEmpty: Bool?
     private var values = [UInt64: UInt32]()
-    private enum CodingKeys: CodingKey { case base, mode, log, pending, full, commandEmpty }
+    private enum CodingKeys: CodingKey { case base, mode, log, pending, full, commandEmpty, panel }
 
     init(_ board: VPhoneD16Board, mode: Mode) throws {
         guard let display = board.devices["disp0"], display.compatible == "disp0,t8110",
@@ -18,20 +20,37 @@ struct VPhoneDCPDSI: Encodable {
               first.base <= UInt64.max - 0x10C4000
         else { throw VPhoneT8110Error("Missing DSI address reference") }
         base = first.base + 0x1000000
+        width = board.width
+        height = board.height
         self.mode = mode
         for offset: UInt64 in [0, 0x80000, 0xC0000] {
             try board.checkDisplayProbePage(base + offset)
         }
     }
 
+    private var portsReady: Bool {
+        mode == .ports && commandEmpty == nil && panel == nil &&
+            [0xC0020, 0xC0024, 0xC0028, 0xC002C].allSatisfy { values[$0] != nil }
+    }
+
     mutating func enableCommand(_ gp12: VPhoneDCPSMC.DisplayWrite?, empty: Bool) {
-        guard mode == .ports, commandEmpty == nil, gp12?.status == 1,
-              gp12?.consumed == true, gp12?.notification == 0x80,
-              [0xC0020, 0xC0024, 0xC0028, 0xC002C].allSatisfy({ values[$0] != nil }) else { return }
+        guard portsReady, gp12?.status == 1, gp12?.consumed == true, gp12?.notification == 0x80 else { return }
         commandEmpty = empty
     }
 
-    private func read(_ offset: UInt64) -> UInt32? {
+    mutating func enablePanel(_ next: VPhoneDCPSMC.DisplayWrite?, mode: VPhoneDCPDSIPanel.Mode) {
+        guard portsReady, next?.value == 0x0080_0001, next?.status == 0,
+              next?.consumed == true, next?.notification == 0x80 else { return }
+        panel = .init(mode, width: width, height: height)
+    }
+
+    private mutating func read(_ offset: UInt64) -> UInt32? {
+        if panel != nil {
+            if offset == 0x68 && panel?.displayOn == true || offset == 0xA0 && panel?.sleeping == true {
+                return values[offset]
+            }
+            if let word = panel?.read(offset) { return word }
+        }
         switch offset {
         case 0x74:
             return commandEmpty == true && values[0x6C] == 0x2805 ? 1 : nil
@@ -58,7 +77,10 @@ struct VPhoneDCPDSI: Encodable {
         }
     }
 
-    private func accepts(_ offset: UInt64, _ value: UInt32) -> Bool {
+    private mutating func accepts(_ offset: UInt64, _ value: UInt32) -> Bool {
+        if panel != nil, [0x04, 0x34, 0x6C, 0x70, 0xC0].contains(offset) {
+            return panel?.write(offset, value) == true
+        }
         switch offset {
         case 0x04: return (mode == .stop || mode == .ports) && value == 1
         case 0x6C: return commandEmpty != nil && values[offset] == nil && value == 0x2805
@@ -82,6 +104,7 @@ struct VPhoneDCPDSI: Encodable {
         guard offset < 0x4000 || (0x80000 ..< 0x84000).contains(offset) ||
               (0xC0000 ..< 0xC4000).contains(offset) else { return nil }
         pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
+        guard log.count < 512 else { full = true; return nil }
         let value: UInt32
         if let write {
             guard accepts(offset, write) else { return nil }
@@ -90,7 +113,6 @@ struct VPhoneDCPDSI: Encodable {
             guard let field = read(offset) else { return nil }
             value = field
         }
-        guard log.count < 512 else { full = true; return nil }
         if let write { values[offset] = write }
         log.append(.init(offset: offset, write: write != nil, value: value))
         pending = nil

@@ -202,7 +202,8 @@ enum VPhoneFirmwareEntry {
         defer { timeout.cancel(); queue.sync {} }
         var permissions = VPhoneSPRR()
         var timer = VPhoneASCPhysicalTimer()
-        var delivery = peerMode?.timerDelivery.map(VPhoneDCPTimerDelivery.init)
+        let panelInput = peerMode?.panelInput
+        var delivery = peerMode?.timerDelivery.map { VPhoneDCPTimerDelivery($0, panel: panelInput != nil) }
         var counterReads = 0
         var counterLimit = false
         var counterStart: UInt64?
@@ -258,7 +259,8 @@ enum VPhoneFirmwareEntry {
             }
             let smcIRQ = smc?.hasReply == true && io?.canReceive(on: .smc) == true
             let mailboxPending = smcIRQ || fifo?.requestIRQ == true
-            let timerIRQ = !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
+            let timerActive = delivery != nil && fifo?.afk?.phase == .requestingPower
+            let timerIRQ = timerActive && !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
                 io?.canReceive(on: .timer) == true
             let activeLine = timerIRQ ? VPhoneASCIOP.InboxLine.timer : (smcIRQ ? .smc : inboxLine)
             let pendingIRQ = mailboxPending || timerIRQ
@@ -336,7 +338,7 @@ enum VPhoneFirmwareEntry {
             }
             // Start only at an idle WFI after the gP12 reply. Recheck the
             // counter after waiting, including in the wake-only control.
-            if translated, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !mailboxPending,
+            if translated, timerActive, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !mailboxPending,
                smc?.gp12?.notification == 0x80, smc?.gp12?.status == 0,
                io?.canReceive(on: .timer) == true,
                let deadline = delivery?.deadline(timer, now: mach_absolute_time()) {
@@ -433,6 +435,7 @@ enum VPhoneFirmwareEntry {
                     result = UInt64(status)
                 } else if access.width == 4, let write, smc?.signal(ipa: fault.physical_address, value: write) == true {
                     display?.dsi?.enableCommand(smc?.gp12, empty: peerMode == .gp12Empty)
+                    if let panelInput { display?.dsi?.enablePanel(smc?.nextGP13, mode: panelInput) }
                     result = UInt64(write)
                 } else if !access.store, access.width == 4, let io, fault.physical_address == io.window.base + 0x4120 {
                     result = smc?.readReplyStatus().map(UInt64.init)

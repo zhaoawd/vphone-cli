@@ -226,6 +226,7 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
     }
     try testDCPProgramming(board)
     try testDCPDSI(board)
+    try testDCPDSIPanel(board)
 }
 
 private func testDCPDSI(_ board: VPhoneD16Board) throws {

@@ -45,12 +45,16 @@ struct VPhoneDCPTimerDelivery: Encodable {
     enum Mode: String, Encodable { case wake, event }
     static let limit = 8
     let mode: Mode
+    let budget: Int
     private(set) var event: UInt32?
     private(set) var wakes = 0
     private(set) var claims = 0
     private(set) var disables = 0
 
-    init(_ mode: Mode) { self.mode = mode }
+    init(_ mode: Mode, panel: Bool = false) {
+        self.mode = mode
+        budget = panel ? 16 : Self.limit
+    }
 
     mutating func register(_ object: UInt64, base: UInt64, image: UnsafeRawBufferPointer) -> Bool {
         guard event == nil, object.isMultiple(of: 8), object >= base,
@@ -63,7 +67,7 @@ struct VPhoneDCPTimerDelivery: Encodable {
     }
 
     func deadline(_ timer: VPhoneASCPhysicalTimer, now: UInt64) -> UInt64? {
-        guard event != nil, wakes < (mode == .wake ? 1 : Self.limit), claims < Self.limit,
+        guard event != nil, wakes < (mode == .wake ? 1 : budget), claims < budget,
               claims == disables, timer.control == 1, let compare = timer.compare else { return nil }
         if timer.pending(now: now) { return now }
         // At 24 MHz wait at most 50 ms. Do not advance past a long
@@ -78,11 +82,11 @@ struct VPhoneDCPTimerDelivery: Encodable {
     }
 
     func pending(_ timer: VPhoneASCPhysicalTimer, now: UInt64) -> Bool {
-        mode == .event && wakes > 0 && claims < Self.limit && claims == disables && timer.pending(now: now)
+        mode == .event && wakes > 0 && claims < budget && claims == disables && timer.pending(now: now)
     }
 
     mutating func claim() -> Bool {
-        guard mode == .event, wakes > 0, claims < Self.limit, claims == disables else { return false }
+        guard mode == .event, wakes > 0, claims < budget, claims == disables else { return false }
         claims += 1
         return true
     }

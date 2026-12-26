@@ -34,6 +34,8 @@ enum VPhoneASCEntry {
         case gp12Zero = "gp12-zero", gp12One = "gp12-one", gp12Empty = "gp12-empty"
         case gp12Wake = "gp12-wake", gp12Timer = "gp12-timer"
         case nextGP13Zero = "gp13-next-zero", nextGP13One = "gp13-next-one"
+        case panelData = "panel-data", panelEmpty = "panel-empty", panelShort = "panel-short"
+        case panelSecond = "panel-second", panelZeros = "panel-zeros"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -51,7 +53,8 @@ enum VPhoneASCEntry {
                                   .pipeRestore, .pipeProgram, .resetHeld, .resetClear,
                                   .m3Setup, .m3Zero, .m3Eight, .m3PMGR, .m3PTD, .gp13Zero, .gp13One, .gp13PMGR,
                                   .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts,
-                                  .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One]
+                                  .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One,
+                                  .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -81,12 +84,22 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var panelInput: VPhoneDCPDSIPanel.Mode? {
+            switch self {
+            case .panelData: .dataPort
+            case .panelEmpty: .empty
+            case .panelShort: .short
+            case .panelSecond: .second
+            case .panelZeros: .zeros
+            default: nil
+            }
+        }
         var nextGP13: VPhoneDCPSMC.Response? {
             switch self {
             case .gp12Timer: .observe
             case .nextGP13Zero: .zero
             case .nextGP13One: .one
-            default: nil
+            default: panelInput == nil ? nil : .zero
             }
         }
         var timerDelivery: VPhoneDCPTimerDelivery.Mode? {

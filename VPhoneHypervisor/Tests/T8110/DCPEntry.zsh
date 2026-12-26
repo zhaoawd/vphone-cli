@@ -922,4 +922,37 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         fi
         print "$probe recorded $claims timer claims and matching disables"
     done
+    for probe first second entries in dcp-panel-data 0 0 426 dcp-panel-empty 0 0 460 dcp-panel-short 8 14 503 \
+        dcp-panel-second 0 15 490 dcp-panel-zeros 8 15 505; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == 128 && $(dcp_observation afkProgress.tx.writer) == 128 ]]
+        [[ $(dcp_observation smc.nextGP13.notification) == 128 && $(dcp_observation smc.nextGP13.status) == 0 ]]
+        [[ $(dcp_observation dsi.log) == $entries && $(dcp_observation dsi.full) == false ]]
+        [[ $(dcp_observation dsi.panel.reads.0.bytes) == 32 && $(dcp_observation dsi.panel.reads.0.words) == $first ]]
+        if [[ $probe != dcp-panel-data ]]; then
+            [[ $(dcp_observation dsi.panel.reads.1.bytes) == 57 && $(dcp_observation dsi.panel.reads.1.words) == $second ]]
+        fi
+        if (( second == 15 )); then
+            [[ $(dcp_observation stop) == wait && $(dcp_observation dsi.panel.displayOn) == true ]]
+            [[ $(dcp_observation dsi.panel.columns) == 1080 && $(dcp_observation dsi.panel.rows) == 2340 ]]
+            [[ $(dcp_observation afk.phase) == powerReply && $(dcp_observation afk.powerResult) == 0 ]]
+            [[ $(dcp_observation afkProgress.rx.reader) == 256 && $(dcp_observation afkProgress.rx.writer) == 256 ]]
+            [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+            [[ $(dcp_observation receivedByAP.108.endpoint) == 35 ]]
+            (( $(dcp_observation receivedByAP.108.data) == 0x008500c0010000c0 ))
+            [[ $(dcp_observation syslog.records.80.message) == "plug_gated: display HPD asserted." ]]
+            print "$probe received power status 0 on endpoint 35 after $first and $second zero words"
+        else
+            [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation dsi.panel.displayOn) == false ]]
+            [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+            if [[ $probe == dcp-panel-data ]]; then
+                [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x231000070 ]]
+            else
+                [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x23b710010 ]]
+                (( $(dcp_observation displayPMGR.pending.store) == 0x4ff ))
+            fi
+            print "$probe stopped with the power request pending"
+        fi
+    done
 fi

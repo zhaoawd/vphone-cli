@@ -1,0 +1,125 @@
+/// Isolated DSI command and payload ports. The only panel data offered
+/// here is a bounded number of zero words, independent of the AFK link.
+struct VPhoneDCPDSIPanel: Encodable {
+    enum Mode: String, Encodable { case dataPort, empty, short, second, zeros }
+    struct Read: Encodable {
+        let bytes: Int
+        let available: Int
+        var words = 0
+    }
+    let mode: Mode
+    private let width, height: Int
+    private var header: UInt32?
+    private var maximum = 0
+    private var ready = false
+    private var cleared = false
+    private var payload = [UInt32]()
+    private(set) var reads = [Read]()
+    private(set) var columns, rows: Int?
+    private(set) var displayOn = false
+    private enum CodingKeys: CodingKey { case mode, reads, columns, rows, displayOn }
+    var sleeping: Bool { header == 0x1005 }
+
+    init(_ mode: Mode, width: Int, height: Int) {
+        self.mode = mode
+        self.width = width
+        self.height = height
+    }
+
+    private var drained: Bool {
+        guard let read = reads.last else { return true }
+        return mode != .dataPort && read.words == read.available
+    }
+
+    mutating func read(_ offset: UInt64) -> UInt32? {
+        switch offset {
+        case 0xBC, 0xC0:
+            return header == 0x1105 || !reads.isEmpty ? 0 : nil
+        case 0xC0010:
+            guard (header == 0x2037 && reads.isEmpty) || header == 0xB215 else { return nil }
+            ready = true
+            return 0
+        case 0x74:
+            guard header != nil else { return nil }
+            // Command and write FIFOs empty. Bit 4 ends a read transfer.
+            return !reads.isEmpty && drained ? 0x15 : 5
+        case 0x70:
+            guard let read = reads.last, read.words < read.available else { return nil }
+            reads[reads.count - 1].words += 1
+            return 0
+        default: return nil
+        }
+    }
+
+    mutating func write(_ offset: UInt64, _ value: UInt32) -> Bool {
+        switch offset {
+        case 0xC0:
+            guard ready, !cleared, value == 0x1FFF else { return false }
+            cleared = true
+        case 0x6C:
+            guard acceptHeader(value) else { return false }
+            header = value
+        case 0x70:
+            guard (header == 0x205315 || header == 0x529), rows == nil else { return false }
+            let column = columns == nil
+            switch payload.count {
+            case 0:
+                guard value & 0xFF_FFFF == (column ? 0x2A : 0x2B) else { return false }
+            case 1:
+                guard value <= 0xFF, Int(payload[0] >> 24) * 256 + Int(value) < (column ? width : height)
+                else { return false }
+            default: return false
+            }
+            payload.append(value)
+        case 4: return sleeping && value == 0
+        case 0x34: return displayOn && value == 1
+        default: return false
+        }
+        return true
+    }
+
+    private mutating func acceptHeader(_ value: UInt32) -> Bool {
+        guard drained, payload.isEmpty || value == 0x529 else { return false }
+        switch value {
+        case 0x4905: return header == nil
+        case 0x1105: return header == 0x4905
+        case 0x2037, 0x3937:
+            guard value == 0x2037 ? (header == 0x1105 || header == 0xACB215) : header == 0xCDB114
+            else { return false }
+            maximum = Int(value >> 8)
+        case 0xB215: return header == 0x3937
+        case 0xCDB114, 0x4EE414, 0x55E414:
+            guard ready, cleared, reads.count < 2 else { return false }
+            let first = reads.isEmpty
+            guard first ? (header == 0x2037 && value == 0xCDB114) :
+                (header == 0xB215 && value & 0xFFFF == 0xE414) else { return false }
+            // The return limit counts bytes. The last read may include
+            // padding in its high bytes (57 bytes need 15 words).
+            let words = (maximum + 3) / 4
+            let available: Int = switch mode {
+            case .dataPort, .empty: 0
+            case .short: first ? words : words - 1
+            case .second: first ? 0 : words
+            case .zeros: words
+            }
+            reads.append(.init(bytes: maximum, available: available))
+            ready = false
+            cleared = false
+        case 0xACB215: return header == 0x4EE414 || header == 0x55E414
+        case 0x2805, 0x205315: return header == 0x2037 && reads.count == 2
+        case 0x1005: return header == 0x2805
+        case 0x529:
+            // Five bytes: column or page address, start zero and an
+            // inclusive big-endian end. Retain the DCP's actual bounds.
+            guard payload.count == 2 else { return false }
+            let count = Int(payload[0] >> 24) * 256 + Int(payload[1]) + 1
+            if columns == nil { columns = count } else { rows = count }
+            payload.removeAll(keepingCapacity: true)
+        case 0x2905:
+            guard header == 0x529, columns != nil, rows != nil else { return false }
+            displayOn = true
+        default: return false
+        }
+        return true
+    }
+}
