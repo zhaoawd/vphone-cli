@@ -40,6 +40,7 @@ enum VPhoneASCEntry {
         case panelHPD = "panel-hpd", panelTiming = "panel-timing", panelModes = "panel-modes"
         case panelModeLimit = "panel-mode-limit", panelSetMode = "panel-set-mode"
         case modeWrites = "mode-writes", modeFirst = "mode-first", modeDSI = "mode-dsi", modeReady = "mode-ready"
+        case swapBegin = "swap-begin"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -61,7 +62,7 @@ enum VPhoneASCEntry {
                                   .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One,
                                   .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD,
                                   .panelTiming, .panelModes, .panelModeLimit, .panelSetMode,
-                                  .modeWrites, .modeFirst, .modeDSI, .modeReady]
+                                  .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -99,7 +100,7 @@ enum VPhoneASCEntry {
             case .modeWrites: .writes
             case .modeFirst: .firstZero
             case .modeDSI: .bothZero
-            case .modeReady: .panel
+            case .modeReady, .swapBegin: .panel
             default: nil
             }
         }
@@ -220,13 +221,13 @@ enum VPhoneASCEntry {
         }
         func afkCommand(_ sequence: UInt16) -> VPhoneDCPAFK.Operation? {
             if sequence == 0 { return afkOperation }
-            let commands: [VPhoneDCPAFK.Operation] = [.hpd, .timing, .color, .setMode]
+            let commands: [VPhoneDCPAFK.Operation] = [.hpd, .timing, .color, .setMode, .swapBegin]
             let limit = switch self {
             case .panelHPD: 1
             case .panelTiming: 2
             case .panelModes: 3
-            case .panelModeLimit, .panelSetMode: 4
-            default: modeSet == nil ? 0 : commands.count
+            case .swapBegin: 5
+            default: modeSet == nil && self != .panelModeLimit && self != .panelSetMode ? 0 : 4
             }
             return sequence <= limit ? commands[Int(sequence) - 1] : nil
         }

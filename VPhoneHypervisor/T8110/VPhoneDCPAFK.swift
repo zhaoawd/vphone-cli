@@ -13,8 +13,11 @@ struct VPhoneDCPAFK: Encodable {
     enum Phase: String, Encodable {
         case awaitingInit, awaitingBuffer, offered, starting, started, announced
         case requestingPower, powerReply, querying, queried, timingReply, colorReply, settingMode, modeReply
+        case swapBegun
     }
-    enum Operation: UInt32, Encodable { case panelOn = 2, hpd = 3, timing = 4, color = 5, setMode = 6 }
+    enum Operation: UInt32, Encodable {
+        case panelOn = 2, hpd = 3, timing = 4, color = 5, setMode = 6, swapBegin = 15
+    }
     enum Action { case received, send(UInt64) }
 
     private(set) var phase = Phase.awaitingInit
@@ -31,6 +34,7 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var timing: Timing?
     private(set) var color: Color?
     private(set) var modeResult: UInt32?
+    private(set) var swapID: UInt32?
 
     struct Progress: Encodable {
         let tx, rx: Ring.Cursors
@@ -73,7 +77,7 @@ struct VPhoneDCPAFK: Encodable {
             phase = .starting
             return .send(0xA3 << 48)
         case .starting, .started, .announced, .requestingPower, .powerReply, .querying, .queried,
-             .timingReply, .colorReply, .settingMode, .modeReply:
+             .timingReply, .colorReply, .settingMode, .modeReply, .swapBegun:
             return nil
         }
     }
@@ -137,12 +141,21 @@ struct VPhoneDCPAFK: Encodable {
     // advertised by the powered display. Do not allocate from a guest count.
     private mutating func acceptQuery(_ packet: Ring.Packet, for operation: Operation) -> Bool {
         let data = packet.body
-        let size = operation == .hpd ? 64 : 80
+        let size: Int
+        switch operation {
+        case .hpd: size = 64
+        case .timing, .color: size = 80
+        case .swapBegin: size = 72
+        case .panelOn, .setMode: return false
+        }
+        // SWAP_BEGIN reports 0x11c in the inner field even though its
+        // inline response occupies just 28 bytes. Never use it as an extent.
+        let inner = operation == .swapBegin ? 0x11C : size - 44
         guard packet.type == 0, data.startIndex == 0, data.count == size,
               data.u64(0) == UInt64(sequence) << 8 | 2, data.u64(8) == 0,
               data.u32(16) == size - 40, data.u32(20) == 0x00C0_2004,
               data.u64(32) == 1, data.u32(40) == 0,
-              data.u32(44) == operation.rawValue, data.u32(48) == size - 44 else { return false }
+              data.u32(44) == operation.rawValue, data.u32(48) == inner else { return false }
         switch operation {
         case .hpd:
             guard data[52] <= 1 else { return false }
@@ -158,6 +171,9 @@ struct VPhoneDCPAFK: Encodable {
             color = Color(valid: data.u32(56), colorimetry: data.u32(60), eotf: data.u32(64),
                           encoding: data.u32(68), bpp: data.u32(72), word5: data.u32(76))
             phase = .colorReply
+        case .swapBegin:
+            swapID = data.u32(64)
+            phase = .swapBegun
         case .panelOn, .setMode: return false
         }
         return true
@@ -171,6 +187,7 @@ struct VPhoneDCPAFK: Encodable {
             sequence == 2 && powerResult == 0 && hpd?.connected == true && hpd?.timingCount == 1
         case (.timingReply, .color): sequence == 3 && hpd?.colorCount == 1
         case (.colorReply, .setMode): sequence == 4 && timing?.valid == 1 && color?.valid == 1
+        case (.modeReply, .swapBegin): sequence == 5 && modeResult == 0
         default: false
         }
     }
@@ -197,7 +214,7 @@ struct VPhoneDCPAFK: Encodable {
             for (i, value) in words.enumerated() { record.putLE(value, at: 4 * i) }
             payload = record
             nextPhase = .settingMode
-        case .hpd, .timing, .color:
+        case .hpd, .timing, .color, .swapBegin:
             payload = Data()
             nextPhase = .querying
         }

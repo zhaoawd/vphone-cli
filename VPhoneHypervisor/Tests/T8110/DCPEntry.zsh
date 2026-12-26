@@ -1053,4 +1053,15 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             print "$probe reached $(dcp_observation accessIPA) with SET_MODE pending"
         fi
     done
+    result=$("$lab" dcp-swap-begin "$inputs")
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation stop) == wait && $(dcp_observation afk.phase) == swapBegun ]]
+    [[ $(dcp_observation afk.powerResult) == 0 && $(dcp_observation afk.modeResult) == 0 ]]
+    [[ $(dcp_observation afk.sequence) == 6 && $(dcp_observation afk.swapID) == 1 ]]
+    [[ $(dcp_observation afkProgress.tx.reader) == 768 && $(dcp_observation afkProgress.tx.writer) == 768 ]]
+    [[ $(dcp_observation afkProgress.rx.reader) == 832 && $(dcp_observation afkProgress.rx.writer) == 832 ]]
+    [[ $(dcp_observation receivedByAP.126.endpoint) == 35 && $(dcp_observation afk.readCursor) == 832 ]]
+    (( $(dcp_observation receivedByAP.126.data) == 0x008502c0034002c0 ))
+    [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+    print "dcp-swap-begin received swap ID 1 after SET_MODE"
 fi
