@@ -16,6 +16,7 @@ enum VPhoneFirmwareEntry {
         var panel: VPhoneDCPDisplayTarget?
         var heap: VPhoneDCPHeap?
         var heapPages: Int?
+        var reportNonzeroBytes: Int?
         var tablePages: Int?
         var firstDescriptor: String?
     }
@@ -56,6 +57,8 @@ enum VPhoneFirmwareEntry {
         let panel: VPhoneDCPDisplayTarget?
         let heap: VPhoneDCPHeap?
         let heapPages: Int?
+        let service: VPhoneDCPServiceMemory?
+        let reportNonzeroBytes: Int?
         let allocation: VPhoneDCPVectorObserver.Entry?
         let fifoIO: [VPhoneASCFIFOTrace.Access]?
         let pendingPair: VPhoneASCFIFOTrace.Pair?
@@ -103,6 +106,7 @@ enum VPhoneFirmwareEntry {
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
                         virtual: UInt64?, codeEnd: UInt64, io initial: VPhoneASCIOP? = nil,
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
+                        service: VPhoneDCPServiceMemory? = nil,
                         traceEntry: UInt64? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
@@ -192,6 +196,7 @@ enum VPhoneFirmwareEntry {
             if reply { try fifo?.replyToHello() }
             if discover { try fifo?.replyToMap() }
             if services { try fifo?.startSystemEndpoints() }
+            if let service { try fifo?.replyToBuffer(service) }
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }
@@ -496,6 +501,7 @@ enum VPhoneFirmwareEntry {
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush, io: io?.log,
                                pendingIO: pendingIO, displayIO: display?.log, panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,
+                               service: service, reportNonzeroBytes: changes.reportNonzeroBytes,
                                allocation: traceEntry == nil ? vectorObserver?.observed : nil,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
                                firstSend: firstSend, replyAtWaitPC: replyAtWaitPC,

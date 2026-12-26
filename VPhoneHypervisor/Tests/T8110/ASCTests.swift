@@ -50,7 +50,7 @@ func testD16Mailboxes(_ board: VPhoneD16Board) throws {
     try check(try lab.coprocessor(.display).pop() == .display(.init(endpoint: 55, data: 0x1234)))
 }
 
-private func testASCIOPMailbox() throws {
+func testASCIOPMailbox(_ buffers: VPhoneDCPServiceMemory? = nil) throws {
     var trace = try VPhoneASCFIFOTrace()
     try check(trace.transfer(.init(offset: 0x4820, first: 55, second: 256)) == nil)
     try check(trace.transfer(.init(offset: 0x4810, first: nil, second: nil)) == nil)
@@ -124,6 +124,13 @@ private func testASCIOPMailbox() throws {
     try check(live.messagesForIOP == 1)
     try check(live.transfer(read)?.0 == 0x0088_0001_0000_0000)
     try check(live.map.complete && live.map.endpoints.suffix(2).elementsEqual([32, 63]))
+    let report = VPhoneASCFIFOTrace.Pair(offset: 0x4820, first: 0x0010_4000_0000_0000, second: 4)
+    if let buffers {
+        var early = live
+        try check(early.transfer(report) != nil)
+        try early.replyToBuffer(buffers)
+        try check(try early.pendingMessages().count == 1 && early.messagesForIOP == 0)
+    }
     try live.startSystemEndpoints()
     try check(live.messagesForIOP == 5)
     for ep: UInt64 in [1, 2, 3, 4, 8] {
@@ -131,6 +138,39 @@ private func testASCIOPMailbox() throws {
     }
     try live.startSystemEndpoints()
     try check(live.messagesForIOP == 0 && live.receivedByIOP == live.sentByAP)
+    if let buffers {
+        for (word, ep): (UInt64, UInt64) in [
+            (0x0011_0008_004F_B001, 1), (0x0011_0008_004E_2000, 1), (0x0011_0008_0050_3000, 1),
+            (0x0011_0000_0000_0000, 1), (0x0010_4000_0000_0000, 8), (0x0010_4000_0000_0001, 4),
+            (0x0010_3000_0000_0000, 4), (0x1010_4000_0000_0000, 4),
+        ] {
+            var bad = live
+            try check(bad.transfer(.init(offset: 0x4820, first: word, second: ep)) != nil)
+            try bad.replyToBuffer(buffers)
+            try check(try bad.pendingMessages() == [.init(endpoint: UInt8(ep), data: word)])
+            try check(bad.receivedByAP == live.receivedByAP && bad.messagesForIOP == 0)
+        }
+        for address: UInt64 in [0x8_004E_3000, 0x8_0050_2000] {
+            var edge = live
+            try check(edge.transfer(.init(offset: 0x4820, first: 0x0011_0000_0000_0000 | address, second: 1)) != nil)
+            try edge.replyToBuffer(buffers)
+            try check(try edge.pendingMessages().isEmpty && edge.messagesForIOP == 0)
+        }
+        let crash = VPhoneASCFIFOTrace.Pair(offset: 0x4820, first: 0x0011_0008_004F_B000, second: 1)
+        try check(live.transfer(crash) != nil && live.transfer(report) != nil)
+        try live.replyToBuffer(buffers)
+        try check(live.receivedByAP.last?.endpoint == 1 && live.messagesForIOP == 0)
+        try live.replyToBuffer(buffers)
+        try check(live.receivedByAP.last?.endpoint == 4 && live.messagesForIOP == 1)
+        try check(live.transfer(read)?.0 == 0x0010_4008_0154_8000 && live.receivedByIOP.last?.endpoint == 4)
+        try check(live.receivedByIOP == live.sentByAP)
+        for duplicate in [crash, report] {
+            var bad = live
+            try check(bad.transfer(duplicate) != nil)
+            try bad.replyToBuffer(buffers)
+            try check(try bad.pendingMessages().count == 1 && bad.messagesForIOP == 0)
+        }
+    }
     var box = VPhoneASCMailbox()
     try rejects { try box.writeIOP(0x4110, 4, 1) }
     try box.write(0x44, 4, 0x10)

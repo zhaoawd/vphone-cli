@@ -11,7 +11,7 @@ enum VPhoneASCEntry {
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
         case delayed165, delayed166, ack165, ack166, adjacent, inbox, epmap
-        case servicesEdge = "services-edge", services
+        case servicesEdge = "services-edge", services, buffers
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -19,7 +19,7 @@ enum VPhoneASCEntry {
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
                                   .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer, .heap165, .heap166,
                                   .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox, .epmap,
-                                  .servicesEdge, .services]
+                                  .servicesEdge, .services, .buffers]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -32,7 +32,7 @@ enum VPhoneASCEntry {
         var inboxLine: VPhoneASCIOP.InboxLine? {
             switch self {
             case .adjacent: .adjacent
-            case .inbox, .epmap, .servicesEdge, .services: .nonempty
+            case .inbox, .epmap, .servicesEdge, .services, .buffers: .nonempty
             case .event165, .edge165, .heap165, .delayed165, .ack165: .first
             case .event166, .edge166, .heap166, .delayed166, .ack166: .second
             default: nil
@@ -49,8 +49,8 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
-        var startsServices: Bool { self == .servicesEdge || self == .services }
-        var edge: Bool { self == .edge165 || self == .edge166 || (heapIRQ && self != .services) }
+        var startsServices: Bool { self == .servicesEdge || self == .services || self == .buffers }
+        var edge: Bool { startsServices ? self == .servicesEdge : self == .edge165 || self == .edge166 || heapIRQ }
         var readDebug: Bool { self == .event || inboxLine != nil }
         var injectIRQ: Bool { self == .irq || readDebug }
         var sendWake: Bool { self == .wake || self == .exchange || self == .heapPeer || injectIRQ }
@@ -78,8 +78,11 @@ enum VPhoneASCEntry {
         let display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
-        let heapBytes = heap?.size ?? 0
-        let size = pages.mappedBytes + heapBytes
+        let service = try mode == .buffers ?
+            VPhoneDCPServiceMemory(image: image, heap: heap, mapper: board?.dartMappers["mapper-dcp"]) : nil
+        let heapEnd = pages.mappedBytes + (heap?.size ?? 0)
+        let size = heapEnd + (service?.reportSize ?? 0)
+        let extraBytes = size - pages.mappedBytes
         let data = pages.writable
         guard pages.executableBytes > image.entryOffset + pages.prefix, !data.isEmpty,
               let storage = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
@@ -104,7 +107,7 @@ enum VPhoneASCEntry {
         sys_icache_invalidate(storage, pages.executableBytes)
         let writableStart = mode != .first ? pages.executableBytes : data.lowerBound
         guard mprotect(storage, size, PROT_READ) == 0,
-              mprotect(storage + writableStart, data.upperBound + heapBytes - writableStart, PROT_READ | PROT_WRITE) == 0 else {
+              mprotect(storage + writableStart, data.upperBound + extraBytes - writableStart, PROT_READ | PROT_WRITE) == 0 else {
             throw VPhoneT8110Error("Cannot protect ASC code and data")
         }
         try requireHV(hv_vm_create(nil), "create isolated ASC")
@@ -112,7 +115,7 @@ enum VPhoneASCEntry {
         try requireHV(hv_vm_map(storage, base, size, UInt64(HV_MEMORY_READ)), "ASC image")
         defer { hv_vm_unmap(base, size) }
         try requireHV(hv_vm_protect(base, pages.executableBytes, UInt64(HV_MEMORY_READ | HV_MEMORY_EXEC)), "ASC text")
-        try requireHV(hv_vm_protect(base + UInt64(data.lowerBound), data.count + heapBytes,
+        try requireHV(hv_vm_protect(base + UInt64(data.lowerBound), data.count + extraBytes,
                                    UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "ASC data")
         let alias = mode == .tables ? tables : nil
         if let alias {
@@ -125,7 +128,7 @@ enum VPhoneASCEntry {
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
-                                               io: io, display: display, traceEntry: traceEntry) {
+                                               io: io, display: display, service: service, traceEntry: traceEntry) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {
@@ -141,10 +144,14 @@ enum VPhoneASCEntry {
                 let page = VPhoneDeviceRAM.pageSize
                 result.heap = heap
                 result.heapPages = Data(count: page).withUnsafeBytes { zero in
-                    stride(from: pages.mappedBytes, to: size, by: page).filter {
+                    stride(from: pages.mappedBytes, to: heapEnd, by: page).filter {
                         memcmp(storage + $0, zero.baseAddress!, page) != 0
                     }.count
                 }
+            }
+            if let service {
+                let report = UnsafeRawBufferPointer(start: storage + heapEnd, count: service.reportSize)
+                result.reportNonzeroBytes = report.count(where: { $0 != 0 })
             }
             if let alias = tables {
                 let tables = payload + alias.offset

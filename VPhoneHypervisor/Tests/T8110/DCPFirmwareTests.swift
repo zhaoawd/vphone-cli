@@ -36,6 +36,18 @@ func testDCPImage(_ directory: URL) throws {
             copy.replaceSubrange(start ..< start + 32, with: Data(count: 32))
             try check(copy == dcp.memory)
             let heap = try VPhoneDCPHeap(image: dcp, base: 0x8_0054_8000)
+            let mapper = try VPhoneD16Board(directory: directory).dartMappers["mapper-dcp"]
+            let buffers = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper)
+            try check(buffers.reportBase == 0x8_0154_8000 && buffers.reportSize == 0x4000)
+            try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: nil, mapper: mapper) }
+            try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: nil) }
+            if let mapper {
+                let short = VPhoneDARTMapper(controller: mapper.controller, stream: mapper.stream,
+                                             streamCount: mapper.streamCount, base: mapper.base,
+                                             size: buffers.reportBase - mapper.base + 0x3FFF)
+                try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: short) }
+            }
+            try testASCIOPMailbox(buffers)
             try check(heap.size == 16 << 20 && heap.initial == 0 && heap.offset >= dcp.codeBytes)
             copy = display.preload
             try heap.install(in: &copy)

@@ -165,13 +165,13 @@ struct VPhoneASCFIFOTrace {
 
     init() throws { try box.write(0x44, 4, 0x10) }
 
-    private mutating func submit(_ data: UInt64) throws {
+    private mutating func submit(_ data: UInt64, endpoint: UInt8 = 0) throws {
         guard sentByAP.count < 64, try box.read(0x8110, 4) & (1 << 16) == 0 else {
-            throw VPhoneT8110Error("No room for an AP management message")
+            throw VPhoneT8110Error("No room for an AP mailbox message")
         }
         try box.write(0x8800, 8, data)
-        try box.write(0x8808, 8, 0)
-        sentByAP.append(.init(endpoint: 0, data: data))
+        try box.write(0x8808, 8, UInt64(endpoint))
+        sentByAP.append(.init(endpoint: endpoint, data: data))
     }
 
     mutating func wake() throws {
@@ -229,6 +229,21 @@ struct VPhoneASCFIFOTrace {
         let endpoints = map.endpoints.filter { [1, 2, 3, 4, 8].contains($0) }
         for ep in endpoints { try staged.submit(5 << 52 | UInt64(ep) << 32 | 2) }
         staged.requestedSystemEndpoints = endpoints
+        self = staged
+    }
+
+    mutating func replyToBuffer(_ memory: VPhoneDCPServiceMemory) throws {
+        guard let requestedSystemEndpoints, box.irqLevels[2] else { return }
+        var staged = self
+        let data = try staged.box.read(0x8830, 8)
+        let ep = try UInt8(staged.box.read(0x8838, 8))
+        let message = VPhoneASCMailbox.Message(endpoint: ep, data: data)
+        guard requestedSystemEndpoints.contains(ep),
+              receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | UInt64(ep) << 32 | 2)),
+              !receivedByAP.contains(where: { $0.endpoint == ep }),
+              let action = memory.action(message) else { return }
+        if case let .reply(word) = action { try staged.submit(word, endpoint: ep) }
+        staged.receivedByAP.append(message)
         self = staged
     }
 

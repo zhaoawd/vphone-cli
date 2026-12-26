@@ -327,4 +327,18 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         fi
         print "$probe left $(dcp_observation pendingForIOP) of the five service requests pending"
     done
+    result=$("$lab" dcp-buffers "$inputs")
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+    [[ $(dcp_observation receivedByAP.3.endpoint) == 1 && $(dcp_observation receivedByAP.4.endpoint) == 4 ]]
+    (( $(dcp_observation receivedByAP.3.data) == 0x00110008004fb000 ))
+    (( $(dcp_observation receivedByAP.4.data) == 0x0010400000000000 ))
+    base=$(dcp_observation service.reportBase)
+    (( base == $(dcp_observation heap.base) + $(dcp_observation heap.size) ))
+    [[ $(dcp_observation service.reportSize) == 16384 && $(dcp_observation reportNonzeroBytes) -gt 0 ]]
+    [[ $(dcp_observation receivedByIOP.9.endpoint) == 4 ]]
+    (( $(dcp_observation receivedByIOP.9.data) == (0x0010400000000000 | base) ))
+    [[ $(dcp_observation toAP.0.endpoint) == 4 && $(dcp_observation toAP.1.endpoint) == 4 ]]
+    (( $(dcp_observation toAP.0.data) == 0x00c0000000000000 ))
+    (( $(dcp_observation toAP.1.data) == 0x0080000000000000 ))
+    print "dcp-buffers saw IOReport write into a separate page and send types 12 and 8"
 fi
