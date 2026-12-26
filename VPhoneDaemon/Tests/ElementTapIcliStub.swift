@@ -95,34 +95,6 @@ public func screenInfo() -> [String: Any] {
     return ["width": sideways ? TestIcli.primary.1 : TestIcli.primary.0,
             "height": sideways ? TestIcli.primary.0 : TestIcli.primary.1, "orientation": TestIcli.degrees]
 }
-public func uiElements(maxElements: Int = 250, visibleOnly: Bool = true, clickableOnly: Bool = false,
-                       limit: Int? = nil) throws -> [String: Any] {
-    TestIcli.afterQuery?()
-    var elements = TestIcli.elements.filter { element in
-        guard visibleOnly else { return true }
-        if let visible = element["visible"] as? Bool { return visible }
-        guard let g = TestIcli.activeGeometry,
-              let x = element["x"] as? Double, let y = element["y"] as? Double else { return false }
-        return x >= 0 && y >= 0 && x < g.width && y < g.height
-    }
-    if clickableOnly { elements = elements.filter { $0["clickable"] as? Bool == true } }
-    if let limit { elements = Array(elements.prefix(limit)) }
-    return ["source": "ax", "pid": 123, "elements": elements, "count": elements.count,
-            "truncated": TestIcli.truncated]
-}
-public func waitForElement(_ selector: ElementSelector, appear: Bool, timeout: Double) throws -> [String: Any] {
-    // Selection itself belongs to icli; test one exact identifier here.
-    let hits = TestIcli.elements.filter { $0["identifier"] as? String == selector.identifier }
-    TestIcli.afterQuery?()
-    guard hits.indices.contains(selector.index) else { throw IcliError.failed("element wait timed out") }
-    return ["element": hits[selector.index]]
-}
-public func tapElement(_ selector: ElementSelector) throws -> [String: Any] {
-    let result = try waitForElement(selector, appear: true, timeout: 0)
-    let hit = result["element"] as! [String: Any]
-    _ = try tap(x: hit["x"] as! Double, y: hit["y"] as! Double)
-    return ["tapped": true, "element": hit]
-}
 public func tap(x: Double, y: Double) throws -> [String: Any] {
     let (w, h) = TestIcli.activeGeometry.map { ($0.referenceWidth, $0.referenceHeight) } ?? TestIcli.primary
     let degrees = TestIcli.activeGeometry?.orientation ?? TestIcli.degrees
@@ -143,17 +115,6 @@ public func touchSequence(_ events: [TouchEvent], normalized: Bool) throws -> [S
     if TestIcli.failInjection { throw IcliError.failed("hid unavailable") }
     TestIcli.injected.append((events[0].x, events[0].y))
     return [:]
-}
-public func takeCString(_ ptr: UnsafeMutablePointer<CChar>?) -> String? {
-    guard let ptr else { return nil }
-    defer { free(ptr) }
-    return String(cString: ptr)
-}
-public func decodeBridgeJSON(_ raw: String?, _ what: String) throws -> [String: Any] {
-    guard let raw, let data = raw.data(using: .utf8),
-          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else { throw IcliError.failed("invalid json") }
-    return json
 }
 public func pressButton(_ name: String) throws -> [String: Any] { fatalError("unused") }
 public func pressKey(_ name: String) throws -> [String: Any] { fatalError("unused") }

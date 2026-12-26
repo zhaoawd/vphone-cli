@@ -34,68 +34,48 @@ extension GuestAPI {
         bundle == springboardBundle || bundle == pineboardBundle
     }
 
-    /// The foreground process for accessibility work. A verified result is
-    /// used as reported (respecting Duo's already-verified `front["pid"]`).
-    /// An unverified one is accepted only for SpringBoard/PineBoard's own UI
-    /// (Home Screen, Lock Screen), when `frontmostApp()` reports it without a
-    /// verified source; every other unverified result fails.
+    static func isUnverifiedShell(_ front: [String: Any]) -> Bool {
+        guard foregroundBoolean(front["verified"]) == false,
+              let bundle = front["bundle_id"] as? String, isShellBoard(bundle),
+              let source = front["source"] as? String else { return false }
+        return source == "unavailable" || source == "springboard_query"
+    }
+
+    /// An unverified shell may still own the Home or Lock Screen. Only a verified
+    /// result can supply its PID directly, including when several apps share a bundle ID.
     static func verifiedForeground() throws -> ForegroundApp {
         let front = frontmostApp()
-        let source = front["source"] as? String ?? ""
-        guard let bundle = front["bundle_id"] as? String, !bundle.isEmpty else {
+        let verified = foregroundBoolean(front["verified"]) == true
+        guard let bundle = front["bundle_id"] as? String, !bundle.isEmpty,
+              verified || isUnverifiedShell(front) else {
             throw IcliError.unavailable("Cannot verify the foreground application for accessibility input")
         }
-        let verified = foregroundBoolean(front["verified"])
-        let shellBoard = verified == false && isShellBoard(bundle)
-            && (source == "unavailable" || source == "springboard_query")
-        guard verified == true || shellBoard else {
-            throw IcliError.unavailable("Cannot verify the foreground application for accessibility input")
-        }
-        let pid: Int
-        if verified == true, let directPID = foregroundPID(front["pid"]) {
-            pid = directPID
-        } else if bundle == springboardBundle {
-            pid = try springboardPID()
-        } else if bundle == pineboardBundle {
-            pid = try pineboardPID()
+        let directPID = verified ? foregroundPID(front["pid"]) : nil
+        let pid = try directPID ?? resolveForegroundPID(bundle)
+        return ForegroundApp(bundle: bundle, pid: pid, verified: verified, source: front["source"] as? String ?? "")
+    }
+
+    private static func resolveForegroundPID(_ bundle: String) throws -> Int {
+        let matches: [[String: Any]]
+        if isShellBoard(bundle) {
+            // The system shell is absent from the running application list.
+            #if canImport(VphonedNative)
+            if bundle == pineboardBundle {
+                let nativePID = Int(vp_springboard_pid())
+                if nativePID > 1 { return nativePID }
+            }
+            #endif
+            let springBoard = bundle == springboardBundle
+            let rows = (try? listProcesses(filter: springBoard ? "SpringBoard" : "PineBoard"))?["processes"] as? [[String: Any]] ?? []
+            matches = rows.filter {
+                guard let path = $0["executable"] as? String else { return false }
+                return springBoard ? path == springboardExecutable : path.hasSuffix("/PineBoard")
+            }
         } else {
-            pid = try appPID(bundle)
+            matches = try GuestAppLookup.running().filter { $0["bundle_id"] as? String == bundle }
         }
-        return ForegroundApp(bundle: bundle, pid: pid, verified: verified == true, source: source)
-    }
-
-    private static let uniqueProcess = "Cannot verify a unique foreground process for accessibility input"
-
-    /// `GuestAppLookup.running()` never lists SpringBoard, so its pid comes from the
-    /// process list: the one row whose executable is SpringBoard's.
-    private static func springboardPID() throws -> Int {
-        let rows = (try? listProcesses(filter: "SpringBoard"))?["processes"] as? [[String: Any]] ?? []
-        let matches = rows.filter { $0["executable"] as? String == springboardExecutable }
         guard matches.count == 1, let pid = foregroundPID(matches[0]["pid"]) else {
-            throw IcliError.unavailable(uniqueProcess)
-        }
-        return pid
-    }
-
-    /// Resolve PineBoard separately from the running applications via native
-    /// `vp_springboard_pid()` when linked (or the process list in host tests).
-    private static func pineboardPID() throws -> Int {
-        #if canImport(VphonedNative)
-        let nativePID = Int(vp_springboard_pid())
-        if nativePID > 1 { return nativePID }
-        #endif
-        let rows = (try? listProcesses(filter: "PineBoard"))?["processes"] as? [[String: Any]] ?? []
-        let matches = rows.filter { ($0["executable"] as? String)?.hasSuffix("/PineBoard") == true }
-        guard matches.count == 1, let pid = foregroundPID(matches[0]["pid"]) else {
-            throw IcliError.unavailable(uniqueProcess)
-        }
-        return pid
-    }
-
-    private static func appPID(_ bundle: String) throws -> Int {
-        let matches = try GuestAppLookup.running().filter { $0["bundle_id"] as? String == bundle }
-        guard matches.count == 1, let pid = foregroundPID(matches[0]["pid"]) else {
-            throw IcliError.unavailable(uniqueProcess)
+            throw IcliError.unavailable("Cannot verify a unique foreground process for accessibility input")
         }
         return pid
     }

@@ -100,7 +100,7 @@ homeview.distance.get	VPhoneDaemon/Daemon/GuestAPI+HomeViewDistance.swift#call
 homeview.distance.set	VPhoneDaemon/Daemon/GuestAPI+HomeViewDistance.swift#call
 input.button	icli:IcliKit/Input/Screen.swift#pressButton
 input.double_tap	icli:IcliKit/Input/Screen.swift#doubleTap
-input.drag	VPhoneDaemon/Daemon/GuestAPI+Gestures.swift#executeInput
+input.drag	VPhoneDaemon/Daemon/GuestAPI+Input.swift#executeInput
 input.hid	VPhoneDaemon/Daemon/GuestAPI+Core.swift#executeCore
 input.key	icli:IcliKit/Input/Screen.swift#pressKey
 input.long_press	icli:IcliKit/Input/Screen.swift#longPress
@@ -112,7 +112,7 @@ input.tap	icli:IcliKit/Input/Screen.swift#tap
 input.touch	VPhoneDaemon/Daemon/GuestAPI+PointGeometry.swift#edgeTouchResult;icli:IcliKit/Input/RawInput.swift#touch
 input.touch2	VPhoneDaemon/Daemon/GuestAPI+Core.swift#executeCore
 input.touch_sequence	icli:IcliKit/Input/RawInput.swift#touchSequence
-input.type	VPhoneDaemon/Daemon/GuestAPI+Gestures.swift#executeInput
+input.type	VPhoneDaemon/Daemon/GuestAPI+Input.swift#executeInput
 keychain.add	VPhoneDaemon/Daemon/GuestKeychain.swift#add
 keychain.database	icli:IcliKit/KeychainDatabase.swift#listKeychainDatabaseMetadata
 keychain.delete	VPhoneDaemon/Daemon/GuestKeychain.swift#delete
@@ -228,7 +228,7 @@ ui.ocr	icli:IcliKit/Input/Screen.swift#recognizeScreen
 ui.system_alert	VPhoneDaemon/Native/vphoned_ax_alert.m#alertReport
 ui.tap_element	VPhoneDaemon/Daemon/GuestAPI+Input.swift#tapInterfaceElement;VPhoneDaemon/Daemon/GuestAPI+SemanticGeometry.swift#tapSemanticElement
 ui.tree	VPhoneDaemon/Daemon/GuestAPI+SemanticGeometry.swift#foregroundElements;VPhoneDaemon/Daemon/GuestAPI+Hierarchy.swift#nestedHierarchy
-ui.wait	VPhoneDaemon/Daemon/GuestAPI+Input.swift#waitForInterfaceElement
-ui.wait_gone	VPhoneDaemon/Daemon/GuestAPI+Input.swift#waitForInterfaceElement
+ui.wait	VPhoneDaemon/Daemon/GuestAPI+SemanticGeometry.swift#waitForSemanticElement
+ui.wait_gone	VPhoneDaemon/Daemon/GuestAPI+SemanticGeometry.swift#waitForSemanticElement
 visionos.immersion.get	VPhoneDaemon/Daemon/GuestAPI+VisionOSImmersion.swift#visionOSImmersionReadResult
 visionos.immersion.set	VPhoneDaemon/Daemon/GuestAPI+VisionOSImmersion.swift#visionOSImmersionSetResult

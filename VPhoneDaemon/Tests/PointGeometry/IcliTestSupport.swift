@@ -1,6 +1,11 @@
 import Foundation
 import IcliPrivate
 
+// Compiled in the test IcliKit module alongside the pinned, internal matcher.
+public func matchesPinnedSelector(_ selector: ElementSelector, _ element: [String: Any]) -> Bool {
+    selector.matches(element)
+}
+
 // UIKit/HID boundaries only. The scope and conversion core are compiled from
 // the pinned Icli checkout, and the daemon's real handlers call this witness.
 public enum PointInputWitness {
@@ -31,6 +36,7 @@ public enum PointInputWitness {
     }
 }
 
+public func interfaceRotationDegrees() -> Int? { fatalError("unexpected Duo query") }
 public func screenInfo() -> [String: Any] {
     let m = PointInputWitness.metrics()
     return ["width": m.width, "height": m.height, "scale": m.scale,

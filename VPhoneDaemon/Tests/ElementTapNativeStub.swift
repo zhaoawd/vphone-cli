@@ -66,42 +66,14 @@ public func vp_ax_display_element_at(_ pid: Int32, _ displayID: UInt32, _ x: Dou
             "x": x, "y": y, "test_display_id": Int(displayID), "test_fixed_space": fixedSpace]
 }
 
-public func vp_ax_elements_json(_ pid: Int32, _ maxElements: Int32) -> UnsafeMutablePointer<CChar>? {
-    TestIcli.afterQuery?()
-    let dict: [String: Any] = [
-        "pid": Int(pid),
-        "elements": TestIcli.elements,
-        "count": TestIcli.elements.count,
-        "truncated": TestIcli.truncated,
-        "source": "ax"
-    ]
-    guard let data = try? JSONSerialization.data(withJSONObject: dict),
-          let json = String(data: data, encoding: .utf8)
-    else { return nil }
-    return strdup(json)
-}
-
-public func vp_ax_element_at_json(_ pid: Int32, _ x: Double, _ y: Double) -> UnsafeMutablePointer<CChar>? {
-    let dict: [String: Any] = [
-        "source": "ax",
-        "pid": Int(pid),
-        "element": TestIcli.elements.first ?? [:],
-        "x": x,
-        "y": y
-    ]
-    guard let data = try? JSONSerialization.data(withJSONObject: dict),
-          let json = String(data: data, encoding: .utf8)
-    else { return nil }
-    return strdup(json)
-}
-
 public func vp_icli_ax_elements(_ pid: Int32, _ maxElements: Int32) -> String? {
     TestIcli.afterQuery?()
+    let rows = Array(TestIcli.elements.prefix(Int(maxElements)))
     let dict: [String: Any] = [
         "pid": Int(pid),
-        "elements": TestIcli.elements,
-        "count": TestIcli.elements.count,
-        "truncated": TestIcli.truncated,
+        "elements": rows,
+        "count": rows.count,
+        "truncated": TestIcli.truncated || rows.count < TestIcli.elements.count,
         "source": "ax",
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }

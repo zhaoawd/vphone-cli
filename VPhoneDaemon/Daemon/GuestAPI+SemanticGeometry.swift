@@ -150,9 +150,6 @@ extension GuestAPI {
             try foregroundElements(pid: snapshot.foreground.pid, maxElements: maxElements,
                                    visibleOnly: visibleOnly, clickableOnly: clickableOnly, limit: limit)
         }
-        guard result["source"] as? String == "ax", semanticNumber(result["pid"]) == Double(snapshot.foreground.pid) else {
-            throw IcliError.unavailable("Accessibility query did not belong to the verified foreground process")
-        }
         try snapshot.confirm()
         return (result, snapshot)
     }
@@ -160,12 +157,21 @@ extension GuestAPI {
     /// IcliKit's `uiElements` for one process. Its own helper needs a verified frontmost app, and
     /// adds the system's alerts over the app, which these methods do not report.
     static func foregroundElements(pid: Int, maxElements: Int, visibleOnly: Bool,
-                                   clickableOnly: Bool = false, limit: Int? = nil) throws -> [String: Any] {
+                                   clickableOnly: Bool = false, limit: Int? = nil,
+                                   visibility: (([String: Any]) -> Bool)? = nil) throws -> [String: Any] {
         guard (1 ... 2000).contains(maxElements), limit == nil || (limit! > 0 && limit! <= 2000) else {
             throw IcliError.failed("element limits must be between 1 and 2000")
         }
         var result = try decodeIcliAX(vp_icli_ax_elements(Int32(pid), Int32(maxElements)))
+        guard result["source"] as? String == "ax", semanticNumber(result["pid"]) == Double(pid) else {
+            throw IcliError.unavailable("Accessibility query did not belong to the verified foreground process")
+        }
         var elements = result["elements"] as? [[String: Any]] ?? []
+        if let visibility {
+            for index in elements.indices {
+                elements[index]["visible"] = visibility(elements[index])
+            }
+        }
         if visibleOnly { elements = elements.filter { $0["visible"] as? Bool == true } }
         if clickableOnly { elements = elements.filter { $0["clickable"] as? Bool == true } }
         if let limit { elements = Array(elements.prefix(limit)) }
@@ -259,8 +265,8 @@ extension GuestAPI {
         return try decodeIcliAX(vp_icli_ax_element_at(Int32(foreground.pid), x, y))
     }
 
-    // Mirrors ElementSelector.matches in Icli 1.2.0,
-    // Sources/IcliKit/Input/Screen.swift. Check it when updating the Icli pin.
+    // ElementSelector.matches is internal to IcliKit (1.2.1, Input/Screen.swift).
+    // Its public tap/wait APIs query Main again, losing the verified display.
     private static func semanticMatch(_ element: [String: Any], selector: ElementSelector) -> Bool {
         if let role = selector.role {
             if role == "control" {
@@ -279,7 +285,7 @@ extension GuestAPI {
         }
     }
 
-    private static func semanticSelection(_ result: [String: Any], selector: ElementSelector) throws -> [String: Any]? {
+    static func semanticSelection(_ result: [String: Any], selector: ElementSelector) throws -> [String: Any]? {
         guard result["truncated"] as? Bool != true else {
             throw IcliError.failed("AX query was truncated; narrow the screen before selecting an element")
         }
@@ -301,7 +307,7 @@ extension GuestAPI {
     static func waitForSemanticElement(_ selector: ElementSelector, appear: Bool, timeout: TimeInterval) throws -> [String: Any] {
         let started = ProcessInfo.processInfo.systemUptime
         repeat {
-            let result = try semanticElements()
+            let result = try uiElements(maxElements: 2000)
             let hit = try semanticSelection(result, selector: selector)
             if (hit != nil) == appear {
                 return ["found": hit != nil, "disappeared": hit == nil,

@@ -13,7 +13,14 @@ extern NSDictionary *vp_ax_display_hit_for_functions_with_foreign(
     VPAxFunctions, Class, int, unsigned int, double, double, double, double, int, BOOL,
     VPAxForeignPIDResolver _Nullable);
 
-char *icli_ax_elements_json(int pid, int shell, int max_elements) { (void)pid; (void)shell; (void)max_elements; return NULL; }
+extern NSString *vp_icli_ax_elements(int pid, int maxElements);
+static int queryPID, queryShell, queryLimit;
+char *icli_ax_elements_json(int pid, int shell, int max_elements) {
+ queryPID = pid;
+ queryShell = shell;
+ queryLimit = max_elements;
+ return NULL;
+}
 char *icli_ax_element_at_json(int pid, int shell, double x, double y) { (void)pid; (void)shell; (void)x; (void)y; return NULL; }
 VPAxFunctions vp_ax_load_functions(void) { VPAxFunctions f = {0}; return f; }
 NSDictionary *vp_ax_with_enabled(void (^body)(BOOL enabledForInvocation)) {
@@ -194,6 +201,8 @@ static void testSystemAlerts(VPAxFunctions ax) {
 
 int main(void) {
  @autoreleasepool {
+  vp_icli_ax_elements(555, 37);
+  assert(queryPID == 555 && queryShell == 0 && queryLimit == 37);
   CGRect frame = CGRectMake(15, 25, 30, 40);
   CGPoint invalid = CGPointMake(NAN, 2);
   node = @{

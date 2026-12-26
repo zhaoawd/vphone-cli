@@ -50,4 +50,9 @@ public func vp_ax_display_element_at(
     return ["source": "ax", "pid": Int(pid), "element": ["label": "Settings"], "x": x, "y": y]
 }
 public func vp_springboard_pid() -> Int32 { 0 }
+// This runner covers the scene-based path. ElementTapAPITests supplies the Duo panel and AX context.
+public func vp_element_tap_display() -> [String: Any] { ["dual_display": false] }
+public func vp_element_tap_application_frame(_ pid: Int32) -> [String: Any] { fatalError("unexpected Duo query") }
+public func vp_element_tap_in_context(_ pid: Int32, _ element: [String: Any]) -> [String: Any] { fatalError("unexpected Duo tap") }
+public func vp_ax_system_alert(_ pid: Int32, _ action: String, _ button: String?) -> [AnyHashable: Any]? { fatalError("unused") }
 public func vp_hid_touch_edge(_ phase: Int32, _ x: Double, _ y: Double, _ edge: Int32) { LayoutWitness.edgeEvents += 1 }

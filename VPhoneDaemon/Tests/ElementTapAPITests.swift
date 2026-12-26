@@ -3,6 +3,7 @@ import IcliKit
 
 enum GuestAPI {
     static let interfaceLock = NSRecursiveLock()
+    static func withActivePointGeometry<T>(_ operation: () throws -> T) throws -> T { fatalError("unused") }
     static func nestedHierarchy(_ params: [String: Any]) throws -> [String: Any] { fatalError("unused") }
     static func string(_ p: [String: Any], _ key: String) throws -> String { p[key] as! String }
     static func optionalString(_ p: [String: Any], _ key: String) -> String? { p[key] as? String }
@@ -155,16 +156,32 @@ enum ElementTapAPITests {
             ["identifier": "second", "label": "TARGET", "value": "", "role": "button", "clickable": true,
              "x": 200.0, "y": 124.0, "frame": ["x": 190.0, "y": 114.0, "width": 20.0, "height": 20.0]],
         ]
-        for selection: [String: Any] in [
+        let selections: [[String: Any]] = [
             ["text": "target", "match": "exact", "index": 1],
             ["text": "arg", "role": "button"],
             ["text": "target", "role": "control"],
             ["identifier": "second"],
             ["identifier": "TARGET", "text": "ignored"],
-        ] {
-            TestIcli.injected = []
-            let result = try GuestAPI.executeInterface(InterfaceMethod(rawValue: "ui.tap_element")!, selection)
-            expect((result["element"] as? [String: Any])?["identifier"] as? String == "second", "selector compatibility: \(selection)")
+        ]
+        for index in TestIcli.elements.indices { TestIcli.elements[index]["visible"] = true }
+        TestIcli.elements.insert(["identifier": "offscreen", "label": "Target", "clickable": true, "visible": false,
+                                  "x": 50.0, "y": 990.0, "frame": ["x": 40.0, "y": 980.0, "width": 20.0, "height": 20.0]], at: 0)
+        for dual in [true, false] {
+            TestIcli.display["dual_display"] = dual
+            for selection in selections {
+                TestIcli.injected = []
+                let waited = try GuestAPI.executeInterface(.uiWait, selection.merging(["timeout_ms": 0]) { $1 })
+                let tapped = try GuestAPI.executeInterface(.uiTapElement, selection)
+                for result in [waited, tapped] {
+                    expect((result["element"] as? [String: Any])?["identifier"] as? String == "second",
+                           "visible selector on dual_display=\(dual): \(selection)")
+                }
+                expect(TestIcli.injected.count == 1, "only a tap injects input")
+            }
+            TestIcli.truncated = true
+            let gone = try? GuestAPI.executeInterface(.uiWaitGone, ["identifier": "missing", "timeout_ms": 0])
+            expect(gone == nil, "a truncated tree cannot confirm disappearance")
+            TestIcli.truncated = false
         }
 
         // The live inner-panel probe has nine buttons in a 669x951 App
@@ -220,6 +237,18 @@ enum ElementTapAPITests {
         expect(sbFront["bundle_id"] as? String == "com.apple.springboard", "SpringBoard bundle_id matches")
         expect(sbFront["pid"] as? Int == 555, "SpringBoard pid resolved from vp_springboard_pid")
 
+        let home = TestIcli.rawFrontmost!
+        var incomplete = home["runningboard"] as! [String: Any]
+        incomplete["handle_error"] = "no handle"
+        TestIcli.rawFrontmost?["runningboard"] = incomplete
+        expect(frontmostApp()["verified"] as? Bool == false,
+               "an incomplete RunningBoard scan cannot upgrade icli's unverified reply")
+        TestIcli.rawFrontmost = home
+        TestIcli.rawFrontmost?["bundle_id"] = "com.apple.PineBoard"
+        let pine = frontmostApp()
+        expect(pine["verified"] as? Bool == true && pine["pid"] as? Int == 555, "PineBoard keeps its home-screen fallback")
+        TestIcli.rawFrontmost = home
+
         // Locked state rejection
         TestIcli.isLocked = true
         let lockedFront = frontmostApp()
@@ -241,18 +270,14 @@ enum ElementTapAPITests {
         let appFront = frontmostApp()
         expect(appFront["bundle_id"] as? String == "com.apple.mobilesafari", "foreground app preserved")
         expect(appFront["verified"] as? Bool == true, "foreground app verified")
+        for bundle in ["com.apple.Diagnostics", "com.apple.Setup", "com.apple.springboard"] {
+            let verified: [String: Any] = ["bundle_id": bundle, "verified": true, "source": "runningboard", "pid": 901]
+            TestIcli.rawFrontmost = verified
+            expect(NSDictionary(dictionary: frontmostApp()).isEqual(to: verified), "preserve verified icli identity for \(bundle)")
+        }
 
         // Reset to SpringBoard Home Screen
-        TestIcli.rawFrontmost = [
-            "bundle_id": "com.apple.springboard",
-            "verified": false,
-            "source": "unavailable",
-            "runningboard": [
-                "reason": "no_focal_app",
-                "handles": 16,
-                "states": 5
-            ]
-        ]
+        TestIcli.rawFrontmost = home
 
         // ui.tree flat query on SpringBoard
         TestIcli.elements = [
@@ -264,6 +289,18 @@ enum ElementTapAPITests {
         let treeResult = try GuestAPI.executeInterface(InterfaceMethod(rawValue: "ui.tree")!, ["visible_only": false])
         expect(treeResult["count"] as? Int == 2, "SpringBoard tree returns all elements when visible_only=false")
         expect(treeResult["pid"] as? Int == 555, "SpringBoard tree query uses SpringBoard PID")
+        let boundedTree = try GuestAPI.executeInterface(.uiTree, ["max_elements": 1, "visible_only": false])
+        expect(boundedTree["count"] as? Int == 1 && boundedTree["truncated"] as? Bool == true,
+               "SpringBoard honors the AX traversal bound and reports truncation")
+        let limitedTree = try GuestAPI.executeInterface(.uiTree, ["limit": 1, "visible_only": false])
+        expect(limitedTree["count"] as? Int == 1 && limitedTree["truncated"] as? Bool == false,
+               "limiting returned rows does not truncate AX traversal")
+        let panel = TestIcli.display
+        TestIcli.afterQuery = { TestIcli.display["name"] = "cover" }
+        let stale = try? GuestAPI.executeInterface(.uiWaitGone, ["identifier": "missing", "timeout_ms": 0])
+        expect(stale == nil, "a fold during SpringBoard traversal cannot confirm disappearance")
+        TestIcli.afterQuery = nil
+        TestIcli.display = panel
 
         let visibleTree = try GuestAPI.executeInterface(InterfaceMethod(rawValue: "ui.tree")!, ["visible_only": true])
         expect(visibleTree["count"] as? Int == 1, "SpringBoard tree filters visible elements")

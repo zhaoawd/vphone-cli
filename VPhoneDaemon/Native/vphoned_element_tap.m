@@ -243,23 +243,3 @@ int vp_springboard_pid(void) {
     free(processes);
     return found;
 }
-
-char *vp_ax_elements_json(int pid, int maxElements) {
-    static char *(*fn)(int, int);
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        fn = (char *(*)(int, int))dlsym(RTLD_DEFAULT, "icli_ax_elements_json");
-    });
-    if (!fn) return NULL;
-    return fn(pid, maxElements);
-}
-
-char *vp_ax_element_at_json(int pid, double x, double y) {
-    static char *(*fn)(int, double, double);
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        fn = (char *(*)(int, double, double))dlsym(RTLD_DEFAULT, "icli_ax_element_at_json");
-    });
-    if (!fn) return NULL;
-    return fn(pid, x, y);
-}

@@ -3,12 +3,11 @@ set -euo pipefail
 
 daemon="${0:a:h:h}"
 root="${daemon:h}"
-if [[ -d "$root/.build/XcodeBundle/SourcePackages/checkouts/icli" ]]; then
-    icli="$root/.build/XcodeBundle/SourcePackages/checkouts/icli"
-else
-    icli="$root/.build/XcodeDaemon/SourcePackages/checkouts/icli"
-fi
-input="$daemon/Daemon/GuestAPI+Gestures.swift"
+icli="$HOME/Library/Caches/vphone-cli/source-packages/checkouts/icli"
+for checkout in "$root"/.build/{XcodeBundle,XcodeDaemon}/SourcePackages/checkouts/icli; do
+    if [[ -d "$checkout" ]]; then icli=$checkout; break; fi
+done
+input="$daemon/Daemon/GuestAPI+Input.swift"
 host="$root/VPhoneExecutable/VPhoneVirtualization/UI/GuestCommunication/VPhoneGuestControlSystem.swift"
 while (( $# )); do
     case "$1" in
@@ -43,7 +42,8 @@ sed -n '/^func ensure(/,/^}/p' "$icli/Sources/IcliKit/Internal.swift" >> "$tempo
     "$daemon/Tests/PointGeometry/NativeTestSupport.swift" -o "$temporary/libVphonedNative.$extension"
 "${compiler[@]}" "${flags[@]}" -parse-as-library -lIcliKit -lVphonedNative -Xlinker -rpath -Xlinker "$temporary" \
     "$daemon/Daemon/GuestMethodSpec.swift" "$daemon/Daemon/GuestPaging.swift" "$daemon/Daemon/GuestPointGeometry.swift" \
-    "$daemon/Daemon/GuestAPI+PointGeometry.swift" "$daemon/Daemon/GuestAPIInputMethods.swift" "$input" "$daemon/Tests/PointGeometry/PointGeometryTests.swift" \
+    "$daemon/Daemon/GuestAPI+PointGeometry.swift" "$daemon/Daemon/GuestAPIInputMethods.swift" "$input" \
+    "$daemon/Daemon/GuestElementTap.swift" "$daemon/Tests/PointGeometry/PointGeometryTests.swift" \
     "$daemon/Daemon/GuestTextRecognition.swift" "$daemon/Daemon/GuestAPI+SemanticGeometry.swift" "$daemon/Daemon/GuestAPI+Foreground.swift" "$daemon/Tests/PointGeometry/SemanticGeometryTests.swift" \
     -o "$temporary/point-tests"
 "$temporary/point-tests"

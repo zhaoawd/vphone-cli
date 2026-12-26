@@ -403,12 +403,22 @@ func semanticGeometryTests() throws {
     precondition(abs(edge[0] - 300 / 669.0) < 1e-9 && abs(edge[1] - 51 / 951.0) < 1e-9)
     let tree = try GuestAPI.executeInterface(.uiTree, [:])
     precondition((tree["elements"] as! [[String: Any]]).count == 2, "AX clipping discarded the inner display's right side")
+    rejects { _ = try GuestAPI.executeInterface(.uiTree, ["nested": 1]) }
     for (params, expectedX): ([String: Any], Double) in [
         (["text": "SAVE NOTE", "match": "exact", "role": "control"], 900),
         (["text": "r", "index": 1, "role": "element"], 900),
         (["identifier": "Reader controls", "role": "button"], 587),
     ] {
+        let selector = try ElementSelector(text: params["text"] as? String, identifier: params["identifier"] as? String,
+                                           role: params["role"] as? String, match: params["match"] as? String ?? "contains",
+                                           index: params["index"] as? Int ?? 0)
+        let hits = (tree["elements"] as! [[String: Any]]).filter { matchesPinnedSelector(selector, $0) }
+        let expected = hits[selector.index]
+        let waited = try GuestAPI.executeInterface(.uiWait, params.merging(["timeout_ms": 0]) { $1 })
         let selected = try GuestAPI.executeInterface(.uiTapElement, params)
+        for result in [waited, selected] {
+            precondition(NSDictionary(dictionary: expected).isEqual(to: result["element"] as! [String: Any]))
+        }
         precondition((selected["element"] as! [String: Any])["x"] as? Double == expectedX)
     }
     _ = try GuestAPI.executeInterface(.uiWait, ["identifier": "inner-edge", "timeout_ms": 0])
