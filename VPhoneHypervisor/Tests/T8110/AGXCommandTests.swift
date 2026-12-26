@@ -25,6 +25,7 @@ func testAGXCommands() throws {
     let launches = try source.decode(read)
     try check(launches.count == 1)
     let launch = launches[0]
+    try check(launch.mode == .direct && launch.indirectAddress == nil)
     try check(launch.pipeline == usc && launch.localSize == 32)
     try check(launch.dispatch.programAddress == shader && launch.dispatch.byteCount == 48)
     try check(launch.dispatch.inputAddress == pointers[0] && launch.dispatch.outputAddress == pointers[1])
@@ -56,4 +57,57 @@ func testAGXCommands() throws {
     source.address = stream
     source.shaderBase = .max
     try rejects { _ = try source.decode(read) }
+    try testCDMGrids(original, address: stream, shaderBase: heap)
+}
+
+private func testCDMGrids(_ original: [UInt64: Data], address: UInt64, shaderBase: UInt64) throws {
+    let pointer: UInt64 = 0xA7_FFFF_FFFC
+    for layout: VPhoneG14CDM.Layout in [.g14, .g14x] {
+        let extra: [UInt32] = layout == .g14x ? [0, 0x4000_0000] : []
+        for local in [false, true] {
+            let parameter: [UInt32] = local ? [131, 1, 1, 31, 1, 1] : [131, 1, 1]
+            let launch: [UInt32] = [local ? 0x1000_0002 : 0x0800_0002, 0x1000] + extra
+            let offset = launch.count
+            let words = launch + [0xA7, 0xFFFF_FFFC] + (local ? [] : [31, 1, 1]) + [0x4000_0000, 0]
+            func decode(_ stream: [UInt32], _ args: [UInt32], trim: Int = 0) throws -> [VPhoneG14CDM.Launch] {
+                let source = VPhoneG14CDM(layout: layout, address: address, length: stream.count * 4, shaderBase: shaderBase)
+                var regions = original
+                // The reader can return a slice with a nonzero start index.
+                regions.removeValue(forKey: address)
+                regions[address - 4] = Data(count: 4) + stream.withUnsafeBytes { Data($0) }
+                regions[pointer] = args.withUnsafeBytes { Data($0.dropLast(trim)) }
+                return try source.decode { va, count in
+                    for (base, data) in regions where va >= base && va - base < data.count {
+                        return data.dropFirst(Int(va - base)).prefix(count)
+                    }
+                    throw VPhoneT8110Error("Unmapped CDM grid")
+                }
+            }
+            let decoded = try decode(words, parameter)
+            try check(decoded.count == 1 && decoded[0].pipeline == shaderBase + 0x1000)
+            try check(decoded[0].mode == (local ? .indirectLocal : .indirectGlobal))
+            try check(decoded[0].indirectAddress == pointer && decoded[0].dispatch.threads == 131 && decoded[0].localSize == 31)
+            for trim in 1 ... parameter.count * 4 { try rejects { _ = try decode(words, parameter, trim: trim) } }
+            for (index, value): (Int, UInt32) in [(0, 0x1800_0002), (0, launch[0] | 0x10), (offset, 0x1A7),
+                                                 (offset + 1, 0xFFFF_FFFD), (1, 0x1004)] {
+                var damaged = words
+                damaged[index] = value
+                try rejects { _ = try decode(damaged, parameter) }
+            }
+            for (index, value): (Int, UInt32) in [(0, 0), (0, 1 << 20 | 1), (1, 2), (2, 0),
+                                                 (3, 0), (3, 1025), (4, 0), (5, 2)] {
+                var grid = parameter, stream = words
+                if index < parameter.count { grid[index] = value }
+                else { stream[offset + 2 + index - 3] = value }
+                try rejects { _ = try decode(stream, grid) }
+            }
+            for count in 2 ..< words.count {
+                try rejects { _ = try decode(Array(words.prefix(count)), parameter) }
+            }
+            let direct: [UInt32] = [2, 0x1000] + extra + [32, 1, 1, 8, 1, 1]
+            let multiple = try decode(direct + words, parameter)
+            try check(multiple.map(\.localSize) == [8, 31] && multiple.map { $0.dispatch.threads } == [32, 131])
+        }
+    }
+    print("Verified direct and indirect G14 and G14X grid sizes across a 32-bit address boundary")
 }

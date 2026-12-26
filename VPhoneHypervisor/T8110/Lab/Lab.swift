@@ -7,8 +7,8 @@ struct T8110Lab {
             var arguments = CommandLine.arguments
             let sequences = ["frames", "frames-metal", "dcp-frames", "dcp-frames-metal"]
             var computedVertices = false, doubleBuffered = false, displayIRQ = false
-            var linkedVDM = false
-            while arguments.count >= 7, let option = arguments.last, option.hasPrefix("--") {
+            var linkedVDM = false, indirectCDM = false
+            while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 if option == "--computed-vertices", !computedVertices, sequence || arguments[1] == "dcp-frame-sample" {
                     computedVertices = true
@@ -19,6 +19,9 @@ struct T8110Lab {
                 } else if option == "--linked-vdm", !linkedVDM,
                           sequence || arguments[1] == "geometry-sample" || arguments[1] == "dcp-frame-sample" {
                     linkedVDM = true
+                } else if option == "--indirect-cdm", !indirectCDM,
+                          sequence || ["cdm-sample", "submission-sample", "dcp-frame-sample"].contains(arguments[1]) {
+                    indirectCDM = true
                 } else { throw VPhoneT8110Error("Invalid frame option \(option)") }
                 arguments.removeLast()
             }
@@ -62,14 +65,15 @@ struct T8110Lab {
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>
-                       vphone-t8110-lab shader-sample|cdm-sample|submission-sample <firmware directory> <G14P compute.gpulib> <trace.json>
+                       vphone-t8110-lab shader-sample <firmware directory> <G14P compute.gpulib> <trace.json>
+                       vphone-t8110-lab cdm-sample|submission-sample <firmware directory> <G14P compute.gpulib> <trace.json> [--indirect-cdm]
                        vphone-t8110-lab cdm|submission|graphics|submit|display <firmware directory> <trace.json>
                        vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled [triangles|quads|u8|u16|u32|strip|strip8|strip16|strip32|restart8|restart16|restart32|indirect|indirect16|indirectRestart|multi|rebind]] [--linked-vdm]
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
-                       vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--computed-vertices] [--linked-vdm]
+                       vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--computed-vertices] [--linked-vdm] [--indirect-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
-                       vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices] [--linked-vdm]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq]] [--computed-vertices] [--linked-vdm]
+                       vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices] [--linked-vdm] [--indirect-cdm]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq]] [--computed-vertices] [--linked-vdm] [--indirect-cdm]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -92,7 +96,7 @@ struct T8110Lab {
                 let tiled = program.operation == .sample || overlay?.operation == .sample
                 let vertices = computedVertices ? VPhoneG14VertexDispatch() : nil
                 let trace = try VPhoneFrameTrace.diagnostic(board, shader: computeShader(arguments[3]), useCDM: true,
-                                                            timing: timing, vertices: vertices)
+                                                            timing: timing, vertices: vertices, indirectCDM: indirectCDM)
                     .withFirmwareQueue()
                     .withGeometry(program, textureLayout: tiled ? .gpu : .linear, shape: .rebind, overlay: overlay,
                                   vertices: vertices, linkedVDM: linkedVDM)
@@ -106,7 +110,7 @@ struct T8110Lab {
                                              draw: renderShader(arguments[4]), count: count,
                                              background: twoPrograms ? renderShader(arguments[6]) : nil,
                                              timing: boot.map { try bootTiming($0, board) }, doubleBuffered: doubleBuffered,
-                                             computedVertices: computedVertices, linkedVDM: linkedVDM)
+                                             computedVertices: computedVertices, linkedVDM: linkedVDM, indirectCDM: indirectCDM)
                 try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot, displayIRQ: displayIRQ))
             case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
@@ -172,7 +176,8 @@ struct T8110Lab {
                     shader = try computeShader(arguments[3])
                 }
                 let queued = arguments[1] == "submission-sample"
-                var trace = try VPhoneFrameTrace.diagnostic(board, shader: shader, useCDM: queued || arguments[1] == "cdm-sample")
+                var trace = try VPhoneFrameTrace.diagnostic(board, shader: shader, useCDM: queued || arguments[1] == "cdm-sample",
+                                                           indirectCDM: indirectCDM)
                 if queued { trace = try trace.withFirmwareQueue() }
                 try save(trace, path: arguments[arguments.count - 1])
             case "verify": try report(VPhoneD16Firmware.inventory(directory))

@@ -12,6 +12,7 @@ function cleanup_dcp_frame_test() {
     rm -f "$out"/boot-{fill,tex,fill-tex,tex-fill}-{dcp-frame,dcp-frame-reference}.{json,png}
     rm -f "$out"/vertices-{fill,tex,fill-tex,tex-fill}-{queue.json,dcp-frame.json,dcp-frame-reference.json,dcp-frame.png,dcp-frame-reference.png}
     rm -f "$out"/{dcp-frames,dcp-frames-metal}.json
+    rm -f "$out"/indirect-{fill,tex,fill-tex,tex-fill}-{queue.json,grids.json,report.json,frame.png}
     rmdir "$out"
 }
 trap cleanup_dcp_frame_test EXIT
@@ -98,6 +99,21 @@ for fragment in fill tex fill-tex tex-fill; do
         cmp "$generated-$probe.png" "$base-$probe.png"
     done
     print "CDM generated 12 $fragment vertices and both DCP frames matched the static position controls"
+
+    indirect="$out/indirect-$fragment"
+    "$lab" dcp-frame-sample "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_${fragment%%-*}.gpulib" \
+        "$indirect-queue.json" "${overlay[@]}" --computed-vertices --indirect-cdm --linked-vdm
+    "$lab" cdm "$inputs" "$indirect-queue.json" > "$indirect-grids.json"
+    [[ $(plutil -extract 0.mode raw -o - "$indirect-grids.json") == 1 ]]
+    [[ $(plutil -extract 1.mode raw -o - "$indirect-grids.json") == 2 ]]
+    [[ $(plutil -extract 1.localSize raw -o - "$indirect-grids.json") == 4 ]]
+    [[ $(plutil -extract 1.dispatch.threads raw -o - "$indirect-grids.json") == 12 ]]
+    "$lab" dcp-frame "$inputs" "$indirect-queue.json" "$indirect-frame.png" > "$indirect-report.json"
+    [[ $(plutil -extract guest.console raw -o - "$indirect-report.json") == DITTGR ]]
+    [[ $(plutil -extract completion.event raw -o - "$indirect-report.json") == 67 ]]
+    [[ $(plutil -extract bootDisplay.afk.endResult raw -o - "$indirect-report.json") == 0 ]]
+    cmp "$generated-dcp-frame.png" "$indirect-frame.png"
+    print "Indirect CDM grids and linked VDM matched direct $fragment output through DCP"
 done
 
 # Only the last frame from each buffer enters the separate firmware VM.
@@ -116,13 +132,15 @@ for mode frames buffers positions delivery stream in \
         dcp-frames 3 2 generated none flat dcp-frames-metal 260 2 generated none flat \
         dcp-frames 3 2 inline irq flat dcp-frames 6 2 generated irq flat \
         dcp-frames-metal 259 2 generated irq flat dcp-frames-metal 260 2 inline irq flat \
-        dcp-frames 3 2 generated irq linked dcp-frames-metal 260 2 generated irq linked; do
+        dcp-frames 3 2 generated irq linked dcp-frames-metal 260 2 generated irq linked \
+        dcp-frames 3 2 generated irq indirect dcp-frames-metal 259 2 generated irq indirect; do
     report="$out/$mode.json"
     options_for_loop=()
     if (( buffers == 2 )); then options_for_loop=(--double-buffer); fi
     if [[ $positions == generated ]]; then options_for_loop+=(--computed-vertices); fi
     if [[ $delivery == irq ]]; then options_for_loop+=(--display-irq); fi
     if [[ $stream == linked ]]; then options_for_loop+=(--linked-vdm); fi
+    if [[ $stream == indirect ]]; then options_for_loop+=(--linked-vdm --indirect-cdm); fi
     "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
         "$shaders/draw_fill.gpulib" "${options_for_loop[@]}" > "$report"
     (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
@@ -177,5 +195,5 @@ for mode frames buffers positions delivery stream in \
         (( $(boot_sequence_field pipelineHits) == 2 * (frames - 1) ))
         (( $(boot_sequence_field comparisons) == 7 && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
-    print "$mode completed $frames modeled swaps with $positions positions and $stream VDM, checked $buffers DCP submissions with delivery=$delivery and plane on buffer $active"
+    print "$mode completed $frames modeled swaps with $positions positions ($options_for_loop), checked $buffers DCP submissions with delivery=$delivery and plane on buffer $active"
 done

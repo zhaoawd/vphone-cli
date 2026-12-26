@@ -12,6 +12,7 @@ cd "$here"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-g14.XXXXXXXX")
 function cleanup_submission_test() {
     rm -f "$out"/{queue.json,scalar.png,metal.png,guest.json,display.json,display.png}
+    rm -f "$out"/indirect-{queue.json,grid.json,report.json,frame.png}
     rm -f "$out"/{geometry.json,graphics.json,graphics-guest.json,graphics-metal.json,raw.png,ref.png,present.png}
     rm -f "$out"/{fill,read,tex,fade,tint,mix,wash,pre,reverse,cap}-{geometry.json,queues.json,report.json,frame.png}
     rm -f "$out"/{gpu,twiddled}-{geometry.json,queues.json,report.json,frame.png}
@@ -39,6 +40,23 @@ cmp "$out/scalar.png" "$out/metal.png"
 "$lab" present "$inputs" "$out/queue.json" "$out/display.png"
 cmp "$out/scalar.png" "$out/display.png"
 print "Queued HVF/Metal replay matched the CPU image"
+
+if "$lab" submission-sample "$inputs" "$shader" "$out/indirect-queue.json" --indirect-cdm --indirect-cdm >/dev/null 2>&1; then
+    print -u2 "Unexpected acceptance of duplicate --indirect-cdm"
+    exit 1
+fi
+"$lab" submission-sample "$inputs" "$shader" "$out/indirect-queue.json" --indirect-cdm
+"$lab" cdm "$inputs" "$out/indirect-queue.json" > "$out/indirect-grid.json"
+[[ $(plutil -extract 0.mode raw -o - "$out/indirect-grid.json") == 1 ]]
+[[ $(plutil -extract 0.localSize raw -o - "$out/indirect-grid.json") == 64 ]]
+[[ $(plutil -extract 0.dispatch.threads raw -o - "$out/indirect-grid.json") == 16384 ]]
+"$lab" present "$inputs" "$out/indirect-queue.json" "$out/indirect-frame.png" > "$out/indirect-report.json"
+[[ $(plutil -extract guest.console raw -o - "$out/indirect-report.json") == DITTGP ]]
+[[ $(plutil -extract guest.irqCount raw -o - "$out/indirect-report.json") == 3 ]]
+[[ $(plutil -extract completion.event raw -o - "$out/indirect-report.json") == 67 ]]
+[[ $(plutil -extract maxExportError raw -o - "$out/indirect-report.json") == 0 ]]
+cmp "$out/scalar.png" "$out/indirect-frame.png"
+print "Indirect CDM global dimensions matched the direct CPU image"
 
 "$lab" geometry-sample "$inputs" "$out/queue.json" "$draw" "$out/geometry.json"
 "$lab" graphics-sample "$inputs" "$out/geometry.json" "$out/graphics.json"

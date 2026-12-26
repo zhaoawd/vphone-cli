@@ -15,7 +15,8 @@ struct VPhoneG14Loop {
 
     init(board: VPhoneD16Board, compute: Data, draw: VPhoneAGXRenderProgram, count: Int,
          background: VPhoneAGXRenderProgram? = nil, timing: VPhoneDCPAFK.Timing? = nil,
-         doubleBuffered: Bool = false, computedVertices: Bool = false, linkedVDM: Bool = false) throws {
+         doubleBuffered: Bool = false, computedVertices: Bool = false, linkedVDM: Bool = false,
+         indirectCDM: Bool = false) throws {
         guard (2 ... 1024).contains(count), draw.operation == .sample,
               let graphics = board.devices["gfx-asc"], graphics.interrupts.count >= 4 else {
             throw VPhoneT8110Error("Expected a textured pipeline and 2...1024 frames")
@@ -28,7 +29,8 @@ struct VPhoneG14Loop {
         drawsPerFrame = background == nil ? 1 : 2
         let generated = computedVertices ? VPhoneG14VertexDispatch(moving: true) : nil
         vertices = generated
-        let trace = try VPhoneFrameTrace.diagnostic(board, shader: compute, useCDM: true, timing: timing, vertices: generated)
+        let trace = try VPhoneFrameTrace.diagnostic(board, shader: compute, useCDM: true, timing: timing,
+                                                   vertices: generated, indirectCDM: indirectCDM)
             .withFirmwareQueue()
             .withGeometry(background ?? draw, textureLayout: .gpu, shape: background == nil ? .triangles : .rebind,
                           overlay: background == nil ? nil : draw, vertices: generated, linkedVDM: linkedVDM)

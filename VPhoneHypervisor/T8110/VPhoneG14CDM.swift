@@ -1,6 +1,6 @@
 import Foundation
 
-/// Direct, one-dimensional CDM launches using the public Mesa Asahi
+/// One-dimensional CDM launches using the public Mesa Asahi
 /// definitions. The caller specifies the layout and shader heap explicitly.
 /// The work queue, firmware context and notification protocol are separate.
 struct VPhoneG14CDM: Codable {
@@ -9,8 +9,22 @@ struct VPhoneG14CDM: Codable {
         case g14x = "mesa-g14x"
     }
 
+    enum Mode: UInt32, Encodable {
+        case direct, indirectGlobal, indirectLocal
+
+        var sizeBytes: Int {
+            switch self {
+            case .direct: 24
+            case .indirectGlobal: 20
+            case .indirectLocal: 8
+            }
+        }
+    }
+
     struct Launch: Encodable {
         let pipeline: UInt64
+        let mode: Mode
+        let indirectAddress: UInt64?
         let localSize: Int
         let dispatch: VPhoneAGXDispatch
     }
@@ -45,9 +59,10 @@ struct VPhoneG14CDM: Codable {
                 }
                 return launches
             }
-            // Direct. One block of 64 uniform halfwords. No sampler, texture or preshader.
-            let size = layout == .g14x ? 40 : 32
-            guard launches.count < 32, length - cursor >= size, first == 2,
+            // One block of 64 uniform halfwords. No sampler, texture or preshader.
+            let prefix = layout == .g14x ? 16 : 8
+            guard launches.count < 32, first & ~(3 << 27) == 2, let mode = Mode(rawValue: first >> 27),
+                  length - cursor >= prefix + mode.sizeBytes,
                   data.u32(cursor + 4) & 63 == 0 else {
                 throw VPhoneT8110Error("Unsupported CDM block at +\(cursor)")
             }
@@ -55,15 +70,31 @@ struct VPhoneG14CDM: Codable {
                 throw VPhoneT8110Error("Invalid G14X launch extension")
             }
             let pipeline = shaderBase + UInt64(data.u32(cursor + 4))
-            let dimensions = cursor + size - 24
-            let threads = Int(data.u32(dimensions)), local = Int(data.u32(dimensions + 12))
+            let dimensions = cursor + prefix
+            let grid: Data
+            var indirect: UInt64?
+            if mode == .direct {
+                grid = data.dropFirst(dimensions).prefix(24)
+            } else {
+                let pointer = UInt64(data.u32(dimensions)) << 32 | UInt64(data.u32(dimensions + 4))
+                guard pointer != 0, pointer.isMultiple(of: 4) else { throw VPhoneT8110Error("Invalid indirect CDM grid") }
+                indirect = pointer
+                // Indirect global keeps the local dimensions inline. Indirect
+                // local fetches both triplets from the submitting UAT context.
+                if mode == .indirectGlobal {
+                    grid = try fetch(pointer, 12) + data.dropFirst(dimensions + 8).prefix(12)
+                } else {
+                    grid = try fetch(pointer, 24)
+                }
+            }
+            let threads = Int(grid.u32(0)), local = Int(grid.u32(12))
             guard (1 ... (1 << 20)).contains(threads), (1 ... 1024).contains(local),
-                  [4, 8, 16, 20].allSatisfy({ data.u32(dimensions + $0) == 1 }) else {
+                  [4, 8, 16, 20].allSatisfy({ grid.u32($0) == 1 }) else {
                 throw VPhoneT8110Error("Unsupported CDM grid")
             }
             let dispatch = try decodeUSC(pipeline, threads: threads, fetch: fetch)
-            launches.append(Launch(pipeline: pipeline, localSize: local, dispatch: dispatch))
-            cursor += size
+            launches.append(Launch(pipeline: pipeline, mode: mode, indirectAddress: indirect, localSize: local, dispatch: dispatch))
+            cursor += prefix + mode.sizeBytes
         }
         throw VPhoneT8110Error("Missing CDM stream termination")
     }

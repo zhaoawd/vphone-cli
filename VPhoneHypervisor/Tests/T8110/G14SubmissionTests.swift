@@ -3,6 +3,7 @@ import Foundation
 func testG14Submission(_ board: VPhoneD16Board) throws {
     let code = Data(base64Encoded: "chkQBAURwA4AyPIAOAA6AcgCAhAahcYCAQAaicSCAgB+DcoKgABFAcQOAMjyAIgA")!
     let diagnostic = try VPhoneFrameTrace.diagnostic(board, shader: code, useCDM: true)
+    try testCDMGridPages(board, shader: code)
     let sample = try diagnostic.withFirmwareQueue()
     let trace = try JSONDecoder().decode(VPhoneFrameTrace.self, from: JSONEncoder().encode(sample))
     try check(trace.commandStream == nil && trace.dispatches == nil && trace.submission?.channel == 2)

@@ -43,9 +43,11 @@ extension VPhoneFrameTrace {
     /// Original, deterministic calibration pattern. UAT and DART map
     /// neighboring scanout pages in swapped pairs to exercise both walks.
     static func diagnostic(_ board: VPhoneD16Board, shader: Data? = nil, useCDM: Bool = false,
-                           timing: VPhoneDCPAFK.Timing? = nil, vertices: VPhoneG14VertexDispatch? = nil) throws -> Self {
+                           timing: VPhoneDCPAFK.Timing? = nil, vertices: VPhoneG14VertexDispatch? = nil,
+                           indirectCDM: Bool = false) throws -> Self {
         guard !useCDM || shader != nil else { throw VPhoneT8110Error("CDM diagnostic needs a shader") }
         guard vertices == nil || useCDM else { throw VPhoneT8110Error("Generated positions require CDM") }
+        guard !indirectCDM || useCDM else { throw VPhoneT8110Error("Indirect grids require CDM") }
         let base: UInt64 = 0x8_0000_0000
         let page: UInt64 = 0x4000
         let display: UInt64
@@ -136,7 +138,26 @@ extension VPhoneFrameTrace {
                 func launch(_ controls: UInt64, input: UInt64, output: UInt64, threads: Int, local: Int) {
                     let bindings = controls + 64
                     let uniforms = [input, output]
-                    commands += [2, UInt32(controls), UInt32(threads), 1, 1, UInt32(local), 1, 1]
+                    let global: [UInt32] = [UInt32(threads), 1, 1], group: [UInt32] = [UInt32(local), 1, 1]
+                    if indirectCDM {
+                        // First fetch the global grid, then both triplets for
+                        // generated vertices. Each grid straddles two pages
+                        // in reverse physical order, separate from the USC.
+                        let first = commands.isEmpty
+                        let va: UInt64 = first ? 0x1C_4000 : 0x1D_0000
+                        let split = first ? 8 : 12
+                        let pointer = va + page - UInt64(split)
+                        let grid = (first ? global : global + group).withUnsafeBytes { Data($0) }
+                        entry(3, Int(va / page), (base + va + page) | gpuFlags | 0x40)
+                        entry(3, Int(va / page) + 1, (base + va) | gpuFlags | 0x40)
+                        regions.append(.init(address: base + pointer + page, data: grid.prefix(split)))
+                        regions.append(.init(address: base + va, data: Data(grid.dropFirst(split))))
+                        let mode: VPhoneG14CDM.Mode = first ? .indirectGlobal : .indirectLocal
+                        commands += [2 | mode.rawValue << 27, UInt32(controls), UInt32(pointer >> 32), UInt32(truncatingIfNeeded: pointer)]
+                        if first { commands += group }
+                    } else {
+                        commands += [2, UInt32(controls)] + global + group
+                    }
                     var pipeline = Data(count: 24)
                     pipeline.putLE((bindings << 24) | (8 << 20) | 0x1D, at: 0)
                     pipeline.putLE(UInt32(0x904D), at: 8)
