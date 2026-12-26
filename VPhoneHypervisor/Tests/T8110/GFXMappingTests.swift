@@ -34,7 +34,29 @@ func testGFXMappingChange() throws {
     }
     let result = try change(tables, instruction, new, fault, sprr)
     try check(result.offset == leaf && result.page == 0x48000 && result.source == 0x48D68)
+    try check(result.kind == .text)
     try check(result.before == prior && result.after == new && result.address == "0x" + String(fault, radix: 16))
+    func commit(_ input: inout Data, _ current: inout Data, active: Bool = true) throws {
+        try current.withUnsafeMutableBytes {
+            try result.commit(guarded: active, snapshot: &input, live: $0)
+        }
+    }
+    var expected = tables, live = tables
+    try rejects { try commit(&expected, &live, active: false) }
+    try check(live == tables && expected == tables)
+    for at in [0, leaf, aliasEntry, tables.count - 1] {
+        var stale = tables
+        stale[at] ^= 1
+        let backup = stale
+        try rejects { try commit(&expected, &stale) }
+        try check(stale == backup && expected == tables)
+    }
+    try commit(&expected, &live)
+    var reference = tables
+    reference.putLE(new, at: leaf)
+    try check(live == reference && expected == reference)
+    try rejects { try commit(&expected, &live) }
+    try check(live == reference && expected == reference)
     try rejects { _ = try change(tables, instruction, new, fault, sprr, false) }
     for bit in [5, 10, 12, 15, 16, 22, 30, 31] {
         try rejects { _ = try change(tables, instruction ^ UInt32(1) << bit, new, fault, sprr) }
@@ -56,6 +78,34 @@ func testGFXMappingChange() throws {
         }
     }
     try check(tables.u64(leaf) == prior)
+
+    let stackPage = base + 0x54000
+    let stackTarget = 2 * page + 21 * 8
+    var stackTable = tables
+    stackTable.putLE(stackPage | 0x0060_0000_0000_0443, at: stackTarget)
+    func stackChange(_ proposed: UInt64, size: Int = 0x54000) throws -> VPhoneGFXMappingChange {
+        try VPhoneGFXMappingChange(guarded: true, pc: site, instruction: instruction, far: alias + 21 * 8,
+                                   virtual: high, physical: base, text: size, sprr: sprr,
+                                   control: control, root: root, tables: stackTable) { field in
+            switch field {
+            case 21: alias
+            case 22: 21
+            case 8: proposed
+            default: 0
+            }
+        }
+    }
+    let protected = stackPage | 0x0020_0000_0000_06C3
+    let stack = try stackChange(protected)
+    try check(stack.kind == .stack && stack.offset == stackTarget && stack.page == 0x54000)
+    var stackLive = stackTable, stackExpected = stackTable
+    try stackLive.withUnsafeMutableBytes {
+        try stack.commit(guarded: true, snapshot: &stackExpected, live: $0)
+    }
+    try check(stackLive == stackExpected && stackLive.u64(stackTarget) == protected)
+    try check(stackLive.u64(leaf) == prior && stackLive.u64(aliasEntry) == tables.u64(aliasEntry))
+    try rejects { _ = try stackChange(protected, size: 0x50000) }
+    for bit in [0, 6, 7, 9, 14, 53, 54] { try rejects { _ = try stackChange(protected ^ UInt64(1) << bit) } }
 
     let start = high + 0x1FE_0000
     var original = tables, restricted = tables

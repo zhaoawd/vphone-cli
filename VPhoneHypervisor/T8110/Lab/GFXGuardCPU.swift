@@ -14,6 +14,8 @@ final class VPhoneGFXGuardCPU {
         var command: UInt32?
         var aliases: VPhoneGFXTableAliases?
         var pending: VPhoneGFXMappingChange?
+        var changes = [VPhoneGFXMappingChange]()
+        var stackFault: Int?
     }
 
     private struct Point {
@@ -24,7 +26,8 @@ final class VPhoneGFXGuardCPU {
     private let cpu: hv_vcpu_t
     private let mode: VPhoneASCEntry.Mode
     private let image: VPhoneASCPreload
-    private let payload: UnsafeRawPointer
+    private let payload: UnsafeMutableRawPointer
+    private let controlStore: VPhoneGFXMappingChange?
     private let entry, vectors: UInt64
     private let root, control, sprr: UInt64
     private var tables: Data
@@ -35,11 +38,13 @@ final class VPhoneGFXGuardCPU {
                           HV_SYS_REG_ESR_EL1, HV_SYS_REG_TPIDR_EL1, HV_SYS_REG_VBAR_EL1]
     private var inactive: [UInt64]
     private var returnFlags: UInt64?
+    private let exceptionFields = [HV_SYS_REG_ELR_EL1, HV_SYS_REG_SPSR_EL1, HV_SYS_REG_FAR_EL1, HV_SYS_REG_ESR_EL1]
+    private var savedException: [UInt64]?
     private(set) var report: Report
     private(set) var stop: String?
     private(set) var active = false
 
-    init(cpu: hv_vcpu_t, mode: VPhoneASCEntry.Mode, image: VPhoneASCPreload, payload: UnsafeRawPointer,
+    init(cpu: hv_vcpu_t, mode: VPhoneASCEntry.Mode, image: VPhoneASCPreload, payload: UnsafeMutableRawPointer,
          gfx: VPhoneGFXEntry, permissions: VPhoneSPRR, physical: UInt64,
          system: (hv_sys_reg_t) throws -> UInt64) throws {
         guard gfx.setup.complete, let start = gfx.setup.entry, let vector = gfx.setup.vectors,
@@ -50,6 +55,7 @@ final class VPhoneGFXGuardCPU {
         self.mode = mode
         self.image = image
         self.payload = payload
+        controlStore = gfx.restriction
         window = gfx.window
         sprr = permissions.el1
         entry = image.base + (start.walk.physical - physical)
@@ -127,27 +133,70 @@ final class VPhoneGFXGuardCPU {
         }
     }
 
+    private func mapping(_ site: UInt64, far: UInt64,
+                         system: (hv_sys_reg_t) throws -> UInt64) throws -> VPhoneGFXMappingChange {
+        guard site >= image.base, site.isMultiple(of: 4), site - image.base < image.codeBytes,
+              active, report.command == 1 else { throw VPhoneT8110Error("Invalid GFX mapping instruction") }
+        let current = Data(bytes: payload + window.offset, count: window.count)
+        let change = try VPhoneGFXMappingChange(guarded: active, pc: site,
+            instruction: image.memory.u32(Int(site - image.base)), far: far, virtual: image.base,
+            physical: VPhoneASCPreload.isolatedBase, text: image.codeBytes, sprr: sprr,
+            control: control, root: root, tables: current) { index in
+            try read(hv_reg_t(rawValue: HV_REG_X0.rawValue + index))
+        }
+        if report.aliases == nil {
+            report.aliases = try VPhoneGFXTableAliases(far: change.virtualAddress, sprr: sprr, control: control,
+                                                       root: root, before: tables, after: current)
+            tables = current
+        }
+        try validate(system)
+        return change
+    }
+
     /// Return true only if the intercepted instruction was modeled.
     func breakpoint(_ pc: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
         guard pc >= image.base, pc - image.base < image.codeBytes else { return false }
         let offset = Int(pc - image.base)
         if active, report.request != nil, pc == vectors + 0x200 {
+            stop = "guardedException"
             guard try system(HV_SYS_REG_ESR_EL1) == 0x9600_004F,
                   try system(HV_SYS_REG_SPSR_EL1) & 15 == 5 else { return false }
             let site = try system(HV_SYS_REG_ELR_EL1)
             let far = try system(HV_SYS_REG_FAR_EL1)
-            let current = Data(bytes: payload + window.offset, count: window.count)
-            report.aliases = try VPhoneGFXTableAliases(far: far, sprr: sprr, control: control, root: root,
-                                                       before: tables, after: current)
-            tables = current
-            try validate(system)
-            guard site >= image.base, site.isMultiple(of: 4), site - image.base < image.codeBytes else { return false }
-            report.pending = try VPhoneGFXMappingChange(guarded: active, pc: site,
-                instruction: image.memory.u32(Int(site - image.base)), far: far, virtual: image.base,
-                physical: VPhoneASCPreload.isolatedBase, text: image.codeBytes, sprr: sprr,
-                control: control, root: root, tables: tables) { index in
-                try read(hv_reg_t(rawValue: HV_REG_X0.rawValue + index))
+            if report.changes.last?.kind == .stack {
+                try validate(system)
+                let sp = try system(HV_SYS_REG_SP_EL1)
+                let stackBase = image.base + UInt64(image.codeBytes)
+                guard sp >= stackBase, far >= sp, far - stackBase < VPhoneDeviceRAM.pageSize else { return false }
+                report.stackFault = Int(far - sp)
+                stop = "guardedStackWrite"
+                return false
             }
+            let change = try mapping(site, far: far, system: system)
+            if let controlStore, report.changes.isEmpty || mode == .gfxStackPage {
+                guard let savedException else { throw VPhoneT8110Error("Missing GFX exception bank") }
+                if report.changes.isEmpty {
+                    guard change == controlStore else { throw VPhoneT8110Error("GFX table write differs from control") }
+                } else {
+                    guard report.changes == [controlStore], change.kind == .stack,
+                          change.source == controlStore.source, report.stack == change.page + VPhoneDeviceRAM.pageSize else {
+                        throw VPhoneT8110Error("Unexpected GFX guarded stack change")
+                    }
+                }
+                let flags = try system(HV_SYS_REG_SPSR_EL1)
+                let live = UnsafeMutableRawBufferPointer(start: payload + window.offset, count: window.count)
+                try change.commit(guarded: active, snapshot: &tables, live: live)
+                try validate(system)
+                report.changes.append(change)
+                // The ordinary EL1 permission check trapped a store that the
+                // virtual GL1 alias permits. Retire only that decoded store.
+                for (field, value) in zip(exceptionFields, savedException) { try put(field, value) }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, flags), "restore guarded GFX processor state")
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, site + 4), "complete guarded GFX table store")
+                stop = nil
+                return true
+            }
+            report.pending = change
             stop = "guardedTableWrite"
             return false
         }
@@ -171,6 +220,7 @@ final class VPhoneGFXGuardCPU {
                 report.command = command
                 returnFlags = flags
                 try switchBank(system)
+                savedException = try exceptionFields.map(system)
                 try put(HV_SYS_REG_DBGBVR0_EL1, vectors + 0x200)
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, flags | 0x3C5), "select GFX guarded stack")
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, image.base + UInt64(target)), "enter GFX dispatcher")

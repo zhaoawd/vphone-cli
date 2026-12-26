@@ -5,11 +5,15 @@ import Hypervisor
 /// registers. The breakpoint stops before a selected EL1 vector runs.
 struct VPhoneGFXEntry {
     let window: VPhoneGFXTableWindow
+    let restriction: VPhoneGFXMappingChange?
     private(set) var setup = VPhoneGFXVectorSetup()
     private(set) var breakpoint: UInt64?
     private var savedAddress: UInt64 = 0, savedControl: UInt64 = 0, savedDebug: UInt64 = 0
 
-    init(_ window: VPhoneGFXTableWindow) { self.window = window }
+    init(_ window: VPhoneGFXTableWindow, restriction: VPhoneGFXMappingChange?) {
+        self.window = window
+        self.restriction = restriction
+    }
 
     mutating func record(_ register: VPhoneARM64SysRegister, value: UInt64, config: UInt64,
                          image: VPhoneASCPreload, physical: UInt64, payload: UnsafeRawPointer,

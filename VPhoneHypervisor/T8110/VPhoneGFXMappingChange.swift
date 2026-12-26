@@ -37,12 +37,16 @@ struct VPhoneGFXTableAliases: Encodable, Equatable {
 }
 
 /// An observed GL1 STR Xt, [Xn, Xm, LSL #3] via a leaf-table alias.
-/// This operation can only remove EL1 execute permission from an
-/// existing code page. It cannot remap a page or enable writes to code.
+/// The only supported changes remove EL1 execute permission from
+/// text or EL1 write permission from the first guarded stack page.
 struct VPhoneGFXMappingChange: Encodable, Equatable {
+    enum Kind: String, Encodable { case text, stack }
+    let kind: Kind
     let source, offset, page: Int
     let address: String
     let before, after: UInt64
+    let virtualAddress: UInt64
+    private enum CodingKeys: CodingKey { case kind, source, offset, page, address, before, after }
 
     init(guarded: Bool, pc: UInt64, instruction: UInt32, far: UInt64,
          virtual: UInt64, physical: UInt64, text: Int, sprr: UInt64,
@@ -50,7 +54,7 @@ struct VPhoneGFXMappingChange: Encodable, Equatable {
          register: (UInt32) throws -> UInt64) throws {
         let bad = VPhoneT8110Error("Unsupported guarded GFX table operation")
         let size = UInt64(VPhoneDeviceRAM.pageSize)
-        guard guarded, text >= size, virtual <= .max - UInt64(text),
+        guard guarded, text >= size, virtual <= .max - UInt64(text), text.isMultiple(of: Int(size)),
               pc >= virtual, pc - virtual <= UInt64(text - 4), pc.isMultiple(of: 4),
               instruction & 0xFFE0_FC00 == 0xF820_7800, far.isMultiple(of: 8),
               physical == VPhoneASCPreload.isolatedBase, root >= physical + UInt64(text),
@@ -67,9 +71,14 @@ struct VPhoneGFXMappingChange: Encodable, Equatable {
               slot.leaf == (slot.physical & ~(size - 1)) | 0x0020_0000_0000_04CB else { throw bad }
         let at = Int(slot.physical - root)
         let old = tables.u64(at)
-        let target = old & ~(size - 1)
-        guard target >= physical, target - physical < text, old == target | 0x4C3,
-              value == target | 0x483 else { throw bad }
+        let target = old & 0x0000_FFFF_FFFF_C000
+        guard target >= physical else { throw bad }
+        if target - physical < text, old == target | 0x4C3, value == target | 0x483 {
+            kind = .text
+        } else if target - physical == text, sprr >> 28 & 15 == 15,
+                  old == target | 0x0060_0000_0000_0443, value == target | 0x0020_0000_0000_06C3 {
+            kind = .stack
+        } else { throw bad }
         let original = try walk(virtual + (target - physical))
         guard original.plainTables, original.physical == target, original.leaf == old,
               original.leafAddress == slot.physical else { throw bad }
@@ -77,7 +86,19 @@ struct VPhoneGFXMappingChange: Encodable, Equatable {
         offset = at
         page = Int(target - physical)
         address = "0x" + String(far, radix: 16)
+        virtualAddress = far
         before = old
         after = value
+    }
+
+    /// The owner thread has stopped the only vCPU. Compare the full
+    /// translation snapshot before publishing one validated leaf.
+    func commit(guarded: Bool, snapshot: inout Data, live: UnsafeMutableRawBufferPointer) throws {
+        guard guarded, snapshot.count == 8 * VPhoneDeviceRAM.pageSize, live.count == snapshot.count,
+              snapshot.u64(offset) == before, snapshot.elementsEqual(live) else {
+            throw VPhoneT8110Error("Stale GFX mapping change")
+        }
+        live.storeBytes(of: after.littleEndian, toByteOffset: offset, as: UInt64.self)
+        snapshot.putLE(after, at: offset)
     }
 }

@@ -167,3 +167,31 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
 print "gfx-dispatch verified eight table aliases and the first pending guarded write in both members"
+
+result=$("$lab" gfx-restrict "$inputs")
+for index in 0 1; do
+    guard_report=$index.gfxGuard
+    [[ $(read_gfx_observation "$index.stop") == guardedTableWrite && $(read_gfx_observation "$guard_report.changes") == 1 ]]
+    [[ $(read_gfx_observation "$guard_report.changes.0.kind") == text ]]
+    [[ $(read_gfx_observation "$guard_report.changes.0.page") == $((0x48000 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$guard_report.changes.0.after") == $((0x800048483 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$guard_report.pending.kind") == stack ]]
+    [[ $(read_gfx_observation "$guard_report.pending.page") == $((0x54000 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$guard_report.pending.offset") == $((0x80a8 + index * 24)) ]]
+    [[ $(read_gfx_observation "$guard_report.pending.before") == $((0x60000800054443 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$guard_report.pending.after") == $((0x200008000546c3 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
+done
+print "gfx-restrict applied the observed text restriction and stopped before the stack change"
+
+result=$("$lab" gfx-stack-page "$inputs")
+for index in 0 1; do
+    guard_report=$index.gfxGuard
+    [[ $(read_gfx_observation "$index.stop") == guardedStackWrite && $(read_gfx_observation "$guard_report.changes") == 2 ]]
+    [[ $(read_gfx_observation "$guard_report.changes.0.kind") == text && $(read_gfx_observation "$guard_report.changes.1.kind") == stack ]]
+    [[ $(read_gfx_observation "$guard_report.changes.1.page") == $((0x54000 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$guard_report.changes.1.after") == $((0x200008000546c3 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$guard_report.stackFault") == 36 && $(read_gfx_observation "$index.guestSyndrome") == 0x9600004f ]]
+    [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
+done
+print "gfx-stack-page verified both GL1 page changes and the next stack write at SP +0x24"

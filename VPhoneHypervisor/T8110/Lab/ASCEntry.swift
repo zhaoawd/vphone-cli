@@ -9,7 +9,7 @@ enum VPhoneASCEntry {
         case first = "entry", setup, permissions, lock, tables, memory
         case gfxVectors = "vectors", gfxTuning = "tuning", gfxNested = "nested"
         case gfxEnter = "enter", gfxStack = "stack", gfxExit = "exit", gfxReturn = "return"
-        case gfxDispatch = "dispatch"
+        case gfxDispatch = "dispatch", gfxRestrict = "restrict", gfxStackPage = "stack-page"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -63,7 +63,8 @@ enum VPhoneASCEntry {
         case displayStream = "display-stream"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
-                                  .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit, .gfxReturn, .gfxDispatch]
+                                  .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
+                                  .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -90,7 +91,8 @@ enum VPhoneASCEntry {
                                   .displayBit30, .displayBit31, .displayDSI, .displayRequest, .displayPlane, .displayTables,
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
                                   .displayThirdIRQ, .displayCycle, .displayStream]
-        var gfxGuard: Bool { self == .gfxEnter || self == .gfxStack || self == .gfxExit || self == .gfxReturn || self == .gfxDispatch }
+        var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
+        var gfxGuard: Bool { [.gfxEnter, .gfxStack, .gfxExit, .gfxReturn, .gfxDispatch].contains(self) || gfxRestriction }
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested || gfxGuard }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -419,6 +421,17 @@ enum VPhoneASCEntry {
                bootFrames[0].ram === bootFrames[1].ram) else {
             throw VPhoneT8110Error("Unexpected DCP boot frames")
         }
+        // Recover the store from this image's own fault in a fresh VM.
+        // No guest address or page change is accepted from the command line.
+        var restriction: VPhoneGFXMappingChange?
+        if mode.gfxRestriction {
+            let observation = try run(image, mode: .gfxDispatch)
+            guard observation.stop == "guardedTableWrite", observation.changedTextPages == 0,
+                  let pending = observation.gfxGuard?.pending, pending.kind == .text else {
+                throw VPhoneT8110Error("Missing GFX table write control")
+            }
+            restriction = pending
+        }
         let base = mode.linkedBase ? image.base : VPhoneASCPreload.isolatedBase
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
@@ -594,7 +607,7 @@ enum VPhoneASCEntry {
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
-                                               gfx: mode.gfxSetup ? tables.map(VPhoneGFXEntry.init) : nil,
+                                               gfx: mode.gfxSetup ? tables.map { VPhoneGFXEntry($0, restriction: restriction) } : nil,
                                                io: io, smc: smc, display: display, service: service, syslog: log,
                                                channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry,
                                                series: series, prepareLayer: prepareLayer, didSwap: didSwap) {
