@@ -10,7 +10,10 @@ final class VPhoneGFXGuardCPU {
         let layout: VPhoneGFXGuardLayout
         var call, selector, stack, secondary, dispatcher: Int?
         var dataUnchanged: Bool?
-        var returnedTo, nextSelector: Int?
+        var returnedTo, nextSelector, request: Int?
+        var command: UInt32?
+        var aliases: VPhoneGFXTableAliases?
+        var pending: VPhoneGFXMappingChange?
     }
 
     private struct Point {
@@ -23,8 +26,8 @@ final class VPhoneGFXGuardCPU {
     private let image: VPhoneASCPreload
     private let payload: UnsafeRawPointer
     private let entry, vectors: UInt64
-    private let root, control: UInt64
-    private let tables: Data
+    private let root, control, sprr: UInt64
+    private var tables: Data
     private let window: VPhoneGFXTableWindow
     private var points = [Point]()
     private var initialData: Data?
@@ -48,6 +51,7 @@ final class VPhoneGFXGuardCPU {
         self.image = image
         self.payload = payload
         window = gfx.window
+        sprr = permissions.el1
         entry = image.base + (start.walk.physical - physical)
         vectors = image.base + (vector.walk.physical - physical)
         inactive = [0, 0, 0, 0, 0, 0, vectors]
@@ -127,13 +131,51 @@ final class VPhoneGFXGuardCPU {
     func breakpoint(_ pc: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
         guard pc >= image.base, pc - image.base < image.codeBytes else { return false }
         let offset = Int(pc - image.base)
+        if active, report.request != nil, pc == vectors + 0x200 {
+            guard try system(HV_SYS_REG_ESR_EL1) == 0x9600_004F,
+                  try system(HV_SYS_REG_SPSR_EL1) & 15 == 5 else { return false }
+            let site = try system(HV_SYS_REG_ELR_EL1)
+            let far = try system(HV_SYS_REG_FAR_EL1)
+            let current = Data(bytes: payload + window.offset, count: window.count)
+            report.aliases = try VPhoneGFXTableAliases(far: far, sprr: sprr, control: control, root: root,
+                                                       before: tables, after: current)
+            tables = current
+            try validate(system)
+            guard site >= image.base, site.isMultiple(of: 4), site - image.base < image.codeBytes else { return false }
+            report.pending = try VPhoneGFXMappingChange(guarded: active, pc: site,
+                instruction: image.memory.u32(Int(site - image.base)), far: far, virtual: image.base,
+                physical: VPhoneASCPreload.isolatedBase, text: image.codeBytes, sprr: sprr,
+                control: control, root: root, tables: tables) { index in
+                try read(hv_reg_t(rawValue: HV_REG_X0.rawValue + index))
+            }
+            stop = "guardedTableWrite"
+            return false
+        }
         if report.layout.enters.contains(offset) {
             try validate(system)
             let flags = try read(HV_REG_CPSR)
             if !active, report.returnedTo != nil {
-                report.nextSelector = Int(exactly: try read(HV_REG_X1))
-                stop = "guardedReentry"
-                return false
+                let selector = try read(HV_REG_X1)
+                report.nextSelector = Int(exactly: selector)
+                if mode == .gfxReturn { stop = "guardedReentry"; return false }
+                guard selector == 1, flags & 15 == 4, let target = report.dispatcher, report.request == nil else {
+                    throw VPhoneT8110Error("Unexpected GFX dispatch")
+                }
+                let request = try read(HV_REG_X0)
+                guard request >= image.base + UInt64(image.codeBytes), request - image.base <= image.memory.count - 16,
+                      request.isMultiple(of: 8) else { throw VPhoneT8110Error("Invalid GFX request address") }
+                let index = Int(request - image.base)
+                let command = payload.load(fromByteOffset: index, as: UInt32.self)
+                guard command == 1 else { throw VPhoneT8110Error("Unsupported GFX request") }
+                report.request = index
+                report.command = command
+                returnFlags = flags
+                try switchBank(system)
+                try put(HV_SYS_REG_DBGBVR0_EL1, vectors + 0x200)
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, flags | 0x3C5), "select GFX guarded stack")
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, image.base + UInt64(target)), "enter GFX dispatcher")
+                active = true
+                return true
             }
             guard !active, report.call == nil, try read(HV_REG_X1) == 1, flags & 15 == 4 else {
                 throw VPhoneT8110Error("Unexpected initial GFX GENTER")
@@ -155,7 +197,7 @@ final class VPhoneGFXGuardCPU {
               try system(HV_SYS_REG_SP_EL1) == image.base + UInt64(image.codeBytes + VPhoneDeviceRAM.pageSize) else {
             throw VPhoneT8110Error("Incomplete GFX guarded configuration")
         }
-        guard mode == .gfxReturn, let call = report.call, let returnFlags else {
+        guard mode != .gfxExit, let call = report.call, let returnFlags else {
             stop = "guardedExit"
             return false
         }

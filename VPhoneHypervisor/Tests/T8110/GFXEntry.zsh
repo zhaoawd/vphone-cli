@@ -144,3 +144,26 @@ for probe in gfx-enter gfx-stack gfx-exit gfx-return; do
     done
     print "$probe checked both G14P mappings and the isolated GXF configuration"
 done
+
+result=$("$lab" gfx-dispatch "$inputs")
+for index in 0 1; do
+    guard_report=$index.gfxGuard
+    [[ $(read_gfx_observation "$index.stop") == guardedTableWrite && $(read_gfx_observation "$index.pcOffset") == 4608 ]]
+    [[ $(read_gfx_observation "$index.guestSyndrome") == 0x9600004f ]]
+    [[ $(read_gfx_observation "$guard_report.command") == 1 && $(read_gfx_observation "$guard_report.nextSelector") == 1 ]]
+    [[ $(read_gfx_observation "$guard_report.request") == $((0x60d80 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$guard_report.aliases.address") == 0xffffff8001fe0000 ]]
+    [[ $(read_gfx_observation "$guard_report.aliases.offsets") == 8 ]]
+    for i in {0..7}; do
+        [[ $(read_gfx_observation "$guard_report.aliases.offsets.$i") == $((49088 + 8 * i)) ]]
+    done
+    [[ $(read_gfx_observation "$guard_report.pending.address") == $(read_gfx_observation "$index.guestFaultAddress") ]]
+    [[ $(read_gfx_observation "$guard_report.pending.offset") == $((0x8090 + index * 24)) ]]
+    [[ $(read_gfx_observation "$guard_report.pending.source") == $((0x48d68 + index * 0xc000)) ]]
+    page=$((0x48000 + index * 0xc000))
+    [[ $(read_gfx_observation "$guard_report.pending.page") == $page ]]
+    [[ $(read_gfx_observation "$guard_report.pending.before") == $((0x8000004c3 + page)) ]]
+    [[ $(read_gfx_observation "$guard_report.pending.after") == $((0x800000483 + page)) ]]
+    [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
+done
+print "gfx-dispatch verified eight table aliases and the first pending guarded write in both members"

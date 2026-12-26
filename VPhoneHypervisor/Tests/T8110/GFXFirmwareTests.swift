@@ -34,6 +34,7 @@ func testGFXWalk() throws {
 func testGFXImages(_ directory: URL) throws {
     try testGFXWalk()
     try testGFXVectorSetup()
+    try testGFXMappingChange()
     let images = try VPhoneASCPreload.loadGFX(directory)
     try check(images.map(\.tag) == ["a000", "b000"])
     try check(images.map(\.codeBytes) == [0x54000, 0x60000])
