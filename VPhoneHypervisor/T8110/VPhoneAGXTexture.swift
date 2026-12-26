@@ -1,24 +1,29 @@
 import Foundation
 
-/// One immutable, linear BGRA8Unorm mip level. The sampler is bound by the
+/// One immutable BGRA8Unorm mip level. The sampler is bound by the
 /// draw, separately from the fragment program and the source image.
 struct VPhoneAGXTexture {
     enum Filter { case nearest, linear }
 
     let surface: VPhoneFrameSurface
     let pixels: Data
+    let tile: VPhoneAGXTile?
 
-    init(_ surface: VPhoneFrameSurface, _ pixels: Data) throws {
-        guard surface.isBGRA, try surface.byteCount() == pixels.count else {
+    init(_ surface: VPhoneFrameSurface, _ pixels: Data, tile: VPhoneAGXTile? = nil) throws {
+        let linearBytes = try surface.byteCount()
+        guard surface.isBGRA, (tile?.storageBytes ?? linearBytes) == pixels.count,
+              tile == nil || (tile?.width == surface.width && tile?.height == surface.height &&
+                              surface.stride == 4 * surface.width) else {
             throw VPhoneT8110Error("Invalid AGX texture layout")
         }
         self.surface = surface
         self.pixels = pixels
+        self.tile = tile
     }
 
     /// The scalar rasterizer works in BGRA byte order until quantization.
     func texel(_ x: Int, _ y: Int) -> SIMD4<Float> {
-        let offset = pixels.startIndex + y * surface.stride + x * 4
+        let offset = pixels.startIndex + (tile?.offset(x, y) ?? (y * surface.stride + x * 4))
         return SIMD4(Float(pixels[offset]), Float(pixels[offset + 1]), Float(pixels[offset + 2]), Float(pixels[offset + 3]))
     }
 

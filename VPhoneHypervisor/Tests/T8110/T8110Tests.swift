@@ -50,9 +50,11 @@ struct T8110Tests {
             try testAGXLayerDecoder()
             try testAGXLayerReference()
             try testG14TextureDescriptor()
+            try testG14Tiles()
             if CommandLine.arguments.dropFirst().first == "--metal" {
                 try testFrames()
                 try testMetalReplay()
+                try testTiledMetal()
                 let archives = CommandLine.arguments.dropFirst(2)
                 let graphics = archives.filter { URL(fileURLWithPath: $0).lastPathComponent.hasPrefix("draw_") }
                 let compute = archives.filter { !graphics.contains($0) }

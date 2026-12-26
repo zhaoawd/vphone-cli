@@ -12,6 +12,7 @@ final class VPhoneAGXDrawEngine {
     private let queue: MTLCommandQueue
     private var entries: [Entry] = []
     private var samplers: [VPhoneAGXTexture.Filter: MTLSamplerState] = [:]
+    private var untile: MTLComputePipelineState?
 
     init(_ renderer: VPhoneAGXRenderer) {
         device = renderer.device
@@ -61,8 +62,60 @@ final class VPhoneAGXDrawEngine {
         return state
     }
 
+    /// Convert one padded, uncompressed level directly into private
+    /// texture storage on the GPU. The render pass follows on the same
+    /// command buffer. No intermediate linear image is read back.
+    private func texture(_ source: VPhoneAGXTexture, command: MTLCommandBuffer) throws -> MTLTexture {
+        guard let tile = source.tile else { return try VPhoneAGXRenderer.upload(source, on: device) }
+        if untile == nil {
+            let library = try device.makeLibrary(source: Self.tileSource, options: nil)
+            guard let kernel = library.makeFunction(name: "untile") else {
+                throw VPhoneT8110Error("Missing uncompressed texture kernel")
+            }
+            untile = try device.makeComputePipelineState(function: kernel)
+        }
+        let result = try VPhoneAGXRenderer.texture(source.surface, on: device, usage: [.shaderRead, .shaderWrite],
+                                                  storage: .private)
+        let data = source.pixels.withUnsafeBytes {
+            device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+        }
+        guard let pipeline = untile, let data, let encoder = command.makeComputeCommandEncoder() else {
+            throw VPhoneT8110Error("Cannot encode tiled texture")
+        }
+        defer { encoder.endEncoding() }
+        var geometry = SIMD2(UInt32(tile.side), UInt32(tile.columns))
+        encoder.setComputePipelineState(pipeline)
+        encoder.setBuffer(data, offset: 0, index: 0)
+        encoder.setBytes(&geometry, length: MemoryLayout.size(ofValue: geometry), index: 1)
+        encoder.setTexture(result, index: 0)
+        encoder.dispatchThreads(MTLSize(width: tile.width, height: tile.height, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        return result
+    }
+
+    private static let tileSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void untile(device const uchar4 *src [[buffer(0)]], constant uint2 &geometry [[buffer(1)]],
+                       texture2d<float, access::write> dst [[texture(0)]], uint2 p [[thread_position_in_grid]]) {
+        uint side = geometry.x;
+        uint block = (p.y / side) * geometry.y + p.x / side;
+        uint morton = 0;
+        for (uint bit = 1; bit < side; bit <<= 1) {
+            morton |= ((p.x & bit) | ((p.y & bit) << 1)) * bit;
+        }
+        uchar4 bgra = src[block * side * side + morton];
+        dst.write(float4(bgra.bgra) / 255.0f, p);
+    }
+    """
+
     private func encode(_ mesh: VPhoneAGXMesh, pipeline: MTLRenderPipelineState,
                         to texture: MTLTexture, command: MTLCommandBuffer) throws {
+        let input: MTLTexture?
+        switch mesh.input {
+        case .none, .colors: input = nil
+        case let .read(image), let .sample(_, image, _): input = try self.texture(image, command: command)
+        }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .clear
@@ -72,18 +125,16 @@ final class VPhoneAGXDrawEngine {
         else { throw VPhoneT8110Error("Unable to encode translated geometry") }
         defer { encoder.endEncoding() }
         encoder.setRenderPipelineState(pipeline)
+        if let input { encoder.setFragmentTexture(input, index: 0) }
         mesh.vertices.withUnsafeBytes {
             encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
         }
         switch mesh.input {
-        case .none: break
+        case .none, .read: break
         case let .colors(colors):
             colors.withUnsafeBytes { encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 1) }
-        case let .read(source):
-            encoder.setFragmentTexture(try VPhoneAGXRenderer.upload(source, on: device), index: 0)
-        case let .sample(coords, source, filter):
+        case let .sample(coords, _, filter):
             coords.withUnsafeBytes { encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 1) }
-            encoder.setFragmentTexture(try VPhoneAGXRenderer.upload(source, on: device), index: 0)
             encoder.setFragmentSamplerState(try sampler(filter), index: 0)
         }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mesh.vertices.count)

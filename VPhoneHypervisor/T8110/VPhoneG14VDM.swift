@@ -106,8 +106,8 @@ struct VPhoneG14VDM: Codable {
         if hasTexture {
             guard let resource else { throw VPhoneT8110Error("Missing texture resource reader") }
             let descriptor = try VPhoneG14Texture.reference(fs.u64(0), sampler: false)
-            let shape = try VPhoneG14Texture(fetch(descriptor, 16)).surface
-            let image = try VPhoneAGXTexture(shape, resource(shape.address, shape.byteCount()))
+            let texture = try VPhoneG14Texture(fetch(descriptor, 16))
+            let image = try texture.bind(resource(texture.surface.address, texture.storageBytes))
             if hasSampler {
                 let state = try VPhoneG14Texture.reference(fs.u64(8), sampler: true)
                 let filter = try VPhoneG14Texture.filter(fetch(state, 8).u64(0))

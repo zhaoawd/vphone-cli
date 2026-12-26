@@ -14,6 +14,7 @@ function cleanup_submission_test() {
     rm -f "$out"/{queue.json,scalar.png,metal.png,guest.json,display.json,display.png}
     rm -f "$out"/{geometry.json,graphics.json,graphics-guest.json,graphics-metal.json,raw.png,ref.png,present.png}
     rm -f "$out"/{fill,read,tex}-{geometry.json,queues.json,report.json,frame.png}
+    rm -f "$out"/{gpu,twiddled}-{geometry.json,queues.json,report.json,frame.png}
     rmdir "$out"
 }
 trap cleanup_submission_test EXIT
@@ -65,4 +66,15 @@ for fragment in fill read tex; do
     error=$(plutil -extract maxReferenceError raw -o - "$base-report.json")
     [[ $error == 0 || $error == 1 ]]
     print "G14 $fragment DCP swap and export passed, CPU difference $error"
+done
+
+for layout in gpu twiddled; do
+    base="$out/$layout"
+    "$lab" geometry-sample "$inputs" "$out/queue.json" "${draw:h}/draw_tex.gpulib" "$base-geometry.json" "$layout"
+    "$lab" graphics-sample "$inputs" "$base-geometry.json" "$base-queues.json"
+    "$lab" present "$inputs" "$base-queues.json" "$base-frame.png" > "$base-report.json"
+    [[ $(plutil -extract guest.console raw -o - "$base-report.json") == DITTGRP ]]
+    [[ $(plutil -extract maxExportError raw -o - "$base-report.json") == 0 ]]
+    cmp "$out/tex-frame.png" "$base-frame.png"
+    print "G14 $layout and linear texture PNGs matched through DCP"
 done

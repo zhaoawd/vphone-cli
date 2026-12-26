@@ -58,6 +58,7 @@ final class VPhoneAGXRenderer {
     }
 
     static func upload(_ source: VPhoneAGXTexture, on device: MTLDevice) throws -> MTLTexture {
+        guard source.tile == nil else { throw VPhoneT8110Error("Expected a linear upload") }
         let image = source.surface, data = source.pixels
         let result = try Self.texture(image, on: device, usage: .shaderRead)
         let region = MTLRegionMake2D(0, 0, image.width, image.height)

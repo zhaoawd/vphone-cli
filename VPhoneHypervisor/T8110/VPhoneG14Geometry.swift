@@ -4,7 +4,7 @@ extension VPhoneFrameTrace {
     /// Place a synthetic VDM stream and two compiled G14P shader bodies
     /// in a previously unused UAT page. The intermediate has no backing
     /// page and is consumed only by the compositor in this frame.
-    func withGeometry(_ program: VPhoneAGXRenderProgram) throws -> Self {
+    func withGeometry(_ program: VPhoneAGXRenderProgram, textureLayout: VPhoneG14Texture.Layout = .linear) throws -> Self {
         guard origin == .synthetic, ramBase == 0x8_0000_0000, geometry == nil,
               let index = regions.firstIndex(where: { $0.address == contexts }),
               contexts == ramBase, regions[index].data.count == 6 * 0x4000, context == 2 else {
@@ -19,6 +19,7 @@ extension VPhoneFrameTrace {
         }
         let channels = program.varyings.count
         let usesTexture = program.operation == .sample || program.operation == .read
+        guard usesTexture || textureLayout == .linear else { throw VPhoneT8110Error("Shader has no texture input") }
         let varying = channels > 0
         let outputs = UInt32(4 + channels) * 0x101
         let ppFlags: UInt32 = varying ? 1 << 17 | 1 << 18 : 0
@@ -62,11 +63,12 @@ extension VPhoneFrameTrace {
                 cursor += 8
                 write(0xA40, UInt64(1 << 23 | 1 << 25))
             }
-            // B,G,R,A swizzle, UNORM8, level zero. The source has an extra
-            // 64 bytes per row. The final page is deliberately partial.
+            // B,G,R,A swizzle, UNORM8, level zero. Only the linear source
+            // has an extra 64 bytes per row and a partial final page.
             let shape: UInt64 = 0x060A_0A02 | (255 << 28) | (127 << 42)
-            write(0xA00, shape)
-            write(0xA08, (UInt64(0xF0_0000) >> 2) | UInt64(67) << 46)
+            write(0xA00, shape | textureLayout.rawValue << 4)
+            let pitch: UInt64 = textureLayout == .linear ? 67 : 0
+            write(0xA08, (UInt64(0xF0_0000) >> 2) | pitch << 46)
         }
         write(cursor, UInt32(0x0010_BC4D))
         write(cursor + 4, UInt16(0x080D))
@@ -97,10 +99,12 @@ extension VPhoneFrameTrace {
         tables.withUnsafeMutableBytes { $0.storeBytes(of: entry.littleEndian, toByteOffset: pte, as: UInt64.self) }
         if usesTexture {
             let texture: UInt64 = 0xF0_0000
-            var data = Data(repeating: 0xDB, count: 1088 * 128)
+            let tile = textureLayout == .linear ? nil :
+                try VPhoneAGXTile(width: 256, height: 128, fullyTwiddled: textureLayout == .twiddled)
+            var data = Data(repeating: 0xDB, count: tile?.storageBytes ?? (1088 * 128))
             for y in 0 ..< 128 {
                 for x in 0 ..< 256 {
-                    let offset = y * 1088 + x * 4
+                    let offset = tile?.offset(x, y) ?? (y * 1088 + x * 4)
                     data[offset] = UInt8(255 - x)
                     data[offset + 1] = UInt8(2 * y)
                     data[offset + 2] = UInt8((x / 32 + y / 16).isMultiple(of: 2) ? 255 : 56)
@@ -108,9 +112,11 @@ extension VPhoneFrameTrace {
                 }
             }
             let length = VPhoneDeviceRAM.pageSize
-            for slot in 0 ..< 9 {
+            let pages = (data.count + length - 1) / length
+            for slot in 0 ..< pages {
                 let start = slot * length, end = min(data.count, start + length)
-                let physical = ramBase + texture + UInt64((slot == 8 ? slot : slot ^ 1) * length)
+                let swapped = slot ^ 1
+                let physical = ramBase + texture + UInt64((swapped < pages ? swapped : slot) * length)
                 let index = 3 * length + (Int(texture) / length + slot) * 8
                 guard tables.u64(index) == 0 else { throw VPhoneT8110Error("Texture page is already mapped") }
                 tables.putLE(physical | 0x00E0_0000_0000_0443, at: index)

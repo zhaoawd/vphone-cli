@@ -28,6 +28,28 @@ func testVDMResources(_ board: VPhoneD16Board) throws {
     }
     let sample = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
     let trace = try base.withGeometry(sample)
+    for (vs, fs) in pairs.suffix(2) {
+        let program = try VPhoneAGXRenderProgram(vertex: vs, fragment: fs)
+        let linear = try VPhoneFrameMemory(base.withGeometry(program), board: board)
+        try linear.configureDisplay()
+        let reference = try linear.prepare().input.pixels[4]
+        for layout in [VPhoneG14Texture.Layout.twiddled, .gpu] {
+            let test = try VPhoneFrameMemory(base.withGeometry(program, textureLayout: layout), board: board)
+            try test.configureDisplay()
+            let prepared = try test.prepare()
+            try check(prepared.input.pixels[4] == reference)
+            guard let mesh = prepared.input.geometry[4] else { throw TestFailure("Missing tiled draw") }
+            switch mesh.input {
+            case let .read(image), let .sample(_, image, _):
+                try check(image.tile?.side == (layout == .gpu ? 64 : 128))
+                try check(image.pixels.count == 256 * 128 * 4)
+            default: throw TestFailure("Expected texture binding")
+            }
+        }
+    }
+    try rejects {
+        _ = try base.withGeometry(VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode), textureLayout: .gpu)
+    }
     let command = trace.ramBase + 0xDC_0000
     for offset: UInt64 in [0x14, 0x100, 0x120, 0x126, 0x128, 0x130, 0x200, 0x300, 0x308, 0x408,
                            0x700, 0x704, 0xA00, 0xA0C, 0xA40] {
