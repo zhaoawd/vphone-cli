@@ -10,6 +10,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-dcp-frame.XXXXXXXX")
 function cleanup_dcp_frame_test() {
     rm -f "$out"/boot-{fill,tex,fill-tex,tex-fill}-{queue.json,render.json,frame.png}
     rm -f "$out"/boot-{fill,tex,fill-tex,tex-fill}-{dcp-frame,dcp-frame-reference}.{json,png}
+    rm -f "$out"/{dcp-frames,dcp-frames-metal}.json
     rmdir "$out"
 }
 trap cleanup_dcp_frame_test EXIT
@@ -71,4 +72,30 @@ for fragment in fill tex fill-tex tex-fill; do
     fi
     if [[ $error == 0 ]]; then cmp "$base-frame.png" "$base-dcp-frame-reference.png"; fi
     print "DCP accepted $fragment layers over the scalar and Metal render pages and preserved the output"
+done
+
+# Timed canvas for the cyclic model. Only the final pixels enter a
+# separate firmware VM, which starts its swap counter at one.
+function boot_sequence_field() { plutil -extract "$1" raw -o - "$report"; }
+for mode frames in dcp-frames 6 dcp-frames-metal 260; do
+    report="$out/$mode.json"
+    "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
+        "$shaders/draw_fill.gpulib" > "$report"
+    (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
+    (( $(boot_sequence_field guest.irqCount) == 2 + 2 * frames ))
+    (( $(boot_sequence_field guest.displaySwap.id) == frames && $(boot_sequence_field guest.displaySwap.messages) == 2 + 3 * frames ))
+    (( $(boot_sequence_field guest.graphicsCompletion.0.stamp) == 256 * (frames + 2) ))
+    (( $(boot_sequence_field guest.graphicsCompletion.1.stamp) == 256 * (frames + 3) ))
+    for component in bootTiming guest.displaySwap bootDisplay.afk.timing bootDisplay.plane; do
+        (( $(boot_sequence_field "$component.width") == 1080 && $(boot_sequence_field "$component.height") == 2340 ))
+    done
+    (( $(boot_sequence_field guest.displaySwap.bytes) == 10183680 && $(boot_sequence_field bootDisplay.checkedBytes) == 10183680 ))
+    (( $(boot_sequence_field bootDisplay.afk.swapID) == 1 && $(boot_sequence_field bootDisplay.afk.endResult) == 0 ))
+    (( $(boot_sequence_field bootDisplay.plane.firstAddress) == 0x900010000 ))
+    if [[ $mode == dcp-frames-metal ]]; then
+        (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field privateDraws) == 2 * frames ))
+        (( $(boot_sequence_field pipelineHits) == 2 * (frames - 1) ))
+        (( $(boot_sequence_field comparisons) == 7 && $(boot_sequence_field maxReferenceError) <= 1 ))
+    fi
+    print "$mode completed $frames modeled swaps at the firmware timing and verified the final image through DCP"
 done

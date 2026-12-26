@@ -24,13 +24,15 @@ struct T8110Lab {
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
                           "graphics-sample": 5, "graphics": 4, "storage": 3, "smp": 3,
                           "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6, "dcp-frame": 5, "dcp-frame-reference": 5,
+                          "dcp-frames": 6, "dcp-frames-metal": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
                           "ap-map": 3, "ap-entry": 3, "ap-setup": 3, "ap-dram": 3, "ap-sprr": 3]
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
             let asc = arguments.count == 3 && (gfx.contains(arguments[1]) || dcp.contains(arguments[1]))
             let geometryOptions = (7 ... 8).contains(arguments.count) && arguments[1] == "geometry-sample"
-            let twoPrograms = arguments.count == 7 && ["dcp-frame-sample", "frames", "frames-metal"].contains(arguments[1])
+            let paired = ["dcp-frame-sample", "frames", "frames-metal", "dcp-frames", "dcp-frames-metal"]
+            let twoPrograms = arguments.count == 7 && paired.contains(arguments[1])
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || twoPrograms || asc else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
@@ -48,6 +50,7 @@ struct T8110Lab {
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -64,12 +67,7 @@ struct T8110Lab {
             }
             switch arguments[1] {
             case "dcp-frame-sample":
-                let setup = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: .modeReady,
-                                                   board: board, directory: directory)
-                guard let afk = setup.afk, afk.phase == .modeReply, afk.powerResult == 0, afk.modeResult == 0,
-                      afk.color?.bpp == 32, let timing = afk.timing else {
-                    throw VPhoneT8110Error("Missing DCP boot display mode")
-                }
+                let timing = try bootTiming(directory, board)
                 let program = try renderShader(arguments[4])
                 let overlay = twoPrograms ? try renderShader(arguments[6]) : nil
                 let tiled = program.operation == .sample || overlay?.operation == .sample
@@ -80,12 +78,14 @@ struct T8110Lab {
                     .withGraphicsQueues()
                 _ = try VPhoneFrameMemory(trace, board: board).inspectGraphics(reservingComputeSlot: true)
                 try save(trace, path: arguments[5])
-            case "frames", "frames-metal":
+            case "frames", "frames-metal", "dcp-frames", "dcp-frames-metal":
                 guard let count = Int(arguments[5]) else { throw VPhoneT8110Error("Invalid frame count") }
+                let boot = arguments[1].hasPrefix("dcp-") ? directory : nil
                 let loop = try VPhoneG14Loop(board: board, compute: computeShader(arguments[3]),
                                              draw: renderShader(arguments[4]), count: count,
-                                             background: twoPrograms ? renderShader(arguments[6]) : nil)
-                try report(runLoop(loop, metal: arguments[1] == "frames-metal"))
+                                             background: twoPrograms ? renderShader(arguments[6]) : nil,
+                                             timing: boot.map { try bootTiming($0, board) })
+                try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot))
             case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4]), present: arguments[1] == "present",
@@ -180,6 +180,17 @@ struct T8110Lab {
             FileHandle.standardError.write(Data("vphone-t8110-lab: \(error)\n".utf8))
             exit(1)
         }
+    }
+
+    static func bootTiming(_ directory: URL, _ board: VPhoneD16Board) throws -> VPhoneDCPAFK.Timing {
+        let setup = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: .modeReady,
+                                           board: board, directory: directory)
+        guard setup.stop == "wait", setup.changedTextPages == 0, setup.logPaddingChanged == false,
+              let afk = setup.afk, afk.phase == .modeReply, afk.powerResult == 0, afk.modeResult == 0,
+              afk.hpd?.connected == true, afk.color?.bpp == 32, let timing = afk.timing else {
+            throw VPhoneT8110Error("Missing DCP boot display mode")
+        }
+        return timing
     }
 
     static func renderShader(_ path: String) throws -> VPhoneAGXRenderProgram {

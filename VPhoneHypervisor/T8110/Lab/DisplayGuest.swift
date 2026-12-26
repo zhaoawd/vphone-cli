@@ -70,7 +70,7 @@ final class VPhoneDCPGuest {
     func poll() throws {
         if controller.hasDisplayRequest {
             guard rendered, messages < setupMessages + frameCount * 3 else { throw VPhoneT8110Error("Unexpected guest DCP message") }
-            if service == nil { service = try VPhoneDCPIOMFB(memory) }
+            if service == nil { service = try VPhoneDCPIOMFB(memory, timing: loop?.timing) }
             // The vCPU can write only the first two RPC pages. Observe CPU
             // stores before the endpoint snapshots a newly submitted request.
             try memory.ram.guestWrite(at: setup.shared, count: 2 * VPhoneDeviceRAM.pageSize)

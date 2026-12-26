@@ -26,7 +26,7 @@ final class VPhoneDCPIOMFB {
         return false
     }
 
-    init(_ memory: VPhoneFrameMemory) throws {
+    init(_ memory: VPhoneFrameMemory, timing: VPhoneDCPAFK.Timing? = nil) throws {
         let bus = memory.bus
         controller = try bus.coprocessor(.display)
         guard controller.service.ready, controller.service.started.contains(0x37) else {
@@ -35,8 +35,17 @@ final class VPhoneDCPIOMFB {
         epoch = controller.epoch
         rpc = try bus.client(mapper: "mapper-dcp", bank: 0, ram: memory.ram)
         display = try bus.client(mapper: "mapper-disp0", bank: memory.trace.displayBank, ram: memory.ram)
-        width = bus.board.width
-        height = bus.board.height
+        if let timing {
+            guard memory.trace.origin == .synthetic, timing.valid == 1, timing.fpsRaw > 0,
+                  timing.width == memory.trace.target.width, timing.height == memory.trace.target.height else {
+                throw VPhoneT8110Error("Inconsistent diagnostic DCP timing")
+            }
+            width = Int(timing.width)
+            height = Int(timing.height)
+        } else {
+            width = bus.board.width
+            height = bus.board.height
+        }
     }
 
     func process() throws {
@@ -90,7 +99,7 @@ final class VPhoneDCPIOMFB {
         case let (.started(id), "A407") where packet.outputBytes == 12:
             let swap = try VPhoneDCPSwap(packet.input, expected: id)
             guard swap.frame.width == width, swap.frame.height == height else {
-                throw VPhoneT8110Error("DCP scanout differs from the board canvas")
+                throw VPhoneT8110Error("DCP scanout differs from the selected canvas")
             }
             let pages = try display.mapping(at: swap.frame.address, count: swap.frame.byteCount())
             try pages.checkIsolation(from: shared)

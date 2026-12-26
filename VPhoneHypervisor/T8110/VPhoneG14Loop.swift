@@ -7,12 +7,13 @@ struct VPhoneG14Loop {
     let memory: VPhoneFrameMemory
     let count: Int
     let drawsPerFrame: Int
+    let timing: VPhoneDCPAFK.Timing?
     let descriptor: Data
     let writablePages: [UInt64]
     private let first: VPhoneG14Graphics.Work
 
     init(board: VPhoneD16Board, compute: Data, draw: VPhoneAGXRenderProgram, count: Int,
-         background: VPhoneAGXRenderProgram? = nil) throws {
+         background: VPhoneAGXRenderProgram? = nil, timing: VPhoneDCPAFK.Timing? = nil) throws {
         guard (2 ... 1024).contains(count), draw.operation == .sample,
               let graphics = board.devices["gfx-asc"], graphics.interrupts.count >= 4 else {
             throw VPhoneT8110Error("Expected a textured pipeline and 2...1024 frames")
@@ -21,8 +22,9 @@ struct VPhoneG14Loop {
             throw VPhoneT8110Error("Expected an untextured background")
         }
         self.count = count
+        self.timing = timing
         drawsPerFrame = background == nil ? 1 : 2
-        let trace = try VPhoneFrameTrace.diagnostic(board, shader: compute, useCDM: true)
+        let trace = try VPhoneFrameTrace.diagnostic(board, shader: compute, useCDM: true, timing: timing)
             .withFirmwareQueue()
             .withGeometry(background ?? draw, textureLayout: .gpu, shape: background == nil ? .triangles : .rebind,
                           overlay: background == nil ? nil : draw)

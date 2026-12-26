@@ -15,8 +15,8 @@ extension T8110Lab {
 
     // The diagnostic guest has released its VM by this point. Reuse the
     // same RAM in a separate DCP VM and validate it once more after WFI.
-    private static func verifyBootDisplay(_ directory: URL?, _ memory: VPhoneFrameMemory,
-                                          _ pages: [Range<UInt64>], _ pixels: Data) throws -> BootDisplay? {
+    static func verifyBootDisplay(_ directory: URL?, _ memory: VPhoneFrameMemory,
+                                  _ pages: [Range<UInt64>], _ pixels: Data) throws -> BootDisplay? {
         guard let directory else { return nil }
         guard memory.completion != nil, memory.graphicsCompletion?.count == 2 else {
             throw VPhoneT8110Error("Expected completed compute, TA and 3D work")

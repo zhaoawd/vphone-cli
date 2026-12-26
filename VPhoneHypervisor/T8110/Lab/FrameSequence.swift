@@ -29,11 +29,14 @@ extension T8110Lab {
         let warmFrameMilliseconds, gpuMilliseconds: Times?
         let elapsedSeconds: Double
         let guest: VPhoneD16Diagnostic.Result
+        let bootTiming: VPhoneDCPAFK.Timing?
+        let bootDisplay: BootDisplay?
     }
 
     /// Include DMA and display verification in the interval between swaps.
     /// Exclude the first draw and frames with extra scalar comparisons.
-    static func runLoop(_ loop: VPhoneG14Loop, metal: Bool) throws -> SequenceReport {
+    static func runLoop(_ loop: VPhoneG14Loop, metal: Bool, boot: URL?) throws -> SequenceReport {
+        guard (boot == nil) == (loop.timing == nil) else { throw VPhoneT8110Error("Missing boot timing or firmware") }
         let memory = loop.memory
         let layout = memory.trace.target
         let renderer = try metal ? VPhoneAGXRenderer() : nil
@@ -43,6 +46,7 @@ extension T8110Lab {
         var textureHits = 0, uploads = 0
         var privateDraws = 0, privateAllocations = 0, privateReuses = 0
         var previous: Data?
+        var finalFrame: (pages: [Range<UInt64>], bytes: Data)?
         var rows = [Data]()
         var pending: (bytes: Data, frame: VPhoneAGXRenderer.Frame?)?
         var audited = false
@@ -80,6 +84,7 @@ extension T8110Lab {
                     }
                 } else { bytes = submission.input.reference() }
                 try memory.commit(submission, bytes: bytes)
+                if boot != nil, presented + 1 == loop.count { finalFrame = (submission.destination.ranges, bytes) }
                 pending = (bytes, completed)
             }
         }
@@ -127,12 +132,25 @@ extension T8110Lab {
         }
         let result = try VPhoneD16Diagnostic.run(memory.bus.board, frame: memory, display: dcp, compute: compute)
         guard presented == loop.count, pending == nil else { throw VPhoneT8110Error("Missing frame") }
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+        // Only the last image is presented to the isolated firmware. Its
+        // DART mappings are installed after the model has finished all IPC.
+        var displayReport: BootDisplay?
+        if let boot {
+            guard let finalFrame, try memory.scanout(expected: finalFrame.pages) == finalFrame.bytes else {
+                throw VPhoneT8110Error("Changed final display frame")
+            }
+            displayReport = try verifyBootDisplay(boot, memory, finalFrame.pages, finalFrame.bytes)
+            guard displayReport?.afk.timing == loop.timing else {
+                throw VPhoneT8110Error("DCP timing changed between setup and final submission")
+            }
+        }
         return SequenceReport(device: renderer?.device.name ?? "CPU", frames: presented, frameChanges: presented - 1,
                               comparisons: comparisons, maxReferenceError: error, pipelineHits: hits, surfaceChecks: surfaces,
                               distinctSurfaces: surfaceIDs.count,
                               textureHits: textureHits, textureUploads: uploads,
                               privateDraws: privateDraws, privateAllocations: privateAllocations, privateReuses: privateReuses,
                               warmFrameMilliseconds: Times(warm), gpuMilliseconds: Times(gpu),
-                              elapsedSeconds: Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, guest: result)
+                              elapsedSeconds: elapsed, guest: result, bootTiming: loop.timing, bootDisplay: displayReport)
     }
 }

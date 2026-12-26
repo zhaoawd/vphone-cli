@@ -31,10 +31,12 @@ struct VPhoneDCPBootFrame {
         display = try disp.mapping(at: io, count: bytes)
         // Only expose whole, distinct RAM pages below the reserved region.
         // The final DMA range can be shorter than the corresponding page.
-        let root = ram.base + UInt64(trace.ramSize), leaf = root + UInt64(page)
+        let scratch = ram.base + UInt64(trace.ramSize)
+        let root = scratch + UInt64(VPhoneDCPMemory.ipcBytes)
+        let leaf = root + UInt64(page)
         guard gpu.ranges == rendered, display.ranges == rendered,
               Set(rendered.map(\.lowerBound)).count == rendered.count,
-              rendered.allSatisfy({ $0.lowerBound.isMultiple(of: UInt64(page)) && $0.lowerBound < root })
+              rendered.allSatisfy({ $0.lowerBound.isMultiple(of: UInt64(page)) && $0.lowerBound < scratch })
         else { throw VPhoneT8110Error("Boot frame backing differs from UAT or disp0") }
         let padding = layer.mappedBytes - bytes
         if padding > 0, let end = rendered.last?.upperBound,

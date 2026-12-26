@@ -77,6 +77,16 @@ private func testBootTiming(_ board: VPhoneD16Board) throws {
     try rejects { _ = try frame(4096, 4096) }
     try rejects { _ = try frame(.max, .max) }
     let trace = try frame(1080, 2340)
+    let ordinary = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: true)
+    try ordinary.configureDisplay()
+    let control = try VPhoneDCPDiagnostic(ordinary)
+    try control.connect()
+    let id = try control.begin()
+    try rejects { try control.submit(id) }
+    for (valid, width, fps): (UInt32, UInt32, UInt32) in [(0, 1080, 60), (1, 1125, 60), (1, 1080, 0)] {
+        let timing = VPhoneDCPAFK.Timing(valid: valid, width: width, height: 2340, fpsRaw: fps << 16, word4: 0, word5: 0)
+        try rejects { _ = try VPhoneDCPIOMFB(ordinary, timing: timing) }
+    }
     try check(trace.target.width == 1080 && trace.target.height == 2340 && trace.target.stride == 4352)
     try check(trace.layers[0].width == 1080 && trace.layers[0].height == 2340)
     try check(trace.displayAddress == 0x9_0001_0000 && trace.target.address == 0x20_0000)
@@ -117,7 +127,21 @@ private func testBootFrameMappings(_ board: VPhoneD16Board, _ trace: VPhoneFrame
     try rejects { _ = try VPhoneDCPBootFrame(memory, rendered: reordered) }
     try rejects { _ = try dcp.mapping(at: io, count: 4) }
 
+    let timing = VPhoneDCPAFK.Timing(valid: 1, width: 1080, height: 2340, fpsRaw: 60 << 16, word4: 0, word5: 0)
+    let model = try VPhoneDCPDiagnostic(memory, timing: timing)
+    try model.connect()
+    let id = try model.begin()
+    try model.submit(id)
+    try model.complete(id) { shape, displayed in
+        try check(shape.address == io && shape.width == 1080 && shape.height == 2340)
+        try check(displayed == pixels)
+    }
+    let ipc = try dcp.mapping(at: model.iova, count: 16)
+    let scratch = memory.ram.base + UInt64(trace.ramSize)
+    let old = try memory.ram.copy(at: scratch, count: VPhoneDCPMemory.ipcBytes)
     let frame = try bind()
+    try check(try memory.ram.copy(at: scratch, count: old.count) == old)
+    try rejects { try ipc.validate() }
     try check(frame.layer.surface.address == io && frame.pages == pages)
     try frame.validate()
     let snapshot = try dcp.capture(at: io, count: pixels.count)
@@ -133,7 +157,7 @@ private func testBootFrameMappings(_ board: VPhoneD16Board, _ trace: VPhoneFrame
     try memory.bus.write(memory.bankBase + 0x80, size: 4, value: 0)
     try rejects { try displayStale.validate() }
     let tableStale = try bind()
-    let root = memory.ram.base + UInt64(trace.ramSize)
+    let root = scratch + UInt64(VPhoneDCPMemory.ipcBytes)
     try memory.ram.storeWord(0, at: root + (io >> 25) * 8)
     try rejects { try tableStale.validate() }
     let targetStale = try bind()
@@ -146,6 +170,20 @@ private func testBootFrameMappings(_ board: VPhoneD16Board, _ trace: VPhoneFrame
     let ttbr = trace.contexts + UInt64(trace.context) * 16
     try memory.ram.storeWord(try memory.ram.word(at: ttbr), at: ttbr)
     try rejects { try uatStale.validate() }
+
+    // Neither mapper can donate an IPC page to the boot display even
+    // if both translations and the submitted page list agree.
+    let leaf = trace.ramBase + 5 * 0x4000 + (io >> 14 & 2047) * 8
+    let pte = trace.contexts + 3 * 0x4000 + (trace.target.address >> 14) * 8
+    try memory.ram.storeWord(scratch | 0x00E0_0000_0000_0403, at: pte)
+    try memory.ram.storeWord(scratch >> 4 | 0x000F_FF00_0000_0005, at: leaf)
+    var alias = pages
+    alias[0] = scratch ..< scratch + 0x4000
+    let app = VPhoneDMA(memory.ram, .uat(contexts: trace.contexts, context: trace.context))
+    let disp = try memory.bus.client(mapper: "mapper-disp0", bank: trace.displayBank, ram: memory.ram)
+    try check(try app.mapping(at: trace.target.address, count: pixels.count).ranges == alias)
+    try check(try disp.mapping(at: io, count: pixels.count).ranges == alias)
+    try rejects { _ = try VPhoneDCPBootFrame(memory, rendered: alias) }
 }
 
 func testShaderMemory(_ board: VPhoneD16Board) throws {

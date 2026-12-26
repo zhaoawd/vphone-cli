@@ -3,7 +3,10 @@ import Foundation
 /// AP side of the reference swap experiment. The surface address is in
 /// disp0's DART, independent of both the UAT address and DCP IPC mapping.
 struct VPhoneDCPMemory {
-    static let scratchSize = VPhoneDCPIOMFB.sharedSize + 3 * VPhoneDeviceRAM.pageSize
+    static let ipcBytes = VPhoneDCPIOMFB.sharedSize + 3 * VPhoneDeviceRAM.pageSize
+    // Keep two additional DART pages for the isolated boot display
+    // after the synthetic AP releases its IPC and descriptor pages.
+    static let scratchSize = ipcBytes + 2 * VPhoneDeviceRAM.pageSize
     let descriptor: UInt64
     let registers: [(UInt64, UInt64)]
     let irq: UInt32
@@ -43,14 +46,14 @@ struct VPhoneDCPDiagnostic {
     var shared: UInt64 { setup.shared }
     var iova: UInt64 { setup.iova }
 
-    init(_ memory: VPhoneFrameMemory) throws {
+    init(_ memory: VPhoneFrameMemory, timing: VPhoneDCPAFK.Timing? = nil) throws {
         self.memory = memory
         let bus = memory.bus
         setup = try VPhoneDCPMemory(memory)
         for (address, value) in setup.registers { try bus.write(address, size: 4, value: value) }
         ap = try VPhoneRTKitDiagnostic(bus, .display)
         _ = try ap.start()
-        endpoint = try VPhoneDCPIOMFB(memory)
+        endpoint = try VPhoneDCPIOMFB(memory, timing: timing)
         try bus.write(bus.board.aic.base + 0x14, size: 4, value: 1)
     }
 
