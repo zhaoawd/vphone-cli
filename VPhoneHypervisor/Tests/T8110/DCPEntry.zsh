@@ -604,4 +604,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation syslog.records.34.message) == *"Enabled M3 TSQ events for release buffer notification" ]]
     [[ $(dcp_observation syslog.records.36.message) == *"forcing refresh rate: disabled" ]]
     print "dcp-pipe-idle recorded six writes and received 66 AP messages without extending the FIFO"
+    result=$("$lab" dcp-pipe-blank "$inputs")
+    [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x230840000 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation pipe.log) == 48 ]]
+    [[ $(dcp_observation pipe.pending.window) == 1 && $(dcp_observation pipe.pending.store) == 0 ]]
+    for idx offset value in 27 0x48050 0 31 0x126c0 0x40c0064 45 0x48050 0 46 0x4880c 0 47 0x1d4048 8; do
+        (( $(dcp_observation pipe.log.$idx.window) == (idx >= 45) ))
+        (( $(dcp_observation pipe.log.$idx.offset) == offset && $(dcp_observation pipe.log.$idx.value) == value ))
+    done
+    [[ $(dcp_observation syslog.records.39.message) == "IOMFB: cannot find perf state table from PMGR!" ]]
+    [[ $(dcp_observation syslog.records.41.message) == "IOMFB: Writing tunables with target 1" ]]
+    [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+    print "dcp-pipe-blank reached the first tunable write after accessing both display windows"
 fi

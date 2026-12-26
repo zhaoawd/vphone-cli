@@ -19,7 +19,7 @@ enum VPhoneASCEntry {
         case afkDiscover = "afk-discover", afkIBoot = "afk-iboot", afkHPD = "afk-hpd"
         case afkPanel = "afk-panel", panelPMGR = "panel-pmgr"
         case pipeA0 = "pipe-a0", pipeE4 = "pipe-e4", pipeEmpty = "pipe-empty"
-        case pipeCanvas = "pipe-canvas", pipeIdle = "pipe-idle"
+        case pipeCanvas = "pipe-canvas", pipeIdle = "pipe-idle", pipeBlank = "pipe-blank"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -31,7 +31,7 @@ enum VPhoneASCEntry {
                                   .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO,
                                   .bootWake, .systemWake, .iomfbWake, .smcInit,
                                   .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel, .panelPMGR,
-                                  .pipeA0, .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle]
+                                  .pipeA0, .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle, .pipeBlank]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -64,7 +64,7 @@ enum VPhoneASCEntry {
         var pipeRevision: VPhoneDCPPipe.Revision? {
             switch self {
             case .pipeA0: .a0
-            case .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle: .e4
+            case .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle, .pipeBlank: .e4
             default: nil
             }
         }
@@ -145,7 +145,9 @@ enum VPhoneASCEntry {
             guard let board else { throw VPhoneT8110Error("Missing DCP display board") }
             let state: VPhoneDCPPipe.State = switch mode {
             case .pipeEmpty: .empty
-            case .pipeCanvas, .pipeIdle: .canvas(board, idle: mode == .pipeIdle)
+            case .pipeCanvas: .canvas(board)
+            case .pipeIdle: .canvas(board, .idle)
+            case .pipeBlank: .canvas(board, .blank)
             default: .revisionOnly
             }
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state)

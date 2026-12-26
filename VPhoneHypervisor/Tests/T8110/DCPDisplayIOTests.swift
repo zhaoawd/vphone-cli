@@ -98,7 +98,7 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         var canvas = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board))
         try check(canvas.access(ipa: base + 0x46040, write: 0) == nil)
         try check(canvas.access(ipa: base + 0x46040, write: nil) == 1125 << 16 | 2436)
-        var idle = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, idle: true))
+        var idle = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, .idle))
         for offset: UInt64 in [0x50004, 0x4880c] {
             try check(canvas.access(ipa: base + offset, write: nil) == nil)
             try check(idle.access(ipa: base + offset, write: nil) == 0)
@@ -115,5 +115,24 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         try check(idle.access(ipa: events, write: 0x4140901c) == 0x4140901c)
         try check(idle.access(ipa: events, write: 1) == nil)
         try check(idle.access(ipa: events, write: nil) == nil)
+        let field = base + 0x48050
+        var blank = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, .blank))
+        try check(idle.access(ipa: field, write: nil) == nil)
+        try check(blank.access(ipa: field, write: nil) == 0)
+        try check(blank.access(ipa: field, write: 0) == nil && blank.pending?.store == 0)
+        guard let other = blank.secondary?.base else { throw TestFailure("Missing second display window") }
+        try check(other == 0x2_3080_0000)
+        try check(idle.access(ipa: other + 0x48050, write: nil) == nil)
+        try check(blank.access(ipa: other + 0x48050, write: nil) == 0)
+        try check(blank.log.map(\.window) == [0, 1])
+        try check(blank.access(ipa: other + 0x4880c, write: nil) == 0)
+        try check(blank.access(ipa: other + 0x1d4048, write: 8) == 8)
+        try check(blank.access(ipa: other + 0x1d4048, write: 16) == nil)
+        try check(blank.access(ipa: other + 0x1d4048, write: nil) == nil)
+        try check(blank.access(ipa: base + 0x1d4048, write: 8) == nil)
+        try check(blank.access(ipa: other + 0x46040, write: nil) == nil && blank.pending?.window == 1)
+        try check(blank.access(ipa: other + 0x126c0, write: 0xC0064) == nil)
+        try check(blank.access(ipa: other + 0x48050, write: 1) == nil && blank.pending?.store == 1)
+        try check(blank.access(ipa: field, write: nil) == 0 && blank.pending == nil)
     }
 }
