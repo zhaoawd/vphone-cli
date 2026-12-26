@@ -31,15 +31,15 @@ LIB_C_SRCS := vphone_hv_main.c vphone_hv_boot.c vphone_hv_dfu.c vphone_hv_mmio.c
               vphone_hv_usb.c vphone_hv_usb_transport.c vphone_hv_usb_xfer.c \
               vphone_hv_usb_rpc.c vphone_hv_usb_mux_plist.c vphone_hv_usb_pair.c vphone_hv_usb_mux_proto.c vphone_hv_usb_mux.c \
               vphone_hv_usb_ip.c vphone_hv_usb_export.c vphone_hv_unix.c
-LIB_M_SRCS := vphone_hv_gpu.m vphone_hv_gpu_display.m vphone_hv_ui.m \
+LIB_M_SRCS := vphone_hv_gpu.m vphone_hv_gpu_display.m vphone_hv_frame.m vphone_hv_ui.m \
               vphone_hv_avp_accel.m vphone_hv_avp_vt.m vphone_hv_avp_scaler.m
 LIB_OBJS   := $(addprefix $(OUT)/,$(LIB_C_SRCS:.c=.o) $(LIB_M_SRCS:.m=.o))
 MAIN_SRC   := vphone_hv_standalone_main.c
 MAIN_OBJ   := $(OUT)/vphone_hv_standalone_main.o
 HDRS       := vphone_hv.h vphone_hv_main_internal.h vphone_hv_mmio_internal.h vphone_hv_periph.h vphone_hv_snap.h \
-              vphone_hv_xlat.h vphone_hv_cssc.h vphone_hv_qos.h \
+              vphone_hv_xlat.h vphone_hv_cssc.h vphone_hv_qos.h vphone_hv_mmio_access.h \
               vphone_hv_pci_internal.h vphone_hv_pci_fs_internal.h vphone_hv_sep_internal.h \
-              vphone_hv_gpu_internal.h vphone_hv_ui.h \
+              vphone_hv_gpu_internal.h vphone_hv_frame.h vphone_hv_ui.h \
               vphone_hv_avp_accel.h vphone_hv_avp_accel_internal.h \
               vphone_hv_gdb.h vphone_hv_usb.h vphone_hv_usb_internal.h vphone_hv_usb_ip.h vphone_hv_embed.h \
               vphone_hv_unix.h \

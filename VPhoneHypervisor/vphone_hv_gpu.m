@@ -54,6 +54,7 @@ typedef struct { uint64_t physicalAddress, physicalLength; void *virtualAddress;
 - (instancetype)init {
     if ((self = [super init])) {
         pthread_mutex_init(&_frameLock, NULL);
+        _output = [[VPhoneMetalOutput alloc] init];
         pthread_mutex_init(&_irqLock, NULL);
         atomic_init(&_uiVisible, true);
         atomic_init(&_presentQueued, false);
@@ -63,16 +64,7 @@ typedef struct { uint64_t physicalAddress, physicalLength; void *virtualAddress;
     return self;
 }
 
-- (void)releaseExportPoolLocked {
-    for (int i = 0; i < 3; i++) {
-        if (_exportSurfaces[i]) { CFRelease(_exportSurfaces[i]); _exportSurfaces[i] = NULL; }
-    }
-    _exportWidth = 0;
-    _exportHeight = 0;
-}
-
 - (void)dealloc {
-    [self releaseExportPoolLocked];
     pthread_mutex_destroy(&_frameLock);
     pthread_mutex_destroy(&_irqLock);
 }
@@ -151,28 +143,11 @@ typedef struct { uint64_t physicalAddress, physicalLength; void *virtualAddress;
         if (now) [self presentExistingFrame];
         return;
     }
-    id<MTLTexture> target = drawable.texture;
-    if (!target) return;
+    if (!drawable.texture) return;
     pthread_mutex_lock(&_frameLock);
     if (!atomic_load_explicit(&_destroyed, memory_order_acquire) && _cmdQueue && _metalLayer == layer) {
         if ((!_frameTex || _frameDirty) && [self renderCurrentFrameLocked]) _frameDirty = false;
-        NSUInteger cw = MIN((NSUInteger)_texWidth, target.width), ch = MIN((NSUInteger)_texHeight, target.height);
-        id<MTLCommandBuffer> cb = (_frameTex && cw > 0U && ch > 0U) ? [_cmdQueue commandBuffer] : nil;
-        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-        if (blit) {
-            [blit copyFromTexture:_frameTex
-                      sourceSlice:0
-                      sourceLevel:0
-                     sourceOrigin:MTLOriginMake(0, 0, 0)
-                       sourceSize:MTLSizeMake(cw, ch, 1)
-                        toTexture:target
-                 destinationSlice:0
-                 destinationLevel:0
-                destinationOrigin:MTLOriginMake(0, 0, 0)];
-            [blit endEncoding];
-            [cb presentDrawable:drawable];
-            [cb commit];
-        }
+        if (_frameTex) [_output presentTexture:_frameTex drawable:drawable queue:_cmdQueue];
     }
     pthread_mutex_unlock(&_frameLock);
 }
@@ -445,7 +420,7 @@ void vphone_pg_destroy(vphone_pg_bridge_t *pg) {
         obj->_pgDisplay = nil;
         obj->_frameTex = nil;
         obj->_lastCmdBuf = nil;
-        [obj releaseExportPoolLocked];
+        obj->_output = nil;
         obj->_metalLayer = nil;
         obj->_modeChangeBlock = nil;
         obj->_frameDirty = false;
