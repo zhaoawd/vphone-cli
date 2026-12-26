@@ -17,6 +17,7 @@ struct VPhoneFrameTrace: Codable {
     let displayTTBR: UInt32
     var displayAddress: UInt64
     var dispatches: [VPhoneAGXDispatch]?
+    var commandStream: VPhoneG14CDM?
 }
 
 /// Prepare and publish on the vCPU owner. Only a VPhoneRenderInput needs
@@ -41,6 +42,7 @@ final class VPhoneFrameMemory {
     init(_ trace: VPhoneFrameTrace, board: VPhoneD16Board) throws {
         guard trace.version == 1, (1 ... (256 << 20)).contains(trace.ramSize),
               (trace.dispatches?.count ?? 0) <= 32,
+              trace.dispatches == nil || trace.commandStream == nil,
               (1 ... 32).contains(trace.layers.count),
               let mapper = board.dartMappers["mapper-disp0"],
               let bank = board.devices[mapper.controller]?.windows.first(where: { $0.index == trace.displayBank })
@@ -52,7 +54,7 @@ final class VPhoneFrameMemory {
             guard budget >= 0 else { throw VPhoneT8110Error("Frame inputs exceed the replay budget") }
         }
         self.trace = trace
-        computeReady = trace.dispatches?.isEmpty ?? true
+        computeReady = trace.commandStream == nil && (trace.dispatches?.isEmpty ?? true)
         bankBase = bank.base
         stream = mapper.stream
         ram = try VPhoneDeviceRAM(base: trace.ramBase, size: trace.ramSize)
@@ -68,13 +70,20 @@ final class VPhoneFrameMemory {
         try bus.write(bankBase + 0xC00, size: 4, value: 1 << stream)
     }
 
+    func decodeCommands() throws -> [VPhoneG14CDM.Launch] {
+        guard let stream = trace.commandStream else { throw VPhoneT8110Error("No CDM stream") }
+        return try stream.decode(VPhoneAGXCommandMemory(gpu).read)
+    }
+
     func runCompute(_ run: VPhoneAGXDispatch.Run) throws -> [VPhoneAGXDispatch.Report] {
-        guard let dispatches = trace.dispatches, !dispatches.isEmpty else { return [] }
         computeReady = false
+        let commands = VPhoneAGXCommandMemory(gpu)
+        let dispatches = try trace.commandStream?.decode(commands.read).map(\.dispatch) ?? trace.dispatches ?? []
+        let controlPages = commands.mappings
         var budget = 64 << 20
         let reports = try dispatches.map {
             let scanout = try display.mapping(at: trace.displayAddress, count: trace.target.byteCount())
-            return try $0.execute(gpu, protecting: scanout, budget: &budget, run: run)
+            return try $0.execute(gpu, protecting: scanout, commands: controlPages, budget: &budget, run: run)
         }
         computeReady = true
         return reports

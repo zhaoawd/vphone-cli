@@ -21,14 +21,24 @@ struct VPhoneAGXComputeProgram {
     let expressions: [Expression]
     let outputs: [Int]
     let instructions: [Instruction]
+    var byteCount: Int { instructions.reduce(0) { $0 + $1.size } }
     var outputWidth: Int { outputs.count }
 
     init(code: Data) throws {
         guard (2 ... 4096).contains(code.count), code.count.isMultiple(of: 2) else {
             throw VPhoneT8110Error("Invalid AGX program length")
         }
+        try self.init { offset, count in
+            code.dropFirst(offset).prefix(count)
+        }
+        guard byteCount == code.count else { throw VPhoneT8110Error("Trailing instructions") }
+    }
+
+    /// USC supplies a start pointer and no length. Read only the bytes
+    /// required for the next instruction, stopping at a validated stop.
+    init(fetch: (Int, Int) throws -> Data) throws {
         var decoder = Decoder()
-        try decoder.decode(Array(code))
+        try decoder.decode(fetch)
         inputWidth = decoder.inputWidth
         expressions = decoder.expressions
         outputs = decoder.outputs
@@ -143,11 +153,12 @@ private extension VPhoneAGXComputeProgram {
             }
         }
 
-        mutating func decode(_ bytes: [UInt8]) throws {
-            while offset < bytes.count {
+        mutating func decode(_ fetch: (Int, Int) throws -> Data) throws {
+            while offset < 4096 {
                 guard instructions.count < 256 else { throw fault("Instruction limit exceeded") }
-                word = 0
-                let prefix = Int(bytes[offset]) | (Int(bytes[offset + 1]) << 8)
+                let first = try fetch(offset, 2)
+                guard first.count == 2 else { throw fault("Truncated instruction") }
+                let prefix = first.withUnsafeBytes { Int(UInt16(littleEndian: $0.loadUnaligned(as: UInt16.self))) }
                 let opcode = prefix & 0x7F
                 let extended = prefix & 0x8000 != 0
                 let length: Int
@@ -160,17 +171,18 @@ private extension VPhoneAGXComputeProgram {
                 case 0x3A: length = extended ? 8 : 6
                 default: throw fault("Unsupported opcode 0x\(String(opcode, radix: 16))")
                 }
-                guard length <= bytes.count - offset else { throw fault("Truncated instruction") }
-                for i in 0 ..< length { word |= UInt64(bytes[offset + i]) << (8 * i) }
+                word = UInt64(prefix)
+                if length > 2 {
+                    let tail = try fetch(offset + 2, length - 2)
+                    guard tail.count == length - 2 else { throw fault("Truncated instruction") }
+                    for (i, byte) in tail.enumerated() { word |= UInt64(byte) << (16 + 8 * i) }
+                }
                 guard gridX != nil || opcode == 0x72, !waiting || opcode == 0x38,
                       outputs.isEmpty || opcode == 0x08 else { throw fault("Unexpected instruction order") }
                 let name = try instruction(opcode, extended)
                 instructions.append(Instruction(offset: offset, size: length, mnemonic: name))
                 offset += length
-                if opcode == 0x08 {
-                    guard offset == bytes.count else { throw fault("Trailing instructions") }
-                    return
-                }
+                if opcode == 0x08 { return }
             }
             throw fault("Missing stop")
         }

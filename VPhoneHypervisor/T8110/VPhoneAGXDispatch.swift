@@ -16,12 +16,13 @@ struct VPhoneAGXDispatch: Codable {
 
     typealias Run = (Data, [Float], Int) throws -> (values: [Float], cacheHit: Bool)
 
-    func execute(_ gpu: VPhoneDMA, protecting scanout: VPhoneDMA.Mapping, budget: inout Int, run: Run) throws -> Report {
+    func execute(_ gpu: VPhoneDMA, protecting scanout: VPhoneDMA.Mapping, commands: [VPhoneDMA.Mapping],
+                 budget: inout Int, run: Run) throws -> Report {
         guard (1 ... (1 << 20)).contains(threads), (2 ... 4096).contains(byteCount),
               programAddress.isMultiple(of: 2) else { throw VPhoneT8110Error("Invalid dispatch range") }
         let shader = try gpu.capture(at: programAddress, count: byteCount)
         let code = shader.data
-        var inputs = [scanout, shader.mapping]
+        var inputs = commands + [scanout, shader.mapping]
         let program = try VPhoneAGXComputeProgram(code: code)
         let cost = threads * program.expressions.count
         guard cost <= budget, outputAddress.isMultiple(of: UInt64(4 * program.outputWidth)) else {
@@ -43,6 +44,11 @@ struct VPhoneAGXDispatch: Codable {
         }
         let length = threads * 4 * program.outputWidth
         let destination = try gpu.destination(at: outputAddress, count: length, protecting: inputs)
+        let controls = Set(commands.flatMap(\.ranges).map { $0.lowerBound })
+        let page = UInt64(VPhoneDeviceRAM.pageSize)
+        guard !destination.ranges.contains(where: { controls.contains($0.lowerBound & ~(page - 1)) }) else {
+            throw VPhoneT8110Error("Dispatch output aliases command memory")
+        }
         let reference = try program.evaluate(input, threads: threads)
         let output = try run(code, input, threads)
         guard output.values == reference, output.values.allSatisfy(\.isFinite) else {

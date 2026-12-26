@@ -15,15 +15,17 @@ struct T8110Lab {
                 try report(capture.decode())
                 return
             }
-            let counts = ["inspect": 3, "verify": 3, "smoke": 3, "sample": 4, "shader-sample": 5, "replay": 5]
+            let counts = ["inspect": 3, "verify": 3, "smoke": 3, "sample": 4, "shader-sample": 5,
+                          "cdm-sample": 5, "cdm": 4, "reference": 5, "replay": 5]
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|smoke <firmware directory>
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>
-                       vphone-t8110-lab shader-sample <firmware directory> <G14P compute.gpulib> <trace.json>
-                       vphone-t8110-lab replay <firmware directory> <trace.json> <frame.png>
+                       vphone-t8110-lab shader-sample|cdm-sample <firmware directory> <G14P compute.gpulib> <trace.json>
+                       vphone-t8110-lab cdm <firmware directory> <trace.json>
+                       vphone-t8110-lab reference|replay <firmware directory> <trace.json> <frame.png>
                 """)
             }
             let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
@@ -32,15 +34,21 @@ struct T8110Lab {
             case "replay":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4])))
-            case "sample", "shader-sample":
+            case "reference":
+                let trace: VPhoneFrameTrace = try readCapture(arguments[3])
+                try report(reference(board, trace: trace, png: URL(fileURLWithPath: arguments[4])))
+            case "cdm":
+                let trace: VPhoneFrameTrace = try readCapture(arguments[3])
+                try report(VPhoneFrameMemory(trace, board: board).decodeCommands())
+            case "sample", "shader-sample", "cdm-sample":
                 var shader: Data?
-                if arguments[1] == "shader-sample" {
+                if arguments[1] != "sample" {
                     let archive = try VPhoneMetalArchive(readBytes(arguments[3], limit: VPhoneDeviceRAM.transferLimit))
                     let matches = archive.programs.filter { $0.subtype == 0x172 && $0.stage == "compute" }
                     guard matches.count == 1 else { throw VPhoneT8110Error("Expected one G14P compute program") }
                     shader = matches[0].code
                 }
-                let trace = try VPhoneFrameTrace.diagnostic(board, shader: shader)
+                let trace = try VPhoneFrameTrace.diagnostic(board, shader: shader, useCDM: arguments[1] == "cdm-sample")
                 let data = try JSONEncoder().encode(trace)
                 try data.write(to: URL(fileURLWithPath: arguments[arguments.count - 1]), options: .withoutOverwriting)
                 try report(["sampleBytes": data.count])

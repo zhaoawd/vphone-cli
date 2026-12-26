@@ -6,6 +6,27 @@ import Metal
 import UniformTypeIdentifiers
 
 extension T8110Lab {
+    struct ReferenceReport: Encodable {
+        let device = "CPU"
+        let origin: VPhoneFrameTrace.Origin
+        let width, height, stride, pages: Int
+        let scalarCompute: [VPhoneAGXDispatch.Report]
+    }
+
+    static func reference(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL) throws -> ReferenceReport {
+        let memory = try VPhoneFrameMemory(trace, board: board)
+        try memory.configureDisplay()
+        let compute = try memory.runCompute { code, input, threads in
+            (try VPhoneAGXComputeProgram(code: code).evaluate(input, threads: threads), false)
+        }
+        let work = try memory.prepare()
+        let layout = work.input.target
+        let frame = try memory.publish(work, bytes: work.input.reference())
+        try savePNG(frame, layout, to: png)
+        return ReferenceReport(origin: trace.origin, width: layout.width, height: layout.height,
+                               stride: layout.stride, pages: work.destination.ranges.count, scalarCompute: compute)
+    }
+
     struct ReplayReport: Encodable {
         let guest: VPhoneD16Diagnostic.Result
         let origin: VPhoneFrameTrace.Origin

@@ -111,7 +111,7 @@ struct VPhoneG14Queue {
     }
 }
 
-private extension Data {
+extension Data {
     func u32(_ offset: Int) -> UInt32 {
         withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
     }

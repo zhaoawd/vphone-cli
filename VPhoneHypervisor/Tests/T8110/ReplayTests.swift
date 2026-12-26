@@ -66,6 +66,34 @@ func testShaderMemory(_ board: VPhoneD16Board) throws {
     let frame = try memory.prepare()
     try check(frame.input.pixels.last?.prefix(4) == Data([0, 0, 64, 255]))
     let dispatch = trace.dispatches![0]
+    var commands = try VPhoneFrameTrace.diagnostic(board, shader: code, useCDM: true)
+    try check(commands.dispatches == nil && commands.commandStream != nil)
+    let fromStream = try VPhoneFrameMemory(commands, board: board)
+    let decoded = try fromStream.decodeCommands()
+    try check(decoded.count == 1 && decoded[0].dispatch.byteCount == dispatch.byteCount)
+    try check(decoded[0].dispatch.inputAddress == dispatch.inputAddress && decoded[0].localSize == 64)
+    try fromStream.configureDisplay()
+    let decodedStats = try fromStream.runCompute { fetched, input, count in
+        try check(code == fetched)
+        return (try VPhoneAGXComputeProgram(code: fetched).evaluate(input, threads: count), false)
+    }
+    try check(decodedStats.count == 1)
+    try check(try fromStream.prepare().input.pixels == frame.input.pixels)
+    commands.dispatches = [dispatch]
+    try rejects { _ = try VPhoneFrameMemory(commands, board: board) }
+    commands.dispatches = nil
+    commands.commandStream?.length = 32
+    let truncated = try VPhoneFrameMemory(commands, board: board)
+    try rejects { _ = try truncated.decodeCommands() }
+    try rejects { _ = try truncated.prepare() }
+    let stale = try VPhoneFrameMemory(try .diagnostic(board, shader: code, useCDM: true), board: board)
+    try stale.configureDisplay()
+    try rejects {
+        _ = try stale.runCompute { fetched, input, count in
+            try stale.ram.storeWord(0, at: trace.ramBase + dispatch.programAddress + 0x4000)
+            return (try VPhoneAGXComputeProgram(code: fetched).evaluate(input, threads: count), false)
+        }
+    }
     func invalid(_ change: (inout VPhoneAGXDispatch) -> Void) throws {
         var bad = dispatch
         change(&bad)

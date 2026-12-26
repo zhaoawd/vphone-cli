@@ -37,6 +37,7 @@ struct T8110Tests {
             try testReferenceFrame()
             try testMetalArchive()
             try testAGXDecoderErrors()
+            try testAGXCommands()
             if CommandLine.arguments.dropFirst().first == "--metal" {
                 try testFrames()
                 try testMetalReplay()

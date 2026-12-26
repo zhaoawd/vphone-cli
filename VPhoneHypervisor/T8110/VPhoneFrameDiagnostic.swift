@@ -3,7 +3,8 @@ import Foundation
 extension VPhoneFrameTrace {
     /// Original, deterministic calibration pattern. UAT and DART map
     /// neighboring scanout pages in swapped pairs to exercise both walks.
-    static func diagnostic(_ board: VPhoneD16Board, shader: Data? = nil) throws -> Self {
+    static func diagnostic(_ board: VPhoneD16Board, shader: Data? = nil, useCDM: Bool = false) throws -> Self {
+        guard !useCDM || shader != nil else { throw VPhoneT8110Error("CDM diagnostic needs a shader") }
         let base: UInt64 = 0x8_0000_0000
         let page: UInt64 = 0x4000
         let stride = (board.width * 4 + 63) & ~63
@@ -45,6 +46,7 @@ extension VPhoneFrameTrace {
             VPhoneRenderLayer(source: disc, x: 676, y: 1670, width: 320, height: 320, opacity: 228, operation: .copy),
         ]
         var dispatches: [VPhoneAGXDispatch]?
+        var commandStream: VPhoneG14CDM?
         if let shader {
             let program = try VPhoneAGXComputeProgram(code: shader)
             guard program.inputWidth == 4, program.outputWidth == 4 else {
@@ -68,13 +70,38 @@ extension VPhoneFrameTrace {
                 entry(3, Int(output / page) + i, (base + output + offset) | gpuFlags)
             }
             layers[3].source = .init(address: output, width: side, height: side, stride: side * 16, format: .rgba32Float)
-            dispatches = [.init(programAddress: code, byteCount: shader.count, inputAddress: input,
-                                outputAddress: output, threads: side * side)]
+            if useCDM {
+                let packet = code + page
+                let controls = packet + 64, bindings = packet + 128
+                let commands: [UInt32] = [2, UInt32(controls), UInt32(side * side), 1, 1, 64, 1, 1, 2 << 29, 0]
+                let uniforms: [UInt64] = [input, output]
+                let pointer = (bindings << 24) | (8 << 20) | 0x1D
+                var pipeline = Data()
+                func emit<T: FixedWidthInteger>(_ value: T) {
+                    withUnsafeBytes(of: value.littleEndian) { pipeline.append(contentsOf: $0) }
+                }
+                emit(pointer)
+                emit(UInt32(0x904D))
+                emit(UInt16(0x0C0D))
+                emit(UInt32(code))
+                emit(UInt32(0x0100_108D))
+                emit(UInt16(0x88))
+                entry(3, Int(packet / page), (base + packet) | gpuFlags | 0x40)
+                let stream = commands.withUnsafeBytes { Data($0) }
+                regions.append(.init(address: base + packet, data: stream))
+                regions.append(.init(address: base + controls, data: pipeline))
+                regions.append(.init(address: base + bindings, data: uniforms.withUnsafeBytes { Data($0) }))
+                commandStream = .init(layout: .g14, address: packet, length: stream.count, shaderBase: 0)
+            } else {
+                dispatches = [.init(programAddress: code, byteCount: shader.count, inputAddress: input,
+                                    outputAddress: output, threads: side * side)]
+            }
         }
         regions.append(.init(address: base, data: tables))
         return Self(version: 1, origin: .synthetic, ramBase: base, ramSize: 16 << 20, regions: regions,
                     contexts: base, context: 2, target: target, layers: layers, displayBank: 0,
-                    displayTTBR: UInt32((base + 4 * page) >> 12) | 1, displayAddress: display, dispatches: dispatches)
+                    displayTTBR: UInt32((base + 4 * page) >> 12) | 1, displayAddress: display, dispatches: dispatches,
+                    commandStream: commandStream)
     }
 
     private static func pattern(_ surface: VPhoneFrameSurface, circular: Bool) throws -> Data {
