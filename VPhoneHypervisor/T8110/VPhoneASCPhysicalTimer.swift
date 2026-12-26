@@ -1,5 +1,4 @@
-/// Per-vCPU physical timer. The owner provides counter ticks. No
-/// interrupt line is selected until the board routing has been verified.
+/// Per-vCPU physical timer. The owner provides counter ticks and routing.
 struct VPhoneASCPhysicalTimer {
     private(set) var compare: UInt64?
     private(set) var accessed = false
@@ -37,6 +36,59 @@ struct VPhoneASCPhysicalTimer {
         }
         accessed = true
         return true
+    }
+}
+
+/// DCP-only WFI experiments. Check the two fields used at timer
+/// registration before offering a type-7 event on the ASC IRQ.
+struct VPhoneDCPTimerDelivery: Encodable {
+    enum Mode: String, Encodable { case wake, event }
+    static let limit = 8
+    let mode: Mode
+    private(set) var event: UInt32?
+    private(set) var wakes = 0
+    private(set) var claims = 0
+    private(set) var disables = 0
+
+    init(_ mode: Mode) { self.mode = mode }
+
+    mutating func register(_ object: UInt64, base: UInt64, image: UnsafeRawBufferPointer) -> Bool {
+        guard event == nil, object.isMultiple(of: 8), object >= base,
+              let offset = Int(exactly: object - base), offset <= image.count - 0x28 else { return false }
+        let first = UInt32(littleEndian: image.loadUnaligned(fromByteOffset: offset + 0x20, as: UInt32.self))
+        let second = UInt32(littleEndian: image.loadUnaligned(fromByteOffset: offset + 0x24, as: UInt32.self))
+        guard first == 0, second == VPhoneASCIOP.InboxLine.timer.rawValue else { return false }
+        event = second
+        return true
+    }
+
+    func deadline(_ timer: VPhoneASCPhysicalTimer, now: UInt64) -> UInt64? {
+        guard event != nil, wakes < (mode == .wake ? 1 : Self.limit), claims < Self.limit,
+              claims == disables, timer.control == 1, let compare = timer.compare else { return nil }
+        if timer.pending(now: now) { return now }
+        // At 24 MHz wait at most 50 ms. Do not advance past a long
+        // timeout for a missing device response.
+        return compare &- now <= 1_200_000 ? compare : nil
+    }
+
+    mutating func resume(_ timer: VPhoneASCPhysicalTimer, now: UInt64) -> Bool {
+        guard deadline(timer, now: now) == now else { return false }
+        wakes += 1
+        return true
+    }
+
+    func pending(_ timer: VPhoneASCPhysicalTimer, now: UInt64) -> Bool {
+        mode == .event && wakes > 0 && claims < Self.limit && claims == disables && timer.pending(now: now)
+    }
+
+    mutating func claim() -> Bool {
+        guard mode == .event, wakes > 0, claims < Self.limit, claims == disables else { return false }
+        claims += 1
+        return true
+    }
+
+    mutating func disabled() {
+        if disables < claims { disables += 1 }
     }
 }
 

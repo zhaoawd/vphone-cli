@@ -1,5 +1,5 @@
 /// Independent ASC ports. The isolated peer offers one scratch page
-/// for initialization and can respond to two ordered display key writes.
+/// for initialization and can respond to three ordered display key writes.
 struct VPhoneDCPSMC: Encodable {
     enum Response { case observe, zero, one }
     struct DisplayWrite: Encodable {
@@ -19,8 +19,9 @@ struct VPhoneDCPSMC: Encodable {
     private(set) var notification: UInt32?
     private(set) var gp13: DisplayWrite?
     private(set) var gp12: DisplayWrite?
+    private(set) var nextGP13: DisplayWrite?
     private enum CodingKeys: CodingKey {
-        case window, requests, statusReads, replyReads, offered, received, notification, gp13, gp12
+        case window, requests, statusReads, replyReads, offered, received, notification, gp13, gp12, nextGP13
     }
     var hasReply: Bool { inbox.first != nil }
 
@@ -77,6 +78,13 @@ struct VPhoneDCPSMC: Encodable {
         return gp12?.status != nil
     }
 
+    mutating func offerNextGP13(_ page: UnsafeRawBufferPointer, response: Response) -> Bool {
+        guard nextGP13 == nil, gp12?.status == 0, gp12?.consumed == true,
+              gp12?.notification == 0x80 else { return false }
+        nextGP13 = offerWrite(page, command: 0x6750_3133_0004_0011, expected: 0x0080_0001, response: response)
+        return nextGP13?.status != nil
+    }
+
     // Sample the page only at WFI. Match the key, tag, length and
     // payload before consuming the request. Passive probes leave it queued.
     private mutating func offerWrite(_ page: UnsafeRawBufferPointer, command: UInt64, expected: UInt32,
@@ -95,7 +103,8 @@ struct VPhoneDCPSMC: Encodable {
     mutating func receive(_ pair: VPhoneASCFIFOTrace.Pair) -> VPhoneASCMailbox.Message? {
         guard pair.offset == 0x4890, pair.first == nil, pair.second == nil,
               let reply = inbox.pop() else { return nil }
-        if gp12?.status != nil { gp12?.consumed = true }
+        if nextGP13?.status != nil { nextGP13?.consumed = true }
+        else if gp12?.status != nil { gp12?.consumed = true }
         else if gp13?.status != nil { gp13?.consumed = true }
         else { received = reply }
         return reply
@@ -106,6 +115,9 @@ struct VPhoneDCPSMC: Encodable {
               value.nonzeroBitCount == 1 else { return false }
         if notification == nil {
             notification = value
+        } else if nextGP13?.consumed == true {
+            guard nextGP13?.notification == nil, value == 0x80 else { return false }
+            nextGP13?.notification = value
         } else if gp12?.consumed == true {
             guard gp12?.notification == nil, value == 0x80 else { return false }
             gp12?.notification = value

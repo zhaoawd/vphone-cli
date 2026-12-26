@@ -32,6 +32,8 @@ enum VPhoneASCEntry {
         case dsiSetup = "dsi-setup", dsiHeld = "dsi-held", dsiWaiting = "dsi-waiting"
         case dsiPartial = "dsi-partial", dsiStop = "dsi-stop", dsiPorts = "dsi-ports"
         case gp12Zero = "gp12-zero", gp12One = "gp12-one", gp12Empty = "gp12-empty"
+        case gp12Wake = "gp12-wake", gp12Timer = "gp12-timer"
+        case nextGP13Zero = "gp13-next-zero", nextGP13One = "gp13-next-one"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -49,7 +51,7 @@ enum VPhoneASCEntry {
                                   .pipeRestore, .pipeProgram, .resetHeld, .resetClear,
                                   .m3Setup, .m3Zero, .m3Eight, .m3PMGR, .m3PTD, .gp13Zero, .gp13One, .gp13PMGR,
                                   .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts,
-                                  .gp12Zero, .gp12One, .gp12Empty]
+                                  .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -79,12 +81,24 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var nextGP13: VPhoneDCPSMC.Response? {
+            switch self {
+            case .gp12Timer: .observe
+            case .nextGP13Zero: .zero
+            case .nextGP13One: .one
+            default: nil
+            }
+        }
+        var timerDelivery: VPhoneDCPTimerDelivery.Mode? {
+            if self == .gp12Wake { return .wake }
+            return nextGP13 == nil ? nil : .event
+        }
         var gp12: VPhoneDCPSMC.Response? {
             switch self {
             case .dsiPorts: .observe
             case .gp12Zero: .zero
             case .gp12One, .gp12Empty: .one
-            default: nil
+            default: timerDelivery == nil ? nil : .zero
             }
         }
         var dsi: VPhoneDCPDSI.Mode? {

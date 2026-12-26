@@ -107,6 +107,30 @@ private func testSMCDisplayWrite(_ board: VPhoneD16Board, _ memory: VPhoneDCPSer
             try check(!trial.signal(ipa: signal, value: 1) && trial.signal(ipa: signal, value: 0x80))
             try check(!trial.signal(ipa: signal, value: 0x80) && trial.gp12?.notification == 0x80)
             try check(trial.gp13?.notification == 0x80 && trial.gp13?.status == 0 && trial.requests.count == 3)
+            var update = page
+            update.putLE(UInt32(0x0080_0001), at: 0)
+            try check(trial.send(.init(offset: 0xc800, first: command, second: 32)))
+            try page.withUnsafeBytes { try check(!trial.offerNextGP13($0, response: .zero)) }
+            try check(trial.nextGP13 == nil)
+            if next == .one {
+                try update.withUnsafeBytes { try check(!trial.offerNextGP13($0, response: .zero)) }
+                try check(trial.nextGP13 == nil)
+                continue
+            }
+            for reply: VPhoneDCPSMC.Response in [.observe, .zero, .one] {
+                var last = trial
+                try update.withUnsafeBytes { try check(last.offerNextGP13($0, response: reply) == (reply != .observe)) }
+                try check(last.nextGP13?.value == 0x0080_0001 && last.gp13?.value == 0x0080_0000)
+                try check(!last.signal(ipa: signal, value: 0x80))
+                try update.withUnsafeBytes { try check(!last.offerNextGP13($0, response: .zero)) }
+                if reply == .observe {
+                    try check(last.nextGP13?.status == nil && !last.hasReply)
+                    continue
+                }
+                try check(last.receive(pop)?.data == (reply == .zero ? 0 : 1) && last.nextGP13?.consumed == true)
+                try check(last.signal(ipa: signal, value: 0x80) && !last.signal(ipa: signal, value: 0x80))
+                try check(last.nextGP13?.notification == 0x80 && last.gp12?.notification == 0x80)
+            }
         }
     }
 }

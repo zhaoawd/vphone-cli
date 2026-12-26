@@ -892,4 +892,34 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         fi
         print "$probe consumed SMC status $code and recorded $entries DSI accesses"
     done
+    for probe in dcp-gp12-wake dcp-gp12-timer dcp-gp13-next-zero dcp-gp13-next-one; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation afkProgress.tx.reader) == 128 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+        [[ $(dcp_observation smc.gp12.status) == 0 && $(dcp_observation smc.gp12.consumed) == true ]]
+        (( $(dcp_observation timerDelivery.event) == 0x70000 && $(dcp_observation timerDelivery.wakes) > 0 ))
+        claims=$(dcp_observation timerDelivery.claims)
+        [[ $(dcp_observation timerDelivery.disables) == $claims && $(dcp_observation dsi.log) == 406 ]]
+        if [[ $probe == dcp-gp12-wake ]]; then
+            [[ $claims == 0 && $(dcp_observation timerDelivery.wakes) == 1 ]]
+            [[ $(dcp_observation stop) == wait && $(dcp_observation smc.requests) == 3 ]]
+        else
+            (( claims > 0 && claims <= 8 && $(dcp_observation smc.requests) == 4 ))
+            (( $(dcp_observation smc.requests.3.data) == 0x6750313300040011 && $(dcp_observation smc.requests.3.endpoint) == 32 ))
+            (( $(dcp_observation smc.gp13.value) == 0x00800000 && $(dcp_observation smc.nextGP13.value) == 0x00800001 ))
+            if [[ $probe == dcp-gp12-timer ]]; then
+                [[ $(dcp_observation stop) == wait && $(dcp_observation smc.nextGP13.consumed) == false ]]
+            else
+                [[ $(dcp_observation smc.nextGP13.consumed) == true && $(dcp_observation smc.nextGP13.notification) == 128 ]]
+                [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x23100006c ]]
+                if [[ $probe == dcp-gp13-next-zero ]]; then
+                    (( $(dcp_observation smc.nextGP13.status) == 0 && $(dcp_observation dsi.pending.store) == 0x4905 ))
+                else
+                    (( $(dcp_observation smc.nextGP13.status) == 1 && $(dcp_observation dsi.pending.store) == 0x2805 ))
+                fi
+            fi
+        fi
+        print "$probe recorded $claims timer claims and matching disables"
+    done
 fi

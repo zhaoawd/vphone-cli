@@ -92,7 +92,13 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     try check(fifo.access(ipa: base + 0x4100, write: nil) == 0x1101 && fifo.fifoMask == 0x1101)
     try check(fifo.log.last?.write == false && fifo.log.last?.value == 0x1101)
     try check(!fifo.receiveUnmasked)
+    try check(!fifo.canReceive(on: .timer))
     try check(fifo.access(ipa: base + 0x80C, write: 1) == 1 && fifo.receiveUnmasked)
+    var timerIRQ = fifo
+    try check(timerIRQ.access(ipa: base + 0x4100, write: 0x10) == 0x10)
+    try check(timerIRQ.canReceive(on: .timer) && !timerIRQ.canReceive(on: .nonempty))
+    try check(timerIRQ.claimInbox(ipa: base + 0x818, line: .timer, pending: false) == nil)
+    try check(timerIRQ.claimInbox(ipa: base + 0x818, line: .timer, pending: true) == 0x70000)
     var late = fifo
     try check(late.access(ipa: base + 0x4100, write: 0x50000) == 0x50000)
     try check(late.access(ipa: base + 0x4100, write: nil) == 0x51101)

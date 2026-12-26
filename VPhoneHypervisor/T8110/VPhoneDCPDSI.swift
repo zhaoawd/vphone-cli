@@ -25,7 +25,8 @@ struct VPhoneDCPDSI: Encodable {
     }
 
     mutating func enableCommand(_ gp12: VPhoneDCPSMC.DisplayWrite?, empty: Bool) {
-        guard mode == .ports, commandEmpty == nil, gp12?.consumed == true, gp12?.notification == 0x80,
+        guard mode == .ports, commandEmpty == nil, gp12?.status == 1,
+              gp12?.consumed == true, gp12?.notification == 0x80,
               [0xC0020, 0xC0024, 0xC0028, 0xC002C].allSatisfy({ values[$0] != nil }) else { return }
         commandEmpty = empty
     }

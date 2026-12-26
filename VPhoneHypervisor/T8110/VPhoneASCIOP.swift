@@ -37,6 +37,7 @@ struct VPhoneASCIOP {
     enum InboxLine: UInt32 {
         case first = 0x100A5, second = 0x100A6
         case nonempty = 0x40000, adjacent = 0x40001, smc = 0x40004
+        case timer = 0x70000
 
         var bankMask: (Int, UInt32)? {
             guard rawValue >> 16 == 1 else { return nil }
@@ -55,6 +56,7 @@ struct VPhoneASCIOP {
 
     func canReceive(on line: InboxLine) -> Bool {
         guard (values[0x80C] ?? 0) & 1 != 0, profile == .fifo else { return false }
+        if line == .timer { return true }
         if line == .smc { return fifoMask & 0x40000 == 0 && values[0x4120] == 1 }
         guard fifoMask & 0x10 == 0 else { return false }
         guard let (index, bit) = line.bankMask else { return true }

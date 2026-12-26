@@ -294,6 +294,8 @@ private func testDCPDSI(_ board: VPhoneD16Board) throws {
         }
         dsi.enableCommand(.init(value: write.value, status: 1, consumed: true), empty: empty)
         try check(dsi.access(ipa: command, write: 0x2805) == nil)
+        dsi.enableCommand(.init(value: write.value, status: 0, consumed: true, notification: 0x80), empty: empty)
+        try check(dsi.access(ipa: command, write: 0x2805) == nil)
         dsi.enableCommand(write, empty: empty)
         try check(dsi.access(ipa: status, write: nil) == nil && dsi.access(ipa: status, write: 1) == nil)
         try check(dsi.access(ipa: command, write: 0x2804) == nil && dsi.access(ipa: command, write: nil) == nil)

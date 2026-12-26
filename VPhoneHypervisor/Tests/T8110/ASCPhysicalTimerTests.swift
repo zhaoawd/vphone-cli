@@ -25,4 +25,37 @@ func testASCPhysicalTimer() throws {
     try check(!timer.write(write, value: 8, now: 0))
     try check(!timer.write(read, value: 0, now: 0) && timer.read(write, now: 0) == nil)
     try check(timer.read(VPhoneARM64SysRegister(esr: 0x6232f907)!, now: 0) == nil)
+    var delivery = VPhoneDCPTimerDelivery(.event)
+    var image = [UInt32](repeating: 0, count: 16)
+    image[13] = 0x70000
+    try image.withUnsafeBytes { bytes in
+        for object: UInt64 in [0xff8, 0x1000, 0x1011, 0x1020, .max] {
+            try check(!delivery.register(object, base: 0x1000, image: bytes))
+        }
+        try check(delivery.register(0x1010, base: 0x1000, image: bytes))
+        try check(!delivery.register(0x1010, base: 0x1000, image: bytes))
+    }
+    try check(delivery.event == 0x70000 && delivery.deadline(timer, now: 1000) == nil)
+    try check(timer.write(write, value: 3, now: 1000) && delivery.deadline(timer, now: 1000) == nil)
+    try check(timer.write(write, value: 1, now: 1000) && timer.write(tval, value: 1_200_001, now: 1000))
+    try check(delivery.deadline(timer, now: 1000) == nil && !delivery.resume(timer, now: 1001))
+    try check(timer.write(tval, value: 20, now: 1000) && delivery.deadline(timer, now: 1000) == 1020)
+    try check(!delivery.resume(timer, now: 1019) && !delivery.pending(timer, now: 1020))
+    try check(delivery.resume(timer, now: 1020) && delivery.pending(timer, now: 1020))
+    try check(delivery.claim() && !delivery.claim() && !delivery.pending(timer, now: 1021))
+    try check(timer.write(write, value: 0, now: 1022))
+    delivery.disabled()
+    try check(delivery.claims == 1 && delivery.disables == 1 && !delivery.pending(timer, now: 1022))
+    try check(timer.write(tval, value: 1, now: 1023) && timer.write(write, value: 1, now: 1023))
+    try check(!delivery.pending(timer, now: 1023) && delivery.pending(timer, now: 1024))
+    var wake = VPhoneDCPTimerDelivery(.wake)
+    try check(!wake.resume(timer, now: 1024))
+    try image.withUnsafeBytes { try check(wake.register(0x1010, base: 0x1000, image: $0)) }
+    try check(wake.deadline(timer, now: 1025) == 1025 && wake.resume(timer, now: 1025))
+    try check(!wake.pending(timer, now: 1025) && !wake.claim() && wake.deadline(timer, now: 1025) == nil)
+    for _ in 1 ..< VPhoneDCPTimerDelivery.limit {
+        try check(delivery.resume(timer, now: 1025) && delivery.claim())
+        delivery.disabled()
+    }
+    try check(!delivery.resume(timer, now: 1025) && !delivery.pending(timer, now: 1025))
 }

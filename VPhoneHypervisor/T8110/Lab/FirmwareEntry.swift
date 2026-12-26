@@ -100,6 +100,7 @@ enum VPhoneFirmwareEntry {
         let mailboxIRQ: [Bool]?
         let observedMDSCR: String?
         let physicalTimerControl: UInt64?
+        let timerDelivery: VPhoneDCPTimerDelivery?
         let counterReads: Int
         let counterTicks: UInt64?
         let counterReturnPC: String?
@@ -201,6 +202,7 @@ enum VPhoneFirmwareEntry {
         defer { timeout.cancel(); queue.sync {} }
         var permissions = VPhoneSPRR()
         var timer = VPhoneASCPhysicalTimer()
+        var delivery = peerMode?.timerDelivery.map(VPhoneDCPTimerDelivery.init)
         var counterReads = 0
         var counterLimit = false
         var counterStart: UInt64?
@@ -219,7 +221,7 @@ enum VPhoneFirmwareEntry {
         var stores: [VPhoneASCPreload.DataStore] = []
         // IOReport sends repeated notices. Each inbox entry can trigger
         // another MDSCR_EL1 read in the IOP's interrupt handler.
-        let registerLimit = peerMode?.acknowledgesIOReport == true ? 256 : 32
+        let registerLimit = delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true ? 256 : 32)
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
         var pc: UInt64 = 0
         execution: while true {
@@ -255,8 +257,11 @@ enum VPhoneFirmwareEntry {
                 try fifo?.beginAFK(link, opening: peerMode?.afkOpening ?? .reference)
             }
             let smcIRQ = smc?.hasReply == true && io?.canReceive(on: .smc) == true
-            let activeLine = smcIRQ ? VPhoneASCIOP.InboxLine.smc : inboxLine
-            let pendingIRQ = smcIRQ || fifo?.requestIRQ == true
+            let mailboxPending = smcIRQ || fifo?.requestIRQ == true
+            let timerIRQ = !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
+                io?.canReceive(on: .timer) == true
+            let activeLine = timerIRQ ? VPhoneASCIOP.InboxLine.timer : (smcIRQ ? .smc : inboxLine)
+            let pendingIRQ = mailboxPending || timerIRQ
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: pendingIRQ, line: activeLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }
@@ -314,6 +319,10 @@ enum VPhoneFirmwareEntry {
                 if !offered, let response = peerMode?.gp12, let smcPage {
                     offered = smc?.offerGP12(smcPage, response: response) == true
                 }
+                if !offered, let response = peerMode?.nextGP13, let smcPage, let delivery,
+                   delivery.claims > 0, delivery.disables == delivery.claims {
+                    offered = smc?.offerNextGP13(smcPage, response: response) == true
+                }
                 if offered {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC reply")
                     continue
@@ -324,6 +333,18 @@ enum VPhoneFirmwareEntry {
                io?.canReceive(on: .nonempty) == true, try fifo?.sendAFK(operation, in: rings) == true {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for boot display command")
                 continue
+            }
+            // Start only at an idle WFI after the gP12 reply. Recheck the
+            // counter after waiting, including in the wake-only control.
+            if translated, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !mailboxPending,
+               smc?.gp12?.notification == 0x80, smc?.gp12?.status == 0,
+               io?.canReceive(on: .timer) == true,
+               let deadline = delivery?.deadline(timer, now: mach_absolute_time()) {
+                if deadline > mach_absolute_time() { _ = mach_wait_until(deadline) }
+                if delivery?.resume(timer, now: mach_absolute_time()) == true {
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "resume DCP on physical timer expiry")
+                    continue
+                }
             }
             let smcWindow = smc?.window
             let toSMC = smcWindow.map { fault.physical_address >= $0.base && fault.physical_address - $0.base < $0.size } == true
@@ -437,6 +458,7 @@ enum VPhoneFirmwareEntry {
                     result = UInt64(value)
                 } else if !access.store, let activeLine,
                           let event = io?.claimInbox(ipa: fault.physical_address, line: activeLine, pending: pendingIRQ) {
+                    if timerIRQ, delivery?.claim() != true { break execution }
                     result = UInt64(event)
                 } else {
                     result = io?.access(ipa: fault.physical_address, write: write).map(UInt64.init)
@@ -519,7 +541,17 @@ enum VPhoneFirmwareEntry {
                 }
                 switch target {
                 case let .asc(mode, _, _) where mode.physicalTimer && translated && register.isPhysicalTimer:
+                    if delivery != nil, !timer.accessed, register.op2 == 1, value == 0,
+                       case let .asc(_, image, payload) = target {
+                        var object: UInt64 = 0
+                        try requireHV(hv_vcpu_get_reg(cpu, HV_REG_X19, &object), "read DCP timer object address")
+                        let bytes = UnsafeRawBufferPointer(start: payload, count: image.memory.count)
+                        guard delivery?.register(object, base: image.base, image: bytes) == true else {
+                            throw VPhoneT8110Error("Unknown DCP timer registration")
+                        }
+                    }
                     guard timer.write(register, value: value, now: mach_absolute_time()) else { break execution }
+                    if register.op2 == 1, timer.control == 0 { delivery?.disabled() }
                 case .asc where translated:
                     guard tuning?.write(register, value: value) == true else { break execution }
                 case let .asc(mode, _, _) where mode == .permissions || mode.extendedLock:
@@ -655,6 +687,7 @@ enum VPhoneFirmwareEntry {
                                mailboxIRQ: injectIRQ ? levels : nil,
                                observedMDSCR: observedMDSCR.map(hex),
                                physicalTimerControl: timer.accessed ? timer.control : nil,
+                               timerDelivery: delivery,
                                counterReads: counterReads,
                                counterTicks: counterStart.map { counterEnd &- $0 },
                                counterReturnPC: counterStart == nil ? nil : hex(counterReturn),
