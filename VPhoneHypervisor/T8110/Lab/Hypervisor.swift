@@ -251,7 +251,8 @@ struct VPhoneD16Diagnostic {
         let queue = DispatchQueue(label: "vphone.d16.diagnostic.timeout")
         let watchdog = DispatchSource.makeTimerSource(queue: queue)
         let frames = display?.frameCount ?? 1
-        let deadline = DispatchTime.now() + .milliseconds((submits ? 15000 : 3000) + (frames - 1) * 350)
+        let milliseconds = (submits ? 15000 : 3000) + (frames - 1) * 350
+        let deadline = DispatchTime.now() + .milliseconds(milliseconds)
         watchdog.schedule(deadline: deadline, repeating: .milliseconds(20))
         watchdog.setEventHandler { [cpu] in
             var id = cpu
@@ -260,7 +261,12 @@ struct VPhoneD16Diagnostic {
         watchdog.resume()
         defer { watchdog.cancel(); queue.sync {} }
 
-        for _ in 0 ..< (1024 + (frames - 1) * 128) where DispatchTime.now() < deadline {
+        let exitLimit = 1024 + (frames - 1) * 128
+        for exits in 0 ..< exitLimit {
+            guard DispatchTime.now() < deadline else {
+                let console = String(decoding: bus.console, as: UTF8.self)
+                throw VPhoneT8110Error("Diagnostic timeout after \(milliseconds) ms, \(exits) VM exits, console \(console)")
+            }
             let enabled = try system(HV_SYS_REG_CNTV_CTL_EL0) & 3 == 1
             let expires = try system(HV_SYS_REG_CNTV_CVAL_EL0)
             let timer = enabled && mach_absolute_time() >= expires
@@ -337,6 +343,7 @@ struct VPhoneD16Diagnostic {
             }
             try set(HV_REG_PC, pc + 4)
         }
-        throw VPhoneT8110Error("Diagnostic timed out or exceeded the VM exit budget")
+        let console = String(decoding: bus.console, as: UTF8.self)
+        throw VPhoneT8110Error("Diagnostic reached \(exitLimit) VM exits, console \(console)")
     }
 }
