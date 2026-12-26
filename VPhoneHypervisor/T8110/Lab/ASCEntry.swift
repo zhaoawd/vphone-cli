@@ -24,6 +24,8 @@ enum VPhoneASCEntry {
         case pipeSnapshot = "pipe-snapshot", pipeTables = "pipe-tables", pipeBlocks = "pipe-blocks"
         case pioBusy = "pio-busy", pioIdle = "pio-idle", pioSecond = "pio-second", pioThird = "pio-third"
         case adsZero = "ads-zero", adsExpected = "ads-expected"
+        case pipeRestore = "pipe-restore", pipeProgram = "pipe-program"
+        case resetHeld = "reset-held", resetClear = "reset-clear"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -37,7 +39,8 @@ enum VPhoneASCEntry {
                                   .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel, .panelPMGR,
                                   .pipeA0, .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle, .pipeBlank, .pipeTunables,
                                   .pipeReadback, .pipeZero, .pipeSnapshot, .pipeTables, .pipeBlocks,
-                                  .pioBusy, .pioIdle, .pioSecond, .pioThird, .adsZero, .adsExpected]
+                                  .pioBusy, .pioIdle, .pioSecond, .pioThird, .adsZero, .adsExpected,
+                                  .pipeRestore, .pipeProgram, .resetHeld, .resetClear]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -67,11 +70,20 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var programming: VPhoneDCPPipeProgram.Mode? {
+            switch self {
+            case .pipeRestore: .restore
+            case .pipeProgram: .tables
+            case .resetHeld: .held
+            case .resetClear: .clear
+            default: nil
+            }
+        }
         var adsVersion: VPhoneDCPADS.Version? {
             switch self {
             case .adsZero: .zero
             case .adsExpected: .expected
-            default: nil
+            default: programming == nil ? nil : .expected
             }
         }
         var pioDMA: VPhoneDCPPipe.PIODMA? {
@@ -184,7 +196,8 @@ enum VPhoneASCEntry {
             default: mode.tunableMode == nil ? .revisionOnly : .canvas(board, .blank)
             }
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state,
-                                             tunableMode: mode.tunableMode, pioDMA: mode.pioDMA)
+                                             tunableMode: mode.tunableMode, pioDMA: mode.pioDMA,
+                                             programming: mode.programming)
             if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
         }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil

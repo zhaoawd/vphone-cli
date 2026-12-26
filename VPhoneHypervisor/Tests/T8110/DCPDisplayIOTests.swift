@@ -218,6 +218,69 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         try testDCPTableReads(board, revision, base, other)
         try testDCPPIODMA(board, revision, base, other)
     }
+    try testDCPProgramming(board)
+}
+
+private func testDCPProgramming(_ board: VPhoneD16Board) throws {
+    var pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: .e4, state: .canvas(board, .blank),
+                                 tunableMode: .blocks, pioDMA: .idle, programming: .clear)
+    guard let other = pipe.secondary?.base else { throw TestFailure("Missing second pipe") }
+    let base = pipe.window.base
+    try check(pipe.access(ipa: other + 0x46030, write: nil) == nil)
+    try check(pipe.access(ipa: other + 0x48200, write: 42) == 42)
+    try check(pipe.access(ipa: other + 0x46044, write: 5) == 5)
+    try check(pipe.access(ipa: other + 0x46044, write: nil) == 5)
+    var saved = [(UInt64, UInt32)]()
+    for offset in stride(from: UInt64(0x46088), through: 0x46380, by: 4) {
+        if VPhoneDCPTunables.contains(offset) {
+            try check(pipe.access(ipa: other + offset, write: UInt32(offset)) == UInt32(offset))
+        }
+        if let value = pipe.access(ipa: other + offset, write: nil) { saved.append((offset, value)) }
+    }
+    try check(saved.count == 56 && saved.contains { $0.0 == 0x46094 && $0.1 == 0 })
+    let writes = pipe.tunables?.writes
+    try check(pipe.access(ipa: other + 0x46094, write: 0) == nil)
+    try check(pipe.access(ipa: base + 0x46030, write: nil) == nil)
+    try check(pipe.access(ipa: other + 0x46030, write: nil) == 0)
+    try check(pipe.access(ipa: other + 0x46044, write: 5) == nil)
+    try check(pipe.access(ipa: other + 0x46094, write: 1) == nil)
+    try check(pipe.access(ipa: other + 0x48154, write: 1) == nil)
+    for (offset, value) in saved {
+        try check(pipe.access(ipa: other + offset, write: value ^ 1) == nil)
+        try check(pipe.access(ipa: other + offset, write: value) == value)
+        try check(pipe.access(ipa: other + offset, write: value) == nil)
+    }
+    try check(pipe.program?.restored == 56 && pipe.tunables?.writes == writes)
+    try check(pipe.access(ipa: other + 0x48200, write: nil) == 42)
+    try check(pipe.access(ipa: other + 0x48204, write: nil) == nil)
+    try check(pipe.access(ipa: other + 0x48160, write: nil) == 0)
+    try check(pipe.access(ipa: other + 0x48168, write: nil) == nil)
+    try check(pipe.access(ipa: other + 0x48024, write: 0x2000_0000) == 0x2000_0000)
+    try check(pipe.access(ipa: other + 0x48024, write: nil) == 0x2000_0000)
+    try check(pipe.access(ipa: other + 0x48154, write: 2) == nil)
+    for offset: UInt64 in [0x6fffc, 0x70002, 0x7240c, 0x110ffc, 0x11460c, 0xacd08, 0x18402c] {
+        try check(pipe.access(ipa: other + offset, write: 0) == nil)
+    }
+    try check(pipe.access(ipa: base + 0x70000, write: 0) == nil)
+    try check(pipe.access(ipa: other + 0x184030, write: nil) == nil)
+    try check(pipe.access(ipa: other + 0x184030, write: 2) == nil)
+    try check(pipe.access(ipa: other + 0x184030, write: 1) == 1)
+    try check(pipe.access(ipa: other + 0x187f88, write: .max) == nil)
+    try check(pipe.access(ipa: other + 0x184030, write: nil) == 0)
+    try check(pipe.access(ipa: other + 0x187f88, write: .max) == .max)
+    let count = pipe.program!.writes
+    var tables = pipe
+    for index in count ..< 16384 {
+        let offset = UInt64((index - count) % 2307) * 4
+        try check(tables.access(ipa: other + 0x70000 + offset, write: UInt32(index)) == UInt32(index))
+    }
+    try check(tables.access(ipa: other + 0x70000, write: 0) == nil)
+    try check(tables.pending?.reason == .programFull && tables.program?.writes == 16384)
+    try check(tables.program?.runs.last?.lastValue == 16383 && tables.tunables?.writes == writes)
+    for _ in pipe.program!.runs.count ..< 128 { try check(pipe.access(ipa: other + 0x70000, write: 1) == 1) }
+    let full = pipe.program!.writes
+    try check(full > count && pipe.access(ipa: other + 0x70000, write: 2) == nil)
+    try check(pipe.pending?.reason == .programFull && pipe.program?.writes == full)
 }
 
 private func testDCPPIODMA(_ board: VPhoneD16Board, _ revision: VPhoneDCPPipe.Revision,

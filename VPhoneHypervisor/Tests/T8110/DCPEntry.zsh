@@ -733,4 +733,36 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             print "$probe continued to window 1 +0x46030 with power pending"
         fi
     done
+    for probe writes runs in dcp-pipe-restore 56 25 dcp-pipe-program 9341 68 dcp-reset-held 9341 68 dcp-reset-clear 9353 77; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation afkProgress.tx.reader) == 128 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        [[ $(dcp_observation pipe.tunables.writes) == 13727 && $(dcp_observation pipe.program.restored) == 56 ]]
+        [[ $(dcp_observation pipe.program.writes) == $writes && $(dcp_observation pipe.program.runs) == $runs ]]
+        (( $(dcp_observation pipe.log.150.offset) == 0x46030 && $(dcp_observation pipe.log.150.value) == 0 ))
+        for idx lower upper last order in 0 0x46088 0x46088 0x63a0 23570 24 0x46094 0x46094 0 23625 \
+            58 0x70000 0x72408 0x800000 23726 59 0x111000 0x114608 0xe66278 26033 \
+            60 0x111000 0x114608 0x7ffff 29492 67 0x184030 0x184030 1 32958; do
+            if (( idx >= runs )); then break; fi
+            run=pipe.program.runs.$idx
+            (( $(dcp_observation $run.start) == lower && $(dcp_observation $run.end) == upper ))
+            (( $(dcp_observation $run.lastValue) == last && $(dcp_observation $run.accessIndex) == order ))
+        done
+        case $probe in
+        dcp-pipe-restore)
+            [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x230848154 ]]
+            [[ $(dcp_observation pipe.pending.store) == 1 && $(dcp_observation pipe.program.resetRequested) == false ]] ;;
+        dcp-pipe-program)
+            [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x230984030 ]]
+            [[ $(dcp_observation pipe.program.resetRequested) == true && $(dcp_observation pipe.log) == 193 ]] ;;
+        dcp-reset-held)
+            [[ $(dcp_observation stop) == wait && $(dcp_observation pipe.log.193.value) == 1 ]] ;;
+        dcp-reset-clear)
+            [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x23134402c ]]
+            [[ $(dcp_observation pipe.log.193.value) == 0 && $(dcp_observation displayBank.pending.store) == 64 ]] ;;
+        esac
+        print "$probe restored 56 fields and recorded $writes writes after the ADS check"
+    done
 fi

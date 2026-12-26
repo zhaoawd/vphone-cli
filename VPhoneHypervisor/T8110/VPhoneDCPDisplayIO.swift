@@ -201,8 +201,8 @@ struct VPhoneDCPTunables: Encodable {
 
     // logIndex counts ordinary accesses. accessIndex includes both sets
     // of runs and prevents merging across intervening reads or writes.
-    private static func append(_ offset: UInt64, value: UInt32, logIndex: Int, accessIndex: Int,
-                               source: Source?, to runs: inout [Run]) -> Bool {
+    static func append(_ offset: UInt64, value: UInt32, logIndex: Int, accessIndex: Int,
+                       source: Source?, to runs: inout [Run]) -> Bool {
         if let last = runs.last, last.source == source, last.end + 4 == offset,
            last.accessIndex + Int((offset - last.start) / 4) == accessIndex {
             runs[runs.count - 1].end = offset
@@ -223,9 +223,9 @@ struct VPhoneDCPTunables: Encodable {
         return true
     }
 
-    mutating func recordRead(_ offset: UInt64, value: UInt32, source: Source, logIndex: Int) -> Bool {
+    mutating func recordRead(_ offset: UInt64, value: UInt32, source: Source, logIndex: Int, accessIndex: Int) -> Bool {
         guard reads < 16384, Self.append(offset, value: value, logIndex: logIndex,
-                                        accessIndex: logIndex + reads + writes, source: source, to: &readRuns) else { return false }
+                                        accessIndex: accessIndex, source: source, to: &readRuns) else { return false }
         reads += 1
         if source == .zero { zeroInputs += 1 }
         return true
@@ -242,7 +242,7 @@ struct VPhoneDCPPipe: Encodable {
         let value: UInt32
     }
     struct Pending: Encodable {
-        enum Reason: String, Encodable { case unsupported, logFull, tunablesFull, readbackFull }
+        enum Reason: String, Encodable { case unsupported, logFull, tunablesFull, readbackFull, programFull }
         let window: Int
         let offset: UInt64
         let width = 4
@@ -273,11 +273,16 @@ struct VPhoneDCPPipe: Encodable {
     let pioDMA: PIODMA?
     private(set) var pioControl: UInt32 = 0
     private(set) var tunables: VPhoneDCPTunables?
+    private(set) var program: VPhoneDCPPipeProgram?
+    var accessCount: Int { log.count + (tunables?.reads ?? 0) + (tunables?.writes ?? 0) + (program?.writes ?? 0) }
     private(set) var log = [Access]()
     private(set) var pending: Pending?
 
     init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly,
-         tunableMode: VPhoneDCPTunables.Mode? = nil, pioDMA: PIODMA? = nil) throws {
+         tunableMode: VPhoneDCPTunables.Mode? = nil, pioDMA: PIODMA? = nil,
+         programming: VPhoneDCPPipeProgram.Mode? = nil) throws {
+        guard programming == nil || pioDMA == .idle else { throw VPhoneT8110Error("Missing PIODMA for pipe programming") }
+        program = programming.map(VPhoneDCPPipeProgram.init)
         guard pioDMA == nil || tunableMode == .blocks else { throw VPhoneT8110Error("Missing pipe blocks for PIODMA") }
         self.pioDMA = pioDMA
         if let tunableMode { tunables = .init(mode: tunableMode) }
@@ -340,22 +345,34 @@ struct VPhoneDCPPipe: Encodable {
                 guard write == 0x4140_901C else { return nil }
             case (1, 0x1D4048):
                 guard write == 8 else { return nil }
+            case (1, _) where program?.started == true:
+                let index = accessCount
+                if let reason = program?.store(offset, value: write, logIndex: log.count, accessIndex: index) {
+                    pending?.reason = reason
+                    return nil
+                }
+                pending = nil
+                return write
             case (1, _) where tunables != nil && VPhoneDCPTunables.contains(offset):
                 guard tunables?.record(offset, value: write, logIndex: log.count) == true else {
                     pending?.reason = .tunablesFull
                     return nil
                 }
+                program?.captureStore(offset, value: write)
                 pending = nil
                 return write
             default: return nil
             }
             return record(.init(window: bank.index, offset: offset, write: true, value: write))
         }
-        if bank.index == 1, let value = tunables?.read(offset) {
-            return record(.init(window: 1, offset: offset, write: false, value: value))
+        if bank.index == 1, let value = program?.read(offset) ?? tunables?.read(offset) {
+            guard record(.init(window: 1, offset: offset, write: false, value: value)) != nil else { return nil }
+            program?.captureRead(offset, value: value)
+            return value
         }
         if bank.index == 1, let (value, source) = tunables?.tableRead(offset) {
-            guard tunables?.recordRead(offset, value: value, source: source, logIndex: log.count) == true else {
+            let index = accessCount
+            guard tunables?.recordRead(offset, value: value, source: source, logIndex: log.count, accessIndex: index) == true else {
                 pending?.reason = .readbackFull
                 return nil
             }
