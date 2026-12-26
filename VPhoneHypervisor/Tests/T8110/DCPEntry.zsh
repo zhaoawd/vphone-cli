@@ -130,3 +130,18 @@ result=$("$lab" dcp-exclusive "$inputs")
 [[ $(dcp_observation accessIPA) == 0x231c04110 && $(dcp_observation pendingIO.offset) == 16656 ]]
 [[ $(dcp_observation pendingIO.width) == 4 && $(dcp_observation pendingIO.store) == 1 ]]
 print "dcp-exclusive completed the observed exclusive pair and reached the ASC FIFO enable"
+
+result=$("$lab" dcp-fifo "$inputs")
+[[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation stop) == memoryRead ]]
+[[ $(dcp_observation fifoIO.0.offset) == 16656 && $(dcp_observation fifoIO.0.value) == 1 ]]
+[[ $(dcp_observation fifoIO.3.offset) == 18464 && $(dcp_observation fifoIO.3.width) == 8 ]]
+[[ $(dcp_observation fifoIO.4.offset) == 18472 && $(dcp_observation fifoIO.4.value) == 0 ]]
+hello=$(dcp_observation toAP.0.data)
+[[ $(dcp_observation firstSend.pc) == 0x20798 && $(dcp_observation firstSend.syndrome) == 0x92000046 ]]
+[[ $(dcp_observation firstSend.guestSyndrome) == 0x56000000 ]]
+[[ $(dcp_observation fifoIO.3.value) == $hello && $(dcp_observation toAP.0.endpoint) == 0 ]]
+(( hello == 0x00100000000c000c ))
+[[ $(dcp_observation exclusive.stores) == 5 && $(dcp_observation counterReads) == 90 ]]
+[[ $(dcp_observation guestSyndrome) == 0x96000007 && $(dcp_observation guestFaultPC) == 0x24c010 ]]
+[[ $(dcp_observation pc) == 0x1e5c8 && $(dcp_observation accessIPA) == 0x231940008 ]]
+print "dcp-fifo received HELLO 12..12 from the D16AP DCP image on endpoint zero"

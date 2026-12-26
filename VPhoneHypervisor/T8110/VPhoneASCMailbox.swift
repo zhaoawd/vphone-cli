@@ -1,5 +1,6 @@
-/// AP view of the ASC v4 mailbox. Keep the register transport separate
-/// from RTKit so a captured IOP exchange can also drive the same FIFOs.
+/// AP and IOP views of the same two ASC v4 FIFOs. Each producer stages
+/// a payload before the endpoint write. Each consumer pops only on the
+/// second read. No RTKit message is synthesized by this transport.
 struct VPhoneASCMailbox {
     struct Message: Codable, Equatable {
         let endpoint: UInt8
@@ -14,6 +15,30 @@ struct VPhoneASCMailbox {
         private var overflow = false
         private(set) var enabled = true
         var first: Message? { entries[head] }
+        private(set) var reading = false
+        private(set) var payload: UInt64?
+
+        mutating func read(second: Bool) throws -> UInt64 {
+            if second {
+                guard reading, let message = pop() else { throw VPhoneT8110Error("Unpaired ASC receive") }
+                reading = false
+                return UInt64(message.endpoint)
+            }
+            guard enabled, let message = first else { throw VPhoneT8110Error("Inactive or empty ASC FIFO") }
+            reading = true
+            return message.data
+        }
+
+        mutating func write(_ value: UInt64, second: Bool) throws {
+            if second {
+                guard let payload, let endpoint = UInt8(exactly: value) else { throw VPhoneT8110Error("Unpaired ASC send") }
+                try push(Message(endpoint: endpoint, data: payload))
+                self.payload = nil
+            } else {
+                guard enabled, payload == nil else { throw VPhoneT8110Error("Invalid ASC send") }
+                payload = value
+            }
+        }
 
         var status: UInt64 {
             var value = UInt64(enabled ? 1 : 0)
@@ -52,8 +77,6 @@ struct VPhoneASCMailbox {
 
     private var inbox = FIFO()
     private var outbox = FIFO()
-    private var payload: UInt64?
-    private var reading = false
     private(set) var running = false
 
     /// Candidate D16AP order. The first and third IRQs are the higher
@@ -64,10 +87,10 @@ struct VPhoneASCMailbox {
                 receive && outbox.count != 0, receive && outbox.count == 0]
     }
 
-    mutating func receive() -> Message? { inbox.pop() }
+    mutating func receive() -> Message? { inbox.reading ? nil : inbox.pop() }
 
     mutating func send(_ message: Message) throws {
-        guard running else { throw VPhoneT8110Error("ASC is not running") }
+        guard running, outbox.payload == nil else { throw VPhoneT8110Error("Inactive or busy ASC sender") }
         try outbox.push(message)
     }
 
@@ -77,16 +100,9 @@ struct VPhoneASCMailbox {
         case (0x48, 4): return running ? 1 : 2
         case (0x8110, 4): return inbox.status
         case (0x8114, 4): return outbox.status
-        case (0x8830, 8):
-            guard running, outbox.enabled, let message = outbox.first else {
-                throw VPhoneT8110Error("Empty or inactive ASC outbox")
-            }
-            reading = true
-            return message.data
-        case (0x8838, 8):
-            guard reading, let message = outbox.pop() else { throw VPhoneT8110Error("Unpaired ASC receive") }
-            reading = false
-            return UInt64(message.endpoint)
+        case (0x8830, 8), (0x8838, 8):
+            guard running else { throw VPhoneT8110Error("Inactive ASC AP") }
+            return try outbox.read(second: offset == 0x8838)
         default: throw VPhoneT8110Error("Unsupported ASC read at +0x\(String(offset, radix: 16))")
         }
     }
@@ -98,14 +114,105 @@ struct VPhoneASCMailbox {
             if value == 0 { self = Self() } else { running = true }
         case (0x8110, 4): try inbox.configure(value)
         case (0x8114, 4): try outbox.configure(value)
-        case (0x8800, 8):
-            guard running, inbox.enabled, payload == nil else { throw VPhoneT8110Error("Invalid ASC send") }
-            payload = value
-        case (0x8808, 8):
-            guard let payload, let endpoint = UInt8(exactly: value) else { throw VPhoneT8110Error("Unpaired ASC send") }
-            try inbox.push(Message(endpoint: endpoint, data: payload))
-            self.payload = nil
+        case (0x8800, 8), (0x8808, 8):
+            guard running else { throw VPhoneT8110Error("Inactive ASC AP") }
+            try inbox.write(value, second: offset == 0x8808)
         default: throw VPhoneT8110Error("Unsupported ASC write at +0x\(String(offset, radix: 16))")
         }
+    }
+
+    mutating func readIOP(_ offset: UInt64, _ size: UInt32) throws -> UInt64 {
+        guard running else { throw VPhoneT8110Error("Inactive ASC IOP") }
+        switch (offset, size) {
+        case (0x4110, 4): return inbox.status
+        case (0x4114, 4): return outbox.status
+        case (0x4810, 8), (0x4818, 8): return try inbox.read(second: offset == 0x4818)
+        default: throw VPhoneT8110Error("Unsupported IOP FIFO read")
+        }
+    }
+
+    mutating func writeIOP(_ offset: UInt64, _ size: UInt32, _ value: UInt64) throws {
+        guard running else { throw VPhoneT8110Error("Inactive ASC IOP") }
+        switch (offset, size) {
+        case (0x4110, 4): try inbox.configure(value)
+        case (0x4114, 4): try outbox.configure(value)
+        case (0x4820, 8), (0x4828, 8): try outbox.write(value, second: offset == 0x4828)
+        default: throw VPhoneT8110Error("Unsupported IOP FIFO write")
+        }
+    }
+}
+
+/// IOP MMIO and a passive AP-side snapshot. This has no RTKit peer.
+struct VPhoneASCFIFOTrace {
+    struct Access: Encodable {
+        let offset: UInt64
+        let width: UInt32
+        let store: Bool
+        let value: UInt64
+    }
+    private(set) var log = [Access]()
+    private var box = VPhoneASCMailbox()
+
+    init() throws { try box.write(0x44, 4, 0x10) }
+
+    mutating func access(_ pending: VPhoneASCIOP.Pending) -> UInt64? {
+        guard log.count < 1024 else { return nil }
+        let offset = pending.offset, width = pending.width
+        let result: UInt64
+        do {
+            if let store = pending.store {
+                try box.writeIOP(offset, width, store)
+                result = store
+            } else {
+                result = try box.readIOP(offset, width)
+            }
+        } catch { return nil }
+        log.append(.init(offset: offset, width: width, store: pending.store != nil, value: result))
+        return result
+    }
+
+    struct Pair: Encodable {
+        let offset: UInt64
+        let first, second: UInt64?
+    }
+
+    /// Stage both halves locally. A rejected second write leaves the
+    /// original FIFO and access log unchanged.
+    mutating func transfer(_ pair: Pair) -> (UInt64, UInt64)? {
+        guard (pair.first == nil) == (pair.second == nil),
+              pair.offset == (pair.first == nil ? 0x4810 : 0x4820) else { return nil }
+        var staged = self
+        guard let first = staged.access(.init(offset: pair.offset, width: 8, store: pair.first)),
+              let second = staged.access(.init(offset: pair.offset + 8, width: 8, store: pair.second)) else { return nil }
+        self = staged
+        return (first, second)
+    }
+
+    func pendingMessages() throws -> [VPhoneASCMailbox.Message] {
+        var snapshot = box
+        var messages = [VPhoneASCMailbox.Message]()
+        while snapshot.irqLevels[2] {
+            let data = try snapshot.read(0x8830, 8)
+            let endpoint = try snapshot.read(0x8838, 8)
+            messages.append(.init(endpoint: UInt8(endpoint), data: data))
+        }
+        return messages
+    }
+}
+
+struct VPhoneASCPair {
+    let first, second, base: UInt32
+    let store: Bool
+
+    /// Accept only the zero-offset 64-bit pair form with no writeback.
+    init?(word: UInt32, syndrome: UInt64) {
+        guard syndrome & ~UInt64(64) == 0x9200_0006,
+              word & 0xFFBF_8000 == 0xA900_0000 else { return nil }
+        first = word & 31
+        second = word >> 10 & 31
+        base = word >> 5 & 31
+        store = word & (1 << 22) == 0
+        guard store == (syndrome & 64 != 0), first != second, base != first, base != second,
+              first != 31, second != 31, base != 31 else { return nil }
     }
 }

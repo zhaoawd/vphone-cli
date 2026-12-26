@@ -50,7 +50,52 @@ func testD16Mailboxes(_ board: VPhoneD16Board) throws {
     try check(try lab.coprocessor(.display).pop() == .display(.init(endpoint: 55, data: 0x1234)))
 }
 
+private func testASCIOPMailbox() throws {
+    var trace = try VPhoneASCFIFOTrace()
+    try check(trace.transfer(.init(offset: 0x4820, first: 55, second: 256)) == nil)
+    try check(trace.transfer(.init(offset: 0x4810, first: nil, second: nil)) == nil)
+    try check(trace.transfer(.init(offset: 0x4820, first: nil, second: 1)) == nil)
+    try check(trace.log.isEmpty)
+    try check(trace.transfer(.init(offset: 0x4820, first: 35, second: 0x37))?.0 == 35)
+    try check(trace.log.count == 2)
+    for _ in 0 ..< 2 { try check(try trace.pendingMessages() == [.init(endpoint: 0x37, data: 35)]) }
+    var box = VPhoneASCMailbox()
+    try rejects { try box.writeIOP(0x4110, 4, 1) }
+    try box.write(0x44, 4, 0x10)
+    try box.writeIOP(0x4110, 4, 1)
+    try box.writeIOP(0x4114, 4, 1)
+    for address: UInt64 in [0x4120, 0x8110, 0x8114, 0x8808, 0x8830] {
+        try rejects { _ = try box.readIOP(address, 4) }
+        try rejects { try box.writeIOP(address, 4, 1) }
+    }
+    try rejects { _ = try box.readIOP(0x4810, 8) }
+    try rejects { try box.writeIOP(0x4828, 8, 0) }
+    try rejects { try box.writeIOP(0x4820, 4, 1) }
+    try box.write(0x8800, 8, 0xCAFE)
+    try box.writeIOP(0x4820, 8, 0xBEEF)
+    try check(try box.readIOP(0x4110, 4) == 0x20001)
+    try check(try box.read(0x8114, 4) == 0x20001)
+    try rejects { try box.writeIOP(0x4828, 8, 256) }
+    try box.write(0x8808, 8, 0x21)
+    try box.writeIOP(0x4828, 8, 0x37)
+    try check(box.irqLevels == [true, false, true, false])
+    try rejects { _ = try box.readIOP(0x4818, 8) }
+    for _ in 0 ..< 2 {
+        try check(try box.readIOP(0x4810, 8) == 0xCAFE)
+        try check(try box.read(0x8830, 8) == 0xBEEF)
+    }
+    try check(box.receive() == nil)
+    try check(try box.readIOP(0x4818, 8) == 0x21)
+    try check(try box.read(0x8838, 8) == 0x37)
+    try check(box.irqLevels == [false, true, false, true])
+    try box.writeIOP(0x4820, 8, 0x44)
+    try box.write(0x44, 4, 0)
+    try box.write(0x44, 4, 0x10)
+    try rejects { try box.writeIOP(0x4828, 8, 1) }
+}
+
 func testASC() throws {
+    try testASCIOPMailbox()
     try testRTKit()
     var asc = VPhoneASCMailbox()
     try check(try asc.read(0x48, 4) == 2)
@@ -99,6 +144,10 @@ func testASC() throws {
 }
 
 private func testRTKit() throws {
+    var dcp = VPhoneRTKit(.display)
+    try check(dcp.hello == 0x0010_0000_000C_000C)
+    try rejects { _ = try dcp.manage(0x0020_0000_000B_000B) }
+    try check(try dcp.manage(0x0020_0000_000C_000C) != nil)
     let gfx = VPhoneASC(.graphics)
     func send(_ message: UInt64, _ endpoint: UInt8 = 0) throws {
         try gfx.write(0x8800, 8, message)

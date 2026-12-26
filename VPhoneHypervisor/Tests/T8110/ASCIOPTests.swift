@@ -1,5 +1,18 @@
 func testASCIOP(_ board: VPhoneD16Board) throws {
     try testASCDisplay(board)
+    let pair: UInt32 = (0xA9 << 24) | (27 << 10) | (8 << 5) | 19
+    let write: UInt64 = 0x9200_0046
+    guard let store = VPhoneASCPair(word: pair, syndrome: write),
+          let load = VPhoneASCPair(word: pair | 1 << 22, syndrome: write - 64) else {
+        throw TestFailure("Missing paired ASC operation")
+    }
+    try check(store.store && !load.store && store.base == 8 && store.first == 19 && store.second == 27)
+    try check(VPhoneASCPair(word: pair, syndrome: write - 64) == nil)
+    for bad in [pair | (1 << 15), pair | 1 << 23, pair ^ (1 << 31), pair | 31, pair | (31 << 5),
+                (pair & ~31) | 27, (pair & ~31) | 8] {
+        try check(VPhoneASCPair(word: bad, syndrome: write) == nil)
+    }
+    try check(VPhoneASCPair(word: pair, syndrome: write | (1 << 24)) == nil)
     try rejects { _ = try VPhoneASCIOP(board.devices["disp0"]) }
     var io = try VPhoneASCIOP(board.devices["dcp"])
     let base = io.window.base
@@ -64,5 +77,12 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     try check(mailbox.access(ipa: base + 0xA94, write: nil) == 0xF3)
     try check(mailbox.access(ipa: base + 0xA14, write: nil) == 0xF3)
     try check(mailbox.access(ipa: base + 0xA90, write: nil) == 0)
+    try check(mailbox.access(ipa: base + 0x4108, write: 0x10) == nil)
+    var fifo = try VPhoneASCIOP(board.devices["dcp"], profile: .fifo)
+    try check(fifo.access(ipa: base + 0x4100, write: 0x11) == 0x11)
+    try check(fifo.access(ipa: base + 0x4100, write: 0x1100) == 0x1100)
+    try check(fifo.access(ipa: base + 0x4108, write: 0x10) == 0x10 && fifo.fifoMask == 0x1101)
+    try check(fifo.access(ipa: base + 0x4108, write: 0x1002) == nil && fifo.fifoMask == 0x1101)
+    try check(fifo.access(ipa: base + 0x4108, write: nil) == nil)
     print("Verified DCP ASC register widths, fields and address range")
 }

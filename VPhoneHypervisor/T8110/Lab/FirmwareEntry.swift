@@ -22,6 +22,10 @@ enum VPhoneFirmwareEntry {
         let pc, vectors: VPhoneGFXWalk
     }
 
+    struct MailboxSend: Encodable {
+        let pc, syndrome, guestSyndrome, guestFaultPC: String
+    }
+
     struct Observation: Encodable {
         let member: String
         let resetIPA: String
@@ -41,6 +45,11 @@ enum VPhoneFirmwareEntry {
         let io: [VPhoneASCIOP.Access]?
         let pendingIO: VPhoneASCIOP.Pending?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
+        let fifoIO: [VPhoneASCFIFOTrace.Access]?
+        let pendingPair: VPhoneASCFIFOTrace.Pair?
+        let fifoMask: UInt32?
+        let firstSend: MailboxSend?
+        let toAP: [VPhoneASCMailbox.Message]?
         let physicalTimerControl: UInt64?
         let counterReads: Int
         let counterTicks: UInt64?
@@ -71,6 +80,10 @@ enum VPhoneFirmwareEntry {
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
         var display = initialDisplay
+        var fifo: VPhoneASCFIFOTrace?
+        var pendingPair: VPhoneASCFIFOTrace.Pair?
+        var firstSend: MailboxSend?
+        if case let .asc(mode, _, _) = target, mode.fifoEnabled { fifo = try .init() }
         var pendingIO: VPhoneASCIOP.Pending?
         var cpu: hv_vcpu_t = 0
         var pointer: UnsafeMutablePointer<hv_vcpu_exit_t>?
@@ -134,6 +147,36 @@ enum VPhoneFirmwareEntry {
             } else if pc < physical || pc >= codeEnd { break }
             if let monitor, translated,
                try monitor.handle(esr: fault.syndrome, pc: pc, ipa: fault.physical_address) { continue }
+            if translated, fifo != nil, let io, case let .asc(_, image, _) = target,
+               pc.isMultiple(of: 4), pc - image.base <= UInt64(image.codeBytes - 4),
+               let pair = VPhoneASCPair(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome),
+               fault.physical_address >= io.window.base, fault.physical_address - io.window.base <= io.window.size - 16,
+               fault.physical_address.isMultiple(of: 16) {
+                func reg(_ field: UInt32) -> hv_reg_t { hv_reg_t(rawValue: HV_REG_X0.rawValue + field) }
+                func read(_ field: UInt32) throws -> UInt64 {
+                    var value: UInt64 = 0
+                    try requireHV(hv_vcpu_get_reg(cpu, reg(field), &value), "read IOP pair operand")
+                    return value
+                }
+                guard try read(pair.base) == fault.virtual_address, fault.virtual_address.isMultiple(of: 16) else { break }
+                let request = try VPhoneASCFIFOTrace.Pair(offset: fault.physical_address - io.window.base,
+                                                           first: pair.store ? read(pair.first) : nil,
+                                                           second: pair.store ? read(pair.second) : nil)
+                guard let values = fifo?.transfer(request) else {
+                    pendingPair = request
+                    break
+                }
+                if !pair.store {
+                    try requireHV(hv_vcpu_set_reg(cpu, reg(pair.first), values.0), "return IOP payload")
+                    try requireHV(hv_vcpu_set_reg(cpu, reg(pair.second), values.1), "return IOP endpoint")
+                } else if firstSend == nil {
+                    firstSend = try MailboxSend(pc: hex(pc), syndrome: hex(fault.syndrome),
+                                                guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)),
+                                                guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)))
+                }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit IOP pair")
+                continue
+            }
             if translated, display != nil, case let .asc(_, image, _) = target,
                pc.isMultiple(of: 4), image.codeBytes >= 4, pc - image.base <= UInt64(image.codeBytes - 4),
                let operation = VPhoneARM64PreIndex(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome) {
@@ -164,7 +207,11 @@ enum VPhoneFirmwareEntry {
                 }
                 let write = access.store ? UInt32(truncatingIfNeeded: raw) : nil
                 let result: UInt64?
-                if access.width == 8 {
+                if let request = io?.pending(ipa: fault.physical_address, width: access.width,
+                                             store: access.store ? raw : nil),
+                   (0x4110 ... 0x4114).contains(request.offset) || (0x4810 ... 0x4828).contains(request.offset) {
+                    result = fifo?.access(request)
+                } else if access.width == 8 {
                     result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
                 } else {
                     result = io?.access(ipa: fault.physical_address, write: write).map(UInt64.init)
@@ -219,7 +266,7 @@ enum VPhoneFirmwareEntry {
                            let operation = try VPhoneDCPExclusive.find(cpu: cpu, image: image, payload: payload,
                                                                      physical: physical, link: counterReturn) {
                             loop = try operation.inspect()
-                            if mode == .exclusive { monitor = try operation.monitor() }
+                            if mode.monitorExclusive { monitor = try operation.monitor() }
                         }
                         counterReads += 1
                         counterEnd = mach_absolute_time()
@@ -328,6 +375,8 @@ enum VPhoneFirmwareEntry {
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush, io: io?.log,
                                pendingIO: pendingIO, displayIO: display?.log,
+                               fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
+                               firstSend: firstSend, toAP: fifo?.pendingMessages(),
                                physicalTimerControl: timer.accessed ? timer.control : nil,
                                counterReads: counterReads,
                                counterTicks: counterStart.map { counterEnd &- $0 },

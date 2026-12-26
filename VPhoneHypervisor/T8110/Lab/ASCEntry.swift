@@ -7,20 +7,22 @@ import Hypervisor
 enum VPhoneASCEntry {
     enum Mode: String {
         case first = "entry", setup, permissions, lock, tables, memory
-        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1, display, exclusive
+        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1, display, exclusive, fifo
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
-                                  .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive]
+                                  .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive, .fifo]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
-            case .aon0, .display, .exclusive: 0
+            case .aon0, .display, .exclusive, .fifo: 0
             case .aon1: 1
             default: nil
             }
         }
         var mailboxControl: Bool { self == .mailbox || initialAON != nil }
+        var fifoEnabled: Bool { self == .fifo }
+        var monitorExclusive: Bool { self == .exclusive || fifoEnabled }
         var physicalTimer: Bool { self == .timer || self == .ipi || mailboxControl }
         var ascControl: Bool { self == .control || physicalTimer }
         var alignData: Bool { self == .aligned || ascControl }
@@ -32,9 +34,10 @@ enum VPhoneASCEntry {
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil) throws -> VPhoneFirmwareEntry.Observation {
         let base: UInt64 = mode.linkedBase ? image.base : 0x8_0000_0000
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
-        let profile: VPhoneASCIOP.Profile = mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control)
+        let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
+            (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile) : nil
-        let display = try mode == .display || mode == .exclusive ?
+        let display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"]) : nil
         let size = pages.mappedBytes
         let data = pages.writable

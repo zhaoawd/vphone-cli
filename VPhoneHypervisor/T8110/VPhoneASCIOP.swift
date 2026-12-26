@@ -24,12 +24,13 @@ struct VPhoneASCIOP {
     }
 
     let window: VPhoneD16Device.Window
-    enum Profile { case control, ipi, mailbox }
+    enum Profile { case control, ipi, mailbox, fifo }
     private let profile: Profile
     private(set) var log: [Access] = []
     private var values: [UInt64: UInt32] = [:]
     private(set) var masks = [UInt32](repeating: 0, count: 6)
     private(set) var ipi: UInt32 = 0
+    private(set) var fifoMask: UInt32 = 0
 
     init(_ device: VPhoneD16Device?, profile: Profile = .control) throws {
         guard let device, device.compatible == "iop,ascwrap-v4",
@@ -54,7 +55,7 @@ struct VPhoneASCIOP {
         case 0xA00 ..< 0xA18, 0xA80 ..< 0xA98:
             let index = Int((offset & 0x7F) / 4)
             guard let write else {
-                guard profile == .mailbox else { return nil }
+                guard profile == .mailbox || profile == .fifo else { return nil }
                 log.append(.init(offset: offset, write: false, value: masks[index]))
                 return masks[index]
             }
@@ -70,6 +71,13 @@ struct VPhoneASCIOP {
         case 0x4100 where profile == .mailbox:
             // Observed mask only. No interrupt is inferred from these bits.
             mask = 0x1111
+        case 0x4100, 0x4108:
+            // Candidate IOP mask set/clear pair. Retain the original
+            // mailbox profile as a separate startup observation.
+            guard profile == .fifo, let write, write & ~0x1111 == 0 else { return nil }
+            if offset == 0x4100 { fifoMask |= write } else { fifoMask &= ~write }
+            log.append(.init(offset: offset, write: true, value: write))
+            return write
         case 0x1010, 0x1018:
             guard let write, write & ~3 == 0 else { return nil }
             if offset == 0x1010 { ipi |= write } else { ipi &= ~write }

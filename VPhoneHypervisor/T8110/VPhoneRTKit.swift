@@ -33,7 +33,10 @@ struct VPhoneRTKit {
     private(set) var started = Set<UInt8>()
     var ready: Bool { phase == .online && iopPower == 0x20 && apPower == 0x20 }
     var canNotify: Bool { role == .graphics && ready && initialized && started.contains(0x20) }
-    var hello: UInt64 { 1 << 52 | 12 << 16 | 11 }
+    // D16AP 24A437 DCP advertised only 12 on the IOP FIFO. GFX and
+    // ANS retain the reference range until measured independently.
+    private var minimumVersion: UInt16 { role == .display ? 12 : 11 }
+    var hello: UInt64 { 1 << 52 | 12 << 16 | UInt64(minimumVersion) }
 
     init(_ role: Role) { self.role = role }
 
@@ -54,7 +57,7 @@ struct VPhoneRTKit {
         switch type {
         case 2: // HELLO_REPLY
             let choice = UInt16(truncatingIfNeeded: body)
-            guard phase == .hello, (11 ... 12).contains(choice), body >> 16 == choice else { throw unsupported }
+            guard phase == .hello, (minimumVersion ... 12).contains(choice), body >> 16 == choice else { throw unsupported }
             version = choice
             phase = .map(0)
             return map(0)
