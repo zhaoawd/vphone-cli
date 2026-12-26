@@ -26,6 +26,13 @@ extension T8110Lab {
         let pixels: Data
     }
 
+    struct BootPlanes {
+        let afk: VPhoneDCPAFK
+        let progress: VPhoneDCPAFK.Progress
+        let planes: [VPhoneDCPPlane]
+        let displayIRQ: VPhoneDCPDisplayIRQ?
+    }
+
     // The diagnostic guest has released its VM by this point. Reuse its
     // RAM in a separate DCP VM. A redraw replays immutable render inputs
     // at the layer requests, without publishing another guest completion.
@@ -55,28 +62,9 @@ extension T8110Lab {
             (displayIRQ ? .displayNew : (pair ? .secondNew : .swapStatus))
         let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode,
                                                  board: memory.bus.board, directory: directory, bootFrames: frames, redraw: replay)
-        guard observation.stop == "wait", observation.changedTextPages == 0, observation.logPaddingChanged == false,
-              observation.toAP?.isEmpty == true, observation.pendingForIOP == 0,
-              let afk = observation.afk, afk.phase == .endReply, afk.endResult == 0, afk.layerResult == 0,
-              afk.layer == frames.last?.layer, afk.previousSwap?.layer == (pair ? frames[0].layer : nil),
-              let progress = observation.afkProgress, progress.tx.reader == progress.tx.writer,
-              progress.rx.reader == progress.rx.writer, let pipe = observation.pipe, let first = pipe.plane,
-              (pipe.secondPlane != nil) == displayIRQ, (pipe.displayIRQ != nil) == displayIRQ,
-              !displayIRQ || (pipe.secondTables?.complete == true && pipe.displayIRQ?.input == .bit10 &&
-                              observation.dsi?.panel?.swapCommand == .sent && observation.performance?.returnNotification != nil) else {
-            throw VPhoneT8110Error("Incomplete DCP frame submission at \(observation.pc) (\(observation.stop))")
-        }
-        // Compare each observed pair against its own frame in submission
-        // order. The no-IRQ control only has the first pair of addresses.
-        let planes = [first, pipe.secondPlane].compactMap { $0 } + pipe.updates.compactMap(\.plane)
-        if let cycle {
-            guard let last = planes.last, planes.count == images.count, afk.priorCount + 1 == images.count,
-                  pipe.updates.count == images.count - 2,
-                  pipe.updates.allSatisfy({ $0.irq.commandReady && $0.tables?.complete == true }),
-                  observation.performance?.priorCount == images.count - 1 else {
-                throw VPhoneT8110Error("Incomplete DCP plane sequence")
-            }
-            try cycle.finish(last)
+        let result = try bootPlanes(observation, frames, displayIRQ: displayIRQ, cycle: cycle)
+        let planes = result.planes
+        if cycle != nil {
             for (i, image) in images.enumerated() {
                 guard planes[i].firstAddress == memory.buffers[image.buffer].displayAddress,
                       planes[i].secondAddress == planes[i].firstAddress else {
@@ -95,11 +83,42 @@ extension T8110Lab {
             }
         }
         let selected = planes.count - 1
-        return BootDisplay(afk: afk, progress: progress, plane: planes[selected], previousPlane: displayIRQ ? planes[selected - 1] : nil,
-                           displayIRQ: pipe.displayIRQ, checkedBytes: images[selected].pixels.count,
+        return BootDisplay(afk: result.afk, progress: result.progress, plane: planes[selected],
+                           previousPlane: displayIRQ ? planes[selected - 1] : nil,
+                           displayIRQ: result.displayIRQ, checkedBytes: images[selected].pixels.count,
                            submittedBuffers: images.map(\.buffer), programmedBuffer: images[selected].buffer,
                            submittedBytes: images.map { $0.pixels.count }, replayedPlanes: cycle == nil ? nil : planes,
                            replayedBytes: cycle.map { $0.checked * images[selected].pixels.count })
+    }
+
+    static func bootPlanes(_ observation: VPhoneFirmwareEntry.Observation, _ frames: [VPhoneDCPBootFrame],
+                           displayIRQ: Bool, cycle: VPhoneDCPBootCycle?) throws -> BootPlanes {
+        let pair = frames.count == 2
+        guard observation.stop == "wait", observation.changedTextPages == 0, observation.logPaddingChanged == false,
+              observation.toAP?.isEmpty == true, observation.pendingForIOP == 0,
+              let afk = observation.afk, afk.phase == .endReply, afk.endResult == 0, afk.layerResult == 0,
+              afk.layer == frames.last?.layer, afk.previousSwap?.layer == (pair ? frames[0].layer : nil),
+              let progress = observation.afkProgress, progress.tx.reader == progress.tx.writer,
+              progress.rx.reader == progress.rx.writer, let pipe = observation.pipe, let first = pipe.plane,
+              (pipe.secondPlane != nil) == displayIRQ, (pipe.displayIRQ != nil) == displayIRQ,
+              !displayIRQ || (pipe.secondTables?.complete == true && pipe.displayIRQ?.input == .bit10 &&
+                              observation.dsi?.panel?.swapCommand == .sent && observation.performance?.returnNotification != nil) else {
+            throw VPhoneT8110Error("Incomplete DCP frame submission at \(observation.pc) (\(observation.stop))")
+        }
+        // Compare each observed pair against its own frame in submission
+        // order. The no-IRQ control only has the first pair of addresses.
+        let planes = [first, pipe.secondPlane].compactMap { $0 } + pipe.updates.compactMap(\.plane)
+        if let cycle {
+            let count = VPhoneDCPAFK.swapLimit
+            guard let last = planes.last, planes.count == count, afk.priorCount + 1 == count,
+                  pipe.updates.count == count - 2,
+                  pipe.updates.allSatisfy({ $0.irq.commandReady && $0.tables?.complete == true }),
+                  observation.performance?.priorCount == count - 1 else {
+                throw VPhoneT8110Error("Incomplete DCP plane sequence")
+            }
+            try cycle.finish(last)
+        }
+        return BootPlanes(afk: afk, progress: progress, planes: planes, displayIRQ: pipe.displayIRQ)
     }
 
     struct ReferenceReport: Encodable {

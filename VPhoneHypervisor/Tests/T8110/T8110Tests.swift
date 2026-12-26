@@ -57,6 +57,7 @@ struct T8110Tests {
         try testG14Submission(board)
         try testG14VDM(board)
         try testG14Loop(board)
+        try testDCPLiveLink()
         try testG14Graphics(board)
         let archives = Array(arguments.dropFirst())
         if !archives.isEmpty {

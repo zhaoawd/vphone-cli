@@ -138,6 +138,7 @@ enum VPhoneFirmwareEntry {
                         smcPage: UnsafeRawBufferPointer? = nil,
                         traceEntry: UInt64? = nil,
                         prepareLayer: ((VPhoneDCPAFK, VPhoneDCPPlane?) throws -> VPhoneDCPBootLayer)? = nil,
+                        didSwap: VPhoneASCEntry.SwapObserver? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
         var gfx = initialGFX
@@ -197,7 +198,9 @@ enum VPhoneFirmwareEntry {
         }
         let queue = DispatchQueue(label: "vphone.firmware.entry")
         let timeout = DispatchSource.makeTimerSource(queue: queue)
-        let milliseconds = peerMode?.collectsLogs == true ? 1000 : 200
+        // Only the synchronous display experiment waits for another
+        // process to run the AP and render between firmware invocations.
+        let milliseconds = didSwap == nil ? (peerMode?.collectsLogs == true ? 1000 : 200) : 15000
         timeout.schedule(deadline: .now() + .milliseconds(milliseconds), repeating: .milliseconds(10))
         timeout.setEventHandler { [cpu] in
             var id = cpu
@@ -212,6 +215,7 @@ enum VPhoneFirmwareEntry {
         let displayInput = peerMode?.displayInput
         let displayStep = peerMode?.displayStep
         let swaps = peerMode?.swapCount ?? 1
+        var observedSwaps = 0
         var displayUnmasked = false
         var counterReads = 0
         var counterLimit = false
@@ -350,6 +354,18 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC reply")
                     continue
                 }
+            }
+            // At the first idle exit following each SWAP_END, inspect
+            // the programmed addresses before delivering another IRQ.
+            if translated, let didSwap, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
+               let afk = fifo?.afk, afk.phase == .endReply, afk.priorCount == observedSwaps {
+                let plane = display?.pipe?.updates.last?.plane ?? display?.pipe?.secondPlane ?? display?.pipe?.plane
+                guard let plane, display?.performance?.priorCount == observedSwaps,
+                      display?.performance?.returnNotification != nil else {
+                    throw VPhoneT8110Error("Incomplete idle display swap")
+                }
+                try didSwap(afk, plane)
+                observedSwaps += 1
             }
             if translated, let displayInput, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                let afk = fifo?.afk, afk.phase == .endReply, afk.sequence == 8, afk.endResult == 0,

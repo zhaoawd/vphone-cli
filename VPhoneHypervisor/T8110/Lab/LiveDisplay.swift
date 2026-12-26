@@ -1,0 +1,107 @@
+import Foundation
+
+/// The AP and DCP both map their private RAM at 0x800000000. Use a
+/// second process and a socket pair so neither guest can address the
+/// other's RAM. The D589 callback waits for the matching plane readback.
+final class VPhoneDCPLiveDisplay {
+    struct Report: Encodable {
+        let firstFrame: Int
+        var checkedBytes = 0
+        var replies = [VPhoneDCPLiveLink.Reply]()
+    }
+
+    private let process = Process()
+    private let link: VPhoneDCPLiveLink
+    private let stopped = DispatchSemaphore(value: 0)
+    private(set) var report: Report
+
+    init(_ directory: URL, firstFrame: Int) throws {
+        guard let executable = Bundle.main.executableURL, firstFrame >= 1 else {
+            throw VPhoneT8110Error("Missing DCP process or AP frame")
+        }
+        report = Report(firstFrame: firstFrame)
+        let (local, remote) = try VPhoneDCPLiveLink.pair()
+        link = local
+        defer { try? remote.close() }
+        process.executableURL = executable
+        process.arguments = ["dcp-live-worker", directory.path, String((firstFrame - 1) % 2)]
+        process.standardInput = remote
+        process.standardOutput = FileHandle.nullDevice
+        process.terminationHandler = { [stopped] _ in stopped.signal() }
+        try process.run()
+    }
+
+    func stop() {
+        try? link.close()
+        if process.isRunning {
+            process.terminate()
+            process.waitUntilExit()
+        }
+    }
+
+    func present(frame: Int, surface: VPhoneFrameSurface, pixels: Data) throws {
+        let index = report.replies.count
+        guard frame == report.firstFrame + index, index < VPhoneDCPAFK.swapLimit else {
+            throw VPhoneT8110Error("Unexpected live AP frame")
+        }
+        let id = index + 1
+        try link.sendFrame(id, surface, pixels)
+        let reply = try link.receiveReply(id, surface, pixels)
+        if id == VPhoneDCPAFK.swapLimit {
+            // Accept the last callback only after the firmware run has
+            // also verified the final WFI, ring positions and code pages.
+            guard stopped.wait(timeout: .now() + .seconds(5)) == .success,
+                  process.terminationReason == .exit, process.terminationStatus == 0 else {
+                throw VPhoneT8110Error("DCP process did not complete the live series")
+            }
+        }
+        report.replies.append(reply)
+        report.checkedBytes += pixels.count
+    }
+
+    static func serve(_ directory: URL, first: Int) throws {
+        let link = try VPhoneDCPLiveLink(.standardInput)
+        guard first == 0 || first == 1 else { throw VPhoneT8110Error("Invalid first display buffer") }
+        let board = try VPhoneD16Board(directory: directory)
+        let timing = try T8110Lab.bootTiming(directory, board)
+        let trace = try VPhoneFrameTrace.diagnostic(board, timing: timing)
+        let memory = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: true, doubleBuffered: true)
+        try memory.configureDisplay()
+        let uat = VPhoneDMA(memory.ram, .uat(contexts: trace.contexts, context: trace.context))
+        let frames = try VPhoneDCPBootFrame.bind(memory, buffers: [first, 1 - first].map { index in
+            let target = memory.buffers[index].target
+            return (index, try uat.mapping(at: target.address, count: target.byteCount()).ranges)
+        })
+        let cycle = try VPhoneDCPBootCycle(memory, frames: frames, first: first)
+        var pending: VPhoneDCPBootFrame?
+        var complete = 0
+        let supply: VPhoneASCEntry.Redraw = { index, previous in
+            guard pending == nil, index == complete else { throw VPhoneT8110Error("Overlapping live DCP layers") }
+            let slot = index % 2
+            let frame = try cycle.submit(index, buffer: (first + index) % 2, pages: frames[slot].pages, previous: previous) {
+                try link.receiveFrame(index + 1, frames[slot].layer.surface)
+            }
+            pending = frame
+            return frame
+        }
+        let reply: VPhoneASCEntry.SwapObserver = { afk, plane in
+            guard let frame = pending, afk.timing == timing, afk.powerResult == 0, afk.modeResult == 0,
+                  afk.layer == frame.layer, afk.layerResult == 0, let status = afk.endResult, status == 0,
+                  let id = afk.swapID, id == complete + 1, afk.priorCount == complete,
+                  let address = plane.firstAddress, let second = plane.secondAddress else {
+                throw VPhoneT8110Error("Unexpected live SWAP_END reply")
+            }
+            let pixels = try frame.read(plane)
+            try link.sendReply(.init(id: Int(id), sequence: Int(afk.sequence), writes: plane.writes,
+                                     first: address, second: second, endResult: status), pixels)
+            complete += 1
+            pending = nil
+        }
+        let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: .displayCycle, board: board,
+                                                  directory: directory, bootFrames: frames, redraw: supply, didSwap: reply)
+        _ = try T8110Lab.bootPlanes(observation, frames, displayIRQ: true, cycle: cycle)
+        guard pending == nil, complete == VPhoneDCPAFK.swapLimit else {
+            throw VPhoneT8110Error("Incomplete synchronous DCP replies")
+        }
+    }
+}

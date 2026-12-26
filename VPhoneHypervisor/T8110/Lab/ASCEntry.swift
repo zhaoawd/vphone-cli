@@ -398,11 +398,13 @@ enum VPhoneASCEntry {
     }
 
     typealias Redraw = (Int, VPhoneDCPPlane?) throws -> VPhoneDCPBootFrame
+    typealias SwapObserver = (VPhoneDCPAFK, VPhoneDCPPlane) throws -> Void
 
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil,
                     traceEntry: UInt64? = nil, directory: URL? = nil,
-                    bootFrames: [VPhoneDCPBootFrame] = [], redraw: Redraw? = nil) throws -> VPhoneFirmwareEntry.Observation {
-        guard (redraw != nil) == (mode == .displayCycle && !bootFrames.isEmpty),
+                    bootFrames: [VPhoneDCPBootFrame] = [], redraw: Redraw? = nil,
+                    didSwap: SwapObserver? = nil) throws -> VPhoneFirmwareEntry.Observation {
+        guard didSwap == nil || redraw != nil, (redraw != nil) == (mode == .displayCycle && !bootFrames.isEmpty),
               bootFrames.isEmpty || (mode == .swapStatus && bootFrames.count == 1) ||
               ((mode == .secondNew || mode == .displayNew || mode == .displayCycle) && bootFrames.count == 2 &&
                bootFrames[0].ram === bootFrames[1].ram) else {
@@ -584,7 +586,7 @@ enum VPhoneASCEntry {
                                                gfx: mode.gfxSetup ? tables.map(VPhoneGFXEntry.init) : nil,
                                                io: io, smc: smc, display: display, service: service, syslog: log,
                                                channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry,
-                                               prepareLayer: prepareLayer) {
+                                               prepareLayer: prepareLayer, didSwap: didSwap) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {

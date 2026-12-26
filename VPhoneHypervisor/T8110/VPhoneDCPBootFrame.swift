@@ -171,19 +171,22 @@ final class VPhoneDCPBootCycle {
         }
     }
 
-    func submit(_ index: Int, buffer: Int, pages: [Range<UInt64>], expected: Data, previous: VPhoneDCPPlane?,
+    func submit(_ index: Int, buffer: Int, pages: [Range<UInt64>], expected: Data? = nil, previous: VPhoneDCPPlane?,
                 render: () throws -> Data) throws -> VPhoneDCPBootFrame {
         let slot = submitted % 2
         guard !rendering, index == submitted, submitted < VPhoneDCPAFK.swapLimit, buffer == (first + slot) % 2,
-              frames[slot].pages == pages, expected.count == (try frames[slot].layer.surface.byteCount()) else {
+              frames[slot].pages == pages else {
             throw VPhoneT8110Error("Invalid boot frame order or extent")
+        }
+        if let expected, expected.count != (try frames[slot].layer.surface.byteCount()) {
+            throw VPhoneT8110Error("Invalid captured frame extent")
         }
         try verify(previous)
         try frames[slot].validate()
         rendering = true
         defer { rendering = false }
         let bytes = try render()
-        guard bytes == expected else { throw VPhoneT8110Error("Boot render differs from captured frame \(index + 1)") }
+        if let expected, bytes != expected { throw VPhoneT8110Error("Boot render differs from captured frame \(index + 1)") }
         try frames[1 - slot].validate()
         let frame = try frames[slot].redraw(bytes, in: memory, buffer: buffer)
         try frames[1 - slot].validate()

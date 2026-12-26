@@ -84,6 +84,17 @@ func testTargetDCP(_ board: VPhoneD16Board) throws {
     try rejects { _ = try dcp.begin() }
     try rejects { try dcp.complete(first) { _, _ in throw VPhoneT8110Error("Simulated presentation failure") } }
     try rejects { _ = try dcp.ap.receive() }
+    let (link, remote) = try VPhoneDCPLiveLink.pair()
+    let peer = try VPhoneDCPLiveLink(remote)
+    let before = try memory.ram.copy(at: dcp.shared + 0x40000, count: 1763)
+    try peer.sendReply(.init(id: 1, sequence: 8, writes: 35, first: trace.displayAddress,
+                             second: trace.displayAddress, endResult: 1), Data([0]))
+    try rejects {
+        try dcp.complete(first) { layout, bytes in _ = try link.receiveReply(1, layout, bytes) }
+    }
+    try check(try memory.ram.copy(at: dcp.shared + 0x40000, count: 1763) == before)
+    try check(dcp.endpoint.hasQueuedSwap)
+    try rejects { _ = try dcp.ap.receive() }
     var frames = 0
     try dcp.complete(first) { layout, bytes in
         try check(layout.address == trace.displayAddress && layout.width == board.width && layout.height == board.height)

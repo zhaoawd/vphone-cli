@@ -32,13 +32,18 @@ extension T8110Lab {
         let guest: VPhoneD16Diagnostic.Result
         let bootTiming: VPhoneDCPAFK.Timing?
         let bootDisplay: BootDisplay?
+        let liveDisplay: VPhoneDCPLiveDisplay.Report?
     }
 
     /// Include DMA and display verification in the interval between swaps.
     /// Exclude the first draw and frames with extra scalar comparisons.
     static func runLoop(_ loop: VPhoneG14Loop, metal: Bool, boot: URL?, displayIRQ: Bool,
-                        displayCycle: Bool) throws -> SequenceReport {
+                        displayCycle: Bool, displayLive: Bool = false) throws -> SequenceReport {
         guard (boot == nil) == (loop.timing == nil) else { throw VPhoneT8110Error("Missing boot timing or firmware") }
+        guard !displayLive || (boot != nil && !displayCycle && loop.count >= VPhoneDCPAFK.swapLimit &&
+                               loop.memory.buffers.count == 2) else { throw VPhoneT8110Error("Invalid live DCP sequence") }
+        var live: VPhoneDCPLiveDisplay?
+        defer { live?.stop() }
         let memory = loop.memory
         let layout = memory.trace.target
         let renderer = try metal ? VPhoneAGXRenderer() : nil
@@ -124,6 +129,10 @@ extension T8110Lab {
                 guard row != previous, presented < 64 || rows[presented % 64] == row else {
                     throw VPhoneT8110Error("Stale or unexpected pixels at frame \(presented + 1)")
                 }
+                if displayLive, let boot, loop.count - presented <= VPhoneDCPAFK.swapLimit {
+                    if live == nil { live = try VPhoneDCPLiveDisplay(boot, firstFrame: presented + 1) }
+                    try live?.present(frame: presented + 1, surface: shape, pixels: bytes)
+                }
                 if presented < 64 { rows.append(row) }
                 previous = row
                 visits[buffer] += 1
@@ -154,12 +163,18 @@ extension T8110Lab {
         // Only the last image from each buffer can still be resident.
         // Check those before installing the separate DCP DART tables.
         var displayReport: BootDisplay?
-        if let boot {
+        if boot != nil {
             for frame in finalFrames.suffix(memory.buffers.count) {
                 guard try memory.scanout(expected: frame.pages, buffer: frame.buffer) == frame.pixels else {
                     throw VPhoneT8110Error("Changed final display frame")
                 }
             }
+        }
+        if displayLive {
+            guard live?.report.replies.count == VPhoneDCPAFK.swapLimit else {
+                throw VPhoneT8110Error("Missing live DCP replies")
+            }
+        } else if let boot {
             var redraw: ((Int) throws -> Data)?
             if displayCycle {
                 guard replayInputs.count == retained else { throw VPhoneT8110Error("Missing DCP replay inputs") }
@@ -181,6 +196,7 @@ extension T8110Lab {
                               textureHits: textureHits, textureUploads: uploads,
                               privateDraws: privateDraws, privateAllocations: privateAllocations, privateReuses: privateReuses,
                               warmFrameMilliseconds: Times(warm), gpuMilliseconds: Times(gpu),
-                              elapsedSeconds: elapsed, guest: result, bootTiming: loop.timing, bootDisplay: displayReport)
+                              elapsedSeconds: elapsed, guest: result, bootTiming: loop.timing, bootDisplay: displayReport,
+                              liveDisplay: live?.report)
     }
 }
