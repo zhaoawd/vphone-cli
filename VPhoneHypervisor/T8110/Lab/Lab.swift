@@ -18,10 +18,11 @@ struct T8110Lab {
             let counts = ["inspect": 3, "verify": 3, "smoke": 3, "rtkit": 3, "sample": 4, "shader-sample": 5,
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
-                          "display": 4, "present": 5]
+                          "display": 4, "present": 5, "gfx-images": 3, "gfx-entry": 3, "gfx-setup": 3]
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|smoke|rtkit <firmware directory>
+                       vphone-t8110-lab gfx-images|gfx-entry|gfx-setup <firmware directory>
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>
@@ -85,6 +86,9 @@ struct T8110Lab {
                 try save(trace, path: arguments[arguments.count - 1])
             case "verify": try report(VPhoneD16Firmware.inventory(directory))
             case "boot-plan": try report(VPhoneD16BootPlan(directory: directory))
+            case "gfx-images": try report(VPhoneGFXFirmware.load(directory))
+            case "gfx-entry", "gfx-setup":
+                try report(VPhoneGFXFirmware.load(directory).map { try VPhoneGFXEntry.run($0, setup: arguments[1] == "gfx-setup") })
             case "stage":
                 let staging = try VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory))
                 try report(VPhoneD16Diagnostic.run(board, staging: staging))

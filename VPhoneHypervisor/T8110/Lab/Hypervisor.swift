@@ -1,7 +1,7 @@
 import Foundation
 import Hypervisor
 
-private func requireHV(_ status: hv_return_t, _ operation: String) throws {
+func requireHV(_ status: hv_return_t, _ operation: String) throws {
     guard status == HV_SUCCESS else {
         throw VPhoneT8110Error("\(operation) failed (0x\(String(UInt32(bitPattern: status), radix: 16)))")
     }

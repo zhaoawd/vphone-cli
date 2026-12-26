@@ -54,13 +54,7 @@ struct VPhoneD16BootImage: Encodable {
                                      memoryBytes: Int(part.vmsize), protection: part.initprot))
                 next += part.vmsize
             case UInt32(LC_UNIXTHREAD):
-                let stateSize = MemoryLayout<arm_thread_state64_t>.size
-                guard pc == nil, length == 16 + stateSize,
-                      raw.loadUnaligned(fromByteOffset: cursor + 8, as: UInt32.self) == ARM_THREAD_STATE64,
-                      raw.loadUnaligned(fromByteOffset: cursor + 12, as: UInt32.self) == stateSize / 4
-                else { throw failure }
-                // The serialized state places PC after x0...x28, FP, LR and SP.
-                pc = raw.loadUnaligned(fromByteOffset: cursor + 16 + 32 * 8, as: UInt64.self)
+                pc = try VPhoneD16Firmware.threadPC(raw, offset: cursor, length: length, previous: pc)
             default: break
             }
         }

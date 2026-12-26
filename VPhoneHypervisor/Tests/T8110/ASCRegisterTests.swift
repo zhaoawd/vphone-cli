@@ -1,0 +1,27 @@
+func testASCRegisters() throws {
+    guard let control = VPhoneASCSysRegister(esr: 0x6231BC82) else { throw TestFailure("Missing SPRR register") }
+    try check(control.name == "S3_6_C15_C1_0" && control.gpr == 4 && !control.read)
+    try check(VPhoneASCSysRegister(esr: 0x96000021) == nil)
+    var sprr = VPhoneASCPermissions()
+    let el1 = VPhoneASCSysRegister(esr: 0x6231BC82 | (6 << 17))!
+    let el0 = VPhoneASCSysRegister(esr: 0x6231BC82 | (5 << 17))!
+    try rejects { try sprr.write(el1, value: 1) }
+    try sprr.write(control, value: 1)
+    try sprr.write(el0, value: 0)
+    try sprr.write(el1, value: 0xFEDC_BA98_7654_3210)
+    try check(sprr.el1 == 0xFEDC_BA98_7654_3210)
+    let codes = ["---", "r-x", "r--", "rw-", "---", "r-x", "r--", "---",
+                 "---", "--x", "r--", "rw-", "---", "r-x", "r--", "rw-"]
+    for idx in 0 ..< 16 {
+        let pte = (UInt64(idx & 3) << 53) | (UInt64(idx >> 2) << 6) | 3
+        try check(try sprr.permission(pte: pte, guarded: false) == codes[idx])
+        try check(try sprr.permission(pte: pte, guarded: true) == codes[idx >> 2])
+    }
+    try rejects { _ = try sprr.permission(pte: 0, guarded: false) }
+    try sprr.write(control, value: 0x33)
+    try rejects { try sprr.write(control, value: 0) }
+    try rejects { try sprr.write(el1, value: 0) }
+    try rejects { try sprr.write(el0, value: 1) }
+    try rejects { try sprr.write(VPhoneASCSysRegister(esr: 0x6231BC83)!, value: 1) }
+    try check(sprr.el1 == 0xFEDC_BA98_7654_3210 && sprr.el0 == 0 && sprr.config == 0x33)
+}

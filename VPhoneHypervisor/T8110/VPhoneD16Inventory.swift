@@ -88,6 +88,16 @@ extension VPhoneD16Firmware {
         return entries
     }
 
+    static func threadPC(_ raw: UnsafeRawBufferPointer, offset: Int, length: Int, previous: UInt64?) throws -> UInt64 {
+        let stateSize = MemoryLayout<arm_thread_state64_t>.size
+        guard previous == nil, length == 16 + stateSize, offset >= 0, offset <= raw.count - length,
+              raw.loadUnaligned(fromByteOffset: offset + 8, as: UInt32.self) == ARM_THREAD_STATE64,
+              raw.loadUnaligned(fromByteOffset: offset + 12, as: UInt32.self) == stateSize / 4
+        else { throw VPhoneT8110Error("Invalid ARM64 thread state") }
+        // The serialized state places PC after x0...x28, FP, LR and SP.
+        return raw.loadUnaligned(fromByteOffset: offset + 16 + 32 * 8, as: UInt64.self)
+    }
+
     static func loadCommands(_ raw: UnsafeRawBufferPointer, _ visit: (load_command, Int, Int) throws -> Void) throws {
         let failure = VPhoneT8110Error("Invalid Mach-O load command metadata")
         var cursor = MemoryLayout<mach_header_64>.size
