@@ -5,8 +5,8 @@ struct T8110Lab {
     static func main() {
         do {
             let arguments = CommandLine.arguments
-            if arguments.count == 2, arguments[1] == "exclusive" {
-                try report(VPhoneExclusiveGuest.run())
+            if arguments.count == 2, ["exclusive", "exclusive-model"].contains(arguments[1]) {
+                try report(VPhoneExclusiveGuest.run(model: arguments[1] == "exclusive-model"))
                 return
             }
             if arguments.count == 3, arguments[1] == "archive" {
@@ -36,7 +36,7 @@ struct T8110Lab {
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab dcp-image|\(dcp.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab ap-map|ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>
-                       vphone-t8110-lab exclusive
+                       vphone-t8110-lab exclusive|exclusive-model
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>

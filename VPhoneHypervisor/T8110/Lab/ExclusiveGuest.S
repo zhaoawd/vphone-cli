@@ -27,10 +27,16 @@ Lphysical:
     b Lstore
 Lclear:
     cmp x2, #3
-    b.ne Lstore
+    b.ne Lconflict
 .globl _vphone_exclusive_clear
 _vphone_exclusive_clear:
     clrex
+    b Lstore
+Lconflict:
+    cmp x2, #6
+    b.lo Lstore
+    cinc x8, x4, hi
+    str x8, [x0]
 Lstore:
     add x4, x4, #1
 .globl _vphone_exclusive_store

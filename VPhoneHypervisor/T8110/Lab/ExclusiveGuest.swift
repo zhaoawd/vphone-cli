@@ -7,7 +7,7 @@ enum VPhoneExclusiveGuest {
     struct Trial: Encodable {
         let mode: String
         let attempts, counterTraps, successful, word: UInt64
-        let loadTraps, steps: Int
+        let loadTraps, steps, cleared, conflicts: Int
         let cnthctlReadStatus: String
     }
 
@@ -18,10 +18,10 @@ enum VPhoneExclusiveGuest {
 
     private static let base: UInt64 = 0x8_0000_0000
     private static let page = VPhoneDeviceRAM.pageSize
-    private static let names = ["plain", "virtual", "physical", "clear", "before", "debug"]
+    private static let names = ["plain", "virtual", "physical", "clear", "before", "debug", "same", "changed"]
     private static let attempts: UInt64 = 512
 
-    static func run() throws -> Report {
+    static func run(model: Bool) throws -> Report {
         var el2 = false
         try requireHV(hv_vm_config_get_el2_supported(&el2), "check virtual EL2 support")
         let memory = try VPhoneDeviceRAM(base: base, size: 5 * page)
@@ -46,24 +46,31 @@ enum VPhoneExclusiveGuest {
             try requireHV(hv_vm_protect(base, page, UInt64(HV_MEMORY_READ | HV_MEMORY_EXEC)), "exclusive code")
             try requireHV(hv_vm_protect(data, page, UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "exclusive data")
             var trials = [Trial]()
-            for index in names.indices {
+            for index in names.indices where model ? index != 5 : index <= 5 {
                 let address = data + UInt64(index * 64)
-                let result = try execute(index, address, root)
+                let region = VPhoneExclusiveMonitor.Memory(bytes: pointer + page, start: data, count: page) {
+                    guard $0 == address else { throw VPhoneT8110Error("Unexpected exclusive data address") }
+                    return address // Fixed identity mapping, all translation tables read-only.
+                }
+                let result = try execute(index, address, root, model: model ? region : nil)
                 try memory.guestWrite(at: address, count: 8)
                 let word = try memory.word(at: address)
-                guard word == result.success, word <= attempts, index != 3 || word == 0 else {
+                guard word == (index == 7 ? attempts : result.success), word <= attempts,
+                      (index != 3 && index < 6) || result.success == 0 else {
                     throw VPhoneT8110Error("Exclusive store count disagrees with RAM or CLREX")
                 }
                 trials.append(Trial(mode: names[index], attempts: attempts, counterTraps: result.traps,
-                                    successful: result.success, word: word, loadTraps: result.loads,
-                                    steps: result.steps, cnthctlReadStatus: result.status))
+                                    successful: result.success, word: word, loadTraps: result.counts.loads,
+                                    steps: result.counts.steps, cleared: result.counts.cleared,
+                                    conflicts: result.counts.conflicts, cnthctlReadStatus: result.status))
             }
             return Report(el2Supported: el2, trials: trials)
         }
     }
 
-    private static func execute(_ mode: Int, _ address: UInt64, _ root: UInt64) throws
-        -> (success: UInt64, traps: UInt64, loads: Int, steps: Int, status: String) {
+    private static func execute(_ mode: Int, _ address: UInt64, _ root: UInt64,
+                                model: VPhoneExclusiveMonitor.Memory?) throws
+        -> (success: UInt64, traps: UInt64, counts: VPhoneExclusiveMonitor.Counts, status: String) {
         var cpu: hv_vcpu_t = 0
         var pointer: UnsafeMutablePointer<hv_vcpu_exit_t>?
         try requireHV(hv_vcpu_create(&cpu, &pointer, nil), "create exclusive CPU")
@@ -87,9 +94,26 @@ enum VPhoneExclusiveGuest {
         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X0, address), "exclusive address")
         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X1, attempts), "exclusive attempts")
         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X2, UInt64(mode)), "exclusive mode")
+        var monitor: VPhoneExclusiveMonitor?
+        if let model {
+            let load = base + UInt64(vphone_exclusive_load_offset())
+            let store = base + UInt64(vphone_exclusive_store_offset())
+            func fetch(_ pc: UInt64) throws -> UInt32 {
+                guard pc >= load, pc <= store, pc.isMultiple(of: 4) else {
+                    throw VPhoneT8110Error("Exclusive PC outside diagnostic")
+                }
+                return UnsafeRawPointer(vphone_d16_exclusive_code()!).load(fromByteOffset: Int(pc - base), as: UInt32.self)
+            }
+            guard let pair = try VPhoneExclusiveMonitor.Pair(load: load, store: store,
+                                                            first: fetch(load), last: fetch(store)) else {
+                throw VPhoneT8110Error("Unsupported exclusive test pair")
+            }
+            monitor = try VPhoneExclusiveMonitor(cpu: cpu, pair: pair, memory: model, fetch: fetch)
+        }
         let queue = DispatchQueue(label: "vphone.exclusive.watchdog")
         let watchdog = DispatchSource.makeTimerSource(queue: queue)
-        watchdog.schedule(deadline: .now() + .seconds(1), repeating: .milliseconds(20))
+        let start = DispatchTime.now()
+        watchdog.schedule(deadline: start + .seconds(model == nil ? 1 : 5), repeating: .milliseconds(20))
         watchdog.setEventHandler { [cpu] in
             var id = cpu
             hv_vcpus_exit(&id, 1)
@@ -101,8 +125,16 @@ enum VPhoneExclusiveGuest {
         while traps <= attempts {
             try requireHV(hv_vcpu_run(cpu), "run exclusive CPU")
             let event = pointer.pointee
-            guard event.reason == HV_EXIT_REASON_EXCEPTION else { throw VPhoneT8110Error("Exclusive CPU interrupted") }
+            guard event.reason == HV_EXIT_REASON_EXCEPTION else {
+                let ms = (DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
+                throw VPhoneT8110Error("Exclusive \(names[mode]) exit \(event.reason.rawValue) after \(ms) ms and \(monitor?.counts.steps ?? steps) steps")
+            }
             let esr = event.exception.syndrome
+            if let monitor {
+                var pc: UInt64 = 0
+                try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "read monitored PC")
+                if try monitor.handle(esr: esr, pc: pc, ipa: event.exception.physical_address) { continue }
+            }
             if mode == 5, esr >> 26 == 0x30 {
                 var pc: UInt64 = 0
                 try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "read exclusive PC")
@@ -126,7 +158,12 @@ enum VPhoneExclusiveGuest {
             }
             if esr >> 26 == 0x16, esr & 0xFFFF == 0 {
                 try requireHV(hv_vcpu_get_reg(cpu, HV_REG_X3, &value), "read store count")
-                return (value, traps, loads, steps, "0x" + String(UInt32(bitPattern: status), radix: 16))
+                try monitor?.close()
+                if let monitor, monitor.counts.stores != value {
+                    throw VPhoneT8110Error("Exclusive monitor count disagrees with guest")
+                }
+                let counts = monitor?.counts ?? .init(loads: loads, steps: steps)
+                return (value, traps, counts, "0x" + String(UInt32(bitPattern: status), radix: 16))
             }
             var pc: UInt64 = 0
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "read counter PC")
@@ -137,6 +174,7 @@ enum VPhoneExclusiveGuest {
             traps += 1
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X7, mach_absolute_time()), "physical counter")
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "resume counter")
+            try monitor?.afterCounter(pc + 4)
         }
         throw VPhoneT8110Error("Excess counter exits")
     }
