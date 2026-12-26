@@ -12,6 +12,8 @@ struct VPhoneGFXWalk: Encodable {
 
     let path: [Step]
     let ipa: String
+    let physical: UInt64
+    private enum CodingKeys: CodingKey { case path, ipa }
 
     init(address: UInt64, control: UInt64, root: UInt64, base: UInt64, tables: Data) throws {
         let failure = VPhoneT8110Error("Unsupported GFX translation table or address")
@@ -37,6 +39,49 @@ struct VPhoneGFXWalk: Encodable {
             guard next < limit else { throw failure }
         }
         path = steps
-        ipa = hex(next | (address & (page - 1)))
+        physical = next | (address & (page - 1))
+        ipa = hex(physical)
+    }
+}
+
+/// Record only the observed GFX setup writes. No guarded execution,
+/// change to SPRR, host register write or table modification is modeled.
+struct VPhoneGFXVectorSetup: Encodable {
+    struct Target: Encodable {
+        let address: String
+        let walk: VPhoneGFXWalk
+    }
+
+    private(set) var control: UInt64?
+    private(set) var entry, vectors: Target?
+    var complete: Bool { control == 9 }
+
+    mutating func write(_ register: VPhoneARM64SysRegister, value: UInt64, config: UInt64,
+                        virtual: UInt64, physical: UInt64, text: Int,
+                        walk: (UInt64) throws -> VPhoneGFXWalk) rethrows -> Bool {
+        guard config == 0xF3, !register.read, register.op0 == 3, register.op1 == 6,
+              register.crn == 15, !complete else { return false }
+        switch (register.crm, register.op2) {
+        case (1, 2):
+            if control == nil {
+                guard value == 0x11 else { return false }
+            } else {
+                guard entry != nil, vectors != nil, value == 9 else { return false }
+            }
+            control = value
+        case (8, 1), (10, 2):
+            let isEntry = register.crm == 8
+            let size: UInt64 = isEntry ? 4 : 0x800
+            guard control == 0x11, vectors == nil, isEntry == (entry == nil),
+                  text >= size, value.isMultiple(of: size), value >= virtual,
+                  value - virtual <= UInt64(text) - size,
+                  physical <= UInt64.max - (value - virtual) else { return false }
+            let translation = try walk(value)
+            guard translation.physical == physical + (value - virtual) else { return false }
+            let target = Target(address: "0x" + String(value, radix: 16), walk: translation)
+            if isEntry { entry = target } else { vectors = target }
+        default: return false
+        }
+        return true
     }
 }

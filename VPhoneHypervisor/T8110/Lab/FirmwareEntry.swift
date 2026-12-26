@@ -119,13 +119,15 @@ enum VPhoneFirmwareEntry {
         let firstDescriptor: String?
         let translationControl: String
         let gfxTranslation: GFXTranslation?
+        let gfxSetup: VPhoneGFXVectorSetup?
         let mmu: Bool
         let changedDataPages: Int
         let changedTextPages: Int
     }
 
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
-                        virtual: UInt64?, codeEnd: UInt64, io initial: VPhoneASCIOP? = nil,
+                        virtual: UInt64?, codeEnd: UInt64, gfx initialGFX: VPhoneGFXEntry? = nil,
+                        io initial: VPhoneASCIOP? = nil,
                         smc initialSMC: VPhoneDCPSMC? = nil,
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
                         service: VPhoneDCPServiceMemory? = nil,
@@ -136,6 +138,7 @@ enum VPhoneFirmwareEntry {
                         traceEntry: UInt64? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
+        var gfx = initialGFX
         var smc = initialSMC
         var display = initialDisplay
         var fifo: VPhoneASCFIFOTrace?
@@ -214,7 +217,7 @@ enum VPhoneFirmwareEntry {
         var rejected: String?
         var debug = VPhoneAPDebug()
         var tuning: VPhoneIcestormTuning?
-        if case let .asc(mode, _, _) = target, mode.useTuning {
+        if case let .asc(mode, _, _) = target, mode.useTuning || mode.gfxTuned {
             tuning = .init(aon: mode.initialAON, modelIdle: mode.displayBank)
         }
         var writes: [String] = []
@@ -277,7 +280,8 @@ enum VPhoneFirmwareEntry {
             let fault = event.exception
             let translated = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
             if translated {
-                guard case let .asc(mode, image, _) = target, mode.translatedStores,
+                guard case let .asc(mode, image, _) = target,
+                      mode.translatedStores || (gfx != nil && fault.syndrome >> 26 == 0x18),
                       pc >= image.base, pc - image.base < codeEnd - physical else { break }
             } else if pc < physical || pc >= codeEnd { break }
             if let vectorObserver, translated, try vectorObserver.handle(pc: pc, esr: fault.syndrome) {
@@ -496,6 +500,10 @@ enum VPhoneFirmwareEntry {
                 continue
             }
             guard let register = VPhoneARM64SysRegister(esr: fault.syndrome) else { break }
+            if translated, register.read, gfx?.breakpoint == nil,
+               case let .asc(mode, image, _) = target, mode.gfxTuned {
+                try gfx?.observe(cpu: cpu, image: image, nested: mode == .gfxNested, system: system)
+            }
             let operand = hv_reg_t(rawValue: HV_REG_X0.rawValue + register.gpr)
             if register.read {
                 let response: UInt64?
@@ -556,6 +564,10 @@ enum VPhoneFirmwareEntry {
                     }
                     guard timer.write(register, value: value, now: mach_absolute_time()) else { break execution }
                     if register.op2 == 1, timer.control == 0 { delivery?.disabled() }
+                case let .asc(_, image, payload) where translated && gfx?.setup.complete == false:
+                    guard try gfx?.record(register, value: value, config: permissions.config,
+                                          image: image, physical: physical, payload: payload,
+                                          system: system) == true else { break execution }
                 case .asc where translated:
                     guard tuning?.write(register, value: value) == true else { break execution }
                 case let .asc(mode, _, _) where mode == .permissions || mode.extendedLock:
@@ -585,6 +597,7 @@ enum VPhoneFirmwareEntry {
             if register.isPhysicalCounter { try monitor?.afterCounter(pc + 4) }
         }
         try vectorObserver?.close()
+        try gfx?.close(cpu)
         try monitor?.close()
         let exit = pointer.pointee
         let kind: String
@@ -600,6 +613,7 @@ enum VPhoneFirmwareEntry {
             case _ where writes.count + reads.count >= registerLimit: kind = "registerLimit"
             case _ where stores.count >= 1024: kind = "storeLimit"
             case 0x30 where vectorObserver?.report != nil: kind = "guestDataAbort"
+            case 0x30 where gfx?.breakpoint == pc: kind = "guestSynchronous"
             case 1:
                 kind = "wait"
                 if case let .asc(_, image, _) = target {
@@ -641,7 +655,7 @@ enum VPhoneFirmwareEntry {
             diagnostics = VPhoneDCPVectorObserver.diagnostics(image, payload: payload)
         }
         var gfxTranslation: GFXTranslation?
-        if case let .asc(.memory, _, payload) = target, mmu, let window = changes.tables,
+        if case let .asc(mode, _, payload) = target, mode.gfxMemory, mmu, let window = changes.tables,
            let virtual, pc >= virtual, vectors >= virtual, offset != nil {
             // Inspect only the two branch operands used by the synchronous
             // exception vector and the terminal guest table snapshot.
@@ -701,7 +715,7 @@ enum VPhoneFirmwareEntry {
                                guestFaultAddress: hex(system(HV_SYS_REG_FAR_EL1)), vectorBase: hex(vectors),
                                translationTable: hex(system(HV_SYS_REG_TTBR0_EL1)), translationTable1: hex(root),
                                tables: changes.tables, tablePages: changes.tablePages, firstDescriptor: changes.firstDescriptor,
-                               translationControl: hex(tcr), gfxTranslation: gfxTranslation,
+                               translationControl: hex(tcr), gfxTranslation: gfxTranslation, gfxSetup: gfx?.setup,
                                mmu: mmu, changedDataPages: changes.data,
                                changedTextPages: changes.text)
     }

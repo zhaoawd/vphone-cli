@@ -7,6 +7,7 @@ import Hypervisor
 enum VPhoneASCEntry {
     enum Mode: String {
         case first = "entry", setup, permissions, lock, tables, memory
+        case gfxVectors = "vectors", gfxTuning = "tuning", gfxNested = "nested"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -38,7 +39,8 @@ enum VPhoneASCEntry {
         case panelSecond = "panel-second", panelZeros = "panel-zeros"
         case panelHPD = "panel-hpd"
 
-        static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
+        static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
+                                  .gfxVectors, .gfxTuning, .gfxNested]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -56,7 +58,10 @@ enum VPhoneASCEntry {
                                   .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts,
                                   .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One,
                                   .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD]
-        var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
+        var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
+        var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
+        var gfxMemory: Bool { self == .memory || gfxSetup }
+        var extendedLock: Bool { self == .lock || self == .tables || gfxMemory }
         var initialAON: UInt32? {
             switch self {
             case .aon0, .display: 0
@@ -296,7 +301,7 @@ enum VPhoneASCEntry {
         let tables: VPhoneGFXTableWindow?
         switch mode {
         case .tables: tables = try VPhoneGFXTableWindow(image)
-        case .memory: tables = try VPhoneGFXTableWindow(image, guestBase: physical)
+        case _ where mode.gfxMemory: tables = try VPhoneGFXTableWindow(image, guestBase: physical)
         default: tables = nil
         }
         let panel: VPhoneDCPDisplayTarget?
@@ -343,6 +348,7 @@ enum VPhoneASCEntry {
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
+                                               gfx: mode.gfxSetup ? tables.map(VPhoneGFXEntry.init) : nil,
                                                io: io, smc: smc, display: display, service: service, syslog: log,
                                                channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry) {
             let changed = try initial.withUnsafeBytes { raw in

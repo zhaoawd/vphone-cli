@@ -33,6 +33,7 @@ func testGFXWalk() throws {
 
 func testGFXImages(_ directory: URL) throws {
     try testGFXWalk()
+    try testGFXVectorSetup()
     let images = try VPhoneASCPreload.loadGFX(directory)
     try check(images.map(\.tag) == ["a000", "b000"])
     try check(images.map(\.codeBytes) == [0x54000, 0x60000])
@@ -92,4 +93,37 @@ func testGFXImages(_ directory: URL) throws {
         try rejects { _ = try VPhoneASCPreload(member: original.dropLast(), tag: "a000") }
         try check(images[0].memory == original[0x4000 ..< 0xFC000])
     }
+}
+
+private func testGFXVectorSetup() throws {
+    let page = VPhoneDeviceRAM.pageSize
+    let high: UInt64 = 0xFFFF_FF80_0000_0000, base = VPhoneASCPreload.isolatedBase
+    let root = base + UInt64(page), tcr: UInt64 = 0x1_4019_8080
+    var bytes = Data(count: 8 * page)
+    bytes.putLE(root + UInt64(page) + 0x403, at: 0)
+    bytes.putLE(root + UInt64(2 * page) + 0x403, at: page)
+    bytes.putLE(base + 0x4c3, at: page * 2)
+    var setup = VPhoneGFXVectorSetup()
+    func write(_ crm: UInt64, _ op2: UInt64, _ value: UInt64, lock: UInt64 = 0xf3,
+               read: Bool = false) throws -> Bool {
+        let esr: UInt64 = 0x6231_bc00 | crm << 1 | op2 << 17 | (read ? 1 : 0)
+        let reg = VPhoneARM64SysRegister(esr: esr)!
+        return try setup.write(reg, value: value, config: lock, virtual: high, physical: base, text: page) {
+            try VPhoneGFXWalk(address: $0, control: tcr, root: root, base: root, tables: bytes)
+        }
+    }
+    try check(try !write(1, 2, 0x11, lock: 1) && !write(1, 2, 0x11, read: true))
+    try check(try !write(1, 2, 9) && !write(8, 1, high + 0x40))
+    try check(try write(1, 2, 0x11) && !write(1, 2, 0x11) && !write(10, 2, high + 0x800))
+    for invalid in [high - 4, high + 2, high + UInt64(page), UInt64.max] {
+        try check(try !write(8, 1, invalid))
+    }
+    bytes.putLE(base + UInt64(page) + 0x4c3, at: page * 2)
+    try check(try !write(8, 1, high + 0x40) && setup.entry == nil)
+    bytes.putLE(base + 0x4c3, at: page * 2)
+    try check(try write(8, 1, high + 0x40) && !write(10, 2, high + 0x404))
+    try check(try !write(1, 2, 9) && write(10, 2, high + 0x800))
+    try check(try !setup.complete && !write(1, 2, 1) && write(1, 2, 9))
+    try check(try setup.complete && !write(1, 2, 9) && !write(10, 2, high + 0x1000))
+    try check(setup.entry?.walk.ipa == "0x800000040" && setup.vectors?.walk.ipa == "0x800000800")
 }

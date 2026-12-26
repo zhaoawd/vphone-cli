@@ -71,3 +71,38 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.gfxTranslation.pc.path.2.descriptor") == 0x8000004c3 ]]
 done
 print "gfx-memory reproduced both G14P TTBR1 and high virtual PC observations"
+
+for probe in gfx-vectors gfx-tuning gfx-nested; do
+    result=$("$lab" "$probe" "$inputs")
+    for index in 0 1; do
+        [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
+        [[ $(read_gfx_observation "$index.sprrConfig") == 0xf3 && $(read_gfx_observation "$index.permissionSlots") == 1 ]]
+        [[ $(read_gfx_observation "$index.handledWrites.5") == S3_6_C15_C1_2 ]]
+        [[ $(read_gfx_observation "$index.handledWrites.6") == S3_6_C15_C8_1 ]]
+        [[ $(read_gfx_observation "$index.handledWrites.7") == S3_6_C15_C10_2 ]]
+        [[ $(read_gfx_observation "$index.handledWrites.8") == S3_6_C15_C1_2 ]]
+        [[ $(read_gfx_observation "$index.gfxSetup.control") == 9 ]]
+        [[ $(read_gfx_observation "$index.gfxSetup.entry.walk.ipa") == 0x800000aa8 ]]
+        [[ $(read_gfx_observation "$index.gfxSetup.vectors.walk.ipa") == 0x800001000 ]]
+        [[ $(read_gfx_observation "$index.vectorBase") == 0xffffff8000002000 ]]
+        [[ $(read_gfx_observation "$index.gfxTranslation.vectors.ipa") == 0x800002000 ]]
+        if [[ $probe == gfx-vectors ]]; then
+            [[ $(read_gfx_observation "$index.stop") == systemRead && $(read_gfx_observation "$index.handledReads") == 0 ]]
+            [[ $(read_gfx_observation "$index.systemRegister") == S3_0_C15_C3_1 ]]
+        else
+            [[ $(read_gfx_observation "$index.tuningProfile") == m1-icestorm ]]
+            [[ $(read_gfx_observation "$index.handledReads") == 4 && $(read_gfx_observation "$index.handledWrites") == 13 ]]
+            [[ $(read_gfx_observation "$index.stop") == guestSynchronous ]]
+            if [[ $probe == gfx-tuning ]]; then
+                [[ $(read_gfx_observation "$index.pcOffset") == 8192 ]]
+                [[ $(read_gfx_observation "$index.guestSyndrome") == 0x2000000 ]]
+                [[ $(read_gfx_observation "$index.guestFaultPC") == 0xffffff8000000a94 ]]
+            else
+                [[ $(read_gfx_observation "$index.pcOffset") == 8704 ]]
+                [[ $(read_gfx_observation "$index.guestSyndrome") == 0x96000044 ]]
+                [[ $(read_gfx_observation "$index.guestFaultAddress") == 0xa00 ]]
+            fi
+        fi
+    done
+    print "$probe verified both G14P vector targets and reproduced the next exit"
+done
