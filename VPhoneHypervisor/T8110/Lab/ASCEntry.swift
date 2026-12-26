@@ -31,6 +31,7 @@ enum VPhoneASCEntry {
         case gp13Zero = "gp13-zero", gp13One = "gp13-one", gp13PMGR = "gp13-pmgr"
         case dsiSetup = "dsi-setup", dsiHeld = "dsi-held", dsiWaiting = "dsi-waiting"
         case dsiPartial = "dsi-partial", dsiStop = "dsi-stop", dsiPorts = "dsi-ports"
+        case gp12Zero = "gp12-zero", gp12One = "gp12-one", gp12Empty = "gp12-empty"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -47,7 +48,8 @@ enum VPhoneASCEntry {
                                   .pioBusy, .pioIdle, .pioSecond, .pioThird, .adsZero, .adsExpected,
                                   .pipeRestore, .pipeProgram, .resetHeld, .resetClear,
                                   .m3Setup, .m3Zero, .m3Eight, .m3PMGR, .m3PTD, .gp13Zero, .gp13One, .gp13PMGR,
-                                  .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts]
+                                  .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts,
+                                  .gp12Zero, .gp12One, .gp12Empty]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -77,6 +79,14 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var gp12: VPhoneDCPSMC.Response? {
+            switch self {
+            case .dsiPorts: .observe
+            case .gp12Zero: .zero
+            case .gp12One, .gp12Empty: .one
+            default: nil
+            }
+        }
         var dsi: VPhoneDCPDSI.Mode? {
             switch self {
             case .dsiSetup: .setup
@@ -84,8 +94,7 @@ enum VPhoneASCEntry {
             case .dsiWaiting: .waiting
             case .dsiPartial: .partial
             case .dsiStop: .stop
-            case .dsiPorts: .ports
-            default: nil
+            default: gp12 == nil ? nil : .ports
             }
         }
         var avSlot: Bool { self == .gp13PMGR || dsi != nil }

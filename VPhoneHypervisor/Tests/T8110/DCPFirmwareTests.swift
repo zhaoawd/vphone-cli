@@ -68,9 +68,46 @@ private func testSMCDisplayWrite(_ board: VPhoneD16Board, _ memory: VPhoneDCPSer
         let result: UInt64 = response == .zero ? 0 : 1
         try check(peer.hasReply && peer.receive(pop) == .init(endpoint: 32, data: result))
         try check(peer.gp13?.status == result && peer.gp13?.consumed == true)
+        var payload = page
+        payload.putLE(UInt32(0x0300_0002), at: 0)
+        let gp12 = VPhoneASCFIFOTrace.Pair(offset: 0xc800, first: 0x6750_3132_0004_0011, second: 32)
+        var premature = peer
+        try check(premature.send(gp12))
+        try payload.withUnsafeBytes { try check(!premature.offerGP12($0, response: .zero)) }
+        try check(premature.gp12 == nil)
         try check(!peer.signal(ipa: signal, value: 1) && peer.signal(ipa: signal, value: 0x80))
         try check(!peer.signal(ipa: signal, value: 0x80) && peer.gp13?.notification == 0x80)
         try check(peer.received?.data == memory.smcBase && peer.notification == 0x80 && !peer.hasReply)
+        var invalid = peer
+        try check(invalid.send(.init(offset: 0xc800, first: command, second: 32)))
+        try payload.withUnsafeBytes { try check(!invalid.offerGP12($0, response: .one)) }
+        try check(invalid.gp12 == nil && !invalid.hasReply)
+        try check(peer.send(gp12))
+        try page.withUnsafeBytes { try check(!peer.offerGP12($0, response: .zero)) }
+        try payload.dropLast().withUnsafeBytes { try check(!peer.offerGP12($0, response: .zero)) }
+        try check(peer.gp12 == nil && !peer.hasReply)
+        if result != 0 {
+            try payload.withUnsafeBytes { try check(!peer.offerGP12($0, response: .zero)) }
+            try check(peer.gp12 == nil)
+            continue
+        }
+        for next: VPhoneDCPSMC.Response in [.observe, .zero, .one] {
+            var trial = peer
+            try payload.withUnsafeBytes { try check(trial.offerGP12($0, response: next) == (next != .observe)) }
+            try check(trial.gp12?.value == 0x0300_0002 && trial.gp12?.consumed == false)
+            try check(!trial.signal(ipa: signal, value: 0x80) && trial.gp12?.notification == nil)
+            try payload.withUnsafeBytes { try check(!trial.offerGP12($0, response: .one)) }
+            if next == .observe {
+                try check(!trial.hasReply && trial.gp12?.status == nil)
+                continue
+            }
+            let status: UInt64 = next == .zero ? 0 : 1
+            try check(trial.receive(pop) == .init(endpoint: 32, data: status))
+            try check(trial.gp12?.status == status && trial.gp12?.consumed == true && !trial.hasReply)
+            try check(!trial.signal(ipa: signal, value: 1) && trial.signal(ipa: signal, value: 0x80))
+            try check(!trial.signal(ipa: signal, value: 0x80) && trial.gp12?.notification == 0x80)
+            try check(trial.gp13?.notification == 0x80 && trial.gp13?.status == 0 && trial.requests.count == 3)
+        }
     }
 }
 

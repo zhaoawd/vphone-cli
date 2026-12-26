@@ -859,11 +859,37 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             else
                 [[ $(dcp_observation stop) == wait && $(dcp_observation smc.requests) == 3 ]]
                 (( $(dcp_observation smc.requests.2.endpoint) == 32 && $(dcp_observation smc.requests.2.data) == 0x6750313200040011 ))
+                (( $(dcp_observation smc.gp12.value) == 0x03000002 ))
+                [[ $(dcp_observation smc.gp12.consumed) == false ]]
                 for idx offset value in 400 0xc0020 0x3100006c 401 0xc0028 0x31000070 402 0xc0024 0x3100006c 403 0xc002c 0x31000070; do
                     (( $(dcp_observation dsi.log.$idx.offset) == offset && $(dcp_observation dsi.log.$idx.value) == value ))
                 done
             fi
         fi
         print "$probe recorded $entries DSI accesses before $target"
+    done
+    for probe code entries in dcp-gp12-zero 0 406 dcp-gp12-one 1 407 dcp-gp12-empty 1 408; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation afkProgress.tx.reader) == 128 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+        [[ $(dcp_observation smc.requests) == 3 && $(dcp_observation smc.gp13.status) == 0 ]]
+        (( $(dcp_observation smc.gp12.value) == 0x03000002 && $(dcp_observation smc.gp12.notification) == 0x80 ))
+        [[ $(dcp_observation smc.gp12.consumed) == true && $(dcp_observation smc.gp12.status) == $code ]]
+        [[ $(dcp_observation dsi.log) == $entries && $(dcp_observation dsi.full) == false ]]
+        if (( code == 1 )); then
+            [[ $(dcp_observation dsi.log.406.write) == true ]]
+            (( $(dcp_observation dsi.log.406.offset) == 0x6c && $(dcp_observation dsi.log.406.value) == 0x2805 ))
+        fi
+        if [[ $probe == dcp-gp12-one ]]; then
+            [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x231000074 ]]
+        else
+            [[ $(dcp_observation stop) == wait && $(dcp_observation pc) == 0x2324 ]]
+            if [[ $probe == dcp-gp12-empty ]]; then
+                [[ $(dcp_observation dsi.log.407.write) == false && $(dcp_observation dsi.commandEmpty) == true ]]
+                (( $(dcp_observation dsi.log.407.offset) == 0x74 && $(dcp_observation dsi.log.407.value) == 1 ))
+            fi
+        fi
+        print "$probe consumed SMC status $code and recorded $entries DSI accesses"
     done
 fi

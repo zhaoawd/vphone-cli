@@ -1,5 +1,5 @@
 /// Independent ASC ports. The isolated peer offers one scratch page
-/// for initialization and can respond to one observed display key write.
+/// for initialization and can respond to two ordered display key writes.
 struct VPhoneDCPSMC: Encodable {
     enum Response { case observe, zero, one }
     struct DisplayWrite: Encodable {
@@ -18,7 +18,10 @@ struct VPhoneDCPSMC: Encodable {
     private(set) var received: VPhoneASCMailbox.Message?
     private(set) var notification: UInt32?
     private(set) var gp13: DisplayWrite?
-    private enum CodingKeys: CodingKey { case window, requests, statusReads, replyReads, offered, received, notification, gp13 }
+    private(set) var gp12: DisplayWrite?
+    private enum CodingKeys: CodingKey {
+        case window, requests, statusReads, replyReads, offered, received, notification, gp13, gp12
+    }
     var hasReply: Bool { inbox.first != nil }
 
     mutating func readReplyStatus() -> UInt32? {
@@ -60,30 +63,41 @@ struct VPhoneDCPSMC: Encodable {
         return true
     }
 
-    // The four bytes are sampled only while stopped at WFI. Match the
-    // gP13 write, its tag (0), length (4) and payload before dequeueing.
     mutating func offerGP13(_ page: UnsafeRawBufferPointer, response: Response) -> Bool {
-        guard let offered, received == .init(endpoint: 32, data: offered), notification == 0x80,
-              gp13 == nil, !hasReply, queue.count == 1,
-              queue.first == .init(endpoint: 32, data: 0x6750_3133_0004_0011),
-              page.count == VPhoneDeviceRAM.pageSize else { return false }
+        guard gp13 == nil, let offered, received == .init(endpoint: 32, data: offered),
+              notification == 0x80 else { return false }
+        gp13 = offerWrite(page, command: 0x6750_3133_0004_0011, expected: 0x0080_0000, response: response)
+        return gp13?.status != nil
+    }
+
+    mutating func offerGP12(_ page: UnsafeRawBufferPointer, response: Response) -> Bool {
+        guard gp12 == nil, gp13?.status == 0, gp13?.consumed == true,
+              gp13?.notification == 0x80 else { return false }
+        gp12 = offerWrite(page, command: 0x6750_3132_0004_0011, expected: 0x0300_0002, response: response)
+        return gp12?.status != nil
+    }
+
+    // Sample the page only at WFI. Match the key, tag, length and
+    // payload before consuming the request. Passive probes leave it queued.
+    private mutating func offerWrite(_ page: UnsafeRawBufferPointer, command: UInt64, expected: UInt32,
+                                     response: Response) -> DisplayWrite? {
+        guard !hasReply, queue.count == 1, queue.first == .init(endpoint: 32, data: command),
+              page.count == VPhoneDeviceRAM.pageSize else { return nil }
         let value = UInt32(littleEndian: page.loadUnaligned(as: UInt32.self))
-        guard value == 0x0080_0000 else { return false }
-        if response == .observe {
-            gp13 = .init(value: value, status: nil)
-            return false
-        }
+        guard value == expected else { return nil }
+        if response == .observe { return .init(value: value, status: nil) }
         let status: UInt64 = response == .zero ? 0 : 1
-        do { try inbox.push(.init(endpoint: 32, data: status)) } catch { return false }
+        do { try inbox.push(.init(endpoint: 32, data: status)) } catch { return nil }
         _ = queue.pop()
-        gp13 = .init(value: value, status: status)
-        return true
+        return .init(value: value, status: status)
     }
 
     mutating func receive(_ pair: VPhoneASCFIFOTrace.Pair) -> VPhoneASCMailbox.Message? {
         guard pair.offset == 0x4890, pair.first == nil, pair.second == nil,
               let reply = inbox.pop() else { return nil }
-        if gp13?.status != nil { gp13?.consumed = true } else { received = reply }
+        if gp12?.status != nil { gp12?.consumed = true }
+        else if gp13?.status != nil { gp13?.consumed = true }
+        else { received = reply }
         return reply
     }
 
@@ -92,6 +106,9 @@ struct VPhoneDCPSMC: Encodable {
               value.nonzeroBitCount == 1 else { return false }
         if notification == nil {
             notification = value
+        } else if gp12?.consumed == true {
+            guard gp12?.notification == nil, value == 0x80 else { return false }
+            gp12?.notification = value
         } else {
             guard gp13?.consumed == true, gp13?.notification == nil, value == 0x80 else { return false }
             gp13?.notification = value

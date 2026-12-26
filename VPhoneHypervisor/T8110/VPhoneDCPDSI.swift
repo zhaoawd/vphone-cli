@@ -8,8 +8,9 @@ struct VPhoneDCPDSI: Encodable {
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
     private(set) var full = false
+    private(set) var commandEmpty: Bool?
     private var values = [UInt64: UInt32]()
-    private enum CodingKeys: CodingKey { case base, mode, log, pending, full }
+    private enum CodingKeys: CodingKey { case base, mode, log, pending, full, commandEmpty }
 
     init(_ board: VPhoneD16Board, mode: Mode) throws {
         guard let display = board.devices["disp0"], display.compatible == "disp0,t8110",
@@ -23,8 +24,16 @@ struct VPhoneDCPDSI: Encodable {
         }
     }
 
+    mutating func enableCommand(_ gp12: VPhoneDCPSMC.DisplayWrite?, empty: Bool) {
+        guard mode == .ports, commandEmpty == nil, gp12?.consumed == true, gp12?.notification == 0x80,
+              [0xC0020, 0xC0024, 0xC0028, 0xC002C].allSatisfy({ values[$0] != nil }) else { return }
+        commandEmpty = empty
+    }
+
     private func read(_ offset: UInt64) -> UInt32? {
         switch offset {
+        case 0x74:
+            return commandEmpty == true && values[0x6C] == 0x2805 ? 1 : nil
         case 0x94, 0xD0, 0xD4, 0x80024, 0x8005C:
             return values[offset, default: 0]
         case 0xB4:
@@ -51,6 +60,7 @@ struct VPhoneDCPDSI: Encodable {
     private func accepts(_ offset: UInt64, _ value: UInt32) -> Bool {
         switch offset {
         case 0x04: return (mode == .stop || mode == .ports) && value == 1
+        case 0x6C: return commandEmpty != nil && values[offset] == nil && value == 0x2805
         case 0xB4: return value <= 2
         case 0xB8: return mode != .setup && value & ~0x100FF == 0
         case 0x80034: return value & ~0x9A00_30B4 == 0

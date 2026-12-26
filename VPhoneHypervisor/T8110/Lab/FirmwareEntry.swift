@@ -311,6 +311,9 @@ enum VPhoneFirmwareEntry {
                 if !offered, let response = peerMode?.gp13, let smcPage {
                     offered = smc?.offerGP13(smcPage, response: response) == true
                 }
+                if !offered, let response = peerMode?.gp12, let smcPage {
+                    offered = smc?.offerGP12(smcPage, response: response) == true
+                }
                 if offered {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC reply")
                     continue
@@ -408,6 +411,7 @@ enum VPhoneFirmwareEntry {
                 if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {
                     result = UInt64(status)
                 } else if access.width == 4, let write, smc?.signal(ipa: fault.physical_address, value: write) == true {
+                    display?.dsi?.enableCommand(smc?.gp12, empty: peerMode == .gp12Empty)
                     result = UInt64(write)
                 } else if !access.store, access.width == 4, let io, fault.physical_address == io.window.base + 0x4120 {
                     result = smc?.readReplyStatus().map(UInt64.init)
