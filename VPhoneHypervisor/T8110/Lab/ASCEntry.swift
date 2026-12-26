@@ -26,6 +26,8 @@ enum VPhoneASCEntry {
         case adsZero = "ads-zero", adsExpected = "ads-expected"
         case pipeRestore = "pipe-restore", pipeProgram = "pipe-program"
         case resetHeld = "reset-held", resetClear = "reset-clear"
+        case m3Setup = "m3-setup", m3Zero = "m3-zero", m3Eight = "m3-eight"
+        case m3PMGR = "m3-pmgr", m3PTD = "m3-ptd"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -40,7 +42,8 @@ enum VPhoneASCEntry {
                                   .pipeA0, .pipeE4, .pipeEmpty, .pipeCanvas, .pipeIdle, .pipeBlank, .pipeTunables,
                                   .pipeReadback, .pipeZero, .pipeSnapshot, .pipeTables, .pipeBlocks,
                                   .pioBusy, .pioIdle, .pioSecond, .pioThird, .adsZero, .adsExpected,
-                                  .pipeRestore, .pipeProgram, .resetHeld, .resetClear]
+                                  .pipeRestore, .pipeProgram, .resetHeld, .resetClear,
+                                  .m3Setup, .m3Zero, .m3Eight, .m3PMGR, .m3PTD]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -70,13 +73,21 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var timing: VPhoneDCPPipeProgram.Timing? {
+            switch self {
+            case .m3Setup: .setup
+            case .m3Zero: .zero
+            case .m3Eight, .m3PMGR, .m3PTD: .eight
+            default: nil
+            }
+        }
         var programming: VPhoneDCPPipeProgram.Mode? {
             switch self {
             case .pipeRestore: .restore
             case .pipeProgram: .tables
             case .resetHeld: .held
             case .resetClear: .clear
-            default: nil
+            default: timing == nil ? nil : .clear
             }
         }
         var adsVersion: VPhoneDCPADS.Version? {
@@ -184,7 +195,7 @@ enum VPhoneASCEntry {
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
-        if mode.displayBank { display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"]) }
+        if mode.displayBank { display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"], timing: mode.timing != nil) }
         if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board) }
         if let revision = mode.pipeRevision {
             guard let board else { throw VPhoneT8110Error("Missing DCP display board") }
@@ -197,8 +208,11 @@ enum VPhoneASCEntry {
             }
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state,
                                              tunableMode: mode.tunableMode, pioDMA: mode.pioDMA,
-                                             programming: mode.programming)
+                                             programming: mode.programming, timing: mode.timing)
             if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
+            if mode == .m3PMGR || mode == .m3PTD {
+                display?.performance = try VPhoneDCPPerformance(board, notify: mode == .m3PTD)
+            }
         }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
         let service = try mode.usesBuffers ?

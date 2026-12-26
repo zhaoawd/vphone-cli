@@ -63,6 +63,7 @@ enum VPhoneFirmwareEntry {
         let displayIO: [VPhoneDCPDisplayIO.Access]?
         let displayBank: VPhoneDCPDisplayBank?
         let displayPMGR: VPhoneDCPPMGR?
+        let performance: VPhoneDCPPerformance?
         let pipe: VPhoneDCPPipe?
         let ads: VPhoneDCPADS?
         let panel: VPhoneDCPDisplayTarget?
@@ -407,6 +408,9 @@ enum VPhoneFirmwareEntry {
                    (0x4110 ... 0x4114).contains(request.offset) || (0x4810 ... 0x4828).contains(request.offset) ||
                    (smc != nil && request.offset == 0x8114) {
                     result = fifo?.access(request)
+                } else if let value = display?.performance?.access(ipa: fault.physical_address,
+                                                                  width: Int(access.width), write: access.store ? raw : nil) {
+                    result = value
                 } else if access.width == 8 {
                     result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
                 } else if let value = display?.bank?.access(ipa: fault.physical_address, write: write) {
@@ -615,7 +619,8 @@ enum VPhoneFirmwareEntry {
                                pendingIO: pendingIO, afk: fifo?.afk,
                                afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
                                displayIO: display?.log,
-                               displayBank: display?.bank, displayPMGR: display?.pmgr, pipe: display?.pipe, ads: display?.ads,
+                               displayBank: display?.bank, displayPMGR: display?.pmgr, performance: display?.performance,
+                               pipe: display?.pipe, ads: display?.ads,
                                panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,

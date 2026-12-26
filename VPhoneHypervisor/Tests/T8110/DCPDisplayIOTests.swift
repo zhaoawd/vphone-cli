@@ -74,6 +74,12 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
     try check(bank.access(ipa: bits, write: 0x31) == nil && bank.pending?.store == 0x31)
     try check(bank.access(ipa: bits, write: 0x30) == 0x30 && bank.pending == nil)
     try check(bank.log.last?.offset == 0x34 && bank.log.last?.value == 0x30)
+    let timingMask = bank.window.base + 0x2C
+    try check(bank.access(ipa: timingMask, write: 0x40) == nil)
+    var timing = try VPhoneDCPDisplayBank(board.devices["disp0"], timing: true)
+    try check(timing.access(ipa: timingMask, write: nil) == nil)
+    for value: UInt32 in [0, 0x80, 0x1c1] { try check(timing.access(ipa: timingMask, write: value) == nil) }
+    for value: UInt32 in [0x40, 0x1c0] { try check(timing.access(ipa: timingMask, write: value) == value) }
     for mode: VPhoneDCPADS.Version in [.zero, .expected] {
         var ads = try VPhoneDCPADS(board, version: mode)
         try check(ads.address == 0x2_3133_C000)

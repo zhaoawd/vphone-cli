@@ -46,6 +46,7 @@ func testPMGRLayout() throws {
 }
 
 private func testDisplayPMGR(_ board: VPhoneD16Board) throws {
+    try testDisplayPerformance(board)
     var local = try VPhoneDCPPMGR(board)
     let slot = local.base + 0x38
     let apPower = try VPhonePMGR(board.pmgr)
@@ -93,6 +94,36 @@ private func testDisplayPMGR(_ board: VPhoneD16Board) throws {
     for _ in count ..< 256 { try check(local.access(ipa: slot, write: nil) == 0) }
     try check(local.access(ipa: slot, write: 15) == nil && local.pending?.store == 15 && local.log.count == 256)
     try rejects { _ = try VPhoneDCPPMGR(nil) }
+}
+
+private func testDisplayPerformance(_ board: VPhoneD16Board) throws {
+    var perf = try VPhoneDCPPerformance(board, notify: true)
+    let control = perf.control, port = perf.port
+    try check(control == 0x2_3B06_0000 && port == 0x2_3B3D_0568)
+    for invalid: UInt64 in [0, control - 4, control + 1, control + 8, port - 8, port + 8, .max] {
+        try check(perf.access(ipa: invalid, width: 4, write: nil) == nil)
+        try check(perf.access(ipa: invalid, width: 8, write: 1 << 61) == nil)
+    }
+    try check(perf.access(ipa: control, width: 8, write: nil) == nil)
+    try check(perf.access(ipa: control + 4, width: 4, write: 0) == nil)
+    try check(perf.access(ipa: control, width: 4, write: 2) == nil)
+    try check(perf.access(ipa: port, width: 8, write: 1 << 61) == nil)
+    try check(perf.log.isEmpty && perf.notification == nil)
+    try check(perf.access(ipa: control + 4, width: 4, write: nil) == 0)
+    try check(perf.access(ipa: control, width: 4, write: nil) == 0)
+    try check(perf.access(ipa: control, width: 4, write: 1) == 1)
+    try check(perf.access(ipa: control, width: 4, write: nil) == 1)
+    try check(perf.access(ipa: port, width: 4, write: 1 << 61) == nil)
+    try check(perf.access(ipa: port, width: 8, write: 1) == nil)
+    try check(perf.access(ipa: port, width: 8, write: nil) == nil)
+    try check(perf.access(ipa: port, width: 8, write: 1 << 61) == 1 << 61)
+    try check(perf.access(ipa: port, width: 8, write: 1 << 61) == nil)
+    try check(perf.notification == 1 << 61 && perf.log.count == 4)
+    var passive = try VPhoneDCPPerformance(board, notify: false)
+    try check(passive.access(ipa: control, width: 4, write: 1) == 1)
+    try check(passive.access(ipa: port, width: 8, write: 1 << 61) == nil)
+    for _ in 1 ..< 32 { try check(passive.access(ipa: control, width: 4, write: nil) == 1) }
+    try check(passive.access(ipa: control, width: 4, write: nil) == nil && passive.log.count == 32)
 }
 
 func testTargetPMGR(_ board: VPhoneD16Board) throws {

@@ -765,4 +765,45 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         esac
         print "$probe restored 56 fields and recorded $writes writes after the ADS check"
     done
+    for probe in dcp-m3-setup dcp-m3-zero dcp-m3-eight dcp-m3-pmgr dcp-m3-ptd; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation afkProgress.tx.reader) == 128 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        (( $(dcp_observation displayBank.log.5.offset) == 0x2c && $(dcp_observation displayBank.log.5.value) == 0x40 ))
+        (( $(dcp_observation displayBank.log.6.offset) == 0x2c && $(dcp_observation displayBank.log.6.value) == 0x1c0 ))
+        if [[ $probe == dcp-m3-setup ]]; then
+            [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x2300460e4 ]]
+            print "$probe reached the precision read in window 0"
+            continue
+        fi
+        precision=0x80000000
+        value=0x202
+        if [[ $probe == dcp-m3-zero ]]; then
+            precision=0
+            value=0x303
+            [[ $(dcp_observation syslog.records.59.message) == *"unknown precision 0, using worst case of 14" ]]
+        fi
+        [[ $(dcp_observation pipe.log.195.window) == 0 && $(dcp_observation pipe.program.writes) == 9359 ]]
+        (( $(dcp_observation pipe.log.195.offset) == 0x460e4 && $(dcp_observation pipe.log.195.value) == precision ))
+        (( $(dcp_observation pipe.program.runs.82.start) == 0x461d0 && $(dcp_observation pipe.program.runs.82.firstValue) == value ))
+        if [[ $probe == dcp-m3-zero || $probe == dcp-m3-eight ]]; then
+            [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x23b060004 ]]
+            print "$probe reached the PMGR status poll"
+            continue
+        fi
+        [[ $(dcp_observation performance.log) == 6 && $(dcp_observation performance.selection) == 1 ]]
+        [[ $(dcp_observation performance.log.3.write) == true && $(dcp_observation performance.log.4.value) == 1 ]]
+        if [[ $probe == dcp-m3-pmgr ]]; then
+            [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x23b3d0568 ]]
+            print "$probe reached the PTD notification"
+        else
+            [[ $(dcp_observation stop) == wait && $(dcp_observation smc.requests) == 2 ]]
+            (( $(dcp_observation performance.notification) == 0x2000000000000000 ))
+            (( $(dcp_observation smc.requests.1.endpoint) == 32 && $(dcp_observation smc.requests.1.data) == 0x6750313300040011 ))
+            [[ $(dcp_observation syslog.records.67.message) == "IOMFB: AppleDCPAVPowerController found, powering up" ]]
+            print "$probe reported a gP13 request on the SMC link and reached WFI"
+        fi
+    done
 fi

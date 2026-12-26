@@ -31,10 +31,11 @@ struct VPhoneARM64PreIndex {
 /// maintains its own bitmaps. No readback or interrupt is inferred.
 struct VPhoneDCPDisplayBank: Encodable {
     let window: VPhoneD16Device.Window
+    let timing: Bool
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
 
-    init(_ device: VPhoneD16Device?) throws {
+    init(_ device: VPhoneD16Device?, timing: Bool = false) throws {
         guard let device, device.compatible == "disp0,t8110",
               let window = device.windows.first(where: { $0.index == 4 }),
               window.base.isMultiple(of: 0x4000), window.size >= 0x78,
@@ -42,6 +43,7 @@ struct VPhoneDCPDisplayBank: Encodable {
             throw VPhoneT8110Error("Missing disp0 window 4")
         }
         self.window = window
+        self.timing = timing
     }
 
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
@@ -51,6 +53,7 @@ struct VPhoneDCPDisplayBank: Encodable {
         let mask: UInt32? = switch offset {
         case 0x74: 1
         case 0x34: 0x30
+        case 0x2C where timing && (write == 0x40 || write == 0x1C0): write
         default: nil
         }
         guard log.count < 64, let write, let mask, write & ~mask == 0 else {
@@ -280,9 +283,10 @@ struct VPhoneDCPPipe: Encodable {
 
     init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly,
          tunableMode: VPhoneDCPTunables.Mode? = nil, pioDMA: PIODMA? = nil,
-         programming: VPhoneDCPPipeProgram.Mode? = nil) throws {
+         programming: VPhoneDCPPipeProgram.Mode? = nil, timing: VPhoneDCPPipeProgram.Timing? = nil) throws {
+        guard timing == nil || programming == .clear else { throw VPhoneT8110Error("Missing reset input for timing") }
         guard programming == nil || pioDMA == .idle else { throw VPhoneT8110Error("Missing PIODMA for pipe programming") }
-        program = programming.map(VPhoneDCPPipeProgram.init)
+        program = programming.map { VPhoneDCPPipeProgram($0, timing: timing) }
         guard pioDMA == nil || tunableMode == .blocks else { throw VPhoneT8110Error("Missing pipe blocks for PIODMA") }
         self.pioDMA = pioDMA
         if let tunableMode { tunables = .init(mode: tunableMode) }
@@ -364,6 +368,9 @@ struct VPhoneDCPPipe: Encodable {
             default: return nil
             }
             return record(.init(window: bank.index, offset: offset, write: true, value: write))
+        }
+        if bank.index == 0, let value = program?.timingRead(offset) {
+            return record(.init(window: 0, offset: offset, write: false, value: value))
         }
         if bank.index == 1, let value = program?.read(offset) ?? tunables?.read(offset) {
             guard record(.init(window: 1, offset: offset, write: false, value: value)) != nil else { return nil }
@@ -456,6 +463,7 @@ struct VPhoneDCPDisplayIO {
     private(set) var log = [Access]()
     var bank: VPhoneDCPDisplayBank?
     var pmgr: VPhoneDCPPMGR?
+    var performance: VPhoneDCPPerformance?
     var pipe: VPhoneDCPPipe?
     var ads: VPhoneDCPADS?
     private var control: UInt32 = 0

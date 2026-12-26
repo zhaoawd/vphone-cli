@@ -183,6 +183,49 @@ struct VPhoneDCPPMGR: Encodable {
     }
 }
 
+/// DCP performance request in PMGR window 2 and the 64-bit PTD
+/// notification in disp0 window 6. Only record the notification.
+struct VPhoneDCPPerformance: Encodable {
+    let control, port: UInt64
+    let notify: Bool
+    private(set) var log = [VPhoneASCIOP.Access]()
+    private(set) var selection: UInt32 = 0
+    private(set) var notification: UInt64?
+
+    init(_ board: VPhoneD16Board, notify: Bool) throws {
+        guard let windows = board.devices["pmgr"]?.windows,
+              let pmgr = windows.first(where: { $0.index == 2 }), pmgr.size >= 0x60008,
+              pmgr.base.isMultiple(of: 4), pmgr.base <= UInt64.max - pmgr.size,
+              let shared = windows.first(where: { $0.index == 41 }), shared.base <= UInt64.max - shared.size,
+              let display = board.devices["disp0"]?.windows.first(where: { $0.index == 6 }),
+              display.base.isMultiple(of: 8), display.size >= 0x570,
+              display.base >= shared.base, display.size <= shared.size,
+              display.base - shared.base <= shared.size - display.size,
+              !board.pmgr.devices.contains(where: { $0.address == pmgr.base + 0x60000 ||
+                  $0.address == pmgr.base + 0x60004 || $0.address == display.base + 0x568 })
+        else { throw VPhoneT8110Error("Missing or conflicting DCP performance windows") }
+        control = pmgr.base + 0x60000
+        port = display.base + 0x568
+        self.notify = notify
+    }
+
+    mutating func access(ipa: UInt64, width: Int, write: UInt64?) -> UInt64? {
+        if ipa == port {
+            guard notify, selection == 1, notification == nil, width == 8, write == 1 << 61 else { return nil }
+            notification = write
+            return write
+        }
+        guard width == 4, log.count < 32, ipa == control || ipa == control + 4 else { return nil }
+        if let write {
+            guard ipa == control, write == 1 else { return nil }
+            selection = 1
+        }
+        let value = ipa == control ? selection : 0
+        log.append(.init(offset: ipa - control, write: write != nil, value: value))
+        return UInt64(value)
+    }
+}
+
 extension VPhoneD16Board {
     func powerPath(_ name: String) throws -> [VPhonePMGRLayout.Gate] {
         guard let device = devices[name] else { throw VPhoneT8110Error("Unknown device \(name)") }

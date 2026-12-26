@@ -2,8 +2,10 @@
 /// tunables stay intact for comparison with the saved pipe state.
 struct VPhoneDCPPipeProgram: Encodable {
     enum Mode: String, Encodable { case restore, tables, held, clear }
-    private enum CodingKeys: CodingKey { case mode, started, restored, writes, runs, resetRequested }
+    enum Timing: String, Encodable { case setup, zero, eight }
+    private enum CodingKeys: CodingKey { case mode, timing, started, restored, writes, runs, resetRequested }
     let mode: Mode
+    let timing: Timing?
     private(set) var started = false
     private(set) var restored = 0
     private(set) var writes = 0
@@ -13,7 +15,19 @@ struct VPhoneDCPPipeProgram: Encodable {
     private var saved = [UInt64: UInt32]()
     private var values = [UInt64: UInt32]()
 
-    init(_ mode: Mode) { self.mode = mode }
+    init(_ mode: Mode, timing: Timing?) {
+        self.mode = mode
+        self.timing = timing
+    }
+
+    func timingRead(_ offset: UInt64) -> UInt32? {
+        guard resetObserved, let timing, timing != .setup else { return nil }
+        switch offset {
+        case 0x460E4: return timing == .eight ? 8 << 28 : 0
+        case 0x46378, 0x4637C: return 0
+        default: return nil
+        }
+    }
 
     mutating func captureStore(_ offset: UInt64, value: UInt32) {
         if (0x48200 ... 0x4827C).contains(offset) { values[offset] = value }
@@ -69,6 +83,15 @@ struct VPhoneDCPPipeProgram: Encodable {
         default: break
         }
         guard mode == .clear, resetObserved else { return false }
+        if let timing {
+            switch offset {
+            case 0x97F8C, 0xFFF8C, 0x121F8C: return value == 1
+            case 0x187F8C where value == 0x200: return true
+            case 0x45864: return value == 0xC010_0C08
+            case 0x461D0: return timing != .setup && value == (timing == .eight ? 0x202 : 0x303)
+            default: break
+            }
+        }
         return switch offset {
         case 0x187F88, 0x18411C: value == .max
         case 0x187F8C, 0x184120, 0x184108: value == 0
