@@ -20,7 +20,8 @@ struct T8110Lab {
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
                           "graphics-sample": 5, "graphics": 4, "storage": 3, "smp": 3,
                           "frames": 6, "frames-metal": 6,
-                          "display": 4, "present": 5, "gfx-images": 3, "gfx-entry": 3, "gfx-setup": 3, "gfx-permissions": 3, "gfx-lock": 3,
+                          "display": 4, "present": 5, "gfx-images": 3, "gfx-entry": 3, "gfx-setup": 3,
+                          "gfx-permissions": 3, "gfx-lock": 3, "gfx-tables": 3,
                           "dcp-image": 3, "dcp-entry": 3, "dcp-setup": 3, "dcp-linked": 3,
                           "dcp-relocated": 3, "dcp-mapped": 3, "dcp-icestorm": 3, "dcp-aligned": 3, "dcp-control": 3, "dcp-timer": 3,
                           "ap-map": 3, "ap-entry": 3, "ap-setup": 3, "ap-dram": 3, "ap-sprr": 3]
@@ -28,7 +29,7 @@ struct T8110Lab {
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count || hasTextureLayout else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
-                       vphone-t8110-lab gfx-images|gfx-entry|gfx-setup|gfx-permissions|gfx-lock <firmware directory>
+                       vphone-t8110-lab gfx-images|gfx-entry|gfx-setup|gfx-permissions|gfx-lock|gfx-tables <firmware directory>
                        vphone-t8110-lab dcp-image|dcp-entry|dcp-setup|dcp-linked|dcp-mapped|dcp-relocated <firmware directory>
                        vphone-t8110-lab dcp-icestorm|dcp-aligned|dcp-control|dcp-timer <firmware directory>
                        vphone-t8110-lab ap-map|ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>
@@ -121,7 +122,7 @@ struct T8110Lab {
                 if let mode = VPhoneAPEntry.Mode(rawValue: arguments[1]) { try report(VPhoneAPEntry.run(ap, mode: mode)) }
                 else { try report(ap.report) }
             case "gfx-images": try report(VPhoneASCPreload.loadGFX(directory))
-            case "gfx-entry", "gfx-setup", "gfx-permissions", "gfx-lock":
+            case "gfx-entry", "gfx-setup", "gfx-permissions", "gfx-lock", "gfx-tables":
                 guard let mode = VPhoneASCEntry.Mode(rawValue: String(arguments[1].dropFirst(4))) else {
                     throw VPhoneT8110Error("Unknown GFX observation mode")
                 }

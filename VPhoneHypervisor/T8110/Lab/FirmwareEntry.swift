@@ -12,6 +12,9 @@ enum VPhoneFirmwareEntry {
     struct Changes {
         var data = 0
         var text = 0
+        var tables: VPhoneGFXTableWindow?
+        var tablePages: Int?
+        var firstDescriptor: String?
     }
 
     struct Observation: Encodable {
@@ -38,6 +41,10 @@ enum VPhoneFirmwareEntry {
         let guestFaultAddress: String
         let vectorBase: String
         let translationTable: String
+        let translationTable1: String
+        let tables: VPhoneGFXTableWindow?
+        let tablePages: Int?
+        let firstDescriptor: String?
         let translationControl: String
         let mmu: Bool
         let changedDataPages: Int
@@ -160,10 +167,10 @@ enum VPhoneFirmwareEntry {
                     guard timer.write(register, value: value, now: mach_absolute_time()) else { break execution }
                 case .asc where translated:
                     guard tuning?.write(register, value: value) == true else { break execution }
-                case .asc(.permissions, _, _), .asc(.lock, _, _):
+                case let .asc(mode, _, _) where mode == .permissions || mode.extendedLock:
                     guard register.isPermissionWrite || register.permissionSlot != nil else { break execution }
                     do {
-                        if case .asc(.lock, _, _) = target, register.isPermissionWrite,
+                        if mode.extendedLock, register.isPermissionWrite,
                            register.op2 == 0, value == 0xf3 {
                             try permissions.lockGFX(register, value: value)
                         } else {
@@ -225,7 +232,9 @@ enum VPhoneFirmwareEntry {
                                osLocked: debug.locked, accessIPA: access,
                                guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)), guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)),
                                guestFaultAddress: hex(system(HV_SYS_REG_FAR_EL1)), vectorBase: hex(system(HV_SYS_REG_VBAR_EL1)),
-                               translationTable: hex(system(HV_SYS_REG_TTBR0_EL1)), translationControl: hex(system(HV_SYS_REG_TCR_EL1)),
+                               translationTable: hex(system(HV_SYS_REG_TTBR0_EL1)), translationTable1: hex(system(HV_SYS_REG_TTBR1_EL1)),
+                               tables: changes.tables, tablePages: changes.tablePages, firstDescriptor: changes.firstDescriptor,
+                               translationControl: hex(system(HV_SYS_REG_TCR_EL1)),
                                mmu: system(HV_SYS_REG_SCTLR_EL1) & 1 != 0, changedDataPages: changes.data,
                                changedTextPages: changes.text)
     }

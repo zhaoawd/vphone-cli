@@ -14,7 +14,22 @@ func testGFXImages(_ directory: URL) throws {
         try check(image.sections["_rtk_boot"]?.size == 3 * VPhoneDeviceRAM.pageSize)
         try check(image.sections["_rtk_page_tables"]?.size == 8 * VPhoneDeviceRAM.pageSize)
         try check(image.sections["_rtk_mtab"]?.size == 912)
+        let tables = try VPhoneGFXTableWindow(image)
+        try check(tables.base == 0 && tables.declaredSize == 0 && tables.count == 8 * VPhoneDeviceRAM.pageSize)
+        try check(tables.offset == image.sections["_rtk_page_tables"]?.offset)
+        try check(tables.offset >= image.codeBytes && tables.offset + tables.count <= image.memory.count)
+        try check(image.memory[tables.offset ..< tables.offset + tables.count].allSatisfy { $0 == 0 })
     }
+    let field = Data("BPTP".utf8) + Data([8, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0])
+    let single = Data("TSET".utf8) + Data([1, 0, 0, 0, 7])
+    let params = try VPhoneRTKitParameters(single + field)
+    try check(try params.word("PTPB") == 0x4000)
+    try rejects { _ = try params.word("TEST") }
+    try rejects { _ = try params.word("PTPS") }
+    try rejects { _ = try VPhoneRTKitParameters(field + field) }
+    try rejects { _ = try VPhoneRTKitParameters(field.dropLast()) }
+    try rejects { _ = try VPhoneRTKitParameters(Data(count: 8)) }
+    try rejects { _ = try VPhoneRTKitParameters(single + field.prefix(5)) }
     let firmware = try VPhoneD16Firmware(manifest: Data(contentsOf: directory.appendingPathComponent("BuildManifest.plist")))
     let container = try Data(contentsOf: directory.appendingPathComponent(firmware.components["GFX"]!))
     try VPhoneD16Firmware.decoded(container) { bytes in

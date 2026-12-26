@@ -43,3 +43,12 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.accessIPA") == 0x0 && $(read_gfx_observation "$index.changedTextPages") == 0 ]]
 done
 print "gfx-lock reproduced both GFX page table stores"
+
+result=$("$lab" gfx-tables "$inputs")
+for index in 0 1; do
+    [[ $(read_gfx_observation "$index.stop") == memoryWrite && $(read_gfx_observation "$index.mmu") == false ]]
+    [[ $(read_gfx_observation "$index.tables.base") == 0 && $(read_gfx_observation "$index.tables.declaredSize") == 0 ]]
+    [[ $(read_gfx_observation "$index.pcOffset") == 1688 && $(read_gfx_observation "$index.accessIPA") == 0x20000 ]]
+    [[ $(read_gfx_observation "$index.tablePages") == 8 && $(read_gfx_observation "$index.firstDescriptor") == 0x4403 ]]
+done
+print "gfx-tables reproduced writes to all eight reserved table pages"

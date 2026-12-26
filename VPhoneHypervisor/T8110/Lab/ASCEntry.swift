@@ -6,7 +6,8 @@ import Hypervisor
 /// remain read-only and non-executable.
 enum VPhoneASCEntry {
     enum Mode: String {
-        case first = "entry", setup, permissions, lock, linked, relocated, mapped, icestorm, aligned, control, timer
+        case first = "entry", setup, permissions, lock, tables, linked, relocated, mapped, icestorm, aligned, control, timer
+        var extendedLock: Bool { self == .lock || self == .tables }
         var ascControl: Bool { self == .control || self == .timer }
         var alignData: Bool { self == .aligned || ascControl }
         var useTuning: Bool { self == .icestorm || alignData }
@@ -39,6 +40,13 @@ enum VPhoneASCEntry {
         try requireHV(hv_vm_protect(base, pages.executableBytes, UInt64(HV_MEMORY_READ | HV_MEMORY_EXEC)), "ASC text")
         try requireHV(hv_vm_protect(base + UInt64(data.lowerBound), data.count,
                                    UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "ASC data")
+        let alias = try mode == .tables ? VPhoneGFXTableWindow(image) : nil
+        if let alias {
+            guard alias.base < base, alias.count <= base - alias.base else { throw VPhoneT8110Error("Overlapping GFX tables") }
+            try requireHV(hv_vm_map(payload + alias.offset, alias.base, alias.count, UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)),
+                          "GFX page-table alias")
+        }
+        defer { if let alias { hv_vm_unmap(alias.base, alias.count) } }
         let target = VPhoneFirmwareEntry.Target.asc(mode, image, payload)
         let physical = base + UInt64(pages.prefix)
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
@@ -53,7 +61,19 @@ enum VPhoneASCEntry {
                     memcmp(storage + $0, raw.baseAddress! + ($0 - pages.prefix), page) != 0
                 }.count
             }
-            return .init(data: changed)
+            var result = VPhoneFirmwareEntry.Changes(data: changed)
+            if let alias {
+                let tables = payload + alias.offset
+                let page = VPhoneDeviceRAM.pageSize
+                result.tables = alias
+                result.tablePages = image.memory.withUnsafeBytes { raw in
+                    stride(from: 0, to: alias.count, by: page).filter {
+                        memcmp(tables + $0, raw.baseAddress! + alias.offset + $0, page) != 0
+                    }.count
+                }
+                result.firstDescriptor = "0x" + String(tables.load(as: UInt64.self), radix: 16)
+            }
+            return result
         }
     }
 }
