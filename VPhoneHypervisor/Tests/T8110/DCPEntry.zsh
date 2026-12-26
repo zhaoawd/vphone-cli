@@ -301,4 +301,13 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     bitmap=$(dcp_observation toAP.0.data)
     (( bitmap == 0x008000000000051f ))
     print "dcp-inbox consumed the power request and HELLO_REPLY and advertised EPMAP page 0"
+    result=$("$lab" dcp-epmap "$inputs")
+    [[ $(dcp_observation endpointMap.complete) == true && $(dcp_observation pendingForIOP) == 0 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation receivedByAP.1.data) == $bitmap ]]
+    (( $(dcp_observation receivedByAP.2.data) == 0x0088000100822f3f ))
+    (( $(dcp_observation receivedByIOP.2.data) == 0x0080000000000001 ))
+    (( $(dcp_observation receivedByIOP.3.data) == 0x0088000100000000 ))
+    [[ $(dcp_observation endpointMap.pages.0) == 1311 && $(dcp_observation endpointMap.pages.1) == 8531775 ]]
+    [[ $(dcp_observation endpointMap.endpoints.7) == 32 && $(dcp_observation endpointMap.endpoints.19) == 55 ]]
+    print "dcp-epmap advertised two pages and received both acknowledgements"
 fi

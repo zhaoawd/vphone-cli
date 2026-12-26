@@ -159,6 +159,7 @@ struct VPhoneASCFIFOTrace {
     private(set) var receivedByIOP = [VPhoneASCMailbox.Message]()
     var readingByIOP: VPhoneASCMailbox.Message? { box.readingByIOP }
     private(set) var awaitingReply = false
+    private(set) var map = VPhoneRTKitEndpointMap()
     private var box = VPhoneASCMailbox()
 
     init() throws { try box.write(0x44, 4, 0x10) }
@@ -198,6 +199,21 @@ struct VPhoneASCFIFOTrace {
         guard staged.awaitingReply else { return }
         try staged.submit(2 << 52 | 12 << 16 | 12)
         staged.awaitingReply = false
+        self = staged
+    }
+
+    /// Commit the FIFO pop, bitmap and acknowledgement as a unit.
+    /// A different protocol message remains visible in the snapshot.
+    mutating func replyToMap() throws {
+        guard !receivedByAP.isEmpty, !awaitingReply, !map.complete,
+              box.irqLevels[2], box.pendingForIOP == 0 else { return }
+        var staged = self
+        let data = try staged.box.read(0x8830, 8)
+        let endpoint = try staged.box.read(0x8838, 8)
+        let message = VPhoneASCMailbox.Message(endpoint: UInt8(endpoint), data: data)
+        guard let reply = staged.map.accept(message) else { return }
+        try staged.submit(reply)
+        staged.receivedByAP.append(message)
         self = staged
     }
 

@@ -72,6 +72,7 @@ enum VPhoneFirmwareEntry {
         let receivedByIOP: [VPhoneASCMailbox.Message]?
         let readingByIOP: VPhoneASCMailbox.Message?
         let pendingForIOP: Int?
+        let endpointMap: VPhoneRTKitEndpointMap?
         let mailboxIRQ: [Bool]?
         let observedMDSCR: String?
         let physicalTimerControl: UInt64?
@@ -110,6 +111,7 @@ enum VPhoneFirmwareEntry {
         var firstSend: MailboxSend?
         var vectorObserver: VPhoneDCPVectorObserver?
         var reply = false
+        var discover = false
         var delay: VPhoneASCEntry.Mode.Delay?
         var helloReadBeforeWait: Bool?
         var replyAtWaitPC: String?
@@ -121,6 +123,7 @@ enum VPhoneFirmwareEntry {
         if case let .asc(mode, _, _) = target, mode.fifoEnabled {
             fifo = try .init()
             delay = mode.delay
+            discover = mode == .epmap
             reply = mode.replyEnabled && delay == nil
             injectIRQ = mode.injectIRQ
             edge = mode.edge
@@ -179,6 +182,7 @@ enum VPhoneFirmwareEntry {
         execution: while true {
             if delay == .acknowledgement { try fifo?.receiveHello() }
             if reply { try fifo?.replyToHello() }
+            if discover { try fifo?.replyToMap() }
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }
@@ -491,7 +495,7 @@ enum VPhoneFirmwareEntry {
                                toAP: fifo?.pendingMessages(),
                                receivedByAP: fifo?.receivedByAP, sentByAP: fifo?.sentByAP,
                                receivedByIOP: fifo?.receivedByIOP, readingByIOP: fifo?.readingByIOP,
-                               pendingForIOP: fifo?.messagesForIOP,
+                               pendingForIOP: fifo?.messagesForIOP, endpointMap: discover ? fifo?.map : nil,
                                mailboxIRQ: injectIRQ ? levels : nil,
                                observedMDSCR: observedMDSCR.map(hex),
                                physicalTimerControl: timer.accessed ? timer.control : nil,

@@ -1,3 +1,28 @@
+/// AP view of an ordered RTKit endpoint advertisement. The last flag
+/// occupies bit 51 and the page number bits 34:32. Do not interpret any
+/// reserved bits or acknowledge a page after the final one.
+struct VPhoneRTKitEndpointMap: Equatable, Encodable {
+    private(set) var pages = [UInt32]()
+    private(set) var complete = false
+    private(set) var endpoints = [UInt8]()
+
+    mutating func accept(_ message: VPhoneASCMailbox.Message) -> UInt64? {
+        let word = message.data
+        let page = Int((word >> 32) & 7)
+        let last = word & (1 << 51) != 0
+        guard !complete, message.endpoint == 0, word >> 52 == 8,
+              (word >> 35) & 0xFFFF == 0, page == pages.count,
+              last || page < 7 else { return nil }
+        let bitmap = UInt32(truncatingIfNeeded: word)
+        pages.append(bitmap)
+        complete = last
+        for bit in 0 ..< 32 where bitmap & (1 << bit) != 0 {
+            endpoints.append(UInt8(page * 32 + bit))
+        }
+        return UInt64(8) << 52 | UInt64(page) << 32 | (last ? 1 << 51 : 1)
+    }
+}
+
 /// Explicit lab profile for the public RTKit 11/12 management messages.
 /// This endpoint set is deliberately small. It does not boot RTKit firmware.
 struct VPhoneRTKit {

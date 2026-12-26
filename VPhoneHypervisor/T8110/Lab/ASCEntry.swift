@@ -10,14 +10,14 @@ enum VPhoneASCEntry {
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
-        case delayed165, delayed166, ack165, ack166, adjacent, inbox
+        case delayed165, delayed166, ack165, ack166, adjacent, inbox, epmap
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
                                   .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer, .heap165, .heap166,
-                                  .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox]
+                                  .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox, .epmap]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -30,7 +30,7 @@ enum VPhoneASCEntry {
         var inboxLine: VPhoneASCIOP.InboxLine? {
             switch self {
             case .adjacent: .adjacent
-            case .inbox: .nonempty
+            case .inbox, .epmap: .nonempty
             case .event165, .edge165, .heap165, .delayed165, .ack165: .first
             case .event166, .edge166, .heap166, .delayed166, .ack166: .second
             default: nil
@@ -44,7 +44,9 @@ enum VPhoneASCEntry {
             default: nil
             }
         }
-        var heapIRQ: Bool { self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || self == .inbox }
+        var heapIRQ: Bool {
+            self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
+        }
         var edge: Bool { self == .edge165 || self == .edge166 || heapIRQ }
         var readDebug: Bool { self == .event || inboxLine != nil }
         var injectIRQ: Bool { self == .irq || readDebug }

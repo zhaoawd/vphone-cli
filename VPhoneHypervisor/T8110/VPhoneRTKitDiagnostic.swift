@@ -55,17 +55,12 @@ struct VPhoneRTKitDiagnostic {
         try send(6 << 52 | 0x220)
         guard try expect(7) == 0x20 else { throw VPhoneT8110Error("IOP power mismatch") }
         try send(2 << 52 | UInt64(version) << 16 | UInt64(version))
-        var endpoints = [UInt8]()
-        for page in 0 ..< 8 {
-            let map = try expect(8)
-            let last = map & (1 << 51) != 0
-            guard (map >> 32) & 7 == page, last || page < 7 else { throw VPhoneT8110Error("Invalid endpoint map") }
-            for bit in 0 ..< 32 where (page != 0 || bit != 0) && map & (1 << bit) != 0 {
-                endpoints.append(UInt8(page * 32 + bit))
-            }
-            try send(8 << 52 | UInt64(page) << 32 | (last ? 1 << 51 : 1))
-            if last { break }
+        var map = VPhoneRTKitEndpointMap()
+        while !map.complete {
+            guard let reply = try map.accept(receive()) else { throw VPhoneT8110Error("Invalid endpoint map") }
+            try send(reply)
         }
+        let endpoints = map.endpoints.filter { $0 != 0 }
         for ep in endpoints { try send(5 << 52 | UInt64(ep) << 32 | 2) }
         try send(11 << 52 | 0x20)
         guard try expect(11) == 0x20 else { throw VPhoneT8110Error("AP power mismatch") }
