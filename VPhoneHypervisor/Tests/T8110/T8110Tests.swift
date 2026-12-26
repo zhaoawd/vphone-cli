@@ -35,6 +35,7 @@ struct T8110Tests {
             try testASC()
             try testASCRegisters()
             try testSART()
+            try testNVMMU()
             try testPhysicalMemory()
             try testUATRead()
             try testUATWrite()

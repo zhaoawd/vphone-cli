@@ -1,0 +1,137 @@
+import Foundation
+
+func testANS2(_ board: VPhoneD16Board) throws {
+    let image = Data((0 ..< (4096 * 64)).map { UInt8(truncatingIfNeeded: $0 / 251) })
+    let bus = try VPhoneD16Bus(board: board)
+    let ram = try VPhoneDeviceRAM(base: 0x8_0000_0000, size: 0x50000)
+    try rejects { try bus.attachANS(ram: ram, image: Data(count: 1)) }
+    try bus.attachANS(ram: ram, image: image)
+    try rejects { try bus.attachANS(ram: ram, image: image) }
+    let base = board.storage.nvme.base
+    let aic = board.aic.base, irq = board.storage.irq
+    let mask = aic + VPhoneAIC2.maskClear + 4 * UInt64(irq / 32)
+    func read(_ offset: UInt64, _ size: UInt32 = 4) throws -> UInt64 { try bus.read(base + offset, size: size) }
+    func set(_ offset: UInt64, _ value: UInt64, _ size: UInt32 = 4) throws {
+        try bus.write(base + offset, size: size, value: value)
+    }
+    try rejects { _ = try read(0x1300) }
+    try bus.activate(.storage)
+    try check(try read(0x1300) == 0)
+    try rejects { try set(0x14, 0x460001) }
+    _ = try VPhoneRTKitDiagnostic(bus, .storage).start()
+    try check(try read(0x1300) == 0xDE71CE55 && read(0, 8) & 0xFFFF == 63)
+    try bus.write(aic + 0x14, size: 4, value: 1)
+    let admin = ram.base, adminCQ = admin + 0x1000, adminTCB = admin + 0x2000
+    let io = admin + 0x4000, ioCQ = admin + 0x5000, ioTCB = admin + 0x6000
+    let output = admin + 0x8000
+    try set(0x24908, 1)
+    try set(0x1210, 0x003F_003F)
+    try set(0x28100, 63)
+    try set(0x28108, adminTCB, 8)
+    try set(0x28110, ioTCB & 0xFFFF_FFFF)
+    try set(0x28114, ioTCB >> 32)
+    try set(0x30, adminCQ, 8)
+    try set(0x24, 0x30003)
+    try rejects { try set(0x14, 0x460001) } // Missing SQ.
+    try set(0x28, admin, 8)
+    try set(0x30, admin, 8)
+    try rejects { try set(0x14, 0x460001) } // SQ and CQ overlap
+    try check(try read(0x1C) == 0)
+    try set(0x30, adminCQ, 8)
+    try set(0x14, 0x460001)
+    try check(try read(0x1C) == 1 && read(0x28110, 8) == ioTCB)
+    try rejects { try set(0x24, 0) }
+    try rejects { try set(0x24910, 0) } // No I/O queues yet.
+    func post(_ tag: UInt16, _ opcode: UInt8, _ pointer: UInt64, _ low: UInt32, _ high: UInt32,
+              _ blocks: UInt16 = 0, second: UInt64 = 0, ns: UInt32 = 0, data: Bool = false) throws {
+        let sq = (data ? io : admin) + UInt64(tag) * 64
+        let control = (data ? ioTCB : adminTCB) + UInt64(tag) * 128
+        var cmd = Data(count: 64)
+        cmd[0] = opcode
+        cmd.putLE(tag, at: 2)
+        cmd.putLE(ns, at: 4)
+        cmd.putLE(pointer, at: 24)
+        cmd.putLE(second, at: 32)
+        cmd.putLE(low, at: 40)
+        cmd.putLE(high, at: 44)
+        cmd.putLE(blocks, at: 48)
+        var tcb = Data(count: 128)
+        tcb[1] = pointer == 0 ? 0 : (opcode & 1 == 0 ? 1 : 2)
+        tcb.putLE(tag, at: 2)
+        tcb.putLE(blocks, at: 4)
+        tcb.putLE(pointer, at: 24)
+        tcb.putLE(second, at: 32)
+        try ram.store(cmd, at: sq)
+        try ram.store(tcb, at: control)
+        try set(data ? 0x24910 : 0x2490C, UInt64(tag))
+    }
+    func complete(_ index: UInt64, _ tag: UInt16, data: Bool = false, status: UInt16 = 0) throws {
+        let entry = try ram.copy(at: (data ? ioCQ : adminCQ) + index % 4 * 16, count: 16)
+        try check(entry.u16(12) == tag && entry.u16(14) >> 1 == status)
+        try check(entry.u16(14) & 1 == 1 - ((index / 4) & 1))
+        try bus.write(mask, size: 4, value: 1 << (irq % 32))
+        try check(try bus.irq && bus.read(aic + VPhoneAIC2.event, size: 4) == 0x10000 | UInt64(irq))
+        try set(0x28118, UInt64(tag))
+        try check(try read(0x28120) == 0)
+        try set(data ? 0x100C : 0x1004, (index + 1) % 4)
+        try bus.write(mask, size: 4, value: 1 << (irq % 32))
+        try check(try !bus.irq)
+    }
+    try post(0, 6, output, 1, 0)
+    try check(try ram.copy(at: output, count: 520).u32(516) == 1)
+    try rejects { try set(0x2490C, 0) }
+    try rejects { try set(0x1004, 2) }
+    try complete(0, 0)
+    try post(2, 6, output, 0, 0, ns: 1)
+    try check(try ram.word(at: output) == 64 && ram.copy(at: output + 130, count: 1).first == 12)
+    try complete(1, 2)
+    try post(1, 5, ioCQ, 0x30001, 3)
+    try complete(2, 1)
+    try post(3, 1, io, 0x30001, 0x10001)
+    try complete(3, 3)
+    try post(0, 6, output, 1, 0)
+    try rejects { try post(0, 2, output, 3, 0, ns: 1, data: true) } // shared tag
+    try complete(4, 0)
+    try post(0, 2, output, 7, 0, 1, second: output + 0x5000, ns: 1, data: true)
+    try check(try ram.copy(at: output, count: 4096) == image[7 * 4096 ..< 8 * 4096])
+    try check(try ram.copy(at: output + 0x5000, count: 4096) == image[8 * 4096 ..< 9 * 4096])
+    try complete(0, 0, data: true)
+    try post(0, 2, output, 63, 0, 1, second: output + 0x1000, ns: 1, data: true)
+    try complete(1, 0, data: true, status: 0x80)
+    try post(1, 1, output, 7, 0, ns: 1, data: true)
+    try complete(2, 1, data: true, status: 0x20)
+    let saved = try ram.copy(at: output, count: 4096)
+    try rejects { try post(1, 2, ioTCB, 0, 0, ns: 1, data: true) }
+    try rejects { try post(1, 2, output, 0, 0, 1, second: ioCQ, ns: 1, data: true) }
+    try check(try ram.copy(at: output, count: 4096) == saved && !bus.irq)
+    for index in 3 ..< 12 {
+        try post(2, 2, output, 7, 0, ns: 1, data: true)
+        try complete(UInt64(index), 2, data: true)
+        try check(try ram.copy(at: output, count: 4096) == saved)
+    }
+    try set(0x0C, 1)
+    try post(2, 2, output, 0, 0, ns: 1, data: true)
+    try check(try !bus.irq)
+    try post(0, 2, output, 1, 0, ns: 1, data: true)
+    try post(1, 2, output, 2, 0, ns: 1, data: true)
+    try rejects { try post(3, 2, output, 3, 0, ns: 1, data: true) }
+    try set(0x10, 1)
+    try check(try bus.irq)
+    try set(0x28118, 0)
+    try rejects { try set(0x24910, 0) } // Unacknowledged completion still holds the tag.
+    try set(0x100C, 2)
+    try check(try bus.irq)
+    try set(0x100C, 3)
+    try check(try !bus.irq)
+    try rejects { try set(0x24910, 1) } // TCB has not been invalidated.
+    try set(0x14, 0x460000)
+    try check(try read(0x1C) == 0 && !bus.irq)
+    try rejects { try set(0x24910, 0) }
+    try bus.write(board.devices["ans"]!.base + 0x44, size: 4, value: 0)
+    try check(try read(0x1300) == 0)
+    _ = try VPhoneRTKitDiagnostic(bus, .storage).start()
+    try check(try read(0x28, 8) == 0 && read(0x28100) == 0)
+    ram.invalidate()
+    try rejects { _ = try read(0x1300) }
+    print("Verified ANS2 linear queues, NVMMU, Identify, Read, completion wrap and IRQ masking")
+}

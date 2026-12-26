@@ -1,3 +1,5 @@
+import Foundation
+
 /// Device state belongs to the vCPU thread. An unknown transaction stops
 /// the bring-up run so a driver waiting on an unimplemented register is visible.
 final class VPhoneD16Bus {
@@ -7,6 +9,7 @@ final class VPhoneD16Bus {
     private var uart = VPhoneSamsungUART()
     private var pmgr: VPhonePMGR
     private let sart = VPhoneSART3()
+    private var ans: VPhoneANS2?
     private struct Bank {
         let controller: String
         let window: VPhoneD16Device.Window
@@ -83,6 +86,11 @@ final class VPhoneD16Bus {
         return instance.asc
     }
 
+    func attachANS(ram: VPhoneDeviceRAM, image: Data) throws {
+        guard ans == nil else { throw VPhoneT8110Error("ANS namespace already installed") }
+        ans = try VPhoneANS2(ram: ram, image: image, asc: coprocessor(.storage))
+    }
+
     private func updateExternalLines() throws {
         // A DMA walk can fail without an MMIO write. Poll the level before
         // each IRQ injection and AIC read. DCP and both display banks share it.
@@ -93,6 +101,9 @@ final class VPhoneD16Bus {
             for (line, level) in zip(item.device.interrupts, item.asc.irqLevels) {
                 try aic.setLine(line, high: level)
             }
+        }
+        if let ans, let path = coprocessors[.storage]?.power {
+            try aic.setLine(board.storage.irq, high: pmgr.active(path) && ans.pending)
         }
     }
 
@@ -116,6 +127,7 @@ final class VPhoneD16Bus {
         case uart(UInt64)
         case pmgr
         case sart(UInt64)
+        case nvme(UInt64)
         case dart(VPhoneDART, UInt64)
         case asc(VPhoneASC, UInt64)
     }
@@ -126,6 +138,11 @@ final class VPhoneD16Bus {
         let filter = board.storage.sart
         if size == 4, address >= filter.base, address - filter.base < filter.size {
             return .sart(address - filter.base)
+        }
+        let controller = board.storage.nvme
+        if ans != nil, address >= controller.base, address - controller.base < controller.size,
+           let path = coprocessors[.storage]?.power, pmgr.active(path) {
+            return .nvme(address - controller.base)
         }
         if address >= aic.base, address - aic.base < aic.size, size == 4 {
             return .aic(address - aic.base)
@@ -152,6 +169,7 @@ final class VPhoneD16Bus {
         switch try register(address, size: size) {
         case .pmgr: return try pmgr.read(address)
         case let .sart(offset): return try UInt64(sart.read(offset))
+        case let .nvme(offset): return try ans!.read(offset, size)
         case let .dart(dart, offset): return try UInt64(dart.read(offset))
         case let .asc(asc, offset): return try asc.read(offset, size)
         case let .aic(offset):
@@ -182,6 +200,7 @@ final class VPhoneD16Bus {
                 }
             }
         case let .sart(offset): try sart.write(offset, UInt32(truncatingIfNeeded: value))
+        case let .nvme(offset): try ans!.write(offset, size, value)
         case let .dart(dart, offset): try dart.write(offset, UInt32(truncatingIfNeeded: value))
         case let .asc(asc, offset): try asc.write(offset, size, value)
         case let .aic(offset):

@@ -3,6 +3,9 @@
 #include "../../vphone_hv_mmio_access.h"
 #include <libkern/OSCacheControl.h>
 
-extern const uint8_t vphone_d16_console_guest[4096];
+extern const uint8_t vphone_d16_console_guest[];
+extern const uint8_t vphone_d16_console_guest_end[];
 static inline const uint8_t *vphone_d16_console_code(void) { return vphone_d16_console_guest; }
-static inline size_t vphone_d16_console_size(void) { return sizeof(vphone_d16_console_guest); }
+static inline size_t vphone_d16_console_size(void) {
+    return (uintptr_t)vphone_d16_console_guest_end - (uintptr_t)vphone_d16_console_guest;
+}

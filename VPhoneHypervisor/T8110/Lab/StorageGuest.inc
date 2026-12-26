@@ -1,0 +1,217 @@
+// ANS diagnostic. x12 points at the immutable power, device and check
+// parameters. The AP builds the command, TCB and PRP pages in writable
+// RAM at +0x4000 ..< +0x10000. Data at +0x10000 is read-only to the AP.
+Lans:
+    mov x12, x30
+    mov x15, x12
+    mov w11, #4
+LansPower:
+    ldr x16, [x15], #8
+    mov w8, #15
+    str w8, [x16]
+    ldr w8, [x16]
+    and w8, w8, #0xf0
+    cmp w8, #0xf0
+    b.ne Lfailed
+    subs w11, w11, #1
+    b.ne LansPower
+    ldr x14, [x12, #32]
+    ldp x21, x22, [x12, #48]
+    ldr x23, [x12, #64]
+    mov w8, #16
+    str w8, [x14, #0x44]
+    add x14, x14, #8, lsl #12
+    adr x15, LansManagement
+    adr x16, LansManagementEnd
+    b Lstep
+
+LansSetup:
+    ldr x14, [x12, #40]
+    ldr w8, [x14, #0x1300]
+    mov w9, #0xce55
+    movk w9, #0xde71, lsl #16
+    cmp w8, w9
+    b.ne Lfailed
+    add x11, x14, #0x24, lsl #12
+    add x15, x14, #0x28, lsl #12
+    mov w8, #1
+    str w8, [x11, #0x908]
+    mov w8, #63
+    str w8, [x15, #0x100]
+    orr w8, w8, w8, lsl #16
+    str w8, [x14, #0x1210]
+    add x1, x12, #4, lsl #12
+    add x2, x1, #1, lsl #12
+    add x3, x2, #1, lsl #12
+    str x3, [x15, #0x108]
+    add x8, x3, #4, lsl #12
+    str x8, [x15, #0x110]
+    str x1, [x14, #0x28]
+    str x2, [x14, #0x30]
+    mov w8, #3
+    orr w8, w8, w8, lsl #16
+    str w8, [x14, #0x24]
+    movz w8, #0x46, lsl #16
+    orr w8, w8, #1
+    str w8, [x14, #0x14]
+    ldr w8, [x14, #0x1c]
+    tbz w8, #0, Lfailed
+    str w22, [x21]
+    add x17, x11, #0x90c
+    add x26, x14, #1, lsl #12
+    add x26, x26, #4
+    mov x16, #0
+
+    // Identify controller, then namespace 1. Require one namespace and
+    // one 4 KiB format matching the immutable test volume.
+    mov w8, #6
+    mov w9, #0
+    mov w18, #0
+    add x24, x12, #14, lsl #12
+    mov x25, #0
+    mov x27, #1
+    bl LansSubmit
+    ldr w8, [x24, #516]
+    cmp w8, #1
+    b.ne Lfailed
+    mov w8, #6
+    mov w9, #1
+    add x24, x24, #1, lsl #12
+    mov x27, #0
+    bl LansSubmit
+    ldr x8, [x24]
+    ldr x9, [x12, #72]
+    cmp x8, x9
+    b.ne Lfailed
+    ldrb w8, [x24, #130]
+    cmp w8, #12
+    b.ne Lfailed
+
+    // Create a four-entry CQ with IRQ delivery, then its SQ.
+    mov w8, #5
+    mov w9, #0
+    add x24, x2, #4, lsl #12
+    mov x27, #1
+    movk x27, #3, lsl #16
+    movk x27, #3, lsl #32
+    bl LansSubmit
+    mov w8, #1
+    mov w9, #0
+    add x24, x1, #4, lsl #12
+    movk x27, #1, lsl #32
+    movk x27, #1, lsl #48
+    bl LansSubmit
+
+    add x1, x1, #4, lsl #12
+    add x2, x2, #4, lsl #12
+    add x3, x3, #4, lsl #12
+    add x17, x17, #4
+    add x26, x26, #8
+    mov x16, #0
+    add x29, x12, #16, lsl #12
+LansRead:
+    // Place each pair of logical blocks in reverse physical order.
+    // The PRP list starts with the second page of each request.
+    lsl x27, x16, #5
+    add x24, x29, x27, lsl #12
+    add x24, x24, #1, lsl #12
+    add x25, x12, #12, lsl #12
+    add x25, x25, x16, lsl #12
+    mov w18, #31
+    cbz x16, LansList
+    ldr x18, [x12, #72]
+    sub x18, x18, #33
+LansList:
+    mov x8, #0
+LansPage:
+    add x9, x8, #1
+    add x9, x27, x9
+    eor x9, x9, #1
+    add x9, x29, x9, lsl #12
+    str x9, [x25, x8, lsl #3]
+    add x8, x8, #1
+    cmp x8, x18
+    b.lo LansPage
+    mov w8, #2
+    mov w9, #1
+    bl LansSubmit
+    cmp x16, #2
+    b.lo LansRead
+
+    mov x16, #0
+    mov w13, #-1
+LansBlock:
+    eor x8, x16, #1
+    add x8, x29, x8, lsl #12
+    mov x18, #512
+LansCRC:
+    ldr x9, [x8], #8
+    crc32x w13, w13, x9
+    subs x18, x18, #1
+    b.ne LansCRC
+    add x16, x16, #1
+    ldr x8, [x12, #72]
+    cmp x16, x8
+    b.lo LansBlock
+    mvn w13, w13
+    ldr x8, [x12, #80]
+    cmp x8, x13
+    b.ne Lfailed
+    str wzr, [x14, #0x14]
+    ldr w8, [x14, #0x1c]
+    tbnz w8, #0, Lfailed
+    mov w8, #'N'
+    strb w8, [x0, #0x20]
+    b Ldone
+
+// w8 opcode, w9 namespace, x16 tag, w18 zero-based length,
+// x24/x25 PRPs and x27 command dwords 10 and 11.
+LansSubmit:
+    add x19, x1, x16, lsl #6
+    add x20, x3, x16, lsl #7
+    strb w8, [x19]
+    strh w16, [x19, #2]
+    str w9, [x19, #4]
+    stp x24, x25, [x19, #24]
+    str x27, [x19, #40]
+    str w18, [x19, #48]
+    and w8, w8, #1
+    add w8, w8, #1
+    strb w8, [x20, #1]
+    strh w16, [x20, #2]
+    str w18, [x20, #4]
+    stp x24, x25, [x20, #24]
+    add w28, w6, #1
+    dmb sy
+    str w16, [x17]
+    isb
+    cmp w6, w28
+    b.ne Lfailed
+    add x16, x16, #1
+    ret
+
+LansIRQ:
+    dmb sy
+    add x8, x2, x16, lsl #4
+    ldr w8, [x8, #12]
+    orr w9, w16, #0x10000
+    cmp w8, w9
+    b.ne Lfailed
+    str w16, [x15, #0x118]
+    ldr w8, [x15, #0x120]
+    cbnz w8, Lfailed
+    add w8, w16, #1
+    and w8, w8, #3
+    str w8, [x26]
+    str w22, [x21]
+    add w6, w6, #1
+    eret
+
+.p2align 3
+LansManagement:
+    .quad 0, 0x00100000000c000b
+    .quad 0x0060000000000220, 0x0070000000000020
+    .quad 0x00200000000c000c, 0x0088000000000001
+    .quad 0x0088000000000000, 0
+    .quad 0x00b0000000000020, 0x00b0000000000020
+LansManagementEnd:

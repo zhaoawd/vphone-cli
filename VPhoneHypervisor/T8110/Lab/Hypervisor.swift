@@ -20,6 +20,7 @@ struct VPhoneD16Diagnostic {
         var waitExits = 0
         var checkedRegions: [VPhoneD16BootStaging.Region]?
         var checkedBytes: UInt64?
+        var storage: VPhoneANSGuest.Report?
         var displayProgrammed = false
         var displaySwap: VPhoneDCPGuest.Report?
         var submittedCompute: [VPhoneAGXDispatch.Report]?
@@ -33,7 +34,7 @@ struct VPhoneD16Diagnostic {
     private var result = Result()
 
     static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil, staging: VPhoneD16BootStaging? = nil,
-                    display: VPhoneDCPGuest? = nil, render: (() throws -> Void)? = nil,
+                    storage: VPhoneANSGuest? = nil, display: VPhoneDCPGuest? = nil, render: (() throws -> Void)? = nil,
                     compute: VPhoneAGXDispatch.Run? = nil) throws -> Result {
         if let display, display.memory !== frame { throw VPhoneT8110Error("Foreign DCP memory") }
         let bus = try frame?.bus ?? VPhoneD16Bus(board: board)
@@ -68,6 +69,26 @@ struct VPhoneD16Diagnostic {
         try diagnostic.set(HV_REG_X16, descriptor)
         try diagnostic.set(HV_REG_X30, 0)
         try diagnostic.set(HV_REG_X14, 0)
+        if let storage {
+            guard frame == nil, staging == nil else { throw VPhoneT8110Error("Mixed ANS and frame/staging test") }
+            let ram = storage.ram
+            try bus.attachANS(ram: ram, image: storage.image)
+            return try ram.withReadOnlyMapping { bytes in
+                try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,
+                                        UInt64(HV_MEMORY_READ)), "map ANS RAM")
+                defer { hv_vm_unmap(ram.base, ram.size) }
+                try requireHV(hv_vm_protect(ram.base + 0x4000, 0xC000, UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)),
+                              "ANS queue pages")
+                try diagnostic.set(HV_REG_X10, 0)
+                try diagnostic.set(HV_REG_X11, 0)
+                try diagnostic.set(HV_REG_X30, ram.base)
+                var report = try diagnostic.execute(ipa, storage: storage)
+                try storage.verify(diagnostic.get(HV_REG_X13))
+                report.storage = storage.report
+                report.program = "D16 ANS2 read-only diagnostic"
+                return report
+            }
+        }
         if let staging {
             guard frame == nil else { throw VPhoneT8110Error("Unexpected frame in staging test") }
             let ram = staging.ram
@@ -197,13 +218,15 @@ struct VPhoneD16Diagnostic {
     }
 
     private mutating func execute(_ ipa: UInt64, frame: VPhoneFrameMemory? = nil, checkingMemory: Bool = false,
+                                  storage: VPhoneANSGuest? = nil,
                                   display: VPhoneDCPGuest? = nil, render: (() throws -> Void)? = nil,
                                   compute: VPhoneAGXDispatch.Run? = nil) throws -> Result {
         let submits = frame?.trace.submission != nil
         let draws = frame?.trace.graphics != nil
         let graphics = try bus.coprocessor(.graphics)
         let expectedIRQ: UInt32
-        if let display { expectedIRQ = 0x10000 | display.setup.irq }
+        if let storage { expectedIRQ = 0x10000 | storage.report.irq }
+        else if let display { expectedIRQ = 0x10000 | display.setup.irq }
         else { expectedIRQ = submits ? UInt32(truncatingIfNeeded: try get(HV_REG_X23)) : 0x10000 | bus.uartIRQ }
         let control = try system(HV_SYS_REG_SCTLR_EL1)
         try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SCTLR_EL1, control & ~1), "SCTLR_EL1")
@@ -254,6 +277,10 @@ struct VPhoneD16Diagnostic {
                 }
                 mach_wait_until(min(until, deadline.rawValue))
             case 0x24:
+                if let storage, fault.physical_address == bus.board.storage.nvme.base + 0x2490C ||
+                    fault.physical_address == bus.board.storage.nvme.base + 0x24910 {
+                    try storage.ram.guestWrite(at: storage.ram.base + 0x4000, count: 0xC000)
+                }
                 try access(syndrome, ipa: fault.physical_address)
                 if graphics.hasSubmission {
                     guard let frame, let compute, submits, result.submittedCompute == nil else {
@@ -280,6 +307,7 @@ struct VPhoneD16Diagnostic {
                 result.timerCount = try Int(truncatingIfNeeded: get(HV_REG_X7))
                 var expected = checkingMemory ? "DITTM" : "DITT"
                 var irqs = 1
+                if storage != nil { expected += "N"; irqs += 6 }
                 if submits { expected += "G"; irqs += 1 }
                 if draws { expected += "R"; irqs += 1 }
                 if display != nil { expected += "P"; irqs += 1 }

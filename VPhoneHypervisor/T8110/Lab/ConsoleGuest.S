@@ -38,8 +38,9 @@ Ltimer:
     cmp w7, #2
     b.lo Ltimer
     cbnz x10, Ldisplay
-    cbnz x30, Lstage
-    b Ldone
+    cbz x30, Ldone
+    cbz x11, Lans
+    b Lstage
 Ldisplay:
     // Optional display test. Read the UAT context from mapped guest RAM,
     // then program the display's stream 0. No AGX firmware ABI is implied.
@@ -89,6 +90,7 @@ Lread:
 Lnext:
     cmp x15, x16
     b.lo Lstep
+    cbz x10, LansSetup
     cbz w11, Lswap
     mov w20, #0x20
     str x24, [x14, #0x800]
@@ -158,6 +160,7 @@ Lgraphics:
     cbz x14, Lfailed
     cmp w9, w23
     b.ne Lfailed
+    cbz x10, LansIRQ
     cbz w11, Lpresented
     ldr x8, [x14, #0x830]
     ldr x9, [x14, #0x838]
@@ -387,3 +390,8 @@ Lvectors:
     b Lfailed
     .space 124
 .endr
+
+#include "StorageGuest.inc"
+.p2align 3
+.globl _vphone_d16_console_guest_end
+_vphone_d16_console_guest_end:
