@@ -1,6 +1,13 @@
-/// Independent ASC ports. The optional lab peer can offer one mapped
-/// scratch page for initialization. All other requests remain pending.
+/// Independent ASC ports. The isolated peer offers one scratch page
+/// for initialization and can respond to one observed display key write.
 struct VPhoneDCPSMC: Encodable {
+    enum Response { case observe, zero, one }
+    struct DisplayWrite: Encodable {
+        let value: UInt32
+        let status: UInt64?
+        var consumed = false
+        var notification: UInt32?
+    }
     let window: VPhoneD16Device.Window
     private var queue = VPhoneASCMailbox.FIFO()
     private var inbox = VPhoneASCMailbox.FIFO()
@@ -10,7 +17,8 @@ struct VPhoneDCPSMC: Encodable {
     private(set) var offered: UInt64?
     private(set) var received: VPhoneASCMailbox.Message?
     private(set) var notification: UInt32?
-    private enum CodingKeys: CodingKey { case window, requests, statusReads, replyReads, offered, received, notification }
+    private(set) var gp13: DisplayWrite?
+    private enum CodingKeys: CodingKey { case window, requests, statusReads, replyReads, offered, received, notification, gp13 }
     var hasReply: Bool { inbox.first != nil }
 
     mutating func readReplyStatus() -> UInt32? {
@@ -52,17 +60,42 @@ struct VPhoneDCPSMC: Encodable {
         return true
     }
 
+    // The four bytes are sampled only while stopped at WFI. Match the
+    // gP13 write, its tag (0), length (4) and payload before dequeueing.
+    mutating func offerGP13(_ page: UnsafeRawBufferPointer, response: Response) -> Bool {
+        guard let offered, received == .init(endpoint: 32, data: offered), notification == 0x80,
+              gp13 == nil, !hasReply, queue.count == 1,
+              queue.first == .init(endpoint: 32, data: 0x6750_3133_0004_0011),
+              page.count == VPhoneDeviceRAM.pageSize else { return false }
+        let value = UInt32(littleEndian: page.loadUnaligned(as: UInt32.self))
+        guard value == 0x0080_0000 else { return false }
+        if response == .observe {
+            gp13 = .init(value: value, status: nil)
+            return false
+        }
+        let status: UInt64 = response == .zero ? 0 : 1
+        do { try inbox.push(.init(endpoint: 32, data: status)) } catch { return false }
+        _ = queue.pop()
+        gp13 = .init(value: value, status: status)
+        return true
+    }
+
     mutating func receive(_ pair: VPhoneASCFIFOTrace.Pair) -> VPhoneASCMailbox.Message? {
         guard pair.offset == 0x4890, pair.first == nil, pair.second == nil,
               let reply = inbox.pop() else { return nil }
-        received = reply
+        if gp13?.status != nil { gp13?.consumed = true } else { received = reply }
         return reply
     }
 
     mutating func signal(ipa: UInt64, value: UInt32) -> Bool {
-        guard received != nil, notification == nil, ipa == window.base + 0x30000,
+        guard received != nil, ipa == window.base + 0x30000,
               value.nonzeroBitCount == 1 else { return false }
-        notification = value
+        if notification == nil {
+            notification = value
+        } else {
+            guard gp13?.consumed == true, gp13?.notification == nil, value == 0x80 else { return false }
+            gp13?.notification = value
+        }
         return true
     }
 }

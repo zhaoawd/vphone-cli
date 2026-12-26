@@ -130,6 +130,7 @@ enum VPhoneFirmwareEntry {
                         syslog: UnsafeRawBufferPointer? = nil,
                         channel: UnsafeMutableRawBufferPointer? = nil,
                         rings: UnsafeMutableRawBufferPointer? = nil,
+                        smcPage: UnsafeRawBufferPointer? = nil,
                         traceEntry: UInt64? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
@@ -304,9 +305,15 @@ enum VPhoneFirmwareEntry {
             }
             if translated, let service, service.smcBase != nil, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
-               io?.canReceive(on: .smc) == true, smc?.offerBuffer(service) == true {
-                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC initialization")
-                continue
+               io?.canReceive(on: .smc) == true {
+                var offered = smc?.offerBuffer(service) == true
+                if !offered, let response = peerMode?.gp13, let smcPage {
+                    offered = smc?.offerGP13(smcPage, response: response) == true
+                }
+                if offered {
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC reply")
+                    continue
+                }
             }
             if translated, let operation = peerMode?.afkOperation, let rings, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,

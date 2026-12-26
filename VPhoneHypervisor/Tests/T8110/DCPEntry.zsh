@@ -802,8 +802,33 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             [[ $(dcp_observation stop) == wait && $(dcp_observation smc.requests) == 2 ]]
             (( $(dcp_observation performance.notification) == 0x2000000000000000 ))
             (( $(dcp_observation smc.requests.1.endpoint) == 32 && $(dcp_observation smc.requests.1.data) == 0x6750313300040011 ))
+            (( $(dcp_observation smc.gp13.value) == 0x800000 ))
+            [[ $(dcp_observation smc.gp13.consumed) == false && $(dcp_observation smc.replyReads) == 1 ]]
             [[ $(dcp_observation syslog.records.67.message) == "IOMFB: AppleDCPAVPowerController found, powering up" ]]
             print "$probe reported a gP13 request on the SMC link and reached WFI"
+        fi
+    done
+    for probe code in dcp-gp13-one 1 dcp-gp13-zero 0 dcp-gp13-pmgr 0; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation afkProgress.tx.reader) == 128 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        [[ $(dcp_observation stop) == memoryRead && $(dcp_observation smc.requests) == 2 ]]
+        [[ $(dcp_observation smc.received.data) == $(dcp_observation service.smcBase) ]]
+        [[ $(dcp_observation smc.gp13.status) == $code && $(dcp_observation smc.gp13.consumed) == true ]]
+        (( $(dcp_observation smc.gp13.value) == 0x800000 && $(dcp_observation smc.gp13.notification) == 0x80 ))
+        [[ $(dcp_observation smc.replyReads) == 2 && $(dcp_observation smc.notification) == 128 ]]
+        if [[ $probe == dcp-gp13-pmgr ]]; then
+            [[ $(dcp_observation accessIPA) == 0x231080024 && $(dcp_observation displayPMGR.log) == 98 ]]
+            for idx store value in 81 false 0 92 true 0 94 true 15 95 false 255 97 true 0x100000ff; do
+                [[ $(dcp_observation displayPMGR.log.$idx.offset) == 16 && $(dcp_observation displayPMGR.log.$idx.write) == $store ]]
+                (( $(dcp_observation displayPMGR.log.$idx.value) == value ))
+            done
+            print "$probe reached the 32-bit read at 0x231080024"
+        else
+            [[ $(dcp_observation accessIPA) == 0x23b710010 && $(dcp_observation displayPMGR.pending.offset) == 16 ]]
+            print "$probe consumed SMC status $code and reached display PMGR +0x10"
         fi
     done
 fi

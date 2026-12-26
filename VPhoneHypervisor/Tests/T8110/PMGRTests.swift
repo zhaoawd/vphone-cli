@@ -50,6 +50,14 @@ private func testDisplayPMGR(_ board: VPhoneD16Board) throws {
     var local = try VPhoneDCPPMGR(board)
     let slot = local.base + 0x38
     let apPower = try VPhonePMGR(board.pmgr)
+    let avSlot = local.base + 0x10
+    var av = try VPhoneDCPPMGR(board, avSlot: true)
+    try check(!apPower.contains(avSlot) && local.access(ipa: avSlot, write: nil) == nil)
+    try check(av.access(ipa: avSlot, write: nil) == 0)
+    try check(av.access(ipa: avSlot, write: 1) == nil && av.access(ipa: avSlot + 8, write: nil) == nil)
+    try check(av.access(ipa: avSlot, write: 15) == 15 && av.access(ipa: avSlot, write: nil) == 255)
+    try check(av.access(ipa: avSlot, write: 0x1000_00FF) == 0x1000_00FF)
+    try check(av.access(ipa: avSlot, write: nil) == 0x1000_00FF && local.log.isEmpty)
     try check(slot == 0x2_3B71_0038 && !apPower.contains(slot))
     try check(local.access(ipa: slot, write: nil) == 0)
     try check(local.log.count == 1 && local.log[0].offset == 0x38 && !local.log[0].write)

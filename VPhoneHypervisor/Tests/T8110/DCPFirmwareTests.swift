@@ -26,6 +26,52 @@ private func testSMCInit(_ board: VPhoneD16Board, _ memory: VPhoneDCPServiceMemo
     for _ in 2 ..< 1024 { try check(smc.readReplyStatus() != nil) }
     try check(smc.readReplyStatus() == nil && smc.replyReads == 1024)
     try check(!smc.offerBuffer(memory) && smc.requests.count == 1)
+    try testSMCDisplayWrite(board, memory)
+}
+
+private func testSMCDisplayWrite(_ board: VPhoneD16Board, _ memory: VPhoneDCPServiceMemory) throws {
+    let pop = VPhoneASCFIFOTrace.Pair(offset: 0x4890, first: nil, second: nil)
+    let command: UInt64 = 0x6750_3133_0004_0011
+    var smc = try VPhoneDCPSMC(board.devices["smc"])
+    let signal = smc.window.base + 0x30000
+    var page = Data(count: VPhoneDeviceRAM.pageSize)
+    page.putLE(UInt32(0x0080_0000), at: 0)
+    try check(smc.send(.init(offset: 0xc800, first: 0x80017, second: 32)))
+    try check(smc.offerBuffer(memory) && smc.receive(pop)?.data == memory.smcBase)
+    var early = smc
+    try check(early.send(.init(offset: 0xc800, first: command, second: 32)))
+    try page.withUnsafeBytes { try check(!early.offerGP13($0, response: .zero)) }
+    try check(smc.signal(ipa: signal, value: 0x80))
+    for (word, ep): (UInt64, UInt64) in [(command, 33), (command ^ 1, 32), (command ^ 0x1000, 32),
+                                        (command ^ 0x10000, 32), (command ^ 1 << 32, 32)] {
+        var other = smc
+        try check(other.send(.init(offset: 0xc800, first: word, second: ep)))
+        try page.withUnsafeBytes { try check(!other.offerGP13($0, response: .zero)) }
+        try check(!other.hasReply && other.gp13 == nil)
+    }
+    try check(smc.send(.init(offset: 0xc800, first: command, second: 32)))
+    try page.dropLast().withUnsafeBytes { try check(!smc.offerGP13($0, response: .zero)) }
+    var wrong = page
+    wrong[0] = 1
+    try wrong.withUnsafeBytes { try check(!smc.offerGP13($0, response: .zero)) }
+    try check(!smc.hasReply && smc.gp13 == nil)
+    for response: VPhoneDCPSMC.Response in [.observe, .zero, .one] {
+        var peer = smc
+        try page.withUnsafeBytes { try check(peer.offerGP13($0, response: response) == (response != .observe)) }
+        try check(peer.gp13?.value == 0x0080_0000 && peer.gp13?.notification == nil)
+        try check(!peer.signal(ipa: signal, value: 0x80))
+        try page.withUnsafeBytes { try check(!peer.offerGP13($0, response: .zero)) }
+        if response == .observe {
+            try check(!peer.hasReply && peer.receive(pop) == nil && peer.gp13?.status == nil)
+            continue
+        }
+        let result: UInt64 = response == .zero ? 0 : 1
+        try check(peer.hasReply && peer.receive(pop) == .init(endpoint: 32, data: result))
+        try check(peer.gp13?.status == result && peer.gp13?.consumed == true)
+        try check(!peer.signal(ipa: signal, value: 1) && peer.signal(ipa: signal, value: 0x80))
+        try check(!peer.signal(ipa: signal, value: 0x80) && peer.gp13?.notification == 0x80)
+        try check(peer.received?.data == memory.smcBase && peer.notification == 0x80 && !peer.hasReply)
+    }
 }
 
 func testDCPImage(_ directory: URL) throws {

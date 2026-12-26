@@ -133,7 +133,8 @@ struct VPhoneDCPPMGR: Encodable {
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
 
-    init(_ board: VPhoneD16Board?) throws {
+    init(_ board: VPhoneD16Board?, avSlot: Bool = false) throws {
+        let slots = avSlot ? Self.offsets.union([0x10]) : Self.offsets
         guard let board, let cpu = try board.powerPath("dcp").last,
               cpu.name == "DISP0_CPU0", let base = cpu.address, base.isMultiple(of: 0x1000),
               let window = board.devices["pmgr"]?.windows.first, window.size >= 0x1000,
@@ -144,11 +145,11 @@ struct VPhoneDCPPMGR: Encodable {
               Self.fields.allSatisfy({ offset in
                   offset <= controls.size - 4 && !board.pmgr.devices.contains { $0.address == controls.base + offset }
               }),
-              Self.offsets.allSatisfy({ offset in !board.pmgr.devices.contains { $0.address == base + offset } })
+              slots.allSatisfy({ offset in !board.pmgr.devices.contains { $0.address == base + offset } })
         else { throw VPhoneT8110Error("Missing or conflicting DCP PMGR bank") }
         self.base = base
         self.controls = controls
-        power = VPhonePMGR(displayBank: base, offsets: Self.offsets)
+        power = VPhonePMGR(displayBank: base, offsets: slots)
     }
 
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {

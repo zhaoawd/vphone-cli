@@ -28,6 +28,7 @@ enum VPhoneASCEntry {
         case resetHeld = "reset-held", resetClear = "reset-clear"
         case m3Setup = "m3-setup", m3Zero = "m3-zero", m3Eight = "m3-eight"
         case m3PMGR = "m3-pmgr", m3PTD = "m3-ptd"
+        case gp13Zero = "gp13-zero", gp13One = "gp13-one", gp13PMGR = "gp13-pmgr"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -43,7 +44,7 @@ enum VPhoneASCEntry {
                                   .pipeReadback, .pipeZero, .pipeSnapshot, .pipeTables, .pipeBlocks,
                                   .pioBusy, .pioIdle, .pioSecond, .pioThird, .adsZero, .adsExpected,
                                   .pipeRestore, .pipeProgram, .resetHeld, .resetClear,
-                                  .m3Setup, .m3Zero, .m3Eight, .m3PMGR, .m3PTD]
+                                  .m3Setup, .m3Zero, .m3Eight, .m3PMGR, .m3PTD, .gp13Zero, .gp13One, .gp13PMGR]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -73,12 +74,20 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var gp13: VPhoneDCPSMC.Response? {
+            switch self {
+            case .m3PTD: .observe
+            case .gp13Zero, .gp13PMGR: .zero
+            case .gp13One: .one
+            default: nil
+            }
+        }
         var timing: VPhoneDCPPipeProgram.Timing? {
             switch self {
             case .m3Setup: .setup
             case .m3Zero: .zero
-            case .m3Eight, .m3PMGR, .m3PTD: .eight
-            default: nil
+            case .m3Eight, .m3PMGR: .eight
+            default: gp13 == nil ? nil : .eight
             }
         }
         var programming: VPhoneDCPPipeProgram.Mode? {
@@ -196,7 +205,7 @@ enum VPhoneASCEntry {
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         if mode.displayBank { display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"], timing: mode.timing != nil) }
-        if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board) }
+        if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board, avSlot: mode == .gp13PMGR) }
         if let revision = mode.pipeRevision {
             guard let board else { throw VPhoneT8110Error("Missing DCP display board") }
             let state: VPhoneDCPPipe.State = switch mode {
@@ -210,8 +219,8 @@ enum VPhoneASCEntry {
                                              tunableMode: mode.tunableMode, pioDMA: mode.pioDMA,
                                              programming: mode.programming, timing: mode.timing)
             if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
-            if mode == .m3PMGR || mode == .m3PTD {
-                display?.performance = try VPhoneDCPPerformance(board, notify: mode == .m3PTD)
+            if mode == .m3PMGR || mode.gp13 != nil {
+                display?.performance = try VPhoneDCPPerformance(board, notify: mode.gp13 != nil)
             }
         }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
@@ -269,6 +278,9 @@ enum VPhoneASCEntry {
         let channel = service?.iomfbBase.map {
             UnsafeMutableRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPIOMFB.sharedSize)
         }
+        let smcPage = service?.smcBase.map {
+            UnsafeRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDeviceRAM.pageSize)
+        }
         let rings = mode != .afkBuffer ? service?.afkBase.map {
             UnsafeMutableRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPAFK.bufferSize)
         } : nil
@@ -276,7 +288,7 @@ enum VPhoneASCEntry {
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
                                                io: io, smc: smc, display: display, service: service, syslog: log,
-                                               channel: channel, rings: rings, traceEntry: traceEntry) {
+                                               channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {
