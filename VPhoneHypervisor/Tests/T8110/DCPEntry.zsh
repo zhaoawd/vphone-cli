@@ -384,4 +384,27 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x23e40c110 ]]
     (( $(dcp_observation fifoMask) == 0x11101 ))
     print "dcp-logs captured 15 records before DCP read the SMC window"
+    for ep in 32 55; do
+        result=$("$lab" "dcp-ep$ep" "$inputs")
+        [[ $(dcp_observation power) == online && $(dcp_observation changedTextPages) == 0 ]]
+        [[ $(dcp_observation receivedByIOP.24.endpoint) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        (( $(dcp_observation receivedByIOP.24.data) == ((5 << 52) | (ep << 32) | 2) ))
+        if (( ep == 55 )); then
+            [[ $(dcp_observation toAP.0.endpoint) == 55 ]]
+            (( $(dcp_observation toAP.0.data) == 0xd30100 ))
+        else
+            [[ $(dcp_observation syslog.records.14.index) == 14 ]]
+        fi
+        print "dcp-ep$ep consumed STARTEP after both power acknowledgements"
+    done
+    result=$("$lab" dcp-shared "$inputs")
+    [[ $(dcp_observation power) == online && $(dcp_observation changedTextPages) == 0 ]]
+    base=$(dcp_observation service.iomfbBase)
+    (( base == $(dcp_observation service.syslogBase) + 0x4000 ))
+    [[ $(dcp_observation receivedByIOP.38.endpoint) == 55 && $(dcp_observation pendingForIOP) == 0 ]]
+    (( $(dcp_observation receivedByIOP.38.data) == ((base << 16) | 0x40) ))
+    [[ $(dcp_observation syslog.records.13.message) == "shared memory dva: $(printf '0x%x' "$base") "* ]]
+    [[ $(dcp_observation toAP.0.endpoint) == 55 && $(dcp_observation logPaddingChanged) == false ]]
+    (( ($(dcp_observation toAP.0.data) & 0xffff) == 0x101 ))
+    print "dcp-shared logged the assigned DVA and returned a type 1 message on endpoint 55"
 fi

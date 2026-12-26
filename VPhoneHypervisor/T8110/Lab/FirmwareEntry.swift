@@ -19,6 +19,7 @@ enum VPhoneFirmwareEntry {
         var reportNonzeroBytes: Int?
         var logNonzeroBytes: Int?
         var logPaddingChanged: Bool?
+        var displayPages: [Int]?
         var tablePages: Int?
         var firstDescriptor: String?
     }
@@ -64,6 +65,7 @@ enum VPhoneFirmwareEntry {
         let syslog: VPhoneDCPSyslog?
         let logNonzeroBytes: Int?
         let logPaddingChanged: Bool?
+        let displayPages: [Int]?
         let allocation: VPhoneDCPVectorObserver.Entry?
         let fifoIO: [VPhoneASCFIFOTrace.Access]?
         let pendingPair: VPhoneASCFIFOTrace.Pair?
@@ -171,7 +173,8 @@ enum VPhoneFirmwareEntry {
         }
         let queue = DispatchQueue(label: "vphone.firmware.entry")
         let timeout = DispatchSource.makeTimerSource(queue: queue)
-        timeout.schedule(deadline: .now() + .milliseconds(200), repeating: .milliseconds(10))
+        let milliseconds = peerMode?.collectsLogs == true ? 1000 : 200
+        timeout.schedule(deadline: .now() + .milliseconds(milliseconds), repeating: .milliseconds(10))
         timeout.setEventHandler { [cpu] in
             var id = cpu
             hv_vcpus_exit(&id, 1)
@@ -211,10 +214,12 @@ enum VPhoneFirmwareEntry {
             if let service {
                 try fifo?.replyToBuffer(service)
                 try fifo?.configureSyslog(service)
+                try fifo?.offerDisplayMemory(service)
             }
             if peerMode?.acknowledgesIOReport == true { try fifo?.acknowledgeIOReport() }
             if peerMode?.requestsPower == true { try fifo?.advancePower() }
             if peerMode?.collectsLogs == true, let syslog { try fifo?.collectSyslog(syslog) }
+            if let endpoint = peerMode?.displayEndpoint { try fifo?.startDisplayEndpoint(endpoint) }
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }
@@ -524,6 +529,7 @@ enum VPhoneFirmwareEntry {
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,
                                syslog: fifo?.syslog, logNonzeroBytes: changes.logNonzeroBytes,
                                logPaddingChanged: changes.logPaddingChanged,
+                               displayPages: changes.displayPages,
                                allocation: traceEntry == nil ? vectorObserver?.observed : nil,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
                                firstSend: firstSend, replyAtWaitPC: replyAtWaitPC,

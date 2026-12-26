@@ -218,7 +218,7 @@ struct VPhoneASCFIFOTrace {
     var requestIRQ: Bool { box.irqLevels[0] }
 
     // Only start the public RTKit services that this IOP announced.
-    // Leave endpoint 10 and all application services untouched.
+    // Application services are requested separately after power-up.
     mutating func startSystemEndpoints() throws {
         guard map.complete, requestedSystemEndpoints == nil, messagesForIOP == 0 else { return }
         var staged = self
@@ -226,6 +226,27 @@ struct VPhoneASCFIFOTrace {
         for ep in endpoints { try staged.submit(5 << 52 | UInt64(ep) << 32 | 2) }
         staged.requestedSystemEndpoints = endpoints
         self = staged
+    }
+
+    mutating func startDisplayEndpoint(_ endpoint: UInt8) throws {
+        guard power == .online, messagesForIOP == 0,
+              VPhoneRTKit.Role.display.endpoints.contains(endpoint), map.endpoints.contains(endpoint) else { return }
+        let request: UInt64 = 5 << 52 | UInt64(endpoint) << 32 | 2
+        guard !sentByAP.contains(.init(endpoint: 0, data: request)) else { return }
+        try submit(request)
+    }
+
+    /// The opening word is specific to this observation. Do not treat
+    /// its upper bits as a memory address or a negotiated ABI version.
+    mutating func offerDisplayMemory(_ memory: VPhoneDCPServiceMemory) throws {
+        guard power == .online, let base = memory.iomfbBase, box.irqLevels[2] else { return }
+        try receive { peer, message in
+            guard message == .init(endpoint: 55, data: 0xD30100),
+                  peer.receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | 55 << 32 | 2)),
+                  !peer.sentByAP.contains(where: { $0.endpoint == 55 }) else { return false }
+            try peer.submit(base << 16 | 0x40, endpoint: 55)
+            return true
+        }
     }
 
     /// Dequeue a message only if its handler accepts it and any response

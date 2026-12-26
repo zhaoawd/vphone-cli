@@ -1,13 +1,15 @@
 /// Identity addresses in the isolated DCP VM. Each AP allocation gets
-/// its own page. The crash buffer is owned by RTKit's built-in heap.
+/// separate pages. RTKit owns the crash buffer in its built-in heap.
 struct VPhoneDCPServiceMemory: Encodable {
+    enum Layout { case report, syslog, iomfb }
     private let builtInHeap: Range<UInt64>
     let reportBase: UInt64
     let reportSize = VPhoneDeviceRAM.pageSize
     let syslogBase: UInt64?
+    let iomfbBase: UInt64?
     let mappedSize: Int
 
-    init(image: VPhoneASCPreload, heap: VPhoneDCPHeap?, mapper: VPhoneDARTMapper?, syslog: Bool = false) throws {
+    init(image: VPhoneASCPreload, heap: VPhoneDCPHeap?, mapper: VPhoneDARTMapper?, layout: Layout = .report) throws {
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: true)
         let base = VPhoneASCPreload.isolatedBase
         guard image.tag == "dcp", let heap, heap.base == base + UInt64(pages.mappedBytes),
@@ -20,12 +22,14 @@ struct VPhoneDCPServiceMemory: Encodable {
         let start = base + UInt64(pages.prefix + section.offset)
         builtInHeap = start ..< start + UInt64(section.size)
         reportBase = heap.base + UInt64(heap.size)
-        mappedSize = reportSize + (syslog ? VPhoneDeviceRAM.pageSize : 0)
+        let systemBytes = reportSize + (layout == .report ? 0 : VPhoneDeviceRAM.pageSize)
+        mappedSize = systemBytes + (layout == .iomfb ? VPhoneDCPIOMFB.sharedSize : 0)
         guard reportBase.isMultiple(of: UInt64(reportSize)), reportBase <= (1 << 44) - UInt64(mappedSize),
               mapper.size >= UInt64(mappedSize), reportBase - mapper.base <= mapper.size - UInt64(mappedSize) else {
             throw VPhoneT8110Error("Service pages outside DCP mapper")
         }
-        syslogBase = syslog ? reportBase + UInt64(reportSize) : nil
+        syslogBase = layout == .report ? nil : reportBase + UInt64(reportSize)
+        iomfbBase = layout == .iomfb ? reportBase + UInt64(systemBytes) : nil
     }
 
     enum Action { case mapped, reply(UInt64) }

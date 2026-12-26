@@ -40,8 +40,10 @@ func testDCPImage(_ directory: URL) throws {
             let buffers = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper)
             try check(buffers.reportBase == 0x8_0154_8000 && buffers.reportSize == 0x4000)
             try check(buffers.syslogBase == nil && buffers.mappedSize == buffers.reportSize)
-            let logs = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper, syslog: true)
+            let logs = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper, layout: .syslog)
             try check(logs.syslogBase == 0x8_0154_C000 && logs.mappedSize == 0x8000)
+            let iomfb = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper, layout: .iomfb)
+            try check(iomfb.iomfbBase == 0x8_0155_0000 && iomfb.mappedSize == 0x108000)
             try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: nil, mapper: mapper) }
             try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: nil) }
             if let mapper {
@@ -51,6 +53,7 @@ func testDCPImage(_ directory: URL) throws {
                 try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: short) }
             }
             try testASCIOPMailbox(logs)
+            try testASCIOPMailbox(iomfb)
             try check(heap.size == 16 << 20 && heap.initial == 0 && heap.offset >= dcp.codeBytes)
             copy = display.preload
             try heap.install(in: &copy)
