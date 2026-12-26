@@ -252,6 +252,26 @@ Lswap:
     mov x17, x24
     mov x18, #1
     bl LdcpCall
+
+    // Read the modeled canvas once per connection. Match both dimensions
+    // against the first source rectangle before requesting a swap ID.
+    adr x15, LframeSizePacket
+    ldp x8, x9, [x15]
+    stp x8, x9, [x26, #64]
+    ldp x8, x9, [x15, #16]
+    stp x8, x9, [x26, #80]
+    movz x17, #32, lsl #32
+    movk x17, #64, lsl #16
+    movk x17, #0x202
+    mov x18, #0x242
+    bl LdcpCall
+    ldp w8, w9, [x26, #88]
+    mov x15, #0x3fc0
+    add x15, x26, x15
+    ldp w16, w17, [x15, #192]
+    cmp w8, w16
+    ccmp w9, w17, #0, eq
+    b.ne Lfailed
 LswapStart:
     adr x15, LstartHeader
     ldp w8, w9, [x15]
@@ -386,6 +406,10 @@ LdcpManagement:
     .quad 0x0050003700000002, 0
     .quad 0x00b0000000000020, 0x00b0000000000020
 LdcpManagementEnd:
+LframeSizePacket:
+    .ascii "301A"
+    .long 12, 8, 0, 0, 0
+    .quad 0xa5a5a5a5a5a5a5a5
 LstartHeader:
     .ascii "604A"
     .long 16

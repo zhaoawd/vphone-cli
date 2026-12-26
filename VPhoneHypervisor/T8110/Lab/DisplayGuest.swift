@@ -9,6 +9,7 @@ final class VPhoneDCPGuest {
         let id: UInt32
         let bytes: Int
         let messages: Int
+        let width, height: UInt32
     }
 
     let setup: VPhoneDCPMemory
@@ -20,6 +21,7 @@ final class VPhoneDCPGuest {
     private let sink: (VPhoneFrameSurface, Data) throws -> Void
     private var service: VPhoneDCPIOMFB?
     private var messages = 0
+    private let setupMessages = 2 // shared memory and the A103 canvas query
     private var displayed = 0
     private var swaps = 0
     private(set) var rendered = false
@@ -67,15 +69,15 @@ final class VPhoneDCPGuest {
 
     func poll() throws {
         if controller.hasDisplayRequest {
-            guard rendered, messages < 1 + frameCount * 3 else { throw VPhoneT8110Error("Unexpected guest DCP message") }
+            guard rendered, messages < setupMessages + frameCount * 3 else { throw VPhoneT8110Error("Unexpected guest DCP message") }
             if service == nil { service = try VPhoneDCPIOMFB(memory) }
             // The vCPU can write only the first two RPC pages. Observe CPU
             // stores before the endpoint snapshots a newly submitted request.
             try memory.ram.guestWrite(at: setup.shared, count: 2 * VPhoneDeviceRAM.pageSize)
             try service?.process()
             messages += 1
-            if service?.idle == true, messages > 1 {
-                guard messages == 1 + 3 * (swaps + 1), displayed > 0 else {
+            if service?.idle == true, messages > setupMessages {
+                guard messages == setupMessages + 3 * (swaps + 1), displayed > 0 else {
                     throw VPhoneT8110Error("Missing or stale DCP swap callback")
                 }
                 swaps += 1
@@ -96,9 +98,12 @@ final class VPhoneDCPGuest {
             try loop.observeGuestStores()
             try loop.validateCompletion(frame: frameCount, acknowledged: true)
         }
-        guard rendered, messages == 1 + frameCount * 3, swaps == frameCount, id == frameCount,
+        let size = try memory.ram.copy(at: setup.shared + 88, count: 8)
+        guard size.u32(0) == memory.trace.target.width, size.u32(4) == memory.trace.target.height,
+              rendered, messages == setupMessages + frameCount * 3, swaps == frameCount, id == frameCount,
               service?.idle == true, !controller.irqLevels[2],
               displayed == (try memory.trace.target.byteCount()) else { throw VPhoneT8110Error("Incomplete display swap") }
-        return Report(irq: setup.irq, id: UInt32(id), bytes: displayed, messages: messages)
+        return Report(irq: setup.irq, id: UInt32(id), bytes: displayed, messages: messages,
+                      width: size.u32(0), height: size.u32(4))
     }
 }

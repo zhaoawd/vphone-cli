@@ -45,15 +45,41 @@ func testTargetDCP(_ board: VPhoneD16Board) throws {
     expected[expected.count - 1] = 78
     _ = try memory.publish(work, bytes: expected)
     let dcp = try VPhoneDCPDiagnostic(memory)
+    func query(_ input: Data = Data(count: 12), outputBytes: Int = 8) throws -> Data {
+        var command = try VPhoneDCPPacket("A103", input: input, outputBytes: outputBytes).data
+        command.replaceSubrange(command.count - outputBytes ..< command.count,
+                                with: repeatElement(0xA5, count: outputBytes))
+        try memory.ram.store(command, at: dcp.shared + 64)
+        try dcp.transfer(UInt64(command.count) << 32 | 64 << 16 | 0x202)
+        try check(try dcp.ap.receive() == .init(endpoint: 0x37, data: 0x242))
+        let response = try memory.ram.copy(at: dcp.shared + 64, count: command.count)
+        try check(response.dropLast(outputBytes) == command.dropLast(outputBytes))
+        return Data(response.suffix(outputBytes))
+    }
+    try rejects { _ = try query() }
     try dcp.connect()
+    try rejects { _ = try query(Data(count: 8)) }
+    try rejects { _ = try query(outputBytes: 4) }
+    for index in [8, 9, 10, 11] {
+        var input = Data(count: 12)
+        input[index] = 1
+        try rejects { _ = try query(input) }
+        try check(try memory.ram.copy(at: dcp.shared + 88, count: 8) == Data(repeating: 0xA5, count: 8))
+        try rejects { _ = try dcp.ap.receive() }
+    }
+    let size = try query()
+    try check(size.u32(0) == board.width && size.u32(4) == board.height)
+    try check(try query() == size && dcp.endpoint.idle)
     try rejects { try dcp.transfer(0x342) }
     try rejects { try dcp.transfer(0xFFFF_8000_0000_0202) }
     try rejects { try dcp.transfer(0x0000_0100_7FC0_0202) }
     let first = try dcp.begin()
     try check(first == 1)
+    try rejects { _ = try query() }
     try rejects { _ = try dcp.begin() }
     try rejects { try dcp.submit(first + 1) }
     try dcp.submit(first)
+    try rejects { _ = try query() }
     try rejects { _ = try dcp.ap.receive() }
     try rejects { _ = try dcp.begin() }
     try rejects { try dcp.complete(first) { _, _ in throw VPhoneT8110Error("Simulated presentation failure") } }

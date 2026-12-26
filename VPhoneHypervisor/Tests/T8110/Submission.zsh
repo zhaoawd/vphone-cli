@@ -32,6 +32,9 @@ cmp "$out/scalar.png" "$out/metal.png"
 [[ $(plutil -extract console raw -o - "$out/display.json") == DITTGP ]]
 [[ $(plutil -extract irqCount raw -o - "$out/display.json") == 3 ]]
 [[ $(plutil -extract displaySwap.irq raw -o - "$out/display.json") == 457 ]]
+[[ $(plutil -extract displaySwap.messages raw -o - "$out/display.json") == 5 ]]
+[[ $(plutil -extract displaySwap.width raw -o - "$out/display.json") == 1125 ]]
+[[ $(plutil -extract displaySwap.height raw -o - "$out/display.json") == 2436 ]]
 "$lab" present "$inputs" "$out/queue.json" "$out/display.png"
 cmp "$out/scalar.png" "$out/display.png"
 print "Queued HVF/Metal replay matched the CPU image"

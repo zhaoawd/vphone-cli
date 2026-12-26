@@ -74,6 +74,14 @@ final class VPhoneDCPIOMFB {
         let after: Phase
         var reply = Data()
         switch (phase, packet.tag) {
+        case (.idle, "A103") where packet.input.count == 12 && packet.outputBytes == 8:
+            // The reference client supplies two non-null in/out values,
+            // followed by the null flags and zero alignment padding.
+            guard packet.input.u32(8) == 0 else { throw VPhoneT8110Error("Invalid A103 output arguments") }
+            reply = Data(count: 8)
+            reply.putLE(UInt32(width), at: 0)
+            reply.putLE(UInt32(height), at: 4)
+            after = .idle
         case (.idle, "A406") where packet.input.count == 16 && packet.outputBytes == 8:
             guard packet.input[12] == 0, nextID != 0 else { throw VPhoneT8110Error("Invalid DCP swap start") }
             reply = Data(count: 8)

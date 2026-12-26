@@ -16,7 +16,8 @@ for mode in frames frames-metal; do
     (( $(sequence_field guest.irqCount) == 2 + 2 * frames ))
     (( $(sequence_field guest.timerCount) == 2 ))
     (( $(sequence_field guest.displaySwap.id) == frames ))
-    (( $(sequence_field guest.displaySwap.messages) == 1 + 3 * frames ))
+    (( $(sequence_field guest.displaySwap.messages) == 2 + 3 * frames ))
+    (( $(sequence_field guest.displaySwap.width) == 1125 && $(sequence_field guest.displaySwap.height) == 2436 ))
     (( $(sequence_field guest.graphicsCompletion.0.stamp) == 256 * (frames + 2) ))
     (( $(sequence_field guest.graphicsCompletion.1.stamp) == 256 * (frames + 3) ))
     if [[ $mode == frames-metal ]]; then
