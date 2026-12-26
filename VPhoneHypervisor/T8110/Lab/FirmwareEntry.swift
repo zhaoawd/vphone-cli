@@ -17,6 +17,11 @@ enum VPhoneFirmwareEntry {
         var firstDescriptor: String?
     }
 
+    struct GFXTranslation: Encodable {
+        let x3, x24: String
+        let pc, vectors: VPhoneGFXWalk
+    }
+
     struct Observation: Encodable {
         let member: String
         let resetIPA: String
@@ -46,6 +51,7 @@ enum VPhoneFirmwareEntry {
         let tablePages: Int?
         let firstDescriptor: String?
         let translationControl: String
+        let gfxTranslation: GFXTranslation?
         let mmu: Bool
         let changedDataPages: Int
         let changedTextPages: Int
@@ -148,7 +154,7 @@ enum VPhoneFirmwareEntry {
                 let response: UInt64?
                 switch target {
                 case .application: response = debug.read(register)
-                case .asc(.timer, _, _) where translated && register.isPhysicalTimer:
+                case let .asc(mode, _, _) where mode.physicalTimer && translated && register.isPhysicalTimer:
                     response = timer.read(register, now: mach_absolute_time())
                 case .asc: response = translated ? tuning?.read(register) : nil
                 }
@@ -163,7 +169,7 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_get_reg(cpu, operand, &value), "firmware system register operand")
                 }
                 switch target {
-                case .asc(.timer, _, _) where translated && register.isPhysicalTimer:
+                case let .asc(mode, _, _) where mode.physicalTimer && translated && register.isPhysicalTimer:
                     guard timer.write(register, value: value, now: mach_absolute_time()) else { break execution }
                 case .asc where translated:
                     guard tuning?.write(register, value: value) == true else { break execution }
@@ -222,6 +228,24 @@ enum VPhoneFirmwareEntry {
             pc >= start && pc - start < codeEnd - physical ? Int(pc - start) : nil
         }.first
         let changes = try changedPages()
+        let tcr = try system(HV_SYS_REG_TCR_EL1)
+        let root = try system(HV_SYS_REG_TTBR1_EL1)
+        let vectors = try system(HV_SYS_REG_VBAR_EL1)
+        let mmu = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
+        var gfxTranslation: GFXTranslation?
+        if case let .asc(.memory, _, payload) = target, mmu, let window = changes.tables,
+           let virtual, pc >= virtual, vectors >= virtual, offset != nil {
+            // Inspect only the two branch operands used by the synchronous
+            // exception vector and the terminal guest table snapshot.
+            var x3: UInt64 = 0, x24: UInt64 = 0
+            try requireHV(hv_vcpu_get_reg(cpu, HV_REG_X3, &x3), "read GFX x3")
+            try requireHV(hv_vcpu_get_reg(cpu, HV_REG_X24, &x24), "read GFX x24")
+            let tables = Data(bytes: payload + window.offset, count: window.count)
+            func walk(_ address: UInt64) throws -> VPhoneGFXWalk {
+                try VPhoneGFXWalk(address: address, control: tcr, root: root, base: window.base, tables: tables)
+            }
+            gfxTranslation = try GFXTranslation(x3: hex(x3), x24: hex(x24), pc: walk(pc), vectors: walk(vectors))
+        }
         return try Observation(member: member, resetIPA: hex(ipa),
                                stop: kind, pc: hex(pc), pcOffset: offset, syndrome: syndrome,
                                systemRegister: systemRegister, handledWrites: writes, handledReads: reads,
@@ -231,11 +255,11 @@ enum VPhoneFirmwareEntry {
                                physicalTimerControl: timer.accessed ? timer.control : nil,
                                osLocked: debug.locked, accessIPA: access,
                                guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)), guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)),
-                               guestFaultAddress: hex(system(HV_SYS_REG_FAR_EL1)), vectorBase: hex(system(HV_SYS_REG_VBAR_EL1)),
-                               translationTable: hex(system(HV_SYS_REG_TTBR0_EL1)), translationTable1: hex(system(HV_SYS_REG_TTBR1_EL1)),
+                               guestFaultAddress: hex(system(HV_SYS_REG_FAR_EL1)), vectorBase: hex(vectors),
+                               translationTable: hex(system(HV_SYS_REG_TTBR0_EL1)), translationTable1: hex(root),
                                tables: changes.tables, tablePages: changes.tablePages, firstDescriptor: changes.firstDescriptor,
-                               translationControl: hex(system(HV_SYS_REG_TCR_EL1)),
-                               mmu: system(HV_SYS_REG_SCTLR_EL1) & 1 != 0, changedDataPages: changes.data,
+                               translationControl: hex(tcr), gfxTranslation: gfxTranslation,
+                               mmu: mmu, changedDataPages: changes.data,
                                changedTextPages: changes.text)
     }
 }

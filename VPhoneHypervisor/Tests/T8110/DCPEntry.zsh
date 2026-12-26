@@ -77,3 +77,10 @@ result=$("$lab" dcp-timer "$inputs")
 [[ $(dcp_observation physicalTimerControl) == 0 && $(dcp_observation pcOffset) == 130908 ]]
 [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x231c01018 ]]
 print "dcp-timer reproduced the physical timer write and IPI read"
+
+result=$("$lab" dcp-ipi "$inputs")
+[[ $(dcp_observation io.26.offset) == 4120 && $(dcp_observation io.26.write) == false && $(dcp_observation io.26.value) == 0 ]]
+[[ $(dcp_observation io.27.offset) == 4120 && $(dcp_observation io.27.write) == true && $(dcp_observation io.27.value) == 2 ]]
+[[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation changedDataPages) == 27 ]]
+[[ $(dcp_observation stop) == memoryWrite && $(dcp_observation pc) == 0x20fc8 && $(dcp_observation accessIPA) == 0x231c04100 ]]
+print "dcp-ipi reproduced the IPI status read and mailbox-area write"

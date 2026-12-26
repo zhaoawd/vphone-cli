@@ -6,9 +6,11 @@ import Hypervisor
 /// remain read-only and non-executable.
 enum VPhoneASCEntry {
     enum Mode: String {
-        case first = "entry", setup, permissions, lock, tables, memory, linked, relocated, mapped, icestorm, aligned, control, timer
+        case first = "entry", setup, permissions, lock, tables, memory
+        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
-        var ascControl: Bool { self == .control || self == .timer }
+        var physicalTimer: Bool { self == .timer || self == .ipi }
+        var ascControl: Bool { self == .control || physicalTimer }
         var alignData: Bool { self == .aligned || ascControl }
         var useTuning: Bool { self == .icestorm || alignData }
         var linkedBase: Bool { self == .linked || self == .mapped || self == .icestorm }
@@ -18,7 +20,7 @@ enum VPhoneASCEntry {
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil) throws -> VPhoneFirmwareEntry.Observation {
         let base: UInt64 = mode.linkedBase ? image.base : 0x8_0000_0000
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
-        let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"]) : nil
+        let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], readIPI: mode == .ipi) : nil
         let size = pages.mappedBytes
         let data = pages.writable
         guard pages.executableBytes > image.entryOffset + pages.prefix, !data.isEmpty,

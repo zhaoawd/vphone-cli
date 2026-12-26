@@ -1,6 +1,38 @@
 import Foundation
 
+func testGFXWalk() throws {
+    let page = VPhoneDeviceRAM.pageSize
+    let base: UInt64 = 0x8_0007_C000
+    let high: UInt64 = 0xFFFF_FF80_0000_0000
+    let address = high + (5 << 36) + (117 << 25) + (2047 << 14) + 0x3FFF
+    let tcr: UInt64 = 0x1_4019_8080
+    var bytes = Data(count: 8 * page)
+    let first = 5 * 8, second = page + 117 * 8, leaf = page * 2 + 2047 * 8
+    bytes.putLE(base + UInt64(page) + 0x403, at: first)
+    bytes.putLE(base + UInt64(2 * page) + 0x403, at: second)
+    bytes.putLE(UInt64(0x0080_0008_0000_0403), at: leaf)
+    func checkWalk(_ data: Data, va: UInt64, root: UInt64, control: UInt64) throws -> VPhoneGFXWalk {
+        try VPhoneGFXWalk(address: va, control: control, root: root, base: base, tables: data)
+    }
+    let result = try checkWalk(bytes, va: address, root: base, control: tcr)
+    try check(result.ipa == "0x800003fff" && result.path.count == 3)
+    try check(result.path[0].entry == "0x80007c028")
+    try rejects { _ = try checkWalk(bytes, va: high - 1, root: base, control: tcr) }
+    try rejects { _ = try checkWalk(bytes, va: address, root: base + 8, control: tcr) }
+    try rejects { _ = try checkWalk(bytes.dropLast(), va: address, root: base, control: tcr) }
+    for bit in [16, 23, 30, 32] {
+        try rejects { _ = try checkWalk(bytes, va: address, root: base, control: tcr ^ (1 << bit)) }
+    }
+    for (index, value): (Int, UInt64) in [(first, 0), (second, base + 3), (first, base + UInt64(bytes.count) + 3),
+                                          (leaf, 1), (leaf, (1 << 36) + 3)] {
+        var bad = bytes
+        bad.putLE(value, at: index)
+        try rejects { _ = try checkWalk(bad, va: address, root: base, control: tcr) }
+    }
+}
+
 func testGFXImages(_ directory: URL) throws {
+    try testGFXWalk()
     let images = try VPhoneASCPreload.loadGFX(directory)
     try check(images.map(\.tag) == ["a000", "b000"])
     try check(images.map(\.codeBytes) == [0x54000, 0x60000])

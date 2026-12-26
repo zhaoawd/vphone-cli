@@ -65,5 +65,9 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.changedDataPages") == 4 ]]
     [[ $(read_gfx_observation "$index.guestFaultPC") == 0x8000006fc && $(read_gfx_observation "$index.guestSyndrome") == 0x86000004 ]]
     [[ $(read_gfx_observation "$index.pc") == 0xffffff8000000710 && $(read_gfx_observation "$index.systemRegister") == S3_6_C15_C1_2 ]]
+    [[ $(read_gfx_observation "$index.gfxTranslation.x3") == 0xafe && $(read_gfx_observation "$index.gfxTranslation.x24") == 0x0 ]]
+    [[ $(read_gfx_observation "$index.gfxTranslation.pc.ipa") == 0x800000710 ]]
+    [[ $(read_gfx_observation "$index.gfxTranslation.vectors.ipa") == 0x800000000 ]]
+    [[ $(read_gfx_observation "$index.gfxTranslation.pc.path.2.descriptor") == 0x8000004c3 ]]
 done
 print "gfx-memory reproduced both G14P TTBR1 and high virtual PC observations"

@@ -9,17 +9,19 @@ struct VPhoneASCIOP {
     }
 
     let window: VPhoneD16Device.Window
+    private let readIPI: Bool
     private(set) var log: [Access] = []
     private var values: [UInt64: UInt32] = [:]
     private(set) var masks = [UInt32](repeating: 0, count: 6)
     private(set) var ipi: UInt32 = 0
 
-    init(_ device: VPhoneD16Device?) throws {
+    init(_ device: VPhoneD16Device?, readIPI: Bool = false) throws {
         guard let device, device.compatible == "iop,ascwrap-v4",
               let window = device.windows.first, window.index == 0, window.size >= 0x8840 else {
             throw VPhoneT8110Error("No ASC v4 window")
         }
         self.window = window
+        self.readIPI = readIPI
     }
 
     /// The reset values here are a zero-initialized experiment. Admit
@@ -40,6 +42,11 @@ struct VPhoneASCIOP {
             log.append(.init(offset: offset, write: true, value: write))
             return write
         case 0x1000, 0x1004: mask = 0xA
+        case 0x1018 where readIPI && write == nil:
+            // The DCP probes bit one before writing it to A_CLR. Test
+            // a non-destructive read of the pending bits in this bank.
+            log.append(.init(offset: offset, write: false, value: ipi))
+            return ipi
         case 0x1010, 0x1018:
             guard let write, write & ~3 == 0 else { return nil }
             if offset == 0x1010 { ipi |= write } else { ipi &= ~write }
