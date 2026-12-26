@@ -294,6 +294,17 @@ struct VPhoneDCPPipe: Encodable {
     var modeCommandEnabled: Bool { modeSet == .panel && modeStep == 6 }
     private(set) var plane: VPhoneDCPPlane?
     private(set) var swapTables: VPhoneDCPSwapTables?
+    private(set) var displayIRQ: VPhoneDCPDisplayIRQ?
+
+    mutating func beginDisplayIRQ(_ input: VPhoneDCPDisplayIRQ.Input) -> Bool {
+        guard displayIRQ == nil, swapTables?.complete == true else { return false }
+        displayIRQ = VPhoneDCPDisplayIRQ(input, mask: program?.displayMask)
+        return displayIRQ != nil
+    }
+
+    mutating func claimDisplayIRQ(_ event: UInt32) -> Bool {
+        displayIRQ?.claim(event) == true
+    }
 
     mutating func beginPlane(tables: VPhoneDCPSwapTables.Mode? = nil) -> Bool {
         guard modeCommandEnabled, plane == nil else { return false }
@@ -303,7 +314,8 @@ struct VPhoneDCPPipe: Encodable {
     }
     var accessCount: Int {
         let setup = log.count + (tunables?.reads ?? 0) + (tunables?.writes ?? 0)
-        return setup + (program?.writes ?? 0) + (swapTables?.writes ?? 0) + (swapTables?.zeroInputs ?? 0)
+        let swap = (swapTables?.writes ?? 0) + (swapTables?.zeroInputs ?? 0) + (displayIRQ?.log.count ?? 0)
+        return setup + (program?.writes ?? 0) + swap
     }
     private(set) var log = [Access]()
     private(set) var pending: Pending?
@@ -385,6 +397,10 @@ struct VPhoneDCPPipe: Encodable {
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
         if plane?.complete == true {
+            if !postIndex, let value = displayIRQ?.access(bank.index, offset, write) {
+                pending = nil
+                return value
+            }
             guard let result = swapTables?.access(bank.index, offset, write, postIndex: postIndex) else { return nil }
             pending = nil
             return result

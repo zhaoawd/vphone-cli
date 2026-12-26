@@ -99,6 +99,12 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     try check(timerIRQ.canReceive(on: .timer) && !timerIRQ.canReceive(on: .nonempty))
     try check(timerIRQ.claimInbox(ipa: base + 0x818, line: .timer, pending: false) == nil)
     try check(timerIRQ.claimInbox(ipa: base + 0x818, line: .timer, pending: true) == 0x70000)
+    var display = timerIRQ
+    try check(display.access(ipa: base + 0xA00, write: 4) == 4 && !display.canReceive(on: .display))
+    try check(display.access(ipa: base + 0xA80, write: 4) == 4 && display.canReceive(on: .display))
+    try check(display.claimInbox(ipa: base + 0x818, line: .display, pending: true) == 0x10002)
+    try check(!display.canReceive(on: .display) && !display.canReceive(on: .nonempty))
+    try testDCPDisplayIRQ()
     var late = fifo
     try check(late.access(ipa: base + 0x4100, write: 0x50000) == 0x50000)
     try check(late.access(ipa: base + 0x4100, write: nil) == 0x51101)
@@ -179,6 +185,42 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
         try check(observed.log.count == capacity.rawValue)
     }
     print("Verified DCP ASC register widths, fields and address range")
+}
+
+private func testDCPDisplayIRQ() throws {
+    let mask: UInt32 = 0xC010_0C08
+    try check(VPhoneDCPDisplayIRQ(.bit20, mask: nil) == nil)
+    try check(VPhoneDCPDisplayIRQ(.bit20, mask: mask & ~(1 << 20)) == nil)
+    var union: UInt32 = 0
+    for input in VPhoneDCPDisplayIRQ.Input.allCases {
+        guard var irq = VPhoneDCPDisplayIRQ(input, mask: mask) else { throw VPhoneT8110Error("Missing display IRQ input") }
+        try check(irq.access(0, 0x45860, nil) == nil && irq.log.isEmpty)
+        try check(!irq.claim(0x10005) && irq.pending)
+        try check(irq.claim(0x10002) && !irq.pending && !irq.claim(0x10002))
+        try check(irq.access(1, 0x45860, nil) == nil && irq.access(0, 0x45870, nil) == nil)
+        try check(irq.access(0, 0x45860, 0) == nil && irq.log.isEmpty)
+        let value = irq.access(0, 0x45860, nil)
+        if input == .unanswered {
+            try check(value == nil && irq.log.isEmpty)
+            continue
+        }
+        try check(value == input.bits && irq.access(0, 0x45860, nil) == nil)
+        for offset: UInt64 in [0x45870, 0x97F88, 0xFFF88, 0x121F88] {
+            try check(irq.access(0, offset, nil) == 0)
+        }
+        try check(irq.access(1, 0x45860, mask) == nil && irq.log.count == 5)
+        if input == .zero {
+            try check(irq.access(1, 0x45860, 0) == nil && irq.access(0, 0x46384, nil) == nil)
+            continue
+        }
+        try check(input.bits.nonzeroBitCount == 1 && union & input.bits == 0)
+        union |= input.bits
+        try check(irq.access(0, 0x46384, nil) == nil && irq.access(0, 0x45860, input.bits) == nil)
+        try check(irq.access(1, 0x45860, input.bits) == input.bits && irq.access(1, 0x45860, input.bits) == nil)
+        try check(irq.access(0, 0x46384, nil) == 0 && irq.access(0, 0x46384, nil) == nil)
+        try check(irq.log.count == 7)
+    }
+    try check(union == mask)
 }
 
 private func testDCPSMCOutbox(_ board: VPhoneD16Board) throws {

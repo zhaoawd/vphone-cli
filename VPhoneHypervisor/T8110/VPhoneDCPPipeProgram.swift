@@ -12,6 +12,7 @@ struct VPhoneDCPPipeProgram: Encodable {
     private(set) var runs = [VPhoneDCPTunables.Run]()
     private(set) var resetRequested = false
     private(set) var resetObserved = false
+    private(set) var displayMask: UInt32?
     private var saved = [UInt64: UInt32]()
     private var values = [UInt64: UInt32]()
 
@@ -115,6 +116,7 @@ struct VPhoneDCPPipeProgram: Encodable {
             resetObserved = false
         }
         if offset == 0x48024 || offset == 0x48050 { values[offset] = value }
+        if offset == 0x45864 { displayMask = value }
         writes += 1
         return nil
     }

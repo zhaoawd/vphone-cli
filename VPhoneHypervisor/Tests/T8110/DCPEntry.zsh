@@ -1239,12 +1239,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     for probe seq phase tx rx in \
         dcp-second-begin 9 swapBegun 1344 1088 dcp-second-layer 10 layerReply 1664 1152 \
         dcp-second-same 11 endReply 1792 1216 dcp-second-new 11 endReply 1792 1216 \
-        dcp-second-timer 11 endReply 1792 1216; do
+        dcp-second-timer 11 endReply 1792 1216 dcp-display-zero 11 endReply 1792 1216; do
         result=$("$lab" "$probe" "$inputs")
         [[ $(dcp_observation stop) == wait && $(dcp_observation afk.phase) == $phase ]]
         [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
         swap_id=$(dcp_observation afk.swapID)
         [[ $(dcp_observation afk.sequence) == $seq ]]
+        if [[ $probe == dcp-display-zero ]]; then
+            [[ $(dcp_observation pipe.displayIRQ.input) == zero && $(dcp_observation pipe.displayIRQ.pending) == false ]]
+            [[ $(dcp_observation pipe.displayIRQ.log) == 5 && $(dcp_observation pipe.displayIRQ.log.0.value) == 0 ]]
+            (( $(dcp_observation pipe.displayIRQ.log.4.offset) == 0x121f88 ))
+        fi
         if [[ $probe == dcp-second-timer ]]; then
             before=$(dcp_observation timerDelivery.swapStarts.0)
             between=$(dcp_observation timerDelivery.swapStarts.1)
@@ -1279,5 +1284,34 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             (( $(dcp_observation receivedByAP.$last.data) == 0x0085048004c00480 ))
         fi
         print "$probe reached $phase on swap ID $swap_id with only the first plane programmed"
+    done
+    for input bits stop address in \
+        irq 0 memoryRead 0x230045860 bit3 8 memoryRead 0x230046034 bit10 0x400 memoryRead 0x230045004 \
+        bit11 0x800 memoryWrite 0x231080014 bit20 0x100000 memoryRead 0x230046154 \
+        bit30 0x40000000 memoryWrite 0x231080014 bit31 0x80000000 memoryWrite 0x231080014; do
+        probe=dcp-display-$input
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation stop) == $stop && $(dcp_observation accessIPA) == $address ]]
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == endReply && $(dcp_observation afk.sequence) == 8 ]]
+        [[ $(dcp_observation afk.swapID) == 1 && $(dcp_observation afk.endResult) == 0 ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == 1216 && $(dcp_observation afkProgress.rx.writer) == 960 ]]
+        [[ $(dcp_observation pipe.plane.writes) == 35 && $(dcp_observation pipe.swapTables.writes) == 46037 ]]
+        [[ $(dcp_observation pipe.displayIRQ.pending) == false ]]
+        (( $(dcp_observation pipe.displayIRQ.mask) == 0xc0100c08 ))
+        if [[ $input == irq ]]; then
+            [[ $(dcp_observation pipe.displayIRQ.input) == unanswered && $(dcp_observation pipe.displayIRQ.log) == 0 ]]
+        else
+            [[ $(dcp_observation pipe.displayIRQ.input) == $input && $(dcp_observation pipe.displayIRQ.log) == 7 ]]
+            (( $(dcp_observation pipe.displayIRQ.log.0.value) == bits && $(dcp_observation pipe.displayIRQ.log.5.value) == bits ))
+            [[ $(dcp_observation pipe.displayIRQ.log.5.write) == true && $(dcp_observation pipe.displayIRQ.log.5.window) == 1 ]]
+            (( $(dcp_observation pipe.displayIRQ.log.5.offset) == 0x45860 && $(dcp_observation pipe.displayIRQ.log.6.offset) == 0x46384 ))
+        fi
+        if [[ $stop == memoryWrite ]]; then
+            [[ $(dcp_observation dsi.pending.store) == 0 && $(dcp_observation dsi.pending.width) == 4 ]]
+        else
+            [[ $(dcp_observation pipe.pending.window) == 0 && $(dcp_observation pipe.pending.width) == 4 ]]
+        fi
+        print "$probe claimed local line 2 and stopped at $stop $address"
     done
 fi

@@ -50,6 +50,9 @@ enum VPhoneASCEntry {
         case secondBegin = "second-begin", secondLayer = "second-layer"
         case secondSame = "second-same", secondNew = "second-new"
         case secondTimer = "second-timer"
+        case displayIRQ = "display-irq", displayZero = "display-zero"
+        case displayBit3 = "display-bit3", displayBit10 = "display-bit10", displayBit11 = "display-bit11"
+        case displayBit20 = "display-bit20", displayBit30 = "display-bit30", displayBit31 = "display-bit31"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -74,7 +77,9 @@ enum VPhoneASCEntry {
                                   .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin, .swapLayer, .swapEnd,
                                   .swapSelect, .swapNotify, .plane, .planeLow, .planeHigh, .planePitch,
                                   .swapTables, .swapLTM, .swapFirst, .swapWrites, .swapReturn, .swapPending,
-                                  .swapStatus, .swapCrop, .secondBegin, .secondLayer, .secondSame, .secondNew, .secondTimer]
+                                  .swapStatus, .swapCrop, .secondBegin, .secondLayer, .secondSame, .secondNew, .secondTimer,
+                                  .displayIRQ, .displayZero, .displayBit3, .displayBit10, .displayBit11, .displayBit20,
+                                  .displayBit30, .displayBit31]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -107,8 +112,22 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var displayInput: VPhoneDCPDisplayIRQ.Input? {
+            switch self {
+            case .displayIRQ: .unanswered
+            case .displayZero: .zero
+            case .displayBit3: .bit3
+            case .displayBit10: .bit10
+            case .displayBit11: .bit11
+            case .displayBit20: .bit20
+            case .displayBit30: .bit30
+            case .displayBit31: .bit31
+            default: nil
+            }
+        }
         var secondSwap: Bool {
-            self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew || self == .secondTimer
+            self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew ||
+                self == .secondTimer || displayInput != nil
         }
         var matchesLayer: Bool { self == .swapStatus || self == .swapCrop || secondSwap }
         var returnStep: VPhoneDCPPerformance.Swap? {
@@ -275,7 +294,7 @@ enum VPhoneASCEntry {
                 switch sequence {
                 case 8: return .swapBegin
                 case 9 where self != .secondBegin: return .swapLayer
-                case 10 where self == .secondSame || self == .secondNew || self == .secondTimer: return .swapEnd
+                case 10 where self != .secondBegin && self != .secondLayer: return .swapEnd
                 default: return nil
                 }
             }

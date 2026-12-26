@@ -209,6 +209,8 @@ enum VPhoneFirmwareEntry {
         var timer = VPhoneASCPhysicalTimer()
         let panelInput = peerMode?.panelInput
         var delivery = peerMode?.timerDelivery.map { VPhoneDCPTimerDelivery($0, panel: panelInput != nil) }
+        let displayInput = peerMode?.displayInput
+        var displayUnmasked = false
         var counterReads = 0
         var counterLimit = false
         var counterStart: UInt64?
@@ -269,8 +271,10 @@ enum VPhoneFirmwareEntry {
             let timerActive = delivery != nil && (fifo?.afk?.phase == .requestingPower || delivery?.waitingForSwapTimer == true)
             let timerIRQ = timerActive && !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
                 io?.canReceive(on: .timer) == true
-            let activeLine = timerIRQ ? VPhoneASCIOP.InboxLine.timer : (smcIRQ ? .smc : inboxLine)
-            let pendingIRQ = mailboxPending || timerIRQ
+            let displayIRQ = !mailboxPending && !timerIRQ && display?.pipe?.displayIRQ?.pending == true
+            let mailboxLine = smcIRQ ? VPhoneASCIOP.InboxLine.smc : inboxLine
+            let activeLine = displayIRQ ? .display : (timerIRQ ? .timer : mailboxLine)
+            let pendingIRQ = mailboxPending || timerIRQ || displayIRQ
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: pendingIRQ, line: activeLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }
@@ -337,6 +341,16 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC reply")
                     continue
                 }
+            }
+            if translated, let displayInput, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
+               let afk = fifo?.afk, afk.phase == .endReply, afk.sequence == 8, afk.endResult == 0,
+               display?.pipe?.displayIRQ == nil {
+                guard displayUnmasked, io?.canReceive(on: .display) == true, display?.performance?.returnNotification != nil,
+                      display?.pipe?.beginDisplayIRQ(displayInput) == true else {
+                    throw VPhoneT8110Error("Missing DCP display IRQ setup after SWAP_END")
+                }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for display IRQ")
+                continue
             }
             if translated, peerMode == .secondTimer, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                let afk = fifo?.afk, afk.phase == .endReply, afk.endResult == 0 {
@@ -505,7 +519,8 @@ enum VPhoneFirmwareEntry {
                                                                              modeCommand: modeCommand) {
                     result = UInt64(value)
                 } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write) {
-                    if let step = peerMode?.returnStep, display?.pipe?.swapTables?.complete == true,
+                    if let step = peerMode?.returnStep, display?.performance?.returnStep == nil,
+                       display?.pipe?.swapTables?.complete == true,
                        display?.performance?.beginReturn(step) != true {
                         throw VPhoneT8110Error("Completed swap tables without the swap PTD notification")
                     }
@@ -513,9 +528,19 @@ enum VPhoneFirmwareEntry {
                 } else if !access.store, let activeLine,
                           let event = io?.claimInbox(ipa: fault.physical_address, line: activeLine, pending: pendingIRQ) {
                     if timerIRQ, delivery?.claim() != true { break execution }
+                    if displayIRQ, display?.pipe?.claimDisplayIRQ(event) != true { break execution }
                     result = UInt64(event)
                 } else {
                     result = io?.access(ipa: fault.physical_address, write: write).map(UInt64.init)
+                    // Check the registration operands at the single-bit unmask,
+                    // independent of firmware addresses and AP interrupt numbers.
+                    if displayInput != nil, !displayUnmasked, let io, access.width == 4, write == 4,
+                       result == 4, fault.physical_address == io.window.base + 0xA80, fifo?.afk?.phase == .requestingPower {
+                        var source: UInt64 = 0, index: UInt64 = 0
+                        try requireHV(hv_vcpu_get_reg(cpu, HV_REG_X1, &source), "read DCP display IRQ source")
+                        try requireHV(hv_vcpu_get_reg(cpu, HV_REG_X20, &index), "read DCP display IRQ index")
+                        displayUnmasked = source == VPhoneASCIOP.InboxLine.display.rawValue && index == 0
+                    }
                 }
                 guard let value = result else {
                     pendingIO = io?.pending(ipa: fault.physical_address, width: access.width, store: access.store ? raw : nil)
