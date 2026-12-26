@@ -4,13 +4,16 @@ import Foundation
 /// Indexed draws share the vertex and varying tables.
 enum VPhoneG14Geometry: String {
     case triangles, quads, u8, u16, u32, strip, strip8, strip16, strip32, restart8, restart16, restart32, multi, rebind
+    case indirect, indirect16, indirectRestart
+
+    var isIndirect: Bool { self == .indirect || self == .indirect16 || self == .indirectRestart }
 
     var indexCode: Int? {
         switch self {
-        case .triangles, .quads, .strip: nil
+        case .triangles, .quads, .strip, .indirect: nil
         case .u8, .strip8, .restart8, .multi, .rebind: 0
-        case .u16, .strip16, .restart16: 1
-        case .u32, .strip32, .restart32: 2
+        case .u16, .strip16, .restart16, .indirect16: 1
+        case .u32, .strip32, .restart32, .indirectRestart: 2
         }
     }
 
@@ -18,14 +21,14 @@ enum VPhoneG14Geometry: String {
         switch self {
         case .restart8: 0xFF
         case .restart16: 0xFFFF
-        case .restart32: .max
+        case .restart32, .indirectRestart: .max
         default: nil
         }
     }
 
     var primitive: VPhoneAGXMesh.Primitive {
         switch self {
-        case .strip, .strip8, .strip16, .strip32, .restart8, .restart16, .restart32: .triangleStrip
+        case .strip, .strip8, .strip16, .strip32, .restart8, .restart16, .restart32, .indirectRestart: .triangleStrip
         default: .triangles
         }
     }
@@ -53,7 +56,8 @@ enum VPhoneG14Geometry: String {
         let order = indexCode == nil ? elements : Array(0 ..< 12)
         let colors: [SIMD4<Float>] = [[1, 0.25, 0.125, 1], [0.125, 0.75, 1, 1],
                                       [0.5, 1, 0.25, 1], [0.875, 0.375, 1, 1]]
-        for (slot, vertex) in order.enumerated() {
+        for (index, vertex) in order.enumerated() {
+            let slot = index + (self == .indirect ? 2 : 0)
             let i = vertex / 4, corner = vertex % 4
             let x = Float(i - 1) * 0.625
             let u = Float(corner & 1), v = Float(corner >> 1)
@@ -127,16 +131,34 @@ extension VPhoneFrameTrace {
         let strip = UInt32(3 << 29 | 7 << 22) | VPhoneAGXMesh.Primitive.triangleStrip.rawValue << 8
         if shape == .multi || shape == .rebind { vdm += [strip, 4, 1, 0] }
         if shape == .rebind { bindVertices(1) }
+        // Nonzero starts and a signed base make either a missing index
+        // offset or an unsigned base observable in the rendered quads.
+        let firstIndex = shape.isIndirect ? 3 : 0
+        let bias = shape.isIndirect ? 7 : 0
+        let arguments: [UInt32]
+        if shape.isIndirect {
+            let words: [UInt32] = shape.indexCode == nil ? [count, 1, 2, 0] :
+                [count, 1, UInt32(firstIndex), UInt32(bitPattern: -Int32(bias)), 0]
+            for (i, value) in words.enumerated() { write(0xB80 + 4 * i, value) }
+            arguments = [0, UInt32(gpu + 0xB80)]
+        } else {
+            arguments = [count, 1, 0]
+        }
+        let flags: UInt32 = shape.isIndirect ? 1 << 26 : 7 << 22
+        let draw: UInt32 = 3 << 29 | flags | primitive
         if let code = shape.indexCode {
             let width = 1 << code
             let restart: UInt32 = shape.restartIndex == nil ? 0 : 1 << 16
-            let header: UInt32 = 3 << 29 | 31 << 20 | UInt32(code << 17) | restart | primitive
-            vdm += [header, UInt32(gpu + 0xB00), count, 1, 0, (count * UInt32(width) + 3) / 4]
+            let header: UInt32 = draw | 3 << 20 | UInt32(code << 17) | restart
+            let size = ((count + UInt32(firstIndex)) * UInt32(width) + 3) / 4
+            vdm += [header, UInt32(gpu + 0xB00)] + arguments + [size]
             for (i, vertex) in shape.elements.enumerated() {
-                for byte in 0 ..< width { page[0xB00 + width * i + byte] = UInt8(truncatingIfNeeded: vertex >> (8 * byte)) }
+                let value = UInt32(vertex) == shape.restartIndex ? vertex : vertex + bias
+                let offset = 0xB00 + width * (i + firstIndex)
+                for byte in 0 ..< width { page[offset + byte] = UInt8(truncatingIfNeeded: value >> (8 * byte)) }
             }
         } else {
-            vdm += [3 << 29 | 7 << 22 | primitive, count, 1, 0]
+            vdm += [draw] + arguments
         }
         if shape == .multi { vdm += [strip, 4, 1, 8] }
         if shape == .rebind {

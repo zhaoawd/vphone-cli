@@ -15,7 +15,7 @@ struct VPhoneG14VDM: Codable {
     // Seek only the next record header so a short stream can end at a page boundary.
     private static let drawLimit = 8
     var validLength: Bool {
-        (72 ... Self.drawLimit * (8 + 20 + 24) + 32).contains(length) && length.isMultiple(of: 4)
+        (68 ... Self.drawLimit * (8 + 20 + 24) + 32).contains(length) && length.isMultiple(of: 4)
     }
 
     struct State: Equatable {
@@ -38,7 +38,36 @@ struct VPhoneG14VDM: Codable {
         let header: UInt32
         let primitive: VPhoneAGXMesh.Primitive
         let indexed: Bool
+        var indirect: Bool { header & (1 << 26) != 0 }
         var restarts: Bool { header & (1 << 16) != 0 }
+        var end: Int { offset + (indexed ? 24 : 16) - (indirect ? 4 : 0) }
+
+        struct Arguments {
+            let count: Int
+            let first: Int
+            let baseVertex: Int
+        }
+
+        func arguments(_ command: Data, read: (UInt64, Int, UInt64) throws -> Data) throws -> Arguments {
+            let start = offset + (indexed ? 8 : 4)
+            let data: Data
+            if indirect {
+                // The VDM record holds high then low address words instead
+                // of count, instances and start. The argument buffer uses
+                // the Metal draw or indexed draw layout in the same UAT.
+                let address = UInt64(command.u32(start)) << 32 | UInt64(command.u32(start + 4))
+                guard address != 0 else { throw VPhoneT8110Error("Missing indirect draw buffer") }
+                let size = indexed ? 20 : 16
+                data = try read(address, size, 4)
+                guard data.u32(size - 4) == 0 else { throw VPhoneT8110Error("Unsupported base instance") }
+            } else {
+                data = command.dropFirst(start).prefix(12)
+            }
+            guard data.u32(4) == 1 else { throw VPhoneT8110Error("Unsupported draw instance count") }
+            let first = indexed && !indirect ? 0 : Int(data.u32(8))
+            let base = indexed ? Int(Int32(bitPattern: data.u32(indirect ? 12 : 8))) : 0
+            return Arguments(count: Int(data.u32(0)), first: first, baseVertex: base)
+        }
     }
 
     static func scan(_ word: (Int) throws -> UInt32) throws -> (length: Int, draws: [Draw]) {
@@ -68,14 +97,15 @@ struct VPhoneG14VDM: Codable {
             guard let primitive = VPhoneAGXMesh.Primitive(rawValue: header >> 8 & 0xFF) else {
                 throw VPhoneT8110Error("Unsupported VDM primitive")
             }
-            let indexed = header & 0xFFFF_00FF != 0x61C0_0000
+            let flags: UInt32 = header & (1 << 26) == 0 ? 0x61C0_0000 : 0x6400_0000
+            let indexed = header & 0xFFFF_00FF != flags
             let draw = Draw(ppp: ppp, state: state, offset: offset, header: header, primitive: primitive, indexed: indexed)
-            guard !indexed || (header & 0xFFF0_0000 == 0x61F0_0000 && (header >> 17) & 7 <= 2),
+            guard !indexed || (header & 0xFFF0_0000 == flags | 0x0030_0000 && (header >> 17) & 7 <= 2),
                   !draw.restarts || (state.restart && primitive == .triangleStrip) else {
                 throw VPhoneT8110Error("Unsupported VDM draw mode")
             }
             draws.append(draw)
-            offset += indexed ? 24 : 16
+            offset = draw.end
         }
     }
 
@@ -100,19 +130,19 @@ struct VPhoneG14VDM: Codable {
         return stream.draws
     }
 
-    private func indexRuns(_ command: Data, draw: Draw, count: Int,
+    private func indexRuns(_ command: Data, draw: Draw, arguments: Draw.Arguments,
                            read: (UInt64, Int, UInt64) throws -> Data) throws -> [[Int]] {
         let buffer = UInt64(draw.header & 255) << 32 | UInt64(command.u32(draw.offset + 4))
         let width = 1 << Int(draw.header >> 17 & 7)
-        let words = UInt64(command.u32(draw.offset + 20))
-        guard buffer != 0, words * 4 >= count * width, words * 4 <= VPhoneDeviceRAM.transferLimit,
-              words * 4 <= (1 << 40) - buffer else {
+        let count = arguments.count
+        let extent = UInt64(command.u32(draw.end - 4)) * 4
+        guard buffer != 0, extent <= VPhoneDeviceRAM.transferLimit, extent <= (1 << 40) - buffer,
+              arguments.first + count <= Int(extent) / width else {
             throw VPhoneT8110Error("Invalid VDM index buffer extent")
         }
         let marker = draw.restarts ? Int(command.u32(draw.state.offset + 4)) : nil
         if let marker, marker >= 1 << (8 * width) { throw VPhoneT8110Error("Restart index exceeds index width") }
-        let bytes = try read(buffer, count * width, UInt64(width))
-        let base = Int(Int32(bitPattern: command.u32(draw.offset + 16)))
+        let bytes = try read(buffer + UInt64(arguments.first * width), count * width, UInt64(width))
         var runs = [[Int]](), slots = [Int]()
         for i in 0 ..< count {
             let raw: Int
@@ -126,7 +156,7 @@ struct VPhoneG14VDM: Codable {
                 slots.removeAll(keepingCapacity: true)
                 continue
             }
-            let adjusted = raw + base
+            let adjusted = raw + arguments.baseVertex
             guard (0 ..< 192).contains(adjusted) else { throw VPhoneT8110Error("Index outside supported vertex range") }
             slots.append(adjusted)
         }
@@ -148,18 +178,17 @@ struct VPhoneG14VDM: Codable {
         var vertexCount = 0
         var slots = [Int]()
         for (i, draw) in draws.enumerated() {
-            let start = draw.offset
-            let count = Int(command.u32(start + (draw.indexed ? 8 : 4)))
-            guard let triangles = draw.primitive.triangleCount(count),
-                  command.u32(start + (draw.indexed ? 12 : 8)) == 1 else {
-                throw VPhoneT8110Error("Invalid triangle count or instancing")
+            let arguments = try draw.arguments(command, read: read)
+            let count = arguments.count
+            guard let triangles = draw.primitive.triangleCount(count) else {
+                throw VPhoneT8110Error("Invalid triangle count")
             }
             let segments: [[Int]]
             if draw.indexed {
-                segments = try indexRuns(command, draw: draw, count: count, read: read)
+                segments = try indexRuns(command, draw: draw, arguments: arguments, read: read)
             } else {
-                let first = Int(command.u32(start + 12))
-                guard first <= 192 - count else { throw VPhoneT8110Error("Direct draw outside supported vertex range") }
+                let first = arguments.first
+                guard first <= 192 - count else { throw VPhoneT8110Error("Draw outside supported vertex range") }
                 let range = first ..< first + count
                 if !expand {
                     guard triangles <= triangleBudget else { throw VPhoneT8110Error("VDM batch exceeds triangle capacity") }

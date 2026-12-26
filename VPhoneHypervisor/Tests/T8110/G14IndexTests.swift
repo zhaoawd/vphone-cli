@@ -12,23 +12,9 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
     let list: [UInt16] = [0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7, 8, 9, 10, 10, 9, 11]
     let strip: [UInt16] = [0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 8, 9, 10, 11]
     enum Mutation: CaseIterable { case firstPage, secondPage, remap, missingPage }
-    for shape: VPhoneG14Geometry in [.u8, .u16, .u32, .strip8, .strip16, .strip32, .restart8, .restart16, .restart32] {
-        let restarting = shape.restartIndex != nil
-        let indices = shape.primitive == .triangleStrip && !restarting ? strip : list
-        let trace = try base.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
-        let width = 1 << shape.indexCode!
-        // Use nonzero high bytes so a little-endian load cannot be
-        // replaced by reading the low byte alone.
-        let bias: UInt32 = width == 1 ? (restarting ? 240 : 244) : (width == 2 ? 0xFE80 : 0x1234_5680)
-        // With restart enabled, the first marker begins the second page.
-        let split = (restarting ? 4 : 5) * width
+    func exercise(_ trace: VPhoneFrameTrace, elements: Data, split: Int, indices: [UInt16]?,
+                  patch: (inout Data, UInt32) throws -> Void) throws {
         let address = virtual + page - UInt64(split)
-        let words = UInt32((shape.elements.count * width + 3) / 4)
-        var elements = Data(count: width * shape.elements.count)
-        for (i, index) in shape.elements.enumerated() {
-            let value = UInt32(index) == shape.restartIndex ? UInt32(index) : bias + UInt32(index)
-            for j in 0 ..< width { elements[i * width + j] = UInt8(truncatingIfNeeded: value >> (8 * j)) }
-        }
         for mutation in Mutation.allCases {
             let frame = try VPhoneFrameMemory(trace, board: board)
             let app = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: trace.context))
@@ -36,11 +22,9 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
             let job = try frame.inspectGraphics(reservingComputeSlot: true)
             let list = job.commands.address
             let command = try app.capture(at: list, count: job.commands.length)
-            let draw = restarting ? 28 : 24
-            try check(command.ranges.count == 1 && command.data.u32(draw + 20) == words)
+            try check(command.ranges.count == 1)
             var bytes = command.data
-            bytes.putLE(UInt32(address), at: draw + 4)
-            bytes.putLE(-Int32(bias), at: draw + 16)
+            try patch(&bytes, UInt32(address))
             try frame.ram.store(bytes, at: command.ranges[0].lowerBound)
             for i in 0 ..< 2 {
                 let slot = pte + UInt64(8 * i)
@@ -55,29 +39,73 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
             _ = try frame.runCompute { code, input, count in
                 (try VPhoneAGXComputeProgram(code: code).evaluate(input, threads: count), false)
             }
-            let before = try app.capture(at: trace.target.address, count: 64).data
+            // Remapping the second input invalidates a shared UAT table
+            // page. Compare the destination pages independently of it.
+            let target = try app.capture(at: trace.target.address, count: trace.target.byteCount())
+            let event = try fw.capture(at: job.eventMessage, count: 56)
             if mutation == .missingPage {
                 try rejects { _ = try frame.prepare() }
             } else {
                 let pending = try frame.prepare()
-                try check(pending.input.geometry[job.commands.layer]?.indices == indices)
+                let mesh = pending.input.geometry[job.commands.layer]
+                try check(mesh != nil && mesh?.indices == indices)
                 switch mutation {
-                case .firstPage: try frame.ram.store(Data([0]), at: start)
-                case .secondPage: try frame.ram.store(Data([0]), at: physical[1])
+                case .firstPage: try frame.ram.store(Data([elements[0] ^ 1]), at: start)
+                case .secondPage: try frame.ram.store(Data([elements[split] ^ 1]), at: physical[1])
                 case .remap: try frame.ram.storeWord(physical[0] | 0x00E0_0000_0000_0443, at: pte + 8)
-                case .missingPage: throw TestFailure("Expected an absent index page")
+                case .missingPage: throw TestFailure("Expected an absent input page")
                 }
                 let pixels = Data(repeating: 0xA3, count: try trace.target.byteCount())
                 try rejects { try frame.commit(pending, bytes: pixels) }
             }
-            try check(try app.capture(at: trace.target.address, count: 64).data == before)
+            let after = try app.capture(at: trace.target.address, count: target.data.count)
+            let message = try fw.capture(at: job.eventMessage, count: event.data.count)
+            try check(after.ranges == target.ranges && after.data == target.data)
+            try check(message.ranges == event.ranges && message.data == event.data)
             try check(try fw.capture(at: job.tiler.stamp, count: 4).data.u32(0) == 0x200)
             try check(try fw.capture(at: job.render.stamp, count: 4).data.u32(0) == 0x300)
             try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0)
             try check(frame.graphicsCompletion == nil)
         }
     }
+
+    for shape: VPhoneG14Geometry in [.u8, .u16, .u32, .strip8, .strip16, .strip32, .restart8, .restart16, .restart32] {
+        let restarting = shape.restartIndex != nil
+        let indices = shape.primitive == .triangleStrip && !restarting ? strip : list
+        let trace = try base.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
+        let width = 1 << shape.indexCode!
+        // Use nonzero high bytes so a little-endian load cannot be
+        // replaced by reading the low byte alone.
+        let bias: UInt32 = width == 1 ? (restarting ? 240 : 244) : (width == 2 ? 0xFE80 : 0x1234_5680)
+        // With restart enabled, the first marker begins the second page.
+        let split = (restarting ? 4 : 5) * width
+        let words = UInt32((shape.elements.count * width + 3) / 4)
+        var elements = Data(count: width * shape.elements.count)
+        for (i, index) in shape.elements.enumerated() {
+            let value = UInt32(index) == shape.restartIndex ? UInt32(index) : bias + UInt32(index)
+            for j in 0 ..< width { elements[i * width + j] = UInt8(truncatingIfNeeded: value >> (8 * j)) }
+        }
+        try exercise(trace, elements: elements, split: split, indices: indices) { bytes, address in
+            let draw = restarting ? 28 : 24
+            try check(bytes.u32(draw + 20) == words)
+            bytes.putLE(address, at: draw + 4)
+            bytes.putLE(-Int32(bias), at: draw + 16)
+        }
+    }
     print("Verified 36 cross-page U8/U16/U32 list, strip and restart invalidation and missing-page cases")
+    for shape: VPhoneG14Geometry in [.indirect, .indirect16, .indirectRestart] {
+        let trace = try base.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
+        let indexed = shape.indexCode != nil
+        let count: UInt32 = shape == .indirectRestart ? 14 : 18
+        let args: [UInt32] = indexed ? [count, 1, 3, UInt32(bitPattern: -7), 0] : [count, 1, 2, 0]
+        let elements = args.withUnsafeBytes { Data($0) }
+        try exercise(trace, elements: elements, split: 8, indices: indexed ? list : nil) { bytes, address in
+            let pointer = (shape == .indirectRestart ? 28 : 24) + (indexed ? 8 : 4)
+            try check(bytes.u32(pointer) == 0)
+            bytes.putLE(address, at: pointer + 4)
+        }
+    }
+    print("Verified 12 indirect argument page changes, remaps and missing mappings without publication")
     try testVDMCommandPages(board, base: base, program: program)
 }
 

@@ -139,7 +139,8 @@ private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Bo
     let queued = try basic.withFirmwareQueue()
     var reference: Data?
     for shape: VPhoneG14Geometry in [.quads, .u8, .u16, .u32, .strip, .strip8, .strip16, .strip32,
-                                     .restart8, .restart16, .restart32, .multi, .rebind] {
+                                     .restart8, .restart16, .restart32, .multi, .rebind,
+                                     .indirect, .indirect16, .indirectRestart] {
         let trace = try queued.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
         let frame = try VPhoneFrameMemory(trace, board: board)
         try frame.configureDisplay()
@@ -148,6 +149,9 @@ private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Bo
         case .multi: 112
         case .rebind: 144
         case .restart8, .restart16, .restart32: 84
+        case .indirect: 68
+        case .indirect16: 76
+        case .indirectRestart: 80
         default: shape.indexCode == nil ? 72 : 80
         }
         try check(vdm.length == length)
@@ -160,9 +164,10 @@ private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Bo
         let strip = [VPhoneG14Geometry.strip, .strip8, .strip16, .strip32].contains(shape)
         try check(mesh.primitive == (strip ? .triangleStrip : .triangles))
         try check(mesh.triangleCount == (strip ? 14 : 6) && pixels.contains(255))
-        if shape == .quads {
+        if shape == .quads || shape == .indirect {
             try check(mesh.indices == nil && mesh.vertices.count == 18)
-            reference = pixels
+            if shape == .quads { reference = pixels }
+            else { try check(pixels == reference) }
         } else if shape == .strip {
             try check(mesh.indices == nil && mesh.vertices.count == 16 && pixels == reference)
         } else {
