@@ -177,25 +177,62 @@ func testSparseVertexPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace,
         }
         pointers.putLE(start, at: offset)
     }
-    if shape == .multi {
-        // The two direct strips use the first and last groups. The
-        // indexed list between them uses the middle group.
-        try publish(Data([UInt8(slots[0])]), at: list + 36)
-        try publish(Data([UInt8(slots[8])]), at: list + 76)
+    if shape == .rebind {
+        // All groups start at the same logical slot. Only their pointer
+        // tables select which four positions and UVs are visible.
+        for group in 0 ..< 3 {
+            var table = pointers
+            let bias = UInt64(slots[group * 4] - 12)
+            table.putLE(pointers.u64(0) + bias * 16, at: 0)
+            table.putLE(pointers.u64(8) + bias * 8, at: 8)
+            try publish(table, at: list + 0x400 + UInt64(16 * group))
+        }
+        try publish(Data([12]), at: list + 36)
+        try publish(Data([12]), at: list + 108)
+        let indexVA = UInt64(try app.capture(at: list + 60, count: 4).data.u32(0))
+        try publish(Data([12, 13, 14, 14, 13, 15]), at: indexVA)
+    } else {
+        if shape == .multi {
+            // The two direct strips use the first and last groups. The
+            // indexed list between them uses the middle group.
+            try publish(Data([UInt8(slots[0])]), at: list + 36)
+            try publish(Data([UInt8(slots[8])]), at: list + 76)
+        }
+        let indexVA = UInt64(try app.capture(at: list + (shape == .multi ? 44 : 28), count: 4).data.u32(0))
+        let indices = try app.capture(at: indexVA, count: shape.elements.count).data
+        try publish(pointers, at: list + 0x400)
+        try publish(Data(indices.map { UInt8(slots[Int($0)]) }), at: indexVA)
     }
-    let indexVA = UInt64(try app.capture(at: list + (shape == .multi ? 44 : 28), count: 4).data.u32(0))
-    let indices = try app.capture(at: indexVA, count: shape.elements.count).data
-    try publish(pointers, at: list + 0x400)
-    try publish(Data(indices.map { UInt8(slots[Int($0)]) }), at: indexVA)
     try frame.configureDisplay()
     _ = try frame.runCompute { bytes, input, count in
         (try VPhoneAGXComputeProgram(code: bytes).evaluate(input, threads: count), false)
+    }
+    let pixels = Data(count: try trace.target.byteCount())
+    if shape == .rebind {
+        // Give just the second draw a separate uniform page. Neither
+        // the commands nor the UV and vertex buffers change with it.
+        let va: UInt64 = 0xFA_0000
+        let pte = trace.contexts + 3 * page + (va / page) * 8
+        try check(try frame.ram.word(at: pte) == 0)
+        let table = try app.capture(at: list + 0x410, count: 16).data
+        var binding = Data(count: 8)
+        binding.putLE(va << 24 | 0x80_001D, at: 0)
+        try publish(binding, at: list + 0x240)
+        try rejects { _ = try frame.prepare() }
+        try frame.ram.storeWord((trace.ramBase + 0xFC_C000) | 0x00E0_0000_0000_0443, at: pte)
+        try publish(table, at: va)
+        let target = try app.mapping(at: trace.target.address, count: pixels.count)
+        let stale = try frame.prepare()
+        try publish(Data([table[0] ^ 0x10]), at: va)
+        try rejects { try frame.commit(stale, bytes: pixels) }
+        try target.validate()
+        try check(frame.graphicsCompletion == nil)
+        try publish(table, at: va)
     }
     let prepared = try frame.prepare()
     guard let mesh = prepared.input.geometry[job.commands.layer] else { throw TestFailure("Missing sparse mesh") }
     try check(mesh.vertices.count == 12 && mesh.reference() == reference)
     try publish(Data([1]), at: 0xF9_0000)
-    let pixels = Data(count: try trace.target.byteCount())
     try rejects { try frame.commit(prepared, bytes: pixels) }
     try check(frame.graphicsCompletion == nil)
     print("Verified sparse \(shape) positions and UVs after unmapped UAT pages and stale UV rejection")

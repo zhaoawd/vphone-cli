@@ -11,14 +11,15 @@ struct VPhoneG14VDM: Codable {
     let shaderBase: UInt64
     var layer: Int
 
-    // One PPP update and vertex state may serve several consecutive draws.
+    // One PPP update, at most one vertex state per draw, a padded terminator.
     // Seek only the next record header so a short stream can end at a page boundary.
     private static let drawLimit = 8
     var validLength: Bool {
-        (72 ... 24 + Self.drawLimit * 24 + 32).contains(length) && length.isMultiple(of: 8)
+        (72 ... 8 + Self.drawLimit * (16 + 24) + 32).contains(length) && length.isMultiple(of: 8)
     }
 
     struct Draw {
+        let state: Int
         let offset: Int
         let header: UInt32
         let primitive: VPhoneAGXMesh.Primitive
@@ -26,13 +27,21 @@ struct VPhoneG14VDM: Codable {
     }
 
     static func scan(_ word: (Int) throws -> UInt32) throws -> (length: Int, draws: [Draw]) {
-        var offset = 24
+        var state = 8, offset = 24
         var draws = [Draw]()
         while true {
             let header = try word(offset)
             if header == 6 << 29 {
-                guard !draws.isEmpty else { throw VPhoneT8110Error("Empty VDM draw stream") }
+                guard draws.last?.state == state else { throw VPhoneT8110Error("Missing draw after vertex state") }
                 return (offset + 32, draws)
+            }
+            if header == 0x4000_000E {
+                guard draws.count < drawLimit, draws.last?.state == state else {
+                    throw VPhoneT8110Error("Unexpected VDM vertex state")
+                }
+                state = offset
+                offset += 16
+                continue
             }
             guard draws.count < drawLimit,
                   let primitive = VPhoneAGXMesh.Primitive(rawValue: header >> 8 & 0xFF) else {
@@ -42,7 +51,7 @@ struct VPhoneG14VDM: Codable {
             guard !indexed || (header & 0xFFF1_0000 == 0x61F0_0000 && (header >> 17) & 7 <= 2) else {
                 throw VPhoneT8110Error("Unsupported VDM draw mode")
             }
-            draws.append(.init(offset: offset, header: header, primitive: primitive, indexed: indexed))
+            draws.append(.init(state: state, offset: offset, header: header, primitive: primitive, indexed: indexed))
             offset += indexed ? 24 : 16
         }
     }
@@ -55,6 +64,13 @@ struct VPhoneG14VDM: Codable {
         }
         guard stream.length == length, command.suffix(28).allSatisfy({ $0 == 0 }) else {
             throw VPhoneT8110Error("Invalid VDM extent or termination")
+        }
+        for draw in stream.draws where draw.offset == draw.state + 16 {
+            let start = draw.state
+            guard command.u32(start) == 0x4000_000E, command.u32(start + 4) == 2,
+                  command.u32(start + 8) & 63 == 0, command.u32(start + 12) == command.u32(20) else {
+                throw VPhoneT8110Error("Unsupported VDM vertex state or output change")
+            }
         }
         return stream.draws
     }
@@ -85,11 +101,18 @@ struct VPhoneG14VDM: Codable {
         return slots
     }
 
+    private struct Group {
+        let state: Int
+        let runs: [Range<Int>]
+    }
+
     private func draw(_ command: Data, read: (UInt64, Int, UInt64) throws -> Data) throws
-        -> (runs: [Range<Int>], indices: [UInt16]?, primitive: VPhoneAGXMesh.Primitive) {
+        -> (groups: [Group], indices: [UInt16]?, primitive: VPhoneAGXMesh.Primitive) {
         let draws = try records(in: command)
+        var groups = [Group](), indices = [UInt16]()
+        var vertexCount = 0
         var slots = [Int]()
-        for draw in draws {
+        for (i, draw) in draws.enumerated() {
             let start = draw.offset
             let count = Int(command.u32(start + (draw.indexed ? 8 : 4)))
             guard let triangles = draw.primitive.triangleCount(count),
@@ -103,7 +126,7 @@ struct VPhoneG14VDM: Codable {
                 let first = Int(command.u32(start + 12))
                 guard first <= 192 - count else { throw VPhoneT8110Error("Direct draw outside supported vertex range") }
                 let range = first ..< first + count
-                if draws.count == 1 { return ([range], nil, draw.primitive) }
+                if draws.count == 1 { return ([Group(state: draw.state, runs: [range])], nil, draw.primitive) }
                 elements = Array(range)
             }
             if draws.count == 1 {
@@ -111,7 +134,7 @@ struct VPhoneG14VDM: Codable {
             } else {
                 // Each strip restarts its winding. Preserve draw order while
                 // sharing one dense attribute table and one render operation.
-                guard slots.count + 3 * triangles <= 192 else {
+                guard indices.count + slots.count + 3 * triangles <= 192 else {
                     throw VPhoneT8110Error("VDM batch exceeds triangle list capacity")
                 }
                 for triangle in 0 ..< triangles {
@@ -119,21 +142,25 @@ struct VPhoneG14VDM: Codable {
                     slots += [elements[a], elements[b], elements[c]]
                 }
             }
-        }
-        // The supported vertex programs fetch attributes by vertex ID.
-        // Remap all attributes together, preserving primitive order and
-        // sharing. An unused prefix or gap may be unmapped in the UAT.
-        var runs = [Range<Int>]()
-        var remap = [UInt16](repeating: 0, count: 192)
-        for (index, slot) in Set(slots).sorted().enumerated() {
-            remap[slot] = UInt16(index)
-            if let previous = runs.last, previous.upperBound == slot {
-                runs[runs.count - 1] = previous.lowerBound ..< slot + 1
-            } else {
-                runs.append(slot ..< slot + 1)
+            if i + 1 < draws.count, draws[i + 1].state == draw.state { continue }
+            // A slot is shared only until the next vertex binding. Pack
+            // each group independently without fetching unmapped gaps.
+            var runs = [Range<Int>]()
+            var remap = [UInt16](repeating: 0, count: 192)
+            for slot in Set(slots).sorted() {
+                remap[slot] = UInt16(vertexCount)
+                vertexCount += 1
+                if let previous = runs.last, previous.upperBound == slot {
+                    runs[runs.count - 1] = previous.lowerBound ..< slot + 1
+                } else {
+                    runs.append(slot ..< slot + 1)
+                }
             }
+            groups.append(Group(state: draw.state, runs: runs))
+            indices += slots.map { remap[$0] }
+            slots.removeAll(keepingCapacity: true)
         }
-        return (runs, slots.map { remap[$0] }, draws.count == 1 ? draws[0].primitive : .triangles)
+        return (groups, indices, draws.count == 1 ? draws[0].primitive : .triangles)
     }
 
     func decode(target: VPhoneFrameSurface, resource: VPhoneG14Queue.Reader? = nil,
@@ -152,7 +179,7 @@ struct VPhoneG14VDM: Codable {
             throw VPhoneT8110Error("Invalid VDM geometry or shader heap")
         }
         let command = try fetch(address, length)
-        let (runs, indices, primitive) = try draw(command, read: fetch)
+        let (groups, indices, primitive) = try draw(command, read: fetch)
         let header = command.u32(0)
         let channels: Int
         switch command.u32(20) {
@@ -163,10 +190,7 @@ struct VPhoneG14VDM: Codable {
         }
         let varying = channels != 0
         let ppBytes = varying ? 56 : 48
-        guard header >> 8 == ppBytes / 4, command.u32(8) == 0x4000_000E, command.u32(12) == 2,
-              command.u32(16) & 63 == 0 else {
-            throw VPhoneT8110Error("Unsupported VDM block or draw mode")
-        }
+        guard header >> 8 == ppBytes / 4 else { throw VPhoneT8110Error("Unsupported VDM PPP size") }
         let pp = try fetch(UInt64(header & 255) << 32 | UInt64(command.u32(4)), ppBytes)
         let flags: UInt32 = (1 << 23 | 1 << 11) | (varying ? 1 << 17 | 1 << 18 : 0)
         let fsWord = ppBytes - 16
@@ -197,38 +221,49 @@ struct VPhoneG14VDM: Codable {
         case (2, 0x1_0210): (hasTexture, hasSampler) = (true, true)
         default: throw VPhoneT8110Error("Unsupported PPP fragment resources")
         }
-        let vs = try fetch(shaderBase + UInt64(command.u32(16)), 24)
+        var vertexEntry: UInt32?
+        var tables = [Data]()
+        for group in groups {
+            let vs = try fetch(shaderBase + UInt64(command.u32(group.state + 8)), 24)
+            let uniform = vs.u64(0)
+            guard uniform & 0x3FF_FFFF == (varying ? 0x80_001D : 0x40_001D),
+                  vs.u32(8) == 0x904D, vs.u16(12) == 0x0C0D,
+                  vs.u32(18) == 0x0100_028D, vs.u16(22) == 0x88,
+                  vertexEntry == nil || vertexEntry == vs.u32(14) else {
+                throw VPhoneT8110Error("Unsupported vertex USC configuration or program change")
+            }
+            vertexEntry = vs.u32(14)
+            tables.append(try fetch((uniform >> 26) << 2, varying ? 16 : 8))
+        }
+        guard let vertexEntry else { throw VPhoneT8110Error("Missing vertex program") }
         let prefix = hasSampler ? 16 : (hasTexture ? 8 : 0)
         let fs = try fetch(shaderBase + UInt64(pp.u32(fsWord + 4)), prefix + 20)
-        let uniform = vs.u64(0)
-        guard uniform & 0x3FF_FFFF == (varying ? 0x80_001D : 0x40_001D),
-              vs.u32(8) == 0x904D, vs.u16(12) == 0x0C0D,
-              vs.u32(18) == 0x0100_028D, vs.u16(22) == 0x88,
-              fs.u32(prefix) == 0x0010_BC4D, fs.u16(prefix + 4) == 0x080D, fs.u32(prefix + 10) == 0x0100_228D,
+        guard fs.u32(prefix) == 0x0010_BC4D, fs.u16(prefix + 4) == 0x080D, fs.u32(prefix + 10) == 0x0100_228D,
               fs.u32(prefix + 14) == 0x0002_F358, fs.u16(prefix + 18) == 0x88 else {
             throw VPhoneT8110Error("Unsupported render USC configuration")
         }
-        let vertex = try fetch(shaderBase + UInt64(vs.u32(14)), varying ? 36 + 4 * channels : 28)
+        let vertex = try fetch(shaderBase + UInt64(vertexEntry), varying ? 36 + 4 * channels : 28)
         let entry = UInt64(fs.u32(prefix + 6))
         guard entry.isMultiple(of: 4) else { throw VPhoneT8110Error("Unaligned fragment entry") }
         let program = try VPhoneAGXRenderProgram(vertex: vertex) { offset, size in
             guard entry + UInt64(offset + size) <= 1 << 32 else { throw VPhoneT8110Error("Fragment crosses shader heap") }
             return try fetch(shaderBase + entry + UInt64(offset), size, alignment: 2)
         }
-        let pointers = try fetch((uniform >> 26) << 2, varying ? 16 : 8)
         func vertices<T: SIMD>(_ pointer: Int, _ type: T.Type) throws -> [T] where T.Scalar == Float {
-            let buffer = pointers.u64(pointer)
             let stride = MemoryLayout<T>.stride
-            guard buffer < 1 << 40, buffer.isMultiple(of: UInt64(stride)) else {
-                throw VPhoneT8110Error("Invalid vertex input address")
-            }
             var values = [T]()
-            for run in runs {
-                let start = buffer + UInt64(run.lowerBound * stride)
-                let data = try fetch(start, run.count * stride)
-                data.withUnsafeBytes { raw in
-                    for i in 0 ..< run.count {
-                        values.append(raw.loadUnaligned(fromByteOffset: stride * i, as: T.self))
+            for (group, pointers) in zip(groups, tables) {
+                let buffer = pointers.u64(pointer)
+                guard buffer < 1 << 40, buffer.isMultiple(of: UInt64(stride)) else {
+                    throw VPhoneT8110Error("Invalid vertex input address")
+                }
+                for run in group.runs {
+                    let start = buffer + UInt64(run.lowerBound * stride)
+                    let data = try fetch(start, run.count * stride)
+                    data.withUnsafeBytes { raw in
+                        for i in 0 ..< run.count {
+                            values.append(raw.loadUnaligned(fromByteOffset: stride * i, as: T.self))
+                        }
                     }
                 }
             }

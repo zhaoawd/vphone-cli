@@ -84,12 +84,17 @@ private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Bo
     let program = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
     let queued = try basic.withFirmwareQueue()
     var reference: Data?
-    for shape: VPhoneG14Geometry in [.quads, .u8, .u16, .u32, .strip, .strip8, .strip16, .strip32, .multi] {
+    for shape: VPhoneG14Geometry in [.quads, .u8, .u16, .u32, .strip, .strip8, .strip16, .strip32, .multi, .rebind] {
         let trace = try queued.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
         let frame = try VPhoneFrameMemory(trace, board: board)
         try frame.configureDisplay()
         let vdm = try frame.inspectGraphics(reservingComputeSlot: true).commands
-        try check(vdm.length == (shape == .multi ? 112 : (shape.indexCode == nil ? 72 : 80)))
+        let length = switch shape {
+        case .multi: 112
+        case .rebind: 144
+        default: shape.indexCode == nil ? 72 : 80
+        }
+        try check(vdm.length == length)
         _ = try frame.runCompute { bytes, input, count in
             (try VPhoneAGXComputeProgram(code: bytes).evaluate(input, threads: count), false)
         }
@@ -110,7 +115,7 @@ private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Bo
     }
     print("Verified direct, indexed and mixed VDM draws through TA and 3D")
     guard let reference else { throw TestFailure("Missing expanded triangle reference") }
-    for shape: VPhoneG14Geometry in [.u8, .multi] {
+    for shape: VPhoneG14Geometry in [.u8, .multi, .rebind] {
         try testSparseVertexPages(board, base: queued, program: program, reference: reference, shape: shape)
     }
 }

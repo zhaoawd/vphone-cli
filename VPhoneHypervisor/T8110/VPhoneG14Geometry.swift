@@ -3,12 +3,12 @@ import Foundation
 /// The list and strip fixtures cover the same three disjoint quads.
 /// Indexed draws share the vertex and varying tables.
 enum VPhoneG14Geometry: String {
-    case triangles, quads, u8, u16, u32, strip, strip8, strip16, strip32, multi
+    case triangles, quads, u8, u16, u32, strip, strip8, strip16, strip32, multi, rebind
 
     var indexCode: Int? {
         switch self {
         case .triangles, .quads, .strip: nil
-        case .u8, .strip8, .multi: 0
+        case .u8, .strip8, .multi, .rebind: 0
         case .u16, .strip16: 1
         case .u32, .strip32: 2
         }
@@ -24,6 +24,7 @@ enum VPhoneG14Geometry: String {
     var elements: [Int] {
         if self == .triangles { return Array(0 ..< 9) }
         if self == .multi { return [4, 5, 6, 6, 5, 7] }
+        if self == .rebind { return [0, 1, 2, 2, 1, 3] }
         if primitive == .triangleStrip {
             // Repeat the last and next corners at the two boundaries.
             return [0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 8, 9, 10, 11]
@@ -96,14 +97,31 @@ extension VPhoneFrameTrace {
         let varying = channels > 0
         let outputs = UInt32(4 + channels) * 0x101
         let ppFlags: UInt32 = varying ? 1 << 17 | 1 << 18 : 0
-        var vdm: [UInt32] = [
-            (varying ? 14 : 12) << 8, UInt32(gpu + 0x100),
-            2 << 29 | 14, 2, UInt32(gpu + 0x200), outputs,
-        ]
-        // In the multi-draw fixture the middle quad is an indexed list
-        // between two independent direct strips.
+        var vdm: [UInt32] = [(varying ? 14 : 12) << 8, UInt32(gpu + 0x100)]
+        func bindVertices(_ group: Int) {
+            let state = 0x200 + 64 * group
+            let pointers = 0x400 + 16 * group
+            vdm += [2 << 29 | 14, 2, UInt32(gpu) + UInt32(state), outputs]
+            let halves: UInt64 = varying ? 8 : 4
+            write(state, (gpu + UInt64(pointers)) << 24 | halves << 20 | 0x1D)
+            write(state + 8, UInt32(0x904D))
+            write(state + 12, UInt16(0x0C0D))
+            write(state + 14, UInt32(gpu + 0x500))
+            write(state + 18, UInt32(0x0100_028D))
+            write(state + 22, UInt16(0x88))
+            let first = group * 4
+            write(pointers, gpu + UInt64(shape == .triangles ? 0x800 : 0xC00 + first * 16))
+            if varying {
+                let stride = channels * 4
+                write(pointers + 8, gpu + UInt64(shape == .triangles ? 0x900 : 0xE00 + first * stride))
+            }
+        }
+        bindVertices(0)
+        // Two direct strips surround an indexed list. The rebind fixture
+        // starts all three draws at slot zero in separate buffer ranges.
         let strip = UInt32(3 << 29 | 7 << 22) | VPhoneAGXMesh.Primitive.triangleStrip.rawValue << 8
-        if shape == .multi { vdm += [strip, 4, 1, 0] }
+        if shape == .multi || shape == .rebind { vdm += [strip, 4, 1, 0] }
+        if shape == .rebind { bindVertices(1) }
         if let code = shape.indexCode {
             let width = 1 << code
             let header: UInt32 = 3 << 29 | 31 << 20 | UInt32(code << 17) | primitive
@@ -115,6 +133,10 @@ extension VPhoneFrameTrace {
             vdm += [3 << 29 | 7 << 22 | primitive, count, 1, 0]
         }
         if shape == .multi { vdm += [strip, 4, 1, 8] }
+        if shape == .rebind {
+            bindVertices(2)
+            vdm += [strip, 4, 1, 0]
+        }
         vdm.append(6 << 29)
         for (index, word) in vdm.enumerated() { write(index * 4, word) }
         write(0x100, UInt32(1 << 23 | 1 << 11) | ppFlags)
@@ -130,17 +152,9 @@ extension VPhoneFrameTrace {
             write(fs + 8, UInt32(gpu + 0x700))
             write(0x700, UInt32(channels + 1) | UInt32(channels << 8))
             write(0x704, UInt32(1 << 8 | 3 << 2 | (channels - 1)))
-            write(0x408, gpu + (shape == .triangles ? 0x900 : 0xE00))
         }
         write(fs, resources)
         write(fs + 4, UInt32(gpu + 0x300))
-        let halves: UInt64 = varying ? 8 : 4
-        write(0x200, (gpu + 0x400) << 24 | halves << 20 | 0x1D)
-        write(0x208, UInt32(0x904D))
-        write(0x20C, UInt16(0x0C0D))
-        write(0x20E, UInt32(gpu + 0x500))
-        write(0x212, UInt32(0x0100_028D))
-        write(0x216, UInt16(0x88))
         var cursor = 0x300
         if usesTexture {
             write(cursor, (gpu + 0xA00) << 24 | (1 << 20) | 0xDD)
@@ -163,7 +177,6 @@ extension VPhoneFrameTrace {
         write(cursor + 10, UInt32(0x0100_228D))
         write(cursor + 14, UInt32(0x0002_F358))
         write(cursor + 18, UInt16(0x88))
-        write(0x400, gpu + (shape == .triangles ? 0x800 : 0xC00))
         page.replaceSubrange(0x500 ..< 0x500 + program.vertex.count, with: program.vertex)
         page.replaceSubrange(0x600 ..< 0x600 + program.fragment.count, with: program.fragment)
         shape.writeVertices(into: &page, operation: program.operation)

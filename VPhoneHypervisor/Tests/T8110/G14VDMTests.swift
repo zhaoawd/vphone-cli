@@ -99,6 +99,38 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
     try check(try decode(full, multiple).indices?.count == 192)
     full.putLE(UInt32(27), at: 24 + 7 * 24 + 8)
     try rejects { _ = try decode(full, multiple) }
+    // Each vertex-state block addresses the same program, but slot zero
+    // can now refer to a different triangle. Keep PPP outside the stream.
+    var rebound = page
+    rebound.replaceSubrange(0x1000 ..< 0x1030, with: page[0x100 ..< 0x130])
+    rebound.putLE(UInt32(stream.address + 0x1000), at: 4)
+    rebound.replaceSubrange(0x240 ..< 0x258, with: page[0x200 ..< 0x218])
+    rebound.putLE((stream.address + 0x440) << 24 | 0x40_001D, at: 0x240)
+    rebound.putLE(stream.address + 0x830, at: 0x440)
+    for i in 0 ..< 8 {
+        let offset = 8 + 40 * i
+        let usc = stream.address + (i.isMultiple(of: 2) ? 0x200 : 0x240)
+        let state: [UInt32] = [0x4000_000E, 2, UInt32(usc), 0x0404]
+        for (j, word) in state.enumerated() { rebound.putLE(word, at: offset + 4 * j) }
+        rebound.replaceSubrange(offset + 16 ..< offset + 40, with: full[24 ..< 48])
+    }
+    rebound.replaceSubrange(328 ..< 360, with: page[40 ..< 72])
+    rebound.replaceSubrange(0xB00 ..< 0xB18, with: full[0xB00 ..< 0xB18])
+    multiple.length = 360
+    let bound = try decode(rebound, multiple)
+    try check(bound.indices?.count == 192 && bound.vertices.count == 24)
+    for i in 0 ..< 192 {
+        try check(bound.vertices[Int(bound.indices![i])] == mesh.vertices[(i / 24 % 2) * 3 + i % 3])
+    }
+    for offset in [48, 52, 56, 60, 0x240, 0x248, 0x24E, 0x256, 0x440] {
+        var invalid = rebound
+        invalid[offset] ^= 1
+        try rejects("invalid vertex binding at \(offset)") { _ = try decode(invalid, multiple) }
+    }
+    for records: [UInt32] in [[0x4000_000E], [0x61C0_0600, 0x4000_000E],
+                              [0x61C0_0600, 0x4000_000E, 0x4000_000E, 0x61C0_0600]] {
+        try rejects { _ = try VPhoneG14VDM.scan { (records + [6 << 29])[($0 - 24) / 16] } }
+    }
     // The test reader implements a sparse position buffer. Any load
     // touching the gaps or fetching an unused prefix is an error.
     let externalVertices: UInt64 = 0x80_0000_0000
