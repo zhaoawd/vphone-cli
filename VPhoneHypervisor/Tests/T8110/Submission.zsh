@@ -15,6 +15,7 @@ function cleanup_submission_test() {
     rm -f "$out"/{geometry.json,graphics.json,graphics-guest.json,graphics-metal.json,raw.png,ref.png,present.png}
     rm -f "$out"/{fill,read,tex,fade,tint,mix,wash,pre,reverse,cap}-{geometry.json,queues.json,report.json,frame.png}
     rm -f "$out"/{gpu,twiddled}-{geometry.json,queues.json,report.json,frame.png}
+    rm -f "$out"/{fill,tex}-{multi,restart32,indirectRestart}-linked-{geometry.json,queues.json,report.json,frame.png}
     rm -f "$out"/{fill,tex}-{quads,u8,u16,u32,strip,strip8,strip16,strip32,restart8,restart16,restart32,indirect,indirect16,indirectRestart,multi,rebind}-{geometry.json,queues.json,report.json,frame.png}
     rmdir "$out"
 }
@@ -102,5 +103,19 @@ for fragment in fill tex; do
         [[ $error == 0 || $error == 1 ]]
         if [[ $shape != quads ]]; then cmp "$out/$fragment-quads-frame.png" "$base-frame.png"; fi
         print "G14 $fragment $shape matched expanded quad output through DCP, CPU difference $error"
+    done
+    for shape in multi restart32 indirectRestart; do
+        base="$out/$fragment-$shape-linked"
+        "$lab" geometry-sample "$inputs" "$out/queue.json" "${draw:h}/draw_$fragment.gpulib" "$base-geometry.json" "$layout" "$shape" --linked-vdm
+        "$lab" graphics-sample "$inputs" "$base-geometry.json" "$base-queues.json"
+        "$lab" present "$inputs" "$base-queues.json" "$base-frame.png" > "$base-report.json"
+        cmp "$out/$fragment-$shape-frame.png" "$base-frame.png"
+        [[ $(plutil -extract guest.console raw -o - "$base-report.json") == DITTGRP ]]
+        [[ $(plutil -extract guest.graphicsCompletion.0.event raw -o - "$base-report.json") == 17 ]]
+        [[ $(plutil -extract guest.graphicsCompletion.1.event raw -o - "$base-report.json") == 73 ]]
+        [[ $(plutil -extract maxExportError raw -o - "$base-report.json") == 0 ]]
+        error=$(plutil -extract maxReferenceError raw -o - "$base-report.json")
+        [[ $error == 0 || $error == 1 ]]
+        print "G14 $fragment $shape across two VDM links matched contiguous output, CPU difference $error"
     done
 done

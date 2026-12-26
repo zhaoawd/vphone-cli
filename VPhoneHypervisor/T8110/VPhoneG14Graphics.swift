@@ -105,11 +105,9 @@ struct VPhoneG14Graphics: Codable {
             throw VPhoneT8110Error("Invalid G14 attachment extent, VDM or pipeline address")
         }
         let slot = try channels.eventSlot(reservingComputeSlot: reservingComputeSlot)
-        // Retain every header page in the submitting context until the
-        // final validation and fence writes, including later draw records.
-        let length = try VPhoneG14VDM.scan { offset in
-            try commands.read(encoder + UInt64(offset), 4).u32(0)
-        }.length
+        // Pin every fragment, including the jump words, in the submitting
+        // context through final validation and fence writes.
+        let length = try VPhoneG14VDM.command(at: encoder, read: commands.read).count
         let vdm = VPhoneG14VDM(layout: .g14, address: encoder, length: length, shaderBase: shaderBase, layer: layer)
         return Work(tiler: tiling, render: rendering, barrier: c, startTiler: first, startRender: second,
                     tilesX: x, tilesY: y, cacheLines: cacheLines, eventState: slot.state,

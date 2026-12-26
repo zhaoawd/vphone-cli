@@ -14,8 +14,12 @@ struct VPhoneG14VDM: Codable {
     // At most one full PPP update and vertex state per draw, then a padded terminator.
     // Seek only the next record header so a short stream can end at a page boundary.
     private static let drawLimit = 8
+    private static let byteLimit = drawLimit * (8 + 20 + 24) + 32
+    private static func acceptsLength(_ count: Int) -> Bool {
+        (68 ... byteLimit).contains(count) && count.isMultiple(of: 4)
+    }
     var validLength: Bool {
-        (68 ... Self.drawLimit * (8 + 20 + 24) + 32).contains(length) && length.isMultiple(of: 4)
+        Self.acceptsLength(length)
     }
 
     struct State: Equatable {
@@ -107,6 +111,58 @@ struct VPhoneG14VDM: Codable {
             draws.append(draw)
             offset = draw.end
         }
+    }
+
+    // Mesa Asahi VDM_STREAM_LINK without return. Offsets and length in a
+    // trace count logical command bytes, excluding the eight-byte links.
+    // Only look for links at record boundaries visited by the scanner.
+    static func command(at root: UInt64, length expected: Int? = nil, read: VPhoneG14Queue.Reader) throws -> Data {
+        let limit: UInt64 = 1 << 40
+        guard root < limit, root.isMultiple(of: 8), expected.map(acceptsLength) ?? true else {
+            throw VPhoneT8110Error("Invalid VDM stream extent")
+        }
+        var start = root, cursor = root
+        var prior = [Range<UInt64>]()
+        var bytes = Data(capacity: expected ?? byteLimit)
+        func take(_ size: Int) throws -> Data {
+            guard size > 0, UInt64(size) <= limit - cursor else { throw VPhoneT8110Error("VDM address overflow") }
+            let end = cursor + UInt64(size)
+            guard !prior.contains(where: { $0.overlaps(cursor ..< end) }) else {
+                throw VPhoneT8110Error("Overlapping VDM stream fragments")
+            }
+            let data = try read(cursor, size)
+            guard data.count == size else { throw VPhoneT8110Error("Short VDM stream read") }
+            cursor = end
+            return data
+        }
+        func header(_ offset: Int) throws -> UInt32 {
+            guard offset >= bytes.count, offset <= (expected ?? byteLimit) - 32 else {
+                throw VPhoneT8110Error("Truncated VDM record")
+            }
+            if offset > bytes.count { bytes.append(try take(offset - bytes.count)) }
+            while true {
+                let data = try take(4)
+                let word = data.u32(0)
+                if word >> 29 != 4 {
+                    bytes.append(data)
+                    return word
+                }
+                guard word & 0xFFFF_FF00 == 4 << 29, prior.count < 8 else {
+                    throw VPhoneT8110Error("Unsupported or excessive VDM links")
+                }
+                let low = try take(4).u32(0)
+                let target = UInt64(word & 0xFF) << 32 | UInt64(low)
+                guard target != 0, target.isMultiple(of: 8) else { throw VPhoneT8110Error("Invalid VDM link target") }
+                prior.append(start ..< cursor)
+                start = target
+                cursor = target
+            }
+        }
+        _ = try header(0)
+        let count = try scan(header).length
+        guard expected == nil || count == expected else { throw VPhoneT8110Error("Unexpected VDM length") }
+        bytes.append(try take(count - bytes.count))
+        return bytes
     }
 
     func records(in command: Data) throws -> [Draw] {
@@ -235,11 +291,11 @@ struct VPhoneG14VDM: Codable {
                 read: VPhoneG14Queue.Reader) throws -> VPhoneAGXRenderPass {
         _ = try target.byteCount()
         guard target.isBGRA, address.isMultiple(of: 8), validLength,
-              address < 1 << 40, UInt64(length) <= (1 << 40) - address,
+              address < 1 << 40,
               shaderBase.isMultiple(of: 1 << 32), shaderBase < 1 << 40 else {
             throw VPhoneT8110Error("Invalid VDM geometry or shader heap")
         }
-        let command = try read(address, length)
+        let command = try Self.command(at: address, length: length, read: read)
         let draws = try records(in: command)
         // Only an uninterrupted single strip can use 192 indices directly.
         var budget = draws.count == 1 && !draws[0].restarts ? 192 - 2 : 192 / 3

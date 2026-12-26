@@ -23,6 +23,27 @@ func testG14Loop(_ board: VPhoneD16Board) throws {
     try check(dual.memory.buffers.map(\.displayAddress) == [0x1_0000, 0x101_0000])
     try check(dual.writablePages == paired.writablePages && dual.memory.buffers.count == 2)
     try check(dual.descriptor.dropFirst(8) == paired.descriptor.dropFirst(8))
+    let linked = try VPhoneG14Loop(board: board, compute: scaleCode, draw: program, count: 3,
+                                   background: fill, doubleBuffered: true, linkedVDM: true)
+    try check(linked.writablePages == dual.writablePages && linked.descriptor == dual.descriptor)
+    func command(_ input: VPhoneG14Loop, links: Bool) throws -> Data {
+        let memory = input.memory
+        let trace = memory.trace
+        let app = VPhoneDMA(memory.ram, .uat(contexts: trace.contexts, context: trace.context))
+        let vdm = try memory.inspectGraphics(reservingComputeSlot: true).commands
+        let reader = VPhoneAGXCommandMemory(app)
+        let bytes = try VPhoneG14VDM.command(at: vdm.address, length: vdm.length, read: reader.read)
+        let pages = reader.mappings.flatMap { $0.ranges }
+        try check(pages.count == (links ? 3 : 1))
+        for page in pages { try check(!input.writablePages.contains(page.lowerBound)) }
+        if links {
+            for address: UInt64 in [0xF8_0000, 0xFA_0000] {
+                try rejects { _ = try app.mapping(at: address, count: 4, write: true) }
+            }
+        }
+        return bytes
+    }
+    try check(try command(linked, links: true) == command(dual, links: false))
     let memory = stream.memory
     let trace = memory.trace
     let work = try memory.inspectGraphics(reservingComputeSlot: true)

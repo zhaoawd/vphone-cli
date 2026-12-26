@@ -107,6 +107,7 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
     }
     print("Verified 12 indirect argument page changes, remaps and missing mappings without publication")
     try testVDMCommandPages(board, base: base, program: program)
+    try testVDMJumpPages(board, base: base, program: program)
 }
 
 /// Move only the VDM stream. Its indices, attributes and shader bindings

@@ -109,15 +109,20 @@ for mode switches in frames "--double-buffer --display-irq" dcp-frames "--displa
         exit 1
     fi
 done
-for mode frames buffers positions delivery in dcp-frames 6 1 inline none dcp-frames-metal 260 1 inline none \
-        dcp-frames 3 2 inline none dcp-frames 6 2 inline none dcp-frames-metal 259 2 inline none dcp-frames-metal 260 2 inline none \
-        dcp-frames 3 2 generated none dcp-frames-metal 260 2 generated none \
-        dcp-frames 3 2 inline irq dcp-frames 6 2 generated irq dcp-frames-metal 259 2 generated irq dcp-frames-metal 260 2 inline irq; do
+for mode frames buffers positions delivery stream in \
+        dcp-frames 6 1 inline none flat dcp-frames-metal 260 1 inline none flat \
+        dcp-frames 3 2 inline none flat dcp-frames 6 2 inline none flat \
+        dcp-frames-metal 259 2 inline none flat dcp-frames-metal 260 2 inline none flat \
+        dcp-frames 3 2 generated none flat dcp-frames-metal 260 2 generated none flat \
+        dcp-frames 3 2 inline irq flat dcp-frames 6 2 generated irq flat \
+        dcp-frames-metal 259 2 generated irq flat dcp-frames-metal 260 2 inline irq flat \
+        dcp-frames 3 2 generated irq linked dcp-frames-metal 260 2 generated irq linked; do
     report="$out/$mode.json"
     options_for_loop=()
     if (( buffers == 2 )); then options_for_loop=(--double-buffer); fi
     if [[ $positions == generated ]]; then options_for_loop+=(--computed-vertices); fi
     if [[ $delivery == irq ]]; then options_for_loop+=(--display-irq); fi
+    if [[ $stream == linked ]]; then options_for_loop+=(--linked-vdm); fi
     "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
         "$shaders/draw_fill.gpulib" "${options_for_loop[@]}" > "$report"
     (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
@@ -172,5 +177,5 @@ for mode frames buffers positions delivery in dcp-frames 6 1 inline none dcp-fra
         (( $(boot_sequence_field pipelineHits) == 2 * (frames - 1) ))
         (( $(boot_sequence_field comparisons) == 7 && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
-    print "$mode completed $frames modeled swaps with $positions positions and checked $buffers DCP submissions with delivery=$delivery and plane on buffer $active"
+    print "$mode completed $frames modeled swaps with $positions positions and $stream VDM, checked $buffers DCP submissions with delivery=$delivery and plane on buffer $active"
 done

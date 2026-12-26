@@ -19,7 +19,9 @@ extension VPhoneFrameTrace {
         // The synthetic TA item carries the encoder address only. Check
         // the direct trace's declared extent before dropping that length.
         let gpu = try VPhoneDMA(makeRAM(), .uat(contexts: contexts, context: context))
-        _ = try source.records(in: gpu.capture(at: source.address, count: source.length).data)
+        let command = try VPhoneG14VDM.command(at: source.address, length: source.length,
+                                              read: VPhoneAGXCommandMemory(gpu).read)
+        _ = try source.records(in: command)
         let target = layers[source.layer].source
         let extent = try target.byteCount()
         let x = (target.width + 31) / 32, y = (target.height + 31) / 32

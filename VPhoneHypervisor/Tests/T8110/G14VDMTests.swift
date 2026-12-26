@@ -76,6 +76,7 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
         batch.putLE(UInt32(first), at: offset + 12)
     }
     batch.putLE(UInt32(6 << 29), at: 72)
+    try testVDMLinks(batch.prefix(multiple.length))
     let assembled = try decode(batch, multiple)
     try check(assembled.vertices == mesh.vertices && assembled.indices == [6, 7, 8, 0, 1, 2, 3, 4, 5])
     try check(assembled.reference() == mesh.reference())
