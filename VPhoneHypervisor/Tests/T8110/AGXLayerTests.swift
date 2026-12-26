@@ -58,13 +58,15 @@ func testAGXLayerMetal(_ program: VPhoneAGXRenderProgram, name: String, renderer
         let translated = try engine.draw(mesh)
         try check(translated.cacheHit == (i > 0) && previous != original)
         try check(translated.bytes == original, "Translation mismatch for \(name) input \(i)")
+        try testAGXIndexedMetal(mesh, name: name, engine: engine, native: native,
+                                original: original, reference: reference)
         try check(original.count == reference.count)
         let difference = zip(original, reference).map { abs(Int($0) - Int($1)) }.max()!
         try check(difference <= limits[i], "Reference mismatch \(difference) for \(name) input \(i)")
         errors.append(difference)
         previous = original
     }
-    print("\(name): native and translated Metal identical, maximum CPU byte errors \(errors)")
+    print("\(name): direct and indexed native and translated Metal identical, maximum CPU byte errors \(errors)")
 }
 
 func testAGXLayerReference() throws {

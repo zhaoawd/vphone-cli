@@ -78,6 +78,43 @@ func loadDrawArchive(_ url: URL) throws -> VPhoneAGXRenderProgram {
     return program
 }
 
+/// Build a second representation of each direct draw. Reverse the
+/// vertex table and share corners only if *all* attributes agree.
+/// Compare it with the independent, expanded native Metal draw.
+func testAGXIndexedMetal(_ mesh: VPhoneAGXMesh, name: String, engine: VPhoneAGXDrawEngine,
+                         native: MTLRenderPipelineState, original: Data, reference: Data) throws {
+    func sameVertex(_ a: Int, _ b: Int) -> Bool {
+        guard mesh.vertices[a] == mesh.vertices[b] else { return false }
+        switch mesh.input {
+        case .none, .read: return true
+        case let .colors(c): return c[a] == c[b]
+        case let .sample(uv, _, _): return uv[a] == uv[b]
+        }
+    }
+    var table = [Int]()
+    var indices = [UInt16](repeating: 0, count: mesh.vertices.count)
+    for i in mesh.vertices.indices.reversed() {
+        if let existing = table.firstIndex(where: { sameVertex(i, $0) }) {
+            indices[i] = UInt16(existing)
+        } else {
+            indices[i] = UInt16(table.count)
+            table.append(i)
+        }
+    }
+    let input: VPhoneAGXMesh.Input
+    switch mesh.input {
+    case .none, .read: input = mesh.input
+    case let .colors(c): input = .colors(table.map { c[$0] })
+    case let .sample(uv, texture, filter): input = .sample(table.map { uv[$0] }, texture, filter)
+    }
+    let indexed = try VPhoneAGXMesh(program: mesh.program, vertices: table.map { mesh.vertices[$0] },
+                                   target: mesh.target, input: input, indices: indices)
+    try check(indexed.reference() == reference, "Indexed scalar mismatch for \(name)")
+    try check(try engine.render(indexed, pipeline: native) == original, "Native indexed mismatch for \(name)")
+    let translated = try engine.draw(indexed)
+    try check(translated.cacheHit && translated.bytes == original, "Translated indexed mismatch for \(name)")
+}
+
 func testAGXRenderMetal(_ archives: [String]) throws {
     let renderer = try VPhoneAGXRenderer()
     let engine = VPhoneAGXDrawEngine(renderer)
@@ -112,6 +149,8 @@ func testAGXRenderMetal(_ archives: [String]) throws {
             try check(translated.cacheHit == (i > 0))
             try check(original == reference, "Scalar mismatch for \(name) shape \(i)")
             try check(translated.bytes == original, "Translation mismatch for \(name) shape \(i)")
+            try testAGXIndexedMetal(mesh, name: name, engine: engine, native: native,
+                                    original: original, reference: reference)
             let layer = VPhoneRenderLayer(source: target, x: 0, y: 0, width: 256, height: 192, opacity: 255, operation: .copy)
             let input = try VPhoneRenderInput(target: target, layers: [layer], pixels: [nil],
                                               geometry: [0: mesh])
@@ -120,6 +159,6 @@ func testAGXRenderMetal(_ archives: [String]) throws {
             try check(rendered.bytes == cpu.reference())
             try check(rendered.privateDraws == 1 && rendered.pipelineHits == (i == 0 ? 0 : 1))
         }
-        print("\(name): original and translated Metal matched CPU for \(shapes.count) shapes")
+        print("\(name): direct and indexed Metal matched CPU for \(shapes.count) shapes")
     }
 }
