@@ -79,6 +79,10 @@ struct VPhonePMGR {
     private var parents: [UInt64: [UInt64]] = [:]
     private var children: [UInt64: [UInt64]] = [:]
 
+    fileprivate init(displayBank: UInt64, offsets: Set<UInt64>) {
+        for offset in offsets { targets[displayBank + offset] = 0 }
+    }
+
     init(_ layout: VPhonePMGRLayout) throws {
         for gate in layout.devices {
             guard let address = gate.address else { continue }
@@ -109,6 +113,73 @@ struct VPhonePMGR {
             throw VPhoneT8110Error("PMGR child still powered")
         }
         targets[address] = mode
+    }
+}
+
+/// DCP-local slots observed in the display PMGR bank. Keep them
+/// outside the AP's gate table. The initial off state is a lab input.
+struct VPhoneDCPPMGR: Encodable {
+    private static let offsets: Set<UInt64> = [0x08, 0x20, 0x28, 0x30, 0x38, 0x40, 0x48]
+    private static let fields: Set<UInt64> = [0x244, 0x260, 0x27C, 0x298, 0x2B4]
+    let base: UInt64
+    let controls: VPhoneD16Device.Window
+    private var values: [UInt64: UInt32] = [:]
+    private var power: VPhonePMGR
+    // Preserve AUTO_ENABLE independently for each slot. No autonomous
+    // gating transition is inferred in an isolated display run.
+    private static let autoEnable: UInt32 = 1 << 28
+    private var automatic = Set<UInt64>()
+    private enum CodingKeys: CodingKey { case base, controls, log, pending }
+    private(set) var log = [VPhoneASCIOP.Access]()
+    private(set) var pending: VPhoneASCIOP.Pending?
+
+    init(_ board: VPhoneD16Board?) throws {
+        guard let board, let cpu = try board.powerPath("dcp").last,
+              cpu.name == "DISP0_CPU0", let base = cpu.address, base.isMultiple(of: 0x1000),
+              let window = board.devices["pmgr"]?.windows.first, window.size >= 0x1000,
+              base >= window.base, base - window.base <= window.size - 0x1000,
+              let controls = board.devices["pmgr"]?.windows.first(where: { $0.index == 30 }),
+              controls.base > base, controls.base - base >= 0x1000,
+              controls.size >= 4, controls.base <= UInt64.max - controls.size,
+              Self.fields.allSatisfy({ offset in
+                  offset <= controls.size - 4 && !board.pmgr.devices.contains { $0.address == controls.base + offset }
+              }),
+              Self.offsets.allSatisfy({ offset in !board.pmgr.devices.contains { $0.address == base + offset } })
+        else { throw VPhoneT8110Error("Missing or conflicting DCP PMGR bank") }
+        self.base = base
+        self.controls = controls
+        power = VPhonePMGR(displayBank: base, offsets: Self.offsets)
+    }
+
+    mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
+        pending = nil
+        let field = ipa >= controls.base && ipa - controls.base <= controls.size - 4
+        guard ipa >= base, ipa - base < 0x1000 || field, ipa.isMultiple(of: 4) else { return nil }
+        let offset = ipa - base
+        pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
+        guard log.count < 256 else { return nil }
+        let value: UInt32
+        if field {
+            guard Self.fields.contains(ipa - controls.base) else { return nil }
+            if let write {
+                guard write & ~(3 << 28) == 0 else { return nil }
+                values[ipa] = write
+            }
+            value = values[ipa, default: 0]
+        } else {
+            guard power.contains(ipa) else { return nil }
+            if let write {
+                guard (try? power.write(ipa, UInt64(write & ~Self.autoEnable))) != nil else { return nil }
+                if write & Self.autoEnable != 0 { automatic.insert(ipa) } else { automatic.remove(ipa) }
+                value = write
+            } else {
+                guard let state = try? power.read(ipa) else { return nil }
+                value = UInt32(state) | (automatic.contains(ipa) ? Self.autoEnable : 0)
+            }
+        }
+        log.append(.init(offset: offset, write: write != nil, value: value))
+        pending = nil
+        return value
     }
 }
 

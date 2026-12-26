@@ -75,6 +75,7 @@ struct VPhoneDCPDisplayIO {
     let window: VPhoneD16Device.Window
     private(set) var log = [Access]()
     var bank: VPhoneDCPDisplayBank?
+    var pmgr: VPhoneDCPPMGR?
     private var control: UInt32 = 0
     private let emptySnapshot: Bool
 

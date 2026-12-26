@@ -17,7 +17,7 @@ enum VPhoneASCEntry {
         case bootWake = "boot-wake", systemWake = "system-wake", iomfbWake = "iomfb-wake"
         case smcInit = "smc-init", afkBuffer = "afk-buffer", afkStart = "afk-start"
         case afkDiscover = "afk-discover", afkIBoot = "afk-iboot", afkHPD = "afk-hpd"
-        case afkPanel = "afk-panel"
+        case afkPanel = "afk-panel", panelPMGR = "panel-pmgr"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -28,7 +28,7 @@ enum VPhoneASCEntry {
                                   .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs,
                                   .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO,
                                   .bootWake, .systemWake, .iomfbWake, .smcInit,
-                                  .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel]
+                                  .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel, .panelPMGR]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -61,14 +61,14 @@ enum VPhoneASCEntry {
         var afkOpening: VPhoneDCPAFK.Opening? {
             switch self {
             case .afkBuffer, .afkStart, .afkDiscover: .reference
-            case .afkIBoot, .afkHPD, .afkPanel: .iBoot
+            case .afkIBoot, .afkHPD, .afkPanel, .panelPMGR: .iBoot
             default: nil
             }
         }
         var afkOperation: VPhoneDCPAFK.Operation? {
             switch self {
             case .afkHPD: .hpd
-            case .afkPanel: .panelOn
+            case .afkPanel, .panelPMGR: .panelOn
             default: nil
             }
         }
@@ -129,6 +129,7 @@ enum VPhoneASCEntry {
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         if mode.displayBank { display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"]) }
+        if mode == .panelPMGR { display?.pmgr = try VPhoneDCPPMGR(board) }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
         let service = try mode.usesBuffers ?
             VPhoneDCPServiceMemory(image: image, heap: heap, mapper: board?.dartMappers["mapper-dcp"],

@@ -45,6 +45,56 @@ func testPMGRLayout() throws {
     try check(try pmgr.read(0x10010) == 0)
 }
 
+private func testDisplayPMGR(_ board: VPhoneD16Board) throws {
+    var local = try VPhoneDCPPMGR(board)
+    let slot = local.base + 0x38
+    let apPower = try VPhonePMGR(board.pmgr)
+    try check(slot == 0x2_3B71_0038 && !apPower.contains(slot))
+    try check(local.access(ipa: slot, write: nil) == 0)
+    try check(local.log.count == 1 && local.log[0].offset == 0x38 && !local.log[0].write)
+    for ipa in [local.base, slot - 1, slot + 4, .max] {
+        try check(local.access(ipa: ipa, write: nil) == nil)
+    }
+    try check(local.access(ipa: slot, write: 3) == nil && local.pending?.store == 3)
+    try check(local.log.count == 1)
+    try check(local.access(ipa: local.base + 0x20, write: nil) == 0)
+    try check(local.pending == nil && local.log.last?.offset == 0x20)
+    try check(local.access(ipa: local.base + 0x08, write: nil) == 0)
+    let first = local.base + 0x08
+    for mode: UInt32 in [0, 15, 4, 0] {
+        try check(local.access(ipa: first, write: mode) == mode)
+        try check(local.access(ipa: first, write: nil) == mode | (mode << 4))
+        try check(local.access(ipa: slot, write: nil) == 0)
+    }
+    try check(local.access(ipa: first, write: 0x8000_000F) == nil)
+    try check(local.access(ipa: first, write: nil) == 0)
+    try check(local.access(ipa: first, write: 15) == 15)
+    try check(local.access(ipa: first, write: 0x1000_00FF) == 0x1000_00FF)
+    try check(local.access(ipa: first, write: 3) == nil)
+    try check(local.access(ipa: first, write: nil) == 0x1000_00FF)
+    try check(local.access(ipa: slot, write: nil) == 0)
+    try check(local.access(ipa: first, write: 0xFF) == 0xFF)
+    try check(local.access(ipa: first, write: nil) == 0xFF)
+    let field = local.controls.base + 0x244
+    try check(field == 0x2_3B72_4244 && !apPower.contains(field))
+    try check(local.access(ipa: field, write: nil) == 0)
+    try check(local.access(ipa: field, write: 0x2000_0000) == 0x2000_0000)
+    try check(local.access(ipa: field, write: 0x4000_0000) == nil)
+    try check(local.access(ipa: field, write: nil) == 0x2000_0000)
+    try check(local.access(ipa: field + 1, write: 0) == nil)
+    try check(local.access(ipa: first, write: nil) == 0xFF)
+    for offset: UInt64 in [0x28, 0x30, 0x38, 0x40, 0x48] {
+        try check(local.access(ipa: local.base + offset, write: nil) == 0)
+    }
+    for offset: UInt64 in [0x260, 0x27C, 0x298, 0x2B4] {
+        try check(local.access(ipa: local.controls.base + offset, write: nil) == 0)
+    }
+    let count = local.log.count
+    for _ in count ..< 256 { try check(local.access(ipa: slot, write: nil) == 0) }
+    try check(local.access(ipa: slot, write: 15) == nil && local.pending?.store == 15 && local.log.count == 256)
+    try rejects { _ = try VPhoneDCPPMGR(nil) }
+}
+
 func testTargetPMGR(_ board: VPhoneD16Board) throws {
     let layout = board.pmgr
     try check(layout.devices.count == 223)
@@ -60,6 +110,7 @@ func testTargetPMGR(_ board: VPhoneD16Board) throws {
     try check(try board.powerPath("ans").map(\.name) == ["IMX", "APCIE", "ANS", "APCIE_ST"])
     try check(try board.powerPath("uart0").last?.name == "UART0")
     try check(try board.powerPath("disp0").isEmpty)
+    try testDisplayPMGR(board)
     let bus = try VPhoneD16Bus(board: board)
     let power = gfx[0].address!, base = board.devices["gfx-asc"]!.base
     try rejects { try bus.write(base + 0x44, size: 4, value: 16) }

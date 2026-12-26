@@ -545,4 +545,18 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation toAP) == 0 && $(dcp_observation receivedByIOP.44.endpoint) == 35 ]]
     (( $(dcp_observation receivedByIOP.44.data) == 0x00a2000000000000 ))
     print "dcp-afk-panel observed PIbootInterface setPowerRequest before the PMGR read"
+    result=$("$lab" dcp-panel-pmgr "$inputs")
+    [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x230046020 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation displayPMGR.log) == 81 && $(dcp_observation afk.phase) == requestingPower ]]
+    for idx offset in 6 8 14 32 23 40 34 48 45 56 56 64 67 72; do
+        [[ $(dcp_observation displayPMGR.log.$idx.write) == true && $(dcp_observation displayPMGR.log.$idx.offset) == $offset ]]
+        [[ $(dcp_observation displayPMGR.log.$idx.value) == 15 ]]
+        (( ++idx ))
+        [[ $(dcp_observation displayPMGR.log.$idx.write) == false && $(dcp_observation displayPMGR.log.$idx.offset) == $offset ]]
+        [[ $(dcp_observation displayPMGR.log.$idx.value) == 255 ]]
+    done
+    [[ $(dcp_observation syslog.records.18.message) == "IOMFB: Invalid calibration type requested: 0" ]]
+    [[ $(dcp_observation syslog.records.20.message) == "IOMFB: BrightnessUtil published" ]]
+    print "dcp-panel-pmgr checked seven display power requests and stopped on the pipe revision read"
 fi
