@@ -19,6 +19,11 @@ int main(void) {
                          [48] = 1, [56] = 'b', [88] = 3, [91] = 0x80, [92] = 31};
     vphone_dt_node_t *tree = vphone_dt_parse(input, sizeof(input));
     assert(tree);
+    bool flag = false;
+    assert(!strcmp("a", vphone_dt_prop_name_at(tree, 0, &flag)) && flag);
+    assert(!strcmp("b", vphone_dt_prop_name_at(vphone_dt_child_at(tree, 0), 0, NULL)));
+    assert(!vphone_dt_prop_name_at(tree, 1, &flag));
+    assert(!vphone_dt_prop_name_at(NULL, 0, &flag));
     uint8_t out[sizeof(input)];
     assert(vphone_dt_serialize_template(tree, NULL) == sizeof(input));
     assert(vphone_dt_serialize_template(tree, out) == sizeof(input));
@@ -27,6 +32,8 @@ int main(void) {
     assert(vphone_dt_serialize(tree, out) == sizeof(input));
     input[43] = input[91] = 0;
     assert(!memcmp(input, out, sizeof(input)));
+    vphone_dt_set_prop(tree, "a", "abc", 4);
+    assert(!strcmp("a", vphone_dt_prop_name_at(tree, 0, &flag)) && !flag);
     vphone_dt_free(tree);
     assert(!vphone_dt_parse(input, sizeof(input) - 1));
     /* Reject impossible counts before allocating any arrays. */

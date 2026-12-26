@@ -417,6 +417,12 @@ void vphone_dt_set_prop(vphone_dt_node_t *node, const char *name, const void *va
     set_prop_bytes(p, val, len, false);
 }
 
+const char *vphone_dt_prop_name_at(const vphone_dt_node_t *node, uint32_t index, bool *is_template) {
+    if (!node || index >= node->nprops) return NULL;
+    if (is_template) *is_template = node->props[index].is_tpl;
+    return node->props[index].name;
+}
+
 uint32_t vphone_dt_prop_len(const vphone_dt_node_t *node, const char *name) {
     if (!node || !name) return 0;
     for (uint32_t i = 0; i < node->nprops; i++)

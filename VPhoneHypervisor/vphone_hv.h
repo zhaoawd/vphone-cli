@@ -193,6 +193,7 @@ void              vphone_dt_free(vphone_dt_node_t *root);
 vphone_dt_node_t *vphone_dt_find(vphone_dt_node_t *node, const char *name);
 /* Borrowed until the tree is mutated or freed. */
 const vphone_dt_node_t *vphone_dt_child_at(const vphone_dt_node_t *parent, uint32_t index);
+const char       *vphone_dt_prop_name_at(const vphone_dt_node_t *node, uint32_t index, bool *is_template);
 void              vphone_dt_set_prop(vphone_dt_node_t *node, const char *name, const void *val, uint32_t len);
 uint32_t          vphone_dt_prop_len(const vphone_dt_node_t *node, const char *name);
 const uint8_t    *vphone_dt_prop(const vphone_dt_node_t *node, const char *name, uint32_t *len);
