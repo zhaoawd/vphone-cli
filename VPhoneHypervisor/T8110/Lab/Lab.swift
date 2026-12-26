@@ -19,11 +19,12 @@ struct T8110Lab {
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
                           "graphics-sample": 5, "graphics": 4, "storage": 3, "smp": 3,
-                          "display": 4, "present": 5, "gfx-images": 3, "gfx-entry": 3, "gfx-setup": 3]
+                          "display": 4, "present": 5, "gfx-images": 3, "gfx-entry": 3, "gfx-setup": 3,
+                          "ap-map": 3, "ap-entry": 3, "ap-setup": 3]
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
-                       vphone-t8110-lab gfx-images|gfx-entry|gfx-setup <firmware directory>
+                       vphone-t8110-lab gfx-images|gfx-entry|gfx-setup|ap-map|ap-entry|ap-setup <firmware directory>
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>
@@ -97,6 +98,10 @@ struct T8110Lab {
                 try save(trace, path: arguments[arguments.count - 1])
             case "verify": try report(VPhoneD16Firmware.inventory(directory))
             case "boot-plan": try report(VPhoneD16BootPlan(directory: directory))
+            case "ap-map", "ap-entry", "ap-setup":
+                let ap = try VPhoneAPMemory(VPhoneD16BootPlan(directory: directory))
+                if arguments[1] == "ap-map" { try report(ap.report) }
+                else { try report(VPhoneAPEntry.run(ap, setup: arguments[1] == "ap-setup")) }
             case "gfx-images": try report(VPhoneGFXFirmware.load(directory))
             case "gfx-entry", "gfx-setup":
                 try report(VPhoneGFXFirmware.load(directory).map { try VPhoneGFXEntry.run($0, setup: arguments[1] == "gfx-setup") })

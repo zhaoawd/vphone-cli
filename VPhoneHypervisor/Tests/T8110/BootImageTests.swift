@@ -87,4 +87,61 @@ func testTargetBootPlan(_ directory: URL) throws {
     }
     try check(end == staging.ram.base + UInt64(staging.ram.size))
     try rejects { _ = try VPhoneD16BootStaging(plan, limit: staging.ram.size - 1) }
+    try testAPMemory(plan)
+}
+
+private func testAPMemory(_ plan: VPhoneD16BootPlan) throws {
+    try rejects { _ = try VPhoneAPMemory(plan, bytes: 64 << 20) }
+    try rejects { _ = try VPhoneAPMemory(plan, bytes: (256 << 20) - 1) }
+    let layout = try VPhoneAPMemory(plan)
+    let ram = layout.ram
+    let report = layout.report
+    try check(report.regions.count == 18 && report.unresolvedTemplates == 87)
+    try check(report.bootArgs == report.top - 0x4000)
+    let args = try ram.copy(at: report.bootArgs, count: 0x4000)
+    try check(args.u32(0) == 0x00020002 && args.u64(16) == ram.base)
+    try check(args.u64(24) == ram.size && args.u64(32) == report.top && args.u64(0x478) == ram.size)
+    try check(args.u64(0x60) == args.u64(8) + (report.deviceTree - ram.base))
+    try check(args.u32(0x68) == report.treeBytes && args[0x6C] == 0)
+    let template = plan.payloads["DeviceTree"]!
+    let tree = try ram.copy(at: report.deviceTree, count: report.treeBytes)
+    try check(template != tree)
+    let original = try template.withUnsafeBytes { try VPhoneD16Board(raw: $0.bindMemory(to: UInt8.self)) }
+    let updated = try tree.withUnsafeBytes { try VPhoneD16Board(raw: $0.bindMemory(to: UInt8.self)) }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    try check(try encoder.encode(original.devices) == encoder.encode(updated.devices))
+    try check(try encoder.encode(original.cpus) == encoder.encode(updated.cpus))
+    try check(try encoder.encode(original.dartMappers) == encoder.encode(updated.dartMappers))
+    let fields = try tree.withUnsafeBytes { try VPhoneD16Board.bootFields($0.bindMemory(to: UInt8.self)) }
+    try check(fields["/memory/reg"]?.bytes == 16 && fields["/memory/reg"]?.zero == false)
+    try check(fields["/chosen/chip-id"]?.zero == false && fields["/chosen/board-id"]?.zero == false)
+    try check(fields["/chosen/memory-map/MemoryMapReserved-15"]?.zero == true)
+    try check(try template.withUnsafeBytes { try VPhoneD16Board.bootFields($0.bindMemory(to: UInt8.self)) }["/memory/reg"]?.zero == true)
+    var cursor: UInt64 = ram.base + 0x4000000
+    var copied = [String: Int]()
+    for region in report.regions {
+        try check(region.address == cursor && region.length.isMultiple(of: 0x4000))
+        cursor += UInt64(region.length)
+        if let key = region.component, let offset = region.fileOffset {
+            let payload = plan.payloads[key]!
+            let bytes = try ram.copy(at: region.address, count: region.length)
+            try check(bytes.prefix(region.payloadBytes) == payload[offset ..< offset + region.payloadBytes])
+            try check(bytes.dropFirst(region.payloadBytes).allSatisfy { $0 == 0 })
+            copied[key, default: 0] += region.payloadBytes
+        }
+        if region.name == "TrustCache" {
+            let bytes = try ram.copy(at: region.address, count: region.length)
+            try check(bytes.u32(0) == 1 && bytes.u32(4) == 8)
+            try check(bytes.dropFirst(8).prefix(90192) == plan.payloads["StaticTrustCache"])
+        }
+    }
+    try check(cursor == report.top && copied.count == 3)
+    for (key, size) in copied { try check(size == plan.payloadBytes[key]) }
+    let monitor = plan.images["Ap,SecurePageTableMonitor"]!
+    try check(report.entry == report.monitorBase + UInt64(monitor.entryOffset))
+    try check(layout.permissions.filter(\.executable).count == 1)
+    try check(!layout.permissions.contains { $0.writable && $0.executable })
+    try check(layout.permissions.contains { $0.executable && $0.range.contains(report.entry) })
+    print("Verified D16AP runtime memory map, boot_args and byte-preserving AP placement")
 }

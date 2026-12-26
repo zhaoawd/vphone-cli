@@ -179,6 +179,42 @@ struct VPhoneD16Board: Encodable {
 }
 
 extension VPhoneD16Board {
+    /// Build a disposable tree from this board. Keep the original device
+    /// topology and platform properties, with no PCC merge or identity data.
+    static func handoff(_ original: Data, base: UInt64, size: UInt64, regions: [VPhoneAPMemory.Region],
+                        references: [String: UInt64]) throws -> Data {
+        guard let root = original.withUnsafeBytes({
+            vphone_dt_parse($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+        }) else { throw VPhoneT8110Error("Missing AP template tree") }
+        defer { vphone_dt_free(root) }
+        let tree = Node(root)
+        let memory = try tree.child("memory"), chosen = try tree.child("chosen")
+        let map = try chosen.child("memory-map")
+        guard try tree.word("#address-cells") == 2, try tree.word("#size-cells") == 2,
+              try memory.scalar("reg") == 0, try chosen.word("chip-id") == 0, try chosen.word("board-id") == 0 else {
+            throw VPhoneT8110Error("Expected a D16AP restore template")
+        }
+        vphone_dt_set_range(memory.pointer, "reg", base, size)
+        for (key, value) in [("board-id", UInt32(8)), ("chip-id", UInt32(0x8110))] {
+            withUnsafeBytes(of: value.littleEndian) { vphone_dt_set_prop(chosen.pointer, key, $0.baseAddress, 4) }
+            guard try chosen.word(key) == value else { throw VPhoneT8110Error("Failed to set \(key)") }
+        }
+        var additions = [(String, UInt64, UInt64)]()
+        for region in regions { additions.append((region.name, region.address, UInt64(region.length))) }
+        for name in references.keys.sorted() { additions.append((name, references[name]!, 0)) }
+        for (key, address, count) in additions {
+            guard key.utf8.count < 32, !map.has(key) else { throw VPhoneT8110Error("Unexpected memory-map key") }
+            vphone_dt_set_range(map.pointer, key, address, count)
+            guard try map.words(key, UInt64.self) == [address, count] else { throw VPhoneT8110Error("Invalid \(key)") }
+        }
+        guard try memory.words("reg", UInt64.self) == [base, size] else { throw VPhoneT8110Error("Invalid AP RAM range") }
+        var bytes = Data(count: vphone_dt_serialize(root, nil))
+        let count = bytes.withUnsafeMutableBytes { vphone_dt_serialize(root, $0.bindMemory(to: UInt8.self).baseAddress) }
+        guard bytes.count == count else { throw VPhoneT8110Error("Inconsistent runtime tree length") }
+        _ = try bytes.withUnsafeBytes { try Self(raw: $0.bindMemory(to: UInt8.self)) }
+        return bytes
+    }
+
     static func bootFields(_ raw: UnsafeBufferPointer<UInt8>) throws -> [String: VPhoneD16BootPlan.Field] {
         _ = try Self(raw: raw)
         guard let root = vphone_dt_parse(raw.baseAddress, raw.count) else { throw VPhoneT8110Error("Invalid tree") }

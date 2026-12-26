@@ -1,3 +1,20 @@
+func testAPDebugRegisters() throws {
+    let oslar = VPhoneARM64SysRegister(esr: 0x6228_07e0)!
+    let oslsr = VPhoneARM64SysRegister(esr: 0x6228_07e3)!
+    try check(oslar.name == "S2_0_C1_C0_4" && !oslar.read && oslar.gpr == 31)
+    try check(oslsr.name == "S2_0_C1_C1_4" && oslsr.read)
+    var cpu = VPhoneAPDebug()
+    try check(cpu.read(oslsr) == nil && cpu.read(oslar) == nil)
+    try check(!cpu.write(oslsr, value: 1) && !cpu.write(oslar, value: 2))
+    try check(cpu.write(oslar, value: 0) && cpu.read(oslsr) == 8)
+    let set = VPhoneARM64SysRegister(esr: 0x6228_0400)!
+    try check(cpu.write(set, value: 1) && cpu.read(oslsr) == 10)
+    try check(cpu.read(VPhoneARM64SysRegister(esr: 0x6228_0401)!) == nil)
+    try check(!cpu.write(VPhoneARM64SysRegister(esr: 0x6228_0402)!, value: 0))
+    try check(!cpu.write(VPhoneARM64SysRegister(esr: 0x6231_bc82)!, value: 0))
+    try check(cpu.read(oslsr) == 10)
+}
+
 func testASCRegisters() throws {
     guard let control = VPhoneARM64SysRegister(esr: 0x6231BC82) else { throw TestFailure("Missing SPRR register") }
     try check(control.name == "S3_6_C15_C1_0" && control.gpr == 4 && !control.read)

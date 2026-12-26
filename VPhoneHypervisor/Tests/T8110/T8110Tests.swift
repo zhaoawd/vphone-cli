@@ -34,6 +34,7 @@ struct T8110Tests {
             try testSamsungUART()
             try testASC()
             try testASCRegisters()
+            try testAPDebugRegisters()
             try testSART()
             try testNVMMU()
             try testPhysicalMemory()
