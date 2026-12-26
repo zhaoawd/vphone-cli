@@ -359,4 +359,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     (( $(dcp_observation toAP.0.data) == 0x008000008000003f ))
     (( $(dcp_observation toAP.1.data) == 0x0010300000000000 ))
     print "dcp-power received syslog setup while waiting for AP power acknowledgement"
+    result=$("$lab" dcp-syslog "$inputs")
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+    [[ $(dcp_observation power) == online && $(dcp_observation receivedByAP.20.endpoint) == 0 ]]
+    (( $(dcp_observation receivedByAP.20.data) == 0x00b0000000000020 ))
+    [[ $(dcp_observation syslog.entryCount) == 63 && $(dcp_observation syslog.messageSize) == 128 ]]
+    [[ $(dcp_observation logNonzeroBytes) -gt 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation receivedByIOP.23.endpoint) == 2 ]]
+    (( $(dcp_observation receivedByIOP.23.data) == (0x0010300000000000 | $(dcp_observation service.syslogBase)) ))
+    for i in 0 14; do
+        [[ $(dcp_observation toAP.$i.endpoint) == 2 ]]
+        (( $(dcp_observation toAP.$i.data) == (0x0050000000000000 | i) ))
+    done
+    print "dcp-syslog reached RTKit online and left log notifications 0 through 14 pending"
 fi

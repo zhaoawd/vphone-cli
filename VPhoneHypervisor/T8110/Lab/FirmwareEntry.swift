@@ -17,6 +17,8 @@ enum VPhoneFirmwareEntry {
         var heap: VPhoneDCPHeap?
         var heapPages: Int?
         var reportNonzeroBytes: Int?
+        var logNonzeroBytes: Int?
+        var logPaddingChanged: Bool?
         var tablePages: Int?
         var firstDescriptor: String?
     }
@@ -59,6 +61,9 @@ enum VPhoneFirmwareEntry {
         let heapPages: Int?
         let service: VPhoneDCPServiceMemory?
         let reportNonzeroBytes: Int?
+        let syslog: VPhoneDCPSyslog?
+        let logNonzeroBytes: Int?
+        let logPaddingChanged: Bool?
         let allocation: VPhoneDCPVectorObserver.Entry?
         let fifoIO: [VPhoneASCFIFOTrace.Access]?
         let pendingPair: VPhoneASCFIFOTrace.Pair?
@@ -202,7 +207,10 @@ enum VPhoneFirmwareEntry {
             if reply { try fifo?.replyToHello() }
             if discover { try fifo?.replyToMap() }
             if services { try fifo?.startSystemEndpoints() }
-            if let service { try fifo?.replyToBuffer(service) }
+            if let service {
+                try fifo?.replyToBuffer(service)
+                try fifo?.configureSyslog(service)
+            }
             if peerMode?.acknowledgesIOReport == true { try fifo?.acknowledgeIOReport() }
             if peerMode?.requestsPower == true { try fifo?.advancePower() }
             if injectIRQ {
@@ -512,6 +520,8 @@ enum VPhoneFirmwareEntry {
                                pendingIO: pendingIO, displayIO: display?.log, panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,
+                               syslog: fifo?.syslog, logNonzeroBytes: changes.logNonzeroBytes,
+                               logPaddingChanged: changes.logPaddingChanged,
                                allocation: traceEntry == nil ? vectorObserver?.observed : nil,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
                                firstSend: firstSend, replyAtWaitPC: replyAtWaitPC,

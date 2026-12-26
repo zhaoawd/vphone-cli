@@ -163,6 +163,7 @@ struct VPhoneASCFIFOTrace {
     private(set) var requestedSystemEndpoints: [UInt8]?
     enum Power: String, Encodable { case waitingForIOP, waitingForAP, online }
     private(set) var power = Power.waitingForIOP
+    private(set) var syslog: VPhoneDCPSyslog?
     private var box = VPhoneASCMailbox()
 
     init() throws { try box.write(0x44, 4, 0x10) }
@@ -276,6 +277,25 @@ struct VPhoneASCFIFOTrace {
                 guard message == apOn, peer.receivedByIOP.contains(apOn) else { return false }
                 peer.power = .online
             case .online: return false
+            }
+            return true
+        }
+    }
+
+    mutating func configureSyslog(_ memory: VPhoneDCPServiceMemory) throws {
+        guard power == .waitingForAP, let base = memory.syslogBase else { return }
+        try receive { peer, message in
+            guard message.endpoint == 2,
+                  peer.receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | 2 << 32 | 2)),
+                  peer.receivedByIOP.contains(.init(endpoint: 0, data: 11 << 52 | 0x20)) else { return false }
+            if peer.syslog == nil {
+                guard let log = VPhoneDCPSyslog(setup: message.data) else { return false }
+                peer.syslog = log
+            } else {
+                let pages = UInt64(VPhoneDCPSyslog.byteCount >> 12)
+                guard message.data == 1 << 52 | pages << 44,
+                      !peer.sentByAP.contains(where: { $0.endpoint == 2 }) else { return false }
+                try peer.submit(message.data | base, endpoint: 2)
             }
             return true
         }

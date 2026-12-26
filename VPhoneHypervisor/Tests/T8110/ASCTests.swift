@@ -190,7 +190,7 @@ func testASCIOPMailbox(_ buffers: VPhoneDCPServiceMemory? = nil) throws {
             try check(live.messagesForIOP == 1 && live.transfer(read)?.0 == word)
             try check(live.receivedByAP.last == live.receivedByIOP.last && live.receivedByIOP.last?.endpoint == 4)
         }
-        try testDCPPower(live)
+        try testDCPPower(live, buffers)
     }
     var box = VPhoneASCMailbox()
     try rejects { try box.writeIOP(0x4110, 4, 1) }
@@ -227,7 +227,7 @@ func testASCIOPMailbox(_ buffers: VPhoneDCPServiceMemory? = nil) throws {
     try rejects { try box.writeIOP(0x4828, 8, 1) }
 }
 
-private func testDCPPower(_ ready: VPhoneASCFIFOTrace) throws {
+private func testDCPPower(_ ready: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPServiceMemory) throws {
     var peer = ready
     let iop: UInt64 = 7 << 52 | 0x20
     let ap: UInt64 = 11 << 52 | 0x20
@@ -242,6 +242,9 @@ private func testDCPPower(_ ready: VPhoneASCFIFOTrace) throws {
     try peer.advancePower()
     try peer.advancePower()
     try check(peer.messagesForIOP == 1 && peer.power == .waitingForAP)
+    var logging = peer
+    try check(logging.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == ap)
+    try testDCPSyslog(logging, buffers)
     try check(peer.transfer(.init(offset: 0x4820, first: ap, second: 0)) != nil)
     try peer.advancePower()
     try check(try peer.pendingMessages().count == 1 && peer.power == .waitingForAP)
@@ -251,6 +254,36 @@ private func testDCPPower(_ ready: VPhoneASCFIFOTrace) throws {
     try check(peer.transfer(.init(offset: 0x4820, first: ap, second: 0)) != nil)
     try peer.advancePower()
     try check(try peer.pendingMessages().count == 1 && peer.power == .online && peer.messagesForIOP == 0)
+}
+
+private func testDCPSyslog(_ started: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPServiceMemory) throws {
+    var peer = started
+    let request: UInt64 = 0x0010_3000_0000_0000
+    let setup: UInt64 = 0x0080_0000_8000_003F
+    func rejected(_ word: UInt64, _ ep: UInt64 = 2) throws {
+        var bad = peer
+        try check(bad.transfer(.init(offset: 0x4820, first: word, second: ep)) != nil)
+        try bad.configureSyslog(buffers)
+        try check(try bad.pendingMessages().count == 1 && bad.messagesForIOP == 0)
+    }
+    try rejected(request)
+    try rejected(setup, 8)
+    try rejected(setup | 0x100)
+    try rejected(8 << 52 | 0xFF00_00FF)
+    try rejected(8 << 52)
+    try check(peer.transfer(.init(offset: 0x4820, first: setup, second: 2)) != nil)
+    try peer.configureSyslog(buffers)
+    try check(peer.syslog?.entryCount == 63 && peer.syslog?.messageSize == 128)
+    try check(try peer.pendingMessages().isEmpty && peer.messagesForIOP == 0)
+    try rejected(setup)
+    try rejected(request | 0x1000)
+    try rejected(1 << 52 | 4 << 44)
+    try check(peer.transfer(.init(offset: 0x4820, first: request, second: 2)) != nil)
+    try peer.configureSyslog(buffers)
+    try check(peer.messagesForIOP == 1)
+    try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == request | buffers.syslogBase!)
+    try check(peer.receivedByIOP.last?.endpoint == 2)
+    try rejected(request)
 }
 
 func testASC() throws {

@@ -1,11 +1,13 @@
-/// Identity addresses in the isolated DCP VM. Only the IOReport page
-/// extends the mapping. The crash buffer is owned by RTKit's built-in heap.
+/// Identity addresses in the isolated DCP VM. Each AP allocation gets
+/// its own page. The crash buffer is owned by RTKit's built-in heap.
 struct VPhoneDCPServiceMemory: Encodable {
     private let builtInHeap: Range<UInt64>
     let reportBase: UInt64
     let reportSize = VPhoneDeviceRAM.pageSize
+    let syslogBase: UInt64?
+    let mappedSize: Int
 
-    init(image: VPhoneASCPreload, heap: VPhoneDCPHeap?, mapper: VPhoneDARTMapper?) throws {
+    init(image: VPhoneASCPreload, heap: VPhoneDCPHeap?, mapper: VPhoneDARTMapper?, syslog: Bool = false) throws {
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: true)
         let base = VPhoneASCPreload.isolatedBase
         guard image.tag == "dcp", let heap, heap.base == base + UInt64(pages.mappedBytes),
@@ -18,10 +20,12 @@ struct VPhoneDCPServiceMemory: Encodable {
         let start = base + UInt64(pages.prefix + section.offset)
         builtInHeap = start ..< start + UInt64(section.size)
         reportBase = heap.base + UInt64(heap.size)
-        guard reportBase.isMultiple(of: UInt64(reportSize)), reportBase < 1 << 44,
-              mapper.size >= UInt64(reportSize), reportBase - mapper.base <= mapper.size - UInt64(reportSize) else {
-            throw VPhoneT8110Error("IOReport page outside DCP mapper")
+        mappedSize = reportSize + (syslog ? VPhoneDeviceRAM.pageSize : 0)
+        guard reportBase.isMultiple(of: UInt64(reportSize)), reportBase <= (1 << 44) - UInt64(mappedSize),
+              mapper.size >= UInt64(mappedSize), reportBase - mapper.base <= mapper.size - UInt64(mappedSize) else {
+            throw VPhoneT8110Error("Service pages outside DCP mapper")
         }
+        syslogBase = syslog ? reportBase + UInt64(reportSize) : nil
     }
 
     enum Action { case mapped, reply(UInt64) }
@@ -39,5 +43,19 @@ struct VPhoneDCPServiceMemory: Encodable {
             return .reply(data | reportBase)
         default: return nil
         }
+    }
+}
+
+struct VPhoneDCPSyslog: Encodable {
+    static let byteCount = 3 * 4096
+    let entryCount, messageSize: Int
+    var stride: Int { 32 + messageSize }
+
+    init?(setup: UInt64) {
+        let fields: UInt64 = 0xFF00_00FF
+        guard setup & ~fields == 8 << 52 else { return nil }
+        entryCount = Int(setup & 0xFF)
+        messageSize = Int(setup >> 24 & 0xFF)
+        guard entryCount > 0, messageSize > 0, entryCount * stride <= Self.byteCount else { return nil }
     }
 }
