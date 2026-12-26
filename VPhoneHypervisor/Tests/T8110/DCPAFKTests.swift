@@ -8,6 +8,18 @@ func testAFKBuffer(_ online: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMemor
     var peer = online
     try peer.startDisplayEndpoint(35)
     try check(peer.transfer(read)?.0 == 0x0050_0023_0000_0002)
+    var boot = peer
+    try boot.beginAFK(.boot, opening: .iBoot)
+    try boot.beginAFK(.boot)
+    try check(boot.messagesForIOP == 1 && boot.transfer(read)?.0 == 0x0080_0000_0000_0008)
+    try check(boot.transfer(ack) != nil)
+    try boot.offerAFKMemory(memory)
+    try check(boot.afk?.opening == .iBoot && boot.afk?.phase == .awaitingBuffer)
+    var system = online
+    try system.startDisplayEndpoint(32)
+    try check(system.transfer(read)?.0 == 0x0050_0020_0000_0002)
+    try system.beginAFK(.system, opening: .iBoot)
+    try check(system.messagesForIOP == 0)
     try peer.beginAFK(.boot)
     var early = peer
     try check(early.transfer(ack) != nil)
@@ -24,6 +36,7 @@ func testAFKBuffer(_ online: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMemor
     try check(peer.transfer(ack) != nil)
     try peer.offerAFKMemory(memory)
     try check(try peer.pendingMessages().isEmpty && peer.afk?.phase == .awaitingBuffer && peer.messagesForIOP == 0)
+    try check(peer.afk?.opening == .reference)
     for word: UInt64 in [ack.first!, 0x0089_0000_0000_CAFE, 0x0089_0000_01FF_CAFE,
                          0x0089_0000_0201_CAFE, 0x0089_0001_0200_CAFE] {
         var bad = peer
@@ -118,11 +131,15 @@ private func testAFKDiscovery(_ starting: VPhoneASCFIFOTrace, _ shared: Data) th
     }
     var early = starting
     let initial = buffer
+    try testAFKIBootAnnouncement(Data(buffer[record + 40 ..< record + 132]))
     try post(receive, to: &early, in: &buffer)
     try check(try early.pendingMessages().count == 1 && buffer == initial)
     var ready = starting
     try post(ack, to: &ready, in: &buffer)
     try check(try ready.pendingMessages().isEmpty && ready.afk?.phase == .started && buffer == initial)
+    var wrongCursor = ready
+    try post(receive ^ 0x40_0000, to: &wrongCursor, in: &buffer)
+    try check(try wrongCursor.pendingMessages().count == 1 && buffer == initial)
     for (index, value): (Int, UInt32) in [
         (ring, 16192), (ring + 128, 1), (ring + 128, 256), (ring + 256, 128),
         (ring + 256, 16000), (ring + 256, .max), (record, 0), (record + 4, .max),
@@ -147,4 +164,24 @@ private func testAFKDiscovery(_ starting: VPhoneASCFIFOTrace, _ shared: Data) th
     try check(buffer == expected && ready.messagesForIOP == 0)
     try post(receive, to: &ready, in: &buffer)
     try check(try ready.pendingMessages().count == 1 && buffer == expected)
+}
+
+private func testAFKIBootAnnouncement(_ payload: Data) throws {
+    typealias Service = VPhoneDCPAFK.Service
+    func parse(_ body: Data, _ opening: VPhoneDCPAFK.Opening = .iBoot) -> Service? {
+        Service(.init(channel: 19, type: 0, body: body, next: 192), opening: opening)
+    }
+    var body = Data(count: 40)
+    body[0] = 2
+    body.putLE(UInt32(payload.count), at: 16)
+    body[20] = 4
+    body[22] = 0x30
+    body += payload
+    try check(parse(body)?.channel == 19 && parse(body)?.interfaceID == 3 && parse(body)?.name == "disp0-service")
+    try check(parse(body, .reference) == nil && parse(body.dropLast()) == nil)
+    for field in [0, 16, 20, 21, 22, 23, 40, 72, 128] {
+        var bad = body
+        bad[field] ^= 2
+        try check(parse(bad) == nil)
+    }
 }

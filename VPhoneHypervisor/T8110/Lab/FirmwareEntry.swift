@@ -230,7 +230,7 @@ enum VPhoneFirmwareEntry {
                 try fifo?.configureSyslog(service)
                 try fifo?.offerDisplayMemory(service)
                 try fifo?.offerAFKMemory(service, rings: rings.map(UnsafeRawBufferPointer.init))
-                if peerMode == .afkDiscover, let rings { try fifo?.discoverAFK(rings) }
+                if peerMode == .afkDiscover || peerMode == .afkIBoot, let rings { try fifo?.discoverAFK(rings) }
                 if let command, let channel {
                     try fifo?.sendDisplayCommand(command, service, channel)
                     try fifo?.receiveDisplayAck(command)
@@ -242,7 +242,9 @@ enum VPhoneFirmwareEntry {
             if let endpoint = peerMode?.displayEndpoint, peerMode?.startAtWait == false {
                 try fifo?.startDisplayEndpoint(endpoint)
             }
-            if let link = peerMode?.afkLink { try fifo?.beginAFK(link) }
+            if let link = peerMode?.afkLink {
+                try fifo?.beginAFK(link, opening: peerMode == .afkIBoot ? .iBoot : .reference)
+            }
             let smcIRQ = smc?.hasReply == true && io?.canReceive(on: .smc) == true
             let activeLine = smcIRQ ? VPhoneASCIOP.InboxLine.smc : inboxLine
             let pendingIRQ = smcIRQ || fifo?.requestIRQ == true

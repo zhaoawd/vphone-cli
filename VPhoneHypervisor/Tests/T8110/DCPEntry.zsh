@@ -515,4 +515,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation afk.service.channel) == 0 && $(dcp_observation afk.service.interfaceID) == 1 ]]
     [[ $(dcp_observation afk.service.hasDescriptorManager) == true ]]
     print "dcp-afk-discover received the disp0-service announcement on channel 0, interface 1"
+    result=$("$lab" dcp-afk-iboot "$inputs")
+    [[ $(dcp_observation stop) == wait && $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    # The opening is taken from the first word the IOP consumed on this endpoint.
+    (( $(dcp_observation afk.opening) == 0x0080000000000008 ))
+    [[ $(dcp_observation afk.phase) == announced && $(dcp_observation afk.service.name) == disp0-service ]]
+    [[ $(dcp_observation afk.service.channel) == 1 && $(dcp_observation afk.service.interfaceID) == 1 ]]
+    [[ $(dcp_observation afk.service.hasDescriptorManager) == true ]]
+    for direction in tx rx; do
+        [[ $(dcp_observation afk.$direction.blockSize) == 64 && $(dcp_observation afk.$direction.capacity) == 16192 ]]
+    done
+    (( $(dcp_observation receivedByAP.42.data) == 0x0085000000c00000 ))
+    print "dcp-afk-iboot received an EPIC announcement on channel 1 after INIT with low word 8"
 fi

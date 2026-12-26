@@ -313,20 +313,21 @@ struct VPhoneASCFIFOTrace {
         try submit(request)
     }
 
-    mutating func beginAFK(_ link: VPhoneDCPAFKLink) throws {
+    mutating func beginAFK(_ link: VPhoneDCPAFKLink, opening: VPhoneDCPAFK.Opening = .reference) throws {
         let start: UInt64 = 5 << 52 | UInt64(link.rawValue) << 32 | 2
-        guard power == .online, messagesForIOP == 0,
+        guard power == .online, messagesForIOP == 0, link == .boot || opening == .reference,
               receivedByIOP.contains(.init(endpoint: 0, data: start)),
               !sentByAP.contains(where: { $0.endpoint == link.rawValue }) else { return }
-        try submit(0x80 << 48, endpoint: link.rawValue)
+        try submit(opening.rawValue, endpoint: link.rawValue)
     }
 
     mutating func offerAFKMemory(_ memory: VPhoneDCPServiceMemory, rings: UnsafeRawBufferPointer? = nil) throws {
         let ep = VPhoneDCPAFK.endpoint
         guard memory.afkBase != nil, power == .online, messagesForIOP == 0, box.irqLevels[2],
-              receivedByIOP.contains(.init(endpoint: ep, data: 0x80 << 48)) else { return }
+              let initMessage = receivedByIOP.first(where: { $0.endpoint == ep }),
+              let opening = VPhoneDCPAFK.Opening(rawValue: initMessage.data) else { return }
         try receive { peer, message in
-            var link = peer.afk ?? VPhoneDCPAFK()
+            var link = peer.afk ?? VPhoneDCPAFK(opening: opening)
             guard let action = link.negotiate(message, memory, rings: rings) else { return false }
             if case let .send(word) = action { try peer.submit(word, endpoint: ep) }
             peer.afk = link
