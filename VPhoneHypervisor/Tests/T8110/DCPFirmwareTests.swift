@@ -1,5 +1,33 @@
 import Foundation
 
+private func testSMCInit(_ board: VPhoneD16Board, _ memory: VPhoneDCPServiceMemory,
+                         _ disjoint: VPhoneDCPServiceMemory) throws {
+    var smc = try VPhoneDCPSMC(board.devices["smc"])
+    let signal = smc.window.base + 0x30000
+    try check(!smc.signal(ipa: signal, value: 1))
+    let pop = VPhoneASCFIFOTrace.Pair(offset: 0x4890, first: nil, second: nil)
+    try check(!smc.offerBuffer(memory) && smc.receive(pop) == nil && smc.readReplyStatus() == nil)
+    for (word, endpoint): (UInt64, UInt64) in [(0x80017, 33), (0x17, 32), (0x80010, 32)] {
+        var other = smc
+        try check(other.send(.init(offset: 0xC800, first: word, second: endpoint)))
+        try check(!other.offerBuffer(memory) && !other.hasReply)
+    }
+    try check(smc.send(.init(offset: 0xC800, first: 0x80017, second: 32)))
+    try check(!smc.offerBuffer(disjoint) && !smc.hasReply)
+    try check(smc.offerBuffer(memory) && smc.hasReply && !smc.offerBuffer(memory))
+    try check(smc.readReplyStatus().map { $0 & 0x20000 } == 0)
+    try check(smc.receive(.init(offset: 0x4810, first: nil, second: nil)) == nil)
+    try check(smc.receive(.init(offset: 0x4890, first: 1, second: 32)) == nil && smc.hasReply)
+    try check(smc.receive(pop) == .init(endpoint: 32, data: 0x8_0155_0000))
+    try check(!smc.signal(ipa: signal + 4, value: 1) && !smc.signal(ipa: signal, value: 0))
+    try check(!smc.signal(ipa: signal, value: 3) && smc.signal(ipa: signal, value: 1))
+    try check(!smc.signal(ipa: signal, value: 1) && smc.notification == 1)
+    try check(smc.readReplyStatus().map { $0 & 0x20000 } == 0x20000 && !smc.hasReply && smc.receive(pop) == nil)
+    for _ in 2 ..< 1024 { try check(smc.readReplyStatus() != nil) }
+    try check(smc.readReplyStatus() == nil && smc.replyReads == 1024)
+    try check(!smc.offerBuffer(memory) && smc.requests.count == 1)
+}
+
 func testDCPImage(_ directory: URL) throws {
     var cpu = VPhoneIcestormTuning()
     let read = VPhoneARM64SysRegister(esr: 0x62323d27)!
@@ -36,7 +64,8 @@ func testDCPImage(_ directory: URL) throws {
             copy.replaceSubrange(start ..< start + 32, with: Data(count: 32))
             try check(copy == dcp.memory)
             let heap = try VPhoneDCPHeap(image: dcp, base: 0x8_0054_8000)
-            let mapper = try VPhoneD16Board(directory: directory).dartMappers["mapper-dcp"]
+            let board = try VPhoneD16Board(directory: directory)
+            let mapper = board.dartMappers["mapper-dcp"]
             let buffers = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper)
             try check(buffers.reportBase == 0x8_0154_8000 && buffers.reportSize == 0x4000)
             try check(buffers.syslogBase == nil && buffers.mappedSize == buffers.reportSize)
@@ -44,6 +73,10 @@ func testDCPImage(_ directory: URL) throws {
             try check(logs.syslogBase == 0x8_0154_C000 && logs.mappedSize == 0x8000)
             let iomfb = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper, layout: .iomfb)
             try check(iomfb.iomfbBase == 0x8_0155_0000 && iomfb.mappedSize == 0x108000)
+            let smcMemory = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper, layout: .smc)
+            try check(smcMemory.smcBase == 0x8_0155_0000 && smcMemory.mappedSize == 0xC000)
+            try check(smcMemory.iomfbBase == nil && iomfb.smcBase == nil && logs.smcBase == nil)
+            try testSMCInit(board, smcMemory, logs)
             try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: nil, mapper: mapper) }
             try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: nil) }
             if let mapper {

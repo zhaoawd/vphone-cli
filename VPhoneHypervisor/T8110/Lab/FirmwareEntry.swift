@@ -56,7 +56,7 @@ enum VPhoneFirmwareEntry {
         let initialAON, finalAON, preLLCFlush: UInt32?
         let contextPointer: UInt64?
         let io: [VPhoneASCIOP.Access]?
-        let smc: VPhoneDCPSMCOutbox?
+        let smc: VPhoneDCPSMC?
         let pendingIO: VPhoneASCIOP.Pending?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
         let displayBank: VPhoneDCPDisplayBank?
@@ -118,7 +118,7 @@ enum VPhoneFirmwareEntry {
 
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
                         virtual: UInt64?, codeEnd: UInt64, io initial: VPhoneASCIOP? = nil,
-                        smc initialSMC: VPhoneDCPSMCOutbox? = nil,
+                        smc initialSMC: VPhoneDCPSMC? = nil,
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
                         service: VPhoneDCPServiceMemory? = nil,
                         syslog: UnsafeRawBufferPointer? = nil,
@@ -216,7 +216,7 @@ enum VPhoneFirmwareEntry {
         execution: while true {
             // Observe a completed drain even when the peer immediately
             // refills the FIFO at the same exit.
-            if services, fifo?.messagesForIOP == 0 {
+            if services, fifo?.messagesForIOP == 0, smc?.hasReply != true {
                 _ = io?.inboxIRQ(pending: false, line: inboxLine, edge: edge)
             }
             if delay == .acknowledgement { try fifo?.receiveHello() }
@@ -239,8 +239,11 @@ enum VPhoneFirmwareEntry {
                 try fifo?.startDisplayEndpoint(endpoint)
             }
             if let link = peerMode?.afkLink { try fifo?.beginAFK(link) }
+            let smcIRQ = smc?.hasReply == true && io?.canReceive(on: .smc) == true
+            let activeLine = smcIRQ ? VPhoneASCIOP.InboxLine.smc : inboxLine
+            let pendingIRQ = smcIRQ || fifo?.requestIRQ == true
             if injectIRQ {
-                let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
+                let level = io?.inboxIRQ(pending: pendingIRQ, line: activeLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }
                 try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_IRQ, level), "IOP inbox IRQ")
             }
@@ -286,6 +289,12 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for STARTEP")
                 continue
             }
+            if translated, let service, service.smcBase != nil, tuning?.contextPointer != nil,
+               fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
+               io?.canReceive(on: .smc) == true, smc?.offerBuffer(service) == true {
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC initialization")
+                continue
+            }
             let smcWindow = smc?.window
             let toSMC = smcWindow.map { fault.physical_address >= $0.base && fault.physical_address - $0.base < $0.size } == true
             if translated, fifo != nil, let window = toSMC ? smcWindow : io?.window, case let .asc(_, image, _) = target,
@@ -311,7 +320,8 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit DCP to SMC send")
                     continue
                 }
-                guard let values = fifo?.transfer(request) else {
+                let transfer = smc?.receive(request).map { ($0.data, UInt64($0.endpoint)) } ?? fifo?.transfer(request)
+                guard let values = transfer else {
                     pendingPair = request
                     break
                 }
@@ -370,6 +380,10 @@ enum VPhoneFirmwareEntry {
                 let result: UInt64?
                 if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {
                     result = UInt64(status)
+                } else if access.width == 4, let write, smc?.signal(ipa: fault.physical_address, value: write) == true {
+                    result = UInt64(write)
+                } else if !access.store, access.width == 4, let io, fault.physical_address == io.window.base + 0x4120 {
+                    result = smc?.readReplyStatus().map(UInt64.init)
                 } else if let request = io?.pending(ipa: fault.physical_address, width: access.width,
                                              store: access.store ? raw : nil),
                    (0x4110 ... 0x4114).contains(request.offset) || (0x4810 ... 0x4828).contains(request.offset) ||
@@ -379,9 +393,8 @@ enum VPhoneFirmwareEntry {
                     result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
                 } else if let value = display?.bank?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
-                } else if !access.store, let inboxLine,
-                          let event = io?.claimInbox(ipa: fault.physical_address, line: inboxLine,
-                                                     pending: fifo?.requestIRQ == true) {
+                } else if !access.store, let activeLine,
+                          let event = io?.claimInbox(ipa: fault.physical_address, line: activeLine, pending: pendingIRQ) {
                     result = UInt64(event)
                 } else {
                     result = io?.access(ipa: fault.physical_address, write: write).map(UInt64.init)

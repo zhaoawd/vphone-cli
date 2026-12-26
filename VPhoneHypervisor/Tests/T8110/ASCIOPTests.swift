@@ -102,8 +102,17 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     try check(late.access(ipa: base + 0x4120, write: nil) == nil)
     try check(late.access(ipa: base + 0x4120, write: 2) == nil)
     try check(late.access(ipa: base + 0x4120, write: 1) == 1)
+    try check(!late.canReceive(on: .smc))
+    var smc = late
+    try check(smc.access(ipa: base + 0x4108, write: 0x40000) == 0x40000 && smc.canReceive(on: .smc))
+    try check(smc.access(ipa: base + 0x4100, write: 0x10) == 0x10)
+    try check(!smc.canReceive(on: .nonempty) && smc.canReceive(on: .smc))
+    try check(smc.claimInbox(ipa: base + 0x818, line: .smc, pending: false) == nil)
+    try check(smc.claimInbox(ipa: base + 0x818, line: .smc, pending: true) == 0x40004)
+    try check(smc.access(ipa: base + 0x4120, write: 0) == 0 && !smc.canReceive(on: .smc))
     try check(late.access(ipa: base + 0x4120, write: 0) == 0 && late.fifoMask == 0x51101)
     try check(late.access(ipa: base + 0x4108, write: 0x40000) == 0x40000 && late.fifoMask == 0x11101)
+    try check(!late.canReceive(on: .smc))
     try check(late.access(ipa: base + 0x4108, write: 0x20000) == nil && late.fifoMask == 0x11101)
     try check(late.receiveUnmasked && late.canReceive(on: .nonempty))
     try check(fifo.access(ipa: base + 0xA14, write: 0x60) == 0x60 && !fifo.receiveUnmasked)
@@ -148,9 +157,9 @@ private func testDCPSMCOutbox(_ board: VPhoneD16Board) throws {
     guard let smc = board.devices["smc"] else { throw TestFailure("Missing D16AP SMC") }
     let base = smc.base
     try check(base == 0x2_3E40_0000 && smc.size == 0x6C000)
-    try rejects { _ = try VPhoneDCPSMCOutbox(nil) }
-    try rejects { _ = try VPhoneDCPSMCOutbox(board.devices["uart0"]) }
-    var outbox = try VPhoneDCPSMCOutbox(smc)
+    try rejects { _ = try VPhoneDCPSMC(nil) }
+    try rejects { _ = try VPhoneDCPSMC(board.devices["uart0"]) }
+    var outbox = try VPhoneDCPSMC(smc)
     try check(outbox.status(ipa: base + 0xC110) == 0x20001)
     try check(outbox.status(ipa: base + 0x8110) == nil && outbox.status(ipa: base + 0xC114) == nil)
     try check(outbox.status(ipa: 0) == nil && outbox.status(ipa: .max) == nil)

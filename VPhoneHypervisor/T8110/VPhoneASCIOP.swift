@@ -36,7 +36,7 @@ struct VPhoneASCIOP {
     // negative control for the same nonempty condition in the lab.
     enum InboxLine: UInt32 {
         case first = 0x100A5, second = 0x100A6
-        case nonempty = 0x40000, adjacent = 0x40001
+        case nonempty = 0x40000, adjacent = 0x40001, smc = 0x40004
 
         var bankMask: (Int, UInt32)? {
             guard rawValue >> 16 == 1 else { return nil }
@@ -54,7 +54,9 @@ struct VPhoneASCIOP {
     }
 
     func canReceive(on line: InboxLine) -> Bool {
-        guard (values[0x80C] ?? 0) & 1 != 0, profile == .fifo, fifoMask & 0x10 == 0 else { return false }
+        guard (values[0x80C] ?? 0) & 1 != 0, profile == .fifo else { return false }
+        if line == .smc { return fifoMask & 0x40000 == 0 && values[0x4120] == 1 }
+        guard fifoMask & 0x10 == 0 else { return false }
         guard let (index, bit) = line.bankMask else { return true }
         return masks[index] & bit == 0
     }
@@ -125,13 +127,13 @@ struct VPhoneASCIOP {
             // Candidate IOP mask set/clear pair. Retain the original
             // mailbox profile as a separate startup observation.
             // After RTKit online DCP sets 0x50000, then clears 0x40000.
-            // Keep those bits for readback without assigning them an IRQ.
+            // Bit 18 gates the separate SMC inbox in the init probe.
             guard profile == .fifo, let write, write & ~0x51111 == 0 else { return nil }
             if offset == 0x4100 { fifoMask |= write } else { fifoMask &= ~write }
             log.append(.init(offset: offset, write: true, value: write))
             return write
-        // The writer at DCP 0x209d4 stores a Boolean. No status
-        // or relationship to the management FIFOs has been established.
+        // The writer at DCP 0x209d4 stores a Boolean. The optional SMC
+        // peer owns the corresponding FIFO and its status reads.
         case 0x4120 where profile == .fifo && write != nil: mask = 1
         case 0x1010, 0x1018:
             guard let write, write & ~3 == 0 else { return nil }

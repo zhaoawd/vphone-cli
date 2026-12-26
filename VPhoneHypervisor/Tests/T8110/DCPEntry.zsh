@@ -470,4 +470,16 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation toAP.0.endpoint) == 55 && $(dcp_observation changedTextPages) == 0 ]]
     (( $(dcp_observation toAP.0.data) == 0xd30100 ))
     print "dcp-iomfb-wake received the endpoint 55 opening word after WFI"
+    result=$("$lab" dcp-smc-init "$inputs")
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation service.mappedSize) == 49152 && $(dcp_observation smc.requests) == 1 ]]
+    [[ $(dcp_observation smc.requests.0.endpoint) == 32 && $(dcp_observation smc.received.endpoint) == 32 ]]
+    (( $(dcp_observation smc.requests.0.data) == 0x80017 && $(dcp_observation smc.replyReads) > 0 ))
+    [[ $(dcp_observation smc.offered) == $(dcp_observation service.smcBase) ]]
+    [[ $(dcp_observation smc.received.data) == $(dcp_observation service.smcBase) ]]
+    [[ $(dcp_observation smc.notification) == 128 && $(dcp_observation pendingForIOP) == 0 ]]
+    [[ $(dcp_observation syslog.records.15.message) == "IOMFB: SMCService published" ]]
+    [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x231c04100 ]]
+    (( $(dcp_observation pendingIO.store) == 0x5000000 && $(dcp_observation pendingIO.width) == 4 ))
+    print "dcp-smc-init delivered the SMC scratch page and observed SMCService publication"
 fi

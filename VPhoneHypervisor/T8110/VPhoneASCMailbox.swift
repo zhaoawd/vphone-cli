@@ -1,16 +1,28 @@
-/// DCP's separate producer port on the SMC ASC. No SMC consumer runs
-/// in this experiment. A queued request remains pending for the entire run.
-struct VPhoneDCPSMCOutbox: Encodable {
+/// Independent ASC ports. The optional lab peer can offer one mapped
+/// scratch page for initialization. All other requests remain pending.
+struct VPhoneDCPSMC: Encodable {
     let window: VPhoneD16Device.Window
     private var queue = VPhoneASCMailbox.FIFO()
+    private var inbox = VPhoneASCMailbox.FIFO()
     private(set) var requests = [VPhoneASCMailbox.Message]()
     private(set) var statusReads = 0
-    private enum CodingKeys: CodingKey { case window, requests, statusReads }
+    private(set) var replyReads = 0
+    private(set) var offered: UInt64?
+    private(set) var received: VPhoneASCMailbox.Message?
+    private(set) var notification: UInt32?
+    private enum CodingKeys: CodingKey { case window, requests, statusReads, replyReads, offered, received, notification }
+    var hasReply: Bool { inbox.first != nil }
+
+    mutating func readReplyStatus() -> UInt32? {
+        guard offered != nil, replyReads < 1024 else { return nil }
+        replyReads += 1
+        return UInt32(truncatingIfNeeded: inbox.status)
+    }
 
     init(_ device: VPhoneD16Device?) throws {
         guard let device, device.compatible == "iop,ascwrap-v4",
               let window = device.windows.first, window.index == 0,
-              window.size >= 0xC810, window.base <= UInt64.max - window.size else {
+              window.size >= 0x30004, window.base <= UInt64.max - window.size else {
             throw VPhoneT8110Error("Missing DCP to SMC mailbox window")
         }
         self.window = window
@@ -28,6 +40,29 @@ struct VPhoneDCPSMCOutbox: Encodable {
         let message = VPhoneASCMailbox.Message(endpoint: endpoint, data: data)
         do { try queue.push(message) } catch { return false }
         requests.append(message)
+        return true
+    }
+
+    mutating func offerBuffer(_ memory: VPhoneDCPServiceMemory) -> Bool {
+        guard let base = memory.smcBase, offered == nil, queue.count == 1,
+              queue.first == .init(endpoint: 32, data: 0x80017) else { return false }
+        do { try inbox.push(.init(endpoint: 32, data: base)) } catch { return false }
+        _ = queue.pop()
+        offered = base
+        return true
+    }
+
+    mutating func receive(_ pair: VPhoneASCFIFOTrace.Pair) -> VPhoneASCMailbox.Message? {
+        guard pair.offset == 0x4890, pair.first == nil, pair.second == nil,
+              let reply = inbox.pop() else { return nil }
+        received = reply
+        return reply
+    }
+
+    mutating func signal(ipa: UInt64, value: UInt32) -> Bool {
+        guard received != nil, notification == nil, ipa == window.base + 0x30000,
+              value.nonzeroBitCount == 1 else { return false }
+        notification = value
         return true
     }
 }
