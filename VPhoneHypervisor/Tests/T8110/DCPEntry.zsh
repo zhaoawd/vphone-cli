@@ -1384,7 +1384,7 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     done
 
     for probe count programmed in dcp-display-third 3 2 dcp-display-third-zero 3 2 \
-            dcp-display-third-irq 3 3 dcp-display-cycle 8 8; do
+            dcp-display-third-irq 3 3 dcp-display-cycle 8 8 dcp-display-stream 64 64; do
         result=$("$lab" "$probe" "$inputs")
         [[ $(dcp_observation stop) == wait && $(dcp_observation syndrome) == 0x7e00000 ]]
         [[ $(dcp_observation wait.irqMasked) == true && $(dcp_observation wait.fiqMasked) == true ]]
@@ -1394,9 +1394,23 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
         (( $(dcp_observation afk.swapID) == count && $(dcp_observation afk.sequence) == 5 + 3 * count ))
         (( $(dcp_observation afk.previousSwap.id) == count - 1 && $(dcp_observation afk.earlierSwaps) == count - 2 ))
+        tx=$(( 1792 + 576 * (count - 2) ))
+        rx=$(( 1216 + 256 * (count - 2) ))
+        if [[ $probe == dcp-display-stream ]]; then
+            [[ $(dcp_observation afk.txWraps) == 2 && $(dcp_observation afk.rxWraps) == 1 ]]
+            for side index sequence from to in tx 0 86 16064 0 tx 1 171 16128 128 rx 0 186 16064 0; do
+                wrap=afk.${side}Wraps.$index
+                [[ $(dcp_observation $wrap.sequence) == "$sequence" ]]
+                [[ $(dcp_observation $wrap.from) == "$from" && $(dcp_observation $wrap.to) == "$to" ]]
+            done
+            tx=5184
+            rx=896
+        else
+            [[ $(dcp_observation afk.txWraps) == 0 && $(dcp_observation afk.rxWraps) == 0 ]]
+        fi
         for cursor in reader writer; do
-            (( $(dcp_observation afkProgress.tx.$cursor) == 1792 + 576 * (count - 2) ))
-            (( $(dcp_observation afkProgress.rx.$cursor) == 1216 + 256 * (count - 2) ))
+            (( $(dcp_observation afkProgress.tx.$cursor) == tx ))
+            (( $(dcp_observation afkProgress.rx.$cursor) == rx ))
         done
         first=$(dcp_observation afk.earlierSwaps.0.layer.surface.address)
         second=$(( first + $(dcp_observation afk.earlierSwaps.0.layer.mappedBytes) ))
@@ -1421,6 +1435,10 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             (( $(dcp_observation pipe.updates) == count - 2 && $(dcp_observation pipe.log) == 281 + 34 * (count - 2) ))
             [[ $(dcp_observation afk.beginWord4) == 256 && $(dcp_observation afk.layerWord4) == 256 ]]
             [[ $(dcp_observation afk.endFields.word4) == 256 ]]
+            # Limit repeated plutil parsing to the two arrays checked below.
+            updates=$(print -r -- "$result" | plutil -extract pipe.updates json -o - -)
+            earlier=$(print -r -- "$result" | plutil -extract afk.earlierSwaps json -o - -)
+            result="{\"pipe\":{\"updates\":$updates},\"afk\":{\"earlierSwaps\":$earlier}}"
             for ((i = 0; i < count - 2; i++)); do
                 entry=pipe.updates.$i
                 (( $(dcp_observation afk.earlierSwaps.$i.id) == i + 1 ))

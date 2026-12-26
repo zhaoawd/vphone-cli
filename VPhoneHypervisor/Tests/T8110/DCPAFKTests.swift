@@ -97,6 +97,7 @@ func testAFKBuffer(_ online: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMemor
 }
 
 private func testAFKRings(_ ready: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMemory) throws {
+    try testAFKWrap()
     let tx: UInt64 = 0x008A_0000_0100_CAFE
     let rx: UInt64 = 0x008B_0100_0100_CAFE
     func post(_ word: UInt64, to peer: inout VPhoneASCFIFOTrace, in buffer: Data) throws {

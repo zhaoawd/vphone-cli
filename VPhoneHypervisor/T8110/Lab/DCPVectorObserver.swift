@@ -98,9 +98,12 @@ final class VPhoneDCPVectorObserver {
     private(set) var calls = 0
     private(set) var observed: Entry?
     private let allocation: Bool
+    private let callLimit: Int
     private(set) var report: Report?
 
-    init(cpu: hv_vcpu_t, vectors: UInt64, text: Int, traceEntry: UInt64?, allocation: Bool = false) throws {
+    init(cpu: hv_vcpu_t, vectors: UInt64, text: Int, traceEntry: UInt64?, allocation: Bool = false,
+         series: VPhoneDCPAFK.Series = .cycle) throws {
+        callLimit = 512 + 32 * series.additionalSwaps
         guard text >= 0x208, vectors.isMultiple(of: 0x800), vectors <= text - 0x208 else {
             throw VPhoneT8110Error("DCP vector address outside executable mapping")
         }
@@ -166,7 +169,7 @@ final class VPhoneDCPVectorObserver {
             guard syndrome >> 26 == 0x15 else {
                 throw VPhoneT8110Error("Unexpected DCP exception during vector observation")
             }
-            guard calls < 512 else { throw VPhoneT8110Error("DCP SVC observation limit reached") }
+            guard calls < callLimit else { throw VPhoneT8110Error("DCP SVC observation limit reached") }
             calls += 1
         }
         // Let each SVC execute its first instruction before watching the

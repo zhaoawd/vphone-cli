@@ -37,7 +37,8 @@ struct VPhoneDCPDisplayBank: Encodable {
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
 
-    init(_ device: VPhoneD16Device?, timing: Bool = false, dsiPorts: Bool = false, repeated: Bool = false) throws {
+    init(_ device: VPhoneD16Device?, timing: Bool = false, dsiPorts: Bool = false, repeated: Bool = false,
+         series: VPhoneDCPAFK.Series = .cycle) throws {
         guard let device, device.compatible == "disp0,t8110",
               let window = device.windows.first(where: { $0.index == 4 }),
               window.base.isMultiple(of: 0x4000), window.size >= 0x78,
@@ -47,7 +48,7 @@ struct VPhoneDCPDisplayBank: Encodable {
         self.window = window
         self.timing = timing
         self.dsiPorts = dsiPorts
-        logLimit = repeated ? 128 : 64
+        logLimit = repeated ? 128 + 8 * series.additionalSwaps : 64
     }
 
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
@@ -281,6 +282,7 @@ struct VPhoneDCPPipe: Encodable {
     }
     enum State { case revisionOnly, empty, canvas(VPhoneD16Board, Readback = .dimensions) }
     let revision: Revision
+    let series: VPhoneDCPAFK.Series
     let dimensions: UInt32?
     let readback: Readback?
     private var idle: Bool { readback == .idle || readback == .blank }
@@ -325,7 +327,7 @@ struct VPhoneDCPPipe: Encodable {
     // Each additional interrupt follows a complete plane and table
     // sequence. Keep the first two submissions available independently.
     mutating func beginRepeatIRQ(_ input: VPhoneDCPDisplayIRQ.Input, after count: Int) -> Bool {
-        guard count == updates.count + 2, count < VPhoneDCPAFK.swapLimit, input == .bit10 || input == .zero,
+        guard count == updates.count + 2, count < series.rawValue, input == .bit10 || input == .zero,
               currentIRQ?.step == .reply, currentIRQ?.commandReady == true,
               secondTables?.complete == true, activeTablesComplete,
               let irq = VPhoneDCPDisplayIRQ(input, mask: program?.displayMask, step: input == .bit10 ? .reply : nil)
@@ -370,7 +372,9 @@ struct VPhoneDCPPipe: Encodable {
 
     init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly,
          tunableMode: VPhoneDCPTunables.Mode? = nil, pioDMA: PIODMA? = nil,
-         programming: VPhoneDCPPipeProgram.Mode? = nil, timing: VPhoneDCPPipeProgram.Timing? = nil) throws {
+         programming: VPhoneDCPPipeProgram.Mode? = nil, timing: VPhoneDCPPipeProgram.Timing? = nil,
+         series: VPhoneDCPAFK.Series = .cycle) throws {
+        self.series = series
         guard timing == nil || programming == .clear else { throw VPhoneT8110Error("Missing reset input for timing") }
         guard programming == nil || pioDMA == .idle else { throw VPhoneT8110Error("Missing PIODMA for pipe programming") }
         program = programming.map { VPhoneDCPPipeProgram($0, timing: timing) }
@@ -589,7 +593,7 @@ struct VPhoneDCPPipe: Encodable {
     }
 
     private mutating func record(_ access: Access) -> UInt32? {
-        guard log.count < 512 else {
+        guard log.count < 512 + 40 * series.additionalSwaps else {
             pending?.reason = .logFull
             return nil
         }
@@ -641,7 +645,8 @@ struct VPhoneDCPDisplayIO {
     }
 
     mutating func access(ipa: UInt64, write: UInt64?, tuning: VPhoneIcestormTuning? = nil) -> UInt64? {
-        guard log.count < (pipe?.updates.isEmpty == false ? 128 : 64) else { return nil }
+        let limit = pipe?.updates.isEmpty == false ? 128 + 8 * (pipe?.series.additionalSwaps ?? 0) : 64
+        guard log.count < limit else { return nil }
         if emptySnapshot, write == nil, ipa >= window.base, Self.snapshotOffsets.contains(ipa - window.base) {
             log.append(.init(offset: ipa - window.base, write: false, value: 0))
             return 0

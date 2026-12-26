@@ -196,6 +196,7 @@ struct VPhoneDCPPerformance: Encodable {
     var priorCount: Int { earlier.count + (previous == nil ? 0 : 1) }
     let control, port: UInt64
     let notify: Bool
+    private let series: VPhoneDCPAFK.Series
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var selection: UInt32 = 0
     private(set) var notification: UInt64?
@@ -205,7 +206,8 @@ struct VPhoneDCPPerformance: Encodable {
     private(set) var returnNotification: UInt64?
     private(set) var pending: VPhoneASCIOP.Pending?
 
-    init(_ board: VPhoneD16Board, notify: Bool) throws {
+    init(_ board: VPhoneD16Board, notify: Bool, series: VPhoneDCPAFK.Series = .cycle) throws {
+        self.series = series
         guard let windows = board.devices["pmgr"]?.windows,
               let pmgr = windows.first(where: { $0.index == 2 }), pmgr.size >= 0x60008,
               pmgr.base.isMultiple(of: 4), pmgr.base <= UInt64.max - pmgr.size,
@@ -239,7 +241,7 @@ struct VPhoneDCPPerformance: Encodable {
     }
 
     mutating func beginFollowingSwap(after count: Int) -> Bool {
-        guard count == priorCount + 1, count < VPhoneDCPAFK.swapLimit,
+        guard count == priorCount + 1, count < series.rawValue,
               swap == .notify, returnStep == .notify, selection == 1,
               let requested = swapNotification, let returned = returnNotification,
               requested == (1 << 61 | 2), returned == 1 << 61 else { return false }
@@ -268,7 +270,7 @@ struct VPhoneDCPPerformance: Encodable {
             pending = nil
             return write
         }
-        guard width == 4, log.count < (earlier.isEmpty ? 32 : 80) else { return nil }
+        guard width == 4, log.count < (earlier.isEmpty ? 32 : 80 + 8 * series.additionalSwaps) else { return nil }
         if let write {
             guard ipa == control else { return nil }
             if returnStep != nil {

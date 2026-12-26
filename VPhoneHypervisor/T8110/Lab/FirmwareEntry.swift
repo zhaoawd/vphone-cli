@@ -200,7 +200,9 @@ enum VPhoneFirmwareEntry {
         let timeout = DispatchSource.makeTimerSource(queue: queue)
         // Only the synchronous display experiment waits for another
         // process to run the AP and render between firmware invocations.
-        let milliseconds = didSwap == nil ? (peerMode?.collectsLogs == true ? 1000 : 200) : 15000
+        let series = peerMode?.series ?? .cycle
+        let isolatedBudget = series == .stream ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200)
+        let milliseconds = didSwap == nil ? isolatedBudget : 15000
         timeout.schedule(deadline: .now() + .milliseconds(milliseconds), repeating: .milliseconds(10))
         timeout.setEventHandler { [cpu] in
             var id = cpu
@@ -235,7 +237,7 @@ enum VPhoneFirmwareEntry {
         var stores: [VPhoneASCPreload.DataStore] = []
         // IOReport sends repeated notices. Each inbox entry can trigger
         // another MDSCR_EL1 read in the IOP's interrupt handler.
-        let registerLimit = swaps > 2 ? 2048 : (peerMode?.postsLayer == true ? 1024 :
+        let registerLimit = swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true ? 1024 :
             (delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true ? 256 : 32)))
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
         var pc: UInt64 = 0
@@ -253,7 +255,7 @@ enum VPhoneFirmwareEntry {
                 try fifo?.replyToBuffer(service)
                 try fifo?.configureSyslog(service)
                 try fifo?.offerDisplayMemory(service)
-                try fifo?.offerAFKMemory(service, rings: rings.map(UnsafeRawBufferPointer.init))
+                try fifo?.offerAFKMemory(service, rings: rings.map(UnsafeRawBufferPointer.init), series: series)
                 if peerMode == .afkDiscover || peerMode?.afkOpening == .iBoot, let rings {
                     let second = display?.performance?.previous != nil
                     let returned = display?.performance?.returnNotification != nil
@@ -494,7 +496,8 @@ enum VPhoneFirmwareEntry {
                             site = UInt64(section.offset)
                         }
                         vectorObserver = try VPhoneDCPVectorObserver(cpu: cpu, vectors: system(HV_SYS_REG_VBAR_EL1),
-                                                                     text: image.codeBytes, traceEntry: site, allocation: allocation)
+                                                                     text: image.codeBytes, traceEntry: site,
+                                                                     allocation: allocation, series: series)
                     }
                 }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit IOP pair")
@@ -661,7 +664,7 @@ enum VPhoneFirmwareEntry {
                 case let .asc(mode, _, _) where mode.physicalTimer && translated &&
                     (register.isPhysicalTimer || register.isPhysicalCounter):
                     if register.isPhysicalCounter {
-                        guard counterReads < (swaps > 2 ? 8192 : 4096) else {
+                        guard counterReads < (swaps > 2 ? 8192 + 256 * series.additionalSwaps : 4096) else {
                             counterLimit = true
                             break execution
                         }

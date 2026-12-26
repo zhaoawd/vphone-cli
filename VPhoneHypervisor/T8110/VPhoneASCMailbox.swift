@@ -310,7 +310,7 @@ struct VPhoneASCFIFOTrace {
     private mutating func submit(_ data: UInt64, endpoint: UInt8 = 0) throws {
         // Posting a layer passes 128 AP messages including the syslog
         // acknowledgements. The hardware FIFO depth stays at 16.
-        let limit = afk?.swapID == nil && afk?.previousSwap == nil ? 128 : 256
+        let limit = afk?.swapID == nil && afk?.previousSwap == nil ? 128 : 256 + 4 * (afk?.series.additionalSwaps ?? 0)
         guard sentByAP.count < limit else { throw VPhoneT8110Error("AP mailbox trace limit reached") }
         guard try box.read(0x8110, 4) & (1 << 16) == 0 else {
             throw VPhoneT8110Error("No room for an AP mailbox message")
@@ -387,13 +387,14 @@ struct VPhoneASCFIFOTrace {
         try submit(opening.rawValue, endpoint: link.rawValue)
     }
 
-    mutating func offerAFKMemory(_ memory: VPhoneDCPServiceMemory, rings: UnsafeRawBufferPointer? = nil) throws {
+    mutating func offerAFKMemory(_ memory: VPhoneDCPServiceMemory, rings: UnsafeRawBufferPointer? = nil,
+                                 series: VPhoneDCPAFK.Series = .cycle) throws {
         let ep = VPhoneDCPAFK.endpoint
         guard memory.afkBase != nil, power == .online, messagesForIOP == 0, box.irqLevels[2],
               let initMessage = receivedByIOP.first(where: { $0.endpoint == ep }),
               let opening = VPhoneDCPAFK.Opening(rawValue: initMessage.data) else { return }
         try receive { peer, message in
-            var link = peer.afk ?? VPhoneDCPAFK(opening: opening)
+            var link = peer.afk ?? VPhoneDCPAFK(opening: opening, series: series)
             guard let action = link.negotiate(message, memory, rings: rings) else { return false }
             if case let .send(word) = action { try peer.submit(word, endpoint: ep) }
             peer.afk = link
@@ -540,7 +541,8 @@ struct VPhoneASCFIFOTrace {
     }
 
     mutating func access(_ pending: VPhoneASCIOP.Pending) -> UInt64? {
-        guard log.count < (afk?.repeatIRQ == true ? 2048 : 1024) else { return nil }
+        let limit = afk?.repeatIRQ == true ? 2048 + 32 * (afk?.series.additionalSwaps ?? 0) : 1024
+        guard log.count < limit else { return nil }
         let offset = pending.offset, width = pending.width
         let result: UInt64
         do {

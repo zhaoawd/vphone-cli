@@ -3,7 +3,11 @@ import Foundation
 /// AP side of the isolated DCP AFK boot-display link.
 struct VPhoneDCPAFK: Encodable {
     static let blockSize = 64
-    static let swapLimit = 8
+    enum Series: Int, Encodable {
+        case cycle = 8, stream = 64
+        var additionalSwaps: Int { rawValue - Self.cycle.rawValue }
+    }
+    static let swapLimit = Series.cycle.rawValue
     static let bufferSize = 32 << 10
     static let endpoint = VPhoneDCPAFKLink.boot.rawValue
     enum Opening: UInt64, Encodable {
@@ -11,6 +15,7 @@ struct VPhoneDCPAFK: Encodable {
         case iBoot = 0x0080_0000_0000_0008
     }
     let opening: Opening
+    let series: Series
     enum Phase: String, Encodable {
         case awaitingInit, awaitingBuffer, offered, starting, started, announced
         case requestingPower, powerReply, querying, queried, timingReply, colorReply, settingMode, modeReply
@@ -36,6 +41,12 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var service: Service?
     private(set) var readCursor: Int?
     private(set) var writeCursor = 0
+    struct Wrap: Encodable, Equatable {
+        let sequence: UInt16
+        let from, to: Int
+    }
+    private(set) var txWraps = [Wrap]()
+    private(set) var rxWraps = [Wrap]()
     private(set) var sequence: UInt16 = 0
     private(set) var hpd: HPD?
     private(set) var powerResult: UInt32?
@@ -66,7 +77,7 @@ struct VPhoneDCPAFK: Encodable {
     // Only the first reply and a subsequent reprogrammed plane have
     // a tested continuation. Stop after the observed 1/0 control reply.
     private var completed: CompletedSwap? {
-        guard phase == .endReply, sequence == beginSequence + 2, priorCount + 1 < Self.swapLimit,
+        guard phase == .endReply, sequence == beginSequence + 2, priorCount + 1 < series.rawValue,
               layerResult == 0, endResult == 0, let swapID, let layer, let endFields,
               let beginWord4, let layerWord4, priorCount == 0 || endFields.word4 == beginWord4 else { return nil }
         return .init(id: swapID, layer: layer, beginWord4: beginWord4, layerWord4: layerWord4, fields: endFields)
@@ -178,6 +189,7 @@ struct VPhoneDCPAFK: Encodable {
             }
         }
         rx.consume(packet, in: rings)
+        if packet.next < cursor { rxWraps.append(.init(sequence: sequence, from: cursor, to: packet.next)) }
         readCursor = packet.next
         return true
     }
@@ -324,6 +336,7 @@ struct VPhoneDCPAFK: Encodable {
             endResult = nil
             endFields = nil
         }
+        if next < writeCursor { txWraps.append(.init(sequence: sequence + 1, from: writeCursor, to: next)) }
         writeCursor = next
         if let input { layer = input }
         sequence += 1
@@ -408,10 +421,22 @@ struct VPhoneDCPAFK: Encodable {
             return pair.reader == cursor && pair.writer == cursor
         }
 
-        fileprivate func publish(_ entry: Data, at cursor: Int, in bytes: UnsafeMutableRawBufferPointer) -> Int? {
+        func publish(_ entry: Data, at cursor: Int, in bytes: UnsafeMutableRawBufferPointer) -> Int? {
+            guard empty(in: UnsafeRawBufferPointer(bytes), cursor: cursor),
+                  entry.startIndex == 0, (16 ..< capacity).contains(entry.count),
+                  entry.u32(0) == 0x2050_4F49, entry.u32(4) == entry.count - 16 else { return nil }
             let stride = (entry.count + blockSize - 1) / blockSize * blockSize
-            guard empty(in: UnsafeRawBufferPointer(bytes), cursor: cursor), stride < capacity - cursor else { return nil }
-            let start = dataOffset + cursor, next = cursor + stride
+            let restart = stride > capacity - cursor
+            // AFK repeats the header at the head when the payload would
+            // cross the end. Reserve an empty block and check both copies
+            // before mutating any shared byte.
+            guard stride < (restart ? cursor : capacity) else { return nil }
+            let position = restart ? 0 : cursor
+            let start = dataOffset + position, next = (position + stride) % capacity
+            if restart {
+                let end = dataOffset + cursor
+                entry.prefix(16).copyBytes(to: UnsafeMutableRawBufferPointer(rebasing: bytes[end ..< end + 16]))
+            }
             entry.copyBytes(to: UnsafeMutableRawBufferPointer(rebasing: bytes[start ..< start + entry.count]))
             bytes.storeBytes(of: UInt32(next).littleEndian, toByteOffset: offset + 2 * blockSize, as: UInt32.self)
             return next
@@ -423,18 +448,24 @@ struct VPhoneDCPAFK: Encodable {
             let next: Int
         }
 
-        // The observed records are contiguous. A wrapped record
-        // stays pending until this transport supports its framing.
         func peek(_ bytes: UnsafeRawBufferPointer, cursor: Int) -> Packet? {
-            guard let pair = cursors(in: bytes), pair.reader == cursor, pair.reader < pair.writer else { return nil }
-            let reader = pair.reader, writer = pair.writer
-            let start = dataOffset + reader
-            let size = Self.read(bytes, start + 4)
-            guard Self.read(bytes, start) == 0x2050_4F49, size <= writer - reader - 16 else { return nil }
+            guard let pair = cursors(in: bytes), pair.reader == cursor, cursor != pair.writer else { return nil }
+            let original = dataOffset + cursor
+            let size = Self.read(bytes, original + 4)
+            guard Self.read(bytes, original) == 0x2050_4F49, size <= capacity - 16 else { return nil }
+            let restart = size + 16 > capacity - cursor
+            if restart {
+                guard pair.writer < cursor,
+                      bytes[original ..< original + 16].elementsEqual(bytes[dataOffset ..< dataOffset + 16]) else { return nil }
+            }
+            let position = restart ? 0 : cursor
+            let start = dataOffset + position
             let end = start + 16
             let stride = (size + 16 + blockSize - 1) / blockSize * blockSize
+            let available = (pair.writer + capacity - position) % capacity
+            guard stride <= available else { return nil }
             return Packet(channel: UInt32(Self.read(bytes, start + 8)), type: UInt32(Self.read(bytes, start + 12)),
-                          body: Data(bytes[end ..< end + size]), next: reader + stride)
+                          body: Data(bytes[end ..< end + size]), next: (position + stride) % capacity)
         }
 
         fileprivate func consume(_ packet: Packet, in bytes: UnsafeMutableRawBufferPointer) {

@@ -58,6 +58,7 @@ enum VPhoneASCEntry {
         case displayNew = "display-new", displaySame = "display-same"
         case displayThird = "display-third", displayThirdZero = "display-third-zero"
         case displayThirdIRQ = "display-third-irq", displayCycle = "display-cycle"
+        case displayStream = "display-stream"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -86,7 +87,7 @@ enum VPhoneASCEntry {
                                   .displayIRQ, .displayZero, .displayBit3, .displayBit10, .displayBit11, .displayBit20,
                                   .displayBit30, .displayBit31, .displayDSI, .displayRequest, .displayPlane, .displayTables,
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
-                                  .displayThirdIRQ, .displayCycle]
+                                  .displayThirdIRQ, .displayCycle, .displayStream]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -126,7 +127,7 @@ enum VPhoneASCEntry {
             case .displayPlane: .plane
             case .displayTables: .tables
             case .displayReturned: .returned
-            case .displaySame, .displayNew, .displayThird, .displayThirdZero, .displayThirdIRQ, .displayCycle: .reply
+            case .displaySame, .displayNew, .displayThird, .displayThirdZero, .displayThirdIRQ, .displayCycle, .displayStream: .reply
             default: nil
             }
         }
@@ -147,9 +148,10 @@ enum VPhoneASCEntry {
             self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew ||
                 self == .secondTimer || displayInput != nil
         }
+        var series: VPhoneDCPAFK.Series { self == .displayStream ? .stream : .cycle }
         var swapCount: Int {
             switch self {
-            case .displayCycle: VPhoneDCPAFK.swapLimit
+            case .displayCycle, .displayStream: series.rawValue
             case .displayThird, .displayThirdZero, .displayThirdIRQ: 3
             default: secondSwap ? 2 : 1
             }
@@ -157,7 +159,7 @@ enum VPhoneASCEntry {
         var repeatInput: VPhoneDCPDisplayIRQ.Input? {
             switch self {
             case .displayThirdZero: .zero
-            case .displayThirdIRQ, .displayCycle: .bit10
+            case .displayThirdIRQ, .displayCycle, .displayStream: .bit10
             default: nil
             }
         }
@@ -414,7 +416,7 @@ enum VPhoneASCEntry {
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
             (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
-        let capacity: VPhoneASCIOP.LogCapacity = mode.swapCount > 2 ? .displaySequence :
+        let capacity: VPhoneASCIOP.LogCapacity = mode == .displayStream ? .displayStream : mode.swapCount > 2 ? .displaySequence :
             (mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard)
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile, capacity: capacity) : nil
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
@@ -422,7 +424,7 @@ enum VPhoneASCEntry {
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         if mode.displayBank {
             display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"], timing: mode.timing != nil,
-                                                     dsiPorts: mode.dsi == .ports, repeated: mode.swapCount > 2)
+                                                     dsiPorts: mode.dsi == .ports, repeated: mode.swapCount > 2, series: mode.series)
         }
         if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board, avSlot: mode.avSlot) }
         if let revision = mode.pipeRevision {
@@ -436,11 +438,11 @@ enum VPhoneASCEntry {
             }
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state,
                                              tunableMode: mode.tunableMode, pioDMA: mode.pioDMA,
-                                             programming: mode.programming, timing: mode.timing)
+                                             programming: mode.programming, timing: mode.timing, series: mode.series)
             if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
             if let dsi = mode.dsi { display?.dsi = try VPhoneDCPDSI(board, mode: dsi) }
             if mode == .m3PMGR || mode.gp13 != nil {
-                display?.performance = try VPhoneDCPPerformance(board, notify: mode.gp13 != nil)
+                display?.performance = try VPhoneDCPPerformance(board, notify: mode.gp13 != nil, series: mode.series)
             }
         }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
