@@ -23,7 +23,7 @@ struct T8110Lab {
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
                           "graphics-sample": 5, "graphics": 4, "storage": 3, "smp": 3,
-                          "frames": 6, "frames-metal": 6,
+                          "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
                           "ap-map": 3, "ap-entry": 3, "ap-setup": 3, "ap-dram": 3, "ap-sprr": 3]
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
@@ -44,6 +44,7 @@ struct T8110Lab {
                        vphone-t8110-lab cdm|submission|graphics|submit|display <firmware directory> <trace.json>
                        vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled [triangles|quads|u8|u16|u32|strip|strip8|strip16|strip32|multi|rebind]]
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
+                       vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count>
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
@@ -60,6 +61,22 @@ struct T8110Lab {
                 return
             }
             switch arguments[1] {
+            case "dcp-frame-sample":
+                let setup = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: .modeReady,
+                                                   board: board, directory: directory)
+                guard let afk = setup.afk, afk.phase == .modeReply, afk.powerResult == 0, afk.modeResult == 0,
+                      afk.color?.bpp == 32, let timing = afk.timing else {
+                    throw VPhoneT8110Error("Missing DCP boot display mode")
+                }
+                let archive = try VPhoneMetalArchive(readBytes(arguments[4], limit: VPhoneDeviceRAM.transferLimit))
+                let program = try VPhoneAGXRenderProgram(archive)
+                let trace = try VPhoneFrameTrace.diagnostic(board, shader: computeShader(arguments[3]), useCDM: true,
+                                                            timing: timing)
+                    .withFirmwareQueue()
+                    .withGeometry(program, textureLayout: program.operation == .sample ? .gpu : .linear, shape: .rebind)
+                    .withGraphicsQueues()
+                _ = try VPhoneFrameMemory(trace, board: board).inspectGraphics(reservingComputeSlot: true)
+                try save(trace, path: arguments[5])
             case "frames", "frames-metal":
                 guard let count = Int(arguments[5]) else { throw VPhoneT8110Error("Invalid frame count") }
                 let archive = try VPhoneMetalArchive(readBytes(arguments[4], limit: VPhoneDeviceRAM.transferLimit))

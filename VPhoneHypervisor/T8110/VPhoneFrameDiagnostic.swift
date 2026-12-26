@@ -3,15 +3,29 @@ import Foundation
 extension VPhoneFrameTrace {
     /// Original, deterministic calibration pattern. UAT and DART map
     /// neighboring scanout pages in swapped pairs to exercise both walks.
-    static func diagnostic(_ board: VPhoneD16Board, shader: Data? = nil, useCDM: Bool = false) throws -> Self {
+    static func diagnostic(_ board: VPhoneD16Board, shader: Data? = nil, useCDM: Bool = false,
+                           timing: VPhoneDCPAFK.Timing? = nil) throws -> Self {
         guard !useCDM || shader != nil else { throw VPhoneT8110Error("CDM diagnostic needs a shader") }
         let base: UInt64 = 0x8_0000_0000
         let page: UInt64 = 0x4000
-        let stride = (board.width * 4 + 63) & ~63
-        let target = VPhoneFrameSurface(address: 0x20_0000, width: board.width, height: board.height, stride: stride)
+        let display: UInt64
+        var target: VPhoneFrameSurface
+        if let timing {
+            guard timing.valid == 1, timing.fpsRaw > 0 else { throw VPhoneT8110Error("Invalid boot display timing") }
+            // Keep this synthetic IOVA outside the isolated DCP image
+            // and its service buffers. Both mappers must admit the layer.
+            display = 0x9_0001_0000
+            let layer = try VPhoneDCPBootLayer(address: display, width: timing.width, height: timing.height,
+                                               dcp: board.dartMappers["mapper-dcp"], display: board.dartMappers["mapper-disp0"])
+            target = layer.surface
+            target.address = 0x20_0000
+        } else {
+            display = 0x1_0000
+            target = VPhoneFrameSurface(address: 0x20_0000, width: board.width, height: board.height,
+                                        stride: (board.width * 4 + 63) & ~63)
+        }
         let grid = VPhoneFrameSurface(address: 0x4000, width: 375, height: 812, stride: 1536)
         let disc = VPhoneFrameSurface(address: 0x18_0000, width: 128, height: 128, stride: 512)
-        let display: UInt64 = 0x1_0000
         var tables = Data(count: Int(6 * page))
         func entry(_ table: Int, _ index: Int, _ value: UInt64) {
             let offset = table * Int(page) + 8 * index
@@ -20,14 +34,20 @@ extension VPhoneFrameTrace {
         entry(0, 4, base + page | 1)
         entry(1, 0, base + page * 2 | 3)
         entry(2, 0, base + page * 3 | 3)
-        entry(4, 0, ((base + page * 5) >> 4) | 1)
+        entry(4, Int(display >> 25), ((base + page * 5) >> 4) | 1)
         let gpuFlags: UInt64 = 0x00E0_0000_0000_0403
         let dartFlags: UInt64 = 0x000F_FF00_0000_0005
         let count = (try target.byteCount() + Int(page) - 1) / Int(page)
+        // Account for the partner of an odd final page before the
+        // diagnostic compute data at +0xd00000.
+        let leaf = Int(display / page & 2047)
+        guard (count + 1) & ~1 <= Int((0xD0_0000 - target.address) / page), leaf + count <= 2048 else {
+            throw VPhoneT8110Error("Frame exceeds diagnostic page tables or render storage")
+        }
         for number in 0 ..< count {
             let physical = base + 0x20_0000 + UInt64(number ^ 1) * page
             entry(3, Int(target.address / page) + number, physical | gpuFlags)
-            entry(5, Int(display / page) + number, (physical >> 4) | dartFlags)
+            entry(5, leaf + number, (physical >> 4) | dartFlags)
         }
         var regions: [VPhoneCaptureRegion] = []
         for surface in [grid, disc] {
@@ -40,7 +60,7 @@ extension VPhoneFrameTrace {
             regions.append(.init(address: physical, data: pixels))
         }
         var layers = [
-            VPhoneRenderLayer(source: grid, x: 0, y: 0, width: board.width, height: board.height, opacity: 255, operation: .copy),
+            VPhoneRenderLayer(source: grid, x: 0, y: 0, width: target.width, height: target.height, opacity: 255, operation: .copy),
             VPhoneRenderLayer(source: disc, x: 114, y: 487, width: 896, height: 896, opacity: 255, operation: .copy),
             VPhoneRenderLayer(source: disc, x: -112, y: 1368, width: 704, height: 704, opacity: 201, operation: .swapRedBlue),
             VPhoneRenderLayer(source: disc, x: 676, y: 1670, width: 320, height: 320, opacity: 228, operation: .copy),

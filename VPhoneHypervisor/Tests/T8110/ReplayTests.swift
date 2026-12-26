@@ -30,6 +30,7 @@ func testFloatLayer() throws {
 
 func testReplayMemory(_ board: VPhoneD16Board) throws {
     try testShaderMemory(board)
+    try testBootTiming(board)
     let source = try VPhoneFrameTrace.diagnostic(board)
     let data = try JSONEncoder().encode(source)
     let trace = try JSONDecoder().decode(VPhoneFrameTrace.self, from: data)
@@ -60,6 +61,38 @@ func testReplayMemory(_ board: VPhoneD16Board) throws {
     invalid = trace
     invalid.version += 1
     try rejects { _ = try VPhoneFrameMemory(invalid, board: board) }
+}
+
+private func testBootTiming(_ board: VPhoneD16Board) throws {
+    func frame(_ width: UInt32, _ height: UInt32, valid: UInt32 = 1) throws -> VPhoneFrameTrace {
+        let timing = VPhoneDCPAFK.Timing(valid: valid, width: width, height: height, fpsRaw: 60 << 16, word4: 0, word5: 0)
+        return try VPhoneFrameTrace.diagnostic(board, timing: timing)
+    }
+    try rejects { _ = try frame(1080, 2340, valid: 0) }
+    try rejects { _ = try frame(0, 2340) }
+    try rejects { _ = try frame(4096, 4096) }
+    try rejects { _ = try frame(.max, .max) }
+    let trace = try frame(1080, 2340)
+    try check(trace.target.width == 1080 && trace.target.height == 2340 && trace.target.stride == 4352)
+    try check(trace.layers[0].width == 1080 && trace.layers[0].height == 2340)
+    try check(trace.displayAddress == 0x9_0001_0000 && trace.target.address == 0x20_0000)
+    let memory = try VPhoneFrameMemory(trace, board: board)
+    try memory.configureDisplay()
+    let work = try memory.prepare()
+    let pages = work.destination.ranges
+    try check(pages.count == 622 && pages[1].upperBound == pages[0].lowerBound)
+    try check(pages.last?.count == 0x2400)
+    var pixels = Data(count: try trace.target.byteCount())
+    for i in pages.indices { pixels[i * 0x4000] = UInt8(truncatingIfNeeded: i) }
+    pixels[pixels.count - 1] = 0xAB
+    try check(try memory.publish(work, bytes: pixels) == pixels)
+
+    // Same leaf index in another directory must have no mapping.
+    var other = trace
+    other.displayAddress = 0x1_0000
+    let stale = try VPhoneFrameMemory(other, board: board)
+    try stale.configureDisplay()
+    try rejects { _ = try stale.prepare() }
 }
 
 func testShaderMemory(_ board: VPhoneD16Board) throws {
