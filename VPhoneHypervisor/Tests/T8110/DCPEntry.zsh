@@ -310,4 +310,21 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation endpointMap.pages.0) == 1311 && $(dcp_observation endpointMap.pages.1) == 8531775 ]]
     [[ $(dcp_observation endpointMap.endpoints.7) == 32 && $(dcp_observation endpointMap.endpoints.19) == 55 ]]
     print "dcp-epmap advertised two pages and received both acknowledgements"
+    for probe in dcp-services-edge dcp-services; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation endpointMap.complete) == true ]]
+        [[ $(dcp_observation requestedSystemEndpoints.4) == 8 && $(dcp_observation toAP.0.endpoint) == 1 ]]
+        (( $(dcp_observation toAP.0.data) == 0x00110008004fb000 ))
+        if [[ $probe == dcp-services-edge ]]; then
+            [[ $(dcp_observation pendingForIOP) == 4 ]]
+        else
+            [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP.1.endpoint) == 4 ]]
+            (( $(dcp_observation toAP.1.data) == 0x0010400000000000 ))
+            for i in 4 5 6 7 8; do
+                [[ $(dcp_observation receivedByIOP.$i.data) == $(dcp_observation sentByAP.$i.data) ]]
+                [[ $(dcp_observation receivedByIOP.$i.endpoint) == 0 ]]
+            done
+        fi
+        print "$probe left $(dcp_observation pendingForIOP) of the five service requests pending"
+    done
 fi

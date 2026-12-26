@@ -160,6 +160,7 @@ struct VPhoneASCFIFOTrace {
     var readingByIOP: VPhoneASCMailbox.Message? { box.readingByIOP }
     private(set) var awaitingReply = false
     private(set) var map = VPhoneRTKitEndpointMap()
+    private(set) var requestedSystemEndpoints: [UInt8]?
     private var box = VPhoneASCMailbox()
 
     init() throws { try box.write(0x44, 4, 0x10) }
@@ -219,6 +220,17 @@ struct VPhoneASCFIFOTrace {
 
     var messagesForIOP: Int { box.pendingForIOP }
     var requestIRQ: Bool { box.irqLevels[0] }
+
+    // Only start the public RTKit services that this IOP announced.
+    // Leave endpoint 10 and all application services untouched.
+    mutating func startSystemEndpoints() throws {
+        guard map.complete, requestedSystemEndpoints == nil, messagesForIOP == 0 else { return }
+        var staged = self
+        let endpoints = map.endpoints.filter { [1, 2, 3, 4, 8].contains($0) }
+        for ep in endpoints { try staged.submit(5 << 52 | UInt64(ep) << 32 | 2) }
+        staged.requestedSystemEndpoints = endpoints
+        self = staged
+    }
 
     mutating func access(_ pending: VPhoneASCIOP.Pending) -> UInt64? {
         guard log.count < 1024 else { return nil }

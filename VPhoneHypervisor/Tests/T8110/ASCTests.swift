@@ -105,6 +105,8 @@ private func testASCIOPMailbox() throws {
     try check(live.transfer(.init(offset: 0x4820, first: 0x0080_0000_0000_051F, second: 0)) != nil)
     try live.replyToMap()
     try check(live.map.endpoints == [0, 1, 2, 3, 4, 8, 10] && !live.map.complete)
+    try live.startSystemEndpoints()
+    try check(live.messagesForIOP == 1)
     try check(live.transfer(read)?.0 == 0x0080_0000_0000_0001)
     for (word, endpoint): (UInt64, UInt64) in [
         (0x0080_0000_0000_051F, 0), (0x0088_0002_0000_0000, 0),
@@ -118,8 +120,17 @@ private func testASCIOPMailbox() throws {
     }
     try check(live.transfer(.init(offset: 0x4820, first: 0x0088_0001_8000_0001, second: 0)) != nil)
     try live.replyToMap()
+    try live.startSystemEndpoints()
+    try check(live.messagesForIOP == 1)
     try check(live.transfer(read)?.0 == 0x0088_0001_0000_0000)
     try check(live.map.complete && live.map.endpoints.suffix(2).elementsEqual([32, 63]))
+    try live.startSystemEndpoints()
+    try check(live.messagesForIOP == 5)
+    for ep: UInt64 in [1, 2, 3, 4, 8] {
+        try check(live.transfer(read)?.0 == 0x0050_0000_0000_0002 | ep << 32)
+    }
+    try live.startSystemEndpoints()
+    try check(live.messagesForIOP == 0 && live.receivedByIOP == live.sentByAP)
     var box = VPhoneASCMailbox()
     try rejects { try box.writeIOP(0x4110, 4, 1) }
     try box.write(0x44, 4, 0x10)
