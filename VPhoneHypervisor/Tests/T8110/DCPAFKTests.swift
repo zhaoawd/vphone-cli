@@ -574,8 +574,61 @@ private func testAFKSwapEnd(_ queued: VPhoneASCFIFOTrace, _ initial: Data, surfa
         let reply = try testAFKReply(queued, peer, bytes, recv, next: 960, extraFields: [20, 24, 28], matchLayer: true)
         try check(reply.phase == .endReply && reply.endResult == status && reply.swapID == 37)
         try check(reply.endFields?.word4 == surface && reply.endFields?.word36 == source)
-        try check(!reply.canPost(.swapEnd))
+        try check(!reply.canPost(.swapEnd) && reply.canPost(.swapBegin) == (status == 0))
     }
+    try check(peer.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
+    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, matchLayer: true) }
+    try testAFKSecondSwap(peer, bytes)
+}
+
+private func testAFKSecondSwap(_ ready: VPhoneASCFIFOTrace, _ initial: Data) throws {
+    guard let layer = ready.afk?.layer else { throw TestFailure("Missing first layer") }
+    let rx = 16384
+    var peer = ready, bytes = initial
+    var busy = bytes
+    busy.putLE(UInt32(1280), at: 128)
+    try busy.withUnsafeMutableBytes { try check(try !peer.sendAFK(.swapBegin, in: $0)) }
+    try check(peer.afk?.previousSwap == nil && peer.afk?.swapID == 37 && peer.afk?.endResult == 0)
+    let steps: [(VPhoneDCPAFK.Operation, Int, Int, UInt64)] = [
+        (.swapBegin, 1344, 1088, 0x0085_03C0_0440_03C0),
+        (.swapLayer, 1664, 1152, 0x0085_0440_0480_0440),
+        (.swapEnd, 1792, 1216, 0x0085_0480_04C0_0480),
+    ]
+    for (index, step) in steps.enumerated() {
+        let (operation, txNext, rxNext, recv) = step
+        let input = operation == .swapLayer ? layer : nil
+        let sequence = UInt32(9 + index) << 8 | 2
+        let write = 192 + Int(bytes.u32(128)), entry = rx + 192 + Int(bytes.u32(rx + 64))
+        try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(operation, in: $0, layer: input)) }
+        try check(bytes.u32(write + 16) == sequence && bytes.u32(write + 60) == operation.rawValue)
+        try check(peer.afk?.previousSwap?.id == 37 && peer.afk?.previousSwap?.layer == layer)
+        try check(peer.afk?.endResult == nil && peer.afk?.endFields == nil)
+        if operation == .swapBegin {
+            try check(peer.afk?.swapID == nil && peer.afk?.layer == nil && peer.afk?.layerResult == nil)
+        }
+        let queued = peer
+        try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+        bytes.putLE(UInt32(txNext), at: 64)
+        bytes.putLE(UInt32(rxNext), at: rx + 128)
+        let begin = operation == .swapBegin
+        for (offset, value): (Int, UInt32) in [
+            (0, 0x2050_4F49), (4, begin ? 72 : 44), (8, 19), (16, sequence),
+            (20, operation == .swapEnd ? 1 : 0), (32, begin ? 32 : 4), (36, 0x00C0_2004), (48, 1),
+        ] { bytes.putLE(value, at: entry + offset) }
+        if begin {
+            bytes.putLE(UInt32(15), at: entry + 60)
+            bytes.putLE(UInt32(284), at: entry + 64)
+            bytes.putLE(UInt32(39), at: entry + 80)
+        }
+        let reply = try testAFKReply(queued, peer, bytes, recv, next: rxNext,
+                                     extraFields: begin ? [20, 56, 60, 64, 80] : [20, 24], matchLayer: true)
+        try check(reply.swapID == 39 && reply.previousSwap?.id == 37)
+        try check(peer.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
+        try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, matchLayer: true) }
+    }
+    try check(peer.afk?.phase == .endReply && peer.afk?.endResult == 0)
+    try check(peer.afk?.endFields?.word4 == 1 && peer.afk?.endFields?.word36 == 0)
+    try check(peer.afk?.canPost(.swapBegin) == false)
 }
 
 private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ request: Data) throws {
@@ -611,6 +664,7 @@ private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTra
         try check(peer.afk?.modeResult == sent.afk?.modeResult && peer.afk?.swapID == sent.afk?.swapID)
         try check(peer.afk?.layer == sent.afk?.layer && peer.afk?.layerResult == sent.afk?.layerResult)
         try check(peer.afk?.endResult == sent.afk?.endResult && peer.afk?.endFields == sent.afk?.endFields)
+        try check(peer.afk?.previousSwap == sent.afk?.previousSwap)
     }
     for (word, ep): (UInt64, UInt64) in [(recv, 32), (recv ^ 1, 35), (recv ^ (1 << 16), 35), (recv ^ (1 << 32), 35)] {
         var bad = sent

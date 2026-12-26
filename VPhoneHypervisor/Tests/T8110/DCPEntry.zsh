@@ -1009,7 +1009,22 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             [[ $(dcp_observation io) == 1024 && $(dcp_observation pendingIO.width) == 4 ]]
             reader=$(dcp_observation afkProgress.tx.reader)
             [[ $reader == 512 || $reader == 640 ]]
-            if [[ $(dcp_observation pendingForIOP) == 1 ]]; then [[ $reader == 512 ]]; fi
+            # An EP2 log acknowledgement may be queued after DCP consumed
+            # the EP35 SEND. Check each outstanding message at the cutoff.
+            sent=$(dcp_observation sentByAP)
+            consumed=$(dcp_observation receivedByIOP)
+            (( sent - consumed == $(dcp_observation pendingForIOP) ))
+            [[ $(dcp_observation sentByAP.115.endpoint) == 35 ]]
+            (( $(dcp_observation sentByAP.115.data) == 0x00a2000000000000 ))
+            if (( reader == 512 )); then
+                (( consumed >= 115 && sent == 116 ))
+            else
+                (( consumed >= 116 ))
+                for ((i = consumed; i < sent; i++)); do
+                    [[ $(dcp_observation sentByAP.$i.endpoint) == 2 && $(dcp_observation receivedByAP.$((i-2)).endpoint) == 2 ]]
+                    [[ $(dcp_observation sentByAP.$i.data) == $(dcp_observation receivedByAP.$((i-2)).data) ]]
+                done
+            fi
             print "$probe reached the ASC log limit with TX reader $reader and writer 640"
         else
             [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x230848024 ]]
@@ -1220,5 +1235,37 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         [[ $(dcp_observation receivedByAP.$last.endpoint) == 35 ]]
         (( $(dcp_observation receivedByAP.$last.data) == 0x0085038003c00380 ))
         print "$probe received SWAP_END status 0 for a $rect x 2340 rectangle"
+    done
+    for probe seq phase tx rx in \
+        dcp-second-begin 9 swapBegun 1344 1088 dcp-second-layer 10 layerReply 1664 1152 \
+        dcp-second-same 11 endReply 1792 1216 dcp-second-new 11 endReply 1792 1216; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation stop) == wait && $(dcp_observation afk.phase) == $phase ]]
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.sequence) == $seq && $(dcp_observation afk.swapID) == 2 ]]
+        [[ $(dcp_observation afk.previousSwap.id) == 1 && $(dcp_observation afk.previousSwap.fields.word36) == 1080 ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == $tx && $(dcp_observation afkProgress.tx.writer) == $tx ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == $rx && $(dcp_observation afkProgress.rx.writer) == $rx ]]
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        first=$(dcp_observation afk.previousSwap.layer.surface.address)
+        [[ $(dcp_observation pipe.plane.firstAddress) == $first && $(dcp_observation pipe.plane.secondAddress) == $first ]]
+        [[ $(dcp_observation pipe.plane.writes) == 35 && $(dcp_observation pipe.swapTables.writes) == 46037 ]]
+        [[ $(dcp_observation pipe.swapTables.runs) == 83 && $(dcp_observation pipe.log) == 247 ]]
+        if (( seq >= 10 )); then
+            address=$(dcp_observation afk.layer.surface.address)
+            if [[ $probe == dcp-second-same ]]; then
+                [[ $address == $first ]]
+            else
+                (( address == first + $(dcp_observation afk.previousSwap.layer.mappedBytes) ))
+            fi
+            [[ $(dcp_observation afk.layerResult) == 0 ]]
+        fi
+        if (( seq == 11 )); then
+            [[ $(dcp_observation afk.endFields.word4) == 1 && $(dcp_observation afk.endFields.word36) == 0 ]]
+            [[ $(dcp_observation afk.endResult) == 0 ]]
+            last=$(( $(dcp_observation receivedByAP) - 1 ))
+            (( $(dcp_observation receivedByAP.$last.data) == 0x0085048004c00480 ))
+        fi
+        print "$probe reached $phase on swap 2 with only the first plane programmed"
     done
 fi

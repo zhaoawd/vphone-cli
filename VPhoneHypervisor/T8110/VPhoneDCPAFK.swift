@@ -49,6 +49,18 @@ struct VPhoneDCPAFK: Encodable {
         let word4, word36: UInt32
     }
     private(set) var endFields: EndFields?
+    struct CompletedSwap: Encodable, Equatable {
+        let id: UInt32
+        let layer: VPhoneDCPBootLayer
+        let fields: EndFields
+    }
+    private(set) var previousSwap: CompletedSwap?
+
+    private var firstSwap: CompletedSwap? {
+        guard phase == .endReply, sequence == 8, previousSwap == nil, layerResult == 0, endResult == 0,
+              let swapID, let layer, let endFields else { return nil }
+        return CompletedSwap(id: swapID, layer: layer, fields: endFields)
+    }
 
     struct Progress: Encodable {
         let tx, rx: Ring.Cursors
@@ -124,10 +136,14 @@ struct VPhoneDCPAFK: Encodable {
                       data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u32(32) == 1 else { return false }
                 let fields = EndFields(word4: data.u32(4), word36: data.u32(36))
                 if phase == .endingSwap && matchLayer {
-                    // Observed on D16AP for the full and cropped layer.
-                    // Preserve both words without assigning them ABI semantics.
-                    guard let layer, fields.word4 == layer.surface.width,
-                          fields.word36 == layer.rectangleWidth else { return false }
+                    // The second D16AP reply has a distinct pair even
+                    // on resubmission of the same layer. Keep both pairs.
+                    if previousSwap != nil {
+                        guard fields == EndFields(word4: 1, word36: 0) else { return false }
+                    } else {
+                        guard let layer, fields.word4 == layer.surface.width,
+                              fields.word36 == layer.rectangleWidth else { return false }
+                    }
                 } else if fields.word4 != 0 || fields.word36 != 0 { return false }
                 switch phase {
                 case .requestingPower:
@@ -204,6 +220,7 @@ struct VPhoneDCPAFK: Encodable {
                           encoding: data.u32(68), bpp: data.u32(72), word5: data.u32(76))
             phase = .colorReply
         case .swapBegin:
+            guard previousSwap?.id != data.u32(64) else { return false }
             swapID = data.u32(64)
             phase = .swapBegun
         case .panelOn, .setMode, .swapLayer, .swapEnd: return false
@@ -220,8 +237,9 @@ struct VPhoneDCPAFK: Encodable {
         case (.timingReply, .color): sequence == 3 && hpd?.colorCount == 1
         case (.colorReply, .setMode): sequence == 4 && timing?.valid == 1 && color?.valid == 1
         case (.modeReply, .swapBegin): sequence == 5 && modeResult == 0
-        case (.swapBegun, .swapLayer): sequence == 6 && swapID != nil && color?.bpp == 32
-        case (.layerReply, .swapEnd): sequence == 7 && layerResult == 0
+        case (.endReply, .swapBegin): firstSwap != nil
+        case (.swapBegun, .swapLayer): sequence == (previousSwap == nil ? 6 : 9) && swapID != nil && color?.bpp == 32
+        case (.layerReply, .swapEnd): sequence == (previousSwap == nil ? 7 : 10) && layerResult == 0
         default: false
         }
     }
@@ -278,6 +296,16 @@ struct VPhoneDCPAFK: Encodable {
         entry.putLE(UInt32(length), at: 64)
         entry.replaceSubrange(76 ..< entry.count, with: payload)
         guard let next = tx.publish(entry, at: writeCursor, in: rings) else { return false }
+        // Archive only after publication. A busy ring must leave the
+        // successfully acknowledged layer and all its results intact.
+        if let firstSwap {
+            previousSwap = firstSwap
+            swapID = nil
+            layer = nil
+            layerResult = nil
+            endResult = nil
+            endFields = nil
+        }
         writeCursor = next
         if let input { layer = input }
         sequence += 1

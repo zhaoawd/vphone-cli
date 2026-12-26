@@ -310,7 +310,7 @@ struct VPhoneASCFIFOTrace {
     private mutating func submit(_ data: UInt64, endpoint: UInt8 = 0) throws {
         // Posting a layer passes 128 AP messages including the syslog
         // acknowledgements. The hardware FIFO depth stays at 16.
-        let limit = afk?.swapID == nil ? 128 : 256
+        let limit = afk?.swapID == nil && afk?.previousSwap == nil ? 128 : 256
         guard sentByAP.count < limit else { throw VPhoneT8110Error("AP mailbox trace limit reached") }
         guard try box.read(0x8110, 4) & (1 << 16) == 0 else {
             throw VPhoneT8110Error("No room for an AP mailbox message")

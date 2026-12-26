@@ -347,7 +347,7 @@ enum VPhoneFirmwareEntry {
                 if operation == .setMode, let input = peerMode?.modeSet, display?.pipe?.beginModeSet(input) != true {
                     throw VPhoneT8110Error("SET_MODE without initialized pipe")
                 }
-                if operation == .swapEnd, let input = peerMode?.swapPerformance,
+                if operation == .swapEnd, afk.previousSwap == nil, let input = peerMode?.swapPerformance,
                    display?.performance?.beginSwap(input) != true {
                     throw VPhoneT8110Error("SWAP_END without prior PTD notification")
                 }

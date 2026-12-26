@@ -47,6 +47,8 @@ enum VPhoneASCEntry {
         case swapFirst = "swap-first", swapWrites = "swap-writes"
         case swapReturn = "swap-return", swapPending = "swap-pending"
         case swapStatus = "swap-status", swapCrop = "swap-crop"
+        case secondBegin = "second-begin", secondLayer = "second-layer"
+        case secondSame = "second-same", secondNew = "second-new"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -71,7 +73,7 @@ enum VPhoneASCEntry {
                                   .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin, .swapLayer, .swapEnd,
                                   .swapSelect, .swapNotify, .plane, .planeLow, .planeHigh, .planePitch,
                                   .swapTables, .swapLTM, .swapFirst, .swapWrites, .swapReturn, .swapPending,
-                                  .swapStatus, .swapCrop]
+                                  .swapStatus, .swapCrop, .secondBegin, .secondLayer, .secondSame, .secondNew]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -104,7 +106,10 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
-        var matchesLayer: Bool { self == .swapStatus || self == .swapCrop }
+        var secondSwap: Bool {
+            self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew
+        }
+        var matchesLayer: Bool { self == .swapStatus || self == .swapCrop || secondSwap }
         var returnStep: VPhoneDCPPerformance.Swap? {
             switch self {
             case .swapReturn: .select
@@ -265,6 +270,14 @@ enum VPhoneASCEntry {
         var postsLayer: Bool { self == .swapLayer || self == .swapEnd || swapPerformance != nil }
         func afkCommand(_ sequence: UInt16) -> VPhoneDCPAFK.Operation? {
             if sequence == 0 { return afkOperation }
+            if secondSwap, sequence >= 8 {
+                switch sequence {
+                case 8: return .swapBegin
+                case 9 where self != .secondBegin: return .swapLayer
+                case 10 where self == .secondSame || self == .secondNew: return .swapEnd
+                default: return nil
+                }
+            }
             let commands: [VPhoneDCPAFK.Operation] = [.hpd, .timing, .color, .setMode, .swapBegin, .swapLayer, .swapEnd]
             let limit = switch self {
             case .panelHPD: 1
@@ -422,10 +435,10 @@ enum VPhoneASCEntry {
             UnsafeMutableRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPAFK.bufferSize)
         } : nil
         let page = VPhoneDeviceRAM.pageSize
-        var framebuffer: VPhoneDeviceRAM?
+        var framebuffers = [VPhoneDeviceRAM]()
         var mappedPages = 0
         defer {
-            if let framebuffer { hv_vm_unmap(framebuffer.base, framebuffer.size) }
+            for framebuffer in framebuffers { hv_vm_unmap(framebuffer.base, framebuffer.size) }
             if let bootFrame {
                 for index in 0 ..< mappedPages {
                     hv_vm_unmap(bootFrame.layer.surface.address + UInt64(index * page), page)
@@ -433,7 +446,7 @@ enum VPhoneASCEntry {
             }
         }
         func prepareLayer(_ afk: VPhoneDCPAFK) throws -> VPhoneDCPBootLayer {
-            guard mode.postsLayer, framebuffer == nil, mappedPages == 0, let board, let service, service.afkBase != nil,
+            guard mode.postsLayer, mappedPages == 0, let board, let service, service.afkBase != nil,
                   afk.canPost(.swapLayer), let timing = afk.timing else {
                 throw VPhoneT8110Error("Missing active DCP swap or layer storage")
             }
@@ -458,7 +471,16 @@ enum VPhoneASCEntry {
                 }
                 return layer
             }
-            let layer = try VPhoneDCPBootLayer(address: base + UInt64(size), width: timing.width, height: timing.height,
+            var address = base + UInt64(size)
+            if let previous = afk.previousSwap {
+                guard mode.secondSwap, framebuffers.count == 1, let first = framebuffers.first,
+                      previous.layer.surface.address == first.base, previous.layer.mappedBytes == first.size else {
+                    throw VPhoneT8110Error("Missing first DCP boot layer mapping")
+                }
+                if mode == .secondSame { return previous.layer }
+                address = first.base + UInt64(first.size)
+            } else if !framebuffers.isEmpty { throw VPhoneT8110Error("Unexpected DCP layer reuse") }
+            let layer = try VPhoneDCPBootLayer(address: address, width: timing.width, height: timing.height,
                                                dcp: board.dartMappers["mapper-dcp"], display: board.dartMappers["mapper-disp0"],
                                                placement: mode.placement ?? .standard)
             let ram = try VPhoneDeviceRAM(base: layer.surface.address, size: layer.mappedBytes)
@@ -466,7 +488,7 @@ enum VPhoneASCEntry {
                 try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,
                                        UInt64(HV_MEMORY_READ)), "read-only DCP boot layer")
             }
-            framebuffer = ram
+            framebuffers.append(ram)
             return layer
         }
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
