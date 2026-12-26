@@ -955,4 +955,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             print "$probe stopped with the power request pending"
         fi
     done
+    result=$("$lab" dcp-panel-hpd "$inputs")
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation stop) == wait && $(dcp_observation dsi.panel.displayOn) == true ]]
+    [[ $(dcp_observation afk.phase) == queried && $(dcp_observation afk.powerResult) == 0 ]]
+    [[ $(dcp_observation afk.sequence) == 2 && $(dcp_observation afk.writeCursor) == 256 ]]
+    [[ $(dcp_observation afkProgress.tx.reader) == 256 && $(dcp_observation afkProgress.tx.writer) == 256 ]]
+    [[ $(dcp_observation afkProgress.rx.reader) == 384 && $(dcp_observation afkProgress.rx.writer) == 384 ]]
+    [[ $(dcp_observation afk.readCursor) == 384 && $(dcp_observation receivedByAP.109.endpoint) == 35 ]]
+    (( $(dcp_observation receivedByAP.109.data) == 0x0085010001800100 ))
+    [[ $(dcp_observation afk.hpd.result) == 0 && $(dcp_observation afk.hpd.connected) == true ]]
+    [[ $(dcp_observation afk.hpd.timingCount) == 1 && $(dcp_observation afk.hpd.colorCount) == 1 ]]
+    [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+    print "dcp-panel-hpd received power status 0 and GET_HPD with one timing and one color mode"
 fi

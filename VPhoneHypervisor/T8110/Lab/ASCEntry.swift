@@ -36,6 +36,7 @@ enum VPhoneASCEntry {
         case nextGP13Zero = "gp13-next-zero", nextGP13One = "gp13-next-one"
         case panelData = "panel-data", panelEmpty = "panel-empty", panelShort = "panel-short"
         case panelSecond = "panel-second", panelZeros = "panel-zeros"
+        case panelHPD = "panel-hpd"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -54,7 +55,7 @@ enum VPhoneASCEntry {
                                   .m3Setup, .m3Zero, .m3Eight, .m3PMGR, .m3PTD, .gp13Zero, .gp13One, .gp13PMGR,
                                   .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts,
                                   .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One,
-                                  .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros]
+                                  .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -90,7 +91,7 @@ enum VPhoneASCEntry {
             case .panelEmpty: .empty
             case .panelShort: .short
             case .panelSecond: .second
-            case .panelZeros: .zeros
+            case .panelZeros, .panelHPD: .zeros
             default: nil
             }
         }

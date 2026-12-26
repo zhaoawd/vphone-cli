@@ -410,7 +410,7 @@ struct VPhoneASCFIFOTrace {
     }
 
     mutating func sendAFK(_ op: VPhoneDCPAFK.Operation, in rings: UnsafeMutableRawBufferPointer) throws -> Bool {
-        guard afk?.phase == .announced, messagesForIOP == 0, !box.irqLevels[2] else { return false }
+        guard afk?.canPost(op) == true, messagesForIOP == 0, !box.irqLevels[2] else { return false }
         var staged = self
         try staged.submit(0xA2 << 48, endpoint: VPhoneDCPAFK.endpoint)
         guard staged.afk?.post(op, in: rings) == true else { return false }

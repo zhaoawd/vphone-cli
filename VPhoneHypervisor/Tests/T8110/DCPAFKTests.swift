@@ -266,6 +266,62 @@ private func testAFKPowerError(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFI
     ] { bytes.putLE(value, at: entry + index) }
     let reply = try testAFKReply(queued, sent, bytes, recv, next: 256, extraFields: [20, 24])
     try check(reply.phase == .powerReply && reply.powerResult == 0xE000_02BC && reply.hpd == nil)
+    var refused = sent
+    try check(refused.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
+    try bytes.withUnsafeMutableBytes { try refused.receiveAFK($0) }
+    let failed = bytes
+    try bytes.withUnsafeMutableBytes { try check(try !refused.sendAFK(.hpd, in: $0)) }
+    try check(bytes == failed && refused.messagesForIOP == 0)
+
+    bytes.putLE(UInt32(192), at: rx + 64)
+    bytes.putLE(UInt32(0), at: entry + 56)
+    var ready = sent
+    try check(ready.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
+    try bytes.withUnsafeMutableBytes { try ready.receiveAFK($0) }
+    try check(ready.afk?.phase == .powerReply && ready.afk?.powerResult == 0)
+    try testAFKPoweredHPD(ready, bytes)
+}
+
+private func testAFKPoweredHPD(_ ready: VPhoneASCFIFOTrace, _ initial: Data) throws {
+    let rx = 16384, entry = rx + 192 + 256, tx = 192 + 128
+    var peer = ready, bytes = initial
+    try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.panelOn, in: $0)) }
+    try check(bytes == initial && peer.messagesForIOP == 0)
+    for index in [64, 128, rx + 64, rx + 128] {
+        var bad = initial
+        bad.putLE(UInt32(0), at: index)
+        let before = bad
+        try bad.withUnsafeMutableBytes { try check(try !peer.sendAFK(.hpd, in: $0)) }
+        try check(bad == before && peer.messagesForIOP == 0)
+    }
+    try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(.hpd, in: $0)) }
+    var expected = initial
+    expected.putLE(UInt32(256), at: 128)
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 60), (8, 19), (16, 0x202), (32, 20), (36, 0x00C0_1004),
+        (48, 1), (52, 284), (60, 3), (64, 16),
+    ] { expected.putLE(value, at: tx + index) }
+    try check(bytes == expected && peer.afk?.phase == .querying && peer.afk?.powerResult == 0)
+    let queued = peer
+    try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+    try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.hpd, in: $0)) }
+    try check(bytes == expected && peer.messagesForIOP == 0)
+    bytes.putLE(UInt32(256), at: 64)
+    bytes.putLE(UInt32(384), at: rx + 128)
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 64), (8, 19), (16, 0x202), (32, 24), (36, 0x00C0_2004),
+        (48, 1), (60, 3), (64, 20), (68, 1), (72, 1), (76, 1),
+    ] { bytes.putLE(value, at: entry + index) }
+    let recv: UInt64 = 0x0085_0100_0180_0100
+    var stale = peer, replay = bytes
+    replay[entry + 17] = 1
+    let before = replay
+    try check(stale.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
+    try replay.withUnsafeMutableBytes { try stale.receiveAFK($0) }
+    try check(try stale.pendingMessages().count == 1 && replay == before && stale.afk?.hpd == nil)
+    let reply = try testAFKReply(queued, peer, bytes, recv, next: 384, extraFields: [56, 60, 64, 68])
+    try check(reply.phase == .queried && reply.powerResult == 0 && reply.hpd?.connected == true)
+    try check(reply.hpd?.timingCount == 1 && reply.hpd?.colorCount == 1)
 }
 
 private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ request: Data) throws {
@@ -286,7 +342,8 @@ private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFO
 
 private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ initial: Data,
                           _ recv: UInt64, next: Int, extraFields: [Int]) throws -> VPhoneDCPAFK {
-    let rx = 16384, entry = rx + 192 + 192
+    guard let cursor = sent.afk?.readCursor else { throw TestFailure("No AFK receive cursor") }
+    let rx = 16384, entry = rx + 192 + cursor
     var bytes = initial
     func receive(_ peer: inout VPhoneASCFIFOTrace, _ data: inout Data, _ word: UInt64, _ endpoint: UInt64 = 35) throws {
         try check(peer.transfer(.init(offset: 0x4820, first: word, second: endpoint)) != nil)
@@ -294,7 +351,7 @@ private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTra
     }
     func pending(_ peer: VPhoneASCFIFOTrace) throws {
         try check(try peer.pendingMessages().count == 1 && peer.afk?.phase == sent.afk?.phase)
-        try check(peer.afk?.powerResult == nil && peer.afk?.hpd == nil && peer.afk?.readCursor == 192)
+        try check(peer.afk?.powerResult == sent.afk?.powerResult && peer.afk?.hpd == nil && peer.afk?.readCursor == cursor)
     }
     for (word, ep): (UInt64, UInt64) in [(recv, 32), (recv ^ 1, 35), (recv ^ (1 << 16), 35), (recv ^ (1 << 32), 35)] {
         var bad = sent

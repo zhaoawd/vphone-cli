@@ -330,9 +330,10 @@ enum VPhoneFirmwareEntry {
                     continue
                 }
             }
+            let followUp = peerMode == .panelHPD && fifo?.afk?.powerResult == 0
             if translated, let operation = peerMode?.afkOperation, let rings, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
-               io?.canReceive(on: .nonempty) == true, try fifo?.sendAFK(operation, in: rings) == true {
+               io?.canReceive(on: .nonempty) == true, try fifo?.sendAFK(followUp ? .hpd : operation, in: rings) == true {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for boot display command")
                 continue
             }

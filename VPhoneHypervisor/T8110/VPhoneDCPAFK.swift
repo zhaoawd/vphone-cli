@@ -23,6 +23,8 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var rx: Ring?
     private(set) var service: Service?
     private(set) var readCursor: Int?
+    private(set) var writeCursor = 0
+    private(set) var sequence: UInt16 = 0
     private(set) var hpd: HPD?
     private(set) var powerResult: UInt32?
 
@@ -88,7 +90,7 @@ struct VPhoneDCPAFK: Encodable {
             service = announcement
             phase = .announced
         } else {
-            guard let tx, tx.empty(in: bytes, cursor: 128), packet.channel == service?.channel else { return false }
+            guard let tx, tx.empty(in: bytes, cursor: writeCursor), packet.channel == service?.channel else { return false }
             if phase == .requestingPower {
                 // The status-only reply has no command echo. Correlate it
                 // with the sole request and the consumed TX entry.
@@ -98,7 +100,7 @@ struct VPhoneDCPAFK: Encodable {
                 powerResult = data.u32(40)
                 phase = .powerReply
             } else {
-                guard let reply = HPD(packet) else { return false }
+                guard let reply = HPD(packet, sequence: sequence) else { return false }
                 hpd = reply
                 phase = .queried
             }
@@ -113,10 +115,10 @@ struct VPhoneDCPAFK: Encodable {
         let connected: Bool
         let timingCount, colorCount: UInt32
 
-        init?(_ packet: Ring.Packet) {
+        init?(_ packet: Ring.Packet, sequence: UInt16) {
             let data = packet.body
             guard packet.type == 0, data.startIndex == 0, data.count == 64,
-                  data[0] == 2, data.u16(1) == 1, data.u32(16) == 24, data.u32(20) == 0x00C0_2004,
+                  data[0] == 2, data.u16(1) == sequence, data.u32(16) == 24, data.u32(20) == 0x00C0_2004,
                   data.u16(32) == 1, data.u32(36) == 0, data.u32(40) == 0,
                   data.u32(44) == 3, data.u32(48) == 20, data[52] <= 1 else { return nil }
             result = data.u32(40)
@@ -126,20 +128,25 @@ struct VPhoneDCPAFK: Encodable {
         }
     }
 
-    // One inline command for display 0. Both the TX and RX queues
-    // must be idle. The sender runs while the isolated vCPU is stopped.
+    func canPost(_ op: Operation) -> Bool {
+        if phase == .announced { return sequence == 0 }
+        return phase == .powerReply && sequence == 1 && powerResult == 0 && op == .hpd
+    }
+
+    // At most one outstanding command for display 0. Only a successful
+    // power reply allows a second command. Both rings must be idle.
     mutating func post(_ op: Operation, in rings: UnsafeMutableRawBufferPointer) -> Bool {
         let bytes = UnsafeRawBufferPointer(rings)
-        guard opening == .iBoot, phase == .announced, let service, let tx, let rx,
+        guard opening == .iBoot, canPost(op), let service, let tx, let rx,
               tx.blockSize == 64, rx.blockSize == 64, let readCursor,
-              tx.empty(in: bytes), rx.empty(in: bytes, cursor: readCursor) else { return false }
+              rx.empty(in: bytes, cursor: readCursor) else { return false }
         let length = op == .panelOn ? 17 : 16
         var entry = Data(count: 60 + length)
         entry.putLE(UInt32(0x2050_4F49), at: 0)
         entry.putLE(UInt32(entry.count - 16), at: 4)
         entry.putLE(service.channel, at: 8)
         entry[16] = 2
-        entry.putLE(UInt16(1), at: 17)
+        entry.putLE(sequence + 1, at: 17)
         entry.putLE(UInt32(4 + length), at: 32)
         entry[36] = 4
         entry[37] = 0x10
@@ -150,7 +157,9 @@ struct VPhoneDCPAFK: Encodable {
         entry.putLE(op.rawValue, at: 60)
         entry.putLE(UInt32(length), at: 64)
         if op == .panelOn { entry[76] = 1 }
-        guard tx.publishFirst(entry, in: rings) else { return false }
+        guard let next = tx.publish(entry, at: writeCursor, in: rings) else { return false }
+        writeCursor = next
+        sequence += 1
         phase = op == .panelOn ? .requestingPower : .querying
         return true
     }
@@ -231,12 +240,13 @@ struct VPhoneDCPAFK: Encodable {
             return pair.reader == cursor && pair.writer == cursor
         }
 
-        fileprivate func publishFirst(_ entry: Data, in bytes: UnsafeMutableRawBufferPointer) -> Bool {
+        fileprivate func publish(_ entry: Data, at cursor: Int, in bytes: UnsafeMutableRawBufferPointer) -> Int? {
             let stride = (entry.count + blockSize - 1) / blockSize * blockSize
-            guard stride < capacity, empty(in: UnsafeRawBufferPointer(bytes)) else { return false }
-            entry.copyBytes(to: UnsafeMutableRawBufferPointer(rebasing: bytes[dataOffset ..< dataOffset + entry.count]))
-            bytes.storeBytes(of: UInt32(stride).littleEndian, toByteOffset: offset + 2 * blockSize, as: UInt32.self)
-            return true
+            guard empty(in: UnsafeRawBufferPointer(bytes), cursor: cursor), stride < capacity - cursor else { return nil }
+            let start = dataOffset + cursor, next = cursor + stride
+            entry.copyBytes(to: UnsafeMutableRawBufferPointer(rebasing: bytes[start ..< start + entry.count]))
+            bytes.storeBytes(of: UInt32(next).littleEndian, toByteOffset: offset + 2 * blockSize, as: UInt32.self)
+            return next
         }
 
         struct Packet {
@@ -245,7 +255,7 @@ struct VPhoneDCPAFK: Encodable {
             let next: Int
         }
 
-        // The first service record is contiguous. A wrapped record
+        // The observed records are contiguous. A wrapped record
         // stays pending until this transport supports its framing.
         func peek(_ bytes: UnsafeRawBufferPointer, cursor: Int) -> Packet? {
             guard let pair = cursors(in: bytes), pair.reader == cursor, pair.reader < pair.writer else { return nil }
