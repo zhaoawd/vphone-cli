@@ -303,10 +303,10 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC initialization")
                 continue
             }
-            if translated, peerMode == .afkHPD, let rings, tuning?.contextPointer != nil,
+            if translated, let operation = peerMode?.afkOperation, let rings, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
-               io?.canReceive(on: .nonempty) == true, try fifo?.requestHPD(rings) == true {
-                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for GET_HPD")
+               io?.canReceive(on: .nonempty) == true, try fifo?.sendAFK(operation, in: rings) == true {
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for boot display command")
                 continue
             }
             let smcWindow = smc?.window

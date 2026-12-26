@@ -10,7 +10,11 @@ struct VPhoneDCPAFK: Encodable {
         case iBoot = 0x0080_0000_0000_0008
     }
     let opening: Opening
-    enum Phase: String, Encodable { case awaitingInit, awaitingBuffer, offered, starting, started, announced, querying, queried }
+    enum Phase: String, Encodable {
+        case awaitingInit, awaitingBuffer, offered, starting, started, announced
+        case requestingPower, querying, queried
+    }
+    enum Operation: UInt32 { case panelOn = 2, hpd = 3 }
     enum Action { case received, send(UInt64) }
 
     private(set) var phase = Phase.awaitingInit
@@ -50,7 +54,7 @@ struct VPhoneDCPAFK: Encodable {
             guard tx != nil, rx != nil else { return .received }
             phase = .starting
             return .send(0xA3 << 48)
-        case .starting, .started, .announced, .querying, .queried:
+        case .starting, .started, .announced, .requestingPower, .querying, .queried:
             return nil
         }
     }
@@ -99,30 +103,32 @@ struct VPhoneDCPAFK: Encodable {
         }
     }
 
-    // One inline GET_HPD for display 0. Both the TX and RX queues
+    // One inline command for display 0. Both the TX and RX queues
     // must be idle. The sender runs while the isolated vCPU is stopped.
-    mutating func postHPD(_ rings: UnsafeMutableRawBufferPointer) -> Bool {
+    mutating func post(_ op: Operation, in rings: UnsafeMutableRawBufferPointer) -> Bool {
         let bytes = UnsafeRawBufferPointer(rings)
         guard opening == .iBoot, phase == .announced, let service, let tx, let rx,
               tx.blockSize == 64, rx.blockSize == 64, let readCursor,
               tx.empty(in: bytes), rx.empty(in: bytes, cursor: readCursor) else { return false }
-        var entry = Data(count: 76)
+        let length = op == .panelOn ? 17 : 16
+        var entry = Data(count: 60 + length)
         entry.putLE(UInt32(0x2050_4F49), at: 0)
         entry.putLE(UInt32(entry.count - 16), at: 4)
         entry.putLE(service.channel, at: 8)
         entry[16] = 2
         entry.putLE(UInt16(1), at: 17)
-        entry.putLE(UInt32(20), at: 32)
+        entry.putLE(UInt32(4 + length), at: 32)
         entry[36] = 4
         entry[37] = 0x10
         entry.putLE(UInt16(0xC0), at: 38)
         entry.putLE(UInt16(1), at: 48)
-        entry.putLE(UInt32(0x11C), at: 52)
+        if op == .hpd { entry.putLE(UInt32(0x11C), at: 52) }
         // Four bytes of return status precede the inline command.
-        entry.putLE(UInt32(3), at: 60)
-        entry.putLE(UInt32(16), at: 64)
+        entry.putLE(op.rawValue, at: 60)
+        entry.putLE(UInt32(length), at: 64)
+        if op == .panelOn { entry[76] = 1 }
         guard tx.publishFirst(entry, in: rings) else { return false }
-        phase = .querying
+        phase = op == .panelOn ? .requestingPower : .querying
         return true
     }
 

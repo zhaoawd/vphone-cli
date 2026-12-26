@@ -537,4 +537,12 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation receivedByIOP.44.endpoint) == 35 && $(dcp_observation receivedByAP.43.endpoint) == 35 ]]
     (( $(dcp_observation receivedByIOP.44.data) == 0x00a2000000000000 && $(dcp_observation receivedByAP.43.data) == 0x008500c0014000c0 ))
     print "dcp-afk-hpd received a GET_HPD reply for display 0 with no attached panel"
+    result=$("$lab" dcp-afk-panel "$inputs")
+    [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x23b710038 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation afk.readCursor) == 192 ]]
+    [[ $(dcp_observation syslog.records.16.message) == setPowerRequest && $(dcp_observation pendingForIOP) == 0 ]]
+    [[ $(dcp_observation toAP) == 0 && $(dcp_observation receivedByIOP.44.endpoint) == 35 ]]
+    (( $(dcp_observation receivedByIOP.44.data) == 0x00a2000000000000 ))
+    print "dcp-afk-panel observed PIbootInterface setPowerRequest before the PMGR read"
 fi

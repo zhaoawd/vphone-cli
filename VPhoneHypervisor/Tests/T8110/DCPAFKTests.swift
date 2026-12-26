@@ -170,7 +170,8 @@ private func testAFKDiscovery(_ starting: VPhoneASCFIFOTrace, _ shared: Data) th
     var expected = initial
     expected.putLE(UInt32(256), at: ring + 128)
     try check(buffer == expected && ready.messagesForIOP == 0)
-    try buffer.withUnsafeMutableBytes { try check(try !ready.requestHPD($0)) }
+    try buffer.withUnsafeMutableBytes { try check(try !ready.sendAFK(.hpd, in: $0)) }
+    try buffer.withUnsafeMutableBytes { try check(try !ready.sendAFK(.panelOn, in: $0)) }
     try check(buffer == expected && ready.messagesForIOP == 0)
     try post(receive, to: &ready, in: &buffer)
     try check(try ready.pendingMessages().count == 1 && buffer == expected)
@@ -189,7 +190,7 @@ private func testAFKHPD(_ boot: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMe
         if peer.messagesForIOP > 0 { try check(peer.transfer(read) != nil) }
     }
     try check(peer.afk?.phase == .starting)
-    try bytes.withUnsafeMutableBytes { try check(try !peer.requestHPD($0)) }
+    try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.hpd, in: $0)) }
     bytes.putLE(UInt32(192), at: rx + 128)
     let at = rx + 192
     for (index, value): (Int, UInt32) in [
@@ -205,7 +206,8 @@ private func testAFKHPD(_ boot: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMe
         var bad = bytes
         bad.putLE(UInt32(256), at: index)
         let before = bad
-        try bad.withUnsafeMutableBytes { try check(try !peer.requestHPD($0)) }
+        try bad.withUnsafeMutableBytes { try check(try !peer.sendAFK(.hpd, in: $0)) }
+        try bad.withUnsafeMutableBytes { try check(try !peer.sendAFK(.panelOn, in: $0)) }
         try check(peer.messagesForIOP == 0 && before == bad && peer.afk?.phase == .announced)
     }
     var expected = bytes
@@ -215,11 +217,26 @@ private func testAFKHPD(_ boot: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMe
         (0, 0x2050_4F49), (4, 60), (8, 19), (16, 0x102), (32, 20), (36, 0x00C0_1004),
         (48, 1), (52, 284), (60, 3), (64, 16),
     ] { expected.putLE(value, at: tx + index) }
-    try bytes.withUnsafeMutableBytes { try check(try peer.requestHPD($0)) }
+    var panel = peer
+    var powered = bytes
+    try powered.withUnsafeMutableBytes { try check(try panel.sendAFK(.panelOn, in: $0)) }
+    var setPower = expected
+    setPower.putLE(UInt32(61), at: tx + 4)
+    setPower.putLE(UInt32(21), at: tx + 32)
+    setPower.putLE(UInt32(0), at: tx + 52)
+    setPower.putLE(UInt32(2), at: tx + 60)
+    setPower.putLE(UInt32(17), at: tx + 64)
+    setPower[tx + 76] = 1
+    try check(powered == setPower && panel.afk?.phase == .requestingPower)
+    try check(panel.transfer(read)?.0 == 0x00A2_0000_0000_0000 && panel.receivedByIOP.last?.endpoint == 35)
+    try powered.withUnsafeMutableBytes { try check(try !panel.sendAFK(.panelOn, in: $0)) }
+    try powered.withUnsafeMutableBytes { try check(try !panel.sendAFK(.hpd, in: $0)) }
+    try check(powered == setPower && panel.messagesForIOP == 0)
+    try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(.hpd, in: $0)) }
     try check(bytes == expected && peer.afk?.phase == .querying && peer.messagesForIOP == 1)
     let queued = peer
     try check(peer.transfer(read)?.0 == 0x00A2_0000_0000_0000 && peer.receivedByIOP.last?.endpoint == 35)
-    try bytes.withUnsafeMutableBytes { try check(try !peer.requestHPD($0)) }
+    try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.hpd, in: $0)) }
     try check(bytes == expected && peer.messagesForIOP == 0)
     try testAFKHPDReply(queued, peer, bytes)
 }

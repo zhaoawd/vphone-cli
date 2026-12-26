@@ -17,6 +17,7 @@ enum VPhoneASCEntry {
         case bootWake = "boot-wake", systemWake = "system-wake", iomfbWake = "iomfb-wake"
         case smcInit = "smc-init", afkBuffer = "afk-buffer", afkStart = "afk-start"
         case afkDiscover = "afk-discover", afkIBoot = "afk-iboot", afkHPD = "afk-hpd"
+        case afkPanel = "afk-panel"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -27,7 +28,7 @@ enum VPhoneASCEntry {
                                   .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs,
                                   .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO,
                                   .bootWake, .systemWake, .iomfbWake, .smcInit,
-                                  .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD]
+                                  .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -60,7 +61,14 @@ enum VPhoneASCEntry {
         var afkOpening: VPhoneDCPAFK.Opening? {
             switch self {
             case .afkBuffer, .afkStart, .afkDiscover: .reference
-            case .afkIBoot, .afkHPD: .iBoot
+            case .afkIBoot, .afkHPD, .afkPanel: .iBoot
+            default: nil
+            }
+        }
+        var afkOperation: VPhoneDCPAFK.Operation? {
+            switch self {
+            case .afkHPD: .hpd
+            case .afkPanel: .panelOn
             default: nil
             }
         }
