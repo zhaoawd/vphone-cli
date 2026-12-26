@@ -22,6 +22,7 @@ for mode in frames frames-metal; do
     (( $(sequence_field guest.graphicsCompletion.1.stamp) == 256 * (frames + 3) ))
     if [[ $mode == frames-metal ]]; then
         (( $(sequence_field surfaceChecks) == frames ))
+        (( $(sequence_field distinctSurfaces) > 0 && $(sequence_field distinctSurfaces) < frames ))
         (( $(sequence_field pipelineHits) == frames - 1 ))
         (( $(sequence_field textureUploads) == 4 ))
         (( $(sequence_field textureHits) == 5 * frames - 4 ))

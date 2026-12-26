@@ -25,9 +25,8 @@
 
 @end
 
-static IOSurfaceRef create_surface(NSUInteger width, NSUInteger height) CF_RETURNS_RETAINED;
-static IOSurfaceRef create_surface(NSUInteger width, NSUInteger height) {
-    NSUInteger pitch = (width * 4U + 63U) & ~63ULL;
+static IOSurfaceRef create_surface(NSUInteger width, NSUInteger height, NSUInteger pitch) CF_RETURNS_RETAINED;
+static IOSurfaceRef create_surface(NSUInteger width, NSUInteger height, NSUInteger pitch) {
     NSDictionary *properties = @{
         (id)kIOSurfaceWidth: @(width),
         (id)kIOSurfaceHeight: @(height),
@@ -56,6 +55,9 @@ static IOSurfaceRef create_surface(NSUInteger width, NSUInteger height) {
 }
 
 - (IOSurfaceRef)copyAvailableSurfaceWithWidth:(NSUInteger)width height:(NSUInteger)height CF_RETURNS_RETAINED {
+    if (!width || !height || width > (NSUIntegerMax - 63U) / 4U) return NULL;
+    NSUInteger pitch = (width * 4U + 63U) & ~63ULL;
+    if (height > NSUIntegerMax / pitch) return NULL;
     if (_width != width || _height != height) {
         [self releasePool];
         _width = width;
@@ -64,13 +66,13 @@ static IOSurfaceRef create_surface(NSUInteger width, NSUInteger height) {
     /* The pool holds one reference. A pending command or capture consumer
      * keeps another. External IOSurface consumers can retain a use count. */
     for (unsigned i = 0; i < 3; i++) {
-        if (!_pool[i]) _pool[i] = create_surface(width, height);
+        if (!_pool[i]) _pool[i] = create_surface(width, height, pitch);
         IOSurfaceRef surface = _pool[i];
         if (surface && CFGetRetainCount(surface) == 1 && !IOSurfaceIsInUse(surface)) {
             return (IOSurfaceRef)CFRetain(surface);
         }
     }
-    return create_surface(width, height);
+    return create_surface(width, height, pitch);
 }
 
 /* Numerical clamping for the diagnostic SDR display. This path does not

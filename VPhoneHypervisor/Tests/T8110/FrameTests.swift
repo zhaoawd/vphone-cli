@@ -81,6 +81,10 @@ func testFrames() throws {
         throw TestFailure("A Metal device is required for the frame tests")
     }
     let output = VPhoneMetalOutput()
+    try check(output.copyAvailableSurface(width: 0, height: 1) == nil)
+    try check(output.copyAvailableSurface(width: 4, height: 0) == nil)
+    try check(output.copyAvailableSurface(width: .max, height: 1) == nil)
+    try check(output.copyAvailableSurface(width: 1, height: .max) == nil)
     var frames: [IOSurface] = []
     for index in 0 ..< 6 {
         let width = index == 5 ? 81 : 79

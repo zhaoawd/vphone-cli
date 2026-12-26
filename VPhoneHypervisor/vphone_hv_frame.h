@@ -17,6 +17,11 @@ NS_ASSUME_NONNULL_BEGIN
 /* Serialize enqueue/present with the producer. Pass the same queue that
  * renders the source, or a texture whose render has already completed. */
 @interface VPhoneMetalOutput : NSObject
+/* The producer must retain this BGRA surface until rendering completes.
+ * A consumer retaining it prevents reuse by the pool. */
+- (nullable IOSurfaceRef)copyAvailableSurfaceWithWidth:(NSUInteger)width
+                                               height:(NSUInteger)height CF_RETURNS_RETAINED
+    NS_SWIFT_NAME(copyAvailableSurface(width:height:));
 - (nullable VPhoneFrameExport *)enqueueTexture:(id<MTLTexture>)source
                                         queue:(id<MTLCommandQueue>)queue NS_SWIFT_NAME(enqueue(_:on:));
 - (BOOL)presentTexture:(id<MTLTexture>)source

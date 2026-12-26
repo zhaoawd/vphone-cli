@@ -66,7 +66,9 @@ extension T8110Lab {
         }
         func export(_ shape: VPhoneFrameSurface, _ display: Data) throws {
             guard let result else { throw VPhoneT8110Error("Scanout before render completion") }
+            let renderedID = result.frame.surfaceID
             let surface = try renderer.export(result.frame, scanout: shape, address: trace.displayAddress, bytes: display)
+            guard renderedID == IOSurfaceGetID(surface) else { throw VPhoneT8110Error("Unexpected scanout surface") }
             let bytes = try read(surface, layout)
             let difference = try compare(bytes, result.frame.bytes, layout)
             guard difference == 0 else { throw VPhoneT8110Error("IOSurface differs from the render target") }

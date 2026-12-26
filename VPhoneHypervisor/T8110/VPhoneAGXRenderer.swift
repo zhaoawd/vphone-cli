@@ -5,9 +5,22 @@ import Metal
 /// Metal backend for validated host operations. Input files supply data,
 /// never MSL source. Unknown operations fail during trace decoding.
 final class VPhoneAGXRenderer {
+    // Copies of Frame share one handoff. Once the consumer owns the
+    // writable surface, another export cannot rely on its old pixels.
+    fileprivate final class Scanout {
+        let owner: VPhoneMetalOutput
+        var surface: IOSurface?
+
+        init(_ surface: IOSurface, owner: VPhoneMetalOutput) {
+            self.owner = owner
+            self.surface = surface
+        }
+    }
+
     struct Frame {
         let bytes: Data
-        fileprivate let target: MTLTexture
+        fileprivate let scanout: Scanout
+        var surfaceID: IOSurfaceID? { scanout.surface.map(IOSurfaceGetID) }
         fileprivate let layout: VPhoneFrameSurface
         let draws: Int
         let computePasses: Int
@@ -18,7 +31,7 @@ final class VPhoneAGXRenderer {
 
     let device: MTLDevice
     let queue: MTLCommandQueue
-    let output = VPhoneMetalOutput()
+    private let output = VPhoneMetalOutput()
     private let pipeline: MTLRenderPipelineState
     private let swap: MTLComputePipelineState
     private lazy var geometry = VPhoneAGXDrawEngine(self)
@@ -48,30 +61,35 @@ final class VPhoneAGXRenderer {
         pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
-    static func texture(_ layout: VPhoneFrameSurface, on device: MTLDevice,
-                        usage: MTLTextureUsage, storage: MTLStorageMode = .shared) throws -> MTLTexture {
+    private static func descriptor(_ layout: VPhoneFrameSurface, _ usage: MTLTextureUsage,
+                                   _ storage: MTLStorageMode) throws -> MTLTextureDescriptor {
         guard layout.isBGRA else { throw VPhoneT8110Error("Expected a BGRA8 texture") }
         _ = try layout.byteCount()
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: layout.width,
                                                                   height: layout.height, mipmapped: false)
         descriptor.storageMode = storage
         descriptor.usage = usage
+        return descriptor
+    }
+
+    static func texture(_ layout: VPhoneFrameSurface, on device: MTLDevice,
+                        usage: MTLTextureUsage, storage: MTLStorageMode = .shared) throws -> MTLTexture {
+        let descriptor = try descriptor(layout, usage, storage)
         guard let texture = device.makeTexture(descriptor: descriptor) else { throw VPhoneT8110Error("Metal texture allocation failed") }
         return texture
     }
 
     /// DART and UAT can use different addresses. Bind the display to
     /// the expected DART address and require a full scanout match before
-    /// exporting the retained texture from the completed command.
+    /// releasing the completed render surface to a consumer.
     func export(_ frame: Frame, scanout: VPhoneFrameSurface, address: UInt64, bytes: Data) throws -> IOSurface {
-        guard frame.target.device === device, scanout.address == address, scanout.isBGRA,
+        guard frame.scanout.owner === output, scanout.address == address, scanout.isBGRA,
               scanout.width == frame.layout.width, scanout.height == frame.layout.height,
               scanout.stride == frame.layout.stride, bytes == frame.bytes else {
             throw VPhoneT8110Error("Scanout differs from the completed render target")
         }
-        guard let job = output.enqueue(frame.target, on: queue), let surface = job.copyCompletedSurface() else {
-            throw VPhoneT8110Error("Failed to export the display surface")
-        }
+        guard let surface = frame.scanout.surface else { throw VPhoneT8110Error("Frame already exported") }
+        frame.scanout.surface = nil
         return surface
     }
 
@@ -88,7 +106,11 @@ final class VPhoneAGXRenderer {
         let layout = input.target
         guard let command = queue.makeCommandBuffer() else { throw VPhoneT8110Error("No command buffer") }
         command.label = "AGX normalized frame"
-        let target = try Self.texture(layout, on: device, usage: [.renderTarget, .shaderRead])
+        let descriptor = try Self.descriptor(layout, .renderTarget, .shared)
+        guard let surface = output.copyAvailableSurface(width: UInt(layout.width), height: UInt(layout.height)),
+              let target = device.makeTexture(descriptor: descriptor, iosurface: surface, plane: 0) else {
+            throw VPhoneT8110Error("Cannot create an IOSurface-backed render target")
+        }
         var sources: [MTLTexture] = []
         var pending = textures
         var passes = 0, draws = 0, hits = 0, privateDraws = 0
@@ -151,7 +173,8 @@ final class VPhoneAGXRenderer {
         bytes.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: layout.stride, from: region, mipmapLevel: 0) }
         let textureHits = pending.hits - textures.hits, uploads = pending.uploads - textures.uploads
         textures = pending
-        return Frame(bytes: bytes, target: target, layout: layout, draws: draws, computePasses: passes,
+        return Frame(bytes: bytes, scanout: Scanout(surface, owner: output), layout: layout,
+                     draws: draws, computePasses: passes,
                      privateDraws: privateDraws, pipelineHits: hits, textureHits: textureHits, textureUploads: uploads,
                      gpuSeconds: command.gpuEndTime - command.gpuStartTime)
     }

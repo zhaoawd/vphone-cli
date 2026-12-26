@@ -1,4 +1,5 @@
 import Foundation
+import IOSurface
 
 extension VPhoneRenderInput {
     var pixels: [Data] { sources.map(\.reference) }
@@ -165,7 +166,10 @@ func testMetalReplay() throws {
     try testAGXTextureCache(renderer)
     var display = target
     display.address = 0x80000
-    _ = try renderer.export(frame, scanout: display, address: display.address, bytes: frame.bytes)
+    let ids = [frame, second, changedSource, reset].compactMap(\.surfaceID)
+    try check(Set(ids).count == 4)
+    let other = try VPhoneAGXRenderer()
+    try rejects { _ = try other.export(frame, scanout: display, address: display.address, bytes: frame.bytes) }
     try rejects { _ = try renderer.export(frame, scanout: display, address: target.address, bytes: frame.bytes) }
     var changed = frame.bytes
     changed[changed.count - 1] ^= 1
@@ -177,7 +181,26 @@ func testMetalReplay() throws {
     }
     display.format = .rgba32Float
     try rejects { _ = try renderer.export(frame, scanout: display, address: display.address, bytes: frame.bytes) }
-    print("Metal compute, clipping, blending and row padding passed")
+    display.format = .bgra8
+    let alias = frame
+    let surface = try renderer.export(frame, scanout: display, address: display.address, bytes: frame.bytes)
+    try check(IOSurfaceGetID(surface) == ids[0] && alias.surfaceID == nil)
+    try rejects { _ = try renderer.export(alias, scanout: display, address: display.address, bytes: frame.bytes) }
+    for _ in 0 ..< 5 {
+        let next = try renderer.render(updated)
+        try check(next.surfaceID != ids[0] && next.bytes == changedSource.bytes)
+    }
+    try check(IOSurfaceLock(surface, .readOnly, nil) == 0)
+    defer { IOSurfaceUnlock(surface, .readOnly, nil) }
+    let pitch = IOSurfaceGetBytesPerRow(surface)
+    try check(pitch >= target.width * 4 && IOSurfaceGetHeight(surface) == target.height)
+    try frame.bytes.withUnsafeBytes { reference in
+        for row in 0 ..< target.height {
+            try check(memcmp(IOSurfaceGetBaseAddress(surface) + row * pitch,
+                             reference.baseAddress! + row * target.stride, target.width * 4) == 0)
+        }
+    }
+    print("Metal compute, clipping, blending, direct IOSurface ownership and row padding passed")
 }
 
 func testReferenceFrame() throws {

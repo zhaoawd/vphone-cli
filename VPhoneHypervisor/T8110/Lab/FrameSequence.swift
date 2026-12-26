@@ -23,6 +23,7 @@ extension T8110Lab {
         let origin = "synthetic"
         let device: String
         let frames, frameChanges, comparisons, maxReferenceError, pipelineHits, surfaceChecks: Int
+        let distinctSurfaces: Int
         let textureHits, textureUploads: Int
         let warmFrameMilliseconds, gpuMilliseconds: Times?
         let elapsedSeconds: Double
@@ -37,6 +38,7 @@ extension T8110Lab {
         let renderer = try metal ? VPhoneAGXRenderer() : nil
         let engine = renderer.map { VPhoneAGXComputeEngine(renderer: $0) }
         var presented = 0, comparisons = 0, error = 0, hits = 0, surfaces = 0
+        var surfaceIDs = Set<IOSurfaceID>()
         var textureHits = 0, uploads = 0
         var previous: Data?
         var rows = [Data]()
@@ -78,11 +80,13 @@ extension T8110Lab {
         func display(_ shape: VPhoneFrameSurface, _ bytes: Data) throws {
             try autoreleasepool {
                 if let renderer, let frame = pending?.frame {
+                    let renderedID = frame.surfaceID
                     let surface = try renderer.export(frame, scanout: shape, address: memory.trace.displayAddress,
                                                       bytes: bytes)
-                    guard try read(surface, layout) == bytes else {
+                    guard renderedID == IOSurfaceGetID(surface), try read(surface, layout) == bytes else {
                         throw VPhoneT8110Error("Mismatch at IOSurface export \(presented + 1)")
                     }
+                    surfaceIDs.insert(IOSurfaceGetID(surface))
                     surfaces += 1
                 } else {
                     guard renderer == nil, shape.address == memory.trace.displayAddress, shape.isBGRA,
@@ -119,6 +123,7 @@ extension T8110Lab {
         guard presented == loop.count, pending == nil else { throw VPhoneT8110Error("Missing frame") }
         return SequenceReport(device: renderer?.device.name ?? "CPU", frames: presented, frameChanges: presented - 1,
                               comparisons: comparisons, maxReferenceError: error, pipelineHits: hits, surfaceChecks: surfaces,
+                              distinctSurfaces: surfaceIDs.count,
                               textureHits: textureHits, textureUploads: uploads,
                               warmFrameMilliseconds: Times(warm), gpuMilliseconds: Times(gpu),
                               elapsedSeconds: Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, guest: result)
