@@ -62,6 +62,37 @@ struct VPhoneDCPDisplayBank: Encodable {
     }
 }
 
+/// Display pipeline in disp0 window 0. These are independent
+/// hypotheses for the revision, not an identification of the panel.
+struct VPhoneDCPPipe: Encodable {
+    enum Revision: UInt32, Encodable { case a0 = 0xE0000, e4 = 0xE4000 }
+    let revision: Revision
+    let window: VPhoneD16Device.Window
+    private(set) var log = [VPhoneASCIOP.Access]()
+    private(set) var pending: VPhoneASCIOP.Pending?
+
+    init(_ device: VPhoneD16Device?, revision: Revision) throws {
+        guard let device, device.compatible == "disp0,t8110",
+              let window = device.windows.first, window.index == 0, window.size >= 0x46024,
+              window.base.isMultiple(of: 0x4000), window.base <= UInt64.max - window.size
+        else { throw VPhoneT8110Error("Missing display pipe window") }
+        self.window = window
+        self.revision = revision
+    }
+
+    mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
+        pending = nil
+        guard ipa >= window.base, ipa - window.base <= window.size - 4, ipa.isMultiple(of: 4) else { return nil }
+        let offset = ipa - window.base
+        guard log.count < 512, offset == 0x46020, write == nil else {
+            pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
+            return nil
+        }
+        log.append(.init(offset: offset, write: false, value: revision.rawValue))
+        return revision.rawValue
+    }
+}
+
 /// A display register and a candidate EHID10 mirror. Offsets are relative
 /// to the D16AP disp0 aperture, which overlaps several other devices.
 /// Never map that window as RAM.
@@ -76,6 +107,7 @@ struct VPhoneDCPDisplayIO {
     private(set) var log = [Access]()
     var bank: VPhoneDCPDisplayBank?
     var pmgr: VPhoneDCPPMGR?
+    var pipe: VPhoneDCPPipe?
     private var control: UInt32 = 0
     private let emptySnapshot: Bool
 

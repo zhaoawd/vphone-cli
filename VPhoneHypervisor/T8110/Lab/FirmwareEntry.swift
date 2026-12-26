@@ -62,6 +62,7 @@ enum VPhoneFirmwareEntry {
         let displayIO: [VPhoneDCPDisplayIO.Access]?
         let displayBank: VPhoneDCPDisplayBank?
         let displayPMGR: VPhoneDCPPMGR?
+        let pipe: VPhoneDCPPipe?
         let panel: VPhoneDCPDisplayTarget?
         let heap: VPhoneDCPHeap?
         let heapPages: Int?
@@ -410,6 +411,8 @@ enum VPhoneFirmwareEntry {
                     result = UInt64(value)
                 } else if let value = display?.pmgr?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
+                } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write) {
+                    result = UInt64(value)
                 } else if !access.store, let activeLine,
                           let event = io?.claimInbox(ipa: fault.physical_address, line: activeLine, pending: pendingIRQ) {
                     result = UInt64(event)
@@ -606,7 +609,7 @@ enum VPhoneFirmwareEntry {
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush,
                                contextPointer: tuning?.contextPointer, io: io?.log, smc: smc,
                                pendingIO: pendingIO, afk: fifo?.afk, displayIO: display?.log,
-                               displayBank: display?.bank, displayPMGR: display?.pmgr, panel: changes.panel,
+                               displayBank: display?.bank, displayPMGR: display?.pmgr, pipe: display?.pipe, panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,
                                syslog: fifo?.syslog, logNonzeroBytes: changes.logNonzeroBytes,

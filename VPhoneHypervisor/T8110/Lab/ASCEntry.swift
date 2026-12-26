@@ -18,6 +18,7 @@ enum VPhoneASCEntry {
         case smcInit = "smc-init", afkBuffer = "afk-buffer", afkStart = "afk-start"
         case afkDiscover = "afk-discover", afkIBoot = "afk-iboot", afkHPD = "afk-hpd"
         case afkPanel = "afk-panel", panelPMGR = "panel-pmgr"
+        case pipeA0 = "pipe-a0", pipeE4 = "pipe-e4"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -28,7 +29,8 @@ enum VPhoneASCEntry {
                                   .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs,
                                   .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO,
                                   .bootWake, .systemWake, .iomfbWake, .smcInit,
-                                  .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel, .panelPMGR]
+                                  .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel, .panelPMGR,
+                                  .pipeA0, .pipeE4]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -58,18 +60,26 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var pipeRevision: VPhoneDCPPipe.Revision? {
+            switch self {
+            case .pipeA0: .a0
+            case .pipeE4: .e4
+            default: nil
+            }
+        }
+        var displayPower: Bool { self == .panelPMGR || pipeRevision != nil }
         var afkOpening: VPhoneDCPAFK.Opening? {
             switch self {
             case .afkBuffer, .afkStart, .afkDiscover: .reference
-            case .afkIBoot, .afkHPD, .afkPanel, .panelPMGR: .iBoot
-            default: nil
+            case .afkIBoot: .iBoot
+            default: afkOperation == nil ? nil : .iBoot
             }
         }
         var afkOperation: VPhoneDCPAFK.Operation? {
             switch self {
             case .afkHPD: .hpd
-            case .afkPanel, .panelPMGR: .panelOn
-            default: nil
+            case .afkPanel: .panelOn
+            default: displayPower ? .panelOn : nil
             }
         }
         var afkLink: VPhoneDCPAFKLink? {
@@ -129,7 +139,8 @@ enum VPhoneASCEntry {
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         if mode.displayBank { display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"]) }
-        if mode == .panelPMGR { display?.pmgr = try VPhoneDCPPMGR(board) }
+        if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board) }
+        if let revision = mode.pipeRevision { display?.pipe = try VPhoneDCPPipe(board?.devices["disp0"], revision: revision) }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
         let service = try mode.usesBuffers ?
             VPhoneDCPServiceMemory(image: image, heap: heap, mapper: board?.dartMappers["mapper-dcp"],

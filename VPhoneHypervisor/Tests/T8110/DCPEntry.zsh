@@ -559,4 +559,19 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation syslog.records.18.message) == "IOMFB: Invalid calibration type requested: 0" ]]
     [[ $(dcp_observation syslog.records.20.message) == "IOMFB: BrightnessUtil published" ]]
     print "dcp-panel-pmgr checked seven display power requests and stopped on the pipe revision read"
+    for mode revision idx in dcp-pipe-a0 0xe0000 22 dcp-pipe-e4 0xe4000 21; do
+        result=$("$lab" "$mode" "$inputs")
+        [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x230048024 ]]
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation displayPMGR.log) == 81 && $(dcp_observation afk.phase) == requestingPower ]]
+        [[ $(dcp_observation pipe.log) == 1 && $(dcp_observation pipe.log.0.write) == false ]]
+        (( $(dcp_observation pipe.log.0.offset) == 0x46020 && $(dcp_observation pipe.log.0.value) == revision ))
+        (( $(dcp_observation pipe.pending.offset) == 0x48024 && $(dcp_observation pipe.pending.width) == 4 ))
+        if [[ $mode == dcp-pipe-a0 ]]; then
+            [[ $(dcp_observation syslog.records.21.message) == "IOMFB did_boot: pipe version 0xe0000 found, detected A0 version" ]]
+        fi
+        [[ $(dcp_observation syslog.records.$idx.message) == "setup_tunables_base_target: Tunables Target 1 DispTarget52" ]]
+        [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+        print "$mode selected DispTarget52 and stopped on the next pipe read"
+    done
 fi

@@ -74,4 +74,17 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
     try check(bank.access(ipa: bits, write: 0x31) == nil && bank.pending?.store == 0x31)
     try check(bank.access(ipa: bits, write: 0x30) == 0x30 && bank.pending == nil)
     try check(bank.log.last?.offset == 0x34 && bank.log.last?.value == 0x30)
+    try rejects { _ = try VPhoneDCPPipe(board.devices["dcp"], revision: .e4) }
+    for revision in [VPhoneDCPPipe.Revision.a0, .e4] {
+        var pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision)
+        let version = pipe.window.base + 0x46020
+        try check(version == 0x2_3004_6020 && pipe.window.index == 0)
+        for invalid: UInt64 in [version - 4, version + 1, version + 4, .max] {
+            try check(pipe.access(ipa: invalid, write: nil) == nil)
+        }
+        try check(pipe.access(ipa: version, write: 0) == nil && pipe.pending?.store == 0)
+        try check(pipe.log.isEmpty)
+        try check(pipe.access(ipa: version, write: nil) == revision.rawValue && pipe.pending == nil)
+        try check(pipe.log.last?.offset == 0x46020 && pipe.log.last?.write == false)
+    }
 }
