@@ -88,7 +88,7 @@ func testTargetDCP(_ board: VPhoneD16Board) throws {
     let peer = try VPhoneDCPLiveLink(remote)
     let before = try memory.ram.copy(at: dcp.shared + 0x40000, count: 1763)
     try peer.sendReply(.init(id: 1, sequence: 8, writes: 35, first: trace.displayAddress,
-                             second: trace.displayAddress, endResult: 1), Data([0]))
+                             second: trace.displayAddress, endResult: 1, txWraps: 0, rxWraps: 0), Data([0]))
     try rejects {
         try dcp.complete(first) { layout, bytes in _ = try link.receiveReply(1, layout, bytes) }
     }

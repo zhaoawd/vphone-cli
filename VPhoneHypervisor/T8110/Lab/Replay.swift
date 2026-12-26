@@ -93,11 +93,14 @@ extension T8110Lab {
 
     static func bootPlanes(_ observation: VPhoneFirmwareEntry.Observation, _ frames: [VPhoneDCPBootFrame],
                            displayIRQ: Bool, cycle: VPhoneDCPBootCycle?) throws -> BootPlanes {
+        guard (1 ... 2).contains(frames.count) else { throw VPhoneT8110Error("Invalid DCP frame count") }
         let pair = frames.count == 2
+        let count = cycle?.series.rawValue ?? frames.count
         guard observation.stop == "wait", observation.changedTextPages == 0, observation.logPaddingChanged == false,
               observation.toAP?.isEmpty == true, observation.pendingForIOP == 0,
               let afk = observation.afk, afk.phase == .endReply, afk.endResult == 0, afk.layerResult == 0,
-              afk.layer == frames.last?.layer, afk.previousSwap?.layer == (pair ? frames[0].layer : nil),
+              afk.layer == frames[(count - 1) % frames.count].layer,
+              afk.previousSwap?.layer == (pair ? frames[(count - 2) % 2].layer : nil),
               let progress = observation.afkProgress, progress.tx.reader == progress.tx.writer,
               progress.rx.reader == progress.rx.writer, let pipe = observation.pipe, let first = pipe.plane,
               (pipe.secondPlane != nil) == displayIRQ, (pipe.displayIRQ != nil) == displayIRQ,
@@ -109,7 +112,6 @@ extension T8110Lab {
         // order. The no-IRQ control only has the first pair of addresses.
         let planes = [first, pipe.secondPlane].compactMap { $0 } + pipe.updates.compactMap(\.plane)
         if let cycle {
-            let count = VPhoneDCPAFK.swapLimit
             guard let last = planes.last, planes.count == count, afk.priorCount + 1 == count,
                   pipe.updates.count == count - 2,
                   pipe.updates.allSatisfy({ $0.irq.commandReady && $0.tables?.complete == true }),

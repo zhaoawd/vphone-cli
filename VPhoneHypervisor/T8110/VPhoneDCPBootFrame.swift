@@ -138,13 +138,15 @@ struct VPhoneDCPBootFrame {
 final class VPhoneDCPBootCycle {
     private let memory: VPhoneFrameMemory
     private let first: Int
+    let series: VPhoneDCPAFK.Series
     private var frames: [VPhoneDCPBootFrame]
     private var active: Data?
     private var rendering = false
     private(set) var submitted = 0
     private(set) var checked = 0
 
-    init(_ memory: VPhoneFrameMemory, frames: [VPhoneDCPBootFrame], first: Int) throws {
+    init(_ memory: VPhoneFrameMemory, frames: [VPhoneDCPBootFrame], first: Int,
+         series: VPhoneDCPAFK.Series = .cycle) throws {
         guard memory.buffers.count == 2, memory.buffers.indices.contains(first), frames.count == 2 else {
             throw VPhoneT8110Error("Missing boot buffer pair")
         }
@@ -158,6 +160,7 @@ final class VPhoneDCPBootCycle {
         self.memory = memory
         self.frames = frames
         self.first = first
+        self.series = series
     }
 
     private func verify(_ plane: VPhoneDCPPlane?) throws {
@@ -174,7 +177,7 @@ final class VPhoneDCPBootCycle {
     func submit(_ index: Int, buffer: Int, pages: [Range<UInt64>], expected: Data? = nil, previous: VPhoneDCPPlane?,
                 render: () throws -> Data) throws -> VPhoneDCPBootFrame {
         let slot = submitted % 2
-        guard !rendering, index == submitted, submitted < VPhoneDCPAFK.swapLimit, buffer == (first + slot) % 2,
+        guard !rendering, index == submitted, submitted < series.rawValue, buffer == (first + slot) % 2,
               frames[slot].pages == pages else {
             throw VPhoneT8110Error("Invalid boot frame order or extent")
         }
@@ -198,11 +201,11 @@ final class VPhoneDCPBootCycle {
     }
 
     func finish(_ last: VPhoneDCPPlane) throws {
-        guard !rendering, submitted == VPhoneDCPAFK.swapLimit, checked + 1 == submitted else {
+        guard !rendering, submitted == series.rawValue, checked + 1 == submitted else {
             throw VPhoneT8110Error("Incomplete boot frame sequence")
         }
         try verify(last)
-        try frames[0].validate()
+        try frames[submitted % 2].validate()
         checked = submitted
     }
 }

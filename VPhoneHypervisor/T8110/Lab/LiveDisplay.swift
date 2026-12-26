@@ -12,19 +12,21 @@ final class VPhoneDCPLiveDisplay {
 
     private let process = Process()
     private let link: VPhoneDCPLiveLink
+    private let series: VPhoneDCPAFK.Series
     private let stopped = DispatchSemaphore(value: 0)
     private(set) var report: Report
 
-    init(_ directory: URL, firstFrame: Int) throws {
+    init(_ directory: URL, firstFrame: Int, series: VPhoneDCPAFK.Series) throws {
         guard let executable = Bundle.main.executableURL, firstFrame >= 1 else {
             throw VPhoneT8110Error("Missing DCP process or AP frame")
         }
+        self.series = series
         report = Report(firstFrame: firstFrame)
-        let (local, remote) = try VPhoneDCPLiveLink.pair()
+        let (local, remote) = try VPhoneDCPLiveLink.pair(series: series)
         link = local
         defer { try? remote.close() }
         process.executableURL = executable
-        process.arguments = ["dcp-live-worker", directory.path, String((firstFrame - 1) % 2)]
+        process.arguments = ["dcp-live-worker", directory.path, String((firstFrame - 1) % 2), String(series.rawValue)]
         process.standardInput = remote
         process.standardOutput = FileHandle.nullDevice
         process.terminationHandler = { [stopped] _ in stopped.signal() }
@@ -41,13 +43,13 @@ final class VPhoneDCPLiveDisplay {
 
     func present(frame: Int, surface: VPhoneFrameSurface, pixels: Data) throws {
         let index = report.replies.count
-        guard frame == report.firstFrame + index, index < VPhoneDCPAFK.swapLimit else {
+        guard frame == report.firstFrame + index, index < series.rawValue else {
             throw VPhoneT8110Error("Unexpected live AP frame")
         }
         let id = index + 1
         try link.sendFrame(id, surface, pixels)
         let reply = try link.receiveReply(id, surface, pixels)
-        if id == VPhoneDCPAFK.swapLimit {
+        if id == series.rawValue {
             // Accept the last callback only after the firmware run has
             // also verified the final WFI, ring positions and code pages.
             guard stopped.wait(timeout: .now() + .seconds(5)) == .success,
@@ -59,8 +61,8 @@ final class VPhoneDCPLiveDisplay {
         report.checkedBytes += pixels.count
     }
 
-    static func serve(_ directory: URL, first: Int) throws {
-        let link = try VPhoneDCPLiveLink(.standardInput)
+    static func serve(_ directory: URL, first: Int, series: VPhoneDCPAFK.Series) throws {
+        let link = try VPhoneDCPLiveLink(.standardInput, series: series)
         guard first == 0 || first == 1 else { throw VPhoneT8110Error("Invalid first display buffer") }
         let board = try VPhoneD16Board(directory: directory)
         let timing = try T8110Lab.bootTiming(directory, board)
@@ -72,7 +74,7 @@ final class VPhoneDCPLiveDisplay {
             let target = memory.buffers[index].target
             return (index, try uat.mapping(at: target.address, count: target.byteCount()).ranges)
         })
-        let cycle = try VPhoneDCPBootCycle(memory, frames: frames, first: first)
+        let cycle = try VPhoneDCPBootCycle(memory, frames: frames, first: first, series: series)
         var pending: VPhoneDCPBootFrame?
         var complete = 0
         let supply: VPhoneASCEntry.Redraw = { index, previous in
@@ -93,14 +95,17 @@ final class VPhoneDCPLiveDisplay {
             }
             let pixels = try frame.read(plane)
             try link.sendReply(.init(id: Int(id), sequence: Int(afk.sequence), writes: plane.writes,
-                                     first: address, second: second, endResult: status), pixels)
+                                     first: address, second: second, endResult: status,
+                                     txWraps: afk.txWraps.count, rxWraps: afk.rxWraps.count), pixels)
             complete += 1
             pending = nil
         }
-        let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: .displayCycle, board: board,
-                                                  directory: directory, bootFrames: frames, redraw: supply, didSwap: reply)
+        let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory),
+                                                  mode: series == .cycle ? .displayCycle : .displayStream,
+                                                  board: board, directory: directory, bootFrames: frames, redraw: supply,
+                                                  didSwap: reply, stream: series == .cycle ? nil : series)
         _ = try T8110Lab.bootPlanes(observation, frames, displayIRQ: true, cycle: cycle)
-        guard pending == nil, complete == VPhoneDCPAFK.swapLimit else {
+        guard pending == nil, complete == series.rawValue else {
             throw VPhoneT8110Error("Incomplete synchronous DCP replies")
         }
     }

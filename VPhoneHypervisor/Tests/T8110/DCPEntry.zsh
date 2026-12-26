@@ -1453,4 +1453,33 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         fi
         print "$probe completed $count boot swaps with $programmed plane programming sequences"
     done
+
+    for count in 1 1025; do
+        if "$lab" dcp-display-stream "$inputs" "$count" >/dev/null 2>&1; then
+            print -u2 "Unexpected DCP stream length $count"
+            exit 1
+        fi
+    done
+    # Sequence 256 is SWAP_SET_LAYER on swap 84. At 260 swaps the
+    # firmware has also published a repeated header on the RX ring.
+    for count tx rx in 83 16128 5760 84 576 6016 85 1152 6272 260 5184 2560; do
+        result=$("$lab" dcp-display-stream "$inputs" "$count")
+        [[ $(dcp_observation stop) == wait && $(dcp_observation changedTextPages) == 0 ]]
+        [[ $(dcp_observation logPaddingChanged) == false && $(dcp_observation pendingForIOP) == 0 ]]
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation afk.endResult) == 0 ]]
+        (( $(dcp_observation pipe.updates) == count - 2 ))
+        for cursor in reader writer; do
+            (( $(dcp_observation afkProgress.tx.$cursor) == tx && $(dcp_observation afkProgress.rx.$cursor) == rx ))
+        done
+        result=$(print -r -- "$result" | plutil -extract afk json -o - -)
+        [[ $(dcp_observation phase) == endReply && $(dcp_observation layerResult) == 0 ]]
+        (( $(dcp_observation series) == count && $(dcp_observation swapID) == count ))
+        (( $(dcp_observation sequence) == 5 + 3 * count ))
+        if (( count == 260 )); then
+            [[ $(dcp_observation rxWraps) == 4 && $(dcp_observation txWraps) == 9 ]]
+            [[ $(dcp_observation rxWraps.3.sequence) == 756 ]]
+            [[ $(dcp_observation rxWraps.3.from) == 16128 && $(dcp_observation rxWraps.3.to) == 128 ]]
+        fi
+        print "DCP completed $count swaps at sequence $((5 + 3 * count)), TX $tx and RX $rx"
+    done
 fi

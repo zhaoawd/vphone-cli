@@ -25,7 +25,17 @@ struct VPhoneASCIOP {
 
     let window: VPhoneD16Device.Window
     enum Profile { case control, ipi, mailbox, fifo }
-    enum LogCapacity: Int { case standard = 1024, displayCommands = 2048, displaySequence = 4096, displayStream = 16384 }
+    enum LogCapacity {
+        case standard, displayCommands, displaySequence, displayStream(VPhoneDCPAFK.Series)
+        var rawValue: Int {
+            switch self {
+            case .standard: 1024
+            case .displayCommands: 2048
+            case .displaySequence: 4096
+            case let .displayStream(series): 4096 + 224 * series.additionalSwaps
+            }
+        }
+    }
     private let profile: Profile
     private let capacity: LogCapacity
     private(set) var log: [Access] = []

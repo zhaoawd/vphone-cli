@@ -202,7 +202,10 @@ for mode frames cycle_options in frames 8 --display-cycle dcp-frames 7 --display
         dcp-frames 8 "--display-cycle --display-cycle" dcp-frames 8 "--chained-cdm --chained-cdm" \
         dcp-frames 2 "--frame-compute --frame-compute" dcp-frames 2 "--frame-compute --computed-vertices" \
         frames 8 --display-live dcp-frames 7 --display-live dcp-frames 8 "--display-live --display-live" \
-        dcp-frames 8 "--display-cycle --display-live"; do
+        dcp-frames 8 "--display-cycle --display-live" frames 8 --display-stream \
+        dcp-frames 1 --display-stream dcp-frames 1025 --display-stream \
+        dcp-frames 8 "--display-stream --display-stream" dcp-frames 8 "--display-stream --display-live" \
+        dcp-frames 8 "--display-cycle --display-stream"; do
     if "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
             ${=cycle_options} >/dev/null 2>&1; then
         print -u2 "Unexpected acceptance of $mode $frames $cycle_options"
@@ -284,4 +287,27 @@ for mode frames in dcp-frames 8 dcp-frames 9 dcp-frames-metal 259 dcp-frames-met
         (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
     print "$mode verified eight live SWAP_END replies and plane readbacks before the last eight of $frames AP callbacks"
+done
+
+# Every AP callback waits for its own swap, even after the AFK sequence byte wraps.
+for mode frames tx rx in dcp-frames 2 0 0 dcp-frames 3 0 0 dcp-frames-metal 84 3 1 dcp-frames-metal 259 9 4; do
+    report="$out/$mode.json"
+    "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
+        "$shaders/draw_fill.gpulib" --display-stream --frame-compute --linked-vdm --indirect-cdm --chained-cdm > "$report"
+    (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
+    (( $(boot_sequence_field guest.irqCount) == 1 + 3 * frames && $(boot_sequence_field guest.computeSubmissions) == frames ))
+    (( $(boot_sequence_field guest.displaySwap.id) == frames && $(boot_sequence_field liveDisplay.firstFrame) == 1 ))
+    (( $(boot_sequence_field liveDisplay.checkedBytes) == frames * 10183680 && $(boot_sequence_field liveDisplay.replies) == frames ))
+    for i in 0 $((frames - 2)) $((frames - 1)); do
+        reply=liveDisplay.replies.$i
+        address=$(( 0x900010000 + (i % 2) * 0x1000000 ))
+        (( $(boot_sequence_field $reply.id) == i + 1 && $(boot_sequence_field $reply.sequence) == 8 + 3 * i ))
+        (( $(boot_sequence_field $reply.first) == address && $(boot_sequence_field $reply.second) == address ))
+        (( $(boot_sequence_field $reply.endResult) == 0 && $(boot_sequence_field $reply.writes) == (i == 0 ? 35 : 34) ))
+    done
+    (( $(boot_sequence_field $reply.txWraps) == tx && $(boot_sequence_field $reply.rxWraps) == rx ))
+    if [[ $mode == dcp-frames-metal ]]; then
+        (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field maxReferenceError) <= 1 ))
+    fi
+    print "$mode verified all $frames synchronous swaps, including $tx TX and $rx RX ring wraps"
 done

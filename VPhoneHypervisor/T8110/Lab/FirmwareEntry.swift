@@ -137,6 +137,7 @@ enum VPhoneFirmwareEntry {
                         rings: UnsafeMutableRawBufferPointer? = nil,
                         smcPage: UnsafeRawBufferPointer? = nil,
                         traceEntry: UInt64? = nil,
+                        series: VPhoneDCPAFK.Series = .cycle,
                         prepareLayer: ((VPhoneDCPAFK, VPhoneDCPPlane?) throws -> VPhoneDCPBootLayer)? = nil,
                         didSwap: VPhoneASCEntry.SwapObserver? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
@@ -200,9 +201,10 @@ enum VPhoneFirmwareEntry {
         let timeout = DispatchSource.makeTimerSource(queue: queue)
         // Only the synchronous display experiment waits for another
         // process to run the AP and render between firmware invocations.
-        let series = peerMode?.series ?? .cycle
-        let isolatedBudget = series == .stream ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200)
-        let milliseconds = didSwap == nil ? isolatedBudget : 15000
+        let swaps = peerMode?.swapCount(in: series) ?? 1
+        let isolatedBudget = peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
+            (peerMode?.collectsLogs == true ? 1000 : 200)
+        let milliseconds = didSwap == nil ? isolatedBudget : 15000 + 350 * series.additionalSwaps
         timeout.schedule(deadline: .now() + .milliseconds(milliseconds), repeating: .milliseconds(10))
         timeout.setEventHandler { [cpu] in
             var id = cpu
@@ -216,7 +218,6 @@ enum VPhoneFirmwareEntry {
         var delivery = peerMode?.timerDelivery.map { VPhoneDCPTimerDelivery($0, panel: panelInput != nil) }
         let displayInput = peerMode?.displayInput
         let displayStep = peerMode?.displayStep
-        let swaps = peerMode?.swapCount ?? 1
         var observedSwaps = 0
         var displayUnmasked = false
         var counterReads = 0
@@ -400,7 +401,7 @@ enum VPhoneFirmwareEntry {
             let waitForTimer = delivery?.waitingForSwapTimer == true
             if translated, !waitForTimer, let rings, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
-               let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence),
+               let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence, swaps: swaps),
                afk.canPost(operation), io?.canReceive(on: .nonempty) == true {
                 // A newly claimed IRQ may already have an entry but its
                 // plane starts only after this layer's SWAP_END.

@@ -23,19 +23,21 @@ struct VPhoneDCPLiveLink {
         let id, sequence, writes: Int
         let first, second: UInt64
         let endResult: UInt32
+        let txWraps, rxWraps: Int
     }
 
     private let handle: FileHandle
+    private let series: VPhoneDCPAFK.Series
 
-    static func pair() throws -> (Self, FileHandle) {
+    static func pair(series: VPhoneDCPAFK.Series = .cycle) throws -> (Self, FileHandle) {
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw VPhoneT8110Error("DCP socketpair failed") }
         let local = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
         let remote = FileHandle(fileDescriptor: pair[1], closeOnDealloc: true)
-        return (try Self(local), remote)
+        return (try Self(local, series: series), remote)
     }
 
-    init(_ handle: FileHandle) throws {
+    init(_ handle: FileHandle, series: VPhoneDCPAFK.Series = .cycle) throws {
         let fd = handle.fileDescriptor
         var peer = sockaddr()
         var size = socklen_t(MemoryLayout.size(ofValue: peer))
@@ -44,18 +46,19 @@ struct VPhoneDCPLiveLink {
             throw VPhoneT8110Error("Expected a private DCP socket")
         }
         self.handle = handle
+        self.series = series
     }
 
     func close() throws { try handle.close() }
 
     func sendFrame(_ id: Int, _ surface: VPhoneFrameSurface, _ pixels: Data) throws {
-        guard (1 ... VPhoneDCPAFK.swapLimit).contains(id), surface.isBGRA,
+        guard (1 ... series.rawValue).contains(id), surface.isBGRA,
               pixels.count == (try surface.byteCount()) else { throw VPhoneT8110Error("Invalid DCP frame") }
         try send(Request(id, surface), pixels)
     }
 
     func receiveFrame(_ id: Int, _ surface: VPhoneFrameSurface) throws -> Data {
-        guard (1 ... VPhoneDCPAFK.swapLimit).contains(id), surface.isBGRA,
+        guard (1 ... series.rawValue).contains(id), surface.isBGRA,
               try record(Request.self) == Request(id, surface) else {
             throw VPhoneT8110Error("DCP frame order or surface mismatch")
         }
@@ -68,7 +71,8 @@ struct VPhoneDCPLiveLink {
 
     func receiveReply(_ id: Int, _ surface: VPhoneFrameSurface, _ pixels: Data) throws -> Reply {
         let reply = try record(Reply.self)
-        guard (1 ... VPhoneDCPAFK.swapLimit).contains(id), reply.id == id, reply.sequence == 5 + 3 * id,
+        guard (1 ... series.rawValue).contains(id), reply.id == id, reply.sequence == 5 + 3 * id,
+              (0 ..< id).contains(reply.txWraps), (0 ..< id).contains(reply.rxWraps),
               reply.endResult == 0, reply.writes == (id == 1 ? 35 : 34), reply.first == surface.address,
               reply.second == surface.address, surface.isBGRA, pixels.count == (try surface.byteCount()),
               try read(pixels.count) == pixels else {

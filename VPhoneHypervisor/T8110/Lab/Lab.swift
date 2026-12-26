@@ -5,14 +5,15 @@ struct T8110Lab {
     static func main() {
         do {
             var arguments = CommandLine.arguments
-            if arguments.count == 4, arguments[1] == "dcp-live-worker", let first = Int(arguments[3]) {
-                try VPhoneDCPLiveDisplay.serve(URL(fileURLWithPath: arguments[2], isDirectory: true), first: first)
+            if arguments.count == 5, arguments[1] == "dcp-live-worker", let first = Int(arguments[3]),
+               let count = Int(arguments[4]), let series = VPhoneDCPAFK.Series(rawValue: count) {
+                try VPhoneDCPLiveDisplay.serve(URL(fileURLWithPath: arguments[2], isDirectory: true), first: first, series: series)
                 return
             }
             let sequences = ["frames", "frames-metal", "dcp-frames", "dcp-frames-metal"]
             var computedVertices = false, doubleBuffered = false, displayIRQ = false
             var linkedVDM = false, indirectCDM = false, chainedCDM = false
-            var displayCycle = false, displayLive = false, frameCompute = false
+            var displayCycle = false, displayLive = false, displayStream = false, frameCompute = false
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 let supportsCDM = sequence || ["cdm-sample", "submission-sample", "dcp-frame-sample"].contains(arguments[1])
@@ -28,6 +29,8 @@ struct T8110Lab {
                     displayCycle = true
                 } else if option == "--display-live", !displayLive, sequence, arguments[1].hasPrefix("dcp-") {
                     displayLive = true
+                } else if option == "--display-stream", !displayStream, sequence, arguments[1].hasPrefix("dcp-") {
+                    displayStream = true
                 } else if option == "--linked-vdm", !linkedVDM,
                           sequence || arguments[1] == "geometry-sample" || arguments[1] == "dcp-frame-sample" {
                     linkedVDM = true
@@ -38,8 +41,9 @@ struct T8110Lab {
                 } else { throw VPhoneT8110Error("Invalid frame option \(option)") }
                 arguments.removeLast()
             }
-            guard !displayLive || !displayCycle else { throw VPhoneT8110Error("Choose one DCP cycle mode") }
-            if displayCycle || displayLive { displayIRQ = true; doubleBuffered = true }
+            let displayModes = [displayCycle, displayLive, displayStream].filter { $0 }.count
+            guard displayModes <= 1 else { throw VPhoneT8110Error("Choose one DCP cycle mode") }
+            if displayModes == 1 { displayIRQ = true; doubleBuffered = true }
             guard !frameCompute || !computedVertices else {
                 throw VPhoneT8110Error("Choose one vertex generation mode")
             }
@@ -70,6 +74,13 @@ struct T8110Lab {
                           "ap-map": 3, "ap-entry": 3, "ap-setup": 3, "ap-dram": 3, "ap-sprr": 3]
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
+            var stream: VPhoneDCPAFK.Series?
+            if arguments.count == 4, arguments[1] == "dcp-display-stream" {
+                guard let count = Int(arguments.removeLast()), let series = VPhoneDCPAFK.Series(rawValue: count) else {
+                    throw VPhoneT8110Error("Expected 2...1024 DCP swaps")
+                }
+                stream = series
+            }
             let asc = arguments.count == 3 && (gfx.contains(arguments[1]) || dcp.contains(arguments[1]))
             let geometryOptions = (7 ... 8).contains(arguments.count) && arguments[1] == "geometry-sample"
             let twoPrograms = arguments.count == 7 && (arguments[1] == "dcp-frame-sample" || sequences.contains(arguments[1]))
@@ -78,6 +89,7 @@ struct T8110Lab {
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab dcp-image|dcp-callers|\(dcp.joined(separator: "|")) <firmware directory>
+                       vphone-t8110-lab dcp-display-stream <firmware directory> [swap count]
                        vphone-t8110-lab ap-map|ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>
                        vphone-t8110-lab exclusive|exclusive-model
                        vphone-t8110-lab queues <G14 capture.json>
@@ -102,7 +114,7 @@ struct T8110Lab {
                     try report(VPhoneASCPreload.loadGFX(directory).map { try VPhoneASCEntry.run($0, mode: mode) })
                 } else {
                     try report(VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode, board: board,
-                                                  directory: directory))
+                                                  directory: directory, stream: stream))
                 }
                 return
             }
@@ -127,6 +139,11 @@ struct T8110Lab {
                 if displayCycle || displayLive, count < VPhoneDCPAFK.swapLimit {
                     throw VPhoneT8110Error("DCP cycles require at least \(VPhoneDCPAFK.swapLimit) frames")
                 }
+                var liveSeries: VPhoneDCPAFK.Series? = displayLive ? .cycle : nil
+                if displayStream {
+                    guard let series = VPhoneDCPAFK.Series(rawValue: count) else { throw VPhoneT8110Error("Invalid DCP stream count") }
+                    liveSeries = series
+                }
                 let boot = arguments[1].hasPrefix("dcp-") ? directory : nil
                 let loop = try VPhoneG14Loop(board: board, compute: computeShader(arguments[3]),
                                              draw: renderShader(arguments[4]), count: count,
@@ -135,7 +152,7 @@ struct T8110Lab {
                                              computedVertices: computedVertices, linkedVDM: linkedVDM, indirectCDM: indirectCDM,
                                              chainedCDM: chainedCDM, frameCompute: frameCompute)
                 try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot,
-                                   displayIRQ: displayIRQ, displayCycle: displayCycle, displayLive: displayLive))
+                                   displayIRQ: displayIRQ, displayCycle: displayCycle, liveSeries: liveSeries))
             case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4]), present: arguments[1] == "present",

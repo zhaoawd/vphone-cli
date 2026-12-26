@@ -3,9 +3,18 @@ import Foundation
 /// AP side of the isolated DCP AFK boot-display link.
 struct VPhoneDCPAFK: Encodable {
     static let blockSize = 64
-    enum Series: Int, Encodable {
-        case cycle = 8, stream = 64
-        var additionalSwaps: Int { rawValue - Self.cycle.rawValue }
+    struct Series: RawRepresentable, Encodable, Equatable {
+        static let cycle = Self(8)
+        static let stream = Self(64)
+        let rawValue: Int
+
+        private init(_ count: Int) { rawValue = count }
+        init?(rawValue: Int) {
+            guard (2 ... 1024).contains(rawValue) else { return nil }
+            self.rawValue = rawValue
+        }
+
+        var additionalSwaps: Int { max(0, rawValue - Self.cycle.rawValue) }
     }
     static let swapLimit = Series.cycle.rawValue
     static let bufferSize = 32 << 10
@@ -16,6 +25,11 @@ struct VPhoneDCPAFK: Encodable {
     }
     let opening: Opening
     let series: Series
+    // The D16AP boot link echoed fe02, ff02, 0002 at commands
+    // 254...256. Retain the full counter for phase and order checks.
+    static func commandHeader(_ sequence: UInt16) -> UInt32 {
+        UInt32(UInt8(truncatingIfNeeded: sequence)) << 8 | 2
+    }
     enum Phase: String, Encodable {
         case awaitingInit, awaitingBuffer, offered, starting, started, announced
         case requestingPower, powerReply, querying, queried, timingReply, colorReply, settingMode, modeReply
@@ -153,7 +167,7 @@ struct VPhoneDCPAFK: Encodable {
                 // The status-only reply has no command echo. Correlate it
                 // with the sole request and the consumed TX entry.
                 let data = packet.body
-                guard packet.type == 0, data.count == 44, data.u32(0) == UInt32(sequence) << 8 | 2, data.u64(8) == 0,
+                guard packet.type == 0, data.count == 44, data.u32(0) == Self.commandHeader(sequence), data.u64(8) == 0,
                       data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u32(32) == 1 else { return false }
                 let fields = EndFields(word4: data.u32(4), word36: data.u32(36))
                 if phase == .endingSwap && matchLayer {
@@ -223,7 +237,7 @@ struct VPhoneDCPAFK: Encodable {
         // inline response occupies just 28 bytes. Never use it as an extent.
         let inner = operation == .swapBegin ? 0x11C : size - 44
         guard packet.type == 0, data.startIndex == 0, data.count == size,
-              data.u32(0) == UInt32(sequence) << 8 | 2, data.u32(4) == (repeatIRQ ? 0x100 : 0), data.u64(8) == 0,
+              data.u32(0) == Self.commandHeader(sequence), data.u32(4) == (repeatIRQ ? 0x100 : 0), data.u64(8) == 0,
               data.u32(16) == size - 40, data.u32(20) == 0x00C0_2004,
               data.u64(32) == 1, data.u32(40) == 0,
               data.u32(44) == operation.rawValue, data.u32(48) == inner else { return false }
@@ -309,8 +323,7 @@ struct VPhoneDCPAFK: Encodable {
         entry.putLE(UInt32(0x2050_4F49), at: 0)
         entry.putLE(UInt32(entry.count - 16), at: 4)
         entry.putLE(service.channel, at: 8)
-        entry[16] = 2
-        entry.putLE(sequence + 1, at: 17)
+        entry.putLE(Self.commandHeader(sequence + 1), at: 16)
         entry.putLE(UInt32(4 + length), at: 32)
         entry[36] = 4
         entry[37] = 0x10

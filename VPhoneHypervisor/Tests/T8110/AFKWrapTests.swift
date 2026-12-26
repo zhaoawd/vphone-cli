@@ -1,6 +1,18 @@
 import Foundation
 
 func testAFKWrap() throws {
+    for count in [Int.min, -1, 0, 1, 1025, Int.max] {
+        try check(VPhoneDCPAFK.Series(rawValue: count) == nil)
+    }
+    for count in [2, 8, 27, 64, 84, 260, 1024] {
+        let series = VPhoneDCPAFK.Series(rawValue: count)
+        try check(series?.rawValue == count && series?.additionalSwaps == max(0, count - 8))
+    }
+    for sequence: UInt16 in 1 ... 3077 {
+        let word: UInt32 = VPhoneDCPAFK.commandHeader(sequence)
+        try check(word & 0xFFFF_00FF == 2)
+        try check(word >> 8 == UInt32(sequence % 256))
+    }
     for block in [64, 128] {
         let offset = block == 64 ? 0 : 16384
         let capacity = 16384 - 3 * block

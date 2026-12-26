@@ -149,7 +149,7 @@ enum VPhoneASCEntry {
                 self == .secondTimer || displayInput != nil
         }
         var series: VPhoneDCPAFK.Series { self == .displayStream ? .stream : .cycle }
-        var swapCount: Int {
+        func swapCount(in series: VPhoneDCPAFK.Series) -> Int {
             switch self {
             case .displayCycle, .displayStream: series.rawValue
             case .displayThird, .displayThirdZero, .displayThirdIRQ: 3
@@ -322,10 +322,10 @@ enum VPhoneASCEntry {
             }
         }
         var postsLayer: Bool { self == .swapLayer || self == .swapEnd || swapPerformance != nil }
-        func afkCommand(_ sequence: UInt16) -> VPhoneDCPAFK.Operation? {
+        func afkCommand(_ sequence: UInt16, swaps: Int) -> VPhoneDCPAFK.Operation? {
             if sequence == 0 { return afkOperation }
             if sequence >= 11 {
-                guard Int(sequence) < 5 + swapCount * 3 else { return nil }
+                guard Int(sequence) < 5 + swaps * 3 else { return nil }
                 switch (sequence - 11) % 3 {
                 case 0: return .swapBegin
                 case 1: return .swapLayer
@@ -405,10 +405,14 @@ enum VPhoneASCEntry {
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil,
                     traceEntry: UInt64? = nil, directory: URL? = nil,
                     bootFrames: [VPhoneDCPBootFrame] = [], redraw: Redraw? = nil,
-                    didSwap: SwapObserver? = nil) throws -> VPhoneFirmwareEntry.Observation {
-        guard didSwap == nil || redraw != nil, (redraw != nil) == (mode == .displayCycle && !bootFrames.isEmpty),
+                    didSwap: SwapObserver? = nil, stream: VPhoneDCPAFK.Series? = nil) throws -> VPhoneFirmwareEntry.Observation {
+        let series = stream ?? mode.series
+        let swaps = mode.swapCount(in: series)
+        let repeated = mode == .displayCycle || mode == .displayStream
+        guard stream == nil || mode == .displayStream, didSwap == nil || redraw != nil,
+              (redraw != nil) == (repeated && !bootFrames.isEmpty),
               bootFrames.isEmpty || (mode == .swapStatus && bootFrames.count == 1) ||
-              ((mode == .secondNew || mode == .displayNew || mode == .displayCycle) && bootFrames.count == 2 &&
+              ((mode == .secondNew || mode == .displayNew || repeated) && bootFrames.count == 2 &&
                bootFrames[0].ram === bootFrames[1].ram) else {
             throw VPhoneT8110Error("Unexpected DCP boot frames")
         }
@@ -416,15 +420,17 @@ enum VPhoneASCEntry {
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
             (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
-        let capacity: VPhoneASCIOP.LogCapacity = mode == .displayStream ? .displayStream : mode.swapCount > 2 ? .displaySequence :
-            (mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard)
+        let capacity: VPhoneASCIOP.LogCapacity
+        if mode == .displayStream { capacity = .displayStream(series) }
+        else if swaps > 2 { capacity = .displaySequence }
+        else { capacity = mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard }
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile, capacity: capacity) : nil
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         if mode.displayBank {
             display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"], timing: mode.timing != nil,
-                                                     dsiPorts: mode.dsi == .ports, repeated: mode.swapCount > 2, series: mode.series)
+                                                     dsiPorts: mode.dsi == .ports, repeated: swaps > 2, series: series)
         }
         if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board, avSlot: mode.avSlot) }
         if let revision = mode.pipeRevision {
@@ -438,11 +444,11 @@ enum VPhoneASCEntry {
             }
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state,
                                              tunableMode: mode.tunableMode, pioDMA: mode.pioDMA,
-                                             programming: mode.programming, timing: mode.timing, series: mode.series)
+                                             programming: mode.programming, timing: mode.timing, series: series)
             if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
             if let dsi = mode.dsi { display?.dsi = try VPhoneDCPDSI(board, mode: dsi) }
             if mode == .m3PMGR || mode.gp13 != nil {
-                display?.performance = try VPhoneDCPPerformance(board, notify: mode.gp13 != nil, series: mode.series)
+                display?.performance = try VPhoneDCPPerformance(board, notify: mode.gp13 != nil, series: series)
             }
         }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
@@ -520,7 +526,7 @@ enum VPhoneASCEntry {
                 throw VPhoneT8110Error("Missing active DCP swap or layer storage")
             }
             if !bootFrames.isEmpty {
-                guard supplied < mode.swapCount, supplied == afk.priorCount,
+                guard supplied < swaps, supplied == afk.priorCount,
                       supplied == 0 || afk.previousSwap?.layer == bootFrames[(supplied - 1) % bootFrames.count].layer else {
                     throw VPhoneT8110Error("Unexpected rendered boot layer order")
                 }
@@ -554,7 +560,7 @@ enum VPhoneASCEntry {
             }
             if afk.priorCount >= 2 {
                 let index = afk.priorCount % 2
-                guard afk.priorCount < mode.swapCount, framebuffers.count == 2,
+                guard afk.priorCount < swaps, framebuffers.count == 2,
                       afk.previousSwap?.layer.surface.address == framebuffers[1 - index].base,
                       let prior = afk.earlierSwaps.last?.layer,
                       prior.surface.address == framebuffers[index].base, prior.mappedBytes == framebuffers[index].size else {
@@ -588,7 +594,7 @@ enum VPhoneASCEntry {
                                                gfx: mode.gfxSetup ? tables.map(VPhoneGFXEntry.init) : nil,
                                                io: io, smc: smc, display: display, service: service, syslog: log,
                                                channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry,
-                                               prepareLayer: prepareLayer, didSwap: didSwap) {
+                                               series: series, prepareLayer: prepareLayer, didSwap: didSwap) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {

@@ -38,10 +38,12 @@ extension T8110Lab {
     /// Include DMA and display verification in the interval between swaps.
     /// Exclude the first draw and frames with extra scalar comparisons.
     static func runLoop(_ loop: VPhoneG14Loop, metal: Bool, boot: URL?, displayIRQ: Bool,
-                        displayCycle: Bool, displayLive: Bool = false) throws -> SequenceReport {
+                        displayCycle: Bool, liveSeries: VPhoneDCPAFK.Series? = nil) throws -> SequenceReport {
         guard (boot == nil) == (loop.timing == nil) else { throw VPhoneT8110Error("Missing boot timing or firmware") }
-        guard !displayLive || (boot != nil && !displayCycle && loop.count >= VPhoneDCPAFK.swapLimit &&
-                               loop.memory.buffers.count == 2) else { throw VPhoneT8110Error("Invalid live DCP sequence") }
+        if let liveSeries {
+            guard boot != nil, displayIRQ, !displayCycle, loop.count >= liveSeries.rawValue,
+                  loop.memory.buffers.count == 2 else { throw VPhoneT8110Error("Invalid live DCP sequence") }
+        }
         var live: VPhoneDCPLiveDisplay?
         defer { live?.stop() }
         let memory = loop.memory
@@ -129,8 +131,8 @@ extension T8110Lab {
                 guard row != previous, presented < 64 || rows[presented % 64] == row else {
                     throw VPhoneT8110Error("Stale or unexpected pixels at frame \(presented + 1)")
                 }
-                if displayLive, let boot, loop.count - presented <= VPhoneDCPAFK.swapLimit {
-                    if live == nil { live = try VPhoneDCPLiveDisplay(boot, firstFrame: presented + 1) }
+                if let liveSeries, let boot, loop.count - presented <= liveSeries.rawValue {
+                    if live == nil { live = try VPhoneDCPLiveDisplay(boot, firstFrame: presented + 1, series: liveSeries) }
                     try live?.present(frame: presented + 1, surface: shape, pixels: bytes)
                 }
                 if presented < 64 { rows.append(row) }
@@ -170,8 +172,8 @@ extension T8110Lab {
                 }
             }
         }
-        if displayLive {
-            guard live?.report.replies.count == VPhoneDCPAFK.swapLimit else {
+        if let liveSeries {
+            guard live?.report.replies.count == liveSeries.rawValue else {
                 throw VPhoneT8110Error("Missing live DCP replies")
             }
         } else if let boot {
