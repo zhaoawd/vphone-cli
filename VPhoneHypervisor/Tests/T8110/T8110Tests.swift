@@ -23,8 +23,55 @@ func rejects(_ message: String = #function, _ body: () throws -> Void) throws {
 
 @main
 struct T8110Tests {
+    private static func graphicsCore() throws {
+        try testG14Queue()
+        try testReferenceFrame()
+        try testMetalArchive()
+        try testAGXDecoderErrors()
+        try testAGXCommands()
+        try testDrawDecoder()
+        try testAGXLayerDecoder()
+        try testFragmentMath()
+        try testAGXLayerReference()
+        try testG14TextureDescriptor()
+        try testG14Tiles()
+    }
+
+    private static func graphicsMetal(_ archives: [String]) throws {
+        try testFrames()
+        try testMetalReplay()
+        try testTiledMetal()
+        let graphics = archives.filter { URL(fileURLWithPath: $0).lastPathComponent.hasPrefix("draw_") }
+        let compute = archives.filter { !graphics.contains($0) }
+        if !compute.isEmpty { try testAGXMetal(compute) }
+        if !graphics.isEmpty { try testAGXRenderMetal(graphics) }
+    }
+
+    /// Only use the board description, our synthetic submissions and
+    /// optionally the archives built from Tests/T8110/Shaders.
+    private static func graphics(_ arguments: ArraySlice<String>) throws {
+        guard let directory = arguments.first else { throw TestFailure("Missing board directory") }
+        let board = try VPhoneD16Board(directory: URL(fileURLWithPath: directory))
+        try graphicsCore()
+        try testReplayMemory(board)
+        try testG14Submission(board)
+        try testG14VDM(board)
+        try testG14Loop(board)
+        try testG14Graphics(board)
+        let archives = Array(arguments.dropFirst())
+        if !archives.isEmpty {
+            for path in archives { try testLocalArchive(URL(fileURLWithPath: path)) }
+            try graphicsMetal(archives)
+        }
+    }
+
     static func main() {
         do {
+            if CommandLine.arguments.dropFirst().first == "--graphics" {
+                try graphics(CommandLine.arguments.dropFirst(2))
+                print("T8110 graphics tests passed")
+                return
+            }
             try testD16Manifest()
             try testFirmwareInventory()
             try testBootImage()
@@ -41,26 +88,9 @@ struct T8110Tests {
             try testUATRead()
             try testUATWrite()
             try testDART()
-            try testG14Queue()
-            try testReferenceFrame()
-            try testMetalArchive()
-            try testAGXDecoderErrors()
-            try testAGXCommands()
-            try testDrawDecoder()
-            try testAGXLayerDecoder()
-            try testFragmentMath()
-            try testAGXLayerReference()
-            try testG14TextureDescriptor()
-            try testG14Tiles()
+            try graphicsCore()
             if CommandLine.arguments.dropFirst().first == "--metal" {
-                try testFrames()
-                try testMetalReplay()
-                try testTiledMetal()
-                let archives = CommandLine.arguments.dropFirst(2)
-                let graphics = archives.filter { URL(fileURLWithPath: $0).lastPathComponent.hasPrefix("draw_") }
-                let compute = archives.filter { !graphics.contains($0) }
-                if !compute.isEmpty { try testAGXMetal(compute) }
-                if !graphics.isEmpty { try testAGXRenderMetal(graphics) }
+                try graphicsMetal(Array(CommandLine.arguments.dropFirst(2)))
             } else if CommandLine.arguments.dropFirst().first == "--archive" {
                 for path in CommandLine.arguments.dropFirst(2) { try testLocalArchive(URL(fileURLWithPath: path)) }
             } else if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--boot" {

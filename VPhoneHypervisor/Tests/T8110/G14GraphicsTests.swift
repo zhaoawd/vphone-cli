@@ -50,6 +50,7 @@ func testG14Graphics(_ board: VPhoneD16Board) throws {
     try check(try frame.inspectGraphics().tiler.stampValue == 0x300)
     try testGraphicsCompletion(trace, board)
     try testIndexedGraphics(basic, board)
+    try testG14IndexPages(board)
     print("Verified G14 TA, barrier, 3D, StartTA/Start3D and attachment binding")
 }
 
