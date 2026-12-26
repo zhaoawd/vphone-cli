@@ -25,7 +25,7 @@ extension T8110Lab {
         let frames, frameChanges, comparisons, maxReferenceError, pipelineHits, surfaceChecks: Int
         let distinctSurfaces: Int
         let textureHits, textureUploads: Int
-        let privateAllocations, privateReuses: Int
+        let privateDraws, privateAllocations, privateReuses: Int
         let warmFrameMilliseconds, gpuMilliseconds: Times?
         let elapsedSeconds: Double
         let guest: VPhoneD16Diagnostic.Result
@@ -41,7 +41,7 @@ extension T8110Lab {
         var presented = 0, comparisons = 0, error = 0, hits = 0, surfaces = 0
         var surfaceIDs = Set<IOSurfaceID>()
         var textureHits = 0, uploads = 0
-        var privateAllocations = 0, privateReuses = 0
+        var privateDraws = 0, privateAllocations = 0, privateReuses = 0
         var previous: Data?
         var rows = [Data]()
         var pending: (bytes: Data, frame: VPhoneAGXRenderer.Frame?)?
@@ -59,9 +59,11 @@ extension T8110Lab {
                 if let renderer {
                     let result = try renderer.render(submission.input)
                     completed = result
-                    guard result.privateDraws == 1, result.pipelineHits == (presented > 0 ? 1 : 0) else {
+                    guard result.privateDraws == loop.drawsPerFrame,
+                          result.pipelineHits == (presented > 0 ? loop.drawsPerFrame : 0) else {
                         throw VPhoneT8110Error("Inconsistent pipeline reuse")
                     }
+                    privateDraws += result.privateDraws
                     hits += result.pipelineHits
                     textureHits += result.textureHits
                     uploads += result.textureUploads
@@ -129,7 +131,7 @@ extension T8110Lab {
                               comparisons: comparisons, maxReferenceError: error, pipelineHits: hits, surfaceChecks: surfaces,
                               distinctSurfaces: surfaceIDs.count,
                               textureHits: textureHits, textureUploads: uploads,
-                              privateAllocations: privateAllocations, privateReuses: privateReuses,
+                              privateDraws: privateDraws, privateAllocations: privateAllocations, privateReuses: privateReuses,
                               warmFrameMilliseconds: Times(warm), gpuMilliseconds: Times(gpu),
                               elapsedSeconds: Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, guest: result)
     }

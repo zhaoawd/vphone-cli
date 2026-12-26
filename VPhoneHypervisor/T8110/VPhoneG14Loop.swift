@@ -6,18 +6,27 @@ import Foundation
 struct VPhoneG14Loop {
     let memory: VPhoneFrameMemory
     let count: Int
+    let drawsPerFrame: Int
     let descriptor: Data
     let writablePages: [UInt64]
     private let first: VPhoneG14Graphics.Work
 
-    init(board: VPhoneD16Board, compute: Data, draw: VPhoneAGXRenderProgram, count: Int) throws {
+    init(board: VPhoneD16Board, compute: Data, draw: VPhoneAGXRenderProgram, count: Int,
+         background: VPhoneAGXRenderProgram? = nil) throws {
         guard (2 ... 1024).contains(count), draw.operation == .sample,
               let graphics = board.devices["gfx-asc"], graphics.interrupts.count >= 4 else {
             throw VPhoneT8110Error("Expected a textured pipeline and 2...1024 frames")
         }
+        guard background?.operation != .sample, background?.operation != .read else {
+            throw VPhoneT8110Error("Expected an untextured background")
+        }
         self.count = count
+        drawsPerFrame = background == nil ? 1 : 2
         let trace = try VPhoneFrameTrace.diagnostic(board, shader: compute, useCDM: true)
-            .withFirmwareQueue().withGeometry(draw, textureLayout: .gpu).withGraphicsQueues(cyclic: true)
+            .withFirmwareQueue()
+            .withGeometry(background ?? draw, textureLayout: .gpu, shape: background == nil ? .triangles : .rebind,
+                          overlay: background == nil ? nil : draw)
+            .withGraphicsQueues(cyclic: true)
         let frame = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: true)
         memory = frame
         let work = try frame.inspectGraphics(reservingComputeSlot: true)
@@ -42,19 +51,22 @@ struct VPhoneG14Loop {
         // Appended after the two immutable completion records. These
         // addresses are IPAs. The VDM stream itself remains UAT-addressed.
         var bytes = Data(count: 112 + 64 * 36)
+        // Move only the textured triangles. With two programs the VDM
+        // stream and the background remain on a read-only guest page.
+        let positions = work.commands.address + (background == nil ? 0 : page) + 0x800
         let args: [UInt64] = try [
             UInt64(count), graphics.base + 0x8000, unmask, 1 << (irq % 32), 0x10000 | irq,
             writable(fw, work.eventState, 0x24),
             writable(fw, ta.channelState, 0x24), writable(fw, render.channelState, 0x24),
             writable(fw, ta.queuePointers, 0x44), writable(fw, render.queuePointers, 0x44),
             writable(fw, ta.workAddress, 0x59C), writable(fw, render.workAddress, 0x8FC),
-            writable(fw, work.barrier, 24), writable(app, work.commands.address + 0x800, 9 * 16),
+            writable(fw, work.barrier, 24), writable(app, positions, 9 * 16),
         ]
         guard args.count == 14, pages.count == 7, work.eventNext == 1 else {
             throw VPhoneT8110Error("Unexpected cyclic queue layout")
         }
         for (index, arg) in args.enumerated() { bytes.putLE(arg, at: index * 8) }
-        let geometry = try app.capture(at: work.commands.address + 0x800, count: 9 * 16)
+        let geometry = try app.capture(at: positions, count: 9 * 16)
         for phase in 0 ..< 64 {
             // Integral 256-pixel viewport coordinates, +/-16 pixels.
             let delta = Float(16 - abs(((phase + 16) % 64) - 32)) / 128

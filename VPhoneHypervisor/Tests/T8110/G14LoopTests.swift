@@ -8,6 +8,16 @@ func testG14Loop(_ board: VPhoneD16Board) throws {
     try rejects { _ = try loop(1) }
     try rejects { _ = try loop(1025) }
     let stream = try loop(260)
+    try check(stream.drawsPerFrame == 1)
+    let fill = try VPhoneAGXRenderProgram(vertex: colorVertex, fragment: colorFragment)
+    try rejects { _ = try VPhoneG14Loop(board: board, compute: scaleCode, draw: program, count: 2, background: program) }
+    let paired = try VPhoneG14Loop(board: board, compute: scaleCode, draw: program, count: 260, background: fill)
+    let commands = try paired.memory.inspectGraphics(reservingComputeSlot: true).commands
+    try check(paired.drawsPerFrame == 2 && commands.length == 184 && paired.writablePages.count == 7)
+    let base = paired.memory.trace.ramBase + commands.address
+    try check(!paired.writablePages.contains(base))
+    try check(paired.writablePages.contains(base + 0x4000) && paired.descriptor.u64(104) == base + 0x4800)
+    try check(paired.descriptor.suffix(64 * 36) == stream.descriptor.suffix(64 * 36))
     let memory = stream.memory
     let trace = memory.trace
     let work = try memory.inspectGraphics(reservingComputeSlot: true)

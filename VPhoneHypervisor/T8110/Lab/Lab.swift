@@ -30,8 +30,8 @@ struct T8110Lab {
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
             let asc = arguments.count == 3 && (gfx.contains(arguments[1]) || dcp.contains(arguments[1]))
             let geometryOptions = (7 ... 8).contains(arguments.count) && arguments[1] == "geometry-sample"
-            let overlaySample = arguments.count == 7 && arguments[1] == "dcp-frame-sample"
-            guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || overlaySample || asc else {
+            let twoPrograms = arguments.count == 7 && ["dcp-frame-sample", "frames", "frames-metal"].contains(arguments[1])
+            guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || twoPrograms || asc else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
@@ -47,7 +47,7 @@ struct T8110Lab {
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
-                       vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count>
+                       vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -71,7 +71,7 @@ struct T8110Lab {
                     throw VPhoneT8110Error("Missing DCP boot display mode")
                 }
                 let program = try renderShader(arguments[4])
-                let overlay = overlaySample ? try renderShader(arguments[6]) : nil
+                let overlay = twoPrograms ? try renderShader(arguments[6]) : nil
                 let tiled = program.operation == .sample || overlay?.operation == .sample
                 let trace = try VPhoneFrameTrace.diagnostic(board, shader: computeShader(arguments[3]), useCDM: true,
                                                             timing: timing)
@@ -83,7 +83,8 @@ struct T8110Lab {
             case "frames", "frames-metal":
                 guard let count = Int(arguments[5]) else { throw VPhoneT8110Error("Invalid frame count") }
                 let loop = try VPhoneG14Loop(board: board, compute: computeShader(arguments[3]),
-                                             draw: renderShader(arguments[4]), count: count)
+                                             draw: renderShader(arguments[4]), count: count,
+                                             background: twoPrograms ? renderShader(arguments[6]) : nil)
                 try report(runLoop(loop, metal: arguments[1] == "frames-metal"))
             case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])

@@ -123,7 +123,7 @@ test-t8110-submit: t8110-lab test-t8110-shaders
 	zsh Tests/T8110/Submission.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" \
 		"$(OUT)/.build/G14P/vphone_scale.gpulib" "$(OUT)/.build/G14P/draw_cyan.gpulib"
 	zsh Tests/T8110/FrameSequence.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" \
-		"$(OUT)/.build/G14P/vphone_scale.gpulib" "$(OUT)/.build/G14P/draw_tex.gpulib"
+		"$(OUT)/.build/G14P/vphone_scale.gpulib" "$(OUT)/.build/G14P/draw_tex.gpulib" "$(OUT)/.build/G14P/draw_fill.gpulib"
 
 .PHONY: test-t8110-dcp-frame
 test-t8110-dcp-frame: t8110-lab $(if $(T8110_SHADERS),,test-t8110-shaders)
