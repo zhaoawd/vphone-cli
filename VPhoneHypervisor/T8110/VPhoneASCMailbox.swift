@@ -334,6 +334,15 @@ struct VPhoneASCFIFOTrace {
         }
     }
 
+    mutating func discoverAFK(_ rings: UnsafeMutableRawBufferPointer) throws {
+        let start = VPhoneASCMailbox.Message(endpoint: VPhoneDCPAFK.endpoint, data: 0xA3 << 48)
+        guard box.irqLevels[2], receivedByIOP.contains(start) else { return }
+        try receive { peer, message in
+            // No fallible operation after the RX cursor is committed.
+            peer.afk?.discover(message, rings) == true
+        }
+    }
+
     /// The opening word is specific to this observation. Do not treat
     /// its upper bits as a memory address or a negotiated ABI version.
     mutating func offerDisplayMemory(_ memory: VPhoneDCPServiceMemory) throws {

@@ -87,7 +87,64 @@ private func testAFKRings(_ ready: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServic
         try check(link.afk?.tx?.capacity == 16192 && link.afk?.rx?.blockSize == 128 && link.afk?.rx?.capacity == 16000)
         try check(try link.pendingMessages().isEmpty && link.messagesForIOP == 1)
         try check(link.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A3_0000_0000_0000)
+        try testAFKDiscovery(link, shared)
         try post(tx, to: &link, in: shared)
         try check(try link.pendingMessages().count == 1 && link.messagesForIOP == 0)
     }
+}
+
+private func testAFKDiscovery(_ starting: VPhoneASCFIFOTrace, _ shared: Data) throws {
+    let ack: UInt64 = 0x0086_0000_0000_0000
+    let receive: UInt64 = 0x0085_0000_0100_0000
+    let ring = 16384
+    let record = ring + 384
+    var buffer = shared
+    buffer.putLE(UInt32(256), at: ring + 256)
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 116), (8, 7), (12, 0), (16, 0x0001_F000), (20, 108),
+        (72, 0xD3), (76, 0x8100_0002), (80, 0x0900_000C), (96, 0x0400_0040),
+        (100, 3), (108, 0x0900_000F), (128, 0x8B00_0001),
+    ] { buffer.putLE(value, at: record + index) }
+    for (index, name) in [(40, "disp0-service"), (84, "interface-id"), (112, "ep-has-desc-mgr")] {
+        let start = record + index
+        buffer.replaceSubrange(start ..< start + name.utf8.count, with: name.utf8)
+    }
+    // The fixed name slot and the property key can have nonzero padding.
+    buffer[record + 60] = 0xFE
+    buffer[record + 127] = 0xCD
+    func post(_ word: UInt64, to peer: inout VPhoneASCFIFOTrace, in data: inout Data) throws {
+        try check(peer.transfer(.init(offset: 0x4820, first: word, second: 35)) != nil)
+        try data.withUnsafeMutableBytes { try peer.discoverAFK($0) }
+    }
+    var early = starting
+    let initial = buffer
+    try post(receive, to: &early, in: &buffer)
+    try check(try early.pendingMessages().count == 1 && buffer == initial)
+    var ready = starting
+    try post(ack, to: &ready, in: &buffer)
+    try check(try ready.pendingMessages().isEmpty && ready.afk?.phase == .started && buffer == initial)
+    for (index, value): (Int, UInt32) in [
+        (ring, 16192), (ring + 128, 1), (ring + 128, 256), (ring + 256, 128),
+        (ring + 256, 16000), (ring + 256, .max), (record, 0), (record + 4, .max),
+        (record + 4, 115), (record + 12, 4), (record + 20, 107), (record + 40, 0),
+        (record + 72, 0), (record + 76, 0x8100_0003), (record + 80, 0x09FF_FFFF),
+        (record + 96, 0x0400_0020), (record + 112, 0), (record + 128, 0x0B00_0001),
+        (record + 128, 0x8B00_0002),
+    ] {
+        var bad = ready
+        var bytes = initial
+        bytes.putLE(value, at: index)
+        let before = bytes
+        try post(receive, to: &bad, in: &bytes)
+        try check(try bad.pendingMessages().count == 1 && bytes == before && bad.afk?.service == nil)
+    }
+    try post(receive, to: &ready, in: &buffer)
+    try check(try ready.pendingMessages().isEmpty && ready.afk?.phase == .announced)
+    try check(ready.afk?.service?.name == "disp0-service" && ready.afk?.service?.channel == 7)
+    try check(ready.afk?.service?.interfaceID == 3 && ready.afk?.service?.hasDescriptorManager == true)
+    var expected = initial
+    expected.putLE(UInt32(256), at: ring + 128)
+    try check(buffer == expected && ready.messagesForIOP == 0)
+    try post(receive, to: &ready, in: &buffer)
+    try check(try ready.pendingMessages().count == 1 && buffer == expected)
 }

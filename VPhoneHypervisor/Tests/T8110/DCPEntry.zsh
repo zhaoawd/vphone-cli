@@ -508,4 +508,11 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation toAP.0.endpoint) == 35 && $(dcp_observation toAP.1.endpoint) == 35 ]]
     (( $(dcp_observation toAP.0.data) == 0x0086000000000000 && $(dcp_observation toAP.1.data) == 0x0085000001000000 ))
     print "dcp-afk-start validated both ring headers and received START_ACK and RECV"
+    result=$("$lab" dcp-afk-discover "$inputs")
+    [[ $(dcp_observation stop) == wait && $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation afk.phase) == announced && $(dcp_observation afk.service.name) == disp0-service ]]
+    [[ $(dcp_observation afk.service.channel) == 0 && $(dcp_observation afk.service.interfaceID) == 1 ]]
+    [[ $(dcp_observation afk.service.hasDescriptorManager) == true ]]
+    print "dcp-afk-discover received the disp0-service announcement on channel 0, interface 1"
 fi
