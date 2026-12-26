@@ -199,6 +199,7 @@ struct VPhoneASCFIFOTrace {
     private(set) var power = Power.waitingForIOP
     private(set) var syslog: VPhoneDCPSyslog?
     private var box = VPhoneASCMailbox()
+    private var savedOutboxStatus: UInt64?
 
     init() throws { try box.write(0x44, 4, 0x10) }
 
@@ -403,13 +404,21 @@ struct VPhoneASCFIFOTrace {
         let offset = pending.offset, width = pending.width
         let result: UInt64
         do {
-            if let store = pending.store {
+            if offset == 0x8114 {
+                // The DCP idle path saves the AP status and restores the
+                // same word on wake. Queue pointers remain hardware-owned.
+                let current = try box.read(offset, width)
+                if let store = pending.store {
+                    guard store == savedOutboxStatus, store == current, store & 0x40000 == 0 else { return nil }
+                    try box.write(offset, width, store & 1)
+                    savedOutboxStatus = nil
+                } else {
+                    savedOutboxStatus = current
+                }
+                result = current
+            } else if let store = pending.store {
                 try box.writeIOP(offset, width, store)
                 result = store
-            } else if offset == 0x8114 {
-                // The boot display probe also reads the AP view of the
-                // local outbox. Do not consume an AP message here.
-                result = try box.read(offset, width)
             } else {
                 // A payload read latches the head only. Record delivery
                 // after the matching endpoint read has committed the pop.

@@ -59,8 +59,16 @@ func testASCIOPMailbox(_ buffers: VPhoneDCPServiceMemory? = nil) throws {
     try check(trace.transfer(.init(offset: 0x4820, first: 35, second: 0x37))?.0 == 35)
     try check(trace.log.count == 2)
     try check(trace.access(.init(offset: 0x8114, width: 8, store: nil)) == nil)
+    let restore = VPhoneASCIOP.Pending(offset: 0x8114, width: 4, store: 0x100101)
+    try check(trace.access(restore) == nil)
     try check(trace.access(.init(offset: 0x8114, width: 4, store: 1)) == nil)
     try check(trace.access(.init(offset: 0x8114, width: 4, store: nil)) == 0x100101)
+    var stale = trace
+    try check(stale.transfer(.init(offset: 0x4820, first: 9, second: 1)) != nil)
+    try check(stale.access(restore) == nil)
+    try check(trace.access(.init(offset: 0x8114, width: 4, store: 0x100100)) == nil)
+    try check(trace.access(.init(offset: 0x8114, width: 8, store: 0x100101)) == nil)
+    try check(trace.access(restore) == 0x100101 && trace.access(restore) == nil)
     for _ in 0 ..< 2 { try check(try trace.pendingMessages() == [.init(endpoint: 0x37, data: 35)]) }
     try trace.replyToHello()
     try check(trace.receivedByAP.isEmpty && trace.messagesForIOP == 0)

@@ -12,7 +12,9 @@ enum VPhoneASCEntry {
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
         case delayed165, delayed166, ack165, ack166, adjacent, inbox, epmap
         case servicesEdge = "services-edge", services, buffers, ioreport, power, syslog, logs
-        case ep32, ep55, shared, start, bootDisplay = "boot-display", bootMailbox = "boot-mailbox"
+        case ep32, ep55, shared, start
+        case bootDisplay = "boot-display", bootMailbox = "boot-mailbox", bootIO = "boot-io"
+        case bootWake = "boot-wake"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -21,7 +23,7 @@ enum VPhoneASCEntry {
                                   .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer, .heap165, .heap166,
                                   .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox, .epmap,
                                   .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs,
-                                  .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox]
+                                  .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO, .bootWake]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -54,11 +56,13 @@ enum VPhoneASCEntry {
         var displayEndpoint: UInt8? {
             switch self {
             case .ep32: 0x20
-            case .bootDisplay, .bootMailbox: 0x23
+            case .bootDisplay, .bootMailbox, .bootIO, .bootWake: 0x23
             case .ep55, .shared, .start: 0x37
             default: nil
             }
         }
+        var startAtWait: Bool { self == .bootWake }
+        var displayBank: Bool { self == .bootIO || startAtWait }
         var collectsLogs: Bool { self == .logs || displayEndpoint != nil }
         var serviceLayout: VPhoneDCPServiceMemory.Layout {
             if self == .shared || self == .start { return .iomfb }
@@ -94,9 +98,10 @@ enum VPhoneASCEntry {
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
             (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile) : nil
-        let smc = try mode == .bootMailbox ? VPhoneDCPSMCOutbox(board?.devices["smc"]) : nil
-        let display = try mode == .display || mode.monitorExclusive ?
+        let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMCOutbox(board?.devices["smc"]) : nil
+        var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
+        if mode.displayBank { display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"]) }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
         let service = try mode.usesBuffers ?
             VPhoneDCPServiceMemory(image: image, heap: heap, mapper: board?.dartMappers["mapper-dcp"],

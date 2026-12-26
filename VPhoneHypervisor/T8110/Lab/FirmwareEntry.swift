@@ -54,10 +54,12 @@ enum VPhoneFirmwareEntry {
         let dataStores: [VPhoneASCPreload.DataStore]
         let tuningProfile: String?
         let initialAON, finalAON, preLLCFlush: UInt32?
+        let contextPointer: UInt64?
         let io: [VPhoneASCIOP.Access]?
         let smc: VPhoneDCPSMCOutbox?
         let pendingIO: VPhoneASCIOP.Pending?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
+        let displayBank: VPhoneDCPDisplayBank?
         let panel: VPhoneDCPDisplayTarget?
         let heap: VPhoneDCPHeap?
         let heapPages: Int?
@@ -74,6 +76,7 @@ enum VPhoneFirmwareEntry {
         let fifoMask: UInt32?
         let firstSend: MailboxSend?
         let replyAtWaitPC: String?
+        let displayWakePC: String?
         let helloReadBeforeWait: Bool?
         let wait: Wait?
         let dataAbort: VPhoneDCPVectorObserver.Report?
@@ -136,6 +139,7 @@ enum VPhoneFirmwareEntry {
         var delay: VPhoneASCEntry.Mode.Delay?
         var helloReadBeforeWait: Bool?
         var replyAtWaitPC: String?
+        var displayWakePC: String?
         var injectIRQ = false
         var edge = false
         var inboxLine: VPhoneASCIOP.InboxLine?
@@ -198,7 +202,9 @@ enum VPhoneFirmwareEntry {
         var rejected: String?
         var debug = VPhoneAPDebug()
         var tuning: VPhoneIcestormTuning?
-        if case let .asc(mode, _, _) = target, mode.useTuning { tuning = .init(aon: mode.initialAON) }
+        if case let .asc(mode, _, _) = target, mode.useTuning {
+            tuning = .init(aon: mode.initialAON, modelIdle: mode.displayBank)
+        }
         var writes: [String] = []
         var reads: [String] = []
         var stores: [VPhoneASCPreload.DataStore] = []
@@ -229,7 +235,9 @@ enum VPhoneFirmwareEntry {
             if peerMode?.acknowledgesIOReport == true { try fifo?.acknowledgeIOReport() }
             if peerMode?.requestsPower == true { try fifo?.advancePower() }
             if peerMode?.collectsLogs == true, let syslog { try fifo?.collectSyslog(syslog) }
-            if let endpoint = peerMode?.displayEndpoint { try fifo?.startDisplayEndpoint(endpoint) }
+            if let endpoint = peerMode?.displayEndpoint, peerMode?.startAtWait == false {
+                try fifo?.startDisplayEndpoint(endpoint)
+            }
             if peerMode?.displayEndpoint == 0x23 { try fifo?.beginBootDisplay() }
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
@@ -264,6 +272,18 @@ enum VPhoneFirmwareEntry {
                 guard fifo?.requestIRQ == true, io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
                 replyAtWaitPC = hex(pc)
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "resume DCP on inbox IRQ")
+                continue
+            }
+            // The second experiment starts the endpoint after the IOP
+            // goes idle. Wake only for a new, deliverable mailbox IRQ.
+            if translated, peerMode?.startAtWait == true, let endpoint = peerMode?.displayEndpoint,
+               displayWakePC == nil, tuning?.contextPointer != nil, fault.syndrome >> 26 == 1,
+               fault.syndrome & 3 == 0, let inboxLine, fifo?.messagesForIOP == 0 {
+                try fifo?.startDisplayEndpoint(endpoint)
+                guard fifo?.requestIRQ == true,
+                      io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
+                displayWakePC = hex(pc)
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for STARTEP")
                 continue
             }
             let smcWindow = smc?.window
@@ -357,6 +377,8 @@ enum VPhoneFirmwareEntry {
                     result = fifo?.access(request)
                 } else if access.width == 8 {
                     result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
+                } else if let value = display?.bank?.access(ipa: fault.physical_address, write: write) {
+                    result = UInt64(value)
                 } else if !access.store, let inboxLine,
                           let event = io?.claimInbox(ipa: fault.physical_address, line: inboxLine,
                                                      pending: fifo?.requestIRQ == true) {
@@ -551,9 +573,9 @@ enum VPhoneFirmwareEntry {
                                permissionSlots: permissions.slots.compactMap { $0 }.count,
                                rejectedPermissionWrite: rejected, sprrConfig: permissions.config == 0 ? nil : hex(permissions.config),
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
-                               initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush, io: io?.log,
-                               smc: smc,
-                               pendingIO: pendingIO, displayIO: display?.log, panel: changes.panel,
+                               initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush,
+                               contextPointer: tuning?.contextPointer, io: io?.log, smc: smc,
+                               pendingIO: pendingIO, displayIO: display?.log, displayBank: display?.bank, panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,
                                syslog: fifo?.syslog, logNonzeroBytes: changes.logNonzeroBytes,
@@ -561,7 +583,7 @@ enum VPhoneFirmwareEntry {
                                displayPages: changes.displayPages, command: result,
                                allocation: traceEntry == nil ? vectorObserver?.observed : nil,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
-                               firstSend: firstSend, replyAtWaitPC: replyAtWaitPC,
+                               firstSend: firstSend, replyAtWaitPC: replyAtWaitPC, displayWakePC: displayWakePC,
                                helloReadBeforeWait: helloReadBeforeWait, wait: wait,
                                dataAbort: vectorObserver?.report, crash: crash, diagnostics: diagnostics,
                                toAP: fifo?.pendingMessages(),

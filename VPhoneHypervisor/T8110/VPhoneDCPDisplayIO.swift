@@ -27,6 +27,30 @@ struct VPhoneARM64PreIndex {
     }
 }
 
+/// Write trace for the 32-bit port on disp0 window 4. DCP selects 0 or
+/// 1 in its caller. There is no assumed readback or interrupt side effect.
+struct VPhoneDCPDisplayBank: Encodable {
+    let window: VPhoneD16Device.Window
+    private(set) var log = [VPhoneASCIOP.Access]()
+
+    init(_ device: VPhoneD16Device?) throws {
+        guard let device, device.compatible == "disp0,t8110",
+              let window = device.windows.first(where: { $0.index == 4 }),
+              window.base.isMultiple(of: 0x4000), window.size >= 0x78,
+              window.base <= UInt64.max - window.size else {
+            throw VPhoneT8110Error("Missing disp0 window 4")
+        }
+        self.window = window
+    }
+
+    mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
+        guard log.count < 64, ipa == window.base + 0x74,
+              let write, write <= 1 else { return nil }
+        log.append(.init(offset: ipa - window.base, write: true, value: write))
+        return write
+    }
+}
+
 /// A display register and a candidate EHID10 mirror. Offsets are relative
 /// to the D16AP disp0 aperture, which overlaps several other devices.
 /// Never map that window as RAM.
@@ -39,6 +63,7 @@ struct VPhoneDCPDisplayIO {
 
     let window: VPhoneD16Device.Window
     private(set) var log = [Access]()
+    var bank: VPhoneDCPDisplayBank?
     private var control: UInt32 = 0
     private let emptySnapshot: Bool
 

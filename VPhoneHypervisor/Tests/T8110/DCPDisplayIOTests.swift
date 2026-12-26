@@ -49,4 +49,18 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
     try check(snapshot.log.count == 9 && snapshot.access(ipa: base + 0x140020, write: nil) == nil)
     try check(snapshot.access(ipa: base - 8, write: nil) == nil)
     try check(snapshot.access(ipa: .max, write: nil) == nil)
+    try rejects { _ = try VPhoneDCPDisplayBank(board.devices["dcp"]) }
+    var bank = try VPhoneDCPDisplayBank(board.devices["disp0"])
+    let port = bank.window.base + 0x74
+    try check(port == 0x2_3134_4074)
+    for skipped: UInt64 in [0, port - 4, port - 1, port + 4, .max] {
+        try check(bank.access(ipa: skipped, write: 1) == nil)
+    }
+    try check(bank.access(ipa: port, write: nil) == nil && bank.access(ipa: port, write: 2) == nil)
+    try check(bank.log.isEmpty)
+    for word: UInt32 in [1, 0] {
+        try check(bank.access(ipa: port, write: word) == word)
+        try check(bank.log.last?.offset == 0x74 && bank.log.last?.value == word)
+    }
+    try check(bank.log.count == 2 && bank.access(ipa: port, write: nil) == nil)
 }

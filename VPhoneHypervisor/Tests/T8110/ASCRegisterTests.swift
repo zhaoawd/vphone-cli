@@ -16,6 +16,19 @@ func testAPDebugRegisters() throws {
     let counterRead = VPhoneARM64SysRegister(esr: 0x6231_fc09)!
     let counterWrite = VPhoneARM64SysRegister(esr: 0x6231_fc08)!
     var defaultTuning = VPhoneIcestormTuning()
+    let contextStore = VPhoneARM64SysRegister(esr: 0x6232_7c00)!
+    let contextLoad = VPhoneARM64SysRegister(esr: 0x6232_7c01)!
+    var idle = VPhoneIcestormTuning(aon: 0, modelIdle: true)
+    try check(contextStore.name == "S3_1_C15_C0_1")
+    try check(!defaultTuning.write(contextStore, value: 1) && idle.read(contextLoad) == nil)
+    try check(idle.write(contextStore, value: 0x1_0000_4000) && idle.read(contextLoad) == 0x1_0000_4000)
+    try check(idle.read(contextStore) == nil && !idle.write(contextLoad, value: 8))
+    try check(!idle.write(VPhoneARM64SysRegister(esr: 0x6232_7c02)!, value: 0))
+    try check(idle.read(contextLoad) == 0x1_0000_4000 && defaultTuning.read(contextLoad) == nil)
+    let sourceIDs = VPhoneARM64SysRegister(esr: 0x6239_7d01)!
+    try check(sourceIDs.name == "S3_5_C15_C0_4" && defaultTuning.read(sourceIDs) == nil)
+    try check(idle.read(sourceIDs) == 0 && !idle.write(VPhoneARM64SysRegister(esr: 0x6239_7d00)!, value: 0))
+    try check(idle.read(VPhoneARM64SysRegister(esr: 0x6239_7d03)!) == nil)
     try check(defaultTuning.read(counterRead) == nil && !defaultTuning.write(counterWrite, value: 1))
     for initial: UInt32 in [0, 1] {
         var counters = VPhoneIcestormTuning(aon: initial)
