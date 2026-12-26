@@ -25,6 +25,7 @@ extension T8110Lab {
         let frames, frameChanges, comparisons, maxReferenceError, pipelineHits, surfaceChecks: Int
         let distinctSurfaces: Int
         let textureHits, textureUploads: Int
+        let privateAllocations, privateReuses: Int
         let warmFrameMilliseconds, gpuMilliseconds: Times?
         let elapsedSeconds: Double
         let guest: VPhoneD16Diagnostic.Result
@@ -40,6 +41,7 @@ extension T8110Lab {
         var presented = 0, comparisons = 0, error = 0, hits = 0, surfaces = 0
         var surfaceIDs = Set<IOSurfaceID>()
         var textureHits = 0, uploads = 0
+        var privateAllocations = 0, privateReuses = 0
         var previous: Data?
         var rows = [Data]()
         var pending: (bytes: Data, frame: VPhoneAGXRenderer.Frame?)?
@@ -63,6 +65,8 @@ extension T8110Lab {
                     hits += result.pipelineHits
                     textureHits += result.textureHits
                     uploads += result.textureUploads
+                    privateAllocations += result.privateAllocations
+                    privateReuses += result.privateReuses
                     gpu.append(result.gpuSeconds * 1000)
                     bytes = result.bytes
                     if presented < 2 || presented.isMultiple(of: 64) || presented + 1 == loop.count {
@@ -125,6 +129,7 @@ extension T8110Lab {
                               comparisons: comparisons, maxReferenceError: error, pipelineHits: hits, surfaceChecks: surfaces,
                               distinctSurfaces: surfaceIDs.count,
                               textureHits: textureHits, textureUploads: uploads,
+                              privateAllocations: privateAllocations, privateReuses: privateReuses,
                               warmFrameMilliseconds: Times(warm), gpuMilliseconds: Times(gpu),
                               elapsedSeconds: Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, guest: result)
     }

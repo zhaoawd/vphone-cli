@@ -26,6 +26,7 @@ final class VPhoneAGXRenderer {
         let computePasses: Int
         let privateDraws, pipelineHits: Int
         let textureHits, textureUploads: Int
+        let privateAllocations, privateReuses: Int
         let gpuSeconds: Double
     }
 
@@ -36,10 +37,19 @@ final class VPhoneAGXRenderer {
     private let swap: MTLComputePipelineState
     private lazy var geometry = VPhoneAGXDrawEngine(self)
     private var textures = VPhoneAGXTextureCache()
+    private let privateTextureBudget: Int
+    private var intermediates: [MTLTexture] = []
 
-    func resetTextures() { textures = VPhoneAGXTextureCache() }
+    func resetTextures() {
+        textures = VPhoneAGXTextureCache()
+        intermediates.removeAll()
+    }
 
-    init() throws {
+    init(privateTextureBudget: Int = VPhoneDeviceRAM.transferLimit) throws {
+        guard (0 ... VPhoneDeviceRAM.transferLimit).contains(privateTextureBudget) else {
+            throw VPhoneT8110Error("Invalid private texture budget")
+        }
+        self.privateTextureBudget = privateTextureBudget
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
             throw VPhoneT8110Error("Metal is unavailable")
         }
@@ -113,12 +123,37 @@ final class VPhoneAGXRenderer {
         }
         var sources: [MTLTexture] = []
         var pending = textures
+        // Each layer owns its target through the final composite. Only a
+        // cleared draw attachment or a full compute overwrite can use this
+        // storage. Keep uploaded images and exported surfaces separate.
+        var available = intermediates
+        intermediates.removeAll()
+        var next: [MTLTexture] = []
+        var remaining = privateTextureBudget, reuses = 0, allocations = 0
+        func intermediate(_ layout: VPhoneFrameSurface, _ usage: MTLTextureUsage) throws -> MTLTexture {
+            let result: MTLTexture
+            if let index = available.firstIndex(where: {
+                $0.width == layout.width && $0.height == layout.height && $0.usage == usage
+            }) {
+                result = available.remove(at: index)
+                reuses += 1
+            } else {
+                result = try Self.texture(layout, on: device, usage: usage, storage: .private)
+                allocations += 1
+            }
+            let size = result.allocatedSize
+            if size > 0 && size <= remaining {
+                next.append(result)
+                remaining -= size
+            }
+            return result
+        }
         var passes = 0, draws = 0, hits = 0, privateDraws = 0
         for (i, layer) in input.layers.enumerated() {
             let source: MTLTexture
             switch input.sources[i] {
             case let .mesh(mesh):
-                let texture = try Self.texture(mesh.target, on: device, usage: [.renderTarget, .shaderRead], storage: .private)
+                let texture = try intermediate(mesh.target, [.renderTarget, .shaderRead])
                 if try geometry.encode(mesh, to: texture, command: command, textures: &pending) { hits += 1 }
                 privateDraws += 1
                 sources.append(texture)
@@ -129,7 +164,7 @@ final class VPhoneAGXRenderer {
             switch layer.operation {
             case .copy: sources.append(source)
             case .swapRedBlue:
-                let result = try Self.texture(layer.source, on: device, usage: [.shaderRead, .shaderWrite], storage: .private)
+                let result = try intermediate(layer.source, [.shaderRead, .shaderWrite])
                 guard let encoder = command.makeComputeCommandEncoder() else { throw VPhoneT8110Error("No compute encoder") }
                 encoder.setComputePipelineState(swap)
                 encoder.setTexture(source, index: 0)
@@ -173,9 +208,11 @@ final class VPhoneAGXRenderer {
         bytes.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: layout.stride, from: region, mipmapLevel: 0) }
         let textureHits = pending.hits - textures.hits, uploads = pending.uploads - textures.uploads
         textures = pending
+        intermediates = next
         return Frame(bytes: bytes, scanout: Scanout(surface, owner: output), layout: layout,
                      draws: draws, computePasses: passes,
                      privateDraws: privateDraws, pipelineHits: hits, textureHits: textureHits, textureUploads: uploads,
+                     privateAllocations: allocations, privateReuses: reuses,
                      gpuSeconds: command.gpuEndTime - command.gpuStartTime)
     }
 

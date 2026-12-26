@@ -26,6 +26,8 @@ for mode in frames frames-metal; do
         (( $(sequence_field pipelineHits) == frames - 1 ))
         (( $(sequence_field textureUploads) == 4 ))
         (( $(sequence_field textureHits) == 5 * frames - 4 ))
+        (( $(sequence_field privateAllocations) == 2 ))
+        (( $(sequence_field privateReuses) == 2 * (frames - 1) ))
         (( $(sequence_field comparisons) >= 7 ))
         (( $(sequence_field maxReferenceError) <= 1 ))
     fi

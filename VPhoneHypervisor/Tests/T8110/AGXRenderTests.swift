@@ -187,6 +187,7 @@ func testAGXRenderMetal(_ archives: [String]) throws {
             let cpu = try VPhoneRenderInput(target: target, layers: [layer], pixels: [reference])
             try check(rendered.bytes == cpu.reference())
             try check(rendered.privateDraws == 1 && rendered.pipelineHits == (i == 0 ? 0 : 1))
+            if i > 0 { try check(rendered.privateReuses == 1 && rendered.privateAllocations == 0) }
         }
         print("\(name): direct, indexed and strip Metal matched CPU for \(shapes.count) shapes")
     }
