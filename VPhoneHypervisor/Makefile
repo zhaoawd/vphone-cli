@@ -113,7 +113,16 @@ $(OUT)/ConsoleGuest.o: T8110/Lab/ConsoleGuest.S T8110/Lab/StorageGuest.inc
 	@mkdir -p $(OUT)
 	$(CC) $(ARCHFLAGS) -c $< -o $@
 
-$(OUT)/vphone-t8110-lab: $(T8110_COMMON) $(T8110_LAB) $(OUT)/ConsoleGuest.o T8110/Lab/Bridge.h entitlements.plist
+.PHONY: test-t8110-smp
+test-t8110-smp: t8110-lab
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@$(OUT)/vphone-t8110-lab smp "$(T8110_INPUTS)"
+
+$(OUT)/ClusterGuest.o: T8110/Lab/ClusterGuest.S
+	@mkdir -p $(OUT)
+	$(CC) $(ARCHFLAGS) -c $< -o $@
+
+$(OUT)/vphone-t8110-lab: $(T8110_COMMON) $(T8110_LAB) $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o T8110/Lab/Bridge.h entitlements.plist
 	$(T8110_SWIFT) -O -import-objc-header T8110/Lab/Bridge.h $(filter %.swift %.o,$^) $(T8110_LINK) -o $@
 ifeq ($(CODESIGN),1)
 	codesign -s - --entitlements entitlements.plist -f $@

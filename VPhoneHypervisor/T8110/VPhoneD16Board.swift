@@ -37,6 +37,7 @@ struct VPhoneD16Board: Encodable {
     let width: Int
     let height: Int
     let cpuTypes: [String]
+    let cpus: VPhoneCPUClusterLayout
     let devices: [String: VPhoneD16Device]
     let dartMappers: [String: VPhoneDARTMapper]
     let pmgr: VPhonePMGRLayout
@@ -139,6 +140,22 @@ struct VPhoneD16Board: Encodable {
         }
         pmgr = try VPhonePMGRLayout(records: Data(power.bytes("devices")),
                                     registers: power.words("ps-regs", UInt32.self), windows: controller.windows)
+        let coreOffset = UInt64(try power.word("misc-cores-offset"))
+        let cores = try cpus.enumerated().map { index, node -> VPhoneCPUClusterLayout.Core in
+            let affinity = try node.word("reg")
+            let cluster = Int(try node.word("cluster-id"))
+            let registers = try node.words("cpu-impl-reg", UInt64.self)
+            guard try node.word("cpu-id") == index, affinity >> 8 == cluster, node.has("no-aic-ipi-required"),
+                  registers.count == 2, registers[0].isMultiple(of: 8), registers[1] >= 8,
+                  registers[0] <= UInt64.max - registers[1] else { throw VPhoneT8110Error("Invalid CPU topology") }
+            return try .init(id: index, cluster: cluster, index: Int(affinity & 255), affinity: affinity,
+                             model: node.string("compatible"), implementation: registers[0], span: registers[1])
+        }
+        guard cores.map(\.affinity) == [0, 1, 2, 3, 0x100, 0x101], Set(cores.map(\.implementation)).count == 6,
+              coreOffset.isMultiple(of: 4), coreOffset + 16 <= controller.size else {
+            throw VPhoneT8110Error("Invalid D16AP CPU identities or PMGR region")
+        }
+        self.cpus = VPhoneCPUClusterLayout(cores: cores, start: controller.base + coreOffset)
         let ans = try bus.child("ans"), sart = try bus.child("sart-ans")
         let vector = Int(try ans.word("nvme-interrupt-idx"))
         let queueEntries = try ans.word("nvme-queue-entries")

@@ -1,5 +1,5 @@
 /// AArch64 ESR_EL2 for a trapped AArch64 system instruction.
-struct VPhoneASCSysRegister {
+struct VPhoneARM64SysRegister {
     let op0, op1, op2, crn, crm, gpr: UInt32
     let read: Bool
     var name: String { "S\(op0)_\(op1)_C\(crn)_C\(crm)_\(op2)" }
@@ -29,7 +29,7 @@ struct VPhoneASCPermissions {
     private(set) var el0: UInt64 = 0
     private(set) var el1: UInt64 = 0
 
-    mutating func write(_ register: VPhoneASCSysRegister, value: UInt64) throws {
+    mutating func write(_ register: VPhoneARM64SysRegister, value: UInt64) throws {
         let failure = VPhoneT8110Error("Unsupported or locked SPRR write to \(register.name)")
         guard register.isPermissionWrite else { throw failure }
         switch register.op2 {

@@ -70,7 +70,7 @@ enum VPhoneGFXEntry {
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "ASC PC")
             let event = pointer.pointee
             guard setup, writes.count < 3, event.reason == HV_EXIT_REASON_EXCEPTION,
-                  let register = VPhoneASCSysRegister(esr: event.exception.syndrome), register.isPermissionWrite,
+                  let register = VPhoneARM64SysRegister(esr: event.exception.syndrome), register.isPermissionWrite,
                   pc >= base, pc - base < image.codeBytes, try system(HV_SYS_REG_SCTLR_EL1) & 1 == 0 else { break }
             var value: UInt64 = 0
             if register.gpr != 31 {
@@ -94,7 +94,7 @@ enum VPhoneGFXEntry {
             case 1: kind = "wait"
             case 0x18:
                 kind = esr & 1 != 0 ? "systemRead" : "systemWrite"
-                systemRegister = VPhoneASCSysRegister(esr: esr)?.name
+                systemRegister = VPhoneARM64SysRegister(esr: esr)?.name
             case 0x20:
                 kind = "instructionAbort"
                 access = hex(exit.exception.physical_address)

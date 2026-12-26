@@ -18,11 +18,11 @@ struct T8110Lab {
             let counts = ["inspect": 3, "verify": 3, "smoke": 3, "rtkit": 3, "sample": 4, "shader-sample": 5,
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
-                          "graphics-sample": 5, "graphics": 4, "storage": 3,
+                          "graphics-sample": 5, "graphics": 4, "storage": 3, "smp": 3,
                           "display": 4, "present": 5, "gfx-images": 3, "gfx-entry": 3, "gfx-setup": 3]
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count else {
                 throw VPhoneT8110Error("""
-                Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit <firmware directory>
+                Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|gfx-entry|gfx-setup <firmware directory>
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
@@ -110,6 +110,7 @@ struct T8110Lab {
                 let bus = try VPhoneD16Bus(board: board)
                 try report(VPhoneRTKit.Role.allCases.map { try VPhoneRTKitDiagnostic(bus, $0).start() })
             case "smoke": try report(VPhoneD16Diagnostic.run(board))
+            case "smp": try report(VPhoneClusterGuest.run(board))
             case "inspect": try report(board)
             default: throw VPhoneT8110Error("Unknown command")
             }

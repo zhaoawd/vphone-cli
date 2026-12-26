@@ -1,0 +1,231 @@
+import Foundation
+import Hypervisor
+
+/// Each host thread owns one HVF vCPU. The condition protects all mutable
+/// host state. It also serializes CPU startup and IPI MMIO/sysreg exits.
+/// The only asynchronous HVF operation is cancellation via hv_vcpus_exit.
+final class VPhoneClusterGuest: @unchecked Sendable {
+    struct Core: Encodable {
+        let id: Int
+        let mpidr, received, value, earlyReturns: UInt64
+        let waits: Int
+    }
+
+    struct Report: Encodable {
+        let profile = "D16AP with reference CPU start and immediate IPIs"
+        let maxVCPUs: UInt32
+        let rounds, local, global, acknowledged: Int
+        let cores: [Core]
+    }
+
+    private static let base: UInt64 = 0x8_0100_0000
+    private static let page = VPhoneDeviceRAM.pageSize
+    private static let rounds = 32
+    private let layout: VPhoneCPUClusterLayout
+    private let condition = NSCondition()
+    private var control: VPhoneCPUStart
+    private var owners = Set<hv_vcpu_t>()
+    private var results = [Core]()
+    private var failure: String?
+
+    private init(_ layout: VPhoneCPUClusterLayout) {
+        self.layout = layout
+        control = VPhoneCPUStart(layout, resetVector: Self.base)
+    }
+
+    static func run(_ board: VPhoneD16Board) throws -> Report {
+        var maximum: UInt32 = 0
+        try requireHV(hv_vm_get_max_vcpu_count(&maximum), "get max vCPUs")
+        guard maximum >= board.cpus.cores.count, vphone_d16_cluster_size() <= page else {
+            throw VPhoneT8110Error("Not enough HVF CPUs or diagnostic code space")
+        }
+        let memory = try VPhoneDeviceRAM(base: base, size: 3 * page)
+        try memory.store(Data(bytes: vphone_d16_cluster_code(), count: vphone_d16_cluster_size()), at: base)
+        let header = base + UInt64(page)
+        try memory.storeWord(board.cpus.start, at: header)
+        try memory.storeWord(UInt64(board.cpus.cores.count), at: header + 8)
+        try memory.storeWord(UInt64(rounds), at: header + 16)
+        for core in board.cpus.cores {
+            let address = header + 32 + UInt64(core.id) * 16
+            try memory.storeWord(UInt64(core.affinity), at: address)
+            try memory.storeWord(core.implementation, at: address + 8)
+        }
+
+        return try memory.withReadOnlyMapping { bytes in
+            let pointer = UnsafeMutableRawPointer(mutating: bytes)
+            sys_icache_invalidate(pointer, page)
+            try requireHV(hv_vm_create(nil), "create SMP VM")
+            defer { hv_vm_destroy() }
+            try requireHV(hv_vm_map(pointer, base, memory.size, UInt64(HV_MEMORY_READ)), "map SMP RAM")
+            defer { hv_vm_unmap(base, memory.size) }
+            try requireHV(hv_vm_protect(base, page, UInt64(HV_MEMORY_READ | HV_MEMORY_EXEC)), "SMP code")
+            let shared = header + UInt64(page)
+            try requireHV(hv_vm_protect(shared, page, UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "SMP shared page")
+            let report = try Self(board.cpus).start(maximum)
+            try memory.guestWrite(at: shared, count: page)
+            for core in report.cores {
+                let value = try memory.word(at: shared + UInt64(core.id * 64))
+                guard value == core.value else { throw VPhoneT8110Error("CPU \(core.id) store not visible") }
+            }
+            return report
+        }
+    }
+
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        condition.lock()
+        defer { condition.unlock() }
+        return try body()
+    }
+
+    private func cancel(_ reason: String) {
+        locked {
+            if failure == nil { failure = reason }
+            condition.broadcast()
+            var live = Array(owners)
+            if !live.isEmpty {
+                let count = UInt32(live.count)
+                hv_vcpus_exit(&live, count)
+            }
+        }
+    }
+
+    private func start(_ maximum: UInt32) throws -> Report {
+        let timerQueue = DispatchQueue(label: "vphone.d16.smp.timeout")
+        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+        timer.schedule(deadline: .now() + .seconds(5), repeating: .milliseconds(25))
+        timer.setEventHandler { self.cancel("SMP watchdog expired") }
+        timer.resume()
+        let group = DispatchGroup()
+        for core in layout.cores {
+            group.enter()
+            Thread.detachNewThread {
+                defer { group.leave() }
+                do {
+                    let result = try self.runCPU(core)
+                    self.locked { self.results.append(result) }
+                } catch {
+                    self.cancel("CPU \(core.id): \(error)")
+                }
+            }
+        }
+        group.wait()
+        timer.cancel()
+        timerQueue.sync {}
+        if let failure { throw VPhoneT8110Error(failure) }
+        let count = layout.cores.count
+        guard results.count == count, control.localRequests == Self.rounds * 4,
+              control.globalRequests == Self.rounds * 2, control.acknowledgments == Self.rounds * count else {
+            throw VPhoneT8110Error("Incomplete SMP run")
+        }
+        return Report(maxVCPUs: maximum, rounds: Self.rounds, local: control.localRequests,
+                      global: control.globalRequests, acknowledged: control.acknowledgments,
+                      cores: results.sorted { $0.id < $1.id })
+    }
+
+    private func wait(_ predicate: () throws -> Bool) throws {
+        try locked {
+            while failure == nil {
+                if try predicate() { return }
+                condition.wait()
+            }
+            throw VPhoneT8110Error("SMP canceled")
+        }
+    }
+
+    private func runCPU(_ core: VPhoneCPUClusterLayout.Core) throws -> Core {
+        var cpu: hv_vcpu_t = 0
+        var state: UnsafeMutablePointer<hv_vcpu_exit_t>?
+        try requireHV(hv_vcpu_create(&cpu, &state, nil), "create SMP vCPU")
+        defer {
+            _ = locked { owners.remove(cpu) }
+            hv_vcpu_destroy(cpu)
+        }
+        guard let state else { throw VPhoneT8110Error("Missing vCPU exit state") }
+        _ = locked { owners.insert(cpu) }
+        try wait { try control.entry(core.id) != nil }
+
+        func set(_ register: hv_reg_t, _ value: UInt64) throws {
+            try requireHV(hv_vcpu_set_reg(cpu, register, value), "SMP register write")
+        }
+        func get(_ register: hv_reg_t) throws -> UInt64 {
+            var value: UInt64 = 0
+            try requireHV(hv_vcpu_get_reg(cpu, register, &value), "SMP register read")
+            return value
+        }
+
+        let mpidr = UInt64(core.affinity) | 0x8000_0000
+        let header = Self.base + UInt64(Self.page)
+        try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_MPIDR_EL1, mpidr), "set SMP MPIDR")
+        try requireHV(hv_vcpu_set_vtimer_mask(cpu, true), "mask SMP timer")
+        try set(HV_REG_X0, header)
+        try set(HV_REG_X1, header + UInt64(Self.page))
+        try set(HV_REG_PC, Self.base)
+        try set(HV_REG_CPSR, 0x3C5)
+        var waits = 0
+        var previous: UInt64 = 0
+        for _ in 0 ..< 2048 {
+            let pending = try locked {
+                guard failure == nil else { throw VPhoneT8110Error("SMP canceled") }
+                return try control.pending(core.id)
+            }
+            try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_FIQ, pending), "SMP FIQ")
+            try requireHV(hv_vcpu_run(cpu), "run SMP CPU")
+            let exit = state.pointee
+            guard exit.reason == HV_EXIT_REASON_EXCEPTION else { throw VPhoneT8110Error("Unexpected SMP exit \(exit.reason)") }
+            let pc = try get(HV_REG_PC)
+            let esr = exit.exception.syndrome
+            switch esr >> 26 & 63 {
+            case 1:
+                guard esr & 1 == 0 else { throw VPhoneT8110Error("Unexpected WFE") }
+                waits += 1
+                try wait { try control.pending(core.id) }
+            case 0x24:
+                let mmio = vphone_mmio_access(esr)
+                guard mmio.valid, mmio.reg < 31 else { throw VPhoneT8110Error("Invalid SMP MMIO") }
+                let gpr = hv_reg_t(rawValue: HV_REG_X0.rawValue + mmio.reg)
+                let target = exit.exception.physical_address
+                if mmio.store {
+                    let value = try get(gpr)
+                    try locked {
+                        try control.write(target, width: mmio.width, value: value, cpu: core.id)
+                        condition.broadcast()
+                    }
+                } else {
+                    let value = try locked { try control.read(target, width: mmio.width) }
+                    try set(gpr, vphone_mmio_load_result(mmio, value))
+                }
+            case 0x18:
+                guard let register = VPhoneARM64SysRegister(esr: esr), register.gpr < 31 else {
+                    throw VPhoneT8110Error("Unexpected SMP system register")
+                }
+                let gpr = hv_reg_t(rawValue: HV_REG_X0.rawValue + register.gpr)
+                let value = try register.read ? 0 : get(gpr)
+                let output = try locked {
+                    let out = try control.access(register, cpu: core.id, value: value)
+                    if !register.read { condition.broadcast() }
+                    return out
+                }
+                if let output { try set(gpr, output) }
+            case 0x16:
+                let id = try get(HV_REG_X6), identity = try get(HV_REG_X3)
+                let value = try get(HV_REG_X23), received = try get(HV_REG_X7)
+                let expected = (Self.rounds - 1) * layout.cores.count + core.id + 1
+                guard esr & 0xFFFF == 0, id == core.id, identity == mpidr,
+                      received == Self.rounds, value == expected else {
+                    let current = try locked { try control.pending(core.id) }
+                    let info = "code=\(esr & 65535) id=\(id) MPIDR=\(identity) received=\(received) value=\(value)"
+                    let event = "previous=0x\(String(previous, radix: 16)) waits=\(waits) FIQ=\(pending)/\(current)"
+                    let actual = try get(HV_REG_X8), expectedWord = try get(HV_REG_X24)
+                    throw VPhoneT8110Error("SMP assertion \(info) \(event) x8=\(actual) x24=\(expectedWord)")
+                }
+                return try Core(id: core.id, mpidr: identity, received: received, value: value,
+                                earlyReturns: get(HV_REG_X26), waits: waits)
+            default:
+                throw VPhoneT8110Error("SMP ESR 0x\(String(esr, radix: 16)) at 0x\(String(pc, radix: 16))")
+            }
+            previous = esr
+            try set(HV_REG_PC, pc + 4)
+        }
+        throw VPhoneT8110Error("SMP exit budget exhausted")
+    }
+}
