@@ -124,6 +124,7 @@ enum VPhoneFirmwareEntry {
                         service: VPhoneDCPServiceMemory? = nil,
                         syslog: UnsafeRawBufferPointer? = nil,
                         channel: UnsafeMutableRawBufferPointer? = nil,
+                        rings: UnsafeRawBufferPointer? = nil,
                         traceEntry: UInt64? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
@@ -228,7 +229,7 @@ enum VPhoneFirmwareEntry {
                 try fifo?.replyToBuffer(service)
                 try fifo?.configureSyslog(service)
                 try fifo?.offerDisplayMemory(service)
-                try fifo?.offerAFKMemory(service)
+                try fifo?.offerAFKMemory(service, rings: rings)
                 if let command, let channel {
                     try fifo?.sendDisplayCommand(command, service, channel)
                     try fifo?.receiveDisplayAck(command)

@@ -15,7 +15,7 @@ enum VPhoneASCEntry {
         case ep32, ep55, shared, start
         case bootDisplay = "boot-display", bootMailbox = "boot-mailbox", bootIO = "boot-io"
         case bootWake = "boot-wake", systemWake = "system-wake", iomfbWake = "iomfb-wake"
-        case smcInit = "smc-init", afkBuffer = "afk-buffer"
+        case smcInit = "smc-init", afkBuffer = "afk-buffer", afkStart = "afk-start"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -25,7 +25,7 @@ enum VPhoneASCEntry {
                                   .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox, .epmap,
                                   .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs,
                                   .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO,
-                                  .bootWake, .systemWake, .iomfbWake, .smcInit, .afkBuffer]
+                                  .bootWake, .systemWake, .iomfbWake, .smcInit, .afkBuffer, .afkStart]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -58,7 +58,7 @@ enum VPhoneASCEntry {
         var afkLink: VPhoneDCPAFKLink? {
             switch self {
             case .systemWake: .system
-            case .bootDisplay, .bootMailbox, .bootIO, .bootWake, .smcInit, .afkBuffer: .boot
+            case .bootDisplay, .bootMailbox, .bootIO, .bootWake, .smcInit, .afkBuffer, .afkStart: .boot
             default: nil
             }
         }
@@ -70,10 +70,10 @@ enum VPhoneASCEntry {
             }
         }
         var startAtWait: Bool { self == .bootWake || self == .systemWake || self == .iomfbWake }
-        var displayBank: Bool { self == .bootIO || startAtWait || self == .smcInit || self == .afkBuffer }
+        var displayBank: Bool { self == .bootIO || startAtWait || self == .smcInit || serviceLayout == .afk }
         var collectsLogs: Bool { self == .logs || displayEndpoint != nil }
         var serviceLayout: VPhoneDCPServiceMemory.Layout {
-            if self == .afkBuffer { return .afk }
+            if self == .afkBuffer || self == .afkStart { return .afk }
             if self == .smcInit { return .smc }
             if self == .shared || self == .start { return .iomfb }
             return self == .syslog || collectsLogs ? .syslog : .report
@@ -167,11 +167,14 @@ enum VPhoneASCEntry {
         let channel = service?.iomfbBase.map {
             UnsafeMutableRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPIOMFB.sharedSize)
         }
+        let rings = mode == .afkStart ? service?.afkBase.map {
+            UnsafeRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPAFK.bufferSize)
+        } : nil
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
                                                io: io, smc: smc, display: display, service: service, syslog: log,
-                                               channel: channel, traceEntry: traceEntry) {
+                                               channel: channel, rings: rings, traceEntry: traceEntry) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {

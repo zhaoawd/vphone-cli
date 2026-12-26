@@ -494,4 +494,18 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation toAP) == 2 && $(dcp_observation toAP.0.endpoint) == 35 && $(dcp_observation toAP.1.endpoint) == 35 ]]
     (( $(dcp_observation toAP.0.data) == 0x008a00000100cafe && $(dcp_observation toAP.1.data) == 0x008b01000100cafe ))
     print "dcp-afk-buffer received disjoint 16 KiB TX and RX descriptors on endpoint 35"
+    result=$("$lab" dcp-afk-start "$inputs")
+    [[ $(dcp_observation stop) == wait && $(dcp_observation pendingForIOP) == 0 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation afk.phase) == starting && $(dcp_observation afk.tag) == 51966 ]]
+    [[ $(dcp_observation afk.tx.offset) == 0 && $(dcp_observation afk.rx.offset) == 16384 ]]
+    for direction in tx rx; do
+        [[ $(dcp_observation afk.$direction.blockSize) == 128 && $(dcp_observation afk.$direction.capacity) == 16000 ]]
+        [[ $(dcp_observation afk.$direction.size) == 16384 ]]
+    done
+    [[ $(dcp_observation receivedByIOP.43.endpoint) == 35 && $(dcp_observation toAP) == 2 ]]
+    (( $(dcp_observation receivedByIOP.43.data) == 0x00a3000000000000 ))
+    [[ $(dcp_observation toAP.0.endpoint) == 35 && $(dcp_observation toAP.1.endpoint) == 35 ]]
+    (( $(dcp_observation toAP.0.data) == 0x0086000000000000 && $(dcp_observation toAP.1.data) == 0x0085000001000000 ))
+    print "dcp-afk-start validated both ring headers and received START_ACK and RECV"
 fi
