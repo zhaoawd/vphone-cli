@@ -1,8 +1,33 @@
 import Foundation
 
-/// Direct triangles in the clip volume, integer screen coordinates
+/// Triangle lists and strips in the clip volume, integer screen coordinates
 /// and one sample per pixel. The scalar oracle applies the top-left rule.
 struct VPhoneAGXMesh {
+    enum Primitive: UInt32 {
+        case triangles = 6
+        case triangleStrip = 9
+
+        // Count degenerate connectors against the same raster budget.
+        func triangleCount(_ count: Int) -> Int? {
+            guard (3 ... 192).contains(count) else { return nil }
+            switch self {
+            case .triangles: return count.isMultiple(of: 3) ? count / 3 : nil
+            case .triangleStrip: return count - 2
+            }
+        }
+
+        func corners(_ triangle: Int) -> (Int, Int, Int) {
+            switch self {
+            case .triangles:
+                let start = triangle * 3
+                return (start, start + 1, start + 2)
+            case .triangleStrip:
+                let odd = triangle & 1
+                return (triangle + odd, triangle + 1 - odd, triangle + 2)
+            }
+        }
+    }
+
     enum Input {
         case none
         case colors([SIMD4<Float>])
@@ -13,17 +38,18 @@ struct VPhoneAGXMesh {
     let program: VPhoneAGXRenderProgram
     let vertices: [SIMD4<Float>]
     let indices: [UInt16]?
-    var triangleCount: Int { (indices?.count ?? vertices.count) / 3 }
+    let primitive: Primitive
+    let triangleCount: Int
     let target: VPhoneFrameSurface
     let input: Input
     private let screen: [SIMD2<Int>]
 
     init(program: VPhoneAGXRenderProgram, vertices: [SIMD4<Float>], target: VPhoneFrameSurface,
-         input: Input = .none, indices: [UInt16]? = nil) throws {
+         input: Input = .none, indices: [UInt16]? = nil, primitive: Primitive = .triangles) throws {
         _ = try target.byteCount()
         let count = indices?.count ?? vertices.count
-        guard target.isBGRA, (1 ... 192).contains(vertices.count), (3 ... 192).contains(count),
-              count.isMultiple(of: 3), target.width * target.height * (count / 3) <= (16 << 20) else {
+        guard target.isBGRA, (1 ... 192).contains(vertices.count), let triangles = primitive.triangleCount(count),
+              target.width * target.height * triangles <= (16 << 20) else {
             throw VPhoneT8110Error("Triangle or raster budget exceeded")
         }
         if let indices, indices.contains(where: { Int($0) >= vertices.count }) {
@@ -49,6 +75,8 @@ struct VPhoneAGXMesh {
         self.program = program
         self.vertices = vertices
         self.indices = indices
+        self.primitive = primitive
+        triangleCount = triangles
         self.target = target
         let lanes = program.lanes
         screen = try vertices.map { v in
@@ -81,8 +109,9 @@ struct VPhoneAGXMesh {
         result.withUnsafeMutableBytes { raw in
             let out = raw.bindMemory(to: UInt8.self)
             func vertex(_ index: Int) -> Int { indices.map { Int($0[index]) } ?? index }
-            for start in stride(from: 0, to: triangleCount * 3, by: 3) {
-                let i = vertex(start), second = vertex(start + 1), third = vertex(start + 2)
+            for triangle in 0 ..< triangleCount {
+                let (ia, ib, ic) = primitive.corners(triangle)
+                let i = vertex(ia), second = vertex(ib), third = vertex(ic)
                 let a = screen[i]
                 let area = edge(a, screen[second], screen[third])
                 if area == 0 { continue }

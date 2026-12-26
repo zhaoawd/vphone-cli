@@ -42,7 +42,7 @@ struct T8110Lab {
                        vphone-t8110-lab sample <firmware directory> <trace.json>
                        vphone-t8110-lab shader-sample|cdm-sample|submission-sample <firmware directory> <G14P compute.gpulib> <trace.json>
                        vphone-t8110-lab cdm|submission|graphics|submit|display <firmware directory> <trace.json>
-                       vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled [triangles|quads|u8|u16|u32]]
+                       vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled [triangles|quads|u8|u16|u32|strip|strip8|strip16|strip32]]
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count>
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>

@@ -139,15 +139,16 @@ final class VPhoneAGXDrawEngine {
             coords.withUnsafeBytes { encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 1) }
             encoder.setFragmentSamplerState(try sampler(filter), index: 0)
         }
+        let primitive: MTLPrimitiveType = mesh.primitive == .triangles ? .triangle : .triangleStrip
         if let indices = mesh.indices {
             let buffer = indices.withUnsafeBytes {
                 device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
             }
             guard let buffer else { throw VPhoneT8110Error("Unable to allocate index buffer") }
-            encoder.drawIndexedPrimitives(type: .triangle, indexCount: indices.count, indexType: .uint16,
+            encoder.drawIndexedPrimitives(type: primitive, indexCount: indices.count, indexType: .uint16,
                                           indexBuffer: buffer, indexBufferOffset: 0)
         } else {
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mesh.vertices.count)
+            encoder.drawPrimitives(type: primitive, vertexStart: 0, vertexCount: mesh.vertices.count)
         }
     }
 

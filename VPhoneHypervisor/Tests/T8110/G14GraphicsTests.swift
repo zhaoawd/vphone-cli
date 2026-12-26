@@ -58,27 +58,31 @@ private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Bo
     let program = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
     let queued = try basic.withFirmwareQueue()
     var reference: Data?
-    for shape: VPhoneG14Geometry in [.quads, .u8, .u16, .u32] {
+    for shape: VPhoneG14Geometry in [.quads, .u8, .u16, .u32, .strip, .strip8, .strip16, .strip32] {
         let trace = try queued.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
         let frame = try VPhoneFrameMemory(trace, board: board)
         try frame.configureDisplay()
         let vdm = try frame.inspectGraphics(reservingComputeSlot: true).commands
-        try check(vdm.length == (shape == .quads ? 72 : 80))
+        try check(vdm.length == (shape.indexCode == nil ? 72 : 80))
         _ = try frame.runCompute { bytes, input, count in
             (try VPhoneAGXComputeProgram(code: bytes).evaluate(input, threads: count), false)
         }
         let command = try frame.prepare()
         guard let mesh = command.input.geometry[vdm.layer] else { throw TestFailure("Missing quads") }
         let pixels = mesh.reference()
-        try check(mesh.triangleCount == 6 && pixels.contains(255))
+        let strip = [VPhoneG14Geometry.strip, .strip8, .strip16, .strip32].contains(shape)
+        try check(mesh.primitive == (strip ? .triangleStrip : .triangles))
+        try check(mesh.triangleCount == (strip ? 14 : 6) && pixels.contains(255))
         if shape == .quads {
             try check(mesh.indices == nil && mesh.vertices.count == 18)
             reference = pixels
+        } else if shape == .strip {
+            try check(mesh.indices == nil && mesh.vertices.count == 16 && pixels == reference)
         } else {
-            try check(mesh.indices?.count == 18 && mesh.vertices.count == 12 && pixels == reference)
+            try check(mesh.indices?.count == (strip ? 16 : 18) && mesh.vertices.count == 12 && pixels == reference)
         }
     }
-    print("Verified shared vertices and U8, U16 and U32 VDM index lists through TA and 3D")
+    print("Verified direct and indexed U8/U16/U32 triangle lists and strips through TA and 3D")
     guard let reference else { throw TestFailure("Missing expanded triangle reference") }
     try testSparseVertexPages(board, base: queued, program: program, reference: reference)
 }

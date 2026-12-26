@@ -44,6 +44,21 @@ func testDrawDecoder() throws {
     let expanded = try VPhoneAGXMesh(program: program, vertices: elements.map { corners[Int($0)] }, target: target)
     let quads = indexed.reference()
     try check(indexed.triangleCount == 2 && quads == expanded.reference())
+    let strip = try VPhoneAGXMesh(program: program, vertices: corners, target: target, primitive: .triangleStrip)
+    let indexedStrip = try VPhoneAGXMesh(program: program, vertices: corners, target: target,
+                                        indices: [0, 1, 2, 3, 3, 3], primitive: .triangleStrip)
+    try check(strip.triangleCount == 2 && strip.reference() == quads)
+    try check(indexedStrip.triangleCount == 4 && indexedStrip.reference() == quads)
+    let large = VPhoneFrameSurface(address: 0x4000, width: 512, height: 512, stride: 2048)
+    let budget = try VPhoneAGXMesh(program: program, vertices: corners, target: large,
+                                  indices: Array(repeating: 0, count: 66), primitive: .triangleStrip)
+    try check(budget.triangleCount == 64)
+    for count in [0, 1, 2, 67, 193] {
+        try rejects {
+            _ = try VPhoneAGXMesh(program: program, vertices: corners, target: large,
+                                  indices: Array(repeating: 0, count: count), primitive: .triangleStrip)
+        }
+    }
     for y in 0 ..< 4 {
         for x in 0 ..< 4 { try check(quads[y * 24 + x * 4 + 3] == 255) }
     }
@@ -113,6 +128,20 @@ func testAGXIndexedMetal(_ mesh: VPhoneAGXMesh, name: String, engine: VPhoneAGXD
     try check(try engine.render(indexed, pipeline: native) == original, "Native indexed mismatch for \(name)")
     let translated = try engine.draw(indexed)
     try check(translated.cacheHit && translated.bytes == original, "Translated indexed mismatch for \(name)")
+
+    // Convert each list to a strip, retaining seams between triangles
+    // whose positions coincide but whose attributes do not.
+    var strip = [UInt16]()
+    for start in stride(from: 0, to: indices.count, by: 3) {
+        if let last = strip.last { strip += [last, indices[start], indices[start]] }
+        strip.append(contentsOf: indices[start ..< start + 3])
+    }
+    let joined = try VPhoneAGXMesh(program: mesh.program, vertices: indexed.vertices, target: mesh.target,
+                                  input: input, indices: strip, primitive: .triangleStrip)
+    try check(joined.reference() == reference, "Strip scalar mismatch for \(name)")
+    try check(try engine.render(joined, pipeline: native) == original, "Native strip mismatch for \(name)")
+    let converted = try engine.draw(joined)
+    try check(converted.cacheHit && converted.bytes == original, "Translated strip mismatch for \(name)")
 }
 
 func testAGXRenderMetal(_ archives: [String]) throws {
@@ -159,6 +188,6 @@ func testAGXRenderMetal(_ archives: [String]) throws {
             try check(rendered.bytes == cpu.reference())
             try check(rendered.privateDraws == 1 && rendered.pipelineHits == (i == 0 ? 0 : 1))
         }
-        print("\(name): direct and indexed Metal matched CPU for \(shapes.count) shapes")
+        print("\(name): direct, indexed and strip Metal matched CPU for \(shapes.count) shapes")
     }
 }

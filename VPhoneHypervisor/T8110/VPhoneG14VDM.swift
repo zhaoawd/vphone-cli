@@ -1,6 +1,6 @@
 import Foundation
 
-/// Minimal direct triangle stream, following the Mesa Asahi VDM, PPP and
+/// Minimal triangle stream, following the Mesa Asahi VDM, PPP and
 /// USC layouts. A private intermediate is bound by layer, not by assuming
 /// a T8110 render-target descriptor or a compression mode.
 struct VPhoneG14VDM: Codable {
@@ -11,35 +11,42 @@ struct VPhoneG14VDM: Codable {
     let shaderBase: UInt64
     var layer: Int
 
-    /// One PPP update, vertex state, a direct triangle list and the
+    /// One PPP update, vertex state, one draw and the
     /// 32-byte terminate block. Only a complete indexed list supplies
     /// both the buffer pointer and its size in 32-bit words.
     static func streamLength(_ header: UInt32) throws -> Int {
-        if header == 0x61C0_0600 { return 72 }
-        guard header & 0xFFF1_FF00 == 0x61F0_0600, (header >> 17) & 7 <= 2 else {
+        try format(header).length
+    }
+
+    private static func format(_ header: UInt32) throws -> (length: Int, primitive: VPhoneAGXMesh.Primitive) {
+        guard let primitive = VPhoneAGXMesh.Primitive(rawValue: header >> 8 & 0xFF) else {
+            throw VPhoneT8110Error("Unsupported VDM primitive")
+        }
+        if header & 0xFFFF_00FF == 0x61C0_0000 { return (72, primitive) }
+        guard header & 0xFFF1_0000 == 0x61F0_0000, (header >> 17) & 7 <= 2 else {
             throw VPhoneT8110Error("Unsupported VDM draw mode")
         }
-        return 80
+        return (80, primitive)
     }
 
     private func draw(_ command: Data, read: (UInt64, Int, UInt64) throws -> Data) throws
-        -> (runs: [Range<Int>], indices: [UInt16]?) {
+        -> (runs: [Range<Int>], indices: [UInt16]?, primitive: VPhoneAGXMesh.Primitive) {
         let header = command.u32(24)
-        let size = try Self.streamLength(header)
+        let (size, primitive) = try Self.format(header)
         guard command.count == size, command.u32(size - 32) == 6 << 29,
               command.suffix(28).allSatisfy({ $0 == 0 }) else {
             throw VPhoneT8110Error("Invalid VDM extent or termination")
         }
         let indexed = size == 80
         let count = Int(command.u32(indexed ? 32 : 28))
-        guard (3 ... 192).contains(count), count.isMultiple(of: 3),
+        guard primitive.triangleCount(count) != nil,
               command.u32(indexed ? 36 : 32) == 1 else {
             throw VPhoneT8110Error("Invalid triangle count or instancing")
         }
         if !indexed {
             let first = Int(command.u32(36))
             guard first <= 192 - count else { throw VPhoneT8110Error("Direct draw outside supported vertex range") }
-            return ([first ..< first + count], nil)
+            return ([first ..< first + count], nil, primitive)
         }
         let buffer = UInt64(header & 255) << 32 | UInt64(command.u32(28))
         let width = 1 << Int(header >> 17 & 7)
@@ -75,7 +82,7 @@ struct VPhoneG14VDM: Codable {
                 runs.append(slot ..< slot + 1)
             }
         }
-        return (runs, slots.map { remap[$0] })
+        return (runs, slots.map { remap[$0] }, primitive)
     }
 
     func decode(target: VPhoneFrameSurface, resource: VPhoneG14Queue.Reader? = nil,
@@ -94,7 +101,7 @@ struct VPhoneG14VDM: Codable {
             throw VPhoneT8110Error("Invalid VDM geometry or shader heap")
         }
         let command = try fetch(address, length)
-        let (runs, indices) = try draw(command, read: fetch)
+        let (runs, indices, primitive) = try draw(command, read: fetch)
         let header = command.u32(0)
         let channels: Int
         switch command.u32(20) {
@@ -190,6 +197,7 @@ struct VPhoneG14VDM: Codable {
             } else { input = .read(image) }
         } else if varying { input = .colors(try vertices(8, SIMD4<Float>.self)) }
         else { input = .none }
-        return try VPhoneAGXMesh(program: program, vertices: positions, target: target, input: input, indices: indices)
+        return try VPhoneAGXMesh(program: program, vertices: positions, target: target, input: input,
+                                 indices: indices, primitive: primitive)
     }
 }

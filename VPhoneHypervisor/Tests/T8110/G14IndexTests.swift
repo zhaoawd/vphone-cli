@@ -9,9 +9,11 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
     let virtual: UInt64 = 0xF8_0000
     let physical = [base.ramBase + 0xFC_8000, base.ramBase + 0xFC_0000]
     let pte = base.contexts + 3 * page + (virtual / page) * 8
-    let indices: [UInt16] = [0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7, 8, 9, 10, 10, 9, 11]
+    let list: [UInt16] = [0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7, 8, 9, 10, 10, 9, 11]
+    let strip: [UInt16] = [0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 8, 9, 10, 11]
     enum Mutation: CaseIterable { case firstPage, secondPage, remap, missingPage }
-    for shape: VPhoneG14Geometry in [.u8, .u16, .u32] {
+    for shape: VPhoneG14Geometry in [.u8, .u16, .u32, .strip8, .strip16, .strip32] {
+        let indices = shape.primitive == .triangleStrip ? strip : list
         let trace = try base.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
         let width = 1 << shape.indexCode!
         // Use nonzero high bytes so a little-endian load cannot be
@@ -72,7 +74,7 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
             try check(frame.graphicsCompletion == nil)
         }
     }
-    print("Verified 12 cross-page U8/U16/U32 invalidation and missing-page cases")
+    print("Verified 24 cross-page U8/U16/U32 list and strip invalidation and missing-page cases")
 }
 
 /// The prefix of each attribute array is on a deliberately unmapped

@@ -66,7 +66,7 @@ func testAGXLayerMetal(_ program: VPhoneAGXRenderProgram, name: String, renderer
         errors.append(difference)
         previous = original
     }
-    print("\(name): direct and indexed native and translated Metal identical, maximum CPU byte errors \(errors)")
+    print("\(name): direct, indexed and strip native and translated Metal identical, maximum CPU byte errors \(errors)")
 }
 
 func testAGXLayerReference() throws {

@@ -14,6 +14,13 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
         throw TestFailure("Missing VDM layer")
     }
     try check(mesh.program == program && mesh.vertices.count == 9)
+    try check(try VPhoneG14VDM.streamLength(0x61C0_0900) == 72)
+    for width: UInt32 in 0 ... 2 {
+        try check(try VPhoneG14VDM.streamLength(0x61F0_0900 | width << 17) == 80)
+    }
+    for header: UInt32 in [0x61C0_0901, 0x61C1_0900, 0x61F1_0900, 0x61F6_0900, 0x61C0_0B00, 0x61F0_0E00] {
+        try rejects { _ = try VPhoneG14VDM.streamLength(header) }
+    }
     try check(frame.input.pixels[index] == mesh.reference())
     try check(frame.input.pixels[index].contains(128))
     try check(frame.input.pixels[index].contains(0))

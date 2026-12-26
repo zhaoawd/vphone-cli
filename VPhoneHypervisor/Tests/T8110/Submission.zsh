@@ -15,7 +15,7 @@ function cleanup_submission_test() {
     rm -f "$out"/{geometry.json,graphics.json,graphics-guest.json,graphics-metal.json,raw.png,ref.png,present.png}
     rm -f "$out"/{fill,read,tex,fade,tint,mix,wash,pre,reverse,cap}-{geometry.json,queues.json,report.json,frame.png}
     rm -f "$out"/{gpu,twiddled}-{geometry.json,queues.json,report.json,frame.png}
-    rm -f "$out"/{fill,tex}-{quads,u8,u16,u32}-{geometry.json,queues.json,report.json,frame.png}
+    rm -f "$out"/{fill,tex}-{quads,u8,u16,u32,strip,strip8,strip16,strip32}-{geometry.json,queues.json,report.json,frame.png}
     rmdir "$out"
 }
 trap cleanup_submission_test EXIT
@@ -83,7 +83,7 @@ done
 for fragment in fill tex; do
     layout=linear
     if [[ $fragment == tex ]]; then layout=gpu; fi
-    for shape in quads u8 u16 u32; do
+    for shape in quads u8 u16 u32 strip strip8 strip16 strip32; do
         base="$out/$fragment-$shape"
         "$lab" geometry-sample "$inputs" "$out/queue.json" "${draw:h}/draw_$fragment.gpulib" "$base-geometry.json" "$layout" "$shape"
         "$lab" graphics-sample "$inputs" "$base-geometry.json" "$base-queues.json"

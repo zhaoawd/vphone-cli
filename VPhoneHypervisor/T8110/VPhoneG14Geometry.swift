@@ -1,17 +1,33 @@
 import Foundation
 
-/// Both quad forms cover the same pixels. The direct form expands each
-/// vertex and varying, the indexed forms share both ends of the diagonal.
+/// The list and strip fixtures cover the same three disjoint quads.
+/// Indexed draws share the vertex and varying tables.
 enum VPhoneG14Geometry: String {
-    case triangles, quads, u8, u16, u32
+    case triangles, quads, u8, u16, u32, strip, strip8, strip16, strip32
 
     var indexCode: Int? {
         switch self {
-        case .triangles, .quads: nil
-        case .u8: 0
-        case .u16: 1
-        case .u32: 2
+        case .triangles, .quads, .strip: nil
+        case .u8, .strip8: 0
+        case .u16, .strip16: 1
+        case .u32, .strip32: 2
         }
+    }
+
+    var primitive: VPhoneAGXMesh.Primitive {
+        switch self {
+        case .strip, .strip8, .strip16, .strip32: .triangleStrip
+        default: .triangles
+        }
+    }
+
+    var elements: [Int] {
+        if self == .triangles { return Array(0 ..< 9) }
+        if primitive == .triangleStrip {
+            // Repeat the last and next corners at the two boundaries.
+            return [0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 8, 9, 10, 11]
+        }
+        return [0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7, 8, 9, 10, 10, 9, 11]
     }
 
     func writeVertices(into page: inout Data, operation: VPhoneAGXRenderProgram.Operation) {
@@ -19,23 +35,21 @@ enum VPhoneG14Geometry: String {
             writeTriangles(into: &page, operation: operation)
             return
         }
-        let order = self == .quads ? [0, 1, 2, 2, 1, 3] : [0, 1, 2, 3]
+        let order = indexCode == nil ? elements : Array(0 ..< 12)
         let colors: [SIMD4<Float>] = [[1, 0.25, 0.125, 1], [0.125, 0.75, 1, 1],
                                       [0.5, 1, 0.25, 1], [0.875, 0.375, 1, 1]]
-        for i in 0 ..< 3 {
+        for (slot, vertex) in order.enumerated() {
+            let i = vertex / 4, corner = vertex % 4
             let x = Float(i - 1) * 0.625
-            for (j, corner) in order.enumerated() {
-                let u = Float(corner & 1), v = Float(corner >> 1)
-                let slot = i * order.count + j
-                let p = SIMD4<Float>(x - 0.25 + u * 0.5, 0.75 - v * 1.5, 0, 1)
-                for c in 0 ..< 4 { page.putLE(p[c].bitPattern, at: 0xC00 + 16 * slot + 4 * c) }
-                if operation == .interpolate {
-                    let color = colors[(i + corner) % 4]
-                    for c in 0 ..< 4 { page.putLE(color[c].bitPattern, at: 0xE00 + 16 * slot + 4 * c) }
-                } else if operation == .sample {
-                    page.putLE(u.bitPattern, at: 0xE00 + 8 * slot)
-                    page.putLE(v.bitPattern, at: 0xE04 + 8 * slot)
-                }
+            let u = Float(corner & 1), v = Float(corner >> 1)
+            let p = SIMD4<Float>(x - 0.25 + u * 0.5, 0.75 - v * 1.5, 0, 1)
+            for c in 0 ..< 4 { page.putLE(p[c].bitPattern, at: 0xC00 + 16 * slot + 4 * c) }
+            if operation == .interpolate {
+                let color = colors[(i + corner) % 4]
+                for c in 0 ..< 4 { page.putLE(color[c].bitPattern, at: 0xE00 + 16 * slot + 4 * c) }
+            } else if operation == .sample {
+                page.putLE(u.bitPattern, at: 0xE00 + 8 * slot)
+                page.putLE(v.bitPattern, at: 0xE04 + 8 * slot)
             }
         }
     }
@@ -68,7 +82,8 @@ extension VPhoneFrameTrace {
             throw VPhoneT8110Error("Expected an unmodified diagnostic template")
         }
         let gpu: UInt64 = 0xDC_0000
-        let count: UInt32 = shape == .triangles ? 9 : 18
+        let count = UInt32(shape.elements.count)
+        let primitive = shape.primitive.rawValue << 8
         let target = VPhoneFrameSurface(address: 0xE0_0000, width: 256, height: 128, stride: 1024)
         var page = Data(count: 0x4000)
         func write<T: FixedWidthInteger>(_ offset: Int, _ value: T) {
@@ -86,15 +101,13 @@ extension VPhoneFrameTrace {
         ]
         if let code = shape.indexCode {
             let width = 1 << code
-            let header: UInt32 = 3 << 29 | 31 << 20 | UInt32(code << 17) | 6 << 8
+            let header: UInt32 = 3 << 29 | 31 << 20 | UInt32(code << 17) | primitive
             vdm += [header, UInt32(gpu + 0xB00), count, 1, 0, (count * UInt32(width) + 3) / 4]
-            for i in 0 ..< 3 {
-                for (j, vertex) in [0, 1, 2, 2, 1, 3].enumerated() {
-                    page[0xB00 + width * (6 * i + j)] = UInt8(i * 4 + vertex)
-                }
+            for (i, vertex) in shape.elements.enumerated() {
+                page[0xB00 + width * i] = UInt8(vertex)
             }
         } else {
-            vdm += [3 << 29 | 7 << 22 | 6 << 8, count, 1, 0]
+            vdm += [3 << 29 | 7 << 22 | primitive, count, 1, 0]
         }
         vdm.append(6 << 29)
         for (index, word) in vdm.enumerated() { write(index * 4, word) }
