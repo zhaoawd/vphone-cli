@@ -86,5 +86,17 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         try check(pipe.log.isEmpty)
         try check(pipe.access(ipa: version, write: nil) == revision.rawValue && pipe.pending == nil)
         try check(pipe.log.last?.offset == 0x46020 && pipe.log.last?.write == false)
+        let base = pipe.window.base
+        try check(pipe.access(ipa: base + 0x48024, write: nil) == nil)
+        var empty = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .empty)
+        for offset: UInt64 in [0x48024, 0x4802c, 0x4892c] {
+            try check(empty.access(ipa: base + offset, write: nil) == 0)
+            try check(empty.access(ipa: base + offset, write: 0) == nil && empty.pending?.store == 0)
+        }
+        try check(empty.access(ipa: base + 0x48028, write: nil) == nil && empty.log.count == 3)
+        try check(empty.access(ipa: base + 0x46040, write: nil) == 0x0020_0020)
+        var canvas = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board))
+        try check(canvas.access(ipa: base + 0x46040, write: 0) == nil)
+        try check(canvas.access(ipa: base + 0x46040, write: nil) == 1125 << 16 | 2436)
     }
 }

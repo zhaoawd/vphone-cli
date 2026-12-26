@@ -66,14 +66,25 @@ struct VPhoneDCPDisplayBank: Encodable {
 /// hypotheses for the revision, not an identification of the panel.
 struct VPhoneDCPPipe: Encodable {
     enum Revision: UInt32, Encodable { case a0 = 0xE0000, e4 = 0xE4000 }
+    enum State { case revisionOnly, empty, canvas(VPhoneD16Board) }
     let revision: Revision
+    let dimensions: UInt32?
     let window: VPhoneD16Device.Window
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
 
-    init(_ device: VPhoneD16Device?, revision: Revision) throws {
+    init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly) throws {
+        switch state {
+        case .revisionOnly: dimensions = nil
+        case .empty: dimensions = 0x0020_0020
+        case .canvas(let board):
+            guard let width = UInt16(exactly: board.width), let height = UInt16(exactly: board.height) else {
+                throw VPhoneT8110Error("Invalid pipe dimensions")
+            }
+            dimensions = UInt32(width) << 16 | UInt32(height)
+        }
         guard let device, device.compatible == "disp0,t8110",
-              let window = device.windows.first, window.index == 0, window.size >= 0x46024,
+              let window = device.windows.first, window.index == 0, window.size >= (dimensions == nil ? 0x46024 : 0x48930),
               window.base.isMultiple(of: 0x4000), window.base <= UInt64.max - window.size
         else { throw VPhoneT8110Error("Missing display pipe window") }
         self.window = window
@@ -84,12 +95,24 @@ struct VPhoneDCPPipe: Encodable {
         pending = nil
         guard ipa >= window.base, ipa - window.base <= window.size - 4, ipa.isMultiple(of: 4) else { return nil }
         let offset = ipa - window.base
-        guard log.count < 512, offset == 0x46020, write == nil else {
-            pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
-            return nil
+        pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
+        guard log.count < 512, write == nil else { return nil }
+        let value: UInt32
+        switch offset {
+        case 0x46020: value = revision.rawValue
+        case 0x46040:
+            guard let dimensions else { return nil }
+            value = dimensions
+        // Read pair and optional low nibble checked before unpacking
+        // four pairs of 16-bit values. This input has no previous state.
+        case 0x48024, 0x4802C, 0x4892C:
+            guard dimensions != nil else { return nil }
+            value = 0
+        default: return nil
         }
-        log.append(.init(offset: offset, write: false, value: revision.rawValue))
-        return revision.rawValue
+        log.append(.init(offset: offset, write: false, value: value))
+        pending = nil
+        return value
     }
 }
 

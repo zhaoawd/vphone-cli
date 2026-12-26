@@ -574,4 +574,20 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
         print "$mode selected DispTarget52 and stopped on the next pipe read"
     done
+    for mode dimensions next in dcp-pipe-empty 0x00200020 0x23004880c dcp-pipe-canvas 0x04650984 0x230050004; do
+        result=$("$lab" "$mode" "$inputs")
+        [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == $next ]]
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation pipe.log) == 5 ]]
+        for idx offset in 1 0x48024 2 0x4802c 3 0x4892c 4 0x46040; do
+            (( $(dcp_observation pipe.log.$idx.offset) == offset ))
+            [[ $(dcp_observation pipe.log.$idx.write) == false ]]
+        done
+        (( $(dcp_observation pipe.log.4.value) == dimensions ))
+        [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+        if [[ $mode == dcp-pipe-empty ]]; then
+            [[ $(dcp_observation syslog.records.33.message) == "brightness_changed: brightness value: 65536" ]]
+        fi
+        print "$mode read the dimension pair and stopped at $next"
+    done
 fi

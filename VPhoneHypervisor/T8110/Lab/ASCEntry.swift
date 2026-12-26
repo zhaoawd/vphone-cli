@@ -18,7 +18,8 @@ enum VPhoneASCEntry {
         case smcInit = "smc-init", afkBuffer = "afk-buffer", afkStart = "afk-start"
         case afkDiscover = "afk-discover", afkIBoot = "afk-iboot", afkHPD = "afk-hpd"
         case afkPanel = "afk-panel", panelPMGR = "panel-pmgr"
-        case pipeA0 = "pipe-a0", pipeE4 = "pipe-e4"
+        case pipeA0 = "pipe-a0", pipeE4 = "pipe-e4", pipeEmpty = "pipe-empty"
+        case pipeCanvas = "pipe-canvas"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -30,7 +31,7 @@ enum VPhoneASCEntry {
                                   .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO,
                                   .bootWake, .systemWake, .iomfbWake, .smcInit,
                                   .afkBuffer, .afkStart, .afkDiscover, .afkIBoot, .afkHPD, .afkPanel, .panelPMGR,
-                                  .pipeA0, .pipeE4]
+                                  .pipeA0, .pipeE4, .pipeEmpty, .pipeCanvas]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -63,7 +64,7 @@ enum VPhoneASCEntry {
         var pipeRevision: VPhoneDCPPipe.Revision? {
             switch self {
             case .pipeA0: .a0
-            case .pipeE4: .e4
+            case .pipeE4, .pipeEmpty, .pipeCanvas: .e4
             default: nil
             }
         }
@@ -140,7 +141,15 @@ enum VPhoneASCEntry {
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         if mode.displayBank { display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"]) }
         if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board) }
-        if let revision = mode.pipeRevision { display?.pipe = try VPhoneDCPPipe(board?.devices["disp0"], revision: revision) }
+        if let revision = mode.pipeRevision {
+            guard let board else { throw VPhoneT8110Error("Missing DCP display board") }
+            let state: VPhoneDCPPipe.State = switch mode {
+            case .pipeEmpty: .empty
+            case .pipeCanvas: .canvas(board)
+            default: .revisionOnly
+            }
+            display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state)
+        }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
         let service = try mode.usesBuffers ?
             VPhoneDCPServiceMemory(image: image, heap: heap, mapper: board?.dartMappers["mapper-dcp"],
