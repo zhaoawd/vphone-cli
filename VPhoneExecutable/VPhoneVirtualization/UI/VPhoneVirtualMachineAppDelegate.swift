@@ -622,10 +622,7 @@ class VPhoneVirtualMachineAppDelegate: NSObject, NSApplicationDelegate {
         control?.isGuestPaused = vm.isPaused
         windowController?.isGuestPaused = vm.isPaused
         menuController?.updatePauseItem()
-        if !vm.isPaused, hasPendingNetworkPolicy, let control, let plan = vm.networkPlan {
-            hasPendingNetworkPolicy = false
-            applyGuestNetworkPolicy(plan, to: control)
-        }
+        networkPauseDidChange(vm)
     }
 
 }

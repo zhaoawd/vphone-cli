@@ -223,8 +223,7 @@ public enum VPhoneBundleOperations {
 
     /// Writes `screen` as the display the VM boots from its next start.
     public static func setScreen(_ screen: VPhoneVirtualMachineManifest.ScreenConfig, in bundle: VPhoneBundle) throws -> VPhoneBundle {
-        let updated = bundle.manifest.updating(screenConfig: screen)
-        try updated.write(to: bundle.configURL)
+        let updated = try VPhoneVirtualMachineManifest.edit(at: bundle.configURL) { $0.updating(screenConfig: screen) }
         try VPhoneHostFilePermissions.makeAccessible(at: bundle.configURL)
         return VPhoneBundle(url: bundle.url, manifest: updated)
     }
@@ -255,31 +254,29 @@ public enum VPhoneBundleOperations {
         let bundle = try library.bundle(named: name)
         var edit = networkEdit
         edit.mode = networkMode ?? edit.mode
-        let network = edit.isEmpty
-            ? nil
-            : try VPhoneNetworking.merge(into: bundle.manifest.networkConfig, edit: edit)
-        // The guest has seen this MAC address, and so has every other Mac that
-        // ran the machine.
-        if bundle.manifest.hasRemoteDisk, let network, network.macAddress != bundle.manifest.networkConfig.macAddress,
-           try !bundle.manifest.machineIdentifier.isEmpty || VPhoneMachineIdentity.load(in: bundle.url) != nil
-        {
-            throw VPhoneRemoteDiskError.fixedIdentity(machine: name)
-        }
         let mappedMinMemory: UInt64?? = minimumMemoryMB.map { inner in
             inner.map { $0 * 1024 * 1024 }
         }
-        let updated = bundle.manifest.updating(
-            cpuCount: cpuCount,
-            memorySize: memoryMB.map { $0 * 1024 * 1024 },
-            minimumMemorySize: mappedMinMemory,
-            networkConfig: network,
-            unlocksAtStartup: unlocksAtStartup,
-            syncsHostLocation: syncsHostLocation,
-            holdsDeveloperTunnel: holdsDeveloperTunnel,
-            hardwareBluetooth: hardwareBluetooth,
-            bluetoothCapture: bluetoothCapture,
-        )
-        try updated.write(to: bundle.configURL)
+        let updated = try VPhoneVirtualMachineManifest.edit(at: bundle.configURL) { current in
+            let network = edit.isEmpty ? nil : try VPhoneNetworking.merge(into: current.networkConfig, edit: edit)
+            // The guest has seen this MAC address, and so has every other Mac that ran the machine.
+            if current.hasRemoteDisk, let network, network.macAddress != current.networkConfig.macAddress,
+               try !current.machineIdentifier.isEmpty || VPhoneMachineIdentity.load(in: bundle.url) != nil
+            {
+                throw VPhoneRemoteDiskError.fixedIdentity(machine: name)
+            }
+            return current.updating(
+                cpuCount: cpuCount,
+                memorySize: memoryMB.map { $0 * 1024 * 1024 },
+                minimumMemorySize: mappedMinMemory,
+                networkConfig: network,
+                unlocksAtStartup: unlocksAtStartup,
+                syncsHostLocation: syncsHostLocation,
+                holdsDeveloperTunnel: holdsDeveloperTunnel,
+                hardwareBluetooth: hardwareBluetooth,
+                bluetoothCapture: bluetoothCapture,
+            )
+        }
         try VPhoneHostFilePermissions.makeAccessible(at: bundle.configURL)
         return VPhoneBundle(url: bundle.url, manifest: updated)
     }

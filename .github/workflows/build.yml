@@ -254,6 +254,9 @@ jobs:
           zsh VPhoneExecutable/VPhoneVirtualization/Build/ValidateBundle.sh \
             .build/XcodeBundle/Build/Products/Debug/VPhone.bundle
 
+      - name: Runtime network mode regressions
+        run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-network-mode-tests.zsh
+
       - name: Device tree tests
         if: needs.changes.outputs.firmware_patcher == 'true'
         env:
@@ -358,7 +361,9 @@ jobs:
 
       - name: Launchpad regressions
         if: needs.changes.outputs.launchpad == 'true'
-        run: zsh VPhoneLaunchpad/Tests/MachineRefreshTests.sh
+        run: |
+          zsh VPhoneLaunchpad/Tests/MachineRefreshTests.sh
+          zsh VPhoneLaunchpad/Tests/UpdateTests.sh --cleanup-only
 
       - name: Daemon regressions
         if: needs.changes.outputs.daemon == 'true'

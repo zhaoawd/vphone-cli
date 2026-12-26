@@ -72,7 +72,7 @@ extension VPhoneMenuController {
               vm?.isSwitchingNetworkMode != true,
               let raw = sender.representedObject as? String,
               let mode = VPhoneVirtualMachineManifest.NetworkConfig.NetworkMode(rawValue: raw),
-              vm?.networkMode != mode,
+              vm != nil,
               onNetworkModeChange != nil
         else { return }
         if willClearInterceptionOnModeChange?(mode) == true {

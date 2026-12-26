@@ -150,6 +150,22 @@ struct BundleOperationsTests {
         #expect(updated.manifest.networkConfig.mode == .nat)
     }
 
+    @Test func `a pending display edit preserves the network mode saved by the VM`() throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("config.plist")
+        try VPhoneVirtualMachineManifest.newVM().write(to: url)
+        let before = try VPhoneBundle.load(at: root)
+        try VPhoneVirtualMachineManifest.edit(at: url) {
+            $0.updating(networkConfig: .init(mode: .off, macAddress: ""))
+        }
+        let screen = VPhoneGuestDevice.iPhone19_4InnerScreen
+        _ = try VPhoneBundleOperations.setScreen(screen, in: before)
+        let saved = try VPhoneBundle.load(at: root).manifest
+        #expect(saved.screenConfig == screen)
+        #expect(saved.networkConfig.mode == .off)
+    }
+
     @Test func `update config persists unlock at startup`() throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

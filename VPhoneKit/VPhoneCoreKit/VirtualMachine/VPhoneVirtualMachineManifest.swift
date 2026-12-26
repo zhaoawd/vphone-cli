@@ -658,6 +658,24 @@ public struct VPhoneVirtualMachineManifest: Codable, Sendable {
         return manifest
     }
 
+    /// Serialize the final read and replacement by vm config and the running VM.
+    /// Do not hold this lock during a network switch or wait on the main thread.
+    @discardableResult
+    public static func edit(at url: URL, _ change: (Self) throws -> Self) throws -> Self {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        // An atomic save between open and flock would leave us locking the old file.
+        var locked = stat(), current = stat()
+        guard fstat(fd, &locked) == 0, lstat(url.path, &current) == 0,
+              locked.st_dev == current.st_dev, locked.st_ino == current.st_ino
+        else { throw POSIXError(.EAGAIN) }
+        let updated = try change(load(from: url))
+        try updated.write(to: url)
+        return updated
+    }
+
     /// Save manifest to a plist file.
     ///
     /// Atomic, so a config.plist that is a symbolic link is replaced by a new
