@@ -3,17 +3,43 @@ import Foundation
 /// Non-indexed triangles in the clip volume, integer screen coordinates
 /// and one sample per pixel. The scalar oracle applies the top-left rule.
 struct VPhoneAGXMesh {
+    enum Input {
+        case none
+        case colors([SIMD4<Float>])
+        case read(VPhoneAGXTexture)
+        case sample([SIMD2<Float>], VPhoneAGXTexture, VPhoneAGXTexture.Filter)
+    }
+
     let program: VPhoneAGXRenderProgram
     let vertices: [SIMD4<Float>]
     let target: VPhoneFrameSurface
+    let input: Input
     private let screen: [SIMD2<Int>]
 
-    init(program: VPhoneAGXRenderProgram, vertices: [SIMD4<Float>], target: VPhoneFrameSurface) throws {
+    init(program: VPhoneAGXRenderProgram, vertices: [SIMD4<Float>], target: VPhoneFrameSurface,
+         input: Input = .none) throws {
         _ = try target.byteCount()
         guard target.isBGRA, (3 ... 192).contains(vertices.count), vertices.count.isMultiple(of: 3),
               target.width * target.height * (vertices.count / 3) <= (16 << 20) else {
             throw VPhoneT8110Error("Triangle or raster budget exceeded")
         }
+        switch (program.operation, input) {
+        case (.constant, .none): break
+        case let (.interpolate, .colors(colors)) where colors.count == vertices.count:
+            guard colors.allSatisfy({ c in (0 ..< 4).allSatisfy { (0 ... 1).contains(c[$0]) } }) else {
+                throw VPhoneT8110Error("Expected normalized vertex colors")
+            }
+        case let (.read, .read(texture)):
+            guard texture.surface.width >= target.width, texture.surface.height >= target.height else {
+                throw VPhoneT8110Error("Texel fetch exceeds the source")
+            }
+        case let (.sample, .sample(coords, _, _)) where coords.count == vertices.count:
+            guard coords.allSatisfy({ abs($0.x) <= 4096 && abs($0.y) <= 4096 }) else {
+                throw VPhoneT8110Error("Expected finite, bounded texture coordinates")
+            }
+        default: throw VPhoneT8110Error("Geometry inputs do not match the shader interface")
+        }
+        self.input = input
         self.program = program
         self.vertices = vertices
         self.target = target
@@ -30,8 +56,11 @@ struct VPhoneAGXMesh {
     }
 
     func reference() -> Data {
-        let c = program.color
-        let pixel = [c.z, c.y, c.x, c.w].map { UInt8(($0 * 255).rounded(.toNearestOrEven)) }
+        func bgra(_ c: SIMD4<Float>) -> SIMD4<Float> { SIMD4(c.z, c.y, c.x, c.w) * 255 }
+        let constant: SIMD4<Float>
+        if case let .constant(c) = program.operation { constant = bgra(c) }
+        else { constant = .zero }
+        let varyings = program.varyings
         var result = Data(count: target.height * target.stride)
         typealias Point = SIMD2<Int>
         func edge(_ a: Point, _ b: Point, _ p: Point) -> Int {
@@ -45,16 +74,34 @@ struct VPhoneAGXMesh {
             let out = raw.bindMemory(to: UInt8.self)
             for i in stride(from: 0, to: screen.count, by: 3) {
                 let a = screen[i]
-                var b = screen[i + 1], c = screen[i + 2]
-                let area = edge(a, b, c)
+                let area = edge(a, screen[i + 1], screen[i + 2])
                 if area == 0 { continue }
-                if area < 0 { swap(&b, &c) }
+                let j = area > 0 ? i + 1 : i + 2, k = area > 0 ? i + 2 : i + 1
+                let b = screen[j], c = screen[k]
+                let denominator = Float(abs(area))
+                func shade(_ p: Point) -> SIMD4<Float> {
+                    switch input {
+                    case .none: return constant
+                    case let .read(texture): return texture.texel(p.x / 2, p.y / 2)
+                    case let .colors(colors):
+                        let values = (colors[i] * Float(edge(b, c, p)) + colors[j] * Float(edge(c, a, p))
+                                      + colors[k] * Float(edge(a, b, p))) / denominator
+                        return bgra(SIMD4(values[varyings[0]], values[varyings[1]], values[varyings[2]], values[varyings[3]]))
+                    case let .sample(coords, texture, filter):
+                        let uv = (coords[i] * Float(edge(b, c, p)) + coords[j] * Float(edge(c, a, p))
+                                  + coords[k] * Float(edge(a, b, p))) / denominator
+                        return texture.sample(SIMD2(uv[varyings[0]], uv[varyings[1]]), filter: filter)
+                    }
+                }
                 for y in min(a.y, b.y, c.y) / 2 ..< max(a.y, b.y, c.y) / 2 {
                     for x in min(a.x, b.x, c.x) / 2 ..< max(a.x, b.x, c.x) / 2 {
                         let p = Point(2 * x + 1, 2 * y + 1)
                         if inside(a, b, p), inside(b, c, p), inside(c, a, p) {
                             let start = y * target.stride + x * 4
-                            for channel in 0 ..< 4 { out[start + channel] = pixel[channel] }
+                            let pixel = shade(p)
+                            for channel in 0 ..< 4 {
+                                out[start + channel] = UInt8(clamping: Int(pixel[channel].rounded(.toNearestOrEven)))
+                            }
                         }
                     }
                 }

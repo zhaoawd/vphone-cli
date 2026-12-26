@@ -9,7 +9,7 @@ let amberCode = Data(base64Encoded: "YoEAAIA/AEBiDQAAgD9iBQAAAD9iCQAAAD5IAMIASAw
 func testDrawDecoder() throws {
     let program = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode)
     try check(program.lanes == [0, 1, 2, 3])
-    try check(program.color == [1, 0.5, 0.125, 1])
+    try check(program.operation == .constant([1, 0.5, 0.125, 1]))
     for i in 0 ..< clipCode.count {
         try rejects { _ = try VPhoneAGXRenderProgram(vertex: clipCode.prefix(i), fragment: amberCode) }
     }
@@ -51,8 +51,11 @@ func loadDrawArchive(_ url: URL) throws -> VPhoneAGXRenderProgram {
     let program = try VPhoneAGXRenderProgram(archive)
     let color = url.deletingPathExtension().lastPathComponent
     switch color {
-    case "draw_amber": try check(program.color == [1, 0.5, 0.125, 1])
-    case "draw_cyan": try check(program.color == [0.125, 0.75, 1, 1])
+    case "draw_amber": try check(program.operation == .constant([1, 0.5, 0.125, 1]))
+    case "draw_cyan": try check(program.operation == .constant([0.125, 0.75, 1, 1]))
+    case "draw_fill": try check(program.operation == .interpolate)
+    case "draw_read": try check(program.operation == .read)
+    case "draw_tex": try check(program.operation == .sample)
     default: throw TestFailure("Unknown render pipeline \(color)")
     }
     try check(program.lanes == [0, 1, 2, 3])
@@ -75,6 +78,10 @@ func testAGXRenderMetal(_ archives: [String]) throws {
         let url = URL(fileURLWithPath: path)
         let name = url.deletingPathExtension().lastPathComponent
         let program = try loadDrawArchive(url)
+        guard case .constant = program.operation else {
+            try testAGXLayerMetal(program, name: name, renderer: renderer, engine: engine, library: library)
+            continue
+        }
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name: "vphone_clip")
         descriptor.fragmentFunction = library.makeFunction(name: name.replacingOccurrences(of: "draw_", with: "vphone_"))

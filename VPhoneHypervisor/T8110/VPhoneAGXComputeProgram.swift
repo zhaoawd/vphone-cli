@@ -126,7 +126,7 @@ private extension VPhoneAGXComputeProgram {
         }
 
         private mutating func memory() throws {
-            guard let transfer = VPhoneAGXTransfer(word), transfer.index == gridX else {
+            guard let transfer = VPhoneAGXTransfer(word), transfer.index == gridX, transfer.lanes != 2 else {
                 throw fault("Unsupported device transfer, index or stride")
             }
             let (base, register, lanes) = (transfer.base, transfer.register, transfer.lanes)

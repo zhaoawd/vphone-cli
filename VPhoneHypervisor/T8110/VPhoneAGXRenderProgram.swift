@@ -1,11 +1,18 @@
 import Foundation
 
-/// Translate the position-only vertex and constant fragment subset emitted
-/// by metal-tt for the lab pipeline. Unsupported instructions stop decoding.
+/// G14P single-sample BGRA8 pipelines. The lab profile connects outputs
+/// 4...7 to coefficient registers starting at zero, in order.
 struct VPhoneAGXRenderProgram: Equatable {
+    enum Operation: Equatable {
+        case constant(SIMD4<Float>)
+        case interpolate
+        case read
+        case sample
+    }
+
     let vertex, fragment: Data
-    let lanes: [Int]
-    let color: SIMD4<Float>
+    let lanes, varyings: [Int]
+    let operation: Operation
 
     init(_ archive: VPhoneMetalArchive) throws {
         let entries = archive.programs.filter { $0.subtype == 0x172 }
@@ -18,31 +25,92 @@ struct VPhoneAGXRenderProgram: Equatable {
     init(vertex: Data, fragment: Data) throws {
         self.vertex = vertex
         self.fragment = fragment
-        lanes = try Self.position(vertex)
-        color = try Self.constant(fragment)
+        operation = try Self.decodeFragment(fragment)
+        let count: Int
+        switch operation {
+        case .constant, .read: count = 0
+        case .interpolate: count = 4
+        case .sample: count = 2
+        }
+        (lanes, varyings) = try Self.exports(vertex, attributes: count)
     }
 
-    private static func position(_ code: Data) throws -> [Int] {
-        // Load four consecutive float registers from u0 indexed by r5
-        // (vertex ID in this pipeline). Wait for the load before exporting.
-        guard code.count == 28, let load = VPhoneAGXTransfer(code.u64(0)), !load.store,
-              load.base == 0, load.index == 5, load.lanes == 4, code.u16(8) == 0x38,
-              code.u16(26) == 0x88 else { throw VPhoneT8110Error("Unsupported G14P vertex fetch") }
-        var lanes = [Int](repeating: -1, count: 4)
-        for i in 0 ..< 4 {
-            let op = code.u32(10 + 4 * i)
-            let source = Int((op >> 10) & 63) - load.register
+    private static func exports(_ code: Data, attributes: Int) throws -> ([Int], [Int]) {
+        let wait = attributes > 0 ? 16 : 8
+        let slots = 4 + attributes
+        guard code.count == wait + 2 + 4 * slots + 2,
+              let pos = VPhoneAGXTransfer(code.u64(0)), !pos.store, pos.base == 0,
+              pos.index == 5, pos.lanes == 4, code.u16(wait) == 0x38,
+              code.u16(code.count - 2) == 0x88 else {
+            throw VPhoneT8110Error("Unsupported G14P vertex fetch")
+        }
+        var attrStart = 0
+        if attributes > 0 {
+            guard let load = VPhoneAGXTransfer(code.u64(8)), !load.store, load.base == 4,
+                  load.index == 5, load.lanes == attributes,
+                  !(pos.register ..< pos.register + 4).contains(5),
+                  !(pos.register ..< pos.register + 4).overlaps(load.register ..< load.register + attributes)
+            else { throw VPhoneT8110Error("Invalid secondary G14P vertex fetch") }
+            attrStart = load.register
+        }
+        var lanes = [Int](repeating: -1, count: slots)
+        for i in 0 ..< slots {
+            let op = code.u32(wait + 2 + 4 * i)
             let index = Int((op >> 16) & 63)
-            // st_var / st_var_final with low register and immediate UVS index.
-            guard op & 0x3FF == (i == 3 ? 0x91 : 0x11), op >> 22 == 0x202, index < 4,
-                  lanes[index] == -1, (0 ..< 4).contains(source) else {
-                throw VPhoneT8110Error("Invalid vertex position output")
-            }
+            let source = Int((op >> 10) & 63) - (index < 4 ? pos.register : attrStart)
+            // st_var / st_var_final with a low register and immediate UVS index.
+            guard op & 0x3FF == (i == slots - 1 ? 0x91 : 0x11), op >> 22 == 0x202,
+                  index < slots, lanes[index] == -1, source >= 0, source < (index < 4 ? 4 : attributes)
+            else { throw VPhoneT8110Error("Invalid G14P vertex export") }
             lanes[index] = source
         }
-        return lanes
+        return (Array(lanes.prefix(4)), Array(lanes.dropFirst(4)))
     }
 
+    private static func decodeFragment(_ code: Data) throws -> Operation {
+        let op: Operation
+        let tileFlags: UInt64
+        // Coefficients cf0...cf3, center interpolation, no perspective division.
+        // The long ITER form ends helper execution for the color pipeline.
+        switch code.count {
+        case 44:
+            op = .constant(try constant(code))
+            guard code.u32(26) == 0x00C2_0048 else { throw VPhoneT8110Error("Missing constant pixel wait") }
+            tileFlags = 0x0380FC
+        case 26:
+            guard code.u16(0) == 0x8121, code.u16(2) == 0, code.u32(4) == 0x0010_4000,
+                  code.u32(8) == 0x00C2_0048 else { throw VPhoneT8110Error("Invalid four-channel ITER") }
+            op = .interpolate
+            tileFlags = 0x0300FC
+        case 36:
+            if code.u16(0) == 0x0172 {
+                // get_sr pixel coordinates in r0:r1, texture_load level zero.
+                guard code.u16(2) == 0x4410, code.u32(4) == 0x0411_0572, code.u32(8) == 0x00C2_0048,
+                      code.u32(12) == 0x0040_0171, code.u32(16) == 0x002F_6200 else {
+                    throw VPhoneT8110Error("Unsupported texel fetch")
+                }
+                op = .read
+                tileFlags = 0x0380FC
+            } else {
+                // wait_pix, ITER.xy, texture_sample at t0/s0, no offsets.
+                guard code.u32(0) == 0x00C2_0048, code.u32(4) == 0x8040_0121,
+                      code.u32(8) == 0x0040_8131, code.u32(12) == 0x000F_6200,
+                      code.u32(16) == 0x20 else { throw VPhoneT8110Error("Unsupported texture sample") }
+                op = .sample
+                tileFlags = 0x0300FC
+            }
+            guard code.u16(20) == 0x38 else { throw VPhoneT8110Error("Missing texture wait") }
+        default: throw VPhoneT8110Error("Unsupported G14P fragment length")
+        }
+        let end = code.count
+        let tile = code.u64(end - 10)
+        guard code.u32(end - 14) == 0xC48, tile & 0xFFFF == 0x109, (tile >> 16) & 255 == 0,
+              (tile >> 24) & 15 == 4, (tile >> 28) & 255 == 0, (tile >> 36) & 15 == 15,
+              tile >> 40 == tileFlags, code.u16(end - 2) == 0x88 else {
+            throw VPhoneT8110Error("Unsupported pixel dependency, st_tile or stop")
+        }
+        return op
+    }
     private static func constant(_ code: Data) throws -> SIMD4<Float> {
         guard code.count == 44 else { throw VPhoneT8110Error("Unsupported G14P fragment length") }
         var color = SIMD4<Float>(repeating: 0)
@@ -63,18 +131,6 @@ struct VPhoneAGXRenderProgram: Equatable {
             color[register] = value
             offset += i == 0 ? 8 : 6
         }
-        // wait_pix groups used by the single-sample BGRA8 pipeline.
-        for (group, flags) in [(512, 3), (12, 0)] {
-            let wait = code.u32(offset)
-            guard wait & 0xFF == 0x48, (wait >> 8) & 0x3FFF == group, wait >> 22 == flags else {
-                throw VPhoneT8110Error("Unsupported pixel dependency")
-            }
-            offset += 4
-        }
-        let tile = code.u64(offset)
-        guard tile & 0xFFFF == 0x109, (tile >> 16) & 255 == 0, (tile >> 24) & 15 == 4,
-              (tile >> 28) & 255 == 0, (tile >> 36) & 15 == 15, tile >> 40 == 0x0380FC,
-              code.u16(offset + 8) == 0x88 else { throw VPhoneT8110Error("Unsupported st_tile or missing stop") }
         return color
     }
 }

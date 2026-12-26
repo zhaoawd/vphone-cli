@@ -17,29 +17,63 @@ extension VPhoneFrameTrace {
         func write<T: FixedWidthInteger>(_ offset: Int, _ value: T) {
             page.withUnsafeMutableBytes { $0.storeBytes(of: value.littleEndian, toByteOffset: offset, as: T.self) }
         }
+        let channels = program.varyings.count
+        let usesTexture = program.operation == .sample || program.operation == .read
+        let varying = channels > 0
+        let outputs = UInt32(4 + channels) * 0x101
+        let ppFlags: UInt32 = varying ? 1 << 17 | 1 << 18 : 0
         let vdm: [UInt32] = [
-            12 << 8, UInt32(gpu + 0x100),
-            2 << 29 | 14, 2, UInt32(gpu + 0x200), 4 << 8 | 4,
+            (varying ? 14 : 12) << 8, UInt32(gpu + 0x100),
+            2 << 29 | 14, 2, UInt32(gpu + 0x200), outputs,
             3 << 29 | 7 << 22 | 6 << 8, UInt32(vertexCount), 1, 0,
             6 << 29,
         ]
         for (index, word) in vdm.enumerated() { write(index * 4, word) }
-        write(0x100, UInt32(1 << 23 | 1 << 11))
+        write(0x100, UInt32(1 << 23 | 1 << 11) | ppFlags)
         let viewport: [Float] = [128, 128, 64, -64, 0, 1]
         for (index, value) in viewport.enumerated() { write(0x108 + index * 4, value.bitPattern) }
-        write(0x124, UInt32(gpu + 0x300))
-        write(0x200, (gpu + 0x400) << 24 | 4 << 20 | 0x1D)
+        let fs = varying ? 0x128 : 0x120
+        var resources: UInt32 = usesTexture ? 0x10 : 0
+        if program.operation == .sample { resources |= 1 << 9 }
+        if varying {
+            write(0x120, UInt32(1 << 16))
+            write(0x124, UInt32(channels << 16))
+            resources |= 1 << 16
+            write(fs + 8, UInt32(gpu + 0x700))
+            write(0x700, UInt32(channels + 1) | UInt32(channels << 8))
+            write(0x704, UInt32(1 << 8 | 3 << 2 | (channels - 1)))
+            write(0x408, gpu + 0x900)
+        }
+        write(fs, resources)
+        write(fs + 4, UInt32(gpu + 0x300))
+        let halves: UInt64 = varying ? 8 : 4
+        write(0x200, (gpu + 0x400) << 24 | halves << 20 | 0x1D)
         write(0x208, UInt32(0x904D))
         write(0x20C, UInt16(0x0C0D))
         write(0x20E, UInt32(gpu + 0x500))
         write(0x212, UInt32(0x0100_028D))
         write(0x216, UInt16(0x88))
-        write(0x300, UInt32(0x0010_BC4D))
-        write(0x304, UInt16(0x080D))
-        write(0x306, UInt32(gpu + 0x600))
-        write(0x30A, UInt32(0x0100_228D))
-        write(0x30E, UInt32(0x0002_F358))
-        write(0x312, UInt16(0x88))
+        var cursor = 0x300
+        if usesTexture {
+            write(cursor, (gpu + 0xA00) << 24 | (1 << 20) | 0xDD)
+            cursor += 8
+            if program.operation == .sample {
+                write(cursor, (gpu + 0xA40) << 24 | (1 << 20) | 0x9D)
+                cursor += 8
+                write(0xA40, UInt64(1 << 23 | 1 << 25))
+            }
+            // B,G,R,A swizzle, UNORM8, level zero. The source has an extra
+            // 64 bytes per row. The final page is deliberately partial.
+            let shape: UInt64 = 0x060A_0A02 | (255 << 28) | (127 << 42)
+            write(0xA00, shape)
+            write(0xA08, (UInt64(0xF0_0000) >> 2) | UInt64(67) << 46)
+        }
+        write(cursor, UInt32(0x0010_BC4D))
+        write(cursor + 4, UInt16(0x080D))
+        write(cursor + 6, UInt32(gpu + 0x600))
+        write(cursor + 10, UInt32(0x0100_228D))
+        write(cursor + 14, UInt32(0x0002_F358))
+        write(cursor + 18, UInt16(0x88))
         write(0x400, gpu + 0x800)
         page.replaceSubrange(0x500 ..< 0x500 + program.vertex.count, with: program.vertex)
         page.replaceSubrange(0x600 ..< 0x600 + program.fragment.count, with: program.fragment)
@@ -47,6 +81,13 @@ extension VPhoneFrameTrace {
             let x = Float(i - 1) * 0.625
             let coordinates: [Float] = [x - 0.25, -0.75, 0, 1, x, 0.75, 0, 1, x + 0.25, -0.75, 0, 1]
             for (j, v) in coordinates.enumerated() { write(0x800 + i * 48 + j * 4, v.bitPattern) }
+            if program.operation == .interpolate {
+                let colors: [Float] = [1, 0.25, 0.125, 1, 0.125, 0.75, 1, 1, 0.5, 1, 0.25, 1]
+                for j in colors.indices { write(0x900 + i * 48 + j * 4, colors[(j + 4 * i) % 12].bitPattern) }
+            } else if program.operation == .sample {
+                let uv: [Float] = [0, 1, 0.5, 0, 1, 1]
+                for (j, v) in uv.enumerated() { write(0x900 + i * 24 + j * 4, v.bitPattern) }
+            }
         }
         var result = self
         var tables = regions[index].data
@@ -54,6 +95,28 @@ extension VPhoneFrameTrace {
         guard tables.u64(pte) == 0 else { throw VPhoneT8110Error("Geometry page is already mapped") }
         let entry = (ramBase + gpu) | 0x00E0_0000_0000_0443
         tables.withUnsafeMutableBytes { $0.storeBytes(of: entry.littleEndian, toByteOffset: pte, as: UInt64.self) }
+        if usesTexture {
+            let texture: UInt64 = 0xF0_0000
+            var data = Data(repeating: 0xDB, count: 1088 * 128)
+            for y in 0 ..< 128 {
+                for x in 0 ..< 256 {
+                    let offset = y * 1088 + x * 4
+                    data[offset] = UInt8(255 - x)
+                    data[offset + 1] = UInt8(2 * y)
+                    data[offset + 2] = UInt8((x / 32 + y / 16).isMultiple(of: 2) ? 255 : 56)
+                    data[offset + 3] = 255
+                }
+            }
+            let length = VPhoneDeviceRAM.pageSize
+            for slot in 0 ..< 9 {
+                let start = slot * length, end = min(data.count, start + length)
+                let physical = ramBase + texture + UInt64((slot == 8 ? slot : slot ^ 1) * length)
+                let index = 3 * length + (Int(texture) / length + slot) * 8
+                guard tables.u64(index) == 0 else { throw VPhoneT8110Error("Texture page is already mapped") }
+                tables.putLE(physical | 0x00E0_0000_0000_0443, at: index)
+                result.regions.append(.init(address: physical, data: Data(data[start ..< end])))
+            }
+        }
         result.regions[index] = .init(address: contexts, data: tables)
         result.regions.append(.init(address: ramBase + gpu, data: page))
         result.geometry = [.init(layout: .g14, address: gpu, length: 72, shaderBase: 0, layer: layers.count)]

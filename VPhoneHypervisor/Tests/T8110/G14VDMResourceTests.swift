@@ -1,0 +1,70 @@
+import Foundation
+
+func testVDMResources(_ board: VPhoneD16Board) throws {
+    let base = try VPhoneFrameTrace.diagnostic(board)
+    let pairs = [(colorVertex, colorFragment), (clipCode, readFragment), (uvVertex, textureFragment)]
+    for (vs, fs) in pairs {
+        let program = try VPhoneAGXRenderProgram(vertex: vs, fragment: fs)
+        let trace = try base.withGeometry(program)
+        let frame = try VPhoneFrameMemory(trace, board: board)
+        try frame.configureDisplay()
+        let pending = try frame.prepare()
+        guard let mesh = pending.input.geometry[4] else { throw TestFailure("No VDM resource draw") }
+        try check(mesh.program == program)
+        let pixels = pending.input.pixels[4]
+        try check(pixels == mesh.reference() && pixels.contains(255))
+        switch mesh.input {
+        case let .colors(colors):
+            try check(colors.count == 9 && colors[0] != colors[1] && program.operation == .interpolate)
+        case let .read(image):
+            try check(program.operation == .read && image.surface.stride == 1088)
+            try check(pixels.u32(64 * 1024 + 128 * 4) == image.pixels.u32(64 * image.surface.stride + 128 * 4))
+        case let .sample(coords, image, filter):
+            try check(coords.count == 9 && image.surface.width == 256 && filter == .linear)
+            try check(program.operation == .sample)
+            try check(image.pixels.count == 139264 && image.pixels[1088 * 64 + 128 * 4 + 3] == 255)
+        case .none: throw TestFailure("Missing vertex or texture resources")
+        }
+    }
+    let sample = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
+    let trace = try base.withGeometry(sample)
+    let command = trace.ramBase + 0xDC_0000
+    for offset: UInt64 in [0x14, 0x100, 0x120, 0x126, 0x128, 0x130, 0x200, 0x300, 0x308, 0x408,
+                           0x700, 0x704, 0xA00, 0xA0C, 0xA40] {
+        let frame = try VPhoneFrameMemory(trace, board: board)
+        try frame.configureDisplay()
+        let old = try frame.ram.copy(at: command + offset, count: 1)
+        try frame.ram.store(Data([old[0] ^ 1]), at: command + offset)
+        try rejects("VDM resource corrupted at \(offset)") { _ = try frame.prepare() }
+    }
+    // Truncated texture extent, invalid UV and out-of-range texture address.
+    for (offset, value): (UInt64, UInt64) in [(0xA08, 0x3F_FFFF_FFFC), (0x900, 0x7FC0_0000), (0xA08, 0x4000)] {
+        let frame = try VPhoneFrameMemory(trace, board: board)
+        try frame.configureDisplay()
+        try frame.ram.storeWord(value, at: command + offset)
+        try rejects { _ = try frame.prepare() }
+    }
+
+    // Changing a texture after submission must leave the scanout, ring
+    // positions and stamps untouched. The texture has its own physical pages.
+    let queued = try VPhoneFrameTrace.diagnostic(board, shader: scaleCode, useCDM: true)
+        .withFirmwareQueue().withGeometry(sample).withGraphicsQueues()
+    let frame = try VPhoneFrameMemory(queued, board: board)
+    try frame.configureDisplay()
+    _ = try frame.runCompute { bytes, input, count in
+        (try VPhoneAGXComputeProgram(code: bytes).evaluate(input, threads: count), false)
+    }
+    let job = try frame.inspectGraphics()
+    let pending = try frame.prepare()
+    let fw = VPhoneDMA(frame.ram, .uat(contexts: queued.contexts, context: 0))
+    let app = VPhoneDMA(frame.ram, .uat(contexts: queued.contexts, context: 2))
+    let before = try app.capture(at: queued.target.address, count: 64).data
+    try frame.ram.storeWord(1, at: queued.ramBase + 0xF0_0000)
+    let size = try queued.target.byteCount()
+    try rejects { try frame.commit(pending, bytes: Data(repeating: 17, count: size)) }
+    try check(try app.capture(at: queued.target.address, count: 64).data == before)
+    try check(try fw.capture(at: job.tiler.stamp, count: 4).data.u32(0) == 0x200)
+    try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0)
+    try check(frame.graphicsCompletion == nil)
+    print("Verified G14 PPP varyings, USC textures and stale UAT resource rejection")
+}

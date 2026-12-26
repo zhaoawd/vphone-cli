@@ -1,0 +1,37 @@
+import Foundation
+
+/// One immutable, linear BGRA8Unorm mip level. The sampler is bound by the
+/// draw, separately from the fragment program and the source image.
+struct VPhoneAGXTexture {
+    enum Filter { case nearest, linear }
+
+    let surface: VPhoneFrameSurface
+    let pixels: Data
+
+    init(_ surface: VPhoneFrameSurface, _ pixels: Data) throws {
+        guard surface.isBGRA, try surface.byteCount() == pixels.count else {
+            throw VPhoneT8110Error("Invalid AGX texture layout")
+        }
+        self.surface = surface
+        self.pixels = pixels
+    }
+
+    /// The scalar rasterizer works in BGRA byte order until quantization.
+    func texel(_ x: Int, _ y: Int) -> SIMD4<Float> {
+        let offset = pixels.startIndex + y * surface.stride + x * 4
+        return SIMD4(Float(pixels[offset]), Float(pixels[offset + 1]), Float(pixels[offset + 2]), Float(pixels[offset + 3]))
+    }
+
+    func sample(_ uv: SIMD2<Float>, filter: Filter) -> SIMD4<Float> {
+        let w = surface.width, h = surface.height
+        let x = min(max(uv.x, 0), 1) * Float(w), y = min(max(uv.y, 0), 1) * Float(h)
+        if filter == .nearest { return texel(min(Int(x), w - 1), min(Int(y), h - 1)) }
+        let left = Int(floor(x - 0.5)), top = Int(floor(y - 0.5))
+        let fx = x - 0.5 - Float(left), fy = y - 0.5 - Float(top)
+        let x0 = max(0, left), x1 = min(w - 1, left + 1)
+        let y0 = max(0, top), y1 = min(h - 1, top + 1)
+        let upper = texel(x0, y0) * (1 - fx) + texel(x1, y0) * fx
+        let lower = texel(x0, y1) * (1 - fx) + texel(x1, y1) * fx
+        return upper * (1 - fy) + lower * fy
+    }
+}

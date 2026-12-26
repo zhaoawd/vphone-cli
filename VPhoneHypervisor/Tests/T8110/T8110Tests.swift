@@ -47,6 +47,9 @@ struct T8110Tests {
             try testAGXDecoderErrors()
             try testAGXCommands()
             try testDrawDecoder()
+            try testAGXLayerDecoder()
+            try testAGXLayerReference()
+            try testG14TextureDescriptor()
             if CommandLine.arguments.dropFirst().first == "--metal" {
                 try testFrames()
                 try testMetalReplay()

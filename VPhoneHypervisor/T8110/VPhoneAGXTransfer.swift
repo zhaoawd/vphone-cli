@@ -13,7 +13,8 @@ struct VPhoneAGXTransfer {
         let mask = bits(52, 4)
         guard bits(0, 6) == 5, bits(7, 3) == 2, bits(24, 8) == 14, bits(44, 4) == 12,
               bits(48, 4) == 2, bits(56, 8) == 0, target % 2 == 0, offset % 2 == 0,
-              (mask == 1 && bits(42, 2) == 0) || (mask == 15 && bits(42, 2) == 2) else { return nil }
+              (mask == 1 && bits(42, 2) == 0) || (mask == 3 && bits(42, 2) == 1) ||
+              (mask == 15 && bits(42, 2) == 2) else { return nil }
         lanes = mask.nonzeroBitCount
         index = offset / 2
         register = target / 2

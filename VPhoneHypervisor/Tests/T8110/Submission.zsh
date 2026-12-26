@@ -13,6 +13,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-g14.XXXXXXXX")
 function cleanup_submission_test() {
     rm -f "$out"/{queue.json,scalar.png,metal.png,guest.json,display.json,display.png}
     rm -f "$out"/{geometry.json,graphics.json,graphics-guest.json,graphics-metal.json,raw.png,ref.png,present.png}
+    rm -f "$out"/{fill,read,tex}-{geometry.json,queues.json,report.json,frame.png}
     rmdir "$out"
 }
 trap cleanup_submission_test EXIT
@@ -48,3 +49,20 @@ cmp "$out/ref.png" "$out/raw.png"
 [[ $(plutil -extract privateDraws raw -o - "$out/graphics-metal.json") == 1 ]]
 cmp "$out/ref.png" "$out/present.png"
 print "TA and 3D queues matched direct VDM replay through DCP"
+
+# The CPU check inside present includes interpolation and sampling. Filtering
+# may differ by one UNORM8 level. IOSurface export must always be exact.
+for fragment in fill read tex; do
+    base="$out/$fragment"
+    "$lab" geometry-sample "$inputs" "$out/queue.json" "${draw:h}/draw_$fragment.gpulib" "$base-geometry.json"
+    "$lab" graphics-sample "$inputs" "$base-geometry.json" "$base-queues.json"
+    "$lab" present "$inputs" "$base-queues.json" "$base-frame.png" > "$base-report.json"
+    [[ $(plutil -extract guest.console raw -o - "$base-report.json") == DITTGRP ]]
+    [[ $(plutil -extract guest.graphicsCompletion.0.event raw -o - "$base-report.json") == 17 ]]
+    [[ $(plutil -extract guest.graphicsCompletion.1.event raw -o - "$base-report.json") == 73 ]]
+    [[ $(plutil -extract privateDraws raw -o - "$base-report.json") == 1 ]]
+    [[ $(plutil -extract maxExportError raw -o - "$base-report.json") == 0 ]]
+    error=$(plutil -extract maxReferenceError raw -o - "$base-report.json")
+    [[ $error == 0 || $error == 1 ]]
+    print "G14 $fragment DCP swap and export passed, CPU difference $error"
+done

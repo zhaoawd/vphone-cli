@@ -1,9 +1,10 @@
 import Foundation
 
+let scaleCode = Data(base64Encoded: "chkQBAURwA4AyPIAOAA6AcgCAhAahcYCAQAaicSCAgB+DcoKgABFAcQOAMjyAIgA")!
+
 func testG14Graphics(_ board: VPhoneD16Board) throws {
-    let shader = Data(base64Encoded: "chkQBAURwA4AyPIAOAA6AcgCAhAahcYCAQAaicSCAgB+DcoKgABFAcQOAMjyAIgA")!
     let program = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode)
-    let basic = try VPhoneFrameTrace.diagnostic(board, shader: shader, useCDM: true)
+    let basic = try VPhoneFrameTrace.diagnostic(board, shader: scaleCode, useCDM: true)
     let queued = try basic.withFirmwareQueue().withGeometry(program)
     let sample = try queued.withGraphicsQueues()
     let trace = try JSONDecoder().decode(VPhoneFrameTrace.self, from: JSONEncoder().encode(sample))

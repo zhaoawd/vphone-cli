@@ -11,7 +11,8 @@ struct VPhoneG14VDM: Codable {
     let shaderBase: UInt64
     var layer: Int
 
-    func decode(target: VPhoneFrameSurface, read: VPhoneG14Queue.Reader) throws -> VPhoneAGXMesh {
+    func decode(target: VPhoneFrameSurface, resource: VPhoneG14Queue.Reader? = nil,
+                read: VPhoneG14Queue.Reader) throws -> VPhoneAGXMesh {
         func fetch(_ va: UInt64, _ count: Int) throws -> Data {
             guard va.isMultiple(of: 4), va < 1 << 40, count > 0, UInt64(count) <= (1 << 40) - va else {
                 throw VPhoneT8110Error("Invalid G14 geometry reference")
@@ -29,17 +30,27 @@ struct VPhoneG14VDM: Codable {
         // PPP update, vertex state, direct non-indexed triangle list and
         // a padded 32-byte terminate block. No trailing commands are ignored.
         let header = command.u32(0)
-        guard header >> 8 == 12, command.u32(8) == 0x4000_000E, command.u32(12) == 2,
-              command.u32(16) & 63 == 0, command.u32(20) == 0x0404,
+        let channels: Int
+        switch command.u32(20) {
+        case 0x0404: channels = 0
+        case 0x0606: channels = 2
+        case 0x0808: channels = 4
+        default: throw VPhoneT8110Error("Unsupported vertex output count")
+        }
+        let varying = channels != 0
+        let ppBytes = varying ? 56 : 48
+        guard header >> 8 == ppBytes / 4, command.u32(8) == 0x4000_000E, command.u32(12) == 2,
+              command.u32(16) & 63 == 0,
               command.u32(24) == 0x61C0_0600, command.u32(32) == 1, command.u32(36) == 0,
               command.u32(40) == 6 << 29, command.suffix(28).allSatisfy({ $0 == 0 }) else {
             throw VPhoneT8110Error("Unsupported VDM block or draw mode")
         }
         let count = Int(command.u32(28))
         guard (3 ... 192).contains(count), count.isMultiple(of: 3) else { throw VPhoneT8110Error("Invalid triangle count") }
-        let pp = try fetch(UInt64(header & 255) << 32 | UInt64(command.u32(4)), 48)
-        guard pp.u32(0) == (1 << 23 | 1 << 11), pp.u32(4) == 0,
-              pp.u32(32) == 0, pp.u32(36) & 63 == 0, pp.u64(40) == 0 else {
+        let pp = try fetch(UInt64(header & 255) << 32 | UInt64(command.u32(4)), ppBytes)
+        let flags: UInt32 = (1 << 23 | 1 << 11) | (varying ? 1 << 17 | 1 << 18 : 0)
+        let fsWord = ppBytes - 16
+        guard pp.u32(0) == flags, pp.u32(4) == 0, pp.u32(fsWord + 4) & 63 == 0, pp.u32(fsWord + 12) == 0 else {
             throw VPhoneT8110Error("Unsupported PPP fields")
         }
         let halfWidth = Float(target.width) / 2, halfHeight = Float(target.height) / 2
@@ -48,26 +59,62 @@ struct VPhoneG14VDM: Codable {
             throw VPhoneT8110Error("PPP viewport does not match the target")
         }
 
+        let bindings = pp.u32(fsWord + 8)
+        if varying {
+            // One linear varying after fragcoord W. Z, perspective
+            // interpolation, point coordinates and FP16 slots are absent.
+            let cf = try fetch(shaderBase + UInt64(bindings), 8)
+            guard pp.u32(32) == 1 << 16, pp.u32(36) == UInt32(channels) << 16,
+                  cf.u32(0) == UInt32(channels << 8 | (channels + 1)),
+                  cf.u32(4) == UInt32(1 << 8 | 3 << 2 | (channels - 1)) else {
+                throw VPhoneT8110Error("Unsupported coefficient binding or output selection")
+            }
+        } else if bindings != 0 { throw VPhoneT8110Error("Unexpected coefficient binding") }
+        let hasTexture, hasSampler: Bool
+        switch (channels, pp.u32(fsWord)) {
+        case (0, 0), (4, 0x1_0000): (hasTexture, hasSampler) = (false, false)
+        case (0, 0x10): (hasTexture, hasSampler) = (true, false)
+        case (2, 0x1_0210): (hasTexture, hasSampler) = (true, true)
+        default: throw VPhoneT8110Error("Unsupported PPP fragment resources")
+        }
         let vs = try fetch(shaderBase + UInt64(command.u32(16)), 24)
-        let fs = try fetch(shaderBase + UInt64(pp.u32(36)), 20)
+        let prefix = hasSampler ? 16 : (hasTexture ? 8 : 0)
+        let fs = try fetch(shaderBase + UInt64(pp.u32(fsWord + 4)), prefix + 20)
         let uniform = vs.u64(0)
-        // Vertex input from one pointer at u0, fragment output to one
-        // single-sample UNORM8 tile. Reject preshaders and scratch spills.
-        guard uniform & 0x3FF_FFFF == 0x40_001D, vs.u32(8) == 0x904D, vs.u16(12) == 0x0C0D,
+        guard uniform & 0x3FF_FFFF == (varying ? 0x80_001D : 0x40_001D),
+              vs.u32(8) == 0x904D, vs.u16(12) == 0x0C0D,
               vs.u32(18) == 0x0100_028D, vs.u16(22) == 0x88,
-              fs.u32(0) == 0x0010_BC4D, fs.u16(4) == 0x080D, fs.u32(10) == 0x0100_228D,
-              fs.u32(14) == 0x0002_F358, fs.u16(18) == 0x88 else {
+              fs.u32(prefix) == 0x0010_BC4D, fs.u16(prefix + 4) == 0x080D, fs.u32(prefix + 10) == 0x0100_228D,
+              fs.u32(prefix + 14) == 0x0002_F358, fs.u16(prefix + 18) == 0x88 else {
             throw VPhoneT8110Error("Unsupported render USC configuration")
         }
-        let vertex = try fetch(shaderBase + UInt64(vs.u32(14)), 28)
-        let fragment = try fetch(shaderBase + UInt64(fs.u32(6)), 44)
+        let vertex = try fetch(shaderBase + UInt64(vs.u32(14)), varying ? 36 + 4 * channels : 28)
+        let fragment = try fetch(shaderBase + UInt64(fs.u32(prefix + 6)), hasTexture ? 36 : (varying ? 26 : 44))
         let program = try VPhoneAGXRenderProgram(vertex: vertex, fragment: fragment)
-        let buffer = try fetch((uniform >> 26) << 2, 8).u64(0)
-        guard buffer.isMultiple(of: 16) else { throw VPhoneT8110Error("Unaligned vertex input") }
-        let data = try fetch(buffer, count * 16)
-        let positions = data.withUnsafeBytes { raw in
-            (0 ..< count).map { raw.loadUnaligned(fromByteOffset: 16 * $0, as: SIMD4<Float>.self) }
+        let pointers = try fetch((uniform >> 26) << 2, varying ? 16 : 8)
+        func vertices<T: SIMD>(_ pointer: Int, _ type: T.Type) throws -> [T] where T.Scalar == Float {
+            let buffer = pointers.u64(pointer)
+            let stride = MemoryLayout<T>.stride
+            guard buffer.isMultiple(of: UInt64(stride)) else { throw VPhoneT8110Error("Unaligned vertex input") }
+            let data = try fetch(buffer, count * stride)
+            return data.withUnsafeBytes { raw in
+                (0 ..< count).map { raw.loadUnaligned(fromByteOffset: stride * $0, as: T.self) }
+            }
         }
-        return try VPhoneAGXMesh(program: program, vertices: positions, target: target)
+        let positions = try vertices(0, SIMD4<Float>.self)
+        let input: VPhoneAGXMesh.Input
+        if hasTexture {
+            guard let resource else { throw VPhoneT8110Error("Missing texture resource reader") }
+            let descriptor = try VPhoneG14Texture.reference(fs.u64(0), sampler: false)
+            let shape = try VPhoneG14Texture(fetch(descriptor, 16)).surface
+            let image = try VPhoneAGXTexture(shape, resource(shape.address, shape.byteCount()))
+            if hasSampler {
+                let state = try VPhoneG14Texture.reference(fs.u64(8), sampler: true)
+                let filter = try VPhoneG14Texture.filter(fetch(state, 8).u64(0))
+                input = .sample(try vertices(8, SIMD2<Float>.self), image, filter)
+            } else { input = .read(image) }
+        } else if varying { input = .colors(try vertices(8, SIMD4<Float>.self)) }
+        else { input = .none }
+        return try VPhoneAGXMesh(program: program, vertices: positions, target: target, input: input)
     }
 }

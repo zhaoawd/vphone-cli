@@ -6,9 +6,21 @@ import Foundation
 final class VPhoneAGXCommandMemory {
     let gpu: VPhoneDMA
     private var pages = [UInt64: VPhoneDMA.Snapshot]()
-    var mappings: [VPhoneDMA.Mapping] { pages.values.map(\.mapping) }
+    private var resources = [VPhoneDMA.Mapping]()
+    private var resourceBudget = VPhoneDeviceRAM.transferLimit
+    var mappings: [VPhoneDMA.Mapping] { pages.values.map(\.mapping) + resources }
 
     init(_ gpu: VPhoneDMA) { self.gpu = gpu }
+
+    /// Large texture data has a separate aggregate limit. Keep translations
+    /// and data revisions until the frame and its fence writes can commit.
+    func resource(_ address: UInt64, _ count: Int) throws -> Data {
+        guard count > 0, count <= resourceBudget else { throw VPhoneT8110Error("GPU resource budget exceeded") }
+        let image = try gpu.capture(at: address, count: count)
+        resources.append(image.mapping)
+        resourceBudget -= count
+        return image.data
+    }
 
     func read(_ address: UInt64, _ count: Int) throws -> Data {
         let size = VPhoneDeviceRAM.pageSize

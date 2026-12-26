@@ -24,8 +24,10 @@ done
 "$tools/metal" -target air64-apple-ios27.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
     -fmodules-cache-path="$out/modules" -std=metal3.2 -c "$src/Triangle.metal" -o Triangle.air
 "$tools/metallib" Triangle.air -o Triangle.metallib
-for color in amber cyan; do
-    sed "s/@FUNCTION@/vphone_$color/g" "$src/Render.mtlp-json.in" > "draw_$color.mtlp-json"
+for pair in clip:amber clip:cyan color:fill clip:read uv:tex; do
+    vertex=${pair%:*}
+    fragment=${pair#*:}
+    sed "s/@VERTEX@/vphone_$vertex/g;s/@FUNCTION@/vphone_$fragment/g" "$src/Render.mtlp-json.in" > "draw_$fragment.mtlp-json"
     "$tools/metal-tt" -target air64-apple-ios27.0 -arch applegpu_g14p -disable-disk-cache \
-        "draw_$color.mtlp-json" -o "draw_$color.gpulib"
+        "draw_$fragment.mtlp-json" -o "draw_$fragment.gpulib"
 done

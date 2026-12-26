@@ -54,7 +54,11 @@ final class VPhoneAGXRenderer {
     }
 
     func upload(_ image: VPhoneFrameSurface, _ data: Data) throws -> MTLTexture {
-        guard image.isBGRA, try image.byteCount() == data.count else { throw VPhoneT8110Error("Invalid upload size") }
+        try Self.upload(VPhoneAGXTexture(image, data), on: device)
+    }
+
+    static func upload(_ source: VPhoneAGXTexture, on device: MTLDevice) throws -> MTLTexture {
+        let image = source.surface, data = source.pixels
         let result = try Self.texture(image, on: device, usage: .shaderRead)
         let region = MTLRegionMake2D(0, 0, image.width, image.height)
         data.withUnsafeBytes { result.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: image.stride) }

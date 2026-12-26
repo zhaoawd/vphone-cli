@@ -183,7 +183,7 @@ final class VPhoneFrameMemory {
         var work = 16 << 20
         for stream in streams {
             let source = trace.layers[stream.layer].source
-            let mesh = try stream.decode(target: source, read: commands.read)
+            let mesh = try stream.decode(target: source, resource: commands.resource, read: commands.read)
             work -= source.width * source.height * (mesh.vertices.count / 3)
             guard work >= 0 else { throw VPhoneT8110Error("Frame raster budget exceeded") }
             geometry[stream.layer] = mesh

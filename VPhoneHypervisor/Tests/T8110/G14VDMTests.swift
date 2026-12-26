@@ -1,6 +1,7 @@
 import Foundation
 
 func testG14VDM(_ board: VPhoneD16Board) throws {
+    try testVDMResources(board)
     let program = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode)
     let basic = try VPhoneFrameTrace.diagnostic(board)
     let trace = try basic.withGeometry(program)
