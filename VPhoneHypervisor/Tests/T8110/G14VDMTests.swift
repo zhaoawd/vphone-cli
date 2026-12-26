@@ -47,6 +47,39 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
         }
     }
     try check(try decode(page, stream).vertices == mesh.vertices)
+    // The test reader implements a sparse position buffer. Any load
+    // touching the gaps or fetching an unused prefix is an error.
+    let externalVertices: UInt64 = 0x80_0000_0000
+    let slots = [4, 5, 6, 30, 31, 32, 189, 190, 191]
+    func sparse(_ data: Data, _ source: VPhoneG14VDM, _ mapping: [Int]) throws -> VPhoneAGXMesh {
+        var buffer = data
+        buffer.putLE(externalVertices, at: 0x400)
+        var loaded = [Int]()
+        let result = try source.decode(target: mesh.target) { va, size in
+            if va >= externalVertices {
+                let first = Int((va - externalVertices) / 16)
+                guard va.isMultiple(of: 16), size.isMultiple(of: 16),
+                      let start = mapping.firstIndex(of: first),
+                      mapping.dropFirst(start).prefix(size / 16).elementsEqual(first ..< first + size / 16) else {
+                    throw TestFailure("Unexpected read of unused vertex at slot \(first)")
+                }
+                loaded.append(contentsOf: first ..< first + size / 16)
+                return page.dropFirst(0x800 + start * 16).prefix(size)
+            }
+            guard va >= source.address, va - source.address < buffer.count else { throw TestFailure("Bad sparse stream") }
+            return buffer.dropFirst(Int(va - source.address)).prefix(size)
+        }
+        try check(loaded == mapping && result.vertices == mesh.vertices)
+        return result
+    }
+    var shifted = page
+    shifted.putLE(UInt32(183), at: 36)
+    let direct = try sparse(shifted, stream, Array(183 ..< 192))
+    try check(direct.indices == nil && direct.reference() == mesh.reference())
+    for first: UInt32 in [184, .max] {
+        shifted.putLE(first, at: 36)
+        try rejects { _ = try decode(shifted, stream) }
+    }
     var indexed = stream
     indexed.length = 80
     let expected: [UInt16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 2, 1]
@@ -66,6 +99,14 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
         let result = try decode(payload, indexed)
         try check(result.indices == expected && result.vertices == mesh.vertices)
         try check(result.reference() == mesh.reference() && result.triangleCount == 4)
+        var split = payload
+        for (i, value) in expected.enumerated() {
+            split.putLE(UInt32(slots[Int(value)]) + 12, at: 0xB00 + i * width)
+        }
+        let compact = try sparse(split, indexed, slots)
+        try check(compact.indices == expected && compact.reference() == result.reference())
+        split.putLE(UInt64.max - 15, at: 0x400)
+        try rejects { _ = try decode(split, indexed) }
         var high = payload
         high[24] = 0x41
         high.putLE(UInt32(0x3FFC), at: 28)
@@ -97,7 +138,8 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
         }
     }
     try rejects { _ = try decode(page, indexed) }
-    for offset in [1, 8, 12, 16, 24, 28, 32, 36, 40, 68, 0x100, 0x108, 0x120, 0x200,
+    print("Verified nonzero first vertex and sparse U8/U16/U32 position fetches")
+    for offset in [1, 8, 12, 16, 24, 28, 32, 40, 68, 0x100, 0x108, 0x120, 0x200,
                    0x20C, 0x212, 0x216, 0x300, 0x30E, 0x400, 0x500, 0x600] {
         var corrupted = page
         corrupted[offset] ^= 1

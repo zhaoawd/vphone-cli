@@ -79,6 +79,8 @@ private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Bo
         }
     }
     print("Verified shared vertices and U8, U16 and U32 VDM index lists through TA and 3D")
+    guard let reference else { throw TestFailure("Missing expanded triangle reference") }
+    try testSparseVertexPages(board, base: queued, program: program, reference: reference)
 }
 
 private func testGraphicsCompletion(_ trace: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {

@@ -23,7 +23,7 @@ struct VPhoneG14VDM: Codable {
     }
 
     private func draw(_ command: Data, read: (UInt64, Int, UInt64) throws -> Data) throws
-        -> (count: Int, indices: [UInt16]?) {
+        -> (runs: [Range<Int>], indices: [UInt16]?) {
         let header = command.u32(24)
         let size = try Self.streamLength(header)
         guard command.count == size, command.u32(size - 32) == 6 << 29,
@@ -37,8 +37,9 @@ struct VPhoneG14VDM: Codable {
             throw VPhoneT8110Error("Invalid triangle count or instancing")
         }
         if !indexed {
-            guard command.u32(36) == 0 else { throw VPhoneT8110Error("Nonzero first vertex") }
-            return (count, nil)
+            let first = Int(command.u32(36))
+            guard first <= 192 - count else { throw VPhoneT8110Error("Direct draw outside supported vertex range") }
+            return ([first ..< first + count], nil)
         }
         let buffer = UInt64(header & 255) << 32 | UInt64(command.u32(28))
         let width = 1 << Int(header >> 17 & 7)
@@ -49,8 +50,7 @@ struct VPhoneG14VDM: Codable {
         }
         let bytes = try read(buffer, count * width, UInt64(width))
         let base = Int(Int32(bitPattern: command.u32(40)))
-        var indices = [UInt16]()
-        var vertices = 0
+        var slots = [Int]()
         for i in 0 ..< count {
             let raw: Int
             switch width {
@@ -60,10 +60,22 @@ struct VPhoneG14VDM: Codable {
             }
             let adjusted = raw + base
             guard (0 ..< 192).contains(adjusted) else { throw VPhoneT8110Error("Index outside supported vertex range") }
-            indices.append(UInt16(adjusted))
-            vertices = max(vertices, adjusted + 1)
+            slots.append(adjusted)
         }
-        return (vertices, indices)
+        // The supported vertex programs fetch attributes by vertex ID.
+        // Remap all attributes together, preserving primitive order and
+        // sharing. An unused prefix or gap may be unmapped in the UAT.
+        var runs = [Range<Int>]()
+        var remap = [UInt16](repeating: 0, count: 192)
+        for (index, slot) in Set(slots).sorted().enumerated() {
+            remap[slot] = UInt16(index)
+            if let previous = runs.last, previous.upperBound == slot {
+                runs[runs.count - 1] = previous.lowerBound ..< slot + 1
+            } else {
+                runs.append(slot ..< slot + 1)
+            }
+        }
+        return (runs, slots.map { remap[$0] })
     }
 
     func decode(target: VPhoneFrameSurface, resource: VPhoneG14Queue.Reader? = nil,
@@ -82,7 +94,7 @@ struct VPhoneG14VDM: Codable {
             throw VPhoneT8110Error("Invalid VDM geometry or shader heap")
         }
         let command = try fetch(address, length)
-        let (count, indices) = try draw(command, read: fetch)
+        let (runs, indices) = try draw(command, read: fetch)
         let header = command.u32(0)
         let channels: Int
         switch command.u32(20) {
@@ -149,11 +161,20 @@ struct VPhoneG14VDM: Codable {
         func vertices<T: SIMD>(_ pointer: Int, _ type: T.Type) throws -> [T] where T.Scalar == Float {
             let buffer = pointers.u64(pointer)
             let stride = MemoryLayout<T>.stride
-            guard buffer.isMultiple(of: UInt64(stride)) else { throw VPhoneT8110Error("Unaligned vertex input") }
-            let data = try fetch(buffer, count * stride)
-            return data.withUnsafeBytes { raw in
-                (0 ..< count).map { raw.loadUnaligned(fromByteOffset: stride * $0, as: T.self) }
+            guard buffer < 1 << 40, buffer.isMultiple(of: UInt64(stride)) else {
+                throw VPhoneT8110Error("Invalid vertex input address")
             }
+            var values = [T]()
+            for run in runs {
+                let start = buffer + UInt64(run.lowerBound * stride)
+                let data = try fetch(start, run.count * stride)
+                data.withUnsafeBytes { raw in
+                    for i in 0 ..< run.count {
+                        values.append(raw.loadUnaligned(fromByteOffset: stride * i, as: T.self))
+                    }
+                }
+            }
+            return values
         }
         let positions = try vertices(0, SIMD4<Float>.self)
         let input: VPhoneAGXMesh.Input

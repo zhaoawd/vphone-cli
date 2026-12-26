@@ -74,3 +74,56 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
     }
     print("Verified 12 cross-page U8/U16/U32 invalidation and missing-page cases")
 }
+
+/// The prefix of each attribute array is on a deliberately unmapped
+/// UAT page. The first referenced slot is at the next page boundary.
+/// Permute the three groups to catch accidental vertex/UV reordering.
+func testSparseVertexPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace,
+                                   program: VPhoneAGXRenderProgram, reference: Data) throws {
+    let trace = try base.withGeometry(program, textureLayout: .gpu, shape: .u8).withGraphicsQueues()
+    let frame = try VPhoneFrameMemory(trace, board: board)
+    let app = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: trace.context))
+    let job = try frame.inspectGraphics(reservingComputeSlot: true)
+    let list = job.commands.address
+    let page = UInt64(VPhoneDeviceRAM.pageSize)
+    let original = try app.capture(at: list + 0x400, count: 16).data
+    let slots = [110, 111, 112, 113, 188, 189, 190, 191, 12, 13, 14, 15]
+    // The CPU publishes the fixture. The GPU has read-only inputs.
+    func publish(_ data: Data, at address: UInt64) throws {
+        let mapping = try app.capture(at: address, count: data.count)
+        try check(mapping.ranges.count == 1)
+        try frame.ram.store(data, at: mapping.ranges[0].lowerBound)
+    }
+    var pointers = original
+    for (offset, stride, va, ipa): (Int, Int, UInt64, UInt64) in [
+        (0, 16, 0xF8_0000, 0xFC_8000), (8, 8, 0xF9_0000, 0xFC_0000),
+    ] {
+        let pte = trace.contexts + 3 * page + (va / page) * 8
+        try check(try frame.ram.word(at: pte) == 0)
+        let start = va - UInt64(12 * stride)
+        try rejects { _ = try app.capture(at: start, count: stride) }
+        try frame.ram.storeWord((trace.ramBase + ipa) | 0x00E0_0000_0000_0443, at: pte)
+        let bytes = try app.capture(at: original.u64(offset), count: slots.count * stride).data
+        for (i, slot) in slots.enumerated() {
+            let data = bytes.subdata(in: i * stride ..< (i + 1) * stride)
+            try publish(data, at: start + UInt64(slot * stride))
+        }
+        pointers.putLE(start, at: offset)
+    }
+    let indexVA = UInt64(try app.capture(at: list + 28, count: 4).data.u32(0))
+    let indices = try app.capture(at: indexVA, count: 18).data
+    try publish(pointers, at: list + 0x400)
+    try publish(Data(indices.map { UInt8(slots[Int($0)]) }), at: indexVA)
+    try frame.configureDisplay()
+    _ = try frame.runCompute { bytes, input, count in
+        (try VPhoneAGXComputeProgram(code: bytes).evaluate(input, threads: count), false)
+    }
+    let prepared = try frame.prepare()
+    guard let mesh = prepared.input.geometry[job.commands.layer] else { throw TestFailure("Missing sparse mesh") }
+    try check(mesh.vertices.count == 12 && mesh.reference() == reference)
+    try publish(Data([1]), at: 0xF9_0000)
+    let pixels = Data(count: try trace.target.byteCount())
+    try rejects { try frame.commit(prepared, bytes: pixels) }
+    try check(frame.graphicsCompletion == nil)
+    print("Verified sparse positions and UVs after unmapped UAT pages and stale UV rejection")
+}
