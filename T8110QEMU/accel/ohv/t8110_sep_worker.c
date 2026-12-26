@@ -12,7 +12,7 @@
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
 #endif
-#include "system/ohv_sep_t8110.h"
+#include "ohv-sep-ipc.h"
 
 #include <Hypervisor/Hypervisor.h>
 #include <errno.h>
@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/event.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -93,50 +94,6 @@ typedef struct {
     SysRegSlot         sregs[MAX_SYSREG_SLOTS];
 } SEPWorkerCtx;
 
-static void notify_pipe(int fd)
-{
-    if (fd >= 0) {
-        uint8_t b = 1;
-        ssize_t r = write(fd, &b, 1);
-        (void)r;
-    }
-}
-
-static void drain_pipe(int fd)
-{
-    uint8_t buf[64];
-    while (read(fd, buf, sizeof(buf)) > 0) {
-    }
-}
-
-static void mbox_push_locked(OHVSEPMboxQueue *q, uint64_t lo, uint64_t hi)
-{
-    if (q->count < OHV_SEP_MBOX_Q_CAP) {
-        q->q[q->tail][0] = lo;
-        q->q[q->tail][1] = hi;
-        q->tail = (q->tail + 1U) % OHV_SEP_MBOX_Q_CAP;
-        q->count++;
-        q->raw_status |= (1U << 4);
-    }
-}
-
-static bool mbox_pop_locked(OHVSEPMboxQueue *q, uint64_t *lo, uint64_t *hi)
-{
-    if (q->count == 0) {
-        *lo = 0;
-        *hi = 0;
-        return false;
-    }
-    *lo = q->q[q->head][0];
-    *hi = q->q[q->head][1];
-    q->head = (q->head + 1U) % OHV_SEP_MBOX_Q_CAP;
-    q->count--;
-    if (q->count == 0) {
-        q->raw_status &= ~(1U << 4);
-    }
-    return true;
-}
-
 static uint64_t sep_mbox_read(SEPWorkerCtx *c, uint64_t off, unsigned sz)
 {
     uint64_t val = 0;
@@ -193,9 +150,23 @@ static uint64_t sep_mbox_read(SEPWorkerCtx *c, uint64_t off, unsigned sz)
 
 static void sep_push_msg_to_ap(SEPWorkerCtx *c, uint64_t lo, uint64_t hi)
 {
-    pthread_mutex_lock(&c->shm->lock);
-    mbox_push_locked(&c->shm->mbox[0], lo, hi);
-    pthread_mutex_unlock(&c->shm->lock);
+    /* Keep the current store in flight until the AP makes room. Never wait
+     * under the shared mutex: the AP needs it to receive and wake us. */
+    for (;;) {
+        if (atomic_load(&c->shm->quit)) {
+            return;
+        }
+        pthread_mutex_lock(&c->shm->lock);
+        bool sent = mbox_push_locked(&c->shm->mbox[0], lo, hi);
+        pthread_mutex_unlock(&c->shm->lock);
+        if (sent) {
+            break;
+        }
+        if (sep_poll_pipe(c->rx_pipe_rd, 50) < 0) {
+            atomic_store(&c->shm->worker_rc, -7);
+            return;
+        }
+    }
     uint64_t n = atomic_fetch_add(&c->shm->sep_to_ap_msgs, 1) + 1;
     if (n == 1) {
         atomic_store(&c->shm->sep_ready, true);
@@ -517,7 +488,8 @@ static uint64_t sep_asc_v4_read(SEPWorkerCtx *c, uint64_t off, unsigned sz)
             uint32_t cnt = c->shm->mbox[0].count;
             pthread_mutex_unlock(&c->shm->lock);
             uint32_t c4 = cnt < 15U ? cnt : 15U;
-            return 1ULL | ((cnt == 0U) ? (1ULL << 17) : ((uint64_t)c4 << 20));
+            return 1ULL | ((cnt == 0U) ? (1ULL << 17) : ((uint64_t)c4 << 20)) |
+                   (cnt >= OHV_SEP_MBOX_Q_CAP ? (1ULL << 16) : 0);
         }
         if (moff >= 0x710 && moff <= 0x71c) {
             bool popped = false;
@@ -828,6 +800,51 @@ static uint8_t *read_file_bytes(const char *path, size_t *out_len)
     return buf;
 }
 
+/* hv_vcpu_run can outlive the AP without returning to the WFI loop. Watch
+ * the AP's writer independently. EV_CLEAR leaves wakeup bytes for the vCPU. */
+static void *watch_ap_pipe(void *opaque)
+{
+    int kq = (int)(intptr_t)opaque;
+    struct kevent event;
+    for (;;) {
+        int n = kevent(kq, NULL, 0, &event, 1, NULL);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n < 0 || (event.flags & (EV_EOF | EV_ERROR))) {
+            /* The AP keeps its writer open until it has reaped this worker.
+             * No other process can recover the VM or a peer-owned mutex. */
+            _exit(EXIT_FAILURE);
+        }
+    }
+}
+
+static bool watch_ap(int fd)
+{
+    int kq = kqueue();
+    if (kq < 0) {
+        return false;
+    }
+    struct kevent change;
+    EV_SET(&change, fd, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
+    pthread_t thread;
+    if (kevent(kq, &change, 1, NULL, 0, NULL) < 0 ||
+        pthread_create(&thread, NULL, watch_ap_pipe, (void *)(intptr_t)kq) != 0) {
+        close(kq);
+        return false;
+    }
+    pthread_detach(thread);
+    return true;
+}
+
+static int worker_startup_failed(OHVSEPSharedState *shm, int rc, int exit_code)
+{
+    /* Publish the error before the parent sees the completed startup handshake. */
+    atomic_store(&shm->worker_rc, rc);
+    atomic_store(&shm->worker_started, true);
+    return exit_code;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -839,12 +856,14 @@ int main(int argc, char **argv)
     OHVSEPSharedState *shm = mmap(NULL, sizeof(OHVSEPSharedState),
                                   PROT_READ | PROT_WRITE, MAP_SHARED, 3, 0);
     if (shm == MAP_FAILED) {
+        perror("t8110-sep-worker: mmap shared state");
         return 2;
     }
 
     SEPWorkerCtx *c = calloc(1, sizeof(*c));
     if (!c) {
-        return 2;
+        perror("t8110-sep-worker: allocate worker context");
+        return worker_startup_failed(shm, -3, 2);
     }
     c->shm = shm;
     c->rx_pipe_rd = 7;
@@ -853,26 +872,46 @@ int main(int argc, char **argv)
     size_t rom_len = 0;
     uint8_t *rom_raw = read_file_bytes(argv[1], &rom_len);
     if (!rom_raw || rom_len > T8110_SEP_ROM_WINDOW) {
-        atomic_store(&shm->worker_rc, -2);
-        atomic_store(&shm->worker_started, true);
-        return 3;
+        return worker_startup_failed(shm, -2, 3);
     }
 
     c->rom_mem = mmap(NULL, T8110_SEP_ROM_WINDOW, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (c->rom_mem == MAP_FAILED) {
+        perror("t8110-sep-worker: mmap ROM");
+        return worker_startup_failed(shm, -3, 2);
+    }
     c->early_mem = mmap(NULL, T8110_SEP_EARLY_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (c->early_mem == MAP_FAILED) {
+        perror("t8110-sep-worker: mmap early RAM");
+        return worker_startup_failed(shm, -3, 2);
+    }
     c->ram_mem = mmap(NULL, T8110_SEP_RAM_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (c->ram_mem == MAP_FAILED) {
+        perror("t8110-sep-worker: mmap RAM");
+        return worker_startup_failed(shm, -3, 2);
+    }
     c->tz0_shared = mmap(NULL, T8110_SEP_RUNTIME_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, 4, 0);
+    if (c->tz0_shared == MAP_FAILED) {
+        perror("t8110-sep-worker: mmap TZ0");
+        return worker_startup_failed(shm, -3, 2);
+    }
     c->storage = calloc(1, SEP_STORAGE_SIZE);
+    if (!c->storage) {
+        perror("t8110-sep-worker: allocate storage");
+        return worker_startup_failed(shm, -3, 2);
+    }
     if (shm->ap_dram_size > 0) {
         c->ap_dram = mmap(NULL, shm->ap_dram_size, PROT_READ | PROT_WRITE, MAP_SHARED, 5, 0);
         if (c->ap_dram == MAP_FAILED) {
-            c->ap_dram = NULL;
+            perror("t8110-sep-worker: mmap AP DRAM");
+            return worker_startup_failed(shm, -3, 2);
         }
     }
     if (shm->work_ram_size > 0) {
         c->work_ram = mmap(NULL, shm->work_ram_size, PROT_READ | PROT_WRITE, MAP_SHARED, 6, 0);
         if (c->work_ram == MAP_FAILED) {
-            c->work_ram = NULL;
+            perror("t8110-sep-worker: mmap work RAM");
+            return worker_startup_failed(shm, -3, 2);
         }
     }
 
@@ -891,9 +930,7 @@ int main(int argc, char **argv)
     hv_return_t rc = hv_vm_create(vm_cfg);
     os_release(vm_cfg);
     if (rc != HV_SUCCESS) {
-        atomic_store(&shm->worker_rc, (int)rc);
-        atomic_store(&shm->worker_started, true);
-        return 4;
+        return worker_startup_failed(shm, (int)rc, 4);
     }
 
     if (hv_vm_map(c->rom_mem, T8110_SEP_ROM_IPA, T8110_SEP_ROM_WINDOW,
@@ -905,27 +942,20 @@ int main(int argc, char **argv)
         hv_vm_map(c->tz0_shared, T8110_SEP_TZ0_IPA, T8110_SEP_RUNTIME_SIZE,
                   HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != HV_SUCCESS ||
         hv_vm_map(c->tz0_shared, T8110_SEP_RUNTIME_IPA, T8110_SEP_RUNTIME_SIZE,
-                  HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != HV_SUCCESS) {
-        atomic_store(&shm->worker_rc, -5);
-        atomic_store(&shm->worker_started, true);
-        return 5;
-    }
-
-    if (c->work_ram && shm->work_ram_size > 0) {
-        (void)hv_vm_map(c->work_ram, shm->work_ram_base, shm->work_ram_size,
-                        HV_MEMORY_READ | HV_MEMORY_WRITE);
-    }
-    if (c->ap_dram && shm->ap_dram_size > 0) {
-        (void)hv_vm_map(c->ap_dram, shm->ap_dram_base, shm->ap_dram_size,
-                        HV_MEMORY_READ | HV_MEMORY_WRITE);
+                  HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != HV_SUCCESS ||
+        (shm->work_ram_size > 0 &&
+         hv_vm_map(c->work_ram, shm->work_ram_base, shm->work_ram_size,
+                   HV_MEMORY_READ | HV_MEMORY_WRITE) != HV_SUCCESS) ||
+        (shm->ap_dram_size > 0 &&
+         hv_vm_map(c->ap_dram, shm->ap_dram_base, shm->ap_dram_size,
+                   HV_MEMORY_READ | HV_MEMORY_WRITE) != HV_SUCCESS)) {
+        return worker_startup_failed(shm, -5, 5);
     }
 
     hv_vcpu_t vcpu = 0;
     hv_vcpu_exit_t *exitp = NULL;
     if (hv_vcpu_create(&vcpu, &exitp, NULL) != HV_SUCCESS) {
-        atomic_store(&shm->worker_rc, -6);
-        atomic_store(&shm->worker_started, true);
-        return 6;
+        return worker_startup_failed(shm, -6, 6);
     }
 
     hv_vcpu_set_trap_debug_exceptions(vcpu, false);
@@ -942,10 +972,13 @@ int main(int argc, char **argv)
     shm->mbox[1].raw_status |= (1U << 31);
     pthread_mutex_unlock(&shm->lock);
 
+    if (!watch_ap(c->rx_pipe_rd)) {
+        return worker_startup_failed(shm, -7, 7);
+    }
     atomic_store(&shm->worker_rc, 0);
     atomic_store(&shm->worker_started, true);
 
-    while (!atomic_load(&shm->quit)) {
+    while (!atomic_load(&shm->quit) && !atomic_load(&shm->worker_rc)) {
         if (atomic_load(&shm->in_sepos)) {
             pthread_mutex_lock(&shm->lock);
             uint32_t rx_cnt = shm->mbox[1].count;
@@ -953,7 +986,10 @@ int main(int argc, char **argv)
             bool mbox_irq = (rx_cnt > 0) && ((c->iop_int_mask & (1U << 4)) == 0U);
             hv_vcpu_set_pending_interrupt(vcpu, HV_INTERRUPT_TYPE_IRQ, mbox_irq);
         }
-        if (hv_vcpu_run(vcpu) != HV_SUCCESS) {
+        hv_return_t run_rc = hv_vcpu_run(vcpu);
+        if (run_rc != HV_SUCCESS) {
+            fprintf(stderr, "t8110-sep-worker: hv_vcpu_run failed: 0x%x\n", run_rc);
+            atomic_store(&shm->worker_rc, -8);
             break;
         }
         uint64_t pc = 0;
@@ -976,6 +1012,8 @@ int main(int argc, char **argv)
             continue;
         }
         if (exitp->reason != HV_EXIT_REASON_EXCEPTION) {
+            fprintf(stderr, "t8110-sep-worker: unexpected vCPU exit %u\n", exitp->reason);
+            atomic_store(&shm->worker_rc, -9);
             break;
         }
 
@@ -1003,12 +1041,9 @@ int main(int argc, char **argv)
             pthread_mutex_lock(&shm->lock);
             uint32_t pending = shm->mbox[1].count;
             pthread_mutex_unlock(&shm->lock);
-            if (pending == 0) {
-                struct pollfd pfd = { .fd = c->rx_pipe_rd, .events = POLLIN };
-                (void)poll(&pfd, 1, 2);
-                if (pfd.revents & POLLIN) {
-                    drain_pipe(c->rx_pipe_rd);
-                }
+            if (pending == 0 && sep_poll_pipe(c->rx_pipe_rd, 2) < 0) {
+                atomic_store(&shm->worker_rc, -7);
+                break;
             }
         } else if (ec == 0x16U) {
             set_gpr(vcpu, 0, 0ULL);
@@ -1016,11 +1051,13 @@ int main(int argc, char **argv)
             set_gpr(vcpu, 0, 0ULL);
             hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4);
         } else {
+            fprintf(stderr, "t8110-sep-worker: unhandled exception class 0x%x\n", ec);
+            atomic_store(&shm->worker_rc, -10);
             break;
         }
     }
 
     hv_vcpu_destroy(vcpu);
     hv_vm_destroy();
-    return 0;
+    return atomic_load(&shm->worker_rc) ? EXIT_FAILURE : EXIT_SUCCESS;
 }

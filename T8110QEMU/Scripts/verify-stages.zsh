@@ -8,6 +8,7 @@ t8110_root="${script_dir:h}"
 repo_root="${t8110_root:h}"
 
 qemu_build="${QEMU_BUILD_DIR:-/tmp/t8110-qemu-build}"
+qemu_build="${qemu_build:A}"
 qemu_bin="$qemu_build/qemu-system-aarch64"
 sep_worker="$qemu_build/t8110-sep-worker"
 
@@ -68,17 +69,20 @@ assert_file "kc.raw" "$fw_raw/kc.raw"
 assert_file "dt.raw" "$fw_raw/dt.raw"
 assert_file "trustcache.raw" "$fw_raw/trustcache.raw"
 
-# 0. Entitlement & Full-SIP Gate: ONLY com.apple.security.hypervisor allowed
+# 0. Require a valid signature and the exact public entitlement dictionary.
 print "==> [Gate 0] Checking public Hypervisor.framework entitlement hygiene..."
 for bin in "$qemu_bin" "$sep_worker"; do
     ent_out="$log_dir/${bin:t}.entitlements.xml"
-    /usr/bin/codesign -d --entitlements :- "$bin" > "$ent_out" 2>/dev/null
-    assert_log_contains "$ent_out" "com.apple.security.hypervisor"
-    if /usr/bin/grep -Eq "com\.apple\.private\.|virtualization" "$ent_out"; then
-        print -u2 "[FAIL] Private entitlement detected on $bin"
+    if [[ ! -x "$bin" ]] || ! /usr/bin/codesign --verify --strict "$bin" ||
+       ! /usr/bin/codesign -d --entitlements - --xml "$bin" > "$ent_out" 2>/dev/null ||
+       ! entitlements="$(/usr/bin/plutil -convert json -o - "$ent_out")" ||
+       [[ "$entitlements" != '{"com.apple.security.hypervisor":true}' ]]; then
+        print -u2 "[FAIL] Expected a signed executable with only com.apple.security.hypervisor=true at $bin"
         exit 1
     fi
 done
+# resolve_worker_path() prefers this variable to the sibling executable.
+export T8110_SEP_WORKER="$sep_worker"
 print "    [PASS] Both binaries carry ONLY com.apple.security.hypervisor."
 
 qemu_opt_escape() {
@@ -92,13 +96,39 @@ llb_opt="$(qemu_opt_escape "$llb_im4p")"
 sepfw_opt="$(qemu_opt_escape "$sepfw_im4p")"
 ramdisk_opt="$(qemu_opt_escape "$ramdisk_dmg")"
 
+stage_timeout="${T8110_STAGE_TIMEOUT:-300}"
+if [[ "$stage_timeout" != <1-> ]]; then
+    print -u2 "[FAIL] T8110_STAGE_TIMEOUT must be a positive number of seconds"
+    exit 1
+fi
+runner=()
+if [[ -x /usr/bin/timeout ]]; then
+    # Signal QEMU and the SEP worker as a process group, then force exit after 5s.
+    runner=(/usr/bin/timeout -k 5 "$stage_timeout")
+else
+    print -u2 "[WARN] /usr/bin/timeout unavailable, running stages without a deadline"
+fi
+
+run_stage() {
+    local log="$1" err="${1%.log}.err.log" started=$SECONDS rc
+    if "${runner[@]}" "$qemu_bin" -accel ohv -M "$2" -m 4G -smp 1 -nographic > "$log" 2> "$err"; then
+        return 0
+    else
+        rc=$?
+    fi
+    if (( rc == 124 || (rc == 137 && SECONDS - started >= stage_timeout) )); then
+        print -u2 "[FAIL] Stage timed out after ${stage_timeout}s. See $log and $err"
+    else
+        print -u2 "[FAIL] Stage exited with status $rc. See $log and $err"
+    fi
+    exit "$rc"
+}
+
 # 1. Stage 1A: OpenAVB + OpenSEP (t8110) DFU Bootstrap
 s1a_log="$log_dir/stage1a_dfu.log"
 print "==> [Stage 1A] Verifying OpenAVB + OpenSEP (t8110) DFU bootstrap..."
 s1a_t0=$SECONDS
-"$qemu_bin" -accel ohv \
-    -M "t8110,avp-rom=$openavb_opt,sep-rom=$opensep_opt,force-dfu=on,exit-on-dfu-ready=on" \
-    -m 4G -smp 1 -nographic > "$s1a_log" 2> "${s1a_log%.log}.err.log"
+run_stage "$s1a_log" "t8110,avp-rom=$openavb_opt,sep-rom=$opensep_opt,force-dfu=on,exit-on-dfu-ready=on"
 assert_log_contains "$s1a_log" "OpenBootROM: SEP bootstrap complete"
 assert_log_contains "$s1a_log" "OpenBootROM: [dfu] ready for image upload"
 assert_log_contains "$s1a_log" "sep_bootstrap=1"
@@ -108,9 +138,7 @@ print "    [PASS] Stage 1A DFU ready verified in $((SECONDS - s1a_t0))s ($s1a_lo
 s1b_log="$log_dir/stage1b_llb_handoff.log"
 print "==> [Stage 1B] Verifying OpenAVB + OpenSEP (t8110) HUFA LLB.d16.RELEASE.im4p handoff..."
 s1b_t0=$SECONDS
-"$qemu_bin" -accel ohv \
-    -M "t8110,avp-rom=$openavb_opt,sep-rom=$opensep_opt,llb=$llb_opt,exit-on-dfu-ready=on" \
-    -m 4G -smp 1 -nographic > "$s1b_log" 2> "${s1b_log%.log}.err.log"
+run_stage "$s1b_log" "t8110,avp-rom=$openavb_opt,sep-rom=$opensep_opt,llb=$llb_opt,exit-on-dfu-ready=on"
 assert_log_contains "$s1b_log" "OpenBootROM: SEP bootstrap complete"
 assert_log_contains "$s1b_log" "OpenBootROM: [handoff] entering installed firmware"
 assert_log_contains "$s1b_log" "sep_bootstrap=1"
@@ -120,9 +148,7 @@ print "    [PASS] Stage 1B HUFA LLB handoff verified in $((SECONDS - s1b_t0))s (
 s2_log="$log_dir/stage2_sptm_txm_xnu.log"
 print "==> [Stage 2] Verifying 24A437 SPTM -> TXM -> XNU (kernelcache.release.iphone14) IOKit boot..."
 s2_t0=$SECONDS
-"$qemu_bin" -accel ohv \
-    -M "t8110,avp-rom=$openavb_opt,fw-dir=$fw_raw_opt,exit-on-milestone=Waiting on" \
-    -m 4G -smp 1 -nographic > "$s2_log" 2> "${s2_log%.log}.err.log"
+run_stage "$s2_log" "t8110,avp-rom=$openavb_opt,fw-dir=$fw_raw_opt,exit-on-milestone=Waiting on"
 assert_no_panic "$s2_log"
 assert_log_contains "$s2_log" "[SPTM] TXM bootstrap complete."
 assert_log_contains "$s2_log" "AMFI: queried model name from device tree: iPhone14,4"
@@ -138,9 +164,7 @@ print "    [PASS] Stage 2 SPTM -> TXM -> XNU 24A437 verified in $((SECONDS - s2_
 s3_log="$log_dir/stage3_full_sepos_userland.log"
 print "==> [Stage 3] Verifying DART + AES + USB + OpenSEP->24A437 SEPOS + APFS RAMDisk -> arm64e EL0 launchd/restored_external..."
 s3_t0=$SECONDS
-"$qemu_bin" -accel ohv \
-    -M "t8110,avp-rom=$openavb_opt,sep-rom=$opensep_opt,sepfw=$sepfw_opt,fw-dir=$fw_raw_opt,ramdisk=$ramdisk_opt,exit-on-milestone=waiting for host to trigger start of restore" \
-    -m 4G -smp 1 -nographic > "$s3_log" 2> "${s3_log%.log}.err.log"
+run_stage "$s3_log" "t8110,avp-rom=$openavb_opt,sep-rom=$opensep_opt,sepfw=$sepfw_opt,fw-dir=$fw_raw_opt,ramdisk=$ramdisk_opt,exit-on-milestone=waiting for host to trigger start of restore"
 assert_no_panic "$s3_log"
 assert_log_contains "$s3_log" "_smcInitKeyTableCache: Number of keys on this target: 79"
 assert_log_contains "$s3_log" "ApplePMGR: Started AppleT8110PMGR"

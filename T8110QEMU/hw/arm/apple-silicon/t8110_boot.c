@@ -532,7 +532,10 @@ AppleDTNode *t8110_prepare_direct_boot(const T8110DirectBootConfig *cfg,
     }
     if (sepfw_alloc > 0) {
         dt_set_memmap(mm, "SEPFW", sepfw_pa, sepfw_alloc);
-        (void)ohv_sep_t8110_preboot_phase1(cfg->sep);
+        if (ohv_sep_t8110_preboot_phase1(cfg->sep) != 0) {
+            error_report("t8110_boot: SEP preboot mailbox exchange failed");
+            exit(EXIT_FAILURE);
+        }
     }
     dt_set_memmap(mm, "BootArgs", boot_args_pa, T8110_PAGE_SIZE);
     dt_set_memmap(mm, "slide", 0ULL, 0ULL);

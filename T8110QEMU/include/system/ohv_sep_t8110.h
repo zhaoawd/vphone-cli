@@ -49,7 +49,8 @@ typedef struct OHVSEPSharedState {
     atomic_uint_fast64_t last_pc;
 } OHVSEPSharedState;
 
-typedef void (*ohv_sep_irq_cb_fn)(void *opaque, bool rx_nonempty, bool tx_empty);
+/* Called off the main thread. A notification can mean data or newly free space. */
+typedef void (*ohv_sep_irq_cb_fn)(void *opaque, bool peer_lost);
 
 typedef struct OHVSEPT8110 OHVSEPT8110;
 
@@ -71,9 +72,11 @@ OHVSEPT8110 *ohv_sep_t8110_create(const char *opensep_bin_path,
 void ohv_sep_t8110_destroy(OHVSEPT8110 *s);
 
 uint64_t ohv_sep_t8110_ap_mbox_read(OHVSEPT8110 *s, uint64_t offset, unsigned size);
-void     ohv_sep_t8110_ap_mbox_write(OHVSEPT8110 *s, uint64_t offset, uint64_t val, unsigned size);
+bool     ohv_sep_t8110_ap_mbox_write(OHVSEPT8110 *s, uint64_t offset, uint64_t val, unsigned size);
+bool     ohv_sep_t8110_ap_flush_tx(OHVSEPT8110 *s);
 
-void ohv_sep_t8110_ap_send_msg(OHVSEPT8110 *s, uint64_t lo, uint64_t hi);
+/* On a full mailbox the caller retains the message until the next notification. */
+bool ohv_sep_t8110_ap_send_msg(OHVSEPT8110 *s, uint64_t lo, uint64_t hi);
 bool ohv_sep_t8110_ap_recv_msg(OHVSEPT8110 *s, uint64_t *lo, uint64_t *hi);
 uint32_t ohv_sep_t8110_ap_rx_count(OHVSEPT8110 *s);
 

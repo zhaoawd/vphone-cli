@@ -25,17 +25,49 @@ Hardware-accelerated Apple **T8110** (`A15 Bionic` — `iPhone 13 mini` / `D16AP
 - `Scripts/sync-and-build-qemu.zsh` — Syncs `T8110QEMU` into a `QEMUAppleSilicon` checkout, compiles `qemu-system-aarch64` and `t8110-sep-worker`, and ad-hoc signs both with `VPhoneHypervisor/entitlements.plist` (`com.apple.security.hypervisor` only).
 - `Scripts/verify-stages.zsh` — End-to-end automated verification script for Entitlement Gate, Stage 1A (DFU), Stage 1B (HUFA LLB handoff), Stage 2 (SPTM/TXM/XNU IOKit), and Stage 3 (SEPOS + AES + USB + RAMDisk + `arm64e` `EL0` `launchd`/`restored_external`).
 
+## Scope and prerequisites
+
+This is a standalone experiment. It does not change the VPhone bundle, the
+default hypervisor or the public CLI. Use `-m 4G -smp 1` for the recorded
+stage checks. The machine rejects RAM above 4 GiB because the shadow arena
+starts immediately after that range.
+
+- Set `QEMU_SRC_DIR` to a prepared QEMUAppleSilicon checkout with its
+  submodules and local dependencies populated. The default is
+  `/tmp/t8110-QEMUAppleSilicon`. The original experiment did not record its
+  QEMU revision. Record the checkout revision when reporting a result.
+- Set `QEMU_BUILD_DIR` to a separate directory outside that source tree
+  (default `/tmp/t8110-qemu-build`). Each build stages a private copy, excluding
+  Git metadata, the root build directory and external symlinks. The script
+  applies the overlay there and publishes the two signed executables.
+- Use the OpenSEP revision noted above in `OPENSEP_SRC_DIR`
+  (default `/tmp/t8110-OpenSEP`). The build script runs `make clean` there.
+  If the output location changes, set `OPENSEP_BIN` for verification.
+- Supply the extracted 24A437 inputs under `T8110_FW_ROOT` (default
+  `/tmp/t8110-fw-24A437`). See the file checks and path overrides in
+  [verify-stages.zsh](Scripts/verify-stages.zsh).
+
 ## Build & Verify
 
 ```zsh
+# Run the host regression tests without a QEMU checkout or guest firmware.
+zsh T8110QEMU/Tests/run.zsh
+
 # 0. Build OpenSEP.bin for PLATFORM=t8110 (if not already built)
 zsh T8110QEMU/Scripts/build-opensep-t8110.zsh
 
-# 1. Sync overlay, build qemu-system-aarch64 + t8110-sep-worker, and sign with com.apple.security.hypervisor
+# 1. Stage the overlay, build both executables and sign them.
 zsh T8110QEMU/Scripts/sync-and-build-qemu.zsh
 
 # 2. Run automated Stages 1A, 1B, 2, and 3 verification against iOS 27.0 (24A437) iPhone14,4 firmware
 zsh T8110QEMU/Scripts/verify-stages.zsh
 ```
 
-See [t8110_qemu_ohv_bringup.md](../Research/Host/t8110_qemu_ohv_bringup.md) for full architectural and protocol details.
+Gate 0 verifies both signatures and requires the sole entitlement
+`com.apple.security.hypervisor` to have the Boolean value `true`. It selects
+the verified worker for the run. Host SIP status is outside this check.
+On hosts with `/usr/bin/timeout`, each stage has a 300-second limit, adjustable
+with `T8110_STAGE_TIMEOUT`. Other hosts print a warning and run without a deadline.
+
+See [t8110_qemu_ohv_bringup.md](../Research/Host/t8110_qemu_ohv_bringup.md)
+for the design, failure handling and scope of the stage results.

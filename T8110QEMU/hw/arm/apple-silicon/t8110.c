@@ -196,7 +196,9 @@ struct AppleT8110MachineState {
     /* Live OpenSEP (PLATFORM=t8110) Co-Processor VM */
     OHVSEPT8110 *sep;
     AppleA7IOP  *sep_iop;
+    AppleA7IOPMessage *sep_tx_pending;
     QEMUBH      *sep_rx_bh;
+    atomic_bool  sep_disconnected;
     uint32_t     shm_sep_trace_cnt;
     bool         reset_done;
     Notifier     exit_notifier;
@@ -590,8 +592,9 @@ static void spmi_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
         if (sp->pending_rem_words > 0) {
             uint16_t reg = (uint16_t)((sp->pending_cmd >> 16) & 0xffffU);
             uint8_t bc = (uint8_t)((sp->pending_cmd & 0x7U) + 1U);
-            for (uint8_t i = 0; i < 4 && i < bc; i++) {
-                sp->pmu_regs[(uint16_t)(reg + i)] = (uint8_t)((v >> (i * 8)) & 0xffU);
+            uint32_t offset = ((bc + 3U) / 4U - sp->pending_rem_words) * 4U;
+            for (uint32_t i = 0; i < 4 && offset + i < bc; i++) {
+                sp->pmu_regs[(uint16_t)(reg + offset + i)] = (uint8_t)(v >> (i * 8));
             }
             sp->pending_rem_words--;
             if (sp->pending_rem_words == 0) {
@@ -718,34 +721,56 @@ typedef struct SimpleVirtioBlockHeader {
     uint64_t sector;
 } SimpleVirtioBlockHeader;
 
+static uint8_t svirt_blk_transfer(SimpleVirtioBlkState *b, const SimpleVirtioBlockHeader *hdr,
+                                  const SimpleVirtioSegment *data)
+{
+    size_t len = data->size;
+    if (!b->backing || len > b->backing_size ||
+        hdr->sector > (b->backing_size - len) / 512U) {
+        return 1; /* VIRTIO_BLK_S_IOERR */
+    }
+
+    uint8_t *block = b->backing + hdr->sector * 512U;
+    if (hdr->type == 0) {
+        return address_space_write(&address_space_memory, data->ipa, MEMTXATTRS_UNSPECIFIED,
+                                   block, len) != MEMTX_OK;
+    }
+    if (hdr->type == 1) {
+        /* A failed guest read can still fill part of its destination. */
+        uint8_t *buf = g_malloc(len);
+        bool ok = address_space_read(&address_space_memory, data->ipa, MEMTXATTRS_UNSPECIFIED,
+                                     buf, len) == MEMTX_OK;
+        if (ok && len) {
+            memcpy(block, buf, len);
+        }
+        g_free(buf);
+        return !ok;
+    }
+    return 1;
+}
+
 static void svirt_blk_process(SimpleVirtioBlkState *b, uint64_t desc_ipa)
 {
     SimpleVirtioSegment segs[3];
     if (address_space_read(&address_space_memory, desc_ipa, MEMTXATTRS_UNSPECIFIED,
                            segs, sizeof(segs)) != MEMTX_OK) {
+        error_report("t8110: SimpleVirtioBlock descriptor DMA failed");
+        qemu_system_shutdown_request_with_code(SHUTDOWN_CAUSE_HOST_ERROR, EXIT_FAILURE);
         return;
     }
     SimpleVirtioBlockHeader hdr;
+    uint8_t status = 1; /* VIRTIO_BLK_S_IOERR */
     if (address_space_read(&address_space_memory, segs[0].ipa, MEMTXATTRS_UNSPECIFIED,
-                           &hdr, sizeof(hdr)) != MEMTX_OK) {
+                           &hdr, sizeof(hdr)) == MEMTX_OK) {
+        status = svirt_blk_transfer(b, &hdr, &segs[1]);
+    }
+    /* Without a status byte the guest cannot distinguish failure from success. */
+    if (address_space_write(&address_space_memory, segs[2].ipa, MEMTXATTRS_UNSPECIFIED,
+                            &status, sizeof(status)) != MEMTX_OK) {
+        error_report("t8110: SimpleVirtioBlock status DMA failed");
+        qemu_system_shutdown_request_with_code(SHUTDOWN_CAUSE_HOST_ERROR, EXIT_FAILURE);
         return;
     }
-    uint8_t status = 1;
-    uint64_t byte_off = hdr.sector * 512ULL;
-    uint64_t len = segs[1].size;
-
-    if (b->backing && byte_off + len <= b->backing_size) {
-        if (hdr.type == 0) {
-            address_space_write(&address_space_memory, segs[1].ipa, MEMTXATTRS_UNSPECIFIED,
-                                b->backing + byte_off, len);
-            status = 0;
-        } else if (hdr.type == 1) {
-            address_space_read(&address_space_memory, segs[1].ipa, MEMTXATTRS_UNSPECIFIED,
-                               b->backing + byte_off, len);
-            status = 0;
-        }
-    }
-    address_space_write(&address_space_memory, segs[2].ipa, MEMTXATTRS_UNSPECIFIED, &status, 1);
     b->done = 1;
 }
 
@@ -846,7 +871,10 @@ static uint64_t akf_mbox_read(void *opaque, hwaddr addr, unsigned size)
 static void akf_mbox_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     AppleT8110MachineState *s = opaque;
-    ohv_sep_t8110_ap_mbox_write(s->sep, addr, val, size);
+    if (!ohv_sep_t8110_ap_mbox_write(s->sep, addr, val, size)) {
+        error_report("t8110: AKF write while the transmit register is full");
+        qemu_system_shutdown_request_with_code(SHUTDOWN_CAUSE_HOST_ERROR, EXIT_FAILURE);
+    }
 }
 
 static const MemoryRegionOps akf_mbox_ops = {
@@ -1170,8 +1198,20 @@ static const MemoryRegionOps amcc_ops = {
 static void t8110_sep_rx_bh(void *opaque)
 {
     AppleT8110MachineState *s = opaque;
-    if (!s->reset_done || !s->sep || !s->sep_iop) {
+    if (atomic_load(&s->sep_disconnected)) {
+        error_report("t8110: SEP worker disconnected unexpectedly");
+        qemu_system_shutdown_request_with_code(SHUTDOWN_CAUSE_HOST_ERROR, EXIT_FAILURE);
         return;
+    }
+    if (!s->sep) {
+        return;
+    }
+    bool ready = ohv_sep_t8110_ap_flush_tx(s->sep);
+    if (!s->reset_done || !s->sep_iop) {
+        return;
+    }
+    if (ready && s->sep_tx_pending) {
+        qemu_bh_schedule(s->sep_iop->iop_mailbox->handle_messages_bh);
     }
     s->sep_iop->iop_mailbox->ap_dir_en = true;
     s->sep_iop->iop_mailbox->iop_dir_en = true;
@@ -1197,21 +1237,30 @@ static void t8110_sep_tx_bh(void *opaque)
     if (!s->sep || !s->sep_iop) {
         return;
     }
-    while (!apple_a7iop_mailbox_is_empty(s->sep_iop->iop_mailbox)) {
-        AppleA7IOPMessage *msg = apple_a7iop_recv_iop(s->sep_iop);
+    while (s->sep_tx_pending || !apple_a7iop_mailbox_is_empty(s->sep_iop->iop_mailbox)) {
+        AppleA7IOPMessage *msg = s->sep_tx_pending;
+        if (!msg) {
+            msg = apple_a7iop_recv_iop(s->sep_iop);
+        }
         if (!msg) {
             break;
         }
         uint64_t lo = 0, hi = 0;
         memcpy(&lo, msg->data, 8);
         memcpy(&hi, msg->data + 8, 8);
+        if (!ohv_sep_t8110_ap_flush_tx(s->sep) ||
+            !ohv_sep_t8110_ap_send_msg(s->sep, lo, hi)) {
+            /* Never wait with the BQL held. The next SEP dequeue wakes us. */
+            s->sep_tx_pending = msg;
+            return;
+        }
+        s->sep_tx_pending = NULL;
         g_free(msg);
         if (s->shm_sep_trace_cnt < 24U) {
             s->shm_sep_trace_cnt++;
             fprintf(stderr, "[T8110-SEP] AP->SEP msg#%u: lo=0x%016llx hi=0x%016llx\n",
                     s->shm_sep_trace_cnt, (unsigned long long)lo, (unsigned long long)hi);
         }
-        ohv_sep_t8110_ap_send_msg(s->sep, lo, hi);
     }
 }
 
@@ -1238,13 +1287,13 @@ static void t8110_post_reset_cb(void *opaque)
     }
 }
 
-static void t8110_sep_irq_handler(void *opaque, bool rx_nonempty, bool tx_empty)
+static void t8110_sep_irq_handler(void *opaque, bool peer_lost)
 {
     AppleT8110MachineState *s = opaque;
-    (void)tx_empty;
-    if (rx_nonempty && s->sep_rx_bh && s->reset_done) {
-        qemu_bh_schedule(s->sep_rx_bh);
+    if (peer_lost) {
+        atomic_store(&s->sep_disconnected, true);
     }
+    qemu_bh_schedule(s->sep_rx_bh);
 }
 
 static void t8110_exit_notify(Notifier *n, void *data)
@@ -1254,6 +1303,9 @@ static void t8110_exit_notify(Notifier *n, void *data)
     if (s->sep) {
         ohv_sep_t8110_destroy(s->sep);
         s->sep = NULL;
+        qemu_bh_delete(s->sep_rx_bh);
+        s->sep_rx_bh = NULL;
+        g_clear_pointer(&s->sep_tx_pending, g_free);
     }
 }
 
@@ -1464,6 +1516,16 @@ static void t8110_wire_dt_gpio(AppleT8110MachineState *s, AppleDTNode *arm_io,
     }
 }
 
+static uint64_t t8110_dram_size(uint64_t ram_size)
+{
+    uint64_t size = ram_size ? ram_size : 4ULL * GiB;
+    /* Check before rounding. The fixed shadow arena begins at a 32 MiB boundary. */
+    if (size > T8110_SHADOW_BASE - T8110_DRAM_BASE) {
+        return 0;
+    }
+    return QEMU_ALIGN_UP(size, 32ULL * MiB);
+}
+
 static void t8110_machine_init(MachineState *machine)
 {
     AppleT8110MachineState *s = APPLE_T8110_MACHINE(machine);
@@ -1475,8 +1537,12 @@ static void t8110_machine_init(MachineState *machine)
     }
 
     /* 1. Allocate shared-FD guest main DRAM at 0x8_0000_0000 (shared with OpenSEP worker VM!) */
-    s->dram_size = machine->ram_size ? machine->ram_size : (4ULL * GiB);
-    s->dram_size = QEMU_ALIGN_UP(s->dram_size, 0x02000000ULL);
+    s->dram_size = t8110_dram_size(machine->ram_size);
+    if (!s->dram_size) {
+        error_report("t8110: -m exceeds the %llu MiB available before the shadow arena",
+                     (unsigned long long)((T8110_SHADOW_BASE - T8110_DRAM_BASE) / MiB));
+        exit(1);
+    }
     s->dram_fd = ohv_create_shared_anon_fd(s->dram_size, (void **)&s->dram_shared_ptr);
     if (s->dram_fd < 0) {
         error_report("t8110: failed to allocate %llu MiB shared DRAM",
@@ -1640,6 +1706,8 @@ static void t8110_machine_init(MachineState *machine)
 
     /* 8. Start Concurrent OpenSEP (PLATFORM=t8110) Co-Processor VM & AKF Mailbox (0x3025_0000) */
     if (s->sep_rom_path && s->sep_rom_path[0]) {
+        /* The event thread may wake immediately, even before device reset. */
+        s->sep_rx_bh = qemu_bh_new(t8110_sep_rx_bh, s);
         s->sep = ohv_sep_t8110_create(s->sep_rom_path,
                                       (s->sepfw_path && s->sepfw_path[0]) ? s->sepfw_path : NULL,
                                       s->dram_fd,
@@ -1841,7 +1909,6 @@ static void t8110_machine_init(MachineState *machine)
                 }
                 s->sep_iop->iop_mailbox->handle_messages_bh =
                     qemu_bh_new(t8110_sep_tx_bh, s);
-                s->sep_rx_bh = qemu_bh_new(t8110_sep_rx_bh, s);
                 object_property_add_child(OBJECT(s), "sep", OBJECT(sep_dev));
                 sysbus_mmio_map(SYS_BUS_DEVICE(sep_dev), 0,
                                 sregs ? (T8110_ARM_IO_BASE + sregs[0]) : T8110_SEP_ASC_BASE);

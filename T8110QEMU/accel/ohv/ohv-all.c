@@ -619,6 +619,8 @@ static void ohv_handle_dabort(CPUState *cpu, hv_vcpu_t vcpu, const hv_vcpu_exit_
 
 static bool ohv_handle_psci(CPUState *cpu, hv_vcpu_t vcpu)
 {
+    /* Both HVC and SMC enter here with the vCPU loop's BQL held. */
+    assert(bql_locked());
     uint64_t fn = ohv_get_gpr(vcpu, 0);
     switch (fn) {
     case 0x84000000ULL: /* PSCI_VERSION -> 1.1 */
@@ -665,37 +667,29 @@ static bool ohv_handle_psci(CPUState *cpu, hv_vcpu_t vcpu)
             ohv_set_gpr(vcpu, 0, (uint64_t)-4LL); /* ALREADY_ON */
             return true;
         }
-        bql_lock();
         ohv_set_cpu_boot_entry(tidx, entry, ctx_id, g_ohv_state && g_ohv_state->el2_enabled);
         tcpu->halted = 0;
         if (tcpu->accel) {
             tcpu->accel->online = true;
         }
         tcpu->vcpu_dirty = true;
-        bql_unlock();
         ohv_kick_cpu(tcpu);
         ohv_set_gpr(vcpu, 0, 0ULL);
         return true;
     }
     case 0x84000002ULL: /* CPU_OFF */
-        bql_lock();
         cpu->halted = 1;
         if (cpu->accel) {
             cpu->accel->online = false;
         }
-        bql_unlock();
         ohv_set_gpr(vcpu, 0, 0ULL);
         return true;
     case 0x84000008ULL: /* SYSTEM_OFF */
-        bql_lock();
         qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
-        bql_unlock();
         ohv_set_gpr(vcpu, 0, 0ULL);
         return true;
     case 0x84000009ULL: /* SYSTEM_RESET */
-        bql_lock();
         qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
-        bql_unlock();
         ohv_set_gpr(vcpu, 0, 0ULL);
         return true;
     default:

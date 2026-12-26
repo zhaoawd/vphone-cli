@@ -10,7 +10,7 @@
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
 #endif
-#include "system/ohv_sep_t8110.h"
+#include "ohv-sep-ipc.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -46,6 +46,10 @@ struct OHVSEPT8110 {
     pid_t              child_pid;
     pthread_t          ap_evt_thread;
     bool               ap_evt_running;
+
+    /* One outstanding AKF register write, owned by the AP under the BQL. */
+    bool               akf_pending;
+    uint64_t           akf_lo, akf_hi;
 
     ohv_sep_irq_cb_fn  irq_cb;
     void              *irq_opaque;
@@ -155,71 +159,45 @@ static uint8_t *wrap_im4p_to_img4(const char *path, size_t *out_len)
     return out;
 }
 
-static void notify_pipe(int fd)
+/* The worker can die holding the process-shared mutex. The event thread
+ * never takes this lock, so it can interrupt AP waiters even under the BQL. */
+static bool ap_lock(OHVSEPT8110 *s)
 {
-    if (fd >= 0) {
-        uint8_t b = 1;
-        ssize_t r = write(fd, &b, 1);
-        (void)r;
+    while (!atomic_load(&s->shm->worker_rc)) {
+        int rc = pthread_mutex_trylock(&s->shm->lock);
+        if (rc == 0) {
+            return true;
+        }
+        if (rc != EBUSY) {
+            fprintf(stderr, "ohv_sep_t8110: shared mutex: %s\n", strerror(rc));
+            atomic_store(&s->shm->worker_rc, -7);
+            if (s->irq_cb) {
+                s->irq_cb(s->irq_opaque, true);
+            }
+            return false;
+        }
+        usleep(50);
     }
-}
-
-static void drain_pipe(int fd)
-{
-    uint8_t buf[64];
-    while (read(fd, buf, sizeof(buf)) > 0) {
-    }
-}
-
-static void mbox_push_locked(OHVSEPMboxQueue *q, uint64_t lo, uint64_t hi)
-{
-    if (q->count < OHV_SEP_MBOX_Q_CAP) {
-        q->q[q->tail][0] = lo;
-        q->q[q->tail][1] = hi;
-        q->tail = (q->tail + 1U) % OHV_SEP_MBOX_Q_CAP;
-        q->count++;
-        q->raw_status |= (1U << 4);
-    }
-}
-
-static bool mbox_pop_locked(OHVSEPMboxQueue *q, uint64_t *lo, uint64_t *hi)
-{
-    if (q->count == 0) {
-        *lo = 0;
-        *hi = 0;
-        return false;
-    }
-    *lo = q->q[q->head][0];
-    *hi = q->q[q->head][1];
-    q->head = (q->head + 1U) % OHV_SEP_MBOX_Q_CAP;
-    q->count--;
-    if (q->count == 0) {
-        q->raw_status &= ~(1U << 4);
-    }
-    return true;
-}
-
-static void ap_update_irqs(OHVSEPT8110 *s)
-{
-    if (!s || !s->irq_cb) {
-        return;
-    }
-    pthread_mutex_lock(&s->shm->lock);
-    bool rx_nonempty = (s->shm->mbox[0].count > 0);
-    bool tx_empty = (s->shm->mbox[1].count == 0);
-    pthread_mutex_unlock(&s->shm->lock);
-    s->irq_cb(s->irq_opaque, rx_nonempty, tx_empty);
+    return false;
 }
 
 static void *ap_evt_thread_fn(void *arg)
 {
     OHVSEPT8110 *s = arg;
     while (!atomic_load(&s->shm->quit)) {
-        struct pollfd pfd = { .fd = s->sep_to_ap_pipe[0], .events = POLLIN };
-        int rc = poll(&pfd, 1, 50);
-        if (rc > 0 && (pfd.revents & POLLIN)) {
-            drain_pipe(s->sep_to_ap_pipe[0]);
-            ap_update_irqs(s);
+        int rc = sep_poll_pipe(s->sep_to_ap_pipe[0], 50);
+        if (atomic_load(&s->shm->quit)) {
+            break;
+        }
+        if (rc < 0) {
+            int expected = 0;
+            atomic_compare_exchange_strong(&s->shm->worker_rc, &expected, -7);
+        }
+        if (rc != 0 && s->irq_cb) {
+            s->irq_cb(s->irq_opaque, rc < 0);
+        }
+        if (rc < 0) {
+            break;
         }
     }
     return NULL;
@@ -245,6 +223,58 @@ static bool resolve_worker_path(char out_path[PATH_MAX])
     size_t dir_len = (size_t)(slash - exe);
     snprintf(out_path, PATH_MAX, "%.*s/t8110-sep-worker", (int)dir_len, exe);
     return access(out_path, X_OK) == 0;
+}
+
+/* The child must never inherit a writer for its own notification pipe.
+ * Duplicate above the destination range before installing any fd actions. */
+static int spawn_worker(OHVSEPT8110 *s, char *worker, const char *rom,
+                        int ap_dram_fd, int work_ram_fd)
+{
+    int source[] = { s->shm_fd, s->tz0_fd, ap_dram_fd, work_ram_fd,
+                     s->ap_to_sep_pipe[0], s->sep_to_ap_pipe[1] };
+    int copies[sizeof(source) / sizeof(source[0])];
+    size_t count = 0;
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t attr;
+    int rc = posix_spawn_file_actions_init(&fa);
+    if (rc) {
+        return rc;
+    }
+    rc = posix_spawnattr_init(&attr);
+    if (rc) {
+        posix_spawn_file_actions_destroy(&fa);
+        return rc;
+    }
+    rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    for (int fd = STDIN_FILENO; !rc && fd <= STDERR_FILENO; fd++) {
+        rc = posix_spawn_file_actions_addinherit_np(&fa, fd);
+    }
+    for (size_t i = 0; !rc && i < sizeof(source) / sizeof(source[0]); i++) {
+        if (source[i] < 0) {
+            continue;
+        }
+        int copy = fcntl(source[i], F_DUPFD_CLOEXEC, 30);
+        if (copy < 0) {
+            rc = errno;
+            break;
+        }
+        copies[count++] = copy;
+        rc = posix_spawn_file_actions_adddup2(&fa, copy, 3 + (int)i);
+    }
+    if (!rc) {
+        char *argv[] = { worker, (char *)(uintptr_t)rom, NULL };
+        pid_t pid;
+        rc = posix_spawn(&pid, worker, &fa, &attr, argv, environ);
+        if (!rc) {
+            s->child_pid = pid;
+        }
+    }
+    while (count > 0) {
+        close(copies[--count]);
+    }
+    posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&attr);
+    return rc;
 }
 
 OHVSEPT8110 *ohv_sep_t8110_create(const char *opensep_bin_path,
@@ -273,10 +303,12 @@ OHVSEPT8110 *ohv_sep_t8110_create(const char *opensep_bin_path,
     if (!s) {
         return NULL;
     }
+    s->ap_to_sep_pipe[0] = s->ap_to_sep_pipe[1] = -1;
+    s->sep_to_ap_pipe[0] = s->sep_to_ap_pipe[1] = -1;
     s->shm_fd = ohv_create_shared_anon_fd(sizeof(OHVSEPSharedState), (void **)&s->shm);
     s->tz0_fd = ohv_create_shared_anon_fd(T8110_SEP_RUNTIME_SIZE, (void **)&s->tz0_shared);
     if (s->shm_fd < 0 || s->tz0_fd < 0) {
-        free(s);
+        ohv_sep_t8110_destroy(s);
         return NULL;
     }
     if (sepfw_im4p_path && sepfw_im4p_path[0]) {
@@ -284,10 +316,19 @@ OHVSEPT8110 *ohv_sep_t8110_create(const char *opensep_bin_path,
     }
 
     pthread_mutexattr_t mattr;
-    pthread_mutexattr_init(&mattr);
-    pthread_mutexattr_setpshared(&mattr, PTHREAD_PROCESS_SHARED);
-    pthread_mutex_init(&s->shm->lock, &mattr);
-    pthread_mutexattr_destroy(&mattr);
+    int lock_rc = pthread_mutexattr_init(&mattr);
+    if (!lock_rc) {
+        lock_rc = pthread_mutexattr_setpshared(&mattr, PTHREAD_PROCESS_SHARED);
+        if (!lock_rc) {
+            lock_rc = pthread_mutex_init(&s->shm->lock, &mattr);
+        }
+        pthread_mutexattr_destroy(&mattr);
+    }
+    if (lock_rc) {
+        fprintf(stderr, "ohv_sep_t8110: mutex setup: %s\n", strerror(lock_rc));
+        ohv_sep_t8110_destroy(s);
+        return NULL;
+    }
 
     s->shm->ecid = ecid;
     s->shm->ap_dram_base = ap_dram_base;
@@ -304,69 +345,30 @@ OHVSEPT8110 *ohv_sep_t8110_create(const char *opensep_bin_path,
     s->irq_cb = irq_cb;
     s->irq_opaque = irq_opaque;
 
-    if (pipe(s->ap_to_sep_pipe) != 0 || pipe(s->sep_to_ap_pipe) != 0) {
+    /* A worker can exit between the quit check and the wakeup write. */
+    if (pipe(s->ap_to_sep_pipe) != 0 || pipe(s->sep_to_ap_pipe) != 0 ||
+        fcntl(s->ap_to_sep_pipe[1], F_SETNOSIGPIPE, 1) < 0 ||
+        fcntl(s->ap_to_sep_pipe[0], F_SETFL, O_NONBLOCK) < 0 ||
+        fcntl(s->ap_to_sep_pipe[1], F_SETFL, O_NONBLOCK) < 0 ||
+        fcntl(s->sep_to_ap_pipe[0], F_SETFL, O_NONBLOCK) < 0 ||
+        fcntl(s->sep_to_ap_pipe[1], F_SETFL, O_NONBLOCK) < 0) {
+        perror("ohv_sep_t8110: notification pipes");
+        ohv_sep_t8110_destroy(s);
         return NULL;
     }
-    fcntl(s->ap_to_sep_pipe[0], F_SETFL, O_NONBLOCK);
-    fcntl(s->ap_to_sep_pipe[1], F_SETFL, O_NONBLOCK);
-    fcntl(s->sep_to_ap_pipe[0], F_SETFL, O_NONBLOCK);
-    fcntl(s->sep_to_ap_pipe[1], F_SETFL, O_NONBLOCK);
 
-    /* Duplicate FDs >= 30 so adddup2 targets 3..8 never collide */
-    int d_shm  = fcntl(s->shm_fd, F_DUPFD_CLOEXEC, 30);
-    int d_tz0  = fcntl(s->tz0_fd, F_DUPFD_CLOEXEC, 30);
-    int d_dram = (ap_dram_fd >= 0) ? fcntl(ap_dram_fd, F_DUPFD_CLOEXEC, 30) : -1;
-    int d_work = (work_ram_fd >= 0) ? fcntl(work_ram_fd, F_DUPFD_CLOEXEC, 30) : -1;
-    int d_rx   = fcntl(s->ap_to_sep_pipe[0], F_DUPFD_CLOEXEC, 30);
-    int d_tx   = fcntl(s->sep_to_ap_pipe[1], F_DUPFD_CLOEXEC, 30);
-
-    posix_spawn_file_actions_t fa;
-    posix_spawnattr_t attr;
-    posix_spawn_file_actions_init(&fa);
-    posix_spawnattr_init(&attr);
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
-    posix_spawn_file_actions_addinherit_np(&fa, STDIN_FILENO);
-    posix_spawn_file_actions_addinherit_np(&fa, STDOUT_FILENO);
-    posix_spawn_file_actions_addinherit_np(&fa, STDERR_FILENO);
-    posix_spawn_file_actions_adddup2(&fa, d_shm, 3);
-    posix_spawn_file_actions_adddup2(&fa, d_tz0, 4);
-    if (d_dram >= 0) {
-        posix_spawn_file_actions_adddup2(&fa, d_dram, 5);
-    }
-    if (d_work >= 0) {
-        posix_spawn_file_actions_adddup2(&fa, d_work, 6);
-    }
-    posix_spawn_file_actions_adddup2(&fa, d_rx, 7);
-    posix_spawn_file_actions_adddup2(&fa, d_tx, 8);
-
-    char *cargv[3] = {
-        worker_path,
-        (char *)(uintptr_t)opensep_bin_path,
-        NULL,
-    };
-
-    pid_t pid = 0;
-    int sprc = posix_spawn(&pid, worker_path, &fa, &attr, cargv, environ);
-    posix_spawn_file_actions_destroy(&fa);
-    posix_spawnattr_destroy(&attr);
-
-    if (d_shm >= 0) close(d_shm);
-    if (d_tz0 >= 0) close(d_tz0);
-    if (d_dram >= 0) close(d_dram);
-    if (d_work >= 0) close(d_work);
-    if (d_rx >= 0) close(d_rx);
-    if (d_tx >= 0) close(d_tx);
+    int sprc = spawn_worker(s, worker_path, opensep_bin_path, ap_dram_fd, work_ram_fd);
     close(s->ap_to_sep_pipe[0]);
     s->ap_to_sep_pipe[0] = -1;
     close(s->sep_to_ap_pipe[1]);
     s->sep_to_ap_pipe[1] = -1;
 
-    if (sprc != 0 || pid <= 0) {
+    if (sprc != 0) {
         fprintf(stderr, "ohv_sep_t8110: posix_spawn(%s) failed: %s\n",
                 worker_path, strerror(sprc));
+        ohv_sep_t8110_destroy(s);
         return NULL;
     }
-    s->child_pid = pid;
 
     /* Wait up to 2 seconds for t8110-sep-worker to finish hv_vm_create & vcpu reset */
     for (int i = 0; i < 400 && !atomic_load(&s->shm->worker_started); i++) {
@@ -380,9 +382,13 @@ OHVSEPT8110 *ohv_sep_t8110_create(const char *opensep_bin_path,
         return NULL;
     }
 
-    if (pthread_create(&s->ap_evt_thread, NULL, ap_evt_thread_fn, s) == 0) {
-        s->ap_evt_running = true;
+    int err = pthread_create(&s->ap_evt_thread, NULL, ap_evt_thread_fn, s);
+    if (err) {
+        fprintf(stderr, "ohv_sep_t8110: event thread: %s\n", strerror(err));
+        ohv_sep_t8110_destroy(s);
+        return NULL;
     }
+    s->ap_evt_running = true;
     return s;
 }
 
@@ -391,14 +397,17 @@ void ohv_sep_t8110_destroy(OHVSEPT8110 *s)
     if (!s) {
         return;
     }
-    atomic_store(&s->shm->quit, true);
-    notify_pipe(s->ap_to_sep_pipe[1]);
+    if (s->child_pid > 0) {
+        atomic_store(&s->shm->quit, true);
+        notify_pipe(s->ap_to_sep_pipe[1]);
+    }
     if (s->ap_evt_running) {
         pthread_join(s->ap_evt_thread, NULL);
     }
     if (s->child_pid > 0) {
         for (int i = 0; i < 40; i++) {
-            if (waitpid(s->child_pid, NULL, WNOHANG) == s->child_pid) {
+            pid_t done = waitpid(s->child_pid, NULL, WNOHANG);
+            if (done == s->child_pid || (done < 0 && errno == ECHILD)) {
                 s->child_pid = 0;
                 break;
             }
@@ -406,11 +415,14 @@ void ohv_sep_t8110_destroy(OHVSEPT8110 *s)
         }
         if (s->child_pid > 0) {
             kill(s->child_pid, SIGKILL);
-            waitpid(s->child_pid, NULL, 0);
+            while (waitpid(s->child_pid, NULL, 0) < 0 && errno == EINTR) {
+            }
         }
     }
-    if (s->ap_to_sep_pipe[1] >= 0) close(s->ap_to_sep_pipe[1]);
-    if (s->sep_to_ap_pipe[0] >= 0) close(s->sep_to_ap_pipe[0]);
+    for (int i = 0; i < 2; i++) {
+        if (s->ap_to_sep_pipe[i] >= 0) close(s->ap_to_sep_pipe[i]);
+        if (s->sep_to_ap_pipe[i] >= 0) close(s->sep_to_ap_pipe[i]);
+    }
     if (s->shm && s->shm != MAP_FAILED) munmap(s->shm, sizeof(*s->shm));
     if (s->tz0_shared && s->tz0_shared != MAP_FAILED) munmap(s->tz0_shared, T8110_SEP_RUNTIME_SIZE);
     if (s->shm_fd >= 0) close(s->shm_fd);
@@ -426,7 +438,9 @@ uint64_t ohv_sep_t8110_ap_mbox_read(OHVSEPT8110 *s, uint64_t off, unsigned sz)
     }
     uint64_t val = 0;
     bool popped = false;
-    pthread_mutex_lock(&s->shm->lock);
+    if (!ap_lock(s)) {
+        return 0;
+    }
     OHVSEPMboxQueue *rx = &s->shm->mbox[0]; /* SEP -> AP */
     OHVSEPMboxQueue *tx = &s->shm->mbox[1]; /* AP -> SEP */
 
@@ -442,7 +456,8 @@ uint64_t ohv_sep_t8110_ap_mbox_read(OHVSEPT8110 *s, uint64_t off, unsigned sz)
         uint32_t cnt = rx->count < 15U ? rx->count : 15U;
         val = (rx->count == 0) ? (1U << 17) : (cnt << 20);
     } else if (off == 0x20) {
-        val = (tx->count >= OHV_SEP_MBOX_Q_CAP) ? ((1U << 16) | (15U << 20)) : (1U << 17);
+        val = (s->akf_pending || tx->count >= OHV_SEP_MBOX_Q_CAP)
+            ? ((1U << 16) | (15U << 20)) : (1U << 17);
     } else if (off == 0x100) {
         if (sz == 8) {
             uint64_t lo = 0, hi = 0;
@@ -473,20 +488,21 @@ uint64_t ohv_sep_t8110_ap_mbox_read(OHVSEPT8110 *s, uint64_t off, unsigned sz)
 
     if (popped) {
         notify_pipe(s->ap_to_sep_pipe[1]);
-        ap_update_irqs(s);
     }
     return val;
 }
 
-void ohv_sep_t8110_ap_mbox_write(OHVSEPT8110 *s, uint64_t off, uint64_t val, unsigned sz)
+bool ohv_sep_t8110_ap_mbox_write(OHVSEPT8110 *s, uint64_t off, uint64_t val, unsigned sz)
 {
     if (!s) {
-        return;
+        return true;
     }
     bool push = false;
     uint64_t out_lo = 0, out_hi = 0;
 
-    pthread_mutex_lock(&s->shm->lock);
+    if (!ap_lock(s)) {
+        return false;
+    }
     OHVSEPMboxQueue *rx = &s->shm->mbox[0];
     if (off == 0x10) {
         rx->ctrl = (uint32_t)val;
@@ -532,16 +548,29 @@ void ohv_sep_t8110_ap_mbox_write(OHVSEPT8110 *s, uint64_t off, uint64_t val, uns
     pthread_mutex_unlock(&s->shm->lock);
 
     if (push) {
-        ohv_sep_t8110_ap_send_msg(s, out_lo, out_hi);
-    } else {
-        ap_update_irqs(s);
+        if (!ohv_sep_t8110_ap_flush_tx(s)) {
+            return false; /* Another write while the TX register is still full. */
+        }
+        s->akf_lo = out_lo;
+        s->akf_hi = out_hi;
+        s->akf_pending = true;
+        ohv_sep_t8110_ap_flush_tx(s);
     }
+    return true;
 }
 
-void ohv_sep_t8110_ap_send_msg(OHVSEPT8110 *s, uint64_t lo, uint64_t hi)
+bool ohv_sep_t8110_ap_flush_tx(OHVSEPT8110 *s)
+{
+    if (s->akf_pending && ohv_sep_t8110_ap_send_msg(s, s->akf_lo, s->akf_hi)) {
+        s->akf_pending = false;
+    }
+    return !s->akf_pending;
+}
+
+bool ohv_sep_t8110_ap_send_msg(OHVSEPT8110 *s, uint64_t lo, uint64_t hi)
 {
     if (!s) {
-        return;
+        return false;
     }
     /*
      * iOS 27 AppleSEPBooter packs (slot_id << 4) | mode into byte 3 of SEPROM
@@ -552,12 +581,17 @@ void ohv_sep_t8110_ap_send_msg(OHVSEPT8110 *s, uint64_t lo, uint64_t hi)
         ((lo >> 16) & 0xffULL) == 0x06ULL) {
         lo &= ~(0xf0ULL << 24);
     }
-    pthread_mutex_lock(&s->shm->lock);
-    mbox_push_locked(&s->shm->mbox[1], lo, hi);
+    if (!ap_lock(s)) {
+        return false;
+    }
+    bool sent = mbox_push_locked(&s->shm->mbox[1], lo, hi);
     pthread_mutex_unlock(&s->shm->lock);
+    if (!sent) {
+        return false;
+    }
     atomic_fetch_add(&s->shm->ap_to_sep_msgs, 1);
     notify_pipe(s->ap_to_sep_pipe[1]);
-    ap_update_irqs(s);
+    return true;
 }
 
 bool ohv_sep_t8110_ap_recv_msg(OHVSEPT8110 *s, uint64_t *lo, uint64_t *hi)
@@ -565,12 +599,13 @@ bool ohv_sep_t8110_ap_recv_msg(OHVSEPT8110 *s, uint64_t *lo, uint64_t *hi)
     if (!s) {
         return false;
     }
-    pthread_mutex_lock(&s->shm->lock);
+    if (!ap_lock(s)) {
+        return false;
+    }
     bool ok = mbox_pop_locked(&s->shm->mbox[0], lo, hi);
     pthread_mutex_unlock(&s->shm->lock);
     if (ok) {
         notify_pipe(s->ap_to_sep_pipe[1]);
-        ap_update_irqs(s);
     }
     return ok;
 }
@@ -580,7 +615,9 @@ uint32_t ohv_sep_t8110_ap_rx_count(OHVSEPT8110 *s)
     if (!s) {
         return 0;
     }
-    pthread_mutex_lock(&s->shm->lock);
+    if (!ap_lock(s)) {
+        return 0;
+    }
     uint32_t cnt = s->shm->mbox[0].count;
     pthread_mutex_unlock(&s->shm->lock);
     return cnt;
@@ -591,7 +628,9 @@ void ohv_sep_t8110_set_dart_stream(OHVSEPT8110 *s, unsigned sid, uint32_t tcr, u
     if (!s || sid >= 16U) {
         return;
     }
-    pthread_mutex_lock(&s->shm->lock);
+    if (!ap_lock(s)) {
+        return;
+    }
     s->shm->dart_sep_tcr[sid] = tcr;
     s->shm->dart_sep_ttbr[sid] = ttbr;
     pthread_mutex_unlock(&s->shm->lock);
@@ -638,7 +677,9 @@ static int sep_phase1_rpc(OHVSEPT8110 *s, uint8_t seq, uint8_t op, uint8_t arg,
                    ((uint64_t)op << 16) |
                    ((uint64_t)arg << 24) |
                    ((uint64_t)payload << 32);
-    ohv_sep_t8110_ap_send_msg(s, req, 0ULL);
+    if (!ohv_sep_t8110_ap_send_msg(s, req, 0ULL)) {
+        return -1;
+    }
     uint64_t lo = 0, hi = 0;
     if (!sep_wait_rx_msg_ms(s, &lo, &hi, 2000U)) {
         return -1;
@@ -690,11 +731,12 @@ int ohv_sep_t8110_preboot_phase1(OHVSEPT8110 *s)
     fprintf(stderr, "[T8110-SEP] Preboot Phase-1 TZ0 sizing complete: queued announce lo=0x%llx hi=0x%llx\n",
             (unsigned long long)d2_lo, (unsigned long long)d2_hi);
 
-    pthread_mutex_lock(&s->shm->lock);
-    mbox_push_locked(&s->shm->mbox[0], d2_lo, d2_hi);
+    if (!ap_lock(s)) {
+        return -1;
+    }
+    bool queued = mbox_push_locked(&s->shm->mbox[0], d2_lo, d2_hi);
     pthread_mutex_unlock(&s->shm->lock);
-    ap_update_irqs(s);
-    return 0;
+    return queued ? 0 : -1;
 }
 
 OHVSEPSharedState *ohv_sep_t8110_shared(OHVSEPT8110 *s)

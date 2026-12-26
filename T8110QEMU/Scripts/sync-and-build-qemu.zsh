@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Sync T8110QEMU C modules into a QEMUAppleSilicon checkout, build qemu-system-aarch64,
+# Overlay T8110QEMU on a private copy of QEMUAppleSilicon, build qemu-system-aarch64,
 # and sign with only the public com.apple.security.hypervisor entitlement (Full SIP).
 set -euo pipefail
 
@@ -7,14 +7,30 @@ script_dir="${0:a:h}"
 t8110_root="${script_dir:h}"
 repo_root="${t8110_root:h}"
 
-qemu_src="${QEMU_SRC_DIR:-/tmp/t8110-QEMUAppleSilicon}"
-qemu_build="${QEMU_BUILD_DIR:-/tmp/t8110-qemu-build}"
+checkout="${QEMU_SRC_DIR:-/tmp/t8110-QEMUAppleSilicon}"
+output="${QEMU_BUILD_DIR:-/tmp/t8110-qemu-build}"
 ccache_dir="${CCACHE_DIR:-/tmp/ccache}"
 
-if [[ ! -d "$qemu_src" ]]; then
-    print -u2 "Missing QEMU source checkout at $qemu_src"
+if [[ ! -x "$checkout/configure" ]]; then
+    print -u2 "Missing QEMU source checkout at $checkout"
     exit 1
 fi
+checkout="${checkout:A}"
+output="${output:A}"
+ccache_dir="${ccache_dir:A}"
+if [[ "$output/" == "$checkout/"* || "$checkout/" == "$output/"* ]]; then
+    print -u2 "QEMU_BUILD_DIR and QEMU_SRC_DIR must be separate directories"
+    exit 1
+fi
+
+# Keep populated submodules and local dependencies, but no links back to Git
+# worktrees. A fresh build tree prevents Ninja reusing a previous source path.
+mkdir -p "$output"
+stage="$(mktemp -d "$output/.t8110.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+qemu_src="$stage/source"
+qemu_build="$stage/build"
+/usr/bin/rsync -a --safe-links --exclude=.git --exclude=/build/ "$checkout/" "$qemu_src/"
 
 # 1. Overlay tracked headers, accel/ohv, and hw/arm/apple-silicon/t8110* files
 mkdir -p "$qemu_src/include/system" \
@@ -76,40 +92,35 @@ if ! grep -q 'system/ohv.h' "$qemu_src/include/system/hvf.h"; then
 fi
 
 if ! grep -q 'ohv_enabled()' "$qemu_src/target/arm/cpu.c"; then
-    git -C "$qemu_src" checkout -- target/arm/cpu.c target/arm/cpu64.c target/arm/hvf/hvf.c
     /usr/bin/sed -i '' 's|hvf_enabled()|(hvf_enabled() \|\| ohv_enabled())|g' "$qemu_src/target/arm/cpu.c"
     /usr/bin/sed -i '' 's|hvf_enabled()|(hvf_enabled() \|\| ohv_enabled())|g' "$qemu_src/target/arm/cpu64.c"
     /usr/bin/sed -i '' 's|!hvf_enabled()|!(hvf_enabled() \|\| ohv_enabled())|g' "$qemu_src/target/arm/hvf/hvf.c"
 fi
 
-# 3. Configure if needed, then build with ninja
+# 3. Configure and build in the private directory
 mkdir -p "$qemu_build" "$ccache_dir"
 export PATH="/opt/homebrew/bin:/opt/homebrew/opt/libtool/libexec/gnubin:$PATH"
 export PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig:/opt/homebrew/share/pkgconfig"
 export LIBTOOL="/opt/homebrew/bin/glibtool"
 export CCACHE_DIR="$ccache_dir"
 
-if [[ ! -f "$qemu_build/build.ninja" ]]; then
-    (
-        cd "$qemu_build"
-        "$qemu_src/configure" \
-            --target-list=aarch64-softmmu \
-            --disable-guest-agent \
-            --enable-slirp \
-            --enable-lzfse \
-            --enable-nettle \
-            --enable-gnutls \
-            --enable-zstd \
-            --enable-cocoa \
-            --disable-sdl \
-            --disable-gtk \
-            --disable-werror \
-            --extra-cflags="-I/opt/homebrew/include -mmacosx-version-min=15.2" \
-            --extra-ldflags="-L/opt/homebrew/lib -mmacosx-version-min=15.2"
-    )
-fi
+cd "$qemu_build"
+"$qemu_src/configure" \
+    --target-list=aarch64-softmmu \
+    --disable-guest-agent \
+    --enable-slirp \
+    --enable-lzfse \
+    --enable-nettle \
+    --enable-gnutls \
+    --enable-zstd \
+    --enable-cocoa \
+    --disable-sdl \
+    --disable-gtk \
+    --disable-werror \
+    --extra-cflags="-I/opt/homebrew/include -mmacosx-version-min=15.2" \
+    --extra-ldflags="-L/opt/homebrew/lib -mmacosx-version-min=15.2"
 
-/opt/homebrew/bin/ninja -C "$qemu_build" -j"$(/usr/sbin/sysctl -n hw.logicalcpu)" qemu-system-aarch64
+/opt/homebrew/bin/ninja -C "$qemu_build" qemu-system-aarch64
 
 # 4. Build standalone t8110-sep-worker (clean Hypervisor.framework process for OpenSEP + SEPOS t8110)
 /usr/bin/clang -O2 -Wall -Wextra -mmacosx-version-min=15.2 \
@@ -122,4 +133,8 @@ fi
 /usr/bin/xattr -cr "$qemu_build/qemu-system-aarch64" "$qemu_build/t8110-sep-worker"
 /usr/bin/codesign -s - --entitlements "$repo_root/VPhoneHypervisor/entitlements.plist" -f "$qemu_build/qemu-system-aarch64"
 /usr/bin/codesign -s - --entitlements "$repo_root/VPhoneHypervisor/entitlements.plist" -f "$qemu_build/t8110-sep-worker"
-print "Built and signed: $qemu_build/qemu-system-aarch64 and $qemu_build/t8110-sep-worker"
+cd "$output"
+for bin in qemu-system-aarch64 t8110-sep-worker; do
+    /bin/mv -fh "$qemu_build/$bin" "$output/$bin"
+done
+print "Built and signed: $output/qemu-system-aarch64 and $output/t8110-sep-worker"

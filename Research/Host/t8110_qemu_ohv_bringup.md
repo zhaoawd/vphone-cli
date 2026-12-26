@@ -106,9 +106,48 @@ Booting unmodified `24A437` `sep-firmware.d16.RELEASE.im4p` (`SEPI`) from `OpenS
 
 ---
 
-## 6. Verified Stage Milestones & Timings
+## 6. Design review and failure handling
 
-Reproducible end-to-end via `zsh T8110QEMU/Scripts/verify-stages.zsh` on Apple Silicon with Full SIP enabled:
+The two-process design fits this experiment. Each process owns one VM and
+its vCPU execution. The AP owns device dispatch and the lifetime of the
+SEP worker. A failure of either process invalidates the shared device state,
+so the surviving process stops. An independent worker restart would require
+restoring both VMs and both mailbox queues to a common point.
+
+- **Execution.** The vCPU loop releases the Big QEMU Lock (BQL) around
+  `hv_vcpu_run` and reacquires it before dispatching PSCI. Power operations
+  run under the caller's lock. The SEP event thread schedules a QEMU bottom half
+  for device work. It can report a disconnect without taking the mailbox
+  mutex, even if the worker exited while holding it.
+- **Startup and exit.** The worker checks all requested memory mappings
+  before reporting success. The AP stops on a failed startup or unexpected
+  pipe closure and reaps the child during teardown. The worker also watches
+  the AP pipe for EOF while its vCPU is running. During orderly teardown the
+  AP sets `quit`, wakes the worker and keeps its writer open until it reaps
+  the worker.
+- **Mailbox capacity.** The shared FIFO carries 128 messages per direction.
+  Pipes signal state changes. A full FIFO leaves the A7IOP message with
+  the AP until the next dequeue notification. The early AKF interface can
+  retain one outstanding register write and signals full until it drains.
+  A second write while still full is an error. The SEP can wait for space
+  outside the shared lock. Message counters advance only on successful sends.
+- **Device state.** A fixed shadow arena limits DRAM to 4 GiB. SPMI advances
+  the PMU register address for each payload word. The block device reports
+  I/O failure on header or data DMA errors. If it cannot read the descriptor
+  or write the status byte, it requests a failed QEMU shutdown.
+
+Run `zsh T8110QEMU/Tests/run.zsh` for the host tests. These exercise the
+production callbacks with simulated QEMU and Hypervisor interfaces, real
+child processes and pipes, and temporary source trees and signed executables.
+The separate stage run requires a prepared external checkout and guest
+firmware. Its scope ends at the restore service waiting for a host request.
+
+## 7. Original stage measurements
+
+The following results were recorded for the original experiment in
+`7cc199c85`. Repeat `zsh T8110QEMU/Scripts/verify-stages.zsh` with the
+inputs listed in the [overlay README](../../T8110QEMU/README.md) to
+measure a new build. The table does not establish the results of later builds.
 
 | Stage | Configuration | Verified Milestones | Wall Time |
 | --- | --- | --- | --- |
