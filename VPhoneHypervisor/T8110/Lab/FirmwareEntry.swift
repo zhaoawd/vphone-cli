@@ -631,7 +631,9 @@ enum VPhoneFirmwareEntry {
                 kind = "instructionAbort"
                 access = hex(exit.exception.physical_address)
             case 0x24:
-                kind = io?.inboxLimit == true ? "inboxLimit" : (esr & 64 != 0 ? "memoryWrite" : "memoryRead")
+                if io?.inboxLimit == true { kind = "inboxLimit" }
+                else if pendingIO != nil && io?.logFull == true { kind = "iopLogLimit" }
+                else { kind = esr & 64 != 0 ? "memoryWrite" : "memoryRead" }
                 access = hex(exit.exception.physical_address)
             default: kind = "exception"
             }

@@ -997,4 +997,29 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
         print "$probe received mode replies through sequence $seq"
     done
+    for probe in dcp-panel-mode-limit dcp-panel-set-mode; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == settingMode && $(dcp_observation afk.powerResult) == 0 ]]
+        [[ $(dcp_observation afk.sequence) == 5 && $(dcp_observation afkProgress.tx.writer) == 640 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 640 && $(dcp_observation afkProgress.rx.writer) == 640 ]]
+        # The number of ASC accesses before SET_MODE varies. A short trace
+        # can fit the entire exchange through the first pipe write in 1024.
+        if [[ $probe == dcp-panel-mode-limit && $(dcp_observation stop) == iopLogLimit ]]; then
+            [[ $(dcp_observation io) == 1024 && $(dcp_observation pendingIO.width) == 4 ]]
+            reader=$(dcp_observation afkProgress.tx.reader)
+            [[ $reader == 512 || $reader == 640 ]]
+            if [[ $(dcp_observation pendingForIOP) == 1 ]]; then [[ $reader == 512 ]]; fi
+            print "$probe reached the ASC log limit with TX reader $reader and writer 640"
+        else
+            [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x230848024 ]]
+            [[ $(dcp_observation afkProgress.tx.reader) == 640 && $(dcp_observation pendingForIOP) == 0 ]]
+            [[ $(dcp_observation syslog.records.83.message) == setModeRequest ]]
+            [[ $(dcp_observation syslog.records.91.message) == *"1080x2340@60 Hz DSC=NO VRR=NO link: 1" ]]
+            [[ $(dcp_observation pipe.pending.window) == 1 && $(dcp_observation pipe.pending.reason) == unsupported ]]
+            (( $(dcp_observation pipe.pending.offset) == 0x48024 && $(dcp_observation pipe.pending.width) == 4 ))
+            (( $(dcp_observation pipe.pending.store) == 0x2000c000 ))
+            print "$probe consumed SET_MODE and stopped on a new value for pipe window 1 +0x48024"
+        fi
+    done
 fi

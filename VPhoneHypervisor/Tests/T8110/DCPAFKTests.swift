@@ -376,8 +376,48 @@ private func testAFKDisplayModes(_ ready: VPhoneASCFIFOTrace, _ initial: Data) t
             try check(!reply.canPost(.color))
         }
         try check(!reply.canPost(.timing) && !reply.canPost(.hpd) && !reply.canPost(.panelOn))
+        try check(reply.canPost(.setMode) == !timing)
+        if !timing {
+            var invalid = bytes, other = peer
+            invalid[entry + 72] = 0
+            try check(other.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
+            try invalid.withUnsafeMutableBytes { try other.receiveAFK($0) }
+            try check(other.afk?.color?.valid == 0 && other.afk?.canPost(.setMode) == false)
+        }
         try check(peer.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
         try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+    }
+    try testAFKSetMode(peer, bytes)
+}
+
+private func testAFKSetMode(_ ready: VPhoneASCFIFOTrace, _ initial: Data) throws {
+    let tx = 192 + 512, rx = 16384, entry = rx + 192 + 640
+    var peer = ready, bytes = initial, expected = initial
+    expected.putLE(UInt32(640), at: 128)
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 108), (8, 19), (16, 0x502), (32, 68), (36, 0x00C0_1004),
+        (48, 1), (60, 6), (64, 64),
+    ] { expected.putLE(value, at: tx + index) }
+    let timing = rx + 192 + 384 + 72, color = rx + 192 + 512 + 72
+    expected.replaceSubrange(tx + 76 ..< tx + 100, with: initial[timing ..< timing + 24])
+    expected.replaceSubrange(tx + 100 ..< tx + 124, with: initial[color ..< color + 24])
+    try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(.setMode, in: $0)) }
+    try check(bytes == expected && peer.afk?.phase == .settingMode)
+    let queued = peer
+    try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+    try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.setMode, in: $0)) }
+    try check(bytes == expected && peer.messagesForIOP == 0)
+    bytes.putLE(UInt32(640), at: 64)
+    bytes.putLE(UInt32(704), at: rx + 128)
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 44), (8, 19), (16, 0x502), (32, 4), (36, 0x00C0_2004),
+        (40, 456), (48, 1),
+    ] { bytes.putLE(value, at: entry + index) }
+    for result: UInt32 in [0, 0xE000_02BC] {
+        bytes.putLE(result, at: entry + 56)
+        let reply = try testAFKReply(queued, peer, bytes, 0x0085_0280_02C0_0280, next: 704, extraFields: [20, 24])
+        try check(reply.phase == .modeReply && reply.modeResult == result && reply.powerResult == 0)
+        try check(!reply.canPost(.setMode))
     }
 }
 

@@ -166,6 +166,18 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     }
     _ = fifo.access(ipa: base + 0xA94, write: 32)
     try check(fifo.claimInbox(ipa: base + 0x818, line: .first, pending: true) == nil && fifo.inboxLimit)
+    for capacity: VPhoneASCIOP.LogCapacity in [.standard, .displayCommands] {
+        var observed = try VPhoneASCIOP(board.devices["dcp"], profile: .fifo, capacity: capacity)
+        try check(observed.access(ipa: base + 0x80C, write: 1) == 1)
+        try check(observed.access(ipa: base + 0xA18, write: .max) == nil)
+        for _ in 1 ..< capacity.rawValue {
+            try check(observed.access(ipa: base + 0xA10, write: nil) == 0)
+        }
+        try check(observed.logFull && !observed.inboxLimit)
+        try check(observed.access(ipa: base + 0xA10, write: .max) == nil && observed.masks[4] == 0)
+        try check(observed.claimInbox(ipa: base + 0x818, line: .timer, pending: true) == nil)
+        try check(observed.log.count == capacity.rawValue)
+    }
     print("Verified DCP ASC register widths, fields and address range")
 }
 

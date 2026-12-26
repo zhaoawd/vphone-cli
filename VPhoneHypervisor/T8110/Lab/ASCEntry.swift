@@ -38,6 +38,7 @@ enum VPhoneASCEntry {
         case panelData = "panel-data", panelEmpty = "panel-empty", panelShort = "panel-short"
         case panelSecond = "panel-second", panelZeros = "panel-zeros"
         case panelHPD = "panel-hpd", panelTiming = "panel-timing", panelModes = "panel-modes"
+        case panelModeLimit = "panel-mode-limit", panelSetMode = "panel-set-mode"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -58,7 +59,7 @@ enum VPhoneASCEntry {
                                   .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts,
                                   .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One,
                                   .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD,
-                                  .panelTiming, .panelModes]
+                                  .panelTiming, .panelModes, .panelModeLimit, .panelSetMode]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -97,7 +98,7 @@ enum VPhoneASCEntry {
             case .panelEmpty: .empty
             case .panelShort: .short
             case .panelSecond: .second
-            case .panelZeros, .panelHPD, .panelTiming, .panelModes: .zeros
+            case .panelZeros, .panelHPD, .panelTiming, .panelModes, .panelModeLimit, .panelSetMode: .zeros
             default: nil
             }
         }
@@ -207,13 +208,16 @@ enum VPhoneASCEntry {
             }
         }
         func afkCommand(_ sequence: UInt16) -> VPhoneDCPAFK.Operation? {
-            switch (sequence, self) {
-            case (0, _): afkOperation
-            case (1, .panelHPD), (1, .panelTiming), (1, .panelModes): .hpd
-            case (2, .panelTiming), (2, .panelModes): .timing
-            case (3, .panelModes): .color
-            default: nil
+            if sequence == 0 { return afkOperation }
+            let commands: [VPhoneDCPAFK.Operation] = [.hpd, .timing, .color, .setMode]
+            let limit = switch self {
+            case .panelHPD: 1
+            case .panelTiming: 2
+            case .panelModes: 3
+            case .panelModeLimit, .panelSetMode: 4
+            default: 0
             }
+            return sequence <= limit ? commands[Int(sequence) - 1] : nil
         }
         var afkLink: VPhoneDCPAFKLink? {
             switch self {
@@ -267,7 +271,8 @@ enum VPhoneASCEntry {
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
             (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
-        let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile) : nil
+        let capacity: VPhoneASCIOP.LogCapacity = mode == .panelSetMode ? .displayCommands : .standard
+        let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile, capacity: capacity) : nil
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil

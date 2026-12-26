@@ -25,8 +25,11 @@ struct VPhoneASCIOP {
 
     let window: VPhoneD16Device.Window
     enum Profile { case control, ipi, mailbox, fifo }
+    enum LogCapacity: Int { case standard = 1024, displayCommands = 2048 }
     private let profile: Profile
+    private let capacity: LogCapacity
     private(set) var log: [Access] = []
+    var logFull: Bool { log.count == capacity.rawValue }
     private var values: [UInt64: UInt32] = [:]
     private(set) var masks = [UInt32](repeating: 0, count: 6)
     private(set) var ipi: UInt32 = 0
@@ -64,7 +67,7 @@ struct VPhoneASCIOP {
     }
 
     mutating func claimInbox(ipa: UInt64, line: InboxLine, pending: Bool) -> UInt32? {
-        guard log.count < 1024, pending, canReceive(on: line), ipa >= window.base,
+        guard !logFull, pending, canReceive(on: line), ipa >= window.base,
               ipa - window.base == 0x818 else { return nil }
         guard claimedSinceEmpty < 16 else {
             inboxLimit = true
@@ -83,19 +86,20 @@ struct VPhoneASCIOP {
         canReceive(on: .first) && canReceive(on: .second)
     }
 
-    init(_ device: VPhoneD16Device?, profile: Profile = .control) throws {
+    init(_ device: VPhoneD16Device?, profile: Profile = .control, capacity: LogCapacity = .standard) throws {
         guard let device, device.compatible == "iop,ascwrap-v4",
               let window = device.windows.first, window.index == 0, window.size >= 0x8840 else {
             throw VPhoneT8110Error("No ASC v4 window")
         }
         self.window = window
         self.profile = profile
+        self.capacity = capacity
     }
 
     /// The reset values here are a zero-initialized experiment. Admit
     /// only the control fields modified by the observed DCP startup code.
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
-        guard log.count < 1024, ipa >= window.base, ipa - window.base <= window.size - 4,
+        guard !logFull, ipa >= window.base, ipa - window.base <= window.size - 4,
               ipa.isMultiple(of: 4) else { return nil }
         let offset = ipa - window.base
         let mask: UInt32

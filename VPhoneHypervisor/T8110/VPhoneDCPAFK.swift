@@ -12,9 +12,9 @@ struct VPhoneDCPAFK: Encodable {
     let opening: Opening
     enum Phase: String, Encodable {
         case awaitingInit, awaitingBuffer, offered, starting, started, announced
-        case requestingPower, powerReply, querying, queried, timingReply, colorReply
+        case requestingPower, powerReply, querying, queried, timingReply, colorReply, settingMode, modeReply
     }
-    enum Operation: UInt32, Encodable { case panelOn = 2, hpd = 3, timing = 4, color = 5 }
+    enum Operation: UInt32, Encodable { case panelOn = 2, hpd = 3, timing = 4, color = 5, setMode = 6 }
     enum Action { case received, send(UInt64) }
 
     private(set) var phase = Phase.awaitingInit
@@ -30,6 +30,7 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var query: Operation?
     private(set) var timing: Timing?
     private(set) var color: Color?
+    private(set) var modeResult: UInt32?
 
     struct Progress: Encodable {
         let tx, rx: Ring.Cursors
@@ -71,7 +72,8 @@ struct VPhoneDCPAFK: Encodable {
             guard tx != nil, rx != nil else { return .received }
             phase = .starting
             return .send(0xA3 << 48)
-        case .starting, .started, .announced, .requestingPower, .powerReply, .querying, .queried, .timingReply, .colorReply:
+        case .starting, .started, .announced, .requestingPower, .powerReply, .querying, .queried,
+             .timingReply, .colorReply, .settingMode, .modeReply:
             return nil
         }
     }
@@ -84,7 +86,7 @@ struct VPhoneDCPAFK: Encodable {
         }
         let cursor = readCursor ?? 0
         let bytes = UnsafeRawBufferPointer(rings)
-        guard phase == .started || phase == .querying || phase == .requestingPower,
+        guard phase == .started || phase == .querying || phase == .requestingPower || phase == .settingMode,
               let packet = rx.peek(bytes, cursor: cursor),
               message.data == 0x85 << 48 | UInt64(cursor) << 32 | UInt64(packet.next) << 16 | UInt64(cursor)
         else { return false }
@@ -94,14 +96,19 @@ struct VPhoneDCPAFK: Encodable {
             phase = .announced
         } else {
             guard let tx, tx.empty(in: bytes, cursor: writeCursor), packet.channel == service?.channel else { return false }
-            if phase == .requestingPower {
+            if phase == .requestingPower || phase == .settingMode {
                 // The status-only reply has no command echo. Correlate it
                 // with the sole request and the consumed TX entry.
                 let data = packet.body
-                guard packet.type == 0, data.count == 44, data.u64(0) == 0x102, data.u64(8) == 0,
+                guard packet.type == 0, data.count == 44, data.u64(0) == UInt64(sequence) << 8 | 2, data.u64(8) == 0,
                       data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u64(32) == 1 else { return false }
-                powerResult = data.u32(40)
-                phase = .powerReply
+                if phase == .requestingPower {
+                    powerResult = data.u32(40)
+                    phase = .powerReply
+                } else {
+                    modeResult = data.u32(40)
+                    phase = .modeReply
+                }
             } else {
                 guard let query, acceptQuery(packet, for: query) else { return false }
                 self.query = nil
@@ -151,7 +158,7 @@ struct VPhoneDCPAFK: Encodable {
             color = Color(valid: data.u32(56), colorimetry: data.u32(60), eotf: data.u32(64),
                           encoding: data.u32(68), bpp: data.u32(72), word5: data.u32(76))
             phase = .colorReply
-        case .panelOn: return false
+        case .panelOn, .setMode: return false
         }
         return true
     }
@@ -163,6 +170,7 @@ struct VPhoneDCPAFK: Encodable {
         case (.queried, .timing):
             sequence == 2 && powerResult == 0 && hpd?.connected == true && hpd?.timingCount == 1
         case (.timingReply, .color): sequence == 3 && hpd?.colorCount == 1
+        case (.colorReply, .setMode): sequence == 4 && timing?.valid == 1 && color?.valid == 1
         default: false
         }
     }
@@ -173,7 +181,27 @@ struct VPhoneDCPAFK: Encodable {
         guard opening == .iBoot, canPost(op), let service, let tx, let rx,
               tx.blockSize == 64, rx.blockSize == 64, let readCursor,
               rx.empty(in: bytes, cursor: readCursor) else { return false }
-        let length = op == .panelOn ? 17 : 16
+        let payload: Data
+        let nextPhase: Phase
+        switch op {
+        case .panelOn:
+            payload = Data([1])
+            nextPhase = .requestingPower
+        case .setMode:
+            guard let timing, let color else { return false }
+            // Echo the records returned by this display, including the
+            // trailing words. The board's canvas is independent of them.
+            let words = [timing.valid, timing.width, timing.height, timing.fpsRaw, timing.word4, timing.word5,
+                         color.valid, color.colorimetry, color.eotf, color.encoding, color.bpp, color.word5]
+            var record = Data(count: words.count * 4)
+            for (i, value) in words.enumerated() { record.putLE(value, at: 4 * i) }
+            payload = record
+            nextPhase = .settingMode
+        case .hpd, .timing, .color:
+            payload = Data()
+            nextPhase = .querying
+        }
+        let length = 16 + payload.count
         var entry = Data(count: 60 + length)
         entry.putLE(UInt32(0x2050_4F49), at: 0)
         entry.putLE(UInt32(entry.count - 16), at: 4)
@@ -185,16 +213,16 @@ struct VPhoneDCPAFK: Encodable {
         entry[37] = 0x10
         entry.putLE(UInt16(0xC0), at: 38)
         entry.putLE(UInt16(1), at: 48)
-        if op != .panelOn { entry.putLE(UInt32(0x11C), at: 52) }
+        if nextPhase == .querying { entry.putLE(UInt32(0x11C), at: 52) }
         // Four bytes of return status precede the inline command.
         entry.putLE(op.rawValue, at: 60)
         entry.putLE(UInt32(length), at: 64)
-        if op == .panelOn { entry[76] = 1 }
+        entry.replaceSubrange(76 ..< entry.count, with: payload)
         guard let next = tx.publish(entry, at: writeCursor, in: rings) else { return false }
         writeCursor = next
         sequence += 1
-        query = op == .panelOn ? nil : op
-        phase = op == .panelOn ? .requestingPower : .querying
+        query = nextPhase == .querying ? op : nil
+        phase = nextPhase
         return true
     }
 
