@@ -1,13 +1,13 @@
 import Foundation
 import Hypervisor
 
-/// Execute one unmodified, digest-checked ASC image in its own VM.
+/// Execute one digest-checked ASC image in its own VM.
 /// The host mapping is non-executable. Any mixed or partial guest pages
 /// remain read-only and non-executable.
 enum VPhoneASCEntry {
     enum Mode: String {
-        case first = "entry", setup, permissions, lock, tables, linked, relocated, mapped, icestorm, aligned, control, timer
-        var extendedLock: Bool { self == .lock || self == .tables }
+        case first = "entry", setup, permissions, lock, tables, memory, linked, relocated, mapped, icestorm, aligned, control, timer
+        var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var ascControl: Bool { self == .control || self == .timer }
         var alignData: Bool { self == .aligned || ascControl }
         var useTuning: Bool { self == .icestorm || alignData }
@@ -26,7 +26,15 @@ enum VPhoneASCEntry {
               storage != MAP_FAILED else { throw VPhoneT8110Error("Unavailable ASC memory") }
         defer { munmap(storage, size) }
         let payload = storage + pages.prefix
-        image.memory.copyBytes(to: payload.assumingMemoryBound(to: UInt8.self), count: image.memory.count)
+        let physical = base + UInt64(pages.prefix)
+        let tables: VPhoneGFXTableWindow?
+        switch mode {
+        case .tables: tables = try VPhoneGFXTableWindow(image)
+        case .memory: tables = try VPhoneGFXTableWindow(image, guestBase: physical)
+        default: tables = nil
+        }
+        let initial = tables?.preload ?? image.memory
+        initial.copyBytes(to: payload.assumingMemoryBound(to: UInt8.self), count: initial.count)
         sys_icache_invalidate(storage, pages.executableBytes)
         let writableStart = mode != .first ? pages.executableBytes : data.lowerBound
         guard mprotect(storage, size, PROT_READ) == 0,
@@ -40,7 +48,7 @@ enum VPhoneASCEntry {
         try requireHV(hv_vm_protect(base, pages.executableBytes, UInt64(HV_MEMORY_READ | HV_MEMORY_EXEC)), "ASC text")
         try requireHV(hv_vm_protect(base + UInt64(data.lowerBound), data.count,
                                    UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "ASC data")
-        let alias = try mode == .tables ? VPhoneGFXTableWindow(image) : nil
+        let alias = mode == .tables ? tables : nil
         if let alias {
             guard alias.base < base, alias.count <= base - alias.base else { throw VPhoneT8110Error("Overlapping GFX tables") }
             try requireHV(hv_vm_map(payload + alias.offset, alias.base, alias.count, UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)),
@@ -48,11 +56,10 @@ enum VPhoneASCEntry {
         }
         defer { if let alias { hv_vm_unmap(alias.base, alias.count) } }
         let target = VPhoneFirmwareEntry.Target.asc(mode, image, payload)
-        let physical = base + UInt64(pages.prefix)
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes), io: io) {
-            let changed = try image.memory.withUnsafeBytes { raw in
+            let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {
                     throw VPhoneT8110Error("Unexpected ASC code change")
@@ -62,7 +69,7 @@ enum VPhoneASCEntry {
                 }.count
             }
             var result = VPhoneFirmwareEntry.Changes(data: changed)
-            if let alias {
+            if let alias = tables {
                 let tables = payload + alias.offset
                 let page = VPhoneDeviceRAM.pageSize
                 result.tables = alias

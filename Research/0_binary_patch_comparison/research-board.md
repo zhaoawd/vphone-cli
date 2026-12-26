@@ -2,6 +2,28 @@
 
 # Boot ROMs, research board and NVRAM
 
+## D16AP GFX runtime parameters (2026-12-26)
+
+The [isolated T8110 lab](../Host/t8110.md#gfx-table-address-and-length)
+has a `gfx-memory` experiment. It checks the original Customer GFX IM4P
+and the two G14P member digests before loading anything. It locates the
+packed `_rtk_patchbay` and the reserved `_rtk_page_tables` section in
+each Mach-O. It supplies two boot parameters in a private memory copy.
+
+| Parameter | Initial value | Value supplied by the lab |
+| --- | ---: | --- |
+| PTPB | 0 | Guest physical address of the table reservation |
+| PTPS | 0 | Length of the reservation in bytes |
+
+The parameter block is data inside the RX segment. The observation lists
+each input's image-relative offset and before and after values. The test
+restores the two fields in a copy and checks the complete payload for
+byte identity. The loader never writes an instruction, IM4P, manifest or
+machine file. The unconfigured experiments retain the original fields.
+The shipped firmware patcher, declarations, presets and receipts are
+unchanged. These measurements do not establish the production loader's
+parameter values.
+
 ## OpenAVB replaces AVPBooter on new machines (2026-10-18)
 
 New machines boot OpenAVB (`Resources/OpenAVB/OpenAVB.bin`, built from

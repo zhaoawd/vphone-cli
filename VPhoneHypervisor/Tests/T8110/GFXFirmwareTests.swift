@@ -19,6 +19,23 @@ func testGFXImages(_ directory: URL) throws {
         try check(tables.offset == image.sections["_rtk_page_tables"]?.offset)
         try check(tables.offset >= image.codeBytes && tables.offset + tables.count <= image.memory.count)
         try check(image.memory[tables.offset ..< tables.offset + tables.count].allSatisfy { $0 == 0 })
+        let base: UInt64 = 0x8_0000_0000
+        let prepared = try VPhoneGFXTableWindow(image, guestBase: base)
+        try check(prepared.base == base + UInt64(tables.offset) && prepared.declaredSize == UInt64(tables.count))
+        try check(tables.preload == image.memory && tables.parameters.isEmpty)
+        try check(prepared.parameters.map(\.tag) == ["PTPB", "PTPS"])
+        var original = prepared.preload
+        let config = image.sections["_rtk_patchbay"]!
+        let args = try VPhoneRTKitParameters(original[config.offset ..< config.offset + config.size])
+        try check(try args.word("PTPB") == prepared.base && args.word("PTPS") == prepared.declaredSize)
+        for field in prepared.parameters {
+            try check(field.offset >= config.offset && field.offset + 8 <= config.offset + config.size)
+            try check(original.u64(field.offset) == field.value && field.initial == 0)
+            original.putLE(field.initial, at: field.offset)
+        }
+        try check(original == image.memory)
+        try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: 7) }
+        try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: UInt64.max - 0x3fff) }
     }
     let field = Data("BPTP".utf8) + Data([8, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0, 0])
     let single = Data("TSET".utf8) + Data([1, 0, 0, 0, 7])

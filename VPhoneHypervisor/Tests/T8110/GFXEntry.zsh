@@ -52,3 +52,18 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.tablePages") == 8 && $(read_gfx_observation "$index.firstDescriptor") == 0x4403 ]]
 done
 print "gfx-tables reproduced writes to all eight reserved table pages"
+
+result=$("$lab" gfx-memory "$inputs")
+for index in 0 1; do
+    [[ $(read_gfx_observation "$index.stop") == systemWrite && $(read_gfx_observation "$index.mmu") == true ]]
+    [[ $(read_gfx_observation "$index.tables.declaredSize") == 131072 && $(read_gfx_observation "$index.tablePages") == 3 ]]
+    [[ $(read_gfx_observation "$index.tables.parameters.0.tag") == PTPB && $(read_gfx_observation "$index.tables.parameters.1.tag") == PTPS ]]
+    base=$(read_gfx_observation "$index.tables.base")
+    (( base == 0x800000000 + $(read_gfx_observation "$index.tables.offset") ))
+    [[ $(read_gfx_observation "$index.translationTable1") == $(printf '0x%x' $base) ]]
+    [[ $(read_gfx_observation "$index.firstDescriptor") == $(printf '0x%x' $((base + 0x4403))) ]]
+    [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.changedDataPages") == 4 ]]
+    [[ $(read_gfx_observation "$index.guestFaultPC") == 0x8000006fc && $(read_gfx_observation "$index.guestSyndrome") == 0x86000004 ]]
+    [[ $(read_gfx_observation "$index.pc") == 0xffffff8000000710 && $(read_gfx_observation "$index.systemRegister") == S3_6_C15_C1_2 ]]
+done
+print "gfx-memory reproduced both G14P TTBR1 and high virtual PC observations"
