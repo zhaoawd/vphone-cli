@@ -388,6 +388,7 @@ private func testDCPModeSet(_ original: VPhoneDCPPipe, _ base: UInt64, _ other: 
             try check(pipe.access(ipa: other + offset, write: value) == value)
         }
         try check(pipe.modeStep == 4 && !pipe.modeCommandEnabled)
+        try check(!pipe.beginPlane())
         try check(pipe.access(ipa: other + 0x48024, write: 0x2000_8000) == nil)
         try check(pipe.access(ipa: base + 0x4803C, write: nil) == nil)
         try check(pipe.access(ipa: base + 0x489B8, write: 0) == nil)
@@ -399,7 +400,32 @@ private func testDCPModeSet(_ original: VPhoneDCPPipe, _ base: UInt64, _ other: 
         try check(pipe.modeCommandEnabled == (mode == .panel))
         try check(pipe.log.count == original.log.count + pipe.modeStep)
         try check(pipe.program?.writes == original.program?.writes)
+        try check(pipe.beginPlane() == (mode == .panel))
+        if mode == .panel { try testDCPPlane(pipe, base, other) }
     }
+}
+
+private func testDCPPlane(_ initial: VPhoneDCPPipe, _ base: UInt64, _ other: UInt64) throws {
+    var pipe = initial
+    try check(!pipe.beginPlane())
+    try check(pipe.access(ipa: base + 0x50238, write: nil) == nil)
+    try check(pipe.access(ipa: other + 0x50238, write: 4) == nil)
+    try check(pipe.access(ipa: base + 0x50238, write: 5) == nil)
+    try check(pipe.access(ipa: base + 0x5023C, write: 4) == nil)
+    try check(pipe.access(ipa: base + 0x50030, write: 0x1000) == nil)
+    try check(pipe.plane?.writes == 0 && pipe.log.count == initial.log.count)
+    // Deliberately use two distinct addresses. No AFK address is available
+    // to this decoder and neither pair may supply the other pair's fields.
+    for (offset, word): (UInt64, UInt32) in [
+        (0x50238, 4), (0x50030, 0x1000), (0x51008, 0x1000), (0x50034, 0x3210),
+        (0x50010, 0), (0x5000C, 0), (0x50008, 0), (0x50060, 0x3456_0000), (0x50054, 8),
+        (0x51018, 0x4567_0000), (0x5100C, 9), (0x500B4, 4608), (0x500C0, 0),
+        (0x500CC, 0x0465_0984), (0x500F4, 0),
+    ] { try check(pipe.access(ipa: base + offset, write: word) == word) }
+    try check(pipe.plane?.firstAddress == 0x8_3456_0000 && pipe.plane?.secondAddress == 0x9_4567_0000)
+    try check(pipe.plane?.stride == 4608 && pipe.plane?.width == 1125 && pipe.plane?.height == 2436)
+    try check(pipe.access(ipa: base + 0x50124, write: 0x0984_0465) == nil && pipe.plane?.writes == 15)
+    try check(pipe.access(ipa: base + 0x50124, write: 0x0465_0984) == 0x0465_0984)
 }
 
 private func testDCPPIODMA(_ board: VPhoneD16Board, _ revision: VPhoneDCPPipe.Revision,

@@ -9,6 +9,17 @@ func testDCPBootLayer(_ board: VPhoneD16Board, _ memory: VPhoneDCPServiceMemory)
     let valid = try layer(start)
     try check(valid.surface.stride == 4352 && valid.mappedBytes == 0x9B_8000)
     try check(try valid.surface.byteCount() == 10_183_680)
+    for (placement, gap, pitch): (VPhoneDCPBootLayer.Placement, UInt64, Int) in [
+        (.standard, 0, 4352), (.low, 0x40000, 4352), (.high, 1 << 32, 4352), (.pitch, 0, 4416),
+    ] {
+        let moved = try VPhoneDCPBootLayer(address: start, width: 1080, height: 2340,
+                                           dcp: dcp, display: display, placement: placement)
+        try check(moved.payload.u64(12) == start + gap && moved.payload.u32(24) == pitch)
+    }
+    try rejects {
+        _ = try VPhoneDCPBootLayer(address: UInt64.max - 16383, width: 1, height: 1,
+                                   dcp: dcp, display: display, placement: .high)
+    }
     for address: UInt64 in [0, start + 4, UInt64.max - 16383, 0xF_FFFF_0000 - 16384] {
         try rejects { _ = try layer(address) }
     }

@@ -1087,4 +1087,41 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             print "$probe consumed SWAP_END and requested PMGR selection 3"
         fi
     done
+    for probe in dcp-swap-select dcp-swap-notify dcp-plane dcp-plane-low dcp-plane-high dcp-plane-pitch; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation afk.phase) == endingSwap ]]
+        [[ $(dcp_observation afk.layerResult) == 0 && $(dcp_observation afk.sequence) == 8 ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == 1216 && $(dcp_observation afkProgress.tx.writer) == 1216 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 896 && $(dcp_observation afkProgress.rx.writer) == 896 ]]
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        [[ $(dcp_observation performance.selection) == 3 ]]
+        (( $(dcp_observation performance.notification) == 1 << 61 ))
+        if [[ $probe == dcp-swap-select ]]; then
+            [[ $(dcp_observation accessIPA) == 0x23b3d0568 && $(dcp_observation performance.pending.width) == 8 ]]
+            (( $(dcp_observation performance.pending.store) == (1 << 61 | 2) ))
+            print "$probe stopped at the second performance notification"
+            continue
+        fi
+        (( $(dcp_observation performance.swapNotification) == (1 << 61 | 2) ))
+        [[ $(dcp_observation pipe.pending.window) == 0 && $(dcp_observation pipe.pending.width) == 4 ]]
+        if [[ $probe == dcp-swap-notify ]]; then
+            [[ $(dcp_observation accessIPA) == 0x230050238 && $(dcp_observation pipe.pending.store) == 4 ]]
+            print "$probe reached the first plane write"
+            continue
+        fi
+        gap=0
+        pitch=4352
+        [[ $probe == dcp-plane-low ]] && gap=0x40000
+        [[ $probe == dcp-plane-high ]] && gap=0x100000000
+        [[ $probe == dcp-plane-pitch ]] && pitch=4416
+        address=$(dcp_observation afk.layer.surface.address)
+        (( address == $(dcp_observation service.reportBase) + $(dcp_observation service.mappedSize) + gap ))
+        [[ $(dcp_observation afk.layer.surface.stride) == $pitch && $(dcp_observation pipe.plane.stride) == $pitch ]]
+        [[ $(dcp_observation pipe.plane.writes) == 35 && $(dcp_observation pipe.log) == 247 ]]
+        [[ $(dcp_observation pipe.plane.width) == 1080 && $(dcp_observation pipe.plane.height) == 2340 ]]
+        [[ $(dcp_observation pipe.plane.firstAddress) == $address && $(dcp_observation pipe.plane.secondAddress) == $address ]]
+        [[ $(dcp_observation accessIPA) == 0x230057700 && $(dcp_observation pipe.pending.store) == 0 ]]
+        print "$probe recovered two matching layer addresses, 1080x2340 and stride $pitch"
+    done
 fi

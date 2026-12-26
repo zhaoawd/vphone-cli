@@ -3,23 +3,36 @@ import Foundation
 /// A single linear BGRA test layer for the isolated boot-display endpoint.
 /// Use an identity address after the service pages within both apertures.
 struct VPhoneDCPBootLayer: Encodable, Equatable {
+    enum Placement {
+        case standard, low, high, pitch
+
+        var gap: UInt64 {
+            switch self {
+            case .low: 0x40000
+            case .high: 1 << 32
+            case .standard, .pitch: 0
+            }
+        }
+    }
+
     let surface: VPhoneFrameSurface
     let mappedBytes: Int
 
     init(address: UInt64, width: UInt32, height: UInt32,
-         dcp: VPhoneDARTMapper?, display: VPhoneDARTMapper?) throws {
+         dcp: VPhoneDARTMapper?, display: VPhoneDARTMapper?, placement: Placement = .standard) throws {
         let page = VPhoneDeviceRAM.pageSize
-        let row = (Int(width) * 4 + 63) & ~63
-        let frame = VPhoneFrameSurface(address: address, width: Int(width), height: Int(height),
+        let row = ((Int(width) * 4 + 63) & ~63) + (placement == .pitch ? 64 : 0)
+        let (start, overflow) = address.addingReportingOverflow(placement.gap)
+        let frame = VPhoneFrameSurface(address: start, width: Int(width), height: Int(height),
                                        stride: row, format: .bgra8)
         let count = (try frame.byteCount() + page - 1) & ~(page - 1)
-        guard address != 0, address.isMultiple(of: UInt64(page)), address <= UInt64.max - UInt64(count),
+        guard !overflow, start != 0, start.isMultiple(of: UInt64(page)), start <= UInt64.max - UInt64(count),
               let dcp, dcp.controller == "dart-dcp", let display, display.controller == "dart-disp0" else {
             throw VPhoneT8110Error("Invalid boot display layer or mappers")
         }
         for mapper in [dcp, display] {
-            guard mapper.size <= UInt64.max - mapper.base, address >= mapper.base,
-                  UInt64(count) <= mapper.size, address - mapper.base <= mapper.size - UInt64(count) else {
+            guard mapper.size <= UInt64.max - mapper.base, start >= mapper.base,
+                  UInt64(count) <= mapper.size, start - mapper.base <= mapper.size - UInt64(count) else {
                 throw VPhoneT8110Error("Boot display layer outside \(mapper.controller)")
             }
         }

@@ -292,6 +292,13 @@ struct VPhoneDCPPipe: Encodable {
     private(set) var modeSet: ModeSet?
     private(set) var modeStep = 0
     var modeCommandEnabled: Bool { modeSet == .panel && modeStep == 6 }
+    private(set) var plane: VPhoneDCPPlane?
+
+    mutating func beginPlane() -> Bool {
+        guard modeCommandEnabled, plane == nil else { return false }
+        plane = VPhoneDCPPlane()
+        return true
+    }
     var accessCount: Int { log.count + (tunables?.reads ?? 0) + (tunables?.writes ?? 0) + (program?.writes ?? 0) }
     private(set) var log = [Access]()
     private(set) var pending: Pending?
@@ -372,6 +379,12 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= bank.base, ipa - bank.base <= bank.size - 4 else { return nil }
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
+        if var plane, !plane.complete {
+            guard bank.index == 0, let write, plane.store(offset, value: write),
+                  let value = record(.init(window: 0, offset: offset, write: true, value: write)) else { return nil }
+            self.plane = plane
+            return value
+        }
         if modeSet != nil, (bank.index == 1 && (offset == 0x48024 || offset == 0x4892C)) ||
             (bank.index == 0 && (offset == 0x489B8 || offset == 0x4803C)) {
             return modeAccess(bank.index, offset, write)

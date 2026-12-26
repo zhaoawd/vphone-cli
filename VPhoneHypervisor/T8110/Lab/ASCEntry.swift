@@ -41,6 +41,8 @@ enum VPhoneASCEntry {
         case panelModeLimit = "panel-mode-limit", panelSetMode = "panel-set-mode"
         case modeWrites = "mode-writes", modeFirst = "mode-first", modeDSI = "mode-dsi", modeReady = "mode-ready"
         case swapBegin = "swap-begin", swapLayer = "swap-layer", swapEnd = "swap-end"
+        case swapSelect = "swap-select", swapNotify = "swap-notify"
+        case plane = "plane", planeLow = "plane-low", planeHigh = "plane-high", planePitch = "plane-pitch"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -62,7 +64,8 @@ enum VPhoneASCEntry {
                                   .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One,
                                   .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD,
                                   .panelTiming, .panelModes, .panelModeLimit, .panelSetMode,
-                                  .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin, .swapLayer, .swapEnd]
+                                  .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin, .swapLayer, .swapEnd,
+                                  .swapSelect, .swapNotify, .plane, .planeLow, .planeHigh, .planePitch]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -95,13 +98,29 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var placement: VPhoneDCPBootLayer.Placement? {
+            switch self {
+            case .plane: .standard
+            case .planeLow: .low
+            case .planeHigh: .high
+            case .planePitch: .pitch
+            default: nil
+            }
+        }
+        var swapPerformance: VPhoneDCPPerformance.Swap? {
+            switch self {
+            case .swapSelect: .select
+            case .swapNotify: .notify
+            default: placement == nil ? nil : .notify
+            }
+        }
         var modeSet: VPhoneDCPPipe.ModeSet? {
             switch self {
             case .modeWrites: .writes
             case .modeFirst: .firstZero
             case .modeDSI: .bothZero
             case .modeReady, .swapBegin, .swapLayer, .swapEnd: .panel
-            default: nil
+            default: swapPerformance == nil ? nil : .panel
             }
         }
         var panelInput: VPhoneDCPDSIPanel.Mode? {
@@ -219,7 +238,7 @@ enum VPhoneASCEntry {
             default: displayPower ? .panelOn : nil
             }
         }
-        var postsLayer: Bool { self == .swapLayer || self == .swapEnd }
+        var postsLayer: Bool { self == .swapLayer || self == .swapEnd || swapPerformance != nil }
         func afkCommand(_ sequence: UInt16) -> VPhoneDCPAFK.Operation? {
             if sequence == 0 { return afkOperation }
             let commands: [VPhoneDCPAFK.Operation] = [.hpd, .timing, .color, .setMode, .swapBegin, .swapLayer, .swapEnd]
@@ -230,7 +249,7 @@ enum VPhoneASCEntry {
             case .panelModeLimit, .panelSetMode: 4
             case .swapBegin: 5
             case .swapLayer: 6
-            case .swapEnd: 7
+            case _ where postsLayer: 7
             default: modeSet == nil ? 0 : 4
             }
             return sequence <= limit ? commands[Int(sequence) - 1] : nil
@@ -386,7 +405,8 @@ enum VPhoneASCEntry {
                 throw VPhoneT8110Error("Missing active DCP swap or layer storage")
             }
             let layer = try VPhoneDCPBootLayer(address: base + UInt64(size), width: timing.width, height: timing.height,
-                                               dcp: board.dartMappers["mapper-dcp"], display: board.dartMappers["mapper-disp0"])
+                                               dcp: board.dartMappers["mapper-dcp"], display: board.dartMappers["mapper-disp0"],
+                                               placement: mode.placement ?? .standard)
             let ram = try VPhoneDeviceRAM(base: layer.surface.address, size: layer.mappedBytes)
             try ram.withReadOnlyMapping { bytes in
                 try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,

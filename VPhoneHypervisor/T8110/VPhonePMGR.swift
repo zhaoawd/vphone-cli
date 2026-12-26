@@ -187,11 +187,14 @@ struct VPhoneDCPPMGR: Encodable {
 /// DCP performance request in PMGR window 2 and the 64-bit PTD
 /// notification in disp0 window 6. Only record the notification.
 struct VPhoneDCPPerformance: Encodable {
+    enum Swap: String, Encodable { case select, notify }
     let control, port: UInt64
     let notify: Bool
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var selection: UInt32 = 0
     private(set) var notification: UInt64?
+    private(set) var swap: Swap?
+    private(set) var swapNotification: UInt64?
     private(set) var pending: VPhoneASCIOP.Pending?
 
     init(_ board: VPhoneD16Board, notify: Bool) throws {
@@ -211,20 +214,37 @@ struct VPhoneDCPPerformance: Encodable {
         self.notify = notify
     }
 
+    mutating func beginSwap(_ input: Swap) -> Bool {
+        guard swap == nil, selection == 1, notification == 1 << 61 else { return false }
+        swap = input
+        return true
+    }
+
     mutating func access(ipa: UInt64, width: Int, write: UInt64?) -> UInt64? {
         pending = nil
         guard ipa == port || ipa == control || ipa == control + 4, let bytes = UInt32(exactly: width) else { return nil }
         pending = .init(offset: ipa == port ? 0x568 : ipa - control, width: bytes, store: write)
         if ipa == port {
-            guard notify, selection == 1, notification == nil, width == 8, write == 1 << 61 else { return nil }
-            notification = write
+            guard notify, width == 8 else { return nil }
+            if swap == .notify, selection == 3, swapNotification == nil, write == (1 << 61 | 2) {
+                swapNotification = write
+            } else {
+                guard selection == 1, notification == nil, write == 1 << 61 else { return nil }
+                notification = write
+            }
             pending = nil
             return write
         }
         guard width == 4, log.count < 32 else { return nil }
         if let write {
-            guard ipa == control, write == 1 else { return nil }
-            selection = 1
+            guard ipa == control else { return nil }
+            if swap != nil {
+                guard selection == 1, write == 3 else { return nil }
+                selection = 3
+            } else {
+                guard write == 1 else { return nil }
+                selection = 1
+            }
         }
         let value = ipa == control ? selection : 0
         log.append(.init(offset: ipa - control, write: write != nil, value: value))

@@ -346,6 +346,10 @@ enum VPhoneFirmwareEntry {
                 if operation == .setMode, let input = peerMode?.modeSet, display?.pipe?.beginModeSet(input) != true {
                     throw VPhoneT8110Error("SET_MODE without initialized pipe")
                 }
+                if operation == .swapEnd, let input = peerMode?.swapPerformance,
+                   display?.performance?.beginSwap(input) != true {
+                    throw VPhoneT8110Error("SWAP_END without prior PTD notification")
+                }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for boot display command")
                 continue
             }
@@ -460,6 +464,10 @@ enum VPhoneFirmwareEntry {
                     result = fifo?.access(request)
                 } else if let value = display?.performance?.access(ipa: fault.physical_address,
                                                                   width: Int(access.width), write: access.store ? raw : nil) {
+                    if peerMode?.placement != nil, display?.performance?.swapNotification != nil,
+                       display?.pipe?.plane == nil, display?.pipe?.beginPlane() != true {
+                        throw VPhoneT8110Error("PTD notification without completed mode programming")
+                    }
                     result = value
                 } else if access.width == 8 {
                     result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
