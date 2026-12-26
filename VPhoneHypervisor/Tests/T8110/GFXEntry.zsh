@@ -106,3 +106,41 @@ for probe in gfx-vectors gfx-tuning gfx-nested; do
     done
     print "$probe verified both G14P vector targets and reproduced the next exit"
 done
+
+for probe in gfx-enter gfx-stack gfx-exit gfx-return; do
+    result=$("$lab" "$probe" "$inputs")
+    for index in 0 1; do
+        [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
+        guard_report=$index.gfxGuard
+        [[ $(read_gfx_observation "$guard_report.layout.textPages") == $((21 + index * 3)) ]]
+        [[ $(read_gfx_observation "$guard_report.layout.dataPages") == 41 ]]
+        [[ $(read_gfx_observation "$guard_report.selector") == 1 && $(read_gfx_observation "$guard_report.call") == 2708 ]]
+        if [[ $probe == gfx-enter || $probe == gfx-return ]]; then
+            [[ $(read_gfx_observation "$index.vectorBase") == 0xffffff8000002000 ]]
+            [[ $(read_gfx_observation "$index.guestSyndrome") == 0x86000004 ]]
+            [[ $(read_gfx_observation "$index.guestFaultPC") == 0x8000006fc ]]
+        else
+            [[ $(read_gfx_observation "$index.vectorBase") == 0xffffff8000001000 ]]
+            [[ $(read_gfx_observation "$index.guestSyndrome") == 0x0 && $(read_gfx_observation "$index.guestFaultPC") == 0x0 ]]
+        fi
+        if [[ $probe == gfx-enter ]]; then
+            [[ $(read_gfx_observation "$index.stop") == guardedEntry && $(read_gfx_observation "$index.pcOffset") == 2708 ]]
+        else
+            [[ $(read_gfx_observation "$guard_report.stack") == $((0x58000 + index * 0xc000)) ]]
+            [[ $(read_gfx_observation "$guard_report.dataUnchanged") == true ]]
+            [[ $(read_gfx_observation "$guard_report.secondary") == 4608 ]]
+            if [[ $probe == gfx-stack ]]; then
+                [[ $(read_gfx_observation "$index.stop") == systemWrite && $(read_gfx_observation "$index.systemRegister") == S3_6_C15_C8_2 ]]
+            else
+                [[ $(read_gfx_observation "$guard_report.dispatcher") == 2780 ]]
+                if [[ $probe == gfx-exit ]]; then
+                    [[ $(read_gfx_observation "$index.stop") == guardedExit && $(read_gfx_observation "$index.pcOffset") == 2776 ]]
+                else
+                    [[ $(read_gfx_observation "$index.stop") == guardedReentry && $(read_gfx_observation "$index.pcOffset") == 2708 ]]
+                    [[ $(read_gfx_observation "$guard_report.returnedTo") == 2712 && $(read_gfx_observation "$guard_report.nextSelector") == 1 ]]
+                fi
+            fi
+        fi
+    done
+    print "$probe checked both G14P mappings and the isolated GXF configuration"
+done

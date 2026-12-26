@@ -54,6 +54,7 @@ func testGFXImages(_ directory: URL) throws {
         try check(image.memory[tables.offset ..< tables.offset + tables.count].allSatisfy { $0 == 0 })
         let base: UInt64 = 0x8_0000_0000
         let prepared = try VPhoneGFXTableWindow(image, guestBase: base)
+        try testGuardLayout(image, prepared)
         try check(prepared.base == base + UInt64(tables.offset) && prepared.declaredSize == UInt64(tables.count))
         try check(tables.preload == image.memory && tables.parameters.isEmpty)
         try check(prepared.parameters.map(\.tag) == ["PTPB", "PTPS"])
@@ -92,6 +93,53 @@ func testGFXImages(_ directory: URL) throws {
         try rejects { _ = try VPhoneASCPreload(member: original, tag: "b000") }
         try rejects { _ = try VPhoneASCPreload(member: original.dropLast(), tag: "a000") }
         try check(images[0].memory == original[0x4000 ..< 0xFC000])
+    }
+}
+
+private func testGuardLayout(_ image: VPhoneASCPreload, _ window: VPhoneGFXTableWindow) throws {
+    let base = VPhoneASCPreload.isolatedBase
+    let control = VPhoneARM64SysRegister(esr: 0x6231_BC82)!
+    let el1 = VPhoneARM64SysRegister(esr: 0x6231_BC82 | (6 << 17))!
+    let slot7 = VPhoneARM64SysRegister(esr: 0x6235_BC88)!
+    func profile(_ mask: UInt64 = 0, locked: Bool = true) throws -> VPhoneSPRR {
+        var state = VPhoneSPRR()
+        try state.write(control, value: 1)
+        try state.write(el1, value: 0xA0E5_8016_F030_C000 ^ mask)
+        try state.write(slot7, value: 0xF6D8)
+        if locked { try state.lockGFX(control, value: 0xF3) }
+        return state
+    }
+    let page = VPhoneDeviceRAM.pageSize
+    var tables = Data(count: window.count)
+    tables.putLE(window.base + UInt64(page) + 0x403, at: 0)
+    tables.putLE(window.base + UInt64(page * 2) + 0x403, at: page)
+    for offset in stride(from: 0, to: image.memory.count, by: page) {
+        let flags: UInt64 = offset < image.codeBytes ? 0x4C3 : 0x0060_0000_0000_0443
+        tables.putLE(base + UInt64(offset) + flags, at: page * 2 + 8 * (offset / page))
+    }
+    let permissions = try profile()
+    func layout(_ bytes: Data, _ state: VPhoneSPRR) throws -> VPhoneGFXGuardLayout {
+        try VPhoneGFXGuardLayout(image: image, physical: base, permissions: state,
+                                 control: 0x1_4019_8080, root: window.base, tables: bytes)
+    }
+    let verified = try layout(tables, permissions)
+    try check(verified.textPages == image.codeBytes / page && verified.dataPages == 41)
+    try check(verified.enters == [0xA94, 0xAA0, 0x1A2C] && verified.exits == [0xAD8, 0xB00])
+    try rejects { _ = try layout(tables, profile(locked: false)) }
+    for bit in [28, 30, 48, 50] { try rejects { _ = try layout(tables, profile(1 << bit)) } }
+    for parent in [0, page] {
+        var altered = tables
+        altered.putLE(tables.u64(parent) | UInt64(1) << 59, at: parent)
+        try rejects { _ = try layout(altered, permissions) }
+    }
+    let leaf = 2 * page
+    for index in [0, image.codeBytes / page, image.memory.count / page - 1] {
+        for bit in [0, 6, 7, 10, 14, 53, 54] {
+            var altered = tables
+            let at = leaf + index * 8
+            altered.putLE(altered.u64(at) ^ (UInt64(1) << bit), at: at)
+            try rejects { _ = try layout(altered, permissions) }
+        }
     }
 }
 

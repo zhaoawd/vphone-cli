@@ -12,7 +12,8 @@ struct VPhoneGFXWalk: Encodable {
 
     let path: [Step]
     let ipa: String
-    let physical: UInt64
+    let physical, leaf: UInt64
+    let plainTables: Bool
     private enum CodingKeys: CodingKey { case path, ipa }
 
     init(address: UInt64, control: UInt64, root: UInt64, base: UInt64, tables: Data) throws {
@@ -27,18 +28,23 @@ struct VPhoneGFXWalk: Encodable {
         var visited = Set<UInt64>()
         var steps = [Step]()
         func hex(_ x: UInt64) -> String { "0x" + String(x, radix: 16) }
+        var descriptor: UInt64 = 0
+        var plain = true
         for shift in [36, 25, 14] {
             guard next >= base, next - base <= UInt64(tables.count) - page,
                   visited.insert(next).inserted else { throw failure }
             let index = (address >> shift) & (shift == 36 ? 7 : 2047)
             let entry = next + index * 8
-            let descriptor = tables.u64(Int(entry - base))
+            descriptor = tables.u64(Int(entry - base))
             guard descriptor & 3 == 3 else { throw failure }
             steps.append(Step(entry: hex(entry), descriptor: hex(descriptor)))
             next = descriptor & 0x0000_FFFF_FFFF_C000
             guard next < limit else { throw failure }
+            if shift != 14, descriptor != next | 0x403 { plain = false }
         }
         path = steps
+        leaf = descriptor
+        plainTables = plain
         physical = next | (address & (page - 1))
         ipa = hex(physical)
     }

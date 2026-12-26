@@ -1,0 +1,194 @@
+import Foundation
+import Hypervisor
+
+/// Observe GENTER before the guest would take the undefined-instruction
+/// exception. GL1 is a guest register bank on this one private vCPU.
+/// Run the firmware's own setup instructions with the existing page
+/// tables. No other VM, interrupt source or DMA endpoint is attached.
+final class VPhoneGFXGuardCPU {
+    struct Report: Encodable {
+        let layout: VPhoneGFXGuardLayout
+        var call, selector, stack, secondary, dispatcher: Int?
+        var dataUnchanged: Bool?
+        var returnedTo, nextSelector: Int?
+    }
+
+    private struct Point {
+        let value, control: hv_sys_reg_t
+        let savedValue, savedControl: UInt64
+    }
+
+    private let cpu: hv_vcpu_t
+    private let mode: VPhoneASCEntry.Mode
+    private let image: VPhoneASCPreload
+    private let payload: UnsafeRawPointer
+    private let entry, vectors: UInt64
+    private let root, control: UInt64
+    private let tables: Data
+    private let window: VPhoneGFXTableWindow
+    private var points = [Point]()
+    private var initialData: Data?
+    private let banked = [HV_SYS_REG_SP_EL1, HV_SYS_REG_ELR_EL1, HV_SYS_REG_SPSR_EL1, HV_SYS_REG_FAR_EL1,
+                          HV_SYS_REG_ESR_EL1, HV_SYS_REG_TPIDR_EL1, HV_SYS_REG_VBAR_EL1]
+    private var inactive: [UInt64]
+    private var returnFlags: UInt64?
+    private(set) var report: Report
+    private(set) var stop: String?
+    private(set) var active = false
+
+    init(cpu: hv_vcpu_t, mode: VPhoneASCEntry.Mode, image: VPhoneASCPreload, payload: UnsafeRawPointer,
+         gfx: VPhoneGFXEntry, permissions: VPhoneSPRR, physical: UInt64,
+         system: (hv_sys_reg_t) throws -> UInt64) throws {
+        guard gfx.setup.complete, let start = gfx.setup.entry, let vector = gfx.setup.vectors,
+              start.walk.physical >= physical, vector.walk.physical >= physical else {
+            throw VPhoneT8110Error("Missing GFX guarded vectors")
+        }
+        self.cpu = cpu
+        self.mode = mode
+        self.image = image
+        self.payload = payload
+        window = gfx.window
+        entry = image.base + (start.walk.physical - physical)
+        vectors = image.base + (vector.walk.physical - physical)
+        inactive = [0, 0, 0, 0, 0, 0, vectors]
+        root = try system(HV_SYS_REG_TTBR1_EL1)
+        control = try system(HV_SYS_REG_TCR_EL1)
+        tables = Data(bytes: payload + window.offset, count: window.count)
+        let layout = try VPhoneGFXGuardLayout(image: image, physical: physical, permissions: permissions,
+                                              control: control, root: root, tables: tables)
+        report = Report(layout: layout)
+        // Slot 0 belongs to the standard EL1 vector observer.
+        let slots = [(HV_SYS_REG_DBGBVR1_EL1, HV_SYS_REG_DBGBCR1_EL1),
+                     (HV_SYS_REG_DBGBVR2_EL1, HV_SYS_REG_DBGBCR2_EL1),
+                     (HV_SYS_REG_DBGBVR3_EL1, HV_SYS_REG_DBGBCR3_EL1),
+                     (HV_SYS_REG_DBGBVR4_EL1, HV_SYS_REG_DBGBCR4_EL1),
+                     (HV_SYS_REG_DBGBVR5_EL1, HV_SYS_REG_DBGBCR5_EL1)]
+        let offsets = layout.enters + layout.exits
+        guard offsets.count <= slots.count else { throw VPhoneT8110Error("Too many GFX guarded sites") }
+        for (value, control) in slots.prefix(offsets.count) {
+            let saved = try system(control)
+            guard saved & 1 == 0 else { throw VPhoneT8110Error("GFX guard needs an available breakpoint") }
+            points.append(try Point(value: value, control: control, savedValue: system(value), savedControl: saved))
+        }
+        for (offset, point) in zip(offsets, points) {
+            try put(point.value, image.base + UInt64(offset))
+            try put(point.control, 0x1E3)
+        }
+    }
+
+    private func put(_ field: hv_sys_reg_t, _ value: UInt64) throws {
+        try requireHV(hv_vcpu_set_sys_reg(cpu, field, value), "set GFX virtual CPU register")
+    }
+
+    private func read(_ field: hv_reg_t) throws -> UInt64 {
+        var value: UInt64 = 0
+        try requireHV(hv_vcpu_get_reg(cpu, field, &value), "read GFX guarded state")
+        return value
+    }
+
+    /// The guest uses the current EL1 bank while the other bank stays
+    /// private to this vCPU. Leave SP_EL0 and the general registers live.
+    private func switchBank(_ system: (hv_sys_reg_t) throws -> UInt64) throws {
+        let previous = try banked.map(system)
+        for (field, value) in zip(banked, inactive) { try put(field, value) }
+        guard try banked.map(system) == inactive else { throw VPhoneT8110Error("Incomplete GFX bank switch") }
+        inactive = previous
+    }
+
+    func close() throws {
+        for p in points {
+            try put(p.control, p.savedControl)
+            try put(p.value, p.savedValue)
+        }
+    }
+
+    private func validate(_ system: (hv_sys_reg_t) throws -> UInt64) throws {
+        guard try system(HV_SYS_REG_TTBR1_EL1) == root, try system(HV_SYS_REG_TCR_EL1) == control,
+              try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0 else {
+            throw VPhoneT8110Error("GFX guard translation registers changed")
+        }
+        guard tables.withUnsafeBytes({ memcmp(payload + window.offset, $0.baseAddress!, window.count) == 0 }) else {
+            throw VPhoneT8110Error("GFX guard tables changed")
+        }
+        // The RX range also contains the RTKit PTPB/PTPS input fields.
+        // Compare with the same prepared image used by ASCEntry.
+        guard window.preload.withUnsafeBytes({ memcmp(payload, $0.baseAddress!, image.codeBytes) == 0 }) else {
+            throw VPhoneT8110Error("GFX guard preload changed")
+        }
+        if let initialData {
+            report.dataUnchanged = initialData.withUnsafeBytes {
+                memcmp(payload + image.codeBytes, $0.baseAddress!, initialData.count) == 0
+            }
+            guard report.dataUnchanged == true else { throw VPhoneT8110Error("Unexpected GFX setup data write") }
+        }
+    }
+
+    /// Return true only if the intercepted instruction was modeled.
+    func breakpoint(_ pc: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
+        guard pc >= image.base, pc - image.base < image.codeBytes else { return false }
+        let offset = Int(pc - image.base)
+        if report.layout.enters.contains(offset) {
+            try validate(system)
+            let flags = try read(HV_REG_CPSR)
+            if !active, report.returnedTo != nil {
+                report.nextSelector = Int(exactly: try read(HV_REG_X1))
+                stop = "guardedReentry"
+                return false
+            }
+            guard !active, report.call == nil, try read(HV_REG_X1) == 1, flags & 15 == 4 else {
+                throw VPhoneT8110Error("Unexpected initial GFX GENTER")
+            }
+            report.call = offset
+            report.selector = 1
+            if mode == .gfxEnter { stop = "guardedEntry"; return false }
+            initialData = Data(bytes: payload + image.codeBytes, count: image.mapping.writable.count)
+            returnFlags = flags
+            try switchBank(system)
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, flags | 0x3C5), "select GFX guarded stack")
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, entry), "enter virtual GFX GL1")
+            active = true
+            return true
+        }
+        guard report.layout.exits.contains(offset) else { return false }
+        try validate(system)
+        guard active, report.dispatcher == offset + 4, report.secondary != nil,
+              try system(HV_SYS_REG_SP_EL1) == image.base + UInt64(image.codeBytes + VPhoneDeviceRAM.pageSize) else {
+            throw VPhoneT8110Error("Incomplete GFX guarded configuration")
+        }
+        guard mode == .gfxReturn, let call = report.call, let returnFlags else {
+            stop = "guardedExit"
+            return false
+        }
+        try switchBank(system)
+        let next = call + 4
+        try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, returnFlags), "restore GFX caller")
+        try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, image.base + UInt64(next)), "return from virtual GFX GL1")
+        initialData = nil
+        report.returnedTo = next
+        active = false
+        return true
+    }
+
+    func write(_ register: VPhoneARM64SysRegister, value: UInt64,
+               system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
+        guard active, !register.read, register.op0 == 3, register.op1 == 6, register.crn == 15,
+              register.crm == 8, register.gpr == 0, value >= image.base,
+              value - image.base < image.codeBytes, value.isMultiple(of: 4) else { return false }
+        try validate(system)
+        let page = VPhoneDeviceRAM.pageSize
+        let top = image.codeBytes + page
+        let offset = Int(value - image.base)
+        guard try system(HV_SYS_REG_SP_EL1) == image.base + UInt64(top),
+              try read(HV_REG_X1) == UInt64(page) else { throw VPhoneT8110Error("Invalid GFX guarded stack") }
+        report.stack = top
+        switch register.op2 {
+        case 2 where report.secondary == nil && value == vectors + 0x200:
+            report.secondary = offset
+            return mode != .gfxStack
+        case 1 where report.secondary != nil && report.dispatcher == nil && report.layout.exits.contains(offset - 4):
+            report.dispatcher = offset
+            return true
+        default: return false
+        }
+    }
+}

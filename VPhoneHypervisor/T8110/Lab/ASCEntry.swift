@@ -8,6 +8,7 @@ enum VPhoneASCEntry {
     enum Mode: String {
         case first = "entry", setup, permissions, lock, tables, memory
         case gfxVectors = "vectors", gfxTuning = "tuning", gfxNested = "nested"
+        case gfxEnter = "enter", gfxStack = "stack", gfxExit = "exit", gfxReturn = "return"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -61,7 +62,7 @@ enum VPhoneASCEntry {
         case displayStream = "display-stream"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
-                                  .gfxVectors, .gfxTuning, .gfxNested]
+                                  .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit, .gfxReturn]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -88,7 +89,8 @@ enum VPhoneASCEntry {
                                   .displayBit30, .displayBit31, .displayDSI, .displayRequest, .displayPlane, .displayTables,
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
                                   .displayThirdIRQ, .displayCycle, .displayStream]
-        var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
+        var gfxGuard: Bool { self == .gfxEnter || self == .gfxStack || self == .gfxExit || self == .gfxReturn }
+        var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested || gfxGuard }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
         var extendedLock: Bool { self == .lock || self == .tables || gfxMemory }
