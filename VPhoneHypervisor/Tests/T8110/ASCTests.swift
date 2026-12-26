@@ -276,27 +276,32 @@ private func testDCPPower(_ ready: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPServi
     try display.startDisplayEndpoint(32)
     try check(display.messagesForIOP == 0 && display.receivedByIOP.last?.endpoint == 0)
     if let base = buffers.iomfbBase { try testDCPSharedMemory(peer, buffers, base) }
-    try testDCPBootEndpoint(peer, advertised: buffers.iomfbBase != nil)
+    try testDCPAFK(peer, link: .boot, advertised: buffers.iomfbBase != nil)
+    try testDCPAFK(peer, link: .system, advertised: true)
     try check(peer.transfer(.init(offset: 0x4820, first: ap, second: 0)) != nil)
     try peer.advancePower()
     try check(try peer.pendingMessages().count == 1 && peer.power == .online && peer.messagesForIOP == 0)
 }
 
-private func testDCPBootEndpoint(_ online: VPhoneASCFIFOTrace, advertised: Bool) throws {
+private func testDCPAFK(_ online: VPhoneASCFIFOTrace, link: VPhoneDCPAFKLink, advertised: Bool) throws {
     var peer = online
+    let endpoint = link.rawValue
     let read = VPhoneASCFIFOTrace.Pair(offset: 0x4810, first: nil, second: nil)
-    try peer.beginBootDisplay()
+    try peer.beginAFK(link)
     try check(peer.messagesForIOP == 0)
-    try peer.startDisplayEndpoint(35)
-    try peer.beginBootDisplay()
+    try peer.startDisplayEndpoint(endpoint)
+    try peer.beginAFK(link)
     try check(peer.messagesForIOP == (advertised ? 1 : 0))
     if advertised {
-        try check(peer.transfer(read)?.0 == 0x0050_0023_0000_0002 && peer.receivedByIOP.last?.endpoint == 0)
-        try peer.beginBootDisplay()
-        try peer.beginBootDisplay()
+        let start: UInt64 = link == .system ? 0x0050_0020_0000_0002 : 0x0050_0023_0000_0002
+        try check(peer.transfer(read)?.0 == start && peer.receivedByIOP.last?.endpoint == 0)
+        try peer.beginAFK(link == .system ? .boot : .system)
+        try check(peer.messagesForIOP == 0)
+        try peer.beginAFK(link)
+        try peer.beginAFK(link)
         try check(peer.messagesForIOP == 1)
-        try check(peer.transfer(read)?.0 == 0x0080_0000_0000_0000 && peer.receivedByIOP.last?.endpoint == 35)
-        try peer.beginBootDisplay()
+        try check(peer.transfer(read)?.0 == 0x0080_0000_0000_0000 && peer.receivedByIOP.last?.endpoint == endpoint)
+        try peer.beginAFK(link)
         try check(peer.messagesForIOP == 0)
     }
 }

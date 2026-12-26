@@ -238,7 +238,7 @@ enum VPhoneFirmwareEntry {
             if let endpoint = peerMode?.displayEndpoint, peerMode?.startAtWait == false {
                 try fifo?.startDisplayEndpoint(endpoint)
             }
-            if peerMode?.displayEndpoint == 0x23 { try fifo?.beginBootDisplay() }
+            if let link = peerMode?.afkLink { try fifo?.beginAFK(link) }
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }

@@ -178,6 +178,12 @@ struct VPhoneASCMailbox {
     }
 }
 
+/// Reference links. Require an advertisement and a delivered STARTEP
+/// before sending AFK INIT. Service names require a firmware response.
+enum VPhoneDCPAFKLink: UInt8 {
+    case system = 0x20, boot = 0x23
+}
+
 /// IOP MMIO with a passive AP snapshot by default. An explicit test
 /// peer can submit management requests through the other FIFO.
 struct VPhoneASCFIFOTrace {
@@ -265,19 +271,18 @@ struct VPhoneASCFIFOTrace {
 
     mutating func startDisplayEndpoint(_ endpoint: UInt8) throws {
         guard power == .online, messagesForIOP == 0, map.endpoints.contains(endpoint),
-              VPhoneRTKit.Role.display.endpoints.contains(endpoint) || endpoint == 35 else { return }
+              VPhoneRTKit.Role.display.endpoints.contains(endpoint) || VPhoneDCPAFKLink(rawValue: endpoint) != nil else { return }
         let request: UInt64 = 5 << 52 | UInt64(endpoint) << 32 | 2
         guard !sentByAP.contains(.init(endpoint: 0, data: request)) else { return }
         try submit(request)
     }
 
-    /// Probe the boot display service only after delivery of STARTEP
-    /// on the advertised reference endpoint. The iOS link is separate.
-    mutating func beginBootDisplay() throws {
+    mutating func beginAFK(_ link: VPhoneDCPAFKLink) throws {
+        let start: UInt64 = 5 << 52 | UInt64(link.rawValue) << 32 | 2
         guard power == .online, messagesForIOP == 0,
-              receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | 35 << 32 | 2)),
-              !sentByAP.contains(where: { $0.endpoint == 35 }) else { return }
-        try submit(0x80 << 48, endpoint: 35)
+              receivedByIOP.contains(.init(endpoint: 0, data: start)),
+              !sentByAP.contains(where: { $0.endpoint == link.rawValue }) else { return }
+        try submit(0x80 << 48, endpoint: link.rawValue)
     }
 
     /// The opening word is specific to this observation. Do not treat

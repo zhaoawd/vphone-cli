@@ -457,4 +457,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         fi
         print "$probe reached $(dcp_observation stop) at $(dcp_observation pc)"
     done
+    result=$("$lab" dcp-system-wake "$inputs")
+    [[ $(dcp_observation displayWakePC) == 0x2324 && $(dcp_observation stop) == wait ]]
+    [[ $(dcp_observation receivedByIOP.40.endpoint) == 32 && $(dcp_observation pendingForIOP) == 0 ]]
+    (( $(dcp_observation receivedByIOP.39.data) == 0x0050002000000002 ))
+    (( $(dcp_observation receivedByIOP.40.data) == 0x0080000000000000 ))
+    [[ $(dcp_observation toAP) == 0 && $(dcp_observation changedTextPages) == 0 ]]
+    print "dcp-system-wake delivered AFK INIT to endpoint 32 and returned to WFI"
+    result=$("$lab" dcp-iomfb-wake "$inputs")
+    [[ $(dcp_observation displayWakePC) == 0x2324 && $(dcp_observation pendingForIOP) == 0 ]]
+    (( $(dcp_observation receivedByIOP.39.data) == 0x0050003700000002 ))
+    [[ $(dcp_observation toAP.0.endpoint) == 55 && $(dcp_observation changedTextPages) == 0 ]]
+    (( $(dcp_observation toAP.0.data) == 0xd30100 ))
+    print "dcp-iomfb-wake received the endpoint 55 opening word after WFI"
 fi

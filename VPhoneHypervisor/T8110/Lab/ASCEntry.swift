@@ -14,7 +14,7 @@ enum VPhoneASCEntry {
         case servicesEdge = "services-edge", services, buffers, ioreport, power, syslog, logs
         case ep32, ep55, shared, start
         case bootDisplay = "boot-display", bootMailbox = "boot-mailbox", bootIO = "boot-io"
-        case bootWake = "boot-wake"
+        case bootWake = "boot-wake", systemWake = "system-wake", iomfbWake = "iomfb-wake"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -23,7 +23,8 @@ enum VPhoneASCEntry {
                                   .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer, .heap165, .heap166,
                                   .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox, .epmap,
                                   .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs,
-                                  .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO, .bootWake]
+                                  .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO,
+                                  .bootWake, .systemWake, .iomfbWake]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -53,15 +54,21 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
-        var displayEndpoint: UInt8? {
+        var afkLink: VPhoneDCPAFKLink? {
             switch self {
-            case .ep32: 0x20
-            case .bootDisplay, .bootMailbox, .bootIO, .bootWake: 0x23
-            case .ep55, .shared, .start: 0x37
+            case .systemWake: .system
+            case .bootDisplay, .bootMailbox, .bootIO, .bootWake: .boot
             default: nil
             }
         }
-        var startAtWait: Bool { self == .bootWake }
+        var displayEndpoint: UInt8? {
+            switch self {
+            case .ep32: 0x20
+            case .ep55, .shared, .start, .iomfbWake: 0x37
+            default: afkLink?.rawValue
+            }
+        }
+        var startAtWait: Bool { self == .bootWake || self == .systemWake || self == .iomfbWake }
         var displayBank: Bool { self == .bootIO || startAtWait }
         var collectsLogs: Bool { self == .logs || displayEndpoint != nil }
         var serviceLayout: VPhoneDCPServiceMemory.Layout {
