@@ -9,13 +9,13 @@ enum VPhoneASCEntry {
         case first = "entry", setup, permissions, lock, tables, memory
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
-        case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer"
+        case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
-                                  .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer]
+                                  .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer, .heap165, .heap166]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -27,17 +27,17 @@ enum VPhoneASCEntry {
         var mailboxControl: Bool { self == .mailbox || initialAON != nil }
         var inboxLine: VPhoneASCIOP.InboxLine? {
             switch self {
-            case .event165, .edge165: .first
-            case .event166, .edge166: .second
+            case .event165, .edge165, .heap165: .first
+            case .event166, .edge166, .heap166: .second
             default: nil
             }
         }
-        var edge: Bool { self == .edge165 || self == .edge166 }
+        var edge: Bool { self == .edge165 || self == .edge166 || self == .heap165 || self == .heap166 }
         var readDebug: Bool { self == .event || inboxLine != nil }
         var injectIRQ: Bool { self == .irq || readDebug }
         var sendWake: Bool { self == .wake || self == .exchange || self == .heapPeer || injectIRQ }
         var replyEnabled: Bool { self == .reply || sendWake }
-        var useHeap: Bool { self == .heap || self == .heapPeer }
+        var useHeap: Bool { self == .heap || self == .heapPeer || self == .heap165 || self == .heap166 }
         var emptySnapshot: Bool { self == .snapshot || self == .exchange || self == .allocation || useHeap }
         var useDisplayTarget: Bool { self == .panel || emptySnapshot }
         var fifoEnabled: Bool { self == .fifo || replyEnabled || self == .abort || useDisplayTarget }
