@@ -198,3 +198,15 @@ for line in 165 166; do
         print "$probe recorded the receive handler and subsequent mask clear"
     done
 done
+
+result=$("$lab" dcp-abort "$inputs")
+[[ $(dcp_observation stop) == guestDataAbort && $(dcp_observation pc) == 0x1800 ]]
+[[ $(dcp_observation guestFaultPC) == 0x24c010 && $(dcp_observation guestFaultAddress) == 0x0 ]]
+[[ $(dcp_observation dataAbort.priorCalls) == 3 && $(dcp_observation dataAbort.returnPC) == 923652 ]]
+[[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation toAP.0.data) == $hello ]]
+result=$("$lab" dcp-callers "$inputs")
+[[ $(dcp_observation abortPC) == 0x24c010 && $(dcp_observation observedReturn) == 923652 ]]
+[[ $(dcp_observation entries.0.pc) == 923632 && $(dcp_observation entries.0.zeroArgument) == true ]]
+[[ $(dcp_observation entries.0.lastReturn) == 902684 && $(dcp_observation entries.1.lastReturn) == 851524 ]]
+[[ $(dcp_observation entries.2.lastReturn) == 867956 ]]
+print "dcp-abort reproduced the DCPExpert startup fault and caller observations"

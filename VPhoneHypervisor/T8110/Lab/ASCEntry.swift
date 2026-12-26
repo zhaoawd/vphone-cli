@@ -8,12 +8,12 @@ enum VPhoneASCEntry {
     enum Mode: String {
         case first = "entry", setup, permissions, lock, tables, memory
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
-        case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166
+        case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
-                                  .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166]
+                                  .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -35,7 +35,7 @@ enum VPhoneASCEntry {
         var injectIRQ: Bool { self == .irq || readDebug }
         var sendWake: Bool { self == .wake || injectIRQ }
         var replyEnabled: Bool { self == .reply || sendWake }
-        var fifoEnabled: Bool { self == .fifo || replyEnabled }
+        var fifoEnabled: Bool { self == .fifo || replyEnabled || self == .abort }
         var monitorExclusive: Bool { self == .exclusive || fifoEnabled }
         var physicalTimer: Bool { self == .timer || self == .ipi || mailboxControl }
         var ascControl: Bool { self == .control || physicalTimer }
@@ -45,7 +45,8 @@ enum VPhoneASCEntry {
         var translatedStores: Bool { self == .relocated || self == .mapped || useTuning }
     }
 
-    static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil) throws -> VPhoneFirmwareEntry.Observation {
+    static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil,
+                    traceEntry: UInt64? = nil) throws -> VPhoneFirmwareEntry.Observation {
         let base: UInt64 = mode.linkedBase ? image.base : 0x8_0000_0000
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
@@ -93,7 +94,7 @@ enum VPhoneASCEntry {
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
-                                               io: io, display: display) {
+                                               io: io, display: display, traceEntry: traceEntry) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {

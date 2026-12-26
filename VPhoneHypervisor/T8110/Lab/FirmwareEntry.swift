@@ -49,6 +49,8 @@ enum VPhoneFirmwareEntry {
         let pendingPair: VPhoneASCFIFOTrace.Pair?
         let fifoMask: UInt32?
         let firstSend: MailboxSend?
+        let dataAbort: VPhoneDCPVectorObserver.Report?
+        let diagnostics: [VPhoneDCPVectorObserver.Diagnostic]?
         let toAP: [VPhoneASCMailbox.Message]?
         let receivedByAP, sentByAP: [VPhoneASCMailbox.Message]?
         let pendingForIOP: Int?
@@ -81,12 +83,14 @@ enum VPhoneFirmwareEntry {
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
                         virtual: UInt64?, codeEnd: UInt64, io initial: VPhoneASCIOP? = nil,
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
+                        traceEntry: UInt64? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
         var display = initialDisplay
         var fifo: VPhoneASCFIFOTrace?
         var pendingPair: VPhoneASCFIFOTrace.Pair?
         var firstSend: MailboxSend?
+        var vectorObserver: VPhoneDCPVectorObserver?
         var reply = false
         var injectIRQ = false
         var edge = false
@@ -168,6 +172,10 @@ enum VPhoneFirmwareEntry {
                 guard case let .asc(mode, image, _) = target, mode.translatedStores,
                       pc >= image.base, pc - image.base < codeEnd - physical else { break }
             } else if pc < physical || pc >= codeEnd { break }
+            if let vectorObserver, translated, try vectorObserver.handle(pc: pc, esr: fault.syndrome) {
+                if vectorObserver.report != nil { break }
+                continue
+            }
             if let monitor, translated,
                try monitor.handle(esr: fault.syndrome, pc: pc, ipa: fault.physical_address) { continue }
             if translated, fifo != nil, let io, case let .asc(_, image, _) = target,
@@ -196,6 +204,10 @@ enum VPhoneFirmwareEntry {
                     firstSend = try MailboxSend(pc: hex(pc), syndrome: hex(fault.syndrome),
                                                 guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)),
                                                 guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)))
+                    if case .asc(.abort, _, _) = target, monitor != nil {
+                        vectorObserver = try VPhoneDCPVectorObserver(cpu: cpu, vectors: system(HV_SYS_REG_VBAR_EL1),
+                                                                     text: image.codeBytes, traceEntry: traceEntry)
+                    }
                 }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit IOP pair")
                 continue
@@ -350,6 +362,7 @@ enum VPhoneFirmwareEntry {
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit firmware register access")
             if register.isPhysicalCounter { try monitor?.afterCounter(pc + 4) }
         }
+        try vectorObserver?.close()
         try monitor?.close()
         let exit = pointer.pointee
         let kind: String
@@ -361,6 +374,7 @@ enum VPhoneFirmwareEntry {
             let esr = exit.exception.syndrome
             syndrome = hex(esr)
             switch esr >> 26 & 63 {
+            case 0x30 where vectorObserver?.report != nil: kind = "guestDataAbort"
             case 1: kind = "wait"
             case 0x18:
                 kind = counterLimit ? "counterLimit" : (esr & 1 != 0 ? "systemRead" : "systemWrite")
@@ -385,6 +399,10 @@ enum VPhoneFirmwareEntry {
         let root = try system(HV_SYS_REG_TTBR1_EL1)
         let vectors = try system(HV_SYS_REG_VBAR_EL1)
         let mmu = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
+        var diagnostics: [VPhoneDCPVectorObserver.Diagnostic]?
+        if case let .asc(.abort, image, payload) = target, traceEntry == nil, vectorObserver?.report != nil {
+            diagnostics = VPhoneDCPVectorObserver.diagnostics(image, payload: payload)
+        }
         var gfxTranslation: GFXTranslation?
         if case let .asc(.memory, _, payload) = target, mmu, let window = changes.tables,
            let virtual, pc >= virtual, vectors >= virtual, offset != nil {
@@ -408,7 +426,8 @@ enum VPhoneFirmwareEntry {
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush, io: io?.log,
                                pendingIO: pendingIO, displayIO: display?.log,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
-                               firstSend: firstSend, toAP: fifo?.pendingMessages(),
+                               firstSend: firstSend, dataAbort: vectorObserver?.report, diagnostics: diagnostics,
+                               toAP: fifo?.pendingMessages(),
                                receivedByAP: fifo?.receivedByAP, sentByAP: fifo?.sentByAP, pendingForIOP: fifo?.messagesForIOP,
                                mailboxIRQ: injectIRQ ? levels : nil,
                                observedMDSCR: observedMDSCR.map(hex),
