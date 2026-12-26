@@ -149,6 +149,20 @@ func testMetalReplay() throws {
     try check(zip(frame.bytes, reference).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
     let second = try renderer.render(input)
     try check(frame.bytes == second.bytes)
+    try check(frame.textureUploads == 1 && frame.textureHits == 1)
+    try check(second.textureUploads == 0 && second.textureHits == 2)
+    var replacement = data
+    replacement[0] = 37
+    let updated = try VPhoneRenderInput(target: target, layers: [background, foreground],
+                                        pixels: [replacement, replacement])
+    let changedSource = try renderer.render(updated)
+    try check(changedSource.textureUploads == 1 && changedSource.textureHits == 1)
+    try check(changedSource.bytes != frame.bytes)
+    try check(zip(changedSource.bytes, updated.reference()).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
+    renderer.resetTextures()
+    let reset = try renderer.render(updated)
+    try check(reset.textureUploads == 1 && reset.textureHits == 1 && reset.bytes == changedSource.bytes)
+    try testAGXTextureCache(renderer)
     var display = target
     display.address = 0x80000
     _ = try renderer.export(frame, scanout: display, address: display.address, bytes: frame.bytes)

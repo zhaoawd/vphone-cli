@@ -22,6 +22,8 @@ for mode in frames frames-metal; do
     if [[ $mode == frames-metal ]]; then
         (( $(sequence_field surfaceChecks) == frames ))
         (( $(sequence_field pipelineHits) == frames - 1 ))
+        (( $(sequence_field textureUploads) == 4 ))
+        (( $(sequence_field textureHits) == 5 * frames - 4 ))
         (( $(sequence_field comparisons) >= 7 ))
         (( $(sequence_field maxReferenceError) <= 1 ))
     fi

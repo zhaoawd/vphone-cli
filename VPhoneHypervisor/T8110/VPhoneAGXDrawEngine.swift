@@ -40,9 +40,10 @@ final class VPhoneAGXDrawEngine {
         return (entry.pipeline, hit)
     }
 
-    func encode(_ mesh: VPhoneAGXMesh, to texture: MTLTexture, command: MTLCommandBuffer) throws -> Bool {
+    func encode(_ mesh: VPhoneAGXMesh, to texture: MTLTexture, command: MTLCommandBuffer,
+                textures: inout VPhoneAGXTextureCache) throws -> Bool {
         let (pipeline, hit) = try lookup(mesh.program)
-        try encode(mesh, pipeline: pipeline, to: texture, command: command)
+        try encode(mesh, pipeline: pipeline, to: texture, command: command, textures: &textures)
         return hit
     }
 
@@ -110,11 +111,12 @@ final class VPhoneAGXDrawEngine {
     """
 
     private func encode(_ mesh: VPhoneAGXMesh, pipeline: MTLRenderPipelineState,
-                        to texture: MTLTexture, command: MTLCommandBuffer) throws {
+                        to texture: MTLTexture, command: MTLCommandBuffer, textures: inout VPhoneAGXTextureCache) throws {
         let input: MTLTexture?
         switch mesh.input {
         case .none, .colors: input = nil
-        case let .read(image), let .sample(_, image, _): input = try self.texture(image, command: command)
+        case let .read(image), let .sample(_, image, _):
+            input = try textures.resolve(image) { try self.texture(image, command: command) }
         }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
@@ -149,7 +151,8 @@ final class VPhoneAGXDrawEngine {
         let target = mesh.target
         let texture = try VPhoneAGXRenderer.texture(target, on: device, usage: .renderTarget)
         guard let command = queue.makeCommandBuffer() else { throw VPhoneT8110Error("No geometry command buffer") }
-        try encode(mesh, pipeline: pipeline, to: texture, command: command)
+        var textures = VPhoneAGXTextureCache(budget: 0)
+        try encode(mesh, pipeline: pipeline, to: texture, command: command, textures: &textures)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {

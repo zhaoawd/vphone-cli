@@ -23,6 +23,7 @@ extension T8110Lab {
         let origin = "synthetic"
         let device: String
         let frames, frameChanges, comparisons, maxReferenceError, pipelineHits, surfaceChecks: Int
+        let textureHits, textureUploads: Int
         let warmFrameMilliseconds, gpuMilliseconds: Times?
         let elapsedSeconds: Double
         let guest: VPhoneD16Diagnostic.Result
@@ -36,6 +37,7 @@ extension T8110Lab {
         let renderer = try metal ? VPhoneAGXRenderer() : nil
         let engine = renderer.map { VPhoneAGXComputeEngine(renderer: $0) }
         var presented = 0, comparisons = 0, error = 0, hits = 0, surfaces = 0
+        var textureHits = 0, uploads = 0
         var previous: Data?
         var rows = [Data]()
         var pending: (bytes: Data, frame: VPhoneAGXRenderer.Frame?)?
@@ -57,6 +59,8 @@ extension T8110Lab {
                         throw VPhoneT8110Error("Inconsistent pipeline reuse")
                     }
                     hits += result.pipelineHits
+                    textureHits += result.textureHits
+                    uploads += result.textureUploads
                     gpu.append(result.gpuSeconds * 1000)
                     bytes = result.bytes
                     if presented < 2 || presented.isMultiple(of: 64) || presented + 1 == loop.count {
@@ -115,6 +119,7 @@ extension T8110Lab {
         guard presented == loop.count, pending == nil else { throw VPhoneT8110Error("Missing frame") }
         return SequenceReport(device: renderer?.device.name ?? "CPU", frames: presented, frameChanges: presented - 1,
                               comparisons: comparisons, maxReferenceError: error, pipelineHits: hits, surfaceChecks: surfaces,
+                              textureHits: textureHits, textureUploads: uploads,
                               warmFrameMilliseconds: Times(warm), gpuMilliseconds: Times(gpu),
                               elapsedSeconds: Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, guest: result)
     }

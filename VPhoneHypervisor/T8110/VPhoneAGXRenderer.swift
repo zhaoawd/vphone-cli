@@ -12,6 +12,7 @@ final class VPhoneAGXRenderer {
         let draws: Int
         let computePasses: Int
         let privateDraws, pipelineHits: Int
+        let textureHits, textureUploads: Int
         let gpuSeconds: Double
     }
 
@@ -21,6 +22,9 @@ final class VPhoneAGXRenderer {
     private let pipeline: MTLRenderPipelineState
     private let swap: MTLComputePipelineState
     private lazy var geometry = VPhoneAGXDrawEngine(self)
+    private var textures = VPhoneAGXTextureCache()
+
+    func resetTextures() { textures = VPhoneAGXTextureCache() }
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
@@ -86,18 +90,19 @@ final class VPhoneAGXRenderer {
         command.label = "AGX normalized frame"
         let target = try Self.texture(layout, on: device, usage: [.renderTarget, .shaderRead])
         var sources: [MTLTexture] = []
+        var pending = textures
         var passes = 0, draws = 0, hits = 0, privateDraws = 0
         for (i, layer) in input.layers.enumerated() {
             let source: MTLTexture
             switch input.sources[i] {
             case let .mesh(mesh):
                 let texture = try Self.texture(mesh.target, on: device, usage: [.renderTarget, .shaderRead], storage: .private)
-                if try geometry.encode(mesh, to: texture, command: command) { hits += 1 }
+                if try geometry.encode(mesh, to: texture, command: command, textures: &pending) { hits += 1 }
                 privateDraws += 1
                 sources.append(texture)
                 continue
             case let .image(image):
-                source = try Self.upload(image, on: device)
+                source = try pending.resolve(image) { try Self.upload(image, on: device) }
             }
             switch layer.operation {
             case .copy: sources.append(source)
@@ -144,8 +149,11 @@ final class VPhoneAGXRenderer {
         var bytes = try Data(count: layout.byteCount())
         let region = MTLRegionMake2D(0, 0, layout.width, layout.height)
         bytes.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: layout.stride, from: region, mipmapLevel: 0) }
-        return Frame(bytes: bytes, target: target, layout: layout, draws: draws, computePasses: passes, privateDraws: privateDraws,
-                     pipelineHits: hits, gpuSeconds: command.gpuEndTime - command.gpuStartTime)
+        let textureHits = pending.hits - textures.hits, uploads = pending.uploads - textures.uploads
+        textures = pending
+        return Frame(bytes: bytes, target: target, layout: layout, draws: draws, computePasses: passes,
+                     privateDraws: privateDraws, pipelineHits: hits, textureHits: textureHits, textureUploads: uploads,
+                     gpuSeconds: command.gpuEndTime - command.gpuStartTime)
     }
 
     private static let source = """
