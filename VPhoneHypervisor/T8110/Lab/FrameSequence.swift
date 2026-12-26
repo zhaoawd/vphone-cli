@@ -23,6 +23,7 @@ extension T8110Lab {
         let origin = "synthetic"
         let device: String
         let frames, frameChanges, comparisons, maxReferenceError, pipelineHits, surfaceChecks: Int
+        let bufferVisits: [Int]
         let distinctSurfaces: Int
         let textureHits, textureUploads: Int
         let privateDraws, privateAllocations, privateReuses: Int
@@ -46,7 +47,8 @@ extension T8110Lab {
         var textureHits = 0, uploads = 0
         var privateDraws = 0, privateAllocations = 0, privateReuses = 0
         var previous: Data?
-        var finalFrame: (pages: [Range<UInt64>], bytes: Data)?
+        var finalFrames = [BootImage]()
+        var visits = [Int](repeating: 0, count: memory.buffers.count)
         var rows = [Data]()
         var pending: (bytes: Data, frame: VPhoneAGXRenderer.Frame?)?
         var audited = false
@@ -56,7 +58,8 @@ extension T8110Lab {
         func render() throws {
             try autoreleasepool {
                 guard pending == nil else { throw VPhoneT8110Error("Overlapping frame") }
-                let submission = try memory.prepare()
+                let buffer = presented % memory.buffers.count
+                let submission = try memory.prepare(buffer: buffer)
                 let bytes: Data
                 var completed: VPhoneAGXRenderer.Frame?
                 audited = false
@@ -84,23 +87,27 @@ extension T8110Lab {
                     }
                 } else { bytes = submission.input.reference() }
                 try memory.commit(submission, bytes: bytes)
-                if boot != nil, presented + 1 == loop.count { finalFrame = (submission.destination.ranges, bytes) }
+                if boot != nil, loop.count - presented <= memory.buffers.count {
+                    finalFrames.append(BootImage(buffer: buffer, pages: submission.destination.ranges, pixels: bytes))
+                }
                 pending = (bytes, completed)
             }
         }
         func display(_ shape: VPhoneFrameSurface, _ bytes: Data) throws {
             try autoreleasepool {
+                let buffer = presented % memory.buffers.count
+                let io = memory.buffers[buffer].displayAddress
+                guard shape.address == io else { throw VPhoneT8110Error("Guest submitted the wrong framebuffer") }
                 if let renderer, let frame = pending?.frame {
                     let renderedID = frame.surfaceID
-                    let surface = try renderer.export(frame, scanout: shape, address: memory.trace.displayAddress,
-                                                      bytes: bytes)
+                    let surface = try renderer.export(frame, scanout: shape, address: io, bytes: bytes)
                     guard renderedID == IOSurfaceGetID(surface), try read(surface, layout) == bytes else {
                         throw VPhoneT8110Error("Mismatch at IOSurface export \(presented + 1)")
                     }
                     surfaceIDs.insert(IOSurfaceGetID(surface))
                     surfaces += 1
                 } else {
-                    guard renderer == nil, shape.address == memory.trace.displayAddress, shape.isBGRA,
+                    guard renderer == nil, shape.isBGRA,
                           shape.width == layout.width, shape.height == layout.height, shape.stride == layout.stride,
                           pending?.bytes == bytes else {
                         throw VPhoneT8110Error("Inconsistent scanout at frame \(presented + 1)")
@@ -115,6 +122,7 @@ extension T8110Lab {
                 }
                 if presented < 64 { rows.append(row) }
                 previous = row
+                visits[buffer] += 1
                 pending = nil
                 let now = DispatchTime.now().uptimeNanoseconds
                 if presented != 0, !audited { warm.append(Double(now - last) / 1e6) }
@@ -133,21 +141,23 @@ extension T8110Lab {
         let result = try VPhoneD16Diagnostic.run(memory.bus.board, frame: memory, display: dcp, compute: compute)
         guard presented == loop.count, pending == nil else { throw VPhoneT8110Error("Missing frame") }
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-        // Only the last image is presented to the isolated firmware. Its
-        // DART mappings are installed after the model has finished all IPC.
+        // Keep the last image from each buffer in submission order.
+        // Install DART mappings only after the model has finished all IPC.
         var displayReport: BootDisplay?
         if let boot {
-            guard let finalFrame, try memory.scanout(expected: finalFrame.pages) == finalFrame.bytes else {
-                throw VPhoneT8110Error("Changed final display frame")
+            for frame in finalFrames {
+                guard try memory.scanout(expected: frame.pages, buffer: frame.buffer) == frame.pixels else {
+                    throw VPhoneT8110Error("Changed final display frame")
+                }
             }
-            displayReport = try verifyBootDisplay(boot, memory, finalFrame.pages, finalFrame.bytes)
+            displayReport = try verifyBootDisplay(boot, memory, finalFrames)
             guard displayReport?.afk.timing == loop.timing else {
                 throw VPhoneT8110Error("DCP timing changed between setup and final submission")
             }
         }
         return SequenceReport(device: renderer?.device.name ?? "CPU", frames: presented, frameChanges: presented - 1,
                               comparisons: comparisons, maxReferenceError: error, pipelineHits: hits, surfaceChecks: surfaces,
-                              distinctSurfaces: surfaceIDs.count,
+                              bufferVisits: visits, distinctSurfaces: surfaceIDs.count,
                               textureHits: textureHits, textureUploads: uploads,
                               privateDraws: privateDraws, privateAllocations: privateAllocations, privateReuses: privateReuses,
                               warmFrameMilliseconds: Times(warm), gpuMilliseconds: Times(gpu),

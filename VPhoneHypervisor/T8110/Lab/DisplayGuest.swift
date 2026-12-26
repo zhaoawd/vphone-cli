@@ -45,6 +45,10 @@ final class VPhoneDCPGuest {
         for (address, value) in setup.registers { args += [address, value] }
         args += [device.base, setup.shared, (setup.iova << 16) | 0x40,
                  bus.board.aic.base + VPhoneAIC2.maskClear + (irq / 32) * 4, 1 << (irq % 32), 0x10000 | irq]
+        if loop != nil {
+            args += [memory.buffers[0].displayAddress, memory.buffers[memory.buffers.count - 1].displayAddress,
+                     setup.shared + 0x3FC0 + 12 + UInt64(VPhoneDCPSwap.iovas)]
+        }
         for (index, value) in args.enumerated() {
             try memory.ram.storeWord(value, at: setup.descriptor + UInt64(index * 8))
         }

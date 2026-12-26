@@ -339,8 +339,11 @@ enum VPhoneASCEntry {
 
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil,
                     traceEntry: UInt64? = nil, directory: URL? = nil,
-                    bootFrame: VPhoneDCPBootFrame? = nil) throws -> VPhoneFirmwareEntry.Observation {
-        guard bootFrame == nil || mode == .swapStatus else { throw VPhoneT8110Error("Unexpected DCP boot frame") }
+                    bootFrames: [VPhoneDCPBootFrame] = []) throws -> VPhoneFirmwareEntry.Observation {
+        guard bootFrames.isEmpty || (mode == .swapStatus && bootFrames.count == 1) ||
+              (mode == .secondNew && bootFrames.count == 2 && bootFrames[0].ram === bootFrames[1].ram) else {
+            throw VPhoneT8110Error("Unexpected DCP boot frames")
+        }
         let base = mode.linkedBase ? image.base : VPhoneASCPreload.isolatedBase
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
@@ -436,21 +439,23 @@ enum VPhoneASCEntry {
         } : nil
         let page = VPhoneDeviceRAM.pageSize
         var framebuffers = [VPhoneDeviceRAM]()
-        var mappedPages = 0
+        var mappedPages = [UInt64]()
+        var supplied = 0
         defer {
             for framebuffer in framebuffers { hv_vm_unmap(framebuffer.base, framebuffer.size) }
-            if let bootFrame {
-                for index in 0 ..< mappedPages {
-                    hv_vm_unmap(bootFrame.layer.surface.address + UInt64(index * page), page)
-                }
-            }
+            for ipa in mappedPages { hv_vm_unmap(ipa, page) }
         }
         func prepareLayer(_ afk: VPhoneDCPAFK) throws -> VPhoneDCPBootLayer {
-            guard mode.postsLayer, mappedPages == 0, let board, let service, service.afkBase != nil,
+            guard mode.postsLayer, let board, let service, service.afkBase != nil,
                   afk.canPost(.swapLayer), let timing = afk.timing else {
                 throw VPhoneT8110Error("Missing active DCP swap or layer storage")
             }
-            if let bootFrame {
+            if !bootFrames.isEmpty {
+                guard bootFrames.indices.contains(supplied), supplied == (afk.previousSwap == nil ? 0 : 1),
+                      supplied == 0 || afk.previousSwap?.layer == bootFrames[0].layer else {
+                    throw VPhoneT8110Error("Unexpected rendered boot layer order")
+                }
+                let bootFrame = bootFrames[supplied]
                 let layer = bootFrame.layer
                 let address = layer.surface.address
                 guard address >= base + UInt64(size), layer.surface.width == timing.width,
@@ -461,14 +466,15 @@ enum VPhoneASCEntry {
                 // Alias the actual render pages in DCP IOVA order. Keep
                 // partial mappings accounted for on every error path.
                 try bootFrame.ram.withReadOnlyMapping { bytes in
-                    for range in bootFrame.pages {
+                    for (index, range) in bootFrame.pages.enumerated() {
                         let offset = Int(range.lowerBound - bootFrame.ram.base)
                         let pointer = UnsafeMutableRawPointer(mutating: bytes + offset)
-                        try requireHV(hv_vm_map(pointer, address + UInt64(mappedPages * page), page,
-                                               UInt64(HV_MEMORY_READ)), "map rendered DCP boot page")
-                        mappedPages += 1
+                        let ipa = address + UInt64(index * page)
+                        try requireHV(hv_vm_map(pointer, ipa, page, UInt64(HV_MEMORY_READ)), "map rendered DCP boot page")
+                        mappedPages.append(ipa)
                     }
                 }
+                supplied += 1
                 return layer
             }
             var address = base + UInt64(size)

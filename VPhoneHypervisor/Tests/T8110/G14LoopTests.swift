@@ -18,6 +18,11 @@ func testG14Loop(_ board: VPhoneD16Board) throws {
     try check(!paired.writablePages.contains(base))
     try check(paired.writablePages.contains(base + 0x4000) && paired.descriptor.u64(104) == base + 0x4800)
     try check(paired.descriptor.suffix(64 * 36) == stream.descriptor.suffix(64 * 36))
+    let dual = try VPhoneG14Loop(board: board, compute: scaleCode, draw: program, count: 3,
+                                 background: fill, doubleBuffered: true)
+    try check(dual.memory.buffers.map(\.displayAddress) == [0x1_0000, 0x101_0000])
+    try check(dual.writablePages == paired.writablePages && dual.memory.buffers.count == 2)
+    try check(dual.descriptor.dropFirst(8) == paired.descriptor.dropFirst(8))
     let memory = stream.memory
     let trace = memory.trace
     let work = try memory.inspectGraphics(reservingComputeSlot: true)

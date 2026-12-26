@@ -11,29 +11,46 @@ extension T8110Lab {
         let progress: VPhoneDCPAFK.Progress
         let plane: VPhoneDCPPlane
         let checkedBytes: Int
+        let submittedBuffers: [Int]
+        let programmedBuffer: Int
+        let submittedBytes: [Int]
+    }
+
+    struct BootImage {
+        let buffer: Int
+        let pages: [Range<UInt64>]
+        let pixels: Data
     }
 
     // The diagnostic guest has released its VM by this point. Reuse the
     // same RAM in a separate DCP VM and validate it once more after WFI.
-    static func verifyBootDisplay(_ directory: URL?, _ memory: VPhoneFrameMemory,
-                                  _ pages: [Range<UInt64>], _ pixels: Data) throws -> BootDisplay? {
-        guard let directory else { return nil }
-        guard memory.completion != nil, memory.graphicsCompletion?.count == 2 else {
+    static func verifyBootDisplay(_ directory: URL, _ memory: VPhoneFrameMemory, _ images: [BootImage]) throws -> BootDisplay {
+        guard memory.completion != nil, memory.graphicsCompletion?.count == 2,
+              images.count == memory.buffers.count else {
             throw VPhoneT8110Error("Expected completed compute, TA and 3D work")
         }
-        let frame = try VPhoneDCPBootFrame(memory, rendered: pages)
-        let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: .swapStatus,
-                                                 board: memory.bus.board, directory: directory, bootFrame: frame)
+        let frames = try VPhoneDCPBootFrame.bind(memory, buffers: images.map { ($0.buffer, $0.pages) })
+        let pair = frames.count == 2
+        let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: pair ? .secondNew : .swapStatus,
+                                                 board: memory.bus.board, directory: directory, bootFrames: frames)
         guard observation.stop == "wait", observation.changedTextPages == 0, observation.logPaddingChanged == false,
               observation.toAP?.isEmpty == true, observation.pendingForIOP == 0,
-              let afk = observation.afk, afk.phase == .endReply, afk.endResult == 0, afk.layer == frame.layer,
+              let afk = observation.afk, afk.phase == .endReply, afk.endResult == 0, afk.layerResult == 0,
+              afk.layer == frames.last?.layer, afk.previousSwap?.layer == (pair ? frames[0].layer : nil),
               let progress = observation.afkProgress, progress.tx.reader == progress.tx.writer,
-              progress.rx.reader == progress.rx.writer, let plane = observation.pipe?.plane else {
+              progress.rx.reader == progress.rx.writer, let plane = observation.pipe?.plane,
+              let selected = frames.firstIndex(where: { $0.layer.surface.address == plane.firstAddress }) else {
             throw VPhoneT8110Error("Incomplete DCP frame submission at \(observation.pc) (\(observation.stop))")
         }
-        let data = try frame.read(plane)
-        guard data == pixels else { throw VPhoneT8110Error("DCP boot layer differs from rendered bytes") }
-        return BootDisplay(afk: afk, progress: progress, plane: plane, checkedBytes: data.count)
+        // Validate both mappings. Only the selected one is backed by an
+        // observed display-plane address, even after a successful reply.
+        for i in frames.indices {
+            let data = try i == selected ? frames[i].read(plane) : frames[i].readSubmitted()
+            guard data == images[i].pixels else { throw VPhoneT8110Error("DCP boot layer differs from rendered bytes") }
+        }
+        return BootDisplay(afk: afk, progress: progress, plane: plane, checkedBytes: images[selected].pixels.count,
+                           submittedBuffers: images.map(\.buffer), programmedBuffer: images[selected].buffer,
+                           submittedBytes: images.map { $0.pixels.count })
     }
 
     struct ReferenceReport: Encodable {
@@ -55,7 +72,9 @@ extension T8110Lab {
         let work = try memory.prepare()
         let layout = work.input.target
         let frame = try memory.publish(work, bytes: work.input.reference())
-        let bootDisplay = try verifyBootDisplay(boot, memory, work.destination.ranges, frame)
+        let bootDisplay = try boot.map {
+            try verifyBootDisplay($0, memory, [BootImage(buffer: 0, pages: work.destination.ranges, pixels: frame)])
+        }
         try savePNG(frame, layout, to: png)
         return ReferenceReport(origin: trace.origin, width: layout.width, height: layout.height,
                                stride: layout.stride, pages: work.destination.ranges.count, scalarCompute: compute,
@@ -119,7 +138,9 @@ extension T8110Lab {
         }
         guard let result, let output else { throw VPhoneT8110Error("No display output") }
         let frame = result.frame
-        let bootDisplay = try verifyBootDisplay(boot, memory, result.pages, frame.bytes)
+        let bootDisplay = try boot.map {
+            try verifyBootDisplay($0, memory, [BootImage(buffer: 0, pages: result.pages, pixels: frame.bytes)])
+        }
         try savePNG(output.data, layout, to: png)
         return ReplayReport(guest: guest, origin: trace.origin, device: renderer.device.name, width: layout.width,
                             height: layout.height, stride: output.stride, pages: result.pages.count,

@@ -13,7 +13,8 @@ struct VPhoneG14Loop {
     private let first: VPhoneG14Graphics.Work
 
     init(board: VPhoneD16Board, compute: Data, draw: VPhoneAGXRenderProgram, count: Int,
-         background: VPhoneAGXRenderProgram? = nil, timing: VPhoneDCPAFK.Timing? = nil) throws {
+         background: VPhoneAGXRenderProgram? = nil, timing: VPhoneDCPAFK.Timing? = nil,
+         doubleBuffered: Bool = false) throws {
         guard (2 ... 1024).contains(count), draw.operation == .sample,
               let graphics = board.devices["gfx-asc"], graphics.interrupts.count >= 4 else {
             throw VPhoneT8110Error("Expected a textured pipeline and 2...1024 frames")
@@ -29,7 +30,7 @@ struct VPhoneG14Loop {
             .withGeometry(background ?? draw, textureLayout: .gpu, shape: background == nil ? .triangles : .rebind,
                           overlay: background == nil ? nil : draw)
             .withGraphicsQueues(cyclic: true)
-        let frame = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: true)
+        let frame = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: true, doubleBuffered: doubleBuffered)
         memory = frame
         let work = try frame.inspectGraphics(reservingComputeSlot: true)
         first = work

@@ -76,4 +76,16 @@ LrepeatDcp:
     ldp x24, x21, [x10, #16]
     ldp x22, x23, [x10, #32]
     add x14, x14, #8, lsl #12
+    // The next A407 uses the slot selected by the number of completed
+    // swaps. The packed IOVA is aligned to four bytes with the MMU off.
+    ldp x8, x9, [x10, #48]
+    cmp x8, x9
+    b.eq LswapStart
+    tst w25, #1
+    csel x8, x8, x9, eq
+    ldr x17, [x10, #64]
+    str w8, [x17]
+    lsr x9, x8, #32
+    str w9, [x17, #4]
+    dmb sy
     b LswapStart

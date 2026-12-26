@@ -74,13 +74,15 @@ for fragment in fill tex fill-tex tex-fill; do
     print "DCP accepted $fragment layers over the scalar and Metal render pages and preserved the output"
 done
 
-# Timed canvas for the cyclic model. Only the final pixels enter a
-# separate firmware VM, which starts its swap counter at one.
+# Only the last frame from each buffer enters the separate firmware VM.
 function boot_sequence_field() { plutil -extract "$1" raw -o - "$report"; }
-for mode frames in dcp-frames 6 dcp-frames-metal 260; do
+for mode frames buffers in dcp-frames 6 1 dcp-frames-metal 260 1 \
+                           dcp-frames 3 2 dcp-frames 6 2 dcp-frames-metal 259 2 dcp-frames-metal 260 2; do
     report="$out/$mode.json"
+    options_for_loop=()
+    if (( buffers == 2 )); then options_for_loop=(--double-buffer); fi
     "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
-        "$shaders/draw_fill.gpulib" > "$report"
+        "$shaders/draw_fill.gpulib" "${options_for_loop[@]}" > "$report"
     (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
     (( $(boot_sequence_field guest.irqCount) == 2 + 2 * frames ))
     (( $(boot_sequence_field guest.displaySwap.id) == frames && $(boot_sequence_field guest.displaySwap.messages) == 2 + 3 * frames ))
@@ -90,12 +92,27 @@ for mode frames in dcp-frames 6 dcp-frames-metal 260; do
         (( $(boot_sequence_field "$component.width") == 1080 && $(boot_sequence_field "$component.height") == 2340 ))
     done
     (( $(boot_sequence_field guest.displaySwap.bytes) == 10183680 && $(boot_sequence_field bootDisplay.checkedBytes) == 10183680 ))
-    (( $(boot_sequence_field bootDisplay.afk.swapID) == 1 && $(boot_sequence_field bootDisplay.afk.endResult) == 0 ))
-    (( $(boot_sequence_field bootDisplay.plane.firstAddress) == 0x900010000 ))
+    (( $(boot_sequence_field bootDisplay.afk.swapID) == buffers && $(boot_sequence_field bootDisplay.afk.endResult) == 0 ))
+    (( $(boot_sequence_field bufferVisits) == buffers && $(boot_sequence_field bootDisplay.submittedBytes) == buffers ))
+    first=$((frames % buffers))
+    address=$((0x900010000 + first * 0x1000000))
+    (( $(boot_sequence_field bootDisplay.programmedBuffer) == first && $(boot_sequence_field bootDisplay.plane.writes) == 35 ))
+    (( $(boot_sequence_field bootDisplay.plane.firstAddress) == address && $(boot_sequence_field bootDisplay.plane.secondAddress) == address ))
+    for ((i = 0; i < buffers; i++)); do
+        (( $(boot_sequence_field bufferVisits.$i) == (frames + buffers - i - 1) / buffers ))
+        (( $(boot_sequence_field bootDisplay.submittedBuffers.$i) == (first + i) % buffers ))
+        (( $(boot_sequence_field bootDisplay.submittedBytes.$i) == 10183680 ))
+    done
+    if (( buffers == 2 )); then
+        (( $(boot_sequence_field bootDisplay.afk.previousSwap.id) == 1 ))
+        (( $(boot_sequence_field bootDisplay.afk.previousSwap.layer.surface.address) == address ))
+        (( $(boot_sequence_field bootDisplay.afk.layer.surface.address) == 0x900010000 + (1 - first) * 0x1000000 ))
+        (( $(boot_sequence_field bootDisplay.progress.tx.reader) == 1792 && $(boot_sequence_field bootDisplay.progress.rx.reader) == 1216 ))
+    fi
     if [[ $mode == dcp-frames-metal ]]; then
         (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field privateDraws) == 2 * frames ))
         (( $(boot_sequence_field pipelineHits) == 2 * (frames - 1) ))
         (( $(boot_sequence_field comparisons) == 7 && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
-    print "$mode completed $frames modeled swaps at the firmware timing and verified the final image through DCP"
+    print "$mode completed $frames modeled swaps and checked $buffers DCP submissions with plane on buffer $first"
 done
