@@ -117,7 +117,8 @@ final class VPhoneFrameMemory {
             throw VPhoneT8110Error("No G14 graphics queues")
         }
         let work = try graphics.decode(submission, context: trace.context, layers: trace.layers,
-                                       memory: firmwareMemory(), reservingComputeSlot: reservingComputeSlot)
+                                       memory: firmwareMemory(), commands: VPhoneAGXCommandMemory(gpu),
+                                       reservingComputeSlot: reservingComputeSlot)
         try Self.validateLayers([work.commands], trace)
         return work
     }
@@ -174,7 +175,7 @@ final class VPhoneFrameMemory {
         var publication: VPhoneG14Publication?
         if let graphics = trace.graphics, let submission = trace.submission {
             let (stream, pending) = try VPhoneG14Publication.graphics(graphics, submission, context: trace.context,
-                                                                     layers: trace.layers, firmware: firmware,
+                                                                     layers: trace.layers, firmware: firmware, commands: commands,
                                                                      bus: bus, guestSubmitted: guestSubmitted)
             streams = [stream]
             try Self.validateLayers(streams, trace)
@@ -184,7 +185,7 @@ final class VPhoneFrameMemory {
         for stream in streams {
             let source = trace.layers[stream.layer].source
             let mesh = try stream.decode(target: source, resource: commands.resource, read: commands.read)
-            work -= source.width * source.height * (mesh.vertices.count / 3)
+            work -= source.width * source.height * mesh.triangleCount
             guard work >= 0 else { throw VPhoneT8110Error("Frame raster budget exceeded") }
             geometry[stream.layer] = mesh
         }

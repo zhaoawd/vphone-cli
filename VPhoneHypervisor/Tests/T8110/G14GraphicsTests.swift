@@ -49,7 +49,35 @@ func testG14Graphics(_ board: VPhoneD16Board) throws {
     try rejects { _ = try basic.withGeometry(program).withGraphicsQueues() }
     try check(try frame.inspectGraphics().tiler.stampValue == 0x300)
     try testGraphicsCompletion(trace, board)
+    try testIndexedGraphics(basic, board)
     print("Verified G14 TA, barrier, 3D, StartTA/Start3D and attachment binding")
+}
+
+private func testIndexedGraphics(_ basic: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {
+    let program = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
+    let queued = try basic.withFirmwareQueue()
+    var reference: Data?
+    for shape: VPhoneG14Geometry in [.quads, .u8, .u16, .u32] {
+        let trace = try queued.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
+        let frame = try VPhoneFrameMemory(trace, board: board)
+        try frame.configureDisplay()
+        let vdm = try frame.inspectGraphics(reservingComputeSlot: true).commands
+        try check(vdm.length == (shape == .quads ? 72 : 80))
+        _ = try frame.runCompute { bytes, input, count in
+            (try VPhoneAGXComputeProgram(code: bytes).evaluate(input, threads: count), false)
+        }
+        let command = try frame.prepare()
+        guard let mesh = command.input.geometry[vdm.layer] else { throw TestFailure("Missing quads") }
+        let pixels = mesh.reference()
+        try check(mesh.triangleCount == 6 && pixels.contains(255))
+        if shape == .quads {
+            try check(mesh.indices == nil && mesh.vertices.count == 18)
+            reference = pixels
+        } else {
+            try check(mesh.indices?.count == 18 && mesh.vertices.count == 12 && pixels == reference)
+        }
+    }
+    print("Verified shared vertices and U8, U16 and U32 VDM index lists through TA and 3D")
 }
 
 private func testGraphicsCompletion(_ trace: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {

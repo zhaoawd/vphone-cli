@@ -1,6 +1,6 @@
 import Foundation
 
-/// Non-indexed triangles in the clip volume, integer screen coordinates
+/// Direct triangles in the clip volume, integer screen coordinates
 /// and one sample per pixel. The scalar oracle applies the top-left rule.
 struct VPhoneAGXMesh {
     enum Input {
@@ -12,16 +12,22 @@ struct VPhoneAGXMesh {
 
     let program: VPhoneAGXRenderProgram
     let vertices: [SIMD4<Float>]
+    let indices: [UInt16]?
+    var triangleCount: Int { (indices?.count ?? vertices.count) / 3 }
     let target: VPhoneFrameSurface
     let input: Input
     private let screen: [SIMD2<Int>]
 
     init(program: VPhoneAGXRenderProgram, vertices: [SIMD4<Float>], target: VPhoneFrameSurface,
-         input: Input = .none) throws {
+         input: Input = .none, indices: [UInt16]? = nil) throws {
         _ = try target.byteCount()
-        guard target.isBGRA, (3 ... 192).contains(vertices.count), vertices.count.isMultiple(of: 3),
-              target.width * target.height * (vertices.count / 3) <= (16 << 20) else {
+        let count = indices?.count ?? vertices.count
+        guard target.isBGRA, (1 ... 192).contains(vertices.count), (3 ... 192).contains(count),
+              count.isMultiple(of: 3), target.width * target.height * (count / 3) <= (16 << 20) else {
             throw VPhoneT8110Error("Triangle or raster budget exceeded")
+        }
+        if let indices, indices.contains(where: { Int($0) >= vertices.count }) {
+            throw VPhoneT8110Error("Triangle index exceeds vertex range")
         }
         switch (program.operation, input) {
         case (.constant, .none): break
@@ -42,6 +48,7 @@ struct VPhoneAGXMesh {
         self.input = input
         self.program = program
         self.vertices = vertices
+        self.indices = indices
         self.target = target
         let lanes = program.lanes
         screen = try vertices.map { v in
@@ -73,11 +80,13 @@ struct VPhoneAGXMesh {
         }
         result.withUnsafeMutableBytes { raw in
             let out = raw.bindMemory(to: UInt8.self)
-            for i in stride(from: 0, to: screen.count, by: 3) {
+            func vertex(_ index: Int) -> Int { indices.map { Int($0[index]) } ?? index }
+            for start in stride(from: 0, to: triangleCount * 3, by: 3) {
+                let i = vertex(start), second = vertex(start + 1), third = vertex(start + 2)
                 let a = screen[i]
-                let area = edge(a, screen[i + 1], screen[i + 2])
+                let area = edge(a, screen[second], screen[third])
                 if area == 0 { continue }
-                let j = area > 0 ? i + 1 : i + 2, k = area > 0 ? i + 2 : i + 1
+                let j = area > 0 ? second : third, k = area > 0 ? third : second
                 let b = screen[j], c = screen[k]
                 let denominator = Float(abs(area))
                 func shade(_ p: Point) -> SIMD4<Float> {

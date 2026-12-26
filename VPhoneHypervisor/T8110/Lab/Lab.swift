@@ -29,8 +29,8 @@ struct T8110Lab {
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
             let asc = arguments.count == 3 && (gfx.contains(arguments[1]) || dcp.contains(arguments[1]))
-            let hasTextureLayout = arguments.count == 7 && arguments[1] == "geometry-sample"
-            guard arguments.count >= 3, counts[arguments[1]] == arguments.count || hasTextureLayout || asc else {
+            let geometryOptions = (7 ... 8).contains(arguments.count) && arguments[1] == "geometry-sample"
+            guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || asc else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
@@ -42,7 +42,7 @@ struct T8110Lab {
                        vphone-t8110-lab sample <firmware directory> <trace.json>
                        vphone-t8110-lab shader-sample|cdm-sample|submission-sample <firmware directory> <G14P compute.gpulib> <trace.json>
                        vphone-t8110-lab cdm|submission|graphics|submit|display <firmware directory> <trace.json>
-                       vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled]
+                       vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled [triangles|quads|u8|u16|u32]]
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count>
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
@@ -110,13 +110,16 @@ struct T8110Lab {
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 let archive = try VPhoneMetalArchive(readBytes(arguments[4], limit: VPhoneDeviceRAM.transferLimit))
                 let layout: VPhoneG14Texture.Layout
-                switch hasTextureLayout ? arguments[6] : "linear" {
+                switch geometryOptions ? arguments[6] : "linear" {
                 case "linear": layout = .linear
                 case "gpu": layout = .gpu
                 case "twiddled": layout = .twiddled
                 default: throw VPhoneT8110Error("Unknown source texture layout")
                 }
-                let updated = try trace.withGeometry(VPhoneAGXRenderProgram(archive), textureLayout: layout)
+                guard let shape = VPhoneG14Geometry(rawValue: arguments.count == 8 ? arguments[7] : "triangles") else {
+                    throw VPhoneT8110Error("Unknown geometry fixture")
+                }
+                let updated = try trace.withGeometry(VPhoneAGXRenderProgram(archive), textureLayout: layout, shape: shape)
                 _ = try VPhoneFrameMemory(updated, board: board)
                 try save(updated, path: arguments[5])
             case "sample", "shader-sample", "cdm-sample", "submission-sample":

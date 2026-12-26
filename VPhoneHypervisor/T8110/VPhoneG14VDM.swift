@@ -11,6 +11,61 @@ struct VPhoneG14VDM: Codable {
     let shaderBase: UInt64
     var layer: Int
 
+    /// One PPP update, vertex state, a direct triangle list and the
+    /// 32-byte terminate block. Only a complete indexed list supplies
+    /// both the buffer pointer and its size in 32-bit words.
+    static func streamLength(_ header: UInt32) throws -> Int {
+        if header == 0x61C0_0600 { return 72 }
+        guard header & 0xFFF1_FF00 == 0x61F0_0600, (header >> 17) & 7 <= 2 else {
+            throw VPhoneT8110Error("Unsupported VDM draw mode")
+        }
+        return 80
+    }
+
+    private func draw(_ command: Data, read: (UInt64, Int, UInt64) throws -> Data) throws
+        -> (count: Int, indices: [UInt16]?) {
+        let header = command.u32(24)
+        let size = try Self.streamLength(header)
+        guard command.count == size, command.u32(size - 32) == 6 << 29,
+              command.suffix(28).allSatisfy({ $0 == 0 }) else {
+            throw VPhoneT8110Error("Invalid VDM extent or termination")
+        }
+        let indexed = size == 80
+        let count = Int(command.u32(indexed ? 32 : 28))
+        guard (3 ... 192).contains(count), count.isMultiple(of: 3),
+              command.u32(indexed ? 36 : 32) == 1 else {
+            throw VPhoneT8110Error("Invalid triangle count or instancing")
+        }
+        if !indexed {
+            guard command.u32(36) == 0 else { throw VPhoneT8110Error("Nonzero first vertex") }
+            return (count, nil)
+        }
+        let buffer = UInt64(header & 255) << 32 | UInt64(command.u32(28))
+        let width = 1 << Int(header >> 17 & 7)
+        let words = UInt64(command.u32(44))
+        guard buffer != 0, words * 4 >= count * width, words * 4 <= VPhoneDeviceRAM.transferLimit,
+              words * 4 <= (1 << 40) - buffer else {
+            throw VPhoneT8110Error("Invalid VDM index buffer extent")
+        }
+        let bytes = try read(buffer, count * width, UInt64(width))
+        let base = Int(Int32(bitPattern: command.u32(40)))
+        var indices = [UInt16]()
+        var vertices = 0
+        for i in 0 ..< count {
+            let raw: Int
+            switch width {
+            case 1: raw = Int(bytes[bytes.startIndex + i])
+            case 2: raw = Int(bytes.u16(2 * i))
+            default: raw = Int(bytes.u32(4 * i))
+            }
+            let adjusted = raw + base
+            guard (0 ..< 192).contains(adjusted) else { throw VPhoneT8110Error("Index outside supported vertex range") }
+            indices.append(UInt16(adjusted))
+            vertices = max(vertices, adjusted + 1)
+        }
+        return (vertices, indices)
+    }
+
     func decode(target: VPhoneFrameSurface, resource: VPhoneG14Queue.Reader? = nil,
                 read: VPhoneG14Queue.Reader) throws -> VPhoneAGXMesh {
         func fetch(_ va: UInt64, _ count: Int, alignment: UInt64 = 4) throws -> Data {
@@ -22,13 +77,12 @@ struct VPhoneG14VDM: Codable {
             return data
         }
         _ = try target.byteCount()
-        guard target.isBGRA, address.isMultiple(of: 8), length == 72,
+        guard target.isBGRA, address.isMultiple(of: 8), length == 72 || length == 80,
               shaderBase.isMultiple(of: 1 << 32), shaderBase < 1 << 40 else {
             throw VPhoneT8110Error("Invalid VDM geometry or shader heap")
         }
         let command = try fetch(address, length)
-        // PPP update, vertex state, direct non-indexed triangle list and
-        // a padded 32-byte terminate block. No trailing commands are ignored.
+        let (count, indices) = try draw(command, read: fetch)
         let header = command.u32(0)
         let channels: Int
         switch command.u32(20) {
@@ -40,13 +94,9 @@ struct VPhoneG14VDM: Codable {
         let varying = channels != 0
         let ppBytes = varying ? 56 : 48
         guard header >> 8 == ppBytes / 4, command.u32(8) == 0x4000_000E, command.u32(12) == 2,
-              command.u32(16) & 63 == 0,
-              command.u32(24) == 0x61C0_0600, command.u32(32) == 1, command.u32(36) == 0,
-              command.u32(40) == 6 << 29, command.suffix(28).allSatisfy({ $0 == 0 }) else {
+              command.u32(16) & 63 == 0 else {
             throw VPhoneT8110Error("Unsupported VDM block or draw mode")
         }
-        let count = Int(command.u32(28))
-        guard (3 ... 192).contains(count), count.isMultiple(of: 3) else { throw VPhoneT8110Error("Invalid triangle count") }
         let pp = try fetch(UInt64(header & 255) << 32 | UInt64(command.u32(4)), ppBytes)
         let flags: UInt32 = (1 << 23 | 1 << 11) | (varying ? 1 << 17 | 1 << 18 : 0)
         let fsWord = ppBytes - 16
@@ -119,6 +169,6 @@ struct VPhoneG14VDM: Codable {
             } else { input = .read(image) }
         } else if varying { input = .colors(try vertices(8, SIMD4<Float>.self)) }
         else { input = .none }
-        return try VPhoneAGXMesh(program: program, vertices: positions, target: target, input: input)
+        return try VPhoneAGXMesh(program: program, vertices: positions, target: target, input: input, indices: indices)
     }
 }

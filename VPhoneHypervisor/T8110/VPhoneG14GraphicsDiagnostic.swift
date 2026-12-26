@@ -9,7 +9,7 @@ extension VPhoneFrameTrace {
         let extra: UInt64 = 0x8_00DD_0000
         guard origin == .synthetic, ramBase == 0x8_0000_0000, ramSize == 16 << 20, context == 2,
               submission?.channel == 2, submission?.initData == base + 0x4000, graphics == nil,
-              let source = geometry?.first, geometry?.count == 1, source.length == 72,
+              let source = geometry?.first, geometry?.count == 1, source.length == 72 || source.length == 80,
               layers.indices.contains(source.layer),
               let pte = regions.firstIndex(where: { $0.address == root }),
               let fw = regions.firstIndex(where: { $0.address == root + 0xC000 }),

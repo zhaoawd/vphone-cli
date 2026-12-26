@@ -64,11 +64,11 @@ struct VPhoneG14Publication {
     }
 
     static func graphics(_ graphics: VPhoneG14Graphics, _ submission: VPhoneG14Submission, context: UInt16,
-                         layers: [VPhoneRenderLayer], firmware: VPhoneAGXCommandMemory, bus: VPhoneD16Bus,
-                         guestSubmitted: Bool) throws -> (VPhoneG14VDM, Self) {
+                         layers: [VPhoneRenderLayer], firmware: VPhoneAGXCommandMemory, commands: VPhoneAGXCommandMemory,
+                         bus: VPhoneD16Bus, guestSubmitted: Bool) throws -> (VPhoneG14VDM, Self) {
         let peer = guestSubmitted ? nil : try VPhoneRTKitDiagnostic(bus, .graphics)
         let controller = try bus.coprocessor(.graphics)
-        let work = try graphics.decode(submission, context: context, layers: layers, memory: firmware)
+        let work = try graphics.decode(submission, context: context, layers: layers, memory: firmware, commands: commands)
         try peer?.send(0x83 << 48 | UInt64(graphics.tiler), endpoint: 0x21)
         try peer?.send(0x83 << 48 | UInt64(graphics.render), endpoint: 0x21)
         guard controller.hasGraphicsPair, controller.pop() == .doorbell(graphics.tiler),

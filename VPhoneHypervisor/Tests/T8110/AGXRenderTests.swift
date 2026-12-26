@@ -38,6 +38,19 @@ func testDrawDecoder() throws {
     }
     let reversed = try VPhoneAGXMesh(program: program, vertices: vertices.reversed(), target: target)
     try check(reversed.reference() == pixels)
+    let corners = vertices + [[1, -1, 0, 1]]
+    let elements: [UInt16] = [0, 1, 2, 3, 1, 2]
+    let indexed = try VPhoneAGXMesh(program: program, vertices: corners, target: target, indices: elements)
+    let expanded = try VPhoneAGXMesh(program: program, vertices: elements.map { corners[Int($0)] }, target: target)
+    let quads = indexed.reference()
+    try check(indexed.triangleCount == 2 && quads == expanded.reference())
+    for y in 0 ..< 4 {
+        for x in 0 ..< 4 { try check(quads[y * 24 + x * 4 + 3] == 255) }
+    }
+    for indices: [UInt16] in [[], [0, 1], [0, 1, 4], [0, 1, 2, 3], Array(repeating: 0, count: 195)] {
+        try rejects { _ = try VPhoneAGXMesh(program: program, vertices: corners, target: target, indices: indices) }
+    }
+    try rejects { _ = try VPhoneAGXMesh(program: program, vertices: corners, target: target) }
     try rejects { _ = try VPhoneAGXMesh(program: program, vertices: [], target: target) }
     var invalid = vertices
     invalid[0].x = .nan

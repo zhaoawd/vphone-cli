@@ -1,17 +1,74 @@
 import Foundation
 
+/// Both quad forms cover the same pixels. The direct form expands each
+/// vertex and varying, the indexed forms share both ends of the diagonal.
+enum VPhoneG14Geometry: String {
+    case triangles, quads, u8, u16, u32
+
+    var indexCode: Int? {
+        switch self {
+        case .triangles, .quads: nil
+        case .u8: 0
+        case .u16: 1
+        case .u32: 2
+        }
+    }
+
+    func writeVertices(into page: inout Data, operation: VPhoneAGXRenderProgram.Operation) {
+        guard self != .triangles else {
+            writeTriangles(into: &page, operation: operation)
+            return
+        }
+        let order = self == .quads ? [0, 1, 2, 2, 1, 3] : [0, 1, 2, 3]
+        let colors: [SIMD4<Float>] = [[1, 0.25, 0.125, 1], [0.125, 0.75, 1, 1],
+                                      [0.5, 1, 0.25, 1], [0.875, 0.375, 1, 1]]
+        for i in 0 ..< 3 {
+            let x = Float(i - 1) * 0.625
+            for (j, corner) in order.enumerated() {
+                let u = Float(corner & 1), v = Float(corner >> 1)
+                let slot = i * order.count + j
+                let p = SIMD4<Float>(x - 0.25 + u * 0.5, 0.75 - v * 1.5, 0, 1)
+                for c in 0 ..< 4 { page.putLE(p[c].bitPattern, at: 0xC00 + 16 * slot + 4 * c) }
+                if operation == .interpolate {
+                    let color = colors[(i + corner) % 4]
+                    for c in 0 ..< 4 { page.putLE(color[c].bitPattern, at: 0xE00 + 16 * slot + 4 * c) }
+                } else if operation == .sample {
+                    page.putLE(u.bitPattern, at: 0xE00 + 8 * slot)
+                    page.putLE(v.bitPattern, at: 0xE04 + 8 * slot)
+                }
+            }
+        }
+    }
+
+    private func writeTriangles(into page: inout Data, operation: VPhoneAGXRenderProgram.Operation) {
+        for i in 0 ..< 3 {
+            let x = Float(i - 1) * 0.625
+            let coordinates: [Float] = [x - 0.25, -0.75, 0, 1, x, 0.75, 0, 1, x + 0.25, -0.75, 0, 1]
+            for (j, v) in coordinates.enumerated() { page.putLE(v.bitPattern, at: 0x800 + i * 48 + j * 4) }
+            if operation == .interpolate {
+                let colors: [Float] = [1, 0.25, 0.125, 1, 0.125, 0.75, 1, 1, 0.5, 1, 0.25, 1]
+                for j in colors.indices { page.putLE(colors[(j + 4 * i) % 12].bitPattern, at: 0x900 + i * 48 + j * 4) }
+            } else if operation == .sample {
+                let uv: [Float] = [0, 1, 0.5, 0, 1, 1]
+                for (j, v) in uv.enumerated() { page.putLE(v.bitPattern, at: 0x900 + i * 24 + j * 4) }
+            }
+        }
+    }
+}
+
 extension VPhoneFrameTrace {
     /// Place a synthetic VDM stream and two compiled G14P shader bodies
     /// in a previously unused UAT page. The intermediate has no backing
     /// page and is consumed only by the compositor in this frame.
-    func withGeometry(_ program: VPhoneAGXRenderProgram, textureLayout: VPhoneG14Texture.Layout = .linear) throws -> Self {
+    func withGeometry(_ program: VPhoneAGXRenderProgram, textureLayout: VPhoneG14Texture.Layout = .linear,
+                      shape: VPhoneG14Geometry = .triangles) throws -> Self {
         guard origin == .synthetic, ramBase == 0x8_0000_0000, geometry == nil,
               let index = regions.firstIndex(where: { $0.address == contexts }),
               contexts == ramBase, regions[index].data.count == 6 * 0x4000, context == 2 else {
             throw VPhoneT8110Error("Expected an unmodified diagnostic template")
         }
         let gpu: UInt64 = 0xDC_0000
-        let vertexCount = 9
+        let count: UInt32 = shape == .triangles ? 9 : 18
         let target = VPhoneFrameSurface(address: 0xE0_0000, width: 256, height: 128, stride: 1024)
         var page = Data(count: 0x4000)
         func write<T: FixedWidthInteger>(_ offset: Int, _ value: T) {
@@ -23,12 +80,23 @@ extension VPhoneFrameTrace {
         let varying = channels > 0
         let outputs = UInt32(4 + channels) * 0x101
         let ppFlags: UInt32 = varying ? 1 << 17 | 1 << 18 : 0
-        let vdm: [UInt32] = [
+        var vdm: [UInt32] = [
             (varying ? 14 : 12) << 8, UInt32(gpu + 0x100),
             2 << 29 | 14, 2, UInt32(gpu + 0x200), outputs,
-            3 << 29 | 7 << 22 | 6 << 8, UInt32(vertexCount), 1, 0,
-            6 << 29,
         ]
+        if let code = shape.indexCode {
+            let width = 1 << code
+            let header: UInt32 = 3 << 29 | 31 << 20 | UInt32(code << 17) | 6 << 8
+            vdm += [header, UInt32(gpu + 0xB00), count, 1, 0, (count * UInt32(width) + 3) / 4]
+            for i in 0 ..< 3 {
+                for (j, vertex) in [0, 1, 2, 2, 1, 3].enumerated() {
+                    page[0xB00 + width * (6 * i + j)] = UInt8(i * 4 + vertex)
+                }
+            }
+        } else {
+            vdm += [3 << 29 | 7 << 22 | 6 << 8, count, 1, 0]
+        }
+        vdm.append(6 << 29)
         for (index, word) in vdm.enumerated() { write(index * 4, word) }
         write(0x100, UInt32(1 << 23 | 1 << 11) | ppFlags)
         let viewport: [Float] = [128, 128, 64, -64, 0, 1]
@@ -43,7 +111,7 @@ extension VPhoneFrameTrace {
             write(fs + 8, UInt32(gpu + 0x700))
             write(0x700, UInt32(channels + 1) | UInt32(channels << 8))
             write(0x704, UInt32(1 << 8 | 3 << 2 | (channels - 1)))
-            write(0x408, gpu + 0x900)
+            write(0x408, gpu + (shape == .triangles ? 0x900 : 0xE00))
         }
         write(fs, resources)
         write(fs + 4, UInt32(gpu + 0x300))
@@ -76,21 +144,10 @@ extension VPhoneFrameTrace {
         write(cursor + 10, UInt32(0x0100_228D))
         write(cursor + 14, UInt32(0x0002_F358))
         write(cursor + 18, UInt16(0x88))
-        write(0x400, gpu + 0x800)
+        write(0x400, gpu + (shape == .triangles ? 0x800 : 0xC00))
         page.replaceSubrange(0x500 ..< 0x500 + program.vertex.count, with: program.vertex)
         page.replaceSubrange(0x600 ..< 0x600 + program.fragment.count, with: program.fragment)
-        for i in 0 ..< 3 {
-            let x = Float(i - 1) * 0.625
-            let coordinates: [Float] = [x - 0.25, -0.75, 0, 1, x, 0.75, 0, 1, x + 0.25, -0.75, 0, 1]
-            for (j, v) in coordinates.enumerated() { write(0x800 + i * 48 + j * 4, v.bitPattern) }
-            if program.operation == .interpolate {
-                let colors: [Float] = [1, 0.25, 0.125, 1, 0.125, 0.75, 1, 1, 0.5, 1, 0.25, 1]
-                for j in colors.indices { write(0x900 + i * 48 + j * 4, colors[(j + 4 * i) % 12].bitPattern) }
-            } else if program.operation == .sample {
-                let uv: [Float] = [0, 1, 0.5, 0, 1, 1]
-                for (j, v) in uv.enumerated() { write(0x900 + i * 24 + j * 4, v.bitPattern) }
-            }
-        }
+        shape.writeVertices(into: &page, operation: program.operation)
         var result = self
         var tables = regions[index].data
         let pte = 3 * 0x4000 + Int(gpu / 0x4000) * 8
@@ -125,7 +182,7 @@ extension VPhoneFrameTrace {
         }
         result.regions[index] = .init(address: contexts, data: tables)
         result.regions.append(.init(address: ramBase + gpu, data: page))
-        result.geometry = [.init(layout: .g14, address: gpu, length: 72, shaderBase: 0, layer: layers.count)]
+        result.geometry = [.init(layout: .g14, address: gpu, length: vdm.count * 4 + 28, shaderBase: 0, layer: layers.count)]
         result.layers.append(.init(source: target, x: 402, y: 300, width: 320, height: 160, opacity: 255, operation: .copy))
         return result
     }

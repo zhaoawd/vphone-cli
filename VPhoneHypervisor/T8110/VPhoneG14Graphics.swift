@@ -17,7 +17,8 @@ struct VPhoneG14Graphics: Codable {
     }
 
     func decode(_ submission: VPhoneG14Submission, context: UInt16, layers: [VPhoneRenderLayer],
-                memory: VPhoneAGXCommandMemory, reservingComputeSlot: Bool = false) throws -> Work {
+                memory: VPhoneAGXCommandMemory, commands: VPhoneAGXCommandMemory,
+                reservingComputeSlot: Bool = false) throws -> Work {
         guard submission.channel < 16, submission.channel & 3 == 2,
               tiler == submission.channel - 2, render == submission.channel - 1,
               (1 ..< 1024).contains(context) else {
@@ -104,11 +105,12 @@ struct VPhoneG14Graphics: Codable {
             throw VPhoneT8110Error("Invalid G14 attachment extent, VDM or pipeline address")
         }
         let slot = try channels.eventSlot(reservingComputeSlot: reservingComputeSlot)
-        // This decoder supports exactly one padded direct-triangle VDM block.
-        // VPhoneG14VDM validates its terminator and all padding before drawing.
-        let commands = VPhoneG14VDM(layout: .g14, address: encoder, length: 72, shaderBase: shaderBase, layer: layer)
+        // The VDM header belongs to the submitting context. Retain that
+        // same page snapshot through the final validation and fence writes.
+        let length = try VPhoneG14VDM.streamLength(commands.read(encoder + 24, 4).u32(0))
+        let vdm = VPhoneG14VDM(layout: .g14, address: encoder, length: length, shaderBase: shaderBase, layer: layer)
         return Work(tiler: tiling, render: rendering, barrier: c, startTiler: first, startRender: second,
                     tilesX: x, tilesY: y, cacheLines: cacheLines, eventState: slot.state,
-                    eventMessage: slot.message, eventNext: slot.next, commands: commands)
+                    eventMessage: slot.message, eventNext: slot.next, commands: vdm)
     }
 }
