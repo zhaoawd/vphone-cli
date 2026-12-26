@@ -12,19 +12,21 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
     let list: [UInt16] = [0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7, 8, 9, 10, 10, 9, 11]
     let strip: [UInt16] = [0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 8, 9, 10, 11]
     enum Mutation: CaseIterable { case firstPage, secondPage, remap, missingPage }
-    for shape: VPhoneG14Geometry in [.u8, .u16, .u32, .strip8, .strip16, .strip32] {
-        let indices = shape.primitive == .triangleStrip ? strip : list
+    for shape: VPhoneG14Geometry in [.u8, .u16, .u32, .strip8, .strip16, .strip32, .restart8, .restart16, .restart32] {
+        let restarting = shape.restartIndex != nil
+        let indices = shape.primitive == .triangleStrip && !restarting ? strip : list
         let trace = try base.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
         let width = 1 << shape.indexCode!
         // Use nonzero high bytes so a little-endian load cannot be
         // replaced by reading the low byte alone.
-        let bias: UInt32 = width == 1 ? 244 : (width == 2 ? 0xFE80 : 0x1234_5680)
-        let split = 5 * width
+        let bias: UInt32 = width == 1 ? (restarting ? 240 : 244) : (width == 2 ? 0xFE80 : 0x1234_5680)
+        // With restart enabled, the first marker begins the second page.
+        let split = (restarting ? 4 : 5) * width
         let address = virtual + page - UInt64(split)
-        let words = UInt32((indices.count * width + 3) / 4)
-        var elements = Data(count: width * indices.count)
-        for (i, index) in indices.enumerated() {
-            let value = bias + UInt32(index)
+        let words = UInt32((shape.elements.count * width + 3) / 4)
+        var elements = Data(count: width * shape.elements.count)
+        for (i, index) in shape.elements.enumerated() {
+            let value = UInt32(index) == shape.restartIndex ? UInt32(index) : bias + UInt32(index)
             for j in 0 ..< width { elements[i * width + j] = UInt8(truncatingIfNeeded: value >> (8 * j)) }
         }
         for mutation in Mutation.allCases {
@@ -33,11 +35,12 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
             let fw = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: 0))
             let job = try frame.inspectGraphics(reservingComputeSlot: true)
             let list = job.commands.address
-            let command = try app.capture(at: list, count: 80)
-            try check(command.ranges.count == 1 && command.data.u32(44) == words)
+            let command = try app.capture(at: list, count: job.commands.length)
+            let draw = restarting ? 28 : 24
+            try check(command.ranges.count == 1 && command.data.u32(draw + 20) == words)
             var bytes = command.data
-            bytes.putLE(UInt32(address), at: 28)
-            bytes.putLE(-Int32(bias), at: 40)
+            bytes.putLE(UInt32(address), at: draw + 4)
+            bytes.putLE(-Int32(bias), at: draw + 16)
             try frame.ram.store(bytes, at: command.ranges[0].lowerBound)
             for i in 0 ..< 2 {
                 let slot = pte + UInt64(8 * i)
@@ -74,7 +77,7 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
             try check(frame.graphicsCompletion == nil)
         }
     }
-    print("Verified 24 cross-page U8/U16/U32 list and strip invalidation and missing-page cases")
+    print("Verified 36 cross-page U8/U16/U32 list, strip and restart invalidation and missing-page cases")
     try testVDMCommandPages(board, base: base, program: program)
 }
 
@@ -82,21 +85,20 @@ func testG14IndexPages(_ board: VPhoneD16Board) throws {
 /// remain on the original page, independent of either command page.
 private func testVDMCommandPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace,
                                  program: VPhoneAGXRenderProgram) throws {
-    let trace = try base.withGeometry(program, textureLayout: .gpu, shape: .multi).withGraphicsQueues()
     let page = UInt64(VPhoneDeviceRAM.pageSize)
     let virtual: UInt64 = 0xF8_0000
-    let pte = trace.contexts + 3 * page + (virtual / page) * 8
-    let first = trace.ramBase + 0xFC_8000, second = trace.ramBase + 0xFC_0000
+    let pte = base.contexts + 3 * page + (virtual / page) * 8
+    let first = base.ramBase + 0xFC_8000, second = base.ramBase + 0xFC_0000
     enum Placement: CaseIterable { case missing, stale, crossing, exactEnd }
-    func exercise(_ placement: Placement, boundary: Int) throws {
+    func exercise(_ placement: Placement, boundary: Int, trace: VPhoneFrameTrace, length: Int) throws {
         let frame = try VPhoneFrameMemory(trace, board: board)
         let app = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: trace.context))
         let fw = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: 0))
         let job = try frame.inspectGraphics(reservingComputeSlot: true)
-        try check(job.commands.length == 112)
+        try check(job.commands.length == length)
         let captured = try app.capture(at: job.commands.address, count: job.commands.length)
-        // The second draw, second PPP update or its vertex state starts
-        // at a new page. Repeat the same program with one final terminator.
+        // The second draw, second PPP update, its vertex state or restart
+        // word begins a new page. Keep just one final terminator.
         let repeated = boundary != 40
         var bytes = Data()
         if repeated { bytes.append(captured.data.dropLast(32)) }
@@ -145,12 +147,17 @@ private func testVDMCommandPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace
         try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0)
         try check(frame.graphicsCompletion == nil)
     }
+    let trace = try base.withGeometry(program, textureLayout: .gpu, shape: .multi).withGraphicsQueues()
     for boundary in [40, 80, 88] {
         for placement in Placement.allCases where boundary != 88 || placement != .exactEnd {
-            try exercise(placement, boundary: boundary)
+            try exercise(placement, boundary: boundary, trace: trace, length: 112)
         }
     }
-    print("Verified cross-page VDM draws, PPP updates, missing and stale states, and exact page-end termination")
+    let restart = try base.withGeometry(program, textureLayout: .gpu, shape: .restart32).withGraphicsQueues()
+    for placement in Placement.allCases {
+        try exercise(placement, boundary: 52 + 12, trace: restart, length: 84)
+    }
+    print("Verified cross-page VDM draws, PPP updates, restart words, stale states and exact page-end termination")
 }
 
 /// The prefix of each attribute array is on a deliberately unmapped
@@ -209,10 +216,11 @@ func testSparseVertexPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace,
             try publish(Data([UInt8(slots[0])]), at: list + 36)
             try publish(Data([UInt8(slots[8])]), at: list + 76)
         }
-        let indexVA = UInt64(try app.capture(at: list + (shape == .multi ? 44 : 28), count: 4).data.u32(0))
+        let offset: UInt64 = shape == .multi ? 44 : (shape.restartIndex == nil ? 28 : 32)
+        let indexVA = UInt64(try app.capture(at: list + offset, count: 4).data.u32(0))
         let indices = try app.capture(at: indexVA, count: shape.elements.count).data
         try publish(pointers, at: list + 0x400)
-        try publish(Data(indices.map { UInt8(slots[Int($0)]) }), at: indexVA)
+        try publish(Data(indices.map { UInt32($0) == shape.restartIndex ? $0 : UInt8(slots[Int($0)]) }), at: indexVA)
     }
     try frame.configureDisplay()
     _ = try frame.runCompute { bytes, input, count in

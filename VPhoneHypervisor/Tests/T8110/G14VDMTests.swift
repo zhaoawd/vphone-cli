@@ -15,7 +15,7 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
     }
     try check(mesh.program == program && mesh.vertices.count == 9)
     func singleLength(_ header: UInt32) throws -> Int {
-        try VPhoneG14VDM.scan { $0 == 24 ? header : 6 << 29 }.length
+        try VPhoneG14VDM.scan { $0 == 8 ? 0x4000_000E : ($0 == 24 ? header : 6 << 29) }.length
     }
     try check(try singleLength(0x61C0_0900) == 72)
     for width: UInt32 in 0 ... 2 {
@@ -91,7 +91,7 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
     strips.putLE(UInt32(4), at: 44)
     let restarted = try decode(strips, multiple)
     try check(restarted.indices == [6, 7, 8, 0, 1, 2, 2, 1, 3, 3, 4, 5])
-    try rejects { _ = try VPhoneG14VDM.scan { $0 < 168 ? 0x61C0_0600 : 6 << 29 } }
+    try rejects { _ = try VPhoneG14VDM.scan { $0 == 8 ? 0x4000_000E : ($0 < 168 ? 0x61C0_0600 : 6 << 29) } }
     var full = page
     multiple.length = 248
     for i in 0 ..< 8 {
@@ -164,7 +164,7 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
     }
     for records: [UInt32] in [[0x4000_000E], [0x61C0_0600, 0x4000_000E],
                               [0x61C0_0600, 0x4000_000E, 0x4000_000E, 0x61C0_0600]] {
-        try rejects { _ = try VPhoneG14VDM.scan { (records + [6 << 29])[($0 - 24) / 16] } }
+        try rejects { _ = try VPhoneG14VDM.scan { $0 == 8 ? 0x4000_000E : (records + [6 << 29])[($0 - 24) / 16] } }
     }
     // The test reader implements a sparse position buffer. Any load
     // touching the gaps or fetching an unused prefix is an error.
@@ -201,6 +201,67 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
     }
     var indexed = stream
     indexed.length = 80
+    // An explicit restart value precedes the three shader words. Compare
+    // the raw index before subtracting the base. Neither short runs nor the
+    // restart value should make the sparse reader fetch an unused slot.
+    var restarting = stream
+    restarting.length = 84
+    for code in 0 ... 2 {
+        var payload = page
+        let width = 1 << code
+        let marker = UInt32.max >> (32 - 8 * width)
+        let raw: [UInt32] = [marker, 26, 27, marker, 5, 6, 7, marker, marker, 31, 32, 33, 190, 191, 192, marker, 28, marker]
+        payload.replaceSubrange(16 ..< 28, with: page[12 ..< 24])
+        payload.putLE(UInt32(0x4000_000F), at: 8)
+        payload.putLE(marker, at: 12)
+        let fields: [UInt32] = [0x61F1_0900 | UInt32(code << 17), UInt32(stream.address + 0xB00),
+                                UInt32(raw.count), 1, .max, UInt32((width * raw.count + 3) / 4), 6 << 29]
+        for (i, word) in fields.enumerated() { payload.putLE(word, at: 28 + 4 * i) }
+        for (i, value) in raw.enumerated() {
+            for j in 0 ..< width { payload[0xB00 + i * width + j] = UInt8(truncatingIfNeeded: value >> (8 * j)) }
+        }
+        let result = try sparse(payload, restarting, slots)
+        try check(result.primitive == .triangles && result.triangleCount == 5)
+        try check(result.indices == [0, 1, 2, 3, 4, 5, 5, 4, 6, 5, 6, 7, 7, 6, 8])
+        if code == 0 {
+            // Eight PPP groups, each with two six-vertex strips separated
+            // by a nonstandard restart value that also fits a vertex slot.
+            var full = payload
+            full.replaceSubrange(0x1000 ..< 0x1030, with: page[0x100 ..< 0x130])
+            full.putLE(UInt32(stream.address + 0x1000), at: 4)
+            let elements: [UInt8] = [0, 1, 2, 3, 4, 5, 42, 0, 1, 2, 3, 4, 5]
+            full.replaceSubrange(0xB00 ..< 0xB00 + elements.count, with: elements)
+            full.putLE(UInt32(42), at: 12)
+            full.putLE(UInt32(elements.count), at: 36)
+            full.putLE(UInt32(0), at: 44)
+            for i in 1 ..< 8 { full.replaceSubrange(52 * i ..< 52 * (i + 1), with: full.prefix(52)) }
+            full.replaceSubrange(416 ..< 448, with: payload[52 ..< 84])
+            var maximum = stream
+            maximum.length = 448
+            let pass = try decodePass(full, maximum)
+            try check(pass.triangleCount == 64 && pass.meshes.count == 8)
+            try check(pass.meshes.allSatisfy { $0.vertices.count == 6 && $0.indices?.count == 24 })
+            full.putLE(UInt32(256), at: 12)
+            try rejects { _ = try decodePass(full, maximum) }
+            maximum.length = 452
+            try check(!maximum.validLength)
+        }
+        for (offset, value): (Int, UInt32) in [(8, 0x4000_000E), (12, marker - 1), (16, 3), (20, 1),
+            (24, 0xDEAD), (28, 0x61F1_0600), (36, 4), (40, 2), (48, 1), (52, 0), (80, 1)] {
+            var invalid = payload
+            invalid.putLE(value, at: offset)
+            try rejects("invalid restart field at \(offset)") { _ = try decode(invalid, restarting) }
+        }
+        var tooMany = payload
+        tooMany.putLE(UInt32(67), at: 36)
+        tooMany.putLE(UInt32(67), at: 48)
+        tooMany.replaceSubrange(0xB00 ..< 0xB00 + 67 * width, with: Data(repeating: 0, count: 67 * width))
+        tooMany.putLE(UInt32(0), at: 44)
+        try rejects { _ = try decode(tooMany, restarting) }
+        tooMany.putLE(UInt32(66), at: 36)
+        try check(try decode(tooMany, restarting).indices?.count == 192)
+    }
+    print("Verified U8/U16/U32 primitive restart, signed base, strip winding and sparse fetches")
     let expected: [UInt16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 2, 1]
     for code in 0 ... 2 {
         let width = 1 << code

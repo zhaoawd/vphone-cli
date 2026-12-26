@@ -15,20 +15,36 @@ struct VPhoneG14VDM: Codable {
     // Seek only the next record header so a short stream can end at a page boundary.
     private static let drawLimit = 8
     var validLength: Bool {
-        (72 ... Self.drawLimit * (8 + 16 + 24) + 32).contains(length) && length.isMultiple(of: 8)
+        (72 ... Self.drawLimit * (8 + 20 + 24) + 32).contains(length) && length.isMultiple(of: 4)
+    }
+
+    struct State: Equatable {
+        let offset: Int
+        let restart: Bool
+        var shader: Int { offset + (restart ? 8 : 4) }
+        var end: Int { shader + 12 }
+
+        init(offset: Int, header: UInt32) throws {
+            guard header & ~1 == 0x4000_000E else { throw VPhoneT8110Error("Expected full VDM vertex state") }
+            self.offset = offset
+            restart = header & 1 != 0
+        }
     }
 
     struct Draw {
         let ppp: Int
-        let state: Int
+        let state: State
         let offset: Int
         let header: UInt32
         let primitive: VPhoneAGXMesh.Primitive
         let indexed: Bool
+        var restarts: Bool { header & (1 << 16) != 0 }
     }
 
     static func scan(_ word: (Int) throws -> UInt32) throws -> (length: Int, draws: [Draw]) {
-        var ppp = 0, state = 8, offset = 24
+        var ppp = 0
+        var state = try State(offset: 8, header: word(8))
+        var offset = state.end
         var draws = [Draw]()
         while true {
             let header = try word(offset)
@@ -36,33 +52,29 @@ struct VPhoneG14VDM: Codable {
                 guard draws.last?.state == state else { throw VPhoneT8110Error("Missing draw after vertex state") }
                 return (offset + 32, draws)
             }
-            if header >> 8 == 12 || header >> 8 == 14 {
-                guard draws.count < drawLimit, draws.last?.state == state,
-                      try word(offset + 8) == 0x4000_000E else {
-                    throw VPhoneT8110Error("Expected full VDM state after PPP update")
+            guard draws.count < drawLimit else { throw VPhoneT8110Error("Too many VDM draws") }
+            let update = header >> 8 == 12 || header >> 8 == 14
+            if update || header >> 29 == 2 {
+                guard draws.last?.state == state else { throw VPhoneT8110Error("Unexpected VDM vertex state") }
+                if update {
+                    ppp = offset
+                    state = try State(offset: offset + 8, header: word(offset + 8))
+                } else {
+                    state = try State(offset: offset, header: header)
                 }
-                ppp = offset
-                state = offset + 8
-                offset += 24
+                offset = state.end
                 continue
             }
-            if header == 0x4000_000E {
-                guard draws.count < drawLimit, draws.last?.state == state else {
-                    throw VPhoneT8110Error("Unexpected VDM vertex state")
-                }
-                state = offset
-                offset += 16
-                continue
-            }
-            guard draws.count < drawLimit,
-                  let primitive = VPhoneAGXMesh.Primitive(rawValue: header >> 8 & 0xFF) else {
-                throw VPhoneT8110Error("Unsupported VDM primitive or draw count")
+            guard let primitive = VPhoneAGXMesh.Primitive(rawValue: header >> 8 & 0xFF) else {
+                throw VPhoneT8110Error("Unsupported VDM primitive")
             }
             let indexed = header & 0xFFFF_00FF != 0x61C0_0000
-            guard !indexed || (header & 0xFFF1_0000 == 0x61F0_0000 && (header >> 17) & 7 <= 2) else {
+            let draw = Draw(ppp: ppp, state: state, offset: offset, header: header, primitive: primitive, indexed: indexed)
+            guard !indexed || (header & 0xFFF0_0000 == 0x61F0_0000 && (header >> 17) & 7 <= 2),
+                  !draw.restarts || (state.restart && primitive == .triangleStrip) else {
                 throw VPhoneT8110Error("Unsupported VDM draw mode")
             }
-            draws.append(.init(ppp: ppp, state: state, offset: offset, header: header, primitive: primitive, indexed: indexed))
+            draws.append(draw)
             offset += indexed ? 24 : 16
         }
     }
@@ -76,18 +88,20 @@ struct VPhoneG14VDM: Codable {
         guard stream.length == length, command.suffix(28).allSatisfy({ $0 == 0 }) else {
             throw VPhoneT8110Error("Invalid VDM extent or termination")
         }
-        for draw in stream.draws where draw.offset == draw.state + 16 {
-            let start = draw.state
-            guard command.u32(start) == 0x4000_000E, command.u32(start + 4) == 2,
-                  command.u32(start + 8) & 63 == 0, command.u32(start + 12) == command.u32(draw.ppp + 20) else {
+        var outputs: UInt32?
+        for draw in stream.draws where draw.offset == draw.state.end {
+            let shader = draw.state.shader
+            if draw.state.offset == draw.ppp + 8 { outputs = command.u32(shader + 8) }
+            guard command.u32(shader) == 2, command.u32(shader + 4) & 63 == 0,
+                  command.u32(shader + 8) == outputs else {
                 throw VPhoneT8110Error("Unsupported VDM vertex state or output change")
             }
         }
         return stream.draws
     }
 
-    private func indexSlots(_ command: Data, draw: Draw, count: Int,
-                            read: (UInt64, Int, UInt64) throws -> Data) throws -> [Int] {
+    private func indexRuns(_ command: Data, draw: Draw, count: Int,
+                           read: (UInt64, Int, UInt64) throws -> Data) throws -> [[Int]] {
         let buffer = UInt64(draw.header & 255) << 32 | UInt64(command.u32(draw.offset + 4))
         let width = 1 << Int(draw.header >> 17 & 7)
         let words = UInt64(command.u32(draw.offset + 20))
@@ -95,9 +109,11 @@ struct VPhoneG14VDM: Codable {
               words * 4 <= (1 << 40) - buffer else {
             throw VPhoneT8110Error("Invalid VDM index buffer extent")
         }
+        let marker = draw.restarts ? Int(command.u32(draw.state.offset + 4)) : nil
+        if let marker, marker >= 1 << (8 * width) { throw VPhoneT8110Error("Restart index exceeds index width") }
         let bytes = try read(buffer, count * width, UInt64(width))
         let base = Int(Int32(bitPattern: command.u32(draw.offset + 16)))
-        var slots = [Int]()
+        var runs = [[Int]](), slots = [Int]()
         for i in 0 ..< count {
             let raw: Int
             switch width {
@@ -105,15 +121,22 @@ struct VPhoneG14VDM: Codable {
             case 2: raw = Int(bytes.u16(2 * i))
             default: raw = Int(bytes.u32(4 * i))
             }
+            if raw == marker {
+                if slots.count >= 3 { runs.append(slots) }
+                slots.removeAll(keepingCapacity: true)
+                continue
+            }
             let adjusted = raw + base
             guard (0 ..< 192).contains(adjusted) else { throw VPhoneT8110Error("Index outside supported vertex range") }
             slots.append(adjusted)
         }
-        return slots
+        if slots.count >= 3 { runs.append(slots) }
+        guard !runs.isEmpty else { throw VPhoneT8110Error("No complete primitive in indexed draw") }
+        return runs
     }
 
     private struct Group {
-        let state: Int
+        let state: State
         let runs: [Range<Int>]
     }
 
@@ -121,6 +144,7 @@ struct VPhoneG14VDM: Codable {
                       read: (UInt64, Int, UInt64) throws -> Data) throws
         -> (groups: [Group], indices: [UInt16]?, primitive: VPhoneAGXMesh.Primitive) {
         var groups = [Group](), indices = [UInt16]()
+        let expand = draws.count > 1 || draws[0].restarts
         var vertexCount = 0
         var slots = [Int]()
         for (i, draw) in draws.enumerated() {
@@ -130,23 +154,28 @@ struct VPhoneG14VDM: Codable {
                   command.u32(start + (draw.indexed ? 12 : 8)) == 1 else {
                 throw VPhoneT8110Error("Invalid triangle count or instancing")
             }
-            guard triangles <= triangleBudget else { throw VPhoneT8110Error("VDM batch exceeds triangle list capacity") }
-            triangleBudget -= triangles
-            let elements: [Int]
+            let segments: [[Int]]
             if draw.indexed {
-                elements = try indexSlots(command, draw: draw, count: count, read: read)
+                segments = try indexRuns(command, draw: draw, count: count, read: read)
             } else {
                 let first = Int(command.u32(start + 12))
                 guard first <= 192 - count else { throw VPhoneT8110Error("Direct draw outside supported vertex range") }
                 let range = first ..< first + count
-                if draws.count == 1 { return ([Group(state: draw.state, runs: [range])], nil, draw.primitive) }
-                elements = Array(range)
+                if !expand {
+                    guard triangles <= triangleBudget else { throw VPhoneT8110Error("VDM batch exceeds triangle capacity") }
+                    triangleBudget -= triangles
+                    return ([Group(state: draw.state, runs: [range])], nil, draw.primitive)
+                }
+                segments = [Array(range)]
             }
-            if draws.count == 1 {
-                slots = elements
-            } else {
-                // Each strip restarts its winding. Preserve draw order while
-                // sharing one dense attribute table and one render operation.
+            for elements in segments {
+                guard let triangles = draw.primitive.triangleCount(elements.count), triangles <= triangleBudget else {
+                    throw VPhoneT8110Error("VDM batch exceeds triangle capacity")
+                }
+                triangleBudget -= triangles
+                if !expand { slots = elements; continue }
+                // Each new strip starts with even winding, including after a
+                // restart marker in the middle of one indexed draw.
                 for triangle in 0 ..< triangles {
                     let (a, b, c) = draw.primitive.corners(triangle)
                     slots += [elements[a], elements[b], elements[c]]
@@ -170,7 +199,7 @@ struct VPhoneG14VDM: Codable {
             indices += slots.map { remap[$0] }
             slots.removeAll(keepingCapacity: true)
         }
-        return (groups, indices, draws.count == 1 ? draws[0].primitive : .triangles)
+        return (groups, indices, expand ? .triangles : draws[0].primitive)
     }
 
     func decode(target: VPhoneFrameSurface, resource: VPhoneG14Queue.Reader? = nil,
@@ -183,9 +212,8 @@ struct VPhoneG14VDM: Codable {
         }
         let command = try read(address, length)
         let draws = try records(in: command)
-        // A single strip uses its original vertices. Multi-draw streams
-        // share the 192-index triangle-list budget across all PPP records.
-        var budget = draws.count == 1 ? 192 - 2 : 192 / 3
+        // Only an uninterrupted single strip can use 192 indices directly.
+        var budget = draws.count == 1 && !draws[0].restarts ? 192 - 2 : 192 / 3
         var meshes = [VPhoneAGXMesh]()
         var remaining = draws[...]
         while let first = remaining.first {
@@ -211,7 +239,7 @@ struct VPhoneG14VDM: Codable {
         let ppp = draws[0].ppp
         let header = command.u32(ppp)
         let channels: Int
-        switch command.u32(ppp + 20) {
+        switch command.u32(draws[0].state.shader + 8) {
         case 0x0404: channels = 0
         case 0x0606: channels = 2
         case 0x0808: channels = 4
@@ -253,7 +281,7 @@ struct VPhoneG14VDM: Codable {
         var vertexEntry: UInt32?
         var tables = [Data]()
         for group in groups {
-            let vs = try fetch(shaderBase + UInt64(command.u32(group.state + 8)), 24)
+            let vs = try fetch(shaderBase + UInt64(command.u32(group.state.shader + 4)), 24)
             let uniform = vs.u64(0)
             guard uniform & 0x3FF_FFFF == (varying ? 0x80_001D : 0x40_001D),
                   vs.u32(8) == 0x904D, vs.u16(12) == 0x0C0D,

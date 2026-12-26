@@ -3,20 +3,29 @@ import Foundation
 /// The list and strip fixtures cover the same three disjoint quads.
 /// Indexed draws share the vertex and varying tables.
 enum VPhoneG14Geometry: String {
-    case triangles, quads, u8, u16, u32, strip, strip8, strip16, strip32, multi, rebind
+    case triangles, quads, u8, u16, u32, strip, strip8, strip16, strip32, restart8, restart16, restart32, multi, rebind
 
     var indexCode: Int? {
         switch self {
         case .triangles, .quads, .strip: nil
-        case .u8, .strip8, .multi, .rebind: 0
-        case .u16, .strip16: 1
-        case .u32, .strip32: 2
+        case .u8, .strip8, .restart8, .multi, .rebind: 0
+        case .u16, .strip16, .restart16: 1
+        case .u32, .strip32, .restart32: 2
+        }
+    }
+
+    var restartIndex: UInt32? {
+        switch self {
+        case .restart8: 0xFF
+        case .restart16: 0xFFFF
+        case .restart32: .max
+        default: nil
         }
     }
 
     var primitive: VPhoneAGXMesh.Primitive {
         switch self {
-        case .strip, .strip8, .strip16, .strip32: .triangleStrip
+        case .strip, .strip8, .strip16, .strip32, .restart8, .restart16, .restart32: .triangleStrip
         default: .triangles
         }
     }
@@ -25,6 +34,10 @@ enum VPhoneG14Geometry: String {
         if self == .triangles { return Array(0 ..< 9) }
         if self == .multi { return [4, 5, 6, 6, 5, 7] }
         if self == .rebind { return [0, 1, 2, 2, 1, 3] }
+        if let restartIndex {
+            let marker = Int(restartIndex)
+            return [0, 1, 2, 3, marker, 4, 5, 6, 7, marker, 8, 9, 10, 11]
+        }
         if primitive == .triangleStrip {
             // Repeat the last and next corners at the two boundaries.
             return [0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 8, 9, 10, 11]
@@ -91,7 +104,9 @@ extension VPhoneFrameTrace {
         func bindVertices(_ group: Int) {
             let state = 0x200 + 64 * group
             let pointers = 0x400 + 16 * group
-            vdm += [2 << 29 | 14, 2, UInt32(gpu) + UInt32(state), outputs]
+            if let marker = shape.restartIndex { vdm += [2 << 29 | 15, marker] }
+            else { vdm.append(2 << 29 | 14) }
+            vdm += [2, UInt32(gpu) + UInt32(state), outputs]
             let halves: UInt64 = varying ? 8 : 4
             write(state, (gpu + UInt64(pointers)) << 24 | halves << 20 | 0x1D)
             write(state + 8, UInt32(0x904D))
@@ -114,10 +129,11 @@ extension VPhoneFrameTrace {
         if shape == .rebind { bindVertices(1) }
         if let code = shape.indexCode {
             let width = 1 << code
-            let header: UInt32 = 3 << 29 | 31 << 20 | UInt32(code << 17) | primitive
+            let restart: UInt32 = shape.restartIndex == nil ? 0 : 1 << 16
+            let header: UInt32 = 3 << 29 | 31 << 20 | UInt32(code << 17) | restart | primitive
             vdm += [header, UInt32(gpu + 0xB00), count, 1, 0, (count * UInt32(width) + 3) / 4]
             for (i, vertex) in shape.elements.enumerated() {
-                page[0xB00 + width * i] = UInt8(vertex)
+                for byte in 0 ..< width { page[0xB00 + width * i + byte] = UInt8(truncatingIfNeeded: vertex >> (8 * byte)) }
             }
         } else {
             vdm += [3 << 29 | 7 << 22 | primitive, count, 1, 0]
