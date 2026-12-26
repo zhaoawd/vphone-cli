@@ -37,7 +37,7 @@ enum VPhoneASCEntry {
         case nextGP13Zero = "gp13-next-zero", nextGP13One = "gp13-next-one"
         case panelData = "panel-data", panelEmpty = "panel-empty", panelShort = "panel-short"
         case panelSecond = "panel-second", panelZeros = "panel-zeros"
-        case panelHPD = "panel-hpd"
+        case panelHPD = "panel-hpd", panelTiming = "panel-timing", panelModes = "panel-modes"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -57,7 +57,8 @@ enum VPhoneASCEntry {
                                   .m3Setup, .m3Zero, .m3Eight, .m3PMGR, .m3PTD, .gp13Zero, .gp13One, .gp13PMGR,
                                   .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts,
                                   .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One,
-                                  .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD]
+                                  .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD,
+                                  .panelTiming, .panelModes]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -96,7 +97,7 @@ enum VPhoneASCEntry {
             case .panelEmpty: .empty
             case .panelShort: .short
             case .panelSecond: .second
-            case .panelZeros, .panelHPD: .zeros
+            case .panelZeros, .panelHPD, .panelTiming, .panelModes: .zeros
             default: nil
             }
         }
@@ -203,6 +204,15 @@ enum VPhoneASCEntry {
             case .afkHPD: .hpd
             case .afkPanel: .panelOn
             default: displayPower ? .panelOn : nil
+            }
+        }
+        func afkCommand(_ sequence: UInt16) -> VPhoneDCPAFK.Operation? {
+            switch (sequence, self) {
+            case (0, _): afkOperation
+            case (1, .panelHPD), (1, .panelTiming), (1, .panelModes): .hpd
+            case (2, .panelTiming), (2, .panelModes): .timing
+            case (3, .panelModes): .color
+            default: nil
             }
         }
         var afkLink: VPhoneDCPAFKLink? {

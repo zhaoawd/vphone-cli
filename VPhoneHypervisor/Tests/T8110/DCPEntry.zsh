@@ -968,4 +968,33 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation afk.hpd.timingCount) == 1 && $(dcp_observation afk.hpd.colorCount) == 1 ]]
     [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
     print "dcp-panel-hpd received power status 0 and GET_HPD with one timing and one color mode"
+    for probe seq tx rx in dcp-panel-timing 3 384 512 dcp-panel-modes 4 512 640; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation stop) == wait && $(dcp_observation dsi.panel.displayOn) == true ]]
+        [[ $(dcp_observation afk.powerResult) == 0 && $(dcp_observation afk.hpd.connected) == true ]]
+        [[ $(dcp_observation afk.hpd.timingCount) == 1 && $(dcp_observation afk.hpd.colorCount) == 1 ]]
+        [[ $(dcp_observation afk.sequence) == $seq && $(dcp_observation afk.writeCursor) == $tx ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == $tx && $(dcp_observation afkProgress.tx.writer) == $tx ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == $rx && $(dcp_observation afkProgress.rx.writer) == $rx ]]
+        [[ $(dcp_observation afk.readCursor) == $rx && $(dcp_observation receivedByAP.111.endpoint) == 35 ]]
+        (( $(dcp_observation receivedByAP.111.data) == 0x0085018002000180 ))
+        [[ $(dcp_observation syslog.records.81.message) == getTimingModesRequest ]]
+        [[ $(dcp_observation afk.timing.valid) == 1 && $(dcp_observation afk.timing.fpsRaw) == 3932160 ]]
+        [[ $(dcp_observation afk.timing.width) == 1080 && $(dcp_observation dsi.panel.columns) == 1080 ]]
+        [[ $(dcp_observation afk.timing.height) == 2340 && $(dcp_observation dsi.panel.rows) == 2340 ]]
+        [[ $(dcp_observation afk.timing.word4) == 0 && $(dcp_observation afk.timing.word5) == 0 ]]
+        if [[ $probe == dcp-panel-timing ]]; then
+            [[ $(dcp_observation afk.phase) == timingReply ]]
+        else
+            [[ $(dcp_observation afk.phase) == colorReply && $(dcp_observation receivedByAP.113.endpoint) == 35 ]]
+            (( $(dcp_observation receivedByAP.113.data) == 0x0085020002800200 ))
+            [[ $(dcp_observation syslog.records.82.message) == getColorModesRequest ]]
+            [[ $(dcp_observation afk.color.valid) == 1 && $(dcp_observation afk.color.bpp) == 32 ]]
+            [[ $(dcp_observation afk.color.eotf) == 1 && $(dcp_observation afk.color.colorimetry) == 1 ]]
+            [[ $(dcp_observation afk.color.encoding) == 2 && $(dcp_observation afk.color.word5) == 4294967295 ]]
+        fi
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        print "$probe received mode replies through sequence $seq"
+    done
 fi

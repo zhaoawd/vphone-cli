@@ -12,9 +12,9 @@ struct VPhoneDCPAFK: Encodable {
     let opening: Opening
     enum Phase: String, Encodable {
         case awaitingInit, awaitingBuffer, offered, starting, started, announced
-        case requestingPower, powerReply, querying, queried
+        case requestingPower, powerReply, querying, queried, timingReply, colorReply
     }
-    enum Operation: UInt32 { case panelOn = 2, hpd = 3 }
+    enum Operation: UInt32, Encodable { case panelOn = 2, hpd = 3, timing = 4, color = 5 }
     enum Action { case received, send(UInt64) }
 
     private(set) var phase = Phase.awaitingInit
@@ -27,6 +27,9 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var sequence: UInt16 = 0
     private(set) var hpd: HPD?
     private(set) var powerResult: UInt32?
+    private(set) var query: Operation?
+    private(set) var timing: Timing?
+    private(set) var color: Color?
 
     struct Progress: Encodable {
         let tx, rx: Ring.Cursors
@@ -68,7 +71,7 @@ struct VPhoneDCPAFK: Encodable {
             guard tx != nil, rx != nil else { return .received }
             phase = .starting
             return .send(0xA3 << 48)
-        case .starting, .started, .announced, .requestingPower, .powerReply, .querying, .queried:
+        case .starting, .started, .announced, .requestingPower, .powerReply, .querying, .queried, .timingReply, .colorReply:
             return nil
         }
     }
@@ -100,9 +103,8 @@ struct VPhoneDCPAFK: Encodable {
                 powerResult = data.u32(40)
                 phase = .powerReply
             } else {
-                guard let reply = HPD(packet, sequence: sequence) else { return false }
-                hpd = reply
-                phase = .queried
+                guard let query, acceptQuery(packet, for: query) else { return false }
+                self.query = nil
             }
         }
         rx.consume(packet, in: rings)
@@ -110,31 +112,62 @@ struct VPhoneDCPAFK: Encodable {
         return true
     }
 
-    struct HPD: Encodable {
+    struct HPD: Encodable, Equatable {
         let result: UInt32
         let connected: Bool
         let timingCount, colorCount: UInt32
+    }
 
-        init?(_ packet: Ring.Packet, sequence: UInt16) {
-            let data = packet.body
-            guard packet.type == 0, data.startIndex == 0, data.count == 64,
-                  data[0] == 2, data.u16(1) == sequence, data.u32(16) == 24, data.u32(20) == 0x00C0_2004,
-                  data.u16(32) == 1, data.u32(36) == 0, data.u32(40) == 0,
-                  data.u32(44) == 3, data.u32(48) == 20, data[52] <= 1 else { return nil }
-            result = data.u32(40)
-            connected = data[52] == 1
-            timingCount = data.u32(56)
-            colorCount = data.u32(60)
+    struct Timing: Encodable, Equatable {
+        let valid, width, height, fpsRaw, word4, word5: UInt32
+    }
+
+    struct Color: Encodable, Equatable {
+        let valid, colorimetry, eotf, encoding, bpp, word5: UInt32
+    }
+
+    // Inline queries only. Limit each list to the single 24-byte mode
+    // advertised by the powered display. Do not allocate from a guest count.
+    private mutating func acceptQuery(_ packet: Ring.Packet, for operation: Operation) -> Bool {
+        let data = packet.body
+        let size = operation == .hpd ? 64 : 80
+        guard packet.type == 0, data.startIndex == 0, data.count == size,
+              data.u64(0) == UInt64(sequence) << 8 | 2, data.u64(8) == 0,
+              data.u32(16) == size - 40, data.u32(20) == 0x00C0_2004,
+              data.u64(32) == 1, data.u32(40) == 0,
+              data.u32(44) == operation.rawValue, data.u32(48) == size - 44 else { return false }
+        switch operation {
+        case .hpd:
+            guard data[52] <= 1 else { return false }
+            hpd = HPD(result: data.u32(40), connected: data[52] == 1, timingCount: data.u32(56), colorCount: data.u32(60))
+            phase = .queried
+        case .timing:
+            guard data.u32(52) == 1 else { return false }
+            timing = Timing(valid: data.u32(56), width: data.u32(60), height: data.u32(64),
+                            fpsRaw: data.u32(68), word4: data.u32(72), word5: data.u32(76))
+            phase = .timingReply
+        case .color:
+            guard data.u32(52) == 1 else { return false }
+            color = Color(valid: data.u32(56), colorimetry: data.u32(60), eotf: data.u32(64),
+                          encoding: data.u32(68), bpp: data.u32(72), word5: data.u32(76))
+            phase = .colorReply
+        case .panelOn: return false
         }
+        return true
     }
 
     func canPost(_ op: Operation) -> Bool {
-        if phase == .announced { return sequence == 0 }
-        return phase == .powerReply && sequence == 1 && powerResult == 0 && op == .hpd
+        switch (phase, op) {
+        case (.announced, .panelOn), (.announced, .hpd): sequence == 0
+        case (.powerReply, .hpd): sequence == 1 && powerResult == 0
+        case (.queried, .timing):
+            sequence == 2 && powerResult == 0 && hpd?.connected == true && hpd?.timingCount == 1
+        case (.timingReply, .color): sequence == 3 && hpd?.colorCount == 1
+        default: false
+        }
     }
 
-    // At most one outstanding command for display 0. Only a successful
-    // power reply allows a second command. Both rings must be idle.
+    // At most one outstanding command for display 0. Both rings must be idle.
     mutating func post(_ op: Operation, in rings: UnsafeMutableRawBufferPointer) -> Bool {
         let bytes = UnsafeRawBufferPointer(rings)
         guard opening == .iBoot, canPost(op), let service, let tx, let rx,
@@ -152,7 +185,7 @@ struct VPhoneDCPAFK: Encodable {
         entry[37] = 0x10
         entry.putLE(UInt16(0xC0), at: 38)
         entry.putLE(UInt16(1), at: 48)
-        if op == .hpd { entry.putLE(UInt32(0x11C), at: 52) }
+        if op != .panelOn { entry.putLE(UInt32(0x11C), at: 52) }
         // Four bytes of return status precede the inline command.
         entry.putLE(op.rawValue, at: 60)
         entry.putLE(UInt32(length), at: 64)
@@ -160,6 +193,7 @@ struct VPhoneDCPAFK: Encodable {
         guard let next = tx.publish(entry, at: writeCursor, in: rings) else { return false }
         writeCursor = next
         sequence += 1
+        query = op == .panelOn ? nil : op
         phase = op == .panelOn ? .requestingPower : .querying
         return true
     }
