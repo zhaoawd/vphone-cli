@@ -5,7 +5,7 @@ import Hypervisor
 /// No device is attached and no unknown operation receives a response.
 enum VPhoneFirmwareEntry {
     enum Target {
-        case gfx(setup: Bool)
+        case asc(VPhoneASCEntry.Mode, VPhoneASCPreload, UnsafeMutableRawPointer)
         case application(bootArgs: UInt64, mode: VPhoneAPEntry.Mode)
     }
 
@@ -24,10 +24,16 @@ enum VPhoneFirmwareEntry {
         let systemRegister: String?
         let handledWrites: [String]
         let handledReads: [String]
+        let dataStores: [VPhoneASCPreload.DataStore]
+        let tuningProfile: String?
         let osLocked: Bool?
         let accessIPA: String?
         let guestSyndrome: String
         let guestFaultPC: String
+        let guestFaultAddress: String
+        let vectorBase: String
+        let translationTable: String
+        let translationControl: String
         let mmu: Bool
         let changedDataPages: Int
         let changedTextPages: Int
@@ -51,7 +57,7 @@ enum VPhoneFirmwareEntry {
         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, 0x3C5), "set firmware EL1h")
         let setup: Bool
         switch target {
-        case let .gfx(enabled): setup = enabled
+        case let .asc(mode, _, _): setup = mode != .first
         case let .application(bootArgs, mode):
             setup = mode != .first
             try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_MPIDR_EL1, 0x8000_0000), "boot MPIDR")
@@ -68,19 +74,51 @@ enum VPhoneFirmwareEntry {
         defer { timeout.cancel(); queue.sync {} }
         var permissions = VPhoneSPRR()
         var debug = VPhoneAPDebug()
+        var tuning: VPhoneIcestormTuning?
+        if case let .asc(mode, _, _) = target, mode.useTuning { tuning = .init() }
         var writes: [String] = []
         var reads: [String] = []
+        var stores: [VPhoneASCPreload.DataStore] = []
         var pc: UInt64 = 0
         execution: while true {
             try requireHV(hv_vcpu_run(cpu), "run isolated firmware entry")
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "firmware PC")
             let event = pointer.pointee
-            guard setup, writes.count + reads.count < 16, event.reason == HV_EXIT_REASON_EXCEPTION,
-                  let register = VPhoneARM64SysRegister(esr: event.exception.syndrome),
-                  pc >= physical, pc < codeEnd, try system(HV_SYS_REG_SCTLR_EL1) & 1 == 0 else { break }
+            guard setup, writes.count + reads.count < 16, stores.count < 1024,
+                  event.reason == HV_EXIT_REASON_EXCEPTION else { break }
+            let fault = event.exception
+            let translated = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
+            if translated {
+                guard case let .asc(mode, image, _) = target, mode.translatedStores,
+                      pc >= image.base, pc - image.base < codeEnd - physical else { break }
+            } else if pc < physical || pc >= codeEnd { break }
+            if case let .asc(mode, image, storage) = target, mode != .aligned, fault.physical_address >= physical,
+               let store = image.dataStore(offset: fault.physical_address - physical, syndrome: fault.syndrome) {
+                if translated {
+                    guard fault.virtual_address >= image.base,
+                          fault.virtual_address - image.base == fault.physical_address - physical else { break }
+                }
+                var value: UInt64 = 0
+                if store.reg != 31 {
+                    let source = hv_reg_t(rawValue: HV_REG_X0.rawValue + store.reg)
+                    try requireHV(hv_vcpu_get_reg(cpu, source, &value), "ASC store operand")
+                }
+                withUnsafeBytes(of: value.littleEndian) {
+                    (storage + store.offset).copyMemory(from: $0.baseAddress!, byteCount: store.width)
+                }
+                stores.append(store)
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit mixed-page data store")
+                continue
+            }
+            guard let register = VPhoneARM64SysRegister(esr: fault.syndrome) else { break }
             let operand = hv_reg_t(rawValue: HV_REG_X0.rawValue + register.gpr)
             if register.read {
-                guard case .application = target, let value = debug.read(register) else { break }
+                let response: UInt64?
+                switch target {
+                case .application: response = debug.read(register)
+                case .asc: response = translated ? tuning?.read(register) : nil
+                }
+                guard let value = response else { break }
                 if register.gpr != 31 {
                     try requireHV(hv_vcpu_set_reg(cpu, operand, value), "firmware system register result")
                 }
@@ -91,7 +129,9 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_get_reg(cpu, operand, &value), "firmware system register operand")
                 }
                 switch target {
-                case .gfx:
+                case .asc where translated:
+                    guard tuning?.write(register, value: value) == true else { break execution }
+                case .asc:
                     guard writes.count < 3, register.isPermissionWrite else { break execution }
                     try permissions.write(register, value: value)
                 case let .application(_, mode):
@@ -136,8 +176,11 @@ enum VPhoneFirmwareEntry {
         return try Observation(member: member, resetIPA: hex(ipa),
                                stop: kind, pc: hex(pc), pcOffset: offset, syndrome: syndrome,
                                systemRegister: systemRegister, handledWrites: writes, handledReads: reads,
+                               dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                osLocked: debug.locked, accessIPA: access,
                                guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)), guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)),
+                               guestFaultAddress: hex(system(HV_SYS_REG_FAR_EL1)), vectorBase: hex(system(HV_SYS_REG_VBAR_EL1)),
+                               translationTable: hex(system(HV_SYS_REG_TTBR0_EL1)), translationControl: hex(system(HV_SYS_REG_TCR_EL1)),
                                mmu: system(HV_SYS_REG_SCTLR_EL1) & 1 != 0, changedDataPages: changes.data,
                                changedTextPages: changes.text)
     }

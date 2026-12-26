@@ -1,0 +1,60 @@
+#!/bin/zsh
+set -euo pipefail
+
+lab=${1:a}
+inputs=${2:a}
+cd "${0:a:h}"
+dcp_observation() { print -r -- "$result" | plutil -extract "$1" raw -o - -; }
+
+for probe in dcp-entry dcp-setup dcp-linked; do
+    result=$("$lab" "$probe" "$inputs")
+    [[ $(dcp_observation member) == dcp && $(dcp_observation stop) == memoryWrite ]]
+    [[ $(dcp_observation changedTextPages) == 0 ]]
+    if [[ $probe == dcp-entry ]]; then
+        [[ $(dcp_observation mmu) == false && $(dcp_observation pcOffset) == 2260 ]]
+        [[ $(dcp_observation accessIPA) == 0x800302798 && $(dcp_observation changedDataPages) == 0 ]]
+    else
+        [[ $(dcp_observation dataStores.0.offset) == 3155864 && $(dcp_observation dataStores.0.width) == 8 ]]
+        [[ $(dcp_observation mmu) == true && $(dcp_observation pcOffset) == 120744 ]]
+        [[ $(dcp_observation changedDataPages) == 4 && $(dcp_observation vectorBase) == 0x1000 ]]
+        if [[ $probe == dcp-linked ]]; then
+            [[ $(dcp_observation accessIPA) == 0x3027c0 && $(dcp_observation guestSyndrome) == 0x2000000 ]]
+            [[ $(dcp_observation guestFaultPC) == 0x5c8 && $(dcp_observation translationTable) == 0x3f5f80 ]]
+        else
+            [[ $(dcp_observation accessIPA) == 0x8003027c0 && $(dcp_observation guestSyndrome) == 0x86000004 ]]
+            [[ $(dcp_observation guestFaultPC) == 0x8000005c8 && $(dcp_observation translationTable) == 0x8003f5f80 ]]
+        fi
+    fi
+    print "$probe reproduced DCP entry observation"
+done
+
+for probe in dcp-mapped dcp-relocated; do
+    result=$("$lab" "$probe" "$inputs")
+    [[ $(dcp_observation stop) == systemRead && $(dcp_observation systemRegister) == S3_0_C15_C3_1 ]]
+    [[ $(dcp_observation dataStores.131.offset) == 3160400 && $(dcp_observation dataStores.131.width) == 8 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation changedDataPages) == 18 ]]
+    [[ $(dcp_observation vectorBase) == 0x1800 && $(dcp_observation pcOffset) == 118356 ]]
+    if [[ $probe == dcp-mapped ]]; then
+        [[ $(dcp_observation resetIPA) == 0x0 && $(dcp_observation guestSyndrome) == 0x2000000 ]]
+    else
+        [[ $(dcp_observation resetIPA) == 0x800000000 && $(dcp_observation guestSyndrome) == 0x86000004 ]]
+    fi
+    print "$probe reproduced DCP mapped store and EHID3 observation"
+done
+
+result=$("$lab" dcp-icestorm "$inputs")
+[[ $(dcp_observation tuningProfile) == m1-icestorm && $(dcp_observation pcOffset) == 21292 ]]
+[[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x302bc0 ]]
+[[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation syndrome) == 0x9200004f ]]
+for direction in handledReads handledWrites; do
+    [[ $(dcp_observation "$direction.0") == S3_0_C15_C3_1 && $(dcp_observation "$direction.4") == S3_0_C15_C1_2 ]]
+done
+print "dcp-icestorm reproduced the indexed data store"
+
+result=$("$lab" dcp-aligned "$inputs")
+[[ $(dcp_observation tuningProfile) == m1-icestorm && $(dcp_observation pcOffset) == 142252 ]]
+[[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x231c00040 ]]
+[[ $(dcp_observation resetIPA) == 0x800002000 && $(dcp_observation translationTable) == 0x8003f7f80 ]]
+[[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation changedDataPages) == 27 ]]
+[[ $(dcp_observation mmu) == true && $(dcp_observation syndrome) == 0x938a0006 ]]
+print "dcp-aligned reproduced the DCP +0x40 read"

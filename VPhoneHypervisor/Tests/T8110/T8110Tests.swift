@@ -66,6 +66,8 @@ struct T8110Tests {
                 try testTargetBootPlan(URL(fileURLWithPath: CommandLine.arguments[2]))
             } else if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--gfx" {
                 try testGFXImages(URL(fileURLWithPath: CommandLine.arguments[2]))
+            } else if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--dcp" {
+                try testDCPImage(URL(fileURLWithPath: CommandLine.arguments[2]))
             } else if let directory = CommandLine.arguments.dropFirst().first {
                 try testTargetTree(URL(fileURLWithPath: directory))
             }

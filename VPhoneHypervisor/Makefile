@@ -66,7 +66,7 @@ test-dt: $(OUT)/vphone_hv_fw.o
 T8110_SRC := $(wildcard T8110/*.swift)
 T8110_TESTS := $(wildcard Tests/T8110/*.swift)
 T8110_LAB := $(wildcard T8110/Lab/*.swift)
-T8110_COMMON := $(T8110_SRC) $(OUT)/vphone_hv_fw.o $(OUT)/vphone_hv_frame.o T8110/Bridge.h Makefile
+T8110_COMMON := $(T8110_SRC) $(OUT)/vphone_hv_fw.o $(OUT)/vphone_hv_frame.o T8110/Bridge.h vphone_hv_mmio_access.h Makefile
 T8110_LINK := -lcompression -framework Hypervisor -framework Metal -framework IOSurface -framework QuartzCore
 T8110_SWIFT := xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.2 \
                -module-cache-path "$(abspath $(OUT)/.build/T8110Modules)"
@@ -94,6 +94,12 @@ test-t8110-gfx: $(OUT)/T8110Tests t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@$(OUT)/T8110Tests --gfx "$(T8110_INPUTS)"
 	@zsh Tests/T8110/GFXEntry.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
+
+.PHONY: test-t8110-dcp
+test-t8110-dcp: $(OUT)/T8110Tests t8110-lab
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@$(OUT)/T8110Tests --dcp "$(T8110_INPUTS)"
+	@zsh Tests/T8110/DCPEntry.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
 
 test-t8110-metal: $(OUT)/T8110Tests
 	@$(OUT)/T8110Tests --metal

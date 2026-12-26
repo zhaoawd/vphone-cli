@@ -1,0 +1,49 @@
+import Foundation
+
+func testDCPImage(_ directory: URL) throws {
+    var cpu = VPhoneIcestormTuning()
+    let read = VPhoneARM64SysRegister(esr: 0x62323d27)!
+    let write = VPhoneARM64SysRegister(esr: 0x62323d26)!
+    try check(cpu.read(read) == 0x2030001fe0 && cpu.read(write) == nil)
+    try check(!cpu.write(read, value: 55))
+    try check(cpu.write(write, value: 0x2030001fe4))
+    try check(cpu.read(read) == 0x2030001fe4 && VPhoneIcestormTuning().read(read) == 0x2030001fe0)
+    try check(cpu.read(VPhoneARM64SysRegister(esr: 0x62303d27)!) == nil)
+    try check(!cpu.write(VPhoneARM64SysRegister(esr: 0x6235bc88)!, value: 0))
+    try check(cpu.read(VPhoneARM64SysRegister(esr: 0x6239bc19)!) == nil)
+    let manifest = try Data(contentsOf: directory.appendingPathComponent("BuildManifest.plist"))
+    let release = try VPhoneD16Firmware(manifest: manifest)
+    let image = try Data(contentsOf: directory.appendingPathComponent(release.components["DCP"]!))
+    try release.verify(image, component: "DCP")
+    try VPhoneD16Firmware.decoded(image) { bytes in
+        let original = Data(bytes)
+        let dcp = try VPhoneASCPreload(member: original, tag: "dcp")
+        try check(dcp.uuid == "BB7EA4DC-472B-357E-96BB-7B67062E7DA6")
+        try check(dcp.runtime == "RTKit_release-3514.0.15.release")
+        try check(dcp.base == 0 && dcp.entryOffset == 0 && dcp.codeBytes == 0x302000)
+        try check(dcp.memory == original[0x1000...] && dcp.memory.count == 0x546000)
+        try check(dcp.mapping.executableBytes == 0x300000 && dcp.mapping.mappedBytes == 0x548000)
+        try check(dcp.mapping.writable == 0x304000 ..< 0x544000)
+        let aligned = try VPhoneASCPreload.Mapping(text: dcp.codeBytes, count: dcp.memory.count, alignData: true)
+        try check(aligned.prefix == 0x2000 && aligned.executableBytes == 0x304000)
+        try check(aligned.mappedBytes == 0x548000 && aligned.writable == 0x304000 ..< 0x548000)
+        let fault: UInt64 = 0x93c1804f
+        let store = dcp.dataStore(offset: 0x302798, syndrome: fault)
+        try check(store?.offset == 0x302798 && store?.width == 8 && store?.reg == 1)
+        for offset: UInt64 in [0, 0x301ff8, 0x302001, 0x303ffc, 0x304000, 0x544000, 0x546000, .max] {
+            try check(dcp.dataStore(offset: offset, syndrome: fault) == nil)
+        }
+        for bit in [0, 6, 7, 8, 10, 14, 15, 21, 24, 25, 26, 31, 32] {
+            try check(dcp.dataStore(offset: 0x302798, syndrome: fault ^ (1 << bit)) == nil)
+        }
+        try check(dcp.sections["_rtk_mtab"]?.size == 1024)
+        try check(dcp.sections["_rtk_page_tables"]?.size == 0xC0000)
+        try check(dcp.sections["_rtk_boot"]?.offset == 0x3F0000)
+        var altered = original
+        altered[0x1000] ^= 1
+        try rejects { _ = try VPhoneASCPreload(member: altered, tag: "dcp") }
+        try rejects { _ = try VPhoneASCPreload(member: original, tag: "b000") }
+        try rejects { _ = try VPhoneASCPreload(member: original.dropLast(), tag: "dcp") }
+    }
+    print("Verified D16AP 24A437 DCP text, data and RTKit sections")
+}
