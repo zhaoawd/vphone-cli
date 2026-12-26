@@ -73,15 +73,35 @@ private func testASCIOPMailbox() throws {
     try rejects { try live.wake() }
     let word: UInt64 = 0x0010_0000_000C_000C
     try check(live.transfer(.init(offset: 0x4820, first: word, second: 0)) != nil)
+    var delayed = live
+    try delayed.receiveHello()
+    try delayed.receiveHello()
+    try check(delayed.awaitingReply && delayed.messagesForIOP == 1 && delayed.sentByAP.count == 1)
+    try check(try delayed.pendingMessages().isEmpty && delayed.receivedByAP.count == 1)
+    try delayed.replyToHello()
+    try delayed.replyToHello()
     try live.replyToHello()
     try live.replyToHello()
     try check(live.receivedByAP == [.init(endpoint: 0, data: word)])
     try check(try live.pendingMessages().isEmpty)
     try check(live.sentByAP.count == 2 && live.messagesForIOP == 2)
+    try check(!delayed.awaitingReply && delayed.sentByAP == live.sentByAP && delayed.messagesForIOP == 2)
     let read = VPhoneASCFIFOTrace.Pair(offset: 0x4810, first: nil, second: nil)
+    try check(delayed.access(.init(offset: 0x4818, width: 8, store: nil)) == nil)
+    for _ in 0 ..< 2 {
+        try check(delayed.access(.init(offset: 0x4810, width: 8, store: nil)) == delayed.sentByAP[0].data)
+        try check(delayed.readingByIOP == delayed.sentByAP[0] && delayed.receivedByIOP.isEmpty)
+    }
+    try check(delayed.access(.init(offset: 0x4818, width: 4, store: nil)) == nil)
+    try check(delayed.receivedByIOP.isEmpty && delayed.messagesForIOP == 2)
+    try check(delayed.access(.init(offset: 0x4818, width: 8, store: nil)) == 0)
+    try check(delayed.readingByIOP == nil && delayed.receivedByIOP == [delayed.sentByAP[0]])
+    try check(delayed.transfer(read)?.0 == delayed.sentByAP[1].data)
+    try check(delayed.receivedByIOP == delayed.sentByAP && delayed.messagesForIOP == 0)
     try check(live.transfer(read)?.0 == 0x0060_0000_0000_0220)
     try check(live.transfer(read)?.0 == 0x0020_0000_000C_000C)
     try check(live.messagesForIOP == 0 && live.transfer(read) == nil)
+    try check(live.receivedByIOP == live.sentByAP && live.readingByIOP == nil)
     var box = VPhoneASCMailbox()
     try rejects { try box.writeIOP(0x4110, 4, 1) }
     try box.write(0x44, 4, 0x10)

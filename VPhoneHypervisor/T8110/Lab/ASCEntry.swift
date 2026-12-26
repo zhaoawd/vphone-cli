@@ -10,14 +10,14 @@ enum VPhoneASCEntry {
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
-        case delayed165, delayed166
+        case delayed165, delayed166, ack165, ack166
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
                                   .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer, .heap165, .heap166,
-                                  .delayed165, .delayed166]
+                                  .delayed165, .delayed166, .ack165, .ack166]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -29,13 +29,20 @@ enum VPhoneASCEntry {
         var mailboxControl: Bool { self == .mailbox || initialAON != nil }
         var inboxLine: VPhoneASCIOP.InboxLine? {
             switch self {
-            case .event165, .edge165, .heap165, .delayed165: .first
-            case .event166, .edge166, .heap166, .delayed166: .second
+            case .event165, .edge165, .heap165, .delayed165, .ack165: .first
+            case .event166, .edge166, .heap166, .delayed166, .ack166: .second
             default: nil
             }
         }
-        var delayedReply: Bool { self == .delayed165 || self == .delayed166 }
-        var heapIRQ: Bool { self == .heap165 || self == .heap166 || delayedReply }
+        enum Delay { case exchange, acknowledgement }
+        var delay: Delay? {
+            switch self {
+            case .ack165, .ack166: .acknowledgement
+            case .delayed165, .delayed166: .exchange
+            default: nil
+            }
+        }
+        var heapIRQ: Bool { self == .heap165 || self == .heap166 || delay != nil }
         var edge: Bool { self == .edge165 || self == .edge166 || heapIRQ }
         var readDebug: Bool { self == .event || inboxLine != nil }
         var injectIRQ: Bool { self == .irq || readDebug }

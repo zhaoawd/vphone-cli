@@ -62,12 +62,15 @@ enum VPhoneFirmwareEntry {
         let fifoMask: UInt32?
         let firstSend: MailboxSend?
         let replyAtWaitPC: String?
+        let helloReadBeforeWait: Bool?
         let wait: Wait?
         let dataAbort: VPhoneDCPVectorObserver.Report?
         let crash: VPhoneRTKitCrash?
         let diagnostics: [VPhoneDCPVectorObserver.Diagnostic]?
         let toAP: [VPhoneASCMailbox.Message]?
         let receivedByAP, sentByAP: [VPhoneASCMailbox.Message]?
+        let receivedByIOP: [VPhoneASCMailbox.Message]?
+        let readingByIOP: VPhoneASCMailbox.Message?
         let pendingForIOP: Int?
         let mailboxIRQ: [Bool]?
         let observedMDSCR: String?
@@ -107,7 +110,8 @@ enum VPhoneFirmwareEntry {
         var firstSend: MailboxSend?
         var vectorObserver: VPhoneDCPVectorObserver?
         var reply = false
-        var delayedReply = false
+        var delay: VPhoneASCEntry.Mode.Delay?
+        var helloReadBeforeWait: Bool?
         var replyAtWaitPC: String?
         var injectIRQ = false
         var edge = false
@@ -116,8 +120,8 @@ enum VPhoneFirmwareEntry {
         var levels = [Bool]()
         if case let .asc(mode, _, _) = target, mode.fifoEnabled {
             fifo = try .init()
-            delayedReply = mode.delayedReply
-            reply = mode.replyEnabled && !delayedReply
+            delay = mode.delay
+            reply = mode.replyEnabled && delay == nil
             injectIRQ = mode.injectIRQ
             edge = mode.edge
             inboxLine = mode.inboxLine
@@ -173,6 +177,7 @@ enum VPhoneFirmwareEntry {
         var stores: [VPhoneASCPreload.DataStore] = []
         var pc: UInt64 = 0
         execution: while true {
+            if delay == .acknowledgement { try fifo?.receiveHello() }
             if reply { try fifo?.replyToHello() }
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
@@ -199,8 +204,10 @@ enum VPhoneFirmwareEntry {
             // Delay this peer's response to the first WFI. Resume just
             // once, only when the reply raises an enabled inbox IRQ.
             // Leave WFE, masked inboxes and subsequent waits observable.
-            if delayedReply, translated, replyAtWaitPC == nil, fault.syndrome >> 26 == 1,
+            if let delay, translated, replyAtWaitPC == nil, fault.syndrome >> 26 == 1,
                fault.syndrome & 3 == 0, let inboxLine, fifo?.messagesForIOP == 0 {
+                helloReadBeforeWait = fifo?.awaitingReply
+                if delay == .acknowledgement && helloReadBeforeWait != true { break }
                 try fifo?.replyToHello()
                 guard fifo?.requestIRQ == true, io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
                 replyAtWaitPC = hex(pc)
@@ -478,10 +485,13 @@ enum VPhoneFirmwareEntry {
                                heap: changes.heap, heapPages: changes.heapPages,
                                allocation: traceEntry == nil ? vectorObserver?.observed : nil,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
-                               firstSend: firstSend, replyAtWaitPC: replyAtWaitPC, wait: wait,
+                               firstSend: firstSend, replyAtWaitPC: replyAtWaitPC,
+                               helloReadBeforeWait: helloReadBeforeWait, wait: wait,
                                dataAbort: vectorObserver?.report, crash: crash, diagnostics: diagnostics,
                                toAP: fifo?.pendingMessages(),
-                               receivedByAP: fifo?.receivedByAP, sentByAP: fifo?.sentByAP, pendingForIOP: fifo?.messagesForIOP,
+                               receivedByAP: fifo?.receivedByAP, sentByAP: fifo?.sentByAP,
+                               receivedByIOP: fifo?.receivedByIOP, readingByIOP: fifo?.readingByIOP,
+                               pendingForIOP: fifo?.messagesForIOP,
                                mailboxIRQ: injectIRQ ? levels : nil,
                                observedMDSCR: observedMDSCR.map(hex),
                                physicalTimerControl: timer.accessed ? timer.control : nil,

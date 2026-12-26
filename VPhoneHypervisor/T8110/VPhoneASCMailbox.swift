@@ -78,6 +78,7 @@ struct VPhoneASCMailbox {
     private var inbox = FIFO()
     private var outbox = FIFO()
     var pendingForIOP: Int { inbox.count }
+    var readingByIOP: Message? { inbox.reading ? inbox.first : nil }
     private(set) var running = false
 
     /// Candidate D16AP order. The first and third IRQs are the higher
@@ -155,6 +156,9 @@ struct VPhoneASCFIFOTrace {
     private(set) var log = [Access]()
     private(set) var sentByAP = [VPhoneASCMailbox.Message]()
     private(set) var receivedByAP = [VPhoneASCMailbox.Message]()
+    private(set) var receivedByIOP = [VPhoneASCMailbox.Message]()
+    var readingByIOP: VPhoneASCMailbox.Message? { box.readingByIOP }
+    private(set) var awaitingReply = false
     private var box = VPhoneASCMailbox()
 
     init() throws { try box.write(0x44, 4, 0x10) }
@@ -173,7 +177,7 @@ struct VPhoneASCFIFOTrace {
         try submit(6 << 52 | 0x220)
     }
 
-    mutating func replyToHello() throws {
+    mutating func receiveHello() throws {
         guard receivedByAP.isEmpty, box.irqLevels[2] else { return }
         var staged = self
         let data = try staged.box.read(0x8830, 8)
@@ -183,7 +187,17 @@ struct VPhoneASCFIFOTrace {
         guard endpoint == 0, data >> 32 == 1 << 20,
               (data & 0xFFFF) <= 12, ((data >> 16) & 0xFFFF) >= 12 else { return }
         staged.receivedByAP.append(.init(endpoint: 0, data: data))
+        staged.awaitingReply = true
+        self = staged
+    }
+
+    mutating func replyToHello() throws {
+        guard awaitingReply || (receivedByAP.isEmpty && box.irqLevels[2]) else { return }
+        var staged = self
+        try staged.receiveHello()
+        guard staged.awaitingReply else { return }
         try staged.submit(2 << 52 | 12 << 16 | 12)
+        staged.awaitingReply = false
         self = staged
     }
 
@@ -199,7 +213,11 @@ struct VPhoneASCFIFOTrace {
                 try box.writeIOP(offset, width, store)
                 result = store
             } else {
+                // A payload read latches the head only. Record delivery
+                // after the matching endpoint read has committed the pop.
+                let latched = box.readingByIOP
                 result = try box.readIOP(offset, width)
+                if let latched, box.readingByIOP == nil { receivedByIOP.append(latched) }
             }
         } catch { return nil }
         log.append(.init(offset: offset, width: width, store: pending.store != nil, value: result))

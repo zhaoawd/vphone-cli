@@ -258,20 +258,29 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         print "$probe used the additional heap and entered a different wait loop"
     done
     for line in 165 166; do
-        for timing in heap delayed; do
+        for timing in heap delayed ack; do
             probe=dcp-$timing$line
             result=$("$lab" "$probe" "$inputs")
             [[ $(dcp_observation stop) == wait && $(dcp_observation wait.link) == 0x26464 ]]
             [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation heapPages) == 3 ]]
             [[ $(dcp_observation receivedByAP.0.data) == $hello && $(dcp_observation sentByAP.1.data) == $answer ]]
-            [[ $(dcp_observation fifoIO.4.value) == $power && $(dcp_observation fifoIO.4.offset) == 18448 ]]
+            [[ $(dcp_observation receivedByIOP.0.data) == $power && $(dcp_observation receivedByIOP.0.endpoint) == 0 ]]
+            if dcp_observation receivedByIOP.1.data >/dev/null 2>&1 || dcp_observation readingByIOP.data >/dev/null 2>&1; then
+                print -u2 "$probe read HELLO_REPLY, update the delivery observation"
+                exit 1
+            fi
             [[ $(dcp_observation pendingForIOP) == 1 && $(dcp_observation mailboxIRQ.4) == false ]]
             for index in 51 53; do
                 [[ $(dcp_observation io.$index.offset) == 2072 && $(dcp_observation io.$index.write) == false ]]
                 (( $(dcp_observation io.$index.value) == 0x10000 + line ))
             done
-            if [[ $timing == delayed ]]; then
+            if [[ $timing != heap ]]; then
                 [[ $(dcp_observation replyAtWaitPC) == 0x1be84 ]]
+                if [[ $timing == ack ]]; then
+                    [[ $(dcp_observation helloReadBeforeWait) == true ]]
+                else
+                    [[ $(dcp_observation helloReadBeforeWait) == false ]]
+                fi
             elif dcp_observation replyAtWaitPC >/dev/null 2>&1; then
                 print -u2 "Unexpected delayed reply in $probe"
                 exit 1
