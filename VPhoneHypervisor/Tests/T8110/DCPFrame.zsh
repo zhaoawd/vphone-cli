@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -euo pipefail
 
-# Exercise the boot timing and an independently submitted G14P frame.
+# Exercise the boot timing, G14P submission and DCP use of the same pages.
 lab=${1:a}
 inputs=${2:a}
 shaders=${3:a}
@@ -9,6 +9,7 @@ cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-dcp-frame.XXXXXXXX")
 function cleanup_dcp_frame_test() {
     rm -f "$out"/boot-{fill,tex}-{queue.json,render.json,frame.png}
+    rm -f "$out"/boot-{fill,tex}-{dcp-frame,dcp-frame-reference}.{json,png}
     rmdir "$out"
 }
 trap cleanup_dcp_frame_test EXIT
@@ -29,4 +30,32 @@ for fragment in fill tex; do
     error=$(plutil -extract maxReferenceError raw -o - "$base-render.json")
     [[ $error == 0 || $error == 1 ]]
     print "G14 $fragment matched the DCP timing on 622 pages, CPU difference $error"
+
+    for probe in dcp-frame-reference dcp-frame; do
+        report="$base-$probe.json"
+        "$lab" "$probe" "$inputs" "$base-queue.json" "$base-$probe.png" > "$report"
+        [[ $(plutil -extract pages raw -o - "$report") == 622 ]]
+        [[ $(plutil -extract bootDisplay.checkedBytes raw -o - "$report") == 10183680 ]]
+        [[ $(plutil -extract bootDisplay.afk.phase raw -o - "$report") == endReply ]]
+        [[ $(plutil -extract bootDisplay.afk.swapID raw -o - "$report") == 1 ]]
+        for field in powerResult modeResult layerResult endResult; do
+            [[ $(plutil -extract "bootDisplay.afk.$field" raw -o - "$report") == 0 ]]
+        done
+        for address in afk.layer.surface.address plane.firstAddress plane.secondAddress; do
+            (( $(plutil -extract "bootDisplay.$address" raw -o - "$report") == 0x900010000 ))
+        done
+        for pair expected in width 1080 height 2340 stride 4352; do
+            [[ $(plutil -extract "bootDisplay.plane.$pair" raw -o - "$report") == $expected ]]
+        done
+        for cursor in reader writer; do
+            [[ $(plutil -extract "bootDisplay.progress.tx.$cursor" raw -o - "$report") == 1216 ]]
+            [[ $(plutil -extract "bootDisplay.progress.rx.$cursor" raw -o - "$report") == 960 ]]
+        done
+    done
+    [[ $(plutil -extract guest.console raw -o - "$base-dcp-frame.json") == DITTGR ]]
+    [[ $(plutil -extract maxReferenceError raw -o - "$base-dcp-frame.json") == $error ]]
+    [[ $(plutil -extract maxExportError raw -o - "$base-dcp-frame.json") == 0 ]]
+    cmp "$base-frame.png" "$base-dcp-frame.png"
+    if [[ $error == 0 ]]; then cmp "$base-frame.png" "$base-dcp-frame-reference.png"; fi
+    print "DCP accepted $fragment layers over the scalar and Metal render pages and preserved the output"
 done

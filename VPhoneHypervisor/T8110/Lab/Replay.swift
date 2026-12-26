@@ -6,6 +6,36 @@ import Metal
 import UniformTypeIdentifiers
 
 extension T8110Lab {
+    struct BootDisplay: Encodable {
+        let afk: VPhoneDCPAFK
+        let progress: VPhoneDCPAFK.Progress
+        let plane: VPhoneDCPPlane
+        let checkedBytes: Int
+    }
+
+    // The diagnostic guest has released its VM by this point. Reuse the
+    // same RAM in a separate DCP VM and validate it once more after WFI.
+    private static func verifyBootDisplay(_ directory: URL?, _ memory: VPhoneFrameMemory,
+                                          _ pages: [Range<UInt64>], _ pixels: Data) throws -> BootDisplay? {
+        guard let directory else { return nil }
+        guard memory.completion != nil, memory.graphicsCompletion?.count == 2 else {
+            throw VPhoneT8110Error("Expected completed compute, TA and 3D work")
+        }
+        let frame = try VPhoneDCPBootFrame(memory, rendered: pages)
+        let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: .swapStatus,
+                                                 board: memory.bus.board, directory: directory, bootFrame: frame)
+        guard observation.stop == "wait", observation.changedTextPages == 0, observation.logPaddingChanged == false,
+              observation.toAP?.isEmpty == true, observation.pendingForIOP == 0,
+              let afk = observation.afk, afk.phase == .endReply, afk.endResult == 0, afk.layer == frame.layer,
+              let progress = observation.afkProgress, progress.tx.reader == progress.tx.writer,
+              progress.rx.reader == progress.rx.writer, let plane = observation.pipe?.plane else {
+            throw VPhoneT8110Error("Incomplete DCP frame submission at \(observation.pc) (\(observation.stop))")
+        }
+        let data = try frame.read(plane)
+        guard data == pixels else { throw VPhoneT8110Error("DCP boot layer differs from rendered bytes") }
+        return BootDisplay(afk: afk, progress: progress, plane: plane, checkedBytes: data.count)
+    }
+
     struct ReferenceReport: Encodable {
         let device = "CPU"
         let origin: VPhoneFrameTrace.Origin
@@ -13,10 +43,11 @@ extension T8110Lab {
         let scalarCompute: [VPhoneAGXDispatch.Report]
         let completion: VPhoneG14Completion.Report?
         let graphicsCompletion: [VPhoneG14Completion.Report]?
+        let bootDisplay: BootDisplay?
     }
 
-    static func reference(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL) throws -> ReferenceReport {
-        let memory = try VPhoneFrameMemory(trace, board: board)
+    static func reference(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL, boot: URL?) throws -> ReferenceReport {
+        let memory = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: boot != nil)
         try memory.configureDisplay()
         let compute = try memory.runCompute { code, input, threads in
             (try VPhoneAGXComputeProgram(code: code).evaluate(input, threads: threads), false)
@@ -24,10 +55,11 @@ extension T8110Lab {
         let work = try memory.prepare()
         let layout = work.input.target
         let frame = try memory.publish(work, bytes: work.input.reference())
+        let bootDisplay = try verifyBootDisplay(boot, memory, work.destination.ranges, frame)
         try savePNG(frame, layout, to: png)
         return ReferenceReport(origin: trace.origin, width: layout.width, height: layout.height,
                                stride: layout.stride, pages: work.destination.ranges.count, scalarCompute: compute,
-                               completion: memory.completion, graphicsCompletion: memory.graphicsCompletion)
+                               completion: memory.completion, graphicsCompletion: memory.graphicsCompletion, bootDisplay: bootDisplay)
     }
 
     struct ReplayReport: Encodable {
@@ -41,10 +73,11 @@ extension T8110Lab {
         let completion: VPhoneG14Completion.Report?
         let maxReferenceError, maxExportError: Int
         let gpuMilliseconds: Double
+        let bootDisplay: BootDisplay?
     }
 
-    static func replay(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL, present: Bool) throws -> ReplayReport {
-        let memory = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: present)
+    static func replay(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL, present: Bool, boot: URL?) throws -> ReplayReport {
+        let memory = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: present || boot != nil)
         let renderer = try VPhoneAGXRenderer()
         let engine = VPhoneAGXComputeEngine(renderer: renderer)
         let compute: VPhoneAGXDispatch.Run = { code, input, threads in
@@ -86,13 +119,14 @@ extension T8110Lab {
         }
         guard let result, let output else { throw VPhoneT8110Error("No display output") }
         let frame = result.frame
+        let bootDisplay = try verifyBootDisplay(boot, memory, result.pages, frame.bytes)
         try savePNG(output.data, layout, to: png)
         return ReplayReport(guest: guest, origin: trace.origin, device: renderer.device.name, width: layout.width,
                             height: layout.height, stride: output.stride, pages: result.pages.count,
                             computePasses: frame.computePasses, draws: frame.draws,
                             privateDraws: frame.privateDraws, pipelineHits: frame.pipelineHits, translatedCompute: translated,
                             completion: memory.completion, maxReferenceError: result.error,
-                            maxExportError: output.error, gpuMilliseconds: frame.gpuSeconds * 1000)
+                            maxExportError: output.error, gpuMilliseconds: frame.gpuSeconds * 1000, bootDisplay: bootDisplay)
     }
 
     static func compare(_ data: Data, _ expected: Data, _ shape: VPhoneFrameSurface) throws -> Int {

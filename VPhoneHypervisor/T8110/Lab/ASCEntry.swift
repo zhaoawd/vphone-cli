@@ -325,7 +325,9 @@ enum VPhoneASCEntry {
     }
 
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil,
-                    traceEntry: UInt64? = nil, directory: URL? = nil) throws -> VPhoneFirmwareEntry.Observation {
+                    traceEntry: UInt64? = nil, directory: URL? = nil,
+                    bootFrame: VPhoneDCPBootFrame? = nil) throws -> VPhoneFirmwareEntry.Observation {
+        guard bootFrame == nil || mode == .swapStatus else { throw VPhoneT8110Error("Unexpected DCP boot frame") }
         let base = mode.linkedBase ? image.base : VPhoneASCPreload.isolatedBase
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
@@ -419,14 +421,42 @@ enum VPhoneASCEntry {
         let rings = mode != .afkBuffer ? service?.afkBase.map {
             UnsafeMutableRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPAFK.bufferSize)
         } : nil
+        let page = VPhoneDeviceRAM.pageSize
         var framebuffer: VPhoneDeviceRAM?
+        var mappedPages = 0
         defer {
             if let framebuffer { hv_vm_unmap(framebuffer.base, framebuffer.size) }
+            if let bootFrame {
+                for index in 0 ..< mappedPages {
+                    hv_vm_unmap(bootFrame.layer.surface.address + UInt64(index * page), page)
+                }
+            }
         }
         func prepareLayer(_ afk: VPhoneDCPAFK) throws -> VPhoneDCPBootLayer {
-            guard mode.postsLayer, framebuffer == nil, let board, let service, service.afkBase != nil,
+            guard mode.postsLayer, framebuffer == nil, mappedPages == 0, let board, let service, service.afkBase != nil,
                   afk.canPost(.swapLayer), let timing = afk.timing else {
                 throw VPhoneT8110Error("Missing active DCP swap or layer storage")
+            }
+            if let bootFrame {
+                let layer = bootFrame.layer
+                let address = layer.surface.address
+                guard address >= base + UInt64(size), layer.surface.width == timing.width,
+                      layer.surface.height == timing.height else {
+                    throw VPhoneT8110Error("Rendered layer conflicts with the DCP image or active timing")
+                }
+                try bootFrame.validate()
+                // Alias the actual render pages in DCP IOVA order. Keep
+                // partial mappings accounted for on every error path.
+                try bootFrame.ram.withReadOnlyMapping { bytes in
+                    for range in bootFrame.pages {
+                        let offset = Int(range.lowerBound - bootFrame.ram.base)
+                        let pointer = UnsafeMutableRawPointer(mutating: bytes + offset)
+                        try requireHV(hv_vm_map(pointer, address + UInt64(mappedPages * page), page,
+                                               UInt64(HV_MEMORY_READ)), "map rendered DCP boot page")
+                        mappedPages += 1
+                    }
+                }
+                return layer
             }
             let layer = try VPhoneDCPBootLayer(address: base + UInt64(size), width: timing.width, height: timing.height,
                                                dcp: board.dartMappers["mapper-dcp"], display: board.dartMappers["mapper-disp0"],

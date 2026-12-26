@@ -23,7 +23,7 @@ struct T8110Lab {
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
                           "graphics-sample": 5, "graphics": 4, "storage": 3, "smp": 3,
-                          "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6,
+                          "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6, "dcp-frame": 5, "dcp-frame-reference": 5,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
                           "ap-map": 3, "ap-entry": 3, "ap-setup": 3, "ap-dram": 3, "ap-sprr": 3]
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
@@ -45,6 +45,7 @@ struct T8110Lab {
                        vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled [triangles|quads|u8|u16|u32|strip|strip8|strip16|strip32|multi|rebind]]
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json>
+                       vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count>
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
@@ -83,12 +84,14 @@ struct T8110Lab {
                 let loop = try VPhoneG14Loop(board: board, compute: computeShader(arguments[3]),
                                              draw: VPhoneAGXRenderProgram(archive), count: count)
                 try report(runLoop(loop, metal: arguments[1] == "frames-metal"))
-            case "replay", "present":
+            case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
-                try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4]), present: arguments[1] == "present"))
-            case "reference":
+                try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4]), present: arguments[1] == "present",
+                                  boot: arguments[1] == "dcp-frame" ? directory : nil))
+            case "reference", "dcp-frame-reference":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
-                try report(reference(board, trace: trace, png: URL(fileURLWithPath: arguments[4])))
+                try report(reference(board, trace: trace, png: URL(fileURLWithPath: arguments[4]),
+                                     boot: arguments[1] == "dcp-frame-reference" ? directory : nil))
             case "cdm":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(VPhoneFrameMemory(trace, board: board).decodeCommands())

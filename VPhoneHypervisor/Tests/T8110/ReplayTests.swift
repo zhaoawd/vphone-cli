@@ -86,6 +86,8 @@ private func testBootTiming(_ board: VPhoneD16Board) throws {
     for i in pages.indices { pixels[i * 0x4000] = UInt8(truncatingIfNeeded: i) }
     pixels[pixels.count - 1] = 0xAB
     try check(try memory.publish(work, bytes: pixels) == pixels)
+    try rejects { _ = try VPhoneDCPBootFrame(memory, rendered: pages) }
+    try testBootFrameMappings(board, trace, pixels)
 
     // Same leaf index in another directory must have no mapping.
     var other = trace
@@ -93,6 +95,53 @@ private func testBootTiming(_ board: VPhoneD16Board) throws {
     let stale = try VPhoneFrameMemory(other, board: board)
     try stale.configureDisplay()
     try rejects { _ = try stale.prepare() }
+}
+
+private func testBootFrameMappings(_ board: VPhoneD16Board, _ trace: VPhoneFrameTrace, _ pixels: Data) throws {
+    let memory = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: true)
+    try memory.configureDisplay()
+    let work = try memory.prepare()
+    try memory.commit(work, bytes: pixels)
+    let pages = work.destination.ranges
+    func bind() throws -> VPhoneDCPBootFrame { try VPhoneDCPBootFrame(memory, rendered: pages) }
+    let dcp = try memory.bus.client(mapper: "mapper-dcp", bank: 0, ram: memory.ram)
+    let io = trace.displayAddress
+    try rejects { _ = try dcp.mapping(at: io, count: 4) }
+    try rejects { _ = try VPhoneDCPBootFrame(memory, rendered: Array(pages.dropLast())) }
+    var reordered = pages
+    reordered.swapAt(0, 1)
+    try rejects { _ = try VPhoneDCPBootFrame(memory, rendered: reordered) }
+    try rejects { _ = try dcp.mapping(at: io, count: 4) }
+
+    let frame = try bind()
+    try check(frame.layer.surface.address == io && frame.pages == pages)
+    try frame.validate()
+    let snapshot = try dcp.capture(at: io, count: pixels.count)
+    try check(snapshot.data == pixels && snapshot.ranges == pages)
+    try rejects { _ = try dcp.mapping(at: io, count: 4, write: true) }
+    try rejects { _ = try dcp.mapping(at: io - 4, count: 4) }
+    try rejects { _ = try dcp.mapping(at: io + UInt64(frame.layer.mappedBytes), count: 4) }
+    try rejects { _ = try frame.read(VPhoneDCPPlane()) }
+    guard let controller = board.devices["dart-dcp"] else { throw TestFailure("Missing DCP DART") }
+    try memory.bus.write(controller.base + 0x80, size: 4, value: 0)
+    try rejects { try frame.validate() }
+    let displayStale = try bind()
+    try memory.bus.write(memory.bankBase + 0x80, size: 4, value: 0)
+    try rejects { try displayStale.validate() }
+    let tableStale = try bind()
+    let root = memory.ram.base + UInt64(trace.ramSize)
+    try memory.ram.storeWord(0, at: root + (io >> 25) * 8)
+    try rejects { try tableStale.validate() }
+    let targetStale = try bind()
+    try memory.ram.store(Data([0x21]), at: pages[621].lowerBound)
+    try rejects { try targetStale.validate() }
+    try memory.ram.store(Data([1]), at: pages[621].upperBound)
+    try rejects { _ = try bind() }
+    try memory.ram.store(Data([0]), at: pages[621].upperBound)
+    let uatStale = try bind()
+    let ttbr = trace.contexts + UInt64(trace.context) * 16
+    try memory.ram.storeWord(try memory.ram.word(at: ttbr), at: ttbr)
+    try rejects { try uatStale.validate() }
 }
 
 func testShaderMemory(_ board: VPhoneD16Board) throws {
