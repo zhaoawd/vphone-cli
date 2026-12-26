@@ -372,4 +372,16 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         (( $(dcp_observation toAP.$i.data) == (0x0050000000000000 | i) ))
     done
     print "dcp-syslog reached RTKit online and left log notifications 0 through 14 pending"
+    result=$("$lab" dcp-logs "$inputs")
+    [[ $(dcp_observation power) == online && $(dcp_observation changedTextPages) == 0 ]]
+    [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    for i in 0 12 14; do
+        [[ $(dcp_observation syslog.records.$i.index) == $i ]]
+        [[ $(dcp_observation receivedByIOP.$((24 + i)).endpoint) == 2 ]]
+        (( $(dcp_observation receivedByIOP.$((24 + i)).data) == (0x0050000000000000 | i) ))
+    done
+    [[ $(dcp_observation syslog.records.12.message) == "IOMFB: Early swap programming: 1" ]]
+    [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x23e40c110 ]]
+    (( $(dcp_observation fifoMask) == 0x11101 ))
+    print "dcp-logs captured 15 records before DCP read the SMC window"
 fi

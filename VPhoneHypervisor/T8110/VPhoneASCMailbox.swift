@@ -301,6 +301,17 @@ struct VPhoneASCFIFOTrace {
         }
     }
 
+    mutating func collectSyslog(_ bytes: UnsafeRawBufferPointer) throws {
+        guard syslog != nil, messagesForIOP < 16 else { return }
+        try receive { peer, message in
+            guard message.endpoint == 2,
+                  peer.receivedByIOP.contains(where: { $0.endpoint == 2 && $0.data >> 52 == 1 }),
+                  peer.syslog?.capture(message.data, from: bytes) == true else { return false }
+            try peer.submit(message.data, endpoint: message.endpoint)
+            return true
+        }
+    }
+
     mutating func access(_ pending: VPhoneASCIOP.Pending) -> UInt64? {
         guard log.count < 1024 else { return nil }
         let offset = pending.offset, width = pending.width

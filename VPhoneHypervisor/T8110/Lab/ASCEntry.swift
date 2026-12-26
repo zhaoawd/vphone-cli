@@ -11,7 +11,7 @@ enum VPhoneASCEntry {
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
         case delayed165, delayed166, ack165, ack166, adjacent, inbox, epmap
-        case servicesEdge = "services-edge", services, buffers, ioreport, power, syslog
+        case servicesEdge = "services-edge", services, buffers, ioreport, power, syslog, logs
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -19,7 +19,7 @@ enum VPhoneASCEntry {
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
                                   .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer, .heap165, .heap166,
                                   .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox, .epmap,
-                                  .servicesEdge, .services, .buffers, .ioreport, .power, .syslog]
+                                  .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -49,7 +49,9 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
-        var requestsPower: Bool { self == .power || self == .syslog }
+        var collectsLogs: Bool { self == .logs }
+        var usesSyslog: Bool { self == .syslog || collectsLogs }
+        var requestsPower: Bool { self == .power || usesSyslog }
         var acknowledgesIOReport: Bool { self == .ioreport || requestsPower }
         var usesBuffers: Bool { self == .buffers || acknowledgesIOReport }
         var startsServices: Bool { self == .servicesEdge || self == .services || usesBuffers }
@@ -83,7 +85,7 @@ enum VPhoneASCEntry {
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
         let service = try mode.usesBuffers ?
             VPhoneDCPServiceMemory(image: image, heap: heap, mapper: board?.dartMappers["mapper-dcp"],
-                                   syslog: mode == .syslog) : nil
+                                   syslog: mode.usesSyslog) : nil
         let heapEnd = pages.mappedBytes + (heap?.size ?? 0)
         let size = heapEnd + (service?.mappedSize ?? 0)
         let extraBytes = size - pages.mappedBytes
@@ -129,10 +131,13 @@ enum VPhoneASCEntry {
         }
         defer { if let alias { hv_vm_unmap(alias.base, alias.count) } }
         let target = VPhoneFirmwareEntry.Target.asc(mode, image, payload)
+        let log = service?.syslogBase.map {
+            UnsafeRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPSyslog.byteCount)
+        }
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
-                                               io: io, display: display, service: service, traceEntry: traceEntry) {
+                                               io: io, display: display, service: service, syslog: log, traceEntry: traceEntry) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {

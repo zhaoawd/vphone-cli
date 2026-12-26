@@ -281,9 +281,34 @@ private func testDCPSyslog(_ started: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPSe
     try check(peer.transfer(.init(offset: 0x4820, first: request, second: 2)) != nil)
     try peer.configureSyslog(buffers)
     try check(peer.messagesForIOP == 1)
+    let last: UInt64 = 5 << 52 | 62
+    let send = VPhoneASCFIFOTrace.Pair(offset: 0x4820, first: last, second: 2)
+    var early = peer
+    var page = [UInt8](repeating: 0, count: VPhoneDCPSyslog.byteCount)
+    let start = 62 * 160
+    page.replaceSubrange(start + 8 ..< start + 12, with: "test".utf8)
+    page.replaceSubrange(start + 32 ..< start + 39, with: "loaded\n".utf8)
+    try check(early.transfer(send) != nil)
+    try page.withUnsafeBytes { try early.collectSyslog($0) }
+    try check(try early.pendingMessages().count == 1 && early.messagesForIOP == 1)
     try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == request | buffers.syslogBase!)
     try check(peer.receivedByIOP.last?.endpoint == 2)
     try rejected(request)
+    for (word, ep): (UInt64, UInt64) in [(last + 1, 2), (last | 0x100, 2), (last, 1), (6 << 52, 2)] {
+        var bad = peer
+        try check(bad.transfer(.init(offset: 0x4820, first: word, second: ep)) != nil)
+        try page.withUnsafeBytes { try bad.collectSyslog($0) }
+        try check(try bad.pendingMessages().count == 1 && bad.messagesForIOP == 0 && bad.syslog?.records.isEmpty == true)
+    }
+    try check(peer.transfer(send) != nil)
+    try page.prefix(start + 159).withUnsafeBytes { try peer.collectSyslog($0) }
+    try check(try peer.pendingMessages().count == 1 && peer.messagesForIOP == 0)
+    try page.withUnsafeBytes { try peer.collectSyslog($0) }
+    page[start + 8] = 0
+    try check(peer.syslog?.records.first?.index == 62 && peer.syslog?.records.first?.context == "test")
+    try check(peer.syslog?.records.first?.message == "loaded")
+    try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == last)
+    try check(peer.receivedByIOP.last == peer.receivedByAP.last)
 }
 
 func testASC() throws {

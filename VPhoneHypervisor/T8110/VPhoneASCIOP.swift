@@ -124,10 +124,15 @@ struct VPhoneASCIOP {
         case 0x4100, 0x4108:
             // Candidate IOP mask set/clear pair. Retain the original
             // mailbox profile as a separate startup observation.
-            guard profile == .fifo, let write, write & ~0x1111 == 0 else { return nil }
+            // After RTKit online DCP sets 0x50000, then clears 0x40000.
+            // Keep those bits for readback without assigning them an IRQ.
+            guard profile == .fifo, let write, write & ~0x51111 == 0 else { return nil }
             if offset == 0x4100 { fifoMask |= write } else { fifoMask &= ~write }
             log.append(.init(offset: offset, write: true, value: write))
             return write
+        // The writer at DCP 0x209d4 stores a Boolean. No status
+        // or relationship to the management FIFOs has been established.
+        case 0x4120 where profile == .fifo && write != nil: mask = 1
         case 0x1010, 0x1018:
             guard let write, write & ~3 == 0 else { return nil }
             if offset == 0x1010 { ipi |= write } else { ipi &= ~write }

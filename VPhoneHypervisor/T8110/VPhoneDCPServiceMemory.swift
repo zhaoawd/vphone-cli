@@ -47,9 +47,15 @@ struct VPhoneDCPServiceMemory: Encodable {
 }
 
 struct VPhoneDCPSyslog: Encodable {
+    struct Record: Encodable {
+        let index: Int
+        let context, message: String
+    }
+
     static let byteCount = 3 * 4096
     let entryCount, messageSize: Int
     var stride: Int { 32 + messageSize }
+    private(set) var records: [Record] = []
 
     init?(setup: UInt64) {
         let fields: UInt64 = 0xFF00_00FF
@@ -57,5 +63,21 @@ struct VPhoneDCPSyslog: Encodable {
         entryCount = Int(setup & 0xFF)
         messageSize = Int(setup >> 24 & 0xFF)
         guard entryCount > 0, messageSize > 0, entryCount * stride <= Self.byteCount else { return nil }
+    }
+
+    // Copy fields at notification time, before the ACK releases this
+    // slot to the firmware. Do not retain the guest buffer.
+    mutating func capture(_ word: UInt64, from bytes: UnsafeRawBufferPointer) -> Bool {
+        let index = Int(word & 0xFF)
+        let start = index * stride
+        guard word >> 8 == 5 << 44, index < entryCount, start + stride <= bytes.count else { return false }
+        func field(_ range: Range<Int>) -> String {
+            var data = bytes[range].prefix(while: { $0 != 0 })
+            while data.last == 10 || data.last == 13 { data = data.dropLast() }
+            return String(decoding: data, as: UTF8.self)
+        }
+        records.append(.init(index: index, context: field(start + 8 ..< start + 32),
+                             message: field(start + 32 ..< start + stride)))
+        return true
     }
 }

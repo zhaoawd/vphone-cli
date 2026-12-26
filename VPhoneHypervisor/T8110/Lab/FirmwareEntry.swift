@@ -113,6 +113,7 @@ enum VPhoneFirmwareEntry {
                         virtual: UInt64?, codeEnd: UInt64, io initial: VPhoneASCIOP? = nil,
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
                         service: VPhoneDCPServiceMemory? = nil,
+                        syslog: UnsafeRawBufferPointer? = nil,
                         traceEntry: UInt64? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
@@ -213,6 +214,7 @@ enum VPhoneFirmwareEntry {
             }
             if peerMode?.acknowledgesIOReport == true { try fifo?.acknowledgeIOReport() }
             if peerMode?.requestsPower == true { try fifo?.advancePower() }
+            if peerMode?.collectsLogs == true, let syslog { try fifo?.collectSyslog(syslog) }
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }
