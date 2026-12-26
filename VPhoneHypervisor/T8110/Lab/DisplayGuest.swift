@@ -13,16 +13,21 @@ final class VPhoneDCPGuest {
 
     let setup: VPhoneDCPMemory
     let memory: VPhoneFrameMemory
+    let loop: VPhoneG14Loop?
+    var frameCount: Int { loop?.count ?? 1 }
     private let controller: VPhoneASC
     private let render: () throws -> Void
     private let sink: (VPhoneFrameSurface, Data) throws -> Void
     private var service: VPhoneDCPIOMFB?
     private var messages = 0
     private var displayed = 0
+    private var swaps = 0
     private(set) var rendered = false
 
-    init(_ memory: VPhoneFrameMemory, render: @escaping () throws -> Void,
+    init(_ memory: VPhoneFrameMemory, loop: VPhoneG14Loop? = nil, render: @escaping () throws -> Void,
          sink: @escaping (VPhoneFrameSurface, Data) throws -> Void) throws {
+        if let loop, loop.memory !== memory { throw VPhoneT8110Error("Foreign frame loop") }
+        self.loop = loop
         self.memory = memory
         self.render = render
         self.sink = sink
@@ -50,20 +55,32 @@ final class VPhoneDCPGuest {
     }
 
     func graphicsCompleted() throws {
-        guard !rendered, memory.completion != nil else { throw VPhoneT8110Error("Unexpected GFX completion") }
+        guard !rendered, swaps < frameCount, memory.completion != nil else {
+            throw VPhoneT8110Error("Unexpected GFX completion")
+        }
+        if swaps > 0 { try loop?.observeGuestStores() }
         try render()
+        try loop?.validateCompletion(frame: swaps + 1)
         rendered = true
+        displayed = 0
     }
 
     func poll() throws {
         if controller.hasDisplayRequest {
-            guard rendered, messages < 4 else { throw VPhoneT8110Error("Unexpected guest DCP message") }
+            guard rendered, messages < 1 + frameCount * 3 else { throw VPhoneT8110Error("Unexpected guest DCP message") }
             if service == nil { service = try VPhoneDCPIOMFB(memory) }
             // The vCPU can write only the first two RPC pages. Observe CPU
             // stores before the endpoint snapshots a newly submitted request.
             try memory.ram.guestWrite(at: setup.shared, count: 2 * VPhoneDeviceRAM.pageSize)
             try service?.process()
             messages += 1
+            if service?.idle == true, messages > 1 {
+                guard messages == 1 + 3 * (swaps + 1), displayed > 0 else {
+                    throw VPhoneT8110Error("Missing or stale DCP swap callback")
+                }
+                swaps += 1
+                if swaps < frameCount { rendered = false }
+            }
         }
         if let service, service.hasQueuedSwap, !controller.irqLevels[2] {
             guard displayed == 0 else { throw VPhoneT8110Error("Duplicate guest presentation") }
@@ -75,7 +92,12 @@ final class VPhoneDCPGuest {
     }
 
     func finish(id: UInt64) throws -> Report {
-        guard rendered, messages == 4, id == 1, service?.idle == true, !controller.irqLevels[2],
+        if let loop {
+            try loop.observeGuestStores()
+            try loop.validateCompletion(frame: frameCount, acknowledged: true)
+        }
+        guard rendered, messages == 1 + frameCount * 3, swaps == frameCount, id == frameCount,
+              service?.idle == true, !controller.irqLevels[2],
               displayed == (try memory.trace.target.byteCount()) else { throw VPhoneT8110Error("Incomplete display swap") }
         return Report(irq: setup.irq, id: UInt32(id), bytes: displayed, messages: messages)
     }

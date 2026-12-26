@@ -19,6 +19,7 @@ struct T8110Lab {
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
                           "graphics-sample": 5, "graphics": 4, "storage": 3, "smp": 3,
+                          "frames": 6, "frames-metal": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "gfx-entry": 3, "gfx-setup": 3,
                           "ap-map": 3, "ap-entry": 3, "ap-setup": 3, "ap-dram": 3, "ap-sprr": 3]
             let hasTextureLayout = arguments.count == 7 && arguments[1] == "geometry-sample"
@@ -34,12 +35,19 @@ struct T8110Lab {
                        vphone-t8110-lab cdm|submission|graphics|submit|display <firmware directory> <trace.json>
                        vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled]
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
+                       vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count>
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
             let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
             let board = try VPhoneD16Board(directory: directory)
             switch arguments[1] {
+            case "frames", "frames-metal":
+                guard let count = Int(arguments[5]) else { throw VPhoneT8110Error("Invalid frame count") }
+                let archive = try VPhoneMetalArchive(readBytes(arguments[4], limit: VPhoneDeviceRAM.transferLimit))
+                let loop = try VPhoneG14Loop(board: board, compute: computeShader(arguments[3]),
+                                             draw: VPhoneAGXRenderProgram(archive), count: count)
+                try report(runLoop(loop, metal: arguments[1] == "frames-metal"))
             case "replay", "present":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4]), present: arguments[1] == "present"))
@@ -96,10 +104,7 @@ struct T8110Lab {
             case "sample", "shader-sample", "cdm-sample", "submission-sample":
                 var shader: Data?
                 if arguments[1] != "sample" {
-                    let archive = try VPhoneMetalArchive(readBytes(arguments[3], limit: VPhoneDeviceRAM.transferLimit))
-                    let matches = archive.programs.filter { $0.subtype == 0x172 && $0.stage == "compute" }
-                    guard matches.count == 1 else { throw VPhoneT8110Error("Expected one G14P compute program") }
-                    shader = matches[0].code
+                    shader = try computeShader(arguments[3])
                 }
                 let queued = arguments[1] == "submission-sample"
                 var trace = try VPhoneFrameTrace.diagnostic(board, shader: shader, useCDM: queued || arguments[1] == "cdm-sample")
@@ -132,6 +137,13 @@ struct T8110Lab {
             FileHandle.standardError.write(Data("vphone-t8110-lab: \(error)\n".utf8))
             exit(1)
         }
+    }
+
+    static func computeShader(_ path: String) throws -> Data {
+        let archive = try VPhoneMetalArchive(readBytes(path, limit: VPhoneDeviceRAM.transferLimit))
+        let matches = archive.programs.filter { $0.subtype == 0x172 && $0.stage == "compute" }
+        guard matches.count == 1 else { throw VPhoneT8110Error("Expected one G14P compute program") }
+        return matches[0].code
     }
 
     static func readCapture<T: Decodable>(_ path: String) throws -> T {

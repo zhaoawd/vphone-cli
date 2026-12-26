@@ -102,18 +102,23 @@ Lnext:
     isb
     cmp w6, #2
     b.ne Lfailed
+    mov w25, #0
     cbz x12, LafterDraw
     // Both doorbells belong to the initialized GFX ASC. Wait for a
     // second mailbox IRQ carrying both TA and 3D completion flags.
+Ldraw:
     ldp x17, x18, [x12]
     str x17, [x14, #0x800]
     str x20, [x14, #0x808]
     str x18, [x14, #0x800]
     str x20, [x14, #0x808]
     isb
-    cmp w6, #3
+    mov w9, #3
+    add w9, w9, w25, lsl #1
+    cmp w6, w9
     b.ne Lfailed
 LafterDraw:
+    cbnz w25, LrepeatDcp
     cbnz x30, Ldcp
 Ldone:
     hvc #0
@@ -172,7 +177,7 @@ Lgraphics:
     b.ne Lfailed
     dmb sy
     cmp w6, #2
-    b.eq LcheckDraw
+    b.hs LcheckDraw
     ldr w8, [x26]
     cmp w8, w27
     b.ne Lfailed
@@ -188,6 +193,7 @@ LcheckDraw:
 LcheckStage:
     ldp x17, x18, [x15]
     ldr x19, [x15, #16]
+    add w19, w19, w25, lsl #8
     ldr w8, [x17]
     cmp w8, w19
     b.ne Lfailed
@@ -195,6 +201,9 @@ LcheckStage:
     cmp w8, w19
     b.ne Lfailed
     ldp x17, x18, [x15, #24]
+    and x8, x25, #255
+    mov x9, #56
+    madd x17, x8, x9, x17
     ldrb w8, [x17]
     tst w8, w18
     b.eq Lfailed
@@ -243,6 +252,7 @@ Lswap:
     mov x17, x24
     mov x18, #1
     bl LdcpCall
+LswapStart:
     adr x15, LstartHeader
     ldp w8, w9, [x15]
     stp w8, w9, [x26]
@@ -281,9 +291,10 @@ Lswap:
     cmp x12, #0
     cset w9, ne
     add w9, w9, #3
+    add w9, w9, w25, lsl #1
     cmp w6, w9
     b.ne Lfailed
-    b Ldone
+    b LnextFrame
 
 LdcpCall:
     dmb sy
@@ -330,7 +341,15 @@ Lpresented:
     mov x9, #0x37
     str x8, [x14, #0x800]
     str x9, [x14, #0x808]
+    // Keep the DCP interrupt masked during the next synchronous call.
+    // Unmask after A407, when the D589 callback is ready.
+    cbz x12, LdisplayUnmask
+    ldr w8, [x12, #96]
+    cmp w8, w27
+    b.ne LdisplayAck
+LdisplayUnmask:
     str w22, [x21]
+LdisplayAck:
     mov w8, #'P'
     strb w8, [x0, #0x20]
     add w6, w6, #1
@@ -392,6 +411,7 @@ Lvectors:
 .endr
 
 #include "StorageGuest.inc"
+#include "G14Loop.inc"
 .p2align 3
 .globl _vphone_d16_console_guest_end
 _vphone_d16_console_guest_end:

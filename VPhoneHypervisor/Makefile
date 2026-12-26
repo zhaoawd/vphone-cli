@@ -109,13 +109,15 @@ test-t8110-submit: t8110-lab test-t8110-shaders
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	zsh Tests/T8110/Submission.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" \
 		"$(OUT)/.build/G14P/vphone_scale.gpulib" "$(OUT)/.build/G14P/draw_cyan.gpulib"
+	zsh Tests/T8110/FrameSequence.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" \
+		"$(OUT)/.build/G14P/vphone_scale.gpulib" "$(OUT)/.build/G14P/draw_tex.gpulib"
 
 .PHONY: test-t8110-storage
 test-t8110-storage: t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@$(OUT)/vphone-t8110-lab storage "$(T8110_INPUTS)"
 
-$(OUT)/ConsoleGuest.o: T8110/Lab/ConsoleGuest.S T8110/Lab/StorageGuest.inc
+$(OUT)/ConsoleGuest.o: T8110/Lab/ConsoleGuest.S T8110/Lab/StorageGuest.inc T8110/Lab/G14Loop.inc
 	@mkdir -p $(OUT)
 	$(CC) $(ARCHFLAGS) -c $< -o $@
 

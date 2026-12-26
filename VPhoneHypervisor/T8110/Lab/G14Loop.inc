@@ -1,0 +1,79 @@
+// x12 points at the immutable diagnostic header. The first 96 bytes
+// describe the two doorbells and stamp/event checks. The extension is
+// present only for the internally generated multi-frame test.
+LnextFrame:
+    cbz x12, Ldone
+    ldr x8, [x12, #96]
+    cmp x8, #1
+    b.ls Ldone
+    add w25, w25, #1
+    cmp w25, w27
+    b.ne Lfailed
+    // The initial compute occupied slot 255. Consume its event and the
+    // first draw together, then acknowledge one draw per display callback.
+    ldr x15, [x12, #136]
+    ldr w17, [x15, #32]
+    and w16, w25, #255
+    cmp w17, w16
+    b.ne Lfailed
+    str w17, [x15]
+    dmb sy
+    cmp x25, x8
+    b.hs Ldone
+
+    // Update all nine vertex X coordinates without using floating-point
+    // registers. Each row of the diagnostic table contains nine floats.
+    ldr x15, [x12, #200]
+    add x16, x12, #208
+    and x17, x25, #63
+    mov x18, #36
+    madd x16, x17, x18, x16
+    mov w19, #9
+LmoveVertices:
+    ldr w17, [x16], #4
+    str w17, [x15], #16
+    subs w19, w19, #1
+    b.ne LmoveVertices
+
+    // Advance JobMeta and the barrier to this frame's stamp values.
+    ldr w8, [x12, #32]
+    ldr w9, [x12, #72]
+    add w8, w8, w25, lsl #8
+    add w9, w9, w25, lsl #8
+    ldp x15, x16, [x12, #176]
+    ldr x17, [x12, #192]
+    str w8, [x15, #0x580]
+    str w8, [x15, #0x484]
+    str w9, [x16, #0x8e0]
+    str w8, [x17, #12]
+    str w9, [x17, #20]
+
+    // Both queues have four pointers. One TA and two 3D pointers
+    // (barrier, draw) are consumed for each successive pair of messages.
+    ldp x15, x16, [x12, #160]
+    and w8, w25, #3
+    mov w9, #1
+    bfi w9, w25, #1, #1
+    str w8, [x15, #0x40]
+    str w9, [x16, #0x40]
+    dmb sy
+    ldp x15, x16, [x12, #144]
+    and w8, w25, #255
+    str w8, [x15, #32]
+    str w8, [x16, #32]
+    dmb sy
+    ldp x14, x21, [x12, #104]
+    ldp x22, x23, [x12, #120]
+    mov w20, #0x21
+    mov w11, #1
+    b Ldraw
+
+LrepeatDcp:
+    // x10 still addresses the DCP transport descriptor. The endpoint
+    // and its shared memory are already initialized.
+    mov w11, #0
+    ldp x14, x26, [x10]
+    ldp x24, x21, [x10, #16]
+    ldp x22, x23, [x10, #32]
+    add x14, x14, #8, lsl #12
+    b LswapStart

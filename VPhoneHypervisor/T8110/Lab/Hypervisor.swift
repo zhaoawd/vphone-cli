@@ -49,7 +49,9 @@ struct VPhoneD16Diagnostic {
         code.copyMemory(from: vphone_d16_console_code(), byteCount: vphone_d16_console_size())
         var descriptor: UInt64 = 0
         if let frame, frame.trace.graphics != nil {
-            let checks = try graphicsChecks(frame)
+            var checks = try graphicsChecks(frame)
+            if let loop = display?.loop { checks.append(loop.descriptor) }
+            else { checks.append(contentsOf: [1, 0, 0, 0, 0, 0, 0, 0]) }
             let offset = vphone_d16_console_size()
             guard checks.count <= size - offset else { throw VPhoneT8110Error("No room for graphics checks") }
             checks.copyBytes(to: code.advanced(by: offset).assumingMemoryBound(to: UInt8.self), count: checks.count)
@@ -122,6 +124,10 @@ struct VPhoneD16Diagnostic {
                                     UInt64(HV_MEMORY_READ)), "map replay RAM")
             defer { hv_vm_unmap(frame.ram.base, frame.ram.size) }
             if let display {
+                for address in display.loop?.writablePages ?? [] {
+                    try requireHV(hv_vm_protect(address, VPhoneDeviceRAM.pageSize,
+                                               UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "cyclic queue page")
+                }
                 try requireHV(hv_vm_protect(display.setup.shared, 2 * VPhoneDeviceRAM.pageSize,
                                              UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "DCP command pages")
                 try diagnostic.set(HV_REG_X30, display.setup.descriptor)
@@ -137,6 +143,7 @@ struct VPhoneD16Diagnostic {
                 throw VPhoneT8110Error("Guest DART initialization failed")
             }
             report.displayProgrammed = true
+            if display?.loop != nil { report.program = "D16 cyclic G14 and DCP diagnostic" }
             return report
         }
     }
@@ -243,7 +250,8 @@ struct VPhoneD16Diagnostic {
 
         let queue = DispatchQueue(label: "vphone.d16.diagnostic.timeout")
         let watchdog = DispatchSource.makeTimerSource(queue: queue)
-        let deadline = DispatchTime.now() + .seconds(submits ? 15 : 3)
+        let frames = display?.frameCount ?? 1
+        let deadline = DispatchTime.now() + .milliseconds((submits ? 15000 : 3000) + (frames - 1) * 350)
         watchdog.schedule(deadline: deadline, repeating: .milliseconds(20))
         watchdog.setEventHandler { [cpu] in
             var id = cpu
@@ -252,7 +260,7 @@ struct VPhoneD16Diagnostic {
         watchdog.resume()
         defer { watchdog.cancel(); queue.sync {} }
 
-        for _ in 0 ..< 1024 where DispatchTime.now() < deadline {
+        for _ in 0 ..< (1024 + (frames - 1) * 128) where DispatchTime.now() < deadline {
             let enabled = try system(HV_SYS_REG_CNTV_CTL_EL0) & 3 == 1
             let expires = try system(HV_SYS_REG_CNTV_CVAL_EL0)
             let timer = enabled && mach_absolute_time() >= expires
@@ -290,7 +298,8 @@ struct VPhoneD16Diagnostic {
                     result.completion = frame.completion
                     if !draws { try display?.graphicsCompleted() }
                 } else if graphics.hasGraphicsPair {
-                    guard let frame, draws, result.completion != nil, result.graphicsCompletion == nil else {
+                    guard let frame, draws, result.completion != nil,
+                          result.graphicsCompletion == nil || display?.loop != nil else {
                         throw VPhoneT8110Error("Unexpected G14 TA or 3D doorbell")
                     }
                     if let display { try display.graphicsCompleted() } else { try render?() }
@@ -309,8 +318,10 @@ struct VPhoneD16Diagnostic {
                 var irqs = 1
                 if storage != nil { expected += "N"; irqs += 6 }
                 if submits { expected += "G"; irqs += 1 }
-                if draws { expected += "R"; irqs += 1 }
-                if display != nil { expected += "P"; irqs += 1 }
+                for _ in 0 ..< frames {
+                    if draws { expected += "R"; irqs += 1 }
+                    if display != nil { expected += "P"; irqs += 1 }
+                }
                 guard syndrome & 0xFFFF == 0, result.console == expected,
                       result.event == expectedIRQ, result.irqCount == irqs,
                       try get(HV_REG_X6) == result.irqCount, result.timerCount == 2, try !bus.irq else {

@@ -4,7 +4,7 @@ extension VPhoneFrameTrace {
     /// Extend the synthetic firmware page table with a separate region for
     /// two messages, three work items and two Start records. The AP still
     /// owns the compositing layout. The queue owns the VDM and attachment.
-    func withGraphicsQueues() throws -> Self {
+    func withGraphicsQueues(cyclic: Bool = false) throws -> Self {
         let base: UInt64 = 0x80_0000_0000, root: UInt64 = 0x8_00D8_0000
         let extra: UInt64 = 0x8_00DD_0000
         guard origin == .synthetic, ramBase == 0x8_0000_0000, ramSize == 16 << 20, context == 2,
@@ -45,19 +45,24 @@ extension VPhoneFrameTrace {
             header.putLE(state, at: 0x4000 + id * 16)
             header.putLE(messages, at: 0x4008 + id * 16)
             write(state, UInt32(255))
-            let message = messages + 255 * 64
-            write(message, UInt32(id))
-            write(message + 4, queue)
-            write(message + 12, head)
-            write(message + 16, event)
+            // With one draw in flight, the AP can reuse both work records.
+            // Each TA consumes one pointer and each 3D two (barrier, draw).
+            for slot in (cyclic ? 0 : 255) ..< 256 {
+                let message = messages + UInt64(slot * 64)
+                write(message, UInt32(id))
+                write(message + 4, queue)
+                write(message + 12, UInt32((id + (slot + 1) * (id + 1)) % 4))
+                write(message + 16, event)
+            }
             write(queue, pointers)
             write(queue + 8, ring)
             write(pointers, UInt32(3))
             write(pointers + 0x30, UInt32(3))
             write(pointers + 0x40, head)
             write(pointers + 0x50, UInt32(4))
-            write(ring + 24, id == 0 ? item : barrier)
-            if id == 1 { write(ring, item) }
+            for slot in 0 ..< 4 where cyclic || slot == 3 || (id == 1 && slot == 0) {
+                write(ring + UInt64(slot * 8), id == 1 && slot % 2 == 1 ? barrier : item)
+            }
             write(item, UInt32(id))
             write(item + 12, UInt32(context))
             write(record, stamp)

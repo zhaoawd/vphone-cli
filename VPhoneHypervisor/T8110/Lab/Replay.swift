@@ -99,7 +99,7 @@ extension T8110Lab {
                             maxExportError: output.error, gpuMilliseconds: frame.gpuSeconds * 1000)
     }
 
-    private static func compare(_ data: Data, _ expected: Data, _ shape: VPhoneFrameSurface) throws -> Int {
+    static func compare(_ data: Data, _ expected: Data, _ shape: VPhoneFrameSurface) throws -> Int {
         guard try data.count == shape.byteCount(), data.count == expected.count else {
             throw VPhoneT8110Error("Inconsistent frame sizes")
         }
@@ -118,7 +118,7 @@ extension T8110Lab {
         }
     }
 
-    private static func read(_ surface: IOSurface, _ shape: VPhoneFrameSurface) throws -> Data {
+    static func read(_ surface: IOSurface, _ shape: VPhoneFrameSurface) throws -> Data {
         let pitch = IOSurfaceGetBytesPerRow(surface)
         guard IOSurfaceGetWidth(surface) == shape.width, IOSurfaceGetHeight(surface) == shape.height,
               pitch >= shape.width * 4, IOSurfaceLock(surface, .readOnly, nil) == 0 else {
