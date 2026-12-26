@@ -5,6 +5,7 @@ import MachO
 /// Only the unmodified 24A437 G14P and DCP images are eligible for this
 /// isolated ASC experiment. No firmware or executable bytes are distributed.
 struct VPhoneASCPreload: Encodable {
+    static let isolatedBase: UInt64 = 0x8_0000_0000
     struct Section: Encodable {
         let offset: Int
         let size: Int
@@ -113,7 +114,7 @@ struct VPhoneASCPreload: Encodable {
                     for i in 0 ..< Int(segment.nsects) {
                         var section = raw.loadUnaligned(fromByteOffset: cursor + size + i * record, as: section_64.self)
                         let key = withUnsafeBytes(of: &section.sectname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-                        guard key.hasPrefix("_rtk_") else { continue }
+                        guard key.hasPrefix("_rtk_") || (key == "__lcxx_override" && name == "__TEXT") else { continue }
                         guard sections[key] == nil, section.addr >= segment.vmaddr, section.size <= segment.vmsize,
                               section.addr - segment.vmaddr <= segment.vmsize - section.size else { throw failure }
                         sections[key] = Section(offset: Int(section.addr - base), size: Int(section.size))

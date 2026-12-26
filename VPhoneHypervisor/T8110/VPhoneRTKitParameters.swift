@@ -42,6 +42,13 @@ struct VPhoneRTKitParameters {
         return offset
     }
 
+    func uint32(_ tag: String) throws -> UInt32 {
+        guard let bytes = fields[tag], bytes.count == 4 else {
+            throw VPhoneT8110Error("Missing 32-bit RTKit field \(tag)")
+        }
+        return bytes.u32(0)
+    }
+
     func emptyField(_ tag: String, count: Int) throws -> Int {
         guard let offset = offsets[tag], let field = fields[tag], field.count == count,
               field.allSatisfy({ $0 == 0 }) else { throw VPhoneT8110Error("Expected empty RTKit field \(tag)") }
@@ -87,6 +94,38 @@ struct VPhoneDCPDisplayTarget: Encodable {
         var data = image.memory
         data.replaceSubrange(offset ..< offset + name.count, with: name)
         preload = data
+    }
+}
+
+/// The DCP consumes RHB1 and RHS1 together when registering an
+/// additional heap. The address is the next aligned private guest page.
+struct VPhoneDCPHeap: Encodable {
+    let base, initial: UInt64
+    let offset, size: Int
+
+    init(image: VPhoneASCPreload, base: UInt64) throws {
+        let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: true)
+        guard image.tag == "dcp", let section = image.sections["_rtk_patchbay"], section.offset >= image.codeBytes,
+              base == VPhoneASCPreload.isolatedBase + UInt64(pages.mappedBytes),
+              pages.writable.upperBound == pages.mappedBytes else {
+            throw VPhoneT8110Error("Invalid isolated DCP heap range")
+        }
+        let fields = try VPhoneRTKitParameters(image.memory[section.offset ..< section.offset + section.size])
+        initial = try fields.word("RHB1")
+        size = try Int(fields.uint32("RHS1"))
+        guard initial == 0, (1 ... VPhoneDeviceRAM.transferLimit).contains(size),
+              size.isMultiple(of: VPhoneDeviceRAM.pageSize), base <= .max - UInt64(size) else {
+            throw VPhoneT8110Error("Unsupported DCP heap parameters")
+        }
+        self.base = base
+        offset = try section.offset + fields.wordOffset("RHB1")
+    }
+
+    func install(in preload: inout Data) throws {
+        guard offset <= preload.count - 8, preload.u64(offset) == initial else {
+            throw VPhoneT8110Error("DCP heap base already assigned")
+        }
+        preload.putLE(base, at: offset)
     }
 }
 

@@ -14,6 +14,8 @@ enum VPhoneFirmwareEntry {
         var text = 0
         var tables: VPhoneGFXTableWindow?
         var panel: VPhoneDCPDisplayTarget?
+        var heap: VPhoneDCPHeap?
+        var heapPages: Int?
         var tablePages: Int?
         var firstDescriptor: String?
     }
@@ -52,6 +54,9 @@ enum VPhoneFirmwareEntry {
         let pendingIO: VPhoneASCIOP.Pending?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
         let panel: VPhoneDCPDisplayTarget?
+        let heap: VPhoneDCPHeap?
+        let heapPages: Int?
+        let allocation: VPhoneDCPVectorObserver.Entry?
         let fifoIO: [VPhoneASCFIFOTrace.Access]?
         let pendingPair: VPhoneASCFIFOTrace.Pair?
         let fifoMask: UInt32?
@@ -214,8 +219,16 @@ enum VPhoneFirmwareEntry {
                                                 guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)),
                                                 guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)))
                     if case let .asc(mode, _, _) = target, mode == .abort || mode.useDisplayTarget, monitor != nil {
+                        var site = traceEntry
+                        let allocation = mode == .allocation || mode == .heap
+                        if allocation {
+                            guard let section = image.sections["__lcxx_override"], section.size >= 8 else {
+                                throw VPhoneT8110Error("Missing DCP allocator entry")
+                            }
+                            site = UInt64(section.offset)
+                        }
                         vectorObserver = try VPhoneDCPVectorObserver(cpu: cpu, vectors: system(HV_SYS_REG_VBAR_EL1),
-                                                                     text: image.codeBytes, traceEntry: traceEntry)
+                                                                     text: image.codeBytes, traceEntry: site, allocation: allocation)
                     }
                 }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit IOP pair")
@@ -447,6 +460,8 @@ enum VPhoneFirmwareEntry {
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush, io: io?.log,
                                pendingIO: pendingIO, displayIO: display?.log, panel: changes.panel,
+                               heap: changes.heap, heapPages: changes.heapPages,
+                               allocation: traceEntry == nil ? vectorObserver?.observed : nil,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
                                firstSend: firstSend, wait: wait, dataAbort: vectorObserver?.report, crash: crash, diagnostics: diagnostics,
                                toAP: fifo?.pendingMessages(),

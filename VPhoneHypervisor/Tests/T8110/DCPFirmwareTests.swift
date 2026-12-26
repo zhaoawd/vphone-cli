@@ -21,6 +21,7 @@ func testDCPImage(_ directory: URL) throws {
         try check(dcp.uuid == "BB7EA4DC-472B-357E-96BB-7B67062E7DA6")
         try check(dcp.runtime == "RTKit_release-3514.0.15.release")
         try check(dcp.base == 0 && dcp.entryOffset == 0 && dcp.codeBytes == 0x302000)
+        try check(dcp.sections["__lcxx_override"]?.size == 36)
         try check(dcp.memory == original[0x1000...] && dcp.memory.count == 0x546000)
         let path = directory.appendingPathComponent("Firmware/all_flash/iBoot.d16.RELEASE.im4p")
         if FileManager.default.fileExists(atPath: path.path) {
@@ -34,6 +35,18 @@ func testDCPImage(_ directory: URL) throws {
             var copy = display.preload
             copy.replaceSubrange(start ..< start + 32, with: Data(count: 32))
             try check(copy == dcp.memory)
+            let heap = try VPhoneDCPHeap(image: dcp, base: 0x8_0054_8000)
+            try check(heap.size == 16 << 20 && heap.initial == 0 && heap.offset >= dcp.codeBytes)
+            copy = display.preload
+            try heap.install(in: &copy)
+            try check(copy.u64(heap.offset) == heap.base)
+            try rejects { try heap.install(in: &copy) }
+            copy.putLE(UInt64(0), at: heap.offset)
+            try check(copy == display.preload)
+            for bad: UInt64 in [0, 0x8_0054_8001, 0x8_0054_4000, .max - 0x3FFF] {
+                try rejects { _ = try VPhoneDCPHeap(image: dcp, base: bad) }
+            }
+            print("Verified additional DCP heap length and isolated RHB1 data change")
             var wrong = try Data(contentsOf: path)
             wrong[0] ^= 1
             try rejects { try release.verify(wrong, component: "iBoot") }

@@ -17,6 +17,7 @@ final class VPhoneDCPVectorObserver {
         var visits = 0
         var lastReturn: UInt64?
         var zeroArgument = false
+        var requestBytes: UInt64?
     }
 
     struct Replay: Encodable {
@@ -95,14 +96,16 @@ final class VPhoneDCPVectorObserver {
     private let size: UInt64
     private var points = [Breakpoint]()
     private var calls = 0
-    private var observed: Entry?
+    private(set) var observed: Entry?
+    private let allocation: Bool
     private(set) var report: Report?
 
-    init(cpu: hv_vcpu_t, vectors: UInt64, text: Int, traceEntry: UInt64?) throws {
+    init(cpu: hv_vcpu_t, vectors: UInt64, text: Int, traceEntry: UInt64?, allocation: Bool = false) throws {
         guard text >= 0x208, vectors.isMultiple(of: 0x800), vectors <= text - 0x208 else {
             throw VPhoneT8110Error("DCP vector address outside executable mapping")
         }
         self.cpu = cpu
+        self.allocation = allocation
         size = UInt64(text)
         func record(_ entry: UInt64, _ value: hv_sys_reg_t, _ control: hv_sys_reg_t) throws -> Breakpoint {
             var savedValue: UInt64 = 0, savedControl: UInt64 = 0
@@ -142,12 +145,13 @@ final class VPhoneDCPVectorObserver {
         }) else { return false }
         let point = points[index]
         if !point.atNext, var entry = observed, point.entry == entry.pc {
-            guard entry.visits < 256 else { throw VPhoneT8110Error("DCP entry visit budget exceeded") }
+            guard entry.visits < (allocation ? 4096 : 256) else { throw VPhoneT8110Error("DCP entry visit budget exceeded") }
             var link: UInt64 = 0, argument: UInt64 = 0
             try requireHV(hv_vcpu_get_reg(cpu, hv_reg_t(rawValue: HV_REG_X0.rawValue + 30), &link), "DCP entry link")
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_X0, &argument), "DCP entry argument")
             entry.lastReturn = link >= 4 && link < size && link.isMultiple(of: 4) ? link : nil
             entry.zeroArgument = argument == 0
+            if allocation { entry.requestBytes = argument }
             entry.visits += 1
             observed = entry
         } else if !point.atNext {

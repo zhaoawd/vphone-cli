@@ -9,13 +9,13 @@ enum VPhoneASCEntry {
         case first = "entry", setup, permissions, lock, tables, memory
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
-        case panel, snapshot, exchange
+        case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
-                                  .panel, .snapshot, .exchange]
+                                  .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -35,9 +35,10 @@ enum VPhoneASCEntry {
         var edge: Bool { self == .edge165 || self == .edge166 }
         var readDebug: Bool { self == .event || inboxLine != nil }
         var injectIRQ: Bool { self == .irq || readDebug }
-        var sendWake: Bool { self == .wake || self == .exchange || injectIRQ }
+        var sendWake: Bool { self == .wake || self == .exchange || self == .heapPeer || injectIRQ }
         var replyEnabled: Bool { self == .reply || sendWake }
-        var emptySnapshot: Bool { self == .snapshot || self == .exchange }
+        var useHeap: Bool { self == .heap || self == .heapPeer }
+        var emptySnapshot: Bool { self == .snapshot || self == .exchange || self == .allocation || useHeap }
         var useDisplayTarget: Bool { self == .panel || emptySnapshot }
         var fifoEnabled: Bool { self == .fifo || replyEnabled || self == .abort || useDisplayTarget }
         var monitorExclusive: Bool { self == .exclusive || fifoEnabled }
@@ -51,14 +52,16 @@ enum VPhoneASCEntry {
 
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil,
                     traceEntry: UInt64? = nil, directory: URL? = nil) throws -> VPhoneFirmwareEntry.Observation {
-        let base: UInt64 = mode.linkedBase ? image.base : 0x8_0000_0000
+        let base = mode.linkedBase ? image.base : VPhoneASCPreload.isolatedBase
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
             (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile) : nil
         let display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
-        let size = pages.mappedBytes
+        let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil
+        let heapBytes = heap?.size ?? 0
+        let size = pages.mappedBytes + heapBytes
         let data = pages.writable
         guard pages.executableBytes > image.entryOffset + pages.prefix, !data.isEmpty,
               let storage = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
@@ -77,12 +80,13 @@ enum VPhoneASCEntry {
             guard let directory else { throw VPhoneT8110Error("Missing board firmware directory") }
             panel = try VPhoneDCPDisplayTarget(directory: directory, image: image)
         } else { panel = nil }
-        let initial = panel?.preload ?? tables?.preload ?? image.memory
+        var initial = panel?.preload ?? tables?.preload ?? image.memory
+        try heap?.install(in: &initial)
         initial.copyBytes(to: payload.assumingMemoryBound(to: UInt8.self), count: initial.count)
         sys_icache_invalidate(storage, pages.executableBytes)
         let writableStart = mode != .first ? pages.executableBytes : data.lowerBound
         guard mprotect(storage, size, PROT_READ) == 0,
-              mprotect(storage + writableStart, data.upperBound - writableStart, PROT_READ | PROT_WRITE) == 0 else {
+              mprotect(storage + writableStart, data.upperBound + heapBytes - writableStart, PROT_READ | PROT_WRITE) == 0 else {
             throw VPhoneT8110Error("Cannot protect ASC code and data")
         }
         try requireHV(hv_vm_create(nil), "create isolated ASC")
@@ -90,7 +94,7 @@ enum VPhoneASCEntry {
         try requireHV(hv_vm_map(storage, base, size, UInt64(HV_MEMORY_READ)), "ASC image")
         defer { hv_vm_unmap(base, size) }
         try requireHV(hv_vm_protect(base, pages.executableBytes, UInt64(HV_MEMORY_READ | HV_MEMORY_EXEC)), "ASC text")
-        try requireHV(hv_vm_protect(base + UInt64(data.lowerBound), data.count,
+        try requireHV(hv_vm_protect(base + UInt64(data.lowerBound), data.count + heapBytes,
                                    UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "ASC data")
         let alias = mode == .tables ? tables : nil
         if let alias {
@@ -115,6 +119,15 @@ enum VPhoneASCEntry {
             }
             var result = VPhoneFirmwareEntry.Changes(data: changed)
             result.panel = panel
+            if let heap {
+                let page = VPhoneDeviceRAM.pageSize
+                result.heap = heap
+                result.heapPages = Data(count: page).withUnsafeBytes { zero in
+                    stride(from: pages.mappedBytes, to: size, by: page).filter {
+                        memcmp(storage + $0, zero.baseAddress!, page) != 0
+                    }.count
+                }
+            }
             if let alias = tables {
                 let tables = payload + alias.offset
                 let page = VPhoneDeviceRAM.pageSize

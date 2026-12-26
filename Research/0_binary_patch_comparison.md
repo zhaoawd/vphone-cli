@@ -14,6 +14,7 @@ A new patch goes to the page of its subject as a `##` section with its date, abo
 - [Kernel and cloudOS versions](0_binary_patch_comparison/kernels.md)
 - [Kernel compatibility and full OTA](0_binary_patch_comparison/kernel-features.md)
 - [Boot ROMs, research board and NVRAM](0_binary_patch_comparison/research-board.md)
+- [D16AP DCP heap reservation](0_binary_patch_comparison/research-board.md#d16ap-dcp-heap-reservation-2026-12-26)
 - [D16AP DCP display target](0_binary_patch_comparison/research-board.md#d16ap-dcp-display-target-2026-12-26)
 - [D16AP GFX runtime parameters](0_binary_patch_comparison/research-board.md#d16ap-gfx-runtime-parameters-2026-12-26)
 - [Device identity](0_binary_patch_comparison/device-identity.md)

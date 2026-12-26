@@ -2,6 +2,23 @@
 
 # Boot ROMs, research board and NVRAM
 
+## D16AP DCP heap reservation (2026-12-26)
+
+The [DCP heap experiment](../Host/t8110.md#dcp-additional-heap)
+also uses the display target below. It assigns a private writable,
+non-executable guest range immediately after the aligned ASC preload.
+The original length comes from the verified 24A437 DCP parameter table.
+
+| Field | Initial data | Private loader input |
+| --- | --- | --- |
+| RHB1 | 0 | Guest physical base of the additional heap |
+| RHS1 | 16 MiB | Unchanged |
+
+The test restores RHB1 and compares every byte with the display-only
+trial. No input file or executable instruction changes. The comparison
+profile `dcp-allocation` keeps the zero address. These experiments do
+not affect any shipped patch, manifest, preset or restore operation.
+
 ## D16AP DCP display target (2026-12-26)
 
 The [T8110 panel experiment](../Host/t8110.md#dcp-display-target)

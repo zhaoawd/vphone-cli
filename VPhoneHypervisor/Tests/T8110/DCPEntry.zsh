@@ -239,4 +239,22 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         fi
         print "$probe reproduced the completed task-6 RTKit crash record and masked WFI"
     done
+    result=$("$lab" dcp-allocation "$inputs")
+    [[ $(dcp_observation allocation.visits) == 38 && $(dcp_observation allocation.requestBytes) == 256 ]]
+    [[ $(dcp_observation allocation.lastReturn) == 896920 && $(dcp_observation crash.message) == abt ]]
+    for probe in dcp-heap dcp-heap-peer; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation stop) == wait && $(dcp_observation wait.link) == 0x26464 ]]
+        [[ $(dcp_observation wait.irqMasked) == true && $(dcp_observation wait.fiqMasked) == false ]]
+        [[ $(dcp_observation heap.initial) == 0 && $(dcp_observation heap.size) == 16777216 ]]
+        [[ $(dcp_observation heapPages) == 3 && $(dcp_observation changedTextPages) == 0 ]]
+        [[ $result != *'"crash"'* && $result != *'"dataAbort"'* ]]
+        if [[ $probe == dcp-heap ]]; then
+            [[ $(dcp_observation allocation.visits) == 53 && $(dcp_observation allocation.requestBytes) == 1024 ]]
+            [[ $(dcp_observation toAP.0.data) == $hello ]]
+        else
+            [[ $(dcp_observation pendingForIOP) == 1 && $(dcp_observation receivedByAP.0.data) == $hello ]]
+        fi
+        print "$probe used the additional heap and entered a different wait loop"
+    done
 fi
