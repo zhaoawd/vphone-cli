@@ -40,11 +40,16 @@ final class VPhoneAGXDrawEngine {
         return (entry.pipeline, hit)
     }
 
-    func encode(_ mesh: VPhoneAGXMesh, to texture: MTLTexture, command: MTLCommandBuffer,
-                textures: inout VPhoneAGXTextureCache) throws -> Bool {
-        let (pipeline, hit) = try lookup(mesh.program)
-        try encode(mesh, pipeline: pipeline, to: texture, command: command, textures: &textures)
-        return hit
+    func encode(_ pass: VPhoneAGXRenderPass, to texture: MTLTexture, command: MTLCommandBuffer,
+                textures: inout VPhoneAGXTextureCache) throws -> Int {
+        var hits = 0
+        let draws = try pass.meshes.map { mesh in
+            let (pipeline, hit) = try lookup(mesh.program)
+            if hit { hits += 1 }
+            return (mesh, pipeline)
+        }
+        try encode(draws, to: texture, command: command, textures: &textures)
+        return hits
     }
 
     private func sampler(_ filter: VPhoneAGXTexture.Filter) throws -> MTLSamplerState {
@@ -110,13 +115,16 @@ final class VPhoneAGXDrawEngine {
     }
     """
 
-    private func encode(_ mesh: VPhoneAGXMesh, pipeline: MTLRenderPipelineState,
+    private func encode(_ draws: [(VPhoneAGXMesh, MTLRenderPipelineState)],
                         to texture: MTLTexture, command: MTLCommandBuffer, textures: inout VPhoneAGXTextureCache) throws {
-        let input: MTLTexture?
-        switch mesh.input {
-        case .none, .colors: input = nil
-        case let .read(image), let .sample(_, image, _):
-            input = try textures.resolve(image) { try self.texture(image, command: command) }
+        // Untiling can use a compute encoder. Resolve all inputs before
+        // opening the render encoder and retain each snapshot until bound.
+        let inputs: [MTLTexture?] = try draws.map { mesh, _ in
+            switch mesh.input {
+            case .none, .colors: return nil
+            case let .read(image), let .sample(_, image, _):
+                return try textures.resolve(image) { try self.texture(image, command: command) }
+            }
         }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
@@ -126,8 +134,14 @@ final class VPhoneAGXDrawEngine {
         guard let encoder = command.makeRenderCommandEncoder(descriptor: pass)
         else { throw VPhoneT8110Error("Unable to encode translated geometry") }
         defer { encoder.endEncoding() }
-        encoder.setRenderPipelineState(pipeline)
-        if let input { encoder.setFragmentTexture(input, index: 0) }
+        for ((mesh, pipeline), input) in zip(draws, inputs) {
+            encoder.setRenderPipelineState(pipeline)
+            encoder.setFragmentTexture(input, index: 0)
+            try draw(mesh, using: encoder)
+        }
+    }
+
+    private func draw(_ mesh: VPhoneAGXMesh, using encoder: MTLRenderCommandEncoder) throws {
         mesh.vertices.withUnsafeBytes {
             encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
         }
@@ -162,7 +176,7 @@ final class VPhoneAGXDrawEngine {
         let texture = try VPhoneAGXRenderer.texture(target, on: device, usage: .renderTarget)
         guard let command = queue.makeCommandBuffer() else { throw VPhoneT8110Error("No geometry command buffer") }
         var textures = VPhoneAGXTextureCache(budget: 0)
-        try encode(mesh, pipeline: pipeline, to: texture, command: command, textures: &textures)
+        try encode([(mesh, pipeline)], to: texture, command: command, textures: &textures)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {

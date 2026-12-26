@@ -7,6 +7,7 @@ let clipCode = Data(base64Encoded: "BQGgDgDI8gA4ABEAgIARBIGAEQiCgJEMg4CIAA==")!
 let amberCode = Data(base64Encoded: "YoEAAIA/AEBiDQAAgD9iBQAAAD9iCQAAAD5IAMIASAwAAAkBAATw/IADiAA=")!
 
 func testDrawDecoder() throws {
+    _ = try orderedPasses()
     let program = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode)
     try check(program.lanes == [0, 1, 2, 3])
     try check(program.operation == .constant([1, 0.5, 0.125, 1]))
@@ -53,6 +54,11 @@ func testDrawDecoder() throws {
     let budget = try VPhoneAGXMesh(program: program, vertices: corners, target: large,
                                   indices: Array(repeating: 0, count: 66), primitive: .triangleStrip)
     try check(budget.triangleCount == 64)
+    try rejects { _ = try VPhoneAGXRenderPass([budget, budget]) }
+    try rejects { _ = try VPhoneAGXRenderPass([budget, mesh]) }
+    try rejects { _ = try VPhoneAGXRenderPass([]) }
+    try rejects { _ = try VPhoneAGXRenderPass(Array(repeating: mesh, count: 9)) }
+    try check(try VPhoneAGXRenderPass(Array(repeating: mesh, count: 8)).triangleCount == 8)
     for count in [0, 1, 2, 67, 193] {
         try rejects {
             _ = try VPhoneAGXMesh(program: program, vertices: corners, target: large,
@@ -144,7 +150,55 @@ func testAGXIndexedMetal(_ mesh: VPhoneAGXMesh, name: String, engine: VPhoneAGXD
     try check(converted.cacheHit && converted.bytes == original, "Translated strip mismatch for \(name)")
 }
 
+private func orderedPasses() throws -> [VPhoneAGXRenderPass] {
+    let target = VPhoneFrameSurface(address: 0x4000, width: 16, height: 8, stride: 96)
+    let fill = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode)
+    let varying = try VPhoneAGXRenderProgram(vertex: colorVertex, fragment: colorFragment)
+    let sample = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
+    func quad(_ left: Float, _ right: Float) -> [SIMD4<Float>] {
+        [[left, 1, 0, 1], [right, 1, 0, 1], [left, -1, 0, 1], [right, -1, 0, 1]]
+    }
+    let first = try VPhoneAGXMesh(program: fill, vertices: quad(-1, 0.5), target: target, primitive: .triangleStrip)
+    let colors = [SIMD4<Float>](repeating: [0, 1, 0, 1], count: 4)
+    let last = try VPhoneAGXMesh(program: varying, vertices: quad(0, 0.75), target: target,
+                                 input: .colors(colors), indices: [0, 1, 2, 3, 2, 1])
+    let texel = VPhoneFrameSurface(address: 0x8000, width: 1, height: 1, stride: 4)
+    let image = try VPhoneAGXTexture(texel, Data([255, 0, 0, 255]))
+    let coords = [SIMD2<Float>](repeating: [0.5, 0.5], count: 4)
+    let middle = try VPhoneAGXMesh(program: sample, vertices: quad(-0.5, 0.5), target: target,
+                                   input: .sample(coords, image, .nearest), primitive: .triangleStrip)
+    let forward = try VPhoneAGXRenderPass([first, middle, last])
+    let reverse = try VPhoneAGXRenderPass([last, middle, first])
+    for (pass, limits) in [(forward, [4, 8]), (reverse, [12, 12])] {
+        let pixels = pass.reference()
+        try check(pass.triangleCount == 6 && pass.target == target)
+        for y in 0 ..< target.height {
+            for x in 0 ..< target.stride / 4 {
+                let pixel: UInt32 = x < limits[0] ? 0xFFFF_8020 : x < limits[1] ? 0xFF00_00FF : x < 14 ? 0xFF00_FF00 : 0
+                try check(pixels.u32(y * target.stride + x * 4) == pixel)
+            }
+        }
+    }
+    return [forward, reverse]
+}
+
+private func testOrderedMetal() throws {
+    let renderer = try VPhoneAGXRenderer()
+    for (i, pass) in try orderedPasses().enumerated() {
+        let target = pass.target
+        let layer = VPhoneRenderLayer(source: target, x: 0, y: 0, width: target.width, height: target.height,
+                                      opacity: 255, operation: .copy)
+        let input = try VPhoneRenderInput(target: target, layers: [layer], pixels: [nil], geometry: [0: pass])
+        let frame = try renderer.render(input)
+        try check(frame.bytes == input.reference() && frame.privateDraws == 3)
+        try check(frame.pipelineHits == i * 3 && frame.textureHits == i && frame.textureUploads == 1 - i)
+        try check(frame.privateAllocations == 1 - i && frame.privateReuses == i)
+    }
+    print("Verified ordered fill, sampled and interpolated draws on one private target in both directions")
+}
+
 func testAGXRenderMetal(_ archives: [String]) throws {
+    try testOrderedMetal()
     let renderer = try VPhoneAGXRenderer()
     let engine = VPhoneAGXDrawEngine(renderer)
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Shaders/Triangle.metal")
@@ -182,7 +236,7 @@ func testAGXRenderMetal(_ archives: [String]) throws {
                                     original: original, reference: reference)
             let layer = VPhoneRenderLayer(source: target, x: 0, y: 0, width: 256, height: 192, opacity: 255, operation: .copy)
             let input = try VPhoneRenderInput(target: target, layers: [layer], pixels: [nil],
-                                              geometry: [0: mesh])
+                                              geometry: [0: VPhoneAGXRenderPass([mesh])])
             let rendered = try renderer.render(input)
             let cpu = try VPhoneRenderInput(target: target, layers: [layer], pixels: [reference])
             try check(rendered.bytes == cpu.reference())

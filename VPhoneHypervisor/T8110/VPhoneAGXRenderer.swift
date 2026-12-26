@@ -152,10 +152,10 @@ final class VPhoneAGXRenderer {
         for (i, layer) in input.layers.enumerated() {
             let source: MTLTexture
             switch input.sources[i] {
-            case let .mesh(mesh):
-                let texture = try intermediate(mesh.target, [.renderTarget, .shaderRead])
-                if try geometry.encode(mesh, to: texture, command: command, textures: &pending) { hits += 1 }
-                privateDraws += 1
+            case let .geometry(pass):
+                let texture = try intermediate(pass.target, [.renderTarget, .shaderRead])
+                hits += try geometry.encode(pass, to: texture, command: command, textures: &pending)
+                privateDraws += pass.meshes.count
                 sources.append(texture)
                 continue
             case let .image(image):

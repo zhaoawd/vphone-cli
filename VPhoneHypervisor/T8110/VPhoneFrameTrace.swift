@@ -174,7 +174,7 @@ final class VPhoneFrameMemory {
         guard computeReady else { throw VPhoneT8110Error("Pending or failed compute dispatches") }
         let count = try trace.target.byteCount()
         let scanout = try display.mapping(at: trace.displayAddress, count: count)
-        var geometry = [Int: VPhoneAGXMesh]()
+        var geometry = [Int: VPhoneAGXRenderPass]()
         let commands = VPhoneAGXCommandMemory(gpu)
         let firmware = firmwareMemory()
         var streams = trace.geometry ?? []
@@ -193,7 +193,7 @@ final class VPhoneFrameMemory {
             let mesh = try stream.decode(target: source, resource: commands.resource, read: commands.read)
             work -= source.width * source.height * mesh.triangleCount
             guard work >= 0 else { throw VPhoneT8110Error("Frame raster budget exceeded") }
-            geometry[stream.layer] = mesh
+            geometry[stream.layer] = try VPhoneAGXRenderPass([mesh])
         }
         var mappings = [scanout] + commands.mappings + firmware.mappings + (publication?.reservations ?? [])
         var pixels = [Data?]()

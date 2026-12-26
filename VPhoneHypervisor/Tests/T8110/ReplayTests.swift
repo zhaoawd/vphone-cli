@@ -4,12 +4,16 @@ import IOSurface
 extension VPhoneRenderInput {
     var pixels: [Data] { sources.map(\.reference) }
 
-    var geometry: [Int: VPhoneAGXMesh] {
-        var result = [Int: VPhoneAGXMesh]()
+    var passes: [Int: VPhoneAGXRenderPass] {
+        var result = [Int: VPhoneAGXRenderPass]()
         for (i, source) in sources.enumerated() {
-            if case let .mesh(mesh) = source { result[i] = mesh }
+            if case let .geometry(pass) = source { result[i] = pass }
         }
         return result
+    }
+
+    var geometry: [Int: VPhoneAGXMesh] {
+        passes.compactMapValues { $0.meshes.count == 1 ? $0.meshes.first : nil }
     }
 }
 

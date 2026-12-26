@@ -1,5 +1,33 @@
 import Foundation
 
+/// Ordered shader and resource bindings for one unblended intermediate.
+/// The clear applies once even when the next mesh uses a different pipeline.
+struct VPhoneAGXRenderPass {
+    let meshes: [VPhoneAGXMesh]
+    let target: VPhoneFrameSurface
+    let triangleCount: Int
+
+    init(_ meshes: [VPhoneAGXMesh]) throws {
+        guard let first = meshes.first, meshes.count <= 8,
+              meshes.allSatisfy({ $0.target == first.target }) else {
+            throw VPhoneT8110Error("Invalid geometry count or mismatched render target")
+        }
+        let triangles = meshes.reduce(0) { $0 + $1.triangleCount }
+        guard first.target.width * first.target.height * triangles <= 16 << 20 else {
+            throw VPhoneT8110Error("Geometry pass exceeds raster budget")
+        }
+        self.meshes = meshes
+        target = first.target
+        triangleCount = triangles
+    }
+
+    func reference() -> Data {
+        var result = Data(count: target.height * target.stride)
+        for mesh in meshes { mesh.rasterize(into: &result) }
+        return result
+    }
+}
+
 /// Triangle lists and strips in the clip volume, integer screen coordinates
 /// and one sample per pixel. The scalar oracle applies the top-left rule.
 struct VPhoneAGXMesh {
@@ -91,13 +119,18 @@ struct VPhoneAGXMesh {
     }
 
     func reference() -> Data {
+        var result = Data(count: target.height * target.stride)
+        rasterize(into: &result)
+        return result
+    }
+
+    fileprivate func rasterize(into result: inout Data) {
         func bgra(_ c: SIMD4<Float>) -> SIMD4<Float> { SIMD4(c.z, c.y, c.x, c.w) * 255 }
         let constant: SIMD4<Float>
         if case let .constant(c) = program.operation { constant = bgra(c) }
         else { constant = .zero }
         let varyings = program.varyings
         var scratch = [Float](repeating: 0, count: program.color?.expressions.count ?? 0)
-        var result = Data(count: target.height * target.stride)
         typealias Point = SIMD2<Int>
         func edge(_ a: Point, _ b: Point, _ p: Point) -> Int {
             (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
@@ -150,6 +183,5 @@ struct VPhoneAGXMesh {
                 }
             }
         }
-        return result
     }
 }

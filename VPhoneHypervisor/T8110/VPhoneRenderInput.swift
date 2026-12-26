@@ -64,12 +64,12 @@ struct VPhoneRenderInput {
     let layers: [VPhoneRenderLayer]
     enum Source {
         case image(VPhoneAGXTexture)
-        case mesh(VPhoneAGXMesh)
+        case geometry(VPhoneAGXRenderPass)
 
         var reference: Data {
             switch self {
             case let .image(texture): texture.pixels
-            case let .mesh(mesh): mesh.reference()
+            case let .geometry(pass): pass.reference()
             }
         }
     }
@@ -77,7 +77,7 @@ struct VPhoneRenderInput {
     let sources: [Source]
 
     init(target: VPhoneFrameSurface, layers: [VPhoneRenderLayer], pixels: [Data?],
-         geometry: [Int: VPhoneAGXMesh] = [:]) throws {
+         geometry: [Int: VPhoneAGXRenderPass] = [:]) throws {
         _ = try target.byteCount()
         guard target.isBGRA, (1 ... 32).contains(layers.count), layers.count == pixels.count,
               geometry.keys.allSatisfy(layers.indices.contains) else {
@@ -98,8 +98,8 @@ struct VPhoneRenderInput {
                 let (source, bytes) = try layer.source.normalize(data)
                 normalized[i].source = source
                 sources.append(.image(try VPhoneAGXTexture(source, bytes)))
-            case let (nil, .some(mesh)) where layer.source == mesh.target && layer.operation == .copy:
-                sources.append(.mesh(mesh))
+            case let (nil, .some(pass)) where layer.source == pass.target && layer.operation == .copy:
+                sources.append(.geometry(pass))
             default:
                 throw VPhoneT8110Error("Expected exactly one matching image or VDM draw")
             }
