@@ -27,11 +27,12 @@ struct VPhoneARM64PreIndex {
     }
 }
 
-/// Write trace for the 32-bit port on disp0 window 4. DCP selects 0 or
-/// 1 in its caller. There is no assumed readback or interrupt side effect.
+/// Write trace for 32-bit ports on disp0 window 4. The firmware
+/// maintains its own bitmaps. No readback or interrupt is inferred.
 struct VPhoneDCPDisplayBank: Encodable {
     let window: VPhoneD16Device.Window
     private(set) var log = [VPhoneASCIOP.Access]()
+    private(set) var pending: VPhoneASCIOP.Pending?
 
     init(_ device: VPhoneD16Device?) throws {
         guard let device, device.compatible == "disp0,t8110",
@@ -44,9 +45,19 @@ struct VPhoneDCPDisplayBank: Encodable {
     }
 
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
-        guard log.count < 64, ipa == window.base + 0x74,
-              let write, write <= 1 else { return nil }
-        log.append(.init(offset: ipa - window.base, write: true, value: write))
+        pending = nil
+        guard ipa >= window.base, ipa - window.base <= window.size - 4, ipa.isMultiple(of: 4) else { return nil }
+        let offset = ipa - window.base
+        let mask: UInt32? = switch offset {
+        case 0x74: 1
+        case 0x34: 0x30
+        default: nil
+        }
+        guard log.count < 64, let write, let mask, write & ~mask == 0 else {
+            pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
+            return nil
+        }
+        log.append(.init(offset: offset, write: true, value: write))
         return write
     }
 }

@@ -63,4 +63,15 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         try check(bank.log.last?.offset == 0x74 && bank.log.last?.value == word)
     }
     try check(bank.log.count == 2 && bank.access(ipa: port, write: nil) == nil)
+    try check(bank.pending?.offset == 0x74 && bank.pending?.store == nil)
+    try check(bank.access(ipa: bank.window.base + 0x38, write: 0x1122) == nil)
+    try check(bank.pending?.offset == 0x38 && bank.pending?.width == 4 && bank.pending?.store == 0x1122)
+    try check(bank.access(ipa: port + 1, write: 1) == nil && bank.pending == nil)
+    try check(bank.access(ipa: bank.window.base + bank.window.size, write: 0) == nil && bank.pending == nil)
+    try check(bank.access(ipa: port, write: 0) == 0 && bank.pending == nil && bank.log.count == 3)
+    let bits = bank.window.base + 0x34
+    try check(bank.access(ipa: bits, write: nil) == nil && bank.pending?.offset == 0x34)
+    try check(bank.access(ipa: bits, write: 0x31) == nil && bank.pending?.store == 0x31)
+    try check(bank.access(ipa: bits, write: 0x30) == 0x30 && bank.pending == nil)
+    try check(bank.log.last?.offset == 0x34 && bank.log.last?.value == 0x30)
 }

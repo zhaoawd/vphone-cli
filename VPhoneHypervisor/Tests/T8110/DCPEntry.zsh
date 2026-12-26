@@ -479,7 +479,9 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation smc.received.data) == $(dcp_observation service.smcBase) ]]
     [[ $(dcp_observation smc.notification) == 128 && $(dcp_observation pendingForIOP) == 0 ]]
     [[ $(dcp_observation syslog.records.15.message) == "IOMFB: SMCService published" ]]
-    [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x231c04100 ]]
-    (( $(dcp_observation pendingIO.store) == 0x5000000 && $(dcp_observation pendingIO.width) == 4 ))
-    print "dcp-smc-init delivered the SMC scratch page and observed SMCService publication"
+    [[ $(dcp_observation displayBank.log.2.offset) == 52 && $(dcp_observation displayBank.log.2.value) == 48 ]]
+    [[ $(dcp_observation stop) == wait && $(dcp_observation pc) == 0x2324 ]]
+    [[ $(dcp_observation toAP) == 2 && $(dcp_observation toAP.0.endpoint) == 35 && $(dcp_observation toAP.1.endpoint) == 35 ]]
+    (( $(dcp_observation toAP.0.data) == 0x00a0000000000100 && $(dcp_observation toAP.1.data) == 0x008900000200cafe ))
+    print "dcp-smc-init observed SMCService publication and a 32 KiB AFK buffer request on endpoint 35"
 fi
