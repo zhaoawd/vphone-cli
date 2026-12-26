@@ -24,8 +24,13 @@ enum VPhoneFirmwareEntry {
         let systemRegister: String?
         let handledWrites: [String]
         let handledReads: [String]
+        let permissionSlots: Int
+        let rejectedPermissionWrite: String?
+        let sprrConfig: String?
         let dataStores: [VPhoneASCPreload.DataStore]
         let tuningProfile: String?
+        let io: [VPhoneASCIOP.Access]?
+        let physicalTimerControl: UInt64?
         let osLocked: Bool?
         let accessIPA: String?
         let guestSyndrome: String
@@ -40,7 +45,9 @@ enum VPhoneFirmwareEntry {
     }
 
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
-                        virtual: UInt64?, codeEnd: UInt64, changedPages: () throws -> Changes) throws -> Observation {
+                        virtual: UInt64?, codeEnd: UInt64, io initial: VPhoneASCIOP? = nil,
+                        changedPages: () throws -> Changes) throws -> Observation {
+        var io = initial
         var cpu: hv_vcpu_t = 0
         var pointer: UnsafeMutablePointer<hv_vcpu_exit_t>?
         try requireHV(hv_vcpu_create(&cpu, &pointer, nil), "create firmware CPU")
@@ -73,6 +80,8 @@ enum VPhoneFirmwareEntry {
         timeout.resume()
         defer { timeout.cancel(); queue.sync {} }
         var permissions = VPhoneSPRR()
+        var timer = VPhoneASCPhysicalTimer()
+        var rejected: String?
         var debug = VPhoneAPDebug()
         var tuning: VPhoneIcestormTuning?
         if case let .asc(mode, _, _) = target, mode.useTuning { tuning = .init() }
@@ -84,7 +93,7 @@ enum VPhoneFirmwareEntry {
             try requireHV(hv_vcpu_run(cpu), "run isolated firmware entry")
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "firmware PC")
             let event = pointer.pointee
-            guard setup, writes.count + reads.count < 16, stores.count < 1024,
+            guard setup, writes.count + reads.count < 32, stores.count < 1024,
                   event.reason == HV_EXIT_REASON_EXCEPTION else { break }
             let fault = event.exception
             let translated = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
@@ -92,7 +101,23 @@ enum VPhoneFirmwareEntry {
                 guard case let .asc(mode, image, _) = target, mode.translatedStores,
                       pc >= image.base, pc - image.base < codeEnd - physical else { break }
             } else if pc < physical || pc >= codeEnd { break }
-            if case let .asc(mode, image, storage) = target, mode != .aligned, fault.physical_address >= physical,
+            if translated, io != nil, fault.syndrome >> 25 == 0x49, fault.syndrome & 0x7FBF == 6 {
+                let access = vphone_mmio_access(fault.syndrome)
+                guard access.valid, access.width == 4, !access.sse, !access.sf else { break }
+                let operand = hv_reg_t(rawValue: HV_REG_X0.rawValue + access.reg)
+                var raw: UInt64 = 0
+                if access.store, access.reg != 31 {
+                    try requireHV(hv_vcpu_get_reg(cpu, operand, &raw), "ASC register write operand")
+                }
+                let write = access.store ? UInt32(truncatingIfNeeded: raw) : nil
+                guard let value = io?.access(ipa: fault.physical_address, write: write) else { break }
+                if !access.store, access.reg != 31 {
+                    try requireHV(hv_vcpu_set_reg(cpu, operand, UInt64(value)), "ASC register read result")
+                }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit ASC register access")
+                continue
+            }
+            if case let .asc(mode, image, storage) = target, !mode.alignData, fault.physical_address >= physical,
                let store = image.dataStore(offset: fault.physical_address - physical, syndrome: fault.syndrome) {
                 if translated {
                     guard fault.virtual_address >= image.base,
@@ -116,6 +141,8 @@ enum VPhoneFirmwareEntry {
                 let response: UInt64?
                 switch target {
                 case .application: response = debug.read(register)
+                case .asc(.timer, _, _) where translated && register.isPhysicalTimer:
+                    response = timer.read(register, now: mach_absolute_time())
                 case .asc: response = translated ? tuning?.read(register) : nil
                 }
                 guard let value = response else { break }
@@ -129,8 +156,23 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_get_reg(cpu, operand, &value), "firmware system register operand")
                 }
                 switch target {
+                case .asc(.timer, _, _) where translated && register.isPhysicalTimer:
+                    guard timer.write(register, value: value, now: mach_absolute_time()) else { break execution }
                 case .asc where translated:
                     guard tuning?.write(register, value: value) == true else { break execution }
+                case .asc(.permissions, _, _), .asc(.lock, _, _):
+                    guard register.isPermissionWrite || register.permissionSlot != nil else { break execution }
+                    do {
+                        if case .asc(.lock, _, _) = target, register.isPermissionWrite,
+                           register.op2 == 0, value == 0xf3 {
+                            try permissions.lockGFX(register, value: value)
+                        } else {
+                            try permissions.write(register, value: value)
+                        }
+                    } catch {
+                        rejected = hex(value)
+                        break execution
+                    }
                 case .asc:
                     guard writes.count < 3, register.isPermissionWrite else { break execution }
                     try permissions.write(register, value: value)
@@ -176,7 +218,10 @@ enum VPhoneFirmwareEntry {
         return try Observation(member: member, resetIPA: hex(ipa),
                                stop: kind, pc: hex(pc), pcOffset: offset, syndrome: syndrome,
                                systemRegister: systemRegister, handledWrites: writes, handledReads: reads,
-                               dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
+                               permissionSlots: permissions.slots.compactMap { $0 }.count,
+                               rejectedPermissionWrite: rejected, sprrConfig: permissions.config == 0 ? nil : hex(permissions.config),
+                               dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm", io: io?.log,
+                               physicalTimerControl: timer.accessed ? timer.control : nil,
                                osLocked: debug.locked, accessIPA: access,
                                guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)), guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)),
                                guestFaultAddress: hex(system(HV_SYS_REG_FAR_EL1)), vectorBase: hex(system(HV_SYS_REG_VBAR_EL1)),

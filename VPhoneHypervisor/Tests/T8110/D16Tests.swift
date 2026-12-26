@@ -129,6 +129,7 @@ func testTargetTree(_ directory: URL) throws {
     try testG14Submission(board)
     try testG14VDM(board)
     try testG14Loop(board)
+    try testASCIOP(board)
     try testG14Graphics(board)
     try testStorageBoard(board)
     try testANS2(board)

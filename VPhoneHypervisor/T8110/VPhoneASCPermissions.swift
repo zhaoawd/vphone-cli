@@ -19,6 +19,14 @@ struct VPhoneARM64SysRegister {
     var isPermissionWrite: Bool {
         !read && op0 == 3 && op1 == 6 && crn == 15 && crm == 1 && [0, 5, 6].contains(op2)
     }
+
+    /// UPERM_SH01...07 and PPERM_SH01...07 occupy adjacent encodings.
+    /// Exclude the following EL2 bank and the preceding PMPRR registers.
+    var permissionSlot: Int? {
+        let value = Int(crm * 8 + op2)
+        guard op0 == 3, op1 == 6, crn == 15, (27 ... 40).contains(value) else { return nil }
+        return value - 27
+    }
 }
 
 /// Reference SPRR state for early CPU setup. One instance per vCPU.
@@ -28,9 +36,27 @@ struct VPhoneSPRR {
     private(set) var config: UInt64 = 0
     private(set) var el0: UInt64 = 0
     private(set) var el1: UInt64 = 0
+    private(set) var slots = [UInt64?](repeating: nil, count: 14)
+
+    /// Isolated GFX experiment only. Retain the observed configuration
+    /// verbatim and conservatively freeze all banks. The effects of bits
+    /// 6 and 7 on the physical device have not been established.
+    mutating func lockGFX(_ register: VPhoneARM64SysRegister, value: UInt64) throws {
+        guard register.isPermissionWrite, register.op2 == 0, config == 1,
+              value == 0xf3, slots[7] != nil else {
+            throw VPhoneT8110Error("Unexpected GFX permission configuration")
+        }
+        config = value
+    }
 
     mutating func write(_ register: VPhoneARM64SysRegister, value: UInt64) throws {
         let failure = VPhoneT8110Error("Unsupported or locked SPRR write to \(register.name)")
+        if !register.read, let slot = register.permissionSlot {
+            let mask: UInt64 = slot < 7 ? 0x11 : 0x21
+            guard config & mask == 1 else { throw failure }
+            slots[slot] = value
+            return
+        }
         guard register.isPermissionWrite else { throw failure }
         switch register.op2 {
         case 0:
@@ -48,7 +74,9 @@ struct VPhoneSPRR {
 
     /// EL1/GL1 permission selected by AP[1:0], UXN and PXN in the leaf.
     func permission(pte: UInt64, guarded: Bool) throws -> String {
-        guard config & 1 == 1, pte & 3 == 3 else { throw VPhoneT8110Error("Inactive SPRR or invalid leaf") }
+        guard config & ~0x33 == 0, config & 1 == 1, pte & 3 == 3 else {
+            throw VPhoneT8110Error("Unsupported SPRR state or invalid leaf")
+        }
         let index = (pte >> 6 & 3) << 2 | (pte >> 53 & 3)
         let entry = Int(el1 >> (index * 4) & 15)
         let modes = ["---", "r-x", "r--", "rw-"]

@@ -6,15 +6,18 @@ import Hypervisor
 /// remain read-only and non-executable.
 enum VPhoneASCEntry {
     enum Mode: String {
-        case first = "entry", setup, linked, relocated, mapped, icestorm, aligned
-        var useTuning: Bool { self == .icestorm || self == .aligned }
+        case first = "entry", setup, permissions, lock, linked, relocated, mapped, icestorm, aligned, control, timer
+        var ascControl: Bool { self == .control || self == .timer }
+        var alignData: Bool { self == .aligned || ascControl }
+        var useTuning: Bool { self == .icestorm || alignData }
         var linkedBase: Bool { self == .linked || self == .mapped || self == .icestorm }
         var translatedStores: Bool { self == .relocated || self == .mapped || useTuning }
     }
 
-    static func run(_ image: VPhoneASCPreload, mode: Mode) throws -> VPhoneFirmwareEntry.Observation {
+    static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil) throws -> VPhoneFirmwareEntry.Observation {
         let base: UInt64 = mode.linkedBase ? image.base : 0x8_0000_0000
-        let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode == .aligned)
+        let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
+        let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"]) : nil
         let size = pages.mappedBytes
         let data = pages.writable
         guard pages.executableBytes > image.entryOffset + pages.prefix, !data.isEmpty,
@@ -40,7 +43,7 @@ enum VPhoneASCEntry {
         let physical = base + UInt64(pages.prefix)
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
-                                               virtual: image.base, codeEnd: base + UInt64(pages.executableBytes)) {
+                                               virtual: image.base, codeEnd: base + UInt64(pages.executableBytes), io: io) {
             let changed = try image.memory.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {

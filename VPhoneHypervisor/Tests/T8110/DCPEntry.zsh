@@ -58,3 +58,22 @@ result=$("$lab" dcp-aligned "$inputs")
 [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation changedDataPages) == 27 ]]
 [[ $(dcp_observation mmu) == true && $(dcp_observation syndrome) == 0x938a0006 ]]
 print "dcp-aligned reproduced the DCP +0x40 read"
+
+result=$("$lab" dcp-control "$inputs")
+[[ $(dcp_observation systemRegister) == S3_3_C14_C2_1 && $(dcp_observation pcOffset) == 114796 ]]
+[[ $(dcp_observation io.0.offset) == 64 && $(dcp_observation io.0.write) == false ]]
+[[ $(dcp_observation io.5.value) == 656385 && $(dcp_observation io.9.value) == 1610612737 ]]
+for ((i = 0; i < 6; i++)); do
+    setIndex=$((10 + i * 2))
+    clearIndex=$((setIndex + 1))
+    (( $(dcp_observation "io.$setIndex.offset") == 0xa00 + 4 * i ))
+    (( $(dcp_observation "io.$clearIndex.offset") == 0xa80 + 4 * i ))
+    [[ $(dcp_observation "io.$setIndex.value") == 4294967295 && $(dcp_observation "io.$clearIndex.value") == 0 ]]
+done
+[[ $(dcp_observation io.25.offset) == 4120 && $(dcp_observation io.25.value) == 2 ]]
+print "dcp-control reproduced the ASC control and mask writes"
+
+result=$("$lab" dcp-timer "$inputs")
+[[ $(dcp_observation physicalTimerControl) == 0 && $(dcp_observation pcOffset) == 130908 ]]
+[[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x231c01018 ]]
+print "dcp-timer reproduced the physical timer write and IPI read"

@@ -1,0 +1,58 @@
+/// Coprocessor-side view of the ASC startup registers. A private
+/// instance is used for each isolated firmware run. No real peripherals
+/// or synthetic RTKit peer are attached.
+struct VPhoneASCIOP {
+    struct Access: Encodable {
+        let offset: UInt64
+        let write: Bool
+        let value: UInt32
+    }
+
+    let window: VPhoneD16Device.Window
+    private(set) var log: [Access] = []
+    private var values: [UInt64: UInt32] = [:]
+    private(set) var masks = [UInt32](repeating: 0, count: 6)
+    private(set) var ipi: UInt32 = 0
+
+    init(_ device: VPhoneD16Device?) throws {
+        guard let device, device.compatible == "iop,ascwrap-v4",
+              let window = device.windows.first, window.index == 0, window.size >= 0x8840 else {
+            throw VPhoneT8110Error("No ASC v4 window")
+        }
+        self.window = window
+    }
+
+    /// The reset values here are a zero-initialized experiment. Admit
+    /// only the control fields modified by the observed DCP startup code.
+    mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
+        guard log.count < 1024, ipa >= window.base, ipa - window.base <= window.size - 4,
+              ipa.isMultiple(of: 4) else { return nil }
+        let offset = ipa - window.base
+        let mask: UInt32
+        switch offset {
+        case 0x40: mask = 0x000F_FF01
+        case 0x400: mask = 0x400
+        case 0x80C: mask = 0x6000_0001
+        case 0xA00 ..< 0xA18, 0xA80 ..< 0xA98:
+            guard let write else { return nil }
+            let index = Int((offset & 0x7F) / 4)
+            if offset < 0xA80 { masks[index] |= write } else { masks[index] &= ~write }
+            log.append(.init(offset: offset, write: true, value: write))
+            return write
+        case 0x1000, 0x1004: mask = 0xA
+        case 0x1010, 0x1018:
+            guard let write, write & ~3 == 0 else { return nil }
+            if offset == 0x1010 { ipi |= write } else { ipi &= ~write }
+            log.append(.init(offset: offset, write: true, value: write))
+            return write
+        default: return nil
+        }
+        if let write {
+            guard write & ~mask == 0 else { return nil }
+            values[offset] = write
+        }
+        let value = values[offset] ?? 0
+        log.append(.init(offset: offset, write: write != nil, value: value))
+        return value
+    }
+}

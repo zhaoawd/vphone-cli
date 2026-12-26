@@ -26,3 +26,20 @@ for probe in gfx-entry gfx-setup; do
     done
     print "$probe reproduced both G14P first exits"
 done
+
+result=$("$lab" gfx-permissions "$inputs")
+for index in 0 1; do
+    [[ $(read_gfx_observation "$index.stop") == systemWrite && $(read_gfx_observation "$index.mmu") == false ]]
+    [[ $(read_gfx_observation "$index.permissionSlots") == 1 && $(read_gfx_observation "$index.pcOffset") == 1256 ]]
+    [[ $(read_gfx_observation "$index.sprrConfig") == 0x1 && $(read_gfx_observation "$index.rejectedPermissionWrite") == 0xf3 ]]
+    [[ $(read_gfx_observation "$index.handledWrites.3") == S3_6_C15_C4_2 ]]
+done
+print "gfx-permissions reproduced both GFX configuration requests"
+
+result=$("$lab" gfx-lock "$inputs")
+for index in 0 1; do
+    [[ $(read_gfx_observation "$index.stop") == memoryWrite && $(read_gfx_observation "$index.mmu") == false ]]
+    [[ $(read_gfx_observation "$index.sprrConfig") == 0xf3 && $(read_gfx_observation "$index.pcOffset") == 1564 ]]
+    [[ $(read_gfx_observation "$index.accessIPA") == 0x0 && $(read_gfx_observation "$index.changedTextPages") == 0 ]]
+done
+print "gfx-lock reproduced both GFX page table stores"

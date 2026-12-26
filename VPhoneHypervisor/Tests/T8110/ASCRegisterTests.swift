@@ -16,16 +16,45 @@ func testAPDebugRegisters() throws {
 }
 
 func testASCRegisters() throws {
+    try testASCPhysicalTimer()
     guard let control = VPhoneARM64SysRegister(esr: 0x6231BC82) else { throw TestFailure("Missing SPRR register") }
     try check(control.name == "S3_6_C15_C1_0" && control.gpr == 4 && !control.read)
     try check(VPhoneARM64SysRegister(esr: 0x96000021) == nil)
     var sprr = VPhoneSPRR()
     let el1 = VPhoneARM64SysRegister(esr: 0x6231BC82 | (6 << 17))!
     let el0 = VPhoneARM64SysRegister(esr: 0x6231BC82 | (5 << 17))!
+    let firstPrivileged = VPhoneARM64SysRegister(esr: 0x6235bc88)!
+    try rejects { try sprr.write(firstPrivileged, value: 1) }
     try rejects { try sprr.write(el1, value: 1) }
     try sprr.write(control, value: 1)
     try sprr.write(el0, value: 0)
     try sprr.write(el1, value: 0xFEDC_BA98_7654_3210)
+    try sprr.write(firstPrivileged, value: 0x1234)
+    try check(sprr.slots[7] == 0x1234 && sprr.slots[0] == nil)
+    var sealed = sprr
+    try rejects { try sealed.write(control, value: 0xf3) }
+    try rejects { try sealed.lockGFX(control, value: 0x73) }
+    try rejects { try sealed.lockGFX(el1, value: 0xf3) }
+    try sealed.lockGFX(control, value: 0xf3)
+    try check(sealed.config == 0xf3 && sealed.slots == sprr.slots)
+    try rejects { try sealed.lockGFX(control, value: 0xf3) }
+    for reg in [el0, el1, control, firstPrivileged] {
+        try rejects { try sealed.write(reg, value: 0) }
+    }
+    for combined in 26 ... 41 {
+        let crm = UInt64(combined / 8), op2 = UInt64(combined % 8)
+        let esr: UInt64 = 0x6231bc00 | (crm << 1) | (op2 << 17)
+        let register = VPhoneARM64SysRegister(esr: esr)!
+        if (27 ... 40).contains(combined) {
+            try check(register.permissionSlot == combined - 27)
+            try sprr.write(register, value: UInt64(combined))
+            try check(sprr.slots[combined - 27] == UInt64(combined))
+        } else {
+            try check(register.permissionSlot == nil)
+            try rejects { try sprr.write(register, value: 1) }
+        }
+        try rejects { try sprr.write(VPhoneARM64SysRegister(esr: esr | 1)!, value: 1) }
+    }
     try check(sprr.el1 == 0xFEDC_BA98_7654_3210)
     let codes = ["---", "r-x", "r--", "rw-", "---", "r-x", "r--", "---",
                  "---", "--x", "r--", "rw-", "---", "r-x", "r--", "rw-"]
@@ -39,6 +68,7 @@ func testASCRegisters() throws {
     try rejects { try sprr.write(control, value: 0) }
     try rejects { try sprr.write(el1, value: 0) }
     try rejects { try sprr.write(el0, value: 1) }
+    try rejects { try sprr.write(firstPrivileged, value: 1) }
     try rejects { try sprr.write(VPhoneARM64SysRegister(esr: 0x6231BC83)!, value: 1) }
     try check(sprr.el1 == 0xFEDC_BA98_7654_3210 && sprr.el0 == 0 && sprr.config == 0x33)
 }
