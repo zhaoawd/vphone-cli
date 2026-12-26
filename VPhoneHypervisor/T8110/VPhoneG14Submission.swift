@@ -35,37 +35,14 @@ struct VPhoneG14Submission: Codable {
         guard initData < 1 << 44, channel < 16, channel & 3 == 2,
               context > 0, context < 1024 else { throw VPhoneT8110Error("Invalid G14 compute notification") }
 
-        func read(_ raw: UInt64, _ count: Int) throws -> Data {
-            let va = try Self.address(raw)
-            guard va.isMultiple(of: 4), va <= (1 << 40) - UInt64(count) else {
-                throw VPhoneT8110Error("Bad G14 firmware range")
-            }
-            return try memory.read(va, count)
-        }
-
-        let header = try read(initData, 32)
-        let channels = try read(header.u64(24), 14 * 16)
-        let index = Int(channel >> 2) * 3 + 2
-        let state = try Self.address(channels.u64(index * 16))
-        let ring = try Self.address(channels.u64(index * 16 + 8))
-        let stateBytes = try read(state, 0x24)
-        let consumer = stateBytes.u32(0), producer = stateBytes.u32(0x20)
-        guard consumer < 256, producer == (consumer + 1) % 256 else {
-            throw VPhoneT8110Error("Expected one pending compute channel message")
-        }
-        let message = try read(ring + 64 * UInt64(consumer), 64)
-        var decoder = VPhoneG14Queue()
-        let queue = try decoder.decode(message, read: read)
-        guard queue.type == .compute, queue.head == queue.producer, queue.work.count == 1,
-              queue.work[0].kind == .compute, queue.event < 128 else {
+        let channels = try VPhoneG14Channels(initData, memory: memory)
+        let pending = try channels.pending(channel, .compute)
+        let queue = pending.queue
+        guard queue.work.count == 1, queue.work[0].kind == .compute else {
             throw VPhoneT8110Error("Expected one unblocked compute work item")
         }
-        let pointers = try Self.address(read(queue.queue, 8).u64(0))
-        guard try read(pointers, 0x34).u32(0x30) == queue.consumer else {
-            throw VPhoneT8110Error("Queue already in progress")
-        }
         let workAddress = try Self.address(queue.work[0].address)
-        let work = try read(workAddress, 0x29C)
+        let work = try channels.read(workAddress, 0x29C)
         // Layout contains the post-13.0b4 counter and pre-G14X inline
         // ComputeInfo. ComputeInfo2 describes the end of this encoder.
         let start = work.u64(0x78), end = work.u64(0x22C)
@@ -78,17 +55,11 @@ struct VPhoneG14Submission: Codable {
         guard stamp != firmwareStamp, stamp.isMultiple(of: 4), firmwareStamp.isMultiple(of: 4) else {
             throw VPhoneT8110Error("Expected separate aligned completion stamps")
         }
-        let eventState = try Self.address(channels.u64(13 * 16))
-        let eventRing = try Self.address(channels.u64(13 * 16 + 8))
-        let eventBytes = try read(eventState, 0x24)
-        let eventRead = eventBytes.u32(0), eventWrite = eventBytes.u32(0x20)
-        guard eventRead < 256, eventWrite < 256, (eventWrite + 1) % 256 != eventRead,
-              eventRing.isMultiple(of: 4), eventRing <= (1 << 40) - 256 * 56 else {
-            throw VPhoneT8110Error("Invalid or full G14 event ring")
-        }
-        return Work(context: context, channelState: state, queuePointers: pointers, workAddress: workAddress,
-                    consumer: consumer, next: producer, head: queue.head, stamp: stamp, firmwareStamp: firmwareStamp,
-                    stampValue: work.u32(0x298), eventState: eventState, eventMessage: eventRing + UInt64(eventWrite) * 56,
-                    event: queue.event, eventNext: (eventWrite + 1) % 256, commands: commands)
+        let slot = try channels.eventSlot()
+        return Work(context: context, channelState: pending.state, queuePointers: pending.pointers,
+                    workAddress: workAddress, consumer: pending.consumer, next: pending.next, head: queue.head,
+                    stamp: stamp, firmwareStamp: firmwareStamp, stampValue: work.u32(0x298),
+                    eventState: slot.state, eventMessage: slot.message, event: queue.event,
+                    eventNext: slot.next, commands: commands)
     }
 }

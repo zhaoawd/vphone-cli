@@ -53,6 +53,8 @@ Ldisplay:
     cmp w9, w11
     b.ne Lfailed
     cbz x14, Ldone
+    mov x12, x16
+    mov w11, #1
 
     // Optional G14 test. The AP drives the ASC via the DT window. Keep
     // receive IRQ masked until the management replies have been consumed.
@@ -87,8 +89,7 @@ Lread:
 Lnext:
     cmp x15, x16
     b.lo Lstep
-    cmp w6, #2
-    b.eq Lswap
+    cbz w11, Lswap
     mov w20, #0x20
     str x24, [x14, #0x800]
     str x20, [x14, #0x808]
@@ -99,6 +100,18 @@ Lnext:
     isb
     cmp w6, #2
     b.ne Lfailed
+    cbz x12, LafterDraw
+    // Both doorbells belong to the initialized GFX ASC. Wait for a
+    // second mailbox IRQ carrying both TA and 3D completion flags.
+    ldp x17, x18, [x12]
+    str x17, [x14, #0x800]
+    str x20, [x14, #0x808]
+    str x18, [x14, #0x800]
+    str x20, [x14, #0x808]
+    isb
+    cmp w6, #3
+    b.ne Lfailed
+LafterDraw:
     cbnz x30, Ldcp
 Ldone:
     hvc #0
@@ -145,8 +158,7 @@ Lgraphics:
     cbz x14, Lfailed
     cmp w9, w23
     b.ne Lfailed
-    cmp w6, #2
-    b.eq Lpresented
+    cbz w11, Lpresented
     ldr x8, [x14, #0x830]
     ldr x9, [x14, #0x838]
     and x9, x9, #0xff
@@ -156,14 +168,39 @@ Lgraphics:
     cmp x8, x9
     b.ne Lfailed
     dmb sy
+    cmp w6, #2
+    b.eq LcheckDraw
     ldr w8, [x26]
     cmp w8, w27
     b.ne Lfailed
     ldrb w8, [x28]
     tst w8, w29
     b.eq Lfailed
-    str w22, [x21]
     mov w9, #'G'
+    b LfinishGraphics
+LcheckDraw:
+    cbz x12, Lfailed
+    add x15, x12, #16
+    mov w16, #2
+LcheckStage:
+    ldp x17, x18, [x15]
+    ldr x19, [x15, #16]
+    ldr w8, [x17]
+    cmp w8, w19
+    b.ne Lfailed
+    ldr w8, [x18]
+    cmp w8, w19
+    b.ne Lfailed
+    ldp x17, x18, [x15, #24]
+    ldrb w8, [x17]
+    tst w8, w18
+    b.eq Lfailed
+    add x15, x15, #40
+    subs w16, w16, #1
+    b.ne LcheckStage
+    mov w9, #'R'
+LfinishGraphics:
+    str w22, [x21]
     strb w9, [x0, #0x20]
     add w6, w6, #1
     eret
@@ -238,7 +275,10 @@ Lswap:
     cbnz w8, Lfailed
     str w22, [x21]
     isb
-    cmp w6, #3
+    cmp x12, #0
+    cset w9, ne
+    add w9, w9, #3
+    cmp w6, w9
     b.ne Lfailed
     b Ldone
 

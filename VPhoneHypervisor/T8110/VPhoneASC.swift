@@ -15,6 +15,10 @@ final class VPhoneASC {
         guard requests.count == 2, case .initialize = requests[0], case .doorbell = requests[1] else { return false }
         return true
     }
+    var hasGraphicsPair: Bool {
+        guard requests.count == 2, case .doorbell = requests[0], case .doorbell = requests[1] else { return false }
+        return true
+    }
 
     init(_ role: VPhoneRTKit.Role) {
         service = VPhoneRTKit(role)

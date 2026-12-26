@@ -7,9 +7,15 @@ here=${0:a:h}
 lab=${1:a}
 inputs=${2:a}
 shader=${3:a}
+draw=${4:a}
 cd "$here"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-g14.XXXXXXXX")
-trap 'rm -f "$out"/{queue.json,scalar.png,metal.png,guest.json,display.json,display.png}; rmdir "$out"' EXIT
+function cleanup_submission_test() {
+    rm -f "$out"/{queue.json,scalar.png,metal.png,guest.json,display.json,display.png}
+    rm -f "$out"/{geometry.json,graphics.json,graphics-guest.json,graphics-metal.json,raw.png,ref.png,present.png}
+    rmdir "$out"
+}
+trap cleanup_submission_test EXIT
 
 "$lab" submission-sample "$inputs" "$shader" "$out/queue.json"
 "$lab" submit "$inputs" "$out/queue.json" > "$out/guest.json"
@@ -26,3 +32,19 @@ cmp "$out/scalar.png" "$out/metal.png"
 "$lab" present "$inputs" "$out/queue.json" "$out/display.png"
 cmp "$out/scalar.png" "$out/display.png"
 print "Queued HVF/Metal replay matched the CPU image"
+
+"$lab" geometry-sample "$inputs" "$out/queue.json" "$draw" "$out/geometry.json"
+"$lab" graphics-sample "$inputs" "$out/geometry.json" "$out/graphics.json"
+"$lab" submit "$inputs" "$out/graphics.json" > "$out/graphics-guest.json"
+[[ $(plutil -extract console raw -o - "$out/graphics-guest.json") == DITTGR ]]
+"$lab" reference "$inputs" "$out/geometry.json" "$out/ref.png"
+"$lab" reference "$inputs" "$out/graphics.json" "$out/raw.png"
+cmp "$out/ref.png" "$out/raw.png"
+"$lab" present "$inputs" "$out/graphics.json" "$out/present.png" > "$out/graphics-metal.json"
+[[ $(plutil -extract guest.console raw -o - "$out/graphics-metal.json") == DITTGRP ]]
+[[ $(plutil -extract guest.irqCount raw -o - "$out/graphics-metal.json") == 4 ]]
+[[ $(plutil -extract guest.graphicsCompletion.0.event raw -o - "$out/graphics-metal.json") == 17 ]]
+[[ $(plutil -extract guest.graphicsCompletion.1.event raw -o - "$out/graphics-metal.json") == 73 ]]
+[[ $(plutil -extract privateDraws raw -o - "$out/graphics-metal.json") == 1 ]]
+cmp "$out/ref.png" "$out/present.png"
+print "TA and 3D queues matched direct VDM replay through DCP"

@@ -18,6 +18,7 @@ struct T8110Lab {
             let counts = ["inspect": 3, "verify": 3, "smoke": 3, "rtkit": 3, "sample": 4, "shader-sample": 5,
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
+                          "graphics-sample": 5, "graphics": 4,
                           "display": 4, "present": 5, "gfx-images": 3, "gfx-entry": 3, "gfx-setup": 3]
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count else {
                 throw VPhoneT8110Error("""
@@ -27,8 +28,9 @@ struct T8110Lab {
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>
                        vphone-t8110-lab shader-sample|cdm-sample|submission-sample <firmware directory> <G14P compute.gpulib> <trace.json>
-                       vphone-t8110-lab cdm|submission|submit|display <firmware directory> <trace.json>
+                       vphone-t8110-lab cdm|submission|graphics|submit|display <firmware directory> <trace.json>
                        vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json>
+                       vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -47,23 +49,32 @@ struct T8110Lab {
             case "submission":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(VPhoneFrameMemory(trace, board: board).inspectSubmission())
+            case "graphics":
+                let trace: VPhoneFrameTrace = try readCapture(arguments[3])
+                try report(VPhoneFrameMemory(trace, board: board).inspectGraphics(reservingComputeSlot: true))
+            case "graphics-sample":
+                let trace: VPhoneFrameTrace = try readCapture(arguments[3])
+                let updated = try trace.withGraphicsQueues()
+                _ = try VPhoneFrameMemory(updated, board: board).inspectGraphics(reservingComputeSlot: true)
+                try save(updated, path: arguments[4])
             case "submit", "display":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 guard trace.submission != nil else { throw VPhoneT8110Error("Expected a queued compute frame") }
                 let display = arguments[1] == "display"
                 let memory = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: display)
                 var expected: Data?
-                let dcp = try display ? VPhoneDCPGuest(memory, render: {
+                func render() throws {
                     let work = try memory.prepare()
                     let bytes = work.input.reference()
                     try memory.commit(work, bytes: bytes)
                     expected = bytes
-                }, sink: { shape, bytes in
+                }
+                let dcp = try display ? VPhoneDCPGuest(memory, render: render, sink: { shape, bytes in
                     guard shape.address == trace.displayAddress, bytes == expected else {
                         throw VPhoneT8110Error("Unexpected DCP scanout")
                     }
                 }) : nil
-                try report(VPhoneD16Diagnostic.run(board, frame: memory, display: dcp) { code, input, threads in
+                try report(VPhoneD16Diagnostic.run(board, frame: memory, display: dcp, render: render) { code, input, threads in
                     (try VPhoneAGXComputeProgram(code: code).evaluate(input, threads: threads), false)
                 })
             case "geometry-sample":

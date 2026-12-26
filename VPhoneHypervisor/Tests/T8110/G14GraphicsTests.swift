@@ -1,0 +1,104 @@
+import Foundation
+
+func testG14Graphics(_ board: VPhoneD16Board) throws {
+    let shader = Data(base64Encoded: "chkQBAURwA4AyPIAOAA6AcgCAhAahcYCAQAaicSCAgB+DcoKgABFAcQOAMjyAIgA")!
+    let program = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode)
+    let basic = try VPhoneFrameTrace.diagnostic(board, shader: shader, useCDM: true)
+    let queued = try basic.withFirmwareQueue().withGeometry(program)
+    let sample = try queued.withGraphicsQueues()
+    let trace = try JSONDecoder().decode(VPhoneFrameTrace.self, from: JSONEncoder().encode(sample))
+    try check(trace.geometry == nil && trace.graphics != nil)
+    let frame = try VPhoneFrameMemory(trace, board: board)
+    let job = try frame.inspectGraphics()
+    try check(job.tiler.event == 17 && job.render.event == 73)
+    try check(job.tiler.head == 0 && job.render.head == 1)
+    try check(job.tiler.stampValue == 0x300 && job.render.stampValue == 0x400)
+    try check(job.commands.address == queued.geometry?.first?.address)
+    try check(job.commands.layer == queued.layers.count - 1 && job.commands.length == 72)
+    try check(job.tilesX == 8 && job.tilesY == 4 && job.cacheLines == 1024)
+    let writer = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: 0))
+    func corrupt(_ address: UInt64) throws {
+        let original = try writer.capture(at: address, count: 1).data
+        try writer.destination(at: address, count: 1).commit(Data([original[0] ^ 1]))
+        try rejects { _ = try frame.inspectGraphics() }
+        try writer.destination(at: address, count: 1).commit(original)
+    }
+    for offset: UInt64 in [0, 0xC, 0x50, 0xB0, 0xE8, 0xF8, 0x3D0, 0x3D4, 0x474, 0x47C,
+                           0x480, 0x484, 0x570, 0x578, 0x580, 0x584] {
+        try corrupt(job.tiler.workAddress + offset)
+    }
+    for offset: UInt64 in [0, 0xC, 0x14, 0x1C, 0x40, 0x50, 0x78, 0xB8, 0xBC, 0x190, 0x1F0,
+                           0x200, 0x3F0, 0x408, 0x8D0, 0x8D8, 0x8E0, 0x8E4] {
+        try corrupt(job.render.workAddress + offset)
+    }
+    for offset: UInt64 in [0, 4, 12, 16, 20] { try corrupt(job.barrier + offset) }
+    for offset: UInt64 in [0, 4, 12, 0x2C, 0x34, 0x54] { try corrupt(job.startTiler + offset) }
+    for offset: UInt64 in [0, 4, 12, 0x2C, 0x34, 0x3C, 0x44, 0x4C, 0x8C, 0x94, 0x18C] {
+        try corrupt(job.startRender + offset)
+    }
+    var invalid = trace
+    invalid.geometry = queued.geometry
+    try rejects { _ = try VPhoneFrameMemory(invalid, board: board) }
+    invalid = trace
+    invalid.graphics?.render = 0
+    try rejects { _ = try VPhoneFrameMemory(invalid, board: board).inspectGraphics() }
+    invalid = trace
+    invalid.layers[job.commands.layer].source.stride += 4
+    try rejects { _ = try VPhoneFrameMemory(invalid, board: board).inspectGraphics() }
+    try rejects { _ = try basic.withGeometry(program).withGraphicsQueues() }
+    try check(try frame.inspectGraphics().tiler.stampValue == 0x300)
+    try testGraphicsCompletion(trace, board)
+    print("Verified G14 TA, barrier, 3D, StartTA/Start3D and attachment binding")
+}
+
+private func testGraphicsCompletion(_ trace: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {
+    func start() throws -> VPhoneFrameMemory {
+        let frame = try VPhoneFrameMemory(trace, board: board)
+        try frame.configureDisplay()
+        _ = try frame.runCompute { bytes, input, count in
+            (try VPhoneAGXComputeProgram(code: bytes).evaluate(input, threads: count), false)
+        }
+        return frame
+    }
+    let frame = try start()
+    let pending = try frame.inspectGraphics()
+    let command = try frame.prepare()
+    try check(command.input.geometry[pending.commands.layer]?.vertices.count == 9)
+    let firmware = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: 0))
+    func word(_ address: UInt64) throws -> UInt32 { try firmware.capture(at: address, count: 4).data.u32(0) }
+    try check(try word(pending.eventState + 32) == 0 && word(pending.render.stamp) == 0x300)
+    try check(frame.graphicsCompletion == nil)
+    try rejects { try frame.commit(command, bytes: Data()) }
+    try check(try word(pending.tiler.stamp) == 0x200 && word(pending.render.channelState) == 255)
+    let bytes = command.input.reference()
+    try check(try frame.publish(command, bytes: bytes) == bytes)
+    try check(try word(pending.eventState + 32) == 1 && word(pending.eventMessage) == 1)
+    for stage in [pending.tiler, pending.render] {
+        try check(try word(stage.stamp) == stage.stampValue && word(stage.firmwareStamp) == stage.stampValue)
+        try check(try word(stage.queuePointers) == stage.head && word(stage.queuePointers + 0x30) == stage.head)
+        try check(try word(stage.channelState) == 0)
+        let event = try word(pending.eventMessage + 4 + UInt64(stage.event / 32) * 4)
+        try check(event & (1 << (stage.event % 32)) != 0)
+    }
+    try check(frame.graphicsCompletion?.map(\.event) == [17, 73])
+    try rejects { try frame.commit(command, bytes: bytes) }
+    try rejects { _ = try frame.prepare() }
+    for reset in [false, true] {
+        let failed = try start()
+        let work = try failed.prepare()
+        let fw = VPhoneDMA(failed.ram, .uat(contexts: trace.contexts, context: 0))
+        let app = VPhoneDMA(failed.ram, .uat(contexts: trace.contexts, context: trace.context))
+        let before = try app.capture(at: trace.target.address, count: 64).data
+        if reset {
+            try failed.bus.coprocessor(.graphics).write(0x44, 4, 0)
+        } else {
+            let va = pending.startRender
+            try fw.destination(at: va, count: 1).commit(Data([0]))
+        }
+        try rejects { try failed.commit(work, bytes: bytes) }
+        try check(try fw.capture(at: pending.tiler.stamp, count: 4).data.u32(0) == 0x200)
+        try check(try fw.capture(at: pending.eventState + 32, count: 4).data.u32(0) == 0)
+        try check(try app.capture(at: trace.target.address, count: 64).data == before)
+        try check(failed.graphicsCompletion == nil)
+    }
+}

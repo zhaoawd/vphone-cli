@@ -12,6 +12,7 @@ extension T8110Lab {
         let width, height, stride, pages: Int
         let scalarCompute: [VPhoneAGXDispatch.Report]
         let completion: VPhoneG14Completion.Report?
+        let graphicsCompletion: [VPhoneG14Completion.Report]?
     }
 
     static func reference(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL) throws -> ReferenceReport {
@@ -26,7 +27,7 @@ extension T8110Lab {
         try savePNG(frame, layout, to: png)
         return ReferenceReport(origin: trace.origin, width: layout.width, height: layout.height,
                                stride: layout.stride, pages: work.destination.ranges.count, scalarCompute: compute,
-                               completion: memory.completion)
+                               completion: memory.completion, graphicsCompletion: memory.graphicsCompletion)
     }
 
     struct ReplayReport: Encodable {
@@ -78,10 +79,10 @@ extension T8110Lab {
             output = (bytes, IOSurfaceGetBytesPerRow(surface), difference)
         }
         let dcp = try present ? VPhoneDCPGuest(memory, render: render, sink: export) : nil
-        let guest = try VPhoneD16Diagnostic.run(board, frame: memory, display: dcp, compute: compute)
+        let guest = try VPhoneD16Diagnostic.run(board, frame: memory, display: dcp, render: render, compute: compute)
         let translated = try guest.submittedCompute ?? memory.runCompute(compute)
         if !present {
-            try render()
+            if result == nil { try render() }
             var surface = layout
             surface.address = trace.displayAddress
             guard let result else { throw VPhoneT8110Error("No completed render") }

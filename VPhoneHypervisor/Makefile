@@ -101,7 +101,8 @@ test-t8110-agx: test-t8110-shaders
 
 test-t8110-submit: t8110-lab test-t8110-shaders
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
-	zsh Tests/T8110/Submission.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" "$(OUT)/.build/G14P/vphone_scale.gpulib"
+	zsh Tests/T8110/Submission.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" \
+		"$(OUT)/.build/G14P/vphone_scale.gpulib" "$(OUT)/.build/G14P/draw_cyan.gpulib"
 
 $(OUT)/ConsoleGuest.o: T8110/Lab/ConsoleGuest.S
 	@mkdir -p $(OUT)

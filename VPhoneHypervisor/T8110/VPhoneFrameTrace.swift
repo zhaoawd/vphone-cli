@@ -20,6 +20,7 @@ struct VPhoneFrameTrace: Codable {
     var commandStream: VPhoneG14CDM?
     var submission: VPhoneG14Submission?
     var geometry: [VPhoneG14VDM]?
+    var graphics: VPhoneG14Graphics?
 }
 
 /// Prepare and publish on the vCPU owner. Only a VPhoneRenderInput needs
@@ -28,8 +29,9 @@ final class VPhoneFrameMemory {
     struct Submission {
         let input: VPhoneRenderInput
         let destination: VPhoneDMA.Destination
-        fileprivate let scanout: VPhoneDMA.Mapping
         fileprivate let owner: VPhoneDeviceRAM
+        fileprivate let publication: VPhoneG14Publication?
+        fileprivate let inputs: [VPhoneDMA.Mapping]
     }
 
     let trace: VPhoneFrameTrace
@@ -40,25 +42,13 @@ final class VPhoneFrameMemory {
     private let gpu: VPhoneDMA
     private let display: VPhoneDMA
     private var computeReady = false
+    private var guestSubmitted = false
     private(set) var completion: VPhoneG14Completion.Report?
+    private(set) var graphicsCompletion: [VPhoneG14Completion.Report]?
 
-    init(_ trace: VPhoneFrameTrace, board: VPhoneD16Board, reserveDisplayIPC: Bool = false) throws {
-        guard trace.version == 1, (1 ... (256 << 20)).contains(trace.ramSize),
-              (trace.dispatches?.count ?? 0) <= 32,
-              trace.dispatches == nil || trace.commandStream == nil,
-              trace.submission == nil || (trace.dispatches == nil && trace.commandStream == nil),
-              (1 ... 32).contains(trace.layers.count),
-              let mapper = board.dartMappers["mapper-disp0"],
-              let bank = board.devices[mapper.controller]?.windows.first(where: { $0.index == trace.displayBank })
-        else { throw VPhoneT8110Error("Invalid frame schema, memory size or display bank") }
-        _ = try trace.target.byteCount()
-        var budget = VPhoneDeviceRAM.transferLimit
-        for layer in trace.layers {
-            budget -= try layer.source.byteCount()
-            guard budget >= 0 else { throw VPhoneT8110Error("Frame inputs exceed the replay budget") }
-        }
+    private static func validateLayers(_ streams: [VPhoneG14VDM], _ trace: VPhoneFrameTrace) throws {
         var privateLayers = Set<Int>()
-        for stream in trace.geometry ?? [] {
+        for stream in streams {
             guard trace.layers.indices.contains(stream.layer), privateLayers.insert(stream.layer).inserted,
                   trace.layers[stream.layer].operation == .copy else {
                 throw VPhoneT8110Error("Unknown, duplicate or transformed VDM layer")
@@ -71,6 +61,25 @@ final class VPhoneFrameMemory {
                 guard !span.overlaps(range) else { throw VPhoneT8110Error("Private VDM layer aliases another surface") }
             }
         }
+    }
+
+    init(_ trace: VPhoneFrameTrace, board: VPhoneD16Board, reserveDisplayIPC: Bool = false) throws {
+        guard trace.version == 1, (1 ... (256 << 20)).contains(trace.ramSize),
+              (trace.dispatches?.count ?? 0) <= 32,
+              trace.dispatches == nil || trace.commandStream == nil,
+              trace.submission == nil || (trace.dispatches == nil && trace.commandStream == nil),
+              trace.graphics == nil || (trace.submission != nil && trace.geometry == nil),
+              (1 ... 32).contains(trace.layers.count),
+              let mapper = board.dartMappers["mapper-disp0"],
+              let bank = board.devices[mapper.controller]?.windows.first(where: { $0.index == trace.displayBank })
+        else { throw VPhoneT8110Error("Invalid frame schema, memory size or display bank") }
+        _ = try trace.target.byteCount()
+        var budget = VPhoneDeviceRAM.transferLimit
+        for layer in trace.layers {
+            budget -= try layer.source.byteCount()
+            guard budget >= 0 else { throw VPhoneT8110Error("Frame inputs exceed the replay budget") }
+        }
+        try Self.validateLayers(trace.geometry ?? [], trace)
         self.trace = trace
         computeReady = trace.submission == nil && trace.commandStream == nil && (trace.dispatches?.isEmpty ?? true)
         bankBase = bank.base
@@ -103,6 +112,16 @@ final class VPhoneFrameMemory {
         return try submission.decode(context: trace.context, memory: firmwareMemory())
     }
 
+    func inspectGraphics(reservingComputeSlot: Bool = false) throws -> VPhoneG14Graphics.Work {
+        guard let graphics = trace.graphics, let submission = trace.submission else {
+            throw VPhoneT8110Error("No G14 graphics queues")
+        }
+        let work = try graphics.decode(submission, context: trace.context, layers: trace.layers,
+                                       memory: firmwareMemory(), reservingComputeSlot: reservingComputeSlot)
+        try Self.validateLayers([work.commands], trace)
+        return work
+    }
+
     func decodeCommands() throws -> [VPhoneG14CDM.Launch] {
         let stream: VPhoneG14CDM
         if let commandStream = trace.commandStream { stream = commandStream }
@@ -112,7 +131,9 @@ final class VPhoneFrameMemory {
 
     func runCompute(guestSubmitted: Bool = false, _ run: VPhoneAGXDispatch.Run) throws -> [VPhoneAGXDispatch.Report] {
         computeReady = false
+        self.guestSubmitted = guestSubmitted
         completion = nil
+        graphicsCompletion = nil
         let commands = VPhoneAGXCommandMemory(gpu)
         let firmware = firmwareMemory()
         let pending: VPhoneG14Completion?
@@ -148,15 +169,26 @@ final class VPhoneFrameMemory {
         let scanout = try display.mapping(at: trace.displayAddress, count: count)
         var geometry = [Int: VPhoneAGXMesh]()
         let commands = VPhoneAGXCommandMemory(gpu)
+        let firmware = firmwareMemory()
+        var streams = trace.geometry ?? []
+        var publication: VPhoneG14Publication?
+        if let graphics = trace.graphics, let submission = trace.submission {
+            let (stream, pending) = try VPhoneG14Publication.graphics(graphics, submission, context: trace.context,
+                                                                     layers: trace.layers, firmware: firmware,
+                                                                     bus: bus, guestSubmitted: guestSubmitted)
+            streams = [stream]
+            try Self.validateLayers(streams, trace)
+            publication = pending
+        }
         var work = 16 << 20
-        for stream in trace.geometry ?? [] {
+        for stream in streams {
             let source = trace.layers[stream.layer].source
             let mesh = try stream.decode(target: source, read: commands.read)
             work -= source.width * source.height * (mesh.vertices.count / 3)
             guard work >= 0 else { throw VPhoneT8110Error("Frame raster budget exceeded") }
             geometry[stream.layer] = mesh
         }
-        var mappings = [scanout] + commands.mappings
+        var mappings = [scanout] + commands.mappings + firmware.mappings + (publication?.reservations ?? [])
         var pixels = [Data]()
         for (index, layer) in trace.layers.enumerated() {
             if let mesh = geometry[index] {
@@ -171,13 +203,18 @@ final class VPhoneFrameMemory {
                                               protecting: mappings)
         guard destination.ranges == scanout.ranges else { throw VPhoneT8110Error("Mismatched scanout backing pages") }
         let input = try VPhoneRenderInput(target: trace.target, layers: trace.layers, pixels: pixels, geometry: geometry)
-        return Submission(input: input, destination: destination, scanout: scanout, owner: ram)
+        return Submission(input: input, destination: destination, owner: ram,
+                          publication: publication, inputs: mappings)
     }
 
     func commit(_ submission: Submission, bytes: Data) throws {
         guard submission.owner === ram else { throw VPhoneT8110Error("Foreign frame submission") }
-        try submission.scanout.validate()
-        try submission.destination.commit(bytes)
+        for input in submission.inputs { try input.validate() }
+        if let publication = submission.publication {
+            graphicsCompletion = try publication.finish(pixels: [(submission.destination, bytes)])
+        } else {
+            try submission.destination.commit(bytes)
+        }
     }
 
     func scanout(expected: [Range<UInt64>]) throws -> Data {
