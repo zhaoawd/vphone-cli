@@ -14,6 +14,7 @@ for probe in gfx-entry gfx-setup; do
         [[ $(read_gfx_observation "$index.mmu") == false ]]
         [[ $(read_gfx_observation "$index.guestSyndrome") == 0x0 ]]
         [[ $(read_gfx_observation "$index.changedDataPages") == 1 ]]
+        [[ $(read_gfx_observation "$index.changedTextPages") == 0 ]]
         if [[ $probe == gfx-entry ]]; then
             [[ $(read_gfx_observation "$index.systemRegister") == S3_6_C15_C1_0 && $(read_gfx_observation "$index.pcOffset") == 1224 ]]
         else

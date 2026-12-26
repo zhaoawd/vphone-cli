@@ -6,7 +6,12 @@ import Hypervisor
 enum VPhoneFirmwareEntry {
     enum Target {
         case gfx(setup: Bool)
-        case application(bootArgs: UInt64, setup: Bool)
+        case application(bootArgs: UInt64, mode: VPhoneAPEntry.Mode)
+    }
+
+    struct Changes {
+        var data = 0
+        var text = 0
     }
 
     struct Observation: Encodable {
@@ -25,10 +30,11 @@ enum VPhoneFirmwareEntry {
         let guestFaultPC: String
         let mmu: Bool
         let changedDataPages: Int
+        let changedTextPages: Int
     }
 
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
-                        virtual: UInt64?, codeEnd: UInt64, changedPages: () throws -> Int) throws -> Observation {
+                        virtual: UInt64?, codeEnd: UInt64, changedPages: () throws -> Changes) throws -> Observation {
         var cpu: hv_vcpu_t = 0
         var pointer: UnsafeMutablePointer<hv_vcpu_exit_t>?
         try requireHV(hv_vcpu_create(&cpu, &pointer, nil), "create firmware CPU")
@@ -46,8 +52,8 @@ enum VPhoneFirmwareEntry {
         let setup: Bool
         switch target {
         case let .gfx(enabled): setup = enabled
-        case let .application(bootArgs, enabled):
-            setup = enabled
+        case let .application(bootArgs, mode):
+            setup = mode != .first
             try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_MPIDR_EL1, 0x8000_0000), "boot MPIDR")
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X0, bootArgs), "boot_args")
         }
@@ -60,7 +66,7 @@ enum VPhoneFirmwareEntry {
         }
         timeout.resume()
         defer { timeout.cancel(); queue.sync {} }
-        var permissions = VPhoneASCPermissions()
+        var permissions = VPhoneSPRR()
         var debug = VPhoneAPDebug()
         var writes: [String] = []
         var reads: [String] = []
@@ -88,8 +94,10 @@ enum VPhoneFirmwareEntry {
                 case .gfx:
                     guard writes.count < 3, register.isPermissionWrite else { break execution }
                     try permissions.write(register, value: value)
-                case .application:
-                    guard debug.write(register, value: value) else { break execution }
+                case let .application(_, mode):
+                    if mode == .sprr && register.isPermissionWrite {
+                        try permissions.write(register, value: value)
+                    } else if !debug.write(register, value: value) { break execution }
                 }
                 writes.append(register.name)
             }
@@ -130,6 +138,7 @@ enum VPhoneFirmwareEntry {
                                systemRegister: systemRegister, handledWrites: writes, handledReads: reads,
                                osLocked: debug.locked, accessIPA: access,
                                guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)), guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)),
-                               mmu: system(HV_SYS_REG_SCTLR_EL1) & 1 != 0, changedDataPages: changes)
+                               mmu: system(HV_SYS_REG_SCTLR_EL1) & 1 != 0, changedDataPages: changes.data,
+                               changedTextPages: changes.text)
     }
 }

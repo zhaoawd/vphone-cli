@@ -19,7 +19,7 @@ func testASCRegisters() throws {
     guard let control = VPhoneARM64SysRegister(esr: 0x6231BC82) else { throw TestFailure("Missing SPRR register") }
     try check(control.name == "S3_6_C15_C1_0" && control.gpr == 4 && !control.read)
     try check(VPhoneARM64SysRegister(esr: 0x96000021) == nil)
-    var sprr = VPhoneASCPermissions()
+    var sprr = VPhoneSPRR()
     let el1 = VPhoneARM64SysRegister(esr: 0x6231BC82 | (6 << 17))!
     let el0 = VPhoneARM64SysRegister(esr: 0x6231BC82 | (5 << 17))!
     try rejects { try sprr.write(el1, value: 1) }

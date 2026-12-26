@@ -26,11 +26,12 @@ enum VPhoneGFXEntry {
         return try VPhoneFirmwareEntry.observe(.gfx(setup: setup), member: image.tag,
                                                ipa: base + UInt64(image.entryOffset), physical: base,
                                                virtual: image.base, codeEnd: data) {
-            image.memory.withUnsafeBytes { raw in
+            let changed = image.memory.withUnsafeBytes { raw in
                 stride(from: image.codeBytes, to: size, by: page).filter {
                     memcmp(storage + $0, raw.baseAddress! + $0, page) != 0
                 }.count
             }
+            return .init(data: changed)
         }
     }
 }

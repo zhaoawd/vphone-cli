@@ -21,10 +21,10 @@ struct VPhoneARM64SysRegister {
     }
 }
 
-/// Reference SPRR state for early ASC setup. Applicable to the CPU only.
+/// Reference SPRR state for early CPU setup. One instance per vCPU.
 /// The probe stops before enabling translations. It never grants a guest
 /// mapping based on these observations.
-struct VPhoneASCPermissions {
+struct VPhoneSPRR {
     private(set) var config: UInt64 = 0
     private(set) var el0: UInt64 = 0
     private(set) var el1: UInt64 = 0
