@@ -303,7 +303,7 @@ struct VPhoneDCPPipe: Encodable {
     }
     var accessCount: Int {
         let setup = log.count + (tunables?.reads ?? 0) + (tunables?.writes ?? 0)
-        return setup + (program?.writes ?? 0) + (swapTables?.writes ?? 0)
+        return setup + (program?.writes ?? 0) + (swapTables?.writes ?? 0) + (swapTables?.zeroInputs ?? 0)
     }
     private(set) var log = [Access]()
     private(set) var pending: Pending?

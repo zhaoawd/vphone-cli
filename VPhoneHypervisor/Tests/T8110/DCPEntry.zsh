@@ -1156,4 +1156,49 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             print "$probe observed window 1 LTM M3 lengths and stopped on a window 0 read"
         fi
     done
+    for probe in dcp-swap-first dcp-swap-writes dcp-swap-return dcp-swap-pending; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == endingSwap && $(dcp_observation afk.sequence) == 8 ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == 1216 && $(dcp_observation afkProgress.tx.writer) == 1216 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 896 && $(dcp_observation pendingForIOP) == 0 ]]
+        if [[ $probe != dcp-swap-pending ]]; then
+            [[ $(dcp_observation afkProgress.rx.writer) == 896 && $(dcp_observation toAP) == 0 ]]
+        fi
+        [[ $(dcp_observation pipe.swapTables.runs.70.kind) == zero && $(dcp_observation pipe.swapTables.runs.70.window) == 0 ]]
+        (( $(dcp_observation pipe.swapTables.runs.70.start) == 0x88004 && $(dcp_observation pipe.swapTables.runs.71.firstValue) == 1 ))
+        if [[ $probe == dcp-swap-first ]]; then
+            [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x23000c258 ]]
+            [[ $(dcp_observation pipe.swapTables.zeroInputs) == 1 && $(dcp_observation pipe.swapTables.writes) == 41922 ]]
+            [[ $(dcp_observation pipe.swapTables.runs) == 75 && $(dcp_observation pipe.pending.window) == 0 ]]
+            print "$probe stopped at window 0 +0xc258 after the first zero input"
+            continue
+        fi
+        [[ $(dcp_observation pipe.swapTables.zeroInputs) == 2 && $(dcp_observation pipe.swapTables.writes) == 46037 ]]
+        [[ $(dcp_observation pipe.swapTables.postIndexed) == 8192 && $(dcp_observation pipe.swapTables.runs) == 83 ]]
+        [[ $(dcp_observation pipe.swapTables.runs.75.kind) == zero && $(dcp_observation pipe.swapTables.runs.75.window) == 0 ]]
+        (( $(dcp_observation pipe.swapTables.runs.75.start) == 0xc258 && $(dcp_observation pipe.swapTables.runs.76.start) == 0xc258 ))
+        (( $(dcp_observation pipe.swapTables.runs.76.window) == 1 && $(dcp_observation pipe.swapTables.runs.76.firstValue) == 0x10000 ))
+        [[ $(dcp_observation pipe.swapTables.runs.79.kind) == postIndex && $(dcp_observation pipe.swapTables.runs.79.window) == 1 ]]
+        (( $(dcp_observation pipe.swapTables.runs.79.start) == 0xf4200 && $(dcp_observation pipe.swapTables.runs.79.end) == 0xf81fc ))
+        (( $(dcp_observation pipe.swapTables.runs.82.start) == 0x4602c && $(dcp_observation pipe.swapTables.runs.82.lastValue) == 0x1100 ))
+        (( $(dcp_observation performance.swapNotification) == (1 << 61 | 2) ))
+        if [[ $probe == dcp-swap-writes ]]; then
+            [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x23b060000 ]]
+            [[ $(dcp_observation performance.selection) == 3 && $(dcp_observation performance.pending.store) == 1 ]]
+            print "$probe reached PMGR selection 1 after 46037 table stores"
+        elif [[ $probe == dcp-swap-return ]]; then
+            [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x23b3d0568 ]]
+            [[ $(dcp_observation performance.selection) == 1 && $(dcp_observation performance.pending.width) == 8 ]]
+            (( $(dcp_observation performance.pending.store) == 1 << 61 ))
+            print "$probe stopped before the third PTD notification"
+        else
+            [[ $(dcp_observation stop) == wait && $(dcp_observation performance.selection) == 1 ]]
+            (( $(dcp_observation performance.returnNotification) == 1 << 61 ))
+            [[ $(dcp_observation afkProgress.rx.writer) == 960 && $(dcp_observation toAP) == 1 ]]
+            [[ $(dcp_observation toAP.0.endpoint) == 35 && $(dcp_observation afk.readCursor) == 896 ]]
+            (( $(dcp_observation toAP.0.data) == 0x0085038003c00380 ))
+            print "$probe left the endpoint 35 message and RX 896..960 pending"
+        fi
+    done
 fi

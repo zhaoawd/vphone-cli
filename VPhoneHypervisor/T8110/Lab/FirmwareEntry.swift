@@ -497,6 +497,10 @@ enum VPhoneFirmwareEntry {
                                                                              modeCommand: modeCommand) {
                     result = UInt64(value)
                 } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write) {
+                    if let step = peerMode?.returnStep, display?.pipe?.swapTables?.complete == true,
+                       display?.performance?.beginReturn(step) != true {
+                        throw VPhoneT8110Error("Completed swap tables without the swap PTD notification")
+                    }
                     result = UInt64(value)
                 } else if !access.store, let activeLine,
                           let event = io?.claimInbox(ipa: fault.physical_address, line: activeLine, pending: pendingIRQ) {

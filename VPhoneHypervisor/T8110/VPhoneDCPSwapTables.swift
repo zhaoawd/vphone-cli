@@ -21,8 +21,10 @@ struct VPhoneARM64PostIndex {
 /// Bounded observation of the D16AP programming sequence after the
 /// plane registers. No backing memory, display events or implicit reads.
 struct VPhoneDCPSwapTables: Encodable {
-    enum Mode: String, Encodable { case tables, ltm }
+    enum Mode: String, Encodable { case tables, ltm, firstZero, bothZero }
+    enum Kind: String, Encodable { case write, postIndex, zero }
     struct Run: Encodable {
+        let kind: Kind
         let window: Int
         let start: UInt64
         let firstValue: UInt32
@@ -32,13 +34,13 @@ struct VPhoneDCPSwapTables: Encodable {
     private struct Span {
         let window: Int
         let start, end: UInt64
-        let postIndex: Bool
+        let kind: Kind
 
-        init(_ window: Int, _ start: UInt64, _ end: UInt64? = nil, postIndex: Bool = false) {
+        init(_ window: Int, _ start: UInt64, _ end: UInt64? = nil, kind: Kind = .write) {
             self.window = window
             self.start = start
             self.end = end ?? start
-            self.postIndex = postIndex
+            self.kind = kind
         }
     }
 
@@ -64,7 +66,7 @@ struct VPhoneDCPSwapTables: Encodable {
         Span(0, 0x8000C), Span(1, 0x48024), Span(0, 0xFC014), Span(0, 0xFC010),
         Span(0, 0xFC008, 0xFC00C), Span(0, 0xFC004), Span(0, 0xA0004),
         Span(0, 0xA0004, 0xA0038),
-        Span(1, 0xA0200, 0xA41FC, postIndex: true),
+        Span(1, 0xA0200, 0xA41FC, kind: .postIndex),
         Span(0, 0x94004), Span(0, 0x9400C, 0x94108), Span(0, 0x9430C, 0x94314),
         Span(0, 0xA8004), Span(0, 0x180050), Span(0, 0x180004), Span(0, 0x180048, 0x18004C),
         Span(0, 0x180000), Span(0, 0x180044), Span(1, 0x1D4008),
@@ -73,29 +75,45 @@ struct VPhoneDCPSwapTables: Encodable {
         Span(1, 0x1C1BD8), Span(1, 0x1C1BD4), Span(1, 0x1C1BD0),
         Span(1, 0x1D4048), Span(1, 0x1D4008), Span(0, 0x187C00),
         Span(0, 0x46044), Span(0, 0x46094), Span(0, 0x46134),
+        Span(0, 0x88004, kind: .zero), Span(0, 0x88004, 0x882A4),
+        Span(0, 0x8A000, 0x8A62C), Span(0, 0x90638), Span(0, 0x90E28),
+        Span(0, 0xC258, kind: .zero), Span(1, 0xC258),
+        Span(0, 0xF4004), Span(0, 0xF4004, 0xF4038),
+        Span(1, 0xF4200, 0xF81FC, kind: .postIndex),
+        Span(0, 0xF403C), Span(1, 0x14798), Span(0, 0x4602C),
     ]
 
     let mode: Mode
     private(set) var runs = [Run]()
     private(set) var writes = 0
     private(set) var postIndexed = 0
+    private(set) var zeroInputs = 0
+    var complete: Bool { runs.count == Self.spans.count && runs.last?.end == Self.spans.last?.end }
 
     mutating func access(_ window: Int, _ offset: UInt64, _ write: UInt32?, postIndex: Bool = false) -> UInt32? {
-        guard let write, !postIndex || mode != .tables else { return nil }
         let extend = !runs.isEmpty && runs[runs.count - 1].end < Self.spans[runs.count - 1].end
         let index = extend ? runs.count - 1 : runs.count
         guard index < Self.spans.count else { return nil }
         let span = Self.spans[index]
-        guard window == span.window, postIndex == span.postIndex,
+        guard window == span.window, postIndex == (span.kind == .postIndex),
               offset == (extend ? runs[index].end + 4 : span.start) else { return nil }
+        let value: UInt32
+        if span.kind == .zero {
+            guard write == nil, mode == .bothZero || (mode == .firstZero && zeroInputs == 0) else { return nil }
+            zeroInputs += 1
+            value = 0
+        } else {
+            guard let write, !postIndex || mode != .tables else { return nil }
+            writes += 1
+            if postIndex { postIndexed += 1 }
+            value = write
+        }
         if extend {
             runs[index].end = offset
-            runs[index].lastValue = write
+            runs[index].lastValue = value
         } else {
-            runs.append(.init(window: window, start: offset, firstValue: write, end: offset, lastValue: write))
+            runs.append(.init(kind: span.kind, window: window, start: offset, firstValue: value, end: offset, lastValue: value))
         }
-        writes += 1
-        if postIndex { postIndexed += 1 }
-        return write
+        return value
     }
 }

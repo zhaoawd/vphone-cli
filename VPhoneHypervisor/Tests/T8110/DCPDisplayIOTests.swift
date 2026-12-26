@@ -445,6 +445,14 @@ private func testDCPSwapTables() throws {
     try check(tables.runs[0].firstValue == 0 && tables.runs[0].lastValue == 0x8FC)
     try check(tables.access(0, 0x58000, 0) == nil && tables.access(0, 0x57FFC, nil) == nil)
     try check(tables.access(0, 0x52000, 7) == 7 && tables.runs.count == 2)
+    try check(!tables.complete && tables.zeroInputs == 0)
+    var both = VPhoneDCPSwapTables(mode: .bothZero)
+    for offset: UInt64 in [0x88004, 0xC258] {
+        try check(both.access(0, offset, nil) == nil)
+        try check(both.access(0, offset, 0) == nil)
+        try check(both.access(1, offset, nil) == nil)
+    }
+    try check(!both.complete && both.runs.isEmpty && both.zeroInputs == 0)
 }
 
 private func testDCPPlane(_ initial: VPhoneDCPPipe, _ base: UInt64, _ other: UInt64) throws {

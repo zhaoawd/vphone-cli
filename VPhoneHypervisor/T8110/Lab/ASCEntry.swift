@@ -44,6 +44,8 @@ enum VPhoneASCEntry {
         case swapSelect = "swap-select", swapNotify = "swap-notify"
         case plane = "plane", planeLow = "plane-low", planeHigh = "plane-high", planePitch = "plane-pitch"
         case swapTables = "swap-tables", swapLTM = "swap-ltm"
+        case swapFirst = "swap-first", swapWrites = "swap-writes"
+        case swapReturn = "swap-return", swapPending = "swap-pending"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -67,7 +69,7 @@ enum VPhoneASCEntry {
                                   .panelTiming, .panelModes, .panelModeLimit, .panelSetMode,
                                   .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin, .swapLayer, .swapEnd,
                                   .swapSelect, .swapNotify, .plane, .planeLow, .planeHigh, .planePitch,
-                                  .swapTables, .swapLTM]
+                                  .swapTables, .swapLTM, .swapFirst, .swapWrites, .swapReturn, .swapPending]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -100,11 +102,20 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var returnStep: VPhoneDCPPerformance.Swap? {
+            switch self {
+            case .swapReturn: .select
+            case .swapPending: .notify
+            default: nil
+            }
+        }
         var tableMode: VPhoneDCPSwapTables.Mode? {
             switch self {
             case .swapTables: .tables
             case .swapLTM: .ltm
-            default: nil
+            case .swapFirst: .firstZero
+            case .swapWrites: .bothZero
+            default: returnStep == nil ? nil : .bothZero
             }
         }
         var placement: VPhoneDCPBootLayer.Placement? {

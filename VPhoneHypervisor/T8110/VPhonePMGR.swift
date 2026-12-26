@@ -195,6 +195,8 @@ struct VPhoneDCPPerformance: Encodable {
     private(set) var notification: UInt64?
     private(set) var swap: Swap?
     private(set) var swapNotification: UInt64?
+    private(set) var returnStep: Swap?
+    private(set) var returnNotification: UInt64?
     private(set) var pending: VPhoneASCIOP.Pending?
 
     init(_ board: VPhoneD16Board, notify: Bool) throws {
@@ -220,13 +222,21 @@ struct VPhoneDCPPerformance: Encodable {
         return true
     }
 
+    mutating func beginReturn(_ input: Swap) -> Bool {
+        guard returnStep == nil, selection == 3, swapNotification == (1 << 61 | 2) else { return false }
+        returnStep = input
+        return true
+    }
+
     mutating func access(ipa: UInt64, width: Int, write: UInt64?) -> UInt64? {
         pending = nil
         guard ipa == port || ipa == control || ipa == control + 4, let bytes = UInt32(exactly: width) else { return nil }
         pending = .init(offset: ipa == port ? 0x568 : ipa - control, width: bytes, store: write)
         if ipa == port {
             guard notify, width == 8 else { return nil }
-            if swap == .notify, selection == 3, swapNotification == nil, write == (1 << 61 | 2) {
+            if returnStep == .notify, selection == 1, returnNotification == nil, write == 1 << 61 {
+                returnNotification = write
+            } else if swap == .notify, selection == 3, swapNotification == nil, write == (1 << 61 | 2) {
                 swapNotification = write
             } else {
                 guard selection == 1, notification == nil, write == 1 << 61 else { return nil }
@@ -238,7 +248,10 @@ struct VPhoneDCPPerformance: Encodable {
         guard width == 4, log.count < 32 else { return nil }
         if let write {
             guard ipa == control else { return nil }
-            if swap != nil {
+            if returnStep != nil {
+                guard selection == 3, write == 1 else { return nil }
+                selection = 1
+            } else if swap != nil {
                 guard selection == 1, write == 3 else { return nil }
                 selection = 3
             } else {

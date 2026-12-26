@@ -136,6 +136,7 @@ private func testDisplayPerformance(_ board: VPhoneD16Board) throws {
         let second: UInt64 = 1 << 61 | 2
         try check(active.access(ipa: control, width: 4, write: 3) == nil)
         try check(active.beginSwap(input) && !active.beginSwap(input))
+        try check(!active.beginReturn(.select))
         try check(active.access(ipa: port, width: 8, write: second) == nil)
         try check(active.access(ipa: control + 4, width: 4, write: 3) == nil)
         try check(active.access(ipa: control, width: 8, write: 3) == nil)
@@ -146,6 +147,24 @@ private func testDisplayPerformance(_ board: VPhoneD16Board) throws {
         try check(active.access(ipa: port, width: 8, write: second) == (input == .notify ? second : nil))
         try check(active.notification == 1 << 61 && active.swapNotification == (input == .notify ? second : nil))
         try check(active.access(ipa: port, width: 8, write: second) == nil)
+        try check(active.access(ipa: control, width: 4, write: 1) == nil)
+        for step: VPhoneDCPPerformance.Swap in [.select, .notify] {
+            var finish = active
+            try check(finish.beginReturn(step) == (input == .notify))
+            guard input == .notify else { continue }
+            try check(!finish.beginReturn(step))
+            try check(finish.access(ipa: port, width: 8, write: 1 << 61) == nil)
+            try check(finish.access(ipa: control, width: 4, write: 3) == nil)
+            try check(finish.access(ipa: control, width: 4, write: 1) == 1 && finish.selection == 1)
+            try check(finish.access(ipa: control, width: 4, write: 1) == nil)
+            try check(finish.access(ipa: control, width: 4, write: 3) == nil)
+            try check(finish.access(ipa: port, width: 4, write: 1 << 61) == nil)
+            try check(finish.access(ipa: port, width: 8, write: second) == nil)
+            let expected: UInt64? = step == .notify ? 1 << 61 : nil
+            try check(finish.access(ipa: port, width: 8, write: 1 << 61) == expected)
+            try check(finish.returnNotification == expected && finish.swapNotification == second && finish.notification == 1 << 61)
+            try check(finish.access(ipa: port, width: 8, write: 1 << 61) == nil)
+        }
     }
     var passive = try VPhoneDCPPerformance(board, notify: false)
     try check(passive.access(ipa: control, width: 4, write: 1) == 1)
