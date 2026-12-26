@@ -105,6 +105,9 @@ struct VPhoneASCIOP {
         case 0x4100 where profile == .mailbox:
             // Observed mask only. No interrupt is inferred from these bits.
             mask = 0x1111
+        case 0x4100 where profile == .fifo && write == nil:
+            log.append(.init(offset: offset, write: false, value: fifoMask))
+            return fifoMask
         case 0x4100, 0x4108:
             // Candidate IOP mask set/clear pair. Retain the original
             // mailbox profile as a separate startup observation.

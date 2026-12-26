@@ -88,6 +88,8 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     try check(fifo.access(ipa: base + 0x4108, write: 0x10) == 0x10 && fifo.fifoMask == 0x1101)
     try check(fifo.access(ipa: base + 0x4108, write: 0x1002) == nil && fifo.fifoMask == 0x1101)
     try check(fifo.access(ipa: base + 0x4108, write: nil) == nil)
+    try check(fifo.access(ipa: base + 0x4100, write: nil) == 0x1101 && fifo.fifoMask == 0x1101)
+    try check(fifo.log.last?.write == false && fifo.log.last?.value == 0x1101)
     try check(!fifo.receiveUnmasked)
     try check(fifo.access(ipa: base + 0x80C, write: 1) == 1 && fifo.receiveUnmasked)
     try check(fifo.access(ipa: base + 0xA14, write: 0x60) == 0x60 && !fifo.receiveUnmasked)

@@ -217,10 +217,26 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation pc) == 0x1e5c8 && $(dcp_observation accessIPA) == 0x231940008 ]]
     [[ $(dcp_observation guestSyndrome) == 0x56000000 && $(dcp_observation guestFaultPC) == 0x26434 ]]
     [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation toAP.0.data) == $hello ]]
-    [[ $(dcp_observation diagnostics.3.text) == DCPExpertT8110start ]]
+    [[ $result == *DCPExpertT8110start* ]]
     if dcp_observation dataAbort.returnPC >/dev/null 2>&1; then
         print -u2 "Unexpected DCP data abort with board display target"
         exit 1
     fi
     print "dcp-panel reached the display status read without the earlier DCPExpert data abort"
+    for probe in dcp-snapshot dcp-exchange; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation stop) == wait && $(dcp_observation pc) == 0x1be84 ]]
+        [[ $(dcp_observation wait.link) == 0x2a6ac && $(dcp_observation changedTextPages) == 0 ]]
+        [[ $(dcp_observation wait.irqMasked) == true && $(dcp_observation wait.fiqMasked) == true ]]
+        [[ $(dcp_observation displayIO.2.offset) == 1310728 && $(dcp_observation displayIO.8.offset) == 335976 ]]
+        [[ $(dcp_observation crash.message) == abt && $(dcp_observation crash.size) == 1504 ]]
+        [[ $(dcp_observation crash.stacks.0.task) == 6 && $(dcp_observation crash.stacks.0.calls.7) == 2438088 ]]
+        [[ $(dcp_observation crash.stacks.0.calls.8) == 896916 && $(dcp_observation crash.stacks.0.calls.22) == 117616 ]]
+        if [[ $probe == dcp-snapshot ]]; then
+            [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP.0.data) == $hello ]]
+        else
+            [[ $(dcp_observation pendingForIOP) == 1 && $(dcp_observation receivedByAP.0.data) == $hello ]]
+        fi
+        print "$probe reproduced the completed task-6 RTKit crash record and masked WFI"
+    done
 fi

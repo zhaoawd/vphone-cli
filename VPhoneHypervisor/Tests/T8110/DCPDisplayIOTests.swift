@@ -38,4 +38,15 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
     try check(display.access(ipa: ehid, write: nil, tuning: tuning) == 0x3000528002788)
     try check(tuning.write(VPhoneARM64SysRegister(esr: 0x6232_3C14)!, value: 37))
     try check(display.access(ipa: ehid, write: nil, tuning: tuning) == 37)
+    let base = display.window.base
+    try check(display.access(ipa: base + 0x140008, write: nil) == nil)
+    var snapshot = try VPhoneDCPDisplayIO(board.devices["disp0"], dcp: board.devices["dcp"], emptySnapshot: true)
+    for offset: UInt64 in [0x140008, 0x140010, 0x140018, 0x145018, 0x52038, 0x52058, 0x52068, 0x52138, 0x52158] {
+        try check(snapshot.access(ipa: base + offset, write: nil) == 0)
+        try check(snapshot.access(ipa: base + offset, write: 0) == nil)
+        try check(snapshot.access(ipa: base + offset + 1, write: nil) == nil)
+    }
+    try check(snapshot.log.count == 9 && snapshot.access(ipa: base + 0x140020, write: nil) == nil)
+    try check(snapshot.access(ipa: base - 8, write: nil) == nil)
+    try check(snapshot.access(ipa: .max, write: nil) == nil)
 }

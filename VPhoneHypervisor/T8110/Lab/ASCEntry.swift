@@ -9,13 +9,13 @@ enum VPhoneASCEntry {
         case first = "entry", setup, permissions, lock, tables, memory
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
-        case panel
+        case panel, snapshot, exchange
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
-                                  .panel]
+                                  .panel, .snapshot, .exchange]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -35,9 +35,10 @@ enum VPhoneASCEntry {
         var edge: Bool { self == .edge165 || self == .edge166 }
         var readDebug: Bool { self == .event || inboxLine != nil }
         var injectIRQ: Bool { self == .irq || readDebug }
-        var sendWake: Bool { self == .wake || injectIRQ }
+        var sendWake: Bool { self == .wake || self == .exchange || injectIRQ }
         var replyEnabled: Bool { self == .reply || sendWake }
-        var useDisplayTarget: Bool { self == .panel }
+        var emptySnapshot: Bool { self == .snapshot || self == .exchange }
+        var useDisplayTarget: Bool { self == .panel || emptySnapshot }
         var fifoEnabled: Bool { self == .fifo || replyEnabled || self == .abort || useDisplayTarget }
         var monitorExclusive: Bool { self == .exclusive || fifoEnabled }
         var physicalTimer: Bool { self == .timer || self == .ipi || mailboxControl }
@@ -56,7 +57,7 @@ enum VPhoneASCEntry {
             (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile) : nil
         let display = try mode == .display || mode.monitorExclusive ?
-            VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"]) : nil
+            VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         let size = pages.mappedBytes
         let data = pages.writable
         guard pages.executableBytes > image.entryOffset + pages.prefix, !data.isEmpty,

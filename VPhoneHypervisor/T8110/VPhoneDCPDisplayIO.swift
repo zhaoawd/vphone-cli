@@ -40,21 +40,34 @@ struct VPhoneDCPDisplayIO {
     let window: VPhoneD16Device.Window
     private(set) var log = [Access]()
     private var control: UInt32 = 0
+    private let emptySnapshot: Bool
 
-    init(_ device: VPhoneD16Device?, dcp: VPhoneD16Device?) throws {
+    // Two register selections from the routine that builds a 56-byte
+    // snapshot. Empty is an explicit test input, not an inferred reset.
+    private static let snapshotOffsets: Set<UInt64> = [
+        0x140008, 0x140010, 0x140018, 0x145018,
+        0x52038, 0x52058, 0x52068, 0x52138, 0x52158,
+    ]
+
+    init(_ device: VPhoneD16Device?, dcp: VPhoneD16Device?, emptySnapshot: Bool = false) throws {
         guard let device, device.compatible == "disp0,t8110",
               let window = device.windows.first(where: { $0.index == 5 }),
               window.base.isMultiple(of: 0x4000), window.base <= UInt64.max - window.size,
-              window.size >= 0x120010, let dcp, dcp.compatible == "iop,ascwrap-v4",
+              window.size >= (emptySnapshot ? 0x145020 : 0x120010), let dcp, dcp.compatible == "iop,ascwrap-v4",
               let bank = dcp.windows.first(where: { $0.index == 1 }),
-              bank.base == window.base + 0x50000, bank.size >= 0x1840 else {
+              bank.base == window.base + 0x50000, bank.size >= (emptySnapshot ? 0x2160 : 0x1840) else {
             throw VPhoneT8110Error("Missing D16AP display and DCP apertures")
         }
         self.window = window
+        self.emptySnapshot = emptySnapshot
     }
 
     mutating func access(ipa: UInt64, write: UInt64?, tuning: VPhoneIcestormTuning? = nil) -> UInt64? {
         guard log.count < 64 else { return nil }
+        if emptySnapshot, write == nil, ipa >= window.base, Self.snapshotOffsets.contains(ipa - window.base) {
+            log.append(.init(offset: ipa - window.base, write: false, value: 0))
+            return 0
+        }
         if ipa == window.base + 0x51838, write == nil, let value = tuning?.ehid10 {
             log.append(.init(offset: 0x51838, write: false, value: value))
             return value

@@ -27,6 +27,11 @@ enum VPhoneFirmwareEntry {
         let pc, syndrome, guestSyndrome, guestFaultPC: String
     }
 
+    struct Wait: Encodable {
+        let link: String?
+        let irqMasked, fiqMasked: Bool
+    }
+
     struct Observation: Encodable {
         let member: String
         let resetIPA: String
@@ -51,7 +56,9 @@ enum VPhoneFirmwareEntry {
         let pendingPair: VPhoneASCFIFOTrace.Pair?
         let fifoMask: UInt32?
         let firstSend: MailboxSend?
+        let wait: Wait?
         let dataAbort: VPhoneDCPVectorObserver.Report?
+        let crash: VPhoneRTKitCrash?
         let diagnostics: [VPhoneDCPVectorObserver.Diagnostic]?
         let toAP: [VPhoneASCMailbox.Message]?
         let receivedByAP, sentByAP: [VPhoneASCMailbox.Message]?
@@ -371,13 +378,23 @@ enum VPhoneFirmwareEntry {
         var syndrome: String?
         var systemRegister: String?
         var access: String?
+        var wait: Wait?
         switch exit.reason {
         case HV_EXIT_REASON_EXCEPTION:
             let esr = exit.exception.syndrome
             syndrome = hex(esr)
             switch esr >> 26 & 63 {
             case 0x30 where vectorObserver?.report != nil: kind = "guestDataAbort"
-            case 1: kind = "wait"
+            case 1:
+                kind = "wait"
+                if case let .asc(_, image, _) = target {
+                    var link: UInt64 = 0, status: UInt64 = 0
+                    let x30 = hv_reg_t(rawValue: HV_REG_X0.rawValue + 30)
+                    try requireHV(hv_vcpu_get_reg(cpu, x30, &link), "read wait link")
+                    try requireHV(hv_vcpu_get_reg(cpu, HV_REG_CPSR, &status), "read wait interrupt masks")
+                    let inText = link >= image.base && link - image.base < image.codeBytes && link.isMultiple(of: 4)
+                    wait = Wait(link: inText ? hex(link) : nil, irqMasked: status & 0x80 != 0, fiqMasked: status & 64 != 0)
+                }
             case 0x18:
                 kind = counterLimit ? "counterLimit" : (esr & 1 != 0 ? "systemRead" : "systemWrite")
                 systemRegister = VPhoneARM64SysRegister(esr: esr)?.name
@@ -401,8 +418,11 @@ enum VPhoneFirmwareEntry {
         let root = try system(HV_SYS_REG_TTBR1_EL1)
         let vectors = try system(HV_SYS_REG_VBAR_EL1)
         let mmu = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
+        var crash: VPhoneRTKitCrash?
         var diagnostics: [VPhoneDCPVectorObserver.Diagnostic]?
         if case let .asc(mode, image, payload) = target, traceEntry == nil, mode == .abort || mode.useDisplayTarget {
+            let runtime = Data(bytes: payload, count: image.memory.count)
+            crash = VPhoneRTKitCrash.find(in: runtime, original: image.memory, text: image.codeBytes)
             diagnostics = VPhoneDCPVectorObserver.diagnostics(image, payload: payload)
         }
         var gfxTranslation: GFXTranslation?
@@ -428,7 +448,7 @@ enum VPhoneFirmwareEntry {
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush, io: io?.log,
                                pendingIO: pendingIO, displayIO: display?.log, panel: changes.panel,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
-                               firstSend: firstSend, dataAbort: vectorObserver?.report, diagnostics: diagnostics,
+                               firstSend: firstSend, wait: wait, dataAbort: vectorObserver?.report, crash: crash, diagnostics: diagnostics,
                                toAP: fifo?.pendingMessages(),
                                receivedByAP: fifo?.receivedByAP, sentByAP: fifo?.sentByAP, pendingForIOP: fifo?.messagesForIOP,
                                mailboxIRQ: injectIRQ ? levels : nil,

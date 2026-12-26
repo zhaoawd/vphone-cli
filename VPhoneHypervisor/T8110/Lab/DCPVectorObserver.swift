@@ -68,7 +68,8 @@ final class VPhoneDCPVectorObserver {
         var lines = [Diagnostic]()
         let bytes = UnsafeRawBufferPointer(start: payload, count: image.memory.count)
         let filters = ["afk", "rtkit", "mailbox", "init", "failed", "error", "display", "dcp", "panic",
-                       "timeout", "missing", "panel", "service", "endpoint", "map ", "device", "control"]
+                       "timeout", "missing", "panel", "service", "endpoint", "map ", "device", "control",
+                       "assert", "fatal", "power", "rail"]
         var start = image.codeBytes
         for i in start ..< bytes.count where !(32 ... 126).contains(bytes[i]) {
             defer { start = i + 1 }
