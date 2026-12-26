@@ -13,8 +13,8 @@ struct VPhoneG14VDM: Codable {
 
     func decode(target: VPhoneFrameSurface, resource: VPhoneG14Queue.Reader? = nil,
                 read: VPhoneG14Queue.Reader) throws -> VPhoneAGXMesh {
-        func fetch(_ va: UInt64, _ count: Int) throws -> Data {
-            guard va.isMultiple(of: 4), va < 1 << 40, count > 0, UInt64(count) <= (1 << 40) - va else {
+        func fetch(_ va: UInt64, _ count: Int, alignment: UInt64 = 4) throws -> Data {
+            guard va.isMultiple(of: alignment), va < 1 << 40, count > 0, UInt64(count) <= (1 << 40) - va else {
                 throw VPhoneT8110Error("Invalid G14 geometry reference")
             }
             let data = try read(va, count)
@@ -89,8 +89,12 @@ struct VPhoneG14VDM: Codable {
             throw VPhoneT8110Error("Unsupported render USC configuration")
         }
         let vertex = try fetch(shaderBase + UInt64(vs.u32(14)), varying ? 36 + 4 * channels : 28)
-        let fragment = try fetch(shaderBase + UInt64(fs.u32(prefix + 6)), hasTexture ? 36 : (varying ? 26 : 44))
-        let program = try VPhoneAGXRenderProgram(vertex: vertex, fragment: fragment)
+        let entry = UInt64(fs.u32(prefix + 6))
+        guard entry.isMultiple(of: 4) else { throw VPhoneT8110Error("Unaligned fragment entry") }
+        let program = try VPhoneAGXRenderProgram(vertex: vertex) { offset, size in
+            guard entry + UInt64(offset + size) <= 1 << 32 else { throw VPhoneT8110Error("Fragment crosses shader heap") }
+            return try fetch(shaderBase + entry + UInt64(offset), size, alignment: 2)
+        }
         let pointers = try fetch((uniform >> 26) << 2, varying ? 16 : 8)
         func vertices<T: SIMD>(_ pointer: Int, _ type: T.Type) throws -> [T] where T.Scalar == Float {
             let buffer = pointers.u64(pointer)

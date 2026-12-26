@@ -13,6 +13,7 @@ struct VPhoneAGXRenderProgram: Equatable {
     let vertex, fragment: Data
     let lanes, varyings: [Int]
     let operation: Operation
+    let color: VPhoneAGXColorProgram?
 
     init(_ archive: VPhoneMetalArchive) throws {
         let entries = archive.programs.filter { $0.subtype == 0x172 }
@@ -23,9 +24,18 @@ struct VPhoneAGXRenderProgram: Equatable {
     }
 
     init(vertex: Data, fragment: Data) throws {
+        try self.init(vertex: vertex) { start, count in
+            fragment.dropFirst(start).prefix(count)
+        }
+        guard self.fragment.count == fragment.count else { throw VPhoneT8110Error("Trailing fragment data") }
+    }
+
+    init(vertex: Data, fetchFragment: (Int, Int) throws -> Data) throws {
         self.vertex = vertex
-        self.fragment = fragment
-        operation = try Self.decodeFragment(fragment)
+        let decoded = try VPhoneAGXFragment(fetch: fetchFragment)
+        fragment = decoded.code
+        operation = decoded.operation
+        color = decoded.color
         let count: Int
         switch operation {
         case .constant, .read: count = 0
@@ -65,73 +75,6 @@ struct VPhoneAGXRenderProgram: Equatable {
             lanes[index] = source
         }
         return (Array(lanes.prefix(4)), Array(lanes.dropFirst(4)))
-    }
-
-    private static func decodeFragment(_ code: Data) throws -> Operation {
-        let op: Operation
-        let tileFlags: UInt64
-        // Coefficients cf0...cf3, center interpolation, no perspective division.
-        // The long ITER form ends helper execution for the color pipeline.
-        switch code.count {
-        case 44:
-            op = .constant(try constant(code))
-            guard code.u32(26) == 0x00C2_0048 else { throw VPhoneT8110Error("Missing constant pixel wait") }
-            tileFlags = 0x0380FC
-        case 26:
-            guard code.u16(0) == 0x8121, code.u16(2) == 0, code.u32(4) == 0x0010_4000,
-                  code.u32(8) == 0x00C2_0048 else { throw VPhoneT8110Error("Invalid four-channel ITER") }
-            op = .interpolate
-            tileFlags = 0x0300FC
-        case 36:
-            if code.u16(0) == 0x0172 {
-                // get_sr pixel coordinates in r0:r1, texture_load level zero.
-                guard code.u16(2) == 0x4410, code.u32(4) == 0x0411_0572, code.u32(8) == 0x00C2_0048,
-                      code.u32(12) == 0x0040_0171, code.u32(16) == 0x002F_6200 else {
-                    throw VPhoneT8110Error("Unsupported texel fetch")
-                }
-                op = .read
-                tileFlags = 0x0380FC
-            } else {
-                // wait_pix, ITER.xy, texture_sample at t0/s0, no offsets.
-                guard code.u32(0) == 0x00C2_0048, code.u32(4) == 0x8040_0121,
-                      code.u32(8) == 0x0040_8131, code.u32(12) == 0x000F_6200,
-                      code.u32(16) == 0x20 else { throw VPhoneT8110Error("Unsupported texture sample") }
-                op = .sample
-                tileFlags = 0x0300FC
-            }
-            guard code.u16(20) == 0x38 else { throw VPhoneT8110Error("Missing texture wait") }
-        default: throw VPhoneT8110Error("Unsupported G14P fragment length")
-        }
-        let end = code.count
-        let tile = code.u64(end - 10)
-        guard code.u32(end - 14) == 0xC48, tile & 0xFFFF == 0x109, (tile >> 16) & 255 == 0,
-              (tile >> 24) & 15 == 4, (tile >> 28) & 255 == 0, (tile >> 36) & 15 == 15,
-              tile >> 40 == tileFlags, code.u16(end - 2) == 0x88 else {
-            throw VPhoneT8110Error("Unsupported pixel dependency, st_tile or stop")
-        }
-        return op
-    }
-    private static func constant(_ code: Data) throws -> SIMD4<Float> {
-        guard code.count == 44 else { throw VPhoneT8110Error("Unsupported G14P fragment length") }
-        var color = SIMD4<Float>(repeating: 0)
-        var mask = 0
-        var offset = 0
-        for i in 0 ..< 4 {
-            let op = code.u16(offset)
-            let register = Int((op >> 10) & 31)
-            let value = Float(bitPattern: code.u32(offset + 2))
-            // mov_imm. The first instruction kills helper invocations. This
-            // shader has no derivatives, implicit LOD, discard or side effects.
-            guard op & 0x3FF == 0x162, register < 4, mask & (1 << register) == 0,
-                  (op >> 15 != 0) == (i == 0), i != 0 || code.u16(offset + 6) == 0x4000,
-                  value.isFinite, (0 ... 1).contains(value) else {
-                throw VPhoneT8110Error("Invalid fragment color definition")
-            }
-            mask |= 1 << register
-            color[register] = value
-            offset += i == 0 ? 8 : 6
-        }
-        return color
     }
 }
 

@@ -27,6 +27,14 @@ func testVDMResources(_ board: VPhoneD16Board) throws {
         }
     }
     let sample = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
+    for (vs, fs, _) in fragmentCases {
+        let program = try VPhoneAGXRenderProgram(vertex: vs, fragment: fs)
+        let frame = try VPhoneFrameMemory(base.withGeometry(program), board: board)
+        try frame.configureDisplay()
+        let pending = try frame.prepare()
+        guard let mesh = pending.input.geometry[4] else { throw TestFailure("No color program in VDM draw") }
+        try check(mesh.program == program && pending.input.pixels[4] == mesh.reference())
+    }
     let trace = try base.withGeometry(sample)
     for (vs, fs) in pairs.suffix(2) {
         let program = try VPhoneAGXRenderProgram(vertex: vs, fragment: fs)

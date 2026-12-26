@@ -13,7 +13,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-g14.XXXXXXXX")
 function cleanup_submission_test() {
     rm -f "$out"/{queue.json,scalar.png,metal.png,guest.json,display.json,display.png}
     rm -f "$out"/{geometry.json,graphics.json,graphics-guest.json,graphics-metal.json,raw.png,ref.png,present.png}
-    rm -f "$out"/{fill,read,tex}-{geometry.json,queues.json,report.json,frame.png}
+    rm -f "$out"/{fill,read,tex,fade,tint,mix,wash,pre,reverse,cap}-{geometry.json,queues.json,report.json,frame.png}
     rm -f "$out"/{gpu,twiddled}-{geometry.json,queues.json,report.json,frame.png}
     rmdir "$out"
 }
@@ -53,7 +53,7 @@ print "TA and 3D queues matched direct VDM replay through DCP"
 
 # The CPU check inside present includes interpolation and sampling. Filtering
 # may differ by one UNORM8 level. IOSurface export must always be exact.
-for fragment in fill read tex; do
+for fragment in fill read tex fade tint mix wash pre reverse cap; do
     base="$out/$fragment"
     "$lab" geometry-sample "$inputs" "$out/queue.json" "${draw:h}/draw_$fragment.gpulib" "$base-geometry.json"
     "$lab" graphics-sample "$inputs" "$base-geometry.json" "$base-queues.json"

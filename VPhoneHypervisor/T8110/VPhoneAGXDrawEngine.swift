@@ -200,7 +200,7 @@ private extension VPhoneAGXRenderProgram {
             return {float4(\(position))\(output)};
         }
         fragment float4 translated_fs(Varying f [[stage_in]]\(inputs)) {
-            return \(result);
+        \(color?.metal(result) ?? "    return \(result);")
         }
         """
     }

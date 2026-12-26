@@ -48,6 +48,7 @@ struct T8110Tests {
             try testAGXCommands()
             try testDrawDecoder()
             try testAGXLayerDecoder()
+            try testFragmentMath()
             try testAGXLayerReference()
             try testG14TextureDescriptor()
             try testG14Tiles()

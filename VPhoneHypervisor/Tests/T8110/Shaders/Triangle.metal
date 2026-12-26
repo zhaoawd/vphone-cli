@@ -39,3 +39,25 @@ vertex TexCoord vphone_uv(const device float4 *vertices [[buffer(0)]],
 fragment float4 vphone_tex(TexCoord in [[stage_in]], texture2d<float> layer [[texture(0)]], sampler s [[sampler(0)]]) {
     return layer.sample(s, in.uv);
 }
+
+fragment float4 vphone_fade(TexCoord in [[stage_in]], texture2d<float> layer [[texture(0)]], sampler s [[sampler(0)]]) {
+    return layer.sample(s, in.uv) * 0.5f;
+}
+fragment float4 vphone_tint(TexCoord in [[stage_in]], texture2d<float> layer [[texture(0)]], sampler s [[sampler(0)]]) {
+    return layer.sample(s, in.uv) * float4(0.25f, 0.5f, 0.75f, 1.0f);
+}
+fragment float4 vphone_mix(TexCoord in [[stage_in]], texture2d<float> layer [[texture(0)]], sampler s [[sampler(0)]]) {
+    return layer.sample(s, in.uv) * 0.5f + float4(0.125f, 0.25f, 0.0f, 0.5f);
+}
+fragment float4 vphone_wash(ColorVertex in [[stage_in]]) {
+    return in.color * 0.375f;
+}
+fragment float4 vphone_pre(ColorVertex in [[stage_in]]) {
+    return float4(in.color.rgb * in.color.a, in.color.a);
+}
+fragment float4 vphone_reverse(TexCoord in [[stage_in]], texture2d<float> layer [[texture(0)]], sampler s [[sampler(0)]]) {
+    return layer.sample(s, in.uv).bgra;
+}
+fragment float4 vphone_cap(ColorVertex in [[stage_in]]) {
+    return saturate(in.color * 2.0f) * 0.5f;
+}

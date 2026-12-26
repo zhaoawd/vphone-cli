@@ -56,6 +56,9 @@ func loadDrawArchive(_ url: URL) throws -> VPhoneAGXRenderProgram {
     case "draw_fill": try check(program.operation == .interpolate)
     case "draw_read": try check(program.operation == .read)
     case "draw_tex": try check(program.operation == .sample)
+    case "draw_wash", "draw_pre", "draw_cap": try check(program.operation == .interpolate && program.color != nil)
+    case "draw_fade", "draw_tint", "draw_mix", "draw_reverse":
+        try check(program.operation == .sample && program.color != nil)
     default: throw TestFailure("Unknown render pipeline \(color)")
     }
     try check(program.lanes == [0, 1, 2, 3])

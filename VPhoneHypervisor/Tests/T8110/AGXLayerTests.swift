@@ -17,7 +17,7 @@ func testAGXLayerMetal(_ program: VPhoneAGXRenderProgram, name: String, renderer
                 pixels[idx] = UInt8((x * 13 + y * 5) & 255)
                 pixels[idx + 1] = UInt8((y * 9 + offset) & 255)
                 pixels[idx + 2] = UInt8((x * 2 + offset) & 255)
-                pixels[idx + 3] = 255
+                pixels[idx + 3] = program.color == nil ? 255 : UInt8((x * 7 + y + 17) & 255)
             }
         }
         return try VPhoneAGXTexture(surface, pixels)
@@ -28,9 +28,9 @@ func testAGXLayerMetal(_ program: VPhoneAGXRenderProgram, name: String, renderer
     switch program.operation {
     case .interpolate:
         vertex = "vphone_color"
-        let colors = uv.map { SIMD4<Float>($0.x, $0.y, 1 - $0.y, 1) }
+        let colors = uv.map { SIMD4<Float>($0.x, $0.y, 1 - $0.y, program.color == nil ? 1 : 0.25 + $0.x * 0.5) }
         inputs = [.colors(colors), .colors(Array(colors.reversed()))]
-        limits = [0, 0]
+        limits = program.color == nil ? [0, 0] : [1, 1]
     case .read:
         vertex = "vphone_clip"
         inputs = [.read(try pattern(width, height, offset: 0)), .read(try pattern(width, height, offset: 73))]
@@ -41,7 +41,7 @@ func testAGXLayerMetal(_ program: VPhoneAGXRenderProgram, name: String, renderer
         inputs = [.sample(uv, tile, .nearest), .sample(uv, tile, .linear),
                   .sample(uv.map { 2 * $0 - SIMD2(repeating: 0.5) }, tile, .nearest),
                   .sample(uv.map { SIMD2(1 - $0.x, $0.y) }, tile, .linear)]
-        limits = [0, 1, 0, 1]
+        limits = program.color == nil ? [0, 1, 0, 1] : [1, 1, 1, 1]
     case .constant: throw TestFailure("Unexpected constant program")
     }
     let descriptor = MTLRenderPipelineDescriptor()

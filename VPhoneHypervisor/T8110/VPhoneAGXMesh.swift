@@ -61,6 +61,7 @@ struct VPhoneAGXMesh {
         if case let .constant(c) = program.operation { constant = bgra(c) }
         else { constant = .zero }
         let varyings = program.varyings
+        var scratch = [Float](repeating: 0, count: program.color?.expressions.count ?? 0)
         var result = Data(count: target.height * target.stride)
         typealias Point = SIMD2<Int>
         func edge(_ a: Point, _ b: Point, _ p: Point) -> Int {
@@ -98,7 +99,11 @@ struct VPhoneAGXMesh {
                         let p = Point(2 * x + 1, 2 * y + 1)
                         if inside(a, b, p), inside(b, c, p), inside(c, a, p) {
                             let start = y * target.stride + x * 4
-                            let pixel = shade(p)
+                            var pixel = shade(p)
+                            if let color = program.color {
+                                let rgba = SIMD4(pixel.z, pixel.y, pixel.x, pixel.w) / 255
+                                pixel = bgra(color.evaluate(rgba, scratch: &scratch))
+                            }
                             for channel in 0 ..< 4 {
                                 out[start + channel] = UInt8(clamping: Int(pixel[channel].rounded(.toNearestOrEven)))
                             }

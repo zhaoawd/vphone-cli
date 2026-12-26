@@ -32,6 +32,12 @@ func testAGXMetal(_ archives: [String]) throws {
 }
 
 func testAGXDecoderErrors() throws {
+    // Same register schedule with and without intermediate saturation.
+    let sum = Data(base64Encoded: "chEQBAUBgA4AyPIAOAC6gcJCLMACADqBxsICwAIARQGEDgDAEgCIAA==")!
+    let limit = Data(base64Encoded: "chEQBAUBgA4AyPIAOAD6gcJCLMACADqBxsICwAIARQGEDgDAEgCIAA==")!
+    let input: [Float] = [1, 0.75, 0.5, 0.25, -2, 0.25, 0.5, 1, 0.125, 0.5, 0.25, 0, 0, 2, 2, 2]
+    try check(try VPhoneAGXComputeProgram(code: sum).evaluate(input, threads: 4) == [1.59375, -1, 0.25, 5.75])
+    try check(try VPhoneAGXComputeProgram(code: limit).evaluate(input, threads: 4) == [1.21875, 0.875, 0.25, 2.75])
     try rejects { _ = try VPhoneAGXComputeProgram(code: Data()) }
     try rejects { _ = try VPhoneAGXComputeProgram(code: Data([0x88, 0])) }
     try rejects { _ = try VPhoneAGXComputeProgram(code: Data([0x72, 0x01, 0x10])) }
@@ -46,6 +52,8 @@ func testAGXArithmetic(_ code: Data, name: String) throws {
     case "vphone_solid": expected = [0.25, 0.5, 0.75, 1, 0.25, 0.5, 0.75, 1]
     case "vphone_scale": expected = [0.625, 0.125, 0.1875, 1, 0.5, 0.1875, 0.75, 0.25]
     case "vphone_sum": expected = [1.5, 1.59375]
+    case "vphone_limit": expected = [1.5, 1.21875]
+    case "vphone_clamp": expected = [0.125, 1, 1, 0.25, 0.75, 0.75, 0.25, 1]
     case "vphone_double": expected = [0.5, 1.0]
     default: throw TestFailure("Unknown archive fixture")
     }

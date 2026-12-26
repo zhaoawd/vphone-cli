@@ -95,17 +95,7 @@ private extension VPhoneAGXComputeProgram {
             "#include <metal_stdlib>", "using namespace metal;",
             "kernel void translated(\(input)device float *dst [[buffer(\(binding))]], uint x [[thread_position_in_grid]]) {",
         ]
-        for (i, operation) in expressions.enumerated() {
-            let expr: String
-            switch operation {
-            case let .input(lane): expr = "src[x * \(inputWidth) + \(lane)]"
-            case let .constant(value): expr = "as_type<float>(\(value.bitPattern)u)"
-            case let .add(a, b): expr = "v\(a) + v\(b)"
-            case let .multiply(a, b): expr = "v\(a) * v\(b)"
-            case let .multiplyAdd(a, b, c): expr = "fma(v\(a), v\(b), v\(c))"
-            }
-            lines.append("    float v\(i) = \(expr);")
-        }
+        lines += expressions.metalLines { "src[x * \(inputWidth) + \($0)]" }
         for (lane, value) in outputs.enumerated() {
             lines.append("    dst[x * \(outputWidth) + \(lane)] = v\(value);")
         }
