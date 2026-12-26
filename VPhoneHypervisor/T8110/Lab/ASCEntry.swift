@@ -15,7 +15,7 @@ enum VPhoneASCEntry {
         case ep32, ep55, shared, start
         case bootDisplay = "boot-display", bootMailbox = "boot-mailbox", bootIO = "boot-io"
         case bootWake = "boot-wake", systemWake = "system-wake", iomfbWake = "iomfb-wake"
-        case smcInit = "smc-init"
+        case smcInit = "smc-init", afkBuffer = "afk-buffer"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -25,7 +25,7 @@ enum VPhoneASCEntry {
                                   .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox, .epmap,
                                   .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs,
                                   .ep32, .ep55, .shared, .start, .bootDisplay, .bootMailbox, .bootIO,
-                                  .bootWake, .systemWake, .iomfbWake, .smcInit]
+                                  .bootWake, .systemWake, .iomfbWake, .smcInit, .afkBuffer]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -58,7 +58,7 @@ enum VPhoneASCEntry {
         var afkLink: VPhoneDCPAFKLink? {
             switch self {
             case .systemWake: .system
-            case .bootDisplay, .bootMailbox, .bootIO, .bootWake, .smcInit: .boot
+            case .bootDisplay, .bootMailbox, .bootIO, .bootWake, .smcInit, .afkBuffer: .boot
             default: nil
             }
         }
@@ -70,9 +70,10 @@ enum VPhoneASCEntry {
             }
         }
         var startAtWait: Bool { self == .bootWake || self == .systemWake || self == .iomfbWake }
-        var displayBank: Bool { self == .bootIO || startAtWait || self == .smcInit }
+        var displayBank: Bool { self == .bootIO || startAtWait || self == .smcInit || self == .afkBuffer }
         var collectsLogs: Bool { self == .logs || displayEndpoint != nil }
         var serviceLayout: VPhoneDCPServiceMemory.Layout {
+            if self == .afkBuffer { return .afk }
             if self == .smcInit { return .smc }
             if self == .shared || self == .start { return .iomfb }
             return self == .syslog || collectsLogs ? .syslog : .report

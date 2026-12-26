@@ -484,4 +484,14 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation toAP) == 2 && $(dcp_observation toAP.0.endpoint) == 35 && $(dcp_observation toAP.1.endpoint) == 35 ]]
     (( $(dcp_observation toAP.0.data) == 0x00a0000000000100 && $(dcp_observation toAP.1.data) == 0x008900000200cafe ))
     print "dcp-smc-init observed SMCService publication and a 32 KiB AFK buffer request on endpoint 35"
+    result=$("$lab" dcp-afk-buffer "$inputs")
+    [[ $(dcp_observation stop) == wait && $(dcp_observation pendingForIOP) == 0 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation afk.phase) == offered && $(dcp_observation afk.tag) == 51966 ]]
+    [[ $(dcp_observation service.mappedSize) == 81920 && $(dcp_observation receivedByIOP.42.endpoint) == 35 ]]
+    (( $(dcp_observation service.afkBase) == $(dcp_observation service.smcBase) + 0x4000 ))
+    (( $(dcp_observation receivedByIOP.42.data) == (0x00a1000000000000 | $(dcp_observation service.afkBase)) ))
+    [[ $(dcp_observation toAP) == 2 && $(dcp_observation toAP.0.endpoint) == 35 && $(dcp_observation toAP.1.endpoint) == 35 ]]
+    (( $(dcp_observation toAP.0.data) == 0x008a00000100cafe && $(dcp_observation toAP.1.data) == 0x008b01000100cafe ))
+    print "dcp-afk-buffer received disjoint 16 KiB TX and RX descriptors on endpoint 35"
 fi

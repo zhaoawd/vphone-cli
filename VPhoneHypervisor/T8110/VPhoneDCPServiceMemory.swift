@@ -1,13 +1,14 @@
 /// Identity addresses in the isolated DCP VM. Each AP allocation gets
 /// separate pages. RTKit owns the crash buffer in its built-in heap.
 struct VPhoneDCPServiceMemory: Encodable {
-    enum Layout { case report, syslog, iomfb, smc }
+    enum Layout { case report, syslog, iomfb, smc, afk }
     private let builtInHeap: Range<UInt64>
     let reportBase: UInt64
     let reportSize = VPhoneDeviceRAM.pageSize
     let syslogBase: UInt64?
     let iomfbBase: UInt64?
     let smcBase: UInt64?
+    let afkBase: UInt64?
     let mappedSize: Int
 
     init(image: VPhoneASCPreload, heap: VPhoneDCPHeap?, mapper: VPhoneDARTMapper?, layout: Layout = .report) throws {
@@ -27,6 +28,7 @@ struct VPhoneDCPServiceMemory: Encodable {
         let extra = switch layout {
         case .iomfb: VPhoneDCPIOMFB.sharedSize
         case .smc: VPhoneDeviceRAM.pageSize
+        case .afk: VPhoneDeviceRAM.pageSize + VPhoneDCPAFK.bufferSize
         case .report, .syslog: 0
         }
         mappedSize = systemBytes + extra
@@ -36,7 +38,8 @@ struct VPhoneDCPServiceMemory: Encodable {
         }
         syslogBase = layout == .report ? nil : reportBase + UInt64(reportSize)
         iomfbBase = layout == .iomfb ? reportBase + UInt64(systemBytes) : nil
-        smcBase = layout == .smc ? reportBase + UInt64(systemBytes) : nil
+        smcBase = layout == .smc || layout == .afk ? reportBase + UInt64(systemBytes) : nil
+        afkBase = layout == .afk ? reportBase + UInt64(systemBytes + VPhoneDeviceRAM.pageSize) : nil
     }
 
     enum Action { case mapped, reply(UInt64) }

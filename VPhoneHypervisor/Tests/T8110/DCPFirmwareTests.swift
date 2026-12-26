@@ -77,6 +77,11 @@ func testDCPImage(_ directory: URL) throws {
             try check(smcMemory.smcBase == 0x8_0155_0000 && smcMemory.mappedSize == 0xC000)
             try check(smcMemory.iomfbBase == nil && iomfb.smcBase == nil && logs.smcBase == nil)
             try testSMCInit(board, smcMemory, logs)
+            let afk = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper, layout: .afk)
+            try check(afk.smcBase == smcMemory.smcBase && afk.afkBase == 0x8_0155_4000)
+            try check(afk.mappedSize == 0x14000 && afk.iomfbBase == nil && smcMemory.afkBase == nil)
+            try check(afk.reportBase + UInt64(afk.mappedSize) == afk.afkBase! + 32768)
+            try testASCIOPMailbox(afk)
             try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: nil, mapper: mapper) }
             try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: nil) }
             if let mapper {
@@ -84,6 +89,10 @@ func testDCPImage(_ directory: URL) throws {
                                              streamCount: mapper.streamCount, base: mapper.base,
                                              size: buffers.reportBase - mapper.base + 0x3FFF)
                 try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: short) }
+                let truncated = VPhoneDARTMapper(controller: mapper.controller, stream: mapper.stream,
+                                                 streamCount: mapper.streamCount, base: mapper.base,
+                                                 size: afk.afkBase! - mapper.base + 32767)
+                try rejects { _ = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: truncated, layout: .afk) }
             }
             try testASCIOPMailbox(logs)
             try testASCIOPMailbox(iomfb)

@@ -58,6 +58,7 @@ enum VPhoneFirmwareEntry {
         let io: [VPhoneASCIOP.Access]?
         let smc: VPhoneDCPSMC?
         let pendingIO: VPhoneASCIOP.Pending?
+        let afk: VPhoneDCPAFK?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
         let displayBank: VPhoneDCPDisplayBank?
         let panel: VPhoneDCPDisplayTarget?
@@ -227,6 +228,7 @@ enum VPhoneFirmwareEntry {
                 try fifo?.replyToBuffer(service)
                 try fifo?.configureSyslog(service)
                 try fifo?.offerDisplayMemory(service)
+                try fifo?.offerAFKMemory(service)
                 if let command, let channel {
                     try fifo?.sendDisplayCommand(command, service, channel)
                     try fifo?.receiveDisplayAck(command)
@@ -588,7 +590,8 @@ enum VPhoneFirmwareEntry {
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush,
                                contextPointer: tuning?.contextPointer, io: io?.log, smc: smc,
-                               pendingIO: pendingIO, displayIO: display?.log, displayBank: display?.bank, panel: changes.panel,
+                               pendingIO: pendingIO, afk: fifo?.afk, displayIO: display?.log,
+                               displayBank: display?.bank, panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,
                                syslog: fifo?.syslog, logNonzeroBytes: changes.logNonzeroBytes,
