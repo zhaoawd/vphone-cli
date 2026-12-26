@@ -257,4 +257,26 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         fi
         print "$probe used the additional heap and entered a different wait loop"
     done
+    for line in 165 166; do
+        for timing in heap delayed; do
+            probe=dcp-$timing$line
+            result=$("$lab" "$probe" "$inputs")
+            [[ $(dcp_observation stop) == wait && $(dcp_observation wait.link) == 0x26464 ]]
+            [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation heapPages) == 3 ]]
+            [[ $(dcp_observation receivedByAP.0.data) == $hello && $(dcp_observation sentByAP.1.data) == $answer ]]
+            [[ $(dcp_observation fifoIO.4.value) == $power && $(dcp_observation fifoIO.4.offset) == 18448 ]]
+            [[ $(dcp_observation pendingForIOP) == 1 && $(dcp_observation mailboxIRQ.4) == false ]]
+            for index in 51 53; do
+                [[ $(dcp_observation io.$index.offset) == 2072 && $(dcp_observation io.$index.write) == false ]]
+                (( $(dcp_observation io.$index.value) == 0x10000 + line ))
+            done
+            if [[ $timing == delayed ]]; then
+                [[ $(dcp_observation replyAtWaitPC) == 0x1be84 ]]
+            elif dcp_observation replyAtWaitPC >/dev/null 2>&1; then
+                print -u2 "Unexpected delayed reply in $probe"
+                exit 1
+            fi
+            print "$probe claimed two interrupts and left HELLO_REPLY queued"
+        done
+    done
 fi

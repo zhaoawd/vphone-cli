@@ -61,6 +61,7 @@ enum VPhoneFirmwareEntry {
         let pendingPair: VPhoneASCFIFOTrace.Pair?
         let fifoMask: UInt32?
         let firstSend: MailboxSend?
+        let replyAtWaitPC: String?
         let wait: Wait?
         let dataAbort: VPhoneDCPVectorObserver.Report?
         let crash: VPhoneRTKitCrash?
@@ -106,6 +107,8 @@ enum VPhoneFirmwareEntry {
         var firstSend: MailboxSend?
         var vectorObserver: VPhoneDCPVectorObserver?
         var reply = false
+        var delayedReply = false
+        var replyAtWaitPC: String?
         var injectIRQ = false
         var edge = false
         var inboxLine: VPhoneASCIOP.InboxLine?
@@ -113,7 +116,8 @@ enum VPhoneFirmwareEntry {
         var levels = [Bool]()
         if case let .asc(mode, _, _) = target, mode.fifoEnabled {
             fifo = try .init()
-            reply = mode.replyEnabled
+            delayedReply = mode.delayedReply
+            reply = mode.replyEnabled && !delayedReply
             injectIRQ = mode.injectIRQ
             edge = mode.edge
             inboxLine = mode.inboxLine
@@ -192,6 +196,17 @@ enum VPhoneFirmwareEntry {
             }
             if let monitor, translated,
                try monitor.handle(esr: fault.syndrome, pc: pc, ipa: fault.physical_address) { continue }
+            // Delay this peer's response to the first WFI. Resume just
+            // once, only when the reply raises an enabled inbox IRQ.
+            // Leave WFE, masked inboxes and subsequent waits observable.
+            if delayedReply, translated, replyAtWaitPC == nil, fault.syndrome >> 26 == 1,
+               fault.syndrome & 3 == 0, let inboxLine, fifo?.messagesForIOP == 0 {
+                try fifo?.replyToHello()
+                guard fifo?.requestIRQ == true, io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
+                replyAtWaitPC = hex(pc)
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "resume DCP on inbox IRQ")
+                continue
+            }
             if translated, fifo != nil, let io, case let .asc(_, image, _) = target,
                pc.isMultiple(of: 4), pc - image.base <= UInt64(image.codeBytes - 4),
                let pair = VPhoneASCPair(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome),
@@ -463,7 +478,8 @@ enum VPhoneFirmwareEntry {
                                heap: changes.heap, heapPages: changes.heapPages,
                                allocation: traceEntry == nil ? vectorObserver?.observed : nil,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
-                               firstSend: firstSend, wait: wait, dataAbort: vectorObserver?.report, crash: crash, diagnostics: diagnostics,
+                               firstSend: firstSend, replyAtWaitPC: replyAtWaitPC, wait: wait,
+                               dataAbort: vectorObserver?.report, crash: crash, diagnostics: diagnostics,
                                toAP: fifo?.pendingMessages(),
                                receivedByAP: fifo?.receivedByAP, sentByAP: fifo?.sentByAP, pendingForIOP: fifo?.messagesForIOP,
                                mailboxIRQ: injectIRQ ? levels : nil,
