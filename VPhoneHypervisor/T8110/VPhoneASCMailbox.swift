@@ -77,6 +77,7 @@ struct VPhoneASCMailbox {
 
     private var inbox = FIFO()
     private var outbox = FIFO()
+    var pendingForIOP: Int { inbox.count }
     private(set) var running = false
 
     /// Candidate D16AP order. The first and third IRQs are the higher
@@ -142,7 +143,8 @@ struct VPhoneASCMailbox {
     }
 }
 
-/// IOP MMIO and a passive AP-side snapshot. This has no RTKit peer.
+/// IOP MMIO with a passive AP snapshot by default. An explicit test
+/// peer can submit management requests through the other FIFO.
 struct VPhoneASCFIFOTrace {
     struct Access: Encodable {
         let offset: UInt64
@@ -151,9 +153,42 @@ struct VPhoneASCFIFOTrace {
         let value: UInt64
     }
     private(set) var log = [Access]()
+    private(set) var sentByAP = [VPhoneASCMailbox.Message]()
+    private(set) var receivedByAP = [VPhoneASCMailbox.Message]()
     private var box = VPhoneASCMailbox()
 
     init() throws { try box.write(0x44, 4, 0x10) }
+
+    private mutating func submit(_ data: UInt64) throws {
+        guard sentByAP.count < 64, try box.read(0x8110, 4) & (1 << 16) == 0 else {
+            throw VPhoneT8110Error("No room for an AP management message")
+        }
+        try box.write(0x8800, 8, data)
+        try box.write(0x8808, 8, 0)
+        sentByAP.append(.init(endpoint: 0, data: data))
+    }
+
+    mutating func wake() throws {
+        guard sentByAP.isEmpty, receivedByAP.isEmpty else { throw VPhoneT8110Error("Duplicate IOP wake") }
+        try submit(6 << 52 | 0x220)
+    }
+
+    mutating func replyToHello() throws {
+        guard receivedByAP.isEmpty, box.irqLevels[2] else { return }
+        var staged = self
+        let data = try staged.box.read(0x8830, 8)
+        let endpoint = try staged.box.read(0x8838, 8)
+        // This peer implements only version 12. Refuse malformed or
+        // incompatible offers and leave the original message pending.
+        guard endpoint == 0, data >> 32 == 1 << 20,
+              (data & 0xFFFF) <= 12, ((data >> 16) & 0xFFFF) >= 12 else { return }
+        staged.receivedByAP.append(.init(endpoint: 0, data: data))
+        try staged.submit(2 << 52 | 12 << 16 | 12)
+        self = staged
+    }
+
+    var messagesForIOP: Int { box.pendingForIOP }
+    var requestIRQ: Bool { box.irqLevels[0] }
 
     mutating func access(_ pending: VPhoneASCIOP.Pending) -> UInt64? {
         guard log.count < 1024 else { return nil }
@@ -212,7 +247,9 @@ struct VPhoneASCPair {
         second = word >> 10 & 31
         base = word >> 5 & 31
         store = word & (1 << 22) == 0
-        guard store == (syndrome & 64 != 0), first != second, base != first, base != second,
+        // The DCP receive form loads X8 and X9 through X8. Read the
+        // effective address before either destination is written.
+        guard store == (syndrome & 64 != 0), first != second, !store || (base != first && base != second),
               first != 31, second != 31, base != 31 else { return nil }
     }
 }

@@ -7,21 +7,35 @@ import Hypervisor
 enum VPhoneASCEntry {
     enum Mode: String {
         case first = "entry", setup, permissions, lock, tables, memory
-        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1, display, exclusive, fifo
+        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
+        case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
-                                  .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive, .fifo]
+                                  .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
+                                  .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
-            case .aon0, .display, .exclusive, .fifo: 0
+            case .aon0, .display: 0
             case .aon1: 1
-            default: nil
+            default: monitorExclusive ? 0 : nil
             }
         }
         var mailboxControl: Bool { self == .mailbox || initialAON != nil }
-        var fifoEnabled: Bool { self == .fifo }
+        var inboxLine: VPhoneASCIOP.InboxLine? {
+            switch self {
+            case .event165, .edge165: .first
+            case .event166, .edge166: .second
+            default: nil
+            }
+        }
+        var edge: Bool { self == .edge165 || self == .edge166 }
+        var readDebug: Bool { self == .event || inboxLine != nil }
+        var injectIRQ: Bool { self == .irq || readDebug }
+        var sendWake: Bool { self == .wake || injectIRQ }
+        var replyEnabled: Bool { self == .reply || sendWake }
+        var fifoEnabled: Bool { self == .fifo || replyEnabled }
         var monitorExclusive: Bool { self == .exclusive || fifoEnabled }
         var physicalTimer: Bool { self == .timer || self == .ipi || mailboxControl }
         var ascControl: Bool { self == .control || physicalTimer }

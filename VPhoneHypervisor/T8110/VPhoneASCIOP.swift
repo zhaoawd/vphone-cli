@@ -30,7 +30,41 @@ struct VPhoneASCIOP {
     private var values: [UInt64: UInt32] = [:]
     private(set) var masks = [UInt32](repeating: 0, count: 6)
     private(set) var ipi: UInt32 = 0
-    private(set) var fifoMask: UInt32 = 0
+    private(set) var fifoMask: UInt32 = 0x1111
+    enum InboxLine: UInt32 { case first = 165, second = 166 }
+    private var claimedSinceEmpty = 0
+    private(set) var inboxLimit = false
+
+    mutating func inboxIRQ(pending: Bool, line: InboxLine?, edge: Bool) -> Bool {
+        if !pending { claimedSinceEmpty = 0 }
+        guard pending, !edge || claimedSinceEmpty == 0 else { return false }
+        return line.map(canReceive) ?? receiveUnmasked
+    }
+
+    func canReceive(on line: InboxLine) -> Bool {
+        (values[0x80C] ?? 0) & 1 != 0 && profile == .fifo && fifoMask & 0x10 == 0 &&
+            masks[Int(line.rawValue / 32)] & (1 << (line.rawValue % 32)) == 0
+    }
+
+    mutating func claimInbox(ipa: UInt64, line: InboxLine, pending: Bool) -> UInt32? {
+        guard log.count < 1024, pending, canReceive(on: line), ipa >= window.base,
+              ipa - window.base == 0x818 else { return nil }
+        guard claimedSinceEmpty < 16 else {
+            inboxLimit = true
+            return nil
+        }
+        claimedSinceEmpty += 1
+        let event = 0x1_0000 | line.rawValue
+        masks[Int(line.rawValue / 32)] |= 1 << (line.rawValue % 32)
+        log.append(.init(offset: 0x818, write: false, value: event))
+        return event
+    }
+
+    // For this observation require that DCP unmasked both candidate
+    // A2I lines. No event number is selected by this condition.
+    var receiveUnmasked: Bool {
+        canReceive(on: .first) && canReceive(on: .second)
+    }
 
     init(_ device: VPhoneD16Device?, profile: Profile = .control) throws {
         guard let device, device.compatible == "iop,ascwrap-v4",

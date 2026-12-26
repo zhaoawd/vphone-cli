@@ -59,6 +59,29 @@ private func testASCIOPMailbox() throws {
     try check(trace.transfer(.init(offset: 0x4820, first: 35, second: 0x37))?.0 == 35)
     try check(trace.log.count == 2)
     for _ in 0 ..< 2 { try check(try trace.pendingMessages() == [.init(endpoint: 0x37, data: 35)]) }
+    try trace.replyToHello()
+    try check(trace.receivedByAP.isEmpty && trace.messagesForIOP == 0)
+    for unsupported: UInt64 in [0x0010_0000_000B_000B, 0x0010_0000_000D_000D, 0x0010_0100_000C_000C] {
+        var other = try VPhoneASCFIFOTrace()
+        try check(other.transfer(.init(offset: 0x4820, first: unsupported, second: 0)) != nil)
+        try other.replyToHello()
+        try check(other.receivedByAP.isEmpty && other.messagesForIOP == 0)
+        try check(try other.pendingMessages().first?.data == unsupported)
+    }
+    var live = try VPhoneASCFIFOTrace()
+    try live.wake()
+    try rejects { try live.wake() }
+    let word: UInt64 = 0x0010_0000_000C_000C
+    try check(live.transfer(.init(offset: 0x4820, first: word, second: 0)) != nil)
+    try live.replyToHello()
+    try live.replyToHello()
+    try check(live.receivedByAP == [.init(endpoint: 0, data: word)])
+    try check(try live.pendingMessages().isEmpty)
+    try check(live.sentByAP.count == 2 && live.messagesForIOP == 2)
+    let read = VPhoneASCFIFOTrace.Pair(offset: 0x4810, first: nil, second: nil)
+    try check(live.transfer(read)?.0 == 0x0060_0000_0000_0220)
+    try check(live.transfer(read)?.0 == 0x0020_0000_000C_000C)
+    try check(live.messagesForIOP == 0 && live.transfer(read) == nil)
     var box = VPhoneASCMailbox()
     try rejects { try box.writeIOP(0x4110, 4, 1) }
     try box.write(0x44, 4, 0x10)

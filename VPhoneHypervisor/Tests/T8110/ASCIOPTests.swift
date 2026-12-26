@@ -13,6 +13,10 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
         try check(VPhoneASCPair(word: bad, syndrome: write) == nil)
     }
     try check(VPhoneASCPair(word: pair, syndrome: write | (1 << 24)) == nil)
+    let sharedBase: UInt32 = (0xA9 << 24) | (1 << 22) | (9 << 10) | (8 << 5) | 8
+    try check(VPhoneASCPair(word: sharedBase, syndrome: write - 64)?.first == 8)
+    try check(VPhoneASCPair(word: sharedBase | 1 << 23, syndrome: write - 64) == nil)
+    try check(VPhoneASCPair(word: sharedBase | 1, syndrome: write - 64) == nil)
     try rejects { _ = try VPhoneASCIOP(board.devices["disp0"]) }
     var io = try VPhoneASCIOP(board.devices["dcp"])
     let base = io.window.base
@@ -84,5 +88,31 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     try check(fifo.access(ipa: base + 0x4108, write: 0x10) == 0x10 && fifo.fifoMask == 0x1101)
     try check(fifo.access(ipa: base + 0x4108, write: 0x1002) == nil && fifo.fifoMask == 0x1101)
     try check(fifo.access(ipa: base + 0x4108, write: nil) == nil)
+    try check(!fifo.receiveUnmasked)
+    try check(fifo.access(ipa: base + 0x80C, write: 1) == 1 && fifo.receiveUnmasked)
+    try check(fifo.access(ipa: base + 0xA14, write: 0x60) == 0x60 && !fifo.receiveUnmasked)
+    try check(fifo.access(ipa: base + 0xA94, write: 0x60) == 0x60 && fifo.receiveUnmasked)
+    try check(fifo.access(ipa: base + 0x4100, write: 0x10) == 0x10 && !fifo.receiveUnmasked)
+    let line = VPhoneASCIOP.InboxLine.second
+    try check(fifo.claimInbox(ipa: base + 0x818, line: line, pending: true) == nil)
+    try check(fifo.access(ipa: base + 0x4108, write: 0x10) == 0x10)
+    try check(fifo.claimInbox(ipa: base + 0x818, line: line, pending: false) == nil)
+    try check(fifo.claimInbox(ipa: base + 0x820, line: line, pending: true) == nil)
+    try check(fifo.claimInbox(ipa: base + 0x818, line: line, pending: true) == 0x100A6)
+    try check(fifo.claimInbox(ipa: base + 0x818, line: line, pending: true) == nil)
+    try check(fifo.masks[5] == 64)
+    try check(fifo.access(ipa: base + 0xA94, write: 0x40) == 0x40)
+    try check(!fifo.inboxIRQ(pending: true, line: line, edge: true))
+    try check(fifo.inboxIRQ(pending: true, line: line, edge: false))
+    try check(!fifo.inboxIRQ(pending: false, line: line, edge: true))
+    try check(fifo.inboxIRQ(pending: true, line: line, edge: true))
+    try check(fifo.claimInbox(ipa: base + 0x818, line: .first, pending: true) == 0x100A5)
+    try check(fifo.masks[5] == 32)
+    for _ in 1 ..< 16 {
+        _ = fifo.access(ipa: base + 0xA94, write: 32)
+        try check(fifo.claimInbox(ipa: base + 0x818, line: .first, pending: true) == 0x100A5)
+    }
+    _ = fifo.access(ipa: base + 0xA94, write: 32)
+    try check(fifo.claimInbox(ipa: base + 0x818, line: .first, pending: true) == nil && fifo.inboxLimit)
     print("Verified DCP ASC register widths, fields and address range")
 }

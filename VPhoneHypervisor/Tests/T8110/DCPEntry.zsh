@@ -145,3 +145,56 @@ hello=$(dcp_observation toAP.0.data)
 [[ $(dcp_observation guestSyndrome) == 0x96000007 && $(dcp_observation guestFaultPC) == 0x24c010 ]]
 [[ $(dcp_observation pc) == 0x1e5c8 && $(dcp_observation accessIPA) == 0x231940008 ]]
 print "dcp-fifo received HELLO 12..12 from the D16AP DCP image on endpoint zero"
+
+for probe in dcp-reply dcp-wake; do
+    result=$("$lab" "$probe" "$inputs")
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation pendingForIOP) == 1 ]]
+    [[ $(dcp_observation receivedByAP.0.data) == $hello && $(dcp_observation receivedByAP.0.endpoint) == 0 ]]
+    if [[ $probe == dcp-wake ]]; then
+        power=$(dcp_observation sentByAP.0.data)
+        (( power == 0x0060000000000220 ))
+        [[ $(dcp_observation fifoIO.3.offset) == 18448 && $(dcp_observation fifoIO.3.value) == $power ]]
+        [[ $(dcp_observation fifoIO.4.offset) == 18456 && $(dcp_observation fifoIO.4.value) == 0 ]]
+        answer=$(dcp_observation sentByAP.1.data)
+    else
+        answer=$(dcp_observation sentByAP.0.data)
+    fi
+    (( answer == 0x00200000000c000c ))
+    [[ $(dcp_observation guestSyndrome) == 0x96000007 && $(dcp_observation guestFaultPC) == 0x24c010 ]]
+    print "$probe left HELLO_REPLY pending without injecting a mailbox IRQ"
+done
+
+for probe in dcp-irq dcp-event; do
+    result=$("$lab" "$probe" "$inputs")
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation pendingForIOP) == 1 ]]
+    [[ $(dcp_observation mailboxIRQ.0) == false && $(dcp_observation mailboxIRQ.1) == true ]]
+    [[ $(dcp_observation guestFaultPC) == 0x2083c && $(dcp_observation fifoMask) == 4353 ]]
+    if [[ $probe == dcp-irq ]]; then
+        [[ $(dcp_observation systemRegister) == S2_0_C0_C2_2 && $(dcp_observation pc) == 0x1c260 ]]
+    else
+        [[ $(dcp_observation pc) == 0x1fff4 && $(dcp_observation pendingIO.offset) == 2072 ]]
+        [[ $(dcp_observation pendingIO.width) == 4 && $(dcp_observation stop) == memoryRead ]]
+    fi
+    print "$probe reproduced the DCP receive interrupt path"
+done
+
+for line in 165 166; do
+    for trigger in event edge; do
+        probe=dcp-$trigger$line
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation pendingForIOP) == 1 ]]
+        [[ $(dcp_observation io.51.offset) == 2072 && $(dcp_observation io.51.write) == false ]]
+        (( $(dcp_observation io.51.value) == 0x10000 + line ))
+        [[ $(dcp_observation io.52.offset) == 2708 ]]
+        (( $(dcp_observation io.52.value) == (1 << (line - 160)) ))
+        if [[ $trigger == event ]]; then
+            [[ $(dcp_observation stop) == inboxLimit && $(dcp_observation pendingIO.offset) == 2072 ]]
+            [[ $(dcp_observation io.82.offset) == 2708 ]]
+        else
+            [[ $(dcp_observation guestSyndrome) == 0x96000007 && $(dcp_observation guestFaultPC) == 0x24c010 ]]
+            [[ $(dcp_observation receivedByAP.0.data) == $hello && $(dcp_observation mailboxIRQ.4) == false ]]
+            [[ $(dcp_observation io.53.offset) == 2072 && $(dcp_observation io.54.offset) == 2708 ]]
+        fi
+        print "$probe recorded the receive handler and subsequent mask clear"
+    done
+done

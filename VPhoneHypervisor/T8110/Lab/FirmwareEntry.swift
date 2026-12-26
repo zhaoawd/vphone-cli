@@ -50,6 +50,10 @@ enum VPhoneFirmwareEntry {
         let fifoMask: UInt32?
         let firstSend: MailboxSend?
         let toAP: [VPhoneASCMailbox.Message]?
+        let receivedByAP, sentByAP: [VPhoneASCMailbox.Message]?
+        let pendingForIOP: Int?
+        let mailboxIRQ: [Bool]?
+        let observedMDSCR: String?
         let physicalTimerControl: UInt64?
         let counterReads: Int
         let counterTicks: UInt64?
@@ -83,7 +87,20 @@ enum VPhoneFirmwareEntry {
         var fifo: VPhoneASCFIFOTrace?
         var pendingPair: VPhoneASCFIFOTrace.Pair?
         var firstSend: MailboxSend?
-        if case let .asc(mode, _, _) = target, mode.fifoEnabled { fifo = try .init() }
+        var reply = false
+        var injectIRQ = false
+        var edge = false
+        var inboxLine: VPhoneASCIOP.InboxLine?
+        var observedMDSCR: UInt64?
+        var levels = [Bool]()
+        if case let .asc(mode, _, _) = target, mode.fifoEnabled {
+            fifo = try .init()
+            reply = mode.replyEnabled
+            injectIRQ = mode.injectIRQ
+            edge = mode.edge
+            inboxLine = mode.inboxLine
+            if mode.sendWake { try fifo?.wake() }
+        }
         var pendingIO: VPhoneASCIOP.Pending?
         var cpu: hv_vcpu_t = 0
         var pointer: UnsafeMutablePointer<hv_vcpu_exit_t>?
@@ -134,6 +151,12 @@ enum VPhoneFirmwareEntry {
         var stores: [VPhoneASCPreload.DataStore] = []
         var pc: UInt64 = 0
         execution: while true {
+            if reply { try fifo?.replyToHello() }
+            if injectIRQ {
+                let level = io?.inboxIRQ(pending: fifo?.requestIRQ == true, line: inboxLine, edge: edge) == true
+                if levels.last != level { levels.append(level) }
+                try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_IRQ, level), "IOP inbox IRQ")
+            }
             try requireHV(hv_vcpu_run(cpu), "run isolated firmware entry")
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "firmware PC")
             let event = pointer.pointee
@@ -213,6 +236,10 @@ enum VPhoneFirmwareEntry {
                     result = fifo?.access(request)
                 } else if access.width == 8 {
                     result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
+                } else if !access.store, let inboxLine,
+                          let event = io?.claimInbox(ipa: fault.physical_address, line: inboxLine,
+                                                     pending: fifo?.requestIRQ == true) {
+                    result = UInt64(event)
                 } else {
                     result = io?.access(ipa: fault.physical_address, write: write).map(UInt64.init)
                 }
@@ -250,6 +277,11 @@ enum VPhoneFirmwareEntry {
                 let response: UInt64?
                 switch target {
                 case .application: response = debug.read(register)
+                case let .asc(mode, _, _) where mode.readDebug && translated && register.op0 == 2 &&
+                    register.op1 == 0 && register.crn == 0 && register.crm == 2 && register.op2 == 2:
+                    let control = try system(HV_SYS_REG_MDSCR_EL1)
+                    observedMDSCR = control
+                    response = control
                 case let .asc(mode, _, _) where mode.physicalTimer && translated &&
                     (register.isPhysicalTimer || register.isPhysicalCounter):
                     if register.isPhysicalCounter {
@@ -337,7 +369,7 @@ enum VPhoneFirmwareEntry {
                 kind = "instructionAbort"
                 access = hex(exit.exception.physical_address)
             case 0x24:
-                kind = esr & 64 != 0 ? "memoryWrite" : "memoryRead"
+                kind = io?.inboxLimit == true ? "inboxLimit" : (esr & 64 != 0 ? "memoryWrite" : "memoryRead")
                 access = hex(exit.exception.physical_address)
             default: kind = "exception"
             }
@@ -377,6 +409,9 @@ enum VPhoneFirmwareEntry {
                                pendingIO: pendingIO, displayIO: display?.log,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
                                firstSend: firstSend, toAP: fifo?.pendingMessages(),
+                               receivedByAP: fifo?.receivedByAP, sentByAP: fifo?.sentByAP, pendingForIOP: fifo?.messagesForIOP,
+                               mailboxIRQ: injectIRQ ? levels : nil,
+                               observedMDSCR: observedMDSCR.map(hex),
                                physicalTimerControl: timer.accessed ? timer.control : nil,
                                counterReads: counterReads,
                                counterTicks: counterStart.map { counterEnd &- $0 },
