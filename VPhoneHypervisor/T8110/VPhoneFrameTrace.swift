@@ -8,7 +8,7 @@ struct VPhoneFrameTrace: Codable {
     let origin: Origin
     let ramBase: UInt64
     var ramSize: Int
-    let regions: [VPhoneCaptureRegion]
+    var regions: [VPhoneCaptureRegion]
     let contexts: UInt64
     let context: UInt16
     let target: VPhoneFrameSurface
@@ -18,6 +18,7 @@ struct VPhoneFrameTrace: Codable {
     var displayAddress: UInt64
     var dispatches: [VPhoneAGXDispatch]?
     var commandStream: VPhoneG14CDM?
+    var submission: VPhoneG14Submission?
 }
 
 /// Prepare and publish on the vCPU owner. Only a VPhoneRenderInput needs
@@ -38,11 +39,13 @@ final class VPhoneFrameMemory {
     private let gpu: VPhoneDMA
     private let display: VPhoneDMA
     private var computeReady = false
+    private(set) var completion: VPhoneG14Completion.Report?
 
     init(_ trace: VPhoneFrameTrace, board: VPhoneD16Board) throws {
         guard trace.version == 1, (1 ... (256 << 20)).contains(trace.ramSize),
               (trace.dispatches?.count ?? 0) <= 32,
               trace.dispatches == nil || trace.commandStream == nil,
+              trace.submission == nil || (trace.dispatches == nil && trace.commandStream == nil),
               (1 ... 32).contains(trace.layers.count),
               let mapper = board.dartMappers["mapper-disp0"],
               let bank = board.devices[mapper.controller]?.windows.first(where: { $0.index == trace.displayBank })
@@ -54,7 +57,7 @@ final class VPhoneFrameMemory {
             guard budget >= 0 else { throw VPhoneT8110Error("Frame inputs exceed the replay budget") }
         }
         self.trace = trace
-        computeReady = trace.commandStream == nil && (trace.dispatches?.isEmpty ?? true)
+        computeReady = trace.submission == nil && trace.commandStream == nil && (trace.dispatches?.isEmpty ?? true)
         bankBase = bank.base
         stream = mapper.stream
         ram = try VPhoneDeviceRAM(base: trace.ramBase, size: trace.ramSize)
@@ -70,21 +73,48 @@ final class VPhoneFrameMemory {
         try bus.write(bankBase + 0xC00, size: 4, value: 1 << stream)
     }
 
+    private func firmwareMemory() -> VPhoneAGXCommandMemory {
+        VPhoneAGXCommandMemory(VPhoneDMA(ram, .uat(contexts: trace.contexts, context: 0)))
+    }
+
+    func inspectSubmission() throws -> VPhoneG14Submission.Work {
+        guard let submission = trace.submission else { throw VPhoneT8110Error("No firmware submission") }
+        return try submission.decode(context: trace.context, memory: firmwareMemory())
+    }
+
     func decodeCommands() throws -> [VPhoneG14CDM.Launch] {
-        guard let stream = trace.commandStream else { throw VPhoneT8110Error("No CDM stream") }
+        let stream: VPhoneG14CDM
+        if let commandStream = trace.commandStream { stream = commandStream }
+        else { stream = try inspectSubmission().commands }
         return try stream.decode(VPhoneAGXCommandMemory(gpu).read)
     }
 
     func runCompute(_ run: VPhoneAGXDispatch.Run) throws -> [VPhoneAGXDispatch.Report] {
         computeReady = false
+        completion = nil
         let commands = VPhoneAGXCommandMemory(gpu)
-        let dispatches = try trace.commandStream?.decode(commands.read).map(\.dispatch) ?? trace.dispatches ?? []
-        let controlPages = commands.mappings
+        let firmware = firmwareMemory()
+        let pending: VPhoneG14Completion?
+        let stream: VPhoneG14CDM?
+        if let submission = trace.submission {
+            pending = try VPhoneG14Completion(submission, context: trace.context, firmware: firmware, bus: bus)
+            stream = pending?.work.commands
+        } else {
+            pending = nil
+            stream = trace.commandStream
+        }
+        let dispatches = try stream?.decode(commands.read).map(\.dispatch) ?? trace.dispatches ?? []
+        let controlPages = commands.mappings + firmware.mappings + (pending?.reservations ?? [])
         var budget = 64 << 20
         let reports = try dispatches.map {
             let scanout = try display.mapping(at: trace.displayAddress, count: trace.target.byteCount())
-            return try $0.execute(gpu, protecting: scanout, commands: controlPages, budget: &budget, run: run)
+            return try $0.execute(gpu, protecting: scanout, commands: controlPages, budget: &budget) { code, input, count in
+                let output = try run(code, input, count)
+                try pending?.validate()
+                return output
+            }
         }
+        completion = try pending?.finish()
         computeReady = true
         return reports
     }

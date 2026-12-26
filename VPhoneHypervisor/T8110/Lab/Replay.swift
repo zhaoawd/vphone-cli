@@ -11,6 +11,7 @@ extension T8110Lab {
         let origin: VPhoneFrameTrace.Origin
         let width, height, stride, pages: Int
         let scalarCompute: [VPhoneAGXDispatch.Report]
+        let completion: VPhoneG14Completion.Report?
     }
 
     static func reference(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL) throws -> ReferenceReport {
@@ -24,7 +25,8 @@ extension T8110Lab {
         let frame = try memory.publish(work, bytes: work.input.reference())
         try savePNG(frame, layout, to: png)
         return ReferenceReport(origin: trace.origin, width: layout.width, height: layout.height,
-                               stride: layout.stride, pages: work.destination.ranges.count, scalarCompute: compute)
+                               stride: layout.stride, pages: work.destination.ranges.count, scalarCompute: compute,
+                               completion: memory.completion)
     }
 
     struct ReplayReport: Encodable {
@@ -34,6 +36,7 @@ extension T8110Lab {
         let width, height, stride, pages: Int
         let computePasses, draws: Int
         let translatedCompute: [VPhoneAGXDispatch.Report]
+        let completion: VPhoneG14Completion.Report?
         let maxReferenceError, maxExportError: Int
         let gpuMilliseconds: Double
     }
@@ -67,7 +70,7 @@ extension T8110Lab {
         return ReplayReport(guest: guest, origin: trace.origin, device: renderer.device.name, width: layout.width,
                             height: layout.height, stride: IOSurfaceGetBytesPerRow(surface), pages: work.destination.ranges.count,
                             computePasses: frame.computePasses, draws: frame.draws, translatedCompute: translated,
-                            maxReferenceError: referenceError,
+                            completion: memory.completion, maxReferenceError: referenceError,
                             maxExportError: exportError, gpuMilliseconds: frame.gpuSeconds * 1000)
     }
 

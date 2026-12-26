@@ -44,8 +44,8 @@ struct VPhoneAGXDispatch: Codable {
         }
         let length = threads * 4 * program.outputWidth
         let destination = try gpu.destination(at: outputAddress, count: length, protecting: inputs)
-        let controls = Set(commands.flatMap(\.ranges).map { $0.lowerBound })
         let page = UInt64(VPhoneDeviceRAM.pageSize)
+        let controls = Set(commands.flatMap(\.ranges).map { $0.lowerBound & ~(page - 1) })
         guard !destination.ranges.contains(where: { controls.contains($0.lowerBound & ~(page - 1)) }) else {
             throw VPhoneT8110Error("Dispatch output aliases command memory")
         }

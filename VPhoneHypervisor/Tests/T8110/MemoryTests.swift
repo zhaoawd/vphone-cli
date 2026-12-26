@@ -102,6 +102,7 @@ private let uatRW: UInt64 = 0x00E0_0000_0000_0403
 private let va: UInt64 = 0x12_3400_4000
 
 func testUATWrite() throws {
+    try testBatchDMA()
     let ram = try uatMemory()
     let gpu = VPhoneDMA(ram, .uat(contexts: physical, context: 2))
     let address = va + page - 2
@@ -139,6 +140,26 @@ func testUATWrite() throws {
         try ram.storeWord(physical + UInt64(table) * page | uatRW, at: leaf)
         try rejects { _ = try gpu.destination(at: address, count: 4) }
     }
+}
+
+private func testBatchDMA() throws {
+    let ram = try uatMemory()
+    let gpu = VPhoneDMA(ram, .uat(contexts: physical, context: 2))
+    func output(_ offset: UInt64) throws -> VPhoneDMA.Destination {
+        try gpu.destination(at: va + offset, count: 4)
+    }
+    let zero = Data(count: 4), ones = Data(repeating: 1, count: 4)
+    let first = try output(0), last = try output(page)
+    try rejects { try VPhoneDMA.commit([(first, ones), (try output(3), ones)]) }
+    try rejects { try VPhoneDMA.commit([(first, ones), (last, Data(count: 7))]) }
+    try check(try gpu.capture(at: va, count: 4).data == zero)
+    try last.commit(ones)
+    try rejects { try VPhoneDMA.commit([(first, ones), (last, zero)]) }
+    try check(try gpu.capture(at: va, count: 4).data == zero)
+    try VPhoneDMA.commit([(first, ones), (try output(4), ones), (try output(page), zero)])
+    try check(try gpu.capture(at: va, count: 8).data == ones + ones)
+    try check(try gpu.capture(at: va + page, count: 4).data == zero)
+    try rejects { try VPhoneDMA.commit([]) }
 }
 
 // Independent, literal table indices for this VA. The adjacent virtual

@@ -62,17 +62,51 @@ struct VPhoneDMA {
     /// recent CPU/GPU write. Check every page before the first store.
     struct Destination {
         fileprivate let mapping: Mapping
+        var reservation: Mapping { mapping }
         var ranges: [Range<UInt64>] { mapping.ranges }
 
         func commit(_ data: Data) throws {
-            guard data.count == mapping.count else { throw VPhoneT8110Error("Mismatched DMA result length") }
-            try mapping.validate()
+            try VPhoneDMA.commit([(self, data)])
+        }
+
+        fileprivate func store(_ data: Data) throws {
             var cursor = data.startIndex
             for range in ranges {
                 let end = cursor + range.count
                 try mapping.ram.store(data[cursor ..< end], at: range.lowerBound)
                 cursor = end
             }
+        }
+    }
+
+    /// Stamps, channel indices and queue indices can share a physical page.
+    /// Validate the batch before the first store changes any page revision.
+    static func commit(_ writes: [(Destination, Data)]) throws {
+        try validate(writes)
+        for (output, data) in writes { try output.store(data) }
+    }
+
+    static func validate(_ writes: [(Destination, Data)]) throws {
+        guard let first = writes.first, writes.count <= 64 else {
+            throw VPhoneT8110Error("Invalid DMA batch size")
+        }
+        var targets = [Range<UInt64>]()
+        var tables = Set<UInt64>()
+        var budget = VPhoneDeviceRAM.transferLimit
+        for (output, data) in writes {
+            let mapping = output.mapping
+            guard mapping.ram === first.0.mapping.ram, data.count == mapping.count, data.count <= budget else {
+                throw VPhoneT8110Error("Mismatched DMA batch owner, length or budget")
+            }
+            try mapping.validate()
+            budget -= data.count
+            targets.append(contentsOf: mapping.ranges)
+            tables.formUnion(mapping.tables)
+        }
+        targets.sort { $0.lowerBound < $1.lowerBound }
+        guard !targets.contains(where: { tables.contains($0.lowerBound & ~mask) }),
+              !zip(targets, targets.dropFirst()).contains(where: { $0.overlaps($1) }) else {
+            throw VPhoneT8110Error("Overlapping or self-referential DMA batch")
         }
     }
 
