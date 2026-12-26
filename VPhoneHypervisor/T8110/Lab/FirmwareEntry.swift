@@ -266,7 +266,7 @@ enum VPhoneFirmwareEntry {
             }
             let smcIRQ = smc?.hasReply == true && io?.canReceive(on: .smc) == true
             let mailboxPending = smcIRQ || fifo?.requestIRQ == true
-            let timerActive = delivery != nil && fifo?.afk?.phase == .requestingPower
+            let timerActive = delivery != nil && (fifo?.afk?.phase == .requestingPower || delivery?.waitingForSwapTimer == true)
             let timerIRQ = timerActive && !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
                 io?.canReceive(on: .timer) == true
             let activeLine = timerIRQ ? VPhoneASCIOP.InboxLine.timer : (smcIRQ ? .smc : inboxLine)
@@ -338,7 +338,14 @@ enum VPhoneFirmwareEntry {
                     continue
                 }
             }
-            if translated, let rings, tuning?.contextPointer != nil,
+            if translated, peerMode == .secondTimer, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
+               let afk = fifo?.afk, afk.phase == .endReply, afk.endResult == 0 {
+                guard delivery?.waitAfterSwap(sequence: afk.sequence) == true else {
+                    throw VPhoneT8110Error("Invalid DCP post-swap timer state")
+                }
+            }
+            let waitForTimer = delivery?.waitingForSwapTimer == true
+            if translated, !waitForTimer, let rings, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence),
                afk.canPost(operation), io?.canReceive(on: .nonempty) == true {
@@ -356,7 +363,7 @@ enum VPhoneFirmwareEntry {
             }
             // Start only at an idle WFI after the gP12 reply. Recheck the
             // counter after waiting, including in the wake-only control.
-            if translated, timerActive, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !mailboxPending,
+            if translated, timerActive || waitForTimer, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !mailboxPending,
                smc?.gp12?.notification == 0x80, smc?.gp12?.status == 0,
                io?.canReceive(on: .timer) == true,
                let deadline = delivery?.deadline(timer, now: mach_absolute_time()) {

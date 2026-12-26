@@ -1238,11 +1238,23 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     done
     for probe seq phase tx rx in \
         dcp-second-begin 9 swapBegun 1344 1088 dcp-second-layer 10 layerReply 1664 1152 \
-        dcp-second-same 11 endReply 1792 1216 dcp-second-new 11 endReply 1792 1216; do
+        dcp-second-same 11 endReply 1792 1216 dcp-second-new 11 endReply 1792 1216 \
+        dcp-second-timer 11 endReply 1792 1216; do
         result=$("$lab" "$probe" "$inputs")
         [[ $(dcp_observation stop) == wait && $(dcp_observation afk.phase) == $phase ]]
         [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
-        [[ $(dcp_observation afk.sequence) == $seq && $(dcp_observation afk.swapID) == 2 ]]
+        swap_id=$(dcp_observation afk.swapID)
+        [[ $(dcp_observation afk.sequence) == $seq ]]
+        if [[ $probe == dcp-second-timer ]]; then
+            before=$(dcp_observation timerDelivery.swapStarts.0)
+            between=$(dcp_observation timerDelivery.swapStarts.1)
+            claims=$(dcp_observation timerDelivery.claims)
+            (( before > 0 && between == before + 3 && claims == between + 3 ))
+            (( $(dcp_observation timerDelivery.disables) == claims && $(dcp_observation timerDelivery.budget) == claims ))
+            [[ $swap_id == 3 ]]
+        else
+            [[ $swap_id == 2 ]]
+        fi
         [[ $(dcp_observation afk.previousSwap.id) == 1 && $(dcp_observation afk.previousSwap.fields.word36) == 1080 ]]
         [[ $(dcp_observation afkProgress.tx.reader) == $tx && $(dcp_observation afkProgress.tx.writer) == $tx ]]
         [[ $(dcp_observation afkProgress.rx.reader) == $rx && $(dcp_observation afkProgress.rx.writer) == $rx ]]
@@ -1266,6 +1278,6 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             last=$(( $(dcp_observation receivedByAP) - 1 ))
             (( $(dcp_observation receivedByAP.$last.data) == 0x0085048004c00480 ))
         fi
-        print "$probe reached $phase on swap 2 with only the first plane programmed"
+        print "$probe reached $phase on swap ID $swap_id with only the first plane programmed"
     done
 fi

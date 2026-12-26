@@ -45,15 +45,34 @@ struct VPhoneDCPTimerDelivery: Encodable {
     enum Mode: String, Encodable { case wake, event }
     static let limit = 8
     let mode: Mode
-    let budget: Int
+    private(set) var budget: Int
     private(set) var event: UInt32?
     private(set) var wakes = 0
     private(set) var claims = 0
     private(set) var disables = 0
+    private(set) var swapStarts: [Int]?
 
     init(_ mode: Mode, panel: Bool = false) {
         self.mode = mode
         budget = panel ? 16 : Self.limit
+    }
+
+    var waitingForSwapTimer: Bool { swapStarts != nil && disables < budget }
+
+    // At the first idle WFI after each successful SWAP_END, give the
+    // firmware three more timer claims. Revisiting that WFI cannot extend
+    // the wait, and the final claim must be disabled before the next swap.
+    mutating func waitAfterSwap(sequence: UInt16) -> Bool {
+        guard mode == .event, event != nil, claims > 0, claims == disables else { return false }
+        switch (sequence, swapStarts?.count ?? 0) {
+        case (8, 1), (11, 2): return true
+        case (8, 0), (11, 1):
+            guard !waitingForSwapTimer else { return false }
+            swapStarts = (swapStarts ?? []) + [claims]
+            budget = claims + 3
+            return true
+        default: return false
+        }
     }
 
     mutating func register(_ object: UInt64, base: UInt64, image: UnsafeRawBufferPointer) -> Bool {

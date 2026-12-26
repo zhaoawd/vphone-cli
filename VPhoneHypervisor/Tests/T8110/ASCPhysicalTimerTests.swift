@@ -58,4 +58,23 @@ func testASCPhysicalTimer() throws {
         delivery.disabled()
     }
     try check(!delivery.resume(timer, now: 1025) && !delivery.pending(timer, now: 1025))
+    try check(!wake.waitAfterSwap(sequence: 8))
+    try check(!delivery.waitAfterSwap(sequence: 11) && !delivery.waitAfterSwap(sequence: 7))
+    let initial = delivery.claims
+    for (index, sequence) in [UInt16(8), 11].enumerated() {
+        let start = initial + index * 3
+        try check(delivery.waitAfterSwap(sequence: sequence) && delivery.waitingForSwapTimer)
+        try check(delivery.swapStarts?.last == start && delivery.budget == start + 3)
+        for i in 1 ... 3 {
+            try check(delivery.pending(timer, now: 1025) && delivery.claim())
+            try check(delivery.waitingForSwapTimer && !delivery.claim())
+            try check(!delivery.waitAfterSwap(sequence: 11))
+            delivery.disabled()
+            try check(delivery.waitAfterSwap(sequence: sequence) && delivery.budget == start + 3)
+            try check(delivery.waitingForSwapTimer == (i < 3))
+        }
+        try check(!delivery.resume(timer, now: 1025) && !delivery.pending(timer, now: 1025))
+    }
+    try check(delivery.swapStarts == [initial, initial + 3] && delivery.disables == initial + 6)
+    try check(!delivery.waitAfterSwap(sequence: 8) && !delivery.waitAfterSwap(sequence: 14))
 }

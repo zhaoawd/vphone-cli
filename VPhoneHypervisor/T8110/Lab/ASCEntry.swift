@@ -49,6 +49,7 @@ enum VPhoneASCEntry {
         case swapStatus = "swap-status", swapCrop = "swap-crop"
         case secondBegin = "second-begin", secondLayer = "second-layer"
         case secondSame = "second-same", secondNew = "second-new"
+        case secondTimer = "second-timer"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -73,7 +74,7 @@ enum VPhoneASCEntry {
                                   .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin, .swapLayer, .swapEnd,
                                   .swapSelect, .swapNotify, .plane, .planeLow, .planeHigh, .planePitch,
                                   .swapTables, .swapLTM, .swapFirst, .swapWrites, .swapReturn, .swapPending,
-                                  .swapStatus, .swapCrop, .secondBegin, .secondLayer, .secondSame, .secondNew]
+                                  .swapStatus, .swapCrop, .secondBegin, .secondLayer, .secondSame, .secondNew, .secondTimer]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -107,7 +108,7 @@ enum VPhoneASCEntry {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
         var secondSwap: Bool {
-            self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew
+            self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew || self == .secondTimer
         }
         var matchesLayer: Bool { self == .swapStatus || self == .swapCrop || secondSwap }
         var returnStep: VPhoneDCPPerformance.Swap? {
@@ -274,7 +275,7 @@ enum VPhoneASCEntry {
                 switch sequence {
                 case 8: return .swapBegin
                 case 9 where self != .secondBegin: return .swapLayer
-                case 10 where self == .secondSame || self == .secondNew: return .swapEnd
+                case 10 where self == .secondSame || self == .secondNew || self == .secondTimer: return .swapEnd
                 default: return nil
                 }
             }
