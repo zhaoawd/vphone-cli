@@ -112,6 +112,15 @@ int                  vphone_hv_session_snapshot_save(vphone_hv_session_t *s, con
 /* Extended warm snapshot save: when skip_ram_dump is true, writes platform state without ram.base
  * so an external_ram_ptr embedder can snapshot or COW-clone guest RAM directly. */
 int                  vphone_hv_session_snapshot_save_ex(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, bool skip_ram_dump, char *err_buf, size_t err_cap);
+/* Callback invoked while AP vCPUs, SEP, PCI VirtIO workers, and USB are all quiesced so an
+ * external_ram_ptr / external_ram_entry embedder can export or diff guest RAM without concurrent
+ * DMA. Always sets VPHONE_SNAP_FLAG_EXTERNAL_RAM in ap.bin (so vphone-hv skips reading ram.base
+ * on restore). Artifacts staged in staging_dir for atomic publish alongside ap.bin must be
+ * regular files named "ram.<ext>" (other than ram.base, e.g. ram.diff / ram.zst / ram.meta) so
+ * subsequent overwrite=true saves recognize the snapshot directory. ram_cb must be non-NULL;
+ * returning non-zero aborts the snapshot save cleanly without touching snap_dir. */
+typedef int (*vphone_hv_snap_ram_cb)(const void *ram_ptr, uint64_t ram_size, const char *staging_dir, void *ctx);
+int                  vphone_hv_session_snapshot_save_with_ram_cb(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, vphone_hv_snap_ram_cb ram_cb, void *ram_cb_ctx, char *err_buf, size_t err_cap);
 
 /* errno of the last session whose remote disk could not write everything back, or 0. Valid after
  * vphone_hv_session_destroy; a value means writes the guest saw succeed are missing on the server. */
@@ -170,6 +179,16 @@ CGImageRef           vphone_hv_session_copy_cgimage(vphone_hv_session_t *s);
 /* Renders the current frame if dirty, GPU-blits it into an isolated 64-byte row-aligned BGRA IOSurface,
  * waits for GPU completion, and returns a +1 retained IOSurfaceRef (caller calls CFRelease), or NULL. */
 IOSurfaceRef         vphone_hv_session_copy_iosurface(vphone_hv_session_t *s);
+/* Optional event-driven frame notification fired synchronously on PGDisplay's internal serial
+ * queue (com.vphone.pg.display) outside internal display locks. Allows headless embedders to
+ * wake a consumer thread and pull frames via copy_iosurface() only when a new frame arrives.
+ * Callers must not invoke vphone_hv_session_destroy() from inside cb (which would deadlock on
+ * the display queue) and should avoid blocking cb for long periods. Passing cb == NULL
+ * unregisters the callback and drains any in-flight invocation before returning (unless called
+ * from inside cb itself), making subsequent teardown of ctx safe. Preserved across live warm
+ * snapshot saves. */
+typedef void (*vphone_hv_frame_cb)(uint64_t frame_count, uint32_t width, uint32_t height, void *ctx);
+void                 vphone_hv_session_set_frame_callback(vphone_hv_session_t *s, vphone_hv_frame_cb cb, void *ctx);
 void                 vphone_hv_session_get_display_size(vphone_hv_session_t *s, uint32_t *out_w, uint32_t *out_h);
 uint64_t             vphone_hv_session_get_frame_count(vphone_hv_session_t *s);
 void                 vphone_hv_session_send_touch(vphone_hv_session_t *s, uint16_t abs_x, uint16_t abs_y, bool down);

@@ -516,6 +516,15 @@ CGImageRef vphone_hv_session_copy_cgimage(vphone_hv_session_t *s) {
     return img;
 }
 
+void vphone_hv_session_set_frame_callback(vphone_hv_session_t *s, vphone_hv_frame_cb cb, void *ctx) {
+    pthread_mutex_lock(&g_pg_lock);
+    vphone_pg_bridge_t *pg = (s && vphone_hv_g_pg) ? vphone_pg_retain(vphone_hv_g_pg) : NULL;
+    pthread_mutex_unlock(&g_pg_lock);
+    if (!pg) return;
+    vphone_pg_set_frame_callback(pg, cb, ctx);
+    vphone_pg_release(pg);
+}
+
 IOSurfaceRef vphone_hv_session_copy_iosurface(vphone_hv_session_t *s) {
     pthread_mutex_lock(&g_pg_lock);
     vphone_pg_bridge_t *pg = (s && vphone_hv_g_pg) ? vphone_pg_retain(vphone_hv_g_pg) : NULL;
@@ -557,6 +566,14 @@ void vphone_hv_session_send_key(vphone_hv_session_t *s, uint16_t evdev_code, boo
 void vphone_hv_session_send_button(vphone_hv_session_t *s, uint32_t pin, bool down) {
     if (atomic_load_explicit(&vphone_hv_g_snap_input_blocked, memory_order_acquire)) return;
     if (s && vphone_hv_g_pl061 && pin <= 7U) vphone_pl061_set_pin(vphone_hv_g_pl061, (uint8_t)pin, down);
+}
+
+int vphone_hv_session_snapshot_save_with_ram_cb(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, vphone_hv_snap_ram_cb ram_cb, void *ram_cb_ctx, char *err_buf, size_t err_cap) {
+    if (!s || !snap_dir || !ram_cb) {
+        vphone_hv_set_err(err_buf, err_cap, "invalid arguments: session, snap_dir, and ram_cb are required");
+        return -1;
+    }
+    return vphone_hv_snapshot_save_impl_with_ram_cb(snap_dir, overwrite, keep_paused_for_exit, true, ram_cb, ram_cb_ctx, err_buf, err_cap);
 }
 
 int vphone_hv_session_snapshot_save_ex(vphone_hv_session_t *s, const char *snap_dir, bool overwrite, bool keep_paused_for_exit, bool skip_ram_dump, char *err_buf, size_t err_cap) {

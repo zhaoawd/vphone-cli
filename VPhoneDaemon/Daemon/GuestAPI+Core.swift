@@ -130,7 +130,7 @@ extension GuestAPI {
             return try [
                 "bundle_id": id,
                 "name": id == "com.apple.springboard" ? "Home Screen" : GuestAppLookup.name(of: id),
-                "pid": (front["pid"] as? Int) ?? GuestAppLookup.pid(of: id) ?? 0,
+                "pid": reportedForegroundPID(front, lookup: GuestAppLookup.pid(of:)),
                 "verified": front["verified"] ?? false,
                 "source": front["source"] ?? "",
             ]

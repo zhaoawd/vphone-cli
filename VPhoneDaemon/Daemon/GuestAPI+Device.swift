@@ -132,7 +132,11 @@ extension GuestAPI {
             return try compareBaseBin(bundled: optionalString(params, "archive"))
         case .displayBrightness:
             if params["value"] != nil {
-                try setBrightness(requiredNumber(params, "value"))
+                let value = try requiredNumber(params, "value")
+                if GuestScreenUnlock.screenIsOff {
+                    throw IcliError.unavailable("The display is off; wake the screen before changing brightness.")
+                }
+                try setBrightness(value)
             }
             return brightnessState()
         case .displayRotation:
@@ -180,6 +184,8 @@ extension GuestAPI {
         case .displayPose:
             return vp_device_pose_get()
         case .displayRotationLock:
+            rotationLock.lock()
+            defer { rotationLock.unlock() }
             guard let locked = params["locked"] as? Bool else {
                 throw GuestAPIError.invalidRequest("locked must be true or false")
             }

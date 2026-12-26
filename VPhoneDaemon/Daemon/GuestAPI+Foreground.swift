@@ -41,6 +41,14 @@ extension GuestAPI {
         return source == "unavailable" || source == "springboard_query"
     }
 
+    /// apps.foreground can report an unknown PID. The system shell is absent
+    /// from the running application list, but Duo may already have verified it.
+    static func reportedForegroundPID(_ front: [String: Any], lookup: (String) throws -> Int?) rethrows -> Int {
+        if foregroundBoolean(front["verified"]) == true, let pid = foregroundPID(front["pid"]) { return pid }
+        guard let bundle = front["bundle_id"] as? String, !bundle.isEmpty, !isShellBoard(bundle) else { return 0 }
+        return try lookup(bundle) ?? 0
+    }
+
     /// An unverified shell may still own the Home or Lock Screen. Only a verified
     /// result can supply its PID directly, including when several apps share a bundle ID.
     static func verifiedForeground() throws -> ForegroundApp {
