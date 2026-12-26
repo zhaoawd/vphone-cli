@@ -6,6 +6,8 @@ struct T8110Lab {
         do {
             var arguments = CommandLine.arguments
             let sequences = ["frames", "frames-metal", "dcp-frames", "dcp-frames-metal"]
+            let computedVertices = arguments.count >= 7 && arguments[1] == "dcp-frame-sample" && arguments.last == "--computed-vertices"
+            if computedVertices { arguments.removeLast() }
             let doubleBuffered = arguments.count >= 7 && sequences.contains(arguments[1]) && arguments.last == "--double-buffer"
             if doubleBuffered { arguments.removeLast() }
             if arguments.count == 2, ["exclusive", "exclusive-model"].contains(arguments[1]) {
@@ -49,7 +51,7 @@ struct T8110Lab {
                        vphone-t8110-lab cdm|submission|graphics|submit|display <firmware directory> <trace.json>
                        vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled [triangles|quads|u8|u16|u32|strip|strip8|strip16|strip32|restart8|restart16|restart32|indirect|indirect16|indirectRestart|multi|rebind]]
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
-                       vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib]
+                       vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--computed-vertices]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer]
                        vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer]
@@ -73,10 +75,12 @@ struct T8110Lab {
                 let program = try renderShader(arguments[4])
                 let overlay = twoPrograms ? try renderShader(arguments[6]) : nil
                 let tiled = program.operation == .sample || overlay?.operation == .sample
+                let vertices = computedVertices ? VPhoneG14VertexDispatch() : nil
                 let trace = try VPhoneFrameTrace.diagnostic(board, shader: computeShader(arguments[3]), useCDM: true,
-                                                            timing: timing)
+                                                            timing: timing, vertices: vertices)
                     .withFirmwareQueue()
-                    .withGeometry(program, textureLayout: tiled ? .gpu : .linear, shape: .rebind, overlay: overlay)
+                    .withGeometry(program, textureLayout: tiled ? .gpu : .linear, shape: .rebind, overlay: overlay,
+                                  vertices: vertices)
                     .withGraphicsQueues()
                 _ = try VPhoneFrameMemory(trace, board: board).inspectGraphics(reservingComputeSlot: true)
                 try save(trace, path: arguments[5])

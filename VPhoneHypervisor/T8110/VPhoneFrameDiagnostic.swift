@@ -43,8 +43,9 @@ extension VPhoneFrameTrace {
     /// Original, deterministic calibration pattern. UAT and DART map
     /// neighboring scanout pages in swapped pairs to exercise both walks.
     static func diagnostic(_ board: VPhoneD16Board, shader: Data? = nil, useCDM: Bool = false,
-                           timing: VPhoneDCPAFK.Timing? = nil) throws -> Self {
+                           timing: VPhoneDCPAFK.Timing? = nil, vertices: VPhoneG14VertexDispatch? = nil) throws -> Self {
         guard !useCDM || shader != nil else { throw VPhoneT8110Error("CDM diagnostic needs a shader") }
+        guard vertices == nil || useCDM else { throw VPhoneT8110Error("Generated positions require CDM") }
         let base: UInt64 = 0x8_0000_0000
         let page: UInt64 = 0x4000
         let display: UInt64
@@ -131,25 +132,35 @@ extension VPhoneFrameTrace {
             layers[3].source = .init(address: output, width: side, height: side, stride: side * 16, format: .rgba32Float)
             if useCDM {
                 let packet = code + page
-                let controls = packet + 64, bindings = packet + 128
-                let commands: [UInt32] = [2, UInt32(controls), UInt32(side * side), 1, 1, 64, 1, 1, 2 << 29, 0]
-                let uniforms: [UInt64] = [input, output]
-                let pointer = (bindings << 24) | (8 << 20) | 0x1D
-                var pipeline = Data()
-                func emit<T: FixedWidthInteger>(_ value: T) {
-                    withUnsafeBytes(of: value.littleEndian) { pipeline.append(contentsOf: $0) }
+                var commands = [UInt32]()
+                func launch(_ controls: UInt64, input: UInt64, output: UInt64, threads: Int, local: Int) {
+                    let bindings = controls + 64
+                    let uniforms = [input, output]
+                    commands += [2, UInt32(controls), UInt32(threads), 1, 1, UInt32(local), 1, 1]
+                    var pipeline = Data(count: 24)
+                    pipeline.putLE((bindings << 24) | (8 << 20) | 0x1D, at: 0)
+                    pipeline.putLE(UInt32(0x904D), at: 8)
+                    pipeline.putLE(UInt16(0x0C0D), at: 12)
+                    pipeline.putLE(UInt32(code), at: 14)
+                    pipeline.putLE(UInt32(0x0100_108D), at: 18)
+                    pipeline.putLE(UInt16(0x88), at: 22)
+                    regions.append(.init(address: base + controls, data: pipeline))
+                    regions.append(.init(address: base + bindings, data: uniforms.withUnsafeBytes { Data($0) }))
                 }
-                emit(pointer)
-                emit(UInt32(0x904D))
-                emit(UInt16(0x0C0D))
-                emit(UInt32(code))
-                emit(UInt32(0x0100_108D))
-                emit(UInt16(0x88))
+                // Keep the one-launch control at its original offsets.
+                let controls = packet + (vertices == nil ? 64 : 128)
+                launch(controls, input: input, output: output, threads: side * side, local: 64)
+                if let vertices {
+                    let source = try vertices.source(for: program)
+                    regions.append(.init(address: base + vertices.input, data: source))
+                    entry(3, Int(vertices.input / page), (base + vertices.input) | gpuFlags | 0x40)
+                    entry(3, Int(vertices.output / page), (base + vertices.output) | gpuFlags)
+                    launch(controls + 128, input: vertices.input, output: vertices.output, threads: vertices.threads, local: 4)
+                }
+                commands += [2 << 29, 0]
                 entry(3, Int(packet / page), (base + packet) | gpuFlags | 0x40)
                 let stream = commands.withUnsafeBytes { Data($0) }
                 regions.append(.init(address: base + packet, data: stream))
-                regions.append(.init(address: base + controls, data: pipeline))
-                regions.append(.init(address: base + bindings, data: uniforms.withUnsafeBytes { Data($0) }))
                 commandStream = .init(layout: .g14, address: packet, length: stream.count, shaderBase: 0)
             } else {
                 dispatches = [.init(programAddress: code, byteCount: shader.count, inputAddress: input,

@@ -10,6 +10,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-dcp-frame.XXXXXXXX")
 function cleanup_dcp_frame_test() {
     rm -f "$out"/boot-{fill,tex,fill-tex,tex-fill}-{queue.json,render.json,frame.png}
     rm -f "$out"/boot-{fill,tex,fill-tex,tex-fill}-{dcp-frame,dcp-frame-reference}.{json,png}
+    rm -f "$out"/vertices-{fill,tex,fill-tex,tex-fill}-{queue.json,dcp-frame.json,dcp-frame-reference.json,dcp-frame.png,dcp-frame-reference.png}
     rm -f "$out"/{dcp-frames,dcp-frames-metal}.json
     rmdir "$out"
 }
@@ -72,6 +73,31 @@ for fragment in fill tex fill-tex tex-fill; do
     fi
     if [[ $error == 0 ]]; then cmp "$base-frame.png" "$base-dcp-frame-reference.png"; fi
     print "DCP accepted $fragment layers over the scalar and Metal render pages and preserved the output"
+
+    generated="$out/vertices-$fragment"
+    "$lab" dcp-frame-sample "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_${fragment%%-*}.gpulib" \
+        "$generated-queue.json" "${overlay[@]}" --computed-vertices
+    for probe field in dcp-frame-reference scalarCompute dcp-frame translatedCompute; do
+        report="$generated-$probe.json"
+        "$lab" "$probe" "$inputs" "$generated-queue.json" "$generated-$probe.png" > "$report"
+        [[ $(plutil -extract "$field" raw -o - "$report") == 2 ]]
+        [[ $(plutil -extract "$field.0.threads" raw -o - "$report") == 16384 ]]
+        [[ $(plutil -extract "$field.1.threads" raw -o - "$report") == 12 ]]
+        [[ $(plutil -extract "$field.1.outputBytes" raw -o - "$report") == 192 ]]
+        [[ $(plutil -extract completion.event raw -o - "$report") == 67 ]]
+        [[ $(plutil -extract bootDisplay.checkedBytes raw -o - "$report") == 10183680 ]]
+        [[ $(plutil -extract bootDisplay.afk.endResult raw -o - "$report") == 0 ]]
+        if [[ $probe == dcp-frame ]]; then
+            [[ $(plutil -extract "$field.1.cacheHit" raw -o - "$report") == true ]]
+            [[ $(plutil -extract guest.console raw -o - "$report") == DITTGR ]]
+            [[ $(plutil -extract guest.graphicsCompletion.0.event raw -o - "$report") == 17 ]]
+            [[ $(plutil -extract guest.graphicsCompletion.1.event raw -o - "$report") == 73 ]]
+            [[ $(plutil -extract maxReferenceError raw -o - "$report") == $error ]]
+            [[ $(plutil -extract maxExportError raw -o - "$report") == 0 ]]
+        fi
+        cmp "$generated-$probe.png" "$base-$probe.png"
+    done
+    print "CDM generated 12 $fragment vertices and both DCP frames matched the static position controls"
 done
 
 # Only the last frame from each buffer enters the separate firmware VM.

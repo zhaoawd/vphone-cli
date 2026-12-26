@@ -1,5 +1,29 @@
 import Foundation
 
+/// Two application pages between the last diagnostic VDM page and
+/// firmware graphics storage. Only the CDM destination is writable.
+struct VPhoneG14VertexDispatch {
+    let input: UInt64 = 0xDC_8000
+    let output: UInt64 = 0xDC_C000
+    let threads = 12
+
+    func source(for program: VPhoneAGXComputeProgram) throws -> Data {
+        // Preimages of the three reference quads under vphone_scale.
+        // Check the actual shader before adding it to the command stream.
+        var values = [Float](), expected = [Float]()
+        for slot in 0 ..< threads {
+            let x = Float(slot / 4 - 1) * 0.625 + (slot & 1 == 0 ? -0.25 : 0.25)
+            let y: Float = slot & 2 == 0 ? 0.75 : -0.75
+            values += [0, y * 4, (x - 0.25) * 2, 1]
+            expected += [x, y, 0, 1]
+        }
+        guard try program.evaluate(values, threads: threads) == expected else {
+            throw VPhoneT8110Error("Expected vphone_scale output for the diagnostic quads")
+        }
+        return values.withUnsafeBytes { Data($0) }
+    }
+}
+
 /// The list and strip fixtures cover the same three disjoint quads.
 /// Indexed draws share the vertex and varying tables.
 enum VPhoneG14Geometry: String {
@@ -48,7 +72,7 @@ enum VPhoneG14Geometry: String {
         return [0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7, 8, 9, 10, 10, 9, 11]
     }
 
-    func writeVertices(into page: inout Data, operation: VPhoneAGXRenderProgram.Operation) {
+    func writeVertices(into page: inout Data, operation: VPhoneAGXRenderProgram.Operation, positions: Bool) {
         guard self != .triangles else {
             writeTriangles(into: &page, operation: operation)
             return
@@ -59,10 +83,12 @@ enum VPhoneG14Geometry: String {
         for (index, vertex) in order.enumerated() {
             let slot = index + (self == .indirect ? 2 : 0)
             let i = vertex / 4, corner = vertex % 4
-            let x = Float(i - 1) * 0.625
             let u = Float(corner & 1), v = Float(corner >> 1)
-            let p = SIMD4<Float>(x - 0.25 + u * 0.5, 0.75 - v * 1.5, 0, 1)
-            for c in 0 ..< 4 { page.putLE(p[c].bitPattern, at: 0xC00 + 16 * slot + 4 * c) }
+            if positions {
+                let x = Float(i - 1) * 0.625
+                let p = SIMD4<Float>(x - 0.25 + u * 0.5, 0.75 - v * 1.5, 0, 1)
+                for c in 0 ..< 4 { page.putLE(p[c].bitPattern, at: 0xC00 + 16 * slot + 4 * c) }
+            }
             if operation == .interpolate {
                 let color = colors[(i + corner) % 4]
                 for c in 0 ..< 4 { page.putLE(color[c].bitPattern, at: 0xE00 + 16 * slot + 4 * c) }
@@ -91,7 +117,8 @@ enum VPhoneG14Geometry: String {
 
 extension VPhoneFrameTrace {
     private static func geometryBlock(_ program: VPhoneAGXRenderProgram, gpu: UInt64,
-                                      textureLayout: VPhoneG14Texture.Layout, shape: VPhoneG14Geometry)
+                                      textureLayout: VPhoneG14Texture.Layout, shape: VPhoneG14Geometry,
+                                      vertices: VPhoneG14VertexDispatch? = nil)
         -> (page: Data, words: [UInt32], textured: Bool) {
         let count = UInt32(shape.elements.count)
         let primitive = shape.primitive.rawValue << 8
@@ -119,7 +146,8 @@ extension VPhoneFrameTrace {
             write(state + 18, UInt32(0x0100_028D))
             write(state + 22, UInt16(0x88))
             let first = group * 4
-            write(pointers, gpu + UInt64(shape == .triangles ? 0x800 : 0xC00 + first * 16))
+            let positions = vertices?.output ?? (gpu + UInt64(shape == .triangles ? 0x800 : 0xC00))
+            write(pointers, positions + UInt64(first * 16))
             if varying {
                 let stride = channels * 4
                 write(pointers + 8, gpu + UInt64(shape == .triangles ? 0x900 : 0xE00 + first * stride))
@@ -205,7 +233,7 @@ extension VPhoneFrameTrace {
         write(cursor + 18, UInt16(0x88))
         page.replaceSubrange(0x500 ..< 0x500 + program.vertex.count, with: program.vertex)
         page.replaceSubrange(0x600 ..< 0x600 + program.fragment.count, with: program.fragment)
-        shape.writeVertices(into: &page, operation: program.operation)
+        shape.writeVertices(into: &page, operation: program.operation, positions: vertices == nil)
         return (page, vdm, usesTexture)
     }
 
@@ -213,7 +241,8 @@ extension VPhoneFrameTrace {
     /// PPP binding uses its own page and draws triangles over the first mesh.
     /// The intermediate remains private to the compositor.
     func withGeometry(_ program: VPhoneAGXRenderProgram, textureLayout: VPhoneG14Texture.Layout = .linear,
-                      shape: VPhoneG14Geometry = .triangles, overlay: VPhoneAGXRenderProgram? = nil) throws -> Self {
+                      shape: VPhoneG14Geometry = .triangles, overlay: VPhoneAGXRenderProgram? = nil,
+                      vertices: VPhoneG14VertexDispatch? = nil) throws -> Self {
         guard origin == .synthetic, ramBase == 0x8_0000_0000, geometry == nil,
               let index = regions.firstIndex(where: { $0.address == contexts }),
               contexts == ramBase, regions[index].data.count == 6 * 0x4000, context == 2 else {
@@ -221,7 +250,13 @@ extension VPhoneFrameTrace {
         }
         let gpu: UInt64 = 0xDC_0000
         let target = VPhoneFrameSurface(address: 0xE0_0000, width: 256, height: 128, stride: 1024)
-        var blocks = [Self.geometryBlock(program, gpu: gpu, textureLayout: textureLayout, shape: shape)]
+        if let vertices {
+            let pte = 3 * 0x4000 + Int(vertices.output / 0x4000) * 8
+            guard shape == .rebind, regions[index].data.u64(pte) == (ramBase + vertices.output) | 0x00E0_0000_0000_0403 else {
+                throw VPhoneT8110Error("Expected three vertex bindings and a CDM destination")
+            }
+        }
+        var blocks = [Self.geometryBlock(program, gpu: gpu, textureLayout: textureLayout, shape: shape, vertices: vertices)]
         if let overlay {
             blocks.append(Self.geometryBlock(overlay, gpu: gpu + 0x4000, textureLayout: textureLayout, shape: .triangles))
         }

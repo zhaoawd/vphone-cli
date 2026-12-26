@@ -56,6 +56,7 @@ func testG14Graphics(_ board: VPhoneD16Board) throws {
     try testIndexedGraphics(basic, board)
     try testProgramChanges(basic, board)
     try testG14IndexPages(board)
+    try testG14VertexDispatch(board)
     print("Verified G14 TA, barrier, 3D, StartTA/Start3D and attachment binding")
 }
 
