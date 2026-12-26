@@ -26,6 +26,12 @@ struct VPhoneDARTMapper: Encodable, Hashable {
     let size: UInt64
 }
 
+struct VPhoneANSLayout: Encodable {
+    let nvme, sart: VPhoneD16Device.Window
+    let irq, queueEntries, sartVersion: UInt32
+    let sartPowerOffset: UInt32
+}
+
 /// Immutable board data, taken from the Customer tree before any VM-specific edits.
 struct VPhoneD16Board: Encodable {
     let width: Int
@@ -34,6 +40,7 @@ struct VPhoneD16Board: Encodable {
     let devices: [String: VPhoneD16Device]
     let dartMappers: [String: VPhoneDARTMapper]
     let pmgr: VPhonePMGRLayout
+    let storage: VPhoneANSLayout
     let templateSize: Int
 
     var aic: VPhoneD16Device { devices["aic"]! }
@@ -132,6 +139,22 @@ struct VPhoneD16Board: Encodable {
         }
         pmgr = try VPhonePMGRLayout(records: Data(power.bytes("devices")),
                                     registers: power.words("ps-regs", UInt32.self), windows: controller.windows)
+        let ans = try bus.child("ans"), sart = try bus.child("sart-ans")
+        let vector = Int(try ans.word("nvme-interrupt-idx"))
+        let queueEntries = try ans.word("nvme-queue-entries")
+        let version = try sart.word("sart-version")
+        let powerOffset = try sart.word("sart-power-reg-offset")
+        guard try ans.string("role") == "ANS2", ans.has("nvme-linear-sq"), queueEntries == 64,
+              let controller = result["ans"], controller.interrupts.indices.contains(vector), vector >= 4,
+              let nvme = controller.windows.first(where: { $0.index == 3 }), nvme.size >= 0x29124,
+              let filter = result["sart-ans"], filter.compatible == "sart,coastguard", version == 3,
+              let bank = filter.windows.first(where: { $0.index == 0 }), bank.size >= 0xC0,
+              let shared = filter.windows.first(where: { $0.index == 2 }), shared.base == nvme.base,
+              sart.has("sart-power-managed"), UInt64(powerOffset) + 4 <= shared.size else {
+            throw VPhoneT8110Error("Unexpected ANS2 or SART topology")
+        }
+        storage = VPhoneANSLayout(nvme: nvme, sart: bank, irq: controller.interrupts[vector],
+                                  queueEntries: queueEntries, sartVersion: version, sartPowerOffset: powerOffset)
         devices = result
         dartMappers = dart
         for name in names { _ = try powerPath(name) }
@@ -187,6 +210,16 @@ private struct Node {
         let data = vphone_dt_prop(pointer, name, &size)
         guard data != nil || optional else { throw VPhoneT8110Error("Missing device tree property \(name)") }
         return UnsafeRawBufferPointer(start: data, count: Int(size))
+    }
+
+    func has(_ name: String) -> Bool {
+        // Boolean properties can have zero length and no value pointer.
+        var index: UInt32 = 0
+        while let key = vphone_dt_prop_name_at(pointer, index, nil) {
+            if String(cString: key) == name { return true }
+            index += 1
+        }
+        return false
     }
 
     func string(_ name: String) throws -> String {

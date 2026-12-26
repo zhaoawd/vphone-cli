@@ -6,10 +6,14 @@ struct VPhoneDMA {
     enum Space {
         case uat(contexts: UInt64, context: UInt16)
         case dart(VPhoneDART.Stream)
+        case sart(VPhoneSART3)
 
         var generation: UInt64 {
-            if case let .dart(stream) = self { return stream.generation }
-            return 0
+            switch self {
+            case .uat: return 0
+            case let .dart(stream): return stream.generation
+            case let .sart(bank): return bank.generation
+            }
         }
     }
 
@@ -183,6 +187,9 @@ struct VPhoneDMA {
             case let .dart(stream):
                 let root = try stream.root(for: va, length: length, write: write)
                 base = try dart(va, root, stream, write, &pages)
+            case let .sart(bank):
+                try bank.check(va, length: length)
+                base = va - offset
             }
             try pages.track(ram, base)
             pages.ranges.append((base + offset) ..< (base + offset + length))

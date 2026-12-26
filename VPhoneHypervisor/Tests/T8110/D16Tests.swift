@@ -129,6 +129,7 @@ func testTargetTree(_ directory: URL) throws {
     try testG14Submission(board)
     try testG14VDM(board)
     try testG14Graphics(board)
+    try testStorageBoard(board)
 }
 
 private func testSharedDARTIRQ(_ board: VPhoneD16Board) throws {

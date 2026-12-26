@@ -6,6 +6,7 @@ final class VPhoneD16Bus {
     private var aic = VPhoneAIC2()
     private var uart = VPhoneSamsungUART()
     private var pmgr: VPhonePMGR
+    private let sart = VPhoneSART3()
     private struct Bank {
         let controller: String
         let window: VPhoneD16Device.Window
@@ -64,6 +65,9 @@ final class VPhoneD16Bus {
             guard !power.isEmpty else { throw VPhoneT8110Error("Missing PMGR path for \(role.rawValue)") }
             coprocessors[role] = Coprocessor(device: device, power: power, asc: VPhoneASC(role))
         }
+        guard board.storage.irq < VPhoneAIC2.lineCount, !occupied.contains(board.storage.irq) else {
+            throw VPhoneT8110Error("Conflicting ANS2 interrupt")
+        }
     }
 
     func activate(_ role: VPhoneRTKit.Role) throws {
@@ -93,6 +97,9 @@ final class VPhoneD16Bus {
     }
 
     func client(mapper name: String, bank index: Int, ram: VPhoneDeviceRAM) throws -> VPhoneDMA {
+        if name == "sart-ans", index == board.storage.sart.index {
+            return VPhoneDMA(ram, .sart(sart))
+        }
         guard let mapper = board.dartMappers[name],
               let match = banks.first(where: { $0.controller == mapper.controller && $0.window.index == index })
         else { throw VPhoneT8110Error("Missing DART bank \(name)/\(index)") }
@@ -108,6 +115,7 @@ final class VPhoneD16Bus {
         case aic(UInt64)
         case uart(UInt64)
         case pmgr
+        case sart(UInt64)
         case dart(VPhoneDART, UInt64)
         case asc(VPhoneASC, UInt64)
     }
@@ -115,6 +123,10 @@ final class VPhoneD16Bus {
     private func register(_ address: UInt64, size: UInt32) throws -> Register {
         let aic = board.aic, uart = board.uart
         if size == 4, pmgr.contains(address) { return .pmgr }
+        let filter = board.storage.sart
+        if size == 4, address >= filter.base, address - filter.base < filter.size {
+            return .sart(address - filter.base)
+        }
         if address >= aic.base, address - aic.base < aic.size, size == 4 {
             return .aic(address - aic.base)
         }
@@ -139,6 +151,7 @@ final class VPhoneD16Bus {
     func read(_ address: UInt64, size: UInt32) throws -> UInt64 {
         switch try register(address, size: size) {
         case .pmgr: return try pmgr.read(address)
+        case let .sart(offset): return try UInt64(sart.read(offset))
         case let .dart(dart, offset): return try UInt64(dart.read(offset))
         case let .asc(asc, offset): return try asc.read(offset, size)
         case let .aic(offset):
@@ -160,11 +173,15 @@ final class VPhoneD16Bus {
         switch try register(address, size: size) {
         case .pmgr:
             try pmgr.write(address, value)
+            if let path = coprocessors[.storage]?.power, path.contains(address) {
+                sart.power(active: pmgr.active(path), reset: value & 15 == 0)
+            }
             if value & 15 == 0 {
                 for item in coprocessors.values where item.power.contains(address) {
                     try item.asc.write(0x44, 4, 0)
                 }
             }
+        case let .sart(offset): try sart.write(offset, UInt32(truncatingIfNeeded: value))
         case let .dart(dart, offset): try dart.write(offset, UInt32(truncatingIfNeeded: value))
         case let .asc(asc, offset): try asc.write(offset, size, value)
         case let .aic(offset):
