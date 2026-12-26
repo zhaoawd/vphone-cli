@@ -21,7 +21,7 @@ struct VPhoneARM64PostIndex {
 /// Bounded observation of the D16AP programming sequence after the
 /// plane registers. No backing memory, display events or implicit reads.
 struct VPhoneDCPSwapTables: Encodable {
-    enum Mode: String, Encodable { case tables, ltm, firstZero, bothZero }
+    enum Mode: String, Encodable { case tables, ltm, firstZero, bothZero, secondWrites, second }
     enum Kind: String, Encodable { case write, postIndex, zero }
     struct Run: Encodable {
         let kind: Kind
@@ -46,7 +46,7 @@ struct VPhoneDCPSwapTables: Encodable {
 
     // Each span is one consecutive group, in order. Repeated offsets
     // start a new group even when only one register is repeated.
-    private static let spans = [
+    private static let first = [
         Span(0, 0x57700, 0x57FFC), Span(0, 0x52000, 0x53E08),
         Span(0, 0x501C4, 0x501FC), Span(0, 0x54118, 0x569F4),
         Span(0, 0x50184), Span(0, 0x50200), Span(0, 0x500E0, 0x500EC),
@@ -83,23 +83,38 @@ struct VPhoneDCPSwapTables: Encodable {
         Span(0, 0xF403C), Span(1, 0x14798), Span(0, 0x4602C),
     ]
 
+    // The post-IRQ swap omits the two post-index LTM ranges. It has
+    // new window 0 writes at +0x100004 and a single read at +0xc258.
+    private static let second = [
+        Span(0, 0x50184), Span(0, 0x500E0, 0x500EC), Span(0, 0x50218, 0x5021C), Span(0, 0x50228),
+        Span(0, 0x50004), Span(0, 0x51004), Span(0, 0x58004), Span(0, 0x59004), Span(0, 0x58218),
+        Span(0, 0x60014, 0x60018), Span(0, 0x60004),
+        Span(0, 0x100004), Span(0, 0x100808), Span(0, 0x100800),
+        Span(0, 0x100008, 0x100018), Span(0, 0x100040, 0x100048), Span(0, 0x10001C, 0x10003C),
+        Span(0, 0x100338, 0x100400), Span(0, 0x1002B4, 0x100334), Span(0, 0x1002B0),
+        Span(0, 0x180050), Span(0, 0x180004), Span(0, 0x180048, 0x18004C), Span(0, 0x180000),
+        Span(0, 0x180044), Span(0, 0x184010),
+        Span(0, 0xC258, kind: .zero), Span(1, 0xC258), Span(1, 0x14798), Span(0, 0x4602C),
+    ]
+
     let mode: Mode
+    private var spans: [Span] { mode == .secondWrites || mode == .second ? Self.second : Self.first }
     private(set) var runs = [Run]()
     private(set) var writes = 0
     private(set) var postIndexed = 0
     private(set) var zeroInputs = 0
-    var complete: Bool { runs.count == Self.spans.count && runs.last?.end == Self.spans.last?.end }
+    var complete: Bool { runs.count == spans.count && runs.last?.end == spans.last?.end }
 
     mutating func access(_ window: Int, _ offset: UInt64, _ write: UInt32?, postIndex: Bool = false) -> UInt32? {
-        let extend = !runs.isEmpty && runs[runs.count - 1].end < Self.spans[runs.count - 1].end
+        let extend = !runs.isEmpty && runs[runs.count - 1].end < spans[runs.count - 1].end
         let index = extend ? runs.count - 1 : runs.count
-        guard index < Self.spans.count else { return nil }
-        let span = Self.spans[index]
+        guard index < spans.count else { return nil }
+        let span = spans[index]
         guard window == span.window, postIndex == (span.kind == .postIndex),
               offset == (extend ? runs[index].end + 4 : span.start) else { return nil }
         let value: UInt32
         if span.kind == .zero {
-            guard write == nil, mode == .bothZero || (mode == .firstZero && zeroInputs == 0) else { return nil }
+            guard write == nil, mode == .bothZero || mode == .second || (mode == .firstZero && zeroInputs == 0) else { return nil }
             zeroInputs += 1
             value = 0
         } else {

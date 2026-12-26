@@ -1314,4 +1314,72 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         fi
         print "$probe claimed local line 2 and stopped at $stop $address"
     done
+    for step stop address in dsi memoryWrite 0x23100006c request memoryWrite 0x23b060000 \
+        plane memoryWrite 0x230050184 tables memoryRead 0x23000c258 returned memoryWrite 0x231000070 \
+        same wait none new wait none; do
+        probe=dcp-display-$step
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation stop) == $stop ]]
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation pipe.displayIRQ.log) == 8 && $(dcp_observation pipe.displayIRQ.log.0.value) == 1024 ]]
+        (( $(dcp_observation pipe.displayIRQ.log.7.offset) == 0x45004 && $(dcp_observation pipe.displayIRQ.log.7.value) == 0 ))
+        [[ $(dcp_observation pipe.plane.writes) == 35 && $(dcp_observation pipe.swapTables.writes) == 46037 ]]
+        if [[ $stop != wait ]]; then
+            [[ $(dcp_observation accessIPA) == $address && $(dcp_observation pipe.displayIRQ.step) == $step ]]
+            print "$probe stopped at $stop $address"
+        fi
+        if [[ $step == dsi ]]; then
+            [[ $(dcp_observation afk.sequence) == 8 && $(dcp_observation afk.endResult) == 0 ]]
+            (( $(dcp_observation dsi.pending.store) == 0x205315 ))
+            continue
+        fi
+        [[ $(dcp_observation afk.sequence) == 11 && $(dcp_observation afk.swapID) == 2 ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == 1792 && $(dcp_observation afkProgress.tx.writer) == 1792 ]]
+        [[ $(dcp_observation afk.previousSwap.id) == 1 && $(dcp_observation afk.previousSwap.fields.word36) == 1080 ]]
+        if [[ $stop != wait ]]; then
+            [[ $(dcp_observation afk.phase) == endingSwap && $(dcp_observation afkProgress.rx.reader) == 1152 ]]
+            [[ $(dcp_observation dsi.panel.swapCommand) == issued ]]
+        fi
+        if [[ $step == request ]]; then
+            [[ $(dcp_observation performance.pending.store) == 3 && $(dcp_observation performance.selection) == 1 ]]
+            continue
+        fi
+        first=$(dcp_observation afk.previousSwap.layer.surface.address)
+        second=$(dcp_observation afk.layer.surface.address)
+        [[ $(dcp_observation pipe.plane.firstAddress) == $first && $(dcp_observation pipe.plane.secondAddress) == $first ]]
+        [[ $(dcp_observation pipe.secondPlane.firstAddress) == $second && $(dcp_observation pipe.secondPlane.secondAddress) == $second ]]
+        if [[ $step == same ]]; then
+            [[ $first == $second ]]
+        else
+            (( second == first + $(dcp_observation afk.previousSwap.layer.mappedBytes) ))
+        fi
+        [[ $(dcp_observation pipe.secondPlane.writes) == 34 && $(dcp_observation pipe.log) == 281 ]]
+        [[ $(dcp_observation pipe.secondPlane.width) == 1080 && $(dcp_observation pipe.secondPlane.height) == 2340 ]]
+        [[ $(dcp_observation pipe.secondPlane.stride) == 4352 ]]
+        [[ $(dcp_observation performance.previous.swapNotification) == $(dcp_observation performance.swapNotification) ]]
+        if [[ $step == plane ]]; then
+            [[ $(dcp_observation pipe.pending.store) == 16 && $(dcp_observation performance.selection) == 3 ]]
+            continue
+        fi
+        [[ $(dcp_observation pipe.secondTables.postIndexed) == 0 ]]
+        if [[ $step == tables ]]; then
+            [[ $(dcp_observation pipe.secondTables.writes) == 128 && $(dcp_observation pipe.secondTables.zeroInputs) == 0 ]]
+            [[ $(dcp_observation pipe.secondTables.runs) == 26 && $(dcp_observation performance.selection) == 3 ]]
+            continue
+        fi
+        [[ $(dcp_observation pipe.secondTables.writes) == 131 && $(dcp_observation pipe.secondTables.zeroInputs) == 1 ]]
+        [[ $(dcp_observation pipe.secondTables.runs) == 30 && $(dcp_observation performance.selection) == 1 ]]
+        [[ $(dcp_observation performance.previous.returnNotification) == $(dcp_observation performance.returnNotification) ]]
+        [[ $(dcp_observation afkProgress.rx.writer) == 1216 ]]
+        if [[ $step == returned ]]; then
+            [[ $(dcp_observation toAP) == 1 && $(dcp_observation toAP.0.endpoint) == 35 ]]
+            (( $(dcp_observation dsi.pending.store) == 0x1f951 ))
+            continue
+        fi
+        [[ $(dcp_observation dsi.panel.swapCommand) == sent && $(dcp_observation dsi.full) == false ]]
+        [[ $(dcp_observation afk.phase) == endReply && $(dcp_observation afk.endResult) == 0 ]]
+        [[ $(dcp_observation afk.endFields.word4) == 0 && $(dcp_observation afk.endFields.word36) == 0 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 1216 && $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        print "$probe programmed both plane pairs at $first then $second with two successful SWAP_END replies"
+    done
 fi

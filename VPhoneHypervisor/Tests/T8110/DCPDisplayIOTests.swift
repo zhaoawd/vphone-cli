@@ -453,11 +453,18 @@ private func testDCPSwapTables() throws {
         try check(both.access(1, offset, nil) == nil)
     }
     try check(!both.complete && both.runs.isEmpty && both.zeroInputs == 0)
+    var second = VPhoneDCPSwapTables(mode: .second)
+    try check(second.access(0, 0x57700, 0) == nil && second.access(0, 0x50184, nil) == nil)
+    try check(second.access(1, 0x50184, 16) == nil && second.access(0, 0x50184, 16, postIndex: true) == nil)
+    try check(second.access(0, 0x50184, 16) == 16 && second.access(0, 0x50200, 0) == nil)
+    try check(second.access(0, 0x500E4, 0) == nil && second.access(0, 0x500E0, 0) == 0)
+    try check(second.runs.count == 2 && second.writes == 2 && !second.complete)
 }
 
 private func testDCPPlane(_ initial: VPhoneDCPPipe, _ base: UInt64, _ other: UInt64) throws {
     var pipe = initial
     try check(!pipe.beginPlane())
+    try check(!pipe.beginSecondPlane(tables: nil))
     try check(pipe.access(ipa: base + 0x57700, write: 0) == nil)
     try check(pipe.access(ipa: other + 0xA0200, write: 0, postIndex: true) == nil)
     try check(pipe.access(ipa: base + 0x50238, write: nil) == nil)
@@ -468,12 +475,19 @@ private func testDCPPlane(_ initial: VPhoneDCPPipe, _ base: UInt64, _ other: UIn
     try check(pipe.plane?.writes == 0 && pipe.log.count == initial.log.count)
     // Deliberately use two distinct addresses. No AFK address is available
     // to this decoder and neither pair may supply the other pair's fields.
+    var second = VPhoneDCPPlane(second: true)
+    try check(!second.store(0x50238, value: 4) && second.writes == 0)
     for (offset, word): (UInt64, UInt32) in [
         (0x50238, 4), (0x50030, 0x1000), (0x51008, 0x1000), (0x50034, 0x3210),
         (0x50010, 0), (0x5000C, 0), (0x50008, 0), (0x50060, 0x3456_0000), (0x50054, 8),
         (0x51018, 0x4567_0000), (0x5100C, 9), (0x500B4, 4608), (0x500C0, 0),
         (0x500CC, 0x0465_0984), (0x500F4, 0),
-    ] { try check(pipe.access(ipa: base + offset, write: word) == word) }
+    ] {
+        try check(pipe.access(ipa: base + offset, write: word) == word)
+        if offset != 0x50238 { try check(second.store(offset, value: word)) }
+    }
+    try check(second.writes == 14 && second.firstAddress == 0x8_3456_0000 && second.secondAddress == 0x9_4567_0000)
+    try check(second.stride == 4608 && second.width == 1125 && second.height == 2436 && !second.complete)
     try check(pipe.plane?.firstAddress == 0x8_3456_0000 && pipe.plane?.secondAddress == 0x9_4567_0000)
     try check(pipe.plane?.stride == 4608 && pipe.plane?.width == 1125 && pipe.plane?.height == 2436)
     try check(pipe.access(ipa: base + 0x50124, write: 0x0984_0465) == nil && pipe.plane?.writes == 15)

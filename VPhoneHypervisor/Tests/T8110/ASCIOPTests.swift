@@ -221,6 +221,16 @@ private func testDCPDisplayIRQ() throws {
         try check(irq.log.count == 7)
     }
     try check(union == mask)
+    try check(VPhoneDCPDisplayIRQ(.bit11, mask: mask, step: .request) == nil)
+    guard var irq = VPhoneDCPDisplayIRQ(.bit10, mask: mask, step: .request) else { throw TestFailure("Missing line 2 input") }
+    try check(irq.claim(0x10002) && !irq.commandReady)
+    for offset: UInt64 in [0x45860, 0x45870, 0x97F88, 0xFFF88, 0x121F88] {
+        try check(irq.access(0, offset, nil) != nil)
+    }
+    try check(irq.access(1, 0x45860, 0x400) == 0x400 && irq.access(0, 0x46384, nil) == 0)
+    try check(!irq.commandReady && irq.access(1, 0x45004, nil) == nil)
+    try check(irq.access(0, 0x45004, 0) == nil && irq.access(0, 0x45004, nil) == 0)
+    try check(irq.commandReady && irq.access(0, 0x45004, nil) == nil)
 }
 
 private func testDCPSMCOutbox(_ board: VPhoneD16Board) throws {

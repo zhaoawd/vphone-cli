@@ -17,14 +17,29 @@ struct VPhoneDCPDisplayIRQ: Encodable {
         }
     }
 
+    enum Step: String, Encodable {
+        case dsi, request, plane, tables, returned, reply
+        var programsPlane: Bool { self != .dsi && self != .request }
+        var tablesMode: VPhoneDCPSwapTables.Mode? {
+            switch self {
+            case .tables: .secondWrites
+            case .returned, .reply: .second
+            default: nil
+            }
+        }
+    }
     let input: Input
+    let step: Step?
     let mask: UInt32
     private(set) var pending = true
     private(set) var log = [VPhoneDCPPipe.Access]()
 
-    init?(_ input: Input, mask: UInt32?) {
-        guard let mask, mask != 0, input.bits & mask == input.bits else { return nil }
+    var commandReady: Bool { log.count == 8 && step != nil && step != .dsi }
+
+    init?(_ input: Input, mask: UInt32?, step: Step? = nil) {
+        guard let mask, mask != 0, input.bits & mask == input.bits, step == nil || input == .bit10 else { return nil }
         self.input = input
+        self.step = step
         self.mask = mask
     }
 
@@ -43,6 +58,7 @@ struct VPhoneDCPDisplayIRQ: Encodable {
             value = 0
         case (5, 1, 0x45860, input.bits) where input.bits != 0: value = input.bits
         case (6, 0, 0x46384, nil): value = 0
+        case (7, 0, 0x45004, nil) where step != nil: value = 0
         default: return nil
         }
         log.append(.init(window: window, offset: offset, write: write != nil, value: value))

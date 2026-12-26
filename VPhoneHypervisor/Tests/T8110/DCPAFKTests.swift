@@ -623,6 +623,19 @@ private func testAFKSecondSwap(_ ready: VPhoneASCFIFOTrace, _ initial: Data) thr
         let reply = try testAFKReply(queued, peer, bytes, recv, next: rxNext,
                                      extraFields: begin ? [20, 56, 60, 64, 80] : [20, 24], matchLayer: true)
         try check(reply.swapID == 39 && reply.previousSwap?.id == 37)
+        if operation == .swapEnd {
+            var updated = bytes
+            updated.putLE(UInt32(0), at: entry + 20)
+            let programmed = try testAFKReply(queued, peer, updated, recv, next: rxNext, extraFields: [20, 24])
+            try check(programmed.endFields?.word4 == 0 && programmed.endFields?.word36 == 0 && programmed.endResult == 0)
+            for match in [false, true] {
+                var wrong = match ? updated : bytes, control = peer
+                try check(control.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
+                try wrong.withUnsafeMutableBytes { try control.receiveAFK($0, matchLayer: match) }
+                try check(control.afk?.phase == .endingSwap && control.afk?.readCursor == peer.afk?.readCursor)
+                try check(wrong == (match ? updated : bytes))
+            }
+        }
         try check(peer.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
         try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, matchLayer: true) }
     }

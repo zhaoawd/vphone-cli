@@ -17,7 +17,10 @@ struct VPhoneDCPDSIPanel: Encodable {
     private(set) var reads = [Read]()
     private(set) var columns, rows: Int?
     private(set) var displayOn = false
-    private enum CodingKeys: CodingKey { case mode, reads, columns, rows, displayOn }
+    enum Display: Equatable { case afterIRQ, afterReturn }
+    enum SwapCommand: String, Encodable { case issued, payload, sent }
+    private(set) var swapCommand: SwapCommand?
+    private enum CodingKeys: CodingKey { case mode, reads, columns, rows, displayOn, swapCommand }
     var sleeping: Bool { header == 0x1005 }
 
     init(_ mode: Mode, width: Int, height: Int) {
@@ -51,7 +54,22 @@ struct VPhoneDCPDSIPanel: Encodable {
         }
     }
 
-    mutating func write(_ offset: UInt64, _ value: UInt32, modeCommand: Bool = false) -> Bool {
+    mutating func write(_ offset: UInt64, _ value: UInt32, modeCommand: Bool = false, display: Display? = nil) -> Bool {
+        if let display {
+            guard mode == .zeros, displayOn, drained else { return false }
+            switch (display, swapCommand, header, offset, value) {
+            case (.afterIRQ, nil, 0x14B815, 0x6C, 0x205315):
+                swapCommand = .issued
+                header = value
+            case (.afterReturn, .issued, 0x205315, 0x70, 0x1F951):
+                swapCommand = .payload
+            case (.afterReturn, .payload, 0x205315, 0x6C, 0x329):
+                swapCommand = .sent
+                header = value
+            default: return false
+            }
+            return true
+        }
         switch offset {
         case 0xC0:
             guard ready, !cleared, value == 0x1FFF else { return false }

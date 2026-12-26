@@ -53,6 +53,9 @@ enum VPhoneASCEntry {
         case displayIRQ = "display-irq", displayZero = "display-zero"
         case displayBit3 = "display-bit3", displayBit10 = "display-bit10", displayBit11 = "display-bit11"
         case displayBit20 = "display-bit20", displayBit30 = "display-bit30", displayBit31 = "display-bit31"
+        case displayDSI = "display-dsi", displayRequest = "display-request"
+        case displayPlane = "display-plane", displayTables = "display-tables", displayReturned = "display-returned"
+        case displayNew = "display-new", displaySame = "display-same"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -79,7 +82,8 @@ enum VPhoneASCEntry {
                                   .swapTables, .swapLTM, .swapFirst, .swapWrites, .swapReturn, .swapPending,
                                   .swapStatus, .swapCrop, .secondBegin, .secondLayer, .secondSame, .secondNew, .secondTimer,
                                   .displayIRQ, .displayZero, .displayBit3, .displayBit10, .displayBit11, .displayBit20,
-                                  .displayBit30, .displayBit31]
+                                  .displayBit30, .displayBit31, .displayDSI, .displayRequest, .displayPlane, .displayTables,
+                                  .displayReturned, .displayNew, .displaySame]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -112,6 +116,17 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var displayStep: VPhoneDCPDisplayIRQ.Step? {
+            switch self {
+            case .displayDSI: .dsi
+            case .displayRequest: .request
+            case .displayPlane: .plane
+            case .displayTables: .tables
+            case .displayReturned: .returned
+            case .displaySame, .displayNew: .reply
+            default: nil
+            }
+        }
         var displayInput: VPhoneDCPDisplayIRQ.Input? {
             switch self {
             case .displayIRQ: .unanswered
@@ -122,7 +137,7 @@ enum VPhoneASCEntry {
             case .displayBit20: .bit20
             case .displayBit30: .bit30
             case .displayBit31: .bit31
-            default: nil
+            default: displayStep == nil ? nil : .bit10
             }
         }
         var secondSwap: Bool {
@@ -503,7 +518,7 @@ enum VPhoneASCEntry {
                       previous.layer.surface.address == first.base, previous.layer.mappedBytes == first.size else {
                     throw VPhoneT8110Error("Missing first DCP boot layer mapping")
                 }
-                if mode == .secondSame { return previous.layer }
+                if mode == .secondSame || mode == .displaySame { return previous.layer }
                 address = first.base + UInt64(first.size)
             } else if !framebuffers.isEmpty { throw VPhoneT8110Error("Unexpected DCP layer reuse") }
             let layer = try VPhoneDCPBootLayer(address: address, width: timing.width, height: timing.height,

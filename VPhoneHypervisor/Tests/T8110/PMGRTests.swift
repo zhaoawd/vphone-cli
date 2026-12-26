@@ -116,6 +116,7 @@ private func testDisplayPerformance(_ board: VPhoneD16Board) throws {
     try check(perf.access(ipa: control + 4, width: 4, write: 0) == nil)
     try check(perf.access(ipa: control, width: 4, write: 2) == nil)
     try check(!perf.beginSwap(.notify))
+    try check(!perf.beginSecondSwap())
     try check(perf.pending?.offset == 0 && perf.pending?.width == 4 && perf.pending?.store == 2)
     try check(perf.access(ipa: port, width: 8, write: 1 << 61) == nil)
     try check(perf.pending?.offset == 0x568 && perf.pending?.width == 8 && perf.pending?.store == 1 << 61)
@@ -164,6 +165,15 @@ private func testDisplayPerformance(_ board: VPhoneD16Board) throws {
             try check(finish.access(ipa: port, width: 8, write: 1 << 61) == expected)
             try check(finish.returnNotification == expected && finish.swapNotification == second && finish.notification == 1 << 61)
             try check(finish.access(ipa: port, width: 8, write: 1 << 61) == nil)
+            try check(finish.beginSecondSwap() == (step == .notify))
+            guard step == .notify else { continue }
+            try check(!finish.beginSecondSwap() && finish.previous?.swapNotification == second)
+            try check(finish.previous?.returnNotification == 1 << 61 && finish.swapNotification == nil && finish.returnNotification == nil)
+            try check(!finish.beginReturn(.notify) && finish.access(ipa: port, width: 8, write: second) == nil)
+            try check(finish.access(ipa: control, width: 4, write: 3) == 3 && !finish.beginReturn(.notify))
+            try check(finish.access(ipa: port, width: 8, write: second) == second && finish.beginReturn(.notify))
+            try check(finish.access(ipa: control, width: 4, write: 1) == 1)
+            try check(finish.access(ipa: port, width: 8, write: 1 << 61) == 1 << 61 && !finish.beginSecondSwap())
         }
     }
     var passive = try VPhoneDCPPerformance(board, notify: false)

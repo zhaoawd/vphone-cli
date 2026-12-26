@@ -188,6 +188,10 @@ struct VPhoneDCPPMGR: Encodable {
 /// notification in disp0 window 6. Only record the notification.
 struct VPhoneDCPPerformance: Encodable {
     enum Swap: String, Encodable { case select, notify }
+    struct Completed: Encodable {
+        let swapNotification, returnNotification: UInt64
+    }
+    private(set) var previous: Completed?
     let control, port: UInt64
     let notify: Bool
     private(set) var log = [VPhoneASCIOP.Access]()
@@ -225,6 +229,17 @@ struct VPhoneDCPPerformance: Encodable {
     mutating func beginReturn(_ input: Swap) -> Bool {
         guard returnStep == nil, selection == 3, swapNotification == (1 << 61 | 2) else { return false }
         returnStep = input
+        return true
+    }
+
+    mutating func beginSecondSwap() -> Bool {
+        guard previous == nil, swap == .notify, returnStep == .notify, selection == 1,
+              let requested = swapNotification, let returned = returnNotification,
+              requested == (1 << 61 | 2), returned == 1 << 61 else { return false }
+        previous = Completed(swapNotification: requested, returnNotification: returned)
+        swapNotification = nil
+        returnStep = nil
+        returnNotification = nil
         return true
     }
 

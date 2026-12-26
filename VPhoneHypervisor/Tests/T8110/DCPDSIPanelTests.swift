@@ -51,5 +51,16 @@ func testDCPDSIPanel(_ board: VPhoneD16Board) throws {
         try check(!panel.write(0x6c, 0x14B815) && !panel.write(0x6c, 0x14B814, modeCommand: true))
         try check(panel.write(0x6c, 0x14B815, modeCommand: true) == (mode == .zeros))
         try check(!panel.write(0x6c, 0x14B815, modeCommand: true))
+        guard mode == .zeros else { continue }
+        try check(!panel.write(0x6C, 0x205315) && !panel.write(0x6C, 0x205315, display: .afterReturn))
+        try check(!panel.write(0x6C, 0x205215, display: .afterIRQ))
+        try check(panel.write(0x6C, 0x205315, display: .afterIRQ) && panel.swapCommand == .issued)
+        try check(!panel.write(0x6C, 0x205315, display: .afterIRQ) && panel.read(0x74) == 0x15)
+        try check(!panel.write(0x6C, 0x329, display: .afterReturn))
+        try check(!panel.write(0x70, 0x1F951, display: .afterIRQ) && !panel.write(0x70, 0x1F950, display: .afterReturn))
+        try check(panel.write(0x70, 0x1F951, display: .afterReturn) && panel.swapCommand == .payload)
+        try check(!panel.write(0x70, 0x1F951, display: .afterReturn) && !panel.write(0x6C, 0x329))
+        try check(panel.write(0x6C, 0x329, display: .afterReturn) && panel.swapCommand == .sent)
+        try check(!panel.write(0x6C, 0x329, display: .afterReturn))
     }
 }

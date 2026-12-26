@@ -210,6 +210,7 @@ enum VPhoneFirmwareEntry {
         let panelInput = peerMode?.panelInput
         var delivery = peerMode?.timerDelivery.map { VPhoneDCPTimerDelivery($0, panel: panelInput != nil) }
         let displayInput = peerMode?.displayInput
+        let displayStep = peerMode?.displayStep
         var displayUnmasked = false
         var counterReads = 0
         var counterLimit = false
@@ -249,8 +250,14 @@ enum VPhoneFirmwareEntry {
                 try fifo?.offerDisplayMemory(service)
                 try fifo?.offerAFKMemory(service, rings: rings.map(UnsafeRawBufferPointer.init))
                 if peerMode == .afkDiscover || peerMode?.afkOpening == .iBoot, let rings {
-                    let match = peerMode?.matchesLayer == true && display?.performance?.returnNotification != nil
-                    try fifo?.receiveAFK(rings, matchLayer: match)
+                    let second = display?.performance?.previous != nil
+                    let returned = display?.performance?.returnNotification != nil
+                    // A reprogrammed second swap has a zero pair. Do not
+                    // consume it until both its PTD and DSI writes finish.
+                    if !second || (returned && display?.dsi?.panel?.swapCommand == .sent) {
+                        let match = peerMode?.matchesLayer == true && returned && !second
+                        try fifo?.receiveAFK(rings, matchLayer: match)
+                    }
                 }
                 if let command, let channel {
                     try fifo?.sendDisplayCommand(command, service, channel)
@@ -346,7 +353,7 @@ enum VPhoneFirmwareEntry {
                let afk = fifo?.afk, afk.phase == .endReply, afk.sequence == 8, afk.endResult == 0,
                display?.pipe?.displayIRQ == nil {
                 guard displayUnmasked, io?.canReceive(on: .display) == true, display?.performance?.returnNotification != nil,
-                      display?.pipe?.beginDisplayIRQ(displayInput) == true else {
+                      display?.pipe?.beginDisplayIRQ(displayInput, step: displayStep) == true else {
                     throw VPhoneT8110Error("Missing DCP display IRQ setup after SWAP_END")
                 }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for display IRQ")
@@ -371,6 +378,11 @@ enum VPhoneFirmwareEntry {
                 if operation == .swapEnd, afk.previousSwap == nil, let input = peerMode?.swapPerformance,
                    display?.performance?.beginSwap(input) != true {
                     throw VPhoneT8110Error("SWAP_END without prior PTD notification")
+                }
+                if operation == .swapEnd, afk.previousSwap != nil, displayStep?.programsPlane == true {
+                    guard display?.dsi?.panel?.swapCommand == .issued, display?.performance?.beginSecondSwap() == true else {
+                        throw VPhoneT8110Error("Second SWAP_END without display command and first PTD return")
+                    }
                 }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for boot display command")
                 continue
@@ -486,6 +498,10 @@ enum VPhoneFirmwareEntry {
                 }
                 let write = access.store ? UInt32(truncatingIfNeeded: raw) : nil
                 let modeCommand = display?.pipe?.modeCommandEnabled == true
+                let afterReturn = displayStep == .reply && display?.performance?.previous != nil &&
+                    display?.performance?.returnNotification != nil
+                let panelStep: VPhoneDCPDSIPanel.Display? = afterReturn ? .afterReturn :
+                    (display?.pipe?.displayIRQ?.commandReady == true ? .afterIRQ : nil)
                 let result: UInt64?
                 if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {
                     result = UInt64(status)
@@ -506,6 +522,10 @@ enum VPhoneFirmwareEntry {
                        display?.pipe?.plane == nil, display?.pipe?.beginPlane(tables: peerMode?.tableMode) != true {
                         throw VPhoneT8110Error("PTD notification without completed mode programming")
                     }
+                    if display?.performance?.previous != nil, display?.performance?.swapNotification != nil,
+                       display?.pipe?.secondPlane == nil, display?.pipe?.beginSecondPlane(tables: displayStep?.tablesMode) != true {
+                        throw VPhoneT8110Error("Second PTD notification without first plane and display IRQ")
+                    }
                     result = value
                 } else if access.width == 8 {
                     result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
@@ -516,11 +536,11 @@ enum VPhoneFirmwareEntry {
                 } else if access.width == 4, let value = display?.ads?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
                 } else if access.width == 4, let value = display?.dsi?.access(ipa: fault.physical_address, write: write,
-                                                                             modeCommand: modeCommand) {
+                                                                             modeCommand: modeCommand, display: panelStep) {
                     result = UInt64(value)
                 } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write) {
                     if let step = peerMode?.returnStep, display?.performance?.returnStep == nil,
-                       display?.pipe?.swapTables?.complete == true,
+                       display?.pipe?.activeTablesComplete == true,
                        display?.performance?.beginReturn(step) != true {
                         throw VPhoneT8110Error("Completed swap tables without the swap PTD notification")
                     }

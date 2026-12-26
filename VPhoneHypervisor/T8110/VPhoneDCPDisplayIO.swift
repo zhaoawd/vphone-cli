@@ -295,10 +295,15 @@ struct VPhoneDCPPipe: Encodable {
     private(set) var plane: VPhoneDCPPlane?
     private(set) var swapTables: VPhoneDCPSwapTables?
     private(set) var displayIRQ: VPhoneDCPDisplayIRQ?
+    private(set) var secondPlane: VPhoneDCPPlane?
+    private(set) var secondTables: VPhoneDCPSwapTables?
+    var activeTablesComplete: Bool {
+        secondPlane == nil ? swapTables?.complete == true : secondTables?.complete == true
+    }
 
-    mutating func beginDisplayIRQ(_ input: VPhoneDCPDisplayIRQ.Input) -> Bool {
+    mutating func beginDisplayIRQ(_ input: VPhoneDCPDisplayIRQ.Input, step: VPhoneDCPDisplayIRQ.Step? = nil) -> Bool {
         guard displayIRQ == nil, swapTables?.complete == true else { return false }
-        displayIRQ = VPhoneDCPDisplayIRQ(input, mask: program?.displayMask)
+        displayIRQ = VPhoneDCPDisplayIRQ(input, mask: program?.displayMask, step: step)
         return displayIRQ != nil
     }
 
@@ -307,15 +312,24 @@ struct VPhoneDCPPipe: Encodable {
     }
 
     mutating func beginPlane(tables: VPhoneDCPSwapTables.Mode? = nil) -> Bool {
-        guard modeCommandEnabled, plane == nil else { return false }
+        guard modeCommandEnabled, plane == nil, tables != .second, tables != .secondWrites else { return false }
         plane = VPhoneDCPPlane()
         swapTables = tables.map { VPhoneDCPSwapTables(mode: $0) }
+        return true
+    }
+
+    mutating func beginSecondPlane(tables: VPhoneDCPSwapTables.Mode?) -> Bool {
+        guard secondPlane == nil, plane?.complete == true, swapTables?.complete == true,
+              displayIRQ?.commandReady == true, tables == nil || tables == .second || tables == .secondWrites else { return false }
+        secondPlane = VPhoneDCPPlane(second: true)
+        secondTables = tables.map { VPhoneDCPSwapTables(mode: $0) }
         return true
     }
     var accessCount: Int {
         let setup = log.count + (tunables?.reads ?? 0) + (tunables?.writes ?? 0)
         let swap = (swapTables?.writes ?? 0) + (swapTables?.zeroInputs ?? 0) + (displayIRQ?.log.count ?? 0)
-        return setup + (program?.writes ?? 0) + swap
+        let second = (secondTables?.writes ?? 0) + (secondTables?.zeroInputs ?? 0)
+        return setup + (program?.writes ?? 0) + swap + second
     }
     private(set) var log = [Access]()
     private(set) var pending: Pending?
@@ -396,20 +410,23 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= bank.base, ipa - bank.base <= bank.size - 4 else { return nil }
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
-        if plane?.complete == true {
+        let second = secondPlane != nil
+        if (secondPlane ?? plane)?.complete == true {
             if !postIndex, let value = displayIRQ?.access(bank.index, offset, write) {
                 pending = nil
                 return value
             }
-            guard let result = swapTables?.access(bank.index, offset, write, postIndex: postIndex) else { return nil }
+            let result = second ? secondTables?.access(bank.index, offset, write, postIndex: postIndex) :
+                swapTables?.access(bank.index, offset, write, postIndex: postIndex)
+            guard let result else { return nil }
             pending = nil
             return result
         }
         guard !postIndex else { return nil }
-        if var plane {
+        if var plane = secondPlane ?? plane {
             guard bank.index == 0, let write, plane.store(offset, value: write),
                   let value = record(.init(window: 0, offset: offset, write: true, value: write)) else { return nil }
-            self.plane = plane
+            if second { secondPlane = plane } else { self.plane = plane }
             return value
         }
         if modeSet != nil, (bank.index == 1 && (offset == 0x48024 || offset == 0x4892C)) ||

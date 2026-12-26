@@ -1,4 +1,4 @@
-/// First window 0 stores following the second PTD notification.
+/// Window 0 stores following each swap PTD notification.
 /// Decode the two addresses from DCP writes independently of the
 /// AFK descriptor. No display reads or completions are implied.
 struct VPhoneDCPPlane: Encodable {
@@ -14,10 +14,15 @@ struct VPhoneDCPPlane: Encodable {
     private(set) var firstAddress, secondAddress: UInt64?
     private(set) var stride, width, height: UInt32?
     private var low: UInt32?
-    var complete: Bool { writes == Self.offsets.count }
+    private let second: Bool
+    // The second submission starts at +0x50030. Count actual stores only.
+    private var index: Int { writes + (second ? 1 : 0) }
+    var complete: Bool { index == Self.offsets.count }
+
+    init(second: Bool = false) { self.second = second }
 
     mutating func store(_ offset: UInt64, value: UInt32) -> Bool {
-        guard !complete, offset == Self.offsets[writes] else { return false }
+        guard !complete, offset == Self.offsets[index] else { return false }
         switch offset {
         case 0x50238: guard value == 4 else { return false }
         case 0x50030, 0x51008: guard value == 0x1000 else { return false }
