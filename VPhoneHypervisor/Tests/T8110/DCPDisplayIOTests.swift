@@ -134,5 +134,54 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
         try check(blank.access(ipa: other + 0x126c0, write: 0xC0064) == nil)
         try check(blank.access(ipa: other + 0x48050, write: 1) == nil && blank.pending?.store == 1)
         try check(blank.access(ipa: field, write: nil) == 0 && blank.pending == nil)
+        try check(blank.access(ipa: other + 0x40000, write: 0) == nil)
+        try rejects { _ = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, observeTunables: true) }
+        var capture = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, .blank),
+                                       observeTunables: true)
+        try check(capture.access(ipa: other + 0x40000, write: 0) == 0)
+        try check(capture.access(ipa: other + 0x40000, write: nil) == nil)
+        try check(capture.access(ipa: base + 0x40000, write: 0) == nil)
+        try check(capture.access(ipa: other + 0x3fffc, write: 0) == nil)
+        try check(capture.access(ipa: other + 0x80000, write: 0) == nil)
+        try check(capture.access(ipa: other + 0x80004, write: 2) == 2)
+        try check(capture.access(ipa: other + 0x80006, write: 1) == nil)
+        try check(capture.access(ipa: other + 0x80018, write: 1) == nil)
+        try check(capture.access(ipa: other + 0x40004, write: 0) == nil)
+        for offset in stride(from: UInt64(0xa0200), through: 0xa41fc, by: 4) {
+            try check(capture.access(ipa: other + offset, write: UInt32(offset)) == UInt32(offset))
+        }
+        try check(capture.log.isEmpty && capture.pending == nil)
+        try check(capture.access(ipa: other + 0xa4200, write: 0) == nil)
+        try check(capture.access(ipa: other + 0x46044, write: nil) == nil)
+        try check(capture.pending?.reason == .unsupported && capture.tunables?.writes == 4098)
+        try check(capture.tunables?.window == 1 && capture.tunables?.runs.count == 3)
+        let run = capture.tunables?.runs.last
+        try check(run?.start == 0xa0200 && run?.firstValue == 0xa0200)
+        try check(run?.end == 0xa41fc && run?.lastValue == 0xa41fc)
+        try check(capture.access(ipa: other + 0x187f14, write: 2) == 2)
+        try check(capture.access(ipa: other + 0x187f18, write: 0) == nil)
+        try check(capture.access(ipa: other + 0x48050, write: 0) == nil)
+        try check(capture.access(ipa: other + 0x1d4048, write: 16) == nil)
+        try check(capture.access(ipa: other + 0x40010, write: 1) == 1)
+        try check(capture.access(ipa: field, write: nil) == 0)
+        try check(capture.access(ipa: other + 0x40014, write: 2) == 2)
+        try check(capture.tunables?.runs.count == 6 && capture.tunables?.runs.last?.logIndex == 1)
+        for _ in 6 ..< 128 { try check(capture.access(ipa: other + 0x40000, write: 0) == 0) }
+        let writes = capture.tunables?.writes
+        try check(capture.access(ipa: other + 0x40000, write: 1) == nil)
+        try check(capture.pending?.reason == .tunablesFull && capture.tunables?.writes == writes)
+        try check(capture.access(ipa: other + 0x40004, write: 1) == nil && capture.pending?.reason == .unsupported)
+        for _ in 1 ..< 512 { try check(capture.access(ipa: field, write: nil) == 0) }
+        try check(capture.access(ipa: field, write: nil) == nil && capture.pending?.reason == .logFull)
+        var tables = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, .blank),
+                                      observeTunables: true)
+        for _ in 0 ..< 4 {
+            for offset in stride(from: UInt64(0xa0200), through: 0xa41fc, by: 4) {
+                try check(tables.access(ipa: other + offset, write: 0) == 0)
+            }
+        }
+        try check(tables.access(ipa: other + 0xa0200, write: 1) == nil)
+        try check(tables.pending?.reason == .tunablesFull && tables.tunables?.writes == 16384)
+        try check(tables.tunables?.runs.count == 4 && tables.tunables?.runs.last?.lastValue == 0)
     }
 }

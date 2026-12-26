@@ -609,6 +609,7 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
     [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation pipe.log) == 48 ]]
     [[ $(dcp_observation pipe.pending.window) == 1 && $(dcp_observation pipe.pending.store) == 0 ]]
+    [[ $(dcp_observation pipe.pending.reason) == unsupported ]]
     for idx offset value in 27 0x48050 0 31 0x126c0 0x40c0064 45 0x48050 0 46 0x4880c 0 47 0x1d4048 8; do
         (( $(dcp_observation pipe.log.$idx.window) == (idx >= 45) ))
         (( $(dcp_observation pipe.log.$idx.offset) == offset && $(dcp_observation pipe.log.$idx.value) == value ))
@@ -617,4 +618,22 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation syslog.records.41.message) == "IOMFB: Writing tunables with target 1" ]]
     [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
     print "dcp-pipe-blank reached the first tunable write after accessing both display windows"
+    result=$("$lab" dcp-pipe-tunables "$inputs")
+    [[ $(dcp_observation stop) == memoryRead && $(dcp_observation accessIPA) == 0x230846044 ]]
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation pipe.log) == 48 ]]
+    [[ $(dcp_observation pipe.pending.window) == 1 && $(dcp_observation pipe.pending.reason) == unsupported ]]
+    (( $(dcp_observation pipe.pending.offset) == 0x46044 && $(dcp_observation pipe.pending.width) == 4 ))
+    [[ $(dcp_observation pipe.tunables.window) == 1 && $(dcp_observation pipe.tunables.writes) == 13727 ]]
+    [[ $(dcp_observation pipe.tunables.runs) == 93 ]]
+    for idx lower upper first last in 0 0x40000 0x40000 0 0 6 0x4603c 0x46044 0x4380924 0x1100210 \
+                                      59 0xa0200 0xa41fc 0xfa079500 0 92 0x187f04 0x187f14 10 2; do
+        run=pipe.tunables.runs.$idx
+        (( $(dcp_observation $run.logIndex) == 48 && $(dcp_observation $run.start) == lower ))
+        (( $(dcp_observation $run.end) == upper && $(dcp_observation $run.firstValue) == first ))
+        (( $(dcp_observation $run.lastValue) == last ))
+    done
+    [[ $(dcp_observation syslog.records.41.message) == "IOMFB: Writing tunables with target 1" ]]
+    [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+    print "dcp-pipe-tunables recorded 13727 writes in 93 runs before the window 1 +0x46044 read"
 fi

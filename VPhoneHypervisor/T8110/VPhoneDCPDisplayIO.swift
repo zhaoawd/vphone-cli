@@ -62,6 +62,60 @@ struct VPhoneDCPDisplayBank: Encodable {
     }
 }
 
+/// Consecutive 32-bit stores from the target 1 tunable sequence. Keep the
+/// position relative to the ordinary pipe log, including intervening reads.
+struct VPhoneDCPTunables: Encodable {
+    struct Run: Encodable {
+        let logIndex: Int
+        let start: UInt64
+        let firstValue: UInt32
+        var end: UInt64
+        var lastValue: UInt32
+    }
+    let window = 1
+    private(set) var writes = 0
+    private(set) var runs = [Run]()
+
+    // Aligned offsets observed on D16AP with target 1. Preserve the holes
+    // between adjacent tables. These stores have no modeled side effects.
+    static func contains(_ offset: UInt64) -> Bool {
+        switch offset {
+        case 0x40000, 0x40010 ... 0x40020, 0x400D0, 0x45010, 0x45878 ... 0x45880, 0x45888 ... 0x45898,
+             0x4603C ... 0x46044, 0x46078, 0x46088, 0x460E0 ... 0x460E4, 0x46124, 0x4615C, 0x461C4 ... 0x461CC,
+             0x461D4 ... 0x461F0, 0x46258 ... 0x46260, 0x46270 ... 0x46274, 0x46284 ... 0x462A0,
+             0x462AC ... 0x462F8, 0x46318 ... 0x4631C, 0x46338 ... 0x4636C, 0x46378 ... 0x46380,
+             0x46390 ... 0x463B0, 0x4802C ... 0x48038, 0x48044, 0x48200 ... 0x4827C, 0x48300 ... 0x4837C,
+             0x48400 ... 0x4847C, 0x48500 ... 0x4857C, 0x48600 ... 0x4867C, 0x48700 ... 0x4877C, 0x48800,
+             0x48808 ... 0x4880C, 0x48880 ... 0x488AC, 0x488C4, 0x488D0 ... 0x488DC, 0x48918 ... 0x4891C,
+             0x48928, 0x48950, 0x489A4 ... 0x489B8, 0x489D0 ... 0x489D4, 0x489F4 ... 0x489F8,
+             0x50024 ... 0x5002C, 0x58024 ... 0x5802C, 0x80004 ... 0x80014, 0x82000 ... 0x82484, 0x825B0,
+             0x83000 ... 0x83484, 0x835B0, 0x88008, 0x88018 ... 0x88294, 0x882A8, 0x8A000 ... 0x8A62C, 0x9000C,
+             0x90618, 0x90634, 0x90640, 0x90E24, 0x90F2C, 0xA0004 ... 0xA0038, 0xA0200 ... 0xA41FC, 0xAC008,
+             0xAC014 ... 0xAC01C, 0xAC108 ... 0xAC13C, 0xACD18, 0xACD34, 0xACD3C ... 0xACD40, 0xACD5C, 0xACD78,
+             0xACF54 ... 0xACF58, 0xF4004 ... 0xF4038, 0xF4200 ... 0xF81FC, 0xFC014, 0x100008 ... 0x10000C,
+             0x10004C, 0x110004 ... 0x11000C, 0x111000 ... 0x114608, 0x120000, 0x180020, 0x18002C ... 0x180030,
+             0x180054, 0x184010, 0x184020, 0x18403C, 0x184200 ... 0x184210, 0x184300 ... 0x184310,
+             0x184400 ... 0x184780, 0x184C00 ... 0x184C1C, 0x184D00 ... 0x184F00, 0x185804 ... 0x18580C,
+             0x185814 ... 0x18581C, 0x185A00 ... 0x185C14, 0x186000 ... 0x186010, 0x187F04 ... 0x187F14:
+            true
+        default: false
+        }
+    }
+
+    mutating func record(_ offset: UInt64, value: UInt32, logIndex: Int) -> Bool {
+        guard writes < 16384 else { return false }
+        if let last = runs.last, last.logIndex == logIndex, last.end + 4 == offset {
+            runs[runs.count - 1].end = offset
+            runs[runs.count - 1].lastValue = value
+        } else {
+            guard runs.count < 128 else { return false }
+            runs.append(.init(logIndex: logIndex, start: offset, firstValue: value, end: offset, lastValue: value))
+        }
+        writes += 1
+        return true
+    }
+}
+
 /// Display pipeline experiments under disp0. Each bank has its own
 /// register selection, with a common chronological access log.
 struct VPhoneDCPPipe: Encodable {
@@ -72,10 +126,12 @@ struct VPhoneDCPPipe: Encodable {
         let value: UInt32
     }
     struct Pending: Encodable {
+        enum Reason: String, Encodable { case unsupported, logFull, tunablesFull }
         let window: Int
         let offset: UInt64
         let width = 4
         let store: UInt32?
+        var reason = Reason.unsupported
     }
     enum Revision: UInt32, Encodable { case a0 = 0xE0000, e4 = 0xE4000 }
     enum Readback: String, Encodable { case dimensions, idle, blank }
@@ -86,10 +142,13 @@ struct VPhoneDCPPipe: Encodable {
     private var idle: Bool { readback == .idle || readback == .blank }
     let window: VPhoneD16Device.Window
     let secondary: VPhoneD16Device.Window?
+    private(set) var tunables: VPhoneDCPTunables?
     private(set) var log = [Access]()
     private(set) var pending: Pending?
 
-    init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly) throws {
+    init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly,
+         observeTunables: Bool = false) throws {
+        if observeTunables { tunables = .init() }
         switch state {
         case .revisionOnly:
             dimensions = nil
@@ -115,6 +174,7 @@ struct VPhoneDCPPipe: Encodable {
         else { throw VPhoneT8110Error("Missing display pipe window") }
         self.window = window
         self.revision = revision
+        guard !observeTunables || readback == .blank else { throw VPhoneT8110Error("Missing pipe state for tunables") }
         if readback == .blank {
             guard let second = device.windows.dropFirst().first, second.index == 1,
                   second.base >= window.base + window.size, second.base.isMultiple(of: 0x4000),
@@ -133,7 +193,6 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= bank.base, ipa - bank.base <= bank.size - 4 else { return nil }
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
-        guard log.count < 512 else { return nil }
         if let write {
             guard idle else { return nil }
             // Capture the DCP configuration without synthesizing events.
@@ -146,11 +205,16 @@ struct VPhoneDCPPipe: Encodable {
                 guard write == 0x4140_901C else { return nil }
             case (1, 0x1D4048):
                 guard write == 8 else { return nil }
+            case (1, _) where tunables != nil && VPhoneDCPTunables.contains(offset):
+                guard tunables?.record(offset, value: write, logIndex: log.count) == true else {
+                    pending?.reason = .tunablesFull
+                    return nil
+                }
+                pending = nil
+                return write
             default: return nil
             }
-            log.append(.init(window: bank.index, offset: offset, write: true, value: write))
-            pending = nil
-            return write
+            return record(.init(window: bank.index, offset: offset, write: true, value: write))
         }
         if bank.index == 1 && offset != 0x48050 && offset != 0x4880C { return nil }
         let value: UInt32
@@ -174,9 +238,17 @@ struct VPhoneDCPPipe: Encodable {
             value = 0
         default: return nil
         }
-        log.append(.init(window: bank.index, offset: offset, write: false, value: value))
+        return record(.init(window: bank.index, offset: offset, write: false, value: value))
+    }
+
+    private mutating func record(_ access: Access) -> UInt32? {
+        guard log.count < 512 else {
+            pending?.reason = .logFull
+            return nil
+        }
+        log.append(access)
         pending = nil
-        return value
+        return access.value
     }
 }
 
