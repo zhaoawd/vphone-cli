@@ -146,11 +146,37 @@ private func testBootBufferPair(_ board: VPhoneD16Board, _ trace: VPhoneFrameTra
     try rejects { _ = try VPhoneDCPBootFrame.bind(memory, buffers: [(2, b)]) }
     // A rejected second list must not replace the last valid DART table.
     try check(try frames[0].readSubmitted() == other && frames[1].readSubmitted() == pixels)
+    // Decode independent firmware-style stores with a reversed buffer order.
+    // A correct first address cannot compensate for an incorrect second pair.
+    func program(_ primary: UInt64, _ secondary: UInt64, second: Bool) throws -> VPhoneDCPPlane {
+        var plane = VPhoneDCPPlane(second: second)
+        if !second { try check(plane.store(0x50238, value: 4)) }
+        for (offset, value): (UInt64, UInt32) in [
+            (0x50030, 4096), (0x51008, 4096), (0x50034, 0x3210), (0x50010, 0), (0x5000C, 0), (0x50008, 0),
+            (0x50060, UInt32(truncatingIfNeeded: primary)), (0x50054, UInt32(primary >> 32)),
+            (0x51018, UInt32(truncatingIfNeeded: secondary)), (0x5100C, UInt32(secondary >> 32)),
+            (0x500B4, 4352), (0x500C0, 0), (0x500CC, 0x0438_0924), (0x500F4, 0), (0x50124, 0x0438_0924),
+            (0x500F0, 0x101), (0x50014, 8), (0x50018, 8), (0x5001C, 8), (0x50020, 8), (0x500D8, 0), (0x500DC, 0x0438_0924),
+            (0x50154, 0), (0x5015C, 1 << 20), (0x50164, 1 << 20), (0x50174, 0), (0x5017C, 1 << 20), (0x5016C, 1 << 20),
+            (0x50158, 0), (0x50160, 1 << 20), (0x50168, 1 << 20), (0x50178, 0), (0x50180, 1 << 20), (0x50170, 1 << 20),
+        ] { try check(plane.store(offset, value: value)) }
+        try check(plane.complete && !plane.store(0x50170, value: 1 << 20))
+        return plane
+    }
+    let from = frames[0].layer.surface.address, to = frames[1].layer.surface.address
+    let front = try program(from, from, second: false), next = try program(to, to, second: true)
+    try check(front.writes == 35 && next.writes == 34)
+    try check(try frames[0].read(front) == other && frames[1].read(next) == pixels)
+    try rejects { _ = try frames[1].read(front) }
+    try rejects { _ = try frames[0].read(next) }
+    try rejects { _ = try frames[1].read(program(to, from, second: true)) }
     let dcp = try memory.bus.client(mapper: "mapper-dcp", bank: 0, ram: memory.ram)
     try rejects { _ = try dcp.mapping(at: back.displayAddress, count: 4, write: true) }
     try rejects { _ = try dcp.mapping(at: back.displayAddress - 4, count: 4) }
     try memory.ram.store(Data([1]), at: b[0].lowerBound)
     try rejects { try frames[0].validate() }
+    try rejects { _ = try frames[0].read(front) }
+    try check(try frames[1].read(next) == pixels)
     try frames[1].validate()
     let pte = 3 * 0x4000 + Int(back.target.address >> 14) * 8
     let leaf = 5 * 0x4000 + Int(back.displayAddress >> 14 & 2047) * 8

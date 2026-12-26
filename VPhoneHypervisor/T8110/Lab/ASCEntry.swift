@@ -376,7 +376,8 @@ enum VPhoneASCEntry {
                     traceEntry: UInt64? = nil, directory: URL? = nil,
                     bootFrames: [VPhoneDCPBootFrame] = []) throws -> VPhoneFirmwareEntry.Observation {
         guard bootFrames.isEmpty || (mode == .swapStatus && bootFrames.count == 1) ||
-              (mode == .secondNew && bootFrames.count == 2 && bootFrames[0].ram === bootFrames[1].ram) else {
+              ((mode == .secondNew || mode == .displayNew) && bootFrames.count == 2 &&
+               bootFrames[0].ram === bootFrames[1].ram) else {
             throw VPhoneT8110Error("Unexpected DCP boot frames")
         }
         let base = mode.linkedBase ? image.base : VPhoneASCPreload.isolatedBase

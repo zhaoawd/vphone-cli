@@ -10,6 +10,8 @@ extension T8110Lab {
         let afk: VPhoneDCPAFK
         let progress: VPhoneDCPAFK.Progress
         let plane: VPhoneDCPPlane
+        let previousPlane: VPhoneDCPPlane?
+        let displayIRQ: VPhoneDCPDisplayIRQ?
         let checkedBytes: Int
         let submittedBuffers: [Int]
         let programmedBuffer: Int
@@ -24,31 +26,38 @@ extension T8110Lab {
 
     // The diagnostic guest has released its VM by this point. Reuse the
     // same RAM in a separate DCP VM and validate it once more after WFI.
-    static func verifyBootDisplay(_ directory: URL, _ memory: VPhoneFrameMemory, _ images: [BootImage]) throws -> BootDisplay {
+    static func verifyBootDisplay(_ directory: URL, _ memory: VPhoneFrameMemory, _ images: [BootImage],
+                                  displayIRQ: Bool = false) throws -> BootDisplay {
         guard memory.completion != nil, memory.graphicsCompletion?.count == 2,
-              images.count == memory.buffers.count else {
+              images.count == memory.buffers.count, !displayIRQ || images.count == 2 else {
             throw VPhoneT8110Error("Expected completed compute, TA and 3D work")
         }
         let frames = try VPhoneDCPBootFrame.bind(memory, buffers: images.map { ($0.buffer, $0.pages) })
         let pair = frames.count == 2
-        let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: pair ? .secondNew : .swapStatus,
+        let mode: VPhoneASCEntry.Mode = displayIRQ ? .displayNew : (pair ? .secondNew : .swapStatus)
+        let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode,
                                                  board: memory.bus.board, directory: directory, bootFrames: frames)
         guard observation.stop == "wait", observation.changedTextPages == 0, observation.logPaddingChanged == false,
               observation.toAP?.isEmpty == true, observation.pendingForIOP == 0,
               let afk = observation.afk, afk.phase == .endReply, afk.endResult == 0, afk.layerResult == 0,
               afk.layer == frames.last?.layer, afk.previousSwap?.layer == (pair ? frames[0].layer : nil),
               let progress = observation.afkProgress, progress.tx.reader == progress.tx.writer,
-              progress.rx.reader == progress.rx.writer, let plane = observation.pipe?.plane,
-              let selected = frames.firstIndex(where: { $0.layer.surface.address == plane.firstAddress }) else {
+              progress.rx.reader == progress.rx.writer, let pipe = observation.pipe, let first = pipe.plane,
+              (pipe.secondPlane != nil) == displayIRQ, (pipe.displayIRQ != nil) == displayIRQ,
+              !displayIRQ || (pipe.secondTables?.complete == true && pipe.displayIRQ?.input == .bit10 &&
+                              observation.dsi?.panel?.swapCommand == .sent && observation.performance?.returnNotification != nil) else {
             throw VPhoneT8110Error("Incomplete DCP frame submission at \(observation.pc) (\(observation.stop))")
         }
-        // Validate both mappings. Only the selected one is backed by an
-        // observed display-plane address, even after a successful reply.
+        // Compare each observed pair against its own frame in submission
+        // order. The no-IRQ control only has the first pair of addresses.
+        let planes = [first, pipe.secondPlane].compactMap { $0 }
         for i in frames.indices {
-            let data = try i == selected ? frames[i].read(plane) : frames[i].readSubmitted()
+            let data = try i < planes.count ? frames[i].read(planes[i]) : frames[i].readSubmitted()
             guard data == images[i].pixels else { throw VPhoneT8110Error("DCP boot layer differs from rendered bytes") }
         }
-        return BootDisplay(afk: afk, progress: progress, plane: plane, checkedBytes: images[selected].pixels.count,
+        let selected = planes.count - 1
+        return BootDisplay(afk: afk, progress: progress, plane: planes[selected], previousPlane: displayIRQ ? first : nil,
+                           displayIRQ: pipe.displayIRQ, checkedBytes: images[selected].pixels.count,
                            submittedBuffers: images.map(\.buffer), programmedBuffer: images[selected].buffer,
                            submittedBytes: images.map { $0.pixels.count })
     }

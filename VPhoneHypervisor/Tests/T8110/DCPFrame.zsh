@@ -102,13 +102,22 @@ done
 
 # Only the last frame from each buffer enters the separate firmware VM.
 function boot_sequence_field() { plutil -extract "$1" raw -o - "$report"; }
-for mode frames buffers positions in dcp-frames 6 1 inline dcp-frames-metal 260 1 inline \
-        dcp-frames 3 2 inline dcp-frames 6 2 inline dcp-frames-metal 259 2 inline dcp-frames-metal 260 2 inline \
-        dcp-frames 3 2 generated dcp-frames-metal 260 2 generated; do
+for mode switches in frames "--double-buffer --display-irq" dcp-frames "--display-irq" \
+        dcp-frames "--double-buffer --display-irq --display-irq"; do
+    if "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" 3 ${=switches} >/dev/null 2>&1; then
+        print -u2 "Unexpected acceptance of $mode $switches"
+        exit 1
+    fi
+done
+for mode frames buffers positions delivery in dcp-frames 6 1 inline none dcp-frames-metal 260 1 inline none \
+        dcp-frames 3 2 inline none dcp-frames 6 2 inline none dcp-frames-metal 259 2 inline none dcp-frames-metal 260 2 inline none \
+        dcp-frames 3 2 generated none dcp-frames-metal 260 2 generated none \
+        dcp-frames 3 2 inline irq dcp-frames 6 2 generated irq dcp-frames-metal 259 2 generated irq dcp-frames-metal 260 2 inline irq; do
     report="$out/$mode.json"
     options_for_loop=()
     if (( buffers == 2 )); then options_for_loop=(--double-buffer); fi
     if [[ $positions == generated ]]; then options_for_loop+=(--computed-vertices); fi
+    if [[ $delivery == irq ]]; then options_for_loop+=(--display-irq); fi
     "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
         "$shaders/draw_fill.gpulib" "${options_for_loop[@]}" > "$report"
     (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
@@ -132,8 +141,21 @@ for mode frames buffers positions in dcp-frames 6 1 inline dcp-frames-metal 260 
     (( $(boot_sequence_field bufferVisits) == buffers && $(boot_sequence_field bootDisplay.submittedBytes) == buffers ))
     first=$((frames % buffers))
     address=$((0x900010000 + first * 0x1000000))
-    (( $(boot_sequence_field bootDisplay.programmedBuffer) == first && $(boot_sequence_field bootDisplay.plane.writes) == 35 ))
-    (( $(boot_sequence_field bootDisplay.plane.firstAddress) == address && $(boot_sequence_field bootDisplay.plane.secondAddress) == address ))
+    active=$first
+    if [[ $delivery == irq ]]; then
+        active=$((1 - first))
+        (( $(boot_sequence_field bootDisplay.previousPlane.firstAddress) == address ))
+        (( $(boot_sequence_field bootDisplay.previousPlane.secondAddress) == address ))
+        (( $(boot_sequence_field bootDisplay.previousPlane.writes) == 35 && $(boot_sequence_field bootDisplay.plane.writes) == 34 ))
+        (( $(boot_sequence_field bootDisplay.afk.endFields.word4) == 0 && $(boot_sequence_field bootDisplay.afk.endFields.word36) == 0 ))
+        [[ $(boot_sequence_field bootDisplay.displayIRQ.input) == bit10 && $(boot_sequence_field bootDisplay.displayIRQ.pending) == false ]]
+    else
+        (( $(boot_sequence_field bootDisplay.plane.writes) == 35 ))
+        if (( buffers == 2 )); then (( $(boot_sequence_field bootDisplay.afk.endFields.word4) == 1 )); fi
+    fi
+    active_address=$((0x900010000 + active * 0x1000000))
+    (( $(boot_sequence_field bootDisplay.programmedBuffer) == active ))
+    (( $(boot_sequence_field bootDisplay.plane.firstAddress) == active_address && $(boot_sequence_field bootDisplay.plane.secondAddress) == active_address ))
     for ((i = 0; i < buffers; i++)); do
         (( $(boot_sequence_field bufferVisits.$i) == (frames + buffers - i - 1) / buffers ))
         (( $(boot_sequence_field bootDisplay.submittedBuffers.$i) == (first + i) % buffers ))
@@ -150,5 +172,5 @@ for mode frames buffers positions in dcp-frames 6 1 inline dcp-frames-metal 260 
         (( $(boot_sequence_field pipelineHits) == 2 * (frames - 1) ))
         (( $(boot_sequence_field comparisons) == 7 && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
-    print "$mode completed $frames modeled swaps with $positions positions and checked $buffers DCP submissions with plane on buffer $first"
+    print "$mode completed $frames modeled swaps with $positions positions and checked $buffers DCP submissions with delivery=$delivery and plane on buffer $active"
 done

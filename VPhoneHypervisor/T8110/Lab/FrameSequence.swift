@@ -36,7 +36,7 @@ extension T8110Lab {
 
     /// Include DMA and display verification in the interval between swaps.
     /// Exclude the first draw and frames with extra scalar comparisons.
-    static func runLoop(_ loop: VPhoneG14Loop, metal: Bool, boot: URL?) throws -> SequenceReport {
+    static func runLoop(_ loop: VPhoneG14Loop, metal: Bool, boot: URL?, displayIRQ: Bool) throws -> SequenceReport {
         guard (boot == nil) == (loop.timing == nil) else { throw VPhoneT8110Error("Missing boot timing or firmware") }
         let memory = loop.memory
         let layout = memory.trace.target
@@ -150,7 +150,7 @@ extension T8110Lab {
                     throw VPhoneT8110Error("Changed final display frame")
                 }
             }
-            displayReport = try verifyBootDisplay(boot, memory, finalFrames)
+            displayReport = try verifyBootDisplay(boot, memory, finalFrames, displayIRQ: displayIRQ)
             guard displayReport?.afk.timing == loop.timing else {
                 throw VPhoneT8110Error("DCP timing changed between setup and final submission")
             }
