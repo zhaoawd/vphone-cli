@@ -17,6 +17,10 @@ func testDCPBootLayer(_ board: VPhoneD16Board, _ memory: VPhoneDCPServiceMemory)
         try check(moved.payload.u64(12) == start + gap && moved.payload.u32(24) == pitch)
     }
     try rejects {
+        _ = try VPhoneDCPBootLayer(address: start, width: 1024, height: 2340,
+                                   dcp: dcp, display: display, placement: .crop)
+    }
+    try rejects {
         _ = try VPhoneDCPBootLayer(address: UInt64.max - 16383, width: 1, height: 1,
                                    dcp: dcp, display: display, placement: .high)
     }
@@ -488,15 +492,19 @@ private func testAFKSwapBegin(_ ready: VPhoneASCFIFOTrace, _ initial: Data) thro
     try check(!reply.canPost(.swapBegin) && !reply.canPost(.setMode))
     try check(peer.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
     try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
-    try testAFKSwapLayer(peer, bytes)
+    try testAFKSwapLayer(peer, bytes, placement: .standard)
+    try testAFKSwapLayer(peer, bytes, placement: .crop)
 }
 
-private func testAFKSwapLayer(_ ready: VPhoneASCFIFOTrace, _ initial: Data) throws {
+private func testAFKSwapLayer(_ ready: VPhoneASCFIFOTrace, _ initial: Data,
+                              placement: VPhoneDCPBootLayer.Placement) throws {
     let address: UInt64 = 0x8_0200_0000
+    let rectWidth: UInt32 = placement == .crop ? 1024 : 1080
     func layer(width: UInt32, height: UInt32) throws -> VPhoneDCPBootLayer {
         let dcp = VPhoneDARTMapper(controller: "dart-dcp", stream: 5, streamCount: 16, base: address, size: 16 << 20)
         let display = VPhoneDARTMapper(controller: "dart-disp0", stream: 0, streamCount: 16, base: address, size: 16 << 20)
-        return try VPhoneDCPBootLayer(address: address, width: width, height: height, dcp: dcp, display: display)
+        return try VPhoneDCPBootLayer(address: address, width: width, height: height, dcp: dcp, display: display,
+                                      placement: placement)
     }
     let tx = 192 + 768, rx = 16384, entry = rx + 192 + 832
     var peer = ready, bytes = initial, expected = initial
@@ -510,7 +518,7 @@ private func testAFKSwapLayer(_ ready: VPhoneASCFIFOTrace, _ initial: Data) thro
     for (index, value): (Int, UInt32) in [
         (0, 0x2050_4F49), (4, 276), (8, 19), (16, 0x702), (32, 236), (36, 0x00C0_1004),
         (48, 1), (60, 16), (64, 232), (100, 4352), (120, 1), (220, 1), (224, 1080), (228, 2340),
-        (232, 1), (236, 2), (240, 1), (256, 1080), (260, 2340), (272, 1080), (276, 2340),
+        (232, 1), (236, 2), (240, 1), (256, rectWidth), (260, 2340), (272, rectWidth), (276, 2340),
     ] { expected.putLE(value, at: tx + index) }
     expected.putLE(address, at: tx + 88)
     try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(.swapLayer, in: $0, layer: frame)) }
@@ -541,6 +549,33 @@ private func testAFKSwapLayer(_ ready: VPhoneASCFIFOTrace, _ initial: Data) thro
     try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.swapEnd, in: $0, layer: frame)) }
     try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(.swapEnd, in: $0)) }
     try check(bytes == expected && peer.afk?.phase == .endingSwap && peer.afk?.endResult == nil)
+    try testAFKSwapEnd(peer, bytes, surface: 1080, source: rectWidth)
+}
+
+private func testAFKSwapEnd(_ queued: VPhoneASCFIFOTrace, _ initial: Data, surface: UInt32, source: UInt32) throws {
+    let rx = 16384, entry = rx + 192 + 896
+    var peer = queued, bytes = initial
+    try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+    bytes.putLE(UInt32(1216), at: 64)
+    bytes.putLE(UInt32(960), at: rx + 128)
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 44), (8, 19), (16, 0x802), (20, surface), (32, 4), (36, 0x00C0_2004),
+        (40, 789), (48, 1), (52, source),
+    ] { bytes.putLE(value, at: entry + index) }
+    let recv: UInt64 = 0x0085_0380_03C0_0380
+    var control = peer
+    let before = bytes
+    try check(control.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
+    try bytes.withUnsafeMutableBytes { try control.receiveAFK($0) }
+    try check(bytes == before && control.afk?.phase == .endingSwap && control.afk?.readCursor == 896)
+    try check(try control.pendingMessages().count == 1 && control.afk?.endResult == nil)
+    for status: UInt32 in [0xE000_02BC, 0] {
+        bytes.putLE(status, at: entry + 56)
+        let reply = try testAFKReply(queued, peer, bytes, recv, next: 960, extraFields: [20, 24, 28], matchLayer: true)
+        try check(reply.phase == .endReply && reply.endResult == status && reply.swapID == 37)
+        try check(reply.endFields?.word4 == surface && reply.endFields?.word36 == source)
+        try check(!reply.canPost(.swapEnd))
+    }
 }
 
 private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ request: Data) throws {
@@ -561,13 +596,13 @@ private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFO
 }
 
 private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ initial: Data,
-                          _ recv: UInt64, next: Int, extraFields: [Int]) throws -> VPhoneDCPAFK {
+                          _ recv: UInt64, next: Int, extraFields: [Int], matchLayer: Bool = false) throws -> VPhoneDCPAFK {
     guard let cursor = sent.afk?.readCursor else { throw TestFailure("No AFK receive cursor") }
     let rx = 16384, entry = rx + 192 + cursor
     var bytes = initial
     func receive(_ peer: inout VPhoneASCFIFOTrace, _ data: inout Data, _ word: UInt64, _ endpoint: UInt64 = 35) throws {
         try check(peer.transfer(.init(offset: 0x4820, first: word, second: endpoint)) != nil)
-        try data.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+        try data.withUnsafeMutableBytes { try peer.receiveAFK($0, matchLayer: matchLayer) }
     }
     func pending(_ peer: VPhoneASCFIFOTrace) throws {
         try check(try peer.pendingMessages().count == 1 && peer.afk?.phase == sent.afk?.phase)
@@ -575,6 +610,7 @@ private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTra
         try check(peer.afk?.query == sent.afk?.query && peer.afk?.timing == sent.afk?.timing && peer.afk?.color == sent.afk?.color)
         try check(peer.afk?.modeResult == sent.afk?.modeResult && peer.afk?.swapID == sent.afk?.swapID)
         try check(peer.afk?.layer == sent.afk?.layer && peer.afk?.layerResult == sent.afk?.layerResult)
+        try check(peer.afk?.endResult == sent.afk?.endResult && peer.afk?.endFields == sent.afk?.endFields)
     }
     for (word, ep): (UInt64, UInt64) in [(recv, 32), (recv ^ 1, 35), (recv ^ (1 << 16), 35), (recv ^ (1 << 32), 35)] {
         var bad = sent

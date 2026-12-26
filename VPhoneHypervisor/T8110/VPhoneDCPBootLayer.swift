@@ -4,23 +4,26 @@ import Foundation
 /// Use an identity address after the service pages within both apertures.
 struct VPhoneDCPBootLayer: Encodable, Equatable {
     enum Placement {
-        case standard, low, high, pitch
+        case standard, low, high, pitch, crop
 
         var gap: UInt64 {
             switch self {
             case .low: 0x40000
             case .high: 1 << 32
-            case .standard, .pitch: 0
+            case .standard, .pitch, .crop: 0
             }
         }
     }
 
     let surface: VPhoneFrameSurface
     let mappedBytes: Int
+    let rectangleWidth: UInt32
 
     init(address: UInt64, width: UInt32, height: UInt32,
          dcp: VPhoneDARTMapper?, display: VPhoneDARTMapper?, placement: Placement = .standard) throws {
         let page = VPhoneDeviceRAM.pageSize
+        if placement == .crop && width <= 1024 { throw VPhoneT8110Error("No room for cropped boot display layer") }
+        rectangleWidth = placement == .crop ? 1024 : width
         let row = ((Int(width) * 4 + 63) & ~63) + (placement == .pitch ? 64 : 0)
         let (start, overflow) = address.addingReportingOverflow(placement.gap)
         let frame = VPhoneFrameSurface(address: start, width: Int(width), height: Int(height),
@@ -53,8 +56,10 @@ struct VPhoneDCPBootLayer: Encodable, Equatable {
         data.putLE(UInt32(1), at: attributes + 12) // BGRA
         data.putLE(UInt32(2), at: attributes + 16) // colorspace
         data.putLE(UInt32(1), at: attributes + 20) // SDR
-        for offset in [attributes + 4, 180, 196] {
-            data.putLE(UInt32(surface.width), at: offset)
+        data.putLE(UInt32(surface.width), at: attributes + 4)
+        data.putLE(UInt32(surface.height), at: attributes + 8)
+        for offset in [180, 196] {
+            data.putLE(rectangleWidth, at: offset)
             data.putLE(UInt32(surface.height), at: offset + 4)
         }
         return data

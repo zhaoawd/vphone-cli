@@ -1201,4 +1201,24 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             print "$probe left the endpoint 35 message and RX 896..960 pending"
         fi
     done
+    for probe rect in dcp-swap-status 1080 dcp-swap-crop 1024; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation stop) == wait && $(dcp_observation afk.phase) == endReply ]]
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.powerResult) == 0 && $(dcp_observation afk.modeResult) == 0 ]]
+        [[ $(dcp_observation afk.layerResult) == 0 && $(dcp_observation afk.endResult) == 0 ]]
+        [[ $(dcp_observation afk.sequence) == 8 && $(dcp_observation afk.swapID) == 1 ]]
+        [[ $(dcp_observation afk.layer.surface.width) == 1080 && $(dcp_observation afk.layer.rectangleWidth) == $rect ]]
+        [[ $(dcp_observation afk.endFields.word4) == 1080 && $(dcp_observation afk.endFields.word36) == $rect ]]
+        [[ $(dcp_observation pipe.plane.width) == $rect && $(dcp_observation pipe.plane.height) == 2340 ]]
+        [[ $(dcp_observation pipe.swapTables.writes) == 46037 && $(dcp_observation pipe.swapTables.zeroInputs) == 2 ]]
+        (( $(dcp_observation performance.returnNotification) == 1 << 61 ))
+        [[ $(dcp_observation afkProgress.tx.reader) == 1216 && $(dcp_observation afkProgress.tx.writer) == 1216 ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 960 && $(dcp_observation afkProgress.rx.writer) == 960 ]]
+        [[ $(dcp_observation afk.readCursor) == 960 && $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        last=$(( $(dcp_observation receivedByAP) - 1 ))
+        [[ $(dcp_observation receivedByAP.$last.endpoint) == 35 ]]
+        (( $(dcp_observation receivedByAP.$last.data) == 0x0085038003c00380 ))
+        print "$probe received SWAP_END status 0 for a $rect x 2340 rectangle"
+    done
 fi

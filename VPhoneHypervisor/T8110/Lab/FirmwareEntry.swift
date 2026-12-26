@@ -247,7 +247,8 @@ enum VPhoneFirmwareEntry {
                 try fifo?.offerDisplayMemory(service)
                 try fifo?.offerAFKMemory(service, rings: rings.map(UnsafeRawBufferPointer.init))
                 if peerMode == .afkDiscover || peerMode?.afkOpening == .iBoot, let rings {
-                    try fifo?.receiveAFK(rings)
+                    let match = peerMode?.matchesLayer == true && display?.performance?.returnNotification != nil
+                    try fifo?.receiveAFK(rings, matchLayer: match)
                 }
                 if let command, let channel {
                     try fifo?.sendDisplayCommand(command, service, channel)

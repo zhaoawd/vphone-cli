@@ -46,6 +46,7 @@ enum VPhoneASCEntry {
         case swapTables = "swap-tables", swapLTM = "swap-ltm"
         case swapFirst = "swap-first", swapWrites = "swap-writes"
         case swapReturn = "swap-return", swapPending = "swap-pending"
+        case swapStatus = "swap-status", swapCrop = "swap-crop"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -69,7 +70,8 @@ enum VPhoneASCEntry {
                                   .panelTiming, .panelModes, .panelModeLimit, .panelSetMode,
                                   .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin, .swapLayer, .swapEnd,
                                   .swapSelect, .swapNotify, .plane, .planeLow, .planeHigh, .planePitch,
-                                  .swapTables, .swapLTM, .swapFirst, .swapWrites, .swapReturn, .swapPending]
+                                  .swapTables, .swapLTM, .swapFirst, .swapWrites, .swapReturn, .swapPending,
+                                  .swapStatus, .swapCrop]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -102,11 +104,12 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var matchesLayer: Bool { self == .swapStatus || self == .swapCrop }
         var returnStep: VPhoneDCPPerformance.Swap? {
             switch self {
             case .swapReturn: .select
             case .swapPending: .notify
-            default: nil
+            default: matchesLayer ? .notify : nil
             }
         }
         var tableMode: VPhoneDCPSwapTables.Mode? {
@@ -124,6 +127,7 @@ enum VPhoneASCEntry {
             case .planeLow: .low
             case .planeHigh: .high
             case .planePitch: .pitch
+            case .swapCrop: .crop
             default: tableMode == nil ? nil : .standard
             }
         }

@@ -45,6 +45,10 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var swapID: UInt32?
     private(set) var layer: VPhoneDCPBootLayer?
     private(set) var layerResult, endResult: UInt32?
+    struct EndFields: Encodable, Equatable {
+        let word4, word36: UInt32
+    }
+    private(set) var endFields: EndFields?
 
     struct Progress: Encodable {
         let tx, rx: Ring.Cursors
@@ -93,7 +97,8 @@ struct VPhoneDCPAFK: Encodable {
         }
     }
 
-    mutating func receive(_ message: VPhoneASCMailbox.Message, _ rings: UnsafeMutableRawBufferPointer) -> Bool {
+    mutating func receive(_ message: VPhoneASCMailbox.Message, _ rings: UnsafeMutableRawBufferPointer,
+                          matchLayer: Bool = false) -> Bool {
         guard message.endpoint == Self.endpoint, let rx else { return false }
         if phase == .starting, message.data == 0x0086_0000_0000_0000 {
             phase = .started
@@ -115,8 +120,15 @@ struct VPhoneDCPAFK: Encodable {
                 // The status-only reply has no command echo. Correlate it
                 // with the sole request and the consumed TX entry.
                 let data = packet.body
-                guard packet.type == 0, data.count == 44, data.u64(0) == UInt64(sequence) << 8 | 2, data.u64(8) == 0,
-                      data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u64(32) == 1 else { return false }
+                guard packet.type == 0, data.count == 44, data.u32(0) == UInt32(sequence) << 8 | 2, data.u64(8) == 0,
+                      data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u32(32) == 1 else { return false }
+                let fields = EndFields(word4: data.u32(4), word36: data.u32(36))
+                if phase == .endingSwap && matchLayer {
+                    // Observed on D16AP for the full and cropped layer.
+                    // Preserve both words without assigning them ABI semantics.
+                    guard let layer, fields.word4 == layer.surface.width,
+                          fields.word36 == layer.rectangleWidth else { return false }
+                } else if fields.word4 != 0 || fields.word36 != 0 { return false }
                 switch phase {
                 case .requestingPower:
                     powerResult = data.u32(40)
@@ -128,6 +140,7 @@ struct VPhoneDCPAFK: Encodable {
                     layerResult = data.u32(40)
                     phase = .layerReply
                 case .endingSwap:
+                    endFields = fields
                     endResult = data.u32(40)
                     phase = .endReply
                 default: return false
