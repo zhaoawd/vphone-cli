@@ -87,6 +87,7 @@ enum VPhoneFirmwareEntry {
         let helloReadBeforeWait: Bool?
         let wait: Wait?
         let dataAbort: VPhoneDCPVectorObserver.Report?
+        let observedSVCs: Int?
         let crash: VPhoneRTKitCrash?
         let diagnostics: [VPhoneDCPVectorObserver.Diagnostic]?
         let toAP: [VPhoneASCMailbox.Message]?
@@ -338,6 +339,9 @@ enum VPhoneFirmwareEntry {
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                let sequence = fifo?.afk?.sequence, let operation = peerMode?.afkCommand(sequence),
                io?.canReceive(on: .nonempty) == true, try fifo?.sendAFK(operation, in: rings) == true {
+                if operation == .setMode, let input = peerMode?.modeSet, display?.pipe?.beginModeSet(input) != true {
+                    throw VPhoneT8110Error("SET_MODE without initialized pipe")
+                }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for boot display command")
                 continue
             }
@@ -435,6 +439,7 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_get_reg(cpu, operand, &raw), "ASC register write operand")
                 }
                 let write = access.store ? UInt32(truncatingIfNeeded: raw) : nil
+                let modeCommand = display?.pipe?.modeCommandEnabled == true
                 let result: UInt64?
                 if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {
                     result = UInt64(status)
@@ -460,7 +465,8 @@ enum VPhoneFirmwareEntry {
                     result = UInt64(value)
                 } else if access.width == 4, let value = display?.ads?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
-                } else if access.width == 4, let value = display?.dsi?.access(ipa: fault.physical_address, write: write) {
+                } else if access.width == 4, let value = display?.dsi?.access(ipa: fault.physical_address, write: write,
+                                                                             modeCommand: modeCommand) {
                     result = UInt64(value)
                 } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
@@ -697,7 +703,8 @@ enum VPhoneFirmwareEntry {
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
                                firstSend: firstSend, replyAtWaitPC: replyAtWaitPC, displayWakePC: displayWakePC,
                                helloReadBeforeWait: helloReadBeforeWait, wait: wait,
-                               dataAbort: vectorObserver?.report, crash: crash, diagnostics: diagnostics,
+                               dataAbort: vectorObserver?.report, observedSVCs: vectorObserver?.calls,
+                               crash: crash, diagnostics: diagnostics,
                                toAP: fifo?.pendingMessages(),
                                receivedByAP: fifo?.receivedByAP, sentByAP: fifo?.sentByAP,
                                receivedByIOP: fifo?.receivedByIOP, readingByIOP: fifo?.readingByIOP,

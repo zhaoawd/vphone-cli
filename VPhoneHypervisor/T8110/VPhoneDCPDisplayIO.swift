@@ -288,6 +288,10 @@ struct VPhoneDCPPipe: Encodable {
     private(set) var pioControl: UInt32 = 0
     private(set) var tunables: VPhoneDCPTunables?
     private(set) var program: VPhoneDCPPipeProgram?
+    enum ModeSet: String, Encodable { case writes, firstZero, bothZero, panel }
+    private(set) var modeSet: ModeSet?
+    private(set) var modeStep = 0
+    var modeCommandEnabled: Bool { modeSet == .panel && modeStep == 6 }
     var accessCount: Int { log.count + (tunables?.reads ?? 0) + (tunables?.writes ?? 0) + (program?.writes ?? 0) }
     private(set) var log = [Access]()
     private(set) var pending: Pending?
@@ -337,6 +341,29 @@ struct VPhoneDCPPipe: Encodable {
         } else { secondary = nil }
     }
 
+    mutating func beginModeSet(_ input: ModeSet) -> Bool {
+        guard modeSet == nil, program?.resetObserved == true, program?.read(0x48024) == 0x2000_0000 else { return false }
+        modeSet = input
+        return true
+    }
+
+    // SET_MODE writes window 1, then reads window 0. The zero inputs
+    // are independent of any earlier tunable in the other window.
+    private mutating func modeAccess(_ window: Int, _ offset: UInt64, _ write: UInt32?) -> UInt32? {
+        guard let modeSet else { return nil }
+        switch (modeStep, window, offset, write) {
+        case (0, 1, 0x48024, 0x2000_C000), (1, 1, 0x4892C, 0x51),
+             (2, 1, 0x4892C, 0x51), (3, 1, 0x48024, 0x2000_8000): break
+        case (4, 0, 0x489B8, nil) where modeSet != .writes: break
+        case (5, 0, 0x4803C, nil) where modeSet == .bothZero || modeSet == .panel: break
+        default: return nil
+        }
+        let access = Access(window: window, offset: offset, write: write != nil, value: write ?? 0)
+        guard let value = record(access) else { return nil }
+        modeStep += 1
+        return value
+    }
+
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
         pending = nil
         guard ipa.isMultiple(of: 4) else { return nil }
@@ -345,6 +372,10 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= bank.base, ipa - bank.base <= bank.size - 4 else { return nil }
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
+        if modeSet != nil, (bank.index == 1 && (offset == 0x48024 || offset == 0x4892C)) ||
+            (bank.index == 0 && (offset == 0x489B8 || offset == 0x4803C)) {
+            return modeAccess(bank.index, offset, write)
+        }
         if bank.index == 0, let pioDMA, (0x40000 ... 0x4010C).contains(offset) {
             return accessPIODMA(pioDMA, offset: offset, write: write)
         }

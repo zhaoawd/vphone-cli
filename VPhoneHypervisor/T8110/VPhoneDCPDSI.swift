@@ -77,9 +77,9 @@ struct VPhoneDCPDSI: Encodable {
         }
     }
 
-    private mutating func accepts(_ offset: UInt64, _ value: UInt32) -> Bool {
+    private mutating func accepts(_ offset: UInt64, _ value: UInt32, modeCommand: Bool) -> Bool {
         if panel != nil, [0x04, 0x34, 0x6C, 0x70, 0xC0].contains(offset) {
-            return panel?.write(offset, value) == true
+            return panel?.write(offset, value, modeCommand: modeCommand) == true
         }
         switch offset {
         case 0x04: return (mode == .stop || mode == .ports) && value == 1
@@ -97,7 +97,7 @@ struct VPhoneDCPDSI: Encodable {
         }
     }
 
-    mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
+    mutating func access(ipa: UInt64, write: UInt32?, modeCommand: Bool = false) -> UInt32? {
         pending = nil
         guard ipa >= base, ipa.isMultiple(of: 4) else { return nil }
         let offset = ipa - base
@@ -107,7 +107,7 @@ struct VPhoneDCPDSI: Encodable {
         guard log.count < 512 else { full = true; return nil }
         let value: UInt32
         if let write {
-            guard accepts(offset, write) else { return nil }
+            guard accepts(offset, write, modeCommand: modeCommand) else { return nil }
             value = write
         } else {
             guard let field = read(offset) else { return nil }

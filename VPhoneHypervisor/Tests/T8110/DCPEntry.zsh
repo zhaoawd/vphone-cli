@@ -1022,4 +1022,35 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             print "$probe consumed SET_MODE and stopped on a new value for pipe window 1 +0x48024"
         fi
     done
+    for probe step in dcp-mode-writes 4 dcp-mode-first 5 dcp-mode-dsi 6 dcp-mode-ready 6; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.powerResult) == 0 && $(dcp_observation afk.sequence) == 5 ]]
+        [[ $(dcp_observation afkProgress.tx.reader) == 640 && $(dcp_observation afkProgress.tx.writer) == 640 ]]
+        [[ $(dcp_observation pipe.modeStep) == $step ]]
+        (( $(dcp_observation pipe.log.204.value) == 0x2000c000 && $(dcp_observation pipe.log.207.value) == 0x20008000 ))
+        (( $(dcp_observation pipe.log.205.value) == 0x51 && $(dcp_observation pipe.log.206.value) == 0x51 ))
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        if [[ $probe == dcp-mode-ready ]]; then
+            [[ $(dcp_observation stop) == wait && $(dcp_observation afk.phase) == modeReply ]]
+            [[ $(dcp_observation afk.modeResult) == 0 && $(dcp_observation afk.readCursor) == 704 ]]
+            [[ $(dcp_observation afkProgress.rx.reader) == 704 && $(dcp_observation afkProgress.rx.writer) == 704 ]]
+            [[ $(dcp_observation receivedByAP.125.endpoint) == 35 && $(dcp_observation dsi.log) == 507 ]]
+            (( $(dcp_observation receivedByAP.125.data) == 0x0085028002c00280 ))
+            (( $(dcp_observation dsi.log.505.value) == 0x14b815 && $(dcp_observation dsi.log.506.value) == 0x15 ))
+            [[ $(dcp_observation dsi.log.505.write) == true && $(dcp_observation dsi.log.506.write) == false ]]
+            print "$probe received SET_MODE status 0 after $(dcp_observation observedSVCs) SVCs"
+        else
+            [[ $(dcp_observation afk.phase) == settingMode && $(dcp_observation dsi.log) == 505 ]]
+            [[ $(dcp_observation afkProgress.rx.reader) == 640 && $(dcp_observation afkProgress.rx.writer) == 640 ]]
+            if [[ $probe == dcp-mode-dsi ]]; then
+                [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation accessIPA) == 0x23100006c ]]
+                (( $(dcp_observation dsi.pending.store) == 0x14b815 ))
+            else
+                [[ $(dcp_observation stop) == memoryRead && $(dcp_observation pipe.pending.window) == 0 ]]
+                (( $(dcp_observation pipe.pending.offset) == (step == 4 ? 0x489b8 : 0x4803c) ))
+            fi
+            print "$probe reached $(dcp_observation accessIPA) with SET_MODE pending"
+        fi
+    done
 fi

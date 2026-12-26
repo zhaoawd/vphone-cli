@@ -11,7 +11,7 @@ struct VPhoneDCPPipeProgram: Encodable {
     private(set) var writes = 0
     private(set) var runs = [VPhoneDCPTunables.Run]()
     private(set) var resetRequested = false
-    private var resetObserved = false
+    private(set) var resetObserved = false
     private var saved = [UInt64: UInt32]()
     private var values = [UInt64: UInt32]()
 

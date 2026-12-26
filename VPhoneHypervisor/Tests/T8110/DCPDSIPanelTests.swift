@@ -45,7 +45,11 @@ func testDCPDSIPanel(_ board: VPhoneD16Board) throws {
         try check(panel.columns == 1080 && panel.rows == nil && !panel.write(0x6c, 0x2905))
         try check(panel.write(0x70, 0x0900002b) && panel.write(0x70, 0x23) && panel.write(0x6c, 0x529))
         try check(panel.rows == 2340 && !panel.write(0x34, 1))
+        try check(!panel.write(0x6c, 0x14B815, modeCommand: true))
         try check(panel.write(0x6c, 0x2905) && panel.displayOn && panel.write(0x34, 1))
         try check(!panel.write(0x6c, 0x2905) && !panel.write(0x34, 2))
+        try check(!panel.write(0x6c, 0x14B815) && !panel.write(0x6c, 0x14B814, modeCommand: true))
+        try check(panel.write(0x6c, 0x14B815, modeCommand: true) == (mode == .zeros))
+        try check(!panel.write(0x6c, 0x14B815, modeCommand: true))
     }
 }

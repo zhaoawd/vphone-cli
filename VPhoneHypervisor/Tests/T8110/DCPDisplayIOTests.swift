@@ -350,9 +350,11 @@ private func testDCPProgramming(_ board: VPhoneD16Board) throws {
     try check(pipe.access(ipa: other + 0x184030, write: nil) == nil)
     try check(pipe.access(ipa: other + 0x184030, write: 2) == nil)
     try check(pipe.access(ipa: other + 0x184030, write: 1) == 1)
+    try check(!pipe.beginModeSet(.panel))
     try check(pipe.access(ipa: other + 0x187f88, write: .max) == nil)
     try check(pipe.access(ipa: other + 0x184030, write: nil) == 0)
     try check(pipe.access(ipa: other + 0x187f88, write: .max) == .max)
+    try testDCPModeSet(pipe, base, other)
     let count = pipe.program!.writes
     var tables = pipe
     for index in count ..< 16384 {
@@ -366,6 +368,38 @@ private func testDCPProgramming(_ board: VPhoneD16Board) throws {
     let full = pipe.program!.writes
     try check(full > count && pipe.access(ipa: other + 0x70000, write: 2) == nil)
     try check(pipe.pending?.reason == .programFull && pipe.program?.writes == full)
+}
+
+private func testDCPModeSet(_ original: VPhoneDCPPipe, _ base: UInt64, _ other: UInt64) throws {
+    var pipe = original
+    try check(pipe.access(ipa: other + 0x48024, write: 0x2000_C000) == nil)
+    for mode: VPhoneDCPPipe.ModeSet in [.writes, .firstZero, .bothZero, .panel] {
+        pipe = original
+        try check(pipe.beginModeSet(mode) && !pipe.beginModeSet(mode))
+        let writes: [(UInt64, UInt32)] = [
+            (0x48024, 0x2000_C000), (0x4892C, 0x51), (0x4892C, 0x51), (0x48024, 0x2000_8000),
+        ]
+        for (i, pair) in writes.enumerated() {
+            let (offset, value) = pair
+            try check(pipe.access(ipa: base + 0x489B8, write: nil) == nil)
+            try check(pipe.access(ipa: base + offset, write: value) == nil)
+            try check(pipe.access(ipa: other + offset + 1, write: value) == nil)
+            try check(pipe.access(ipa: other + offset, write: value ^ 1) == nil && pipe.modeStep == i)
+            try check(pipe.access(ipa: other + offset, write: value) == value)
+        }
+        try check(pipe.modeStep == 4 && !pipe.modeCommandEnabled)
+        try check(pipe.access(ipa: other + 0x48024, write: 0x2000_8000) == nil)
+        try check(pipe.access(ipa: base + 0x4803C, write: nil) == nil)
+        try check(pipe.access(ipa: base + 0x489B8, write: 0) == nil)
+        try check(pipe.access(ipa: base + 0x489B8, write: nil) == (mode == .writes ? nil : 0))
+        try check(pipe.access(ipa: base + 0x489B8, write: nil) == nil)
+        let both = mode == .bothZero || mode == .panel
+        try check(pipe.access(ipa: base + 0x4803C, write: nil) == (both ? 0 : nil))
+        try check(pipe.access(ipa: base + 0x4803C, write: nil) == nil)
+        try check(pipe.modeCommandEnabled == (mode == .panel))
+        try check(pipe.log.count == original.log.count + pipe.modeStep)
+        try check(pipe.program?.writes == original.program?.writes)
+    }
 }
 
 private func testDCPPIODMA(_ board: VPhoneD16Board, _ revision: VPhoneDCPPipe.Revision,

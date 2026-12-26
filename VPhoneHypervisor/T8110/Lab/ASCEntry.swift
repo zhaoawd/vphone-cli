@@ -39,6 +39,7 @@ enum VPhoneASCEntry {
         case panelSecond = "panel-second", panelZeros = "panel-zeros"
         case panelHPD = "panel-hpd", panelTiming = "panel-timing", panelModes = "panel-modes"
         case panelModeLimit = "panel-mode-limit", panelSetMode = "panel-set-mode"
+        case modeWrites = "mode-writes", modeFirst = "mode-first", modeDSI = "mode-dsi", modeReady = "mode-ready"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -59,7 +60,8 @@ enum VPhoneASCEntry {
                                   .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts,
                                   .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One,
                                   .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD,
-                                  .panelTiming, .panelModes, .panelModeLimit, .panelSetMode]
+                                  .panelTiming, .panelModes, .panelModeLimit, .panelSetMode,
+                                  .modeWrites, .modeFirst, .modeDSI, .modeReady]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -92,6 +94,15 @@ enum VPhoneASCEntry {
         var heapIRQ: Bool {
             self == .heap165 || self == .heap166 || delay != nil || self == .adjacent || inboxLine == .nonempty
         }
+        var modeSet: VPhoneDCPPipe.ModeSet? {
+            switch self {
+            case .modeWrites: .writes
+            case .modeFirst: .firstZero
+            case .modeDSI: .bothZero
+            case .modeReady: .panel
+            default: nil
+            }
+        }
         var panelInput: VPhoneDCPDSIPanel.Mode? {
             switch self {
             case .panelData: .dataPort
@@ -99,7 +110,7 @@ enum VPhoneASCEntry {
             case .panelShort: .short
             case .panelSecond: .second
             case .panelZeros, .panelHPD, .panelTiming, .panelModes, .panelModeLimit, .panelSetMode: .zeros
-            default: nil
+            default: modeSet == nil ? nil : .zeros
             }
         }
         var nextGP13: VPhoneDCPSMC.Response? {
@@ -215,7 +226,7 @@ enum VPhoneASCEntry {
             case .panelTiming: 2
             case .panelModes: 3
             case .panelModeLimit, .panelSetMode: 4
-            default: 0
+            default: modeSet == nil ? 0 : commands.count
             }
             return sequence <= limit ? commands[Int(sequence) - 1] : nil
         }
@@ -271,7 +282,7 @@ enum VPhoneASCEntry {
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
             (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
-        let capacity: VPhoneASCIOP.LogCapacity = mode == .panelSetMode ? .displayCommands : .standard
+        let capacity: VPhoneASCIOP.LogCapacity = mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile, capacity: capacity) : nil
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?

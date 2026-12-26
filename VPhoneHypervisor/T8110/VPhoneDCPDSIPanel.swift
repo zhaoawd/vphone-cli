@@ -51,13 +51,15 @@ struct VPhoneDCPDSIPanel: Encodable {
         }
     }
 
-    mutating func write(_ offset: UInt64, _ value: UInt32) -> Bool {
+    mutating func write(_ offset: UInt64, _ value: UInt32, modeCommand: Bool = false) -> Bool {
         switch offset {
         case 0xC0:
             guard ready, !cleared, value == 0x1FFF else { return false }
             cleared = true
         case 0x6C:
-            guard acceptHeader(value) else { return false }
+            if value == 0x14B815 {
+                guard modeCommand, mode == .zeros, displayOn, header == 0x2905 else { return false }
+            } else if !acceptHeader(value) { return false }
             header = value
         case 0x70:
             guard (header == 0x205315 || header == 0x529), rows == nil else { return false }

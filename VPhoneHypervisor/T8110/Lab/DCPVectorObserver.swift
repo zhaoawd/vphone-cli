@@ -95,7 +95,7 @@ final class VPhoneDCPVectorObserver {
     private let cpu: hv_vcpu_t
     private let size: UInt64
     private var points = [Breakpoint]()
-    private var calls = 0
+    private(set) var calls = 0
     private(set) var observed: Entry?
     private let allocation: Bool
     private(set) var report: Report?
@@ -163,9 +163,10 @@ final class VPhoneDCPVectorObserver {
                                 priorCalls: calls, observed: observed)
                 return true
             }
-            guard syndrome >> 26 == 0x15, calls < 256 else {
+            guard syndrome >> 26 == 0x15 else {
                 throw VPhoneT8110Error("Unexpected DCP exception during vector observation")
             }
+            guard calls < 512 else { throw VPhoneT8110Error("DCP SVC observation limit reached") }
             calls += 1
         }
         // Let each SVC execute its first instruction before watching the
