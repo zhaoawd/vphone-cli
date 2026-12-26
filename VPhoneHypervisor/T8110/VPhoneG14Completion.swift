@@ -12,22 +12,23 @@ struct VPhoneG14Completion {
     let work: VPhoneG14Submission.Work
     private let channel: UInt16
     private let controller: VPhoneASC
-    private let peer: VPhoneRTKitDiagnostic
+    private let peer: VPhoneRTKitDiagnostic?
     private let epoch: UInt64
     private let writes: [(VPhoneDMA.Destination, Data)]
     var reservations: [VPhoneDMA.Mapping] { writes.map { $0.0.reservation } }
 
     init(_ notification: VPhoneG14Submission, context: UInt16,
-         firmware: VPhoneAGXCommandMemory, bus: VPhoneD16Bus) throws {
+         firmware: VPhoneAGXCommandMemory, bus: VPhoneD16Bus, guestSubmitted: Bool) throws {
         guard notification.initData < 1 << 44 else { throw VPhoneT8110Error("Invalid GFX InitData pointer") }
-        peer = try VPhoneRTKitDiagnostic(bus, .graphics)
-        _ = try peer.start()
+        peer = guestSubmitted ? nil : try VPhoneRTKitDiagnostic(bus, .graphics)
+        _ = try peer?.start()
         controller = try bus.coprocessor(.graphics)
         epoch = controller.epoch
-        try peer.send(0x81 << 48 | notification.initData, endpoint: 0x20)
-        try peer.send(0x83 << 48 | UInt64(notification.channel), endpoint: 0x21)
-        guard case let .initialize(initData) = controller.pop(),
-              case let .doorbell(channel) = controller.pop() else {
+        try peer?.send(0x81 << 48 | notification.initData, endpoint: 0x20)
+        try peer?.send(0x83 << 48 | UInt64(notification.channel), endpoint: 0x21)
+        guard controller.hasSubmission, case let .initialize(initData) = controller.pop(),
+              case let .doorbell(channel) = controller.pop(), initData == notification.initData,
+              channel == notification.channel else {
             throw VPhoneT8110Error("Missing AGX InitData or doorbell")
         }
         self.channel = channel
@@ -60,8 +61,8 @@ struct VPhoneG14Completion {
 
     func finish() throws -> Report {
         try controller.publishEvent(epoch: epoch) { try VPhoneDMA.commit(writes) }
-        let notification = try peer.receive()
-        guard notification.endpoint == 0x20, notification.data == 0x42 << 48 else {
+        let notification = VPhoneASCMailbox.Message(endpoint: 0x20, data: 0x42 << 48)
+        if let peer, try peer.receive() != notification {
             throw VPhoneT8110Error("Missing completion notification")
         }
         return Report(channel: channel, event: work.event, stamp: work.stampValue,

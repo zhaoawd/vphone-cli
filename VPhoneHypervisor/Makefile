@@ -71,7 +71,7 @@ T8110_LINK := -lcompression -framework Hypervisor -framework Metal -framework IO
 T8110_SWIFT := xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.2 \
                -module-cache-path "$(abspath $(OUT)/.build/T8110Modules)"
 
-.PHONY: test-t8110 test-t8110-metal test-t8110-shaders test-t8110-agx t8110-lab
+.PHONY: test-t8110 test-t8110-metal test-t8110-shaders test-t8110-agx test-t8110-submit t8110-lab
 test-t8110: test-dt $(OUT)/T8110Tests
 	@$(OUT)/T8110Tests $(if $(T8110_INPUTS),"$(T8110_INPUTS)")
 
@@ -86,6 +86,10 @@ test-t8110-shaders: $(OUT)/T8110Tests
 
 test-t8110-agx: test-t8110-shaders
 	@$(OUT)/T8110Tests --metal $(OUT)/.build/G14P/vphone_*.gpulib
+
+test-t8110-submit: t8110-lab test-t8110-shaders
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	zsh Tests/T8110/Submission.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" "$(OUT)/.build/G14P/vphone_scale.gpulib"
 
 $(OUT)/ConsoleGuest.o: T8110/Lab/ConsoleGuest.S
 	@mkdir -p $(OUT)

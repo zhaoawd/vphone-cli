@@ -43,13 +43,14 @@ extension T8110Lab {
 
     static func replay(_ board: VPhoneD16Board, trace: VPhoneFrameTrace, png: URL) throws -> ReplayReport {
         let memory = try VPhoneFrameMemory(trace, board: board)
-        let guest = try VPhoneD16Diagnostic.run(board, frame: memory)
         let renderer = try VPhoneAGXRenderer()
         let engine = VPhoneAGXComputeEngine(renderer: renderer)
-        let translated = try memory.runCompute { code, input, threads in
+        let compute: VPhoneAGXDispatch.Run = { code, input, threads in
             let result = try engine.execute(code, input: input, threads: threads)
             return (result.values, result.cacheHit)
         }
+        let guest = try VPhoneD16Diagnostic.run(board, frame: memory, compute: compute)
+        let translated = try guest.submittedCompute ?? memory.runCompute(compute)
         let work = try memory.prepare()
         let frame = try renderer.render(work.input)
         let layout = work.input.target

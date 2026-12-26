@@ -16,7 +16,8 @@ struct T8110Lab {
                 return
             }
             let counts = ["inspect": 3, "verify": 3, "smoke": 3, "rtkit": 3, "sample": 4, "shader-sample": 5,
-                          "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "reference": 5, "replay": 5]
+                          "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
+                          "reference": 5, "replay": 5]
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|smoke|rtkit <firmware directory>
@@ -24,7 +25,7 @@ struct T8110Lab {
                        vphone-t8110-lab archive <Metal binary archive>
                        vphone-t8110-lab sample <firmware directory> <trace.json>
                        vphone-t8110-lab shader-sample|cdm-sample|submission-sample <firmware directory> <G14P compute.gpulib> <trace.json>
-                       vphone-t8110-lab cdm|submission <firmware directory> <trace.json>
+                       vphone-t8110-lab cdm|submission|submit <firmware directory> <trace.json>
                        vphone-t8110-lab reference|replay <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -43,6 +44,13 @@ struct T8110Lab {
             case "submission":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(VPhoneFrameMemory(trace, board: board).inspectSubmission())
+            case "submit":
+                let trace: VPhoneFrameTrace = try readCapture(arguments[3])
+                guard trace.submission != nil else { throw VPhoneT8110Error("Expected a queued compute frame") }
+                let memory = try VPhoneFrameMemory(trace, board: board)
+                try report(VPhoneD16Diagnostic.run(board, frame: memory) { code, input, threads in
+                    (try VPhoneAGXComputeProgram(code: code).evaluate(input, threads: threads), false)
+                })
             case "sample", "shader-sample", "cdm-sample", "submission-sample":
                 var shader: Data?
                 if arguments[1] != "sample" {

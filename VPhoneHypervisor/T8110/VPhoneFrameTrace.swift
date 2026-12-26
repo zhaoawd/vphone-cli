@@ -89,7 +89,7 @@ final class VPhoneFrameMemory {
         return try stream.decode(VPhoneAGXCommandMemory(gpu).read)
     }
 
-    func runCompute(_ run: VPhoneAGXDispatch.Run) throws -> [VPhoneAGXDispatch.Report] {
+    func runCompute(guestSubmitted: Bool = false, _ run: VPhoneAGXDispatch.Run) throws -> [VPhoneAGXDispatch.Report] {
         computeReady = false
         completion = nil
         let commands = VPhoneAGXCommandMemory(gpu)
@@ -97,9 +97,11 @@ final class VPhoneFrameMemory {
         let pending: VPhoneG14Completion?
         let stream: VPhoneG14CDM?
         if let submission = trace.submission {
-            pending = try VPhoneG14Completion(submission, context: trace.context, firmware: firmware, bus: bus)
+            pending = try VPhoneG14Completion(submission, context: trace.context, firmware: firmware,
+                                             bus: bus, guestSubmitted: guestSubmitted)
             stream = pending?.work.commands
         } else {
+            guard !guestSubmitted else { throw VPhoneT8110Error("Guest submission requires a firmware queue") }
             pending = nil
             stream = trace.commandStream
         }

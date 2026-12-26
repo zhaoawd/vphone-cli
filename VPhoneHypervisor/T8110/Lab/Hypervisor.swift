@@ -19,6 +19,8 @@ struct VPhoneD16Diagnostic {
         var timerCount = 0
         var waitExits = 0
         var displayProgrammed = false
+        var submittedCompute: [VPhoneAGXDispatch.Report]?
+        var completion: VPhoneG14Completion.Report?
     }
 
     private let cpu: hv_vcpu_t
@@ -26,7 +28,8 @@ struct VPhoneD16Diagnostic {
     private let bus: VPhoneD16Bus
     private var result = Result()
 
-    static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil) throws -> Result {
+    static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil,
+                    compute: VPhoneAGXDispatch.Run? = nil) throws -> Result {
         let bus = try frame?.bus ?? VPhoneD16Bus(board: board)
         try bus.receive(0x49)
         let size = Int(VPHONE_PAGE_SZ)
@@ -48,6 +51,7 @@ struct VPhoneD16Diagnostic {
         defer { hv_vcpu_destroy(cpu) }
         guard let state else { throw VPhoneT8110Error("Missing vCPU exit data") }
         var diagnostic = Self(cpu: cpu, state: state, bus: bus)
+        try diagnostic.set(HV_REG_X14, 0)
         guard let frame else {
             try diagnostic.set(HV_REG_X10, 0)
             return try diagnostic.execute(ipa)
@@ -63,13 +67,38 @@ struct VPhoneD16Diagnostic {
             try diagnostic.set(HV_REG_X10, frame.bankBase)
             try diagnostic.set(HV_REG_X11, UInt64(frame.trace.displayTTBR))
             try diagnostic.set(HV_REG_X12, ttbrAddress)
-            var report = try diagnostic.execute(ipa)
-            guard try diagnostic.get(HV_REG_X13) == ttbr, report.mmio == 16 else {
+            let submits = frame.trace.submission != nil
+            if submits { try diagnostic.configureSubmission(frame) }
+            var report = try diagnostic.execute(ipa, frame: frame, compute: compute)
+            guard try diagnostic.get(HV_REG_X13) == ttbr, submits ? report.completion != nil : report.mmio == 16 else {
                 throw VPhoneT8110Error("Guest DART initialization failed")
             }
             report.displayProgrammed = true
             return report
         }
+    }
+
+    private func configureSubmission(_ frame: VPhoneFrameMemory) throws {
+        guard let source = frame.trace.submission, let graphics = bus.board.devices["gfx-asc"],
+              graphics.interrupts.count >= 4 else { throw VPhoneT8110Error("Missing GFX diagnostic inputs") }
+        let line = graphics.interrupts[2]
+        let job = try frame.inspectSubmission()
+        let fw = VPhoneDMA(frame.ram, .uat(contexts: frame.trace.contexts, context: 0))
+        func readback(_ address: UInt64, _ count: Int) throws -> UInt64 {
+            let pages = try fw.mapping(at: address, count: count)
+            guard pages.ranges.count == 1 else { throw VPhoneT8110Error("Split GPU readback") }
+            return pages.ranges[0].lowerBound
+        }
+        try set(HV_REG_X14, graphics.base)
+        try set(HV_REG_X21, bus.board.aic.base + VPhoneAIC2.maskClear + UInt64(line / 32) * 4)
+        try set(HV_REG_X22, 1 << (line % 32))
+        try set(HV_REG_X23, 0x10000 | UInt64(line))
+        try set(HV_REG_X24, (0x81 << 48) | source.initData)
+        try set(HV_REG_X25, (0x83 << 48) | UInt64(source.channel))
+        try set(HV_REG_X26, readback(job.stamp, 4))
+        try set(HV_REG_X27, UInt64(job.stampValue))
+        try set(HV_REG_X28, readback(job.eventMessage + 4 + UInt64(job.event / 8), 1))
+        try set(HV_REG_X29, 1 << (job.event % 8))
     }
 
     private func set(_ register: hv_reg_t, _ value: UInt64) throws {
@@ -102,7 +131,11 @@ struct VPhoneD16Diagnostic {
         result.mmio += 1
     }
 
-    private mutating func execute(_ ipa: UInt64) throws -> Result {
+    private mutating func execute(_ ipa: UInt64, frame: VPhoneFrameMemory? = nil,
+                                  compute: VPhoneAGXDispatch.Run? = nil) throws -> Result {
+        let submits = frame?.trace.submission != nil
+        let graphics = try bus.coprocessor(.graphics)
+        let expectedIRQ = submits ? UInt32(truncatingIfNeeded: try get(HV_REG_X23)) : 0x10000 | bus.uartIRQ
         let control = try system(HV_SYS_REG_SCTLR_EL1)
         try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SCTLR_EL1, control & ~1), "SCTLR_EL1")
         try requireHV(hv_vcpu_set_vtimer_offset(cpu, 0), "set timer offset")
@@ -118,7 +151,7 @@ struct VPhoneD16Diagnostic {
 
         let queue = DispatchQueue(label: "vphone.d16.diagnostic.timeout")
         let watchdog = DispatchSource.makeTimerSource(queue: queue)
-        let deadline = DispatchTime.now() + .seconds(3)
+        let deadline = DispatchTime.now() + .seconds(submits ? 15 : 3)
         watchdog.schedule(deadline: deadline, repeating: .milliseconds(20))
         watchdog.setEventHandler { [cpu] in
             var id = cpu
@@ -153,14 +186,21 @@ struct VPhoneD16Diagnostic {
                 mach_wait_until(min(until, deadline.rawValue))
             case 0x24:
                 try access(syndrome, ipa: fault.physical_address)
+                if graphics.hasSubmission {
+                    guard let frame, let compute, submits, result.submittedCompute == nil else {
+                        throw VPhoneT8110Error("Unexpected GPU doorbell")
+                    }
+                    result.submittedCompute = try frame.runCompute(guestSubmitted: true, compute)
+                    result.completion = frame.completion
+                }
             case 0x16:
                 result.console = String(decoding: bus.console, as: UTF8.self)
                 result.event = bus.lastEvent
                 result.irqCount = bus.events
                 result.timerCount = try Int(truncatingIfNeeded: get(HV_REG_X7))
-                guard syndrome & 0xFFFF == 0, result.console == "DITT",
-                      result.event == 0x10000 | bus.uartIRQ, result.irqCount == 1,
-                      try get(HV_REG_X6) == 1, result.timerCount == 2, try !bus.irq else {
+                guard syndrome & 0xFFFF == 0, result.console == (submits ? "DITTG" : "DITT"),
+                      result.event == expectedIRQ, result.irqCount == (submits ? 2 : 1),
+                      try get(HV_REG_X6) == result.irqCount, result.timerCount == 2, try !bus.irq else {
                     throw VPhoneT8110Error("Guest assertion at 0x\(String(pc, radix: 16)), \(result)")
                 }
                 return result

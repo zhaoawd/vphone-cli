@@ -7,6 +7,10 @@ final class VPhoneASC {
     private(set) var epoch: UInt64 = 0
     private var requests = [VPhoneRTKit.Request]()
     var irqLevels: [Bool] { mailbox.irqLevels }
+    var hasSubmission: Bool {
+        guard requests.count == 2, case .initialize = requests[0], case .doorbell = requests[1] else { return false }
+        return true
+    }
 
     init(_ role: VPhoneRTKit.Role) {
         service = VPhoneRTKit(role)

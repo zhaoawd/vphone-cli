@@ -35,6 +35,18 @@ func testG14Submission(_ board: VPhoneD16Board) throws {
     try check(broken.completion == nil)
     try rejects { _ = try broken.prepare() }
     try check(try broken.inspectSubmission().event == 67)
+    let external = try VPhoneFrameMemory(trace, board: board)
+    try external.configureDisplay()
+    let ap = try VPhoneRTKitDiagnostic(external.bus, .graphics)
+    _ = try ap.start()
+    try rejects { _ = try external.runCompute(guestSubmitted: true, scalar) }
+    try ap.send(0x0081_0080_0000_4000, endpoint: 32)
+    try ap.send(0x0083_0000_0000_0002, endpoint: 33)
+    try check(try external.bus.coprocessor(.graphics).hasSubmission)
+    _ = try external.runCompute(guestSubmitted: true, scalar)
+    try check(try ap.receive().data == 0x42 << 48)
+    try rejects { _ = try ap.receive() }
+    try check(try !external.bus.coprocessor(.graphics).hasSubmission)
     let stale = try VPhoneFrameMemory(trace, board: board)
     try stale.configureDisplay()
     try rejects {
