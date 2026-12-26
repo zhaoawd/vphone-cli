@@ -8,20 +8,36 @@ struct VPhoneASCIOP {
         let value: UInt32
     }
 
+    /// Report a rejected access separately. A store has a source value,
+    /// but a rejected read never receives a synthesized result.
+    struct Pending: Encodable {
+        let offset: UInt64
+        let width: UInt32
+        let store: UInt64?
+    }
+
+    func pending(ipa: UInt64, width: UInt32, store: UInt64?) -> Pending? {
+        guard [4, 8].contains(width), ipa >= window.base, ipa - window.base <= window.size - UInt64(width),
+              ipa.isMultiple(of: UInt64(width)) else { return nil }
+        return Pending(offset: ipa - window.base, width: width,
+                       store: store.map { width == 4 ? $0 & 0xFFFF_FFFF : $0 })
+    }
+
     let window: VPhoneD16Device.Window
-    private let readIPI: Bool
+    enum Profile { case control, ipi, mailbox }
+    private let profile: Profile
     private(set) var log: [Access] = []
     private var values: [UInt64: UInt32] = [:]
     private(set) var masks = [UInt32](repeating: 0, count: 6)
     private(set) var ipi: UInt32 = 0
 
-    init(_ device: VPhoneD16Device?, readIPI: Bool = false) throws {
+    init(_ device: VPhoneD16Device?, profile: Profile = .control) throws {
         guard let device, device.compatible == "iop,ascwrap-v4",
               let window = device.windows.first, window.index == 0, window.size >= 0x8840 else {
             throw VPhoneT8110Error("No ASC v4 window")
         }
         self.window = window
-        self.readIPI = readIPI
+        self.profile = profile
     }
 
     /// The reset values here are a zero-initialized experiment. Admit
@@ -36,17 +52,24 @@ struct VPhoneASCIOP {
         case 0x400: mask = 0x400
         case 0x80C: mask = 0x6000_0001
         case 0xA00 ..< 0xA18, 0xA80 ..< 0xA98:
-            guard let write else { return nil }
             let index = Int((offset & 0x7F) / 4)
+            guard let write else {
+                guard profile == .mailbox else { return nil }
+                log.append(.init(offset: offset, write: false, value: masks[index]))
+                return masks[index]
+            }
             if offset < 0xA80 { masks[index] |= write } else { masks[index] &= ~write }
             log.append(.init(offset: offset, write: true, value: write))
             return write
         case 0x1000, 0x1004: mask = 0xA
-        case 0x1018 where readIPI && write == nil:
+        case 0x1018 where profile != .control && write == nil:
             // The DCP probes bit one before writing it to A_CLR. Test
             // a non-destructive read of the pending bits in this bank.
             log.append(.init(offset: offset, write: false, value: ipi))
             return ipi
+        case 0x4100 where profile == .mailbox:
+            // Observed mask only. No interrupt is inferred from these bits.
+            mask = 0x1111
         case 0x1010, 0x1018:
             guard let write, write & ~3 == 0 else { return nil }
             if offset == 0x1010 { ipi |= write } else { ipi &= ~write }

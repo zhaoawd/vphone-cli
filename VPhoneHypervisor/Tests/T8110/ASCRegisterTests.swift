@@ -13,6 +13,23 @@ func testAPDebugRegisters() throws {
     try check(!cpu.write(VPhoneARM64SysRegister(esr: 0x6228_0402)!, value: 0))
     try check(!cpu.write(VPhoneARM64SysRegister(esr: 0x6231_bc82)!, value: 0))
     try check(cpu.read(oslsr) == 10)
+    let counterRead = VPhoneARM64SysRegister(esr: 0x6231_fc09)!
+    let counterWrite = VPhoneARM64SysRegister(esr: 0x6231_fc08)!
+    var defaultTuning = VPhoneIcestormTuning()
+    try check(defaultTuning.read(counterRead) == nil && !defaultTuning.write(counterWrite, value: 1))
+    for initial: UInt32 in [0, 1] {
+        var counters = VPhoneIcestormTuning(aon: initial)
+        try check(counters.read(counterRead) == UInt64(initial))
+        try check(!counters.write(counterRead, value: 2) && counters.read(counterWrite) == nil)
+        try check(!counters.write(counterWrite, value: 1 << 32))
+        try check(counters.write(counterWrite, value: 0xFFFF_FFFF) && counters.read(counterRead) == 0xFFFF_FFFF)
+        try check(counters.read(VPhoneARM64SysRegister(esr: 0x6231_fc0b)!) == nil)
+        let flushRead = VPhoneARM64SysRegister(esr: 0x6231_7c0f)!
+        let flushWrite = VPhoneARM64SysRegister(esr: 0x6231_7c0e)!
+        try check(defaultTuning.read(flushRead) == nil && counters.read(flushRead) == 0x100)
+        try check(counters.write(flushWrite, value: 1) && counters.read(flushRead) == 1)
+        try check(!counters.write(flushWrite, value: .max) && counters.read(counterRead) == 0xFFFF_FFFF)
+    }
 }
 
 func testASCRegisters() throws {

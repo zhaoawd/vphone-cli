@@ -84,3 +84,29 @@ result=$("$lab" dcp-ipi "$inputs")
 [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation changedDataPages) == 27 ]]
 [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation pc) == 0x20fc8 && $(dcp_observation accessIPA) == 0x231c04100 ]]
 print "dcp-ipi reproduced the IPI status read and mailbox-area write"
+
+[[ $(dcp_observation pendingIO.offset) == 16640 && $(dcp_observation pendingIO.store) == 17 && $(dcp_observation pendingIO.width) == 4 ]]
+result=$("$lab" dcp-mailbox "$inputs")
+[[ $(dcp_observation systemRegister) == S3_7_C15_C4_0 && $(dcp_observation pc) == 0x1e788 ]]
+[[ $(dcp_observation io.28.offset) == 16640 && $(dcp_observation io.28.value) == 17 ]]
+[[ $(dcp_observation io.33.offset) == 16640 && $(dcp_observation io.33.value) == 4352 ]]
+mask=4294967295
+bit=5
+for i in 29 31 34 36; do
+    [[ $(dcp_observation "io.$i.offset") == 2708 && $(dcp_observation "io.$i.value") == $mask ]]
+    clear=$(dcp_observation "io.$((i + 1)).value")
+    (( clear == 1 << bit ))
+    (( bit += 1 ))
+    (( mask &= ~clear ))
+done
+print "dcp-mailbox reproduced ASC control writes and interrupt mask reads"
+
+for initial in 0 1; do
+    result=$("$lab" "dcp-aon$initial" "$inputs")
+    [[ $(dcp_observation initialAON) == $initial && $(dcp_observation finalAON) == $initial ]]
+    [[ $(dcp_observation preLLCFlush) == 256 && $(dcp_observation changedTextPages) == 0 ]]
+    [[ $(dcp_observation handledReads.5) == S3_7_C15_C4_0 && $(dcp_observation handledReads.6) == S3_5_C15_C7_0 ]]
+    [[ $(dcp_observation pc) == 0x1e760 && $(dcp_observation accessIPA) == 0x231920008 ]]
+    [[ $(dcp_observation stop) == memoryRead && $(dcp_observation syndrome) == 0x92000006 ]]
+done
+print "dcp-aon reproduced the disp0 indexed load with both counter control values"

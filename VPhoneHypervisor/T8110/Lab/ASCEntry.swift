@@ -7,9 +7,15 @@ import Hypervisor
 enum VPhoneASCEntry {
     enum Mode: String {
         case first = "entry", setup, permissions, lock, tables, memory
-        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi
+        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
+
+        static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
+        static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
+                                  .control, .timer, .ipi, .mailbox, .aon0, .aon1]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
-        var physicalTimer: Bool { self == .timer || self == .ipi }
+        var initialAON: UInt32? { self == .aon0 ? 0 : (self == .aon1 ? 1 : nil) }
+        var mailboxControl: Bool { self == .mailbox || initialAON != nil }
+        var physicalTimer: Bool { self == .timer || self == .ipi || mailboxControl }
         var ascControl: Bool { self == .control || physicalTimer }
         var alignData: Bool { self == .aligned || ascControl }
         var useTuning: Bool { self == .icestorm || alignData }
@@ -20,7 +26,8 @@ enum VPhoneASCEntry {
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil) throws -> VPhoneFirmwareEntry.Observation {
         let base: UInt64 = mode.linkedBase ? image.base : 0x8_0000_0000
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
-        let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], readIPI: mode == .ipi) : nil
+        let profile: VPhoneASCIOP.Profile = mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control)
+        let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile) : nil
         let size = pages.mappedBytes
         let data = pages.writable
         guard pages.executableBytes > image.entryOffset + pages.prefix, !data.isEmpty,

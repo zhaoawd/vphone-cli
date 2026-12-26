@@ -24,14 +24,42 @@ struct VPhoneIcestormTuning {
         .hid8: 0x381c109438000135, .ehid20: 0x618100,
     ]
 
+    // A separate optional probe for the two 32-bit controls read by DCP.
+    // No counter value is synthesized. Initial values are host profile
+    // observations, not known D16AP reset values.
+    let initialAON: UInt32?
+    private(set) var aon: UInt32?
+    private(set) var preLLCFlush: UInt32?
+
+    init(aon: UInt32? = nil) {
+        initialAON = aon
+        self.aon = aon
+        preLLCFlush = aon == nil ? nil : 0x100
+    }
+
     func read(_ r: VPhoneARM64SysRegister) -> UInt64? {
+        if r.read, r.isAONControl { return aon.map(UInt64.init) }
+        if r.read, r.isPreLLCFlush { return preLLCFlush.map(UInt64.init) }
         guard r.read, let id = ID(r) else { return nil }
         return state[id]
     }
 
     mutating func write(_ r: VPhoneARM64SysRegister, value: UInt64) -> Bool {
+        if !r.read, r.isAONControl, aon != nil, let word = UInt32(exactly: value) {
+            aon = word
+            return true
+        }
+        if !r.read, r.isPreLLCFlush, preLLCFlush != nil, let word = UInt32(exactly: value) {
+            preLLCFlush = word
+            return true
+        }
         guard !r.read, let id = ID(r) else { return false }
         state[id] = value
         return true
     }
+}
+
+private extension VPhoneARM64SysRegister {
+    var isAONControl: Bool { op0 == 3 && op1 == 7 && crn == 15 && crm == 4 && op2 == 0 }
+    var isPreLLCFlush: Bool { op0 == 3 && op1 == 5 && crn == 15 && crm == 7 && op2 == 0 }
 }
