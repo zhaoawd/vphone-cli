@@ -102,14 +102,24 @@ done
 
 # Only the last frame from each buffer enters the separate firmware VM.
 function boot_sequence_field() { plutil -extract "$1" raw -o - "$report"; }
-for mode frames buffers in dcp-frames 6 1 dcp-frames-metal 260 1 \
-                           dcp-frames 3 2 dcp-frames 6 2 dcp-frames-metal 259 2 dcp-frames-metal 260 2; do
+for mode frames buffers positions in dcp-frames 6 1 inline dcp-frames-metal 260 1 inline \
+        dcp-frames 3 2 inline dcp-frames 6 2 inline dcp-frames-metal 259 2 inline dcp-frames-metal 260 2 inline \
+        dcp-frames 3 2 generated dcp-frames-metal 260 2 generated; do
     report="$out/$mode.json"
     options_for_loop=()
     if (( buffers == 2 )); then options_for_loop=(--double-buffer); fi
+    if [[ $positions == generated ]]; then options_for_loop+=(--computed-vertices); fi
     "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
         "$shaders/draw_fill.gpulib" "${options_for_loop[@]}" > "$report"
     (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
+    if [[ $positions == generated ]]; then
+        (( $(boot_sequence_field guest.submittedCompute) == 2 && $(boot_sequence_field guest.submittedCompute.1.threads) == 576 ))
+        if [[ $mode == dcp-frames-metal ]]; then
+            [[ $(boot_sequence_field guest.submittedCompute.1.cacheHit) == true ]]
+        fi
+    else
+        (( $(boot_sequence_field guest.submittedCompute) == 1 ))
+    fi
     (( $(boot_sequence_field guest.irqCount) == 2 + 2 * frames ))
     (( $(boot_sequence_field guest.displaySwap.id) == frames && $(boot_sequence_field guest.displaySwap.messages) == 2 + 3 * frames ))
     (( $(boot_sequence_field guest.graphicsCompletion.0.stamp) == 256 * (frames + 2) ))
@@ -140,5 +150,5 @@ for mode frames buffers in dcp-frames 6 1 dcp-frames-metal 260 1 \
         (( $(boot_sequence_field pipelineHits) == 2 * (frames - 1) ))
         (( $(boot_sequence_field comparisons) == 7 && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
-    print "$mode completed $frames modeled swaps and checked $buffers DCP submissions with plane on buffer $first"
+    print "$mode completed $frames modeled swaps with $positions positions and checked $buffers DCP submissions with plane on buffer $first"
 done

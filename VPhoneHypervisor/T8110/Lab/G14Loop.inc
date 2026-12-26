@@ -21,11 +21,20 @@ LnextFrame:
     cmp x25, x8
     b.hs Ldone
 
-    // Update all nine vertex X coordinates without using floating-point
-    // registers. Each row of the diagnostic table contains nine floats.
+    // Select one of 64 groups of nine float4s produced by CDM. Only the
+    // binding table is writable by the AP in this mode.
     ldr x15, [x12, #200]
-    add x16, x12, #208
     and x17, x25, #63
+    ldr x16, [x12, #208]
+    cbz x16, LinlineVertices
+    mov x18, #144
+    madd x16, x17, x18, x16
+    str x16, [x15]
+    b LadvanceStamps
+
+    // The control updates all nine X coordinates from an inline table.
+LinlineVertices:
+    add x16, x12, #216
     mov x18, #36
     madd x16, x17, x18, x16
     mov w19, #9
@@ -36,6 +45,7 @@ LmoveVertices:
     b.ne LmoveVertices
 
     // Advance JobMeta and the barrier to this frame's stamp values.
+LadvanceStamps:
     ldr w8, [x12, #32]
     ldr w9, [x12, #72]
     add w8, w8, w25, lsl #8

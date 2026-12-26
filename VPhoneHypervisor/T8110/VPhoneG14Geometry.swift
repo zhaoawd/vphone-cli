@@ -5,20 +5,32 @@ import Foundation
 struct VPhoneG14VertexDispatch {
     let input: UInt64 = 0xDC_8000
     let output: UInt64 = 0xDC_C000
-    let threads = 12
+    let moving: Bool
+    var threads: Int { moving ? 64 * 9 : 12 }
+    var binding: UInt64? { moving ? 0x1C_0000 : nil }
+
+    init(moving: Bool = false) { self.moving = moving }
 
     func source(for program: VPhoneAGXComputeProgram) throws -> Data {
-        // Preimages of the three reference quads under vphone_scale.
+        // Preimages of the reference positions under vphone_scale.
         // Check the actual shader before adding it to the command stream.
         var values = [Float](), expected = [Float]()
         for slot in 0 ..< threads {
-            let x = Float(slot / 4 - 1) * 0.625 + (slot & 1 == 0 ? -0.25 : 0.25)
-            let y: Float = slot & 2 == 0 ? 0.75 : -0.75
+            let x, y: Float
+            if moving {
+                let phase = slot / 9, vertex = slot % 9
+                let delta = Float(16 - abs((phase + 16) % 64 - 32)) / 128
+                x = Float(vertex / 3 - 1) * 0.625 + Float(vertex % 3 - 1) * 0.25 + delta
+                y = vertex % 3 == 1 ? 0.75 : -0.75
+            } else {
+                x = Float(slot / 4 - 1) * 0.625 + (slot & 1 == 0 ? -0.25 : 0.25)
+                y = slot & 2 == 0 ? 0.75 : -0.75
+            }
             values += [0, y * 4, (x - 0.25) * 2, 1]
             expected += [x, y, 0, 1]
         }
         guard try program.evaluate(values, threads: threads) == expected else {
-            throw VPhoneT8110Error("Expected vphone_scale output for the diagnostic quads")
+            throw VPhoneT8110Error("Expected vphone_scale output for the diagnostic vertices")
         }
         return values.withUnsafeBytes { Data($0) }
     }
@@ -74,7 +86,7 @@ enum VPhoneG14Geometry: String {
 
     func writeVertices(into page: inout Data, operation: VPhoneAGXRenderProgram.Operation, positions: Bool) {
         guard self != .triangles else {
-            writeTriangles(into: &page, operation: operation)
+            writeTriangles(into: &page, operation: operation, positions: positions)
             return
         }
         let order = indexCode == nil ? elements : Array(0 ..< 12)
@@ -99,11 +111,13 @@ enum VPhoneG14Geometry: String {
         }
     }
 
-    private func writeTriangles(into page: inout Data, operation: VPhoneAGXRenderProgram.Operation) {
+    private func writeTriangles(into page: inout Data, operation: VPhoneAGXRenderProgram.Operation, positions: Bool) {
         for i in 0 ..< 3 {
-            let x = Float(i - 1) * 0.625
-            let coordinates: [Float] = [x - 0.25, -0.75, 0, 1, x, 0.75, 0, 1, x + 0.25, -0.75, 0, 1]
-            for (j, v) in coordinates.enumerated() { page.putLE(v.bitPattern, at: 0x800 + i * 48 + j * 4) }
+            if positions {
+                let x = Float(i - 1) * 0.625
+                let coordinates: [Float] = [x - 0.25, -0.75, 0, 1, x, 0.75, 0, 1, x + 0.25, -0.75, 0, 1]
+                for (j, v) in coordinates.enumerated() { page.putLE(v.bitPattern, at: 0x800 + i * 48 + j * 4) }
+            }
             if operation == .interpolate {
                 let colors: [Float] = [1, 0.25, 0.125, 1, 0.125, 0.75, 1, 1, 0.5, 1, 0.25, 1]
                 for j in colors.indices { page.putLE(colors[(j + 4 * i) % 12].bitPattern, at: 0x900 + i * 48 + j * 4) }
@@ -139,7 +153,8 @@ extension VPhoneFrameTrace {
             else { vdm.append(2 << 29 | 14) }
             vdm += [2, UInt32(gpu) + UInt32(state), outputs]
             let halves: UInt64 = varying ? 8 : 4
-            write(state, (gpu + UInt64(pointers)) << 24 | halves << 20 | 0x1D)
+            let table = vertices?.binding ?? (gpu + UInt64(pointers))
+            write(state, table << 24 | halves << 20 | 0x1D)
             write(state + 8, UInt32(0x904D))
             write(state + 12, UInt16(0x0C0D))
             write(state + 14, UInt32(gpu + 0x500))
@@ -252,13 +267,19 @@ extension VPhoneFrameTrace {
         let target = VPhoneFrameSurface(address: 0xE0_0000, width: 256, height: 128, stride: 1024)
         if let vertices {
             let pte = 3 * 0x4000 + Int(vertices.output / 0x4000) * 8
-            guard shape == .rebind, regions[index].data.u64(pte) == (ramBase + vertices.output) | 0x00E0_0000_0000_0403 else {
-                throw VPhoneT8110Error("Expected three vertex bindings and a CDM destination")
+            let motion = vertices.moving && (overlay ?? program).operation == .sample
+            let expected: VPhoneG14Geometry = vertices.moving && overlay == nil ? .triangles : .rebind
+            guard shape == expected, !vertices.moving || motion,
+                  regions[index].data.u64(pte) == (ramBase + vertices.output) | 0x00E0_0000_0000_0403 else {
+                throw VPhoneT8110Error("Expected matching vertex bindings and a CDM destination")
             }
         }
-        var blocks = [Self.geometryBlock(program, gpu: gpu, textureLayout: textureLayout, shape: shape, vertices: vertices)]
+        let generatedOverlay = vertices?.moving == true && overlay != nil
+        var blocks = [Self.geometryBlock(program, gpu: gpu, textureLayout: textureLayout, shape: shape,
+                                         vertices: generatedOverlay ? nil : vertices)]
         if let overlay {
-            blocks.append(Self.geometryBlock(overlay, gpu: gpu + 0x4000, textureLayout: textureLayout, shape: .triangles))
+            blocks.append(Self.geometryBlock(overlay, gpu: gpu + 0x4000, textureLayout: textureLayout, shape: .triangles,
+                                             vertices: generatedOverlay ? vertices : nil))
         }
         let usesTexture = blocks.contains { $0.textured }
         guard usesTexture || textureLayout == .linear else { throw VPhoneT8110Error("Shader has no texture input") }
@@ -267,6 +288,17 @@ extension VPhoneFrameTrace {
         for (i, word) in vdm.enumerated() { blocks[0].page.putLE(word, at: i * 4) }
         var result = self
         var tables = regions[index].data
+        if let binding = vertices?.binding {
+            // The synthetic AP updates one position pointer after display
+            // completion. Keep both program pages outside its writable set.
+            let pte = 3 * 0x4000 + Int(binding / 0x4000) * 8
+            guard tables.u64(pte) == 0 else { throw VPhoneT8110Error("Occupied vertex binding page") }
+            let last = blocks.count - 1
+            let table = blocks[last].page.subdata(in: 0x400 ..< 0x410)
+            blocks[last].page.resetBytes(in: 0x400 ..< 0x410)
+            tables.putLE((ramBase + binding) | 0x00E0_0000_0000_0443, at: pte)
+            result.regions.append(.init(address: ramBase + binding, data: table))
+        }
         if usesTexture {
             let texture: UInt64 = 0xF0_0000
             let tile = textureLayout == .linear ? nil :

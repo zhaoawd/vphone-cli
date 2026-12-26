@@ -6,10 +6,16 @@ struct T8110Lab {
         do {
             var arguments = CommandLine.arguments
             let sequences = ["frames", "frames-metal", "dcp-frames", "dcp-frames-metal"]
-            let computedVertices = arguments.count >= 7 && arguments[1] == "dcp-frame-sample" && arguments.last == "--computed-vertices"
-            if computedVertices { arguments.removeLast() }
-            let doubleBuffered = arguments.count >= 7 && sequences.contains(arguments[1]) && arguments.last == "--double-buffer"
-            if doubleBuffered { arguments.removeLast() }
+            var computedVertices = false, doubleBuffered = false
+            while arguments.count >= 7, let option = arguments.last, option.hasPrefix("--") {
+                let sequence = sequences.contains(arguments[1])
+                if option == "--computed-vertices", !computedVertices, sequence || arguments[1] == "dcp-frame-sample" {
+                    computedVertices = true
+                } else if option == "--double-buffer", !doubleBuffered, sequence {
+                    doubleBuffered = true
+                } else { throw VPhoneT8110Error("Invalid frame option \(option)") }
+                arguments.removeLast()
+            }
             if arguments.count == 2, ["exclusive", "exclusive-model"].contains(arguments[1]) {
                 try report(VPhoneExclusiveGuest.run(model: arguments[1] == "exclusive-model"))
                 return
@@ -53,8 +59,8 @@ struct T8110Lab {
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--computed-vertices]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
-                       vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer]
+                       vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -90,7 +96,8 @@ struct T8110Lab {
                 let loop = try VPhoneG14Loop(board: board, compute: computeShader(arguments[3]),
                                              draw: renderShader(arguments[4]), count: count,
                                              background: twoPrograms ? renderShader(arguments[6]) : nil,
-                                             timing: boot.map { try bootTiming($0, board) }, doubleBuffered: doubleBuffered)
+                                             timing: boot.map { try bootTiming($0, board) }, doubleBuffered: doubleBuffered,
+                                             computedVertices: computedVertices)
                 try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot))
             case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
