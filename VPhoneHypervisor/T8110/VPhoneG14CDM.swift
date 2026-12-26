@@ -22,6 +22,9 @@ struct VPhoneG14CDM: Codable {
     }
 
     struct Launch: Encodable {
+        let address: UInt64
+        let callSite: UInt64?
+        var barrierAfter = false
         let pipeline: UInt64
         let mode: Mode
         let indirectAddress: UInt64?
@@ -48,29 +51,83 @@ struct VPhoneG14CDM: Codable {
               (8 ... 4096).contains(length), length.isMultiple(of: 4) else {
             throw VPhoneT8110Error("Invalid CDM capture geometry")
         }
-        let data = try fetch(address, length)
+        // The queue extent describes only the root. Calls may fetch
+        // disjoint UAT records, but never beyond the aggregate budget.
+        let root = try fetch(address, length)
+        let extent = address ..< address + UInt64(length)
+        var cursor = address
+        var remaining = 4096
+        var call: (site: UInt64, target: UInt64, launch: Int)?
+        var bodies = [Range<UInt64>]()
+        func take(_ count: Int) throws -> Data {
+            guard count > 0, count <= remaining, cursor < limit, UInt64(count) <= limit - cursor else {
+                throw VPhoneT8110Error("CDM stream outside capture budget")
+            }
+            let range = cursor ..< cursor + UInt64(count)
+            let result: Data
+            if let call {
+                guard !extent.overlaps(range),
+                      !bodies.contains(where: { $0.lowerBound != call.target && $0.overlaps(range) }) else {
+                    throw VPhoneT8110Error("Overlapping CDM subroutine")
+                }
+                result = try fetch(cursor, count)
+            } else {
+                guard cursor >= address, range.upperBound <= extent.upperBound else {
+                    throw VPhoneT8110Error("Truncated CDM root stream")
+                }
+                result = root.dropFirst(Int(cursor - address)).prefix(count)
+            }
+            cursor = range.upperBound
+            remaining -= count
+            return result
+        }
         var launches: [Launch] = []
-        var cursor = 0
-        while length - cursor >= 8 {
-            let first = data.u32(cursor)
+        while true {
+            let pc = cursor
+            let first = try take(4).u32(0)
             if first == 2 << 29 {
-                guard length == cursor + 8, data.u32(cursor + 4) == 0, !launches.isEmpty else {
+                guard call == nil, try take(4).u32(0) == 0, cursor == extent.upperBound, !launches.isEmpty else {
                     throw VPhoneT8110Error("Invalid CDM stream termination")
                 }
                 return launches
             }
-            // One block of 64 uniform halfwords. No sampler, texture or preshader.
-            let prefix = layout == .g14x ? 16 : 8
-            guard launches.count < 32, first & ~(3 << 27) == 2, let mode = Mode(rawValue: first >> 27),
-                  length - cursor >= prefix + mode.sizeBytes,
-                  data.u32(cursor + 4) & 63 == 0 else {
-                throw VPhoneT8110Error("Unsupported CDM block at +\(cursor)")
+            if first == 4 << 29 {
+                guard let frame = call, launches.count > frame.launch, try take(4).u32(0) == 0 else {
+                    throw VPhoneT8110Error("Invalid CDM return")
+                }
+                bodies.append(frame.target ..< cursor)
+                cursor = frame.site + 8
+                call = nil
+                continue
             }
-            if layout == .g14x, data.u64(cursor + 8) != 1 << 62 {
+            if first & ~0xFF == (1 << 29 | 1 << 28) {
+                let target = UInt64(first & 0xFF) << 32 | UInt64(try take(4).u32(0))
+                guard call == nil, bodies.count < 8, target != 0, target.isMultiple(of: 4),
+                      cursor + 8 <= extent.upperBound else { throw VPhoneT8110Error("Invalid CDM call") }
+                call = (pc, target, launches.count)
+                cursor = target
+                continue
+            }
+            // Only the G14/G14X mask emitted by agx_cdm_barrier.
+            // Dispatch execution and its UAT writeback are synchronous.
+            if first == (3 << 29 | 0xF_FFFF) {
+                guard launches.count > (call?.launch ?? 0), !launches[launches.count - 1].barrierAfter else {
+                    throw VPhoneT8110Error("Unexpected CDM barrier")
+                }
+                launches[launches.count - 1].barrierAfter = true
+                continue
+            }
+            // One block of 64 uniform halfwords. No sampler, texture or preshader.
+            guard launches.count < 32, first & ~(3 << 27) == 2, let mode = Mode(rawValue: first >> 27) else {
+                throw VPhoneT8110Error("Unsupported CDM block at 0x\(String(pc, radix: 16))")
+            }
+            let dimensions = layout == .g14x ? 12 : 4
+            let data = try take(dimensions + mode.sizeBytes)
+            guard data.u32(0) & 63 == 0 else { throw VPhoneT8110Error("Misaligned CDM pipeline") }
+            if layout == .g14x, data.u64(4) != 1 << 62 {
                 throw VPhoneT8110Error("Invalid G14X launch extension")
             }
-            let pipeline = shaderBase + UInt64(data.u32(cursor + 4))
-            let dimensions = cursor + prefix
+            let pipeline = shaderBase + UInt64(data.u32(0))
             let grid: Data
             var indirect: UInt64?
             if mode == .direct {
@@ -93,10 +150,9 @@ struct VPhoneG14CDM: Codable {
                 throw VPhoneT8110Error("Unsupported CDM grid")
             }
             let dispatch = try decodeUSC(pipeline, threads: threads, fetch: fetch)
-            launches.append(Launch(pipeline: pipeline, mode: mode, indirectAddress: indirect, localSize: local, dispatch: dispatch))
-            cursor += prefix + mode.sizeBytes
+            launches.append(Launch(address: pc, callSite: call?.site, pipeline: pipeline, mode: mode,
+                                   indirectAddress: indirect, localSize: local, dispatch: dispatch))
         }
-        throw VPhoneT8110Error("Missing CDM stream termination")
     }
 
     private func decodeUSC(_ pipeline: UInt64, threads: Int, fetch: VPhoneG14Queue.Reader) throws -> VPhoneAGXDispatch {

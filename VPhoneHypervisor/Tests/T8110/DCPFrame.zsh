@@ -199,7 +199,7 @@ for mode frames buffers positions delivery stream in \
 done
 
 for mode frames cycle_options in frames 8 --display-cycle dcp-frames 7 --display-cycle \
-        dcp-frames 8 "--display-cycle --display-cycle"; do
+        dcp-frames 8 "--display-cycle --display-cycle" dcp-frames 8 "--chained-cdm --chained-cdm"; do
     if "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
             ${=cycle_options} >/dev/null 2>&1; then
         print -u2 "Unexpected acceptance of $mode $frames $cycle_options"
@@ -208,10 +208,12 @@ for mode frames cycle_options in frames 8 --display-cycle dcp-frames 7 --display
 done
 
 # Replay eight distinct render inputs in the separate firmware VM.
-for mode frames in dcp-frames 8 dcp-frames 9 dcp-frames-metal 259 dcp-frames-metal 260; do
+for mode frames in dcp-frames 8 dcp-frames 9 dcp-frames-metal 259 dcp-frames-metal 260 \
+        dcp-frames 11 dcp-frames-metal 261; do
     report="$out/$mode.json"
     switches=(--display-cycle)
     if (( frames % 2 )); then switches+=(--computed-vertices --linked-vdm --indirect-cdm); fi
+    if (( frames == 11 || frames == 261 )); then switches+=(--chained-cdm); fi
     "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
         "$shaders/draw_fill.gpulib" "${switches[@]}" > "$report"
     (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
@@ -221,6 +223,13 @@ for mode frames in dcp-frames 8 dcp-frames 9 dcp-frames-metal 259 dcp-frames-met
     (( $(boot_sequence_field bootDisplay.progress.tx.reader) == 5248 && $(boot_sequence_field bootDisplay.progress.rx.reader) == 2752 ))
     (( $(boot_sequence_field bootDisplay.replayedBytes) == 81469440 && $(boot_sequence_field bootDisplay.replayedPlanes) == 8 ))
     (( $(boot_sequence_field bootDisplay.submittedBuffers) == 8 && $(boot_sequence_field bootDisplay.submittedBytes) == 8 ))
+    if (( frames == 11 || frames == 261 )); then
+        (( $(boot_sequence_field guest.submittedCompute) == 3 && $(boot_sequence_field guest.submittedCompute.2.threads) == 576 ))
+        (( $(boot_sequence_field guest.submittedCompute.0.outputBytes) == 262144 && $(boot_sequence_field guest.submittedCompute.1.outputBytes) == 262144 ))
+        if [[ $mode == dcp-frames-metal ]]; then
+            [[ $(boot_sequence_field guest.submittedCompute.1.cacheHit) == true && $(boot_sequence_field guest.submittedCompute.2.cacheHit) == true ]]
+        fi
+    fi
     for ((i = 0; i < 8; i++)); do
         buffer=$(( (frames + i) % 2 ))
         address=$(( 0x900010000 + buffer * 0x1000000 ))

@@ -13,6 +13,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-g14.XXXXXXXX")
 function cleanup_submission_test() {
     rm -f "$out"/{queue.json,scalar.png,metal.png,guest.json,display.json,display.png}
     rm -f "$out"/indirect-{queue.json,grid.json,report.json,frame.png}
+    rm -f "$out"/chain-{queue.json,grid.json,report.json,scalar.png,frame.png}
     rm -f "$out"/{geometry.json,graphics.json,graphics-guest.json,graphics-metal.json,raw.png,ref.png,present.png}
     rm -f "$out"/{fill,read,tex,fade,tint,mix,wash,pre,reverse,cap}-{geometry.json,queues.json,report.json,frame.png}
     rm -f "$out"/{gpu,twiddled}-{geometry.json,queues.json,report.json,frame.png}
@@ -57,6 +58,27 @@ fi
 [[ $(plutil -extract maxExportError raw -o - "$out/indirect-report.json") == 0 ]]
 cmp "$out/scalar.png" "$out/indirect-frame.png"
 print "Indirect CDM global dimensions matched the direct CPU image"
+
+"$lab" submission-sample "$inputs" "$shader" "$out/chain-queue.json" --chained-cdm
+"$lab" cdm "$inputs" "$out/chain-queue.json" > "$out/chain-grid.json"
+[[ $(plutil -extract 0.barrierAfter raw -o - "$out/chain-grid.json") == true ]]
+[[ $(plutil -extract 1.barrierAfter raw -o - "$out/chain-grid.json") == false ]]
+(( $(plutil -extract 1.callSite raw -o - "$out/chain-grid.json") == $(plutil -extract 0.address raw -o - "$out/chain-grid.json") + 36 ))
+(( $(plutil -extract 1.address raw -o - "$out/chain-grid.json") == 0x1e7ff4 ))
+[[ $(plutil -extract 0.dispatch.outputAddress raw -o - "$out/chain-grid.json") == $(plutil -extract 1.dispatch.inputAddress raw -o - "$out/chain-grid.json") ]]
+"$lab" reference "$inputs" "$out/chain-queue.json" "$out/chain-scalar.png" >/dev/null
+"$lab" present "$inputs" "$out/chain-queue.json" "$out/chain-frame.png" > "$out/chain-report.json"
+[[ $(plutil -extract guest.console raw -o - "$out/chain-report.json") == DITTGP ]]
+[[ $(plutil -extract guest.irqCount raw -o - "$out/chain-report.json") == 3 ]]
+[[ $(plutil -extract translatedCompute raw -o - "$out/chain-report.json") == 2 ]]
+[[ $(plutil -extract translatedCompute.1.cacheHit raw -o - "$out/chain-report.json") == true ]]
+[[ $(plutil -extract completion.event raw -o - "$out/chain-report.json") == 67 ]]
+cmp "$out/chain-scalar.png" "$out/chain-frame.png"
+if cmp -s "$out/scalar.png" "$out/chain-frame.png"; then
+    print -u2 "Second CDM launch did not change the gradient"
+    exit 1
+fi
+print "A dependent CDM call changed the gradient and matched the CPU image"
 
 "$lab" geometry-sample "$inputs" "$out/queue.json" "$draw" "$out/geometry.json"
 "$lab" graphics-sample "$inputs" "$out/geometry.json" "$out/graphics.json"

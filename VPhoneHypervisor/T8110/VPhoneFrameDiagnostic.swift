@@ -44,10 +44,10 @@ extension VPhoneFrameTrace {
     /// neighboring scanout pages in swapped pairs to exercise both walks.
     static func diagnostic(_ board: VPhoneD16Board, shader: Data? = nil, useCDM: Bool = false,
                            timing: VPhoneDCPAFK.Timing? = nil, vertices: VPhoneG14VertexDispatch? = nil,
-                           indirectCDM: Bool = false) throws -> Self {
+                           indirectCDM: Bool = false, chainedCDM: Bool = false) throws -> Self {
         guard !useCDM || shader != nil else { throw VPhoneT8110Error("CDM diagnostic needs a shader") }
         guard vertices == nil || useCDM else { throw VPhoneT8110Error("Generated positions require CDM") }
-        guard !indirectCDM || useCDM else { throw VPhoneT8110Error("Indirect grids require CDM") }
+        guard useCDM || (!indirectCDM && !chainedCDM) else { throw VPhoneT8110Error("CDM options require a CDM stream") }
         let base: UInt64 = 0x8_0000_0000
         let page: UInt64 = 0x4000
         let display: UInt64
@@ -115,6 +115,7 @@ extension VPhoneFrameTrace {
                 throw VPhoneT8110Error("The calibration image requires a float4 to float4 program")
             }
             let input: UInt64 = 0xD0_0000, output: UInt64 = 0xD4_0000, code: UInt64 = 0x1B_0000
+            let intermediate: UInt64 = 0xE8_0000
             let side = 128
             var gradient = [Float]()
             for y in 0 ..< side {
@@ -130,33 +131,36 @@ extension VPhoneFrameTrace {
                 let offset = UInt64(i) * page
                 entry(3, Int(input / page) + i, (base + input + offset) | gpuFlags | 0x40)
                 entry(3, Int(output / page) + i, (base + output + offset) | gpuFlags)
+                if chainedCDM { entry(3, Int(intermediate / page) + i, (base + intermediate + offset) | gpuFlags) }
             }
             layers[3].source = .init(address: output, width: side, height: side, stride: side * 16, format: .rgba32Float)
             if useCDM {
                 let packet = code + page
-                var commands = [UInt32]()
-                func launch(_ controls: UInt64, input: UInt64, output: UInt64, threads: Int, local: Int) {
+                // Split a command or grid over two read-only UAT pages in
+                // reverse physical order, separate from the USC.
+                func splitControl(_ words: [UInt32], at va: UInt64, split: Int) -> UInt64 {
+                    let pointer = va + page - UInt64(split)
+                    let bytes = words.withUnsafeBytes { Data($0) }
+                    entry(3, Int(va / page), (base + va + page) | gpuFlags | 0x40)
+                    entry(3, Int(va / page) + 1, (base + va) | gpuFlags | 0x40)
+                    regions.append(.init(address: base + pointer + page, data: bytes.prefix(split)))
+                    regions.append(.init(address: base + va, data: Data(bytes.dropFirst(split))))
+                    return pointer
+                }
+                func launch(_ controls: UInt64, input: UInt64, output: UInt64, threads: Int, local: Int,
+                            mode: VPhoneG14CDM.Mode) -> [UInt32] {
                     let bindings = controls + 64
                     let uniforms = [input, output]
                     let global: [UInt32] = [UInt32(threads), 1, 1], group: [UInt32] = [UInt32(local), 1, 1]
-                    if indirectCDM {
-                        // First fetch the global grid, then both triplets for
-                        // generated vertices. Each grid straddles two pages
-                        // in reverse physical order, separate from the USC.
-                        let first = commands.isEmpty
-                        let va: UInt64 = first ? 0x1C_4000 : 0x1D_0000
-                        let split = first ? 8 : 12
-                        let pointer = va + page - UInt64(split)
-                        let grid = (first ? global : global + group).withUnsafeBytes { Data($0) }
-                        entry(3, Int(va / page), (base + va + page) | gpuFlags | 0x40)
-                        entry(3, Int(va / page) + 1, (base + va) | gpuFlags | 0x40)
-                        regions.append(.init(address: base + pointer + page, data: grid.prefix(split)))
-                        regions.append(.init(address: base + va, data: Data(grid.dropFirst(split))))
-                        let mode: VPhoneG14CDM.Mode = first ? .indirectGlobal : .indirectLocal
-                        commands += [2 | mode.rawValue << 27, UInt32(controls), UInt32(pointer >> 32), UInt32(truncatingIfNeeded: pointer)]
-                        if first { commands += group }
+                    var words: [UInt32] = [2 | mode.rawValue << 27, UInt32(controls)]
+                    if mode == .direct {
+                        words += global + group
                     } else {
-                        commands += [2, UInt32(controls)] + global + group
+                        let fixedLocal = mode == .indirectGlobal
+                        let pointer = fixedLocal ? splitControl(global, at: 0x1C_4000, split: 8) :
+                            splitControl(global + group, at: 0x1D_0000, split: 12)
+                        words += [UInt32(pointer >> 32), UInt32(truncatingIfNeeded: pointer)]
+                        if fixedLocal { words += group }
                     }
                     var pipeline = Data(count: 24)
                     pipeline.putLE((bindings << 24) | (8 << 20) | 0x1D, at: 0)
@@ -167,16 +171,25 @@ extension VPhoneFrameTrace {
                     pipeline.putLE(UInt16(0x88), at: 22)
                     regions.append(.init(address: base + controls, data: pipeline))
                     regions.append(.init(address: base + bindings, data: uniforms.withUnsafeBytes { Data($0) }))
+                    return words
                 }
                 // Keep the one-launch control at its original offsets.
-                let controls = packet + (vertices == nil ? 64 : 128)
-                launch(controls, input: input, output: output, threads: side * side, local: 64)
+                let controls = packet + (vertices == nil && !chainedCDM ? 64 : 128)
+                var commands = launch(controls, input: input, output: chainedCDM ? intermediate : output,
+                                      threads: side * side, local: 64, mode: indirectCDM ? .indirectGlobal : .direct)
+                if chainedCDM {
+                    let subroutine = launch(controls + 256, input: intermediate, output: output,
+                                            threads: side * side, local: 64, mode: .direct) + [4 << 29, 0]
+                    let address = splitControl(subroutine, at: 0x1E_4000, split: 12)
+                    commands += [3 << 29 | 0xF_FFFF, 1 << 29 | 1 << 28 | UInt32(address >> 32), UInt32(truncatingIfNeeded: address)]
+                }
                 if let vertices {
                     let source = try vertices.source(for: program)
                     regions.append(.init(address: base + vertices.input, data: source))
                     entry(3, Int(vertices.input / page), (base + vertices.input) | gpuFlags | 0x40)
                     entry(3, Int(vertices.output / page), (base + vertices.output) | gpuFlags)
-                    launch(controls + 128, input: vertices.input, output: vertices.output, threads: vertices.threads, local: 4)
+                    commands += launch(controls + 128, input: vertices.input, output: vertices.output,
+                                       threads: vertices.threads, local: 4, mode: indirectCDM ? .indirectLocal : .direct)
                 }
                 commands += [2 << 29, 0]
                 entry(3, Int(packet / page), (base + packet) | gpuFlags | 0x40)

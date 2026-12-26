@@ -58,6 +58,57 @@ func testAGXCommands() throws {
     source.shaderBase = .max
     try rejects { _ = try source.decode(read) }
     try testCDMGrids(original, address: stream, shaderBase: heap)
+    try testCDMCalls(original, address: stream, shaderBase: heap)
+}
+
+private func testCDMCalls(_ original: [UInt64: Data], address: UInt64, shaderBase: UInt64) throws {
+    let target: UInt64 = 0x9E_FFFF_FFFC
+    let call: [UInt32] = [0x3000_009E, 0xFFFF_FFFC], barrier: [UInt32] = [0x600F_FFFF]
+    let end: [UInt32] = [0x4000_0000, 0], ret: [UInt32] = [0x8000_0000, 0]
+    for layout: VPhoneG14CDM.Layout in [.g14, .g14x] {
+        let extra: [UInt32] = layout == .g14x ? [0, 0x4000_0000] : []
+        func launch(_ count: UInt32) -> [UInt32] { [2, 0x1000] + extra + [count, 1, 1, 16, 1, 1] }
+        func decode(_ root: [UInt32], _ leaf: [UInt32], trim: Int = 0) throws -> [VPhoneG14CDM.Launch] {
+            var regions = original
+            regions[address] = root.withUnsafeBytes { Data($0) }
+            regions[target] = leaf.withUnsafeBytes { Data($0.dropLast(trim)) }
+            let stream = VPhoneG14CDM(layout: layout, address: address, length: 4 * root.count, shaderBase: shaderBase)
+            return try stream.decode { va, size in
+                for (base, data) in regions where va >= base && va - base < data.count {
+                    return data.dropFirst(Int(va - base)).prefix(size)
+                }
+                throw VPhoneT8110Error("Missing CDM stream fragment")
+            }
+        }
+        let root = launch(1) + barrier + call + launch(4) + end
+        let leaf = launch(2) + barrier + launch(3) + ret
+        let work = try decode(root, leaf)
+        try check(work.map { $0.dispatch.threads } == [1, 2, 3, 4])
+        let site = address + UInt64((launch(1).count + 1) * 4)
+        try check(work.map(\.callSite) == [nil, site, site, nil])
+        try check(work.map(\.barrierAfter) == [true, true, false, false])
+        try check(work[1].address == target && work[3].address == site + 8)
+        for trim in 1 ... (leaf.count * 4) { try rejects { _ = try decode(root, leaf, trim: trim) } }
+        for invalid: [UInt32] in [
+            ret, call, call + ret, [0x2000_009E, 0xFFFF_FFFC] + end, [0x3000_0100, 0x4000] + end,
+            [0x3000_0000, 0] + end, [0x3000_009E, 0xFFFF_FFFD] + end, [0x3000_0000, UInt32(address)] + end,
+            [0x3000_00FF, 0xFFFF_FFFC] + end, barrier + root, launch(1) + barrier + barrier + end,
+            launch(1) + [0x600F_FFFE] + end, launch(1) + [0x680F_FFFF] + end,
+        ] { try rejects { _ = try decode(invalid, leaf) } }
+        for sub in [ret, call + ret, launch(2) + end, launch(2) + [0x8000_0000, 1], launch(2) + call + ret] {
+            try rejects { _ = try decode(root, sub) }
+        }
+        let interior = target + UInt64(4 * (launch(2).count + 1))
+        let overlap: [UInt32] = [0x3000_0000 | UInt32(interior >> 32), UInt32(truncatingIfNeeded: interior)]
+        try rejects { _ = try decode(call + overlap + end, leaf) }
+        try rejects { _ = try decode(overlap + call + end, leaf) }
+        let eight = Array(repeating: call, count: 8).flatMap { $0 }
+        let four = Array(repeating: launch(4), count: 4).flatMap { $0 } + ret
+        try check(try decode(eight + end, four).count == 32)
+        try rejects { _ = try decode(eight + call + end, launch(1) + ret) }
+        try rejects { _ = try decode(eight + launch(1) + end, four) }
+    }
+    print("Verified bounded G14 and G14X CDM calls, barriers and returns")
 }
 
 private func testCDMGrids(_ original: [UInt64: Data], address: UInt64, shaderBase: UInt64) throws {
