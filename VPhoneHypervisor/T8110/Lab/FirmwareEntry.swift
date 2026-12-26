@@ -45,6 +45,8 @@ enum VPhoneFirmwareEntry {
         let counterReads: Int
         let counterTicks: UInt64?
         let counterReturnPC: String?
+        let counterLoop: VPhoneDCPExclusive.Trace?
+        let exclusive: VPhoneExclusiveMonitor.Counts?
         let osLocked: Bool?
         let accessIPA: String?
         let guestSyndrome: String
@@ -107,6 +109,9 @@ enum VPhoneFirmwareEntry {
         var counterLimit = false
         var counterStart: UInt64?
         var counterEnd: UInt64 = 0, counterReturn: UInt64 = 0
+        var loop: VPhoneDCPExclusive.Trace?
+        var monitor: VPhoneExclusiveMonitor?
+        var counterRepeats = 0
         var rejected: String?
         var debug = VPhoneAPDebug()
         var tuning: VPhoneIcestormTuning?
@@ -127,6 +132,8 @@ enum VPhoneFirmwareEntry {
                 guard case let .asc(mode, image, _) = target, mode.translatedStores,
                       pc >= image.base, pc - image.base < codeEnd - physical else { break }
             } else if pc < physical || pc >= codeEnd { break }
+            if let monitor, translated,
+               try monitor.handle(esr: fault.syndrome, pc: pc, ipa: fault.physical_address) { continue }
             if translated, display != nil, case let .asc(_, image, _) = target,
                pc.isMultiple(of: 4), image.codeBytes >= 4, pc - image.base <= UInt64(image.codeBytes - 4),
                let operation = VPhoneARM64PreIndex(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome) {
@@ -203,9 +210,16 @@ enum VPhoneFirmwareEntry {
                             counterLimit = true
                             break execution
                         }
-                        if counterReads.isMultiple(of: 256) {
-                            let link = hv_reg_t(rawValue: HV_REG_X0.rawValue + 30)
-                            try requireHV(hv_vcpu_get_reg(cpu, link, &counterReturn), "counter return address")
+                        let link = hv_reg_t(rawValue: HV_REG_X0.rawValue + 30)
+                        let previous = counterReturn
+                        try requireHV(hv_vcpu_get_reg(cpu, link, &counterReturn), "counter return address")
+                        counterRepeats = previous == counterReturn ? counterRepeats + 1 : 1
+                        if loop == nil, counterRepeats == 64, display != nil,
+                           case let .asc(_, image, payload) = target,
+                           let operation = try VPhoneDCPExclusive.find(cpu: cpu, image: image, payload: payload,
+                                                                     physical: physical, link: counterReturn) {
+                            loop = try operation.inspect()
+                            if mode == .exclusive { monitor = try operation.monitor() }
                         }
                         counterReads += 1
                         counterEnd = mach_absolute_time()
@@ -255,7 +269,9 @@ enum VPhoneFirmwareEntry {
                 writes.append(register.name)
             }
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit firmware register access")
+            if register.isPhysicalCounter { try monitor?.afterCounter(pc + 4) }
         }
+        try monitor?.close()
         let exit = pointer.pointee
         let kind: String
         var syndrome: String?
@@ -316,6 +332,7 @@ enum VPhoneFirmwareEntry {
                                counterReads: counterReads,
                                counterTicks: counterStart.map { counterEnd &- $0 },
                                counterReturnPC: counterStart == nil ? nil : hex(counterReturn),
+                               counterLoop: loop, exclusive: monitor?.counts,
                                osLocked: debug.locked, accessIPA: access,
                                guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)), guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)),
                                guestFaultAddress: hex(system(HV_SYS_REG_FAR_EL1)), vectorBase: hex(vectors),

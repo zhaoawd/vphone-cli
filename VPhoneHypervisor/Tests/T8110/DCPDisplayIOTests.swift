@@ -1,4 +1,5 @@
 func testASCDisplay(_ board: VPhoneD16Board) throws {
+    try testDCPWalk()
     // LDR Xt, [Xn, #imm]! and STR Xt, [Xn, #imm]! in the A64 pre-index class.
     let read: UInt64 = 0x9200_0006, write = read | 64
     let fields: UInt32 = (0xF8 << 24) | (3 << 10) | (8 << 5)

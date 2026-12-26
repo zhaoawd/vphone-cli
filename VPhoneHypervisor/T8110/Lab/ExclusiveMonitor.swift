@@ -109,8 +109,8 @@ final class VPhoneExclusiveMonitor {
 
     private func step() throws {
         let flags = try read(HV_REG_CPSR)
-        guard flags & 0x1F == 5, counts.steps - startStep <= 512 else {
-            throw VPhoneT8110Error("Exclusive step outside EL1h or over budget")
+        guard flags & 0x1E == 4, counts.steps - startStep <= 512 else {
+            throw VPhoneT8110Error("Exclusive step outside EL1 or over budget")
         }
         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, flags | Self.step), "step exclusive operation")
     }

@@ -117,4 +117,16 @@ result=$("$lab" dcp-display "$inputs")
 [[ $(dcp_observation displayIO.1.offset) == 333880 && $(dcp_observation displayIO.1.value) == 844447076722568 ]]
 [[ $(dcp_observation stop) == counterLimit && $(dcp_observation counterReads) == 4096 ]]
 [[ $(dcp_observation counterReturnPC) == 0x33dc4 && $(dcp_observation pc) == 0x1c1dc ]]
+[[ $(dcp_observation counterLoop.loadPC) == 212380 && $(dcp_observation counterLoop.storePC) == 212476 ]]
+[[ $(dcp_observation counterLoop.mapping.address) == 5457032 && $(dcp_observation counterLoop.mapping.ipa) == 34365203592 ]]
+[[ $(dcp_observation counterLoop.mapping.attribute) == 255 ]]
 print "dcp-display reproduced the physical counter loop after both disp0 reads"
+
+result=$("$lab" dcp-exclusive "$inputs")
+[[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation stop) == memoryWrite ]]
+[[ $(dcp_observation exclusive.loads) == 1 && $(dcp_observation exclusive.steps) == 62 ]]
+[[ $(dcp_observation exclusive.stores) == 1 && $(dcp_observation exclusive.conflicts) == 0 ]]
+[[ $(dcp_observation counterReads) == 72 && $(dcp_observation pc) == 0x209d4 ]]
+[[ $(dcp_observation accessIPA) == 0x231c04110 && $(dcp_observation pendingIO.offset) == 16656 ]]
+[[ $(dcp_observation pendingIO.width) == 4 && $(dcp_observation pendingIO.store) == 1 ]]
+print "dcp-exclusive completed the observed exclusive pair and reached the ASC FIFO enable"

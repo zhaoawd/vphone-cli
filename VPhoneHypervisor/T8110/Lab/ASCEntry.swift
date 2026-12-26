@@ -7,15 +7,15 @@ import Hypervisor
 enum VPhoneASCEntry {
     enum Mode: String {
         case first = "entry", setup, permissions, lock, tables, memory
-        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1, display
+        case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1, display, exclusive
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
-                                  .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display]
+                                  .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
-            case .aon0, .display: 0
+            case .aon0, .display, .exclusive: 0
             case .aon1: 1
             default: nil
             }
@@ -34,7 +34,8 @@ enum VPhoneASCEntry {
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control)
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile) : nil
-        let display = try mode == .display ? VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"]) : nil
+        let display = try mode == .display || mode == .exclusive ?
+            VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"]) : nil
         let size = pages.mappedBytes
         let data = pages.writable
         guard pages.executableBytes > image.entryOffset + pages.prefix, !data.isEmpty,
