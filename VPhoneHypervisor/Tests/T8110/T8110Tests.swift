@@ -1,0 +1,53 @@
+import Foundation
+
+struct TestFailure: Error, CustomStringConvertible {
+    let description: String
+    init(_ message: String) { description = message }
+}
+
+func check(_ condition: @autoclosure () throws -> Bool, _ message: String = #function,
+           file: StaticString = #fileID, line: UInt = #line) throws {
+    guard try condition() else { throw TestFailure("\(file):\(line) \(message)") }
+}
+
+func rejects(_ message: String = #function, _ body: () throws -> Void) throws {
+    do {
+        try body()
+    } catch let error as TestFailure {
+        throw error
+    } catch {
+        return
+    }
+    throw TestFailure("unexpected success in \(message)")
+}
+
+@main
+struct T8110Tests {
+    static func main() {
+        do {
+            try testD16Manifest()
+            try testFirmwareInventory()
+            try testAIC()
+            try testSamsungUART()
+            try testPhysicalMemory()
+            try testUATRead()
+            try testUATWrite()
+            try testDART()
+            try testG14Queue()
+            try testReferenceFrame()
+            try testMetalArchive()
+            if CommandLine.arguments.dropFirst().first == "--metal" {
+                try testFrames()
+                try testMetalReplay()
+            } else if CommandLine.arguments.dropFirst().first == "--archive" {
+                for path in CommandLine.arguments.dropFirst(2) { try testLocalArchive(URL(fileURLWithPath: path)) }
+            } else if let directory = CommandLine.arguments.dropFirst().first {
+                try testTargetTree(URL(fileURLWithPath: directory))
+            }
+            print("T8110 tests passed")
+        } catch {
+            FileHandle.standardError.write(Data("T8110 test failure: \(error)\n".utf8))
+            exit(1)
+        }
+    }
+}

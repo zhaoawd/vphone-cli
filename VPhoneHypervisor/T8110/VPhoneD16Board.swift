@@ -1,0 +1,192 @@
+import Foundation
+
+struct VPhoneD16Device: Encodable {
+    struct Window: Encodable {
+        let index: Int
+        let base: UInt64
+        let size: UInt64
+    }
+
+    let compatible: String
+    let windows: [Window]
+    let interrupts: [UInt32]
+    let mappers: [String]
+
+    var base: UInt64 { windows[0].base }
+    var size: UInt64 { windows[0].size }
+}
+
+struct VPhoneDARTMapper: Encodable, Hashable {
+    let controller: String
+    let stream: UInt32
+    let streamCount: UInt32
+    let base: UInt64
+    let size: UInt64
+}
+
+/// Immutable board data, taken from the Customer tree before any VM-specific edits.
+struct VPhoneD16Board: Encodable {
+    let width: Int
+    let height: Int
+    let cpuTypes: [String]
+    let devices: [String: VPhoneD16Device]
+    let dartMappers: [String: VPhoneDARTMapper]
+    let templateSize: Int
+
+    var aic: VPhoneD16Device { devices["aic"]! }
+    var uart: VPhoneD16Device { devices["uart0"]! }
+
+    init(directory: URL) throws {
+        let firmware = try VPhoneD16Firmware(manifest: Data(contentsOf: directory.appendingPathComponent("BuildManifest.plist")))
+        let image = try Data(contentsOf: directory.appendingPathComponent(firmware.treePath))
+        try firmware.verifyTree(image)
+        self = try VPhoneD16Firmware.decoded(image) { try Self(raw: $0) }
+    }
+
+    init(raw: UnsafeBufferPointer<UInt8>) throws {
+        guard let root = vphone_dt_parse(raw.baseAddress, raw.count) else {
+            throw VPhoneT8110Error("Malformed D16AP tree")
+        }
+        defer { vphone_dt_free(root) }
+        templateSize = vphone_dt_serialize_template(root, nil)
+        guard templateSize == raw.count else { throw VPhoneT8110Error("Unexpected trailing device tree data") }
+        var encoded = [UInt8](repeating: 0, count: templateSize)
+        guard vphone_dt_serialize_template(root, &encoded) == templateSize, encoded.elementsEqual(raw) else {
+            throw VPhoneT8110Error("Lossy device tree round trip")
+        }
+        let tree = Node(root)
+        let bus = try tree.child("arm-io")
+        guard try tree.string("model") == "iPhone14,4", try tree.string("compatible") == "D16AP",
+              try bus.string("compatible") == "arm-io,t8110"
+        else { throw VPhoneT8110Error("Device tree is not D16AP") }
+        let cpus = try tree.child("cpus").children()
+        cpuTypes = try cpus.map { try $0.string("cluster-type") }
+        let display = try bus.child("disp0")
+        width = try Int(display.word("canvas-width"))
+        height = try Int(display.word("canvas-height"))
+        guard width == 1125, height == 2436, cpuTypes == ["E", "E", "E", "E", "P", "P"] else {
+            throw VPhoneT8110Error("Unexpected D16AP display or CPU topology")
+        }
+
+        let ranges = try bus.words("ranges", UInt64.self)
+        guard ranges.count.isMultiple(of: 3), !ranges.isEmpty else { throw VPhoneT8110Error("Invalid arm-io ranges") }
+        let names = ["aic", "uart0", "pmgr", "ans", "sart-ans", "sep", "dart-sep", "mtp", "dart-mtp",
+                     "sgx", "gfx-asc", "dcp", "disp0", "dart-dcp", "dart-disp0", "scaler0", "dart-scaler"]
+        let aicHandle = try bus.child("aic").word("AAPL,phandle")
+        var mappers: [UInt32: String] = [:]
+        var dart: [String: VPhoneDARTMapper] = [:]
+        for device in bus.children() {
+            let name = try device.string("name")
+            let mapperNodes: [Node]
+            switch name {
+            case "sart-ans", "mapper-gfx-asc": mapperNodes = [device]
+            case "dart-sep", "dart-dcp", "dart-disp0", "dart-scaler", "dart-mtp": mapperNodes = device.children()
+            default: continue
+            }
+            for mapper in mapperNodes {
+                let handle = try mapper.word("AAPL,phandle")
+                guard mappers[handle] == nil else { throw VPhoneT8110Error("Duplicate mapper") }
+                let mapperName = try mapper.string("name")
+                mappers[handle] = mapperName
+                if name.hasPrefix("dart-") {
+                    let stream = try mapper.word("reg"), count = try device.word("sid-count")
+                    let base = try device.scalar("vm-base"), size = try device.scalar("vm-size")
+                    guard try device.string("compatible") == "dart,t8110", try device.word("page-size") == 16384,
+                          stream < count, try device.words("sid", UInt32.self).contains(stream),
+                          base < 1 << 36, size > 0, size <= (1 << 36) - base, dart[mapperName] == nil else {
+                        throw VPhoneT8110Error("Invalid stream or aperture for \(mapperName)")
+                    }
+                    dart[mapperName] = VPhoneDARTMapper(controller: name, stream: stream, streamCount: count,
+                                                       base: base, size: size)
+                }
+            }
+        }
+        var result: [String: VPhoneD16Device] = [:]
+        for name in names {
+            let node = try bus.child(name)
+            let windows = try node.windows(ranges: ranges)
+            let interrupts = try node.words("interrupts", UInt32.self, optional: true)
+            if !interrupts.isEmpty, try node.word("interrupt-parent") != aicHandle {
+                throw VPhoneT8110Error("Unexpected interrupt controller for \(name)")
+            }
+            let links = try node.words("iommu-parent", UInt32.self, optional: true).map { handle in
+                guard let mapper = mappers[handle] else { throw VPhoneT8110Error("Unknown mapping for \(name)") }
+                return mapper
+            }
+            result[name] = try VPhoneD16Device(compatible: node.string("compatible"), windows: windows,
+                                              interrupts: interrupts, mappers: links)
+        }
+        guard result["aic"]?.compatible == "aic,2", result["uart0"]?.compatible == "uart-1,samsung",
+              result["sgx"]?.compatible == "gpu,t8110", result["gfx-asc"]?.mappers == ["mapper-gfx-asc"],
+              result["disp0"]?.mappers == ["mapper-disp0", "mapper-disp0-piodma"],
+              result["dcp"]?.mappers == ["mapper-dcp"], result["ans"]?.mappers == ["sart-ans"]
+        else { throw VPhoneT8110Error("Incompatible D16AP devices") }
+        devices = result
+        dartMappers = dart
+    }
+}
+
+private struct Node {
+    let pointer: OpaquePointer
+    init(_ pointer: OpaquePointer) { self.pointer = pointer }
+
+    func children() -> [Node] {
+        var nodes: [Node] = []
+        while let child = vphone_dt_child_at(pointer, UInt32(nodes.count)) { nodes.append(Node(child)) }
+        return nodes
+    }
+
+    func child(_ name: String) throws -> Node {
+        let matches = try children().filter { try $0.string("name") == name }
+        guard matches.count == 1 else { throw VPhoneT8110Error("Expected one device tree child named \(name)") }
+        return matches[0]
+    }
+
+    func bytes(_ name: String, optional: Bool = false) throws -> UnsafeRawBufferPointer {
+        var size: UInt32 = 0
+        let data = vphone_dt_prop(pointer, name, &size)
+        guard data != nil || optional else { throw VPhoneT8110Error("Missing device tree property \(name)") }
+        return UnsafeRawBufferPointer(start: data, count: Int(size))
+    }
+
+    func string(_ name: String) throws -> String {
+        let value = try bytes(name)
+        return String(decoding: value.prefix { $0 != 0 }, as: UTF8.self)
+    }
+
+    func word(_ name: String) throws -> UInt32 {
+        let values = try words(name, UInt32.self)
+        guard values.count == 1 else { throw VPhoneT8110Error("Expected one cell for \(name)") }
+        return values[0]
+    }
+
+    func scalar(_ name: String) throws -> UInt64 {
+        let values = try words(name, UInt32.self)
+        guard values.count == 1 || values.count == 2 else { throw VPhoneT8110Error("Invalid \(name) scalar") }
+        return UInt64(values[0]) | (values.count == 2 ? UInt64(values[1]) << 32 : 0)
+    }
+
+    func words<T: FixedWidthInteger>(_ name: String, _ type: T.Type, optional: Bool = false) throws -> [T] {
+        let data = try bytes(name, optional: optional)
+        guard data.count.isMultiple(of: MemoryLayout<T>.size) else { throw VPhoneT8110Error("Invalid \(name) size") }
+        return stride(from: 0, to: data.count, by: MemoryLayout<T>.size).map {
+            T(littleEndian: data.loadUnaligned(fromByteOffset: $0, as: T.self))
+        }
+    }
+
+    func windows(ranges: [UInt64]) throws -> [VPhoneD16Device.Window] {
+        let reg = try words("reg", UInt64.self)
+        guard reg.count.isMultiple(of: 2), reg.count >= 2, reg[1] != 0 else { throw VPhoneT8110Error("Invalid reg") }
+        var windows: [VPhoneD16Device.Window] = []
+        for index in stride(from: 0, to: reg.count, by: 2) where reg[index + 1] != 0 {
+            let address = reg[index], length = reg[index + 1]
+            guard let r = stride(from: 0, to: ranges.count, by: 3).first(where: {
+                address >= ranges[$0] && length <= ranges[$0 + 2] && address - ranges[$0] <= ranges[$0 + 2] - length
+            }) else { throw VPhoneT8110Error("Unmapped register bank in \(try string("name"))") }
+            let (base, overflow) = ranges[r + 1].addingReportingOverflow(address - ranges[r])
+            guard !overflow, length <= UInt64.max - base else { throw VPhoneT8110Error("Physical window overflow") }
+            windows.append(.init(index: index / 2, base: base, size: length))
+        }
+        return windows
+    }
+}

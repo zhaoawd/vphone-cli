@@ -1,0 +1,68 @@
+import Foundation
+
+@main
+struct T8110Lab {
+    static func main() {
+        do {
+            let arguments = CommandLine.arguments
+            if arguments.count == 3, arguments[1] == "archive" {
+                let data = try readBytes(arguments[2], limit: VPhoneDeviceRAM.transferLimit)
+                try report(VPhoneMetalArchive(data).programs)
+                return
+            }
+            if arguments.count == 3, arguments[1] == "queues" {
+                let capture: VPhoneG14Capture = try readCapture(arguments[2])
+                try report(capture.decode())
+                return
+            }
+            guard arguments.count >= 3, ["inspect": 3, "verify": 3, "smoke": 3, "sample": 4, "replay": 5][arguments[1]] == arguments.count else {
+                throw VPhoneT8110Error("""
+                Usage: vphone-t8110-lab inspect|verify|smoke <firmware directory>
+                       vphone-t8110-lab queues <G14 capture.json>
+                       vphone-t8110-lab archive <Metal binary archive>
+                       vphone-t8110-lab sample <firmware directory> <trace.json>
+                       vphone-t8110-lab replay <firmware directory> <trace.json> <frame.png>
+                """)
+            }
+            let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
+            let board = try VPhoneD16Board(directory: directory)
+            switch arguments[1] {
+            case "replay":
+                let trace: VPhoneFrameTrace = try readCapture(arguments[3])
+                try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4])))
+            case "sample":
+                let trace = try VPhoneFrameTrace.diagnostic(board)
+                let data = try JSONEncoder().encode(trace)
+                try data.write(to: URL(fileURLWithPath: arguments[3]), options: .withoutOverwriting)
+                try report(["sampleBytes": data.count])
+            case "verify": try report(VPhoneD16Firmware.inventory(directory))
+            case "smoke": try report(VPhoneD16Diagnostic.run(board))
+            default: try report(board)
+            }
+        } catch {
+            FileHandle.standardError.write(Data("vphone-t8110-lab: \(error)\n".utf8))
+            exit(1)
+        }
+    }
+
+    static func readCapture<T: Decodable>(_ path: String) throws -> T {
+        try JSONDecoder().decode(T.self, from: readBytes(path, limit: 96 << 20))
+    }
+
+    static func readBytes(_ path: String, limit: Int) throws -> Data {
+        let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+        defer { try? file.close() }
+        guard let data = try file.read(upToCount: limit + 1), !data.isEmpty, data.count <= limit else {
+            throw VPhoneT8110Error("Empty or oversized capture")
+        }
+        return data
+    }
+
+    static func report(_ result: some Encodable) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let json = try encoder.encode(result)
+        FileHandle.standardOutput.write(json)
+        FileHandle.standardOutput.write(Data([10]))
+    }
+}

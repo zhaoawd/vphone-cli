@@ -1,0 +1,135 @@
+import Foundation
+import Metal
+
+/// Metal backend for validated host operations. Input files supply data,
+/// never MSL source. Unknown operations fail during trace decoding.
+final class VPhoneAGXRenderer {
+    struct Frame {
+        let bytes: Data
+        let draws: Int
+        let computePasses: Int
+        let gpuSeconds: Double
+    }
+
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    let output = VPhoneMetalOutput()
+    private let pipeline: MTLRenderPipelineState
+    private let swap: MTLComputePipelineState
+
+    init() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw VPhoneT8110Error("Metal is unavailable")
+        }
+        self.device = device
+        self.queue = queue
+        let library = try device.makeLibrary(source: Self.source, options: nil)
+        guard let transform = library.makeFunction(name: "swap_rb") else { throw VPhoneT8110Error("Missing compute kernel") }
+        swap = try device.makeComputePipelineState(function: transform)
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.vertexFunction = library.makeFunction(name: "cover")
+        descriptor.fragmentFunction = library.makeFunction(name: "layer")
+        let attachment = descriptor.colorAttachments[0]!
+        attachment.pixelFormat = .bgra8Unorm
+        attachment.isBlendingEnabled = true
+        attachment.sourceRGBBlendFactor = .one
+        attachment.sourceAlphaBlendFactor = .one
+        attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
+    }
+
+    private func texture(_ layout: VPhoneBGRASurface, usage: MTLTextureUsage, storage: MTLStorageMode = .shared) throws -> MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: layout.width,
+                                                                  height: layout.height, mipmapped: false)
+        descriptor.storageMode = storage
+        descriptor.usage = usage
+        guard let texture = device.makeTexture(descriptor: descriptor) else { throw VPhoneT8110Error("Metal texture allocation failed") }
+        return texture
+    }
+
+    func upload(_ image: VPhoneBGRASurface, _ data: Data) throws -> MTLTexture {
+        guard try image.byteCount() == data.count else { throw VPhoneT8110Error("Invalid upload size") }
+        let result = try texture(image, usage: .shaderRead)
+        let region = MTLRegionMake2D(0, 0, image.width, image.height)
+        data.withUnsafeBytes { result.replace(region: region, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: image.stride) }
+        return result
+    }
+
+    func render(_ input: VPhoneRenderInput) throws -> Frame {
+        let layout = input.target
+        guard let command = queue.makeCommandBuffer() else { throw VPhoneT8110Error("No command buffer") }
+        command.label = "AGX normalized frame"
+        let target = try texture(layout, usage: [.renderTarget, .shaderRead])
+        var sources: [MTLTexture] = []
+        var passes = 0, draws = 0
+        for (layer, bytes) in zip(input.layers, input.pixels) {
+            let source = try upload(layer.source, bytes)
+            switch layer.operation {
+            case .copy: sources.append(source)
+            case .swapRedBlue:
+                let result = try texture(layer.source, usage: [.shaderRead, .shaderWrite], storage: .private)
+                guard let encoder = command.makeComputeCommandEncoder() else { throw VPhoneT8110Error("No compute encoder") }
+                encoder.setComputePipelineState(swap)
+                encoder.setTexture(source, index: 0)
+                encoder.setTexture(result, index: 1)
+                encoder.dispatchThreads(MTLSize(width: source.width, height: source.height, depth: 1),
+                                        threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+                encoder.endEncoding()
+                passes += 1
+                sources.append(result)
+            }
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
+        pass.colorAttachments[0].storeAction = .store
+        guard let render = command.makeRenderCommandEncoder(descriptor: pass) else { throw VPhoneT8110Error("No render encoder") }
+        render.setRenderPipelineState(pipeline)
+        for (layer, source) in zip(input.layers, sources) {
+            let x = max(0, layer.x), y = max(0, layer.y)
+            let width = min(layout.width, layer.x + layer.width) - x
+            let height = min(layout.height, layer.y + layer.height) - y
+            if width <= 0 || height <= 0 { continue }
+            render.setScissorRect(MTLScissorRect(x: x, y: y, width: width, height: height))
+            var rectangle = SIMD4(Int32(layer.x), Int32(layer.y), Int32(layer.width), Int32(layer.height))
+            var opacity = Float(layer.opacity) / 255
+            render.setFragmentBytes(&rectangle, length: MemoryLayout.size(ofValue: rectangle), index: 0)
+            render.setFragmentBytes(&opacity, length: MemoryLayout.size(ofValue: opacity), index: 1)
+            render.setFragmentTexture(source, index: 0)
+            render.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            draws += 1
+        }
+        render.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed else {
+            throw VPhoneT8110Error("Metal command failed: \(command.error?.localizedDescription ?? "unknown")")
+        }
+        var bytes = try Data(count: layout.byteCount())
+        let region = MTLRegionMake2D(0, 0, layout.width, layout.height)
+        bytes.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: layout.stride, from: region, mipmapLevel: 0) }
+        return Frame(bytes: bytes, draws: draws, computePasses: passes, gpuSeconds: command.gpuEndTime - command.gpuStartTime)
+    }
+
+    private static let source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void swap_rb(texture2d<float,access::read> src [[texture(0)]],
+                        texture2d<float,access::write> dst [[texture(1)]],
+                        uint2 p [[thread_position_in_grid]]) {
+        dst.write(src.read(p).bgra, p);
+    }
+    vertex float4 cover(uint i [[vertex_id]]) {
+        return float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, 0, 1);
+    }
+    fragment float4 layer(float4 position [[position]], constant int4 &rect [[buffer(0)]],
+                          constant float &opacity [[buffer(1)]], texture2d<float,access::read> texture [[texture(0)]]) {
+        uint2 local = uint2(int2(position.xy) - rect.xy);
+        uint2 extent = uint2(texture.get_width(), texture.get_height());
+        uint2 pixel = (2 * local + 1) * extent / (2 * uint2(rect.zw));
+        return texture.read(pixel) * opacity;
+    }
+    """
+}

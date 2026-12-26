@@ -1,0 +1,83 @@
+import Foundation
+
+func testReplayMemory(_ board: VPhoneD16Board) throws {
+    let source = try VPhoneFrameTrace.diagnostic(board)
+    let data = try JSONEncoder().encode(source)
+    let trace = try JSONDecoder().decode(VPhoneFrameTrace.self, from: data)
+    try check(trace.origin == .synthetic)
+    let memory = try VPhoneFrameMemory(trace, board: board)
+    try rejects { _ = try memory.prepare() }
+    try memory.configureDisplay()
+    let frame = try memory.prepare()
+    try check(frame.input.target.width == 1125 && frame.input.target.height == 2436)
+    try check(frame.destination.ranges.count > 600)
+    let first = frame.destination.ranges[0], second = frame.destination.ranges[1]
+    try check(second.upperBound == first.lowerBound)
+    let output = Data(repeating: 0xAB, count: try frame.input.target.byteCount())
+    let readback = try memory.publish(frame, bytes: output)
+    try check(readback == output)
+    try rejects { _ = try memory.publish(frame, bytes: output) }
+    let pending = try memory.prepare()
+    try memory.bus.write(memory.bankBase + 0x80, size: 4, value: 0)
+    try rejects { _ = try memory.publish(pending, bytes: output) }
+    var stale = trace
+    stale.displayAddress += 0x4000
+    let other = try VPhoneFrameMemory(stale, board: board)
+    try other.configureDisplay()
+    try rejects { _ = try other.prepare() }
+    var invalid = trace
+    invalid.ramSize = Int.max
+    try rejects { _ = try VPhoneFrameMemory(invalid, board: board) }
+    invalid = trace
+    invalid.version += 1
+    try rejects { _ = try VPhoneFrameMemory(invalid, board: board) }
+}
+
+func testMetalReplay() throws {
+    let renderer = try VPhoneAGXRenderer()
+    let source = VPhoneBGRASurface(address: 0x10000, width: 3, height: 2, stride: 16)
+    let target = VPhoneBGRASurface(address: 0x18000, width: 73, height: 51, stride: 320)
+    let background = VPhoneRenderLayer(source: source, x: -3, y: -6, width: 79, height: 60,
+                                       opacity: 255, operation: .copy)
+    let foreground = VPhoneRenderLayer(source: source, x: 13, y: 5, width: 30, height: 29,
+                                       opacity: 203, operation: .swapRedBlue)
+    let data = Data([5, 90, 22, 100, 127, 34, 51, 255, 0, 120, 88, 128, 22, 22, 22, 22,
+                     173, 2, 90, 255, 25, 50, 75, 100, 127, 90, 0, 127, 11, 11, 11, 11])
+    let input = try VPhoneRenderInput(target: target, layers: [background, foreground], pixels: [data, data])
+    let frame = try renderer.render(input)
+    let reference = input.reference()
+    try check(frame.bytes.count == reference.count)
+    try check(frame.computePasses == 1 && frame.draws == 2)
+    try check(zip(frame.bytes, reference).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
+    let second = try renderer.render(input)
+    try check(frame.bytes == second.bytes)
+    print("Metal compute, clipping, blending and row padding passed")
+}
+
+func testReferenceFrame() throws {
+    let image = VPhoneBGRASurface(address: 0x4000, width: 2, height: 1, stride: 12)
+    let target = VPhoneBGRASurface(address: 0x8000, width: 4, height: 2, stride: 20)
+    let layer = VPhoneRenderLayer(source: image, x: -1, y: 0, width: 4, height: 2, opacity: 255, operation: .swapRedBlue)
+    let pixels = Data([31, 63, 127, 255, 0, 10, 90, 128, 3, 3, 3, 3])
+    let draw = try VPhoneRenderInput(target: target, layers: [layer], pixels: [pixels])
+    let result = draw.reference()
+    let row = Data([127, 63, 31, 255, 90, 10, 0, 255, 90, 10, 0, 255, 0, 0, 0, 255, 0, 0, 0, 0])
+    try check(result == row + row)
+    var second = layer
+    second.operation = .copy
+    second.opacity = 128
+    let blended = try VPhoneRenderInput(target: target, layers: [layer, second], pixels: [pixels, pixels])
+    try check(blended.reference().prefix(4) == Data([79, 63, 79, 255]))
+    try rejects { _ = try VPhoneRenderInput(target: target, layers: [layer], pixels: []) }
+    try rejects { _ = try VPhoneRenderInput(target: target, layers: [layer], pixels: [pixels.dropLast()]) }
+    var invalid = target
+    invalid.stride = 15
+    try rejects { _ = try invalid.byteCount() }
+    invalid.width = Int.max
+    try rejects { _ = try invalid.byteCount() }
+    second.width = 0
+    try rejects { _ = try VPhoneRenderInput(target: target, layers: [second], pixels: [pixels]) }
+    second.width = 1
+    second.x = .max
+    try rejects { _ = try VPhoneRenderInput(target: target, layers: [second], pixels: [pixels]) }
+}

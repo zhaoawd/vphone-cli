@@ -57,6 +57,42 @@ BLKIO_TDEPS   := $(BLKIO_TESTS) Tests/BlkioFakeServer.h $(BLKIO_SRCS) $(HDRS)
 
 all: $(LIB) $(TARGET)
 
+.PHONY: test-dt
+test-dt: $(OUT)/vphone_hv_fw.o
+	$(CC) $(CFLAGS) Tests/DeviceTreeTests.c $< -lcompression -o $(OUT)/DeviceTreeTests
+	@$(OUT)/DeviceTreeTests
+
+# Research harness only. The bundle keeps the existing CLI and guest identity.
+T8110_SRC := $(wildcard T8110/*.swift)
+T8110_TESTS := $(wildcard Tests/T8110/*.swift)
+T8110_LAB := $(wildcard T8110/Lab/*.swift)
+T8110_COMMON := $(T8110_SRC) $(OUT)/vphone_hv_fw.o $(OUT)/vphone_hv_frame.o T8110/Bridge.h Makefile
+T8110_LINK := -lcompression -framework Hypervisor -framework Metal -framework IOSurface -framework QuartzCore
+T8110_SWIFT := xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.2 \
+               -module-cache-path "$(abspath $(OUT)/.build/T8110Modules)"
+
+.PHONY: test-t8110 test-t8110-metal t8110-lab
+test-t8110: test-dt $(OUT)/T8110Tests
+	@$(OUT)/T8110Tests $(if $(T8110_INPUTS),"$(T8110_INPUTS)")
+
+t8110-lab: $(OUT)/vphone-t8110-lab
+
+test-t8110-metal: $(OUT)/T8110Tests
+	@$(OUT)/T8110Tests --metal
+
+$(OUT)/ConsoleGuest.o: T8110/Lab/ConsoleGuest.S
+	@mkdir -p $(OUT)
+	$(CC) $(ARCHFLAGS) -c $< -o $@
+
+$(OUT)/vphone-t8110-lab: $(T8110_COMMON) $(T8110_LAB) $(OUT)/ConsoleGuest.o T8110/Lab/Bridge.h entitlements.plist
+	$(T8110_SWIFT) -O -import-objc-header T8110/Lab/Bridge.h $(filter %.swift %.o,$^) $(T8110_LINK) -o $@
+ifeq ($(CODESIGN),1)
+	codesign -s - --entitlements entitlements.plist -f $@
+endif
+
+$(OUT)/T8110Tests: $(T8110_COMMON) $(T8110_TESTS)
+	$(T8110_SWIFT) -g -import-objc-header T8110/Bridge.h $(filter %.swift %.o,$^) $(T8110_LINK) -o $@
+
 $(OUT)/%.o: %.c $(HDRS)
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -227,6 +263,8 @@ test-usb-ip:
 	@$(OUT)/UsbExportTests-tsan
 
 clean:
+	rm -rf $(OUT)/.build/T8110Modules
+	rm -f $(OUT)/DeviceTreeTests $(OUT)/T8110Tests $(OUT)/vphone-t8110-lab $(OUT)/ConsoleGuest.o
 	rm -f $(LIB_OBJS) $(MAIN_OBJ) $(LIB) $(TARGET) $(BENCH) $(OUT)/vphone_hv_bench.o $(BLKBENCH) $(OUT)/vphone_hv_blkbench.o \
 	  $(OUT)/PowerSourceTests $(OUT)/ShadowTLBITests $(OUT)/OwedFlushModel $(OUT)/TLBIStubTests $(OUT)/SepMboxTests $(OUT)/RamEntryTests $(OUT)/CodeCopyTests $(OUT)/VsockCreditTests $(OUT)/NvramBankTests $(OUT)/QoSTests $(OUT)/GpuTaskTests $(OUT)/UsbTransportTests $(OUT)/UsbIpTests $(OUT)/UsbExportTests $(OUT)/UsbExportTests-tsan $(OUT)/snapshot_tests \
 	  $(addprefix $(OUT)/,blkio-tests blkio-tests-asan blkio-tests-tsan blkio-virtio-tests)

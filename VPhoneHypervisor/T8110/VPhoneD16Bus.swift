@@ -1,0 +1,97 @@
+/// Device state belongs to the vCPU thread. An unknown transaction stops
+/// the bring-up run so a driver waiting on an unimplemented register is visible.
+final class VPhoneD16Bus {
+    let board: VPhoneD16Board
+    let uartIRQ: UInt32
+    private var aic = VPhoneAIC2()
+    private var uart = VPhoneSamsungUART()
+    private struct Bank {
+        let controller: String
+        let window: VPhoneD16Device.Window
+        let device: VPhoneDART
+    }
+    private var banks: [Bank] = []
+    private(set) var lastEvent: UInt32 = 0
+    private(set) var events = 0
+    var irq: Bool { aic.pending }
+    var console: [UInt8] { uart.transmitted }
+
+    init(board: VPhoneD16Board) throws {
+        guard let irq = board.uart.interrupts.first, irq < VPhoneAIC2.lineCount,
+              board.aic.size >= VPhoneAIC2.event + 4, board.uart.size >= 0x30 else {
+            throw VPhoneT8110Error("Invalid D16AP console or AIC window")
+        }
+        self.board = board
+        uartIRQ = irq
+        for (name, mappers) in Dictionary(grouping: board.dartMappers.values, by: \.controller) {
+            guard let dart = board.devices[name] else { throw VPhoneT8110Error("Missing DART \(name)") }
+            for window in dart.windows {
+                let device = try VPhoneDART(controller: name, mappers: mappers)
+                banks.append(Bank(controller: name, window: window, device: device))
+            }
+        }
+    }
+
+    func client(mapper name: String, bank index: Int, ram: VPhoneDeviceRAM) throws -> VPhoneDMA {
+        guard let mapper = board.dartMappers[name],
+              let match = banks.first(where: { $0.controller == mapper.controller && $0.window.index == index })
+        else { throw VPhoneT8110Error("Missing DART bank \(name)/\(index)") }
+        return try match.device.client(stream: mapper.stream, ram: ram)
+    }
+
+    func receive(_ byte: UInt8) throws {
+        try uart.receive(byte)
+        try aic.setLine(uartIRQ, high: uart.pending)
+    }
+
+    private enum Register {
+        case aic(UInt64)
+        case uart(UInt64)
+        case dart(VPhoneDART, UInt64)
+    }
+
+    private func register(_ address: UInt64, size: UInt32) throws -> Register {
+        let aic = board.aic, uart = board.uart
+        if address >= aic.base, address - aic.base < aic.size, size == 4 {
+            return .aic(address - aic.base)
+        }
+        if address >= uart.base, address - uart.base < uart.size {
+            let offset = address - uart.base
+            if size == 4 || (size == 1 && (offset == 0x20 || offset == 0x24)) { return .uart(offset) }
+        }
+        if size == 4, let bank = banks.first(where: {
+            address >= $0.window.base && address - $0.window.base < $0.window.size
+        }) {
+            return .dart(bank.device, address - bank.window.base)
+        }
+        throw VPhoneT8110Error("Unsupported \(size)-byte MMIO at 0x\(String(address, radix: 16))")
+    }
+
+    func read(_ address: UInt64, size: UInt32) throws -> UInt64 {
+        switch try register(address, size: size) {
+        case let .dart(dart, offset): return try UInt64(dart.read(offset))
+        case let .aic(offset):
+            let value = try aic.read(offset)
+            if offset == VPhoneAIC2.event, value != 0 {
+                lastEvent = value
+                events += 1
+            }
+            return UInt64(value)
+        case let .uart(offset):
+            let value = try uart.read(offset)
+            try aic.setLine(uartIRQ, high: uart.pending)
+            return UInt64(value)
+        }
+    }
+
+    func write(_ address: UInt64, size: UInt32, value: UInt64) throws {
+        switch try register(address, size: size) {
+        case let .dart(dart, offset): try dart.write(offset, UInt32(truncatingIfNeeded: value))
+        case let .aic(offset):
+            try aic.write(offset, UInt32(truncatingIfNeeded: value))
+        case let .uart(offset):
+            try uart.write(offset, UInt32(truncatingIfNeeded: value))
+            try aic.setLine(uartIRQ, high: uart.pending)
+        }
+    }
+}

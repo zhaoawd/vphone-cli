@@ -1,0 +1,174 @@
+import Foundation
+import Hypervisor
+
+private func requireHV(_ status: hv_return_t, _ operation: String) throws {
+    guard status == HV_SUCCESS else {
+        throw VPhoneT8110Error("\(operation) failed (0x\(String(UInt32(bitPattern: status), radix: 16)))")
+    }
+}
+
+/// The whole lifecycle runs synchronously on the vCPU owner thread.
+/// No GIC is created. Only the timeout handler may request an asynchronous exit.
+struct VPhoneD16Diagnostic {
+    struct Result: Encodable {
+        var program = "D16 console diagnostic"
+        var console = ""
+        var mmio = 0
+        var irqCount = 0
+        var event: UInt32 = 0
+        var timerCount = 0
+        var waitExits = 0
+        var displayProgrammed = false
+    }
+
+    private let cpu: hv_vcpu_t
+    private let state: UnsafeMutablePointer<hv_vcpu_exit_t>
+    private let bus: VPhoneD16Bus
+    private var result = Result()
+
+    static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil) throws -> Result {
+        let bus = try frame?.bus ?? VPhoneD16Bus(board: board)
+        try bus.receive(0x49)
+        let size = Int(VPHONE_PAGE_SZ)
+        let ipa: UInt64 = 0x7_FFFF_C000
+        guard let code = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0),
+              code != MAP_FAILED, vphone_d16_console_size() <= size else {
+            throw VPhoneT8110Error("Could not allocate diagnostic code page")
+        }
+        defer { munmap(code, size) }
+        code.copyMemory(from: vphone_d16_console_code(), byteCount: vphone_d16_console_size())
+        sys_icache_invalidate(code, size)
+        try requireHV(hv_vm_create(nil), "hv_vm_create")
+        defer { hv_vm_destroy() }
+        try requireHV(hv_vm_map(code, ipa, size, UInt64(HV_MEMORY_READ | HV_MEMORY_EXEC)), "hv_vm_map")
+        defer { hv_vm_unmap(ipa, size) }
+        var cpu: hv_vcpu_t = 0
+        var state: UnsafeMutablePointer<hv_vcpu_exit_t>?
+        try requireHV(hv_vcpu_create(&cpu, &state, nil), "hv_vcpu_create")
+        defer { hv_vcpu_destroy(cpu) }
+        guard let state else { throw VPhoneT8110Error("Missing vCPU exit data") }
+        var diagnostic = Self(cpu: cpu, state: state, bus: bus)
+        guard let frame else {
+            try diagnostic.set(HV_REG_X10, 0)
+            return try diagnostic.execute(ipa)
+        }
+        guard frame.ram.base == 0x8_0000_0000, frame.stream == 0, frame.trace.contexts % 0x4000 == 0,
+              frame.trace.context < 1024 else { throw VPhoneT8110Error("Unsupported D16 diagnostic memory layout") }
+        let ttbrAddress = frame.trace.contexts + UInt64(frame.trace.context) * 16
+        let ttbr = try frame.ram.word(at: ttbrAddress)
+        return try frame.ram.withReadOnlyMapping { bytes in
+            try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), frame.ram.base, frame.ram.size,
+                                    UInt64(HV_MEMORY_READ)), "map replay RAM")
+            defer { hv_vm_unmap(frame.ram.base, frame.ram.size) }
+            try diagnostic.set(HV_REG_X10, frame.bankBase)
+            try diagnostic.set(HV_REG_X11, UInt64(frame.trace.displayTTBR))
+            try diagnostic.set(HV_REG_X12, ttbrAddress)
+            var report = try diagnostic.execute(ipa)
+            guard try diagnostic.get(HV_REG_X13) == ttbr, report.mmio == 16 else {
+                throw VPhoneT8110Error("Guest DART initialization failed")
+            }
+            report.displayProgrammed = true
+            return report
+        }
+    }
+
+    private func set(_ register: hv_reg_t, _ value: UInt64) throws {
+        try requireHV(hv_vcpu_set_reg(cpu, register, value), "hv_vcpu_set_reg")
+    }
+
+    private func get(_ register: hv_reg_t) throws -> UInt64 {
+        var value: UInt64 = 0
+        try requireHV(hv_vcpu_get_reg(cpu, register, &value), "hv_vcpu_get_reg")
+        return value
+    }
+
+    private func system(_ register: hv_sys_reg_t) throws -> UInt64 {
+        var value: UInt64 = 0
+        try requireHV(hv_vcpu_get_sys_reg(cpu, register, &value), "hv_vcpu_get_sys_reg")
+        return value
+    }
+
+    private mutating func access(_ syndrome: UInt64, ipa: UInt64) throws {
+        let access = vphone_mmio_access(syndrome)
+        guard access.valid else { throw VPhoneT8110Error("Missing MMIO syndrome") }
+        let register = hv_reg_t(rawValue: HV_REG_X0.rawValue + access.reg)
+        if access.store {
+            let value = try access.reg == 31 ? 0 : get(register)
+            try bus.write(ipa, size: access.width, value: value)
+        } else {
+            let value = try bus.read(ipa, size: access.width)
+            if access.reg != 31 { try set(register, vphone_mmio_load_result(access, value)) }
+        }
+        result.mmio += 1
+    }
+
+    private mutating func execute(_ ipa: UInt64) throws -> Result {
+        let control = try system(HV_SYS_REG_SCTLR_EL1)
+        try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SCTLR_EL1, control & ~1), "SCTLR_EL1")
+        try requireHV(hv_vcpu_set_vtimer_offset(cpu, 0), "set timer offset")
+        try set(HV_REG_PC, ipa)
+        try set(HV_REG_CPSR, 0x3C5) // EL1h with exceptions initially masked
+        let base = bus.board.aic.base
+        try set(HV_REG_X0, bus.board.uart.base)
+        try set(HV_REG_X1, base)
+        try set(HV_REG_X2, base + VPhoneAIC2.maskClear + UInt64(bus.uartIRQ / 32) * 4)
+        try set(HV_REG_X3, 1 << (bus.uartIRQ % 32))
+        try set(HV_REG_X4, base + VPhoneAIC2.event)
+        try set(HV_REG_X5, 0x10000 | UInt64(bus.uartIRQ))
+
+        let queue = DispatchQueue(label: "vphone.d16.diagnostic.timeout")
+        let watchdog = DispatchSource.makeTimerSource(queue: queue)
+        let deadline = DispatchTime.now() + .seconds(3)
+        watchdog.schedule(deadline: deadline, repeating: .milliseconds(20))
+        watchdog.setEventHandler { [cpu] in
+            var id = cpu
+            hv_vcpus_exit(&id, 1)
+        }
+        watchdog.resume()
+        defer { watchdog.cancel(); queue.sync {} }
+
+        for _ in 0 ..< 1024 where DispatchTime.now() < deadline {
+            let enabled = try system(HV_SYS_REG_CNTV_CTL_EL0) & 3 == 1
+            let expires = try system(HV_SYS_REG_CNTV_CVAL_EL0)
+            let timer = enabled && mach_absolute_time() >= expires
+            try requireHV(hv_vcpu_set_vtimer_mask(cpu, timer), "mask timer")
+            try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_IRQ, bus.irq), "inject IRQ")
+            try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_FIQ, timer), "inject FIQ")
+            try requireHV(hv_vcpu_run(cpu), "hv_vcpu_run")
+            switch state.pointee.reason {
+            case HV_EXIT_REASON_CANCELED, HV_EXIT_REASON_VTIMER_ACTIVATED: continue
+            case HV_EXIT_REASON_EXCEPTION: break
+            default: throw VPhoneT8110Error("Unexpected vCPU exit reason")
+            }
+            let fault = state.pointee.exception
+            let syndrome = fault.syndrome
+            let pc = try get(HV_REG_PC)
+            switch (syndrome >> 26) & 63 {
+            case 1: // WFI
+                result.waitExits += 1
+                let until = try system(HV_SYS_REG_CNTV_CVAL_EL0)
+                guard !bus.irq, try system(HV_SYS_REG_CNTV_CTL_EL0) & 3 == 1 else {
+                    throw VPhoneT8110Error("Unexpected wait without timer")
+                }
+                mach_wait_until(min(until, deadline.rawValue))
+            case 0x24:
+                try access(syndrome, ipa: fault.physical_address)
+            case 0x16:
+                result.console = String(decoding: bus.console, as: UTF8.self)
+                result.event = bus.lastEvent
+                result.irqCount = bus.events
+                result.timerCount = try Int(truncatingIfNeeded: get(HV_REG_X7))
+                guard syndrome & 0xFFFF == 0, result.console == "DITT",
+                      result.event == 0x10000 | bus.uartIRQ, result.irqCount == 1,
+                      try get(HV_REG_X6) == 1, result.timerCount == 2, !bus.irq else {
+                    throw VPhoneT8110Error("Guest assertion at 0x\(String(pc, radix: 16)), \(result)")
+                }
+                return result
+            default:
+                throw VPhoneT8110Error("Exception 0x\(String(syndrome, radix: 16)) at 0x\(String(pc, radix: 16))")
+            }
+            try set(HV_REG_PC, pc + 4)
+        }
+        throw VPhoneT8110Error("Diagnostic timed out or exceeded the VM exit budget")
+    }
+}

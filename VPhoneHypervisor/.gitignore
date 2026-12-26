@@ -21,3 +21,7 @@ RamEntryTests
 SepMboxTests
 NvramBankTests
 UsbTransportTests
+GpuTaskTests
+T8110Tests
+DeviceTreeTests
+vphone-t8110-lab
