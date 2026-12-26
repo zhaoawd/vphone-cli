@@ -62,37 +62,51 @@ struct VPhoneRenderLayer: Codable {
 struct VPhoneRenderInput {
     let target: VPhoneFrameSurface
     let layers: [VPhoneRenderLayer]
-    let pixels: [Data]
-    let geometry: [Int: VPhoneAGXMesh]
+    enum Source {
+        case image(VPhoneAGXTexture)
+        case mesh(VPhoneAGXMesh)
 
-    init(target: VPhoneFrameSurface, layers: [VPhoneRenderLayer], pixels: [Data],
+        var reference: Data {
+            switch self {
+            case let .image(texture): texture.pixels
+            case let .mesh(mesh): mesh.reference()
+            }
+        }
+    }
+
+    let sources: [Source]
+
+    init(target: VPhoneFrameSurface, layers: [VPhoneRenderLayer], pixels: [Data?],
          geometry: [Int: VPhoneAGXMesh] = [:]) throws {
         _ = try target.byteCount()
-        guard target.isBGRA, (1 ... 32).contains(layers.count), layers.count == pixels.count else {
-            throw VPhoneT8110Error("Invalid render layer count")
+        guard target.isBGRA, (1 ... 32).contains(layers.count), layers.count == pixels.count,
+              geometry.keys.allSatisfy(layers.indices.contains) else {
+            throw VPhoneT8110Error("Invalid render layer count or binding")
         }
         var budget = VPhoneDeviceRAM.transferLimit
-        var normalized: [VPhoneRenderLayer] = [], buffers: [Data] = []
-        for (var layer, data) in zip(layers, pixels) {
+        var normalized = layers, sources: [Source] = []
+        for (i, layer) in layers.enumerated() {
+            let size = try layer.source.byteCount()
             guard (-4096 ... 4096).contains(layer.x), (-4096 ... 4096).contains(layer.y),
                   (1 ... 8192).contains(layer.width), (1 ... 8192).contains(layer.height),
-                  try layer.source.byteCount() == data.count, data.count <= budget else {
+                  size <= budget else {
                 throw VPhoneT8110Error("Invalid source image or draw rectangle")
             }
-            budget -= data.count
-            let (source, bytes) = try layer.source.normalize(data)
-            layer.source = source
-            normalized.append(layer)
-            buffers.append(bytes)
+            budget -= size
+            switch (pixels[i], geometry[i]) {
+            case let (.some(data), nil) where data.count == size:
+                let (source, bytes) = try layer.source.normalize(data)
+                normalized[i].source = source
+                sources.append(.image(try VPhoneAGXTexture(source, bytes)))
+            case let (nil, .some(mesh)) where layer.source == mesh.target && layer.operation == .copy:
+                sources.append(.mesh(mesh))
+            default:
+                throw VPhoneT8110Error("Expected exactly one matching image or VDM draw")
+            }
         }
         self.target = target
-        for (index, mesh) in geometry {
-            guard layers.indices.contains(index), layers[index].source == mesh.target,
-                  layers[index].operation == .copy else { throw VPhoneT8110Error("Invalid VDM layer binding") }
-        }
-        self.geometry = geometry
         self.layers = normalized
-        self.pixels = buffers
+        self.sources = sources
     }
 
     /// Scalar reference for the normalized operations. Pixel centers, integer
@@ -105,12 +119,12 @@ struct VPhoneRenderInput {
             for y in 0 ..< target.height {
                 for x in 0 ..< target.width { dst[y * target.stride + x * 4 + 3] = 255 }
             }
-            for (layer, pixels) in zip(layers, pixels) {
+            for (layer, input) in zip(layers, sources) {
                 let left = max(0, layer.x), right = min(target.width, layer.x + layer.width)
                 let top = max(0, layer.y), bottom = min(target.height, layer.y + layer.height)
                 if left >= right || top >= bottom { continue }
                 let opacity = Int(layer.opacity)
-                pixels.withUnsafeBytes { source in
+                input.reference.withUnsafeBytes { source in
                     let src = source.bindMemory(to: UInt8.self)
                     for y in top ..< bottom {
                         let sy = (2 * (y - layer.y) + 1) * layer.source.height / (2 * layer.height)

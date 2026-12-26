@@ -18,6 +18,10 @@ func testG14VDM(_ board: VPhoneD16Board) throws {
     try check(frame.input.pixels[index].contains(128))
     try check(frame.input.pixels[index].contains(0))
     try check(frame.input.layers[index].source.address == mesh.target.address)
+    try rejects {
+        _ = try VPhoneRenderInput(target: trace.target, layers: trace.layers, pixels: frame.input.pixels,
+                                  geometry: frame.input.geometry)
+    }
     var bad = trace
     bad.geometry = [stream, stream]
     try rejects { _ = try VPhoneFrameMemory(bad, board: board) }

@@ -65,14 +65,8 @@ extension T8110Lab {
             result = (frame, difference, work.destination.ranges)
         }
         func export(_ shape: VPhoneFrameSurface, _ display: Data) throws {
-            guard let result, display == result.frame.bytes, shape.address == trace.displayAddress,
-                  shape.width == layout.width, shape.height == layout.height, shape.stride == layout.stride else {
-                throw VPhoneT8110Error("Scanout differs from the completed render target")
-            }
-            let texture = try renderer.upload(shape, display)
-            guard let job = renderer.output.enqueue(texture, on: renderer.queue), let surface = job.copyCompletedSurface() else {
-                throw VPhoneT8110Error("Failed to export the display surface")
-            }
+            guard let result else { throw VPhoneT8110Error("Scanout before render completion") }
+            let surface = try renderer.export(result.frame, scanout: shape, address: trace.displayAddress, bytes: display)
             let bytes = try read(surface, layout)
             let difference = try compare(bytes, result.frame.bytes, layout)
             guard difference == 0 else { throw VPhoneT8110Error("IOSurface differs from the render target") }

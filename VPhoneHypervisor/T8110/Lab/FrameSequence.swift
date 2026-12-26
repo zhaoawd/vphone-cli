@@ -38,7 +38,7 @@ extension T8110Lab {
         var presented = 0, comparisons = 0, error = 0, hits = 0, surfaces = 0
         var previous: Data?
         var rows = [Data]()
-        var pending: Data?
+        var pending: (bytes: Data, frame: VPhoneAGXRenderer.Frame?)?
         var audited = false
         var warm = [Double](), gpu = [Double]()
         let start = DispatchTime.now().uptimeNanoseconds
@@ -48,9 +48,11 @@ extension T8110Lab {
                 guard pending == nil else { throw VPhoneT8110Error("Overlapping frame") }
                 let submission = try memory.prepare()
                 let bytes: Data
+                var completed: VPhoneAGXRenderer.Frame?
                 audited = false
                 if let renderer {
                     let result = try renderer.render(submission.input)
+                    completed = result
                     guard result.privateDraws == 1, result.pipelineHits == (presented > 0 ? 1 : 0) else {
                         throw VPhoneT8110Error("Inconsistent pipeline reuse")
                     }
@@ -66,22 +68,24 @@ extension T8110Lab {
                     }
                 } else { bytes = submission.input.reference() }
                 try memory.commit(submission, bytes: bytes)
-                pending = bytes
+                pending = (bytes, completed)
             }
         }
         func display(_ shape: VPhoneFrameSurface, _ bytes: Data) throws {
             try autoreleasepool {
-                guard shape.address == memory.trace.displayAddress, shape.width == layout.width,
-                      shape.height == layout.height, shape.stride == layout.stride, pending == bytes else {
-                    throw VPhoneT8110Error("Inconsistent scanout at frame \(presented + 1)")
-                }
-                if let renderer {
-                    let texture = try renderer.upload(shape, bytes)
-                    guard let job = renderer.output.enqueue(texture, on: renderer.queue),
-                          let surface = job.copyCompletedSurface(), try read(surface, layout) == bytes else {
+                if let renderer, let frame = pending?.frame {
+                    let surface = try renderer.export(frame, scanout: shape, address: memory.trace.displayAddress,
+                                                      bytes: bytes)
+                    guard try read(surface, layout) == bytes else {
                         throw VPhoneT8110Error("Mismatch at IOSurface export \(presented + 1)")
                     }
                     surfaces += 1
+                } else {
+                    guard renderer == nil, shape.address == memory.trace.displayAddress, shape.isBGRA,
+                          shape.width == layout.width, shape.height == layout.height, shape.stride == layout.stride,
+                          pending?.bytes == bytes else {
+                        throw VPhoneT8110Error("Inconsistent scanout at frame \(presented + 1)")
+                    }
                 }
                 // This row crosses all three moving triangles. Verify each
                 // transition as well as periodic return to the same pixels.

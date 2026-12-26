@@ -189,10 +189,10 @@ final class VPhoneFrameMemory {
             geometry[stream.layer] = mesh
         }
         var mappings = [scanout] + commands.mappings + firmware.mappings + (publication?.reservations ?? [])
-        var pixels = [Data]()
+        var pixels = [Data?]()
         for (index, layer) in trace.layers.enumerated() {
-            if let mesh = geometry[index] {
-                pixels.append(mesh.reference())
+            if geometry[index] != nil {
+                pixels.append(nil)
             } else {
                 let capture = try gpu.capture(at: layer.source.address, count: layer.source.byteCount())
                 mappings.append(capture.mapping)

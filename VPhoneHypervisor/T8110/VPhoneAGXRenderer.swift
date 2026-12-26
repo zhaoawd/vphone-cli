@@ -1,4 +1,5 @@
 import Foundation
+import IOSurface
 import Metal
 
 /// Metal backend for validated host operations. Input files supply data,
@@ -6,6 +7,8 @@ import Metal
 final class VPhoneAGXRenderer {
     struct Frame {
         let bytes: Data
+        fileprivate let target: MTLTexture
+        fileprivate let layout: VPhoneFrameSurface
         let draws: Int
         let computePasses: Int
         let privateDraws, pipelineHits: Int
@@ -53,8 +56,19 @@ final class VPhoneAGXRenderer {
         return texture
     }
 
-    func upload(_ image: VPhoneFrameSurface, _ data: Data) throws -> MTLTexture {
-        try Self.upload(VPhoneAGXTexture(image, data), on: device)
+    /// DART and UAT can use different addresses. Bind the display to
+    /// the expected DART address and require a full scanout match before
+    /// exporting the retained texture from the completed command.
+    func export(_ frame: Frame, scanout: VPhoneFrameSurface, address: UInt64, bytes: Data) throws -> IOSurface {
+        guard frame.target.device === device, scanout.address == address, scanout.isBGRA,
+              scanout.width == frame.layout.width, scanout.height == frame.layout.height,
+              scanout.stride == frame.layout.stride, bytes == frame.bytes else {
+            throw VPhoneT8110Error("Scanout differs from the completed render target")
+        }
+        guard let job = output.enqueue(frame.target, on: queue), let surface = job.copyCompletedSurface() else {
+            throw VPhoneT8110Error("Failed to export the display surface")
+        }
+        return surface
     }
 
     static func upload(_ source: VPhoneAGXTexture, on device: MTLDevice) throws -> MTLTexture {
@@ -72,16 +86,19 @@ final class VPhoneAGXRenderer {
         command.label = "AGX normalized frame"
         let target = try Self.texture(layout, on: device, usage: [.renderTarget, .shaderRead])
         var sources: [MTLTexture] = []
-        var passes = 0, draws = 0, hits = 0
+        var passes = 0, draws = 0, hits = 0, privateDraws = 0
         for (i, layer) in input.layers.enumerated() {
-            if let mesh = input.geometry[i] {
+            let source: MTLTexture
+            switch input.sources[i] {
+            case let .mesh(mesh):
                 let texture = try Self.texture(mesh.target, on: device, usage: [.renderTarget, .shaderRead], storage: .private)
                 if try geometry.encode(mesh, to: texture, command: command) { hits += 1 }
+                privateDraws += 1
                 sources.append(texture)
                 continue
+            case let .image(image):
+                source = try Self.upload(image, on: device)
             }
-            let bytes = input.pixels[i]
-            let source = try upload(layer.source, bytes)
             switch layer.operation {
             case .copy: sources.append(source)
             case .swapRedBlue:
@@ -127,7 +144,7 @@ final class VPhoneAGXRenderer {
         var bytes = try Data(count: layout.byteCount())
         let region = MTLRegionMake2D(0, 0, layout.width, layout.height)
         bytes.withUnsafeMutableBytes { target.getBytes($0.baseAddress!, bytesPerRow: layout.stride, from: region, mipmapLevel: 0) }
-        return Frame(bytes: bytes, draws: draws, computePasses: passes, privateDraws: input.geometry.count,
+        return Frame(bytes: bytes, target: target, layout: layout, draws: draws, computePasses: passes, privateDraws: privateDraws,
                      pipelineHits: hits, gpuSeconds: command.gpuEndTime - command.gpuStartTime)
     }
 

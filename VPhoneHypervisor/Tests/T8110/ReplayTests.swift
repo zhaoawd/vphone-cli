@@ -1,5 +1,17 @@
 import Foundation
 
+extension VPhoneRenderInput {
+    var pixels: [Data] { sources.map(\.reference) }
+
+    var geometry: [Int: VPhoneAGXMesh] {
+        var result = [Int: VPhoneAGXMesh]()
+        for (i, source) in sources.enumerated() {
+            if case let .mesh(mesh) = source { result[i] = mesh }
+        }
+        return result
+    }
+}
+
 func testFloatLayer() throws {
     let target = VPhoneFrameSurface(address: 0x4000, width: 2, height: 1, stride: 8)
     let source = VPhoneFrameSurface(address: 0x8000, width: 2, height: 1, stride: 36, format: .rgba32Float)
@@ -137,6 +149,20 @@ func testMetalReplay() throws {
     try check(zip(frame.bytes, reference).allSatisfy { abs(Int($0) - Int($1)) <= 1 })
     let second = try renderer.render(input)
     try check(frame.bytes == second.bytes)
+    var display = target
+    display.address = 0x80000
+    _ = try renderer.export(frame, scanout: display, address: display.address, bytes: frame.bytes)
+    try rejects { _ = try renderer.export(frame, scanout: display, address: target.address, bytes: frame.bytes) }
+    var changed = frame.bytes
+    changed[changed.count - 1] ^= 1
+    try rejects { _ = try renderer.export(frame, scanout: display, address: display.address, bytes: changed) }
+    for key in [\VPhoneFrameSurface.stride, \.width, \.height] {
+        var bad = display
+        bad[keyPath: key] -= 4
+        try rejects { _ = try renderer.export(frame, scanout: bad, address: display.address, bytes: frame.bytes) }
+    }
+    display.format = .rgba32Float
+    try rejects { _ = try renderer.export(frame, scanout: display, address: display.address, bytes: frame.bytes) }
     print("Metal compute, clipping, blending and row padding passed")
 }
 
@@ -156,6 +182,7 @@ func testReferenceFrame() throws {
     let blended = try VPhoneRenderInput(target: target, layers: [layer, second], pixels: [pixels, pixels])
     try check(blended.reference().prefix(4) == Data([79, 63, 79, 255]))
     try rejects { _ = try VPhoneRenderInput(target: target, layers: [layer], pixels: []) }
+    try rejects { _ = try VPhoneRenderInput(target: target, layers: [layer], pixels: [nil]) }
     try rejects { _ = try VPhoneRenderInput(target: target, layers: [layer], pixels: [pixels.dropLast()]) }
     var invalid = target
     invalid.stride = 15
