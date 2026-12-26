@@ -36,7 +36,8 @@ extension T8110Lab {
 
     /// Include DMA and display verification in the interval between swaps.
     /// Exclude the first draw and frames with extra scalar comparisons.
-    static func runLoop(_ loop: VPhoneG14Loop, metal: Bool, boot: URL?, displayIRQ: Bool) throws -> SequenceReport {
+    static func runLoop(_ loop: VPhoneG14Loop, metal: Bool, boot: URL?, displayIRQ: Bool,
+                        displayCycle: Bool) throws -> SequenceReport {
         guard (boot == nil) == (loop.timing == nil) else { throw VPhoneT8110Error("Missing boot timing or firmware") }
         let memory = loop.memory
         let layout = memory.trace.target
@@ -48,6 +49,8 @@ extension T8110Lab {
         var privateDraws = 0, privateAllocations = 0, privateReuses = 0
         var previous: Data?
         var finalFrames = [BootImage]()
+        var replayInputs = [VPhoneRenderInput]()
+        let retained = displayCycle ? VPhoneDCPAFK.swapLimit : memory.buffers.count
         var visits = [Int](repeating: 0, count: memory.buffers.count)
         var rows = [Data]()
         var pending: (bytes: Data, frame: VPhoneAGXRenderer.Frame?)?
@@ -87,8 +90,9 @@ extension T8110Lab {
                     }
                 } else { bytes = submission.input.reference() }
                 try memory.commit(submission, bytes: bytes)
-                if boot != nil, loop.count - presented <= memory.buffers.count {
+                if boot != nil, loop.count - presented <= retained {
                     finalFrames.append(BootImage(buffer: buffer, pages: submission.destination.ranges, pixels: bytes))
+                    if displayCycle { replayInputs.append(submission.input) }
                 }
                 pending = (bytes, completed)
             }
@@ -141,16 +145,26 @@ extension T8110Lab {
         let result = try VPhoneD16Diagnostic.run(memory.bus.board, frame: memory, display: dcp, compute: compute)
         guard presented == loop.count, pending == nil else { throw VPhoneT8110Error("Missing frame") }
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-        // Keep the last image from each buffer in submission order.
-        // Install DART mappings only after the model has finished all IPC.
+        // Only the last image from each buffer can still be resident.
+        // Check those before installing the separate DCP DART tables.
         var displayReport: BootDisplay?
         if let boot {
-            for frame in finalFrames {
+            for frame in finalFrames.suffix(memory.buffers.count) {
                 guard try memory.scanout(expected: frame.pages, buffer: frame.buffer) == frame.pixels else {
                     throw VPhoneT8110Error("Changed final display frame")
                 }
             }
-            displayReport = try verifyBootDisplay(boot, memory, finalFrames, displayIRQ: displayIRQ)
+            var redraw: ((Int) throws -> Data)?
+            if displayCycle {
+                guard replayInputs.count == retained else { throw VPhoneT8110Error("Missing DCP replay inputs") }
+                redraw = { index in
+                    try autoreleasepool {
+                        if let renderer { return try renderer.render(replayInputs[index]).bytes }
+                        return replayInputs[index].reference()
+                    }
+                }
+            }
+            displayReport = try verifyBootDisplay(boot, memory, finalFrames, displayIRQ: displayIRQ, redraw: redraw)
             guard displayReport?.afk.timing == loop.timing else {
                 throw VPhoneT8110Error("DCP timing changed between setup and final submission")
             }

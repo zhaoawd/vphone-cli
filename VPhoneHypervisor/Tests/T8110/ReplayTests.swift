@@ -170,6 +170,66 @@ private func testBootBufferPair(_ board: VPhoneD16Board, _ trace: VPhoneFrameTra
     try rejects { _ = try frames[1].read(front) }
     try rejects { _ = try frames[0].read(next) }
     try rejects { _ = try frames[1].read(program(to, from, second: true)) }
+    // Re-issue eight frames against an inactive buffer. A bad render,
+    // mixed address pair or stale reservation must leave its peer intact.
+    func preparedCycle() throws -> (VPhoneFrameMemory, VPhoneDCPBootCycle) {
+        let pair = try pair(trace)
+        try pair.configureDisplay()
+        let slots = try VPhoneDCPBootFrame.bind(pair, buffers: [(1, b), (0, a)])
+        try rejects { _ = try VPhoneDCPBootCycle(pair, frames: slots, first: 0) }
+        try rejects { _ = try VPhoneDCPBootCycle(memory, frames: slots, first: 1) }
+        return (pair, try VPhoneDCPBootCycle(pair, frames: slots, first: 1))
+    }
+    let (running, cycle) = try preparedCycle()
+    let later = try program(from, from, second: true)
+    let mixed = try program(from, to, second: true)
+    var active: VPhoneDCPPlane?
+    for i in 0 ..< 8 {
+        let index = (i + 1) % 2, pages = index == 1 ? b : a
+        var value = pixels
+        value[0] = UInt8(i + 1)
+        value[value.count - 1] = UInt8(i + 21)
+        let before = try running.scanout(expected: pages, buffer: index)
+        var renders = 0
+        func submit(_ ordinal: Int, _ slot: Int, _ ranges: [Range<UInt64>], _ plane: VPhoneDCPPlane?, _ output: Data) throws {
+            _ = try cycle.submit(ordinal, buffer: slot, pages: ranges, expected: value, previous: plane) {
+                renders += 1
+                return output
+            }
+        }
+        try rejects { try submit(i + 1, index, pages, active, value) }
+        try rejects { try submit(i, 1 - index, pages, active, value) }
+        try rejects { try submit(i, index, Array(pages.reversed()), active, value) }
+        try rejects { try submit(i, index, pages, mixed, value) }
+        try check(renders == 0)
+        try rejects { try submit(i, index, pages, active, pixels) }
+        try check(renders == 1 && cycle.submitted == i)
+        try check(try running.scanout(expected: pages, buffer: index) == before)
+        try submit(i, index, pages, active, value)
+        try check(try running.scanout(expected: pages, buffer: index) == value)
+        try check(cycle.submitted == i + 1 && cycle.checked == i)
+        active = index == 0 ? next : (i == 0 ? front : later)
+        try rejects { try cycle.finish(mixed) }
+    }
+    try rejects { _ = try cycle.submit(8, buffer: 1, pages: b, expected: pixels, previous: next) { pixels } }
+    try cycle.finish(next)
+    try check(cycle.checked == 8)
+    try rejects { try cycle.finish(next) }
+    for ranges in [a, b] {
+        let (stale, pending) = try preparedCycle()
+        _ = try pending.submit(0, buffer: 1, pages: b, expected: pixels, previous: nil) { pixels }
+        let before = try stale.scanout(expected: a, buffer: 0)
+        try rejects {
+            _ = try pending.submit(1, buffer: 0, pages: a, expected: other, previous: front) {
+                let address = ranges.last!.lowerBound
+                try stale.ram.store(stale.ram.copy(at: address, count: 1), at: address)
+                return other
+            }
+        }
+        try check(pending.submitted == 1 && pending.checked == 0)
+        try check(try stale.scanout(expected: a, buffer: 0) == before)
+    }
+    print("Verified eight alternating UAT redraws, DCP plane readback and stale-buffer rejection")
     let dcp = try memory.bus.client(mapper: "mapper-dcp", bank: 0, ram: memory.ram)
     try rejects { _ = try dcp.mapping(at: back.displayAddress, count: 4, write: true) }
     try rejects { _ = try dcp.mapping(at: back.displayAddress - 4, count: 4) }

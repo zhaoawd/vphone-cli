@@ -397,11 +397,14 @@ enum VPhoneASCEntry {
         var translatedStores: Bool { self == .relocated || self == .mapped || useTuning }
     }
 
+    typealias Redraw = (Int, VPhoneDCPPlane?) throws -> VPhoneDCPBootFrame
+
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil,
                     traceEntry: UInt64? = nil, directory: URL? = nil,
-                    bootFrames: [VPhoneDCPBootFrame] = []) throws -> VPhoneFirmwareEntry.Observation {
-        guard bootFrames.isEmpty || (mode == .swapStatus && bootFrames.count == 1) ||
-              ((mode == .secondNew || mode == .displayNew) && bootFrames.count == 2 &&
+                    bootFrames: [VPhoneDCPBootFrame] = [], redraw: Redraw? = nil) throws -> VPhoneFirmwareEntry.Observation {
+        guard (redraw != nil) == (mode == .displayCycle && !bootFrames.isEmpty),
+              bootFrames.isEmpty || (mode == .swapStatus && bootFrames.count == 1) ||
+              ((mode == .secondNew || mode == .displayNew || mode == .displayCycle) && bootFrames.count == 2 &&
                bootFrames[0].ram === bootFrames[1].ram) else {
             throw VPhoneT8110Error("Unexpected DCP boot frames")
         }
@@ -507,24 +510,30 @@ enum VPhoneASCEntry {
             for framebuffer in framebuffers { hv_vm_unmap(framebuffer.base, framebuffer.size) }
             for ipa in mappedPages { hv_vm_unmap(ipa, page) }
         }
-        func prepareLayer(_ afk: VPhoneDCPAFK) throws -> VPhoneDCPBootLayer {
+        func prepareLayer(_ afk: VPhoneDCPAFK, _ previous: VPhoneDCPPlane?) throws -> VPhoneDCPBootLayer {
             guard mode.postsLayer, let board, let service, service.afkBase != nil,
                   afk.canPost(.swapLayer), let timing = afk.timing else {
                 throw VPhoneT8110Error("Missing active DCP swap or layer storage")
             }
             if !bootFrames.isEmpty {
-                guard bootFrames.indices.contains(supplied), supplied == (afk.previousSwap == nil ? 0 : 1),
-                      supplied == 0 || afk.previousSwap?.layer == bootFrames[0].layer else {
+                guard supplied < mode.swapCount, supplied == afk.priorCount,
+                      supplied == 0 || afk.previousSwap?.layer == bootFrames[(supplied - 1) % bootFrames.count].layer else {
                     throw VPhoneT8110Error("Unexpected rendered boot layer order")
                 }
-                let bootFrame = bootFrames[supplied]
+                let binding = bootFrames[supplied % bootFrames.count]
+                let bootFrame = try redraw?(supplied, previous) ?? binding
                 let layer = bootFrame.layer
                 let address = layer.surface.address
-                guard address >= base + UInt64(size), layer.surface.width == timing.width,
+                guard bootFrame.ram === binding.ram, bootFrame.pages == binding.pages, layer == binding.layer,
+                      address >= base + UInt64(size), layer.surface.width == timing.width,
                       layer.surface.height == timing.height else {
                     throw VPhoneT8110Error("Rendered layer conflicts with the DCP image or active timing")
                 }
                 try bootFrame.validate()
+                if supplied >= bootFrames.count {
+                    supplied += 1
+                    return layer
+                }
                 // Alias the actual render pages in DCP IOVA order. Keep
                 // partial mappings accounted for on every error path.
                 try bootFrame.ram.withReadOnlyMapping { bytes in

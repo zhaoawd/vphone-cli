@@ -91,6 +91,28 @@ struct VPhoneDCPBootFrame {
         try dcp.validate()
     }
 
+    // A host replay can update a retired render target through UAT.
+    // Reacquire all three snapshots without rebuilding any page table.
+    fileprivate func redraw(_ data: Data, in memory: VPhoneFrameMemory, buffer: Int) throws -> Self {
+        guard memory.ram === ram, memory.buffers.indices.contains(buffer),
+              memory.buffers[buffer].displayAddress == layer.surface.address,
+              data.count == (try layer.surface.byteCount()) else { throw VPhoneT8110Error("Invalid boot redraw") }
+        try validate()
+        let trace = memory.trace
+        let uat = VPhoneDMA(ram, .uat(contexts: trace.contexts, context: trace.context))
+        let disp = try memory.bus.client(mapper: "mapper-disp0", bank: trace.displayBank, ram: ram)
+        let target = memory.buffers[buffer].target.address
+        let output = try uat.destination(at: target, count: data.count)
+        guard output.ranges == pages else { throw VPhoneT8110Error("Boot render target changed") }
+        try output.commit(data)
+        let updated = try Self(ram, layer: layer, gpu: uat.mapping(at: target, count: data.count),
+                               display: disp.mapping(at: layer.surface.address, count: data.count), reader: reader)
+        guard updated.pages == pages, updated.display.ranges == pages, try updated.readSubmitted() == data else {
+            throw VPhoneT8110Error("DCP redraw readback failed")
+        }
+        return updated
+    }
+
     // Host readback from the addresses reconstructed from firmware writes.
     func read(_ plane: VPhoneDCPPlane) throws -> Data {
         let surface = layer.surface
@@ -107,5 +129,77 @@ struct VPhoneDCPBootFrame {
         let snapshot = try reader.capture(at: surface.address, count: surface.byteCount())
         guard snapshot.ranges == pages else { throw VPhoneT8110Error("Changed DCP boot frame mapping") }
         return snapshot.data
+    }
+}
+
+/// Serial redraws at idle boundaries in the isolated DCP VM. The two
+/// render mappings stay in place. The previous plane is checked before
+/// rendering into the other slot, and the last one at the final WFI.
+final class VPhoneDCPBootCycle {
+    private let memory: VPhoneFrameMemory
+    private let first: Int
+    private var frames: [VPhoneDCPBootFrame]
+    private var active: Data?
+    private var rendering = false
+    private(set) var submitted = 0
+    private(set) var checked = 0
+
+    init(_ memory: VPhoneFrameMemory, frames: [VPhoneDCPBootFrame], first: Int) throws {
+        guard memory.buffers.count == 2, memory.buffers.indices.contains(first), frames.count == 2 else {
+            throw VPhoneT8110Error("Missing boot buffer pair")
+        }
+        for (i, frame) in frames.enumerated() {
+            guard frame.ram === memory.ram,
+                  frame.layer.surface.address == memory.buffers[(first + i) % 2].displayAddress else {
+                throw VPhoneT8110Error("Wrong boot buffer order or owner")
+            }
+            try frame.validate()
+        }
+        self.memory = memory
+        self.frames = frames
+        self.first = first
+    }
+
+    private func verify(_ plane: VPhoneDCPPlane?) throws {
+        if submitted == 0 {
+            guard plane == nil else { throw VPhoneT8110Error("Unexpected initial plane") }
+            return
+        }
+        guard let plane, plane.writes == (submitted == 1 ? 35 : 34),
+              let active, try frames[(submitted - 1) % 2].read(plane) == active else {
+            throw VPhoneT8110Error("Active DCP plane differs from frame \(submitted)")
+        }
+    }
+
+    func submit(_ index: Int, buffer: Int, pages: [Range<UInt64>], expected: Data, previous: VPhoneDCPPlane?,
+                render: () throws -> Data) throws -> VPhoneDCPBootFrame {
+        let slot = submitted % 2
+        guard !rendering, index == submitted, submitted < VPhoneDCPAFK.swapLimit, buffer == (first + slot) % 2,
+              frames[slot].pages == pages, expected.count == (try frames[slot].layer.surface.byteCount()) else {
+            throw VPhoneT8110Error("Invalid boot frame order or extent")
+        }
+        try verify(previous)
+        try frames[slot].validate()
+        rendering = true
+        defer { rendering = false }
+        let bytes = try render()
+        guard bytes == expected else { throw VPhoneT8110Error("Boot render differs from captured frame \(index + 1)") }
+        try frames[1 - slot].validate()
+        let frame = try frames[slot].redraw(bytes, in: memory, buffer: buffer)
+        try frames[1 - slot].validate()
+        frames[slot] = frame
+        active = bytes
+        checked = submitted
+        submitted += 1
+        return frame
+    }
+
+    func finish(_ last: VPhoneDCPPlane) throws {
+        guard !rendering, submitted == VPhoneDCPAFK.swapLimit, checked + 1 == submitted else {
+            throw VPhoneT8110Error("Incomplete boot frame sequence")
+        }
+        try verify(last)
+        try frames[0].validate()
+        checked = submitted
     }
 }

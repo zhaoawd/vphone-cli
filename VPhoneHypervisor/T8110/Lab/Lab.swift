@@ -8,6 +8,7 @@ struct T8110Lab {
             let sequences = ["frames", "frames-metal", "dcp-frames", "dcp-frames-metal"]
             var computedVertices = false, doubleBuffered = false, displayIRQ = false
             var linkedVDM = false, indirectCDM = false
+            var displayCycle = false
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 if option == "--computed-vertices", !computedVertices, sequence || arguments[1] == "dcp-frame-sample" {
@@ -16,6 +17,8 @@ struct T8110Lab {
                     doubleBuffered = true
                 } else if option == "--display-irq", !displayIRQ, sequence, arguments[1].hasPrefix("dcp-") {
                     displayIRQ = true
+                } else if option == "--display-cycle", !displayCycle, sequence, arguments[1].hasPrefix("dcp-") {
+                    displayCycle = true
                 } else if option == "--linked-vdm", !linkedVDM,
                           sequence || arguments[1] == "geometry-sample" || arguments[1] == "dcp-frame-sample" {
                     linkedVDM = true
@@ -25,6 +28,7 @@ struct T8110Lab {
                 } else { throw VPhoneT8110Error("Invalid frame option \(option)") }
                 arguments.removeLast()
             }
+            if displayCycle { displayIRQ = true; doubleBuffered = true }
             guard !displayIRQ || doubleBuffered else {
                 throw VPhoneT8110Error("--display-irq requires --double-buffer and a DCP frame sequence")
             }
@@ -73,7 +77,7 @@ struct T8110Lab {
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--computed-vertices] [--linked-vdm] [--indirect-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices] [--linked-vdm] [--indirect-cdm]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq]] [--computed-vertices] [--linked-vdm] [--indirect-cdm]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle] [--computed-vertices] [--linked-vdm] [--indirect-cdm]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -105,13 +109,17 @@ struct T8110Lab {
                 try save(trace, path: arguments[5])
             case "frames", "frames-metal", "dcp-frames", "dcp-frames-metal":
                 guard let count = Int(arguments[5]) else { throw VPhoneT8110Error("Invalid frame count") }
+                if displayCycle, count < VPhoneDCPAFK.swapLimit {
+                    throw VPhoneT8110Error("--display-cycle requires at least \(VPhoneDCPAFK.swapLimit) frames")
+                }
                 let boot = arguments[1].hasPrefix("dcp-") ? directory : nil
                 let loop = try VPhoneG14Loop(board: board, compute: computeShader(arguments[3]),
                                              draw: renderShader(arguments[4]), count: count,
                                              background: twoPrograms ? renderShader(arguments[6]) : nil,
                                              timing: boot.map { try bootTiming($0, board) }, doubleBuffered: doubleBuffered,
                                              computedVertices: computedVertices, linkedVDM: linkedVDM, indirectCDM: indirectCDM)
-                try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot, displayIRQ: displayIRQ))
+                try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot,
+                                   displayIRQ: displayIRQ, displayCycle: displayCycle))
             case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4]), present: arguments[1] == "present",

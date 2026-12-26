@@ -16,6 +16,8 @@ extension T8110Lab {
         let submittedBuffers: [Int]
         let programmedBuffer: Int
         let submittedBytes: [Int]
+        let replayedPlanes: [VPhoneDCPPlane]?
+        let replayedBytes: Int?
     }
 
     struct BootImage {
@@ -24,19 +26,35 @@ extension T8110Lab {
         let pixels: Data
     }
 
-    // The diagnostic guest has released its VM by this point. Reuse the
-    // same RAM in a separate DCP VM and validate it once more after WFI.
+    // The diagnostic guest has released its VM by this point. Reuse its
+    // RAM in a separate DCP VM. A redraw replays immutable render inputs
+    // at the layer requests, without publishing another guest completion.
     static func verifyBootDisplay(_ directory: URL, _ memory: VPhoneFrameMemory, _ images: [BootImage],
-                                  displayIRQ: Bool = false) throws -> BootDisplay {
+                                  displayIRQ: Bool = false, redraw: ((Int) throws -> Data)? = nil) throws -> BootDisplay {
+        let pair = memory.buffers.count == 2
         guard memory.completion != nil, memory.graphicsCompletion?.count == 2,
-              images.count == memory.buffers.count, !displayIRQ || images.count == 2 else {
+              images.count == (redraw == nil ? memory.buffers.count : VPhoneDCPAFK.swapLimit),
+              !displayIRQ || pair, redraw == nil || displayIRQ else {
             throw VPhoneT8110Error("Expected completed compute, TA and 3D work")
         }
-        let frames = try VPhoneDCPBootFrame.bind(memory, buffers: images.map { ($0.buffer, $0.pages) })
-        let pair = frames.count == 2
-        let mode: VPhoneASCEntry.Mode = displayIRQ ? .displayNew : (pair ? .secondNew : .swapStatus)
+        let buffers = images.suffix(memory.buffers.count)
+        let frames = try VPhoneDCPBootFrame.bind(memory, buffers: buffers.map { ($0.buffer, $0.pages) })
+        var cycle: VPhoneDCPBootCycle?
+        var replay: VPhoneASCEntry.Redraw?
+        if let redraw {
+            let state = try VPhoneDCPBootCycle(memory, frames: frames, first: images[0].buffer)
+            cycle = state
+            replay = { index, active in
+                guard images.indices.contains(index) else { throw VPhoneT8110Error("Extra DCP layer request") }
+                let image = images[index]
+                return try state.submit(index, buffer: image.buffer, pages: image.pages, expected: image.pixels,
+                                        previous: active) { try redraw(index) }
+            }
+        }
+        let mode: VPhoneASCEntry.Mode = cycle != nil ? .displayCycle :
+            (displayIRQ ? .displayNew : (pair ? .secondNew : .swapStatus))
         let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode,
-                                                 board: memory.bus.board, directory: directory, bootFrames: frames)
+                                                 board: memory.bus.board, directory: directory, bootFrames: frames, redraw: replay)
         guard observation.stop == "wait", observation.changedTextPages == 0, observation.logPaddingChanged == false,
               observation.toAP?.isEmpty == true, observation.pendingForIOP == 0,
               let afk = observation.afk, afk.phase == .endReply, afk.endResult == 0, afk.layerResult == 0,
@@ -50,16 +68,38 @@ extension T8110Lab {
         }
         // Compare each observed pair against its own frame in submission
         // order. The no-IRQ control only has the first pair of addresses.
-        let planes = [first, pipe.secondPlane].compactMap { $0 }
-        for i in frames.indices {
-            let data = try i < planes.count ? frames[i].read(planes[i]) : frames[i].readSubmitted()
-            guard data == images[i].pixels else { throw VPhoneT8110Error("DCP boot layer differs from rendered bytes") }
+        let planes = [first, pipe.secondPlane].compactMap { $0 } + pipe.updates.compactMap(\.plane)
+        if let cycle {
+            guard let last = planes.last, planes.count == images.count, afk.priorCount + 1 == images.count,
+                  pipe.updates.count == images.count - 2,
+                  pipe.updates.allSatisfy({ $0.irq.commandReady && $0.tables?.complete == true }),
+                  observation.performance?.priorCount == images.count - 1 else {
+                throw VPhoneT8110Error("Incomplete DCP plane sequence")
+            }
+            try cycle.finish(last)
+            for (i, image) in images.enumerated() {
+                guard planes[i].firstAddress == memory.buffers[image.buffer].displayAddress,
+                      planes[i].secondAddress == planes[i].firstAddress else {
+                    throw VPhoneT8110Error("Unexpected DCP buffer at swap \(i + 1)")
+                }
+            }
+            for image in buffers {
+                guard try memory.scanout(expected: image.pages, buffer: image.buffer) == image.pixels else {
+                    throw VPhoneT8110Error("Final disp0 bytes changed during DCP replay")
+                }
+            }
+        } else {
+            for i in frames.indices {
+                let data = try i < planes.count ? frames[i].read(planes[i]) : frames[i].readSubmitted()
+                guard data == images[i].pixels else { throw VPhoneT8110Error("DCP boot layer differs from rendered bytes") }
+            }
         }
         let selected = planes.count - 1
-        return BootDisplay(afk: afk, progress: progress, plane: planes[selected], previousPlane: displayIRQ ? first : nil,
+        return BootDisplay(afk: afk, progress: progress, plane: planes[selected], previousPlane: displayIRQ ? planes[selected - 1] : nil,
                            displayIRQ: pipe.displayIRQ, checkedBytes: images[selected].pixels.count,
                            submittedBuffers: images.map(\.buffer), programmedBuffer: images[selected].buffer,
-                           submittedBytes: images.map { $0.pixels.count })
+                           submittedBytes: images.map { $0.pixels.count }, replayedPlanes: cycle == nil ? nil : planes,
+                           replayedBytes: cycle.map { $0.checked * images[selected].pixels.count })
     }
 
     struct ReferenceReport: Encodable {

@@ -137,7 +137,7 @@ enum VPhoneFirmwareEntry {
                         rings: UnsafeMutableRawBufferPointer? = nil,
                         smcPage: UnsafeRawBufferPointer? = nil,
                         traceEntry: UInt64? = nil,
-                        prepareLayer: ((VPhoneDCPAFK) throws -> VPhoneDCPBootLayer)? = nil,
+                        prepareLayer: ((VPhoneDCPAFK, VPhoneDCPPlane?) throws -> VPhoneDCPBootLayer)? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
         var gfx = initialGFX
@@ -384,7 +384,11 @@ enum VPhoneFirmwareEntry {
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence),
                afk.canPost(operation), io?.canReceive(on: .nonempty) == true {
-                let layer = operation == .swapLayer ? try prepareLayer?(afk) : nil
+                // A newly claimed IRQ may already have an entry but its
+                // plane starts only after this layer's SWAP_END.
+                let previous = display?.pipe?.updates.last(where: { $0.plane != nil })?.plane ??
+                    display?.pipe?.secondPlane ?? display?.pipe?.plane
+                let layer = operation == .swapLayer ? try prepareLayer?(afk, previous) : nil
                 var repeatIRQ = false
                 if operation == .swapBegin, afk.priorCount >= 1, let input = peerMode?.repeatInput {
                     guard display?.pipe?.updates.count == afk.priorCount, let irq = display?.pipe?.updates.last?.irq,
