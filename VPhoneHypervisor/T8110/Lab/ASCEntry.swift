@@ -12,7 +12,7 @@ enum VPhoneASCEntry {
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
         case delayed165, delayed166, ack165, ack166, adjacent, inbox, epmap
         case servicesEdge = "services-edge", services, buffers, ioreport, power, syslog, logs
-        case ep32, ep55, shared
+        case ep32, ep55, shared, start
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
@@ -20,7 +20,8 @@ enum VPhoneASCEntry {
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
                                   .panel, .snapshot, .exchange, .allocation, .heap, .heapPeer, .heap165, .heap166,
                                   .delayed165, .delayed166, .ack165, .ack166, .adjacent, .inbox, .epmap,
-                                  .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs, .ep32, .ep55, .shared]
+                                  .servicesEdge, .services, .buffers, .ioreport, .power, .syslog, .logs,
+                                  .ep32, .ep55, .shared, .start]
         var extendedLock: Bool { self == .lock || self == .tables || self == .memory }
         var initialAON: UInt32? {
             switch self {
@@ -53,13 +54,13 @@ enum VPhoneASCEntry {
         var displayEndpoint: UInt8? {
             switch self {
             case .ep32: 0x20
-            case .ep55, .shared: 0x37
+            case .ep55, .shared, .start: 0x37
             default: nil
             }
         }
         var collectsLogs: Bool { self == .logs || displayEndpoint != nil }
         var serviceLayout: VPhoneDCPServiceMemory.Layout {
-            if self == .shared { return .iomfb }
+            if self == .shared || self == .start { return .iomfb }
             return self == .syslog || collectsLogs ? .syslog : .report
         }
         var usesSyslog: Bool { serviceLayout != .report }
@@ -146,10 +147,14 @@ enum VPhoneASCEntry {
         let log = service?.syslogBase.map {
             UnsafeRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPSyslog.byteCount)
         }
+        let channel = service?.iomfbBase.map {
+            UnsafeMutableRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPIOMFB.sharedSize)
+        }
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
-                                               io: io, display: display, service: service, syslog: log, traceEntry: traceEntry) {
+                                               io: io, display: display, service: service, syslog: log,
+                                               channel: channel, traceEntry: traceEntry) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {

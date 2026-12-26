@@ -249,6 +249,28 @@ struct VPhoneASCFIFOTrace {
         }
     }
 
+    mutating func sendDisplayCommand(_ command: VPhoneDCPCommand, _ memory: VPhoneDCPServiceMemory,
+                                     _ bytes: UnsafeMutableRawBufferPointer) throws {
+        guard power == .online, let base = memory.iomfbBase, box.irqLevels[2], messagesForIOP == 0 else { return }
+        try receive { peer, message in
+            guard message.endpoint == 55, message.data & 0xFFFF == 0x101,
+                  peer.receivedByIOP.contains(.init(endpoint: 55, data: base << 16 | 0x40)),
+                  !peer.sentByAP.contains(.init(endpoint: 55, data: command.word)) else { return false }
+            try peer.submit(command.word, endpoint: 55)
+            return command.install(in: bytes)
+        }
+    }
+
+    // A transport ACK releases the slot. The return value in memory
+    // and the firmware log determine what happened to the operation.
+    mutating func receiveDisplayAck(_ command: VPhoneDCPCommand) throws {
+        try receive { peer, message in
+            message == .init(endpoint: 55, data: 0x242) &&
+                peer.receivedByIOP.contains(.init(endpoint: 55, data: command.word)) &&
+                !peer.receivedByAP.contains(message)
+        }
+    }
+
     /// Dequeue a message only if its handler accepts it and any response
     /// fits. An unsupported message stays at the head for the observation.
     private mutating func receive(_ handle: (inout Self, VPhoneASCMailbox.Message) throws -> Bool) throws {

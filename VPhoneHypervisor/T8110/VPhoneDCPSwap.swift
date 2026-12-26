@@ -39,6 +39,39 @@ struct VPhoneDCPPacket {
     }
 }
 
+/// One reference command at offset zero. The reply area is marked
+/// separately so an untouched zero-filled page cannot look like success.
+struct VPhoneDCPCommand {
+    private let packet: VPhoneDCPPacket
+    var word: UInt64 { UInt64(packet.data.count) << 32 | 0x202 }
+
+    static func start() throws -> Self {
+        try Self(packet: VPhoneDCPPacket("A401", input: Data(), outputBytes: 4))
+    }
+
+    func install(in bytes: UnsafeMutableRawBufferPointer) -> Bool {
+        guard bytes.count == VPhoneDCPIOMFB.sharedSize,
+              bytes.prefix(packet.data.count).allSatisfy({ $0 == 0 }) else { return false }
+        packet.data.copyBytes(to: bytes)
+        for index in packet.data.count - packet.outputBytes ..< packet.data.count { bytes[index] = 0xA5 }
+        return true
+    }
+
+    struct Report: Encodable {
+        let tag: String
+        let headerIntact: Bool
+        let output: [UInt8]
+    }
+
+    func inspect(_ bytes: UnsafeMutableRawBufferPointer) -> Report? {
+        let count = packet.data.count
+        guard bytes.count == VPhoneDCPIOMFB.sharedSize else { return nil }
+        let start = count - packet.outputBytes
+        return Report(tag: packet.tag, headerIntact: bytes.prefix(start).elementsEqual(packet.data.prefix(start)),
+                      output: Array(bytes[start ..< count]))
+    }
+}
+
 /// A407 as described by Asahi Linux's 14.7 reference profile. Only one
 /// full-screen, premultiplied BGRA plane in slot 0 is supported. These
 /// structure offsets describe the reference ABI, not the iOS 27 firmware.

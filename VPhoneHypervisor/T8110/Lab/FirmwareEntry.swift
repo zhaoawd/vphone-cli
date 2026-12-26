@@ -66,6 +66,7 @@ enum VPhoneFirmwareEntry {
         let logNonzeroBytes: Int?
         let logPaddingChanged: Bool?
         let displayPages: [Int]?
+        let command: VPhoneDCPCommand.Report?
         let allocation: VPhoneDCPVectorObserver.Entry?
         let fifoIO: [VPhoneASCFIFOTrace.Access]?
         let pendingPair: VPhoneASCFIFOTrace.Pair?
@@ -116,6 +117,7 @@ enum VPhoneFirmwareEntry {
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
                         service: VPhoneDCPServiceMemory? = nil,
                         syslog: UnsafeRawBufferPointer? = nil,
+                        channel: UnsafeMutableRawBufferPointer? = nil,
                         traceEntry: UInt64? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
@@ -200,6 +202,7 @@ enum VPhoneFirmwareEntry {
         // IOReport sends repeated notices. Each inbox entry can trigger
         // another MDSCR_EL1 read in the IOP's interrupt handler.
         let registerLimit = peerMode?.acknowledgesIOReport == true ? 256 : 32
+        let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
         var pc: UInt64 = 0
         execution: while true {
             // Observe a completed drain even when the peer immediately
@@ -215,6 +218,10 @@ enum VPhoneFirmwareEntry {
                 try fifo?.replyToBuffer(service)
                 try fifo?.configureSyslog(service)
                 try fifo?.offerDisplayMemory(service)
+                if let command, let channel {
+                    try fifo?.sendDisplayCommand(command, service, channel)
+                    try fifo?.receiveDisplayAck(command)
+                }
             }
             if peerMode?.acknowledgesIOReport == true { try fifo?.acknowledgeIOReport() }
             if peerMode?.requestsPower == true { try fifo?.advancePower() }
@@ -517,6 +524,10 @@ enum VPhoneFirmwareEntry {
             }
             gfxTranslation = try GFXTranslation(x3: hex(x3), x24: hex(x24), pc: walk(pc), vectors: walk(vectors))
         }
+        var result: VPhoneDCPCommand.Report?
+        if let command, let channel, fifo?.sentByAP.contains(.init(endpoint: 55, data: command.word)) == true {
+            result = command.inspect(channel)
+        }
         return try Observation(member: member, resetIPA: hex(ipa),
                                stop: kind, pc: hex(pc), pcOffset: offset, syndrome: syndrome,
                                systemRegister: systemRegister, handledWrites: writes, handledReads: reads,
@@ -529,7 +540,7 @@ enum VPhoneFirmwareEntry {
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,
                                syslog: fifo?.syslog, logNonzeroBytes: changes.logNonzeroBytes,
                                logPaddingChanged: changes.logPaddingChanged,
-                               displayPages: changes.displayPages,
+                               displayPages: changes.displayPages, command: result,
                                allocation: traceEntry == nil ? vectorObserver?.observed : nil,
                                fifoIO: fifo?.log, pendingPair: pendingPair, fifoMask: fifo == nil ? nil : io?.fifoMask,
                                firstSend: firstSend, replyAtWaitPC: replyAtWaitPC,

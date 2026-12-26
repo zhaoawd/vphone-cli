@@ -407,4 +407,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     [[ $(dcp_observation toAP.0.endpoint) == 55 && $(dcp_observation logPaddingChanged) == false ]]
     (( ($(dcp_observation toAP.0.data) & 0xffff) == 0x101 ))
     print "dcp-shared logged the assigned DVA and returned a type 1 message on endpoint 55"
+    result=$("$lab" dcp-start "$inputs")
+    [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+    [[ $(dcp_observation receivedByIOP.41.endpoint) == 55 && $(dcp_observation receivedByAP.41.endpoint) == 55 ]]
+    (( $(dcp_observation receivedByIOP.41.data) == 0x1000000202 && $(dcp_observation receivedByAP.41.data) == 0x242 ))
+    [[ $(dcp_observation command.tag) == A401 && $(dcp_observation command.headerIntact) == true ]]
+    [[ $(dcp_observation command.output.0) == 0 && $(dcp_observation displayPages.0) == 0 ]]
+    for i in 1 2 3; do
+        [[ $(dcp_observation command.output.$i) == 165 ]]
+    done
+    [[ $(dcp_observation syslog.records.15.message) == *"Driver didn't load in iBoot"* ]]
+    [[ $(dcp_observation syslog.records.17.message) == *"start_hardware() failed"* ]]
+    [[ $(dcp_observation syslog.records.19.index) == 19 && $(dcp_observation pendingForIOP) == 0 ]]
+    print "dcp-start received the A401 ACK, one changed output byte and the missing iBoot driver diagnostic"
 fi

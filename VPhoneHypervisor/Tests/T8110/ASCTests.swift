@@ -289,9 +289,57 @@ private func testDCPSharedMemory(_ online: VPhoneASCFIFOTrace, _ buffers: VPhone
     try check(peer.transfer(request) != nil)
     try peer.offerDisplayMemory(buffers)
     try check(peer.transfer(read)?.0 == base << 16 | 0x40 && peer.receivedByIOP.last?.endpoint == 55)
+    try testDCPCommand(peer, buffers)
     try check(peer.transfer(request) != nil)
     try peer.offerDisplayMemory(buffers)
     try check(try peer.pendingMessages().count == 1 && peer.messagesForIOP == 0)
+}
+
+private func testDCPCommand(_ assigned: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPServiceMemory) throws {
+    let command = try VPhoneDCPCommand.start()
+    let initialized: UInt64 = 0x0080_15A5_C96B_0101
+    var shared = Data(count: VPhoneDCPIOMFB.sharedSize)
+    for (word, endpoint): (UInt64, UInt64) in [(initialized, 32), (0xD30100, 55), (0x102, 55)] {
+        var bad = assigned
+        try check(bad.transfer(.init(offset: 0x4820, first: word, second: endpoint)) != nil)
+        try shared.withUnsafeMutableBytes { try bad.sendDisplayCommand(command, buffers, $0) }
+        try check(try bad.pendingMessages().count == 1 && bad.messagesForIOP == 0)
+    }
+    try check(shared.prefix(16).allSatisfy { $0 == 0 })
+    var peer = assigned
+    let notification = VPhoneASCFIFOTrace.Pair(offset: 0x4820, first: initialized, second: 55)
+    try check(peer.transfer(notification) != nil)
+    var short = Data(count: 15)
+    try short.withUnsafeMutableBytes { try peer.sendDisplayCommand(command, buffers, $0) }
+    try check(try peer.pendingMessages().count == 1 && short.allSatisfy { $0 == 0 })
+    try shared.withUnsafeMutableBytes { try peer.sendDisplayCommand(command, buffers, $0) }
+    let packet = try VPhoneDCPPacket(shared.prefix(16))
+    try check(packet.tag == "A401" && packet.input.isEmpty && packet.outputBytes == 4)
+    try check(shared.u32(12) == 0xA5A5_A5A5 && shared[16] == 0)
+    let ack = VPhoneASCFIFOTrace.Pair(offset: 0x4820, first: 0x242, second: 55)
+    var early = peer
+    try check(early.transfer(ack) != nil)
+    try early.receiveDisplayAck(command)
+    try check(try early.pendingMessages().count == 1)
+    try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x10_0000_0202)
+    try check(peer.receivedByIOP.last?.endpoint == 55)
+    for (word, ep): (UInt64, UInt64) in [(0x242, 32), (0x342, 55), (0x202, 55), (0x10242, 55)] {
+        var bad = peer
+        try check(bad.transfer(.init(offset: 0x4820, first: word, second: ep)) != nil)
+        try bad.receiveDisplayAck(command)
+        try check(try bad.pendingMessages().count == 1)
+    }
+    var completed = peer
+    try check(completed.transfer(ack) != nil)
+    try completed.receiveDisplayAck(command)
+    try check(try completed.pendingMessages().isEmpty && completed.receivedByAP.last?.data == 0x242)
+    try check(completed.transfer(ack) != nil)
+    try completed.receiveDisplayAck(command)
+    try check(try completed.pendingMessages().count == 1)
+    shared.putLE(UInt32(0), at: 12)
+    try check(peer.transfer(notification) != nil)
+    try shared.withUnsafeMutableBytes { try peer.sendDisplayCommand(command, buffers, $0) }
+    try check(try peer.pendingMessages().count == 1 && peer.messagesForIOP == 0 && shared.u32(12) == 0)
 }
 
 private func testDCPSyslog(_ started: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPServiceMemory) throws {
