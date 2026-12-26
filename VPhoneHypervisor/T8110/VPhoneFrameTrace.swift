@@ -40,6 +40,7 @@ struct VPhoneFrameTrace: Codable {
 /// to leave this thread. Display input must alias the entire render target.
 final class VPhoneFrameMemory {
     struct Submission {
+        let buffer: Int
         let input: VPhoneRenderInput
         let destination: VPhoneDMA.Destination
         fileprivate let owner: VPhoneDeviceRAM
@@ -48,6 +49,7 @@ final class VPhoneFrameMemory {
     }
 
     let trace: VPhoneFrameTrace
+    let buffers: [VPhoneFrameBuffer]
     let bus: VPhoneD16Bus
     let ram: VPhoneDeviceRAM
     let bankBase: UInt64
@@ -76,7 +78,12 @@ final class VPhoneFrameMemory {
         }
     }
 
-    init(_ trace: VPhoneFrameTrace, board: VPhoneD16Board, reserveDisplayIPC: Bool = false) throws {
+    init(_ source: VPhoneFrameTrace, board: VPhoneD16Board, reserveDisplayIPC: Bool = false,
+         doubleBuffered: Bool = false) throws {
+        var trace = source
+        var outputs = [VPhoneFrameBuffer(target: trace.target, displayAddress: trace.displayAddress)]
+        if doubleBuffered { outputs.append(try trace.addBackBuffer()) }
+        buffers = outputs
         guard trace.version == 1,
               (trace.dispatches?.count ?? 0) <= 32,
               trace.dispatches == nil || trace.commandStream == nil,
@@ -170,10 +177,18 @@ final class VPhoneFrameMemory {
         return reports
     }
 
-    func prepare() throws -> Submission {
+    func prepare(buffer: Int = 0) throws -> Submission {
         guard computeReady else { throw VPhoneT8110Error("Pending or failed compute dispatches") }
-        let count = try trace.target.byteCount()
-        let scanout = try display.mapping(at: trace.displayAddress, count: count)
+        guard buffers.indices.contains(buffer) else { throw VPhoneT8110Error("Missing render buffer") }
+        let target = buffers[buffer].target
+        let count = try target.byteCount()
+        let scanout = try display.mapping(at: buffers[buffer].displayAddress, count: count)
+        if buffers.count == 2 {
+            let other = try display.mapping(at: buffers[1 - buffer].displayAddress, count: count)
+            guard Set(scanout.ranges.map(\.lowerBound)).isDisjoint(with: other.ranges.map(\.lowerBound)) else {
+                throw VPhoneT8110Error("Overlapping display buffers")
+            }
+        }
         var geometry = [Int: VPhoneAGXRenderPass]()
         let commands = VPhoneAGXCommandMemory(gpu)
         let firmware = firmwareMemory()
@@ -206,11 +221,10 @@ final class VPhoneFrameMemory {
                 pixels.append(capture.data)
             }
         }
-        let destination = try gpu.destination(at: trace.target.address, count: count,
-                                              protecting: mappings)
+        let destination = try gpu.destination(at: target.address, count: count, protecting: mappings)
         guard destination.ranges == scanout.ranges else { throw VPhoneT8110Error("Mismatched scanout backing pages") }
-        let input = try VPhoneRenderInput(target: trace.target, layers: trace.layers, pixels: pixels, geometry: geometry)
-        return Submission(input: input, destination: destination, owner: ram,
+        let input = try VPhoneRenderInput(target: target, layers: trace.layers, pixels: pixels, geometry: geometry)
+        return Submission(buffer: buffer, input: input, destination: destination, owner: ram,
                           publication: publication, inputs: mappings)
     }
 
@@ -224,15 +238,17 @@ final class VPhoneFrameMemory {
         }
     }
 
-    func scanout(expected: [Range<UInt64>]) throws -> Data {
-        let snapshot = try display.capture(at: trace.displayAddress, count: trace.target.byteCount())
+    func scanout(expected: [Range<UInt64>], buffer: Int = 0) throws -> Data {
+        guard buffers.indices.contains(buffer) else { throw VPhoneT8110Error("Missing scanout buffer") }
+        let source = buffers[buffer]
+        let snapshot = try display.capture(at: source.displayAddress, count: source.target.byteCount())
         guard snapshot.ranges == expected else { throw VPhoneT8110Error("Changed display mapping") }
         return snapshot.data
     }
 
     func publish(_ submission: Submission, bytes: Data) throws -> Data {
         try commit(submission, bytes: bytes)
-        let frame = try scanout(expected: submission.destination.ranges)
+        let frame = try scanout(expected: submission.destination.ranges, buffer: submission.buffer)
         guard frame == bytes else {
             throw VPhoneT8110Error("Display and GPU disagree after completion")
         }

@@ -102,6 +102,7 @@ private func testBootTiming(_ board: VPhoneD16Board) throws {
     try check(try memory.publish(work, bytes: pixels) == pixels)
     try rejects { _ = try VPhoneDCPBootFrame(memory, rendered: pages) }
     try testBootFrameMappings(board, trace, pixels)
+    try testBootBufferPair(board, trace, pixels)
 
     // Same leaf index in another directory must have no mapping.
     var other = trace
@@ -109,6 +110,68 @@ private func testBootTiming(_ board: VPhoneD16Board) throws {
     let stale = try VPhoneFrameMemory(other, board: board)
     try stale.configureDisplay()
     try rejects { _ = try stale.prepare() }
+}
+
+private func testBootBufferPair(_ board: VPhoneD16Board, _ trace: VPhoneFrameTrace, _ pixels: Data) throws {
+    func pair(_ source: VPhoneFrameTrace) throws -> VPhoneFrameMemory {
+        try VPhoneFrameMemory(source, board: board, reserveDisplayIPC: true, doubleBuffered: true)
+    }
+    let memory = try pair(trace)
+    try memory.configureDisplay()
+    try check(memory.buffers.count == 2 && memory.trace.ramSize == 32 << 20)
+    let back = memory.buffers[1]
+    try check(back.target.address == 0x120_0000 && back.displayAddress == 0x9_0101_0000)
+    try rejects { _ = try memory.prepare(buffer: 2) }
+    try rejects { _ = try memory.prepare(buffer: -1) }
+    let first = try memory.prepare(), second = try memory.prepare(buffer: 1)
+    let a = first.destination.ranges, b = second.destination.ranges
+    try check(a.count == 622 && b.count == a.count && b.last?.count == 0x2400)
+    for (left, right) in zip(a, b) {
+        try check(right.lowerBound == left.lowerBound + 0x100_0000 && left.count == right.count)
+    }
+    var other = pixels
+    other[0] ^= 1
+    other[other.count - 1] ^= 1
+    try check(try memory.publish(first, bytes: pixels) == pixels)
+    try check(try memory.publish(second, bytes: other) == other)
+    try check(try memory.scanout(expected: a) == pixels)
+    try rejects { _ = try memory.scanout(expected: a, buffer: 1) }
+    try rejects { _ = try VPhoneDCPBootFrame.bind(memory, buffers: []) }
+    try rejects { _ = try VPhoneDCPBootFrame.bind(memory, buffers: [(0, a), (0, a)]) }
+    try rejects { _ = try VPhoneDCPBootFrame.bind(memory, buffers: [(0, a), (1, a)]) }
+    try rejects { _ = try VPhoneDCPBootFrame.bind(memory, buffers: [(0, a), (1, b), (0, a)]) }
+    let frames = try VPhoneDCPBootFrame.bind(memory, buffers: [(1, b), (0, a)])
+    try check(frames[0].pages == b && frames[1].pages == a)
+    try rejects { _ = try VPhoneDCPBootFrame.bind(memory, buffers: [(0, a), (1, Array(b.dropLast()))]) }
+    try rejects { _ = try VPhoneDCPBootFrame.bind(memory, buffers: [(2, b)]) }
+    // A rejected second list must not replace the last valid DART table.
+    try check(try frames[0].readSubmitted() == other && frames[1].readSubmitted() == pixels)
+    let dcp = try memory.bus.client(mapper: "mapper-dcp", bank: 0, ram: memory.ram)
+    try rejects { _ = try dcp.mapping(at: back.displayAddress, count: 4, write: true) }
+    try rejects { _ = try dcp.mapping(at: back.displayAddress - 4, count: 4) }
+    try memory.ram.store(Data([1]), at: b[0].lowerBound)
+    try rejects { try frames[0].validate() }
+    try frames[1].validate()
+    let pte = 3 * 0x4000 + Int(back.target.address >> 14) * 8
+    let leaf = 5 * 0x4000 + Int(back.displayAddress >> 14 & 2047) * 8
+    for offset in [pte, leaf] {
+        var occupied = trace
+        guard let i = occupied.regions.firstIndex(where: { $0.address == trace.contexts }) else {
+            throw TestFailure("No diagnostic page tables")
+        }
+        var bytes = occupied.regions[i].data
+        bytes.putLE(UInt64(1), at: offset)
+        occupied.regions[i] = .init(address: trace.contexts, data: bytes)
+        try rejects { _ = try pair(occupied) }
+    }
+    // Make both back-buffer translations agree on one front-buffer page.
+    try memory.ram.storeWord(a[0].lowerBound | 0x00E0_0000_0000_0403, at: trace.contexts + UInt64(pte))
+    try memory.ram.storeWord(a[0].lowerBound >> 4 | 0x000F_FF00_0000_0005, at: trace.contexts + UInt64(leaf))
+    var alias = b
+    alias[0] = a[0]
+    try rejects { _ = try memory.prepare(buffer: 1) }
+    try rejects { _ = try VPhoneDCPBootFrame.bind(memory, buffers: [(0, a), (1, alias)]) }
+    print("Verified independent G14P targets, reversed DCP submission order and rejected shared pages")
 }
 
 private func testBootFrameMappings(_ board: VPhoneD16Board, _ trace: VPhoneFrameTrace, _ pixels: Data) throws {

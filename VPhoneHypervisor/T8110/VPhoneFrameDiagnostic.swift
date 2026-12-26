@@ -1,6 +1,45 @@
 import Foundation
 
+struct VPhoneFrameBuffer {
+    let target: VPhoneFrameSurface
+    let displayAddress: UInt64
+}
+
 extension VPhoneFrameTrace {
+    // The diagnostic uses one 32 MiB UAT leaf and one disp0 leaf.
+    // Use their free upper halves for a second shuffled render target.
+    mutating func addBackBuffer() throws -> VPhoneFrameBuffer {
+        let page = UInt64(VPhoneDeviceRAM.pageSize), delta: UInt64 = 16 << 20
+        guard origin == .synthetic, ramSize == delta, ramBase == 0x8_0000_0000,
+              context == 2, contexts == ramBase, target.address == 0x20_0000,
+              displayAddress == 0x1_0000 || displayAddress == 0x9_0001_0000,
+              let index = regions.firstIndex(where: { $0.address == contexts }),
+              regions[index].data.count == 6 * page else {
+            throw VPhoneT8110Error("Expected diagnostic page tables for double buffering")
+        }
+        var surface = target
+        surface.address += delta
+        let io = displayAddress + delta
+        let first = Int(surface.address / page), leaf = Int(io / page & 2047)
+        let count = (try surface.byteCount() + Int(page) - 1) / Int(page)
+        guard first + ((count + 1) & ~1) <= 2048, leaf + count <= 2048 else {
+            throw VPhoneT8110Error("Second frame exceeds the diagnostic page tables")
+        }
+        var tables = regions[index].data
+        for number in 0 ..< count {
+            let ua = 3 * Int(page) + (first + number) * 8, da = 5 * Int(page) + (leaf + number) * 8
+            guard tables.u64(ua) == 0, tables.u64(da) == 0 else {
+                throw VPhoneT8110Error("Second frame would replace an existing mapping")
+            }
+            let address = ramBase + surface.address + UInt64(number ^ 1) * page
+            tables.putLE(address | 0x00E0_0000_0000_0403, at: ua)
+            tables.putLE(address >> 4 | 0x000F_FF00_0000_0005, at: da)
+        }
+        regions[index] = .init(address: contexts, data: tables)
+        ramSize += Int(delta)
+        return VPhoneFrameBuffer(target: surface, displayAddress: io)
+    }
+
     /// Original, deterministic calibration pattern. UAT and DART map
     /// neighboring scanout pages in swapped pairs to exercise both walks.
     static func diagnostic(_ board: VPhoneD16Board, shader: Data? = nil, useCDM: Bool = false,
