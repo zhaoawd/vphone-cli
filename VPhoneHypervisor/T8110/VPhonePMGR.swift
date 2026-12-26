@@ -192,6 +192,7 @@ struct VPhoneDCPPerformance: Encodable {
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var selection: UInt32 = 0
     private(set) var notification: UInt64?
+    private(set) var pending: VPhoneASCIOP.Pending?
 
     init(_ board: VPhoneD16Board, notify: Bool) throws {
         guard let windows = board.devices["pmgr"]?.windows,
@@ -211,18 +212,23 @@ struct VPhoneDCPPerformance: Encodable {
     }
 
     mutating func access(ipa: UInt64, width: Int, write: UInt64?) -> UInt64? {
+        pending = nil
+        guard ipa == port || ipa == control || ipa == control + 4, let bytes = UInt32(exactly: width) else { return nil }
+        pending = .init(offset: ipa == port ? 0x568 : ipa - control, width: bytes, store: write)
         if ipa == port {
             guard notify, selection == 1, notification == nil, width == 8, write == 1 << 61 else { return nil }
             notification = write
+            pending = nil
             return write
         }
-        guard width == 4, log.count < 32, ipa == control || ipa == control + 4 else { return nil }
+        guard width == 4, log.count < 32 else { return nil }
         if let write {
             guard ipa == control, write == 1 else { return nil }
             selection = 1
         }
         let value = ipa == control ? selection : 0
         log.append(.init(offset: ipa - control, write: write != nil, value: value))
+        pending = nil
         return UInt64(value)
     }
 }

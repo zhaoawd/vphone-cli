@@ -1064,4 +1064,27 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     (( $(dcp_observation receivedByAP.126.data) == 0x008502c0034002c0 ))
     [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
     print "dcp-swap-begin received swap ID 1 after SET_MODE"
+    for probe seq tx in dcp-swap-layer 7 1088 dcp-swap-end 8 1216; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.layerResult) == 0 && $(dcp_observation afk.swapID) == 1 ]]
+        [[ $(dcp_observation afk.sequence) == $seq && $(dcp_observation afk.layer.surface.format) == bgra8 ]]
+        [[ $(dcp_observation afk.layer.surface.width) == 1080 && $(dcp_observation afk.layer.surface.height) == 2340 ]]
+        [[ $(dcp_observation afk.layer.surface.stride) == 4352 && $(dcp_observation afk.layer.mappedBytes) == 10190848 ]]
+        (( $(dcp_observation afk.layer.surface.address) == $(dcp_observation service.reportBase) + $(dcp_observation service.mappedSize) ))
+        [[ $(dcp_observation afkProgress.tx.reader) == $tx && $(dcp_observation afkProgress.tx.writer) == $tx ]]
+        [[ $(dcp_observation afkProgress.rx.reader) == 896 && $(dcp_observation afkProgress.rx.writer) == 896 ]]
+        [[ $(dcp_observation receivedByAP.127.endpoint) == 35 && $(dcp_observation afk.readCursor) == 896 ]]
+        (( $(dcp_observation receivedByAP.127.data) == 0x0085034003800340 ))
+        [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
+        if [[ $probe == dcp-swap-layer ]]; then
+            [[ $(dcp_observation stop) == wait && $(dcp_observation afk.phase) == layerReply ]]
+            print "$probe received status 0 for layer 0 of swap 1"
+        else
+            [[ $(dcp_observation stop) == memoryWrite && $(dcp_observation afk.phase) == endingSwap ]]
+            [[ $(dcp_observation accessIPA) == 0x23b060000 && $(dcp_observation performance.selection) == 1 ]]
+            [[ $(dcp_observation performance.pending.width) == 4 && $(dcp_observation performance.pending.store) == 3 ]]
+            print "$probe consumed SWAP_END and requested PMGR selection 3"
+        fi
+    done
 fi

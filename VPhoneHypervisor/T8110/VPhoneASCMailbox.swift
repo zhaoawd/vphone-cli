@@ -308,9 +308,10 @@ struct VPhoneASCFIFOTrace {
     init() throws { try box.write(0x44, 4, 0x10) }
 
     private mutating func submit(_ data: UInt64, endpoint: UInt8 = 0) throws {
-        // The display power probes have already exchanged 64 messages
-        // before the first M3 TSQ notification configuration completes.
-        guard sentByAP.count < 128 else { throw VPhoneT8110Error("AP mailbox trace limit reached") }
+        // Posting a layer passes 128 AP messages including the syslog
+        // acknowledgements. The hardware FIFO depth stays at 16.
+        let limit = afk?.swapID == nil ? 128 : 256
+        guard sentByAP.count < limit else { throw VPhoneT8110Error("AP mailbox trace limit reached") }
         guard try box.read(0x8110, 4) & (1 << 16) == 0 else {
             throw VPhoneT8110Error("No room for an AP mailbox message")
         }
@@ -409,11 +410,12 @@ struct VPhoneASCFIFOTrace {
         }
     }
 
-    mutating func sendAFK(_ op: VPhoneDCPAFK.Operation, in rings: UnsafeMutableRawBufferPointer) throws -> Bool {
+    mutating func sendAFK(_ op: VPhoneDCPAFK.Operation, in rings: UnsafeMutableRawBufferPointer,
+                          layer: VPhoneDCPBootLayer? = nil) throws -> Bool {
         guard afk?.canPost(op) == true, messagesForIOP == 0, !box.irqLevels[2] else { return false }
         var staged = self
         try staged.submit(0xA2 << 48, endpoint: VPhoneDCPAFK.endpoint)
-        guard staged.afk?.post(op, in: rings) == true else { return false }
+        guard staged.afk?.post(op, in: rings, layer: layer) == true else { return false }
         self = staged
         return true
     }

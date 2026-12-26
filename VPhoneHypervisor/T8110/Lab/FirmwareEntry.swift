@@ -137,6 +137,7 @@ enum VPhoneFirmwareEntry {
                         rings: UnsafeMutableRawBufferPointer? = nil,
                         smcPage: UnsafeRawBufferPointer? = nil,
                         traceEntry: UInt64? = nil,
+                        prepareLayer: ((VPhoneDCPAFK) throws -> VPhoneDCPBootLayer)? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
         var gfx = initialGFX
@@ -226,7 +227,8 @@ enum VPhoneFirmwareEntry {
         var stores: [VPhoneASCPreload.DataStore] = []
         // IOReport sends repeated notices. Each inbox entry can trigger
         // another MDSCR_EL1 read in the IOP's interrupt handler.
-        let registerLimit = delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true ? 256 : 32)
+        let registerLimit = peerMode?.postsLayer == true ? 1024 :
+            (delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true ? 256 : 32))
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
         var pc: UInt64 = 0
         execution: while true {
@@ -337,8 +339,10 @@ enum VPhoneFirmwareEntry {
             }
             if translated, let rings, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
-               let sequence = fifo?.afk?.sequence, let operation = peerMode?.afkCommand(sequence),
-               io?.canReceive(on: .nonempty) == true, try fifo?.sendAFK(operation, in: rings) == true {
+               let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence),
+               afk.canPost(operation), io?.canReceive(on: .nonempty) == true {
+                let layer = operation == .swapLayer ? try prepareLayer?(afk) : nil
+                guard try fifo?.sendAFK(operation, in: rings, layer: layer) == true else { break }
                 if operation == .setMode, let input = peerMode?.modeSet, display?.pipe?.beginModeSet(input) != true {
                     throw VPhoneT8110Error("SET_MODE without initialized pipe")
                 }

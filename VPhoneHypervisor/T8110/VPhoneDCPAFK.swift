@@ -13,10 +13,18 @@ struct VPhoneDCPAFK: Encodable {
     enum Phase: String, Encodable {
         case awaitingInit, awaitingBuffer, offered, starting, started, announced
         case requestingPower, powerReply, querying, queried, timingReply, colorReply, settingMode, modeReply
-        case swapBegun
+        case swapBegun, settingLayer, layerReply, endingSwap, endReply
+
+        var expectsStatus: Bool {
+            switch self {
+            case .requestingPower, .settingMode, .settingLayer, .endingSwap: true
+            default: false
+            }
+        }
     }
     enum Operation: UInt32, Encodable {
         case panelOn = 2, hpd = 3, timing = 4, color = 5, setMode = 6, swapBegin = 15
+        case swapLayer = 16, swapEnd = 18
     }
     enum Action { case received, send(UInt64) }
 
@@ -35,6 +43,8 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var color: Color?
     private(set) var modeResult: UInt32?
     private(set) var swapID: UInt32?
+    private(set) var layer: VPhoneDCPBootLayer?
+    private(set) var layerResult, endResult: UInt32?
 
     struct Progress: Encodable {
         let tx, rx: Ring.Cursors
@@ -77,7 +87,8 @@ struct VPhoneDCPAFK: Encodable {
             phase = .starting
             return .send(0xA3 << 48)
         case .starting, .started, .announced, .requestingPower, .powerReply, .querying, .queried,
-             .timingReply, .colorReply, .settingMode, .modeReply, .swapBegun:
+             .timingReply, .colorReply, .settingMode, .modeReply, .swapBegun, .settingLayer,
+             .layerReply, .endingSwap, .endReply:
             return nil
         }
     }
@@ -90,7 +101,7 @@ struct VPhoneDCPAFK: Encodable {
         }
         let cursor = readCursor ?? 0
         let bytes = UnsafeRawBufferPointer(rings)
-        guard phase == .started || phase == .querying || phase == .requestingPower || phase == .settingMode,
+        guard phase == .started || phase == .querying || phase.expectsStatus,
               let packet = rx.peek(bytes, cursor: cursor),
               message.data == 0x85 << 48 | UInt64(cursor) << 32 | UInt64(packet.next) << 16 | UInt64(cursor)
         else { return false }
@@ -100,18 +111,26 @@ struct VPhoneDCPAFK: Encodable {
             phase = .announced
         } else {
             guard let tx, tx.empty(in: bytes, cursor: writeCursor), packet.channel == service?.channel else { return false }
-            if phase == .requestingPower || phase == .settingMode {
+            if phase.expectsStatus {
                 // The status-only reply has no command echo. Correlate it
                 // with the sole request and the consumed TX entry.
                 let data = packet.body
                 guard packet.type == 0, data.count == 44, data.u64(0) == UInt64(sequence) << 8 | 2, data.u64(8) == 0,
                       data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u64(32) == 1 else { return false }
-                if phase == .requestingPower {
+                switch phase {
+                case .requestingPower:
                     powerResult = data.u32(40)
                     phase = .powerReply
-                } else {
+                case .settingMode:
                     modeResult = data.u32(40)
                     phase = .modeReply
+                case .settingLayer:
+                    layerResult = data.u32(40)
+                    phase = .layerReply
+                case .endingSwap:
+                    endResult = data.u32(40)
+                    phase = .endReply
+                default: return false
                 }
             } else {
                 guard let query, acceptQuery(packet, for: query) else { return false }
@@ -146,7 +165,7 @@ struct VPhoneDCPAFK: Encodable {
         case .hpd: size = 64
         case .timing, .color: size = 80
         case .swapBegin: size = 72
-        case .panelOn, .setMode: return false
+        case .panelOn, .setMode, .swapLayer, .swapEnd: return false
         }
         // SWAP_BEGIN reports 0x11c in the inner field even though its
         // inline response occupies just 28 bytes. Never use it as an extent.
@@ -174,7 +193,7 @@ struct VPhoneDCPAFK: Encodable {
         case .swapBegin:
             swapID = data.u32(64)
             phase = .swapBegun
-        case .panelOn, .setMode: return false
+        case .panelOn, .setMode, .swapLayer, .swapEnd: return false
         }
         return true
     }
@@ -188,14 +207,16 @@ struct VPhoneDCPAFK: Encodable {
         case (.timingReply, .color): sequence == 3 && hpd?.colorCount == 1
         case (.colorReply, .setMode): sequence == 4 && timing?.valid == 1 && color?.valid == 1
         case (.modeReply, .swapBegin): sequence == 5 && modeResult == 0
+        case (.swapBegun, .swapLayer): sequence == 6 && swapID != nil && color?.bpp == 32
+        case (.layerReply, .swapEnd): sequence == 7 && layerResult == 0
         default: false
         }
     }
 
     // At most one outstanding command for display 0. Both rings must be idle.
-    mutating func post(_ op: Operation, in rings: UnsafeMutableRawBufferPointer) -> Bool {
+    mutating func post(_ op: Operation, in rings: UnsafeMutableRawBufferPointer, layer input: VPhoneDCPBootLayer? = nil) -> Bool {
         let bytes = UnsafeRawBufferPointer(rings)
-        guard opening == .iBoot, canPost(op), let service, let tx, let rx,
+        guard opening == .iBoot, canPost(op), (op == .swapLayer) == (input != nil), let service, let tx, let rx,
               tx.blockSize == 64, rx.blockSize == 64, let readCursor,
               rx.empty(in: bytes, cursor: readCursor) else { return false }
         let payload: Data
@@ -217,6 +238,14 @@ struct VPhoneDCPAFK: Encodable {
         case .hpd, .timing, .color, .swapBegin:
             payload = Data()
             nextPhase = .querying
+        case .swapLayer:
+            guard let input, let timing, input.surface.width == timing.width, input.surface.height == timing.height
+            else { return false }
+            payload = input.payload
+            nextPhase = .settingLayer
+        case .swapEnd:
+            payload = Data(count: 12)
+            nextPhase = .endingSwap
         }
         let length = 16 + payload.count
         var entry = Data(count: 60 + length)
@@ -237,6 +266,7 @@ struct VPhoneDCPAFK: Encodable {
         entry.replaceSubrange(76 ..< entry.count, with: payload)
         guard let next = tx.publish(entry, at: writeCursor, in: rings) else { return false }
         writeCursor = next
+        if let input { layer = input }
         sequence += 1
         query = nextPhase == .querying ? op : nil
         phase = nextPhase

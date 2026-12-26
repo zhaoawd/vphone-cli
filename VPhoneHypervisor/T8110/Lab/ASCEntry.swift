@@ -40,7 +40,7 @@ enum VPhoneASCEntry {
         case panelHPD = "panel-hpd", panelTiming = "panel-timing", panelModes = "panel-modes"
         case panelModeLimit = "panel-mode-limit", panelSetMode = "panel-set-mode"
         case modeWrites = "mode-writes", modeFirst = "mode-first", modeDSI = "mode-dsi", modeReady = "mode-ready"
-        case swapBegin = "swap-begin"
+        case swapBegin = "swap-begin", swapLayer = "swap-layer", swapEnd = "swap-end"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -62,7 +62,7 @@ enum VPhoneASCEntry {
                                   .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One,
                                   .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD,
                                   .panelTiming, .panelModes, .panelModeLimit, .panelSetMode,
-                                  .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin]
+                                  .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin, .swapLayer, .swapEnd]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -100,7 +100,7 @@ enum VPhoneASCEntry {
             case .modeWrites: .writes
             case .modeFirst: .firstZero
             case .modeDSI: .bothZero
-            case .modeReady, .swapBegin: .panel
+            case .modeReady, .swapBegin, .swapLayer, .swapEnd: .panel
             default: nil
             }
         }
@@ -219,15 +219,19 @@ enum VPhoneASCEntry {
             default: displayPower ? .panelOn : nil
             }
         }
+        var postsLayer: Bool { self == .swapLayer || self == .swapEnd }
         func afkCommand(_ sequence: UInt16) -> VPhoneDCPAFK.Operation? {
             if sequence == 0 { return afkOperation }
-            let commands: [VPhoneDCPAFK.Operation] = [.hpd, .timing, .color, .setMode, .swapBegin]
+            let commands: [VPhoneDCPAFK.Operation] = [.hpd, .timing, .color, .setMode, .swapBegin, .swapLayer, .swapEnd]
             let limit = switch self {
             case .panelHPD: 1
             case .panelTiming: 2
             case .panelModes: 3
+            case .panelModeLimit, .panelSetMode: 4
             case .swapBegin: 5
-            default: modeSet == nil && self != .panelModeLimit && self != .panelSetMode ? 0 : 4
+            case .swapLayer: 6
+            case .swapEnd: 7
+            default: modeSet == nil ? 0 : 4
             }
             return sequence <= limit ? commands[Int(sequence) - 1] : nil
         }
@@ -372,12 +376,32 @@ enum VPhoneASCEntry {
         let rings = mode != .afkBuffer ? service?.afkBase.map {
             UnsafeMutableRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPAFK.bufferSize)
         } : nil
+        var framebuffer: VPhoneDeviceRAM?
+        defer {
+            if let framebuffer { hv_vm_unmap(framebuffer.base, framebuffer.size) }
+        }
+        func prepareLayer(_ afk: VPhoneDCPAFK) throws -> VPhoneDCPBootLayer {
+            guard mode.postsLayer, framebuffer == nil, let board, let service, service.afkBase != nil,
+                  afk.canPost(.swapLayer), let timing = afk.timing else {
+                throw VPhoneT8110Error("Missing active DCP swap or layer storage")
+            }
+            let layer = try VPhoneDCPBootLayer(address: base + UInt64(size), width: timing.width, height: timing.height,
+                                               dcp: board.dartMappers["mapper-dcp"], display: board.dartMappers["mapper-disp0"])
+            let ram = try VPhoneDeviceRAM(base: layer.surface.address, size: layer.mappedBytes)
+            try ram.withReadOnlyMapping { bytes in
+                try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,
+                                       UInt64(HV_MEMORY_READ)), "read-only DCP boot layer")
+            }
+            framebuffer = ram
+            return layer
+        }
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
                                                gfx: mode.gfxSetup ? tables.map(VPhoneGFXEntry.init) : nil,
                                                io: io, smc: smc, display: display, service: service, syslog: log,
-                                               channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry) {
+                                               channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry,
+                                               prepareLayer: prepareLayer) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {

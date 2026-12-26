@@ -185,6 +185,7 @@ func testDCPImage(_ directory: URL) throws {
             try check(smcMemory.iomfbBase == nil && iomfb.smcBase == nil && logs.smcBase == nil)
             try testSMCInit(board, smcMemory, logs)
             let afk = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper, layout: .afk)
+            try testDCPBootLayer(board, afk)
             try check(afk.smcBase == smcMemory.smcBase && afk.afkBase == 0x8_0155_4000)
             try check(afk.mappedSize == 0x14000 && afk.iomfbBase == nil && smcMemory.afkBase == nil)
             try check(afk.reportBase + UInt64(afk.mappedSize) == afk.afkBase! + 32768)
