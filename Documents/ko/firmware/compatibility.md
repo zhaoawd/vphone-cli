@@ -40,22 +40,25 @@ vphone-cli fw catalog
 | iOS 26.3 | 26.3 |
 | iOS 26.4 이상과 그 밖의 대부분의 게스트 | 26.4 베타(`26.4-23E5207q`) |
 | iOS 27.0 이상의 iPhone17,3(27.0 베타와 RC 제외) | 27.2(`27.2-24B115`) |
-| visionOS 27.2의 Apple Vision Pro | 27.2(`27.2-24B115`) |
-| iPhone11,6, Apple Watch, HomePod 소프트웨어 26.5 | 해당 릴리스 자체의 cloudOS |
+| 27.2 이상의 Apple Vision Pro와 Apple Watch | 27.2(`27.2-24B115`) |
+| watchOS 26(26.4 이상)의 Apple Watch | 26.4(`26.4-23E244`) |
+| HomePod 소프트웨어 26.5 | 26.5(`26.5-23F75`) |
+| iPhone11,6 | 해당 릴리스 자체의 cloudOS |
 
-26.4 베타는 게스트의 커널, SEP, 디바이스 트리가 유래하는 식별 정보인 `vphone600ap`를 포함한 가장 최신 cloudOS이며, `vphone-cli` 외에는 아무것도 필요하지 않습니다. 다음 두 게스트에는 대신 27.2가 필요합니다.
+26.4 베타는 게스트의 커널, SEP, 디바이스 트리가 유래하는 식별 정보인 `vphone600ap`를 포함한 가장 최신 cloudOS이며, `vphone-cli` 외에는 아무것도 필요하지 않습니다. 다음 세 게스트에는 대신 27.2가 필요합니다.
 
 - iOS 27은 SplashBoard 스냅샷과 같은 decmpfs `type 16`(LZ4) 파일을 쓰는데, 26.4 커널은 이를 열지 못합니다(`EIO`). 26.4 커널로 만든 iPhone17,3은 이를 읽으려면 다시 만들어야 합니다.
 - visionOS 27.2의 Apple Vision Pro는 cloudOS 26.4에서 윈도우에 아무것도 표시되지 않습니다.
+- Apple Watch는 watchOS kext로 다시 빌드한 커널로만 부팅하며, 레시피는 cloudOS 26.4(23E244)와 27.2의 커널에 있습니다. 이후 watchOS는 같은 메이저 버전에서 가장 최신 것을 사용합니다.
 
 그 이후의 모든 cloudOS에는 PCC 보드와 `vresearch101ap`만 있습니다. `SupportedProductTypes`에서 `iPhone99,11`이 빠졌고, `kernelcache.*.vphone600`, `sep-firmware.vphone600`, `DeviceTree.vphone600ap`도 없습니다. 이런 cloudOS에서는 연구용 보드가 그 역할을 대신합니다(Research Board 패치 세트).
 
 - `fw patch`는 연구용 보드의 디바이스 트리와 SEP를 vphone600용으로 바꾸고, 해당 kernelcache의 레시피에 따라 vphone600 가상화 kext를 넣어 kernelcache를 다시 빌드합니다.
 - KDK 추출과 링크 모두 사용자 권한으로 실행되며, 링크에는 그 kernelcache를 빌드할 때 사용된 kmutil을 씁니다(`vphone-cli fw kernelcache`). [kernelcache 레시피](../../../VPhoneExecutable/VPhoneVirtualization/Resources/kernelcache_recipes/README.md)와 [펌웨어 준비](firmware-preparation.md)를 참고하세요.
 - `fw prepare`는 레시피가 없는 cloudOS를 거부합니다.
-- `fw catalog`는 iPhone 릴리스 자체의 cloudOS를 권장 cloudOS 옆에 표시하며, Launchpad는 이를 **Firmware** 아래에서 제공합니다.
+- `fw catalog`는 iPhone 릴리스 자체의 cloudOS(릴리스보다 새롭지 않으면서 레시피가 있는 가장 최신 cloudOS)를 권장 cloudOS 옆에 표시하며, Launchpad는 이를 **Firmware** 아래에서 제공합니다.
 
-iOS 또는 iPadOS 27 이상의 Minimal 프리셋은 cloudOS 26 커널에서 동작하지 않으며, `fw prepare`와 `fw patch`가 이를 거부합니다. 카탈로그에 릴리스 자체의 cloudOS가 있으면(iPhone, iOS 27.2) Launchpad가 그것을 사용하고, 없으면 standard 프리셋만 동작한다고 New Machine이 경고합니다. `vphone-cli vm create`는 권장 cloudOS를 그대로 사용하며, 자체 cloudOS가 있으면 거부 메시지가 이를 알려 줍니다.
+iOS 또는 iPadOS 27 이상의 Minimal 프리셋은 cloudOS 26 커널에서 동작하지 않으며, `fw prepare`와 `fw patch`가 이를 거부합니다. 카탈로그에 릴리스 자체의 cloudOS가 있으면(iPhone, iOS 27.2 이상) Launchpad가 그것을 사용하고, 없으면 standard 프리셋만 동작한다고 New Machine이 경고합니다. `vphone-cli vm create`는 권장 cloudOS를 그대로 사용하며, 자체 cloudOS가 있으면 거부 메시지가 이를 알려 줍니다.
 
 | cloudOS | `vresearch101ap` | `vphone600ap` | kernelcache 레시피 |
 | --- | --- | --- | --- |
@@ -86,7 +89,9 @@ iOS 18.1~18.7.2는 해당 릴리스 자체의 cloudOS에서, iPhone XS 계열 IP
 
 iOS 27.3은 각 프레임을 더 큰 구조체로 디스플레이 드라이버에 넘기는데, cloudOS 27.2의 커널은 이를 거부합니다. `VPhone.bundle` 3.3.0 이상은 모든 프레임을 변환합니다. 게스트 환경이 그보다 오래된 머신은 업데이트할 때까지 창이 검게 보입니다. [문제 해결](../help/troubleshooting.md#ios-273에서-가상-머신-창이-계속-검게-보임)을 참고하세요.
 
-iOS 27.3.1과 27.4 베타도 같은 구조체를 사용하므로 동작할 것으로 보이지만 아직 실행해 보지 않았습니다.
+iOS 27.3.1도 같은 구조체를 사용하며 3.4.6에서 실행되었습니다. 27.4 베타도 동작할 것으로 보이지만 아직 실행해 보지 않았습니다.
+
+watchOS, tvOS, visionOS, HomePod 소프트웨어, HomeView의 27.3.1도 이 구조체를 사용합니다. `VPhone.bundle` 3.4.6 이상은 이들의 프레임과 `minimal` 프리셋의 프레임도 변환합니다. Apple Watch 머신과 `minimal` 머신은 다시 만들어야 적용됩니다. 게스트 환경을 업데이트해도 시스템 파일은 바뀌지 않습니다.
 
 ### cloudOS 27.2의 iPhone19 모델
 
@@ -96,22 +101,25 @@ iOS 27.2의 iPhone19,4로 확인했습니다. 다른 iPhone19 모델은 수정 �
 
 ## 3.x 결과
 
-각 버전의 릴리스 노트에서 가져온 결과입니다. 3.3.3과 3.4.0은 macOS 27.3.1을 실행하는 M4 및 M1 Mac에서 실행했으며, 두 버전 모두 macOS 26 이하에서는 테스트하지 않았습니다.
+각 버전의 릴리스 노트에서 가져온 결과입니다. 3.3.3과 3.4.0은 macOS 27.3.1을 실행하는 M4 및 M1 Mac에서 실행했고, 3.4.6은 macOS 27.3.1을 실행하는 M4 Mac에서 실행했습니다. 모두 macOS 26 이하에서는 테스트하지 않았습니다.
 
 | 게스트 | 릴리스 | 마지막으로 실행한 버전 |
 | --- | --- | --- |
-| iPhone17,3 | cloudOS 27.2의 iOS 27.3 | 3.4.0 |
+| iPhone17,3 | cloudOS 27.2의 iOS 27.3.1 | 3.4.6 |
+| iPhone17,3 | iOS 26.6.2 | 3.4.6 |
+| iPhone19,4 (iPhone Duo) | iOS 27.3.1 | 3.4.6 |
 | iPhone19,4 (iPhone Duo) | cloudOS 27.2의 iOS 27.2 | 3.4.0 |
 | iPhone19,4 (iPhone Duo) | cloudOS 26.4의 iOS 27.1 | 3.3.3 |
 | iPhone17,2 | iOS 26.5 | 3.3.3 |
 | iPhone(모델 기록 없음) | iOS 18.6.2, 27.0.1, 27.2 | 3.3.2 |
-| iPad | iPadOS 27.0.1 | 3.4.0 |
+| iPad (iPad16,1) | iPadOS 27.3.1 | 3.4.6 |
 | Apple TV 4K | tvOS 26.6 | 3.4.0 |
-| Apple TV 4K (AppleTV14,1) | tvOS 27.0 | 3.3.1 |
-| HomePod | HomePod 소프트웨어 27.2 | 3.3.3 |
-| HomeView (HomeAccessory17,1) | 27.3, 초기 설정은 건너뜀 | 3.3.3 |
-| Apple Watch | watchOS 27.2, 페어링 화면까지 | 3.3.3 |
-| Apple Vision Pro | visionOS 27.2.1 | 3.3.3 |
+| Apple TV 4K (AppleTV14,1) | tvOS 27.3.1 | 3.4.6 |
+| Apple TV HD (AppleTV5,3) | tvOS 26.6.1 | 3.4.6 |
+| HomePod mini (AudioAccessory5,1) | HomePod 소프트웨어 27.3.1 | 3.4.6 |
+| HomeView (HomeAccessory17,1) | 27.3.1, 초기 설정은 건너뜀 | 3.4.6 |
+| Apple Watch (Watch7,18) | cloudOS 27.2의 watchOS 27.3.1, 페어링 화면까지 | 3.4.6 |
+| Apple Vision Pro | cloudOS 27.2의 visionOS 27.3.1 | 3.4.6 |
 
 ## 다른 iPhone 모델
 
@@ -129,15 +137,15 @@ iPhone17,3 이외의 모델은 [다른 iPhone 모델](iphone-models.md)에서 �
 
 ## iPadOS
 
-iPad 게스트는 [iPadOS 게스트](ipados.md)에서 설명합니다. iPadOS 27.0.1은 3.4.0에서 실행되었습니다. cloudOS `26.4-23E5207q`의 iPadOS 26.6.2를 사용하는 iPad16,1은 [2.x로 마지막으로 확인](../legacy/firmware-results.md#ipados)했습니다.
+iPad 게스트는 [iPadOS 게스트](ipados.md)에서 설명합니다. iPadOS 27.0.1은 3.4.0에서, 27.3.1은 3.4.6에서 실행되었습니다. cloudOS `26.4-23E5207q`의 iPadOS 26.6.2를 사용하는 iPad16,1은 [2.x로 마지막으로 확인](../legacy/firmware-results.md#ipados)했습니다.
 
 ## Apple TV, HomePod, HomeView
 
-tvOS 27.0(24J361), tvOS 27.2 베타(24K120), HomePod 소프트웨어 27.2(24K120), HomeView 소프트웨어 27.2(24V514)의 OTA는 페이로드를 LZRAVEN으로 압축하며, 이를 풀 수 있는 것은 macOS 27뿐입니다. 이전 Mac에서는 `fw catalog`가 이들을 제외하고, 직접 지정하면 다운로드 전에 거부됩니다. 이때의 기본값은 tvOS 26.6과 HomePod 소프트웨어 27.0입니다.
+tvOS 27.0(24J361), tvOS 27.2 베타(24K120), tvOS 27.3.1(24K330), HomeView 소프트웨어 27.2(24V514)의 OTA는 페이로드를 LZRAVEN으로 압축하며, 이를 풀 수 있는 것은 macOS 27뿐입니다. 이전 Mac에서는 `fw catalog`가 이들을 제외하고, 직접 지정하면 다운로드 전에 거부됩니다. 이때 `AppleTV14,1`의 기본값은 tvOS 26.6입니다. HomePod 소프트웨어와 27.3 이상의 HomeView 소프트웨어는 IPSW로 제공되므로 이 제한이 없습니다.
 
-Apple TV 4K(4세대), `AppleTV18,1` / `J265AP`는 초기 구동(bring-up) 용도로만 제공되며, tvOS 27.2 베타를 사용합니다. macOS 27과 `tvos-4k` 프리셋이 필요합니다. 2.x로 마지막으로 확인했을 때 언어 화면까지 부팅했지만, 설정은 완료하지 않았습니다. [초기 구동 기록](../../../Research/Firmware/tvos_support/apple-tv-4k.md)을 참고하세요.
+Apple TV 4K(4세대), `AppleTV18,1` / `J265AP`는 초기 구동(bring-up) 용도로만 제공되며, tvOS 27.2 베타와 tvOS 27.3.1을 사용합니다. macOS 27과 `tvos-4k` 프리셋이 필요합니다. 2.x로 마지막으로 확인했을 때 언어 화면까지 부팅했지만, 설정은 완료하지 않았습니다. [초기 구동 기록](../../../Research/Firmware/tvos_support/apple-tv-4k.md)을 참고하세요.
 
-tvOS 26.6의 Apple TV HD(AppleTV5,3), 27.0의 HomePod mini, watchOS 26.4의 Watch7,18도 [2.x로 마지막으로 확인](../legacy/firmware-results.md#macos-2662-호스트)했습니다.
+27.0의 HomePod mini, watchOS 26.4의 Watch7,18 같은 이전 릴리스는 [2.x로 마지막으로 확인](../legacy/firmware-results.md#macos-2662-호스트)했습니다.
 
 모든 패치와 각 패치가 적용되는 위치는 [패치 목록](../../../Research/0_binary_patch_comparison.md)을 참고하세요.
 

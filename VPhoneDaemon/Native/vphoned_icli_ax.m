@@ -10,9 +10,10 @@
 #import <string.h>
 
 // Symbols already linked through IcliKit / IcliPrivate; both return a malloc'd
-// JSON string, or NULL.
-extern char *icli_ax_elements_json(int pid, int max_elements);
-extern char *icli_ax_element_at_json(int pid, double x, double y);
+// JSON string, or NULL. `shell` is the pid of the process that draws the
+// system's alerts over the app; 0 leaves them out.
+extern char *icli_ax_elements_json(int pid, int shell, int max_elements);
+extern char *icli_ax_element_at_json(int pid, int shell, double x, double y);
 extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
 
 typedef NSString * _Nullable (^VPAxForeignPIDResolver)(pid_t actualPID, NSString * _Nullable * _Nullable ownerBundleOut);
@@ -25,11 +26,11 @@ static NSString *takeJSON(char *json) {
 }
 
 NSString *vp_icli_ax_elements(int pid, int maxElements) {
- return takeJSON(icli_ax_elements_json(pid,maxElements));
+ return takeJSON(icli_ax_elements_json(pid,0,maxElements));
 }
 
 NSString *vp_icli_ax_element_at(int pid, double x, double y) {
- return takeJSON(icli_ax_element_at_json(pid,x,y));
+ return takeJSON(icli_ax_element_at_json(pid,0,x,y));
 }
 
 static id copyHitAttribute(VPAxFunctions f, CFTypeRef element, uint32_t attribute) {
@@ -254,7 +255,7 @@ NSDictionary *vp_ax_display_element_at(
     int pid, unsigned int displayID, double x, double y, double width, double height, int degrees, bool fixedSpace) {
  // Let the existing icli entry point manage the AX switches and wait for a
  // cold target process to load its accessibility bundles on the first query.
- char *prepared=icli_ax_elements_json(pid,1);
+ char *prepared=icli_ax_elements_json(pid,0,1);
  if(prepared) free(prepared);
  VPAxFunctions f=vp_ax_load_functions();
  return vp_ax_display_hit_for_functions_with_foreign(

@@ -2,7 +2,12 @@
 // The legacy tap reproduces icli 0.10.0's primary-scanout normalization.
 import Foundation
 
-public enum IcliError: Error { case failed(String), unavailable(String) }
+public enum IcliError: Error {
+    case failed(String), unavailable(String)
+    public var code: String { switch self { case .failed: "failed"; case .unavailable: "unavailable" } }
+    public var message: String { switch self { case let .failed(s), let .unavailable(s): s } }
+    public var payload: [String: Any] { ["error": code, "message": message] }
+}
 public struct InterfaceGeometry {
     public let width: Double
     public let height: Double

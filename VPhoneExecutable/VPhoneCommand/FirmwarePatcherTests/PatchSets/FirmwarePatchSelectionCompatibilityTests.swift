@@ -64,6 +64,19 @@ struct FirmwarePatchSelectionCompatibilityTests {
         #expect(FirmwarePatchSetCatalog.currentIdentifiers(["txm-boot-precheck_admission"]) == ["txm-exp-precheck_admission"])
     }
 
+    @Test func `old directory and merged patch exclusions keep their distinct meanings`() throws {
+        let (old, successor) = try #require(FirmwarePatchSetCatalog.mergedPatches.first)
+        let blocked: Set<String> = [aggregate, old]
+        let overrides = FirmwarePatchSetCatalog.migratedOverrides(blocked: blocked, allowed: [])
+        #expect(overrides.blocked == children.union([FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining]))
+        var preset = FirmwarePatchSetCatalog.standardPreset
+        preset.selection = .block(blocked)
+        let migrated = FirmwarePatchSetCatalog.current(preset).selection
+        #expect(migrated == .block(overrides.blocked))
+        #expect(migrated.includes(successor))
+        #expect(FirmwarePatchSetCatalog.currentSelection(.allow([old])).includes(successor))
+    }
+
     @Test func `legacy TXM selections resolve and precheck remains explicit`() throws {
         let standard = try resolve()
         #expect(standard.isEnabled("txm-cfw-executable_remap"))

@@ -74,7 +74,22 @@ public final class KernelCustomFirmwarePatcher: KernelCustomFirmwarePatcherBase,
     /// preserve the reference corpus.
     public var applyVirtioBalloon = false
 
+    /// The shims that make a pre-27 kernel behave like a 27 one. A version
+    /// comparison (`applyIOS27LegacyKernel`), not a finder, keeps them off a 27
+    /// kernel.
+    static let legacyKernelPatches: Set<String> = [
+        FirmwareKernelCustomFirmwarePatchSet.sharedRegionSize,
+        FirmwareKernelCustomFirmwarePatchSet.image4Cryptex1VMA2,
+        "kernel-boot-di2",
+        "kernel-boot-fpfs_scoped_open",
+        "kernel-boot-container_manager_upcall_force_success",
+        "kernel-boot-iomfb_swapend",
+    ]
+
     public func findAll() throws -> [PatchRecord] {
+        if !applyIOS27LegacyKernel {
+            patchesUntriedByVersion = Self.legacyKernelPatches
+        }
         parseMachO()
         buildADRPIndex()
         buildBLIndex()
@@ -145,12 +160,9 @@ public final class KernelCustomFirmwarePatcher: KernelCustomFirmwarePatcherBase,
         }
 
         // Group B
-        patchPostValidationAdditional()
         patchProcSecurityPolicy()
         patchProcPidinfo()
         patchConvertPortToMap()
-        patchBsdInitAuth()
-        patchDounmount()
         patchIoSecureBsdRoot()
         patchLoadDylinker()
         patchMacMount()
@@ -211,7 +223,6 @@ public final class KernelCustomFirmwarePatcher: KernelCustomFirmwarePatcherBase,
         patchCredLabelUpdateExecve()
         patchHookCredLabelUpdateExecve()
         patchKcall10()
-        patchSyscallmaskApplyToProc()
 
         // iOS-27-only (gated — a 26.x base skips these entirely), and unnecessary or
         // actively harmful on 26.x.
@@ -247,13 +258,10 @@ public final class KernelCustomFirmwarePatcher: KernelCustomFirmwarePatcherBase,
             patchVirtIOANEChunkingIOS27()
             if applyIOS27LegacyKernel {
                 patchImage4Cryptex1MobileAssetFourCC()
-                // The fpfs trampoline is a 27-userland fix written with vphone600
-                // struct offsets: it walks TPIDR_EL1 -> uthread +0x3F0 -> proc +0x18
-                // -> p_comm +0x56C to read the process name. A 27 kernel lays those
-                // out differently, so the walk dereferences garbage and takes a
-                // kernel data abort the first time launchd opens a vnode. Until the
-                // offsets are recovered for that kernel it stays on the pairing it
-                // was measured against.
+                // A 27-userland fix. Its offsets once were those of the 26.4 kernel,
+                // and on a 27 kernel the first vnode launchd opened ended in a data
+                // abort. They are read from the kernel now, but the effect was only
+                // measured on this pairing, so it stays here.
                 patchFpfsScopedVnodeOpen() // ops[267] → FileProvider-scoped trampoline
                 patchContainerManagerUpcall()
                 patchIomfbSwapEndVariableSize() // dispatch checkStructureInputSize → variable

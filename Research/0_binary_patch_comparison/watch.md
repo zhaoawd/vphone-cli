@@ -2,6 +2,34 @@
 
 # Apple Watch
 
+## The audio budget patch on any watchOS (2026-12-25)
+
+The MediaExperience budget patch was made for watchOS 26.4 and skipped, with one line
+in the log, on every other release, so music on a 27.x watch found no budget. The
+release is not looked at any more. `CMSMDeviceState_UpdateDeviceClass` still compares
+the product type with the same two virtual products, in the same order; the compiler
+lays the code out in another way since 27.2:
+
+| watchOS | First comparison | The flag store | Change |
+| --- | --- | --- | --- |
+| 26.4 | `b.ne` over the block that stores it | In the block | `b.ne` → `nop` |
+| 27.2, 27.3.1 | `b.eq` to that block | In an outlined function the block calls | `b.eq` → `b`, same target |
+
+The finder reads the flag's address from `CMSMDeviceState_IsAVirtualDevice` and accepts
+a block only if it stores 1 there. Both comparisons and both budget consumers have to be
+there; anything else is a miss.
+
+## Frame size on watchOS 27.3 and later (2026-12-25)
+
+watchOS 27.3.1 (`24S320`) submits each frame in `0x830` bytes. The kernel of a
+watch machine on cloudOS 27.2 takes its kexts from watchOS 27.2 (`24S116`) and
+accepts `0x6e0` only, so it refuses every frame. That follows from the two sizes;
+the picture of such a guest has not been compared yet.
+`fw patch` converts the frame in the restore image now
+(`filesystem-boot-iomfb_swapend`, in `watchos` and `minimal`). watchOS 26.4 on cloudOS
+26.4 and 27.2 on 27.2 have equal sizes and stay as they are. See
+[Every swap size, and who decides](kernels.md#every-swap-size-and-who-decides-2026-12-25).
+
 ## Watch audio budget runtime check (2026-10-31)
 
 A fresh Watch7,18 VM on
@@ -18,7 +46,7 @@ The `filesystem-exp-watch_audio`
 payload includes a MediaExperience budget patch: `patchWatchAudioBudget`
 NOPs the `CMSMDeviceState_UpdateDeviceClass` token-mismatch branch in the arm64e
 cache so a watch VM takes MediaExperience's virtual-device budget exit,
-version-gated to watchOS 26.4 and reported as the
+reported as the
 `filesystem-exp-watch_audio.budget_device_class` sub-record. Covered by an
 always-on synthetic discovery test plus fixture-gated real-image tests; its
 runtime effect on Playback media is confirmed on a 26.4 restore (host
@@ -90,7 +118,10 @@ needs it).
 recipe now names the guest family it is for (`guest`) and its kext sources in
 order (`sources`); each kext comes from the first source that has it, the KPI
 bundles (System.kext) always from the base, so the base kernel resolves them.
-A donor without a cloudOS URL is read from the guest's own restore tree.
+The watch kernelcache is read from the IPSW named in the donor's manifest, only
+that one file, so the recipe serves other builds of the guest too. (Until 3.4.5
+it was read from the guest's own restore tree, and only the build the recipe was
+made for could be linked.)
 
 | Source | Kexts |
 | --- | --- |
@@ -118,6 +149,10 @@ the base's (42.3); 24S118 is 44.4. Both kernels have the same KPI symbol sets
 and C++ kernel class sizes, every watch family class a VM or donor kext
 subclasses has the size it has in the base, and both caches were built by
 KernelManagement 514.40.8, so the kmutil of the iPhone recipe links it.
+
+The catalog pairs every later watchOS 27 with the same cloudOS and recipe. The
+kernelcache the guest boots is then the one watchOS 27.2 (24S116) boots, with the
+later release's userland on it.
 
 | Source | Kexts |
 | --- | --- |

@@ -20,6 +20,7 @@ public enum FirmwareKernelCustomFirmwarePatchSet {
     public static let x1ExceptionPort = "kernel-boot-x1_exception_port"
     public static let image4Cryptex1VMA2 = "kernel-cfw-image4_cryptex1_vma2"
     public static let virtioANEChunking = "kernel-cfw-virtio_ane_chunking"
+    public static let sharedRegionSize = "kernel-boot-shared_region_size"
 
     /// Only applies to an iOS 27 userland.
     private static let ios27 = VPhonePatchApplicability(iOSBase: .major(27))
@@ -46,13 +47,6 @@ public enum FirmwareKernelCustomFirmwarePatchSet {
                 bootEssential: true,
             ),
             VPhonePatchDeclaration(
-                identifier: "kernel-boot-post_validation_unsigned",
-                title: "Unsigned post-validation",
-                summary: "Completes the base post-validation patch for unsigned pages.",
-                target: .firmware(.kernelcache),
-                bootEssential: true,
-            ),
-            VPhonePatchDeclaration(
                 identifier: "kernel-boot-cred_label_update_execve",
                 title: "Credential label on execve",
                 summary: "Grants the platform label to every binary the guest executes.",
@@ -63,13 +57,6 @@ public enum FirmwareKernelCustomFirmwarePatchSet {
                 identifier: "kernel-boot-hook_cred_label",
                 title: "Credential label hook",
                 summary: "Retargets the MACF credential hook to the patched handler.",
-                target: .firmware(.kernelcache),
-                bootEssential: true,
-            ),
-            VPhonePatchDeclaration(
-                identifier: "kernel-boot-amfi_execve",
-                title: "AMFI execve kill",
-                summary: "Stops AMFI killing a process whose signature it dislikes.",
                 target: .firmware(.kernelcache),
                 bootEssential: true,
             ),
@@ -155,7 +142,7 @@ public enum FirmwareKernelCustomFirmwarePatchSet {
                 bootEssential: true,
             ),
             VPhonePatchDeclaration(
-                identifier: "kernel-boot-shared_region_size",
+                identifier: sharedRegionSize,
                 title: "Shared region size",
                 summary: "Widens the arm64 shared region from 6 GiB to 7 GiB so an iOS 27 cache spans it.",
                 target: .firmware(.kernelcache),
@@ -165,13 +152,6 @@ public enum FirmwareKernelCustomFirmwarePatchSet {
 
             // MARK: Filesystem
 
-            VPhonePatchDeclaration(
-                identifier: "kernel-boot-bsd_init_auth",
-                title: "bsd_init imageboot gate",
-                summary: "Skips the imageboot authentication branch during startup.",
-                target: .firmware(.kernelcache),
-                bootEssential: true,
-            ),
             VPhonePatchDeclaration(
                 identifier: "kernel-boot-io_secure_bsd_root",
                 title: "Secure BSD root",
@@ -183,13 +163,6 @@ public enum FirmwareKernelCustomFirmwarePatchSet {
                 identifier: "kernel-boot-mac_mount",
                 title: "MACF mount flags",
                 summary: "Lets the guest mount writable over a sealed path.",
-                target: .firmware(.kernelcache),
-                bootEssential: true,
-            ),
-            VPhonePatchDeclaration(
-                identifier: "kernel-boot-dounmount",
-                title: "dounmount cleanup",
-                summary: "Skips the unmount cleanup call that would undo the bind mounts.",
                 target: .firmware(.kernelcache),
                 bootEssential: true,
             ),
@@ -231,13 +204,6 @@ public enum FirmwareKernelCustomFirmwarePatchSet {
                 identifier: "kernel-boot-kcall10",
                 title: "Kernel call syscall",
                 summary: "Installs the syscall the guest tooling uses to call into the kernel.",
-                target: .firmware(.kernelcache),
-                bootEssential: true,
-            ),
-            VPhonePatchDeclaration(
-                identifier: "kernel-boot-syscallmask",
-                title: "Per-process syscall mask",
-                summary: "Widens the syscall mask a process inherits.",
                 target: .firmware(.kernelcache),
                 bootEssential: true,
             ),

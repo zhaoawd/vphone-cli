@@ -32,6 +32,13 @@ private func resetSemanticInput() {
     IcliAXWitness.displayHitReply = nil
     IcliAXWitness.afterDisplayHit = nil
     IcliAXWitness.displayHitCalls = []
+    IcliAXWitness.elements = { appElementsJSON() }
+    IcliAXWitness.pointCalls = []
+    IcliAXWitness.elementAtJSON = #"{"source":"ax","element":{"label":"Save"},"x":500,"y":300}"#
+    IcliAXWitness.afterPointHit = {
+        SemanticInputWitness.queriedWidths.append(PointInputWitness.metrics().width)
+        SemanticInputWitness.afterQuery?()
+    }
 }
 
 private func changeMonitor(_ changes: [String: Any]) {
@@ -108,10 +115,11 @@ private func resetHomeScreen() {
     SemanticInputWitness.axPID = 99
     LayoutWitness.layout = semanticLayout()
     changeMonitor(["application_scenes": [[String: Any]]()])
+    IcliAXWitness.elements = nil
     IcliAXWitness.elementsJSON = homeElements
     IcliAXWitness.elementAtJSON = #"{"source":"ax","element":{"label":"Settings"},"x":900,"y":300}"#
     IcliAXWitness.elementCalls = []
-    IcliAXWitness.pointCalls = []
+    IcliAXWitness.afterPointHit = nil
 }
 
 private func failureMessage(_ operation: () throws -> Void) -> String? {
@@ -121,7 +129,7 @@ private func failureMessage(_ operation: () throws -> Void) -> String? {
 
 private func homeScreenQueryTest() throws {
     // The caller's max_elements reaches the wrapper (ui.tree param; 2000 for the waits and the tap), and the
-    // wrapper gets SpringBoard's pid; IcliKit's own query is never called.
+    // wrapper gets SpringBoard's pid.
     resetHomeScreen()
     let tree = try GuestAPI.executeInterface(.uiTree, ["max_elements": 123])
     precondition(IcliAXWitness.elementCalls.map(\.max) == [123] && IcliAXWitness.elementCalls[0].pid == 99)
@@ -215,6 +223,19 @@ private func homeScreenQueryTest() throws {
         precondition(PointInputWitness.points.isEmpty)
     }
 
+    // icli verifies the Home Screen on most calls and not on others. That is no change of the foreground.
+    for (before, after) in [("runningboard", "unavailable"), ("unavailable", "runningboard")] {
+        resetHomeScreen()
+        func report(_ source: String) {
+            SemanticInputWitness.foreground["verified"] = source == "runningboard"
+            SemanticInputWitness.foreground["source"] = source
+        }
+        report(before)
+        LayoutWitness.onSemanticRead = { report(after) }
+        let answer = try GuestAPI.executeInterface(.uiTree, [:])
+        precondition(answer["count"] as? Int == 2)
+    }
+
     // ui.element_at: display-scoped hit test against the active monitor (951x669, display 7) and verified pid.
     resetHomeScreen()
     changeMonitor(["display_id": 7])
@@ -259,15 +280,15 @@ private func homeScreenQueryTest() throws {
     }
     IcliAXWitness.elementAtJSON = #"{"error":"no element"}"#
     precondition(failureMessage { _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 5, "y": 5]) } == "no element")
+    // An app in front is asked by its own pid.
     resetSemanticInput()
     changeMonitor(["display_id": 1])
     IcliAXWitness.displayHitReply = ["fallback": true]
     _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 500, "y": 300])
-    precondition(IcliAXWitness.pointCalls.count == 5 && SemanticInputWitness.queriedWidths == [951]
-        && !icli_interface_geometry_current(nil))
+    precondition(IcliAXWitness.pointCalls.map(\.pid) == [42] && SemanticInputWitness.queriedWidths == [951])
     changeMonitor(["display_id": 7])
     rejects { _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 500, "y": 300]) }
-    precondition(SemanticInputWitness.queriedWidths == [951] && !icli_interface_geometry_current(nil))
+    precondition(IcliAXWitness.pointCalls.count == 1 && !icli_interface_geometry_current(nil))
 }
 
 private func primaryDisplayHitTests() throws {
@@ -282,6 +303,8 @@ private func primaryDisplayHitTests() throws {
     resetSemanticInput()
     LayoutWitness.layout["cadisplays"] = [panel]
     _ = try GuestAPI.executeInterface(.uiElementAt, point)
+    rejects { _ = try GuestAPI.executeInterface(.uiElementAt, ["x": 700, "y": 300]) }
+    precondition(IcliAXWitness.pointCalls.map(\.pid) == [42] && IcliAXWitness.pointCalls.last.map { [$0.x, $0.y] } == [500, 300])
     precondition(SemanticInputWitness.queriedWidths == [678] && IcliAXWitness.displayHitCalls.isEmpty)
     LayoutWitness.layout["cadisplays"] = [panel, second]
     for displayID in [1, 7] {
@@ -339,9 +362,29 @@ private func primaryDisplayHitTests() throws {
     precondition(IcliAXWitness.pointCalls.count == 1 && IcliAXWitness.displayHitCalls.isEmpty)
 }
 
+/// `ui.describe` reports the app alone, whatever the system draws over it.
+private func describeTest() throws {
+    func described(_ query: [String: Any]) throws -> [String: Any] {
+        SemanticInputWitness.description = ["ocr": ["count": 0], "elements": query]
+        let result = try GuestAPI.describeForeground()
+        precondition(result["ocr"] != nil)
+        return result["elements"] as! [String: Any]
+    }
+    let alert: [String: Any] = ["label": "Allow Paste", "system": true], app: [String: Any] = ["label": "Save note"]
+    let both = try described(["pid": 42, "elements": [alert, app], "count": 2, "app_elements": 1, "truncated": false])
+    precondition((both["elements"] as! [[String: Any]]).map { $0["label"] as? String } == ["Save note"])
+    precondition(both["count"] as? Int == 1 && Set(both.keys) == ["pid", "elements", "count", "truncated"])
+    let silent = try described(["pid": 42, "elements": [alert], "count": 1, "app_elements": 0, "app_error": "no answer"])
+    precondition(Set(silent.keys) == ["error", "message"] && silent["message"] as? String == "no answer")
+    let failed = try described(["error": "failed", "message": "x"])
+    precondition(failed.count == 2)
+    SemanticInputWitness.description = [:]
+}
+
 func semanticGeometryTests() throws {
     try homeScreenQueryTest()
     try primaryDisplayHitTests()
+    try describeTest()
     resetSemanticInput()
     changeMonitor(["display_id": 7])
     // Real guest dispatch, pinned Icli scope and C conversion. The screenshot
@@ -376,6 +419,7 @@ func semanticGeometryTests() throws {
     precondition(LayoutWitness.semanticReads == observations + 2
         && innerHit["pid"] as? Int == 42 && !icli_interface_geometry_current(nil),
                  "point hit testing did not bind to and confirm the active semantic display")
+    precondition(!tree.keys.contains("app_elements"))
 
     resetSemanticInput()
     SemanticInputWitness.axPID = 43

@@ -137,7 +137,7 @@ enum ElementTapAPITests {
         // A non-Duo uses the original route.
         TestIcli.display = ["dual_display": false]
         TestIcli.degrees = 0
-        TestIcli.elements = [["identifier": "target", "x": 100.0, "y": 124.0]]
+        TestIcli.elements = [["identifier": "target", "visible": true, "x": 100.0, "y": 124.0]]
         TestIcli.injected = []
         _ = try GuestAPI.executeInterface(InterfaceMethod(rawValue: "ui.tap_element")!, params)
         expect(abs(TestIcli.injected[0].0 - 100 / 466.0) < 1e-9, "single display legacy path")

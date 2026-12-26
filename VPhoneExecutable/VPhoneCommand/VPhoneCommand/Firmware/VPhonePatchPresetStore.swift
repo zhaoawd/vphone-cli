@@ -6,8 +6,8 @@
 // bundle ships. They are prewritten and reviewed; nothing in the tool writes one.
 //
 // `<vm>/PatchSelection.plist` is the VM's choice: which preset, and which patches
-// the user unchecked. It is written when the VM is created or edited, and read by
-// `fw patch`.
+// the user unchecked (`VPhoneVirtualMachinePatchSelection`). It is written when the
+// VM is created or edited, and read by `fw patch`.
 //
 // `<vm>/PatchPlan.plist` is what `fw patch` actually resolved, written after the
 // boot chain is patched. `cfw install` reads it so the guest half of the install
@@ -24,51 +24,6 @@ import VPhoneCoreKit
 import VPhonePatchKit
 
 // MARK: - VM Records
-
-/// A VM's patch choice: a preset, plus the boxes the user changed.
-///
-/// Only the differences from the preset are stored. A patch nobody touched follows
-/// whatever the preset says, so a later preset revision reaches VMs that never
-/// overrode it.
-public struct VPhoneVirtualMachinePatchSelection: Codable, Sendable, Hashable {
-    public var presetIdentifier: String
-    /// Patches the user unchecked.
-    public var blockedPatches: [String]
-    /// Patches the user checked that the preset leaves off. Each still has to pass
-    /// its own version gate, so checking a box cannot put a patch on an OS it was
-    /// never meant for.
-    public var allowedPatches: [String]
-
-    public init(
-        presetIdentifier: String = VPhonePatchPreset.standardIdentifier,
-        blockedPatches: [String] = [],
-        allowedPatches: [String] = [],
-    ) {
-        self.presetIdentifier = presetIdentifier
-        self.blockedPatches = blockedPatches
-        self.allowedPatches = allowedPatches
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case presetIdentifier = "Preset"
-        case blockedPatches = "BlockedPatches"
-        case allowedPatches = "AllowedPatches"
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        presetIdentifier = try container.decodeIfPresent(String.self, forKey: .presetIdentifier)
-            ?? VPhonePatchPreset.standardIdentifier
-        // A record outlives the bundle that wrote it, so a renamed patch is read
-        // under the name this bundle declares.
-        blockedPatches = try FirmwarePatchSetCatalog.currentIdentifiers(
-            container.decodeIfPresent([String].self, forKey: .blockedPatches) ?? [],
-        )
-        allowedPatches = try FirmwarePatchSetCatalog.currentIdentifiers(
-            container.decodeIfPresent([String].self, forKey: .allowedPatches) ?? [],
-        )
-    }
-}
 
 /// What is live in the guest now, part by part.
 ///
@@ -95,6 +50,10 @@ public struct VPhoneVirtualMachinePatchReceipt: Codable, Sendable, Hashable {
         /// a repair for hardware it does not have, a spoof with no value set.
         /// They are neither live nor missing, so they never count as drift.
         public var notApplicable: [String]
+        /// Selected patches the writer could not put in, without a fact that
+        /// says this guest does not need them. Releases before 3.4.6 do not
+        /// know the key and read such a patch as not applied yet.
+        public var missed: [String]
 
         public init(
             patches: some Sequence<String>,
@@ -102,12 +61,14 @@ public struct VPhoneVirtualMachinePatchReceipt: Codable, Sendable, Hashable {
             bundleVersion: String?,
             date: Date = Date(),
             notApplicable: some Sequence<String> = [String](),
+            missed: some Sequence<String> = [String](),
         ) {
             self.patches = Array(Set(patches)).sorted()
             self.writer = writer
             self.bundleVersion = bundleVersion
             self.date = date
             self.notApplicable = Array(Set(notApplicable)).sorted()
+            self.missed = Array(Set(missed)).sorted()
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -116,6 +77,7 @@ public struct VPhoneVirtualMachinePatchReceipt: Codable, Sendable, Hashable {
             case bundleVersion = "BundleVersion"
             case date = "Date"
             case notApplicable = "NotApplicable"
+            case missed = "Missed"
         }
 
         public init(from decoder: any Decoder) throws {
@@ -126,8 +88,11 @@ public struct VPhoneVirtualMachinePatchReceipt: Codable, Sendable, Hashable {
             writer = try container.decode(String.self, forKey: .writer)
             bundleVersion = try container.decodeIfPresent(String.self, forKey: .bundleVersion)
             date = try container.decode(Date.self, forKey: .date)
-            notApplicable = try FirmwarePatchSetCatalog.currentIdentifiers(
+            notApplicable = try FirmwarePatchSetCatalog.currentExcludedIdentifiers(
                 container.decodeIfPresent([String].self, forKey: .notApplicable) ?? [],
+            ).sorted()
+            missed = try FirmwarePatchSetCatalog.currentExcludedIdentifiers(
+                container.decodeIfPresent([String].self, forKey: .missed) ?? [],
             ).sorted()
         }
     }
@@ -148,6 +113,21 @@ public struct VPhoneVirtualMachinePatchReceipt: Codable, Sendable, Hashable {
         return guestPart
     }
 
+    /// The patches this machine is known to miss: what each part's writer
+    /// recorded, and what `plan` could not place in a part nothing has written
+    /// yet.
+    public static func missedPatches(
+        receipt: Self?,
+        plan: VPhoneVirtualMachinePatchPlan?,
+        declarations: [VPhonePatchDeclaration] = FirmwarePatchSetCatalog.allDeclarations,
+    ) -> Set<String> {
+        let unplaced = Set(plan?.unplacedPatches ?? [])
+        let waiting = declarations.filter {
+            unplaced.contains($0.identifier) && receipt?.parts[part(for: $0.target)] == nil
+        }
+        return Set(receipt?.parts.values.flatMap(\.missed) ?? []).union(waiting.map(\.identifier))
+    }
+
     /// Every patch identifier live in some part.
     public var appliedPatches: Set<String> {
         Set(parts.values.flatMap(\.patches))
@@ -162,8 +142,11 @@ public struct VPhoneVirtualMachinePatchReceipt: Codable, Sendable, Hashable {
         writer: String,
         bundleVersion: String?,
         notApplicable: some Sequence<String> = [String](),
+        missed: some Sequence<String> = [String](),
     ) {
-        parts[part] = Entry(patches: patches, writer: writer, bundleVersion: bundleVersion, notApplicable: notApplicable)
+        parts[part] = Entry(
+            patches: patches, writer: writer, bundleVersion: bundleVersion, notApplicable: notApplicable, missed: missed,
+        )
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -210,7 +193,7 @@ public enum VPhonePatchPresetStore {
         var presets = shippedPresets()
         let claimed = Set(presets.map(\.identifier))
         if let user = try? VPhonePatchPreset.readAll(fromDirectory: userPresetsDirectory()) {
-            presets.append(contentsOf: user.filter { !claimed.contains($0.identifier) })
+            presets.append(contentsOf: user.filter { !claimed.contains($0.identifier) }.map(FirmwarePatchSetCatalog.current))
         }
         return presets
     }
@@ -264,7 +247,7 @@ public enum VPhonePatchPresetStore {
         guard let data, let copy = try? VPhonePatchPreset.decode(data), copy.identifier == identifier,
               !isShipped(identifier)
         else { return nil }
-        return copy
+        return FirmwarePatchSetCatalog.current(copy)
     }
 
     // MARK: Preset Files
@@ -305,7 +288,7 @@ public enum VPhonePatchPresetStore {
         let data = try VPhoneInvokingUserFile.read(url, kind: "preset file")
         let preset: VPhonePatchPreset
         do {
-            preset = try VPhonePatchPreset.decode(data)
+            preset = try FirmwarePatchSetCatalog.current(VPhonePatchPreset.decode(data))
         } catch {
             throw ValidationError("Preset file \(url.path) is not a valid preset: \(error)")
         }

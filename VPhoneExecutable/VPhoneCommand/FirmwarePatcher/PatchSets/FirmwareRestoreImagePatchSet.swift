@@ -35,6 +35,9 @@ public enum FirmwareRestoreImagePatchSet {
     public static let launchdCacheLoader = "filesystem-exp-launchd_cache_loader_unsecure_cache_gate"
     public static let virtualBluetooth = "filesystem-exp-btvc_le_connection"
     public static let watchAudio = "filesystem-exp-watch_audio"
+    /// `dyld-boot-iomfb_swapend` for a guest whose shared cache is sealed with
+    /// the image: no install writes it after the restore.
+    public static let frameSize = "filesystem-boot-iomfb_swapend"
     public static let debugserver = "filesystem-exp-debugserver"
     public static let launchdJetsam = "filesystem-exp-launchd_jetsam_panic_guard"
     /// Restores the guest as trusted darwinOS (`Ap,OSEnvironment` 6) and adds
@@ -166,6 +169,11 @@ public enum FirmwareRestoreImagePatchSet {
                 "vphoned",
                 "Installs the guest daemon and its launch daemon, which the host talks to, and signs the edited launchd.plist so the stock launchd_cache_loader accepts it.",
             ),
+            filesystem(
+                frameSize,
+                "Display frame size",
+                "Converts the display frame the system submits to the layout the guest's kernel accepts, by the sizes read from both. The kernel refuses a frame of another size, and the VM window stays black.",
+            ),
             VPhonePatchDeclaration(
                 identifier: launchdCacheLoader,
                 title: "Unsigned launch daemon cache",
@@ -193,7 +201,7 @@ public enum FirmwareRestoreImagePatchSet {
             VPhonePatchDeclaration(
                 identifier: launchdJetsam,
                 title: "launchd jetsam panic guard",
-                summary: "Patches launchd, before the reseal, so a daemon without jetsam properties does not panic the guest. Off by default. With developer mode on, MobileStorageMounter mounts the Developer disk image, and launchd's guard against its daemons kills init (\"jetsam property category (Daemon) is not initialized\"). The cause is the jetsam product type the VM's syscfg cannot supply, which devicetree-exp-syscfg_placeholders restores without touching launchd. The same change cfw install makes with system-launchd-boot-jetsam_panic_guard_bypass.",
+                summary: "Patches launchd, before the reseal, so it passes over a jetsam property overlay when it has loaded no limits for that category. Off by default. With developer mode on, MobileStorageMounter mounts the Developer disk image, whose overlay otherwise makes launchd end itself (\"jetsam property category (Daemon) is not initialized\") and the guest panic. The cause is the jetsam product type the VM's syscfg cannot supply, which devicetree-exp-syscfg_placeholders restores without touching launchd. The same change cfw install makes with system-launchd-boot-jetsam_panic_guard_bypass.",
                 target: .firmware(.filesystem),
             ),
             VPhonePatchDeclaration(

@@ -54,12 +54,55 @@ The same firmware still has 1,012 unlisted images with complete plans and
 seven incomplete images. See the [coverage study](../Guest/accessibility_library_x1.md)
 and [complete remaining inventory](../Guest/standalone_x1_remaining_24A94425.md).
 
+## X1 plug-ins found on the volume (2026-12-25)
+
+Which plug-ins a release ships as X1 images outside the shared cache changes. On
+iPhone19,4 27.3.1 (24C101) 18 of the declared accessibility images do not exist,
+and 48 X1 images beside them had no patch: 36 `.axuiservice`, 6 `.bundle` and
+6 `.cifilter`. Two patches now cover what no other patch names, one for each
+folder that holds such plug-ins:
+
+| Patch | Folder | Lowered on 27.3.1 | Missed |
+| --- | --- | --- | --- |
+| `system-accessibilitybundles-cfw-arm64e_x1_remaining` | `System/Library/AccessibilityBundles` | 42 | 0 |
+| `system-coreimagefilters-cfw-arm64e_x1` | `System/Library/CoreImage` | 6 | 0 |
+
+A file is selected by its Mach-O CPU subtype (12), its type (library or bundle)
+and the X1 instructions in it. No name, version or build decides. Images with a
+patch of their own are left to it, also when it is off.
+
+- An image is lowered completely or stays as it was. One with an instruction
+  that has no known replacement, or with code the walk does not reach, is a miss
+  with its name; the others are still lowered.
+- Apple TV, HomePod and HomeView guests get neither patch, also with a custom
+  preset that an older bundle exported and that cannot name them.
+- The image has to be the executable of a bundle directly in the folder. X1 code
+  in another place cannot be sealed by the install and is a miss.
+- The original stays beside the image as `.bak`. Turning the patch off finds the
+  originals by these files, puts them back and seals the bundles again.
+
+A declared image that needs nothing now says why: `this firmware has no <image>`,
+`<image> is arm64e already`, `<image> is not an X1 image` or `<image> has no X1
+instructions`.
+
+Checked on copies of both folders of 24C101: 48 images lowered in about 5
+seconds, all 48 seals pass `codesign --verify --strict`, no other file changed,
+and a second run wrote the same bytes. The 18 images with X1 code left all have a patch of
+their own. Turned off, the 48 images differ from Apple's only in the code
+signature and its size fields, because sealing signs them again.
+
+Not run in a guest. To test on a Duo: AssistiveTouch, VoiceOver and Zoom from
+Settings, a photo with a Portrait filter, and no new crash report of
+AccessibilityUIServer.
+
 ## CIBarcode standalone X1 lowering (2026-10-29, local validation)
 
 `system-cibarcode-cfw-arm64e_x1` applies the existing static X1 planner to
 `/System/Library/CoreImage/CIBarcode.cifilter/CIBarcode`, outside the shared
-cache. It is gated to iOS 27.1, enabled in `standard`, and blocked in the TV
-and HomePod presets. The measured 24A94425 image UUID is
+cache. It is enabled in `standard`, and blocked in the TV and HomePod presets. Since
+2026-12-25 it and the HomePop plug-in below are no longer tied to iOS 27.1: they are
+two of the [optional images](#2026-11-10-standalone-debug-library-x1-lowering), whose
+own subtype and instructions decide. The measured 24A94425 image UUID is
 `807AC7DC-7FE2-3E60-BA1B-0E879FF70012`. After whole-cache lowering, an app
 reached its normal main run loop but faulted on a utility queue in this
 image at relative address 5960 with `EXC_BAD_INSTRUCTION` / `0xDAC1A7FE`,
@@ -328,9 +371,8 @@ image offset 0xc58, PACIBSPPC, SIGILL 0xdac1a7fe. The original image UUID is
 BA1A37E2-D388-3876-A68E-89FDB4145618. Existing static X1 lowering converts
 66 instructions, re-attests three code slots and leaves zero candidates.
 
-The new system-homepopaccessibility-cfw-arm64e_x1 declaration is gated to
-the measured iOS 27.1 base and follows the existing reversible Mach-O and
-bundle-seal installer path. TV, HomePod and HomeView presets block it like
+The new system-homepopaccessibility-cfw-arm64e_x1 declaration follows the
+existing reversible Mach-O and bundle-seal installer path. TV, HomePod and HomeView presets block it like
 CIBarcode. No shared-cache bytes or application code are intentionally changed.
 
 Validation completed on the same guest with a local build of this change:

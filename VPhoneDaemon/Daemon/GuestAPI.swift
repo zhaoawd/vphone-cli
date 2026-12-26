@@ -395,26 +395,6 @@ enum GuestAPI {
         }
     }
 
-    static let schemeApprovalDomain = "com.apple.launchservices.schemeapproval"
-    private static let legacyCachedSchemeApprovalPath = "/private/var/root/Library/Caches/vphoned"
-
-    /// Canonical LaunchServices scheme-approval preference keys for `scheme`.
-    /// LaunchServices keys approvals by the calling executable's path, which may be
-    /// `/usr/libexec/vphoned` on a clean install or `/private/var/root/Library/Caches/vphoned`
-    /// after an auto-update. Always include the live executable path first.
-    static func schemeApprovalKeys(for scheme: String, executablePath: String? = Bundle.main.executableURL?.resolvingSymlinksInPath().path) -> [String] {
-        var prefixes: [String] = []
-        if let raw = executablePath, !raw.isEmpty {
-            let normalized = raw.hasPrefix("/var/") ? "/private" + raw : raw
-            prefixes.append(normalized)
-            if normalized != raw { prefixes.append(raw) }
-        }
-        if !prefixes.contains(legacyCachedSchemeApprovalPath) {
-            prefixes.append(legacyCachedSchemeApprovalPath)
-        }
-        return prefixes.map { "\($0)-->\(scheme)" }
-    }
-
     private static func resolveURLHandlerBundleID(_ url: String) -> String? {
         guard let raw = vp_ls_url_handler_bundle_id(url) else { return nil }
         defer { free(raw) }
@@ -422,40 +402,16 @@ enum GuestAPI {
         return value.isEmpty ? nil : value
     }
 
-    /// Open `url`, working around iOS's "Open in app?" alert for third-party
-    /// apps, which blocks the open until someone answers it. When `bundleID` is
-    /// omitted and `approve` is true, resolves the registered URL handler from
-    /// LaunchServices and pre-approves its scheme under the live daemon path.
-    static func openURLChecked(_ url: String, bundleID: String?, approve: Bool) throws -> [String: Any] {
-        guard let bundleID else {
-            if approve, let scheme = URL(string: url)?.scheme, !scheme.isEmpty,
-               let handler = resolveURLHandlerBundleID(url), !isPromptExempt(handler)
-            {
-                for key in schemeApprovalKeys(for: scheme) {
-                    _ = try? writePreference(domain: schemeApprovalDomain, key: key, value: .string(handler))
-                }
-            }
-            return try openAppURL(url, bundleID: nil)
-        }
-        guard let scheme = URL(string: url)?.scheme, !scheme.isEmpty else {
+    /// Open `url`. With a `bundleID` icli asks FrontBoard, which opens the app
+    /// without iOS's "Open in app?" alert and answers whether it opened.
+    static func openURLChecked(_ url: String, bundleID: String?, approve: Bool = false) throws -> [String: Any] {
+        // Older callers can request the registered handler without naming a bundle.
+        guard let bundleID = bundleID ?? (approve ? resolveURLHandlerBundleID(url) : nil) else { return try openAppURL(url, bundleID: nil) }
+        guard URL(string: url)?.scheme?.isEmpty == false else {
             throw GuestAPIError.invalidRequest(
                 "url needs a scheme when bundle_id is given: \(url)",
                 hint: "Pass a full URL such as https://example.com/ or amazon://",
             )
-        }
-        let keys = schemeApprovalKeys(for: scheme)
-        if !isPromptExempt(bundleID) {
-            if approve {
-                for key in keys {
-                    _ = try writePreference(domain: schemeApprovalDomain, key: key, value: .string(bundleID))
-                }
-            } else {
-                let primaryKey = keys[0]
-                if (try? readPreference(domain: schemeApprovalDomain, key: primaryKey))?["value"] as? String != bundleID {
-                    DispatchQueue.global().async { _ = try? openAppURL(url, bundleID: bundleID) }
-                    return ["url": url, "bundle_id": bundleID, "msg": "You must tap Open on the phone"]
-                }
-            }
         }
         return try openAppURL(url, bundleID: bundleID).merging(["msg": "URL launched"]) { $1 }
     }

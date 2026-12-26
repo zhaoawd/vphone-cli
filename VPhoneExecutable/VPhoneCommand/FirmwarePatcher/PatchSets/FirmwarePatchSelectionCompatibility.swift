@@ -9,20 +9,18 @@ extension FirmwarePatchSetCatalog {
     ) -> (blocked: Set<String>, allowed: Set<String>) {
         let legacy = FirmwareGuestSystemPatchSet.arm64eX1AccessibilityBundles
         let replacements = Set(FirmwareGuestSystemPatchSet.arm64eX1AccessibilityImages.map(\.identifier))
-            .union([FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility,
-                    FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining])
-        func expand(_ ids: Set<String>) -> Set<String> {
-            let current = Set(currentIdentifiers(Array(ids)))
+            .union([FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining])
+        func expand(_ current: Set<String>) -> Set<String> {
             return current.contains(legacy) ? current.subtracting([legacy]).union(replacements) : current
         }
-        let currentBlocked = Set(currentIdentifiers(Array(blocked)))
+        let currentBlocked = Set(currentExcludedIdentifiers(Array(blocked)))
         let currentAllowed = Set(currentIdentifiers(Array(allowed)))
         // Explicit individual choices override a legacy group. An explicit
         // block still wins when both lists name the same current identifier.
         let explicitAllowed = currentAllowed.intersection(replacements).subtracting(currentBlocked)
         return (
-            blocked: expand(blocked).subtracting(explicitAllowed),
-            allowed: expand(allowed).subtracting(currentBlocked.intersection(replacements)),
+            blocked: expand(currentBlocked).subtracting(explicitAllowed),
+            allowed: expand(currentAllowed).subtracting(currentBlocked.intersection(replacements)),
         )
     }
 
@@ -30,19 +28,11 @@ extension FirmwarePatchSetCatalog {
         _ selection: VPhonePatchSelection,
         blocked: Set<String> = [], allowed: Set<String> = [],
     ) -> VPhonePatchSelection {
-        let legacy = FirmwareGuestSystemPatchSet.arm64eX1AccessibilityBundles
-        let replacements = Set(FirmwareGuestSystemPatchSet.arm64eX1AccessibilityImages.map(\.identifier))
-            .union([FirmwareGuestSystemPatchSet.arm64eX1HomePopAccessibility,
-                    FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining])
-        func expand(_ ids: Set<String>) -> Set<String> {
-            let current = Set(currentIdentifiers(Array(ids)))
-            return current.contains(legacy) ? current.subtracting([legacy]).union(replacements) : current
-        }
         let migrated: VPhonePatchSelection
         switch selection {
         case .all: migrated = .all
-        case let .allow(ids): migrated = .allow(expand(ids))
-        case let .block(ids): migrated = .block(expand(ids))
+        case let .allow(ids): migrated = .allow(migratedOverrides(blocked: [], allowed: ids).allowed)
+        case let .block(ids): migrated = .block(migratedOverrides(blocked: ids, allowed: []).blocked)
         @unknown default: return selection
         }
         let overrides = migratedOverrides(blocked: blocked, allowed: allowed)

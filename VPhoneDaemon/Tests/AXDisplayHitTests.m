@@ -13,8 +13,8 @@ extern NSDictionary *vp_ax_display_hit_for_functions_with_foreign(
     VPAxFunctions, Class, int, unsigned int, double, double, double, double, int, BOOL,
     VPAxForeignPIDResolver _Nullable);
 
-char *icli_ax_elements_json(int pid, int max_elements) { (void)pid; (void)max_elements; return NULL; }
-char *icli_ax_element_at_json(int pid, double x, double y) { (void)pid; (void)x; (void)y; return NULL; }
+char *icli_ax_elements_json(int pid, int shell, int max_elements) { (void)pid; (void)shell; (void)max_elements; return NULL; }
+char *icli_ax_element_at_json(int pid, int shell, double x, double y) { (void)pid; (void)shell; (void)x; (void)y; return NULL; }
 VPAxFunctions vp_ax_load_functions(void) { VPAxFunctions f = {0}; return f; }
 NSDictionary *vp_ax_with_enabled(void (^body)(BOOL enabledForInvocation)) {
  if (body) body(NO);

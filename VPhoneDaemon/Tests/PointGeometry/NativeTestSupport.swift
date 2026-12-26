@@ -13,11 +13,13 @@ public func vp_display_layout_for_application(_ bundle: String) -> [String: Any]
     LayoutWitness.onSemanticRead?()
     return LayoutWitness.layout
 }
-/// The icli accessibility wrappers: each answers the JSON text a test sets (nil for a NULL result)
-/// and records the arguments it was called with.
+/// The icli accessibility wrappers: each answers the JSON text a test sets (nil for a NULL result),
+/// or what `elements` makes of it, and records the arguments it was called with.
 public enum IcliAXWitness {
     nonisolated(unsafe) public static var elementsJSON: String?
+    nonisolated(unsafe) public static var elements: (() -> String)?
     nonisolated(unsafe) public static var elementAtJSON: String?
+    nonisolated(unsafe) public static var afterPointHit: (() -> Void)?
     nonisolated(unsafe) public static var displayHitReply: [String: Any]?
     nonisolated(unsafe) public static var afterDisplayHit: (() -> Void)?
     nonisolated(unsafe) public static var elementCalls: [(pid: Int32, max: Int32)] = []
@@ -29,10 +31,11 @@ public enum IcliAXWitness {
 }
 public func vp_icli_ax_elements(_ pid: Int32, _ maxElements: Int32) -> String? {
     IcliAXWitness.elementCalls.append((pid, maxElements))
-    return IcliAXWitness.elementsJSON
+    return IcliAXWitness.elements?() ?? IcliAXWitness.elementsJSON
 }
 public func vp_icli_ax_element_at(_ pid: Int32, _ x: Double, _ y: Double) -> String? {
     IcliAXWitness.pointCalls.append((pid, x, y))
+    IcliAXWitness.afterPointHit?()
     return IcliAXWitness.elementAtJSON
 }
 public func vp_ax_display_element_at(

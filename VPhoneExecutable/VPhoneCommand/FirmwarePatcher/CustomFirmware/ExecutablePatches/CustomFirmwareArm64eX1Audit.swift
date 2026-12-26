@@ -50,31 +50,15 @@ public enum CustomFirmwareArm64eX1Audit {
             let file = try directory.openRegularFile(name)
             guard file.size >= 32 else { return }
             report.examinedFiles += 1
-            var bytes = [UInt8](repeating: 0, count: 32)
-            var count: Int
-            repeat { count = pread(file.descriptor, &bytes, bytes.count, 0) } while count < 0 && errno == EINTR
-            guard count >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            let header = Data(bytes.prefix(count))
-            guard header.count == 32 else { throw PatcherError.invalidFormat("truncated Mach-O probe") }
-            let magic = header.loadLE(UInt32.self, at: 0)
-            if magic == 0xFEED_FACF {
-                guard isX1(header, at: 0), types.contains(header.loadLE(UInt32.self, at: 12)) else { return }
-            } else if magic != 0xBEBA_FECA, magic != 0xBFBA_FECA {
-                return
-            }
-            // pread leaves the verified descriptor at its start. Do not reopen
-            // the path or follow a link between discovery and analysis.
-            var data = try FileHandle(fileDescriptor: file.descriptor, closeOnDealloc: false).readToEnd() ?? Data()
-            let exactIDs = declarations.compactMap { declaration -> String? in
+            guard var data = try contents(of: file, types: types) else { return }
+            let plugInPatch = FirmwareGuestSystemPatchSet.arm64eX1PlugInPatch(forImage: path)
+            let ids = declarations.compactMap { declaration -> String? in
                 switch declaration.target {
                 case let .guestExecutable(target), let .guestFile(target):
-                    target == "/" + path ? declaration.identifier : nil
+                    target == "/" + path || declaration.identifier == plugInPatch ? declaration.identifier : nil
                 default: nil
                 }
             }.sorted()
-            let aggregate = FirmwareGuestSystemPatchSet.arm64eX1AccessibilityRemaining
-            let ids = exactIDs.isEmpty && path.hasPrefix(FirmwareGuestSystemPatchSet.accessibilityBundlesPath + "/")
-                ? declarations.filter { $0.identifier == aggregate }.map(\.identifier) : exactIDs
             let size = data.count
             do {
                 guard try containsX1(data, types: types) else { return }
@@ -125,8 +109,64 @@ public enum CustomFirmwareArm64eX1Audit {
         return report
     }
 
-    public static func needsInspection(_ data: Data) throws -> Bool {
-        try containsX1(data, types: [2, 6, 8])
+    /// The X1 libraries and plug-ins below `directory`, by their CPU subtype, and
+    /// the X1 originals that a lowering kept beside them. `prefix` is the path of
+    /// `directory`, with its last slash. Nothing is written.
+    static func discover(
+        in directory: VPhoneConfinedDirectory, prefix: String,
+    ) -> (images: [String], backups: [String], failures: [Failure]) {
+        var images: [String] = [], backups: [String] = [], failures: [Failure] = []
+        func visit(_ directory: VPhoneConfinedDirectory, prefix: String) throws {
+            for name in try directory.entries() {
+                let path = prefix + name, isBackup = name.hasSuffix(".bak")
+                autoreleasepool {
+                    do {
+                        guard let status = try directory.status(name) else { return }
+                        switch status.st_mode & S_IFMT {
+                        case S_IFDIR where !isBackup: try visit(directory.directory(name), prefix: path + "/")
+                        case S_IFREG where status.st_size >= 32:
+                            guard let data = try contents(of: directory.openRegularFile(name), types: [6, 8]),
+                                  try containsX1(data, types: [6, 8]) else { return }
+                            if isBackup { backups.append(path) } else { images.append(path) }
+                        default: break // No symlinks, devices, sockets or FIFOs.
+                        }
+                    } catch {
+                        failures.append(Failure(path: path, error: String(describing: error)))
+                    }
+                }
+            }
+        }
+        do { try visit(directory, prefix: prefix) }
+        catch { failures.append(Failure(path: prefix, error: String(describing: error))) }
+        return (images, backups, failures)
+    }
+
+    /// The whole file when its first bytes say that it can hold X1 code of one
+    /// of `types`, or nil.
+    private static func contents(of file: VPhoneConfinedFile, types: Set<UInt32>) throws -> Data? {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        var count: Int
+        repeat { count = pread(file.descriptor, &bytes, bytes.count, 0) } while count < 0 && errno == EINTR
+        guard count >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let header = Data(bytes.prefix(count))
+        guard header.count == 32 else { throw PatcherError.invalidFormat("truncated Mach-O probe") }
+        let magic = header.loadLE(UInt32.self, at: 0)
+        if magic == 0xFEED_FACF {
+            guard isX1(header, at: 0), types.contains(header.loadLE(UInt32.self, at: 12)) else { return nil }
+        } else if magic != 0xBEBA_FECA, magic != 0xBFBA_FECA {
+            return nil
+        }
+        // pread leaves the verified descriptor at its start. Do not reopen
+        // the path or follow a link between discovery and analysis.
+        return try FileHandle(fileDescriptor: file.descriptor, closeOnDealloc: false).readToEnd() ?? Data()
+    }
+
+    /// Why a readable image needs no lowering.
+    static func notNeededFact(_ data: Data, name: String) -> String {
+        if (try? containsX1(data, types: [2, 6, 7, 8])) == true { return "\(name) has no X1 instructions" }
+        let isArm64e = data.count >= 32 && data.loadLE(UInt32.self, at: 0) == 0xFEED_FACF
+            && data.loadLE(UInt32.self, at: 8) & 0x00FF_FFFF == 2
+        return isArm64e ? "\(name) is arm64e already" : "\(name) is not an X1 image"
     }
 
     private static func isX1(_ data: Data, at offset: Int) -> Bool {
@@ -138,7 +178,7 @@ public enum CustomFirmwareArm64eX1Audit {
 
     /// Cheap architecture/type selection only. The production converter still
     /// validates universal ranges, overlaps and architecture/header agreement.
-    static func containsX1(_ data: Data, types: Set<UInt32>) throws -> Bool {
+    private static func containsX1(_ data: Data, types: Set<UInt32>) throws -> Bool {
         guard data.count >= 32 else { throw PatcherError.invalidFormat("truncated Mach-O") }
         let magic = data.loadLE(UInt32.self, at: 0)
         if magic == 0xFEED_FACF {

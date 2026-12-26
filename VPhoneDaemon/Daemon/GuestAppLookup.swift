@@ -36,12 +36,9 @@ enum GuestAppLookup {
         case 1: throw IcliError.locked
         default: throw IcliError.failed("launch refused: \(bundleID)" + (refusal.map { ": \($0)" } ?? ""))
         }
-        let deadline = ProcessInfo.processInfo.systemUptime + 5
-        repeat {
-            if frontmostApp()["bundle_id"] as? String == bundleID { return }
-            Thread.sleep(forTimeInterval: 0.1)
-        } while ProcessInfo.processInfo.systemUptime < deadline
-        throw IcliError.failed("app did not become frontmost: \(bundleID)")
+        guard waitUntilFrontmost(bundleID) else {
+            throw IcliError.failed("app did not become frontmost: \(bundleID)")
+        }
     }
 
     /// icli's `killApp`, with its answer and errors.
@@ -49,7 +46,11 @@ enum GuestAppLookup {
         guard let bundle = vp_app_record(bundleID)?["bundle_path"],
               let executable = Bundle(path: bundle)?.executablePath,
               let pids = pids(of: bundleID, executable: executable)
-        else { return try killApp(bundleID, force: true) }
+        else {
+            var result = try killApp(bundleID, force: true)
+            result["sigkill"] = nil // icli's addition
+            return result
+        }
         for pid in pids where kill(pid_t(pid), SIGTERM) != 0 && errno != ESRCH {
             throw IcliError.failed("could not stop app: \(String(cString: strerror(errno)))")
         }

@@ -90,7 +90,9 @@ extension GuestAPI {
         case .appsLaunch:
             let id = try string(params, "bundle_id")
             if let url = params["url"] as? String {
-                _ = try openURLChecked(url, bundleID: id, approve: params["approve"] as? Bool ?? false)
+                _ = try openURLChecked(url, bundleID: id)
+                // FrontBoard answers before the app is in front.
+                _ = waitUntilFrontmost(id)
             } else {
                 let wasRunning = try GuestAppLookup.pid(of: id) != nil
                 do {
@@ -114,8 +116,7 @@ extension GuestAPI {
             let front = frontmostApp()
             return [
                 "pid": (try? GuestAppLookup.pid(of: id)) ?? 0,
-                "frontmost_verified": params["url"] == nil
-                    && front["verified"] as? Bool == true
+                "frontmost_verified": front["verified"] as? Bool == true
                     && front["bundle_id"] as? String == id,
             ]
         case .appsTerminate:

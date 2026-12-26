@@ -49,13 +49,15 @@ extension GuestAPI {
             return try waitForInterfaceElement(selector(params), appear: m == .uiWait, timeout: timeout / 1000)
         case .uiOcr:
             try requireTextRecognition()
-            return try recognizeScreen(
-                languages: params["languages"] as? [String] ?? ["en-US"],
-                minConfidence: Float(number(params, "min_confidence", default: 0.3)),
-            )
+            return try GuestTextRecognition.explained {
+                try recognizeScreen(
+                    languages: params["languages"] as? [String] ?? ["en-US"],
+                    minConfidence: Float(number(params, "min_confidence", default: 0.3)),
+                )
+            }
         case .uiDescribe:
             try requireTextRecognition()
-            return try describeScreen()
+            return try describeForeground()
         case .uiElementActivate, .uiElementFocus, .uiElementSetValue, .uiElementAttributes:
             return try executeElement(m, params)
         case .uiSystemAlert:
@@ -132,7 +134,7 @@ extension GuestAPI {
                 // The first AX query prepares the requesting client and lets
                 // the foreground app load its accessibility bundle. Measure
                 // the window again before enumerating any actionable points.
-                _ = try IcliKit.uiElements(maxElements: 1, visibleOnly: false)
+                _ = try foregroundElements(pid: pid, maxElements: 1, visibleOnly: false)
                 frame = vp_element_tap_application_frame(Int32(pid))
             }
             guard frame["x"] as? Double == 0, frame["y"] as? Double == 0,
@@ -144,7 +146,7 @@ extension GuestAPI {
                 height: sideways ? width : height, degrees: before.degrees)
             // icli's visible flag uses the daemon's Main scanout, which can
             // be smaller than the foreground App's inner-panel canvas.
-            var result = try IcliKit.uiElements(maxElements: maxElements, visibleOnly: false)
+            var result = try foregroundElements(pid: pid, maxElements: maxElements, visibleOnly: false)
             let after = try verifiedForeground()
             guard after == foreground,
                   (result["pid"] as? NSNumber)?.intValue == pid,

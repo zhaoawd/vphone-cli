@@ -160,13 +160,23 @@ public final class FirmwarePipeline {
         "GuestDeviceTree",
     ]
 
-    /// Selected kernel patches that are not in the kernelcache this run patched:
-    /// they found no place, or are not meant for that kernel. Patching the same
-    /// kernelcache again does not add them.
-    public private(set) var unplacedPatches: Set<String> = []
+    /// Selected patches this run missed, in the order they are declared:
+    /// nothing was written for them and no patcher had a fact that says why.
+    public private(set) var misses: [FirmwarePatchMiss] = []
 
-    /// What the patchers of the last component found already changed.
-    private var patchesInPlace: Set<String> = []
+    /// ``misses`` by identifier, for the plan and the receipt. Patching the same
+    /// firmware again with the same finders does not add them.
+    public var unplacedPatches: Set<String> {
+        Set(misses.map(\.identifier))
+    }
+
+    /// What this run's patchers said about patches without a record.
+    var outcomes = PatchOutcomes()
+
+    /// The versions a miss names.
+    public var firmwareDescription: String {
+        FirmwarePatchMiss.firmware(iOS: baseProductVersion?.description, cloudOS: cloudOSProductVersion?.description)
+    }
 
     // MARK: - Init
 
@@ -197,8 +207,10 @@ public final class FirmwarePipeline {
     /// Run the full patching pipeline.
     ///
     /// Returns combined ``PatchRecord`` arrays from every component, in order.
-    /// Throws on the first component that fails to patch.
+    /// Throws on the first component that fails to patch, and at the end when a
+    /// selected boot-essential patch was missed.
     public func patchAll() throws -> [PatchRecord] {
+        resetOutcomes()
         let restoreDir = try findRestoreDirectory()
 
         log("[*] VM directory:      \(vmDirectory.path)")
@@ -261,7 +273,9 @@ public final class FirmwarePipeline {
         )
         log("[*] Patching \(components.count) boot-chain components ...")
 
-        let allRecords = try patchComponents(components, restoreDir: restoreDir, plan: plan)
+        let allRecords = try patchComponents(
+            components, restoreDir: restoreDir, plan: plan, judging: Set(VPhoneFirmwareComponent.allCases),
+        )
 
         log("\n\(String(repeating: "=", count: 60))")
         log("  All \(components.count) components processed successfully! (\(allRecords.count) total patches)")
@@ -288,6 +302,16 @@ public final class FirmwarePipeline {
         let tvOTA = FirmwareGuestSystemPatchSet.tvOTAUserland
         if plan?.isEnabled(tvOTA) == true, Self.guestFamily(restoreDir: restoreDir) == VPhoneGuestDevice.Family.homeView.rawValue {
             notApplicablePatches.insert(tvOTA)
+        }
+        // Nor does a native HomePod IPSW need an OTA. `fw prepare` records the
+        // OTA it stages, so a payload lost after that still stops the install.
+        let homePodOTA = FirmwareGuestSystemPatchSet.homePodOTAUserland
+        if plan?.isEnabled(homePodOTA) == true,
+           Self.guestFamily(restoreDir: restoreDir) == VPhoneGuestDevice.Family.homePod.rawValue,
+           !FileManager.default.fileExists(atPath: restoreDir.appendingPathComponent(Self.otaVersionFileName).path)
+        {
+            notApplicablePatches.insert(homePodOTA)
+            log("[=] \(homePodOTA): the IPSW supplied the HomePod's own system; no OTA was staged")
         }
         // The research board patches convert what a cloudOS without vphone600
         // components supplies; any other restore tree has nothing for them.
@@ -331,7 +355,10 @@ public final class FirmwarePipeline {
     /// cloudOS version, not the iOS base. Returns whether any patch applied.
     @discardableResult
     public func patchKernelcacheFile(at url: URL, iOSBase: VPhoneVersion?, cloudOS: VPhoneVersion?) throws -> Bool {
+        resetOutcomes()
         let plan = try resolveKernelPlan(iOSBase: iOSBase, cloudOS: cloudOS)
+        // The mix is the kernelcache itself, not a change in it.
+        outcomes.inPlace.insert(FirmwareResearchBoardPatchSet.kernelMix)
         let gate = plan.map {
             VPhonePatchGate(
                 declared: Set($0.declarations.map(\.identifier)),
@@ -355,9 +382,9 @@ public final class FirmwarePipeline {
             payload,
             componentName: "kernelcache",
             patcherFactories: kernel.patcherFactories,
-            expectsPatches: expectsPatches(for: "kernelcache", plan: plan),
+            expectsPatches: plan == nil,
         )
-        noteUnplacedPatches(component: "kernelcache", records: records, plan: plan)
+        try judgePatches(of: [.kernelcache], records: records, plan: plan)
         guard !records.isEmpty else { return false }
         try loader.save(patched, to: url)
         return true
@@ -409,12 +436,12 @@ public final class FirmwarePipeline {
         if component == .kernelcache {
             return try patchKernelcacheFile(at: url, iOSBase: iOSBase, cloudOS: cloudOS)
         }
+        resetOutcomes()
         baseProductVersion = iOSBase
         cloudOSProductVersion = cloudOS
         let plan = try resolvePlan(iOSBase: iOSBase, cloudOS: cloudOS)
         resolvedPlan = plan
         notApplicablePatches = []
-        unplacedPatches = []
         if plan?.isEnabled("kernel-boot-arm64e_x1") ?? false,
            !readGuestDevice(vmDirectory).hasArm64eX1Userland
         {
@@ -488,7 +515,7 @@ public final class FirmwarePipeline {
             payload,
             componentName: componentName,
             patcherFactories: factories,
-            expectsPatches: expectsPatches(for: componentName, plan: plan),
+            expectsPatches: plan == nil,
         )
         if component == .deviceTree,
            plan?.isEnabled(FirmwareResearchBoardPatchSet.deviceTreeConversion) == true,
@@ -496,7 +523,7 @@ public final class FirmwarePipeline {
         {
             notApplicablePatches.insert(FirmwareResearchBoardPatchSet.deviceTreeConversion)
         }
-        noteUnplacedPatches(component: componentName, records: records, plan: plan)
+        try judgePatches(of: [component], records: records, plan: plan)
         guard !records.isEmpty else { return false }
         try loader.save(patched, to: url)
         return true
@@ -513,10 +540,14 @@ public final class FirmwarePipeline {
     /// Split out of ``patchAll()`` so a test can drive the loop, and with it the
     /// originals behaviour, over a component whose patcher it controls. The real
     /// boot chain needs firmware fixtures that are not in the repository.
+    ///
+    /// `judging` names the components whose selected patches must all have an
+    /// outcome at the end; those listed in `components` by default.
     func patchComponents(
         _ components: [ComponentDescriptor],
         restoreDir: URL,
         plan: VPhonePatchPlan?,
+        judging: Set<VPhoneFirmwareComponent>? = nil,
     ) throws -> [PatchRecord] {
         var allRecords: [PatchRecord] = []
 
@@ -574,7 +605,14 @@ public final class FirmwarePipeline {
             // repackages into its container.
             var replacementRecord: PatchRecord?
             if let replacement = component.replacement {
-                let (container, record) = try replacement()
+                let (container, record): (Data, PatchRecord)
+                do {
+                    (container, record) = try replacement()
+                } catch {
+                    // Nothing is written yet. An original aside says the file is patched.
+                    if stashedNow { discardStash(for: fileURL) }
+                    throw error
+                }
                 try container.write(to: fileURL)
                 rawData = try loader.load(from: fileURL)
                 replacementRecord = record
@@ -589,16 +627,29 @@ public final class FirmwarePipeline {
                     rawData,
                     componentName: component.name,
                     patcherFactories: component.patcherFactories,
-                    expectsPatches: expectsPatches(for: component.name, plan: plan),
+                    expectsPatches: plan == nil,
                 )
+                // Not one site in a file this run took as unpatched. A stand-in
+                // was never that file, and may be the only patch there is.
+                if stashedNow, replacementRecord == nil, componentRecords.isEmpty, let plan,
+                   let target = Self.firmwareComponent(named: component.name),
+                   !unexplained(in: [target], records: allRecords, plan: plan).isEmpty
+                {
+                    throw PatcherError.patchSiteNotFound("\(component.name): no patches found")
+                }
             } catch {
                 // A copy made this run is the one thing here that was never proved
                 // pristine, so it does not get to become the next run's baseline.
                 guard stashedNow else { throw error }
+                if replacementRecord != nil {
+                    // The patchers read the stand-in, which is no original either.
+                    try restorePristine(to: fileURL)
+                    discardStash(for: fileURL)
+                    throw error
+                }
                 discardStash(for: fileURL)
                 throw staleFirmwareError(component: component.name, underlying: error)
             }
-            noteUnplacedPatches(component: component.name, records: componentRecords, plan: plan)
 
             if let replacementRecord {
                 // Already in place; the patchers' result, if any, is saved into it.
@@ -635,6 +686,13 @@ public final class FirmwarePipeline {
             allRecords.append(contentsOf: componentRecords)
         }
 
+        // Only now: a board-presenting guest has two device trees, and a patch
+        // may belong to either.
+        try judgePatches(
+            of: judging ?? Set(components.compactMap { Self.firmwareComponent(named: $0.name) }),
+            records: allRecords,
+            plan: plan,
+        )
         return allRecords
     }
 
@@ -646,23 +704,21 @@ public final class FirmwarePipeline {
     ) throws -> (Data, [PatchRecord]) {
         var currentData = rawData
         var componentRecords: [PatchRecord] = []
-        patchesInPlace = []
 
         for makePatcher in patcherFactories {
             let patcher = try makePatcher(currentData, verbose)
             let records = try patcher.findAll()
-            if let kernel = patcher as? KernelPatcherBase {
-                patchesInPlace.formUnion(kernel.patchesInPlace)
+            if let reporting = patcher as? any PatchOutcomeReporting {
+                outcomes.add(reporting)
             }
 
             guard !records.isEmpty else {
-                // A patcher that found nothing is a failure — unless the preset
-                // turned this component's patches off, in which case finding
-                // nothing is the whole point.
+                // Without a plan every patch is expected. With one,
+                // `judgePatches` names each patch that should have landed.
                 guard !expectsPatches else {
                     throw PatcherError.patchSiteNotFound("\(componentName): no patches found")
                 }
-                log("  [=] \(componentName): every patch is off in this preset")
+                log("  [=] \(componentName): nothing to write")
                 continue
             }
 
@@ -670,42 +726,94 @@ public final class FirmwarePipeline {
             log("  [+] \(count) \(componentName) patches applied")
 
             componentRecords.append(contentsOf: records)
+            if let reporting = patcher as? any PatchOutcomeReporting {
+                componentRecords.append(contentsOf: reporting.recordsFromApply)
+                try outcomes.addAfterApply(reporting, records: componentRecords)
+            }
             currentData = extractPatchedData(from: patcher, fallback: currentData, records: records)
         }
 
         return (currentData, componentRecords)
     }
 
-    /// Find and name the selected kernel patches that are not in the kernelcache.
-    ///
-    /// Only the kernelcache: its patchers go on without a patch that finds no
-    /// place, and leave one line about it in the detailed log. Not marked as a
-    /// warning: it would come back with every update on such a kernel, and the
-    /// guest boots.
-    ///
-    /// `kernel-boot-shared_region_size` is not tried on a cloudOS 27 kernel, which
-    /// has the wider region itself. It still counts as placed there: by its name in
-    /// the receipt `cfw install` knows that the kernel maps a cache over 6 GiB, and
-    /// so do 3.3.0 to 3.3.2.
-    func noteUnplacedPatches(component: String, records: [PatchRecord], plan: VPhonePatchPlan?) {
-        guard component == VPhoneFirmwareComponent.kernelcache.rawValue, let plan else { return }
-        var placed = patchesInPlace
-        if let major = cloudOSProductVersion?.major, major >= 27 {
-            placed.insert("kernel-boot-shared_region_size")
-        }
-        let unplaced = plan.declarations.filter { declaration in
-            declaration.target == .firmware(.kernelcache)
-                // The mix is the kernelcache itself, not a change in it.
-                && declaration.identifier != FirmwareResearchBoardPatchSet.kernelMix
-                && plan.isEnabled(declaration.identifier)
+    // MARK: - Outcomes
+
+    /// Forget what an earlier run of this pipeline found.
+    private func resetOutcomes() {
+        misses = []
+        outcomes = PatchOutcomes()
+    }
+
+    /// The component a descriptor patches. The two device trees of a guest that
+    /// presents its board are one component.
+    static func firmwareComponent(named name: String) -> VPhoneFirmwareComponent? {
+        name == "GuestDeviceTree" ? .deviceTree : VPhoneFirmwareComponent(rawValue: name)
+    }
+
+    /// The selected patches of `components` that have neither a record nor a
+    /// fact that explains it.
+    private func unexplained(
+        in components: Set<VPhoneFirmwareComponent>,
+        records: [PatchRecord],
+        plan: VPhonePatchPlan,
+    ) -> [VPhonePatchDeclaration] {
+        selectedWithoutRecord(in: components, records: records, plan: plan)
+            .filter { !outcomes.explains($0.identifier) }
+    }
+
+    private func selectedWithoutRecord(
+        in components: Set<VPhoneFirmwareComponent>,
+        records: [PatchRecord],
+        plan: VPhonePatchPlan,
+    ) -> [VPhonePatchDeclaration] {
+        plan.declarations.filter { declaration in
+            guard case let .firmware(component) = declaration.target, components.contains(component) else { return false }
+            return plan.isEnabled(declaration.identifier)
                 && !notApplicablePatches.contains(declaration.identifier)
-                && !placed.contains(declaration.identifier)
                 && !records.contains { declaration.covers(recordIdentifier: $0.patchID) }
         }
-        unplacedPatches = Set(unplaced.map(\.identifier))
-        guard !unplaced.isEmpty else { return }
-        print("[*] Selected, but not used on this kernelcache: "
-            + unplacedPatches.sorted().joined(separator: ", "))
+    }
+
+    /// Settle every selected patch of `components`: applied, in place, not
+    /// needed, or missed. Names each miss even in a quiet run, and throws when
+    /// the guest cannot boot without one of them.
+    ///
+    /// `kernel-boot-shared_region_size` is not looked for on a cloudOS 27 kernel,
+    /// which has the wider region itself. It still counts as placed there: by its
+    /// name in the receipt `cfw install` knows that the kernel maps a cache over
+    /// 6 GiB, and so do 3.3.0 to 3.3.2.
+    func judgePatches(
+        of components: Set<VPhoneFirmwareComponent>,
+        records: [PatchRecord],
+        plan: VPhonePatchPlan?,
+    ) throws {
+        guard let plan else { return }
+        var untried: [String] = []
+        for declaration in selectedWithoutRecord(in: components, records: records, plan: plan) {
+            let identifier = declaration.identifier
+            if outcomes.inPlace.contains(identifier) {
+                log("  [=] \(identifier): already in place")
+            } else if let fact = outcomes.notNeeded[identifier] {
+                log("  [=] \(identifier): not needed, \(fact)")
+                notApplicablePatches.insert(identifier)
+            } else if outcomes.untriedByVersion.contains(identifier) {
+                untried.append(identifier)
+                if identifier != FirmwareKernelCustomFirmwarePatchSet.sharedRegionSize {
+                    notApplicablePatches.insert(identifier)
+                }
+            } else if let leftOut = outcomes.leftOut[identifier] {
+                misses.append(FirmwarePatchMiss(declaration, leftOut: leftOut))
+            } else {
+                misses.append(FirmwarePatchMiss(declaration))
+            }
+        }
+        if !untried.isEmpty {
+            print("[*] Not looked for on \(firmwareDescription), by version alone: \(untried.sorted().joined(separator: ", "))")
+        }
+        for miss in misses {
+            print(miss.line(firmware: firmwareDescription))
+        }
+        try FirmwarePatchMiss.requireBootEssentials(misses, firmware: firmwareDescription)
     }
 
     // MARK: - Preset Resolution
@@ -724,7 +832,7 @@ public final class FirmwarePipeline {
     /// Public so the tests and `vm create`'s template key can resolve a preset,
     /// external sets included, without a restore tree to patch.
     public func resolvePlan(iOSBase: VPhoneVersion?, cloudOS: VPhoneVersion?) throws -> VPhonePatchPlan? {
-        guard let preset else { return nil }
+        guard let preset = preset.map(FirmwarePatchSetCatalog.current) else { return nil }
         try Self.validateExecutionPrivilege(preset: preset, effectiveUID: geteuid())
 
         var available = patchSets
@@ -743,15 +851,20 @@ public final class FirmwarePipeline {
             patchSets: available,
             iOSBase: iOSBase,
             cloudOS: cloudOS,
-            blocked: blockedPatches,
-            allowed: allowedPatches,
+            blocked: Set(FirmwarePatchSetCatalog.currentExcludedIdentifiers(blockedPatches.sorted())),
+            allowed: Set(FirmwarePatchSetCatalog.currentIdentifiers(allowedPatches.sorted())),
             presets: FirmwarePatchSetCatalog.builtInPresets,
         )
 
         log("[*] Patch preset:     \(preset.identifier)"
             + "  (\(plan.patchSets.count) sets, \(plan.enabled.count) patches on)")
         if !plan.skippedByVersion.isEmpty {
-            log("[*] Not applicable:    \(plan.skippedByVersion.count) patches for other OS versions")
+            log("[*] Not for iOS \(iOSBase?.description ?? "of an unknown release") on cloudOS "
+                + "\(cloudOS?.description ?? "of an unknown release"): \(plan.skippedByVersion.count) selected patches")
+            let skipped = plan.declarations.filter { plan.skippedByVersion.contains($0.identifier) }
+            for (releases, patches) in Dictionary(grouping: skipped, by: \.applicability.description).sorted(by: { $0.key < $1.key }) {
+                log("    declared for \(releases): \(patches.map(\.identifier).sorted().joined(separator: ", "))")
+            }
         }
         let blocked: [String] = plan.declarations
             .filter { !plan.enabled.contains($0.identifier) && !plan.skippedByVersion.contains($0.identifier) }
@@ -776,17 +889,6 @@ public final class FirmwarePipeline {
             if case .external = reference {
                 throw PatcherError.invalidFormat("External patch sets cannot run as root. Use only bundled patch sets for privileged firmware operations.")
             }
-        }
-    }
-
-    /// Whether `componentName` should still produce at least one patch record.
-    private func expectsPatches(for componentName: String, plan: VPhonePatchPlan?) -> Bool {
-        guard let plan else { return true }
-        guard let component = VPhoneFirmwareComponent(rawValue: componentName) else { return true }
-        return plan.declarations.contains {
-            $0.target == .firmware(component)
-                && plan.isEnabled($0.identifier)
-                && !notApplicablePatches.contains($0.identifier)
         }
     }
 

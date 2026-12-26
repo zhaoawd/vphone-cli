@@ -161,7 +161,7 @@ struct FirmwareGuestPatchNotApplicableTests {
     }
 
     @Test
-    func `An unsupported GLES layout does not stay pending, a missing choice does`() {
+    func `A GLES patch left out is missed, with the patch that caused it`() {
         let depth = FirmwareGuestSystemPatchSet.glesDepthClip
         let identity = FirmwareGuestSystemPatchSet.paravirtGPUCompilerCache
         let restart = FirmwareGuestSystemPatchSet.glesPrimitiveRestart
@@ -170,22 +170,169 @@ struct FirmwareGuestPatchNotApplicableTests {
             depth, identity, restart, vertex, "system-extensions-boot-gpu_bundle",
             FirmwareGuestSystemPatchSet.metalCacheReuse, FirmwareGuestSystemPatchSet.metalCacheReuseKey,
         ]
-        func notApplicable(enabled: Set<String>, unavailable: Set<String>) -> (skipped: Set<String>, result: Set<String>) {
+        func missed(enabled: Set<String>, unavailable: [String: String]) -> [String: String] {
             let policy = FirmwareGuestPatchResolution.glesUpdatePolicy(
-                enabled: enabled, previouslyApplied: [], unavailable: unavailable, gpuInstalled: false,
+                enabled: enabled, previouslyApplied: [], unavailable: Set(unavailable.keys), gpuInstalled: false,
             )
-            return (policy.skipped, FirmwareGuestPatchResolution.unsupportedGLESPatches(
-                skipped: policy.skipped, unavailable: unavailable,
-            ))
+            let reasons = FirmwareGuestPatchResolution.glesMissReasons(
+                policy: policy, enabled: enabled, unavailable: unavailable,
+            )
+            let misses = FirmwareGuestPatchResolution.missedPatches(
+                enabled: enabled, live: enabled.subtracting(policy.skipped), notApplicable: [], reasons: reasons, failed: [],
+            )
+            return Dictionary(uniqueKeysWithValues: misses.map { ($0.identifier, $0.reason) })
         }
-        #expect(notApplicable(enabled: Set(all), unavailable: []).result == [])
-        #expect(notApplicable(enabled: Set(all), unavailable: [vertex]).result == [vertex, restart])
-        let identityMissing = notApplicable(enabled: Set(all), unavailable: [identity])
-        #expect(identityMissing.result == identityMissing.skipped)
-        #expect(identityMissing.result.isSuperset(of: [identity, depth]))
+        #expect(missed(enabled: Set(all), unavailable: [:]).isEmpty)
+        let vertexMissing = missed(enabled: Set(all), unavailable: [vertex: FirmwarePatchMiss.finderDidNotMatch])
+        #expect(Set(vertexMissing.keys) == [vertex, restart])
+        #expect(vertexMissing[vertex] == FirmwarePatchMiss.finderDidNotMatch)
+        #expect(vertexMissing[restart]?.contains(vertex) == true)
+        let identityMissing = missed(enabled: Set(all), unavailable: [identity: FirmwarePatchMiss.finderDidNotMatch])
+        #expect(Set(identityMissing.keys).isSuperset(of: [identity, depth]))
         // Without the key the compiler cache is left out, which its owner can change.
-        let noKey = notApplicable(enabled: Set(all).subtracting([FirmwareGuestSystemPatchSet.metalCacheReuseKey]), unavailable: [])
-        #expect(noKey.skipped.contains(identity))
-        #expect(noKey.result == [])
+        let noKey = missed(enabled: Set(all).subtracting([FirmwareGuestSystemPatchSet.metalCacheReuseKey]), unavailable: [:])
+        #expect(noKey[identity]?.contains("is off") == true)
+    }
+
+    // MARK: - Another kind of device
+
+    private static let devices: [VPhoneGuestDevice] = [
+        .iPhone17_3, .iPhone19_4, .iPad16_1, .appleTV5_3, .appleTV14_1, .homeAccessory17_1, .audioAccessory5_1, .watch7_18,
+        .realityDevice14_1,
+    ]
+
+    /// A custom preset keeps the block list of the bundle that exported it.
+    @Test(arguments: devices)
+    func `an older preset does not turn on the patches of another kind of device`(device: VPhoneGuestDevice) throws {
+        let ruled = FirmwareGuestPatchResolution.deviceRules.reduce(into: Set<String>()) { $0.formUnion($1.patches) }
+        let older = VPhonePatchPreset(
+            identifier: "older", title: "Older", summary: "Exported before the bundle knew these patches.",
+            patchSets: FirmwarePatchSetCatalog.standardPreset.patchSets,
+            selection: .block(FirmwarePatchSetCatalog.manualOnlyPatches.subtracting(ruled)),
+        )
+        let selected = try #require(FirmwareGuestPatchResolution.effectiveEnabled(
+            preset: older, planEnabled: [], iOSBaseVersion: "27.3.1", cloudOSVersion: "26.4", blocked: [], allowed: [],
+        ))
+        #expect(FirmwareGuestPatchResolution.refusal(enabled: selected, for: device) != nil)
+        let others = FirmwareGuestPatchResolution.patchesForAnotherDevice(
+            enabled: selected, device: device, preset: older, allowed: [],
+        )
+        #expect(FirmwareGuestPatchResolution.refusal(enabled: selected.subtracting(others), for: device) == nil)
+        // Not needed in the receipt, and no patch of its own is gone.
+        #expect(others.isSubset(of: FirmwareGuestPatchResolution.patchesForOtherDevices(than: device)))
+        let own = FirmwareGuestPatchResolution.deviceRules.filter { $0.serves(device) }
+            .reduce(into: Set<String>()) { $0.formUnion($1.patches) }
+        #expect(others.isDisjoint(with: own))
+
+        // One the owner named stays in and stops the install.
+        for identifier in others.sorted() {
+            let named = VPhonePatchPreset(
+                identifier: "named", title: "Named", patchSets: older.patchSets, selection: .allow([identifier]),
+            )
+            let choices: [(preset: VPhonePatchPreset, allowed: Set<String>)] = [(older, [identifier]), (named, [])]
+            for choice in choices {
+                let left = FirmwareGuestPatchResolution.patchesForAnotherDevice(
+                    enabled: selected, device: device, preset: choice.preset, allowed: choice.allowed,
+                )
+                #expect(!left.contains(identifier))
+                #expect(FirmwareGuestPatchResolution.refusal(enabled: [identifier], for: device) != nil, "\(identifier)")
+            }
+        }
+    }
+
+    /// The install refuses a tvOS guest these, and a preset exported before the
+    /// bundle had them cannot block them.
+    @Test(arguments: devices)
+    func `an older preset leaves the X1 plug-in folders out of a tvOS guest`(device: VPhoneGuestDevice) {
+        let folders = Set(FirmwareGuestSystemPatchSet.arm64eX1PlugInFolders.map(\.identifier))
+        let older = VPhonePatchPreset(
+            identifier: "older", title: "Older", summary: "Exported before the bundle knew these patches.",
+            patchSets: FirmwarePatchSetCatalog.standardPreset.patchSets, selection: .block([]),
+        )
+        let others = FirmwareGuestPatchResolution.patchesForAnotherDevice(
+            enabled: folders, device: device, preset: older, allowed: [],
+        )
+        #expect(others == (device.usesTVOS ? folders : []))
+    }
+
+    @Test
+    func `every device rule names declared patches once and serves some device`() {
+        let rules = FirmwareGuestPatchResolution.deviceRules
+        let named = rules.flatMap(\.patches)
+        #expect(Set(named).count == named.count)
+        #expect(Set(named).isSubset(of: FirmwareGuestPatchResolution.guestTargetIdentifiers))
+        for rule in rules {
+            #expect(Self.devices.contains(where: rule.serves), "\(rule.patches)")
+            #expect(!Self.devices.allSatisfy(rule.serves), "\(rule.patches)")
+        }
+    }
+
+    // MARK: - Missed
+
+    @Test
+    func `A guest patch is missed unless it is live or not needed`() throws {
+        let wanted = Self.wanted(iOS: "27.3", cloudOS: "27.2")
+        let device = VPhoneGuestDevice.iPhone17_3
+        let notApplicable = FirmwareGuestPatchResolution.patchesForOtherDevices(than: device)
+            .union(FirmwareGuestPatchResolution.patchesOfMissingPrograms { $0 != "Applications/Campo.app/Campo" })
+        let videoFlow = FirmwareGuestSystemPatchSet.videoDecoderFlow
+        #expect(wanted.contains(videoFlow))
+        func misses(without absent: Set<String>) -> [FirmwarePatchMiss] {
+            FirmwareGuestPatchResolution.missedPatches(
+                enabled: wanted, live: wanted.subtracting(notApplicable).subtracting(absent),
+                notApplicable: notApplicable, reasons: [videoFlow: FirmwarePatchMiss.finderDidNotMatch], failed: [],
+            )
+        }
+        #expect(misses(without: []).isEmpty)
+
+        let optional = misses(without: [videoFlow])
+        #expect(optional.map(\.identifier) == [videoFlow])
+        #expect(throws: Never.self) { try FirmwarePatchMiss.requireBootEssentials(optional, firmware: "") }
+        let firmware = FirmwarePatchMiss.firmware(iOS: "27.3", cloudOS: "27.2")
+        let line = try #require(optional.first).line(firmware: firmware)
+        for part in [videoFlow, "iOS 27.3 on cloudOS 27.2", FirmwarePatchMiss.finderDidNotMatch] {
+            #expect(line.contains(part))
+        }
+        #expect(FirmwarePatchMiss.summary(optional)?.contains(videoFlow) == true)
+
+        // Left out by facts: a miss that does not end the install, unless its step failed.
+        let swapEnd = FirmwareGuestDisplayPatchSet.swapEnd
+        let leftOut = FirmwarePatchLeftOut(facts: "sent 0x560, accepted 0x588", consequence: "no change is known")
+        for (reasons, isLeftOut) in [([:], true), ([swapEnd: "its step failed"], false)] as [([String: String], Bool)] {
+            let missed = FirmwareGuestPatchResolution.missedPatches(
+                enabled: [swapEnd], live: [], notApplicable: [], reasons: reasons, leftOut: [swapEnd: leftOut],
+            )
+            #expect(missed.map(\.identifier) == [swapEnd])
+            #expect(missed.map(\.isLeftOut) == [isLeftOut])
+            #expect(missed.first?.bootEssential == true)
+            let goesOn = (try? FirmwarePatchMiss.requireBootEssentials(missed, firmware: "")) != nil
+            #expect(goesOn == isLeftOut)
+        }
+        #expect(FirmwarePatchMiss.summary([]) == nil)
+
+        let essential = misses(without: ["dyld-boot-maxslide"])
+        #expect(essential.map(\.bootEssential) == [true])
+        #expect(throws: PatcherError.self) { try FirmwarePatchMiss.requireBootEssentials(essential, firmware: "") }
+    }
+    /// A step that fails leaves a patch of an earlier install in place. The guest
+    /// goes on with that version, which the run has to say.
+    @Test
+    func `A patch whose step failed is missed although the guest keeps an earlier one`() throws {
+        let jetsam = "system-launchd-boot-jetsam_panic_guard_bypass"
+        let maxSlide = "dyld-boot-maxslide"
+        let reasons = [jetsam: FirmwarePatchMiss.finderDidNotMatch]
+        func misses(enabled: Set<String>, live: Set<String>, failed: Set<String>) -> [FirmwarePatchMiss] {
+            FirmwareGuestPatchResolution.missedPatches(
+                enabled: enabled, live: live, notApplicable: [], reasons: reasons, failed: failed,
+            )
+        }
+        let both: Set<String> = [jetsam, maxSlide]
+        #expect(misses(enabled: both, live: both, failed: []).isEmpty)
+        let kept = misses(enabled: both, live: both, failed: [jetsam])
+        #expect(kept.map(\.identifier) == [jetsam])
+        #expect(kept.first?.reason == "the guest keeps what an earlier install wrote: \(FirmwarePatchMiss.finderDidNotMatch)")
+        // Not in the guest at all, and one that is off.
+        #expect(misses(enabled: both, live: [maxSlide], failed: [jetsam]).first?.reason == FirmwarePatchMiss.finderDidNotMatch)
+        #expect(misses(enabled: [maxSlide], live: both, failed: [jetsam]).isEmpty)
     }
 }

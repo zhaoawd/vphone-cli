@@ -168,6 +168,7 @@ private struct GuestMethodIndex {
 /// Compares the keys extracted from each producer to the declared schema.
 public enum DriftCheck {
     static let tail = "; fix the entry in result-producers.tsv"
+    static let pagingKeys = ["total", "truncated", "next_cursor"]
 
     /// Parses a catalog `result` cell; nil when malformed.
     static func parseCell(_ cell: String) -> [String: DeclaredKey]? {
@@ -249,7 +250,7 @@ public enum DriftCheck {
                 continue
             }
             if index.pagedCases.contains(target.caseName) {
-                for key in ["total", "truncated", "next_cursor"] { declared?.removeValue(forKey: key) }
+                for key in pagingKeys { declared?.removeValue(forKey: key) }
             }
             var perProducer: [(entry: ProducerEntry, keys: KeyMap)] = []
             var complete = true
@@ -271,7 +272,11 @@ public enum DriftCheck {
                 }
             }
             guard complete, let declared else { continue }
-            let extracted = KeyMerge.union(perProducer.map(\.keys))
+            var extracted = KeyMerge.union(perProducer.map(\.keys))
+            // Dispatch overwrites a producer's own `total`, `truncated` and `next_cursor`.
+            if index.pagedCases.contains(target.caseName) {
+                for key in pagingKeys { extracted[key] = nil }
+            }
             func origin(_ key: String) -> String {
                 (perProducer.first { $0.keys[key] != nil } ?? perProducer.first)?.entry.token ?? "repo ?"
             }

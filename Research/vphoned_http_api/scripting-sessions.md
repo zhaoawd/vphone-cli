@@ -133,16 +133,40 @@ The observation uses the same bounded monitor lifecycle as `display.layout`.
 RunningBoard's live focal assertion and accepts it only when one real app owns
 it. iOS 26.6.2 uses `SuspendableRole-UIFocal`; older systems may use
 `Workspace-ForegroundFocal`. The Home screen's widget renderer can also hold
-`UIFocal`, so the Kit excludes it. Since icli 0.8.5 it also leaves out every
-app tagged hidden (`SBAppTags`), view services SpringBoard hosts in its own
-interface such as the iPad Dock's folder stack, which made the Home screen
-report `com.apple.DocumentManager.DockFolderViewService`; when several apps
-hold the assertion, as with windows side by side in iOS 27, the one with the
-`ForegroundFocal` jetsam priority wins. `apps.foreground` reports the Kit's
-`verified` and `source` values. If no unique focal app can be confirmed,
+`UIFocal`, so the Kit excludes it. Since icli 0.8.5 it also leaves out the
+view services SpringBoard hosts in its own interface, such as the iPad Dock's
+folder stack, which made the Home screen report
+`com.apple.DocumentManager.DockFolderViewService`. They are tagged hidden
+(`SBAppTags`), but so are apps such as Diagnostics. Since icli 1.2.1 such an
+app is named when it is in front: FrontBoard holds an `AfterLife-Subordinate`
+assertion on the hosted processes only (seen on iPadOS 26.4 and 27.0.1, iOS
+27.3.1). When several apps hold the focal assertion, as with windows side by
+side in iOS 27, the one with the `ForegroundFocal` jetsam priority wins. While
+one app replaces another both hold it, so `apps.launch` waits for a verified
+answer (`waitUntilFrontmost`). `apps.foreground` reports the Kit's `verified`
+and `source` values. If no unique focal app can be confirmed,
 a newly started process is reported with `frontmost_verified=false` and a
 warning. A failed start or an already running app without foreground
-confirmation remains an error.
+confirmation remains an error. With a `url`, `apps.launch` waits the same way,
+because FrontBoard answers before the app is in front, and reports what it
+finds in `frontmost_verified`; up to 3.4.6 that field was always false then.
+
+`apps.open_url` and `apps.launch` with a `url` open it in the app of
+`bundle_id` through FrontBoard (icli 1.2: `-[FBSSystemService
+openURL:application:options:clientPort:withResult:]`), which answers whether
+the app opened. Until icli 1.2 this was LaunchServices' open operation, which
+ends the same either way and, for an app that is not registered as a system
+app, puts up iOS's "Open in “App”?" alert. vphoned stored an approval for
+`approve: true` and otherwise answered "You must tap Open on the phone".
+Checked on 2026-12-25 on iPadOS 26.4 and 27.0.1 with an app installed as a
+user app, no approval stored: the old open put up the alert, the new one
+hands the URL to the app at once, whether the app has to be started, is in the
+background or in front. `approve` is still accepted and does nothing. An app
+that is not installed and a locked guest are now errors with FrontBoard's
+reason; Safari on a locked guest used to answer "URL launched" and stay
+closed. FrontBoard does not compare the URL with the schemes the app declares.
+Without `bundle_id` the URL goes to the default handler, and the alert still
+comes up for such an app while the method answers success.
 
 Upload accepts an optional octal `mode` query parameter (default `644`) and
 creates missing parent directories. Download follows file symlinks, matching
