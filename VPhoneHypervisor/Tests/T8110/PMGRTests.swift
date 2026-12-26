@@ -174,6 +174,16 @@ private func testDisplayPerformance(_ board: VPhoneD16Board) throws {
             try check(finish.access(ipa: port, width: 8, write: second) == second && finish.beginReturn(.notify))
             try check(finish.access(ipa: control, width: 4, write: 1) == 1)
             try check(finish.access(ipa: port, width: 8, write: 1 << 61) == 1 << 61 && !finish.beginSecondSwap())
+            for count in 2 ..< 8 {
+                try check(!finish.beginFollowingSwap(after: count + 1) && finish.beginFollowingSwap(after: count))
+                try check(finish.priorCount == count && !finish.beginFollowingSwap(after: count))
+                try check(finish.access(ipa: control, width: 4, write: 3) == 3)
+                try check(!finish.beginReturn(.notify) && finish.access(ipa: port, width: 8, write: second) == second)
+                try check(finish.beginReturn(.notify) && !finish.beginFollowingSwap(after: count + 1))
+                try check(finish.access(ipa: control, width: 4, write: 1) == 1)
+                try check(finish.access(ipa: port, width: 8, write: 1 << 61) == 1 << 61)
+            }
+            try check(!finish.beginFollowingSwap(after: 8) && finish.priorCount == 7)
         }
     }
     var passive = try VPhoneDCPPerformance(board, notify: false)

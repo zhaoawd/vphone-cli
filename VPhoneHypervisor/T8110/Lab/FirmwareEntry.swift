@@ -211,6 +211,7 @@ enum VPhoneFirmwareEntry {
         var delivery = peerMode?.timerDelivery.map { VPhoneDCPTimerDelivery($0, panel: panelInput != nil) }
         let displayInput = peerMode?.displayInput
         let displayStep = peerMode?.displayStep
+        let swaps = peerMode?.swapCount ?? 1
         var displayUnmasked = false
         var counterReads = 0
         var counterLimit = false
@@ -230,8 +231,8 @@ enum VPhoneFirmwareEntry {
         var stores: [VPhoneASCPreload.DataStore] = []
         // IOReport sends repeated notices. Each inbox entry can trigger
         // another MDSCR_EL1 read in the IOP's interrupt handler.
-        let registerLimit = peerMode?.postsLayer == true ? 1024 :
-            (delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true ? 256 : 32))
+        let registerLimit = swaps > 2 ? 2048 : (peerMode?.postsLayer == true ? 1024 :
+            (delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true ? 256 : 32)))
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
         var pc: UInt64 = 0
         execution: while true {
@@ -252,10 +253,11 @@ enum VPhoneFirmwareEntry {
                 if peerMode == .afkDiscover || peerMode?.afkOpening == .iBoot, let rings {
                     let second = display?.performance?.previous != nil
                     let returned = display?.performance?.returnNotification != nil
-                    // A reprogrammed second swap has a zero pair. Do not
-                    // consume it until both its PTD and DSI writes finish.
+                    // Wait for both PTD and DSI after the second submission.
+                    // The no-IRQ and zero-status controls keep the 1/0 pair.
                     if !second || (returned && display?.dsi?.panel?.swapCommand == .sent) {
-                        let match = peerMode?.matchesLayer == true && returned && !second
+                        let unchanged = (fifo?.afk?.priorCount ?? 0) >= 2 && fifo?.afk?.repeatIRQ == false
+                        let match = peerMode?.matchesLayer == true && returned && (!second || unchanged)
                         try fifo?.receiveAFK(rings, matchLayer: match)
                     }
                 }
@@ -278,7 +280,7 @@ enum VPhoneFirmwareEntry {
             let timerActive = delivery != nil && (fifo?.afk?.phase == .requestingPower || delivery?.waitingForSwapTimer == true)
             let timerIRQ = timerActive && !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
                 io?.canReceive(on: .timer) == true
-            let displayIRQ = !mailboxPending && !timerIRQ && display?.pipe?.displayIRQ?.pending == true
+            let displayIRQ = !mailboxPending && !timerIRQ && display?.pipe?.currentIRQ?.pending == true
             let mailboxLine = smcIRQ ? VPhoneASCIOP.InboxLine.smc : inboxLine
             let activeLine = displayIRQ ? .display : (timerIRQ ? .timer : mailboxLine)
             let pendingIRQ = mailboxPending || timerIRQ || displayIRQ
@@ -359,6 +361,18 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for display IRQ")
                 continue
             }
+            if translated, let input = peerMode?.repeatInput, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0,
+               !pendingIRQ, let afk = fifo?.afk, afk.phase == .endReply, afk.priorCount >= 1,
+               afk.priorCount + 1 < swaps, display?.pipe?.updates.count == afk.priorCount - 1 {
+                guard afk.canPost(.swapBegin), displayUnmasked, io?.canReceive(on: .display) == true,
+                      display?.performance?.priorCount == afk.priorCount, display?.performance?.returnNotification != nil,
+                      display?.dsi?.panel?.swapCommand == .sent,
+                      display?.pipe?.beginRepeatIRQ(input, after: afk.priorCount + 1) == true else {
+                    throw VPhoneT8110Error("Unqualified DCP display IRQ after a repeated SWAP_END")
+                }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for repeated display IRQ")
+                continue
+            }
             if translated, peerMode == .secondTimer, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                let afk = fifo?.afk, afk.phase == .endReply, afk.endResult == 0 {
                 guard delivery?.waitAfterSwap(sequence: afk.sequence) == true else {
@@ -371,7 +385,15 @@ enum VPhoneFirmwareEntry {
                let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence),
                afk.canPost(operation), io?.canReceive(on: .nonempty) == true {
                 let layer = operation == .swapLayer ? try prepareLayer?(afk) : nil
-                guard try fifo?.sendAFK(operation, in: rings, layer: layer) == true else { break }
+                var repeatIRQ = false
+                if operation == .swapBegin, afk.priorCount >= 1, let input = peerMode?.repeatInput {
+                    guard display?.pipe?.updates.count == afk.priorCount, let irq = display?.pipe?.updates.last?.irq,
+                          irq.input == input, !irq.pending, input == .zero ? irq.log.count == 5 : irq.commandReady else {
+                        throw VPhoneT8110Error("Incomplete DCP display IRQ before SWAP_BEGIN")
+                    }
+                    repeatIRQ = input == .bit10
+                }
+                guard try fifo?.sendAFK(operation, in: rings, layer: layer, repeatIRQ: repeatIRQ) == true else { break }
                 if operation == .setMode, let input = peerMode?.modeSet, display?.pipe?.beginModeSet(input) != true {
                     throw VPhoneT8110Error("SET_MODE without initialized pipe")
                 }
@@ -379,9 +401,15 @@ enum VPhoneFirmwareEntry {
                    display?.performance?.beginSwap(input) != true {
                     throw VPhoneT8110Error("SWAP_END without prior PTD notification")
                 }
-                if operation == .swapEnd, afk.previousSwap != nil, displayStep?.programsPlane == true {
+                if operation == .swapEnd, afk.priorCount == 1, displayStep?.programsPlane == true {
                     guard display?.dsi?.panel?.swapCommand == .issued, display?.performance?.beginSecondSwap() == true else {
                         throw VPhoneT8110Error("Second SWAP_END without display command and first PTD return")
+                    }
+                }
+                if operation == .swapEnd, afk.repeatIRQ {
+                    guard display?.pipe?.currentIRQ?.commandReady == true, display?.dsi?.panel?.swapCommand == .sent,
+                          display?.performance?.beginFollowingSwap(after: afk.priorCount) == true else {
+                        throw VPhoneT8110Error("Repeated SWAP_END without display IRQ and prior PTD return")
                     }
                 }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for boot display command")
@@ -526,6 +554,11 @@ enum VPhoneFirmwareEntry {
                        display?.pipe?.secondPlane == nil, display?.pipe?.beginSecondPlane(tables: displayStep?.tablesMode) != true {
                         throw VPhoneT8110Error("Second PTD notification without first plane and display IRQ")
                     }
+                    if let count = display?.performance?.priorCount, count >= 2,
+                       display?.performance?.swapNotification != nil, display?.pipe?.updates.last?.plane == nil,
+                       display?.pipe?.beginRepeatPlane(after: count) != true {
+                        throw VPhoneT8110Error("Repeated PTD notification without matching display IRQ")
+                    }
                     result = value
                 } else if access.width == 8 {
                     result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
@@ -608,7 +641,7 @@ enum VPhoneFirmwareEntry {
                 case let .asc(mode, _, _) where mode.physicalTimer && translated &&
                     (register.isPhysicalTimer || register.isPhysicalCounter):
                     if register.isPhysicalCounter {
-                        guard counterReads < 4096 else {
+                        guard counterReads < (swaps > 2 ? 8192 : 4096) else {
                             counterLimit = true
                             break execution
                         }

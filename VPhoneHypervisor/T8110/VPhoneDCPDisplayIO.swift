@@ -33,10 +33,11 @@ struct VPhoneDCPDisplayBank: Encodable {
     let window: VPhoneD16Device.Window
     let timing: Bool
     let dsiPorts: Bool
+    let logLimit: Int
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
 
-    init(_ device: VPhoneD16Device?, timing: Bool = false, dsiPorts: Bool = false) throws {
+    init(_ device: VPhoneD16Device?, timing: Bool = false, dsiPorts: Bool = false, repeated: Bool = false) throws {
         guard let device, device.compatible == "disp0,t8110",
               let window = device.windows.first(where: { $0.index == 4 }),
               window.base.isMultiple(of: 0x4000), window.size >= 0x78,
@@ -46,6 +47,7 @@ struct VPhoneDCPDisplayBank: Encodable {
         self.window = window
         self.timing = timing
         self.dsiPorts = dsiPorts
+        logLimit = repeated ? 128 : 64
     }
 
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
@@ -59,7 +61,7 @@ struct VPhoneDCPDisplayBank: Encodable {
         case 0x2C where dsiPorts && write == 0x1C8: 0x1C8
         default: nil
         }
-        guard log.count < 64, let write, let mask, write & ~mask == 0 else {
+        guard log.count < logLimit, let write, let mask, write & ~mask == 0 else {
             pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
             return nil
         }
@@ -297,8 +299,16 @@ struct VPhoneDCPPipe: Encodable {
     private(set) var displayIRQ: VPhoneDCPDisplayIRQ?
     private(set) var secondPlane: VPhoneDCPPlane?
     private(set) var secondTables: VPhoneDCPSwapTables?
+    struct Update: Encodable {
+        var irq: VPhoneDCPDisplayIRQ
+        var plane: VPhoneDCPPlane?
+        var tables: VPhoneDCPSwapTables?
+    }
+    private(set) var updates = [Update]()
+    var currentIRQ: VPhoneDCPDisplayIRQ? { updates.last?.irq ?? displayIRQ }
     var activeTablesComplete: Bool {
-        secondPlane == nil ? swapTables?.complete == true : secondTables?.complete == true
+        if let last = updates.last { return last.tables?.complete == true }
+        return secondPlane == nil ? swapTables?.complete == true : secondTables?.complete == true
     }
 
     mutating func beginDisplayIRQ(_ input: VPhoneDCPDisplayIRQ.Input, step: VPhoneDCPDisplayIRQ.Step? = nil) -> Bool {
@@ -308,11 +318,32 @@ struct VPhoneDCPPipe: Encodable {
     }
 
     mutating func claimDisplayIRQ(_ event: UInt32) -> Bool {
-        displayIRQ?.claim(event) == true
+        if let i = updates.indices.last { return updates[i].irq.claim(event) }
+        return displayIRQ?.claim(event) == true
+    }
+
+    // Each additional interrupt follows a complete plane and table
+    // sequence. Keep the first two submissions available independently.
+    mutating func beginRepeatIRQ(_ input: VPhoneDCPDisplayIRQ.Input, after count: Int) -> Bool {
+        guard count == updates.count + 2, count < VPhoneDCPAFK.swapLimit, input == .bit10 || input == .zero,
+              currentIRQ?.step == .reply, currentIRQ?.commandReady == true,
+              secondTables?.complete == true, activeTablesComplete,
+              let irq = VPhoneDCPDisplayIRQ(input, mask: program?.displayMask, step: input == .bit10 ? .reply : nil)
+        else { return false }
+        updates.append(.init(irq: irq))
+        return true
+    }
+
+    mutating func beginRepeatPlane(after count: Int) -> Bool {
+        guard let i = updates.indices.last, count == i + 2, updates[i].plane == nil,
+              updates[i].irq.commandReady else { return false }
+        updates[i].plane = VPhoneDCPPlane(second: true)
+        updates[i].tables = VPhoneDCPSwapTables(mode: .repeated)
+        return true
     }
 
     mutating func beginPlane(tables: VPhoneDCPSwapTables.Mode? = nil) -> Bool {
-        guard modeCommandEnabled, plane == nil, tables != .second, tables != .secondWrites else { return false }
+        guard modeCommandEnabled, plane == nil, tables != .second, tables != .secondWrites, tables != .repeated else { return false }
         plane = VPhoneDCPPlane()
         swapTables = tables.map { VPhoneDCPSwapTables(mode: $0) }
         return true
@@ -329,7 +360,10 @@ struct VPhoneDCPPipe: Encodable {
         let setup = log.count + (tunables?.reads ?? 0) + (tunables?.writes ?? 0)
         let swap = (swapTables?.writes ?? 0) + (swapTables?.zeroInputs ?? 0) + (displayIRQ?.log.count ?? 0)
         let second = (secondTables?.writes ?? 0) + (secondTables?.zeroInputs ?? 0)
-        return setup + (program?.writes ?? 0) + swap + second
+        let repeated = updates.reduce(0) { total, update in
+            total + update.irq.log.count + (update.tables?.writes ?? 0) + (update.tables?.zeroInputs ?? 0)
+        }
+        return setup + (program?.writes ?? 0) + swap + second + repeated
     }
     private(set) var log = [Access]()
     private(set) var pending: Pending?
@@ -410,6 +444,23 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= bank.base, ipa - bank.base <= bank.size - 4 else { return nil }
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
+        if let i = updates.indices.last {
+            guard !postIndex else { return nil }
+            if let value = updates[i].irq.access(bank.index, offset, write) {
+                pending = nil
+                return value
+            }
+            guard var plane = updates[i].plane else { return nil }
+            if plane.complete {
+                guard let value = updates[i].tables?.access(bank.index, offset, write) else { return nil }
+                pending = nil
+                return value
+            }
+            guard bank.index == 0, let write, plane.store(offset, value: write),
+                  let value = record(.init(window: 0, offset: offset, write: true, value: write)) else { return nil }
+            updates[i].plane = plane
+            return value
+        }
         let second = secondPlane != nil
         if (secondPlane ?? plane)?.complete == true {
             if !postIndex, let value = displayIRQ?.access(bank.index, offset, write) {
@@ -590,7 +641,7 @@ struct VPhoneDCPDisplayIO {
     }
 
     mutating func access(ipa: UInt64, write: UInt64?, tuning: VPhoneIcestormTuning? = nil) -> UInt64? {
-        guard log.count < 64 else { return nil }
+        guard log.count < (pipe?.updates.isEmpty == false ? 128 : 64) else { return nil }
         if emptySnapshot, write == nil, ipa >= window.base, Self.snapshotOffsets.contains(ipa - window.base) {
             log.append(.init(offset: ipa - window.base, write: false, value: 0))
             return 0

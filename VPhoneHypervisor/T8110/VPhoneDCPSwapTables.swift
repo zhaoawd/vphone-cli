@@ -21,7 +21,7 @@ struct VPhoneARM64PostIndex {
 /// Bounded observation of the D16AP programming sequence after the
 /// plane registers. No backing memory, display events or implicit reads.
 struct VPhoneDCPSwapTables: Encodable {
-    enum Mode: String, Encodable { case tables, ltm, firstZero, bothZero, secondWrites, second }
+    enum Mode: String, Encodable { case tables, ltm, firstZero, bothZero, secondWrites, second, repeated }
     enum Kind: String, Encodable { case write, postIndex, zero }
     struct Run: Encodable {
         let kind: Kind
@@ -85,20 +85,34 @@ struct VPhoneDCPSwapTables: Encodable {
 
     // The post-IRQ swap omits the two post-index LTM ranges. It has
     // new window 0 writes at +0x100004 and a single read at +0xc258.
-    private static let second = [
+    private static let planeControls = [
         Span(0, 0x50184), Span(0, 0x500E0, 0x500EC), Span(0, 0x50218, 0x5021C), Span(0, 0x50228),
         Span(0, 0x50004), Span(0, 0x51004), Span(0, 0x58004), Span(0, 0x59004), Span(0, 0x58218),
         Span(0, 0x60014, 0x60018), Span(0, 0x60004),
+    ]
+    private static let secondOnly = [
         Span(0, 0x100004), Span(0, 0x100808), Span(0, 0x100800),
         Span(0, 0x100008, 0x100018), Span(0, 0x100040, 0x100048), Span(0, 0x10001C, 0x10003C),
         Span(0, 0x100338, 0x100400), Span(0, 0x1002B4, 0x100334), Span(0, 0x1002B0),
+    ]
+    private static let update = [
         Span(0, 0x180050), Span(0, 0x180004), Span(0, 0x180048, 0x18004C), Span(0, 0x180000),
-        Span(0, 0x180044), Span(0, 0x184010),
+        Span(0, 0x180044),
+    ]
+    private static let finish = [
         Span(0, 0xC258, kind: .zero), Span(1, 0xC258), Span(1, 0x14798), Span(0, 0x4602C),
     ]
+    private static let second = planeControls + secondOnly + update + [Span(0, 0x184010)] + finish
+    private static let repeated = planeControls + update + finish
 
     let mode: Mode
-    private var spans: [Span] { mode == .secondWrites || mode == .second ? Self.second : Self.first }
+    private var spans: [Span] {
+        switch mode {
+        case .secondWrites, .second: Self.second
+        case .repeated: Self.repeated
+        default: Self.first
+        }
+    }
     private(set) var runs = [Run]()
     private(set) var writes = 0
     private(set) var postIndexed = 0
@@ -114,7 +128,8 @@ struct VPhoneDCPSwapTables: Encodable {
               offset == (extend ? runs[index].end + 4 : span.start) else { return nil }
         let value: UInt32
         if span.kind == .zero {
-            guard write == nil, mode == .bothZero || mode == .second || (mode == .firstZero && zeroInputs == 0) else { return nil }
+            guard write == nil, mode == .bothZero || mode == .second || mode == .repeated ||
+                    (mode == .firstZero && zeroInputs == 0) else { return nil }
             zeroInputs += 1
             value = 0
         } else {

@@ -1382,4 +1382,57 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         [[ $(dcp_observation afkProgress.rx.reader) == 1216 && $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
         print "$probe programmed both plane pairs at $first then $second with two successful SWAP_END replies"
     done
+
+    for probe count programmed in dcp-display-third 3 2 dcp-display-third-zero 3 2 \
+            dcp-display-third-irq 3 3 dcp-display-cycle 8 8; do
+        result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation stop) == wait && $(dcp_observation syndrome) == 0x7e00000 ]]
+        [[ $(dcp_observation wait.irqMasked) == true && $(dcp_observation wait.fiqMasked) == true ]]
+        [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
+        [[ $(dcp_observation afk.phase) == endReply && $(dcp_observation afk.endResult) == 0 ]]
+        [[ $(dcp_observation afk.layerResult) == 0 && $(dcp_observation afk.endFields.word36) == 0 ]]
+        [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
+        (( $(dcp_observation afk.swapID) == count && $(dcp_observation afk.sequence) == 5 + 3 * count ))
+        (( $(dcp_observation afk.previousSwap.id) == count - 1 && $(dcp_observation afk.earlierSwaps) == count - 2 ))
+        for cursor in reader writer; do
+            (( $(dcp_observation afkProgress.tx.$cursor) == 1792 + 576 * (count - 2) ))
+            (( $(dcp_observation afkProgress.rx.$cursor) == 1216 + 256 * (count - 2) ))
+        done
+        first=$(dcp_observation afk.earlierSwaps.0.layer.surface.address)
+        second=$(( first + $(dcp_observation afk.earlierSwaps.0.layer.mappedBytes) ))
+        (( $(dcp_observation pipe.plane.firstAddress) == first && $(dcp_observation pipe.plane.secondAddress) == first ))
+        (( $(dcp_observation pipe.secondPlane.firstAddress) == second && $(dcp_observation pipe.secondPlane.secondAddress) == second ))
+        (( $(dcp_observation afk.layer.surface.address) == (count % 2 ? first : second) ))
+        [[ $(dcp_observation pipe.swapTables.writes) == 46037 && $(dcp_observation pipe.secondTables.writes) == 131 ]]
+        [[ $(dcp_observation dsi.panel.swapCommand) == sent && $(dcp_observation dsi.full) == false ]]
+        [[ $(dcp_observation performance.selection) == 1 ]]
+        (( $(dcp_observation performance.earlier) == programmed - 2 ))
+        if (( programmed == 2 )); then
+            [[ $(dcp_observation afk.beginWord4) == 0 && $(dcp_observation afk.layerWord4) == 0 ]]
+            [[ $(dcp_observation afk.endFields.word4) == 1 && $(dcp_observation pipe.log) == 281 ]]
+            if [[ $probe == dcp-display-third-zero ]]; then
+                [[ $(dcp_observation pipe.updates) == 1 && $(dcp_observation pipe.updates.0.irq.log) == 5 ]]
+                [[ $(dcp_observation pipe.updates.0.irq.input) == zero ]]
+                if dcp_observation pipe.updates.0.plane >/dev/null 2>&1; then exit 1; fi
+            else
+                [[ $(dcp_observation pipe.updates) == 0 ]]
+            fi
+        else
+            (( $(dcp_observation pipe.updates) == count - 2 && $(dcp_observation pipe.log) == 281 + 34 * (count - 2) ))
+            [[ $(dcp_observation afk.beginWord4) == 256 && $(dcp_observation afk.layerWord4) == 256 ]]
+            [[ $(dcp_observation afk.endFields.word4) == 256 ]]
+            for ((i = 0; i < count - 2; i++)); do
+                entry=pipe.updates.$i
+                (( $(dcp_observation afk.earlierSwaps.$i.id) == i + 1 ))
+                address=$(( i % 2 ? second : first ))
+                (( $(dcp_observation afk.earlierSwaps.$i.layer.surface.address) == address ))
+                [[ $(dcp_observation $entry.irq.input) == bit10 && $(dcp_observation $entry.irq.log) == 8 ]]
+                [[ $(dcp_observation $entry.irq.pending) == false && $(dcp_observation $entry.plane.writes) == 34 ]]
+                (( $(dcp_observation $entry.plane.firstAddress) == address && $(dcp_observation $entry.plane.secondAddress) == address ))
+                [[ $(dcp_observation $entry.tables.writes) == 25 && $(dcp_observation $entry.tables.runs) == 20 ]]
+                [[ $(dcp_observation $entry.tables.zeroInputs) == 1 && $(dcp_observation $entry.tables.postIndexed) == 0 ]]
+            done
+        fi
+        print "$probe completed $count boot swaps with $programmed plane programming sequences"
+    done
 fi

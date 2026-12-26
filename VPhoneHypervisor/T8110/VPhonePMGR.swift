@@ -192,6 +192,8 @@ struct VPhoneDCPPerformance: Encodable {
         let swapNotification, returnNotification: UInt64
     }
     private(set) var previous: Completed?
+    private(set) var earlier = [Completed]()
+    var priorCount: Int { earlier.count + (previous == nil ? 0 : 1) }
     let control, port: UInt64
     let notify: Bool
     private(set) var log = [VPhoneASCIOP.Access]()
@@ -233,9 +235,15 @@ struct VPhoneDCPPerformance: Encodable {
     }
 
     mutating func beginSecondSwap() -> Bool {
-        guard previous == nil, swap == .notify, returnStep == .notify, selection == 1,
+        beginFollowingSwap(after: 1)
+    }
+
+    mutating func beginFollowingSwap(after count: Int) -> Bool {
+        guard count == priorCount + 1, count < VPhoneDCPAFK.swapLimit,
+              swap == .notify, returnStep == .notify, selection == 1,
               let requested = swapNotification, let returned = returnNotification,
               requested == (1 << 61 | 2), returned == 1 << 61 else { return false }
+        if let previous { earlier.append(previous) }
         previous = Completed(swapNotification: requested, returnNotification: returned)
         swapNotification = nil
         returnStep = nil
@@ -260,7 +268,7 @@ struct VPhoneDCPPerformance: Encodable {
             pending = nil
             return write
         }
-        guard width == 4, log.count < 32 else { return nil }
+        guard width == 4, log.count < (earlier.isEmpty ? 32 : 80) else { return nil }
         if let write {
             guard ipa == control else { return nil }
             if returnStep != nil {

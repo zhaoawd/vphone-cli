@@ -56,6 +56,8 @@ enum VPhoneASCEntry {
         case displayDSI = "display-dsi", displayRequest = "display-request"
         case displayPlane = "display-plane", displayTables = "display-tables", displayReturned = "display-returned"
         case displayNew = "display-new", displaySame = "display-same"
+        case displayThird = "display-third", displayThirdZero = "display-third-zero"
+        case displayThirdIRQ = "display-third-irq", displayCycle = "display-cycle"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested]
@@ -83,7 +85,8 @@ enum VPhoneASCEntry {
                                   .swapStatus, .swapCrop, .secondBegin, .secondLayer, .secondSame, .secondNew, .secondTimer,
                                   .displayIRQ, .displayZero, .displayBit3, .displayBit10, .displayBit11, .displayBit20,
                                   .displayBit30, .displayBit31, .displayDSI, .displayRequest, .displayPlane, .displayTables,
-                                  .displayReturned, .displayNew, .displaySame]
+                                  .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
+                                  .displayThirdIRQ, .displayCycle]
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -123,7 +126,7 @@ enum VPhoneASCEntry {
             case .displayPlane: .plane
             case .displayTables: .tables
             case .displayReturned: .returned
-            case .displaySame, .displayNew: .reply
+            case .displaySame, .displayNew, .displayThird, .displayThirdZero, .displayThirdIRQ, .displayCycle: .reply
             default: nil
             }
         }
@@ -143,6 +146,20 @@ enum VPhoneASCEntry {
         var secondSwap: Bool {
             self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew ||
                 self == .secondTimer || displayInput != nil
+        }
+        var swapCount: Int {
+            switch self {
+            case .displayCycle: VPhoneDCPAFK.swapLimit
+            case .displayThird, .displayThirdZero, .displayThirdIRQ: 3
+            default: secondSwap ? 2 : 1
+            }
+        }
+        var repeatInput: VPhoneDCPDisplayIRQ.Input? {
+            switch self {
+            case .displayThirdZero: .zero
+            case .displayThirdIRQ, .displayCycle: .bit10
+            default: nil
+            }
         }
         var matchesLayer: Bool { self == .swapStatus || self == .swapCrop || secondSwap }
         var returnStep: VPhoneDCPPerformance.Swap? {
@@ -305,6 +322,14 @@ enum VPhoneASCEntry {
         var postsLayer: Bool { self == .swapLayer || self == .swapEnd || swapPerformance != nil }
         func afkCommand(_ sequence: UInt16) -> VPhoneDCPAFK.Operation? {
             if sequence == 0 { return afkOperation }
+            if sequence >= 11 {
+                guard Int(sequence) < 5 + swapCount * 3 else { return nil }
+                switch (sequence - 11) % 3 {
+                case 0: return .swapBegin
+                case 1: return .swapLayer
+                default: return .swapEnd
+                }
+            }
             if secondSwap, sequence >= 8 {
                 switch sequence {
                 case 8: return .swapBegin
@@ -384,14 +409,15 @@ enum VPhoneASCEntry {
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
             (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
-        let capacity: VPhoneASCIOP.LogCapacity = mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard
+        let capacity: VPhoneASCIOP.LogCapacity = mode.swapCount > 2 ? .displaySequence :
+            (mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard)
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile, capacity: capacity) : nil
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         if mode.displayBank {
             display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"], timing: mode.timing != nil,
-                                                     dsiPorts: mode.dsi == .ports)
+                                                     dsiPorts: mode.dsi == .ports, repeated: mode.swapCount > 2)
         }
         if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board, avSlot: mode.avSlot) }
         if let revision = mode.pipeRevision {
@@ -512,6 +538,16 @@ enum VPhoneASCEntry {
                 }
                 supplied += 1
                 return layer
+            }
+            if afk.priorCount >= 2 {
+                let index = afk.priorCount % 2
+                guard afk.priorCount < mode.swapCount, framebuffers.count == 2,
+                      afk.previousSwap?.layer.surface.address == framebuffers[1 - index].base,
+                      let prior = afk.earlierSwaps.last?.layer,
+                      prior.surface.address == framebuffers[index].base, prior.mappedBytes == framebuffers[index].size else {
+                    throw VPhoneT8110Error("Missing alternating DCP boot layer mapping")
+                }
+                return prior
             }
             var address = base + UInt64(size)
             if let previous = afk.previousSwap {

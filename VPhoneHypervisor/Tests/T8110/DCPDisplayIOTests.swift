@@ -459,6 +459,22 @@ private func testDCPSwapTables() throws {
     try check(second.access(0, 0x50184, 16) == 16 && second.access(0, 0x50200, 0) == nil)
     try check(second.access(0, 0x500E4, 0) == nil && second.access(0, 0x500E0, 0) == 0)
     try check(second.runs.count == 2 && second.writes == 2 && !second.complete)
+    var update = VPhoneDCPSwapTables(mode: .repeated)
+    let prefix: [UInt64] = [0x50184, 0x500E0, 0x500E4, 0x500E8, 0x500EC, 0x50218, 0x5021C, 0x50228,
+                            0x50004, 0x51004, 0x58004, 0x59004, 0x58218, 0x60014, 0x60018, 0x60004]
+    for offset in prefix {
+        try check(update.access(1, offset, 0) == nil && update.access(0, offset, nil) == nil)
+        try check(update.access(0, offset, 0, postIndex: true) == nil && update.access(0, offset, 0) == 0)
+    }
+    try check(update.access(0, 0x100004, 0) == nil && update.writes == 16)
+    for offset: UInt64 in [0x180050, 0x180004, 0x180048, 0x18004C, 0x180000, 0x180044] {
+        try check(update.access(0, offset, 1) == 1)
+    }
+    try check(update.access(0, 0x184010, 0) == nil && update.access(0, 0xC258, 0) == nil)
+    try check(update.access(1, 0xC258, nil) == nil && update.access(0, 0xC258, nil) == 0)
+    try check(update.access(1, 0xC258, 0) == 0 && update.access(1, 0x14798, 0) == 0 && !update.complete)
+    try check(update.access(0, 0x4602C, 0) == 0 && update.complete && update.access(0, 0x4602C, 0) == nil)
+    try check(update.runs.count == 20 && update.writes == 25 && update.zeroInputs == 1 && update.postIndexed == 0)
 }
 
 private func testDCPPlane(_ initial: VPhoneDCPPipe, _ base: UInt64, _ other: UInt64) throws {
