@@ -88,9 +88,7 @@ struct T8110Lab {
             let counts = ["inspect": 3, "verify": 3, "smoke": 3, "rtkit": 3, "sample": 4, "shader-sample": 5,
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
-                          "graphics-sample": 5, "graphics": 4, "storage": 3, "storage-queues": 3, "smp": 3,
-                          "storage-stage": 3, "storage-stage-padding": 3, "storage-smp": 3, "storage-smp-reopen": 3,
-                          "storage-handoff": 3, "storage-handoff-range": 3,
+                          "graphics-sample": 5, "graphics": 4, "smp": 3,
                           "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6, "dcp-frame": 5, "dcp-frame-reference": 5,
                           "dcp-frames": 6, "dcp-frames-metal": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
@@ -109,11 +107,15 @@ struct T8110Lab {
             let asc = arguments.count == 3 && (gfx.contains(arguments[1]) || dcp.contains(arguments[1]))
             let geometryOptions = (7 ... 8).contains(arguments.count) && arguments[1] == "geometry-sample"
             let twoPrograms = arguments.count == 7 && (arguments[1] == "dcp-frame-sample" || sequences.contains(arguments[1]))
-            guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || twoPrograms || asc else {
+            let storageCommand = arguments.count == 3 ? VPhoneANSGuest.Mode(rawValue: arguments[1]) : nil
+            guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions ||
+                twoPrograms || asc || storageCommand != nil else {
                 let fixed = VPhoneASCEntry.Mode.dcp.filter { !$0.isStream }.map { "dcp-" + $0.rawValue }
                 let streams = VPhoneASCEntry.Mode.dcp.filter(\.isStream).map { "dcp-" + $0.rawValue }
+                let standalone = VPhoneANSGuest.Mode.allCases.map(\.rawValue)
+                let storageFlags = VPhoneANSGuest.Mode.allCases.filter(\.supportsFrames).map { "--" + $0.rawValue }
                 throw VPhoneT8110Error("""
-                Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|storage-queues|storage-stage|storage-stage-padding|storage-smp|storage-smp-reopen|storage-handoff|storage-handoff-range|smoke|rtkit|smp <firmware directory>
+                Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab gfx-isolation
                        vphone-t8110-lab dcp-image|dcp-callers|\(fixed.joined(separator: "|")) <firmware directory>
@@ -131,12 +133,17 @@ struct T8110Lab {
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--inset-viewport] [--computed-vertices] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume) [--storage-queues | --storage-stage | --storage-smp | --storage-smp-reopen | --storage-handoff]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume) [\(storageFlags.joined(separator: " | "))]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
             let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
             let board = try VPhoneD16Board(directory: directory)
+            if let storageCommand {
+                let storage = try VPhoneANSGuest(directory: directory, board: board, mode: storageCommand)
+                try report(VPhoneD16Diagnostic.run(board, storage: storage))
+                return
+            }
             if asc, let mode = VPhoneASCEntry.Mode(rawValue: String(arguments[1].dropFirst(4))) {
                 if gfx.contains(arguments[1]) {
                     try report(VPhoneASCPreload.loadGFX(directory).map { try VPhoneASCEntry.run($0, mode: mode) })
@@ -266,11 +273,6 @@ struct T8110Lab {
             case "stage":
                 let staging = try VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory))
                 try report(VPhoneD16Diagnostic.run(board, staging: staging))
-            case "storage", "storage-queues", "storage-stage", "storage-stage-padding", "storage-smp", "storage-smp-reopen",
-                 "storage-handoff", "storage-handoff-range":
-                guard let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]) else { throw VPhoneT8110Error("Invalid ANS mode") }
-                let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode)
-                try report(VPhoneD16Diagnostic.run(board, storage: storage))
             case "rtkit":
                 let bus = try VPhoneD16Bus(board: board)
                 try report(VPhoneRTKit.Role.allCases.map { try VPhoneRTKitDiagnostic(bus, $0).start() })

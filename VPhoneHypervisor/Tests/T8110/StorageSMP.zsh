@@ -6,7 +6,7 @@ inputs=${2:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-storage-smp.XXXXXXXX")
 function cleanup_storage_smp() {
-    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,storage-handoff,range}.json "$out/range.err"
+    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,storage-handoff,storage-batch,range}.json "$out/range.err"
     rmdir "$out"
 }
 trap cleanup_storage_smp EXIT
@@ -93,3 +93,28 @@ grep -qEx 'vphone-t8110-lab: ANS DeviceTree mismatch in word at byte [0-9]+' "$o
 offset=$(awk '{print $NF}' "$out/range.err")
 (( offset > 0 && offset < bytes && offset % 8 == 0 ))
 print "Verified AP handoff and six-core ANS2 readback, different memory range rejected at word offset $offset"
+
+"$lab" storage-batch "$inputs" > "$out/storage-batch.json"
+for field in console event irqCount timerCount checkedRegions checkedBytes comparedTreeBytes handoff \
+             storage.crc32 storage.payloadBytes storage.blocks storage.queues storage.reopen cluster.acknowledged; do
+    compare_handoff "$field" storage-batch
+done
+for ((i=0;i<6;i++)); do
+    for key in id mpidr received value storageBlocks; do compare_handoff "cluster.cores.$i.$key" storage-batch; done
+done
+if plutil -extract storage.batch xml1 -o - "$out/storage-handoff.json" >/dev/null 2>&1; then
+    print -u2 "Unexpected batch in control"
+    exit 1
+fi
+(( $(smp_field storage-batch mmio) == $(smp_field storage-handoff mmio) + 9 ))
+(( $(smp_field storage-batch storage.batch.tags) == 3 && $(smp_field storage-batch storage.batch.invalidations) == 3 ))
+[[ $(smp_field storage-batch storage.batch.unmasked) == true ]]
+(( $(smp_field storage-batch storage.batch.head) == 3 ))
+(( $(smp_field storage-batch storage.batch.before) == 12 && $(smp_field storage-batch storage.batch.after) == 13 ))
+for i tag start length in 0 2 32 "$((blocks - 36))" 1 0 "$((blocks - 4))" 2 2 1 "$((blocks - 2))" 2; do
+    (( $(smp_field storage-batch storage.batch.tags.$i) == tag ))
+    (( $(smp_field storage-batch storage.batch.invalidations.$i) == tag ))
+    (( $(smp_field storage-batch storage.batch.firstLBA.$i) == start ))
+    (( $(smp_field storage-batch storage.batch.blocks.$i) == length ))
+done
+print "Verified three masked ANS2 reads on the new queue, one completion IRQ and ordered invalidations"

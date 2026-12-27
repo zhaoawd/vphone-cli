@@ -153,6 +153,8 @@ LansRead:
     cbz x27, LansList
     ldr x18, [x12, #72]
     sub x18, x18, #33
+    ldr x8, [x12, #128]         // Reserve the last four blocks for direct PRPs
+    sub x18, x18, x8
 LansList:
     mov x8, #0
 LansPage:
@@ -166,6 +168,10 @@ LansPage:
     b.lo LansPage
     mov w8, #2
     mov w9, #1
+    cbz x27, LansSingle
+    ldr x13, [x12, #128]
+    cbnz x13, LansBatch
+LansSingle:
     bl LansSubmit
     cbnz x27, LansCompare
     ldr x8, [x12, #120]
@@ -199,6 +205,37 @@ LansClearIdentify:
     cmp x8, x9
     b.lo LansClearIdentify
     b LansCreate
+
+    // Fill three of four entries before allowing one IRQ. SQ slots
+    // are tag-indexed. CQ slots follow posting order, independent of CID.
+LansBatch:
+    mov w13, #1
+    str w13, [x14, #0xC]
+    ldr w13, [x14, #0xC]
+    cmp w13, #1
+    b.ne Lfailed
+    mov x13, #2
+    bl LansDeferred
+    ldr x27, [x12, #72]
+    sub x27, x27, #4
+    mov x13, #0
+LansDirect:
+    add x25, x29, x27, lsl #12
+    add x24, x25, #1, lsl #12
+    mov w18, #1
+    mov w8, #2
+    mov w9, #1
+    bl LansDeferred
+    add x27, x27, #2
+    add x13, x13, #1
+    cmp x13, #2
+    b.lo LansDirect
+    add w28, w6, #1
+    mov w8, #1
+    str w8, [x14, #0x10]
+    isb
+    cmp w6, w28
+    b.ne Lfailed
 
 LansCompare:
     // Compare the staged DeviceTree and its zero padding in logical
@@ -262,6 +299,11 @@ LansChecksum:
 // x24/x25 PRPs and x27 command dwords 10 and 11.
 LansSubmit:
     and x13, x16, #3
+    add w28, w6, #1
+    b LansPost
+LansDeferred:
+    mov w28, w6
+LansPost:
     add x19, x1, x13, lsl #6
     add x20, x3, x13, lsl #7
     strb w8, [x19]
@@ -278,7 +320,6 @@ LansSubmit:
     strh w13, [x20, #2]
     str w18, [x20, #4]
     stp x24, x25, [x20, #24]
-    add w28, w6, #1
     dmb sy
     str w13, [x17]
     isb
@@ -289,7 +330,14 @@ LansSubmit:
 
 LansIRQ:
     dmb sy
-    add x8, x2, x13, lsl #4
+    mov x19, x13
+    cbz w11, LansCQ
+    cmp x16, #3                 // Three masked I/O posts on the new pair
+    b.ne LansCQ
+    mov x19, #0
+    mov x13, #2
+LansCQ:
+    add x8, x2, x19, lsl #4
     ldr w9, [x8]
     cbnz w9, Lfailed
     ldrh w9, [x8, #10]
@@ -305,7 +353,15 @@ LansIRQ:
     str w13, [x15, #0x118]
     ldr w8, [x15, #0x120]
     cbnz w8, Lfailed
-    add w8, w13, #1
+    add w8, w19, #1
+    cbz w11, LansHead
+    cmp x16, #3
+    b.ne LansHead
+    mov x13, x19
+    mov x19, x8
+    cmp x19, #3
+    b.lo LansCQ
+LansHead:
     and w8, w8, #3
     str w8, [x26]
     str w22, [x21]

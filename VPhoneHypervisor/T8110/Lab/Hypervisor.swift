@@ -60,6 +60,7 @@ struct VPhoneD16Diagnostic {
     private let bus: VPhoneD16Bus
     private let staging: VPhoneD16BootStaging?
     private var result = Result()
+    private var batch: VPhoneANSGuest.Batch?
 
     static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil, staging standalone: VPhoneD16BootStaging? = nil,
                     storage: VPhoneANSGuest? = nil, display: VPhoneDCPGuest? = nil, render: (() throws -> Void)? = nil,
@@ -105,6 +106,7 @@ struct VPhoneD16Diagnostic {
         try diagnostic.set(HV_REG_X14, 0)
         if let storage {
             let parameters = storage.memory.parameters
+            if storage.mode == .batch { diagnostic.batch = .init() }
             if let frame {
                 guard frame.trace.origin == .synthetic, display?.loop != nil, storage.mode.supportsFrames,
                       frame.ram.base + UInt64(frame.ram.size) == parameters.base else {
@@ -286,13 +288,20 @@ struct VPhoneD16Diagnostic {
         result.handoff = read
     }
 
-    private mutating func access(_ syndrome: UInt64, ipa: UInt64) throws {
+    private mutating func access(_ syndrome: UInt64, ipa: UInt64, storage: VPhoneANSGuest?) throws {
         let access = vphone_mmio_access(syndrome)
         guard access.valid else { throw VPhoneT8110Error("Missing MMIO syndrome") }
         let register = hv_reg_t(rawValue: HV_REG_X0.rawValue + access.reg)
         if access.store {
             let value = try access.reg == 31 ? 0 : get(register)
             try bus.write(ipa, size: access.width, value: value)
+            if let storage, var sample = batch {
+                let nvme = bus.board.storage.nvme
+                if ipa >= nvme.base, ipa - nvme.base < nvme.size {
+                    try storage.observeBatch(offset: ipa - nvme.base, value: value, bus: bus, log: &sample)
+                    batch = sample
+                }
+            }
             if let staging, staging.handoff != nil, ipa == bus.board.uart.base + 0x20,
                access.width == 1, value == 0x4D {
                 try captureHandoff(staging)
@@ -378,7 +387,7 @@ struct VPhoneD16Diagnostic {
                     let ram = storage.memory.dma
                     try ram.guestWrite(at: ram.base, count: VPhoneANSMemory.queueBytes)
                 }
-                try access(syndrome, ipa: fault.physical_address)
+                try access(syndrome, ipa: fault.physical_address, storage: storage)
                 if let storage, storage.mode.reopens, initialQueues == nil,
                    fault.physical_address == bus.board.storage.nvme.base + 0x24910 {
                     initialQueues = try storage.firstRead()
@@ -431,7 +440,7 @@ struct VPhoneD16Diagnostic {
                 result.timerCount = try Int(truncatingIfNeeded: get(HV_REG_X7))
                 var expected = staging == nil ? "DITT" : "DITTM"
                 var irqs = 1
-                if let storage { expected += "N"; irqs += storage.commandCount }
+                if let storage { expected += "N"; irqs += storage.completionIRQs }
                 if submits { expected += "G"; irqs += 1 }
                 for index in 0 ..< frames {
                     if frameCompute && index > 0 { expected += "G"; irqs += 1 }
@@ -468,7 +477,7 @@ struct VPhoneD16Diagnostic {
                 }
                 if let storage {
                     let checksum = try get(frame == nil ? HV_REG_X13 : HV_REG_X2)
-                    result.storage = try storage.verify(checksum, initial: initialQueues)
+                    result.storage = try storage.verify(checksum, initial: initialQueues, batch: batch)
                 }
                 return result
             default:

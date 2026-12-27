@@ -4,6 +4,7 @@ func testANS2(_ board: VPhoneD16Board) throws {
     let control = try VPhoneDeviceRAM(base: 0x8_0000_0000, size: 0x50000)
     try exerciseANS2(board, ram: control)
     print("Verified ANS2 linear queues, NVMMU, Identify, Read, completion wrap and IRQ masking")
+    print("Verified masked ANS2 CQ order across phase wrap and unchanged DMA on a fourth doorbell")
     print("Verified ANS2 queue counts, completion SQID and ordering across creation, deletion and reset")
     print("Verified ANS2 busy deletion, retired queue isolation and phase restart on new pages")
     let standalone = try VPhoneANSMemory()
@@ -102,13 +103,16 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
         try ram.store(tcb, at: control)
         try set(data ? 0x24910 : 0x2490C, UInt64(tag))
     }
-    func complete(_ index: UInt64, _ tag: UInt16, data: Bool = false, status: UInt16 = 0) throws {
+    func checkEntry(_ index: UInt64, _ tag: UInt16, data: Bool, status: UInt16 = 0) throws {
         let entry = try ram.copy(at: (data ? ioCQ : adminCQ) + index % 4 * 16, count: 16)
         try check(entry.u32(0) == 0 && entry.u16(10) == (data ? 1 : 0),
                   "Unexpected result or SQID at completion \(index) for tag \(tag)")
         try check(entry.u16(12) == tag && entry.u16(14) >> 1 == status,
                   "Expected tag \(tag) status \(status) at completion \(index), got \(entry.u16(12)) and \(entry.u16(14) >> 1)")
         try check(entry.u16(14) & 1 == 1 - ((index / 4) & 1))
+    }
+    func complete(_ index: UInt64, _ tag: UInt16, data: Bool = false, status: UInt16 = 0) throws {
+        try checkEntry(index, tag, data: data, status: status)
         try bus.write(mask, size: 4, value: 1 << (irq % 32))
         try check(try bus.irq && bus.read(aic + VPhoneAIC2.event, size: 4) == 0x10000 | UInt64(irq))
         try set(0x28118, UInt64(tag))
@@ -167,13 +171,21 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
         try check(try ram.copy(at: output, count: 4096) == saved)
     }
     try set(0x0C, 1)
-    try post(2, 2, output, 0, 0, ns: 1, data: true)
-    try check(try !bus.irq)
-    try post(0, 2, output, 1, 0, ns: 1, data: true)
-    try post(1, 2, output, 2, 0, ns: 1, data: true)
+    let before = bus.events
+    try check(try read(0x0C) == 1 && read(0x10) == 1)
+    for (slot, tag) in [UInt16(2), 0, 1].enumerated() {
+        try post(tag, 2, output, UInt32(slot), 0, ns: 1, data: true)
+        try checkEntry(12 + UInt64(slot), tag, data: true)
+        try check(try ram.copy(at: output, count: 4096) == image[(slot * 4096) ..< ((slot + 1) * 4096)])
+        try check(try !bus.irq && bus.events == before)
+    }
+    let full = try ram.copy(at: ioCQ, count: 64)
+    let lastBlock = try ram.copy(at: output, count: 4096)
     try rejects { try post(3, 2, output, 3, 0, ns: 1, data: true) }
+    try check(try ram.copy(at: ioCQ, count: 64) == full && ram.copy(at: output, count: 4096) == lastBlock)
+    try check(try !bus.irq && bus.events == before)
     try set(0x10, 1)
-    try check(try bus.irq)
+    try check(try read(0x0C) == 0 && read(0x10) == 0 && bus.irq && bus.events == before)
     try set(0x28118, 0)
     try rejects { try set(0x24910, 0) } // Unacknowledged completion still holds the tag.
     try set(0x100C, 2)
