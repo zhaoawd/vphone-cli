@@ -1012,7 +1012,9 @@ private func testAFKWakeHPD(_ waiting: VPhoneASCFIFOTrace, _ initial: Data, _ no
         (0, 0x2050_4F49), (4, 64), (8, 19), (16, 0x2102),
         (32, 24), (36, 0x00C0_2004), (48, 1), (60, 3), (64, 20),
     ] { bytes.putLE(value, at: entry + index) }
-    for (connected, timings, colors): (UInt32, UInt32, UInt32) in [(0, 0, 0), (1, 2, 1), (1, 1, 2), (1, 1, 1)] {
+    for (connected, timings, colors): (UInt32, UInt32, UInt32) in [
+        (0, 0, 0), (0, 1, 1), (1, .max, 1), (1, 2, 1), (1, 1, 2), (1, 1, 1),
+    ] {
         bytes.putLE(connected, at: entry + 68)
         bytes.putLE(timings, at: entry + 72)
         bytes.putLE(colors, at: entry + 76)
@@ -1025,6 +1027,8 @@ private func testAFKWakeHPD(_ waiting: VPhoneASCFIFOTrace, _ initial: Data, _ no
         try check(reply.hpd == before.hpd && reply.finalHPD == before.finalHPD && reply.finalHPDFields == before.finalHPDFields)
         try check(reply.offHPDWord52 == before.offHPDWord52 && reply.wakeResult == 0 && reply.wakeFields == before.wakeFields)
         try check(!reply.canPost(.panelOn) && !reply.canPost(.hpd) && !reply.canPost(.swapBegin))
+        try check(reply.canPost(.timing) == (connected == 1 && timings == 1 && colors == 1))
+        try check(!reply.canPost(.color) && reply.wakeTiming == nil && reply.wakeColor == nil)
     }
     // The second observed format has both a high byte and an all-ones
     // word at +4. Do not accept either change alone.
@@ -1045,12 +1049,72 @@ private func testAFKWakeHPD(_ waiting: VPhoneASCFIFOTrace, _ initial: Data, _ no
                                  extraFields: [18, 19, 20, 21, 22, 23, 53, 54, 55, 56, 60, 64, 68, 69])
     try check(reply.wakeHPDHeader == 0x4100_2102 && reply.wakeHPDFields == .init(word4: .max, word36: 0))
     try check(reply.wakeHPD == before.hpd && reply.finalHPD == before.finalHPD)
+    try testAFKWakeModes(peer, bytes, doorbell, high: 0)
+    try testAFKWakeModes(peer, alternate, doorbell, high: 0x4100_0000)
     var extra = peer
     bytes.putLE(UInt32(3200), at: rx + 128)
     let saved = bytes
     try check(extra.transfer(.init(offset: 0x4820, first: doorbell, second: 35)) != nil)
     try bytes.withUnsafeMutableBytes { try extra.receiveAFK($0) }
     try check(try extra.pendingMessages().count == 1 && bytes == saved && extra.afk?.wakeHPD == nil)
+}
+
+private func testAFKWakeModes(_ sent: VPhoneASCFIFOTrace, _ initial: Data, _ notification: UInt64, high: UInt32) throws {
+    let rx = 16384
+    var peer = sent, bytes = initial
+    try check(peer.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
+    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+    guard let before = peer.afk else { throw TestFailure("Missing wake HPD") }
+    for op in [VPhoneDCPAFK.Operation.timing, .color] {
+        let timing = op == .timing
+        let cursor = timing ? 3136 : 3264, next = cursor + 128, entry = rx + 192 + cursor
+        let doorbell = UInt64(0x85) << 48 | UInt64(cursor) << 32 | UInt64(next) << 16 | UInt64(cursor)
+        let echo: UInt32 = timing ? 0x2202 : 0x2302
+        try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(op, in: $0)) }
+        let queued = peer
+        try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+        bytes.putLE(UInt32(timing ? 5888 : 6016), at: 64)
+        bytes.putLE(UInt32(next), at: rx + 128)
+        // Different trailing words, frame rate and bpp make an accidental
+        // copy of the pre-shutdown modes visible.
+        for (index, value): (Int, UInt32) in [
+            (0, 0x2050_4F49), (4, 80), (8, 19), (16, high | echo), (20, high == 0 ? 0 : .max),
+            (32, 40), (36, 0x00C0_2004), (48, 1), (60, op.opcode), (64, 36), (68, 1),
+            (72, 1), (76, timing ? 1080 : 1), (80, timing ? 2340 : 1), (84, timing ? 30 << 16 : 2),
+            (88, timing ? 9 : 24), (92, timing ? 10 : 11),
+        ] { bytes.putLE(value, at: entry + index) }
+        let reply = try testAFKReply(queued, peer, bytes, doorbell, next: next,
+                                     extraFields: [18, 19, 20, 21, 22, 23, 53, 54, 55, 56, 60, 64, 68])
+        try check(reply.timing == before.timing && reply.color == before.color && reply.finalTiming == nil && reply.finalColor == nil)
+        try check(reply.wakeHPD == before.wakeHPD && reply.wakeHPDHeader == before.wakeHPDHeader)
+        try check(reply.finalHPD == before.finalHPD && reply.wakeFields == before.wakeFields && reply.wakeResult == 0)
+        try check(reply.wakeTiming == .init(valid: 1, width: 1080, height: 2340, fpsRaw: 30 << 16, word4: 9, word5: 10))
+        try check(reply.canPost(.color) == timing && !reply.canPost(.timing) && !reply.canPost(.setMode) && !reply.canPost(.swapBegin))
+        if !timing { try check(reply.wakeColor == .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 24, word5: 11)) }
+        for trailing in [false, true] {
+            var bad = peer, data = bytes
+            if trailing {
+                data.putLE(UInt32(next + 64), at: rx + 128)
+            } else {
+                data.putLE((high ^ 0x4100_0000) | echo, at: entry + 16)
+                data.putLE(high == 0 ? UInt32.max : 0, at: entry + 20)
+            }
+            let saved = data
+            try check(bad.transfer(.init(offset: 0x4820, first: doorbell, second: 35)) != nil)
+            try data.withUnsafeMutableBytes { try bad.receiveAFK($0) }
+            try check(try bad.pendingMessages().count == 1 && data == saved && bad.afk?.readCursor == cursor)
+            try check(bad.afk?.wakeTiming == peer.afk?.wakeTiming && bad.afk?.wakeColor == nil)
+        }
+        if timing {
+            var invalid = peer, data = bytes
+            data.putLE(UInt32(0), at: entry + 72)
+            try check(invalid.transfer(.init(offset: 0x4820, first: doorbell, second: 35)) != nil)
+            try data.withUnsafeMutableBytes { try invalid.receiveAFK($0) }
+            try check(invalid.afk?.wakeTiming?.valid == 0 && invalid.afk?.canPost(.color) == false)
+        }
+        try check(peer.transfer(.init(offset: 0x4820, first: doorbell, second: 35)) != nil)
+        try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+    }
 }
 
 private func testAFKFinalHPD(_ complete: VPhoneASCFIFOTrace, _ initial: Data) throws {
@@ -1171,6 +1235,7 @@ private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTra
         try check(peer.afk?.wakeResult == sent.afk?.wakeResult && peer.afk?.wakeFields == sent.afk?.wakeFields)
         try check(peer.afk?.wakeHPD == sent.afk?.wakeHPD && peer.afk?.wakeHPDFields == sent.afk?.wakeHPDFields)
         try check(peer.afk?.wakeHPDHeader == sent.afk?.wakeHPDHeader)
+        try check(peer.afk?.wakeTiming == sent.afk?.wakeTiming && peer.afk?.wakeColor == sent.afk?.wakeColor)
         try check(peer.afk?.query == sent.afk?.query && peer.afk?.timing == sent.afk?.timing && peer.afk?.color == sent.afk?.color)
         try check(peer.afk?.modeResult == sent.afk?.modeResult && peer.afk?.swapID == sent.afk?.swapID)
         try check(peer.afk?.layer == sent.afk?.layer && peer.afk?.layerResult == sent.afk?.layerResult)

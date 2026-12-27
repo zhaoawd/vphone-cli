@@ -86,6 +86,8 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var query: Operation?
     private(set) var timing, finalTiming: Timing?
     private(set) var color, finalColor: Color?
+    private(set) var wakeTiming: Timing?
+    private(set) var wakeColor: Color?
     private(set) var modeResult: UInt32?
     private(set) var swapID: UInt32?
     private(set) var beginWord4, layerWord4: UInt32?
@@ -314,13 +316,19 @@ struct VPhoneDCPAFK: Encodable {
         // different pair from SWAP_BEGIN. The field meanings are unknown.
         let fields = ReplyFields(word4: data.u32(4), word36: data.u32(36))
         let echo = Self.commandHeader(sequence)
-        // Accept the two observed post-wake HPD formats as complete
-        // tuples. All other queries still require the unmodified echo.
-        let alternateHPD = wakeResult != nil && operation == .hpd && data.u32(0) == (0x4100_0000 | echo)
-        guard alternateHPD || data.u32(0) == echo else { return false }
+        // The two observed wake formats each retain their high byte
+        // and word pair across GET_HPD and the two mode lists.
+        let alternate = wakeResult != nil && data.u32(0) == (0x4100_0000 | echo)
+        guard alternate || data.u32(0) == echo else { return false }
         if wakeResult != nil {
-            guard operation == .hpd, wakeResult == 0, sequence == beginSequence + 6,
-                  fields == ReplyFields(word4: alternateHPD ? .max : 0, word36: 0), data.u32(52) <= 1 else { return false }
+            guard wakeResult == 0, fields == ReplyFields(word4: alternate ? .max : 0, word36: 0) else { return false }
+            switch operation {
+            case .hpd:
+                guard sequence == beginSequence + 6, data.u32(52) <= 1 else { return false }
+            case .timing, .color:
+                guard fields == wakeHPDFields, sequence == beginSequence + (operation == .timing ? 7 : 8) else { return false }
+            default: return false
+            }
         } else if offResult != nil {
             guard operation == .hpd, offResult == 0, sequence == beginSequence + 4,
                   data.u32(52) & 0xFFFF_FF00 == (repeatIRQ ? 0 : 0x100) else { return false }
@@ -355,13 +363,17 @@ struct VPhoneDCPAFK: Encodable {
             guard data.u32(52) == 1 else { return false }
             let value = Timing(valid: data.u32(56), width: data.u32(60), height: data.u32(64),
                                fpsRaw: data.u32(68), word4: data.u32(72), word5: data.u32(76))
-            if swapID == nil { timing = value } else { finalTiming = value }
+            if wakeResult != nil { wakeTiming = value }
+            else if swapID == nil { timing = value }
+            else { finalTiming = value }
             phase = .timingReply
         case .color:
             guard data.u32(52) == 1 else { return false }
             let value = Color(valid: data.u32(56), colorimetry: data.u32(60), eotf: data.u32(64),
                               encoding: data.u32(68), bpp: data.u32(72), word5: data.u32(76))
-            if swapID == nil { color = value } else { finalColor = value }
+            if wakeResult != nil { wakeColor = value }
+            else if swapID == nil { color = value }
+            else { finalColor = value }
             phase = .colorReply
         case .swapBegin:
             guard previousSwap?.id != data.u32(64), !earlierSwaps.contains(where: { $0.id == data.u32(64) }) else { return false }
@@ -388,6 +400,11 @@ struct VPhoneDCPAFK: Encodable {
         case (.announced, .panelOn), (.announced, .hpd): sequence == 0
         case (.powerReply, .hpd): sequence == 1 && powerResult == 0
         case (.queried, .panelOn): sequence == beginSequence + 4 && disconnectedAfterOff
+        case (.queried, .timing) where wakeResult != nil:
+            sequence == beginSequence + 6 && wakeResult == 0 &&
+                wakeHPD == HPD(result: 0, connected: true, timingCount: 1, colorCount: 1)
+        case (.timingReply, .color) where wakeResult != nil:
+            sequence == beginSequence + 7 && wakeTiming?.valid == 1 && wakeHPD?.colorCount == 1
         case (.queried, .timing) where swapID != nil:
             sequence == beginSequence + 3 && finalHPD?.connected == true && finalHPD?.timingCount == 1
         case (.timingReply, .color) where swapID != nil:

@@ -341,7 +341,9 @@ enum VPhoneFirmwareEntry {
                                 try fifo?.receiveAFK(rings, mode: .notifiedWake)
                             }
                         } else if fifo?.afk?.wakeResult != nil {
-                            if peerMode == .displayOffOnHPD { try fifo?.receiveAFK(rings) }
+                            if let query = fifo?.afk?.query, peerMode?.pendingWakeQuery != query {
+                                try fifo?.receiveAFK(rings)
+                            }
                         } else if peerMode != .displayOffHPDPending || fifo?.afk?.offResult == nil {
                             try fifo?.receiveAFK(rings, mode: match ? .matchLayer : .normal)
                         }
@@ -1154,7 +1156,9 @@ enum VPhoneFirmwareEntry {
            let rings, let cursor = afk.readCursor, let packet = afk.rx?.peek(UnsafeRawBufferPointer(rings), cursor: cursor),
            packet.type == 0, packet.channel == afk.service?.channel,
            ((afk.phase == .requestingOff || afk.phase == .requestingWake) && packet.body.count == 44) ||
-               (afk.phase == .querying && afk.query == .hpd && packet.body.count == 64) {
+               (afk.phase == .querying && afk.query == .hpd && packet.body.count == 64) ||
+               (afk.phase == .querying && afk.wakeResult == 0 && (afk.query == .timing || afk.query == .color) &&
+                   packet.body.count == 80) {
             pendingOffWords = (0 ..< packet.body.count / 4).map { packet.body.u32(4 * $0) }
         }
         return try Observation(member: member, resetIPA: hex(ipa),

@@ -128,6 +128,9 @@ enum VPhoneASCEntry {
         case displayOffOnReply = "display-off-on-reply"
         case displayOffOnHPDPending = "display-off-on-hpd-pending"
         case displayOffOnHPD = "display-off-on-hpd"
+        case displayOffOnTimingsPending = "display-off-on-timings-pending"
+        case displayOffOnColorsPending = "display-off-on-colors-pending"
+        case displayOffOnModes = "display-off-on-modes"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -150,7 +153,8 @@ enum VPhoneASCEntry {
                                               .displayOffOnPower, .displayOffOnHeld, .displayOffOnClear,
                                               .displayOffOnZero, .displayOffOnEight, .displayOffOnTiming,
                                               .displayOffOnGP13, .displayOffOnGP13Zero, .displayOffOnGP13One,
-                                              .displayOffOnReply, .displayOffOnHPDPending, .displayOffOnHPD]
+                                              .displayOffOnReply, .displayOffOnHPDPending, .displayOffOnHPD,
+                                              .displayOffOnTimingsPending, .displayOffOnColorsPending, .displayOffOnModes]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -374,7 +378,17 @@ enum VPhoneASCEntry {
             }
         }
         var receivesWake: Bool { self == .displayOffOnReply || queriesWakeHPD }
-        var queriesWakeHPD: Bool { self == .displayOffOnHPDPending || self == .displayOffOnHPD }
+        var queriesWakeHPD: Bool { self == .displayOffOnHPDPending || self == .displayOffOnHPD || queriesWakeTiming }
+        var queriesWakeTiming: Bool { self == .displayOffOnTimingsPending || queriesWakeColor }
+        var queriesWakeColor: Bool { self == .displayOffOnColorsPending || self == .displayOffOnModes }
+        var pendingWakeQuery: VPhoneDCPAFK.Operation? {
+            switch self {
+            case .displayOffOnHPDPending: .hpd
+            case .displayOffOnTimingsPending: .timing
+            case .displayOffOnColorsPending: .color
+            default: nil
+            }
+        }
         var offPMGR: VPhoneDCPPMGR.Off? {
             switch self {
             case .displayOffAV: .disable
@@ -606,6 +620,8 @@ enum VPhoneASCEntry {
                     case (_, 1) where requestsWake: return .hpd
                     case (_, 2) where requestsWake: return .panelOn
                     case (_, 3) where queriesWakeHPD: return .hpd
+                    case (_, 4) where queriesWakeTiming: return .timing
+                    case (_, 5) where queriesWakeColor: return .color
                     case (.displayModes, 1): return .timing
                     case (.displayModes, 2): return .color
                     default: return nil
