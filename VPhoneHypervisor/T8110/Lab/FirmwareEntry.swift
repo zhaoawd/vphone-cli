@@ -289,10 +289,10 @@ enum VPhoneFirmwareEntry {
                         let unchanged = (fifo?.afk?.priorCount ?? 0) >= 2 && fifo?.afk?.repeatIRQ == false
                         let match = peerMode?.matchesLayer == true && returned && (!second || unchanged)
                         if fifo?.afk?.phase == .requestingOff, peerMode?.offPerformance == .notify {
-                            if peerMode == .displayOffReply, display?.performance?.offNotification == 1 << 61 {
+                            if peerMode != .displayOffNotify, display?.performance?.offNotification == 1 << 61 {
                                 try fifo?.receiveAFK(rings, notifiedOff: true)
                             }
-                        } else {
+                        } else if peerMode != .displayOffHPDPending || fifo?.afk?.offResult == nil {
                             try fifo?.receiveAFK(rings, matchLayer: match)
                         }
                     }
@@ -980,10 +980,12 @@ enum VPhoneFirmwareEntry {
             result = command.inspect(channel)
         }
         var pendingOffWords: [UInt32]?
-        if display?.performance?.offNotification != nil, let afk = fifo?.afk, afk.phase == .requestingOff,
+        if display?.performance?.offNotification != nil, let afk = fifo?.afk,
            let rings, let cursor = afk.readCursor, let packet = afk.rx?.peek(UnsafeRawBufferPointer(rings), cursor: cursor),
-           packet.type == 0, packet.channel == afk.service?.channel, packet.body.count == 44 {
-            pendingOffWords = (0 ..< 11).map { packet.body.u32(4 * $0) }
+           packet.type == 0, packet.channel == afk.service?.channel,
+           (afk.phase == .requestingOff && packet.body.count == 44) ||
+               (afk.phase == .querying && afk.query == .hpd && packet.body.count == 64) {
+            pendingOffWords = (0 ..< packet.body.count / 4).map { packet.body.u32(4 * $0) }
         }
         return try Observation(member: member, resetIPA: hex(ipa),
                                stop: kind, pc: hex(pc), pcOffset: offset, syndrome: syndrome,

@@ -573,7 +573,7 @@ struct VPhoneASCFIFOTrace {
     mutating func access(_ pending: VPhoneASCIOP.Pending) -> UInt64? {
         // A two-swap shutdown can cross 1024 accesses while acknowledging
         // syslog records. It has no third-swap IRQ to select the longer log.
-        let extended = afk?.repeatIRQ == true || afk?.phase == .requestingOff || afk?.phase == .offReply
+        let extended = afk?.repeatIRQ == true || afk?.phase == .requestingOff || afk?.offResult != nil
         let limit = extended ? 2048 + 32 * (afk?.series.additionalSwaps ?? 0) : 1024
         guard log.count < limit else { return nil }
         let offset = pending.offset, width = pending.width

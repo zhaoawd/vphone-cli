@@ -836,6 +836,8 @@ private func testAFKPanelOff(_ complete: VPhoneASCFIFOTrace, _ initial: Data) th
                                         extraFields: [20, 21, 22, 23, 24, 53, 54, 55], notifiedOff: true)
         try check(shutdown.phase == .offReply && shutdown.offResult == status && shutdown.sequence == 30)
         try check(shutdown.offFields == .init(word4: 0, word36: .max))
+        try check(shutdown.canPost(.hpd) == (status == 0))
+        if status == 0 { try testAFKOffHPD(peer, observed, notification) }
         try check(shutdown.endFields == last.endFields && shutdown.previousSwap == last.previousSwap)
         try check(shutdown.powerResult == 0 && shutdown.swapID == last.swapID && shutdown.endResult == 0)
         for notified in [false, true] {
@@ -854,6 +856,51 @@ private func testAFKPanelOff(_ complete: VPhoneASCFIFOTrace, _ initial: Data) th
         try observed.withUnsafeMutableBytes { try more.receiveAFK($0, notifiedOff: true) }
         try check(try more.pendingMessages().count == 1 && observed == saved && more.afk?.offResult == nil)
     }
+}
+
+private func testAFKOffHPD(_ waiting: VPhoneASCFIFOTrace, _ initial: Data, _ notification: UInt64) throws {
+    let rx = 16384, entry = rx + 192 + 2816, tx = 192 + 5376
+    var peer = waiting, bytes = initial
+    try check(peer.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
+    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, notifiedOff: true) }
+    try check(peer.afk?.offResult == 0 && peer.afk?.phase == .offReply)
+    for index in [64, 128, rx + 64, rx + 128] {
+        var busy = bytes
+        busy[index] ^= 64
+        let saved = busy
+        try busy.withUnsafeMutableBytes { try check(try !peer.sendAFK(.hpd, in: $0)) }
+        try check(busy == saved && peer.afk?.phase == .offReply && peer.afk?.sequence == 30)
+    }
+    try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(.hpd, in: $0)) }
+    try check(bytes.u32(tx + 16) == 0x1F02 && bytes.u32(tx + 60) == 3 && bytes.u32(128) == 5504)
+    let queued = peer
+    try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+    bytes.putLE(UInt32(5504), at: 64)
+    bytes.putLE(UInt32(2944), at: rx + 128)
+    let message: UInt64 = 0x0085_0B00_0B80_0B00
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 64), (8, 19), (16, 0x1F02), (20, .max),
+        (32, 24), (36, 0x00C0_2004), (48, 1), (60, 3), (64, 20),
+    ] { bytes.putLE(value, at: entry + index) }
+    for word: UInt32 in [0x6254_09CB, 0xAD78_F7E6] {
+        bytes.putLE(word, at: entry + 52)
+        let reply = try testAFKReply(queued, peer, bytes, message, next: 2944,
+                                     extraFields: [20, 21, 53, 54, 55, 56, 60, 64, 68, 69])
+        try check(reply.hpd?.connected == true && reply.offResult == 0 && reply.sequence == 31)
+        try check(reply.finalHPD == .init(result: 0, connected: false, timingCount: 0, colorCount: 0))
+        try check(reply.finalHPDFields == .init(word4: .max, word36: word))
+        try check(reply.offHPDWord52 == 0)
+        try check(!reply.canPost(.timing) && !reply.canPost(.swapBegin) && !reply.canPost(.hpd))
+    }
+    // Do not infer a disconnected status or zero counts from the power reply.
+    bytes.putLE(UInt32(1), at: entry + 68)
+    bytes.putLE(UInt32(3), at: entry + 72)
+    bytes.putLE(UInt32(7), at: entry + 76)
+    try check(peer.transfer(.init(offset: 0x4820, first: message, second: 35)) != nil)
+    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+    try check(peer.afk?.finalHPD == .init(result: 0, connected: true, timingCount: 3, colorCount: 7))
+    try check(peer.afk?.offHPDWord52 == 1)
+    try check(peer.afk?.hpd?.timingCount == 1 && peer.afk?.canPost(.timing) == false)
 }
 
 private func testAFKFinalHPD(_ complete: VPhoneASCFIFOTrace, _ initial: Data) throws {
@@ -978,6 +1025,7 @@ private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTra
         try check(peer.afk?.previousSwap == sent.afk?.previousSwap)
         try check(peer.afk?.finalHPD == sent.afk?.finalHPD)
         try check(peer.afk?.finalHPDFields == sent.afk?.finalHPDFields)
+        try check(peer.afk?.offHPDWord52 == sent.afk?.offHPDWord52)
         try check(peer.afk?.finalTiming == sent.afk?.finalTiming && peer.afk?.finalColor == sent.afk?.finalColor)
     }
     for (word, ep): (UInt64, UInt64) in [(recv, 32), (recv ^ 1, 35), (recv ^ (1 << 16), 35), (recv ^ (1 << 32), 35)] {

@@ -78,6 +78,7 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var rxWraps = [Wrap]()
     private(set) var sequence: UInt16 = 0
     private(set) var hpd, finalHPD: HPD?
+    private(set) var offHPDWord52: UInt32?
     private(set) var powerResult, offResult: UInt32?
     private(set) var query: Operation?
     private(set) var timing, finalTiming: Timing?
@@ -250,7 +251,8 @@ struct VPhoneDCPAFK: Encodable {
                 default: return false
                 }
             } else {
-                guard let query, acceptQuery(packet, for: query) else { return false }
+                guard let query, offResult == nil || rx.cursors(in: bytes)?.writer == packet.next,
+                      acceptQuery(packet, for: query) else { return false }
                 self.query = nil
             }
         }
@@ -296,7 +298,15 @@ struct VPhoneDCPAFK: Encodable {
         // On D16AP after a repeated display IRQ, GET_HPD returns a
         // different pair from SWAP_BEGIN. The field meanings are unknown.
         let fields = ReplyFields(word4: data.u32(4), word36: data.u32(36))
-        if swapID != nil, operation == .timing || operation == .color {
+        if offResult != nil {
+            guard operation == .hpd, offResult == 0, sequence == beginSequence + 4,
+                  data.u32(52) & 0xFFFF_FF00 == (repeatIRQ ? 0 : 0x100) else { return false }
+            // These pairs were observed after shutdown. Keep the opaque
+            // fields separate from the returned connection and counts.
+            if repeatIRQ {
+                guard fields.word4 == .max, fields.word36 == 0x6254_09CB || fields.word36 == 0xAD78_F7E6 else { return false }
+            } else if fields != ReplyFields(word4: 0, word36: 0) { return false }
+        } else if swapID != nil, operation == .timing || operation == .color {
             guard fields == finalHPDFields else { return false }
         } else if repeatIRQ && operation == .hpd {
             guard swapID != nil, fields == ReplyFields(word4: 0x438, word36: 0x438) else { return false }
@@ -304,6 +314,7 @@ struct VPhoneDCPAFK: Encodable {
         switch operation {
         case .hpd:
             guard data[52] <= 1 else { return false }
+            if offResult != nil { offHPDWord52 = data.u32(52) }
             let value = HPD(result: data.u32(40), connected: data[52] == 1,
                             timingCount: data.u32(56), colorCount: data.u32(60))
             if swapID == nil {
@@ -353,6 +364,8 @@ struct VPhoneDCPAFK: Encodable {
         case (.modeReply, .swapBegin): sequence == 5 && modeResult == 0
         case (.endReply, .swapBegin), (.colorReply, .swapBegin): priorCount + 1 < series.rawValue && completed != nil
         case (.endReply, .hpd): priorCount + 1 == series.rawValue && completed != nil
+        case (.offReply, .hpd):
+            sequence == beginSequence + 3 && offResult == 0 && offFields == ReplyFields(word4: 0, word36: .max)
         case (.endReply, .panelOff):
             priorCount + 1 == series.rawValue && completed != nil && powerResult == 0 && modeResult == 0
         case (.swapBegun, .swapLayer): sequence == beginSequence && swapID != nil && color?.bpp == 32
