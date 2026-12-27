@@ -197,7 +197,14 @@ final class VPhoneGFXGuardCPU {
     func tableStore(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
                     system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
         if deviceMap != nil {
-            return try deviceStore(pc: pc, syndrome: syndrome, far: far, ipa: ipa, system: system)
+            do {
+                return try deviceStore(pc: pc, syndrome: syndrome, far: far, ipa: ipa, system: system)
+            } catch {
+                guard let deviceMap else { throw error }
+                let context = "gfx-\(mode.rawValue) \(image.tag), \(deviceMap.initialized) initializations, " +
+                    "\(deviceMap.links.count) links, \(deviceMap.leaves.count) device pages"
+                throw VPhoneT8110Error("\(error) (\(context))")
+            }
         }
         guard mode.gfxShadowTables, let projections, var next = shadow, active, report.command == 1,
               dispatchReturn == nil, pc >= image.base, pc - image.base <= UInt64(image.codeBytes - 4),

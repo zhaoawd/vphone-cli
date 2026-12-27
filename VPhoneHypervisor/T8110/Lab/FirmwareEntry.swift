@@ -38,6 +38,12 @@ enum VPhoneFirmwareEntry {
         let irqMasked, fiqMasked: Bool
     }
 
+    struct GFXCancellation: Encodable {
+        let limitMilliseconds, runs: Int
+        let elapsedNanoseconds: UInt64
+        let threadNanoseconds, vcpuNanoseconds: UInt64?
+    }
+
     struct Observation: Encodable {
         let member: String
         let resetIPA: String
@@ -126,6 +132,7 @@ enum VPhoneFirmwareEntry {
         let gfxTranslation: GFXTranslation?
         let gfxSetup: VPhoneGFXVectorSetup?
         let gfxGuard: VPhoneGFXGuardCPU.Report?
+        let gfxCancellation: GFXCancellation?
         let mmu: Bool
         let changedDataPages: Int
         let changedTextPages: Int
@@ -244,9 +251,14 @@ enum VPhoneFirmwareEntry {
         // Only the synchronous display experiment waits for another
         // process to run the AP and render between firmware invocations.
         let swaps = peerMode?.swapCount(in: series) ?? 1
-        let mapsGFXDevices: Bool
-        if case let .asc(mode, _, _) = target { mapsGFXDevices = mode.gfxInputs == .both }
-        else { mapsGFXDevices = false }
+        let mapsGFXDevices, measureGFX: Bool
+        if case let .asc(mode, _, _) = target {
+            mapsGFXDevices = mode.gfxInputs == .both
+            measureGFX = mode.gfxGuard
+        } else {
+            mapsGFXDevices = false
+            measureGFX = false
+        }
         let isolatedBudget = peerMode?.isStream == true ? 5000 + 50 * series.additionalSwaps :
             (peerMode?.collectsLogs == true || mapsGFXDevices ? 1000 : 200)
         let milliseconds = didSwap == nil ? isolatedBudget :
@@ -257,7 +269,7 @@ enum VPhoneFirmwareEntry {
         var displayTiming = timedDisplay && didSwap == nil && swaps <= VPhoneDCPAFK.swapLimit ?
             VPhoneDCPBootCycle.HostTiming(limitMilliseconds: milliseconds, redraw: redrawLayers, replay: replayFrames) : nil
         var runs = 0
-        let threadStart = displayTiming == nil ? 0 : clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let threadStart = displayTiming != nil || measureGFX ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0
         let started = DispatchTime.now()
         func reschedule(_ elapsed: UInt64) {
             timeout.schedule(deadline: started + .nanoseconds(Int(elapsed)), repeating: .milliseconds(10))
@@ -1018,6 +1030,18 @@ enum VPhoneFirmwareEntry {
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit firmware register access")
             if register.isPhysicalCounter { try monitor?.afterCounter(pc + 4) }
         }
+        // Sample only a canceled GFX entry, before model teardown. An
+        // unavailable clock must leave the original stop observable.
+        var cancellation: GFXCancellation?
+        if measureGFX, pointer.pointee.reason == HV_EXIT_REASON_CANCELED {
+            let elapsed = DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
+            let end = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            var vcpu: UInt64 = 0
+            let measured = hv_vcpu_get_exec_time(cpu, &vcpu) == HV_SUCCESS
+            cancellation = .init(limitMilliseconds: milliseconds, runs: runs, elapsedNanoseconds: elapsed,
+                                 threadNanoseconds: threadStart > 0 && end >= threadStart ? end - threadStart : nil,
+                                 vcpuNanoseconds: measured ? vcpu : nil)
+        }
         if var timing = displayTiming {
             let elapsed = DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
             let thread = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - threadStart
@@ -1168,7 +1192,7 @@ enum VPhoneFirmwareEntry {
                                translationTable: hex(system(HV_SYS_REG_TTBR0_EL1)), translationTable1: hex(root),
                                tables: changes.tables, tablePages: changes.tablePages, firstDescriptor: changes.firstDescriptor,
                                translationControl: hex(tcr), gfxTranslation: gfxTranslation, gfxSetup: gfx?.setup,
-                               gfxGuard: guarded?.report,
+                               gfxGuard: guarded?.report, gfxCancellation: cancellation,
                                mmu: mmu, changedDataPages: changes.data,
                                changedTextPages: changes.text)
     }

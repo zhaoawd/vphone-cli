@@ -364,10 +364,17 @@ func testGFXObservation(_ mode: String, data: Data) throws {
             let member = try report.member.get()
             try check(member.member == expected[index], "Unexpected member \(member.member)")
             try check(member.stop != "deadline", "GFX deadline after \(member.gfxGuard.shadow.updates.count) updates")
+            try check(object["gfxCancellation"] == nil, "Unexpected GFX cancellation data")
             try member.verifyStartup(mode, index: index, object: object)
         } catch {
             let stop = object["stop"] as? String ?? "unknown"
-            failures.append("\(mode) \(expected[index]) stopped at \(stop), \(error)")
+            var detail = "\(mode) \(expected[index]) stopped at \(stop), \(error)"
+            if stop == "deadline", let timing = object["gfxCancellation"] as? [String: Any] {
+                for key in ["limitMilliseconds", "runs", "elapsedNanoseconds", "threadNanoseconds", "vcpuNanoseconds"] {
+                    if let value = timing[key] as? UInt64 { detail += ", \(key)=\(value)" }
+                }
+            }
+            failures.append(detail)
         }
     }
     if !failures.isEmpty {
