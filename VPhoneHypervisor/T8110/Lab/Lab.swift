@@ -58,7 +58,7 @@ struct T8110Lab {
             let displayModes = [displayCycle, displayLive, displayStream].filter { $0 }.count
             guard displayModes <= 1 else { throw VPhoneT8110Error("Choose one DCP cycle mode") }
             guard storageMode == nil || displayStream else {
-                throw VPhoneT8110Error("Storage requires --display-stream, --display-modes, --display-resume, --display-off, --display-wake or --display-redraw")
+                throw VPhoneT8110Error("Storage requires --display-stream, --display-modes, --display-resume, --display-off, --display-wake, --display-redraw or --display-redraw-modes")
             }
             if displayModes == 1 { displayIRQ = true; doubleBuffered = true }
             guard !frameCompute || !computedVertices else {
@@ -134,7 +134,7 @@ struct T8110Lab {
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--inset-viewport] [--computed-vertices] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume | --display-off | --display-wake | --display-redraw) [\(storageFlags.joined(separator: " | "))]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume | --display-off | --display-wake | --display-redraw | --display-redraw-modes) [\(storageFlags.joined(separator: " | "))]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }

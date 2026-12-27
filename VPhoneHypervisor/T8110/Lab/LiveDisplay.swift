@@ -10,10 +10,12 @@ final class VPhoneDCPLiveDisplay {
         case off = "--display-off"
         case wake = "--display-wake"
         case redraw = "--display-redraw"
+        case redrawModes = "--display-redraw-modes"
 
         var endsWithPowerReport: Bool { self == .off || self == .wake }
-        var requiresThirdFrame: Bool { self == .resume || self == .redraw }
-        var readsModes: Bool { self == .last || self == .resume }
+        var redraws: Bool { self == .redraw || self == .redrawModes }
+        var requiresThirdFrame: Bool { self == .resume || redraws }
+        var readsModes: Bool { self == .last || self == .resume || self == .redrawModes }
     }
 
     struct Report: Encodable {
@@ -73,10 +75,20 @@ final class VPhoneDCPLiveDisplay {
         try link.sendFrame(id, surface, pixels)
         let reply = try link.receiveReply(id, surface, pixels, after: report.replies.last,
                                           resumeTiming: resume ? timing : nil,
-                                          redrawTiming: queries == .redraw ? timing : nil)
+                                          redrawTiming: queries?.redraws == true ? timing : nil)
         if id == series.rawValue {
-            let pair = resume ? (id == 3 ? reply : report.replies[2]).pairModes : nil
-            let modes = try queries?.readsModes == true ? link.receiveModes(after: reply, timing: timing, matching: pair) : nil
+            let previous: VPhoneDCPLiveLink.Modes.Previous
+            if resume {
+                guard let pair = (id == 3 ? reply : report.replies[2]).pairModes else {
+                    throw VPhoneT8110Error("Missing live mode lists after the second swap")
+                }
+                previous = .pair(pair)
+            } else if queries == .redrawModes {
+                previous = .redraw(second: report.replies[1], third: id == 3 ? reply : report.replies[2])
+            } else {
+                previous = .initial
+            }
+            let modes = try queries?.readsModes == true ? link.receiveModes(after: reply, timing: timing, matching: previous) : nil
             let powerOff = try queries?.endsWithPowerReport == true ? link.receivePowerOff(after: reply) : nil
             var wake: VPhoneDCPLiveLink.Wake?
             if queries == .wake, let powerOff {
@@ -125,7 +137,7 @@ final class VPhoneDCPLiveDisplay {
         }
         let reply: VPhoneASCEntry.SwapObserver = { afk, plane, redraw in
             let id = complete + 1
-            let afterWake = queries == .redraw && id >= 3
+            let afterWake = queries?.redraws == true && id >= 3
             guard let frame = pending, afk.timing == timing, afk.powerResult == 0, afk.modeResult == 0,
                   afk.tx?.capacity == VPhoneDCPLiveLink.ringCapacity, afk.rx?.capacity == VPhoneDCPLiveLink.ringCapacity,
                   afk.layer == frame.layer, afk.layerResult == 0, let status = afk.endResult, status == 0,
@@ -158,6 +170,7 @@ final class VPhoneDCPLiveDisplay {
         case .off: .displayOffHPD
         case .wake: .displayOffOnModes
         case .redraw: series.rawValue == 3 ? .displayOffOnFrame : series.rawValue == 4 ? .displayOffOnNext : .displayOffOnFrames
+        case .redrawModes: .displayOffOnRedrawModes
         case nil: series == .cycle ? .displayCycle : .displayStream
         }
         let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode,
@@ -190,13 +203,25 @@ final class VPhoneDCPLiveDisplay {
             }
         } else if queries?.readsModes == true {
             let afk = result.afk
-            guard let hpd = afk.finalHPD, hpd == afk.hpd, let finalTiming = afk.finalTiming, finalTiming == afk.timing,
-                  let color = afk.finalColor, color == afk.color, let rx = afk.readCursor else {
+            let afterWake = queries == .redrawModes
+            let raw = afk.redrawHPD
+            guard let hpd = afterWake ? raw?.hpd : afk.finalHPD, hpd == afk.hpd,
+                  let finalTiming = afterWake ? afk.redrawTiming : afk.finalTiming,
+                  let color = afterWake ? afk.redrawColor : afk.finalColor, let rx = afk.readCursor else {
+                throw VPhoneT8110Error("Missing DCP mode lists after live swaps")
+            }
+            if afterWake {
+                guard afk.wakeHPD == hpd, finalTiming.matchesDisplay(afk.wakeTiming), color.matchesDisplay(afk.wakeColor) else {
+                    throw VPhoneT8110Error("DCP display parameters changed after redraw")
+                }
+            } else if finalTiming != afk.timing || color != afk.color || raw != nil {
                 throw VPhoneT8110Error("DCP mode lists changed during live swaps")
             }
             try link.sendModes(.init(sequence: Int(afk.sequence), txCursor: afk.writeCursor, rxCursor: rx,
                                      txWraps: afk.txWraps.count, rxWraps: afk.rxWraps.count,
-                                     hpd: hpd, timing: finalTiming, color: color))
+                                     hpd: hpd, timing: finalTiming, color: color, redrawHeader: raw.map {
+                                         .init(header: $0.header, word4: $0.fields.word4, word36: $0.fields.word36, word52: $0.word52)
+                                     }))
         }
     }
 }

@@ -1,5 +1,14 @@
 import Foundation
 
+// Independently account for exact ends and records that restart at zero.
+private func advance(_ sizes: [Int], _ cursor: inout Int, _ wraps: inout Int) {
+    for size in sizes {
+        let old = cursor
+        cursor = old + size > 16192 ? size : (old + size) % 16192
+        if cursor < old { wraps += 1 }
+    }
+}
+
 func testDCPLiveLink() throws {
     let surface = VPhoneFrameSurface(address: 0x9_0001_0000, width: 16, height: 3, stride: 64)
     let pixels = Data((0 ..< 192).map(UInt8.init))
@@ -10,13 +19,6 @@ func testDCPLiveLink() throws {
     // D16AP iBoot ring positions after SET_MODE. Advance each aligned
     // record independently, including exact-end and repeated headers.
     var tx = 640, rx = 704, txWraps = 0, rxWraps = 0
-    func advance(_ sizes: [Int], _ cursor: inout Int, _ wraps: inout Int) {
-        for size in sizes {
-            let old = cursor
-            cursor = old + size > 16192 ? size : (old + size) % 16192
-            if cursor < old { wraps += 1 }
-        }
-    }
     var previous: VPhoneDCPLiveLink.Reply?
     for id in 1 ... 1024 {
         advance([128, 320, 128], &tx, &txWraps)
@@ -256,10 +258,10 @@ func testDCPLiveLink() throws {
     last.txCursor = 3136
     last.rxCursor = 2240
     try writer.sendModes(last)
-    try check(try reader.receiveModes(after: third, timing: timing, matching: modes) == last)
+    try check(try reader.receiveModes(after: third, timing: timing, matching: .pair(modes)) == last)
     last.color = .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 32, word5: 0)
     try writer.sendModes(last)
-    try rejects { _ = try reader.receiveModes(after: third, timing: timing, matching: modes) }
+    try rejects { _ = try reader.receiveModes(after: third, timing: timing, matching: .pair(modes)) }
     try rejects { _ = try receive(third, second, nil) }
     try rejects { _ = try receive(fourth, third, nil) }
     try rejects { _ = try receive(swap(4, 20, 3328, 2112, modes), third, timing) }
@@ -330,6 +332,7 @@ private func testLiveRedraw(_ second: VPhoneDCPLiveLink.Reply, _ off: VPhoneDCPL
     try check(try receive(fourth, after: third, pixels) == fourth)
     let fifth = reply(5, 27, 4416, 2688)
     try check(try receive(fifth, after: fourth, pixels) == fifth)
+    try testLiveRedrawModes(second, third, timing)
     try check(!third.follows(second) && !fourth.follows(third))
     try check(!third.follows(second, resumeTiming: timing, redrawTiming: timing))
     var plain = third
@@ -380,4 +383,76 @@ private func testLiveRedraw(_ second: VPhoneDCPLiveLink.Reply, _ off: VPhoneDCPL
     changed[changed.count - 1] ^= 1
     try rejects { _ = try receive(third, after: second, changed) }
     print("Verified shutdown, wake modes, SET_MODE, the ID gap and post-wake pixels on the local DCP link")
+}
+
+private func testLiveRedrawModes(_ second: VPhoneDCPLiveLink.Reply, _ third: VPhoneDCPLiveLink.Reply,
+                                 _ timing: VPhoneDCPAFK.Timing) throws {
+    typealias Link = VPhoneDCPLiveLink
+    guard let transition = third.redraw else { throw TestFailure("Missing live wake transition") }
+    let previous = Link.Modes.Previous.redraw(second: second, third: third)
+    let wake = transition.wake.modes
+    let plain = Link.Modes(sequence: 24, txCursor: 3648, rxCursor: 2560, txWraps: 0, rxWraps: 0,
+                           hpd: wake.hpd, timing: timing, color: wake.color)
+    try check(!plain.follows(third, timing: timing) && !plain.follows(third, timing: timing, matching: previous))
+    var tx = 2688, rx = 1920, sent = 0, received = 0
+    var prior = second
+    for id in 3 ... 1024 {
+        advance([128, 320, 128], &tx, &sent)
+        advance([128, 64, 64], &rx, &received)
+        let reply = Link.Reply(id: id, sequence: 12 + 3 * id, writes: 34, first: third.first, second: third.second,
+                               endResult: 0, txWraps: sent, rxWraps: received, txCursor: tx, rxCursor: rx,
+                               swapID: UInt32(id + 1), redraw: id == 3 ? transition : nil)
+        try check(reply.follows(prior, redrawTiming: timing))
+        prior = reply
+        var x = tx, y = rx, s = sent, r = received
+        advance([128, 128, 128], &x, &s)
+        advance([128, 128, 128], &y, &r)
+        let high = (5 ... 26).contains(id)
+        let header = UInt32((13 + 3 * id) & 255) << 8 | 2 | (high ? 0x6000_0000 : 0)
+        let result = Link.Modes(sequence: 15 + 3 * id, txCursor: x, rxCursor: y, txWraps: s, rxWraps: r,
+                                hpd: wake.hpd, timing: .init(valid: 1, width: 1080, height: 2340, fpsRaw: 60 << 16,
+                                                            word4: id == 4 ? 0x41FD_F128 : high ? 56 : 0,
+                                                            word5: id == 4 ? .max : 0), color: wake.color,
+                                redrawHeader: .init(header: header, word4: high ? 0xF812_FDC7 : 0,
+                                                    word36: 0, word52: id == 4 ? 0x10001 : 1))
+        try check(result.follows(reply, timing: timing, matching: previous))
+        try check(!result.follows(reply, timing: timing) && !result.follows(reply, timing: timing, matching: .pair(wake)))
+        guard [3, 4, 5, 26, 27, 53, 57, 81, 120, 183, 184, 1024].contains(id) else { continue }
+        let series = VPhoneDCPAFK.Series(rawValue: id)!
+        let (ap, remote) = try Link.pair(series: series)
+        let dcp = try Link(remote, series: series)
+        try dcp.sendModes(result)
+        try check(try ap.receiveModes(after: reply, timing: timing, matching: previous) == result)
+        for variant in 0 ... 20 {
+            var bad = result, first = second, next = third, last = reply
+            switch variant {
+            case 0: bad.sequence -= 1
+            case 1: bad.txCursor += 64
+            case 2: bad.rxCursor += 64
+            case 3: bad.txWraps ^= 1
+            case 4: bad.rxWraps ^= 1
+            case 5: bad.hpd = transition.powerOff.hpd
+            case 6: bad.hpd = .init(result: 0, connected: true, timingCount: 1, colorCount: 2)
+            case 7: bad.timing = .init(valid: 1, width: 1080, height: 2340, fpsRaw: 30 << 16, word4: 0, word5: 0)
+            case 8: bad.color = .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 1, bpp: 32, word5: 0)
+            case 9: bad.redrawHeader = nil
+            case 10: bad.redrawHeader?.header ^= 0x100
+            case 11: bad.redrawHeader?.header ^= 0x6000_0000
+            case 12: bad.redrawHeader?.word4 ^= 0xF812_FDC7
+            case 13: bad.redrawHeader?.word36 = 1
+            case 14: bad.redrawHeader?.word52 ^= 0x10000
+            case 15: first = third
+            case 16: next.redraw?.wake.modes.redrawHeader = result.redrawHeader
+            case 17: next.redraw?.result = 1
+            case 18: last.swapID = UInt32(id)
+            case 19: last.redraw = id == 3 ? nil : transition
+            default: last.pairModes = wake
+            }
+            try dcp.sendModes(bad)
+            try rejects {
+                _ = try ap.receiveModes(after: last, timing: timing, matching: .redraw(second: first, third: next))
+            }
+        }
+    }
+    print("Verified post-redraw modes for 3 through 1024 frames and rejected mixed live DCP replies")
 }

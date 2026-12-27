@@ -98,7 +98,7 @@ extension T8110Lab {
                            queries: VPhoneDCPLiveDisplay.Queries? = nil) throws -> BootPlanes {
         guard (1 ... 2).contains(frames.count) else { throw VPhoneT8110Error("Invalid DCP frame count") }
         let expected: VPhoneDCPAFK.Phase = switch queries {
-        case .last, .resume, .wake: .colorReply
+        case .last, .resume, .wake, .redrawModes: .colorReply
         case .off: .queried
         case .redraw, nil: .endReply
         }
@@ -121,9 +121,12 @@ extension T8110Lab {
         // Compare each observed pair against its own frame in submission
         // order. The no-IRQ control only has the first pair of addresses.
         var planes = [first, pipe.secondPlane].compactMap { $0 } + pipe.updates.compactMap(\.plane)
-        let initial = queries == .redraw ? 2 : count
-        if queries == .redraw {
+        let initial = queries?.redraws == true ? 2 : count
+        if queries?.redraws == true {
+            let readsModes = queries == .redrawModes
             guard cycle != nil, count >= 3, afk.series.rawValue == initial, afk.redrawSeries?.rawValue == count,
+                  Int(afk.sequence) == 12 + 3 * count + (readsModes ? 3 : 0),
+                  (afk.redrawHPD != nil) == readsModes, (afk.redrawTiming != nil) == readsModes, (afk.redrawColor != nil) == readsModes,
                   afk.swapID == UInt32(count + 1), afk.wakeModeResult == 0,
                   let off = observation.beforeWake, off.offResult == 0, off.hpd == afk.finalHPD,
                   off.sleepTicks == observation.timerDelivery?.sleepTicks,

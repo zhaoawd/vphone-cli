@@ -31,23 +31,23 @@ struct VPhoneDCPLiveLink {
         var swapID: UInt32?
         var redraw: Redraw?
 
+        fileprivate func matchesStream(resume: Bool, redraws: Bool) -> Bool {
+            guard (1 ... 1024).contains(id), !resume || !redraws else { return false }
+            let afterWake = id >= 3 && redraws
+            let extra = afterWake ? 7 : id >= 3 && resume ? 3 : 0
+            return sequence == 5 + 3 * id + extra &&
+                endResult == 0 && writes == (id == 1 ? 35 : 34) && first == second &&
+                (pairModes != nil) == (id == 3 && resume) && (redraw != nil) == (id == 3 && afterWake) &&
+                swapID == (afterWake ? UInt32(id + 1) : nil)
+        }
+
         func follows(_ prior: Reply?, resumeTiming: VPhoneDCPAFK.Timing? = nil,
                      redrawTiming: VPhoneDCPAFK.Timing? = nil) -> Bool {
             // A cursor alone cannot distinguish a previous reply from
             // another stream. Check both sides of each transition.
-            func matchesStream(_ reply: Reply) -> Bool {
-                let frame = reply.id
-                guard (1 ... 1024).contains(frame) else { return false }
-                let afterWake = frame >= 3 && redrawTiming != nil
-                let extra = afterWake ? 7 : frame >= 3 && resumeTiming != nil ? 3 : 0
-                return reply.sequence == 5 + 3 * frame + extra &&
-                    reply.endResult == 0 && reply.writes == (frame == 1 ? 35 : 34) && reply.first == reply.second &&
-                    (reply.pairModes != nil) == (frame == 3 && resumeTiming != nil) &&
-                    (reply.redraw != nil) == (frame == 3 && afterWake) &&
-                    reply.swapID == (afterWake ? UInt32(frame + 1) : nil)
-            }
-            guard resumeTiming == nil || redrawTiming == nil, matchesStream(self),
-                  (prior?.id ?? 0) == id - 1, prior.map(matchesStream) ?? true else { return false }
+            let resume = resumeTiming != nil, redraws = redrawTiming != nil
+            guard matchesStream(resume: resume, redraws: redraws), (prior?.id ?? 0) == id - 1,
+                  prior?.matchesStream(resume: resume, redraws: redraws) != false else { return false }
             if let pairModes {
                 guard let prior, let resumeTiming, pairModes.follows(prior, timing: resumeTiming) else { return false }
             }
@@ -65,18 +65,48 @@ struct VPhoneDCPLiveLink {
     }
 
     struct Modes: Codable, Equatable {
+        enum Previous {
+            case initial
+            case pair(Modes)
+            case redraw(second: Reply, third: Reply)
+        }
+
+        struct RedrawHeader: Codable, Equatable {
+            var header, word4, word36, word52: UInt32
+        }
+
         var sequence, txCursor, rxCursor, txWraps, rxWraps: Int
         var hpd: VPhoneDCPAFK.HPD
         var timing: VPhoneDCPAFK.Timing
         var color: VPhoneDCPAFK.Color
+        var redrawHeader: RedrawHeader?
 
-        func follows(_ reply: Reply, timing expected: VPhoneDCPAFK.Timing) -> Bool {
+        func follows(_ reply: Reply, timing expected: VPhoneDCPAFK.Timing, matching previous: Previous = .initial) -> Bool {
             // GET_HPD, timing and color each occupy two blocks in both rings.
-            sequence > 3 && sequence - 3 == reply.sequence &&
-                hpd == .init(result: 0, connected: true, timingCount: 1, colorCount: 1) &&
-                timing.valid == 1 && timing == expected && color.valid == 1 && color.bpp == 32 &&
-                advances(txCursor, txWraps, from: reply.txCursor, wraps: reply.txWraps, blocks: [2, 2, 2]) &&
-                advances(rxCursor, rxWraps, from: reply.rxCursor, wraps: reply.rxWraps, blocks: [2, 2, 2])
+            guard sequence > 3, sequence - 3 == reply.sequence,
+                  hpd == .init(result: 0, connected: true, timingCount: 1, colorCount: 1),
+                  timing.matchesDisplay(expected), color.valid == 1, color.bpp == 32,
+                  advances(txCursor, txWraps, from: reply.txCursor, wraps: reply.txWraps, blocks: [2, 2, 2]),
+                  advances(rxCursor, rxWraps, from: reply.rxCursor, wraps: reply.rxWraps, blocks: [2, 2, 2]) else { return false }
+            switch previous {
+            case .initial:
+                return reply.matchesStream(resume: false, redraws: false) && redrawHeader == nil && timing == expected
+            case let .pair(pair):
+                return reply.id >= 3 && reply.matchesStream(resume: true, redraws: false) &&
+                    (reply.id != 3 || reply.pairModes == pair) && redrawHeader == nil && pair.redrawHeader == nil &&
+                    timing == expected && pair.hpd == hpd && pair.timing == timing && pair.color == color
+            case let .redraw(second, third):
+                // Bind the last query to the power cycle between frames two
+                // and three. The opaque mode words can change across queries.
+                guard third.id == 3, third.follows(second, redrawTiming: expected), let wake = third.redraw?.wake.modes,
+                      reply.id >= 3, reply.matchesStream(resume: false, redraws: true),
+                      reply.id != 3 || reply == third, let raw = redrawHeader,
+                      wake.hpd == hpd, timing.matchesDisplay(wake.timing), color.matchesDisplay(wake.color),
+                      raw.word36 == 0, raw.word52 == (reply.id == 4 ? 0x10001 : 1) else { return false }
+                let echo = VPhoneDCPAFK.commandHeader(UInt16(reply.sequence + 1))
+                return (raw.header == echo && raw.word4 == 0) ||
+                    (raw.header == (0x6000_0000 | echo) && raw.word4 == 0xF812_FDC7)
+            }
         }
     }
 
@@ -127,7 +157,8 @@ struct VPhoneDCPLiveLink {
         }
 
         func follows(_ reply: Reply, off: PowerOff, timing expected: VPhoneDCPAFK.Timing) -> Bool {
-            guard off.follows(reply), result == 0, modes.sequence == off.sequence + 4 else { return false }
+            guard off.follows(reply), result == 0, modes.sequence == off.sequence + 4,
+                  modes.redrawHeader == nil else { return false }
             let echo = VPhoneDCPAFK.commandHeader(UInt16(off.sequence + 2))
             return (hpdHeader == echo || hpdHeader == (0x4100_0000 | echo)) &&
                 modes.hpd == .init(result: 0, connected: true, timingCount: 1, colorCount: 1) &&
@@ -262,10 +293,9 @@ struct VPhoneDCPLiveLink {
         return result
     }
 
-    func receiveModes(after reply: Reply, timing: VPhoneDCPAFK.Timing, matching pair: Modes? = nil) throws -> Modes {
+    func receiveModes(after reply: Reply, timing: VPhoneDCPAFK.Timing, matching previous: Modes.Previous = .initial) throws -> Modes {
         let modes = try record(Modes.self)
-        guard reply.id == series.rawValue, modes.follows(reply, timing: timing),
-              pair == nil || (pair?.hpd == modes.hpd && pair?.timing == modes.timing && pair?.color == modes.color) else {
+        guard reply.id == series.rawValue, modes.follows(reply, timing: timing, matching: previous) else {
             throw VPhoneT8110Error("Inconsistent DCP modes after final swap")
         }
         return modes
