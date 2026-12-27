@@ -131,6 +131,22 @@ enum VPhoneFirmwareEntry {
         var displayStop: String {
             var reason = "at \(pc) (\(stop))"
             if let afk { reason += ", AFK \(afk.phase) sequence \(afk.sequence)" }
+            if let accessIPA { reason += ", IPA \(accessIPA)" }
+            if let pending = pipe?.pending {
+                reason += ", display window \(pending.window) +0x\(String(pending.offset, radix: 16)) \(pending.reason)"
+                if let store = pending.store { reason += " value 0x\(String(store, radix: 16))" }
+            }
+            if let pending = dsi?.pending {
+                reason += ", DSI +0x\(String(pending.offset, radix: 16))"
+                if let store = pending.store { reason += " value 0x\(String(store, radix: 16))" }
+            }
+            if let off = pipe?.offIRQ {
+                reason += ", off IRQ accesses \(off.log.count), power table accesses \(pipe?.powerTable?.accessCount ?? 0)"
+                if let timer = timerDelivery {
+                    reason += ", timer claims \(timer.claims), disabled \(timer.disables), off start \(timer.offStart ?? -1)"
+                }
+                if let dsi { reason += ", DSI accesses \(dsi.log.count), full \(dsi.full)" }
+            }
             if let timing = displayTiming {
                 reason += ", elapsed \(timing.elapsedNanoseconds) ns, limit \(timing.limitMilliseconds) ms"
                 if !timing.withinBudget { reason += ", measured time exceeds budget" }
@@ -669,7 +685,8 @@ enum VPhoneFirmwareEntry {
                         if peerMode?.offPorts == true, display?.dsi?.panel?.offCommand == .sleepEmpty {
                             panelStep = .afterSleep
                         } else {
-                            panelStep = peerMode?.offSleep == true && delivery?.offTicks == 1 ? .afterOffTimer : .afterOffTable
+                            let sleep = delivery?.canSleep == true || display?.dsi?.panel?.offCommand == .sleepIssued
+                            panelStep = peerMode?.offSleep == true && sleep ? .afterOffTimer : .afterOffTable
                         }
                     } else {
                         panelStep = .afterOffIRQ
@@ -733,6 +750,9 @@ enum VPhoneFirmwareEntry {
                     result = UInt64(value)
                 } else if access.width == 4, let value = display?.dsi?.access(ipa: fault.physical_address, write: write,
                                                                              modeCommand: modeCommand, display: panelStep) {
+                    if panelStep == .afterOffTimer, write == 0x1005, delivery?.recordSleep() != true {
+                        throw VPhoneT8110Error("Missing completed link timer event before DSI sleep")
+                    }
                     result = UInt64(value)
                 } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write, afterDSI: offTail) {
                     if let step = peerMode?.returnStep, display?.performance?.returnStep == nil,

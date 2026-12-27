@@ -94,14 +94,20 @@ extension T8110Lab {
     }
 
     static func bootPlanes(_ observation: VPhoneFirmwareEntry.Observation, _ frames: [VPhoneDCPBootFrame],
-                           displayIRQ: Bool, cycle: VPhoneDCPBootCycle?, queryModes: Bool = false) throws -> BootPlanes {
+                           displayIRQ: Bool, cycle: VPhoneDCPBootCycle?,
+                           queries: VPhoneDCPLiveDisplay.Queries? = nil) throws -> BootPlanes {
         guard (1 ... 2).contains(frames.count) else { throw VPhoneT8110Error("Invalid DCP frame count") }
+        let expected: VPhoneDCPAFK.Phase = switch queries {
+        case .last, .resume: .colorReply
+        case .off: .queried
+        case nil: .endReply
+        }
         let pair = frames.count == 2
         let count = cycle?.series.rawValue ?? frames.count
         guard observation.stop == "wait", observation.displayTiming?.withinBudget != false,
               observation.changedTextPages == 0, observation.logPaddingChanged == false,
               observation.toAP?.isEmpty == true, observation.pendingForIOP == 0,
-              let afk = observation.afk, afk.phase == (queryModes ? .colorReply : .endReply),
+              let afk = observation.afk, afk.phase == expected,
               afk.endResult == 0, afk.layerResult == 0,
               afk.layer == frames[(count - 1) % frames.count].layer,
               afk.previousSwap?.layer == (pair ? frames[(count - 2) % 2].layer : nil),

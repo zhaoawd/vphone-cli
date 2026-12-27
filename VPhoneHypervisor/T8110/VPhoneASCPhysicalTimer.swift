@@ -52,6 +52,7 @@ struct VPhoneDCPTimerDelivery: Encodable {
     private(set) var disables = 0
     private(set) var swapStarts: [Int]?
     private(set) var offStart: Int?
+    private(set) var sleepTicks: Int?
     private(set) var portWaitTicks: UInt64?
 
     init(_ mode: Mode, panel: Bool = false) {
@@ -61,6 +62,20 @@ struct VPhoneDCPTimerDelivery: Encodable {
 
     var waitingForSwapTimer: Bool { swapStarts != nil && disables < budget }
     var offTicks: Int? { offStart.map { disables - $0 } }
+
+    // The isolated link test reached 0x1005 after one complete event.
+    // The long live stream also reached it after two. A claimed event
+    // is still outstanding until the guest disables it.
+    var canSleep: Bool {
+        guard let offTicks else { return false }
+        return sleepTicks == nil && claims == disables && (1 ... 2).contains(offTicks)
+    }
+
+    mutating func recordSleep() -> Bool {
+        guard canSleep else { return false }
+        sleepTicks = offTicks
+        return true
+    }
 
     // Record the first idle WFI after the selected status read. Keep the
     // original budget shared with the initial power request.

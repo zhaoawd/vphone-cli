@@ -7,6 +7,9 @@ final class VPhoneDCPLiveDisplay {
     enum Queries: String {
         case last = "--display-modes"
         case resume = "--display-resume"
+        case off = "--display-off"
+
+        var readsModes: Bool { self != .off }
     }
 
     struct Report: Encodable {
@@ -14,13 +17,14 @@ final class VPhoneDCPLiveDisplay {
         var checkedBytes = 0
         var replies = [VPhoneDCPLiveLink.Reply]()
         var finalModes: VPhoneDCPLiveLink.Modes?
+        var powerOff: VPhoneDCPLiveLink.PowerOff?
     }
 
     private let process = Process()
     private let link: VPhoneDCPLiveLink
     private let series: VPhoneDCPAFK.Series
     private let verifyTiming: VPhoneDCPAFK.Timing?
-    private let resume: Bool
+    private let queries: Queries?
     private let stopped = DispatchSemaphore(value: 0)
     private(set) var report: Report
 
@@ -30,8 +34,8 @@ final class VPhoneDCPLiveDisplay {
             throw VPhoneT8110Error("Missing DCP process or AP frame")
         }
         self.series = series
-        verifyTiming = queries == nil ? nil : timing
-        resume = queries == .resume
+        verifyTiming = queries?.readsModes == true ? timing : nil
+        self.queries = queries
         report = Report(firstFrame: firstFrame)
         let (local, remote) = try VPhoneDCPLiveLink.pair(series: series)
         link = local
@@ -59,12 +63,14 @@ final class VPhoneDCPLiveDisplay {
             throw VPhoneT8110Error("Unexpected live AP frame")
         }
         let id = index + 1
+        let resume = queries == .resume
         try link.sendFrame(id, surface, pixels)
         let reply = try link.receiveReply(id, surface, pixels, after: report.replies.last,
                                           resumeTiming: resume ? verifyTiming : nil)
         if id == series.rawValue {
             let pair = resume ? (id == 3 ? reply : report.replies[2]).pairModes : nil
             let modes = try verifyTiming.map { try link.receiveModes(after: reply, timing: $0, matching: pair) }
+            let powerOff = try queries == .off ? link.receivePowerOff(after: reply) : nil
             // Accept the last callback only after the firmware run has
             // also verified the final WFI, ring positions and code pages.
             guard stopped.wait(timeout: .now() + .seconds(5)) == .success,
@@ -72,6 +78,7 @@ final class VPhoneDCPLiveDisplay {
                 throw VPhoneT8110Error("DCP process did not complete the live series")
             }
             report.finalModes = modes
+            report.powerOff = powerOff
         }
         report.replies.append(reply)
         report.checkedBytes += pixels.count
@@ -130,16 +137,30 @@ final class VPhoneDCPLiveDisplay {
         let mode: VPhoneASCEntry.Mode = switch queries {
         case .last: .displayModes
         case .resume: .displayResume
+        case .off: .displayOffHPD
         case nil: series == .cycle ? .displayCycle : .displayStream
         }
         let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode,
                                                   board: board, directory: directory, bootFrames: frames, redraw: supply,
                                                   didSwap: reply, stream: mode.isStream ? series : nil)
-        let result = try T8110Lab.bootPlanes(observation, frames, displayIRQ: true, cycle: cycle, queryModes: queries != nil)
+        let result = try T8110Lab.bootPlanes(observation, frames, displayIRQ: true, cycle: cycle, queries: queries)
         guard pending == nil, complete == series.rawValue else {
             throw VPhoneT8110Error("Incomplete synchronous DCP replies")
         }
-        if queries != nil {
+        if queries == .off {
+            let afk = result.afk
+            guard let status = afk.offResult, let hpd = afk.finalHPD, let rx = afk.readCursor,
+                  let ticks = observation.timerDelivery?.sleepTicks,
+                  afk.hpd?.connected == true, afk.offFields == .init(word4: 0, word36: .max),
+                  observation.dsi?.panel?.offCommand == .portZero,
+                  observation.smc?.sleepGP12?.notification == 0x80,
+                  observation.performance?.offNotification == 1 << 61 else {
+                throw VPhoneT8110Error("Missing DCP display shutdown after live swaps")
+            }
+            try link.sendPowerOff(.init(sequence: Int(afk.sequence), txCursor: afk.writeCursor, rxCursor: rx,
+                                        txWraps: afk.txWraps.count, rxWraps: afk.rxWraps.count,
+                                        offResult: status, sleepTicks: ticks, hpd: hpd))
+        } else if queries != nil {
             let afk = result.afk
             guard let hpd = afk.finalHPD, hpd == afk.hpd, let finalTiming = afk.finalTiming, finalTiming == afk.timing,
                   let color = afk.finalColor, color == afk.color, let rx = afk.readCursor else {

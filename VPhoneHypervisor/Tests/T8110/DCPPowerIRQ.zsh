@@ -200,6 +200,11 @@ for count in 2 83; do
         else
             absent timerDelivery.offStart
         fi
+        if [[ $suffix == sleep ]]; then
+            [[ $(field timerDelivery.sleepTicks) == 1 ]]
+        else
+            absent timerDelivery.sleepTicks
+        fi
         if [[ $step == status && $suffix != status ]]; then
             check_after_dsi
             actual=$(prior "$result" after)

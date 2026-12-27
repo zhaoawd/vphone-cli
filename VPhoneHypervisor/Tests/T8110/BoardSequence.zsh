@@ -38,7 +38,9 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         dcp-frames 2 --display-stream reopen dcp-frames 3 --display-modes reopen dcp-frames-metal 82 --display-resume reopen \
         dcp-frames 2 --display-stream handoff dcp-frames 3 --display-modes handoff dcp-frames-metal 82 --display-resume handoff \
         dcp-frames 2 --display-stream batch dcp-frames 3 --display-modes batch dcp-frames-metal 82 --display-resume batch \
-        dcp-frames 2 --display-stream tree dcp-frames 3 --display-modes tree dcp-frames-metal 82 --display-resume tree; do
+        dcp-frames 2 --display-stream tree dcp-frames 3 --display-modes tree dcp-frames-metal 82 --display-resume tree \
+        dcp-frames 2 --display-off tree dcp-frames 3 --display-off tree dcp-frames 4 --display-off tree \
+        dcp-frames-metal 60 --display-off tree dcp-frames-metal 83 --display-off tree dcp-frames-metal 250 --display-off tree; do
     args=("$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames"
           "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm)
     if (( frames != 2 )); then args+=(--frame-compute); fi
@@ -116,10 +118,42 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
     elif [[ $option == --display-modes ]]; then
         (( $(board_field board liveDisplay.finalModes.sequence) == 8 + 3 * frames ))
     fi
+    if [[ $option == --display-off ]]; then
+        last=liveDisplay.powerOff
+        (( $(board_field board $last.sequence) == 7 + 3 * frames ))
+        [[ $(board_field board $last.sleepTicks) == 1 ]]
+        for field in offResult hpd.result hpd.timingCount hpd.colorCount; do
+            [[ $(board_field board "$last.$field") == 0 ]]
+        done
+        [[ $(board_field board $last.hpd.connected) == false ]]
+        if plutil -extract liveDisplay.finalModes xml1 -o - "$out/board.json" >/dev/null 2>&1; then
+            print -u2 "Unexpected mode lists after shutdown"
+            exit 1
+        fi
+        # Captured ring positions after the isolated power-off and HPD replies.
+        case $frames in
+            2) expected=(2048 1408 0 0) ;;
+            3) expected=(2624 1664 0 0) ;;
+            4) expected=(3200 1920 0 0) ;;
+            60) expected=(3136 128 2 1) ;;
+            83) expected=(256 5952 3 1) ;;
+            250) expected=(15808 128 8 4) ;;
+            *) print -u2 "Missing shutdown control for $frames swaps"; exit 1 ;;
+        esac
+        for field in txCursor rxCursor txWraps rxWraps; do
+            [[ $(board_field board "$last.$field") == "$expected[1]" ]]
+            shift expected
+        done
+    elif plutil -extract liveDisplay.powerOff xml1 -o - "$out/board.json" >/dev/null 2>&1; then
+        print -u2 "Unexpected power-off status with $option"
+        exit 1
+    fi
     print "Verified $storage_option and $frames G14P/DCP swaps in one AP VM ($mode)"
 done
 
 for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
+        frames "--display-off" dcp-frames "--display-off --display-off" dcp-frames "--display-off --display-resume" \
+        dcp-frames "--display-stream --display-off" dcp-frames "--display-off --display-modes" \
         frames "--storage-tree" dcp-frames "--storage-tree" dcp-frames "--storage-tree --display-resume --storage-batch" \
         dcp-frames "--storage-tree --display-modes --storage-tree" \
         frames "--storage-batch" dcp-frames "--storage-batch" dcp-frames "--storage-batch --display-resume --storage-handoff" \

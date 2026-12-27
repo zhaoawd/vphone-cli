@@ -27,6 +27,7 @@ for count tx cursor next w4 w36 w52 in \
         [[ $(field stop) == wait && $(field pcOffset) == 8996 && $(field pendingForIOP) == 0 ]]
         [[ $(field changedTextPages) == 0 && $(field logPaddingChanged) == false ]]
         [[ $(field afk.powerResult) == 0 && $(field afk.endResult) == 0 && $(field afk.offResult) == 0 ]]
+        [[ $(field timerDelivery.sleepTicks) == 1 ]]
         [[ $(field afk.swapID) == "$count" && $(field afk.sequence) == "$sequence" ]]
         [[ $(field afk.hpd.connected) == true && $(field afk.hpd.timingCount) == 1 && $(field afk.hpd.colorCount) == 1 ]]
         [[ $(field afkProgress.tx.reader) == "$tx" && $(field afkProgress.tx.writer) == "$tx" ]]

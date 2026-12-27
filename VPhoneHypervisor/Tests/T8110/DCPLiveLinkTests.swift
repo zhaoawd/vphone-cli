@@ -29,6 +29,48 @@ func testDCPLiveLink() throws {
         let result = reply(sequence, tx, rx, txWraps, rxWraps)
         try check(result.follows(previous))
         if id >= 2 {
+            // POWER_OFF gets a shorter reply than GET_HPD.
+            var px = tx, py = rx, ps = txWraps, pr = rxWraps
+            advance([128, 128], &px, &ps)
+            advance([64, 128], &py, &pr)
+            let off = VPhoneDCPLiveLink.PowerOff(sequence: sequence + 2, txCursor: px, rxCursor: py,
+                                                  txWraps: ps, rxWraps: pr, offResult: 0, sleepTicks: 1,
+                                                  hpd: .init(result: 0, connected: false, timingCount: 0, colorCount: 0))
+            try check(off.follows(result))
+            if [2, 3, 4, 60, 83, 250, 1024].contains(id) {
+                let (ap, dcp) = try pair(VPhoneDCPAFK.Series(rawValue: id)!)
+                try dcp.sendPowerOff(off)
+                try check(try ap.receivePowerOff(after: result) == off)
+                var twoEvents = off
+                twoEvents.sleepTicks = 2
+                try dcp.sendPowerOff(twoEvents)
+                try check(try ap.receivePowerOff(after: result) == twoEvents)
+                for index in 0 ... 11 {
+                    var bad = off
+                    switch index {
+                    case 0: bad.sequence -= 1
+                    case 1: bad.txCursor -= 64
+                    case 2: bad.rxCursor += 64
+                    case 3: bad.txWraps ^= 1
+                    case 4: bad.rxWraps ^= 1
+                    case 5: bad.offResult = .max
+                    case 6: bad.hpd = .init(result: 1, connected: false, timingCount: 0, colorCount: 0)
+                    case 7: bad.hpd = .init(result: 0, connected: true, timingCount: 0, colorCount: 0)
+                    case 8: bad.hpd = .init(result: 0, connected: false, timingCount: 1, colorCount: 0)
+                    case 9: bad.sleepTicks = 0
+                    case 10: bad.sleepTicks = 3
+                    default: bad.hpd = .init(result: 0, connected: false, timingCount: 0, colorCount: 1)
+                    }
+                    try dcp.sendPowerOff(bad)
+                    try rejects { _ = try ap.receivePowerOff(after: result) }
+                }
+                let (other, sender) = try pair(VPhoneDCPAFK.Series(rawValue: id == 2 ? 3 : 2)!)
+                try sender.sendPowerOff(off)
+                try rejects { _ = try other.receivePowerOff(after: result) }
+                try check(!off.follows(reply(.max, tx, rx, txWraps, rxWraps)))
+                try check(!off.follows(reply(sequence, tx, rx, txWraps, .max)))
+            }
+
             // Three optional list queries follow the last SWAP_END.
             var x = tx, y = rx, sent = txWraps, received = rxWraps
             advance([128, 128, 128], &x, &sent)
@@ -44,6 +86,10 @@ func testDCPLiveLink() throws {
                 let (ap, dcp) = try pair(VPhoneDCPAFK.Series(rawValue: id)!)
                 try dcp.sendModes(final)
                 try check(try ap.receiveModes(after: result, timing: timing) == final)
+                try dcp.sendModes(final)
+                try rejects { _ = try ap.receivePowerOff(after: result) }
+                try dcp.sendPowerOff(off)
+                try rejects { _ = try ap.receiveModes(after: result, timing: timing) }
                 for index in 0 ... 9 {
                     var bad = final
                     switch index {

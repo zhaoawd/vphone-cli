@@ -60,6 +60,24 @@ struct VPhoneDCPLiveLink {
         }
     }
 
+    struct PowerOff: Codable, Equatable {
+        var sequence, txCursor, rxCursor, txWraps, rxWraps: Int
+        var offResult: UInt32
+        var sleepTicks: Int
+        var hpd: VPhoneDCPAFK.HPD
+
+        func follows(_ reply: Reply) -> Bool {
+            // One 64-byte status and one 128-byte HPD response follow
+            // the two 128-byte requests. Each entry wraps separately.
+            (2 ... 1024).contains(reply.id) && reply.sequence == 5 + 3 * reply.id && reply.endResult == 0 &&
+                reply.pairModes == nil &&
+                sequence == reply.sequence + 2 && offResult == 0 && (1 ... 2).contains(sleepTicks) &&
+                hpd == .init(result: 0, connected: false, timingCount: 0, colorCount: 0) &&
+                advances(txCursor, txWraps, from: reply.txCursor, wraps: reply.txWraps, blocks: [2, 2]) &&
+                advances(rxCursor, rxWraps, from: reply.rxCursor, wraps: reply.rxWraps, blocks: [1, 2])
+        }
+    }
+
     // Only the D16AP iBoot diagnostic uses this socket. Each ring has
     // half of the AFK allocation, including three header blocks.
     static let ringCapacity = VPhoneDCPAFK.bufferSize / 2 - 3 * VPhoneDCPAFK.blockSize
@@ -137,6 +155,16 @@ struct VPhoneDCPLiveLink {
     }
 
     func sendModes(_ modes: Modes) throws { try sendRecord(modes) }
+
+    func sendPowerOff(_ result: PowerOff) throws { try sendRecord(result) }
+
+    func receivePowerOff(after reply: Reply) throws -> PowerOff {
+        let result = try record(PowerOff.self)
+        guard reply.id == series.rawValue, result.follows(reply) else {
+            throw VPhoneT8110Error("Inconsistent DCP power-off status or link after final swap")
+        }
+        return result
+    }
 
     func receiveModes(after reply: Reply, timing: VPhoneDCPAFK.Timing, matching pair: Modes? = nil) throws -> Modes {
         let modes = try record(Modes.self)

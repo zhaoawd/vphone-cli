@@ -182,7 +182,9 @@ extension T8110Lab {
             }
         }
         if let liveSeries {
-            guard live?.report.replies.count == liveSeries.rawValue, (live?.report.finalModes != nil) == (queries != nil) else {
+            guard live?.report.replies.count == liveSeries.rawValue,
+                  (live?.report.finalModes != nil) == (queries?.readsModes == true),
+                  (live?.report.powerOff != nil) == (queries == .off) else {
                 throw VPhoneT8110Error("Missing live DCP replies")
             }
         } else if let boot {

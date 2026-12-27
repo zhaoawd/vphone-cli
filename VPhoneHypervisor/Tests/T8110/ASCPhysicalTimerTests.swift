@@ -72,12 +72,25 @@ func testASCPhysicalTimer() throws {
     try check(!wake.pending(timer, now: 1025) && !wake.claim() && wake.deadline(timer, now: 1025) == nil)
     var off = delivery
     try check(!wake.waitAfterOff() && off.offTicks == nil && off.waitAfterOff() && off.offStart == 1)
+    try check(!delivery.canSleep && !off.canSleep && !off.recordSleep() && off.sleepTicks == nil)
     try check(!off.waitAfterOff() && !off.waitAfterSwap(sequence: 8))
     for tick in 1 ..< VPhoneDCPTimerDelivery.limit {
         try check(off.resume(timer, now: 1025) && off.claim() && off.offTicks == tick - 1)
+        try check(!off.canSleep && !off.recordSleep() && off.sleepTicks == nil)
         off.disabled()
         try check(off.offTicks == tick && off.budget == VPhoneDCPTimerDelivery.limit)
+        var sample = off
+        let observed = tick == 1 || tick == 2
+        try check(sample.canSleep == observed && sample.recordSleep() == observed)
+        try check(!sample.canSleep && !sample.recordSleep())
+        try check(sample.sleepTicks == (observed ? tick : nil))
+        if observed {
+            try check(sample.resume(timer, now: 1025) && sample.claim())
+            sample.disabled()
+            try check(sample.sleepTicks == tick && sample.offTicks == tick + 1)
+        }
     }
+    print("Verified DCP sleep only after one or two completed link timer events")
     try check(!off.resume(timer, now: 1025) && !off.claim() && !off.waitAfterOff())
     for _ in 1 ..< VPhoneDCPTimerDelivery.limit {
         try check(delivery.resume(timer, now: 1025) && delivery.claim())
