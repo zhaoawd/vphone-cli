@@ -74,8 +74,14 @@ struct VPhoneD16Diagnostic {
         try diagnostic.set(HV_REG_X30, 0)
         try diagnostic.set(HV_REG_X14, 0)
         if let storage {
-            guard frame == nil, staging == nil else { throw VPhoneT8110Error("Mixed ANS and frame/staging test") }
+            guard staging == nil else { throw VPhoneT8110Error("Mixed ANS and staging test") }
             let ram = storage.ram
+            if let frame {
+                guard frame.trace.origin == .synthetic, display?.loop != nil, storage.commandCount == 8,
+                      frame.ram.base + UInt64(frame.ram.size) == ram.base else {
+                    throw VPhoneT8110Error("Expected disjoint cyclic frame and ANS queue memory")
+                }
+            }
             try bus.attachANS(ram: ram, image: storage.image)
             return try ram.withReadOnlyMapping { bytes in
                 try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,
@@ -83,6 +89,9 @@ struct VPhoneD16Diagnostic {
                 defer { hv_vm_unmap(ram.base, ram.size) }
                 try requireHV(hv_vm_protect(ram.base + 0x4000, 0xC000, UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)),
                               "ANS queue pages")
+                if let frame {
+                    return try diagnostic.runFrame(ipa, frame, storage: storage, display: display, render: render, compute: compute)
+                }
                 try diagnostic.set(HV_REG_X10, 0)
                 try diagnostic.set(HV_REG_X11, 0)
                 try diagnostic.set(HV_REG_X30, ram.base)
@@ -116,6 +125,12 @@ struct VPhoneD16Diagnostic {
             try diagnostic.set(HV_REG_X10, 0)
             return try diagnostic.execute(ipa)
         }
+        return try diagnostic.runFrame(ipa, frame, storage: nil, display: display, render: render, compute: compute)
+    }
+
+    private mutating func runFrame(_ ipa: UInt64, _ frame: VPhoneFrameMemory, storage: VPhoneANSGuest?,
+                                   display: VPhoneDCPGuest?, render: (() throws -> Void)?,
+                                   compute: VPhoneAGXDispatch.Run?) throws -> Result {
         guard frame.ram.base == 0x8_0000_0000, frame.stream == 0, frame.trace.contexts % 0x4000 == 0,
               frame.trace.context < 1024 else { throw VPhoneT8110Error("Unsupported D16 diagnostic memory layout") }
         let ttbrAddress = frame.trace.contexts + UInt64(frame.trace.context) * 16
@@ -131,20 +146,37 @@ struct VPhoneD16Diagnostic {
                 }
                 try requireHV(hv_vm_protect(display.setup.shared, 2 * VPhoneDeviceRAM.pageSize,
                                              UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "DCP command pages")
-                try diagnostic.set(HV_REG_X30, display.setup.descriptor)
+                try set(HV_REG_X30, display.setup.descriptor)
             }
-            try diagnostic.set(HV_REG_X10, frame.bankBase)
-            try diagnostic.set(HV_REG_X11, UInt64(frame.trace.displayTTBR))
-            try diagnostic.set(HV_REG_X12, ttbrAddress)
+            try set(HV_REG_X10, frame.bankBase)
+            try set(HV_REG_X11, UInt64(frame.trace.displayTTBR))
+            try set(HV_REG_X12, ttbrAddress)
             let submits = frame.trace.submission != nil
-            if submits { try diagnostic.configureSubmission(frame) }
-            var report = try diagnostic.execute(ipa, frame: frame, display: display, render: render, compute: compute)
-            report.displaySwap = try display?.finish(id: diagnostic.get(HV_REG_X27))
-            guard try diagnostic.get(HV_REG_X13) == ttbr, submits ? report.completion != nil : report.mmio == 16 else {
+            if submits { try configureSubmission(frame) }
+            if let storage {
+                // ANS reuses the graphics input registers. EL1 reloads this
+                // immutable continuation after disabling the controller.
+                let inputs = [HV_REG_X10, HV_REG_X11, HV_REG_X12, HV_REG_X14, HV_REG_X15, HV_REG_X16,
+                              HV_REG_X21, HV_REG_X22, HV_REG_X23, HV_REG_X24, HV_REG_X25, HV_REG_X26,
+                              HV_REG_X27, HV_REG_X28, HV_REG_X29, HV_REG_X30]
+                for (index, register) in inputs.enumerated() {
+                    try storage.ram.storeWord(get(register), at: storage.ram.base + 0x100 + UInt64(index * 8))
+                }
+                try set(HV_REG_X10, 0)
+                try set(HV_REG_X11, 0)
+                try set(HV_REG_X30, storage.ram.base)
+            }
+            var report = try execute(ipa, frame: frame, storage: storage, display: display, render: render, compute: compute)
+            report.displaySwap = try display?.finish(id: get(HV_REG_X27))
+            guard try get(HV_REG_X13) == ttbr, submits ? report.completion != nil : report.mmio == 16 else {
                 throw VPhoneT8110Error("Guest DART initialization failed")
             }
             report.displayProgrammed = true
             if display?.loop != nil { report.program = "D16 cyclic G14 and DCP diagnostic" }
+            if let storage {
+                report.storage = try storage.verify(get(HV_REG_X2))
+                report.program = "D16 ANS2, cyclic G14 and DCP diagnostic"
+            }
             return report
         }
     }
@@ -233,8 +265,8 @@ struct VPhoneD16Diagnostic {
         let draws = frame?.trace.graphics != nil
         let graphics = try bus.coprocessor(.graphics)
         let expectedIRQ: UInt32
-        if let storage { expectedIRQ = 0x10000 | storage.report.irq }
-        else if let display { expectedIRQ = 0x10000 | display.setup.irq }
+        if let display { expectedIRQ = 0x10000 | display.setup.irq }
+        else if let storage { expectedIRQ = 0x10000 | storage.report.irq }
         else { expectedIRQ = submits ? UInt32(truncatingIfNeeded: try get(HV_REG_X23)) : 0x10000 | bus.uartIRQ }
         let control = try system(HV_SYS_REG_SCTLR_EL1)
         try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SCTLR_EL1, control & ~1), "SCTLR_EL1")

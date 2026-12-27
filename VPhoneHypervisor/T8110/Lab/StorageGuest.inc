@@ -180,7 +180,22 @@ LansCRC:
     tbnz w8, #0, Lfailed
     mov w8, #'N'
     strb w8, [x0, #0x20]
-    b Ldone
+    // A zero display bank terminates both standalone ANS controls.
+    // Otherwise keep the CRC in x2 after the single UART interrupt.
+    add x8, x12, #0x100
+    ldp x10, x11, [x8]
+    cbz x10, Ldone
+    cmp w6, #9                   // UART and eight ANS commands
+    b.ne Lfailed
+    mov x2, x13
+    ldp x12, x14, [x8, #16]
+    ldp x15, x16, [x8, #32]
+    ldp x21, x22, [x8, #48]
+    ldp x23, x24, [x8, #64]
+    ldp x25, x26, [x8, #80]
+    ldp x27, x28, [x8, #96]
+    ldp x29, x30, [x8, #112]
+    b Ldisplay
 
 // w8 opcode, w9 namespace, w11 SQID, x16 command ordinal, w18 zero-based length,
 // x24/x25 PRPs and x27 command dwords 10 and 11.

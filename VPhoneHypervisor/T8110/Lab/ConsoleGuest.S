@@ -42,6 +42,7 @@ Ltimer:
     cbz x11, Lans
     b Lstage
 Ldisplay:
+    sub w3, w6, #1              // Prior ANS IRQs, excluding the UART
     // Optional display test. Read the UAT context from mapped guest RAM,
     // then program the display's stream 0. No AGX firmware ABI is implied.
     ldr x13, [x12]
@@ -100,7 +101,8 @@ Lnext:
     str x25, [x14, #0x800]
     str x20, [x14, #0x808]
     isb
-    cmp w6, #2
+    add w9, w3, #2
+    cmp w6, w9
     b.ne Lfailed
     mov w25, #0
     mov w1, #0                  // Additional CDM completions since the first draw
@@ -114,7 +116,7 @@ Ldraw:
     str x18, [x14, #0x800]
     str x20, [x14, #0x808]
     isb
-    mov w9, #3
+    add w9, w3, #3
     add w9, w9, w25, lsl #1
     add w9, w9, w1
     cmp w6, w9
@@ -155,6 +157,7 @@ Lirq:
     ldr w9, [x4]
     cmp w9, w5
     b.ne Lgraphics
+    cbnz w6, Lfailed             // x2 and w3 are reused after this IRQ
     ldrb w9, [x0, #0x24]
     strb w9, [x0, #0x20]
     mov w9, #0x10
@@ -180,7 +183,8 @@ Lgraphics:
     dmb sy
     cmp w11, #2
     b.eq LcheckFrameCompute
-    cmp w6, #2
+    add w9, w3, #2
+    cmp w6, w9
     b.hs LcheckDraw
     ldr w8, [x26]
     cmp w8, w27
@@ -315,6 +319,7 @@ LswapStart:
     isb
     cmp x12, #0
     cset w9, ne
+    add w9, w9, w3
     add w9, w9, #3
     add w9, w9, w25, lsl #1
     add w9, w9, w1

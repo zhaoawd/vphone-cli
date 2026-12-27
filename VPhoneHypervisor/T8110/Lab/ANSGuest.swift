@@ -23,7 +23,8 @@ struct VPhoneANSGuest {
     private let queueRequest: UInt32?
     var commandCount: Int { queueRequest == nil ? 6 : 8 }
 
-    init(directory: URL, board: VPhoneD16Board, negotiateQueues: Bool = false) throws {
+    init(directory: URL, board: VPhoneD16Board, negotiateQueues: Bool = false,
+         after frame: VPhoneDeviceRAM? = nil) throws {
         let firmware = try VPhoneD16Firmware(manifest: Data(contentsOf: directory.appendingPathComponent("BuildManifest.plist")))
         let container = try Data(contentsOf: directory.appendingPathComponent(firmware.treePath))
         try firmware.verifyTree(container)
@@ -44,7 +45,13 @@ struct VPhoneANSGuest {
         queueRequest = negotiateQueues ? 0x0001_0003 : nil
         let line = board.storage.irq
         report = Report(payloadBytes: size, blocks: blocks, crc32: checksum, irq: line)
-        ram = try VPhoneDeviceRAM(base: 0x8_0200_0000, size: 0x50000)
+        // Double buffering and DCP IPC extend beyond the standalone ANS base.
+        // Keep the two allocations disjoint within the lab's 256 MiB AP range.
+        let base = frame.map { $0.base + UInt64($0.size) } ?? 0x8_0200_0000
+        guard base >= 0x8_0000_0000, base <= 0x8_1000_0000 - 0x50000 else {
+            throw VPhoneT8110Error("No room for ANS diagnostic RAM")
+        }
+        ram = try VPhoneDeviceRAM(base: base, size: 0x50000)
         let values: [UInt64] = gates + [
             asc.base, board.storage.nvme.base, board.aic.base + VPhoneAIC2.maskClear + UInt64(line / 32) * 4,
             1 << (line % 32), 0x10000 | UInt64(line), UInt64(blocks), UInt64(checksum),

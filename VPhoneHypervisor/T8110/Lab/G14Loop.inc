@@ -68,6 +68,7 @@ LframeCompute:
     cmp w1, w25
     b.ne Lfailed
     add w9, w25, w25, lsl #1
+    add w9, w9, w3
     add w9, w9, #2
     cmp w6, w9
     b.ne Lfailed

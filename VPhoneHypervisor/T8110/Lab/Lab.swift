@@ -18,7 +18,7 @@ struct T8110Lab {
             var insetViewport = false
             var indirectCDM = false, chainedCDM = false
             var displayCycle = false, displayLive = false, displayStream = false, frameCompute = false
-            var queryModes = false
+            var queryModes = false, storageQueues = false
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 let supportsCDM = sequence || ["cdm-sample", "submission-sample", "dcp-frame-sample"].contains(arguments[1])
@@ -34,6 +34,8 @@ struct T8110Lab {
                     displayCycle = true
                 } else if option == "--display-live", !displayLive, sequence, arguments[1].hasPrefix("dcp-") {
                     displayLive = true
+                } else if option == "--storage-queues", !storageQueues, sequence, arguments[1].hasPrefix("dcp-") {
+                    storageQueues = true
                 } else if option == "--display-stream" || option == "--display-modes",
                           !displayStream, sequence, arguments[1].hasPrefix("dcp-") {
                     displayStream = true
@@ -52,6 +54,9 @@ struct T8110Lab {
             }
             let displayModes = [displayCycle, displayLive, displayStream].filter { $0 }.count
             guard displayModes <= 1 else { throw VPhoneT8110Error("Choose one DCP cycle mode") }
+            guard !storageQueues || displayStream else {
+                throw VPhoneT8110Error("--storage-queues requires --display-stream or --display-modes")
+            }
             if displayModes == 1 { displayIRQ = true; doubleBuffered = true }
             guard !frameCompute || !computedVertices else {
                 throw VPhoneT8110Error("Choose one vertex generation mode")
@@ -166,7 +171,9 @@ struct T8110Lab {
                                              timing: boot.map { try bootTiming($0, board) }, doubleBuffered: doubleBuffered,
                                              computedVertices: computedVertices, vdmPlacement: vdmPlacement,
                                              indirectCDM: indirectCDM, chainedCDM: chainedCDM, frameCompute: frameCompute)
-                try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot,
+                let storage = try storageQueues ? VPhoneANSGuest(directory: directory, board: board,
+                                                                negotiateQueues: true, after: loop.memory.ram) : nil
+                try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot, storage: storage,
                                    displayIRQ: displayIRQ, displayCycle: displayCycle, liveSeries: liveSeries, queryModes: queryModes))
             case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
