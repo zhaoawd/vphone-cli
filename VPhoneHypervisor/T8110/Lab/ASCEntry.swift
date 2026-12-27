@@ -39,6 +39,14 @@ enum VPhoneASCEntry {
         case nextGP13Zero = "gp13-next-zero", nextGP13One = "gp13-next-one"
         case panelData = "panel-data", panelEmpty = "panel-empty", panelShort = "panel-short"
         case panelSecond = "panel-second", panelZeros = "panel-zeros"
+        case panelEmptyCycle = "panel-empty-cycle", panelShortCycle = "panel-short-cycle"
+        case panelEmptyWait = "panel-empty-wait", panelShortWait = "panel-short-wait"
+        case panelEmptyZero = "panel-empty-gp13-zero", panelShortZero = "panel-short-gp13-zero"
+        case panelEmptyOne = "panel-empty-gp13-one", panelShortOne = "panel-short-gp13-one"
+        case panelEmptyGP12Zero = "panel-empty-gp12-zero", panelShortGP12Zero = "panel-short-gp12-zero"
+        case panelEmptyGP12One = "panel-empty-gp12-one", panelShortGP12One = "panel-short-gp12-one"
+        case panelEmptyHPD = "panel-empty-hpd", panelShortHPD = "panel-short-hpd"
+        case panelEmptyModes = "panel-empty-modes", panelShortModes = "panel-short-modes"
         case panelHPD = "panel-hpd", panelTiming = "panel-timing", panelModes = "panel-modes"
         case panelModeLimit = "panel-mode-limit", panelSetMode = "panel-set-mode"
         case modeWrites = "mode-writes", modeFirst = "mode-first", modeDSI = "mode-dsi", modeReady = "mode-ready"
@@ -82,6 +90,9 @@ enum VPhoneASCEntry {
         case displayOffAV = "display-off-av"
         case displayOffAVReset = "display-off-av-reset", displayOffAVPulse = "display-off-av-pulse"
         case displayOffAVCycle = "display-off-av-cycle", displayOffAVWait = "display-off-av-wait"
+        case displayOffGP13 = "display-off-gp13"
+        case displayOffGP13Zero = "display-off-gp13-zero", displayOffGP13One = "display-off-gp13-one"
+        case displayOffGP12Zero = "display-off-gp12-zero", displayOffGP12One = "display-off-gp12-one"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -93,7 +104,9 @@ enum VPhoneASCEntry {
                                               .displayOffTableFirst, .displayOffTableLast, .displayOffTableZero,
                                               .displayOffTailZero, .displayOffLink, .displayOffLinkTimer, .displayOffSleep,
                                               .displayOffPorts, .displayOffAV, .displayOffAVReset, .displayOffAVPulse,
-                                              .displayOffAVCycle, .displayOffAVWait]
+                                              .displayOffAVCycle, .displayOffAVWait, .displayOffGP13,
+                                              .displayOffGP13Zero, .displayOffGP13One,
+                                              .displayOffGP12Zero, .displayOffGP12One]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -114,6 +127,10 @@ enum VPhoneASCEntry {
                                   .dsiSetup, .dsiHeld, .dsiWaiting, .dsiPartial, .dsiStop, .dsiPorts,
                                   .gp12Zero, .gp12One, .gp12Empty, .gp12Wake, .gp12Timer, .nextGP13Zero, .nextGP13One,
                                   .panelData, .panelEmpty, .panelShort, .panelSecond, .panelZeros, .panelHPD,
+                                  .panelEmptyCycle, .panelShortCycle, .panelEmptyWait, .panelShortWait,
+                                  .panelEmptyZero, .panelShortZero, .panelEmptyOne, .panelShortOne,
+                                  .panelEmptyGP12Zero, .panelShortGP12Zero, .panelEmptyGP12One, .panelShortGP12One,
+                                  .panelEmptyHPD, .panelShortHPD, .panelEmptyModes, .panelShortModes,
                                   .panelTiming, .panelModes, .panelModeLimit, .panelSetMode,
                                   .modeWrites, .modeFirst, .modeDSI, .modeReady, .swapBegin, .swapLayer, .swapEnd,
                                   .swapSelect, .swapNotify, .plane, .planeLow, .planeHigh, .planePitch,
@@ -197,13 +214,38 @@ enum VPhoneASCEntry {
             default: offTail == nil ? nil : .status
             }
         }
+        var shortPanelReset: VPhoneDCPDSIPanel.Mode? {
+            switch self {
+            case .panelEmptyCycle, .panelEmptyWait, .panelEmptyZero, .panelEmptyOne,
+                 .panelEmptyGP12Zero, .panelEmptyGP12One, .panelEmptyHPD, .panelEmptyModes: .empty
+            case .panelShortCycle, .panelShortWait, .panelShortZero, .panelShortOne,
+                 .panelShortGP12Zero, .panelShortGP12One, .panelShortHPD, .panelShortModes: .short
+            default: nil
+            }
+        }
+        var sleepGP13: VPhoneDCPSMC.Response? {
+            switch self {
+            case .displayOffGP13, .panelEmptyWait, .panelShortWait: .observe
+            case .displayOffGP13Zero, .panelEmptyZero, .panelShortZero: .zero
+            case .displayOffGP13One, .panelEmptyOne, .panelShortOne: .one
+            default: sleepGP12 == nil ? nil : .zero
+            }
+        }
+        var sleepGP12: VPhoneDCPSMC.Response? {
+            switch self {
+            case .displayOffGP12Zero, .panelEmptyGP12Zero, .panelShortGP12Zero,
+                 .panelEmptyHPD, .panelShortHPD, .panelEmptyModes, .panelShortModes: .zero
+            case .displayOffGP12One, .panelEmptyGP12One, .panelShortGP12One: .one
+            default: nil
+            }
+        }
         var offPMGR: VPhoneDCPPMGR.Off? {
             switch self {
             case .displayOffAV: .disable
             case .displayOffAVReset: .reset
             case .displayOffAVPulse: .pulse
             case .displayOffAVCycle, .displayOffAVWait: .cycle
-            default: nil
+            default: isStream && sleepGP13 != nil ? .cycle : nil
             }
         }
         var offPorts: Bool { self == .displayOffPorts || offPMGR != nil }
@@ -302,7 +344,7 @@ enum VPhoneASCEntry {
             case .panelShort: .short
             case .panelSecond: .second
             case .panelZeros, .panelHPD, .panelTiming, .panelModes, .panelModeLimit, .panelSetMode: .zeros
-            default: modeSet == nil ? nil : .zeros
+            default: shortPanelReset ?? (modeSet == nil ? nil : .zeros)
             }
         }
         var nextGP13: VPhoneDCPSMC.Response? {
@@ -445,9 +487,9 @@ enum VPhoneASCEntry {
             }
             let commands: [VPhoneDCPAFK.Operation] = [.hpd, .timing, .color, .setMode, .swapBegin, .swapLayer, .swapEnd]
             let limit = switch self {
-            case .panelHPD: 1
+            case .panelHPD, .panelEmptyHPD, .panelShortHPD: 1
             case .panelTiming: 2
-            case .panelModes: 3
+            case .panelModes, .panelEmptyModes, .panelShortModes: 3
             case .panelModeLimit, .panelSetMode: 4
             case .swapBegin: 5
             case .swapLayer: 6
@@ -539,7 +581,9 @@ enum VPhoneASCEntry {
         let capacity: VPhoneASCIOP.LogCapacity
         if mode.isStream { capacity = .displayStream(series) }
         else if swaps > 2 { capacity = .displaySequence }
-        else { capacity = mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard }
+        else if mode == .panelSetMode || mode.modeSet != nil || mode.shortPanelReset != nil {
+            capacity = .displayCommands
+        } else { capacity = .standard }
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile, capacity: capacity) : nil
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?

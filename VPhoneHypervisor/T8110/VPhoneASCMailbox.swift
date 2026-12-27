@@ -1,5 +1,5 @@
 /// Independent ASC ports. The isolated peer offers one scratch page
-/// for initialization and can respond to three ordered display key writes.
+/// for initialization and can respond to five ordered display key writes.
 struct VPhoneDCPSMC: Encodable {
     enum Response { case observe, zero, one }
     struct DisplayWrite: Encodable {
@@ -20,8 +20,11 @@ struct VPhoneDCPSMC: Encodable {
     private(set) var gp13: DisplayWrite?
     private(set) var gp12: DisplayWrite?
     private(set) var nextGP13: DisplayWrite?
+    private(set) var sleepGP13: DisplayWrite?
+    private(set) var sleepGP12: DisplayWrite?
     private enum CodingKeys: CodingKey {
-        case window, requests, statusReads, replyReads, offered, received, notification, gp13, gp12, nextGP13
+        case window, requests, statusReads, replyReads, offered, received, notification
+        case gp13, gp12, nextGP13, sleepGP13, sleepGP12
     }
     var hasReply: Bool { inbox.first != nil }
 
@@ -85,6 +88,20 @@ struct VPhoneDCPSMC: Encodable {
         return nextGP13?.status != nil
     }
 
+    mutating func offerSleepGP13(_ page: UnsafeRawBufferPointer, response: Response) -> Bool {
+        guard sleepGP13 == nil, nextGP13?.status == 0, nextGP13?.consumed == true,
+              nextGP13?.notification == 0x80 else { return false }
+        sleepGP13 = offerWrite(page, command: 0x6750_3133_0004_0011, expected: 0x0080_0000, response: response)
+        return sleepGP13?.status != nil
+    }
+
+    mutating func offerSleepGP12(_ page: UnsafeRawBufferPointer, response: Response) -> Bool {
+        guard sleepGP12 == nil, sleepGP13?.consumed == true, sleepGP13?.notification == 0x80,
+              response == .observe || sleepGP13?.status == 0 else { return false }
+        sleepGP12 = offerWrite(page, command: 0x6750_3132_0004_0011, expected: 0x0300_0001, response: response)
+        return sleepGP12?.status != nil
+    }
+
     // Sample the page only at WFI. Match the key, tag, length and
     // payload before consuming the request. Passive probes leave it queued.
     private mutating func offerWrite(_ page: UnsafeRawBufferPointer, command: UInt64, expected: UInt32,
@@ -103,7 +120,9 @@ struct VPhoneDCPSMC: Encodable {
     mutating func receive(_ pair: VPhoneASCFIFOTrace.Pair) -> VPhoneASCMailbox.Message? {
         guard pair.offset == 0x4890, pair.first == nil, pair.second == nil,
               let reply = inbox.pop() else { return nil }
-        if nextGP13?.status != nil { nextGP13?.consumed = true }
+        if sleepGP12?.status != nil { sleepGP12?.consumed = true }
+        else if sleepGP13?.status != nil { sleepGP13?.consumed = true }
+        else if nextGP13?.status != nil { nextGP13?.consumed = true }
         else if gp12?.status != nil { gp12?.consumed = true }
         else if gp13?.status != nil { gp13?.consumed = true }
         else { received = reply }
@@ -115,6 +134,12 @@ struct VPhoneDCPSMC: Encodable {
               value.nonzeroBitCount == 1 else { return false }
         if notification == nil {
             notification = value
+        } else if sleepGP12?.consumed == true {
+            guard sleepGP12?.notification == nil, value == 0x80 else { return false }
+            sleepGP12?.notification = value
+        } else if sleepGP13?.consumed == true {
+            guard sleepGP13?.notification == nil, value == 0x80 else { return false }
+            sleepGP13?.notification = value
         } else if nextGP13?.consumed == true {
             guard nextGP13?.notification == nil, value == 0x80 else { return false }
             nextGP13?.notification = value
@@ -545,7 +570,10 @@ struct VPhoneASCFIFOTrace {
     }
 
     mutating func access(_ pending: VPhoneASCIOP.Pending) -> UInt64? {
-        let limit = afk?.repeatIRQ == true ? 2048 + 32 * (afk?.series.additionalSwaps ?? 0) : 1024
+        // A two-swap shutdown can cross 1024 accesses while acknowledging
+        // syslog records. It has no third-swap IRQ to select the longer log.
+        let extended = afk?.repeatIRQ == true || afk?.phase == .requestingOff || afk?.phase == .offReply
+        let limit = extended ? 2048 + 32 * (afk?.series.additionalSwaps ?? 0) : 1024
         guard log.count < limit else { return nil }
         let offset = pending.offset, width = pending.width
         let result: UInt64

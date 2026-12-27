@@ -399,6 +399,13 @@ enum VPhoneFirmwareEntry {
                    delivery.claims > 0, delivery.disables == delivery.claims {
                     offered = smc?.offerNextGP13(smcPage, response: response) == true
                 }
+                if !offered, let response = peerMode?.sleepGP13, display?.pmgr?.portStopped == true,
+                   let delivery, delivery.portWaitTicks != nil, delivery.claims == delivery.disables, let smcPage {
+                    offered = smc?.offerSleepGP13(smcPage, response: response) == true
+                    if !offered {
+                        offered = smc?.offerSleepGP12(smcPage, response: peerMode?.sleepGP12 ?? .observe) == true
+                    }
+                }
                 if offered {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC reply")
                     continue
@@ -537,7 +544,8 @@ enum VPhoneFirmwareEntry {
                smc?.gp12?.notification == 0x80, smc?.gp12?.status == 0,
                io?.canReceive(on: .timer) == true,
                let deadline = delivery?.idleDeadline(timer, now: mach_absolute_time(),
-                                                       stopped: stopped, extend: peerMode == .displayOffAVWait) {
+                                                       stopped: stopped, extend: peerMode == .displayOffAVWait ||
+                                                           peerMode?.sleepGP13 != nil) {
                 if deadline > mach_absolute_time() { _ = mach_wait_until(deadline) }
                 if delivery?.resume(timer, now: mach_absolute_time()) == true {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "resume DCP on physical timer expiry")
@@ -664,8 +672,15 @@ enum VPhoneFirmwareEntry {
                     panelStep = display?.pipe?.displayIRQ?.commandReady == true ? .afterIRQ : nil
                 }
                 var offTail = panelStep == .afterOffIRQ && display?.dsi?.panel?.offCommand == .empty ? peerMode?.offTail : nil
-                let afterPorts = fifo?.afk?.phase == .requestingOff && display?.dsi?.panel?.offCommand == .portZero
-                    ? peerMode?.offPMGR : nil
+                let afterPorts: VPhoneDCPPMGR.Off?
+                if fifo?.afk?.phase == .requestingOff, display?.dsi?.panel?.offCommand == .portZero {
+                    afterPorts = peerMode?.offPMGR
+                } else if peerMode?.shortPanelReset != nil, fifo?.afk?.phase == .requestingPower,
+                          display?.dsi?.shortPanelStopped == true {
+                    afterPorts = .cycle
+                } else {
+                    afterPorts = nil
+                }
                 if offTail == .bankIdle, let ticks = delivery?.offTicks { offTail = .poll(ticks) }
                 let result: UInt64?
                 if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {

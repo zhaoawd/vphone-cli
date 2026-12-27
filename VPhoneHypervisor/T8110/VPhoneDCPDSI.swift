@@ -101,6 +101,13 @@ struct VPhoneDCPDSI: Encodable {
     // Require the observed control sequence and return the stored register
     // contents. The access index is local to this part of the power request.
     private var portIndex = 0
+    var shortPanelStopped: Bool {
+        guard let panel, panel.mode == .empty || panel.mode == .short, !panel.displayOn, panel.sleeping,
+              panel.offCommand == nil, log.count >= 12 else { return false }
+        return log.suffix(12).enumerated().allSatisfy { step, entry in
+            Self.portAccess(step, entry.offset, entry.write ? entry.value : nil, stored: entry.value)
+        }
+    }
     static func portAccess(_ step: Int, _ offset: UInt64, _ write: UInt32?, stored: UInt32?) -> Bool {
         switch (step, offset, write) {
         case (0, 0xC4, 0), (1, 0xC8, 0), (3, 0x94, 2), (4, 0xC4, 0), (5, 0xC8, 0),
