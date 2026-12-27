@@ -61,9 +61,30 @@ func testDCPWakeSequence() throws {
         try check(!bad.begin(initial, counts: counts, prior: swap()))
         try check(!bad.started && bad.accessCount == 0)
     }
-    for step in [Wake.Step.read, .writes, .restore, .swap, .program, .size, .acd38, .acd7c] {
-        var wake = step == .acd38 || step == .acd7c ? acdTrace(step) : trace(step)
-        try check(wake.begin(initial, counts: counts, prior: swap()))
+    let tables = try WakeTableFixture()
+    let tableCounts = (tuning.count + VPhoneDCPPowerTable.count, counts.restored)
+    var incomplete = acdTrace(.tables)
+    try check(!incomplete.begin(initial, counts: counts, prior: swap(), tableReads: tables.reads))
+    var wrong = acdTrace(.power)
+    tables.capture(in: &wrong, changed: true)
+    try check(!wrong.begin(initial, counts: tableCounts, prior: swap(),
+                           tableReads: tables.reads, powerTable: tables.power))
+    var probeTable = acdTrace(.power)
+    tables.capture(in: &probeTable)
+    try check(!probeTable.begin(initial, counts: tableCounts, prior: swap(), tableReads: tables.reads))
+    var nonzero = tables.reads
+    nonzero[3].lastValue = 1
+    for bad in [[], Array(tables.reads.dropLast()), Array(tables.reads.reversed()), nonzero] {
+        try check(!probeTable.begin(initial, counts: tableCounts, prior: swap(),
+                                    tableReads: bad, powerTable: tables.power))
+        try check(!probeTable.started && probeTable.tableStores == nil && probeTable.accessCount == 0)
+    }
+    for step in [Wake.Step.read, .writes, .restore, .swap, .program, .size,
+                 .acd38, .acd7c, .tables, .power, .held, .clear] {
+        var wake = step.comparesACD38 ? acdTrace(step) : trace(step)
+        if step.comparesTables { tables.capture(in: &wake) }
+        try check(wake.begin(initial, counts: step.comparesTables ? tableCounts : counts, prior: swap(),
+                             tableReads: tables.reads, powerTable: tables.power))
         try check(!wake.begin(initial, counts: counts, prior: swap()))
         wake.captureTuning(0x40004, value: 99)
         wake.captureProgram(0x48154, value: 1)
@@ -85,6 +106,12 @@ func testDCPWakeSequence() throws {
             try check(wake.access(window: 1, offset: offset, write: value) == value)
         }
         try check(wake.writes == 3 && wake.accessCount == 4)
+        if step.comparesTables {
+            for i in 0 ..< VPhoneDCPPowerTable.count {
+                let value = tables.word(i, last: true)
+                try check(wake.access(window: 1, offset: tables.offset(i), write: value) == value)
+            }
+        }
         if step == .writes {
             try check(wake.access(window: 1, offset: 0x46100, write: 0) == nil)
             continue
@@ -112,8 +139,8 @@ func testDCPWakeSequence() throws {
         try check(wake.access(window: 1, offset: 0xAC01C, write: 0) == nil)
         try check(wake.access(window: 1, offset: 0xAC01C, write: size) == size)
         try check(wake.access(window: 1, offset: 0x48154, write: 1) == nil)
-        try check(wake.accessCount == 63 && wake.programWrites == 59)
-        if step == .acd38 || step == .acd7c {
+        try check(wake.accessCount == 60 + wake.writes && wake.programWrites == 59)
+        if step.comparesACD38 {
             for i in 59 ..< 93 {
                 try check(wake.access(window: 1, offset: 0xAC108, write: UInt32(i)) == UInt32(i))
             }
@@ -134,6 +161,109 @@ func testDCPWakeSequence() throws {
             try check(wake.programWrites == 95 && wake.acd7c == (step == .acd38 ? nil : 2))
             try check(wake.access(window: 1, offset: 0xACD7C, write: next) == nil)
             try check(wake.access(window: 1, offset: 0x48154, write: 1) == nil)
+            if step.comparesTables { try tables.checkStores(&wake) }
         }
+    }
+}
+
+// The synthetic uploads differ in their middle words. Checking only
+// the first and last values would miss a change of source.
+private struct WakeTableFixture {
+    typealias Power = VPhoneDCPPowerTable
+    var reads = [VPhoneDCPTunables.Run]()
+    var power = Power(.last, tailZero: true)
+
+    init() throws {
+        for base: UInt64 in [0x50000, 0x58000] {
+            reads.append(.init(logIndex: 1, accessIndex: reads.count * 2, source: .stored,
+                               start: base + 0x24, firstValue: 1, end: base + 0x2C, lastValue: 1))
+            reads.append(.init(logIndex: 1, accessIndex: reads.count * 2 + 1, source: .zero,
+                               start: base + 0x38, firstValue: 0, end: base + 0x38, lastValue: 0))
+        }
+        for last in [false, true] {
+            for i in 0 ..< Power.count {
+                try check(power.store(offset(i), word(i, last: last)))
+            }
+        }
+        for i in 0 ..< Power.count {
+            try check(power.read(offset(i)) == word(i, last: true))
+        }
+        try check(!power.matchesReadback(at: 0, first: 0, last: 0))
+        for i in 0 ..< 228 { try check(power.read(0x115E6C + UInt64(4 * i)) == 0) }
+        try check(!power.matchesReadback(at: -1, first: 0, last: 0))
+        try check(!power.matchesReadback(at: Power.count, first: 0, last: 0))
+        try check(!power.matchesReadback(at: 1, first: 2, last: 0x201))
+    }
+
+    func offset(_ i: Int) -> UInt64 { Power.base + UInt64(i * 4) }
+
+    func word(_ i: Int, last: Bool) -> UInt32 {
+        UInt32(i) + (last && i > 0 && i < Power.count - 1 ? 0x200 : 0)
+    }
+
+    func capture(in wake: inout VPhoneDCPWakeSequence, changed: Bool = false) {
+        for i in 0 ..< Power.count {
+            let value = word(i, last: true) ^ (changed && i == Power.count / 2 ? 1 : 0)
+            wake.captureTuning(offset(i), value: value)
+        }
+        for i in 95 ..< 107 { wake.captureProgram(0xAC108, value: UInt32(i)) }
+        wake.captureProgram(0x120000, value: 1)
+        wake.captureProgram(0x70000, value: 0)
+        for last in [false, true] {
+            for i in 0 ..< Power.count {
+                wake.captureProgram(offset(i), value: word(i, last: last))
+            }
+        }
+        wake.captureProgram(0x184030, value: 1)
+        wake.captureProgram(0x187F88, value: 3)
+    }
+
+    func checkStores(_ wake: inout VPhoneDCPWakeSequence) throws {
+        for i in 95 ..< 107 {
+            try check(wake.access(window: 1, offset: 0xAC108, write: UInt32(i)) == UInt32(i))
+        }
+        try check(wake.access(window: 1, offset: 0x120000, write: 1) == 1)
+        let before = wake.accessCount
+        let controls: [(UInt64, UInt32)] = [(0x38, 0), (0x21C, 65536), (0x228, 0), (0x220, 65536),
+                                            (0x22C, 0), (0x224, 65536), (0x230, 0)]
+        for base: UInt64 in [0x50000, 0x58000] {
+            for (address, value) in controls {
+                let reg = base + address
+                try check(wake.access(window: 1, offset: 0x70000, write: 0) == nil)
+                try check(wake.access(window: 0, offset: reg, write: value) == nil)
+                try check(wake.access(window: 1, offset: reg, write: nil) == nil)
+                try check(wake.access(window: 1, offset: reg, write: value ^ 1) == nil)
+                try check(wake.access(window: 1, offset: reg ^ 0x8000, write: value) == nil)
+                try check(wake.access(window: 1, offset: reg, write: value) == value)
+            }
+        }
+        try check(wake.accessCount == before + 14 && wake.programWrites == 108 && wake.tableStores?.count == 14)
+        try check(wake.access(window: 1, offset: 0x58230, write: 0) == nil)
+        try check(wake.access(window: 1, offset: 0x70000, write: 0) == 0)
+        for second in [false, true] {
+            let useLast = second || wake.step != .tables
+            for i in 0 ..< Power.count {
+                let value = word(i, last: useLast)
+                if i == 1 {
+                    try check(wake.access(window: 1, offset: offset(i), write: word(i, last: !useLast)) == nil)
+                }
+                try check(wake.access(window: 1, offset: offset(i), write: value) == value)
+            }
+        }
+        try check(wake.access(window: 1, offset: 0x184030, write: nil) == nil)
+        try check(wake.access(window: 1, offset: 0x184030, write: 1) == 1)
+        let count = wake.accessCount
+        try check(wake.access(window: 1, offset: 0x187F88, write: 3) == nil)
+        try check(wake.access(window: 0, offset: 0x184030, write: nil) == nil)
+        try check(wake.access(window: 1, offset: 0x184030, write: 1) == nil)
+        let expected: UInt32? = switch wake.step {
+        case .held: 1
+        case .clear: 0
+        default: nil
+        }
+        try check(wake.access(window: 1, offset: 0x184030, write: nil) == expected)
+        try check(wake.access(window: 1, offset: 0x184030, write: nil) == nil)
+        try check(wake.accessCount == count + (expected == nil ? 0 : 1) && wake.resetRead == expected)
+        try check(wake.access(window: 1, offset: 0x187F88, write: 3) == (expected == 0 ? 3 : nil))
     }
 }

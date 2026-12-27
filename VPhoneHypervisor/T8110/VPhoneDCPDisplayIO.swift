@@ -310,7 +310,8 @@ struct VPhoneDCPPipe: Encodable {
         else { return false }
         let matches = swapTables?.runs.filter { $0.window == 0 && $0.start == 0x46094 }
         let prior = swapTables?.complete == true && matches?.count == 1 ? matches?.first : nil
-        return wake?.begin(input, counts: (writes, count), prior: prior) == true
+        return wake?.begin(input, counts: (writes, count), prior: prior,
+                           tableReads: tunables?.readRuns ?? [], powerTable: powerTable) == true
     }
 
     enum ModeSet: String, Encodable { case writes, firstZero, bothZero, panel }

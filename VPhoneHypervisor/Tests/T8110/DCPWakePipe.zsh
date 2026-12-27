@@ -6,7 +6,7 @@ inputs=${2:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-dcp-wake-pipe.XXXXXXXX")
 function cleanup_wake_pipe() {
-    rm -f "$out"/{notify,read,writes,restore,swap,program,size,acd38,acd7c}.json
+    rm -f "$out"/{notify,read,writes,restore,swap,program,size,acd38,acd7c,tables,power,held,clear}.json
     rmdir "$out"
 }
 trap cleanup_wake_pipe EXIT
@@ -19,7 +19,19 @@ function no_pipe_field() {
     fi
 }
 function compare_pipe_field() {
-    plutil -extract "$1" xml1 -o - "$file" | cmp - <(plutil -extract "$1" xml1 -o - "$out/notify.json")
+    plutil -extract "$1" xml1 -o - "$file" | cmp - <(plutil -extract "$1" xml1 -o - "$out/${2:-notify}.json")
+}
+function check_table_stores() {
+    local i=0 base offset word key
+    [[ $(pipe_field pipe.wake.tableStores) == 14 ]]
+    for base in 0x50000 0x58000; do
+        for offset word in 0x38 0 0x21c 65536 0x228 0 0x220 65536 0x22c 0 0x224 65536 0x230 0; do
+            key=pipe.wake.tableStores.$i
+            [[ $(pipe_field "$key.window") == 1 && $(pipe_field "$key.write") == true ]]
+            [[ $(pipe_field "$key.offset") == "$((base + offset))" && $(pipe_field "$key.value") == "$word" ]]
+            (( ++i ))
+        done
+    done
 }
 
 for count in 2 8 83; do
@@ -53,15 +65,32 @@ for count in 2 8 83; do
         program  13727 66 0xac01c 0x09240438 0x182de0 \
         size     13727 93 0xacd38 2          0x182f04 \
         acd38    13727 94 0xacd7c 2          0x182f44 \
-        acd7c    13727 108 0x50038 0         0xf091c; do
+        acd7c    13727 108 0x50038 0         0xf091c \
+        tables   13727 2416 0x111004 0x200   0xf091c \
+        power    13727 9341 0x184030 read    0x210400 \
+        held     13727 9341 0        wait    0x2324 \
+        clear    13727 9358 0x460e4  read    0x23c600; do
         probe=dcp-display-off-on-$mode
         file=$out/$mode.json
         "$lab" "$probe" "$inputs" "$count" > "$file"
         [[ $(pipe_field afk.phase) == requestingWake && $(pipe_field afk.swapID) == "$count" ]]
-        [[ $(pipe_field stop) == memoryWrite && $(pipe_field pcOffset) == "$((pc))" ]]
-        [[ $(pipe_field pipe.pending.window) == 1 && $(pipe_field pipe.pending.width) == 4 ]]
-        [[ $(pipe_field pipe.pending.reason) == unsupported && $(pipe_field pipe.pending.offset) == "$((offset))" ]]
-        [[ $(pipe_field pipe.pending.store) == "$((value))" && $(pipe_field pipe.wake.step) == "$mode" ]]
+        [[ $(pipe_field pipe.wake.step) == "$mode" && $(pipe_field pcOffset) == "$((pc))" ]]
+        if [[ $value == wait ]]; then
+            [[ $(pipe_field stop) == wait ]]
+            no_pipe_field pipe.pending
+            no_pipe_field accessIPA
+        else
+            bank=1
+            if [[ $mode == clear ]]; then bank=0; fi
+            [[ $(pipe_field pipe.pending.window) == "$bank" && $(pipe_field pipe.pending.width) == 4 ]]
+            [[ $(pipe_field pipe.pending.reason) == unsupported && $(pipe_field pipe.pending.offset) == "$((offset))" ]]
+            if [[ $value == read ]]; then
+                [[ $(pipe_field stop) == memoryRead ]]
+                no_pipe_field pipe.pending.store
+            else
+                [[ $(pipe_field stop) == memoryWrite && $(pipe_field pipe.pending.store) == "$((value))" ]]
+            fi
+        fi
         [[ $(pipe_field pipe.wake.read) == 0 && $(pipe_field pipe.wake.writes) == "$writes" ]]
         [[ $(pipe_field pipe.wake.programWrites) == "$programmed" ]]
         if (( programmed >= 56 )); then
@@ -84,6 +113,16 @@ for count in 2 8 83; do
         else
             no_pipe_field pipe.wake.acd7c
         fi
+        case $mode in
+            tables) check_table_stores ;;
+            power|held|clear) compare_pipe_field pipe.wake.tableStores tables ;;
+            *) no_pipe_field pipe.wake.tableStores ;;
+        esac
+        case $mode in
+            held) [[ $(pipe_field pipe.wake.resetRead) == 1 ]] ;;
+            clear) [[ $(pipe_field pipe.wake.resetRead) == 0 ]] ;;
+            *) no_pipe_field pipe.wake.resetRead ;;
+        esac
         for key in afk afkProgress displayPMGR performance smc dsi pipe.log pipe.tunables pipe.program \
                    pipe.swapTables pipe.offIRQ pipe.powerTable; do
             compare_pipe_field "$key"

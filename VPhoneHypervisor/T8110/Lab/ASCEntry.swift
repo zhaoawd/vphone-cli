@@ -114,6 +114,10 @@ enum VPhoneASCEntry {
         case displayOffOnSize = "display-off-on-size"
         case displayOffOnACD38 = "display-off-on-acd38"
         case displayOffOnACD7C = "display-off-on-acd7c"
+        case displayOffOnTables = "display-off-on-tables"
+        case displayOffOnPower = "display-off-on-power"
+        case displayOffOnHeld = "display-off-on-held"
+        case displayOffOnClear = "display-off-on-clear"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -132,7 +136,8 @@ enum VPhoneASCEntry {
                                               .displayOffHPDPending, .displayOffHPD, .displayOffOn, .displayOffOnPMGR,
                                               .displayOffOnSelect, .displayOffOnNotify, .displayOffOnRead, .displayOffOnWrites,
                                               .displayOffOnRestore, .displayOffOnSwap, .displayOffOnProgram, .displayOffOnSize,
-                                              .displayOffOnACD38, .displayOffOnACD7C]
+                                              .displayOffOnACD38, .displayOffOnACD7C, .displayOffOnTables,
+                                              .displayOffOnPower, .displayOffOnHeld, .displayOffOnClear]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -331,6 +336,10 @@ enum VPhoneASCEntry {
             case .displayOffOnSize: .size
             case .displayOffOnACD38: .acd38
             case .displayOffOnACD7C: .acd7c
+            case .displayOffOnTables: .tables
+            case .displayOffOnPower: .power
+            case .displayOffOnHeld: .held
+            case .displayOffOnClear: .clear
             default: nil
             }
         }

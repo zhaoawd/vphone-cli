@@ -368,7 +368,7 @@ private func testDCPDisplayIRQ() throws {
 private func testPowerTable() throws {
     let base: UInt64 = 0x111000
     let count = 3459
-    let variants: [(VPhoneDCPPowerTable.Input, Bool)] = [(.first, false), (.last, false), (.zero, false), (.last, true)]
+    let variants = VPhoneDCPPowerTable.Input.allCases.flatMap { [($0, false), ($0, true)] }
     for (input, tail) in variants {
         var table = VPhoneDCPPowerTable(input, tailZero: tail)
         try check(table.read(0x115E6C) == nil && !table.tailComplete)
@@ -410,6 +410,9 @@ private func testPowerTable() throws {
             try check(table.accessCount == count)
         }
         try check(table.uploads[0].crc32 != table.uploads[1].crc32)
+        try check(table.matchesReadback(at: 1, first: 1, last: 16385) == (input == .last && tail))
+        try check(!table.matchesReadback(at: 1, first: 2, last: 16385))
+        try check(!table.matchesReadback(at: 1, first: 1, last: 16386))
         if input == .zero {
             try check(table.firstValue == 0 && table.lastValue == 0)
             try check(table.crc32 != table.uploads[0].crc32 && table.crc32 != table.uploads[1].crc32)

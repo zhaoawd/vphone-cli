@@ -30,6 +30,12 @@ struct VPhoneDCPPowerTable: Encodable {
         if tailZero { tailReads = 0 }
     }
 
+    func matchesReadback(at index: Int, first: UInt32, last: UInt32) -> Bool {
+        guard input == .last, reads == Self.count, tailComplete, uploads.count == 2,
+              differences > 0, (0 ..< Self.count).contains(index) else { return false }
+        return words[index] == first && words[Self.count + index] == last
+    }
+
     // Called only for aligned window 1 programming stores in this range.
     func expects(_ offset: UInt64) -> Bool {
         words.count < 2 * Self.count && offset == Self.base + UInt64(words.count % Self.count) * 4
