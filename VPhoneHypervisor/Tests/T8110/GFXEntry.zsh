@@ -209,6 +209,7 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$guard_report.changes.1.after") == $((0x200008000546c3 + index * 0xc000)) ]]
     [[ $(read_gfx_observation "$guard_report.stackFault") == 36 && $(read_gfx_observation "$index.guestSyndrome") == 0x9600004f ]]
     ! print -r -- "$result" | plutil -extract "$guard_report.pending" raw -o - - >/dev/null 2>&1
+    ! print -r -- "$result" | plutil -extract "$guard_report.el1Fault" raw -o - - >/dev/null 2>&1
     [[ $(read_gfx_observation "$index.changedDataPages") == 10 ]]
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
@@ -217,14 +218,46 @@ print "gfx-stack-page verified both GL1 page changes and the expected guardedSta
 result=$("$lab" gfx-shadow "$inputs")
 [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
 shadow_fault_pcs=(0xffffff80000402d8 0xffffff8000048a50)
+shadow_fault_offsets=(262872 297552)
+shadow_link_pcs=(0xffffff80000401c0 0xffffff8000048938)
+shadow_link_offsets=(262592 297272)
+shadow_object_addrs=(0xffffff80000ef2c8 0xffffff80000fb2c8)
 for index in 0 1; do
     guard_report=$index.gfxGuard
     shadow=$guard_report.shadow
+    fault=$guard_report.el1Fault
+    slot=$((index + 1))
     [[ $(read_gfx_observation "$index.stop") == guestSynchronous && $(read_gfx_observation "$index.pcOffset") == 8192 ]]
     [[ $(read_gfx_observation "$index.vectorBase") == 0xffffff8000002000 ]]
     [[ $(read_gfx_observation "$index.guestSyndrome") == 0x96000004 ]]
     [[ $(read_gfx_observation "$index.guestFaultAddress") == 0x40 ]]
-    [[ $(read_gfx_observation "$index.guestFaultPC") == ${shadow_fault_pcs[$((index + 1))]} ]]
+    [[ $(read_gfx_observation "$index.guestFaultPC") == ${shadow_fault_pcs[$slot]} ]]
+    [[ $(read_gfx_observation "$fault.classification") == nullBaseDisabledTTBR0Read ]]
+    [[ $(read_gfx_observation "$fault.stage1Only") == true ]]
+    [[ $(read_gfx_observation "$fault.ec") == 37 && $(read_gfx_observation "$fault.write") == false ]]
+    [[ $(read_gfx_observation "$fault.dfsc") == 4 && $(read_gfx_observation "$fault.faultKind") == translationL0 ]]
+    [[ $(read_gfx_observation "$fault.addressSpace") == ttbr0 && $(read_gfx_observation "$fault.epd0") == true ]]
+    [[ $(read_gfx_observation "$fault.epd1") == false && $(read_gfx_observation "$fault.translationDisabled") == true ]]
+    [[ $(read_gfx_observation "$fault.ttbr0Base") == 0x0 && $(read_gfx_observation "$fault.far") == 0x40 ]]
+    [[ $(read_gfx_observation "$fault.faultPC") == ${shadow_fault_pcs[$slot]} ]]
+    [[ $(read_gfx_observation "$fault.faultPCOffset") == ${shadow_fault_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$fault.link") == ${shadow_link_pcs[$slot]} ]]
+    [[ $(read_gfx_observation "$fault.linkOffset") == ${shadow_link_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$fault.access.word") == 0xb940410a && $(read_gfx_observation "$fault.access.write") == false ]]
+    [[ $(read_gfx_observation "$fault.access.width") == 4 && $(read_gfx_observation "$fault.access.baseRegister") == 8 ]]
+    [[ $(read_gfx_observation "$fault.access.targetRegister") == 10 && $(read_gfx_observation "$fault.access.baseValue") == 0x0 ]]
+    [[ $(read_gfx_observation "$fault.access.offset") == 64 && $(read_gfx_observation "$fault.access.computedAddress") == 0x40 ]]
+    [[ $(read_gfx_observation "$fault.access.matchesFAR") == true ]]
+    [[ $(read_gfx_observation "$fault.baseLoad.sourceOffset") == $((shadow_fault_offsets[slot] - 8)) ]]
+    [[ $(read_gfx_observation "$fault.baseLoad.objectRegister") == 0 ]]
+    [[ $(read_gfx_observation "$fault.baseLoad.objectAddress") == ${shadow_object_addrs[$slot]} ]]
+    [[ $(read_gfx_observation "$fault.baseLoad.fieldOffset") == 8 ]]
+    [[ $(read_gfx_observation "$fault.baseLoad.loadedValue") == 0x0 && $(read_gfx_observation "$fault.baseLoad.matchesBase") == true ]]
+    [[ $(read_gfx_observation "$fault.platformParameters") == 4 ]]
+    [[ $(read_gfx_observation "$fault.platformParameters.0.tag") == CpAd && $(read_gfx_observation "$fault.platformParameters.0.value") == 0 ]]
+    [[ $(read_gfx_observation "$fault.platformParameters.1.tag") == WrAd && $(read_gfx_observation "$fault.platformParameters.1.value") == 0 ]]
+    [[ $(read_gfx_observation "$fault.platformParameters.2.tag") == IOBA && $(read_gfx_observation "$fault.platformParameters.2.value") == 0 ]]
+    [[ $(read_gfx_observation "$fault.platformParameters.3.tag") == IOSZ && $(read_gfx_observation "$fault.platformParameters.3.value") == 0 ]]
     [[ $(read_gfx_observation "$shadow.el1Root") == 0x800200000 && $(read_gfx_observation "$shadow.gl1Root") == 0x800220000 ]]
     [[ $(read_gfx_observation "$shadow.el1ASID") == 1 && $(read_gfx_observation "$shadow.gl1ASID") == 2 ]]
     [[ $(read_gfx_observation "$shadow.dispatcherReturnedTo") == 2712 ]]
@@ -247,4 +280,4 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedDataPages") == 12 ]]
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
-print "gfx-shadow completed GL1 command 1 via dual-view shadow tables, returned via GEXIT to EL1, and stopped at unmapped ASC +0x40 read"
+print "gfx-shadow completed GL1 command 1 via dual-view shadow tables, returned via GEXIT to EL1, and classified the post-GEXIT null-base +0x40 stage-1 read fault (WrAd/CpAd/IOBA/IOSZ unset)"

@@ -17,6 +17,7 @@ final class VPhoneGFXGuardCPU {
         var changes = [VPhoneGFXMappingChange]()
         var stackFault: Int?
         var shadow: VPhoneGFXShadowTables.Report?
+        var el1Fault: VPhoneGFXSyncFault?
     }
 
     private struct Point {
@@ -286,10 +287,54 @@ final class VPhoneGFXGuardCPU {
         return change
     }
 
+    /// Read-only inspection of a post-GEXIT EL1 synchronous exception when
+    /// `gfx-shadow` hits the guest's EL1 vector table.
+    private func inspectEL1Fault(_ system: (hv_sys_reg_t) throws -> UInt64) throws -> VPhoneGFXSyncFault {
+        let elr = try system(HV_SYS_REG_ELR_EL1)
+        let esr = try system(HV_SYS_REG_ESR_EL1)
+        let far = try system(HV_SYS_REG_FAR_EL1)
+        let spsr = try system(HV_SYS_REG_SPSR_EL1)
+        let spEL0 = try system(HV_SYS_REG_SP_EL0)
+        let spEL1 = try system(HV_SYS_REG_SP_EL1)
+        let tcr = try system(HV_SYS_REG_TCR_EL1)
+        let ttbr0 = savedTTBR0
+        let authoritativeTables = shadowTables?.guestTables ?? tables
+        let platformParameters: [VPhoneGFXSyncFault.PlatformParameter]
+        if let patchbay = image.sections["_rtk_patchbay"] {
+            platformParameters = try VPhoneGFXSyncFault.platformParameters(in: window.preload, section: patchbay)
+        } else {
+            platformParameters = []
+        }
+        return try VPhoneGFXSyncFault(elr: elr, esr: esr, far: far, spsr: spsr,
+                                      tcr: tcr, ttbr0: ttbr0, spEL0: spEL0, spEL1: spEL1,
+                                      virtual: image.base, text: image.memory.prefix(image.codeBytes),
+                                      platformParameters: platformParameters,
+                                      register: { index in
+                                          try read(hv_reg_t(rawValue: HV_REG_X0.rawValue + index))
+                                      },
+                                      readWord64: { va in
+                                          guard va.isMultiple(of: 8), va >= image.base else { return nil }
+                                          guard let walk = try? VPhoneGFXWalk(address: va, control: tcr, root: root,
+                                                                              base: root, tables: authoritativeTables),
+                                                walk.plainTables, walk.physical >= physical,
+                                                walk.physical - physical <= UInt64(image.memory.count - 8) else {
+                                              return nil
+                                          }
+                                          let byteOffset = Int(walk.physical - physical)
+                                          return UInt64(littleEndian: payload.load(fromByteOffset: byteOffset, as: UInt64.self))
+                                      })
+    }
+
     /// Return true only if the intercepted instruction was modeled.
     func breakpoint(_ pc: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
         guard pc >= image.base, pc - image.base < image.codeBytes else { return false }
         let offset = Int(pc - image.base)
+        if mode == .gfxShadow, !active, dispatcherReturnedTo != nil,
+           pc == (try system(HV_SYS_REG_VBAR_EL1)) {
+            try validate(system)
+            report.el1Fault = try inspectEL1Fault(system)
+            return false
+        }
         if active, report.request != nil, pc == vectors + 0x200 {
             stop = VPhoneGFXGuardException.unexpected.stopLabel
             let esr = try system(HV_SYS_REG_ESR_EL1)

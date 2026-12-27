@@ -49,6 +49,13 @@ struct VPhoneRTKitParameters {
         return bytes.u32(0)
     }
 
+    func uint32Offset(_ tag: String) throws -> Int {
+        guard let offset = offsets[tag], fields[tag]?.count == 4 else {
+            throw VPhoneT8110Error("Missing 32-bit RTKit parameter location")
+        }
+        return offset
+    }
+
     func emptyField(_ tag: String, count: Int) throws -> Int {
         guard let offset = offsets[tag], let field = fields[tag], field.count == count,
               field.allSatisfy({ $0 == 0 }) else { throw VPhoneT8110Error("Expected empty RTKit field \(tag)") }

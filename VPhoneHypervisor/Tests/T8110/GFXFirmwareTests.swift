@@ -58,6 +58,9 @@ func testGFXImages(_ directory: URL) throws {
         try check(prepared.parameters.map(\.tag) == ["PTPB", "PTPS"])
         var original = prepared.preload
         let config = image.sections["_rtk_patchbay"]!
+        let platformParams = try VPhoneGFXSyncFault.platformParameters(in: image.memory, section: config)
+        try check(platformParams.map(\.tag) == ["CpAd", "WrAd", "IOBA", "IOSZ"])
+        try check(platformParams.allSatisfy { $0.value == 0 })
         let args = try VPhoneRTKitParameters(original[config.offset ..< config.offset + config.size])
         try check(try args.word("PTPB") == prepared.base && args.word("PTPS") == prepared.declaredSize)
         for field in prepared.parameters {
