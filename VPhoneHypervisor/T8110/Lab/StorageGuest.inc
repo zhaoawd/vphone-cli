@@ -111,35 +111,46 @@ LansCreate:
     mov w8, #5
     mov w9, #0
     add x24, x2, #4, lsl #12
+    // Admin ordinals 8 and 9 recreate the queues in the two retired
+    // Identify pages. The first pair and both PRP lists stay in RAM.
+    cmp x16, #8
+    b.ne LansCreateCQ
+    add x24, x12, #15, lsl #12
+LansCreateCQ:
     mov x27, #1
     movk x27, #3, lsl #16
     movk x27, #3, lsl #32
     bl LansSubmit
     mov w8, #1
     mov w9, #0
-    add x24, x1, #4, lsl #12
+    sub x24, x24, #1, lsl #12
     movk x27, #1, lsl #32
     movk x27, #1, lsl #48
     bl LansSubmit
 
-    add x1, x1, #4, lsl #12
-    add x2, x2, #4, lsl #12
+    mov x1, x24
+    add x2, x1, #1, lsl #12
     add x3, x3, #4, lsl #12
     add x17, x17, #4
     add x26, x26, #8
+    cmp x16, #10
     mov x16, #0
     mov w11, #1
     add x29, x12, #16, lsl #12
+    b.eq LansSecond
+    mov x27, #0
+    add x25, x12, #12, lsl #12
+    b LansRead
+LansSecond:
+    mov x27, #32
+    add x25, x12, #13, lsl #12
 LansRead:
     // Place each pair of logical blocks in reverse physical order.
     // The PRP list starts with the second page of each request.
-    lsl x27, x16, #5
     add x24, x29, x27, lsl #12
     add x24, x24, #1, lsl #12
-    add x25, x12, #12, lsl #12
-    add x25, x25, x16, lsl #12
     mov w18, #31
-    cbz x16, LansList
+    cbz x27, LansList
     ldr x18, [x12, #72]
     sub x18, x18, #33
 LansList:
@@ -156,9 +167,40 @@ LansPage:
     mov w8, #2
     mov w9, #1
     bl LansSubmit
-    cmp x16, #2
-    b.lo LansRead
+    cbnz x27, LansCompare
+    ldr x8, [x12, #120]
+    cbz x8, LansSecond
 
+    // The first 32 blocks completed. Reuse admin slots 2 and 3
+    // at phase 0, then slots 0 and 1 at phase 1. No CC reset.
+    cmp w6, #8
+    b.ne Lfailed
+    sub x1, x1, #4, lsl #12
+    sub x2, x2, #4, lsl #12
+    sub x3, x3, #4, lsl #12
+    sub x17, x17, #4
+    sub x26, x26, #8
+    mov w11, #0
+    mov x16, #6
+    mov w8, #0                  // Delete SQ 1 before CQ 1
+    mov w9, #0
+    mov w18, #0
+    mov x24, #0
+    mov x25, #0
+    mov x27, #1
+    bl LansSubmit
+    mov w8, #4
+    mov w9, #0
+    bl LansSubmit
+    add x8, x12, #14, lsl #12
+    add x9, x12, #16, lsl #12
+LansClearIdentify:
+    stp xzr, xzr, [x8], #16
+    cmp x8, x9
+    b.lo LansClearIdentify
+    b LansCreate
+
+LansCompare:
     // Compare the staged DeviceTree and its zero padding in logical
     // block order, independently of the per-image CRC checks.
     ldr x27, [x12, #112]
@@ -202,7 +244,9 @@ LansChecksum:
     add x8, x12, #0x100
     ldp x10, x11, [x8]
     cbz x10, Ldone
-    cmp w6, #9                   // UART and eight ANS commands
+    ldr w9, [x12, #120]
+    add w9, w9, #9              // UART, eight commands and optional reopen
+    cmp w6, w9
     b.ne Lfailed
     mov x2, x13
     ldp x12, x14, [x8, #16]

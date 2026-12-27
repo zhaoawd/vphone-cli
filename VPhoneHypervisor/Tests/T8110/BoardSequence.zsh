@@ -9,7 +9,7 @@ shaders=${3:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-board.XXXXXXXX")
 function cleanup_board_sequence() {
-    rm -f "$out"/{console,storage,staged,smp,display,board}.json
+    rm -f "$out"/{console,storage,staged,smp,reopen,display,board}.json
     rmdir "$out"
 }
 trap cleanup_board_sequence EXIT
@@ -22,6 +22,7 @@ function compare_board_field() {
 "$lab" storage-queues "$inputs" > "$out/storage.json"
 "$lab" storage-stage "$inputs" > "$out/staged.json"
 "$lab" storage-smp "$inputs" > "$out/smp.json"
+"$lab" storage-smp-reopen "$inputs" > "$out/reopen.json"
 [[ $(board_field console console) == DITT && $(board_field storage console) == DITTN ]]
 (( $(board_field console irqCount) == 1 && $(board_field storage irqCount) == 9 ))
 (( $(board_field storage storage.queues.requestDW11) == 0x10003 ))
@@ -29,7 +30,8 @@ function compare_board_field() {
 for mode frames option source in dcp-frames 2 --display-stream storage dcp-frames 3 --display-modes storage \
         dcp-frames-metal 84 --display-modes storage dcp-frames 8 --display-stream staged dcp-frames-metal 83 --display-modes staged \
         dcp-frames 3 --display-resume staged dcp-frames-metal 82 --display-resume staged \
-        dcp-frames 2 --display-stream smp dcp-frames 3 --display-modes smp dcp-frames-metal 82 --display-resume smp; do
+        dcp-frames 2 --display-stream smp dcp-frames 3 --display-modes smp dcp-frames-metal 82 --display-resume smp \
+        dcp-frames 2 --display-stream reopen dcp-frames 3 --display-modes reopen dcp-frames-metal 82 --display-resume reopen; do
     args=("$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames"
           "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm)
     if (( frames != 2 )); then args+=(--frame-compute); fi
@@ -37,6 +39,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
     storage_option=--storage-queues
     if [[ $source == staged ]]; then storage_option=--storage-stage; fi
     if [[ $source == smp ]]; then storage_option=--storage-smp; fi
+    if [[ $source == reopen ]]; then storage_option=--storage-smp-reopen; fi
     "$lab" "${args[@]}" "$storage_option" > "$out/board.json"
     display=$(board_field display guest.console)
     [[ $display == DITTGRP* && $(board_field board guest.console) == "$(board_field "$source" console)${display#DITT}" ]]
@@ -44,7 +47,11 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
     for field in irqCount mmio; do
         (( $(board_field board guest.$field) == $(board_field "$source" $field) + $(board_field display guest.$field) - $(board_field console $field) ))
     done
-    compare_board_field guest.storage storage storage
+    if [[ $source == reopen ]]; then
+        compare_board_field guest.storage reopen storage
+    else
+        compare_board_field guest.storage storage storage
+    fi
     if [[ $source != storage ]]; then
         for field in checkedBytes checkedRegions comparedTreeBytes; do
             compare_board_field "guest.$field" staged "$field"
@@ -54,7 +61,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         print -u2 "Unexpected stage comparison in ANS control"
         exit 1
     fi
-    if [[ $source == smp ]]; then
+    if [[ $source == smp || $source == reopen ]]; then
         (( $(board_field board guest.cluster.cores) == 6 && $(board_field board guest.cluster.acknowledged) == 192 ))
         for field in profile maxVCPUs rounds local global acknowledged; do
             compare_board_field "guest.cluster.$field" smp "cluster.$field"
@@ -91,6 +98,9 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
 done
 
 for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
+        frames "--storage-smp-reopen" dcp-frames "--storage-smp-reopen" \
+        dcp-frames "--storage-smp-reopen --display-stream --storage-smp" \
+        dcp-frames "--storage-smp-reopen --display-modes --storage-smp-reopen" \
         frames "--display-resume" dcp-frames "--display-resume" \
         frames "--storage-smp" dcp-frames "--storage-smp" dcp-frames "--storage-smp --display-stream --storage-smp" \
         dcp-frames "--storage-smp --display-modes --storage-stage" dcp-frames "--storage-queues --display-modes --storage-smp" \

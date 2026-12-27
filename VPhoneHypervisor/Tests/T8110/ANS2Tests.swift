@@ -5,6 +5,7 @@ func testANS2(_ board: VPhoneD16Board) throws {
     try exerciseANS2(board, ram: control)
     print("Verified ANS2 linear queues, NVMMU, Identify, Read, completion wrap and IRQ masking")
     print("Verified ANS2 queue counts, completion SQID and ordering across creation, deletion and reset")
+    print("Verified ANS2 busy deletion, retired queue isolation and phase restart on new pages")
     let standalone = try VPhoneANSMemory()
     try check(standalone.parameters.base == 0x8_0200_0000 && standalone.dma.base == 0x8_0200_4000)
     let frame = try VPhoneDeviceRAM(base: control.base, size: (32 << 20) + VPhoneDCPMemory.scratchSize)
@@ -46,7 +47,8 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
     try check(try read(0x1300) == 0xDE71CE55 && read(0, 8) & 0xFFFF == 63)
     try bus.write(aic + 0x14, size: 4, value: 1)
     let admin = ram.base, adminCQ = admin + 0x1000, adminTCB = admin + 0x2000
-    let io = admin + 0x4000, ioCQ = admin + 0x5000, ioTCB = admin + 0x6000
+    var io = admin + 0x4000, ioCQ = admin + 0x5000
+    let ioTCB = admin + 0x6000
     let output = admin + 0x8000
     func configure() throws {
         try set(0x24908, 1)
@@ -223,9 +225,43 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
     try issue(9, 7, status: 0x0C)
     try issue(1, 0x30001, 0x10001, pointer: io)
     try issue(9, 7, status: 0x0C)
+    try issue(4, 1, status: 2) // SQ still references CQ 1.
+
+    // Try Delete SQ before the Read completion is acknowledged. The
+    // shared interrupt must remain asserted after the admin CQ drains.
+    let data = admin + 0xE000
+    let adminTag = UInt16(ordinal % 4), readTag = UInt16((ordinal + 1) % 4)
+    try post(readTag, 2, data, 0, 0, ns: 1, data: true)
+    try post(adminTag, 0, 0, 1, 0)
+    let busy = try ram.copy(at: adminCQ + UInt64(adminTag) * 16, count: 16)
+    try check(busy.u16(10) == 0 && busy.u16(12) == adminTag && busy.u16(14) >> 1 == 2)
+    try check(busy.u16(14) & 1 == 1 - ((ordinal / 4) & 1))
+    try set(0x28118, UInt64(adminTag))
+    ordinal += 1
+    try set(0x1004, ordinal % 4)
+    try check(try bus.irq && ram.copy(at: data, count: 4096) == image.prefix(4096))
+    try complete(0, readTag, data: true)
     try issue(0, 1)
+    try rejects { try set(0x24910, UInt64(readTag)) }
     try issue(4, 1)
     try issue(9, 7, status: 0x0C)
+    let oldSQ = io, oldCQ = ioCQ
+    let submission = try ram.copy(at: oldSQ, count: 4096), completion = try ram.copy(at: oldCQ, count: 4096)
+    io = admin + 0xA000
+    ioCQ = admin + 0xB000
+    try ram.store(Data(repeating: 0xA5, count: 64), at: ioCQ)
+    try rejects { try post(UInt16(ordinal % 4), 5, ioTCB, 0x30001, 3) }
+    if let parameters { try rejects { try post(UInt16(ordinal % 4), 5, parameters, 0x30001, 3) } }
+    try issue(5, 0x30001, 3, pointer: ioCQ)
+    try rejects { try set(0x24910, 0) }
+    try rejects { try post(UInt16(ordinal % 4), 1, ioCQ, 0x30001, 0x10001) }
+    if let parameters { try rejects { try post(UInt16(ordinal % 4), 1, parameters, 0x30001, 0x10001) } }
+    try issue(1, 0x30001, 0x10001, pointer: io)
+    try post(0, 2, data, 32, 0, ns: 1, data: true)
+    try complete(0, 0, data: true)
+    try check(try ram.copy(at: data, count: 4096) == image[32 * 4096 ..< 33 * 4096])
+    try check(try ram.copy(at: ioCQ + 16, count: 48).allSatisfy { $0 == 0xA5 })
+    try check(try ram.copy(at: oldSQ, count: 4096) == submission && ram.copy(at: oldCQ, count: 4096) == completion)
     try check(try ram.copy(at: output, count: 4096) == prior)
     try set(0x14, 0)
     try set(0x14, 0x460001)

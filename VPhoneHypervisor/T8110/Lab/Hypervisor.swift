@@ -102,10 +102,9 @@ struct VPhoneD16Diagnostic {
                     try diagnostic.set(HV_REG_X11, 0)
                     try diagnostic.set(HV_REG_X30, parameters.base)
                     report = try diagnostic.execute(ipa, storage: storage)
-                    report.storage = try storage.verify(diagnostic.get(HV_REG_X13))
                     report.program = staging == nil ? "D16 ANS2 read-only diagnostic" : "D16 staging and ANS2 diagnostic"
                 }
-                if storage.mode == .smp {
+                if storage.mode.comparesOnCores {
                     // Only a completed diagnostic reaches this point. The
                     // original vCPU owner enters a second EL1 test program.
                     guard let staging, let bytes = report.comparedTreeBytes, bytes == storage.image.count else {
@@ -192,8 +191,7 @@ struct VPhoneD16Diagnostic {
             }
             report.displayProgrammed = true
             if display?.loop != nil { report.program = "D16 cyclic G14 and DCP diagnostic" }
-            if let storage {
-                report.storage = try storage.verify(get(HV_REG_X2))
+            if storage != nil {
                 report.program = staging == nil ? "D16 ANS2, cyclic G14 and DCP diagnostic"
                                                 : "D16 staging, ANS2, cyclic G14 and DCP diagnostic"
             }
@@ -316,6 +314,7 @@ struct VPhoneD16Diagnostic {
         defer { watchdog.cancel(); queue.sync {} }
 
         let exitLimit = 1024 + (frames - 1) * 128
+        var initialQueues: VPhoneANSGuest.FirstRead?
         for exits in 0 ..< exitLimit {
             guard DispatchTime.now() < deadline else {
                 let console = String(decoding: bus.console, as: UTF8.self)
@@ -351,6 +350,10 @@ struct VPhoneD16Diagnostic {
                     try ram.guestWrite(at: ram.base, count: VPhoneANSMemory.queueBytes)
                 }
                 try access(syndrome, ipa: fault.physical_address)
+                if let storage, storage.mode == .reopen, initialQueues == nil,
+                   fault.physical_address == bus.board.storage.nvme.base + 0x24910 {
+                    initialQueues = try storage.firstRead()
+                }
                 if graphics.hasSubmission {
                     guard let frame, let compute, submits, result.submittedCompute == nil else {
                         throw VPhoneT8110Error("Unexpected GPU doorbell")
@@ -439,6 +442,10 @@ struct VPhoneD16Diagnostic {
                     }
                     result.checkedRegions = staging.regions
                     result.checkedBytes = checked
+                }
+                if let storage {
+                    let checksum = try get(frame == nil ? HV_REG_X13 : HV_REG_X2)
+                    result.storage = try storage.verify(checksum, initial: initialQueues)
                 }
                 return result
             default:
