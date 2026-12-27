@@ -26,17 +26,33 @@ struct VPhoneDCPLiveLink {
         let txWraps, rxWraps: Int
         let txCursor, rxCursor: Int
 
-        // One boot swap advances both rings by less than their capacities.
-        // A smaller offset therefore requires exactly one additional wrap.
         func follows(_ prior: Reply?) -> Bool {
             guard id > 0, (prior?.id ?? 0) == id - 1 else { return false }
-            func advanced(_ cursor: Int, _ wraps: Int, from old: Int, count: Int) -> Bool {
-                (0 ..< VPhoneDCPAFK.bufferSize).contains(cursor) && cursor.isMultiple(of: VPhoneDCPAFK.blockSize) &&
-                    cursor != old && (0 ..< id).contains(wraps) && wraps - (cursor < old ? 1 : 0) == count
-            }
-            return advanced(txCursor, txWraps, from: prior?.txCursor ?? 0, count: prior?.txWraps ?? 0) &&
-                advanced(rxCursor, rxWraps, from: prior?.rxCursor ?? 0, count: prior?.rxWraps ?? 0)
+            // The first SWAP_BEGIN follows SET_MODE at TX 640 and RX 704.
+            return advances(txCursor, txWraps, from: prior?.txCursor ?? 640, wraps: prior?.txWraps ?? 0, blocks: [2, 5, 2]) &&
+                advances(rxCursor, rxWraps, from: prior?.rxCursor ?? 704, wraps: prior?.rxWraps ?? 0, blocks: [2, 1, 1])
         }
+    }
+
+    // Only the D16AP iBoot diagnostic uses this socket. Each ring has
+    // half of the AFK allocation, including three header blocks.
+    static let ringCapacity = VPhoneDCPAFK.bufferSize / 2 - 3 * VPhoneDCPAFK.blockSize
+
+    private static func advances(_ cursor: Int, _ count: Int, from start: Int, wraps: Int, blocks: [Int]) -> Bool {
+        let size = VPhoneDCPAFK.blockSize
+        guard (0 ..< ringCapacity).contains(start), start.isMultiple(of: size),
+              wraps >= 0, count >= wraps else { return false }
+        var position = start / size, added = 0
+        let capacity = ringCapacity / size
+        for length in blocks {
+            position += length
+            if position >= capacity {
+                // An exact end leaves zero. A split entry restarts in full.
+                position = position == capacity ? 0 : length
+                added += 1
+            }
+        }
+        return cursor == position * size && count - wraps == added
     }
 
     private let handle: FileHandle

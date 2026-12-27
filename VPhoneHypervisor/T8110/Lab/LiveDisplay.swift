@@ -88,6 +88,7 @@ final class VPhoneDCPLiveDisplay {
         }
         let reply: VPhoneASCEntry.SwapObserver = { afk, plane in
             guard let frame = pending, afk.timing == timing, afk.powerResult == 0, afk.modeResult == 0,
+                  afk.tx?.capacity == VPhoneDCPLiveLink.ringCapacity, afk.rx?.capacity == VPhoneDCPLiveLink.ringCapacity,
                   afk.layer == frame.layer, afk.layerResult == 0, let status = afk.endResult, status == 0,
                   let id = afk.swapID, id == complete + 1, afk.priorCount == complete,
                   let address = plane.firstAddress, let second = plane.secondAddress, let rx = afk.readCursor else {

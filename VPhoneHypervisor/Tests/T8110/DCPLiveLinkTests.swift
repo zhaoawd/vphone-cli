@@ -28,7 +28,12 @@ func testDCPLiveLink() throws {
         let sequence = 5 + id * 3
         let result = reply(sequence, tx, rx, txWraps, rxWraps)
         try check(result.follows(previous))
-        if [1, 2, 3, 8, 27, 56, 61, 84, 251, 260, 1024].contains(id) {
+        // An aligned cursor may still point into an earlier or later record.
+        for displacement in [-64, 64] {
+            try check(!reply(sequence, tx + displacement, rx, txWraps, rxWraps).follows(previous))
+            try check(!reply(sequence, tx, rx + displacement, txWraps, rxWraps).follows(previous))
+        }
+        if [1, 2, 3, 8, 27, 56, 61, 84, 124, 187, 251, 260, 1024].contains(id) {
             let series = VPhoneDCPAFK.Series(rawValue: max(id, 2))!
             let (ap, dcp) = try pair(series)
             try rejects { try ap.sendFrame(series.rawValue + 1, surface, pixels) }
@@ -36,7 +41,9 @@ func testDCPLiveLink() throws {
             try check(try dcp.receiveFrame(id, surface) == pixels)
             try dcp.sendReply(result, pixels)
             try check(try ap.receiveReply(id, surface, pixels, after: previous) == result)
-            var invalid = [reply(sequence, tx + 1, rx, txWraps, rxWraps),
+            var invalid = [reply(sequence, tx + 64, rx, txWraps, rxWraps),
+                           reply(sequence, tx, rx - 64, txWraps, rxWraps),
+                           reply(sequence, tx + 1, rx, txWraps, rxWraps),
                            reply(sequence, tx, VPhoneDCPAFK.bufferSize, txWraps, rxWraps),
                            reply(sequence, tx, rx, txWraps ^ 1, rxWraps),
                            reply(sequence, tx, rx, txWraps, rxWraps ^ 1)]
