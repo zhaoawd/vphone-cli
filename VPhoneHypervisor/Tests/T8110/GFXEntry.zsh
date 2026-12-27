@@ -11,7 +11,9 @@ function read_gfx_observation() {
 }
 
 function check_absent_gfx_field() {
-    if print -r -- "$result" | plutil -extract "$1" json -o - - >/dev/null 2>&1; then
+    # JSON extraction also fails for present scalar values. Test the
+    # key itself so that a wrong type or an explicit null fails too.
+    if print -r -- "$result" | plutil -type "$1" - >/dev/null 2>&1; then
         print -u2 "Unexpected GFX observation at $1"
         exit 1
     fi
@@ -26,6 +28,8 @@ function check_gfx_change() {
 }
 
 result=$("$lab" gfx-isolation)
+isolation_control=$result
+check_absent_gfx_field 4
 for index priming syndrome in 0 none 0x93c18047 1 textAndData 0x93c1804f 2 tables 0x93c1804f 3 both 0x93c1804f; do
     [[ $(read_gfx_observation "$index.priming") == "$priming" ]]
     [[ $(read_gfx_observation "$index.tableWriteSyndrome") == "$syndrome" ]]
@@ -177,6 +181,7 @@ done
 
 result=$("$lab" gfx-dispatch "$inputs")
 dispatch_control=$result
+check_absent_gfx_field 2
 [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
 for index in 0 1; do
     guard_report=$index.gfxGuard
@@ -210,6 +215,7 @@ print "gfx-dispatch verified eight table aliases and the first pending guarded w
 
 result=$("$lab" gfx-restrict "$inputs")
 restrict_control=$result
+check_absent_gfx_field 2
 [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
 for index in 0 1; do
     guard_report=$index.gfxGuard
@@ -238,6 +244,8 @@ done
 print "gfx-restrict applied the observed text restriction and stopped before the stack change (control)"
 
 result=$("$lab" gfx-stack-page "$inputs")
+stack_control=$result
+check_absent_gfx_field 2
 [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
 for index in 0 1; do
     guard_report=$index.gfxGuard
@@ -260,6 +268,7 @@ done
 print "gfx-stack-page verified both GL1 page changes and the expected guardedStackWrite fault at SP +0x24"
 
 result=$("$lab" gfx-shadow "$inputs")
+check_absent_gfx_field 2
 [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
 shadow_fault_pcs=(0xffffff80000402d8 0xffffff8000048a50)
 for index in 0 1; do
@@ -319,3 +328,67 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
 print "gfx-shadow checked 11 restrictions, returned to EL1 and stopped at guest FAR 0x40 in both members"
+
+# The first invocation of each mode has already passed its field checks.
+# Compare complete reports before projecting the archived 13 columns.
+function repeat_gfx_reports() {
+    local -A controls counts
+    controls[gfx-isolation]=$isolation_control
+    controls[gfx-dispatch]=$dispatch_control
+    controls[gfx-restrict]=$restrict_control
+    controls[gfx-stack-page]=$stack_control
+    controls[gfx-shadow]=$result
+    local -a modes fields rows values args
+    modes=(gfx-isolation gfx-dispatch gfx-restrict gfx-stack-page gfx-shadow)
+    fields=(member stop guestSyndrome guestFaultPC guestFaultAddress changedTextPages changedDataPages tablePages
+            gfxGuard.shadow.updates gfxGuard.shadow.dispatcherReturnedTo gfxGuard.shadow.el1RestrictedPages
+            gfxGuard.shadow.gl1WritableProtectedPages vectorBase)
+    local expected=884fead9cb4e3e1fee67c61c51a4d13532dea384f6f87913adbf4ad434a20941
+    local mode field trial member digest result failed=0
+    rows=()
+    for mode in "${modes[@]}"; do counts[$mode]=0; done
+    for ((trial=1; trial<=200; ++trial)); do
+        for mode in "${modes[@]}"; do
+            args=("$mode")
+            if [[ $mode != gfx-isolation ]]; then args+=("$inputs"); fi
+            if (( trial == 1 )); then
+                result=${controls[$mode]}
+            elif ! result=$("$lab" "${args[@]}"); then
+                print -u2 "$mode failed on trial $trial"
+                failed=1
+                continue
+            elif [[ $result != "${controls[$mode]}" ]]; then
+                print -u2 "$mode report changed on trial $trial"
+                # Keep a bounded diagnostic. The comparison already failed.
+                diff -u <(print -r -- "${controls[$mode]}") <(print -r -- "$result") \
+                    | sed -n '3,26p' >&2 || :
+                failed=1
+                continue
+            fi
+            counts[$mode]=$(( counts[$mode] + 1 ))
+            if [[ $mode == gfx-shadow ]]; then
+                for member in 0 1; do
+                    values=()
+                    for field in "${fields[@]}"; do
+                        values+=("$(read_gfx_observation "$member.$field")")
+                    done
+                    rows+=("${(j:|:)values}")
+                done
+            fi
+        done
+        if (( trial % 100 == 0 )); then
+            digest=$(printf '%s\n' "${rows[@]}" | shasum -a 256)
+            if (( ${#rows} != 200 )) || [[ ${digest%% *} != "$expected" ]]; then
+                print -u2 "gfx-shadow through trial $trial has ${#rows} rows in this group, SHA-256 ${digest%% *}"
+                failed=1
+            else
+                print "gfx-shadow trials $((trial - 99)) to $trial matched the 200 archived member rows"
+            fi
+            rows=()
+        fi
+    done
+    for mode in "${modes[@]}"; do print "$mode matched ${counts[$mode]} of 200 reports"; done
+    (( failed == 0 ))
+}
+
+if [[ ${3:-} == --repeat ]]; then repeat_gfx_reports; fi

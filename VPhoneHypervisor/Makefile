@@ -91,11 +91,11 @@ test-t8110-ap: $(OUT)/T8110Tests t8110-lab
 	@zsh Tests/T8110/APEntry.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
 	@zsh Tests/T8110/APReadback.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
 
-.PHONY: test-t8110-gfx
-test-t8110-gfx: $(OUT)/T8110Tests t8110-lab
+.PHONY: test-t8110-gfx test-t8110-gfx-repeat
+test-t8110-gfx test-t8110-gfx-repeat: $(OUT)/T8110Tests t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@$(OUT)/T8110Tests --gfx "$(T8110_INPUTS)"
-	@zsh Tests/T8110/GFXEntry.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
+	@zsh Tests/T8110/GFXEntry.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" $(if $(filter test-t8110-gfx-repeat,$@),--repeat)
 
 .PHONY: test-t8110-dcp
 test-t8110-dcp: $(OUT)/T8110Tests t8110-lab
