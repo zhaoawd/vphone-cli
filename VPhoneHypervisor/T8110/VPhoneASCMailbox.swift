@@ -379,6 +379,31 @@ struct VPhoneASCFIFOTrace {
         try submit(request)
     }
 
+    mutating func startGraphicsEndpoint(_ endpoint: UInt8) throws {
+        guard power == .online, messagesForIOP == 0, map.endpoints.contains(endpoint),
+              VPhoneRTKit.Role.graphics.endpoints.contains(endpoint) else { return }
+        let request: UInt64 = 5 << 52 | UInt64(endpoint) << 32 | 2
+        guard !sentByAP.contains(.init(endpoint: 0, data: request)) else { return }
+        try submit(request)
+    }
+
+    /// Accept an IOP-owned GFX crashlog buffer announcement (endpoint 1)
+    /// that matches the image's built-in `_RTK_EXT_SHD_DTA` section.
+    /// Sends no AP reply because the firmware owns the buffer allocation.
+    mutating func acceptGFXCrashlog(builtIn: Range<UInt64>) throws {
+        guard let requestedSystemEndpoints, requestedSystemEndpoints.contains(1),
+              receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | 1 << 32 | 2)),
+              !receivedByAP.contains(where: { $0.endpoint == 1 }) else { return }
+        try receive { _, message in
+            let data = message.data
+            let bytes = (data >> 44 & 0xFF) << 12
+            let address = data & ((1 << 44) - 1)
+            return message.endpoint == 1 && data >> 52 == 1 &&
+                bytes > 0 && bytes == builtIn.upperBound - builtIn.lowerBound &&
+                address.isMultiple(of: 4096) && address == builtIn.lowerBound
+        }
+    }
+
     mutating func beginAFK(_ link: VPhoneDCPAFKLink, opening: VPhoneDCPAFK.Opening = .reference) throws {
         let start: UInt64 = 5 << 52 | UInt64(link.rawValue) << 32 | 2
         guard power == .online, messagesForIOP == 0, link == .boot || opening == .reference,

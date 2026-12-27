@@ -158,6 +158,9 @@ enum VPhoneFirmwareEntry {
         var reply = false
         var discover = false
         var services = false
+        var requestsPower = false
+        var acceptGFXCrashlog = false
+        var gfxEndpoint: UInt8?
         var peerMode: VPhoneASCEntry.Mode?
         var delay: VPhoneASCEntry.Mode.Delay?
         var helloReadBeforeWait: Bool?
@@ -173,6 +176,7 @@ enum VPhoneFirmwareEntry {
             if mode.fifoEnabled {
                 delay = mode.delay
                 services = mode.startsServices
+                requestsPower = mode.requestsPower
                 peerMode = mode
                 discover = mode == .epmap || services
                 reply = mode.replyEnabled && delay == nil
@@ -180,6 +184,17 @@ enum VPhoneFirmwareEntry {
                 edge = mode.edge
                 inboxLine = mode.inboxLine
                 if mode.sendWake { try fifo?.wake() }
+            } else if mode.gfxRTKitReplyEnabled {
+                services = mode.gfxRTKitServicesEnabled
+                acceptGFXCrashlog = mode.gfxRTKitPowerEnabled
+                requestsPower = mode.gfxRTKitPowerEnabled
+                gfxEndpoint = mode.gfxRTKitEndpoint
+                discover = mode.gfxRTKitEPMAPEnabled
+                reply = true
+                injectIRQ = mode.gfxRTKitIRQEnabled
+                edge = mode.gfxRTKitInboxLine != nil
+                inboxLine = mode.gfxRTKitInboxLine
+                if mode.gfxRTKitWakeEnabled { try fifo?.wake() }
             }
         }
         var pendingIO: VPhoneASCIOP.Pending?
@@ -257,8 +272,10 @@ enum VPhoneFirmwareEntry {
         var stores: [VPhoneASCPreload.DataStore] = []
         // IOReport sends repeated notices. Each inbox entry can trigger
         // another MDSCR_EL1 read in the IOP's interrupt handler.
+        let isGFXRTKitIRQ: Bool
+        if case let .asc(mode, _, _) = target { isGFXRTKitIRQ = mode.gfxRTKitIRQEnabled } else { isGFXRTKitIRQ = false }
         let registerLimit = swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true ? 1024 :
-            (delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true ? 256 : 32)))
+            (delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true || isGFXRTKitIRQ ? 256 : 32)))
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
         var pc: UInt64 = 0
         execution: while true {
@@ -293,10 +310,17 @@ enum VPhoneFirmwareEntry {
                 }
             }
             if peerMode?.acknowledgesIOReport == true { try fifo?.acknowledgeIOReport() }
-            if peerMode?.requestsPower == true { try fifo?.advancePower() }
+            if acceptGFXCrashlog, case let .asc(_, image, _) = target, let shared = image.sharedData {
+                let start = physical + UInt64(shared.offset)
+                try fifo?.acceptGFXCrashlog(builtIn: start ..< start + UInt64(shared.size))
+            }
+            if requestsPower { try fifo?.advancePower() }
             if peerMode?.collectsLogs == true, let syslog { try fifo?.collectSyslog(syslog) }
             if let endpoint = peerMode?.displayEndpoint, peerMode?.startAtWait == false {
                 try fifo?.startDisplayEndpoint(endpoint)
+            }
+            if let endpoint = gfxEndpoint {
+                try fifo?.startGraphicsEndpoint(endpoint)
             }
             if let link = peerMode?.afkLink {
                 try fifo?.beginAFK(link, opening: peerMode?.afkOpening ?? .reference)
@@ -726,8 +750,8 @@ enum VPhoneFirmwareEntry {
                 let response: UInt64?
                 switch target {
                 case .application: response = debug.read(register)
-                case let .asc(mode, _, _) where mode.readDebug && translated && register.op0 == 2 &&
-                    register.op1 == 0 && register.crn == 0 && register.crm == 2 && register.op2 == 2:
+                case let .asc(mode, _, _) where (mode.readDebug || mode.gfxRTKitReadDebug) && translated &&
+                    register.op0 == 2 && register.op1 == 0 && register.crn == 0 && register.crm == 2 && register.op2 == 2:
                     let control = try system(HV_SYS_REG_MDSCR_EL1)
                     observedMDSCR = control
                     response = control
@@ -928,7 +952,7 @@ enum VPhoneFirmwareEntry {
                                receivedByIOP: fifo?.receivedByIOP, readingByIOP: fifo?.readingByIOP,
                                pendingForIOP: fifo?.messagesForIOP, endpointMap: discover ? fifo?.map : nil,
                                requestedSystemEndpoints: fifo?.requestedSystemEndpoints,
-                               power: peerMode?.requestsPower == true ? fifo?.power : nil,
+                               power: requestsPower ? fifo?.power : nil,
                                mailboxIRQ: injectIRQ ? levels : nil,
                                observedMDSCR: observedMDSCR.map(hex),
                                physicalTimerControl: timer.accessed ? timer.control : nil,

@@ -14,6 +14,11 @@ enum VPhoneASCEntry {
         case gfxASCControl = "asc-control", gfxASCTimer = "asc-timer", gfxASCIPI = "asc-ipi"
         case gfxASCMailbox = "asc-mailbox", gfxASCAON0 = "asc-aon0", gfxASCAON1 = "asc-aon1"
         case gfxASCCPU = "asc-cpu", gfxASCSVC = "asc-svc", gfxASCFIFO = "asc-fifo"
+        case gfxRTKitReply = "rtkit-reply", gfxRTKitWake = "rtkit-wake", gfxRTKitIRQ = "rtkit-irq"
+        case gfxRTKitEvent = "rtkit-event", gfxRTKitAdjacent = "rtkit-adjacent"
+        case gfxRTKitInbox = "rtkit-inbox", gfxRTKitEPMAP = "rtkit-epmap"
+        case gfxRTKitServices = "rtkit-services", gfxRTKitPower = "rtkit-power"
+        case gfxRTKitEP32 = "rtkit-ep32", gfxRTKitEP33 = "rtkit-ep33"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -70,7 +75,10 @@ enum VPhoneASCEntry {
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxMMIOMap,
                                   .gfxASCControl, .gfxASCTimer, .gfxASCIPI, .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1,
-                                  .gfxASCCPU, .gfxASCSVC, .gfxASCFIFO]
+                                  .gfxASCCPU, .gfxASCSVC, .gfxASCFIFO,
+                                  .gfxRTKitReply, .gfxRTKitWake, .gfxRTKitIRQ, .gfxRTKitEvent,
+                                  .gfxRTKitAdjacent, .gfxRTKitInbox, .gfxRTKitEPMAP,
+                                  .gfxRTKitServices, .gfxRTKitPower, .gfxRTKitEP32, .gfxRTKitEP33]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -98,7 +106,28 @@ enum VPhoneASCEntry {
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
                                   .displayThirdIRQ, .displayCycle, .displayStream]
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
-        var gfxASCFIFOEnabled: Bool { self == .gfxASCFIFO }
+        var gfxRTKitEndpoint: UInt8? {
+            switch self {
+            case .gfxRTKitEP32: 0x20
+            case .gfxRTKitEP33: 0x21
+            default: nil
+            }
+        }
+        var gfxRTKitPowerEnabled: Bool { self == .gfxRTKitPower || gfxRTKitEndpoint != nil }
+        var gfxRTKitServicesEnabled: Bool { self == .gfxRTKitServices || gfxRTKitPowerEnabled }
+        var gfxRTKitEPMAPEnabled: Bool { self == .gfxRTKitEPMAP || gfxRTKitServicesEnabled }
+        var gfxRTKitInboxLine: VPhoneASCIOP.InboxLine? {
+            switch self {
+            case .gfxRTKitAdjacent: .adjacent
+            case .gfxRTKitInbox: .nonempty
+            default: gfxRTKitEPMAPEnabled ? .nonempty : nil
+            }
+        }
+        var gfxRTKitReadDebug: Bool { self == .gfxRTKitEvent || gfxRTKitInboxLine != nil }
+        var gfxRTKitIRQEnabled: Bool { self == .gfxRTKitIRQ || gfxRTKitReadDebug }
+        var gfxRTKitWakeEnabled: Bool { self == .gfxRTKitWake || gfxRTKitIRQEnabled }
+        var gfxRTKitReplyEnabled: Bool { self == .gfxRTKitReply || gfxRTKitWakeEnabled }
+        var gfxASCFIFOEnabled: Bool { self == .gfxASCFIFO || gfxRTKitReplyEnabled }
         var gfxASCSVCEnabled: Bool { self == .gfxASCSVC || gfxASCFIFOEnabled }
         var gfxASCCPUEnabled: Bool { self == .gfxASCCPU || gfxASCSVCEnabled }
         var gfxASCAON: UInt32? {

@@ -54,6 +54,7 @@ struct VPhoneASCPreload: Encodable {
     let entryOffset: Int
     let codeBytes: Int
     let sections: [String: Section]
+    let sharedData: Section?
     let memory: Data
     let base: UInt64
 
@@ -86,6 +87,7 @@ struct VPhoneASCPreload: Encodable {
         let failure = VPhoneT8110Error("Invalid ASC preload layout")
         var text: UInt64?, pc: UInt64?, identifier: String?
         var sections: [String: Section] = [:]
+        var sharedData: Section?
         var loaded = Data()
         var executable = 0
         let page: UInt64 = tag == "dcp" ? 4096 : UInt64(VPhoneDeviceRAM.pageSize)
@@ -114,6 +116,12 @@ struct VPhoneASCPreload: Encodable {
                     for i in 0 ..< Int(segment.nsects) {
                         var section = raw.loadUnaligned(fromByteOffset: cursor + size + i * record, as: section_64.self)
                         let key = withUnsafeBytes(of: &section.sectname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+                        if key == "_RTK_EXT_SHD_DTA" && name == "__DATA_SHARED_RO" {
+                            guard sharedData == nil, section.addr >= segment.vmaddr, section.size <= segment.vmsize,
+                                  section.addr - segment.vmaddr <= segment.vmsize - section.size else { throw failure }
+                            sharedData = Section(offset: Int(section.addr - base), size: Int(section.size))
+                            continue
+                        }
                         guard key.hasPrefix("_rtk_") || (key == "__lcxx_override" && name == "__TEXT") else { continue }
                         guard sections[key] == nil, section.addr >= segment.vmaddr, section.size <= segment.vmsize,
                               section.addr - segment.vmaddr <= segment.vmsize - section.size else { throw failure }
@@ -143,6 +151,7 @@ struct VPhoneASCPreload: Encodable {
         memory = loaded
         base = text
         self.sections = sections
+        self.sharedData = sharedData
         mapping = try .init(text: executable, count: loaded.count)
         guard entryOffset < mapping.executableBytes else { throw failure }
     }

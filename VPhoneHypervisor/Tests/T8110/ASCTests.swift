@@ -453,6 +453,7 @@ private func testDCPSyslog(_ started: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPSe
 
 func testASC() throws {
     try testASCIOPMailbox()
+    try testGFXRTKitMailbox()
     try testRTKit()
     var asc = VPhoneASCMailbox()
     try check(try asc.read(0x48, 4) == 2)
@@ -549,4 +550,98 @@ private func testRTKit() throws {
     try gfx.write(0x44, 4, 16)
     try expect(0x0010_0000_000C_000B)
     try rejects { try send(0x0081_0008_5555_0000, 0x20) }
+}
+
+private func testGFXRTKitMailbox() throws {
+    let read = VPhoneASCFIFOTrace.Pair(offset: 0x4810, first: nil, second: nil)
+    let builtIn: Range<UInt64> = 0x8_000F_0000 ..< 0x8_000F_8000
+    var peer = try VPhoneASCFIFOTrace()
+    try peer.wake()
+    try check(peer.transfer(.init(offset: 0x4820, first: 0x0010_0000_000C_000C, second: 0)) != nil)
+    try peer.replyToHello()
+    try check(peer.transfer(read)?.0 == 0x0060_0000_0000_0220)
+    try check(peer.transfer(read)?.0 == 0x0020_0000_000C_000C)
+
+    // Advertise exact observed G14P endpoint map: [0, 1, 32, 33] (pages [3, 3]).
+    try check(peer.transfer(.init(offset: 0x4820, first: 0x0080_0000_0000_0003, second: 0)) != nil)
+    try peer.replyToMap()
+    try check(peer.transfer(read)?.0 == 0x0080_0000_0000_0001)
+    try check(peer.transfer(.init(offset: 0x4820, first: 0x0088_0001_0000_0003, second: 0)) != nil)
+    try peer.replyToMap()
+    try check(peer.transfer(read)?.0 == 0x0088_0001_0000_0000)
+    try check(peer.map.complete && peer.map.pages == [3, 3] && peer.map.endpoints == [0, 1, 32, 33])
+
+    // Reject crashlog announcement before STARTEP(1) is sent and consumed by IOP.
+    let validCrash: UInt64 = 0x0010_8008_000F_0000
+    var early = peer
+    try check(early.transfer(.init(offset: 0x4820, first: validCrash, second: 1)) != nil)
+    try early.acceptGFXCrashlog(builtIn: builtIn)
+    try check(try early.pendingMessages().count == 1)
+
+    // startSystemEndpoints() selects only [1] (crashlog) on G14P.
+    try peer.startSystemEndpoints()
+    try check(peer.requestedSystemEndpoints == [1] && peer.messagesForIOP == 1)
+    var unconsumed = peer
+    try check(unconsumed.transfer(.init(offset: 0x4820, first: validCrash, second: 1)) != nil)
+    try unconsumed.acceptGFXCrashlog(builtIn: builtIn)
+    try check(try unconsumed.pendingMessages().count == 1)
+    try check(peer.transfer(read)?.0 == 0x0050_0001_0000_0002)
+
+    // Reject malformed GFX crashlog announcements (wrong ep, type, size, alignment, or base).
+    for (word, ep): (UInt64, UInt64) in [
+        (validCrash, 0),
+        (validCrash, 4),
+        (0x0020_8008_000F_0000, 1),
+        (0x0011_0008_000F_0000, 1),
+        (0x0010_0008_000F_0000, 1),
+        (0x0010_8008_000F_0001, 1),
+        (0x0010_8008_000F_1000, 1),
+        (0x0010_8008_000F_C000, 1),
+        (0x0010_8000_0000_0000, 1),
+    ] {
+        var bad = peer
+        try check(bad.transfer(.init(offset: 0x4820, first: word, second: ep)) != nil)
+        try bad.acceptGFXCrashlog(builtIn: builtIn)
+        try check(try bad.pendingMessages() == [.init(endpoint: UInt8(ep), data: word)] && bad.messagesForIOP == 0)
+    }
+
+    // Valid built-in _RTK_EXT_SHD_DTA crashlog announcement is accepted with zero AP reply, and rejects duplicates.
+    try check(peer.transfer(.init(offset: 0x4820, first: validCrash, second: 1)) != nil)
+    try peer.acceptGFXCrashlog(builtIn: builtIn)
+    try check(try peer.pendingMessages().isEmpty && peer.messagesForIOP == 0)
+    try check(peer.receivedByAP.last == .init(endpoint: 1, data: validCrash))
+    var duplicate = peer
+    try check(duplicate.transfer(.init(offset: 0x4820, first: validCrash, second: 1)) != nil)
+    try duplicate.acceptGFXCrashlog(builtIn: builtIn)
+    try check(try duplicate.pendingMessages().count == 1)
+
+    // Reject startGraphicsEndpoint before power == .online.
+    try peer.startGraphicsEndpoint(0x20)
+    try check(peer.messagesForIOP == 0)
+
+    // Complete power state machine -> .online.
+    let iopOn: UInt64 = 7 << 52 | 0x20
+    let apOn: UInt64 = 11 << 52 | 0x20
+    try check(peer.transfer(.init(offset: 0x4820, first: iopOn, second: 0)) != nil)
+    try peer.advancePower()
+    try check(peer.power == .waitingForAP && peer.transfer(read)?.0 == apOn)
+    try check(peer.transfer(.init(offset: 0x4820, first: apOn, second: 0)) != nil)
+    try peer.advancePower()
+    try check(peer.power == .online && peer.messagesForIOP == 0)
+
+    // startGraphicsEndpoint admits only advertised graphics endpoints (0x20, 0x21) once each.
+    for rejected: UInt8 in [0, 1, 4, 35, 55] {
+        try peer.startGraphicsEndpoint(rejected)
+        try check(peer.messagesForIOP == 0)
+    }
+    for ep: UInt8 in [0x20, 0x21] {
+        var session = peer
+        try session.startGraphicsEndpoint(ep)
+        try check(session.messagesForIOP == 1)
+        try session.startGraphicsEndpoint(ep)
+        try check(session.messagesForIOP == 1)
+        try check(session.transfer(read)?.0 == (0x0050_0000_0000_0002 | UInt64(ep) << 32))
+        try session.startGraphicsEndpoint(ep)
+        try check(session.messagesForIOP == 0)
+    }
 }

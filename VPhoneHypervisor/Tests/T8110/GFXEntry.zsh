@@ -525,3 +525,165 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
 done
 print "gfx-asc-fifo observed passive FIFO enable, RTKit Management HELLO (ep 0, 0x00100000000c000c), and WFI idle in both members"
+
+gfx_hello=0x00100000000c000c
+gfx_hello_reply=0x00200000000c000c
+gfx_wake=0x0060000000000220
+gfx_epmap0=0x0080000000000003
+gfx_epmap1=0x0088000100000003
+gfx_epmap0_ack=0x0080000000000001
+gfx_epmap1_ack=0x0088000100000000
+gfx_start_ep1=0x0050000100000002
+gfx_iop_pwr_ack=0x0070000000000020
+gfx_ap_pwr=0x00b0000000000020
+gfx_crashlog_msgs=(0x00108008000f0000 0x00108008000fc000)
+
+for probe in gfx-rtkit-reply gfx-rtkit-wake; do
+    result=$("$lab" "$probe" "$inputs")
+    [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+    for index in 0 1; do
+        slot=$((index + 1))
+        [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+        [[ $(read_gfx_observation "$index.pendingForIOP") == 1 && $(read_gfx_observation "$index.toAP") == 0 ]]
+        [[ $(read_gfx_observation "$index.receivedByAP") == 1 && $(read_gfx_observation "$index.receivedByAP.0.endpoint") == 0 ]]
+        (( $(read_gfx_observation "$index.receivedByAP.0.data") == gfx_hello ))
+        if [[ $probe == gfx-rtkit-reply ]]; then
+            [[ $(read_gfx_observation "$index.sentByAP") == 1 && $(read_gfx_observation "$index.receivedByIOP") == 0 ]]
+            (( $(read_gfx_observation "$index.sentByAP.0.data") == gfx_hello_reply ))
+        else
+            [[ $(read_gfx_observation "$index.sentByAP") == 2 && $(read_gfx_observation "$index.receivedByIOP") == 1 ]]
+            (( $(read_gfx_observation "$index.sentByAP.0.data") == gfx_wake ))
+            (( $(read_gfx_observation "$index.sentByAP.1.data") == gfx_hello_reply ))
+            (( $(read_gfx_observation "$index.receivedByIOP.0.data") == gfx_wake ))
+        fi
+        [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 4 && $(read_gfx_observation "$index.io") == 51 ]]
+        [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+    done
+    print "$probe left HELLO_REPLY pending without injecting a mailbox IRQ in both members"
+done
+
+rtkit_irq_offsets=(222748 257428)
+rtkit_event_offsets=(251956 286636)
+for probe in gfx-rtkit-irq gfx-rtkit-event; do
+    result=$("$lab" "$probe" "$inputs")
+    [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+    for index in 0 1; do
+        slot=$((index + 1))
+        [[ $(read_gfx_observation "$index.pendingForIOP") == 1 && $(read_gfx_observation "$index.fifoMask") == 4353 ]]
+        [[ $(read_gfx_observation "$index.mailboxIRQ.0") == false && $(read_gfx_observation "$index.mailboxIRQ.1") == true ]]
+        [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 1 && $(read_gfx_observation "$index.io") == 51 ]]
+        if [[ $probe == gfx-rtkit-irq ]]; then
+            [[ $(read_gfx_observation "$index.stop") == systemRead && $(read_gfx_observation "$index.systemRegister") == S2_0_C0_C2_2 ]]
+            [[ $(read_gfx_observation "$index.pcOffset") == ${rtkit_irq_offsets[$slot]} ]]
+        else
+            [[ $(read_gfx_observation "$index.stop") == memoryRead && $(read_gfx_observation "$index.accessIPA") == 0x206400818 ]]
+            [[ $(read_gfx_observation "$index.pcOffset") == ${rtkit_event_offsets[$slot]} && $(read_gfx_observation "$index.observedMDSCR") == 0xa000 ]]
+            [[ $(read_gfx_observation "$index.pendingIO.offset") == 2072 && $(read_gfx_observation "$index.pendingIO.width") == 4 ]]
+        fi
+        [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+    done
+    print "$probe reproduced the GFX receive IRQ entry path in both members"
+done
+
+result=$("$lab" gfx-rtkit-adjacent "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.io") == 55 && $(read_gfx_observation "$index.io.51.offset") == 2072 && $(read_gfx_observation "$index.io.51.value") == 262145 ]]
+    [[ $(read_gfx_observation "$index.io.52.offset") == 16640 && $(read_gfx_observation "$index.io.52.value") == 1 ]]
+    [[ $(read_gfx_observation "$index.pendingForIOP") == 1 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByIOP") == 1 && $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 4 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-rtkit-adjacent confirmed negative control 0x40001 leaves HELLO_REPLY undrained in both members"
+
+result=$("$lab" gfx-rtkit-inbox "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.io") == 55 && $(read_gfx_observation "$index.io.51.offset") == 2072 && $(read_gfx_observation "$index.io.51.value") == 262144 ]]
+    [[ $(read_gfx_observation "$index.io.52.offset") == 16648 && $(read_gfx_observation "$index.io.52.value") == 16 ]]
+    [[ $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.receivedByIOP") == 2 ]]
+    (( $(read_gfx_observation "$index.receivedByIOP.0.data") == gfx_wake ))
+    (( $(read_gfx_observation "$index.receivedByIOP.1.data") == gfx_hello_reply ))
+    [[ $(read_gfx_observation "$index.toAP") == 1 && $(read_gfx_observation "$index.toAP.0.endpoint") == 0 ]]
+    (( $(read_gfx_observation "$index.toAP.0.data") == gfx_epmap0 ))
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 6 && $(read_gfx_observation "$index.observedMDSCR") == 0xa000 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-rtkit-inbox delivered 0x40000, consumed HELLO_REPLY, and received EPMAP page 0 (0x3) in both members"
+
+result=$("$lab" gfx-rtkit-epmap "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.endpointMap.complete") == true && $(read_gfx_observation "$index.endpointMap.pages") == 2 ]]
+    [[ $(read_gfx_observation "$index.endpointMap.pages.0") == 3 && $(read_gfx_observation "$index.endpointMap.pages.1") == 3 ]]
+    [[ $(read_gfx_observation "$index.endpointMap.endpoints") == 4 ]]
+    [[ $(read_gfx_observation "$index.endpointMap.endpoints.0") == 0 && $(read_gfx_observation "$index.endpointMap.endpoints.1") == 1 ]]
+    [[ $(read_gfx_observation "$index.endpointMap.endpoints.2") == 32 && $(read_gfx_observation "$index.endpointMap.endpoints.3") == 33 ]]
+    (( $(read_gfx_observation "$index.receivedByAP.1.data") == gfx_epmap0 ))
+    (( $(read_gfx_observation "$index.receivedByAP.2.data") == gfx_epmap1 ))
+    (( $(read_gfx_observation "$index.receivedByIOP.2.data") == gfx_epmap0_ack ))
+    (( $(read_gfx_observation "$index.receivedByIOP.3.data") == gfx_epmap1_ack ))
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 8 && $(read_gfx_observation "$index.io") == 59 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-rtkit-epmap completed both EPMAP pages ([0, 1, 32, 33]) in both members"
+
+result=$("$lab" gfx-rtkit-services "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.requestedSystemEndpoints") == 1 ]]
+    [[ $(read_gfx_observation "$index.requestedSystemEndpoints.0") == 1 ]]
+    (( $(read_gfx_observation "$index.receivedByIOP.4.data") == gfx_start_ep1 ))
+    [[ $(read_gfx_observation "$index.toAP") == 2 ]]
+    [[ $(read_gfx_observation "$index.toAP.0.endpoint") == 1 ]]
+    (( $(read_gfx_observation "$index.toAP.0.data") == gfx_crashlog_msgs[slot] ))
+    [[ $(read_gfx_observation "$index.toAP.1.endpoint") == 0 ]]
+    (( $(read_gfx_observation "$index.toAP.1.data") == gfx_iop_pwr_ack ))
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 11 && $(read_gfx_observation "$index.io") == 61 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-rtkit-services started crashlog (ep 1) and observed the 32 KiB _RTK_EXT_SHD_DTA buffer plus IOP power ACK in both members"
+
+result=$("$lab" gfx-rtkit-power "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 6 && $(read_gfx_observation "$index.receivedByIOP") == 6 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP.3.endpoint") == 1 ]]
+    (( $(read_gfx_observation "$index.receivedByAP.3.data") == gfx_crashlog_msgs[slot] ))
+    (( $(read_gfx_observation "$index.receivedByAP.4.data") == gfx_iop_pwr_ack ))
+    (( $(read_gfx_observation "$index.receivedByAP.5.data") == gfx_ap_pwr ))
+    (( $(read_gfx_observation "$index.receivedByIOP.5.data") == gfx_ap_pwr ))
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 11 && $(read_gfx_observation "$index.io") == 63 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-rtkit-power verified built-in crashlog, completed IOP/AP power handshakes, and reached RTKit online in both members"
+
+for ep in 32 33; do
+    result=$("$lab" "gfx-rtkit-ep$ep" "$inputs")
+    [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+    for index in 0 1; do
+        slot=$((index + 1))
+        [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+        [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+        [[ $(read_gfx_observation "$index.receivedByAP") == 6 && $(read_gfx_observation "$index.receivedByIOP") == 7 ]]
+        [[ $(read_gfx_observation "$index.receivedByIOP.6.endpoint") == 0 ]]
+        (( $(read_gfx_observation "$index.receivedByIOP.6.data") == ((5 << 52) | (ep << 32) | 2) ))
+        [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 11 && $(read_gfx_observation "$index.io") == 65 ]]
+        [[ $(read_gfx_observation "$index.gfxGuard.shadow.el1RestrictedPages") == 11 && $(read_gfx_observation "$index.gfxGuard.shadow.gl1WritableProtectedPages") == 10 ]]
+        [[ $(read_gfx_observation "$index.gfxGuard.shadow.updates") == 275 && $(read_gfx_observation "$index.gfxGuard.shadow.mappedDevicePages") == 264 ]]
+        [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+    done
+    print "gfx-rtkit-ep$ep delivered STARTEP($ep) on RTKit online and returned cleanly to WFI in both members"
+done

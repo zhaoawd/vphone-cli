@@ -52,6 +52,7 @@ func testGFXImages(_ directory: URL) throws {
         try check(image.sections["_rtk_boot"]?.size == 3 * VPhoneDeviceRAM.pageSize)
         try check(image.sections["_rtk_page_tables"]?.size == 8 * VPhoneDeviceRAM.pageSize)
         try check(image.sections["_rtk_mtab"]?.size == 912)
+        try check(image.sharedData?.offset == image.memory.count - 0x8000 && image.sharedData?.size == 0x8000)
         let tables = try VPhoneGFXTableWindow(image)
         try check(tables.base == 0 && tables.declaredSize == 0 && tables.count == 8 * VPhoneDeviceRAM.pageSize)
         try check(tables.offset == image.sections["_rtk_page_tables"]?.offset)
