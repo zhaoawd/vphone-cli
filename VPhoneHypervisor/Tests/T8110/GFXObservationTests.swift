@@ -75,7 +75,7 @@ private struct GFXMember: Decodable {
         let value: UInt64
     }
     let gfxCPUIO: [CPUAccess]?
-    let pc, guestSyndrome, guestFaultPC, vectorBase: String
+    let pc, guestSyndrome, guestFaultPC, guestFaultAddress, vectorBase: String
     let counterTicks: UInt64?
     let counterReturnPC: String?
 
@@ -101,7 +101,7 @@ private struct GFXMember: Decodable {
     let firstSend: Send?
     let wait: Wait?
 
-    func verifyFIFO(index: Int) throws {
+    func verifyFIFO(_ mode: String, index: Int) throws {
         let hello: UInt64 = 0x0010_0000_000C_000C
         try check(fifoMask == 0x1101)
         try check(fifoIO == [
@@ -114,8 +114,14 @@ private struct GFXMember: Decodable {
         try check(firstSend?.pc == (index == 0 ? "0xffffff800003df5c" : "0xffffff80000466d4"))
         try check(firstSend?.syndrome == "0x92000046" && firstSend?.guestSyndrome == "0x56000000")
         try check(firstSend?.guestFaultPC == (index == 0 ? "0xffffff800003a160" : "0xffffff80000428d8"))
-        try check(toAP == [.init(endpoint: 0, data: hello)])
-        try check(receivedByAP == [] && sentByAP == [] && receivedByIOP == [] && pendingForIOP == 0)
+        let received = mode == "gfx-asc-receive" || mode == "gfx-asc-reply"
+        let replied = mode == "gfx-asc-reply"
+        let message = Message(endpoint: 0, data: hello)
+        let ack = Message(endpoint: 0, data: 0x0020_0000_000C_000C)
+        try check(toAP == (received ? [] : [message]))
+        try check(receivedByAP == (received ? [message] : []))
+        try check(sentByAP == (replied ? [ack] : []))
+        try check(receivedByIOP == [] && pendingForIOP == (replied ? 1 : 0))
         try check(wait?.link == (index == 0 ? "0xffffff8000039818" : "0xffffff8000041f90"))
         try check(wait?.irqMasked == true && wait?.fiqMasked == true)
         try check(guestFaultPC == (index == 0 ? "0xffffff80000397f0" : "0xffffff8000041f68"))
@@ -172,7 +178,7 @@ private struct GFXMember: Decodable {
     func verifyStartup(_ mode: String, index: Int, object: [String: Any]) throws {
         let timer = "S3_3_C14_C2_1"
         let aon = "S3_7_C15_C4_0"
-        let fifo = mode == "gfx-asc-fifo"
+        let fifo = ["gfx-asc-fifo", "gfx-asc-receive", "gfx-asc-reply"].contains(mode)
         let svc = mode == "gfx-asc-svc" || fifo
         let hasCPU = mode == "gfx-asc-cpu" || svc
         let initial: Int? = hasCPU || mode == "gfx-asc-aon0" ? 0 : (mode == "gfx-asc-aon1" ? 1 : nil)
@@ -222,13 +228,25 @@ private struct GFXMember: Decodable {
             address = "0x206404110"
             pending = .init(offset: 0x4110, width: 4, store: 1)
             accesses = 50
-        case "gfx-asc-fifo":
+        case "gfx-asc-fifo", "gfx-asc-receive", "gfx-asc-reply":
             try terminal("wait", 221712, "0x7e00000")
-            try verifyFIFO(index: index)
+            try verifyFIFO(mode, index: index)
             accesses = 51
         default: throw TestFailure("Unknown GFX startup mode")
         }
         try verifyMapping(index: index, cpu: accesses >= 38, dataPages: svc ? 18 : (hasCPU ? 17 : 14))
+        // The host exit and the earlier EL1 exception are separate records.
+        // Preserve the saved D16AP reference even if a whole run differs.
+        let base: UInt64 = 0xFFFF_FF80_0000_0000
+        guard let pcOffset, let delta = UInt64(exactly: pcOffset), delta <= UInt64.max - base else {
+            throw TestFailure("Invalid GFX PC offset")
+        }
+        try check(pc == "0x" + String(base + delta, radix: 16), "Unexpected GFX PC \(pc)")
+        try check(guestFaultAddress == "0x8000006fc", "Unexpected guest FAR \(guestFaultAddress)")
+        if !hasCPU {
+            try check(guestFaultPC == "0x8000006fc", "Unexpected guest ELR \(guestFaultPC)")
+            try check(guestSyndrome == "0x86000004", "Unexpected guest ESR \(guestSyndrome)")
+        }
         try check(gfxGuard.el1SVCs == (fifo ? 4 : (svc ? 1 : nil)))
         try check(mmu && tuningProfile == "m1-icestorm" && counterReads == (fifo ? 2 : (hasCPU ? 1 : 0)))
         if hasCPU {
@@ -261,7 +279,10 @@ private struct GFXMember: Decodable {
             try check((object["pendingIO"] as? [String: Any])?["store"] == nil)
         }
         var absent = ["afk", "endpointMap", "power", "mailboxIRQ", "timerDelivery", "exclusive", "pendingPair",
-                      "readingByIOP", "requestedSystemEndpoints", "replyAtWaitPC", "helloReadBeforeWait", "smc"]
+                      "readingByIOP", "requestedSystemEndpoints", "replyAtWaitPC", "helloReadBeforeWait", "smc",
+                      "afkProgress", "pendingOffWords", "offPortReads", "offNotificationReads", "displayWakePC",
+                      "displayTiming", "displayIO", "displayBank", "displayPMGR", "performance", "pipe", "ads",
+                      "dsi", "panel", "heap", "heapPages", "syslog", "displayPages", "logPaddingChanged"]
         if !fifo {
             absent += ["toAP", "receivedByAP", "sentByAP", "receivedByIOP", "fifoIO", "pendingForIOP",
                        "fifoMask", "wait", "firstSend"]
@@ -323,17 +344,34 @@ private struct GFXMember: Decodable {
 }
 
 func testGFXObservation(_ mode: String, data: Data) throws {
-    let pair = try JSONDecoder().decode([GFXMember].self, from: data)
-    try check(pair.map(\.member) == ["a000", "b000"])
-    guard let objects = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-        throw TestFailure("Missing GFX member reports")
-    }
-    for (index, member) in pair.enumerated() {
-        do {
-            try check(member.stop != "deadline", "GFX deadline after \(member.gfxGuard.shadow.updates.count) updates")
-            try member.verifyStartup(mode, index: index, object: objects[index])
-        } catch {
-            throw TestFailure("\(mode) \(member.member) stopped at \(member.stop), \(error)")
+    // A truncated first report must not hide a second member failure.
+    // Decode each value directly to preserve the original integer widths.
+    struct Report: Decodable {
+        let member: Result<GFXMember, Error>
+        init(from decoder: any Decoder) {
+            member = Result { try GFXMember(from: decoder) }
         }
+    }
+    let pair = try JSONDecoder().decode([Report].self, from: data)
+    let expected = ["a000", "b000"]
+    guard pair.count == expected.count,
+          let objects = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+          objects.count == pair.count else { throw TestFailure("Expected one a000/b000 pair") }
+    var failures = [String]()
+    for (index, report) in pair.enumerated() {
+        let object = objects[index]
+        do {
+            let member = try report.member.get()
+            try check(member.member == expected[index], "Unexpected member \(member.member)")
+            try check(member.stop != "deadline", "GFX deadline after \(member.gfxGuard.shadow.updates.count) updates")
+            try member.verifyStartup(mode, index: index, object: object)
+        } catch {
+            let stop = object["stop"] as? String ?? "unknown"
+            failures.append("\(mode) \(expected[index]) stopped at \(stop), \(error)")
+        }
+    }
+    if !failures.isEmpty {
+        let summary = "\(pair.count - failures.count)/\(pair.count) members passed"
+        throw TestFailure(failures.joined(separator: "\n") + " (\(summary))")
     }
 }

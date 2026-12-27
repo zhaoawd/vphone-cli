@@ -298,7 +298,7 @@ final class VPhoneGFXGuardCPU {
     // The validated wrapper window remains unbacked. Capture only the
     // observed aligned pair store and read both operands from the guest.
     func outbox(pc: UInt64, syndrome: UInt64, far: UInt64) throws -> VPhoneASCFIFOTrace.Pair? {
-        guard mode == .gfxASCFIFO, wrapperReady, report.el1SVCs == 1,
+        guard mode.gfxFIFOEnabled, wrapperReady, report.el1SVCs == 1,
               pc >= image.base, pc.isMultiple(of: 4), pc - image.base <= image.codeBytes - 4
         else { return nil }
         let word = image.memory.u32(Int(pc - image.base))

@@ -58,8 +58,9 @@ struct VPhoneRTKit {
     private(set) var started = Set<UInt8>()
     var ready: Bool { phase == .online && iopPower == 0x20 && apPower == 0x20 }
     var canNotify: Bool { role == .graphics && ready && initialized && started.contains(0x20) }
-    // D16AP 24A437 DCP advertised only 12 on the IOP FIFO. GFX and
-    // ANS retain the reference range until measured independently.
+    // Retain the synthetic 11...12 GFX and ANS controls. D16AP 24A437
+    // DCP and both isolated G14P images offered only 12. VPhoneGFXFIFO
+    // checks that narrower offer separately from this synthetic peer.
     private var minimumVersion: UInt16 { role == .display ? 12 : 11 }
     var hello: UInt64 { 1 << 52 | 12 << 16 | UInt64(minimumVersion) }
 

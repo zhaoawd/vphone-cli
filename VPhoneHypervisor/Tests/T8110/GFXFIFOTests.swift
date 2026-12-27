@@ -59,10 +59,48 @@ func testGFXFIFO(_ board: VPhoneD16Board) throws {
     try check(!fifo.send(.init(offset: 0x4820, first: pair.first, second: 1)))
     try check(fifo.trace.log.count == 3 && fifo.trace.pendingMessages().isEmpty)
     var other = fifo
+    let enabled = fifo
+    try check(try !fifo.service(.receive))
+    try check(try !fifo.service(.reply))
     try check(fifo.send(pair) && !fifo.send(pair))
     try check(fifo.trace.log.count == 5 && fifo.trace.pendingMessages() == [.init(endpoint: 0, data: pair.first!)])
     try check(fifo.trace.receivedByAP.isEmpty && fifo.trace.sentByAP.isEmpty && fifo.trace.receivedByIOP.isEmpty)
     try check(fifo.trace.messagesForIOP == 0 && !fifo.trace.requestIRQ)
     try check(other.send(.init(offset: 0x4820, first: 123, second: 0)))
     try check(other.trace.pendingMessages() == [.init(endpoint: 0, data: 123)])
+    let hello = VPhoneASCMailbox.Message(endpoint: 0, data: 0x0010_0000_000C_000C)
+    let ack = VPhoneASCMailbox.Message(endpoint: 0, data: 0x0020_0000_000C_000C)
+    for action in [VPhoneGFXFIFO.Action.receive, .reply] {
+        var peer = fifo
+        try check(try peer.service(action))
+        try check(try !peer.service(.reply))
+        try check(try !peer.service(.receive))
+        try check(try peer.trace.pendingMessages().isEmpty)
+        try check(peer.trace.log.count == 5 && peer.trace.receivedByAP == [hello])
+        try check(peer.trace.receivedByIOP.isEmpty && peer.trace.readingByIOP == nil)
+        try check(peer.trace.sentByAP == (action == .reply ? [ack] : []))
+        try check(peer.trace.awaitingReply == (action == .receive))
+        try check(peer.trace.messagesForIOP == (action == .reply ? 1 : 0))
+        try check(peer.trace.requestIRQ == (action == .reply))
+        for line in [VPhoneASCIOP.InboxLine.first, .second, .nonempty, .adjacent, .smc, .timer, .display] {
+            try check(!mask.canReceive(on: line))
+            try check(!mask.inboxIRQ(pending: peer.trace.requestIRQ, line: line, edge: false))
+            try check(mask.claimInbox(ipa: base + 0x818, line: line, pending: true) == nil)
+        }
+        try check(!mask.inboxIRQ(pending: true, line: nil, edge: true) && mask.log.count == 4)
+        try check(!peer.trace.map.complete && peer.trace.requestedSystemEndpoints == nil)
+        try check(peer.access(.init(offset: 0x4810, width: 8, store: nil)) == nil)
+        try check(!peer.send(pair))
+        for payload: UInt64 in [123, 0x0010_0000_000C_000B, 0x0010_0000_000D_000C,
+                                0x0010_0000_000B_000C, 0x0010_0001_000C_000C, ack.data] {
+            var invalid = enabled
+            try check(invalid.send(.init(offset: 0x4820, first: payload, second: 0)))
+            try check(try !invalid.service(action))
+            try check(try invalid.trace.pendingMessages() == [.init(endpoint: 0, data: payload)])
+            try check(!invalid.trace.awaitingReply && invalid.trace.messagesForIOP == 0)
+            try check(invalid.trace.sentByAP.isEmpty && invalid.trace.receivedByAP.isEmpty)
+        }
+    }
+    try check(try fifo.trace.pendingMessages() == [hello])
+    try check(fifo.trace.sentByAP.isEmpty && fifo.trace.receivedByAP.isEmpty)
 }

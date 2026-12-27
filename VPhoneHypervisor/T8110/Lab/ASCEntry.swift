@@ -16,6 +16,7 @@ enum VPhoneASCEntry {
         case gfxASCControl = "asc-control", gfxASCTimer = "asc-timer", gfxASCIPI = "asc-ipi"
         case gfxASCMailbox = "asc-mailbox", gfxASCAON0 = "asc-aon0", gfxASCAON1 = "asc-aon1"
         case gfxASCCPU = "asc-cpu", gfxASCSVC = "asc-svc", gfxASCFIFO = "asc-fifo"
+        case gfxASCReceive = "asc-receive", gfxASCReply = "asc-reply"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -143,7 +144,7 @@ enum VPhoneASCEntry {
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
                                   .gfxWrapperInput, .gfxCPUInput, .gfxMMIOMap, .gfxASCControl, .gfxASCTimer,
                                   .gfxASCIPI, .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1,
-                                  .gfxASCCPU, .gfxASCSVC, .gfxASCFIFO]
+                                  .gfxASCCPU, .gfxASCSVC, .gfxASCFIFO, .gfxASCReceive, .gfxASCReply]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -175,14 +176,21 @@ enum VPhoneASCEntry {
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
                                   .displayThirdIRQ, .displayCycle] + streams
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
+        var gfxAction: VPhoneGFXFIFO.Action? {
+            switch self {
+            case .gfxASCReceive: .receive
+            case .gfxASCReply: .reply
+            default: nil
+            }
+        }
+        var gfxFIFOEnabled: Bool { self == .gfxASCFIFO || gfxAction != nil }
         // Keep the DCP data layout, timer delivery, FIFO and display selections independent.
         var gfxIOProfile: VPhoneASCIOP.Profile? {
             switch self {
             case .gfxASCControl, .gfxASCTimer: .control
             case .gfxASCIPI: .ipi
             case .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1, .gfxASCCPU, .gfxASCSVC: .mailbox
-            case .gfxASCFIFO: .gfxFIFO
-            default: nil
+            default: gfxFIFOEnabled ? .gfxFIFO : nil
             }
         }
         var gfxTimer: Bool { gfxIOProfile != nil && self != .gfxASCControl }
@@ -190,15 +198,14 @@ enum VPhoneASCEntry {
         var gfxSVCLimit: Int? {
             switch self {
             case .gfxASCSVC: 1
-            case .gfxASCFIFO: 4
-            default: nil
+            default: gfxFIFOEnabled ? 4 : nil
             }
         }
         var gfxAON: UInt32? {
             switch self {
-            case .gfxASCAON0, .gfxASCCPU, .gfxASCSVC, .gfxASCFIFO: 0
+            case .gfxASCAON0, .gfxASCCPU, .gfxASCSVC: 0
             case .gfxASCAON1: 1
-            default: nil
+            default: gfxFIFOEnabled ? 0 : nil
             }
         }
         var gfxInputs: VPhoneGFXPlatform.Inputs? {
