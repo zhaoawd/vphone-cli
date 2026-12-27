@@ -530,7 +530,7 @@ enum VPhoneFirmwareEntry {
                 }
                 guard try fifo?.sendAFK(operation, in: rings, layer: layer, repeatIRQ: repeatIRQ,
                                         afterPair: checkPair && operation == .hpd) == true else { break }
-                if operation == .panelOn, afk.offResult != nil, peerMode == .displayOffOnPMGR {
+                if operation == .panelOn, afk.offResult != nil, peerMode?.wakePMGR == true {
                     guard display?.dsi?.panel?.offCommand == .portZero, smc?.sleepGP12?.notification == 0x80,
                           display?.performance?.offNotification == 1 << 61, display?.pmgr?.beginWake() == true else {
                         throw VPhoneT8110Error("Missing DCP power-off state before PMGR wake")
@@ -715,6 +715,8 @@ enum VPhoneFirmwareEntry {
                 if offTail == .bankIdle, let ticks = delivery?.offTicks { offTail = .poll(ticks) }
                 let afterSleep = fifo?.afk?.phase == .requestingOff &&
                     smc?.sleepGP12?.status == 0 && smc?.sleepGP12?.notification == 0x80 ? peerMode?.offPerformance : nil
+                let afterWake = fifo?.afk?.phase == .requestingWake && display?.pmgr?.wakeStart != nil ?
+                    peerMode?.wakePerformance : nil
                 let result: UInt64?
                 if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {
                     result = UInt64(status)
@@ -731,7 +733,7 @@ enum VPhoneFirmwareEntry {
                     result = fifo?.access(request)
                 } else if let value = display?.performance?.access(ipa: fault.physical_address,
                                                                   width: Int(access.width), write: access.store ? raw : nil,
-                                                                  afterSleep: afterSleep) {
+                                                                  afterSleep: afterSleep, afterWake: afterWake) {
                     if peerMode?.placement != nil, display?.performance?.swapNotification != nil,
                        display?.pipe?.plane == nil, display?.pipe?.beginPlane(tables: peerMode?.tableMode) != true {
                         throw VPhoneT8110Error("PTD notification without completed mode programming")

@@ -215,7 +215,46 @@ private func testOffPerformance(_ current: VPhoneDCPPerformance) throws {
         try check(trial.access(ipa: port, width: 8, write: value, afterSleep: step) == nil)
         try check(trial.offNotification == expected && trial.returnNotification == value && trial.notification == value)
         try check(trial.swapNotification == value | 2 && trial.priorCount == 1 && !trial.beginFollowingSwap(after: 2))
+        try testWakePerformance(trial, notified: step == .notify)
     }
+}
+
+private func testWakePerformance(_ initial: VPhoneDCPPerformance, notified: Bool) throws {
+    let control = initial.control, port = initial.port
+    var trial = initial
+    for offset: UInt64 in [4, 0, 0] {
+        try check(trial.access(ipa: control, width: 4, write: 1, afterWake: .select) == nil)
+        try check(trial.access(ipa: control + offset, width: 4, write: nil) == (offset == 0 ? 1 : 0))
+    }
+    let count = trial.log.count
+    try check(trial.access(ipa: control, width: 4, write: 1) == nil)
+    try check(trial.access(ipa: control, width: 4, write: 1, afterSleep: .notify, afterWake: .select) == nil)
+    try check(trial.access(ipa: control, width: 4, write: 3, afterWake: .select) == nil)
+    try check(trial.access(ipa: control + 4, width: 4, write: 1, afterWake: .select) == nil)
+    try check(trial.access(ipa: port, width: 8, write: 1 << 61, afterWake: .select) == nil)
+    try check(trial.wakeSelection == nil && trial.log.count == count)
+    let value = trial.access(ipa: control, width: 4, write: 1, afterWake: .select)
+    try check(value == (notified ? 1 : nil))
+    try check(trial.access(ipa: control, width: 4, write: 1, afterWake: .select) == nil)
+    try check(trial.wakeSelection == (notified ? 1 : nil) && trial.offNotification == initial.offNotification)
+    guard notified else { return }
+    let signal: UInt64 = 1 << 61
+    var reversed = trial
+    try check(reversed.access(ipa: control + 4, width: 4, write: nil, afterWake: .notify) == 0)
+    try check(reversed.access(ipa: control, width: 4, write: nil, afterWake: .notify) == 1)
+    try check(reversed.access(ipa: port, width: 8, write: signal, afterWake: .notify) == nil)
+    try check(trial.access(ipa: port, width: 8, write: signal, afterWake: .notify) == nil)
+    try check(trial.access(ipa: control, width: 4, write: nil, afterWake: .notify) == 1)
+    try check(trial.access(ipa: port, width: 8, write: signal, afterWake: .notify) == nil)
+    try check(trial.access(ipa: control + 4, width: 4, write: nil, afterWake: .notify) == 0)
+    try check(trial.access(ipa: port, width: 8, write: signal, afterWake: .select) == nil)
+    try check(trial.access(ipa: port, width: 8, write: signal, afterSleep: .notify) == nil)
+    try check(trial.access(ipa: port, width: 8, write: signal | 2, afterWake: .notify) == nil)
+    try check(trial.access(ipa: port, width: 4, write: signal, afterWake: .notify) == nil)
+    try check(trial.wakeNotification == nil && trial.offNotification == signal)
+    try check(trial.access(ipa: port, width: 8, write: signal, afterWake: .notify) == signal)
+    try check(trial.wakeNotification == signal && trial.offNotification == signal && trial.returnNotification == signal)
+    try check(trial.access(ipa: port, width: 8, write: signal, afterWake: .notify) == nil)
 }
 
 private func testDisplayPerformance(_ board: VPhoneD16Board) throws {

@@ -265,6 +265,8 @@ struct VPhoneDCPPerformance: Encodable {
     private(set) var returnNotification: UInt64?
     private(set) var offSelection: UInt32?
     private(set) var offNotification: UInt64?
+    private(set) var wakeSelection: UInt32?
+    private(set) var wakeNotification: UInt64?
     private(set) var pending: VPhoneASCIOP.Pending?
 
     init(_ board: VPhoneD16Board, notify: Bool, series: VPhoneDCPAFK.Series = .cycle) throws {
@@ -326,13 +328,19 @@ struct VPhoneDCPPerformance: Encodable {
         }
     }
 
-    mutating func access(ipa: UInt64, width: Int, write: UInt64?, afterSleep: Swap? = nil) -> UInt64? {
+    mutating func access(ipa: UInt64, width: Int, write: UInt64?, afterSleep: Swap? = nil,
+                         afterWake: Swap? = nil) -> UInt64? {
         pending = nil
         guard ipa == port || ipa == control || ipa == control + 4, let bytes = UInt32(exactly: width) else { return nil }
         pending = .init(offset: ipa == port ? 0x568 : ipa - control, width: bytes, store: write)
+        guard afterWake == nil || (afterSleep == nil && offNotification == 1 << 61) else { return nil }
         if ipa == port {
             guard notify, width == 8 else { return nil }
-            if afterSleep == .notify, offSelection == 1, offNotification == nil, write == 1 << 61,
+            if afterWake != nil {
+                guard afterWake == .notify, wakeSelection == 1, wakeNotification == nil,
+                      write == 1 << 61, selectedOne(reads: [0, 4]) else { return nil }
+                wakeNotification = write
+            } else if afterSleep == .notify, offSelection == 1, offNotification == nil, write == 1 << 61,
                selectedOne(reads: [0, 4]) {
                 offNotification = write
             } else if returnStep == .notify, selection == 1, returnNotification == nil, write == 1 << 61 {
@@ -346,10 +354,15 @@ struct VPhoneDCPPerformance: Encodable {
             pending = nil
             return write
         }
-        guard width == 4, log.count < (earlier.isEmpty ? 32 : 80 + 8 * series.additionalSwaps) else { return nil }
+        let limit = earlier.isEmpty ? 32 : 80 + 8 * series.additionalSwaps
+        guard width == 4, log.count < limit + (wakeSelection == nil ? 0 : 2) else { return nil }
         if let write {
             guard ipa == control else { return nil }
-            if afterSleep != nil, write == 1, offSelection == nil, previous != nil,
+            if afterWake != nil {
+                guard write == 1, offSelection == 1, wakeSelection == nil,
+                      selectedOne(reads: [0, 4, 4, 0, 0]) else { return nil }
+                wakeSelection = 1
+            } else if afterSleep != nil, write == 1, offSelection == nil, previous != nil,
                returnNotification == 1 << 61, selectedOne(reads: [4, 0, 0]) {
                 offSelection = 1
             } else if returnStep != nil {
