@@ -56,6 +56,7 @@ enum VPhoneFirmwareEntry {
         let initialAON, finalAON, preLLCFlush: UInt32?
         let contextPointer: UInt64?
         let io: [VPhoneASCIOP.Access]?
+        let gfxCPUIO: [VPhoneGFXCPUIO.Access]?
         let smc: VPhoneDCPSMC?
         let pendingIO: VPhoneASCIOP.Pending?
         let afk: VPhoneDCPAFK?
@@ -390,8 +391,14 @@ enum VPhoneFirmwareEntry {
                 // Do not route GFX exits through the DCP display, SMC or mailbox peer.
                 let address = fault.physical_address
                 guard mode.gfxIOProfile != nil,
-                      try guarded.deviceRegion(far: fault.virtual_address, ipa: address, system: system) == .wrapper,
-                      fault.syndrome >> 25 == 0x49, fault.syndrome & 0x7FBF == 6 else { break }
+                      let region = try guarded.deviceRegion(far: fault.virtual_address, ipa: address, system: system)
+                else { break }
+                if region == .cpu {
+                    guard try guarded.cpuRead(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
+                                              ipa: address, tuning: tuning) else { break }
+                    continue
+                }
+                guard fault.syndrome >> 25 == 0x49, fault.syndrome & 0x7FBF == 6 else { break }
                 let access = vphone_mmio_access(fault.syndrome)
                 guard access.valid, !access.sse, access.width == 4, !access.sf, address.isMultiple(of: 4) else { break }
                 let operand = hv_reg_t(rawValue: HV_REG_X0.rawValue + access.reg)
@@ -874,6 +881,15 @@ enum VPhoneFirmwareEntry {
                     let control = try system(HV_SYS_REG_MDSCR_EL1)
                     observedMDSCR = control
                     response = control
+                case let .asc(mode, _, _) where mode.gfxCPU && translated && register.isPhysicalCounter:
+                    guard guarded?.wrapperReady == true, guarded?.cpuReads?.count == 2,
+                          register.gpr == 8, counterReads == 0 else { break execution }
+                    let link = hv_reg_t(rawValue: HV_REG_X0.rawValue + 30)
+                    try requireHV(hv_vcpu_get_reg(cpu, link, &counterReturn), "GFX counter return address")
+                    counterReads += 1
+                    counterEnd = mach_absolute_time()
+                    counterStart = counterEnd
+                    response = timer.read(register, now: counterEnd)
                 case let .asc(mode, _, _) where mode.physicalTimer && translated &&
                     (register.isPhysicalTimer || register.isPhysicalCounter):
                     if register.isPhysicalCounter {
@@ -1066,7 +1082,7 @@ enum VPhoneFirmwareEntry {
                                rejectedPermissionWrite: rejected, sprrConfig: permissions.config == 0 ? nil : hex(permissions.config),
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush,
-                               contextPointer: tuning?.contextPointer, io: io?.log, smc: smc,
+                               contextPointer: tuning?.contextPointer, io: io?.log, gfxCPUIO: guarded?.cpuReads, smc: smc,
                                pendingIO: pendingIO, afk: fifo?.afk,
                                afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
                                pendingOffWords: pendingOffWords,

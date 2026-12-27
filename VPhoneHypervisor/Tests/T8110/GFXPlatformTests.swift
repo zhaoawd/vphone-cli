@@ -55,6 +55,28 @@ private func testGFXCPUIO(_ platform: VPhoneGFXPlatform) throws {
     try check(write.name == "S3_0_C15_C10_1" && tuning.write(write, value: 0xABC))
     try check(independent.read(ipa: second, width: 8, tuning: tuning) == 0xABC)
     try check(cpu.log.last?.value == 0x3_0005_2800_2788)
+    try testGFXCPULoads()
+}
+
+private func testGFXCPULoads() throws {
+    typealias Load = VPhoneGFXCPUIO.Load
+    let first: UInt64 = 0xFFFF_FF91_0014_0008, second: UInt64 = 0xFFFF_FF91_0007_1838
+    try check(Load(word: 0xF840_8D00, syndrome: 0x9200_0006, x8: first - 8, far: first) == .indexed)
+    try check(Load(word: 0xF940_0108, syndrome: 0x93C8_8006, x8: second, far: second) == .plain)
+    for word: UInt32 in [0xF800_8D00, 0xF840_8D08, 0xF840_8D20, 0xF840_4D00, 0xF940_0108] {
+        try check(Load(word: word, syndrome: 0x9200_0006, x8: first - 8, far: first) == nil)
+    }
+    for word: UInt32 in [0xF900_0108, 0xB940_0108, 0xF940_0508, 0xF940_0100, 0xF940_0128] {
+        try check(Load(word: word, syndrome: 0x93C8_8006, x8: second, far: second) == nil)
+    }
+    for delta: UInt64 in [1, 8, 0x4000] {
+        try check(Load(word: 0xF840_8D00, syndrome: 0x9200_0006, x8: first - 8, far: first + delta) == nil)
+        try check(Load(word: 0xF940_0108, syndrome: 0x93C8_8006, x8: second + delta, far: second) == nil)
+        try check(Load(word: 0xF940_0108, syndrome: 0x93C8_8006, x8: second + delta, far: second + delta) == nil)
+    }
+    try check(Load(word: 0xF840_8D00, syndrome: 0x9200_0046, x8: first - 8, far: first) == nil)
+    try check(Load(word: 0xF940_0108, syndrome: 0x93C8_8046, x8: second, far: second) == nil)
+    try check(Load(word: 0xF940_0108, syndrome: 0x93C0_8006, x8: second, far: second) == nil)
 }
 
 private func testGFXRequests(_ platform: VPhoneGFXPlatform) throws {

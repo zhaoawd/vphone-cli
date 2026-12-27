@@ -68,6 +68,15 @@ private struct GFXMember: Decodable {
     let physicalTimerControl, initialAON, finalAON, preLLCFlush: Int?
     let io: [Access]?
     let pendingIO: Pending?
+    struct CPUAccess: Decodable, Equatable {
+        let offset: Int
+        let write: Bool
+        let value: UInt64
+    }
+    let gfxCPUIO: [CPUAccess]?
+    let pc, guestSyndrome, guestFaultPC, vectorBase: String
+    let counterTicks: UInt64?
+    let counterReturnPC: String?
 
     static let startup: [Access] = {
         var sequence: [Access] = []
@@ -109,7 +118,8 @@ private struct GFXMember: Decodable {
     func verifyStartup(_ mode: String, index: Int, object: [String: Any]) throws {
         let timer = "S3_3_C14_C2_1"
         let aon = "S3_7_C15_C4_0"
-        let initial: Int? = mode == "gfx-asc-aon0" ? 0 : (mode == "gfx-asc-aon1" ? 1 : nil)
+        let hasCPU = mode == "gfx-asc-cpu"
+        let initial: Int? = hasCPU || mode == "gfx-asc-aon0" ? 0 : (mode == "gfx-asc-aon1" ? 1 : nil)
         let usesTimer = mode != "gfx-mmio-map" && mode != "gfx-asc-control"
         let accesses: Int
         var pending: Pending?
@@ -145,29 +155,43 @@ private struct GFXMember: Decodable {
             try terminal("memoryRead", 245704, "0x92000006")
             address = "0x206120008"
             accesses = 38
+        case "gfx-asc-cpu":
+            try check(stop == "guestSynchronous" && syndrome == "0xc2000022" && pcOffset == 8192)
+            try check(pc == vectorBase && pc == "0xffffff8000002000")
+            try check(guestFaultPC == (index == 0 ? "0xffffff80000397f0" : "0xffffff8000041f68"))
+            accesses = 38
         default: throw TestFailure("Unknown GFX startup mode")
         }
-        try verifyMapping(index: index, cpu: accesses == 38)
-        try check(mmu && tuningProfile == "m1-icestorm" && counterReads == 0)
+        try verifyMapping(index: index, cpu: accesses == 38, dataPages: hasCPU ? 17 : 14)
+        try check(mmu && tuningProfile == "m1-icestorm" && counterReads == (hasCPU ? 1 : 0))
+        if hasCPU {
+            try check(gfxCPUIO == [.init(offset: 0x12_0008, write: false, value: 0),
+                                   .init(offset: 0x5_1838, write: false, value: 0x3_0005_280A_2788)])
+            try check(counterTicks == 0 && guestSyndrome == "0x56000000")
+            try check(counterReturnPC == (index == 0 ? "0xffffff80000465b0" : "0xffffff800004ed28"))
+        }
         try check(accessIPA == address && systemRegister == register && pendingIO == pending)
         try check(physicalTimerControl == (usesTimer ? 0 : nil))
-        try check(initialAON == initial && finalAON == initial && preLLCFlush == (initial == nil ? nil : 256))
+        try check(initialAON == initial && finalAON == (hasCPU ? 1 : initial) && preLLCFlush == (initial == nil ? nil : 256))
         let setup = ["S3_0_C15_C3_1", "S3_0_C15_C4_1", "S3_0_C15_C10_1", "S3_0_C15_C8_0"]
-        try check(handledReads == setup + (initial == nil ? [] : [aon, "S3_5_C15_C7_0"]))
+        var expectedReads = setup + (initial == nil ? [] : [aon, "S3_5_C15_C7_0"])
+        if hasCPU { expectedReads.append("S3_3_C14_C0_1") }
+        try check(handledReads == expectedReads)
         let writes = ["S3_6_C15_C1_0", "S3_6_C15_C1_6", "S3_6_C15_C1_5", "S3_6_C15_C4_2", "S3_6_C15_C1_0",
                       "S3_6_C15_C1_2", "S3_6_C15_C8_1", "S3_6_C15_C10_2", "S3_6_C15_C1_2"]
         let tail = ["S3_6_C15_C8_2", "S3_6_C15_C8_1"] + (usesTimer ? [timer] : [])
-        try check(handledWrites == writes + setup + tail)
+        try check(handledWrites == writes + setup + tail + (hasCPU ? [aon, aon] : []))
         try check(io == (accesses == 0 ? nil : Array(Self.startup.prefix(accesses))))
         if accesses != 0 {
             let report = object["gfxGuard"] as? [String: Any]
-            try check(report?["mmioAccess"] == nil)
+            try check(report?["mmioAccess"] == nil && report?["el1Fault"] == nil && report?["el1SVCs"] == nil)
         }
         if pending != nil, pending?.store == nil {
             try check((object["pendingIO"] as? [String: Any])?["store"] == nil)
         }
         var absent = ["toAP", "receivedByAP", "sentByAP", "receivedByIOP", "fifoIO", "afk", "endpointMap",
-                      "power", "mailboxIRQ", "timerDelivery", "counterTicks", "exclusive"]
+                      "power", "mailboxIRQ", "timerDelivery", "exclusive"]
+        if !hasCPU { absent += ["gfxCPUIO", "counterTicks", "counterReturnPC"] }
         if pending == nil { absent.append("pendingIO") }
         if !usesTimer { absent.append("physicalTimerControl") }
         if initial == nil { absent += ["initialAON", "finalAON", "preLLCFlush"] }
@@ -178,13 +202,13 @@ private struct GFXMember: Decodable {
     }
 
 
-    func verifyMapping(index: Int, cpu: Bool) throws {
+    func verifyMapping(index: Int, cpu: Bool, dataPages: Int) throws {
         let pages = cpu ? 264 : 8
         let parameters = tables.parameters
         try check(parameters.map(\.tag) == ["PTPB", "PTPS", "WrAd", "CpAd"] && parameters.allSatisfy { $0.initial == 0 })
         let root = UInt64(0x8_0007_C000) + UInt64(index * 0xC000)
         try check(parameters.map(\.value) == [root, 0x20000, 0x2_0640_0000, 0x2_0600_0000])
-        try check(changedDataPages == 14 && changedTextPages == 0 && tablePages == 5)
+        try check(changedDataPages == dataPages && changedTextPages == 0 && tablePages == 5)
         try check(gfxGuard.command == 1 && gfxGuard.shadowStoreSyndrome == "0x93c8804f")
         try check(gfxGuard.mapRequests.count == (cpu ? 2 : 1))
         for (i, request) in gfxGuard.mapRequests.enumerated() {

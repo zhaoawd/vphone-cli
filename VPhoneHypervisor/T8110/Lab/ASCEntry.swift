@@ -15,6 +15,7 @@ enum VPhoneASCEntry {
         case gfxMMIOMap = "mmio-map"
         case gfxASCControl = "asc-control", gfxASCTimer = "asc-timer", gfxASCIPI = "asc-ipi"
         case gfxASCMailbox = "asc-mailbox", gfxASCAON0 = "asc-aon0", gfxASCAON1 = "asc-aon1"
+        case gfxASCCPU = "asc-cpu"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -133,7 +134,7 @@ enum VPhoneASCEntry {
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
                                   .gfxWrapperInput, .gfxCPUInput, .gfxMMIOMap, .gfxASCControl, .gfxASCTimer,
-                                  .gfxASCIPI, .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1]
+                                  .gfxASCIPI, .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1, .gfxASCCPU]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -170,14 +171,15 @@ enum VPhoneASCEntry {
             switch self {
             case .gfxASCControl, .gfxASCTimer: .control
             case .gfxASCIPI: .ipi
-            case .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1: .mailbox
+            case .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1, .gfxASCCPU: .mailbox
             default: nil
             }
         }
         var gfxTimer: Bool { gfxIOProfile != nil && self != .gfxASCControl }
+        var gfxCPU: Bool { self == .gfxASCCPU }
         var gfxAON: UInt32? {
             switch self {
-            case .gfxASCAON0: 0
+            case .gfxASCAON0, .gfxASCCPU: 0
             case .gfxASCAON1: 1
             default: nil
             }

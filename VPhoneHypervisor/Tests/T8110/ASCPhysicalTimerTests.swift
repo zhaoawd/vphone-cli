@@ -3,6 +3,7 @@ func testASCPhysicalTimer() throws {
     let write = VPhoneARM64SysRegister(esr: 0x6232f904)!
     let read = VPhoneARM64SysRegister(esr: 0x6232f905)!
     let counter = VPhoneARM64SysRegister(esr: 0x6232f901)!
+    try check(counter.read && counter.isPhysicalCounter && counter.gpr == 8)
     let invalid = VPhoneARM64SysRegister(esr: 0x6232f900)!
     try check(timer.read(counter, now: 0x1_FFFF_FFFF) == 0x1_FFFF_FFFF)
     try check(timer.read(counter, now: .max) == .max)

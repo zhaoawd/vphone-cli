@@ -43,6 +43,8 @@ final class VPhoneGFXGuardCPU {
     private let projections: VPhoneGFXShadowMemory?
     private var shadow: VPhoneGFXShadowTables?
     private var deviceMap: VPhoneGFXDeviceMap?
+    private var cpuIO: VPhoneGFXCPUIO?
+    var cpuReads: [VPhoneGFXCPUIO.Access]? { cpuIO?.log }
     private var dispatchCall: Int?
     private var dispatchReturn: Int?
     private(set) var report: Report
@@ -67,6 +69,7 @@ final class VPhoneGFXGuardCPU {
         projections = gfx.projections
         controlStore = gfx.restriction
         window = gfx.window
+        if mode.gfxCPU { cpuIO = try VPhoneGFXCPUIO(gfx.window.platform) }
         sprr = permissions.el1
         entry = image.base + (start.walk.physical - physical)
         vectors = image.base + (vector.walk.physical - physical)
@@ -265,6 +268,24 @@ final class VPhoneGFXGuardCPU {
         try validateLiveState(system)
         _ = try deviceMap.translate(region: region, far: far, ipa: ipa)
         return region
+    }
+
+    // deviceRegion has already checked the three walks and the exit IPA.
+    func cpuRead(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
+                 tuning: VPhoneIcestormTuning?) throws -> Bool {
+        guard wrapperReady, mode.gfxCPU, report.mapRequests?.count == 2, pc.isMultiple(of: 4),
+              pc >= image.base, pc - image.base <= image.codeBytes - 4,
+              let load = try VPhoneGFXCPUIO.Load(word: image.memory.u32(Int(pc - image.base)),
+                                                syndrome: syndrome, x8: read(HV_REG_X8), far: far),
+              let value = cpuIO?.read(ipa: ipa, width: 8, tuning: tuning) else { return false }
+        if load == .indexed {
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X0, value), "return GFX indexed read")
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X8, far), "commit GFX indexed writeback")
+        } else {
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X8, value), "return GFX CPU mirror")
+        }
+        try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance GFX CPU read")
+        return true
     }
 
     func observeWrapper(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
