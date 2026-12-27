@@ -6,7 +6,8 @@ inputs=${2:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-storage-smp.XXXXXXXX")
 function cleanup_storage_smp() {
-    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,ap-tree,storage-handoff,storage-batch,storage-tree,storage-wrap,range}.json "$out/range.err"
+    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,ap-tree,storage-handoff,storage-batch,storage-tree,storage-wrap,storage-route,mailbox,range}.json \
+          "$out"/{range,mailbox}.err
     rmdir "$out"
 }
 trap cleanup_storage_smp EXIT
@@ -168,3 +169,23 @@ for i tag phase in 0 0 0 1 1 0 2 1 1 3 2 1; do
     [[ $(smp_field storage-wrap storage.wrap.tags.$i) == "$tag" && $(smp_field storage-wrap storage.wrap.phases.$i) == "$phase" ]]
 done
 print "Verified two ANS2 batches with tag reuse and a completion phase change in the second IRQ"
+
+"$lab" storage-route "$inputs" > "$out/storage-route.json"
+if plutil -extract ansRoute xml1 -o - "$out/storage-wrap.json" >/dev/null 2>&1; then
+    print -u2 "Unexpected ANS interrupt route in the control"
+    exit 1
+fi
+for field in treeCheck handoff checkedBytes checkedRegions console timerCount event comparedTreeBytes \
+             storage irqCount mmio cluster.acknowledged; do
+    plutil -extract "$field" xml1 -o - "$out/storage-route.json" | cmp - <(plutil -extract "$field" xml1 -o - "$out/storage-wrap.json")
+done
+(( $(smp_field storage-route ansRoute.index) == 4 && $(smp_field storage-route ansRoute.queueEntries) == 64 ))
+(( $(smp_field storage-route ansRoute.irq) == 624 && $(smp_field storage-route storage.irq) == 624 ))
+(( $(smp_field storage-route event) == 66160 ))
+if "$lab" storage-route-mailbox "$inputs" > "$out/mailbox.json" 2> "$out/mailbox.err"; then
+    print -u2 "EL1 accepted an ANS mailbox event as an I/O completion"
+    exit 1
+fi
+[[ ! -s "$out/mailbox.json" ]]
+grep -qx 'vphone-t8110-lab: EL1 rejected ANS mailbox event 66154 in place of completion event 66160' "$out/mailbox.err"
+print "Verified the ANS completion vector in the EL1 DeviceTree walk and rejected the mailbox before storage setup"

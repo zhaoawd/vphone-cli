@@ -34,6 +34,9 @@ struct VPhoneD16Diagnostic {
     struct TreeCheck: Encodable {
         let properties, bytes, memoryMapOffset: UInt64
     }
+    struct ANSRoute: Encodable {
+        let index, queueEntries, irq: UInt64
+    }
 
     struct Result: Encodable {
         var program = "D16 console diagnostic"
@@ -47,6 +50,7 @@ struct VPhoneD16Diagnostic {
         var checkedBytes: UInt64?
         var handoff: Handoff?
         var treeCheck: TreeCheck?
+        var ansRoute: ANSRoute?
         var comparedTreeBytes: UInt64?
         var storage: VPhoneANSGuest.Report?
         var cluster: VPhoneClusterGuest.Report?
@@ -318,6 +322,18 @@ struct VPhoneD16Diagnostic {
             if let staging, staging.handoff != nil, ipa == bus.board.uart.base + 0x20,
                access.width == 1, value == 0x4D {
                 try captureHandoff(staging)
+                if let storage, storage.mode.checksIRQ {
+                    try storage.verifyBeforeSetup()
+                    let packed = try system(HV_SYS_REG_TPIDR_EL0)
+                    let route = ANSRoute(index: packed & 0xFFFF, queueEntries: (packed >> 16) & 0xFFFF, irq: packed >> 32)
+                    guard let lines = bus.board.devices["ans"]?.interrupts, route.index == 4,
+                          route.index < lines.count, lines[Int(route.index)] == route.irq,
+                          route.irq == bus.board.storage.irq, route.queueEntries == bus.board.storage.queueEntries,
+                          bus.events == 1, storage.mode == .route else {
+                        throw VPhoneT8110Error("Unexpected ANS interrupt route in the EL1 DeviceTree walk")
+                    }
+                    result.ansRoute = route
+                }
             }
         } else {
             let value = try bus.read(ipa, size: access.width)
@@ -435,6 +451,18 @@ struct VPhoneD16Diagnostic {
                 }
                 try display?.poll()
             case 0x16:
+                if syndrome & 0xFFFF == 5, let storage, storage.mode.checksIRQ {
+                    try storage.verifyBeforeSetup()
+                    let observed = try get(HV_REG_X11), expected = try get(HV_REG_X18)
+                    guard storage.mode == .wrongIRQ, observed == (0x10000 | UInt64(bus.board.storage.irq)),
+                          let first = bus.board.devices["ans"]?.interrupts.first,
+                          expected == (0x10000 | UInt64(first)), observed != expected,
+                          bus.events == 1, result.handoff == nil, initialQueues == nil,
+                          String(decoding: bus.console, as: UTF8.self) == "DITT" else {
+                        throw VPhoneT8110Error("Unexpected ANS event mismatch")
+                    }
+                    throw VPhoneT8110Error("EL1 rejected ANS mailbox event \(expected) in place of completion event \(observed)")
+                }
                 if syndrome & 0xFFFF == 4, let staging, staging.tree != .none {
                     throw VPhoneT8110Error("Synthetic AP DeviceTree mismatch after \(try get(HV_REG_X28)) properties")
                 }

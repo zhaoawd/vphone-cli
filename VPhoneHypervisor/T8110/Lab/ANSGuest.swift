@@ -18,8 +18,11 @@ struct VPhoneANSGuest {
         case batch = "storage-batch"
         case tree = "storage-tree"
         case wrap = "storage-wrap"
+        case route = "storage-route"
+        case wrongIRQ = "storage-route-mailbox"
 
-        var wraps: Bool { self == .wrap }
+        var checksIRQ: Bool { self == .route || self == .wrongIRQ }
+        var wraps: Bool { self == .wrap || checksIRQ }
         var walksTree: Bool { self == .tree || wraps }
         // The first batch has a PRP list and two direct pairs. An
         // optional second batch adds three direct pairs.
@@ -29,7 +32,7 @@ struct VPhoneANSGuest {
         var reopens: Bool { self == .reopen || usesHandoff }
         var comparesOnCores: Bool { self == .smp || (reopens && self != .range) }
         var stages: Bool { self == .stage || self == .padding || self == .range || comparesOnCores }
-        var supportsFrames: Bool { self == .queues || self == .stage || comparesOnCores }
+        var supportsFrames: Bool { self == .queues || self == .stage || (comparesOnCores && self != .wrongIRQ) }
     }
 
     struct Report: Encodable {
@@ -120,6 +123,15 @@ struct VPhoneANSGuest {
         ]
         let parameters = memory.parameters
         for (index, word) in values.enumerated() { try parameters.storeWord(word, at: parameters.base + UInt64(index * 8)) }
+        if mode.checksIRQ { try parameters.storeWord(1, at: parameters.base + 136) }
+        if mode == .wrongIRQ {
+            // Change the expected event only. EL1 must reject the first
+            // mailbox line before it powers the controller or enables DMA.
+            guard let mailbox = board.devices["ans"]?.interrupts.first, mailbox != line else {
+                throw VPhoneT8110Error("Missing ANS mailbox control")
+            }
+            try parameters.storeWord(0x10000 | UInt64(mailbox), at: parameters.base + 64)
+        }
         if mode.reopens { try parameters.storeWord(UInt64(extraIRQs), at: parameters.base + 120) }
         if mode.batchesReads {
             guard blocks >= 36 + mode.trailingBlocks, blocks.isMultiple(of: 2) else {
@@ -303,6 +315,13 @@ struct VPhoneANSGuest {
             reference.replaceSubrange(reg, with: memoryReg(size))
             guard reference == image else { throw VPhoneT8110Error("Unexpected AP memory range difference") }
         }
+    }
+
+    func verifyBeforeSetup() throws {
+        let ram = memory.dma
+        guard try ram.copy(at: ram.base, count: VPhoneANSMemory.queueBytes).allSatisfy({ $0 == 0 })
+        else { throw VPhoneT8110Error("Nonempty ANS queues before setup") }
+        try verifyPayload(through: 0)
     }
 
     private func verifyPayload(through blocks: Int) throws {
