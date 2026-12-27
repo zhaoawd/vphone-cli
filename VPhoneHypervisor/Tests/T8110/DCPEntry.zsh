@@ -1047,6 +1047,9 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         (( $(dcp_observation pipe.log.205.value) == 0x51 && $(dcp_observation pipe.log.206.value) == 0x51 ))
         [[ $(dcp_observation toAP) == 0 && $(dcp_observation pendingForIOP) == 0 ]]
         if [[ $probe == dcp-mode-ready ]]; then
+            (( $(dcp_observation displayTiming.limitMilliseconds) == 1000 ))
+            (( $(dcp_observation displayTiming.waitAllowanceNanoseconds) == 0 && $(dcp_observation displayTiming.waitCreditNanoseconds) == 0 ))
+            (( $(dcp_observation displayTiming.threadNanoseconds) > 0 && $(dcp_observation displayTiming.vcpuNanoseconds) > 0 ))
             [[ $(dcp_observation stop) == wait && $(dcp_observation afk.phase) == modeReply ]]
             [[ $(dcp_observation afk.modeResult) == 0 && $(dcp_observation afk.readCursor) == 704 ]]
             [[ $(dcp_observation afkProgress.rx.reader) == 704 && $(dcp_observation afkProgress.rx.writer) == 704 ]]
@@ -1396,6 +1399,7 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         (( $(dcp_observation afk.previousSwap.id) == count - 1 && $(dcp_observation afk.earlierSwaps) == count - 2 ))
         if [[ $probe == dcp-display-cycle ]]; then
             (( $(dcp_observation displayTiming.limitMilliseconds) == 1000 ))
+            (( $(dcp_observation displayTiming.waitAllowanceNanoseconds) == 0 && $(dcp_observation displayTiming.waitCreditNanoseconds) == 0 ))
             (( $(dcp_observation displayTiming.layerAllowanceNanoseconds) == 0 && $(dcp_observation displayTiming.creditedNanoseconds) == 0 ))
             (( $(dcp_observation displayTiming.layerNanoseconds) == count ))
             (( $(dcp_observation displayTiming.elapsedNanoseconds) > $(dcp_observation displayTiming.totalLayerNanoseconds) ))

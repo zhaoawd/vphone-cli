@@ -17,6 +17,26 @@ function cleanup_dcp_frame_test() {
 }
 trap cleanup_dcp_frame_test EXIT
 
+function boot_sequence_field() { plutil -extract "$1" raw -o - "$report"; }
+function check_replay_budget() {
+    local timing=bootDisplay.displayTiming
+    local elapsed thread vcpu layers credit wait_credit expected=0
+    (( $(boot_sequence_field $timing.limitMilliseconds) == 1000 && $(boot_sequence_field $timing.layerNanoseconds) == $1 ))
+    (( $(boot_sequence_field $timing.waitAllowanceNanoseconds) == 1000000000 && $(boot_sequence_field $timing.runs) > 0 ))
+    elapsed=$(boot_sequence_field $timing.elapsedNanoseconds)
+    thread=$(boot_sequence_field $timing.threadNanoseconds)
+    vcpu=$(boot_sequence_field $timing.vcpuNanoseconds)
+    layers=$(boot_sequence_field $timing.totalLayerNanoseconds)
+    credit=$(boot_sequence_field $timing.creditedNanoseconds)
+    wait_credit=$(boot_sequence_field $timing.waitCreditNanoseconds)
+    (( thread > 0 && vcpu > 0 && elapsed > layers && layers > 0 && credit <= layers ))
+    if (( elapsed >= 1000000000 + credit )); then
+        expected=$((elapsed - thread - vcpu - layers))
+        if (( expected > 1000000000 )); then expected=1000000000; fi
+    fi
+    (( expected == wait_credit && elapsed < 1000000000 + credit + wait_credit ))
+}
+
 for fragment in fill tex fill-tex tex-fill; do
     base="$out/boot-$fragment"
     overlay=()
@@ -45,6 +65,8 @@ for fragment in fill tex fill-tex tex-fill; do
         [[ $(plutil -extract bootDisplay.checkedBytes raw -o - "$report") == 10183680 ]]
         [[ $(plutil -extract bootDisplay.afk.phase raw -o - "$report") == endReply ]]
         [[ $(plutil -extract bootDisplay.afk.swapID raw -o - "$report") == 1 ]]
+        check_replay_budget 1
+        (( $(boot_sequence_field bootDisplay.displayTiming.creditedNanoseconds) == 0 ))
         for field in powerResult modeResult layerResult endResult; do
             [[ $(plutil -extract "bootDisplay.afk.$field" raw -o - "$report") == 0 ]]
         done
@@ -119,7 +141,6 @@ for fragment in fill tex fill-tex tex-fill; do
 done
 
 # These controls send only the last image from each buffer.
-function boot_sequence_field() { plutil -extract "$1" raw -o - "$report"; }
 for mode switches in frames "--double-buffer --display-irq" dcp-frames "--display-irq" \
         dcp-frames "--double-buffer --display-irq --display-irq" \
         frames "--called-vdm --linked-vdm" frames "--linked-vdm --called-vdm" \
@@ -166,6 +187,7 @@ for mode frames buffers positions delivery stream in \
     (( $(boot_sequence_field guest.displaySwap.bytes) == 10183680 && $(boot_sequence_field bootDisplay.checkedBytes) == 10183680 ))
     (( $(boot_sequence_field bootDisplay.afk.swapID) == buffers && $(boot_sequence_field bootDisplay.afk.endResult) == 0 ))
     (( $(boot_sequence_field bufferVisits) == buffers && $(boot_sequence_field bootDisplay.submittedBytes) == buffers ))
+    check_replay_budget "$buffers"
     first=$((frames % buffers))
     address=$((0x900010000 + first * 0x1000000))
     active=$first
@@ -239,7 +261,7 @@ for mode frames in dcp-frames 8 dcp-frames 9 dcp-frames-metal 259 dcp-frames-met
     (( $(boot_sequence_field bootDisplay.progress.tx.reader) == 5248 && $(boot_sequence_field bootDisplay.progress.rx.reader) == 2752 ))
     (( $(boot_sequence_field bootDisplay.replayedBytes) == 81469440 && $(boot_sequence_field bootDisplay.replayedPlanes) == 8 ))
     timing=bootDisplay.displayTiming
-    (( $(boot_sequence_field $timing.limitMilliseconds) == 1000 && $(boot_sequence_field $timing.layerNanoseconds) == 8 ))
+    check_replay_budget 8
     allowance=$(boot_sequence_field $timing.layerAllowanceNanoseconds)
     (( allowance == 350000000 ))
     layer_total=0
@@ -252,7 +274,6 @@ for mode frames in dcp-frames 8 dcp-frames 9 dcp-frames-metal 259 dcp-frames-met
     done
     (( $(boot_sequence_field $timing.totalLayerNanoseconds) == layer_total ))
     (( $(boot_sequence_field $timing.creditedNanoseconds) == credited ))
-    (( $(boot_sequence_field $timing.elapsedNanoseconds) > layer_total ))
     (( $(boot_sequence_field bootDisplay.submittedBuffers) == 8 && $(boot_sequence_field bootDisplay.submittedBytes) == 8 ))
     if (( submissions > 1 )); then
         (( $(boot_sequence_field guest.lastVertexDispatch.threads) == 9 && $(boot_sequence_field guest.lastVertexDispatch.outputBytes) == 144 ))

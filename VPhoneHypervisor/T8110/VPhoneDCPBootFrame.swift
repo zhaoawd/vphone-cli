@@ -143,17 +143,43 @@ final class VPhoneDCPBootCycle {
         static let millisecondsPerSwap = 350
         let limitMilliseconds: Int
         let layerAllowanceNanoseconds: UInt64
-        var elapsedNanoseconds: UInt64 = 0
+        let waitAllowanceNanoseconds: UInt64
+        private(set) var elapsedNanoseconds: UInt64 = 0
+        private(set) var threadNanoseconds: UInt64 = 0
+        private(set) var vcpuNanoseconds: UInt64 = 0
+        private(set) var runs = 0
         private(set) var totalLayerNanoseconds: UInt64 = 0
         private(set) var creditedNanoseconds: UInt64 = 0
+        private(set) var waitCreditNanoseconds: UInt64 = 0
         private(set) var layerNanoseconds = [UInt64]()
 
-        init(limitMilliseconds: Int, redraw: Bool) {
+        init(limitMilliseconds: Int, redraw: Bool, replay: Bool = false) {
             self.limitMilliseconds = limitMilliseconds
             layerAllowanceNanoseconds = redraw ? UInt64(Self.millisecondsPerSwap) * 1_000_000 : 0
+            waitAllowanceNanoseconds = replay ? UInt64(limitMilliseconds) * 1_000_000 : 0
         }
 
-        var deadlineNanoseconds: UInt64 { UInt64(limitMilliseconds) * 1_000_000 + creditedNanoseconds }
+        private var baseNanoseconds: UInt64 { UInt64(limitMilliseconds) * 1_000_000 + creditedNanoseconds }
+
+        // Reserve the bounded wait up front. A thread can lose the CPU
+        // between samples. Validate the actual credit before accepting a
+        // replay, even if its timer has not yet fired.
+        var deadlineNanoseconds: UInt64 { baseNanoseconds + waitAllowanceNanoseconds }
+        var withinBudget: Bool { elapsedNanoseconds < baseNanoseconds + waitCreditNanoseconds }
+
+        mutating func finish(elapsed: UInt64, thread: UInt64, vcpu: UInt64, runs: Int) {
+            elapsedNanoseconds = elapsed
+            threadNanoseconds = thread
+            vcpuNanoseconds = vcpu
+            self.runs = runs
+            waitCreditNanoseconds = 0
+            // Subtract all layer time, including any excess over the
+            // redraw allowance. The CPU counters may overlap, so counting
+            // both conservatively reduces the available credit.
+            guard elapsed >= baseNanoseconds, elapsed < deadlineNanoseconds, thread < elapsed,
+                  vcpu < elapsed - thread, totalLayerNanoseconds < elapsed - thread - vcpu else { return }
+            waitCreditNanoseconds = min(waitAllowanceNanoseconds, elapsed - thread - vcpu - totalLayerNanoseconds)
+        }
 
         func beginLayer(at elapsed: UInt64) throws -> UInt64 {
             guard layerNanoseconds.count < VPhoneDCPAFK.swapLimit, elapsed < deadlineNanoseconds else {

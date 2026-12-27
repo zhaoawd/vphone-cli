@@ -98,7 +98,8 @@ extension T8110Lab {
         guard (1 ... 2).contains(frames.count) else { throw VPhoneT8110Error("Invalid DCP frame count") }
         let pair = frames.count == 2
         let count = cycle?.series.rawValue ?? frames.count
-        guard observation.stop == "wait", observation.changedTextPages == 0, observation.logPaddingChanged == false,
+        guard observation.stop == "wait", observation.displayTiming?.withinBudget != false,
+              observation.changedTextPages == 0, observation.logPaddingChanged == false,
               observation.toAP?.isEmpty == true, observation.pendingForIOP == 0,
               let afk = observation.afk, afk.phase == .endReply, afk.endResult == 0, afk.layerResult == 0,
               afk.layer == frames[(count - 1) % frames.count].layer,
@@ -108,14 +109,7 @@ extension T8110Lab {
               (pipe.secondPlane != nil) == displayIRQ, (pipe.displayIRQ != nil) == displayIRQ,
               !displayIRQ || (pipe.secondTables?.complete == true && pipe.displayIRQ?.input == .bit10 &&
                               observation.dsi?.panel?.swapCommand == .sent && observation.performance?.returnNotification != nil) else {
-            var reason = "Incomplete DCP frame submission at \(observation.pc) (\(observation.stop))"
-            if let timing = observation.displayTiming {
-                reason += ", elapsed \(timing.elapsedNanoseconds) ns, limit \(timing.limitMilliseconds) ms"
-                reason += ", \(timing.layerNanoseconds.count) layer requests in \(timing.totalLayerNanoseconds) ns"
-                reason += ", credited \(timing.creditedNanoseconds) ns"
-            }
-            if let afk = observation.afk { reason += ", AFK \(afk.phase) sequence \(afk.sequence)" }
-            throw VPhoneT8110Error(reason)
+            throw VPhoneT8110Error("Incomplete DCP frame submission \(observation.displayStop)")
         }
         // Compare each observed pair against its own frame in submission
         // order. The no-IRQ control only has the first pair of addresses.

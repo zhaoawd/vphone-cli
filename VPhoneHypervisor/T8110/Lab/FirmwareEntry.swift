@@ -126,6 +126,19 @@ enum VPhoneFirmwareEntry {
         let mmu: Bool
         let changedDataPages: Int
         let changedTextPages: Int
+
+        var displayStop: String {
+            var reason = "at \(pc) (\(stop))"
+            if let afk { reason += ", AFK \(afk.phase) sequence \(afk.sequence)" }
+            if let timing = displayTiming {
+                reason += ", elapsed \(timing.elapsedNanoseconds) ns, limit \(timing.limitMilliseconds) ms"
+                if !timing.withinBudget { reason += ", measured time exceeds budget" }
+                reason += ", thread \(timing.threadNanoseconds) ns, vCPU \(timing.vcpuNanoseconds) ns in \(timing.runs) runs"
+                reason += ", \(timing.layerNanoseconds.count) layer requests in \(timing.totalLayerNanoseconds) ns"
+                reason += ", layer credit \(timing.creditedNanoseconds) ns, wait credit \(timing.waitCreditNanoseconds) ns"
+            }
+            return reason
+        }
     }
 
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
@@ -141,7 +154,7 @@ enum VPhoneFirmwareEntry {
                         traceEntry: UInt64? = nil,
                         series: VPhoneDCPAFK.Series = .cycle,
                         prepareLayer: ((VPhoneDCPAFK, VPhoneDCPPlane?) throws -> VPhoneDCPBootLayer)? = nil,
-                        redrawLayers: Bool = false, didSwap: VPhoneASCEntry.SwapObserver? = nil,
+                        replayFrames: Bool = false, redrawLayers: Bool = false, didSwap: VPhoneASCEntry.SwapObserver? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
         var gfx = initialGFX
@@ -209,13 +222,16 @@ enum VPhoneFirmwareEntry {
             (peerMode?.collectsLogs == true ? 1000 : 200)
         let milliseconds = didSwap == nil ? isolatedBudget :
             15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
-        var displayTiming = peerMode == .displayCycle && didSwap == nil ?
-            VPhoneDCPBootCycle.HostTiming(limitMilliseconds: milliseconds, redraw: redrawLayers) : nil
+        let timedDisplay = peerMode == .modeReady || peerMode?.postsLayer == true
+        var displayTiming = timedDisplay && didSwap == nil && swaps <= VPhoneDCPAFK.swapLimit ?
+            VPhoneDCPBootCycle.HostTiming(limitMilliseconds: milliseconds, redraw: redrawLayers, replay: replayFrames) : nil
+        var runs = 0
+        let threadStart = displayTiming == nil ? 0 : clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let started = DispatchTime.now()
         func reschedule(_ elapsed: UInt64) {
             timeout.schedule(deadline: started + .nanoseconds(Int(elapsed)), repeating: .milliseconds(10))
         }
-        timeout.schedule(deadline: started + .milliseconds(milliseconds), repeating: .milliseconds(10))
+        reschedule(displayTiming?.deadlineNanoseconds ?? UInt64(milliseconds) * 1_000_000)
         timeout.setEventHandler { [cpu] in
             var id = cpu
             hv_vcpus_exit(&id, 1)
@@ -251,13 +267,7 @@ enum VPhoneFirmwareEntry {
         let registerLimit = swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true ? 1024 :
             (delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true ? 256 : 32)))
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
-        var pc: UInt64 = 0
-        execution: while true {
-            // Observe a completed drain even when the peer immediately
-            // refills the FIFO at the same exit.
-            if services, fifo?.messagesForIOP == 0, smc?.hasReply != true {
-                _ = io?.inboxIRQ(pending: false, line: inboxLine, edge: edge)
-            }
+        func serviceMailbox() throws {
             if delay == .acknowledgement { try fifo?.receiveHello() }
             if reply { try fifo?.replyToHello() }
             if discover { try fifo?.replyToMap() }
@@ -292,6 +302,15 @@ enum VPhoneFirmwareEntry {
             if let link = peerMode?.afkLink {
                 try fifo?.beginAFK(link, opening: peerMode?.afkOpening ?? .reference)
             }
+        }
+        var pc: UInt64 = 0
+        execution: while true {
+            // Observe a completed drain even when the peer immediately
+            // refills the FIFO at the same exit.
+            if services, fifo?.messagesForIOP == 0, smc?.hasReply != true {
+                _ = io?.inboxIRQ(pending: false, line: inboxLine, edge: edge)
+            }
+            if fifo?.needsMailboxService == true { try serviceMailbox() }
             let smcIRQ = smc?.hasReply == true && io?.canReceive(on: .smc) == true
             let mailboxPending = smcIRQ || fifo?.requestIRQ == true
             let timerActive = delivery != nil && (fifo?.afk?.phase == .requestingPower || delivery?.waitingForSwapTimer == true)
@@ -307,10 +326,12 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_IRQ, level), "IOP inbox IRQ")
             }
             try requireHV(hv_vcpu_run(cpu), "run isolated firmware entry")
+            runs += 1
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "firmware PC")
             let event = pointer.pointee
             guard setup, writes.count + reads.count < registerLimit, stores.count < 1024,
                   event.reason == HV_EXIT_REASON_EXCEPTION else { break }
+
             let fault = event.exception
             let translated = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
             if translated {
@@ -787,7 +808,14 @@ enum VPhoneFirmwareEntry {
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit firmware register access")
             if register.isPhysicalCounter { try monitor?.afterCounter(pc + 4) }
         }
-        displayTiming?.elapsedNanoseconds = DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
+        if var timing = displayTiming {
+            let elapsed = DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
+            let thread = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - threadStart
+            var vcpu: UInt64 = 0
+            try requireHV(hv_vcpu_get_exec_time(cpu, &vcpu), "measure DCP execution")
+            timing.finish(elapsed: elapsed, thread: thread, vcpu: vcpu, runs: runs)
+            displayTiming = timing
+        }
         try vectorObserver?.close()
         try guarded?.close()
         try gfx?.close(cpu)

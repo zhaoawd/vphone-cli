@@ -232,6 +232,7 @@ private func testAFKHPD(_ boot: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMe
         if peer.messagesForIOP > 0 { try check(peer.transfer(read) != nil) }
     }
     try check(peer.afk?.phase == .starting)
+    try check(peer.needsMailboxService)
     try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.hpd, in: $0)) }
     bytes.putLE(UInt32(192), at: rx + 128)
     let at = rx + 192
@@ -244,6 +245,7 @@ private func testAFKHPD(_ boot: VPhoneASCFIFOTrace, _ memory: VPhoneDCPServiceMe
         try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
     }
     try check(peer.afk?.phase == .announced)
+    try check(!peer.needsMailboxService)
     for index in [0, 64, 128, rx, rx + 64, rx + 128] {
         var bad = bytes
         bad.putLE(UInt32(256), at: index)
@@ -318,8 +320,11 @@ private func testAFKPowerError(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFI
     bytes.putLE(UInt32(192), at: rx + 64)
     bytes.putLE(UInt32(0), at: entry + 56)
     var ready = sent
+    try check(!ready.needsMailboxService)
     try check(ready.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
+    try check(ready.needsMailboxService)
     try bytes.withUnsafeMutableBytes { try ready.receiveAFK($0) }
+    try check(!ready.needsMailboxService)
     try check(ready.afk?.phase == .powerReply && ready.afk?.powerResult == 0)
     try testAFKPoweredHPD(ready, bytes)
 }

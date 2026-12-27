@@ -253,11 +253,12 @@ struct T8110Lab {
 
     static func bootTiming(_ directory: URL, _ board: VPhoneD16Board) throws -> VPhoneDCPAFK.Timing {
         let setup = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: .modeReady,
-                                           board: board, directory: directory)
-        guard setup.stop == "wait", setup.changedTextPages == 0, setup.logPaddingChanged == false,
+                                           board: board, directory: directory, replaySetup: true)
+        guard setup.stop == "wait", setup.displayTiming?.withinBudget == true,
+              setup.changedTextPages == 0, setup.logPaddingChanged == false,
               let afk = setup.afk, afk.phase == .modeReply, afk.powerResult == 0, afk.modeResult == 0,
               afk.hpd?.connected == true, afk.color?.bpp == 32, let timing = afk.timing else {
-            throw VPhoneT8110Error("Missing DCP boot display mode")
+            throw VPhoneT8110Error("Missing DCP boot display mode \(setup.displayStop)")
         }
         return timing
     }

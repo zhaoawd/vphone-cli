@@ -89,6 +89,32 @@ private func testDCPHostTiming() throws {
     try rejects { _ = try replay.beginLayer(at: 1200 * ms) }
     try rejects { try replay.recordLayer(1) }
     try check(replay.layerNanoseconds.count == 8 && replay.deadlineNanoseconds == 1532 * ms)
+
+    // A raw probe keeps the wall limit. A rendered replay can reserve
+    // time for waits but must justify it using the final measurements.
+    let elapsed: UInt64 = 1_077_408_250, thread: UInt64 = 216_376_291, vcpu: UInt64 = 798_852
+    raw.finish(elapsed: elapsed, thread: thread, vcpu: vcpu, runs: 44536)
+    try check(!raw.withinBudget && raw.waitCreditNanoseconds == 0)
+    var frame = VPhoneDCPBootCycle.HostTiming(limitMilliseconds: 1000, redraw: false, replay: true)
+    try check(frame.deadlineNanoseconds == 2000 * ms)
+    frame.finish(elapsed: elapsed, thread: thread, vcpu: vcpu, runs: 44536)
+    try check(frame.withinBudget && frame.waitCreditNanoseconds == elapsed - thread - vcpu)
+    frame.finish(elapsed: 1200 * ms, thread: 999 * ms, vcpu: ms, runs: 1000)
+    try check(!frame.withinBudget && frame.waitCreditNanoseconds == 200 * ms)
+    frame.finish(elapsed: 2000 * ms, thread: ms, vcpu: ms, runs: 1)
+    try check(!frame.withinBudget && frame.waitCreditNanoseconds == 0)
+    frame.finish(elapsed: 1500 * ms, thread: .max, vcpu: .max, runs: 1)
+    try check(!frame.withinBudget && frame.waitCreditNanoseconds == 0)
+
+    var redraw = VPhoneDCPBootCycle.HostTiming(limitMilliseconds: 1000, redraw: true, replay: true)
+    try redraw.recordLayer(500 * ms)
+    try check(redraw.deadlineNanoseconds == 2350 * ms)
+    redraw.finish(elapsed: 1400 * ms, thread: 400 * ms, vcpu: 2 * ms, runs: 1000)
+    try check(redraw.withinBudget && redraw.waitCreditNanoseconds == 498 * ms)
+    redraw.finish(elapsed: 2200 * ms, thread: 400 * ms, vcpu: 2 * ms, runs: 1000)
+    try check(redraw.withinBudget && redraw.waitCreditNanoseconds == 1000 * ms)
+    redraw.finish(elapsed: 900 * ms, thread: 400 * ms, vcpu: 2 * ms, runs: 1000)
+    try check(redraw.withinBudget && redraw.waitCreditNanoseconds == 0)
 }
 
 private func testBootTiming(_ board: VPhoneD16Board) throws {

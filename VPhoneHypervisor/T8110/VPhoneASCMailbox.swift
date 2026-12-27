@@ -360,6 +360,10 @@ struct VPhoneASCFIFOTrace {
     var messagesForIOP: Int { box.pendingForIOP }
     var requestIRQ: Bool { box.irqLevels[0] }
 
+    // After service discovery, all remaining automatic mailbox actions
+    // consume an IOP message. The AP issues display commands at WFI.
+    var needsMailboxService: Bool { afk?.service == nil || box.irqLevels[2] }
+
     // Only start the public RTKit services that this IOP announced.
     // Application services are requested separately after power-up.
     mutating func startSystemEndpoints() throws {
