@@ -16,9 +16,53 @@ absent() {
 # Compare the complete earlier swaps, including the wrap at sequence 255.
 prior() {
     local key
-    for key in afk afkProgress pipe.updates performance dsi.panel; do
+    for key in afk afkProgress pipe.updates pipe.program performance; do
         print -r -- "$1" | plutil -extract "$key" xml1 -o - - || return 1
     done
+    if [[ ${2:-} == after ]]; then
+        print -r -- "$1" | plutil -extract dsi.panel xml1 -o - - | plutil -remove offCommand -o - -
+    else
+        print -r -- "$1" | plutil -extract dsi.panel xml1 -o - -
+    fi
+}
+check_after_dsi() {
+    local trace start i
+    [[ $(field dsi.panel.offCommand) == empty && $(field dsi.log) == 515 ]]
+    [[ $(field dsi.log.513.offset) == 108 && $(field dsi.log.513.value) == 21269 ]]
+    [[ $(field dsi.log.513.write) == true && $(field dsi.log.514.write) == false ]]
+    [[ $(field dsi.log.514.offset) == 116 && $(field dsi.log.514.value) == 21 ]]
+    case $suffix in
+        dsi) [[ $(field accessIPA) == 0x2300489b8 && $(field pipe.pending.window) == 0 ]] ;;
+        mode) [[ $(field accessIPA) == 0x230897f8c && $(field pipe.pending.store) == 0 ]] ;;
+        masks) [[ $(field accessIPA) == 0x230845004 && $(field pipe.pending.window) == 1 ]] ;;
+        bank-zero) [[ $(field accessIPA) == 0x23084892c && $(field pipe.pending.store) == 64 ]] ;;
+        bank-idle|bank-timer)
+            absent pipe.pending
+            absent accessIPA
+            [[ $(field timerDelivery.budget) == 16 && $(field physicalTimerControl) == 1 ]]
+            [[ $(field timerDelivery.disables) == "$(field timerDelivery.claims)" ]] ;;
+    esac
+    trace=$(print -r -- "$result" | plutil -extract pipe.offIRQ.log json -o - -)
+    local result=$trace
+    if (( size >= 30 )); then
+        [[ $(field 28.offset) == 297400 && $(field 29.offset) == 294972 ]]
+    fi
+    if (( size >= 35 )); then
+        for i start in 30 622476 31 1605516 32 1048460 33 1187724 34 284772; do
+            [[ $(field "$i.window") == 1 && $(field "$i.offset") == "$start" ]]
+            [[ $(field "$i.write") == true && $(field "$i.value") == 0 ]]
+        done
+    fi
+    if (( size >= 39 )); then
+        [[ $(field 36.offset) == 297400 && $(field 36.value) == 0 && $(field 36.window) == 1 ]]
+    fi
+    if (( size >= 41 )); then
+        [[ $(field 39.offset) == 297260 && $(field 39.value) == 64 && $(field 39.write) == true ]]
+        for ((i=40; i<size; ++i)); do
+            [[ $(field "$i.offset") == 297264 && $(field "$i.window") == 1 ]]
+            [[ $(field "$i.write") == false && $(field "$i.value") == 0 ]]
+        done
+    fi
 }
 for count in 2 83; do
     probe=dcp-display-off
@@ -26,10 +70,25 @@ for count in 2 83; do
     expected=$(prior "$control")
     for suffix step size stop pc in \
             zero zero 5 wait 8996 irq bit10 8 memoryRead 2204004 read read 9 memoryWrite 985372 \
-            controls controls 27 memoryRead 2204004 status status 28 memoryWrite 755504; do
+            controls controls 27 memoryRead 2204004 status status 28 memoryWrite 755504 \
+            dsi status 28 memoryRead 1751204 mode status 30 memoryWrite 1399528 \
+            masks status 35 memoryRead 2196292 bank-zero status 39 memoryWrite 1750668 \
+            bank-idle status 41 wait 8996 bank-timer status 41 wait 8996; do
         probe=dcp-display-off-$suffix
         result=$("$lab" "$probe" "$inputs" "$count")
-        actual=$(prior "$result")
+        if [[ $suffix == bank-timer ]]; then
+            start=$(field timerDelivery.offStart)
+            (( start > 0 && start < 16 && $(field timerDelivery.claims) == 16 ))
+            (( size += 16 - start ))
+        else
+            absent timerDelivery.offStart
+        fi
+        if [[ $step == status && $suffix != status ]]; then
+            check_after_dsi
+            actual=$(prior "$result" after)
+        else
+            actual=$(prior "$result")
+        fi
         [[ $expected == "$actual" ]]
         [[ $(field stop) == "$stop" && $(field pcOffset) == "$pc" ]]
         [[ $(field changedTextPages) == 0 && $(field logPaddingChanged) == false ]]

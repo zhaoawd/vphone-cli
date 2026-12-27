@@ -43,6 +43,7 @@ func testASCPhysicalTimer() throws {
     try check(!delivery.resume(timer, now: 1019) && !delivery.pending(timer, now: 1020))
     try check(delivery.resume(timer, now: 1020) && delivery.pending(timer, now: 1020))
     try check(delivery.claim() && !delivery.claim() && !delivery.pending(timer, now: 1021))
+    try check(!delivery.waitAfterOff() && delivery.offStart == nil)
     try check(timer.write(write, value: 0, now: 1022))
     delivery.disabled()
     try check(delivery.claims == 1 && delivery.disables == 1 && !delivery.pending(timer, now: 1022))
@@ -53,6 +54,15 @@ func testASCPhysicalTimer() throws {
     try image.withUnsafeBytes { try check(wake.register(0x1010, base: 0x1000, image: $0)) }
     try check(wake.deadline(timer, now: 1025) == 1025 && wake.resume(timer, now: 1025))
     try check(!wake.pending(timer, now: 1025) && !wake.claim() && wake.deadline(timer, now: 1025) == nil)
+    var off = delivery
+    try check(!wake.waitAfterOff() && off.offTicks == nil && off.waitAfterOff() && off.offStart == 1)
+    try check(!off.waitAfterOff() && !off.waitAfterSwap(sequence: 8))
+    for tick in 1 ..< VPhoneDCPTimerDelivery.limit {
+        try check(off.resume(timer, now: 1025) && off.claim() && off.offTicks == tick - 1)
+        off.disabled()
+        try check(off.offTicks == tick && off.budget == VPhoneDCPTimerDelivery.limit)
+    }
+    try check(!off.resume(timer, now: 1025) && !off.claim() && !off.waitAfterOff())
     for _ in 1 ..< VPhoneDCPTimerDelivery.limit {
         try check(delivery.resume(timer, now: 1025) && delivery.claim())
         delivery.disabled()
@@ -64,6 +74,7 @@ func testASCPhysicalTimer() throws {
     for (index, sequence) in [UInt16(8), 11].enumerated() {
         let start = initial + index * 3
         try check(delivery.waitAfterSwap(sequence: sequence) && delivery.waitingForSwapTimer)
+        try check(!delivery.waitAfterOff() && delivery.offTicks == nil)
         try check(delivery.swapStarts?.last == start && delivery.budget == start + 3)
         for i in 1 ... 3 {
             try check(delivery.pending(timer, now: 1025) && delivery.claim())

@@ -564,6 +564,15 @@ private func testDCPPIODMA(_ board: VPhoneD16Board, _ revision: VPhoneDCPPipe.Re
 private func testDCPTableReads(_ board: VPhoneD16Board, _ revision: VPhoneDCPPipe.Revision,
                                _ base: UInt64, _ other: UInt64) throws {
     for mode: VPhoneDCPTunables.Mode in [.tables, .blocks] {
+        var off = VPhoneDCPTunables(mode: mode)
+        try check(off.offModeWord == nil)
+        try check(off.record(0x46044, value: 7, logIndex: 0))
+        for word: UInt32 in [0, 0xAA55, 0xA5A5_5A5A] {
+            try check(off.record(0x489B8, value: word, logIndex: 0))
+            try check(off.offModeWord == (mode == .blocks ? word : nil))
+            try check(off.read(0x489B8) == nil && off.tableRead(0x489B8) == nil)
+            try check(off.read(0x46044) == 7)
+        }
         var pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: .canvas(board, .blank),
                                      tunableMode: mode)
         try check(pipe.access(ipa: other + 0x50038, write: nil) == nil)

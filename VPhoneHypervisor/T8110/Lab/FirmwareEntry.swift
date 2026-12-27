@@ -315,7 +315,7 @@ enum VPhoneFirmwareEntry {
             if fifo?.needsMailboxService == true { try serviceMailbox() }
             let smcIRQ = smc?.hasReply == true && io?.canReceive(on: .smc) == true
             let mailboxPending = smcIRQ || fifo?.requestIRQ == true
-            let timingOff = peerMode == .displayOffTimer && fifo?.afk?.phase == .requestingOff
+            let timingOff = (peerMode == .displayOffTimer || delivery?.offStart != nil) && fifo?.afk?.phase == .requestingOff
             let timerActive = delivery != nil && (fifo?.afk?.phase == .requestingPower || timingOff ||
                                                    delivery?.waitingForSwapTimer == true)
             let timerIRQ = timerActive && !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
@@ -521,9 +521,16 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for boot display command")
                 continue
             }
+            let startOffTimer = peerMode == .displayOffBankTimer && delivery?.offStart == nil &&
+                translated && !pendingIRQ && fault.syndrome >> 26 == 1 && fault.syndrome & 3 == 0 &&
+                fifo?.afk?.phase == .requestingOff && display?.pipe?.offIRQ?.offBankRead == true
+            if startOffTimer, delivery?.waitAfterOff() != true {
+                throw VPhoneT8110Error("Incomplete DCP timer state after power-off status read")
+            }
             // Start only at an idle WFI after the gP12 reply. Recheck the
             // counter after waiting, including in the wake-only control.
-            if translated, timerActive || waitForTimer, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !mailboxPending,
+            if translated, timerActive || waitForTimer || startOffTimer,
+               fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !mailboxPending,
                smc?.gp12?.notification == 0x80, smc?.gp12?.status == 0,
                io?.canReceive(on: .timer) == true,
                let deadline = delivery?.deadline(timer, now: mach_absolute_time()) {
@@ -635,8 +642,17 @@ enum VPhoneFirmwareEntry {
                 let modeCommand = display?.pipe?.modeCommandEnabled == true
                 let afterReturn = displayStep == .reply && display?.performance?.previous != nil &&
                     display?.performance?.returnNotification != nil
-                let panelStep: VPhoneDCPDSIPanel.Display? = afterReturn ? .afterReturn :
-                    (display?.pipe?.displayIRQ?.commandReady == true ? .afterIRQ : nil)
+                let panelStep: VPhoneDCPDSIPanel.Display?
+                if peerMode?.offTail != nil, fifo?.afk?.phase == .requestingOff,
+                   display?.pipe?.offIRQ?.offStatusRead == true {
+                    panelStep = .afterOffIRQ
+                } else if afterReturn {
+                    panelStep = .afterReturn
+                } else {
+                    panelStep = display?.pipe?.displayIRQ?.commandReady == true ? .afterIRQ : nil
+                }
+                var offTail = panelStep == .afterOffIRQ && display?.dsi?.panel?.offCommand == .empty ? peerMode?.offTail : nil
+                if offTail == .bankIdle, let ticks = delivery?.offTicks { offTail = .poll(ticks) }
                 let result: UInt64?
                 if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {
                     result = UInt64(status)
@@ -678,7 +694,7 @@ enum VPhoneFirmwareEntry {
                 } else if access.width == 4, let value = display?.dsi?.access(ipa: fault.physical_address, write: write,
                                                                              modeCommand: modeCommand, display: panelStep) {
                     result = UInt64(value)
-                } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write) {
+                } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write, afterDSI: offTail) {
                     if let step = peerMode?.returnStep, display?.performance?.returnStep == nil,
                        display?.pipe?.activeTablesComplete == true,
                        display?.performance?.beginReturn(step) != true {

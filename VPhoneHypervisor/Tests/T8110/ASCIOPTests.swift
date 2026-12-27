@@ -278,8 +278,53 @@ private func testDCPDisplayIRQ() throws {
         }
         try check(trial.log.count == 9 + sequence.count)
         try check(trial.access(0, 0x45004, 0) == nil && trial.access(1, 0x45004, nil) == nil)
+        try check(!trial.offStatusRead)
+        try check(trial.access(0, 0x489B8, nil, afterDSI: .mode) == nil)
         if step == .status { try check(trial.access(0, 0x45004, nil) == 0) }
+        try check(trial.offStatusRead == (step == .status))
         try check(trial.access(0, 0x45004, nil) == nil && !trial.commandReady)
+        if step == .status {
+            try check(trial.access(0, 0x489B8, nil, afterDSI: .dsi) == nil)
+            try check(trial.access(0, 0x4803C, nil, afterDSI: .mode) == nil)
+            for address: UInt64 in [0x489B8, 0x4803C] {
+                try check(trial.access(0, address, nil) == nil)
+                try check(trial.access(1, address, nil, afterDSI: .mode) == nil)
+                try check(trial.access(0, address, 0, afterDSI: .mode) == nil)
+                try check(trial.access(0, address, nil, afterDSI: .mode) == 0)
+                try check(trial.access(0, address, nil, afterDSI: .mode) == nil)
+            }
+            try check(trial.log.count == 30 && trial.offStatusRead && !trial.commandReady)
+            try check(trial.access(1, 0x97F8C, 0, afterDSI: .mode) == nil)
+            try check(trial.access(1, 0x187F8C, 0, afterDSI: .masks) == nil)
+            for address: UInt64 in [0x97F8C, 0x187F8C, 0xFFF8C, 0x121F8C, 0x45864] {
+                try check(trial.access(1, address, 1, afterDSI: .masks) == nil)
+                try check(trial.access(0, address, 0, afterDSI: .masks) == nil)
+                try check(trial.access(1, address, nil, afterDSI: .masks) == nil)
+                try check(trial.access(1, address, 0, afterDSI: .masks) == 0)
+                try check(trial.access(1, address, 0, afterDSI: .masks) == nil)
+            }
+            try check(trial.access(1, 0x45004, nil, afterDSI: .masks) == nil)
+            try check(trial.access(0, 0x45004, nil, afterDSI: .bankZero) == nil)
+            try check(trial.access(1, 0x45004, nil, afterDSI: .bankZero) == 0)
+            try check(trial.access(1, 0x489B8, nil, afterDSI: .bankZero) == nil)
+            try check(trial.access(1, 0x489B8, nil, afterDSI: .bankZero, stored: 0xAA55) == 0xAA55)
+            try check(trial.access(1, 0x489B8, nil, afterDSI: .bankZero, stored: 0) == nil)
+            try check(trial.access(1, 0x4803C, nil, afterDSI: .bankZero) == 0)
+            try check(trial.access(1, 0x45004, nil, afterDSI: .bankZero) == 0)
+            try check(trial.access(1, 0x4892C, 0x40, afterDSI: .bankZero) == nil)
+            try check(trial.access(1, 0x4892C, 0x51, afterDSI: .bankIdle) == nil)
+            try check(trial.access(1, 0x4892C, 0x40, afterDSI: .bankIdle) == 0x40)
+            try check(!trial.offBankRead && trial.access(1, 0x48930, nil, afterDSI: .poll(1)) == nil)
+            try check(trial.access(1, 0x48930, nil, afterDSI: .bankIdle) == 0 && trial.offBankRead)
+            try check(trial.access(1, 0x48930, nil, afterDSI: .bankIdle) == nil)
+            for tick in 1 ... 8 {
+                try check(trial.access(1, 0x48930, nil, afterDSI: .poll(tick - 1)) == nil)
+                try check(trial.access(1, 0x48930, nil, afterDSI: .poll(tick + 1)) == nil)
+                try check(trial.access(0, 0x48930, nil, afterDSI: .poll(tick)) == nil)
+                try check(trial.access(1, 0x48930, 0, afterDSI: .poll(tick)) == nil)
+                try check(trial.access(1, 0x48930, nil, afterDSI: .poll(tick)) == 0)
+            }
+        }
     }
 }
 

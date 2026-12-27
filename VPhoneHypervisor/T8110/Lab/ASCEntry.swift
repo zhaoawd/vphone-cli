@@ -64,10 +64,15 @@ enum VPhoneASCEntry {
         case displayResume = "display-resume", displayOff = "display-off", displayOffTimer = "display-off-timer"
         case displayOffZero = "display-off-zero", displayOffIRQ = "display-off-irq", displayOffRead = "display-off-read"
         case displayOffControls = "display-off-controls", displayOffStatus = "display-off-status"
+        case displayOffDSI = "display-off-dsi", displayOffMode = "display-off-mode"
+        case displayOffMasks = "display-off-masks", displayOffBankZero = "display-off-bank-zero"
+        case displayOffBankIdle = "display-off-bank-idle", displayOffBankTimer = "display-off-bank-timer"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
-                                              .displayOffRead, .displayOffControls, .displayOffStatus]
+                                              .displayOffRead, .displayOffControls, .displayOffStatus,
+                                              .displayOffDSI, .displayOffMode, .displayOffMasks,
+                                              .displayOffBankZero, .displayOffBankIdle, .displayOffBankTimer]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -168,6 +173,16 @@ enum VPhoneASCEntry {
             case .displayOffRead: .read
             case .displayOffControls: .controls
             case .displayOffStatus: .status
+            default: offTail == nil ? nil : .status
+            }
+        }
+        var offTail: VPhoneDCPDisplayIRQ.OffTail? {
+            switch self {
+            case .displayOffDSI: .dsi
+            case .displayOffMode: .mode
+            case .displayOffMasks: .masks
+            case .displayOffBankZero: .bankZero
+            case .displayOffBankIdle, .displayOffBankTimer: .bankIdle
             default: nil
             }
         }
@@ -482,7 +497,8 @@ enum VPhoneASCEntry {
         if mode.displayBank {
             display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"], timing: mode.timing != nil,
                                                      dsiPorts: mode.dsi == .ports,
-                                                     extended: swaps > 2 || mode == .displayOffTimer, series: series)
+                                                     extended: swaps > 2 || mode == .displayOffTimer ||
+                                                         mode == .displayOffBankTimer, series: series)
         }
         if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board, avSlot: mode.avSlot) }
         if let revision = mode.pipeRevision {

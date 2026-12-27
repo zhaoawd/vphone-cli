@@ -106,6 +106,11 @@ struct VPhoneDCPDSI: Encodable {
         guard offset < 0x4000 || (0x80000 ..< 0x84000).contains(offset) ||
               (0xC0000 ..< 0xC4000).contains(offset) else { return nil }
         pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
+        if display == .afterOffIRQ || panel?.offCommand != nil {
+            guard display == .afterOffIRQ,
+                  (panel?.offCommand == nil && offset == 0x6C && write == 0x5315) ||
+                  (panel?.offCommand == .issued && offset == 0x74 && write == nil) else { return nil }
+        }
         guard log.count < (panel?.swapCommand == nil ? 512 : 515) else { full = true; return nil }
         let value: UInt32
         if let write {

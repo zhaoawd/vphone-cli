@@ -51,6 +51,7 @@ struct VPhoneDCPTimerDelivery: Encodable {
     private(set) var claims = 0
     private(set) var disables = 0
     private(set) var swapStarts: [Int]?
+    private(set) var offStart: Int?
 
     init(_ mode: Mode, panel: Bool = false) {
         self.mode = mode
@@ -58,12 +59,22 @@ struct VPhoneDCPTimerDelivery: Encodable {
     }
 
     var waitingForSwapTimer: Bool { swapStarts != nil && disables < budget }
+    var offTicks: Int? { offStart.map { disables - $0 } }
+
+    // Record the first idle WFI after the window 1 status read. Keep
+    // the original budget shared with the initial power request.
+    mutating func waitAfterOff() -> Bool {
+        guard mode == .event, event != nil, claims > 0, claims == disables, claims < budget,
+              swapStarts == nil, offStart == nil else { return false }
+        offStart = claims
+        return true
+    }
 
     // At the first idle WFI after each successful SWAP_END, give the
     // firmware three more timer claims. Revisiting that WFI cannot extend
     // the wait, and the final claim must be disabled before the next swap.
     mutating func waitAfterSwap(sequence: UInt16) -> Bool {
-        guard mode == .event, event != nil, claims > 0, claims == disables else { return false }
+        guard mode == .event, event != nil, claims > 0, claims == disables, offStart == nil else { return false }
         switch (sequence, swapStarts?.count ?? 0) {
         case (8, 1), (11, 2): return true
         case (8, 0), (11, 1):

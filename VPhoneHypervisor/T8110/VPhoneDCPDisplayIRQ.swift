@@ -32,6 +32,10 @@ struct VPhoneDCPDisplayIRQ: Encodable {
         case zero, bit10, read, controls, status
         var recordsControls: Bool { self == .controls || self == .status }
     }
+    enum OffTail: Equatable {
+        case dsi, mode, masks, bankZero, bankIdle
+        case poll(Int)
+    }
     // Power-off writes are distinct from the preceding swap tables.
     // Record only the observed, ordered window 0 pairs.
     private static let offControls: [(offset: UInt64, value: UInt32)] = [
@@ -49,6 +53,11 @@ struct VPhoneDCPDisplayIRQ: Encodable {
     private(set) var log = [VPhoneDCPPipe.Access]()
 
     var commandReady: Bool { log.count == 8 && step != nil && step != .dsi }
+    private static let offStatusCount = 10 + offControls.count
+    private static let offMasks: [UInt64] = [0x97F8C, 0x187F8C, 0xFFF8C, 0x121F8C, 0x45864]
+    var offStatusRead: Bool { offStep == .status && log.count >= Self.offStatusCount }
+    private static let offBankCount = offStatusCount + 2 + offMasks.count + 6
+    var offBankRead: Bool { offStatusRead && log.count == Self.offBankCount }
 
     init?(_ input: Input, mask: UInt32?, step: Step? = nil) {
         guard let mask, mask != 0, input.bits & mask == input.bits, step == nil || input == .bit10 else { return nil }
@@ -68,8 +77,48 @@ struct VPhoneDCPDisplayIRQ: Encodable {
         return true
     }
 
-    mutating func access(_ window: Int, _ offset: UInt64, _ write: UInt32?) -> UInt32? {
+    mutating func access(_ window: Int, _ offset: UInt64, _ write: UInt32?, afterDSI tail: OffTail? = nil,
+                         stored: UInt32? = nil) -> UInt32? {
         guard !pending, input != .unanswered else { return nil }
+        let value: UInt32
+        if offStatusRead {
+            guard let tail, tail != .dsi else { return nil }
+            if case .poll(let ticks) = tail {
+                guard ticks > 0, log.count - Self.offBankCount == ticks - 1, window == 1,
+                      offset == 0x48930, write == nil else { return nil }
+                log.append(.init(window: window, offset: offset, write: false, value: 0))
+                return 0
+            }
+            let index = log.count - Self.offStatusCount
+            switch (index, window, offset, write) {
+            case (0, 0, 0x489B8, nil), (1, 0, 0x4803C, nil):
+                value = 0
+            case (_, 1, _, 0) where tail != .mode && Self.offMasks.indices.contains(index - 2):
+                guard offset == Self.offMasks[index - 2] else { return nil }
+                value = 0
+            case (_, 1, _, _) where tail == .bankZero || tail == .bankIdle:
+                let step = index - 2 - Self.offMasks.count
+                switch (step, offset, write) {
+                case (0, 0x45004, nil), (2, 0x4803C, nil), (3, 0x45004, nil): value = 0
+                case (1, 0x489B8, nil):
+                    guard let stored else { return nil }
+                    value = stored
+                case (4, 0x4892C, 0x40) where tail == .bankIdle: value = 0x40
+                case (5, 0x48930, nil) where tail == .bankIdle: value = 0
+                default: return nil
+                }
+            default: return nil
+            }
+        } else {
+            guard tail == nil else { return nil }
+            guard let initial = beforeDSI(window, offset, write) else { return nil }
+            value = initial
+        }
+        log.append(.init(window: window, offset: offset, write: write != nil, value: value))
+        return value
+    }
+
+    private func beforeDSI(_ window: Int, _ offset: UInt64, _ write: UInt32?) -> UInt32? {
         let value: UInt32
         switch (log.count, window, offset, write) {
         case (0, 0, 0x45860, nil): value = input.bits
@@ -87,7 +136,6 @@ struct VPhoneDCPDisplayIRQ: Encodable {
             value = 0
         default: return nil
         }
-        log.append(.init(window: window, offset: offset, write: write != nil, value: value))
         return value
     }
 }

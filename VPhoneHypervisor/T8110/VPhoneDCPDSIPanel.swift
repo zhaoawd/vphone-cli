@@ -17,10 +17,12 @@ struct VPhoneDCPDSIPanel: Encodable {
     private(set) var reads = [Read]()
     private(set) var columns, rows: Int?
     private(set) var displayOn = false
-    enum Display: Equatable { case afterIRQ, afterReturn }
+    enum Display: Equatable { case afterIRQ, afterReturn, afterOffIRQ }
     enum SwapCommand: String, Encodable { case issued, payload, sent }
     private(set) var swapCommand: SwapCommand?
-    private enum CodingKeys: CodingKey { case mode, reads, columns, rows, displayOn, swapCommand }
+    enum OffCommand: String, Encodable { case issued, empty }
+    private(set) var offCommand: OffCommand?
+    private enum CodingKeys: CodingKey { case mode, reads, columns, rows, displayOn, swapCommand, offCommand }
     var sleeping: Bool { header == 0x1005 }
 
     init(_ mode: Mode, width: Int, height: Int) {
@@ -35,6 +37,11 @@ struct VPhoneDCPDSIPanel: Encodable {
     }
 
     mutating func read(_ offset: UInt64) -> UInt32? {
+        if let offCommand {
+            guard offCommand == .issued, offset == 0x74, header == 0x5315, drained else { return nil }
+            self.offCommand = .empty
+            return 0x15
+        }
         switch offset {
         case 0xBC, 0xC0:
             return header == 0x1105 || !reads.isEmpty ? 0 : nil
@@ -55,6 +62,7 @@ struct VPhoneDCPDSIPanel: Encodable {
     }
 
     mutating func write(_ offset: UInt64, _ value: UInt32, modeCommand: Bool = false, display: Display? = nil) -> Bool {
+        guard offCommand == nil else { return false }
         if let display {
             guard mode == .zeros, displayOn, drained else { return false }
             switch (display, swapCommand, header, offset, value) {
@@ -65,6 +73,9 @@ struct VPhoneDCPDSIPanel: Encodable {
                 swapCommand = .payload
             case (.afterReturn, .payload, 0x205315, 0x6C, 0x329):
                 swapCommand = .sent
+                header = value
+            case (.afterOffIRQ, .sent, 0x329, 0x6C, 0x5315):
+                offCommand = .issued
                 header = value
             default: return false
             }

@@ -125,6 +125,7 @@ struct VPhoneDCPTunables: Encodable {
     private enum CodingKeys: CodingKey { case mode, window, writes, runs, reads, readRuns, zeroInputs }
     let mode: Mode
     private var stored = [UInt64: UInt32]()
+    var offModeWord: UInt32? { stored[0x489B8] }
 
     init(mode: Mode) { self.mode = mode }
 
@@ -242,7 +243,8 @@ struct VPhoneDCPTunables: Encodable {
     mutating func record(_ offset: UInt64, value: UInt32, logIndex: Int) -> Bool {
         guard writes < 16384, Self.append(offset, value: value, logIndex: logIndex,
                                          accessIndex: logIndex + reads + writes, source: nil, to: &runs) else { return false }
-        if mode != .trace && (Self.snapshotField(offset) || source(offset) == .stored) { stored[offset] = value }
+        if mode != .trace && (Self.snapshotField(offset) || source(offset) == .stored ||
+                             (mode == .blocks && offset == 0x489B8)) { stored[offset] = value }
         writes += 1
         return true
     }
@@ -460,7 +462,8 @@ struct VPhoneDCPPipe: Encodable {
         return value
     }
 
-    mutating func access(ipa: UInt64, write: UInt32?, postIndex: Bool = false) -> UInt32? {
+    mutating func access(ipa: UInt64, write: UInt32?, postIndex: Bool = false,
+                         afterDSI tail: VPhoneDCPDisplayIRQ.OffTail? = nil) -> UInt32? {
         pending = nil
         guard ipa.isMultiple(of: 4) else { return nil }
         let bank: VPhoneD16Device.Window
@@ -469,7 +472,9 @@ struct VPhoneDCPPipe: Encodable {
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
         if offIRQ != nil {
-            guard !postIndex, let value = offIRQ?.access(bank.index, offset, write) else { return nil }
+            guard !postIndex, tail == nil || modeCommandEnabled,
+                  let value = offIRQ?.access(bank.index, offset, write, afterDSI: tail,
+                                             stored: tunables?.offModeWord) else { return nil }
             pending = nil
             return value
         }
