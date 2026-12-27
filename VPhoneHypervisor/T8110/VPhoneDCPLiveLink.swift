@@ -33,20 +33,27 @@ struct VPhoneDCPLiveLink {
 
         func follows(_ prior: Reply?, resumeTiming: VPhoneDCPAFK.Timing? = nil,
                      redrawTiming: VPhoneDCPAFK.Timing? = nil) -> Bool {
-            let afterWake = id >= 3 && redrawTiming != nil
-            let extra = afterWake ? 7 : id >= 3 && resumeTiming != nil ? 3 : 0
-            guard (1 ... 1024).contains(id), (prior == nil) == (id == 1), (prior?.id ?? 0) == id - 1,
-                  resumeTiming == nil || redrawTiming == nil, sequence == 5 + 3 * id + extra,
-                  (pairModes != nil) == (id == 3 && resumeTiming != nil),
-                  (redraw != nil) == (id == 3 && afterWake),
-                  swapID == (afterWake ? UInt32(id + 1) : nil),
-                  prior?.swapID == (afterWake && id > 3 ? UInt32(id) : nil) else { return false }
+            // A cursor alone cannot distinguish a previous reply from
+            // another stream. Check both sides of each transition.
+            func matchesStream(_ reply: Reply) -> Bool {
+                let frame = reply.id
+                guard (1 ... 1024).contains(frame) else { return false }
+                let afterWake = frame >= 3 && redrawTiming != nil
+                let extra = afterWake ? 7 : frame >= 3 && resumeTiming != nil ? 3 : 0
+                return reply.sequence == 5 + 3 * frame + extra &&
+                    reply.endResult == 0 && reply.writes == (frame == 1 ? 35 : 34) && reply.first == reply.second &&
+                    (reply.pairModes != nil) == (frame == 3 && resumeTiming != nil) &&
+                    (reply.redraw != nil) == (frame == 3 && afterWake) &&
+                    reply.swapID == (afterWake ? UInt32(frame + 1) : nil)
+            }
+            guard resumeTiming == nil || redrawTiming == nil, matchesStream(self),
+                  (prior?.id ?? 0) == id - 1, prior.map(matchesStream) ?? true else { return false }
             if let pairModes {
-                guard let prior, prior.sequence == 11, let resumeTiming, pairModes.follows(prior, timing: resumeTiming) else { return false }
+                guard let prior, let resumeTiming, pairModes.follows(prior, timing: resumeTiming) else { return false }
             }
             if let redraw {
                 guard let prior, let redrawTiming, redraw.follows(prior, timing: redrawTiming) else { return false }
-            } else if afterWake && prior?.sequence != sequence - 3 { return false }
+            }
             // The first SWAP_BEGIN follows SET_MODE at TX 640 and RX 704.
             let tx = redraw?.txCursor ?? pairModes?.txCursor ?? prior?.txCursor ?? 640
             let rx = redraw?.rxCursor ?? pairModes?.rxCursor ?? prior?.rxCursor ?? 704
@@ -226,8 +233,7 @@ struct VPhoneDCPLiveLink {
         let reply = try record(Reply.self)
         guard (1 ... series.rawValue).contains(id), reply.id == id,
               reply.follows(previous, resumeTiming: resumeTiming, redrawTiming: redrawTiming),
-              reply.endResult == 0, reply.writes == (id == 1 ? 35 : 34), reply.first == surface.address,
-              reply.second == surface.address, surface.isBGRA, pixels.count == (try surface.byteCount()),
+              reply.first == surface.address, surface.isBGRA, pixels.count == (try surface.byteCount()),
               try read(pixels.count) == pixels else {
             throw VPhoneT8110Error("Unexpected DCP completion or pixels for swap \(id)")
         }

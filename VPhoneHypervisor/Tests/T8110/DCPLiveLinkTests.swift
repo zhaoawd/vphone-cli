@@ -229,6 +229,27 @@ func testDCPLiveLink() throws {
     }
     try check(try receive(third, second, timing) == third)
     try check(try receive(fourth, third, timing) == fourth)
+    let fifth = swap(5, 23, 3904, 2368)
+    try check(try receive(fifth, fourth, timing) == fifth)
+    try rejects("resume missing the third-frame mode lists") {
+        _ = try receive(fourth, swap(3, 17, 2752, 1856), timing)
+    }
+    try rejects("resume following a plain sequence") {
+        _ = try receive(fourth, swap(3, 14, 2752, 1856, modes), timing)
+    }
+    try rejects("resume following repeated mode lists") {
+        _ = try receive(fifth, swap(4, 20, 3328, 2112, modes), timing)
+    }
+    try rejects("plain stream following a resumed sequence") {
+        _ = try receive(swap(5, 20, 3904, 2368), fourth, nil)
+    }
+    for variant in 0 ... 2 {
+        let prior = VPhoneDCPLiveLink.Reply(id: 4, sequence: 20, writes: variant == 0 ? 35 : 34,
+                                           first: surface.address, second: variant == 1 ? 0 : surface.address,
+                                           endResult: variant == 2 ? 1 : 0, txWraps: 0, rxWraps: 0,
+                                           txCursor: 3328, rxCursor: 2112)
+        try rejects("resume following an incomplete plane or failed swap") { _ = try receive(fifth, prior, timing) }
+    }
     let (reader, writer) = try pair(VPhoneDCPAFK.Series(rawValue: 3)!)
     var last = modes
     last.sequence = 20
@@ -307,6 +328,8 @@ private func testLiveRedraw(_ second: VPhoneDCPLiveLink.Reply, _ off: VPhoneDCPL
     let third = reply(3, 21, 3264, 2176), fourth = reply(4, 24, 3840, 2432)
     try check(try receive(third, after: second, pixels) == third)
     try check(try receive(fourth, after: third, pixels) == fourth)
+    let fifth = reply(5, 27, 4416, 2688)
+    try check(try receive(fifth, after: fourth, pixels) == fifth)
     try check(!third.follows(second) && !fourth.follows(third))
     try check(!third.follows(second, resumeTiming: timing, redrawTiming: timing))
     var plain = third
@@ -343,6 +366,13 @@ private func testLiveRedraw(_ second: VPhoneDCPLiveLink.Reply, _ off: VPhoneDCPL
     var stale = fourth
     stale.redraw = mode
     try rejects { _ = try receive(stale, after: third, pixels) }
+    try rejects("redraw following repeated SET_MODE") { _ = try receive(fifth, after: stale, pixels) }
+    stale = third
+    stale.redraw = nil
+    try rejects("redraw missing the third-frame SET_MODE") { _ = try receive(fourth, after: stale, pixels) }
+    stale = third
+    stale.pairModes = wake.modes
+    try rejects("redraw following both sets of mode lists") { _ = try receive(fourth, after: stale, pixels) }
     stale = third
     stale.swapID = 3
     try rejects { _ = try receive(fourth, after: stale, pixels) }
