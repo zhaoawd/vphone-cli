@@ -35,7 +35,7 @@ for ((i=0;i<6;i++)); do
     for ((block=i;block<blocks;block+=6)); do
         (( $(smp_field storage-smp cluster.$core.storageBlocks.$((block / 6))) == block ))
     done
-    if plutil -extract "$core.storageBlocks" json -o - "$out/smp.json" >/dev/null 2>&1; then
+    if plutil -type "$core.storageBlocks" "$out/smp.json" >/dev/null 2>&1; then
         print -u2 "Unexpected storage in standalone SMP run"
         exit 1
     fi
@@ -103,7 +103,7 @@ done
 for ((i=0;i<6;i++)); do
     for key in id mpidr received value storageBlocks; do compare_handoff "cluster.cores.$i.$key" storage-batch; done
 done
-if plutil -extract storage.batch xml1 -o - "$out/storage-handoff.json" >/dev/null 2>&1; then
+if plutil -type storage.batch "$out/storage-handoff.json" >/dev/null 2>&1; then
     print -u2 "Unexpected batch in control"
     exit 1
 fi
@@ -125,7 +125,7 @@ print "Verified three masked ANS2 reads on the new queue, one completion IRQ and
 function compare_storage_tree() {
     plutil -extract "$1" xml1 -o - "$out/storage-tree.json" | cmp - <(plutil -extract "$1" xml1 -o - "$out/$2.json")
 }
-if plutil -extract treeCheck xml1 -o - "$out/storage-batch.json" >/dev/null 2>&1; then
+if plutil -type treeCheck "$out/storage-batch.json" >/dev/null 2>&1; then
     print -u2 "Unexpected DeviceTree walk in storage-batch"
     exit 1
 fi
@@ -139,7 +139,7 @@ done
 print "Verified the EL1 DeviceTree walk before ANS2 batch reads and all six core comparisons"
 
 "$lab" storage-wrap "$inputs" > "$out/storage-wrap.json"
-if plutil -extract storage.wrap xml1 -o - "$out/storage-tree.json" >/dev/null 2>&1; then
+if plutil -type storage.wrap "$out/storage-tree.json" >/dev/null 2>&1; then
     print -u2 "Unexpected wrapped CQ in storage-tree"
     exit 1
 fi
@@ -171,7 +171,7 @@ done
 print "Verified two ANS2 batches with tag reuse and a completion phase change in the second IRQ"
 
 "$lab" storage-route "$inputs" > "$out/storage-route.json"
-if plutil -extract ansRoute xml1 -o - "$out/storage-wrap.json" >/dev/null 2>&1; then
+if plutil -type ansRoute "$out/storage-wrap.json" >/dev/null 2>&1; then
     print -u2 "Unexpected ANS interrupt route in the control"
     exit 1
 fi
@@ -188,4 +188,13 @@ if "$lab" storage-route-mailbox "$inputs" > "$out/mailbox.json" 2> "$out/mailbox
 fi
 [[ ! -s "$out/mailbox.json" ]]
 grep -qx 'vphone-t8110-lab: EL1 rejected ANS mailbox event 66154 in place of completion event 66160' "$out/mailbox.err"
-print "Verified the ANS completion vector in the EL1 DeviceTree walk and rejected the mailbox before storage setup"
+# Keep the event correct and change one mask-clear operand at a time.
+for field supplied derived in bank 0x23b0c31d0 0x23b0c31cc bit 0x400 0x10000; do
+    if "$lab" storage-route-"$field" "$inputs" > "$out/mailbox.json" 2> "$out/mailbox.err"; then
+        print -u2 "EL1 accepted an incorrect ANS mask-clear $field"
+        exit 1
+    fi
+    [[ ! -s "$out/mailbox.json" ]]
+    grep -Fxq "vphone-t8110-lab: EL1 rejected ans mask-clear $field $supplied in place of $derived for IRQ 624" "$out/mailbox.err"
+done
+print "Verified the ANS completion event, mask-clear bank and bit in EL1 before storage setup"

@@ -167,10 +167,42 @@ struct VPhoneD16Diagnostic {
         return try diagnostic.runFrame(ipa, frame, storage: nil, display: display, render: render, compute: compute)
     }
 
-    private func frameEvents(_ role: VPhoneRTKit.Role) throws -> (first: UInt64, selected: UInt64) {
-        guard let lines = bus.board.devices[role.rawValue]?.interrupts, lines.count == 4, lines[0] != lines[2]
-        else { throw VPhoneT8110Error("Missing display or graphics mailbox vectors") }
-        return (0x10000 | UInt64(lines[0]), 0x10000 | UInt64(lines[2]))
+    private func rejectRoute(_ hvc: UInt64, _ storage: VPhoneANSGuest, display: VPhoneDCPGuest?) throws -> Never {
+        try storage.verifyBeforeSetup()
+        guard let control = storage.routeControl, bus.events == 1, result.mmio == 12,
+              bus.lastEvent == (0x10000 | bus.uartIRQ), result.handoff == nil,
+              result.ansRoute == nil, result.frameRoute == nil, result.graphicsCompletion == nil,
+              String(decoding: bus.console, as: UTF8.self) == "DITT" else {
+            throw VPhoneT8110Error("Unexpected route failure outside the EL1 DeviceTree walk")
+        }
+        let parameters = storage.memory.parameters.base
+        let descriptor: UInt64
+        switch control.role {
+        case .storage: descriptor = parameters + 48
+        case .graphics: descriptor = parameters + 0x130
+        case .display:
+            guard let display else { throw VPhoneT8110Error("Missing DCP interrupt descriptor") }
+            descriptor = display.routeAddress
+        }
+        guard try get(HV_REG_X17) == descriptor, try get(HV_REG_X9) == control.irq,
+              try get(HV_REG_X11) == control.event, try get(HV_REG_X18) == control.supplied else {
+            throw VPhoneT8110Error("Unexpected EL1 interrupt parameters")
+        }
+        let role = control.role.rawValue
+        if control.field == .event {
+            if hvc == 5, control.role == .storage {
+                throw VPhoneT8110Error("EL1 rejected ANS mailbox event \(control.supplied) in place of completion event \(control.event)")
+            }
+            guard hvc == 6, control.role != .storage else { throw VPhoneT8110Error("Unexpected event trap") }
+            throw VPhoneT8110Error("EL1 rejected \(role) event \(control.supplied) in place of \(control.event)")
+        }
+        let bank = control.field == .bank
+        let derived = try get(HV_REG_X10)
+        guard hvc == (bank ? 7 : 8), derived == (bank ? control.bank : control.bit),
+              derived != control.supplied else { throw VPhoneT8110Error("Unexpected mask-clear trap") }
+        let field = bank ? "bank" : "bit"
+        throw VPhoneT8110Error("EL1 rejected \(role) mask-clear \(field) 0x\(String(control.supplied, radix: 16)) " +
+                              "in place of 0x\(String(derived, radix: 16)) for IRQ \(control.irq)")
     }
 
     private mutating func runFrame(_ ipa: UInt64, _ frame: VPhoneFrameMemory, storage: VPhoneANSGuest?,
@@ -180,13 +212,9 @@ struct VPhoneD16Diagnostic {
               frame.trace.context < 1024 else { throw VPhoneT8110Error("Unsupported D16 diagnostic memory layout") }
         let ttbrAddress = frame.trace.contexts + UInt64(frame.trace.context) * 16
         let ttbr = try frame.ram.word(at: ttbrAddress)
-        if storage?.mode.frameControl == .display {
-            let events = try frameEvents(.display)
-            guard let display, try frame.ram.word(at: display.eventAddress) == events.selected else {
-                throw VPhoneT8110Error("Unexpected DCP event before the first-line control")
-            }
-            // Change only this synthetic descriptor word, before mapping.
-            try frame.ram.storeWord(events.first, at: display.eventAddress)
+        if let control = storage?.routeControl, control.role == .display {
+            guard let display else { throw VPhoneT8110Error("Missing DCP interrupt descriptor") }
+            try control.substitute(in: frame.ram, at: display.routeAddress)
         }
         return try frame.ram.withReadOnlyMapping { bytes in
             try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), frame.ram.base, frame.ram.size,
@@ -214,15 +242,10 @@ struct VPhoneD16Diagnostic {
                               HV_REG_X27, HV_REG_X28, HV_REG_X29, HV_REG_X30]
                 let parameters = storage.memory.parameters
                 for (index, register) in inputs.enumerated() {
-                    var value = try get(register)
-                    if storage.mode.frameControl == .graphics, register == HV_REG_X23 {
-                        let events = try frameEvents(.graphics)
-                        guard value == events.selected else {
-                            throw VPhoneT8110Error("Unexpected graphics event before the first-line control")
-                        }
-                        value = events.first
-                    }
-                    try parameters.storeWord(value, at: parameters.base + 0x100 + UInt64(index * 8))
+                    try parameters.storeWord(get(register), at: parameters.base + 0x100 + UInt64(index * 8))
+                }
+                if let control = storage.routeControl, control.role == .graphics {
+                    try control.substitute(in: parameters, at: parameters.base + 0x130)
                 }
                 try set(HV_REG_X10, 0)
                 try set(HV_REG_X11, 0)
@@ -361,10 +384,10 @@ struct VPhoneD16Diagnostic {
                     result.ansRoute = route
                     if storage.hasFrame {
                         let lines = try system(HV_SYS_REG_TPIDR_EL1)
-                        let graphics = try frameEvents(.graphics), display = try frameEvents(.display)
+                        let graphics = try VPhoneANSGuest.RouteControl.lines(.graphics, bus.board)
+                        let display = try VPhoneANSGuest.RouteControl.lines(.display, bus.board)
                         let routes = FrameRoute(graphicsIRQ: lines & 0xFFFF, displayIRQ: lines >> 16)
-                        guard routes.graphicsIRQ == graphics.selected - 0x10000,
-                              routes.displayIRQ == display.selected - 0x10000 else {
+                        guard routes.graphicsIRQ == graphics.selected, routes.displayIRQ == display.selected else {
                             throw VPhoneT8110Error("Unexpected EL1 graphics or display route")
                         }
                         result.frameRoute = routes
@@ -487,28 +510,9 @@ struct VPhoneD16Diagnostic {
                 }
                 try display?.poll()
             case 0x16:
-                if syndrome & 0xFFFF == 6, let storage, let role = storage.mode.frameControl {
-                    try storage.verifyBeforeSetup()
-                    let events = try frameEvents(role)
-                    let observed = try get(HV_REG_X11), expected = try get(HV_REG_X18)
-                    guard observed == events.selected, expected == events.first,
-                          bus.events == 1, result.handoff == nil, initialQueues == nil,
-                          String(decoding: bus.console, as: UTF8.self) == "DITT" else {
-                        throw VPhoneT8110Error("Unexpected display path event mismatch")
-                    }
-                    throw VPhoneT8110Error("EL1 rejected \(role.rawValue) event \(expected) in place of \(observed)")
-                }
-                if syndrome & 0xFFFF == 5, let storage, storage.mode.checksIRQ {
-                    try storage.verifyBeforeSetup()
-                    let observed = try get(HV_REG_X11), expected = try get(HV_REG_X18)
-                    guard storage.mode == .wrongIRQ, observed == (0x10000 | UInt64(bus.board.storage.irq)),
-                          let first = bus.board.devices["ans"]?.interrupts.first,
-                          expected == (0x10000 | UInt64(first)), observed != expected,
-                          bus.events == 1, result.handoff == nil, initialQueues == nil,
-                          String(decoding: bus.console, as: UTF8.self) == "DITT" else {
-                        throw VPhoneT8110Error("Unexpected ANS event mismatch")
-                    }
-                    throw VPhoneT8110Error("EL1 rejected ANS mailbox event \(expected) in place of completion event \(observed)")
+                let hvc = syndrome & 0xFFFF
+                if (5 ... 8).contains(hvc), let storage, storage.mode.checksIRQ, initialQueues == nil {
+                    try rejectRoute(hvc, storage, display: display)
                 }
                 if syndrome & 0xFFFF == 4, let staging, staging.tree != .none {
                     throw VPhoneT8110Error("Synthetic AP DeviceTree mismatch after \(try get(HV_REG_X28)) properties")

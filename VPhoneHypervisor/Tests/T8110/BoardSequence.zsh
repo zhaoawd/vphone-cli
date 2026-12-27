@@ -34,15 +34,25 @@ if plutil -type frameRoute "$out/route.json" >/dev/null 2>&1; then
     print -u2 "Unexpected display route without a frame"
     exit 1
 fi
-for control role first selected in gfx gfx-asc 66146 66148 dcp dcp 65991 65993; do
-    option=--storage-route-$control-first
+for control role field supplied derived irq in \
+        gfx gfx-asc first 66146 66148 612 \
+        gfx gfx-asc bank 0x23b0c31d0 0x23b0c31cc 612 \
+        gfx gfx-asc bit 0x4 0x10 612 \
+        dcp dcp first 65991 65993 457 \
+        dcp dcp bank 0x23b0c31bc 0x23b0c31b8 457 \
+        dcp dcp bit 0x80 0x200 457; do
+    option=--storage-route-$control-$field
     if "$lab" dcp-frames "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" 2 \
         --display-stream "$option" > "$out/rejected.json" 2> "$out/rejected.err"; then
-        print -u2 "EL1 accepted the first $role mailbox event"
+        print -u2 "EL1 accepted the $role $field control"
         exit 1
     fi
     [[ ! -s "$out/rejected.json" ]]
-    grep -qx "vphone-t8110-lab: EL1 rejected $role event $first in place of $selected" "$out/rejected.err"
+    if [[ $field == first ]]; then
+        grep -Fxq "vphone-t8110-lab: EL1 rejected $role event $supplied in place of $derived" "$out/rejected.err"
+    else
+        grep -Fxq "vphone-t8110-lab: EL1 rejected $role mask-clear $field $supplied in place of $derived for IRQ $irq" "$out/rejected.err"
+    fi
     if "$lab" "${option#--}" "$inputs" > "$out/rejected.json" 2> "$out/rejected.err"; then
         print -u2 "Unexpected standalone frame control $option"
         exit 1
@@ -212,6 +222,7 @@ done
 for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
         frames "--storage-route" dcp-frames "--storage-route" dcp-frames "--storage-route --display-off --storage-wrap" \
         dcp-frames "--storage-route --display-modes --storage-route" dcp-frames "--storage-route-mailbox --display-stream" \
+        dcp-frames "--storage-route-bank --display-stream" dcp-frames "--storage-route-bit --display-stream" \
         frames "--storage-wrap" dcp-frames "--storage-wrap" dcp-frames "--storage-wrap --display-off --storage-tree" \
         dcp-frames "--storage-wrap --display-modes --storage-wrap" \
         frames "--display-off" dcp-frames "--display-off --display-off" dcp-frames "--display-off --display-resume" \

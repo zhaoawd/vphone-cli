@@ -33,12 +33,12 @@
     add x10, x1, x10, lsl #2
     ldr x18, [x17]
     cmp x10, x18
-    b.ne LbadTree
+    b.ne LbadRouteBank
     mov w10, #1
     lsl w10, w10, w9
     ldr x18, [x17, #8]
     cmp x10, x18
-    b.ne LbadTree
+    b.ne LbadRouteBit
 .endm
 
 Ltree:
@@ -319,6 +319,10 @@ LbadANSEvent:
     hvc #5
 LbadFrameEvent:
     hvc #6
+LbadRouteBank:
+    hvc #7
+LbadRouteBit:
+    hvc #8
 
 LnameKey:    .asciz "name"
 LmemoryName: .asciz "memory"

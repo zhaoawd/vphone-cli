@@ -20,17 +20,31 @@ struct VPhoneANSGuest {
         case wrap = "storage-wrap"
         case route = "storage-route"
         case wrongIRQ = "storage-route-mailbox"
+        case wrongBank = "storage-route-bank"
+        case wrongBit = "storage-route-bit"
         case firstGFX = "storage-route-gfx-first"
+        case gfxBank = "storage-route-gfx-bank"
+        case gfxBit = "storage-route-gfx-bit"
         case firstDCP = "storage-route-dcp-first"
+        case dcpBank = "storage-route-dcp-bank"
+        case dcpBit = "storage-route-dcp-bit"
 
-        var frameControl: VPhoneRTKit.Role? {
+        var control: (role: VPhoneRTKit.Role, field: RouteControl.Field)? {
             switch self {
-            case .firstGFX: .graphics
-            case .firstDCP: .display
+            case .wrongIRQ: (.storage, .event)
+            case .wrongBank: (.storage, .bank)
+            case .wrongBit: (.storage, .bit)
+            case .firstGFX: (.graphics, .event)
+            case .gfxBank: (.graphics, .bank)
+            case .gfxBit: (.graphics, .bit)
+            case .firstDCP: (.display, .event)
+            case .dcpBank: (.display, .bank)
+            case .dcpBit: (.display, .bit)
             default: nil
             }
         }
-        var checksIRQ: Bool { self == .route || self == .wrongIRQ || frameControl != nil }
+        var requiresFrame: Bool { control != nil && control?.role != .storage }
+        var checksIRQ: Bool { self == .route || control != nil }
         var wraps: Bool { self == .wrap || checksIRQ }
         var walksTree: Bool { self == .tree || wraps }
         // The first batch has a PRP list and two direct pairs. An
@@ -41,7 +55,53 @@ struct VPhoneANSGuest {
         var reopens: Bool { self == .reopen || usesHandoff }
         var comparesOnCores: Bool { self == .smp || (reopens && self != .range) }
         var stages: Bool { self == .stage || self == .padding || self == .range || comparesOnCores }
-        var supportsFrames: Bool { self == .queues || self == .stage || (comparesOnCores && self != .wrongIRQ) }
+        var supportsFrames: Bool { self == .queues || self == .stage || (comparesOnCores && control?.role != .storage) }
+    }
+
+    // The synthetic guest consumes the same three words for each device.
+    // Only one descriptor word changes. The tree and AIC remain untouched.
+    struct RouteControl {
+        enum Field: UInt64 { case bank, bit, event }
+        let role: VPhoneRTKit.Role
+        let field: Field
+        let irq, bank, bit, event, supplied: UInt64
+
+        static func lines(_ role: VPhoneRTKit.Role, _ board: VPhoneD16Board) throws -> (first: UInt64, selected: UInt64) {
+            let index = role == .storage ? 4 : 2
+            guard let lines = board.devices[role.rawValue]?.interrupts, lines.count == (role == .storage ? 5 : 4),
+                  lines[0] != lines[index], lines[0] < VPhoneAIC2.lineCount, lines[index] < VPhoneAIC2.lineCount,
+                  role != .storage || lines[index] == board.storage.irq else {
+                throw VPhoneT8110Error("Unexpected D16 interrupt list for \(role.rawValue)")
+            }
+            return (UInt64(lines[0]), UInt64(lines[index]))
+        }
+
+        init(role: VPhoneRTKit.Role, field: Field, board: VPhoneD16Board) throws {
+            self.role = role
+            self.field = field
+            let lines = try Self.lines(role, board)
+            irq = lines.selected
+            bank = board.aic.base + VPhoneAIC2.maskClear + 4 * (irq / 32)
+            bit = 1 << (irq % 32)
+            event = 0x10000 | irq
+            switch field {
+            case .event: supplied = 0x10000 | lines.first
+            case .bank:
+                guard irq / 32 + 1 < VPhoneAIC2.lineCount / 32 else { throw VPhoneT8110Error("No adjacent AIC bank") }
+                supplied = bank + 4
+            case .bit:
+                guard lines.first / 32 == irq / 32 else { throw VPhoneT8110Error("Different AIC banks") }
+                supplied = 1 << (lines.first % 32)
+            }
+        }
+
+        func substitute(in ram: VPhoneDeviceRAM, at address: UInt64) throws {
+            guard try ram.word(at: address) == bank, try ram.word(at: address + 8) == bit,
+                  try ram.word(at: address + 16) == event else {
+                throw VPhoneT8110Error("Unexpected \(role.rawValue) route before the control")
+            }
+            try ram.storeWord(supplied, at: address + field.rawValue * 8)
+        }
     }
 
     struct Report: Encodable {
@@ -70,6 +130,7 @@ struct VPhoneANSGuest {
     }
 
     let mode: Mode
+    let routeControl: RouteControl?
     let hasFrame: Bool
     let staging: VPhoneD16BootStaging?
     let memory: VPhoneANSMemory
@@ -83,9 +144,10 @@ struct VPhoneANSGuest {
     init(directory: URL, board: VPhoneD16Board, mode: Mode, after frame: VPhoneDeviceRAM? = nil) throws {
         self.mode = mode
         hasFrame = frame != nil
-        guard hasFrame || mode.frameControl == nil else {
+        guard hasFrame || !mode.requiresFrame else {
             throw VPhoneT8110Error("Frame interrupt control requires a display stream")
         }
+        routeControl = try mode.control.map { try RouteControl(role: $0.role, field: $0.field, board: board) }
         var media: Data
         var handoffRAMBytes: Int?
         if mode.usesHandoff {
@@ -138,13 +200,8 @@ struct VPhoneANSGuest {
         let parameters = memory.parameters
         for (index, word) in values.enumerated() { try parameters.storeWord(word, at: parameters.base + UInt64(index * 8)) }
         if mode.checksIRQ { try parameters.storeWord(1, at: parameters.base + 136) }
-        if mode == .wrongIRQ {
-            // Change the expected event only. EL1 must reject the first
-            // mailbox line before it powers the controller or enables DMA.
-            guard let mailbox = board.devices["ans"]?.interrupts.first, mailbox != line else {
-                throw VPhoneT8110Error("Missing ANS mailbox control")
-            }
-            try parameters.storeWord(0x10000 | UInt64(mailbox), at: parameters.base + 64)
+        if let routeControl, routeControl.role == .storage {
+            try routeControl.substitute(in: parameters, at: parameters.base + 48)
         }
         if mode.reopens { try parameters.storeWord(UInt64(extraIRQs), at: parameters.base + 120) }
         if mode.batchesReads {
