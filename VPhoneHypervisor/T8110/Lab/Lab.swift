@@ -71,7 +71,7 @@ struct T8110Lab {
             let counts = ["inspect": 3, "verify": 3, "smoke": 3, "rtkit": 3, "sample": 4, "shader-sample": 5,
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
-                          "graphics-sample": 5, "graphics": 4, "storage": 3, "smp": 3,
+                          "graphics-sample": 5, "graphics": 4, "storage": 3, "storage-queues": 3, "smp": 3,
                           "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6, "dcp-frame": 5, "dcp-frame-reference": 5,
                           "dcp-frames": 6, "dcp-frames-metal": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
@@ -91,7 +91,7 @@ struct T8110Lab {
             let twoPrograms = arguments.count == 7 && (arguments[1] == "dcp-frame-sample" || sequences.contains(arguments[1]))
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || twoPrograms || asc else {
                 throw VPhoneT8110Error("""
-                Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
+                Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|storage-queues|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab dcp-image|dcp-callers|\(dcp.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab dcp-display-stream|dcp-display-hpd|dcp-display-modes <firmware directory> [swap count]
@@ -238,8 +238,8 @@ struct T8110Lab {
             case "stage":
                 let staging = try VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory))
                 try report(VPhoneD16Diagnostic.run(board, staging: staging))
-            case "storage":
-                let storage = try VPhoneANSGuest(directory: directory, board: board)
+            case "storage", "storage-queues":
+                let storage = try VPhoneANSGuest(directory: directory, board: board, negotiateQueues: arguments[1] == "storage-queues")
                 try report(VPhoneD16Diagnostic.run(board, storage: storage))
             case "rtkit":
                 let bus = try VPhoneD16Bus(board: board)

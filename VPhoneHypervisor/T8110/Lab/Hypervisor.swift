@@ -87,8 +87,7 @@ struct VPhoneD16Diagnostic {
                 try diagnostic.set(HV_REG_X11, 0)
                 try diagnostic.set(HV_REG_X30, ram.base)
                 var report = try diagnostic.execute(ipa, storage: storage)
-                try storage.verify(diagnostic.get(HV_REG_X13))
-                report.storage = storage.report
+                report.storage = try storage.verify(diagnostic.get(HV_REG_X13))
                 report.program = "D16 ANS2 read-only diagnostic"
                 return report
             }
@@ -335,7 +334,7 @@ struct VPhoneD16Diagnostic {
                 result.timerCount = try Int(truncatingIfNeeded: get(HV_REG_X7))
                 var expected = checkingMemory ? "DITTM" : "DITT"
                 var irqs = 1
-                if storage != nil { expected += "N"; irqs += 6 }
+                if let storage { expected += "N"; irqs += storage.commandCount }
                 if submits { expected += "G"; irqs += 1 }
                 for index in 0 ..< frames {
                     if frameCompute && index > 0 { expected += "G"; irqs += 1 }

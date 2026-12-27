@@ -6,18 +6,24 @@ import zlib
 /// pages can be filled only by the emulated controller.
 struct VPhoneANSGuest {
     struct Report: Encodable {
+        struct Queues: Encodable {
+            let requestDW11, setDW0, getDW0: UInt32
+        }
         let component = "DeviceTree"
         let namespace = 1
         let blockSize = VPhoneNVMMU.page
         let payloadBytes, blocks: Int
         let crc32, irq: UInt32
+        var queues: Queues?
     }
 
     let ram: VPhoneDeviceRAM
     let report: Report
     let image: Data
+    private let queueRequest: UInt32?
+    var commandCount: Int { queueRequest == nil ? 6 : 8 }
 
-    init(directory: URL, board: VPhoneD16Board) throws {
+    init(directory: URL, board: VPhoneD16Board, negotiateQueues: Bool = false) throws {
         let firmware = try VPhoneD16Firmware(manifest: Data(contentsOf: directory.appendingPathComponent("BuildManifest.plist")))
         let container = try Data(contentsOf: directory.appendingPathComponent(firmware.treePath))
         try firmware.verifyTree(container)
@@ -34,18 +40,21 @@ struct VPhoneANSGuest {
             UInt32(zlib.crc32(0, raw.bindMemory(to: UInt8.self).baseAddress, UInt32(raw.count)))
         }
         image = media
+        // Four submission and two completion queues, encoded from zero.
+        queueRequest = negotiateQueues ? 0x0001_0003 : nil
         let line = board.storage.irq
         report = Report(payloadBytes: size, blocks: blocks, crc32: checksum, irq: line)
         ram = try VPhoneDeviceRAM(base: 0x8_0200_0000, size: 0x50000)
         let values: [UInt64] = gates + [
             asc.base, board.storage.nvme.base, board.aic.base + VPhoneAIC2.maskClear + UInt64(line / 32) * 4,
             1 << (line % 32), 0x10000 | UInt64(line), UInt64(blocks), UInt64(checksum),
+            UInt64(queueRequest ?? 0),
         ]
         for (index, word) in values.enumerated() { try ram.storeWord(word, at: ram.base + UInt64(index * 8)) }
         try ram.store(Data(repeating: 0xA5, count: 0x40000), at: ram.base + 0x10000)
     }
 
-    func verify(_ checksum: UInt64) throws {
+    func verify(_ checksum: UInt64) throws -> Report {
         guard checksum == report.crc32 else { throw VPhoneT8110Error("ANS guest checksum mismatch") }
         for index in 0 ..< 64 {
             let address = ram.base + 0x10000 + UInt64((index ^ 1) * 4096)
@@ -58,5 +67,24 @@ struct VPhoneANSGuest {
                 throw VPhoneT8110Error("ANS read beyond the end of the namespace")
             }
         }
+        var result = report
+        if let queueRequest {
+            // The two Create commands reused slots 0 and 1 after wrap.
+            // Read back both feature commands and their retained completions.
+            let sq = try ram.copy(at: ram.base + 0x4000, count: 4 * 64)
+            let cq = try ram.copy(at: ram.base + 0x5000, count: 4 * 16)
+            for (slot, opcode): (Int, UInt8) in [(0, 5), (1, 1), (2, 9), (3, 10)] {
+                guard sq[slot * 64] == opcode, sq.u16(slot * 64 + 2) == slot,
+                      cq.u16(slot * 16 + 10) == 0, cq.u16(slot * 16 + 12) == slot,
+                      cq.u16(slot * 16 + 14) == (slot < 2 ? 0 : 1) else {
+                    throw VPhoneT8110Error("Unexpected ANS admin slot \(slot) after wrap")
+                }
+            }
+            let request = sq.u32(2 * 64 + 44), set = cq.u32(2 * 16), get = cq.u32(3 * 16)
+            guard request == queueRequest, sq.u32(2 * 64 + 40) == 7, sq.u32(3 * 64 + 40) == 7,
+                  set == 0, get == set else { throw VPhoneT8110Error("ANS queue allocation mismatch") }
+            result.queues = .init(requestDW11: request, setDW0: set, getDW0: get)
+        }
+        return result
     }
 }

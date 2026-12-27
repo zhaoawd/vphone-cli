@@ -61,6 +61,7 @@ LansSetup:
     add x26, x14, #1, lsl #12
     add x26, x26, #4
     mov x16, #0
+    mov w11, #0
 
     // Identify controller, then namespace 1. Require one namespace and
     // one 4 KiB format matching the immutable test volume.
@@ -87,7 +88,23 @@ LansSetup:
     cmp w8, #12
     b.ne Lfailed
 
+    // Optional queue negotiation. A single allocated SQ/CQ pair has
+    // DW0 zero for both commands. The IRQ handler checks this result.
+    ldr w8, [x12, #88]
+    cbz w8, LansCreate
+    lsl x27, x8, #32
+    orr x27, x27, #7
+    mov x24, #0
+    mov w8, #9
+    mov w9, #0
+    bl LansSubmit
+    mov x27, #7
+    mov w8, #10
+    mov w9, #0
+    bl LansSubmit
+
     // Create a four-entry CQ with IRQ delivery, then its SQ.
+LansCreate:
     mov w8, #5
     mov w9, #0
     add x24, x2, #4, lsl #12
@@ -108,6 +125,7 @@ LansSetup:
     add x17, x17, #4
     add x26, x26, #8
     mov x16, #0
+    mov w11, #1
     add x29, x12, #16, lsl #12
 LansRead:
     // Place each pair of logical blocks in reverse physical order.
@@ -164,26 +182,29 @@ LansCRC:
     strb w8, [x0, #0x20]
     b Ldone
 
-// w8 opcode, w9 namespace, x16 tag, w18 zero-based length,
+// w8 opcode, w9 namespace, w11 SQID, x16 command ordinal, w18 zero-based length,
 // x24/x25 PRPs and x27 command dwords 10 and 11.
 LansSubmit:
-    add x19, x1, x16, lsl #6
-    add x20, x3, x16, lsl #7
+    and x13, x16, #3
+    add x19, x1, x13, lsl #6
+    add x20, x3, x13, lsl #7
     strb w8, [x19]
-    strh w16, [x19, #2]
+    strh w13, [x19, #2]
     str w9, [x19, #4]
     stp x24, x25, [x19, #24]
     str x27, [x19, #40]
     str w18, [x19, #48]
     and w8, w8, #1
     add w8, w8, #1
+    cmp x24, #0
+    csel w8, wzr, w8, eq
     strb w8, [x20, #1]
-    strh w16, [x20, #2]
+    strh w13, [x20, #2]
     str w18, [x20, #4]
     stp x24, x25, [x20, #24]
     add w28, w6, #1
     dmb sy
-    str w16, [x17]
+    str w13, [x17]
     isb
     cmp w6, w28
     b.ne Lfailed
@@ -192,15 +213,23 @@ LansSubmit:
 
 LansIRQ:
     dmb sy
-    add x8, x2, x16, lsl #4
+    add x8, x2, x13, lsl #4
+    ldr w9, [x8]
+    cbnz w9, Lfailed
+    ldrh w9, [x8, #10]
+    cmp w9, w11
+    b.ne Lfailed
     ldr w8, [x8, #12]
-    orr w9, w16, #0x10000
+    // The phase toggles every four completions on this queue.
+    orr w9, w13, #0x10000
+    tst w16, #4
+    csel w9, w9, w13, eq
     cmp w8, w9
     b.ne Lfailed
-    str w16, [x15, #0x118]
+    str w13, [x15, #0x118]
     ldr w8, [x15, #0x120]
     cbnz w8, Lfailed
-    add w8, w16, #1
+    add w8, w13, #1
     and w8, w8, #3
     str w8, [x26]
     str w22, [x21]

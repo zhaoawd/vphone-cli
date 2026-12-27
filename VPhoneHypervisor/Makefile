@@ -135,6 +135,7 @@ test-t8110-dcp-frame: t8110-lab $(if $(T8110_SHADERS),,test-t8110-shaders)
 test-t8110-storage: t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@$(OUT)/vphone-t8110-lab storage "$(T8110_INPUTS)"
+	@$(OUT)/vphone-t8110-lab storage-queues "$(T8110_INPUTS)"
 
 $(OUT)/ConsoleGuest.o: T8110/Lab/ConsoleGuest.S T8110/Lab/StorageGuest.inc T8110/Lab/G14Loop.inc
 	@mkdir -p $(OUT)
