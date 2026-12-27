@@ -33,6 +33,7 @@ func testFloatLayer() throws {
 }
 
 func testReplayMemory(_ board: VPhoneD16Board) throws {
+    try testDCPHostTiming()
     try testShaderMemory(board)
     try testBootTiming(board)
     let source = try VPhoneFrameTrace.diagnostic(board)
@@ -65,6 +66,29 @@ func testReplayMemory(_ board: VPhoneD16Board) throws {
     invalid = trace
     invalid.version += 1
     try rejects { _ = try VPhoneFrameMemory(invalid, board: board) }
+}
+
+private func testDCPHostTiming() throws {
+    let ms: UInt64 = 1_000_000
+    var raw = VPhoneDCPBootCycle.HostTiming(limitMilliseconds: 1000, redraw: false)
+    var replay = VPhoneDCPBootCycle.HostTiming(limitMilliseconds: 1000, redraw: true)
+    // Seven 26 ms callbacks leave 840 ms of other work at 1022 ms.
+    for _ in 0 ..< 7 {
+        try raw.recordLayer(26 * ms)
+        try replay.recordLayer(26 * ms)
+    }
+    try check(raw.totalLayerNanoseconds == 182 * ms && raw.creditedNanoseconds == 0)
+    try check(raw.deadlineNanoseconds == 1000 * ms)
+    try check(replay.deadlineNanoseconds == 1182 * ms)
+    try check(try replay.beginLayer(at: 1022 * ms) == 1532 * ms)
+    try rejects { _ = try replay.beginLayer(at: 1182 * ms) }
+    // Only the measured duration up to one allowance can extend the clock.
+    try replay.recordLayer(500 * ms)
+    try check(replay.totalLayerNanoseconds == 682 * ms && replay.creditedNanoseconds == 532 * ms)
+    try check(replay.deadlineNanoseconds == 1532 * ms)
+    try rejects { _ = try replay.beginLayer(at: 1200 * ms) }
+    try rejects { try replay.recordLayer(1) }
+    try check(replay.layerNanoseconds.count == 8 && replay.deadlineNanoseconds == 1532 * ms)
 }
 
 private func testBootTiming(_ board: VPhoneD16Board) throws {

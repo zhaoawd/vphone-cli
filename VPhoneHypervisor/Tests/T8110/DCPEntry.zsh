@@ -1394,6 +1394,12 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         [[ $(dcp_observation pendingForIOP) == 0 && $(dcp_observation toAP) == 0 ]]
         (( $(dcp_observation afk.swapID) == count && $(dcp_observation afk.sequence) == 5 + 3 * count ))
         (( $(dcp_observation afk.previousSwap.id) == count - 1 && $(dcp_observation afk.earlierSwaps) == count - 2 ))
+        if [[ $probe == dcp-display-cycle ]]; then
+            (( $(dcp_observation displayTiming.limitMilliseconds) == 1000 ))
+            (( $(dcp_observation displayTiming.layerAllowanceNanoseconds) == 0 && $(dcp_observation displayTiming.creditedNanoseconds) == 0 ))
+            (( $(dcp_observation displayTiming.layerNanoseconds) == count ))
+            (( $(dcp_observation displayTiming.elapsedNanoseconds) > $(dcp_observation displayTiming.totalLayerNanoseconds) ))
+        fi
         tx=$(( 1792 + 576 * (count - 2) ))
         rx=$(( 1216 + 256 * (count - 2) ))
         if [[ $probe == dcp-display-stream ]]; then

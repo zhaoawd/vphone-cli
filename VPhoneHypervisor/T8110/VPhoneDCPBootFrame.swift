@@ -136,6 +136,42 @@ struct VPhoneDCPBootFrame {
 /// render mappings stay in place. The previous plane is checked before
 /// rendering into the other slot, and the last one at the final WFI.
 final class VPhoneDCPBootCycle {
+    /// Only the eight-swap replay redraws a retired target on the host.
+    /// Credit the measured time up to the same per-swap allowance as
+    /// the live diagnostic. Firmware-only cycles keep their wall limit.
+    struct HostTiming: Encodable {
+        static let millisecondsPerSwap = 350
+        let limitMilliseconds: Int
+        let layerAllowanceNanoseconds: UInt64
+        var elapsedNanoseconds: UInt64 = 0
+        private(set) var totalLayerNanoseconds: UInt64 = 0
+        private(set) var creditedNanoseconds: UInt64 = 0
+        private(set) var layerNanoseconds = [UInt64]()
+
+        init(limitMilliseconds: Int, redraw: Bool) {
+            self.limitMilliseconds = limitMilliseconds
+            layerAllowanceNanoseconds = redraw ? UInt64(Self.millisecondsPerSwap) * 1_000_000 : 0
+        }
+
+        var deadlineNanoseconds: UInt64 { UInt64(limitMilliseconds) * 1_000_000 + creditedNanoseconds }
+
+        func beginLayer(at elapsed: UInt64) throws -> UInt64 {
+            guard layerNanoseconds.count < VPhoneDCPAFK.swapLimit, elapsed < deadlineNanoseconds else {
+                throw VPhoneT8110Error("DCP cycle exceeded its deadline or layer limit before redraw")
+            }
+            return deadlineNanoseconds + layerAllowanceNanoseconds
+        }
+
+        mutating func recordLayer(_ duration: UInt64) throws {
+            guard layerNanoseconds.count < VPhoneDCPAFK.swapLimit, duration <= .max - totalLayerNanoseconds else {
+                throw VPhoneT8110Error("Invalid DCP layer observation")
+            }
+            layerNanoseconds.append(duration)
+            totalLayerNanoseconds += duration
+            creditedNanoseconds += min(duration, layerAllowanceNanoseconds)
+        }
+    }
+
     private let memory: VPhoneFrameMemory
     private let first: Int
     let series: VPhoneDCPAFK.Series

@@ -18,6 +18,7 @@ extension T8110Lab {
         let submittedBytes: [Int]
         let replayedPlanes: [VPhoneDCPPlane]?
         let replayedBytes: Int?
+        let displayTiming: VPhoneDCPBootCycle.HostTiming?
     }
 
     struct BootImage {
@@ -88,7 +89,8 @@ extension T8110Lab {
                            displayIRQ: result.displayIRQ, checkedBytes: images[selected].pixels.count,
                            submittedBuffers: images.map(\.buffer), programmedBuffer: images[selected].buffer,
                            submittedBytes: images.map { $0.pixels.count }, replayedPlanes: cycle == nil ? nil : planes,
-                           replayedBytes: cycle.map { $0.checked * images[selected].pixels.count })
+                           replayedBytes: cycle.map { $0.checked * images[selected].pixels.count },
+                           displayTiming: observation.displayTiming)
     }
 
     static func bootPlanes(_ observation: VPhoneFirmwareEntry.Observation, _ frames: [VPhoneDCPBootFrame],
@@ -106,7 +108,14 @@ extension T8110Lab {
               (pipe.secondPlane != nil) == displayIRQ, (pipe.displayIRQ != nil) == displayIRQ,
               !displayIRQ || (pipe.secondTables?.complete == true && pipe.displayIRQ?.input == .bit10 &&
                               observation.dsi?.panel?.swapCommand == .sent && observation.performance?.returnNotification != nil) else {
-            throw VPhoneT8110Error("Incomplete DCP frame submission at \(observation.pc) (\(observation.stop))")
+            var reason = "Incomplete DCP frame submission at \(observation.pc) (\(observation.stop))"
+            if let timing = observation.displayTiming {
+                reason += ", elapsed \(timing.elapsedNanoseconds) ns, limit \(timing.limitMilliseconds) ms"
+                reason += ", \(timing.layerNanoseconds.count) layer requests in \(timing.totalLayerNanoseconds) ns"
+                reason += ", credited \(timing.creditedNanoseconds) ns"
+            }
+            if let afk = observation.afk { reason += ", AFK \(afk.phase) sequence \(afk.sequence)" }
+            throw VPhoneT8110Error(reason)
         }
         // Compare each observed pair against its own frame in submission
         // order. The no-IRQ control only has the first pair of addresses.

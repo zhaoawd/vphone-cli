@@ -610,7 +610,8 @@ enum VPhoneASCEntry {
                                                gfx: mode.gfxSetup ? tables.map { VPhoneGFXEntry($0, restriction: restriction) } : nil,
                                                io: io, smc: smc, display: display, service: service, syslog: log,
                                                channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry,
-                                               series: series, prepareLayer: prepareLayer, didSwap: didSwap) {
+                                               series: series, prepareLayer: prepareLayer, redrawLayers: redraw != nil,
+                                               didSwap: didSwap) {
             let changed = try initial.withUnsafeBytes { raw in
                 let page = VPhoneDeviceRAM.pageSize
                 guard memcmp(payload, raw.baseAddress!, image.codeBytes) == 0 else {

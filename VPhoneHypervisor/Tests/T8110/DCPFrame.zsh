@@ -238,6 +238,21 @@ for mode frames in dcp-frames 8 dcp-frames 9 dcp-frames-metal 259 dcp-frames-met
     (( $(boot_sequence_field bootDisplay.afk.endResult) == 0 && $(boot_sequence_field bootDisplay.afk.endFields.word4) == 256 ))
     (( $(boot_sequence_field bootDisplay.progress.tx.reader) == 5248 && $(boot_sequence_field bootDisplay.progress.rx.reader) == 2752 ))
     (( $(boot_sequence_field bootDisplay.replayedBytes) == 81469440 && $(boot_sequence_field bootDisplay.replayedPlanes) == 8 ))
+    timing=bootDisplay.displayTiming
+    (( $(boot_sequence_field $timing.limitMilliseconds) == 1000 && $(boot_sequence_field $timing.layerNanoseconds) == 8 ))
+    allowance=$(boot_sequence_field $timing.layerAllowanceNanoseconds)
+    (( allowance == 350000000 ))
+    layer_total=0
+    credited=0
+    for i in {0..7}; do
+        duration=$(boot_sequence_field $timing.layerNanoseconds.$i)
+        (( duration > 0 ))
+        (( layer_total += duration ))
+        (( credited += duration < allowance ? duration : allowance ))
+    done
+    (( $(boot_sequence_field $timing.totalLayerNanoseconds) == layer_total ))
+    (( $(boot_sequence_field $timing.creditedNanoseconds) == credited ))
+    (( $(boot_sequence_field $timing.elapsedNanoseconds) > layer_total ))
     (( $(boot_sequence_field bootDisplay.submittedBuffers) == 8 && $(boot_sequence_field bootDisplay.submittedBytes) == 8 ))
     if (( submissions > 1 )); then
         (( $(boot_sequence_field guest.lastVertexDispatch.threads) == 9 && $(boot_sequence_field guest.lastVertexDispatch.outputBytes) == 144 ))

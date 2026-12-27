@@ -60,6 +60,7 @@ enum VPhoneFirmwareEntry {
         let pendingIO: VPhoneASCIOP.Pending?
         let afk: VPhoneDCPAFK?
         let afkProgress: VPhoneDCPAFK.Progress?
+        let displayTiming: VPhoneDCPBootCycle.HostTiming?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
         let displayBank: VPhoneDCPDisplayBank?
         let displayPMGR: VPhoneDCPPMGR?
@@ -140,7 +141,7 @@ enum VPhoneFirmwareEntry {
                         traceEntry: UInt64? = nil,
                         series: VPhoneDCPAFK.Series = .cycle,
                         prepareLayer: ((VPhoneDCPAFK, VPhoneDCPPlane?) throws -> VPhoneDCPBootLayer)? = nil,
-                        didSwap: VPhoneASCEntry.SwapObserver? = nil,
+                        redrawLayers: Bool = false, didSwap: VPhoneASCEntry.SwapObserver? = nil,
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
         var gfx = initialGFX
@@ -206,8 +207,15 @@ enum VPhoneFirmwareEntry {
         let swaps = peerMode?.swapCount(in: series) ?? 1
         let isolatedBudget = peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
             (peerMode?.collectsLogs == true ? 1000 : 200)
-        let milliseconds = didSwap == nil ? isolatedBudget : 15000 + 350 * series.additionalSwaps
-        timeout.schedule(deadline: .now() + .milliseconds(milliseconds), repeating: .milliseconds(10))
+        let milliseconds = didSwap == nil ? isolatedBudget :
+            15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
+        var displayTiming = peerMode == .displayCycle && didSwap == nil ?
+            VPhoneDCPBootCycle.HostTiming(limitMilliseconds: milliseconds, redraw: redrawLayers) : nil
+        let started = DispatchTime.now()
+        func reschedule(_ elapsed: UInt64) {
+            timeout.schedule(deadline: started + .nanoseconds(Int(elapsed)), repeating: .milliseconds(10))
+        }
+        timeout.schedule(deadline: started + .milliseconds(milliseconds), repeating: .milliseconds(10))
         timeout.setEventHandler { [cpu] in
             var id = cpu
             hv_vcpus_exit(&id, 1)
@@ -414,7 +422,27 @@ enum VPhoneFirmwareEntry {
                 // plane starts only after this layer's SWAP_END.
                 let previous = display?.pipe?.updates.last(where: { $0.plane != nil })?.plane ??
                     display?.pipe?.secondPlane ?? display?.pipe?.plane
-                let layer = operation == .swapLayer ? try prepareLayer?(afk, previous) : nil
+                var layer: VPhoneDCPBootLayer?
+                if operation == .swapLayer, let prepareLayer {
+                    if var timing = displayTiming {
+                        // While the vCPU is out, reserve at most one layer.
+                        // Return the unused part before re-entering the guest.
+                        let start = DispatchTime.now().uptimeNanoseconds
+                        if redrawLayers { reschedule(try timing.beginLayer(at: start - started.uptimeNanoseconds)) }
+                        layer = try prepareLayer(afk, previous)
+                        let end = DispatchTime.now().uptimeNanoseconds
+                        try timing.recordLayer(end - start)
+                        if redrawLayers {
+                            guard end - started.uptimeNanoseconds < timing.deadlineNanoseconds else {
+                                throw VPhoneT8110Error("DCP cycle exceeded its deadline during host redraw")
+                            }
+                            reschedule(timing.deadlineNanoseconds)
+                        }
+                        displayTiming = timing
+                    } else {
+                        layer = try prepareLayer(afk, previous)
+                    }
+                }
                 var repeatIRQ = false
                 if operation == .swapBegin, afk.priorCount >= 1, let input = peerMode?.repeatInput {
                     guard display?.pipe?.updates.count == afk.priorCount, let irq = display?.pipe?.updates.last?.irq,
@@ -758,6 +786,7 @@ enum VPhoneFirmwareEntry {
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit firmware register access")
             if register.isPhysicalCounter { try monitor?.afterCounter(pc + 4) }
         }
+        displayTiming?.elapsedNanoseconds = DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
         try vectorObserver?.close()
         try guarded?.close()
         try gfx?.close(cpu)
@@ -848,6 +877,7 @@ enum VPhoneFirmwareEntry {
                                contextPointer: tuning?.contextPointer, io: io?.log, smc: smc,
                                pendingIO: pendingIO, afk: fifo?.afk,
                                afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
+                               displayTiming: displayTiming,
                                displayIO: display?.log,
                                displayBank: display?.bank, displayPMGR: display?.pmgr, performance: display?.performance,
                                pipe: display?.pipe, ads: display?.ads, dsi: display?.dsi,
