@@ -92,6 +92,12 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var wakeModeHeader, wakeModeResult: UInt32?
     private(set) var wakeModeFields: ReplyFields?
     private(set) var redrawSeries: Series?
+    struct RedrawHPD: Encodable, Equatable {
+        let header, word52: UInt32
+        let fields: ReplyFields
+        let hpd: HPD
+    }
+    private(set) var redrawHPD: RedrawHPD?
     private(set) var wakeBeginHeader: UInt32?
     private(set) var nextEndHeader: UInt32?
     private(set) var swapID: UInt32?
@@ -381,7 +387,8 @@ struct VPhoneDCPAFK: Encodable {
         // The two observed wake formats each retain their high byte
         // and word pair across GET_HPD and the two mode lists.
         let redraw = operation == .swapBegin && redrawIndex == 0
-        let high: UInt32 = redraw ? 0x6000_0000 : 0x4100_0000
+        let afterRedraw = operation == .hpd && redrawIndex != nil
+        let high: UInt32 = redraw || afterRedraw ? 0x6000_0000 : 0x4100_0000
         let alternate = wakeResult != nil && data.u32(0) == (high | echo)
         guard alternate || data.u32(0) == echo else { return false }
         if redraw {
@@ -409,6 +416,14 @@ struct VPhoneDCPAFK: Encodable {
             } else {
                 guard data.u64(52) == 0, data.u32(60) == 0x1C0, data.u32(68) == 0x100 else { return false }
             }
+        } else if afterRedraw {
+            // Byte 52 is the connection flag. Preserve the other
+            // bytes independently, including bit 16 on the second redraw.
+            guard sequence == beginSequence + 3, priorCount + 1 == redrawSeries?.rawValue,
+                  wakeModeResult == 0, endResult == 0, redrawHPD == nil,
+                  fields == ReplyFields(word4: alternate ? 0xF812_FDC7 : 0, word36: 0),
+                  data.u32(52) == (redrawIndex == 1 ? 0x10001 : 1),
+                  data.u32(56) == 1, data.u32(60) == 1 else { return false }
         } else if wakeResult != nil {
             guard wakeResult == 0, fields == ReplyFields(word4: alternate ? .max : 0, word36: 0) else { return false }
             switch operation {
@@ -436,7 +451,9 @@ struct VPhoneDCPAFK: Encodable {
             guard data[52] <= 1 else { return false }
             let value = HPD(result: data.u32(40), connected: data[52] == 1,
                             timingCount: data.u32(56), colorCount: data.u32(60))
-            if wakeResult != nil {
+            if afterRedraw {
+                redrawHPD = .init(header: data.u32(0), word52: data.u32(52), fields: fields, hpd: value)
+            } else if wakeResult != nil {
                 wakeHPDHeader = data.u32(0)
                 wakeHPD = value
                 wakeHPDFields = fields
@@ -482,9 +499,15 @@ struct VPhoneDCPAFK: Encodable {
             finalHPD == HPD(result: 0, connected: false, timingCount: 0, colorCount: 0)
     }
 
-    func canPost(_ op: Operation, afterPair: Bool = false) -> Bool {
-        if afterPair {
-            return op == .hpd && phase == .endReply && priorCount == 1 && series.rawValue > 2 && completed != nil
+    enum HPDCheck { case afterPair, afterRedraw }
+
+    func canPost(_ op: Operation, hpdCheck: HPDCheck? = nil) -> Bool {
+        if let hpdCheck {
+            guard op == .hpd, phase == .endReply, completed != nil else { return false }
+            switch hpdCheck {
+            case .afterPair: return priorCount == 1 && series.rawValue > 2
+            case .afterRedraw: return redrawIndex != nil && priorCount + 1 == redrawSeries?.rawValue
+            }
         }
         return switch (phase, op) {
         case (.announced, .panelOn), (.announced, .hpd): sequence == 0
@@ -528,9 +551,9 @@ struct VPhoneDCPAFK: Encodable {
 
     // At most one outstanding command for display 0. Both rings must be idle.
     mutating func post(_ op: Operation, in rings: UnsafeMutableRawBufferPointer, layer input: VPhoneDCPBootLayer? = nil,
-                       repeatIRQ: Bool = false, afterPair: Bool = false) -> Bool {
+                       repeatIRQ: Bool = false, hpdCheck: HPDCheck? = nil) -> Bool {
         let bytes = UnsafeRawBufferPointer(rings)
-        guard opening == .iBoot, canPost(op, afterPair: afterPair), (op == .swapLayer) == (input != nil),
+        guard opening == .iBoot, canPost(op, hpdCheck: hpdCheck), (op == .swapLayer) == (input != nil),
               let service, let tx, let rx, op != .swapBegin || phase != .colorReply || repeatIRQ,
               !repeatIRQ || (op == .swapBegin && previousSwap != nil && !beforeRedraw),
               op != .swapBegin || (redrawIndex ?? 0) < 1 || repeatIRQ,

@@ -1700,4 +1700,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         "$lab" dcp-display-off-on-frames "$inputs" "$count" | "${lab:h}/T8110Tests" --dcp-wake-set frames "$count"
     done
     print "Verified repeated wake planes, table updates, IRQs and mailbox delivery across both rings"
+    for mode in redraw-hpd-pending redraw-hpd; do
+        probe=dcp-display-off-on-$mode
+        for count in 1 2 1025; do
+            if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
+                print -u2 "Unexpected $probe length $count"
+                exit 1
+            fi
+        done
+        for count in 3 4 5 81 184; do
+            "$lab" "$probe" "$inputs" "$count" | "${lab:h}/T8110Tests" --dcp-wake-set "$mode" "$count"
+        done
+    done
+    print "Verified the final HPD reply after redraw before and after consumption"
 fi

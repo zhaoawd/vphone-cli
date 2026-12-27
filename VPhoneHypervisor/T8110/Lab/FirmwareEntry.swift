@@ -366,7 +366,8 @@ enum VPhoneFirmwareEntry {
                                       index == 0 || display?.wakeDSI?.wakeSwapSent == true,
                                       display?.pipe?.redraw?.matches(afk.layer) == true {
                                 try fifo?.receiveAFK(rings, mode: .wakeSwap)
-                            } else if let query = fifo?.afk?.query, peerMode?.pendingWakeQuery != query {
+                            } else if let afk = fifo?.afk, let query = afk.query,
+                                      peerMode?.pendingWakeQuery(afterRedraw: afk.redrawIndex != nil) != query {
                                 try fifo?.receiveAFK(rings)
                             }
                         } else if peerMode != .displayOffHPDPending || fifo?.afk?.offResult == nil {
@@ -705,10 +706,12 @@ enum VPhoneFirmwareEntry {
                 }
             }
             let waitForTimer = delivery?.waitingForSwapTimer == true
+            let hpdCheck: VPhoneDCPAFK.HPDCheck? = checkPair ? .afterPair :
+                peerMode?.queriesRedraw == true && fifo?.afk?.redrawIndex != nil ? .afterRedraw : nil
             if translated, !waitForTimer, let rings, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
-               let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence, swaps: initialSwaps),
-               afk.canPost(operation, afterPair: checkPair && operation == .hpd), io?.canReceive(on: .nonempty) == true {
+               let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence, swaps: initialSwaps, total: swaps),
+               afk.canPost(operation, hpdCheck: operation == .hpd ? hpdCheck : nil), io?.canReceive(on: .nonempty) == true {
                 // A newly claimed IRQ may already have an entry but its
                 // plane starts only after this layer's SWAP_END.
                 let previous: VPhoneDCPPlane?
@@ -756,7 +759,7 @@ enum VPhoneFirmwareEntry {
                     repeatIRQ = input == .bit10
                 }
                 guard try fifo?.sendAFK(operation, in: rings, layer: layer, repeatIRQ: repeatIRQ,
-                                        afterPair: checkPair && operation == .hpd) == true else { break }
+                                        hpdCheck: operation == .hpd ? hpdCheck : nil) == true else { break }
                 if operation == .panelOn, afk.offResult != nil, peerMode?.wakePMGR == true {
                     // The local AFK value still has the drained shutdown
                     // cursors from before sendAFK posted the wake command.
