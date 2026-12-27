@@ -7,15 +7,23 @@ struct VPhoneG14Texture {
     let surface: VPhoneFrameSurface
     let tile: VPhoneAGXTile?
     let storageBytes: Int
+    let swizzle: VPhoneAGXTexture.Swizzle
 
     init(_ data: Data) throws {
         guard data.count == 16 else { throw VPhoneT8110Error("Expected a short G14 texture descriptor") }
         let shape = data.u64(0), storage = data.u64(8)
-        // 2D, R8G8B8A8 UNORM, channel order B G R A.
-        let swizzle: UInt64 = 2 | (1 << 3) | (3 << 9)
-        let format: UInt64 = 2 | (0x28 << 6) | (swizzle << 16)
+        // 2D R8G8B8A8 UNORM. Four three-bit channel selectors start
+        // at bit 16. The fourth selector is A (3) or constant one (4).
+        let format: UInt64 = 2 | (0x28 << 6)
+        switch (shape >> 16) & 0xFFF {
+        case 0x60A: swizzle = .bgra
+        case 0x688: swizzle = .rgba
+        case 0x80A: swizzle = .bgr1
+        case 0x888: swizzle = .rgb1
+        default: throw VPhoneT8110Error("Unsupported G14 channel selection")
+        }
         let addressBits: UInt64 = ((1 << 36) - 1) << 2
-        guard let layout = Layout(rawValue: (shape >> 4) & 3), shape & 0x0fff_ffcf == format,
+        guard let layout = Layout(rawValue: (shape >> 4) & 3), shape & 0xFFCF == format,
               shape >> 56 == 0, storage >> 63 == 0,
               storage & ((1 << 46) - 1) & ~addressBits == 0 else {
             throw VPhoneT8110Error("Unsupported G14 texture format, layout or mip level")
@@ -41,7 +49,7 @@ struct VPhoneG14Texture {
     }
 
     func bind(_ data: Data) throws -> VPhoneAGXTexture {
-        try VPhoneAGXTexture(surface, data, tile: tile)
+        try VPhoneAGXTexture(surface, data, tile: tile, swizzle: swizzle)
     }
 
     /// One compact t0 or s0 descriptor. Count one, no auxiliary bits.

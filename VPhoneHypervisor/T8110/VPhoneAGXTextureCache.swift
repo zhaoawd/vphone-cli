@@ -24,6 +24,8 @@ struct VPhoneAGXTextureCache {
         let previous = entries.firstIndex { $0.snapshot.surface.address == snapshot.surface.address }
         if let index = previous {
             let entry = entries[index]
+            // Cache raw storage. The draw engine binds a channel view
+            // after lookup, so two draws can select different channels.
             if entry.snapshot.surface == snapshot.surface, entry.snapshot.tile == snapshot.tile,
                entry.snapshot.pixels == snapshot.pixels {
                 hits += 1

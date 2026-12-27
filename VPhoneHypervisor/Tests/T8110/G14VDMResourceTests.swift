@@ -97,6 +97,26 @@ func testVDMResources(_ board: VPhoneD16Board) throws {
     try check(try fw.capture(at: job.tiler.stamp, count: 4).data.u32(0) == 0x200)
     try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0)
     try check(frame.graphicsCompletion == nil)
+    // Change only the four channel selectors in the descriptor. The old
+    // draw must stay pending. A fresh decode reads the same texture bytes.
+    let bgra = try frame.prepare()
+    let descriptor = queued.ramBase + 0xDC_0A00
+    let shape = try frame.ram.word(at: descriptor)
+    try check(shape >> 16 & 0xFFF == 0x60A)
+    try frame.ram.storeWord(shape & ~(0xFFF << 16) | (0x688 << 16), at: descriptor)
+    try rejects { try frame.commit(bgra, bytes: Data(repeating: 23, count: size)) }
+    try check(try app.capture(at: queued.target.address, count: 64).data == before)
+    try check(try fw.capture(at: job.tiler.stamp, count: 4).data.u32(0) == 0x200)
+    try check(try fw.capture(at: job.render.stamp, count: 4).data.u32(0) == 0x300)
+    try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0 && frame.graphicsCompletion == nil)
+    let rgba = try frame.prepare()
+    let previous = bgra.input.pixels[4]
+    var expected = previous
+    for i in stride(from: 0, to: expected.count, by: 4) { expected.swapAt(i, i + 2) }
+    try check(previous != expected && rgba.input.pixels[4] == expected)
+    let output = rgba.input.reference()
+    try check(try frame.publish(rgba, bytes: output) == output)
+    try check(frame.graphicsCompletion?.map(\.event) == [17, 73])
     print("Verified G14 PPP varyings, USC textures and stale UAT resource rejection")
 }
 

@@ -115,6 +115,19 @@ final class VPhoneAGXDrawEngine {
     }
     """
 
+    // Linear uploads and the untile kernel both preserve the raw bytes
+    // in BGRA storage. Apply the descriptor order on each shader read.
+    private func view(_ order: VPhoneAGXTexture.Swizzle, of storage: MTLTexture) throws -> MTLTexture {
+        guard order != .bgra else { return storage }
+        let channels = MTLTextureSwizzleChannels(red: order.redFirst ? .blue : .red, green: .green,
+                                                blue: order.redFirst ? .red : .blue, alpha: order.opaque ? .one : .alpha)
+        guard let result = storage.makeTextureView(pixelFormat: storage.pixelFormat, textureType: .type2D,
+                                                   levels: 0 ..< 1, slices: 0 ..< 1, swizzle: channels) else {
+            throw VPhoneT8110Error("Cannot create G14 channel view")
+        }
+        return result
+    }
+
     private func encode(_ draws: [(VPhoneAGXMesh, MTLRenderPipelineState)],
                         to texture: MTLTexture, command: MTLCommandBuffer, textures: inout VPhoneAGXTextureCache) throws {
         // Untiling can use a compute encoder. Resolve all inputs before
@@ -123,7 +136,8 @@ final class VPhoneAGXDrawEngine {
             switch mesh.input {
             case .none, .colors: return nil
             case let .read(image), let .sample(_, image, _):
-                return try textures.resolve(image) { try self.texture(image, command: command) }
+                let storage = try textures.resolve(image) { try self.texture(image, command: command) }
+                return try view(image.swizzle, of: storage)
             }
         }
         let pass = MTLRenderPassDescriptor()

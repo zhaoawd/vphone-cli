@@ -1,6 +1,7 @@
 import Foundation
 
 func testTiledMetal() throws {
+    try testMetalChannelViews()
     let renderer = try VPhoneAGXRenderer()
     let engine = VPhoneAGXDrawEngine(renderer)
     let read = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: readFragment)
@@ -48,9 +49,61 @@ func testTiledMetal() throws {
             try check(mesh.reference() == linear)
             let result = try engine.draw(mesh)
             try check(result.bytes == linear, "Tiled Metal mismatch for \(width)x\(height), full \(full)")
+            let opaque = try VPhoneAGXTexture(target, storage, tile: tile, swizzle: .rgb1)
+            let readView = try VPhoneAGXMesh(program: read, vertices: vertices, target: target, input: .read(opaque))
+            var expected = linear
+            for i in stride(from: 0, to: expected.count, by: 4) {
+                expected.swapAt(i, i + 2)
+                expected[i + 3] = 255
+            }
+            try check(try readView.reference() == expected && engine.draw(readView).bytes == expected)
         }
     }
-    print("10 tiled BGRA8 Metal draws matched independent linear pixels")
+    print("10 tiled BGRA8 controls and 10 RGB1 Metal reads matched independent linear pixels")
+}
+
+/// A different channel selection is a view of the same storage. Keep
+/// the backing in the cache while reversing the draw order on the next pass.
+private func testMetalChannelViews() throws {
+    let renderer = try VPhoneAGXRenderer()
+    let program = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
+    let target = VPhoneFrameSurface(address: 0x8000, width: 16, height: 4, stride: 64)
+    let layer = VPhoneRenderLayer(source: target, x: 0, y: 0, width: 16, height: 4, opacity: 255, operation: .copy)
+    let codes: [UInt64] = [0x60A, 0x688, 0x80A, 0x888]
+    let colors: [UInt32] = [0x4169_220B, 0x410B_2269, 0xFF69_220B, 0xFF0B_2269]
+    for layout: VPhoneG14Texture.Layout in [.linear, .gpu, .twiddled] {
+        for reverse in [false, true] {
+            var draws = [VPhoneAGXMesh]()
+            for column in 0 ..< 4 {
+                let index = reverse ? 3 - column : column
+                var bytes = Data(count: 16)
+                let shape = UInt64(127) << 28 | UInt64(127) << 42
+                bytes.putLE(shape | codes[index] << 16 | 0x0A02 | layout.rawValue << 4, at: 0)
+                let pitch: UInt64 = layout == .linear ? 32 : 0
+                bytes.putLE(0x1000 | pitch << 46, at: 8)
+                let descriptor = try VPhoneG14Texture(bytes)
+                let texels = [UInt32](repeating: 0x4169_220B, count: descriptor.storageBytes / 4)
+                let storage = texels.withUnsafeBytes { Data($0) }
+                let image = try descriptor.bind(storage)
+                let x = Float(column) * 0.5 - 1
+                let vertices: [SIMD4<Float>] = [[x, 1, 0, 1], [x + 0.5, 1, 0, 1], [x, -1, 0, 1], [x + 0.5, -1, 0, 1]]
+                let coords = [SIMD2<Float>](repeating: [0.5, 0.5], count: 4)
+                let mesh = try VPhoneAGXMesh(program: program, vertices: vertices, target: target,
+                                             input: .sample(coords, image, reverse ? .linear : .nearest), primitive: .triangleStrip)
+                draws.append(mesh)
+            }
+            let pass = try VPhoneAGXRenderPass(draws)
+            let expected = pass.reference()
+            for x in 0 ..< 16 {
+                try check(expected.u32(x * 4) == colors[reverse ? 3 - x / 4 : x / 4])
+            }
+            let input = try VPhoneRenderInput(target: target, layers: [layer], pixels: [nil], geometry: [0: pass])
+            let frame = try renderer.render(input)
+            try check(frame.bytes == input.reference() && frame.privateDraws == 4)
+            try check(frame.textureHits == (reverse ? 4 : 3) && frame.textureUploads == (reverse ? 0 : 1))
+        }
+    }
+    print("Verified four G14 channel views of a single Metal upload for each of three texture layouts")
 }
 
 func testG14Tiles() throws {

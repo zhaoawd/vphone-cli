@@ -1,15 +1,22 @@
 import Foundation
 
-/// One immutable BGRA8Unorm mip level. The sampler is bound by the
+/// One immutable four-channel UNORM8 level. The sampler is bound by the
 /// draw, separately from the fragment program and the source image.
 struct VPhoneAGXTexture {
     enum Filter { case nearest, linear }
+    enum Swizzle {
+        case bgra, rgba, bgr1, rgb1
+
+        var redFirst: Bool { self == .rgba || self == .rgb1 }
+        var opaque: Bool { self == .bgr1 || self == .rgb1 }
+    }
 
     let surface: VPhoneFrameSurface
     let pixels: Data
     let tile: VPhoneAGXTile?
+    let swizzle: Swizzle
 
-    init(_ surface: VPhoneFrameSurface, _ pixels: Data, tile: VPhoneAGXTile? = nil) throws {
+    init(_ surface: VPhoneFrameSurface, _ pixels: Data, tile: VPhoneAGXTile? = nil, swizzle: Swizzle = .bgra) throws {
         let linearBytes = try surface.byteCount()
         guard surface.isBGRA, (tile?.storageBytes ?? linearBytes) == pixels.count,
               tile == nil || (tile?.width == surface.width && tile?.height == surface.height &&
@@ -19,12 +26,15 @@ struct VPhoneAGXTexture {
         self.surface = surface
         self.pixels = pixels
         self.tile = tile
+        self.swizzle = swizzle
     }
 
     /// The scalar rasterizer works in BGRA byte order until quantization.
     func texel(_ x: Int, _ y: Int) -> SIMD4<Float> {
         let offset = pixels.startIndex + (tile?.offset(x, y) ?? (y * surface.stride + x * 4))
-        return SIMD4(Float(pixels[offset]), Float(pixels[offset + 1]), Float(pixels[offset + 2]), Float(pixels[offset + 3]))
+        let blue = swizzle.redFirst ? 2 : 0
+        return SIMD4(Float(pixels[offset + blue]), Float(pixels[offset + 1]), Float(pixels[offset + 2 - blue]),
+                     swizzle.opaque ? 255 : Float(pixels[offset + 3]))
     }
 
     func sample(_ uv: SIMD2<Float>, filter: Filter) -> SIMD4<Float> {

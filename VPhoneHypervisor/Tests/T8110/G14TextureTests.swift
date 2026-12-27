@@ -1,6 +1,7 @@
 import Foundation
 
 func testG14TextureDescriptor() throws {
+    try testG14TextureChannels()
     var bytes = Data(count: 16)
     // A 375x812 linear BGRA8 view at 0x4000, 1536-byte row stride.
     let extent = UInt64(374) << 28 | UInt64(811) << 42
@@ -31,4 +32,22 @@ func testG14TextureDescriptor() throws {
     try rejects { _ = try VPhoneG14Texture.reference(0x0000_0010_0010_009D, sampler: false) }
     try rejects { _ = try VPhoneG14Texture.reference(0x8000_0010_0010_00DD, sampler: false) }
     try rejects { _ = try VPhoneG14Texture.reference(0x0000_0010_0030_00DD, sampler: false) }
+}
+
+private func testG14TextureChannels() throws {
+    // The scalar reference always returns BGRA. Distinct bytes make
+    // red/blue order and the constant alpha selector independent.
+    let storage = Data([199, 11, 34, 105, 65] + Array(repeating: 0xDD, count: 12)).dropFirst()
+    for (channels, pixel): (UInt64, SIMD4<Float>) in [
+        (0x60A, [11, 34, 105, 65]), (0x688, [105, 34, 11, 65]),
+        (0x80A, [11, 34, 105, 255]), (0x888, [105, 34, 11, 255]),
+    ] {
+        var bytes = Data(count: 16)
+        bytes.putLE(channels << 16 | 0x0A02, at: 0)
+        bytes.putLE(UInt64(0x1000), at: 8)
+        let image = try VPhoneG14Texture(bytes).bind(storage)
+        try check(image.pixels == storage && image.texel(0, 0) == pixel)
+        try check(image.sample([0.5, 0.5], filter: .nearest) == pixel)
+        try check(image.sample([0.5, 0.5], filter: .linear) == pixel)
+    }
 }
