@@ -40,6 +40,7 @@ Ltimer:
     cbnz x10, Ldisplay
     cbz x30, Ldone
     cbz x11, Lans
+    mov x12, #0                  // No ANS continuation for standalone staging
     b Lstage
 Ldisplay:
     sub w3, w6, #1              // Prior ANS IRQs, excluding the UART
@@ -151,7 +152,9 @@ Lcrc:
     b.ne Lregion
     mov w8, #'M'
     strb w8, [x0, #0x20]
-    b Ldone
+    cbz x12, Ldone
+    msr tpidr_el1, x13           // Staged byte count across later IRQs
+    b LansStart
 
 Lirq:
     ldr w9, [x4]

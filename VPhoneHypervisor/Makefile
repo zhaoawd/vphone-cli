@@ -80,6 +80,7 @@ test-t8110-boot: $(OUT)/T8110Tests t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@$(OUT)/T8110Tests --boot "$(T8110_INPUTS)"
 	@$(OUT)/vphone-t8110-lab stage "$(T8110_INPUTS)"
+	@zsh Tests/T8110/StorageStage.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
 
 t8110-lab: $(OUT)/vphone-t8110-lab
 

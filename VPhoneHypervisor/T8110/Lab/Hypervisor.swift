@@ -20,6 +20,7 @@ struct VPhoneD16Diagnostic {
         var waitExits = 0
         var checkedRegions: [VPhoneD16BootStaging.Region]?
         var checkedBytes: UInt64?
+        var comparedTreeBytes: UInt64?
         var storage: VPhoneANSGuest.Report?
         var displayProgrammed = false
         var displaySwap: VPhoneDCPGuest.Report?
@@ -33,6 +34,7 @@ struct VPhoneD16Diagnostic {
     private let cpu: hv_vcpu_t
     private let state: UnsafeMutablePointer<hv_vcpu_exit_t>
     private let bus: VPhoneD16Bus
+    private let staging: VPhoneD16BootStaging?
     private var result = Result()
 
     static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil, staging: VPhoneD16BootStaging? = nil,
@@ -69,12 +71,11 @@ struct VPhoneD16Diagnostic {
         try requireHV(hv_vcpu_create(&cpu, &state, nil), "hv_vcpu_create")
         defer { hv_vcpu_destroy(cpu) }
         guard let state else { throw VPhoneT8110Error("Missing vCPU exit data") }
-        var diagnostic = Self(cpu: cpu, state: state, bus: bus)
+        var diagnostic = Self(cpu: cpu, state: state, bus: bus, staging: staging)
         try diagnostic.set(HV_REG_X16, descriptor)
         try diagnostic.set(HV_REG_X30, 0)
         try diagnostic.set(HV_REG_X14, 0)
         if let storage {
-            guard staging == nil else { throw VPhoneT8110Error("Mixed ANS and staging test") }
             let parameters = storage.memory.parameters
             if let frame {
                 guard frame.trace.origin == .synthetic, display?.loop != nil, storage.commandCount == 8,
@@ -83,7 +84,7 @@ struct VPhoneD16Diagnostic {
                 }
             }
             try bus.attachANS(ram: storage.memory.dma, image: storage.image)
-            return try storage.withMapping {
+            return try storage.withMapping(staging: staging) {
                 if let frame {
                     return try diagnostic.runFrame(ipa, frame, storage: storage, display: display, render: render, compute: compute)
                 }
@@ -92,7 +93,7 @@ struct VPhoneD16Diagnostic {
                 try diagnostic.set(HV_REG_X30, parameters.base)
                 var report = try diagnostic.execute(ipa, storage: storage)
                 report.storage = try storage.verify(diagnostic.get(HV_REG_X13))
-                report.program = "D16 ANS2 read-only diagnostic"
+                report.program = staging == nil ? "D16 ANS2 read-only diagnostic" : "D16 staging and ANS2 diagnostic"
                 return report
             }
         }
@@ -105,13 +106,7 @@ struct VPhoneD16Diagnostic {
                 defer { hv_vm_unmap(ram.base, ram.size) }
                 try diagnostic.set(HV_REG_X30, ram.base)
                 try diagnostic.set(HV_REG_X11, UInt64(staging.regions.count))
-                var report = try diagnostic.execute(ipa, checkingMemory: true)
-                let checked = try diagnostic.get(HV_REG_X13)
-                guard checked == ram.size - VPhoneDeviceRAM.pageSize, try diagnostic.get(HV_REG_X11) == 0 else {
-                    throw VPhoneT8110Error("Incomplete guest memory check")
-                }
-                report.checkedRegions = staging.regions
-                report.checkedBytes = checked
+                var report = try diagnostic.execute(ipa)
                 report.program = "D16 read-only memory diagnostic"
                 return report
             }
@@ -171,7 +166,8 @@ struct VPhoneD16Diagnostic {
             if display?.loop != nil { report.program = "D16 cyclic G14 and DCP diagnostic" }
             if let storage {
                 report.storage = try storage.verify(get(HV_REG_X2))
-                report.program = "D16 ANS2, cyclic G14 and DCP diagnostic"
+                report.program = staging == nil ? "D16 ANS2, cyclic G14 and DCP diagnostic"
+                                                : "D16 staging, ANS2, cyclic G14 and DCP diagnostic"
             }
             return report
         }
@@ -253,7 +249,7 @@ struct VPhoneD16Diagnostic {
         result.mmio += 1
     }
 
-    private mutating func execute(_ ipa: UInt64, frame: VPhoneFrameMemory? = nil, checkingMemory: Bool = false,
+    private mutating func execute(_ ipa: UInt64, frame: VPhoneFrameMemory? = nil,
                                   storage: VPhoneANSGuest? = nil,
                                   display: VPhoneDCPGuest? = nil, render: (() throws -> Void)? = nil,
                                   compute: VPhoneAGXDispatch.Run? = nil) throws -> Result {
@@ -357,11 +353,18 @@ struct VPhoneD16Diagnostic {
                 }
                 try display?.poll()
             case 0x16:
+                if syndrome & 0xFFFF == 2, let storage, let staging,
+                   let tree = staging.regions.first(where: { $0.component == "DeviceTree" }) {
+                    let cursor = try get(HV_REG_X27)
+                    guard cursor >= tree.address + 8, cursor - tree.address <= storage.image.count,
+                          cursor.isMultiple(of: 8) else { throw VPhoneT8110Error("Invalid staged comparison cursor") }
+                    throw VPhoneT8110Error("ANS DeviceTree mismatch in word at byte \(cursor - tree.address - 8)")
+                }
                 result.console = String(decoding: bus.console, as: UTF8.self)
                 result.event = bus.lastEvent
                 result.irqCount = bus.events
                 result.timerCount = try Int(truncatingIfNeeded: get(HV_REG_X7))
-                var expected = checkingMemory ? "DITTM" : "DITT"
+                var expected = staging == nil ? "DITT" : "DITTM"
                 var irqs = 1
                 if let storage { expected += "N"; irqs += storage.commandCount }
                 if submits { expected += "G"; irqs += 1 }
@@ -379,6 +382,21 @@ struct VPhoneD16Diagnostic {
                     let far = try system(HV_SYS_REG_FAR_EL1)
                     let diagnostic = "ESR=0x\(String(esr, radix: 16)) ELR=0x\(String(elr, radix: 16)) FAR=0x\(String(far, radix: 16))"
                     throw VPhoneT8110Error("Guest assertion at 0x\(String(pc, radix: 16)), \(diagnostic), \(result)")
+                }
+                if let staging {
+                    let checked = try storage == nil ? get(HV_REG_X13) : system(HV_SYS_REG_TPIDR_EL1)
+                    guard checked == staging.ram.size - VPhoneDeviceRAM.pageSize else {
+                        throw VPhoneT8110Error("Incomplete guest memory check")
+                    }
+                    if let storage {
+                        let compared = try system(HV_SYS_REG_TPIDR_EL0)
+                        guard compared == storage.image.count else { throw VPhoneT8110Error("Incomplete ANS comparison") }
+                        result.comparedTreeBytes = compared
+                    } else if try get(HV_REG_X11) != 0 {
+                        throw VPhoneT8110Error("Unchecked staging descriptors")
+                    }
+                    result.checkedRegions = staging.regions
+                    result.checkedBytes = checked
                 }
                 return result
             default:

@@ -25,7 +25,7 @@ struct VPhoneANSGuest {
     var commandCount: Int { queueRequest == nil ? 6 : 8 }
 
     init(directory: URL, board: VPhoneD16Board, negotiateQueues: Bool = false,
-         after frame: VPhoneDeviceRAM? = nil) throws {
+         after frame: VPhoneDeviceRAM? = nil, differingPadding: Bool = false) throws {
         let firmware = try VPhoneD16Firmware(manifest: Data(contentsOf: directory.appendingPathComponent("BuildManifest.plist")))
         let container = try Data(contentsOf: directory.appendingPathComponent(firmware.treePath))
         try firmware.verifyTree(container)
@@ -38,6 +38,12 @@ struct VPhoneANSGuest {
             throw VPhoneT8110Error("Unsupported ANS diagnostic tree size or topology")
         }
         media.append(Data(count: blocks * 4096 - size))
+        if differingPadding {
+            // Negative control. The same media still supplies the expected
+            // ANS CRC. Only the independent staged comparison should fail.
+            guard size < media.count else { throw VPhoneT8110Error("No namespace padding to compare") }
+            media[media.count - 1] = 0xA5
+        }
         let checksum = media.withUnsafeBytes { raw in
             UInt32(zlib.crc32(0, raw.bindMemory(to: UInt8.self).baseAddress, UInt32(raw.count)))
         }
@@ -58,19 +64,31 @@ struct VPhoneANSGuest {
                              at: memory.dma.base + UInt64(VPhoneANSMemory.queueBytes))
     }
 
-    func withMapping<T>(_ body: () throws -> T) throws -> T {
+    func withMapping<T>(staging: VPhoneD16BootStaging?, _ body: () throws -> T) throws -> T {
         func map(_ ram: VPhoneDeviceRAM, _ use: () throws -> T) throws -> T {
             try ram.withReadOnlyMapping { bytes in
                 try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,
-                                        UInt64(HV_MEMORY_READ)), "map ANS RAM")
+                                        UInt64(HV_MEMORY_READ)), "map diagnostic memory")
                 defer { hv_vm_unmap(ram.base, ram.size) }
                 return try use()
             }
+        }
+        if let staging {
+            guard queueRequest != nil, memory.dma.base + UInt64(memory.dma.size) <= staging.ram.base,
+                  let tree = staging.regions.first(where: { $0.component == "DeviceTree" }),
+                  tree.payloadBytes == report.payloadBytes, tree.length >= image.count else {
+                throw VPhoneT8110Error("Incompatible ANS and DeviceTree staging regions")
+            }
+            let parameters = memory.parameters
+            try parameters.storeWord(staging.ram.base, at: parameters.base + 96)
+            try parameters.storeWord(UInt64(staging.regions.count), at: parameters.base + 104)
+            try parameters.storeWord(tree.address, at: parameters.base + 112)
         }
         return try map(memory.parameters) {
             try map(memory.dma) {
                 try requireHV(hv_vm_protect(memory.dma.base, VPhoneANSMemory.queueBytes,
                                             UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "ANS queue pages")
+                if let staging { return try map(staging.ram, body) }
                 return try body()
             }
         }

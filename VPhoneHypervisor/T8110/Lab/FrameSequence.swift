@@ -37,7 +37,8 @@ extension T8110Lab {
 
     /// Include DMA and display verification in the interval between swaps.
     /// Exclude the first draw and frames with extra scalar comparisons.
-    static func runLoop(_ loop: VPhoneG14Loop, metal: Bool, boot: URL?, storage: VPhoneANSGuest?, displayIRQ: Bool,
+    static func runLoop(_ loop: VPhoneG14Loop, metal: Bool, boot: URL?, storage: VPhoneANSGuest?,
+                        staging: VPhoneD16BootStaging?, displayIRQ: Bool,
                         displayCycle: Bool, liveSeries: VPhoneDCPAFK.Series?, queryModes: Bool) throws -> SequenceReport {
         guard (boot == nil) == (loop.timing == nil) else { throw VPhoneT8110Error("Missing boot timing or firmware") }
         guard !queryModes || liveSeries?.rawValue == loop.count else { throw VPhoneT8110Error("Missing DCP mode stream") }
@@ -163,7 +164,8 @@ extension T8110Lab {
             }
             return (try VPhoneAGXComputeProgram(code: code).evaluate(input, threads: threads), false)
         }
-        let result = try VPhoneD16Diagnostic.run(memory.bus.board, frame: memory, storage: storage, display: dcp, compute: compute)
+        let result = try VPhoneD16Diagnostic.run(memory.bus.board, frame: memory, staging: staging, storage: storage,
+                                                display: dcp, compute: compute)
         guard presented == loop.count, pending == nil else { throw VPhoneT8110Error("Missing frame") }
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
         // Only the last image from each buffer can still be resident.

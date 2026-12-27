@@ -3,6 +3,9 @@
 // RAM at +0x4000 ..< +0x10000. Data at +0x10000 is read-only to the AP.
 Lans:
     mov x12, x30
+    ldp x30, x11, [x12, #96]
+    cbnz x30, Lstage
+LansStart:
     mov x15, x12
     mov w11, #4
 LansPower:
@@ -156,6 +159,9 @@ LansPage:
     cmp x16, #2
     b.lo LansRead
 
+    // Compare the staged DeviceTree and its zero padding in logical
+    // block order, independently of the per-image CRC checks.
+    ldr x27, [x12, #112]
     mov x16, #0
     mov w13, #-1
 LansBlock:
@@ -164,6 +170,12 @@ LansBlock:
     mov x18, #512
 LansCRC:
     ldr x9, [x8], #8
+    cbz x27, LansUpdate
+    ldr x19, [x27], #8
+    cmp x9, x19
+    b.eq LansUpdate
+    hvc #2                       // Terminal mismatch with x27 past the word
+LansUpdate:
     crc32x w13, w13, x9
     subs x18, x18, #1
     b.ne LansCRC
@@ -171,6 +183,11 @@ LansCRC:
     ldr x8, [x12, #72]
     cmp x16, x8
     b.lo LansBlock
+    cbz x27, LansChecksum
+    ldr x8, [x12, #112]
+    sub x27, x27, x8
+    msr tpidr_el0, x27           // Bytes actually compared
+LansChecksum:
     mvn w13, w13
     ldr x8, [x12, #80]
     cmp x8, x13
