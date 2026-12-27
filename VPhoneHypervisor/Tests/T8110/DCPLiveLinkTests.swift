@@ -28,6 +28,44 @@ func testDCPLiveLink() throws {
         let sequence = 5 + id * 3
         let result = reply(sequence, tx, rx, txWraps, rxWraps)
         try check(result.follows(previous))
+        if id >= 2 {
+            // Three optional list queries follow the last SWAP_END.
+            var x = tx, y = rx, sent = txWraps, received = rxWraps
+            advance([128, 128, 128], &x, &sent)
+            advance([128, 128, 128], &y, &received)
+            let timing = VPhoneDCPAFK.Timing(valid: 1, width: 1080, height: 2340, fpsRaw: 60 << 16, word4: 0, word5: 0)
+            let final = VPhoneDCPLiveLink.Modes(sequence: sequence + 3, txCursor: x, rxCursor: y,
+                                                txWraps: sent, rxWraps: received,
+                                                hpd: .init(result: 0, connected: true, timingCount: 1, colorCount: 1),
+                                                timing: timing,
+                                                color: .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 32, word5: .max))
+            try check(final.follows(result, timing: timing))
+            if [2, 59, 60, 83, 168, 254, 1024].contains(id) {
+                let (ap, dcp) = try pair(VPhoneDCPAFK.Series(rawValue: id)!)
+                try dcp.sendModes(final)
+                try check(try ap.receiveModes(after: result, timing: timing) == final)
+                for index in 0 ... 9 {
+                    var bad = final
+                    switch index {
+                    case 0: bad.sequence -= 1
+                    case 1: bad.txCursor = tx
+                    case 2: bad.rxCursor = rx
+                    case 3: bad.txWraps ^= 1
+                    case 4: bad.rxWraps ^= 1
+                    case 5: bad.hpd = .init(result: 1, connected: true, timingCount: 1, colorCount: 1)
+                    case 6: bad.hpd = .init(result: 0, connected: false, timingCount: 1, colorCount: 1)
+                    case 7: bad.hpd = .init(result: 0, connected: true, timingCount: 2, colorCount: 1)
+                    case 8: bad.timing = .init(valid: 1, width: 1080, height: 2340, fpsRaw: 60 << 16, word4: 1, word5: 0)
+                    default: bad.color = .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 24, word5: .max)
+                    }
+                    try dcp.sendModes(bad)
+                    try rejects { _ = try ap.receiveModes(after: result, timing: timing) }
+                }
+                let (other, peer) = try pair(id == 2 ? .cycle : VPhoneDCPAFK.Series(rawValue: 2)!)
+                try peer.sendModes(final)
+                try rejects { _ = try other.receiveModes(after: result, timing: timing) }
+            }
+        }
         // An aligned cursor may still point into an earlier or later record.
         for displacement in [-64, 64] {
             try check(!reply(sequence, tx + displacement, rx, txWraps, rxWraps).follows(previous))

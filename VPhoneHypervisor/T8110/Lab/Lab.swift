@@ -5,9 +5,11 @@ struct T8110Lab {
     static func main() {
         do {
             var arguments = CommandLine.arguments
-            if arguments.count == 5, arguments[1] == "dcp-live-worker", let first = Int(arguments[3]),
+            if arguments.count == 5 || (arguments.count == 6 && arguments.last == "--display-modes"),
+               arguments[1] == "dcp-live-worker", let first = Int(arguments[3]),
                let count = Int(arguments[4]), let series = VPhoneDCPAFK.Series(rawValue: count) {
-                try VPhoneDCPLiveDisplay.serve(URL(fileURLWithPath: arguments[2], isDirectory: true), first: first, series: series)
+                try VPhoneDCPLiveDisplay.serve(URL(fileURLWithPath: arguments[2], isDirectory: true),
+                                               first: first, series: series, queryModes: arguments.count == 6)
                 return
             }
             let sequences = ["frames", "frames-metal", "dcp-frames", "dcp-frames-metal"]
@@ -16,6 +18,7 @@ struct T8110Lab {
             var insetViewport = false
             var indirectCDM = false, chainedCDM = false
             var displayCycle = false, displayLive = false, displayStream = false, frameCompute = false
+            var queryModes = false
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 let supportsCDM = sequence || ["cdm-sample", "submission-sample", "dcp-frame-sample"].contains(arguments[1])
@@ -31,8 +34,10 @@ struct T8110Lab {
                     displayCycle = true
                 } else if option == "--display-live", !displayLive, sequence, arguments[1].hasPrefix("dcp-") {
                     displayLive = true
-                } else if option == "--display-stream", !displayStream, sequence, arguments[1].hasPrefix("dcp-") {
+                } else if option == "--display-stream" || option == "--display-modes",
+                          !displayStream, sequence, arguments[1].hasPrefix("dcp-") {
                     displayStream = true
+                    queryModes = option == "--display-modes"
                 } else if option == "--linked-vdm" || option == "--called-vdm", vdmPlacement == .contiguous,
                           sequence || arguments[1] == "geometry-sample" || arguments[1] == "dcp-frame-sample" {
                     vdmPlacement = option == "--called-vdm" ? .called : .linked
@@ -108,7 +113,7 @@ struct T8110Lab {
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--inset-viewport] [--computed-vertices] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | --display-stream] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | --display-stream | --display-modes] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -157,7 +162,7 @@ struct T8110Lab {
                                              computedVertices: computedVertices, vdmPlacement: vdmPlacement,
                                              indirectCDM: indirectCDM, chainedCDM: chainedCDM, frameCompute: frameCompute)
                 try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot,
-                                   displayIRQ: displayIRQ, displayCycle: displayCycle, liveSeries: liveSeries))
+                                   displayIRQ: displayIRQ, displayCycle: displayCycle, liveSeries: liveSeries, queryModes: queryModes))
             case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4]), present: arguments[1] == "present",

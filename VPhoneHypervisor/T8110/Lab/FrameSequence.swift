@@ -38,8 +38,9 @@ extension T8110Lab {
     /// Include DMA and display verification in the interval between swaps.
     /// Exclude the first draw and frames with extra scalar comparisons.
     static func runLoop(_ loop: VPhoneG14Loop, metal: Bool, boot: URL?, displayIRQ: Bool,
-                        displayCycle: Bool, liveSeries: VPhoneDCPAFK.Series? = nil) throws -> SequenceReport {
+                        displayCycle: Bool, liveSeries: VPhoneDCPAFK.Series?, queryModes: Bool) throws -> SequenceReport {
         guard (boot == nil) == (loop.timing == nil) else { throw VPhoneT8110Error("Missing boot timing or firmware") }
+        guard !queryModes || liveSeries?.rawValue == loop.count else { throw VPhoneT8110Error("Missing DCP mode stream") }
         if let liveSeries {
             guard boot != nil, displayIRQ, !displayCycle, loop.count >= liveSeries.rawValue,
                   loop.memory.buffers.count == 2 else { throw VPhoneT8110Error("Invalid live DCP sequence") }
@@ -132,7 +133,10 @@ extension T8110Lab {
                     throw VPhoneT8110Error("Stale or unexpected pixels at frame \(presented + 1)")
                 }
                 if let liveSeries, let boot, loop.count - presented <= liveSeries.rawValue {
-                    if live == nil { live = try VPhoneDCPLiveDisplay(boot, firstFrame: presented + 1, series: liveSeries) }
+                    if live == nil {
+                        live = try VPhoneDCPLiveDisplay(boot, firstFrame: presented + 1, series: liveSeries,
+                                                        verifyTiming: queryModes ? loop.timing : nil)
+                    }
                     try live?.present(frame: presented + 1, surface: shape, pixels: bytes)
                 }
                 if presented < 64 { rows.append(row) }
@@ -173,7 +177,7 @@ extension T8110Lab {
             }
         }
         if let liveSeries {
-            guard live?.report.replies.count == liveSeries.rawValue else {
+            guard live?.report.replies.count == liveSeries.rawValue, (live?.report.finalModes != nil) == queryModes else {
                 throw VPhoneT8110Error("Missing live DCP replies")
             }
         } else if let boot {

@@ -215,17 +215,17 @@ struct VPhoneDCPAFK: Encodable {
         return true
     }
 
-    struct HPD: Encodable, Equatable {
+    struct HPD: Codable, Equatable {
         let result: UInt32
         let connected: Bool
         let timingCount, colorCount: UInt32
     }
 
-    struct Timing: Encodable, Equatable {
+    struct Timing: Codable, Equatable {
         let valid, width, height, fpsRaw, word4, word5: UInt32
     }
 
-    struct Color: Encodable, Equatable {
+    struct Color: Codable, Equatable {
         let valid, colorimetry, eotf, encoding, bpp, word5: UInt32
     }
 

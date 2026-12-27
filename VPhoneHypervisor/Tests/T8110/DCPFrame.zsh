@@ -248,6 +248,9 @@ for mode frames cycle_options in frames 8 --display-cycle dcp-frames 7 --display
         frames 8 --display-live dcp-frames 7 --display-live dcp-frames 8 "--display-live --display-live" \
         dcp-frames 8 "--display-cycle --display-live" frames 8 --display-stream \
         dcp-frames 1 --display-stream dcp-frames 1025 --display-stream \
+        frames 8 --display-modes dcp-frames 1 --display-modes dcp-frames 1025 --display-modes \
+        dcp-frames 8 "--display-modes --display-stream" dcp-frames 8 "--display-cycle --display-modes" \
+        dcp-frames 8 "--display-modes --display-modes" dcp-frames 8 "--display-modes --display-live" \
         dcp-frames 8 "--display-stream --display-stream" dcp-frames 8 "--display-stream --display-live" \
         dcp-frames 8 "--display-cycle --display-stream"; do
     if "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
@@ -368,8 +371,38 @@ for mode frames tx rx tx_cursor rx_cursor placement in \
     done
     (( $(boot_sequence_field $reply.txWraps) == tx && $(boot_sequence_field $reply.rxWraps) == rx ))
     (( $(boot_sequence_field $reply.txCursor) == tx_cursor && $(boot_sequence_field $reply.rxCursor) == rx_cursor ))
+    if plutil -extract liveDisplay.finalModes json -o - "$report" >/dev/null 2>&1; then
+        print -u2 "Unexpected list query after the ordinary display stream"
+        exit 1
+    fi
     if [[ $mode == dcp-frames-metal ]]; then
         (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
     print "$mode verified all $frames synchronous swaps with $placement VDM, including $tx TX and $rx RX ring wraps"
+done
+
+# Query the powered mode lists again on the same worker. At 59 swaps
+# RX ends at zero. At 83 and 168 the wire sequence wraps during a list.
+for mode frames tx rx tx_cursor rx_cursor in \
+        dcp-frames 2 0 0 2176 1600 dcp-frames 8 0 0 5632 3136 \
+        dcp-frames-metal 59 2 1 2688 0 dcp-frames-metal 83 3 1 384 6144 dcp-frames-metal 168 6 2 960 11712; do
+    report="$out/$mode.json"
+    "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
+        "$shaders/draw_fill.gpulib" --display-modes --frame-compute --called-vdm --indirect-cdm --chained-cdm > "$report"
+    final=liveDisplay.finalModes
+    (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
+    (( $(boot_sequence_field guest.irqCount) == 1 + 3 * frames && $(boot_sequence_field guest.displaySwap.id) == frames ))
+    (( $(boot_sequence_field liveDisplay.checkedBytes) == frames * 10183680 && $(boot_sequence_field liveDisplay.replies) == frames ))
+    (( $(boot_sequence_field liveDisplay.replies.$((frames - 1)).sequence) == 5 + 3 * frames ))
+    (( $(boot_sequence_field $final.sequence) == 8 + 3 * frames ))
+    (( $(boot_sequence_field $final.txWraps) == tx && $(boot_sequence_field $final.rxWraps) == rx ))
+    (( $(boot_sequence_field $final.txCursor) == tx_cursor && $(boot_sequence_field $final.rxCursor) == rx_cursor ))
+    [[ $(boot_sequence_field $final.hpd.connected) == true ]]
+    (( $(boot_sequence_field $final.hpd.timingCount) == 1 && $(boot_sequence_field $final.hpd.colorCount) == 1 ))
+    (( $(boot_sequence_field $final.timing.width) == 1080 && $(boot_sequence_field $final.timing.height) == 2340 ))
+    (( $(boot_sequence_field $final.timing.fpsRaw) == 3932160 && $(boot_sequence_field $final.color.bpp) == 32 ))
+    if [[ $mode == dcp-frames-metal ]]; then
+        (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field maxReferenceError) <= 1 ))
+    fi
+    print "$mode verified HPD, timing and color after all $frames synchronous swaps"
 done

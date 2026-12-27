@@ -34,6 +34,22 @@ struct VPhoneDCPLiveLink {
         }
     }
 
+    struct Modes: Codable, Equatable {
+        var sequence, txCursor, rxCursor, txWraps, rxWraps: Int
+        var hpd: VPhoneDCPAFK.HPD
+        var timing: VPhoneDCPAFK.Timing
+        var color: VPhoneDCPAFK.Color
+
+        func follows(_ reply: Reply, timing expected: VPhoneDCPAFK.Timing) -> Bool {
+            // GET_HPD, timing and color each occupy two blocks in both rings.
+            sequence > 3 && sequence - 3 == reply.sequence &&
+                hpd == .init(result: 0, connected: true, timingCount: 1, colorCount: 1) &&
+                timing.valid == 1 && timing == expected && color.valid == 1 && color.bpp == 32 &&
+                advances(txCursor, txWraps, from: reply.txCursor, wraps: reply.txWraps, blocks: [2, 2, 2]) &&
+                advances(rxCursor, rxWraps, from: reply.rxCursor, wraps: reply.rxWraps, blocks: [2, 2, 2])
+        }
+    }
+
     // Only the D16AP iBoot diagnostic uses this socket. Each ring has
     // half of the AFK allocation, including three header blocks.
     static let ringCapacity = VPhoneDCPAFK.bufferSize / 2 - 3 * VPhoneDCPAFK.blockSize
@@ -110,16 +126,31 @@ struct VPhoneDCPLiveLink {
         return reply
     }
 
+    func sendModes(_ modes: Modes) throws { try sendRecord(modes) }
+
+    func receiveModes(after reply: Reply, timing: VPhoneDCPAFK.Timing) throws -> Modes {
+        let modes = try record(Modes.self)
+        guard reply.id == series.rawValue, modes.follows(reply, timing: timing) else {
+            throw VPhoneT8110Error("Inconsistent DCP modes after final swap")
+        }
+        return modes
+    }
+
     private func send(_ record: some Encodable, _ pixels: Data) throws {
-        let data = try JSONEncoder().encode(record)
-        guard data.count <= 2048, (1 ... VPhoneDeviceRAM.transferLimit).contains(pixels.count) else {
+        guard (1 ... VPhoneDeviceRAM.transferLimit).contains(pixels.count) else {
             throw VPhoneT8110Error("Invalid DCP record extent")
         }
+        try sendRecord(record)
+        try write(pixels)
+    }
+
+    private func sendRecord(_ record: some Encodable) throws {
+        let data = try JSONEncoder().encode(record)
+        guard data.count <= 2048 else { throw VPhoneT8110Error("Invalid DCP record length") }
         var header = Data(count: 4)
         header.putLE(UInt32(data.count), at: 0)
         header.append(data)
         try write(header)
-        try write(pixels)
     }
 
     private func record<T: Decodable>(_ type: T.Type) throws -> T {
