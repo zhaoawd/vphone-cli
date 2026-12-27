@@ -126,6 +126,8 @@ enum VPhoneASCEntry {
         case displayOffOnGP13Zero = "display-off-on-gp13-zero"
         case displayOffOnGP13One = "display-off-on-gp13-one"
         case displayOffOnReply = "display-off-on-reply"
+        case displayOffOnHPDPending = "display-off-on-hpd-pending"
+        case displayOffOnHPD = "display-off-on-hpd"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -148,7 +150,7 @@ enum VPhoneASCEntry {
                                               .displayOffOnPower, .displayOffOnHeld, .displayOffOnClear,
                                               .displayOffOnZero, .displayOffOnEight, .displayOffOnTiming,
                                               .displayOffOnGP13, .displayOffOnGP13Zero, .displayOffOnGP13One,
-                                              .displayOffOnReply]
+                                              .displayOffOnReply, .displayOffOnHPDPending, .displayOffOnHPD]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -366,11 +368,13 @@ enum VPhoneASCEntry {
         var wakeGP13: VPhoneDCPSMC.Response? {
             switch self {
             case .displayOffOnGP13: .observe
-            case .displayOffOnGP13Zero, .displayOffOnReply: .zero
+            case .displayOffOnGP13Zero: .zero
             case .displayOffOnGP13One: .one
-            default: nil
+            default: receivesWake ? .zero : nil
             }
         }
+        var receivesWake: Bool { self == .displayOffOnReply || queriesWakeHPD }
+        var queriesWakeHPD: Bool { self == .displayOffOnHPDPending || self == .displayOffOnHPD }
         var offPMGR: VPhoneDCPPMGR.Off? {
             switch self {
             case .displayOffAV: .disable
@@ -601,6 +605,7 @@ enum VPhoneASCEntry {
                     case (.displayOffHPD, 1), (.displayOffHPDPending, 1): return .hpd
                     case (_, 1) where requestsWake: return .hpd
                     case (_, 2) where requestsWake: return .panelOn
+                    case (_, 3) where queriesWakeHPD: return .hpd
                     case (.displayModes, 1): return .timing
                     case (.displayModes, 2): return .color
                     default: return nil

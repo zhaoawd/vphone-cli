@@ -447,7 +447,7 @@ struct VPhoneASCFIFOTrace {
     mutating func receiveAFK(_ rings: UnsafeMutableRawBufferPointer, mode: VPhoneDCPAFK.ReplyMode = .normal) throws {
         let start = VPhoneASCMailbox.Message(endpoint: VPhoneDCPAFK.endpoint, data: 0xA3 << 48)
         guard box.irqLevels[2], messagesForIOP == 0, receivedByIOP.contains(start) else { return }
-        if mode == .notifiedWake, box.pendingForAP != 1 { return }
+        if mode == .notifiedWake || afk?.wakeResult != nil, box.pendingForAP != 1 { return }
         try receive { peer, message in
             // No fallible operation after the RX cursor is committed.
             peer.afk?.receive(message, rings, mode: mode) == true

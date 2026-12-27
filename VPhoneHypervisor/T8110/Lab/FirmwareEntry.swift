@@ -335,11 +335,13 @@ enum VPhoneFirmwareEntry {
                                 try fifo?.receiveAFK(rings, mode: .notifiedOff)
                             }
                         } else if fifo?.afk?.phase == .requestingWake {
-                            if peerMode == .displayOffOnReply, display?.performance?.wakeNotification == 1 << 61,
+                            if peerMode?.receivesWake == true, display?.performance?.wakeNotification == 1 << 61,
                                display?.pipe?.wake?.afterTiming != nil, let key = smc?.wakeGP13,
                                key.status == 0, key.consumed, key.notification == 0x80 {
                                 try fifo?.receiveAFK(rings, mode: .notifiedWake)
                             }
+                        } else if fifo?.afk?.wakeResult != nil {
+                            if peerMode == .displayOffOnHPD { try fifo?.receiveAFK(rings) }
                         } else if peerMode != .displayOffHPDPending || fifo?.afk?.offResult == nil {
                             try fifo?.receiveAFK(rings, mode: match ? .matchLayer : .normal)
                         }
