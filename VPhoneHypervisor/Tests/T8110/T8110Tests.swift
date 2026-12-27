@@ -73,6 +73,12 @@ struct T8110Tests {
 
     static func main() {
         do {
+            if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--gfx-observation" {
+                let mode = CommandLine.arguments[2]
+                try testGFXObservation(mode, data: FileHandle.standardInput.readDataToEndOfFile())
+                print("\(mode) checked both GFX reports")
+                return
+            }
             if CommandLine.arguments.dropFirst().first == "--graphics" {
                 try graphics(CommandLine.arguments.dropFirst(2))
                 print("T8110 graphics tests passed")

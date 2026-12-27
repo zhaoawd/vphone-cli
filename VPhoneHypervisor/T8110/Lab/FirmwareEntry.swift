@@ -235,8 +235,11 @@ enum VPhoneFirmwareEntry {
         // Only the synchronous display experiment waits for another
         // process to run the AP and render between firmware invocations.
         let swaps = peerMode?.swapCount(in: series) ?? 1
+        let mapsGFXDevices: Bool
+        if case let .asc(mode, _, _) = target { mapsGFXDevices = mode.gfxInputs == .both }
+        else { mapsGFXDevices = false }
         let isolatedBudget = peerMode?.isStream == true ? 5000 + 50 * series.additionalSwaps :
-            (peerMode?.collectsLogs == true ? 1000 : 200)
+            (peerMode?.collectsLogs == true || mapsGFXDevices ? 1000 : 200)
         let milliseconds = didSwap == nil ? isolatedBudget :
             15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
         // Include the DSI setup controls in deadline reports. Raw probes
@@ -373,6 +376,11 @@ enum VPhoneFirmwareEntry {
                 break
             }
             if translated, case let .asc(mode, _, _) = target, mode.gfxShadowTables, fault.syndrome >> 26 == 0x24 {
+                if mode == .gfxMMIOMap, let guarded, !guarded.active {
+                    try guarded.observeWrapper(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
+                                               ipa: fault.physical_address, system: system)
+                    break
+                }
                 guard let guarded, try guarded.tableStore(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
                                                           ipa: fault.physical_address, system: system) else { break }
                 continue

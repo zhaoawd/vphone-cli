@@ -12,6 +12,7 @@ enum VPhoneASCEntry {
         case gfxDispatch = "dispatch", gfxRestrict = "restrict", gfxStackPage = "stack-page", gfxShadow = "shadow"
         case gfxShadowFault = "shadow-fault"
         case gfxWrapperInput = "wrapper-input", gfxCPUInput = "cpu-input"
+        case gfxMMIOMap = "mmio-map"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -129,7 +130,7 @@ enum VPhoneASCEntry {
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
-                                  .gfxWrapperInput, .gfxCPUInput]
+                                  .gfxWrapperInput, .gfxCPUInput, .gfxMMIOMap]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -165,6 +166,7 @@ enum VPhoneASCEntry {
             switch self {
             case .gfxWrapperInput: .wrapper
             case .gfxCPUInput: .cpu
+            case .gfxMMIOMap: .both
             default: nil
             }
         }

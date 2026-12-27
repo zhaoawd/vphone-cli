@@ -127,8 +127,20 @@ func testGFXDeviceMap(_ restricted: VPhoneGFXShadowTables, text: Int) throws {
         try unchanged { try store(leaf, at + count * 8, first + UInt64(count * page)) }
         try unchanged { try map.begin(.cpu) }
         try unchanged { try map.finish(result: 1) }
+        try rejects { _ = try map.translate(region: region, far: region.virtualBase, ipa: address) }
         try map.finish(result: 0)
         try check(map.active == nil && map.leaves.count == start + count)
+        let limit = UInt64(count * page)
+        let last = try map.translate(region: region, far: region.virtualBase + limit - 1, ipa: address + limit - 1)
+        try check(last.walk.physical == address + limit - 1 && last.el1 == .rw && last.gl1 == .rw)
+        try rejects { _ = try map.translate(region: region, far: region.virtualBase + limit, ipa: address + limit) }
+        try rejects { _ = try map.translate(region: region, far: region.virtualBase, ipa: address + 1) }
+        try rejects { _ = try map.translate(region: region, far: 0, ipa: address) }
+        let report = try map.report(dispatcherReturnedTo: 2712)
+        try check(report.updates.count == 11 + start + count && report.mappedDevicePages == start + count)
+        try check(report.initializedTableEntries == 4096 && report.tableLinks == map.links)
+        try check(report.el1RestrictedPages == 11 && report.gl1WritableProtectedPages == 10)
+        if region == .wrapper { try testGFXWrapperRead(map) }
         try unchanged { try map.finish(result: 0) }
         try unchanged { try store(link, 3 * page + 0x400, emptyTable) }
         try check(map.links.count == 2 && map.initialized == 4096)
@@ -140,5 +152,29 @@ func testGFXDeviceMap(_ restricted: VPhoneGFXShadowTables, text: Int) throws {
         try check(initial.prefix(8) == final.prefix(8))
         try check(initial[16 ..< 3 * page] == final[16 ..< 3 * page])
         try check(initial.suffix(3 * page) == final.suffix(3 * page))
+    }
+}
+
+private func testGFXWrapperRead(_ map: VPhoneGFXDeviceMap) throws {
+    let high = UInt64.max << 39, wrapper = VPhoneGFXPlatform.Region.wrapper.virtualBase
+    let address = map.platform.wrapperBase + 64
+    func inspect(pc: UInt64? = nil, word: UInt32 = 0xB940_410A, syndrome: UInt64 = 0x938A_0006,
+                 base: UInt64? = nil, far: UInt64? = nil, ipa: UInt64? = nil) throws -> VPhoneGFXMMIOAccess {
+        try VPhoneGFXMMIOAccess(map: map, pc: pc ?? high + 4, instruction: word, base: base ?? wrapper,
+                                 syndrome: syndrome, far: far ?? wrapper + 64, ipa: ipa ?? address)
+    }
+    let valid = try inspect()
+    try check(!valid.write && valid.width == 4 && valid.register == 10 && valid.attrIndex == 1)
+    try check(valid.el1Permission == .rw && valid.gl1Permission == .rw)
+    try check(valid.walk.physical == address && valid.walk.path.count == 3)
+    for i in 0 ..< 32 {
+        try rejects { _ = try inspect(word: 0xB940_410A ^ (UInt32(1) << i)) }
+        try rejects { _ = try inspect(syndrome: 0x938A_0006 ^ (UInt64(1) << i)) }
+    }
+    try rejects { _ = try inspect(base: 0, far: 0x40) }
+    try rejects { _ = try inspect(far: wrapper + 68, ipa: address + 4) }
+    try rejects { _ = try inspect(ipa: address + 8) }
+    for bad in [0, high - 4, high + 1, high + UInt64(map.textBytes), UInt64.max] {
+        try rejects { _ = try inspect(pc: bad) }
     }
 }

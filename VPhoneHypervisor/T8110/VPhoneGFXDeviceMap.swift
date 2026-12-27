@@ -138,6 +138,39 @@ struct VPhoneGFXDeviceMap: Equatable {
         return Store(offset: offset, value: value, changesProjection: true)
     }
 
+    var textBytes: Int { baseline.textBytes }
+
+    /// Accept an MMIO exit only after the corresponding request has
+    /// returned and the authoritative and both projected paths agree.
+    func translate(region: Region, far: UInt64, ipa: UInt64) throws
+        -> (walk: VPhoneGFXWalk, projected: UInt64, el1: Shadow.Permission, gl1: Shadow.Permission) {
+        let failure = VPhoneT8110Error("Invalid GFX device translation")
+        guard active == nil, leaves.count >= region.firstPage + region.pageCount, far >= region.virtualBase,
+              far - region.virtualBase < region.pageCount * Self.page,
+              ipa == platform.base(region) + (far - region.virtualBase) else { throw failure }
+        let root = baseline.guestRoot, el = baseline.el1ShadowBase, gl = baseline.gl1ShadowBase
+        let walk = try VPhoneGFXWalk(address: far, control: baseline.control, root: root, base: root, tables: guestTables)
+        let a = try VPhoneGFXWalk.resolve(address: far, control: baseline.control, root: el, base: el, tables: el1Shadow)
+        let b = try VPhoneGFXWalk.resolve(address: far, control: baseline.control, root: gl, base: gl, tables: gl1Shadow)
+        let pa = ipa & ~UInt64(Self.page - 1)
+        let el1 = try Shadow.permission(forLeaf: walk.leaf, sprrEL1: baseline.sprrEL1, guarded: false)
+        let gl1 = try Shadow.permission(forLeaf: walk.leaf, sprrEL1: baseline.sprrEL1, guarded: true)
+        guard walk.plainTables, a.plainTables, b.plainTables, walk.physical == ipa, a.physical == ipa,
+              b.physical == ipa, walk.leaf == pa | Self.deviceFlags, el1 == .rw, gl1 == .rw,
+              a.leaf == pa | 0x0060_0000_0000_0C07, b.leaf == a.leaf else { throw failure }
+        return (walk, a.leaf, el1, gl1)
+    }
+
+    func report(dispatcherReturnedTo: Int?) throws -> Shadow.Report {
+        try verify()
+        var result = try baseline.report(dispatcherReturnedTo: dispatcherReturnedTo)
+        result.updates.append(contentsOf: leaves)
+        result.initializedTableEntries = initialized
+        result.tableLinks = links
+        result.mappedDevicePages = leaves.count
+        return result
+    }
+
     /// Rebuild the entire reservation independently from the frozen
     /// command 1 state. This also verifies partial progress at a stop.
     func verify() throws {

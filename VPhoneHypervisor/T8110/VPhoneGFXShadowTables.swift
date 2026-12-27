@@ -35,10 +35,13 @@ struct VPhoneGFXShadowTables: Equatable {
     struct Report: Encodable, Equatable {
         let el1Root, gl1Root: String
         let el1ASID, gl1ASID: UInt64
-        let updates: [Update]
+        var updates: [Update]
         let dispatcherReturnedTo: Int?
         let el1RestrictedPages: Int
         let gl1WritableProtectedPages: Int
+        var initializedTableEntries: Int?
+        var tableLinks: [VPhoneGFXDeviceMap.Link]?
+        var mappedDevicePages: Int?
     }
 
     let guestRoot: UInt64

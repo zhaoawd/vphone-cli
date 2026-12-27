@@ -39,11 +39,39 @@ struct VPhoneGFXShadowMemory {
     }
 
     func validate(_ model: VPhoneGFXShadowTables) throws {
+        try validate(el1: model.el1Shadow, gl1: model.gl1Shadow)
+    }
+
+    func validate(el1: Data, gl1: Data) throws {
+        guard el1.count == Self.extent, gl1.count == Self.extent else {
+            throw VPhoneT8110Error("Invalid GFX shadow extent")
+        }
         let matches = pages.withReadOnlyMapping { pointer in
-            model.el1Shadow.withUnsafeBytes { memcmp(pointer, $0.baseAddress!, Self.extent) == 0 } &&
-                model.gl1Shadow.withUnsafeBytes { memcmp(pointer + Self.extent, $0.baseAddress!, Self.extent) == 0 }
+            el1.withUnsafeBytes { memcmp(pointer, $0.baseAddress!, Self.extent) == 0 } &&
+                gl1.withUnsafeBytes { memcmp(pointer + Self.extent, $0.baseAddress!, Self.extent) == 0 }
         }
         guard matches else { throw VPhoneT8110Error("Inconsistent GFX shadow bytes") }
+    }
+
+    func checkSlot(_ map: VPhoneGFXDeviceMap, at offset: Int) throws {
+        guard offset >= 0, offset <= Self.extent - 8, offset.isMultiple(of: 8) else {
+            throw VPhoneT8110Error("Invalid GFX device slot")
+        }
+        let matches = pages.withReadOnlyMapping { pointer in
+            pointer.load(fromByteOffset: offset, as: UInt64.self) == map.el1Shadow.u64(offset) &&
+                pointer.load(fromByteOffset: Self.extent + offset, as: UInt64.self) == map.gl1Shadow.u64(offset)
+        }
+        guard matches else { throw VPhoneT8110Error("Inconsistent GFX device slot") }
+    }
+
+    func update(_ map: VPhoneGFXDeviceMap, at offset: Int) throws {
+        guard offset >= 0, offset <= Self.extent - 8, offset.isMultiple(of: 8) else {
+            throw VPhoneT8110Error("Invalid GFX projection offset")
+        }
+        let el1 = pages.base + UInt64(offset)
+        try pages.storeWord(map.el1Shadow.u64(offset), at: el1)
+        try pages.storeWord(map.gl1Shadow.u64(offset), at: el1 + UInt64(Self.extent))
+        try checkSlot(map, at: offset)
     }
 
     // EPD0=1, A1=0. TTBR0 contributes only the ASID in this TCR profile.
