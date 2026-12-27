@@ -213,3 +213,38 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
 print "gfx-stack-page verified both GL1 page changes and the expected guardedStackWrite fault at SP +0x24"
+
+result=$("$lab" gfx-shadow "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+shadow_fault_pcs=(0xffffff80000402d8 0xffffff8000048a50)
+for index in 0 1; do
+    guard_report=$index.gfxGuard
+    shadow=$guard_report.shadow
+    [[ $(read_gfx_observation "$index.stop") == guestSynchronous && $(read_gfx_observation "$index.pcOffset") == 8192 ]]
+    [[ $(read_gfx_observation "$index.vectorBase") == 0xffffff8000002000 ]]
+    [[ $(read_gfx_observation "$index.guestSyndrome") == 0x96000004 ]]
+    [[ $(read_gfx_observation "$index.guestFaultAddress") == 0x40 ]]
+    [[ $(read_gfx_observation "$index.guestFaultPC") == ${shadow_fault_pcs[$((index + 1))]} ]]
+    [[ $(read_gfx_observation "$shadow.el1Root") == 0x800200000 && $(read_gfx_observation "$shadow.gl1Root") == 0x800220000 ]]
+    [[ $(read_gfx_observation "$shadow.el1ASID") == 1 && $(read_gfx_observation "$shadow.gl1ASID") == 2 ]]
+    [[ $(read_gfx_observation "$shadow.dispatcherReturnedTo") == 2712 ]]
+    [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 11 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 10 ]]
+    [[ $(read_gfx_observation "$shadow.updates") == 11 ]]
+    for i in {0..7}; do
+        [[ $(read_gfx_observation "$shadow.updates.$i.offset") == $((49088 + 8 * i)) ]]
+        [[ $(read_gfx_observation "$shadow.updates.$i.el1Before") == rw- && $(read_gfx_observation "$shadow.updates.$i.el1After") == r-- ]]
+        [[ $(read_gfx_observation "$shadow.updates.$i.gl1Before") == rw- && $(read_gfx_observation "$shadow.updates.$i.gl1After") == rw- ]]
+    done
+    [[ $(read_gfx_observation "$shadow.updates.8.offset") == $((0x8090 + index * 24)) ]]
+    [[ $(read_gfx_observation "$shadow.updates.8.el1Before") == r-x && $(read_gfx_observation "$shadow.updates.8.el1After") == r-- ]]
+    [[ $(read_gfx_observation "$shadow.updates.8.gl1Before") == r-x && $(read_gfx_observation "$shadow.updates.8.gl1After") == r-x ]]
+    [[ $(read_gfx_observation "$shadow.updates.9.offset") == $((0x80a8 + index * 24)) ]]
+    [[ $(read_gfx_observation "$shadow.updates.9.el1Before") == rw- && $(read_gfx_observation "$shadow.updates.9.el1After") == r-- ]]
+    [[ $(read_gfx_observation "$shadow.updates.9.gl1Before") == rw- && $(read_gfx_observation "$shadow.updates.9.gl1After") == rw- ]]
+    [[ $(read_gfx_observation "$shadow.updates.10.offset") == $((0x80b0 + index * 24)) ]]
+    [[ $(read_gfx_observation "$shadow.updates.10.el1Before") == rw- && $(read_gfx_observation "$shadow.updates.10.el1After") == r-- ]]
+    [[ $(read_gfx_observation "$shadow.updates.10.gl1Before") == rw- && $(read_gfx_observation "$shadow.updates.10.gl1After") == rw- ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 12 ]]
+    [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
+done
+print "gfx-shadow completed GL1 command 1 via dual-view shadow tables, returned via GEXIT to EL1, and stopped at unmapped ASC +0x40 read"
