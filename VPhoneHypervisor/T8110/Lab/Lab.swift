@@ -20,7 +20,7 @@ struct T8110Lab {
             var indirectCDM = false, chainedCDM = false
             var displayCycle = false, displayLive = false, displayStream = false, frameCompute = false
             var queries: Queries?
-            var storageQueues = false, storageStage = false
+            var storageMode: VPhoneANSGuest.Mode?
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 let supportsCDM = sequence || ["cdm-sample", "submission-sample", "dcp-frame-sample"].contains(arguments[1])
@@ -36,10 +36,9 @@ struct T8110Lab {
                     displayCycle = true
                 } else if option == "--display-live", !displayLive, sequence, arguments[1].hasPrefix("dcp-") {
                     displayLive = true
-                } else if option == "--storage-queues" || option == "--storage-stage",
-                          !storageQueues, sequence, arguments[1].hasPrefix("dcp-") {
-                    storageQueues = true
-                    storageStage = option == "--storage-stage"
+                } else if let requested = VPhoneANSGuest.Mode(rawValue: String(option.dropFirst(2))),
+                          storageMode == nil, requested.supportsFrames, sequence, arguments[1].hasPrefix("dcp-") {
+                    storageMode = requested
                 } else if option == "--display-stream" || Queries(rawValue: option) != nil,
                           !displayStream, sequence, arguments[1].hasPrefix("dcp-") {
                     displayStream = true
@@ -58,7 +57,7 @@ struct T8110Lab {
             }
             let displayModes = [displayCycle, displayLive, displayStream].filter { $0 }.count
             guard displayModes <= 1 else { throw VPhoneT8110Error("Choose one DCP cycle mode") }
-            guard !storageQueues || displayStream else {
+            guard storageMode == nil || displayStream else {
                 throw VPhoneT8110Error("Storage requires --display-stream, --display-modes or --display-resume")
             }
             if displayModes == 1 { displayIRQ = true; doubleBuffered = true }
@@ -90,7 +89,7 @@ struct T8110Lab {
                           "cdm-sample": 5, "submission-sample": 5, "submission": 4, "cdm": 4, "submit": 4,
                           "geometry-sample": 6, "reference": 5, "replay": 5, "boot-plan": 3, "stage": 3,
                           "graphics-sample": 5, "graphics": 4, "storage": 3, "storage-queues": 3, "smp": 3,
-                          "storage-stage": 3, "storage-stage-padding": 3,
+                          "storage-stage": 3, "storage-stage-padding": 3, "storage-smp": 3,
                           "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6, "dcp-frame": 5, "dcp-frame-reference": 5,
                           "dcp-frames": 6, "dcp-frames-metal": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
@@ -110,7 +109,7 @@ struct T8110Lab {
             let twoPrograms = arguments.count == 7 && (arguments[1] == "dcp-frame-sample" || sequences.contains(arguments[1]))
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || twoPrograms || asc else {
                 throw VPhoneT8110Error("""
-                Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|storage-queues|storage-stage|storage-stage-padding|smoke|rtkit|smp <firmware directory>
+                Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|storage-queues|storage-stage|storage-stage-padding|storage-smp|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab gfx-isolation
                        vphone-t8110-lab dcp-image|dcp-callers|\(dcp.joined(separator: "|")) <firmware directory>
@@ -128,7 +127,7 @@ struct T8110Lab {
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--inset-viewport] [--computed-vertices] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume) [--storage-queues | --storage-stage]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume) [--storage-queues | --storage-stage | --storage-smp]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -176,9 +175,9 @@ struct T8110Lab {
                                              timing: boot.map { try bootTiming($0, board) }, doubleBuffered: doubleBuffered,
                                              computedVertices: computedVertices, vdmPlacement: vdmPlacement,
                                              indirectCDM: indirectCDM, chainedCDM: chainedCDM, frameCompute: frameCompute)
-                let storage = try storageQueues ? VPhoneANSGuest(directory: directory, board: board,
-                                                                negotiateQueues: true, after: loop.memory.ram) : nil
-                let staging = try storageStage ? VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory)) : nil
+                let storage = try storageMode.map { try VPhoneANSGuest(directory: directory, board: board, mode: $0,
+                                                                         after: loop.memory.ram) }
+                let staging = try storageMode?.stages == true ? VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory)) : nil
                 try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot, storage: storage, staging: staging,
                                    displayIRQ: displayIRQ, displayCycle: displayCycle, liveSeries: liveSeries, queries: queries))
             case "replay", "present", "dcp-frame":
@@ -261,11 +260,10 @@ struct T8110Lab {
             case "stage":
                 let staging = try VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory))
                 try report(VPhoneD16Diagnostic.run(board, staging: staging))
-            case "storage", "storage-queues", "storage-stage", "storage-stage-padding":
-                let storage = try VPhoneANSGuest(directory: directory, board: board, negotiateQueues: arguments[1] != "storage",
-                                                 differingPadding: arguments[1] == "storage-stage-padding")
-                let staged = arguments[1].hasPrefix("storage-stage")
-                let staging = try staged ? VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory)) : nil
+            case "storage", "storage-queues", "storage-stage", "storage-stage-padding", "storage-smp":
+                guard let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]) else { throw VPhoneT8110Error("Invalid ANS mode") }
+                let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode)
+                let staging = try mode.stages ? VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory)) : nil
                 try report(VPhoneD16Diagnostic.run(board, staging: staging, storage: storage))
             case "rtkit":
                 let bus = try VPhoneD16Bus(board: board)

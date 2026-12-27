@@ -22,6 +22,7 @@ struct VPhoneD16Diagnostic {
         var checkedBytes: UInt64?
         var comparedTreeBytes: UInt64?
         var storage: VPhoneANSGuest.Report?
+        var cluster: VPhoneClusterGuest.Report?
         var displayProgrammed = false
         var displaySwap: VPhoneDCPGuest.Report?
         var submittedCompute: [VPhoneAGXDispatch.Report]?
@@ -78,22 +79,35 @@ struct VPhoneD16Diagnostic {
         if let storage {
             let parameters = storage.memory.parameters
             if let frame {
-                guard frame.trace.origin == .synthetic, display?.loop != nil, storage.commandCount == 8,
+                guard frame.trace.origin == .synthetic, display?.loop != nil, storage.mode.supportsFrames,
                       frame.ram.base + UInt64(frame.ram.size) == parameters.base else {
                     throw VPhoneT8110Error("Expected disjoint cyclic frame and ANS queue memory")
                 }
             }
             try bus.attachANS(ram: storage.memory.dma, image: storage.image)
             return try storage.withMapping(staging: staging) {
+                var report: Result
                 if let frame {
-                    return try diagnostic.runFrame(ipa, frame, storage: storage, display: display, render: render, compute: compute)
+                    report = try diagnostic.runFrame(ipa, frame, storage: storage, display: display, render: render, compute: compute)
+                } else {
+                    try diagnostic.set(HV_REG_X10, 0)
+                    try diagnostic.set(HV_REG_X11, 0)
+                    try diagnostic.set(HV_REG_X30, parameters.base)
+                    report = try diagnostic.execute(ipa, storage: storage)
+                    report.storage = try storage.verify(diagnostic.get(HV_REG_X13))
+                    report.program = staging == nil ? "D16 ANS2 read-only diagnostic" : "D16 staging and ANS2 diagnostic"
                 }
-                try diagnostic.set(HV_REG_X10, 0)
-                try diagnostic.set(HV_REG_X11, 0)
-                try diagnostic.set(HV_REG_X30, parameters.base)
-                var report = try diagnostic.execute(ipa, storage: storage)
-                report.storage = try storage.verify(diagnostic.get(HV_REG_X13))
-                report.program = staging == nil ? "D16 ANS2 read-only diagnostic" : "D16 staging and ANS2 diagnostic"
+                if storage.mode == .smp {
+                    // Only a completed diagnostic reaches this point. The
+                    // original vCPU owner enters a second EL1 test program.
+                    guard let staging, let bytes = report.comparedTreeBytes, bytes == storage.image.count else {
+                        throw VPhoneT8110Error("Missing primary ANS comparison")
+                    }
+                    try requireHV(hv_vm_protect(ipa, size, UInt64(HV_MEMORY_READ)), "retire console code")
+                    report.cluster = try VPhoneClusterGuest.compare(board, cpu: cpu, state: state,
+                                                                    storage: storage, staging: staging)
+                    report.program += " with SMP readback"
+                }
                 return report
             }
         }

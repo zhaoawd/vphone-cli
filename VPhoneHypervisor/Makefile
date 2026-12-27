@@ -153,6 +153,11 @@ test-t8110-smp: t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@$(OUT)/vphone-t8110-lab smp "$(T8110_INPUTS)"
 
+.PHONY: test-t8110-storage-smp
+test-t8110-storage-smp: t8110-lab
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@zsh Tests/T8110/StorageSMP.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
+
 .PHONY: test-t8110-exclusive
 test-t8110-exclusive: t8110-lab
 	@zsh Tests/T8110/ExclusiveGuest.zsh "$(OUT)/vphone-t8110-lab"

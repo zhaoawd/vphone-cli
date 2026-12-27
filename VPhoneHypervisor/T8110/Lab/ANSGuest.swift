@@ -6,6 +6,17 @@ import zlib
 /// namespace. EL1 writes just the SQ, TCB and PRP list area. Payload
 /// pages can be filled only by the emulated controller.
 struct VPhoneANSGuest {
+    enum Mode: String {
+        case read = "storage"
+        case queues = "storage-queues"
+        case stage = "storage-stage"
+        case padding = "storage-stage-padding"
+        case smp = "storage-smp"
+
+        var stages: Bool { self == .stage || self == .padding || self == .smp }
+        var supportsFrames: Bool { self == .queues || self == .stage || self == .smp }
+    }
+
     struct Report: Encodable {
         struct Queues: Encodable {
             let requestDW11, setDW0, getDW0: UInt32
@@ -18,14 +29,15 @@ struct VPhoneANSGuest {
         var queues: Queues?
     }
 
+    let mode: Mode
     let memory: VPhoneANSMemory
     let report: Report
     let image: Data
     private let queueRequest: UInt32?
     var commandCount: Int { queueRequest == nil ? 6 : 8 }
 
-    init(directory: URL, board: VPhoneD16Board, negotiateQueues: Bool = false,
-         after frame: VPhoneDeviceRAM? = nil, differingPadding: Bool = false) throws {
+    init(directory: URL, board: VPhoneD16Board, mode: Mode, after frame: VPhoneDeviceRAM? = nil) throws {
+        self.mode = mode
         let firmware = try VPhoneD16Firmware(manifest: Data(contentsOf: directory.appendingPathComponent("BuildManifest.plist")))
         let container = try Data(contentsOf: directory.appendingPathComponent(firmware.treePath))
         try firmware.verifyTree(container)
@@ -38,7 +50,7 @@ struct VPhoneANSGuest {
             throw VPhoneT8110Error("Unsupported ANS diagnostic tree size or topology")
         }
         media.append(Data(count: blocks * 4096 - size))
-        if differingPadding {
+        if mode == .padding {
             // Negative control. The same media still supplies the expected
             // ANS CRC. Only the independent staged comparison should fail.
             guard size < media.count else { throw VPhoneT8110Error("No namespace padding to compare") }
@@ -49,7 +61,7 @@ struct VPhoneANSGuest {
         }
         image = media
         // Four submission and two completion queues, encoded from zero.
-        queueRequest = negotiateQueues ? 0x0001_0003 : nil
+        queueRequest = mode == .read ? nil : 0x0001_0003
         let line = board.storage.irq
         report = Report(payloadBytes: size, blocks: blocks, crc32: checksum, irq: line)
         memory = try VPhoneANSMemory(after: frame)
@@ -65,6 +77,7 @@ struct VPhoneANSGuest {
     }
 
     func withMapping<T>(staging: VPhoneD16BootStaging?, _ body: () throws -> T) throws -> T {
+        guard mode.stages == (staging != nil) else { throw VPhoneT8110Error("Inconsistent ANS staging mode") }
         func map(_ ram: VPhoneDeviceRAM, _ use: () throws -> T) throws -> T {
             try ram.withReadOnlyMapping { bytes in
                 try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,

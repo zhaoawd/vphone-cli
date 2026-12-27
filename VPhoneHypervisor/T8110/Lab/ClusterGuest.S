@@ -15,8 +15,9 @@ Lreset:
     mov x6, #0
     mov x7, #0
     mov x26, #0
+    mov x27, #0                   // Compared LBA bitmap
     ldp x14, x15, [x0]
-    ldr x16, [x0, #16]
+    ldp x16, x28, [x0, #16]      // Rounds and optional ANS parameters
     add x17, x0, #32
 Lfind:
     lsl x8, x6, #4
@@ -96,6 +97,30 @@ Lreceived:
     b.ne LbadValue
     cbz x6, Ladvance
 Lsend:
+    // With ANS data present each slot checks its own logical block
+    // before signaling the next core. The two sources are read-only.
+    cbz x28, Lpublish
+    sub x9, x23, #1
+    ldr x10, [x28, #72]
+    cmp x9, x10
+    b.hs Lpublish
+    ldr x10, [x28, #112]
+    add x10, x10, x9, lsl #12
+    eor x11, x9, #1
+    add x12, x28, #16, lsl #12
+    add x11, x12, x11, lsl #12
+    mov x12, #512
+Lcompare:
+    ldr x13, [x10], #8
+    ldr x18, [x11], #8
+    cmp x13, x18
+    b.ne LbadBlock
+    subs x12, x12, #1
+    b.ne Lcompare
+    mov x10, #1
+    lsl x10, x10, x9
+    orr x27, x27, x10
+Lpublish:
     str x23, [x25]
     dmb sy
     and x8, x21, #0xff
@@ -126,6 +151,8 @@ Lpending:
     hvc #4
 LnoSource:
     hvc #5
+LbadBlock:
+    hvc #6
 
 Lfiq:
     mrs x8, S3_5_C15_C1_1
