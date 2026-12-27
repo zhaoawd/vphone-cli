@@ -142,6 +142,14 @@ final class VPhoneGFXGuardCPU {
     }
 
     private func validate(_ system: (hv_sys_reg_t) throws -> UInt64) throws {
+        try deviceMap?.verify()
+        try validateLiveState(system)
+    }
+
+    // The private model is rebuilt and checked at each dispatcher transition.
+    // Between returns and reentries it cannot change. Compare every live byte
+    // and recheck the selected registers on every modeled device exit.
+    private func validateLiveState(_ system: (hv_sys_reg_t) throws -> UInt64) throws {
         guard try system(HV_SYS_REG_TCR_EL1) == control, try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0 else {
             throw VPhoneT8110Error("GFX guard translation registers changed")
         }
@@ -149,7 +157,6 @@ final class VPhoneGFXGuardCPU {
             guard let projections, shadow.guestTables == tables else { throw VPhoneT8110Error("Missing GFX projection") }
             try VPhoneGFXShadowMemory.checkSelection(shadow, guarded: active, cpu: cpu)
             if let deviceMap {
-                try deviceMap.verify()
                 try projections.validate(el1: deviceMap.el1Shadow, gl1: deviceMap.gl1Shadow)
             } else {
                 try projections.validate(shadow)
@@ -242,6 +249,22 @@ final class VPhoneGFXGuardCPU {
         if store.changesProjection && deviceMap.leaves.isEmpty { try validate(system) }
         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "complete GFX device table store")
         return true
+    }
+
+    var wrapperReady: Bool {
+        !active && mode.gfxIOProfile != nil && report.mapRequests?.first?.result == "0x0" &&
+            deviceMap != nil && deviceMap?.active == nil
+    }
+
+    func deviceRegion(far: UInt64, ipa: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws
+        -> VPhoneGFXPlatform.Region? {
+        guard wrapperReady, let deviceMap else { return nil }
+        let region: VPhoneGFXPlatform.Region = far < VPhoneGFXPlatform.Region.cpu.virtualBase ? .wrapper : .cpu
+        guard far >= region.virtualBase, far - region.virtualBase < region.pageCount * VPhoneDeviceRAM.pageSize,
+              region == .wrapper || report.mapRequests?.count == 2 else { return nil }
+        try validateLiveState(system)
+        _ = try deviceMap.translate(region: region, far: far, ipa: ipa)
+        return region
     }
 
     func observeWrapper(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
@@ -372,23 +395,27 @@ final class VPhoneGFXGuardCPU {
                 let selector = try read(HV_REG_X1)
                 report.nextSelector = Int(exactly: selector)
                 if dispatchReturn != nil {
-                    guard let platform = window.platform, mode == .gfxWrapperInput || mode == .gfxMMIOMap,
+                    var requests = report.mapRequests ?? []
+                    guard let platform = window.platform, mode == .gfxWrapperInput || mode.gfxInputs == .both,
                           let shadow, let target = report.dispatcher,
                           selector == 1, flags & 0x1F == 4, offset == dispatchCall,
-                          report.mapRequests == nil else { stop = "guardedShadowReentry"; return false }
+                          requests.isEmpty || (requests.count == 1 && wrapperReady && mode.gfxIOProfile == .mailbox)
+                    else { stop = "guardedShadowReentry"; return false }
+                    let region: VPhoneGFXPlatform.Region = requests.isEmpty ? .wrapper : .cpu
                     let lower = image.codeBytes + 2 * VPhoneDeviceRAM.pageSize
                     guard lower < window.offset else { throw VPhoneT8110Error("Missing GFX request data") }
-                    let request = try VPhoneGFXMapRequest(region: .wrapper, platform: platform, callOffset: offset,
+                    let request = try VPhoneGFXMapRequest(region: region, platform: platform, callOffset: offset,
                                                            requestAddress: read(HV_REG_X0), data: lower ..< window.offset) {
                         Data(bytes: payload + $0, count: $1)
                     }
-                    report.mapRequests = [request]
+                    requests.append(request)
+                    report.mapRequests = requests
                     if mode == .gfxWrapperInput {
                         stop = "guardedMapRequest"
                         return false
                     }
-                    deviceMap = try VPhoneGFXDeviceMap(shadow, platform: platform)
-                    try deviceMap?.begin(.wrapper)
+                    if region == .wrapper { deviceMap = try VPhoneGFXDeviceMap(shadow, platform: platform) }
+                    try deviceMap?.begin(region)
                     return try enterDispatcher(target, flags: flags, system: system)
                 }
                 if mode == .gfxReturn { stop = "guardedReentry"; return false }

@@ -279,7 +279,7 @@ enum VPhoneFirmwareEntry {
         var debug = VPhoneAPDebug()
         var tuning: VPhoneIcestormTuning?
         if case let .asc(mode, _, _) = target, mode.useTuning || mode.gfxTuned {
-            tuning = .init(aon: mode.initialAON, modelIdle: mode.displayBank)
+            tuning = .init(aon: mode.gfxAON ?? mode.initialAON, modelIdle: mode.displayBank)
         }
         var writes: [String] = []
         var reads: [String] = []
@@ -376,13 +376,38 @@ enum VPhoneFirmwareEntry {
                 break
             }
             if translated, case let .asc(mode, _, _) = target, mode.gfxShadowTables, fault.syndrome >> 26 == 0x24 {
-                if mode == .gfxMMIOMap, let guarded, !guarded.active {
+                guard let guarded else { break }
+                if guarded.active {
+                    guard try guarded.tableStore(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
+                                                 ipa: fault.physical_address, system: system) else { break }
+                    continue
+                }
+                if mode == .gfxMMIOMap {
                     try guarded.observeWrapper(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
                                                ipa: fault.physical_address, system: system)
                     break
                 }
-                guard let guarded, try guarded.tableStore(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
-                                                          ipa: fault.physical_address, system: system) else { break }
+                // Do not route GFX exits through the DCP display, SMC or mailbox peer.
+                let address = fault.physical_address
+                guard mode.gfxIOProfile != nil,
+                      try guarded.deviceRegion(far: fault.virtual_address, ipa: address, system: system) == .wrapper,
+                      fault.syndrome >> 25 == 0x49, fault.syndrome & 0x7FBF == 6 else { break }
+                let access = vphone_mmio_access(fault.syndrome)
+                guard access.valid, !access.sse, access.width == 4, !access.sf, address.isMultiple(of: 4) else { break }
+                let operand = hv_reg_t(rawValue: HV_REG_X0.rawValue + access.reg)
+                var raw: UInt64 = 0
+                if access.store, access.reg != 31 {
+                    try requireHV(hv_vcpu_get_reg(cpu, operand, &raw), "GFX ASC register operand")
+                }
+                let write = access.store ? UInt32(truncatingIfNeeded: raw) : nil
+                guard let value = io?.access(ipa: address, write: write) else {
+                    pendingIO = io?.pending(ipa: address, width: access.width, store: access.store ? raw : nil)
+                    break
+                }
+                if !access.store, access.reg != 31 {
+                    try requireHV(hv_vcpu_set_reg(cpu, operand, UInt64(value)), "return GFX ASC read")
+                }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance GFX ASC access")
                 continue
             }
             if let vectorObserver, translated, try vectorObserver.handle(pc: pc, esr: fault.syndrome) {
@@ -888,6 +913,10 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_get_reg(cpu, operand, &value), "firmware system register operand")
                 }
                 switch target {
+                case let .asc(mode, _, _) where mode.gfxTimer && translated && register.isPhysicalTimer:
+                    // Only the single observed CNTP_CTL_EL0 disable is part of this experiment.
+                    guard guarded?.wrapperReady == true, !timer.accessed, register.op2 == 1, value == 0,
+                          timer.write(register, value: value, now: 0) else { break execution }
                 case let .asc(mode, _, _) where mode.physicalTimer && translated && register.isPhysicalTimer:
                     if delivery != nil, !timer.accessed, register.op2 == 1, value == 0,
                        case let .asc(_, image, payload) = target {

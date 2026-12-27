@@ -1,6 +1,7 @@
 func testASCIOP(_ board: VPhoneD16Board) throws {
     try testDCPSMCOutbox(board)
     try testASCDisplay(board)
+    try testGFXASCIOP(board)
     let pair: UInt32 = (0xA9 << 24) | (27 << 10) | (8 << 5) | 19
     let write: UInt64 = 0x9200_0046
     guard let store = VPhoneASCPair(word: pair, syndrome: write),
@@ -474,4 +475,71 @@ private func testDCPSMCOutbox(_ board: VPhoneD16Board) throws {
     try check(!outbox.send(.init(offset: 0xC800, first: 16, second: 2)))
     try check(outbox.status(ipa: base + 0xC110)! & 0x30000 == 0x10000)
     try check(outbox.requests.count == 16 && outbox.requests.last == .init(endpoint: 2, data: 15))
+}
+
+private func testGFXASCIOP(_ board: VPhoneD16Board) throws {
+    guard let gfx = board.devices["gfx-asc"] else { throw TestFailure("Missing D16AP gfx-asc") }
+    let base = gfx.base
+    try check(gfx.compatible == "iop,ascwrap-v4" && base == 0x2_0640_0000 && gfx.size == 0x6C000)
+
+    // The two ASC instances have independent windows and register state.
+    var control = try VPhoneASCIOP(gfx, profile: .control)
+    var dcp = try VPhoneASCIOP(board.devices["dcp"], profile: .control)
+    try check(dcp.access(ipa: base + 0x40, write: 0x400) == nil)
+    try check(control.access(ipa: dcp.window.base + 0x40, write: 0x400) == nil)
+    try check(control.access(ipa: base + 0x42, write: 0) == nil && control.log.isEmpty)
+    try check(control.access(ipa: base + 0x40, write: nil) == 0)
+    try check(control.access(ipa: base + 0x40, write: 0x400) == 0x400)
+    try check(control.access(ipa: base + 0x40, write: 0x401) == 0x401)
+    try check(control.access(ipa: base + 0x40, write: 0x000F_0401) == 0x000F_0401)
+    try check(control.access(ipa: base + 0x40, write: 0x0010_0401) == nil)
+    try check(control.access(ipa: base + 0x40, write: 2) == nil)
+    try check(control.access(ipa: base + 0x40, write: nil) == 0x000F_0401)
+    try check(dcp.access(ipa: dcp.window.base + 0x40, write: nil) == 0)
+    try check(control.access(ipa: base + 0x400, write: 0x400) == 0x400)
+    try check(control.access(ipa: base + 0x400, write: 0x800) == nil)
+    try check(control.access(ipa: base + 0x80C, write: 0x6000_0001) == 0x6000_0001)
+    try check(control.access(ipa: base + 0x80C, write: 0x8000_0000) == nil)
+    for i in 0 ..< 6 {
+        try check(control.access(ipa: base + 0xA00 + UInt64(4 * i), write: .max) == .max)
+        try check(control.access(ipa: base + 0xA80 + UInt64(4 * i), write: 0) == 0)
+        try check(control.masks[i] == .max)
+    }
+    try check(control.access(ipa: base + 0x1000, write: 0xA) == 0xA)
+    try check(control.access(ipa: base + 0x1004, write: 0xA) == 0xA)
+    try check(control.access(ipa: base + 0x1018, write: 2) == 2)
+    try check(control.access(ipa: base + 0x1018, write: nil) == nil)
+    try check(control.pending(ipa: base + 0x1018, width: 4, store: nil)?.offset == 0x1018)
+
+    // IPI profile: non-destructive read of +0x1018, while +0x4100 mailbox mask remains pending.
+    var ipi = try VPhoneASCIOP(gfx, profile: .ipi)
+    try check(ipi.access(ipa: base + 0x40, write: nil) == 0)
+    try check(ipi.access(ipa: base + 0x1018, write: nil) == 0)
+    try check(ipi.access(ipa: base + 0x1018, write: 2) == 2)
+    try check(ipi.access(ipa: base + 0x4100, write: 0x11) == nil)
+    let pendingInbox = ipi.pending(ipa: base + 0x4100, width: 4, store: 0x11)
+    try check(pendingInbox?.offset == 0x4100 && pendingInbox?.width == 4 && pendingInbox?.store == 0x11)
+
+    // Mailbox profile: INBOX (+0x4100 = 0x11), OUTBOX (+0x4100 = 0x1100), and +0xA94 bits 5..8 clear.
+    var mailbox = try VPhoneASCIOP(gfx, profile: .mailbox)
+    for offset in stride(from: UInt64(0xA00), through: 0xA14, by: 4) {
+        try check(mailbox.access(ipa: base + offset, write: .max) == .max)
+        try check(mailbox.access(ipa: base + offset + 0x80, write: 0) == 0)
+    }
+    try check(mailbox.access(ipa: base + 0x4100, write: 0x11) == 0x11)
+    try check(mailbox.access(ipa: base + 0x4100, write: 0x1100) == 0x1100)
+    try check(mailbox.access(ipa: base + 0x4100, write: 0x1112) == nil)
+    var expectedMask = UInt32.max
+    for bit: UInt32 in [5, 6, 7, 8] {
+        try check(mailbox.access(ipa: base + 0xA94, write: nil) == expectedMask)
+        let clear: UInt32 = 1 << bit
+        try check(mailbox.access(ipa: base + 0xA94, write: clear) == clear)
+        expectedMask &= ~clear
+    }
+    try check(mailbox.masks == [.max, .max, .max, .max, .max, 0xFFFF_FE1F])
+    try check(mailbox.access(ipa: base + 0x4100, write: nil) == 0x1100)
+    try check(mailbox.access(ipa: base + 0x4108, write: 0x11) == nil)
+    try check(mailbox.access(ipa: base + 0x8830, write: 0) == nil)
+    // CpAd + 0x120008 (0x206120008) is below gfx-asc wrapper base and must never be claimed as pendingIO.
+    try check(mailbox.pending(ipa: 0x2_0612_0008, width: 8, store: nil) == nil)
 }

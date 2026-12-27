@@ -96,7 +96,12 @@ test-t8110-gfx test-t8110-gfx-repeat: $(OUT)/T8110Tests t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@$(OUT)/T8110Tests --gfx "$(T8110_INPUTS)"
 	@zsh Tests/T8110/GFXEntry.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" $(if $(filter test-t8110-gfx-repeat,$@),--repeat)
-	@$(OUT)/vphone-t8110-lab gfx-mmio-map "$(T8110_INPUTS)" | $(OUT)/T8110Tests --gfx-observation gfx-mmio-map
+	@zsh Tests/T8110/GFXStartup.zsh "$(OUT)" "$(T8110_INPUTS)"
+
+.PHONY: test-t8110-gfx-asc-repeat
+test-t8110-gfx-asc-repeat: $(OUT)/T8110Tests t8110-lab
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@zsh Tests/T8110/GFXStartup.zsh "$(OUT)" "$(T8110_INPUTS)" --repeat
 
 .PHONY: test-t8110-dcp
 test-t8110-dcp: $(OUT)/T8110Tests t8110-lab

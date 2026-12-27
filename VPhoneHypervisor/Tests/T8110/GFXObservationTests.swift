@@ -51,6 +51,132 @@ private struct GFXMember: Decodable {
     let changedDataPages, changedTextPages, tablePages: Int
     let gfxGuard: Guard
     let tables: Tables
+    struct Access: Decodable, Equatable {
+        let offset: Int
+        let write: Bool
+        let value: UInt32
+    }
+    struct Pending: Decodable, Equatable {
+        let offset, width: Int
+        let store: UInt32?
+    }
+    let mmu: Bool
+    let tuningProfile: String
+    let handledReads, handledWrites: [String]
+    let counterReads: Int
+    let systemRegister: String?
+    let physicalTimerControl, initialAON, finalAON, preLLCFlush: Int?
+    let io: [Access]?
+    let pendingIO: Pending?
+
+    static let startup: [Access] = {
+        var sequence: [Access] = []
+        func read(_ offset: Int, _ value: UInt32) { sequence.append(.init(offset: offset, write: false, value: value)) }
+        func write(_ offset: Int, _ value: UInt32) { sequence.append(.init(offset: offset, write: true, value: value)) }
+        read(0x40, 0)
+        write(0x40, 0x400)
+        read(0x40, 0x400)
+        write(0x40, 0x401)
+        read(0x40, 0x401)
+        write(0x40, 0xF_0401)
+        read(0x400, 0)
+        write(0x400, 0x400)
+        read(0x80C, 0)
+        write(0x80C, 0x6000_0001)
+        for i in 0 ..< 6 {
+            write(0xA00 + 4 * i, .max)
+            write(0xA80 + 4 * i, 0)
+        }
+        write(0x1000, 10)
+        write(0x1004, 10)
+        write(0x1018, 2)
+        write(0x1018, 2)
+        read(0x1018, 0)
+        write(0x1018, 2)
+        write(0x4100, 0x11)
+        read(0xA94, .max)
+        write(0xA94, 0x20)
+        read(0xA94, 0xFFFF_FFDF)
+        write(0xA94, 0x40)
+        write(0x4100, 0x1100)
+        read(0xA94, 0xFFFF_FF9F)
+        write(0xA94, 0x80)
+        read(0xA94, 0xFFFF_FF1F)
+        write(0xA94, 0x100)
+        return sequence
+    }()
+
+    func verifyStartup(_ mode: String, index: Int, object: [String: Any]) throws {
+        let timer = "S3_3_C14_C2_1"
+        let aon = "S3_7_C15_C4_0"
+        let initial: Int? = mode == "gfx-asc-aon0" ? 0 : (mode == "gfx-asc-aon1" ? 1 : nil)
+        let usesTimer = mode != "gfx-mmio-map" && mode != "gfx-asc-control"
+        let accesses: Int
+        var pending: Pending?
+        var register: String?
+        var address: String?
+        func terminal(_ kind: String, _ offset: Int, _ esr: String) throws {
+            try check(stop == kind && pcOffset == offset + index * 34680 && syndrome == esr)
+        }
+        switch mode {
+        case "gfx-mmio-map":
+            try verifyWrapper(index: index)
+            address = "0x206400040"
+            accesses = 0
+        case "gfx-asc-control":
+            try terminal("systemWrite", 222240, "0x6232f904")
+            register = timer
+            accesses = 26
+        case "gfx-asc-timer":
+            try terminal("memoryRead", 251800, "0x93880006")
+            address = "0x206401018"
+            pending = .init(offset: 0x1018, width: 4, store: nil)
+            accesses = 26
+        case "gfx-asc-ipi":
+            try terminal("memoryWrite", 255872, "0x93810046")
+            address = "0x206404100"
+            pending = .init(offset: 0x4100, width: 4, store: 0x11)
+            accesses = 28
+        case "gfx-asc-mailbox":
+            try terminal("systemRead", 245744, "0x6231fc09")
+            register = aon
+            accesses = 38
+        case "gfx-asc-aon0", "gfx-asc-aon1":
+            try terminal("memoryRead", 245704, "0x92000006")
+            address = "0x206120008"
+            accesses = 38
+        default: throw TestFailure("Unknown GFX startup mode")
+        }
+        try verifyMapping(index: index, cpu: accesses == 38)
+        try check(mmu && tuningProfile == "m1-icestorm" && counterReads == 0)
+        try check(accessIPA == address && systemRegister == register && pendingIO == pending)
+        try check(physicalTimerControl == (usesTimer ? 0 : nil))
+        try check(initialAON == initial && finalAON == initial && preLLCFlush == (initial == nil ? nil : 256))
+        let setup = ["S3_0_C15_C3_1", "S3_0_C15_C4_1", "S3_0_C15_C10_1", "S3_0_C15_C8_0"]
+        try check(handledReads == setup + (initial == nil ? [] : [aon, "S3_5_C15_C7_0"]))
+        let writes = ["S3_6_C15_C1_0", "S3_6_C15_C1_6", "S3_6_C15_C1_5", "S3_6_C15_C4_2", "S3_6_C15_C1_0",
+                      "S3_6_C15_C1_2", "S3_6_C15_C8_1", "S3_6_C15_C10_2", "S3_6_C15_C1_2"]
+        let tail = ["S3_6_C15_C8_2", "S3_6_C15_C8_1"] + (usesTimer ? [timer] : [])
+        try check(handledWrites == writes + setup + tail)
+        try check(io == (accesses == 0 ? nil : Array(Self.startup.prefix(accesses))))
+        if accesses != 0 {
+            let report = object["gfxGuard"] as? [String: Any]
+            try check(report?["mmioAccess"] == nil)
+        }
+        if pending != nil, pending?.store == nil {
+            try check((object["pendingIO"] as? [String: Any])?["store"] == nil)
+        }
+        var absent = ["toAP", "receivedByAP", "sentByAP", "receivedByIOP", "fifoIO", "afk", "endpointMap",
+                      "power", "mailboxIRQ", "timerDelivery", "counterTicks", "exclusive"]
+        if pending == nil { absent.append("pendingIO") }
+        if !usesTimer { absent.append("physicalTimerControl") }
+        if initial == nil { absent += ["initialAON", "finalAON", "preLLCFlush"] }
+        if accesses == 0 { absent.append("io") }
+        if register == nil { absent.append("systemRegister") }
+        if address == nil { absent.append("accessIPA") }
+        for key in absent { try check(object[key] == nil, "Unexpected \(key)") }
+    }
+
 
     func verifyMapping(index: Int, cpu: Bool) throws {
         let pages = cpu ? 264 : 8
@@ -106,12 +232,7 @@ func testGFXObservation(_ mode: String, data: Data) throws {
     for (index, member) in pair.enumerated() {
         do {
             try check(member.stop != "deadline", "GFX deadline after \(member.gfxGuard.shadow.updates.count) updates")
-            try check(mode == "gfx-mmio-map")
-            try member.verifyMapping(index: index, cpu: false)
-            try member.verifyWrapper(index: index)
-            for key in ["io", "pendingIO", "toAP", "receivedByAP", "sentByAP", "receivedByIOP", "fifoIO", "afk"] {
-                try check(objects[index][key] == nil, "Unexpected \(key)")
-            }
+            try member.verifyStartup(mode, index: index, object: objects[index])
         } catch {
             throw TestFailure("\(mode) \(member.member) stopped at \(member.stop), \(error)")
         }
