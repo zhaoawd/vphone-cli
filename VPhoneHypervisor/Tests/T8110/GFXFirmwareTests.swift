@@ -15,19 +15,26 @@ func testGFXWalk() throws {
         try VPhoneGFXWalk(address: va, control: control, root: root, base: base, tables: data)
     }
     let result = try checkWalk(bytes, va: address, root: base, control: tcr)
+    let resolved = try VPhoneGFXWalk.resolve(address: address, control: tcr, root: base, base: base, tables: bytes)
     try check(result.ipa == "0x800003fff" && result.path.count == 3)
+    try check(resolved.physical == result.physical && resolved.leaf == result.leaf && resolved.plainTables == result.plainTables)
     try check(result.path[0].entry == "0x80007c028")
     try rejects { _ = try checkWalk(bytes, va: high - 1, root: base, control: tcr) }
+    try rejects { _ = try VPhoneGFXWalk.resolve(address: high - 1, control: tcr, root: base, base: base, tables: bytes) }
     try rejects { _ = try checkWalk(bytes, va: address, root: base + 8, control: tcr) }
+    try rejects { _ = try VPhoneGFXWalk.resolve(address: address, control: tcr, root: base + 8, base: base, tables: bytes) }
     try rejects { _ = try checkWalk(bytes.dropLast(), va: address, root: base, control: tcr) }
+    try rejects { _ = try VPhoneGFXWalk.resolve(address: address, control: tcr, root: base, base: base, tables: bytes.dropLast()) }
     for bit in [16, 23, 30, 32] {
         try rejects { _ = try checkWalk(bytes, va: address, root: base, control: tcr ^ (1 << bit)) }
+        try rejects { _ = try VPhoneGFXWalk.resolve(address: address, control: tcr ^ (1 << bit), root: base, base: base, tables: bytes) }
     }
     for (index, value): (Int, UInt64) in [(first, 0), (second, base + 3), (first, base + UInt64(bytes.count) + 3),
                                           (leaf, 1), (leaf, (1 << 36) + 3)] {
         var bad = bytes
         bad.putLE(value, at: index)
         try rejects { _ = try checkWalk(bad, va: address, root: base, control: tcr) }
+        try rejects { _ = try VPhoneGFXWalk.resolve(address: address, control: tcr, root: base, base: base, tables: bad) }
     }
 }
 

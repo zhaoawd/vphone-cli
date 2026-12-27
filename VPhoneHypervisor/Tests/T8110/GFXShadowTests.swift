@@ -207,6 +207,7 @@ private func testGFXShadowFullCommandOneSequence() throws {
         }
         try check(clearUpdate.after == 0 && clearUpdate.el1After == .none && clearUpdate.gl1After == .none)
         try check(shadow.el1Shadow.u64(2 * page + 30 * 8) == 0 && shadow.gl1Shadow.u64(2 * page + 30 * 8) == 0)
+        try shadow.verifySynthesisParity()
     }
 }
 
@@ -333,6 +334,7 @@ private func testGFXShadowCommandTenHierarchyGrowth() throws {
         }
 
         // Verify shadow report and independent walks for 0xffffff9100000040 -> 0x206400040.
+        try shadow.verifySynthesisParity()
         let report = try shadow.report(dispatcherReturnedTo: 0xA98)
         try check(report.initializedTableEntries == 12 && report.tableLinks?.count == 2 && report.mappedDevicePages == 8)
         let mmioVA: UInt64 = 0xFFFF_FF91_0000_0040
@@ -341,6 +343,30 @@ private func testGFXShadowCommandTenHierarchyGrowth() throws {
         let gl1Walk = try VPhoneGFXWalk(address: mmioVA, control: control, root: gl1Base, base: gl1Base, tables: shadow.gl1Shadow)
         try check(guestWalk.physical == 0x2_0640_0040 && el1Walk.physical == 0x2_0640_0040 && gl1Walk.physical == 0x2_0640_0040)
         try check(guestWalk.leaf == 0x0060_0002_0640_0447 && el1Walk.leaf == 0x0060_0002_0640_0C07 && gl1Walk.leaf == el1Walk.leaf)
+
+        // Second command == 0x10 mapping: 256 device pages [0x206000000, +0x400000) at 0xffffff9100020000
+        // reusing the already-linked L3 page 4 (slots 8..263, 0 new table links) via O(1) leaf updates.
+        for i: UInt64 in 0 ..< 256 {
+            let slot = 8 + i
+            let pte = (0x2_0600_0000 + i * UInt64(page)) | 0x0060_0000_0000_0447
+            let res = try shadow.applyGuardedTableWrite(guarded: true, pc: high + leafSite, instruction: leafInsn,
+                                                        far: p4Alias + slot * 8, ipa: p4IPA + slot * 8,
+                                                        virtual: high, text: textSize, allowHierarchyGrowth: true) {
+                $0 == 21 ? p4Alias : ($0 == 22 ? slot : pte)
+            }
+            guard case let .leafUpdate(upd) = res.kind else { throw TestFailure("Expected CpAd L3 leaf update") }
+            try check(upd.el1Before == .none && upd.el1After == .rw && upd.gl1Before == .none && upd.gl1After == .rw)
+        }
+        try shadow.verifySynthesisParity()
+        let secondReport = try shadow.report(dispatcherReturnedTo: 0xA98)
+        try check(secondReport.tableLinks?.count == 2 && secondReport.mappedDevicePages == 264 && secondReport.updates.count == 264)
+        // Verify CpAd + 0x120008 translation (0xffffff9100140008 -> 0x206120008, L3[80]).
+        let cpVA: UInt64 = 0xFFFF_FF91_0014_0008
+        let cpGuest = try VPhoneGFXWalk(address: cpVA, control: control, root: root, base: root, tables: shadow.guestTables)
+        let cpEL1 = try VPhoneGFXWalk(address: cpVA, control: control, root: el1Base, base: el1Base, tables: shadow.el1Shadow)
+        let cpGL1 = try VPhoneGFXWalk(address: cpVA, control: control, root: gl1Base, base: gl1Base, tables: shadow.gl1Shadow)
+        try check(cpGuest.physical == 0x2_0612_0008 && cpEL1.physical == 0x2_0612_0008 && cpGL1.physical == 0x2_0612_0008)
+        try check(cpGuest.leaf == 0x0060_0002_0612_0447 && cpEL1.leaf == 0x0060_0002_0612_0C07 && cpGL1.leaf == cpEL1.leaf)
 
         // Reject invalid table links atomically: L1[8] out-of-range, cycle to page 0, cross-level page 3, wrong attrs.
         let savedGuest = shadow.guestTables, savedEL1 = shadow.el1Shadow, savedGL1 = shadow.gl1Shadow
@@ -370,6 +396,7 @@ private func testGFXShadowCommandTenHierarchyGrowth() throws {
         }
         guard case let .tableLink(unlinkRec) = unlink.kind else { throw TestFailure("Expected unlink record") }
         try check(unlinkRec.childPage == -1 && (try shadow.report(dispatcherReturnedTo: 0xA98).mappedDevicePages) == nil)
+        try shadow.verifySynthesisParity()
     }
 }
 
@@ -460,6 +487,7 @@ private func testGFXShadowRejectionsAndAtomicity() throws {
     }
     try check(shadow.guestTables == savedGuest && shadow.el1Shadow == savedEL1 &&
               shadow.gl1Shadow == savedGL1 && shadow.updates.isEmpty)
+    try shadow.verifySynthesisParity()
 
     // Reject writes through an alias that SPRR GL1 marks read-only (index 15 -> 0xA -> r--/r--).
     var roAlias = valid

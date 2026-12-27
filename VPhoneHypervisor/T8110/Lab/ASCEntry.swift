@@ -11,6 +11,8 @@ enum VPhoneASCEntry {
         case gfxEnter = "enter", gfxStack = "stack", gfxExit = "exit", gfxReturn = "return"
         case gfxDispatch = "dispatch", gfxRestrict = "restrict", gfxStackPage = "stack-page", gfxShadow = "shadow"
         case gfxMMIOMap = "mmio-map"
+        case gfxASCControl = "asc-control", gfxASCTimer = "asc-timer", gfxASCIPI = "asc-ipi"
+        case gfxASCMailbox = "asc-mailbox", gfxASCAON0 = "asc-aon0", gfxASCAON1 = "asc-aon1"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -65,7 +67,8 @@ enum VPhoneASCEntry {
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
-                                  .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxMMIOMap]
+                                  .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxMMIOMap,
+                                  .gfxASCControl, .gfxASCTimer, .gfxASCIPI, .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -93,21 +96,32 @@ enum VPhoneASCEntry {
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
                                   .displayThirdIRQ, .displayCycle, .displayStream]
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
-        var gfxShadowTables: Bool { self == .gfxShadow || self == .gfxMMIOMap }
-        var gfxPlatformAddresses: Bool { self == .gfxMMIOMap }
+        var gfxASCAON: UInt32? {
+            switch self {
+            case .gfxASCAON0: 0
+            case .gfxASCAON1: 1
+            default: nil
+            }
+        }
+        var gfxASCMailboxControl: Bool { self == .gfxASCMailbox || gfxASCAON != nil }
+        var gfxASCTimerEnabled: Bool { self == .gfxASCTimer || self == .gfxASCIPI || gfxASCMailboxControl }
+        var gfxASCControlEnabled: Bool { self == .gfxASCControl || gfxASCTimerEnabled }
+        var gfxPlatformAddresses: Bool { self == .gfxMMIOMap || gfxASCControlEnabled }
+        var gfxShadowTables: Bool { self == .gfxShadow || gfxPlatformAddresses }
         var gfxGuard: Bool { [.gfxEnter, .gfxStack, .gfxExit, .gfxReturn, .gfxDispatch].contains(self) || gfxShadowTables || gfxRestriction }
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested || gfxGuard }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
         var extendedLock: Bool { self == .lock || self == .tables || gfxMemory }
-        var initialAON: UInt32? {
+        var dcpInitialAON: UInt32? {
             switch self {
             case .aon0, .display: 0
             case .aon1: 1
             default: monitorExclusive ? 0 : nil
             }
         }
-        var mailboxControl: Bool { self == .mailbox || initialAON != nil }
+        var initialAON: UInt32? { dcpInitialAON ?? gfxASCAON }
+        var mailboxControl: Bool { self == .mailbox || dcpInitialAON != nil }
         var inboxLine: VPhoneASCIOP.InboxLine? {
             switch self {
             case .adjacent: .adjacent
@@ -399,8 +413,9 @@ enum VPhoneASCEntry {
         var useDisplayTarget: Bool { self == .panel || emptySnapshot }
         var fifoEnabled: Bool { self == .fifo || replyEnabled || self == .abort || useDisplayTarget }
         var monitorExclusive: Bool { self == .exclusive || fifoEnabled }
-        var physicalTimer: Bool { self == .timer || self == .ipi || mailboxControl }
-        var ascControl: Bool { self == .control || physicalTimer }
+        var dcpPhysicalTimer: Bool { self == .timer || self == .ipi || mailboxControl }
+        var physicalTimer: Bool { dcpPhysicalTimer || gfxASCTimerEnabled }
+        var ascControl: Bool { self == .control || dcpPhysicalTimer }
         var alignData: Bool { self == .aligned || ascControl }
         var useTuning: Bool { self == .icestorm || alignData }
         var linkedBase: Bool { self == .linked || self == .mapped || self == .icestorm }
@@ -437,13 +452,22 @@ enum VPhoneASCEntry {
         }
         let base = mode.linkedBase ? image.base : VPhoneASCPreload.isolatedBase
         let pages = try VPhoneASCPreload.Mapping(text: image.codeBytes, count: image.memory.count, alignData: mode.alignData)
-        let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
-            (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
-        let capacity: VPhoneASCIOP.LogCapacity
-        if mode == .displayStream { capacity = .displayStream(series) }
-        else if swaps > 2 { capacity = .displaySequence }
-        else { capacity = mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard }
-        let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile, capacity: capacity) : nil
+        let io: VPhoneASCIOP?
+        if mode.ascControl {
+            let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
+                (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
+            let capacity: VPhoneASCIOP.LogCapacity
+            if mode == .displayStream { capacity = .displayStream(series) }
+            else if swaps > 2 { capacity = .displaySequence }
+            else { capacity = mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard }
+            io = try VPhoneASCIOP(board?.devices["dcp"], profile: profile, capacity: capacity)
+        } else if mode.gfxASCControlEnabled {
+            let profile: VPhoneASCIOP.Profile = mode.gfxASCMailboxControl ? .mailbox :
+                (mode == .gfxASCIPI ? .ipi : .control)
+            io = try VPhoneASCIOP(board?.devices["gfx-asc"], profile: profile)
+        } else {
+            io = nil
+        }
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil

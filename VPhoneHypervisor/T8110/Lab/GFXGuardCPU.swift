@@ -182,6 +182,7 @@ final class VPhoneGFXGuardCPU {
 
     func close() throws {
         if let shadow = shadowTables {
+            try shadow.verifySynthesisParity()
             report.shadow = try shadow.report(dispatcherReturnedTo: dispatcherReturnedTo)
             tables = shadow.guestTables
             let bytes = VPhoneGFXShadowTables.tableBytes
@@ -253,7 +254,7 @@ final class VPhoneGFXGuardCPU {
         guard shadowTables != nil, let el1ShadowStorage, let gl1ShadowStorage,
               syndrome >> 26 == 0x24, syndrome & 64 != 0,
               ipa >= root, ipa - root < UInt64(window.count) else { return false }
-        let allowGrowth = mode == .gfxMMIOMap
+        let allowGrowth = mode.gfxPlatformAddresses
         let writeLimit = allowGrowth ? 8192 : 256
         guard active, shadowWriteCount < writeLimit,
               pc >= image.base, pc - image.base <= UInt64(image.codeBytes - 4), pc.isMultiple(of: 4) else {
@@ -275,10 +276,26 @@ final class VPhoneGFXGuardCPU {
         guestBuffer.storeBytes(of: result.after.littleEndian, toByteOffset: result.offset, as: UInt64.self)
         shadowWriteCount += 1
         if result.shadowChanged, let shadow = shadowTables {
-            shadow.el1Shadow.copyBytes(to: el1ShadowStorage.assumingMemoryBound(to: UInt8.self), count: window.count)
-            shadow.gl1Shadow.copyBytes(to: gl1ShadowStorage.assumingMemoryBound(to: UInt8.self), count: window.count)
-            report.shadow = try shadow.report(dispatcherReturnedTo: dispatcherReturnedTo)
-            try validate(system)
+            switch result.kind {
+            case .leafUpdate:
+                let el1Buffer = UnsafeMutableRawBufferPointer(start: el1ShadowStorage, count: window.count)
+                let gl1Buffer = UnsafeMutableRawBufferPointer(start: gl1ShadowStorage, count: window.count)
+                el1Buffer.storeBytes(of: shadow.el1Shadow.u64(result.offset).littleEndian,
+                                     toByteOffset: result.offset, as: UInt64.self)
+                gl1Buffer.storeBytes(of: shadow.gl1Shadow.u64(result.offset).littleEndian,
+                                     toByteOffset: result.offset, as: UInt64.self)
+                if !allowGrowth {
+                    report.shadow = try shadow.report(dispatcherReturnedTo: dispatcherReturnedTo)
+                    try validate(system)
+                }
+            case .tableLink:
+                shadow.el1Shadow.copyBytes(to: el1ShadowStorage.assumingMemoryBound(to: UInt8.self), count: window.count)
+                shadow.gl1Shadow.copyBytes(to: gl1ShadowStorage.assumingMemoryBound(to: UInt8.self), count: window.count)
+                report.shadow = try shadow.report(dispatcherReturnedTo: dispatcherReturnedTo)
+                try validate(system)
+            case .initializedEntry:
+                break
+            }
         }
         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "complete guarded GFX shadow table store")
         return true
@@ -424,7 +441,7 @@ final class VPhoneGFXGuardCPU {
                     stop = "guardedShadowReentry"
                     return false
                 }
-                if mode == .gfxMMIOMap, dispatcherReturnedTo != nil {
+                if mode.gfxPlatformAddresses, dispatcherReturnedTo != nil {
                     guard selector == 1, flags & 15 == 4, let target = report.dispatcher,
                           activeMapRequestIndex == nil, (report.mapRequests?.count ?? 0) < 4 else {
                         throw VPhoneT8110Error("Unexpected GFX map dispatch")
@@ -489,6 +506,7 @@ final class VPhoneGFXGuardCPU {
             return true
         }
         guard report.layout.exits.contains(offset) else { return false }
+        try shadowTables?.verifySynthesisParity()
         try validate(system)
         let expectedStackTop = image.base + UInt64(image.codeBytes + VPhoneDeviceRAM.pageSize)
         if mode.gfxShadowTables, shadowTables != nil, report.request != nil,

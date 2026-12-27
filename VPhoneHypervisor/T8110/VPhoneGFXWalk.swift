@@ -50,6 +50,36 @@ struct VPhoneGFXWalk: Encodable {
         physical = next | (address & (page - 1))
         ipa = hex(physical)
     }
+
+    /// Allocation-free three-level TTBR1 walk with identical validation to `init`,
+    /// used on the hot guarded stage-2 table-store verification path.
+    static func resolve(address: UInt64, control: UInt64, root: UInt64, base: UInt64,
+                        tables: Data) throws -> (physical: UInt64, leaf: UInt64, plainTables: Bool) {
+        let failure = VPhoneT8110Error("Unsupported GFX translation table or address")
+        let page = UInt64(VPhoneDeviceRAM.pageSize)
+        let limit: UInt64 = 1 << 36
+        guard page == 1 << 14, control >> 32 == 1, (control >> 30) & 3 == 1,
+              control & (1 << 23) == 0, (control >> 16) & 63 == 25, address | ((1 << 39) - 1) == .max,
+              base < limit, base.isMultiple(of: page), root == base,
+              tables.count == 8 * Int(page), UInt64(tables.count) <= limit - base else { throw failure }
+        let maxOffset = UInt64(tables.count) - page
+        let l1Desc = tables.u64(Int(((address >> 36) & 7) * 8))
+        guard l1Desc & 3 == 3 else { throw failure }
+        let l2Base = l1Desc & 0x0000_FFFF_FFFF_C000
+        guard l2Base < limit, l2Base >= base, l2Base - base <= maxOffset, l2Base != root else { throw failure }
+        var plain = l1Desc == l2Base | 0x403
+        let l2Desc = tables.u64(Int((l2Base - base) + ((address >> 25) & 2047) * 8))
+        guard l2Desc & 3 == 3 else { throw failure }
+        let l3Base = l2Desc & 0x0000_FFFF_FFFF_C000
+        guard l3Base < limit, l3Base >= base, l3Base - base <= maxOffset,
+              l3Base != root, l3Base != l2Base else { throw failure }
+        if l2Desc != l3Base | 0x403 { plain = false }
+        let leaf = tables.u64(Int((l3Base - base) + ((address >> 14) & 2047) * 8))
+        guard leaf & 3 == 3 else { throw failure }
+        let pagePA = leaf & 0x0000_FFFF_FFFF_C000
+        guard pagePA < limit else { throw failure }
+        return (physical: pagePA | (address & (page - 1)), leaf: leaf, plainTables: plain)
+    }
 }
 
 /// Record only the observed GFX setup writes. No guarded execution,

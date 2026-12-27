@@ -328,3 +328,122 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
 done
 print "gfx-mmio-map completed GL1 command 0x10 (WrAd=0x206400000/CpAd=0x206000000) and reached the first verified Stage-2 GFX ASC MMIO read at IPA 0x206400040"
+
+result=$("$lab" gfx-asc-control "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+asc_control_offsets=(222240 256920)
+for index in 0 1; do
+    slot=$((index + 1))
+    guard_report=$index.gfxGuard
+    shadow=$guard_report.shadow
+    [[ $(read_gfx_observation "$index.stop") == systemWrite && $(read_gfx_observation "$index.systemRegister") == S3_3_C14_C2_1 ]]
+    [[ $(read_gfx_observation "$index.pcOffset") == ${asc_control_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.io") == 26 ]]
+    [[ $(read_gfx_observation "$index.io.0.offset") == 64 && $(read_gfx_observation "$index.io.0.write") == false && $(read_gfx_observation "$index.io.0.value") == 0 ]]
+    [[ $(read_gfx_observation "$index.io.5.offset") == 64 && $(read_gfx_observation "$index.io.5.write") == true && $(read_gfx_observation "$index.io.5.value") == 984065 ]]
+    [[ $(read_gfx_observation "$index.io.7.offset") == 1024 && $(read_gfx_observation "$index.io.7.write") == true && $(read_gfx_observation "$index.io.7.value") == 1024 ]]
+    [[ $(read_gfx_observation "$index.io.9.offset") == 2060 && $(read_gfx_observation "$index.io.9.write") == true && $(read_gfx_observation "$index.io.9.value") == 1610612737 ]]
+    for ((i = 0; i < 6; i++)); do
+        setIndex=$((10 + i * 2))
+        clearIndex=$((setIndex + 1))
+        (( $(read_gfx_observation "$index.io.$setIndex.offset") == 0xa00 + 4 * i ))
+        (( $(read_gfx_observation "$index.io.$clearIndex.offset") == 0xa80 + 4 * i ))
+        [[ $(read_gfx_observation "$index.io.$setIndex.value") == 4294967295 && $(read_gfx_observation "$index.io.$clearIndex.value") == 0 ]]
+    done
+    [[ $(read_gfx_observation "$index.io.22.offset") == 4096 && $(read_gfx_observation "$index.io.22.value") == 10 ]]
+    [[ $(read_gfx_observation "$index.io.23.offset") == 4100 && $(read_gfx_observation "$index.io.23.value") == 10 ]]
+    [[ $(read_gfx_observation "$index.io.24.offset") == 4120 && $(read_gfx_observation "$index.io.24.value") == 2 ]]
+    [[ $(read_gfx_observation "$index.io.25.offset") == 4120 && $(read_gfx_observation "$index.io.25.value") == 2 ]]
+    [[ $(read_gfx_observation "$guard_report.mapRequests") == 1 && $(read_gfx_observation "$shadow.updates") == 19 ]]
+    [[ $(read_gfx_observation "$shadow.mappedDevicePages") == 8 ]]
+    [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 11 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 10 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 14 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-asc-control reproduced _RTK_dev_asc_config (+0x40=0x000f0401, +0x400=0x400, +0x80c=0x60000001) and _RTK_dev_wrapper_icu writes in both members"
+
+result=$("$lab" gfx-asc-timer "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+asc_timer_offsets=(251800 286480)
+for index in 0 1; do
+    slot=$((index + 1))
+    [[ $(read_gfx_observation "$index.stop") == memoryRead && $(read_gfx_observation "$index.accessIPA") == 0x206401018 ]]
+    [[ $(read_gfx_observation "$index.pcOffset") == ${asc_timer_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.physicalTimerControl") == 0 && $(read_gfx_observation "$index.io") == 26 ]]
+    [[ $(read_gfx_observation "$index.pendingIO.offset") == 4120 && $(read_gfx_observation "$index.pendingIO.width") == 4 ]]
+    ! print -r -- "$result" | plutil -extract "$index.pendingIO.store" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 14 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-asc-timer reproduced physical timer disable (CNTP_CTL_EL0=0) and IPI read at 0x206401018"
+
+result=$("$lab" gfx-asc-ipi "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+asc_ipi_offsets=(255872 290552)
+for index in 0 1; do
+    slot=$((index + 1))
+    [[ $(read_gfx_observation "$index.stop") == memoryWrite && $(read_gfx_observation "$index.accessIPA") == 0x206404100 ]]
+    [[ $(read_gfx_observation "$index.pcOffset") == ${asc_ipi_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.physicalTimerControl") == 0 && $(read_gfx_observation "$index.io") == 28 ]]
+    [[ $(read_gfx_observation "$index.io.26.offset") == 4120 && $(read_gfx_observation "$index.io.26.write") == false && $(read_gfx_observation "$index.io.26.value") == 0 ]]
+    [[ $(read_gfx_observation "$index.io.27.offset") == 4120 && $(read_gfx_observation "$index.io.27.write") == true && $(read_gfx_observation "$index.io.27.value") == 2 ]]
+    [[ $(read_gfx_observation "$index.pendingIO.offset") == 16640 && $(read_gfx_observation "$index.pendingIO.width") == 4 && $(read_gfx_observation "$index.pendingIO.store") == 17 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 14 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-asc-ipi reproduced IPI unmask (+0x1018) and INBOX mask write at 0x206404100"
+
+result=$("$lab" gfx-asc-mailbox "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+asc_mailbox_offsets=(245744 280424)
+for index in 0 1; do
+    slot=$((index + 1))
+    guard_report=$index.gfxGuard
+    shadow=$guard_report.shadow
+    req1=$guard_report.mapRequests.1
+    [[ $(read_gfx_observation "$index.stop") == systemRead && $(read_gfx_observation "$index.systemRegister") == S3_7_C15_C4_0 ]]
+    [[ $(read_gfx_observation "$index.pcOffset") == ${asc_mailbox_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.io") == 38 ]]
+    [[ $(read_gfx_observation "$index.io.28.offset") == 16640 && $(read_gfx_observation "$index.io.28.value") == 17 ]]
+    [[ $(read_gfx_observation "$index.io.33.offset") == 16640 && $(read_gfx_observation "$index.io.33.value") == 4352 ]]
+    mask=4294967295
+    bit=5
+    for i in 29 31 34 36; do
+        [[ $(read_gfx_observation "$index.io.$i.offset") == 2708 && $(read_gfx_observation "$index.io.$i.value") == $mask ]]
+        clear=$(read_gfx_observation "$index.io.$((i + 1)).value")
+        (( clear == 1 << bit ))
+        (( bit += 1 ))
+        (( mask &= ~clear ))
+    done
+    [[ $(read_gfx_observation "$guard_report.mapRequests") == 2 ]]
+    [[ $(read_gfx_observation "$req1.callOffset") == 2708 && $(read_gfx_observation "$req1.returnedTo") == 2712 ]]
+    [[ $(read_gfx_observation "$req1.command") == 16 && $(read_gfx_observation "$req1.flags") == 0x21b ]]
+    [[ $(read_gfx_observation "$req1.virtualAddress") == 0xffffff9100020000 && $(read_gfx_observation "$req1.physicalAddress") == 0x206000000 ]]
+    [[ $(read_gfx_observation "$req1.pageCount") == 256 && $(read_gfx_observation "$req1.result") == 0x0 ]]
+    [[ $(read_gfx_observation "$shadow.initializedTableEntries") == 4096 && $(read_gfx_observation "$shadow.tableLinks") == 2 ]]
+    [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 11 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 10 ]]
+    [[ $(read_gfx_observation "$shadow.mappedDevicePages") == 264 && $(read_gfx_observation "$shadow.updates") == 275 ]]
+    [[ $(read_gfx_observation "$shadow.updates.19.offset") == 65600 && $(read_gfx_observation "$shadow.updates.19.after") == $((0x0060000206000447)) ]]
+    [[ $(read_gfx_observation "$shadow.updates.91.offset") == 66176 && $(read_gfx_observation "$shadow.updates.91.after") == $((0x0060000206120447)) ]]
+    [[ $(read_gfx_observation "$shadow.updates.274.offset") == 67640 && $(read_gfx_observation "$shadow.updates.274.after") == $((0x00600002063fc447)) ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 14 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-asc-mailbox reproduced INBOX/OUTBOX masks, second GL1 command 0x10 (256-page CpAd mapping), and S3_7_C15_C4_0 read"
+
+asc_aon_offsets=(245704 280384)
+for initial in 0 1; do
+    result=$("$lab" "gfx-asc-aon$initial" "$inputs")
+    [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+    for index in 0 1; do
+        slot=$((index + 1))
+        guard_report=$index.gfxGuard
+        shadow=$guard_report.shadow
+        [[ $(read_gfx_observation "$index.initialAON") == $initial && $(read_gfx_observation "$index.finalAON") == $initial ]]
+        [[ $(read_gfx_observation "$index.preLLCFlush") == 256 ]]
+        [[ $(read_gfx_observation "$index.handledReads.4") == S3_7_C15_C4_0 && $(read_gfx_observation "$index.handledReads.5") == S3_5_C15_C7_0 ]]
+        [[ $(read_gfx_observation "$index.stop") == memoryRead && $(read_gfx_observation "$index.syndrome") == 0x92000006 ]]
+        [[ $(read_gfx_observation "$index.accessIPA") == 0x206120008 && $(read_gfx_observation "$index.pcOffset") == ${asc_aon_offsets[$slot]} ]]
+        [[ $(read_gfx_observation "$index.io") == 38 && $(read_gfx_observation "$guard_report.mapRequests") == 2 ]]
+        [[ $(read_gfx_observation "$shadow.updates") == 275 && $(read_gfx_observation "$shadow.mappedDevicePages") == 264 ]]
+        [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 11 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 10 ]]
+        [[ $(read_gfx_observation "$index.changedDataPages") == 14 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+    done
+done
+print "gfx-asc-aon0 and gfx-asc-aon1 verified S3_7_C15_C4_0 / S3_5_C15_C7_0 reads and end-to-end CpAd translation to IPA 0x206120008"

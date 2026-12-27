@@ -259,8 +259,8 @@ struct VPhoneGFXShadowTables {
 
         // Verify the guest VA resolves through authoritative tables to this exact
         // table IPA and that SPRR GL1 permits writes through that mapping.
-        let slot = try VPhoneGFXWalk(address: far, control: control, root: guestRoot,
-                                     base: guestRoot, tables: guestTables)
+        let slot = try VPhoneGFXWalk.resolve(address: far, control: control, root: guestRoot,
+                                             base: guestRoot, tables: guestTables)
         guard slot.plainTables, slot.physical == ipa,
               try Self.permission(forLeaf: slot.leaf, sprrEL1: sprrEL1, guarded: true) == .rw else {
             throw bad
@@ -314,16 +314,11 @@ struct VPhoneGFXShadowTables {
             let gl1Before = try Self.permission(forLeaf: before, sprrEL1: sprrEL1, guarded: true)
             let el1After = try Self.permission(forLeaf: value, sprrEL1: sprrEL1, guarded: false)
             let gl1After = try Self.permission(forLeaf: value, sprrEL1: sprrEL1, guarded: true)
-
-            var candidate = guestTables
-            candidate.putLE(value, at: offset)
-            let synced = try Self.synthesizeWithLevels(guestTables: candidate, guestRoot: guestRoot,
-                                                       el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
-                                                       sprrEL1: sprrEL1)
-            guestTables = candidate
-            el1Shadow = synced.el1
-            gl1Shadow = synced.gl1
-            pageLevels = synced.levels
+            let el1Leaf = try Self.translateLeaf(value, sprrEL1: sprrEL1, guarded: false)
+            let gl1Leaf = try Self.translateLeaf(value, sprrEL1: sprrEL1, guarded: true)
+            guestTables.putLE(value, at: offset)
+            el1Shadow.putLE(el1Leaf, at: offset)
+            gl1Shadow.putLE(gl1Leaf, at: offset)
             let update = Update(source: Int(pc - virtual), offset: offset,
                                 address: "0x" + String(far, radix: 16),
                                 before: before, after: value,
@@ -349,6 +344,18 @@ struct VPhoneGFXShadowTables {
             throw VPhoneT8110Error("Unsupported guarded GFX shadow table write")
         }
         return update
+    }
+
+    /// Independently re-synthesize both EL1 and GL1 shadow tables from the
+    /// authoritative guest tables and verify bit-for-bit parity with the
+    /// incrementally updated shadow buffers and page-level map.
+    func verifySynthesisParity() throws {
+        let synced = try Self.synthesizeWithLevels(guestTables: guestTables, guestRoot: guestRoot,
+                                                   el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
+                                                   sprrEL1: sprrEL1)
+        guard synced.el1 == el1Shadow, synced.gl1 == gl1Shadow, synced.levels == pageLevels else {
+            throw VPhoneT8110Error("GFX shadow tables failed synthesis parity check")
+        }
     }
 
     /// Count leaf mappings where EL1 is restricted relative to GL1 (e.g. EL1 RO/NX

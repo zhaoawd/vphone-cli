@@ -373,6 +373,12 @@ private func testGFXMapRequestAndMMIOAccess() throws {
     try check(validReq.command == 0x10 && validReq.virtualAddress == "0xffffff9100000000" &&
               validReq.physicalAddress == "0x206400000" && validReq.pageCount == 8 && validReq.flags == "0x21b")
 
+    // Second observed GL1 command == 0x10 request: CpAd 4 MiB (256 pages) at 0xffffff9100020000.
+    writeRequest(vaPFN: 0xFFFF_FF91_0002_0000 >> 14, physPFN: 0x2_0600_0000 >> 14, count: 256, flags: 0x21B)
+    let cpReq = try parseReq()
+    try check(cpReq.command == 0x10 && cpReq.virtualAddress == "0xffffff9100020000" &&
+              cpReq.physicalAddress == "0x206000000" && cpReq.pageCount == 256 && cpReq.flags == "0x21b")
+
     // Reject bad commands, misaligned/out-of-bounds addresses, zero count, invalid VA/PA/flags.
     try rejects { _ = try parseReq(addr: high + UInt64(textSize - 16)) } // inside RX __TEXT
     try rejects { _ = try parseReq(addr: high + UInt64(reqOff + 4)) }    // misaligned header

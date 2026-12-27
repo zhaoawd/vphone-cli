@@ -204,9 +204,11 @@ enum VPhoneFirmwareEntry {
         let timeout = DispatchSource.makeTimerSource(queue: queue)
         // Only the synchronous display experiment waits for another
         // process to run the AP and render between firmware invocations.
+        let isGFXMap: Bool
+        if case let .asc(mode, _, _) = target { isGFXMap = mode.gfxPlatformAddresses } else { isGFXMap = false }
         let swaps = peerMode?.swapCount(in: series) ?? 1
         let isolatedBudget = peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
-            (peerMode?.collectsLogs == true ? 1000 : 200)
+            (peerMode?.collectsLogs == true || isGFXMap ? 1000 : 200)
         let milliseconds = didSwap == nil ? isolatedBudget :
             15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
         var displayTiming = peerMode == .displayCycle && didSwap == nil ?
@@ -588,7 +590,7 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance DCP indexed access")
                 continue
             }
-            if translated, io != nil, fault.syndrome >> 25 == 0x49, fault.syndrome & 0x7FBF == 6 {
+            if translated, io != nil, guarded?.active != true, fault.syndrome >> 25 == 0x49, fault.syndrome & 0x7FBF == 6 {
                 let access = vphone_mmio_access(fault.syndrome)
                 guard access.valid, !access.sse, (access.width == 4 && !access.sf) || (access.width == 8 && access.sf) else { break }
                 let operand = hv_reg_t(rawValue: HV_REG_X0.rawValue + access.reg)
@@ -753,7 +755,8 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_get_reg(cpu, operand, &value), "firmware system register operand")
                 }
                 switch target {
-                case let .asc(mode, _, _) where mode.physicalTimer && translated && register.isPhysicalTimer:
+                case let .asc(mode, _, _) where mode.physicalTimer && translated &&
+                    guarded?.active != true && register.isPhysicalTimer:
                     if delivery != nil, !timer.accessed, register.op2 == 1, value == 0,
                        case let .asc(_, image, payload) = target {
                         var object: UInt64 = 0
