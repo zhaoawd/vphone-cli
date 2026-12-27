@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 
 /// The first program covers the entire clip volume. The second covers
 /// its right half. Derive the two rectangles independently of the rasterizer.
@@ -94,4 +95,64 @@ func testG14Viewports(_ board: VPhoneD16Board, renderer: VPhoneAGXRenderer? = ni
         _ = try frame.prepare()
     }
     print("Verified three pairs of G14 viewports on \(renderer == nil ? "CPU" : "Metal")")
+}
+
+/// Check color interpolation before the diagnostic compositor scales the
+/// intermediate from 256 x 128 to 320 x 160. Use native pixels as the input
+/// to a separate scalar composition to isolate the two steps.
+func testG14ViewportColors(_ board: VPhoneD16Board, _ renderer: VPhoneAGXRenderer,
+                           _ program: VPhoneAGXRenderProgram) throws {
+    let library = try triangleTestLibrary(renderer)
+    let descriptor = MTLRenderPipelineDescriptor()
+    descriptor.vertexFunction = library.makeFunction(name: "vphone_color")
+    descriptor.fragmentFunction = library.makeFunction(name: "vphone_fill")
+    descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+    let native = try renderer.device.makeRenderPipelineState(descriptor: descriptor)
+    let engine = VPhoneAGXDrawEngine(renderer)
+    let basic = try VPhoneFrameTrace.diagnostic(board)
+    for inset in [false, true] {
+        let trace = try basic.withGeometry(program, shape: .rebind, insetViewport: inset)
+        let frame = try VPhoneFrameMemory(trace, board: board)
+        try frame.configureDisplay()
+        let input = try frame.prepare().input
+        guard let index = trace.geometry?.first?.layer, let mesh = input.geometry[index] else {
+            throw TestFailure("Missing interpolated viewport")
+        }
+        let original = try engine.render(mesh, pipeline: native)
+        let translated = try engine.draw(mesh)
+        try check(translated.bytes == original && translated.cacheHit == inset)
+        let scalar = mesh.reference()
+        var changes = 0
+        for i in original.indices where original[i] != scalar[i] {
+            try check(i % 4 != 3 && abs(Int(original[i]) - Int(scalar[i])) == 1)
+            try check(isViewportTie(i, inset: inset, scalar: scalar[i], native: original[i]))
+            changes += 1
+        }
+        var pixels = input.pixels.map { Optional($0) }
+        pixels[index] = original
+        let composed = try VPhoneRenderInput(target: input.target, layers: input.layers, pixels: pixels)
+        let result = try renderer.render(input)
+        try check(result.bytes == composed.reference())
+        print("G14 fill inset=\(inset) matched native Metal and scalar composition, \(changes) intermediate half-level differences")
+    }
+}
+
+// Independent integer interpolation for the three rebind quads. Each
+// vertex channel is an exact multiple of 1/8. At an exact half level,
+// the two adjacent UNORM8 codes are equally far from the result.
+private func isViewportTie(_ byte: Int, inset: Bool, scalar: UInt8, native: UInt8) -> Bool {
+    let width = inset ? 48 : 64, height = inset ? 72 : 96
+    let x = byte / 4 % 256 - (inset ? 36 : 16)
+    let y = byte / 1024 - (inset ? 20 : 16)
+    let step = inset ? 60 : 80
+    guard x >= 0, x / step < 3, x % step < width, (0 ..< height).contains(y), byte % 4 < 3 else { return false }
+    let u = (2 * (x % step) + 1) * height, v = (2 * y + 1) * width
+    let area = 2 * width * height, d = area - u - v
+    let weights = d >= 0 ? [d, u, v, 0] : [0, area - v, area - u, -d]
+    let bgr = [[1, 2, 8], [8, 6, 1], [2, 8, 4], [8, 3, 7]]
+    var numerator = 0
+    for i in 0 ..< 4 {
+        numerator += weights[i] * bgr[(i + x / step) % 4][byte % 4] * 255
+    }
+    return numerator * 2 == (Int(scalar) + Int(native)) * area * 8
 }

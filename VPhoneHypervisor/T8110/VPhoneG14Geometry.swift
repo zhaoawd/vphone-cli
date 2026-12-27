@@ -141,7 +141,7 @@ enum VPhoneG14Geometry: String {
 extension VPhoneFrameTrace {
     private static func geometryBlock(_ program: VPhoneAGXRenderProgram, gpu: UInt64,
                                       textureLayout: VPhoneG14Texture.Layout, shape: VPhoneG14Geometry,
-                                      vertices: VPhoneG14VertexDispatch? = nil)
+                                      vertices: VPhoneG14VertexDispatch? = nil, insetViewport: Bool = false)
         -> (page: Data, words: [UInt32], textured: Bool) {
         let count = UInt32(shape.elements.count)
         let primitive = shape.primitive.rawValue << 8
@@ -218,7 +218,9 @@ extension VPhoneFrameTrace {
             vdm += [strip, 4, 1, 0]
         }
         write(0x100, UInt32(1 << 23 | 1 << 11) | ppFlags)
-        let viewport: [Float] = [128, 128, 64, -64, 0, 1]
+        // The optional first viewport covers 192 x 96 at (24, 8).
+        // Leave the overlay at full size to exercise the next PPP update.
+        let viewport: [Float] = insetViewport ? [120, 96, 56, -48, 0, 1] : [128, 128, 64, -64, 0, 1]
         for (index, value) in viewport.enumerated() { write(0x108 + index * 4, value.bitPattern) }
         let fs = varying ? 0x128 : 0x120
         var resources: UInt32 = usesTexture ? 0x10 : 0
@@ -266,7 +268,8 @@ extension VPhoneFrameTrace {
     /// The intermediate remains private to the compositor.
     func withGeometry(_ program: VPhoneAGXRenderProgram, textureLayout: VPhoneG14Texture.Layout = .linear,
                       shape: VPhoneG14Geometry = .triangles, overlay: VPhoneAGXRenderProgram? = nil,
-                      vertices: VPhoneG14VertexDispatch? = nil, vdmPlacement: VPhoneG14VDMPlacement = .contiguous) throws -> Self {
+                      vertices: VPhoneG14VertexDispatch? = nil, vdmPlacement: VPhoneG14VDMPlacement = .contiguous,
+                      insetViewport: Bool = false) throws -> Self {
         guard origin == .synthetic, ramBase == 0x8_0000_0000, geometry == nil,
               let index = regions.firstIndex(where: { $0.address == contexts }),
               contexts == ramBase, regions[index].data.count == 6 * 0x4000, context == 2 else {
@@ -285,7 +288,7 @@ extension VPhoneFrameTrace {
         }
         let generatedOverlay = vertices?.moving == true && overlay != nil
         var blocks = [Self.geometryBlock(program, gpu: gpu, textureLayout: textureLayout, shape: shape,
-                                         vertices: generatedOverlay ? nil : vertices)]
+                                         vertices: generatedOverlay ? nil : vertices, insetViewport: insetViewport)]
         if let overlay {
             blocks.append(Self.geometryBlock(overlay, gpu: gpu + 0x4000, textureLayout: textureLayout, shape: .triangles,
                                              vertices: generatedOverlay ? vertices : nil))

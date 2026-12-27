@@ -62,7 +62,11 @@ struct T8110Tests {
         let archives = Array(arguments.dropFirst())
         if !archives.isEmpty {
             for path in archives { try testLocalArchive(URL(fileURLWithPath: path)) }
-            try testG14Viewports(board, renderer: VPhoneAGXRenderer())
+            let renderer = try VPhoneAGXRenderer()
+            try testG14Viewports(board, renderer: renderer)
+            if let path = archives.first(where: { URL(fileURLWithPath: $0).lastPathComponent == "draw_fill.gpulib" }) {
+                try testG14ViewportColors(board, renderer, loadDrawArchive(URL(fileURLWithPath: path)))
+            }
             try graphicsMetal(archives)
         }
     }

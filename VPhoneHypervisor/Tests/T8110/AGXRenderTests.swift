@@ -197,12 +197,16 @@ private func testOrderedMetal() throws {
     print("Verified ordered fill, sampled and interpolated draws on one private target in both directions")
 }
 
+func triangleTestLibrary(_ renderer: VPhoneAGXRenderer) throws -> MTLLibrary {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Shaders/Triangle.metal")
+    return try renderer.device.makeLibrary(source: String(contentsOf: path, encoding: .utf8), options: nil)
+}
+
 func testAGXRenderMetal(_ archives: [String]) throws {
     try testOrderedMetal()
     let renderer = try VPhoneAGXRenderer()
     let engine = VPhoneAGXDrawEngine(renderer)
-    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Shaders/Triangle.metal")
-    let library = try renderer.device.makeLibrary(source: String(contentsOf: path, encoding: .utf8), options: nil)
+    let library = try triangleTestLibrary(renderer)
     let shapes: [[SIMD4<Float>]] = [
         [[-1, 1, 0, 1], [1, 1, 0, 1], [-1, -1, 0, 1]],
         [[-1, -1, 0, 1], [0.125, 0.75, 0, 1], [0.75, -0.25, 0, 1]],

@@ -13,6 +13,7 @@ struct T8110Lab {
             let sequences = ["frames", "frames-metal", "dcp-frames", "dcp-frames-metal"]
             var computedVertices = false, doubleBuffered = false, displayIRQ = false
             var vdmPlacement = VPhoneG14VDMPlacement.contiguous
+            var insetViewport = false
             var indirectCDM = false, chainedCDM = false
             var displayCycle = false, displayLive = false, displayStream = false, frameCompute = false
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
@@ -35,6 +36,8 @@ struct T8110Lab {
                 } else if option == "--linked-vdm" || option == "--called-vdm", vdmPlacement == .contiguous,
                           sequence || arguments[1] == "geometry-sample" || arguments[1] == "dcp-frame-sample" {
                     vdmPlacement = option == "--called-vdm" ? .called : .linked
+                } else if option == "--inset-viewport", !insetViewport, arguments[1] == "dcp-frame-sample" {
+                    insetViewport = true
                 } else if option == "--indirect-cdm", !indirectCDM, supportsCDM {
                     indirectCDM = true
                 } else if option == "--chained-cdm", !chainedCDM, supportsCDM {
@@ -101,7 +104,7 @@ struct T8110Lab {
                        vphone-t8110-lab cdm|submission|graphics|submit|display <firmware directory> <trace.json>
                        vphone-t8110-lab geometry-sample <firmware directory> <input.json> <G14P render.gpulib> <trace.json> [linear|gpu|twiddled [triangles|quads|u8|u16|u32|strip|strip8|strip16|strip32|restart8|restart16|restart32|indirect|indirect16|indirectRestart|multi|rebind]] [--linked-vdm | --called-vdm]
                        vphone-t8110-lab graphics-sample <firmware directory> <queued-geometry.json> <trace.json>
-                       vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--computed-vertices] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
+                       vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--inset-viewport] [--computed-vertices] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | --display-stream] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
@@ -131,7 +134,7 @@ struct T8110Lab {
                                                             chainedCDM: chainedCDM)
                     .withFirmwareQueue()
                     .withGeometry(program, textureLayout: tiled ? .gpu : .linear, shape: .rebind, overlay: overlay,
-                                  vertices: vertices, vdmPlacement: vdmPlacement)
+                                  vertices: vertices, vdmPlacement: vdmPlacement, insetViewport: insetViewport)
                     .withGraphicsQueues()
                 _ = try VPhoneFrameMemory(trace, board: board).inspectGraphics(reservingComputeSlot: true)
                 try save(trace, path: arguments[5])

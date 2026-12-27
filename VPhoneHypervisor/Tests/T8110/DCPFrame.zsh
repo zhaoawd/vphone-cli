@@ -8,8 +8,8 @@ shaders=${3:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-dcp-frame.XXXXXXXX")
 function cleanup_dcp_frame_test() {
-    rm -f "$out"/boot-{fill,tex,fill-tex,tex-fill}-{queue.json,render.json,frame.png}
-    rm -f "$out"/boot-{fill,tex,fill-tex,tex-fill}-{dcp-frame,dcp-frame-reference}.{json,png}
+    rm -f "$out"/{boot,inset}-{fill,tex,fill-tex,tex-fill}-{queue.json,render.json,frame.png}
+    rm -f "$out"/{boot,inset}-{fill,tex,fill-tex,tex-fill}-{dcp-frame,dcp-frame-reference}.{json,png}
     rm -f "$out"/vertices-{fill,tex,fill-tex,tex-fill}-{queue.json,dcp-frame.json,dcp-frame-reference.json,dcp-frame.png,dcp-frame-reference.png}
     rm -f "$out"/{dcp-frames,dcp-frames-metal}.json
     rm -f "$out"/indirect-{linked,called}-{fill,tex,fill-tex,tex-fill}-{queue.json,grids.json,report.json,frame.png}
@@ -37,11 +37,21 @@ function check_replay_budget() {
     (( expected == wait_credit && elapsed < 1000000000 + credit + wait_credit ))
 }
 
-for fragment in fill tex fill-tex tex-fill; do
-    base="$out/boot-$fragment"
+if "$lab" dcp-frame-sample "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_fill.gpulib" \
+    "$out/boot-fill-queue.json" --inset-viewport --inset-viewport >/dev/null 2>&1; then
+    print -u2 "Unexpected acceptance of duplicate viewport options"
+    exit 1
+fi
+for variant in {boot,inset}-{fill,tex,fill-tex,tex-fill}; do
+    profile=${variant%%-*}
+    fragment=${variant#*-}
+    base="$out/$variant"
+    viewport=()
+    if [[ $profile == inset ]]; then viewport=(--inset-viewport); fi
     overlay=()
     if [[ $fragment == *-* ]]; then overlay=("$shaders/draw_${fragment#*-}.gpulib"); fi
-    "$lab" dcp-frame-sample "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_${fragment%%-*}.gpulib" "$base-queue.json" "${overlay[@]}"
+    "$lab" dcp-frame-sample "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_${fragment%%-*}.gpulib" \
+        "$base-queue.json" "${overlay[@]}" "${viewport[@]}"
     "$lab" replay "$inputs" "$base-queue.json" "$base-frame.png" > "$base-render.json"
     [[ $(plutil -extract guest.console raw -o - "$base-render.json") == DITTGR ]]
     [[ $(plutil -extract guest.irqCount raw -o - "$base-render.json") == 3 ]]
@@ -56,7 +66,7 @@ for fragment in fill tex fill-tex tex-fill; do
     [[ $(plutil -extract maxExportError raw -o - "$base-render.json") == 0 ]]
     error=$(plutil -extract maxReferenceError raw -o - "$base-render.json")
     [[ $error == 0 || $error == 1 ]]
-    print "G14 $fragment matched the DCP timing on 622 pages, CPU difference $error"
+    print "G14 $variant matched the DCP timing on 622 pages, CPU difference $error"
 
     for probe in dcp-frame-reference dcp-frame; do
         report="$base-$probe.json"
@@ -88,14 +98,21 @@ for fragment in fill tex fill-tex tex-fill; do
     cmp "$base-frame.png" "$base-dcp-frame.png"
     if [[ $fragment == *-* ]]; then
         for control in fill tex; do
-            if cmp -s "$base-frame.png" "$out/boot-$control-frame.png"; then
+            if cmp -s "$base-frame.png" "$out/$profile-$control-frame.png"; then
                 print -u2 "$fragment produced the same frame as $control"
                 exit 1
             fi
         done
     fi
     if [[ $error == 0 ]]; then cmp "$base-frame.png" "$base-dcp-frame-reference.png"; fi
-    print "DCP accepted $fragment layers over the scalar and Metal render pages and preserved the output"
+    print "DCP accepted $variant layers over the scalar and Metal render pages and preserved the output"
+    if [[ $profile == inset ]]; then
+        if cmp -s "$base-frame.png" "$out/boot-$fragment-frame.png"; then
+            print -u2 "The inset viewport did not change $fragment"
+            exit 1
+        fi
+        continue
+    fi
 
     generated="$out/vertices-$fragment"
     "$lab" dcp-frame-sample "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_${fragment%%-*}.gpulib" \
@@ -142,6 +159,7 @@ done
 
 # These controls send only the last image from each buffer.
 for mode switches in frames "--double-buffer --display-irq" dcp-frames "--display-irq" \
+        frames "--inset-viewport" \
         dcp-frames "--double-buffer --display-irq --display-irq" \
         frames "--called-vdm --linked-vdm" frames "--linked-vdm --called-vdm" \
         frames "--called-vdm --called-vdm" frames "--linked-vdm --linked-vdm"; do
