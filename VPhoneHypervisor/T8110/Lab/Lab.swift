@@ -79,7 +79,8 @@ struct T8110Lab {
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
             var stream: VPhoneDCPAFK.Series?
-            if arguments.count == 4, ["dcp-display-stream", "dcp-display-hpd"].contains(arguments[1]) {
+            if arguments.count == 4, arguments[1].hasPrefix("dcp-"),
+               VPhoneASCEntry.Mode(rawValue: String(arguments[1].dropFirst(4)))?.isStream == true {
                 guard let count = Int(arguments.removeLast()), let series = VPhoneDCPAFK.Series(rawValue: count) else {
                     throw VPhoneT8110Error("Expected 2...1024 DCP swaps")
                 }
@@ -93,7 +94,7 @@ struct T8110Lab {
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab dcp-image|dcp-callers|\(dcp.joined(separator: "|")) <firmware directory>
-                       vphone-t8110-lab dcp-display-stream|dcp-display-hpd <firmware directory> [swap count]
+                       vphone-t8110-lab dcp-display-stream|dcp-display-hpd|dcp-display-modes <firmware directory> [swap count]
                        vphone-t8110-lab ap-map|ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>
                        vphone-t8110-lab exclusive|exclusive-model
                        vphone-t8110-lab queues <G14 capture.json>

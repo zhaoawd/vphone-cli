@@ -65,8 +65,8 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var hpd, finalHPD: HPD?
     private(set) var powerResult: UInt32?
     private(set) var query: Operation?
-    private(set) var timing: Timing?
-    private(set) var color: Color?
+    private(set) var timing, finalTiming: Timing?
+    private(set) var color, finalColor: Color?
     private(set) var modeResult: UInt32?
     private(set) var swapID: UInt32?
     private(set) var beginWord4, layerWord4: UInt32?
@@ -251,7 +251,9 @@ struct VPhoneDCPAFK: Encodable {
         // On D16AP after a repeated display IRQ, GET_HPD returns a
         // different pair from SWAP_BEGIN. The field meanings are unknown.
         let fields = ReplyFields(word4: data.u32(4), word36: data.u32(36))
-        if repeatIRQ && operation == .hpd {
+        if swapID != nil, operation == .timing || operation == .color {
+            guard fields == finalHPDFields else { return false }
+        } else if repeatIRQ && operation == .hpd {
             guard swapID != nil, fields == ReplyFields(word4: 0x438, word36: 0x438) else { return false }
         } else if fields.word4 != (repeatIRQ ? 0x100 : 0) || fields.word36 != 0 { return false }
         switch operation {
@@ -268,13 +270,15 @@ struct VPhoneDCPAFK: Encodable {
             phase = .queried
         case .timing:
             guard data.u32(52) == 1 else { return false }
-            timing = Timing(valid: data.u32(56), width: data.u32(60), height: data.u32(64),
-                            fpsRaw: data.u32(68), word4: data.u32(72), word5: data.u32(76))
+            let value = Timing(valid: data.u32(56), width: data.u32(60), height: data.u32(64),
+                               fpsRaw: data.u32(68), word4: data.u32(72), word5: data.u32(76))
+            if swapID == nil { timing = value } else { finalTiming = value }
             phase = .timingReply
         case .color:
             guard data.u32(52) == 1 else { return false }
-            color = Color(valid: data.u32(56), colorimetry: data.u32(60), eotf: data.u32(64),
-                          encoding: data.u32(68), bpp: data.u32(72), word5: data.u32(76))
+            let value = Color(valid: data.u32(56), colorimetry: data.u32(60), eotf: data.u32(64),
+                              encoding: data.u32(68), bpp: data.u32(72), word5: data.u32(76))
+            if swapID == nil { color = value } else { finalColor = value }
             phase = .colorReply
         case .swapBegin:
             guard previousSwap?.id != data.u32(64), !earlierSwaps.contains(where: { $0.id == data.u32(64) }) else { return false }
@@ -290,6 +294,10 @@ struct VPhoneDCPAFK: Encodable {
         switch (phase, op) {
         case (.announced, .panelOn), (.announced, .hpd): sequence == 0
         case (.powerReply, .hpd): sequence == 1 && powerResult == 0
+        case (.queried, .timing) where swapID != nil:
+            sequence == beginSequence + 3 && finalHPD?.connected == true && finalHPD?.timingCount == 1
+        case (.timingReply, .color) where swapID != nil:
+            sequence == beginSequence + 4 && finalTiming != nil && finalHPD?.colorCount == 1
         case (.queried, .timing):
             sequence == 2 && powerResult == 0 && hpd?.connected == true && hpd?.timingCount == 1
         case (.timingReply, .color): sequence == 3 && hpd?.colorCount == 1

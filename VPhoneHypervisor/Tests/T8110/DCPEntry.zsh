@@ -1478,7 +1478,7 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         print "$probe completed $count boot swaps with $programmed plane programming sequences"
     done
 
-    for probe in dcp-display-stream dcp-display-hpd; do
+    for probe in dcp-display-stream dcp-display-hpd dcp-display-modes; do
         for count in 1 1025; do
             if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
                 print -u2 "Unexpected $probe length $count"
@@ -1527,5 +1527,30 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         done
         [[ $(dcp_observation finalHPDFields.word4) == $pair && $(dcp_observation finalHPDFields.word36) == $pair ]]
         print "DCP answered GET_HPD after $count swaps at sequence $((6 + 3 * count)), TX $tx and RX $rx"
+    done
+    # The RX writer reaches zero on the last color reply for 59 swaps
+    # and on GET_HPD for 60. At counts 83, 168 and 254 the low byte of
+    # the timing, color and GET_HPD sequence respectively becomes zero.
+    for count tx rx in 2 2176 1600 3 2752 1856 59 2688 0 60 3264 256 \
+            83 384 6144 168 960 11712 254 2112 1408; do
+        check_dcp_stream dcp-display-modes "$count" "$tx" "$rx"
+        [[ $(dcp_observation phase) == colorReply && $(dcp_observation modeResult) == 0 ]]
+        (( $(dcp_observation sequence) == 8 + 3 * count ))
+        [[ $(dcp_observation finalHPD.result) == 0 && $(dcp_observation finalHPD.connected) == true ]]
+        for record in timing finalTiming; do
+            for key expected in valid 1 width 1080 height 2340 fpsRaw 3932160 word4 0 word5 0; do
+                [[ $(dcp_observation "$record.$key") == $expected ]]
+            done
+        done
+        for record in color finalColor; do
+            for key expected in valid 1 colorimetry 1 encoding 2 eotf 1 bpp 32 word5 4294967295; do
+                [[ $(dcp_observation "$record.$key") == $expected ]]
+            done
+        done
+        if (( count == 59 || count == 60 )); then
+            (( $(dcp_observation rxWraps.0.sequence) == (count == 59 ? 185 : 186) ))
+            [[ $(dcp_observation rxWraps.0.from) == 16064 && $(dcp_observation rxWraps.0.to) == 0 ]]
+        fi
+        print "DCP returned both original mode records after $count swaps at sequence $((8 + 3 * count))"
     done
 fi

@@ -764,12 +764,62 @@ private func testAFKFinalHPD(_ complete: VPhoneASCFIFOTrace, _ initial: Data) th
     try check(reply.finalHPDFields == .init(word4: 1080, word36: 1080))
     try check(reply.endResult == last.endResult && reply.endFields == last.endFields && reply.swapID == last.swapID)
     try check(reply.layer == last.layer && reply.previousSwap == last.previousSwap && reply.earlierSwaps == last.earlierSwaps)
-    try check(!reply.canPost(.hpd) && !reply.canPost(.swapBegin) && !reply.canPost(.timing))
+    try check(!reply.canPost(.hpd) && !reply.canPost(.swapBegin) && reply.canPost(.timing))
+    try check(!reply.canPost(.color) && !reply.canPost(.setMode))
+    try testAFKFinalModes(peer, bytes, notification)
+    for count in [UInt32(0), .max] {
+        var other = peer, changed = bytes
+        changed.putLE(count, at: entry + 72)
+        try check(other.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
+        try changed.withUnsafeMutableBytes { try other.receiveAFK($0) }
+        try check(other.afk?.finalHPD?.timingCount == count && other.afk?.canPost(.timing) == false)
+    }
     // Preserve both results if the response reports a changed connection.
     bytes.putLE(UInt32(0), at: entry + 68)
     try check(peer.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
     try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
     try check(peer.afk?.hpd?.connected == true && peer.afk?.finalHPD?.connected == false)
+    try check(peer.afk?.canPost(.timing) == false)
+}
+
+private func testAFKFinalModes(_ sent: VPhoneASCFIFOTrace, _ initial: Data, _ notification: UInt64) throws {
+    let rx = 16384, start = rx + 192
+    for colors in [UInt32(1), 0, .max] {
+        var peer = sent, bytes = initial
+        bytes.putLE(colors, at: start + 2752 + 76)
+        try check(peer.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
+        try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+        for op in [VPhoneDCPAFK.Operation.timing, .color] {
+            let timing = op == .timing
+            let offset = timing ? 2880 : 3008, entry = start + offset
+            let sequence: UInt32 = timing ? 31 : 32
+            let next = offset + 128
+            let word = UInt64(0x85) << 48 | UInt64(offset) << 32 | UInt64(next) << 16 | UInt64(offset)
+            try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(op, in: $0)) }
+            let queued = peer
+            try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+            bytes.putLE(UInt32(timing ? 5504 : 5632), at: 64)
+            bytes.putLE(UInt32(next), at: rx + 128)
+            for (index, value): (Int, UInt32) in [
+                (0, 0x2050_4F49), (4, 80), (8, 19), (16, sequence << 8 | 2), (20, 1080),
+                (32, 40), (36, 0x00C0_2004), (48, 1), (52, 1080), (60, op.rawValue), (64, 36), (68, 1),
+            ] { bytes.putLE(value, at: entry + index) }
+            // Distinct records must not replace the ones used for SET_MODE.
+            let words: [UInt32] = timing ? [1, 1080, 2340, 30 << 16, 2, 3] : [1, 1, 1, 2, 24, 7]
+            for (i, value) in words.enumerated() { bytes.putLE(value, at: entry + 72 + i * 4) }
+            let reply = try testAFKReply(queued, peer, bytes, word, next: next, extraFields: [20, 21, 56, 60, 64, 68])
+            try check(reply.timing == sent.afk?.timing && reply.color == sent.afk?.color)
+            try check(reply.finalTiming == .init(valid: 1, width: 1080, height: 2340, fpsRaw: 30 << 16, word4: 2, word5: 3))
+            try check(reply.canPost(.color) == (timing && colors == 1))
+            try check(!reply.canPost(.timing) && !reply.canPost(.setMode) && !reply.canPost(.swapBegin))
+            if !timing {
+                try check(reply.finalColor == .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 24, word5: 7))
+            }
+            if colors != 1 { break }
+            try check(peer.transfer(.init(offset: 0x4820, first: word, second: 35)) != nil)
+            try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+        }
+    }
 }
 
 private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ request: Data) throws {
@@ -808,6 +858,7 @@ private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTra
         try check(peer.afk?.previousSwap == sent.afk?.previousSwap)
         try check(peer.afk?.finalHPD == sent.afk?.finalHPD)
         try check(peer.afk?.finalHPDFields == sent.afk?.finalHPDFields)
+        try check(peer.afk?.finalTiming == sent.afk?.finalTiming && peer.afk?.finalColor == sent.afk?.finalColor)
     }
     for (word, ep): (UInt64, UInt64) in [(recv, 32), (recv ^ 1, 35), (recv ^ (1 << 16), 35), (recv ^ (1 << 32), 35)] {
         var bad = sent

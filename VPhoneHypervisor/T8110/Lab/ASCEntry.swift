@@ -60,7 +60,7 @@ enum VPhoneASCEntry {
         case displayNew = "display-new", displaySame = "display-same"
         case displayThird = "display-third", displayThirdZero = "display-third-zero"
         case displayThirdIRQ = "display-third-irq", displayCycle = "display-cycle"
-        case displayStream = "display-stream", displayHPD = "display-hpd"
+        case displayStream = "display-stream", displayHPD = "display-hpd", displayModes = "display-modes"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
@@ -90,7 +90,7 @@ enum VPhoneASCEntry {
                                   .displayIRQ, .displayZero, .displayBit3, .displayBit10, .displayBit11, .displayBit20,
                                   .displayBit30, .displayBit31, .displayDSI, .displayRequest, .displayPlane, .displayTables,
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
-                                  .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD]
+                                  .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes]
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
         var gfxGuard: Bool { [.gfxEnter, .gfxStack, .gfxExit, .gfxReturn, .gfxDispatch].contains(self) || gfxRestriction }
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested || gfxGuard }
@@ -133,7 +133,7 @@ enum VPhoneASCEntry {
             case .displayTables: .tables
             case .displayReturned: .returned
             case .displaySame, .displayNew, .displayThird, .displayThirdZero,
-                 .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD: .reply
+                 .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes: .reply
             default: nil
             }
         }
@@ -154,11 +154,11 @@ enum VPhoneASCEntry {
             self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew ||
                 self == .secondTimer || displayInput != nil
         }
-        var isStream: Bool { self == .displayStream || self == .displayHPD }
+        var isStream: Bool { self == .displayStream || self == .displayHPD || self == .displayModes }
         var series: VPhoneDCPAFK.Series { isStream ? .stream : .cycle }
         func swapCount(in series: VPhoneDCPAFK.Series) -> Int {
             switch self {
-            case .displayCycle, .displayStream, .displayHPD: series.rawValue
+            case .displayCycle, .displayStream, .displayHPD, .displayModes: series.rawValue
             case .displayThird, .displayThirdZero, .displayThirdIRQ: 3
             default: secondSwap ? 2 : 1
             }
@@ -166,7 +166,7 @@ enum VPhoneASCEntry {
         var repeatInput: VPhoneDCPDisplayIRQ.Input? {
             switch self {
             case .displayThirdZero: .zero
-            case .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD: .bit10
+            case .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes: .bit10
             default: nil
             }
         }
@@ -332,8 +332,15 @@ enum VPhoneASCEntry {
         func afkCommand(_ sequence: UInt16, swaps: Int) -> VPhoneDCPAFK.Operation? {
             if sequence == 0 { return afkOperation }
             if sequence >= 11 {
-                if self == .displayHPD, Int(sequence) == 5 + swaps * 3 { return .hpd }
-                guard Int(sequence) < 5 + swaps * 3 else { return nil }
+                let last = 5 + swaps * 3
+                if Int(sequence) >= last {
+                    switch (self, Int(sequence) - last) {
+                    case (.displayHPD, 0), (.displayModes, 0): return .hpd
+                    case (.displayModes, 1): return .timing
+                    case (.displayModes, 2): return .color
+                    default: return nil
+                    }
+                }
                 switch (sequence - 11) % 3 {
                 case 0: return .swapBegin
                 case 1: return .swapLayer
