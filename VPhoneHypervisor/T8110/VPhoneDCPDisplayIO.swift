@@ -301,6 +301,18 @@ struct VPhoneDCPPipe: Encodable {
     private(set) var pioControl: UInt32 = 0
     private(set) var tunables: VPhoneDCPTunables?
     private(set) var program: VPhoneDCPPipeProgram?
+    private(set) var wake: VPhoneDCPWakeSequence?
+
+    mutating func beginWake() -> Bool {
+        guard offIRQ?.completedM3 == true, powerTable?.tailComplete == true, program?.resetObserved == true,
+              let writes = tunables?.writes, let count = program?.restored,
+              let input = log.first(where: { $0.window == 1 && $0.offset == 0x46030 && !$0.write })
+        else { return false }
+        let matches = swapTables?.runs.filter { $0.window == 0 && $0.start == 0x46094 }
+        let prior = swapTables?.complete == true && matches?.count == 1 ? matches?.first : nil
+        return wake?.begin(input, counts: (writes, count), prior: prior) == true
+    }
+
     enum ModeSet: String, Encodable { case writes, firstZero, bothZero, panel }
     private(set) var modeSet: ModeSet?
     private(set) var modeStep = 0
@@ -389,7 +401,8 @@ struct VPhoneDCPPipe: Encodable {
             total + update.irq.log.count + (update.tables?.writes ?? 0) + (update.tables?.zeroInputs ?? 0)
         }
         let off = (offIRQ?.log.count ?? 0) + (powerTable?.accessCount ?? 0)
-        return setup + (program?.writes ?? 0) + swap + second + repeated + off
+        let initial = setup + (program?.writes ?? 0) + swap + second
+        return initial + repeated + off + (wake?.accessCount ?? 0)
     }
     private(set) var log = [Access]()
     private(set) var pending: Pending?
@@ -398,7 +411,7 @@ struct VPhoneDCPPipe: Encodable {
          tunableMode: VPhoneDCPTunables.Mode? = nil, pioDMA: PIODMA? = nil,
          programming: VPhoneDCPPipeProgram.Mode? = nil, timing: VPhoneDCPPipeProgram.Timing? = nil,
          series: VPhoneDCPAFK.Series = .cycle, powerTable input: VPhoneDCPPowerTable.Input? = nil,
-         tailZero: Bool = false) throws {
+         tailZero: Bool = false, wakeStep: VPhoneDCPWakeSequence.Step? = nil) throws {
         self.series = series
         guard !tailZero || input == .last else { throw VPhoneT8110Error("Missing last upload for DCP tail reads") }
         powerTable = input.map { VPhoneDCPPowerTable($0, tailZero: tailZero) }
@@ -408,6 +421,7 @@ struct VPhoneDCPPipe: Encodable {
         guard pioDMA == nil || tunableMode == .blocks else { throw VPhoneT8110Error("Missing pipe blocks for PIODMA") }
         self.pioDMA = pioDMA
         if let tunableMode { tunables = .init(mode: tunableMode) }
+        wake = wakeStep.map(VPhoneDCPWakeSequence.init)
         switch state {
         case .revisionOnly:
             dimensions = nil
@@ -476,6 +490,12 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= bank.base, ipa - bank.base <= bank.size - 4 else { return nil }
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
+        if wake?.started == true {
+            guard !postIndex, tail == nil,
+                  let result = wake?.access(window: bank.index, offset: offset, write: write) else { return nil }
+            pending = nil
+            return result
+        }
         if offIRQ != nil {
             if !postIndex, tail == .m3Cycle, modeCommandEnabled, offIRQ?.completedM3 == true,
                bank.index == 1, write == nil, let value = powerTable?.read(offset) {
@@ -554,6 +574,7 @@ struct VPhoneDCPPipe: Encodable {
                     return nil
                 }
                 if capture { _ = powerTable?.store(offset, write) }
+                wake?.captureProgram(offset, value: write)
                 pending = nil
                 return write
             case (1, _) where tunables != nil && VPhoneDCPTunables.contains(offset):
@@ -562,6 +583,7 @@ struct VPhoneDCPPipe: Encodable {
                     return nil
                 }
                 program?.captureStore(offset, value: write)
+                wake?.captureTuning(offset, value: write)
                 pending = nil
                 return write
             default: return nil

@@ -100,6 +100,12 @@ enum VPhoneASCEntry {
         case displayOffOnPMGR = "display-off-on-pmgr"
         case displayOffOnSelect = "display-off-on-select"
         case displayOffOnNotify = "display-off-on-notify"
+        case displayOffOnRead = "display-off-on-read"
+        case displayOffOnWrites = "display-off-on-writes"
+        case displayOffOnRestore = "display-off-on-restore"
+        case displayOffOnSwap = "display-off-on-swap"
+        case displayOffOnProgram = "display-off-on-program"
+        case displayOffOnSize = "display-off-on-size"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -116,7 +122,8 @@ enum VPhoneASCEntry {
                                               .displayOffGP12Zero, .displayOffGP12One,
                                               .displayOffSelect, .displayOffNotify, .displayOffReply,
                                               .displayOffHPDPending, .displayOffHPD, .displayOffOn, .displayOffOnPMGR,
-                                              .displayOffOnSelect, .displayOffOnNotify]
+                                              .displayOffOnSelect, .displayOffOnNotify, .displayOffOnRead, .displayOffOnWrites,
+                                              .displayOffOnRestore, .displayOffOnSwap, .displayOffOnProgram, .displayOffOnSize]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -262,6 +269,17 @@ enum VPhoneASCEntry {
             switch self {
             case .displayOffOnSelect: .select
             case .displayOffOnNotify: .notify
+            default: wakePipe == nil ? nil : .notify
+            }
+        }
+        var wakePipe: VPhoneDCPWakeSequence.Step? {
+            switch self {
+            case .displayOffOnRead: .read
+            case .displayOffOnWrites: .writes
+            case .displayOffOnRestore: .restore
+            case .displayOffOnSwap: .swap
+            case .displayOffOnProgram: .program
+            case .displayOffOnSize: .size
             default: nil
             }
         }
@@ -637,7 +655,8 @@ enum VPhoneASCEntry {
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state,
                                              tunableMode: mode.tunableMode, pioDMA: mode.pioDMA,
                                              programming: mode.programming, timing: mode.timing, series: series,
-                                             powerTable: mode.powerTable, tailZero: mode.tailZero)
+                                             powerTable: mode.powerTable, tailZero: mode.tailZero,
+                                             wakeStep: mode.wakePipe)
             if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
             if let dsi = mode.dsi { display?.dsi = try VPhoneDCPDSI(board, mode: dsi) }
             if mode == .m3PMGR || mode.gp13 != nil {

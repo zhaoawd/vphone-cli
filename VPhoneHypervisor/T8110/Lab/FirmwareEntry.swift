@@ -734,6 +734,13 @@ enum VPhoneFirmwareEntry {
                 } else if let value = display?.performance?.access(ipa: fault.physical_address,
                                                                   width: Int(access.width), write: access.store ? raw : nil,
                                                                   afterSleep: afterSleep, afterWake: afterWake) {
+                    if peerMode?.wakePipe != nil, afterWake == .notify, access.store,
+                       fault.physical_address == display?.performance?.port {
+                        guard display?.performance?.wakeNotification == 1 << 61,
+                              display?.pipe?.beginWake() == true else {
+                            throw VPhoneT8110Error("Incomplete DCP display state before wake read")
+                        }
+                    }
                     if peerMode?.placement != nil, display?.performance?.swapNotification != nil,
                        display?.pipe?.plane == nil, display?.pipe?.beginPlane(tables: peerMode?.tableMode) != true {
                         throw VPhoneT8110Error("PTD notification without completed mode programming")

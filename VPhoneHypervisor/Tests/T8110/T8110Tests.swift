@@ -83,6 +83,7 @@ struct T8110Tests {
             try testBootImage()
             try testPMGRLayout()
             try testDCPSwap()
+            try testDCPWakeSequence()
             try testAIC()
             try testSamsungUART()
             try testASC()
