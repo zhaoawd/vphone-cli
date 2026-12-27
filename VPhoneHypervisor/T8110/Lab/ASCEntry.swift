@@ -60,7 +60,7 @@ enum VPhoneASCEntry {
         case displayNew = "display-new", displaySame = "display-same"
         case displayThird = "display-third", displayThirdZero = "display-third-zero"
         case displayThirdIRQ = "display-third-irq", displayCycle = "display-cycle"
-        case displayStream = "display-stream"
+        case displayStream = "display-stream", displayHPD = "display-hpd"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
@@ -90,7 +90,7 @@ enum VPhoneASCEntry {
                                   .displayIRQ, .displayZero, .displayBit3, .displayBit10, .displayBit11, .displayBit20,
                                   .displayBit30, .displayBit31, .displayDSI, .displayRequest, .displayPlane, .displayTables,
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
-                                  .displayThirdIRQ, .displayCycle, .displayStream]
+                                  .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD]
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
         var gfxGuard: Bool { [.gfxEnter, .gfxStack, .gfxExit, .gfxReturn, .gfxDispatch].contains(self) || gfxRestriction }
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested || gfxGuard }
@@ -132,7 +132,8 @@ enum VPhoneASCEntry {
             case .displayPlane: .plane
             case .displayTables: .tables
             case .displayReturned: .returned
-            case .displaySame, .displayNew, .displayThird, .displayThirdZero, .displayThirdIRQ, .displayCycle, .displayStream: .reply
+            case .displaySame, .displayNew, .displayThird, .displayThirdZero,
+                 .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD: .reply
             default: nil
             }
         }
@@ -153,10 +154,11 @@ enum VPhoneASCEntry {
             self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew ||
                 self == .secondTimer || displayInput != nil
         }
-        var series: VPhoneDCPAFK.Series { self == .displayStream ? .stream : .cycle }
+        var isStream: Bool { self == .displayStream || self == .displayHPD }
+        var series: VPhoneDCPAFK.Series { isStream ? .stream : .cycle }
         func swapCount(in series: VPhoneDCPAFK.Series) -> Int {
             switch self {
-            case .displayCycle, .displayStream: series.rawValue
+            case .displayCycle, .displayStream, .displayHPD: series.rawValue
             case .displayThird, .displayThirdZero, .displayThirdIRQ: 3
             default: secondSwap ? 2 : 1
             }
@@ -164,7 +166,7 @@ enum VPhoneASCEntry {
         var repeatInput: VPhoneDCPDisplayIRQ.Input? {
             switch self {
             case .displayThirdZero: .zero
-            case .displayThirdIRQ, .displayCycle, .displayStream: .bit10
+            case .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD: .bit10
             default: nil
             }
         }
@@ -330,6 +332,7 @@ enum VPhoneASCEntry {
         func afkCommand(_ sequence: UInt16, swaps: Int) -> VPhoneDCPAFK.Operation? {
             if sequence == 0 { return afkOperation }
             if sequence >= 11 {
+                if self == .displayHPD, Int(sequence) == 5 + swaps * 3 { return .hpd }
                 guard Int(sequence) < 5 + swaps * 3 else { return nil }
                 switch (sequence - 11) % 3 {
                 case 0: return .swapBegin
@@ -413,9 +416,9 @@ enum VPhoneASCEntry {
                     didSwap: SwapObserver? = nil, stream: VPhoneDCPAFK.Series? = nil) throws -> VPhoneFirmwareEntry.Observation {
         let series = stream ?? mode.series
         let swaps = mode.swapCount(in: series)
-        let repeated = mode == .displayCycle || mode == .displayStream
+        let repeated = mode == .displayCycle || mode.isStream
         guard !replaySetup || mode == .modeReady,
-              stream == nil || mode == .displayStream, didSwap == nil || redraw != nil,
+              stream == nil || mode.isStream, didSwap == nil || redraw != nil,
               (redraw != nil) == (repeated && !bootFrames.isEmpty),
               bootFrames.isEmpty || (mode == .swapStatus && bootFrames.count == 1) ||
               ((mode == .secondNew || mode == .displayNew || repeated) && bootFrames.count == 2 &&
@@ -438,7 +441,7 @@ enum VPhoneASCEntry {
         let profile: VPhoneASCIOP.Profile = mode.fifoEnabled ? .fifo :
             (mode.mailboxControl ? .mailbox : (mode == .ipi ? .ipi : .control))
         let capacity: VPhoneASCIOP.LogCapacity
-        if mode == .displayStream { capacity = .displayStream(series) }
+        if mode.isStream { capacity = .displayStream(series) }
         else if swaps > 2 { capacity = .displaySequence }
         else { capacity = mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard }
         let io = try mode.ascControl ? VPhoneASCIOP(board?.devices["dcp"], profile: profile, capacity: capacity) : nil

@@ -6,6 +6,20 @@ inputs=${2:a}
 cd "${0:a:h}"
 dcp_observation() { print -r -- "$result" | plutil -extract "$1" raw -o - -; }
 
+# Retain the failing assertion and the last available stop. Some checks
+# narrow result to an AFK subobject, so individual fields may be absent.
+report_dcp_failure() {
+    local key value
+    (( ZSH_SUBSHELL == 0 )) || return 0
+    print -u2 "DCP assertion failed at $1"
+    [[ -n ${result-} ]] || return 0
+    for key in stop pc afk.phase afk.sequence displayTiming.elapsedNanoseconds displayTiming.threadNanoseconds; do
+        value=$(dcp_observation "$key" 2>/dev/null) || continue
+        print -u2 "$key=$value"
+    done
+}
+trap 'report_dcp_failure "$0:$LINENO"' ZERR
+
 for probe in dcp-entry dcp-setup dcp-linked; do
     result=$("$lab" "$probe" "$inputs")
     [[ $(dcp_observation member) == dcp && $(dcp_observation stop) == memoryWrite ]]
@@ -1464,16 +1478,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         print "$probe completed $count boot swaps with $programmed plane programming sequences"
     done
 
-    for count in 1 1025; do
-        if "$lab" dcp-display-stream "$inputs" "$count" >/dev/null 2>&1; then
-            print -u2 "Unexpected DCP stream length $count"
-            exit 1
-        fi
+    for probe in dcp-display-stream dcp-display-hpd; do
+        for count in 1 1025; do
+            if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
+                print -u2 "Unexpected $probe length $count"
+                exit 1
+            fi
+        done
     done
-    # Sequence 256 is SWAP_SET_LAYER on swap 84. At 260 swaps the
-    # firmware has also published a repeated header on the RX ring.
-    for count tx rx in 83 16128 5760 84 576 6016 85 1152 6272 260 5184 2560; do
-        result=$("$lab" dcp-display-stream "$inputs" "$count")
+    check_dcp_stream() {
+        local probe=$1 count=$2 tx=$3 rx=$4 cursor
+        result=$("$lab" "$probe" "$inputs" "$count")
         [[ $(dcp_observation stop) == wait && $(dcp_observation changedTextPages) == 0 ]]
         [[ $(dcp_observation logPaddingChanged) == false && $(dcp_observation pendingForIOP) == 0 ]]
         [[ $(dcp_observation toAP) == 0 && $(dcp_observation afk.endResult) == 0 ]]
@@ -1482,8 +1497,14 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             (( $(dcp_observation afkProgress.tx.$cursor) == tx && $(dcp_observation afkProgress.rx.$cursor) == rx ))
         done
         result=$(print -r -- "$result" | plutil -extract afk json -o - -)
-        [[ $(dcp_observation phase) == endReply && $(dcp_observation layerResult) == 0 ]]
+        [[ $(dcp_observation layerResult) == 0 ]]
         (( $(dcp_observation series) == count && $(dcp_observation swapID) == count ))
+    }
+    # Sequence 256 is SWAP_SET_LAYER on swap 84. At 260 swaps the
+    # firmware has also published a repeated header on the RX ring.
+    for count tx rx in 83 16128 5760 84 576 6016 85 1152 6272 260 5184 2560; do
+        check_dcp_stream dcp-display-stream "$count" "$tx" "$rx"
+        [[ $(dcp_observation phase) == endReply ]]
         (( $(dcp_observation sequence) == 5 + 3 * count ))
         if (( count == 260 )); then
             [[ $(dcp_observation rxWraps) == 4 && $(dcp_observation txWraps) == 9 ]]
@@ -1491,5 +1512,20 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             [[ $(dcp_observation rxWraps.3.from) == 16128 && $(dcp_observation rxWraps.3.to) == 128 ]]
         fi
         print "DCP completed $count swaps at sequence $((5 + 3 * count)), TX $tx and RX $rx"
+    done
+    # A final GET_HPD adds a 128-byte request and reply. After 83
+    # swaps only 64 bytes remain at the end of the TX ring.
+    for count tx rx pair in 2 1920 1344 0 3 2496 1600 1080 8 5376 2880 1080 83 128 5888 1080 84 704 6144 1080; do
+        check_dcp_stream dcp-display-hpd "$count" "$tx" "$rx"
+        [[ $(dcp_observation phase) == queried && $(dcp_observation powerResult) == 0 ]]
+        [[ $(dcp_observation modeResult) == 0 ]]
+        (( $(dcp_observation sequence) == 6 + 3 * count ))
+        (( $(dcp_observation previousSwap.id) == count - 1 && $(dcp_observation earlierSwaps) == count - 2 ))
+        for query in hpd finalHPD; do
+            [[ $(dcp_observation $query.result) == 0 && $(dcp_observation $query.connected) == true ]]
+            [[ $(dcp_observation $query.timingCount) == 1 && $(dcp_observation $query.colorCount) == 1 ]]
+        done
+        [[ $(dcp_observation finalHPDFields.word4) == $pair && $(dcp_observation finalHPDFields.word36) == $pair ]]
+        print "DCP answered GET_HPD after $count swaps at sequence $((6 + 3 * count)), TX $tx and RX $rx"
     done
 fi

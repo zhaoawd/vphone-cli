@@ -62,7 +62,7 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var txWraps = [Wrap]()
     private(set) var rxWraps = [Wrap]()
     private(set) var sequence: UInt16 = 0
-    private(set) var hpd: HPD?
+    private(set) var hpd, finalHPD: HPD?
     private(set) var powerResult: UInt32?
     private(set) var query: Operation?
     private(set) var timing: Timing?
@@ -72,15 +72,15 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var beginWord4, layerWord4: UInt32?
     private(set) var layer: VPhoneDCPBootLayer?
     private(set) var layerResult, endResult: UInt32?
-    struct EndFields: Encodable, Equatable {
+    struct ReplyFields: Encodable, Equatable {
         let word4, word36: UInt32
     }
-    private(set) var endFields: EndFields?
+    private(set) var endFields, finalHPDFields: ReplyFields?
     struct CompletedSwap: Encodable, Equatable {
         let id: UInt32
         let layer: VPhoneDCPBootLayer
         let beginWord4, layerWord4: UInt32
-        let fields: EndFields
+        let fields: ReplyFields
     }
     private(set) var previousSwap: CompletedSwap?
     private(set) var earlierSwaps = [CompletedSwap]()
@@ -91,7 +91,7 @@ struct VPhoneDCPAFK: Encodable {
     // Only the first reply and a subsequent reprogrammed plane have
     // a tested continuation. Stop after the observed 1/0 control reply.
     private var completed: CompletedSwap? {
-        guard phase == .endReply, sequence == beginSequence + 2, priorCount + 1 < series.rawValue,
+        guard phase == .endReply, sequence == beginSequence + 2,
               layerResult == 0, endResult == 0, let swapID, let layer, let endFields,
               let beginWord4, let layerWord4, priorCount == 0 || endFields.word4 == beginWord4 else { return nil }
         return .init(id: swapID, layer: layer, beginWord4: beginWord4, layerWord4: layerWord4, fields: endFields)
@@ -176,12 +176,12 @@ struct VPhoneDCPAFK: Encodable {
                 let data = packet.body
                 guard packet.type == 0, data.count == 44, data.u32(0) == Self.commandHeader(sequence), data.u64(8) == 0,
                       data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u32(32) == 1 else { return false }
-                let fields = EndFields(word4: data.u32(4), word36: data.u32(36))
+                let fields = ReplyFields(word4: data.u32(4), word36: data.u32(36))
                 if phase == .endingSwap && matchLayer {
                     // The second D16AP reply has a distinct pair even
                     // on resubmission of the same layer. Keep both pairs.
                     if previousSwap != nil {
-                        guard !repeatIRQ, fields == EndFields(word4: 1, word36: 0) else { return false }
+                        guard !repeatIRQ, fields == ReplyFields(word4: 1, word36: 0) else { return false }
                     } else {
                         guard let layer, fields.word4 == layer.surface.width,
                               fields.word36 == layer.rectangleWidth else { return false }
@@ -244,14 +244,27 @@ struct VPhoneDCPAFK: Encodable {
         // inline response occupies just 28 bytes. Never use it as an extent.
         let inner = operation == .swapBegin ? 0x11C : size - 44
         guard packet.type == 0, data.startIndex == 0, data.count == size,
-              data.u32(0) == Self.commandHeader(sequence), data.u32(4) == (repeatIRQ ? 0x100 : 0), data.u64(8) == 0,
+              data.u32(0) == Self.commandHeader(sequence), data.u64(8) == 0,
               data.u32(16) == size - 40, data.u32(20) == 0x00C0_2004,
-              data.u64(32) == 1, data.u32(40) == 0,
+              data.u32(32) == 1, data.u32(40) == 0,
               data.u32(44) == operation.rawValue, data.u32(48) == inner else { return false }
+        // On D16AP after a repeated display IRQ, GET_HPD returns a
+        // different pair from SWAP_BEGIN. The field meanings are unknown.
+        let fields = ReplyFields(word4: data.u32(4), word36: data.u32(36))
+        if repeatIRQ && operation == .hpd {
+            guard swapID != nil, fields == ReplyFields(word4: 0x438, word36: 0x438) else { return false }
+        } else if fields.word4 != (repeatIRQ ? 0x100 : 0) || fields.word36 != 0 { return false }
         switch operation {
         case .hpd:
             guard data[52] <= 1 else { return false }
-            hpd = HPD(result: data.u32(40), connected: data[52] == 1, timingCount: data.u32(56), colorCount: data.u32(60))
+            let value = HPD(result: data.u32(40), connected: data[52] == 1,
+                            timingCount: data.u32(56), colorCount: data.u32(60))
+            if swapID == nil {
+                hpd = value
+            } else {
+                finalHPD = value
+                finalHPDFields = fields
+            }
             phase = .queried
         case .timing:
             guard data.u32(52) == 1 else { return false }
@@ -282,7 +295,8 @@ struct VPhoneDCPAFK: Encodable {
         case (.timingReply, .color): sequence == 3 && hpd?.colorCount == 1
         case (.colorReply, .setMode): sequence == 4 && timing?.valid == 1 && color?.valid == 1
         case (.modeReply, .swapBegin): sequence == 5 && modeResult == 0
-        case (.endReply, .swapBegin): completed != nil
+        case (.endReply, .swapBegin): priorCount + 1 < series.rawValue && completed != nil
+        case (.endReply, .hpd): priorCount + 1 == series.rawValue && completed != nil
         case (.swapBegun, .swapLayer): sequence == beginSequence && swapID != nil && color?.bpp == 32
         case (.layerReply, .swapEnd): sequence == beginSequence + 1 && layerResult == 0
         default: false
@@ -344,7 +358,7 @@ struct VPhoneDCPAFK: Encodable {
         guard let next = tx.publish(entry, at: writeCursor, in: rings) else { return false }
         // Archive only after publication. A busy ring must leave the
         // successfully acknowledged layer and all its results intact.
-        if let completed {
+        if op == .swapBegin, let completed {
             if let previousSwap { earlierSwaps.append(previousSwap) }
             previousSwap = completed
             self.repeatIRQ = repeatIRQ

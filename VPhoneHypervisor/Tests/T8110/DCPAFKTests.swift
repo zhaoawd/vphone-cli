@@ -725,6 +725,8 @@ private func testAFKRepeatedSwaps(_ start: VPhoneASCFIFOTrace, _ initial: Data, 
         }
     }
     try check(drained(bytes))
+    try check(afk.canPost(.hpd) == repeatIRQ)
+    if repeatIRQ { try testAFKFinalHPD(peer, bytes) }
     // Aligned, equal cursors can still be stale. Check both rings against
     // the last accepted request and response at the idle boundary.
     for side in [0, 16384] {
@@ -734,6 +736,40 @@ private func testAFKRepeatedSwaps(_ start: VPhoneASCFIFOTrace, _ initial: Data, 
             try check(!drained(stale))
         }
     }
+}
+
+private func testAFKFinalHPD(_ complete: VPhoneASCFIFOTrace, _ initial: Data) throws {
+    guard let last = complete.afk else { throw TestFailure("Missing final swap") }
+    var peer = complete, bytes = initial
+    let rx = 16384, entry = rx + 192 + 2752, tx = 192 + 5248
+    var busy = bytes
+    busy.putLE(UInt32(0), at: 64)
+    let before = busy
+    try busy.withUnsafeMutableBytes { try check(try !peer.sendAFK(.hpd, in: $0)) }
+    try check(busy == before && peer.afk?.phase == .endReply && peer.afk?.sequence == 29)
+    try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(.hpd, in: $0)) }
+    try check(bytes.u32(tx + 16) == 0x1E02 && bytes.u32(tx + 60) == 3 && bytes.u32(128) == 5376)
+    let queued = peer
+    try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+    try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.hpd, in: $0)) }
+    bytes.putLE(UInt32(5376), at: 64)
+    bytes.putLE(UInt32(2880), at: rx + 128)
+    for (index, value): (Int, UInt32) in [
+        (0, 0x2050_4F49), (4, 64), (8, 19), (16, 0x1E02), (20, 0x438),
+        (32, 24), (36, 0x00C0_2004), (48, 1), (52, 0x438), (60, 3), (64, 20), (68, 1), (72, 1), (76, 1),
+    ] { bytes.putLE(value, at: entry + index) }
+    let notification: UInt64 = 0x0085_0AC0_0B40_0AC0
+    let reply = try testAFKReply(queued, peer, bytes, notification, next: 2880, extraFields: [20, 21, 56, 60, 64, 68])
+    try check(reply.hpd == last.hpd && reply.finalHPD == last.hpd && reply.sequence == 30)
+    try check(reply.finalHPDFields == .init(word4: 1080, word36: 1080))
+    try check(reply.endResult == last.endResult && reply.endFields == last.endFields && reply.swapID == last.swapID)
+    try check(reply.layer == last.layer && reply.previousSwap == last.previousSwap && reply.earlierSwaps == last.earlierSwaps)
+    try check(!reply.canPost(.hpd) && !reply.canPost(.swapBegin) && !reply.canPost(.timing))
+    // Preserve both results if the response reports a changed connection.
+    bytes.putLE(UInt32(0), at: entry + 68)
+    try check(peer.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
+    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+    try check(peer.afk?.hpd?.connected == true && peer.afk?.finalHPD?.connected == false)
 }
 
 private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ request: Data) throws {
@@ -770,6 +806,8 @@ private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTra
         try check(peer.afk?.layer == sent.afk?.layer && peer.afk?.layerResult == sent.afk?.layerResult)
         try check(peer.afk?.endResult == sent.afk?.endResult && peer.afk?.endFields == sent.afk?.endFields)
         try check(peer.afk?.previousSwap == sent.afk?.previousSwap)
+        try check(peer.afk?.finalHPD == sent.afk?.finalHPD)
+        try check(peer.afk?.finalHPDFields == sent.afk?.finalHPDFields)
     }
     for (word, ep): (UInt64, UInt64) in [(recv, 32), (recv ^ 1, 35), (recv ^ (1 << 16), 35), (recv ^ (1 << 32), 35)] {
         var bad = sent

@@ -218,7 +218,7 @@ enum VPhoneFirmwareEntry {
         // Only the synchronous display experiment waits for another
         // process to run the AP and render between firmware invocations.
         let swaps = peerMode?.swapCount(in: series) ?? 1
-        let isolatedBudget = peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
+        let isolatedBudget = peerMode?.isStream == true ? 5000 + 50 * series.additionalSwaps :
             (peerMode?.collectsLogs == true ? 1000 : 200)
         let milliseconds = didSwap == nil ? isolatedBudget :
             15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
