@@ -155,7 +155,19 @@ struct VPhoneDCPPMGR: Encodable {
         }
     }
     private(set) var reset: Reset?
-    private enum CodingKeys: CodingKey { case base, controls, log, pending, reset }
+    private(set) var wakeStart: Int?
+    private enum CodingKeys: CodingKey { case base, controls, log, pending, reset, wakeStart }
+
+    // Start a second bounded trace only after the local reset completed
+    // and every DCP slot returned to zero. Retain all register state.
+    mutating func beginWake() -> Bool {
+        guard wakeStart == nil, pending == nil, reset?.complete == true,
+              let last = log.last, last.offset == 8, !last.write, last.value == 0,
+              automatic.isEmpty, (try? power.read(base + 0x10)) == 0,
+              Self.offsets.allSatisfy({ (try? power.read(base + $0)) == 0 }) else { return false }
+        wakeStart = log.count
+        return true
+    }
 
     // Require the local slot to have left AUTO_ENABLE. No AP gate,
     // sibling slot or second reset can enter this sequence.
@@ -198,7 +210,7 @@ struct VPhoneDCPPMGR: Encodable {
         guard ipa >= base, ipa - base < 0x1000 || field, ipa.isMultiple(of: 4) else { return nil }
         let offset = ipa - base
         pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
-        guard log.count < 256 else { return nil }
+        guard log.count < (wakeStart ?? 0) + 256 else { return nil }
         let value: UInt32
         if reset?.complete == false || (afterPorts != nil && write == 0x4FF) {
             guard let afterPorts, offset == 0x10, (try? power.read(ipa)) == 0xFF, !automatic.contains(ipa),

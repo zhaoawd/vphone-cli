@@ -891,6 +891,7 @@ private func testAFKOffHPD(_ waiting: VPhoneASCFIFOTrace, _ initial: Data, _ not
         try check(reply.finalHPDFields == .init(word4: .max, word36: word))
         try check(reply.offHPDWord52 == 0)
         try check(!reply.canPost(.timing) && !reply.canPost(.swapBegin) && !reply.canPost(.hpd))
+        try testAFKWake(peer, bytes, message)
     }
     // Do not infer a disconnected status or zero counts from the power reply.
     bytes.putLE(UInt32(1), at: entry + 68)
@@ -901,6 +902,49 @@ private func testAFKOffHPD(_ waiting: VPhoneASCFIFOTrace, _ initial: Data, _ not
     try check(peer.afk?.finalHPD == .init(result: 0, connected: true, timingCount: 3, colorCount: 7))
     try check(peer.afk?.offHPDWord52 == 1)
     try check(peer.afk?.hpd?.timingCount == 1 && peer.afk?.canPost(.timing) == false)
+    try check(peer.afk?.canPost(.panelOn) == false)
+}
+
+private func testAFKWake(_ sent: VPhoneASCFIFOTrace, _ initial: Data, _ message: UInt64) throws {
+    let rx = 16384, entry = rx + 192 + 2816, tx = 192 + 5504
+    // Keep the original power and mode results when a second power
+    // request follows an off reply and a disconnected GET_HPD.
+    for changed in [68, 72, 76, 0] {
+        var peer = sent, bytes = initial
+        if changed != 0 { bytes[entry + changed] = 1 }
+        try check(peer.transfer(.init(offset: 0x4820, first: message, second: 35)) != nil)
+        try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+        try check(peer.afk?.phase == .queried && peer.afk?.sequence == 31)
+        guard changed == 0 else {
+            let saved = bytes
+            try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.panelOn, in: $0)) }
+            try check(bytes == saved && peer.afk?.sequence == 31)
+            continue
+        }
+        for index in [64, 128, rx + 64, rx + 128] {
+            var busy = bytes
+            busy[index] ^= 64
+            let saved = busy
+            try busy.withUnsafeMutableBytes { try check(try !peer.sendAFK(.panelOn, in: $0)) }
+            try check(busy == saved && peer.afk?.phase == .queried && peer.afk?.sequence == 31)
+        }
+        let before = peer.afk
+        try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(.panelOn, in: $0)) }
+        try check(bytes.u32(tx + 16) == 0x2002 && bytes.u32(tx + 32) == 21 && bytes.u32(tx + 52) == 0)
+        try check(bytes.u32(tx + 60) == 2 && bytes.u32(tx + 64) == 17 && bytes.u64(tx + 68) == 0)
+        try check(bytes[tx + 76] == 1 && bytes.u32(128) == 5632 && bytes.u32(rx + 64) == 2944)
+        try check(peer.afk?.phase == .requestingWake && peer.afk?.sequence == 32)
+        try check(peer.afk?.powerResult == 0 && peer.afk?.modeResult == 0 && peer.afk?.offResult == 0)
+        try check(peer.afk?.hpd == before?.hpd && peer.afk?.finalHPD == before?.finalHPD)
+        try check(peer.afk?.previousSwap == before?.previousSwap && peer.afk?.endFields == before?.endFields)
+        try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+        bytes.putLE(UInt32(5632), at: 64)
+        let saved = bytes
+        for op: VPhoneDCPAFK.Operation in [.panelOff, .panelOn, .hpd, .timing, .swapBegin] {
+            try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(op, in: $0)) }
+        }
+        try check(bytes == saved && peer.afk?.sequence == 32)
+    }
 }
 
 private func testAFKFinalHPD(_ complete: VPhoneASCFIFOTrace, _ initial: Data) throws {

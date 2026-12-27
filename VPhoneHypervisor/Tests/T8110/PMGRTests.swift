@@ -94,11 +94,31 @@ private func testDisplayReset(_ board: VPhoneD16Board) throws {
         try check(access(0x4FF) == nil && access(nil) == 0xFF)
         try check(access(0xF0) == 0xF0 && !pmgr.portStopped)
         try check(access(nil) == 0 && pmgr.portStopped)
+        try check(!pmgr.beginWake())
         try check(pmgr.access(ipa: address + 0x10, write: nil) == 0)
+        try testDisplayWakeLog(pmgr, prepared, address)
     }
     try check(prepared.reset == nil && prepared.access(ipa: address, write: nil) == 0xFF)
     try check(try ap.read(gate) == 0)
     print("Verified DCP-local PMGR reset, two bit 31 readbacks and isolation from AP and other slots")
+}
+
+private func testDisplayWakeLog(_ stopped: VPhoneDCPPMGR, _ prepared: VPhoneDCPPMGR, _ address: UInt64) throws {
+    var pmgr = stopped
+    let first = pmgr.base + 8
+    var before = prepared
+    try check(before.access(ipa: first, write: nil) == 0 && !before.beginWake())
+    var active = pmgr
+    try check(active.access(ipa: address + 0x10, write: 15) == 15)
+    try check(active.access(ipa: first, write: nil) == 0 && !active.beginWake())
+    try check(pmgr.access(ipa: first, write: nil) == 0)
+    let start = pmgr.log.count
+    try check(pmgr.beginWake() && pmgr.wakeStart == start && !pmgr.beginWake())
+    try check(pmgr.access(ipa: address, write: 0x4FF, afterPorts: .cycle) == nil)
+    try check(pmgr.access(ipa: first, write: 0x8000_00FF) == nil)
+    for _ in 0 ..< 256 { try check(pmgr.access(ipa: first, write: nil) == 0) }
+    try check(pmgr.access(ipa: first, write: nil) == nil && pmgr.log.count == start + 256)
+    try check(!pmgr.beginWake() && pmgr.reset?.steps == 10)
 }
 
 func testDisplayPMGR(_ board: VPhoneD16Board) throws {

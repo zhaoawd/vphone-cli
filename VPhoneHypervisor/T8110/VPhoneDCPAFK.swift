@@ -33,7 +33,7 @@ struct VPhoneDCPAFK: Encodable {
     enum Phase: String, Encodable {
         case awaitingInit, awaitingBuffer, offered, starting, started, announced
         case requestingPower, powerReply, querying, queried, timingReply, colorReply, settingMode, modeReply
-        case swapBegun, settingLayer, layerReply, endingSwap, endReply, requestingOff, offReply
+        case swapBegun, settingLayer, layerReply, endingSwap, endReply, requestingOff, offReply, requestingWake
 
         var expectsStatus: Bool {
             switch self {
@@ -182,7 +182,7 @@ struct VPhoneDCPAFK: Encodable {
             return .send(0xA3 << 48)
         case .starting, .started, .announced, .requestingPower, .powerReply, .querying, .queried,
              .timingReply, .colorReply, .settingMode, .modeReply, .swapBegun, .settingLayer,
-             .layerReply, .endingSwap, .endReply, .requestingOff, .offReply:
+             .layerReply, .endingSwap, .endReply, .requestingOff, .offReply, .requestingWake:
             return nil
         }
     }
@@ -353,6 +353,11 @@ struct VPhoneDCPAFK: Encodable {
         return switch (phase, op) {
         case (.announced, .panelOn), (.announced, .hpd): sequence == 0
         case (.powerReply, .hpd): sequence == 1 && powerResult == 0
+        case (.queried, .panelOn):
+            sequence == beginSequence + 4 && previousSwap != nil && priorCount + 1 == series.rawValue &&
+                powerResult == 0 && hpd?.connected == true && modeResult == 0 && endResult == 0 &&
+                offResult == 0 && offFields == ReplyFields(word4: 0, word36: .max) &&
+                finalHPD == HPD(result: 0, connected: false, timingCount: 0, colorCount: 0)
         case (.queried, .timing) where swapID != nil:
             sequence == beginSequence + 3 && finalHPD?.connected == true && finalHPD?.timingCount == 1
         case (.timingReply, .color) where swapID != nil:
@@ -388,7 +393,8 @@ struct VPhoneDCPAFK: Encodable {
         switch op {
         case .panelOn:
             payload = Data([1])
-            nextPhase = .requestingPower
+            // A second power request must not replace the original result.
+            nextPhase = phase == .queried ? .requestingWake : .requestingPower
         case .panelOff:
             payload = Data([0])
             nextPhase = .requestingOff

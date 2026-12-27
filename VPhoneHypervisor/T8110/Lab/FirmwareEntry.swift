@@ -530,6 +530,12 @@ enum VPhoneFirmwareEntry {
                 }
                 guard try fifo?.sendAFK(operation, in: rings, layer: layer, repeatIRQ: repeatIRQ,
                                         afterPair: checkPair && operation == .hpd) == true else { break }
+                if operation == .panelOn, afk.offResult != nil, peerMode == .displayOffOnPMGR {
+                    guard display?.dsi?.panel?.offCommand == .portZero, smc?.sleepGP12?.notification == 0x80,
+                          display?.performance?.offNotification == 1 << 61, display?.pmgr?.beginWake() == true else {
+                        throw VPhoneT8110Error("Missing DCP power-off state before PMGR wake")
+                    }
+                }
                 if operation == .setMode, let input = peerMode?.modeSet, display?.pipe?.beginModeSet(input) != true {
                     throw VPhoneT8110Error("SET_MODE without initialized pipe")
                 }
@@ -1003,7 +1009,7 @@ enum VPhoneFirmwareEntry {
         if display?.performance?.offNotification != nil, let afk = fifo?.afk,
            let rings, let cursor = afk.readCursor, let packet = afk.rx?.peek(UnsafeRawBufferPointer(rings), cursor: cursor),
            packet.type == 0, packet.channel == afk.service?.channel,
-           (afk.phase == .requestingOff && packet.body.count == 44) ||
+           ((afk.phase == .requestingOff || afk.phase == .requestingWake) && packet.body.count == 44) ||
                (afk.phase == .querying && afk.query == .hpd && packet.body.count == 64) {
             pendingOffWords = (0 ..< packet.body.count / 4).map { packet.body.u32(4 * $0) }
         }

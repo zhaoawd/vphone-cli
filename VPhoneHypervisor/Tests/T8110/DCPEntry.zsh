@@ -1494,7 +1494,7 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             dcp-display-off-av-cycle dcp-display-off-av-wait dcp-display-off-gp13 \
             dcp-display-off-gp13-zero dcp-display-off-gp13-one dcp-display-off-gp12-zero dcp-display-off-gp12-one \
             dcp-display-off-select dcp-display-off-notify dcp-display-off-reply \
-            dcp-display-off-hpd-pending dcp-display-off-hpd; do
+            dcp-display-off-hpd-pending dcp-display-off-hpd dcp-display-off-on dcp-display-off-on-pmgr; do
         for count in 1 1025; do
             if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
                 print -u2 "Unexpected $probe length $count"
@@ -1630,4 +1630,5 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     zsh ./DCPPowerPorts.zsh "$lab" "$inputs"
     zsh ./DCPSleep.zsh "$lab" "$inputs"
     zsh ./DCPOffHPD.zsh "$lab" "$inputs"
+    zsh ./DCPWake.zsh "$lab" "$inputs"
 fi

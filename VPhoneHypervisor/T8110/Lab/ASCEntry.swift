@@ -96,6 +96,8 @@ enum VPhoneASCEntry {
         case displayOffSelect = "display-off-select", displayOffNotify = "display-off-notify"
         case displayOffReply = "display-off-reply", displayOffHPD = "display-off-hpd"
         case displayOffHPDPending = "display-off-hpd-pending"
+        case displayOffOn = "display-off-on"
+        case displayOffOnPMGR = "display-off-on-pmgr"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -111,7 +113,7 @@ enum VPhoneASCEntry {
                                               .displayOffGP13Zero, .displayOffGP13One,
                                               .displayOffGP12Zero, .displayOffGP12One,
                                               .displayOffSelect, .displayOffNotify, .displayOffReply,
-                                              .displayOffHPDPending, .displayOffHPD]
+                                              .displayOffHPDPending, .displayOffHPD, .displayOffOn, .displayOffOnPMGR]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -247,7 +249,8 @@ enum VPhoneASCEntry {
         var offPerformance: VPhoneDCPPerformance.Swap? {
             switch self {
             case .displayOffSelect: .select
-            case .displayOffNotify, .displayOffReply, .displayOffHPDPending, .displayOffHPD: .notify
+            case .displayOffNotify, .displayOffReply, .displayOffHPDPending, .displayOffHPD,
+                 .displayOffOn, .displayOffOnPMGR: .notify
             default: nil
             }
         }
@@ -478,7 +481,8 @@ enum VPhoneASCEntry {
                     case (.displayOff, 0), (.displayOffTimer, 0): return .panelOff
                     case (_, 0) where offStep != nil: return .panelOff
                     case (.displayHPD, 0), (.displayModes, 0): return .hpd
-                    case (.displayOffHPD, 1), (.displayOffHPDPending, 1): return .hpd
+                    case (.displayOffHPD, 1), (.displayOffHPDPending, 1), (.displayOffOn, 1), (.displayOffOnPMGR, 1): return .hpd
+                    case (.displayOffOn, 2), (.displayOffOnPMGR, 2): return .panelOn
                     case (.displayModes, 1): return .timing
                     case (.displayModes, 2): return .color
                     default: return nil
