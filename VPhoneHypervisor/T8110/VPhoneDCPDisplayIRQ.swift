@@ -28,6 +28,20 @@ struct VPhoneDCPDisplayIRQ: Encodable {
             }
         }
     }
+    enum OffStep: String, CaseIterable, Encodable {
+        case zero, bit10, read, controls, status
+        var recordsControls: Bool { self == .controls || self == .status }
+    }
+    // Power-off writes are distinct from the preceding swap tables.
+    // Record only the observed, ordered window 0 pairs.
+    private static let offControls: [(offset: UInt64, value: UInt32)] = [
+        (0x50004, 0x40000), (0x51004, 0x40000), (0x58004, 0x40000), (0x59004, 0x40000),
+        (0x60008, 0), (0x6000C, 0), (0x60010, 0), (0x60004, 0),
+        (0x60014, 0x3FFF_FC00), (0x60018, 0x3FFF_FC01),
+        (0xA0004, 0), (0x110004, 8), (0x90004, 0), (0x90008, 0),
+        (0xF4004, 0), (0x120004, 0), (0x4615C, 0), (0x4602C, 0),
+    ]
+    private(set) var offStep: OffStep?
     let input: Input
     let step: Step?
     let mask: UInt32
@@ -41,6 +55,11 @@ struct VPhoneDCPDisplayIRQ: Encodable {
         self.input = input
         self.step = step
         self.mask = mask
+    }
+
+    init?(powerOff: OffStep, mask: UInt32?) {
+        self.init(powerOff == .zero ? .zero : .bit10, mask: mask)
+        offStep = powerOff
     }
 
     mutating func claim(_ event: UInt32) -> Bool {
@@ -58,7 +77,14 @@ struct VPhoneDCPDisplayIRQ: Encodable {
             value = 0
         case (5, 1, 0x45860, input.bits) where input.bits != 0: value = input.bits
         case (6, 0, 0x46384, nil): value = 0
-        case (7, 0, 0x45004, nil) where step != nil: value = 0
+        case (7, 0, 0x45004, nil) where step != nil || offStep != nil: value = 0
+        case (8, 0, 0x45004, nil) where offStep == .read || offStep?.recordsControls == true: value = 0
+        case (let index, 0, _, let word?) where offStep?.recordsControls == true && Self.offControls.indices.contains(index - 9):
+            let expected = Self.offControls[index - 9]
+            guard offset == expected.offset, word == expected.value else { return nil }
+            value = word
+        case (let index, 0, 0x45004, nil) where offStep == .status && index == 9 + Self.offControls.count:
+            value = 0
         default: return nil
         }
         log.append(.init(window: window, offset: offset, write: write != nil, value: value))

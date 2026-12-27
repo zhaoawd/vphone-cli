@@ -231,6 +231,56 @@ private func testDCPDisplayIRQ() throws {
     try check(!irq.commandReady && irq.access(1, 0x45004, nil) == nil)
     try check(irq.access(0, 0x45004, 0) == nil && irq.access(0, 0x45004, nil) == 0)
     try check(irq.commandReady && irq.access(0, 0x45004, nil) == nil)
+    try check(VPhoneDCPDisplayIRQ(powerOff: .read, mask: mask & ~0x400) == nil)
+    guard var off = VPhoneDCPDisplayIRQ(powerOff: .read, mask: mask) else {
+        throw TestFailure("Missing display power IRQ")
+    }
+    try check(off.claim(0x10002) && off.step == nil && off.offStep == .read)
+    for entry in irq.log {
+        try check(off.access(entry.window, entry.offset, entry.write ? entry.value : nil) == entry.value)
+    }
+    try check(!off.commandReady && off.log.count == 8)
+    try check(off.access(1, 0x45004, nil) == nil && off.access(0, 0x45004, 0) == nil)
+    try check(off.access(0, 0x45000, nil) == nil && off.access(0, 0x45008, nil) == nil)
+    try check(off.log.count == 8 && off.access(0, 0x45004, nil) == 0)
+    try check(!off.commandReady && off.log.count == 9 && off.access(0, 0x45004, nil) == nil)
+    try check(off.access(0, 0x50004, 0x40000) == nil)
+    for step in VPhoneDCPDisplayIRQ.OffStep.allCases {
+        guard var trial = VPhoneDCPDisplayIRQ(powerOff: step, mask: mask) else {
+            throw TestFailure("Missing power-off display control")
+        }
+        try check(trial.access(0, 0x45860, nil) == nil && !trial.claim(0x10005))
+        try check(trial.claim(0x10002) && !trial.claim(0x10002))
+        let reads = step == .zero ? 5 : (step == .bit10 ? 8 : 9)
+        for entry in off.log.prefix(reads) {
+            let value: UInt32 = step == .zero ? 0 : entry.value
+            try check(trial.access(entry.window, entry.offset, entry.write ? value : nil) == value)
+        }
+        try check(!trial.commandReady && trial.access(0, 0x45004, nil) == nil)
+        guard step == .controls || step == .status else {
+            try check(trial.access(0, 0x50004, 0x40000) == nil)
+            continue
+        }
+        try check(trial.access(0, 0x51004, 0x40000) == nil)
+        let sequence: [(UInt64, UInt32)] = [
+            (0x50004, 0x40000), (0x51004, 0x40000), (0x58004, 0x40000), (0x59004, 0x40000),
+            (0x60008, 0), (0x6000C, 0), (0x60010, 0), (0x60004, 0),
+            (0x60014, 0x3FFF_FC00), (0x60018, 0x3FFF_FC01),
+            (0xA0004, 0), (0x110004, 8), (0x90004, 0), (0x90008, 0),
+            (0xF4004, 0), (0x120004, 0), (0x4615C, 0), (0x4602C, 0),
+        ]
+        for (index, item) in sequence.enumerated() {
+            let (offset, word) = item
+            try check(trial.access(1, offset, word) == nil && trial.access(0, offset, nil) == nil)
+            try check(trial.access(0, offset, word ^ 1) == nil && trial.access(0, offset + 4, word) == nil)
+            try check(trial.log.count == index + 9 && trial.access(0, offset, word) == word)
+            try check(!trial.commandReady && trial.access(0, offset, word) == nil)
+        }
+        try check(trial.log.count == 9 + sequence.count)
+        try check(trial.access(0, 0x45004, 0) == nil && trial.access(1, 0x45004, nil) == nil)
+        if step == .status { try check(trial.access(0, 0x45004, nil) == 0) }
+        try check(trial.access(0, 0x45004, nil) == nil && !trial.commandReady)
+    }
 }
 
 private func testDCPSMCOutbox(_ board: VPhoneD16Board) throws {

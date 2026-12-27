@@ -1483,7 +1483,8 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     done
 
     for probe in dcp-display-stream dcp-display-hpd dcp-display-modes dcp-display-resume \
-            dcp-display-off dcp-display-off-timer; do
+            dcp-display-off dcp-display-off-timer dcp-display-off-zero dcp-display-off-irq \
+            dcp-display-off-read dcp-display-off-controls dcp-display-off-status; do
         for count in 1 1025; do
             if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
                 print -u2 "Unexpected $probe length $count"
@@ -1615,4 +1616,5 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             print "$probe consumed the power request after $count swaps without a status reply"
         done
     done
+    zsh ./DCPPowerIRQ.zsh "$lab" "$inputs"
 fi

@@ -427,6 +427,18 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for display IRQ")
                 continue
             }
+            if translated, let step = peerMode?.offStep, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0,
+               !pendingIRQ, let afk = fifo?.afk, afk.phase == .requestingOff, display?.pipe?.offIRQ == nil {
+                guard afk.priorCount + 1 == swaps, afk.endResult == 0, let rings,
+                      let progress = afk.progress(in: UnsafeRawBufferPointer(rings)), afk.drained(progress),
+                      displayUnmasked, io?.canReceive(on: .display) == true,
+                      display?.performance?.priorCount == swaps - 1, display?.performance?.returnNotification != nil,
+                      display?.dsi?.panel?.swapCommand == .sent, display?.pipe?.beginOffIRQ(step) == true else {
+                    throw VPhoneT8110Error("Incomplete DCP power request before display IRQ")
+                }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for display IRQ during power request")
+                continue
+            }
             // In the resume probe the third IRQ waits for all three
             // query replies. The control sends it at the second SWAP_END.
             let checkPair = peerMode == .displayResume && fifo?.afk?.priorCount == 1

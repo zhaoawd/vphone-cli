@@ -314,7 +314,8 @@ struct VPhoneDCPPipe: Encodable {
         var tables: VPhoneDCPSwapTables?
     }
     private(set) var updates = [Update]()
-    var currentIRQ: VPhoneDCPDisplayIRQ? { updates.last?.irq ?? displayIRQ }
+    private(set) var offIRQ: VPhoneDCPDisplayIRQ?
+    var currentIRQ: VPhoneDCPDisplayIRQ? { offIRQ ?? updates.last?.irq ?? displayIRQ }
     var activeTablesComplete: Bool {
         if let last = updates.last { return last.tables?.complete == true }
         return secondPlane == nil ? swapTables?.complete == true : secondTables?.complete == true
@@ -327,8 +328,20 @@ struct VPhoneDCPPipe: Encodable {
     }
 
     mutating func claimDisplayIRQ(_ event: UInt32) -> Bool {
+        if offIRQ != nil { return offIRQ?.claim(event) == true }
         if let i = updates.indices.last { return updates[i].irq.claim(event) }
         return displayIRQ?.claim(event) == true
+    }
+
+    // One independent IRQ after the last plane. It has no associated
+    // SWAP_BEGIN and cannot allocate another plane or table sequence.
+    mutating func beginOffIRQ(_ step: VPhoneDCPDisplayIRQ.OffStep) -> Bool {
+        guard offIRQ == nil, updates.count + 2 == series.rawValue, currentIRQ?.step == .reply,
+              currentIRQ?.commandReady == true, secondTables?.complete == true, activeTablesComplete,
+              let irq = VPhoneDCPDisplayIRQ(powerOff: step, mask: program?.displayMask)
+        else { return false }
+        offIRQ = irq
+        return true
     }
 
     // Each additional interrupt follows a complete plane and table
@@ -455,6 +468,11 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= bank.base, ipa - bank.base <= bank.size - 4 else { return nil }
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
+        if offIRQ != nil {
+            guard !postIndex, let value = offIRQ?.access(bank.index, offset, write) else { return nil }
+            pending = nil
+            return value
+        }
         if let i = updates.indices.last {
             guard !postIndex else { return nil }
             if let value = updates[i].irq.access(bank.index, offset, write) {

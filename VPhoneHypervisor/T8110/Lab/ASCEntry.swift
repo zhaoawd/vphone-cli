@@ -62,9 +62,12 @@ enum VPhoneASCEntry {
         case displayThirdIRQ = "display-third-irq", displayCycle = "display-cycle"
         case displayStream = "display-stream", displayHPD = "display-hpd", displayModes = "display-modes"
         case displayResume = "display-resume", displayOff = "display-off", displayOffTimer = "display-off-timer"
+        case displayOffZero = "display-off-zero", displayOffIRQ = "display-off-irq", displayOffRead = "display-off-read"
+        case displayOffControls = "display-off-controls", displayOffStatus = "display-off-status"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
-                                              .displayOff, .displayOffTimer]
+                                              .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
+                                              .displayOffRead, .displayOffControls, .displayOffStatus]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -158,6 +161,16 @@ enum VPhoneASCEntry {
                 self == .secondTimer || displayInput != nil
         }
         var isStream: Bool { Self.streams.contains(self) }
+        var offStep: VPhoneDCPDisplayIRQ.OffStep? {
+            switch self {
+            case .displayOffZero: .zero
+            case .displayOffIRQ: .bit10
+            case .displayOffRead: .read
+            case .displayOffControls: .controls
+            case .displayOffStatus: .status
+            default: nil
+            }
+        }
         var series: VPhoneDCPAFK.Series { isStream ? .stream : .cycle }
         func swapCount(in series: VPhoneDCPAFK.Series) -> Int {
             switch self {
@@ -344,6 +357,7 @@ enum VPhoneASCEntry {
                     let tail: Self = self == .displayResume ? .displayModes : self
                     switch (tail, Int(sequence) - last) {
                     case (.displayOff, 0), (.displayOffTimer, 0): return .panelOff
+                    case (_, 0) where offStep != nil: return .panelOff
                     case (.displayHPD, 0), (.displayModes, 0): return .hpd
                     case (.displayModes, 1): return .timing
                     case (.displayModes, 2): return .color
