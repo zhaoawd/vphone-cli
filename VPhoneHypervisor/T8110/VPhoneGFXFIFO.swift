@@ -2,7 +2,26 @@
 /// Both halves of the one permitted send are staged by the ASC model.
 struct VPhoneGFXFIFO {
     enum Action { case receive, reply }
+    struct Wait: Encodable {
+        let pc: String
+        let irqMasked, fiqMasked, level: Bool
+    }
     private(set) var trace: VPhoneASCFIFOTrace
+    private(set) var wait: Wait?
+
+    // Sample one guest WFI with the exact management reply still in
+    // the inbox. Neither input consumes the reply or clears a mask.
+    mutating func beginWait(pc: UInt64, syndrome: UInt64, status: UInt64, svcs: Int?,
+                            io: VPhoneASCIOP, level: Bool) -> Bool {
+        let irqMasked = status & 0x80 != 0, fiqMasked = status & 0x40 != 0
+        guard wait == nil, pc.isMultiple(of: 4), syndrome == 0x07E0_0000, irqMasked, fiqMasked,
+              svcs == 4, io.gfxInboxEnabled, trace.log.count == 5, trace.requestIRQ,
+              trace.messagesForIOP == 1, trace.readingByIOP == nil, trace.receivedByIOP.isEmpty,
+              trace.receivedByAP == [.init(endpoint: 0, data: 0x0010_0000_000C_000C)],
+              trace.sentByAP == [.init(endpoint: 0, data: 0x0020_0000_000C_000C)] else { return false }
+        wait = Wait(pc: "0x" + String(pc, radix: 16), irqMasked: irqMasked, fiqMasked: fiqMasked, level: level)
+        return true
+    }
 
     init() throws { trace = try VPhoneASCFIFOTrace() }
 

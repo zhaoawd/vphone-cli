@@ -62,6 +62,11 @@ struct VPhoneASCIOP {
     private var claimedSinceEmpty = 0
     private(set) var inboxLimit = false
 
+    // An isolated GFX input only. It does not select any DCP event.
+    var gfxInboxEnabled: Bool {
+        profile == .gfxFIFO && values[0x80C] == 0x6000_0001 && fifoMask == 0x1101
+    }
+
     mutating func inboxIRQ(pending: Bool, line: InboxLine?, edge: Bool) -> Bool {
         if !pending { claimedSinceEmpty = 0 }
         guard pending, !edge || claimedSinceEmpty == 0 else { return false }

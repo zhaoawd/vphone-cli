@@ -109,6 +109,7 @@ enum VPhoneFirmwareEntry {
         let requestedSystemEndpoints: [UInt8]?
         let power: VPhoneASCFIFOTrace.Power?
         let mailboxIRQ: [Bool]?
+        let gfxWait: VPhoneGFXFIFO.Wait?
         let observedMDSCR: String?
         let physicalTimerControl: UInt64?
         let timerDelivery: VPhoneDCPTimerDelivery?
@@ -399,6 +400,18 @@ enum VPhoneFirmwareEntry {
 
             let fault = event.exception
             let translated = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
+            if translated, fault.syndrome >> 26 == 1, case let .asc(mode, image, _) = target,
+               let level = mode.gfxInboxLevel, gfxFIFO?.wait == nil, fifo == nil, peerMode == nil,
+               pc >= image.base, pc - image.base < codeEnd - physical,
+               let guarded, !guarded.active, !guarded.steppingVector, let io {
+                var status: UInt64 = 0
+                try requireHV(hv_vcpu_get_reg(cpu, HV_REG_CPSR, &status), "read GFX wait interrupt masks")
+                guard gfxFIFO?.beginWait(pc: pc, syndrome: fault.syndrome, status: status,
+                                         svcs: guarded.report.el1SVCs, io: io, level: level) == true else { break }
+                // Re-enter the same WFI once, leaving PC and PSTATE untouched.
+                try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_IRQ, level), "GFX inbox level")
+                continue
+            }
             if translated {
                 guard case let .asc(mode, image, _) = target,
                       mode.translatedStores || (gfx != nil && fault.syndrome >> 26 == 0x18) ||
@@ -949,7 +962,9 @@ enum VPhoneFirmwareEntry {
                 let response: UInt64?
                 switch target {
                 case .application: response = debug.read(register)
-                case let .asc(mode, _, _) where mode.readDebug && translated && register.op0 == 2 &&
+                case let .asc(mode, _, _) where translated && register.op0 == 2 &&
+                    (mode.readDebug || (mode == .gfxASCClaimRead && gfxFIFO?.wait?.level == true &&
+                        observedMDSCR == nil && register.gpr == 8)) &&
                     register.op1 == 0 && register.crn == 0 && register.crm == 2 && register.op2 == 2:
                     let control = try system(HV_SYS_REG_MDSCR_EL1)
                     observedMDSCR = control
@@ -1203,6 +1218,7 @@ enum VPhoneFirmwareEntry {
                                requestedSystemEndpoints: fifo?.requestedSystemEndpoints,
                                power: peerMode?.requestsPower == true ? fifo?.power : nil,
                                mailboxIRQ: injectIRQ ? levels : nil,
+                               gfxWait: gfxFIFO?.wait,
                                observedMDSCR: observedMDSCR.map(hex),
                                physicalTimerControl: timer.accessed ? timer.control : nil,
                                timerDelivery: delivery,

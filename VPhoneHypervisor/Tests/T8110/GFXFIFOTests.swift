@@ -21,6 +21,11 @@ func testGFXFIFO(_ board: VPhoneD16Board) throws {
         try check(active.access(ipa: base + entry.offset, write: entry.value) == entry.value)
     }
     try check(active.fifoMask == mask.fifoMask && active.canReceive(on: .nonempty))
+    try check(mask.gfxInboxEnabled && !active.gfxInboxEnabled)
+    var disabled = mask, remasked = mask
+    try check(disabled.access(ipa: base + 0x80C, write: 0x6000_0000) != nil)
+    try check(remasked.access(ipa: base + 0x4100, write: 0x11) != nil)
+    try check(!disabled.gfxInboxEnabled && !remasked.gfxInboxEnabled)
 
     var fifo = try VPhoneGFXFIFO()
     let address = VPhoneGFXPlatform.Region.wrapper.virtualBase + 0x4820
@@ -82,6 +87,29 @@ func testGFXFIFO(_ board: VPhoneD16Board) throws {
         try check(peer.trace.awaitingReply == (action == .receive))
         try check(peer.trace.messagesForIOP == (action == .reply ? 1 : 0))
         try check(peer.trace.requestIRQ == (action == .reply))
+        // Only the reply has a pending inbox. The held input re-enters
+        // the same wait with the level low, without consuming the offer.
+        for level in [false, true] {
+            var trial = peer
+            func attempt(_ io: VPhoneASCIOP, esr: UInt64 = 0x07E0_0000, status: UInt64 = 0x3C5,
+                         svcs: Int = 4) -> Bool {
+                trial.beginWait(pc: 0x1234, syndrome: esr, status: status, svcs: svcs, io: io, level: level)
+            }
+            try check(!attempt(active) && !attempt(disabled) && !attempt(remasked))
+            try check(!attempt(mask, esr: 0x07E0_0001) && !attempt(mask, esr: 0x9200_0046))
+            try check(!attempt(mask, status: 0x345) && !attempt(mask, status: 0x385))
+            try check(!attempt(mask, svcs: 3) && !attempt(mask, svcs: 5))
+            try check(!trial.beginWait(pc: 0x1235, syndrome: 0x07E0_0000, status: 0x3C5, svcs: 4, io: mask, level: level))
+            try check(!trial.beginWait(pc: 0x1234, syndrome: 0x07E0_0000, status: 0x3C5, svcs: nil, io: mask, level: level))
+            try check(trial.wait == nil && attempt(mask) == (action == .reply))
+            try check(!attempt(mask))
+            if action == .reply {
+                try check(trial.wait?.pc == "0x1234" && trial.wait?.level == level)
+                try check(trial.wait?.irqMasked == true && trial.wait?.fiqMasked == true)
+            } else { try check(trial.wait == nil) }
+            try check(trial.trace.messagesForIOP == peer.trace.messagesForIOP && trial.trace.receivedByIOP.isEmpty)
+            try check(trial.trace.log.count == 5 && trial.trace.sentByAP == peer.trace.sentByAP)
+        }
         for line in [VPhoneASCIOP.InboxLine.first, .second, .nonempty, .adjacent, .smc, .timer, .display] {
             try check(!mask.canReceive(on: line))
             try check(!mask.inboxIRQ(pending: peer.trace.requestIRQ, line: line, edge: false))

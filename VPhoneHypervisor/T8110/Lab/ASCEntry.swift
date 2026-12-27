@@ -17,6 +17,7 @@ enum VPhoneASCEntry {
         case gfxASCMailbox = "asc-mailbox", gfxASCAON0 = "asc-aon0", gfxASCAON1 = "asc-aon1"
         case gfxASCCPU = "asc-cpu", gfxASCSVC = "asc-svc", gfxASCFIFO = "asc-fifo"
         case gfxASCReceive = "asc-receive", gfxASCReply = "asc-reply"
+        case gfxASCHeld = "asc-held", gfxASCIRQ = "asc-irq", gfxASCClaimRead = "asc-claim-read"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -160,7 +161,8 @@ enum VPhoneASCEntry {
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
                                   .gfxWrapperInput, .gfxCPUInput, .gfxMMIOMap, .gfxASCControl, .gfxASCTimer,
                                   .gfxASCIPI, .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1,
-                                  .gfxASCCPU, .gfxASCSVC, .gfxASCFIFO, .gfxASCReceive, .gfxASCReply]
+                                  .gfxASCCPU, .gfxASCSVC, .gfxASCFIFO, .gfxASCReceive, .gfxASCReply,
+                                  .gfxASCHeld, .gfxASCIRQ, .gfxASCClaimRead]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -195,7 +197,14 @@ enum VPhoneASCEntry {
         var gfxAction: VPhoneGFXFIFO.Action? {
             switch self {
             case .gfxASCReceive: .receive
-            case .gfxASCReply: .reply
+            case .gfxASCReply, .gfxASCHeld, .gfxASCIRQ, .gfxASCClaimRead: .reply
+            default: nil
+            }
+        }
+        var gfxInboxLevel: Bool? {
+            switch self {
+            case .gfxASCHeld: false
+            case .gfxASCIRQ, .gfxASCClaimRead: true
             default: nil
             }
         }

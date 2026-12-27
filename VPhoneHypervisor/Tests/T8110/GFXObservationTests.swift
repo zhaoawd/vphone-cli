@@ -95,6 +95,13 @@ private struct GFXMember: Decodable {
         let link: String
         let irqMasked, fiqMasked: Bool
     }
+    struct InboxWait: Decodable, Equatable {
+        let pc: String
+        let irqMasked, fiqMasked, level: Bool
+    }
+    static let waitModes = ["gfx-asc-held", "gfx-asc-irq", "gfx-asc-claim-read"]
+    let gfxWait: InboxWait?
+    let observedMDSCR: String?
     let fifoIO: [FIFOAccess]?
     let fifoMask, pendingForIOP: Int?
     let toAP, receivedByAP, sentByAP, receivedByIOP: [Message]?
@@ -114,17 +121,26 @@ private struct GFXMember: Decodable {
         try check(firstSend?.pc == (index == 0 ? "0xffffff800003df5c" : "0xffffff80000466d4"))
         try check(firstSend?.syndrome == "0x92000046" && firstSend?.guestSyndrome == "0x56000000")
         try check(firstSend?.guestFaultPC == (index == 0 ? "0xffffff800003a160" : "0xffffff80000428d8"))
-        let received = mode == "gfx-asc-receive" || mode == "gfx-asc-reply"
-        let replied = mode == "gfx-asc-reply"
+        let received = mode != "gfx-asc-fifo"
+        let replied = received && mode != "gfx-asc-receive"
         let message = Message(endpoint: 0, data: hello)
         let ack = Message(endpoint: 0, data: 0x0020_0000_000C_000C)
         try check(toAP == (received ? [] : [message]))
         try check(receivedByAP == (received ? [message] : []))
         try check(sentByAP == (replied ? [ack] : []))
         try check(receivedByIOP == [] && pendingForIOP == (replied ? 1 : 0))
-        try check(wait?.link == (index == 0 ? "0xffffff8000039818" : "0xffffff8000041f90"))
-        try check(wait?.irqMasked == true && wait?.fiqMasked == true)
-        try check(guestFaultPC == (index == 0 ? "0xffffff80000397f0" : "0xffffff8000041f68"))
+        let asserted = Self.waitModes.contains(mode) && mode != "gfx-asc-held"
+        if Self.waitModes.contains(mode) {
+            try check(gfxWait == .init(pc: index == 0 ? "0xffffff8000036210" : "0xffffff800003e988",
+                                       irqMasked: true, fiqMasked: true, level: asserted))
+        }
+        if asserted {
+            try check(guestFaultPC == (index == 0 ? "0xffffff8000039820" : "0xffffff8000041f98"))
+        } else {
+            try check(wait?.link == (index == 0 ? "0xffffff8000039818" : "0xffffff8000041f90"))
+            try check(wait?.irqMasked == true && wait?.fiqMasked == true)
+            try check(guestFaultPC == (index == 0 ? "0xffffff80000397f0" : "0xffffff8000041f68"))
+        }
         try check(counterReturnPC == (index == 0 ? "0xffffff800003b6e0" : "0xffffff8000043e58"))
         try check((counterTicks ?? 0) > 0)
     }
@@ -178,7 +194,8 @@ private struct GFXMember: Decodable {
     func verifyStartup(_ mode: String, index: Int, object: [String: Any]) throws {
         let timer = "S3_3_C14_C2_1"
         let aon = "S3_7_C15_C4_0"
-        let fifo = ["gfx-asc-fifo", "gfx-asc-receive", "gfx-asc-reply"].contains(mode)
+        let fifo = Self.waitModes.contains(mode) || ["gfx-asc-fifo", "gfx-asc-receive", "gfx-asc-reply"].contains(mode)
+        let mdscr = "S2_0_C0_C2_2"
         let svc = mode == "gfx-asc-svc" || fifo
         let hasCPU = mode == "gfx-asc-cpu" || svc
         let initial: Int? = hasCPU || mode == "gfx-asc-aon0" ? 0 : (mode == "gfx-asc-aon1" ? 1 : nil)
@@ -228,12 +245,21 @@ private struct GFXMember: Decodable {
             address = "0x206404110"
             pending = .init(offset: 0x4110, width: 4, store: 1)
             accesses = 50
-        case "gfx-asc-fifo", "gfx-asc-receive", "gfx-asc-reply":
+        case "gfx-asc-fifo", "gfx-asc-receive", "gfx-asc-reply", "gfx-asc-held":
             try terminal("wait", 221712, "0x7e00000")
-            try verifyFIFO(mode, index: index)
+            accesses = 51
+        case "gfx-asc-irq":
+            try terminal("systemRead", 222748, "0x62240105")
+            register = mdscr
+            accesses = 51
+        case "gfx-asc-claim-read":
+            try terminal("memoryRead", 251956, "0x93880006")
+            address = "0x206400818"
+            pending = .init(offset: 0x818, width: 4, store: nil)
             accesses = 51
         default: throw TestFailure("Unknown GFX startup mode")
         }
+        if fifo { try verifyFIFO(mode, index: index) }
         try verifyMapping(index: index, cpu: accesses >= 38, dataPages: svc ? 18 : (hasCPU ? 17 : 14))
         // The host exit and the earlier EL1 exception are separate records.
         // Preserve the saved D16AP reference even if a whole run differs.
@@ -264,6 +290,10 @@ private struct GFXMember: Decodable {
         let setup = ["S3_0_C15_C3_1", "S3_0_C15_C4_1", "S3_0_C15_C10_1", "S3_0_C15_C8_0"]
         var expectedReads = setup + (initial == nil ? [] : [aon, "S3_5_C15_C7_0"])
         if hasCPU { expectedReads.append("S3_3_C14_C0_1") }
+        if mode == "gfx-asc-claim-read" {
+            try check(observedMDSCR == "0xa000")
+            expectedReads.append(mdscr)
+        }
         try check(handledReads == expectedReads)
         let writes = ["S3_6_C15_C1_0", "S3_6_C15_C1_6", "S3_6_C15_C1_5", "S3_6_C15_C4_2", "S3_6_C15_C1_0",
                       "S3_6_C15_C1_2", "S3_6_C15_C8_1", "S3_6_C15_C10_2", "S3_6_C15_C1_2"]
@@ -282,7 +312,10 @@ private struct GFXMember: Decodable {
                       "readingByIOP", "requestedSystemEndpoints", "replyAtWaitPC", "helloReadBeforeWait", "smc",
                       "afkProgress", "pendingOffWords", "offPortReads", "offNotificationReads", "displayWakePC",
                       "displayTiming", "displayIO", "displayBank", "displayPMGR", "performance", "pipe", "ads",
-                      "dsi", "panel", "heap", "heapPages", "syslog", "displayPages", "logPaddingChanged"]
+                      "dsi", "panel", "heap", "heapPages", "syslog", "displayPages", "logPaddingChanged", "beforeWake"]
+        if !Self.waitModes.contains(mode) { absent.append("gfxWait") }
+        if mode != "gfx-asc-claim-read" { absent.append("observedMDSCR") }
+        if Self.waitModes.contains(mode) && mode != "gfx-asc-held" { absent.append("wait") }
         if !fifo {
             absent += ["toAP", "receivedByAP", "sentByAP", "receivedByIOP", "fifoIO", "pendingForIOP",
                        "fifoMask", "wait", "firstSend"]
