@@ -18,6 +18,38 @@ function board_field() { plutil -extract "$2" raw -o - "$out/$1.json"; }
 function compare_board_field() {
     plutil -extract "$1" xml1 -o - "$out/board.json" | cmp - <(plutil -extract "$3" xml1 -o - "$out/$2.json")
 }
+function check_board_wake() {
+    local wake=liveDisplay.wake key value
+    local -a expected
+    local header=$(((((3 * frames + 9) & 255) << 8) | 2)) trailing=5445272
+    # Compare with the isolated wake mode reports, including the RX
+    # wrap at the power status and TX wrap during the list queries.
+    case $frames in
+        2) expected=(2560 1856 0 0) ;;
+        6) expected=(4864 2880 0 0); header=$((header | 0x41000000)); trailing=56 ;;
+        83) expected=(768 6400 3 1) ;;
+        186) expected=(11712 384 6 3) ;;
+        250) expected=(128 576 9 4) ;;
+        *) print -u2 "Missing wake control for $frames swaps"; return 1 ;;
+    esac
+    [[ $(board_field board "$wake.result") == 0 && $(board_field board "$wake.hpdHeader") == "$header" ]]
+    [[ $(board_field board "$wake.modes.sequence") == "$((11 + 3 * frames))" ]]
+    for key in txCursor rxCursor txWraps rxWraps; do
+        [[ $(board_field board "$wake.modes.$key") == "$expected[1]" ]]
+        shift expected
+    done
+    for key value in result 0 connected true timingCount 1 colorCount 1; do
+        [[ $(board_field board "$wake.modes.hpd.$key") == "$value" ]]
+    done
+    for key value in valid 1 width 1080 height 2340 fpsRaw 3932160 word5 0; do
+        [[ $(board_field board "$wake.modes.timing.$key") == "$value" && $(board_field board "bootTiming.$key") == "$value" ]]
+    done
+    [[ $(board_field board bootTiming.word4) == 0 && $(board_field board "$wake.modes.timing.word4") == "$trailing" ]]
+    for key value in valid 1 colorimetry 1 eotf 1 encoding 2 bpp 32; do
+        [[ $(board_field board "$wake.modes.color.$key") == "$value" && $(board_field board "$wake.initialColor.$key") == "$value" ]]
+    done
+    [[ $(board_field board "$wake.initialColor.word5") == 4294967295 && $(board_field board "$wake.modes.color.word5") == 0 ]]
+}
 
 "$lab" smoke "$inputs" > "$out/console.json"
 "$lab" storage-queues "$inputs" > "$out/storage.json"
@@ -77,7 +109,10 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         dcp-frames 2 --display-stream wrap dcp-frames 3 --display-modes wrap dcp-frames-metal 82 --display-resume wrap \
         dcp-frames-metal 83 --display-off wrap \
         dcp-frames 2 --display-stream route dcp-frames 3 --display-modes route dcp-frames-metal 82 --display-resume route \
-        dcp-frames-metal 83 --display-off route; do
+        dcp-frames-metal 83 --display-off route \
+        dcp-frames 2 --display-wake tree dcp-frames 6 --display-wake route \
+        dcp-frames-metal 83 --display-wake wrap dcp-frames-metal 186 --display-wake route \
+        dcp-frames-metal 250 --display-wake tree; do
     args=("$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames"
           "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm)
     if (( frames != 2 )); then args+=(--frame-compute); fi
@@ -191,7 +226,13 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         print -u2 "Unexpected mode lists after ordinary display stream"
         exit 1
     fi
-    if [[ $option == --display-off ]]; then
+    if [[ $option == --display-wake ]]; then
+        check_board_wake
+    elif plutil -type liveDisplay.wake "$out/board.json" >/dev/null 2>&1; then
+        print -u2 "Unexpected wake status with $option"
+        exit 1
+    fi
+    if [[ $option == --display-off || $option == --display-wake ]]; then
         last=liveDisplay.powerOff
         (( $(board_field board $last.sequence) == 7 + 3 * frames ))
         [[ $(board_field board $last.sleepTicks) == 1 ]]
@@ -208,8 +249,10 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
             2) expected=(2048 1408 0 0) ;;
             3) expected=(2624 1664 0 0) ;;
             4) expected=(3200 1920 0 0) ;;
+            6) expected=(4352 2432 0 0) ;;
             60) expected=(3136 128 2 1) ;;
             83) expected=(256 5952 3 1) ;;
+            186) expected=(11200 16128 6 2) ;;
             250) expected=(15808 128 8 4) ;;
             *) print -u2 "Missing shutdown control for $frames swaps"; exit 1 ;;
         esac
@@ -232,6 +275,10 @@ for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
         dcp-frames "--storage-wrap --display-modes --storage-wrap" \
         frames "--display-off" dcp-frames "--display-off --display-off" dcp-frames "--display-off --display-resume" \
         dcp-frames "--display-stream --display-off" dcp-frames "--display-off --display-modes" \
+        frames "--display-wake" dcp-frames "--display-wake --display-wake" dcp-frames "--display-wake --display-off" \
+        dcp-frames "--display-stream --display-wake" dcp-frames "--display-wake --display-modes" \
+        dcp-frames "--display-wake --display-resume" dcp-frames "--display-wake --display-cycle" \
+        dcp-frames "--display-live --display-wake" dcp-frames "--display-wake --storage-tree --storage-route" \
         frames "--storage-tree" dcp-frames "--storage-tree" dcp-frames "--storage-tree --display-resume --storage-batch" \
         dcp-frames "--storage-tree --display-modes --storage-tree" \
         frames "--storage-batch" dcp-frames "--storage-batch" dcp-frames "--storage-batch --display-resume --storage-handoff" \

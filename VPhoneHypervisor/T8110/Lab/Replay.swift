@@ -98,7 +98,7 @@ extension T8110Lab {
                            queries: VPhoneDCPLiveDisplay.Queries? = nil) throws -> BootPlanes {
         guard (1 ... 2).contains(frames.count) else { throw VPhoneT8110Error("Invalid DCP frame count") }
         let expected: VPhoneDCPAFK.Phase = switch queries {
-        case .last, .resume: .colorReply
+        case .last, .resume, .wake: .colorReply
         case .off: .queried
         case nil: .endReply
         }

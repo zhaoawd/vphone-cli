@@ -82,6 +82,64 @@ func testDCPLiveLink() throws {
                                                 timing: timing,
                                                 color: .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 32, word5: .max))
             try check(final.follows(result, timing: timing))
+            // Keep the actual shutdown checkpoint. The wake status uses
+            // one RX block, unlike the three following list responses.
+            advance([128, 128, 128, 128], &px, &ps)
+            advance([64, 128, 128, 128], &py, &pr)
+            let high: UInt32 = (id == 5 || id == 6) ? 0x4100_0000 : 0
+            let header = high | (UInt32((sequence + 4) & 255) << 8) | 2
+            let modes = VPhoneDCPLiveLink.Modes(sequence: sequence + 6, txCursor: px, rxCursor: py,
+                                                txWraps: ps, rxWraps: pr, hpd: final.hpd,
+                                                timing: .init(valid: 1, width: 1080, height: 2340, fpsRaw: 60 << 16,
+                                                              word4: high == 0 ? 0x531698 : 0x38, word5: 0),
+                                                color: .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 32, word5: 0))
+            let wake = VPhoneDCPLiveLink.Wake(result: 0, hpdHeader: header, initialColor: final.color, modes: modes)
+            try check(wake.follows(result, off: off, timing: timing))
+            if [2, 5, 6, 58, 59, 82, 122, 185, 186, 249, 253, 1024].contains(id) {
+                let (ap, dcp) = try pair(VPhoneDCPAFK.Series(rawValue: id)!)
+                try dcp.sendPowerOff(off)
+                try dcp.sendWake(wake)
+                let checkpoint = try ap.receivePowerOff(after: result)
+                try check(checkpoint == off && (try ap.receiveWake(after: result, off: checkpoint, timing: timing)) == wake)
+                for index in 0 ... 19 {
+                    var bad = wake, prior = off
+                    switch index {
+                    case 0: bad.result = 1
+                    case 1: bad.hpdHeader ^= 0x100
+                    case 2: bad.hpdHeader ^= 0x8000_0000
+                    case 3: bad.modes.sequence -= 1
+                    case 4: bad.modes.txCursor ^= 64
+                    case 5: bad.modes.rxCursor ^= 64
+                    case 6: bad.modes.txWraps ^= 1
+                    case 7: bad.modes.rxWraps ^= 1
+                    case 8: bad.modes.hpd = off.hpd
+                    case 9: bad.modes.hpd = .init(result: 0, connected: true, timingCount: 2, colorCount: 1)
+                    case 10: bad.modes.timing = .init(valid: 0, width: 1080, height: 2340, fpsRaw: 60 << 16, word4: 9, word5: 0)
+                    case 11: bad.modes.timing = .init(valid: 1, width: 1081, height: 2340, fpsRaw: 60 << 16, word4: 9, word5: 0)
+                    case 12: bad.modes.timing = .init(valid: 1, width: 1080, height: 2340, fpsRaw: 30 << 16, word4: 9, word5: 0)
+                    case 13: bad.modes.color = .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 24, word5: 0)
+                    case 14: bad.initialColor = .init(valid: 1, colorimetry: 1, eotf: 2, encoding: 2, bpp: 32, word5: 0)
+                    case 15: prior.sequence = .max
+                    case 16: prior.rxCursor ^= 64
+                    case 17: prior.txWraps = .max
+                    case 18: prior.hpd = final.hpd
+                    default: prior.offResult = .max
+                    }
+                    try dcp.sendWake(bad)
+                    try rejects { _ = try ap.receiveWake(after: result, off: prior, timing: timing) }
+                }
+                try dcp.sendWake(wake)
+                try rejects { _ = try ap.receiveModes(after: result, timing: timing) }
+                try dcp.sendWake(wake)
+                try rejects { _ = try ap.receivePowerOff(after: result) }
+                try dcp.sendModes(final)
+                try rejects { _ = try ap.receiveWake(after: result, off: off, timing: timing) }
+                try dcp.sendPowerOff(off)
+                try rejects { _ = try ap.receiveWake(after: result, off: off, timing: timing) }
+                let (other, sender) = try pair(VPhoneDCPAFK.Series(rawValue: id == 2 ? 3 : 2)!)
+                try sender.sendWake(wake)
+                try rejects { _ = try other.receiveWake(after: result, off: off, timing: timing) }
+            }
             if [2, 59, 60, 83, 168, 254, 1024].contains(id) {
                 let (ap, dcp) = try pair(VPhoneDCPAFK.Series(rawValue: id)!)
                 try dcp.sendModes(final)

@@ -66,6 +66,17 @@ struct VPhoneDCPLiveLink {
         var sleepTicks: Int
         var hpd: VPhoneDCPAFK.HPD
 
+        static func capture(_ afk: VPhoneDCPAFK, sleepTicks: Int?) throws -> Self {
+            guard afk.phase == .queried, afk.wakeResult == nil, afk.hpd?.connected == true,
+                  afk.offFields == .init(word4: 0, word36: .max),
+                  let status = afk.offResult, let hpd = afk.finalHPD, let rx = afk.readCursor, let sleepTicks else {
+                throw VPhoneT8110Error("Missing DCP shutdown checkpoint")
+            }
+            return Self(sequence: Int(afk.sequence), txCursor: afk.writeCursor, rxCursor: rx,
+                        txWraps: afk.txWraps.count, rxWraps: afk.rxWraps.count,
+                        offResult: status, sleepTicks: sleepTicks, hpd: hpd)
+        }
+
         func follows(_ reply: Reply) -> Bool {
             // One 64-byte status and one 128-byte HPD response follow
             // the two 128-byte requests. Each entry wraps separately.
@@ -75,6 +86,29 @@ struct VPhoneDCPLiveLink {
                 hpd == .init(result: 0, connected: false, timingCount: 0, colorCount: 0) &&
                 advances(txCursor, txWraps, from: reply.txCursor, wraps: reply.txWraps, blocks: [2, 2]) &&
                 advances(rxCursor, rxWraps, from: reply.rxCursor, wraps: reply.rxWraps, blocks: [1, 2])
+        }
+    }
+
+    struct Wake: Codable, Equatable {
+        var result, hpdHeader: UInt32
+        var initialColor: VPhoneDCPAFK.Color
+        var modes: Modes
+
+        func follows(_ reply: Reply, off: PowerOff, timing expected: VPhoneDCPAFK.Timing) -> Bool {
+            guard off.follows(reply), result == 0, modes.sequence == off.sequence + 4 else { return false }
+            let echo = VPhoneDCPAFK.commandHeader(UInt16(off.sequence + 2))
+            let timing = modes.timing, color = modes.color
+            // The wake timing and color have different opaque tail words.
+            // Compare display parameters and keep both raw records.
+            return (hpdHeader == echo || hpdHeader == (0x4100_0000 | echo)) &&
+                modes.hpd == .init(result: 0, connected: true, timingCount: 1, colorCount: 1) &&
+                expected.valid == 1 && timing.valid == 1 && timing.width == expected.width &&
+                timing.height == expected.height && timing.fpsRaw == expected.fpsRaw &&
+                initialColor.valid == 1 && color.valid == 1 && initialColor.bpp == 32 && color.bpp == 32 &&
+                color.colorimetry == initialColor.colorimetry && color.eotf == initialColor.eotf &&
+                color.encoding == initialColor.encoding &&
+                advances(modes.txCursor, modes.txWraps, from: off.txCursor, wraps: off.txWraps, blocks: [2, 2, 2, 2]) &&
+                advances(modes.rxCursor, modes.rxWraps, from: off.rxCursor, wraps: off.rxWraps, blocks: [1, 2, 2, 2])
         }
     }
 
@@ -157,6 +191,16 @@ struct VPhoneDCPLiveLink {
     func sendModes(_ modes: Modes) throws { try sendRecord(modes) }
 
     func sendPowerOff(_ result: PowerOff) throws { try sendRecord(result) }
+
+    func sendWake(_ result: Wake) throws { try sendRecord(result) }
+
+    func receiveWake(after reply: Reply, off: PowerOff, timing: VPhoneDCPAFK.Timing) throws -> Wake {
+        let result = try record(Wake.self)
+        guard reply.id == series.rawValue, result.follows(reply, off: off, timing: timing) else {
+            throw VPhoneT8110Error("Inconsistent DCP wake status or modes after shutdown")
+        }
+        return result
+    }
 
     func receivePowerOff(after reply: Reply) throws -> PowerOff {
         let result = try record(PowerOff.self)

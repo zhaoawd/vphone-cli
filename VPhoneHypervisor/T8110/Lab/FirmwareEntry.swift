@@ -67,6 +67,7 @@ enum VPhoneFirmwareEntry {
         let pendingIO: VPhoneASCIOP.Pending?
         let afk: VPhoneDCPAFK?
         let afkProgress: VPhoneDCPAFK.Progress?
+        let beforeWake: VPhoneDCPLiveLink.PowerOff?
         let pendingOffWords: [UInt32]?
         let displayTiming: VPhoneDCPBootCycle.HostTiming?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
@@ -288,6 +289,7 @@ enum VPhoneFirmwareEntry {
         let displayInput = peerMode?.displayInput
         let displayStep = peerMode?.displayStep
         var observedSwaps = 0
+        var beforeWake: VPhoneDCPLiveLink.PowerOff?
         var displayUnmasked = false
         var counterReads = 0
         var counterBudget = VPhoneDCPCounterBudget(swaps: swaps, series: series, shutdown: peerMode?.offPerformance)
@@ -628,6 +630,11 @@ enum VPhoneFirmwareEntry {
                 guard try fifo?.sendAFK(operation, in: rings, layer: layer, repeatIRQ: repeatIRQ,
                                         afterPair: checkPair && operation == .hpd) == true else { break }
                 if operation == .panelOn, afk.offResult != nil, peerMode?.wakePMGR == true {
+                    // The local AFK value still has the drained shutdown
+                    // cursors from before sendAFK posted the wake command.
+                    if didSwap != nil, peerMode == .displayOffOnModes {
+                        beforeWake = try .capture(afk, sleepTicks: delivery?.sleepTicks)
+                    }
                     guard display?.dsi?.panel?.offCommand == .portZero, smc?.sleepGP12?.notification == 0x80,
                           display?.performance?.offNotification == 1 << 61, display?.pmgr?.beginWake() == true else {
                         throw VPhoneT8110Error("Missing DCP power-off state before PMGR wake")
@@ -1171,6 +1178,7 @@ enum VPhoneFirmwareEntry {
                                contextPointer: tuning?.contextPointer, io: io?.log, gfxCPUIO: guarded?.cpuReads, smc: smc,
                                pendingIO: pendingIO, afk: fifo?.afk,
                                afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
+                               beforeWake: beforeWake,
                                pendingOffWords: pendingOffWords,
                                displayTiming: displayTiming,
                                displayIO: display?.log,

@@ -379,6 +379,7 @@ for mode frames tx rx tx_cursor rx_cursor placement in \
     (( $(boot_sequence_field $reply.txCursor) == tx_cursor && $(boot_sequence_field $reply.rxCursor) == rx_cursor ))
     no_sequence_field liveDisplay.finalModes
     no_sequence_field liveDisplay.powerOff
+    no_sequence_field liveDisplay.wake
     if [[ $mode == dcp-frames-metal ]]; then
         (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
@@ -395,6 +396,7 @@ for mode frames tx rx tx_cursor rx_cursor in \
         "$shaders/draw_fill.gpulib" --display-modes --frame-compute --called-vdm --indirect-cdm --chained-cdm > "$report"
     final=liveDisplay.finalModes
     no_sequence_field liveDisplay.powerOff
+    no_sequence_field liveDisplay.wake
     (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
     (( $(boot_sequence_field guest.irqCount) == 1 + 3 * frames && $(boot_sequence_field guest.displaySwap.id) == frames ))
     (( $(boot_sequence_field liveDisplay.checkedBytes) == frames * 10183680 && $(boot_sequence_field liveDisplay.replies) == frames ))
