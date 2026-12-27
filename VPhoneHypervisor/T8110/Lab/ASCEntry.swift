@@ -61,8 +61,10 @@ enum VPhoneASCEntry {
         case displayThird = "display-third", displayThirdZero = "display-third-zero"
         case displayThirdIRQ = "display-third-irq", displayCycle = "display-cycle"
         case displayStream = "display-stream", displayHPD = "display-hpd", displayModes = "display-modes"
-        case displayResume = "display-resume"
+        case displayResume = "display-resume", displayOff = "display-off", displayOffTimer = "display-off-timer"
 
+        private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
+                                              .displayOff, .displayOffTimer]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -91,7 +93,7 @@ enum VPhoneASCEntry {
                                   .displayIRQ, .displayZero, .displayBit3, .displayBit10, .displayBit11, .displayBit20,
                                   .displayBit30, .displayBit31, .displayDSI, .displayRequest, .displayPlane, .displayTables,
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
-                                  .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes, .displayResume]
+                                  .displayThirdIRQ, .displayCycle] + streams
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
         var gfxGuard: Bool { [.gfxEnter, .gfxStack, .gfxExit, .gfxReturn, .gfxDispatch, .gfxShadow].contains(self) || gfxRestriction }
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested || gfxGuard }
@@ -134,8 +136,8 @@ enum VPhoneASCEntry {
             case .displayTables: .tables
             case .displayReturned: .returned
             case .displaySame, .displayNew, .displayThird, .displayThirdZero,
-                 .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes, .displayResume: .reply
-            default: nil
+                 .displayThirdIRQ, .displayCycle: .reply
+            default: isStream ? .reply : nil
             }
         }
         var displayInput: VPhoneDCPDisplayIRQ.Input? {
@@ -155,13 +157,12 @@ enum VPhoneASCEntry {
             self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew ||
                 self == .secondTimer || displayInput != nil
         }
-        var isStream: Bool {
-            self == .displayStream || self == .displayHPD || self == .displayModes || self == .displayResume
-        }
+        var isStream: Bool { Self.streams.contains(self) }
         var series: VPhoneDCPAFK.Series { isStream ? .stream : .cycle }
         func swapCount(in series: VPhoneDCPAFK.Series) -> Int {
             switch self {
-            case .displayCycle, .displayStream, .displayHPD, .displayModes, .displayResume: series.rawValue
+            case .displayCycle: series.rawValue
+            case _ where isStream: series.rawValue
             case .displayThird, .displayThirdZero, .displayThirdIRQ: 3
             default: secondSwap ? 2 : 1
             }
@@ -169,8 +170,8 @@ enum VPhoneASCEntry {
         var repeatInput: VPhoneDCPDisplayIRQ.Input? {
             switch self {
             case .displayThirdZero: .zero
-            case .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes, .displayResume: .bit10
-            default: nil
+            case .displayThirdIRQ, .displayCycle: .bit10
+            default: isStream ? .bit10 : nil
             }
         }
         var matchesLayer: Bool { self == .swapStatus || self == .swapCrop || secondSwap }
@@ -342,6 +343,7 @@ enum VPhoneASCEntry {
                 if Int(sequence) >= last {
                     let tail: Self = self == .displayResume ? .displayModes : self
                     switch (tail, Int(sequence) - last) {
+                    case (.displayOff, 0), (.displayOffTimer, 0): return .panelOff
                     case (.displayHPD, 0), (.displayModes, 0): return .hpd
                     case (.displayModes, 1): return .timing
                     case (.displayModes, 2): return .color
@@ -465,7 +467,8 @@ enum VPhoneASCEntry {
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
         if mode.displayBank {
             display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"], timing: mode.timing != nil,
-                                                     dsiPorts: mode.dsi == .ports, repeated: swaps > 2, series: series)
+                                                     dsiPorts: mode.dsi == .ports,
+                                                     extended: swaps > 2 || mode == .displayOffTimer, series: series)
         }
         if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board, avSlot: mode.avSlot) }
         if let revision = mode.pipeRevision {

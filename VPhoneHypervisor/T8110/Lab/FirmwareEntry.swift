@@ -222,7 +222,9 @@ enum VPhoneFirmwareEntry {
             (peerMode?.collectsLogs == true ? 1000 : 200)
         let milliseconds = didSwap == nil ? isolatedBudget :
             15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
-        let timedDisplay = peerMode == .modeReady || peerMode?.postsLayer == true
+        // Include the DSI setup controls in deadline reports. Raw probes
+        // get neither redraw allowance nor scheduler credit.
+        let timedDisplay = peerMode?.dsi != nil || peerMode == .modeReady || peerMode?.postsLayer == true
         var displayTiming = timedDisplay && didSwap == nil && swaps <= VPhoneDCPAFK.swapLimit ?
             VPhoneDCPBootCycle.HostTiming(limitMilliseconds: milliseconds, redraw: redrawLayers, replay: replayFrames) : nil
         var runs = 0
@@ -313,7 +315,9 @@ enum VPhoneFirmwareEntry {
             if fifo?.needsMailboxService == true { try serviceMailbox() }
             let smcIRQ = smc?.hasReply == true && io?.canReceive(on: .smc) == true
             let mailboxPending = smcIRQ || fifo?.requestIRQ == true
-            let timerActive = delivery != nil && (fifo?.afk?.phase == .requestingPower || delivery?.waitingForSwapTimer == true)
+            let timingOff = peerMode == .displayOffTimer && fifo?.afk?.phase == .requestingOff
+            let timerActive = delivery != nil && (fifo?.afk?.phase == .requestingPower || timingOff ||
+                                                   delivery?.waitingForSwapTimer == true)
             let timerIRQ = timerActive && !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
                 io?.canReceive(on: .timer) == true
             let displayIRQ = !mailboxPending && !timerIRQ && display?.pipe?.currentIRQ?.pending == true

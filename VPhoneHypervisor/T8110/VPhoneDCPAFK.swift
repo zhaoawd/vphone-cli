@@ -33,18 +33,33 @@ struct VPhoneDCPAFK: Encodable {
     enum Phase: String, Encodable {
         case awaitingInit, awaitingBuffer, offered, starting, started, announced
         case requestingPower, powerReply, querying, queried, timingReply, colorReply, settingMode, modeReply
-        case swapBegun, settingLayer, layerReply, endingSwap, endReply
+        case swapBegun, settingLayer, layerReply, endingSwap, endReply, requestingOff, offReply
 
         var expectsStatus: Bool {
             switch self {
-            case .requestingPower, .settingMode, .settingLayer, .endingSwap: true
+            case .requestingPower, .settingMode, .settingLayer, .endingSwap, .requestingOff: true
             default: false
             }
         }
     }
-    enum Operation: UInt32, Encodable {
-        case panelOn = 2, hpd = 3, timing = 4, color = 5, setMode = 6, swapBegin = 15
-        case swapLayer = 16, swapEnd = 18
+    enum Operation: Encodable {
+        case panelOn, panelOff, hpd, timing, color, setMode, swapBegin, swapLayer, swapEnd
+
+        // Both power requests use the same opcode with different payloads.
+        var opcode: UInt32 {
+            switch self {
+            case .panelOn, .panelOff: 2
+            case .hpd: 3
+            case .timing: 4
+            case .color: 5
+            case .setMode: 6
+            case .swapBegin: 15
+            case .swapLayer: 16
+            case .swapEnd: 18
+            }
+        }
+
+        func encode(to encoder: Encoder) throws { try opcode.encode(to: encoder) }
     }
     enum Action { case received, send(UInt64) }
 
@@ -63,7 +78,7 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var rxWraps = [Wrap]()
     private(set) var sequence: UInt16 = 0
     private(set) var hpd, finalHPD: HPD?
-    private(set) var powerResult: UInt32?
+    private(set) var powerResult, offResult: UInt32?
     private(set) var query: Operation?
     private(set) var timing, finalTiming: Timing?
     private(set) var color, finalColor: Color?
@@ -166,7 +181,7 @@ struct VPhoneDCPAFK: Encodable {
             return .send(0xA3 << 48)
         case .starting, .started, .announced, .requestingPower, .powerReply, .querying, .queried,
              .timingReply, .colorReply, .settingMode, .modeReply, .swapBegun, .settingLayer,
-             .layerReply, .endingSwap, .endReply:
+             .layerReply, .endingSwap, .endReply, .requestingOff, .offReply:
             return nil
         }
     }
@@ -211,6 +226,9 @@ struct VPhoneDCPAFK: Encodable {
                 case .requestingPower:
                     powerResult = data.u32(40)
                     phase = .powerReply
+                case .requestingOff:
+                    offResult = data.u32(40)
+                    phase = .offReply
                 case .settingMode:
                     modeResult = data.u32(40)
                     phase = .modeReply
@@ -258,7 +276,7 @@ struct VPhoneDCPAFK: Encodable {
         case .hpd: size = 64
         case .timing, .color: size = 80
         case .swapBegin: size = 72
-        case .panelOn, .setMode, .swapLayer, .swapEnd: return false
+        case .panelOn, .panelOff, .setMode, .swapLayer, .swapEnd: return false
         }
         // SWAP_BEGIN reports 0x11c in the inner field even though its
         // inline response occupies just 28 bytes. Never use it as an extent.
@@ -267,7 +285,7 @@ struct VPhoneDCPAFK: Encodable {
               data.u32(0) == Self.commandHeader(sequence), data.u64(8) == 0,
               data.u32(16) == size - 40, data.u32(20) == 0x00C0_2004,
               data.u32(32) == 1, data.u32(40) == 0,
-              data.u32(44) == operation.rawValue, data.u32(48) == inner else { return false }
+              data.u32(44) == operation.opcode, data.u32(48) == inner else { return false }
         // On D16AP after a repeated display IRQ, GET_HPD returns a
         // different pair from SWAP_BEGIN. The field meanings are unknown.
         let fields = ReplyFields(word4: data.u32(4), word36: data.u32(36))
@@ -305,7 +323,7 @@ struct VPhoneDCPAFK: Encodable {
             beginWord4 = data.u32(4)
             swapID = data.u32(64)
             phase = .swapBegun
-        case .panelOn, .setMode, .swapLayer, .swapEnd: return false
+        case .panelOn, .panelOff, .setMode, .swapLayer, .swapEnd: return false
         }
         return true
     }
@@ -328,6 +346,8 @@ struct VPhoneDCPAFK: Encodable {
         case (.modeReply, .swapBegin): sequence == 5 && modeResult == 0
         case (.endReply, .swapBegin), (.colorReply, .swapBegin): priorCount + 1 < series.rawValue && completed != nil
         case (.endReply, .hpd): priorCount + 1 == series.rawValue && completed != nil
+        case (.endReply, .panelOff):
+            priorCount + 1 == series.rawValue && completed != nil && powerResult == 0 && modeResult == 0
         case (.swapBegun, .swapLayer): sequence == beginSequence && swapID != nil && color?.bpp == 32
         case (.layerReply, .swapEnd): sequence == beginSequence + 1 && layerResult == 0
         default: false
@@ -349,6 +369,9 @@ struct VPhoneDCPAFK: Encodable {
         case .panelOn:
             payload = Data([1])
             nextPhase = .requestingPower
+        case .panelOff:
+            payload = Data([0])
+            nextPhase = .requestingOff
         case .setMode:
             guard let timing, let color else { return false }
             // Echo the records returned by this display, including the
@@ -384,7 +407,7 @@ struct VPhoneDCPAFK: Encodable {
         entry.putLE(UInt16(1), at: 48)
         if nextPhase == .querying { entry.putLE(UInt32(0x11C), at: 52) }
         // Four bytes of return status precede the inline command.
-        entry.putLE(op.rawValue, at: 60)
+        entry.putLE(op.opcode, at: 60)
         entry.putLE(UInt32(length), at: 64)
         entry.replaceSubrange(76 ..< entry.count, with: payload)
         guard let next = tx.publish(entry, at: writeCursor, in: rings) else { return false }

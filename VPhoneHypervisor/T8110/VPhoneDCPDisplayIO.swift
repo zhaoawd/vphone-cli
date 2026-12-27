@@ -36,8 +36,9 @@ struct VPhoneDCPDisplayBank: Encodable {
     let logLimit: Int
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
+    private(set) var logFull: Bool?
 
-    init(_ device: VPhoneD16Device?, timing: Bool = false, dsiPorts: Bool = false, repeated: Bool = false,
+    init(_ device: VPhoneD16Device?, timing: Bool = false, dsiPorts: Bool = false, extended: Bool = false,
          series: VPhoneDCPAFK.Series = .cycle) throws {
         guard let device, device.compatible == "disp0,t8110",
               let window = device.windows.first(where: { $0.index == 4 }),
@@ -48,11 +49,12 @@ struct VPhoneDCPDisplayBank: Encodable {
         self.window = window
         self.timing = timing
         self.dsiPorts = dsiPorts
-        logLimit = repeated ? 128 + 8 * series.additionalSwaps : 64
+        logLimit = extended ? 128 + 8 * series.additionalSwaps : 64
     }
 
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
         pending = nil
+        logFull = nil
         guard ipa >= window.base, ipa - window.base <= window.size - 4, ipa.isMultiple(of: 4) else { return nil }
         let offset = ipa - window.base
         let mask: UInt32? = switch offset {
@@ -62,8 +64,13 @@ struct VPhoneDCPDisplayBank: Encodable {
         case 0x2C where dsiPorts && write == 0x1C8: 0x1C8
         default: nil
         }
-        guard log.count < logLimit, let write, let mask, write & ~mask == 0 else {
+        guard let write, let mask, write & ~mask == 0 else {
             pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
+            return nil
+        }
+        guard log.count < logLimit else {
+            logFull = true
+            pending = .init(offset: offset, width: 4, store: UInt64(write))
             return nil
         }
         log.append(.init(offset: offset, write: true, value: write))
@@ -645,7 +652,9 @@ struct VPhoneDCPDisplayIO {
     }
 
     mutating func access(ipa: UInt64, write: UInt64?, tuning: VPhoneIcestormTuning? = nil) -> UInt64? {
-        let limit = pipe?.updates.isEmpty == false ? 128 + 8 * (pipe?.series.additionalSwaps ?? 0) : 64
+        // Both windows can receive a pair of accesses per timer event,
+        // even when the display series stops at exactly two frames.
+        let limit = bank?.logLimit ?? 64
         guard log.count < limit else { return nil }
         if emptySnapshot, write == nil, ipa >= window.base, Self.snapshotOffsets.contains(ipa - window.base) {
             log.append(.init(offset: ipa - window.base, write: false, value: 0))

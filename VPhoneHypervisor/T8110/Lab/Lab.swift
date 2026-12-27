@@ -113,7 +113,7 @@ struct T8110Lab {
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab gfx-isolation
                        vphone-t8110-lab dcp-image|dcp-callers|\(dcp.joined(separator: "|")) <firmware directory>
-                       vphone-t8110-lab dcp-display-stream|dcp-display-hpd|dcp-display-modes|dcp-display-resume <firmware directory> [swap count]
+                       vphone-t8110-lab dcp-display-stream|dcp-display-hpd|dcp-display-modes|dcp-display-resume|dcp-display-off|dcp-display-off-timer <firmware directory> [swap count]
                        vphone-t8110-lab ap-map|ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>
                        vphone-t8110-lab exclusive|exclusive-model
                        vphone-t8110-lab queues <G14 capture.json>

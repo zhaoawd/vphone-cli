@@ -13,7 +13,8 @@ report_dcp_failure() {
     (( ZSH_SUBSHELL == 0 )) || return 0
     print -u2 "DCP assertion failed at $1"
     [[ -n ${result-} ]] || return 0
-    for key in stop pc afk.phase afk.sequence displayTiming.elapsedNanoseconds displayTiming.threadNanoseconds; do
+    for key in stop pc afk.phase afk.sequence dsi.mode displayTiming.limitMilliseconds displayTiming.elapsedNanoseconds \
+            displayTiming.threadNanoseconds displayTiming.vcpuNanoseconds displayTiming.runs; do
         value=$(dcp_observation "$key" 2>/dev/null) || continue
         print -u2 "$key=$value"
     done
@@ -848,6 +849,9 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     for probe entries target in dcp-dsi-setup 55 0x2310000b8 dcp-dsi-held 512 0x231080034 \
         dcp-dsi-waiting 512 0x231080004 dcp-dsi-partial 512 0x2310000b0 dcp-dsi-stop 400 0x2310c0020 dcp-dsi-ports 406 wait; do
         result=$("$lab" "$probe" "$inputs")
+        [[ $(dcp_observation displayTiming.limitMilliseconds) == 1000 && $(dcp_observation displayTiming.runs) -gt 0 ]]
+        [[ $(dcp_observation displayTiming.waitAllowanceNanoseconds) == 0 && $(dcp_observation displayTiming.creditedNanoseconds) == 0 ]]
+        [[ $(dcp_observation displayTiming.layerAllowanceNanoseconds) == 0 && $(dcp_observation displayTiming.waitCreditNanoseconds) == 0 ]]
         [[ $(dcp_observation changedTextPages) == 0 && $(dcp_observation logPaddingChanged) == false ]]
         [[ $(dcp_observation afk.phase) == requestingPower && $(dcp_observation afkProgress.tx.reader) == 128 ]]
         [[ $(dcp_observation afkProgress.rx.reader) == 192 && $(dcp_observation afkProgress.rx.writer) == 192 ]]
@@ -1478,7 +1482,8 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         print "$probe completed $count boot swaps with $programmed plane programming sequences"
     done
 
-    for probe in dcp-display-stream dcp-display-hpd dcp-display-modes dcp-display-resume; do
+    for probe in dcp-display-stream dcp-display-hpd dcp-display-modes dcp-display-resume \
+            dcp-display-off dcp-display-off-timer; do
         for count in 1 1025; do
             if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
                 print -u2 "Unexpected $probe length $count"
@@ -1500,6 +1505,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         for cursor in reader writer; do
             (( $(dcp_observation afkProgress.tx.$cursor) == tx && $(dcp_observation afkProgress.rx.$cursor) == rx ))
         done
+        if [[ $probe == dcp-display-off* ]]; then
+            local records=$(dcp_observation syslog.records)
+            [[ $(dcp_observation "syslog.records.$((records - 1)).message") == setPowerRequest ]]
+            [[ $(dcp_observation timerDelivery.budget) == 16 && $(dcp_observation physicalTimerControl) == 1 ]]
+            (( $(dcp_observation timerDelivery.claims) == $(dcp_observation timerDelivery.disables) ))
+            if [[ $probe == dcp-display-off-timer ]]; then
+                [[ $(dcp_observation timerDelivery.claims) == 16 ]]
+            else
+                (( $(dcp_observation timerDelivery.claims) > 0 && $(dcp_observation timerDelivery.claims) < 16 ))
+            fi
+        fi
         result=$(print -r -- "$result" | plutil -extract afk json -o - -)
         [[ $(dcp_observation layerResult) == 0 ]]
         (( $(dcp_observation series) == count && $(dcp_observation swapID) == count ))
@@ -1580,5 +1596,23 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             [[ $(dcp_observation txWraps.2.sequence) == 256 && $(dcp_observation txWraps.2.to) == 128 ]]
         fi
         print "DCP resumed after both lists, completed $count swaps and repeated the queries"
+    done
+    # A consumed SET_POWER command can still have no reply.
+    for probe in dcp-display-off dcp-display-off-timer; do
+        for count tx rx in 2 1920 1216 83 128 5760; do
+            check_dcp_stream "$probe" "$count" "$tx" "$rx"
+            [[ $(dcp_observation phase) == requestingOff && $(dcp_observation powerResult) == 0 ]]
+            [[ $(dcp_observation modeResult) == 0 && $(dcp_observation endResult) == 0 ]]
+            (( $(dcp_observation sequence) == 6 + 3 * count ))
+            if dcp_observation offResult >/dev/null 2>&1; then
+                print -u2 "Unexpected power-off reply in $probe"
+                exit 1
+            fi
+            if (( count == 83 )); then
+                [[ $(dcp_observation txWraps.2.sequence) == 255 && $(dcp_observation txWraps.2.from) == 16128 ]]
+                [[ $(dcp_observation txWraps.2.to) == 128 ]]
+            fi
+            print "$probe consumed the power request after $count swaps without a status reply"
+        done
     done
 fi

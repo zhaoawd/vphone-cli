@@ -172,6 +172,8 @@ func testDCPImage(_ directory: URL) throws {
             try check(copy == dcp.memory)
             let heap = try VPhoneDCPHeap(image: dcp, base: 0x8_0054_8000)
             let board = try VPhoneD16Board(directory: directory)
+            try testASCDisplay(board)
+            print("Verified D16AP display registers and both display trace limits")
             let mapper = board.dartMappers["mapper-dcp"]
             let buffers = try VPhoneDCPServiceMemory(image: dcp, heap: heap, mapper: mapper)
             try check(buffers.reportBase == 0x8_0154_8000 && buffers.reportSize == 0x4000)
