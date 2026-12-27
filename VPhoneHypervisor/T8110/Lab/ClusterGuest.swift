@@ -56,7 +56,7 @@ final class VPhoneClusterGuest: @unchecked Sendable {
                         storage: VPhoneANSGuest, staging: VPhoneD16BootStaging) throws -> Report {
         let base: UInt64 = 0x8_0300_0000
         let dma = storage.memory.dma
-        guard dma.base + UInt64(dma.size) <= base, base + UInt64(3 * page) <= staging.ram.base,
+        guard dma.base + UInt64(dma.size) <= base, base + UInt64(3 * page) <= staging.descriptorBase,
               (1 ... 64).contains(storage.report.blocks), storage.report.blocks <= rounds * board.cpus.cores.count,
               board.cpus.cores.first?.id == 0 else { throw VPhoneT8110Error("Unsupported SMP storage layout") }
         // All controller work is complete. No AP needs writable queues.

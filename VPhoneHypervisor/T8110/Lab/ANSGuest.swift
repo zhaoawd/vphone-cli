@@ -2,7 +2,7 @@ import Foundation
 import Hypervisor
 import zlib
 
-/// Read the manifest-matched D16AP tree as the contents of a disposable
+/// Read a D16AP template or independently built AP tree from a disposable
 /// namespace. EL1 writes just the SQ, TCB and PRP list area. Payload
 /// pages can be filled only by the emulated controller.
 struct VPhoneANSGuest {
@@ -13,9 +13,13 @@ struct VPhoneANSGuest {
         case padding = "storage-stage-padding"
         case smp = "storage-smp"
         case reopen = "storage-smp-reopen"
+        case handoff = "storage-handoff"
+        case range = "storage-handoff-range"
 
-        var comparesOnCores: Bool { self == .smp || self == .reopen }
-        var stages: Bool { self == .stage || self == .padding || comparesOnCores }
+        var usesHandoff: Bool { self == .handoff || self == .range }
+        var reopens: Bool { self == .reopen || usesHandoff }
+        var comparesOnCores: Bool { self == .smp || self == .reopen || self == .handoff }
+        var stages: Bool { self == .stage || self == .padding || self == .range || comparesOnCores }
         var supportsFrames: Bool { self == .queues || self == .stage || comparesOnCores }
     }
 
@@ -33,28 +37,47 @@ struct VPhoneANSGuest {
         let blockSize = VPhoneNVMMU.page
         let payloadBytes, blocks: Int
         let crc32, irq: UInt32
+        var handoffRAMBytes: Int?
         var queues: Queues?
         var reopen: Reopen?
     }
 
     let mode: Mode
+    let staging: VPhoneD16BootStaging?
     let memory: VPhoneANSMemory
     let report: Report
     let image: Data
     private let queueRequest: UInt32?
-    private var extraCommands: Int { mode == .reopen ? 4 : 0 }
+    private var extraCommands: Int { mode.reopens ? 4 : 0 }
     var commandCount: Int { (queueRequest == nil ? 6 : 8) + extraCommands }
 
     init(directory: URL, board: VPhoneD16Board, mode: Mode, after frame: VPhoneDeviceRAM? = nil) throws {
         self.mode = mode
-        let firmware = try VPhoneD16Firmware(manifest: Data(contentsOf: directory.appendingPathComponent("BuildManifest.plist")))
-        let container = try Data(contentsOf: directory.appendingPathComponent(firmware.treePath))
-        try firmware.verifyTree(container)
-        var media = try VPhoneD16Firmware.decoded(container) { Data($0) }
+        var media: Data
+        var handoffRAMBytes: Int?
+        if mode.usesHandoff {
+            let plan = try VPhoneD16BootPlan(directory: directory)
+            guard plan.payloadBytes["DeviceTree"] == board.templateSize else {
+                throw VPhoneT8110Error("Unexpected AP tree template")
+            }
+            staging = try VPhoneD16BootStaging(readback: plan)
+            // Generate the namespace from a second layout. Only its
+            // serialized tree leaves this scope. No scratch RAM is mapped.
+            let scratch = try mode == .range ? VPhoneAPMemory(plan, bytes: 320 << 20) : VPhoneAPMemory(plan)
+            handoffRAMBytes = scratch.report.ramBytes
+            media = try scratch.ram.copy(at: scratch.report.deviceTree, count: scratch.report.treeBytes)
+        } else {
+            let firmware = try VPhoneD16Firmware(manifest: Data(contentsOf: directory.appendingPathComponent("BuildManifest.plist")))
+            let container = try Data(contentsOf: directory.appendingPathComponent(firmware.treePath))
+            try firmware.verifyTree(container)
+            media = try VPhoneD16Firmware.decoded(container) { Data($0) }
+            guard media.count == board.templateSize else { throw VPhoneT8110Error("Unexpected ANS tree size") }
+            staging = try mode.stages ? VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory)) : nil
+        }
         let size = media.count
         let blocks = (size + 4095) / 4096
         let gates = try board.powerPath("ans").compactMap(\.address)
-        guard size == board.templateSize, (35 ... 64).contains(blocks),
+        guard (35 ... 64).contains(blocks),
               let asc = board.devices["ans"], gates.count == 4 else {
             throw VPhoneT8110Error("Unsupported ANS diagnostic tree size or topology")
         }
@@ -72,7 +95,7 @@ struct VPhoneANSGuest {
         // Four submission and two completion queues, encoded from zero.
         queueRequest = mode == .read ? nil : 0x0001_0003
         let line = board.storage.irq
-        report = Report(payloadBytes: size, blocks: blocks, crc32: checksum, irq: line)
+        report = Report(payloadBytes: size, blocks: blocks, crc32: checksum, irq: line, handoffRAMBytes: handoffRAMBytes)
         memory = try VPhoneANSMemory(after: frame)
         let values: [UInt64] = gates + [
             asc.base, board.storage.nvme.base, board.aic.base + VPhoneAIC2.maskClear + UInt64(line / 32) * 4,
@@ -81,13 +104,12 @@ struct VPhoneANSGuest {
         ]
         let parameters = memory.parameters
         for (index, word) in values.enumerated() { try parameters.storeWord(word, at: parameters.base + UInt64(index * 8)) }
-        if mode == .reopen { try parameters.storeWord(UInt64(extraCommands), at: parameters.base + 120) }
+        if mode.reopens { try parameters.storeWord(UInt64(extraCommands), at: parameters.base + 120) }
         try memory.dma.store(Data(repeating: 0xA5, count: VPhoneANSMemory.payloadBytes),
                              at: memory.dma.base + UInt64(VPhoneANSMemory.queueBytes))
     }
 
-    func withMapping<T>(staging: VPhoneD16BootStaging?, _ body: () throws -> T) throws -> T {
-        guard mode.stages == (staging != nil) else { throw VPhoneT8110Error("Inconsistent ANS staging mode") }
+    func withMapping<T>(_ body: () throws -> T) throws -> T {
         func map(_ ram: VPhoneDeviceRAM, _ use: () throws -> T) throws -> T {
             try ram.withReadOnlyMapping { bytes in
                 try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,
@@ -97,13 +119,13 @@ struct VPhoneANSGuest {
             }
         }
         if let staging {
-            guard queueRequest != nil, memory.dma.base + UInt64(memory.dma.size) <= staging.ram.base,
+            guard queueRequest != nil, memory.dma.base + UInt64(memory.dma.size) <= staging.descriptorBase,
                   let tree = staging.regions.first(where: { $0.component == "DeviceTree" }),
                   tree.payloadBytes == report.payloadBytes, tree.length >= image.count else {
                 throw VPhoneT8110Error("Incompatible ANS and DeviceTree staging regions")
             }
             let parameters = memory.parameters
-            try parameters.storeWord(staging.ram.base, at: parameters.base + 96)
+            try parameters.storeWord(staging.descriptorBase, at: parameters.base + 96)
             try parameters.storeWord(UInt64(staging.regions.count), at: parameters.base + 104)
             try parameters.storeWord(tree.address, at: parameters.base + 112)
         }
@@ -111,7 +133,7 @@ struct VPhoneANSGuest {
             try map(memory.dma) {
                 try requireHV(hv_vm_protect(memory.dma.base, VPhoneANSMemory.queueBytes,
                                             UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "ANS queue pages")
-                if let staging { return try map(staging.ram, body) }
+                if let staging { return try staging.withGuestMapping(body) }
                 return try body()
             }
         }
@@ -126,7 +148,7 @@ struct VPhoneANSGuest {
     // Sample the live allocation before Delete SQ/CQ overwrite the
     // two feature-command slots. No DMA into the second range yet.
     func firstRead() throws -> FirstRead {
-        guard mode == .reopen, let queueRequest else { throw VPhoneT8110Error("Unexpected ANS queue sample") }
+        guard mode.reopens, let queueRequest else { throw VPhoneT8110Error("Unexpected ANS queue sample") }
         try verifyPayload(through: 32)
         let queues = try verifyQueues(queueRequest)
         let ram = memory.dma
@@ -139,7 +161,7 @@ struct VPhoneANSGuest {
     }
 
     func verify(_ checksum: UInt64, initial: FirstRead?) throws -> Report {
-        guard checksum == report.crc32, (mode == .reopen) == (initial != nil) else {
+        guard checksum == report.crc32, mode.reopens == (initial != nil) else {
             throw VPhoneT8110Error("ANS guest checksum or first-read mismatch")
         }
         try verifyPayload(through: report.blocks)
@@ -151,6 +173,35 @@ struct VPhoneANSGuest {
             result.queues = try verifyQueues(queueRequest)
         }
         return result
+    }
+
+    /// HVC #2 leaves the two unequal EL1 loads in X9 and X19. Check
+    /// the DMA and the actual staged bytes before reporting the cursor.
+    func verifyMismatch(at offset: Int, media: UInt64, staged: UInt64) throws {
+        guard let staging, let tree = staging.regions.first(where: { $0.component == "DeviceTree" }),
+              offset >= 0, offset.isMultiple(of: 8), offset <= image.count - 8 else {
+            throw VPhoneT8110Error("Invalid ANS mismatch offset")
+        }
+        try verifyPayload(through: report.blocks)
+        var reference = try staging.ram.copy(at: tree.address, count: image.count)
+        guard media != staged, media == image.withUnsafeBytes({ $0.loadUnaligned(fromByteOffset: offset, as: UInt64.self) }),
+              staged == (try staging.ram.word(at: tree.address + UInt64(offset))),
+              image.prefix(offset) == reference.prefix(offset) else {
+            throw VPhoneT8110Error("ANS first mismatch differs from EL1")
+        }
+        if mode == .range {
+            guard let layout = staging.handoff, let size = report.handoffRAMBytes, layout.ramBytes != size
+            else { throw VPhoneT8110Error("Missing second AP memory range") }
+            func memoryReg(_ bytes: Int) -> Data {
+                [layout.ramBase.littleEndian, UInt64(bytes).littleEndian].withUnsafeBytes { Data($0) }
+            }
+            // Check that changing /memory/reg alone reproduces the full
+            // padded namespace. Neither guest mapping is modified.
+            guard let reg = reference.range(of: memoryReg(layout.ramBytes))
+            else { throw VPhoneT8110Error("Missing AP memory range") }
+            reference.replaceSubrange(reg, with: memoryReg(size))
+            guard reference == image else { throw VPhoneT8110Error("Unexpected AP memory range difference") }
+        }
     }
 
     private func verifyPayload(through blocks: Int) throws {

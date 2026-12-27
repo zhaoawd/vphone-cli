@@ -7,6 +7,24 @@ func requireHV(_ status: hv_return_t, _ operation: String) throws {
     }
 }
 
+extension VPhoneD16BootStaging {
+    /// Map just the descriptors and their contiguous extents. The unused
+    /// prefix of the AP layout can contain other diagnostic guest ranges.
+    func withGuestMapping<T>(_ body: () throws -> T) throws -> T {
+        let length = VPhoneDeviceRAM.pageSize + dataBytes
+        guard descriptorBase >= ram.base, let offset = Int(exactly: descriptorBase - ram.base),
+              offset <= ram.size, length <= ram.size - offset else {
+            throw VPhoneT8110Error("Staging mapping outside device RAM")
+        }
+        return try ram.withReadOnlyMapping { bytes in
+            let start = UnsafeMutableRawPointer(mutating: bytes.advanced(by: offset))
+            try requireHV(hv_vm_map(start, descriptorBase, length, UInt64(HV_MEMORY_READ)), "map firmware data")
+            defer { hv_vm_unmap(descriptorBase, length) }
+            return try body()
+        }
+    }
+}
+
 /// The whole lifecycle runs synchronously on the vCPU owner thread.
 /// No GIC is created. Only the timeout handler may request an asynchronous exit.
 struct VPhoneD16Diagnostic {
@@ -43,12 +61,13 @@ struct VPhoneD16Diagnostic {
     private let staging: VPhoneD16BootStaging?
     private var result = Result()
 
-    static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil, staging: VPhoneD16BootStaging? = nil,
+    static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil, staging standalone: VPhoneD16BootStaging? = nil,
                     storage: VPhoneANSGuest? = nil, display: VPhoneDCPGuest? = nil, render: (() throws -> Void)? = nil,
                     compute: VPhoneAGXDispatch.Run? = nil, shortHandoff: Bool = false) throws -> Result {
-        guard !shortHandoff || staging?.handoff != nil,
-              staging?.handoff == nil || (frame == nil && storage == nil && display == nil && compute == nil)
-        else { throw VPhoneT8110Error("AP readback requires standalone staging") }
+        guard !shortHandoff || standalone?.handoff != nil,
+              standalone == nil || (frame == nil && storage == nil && display == nil && compute == nil)
+        else { throw VPhoneT8110Error("Inconsistent standalone staging") }
+        let staging = storage?.staging ?? standalone
         if let display, display.memory !== frame { throw VPhoneT8110Error("Foreign DCP memory") }
         let bus = try frame?.bus ?? VPhoneD16Bus(board: board)
         try bus.receive(0x49)
@@ -93,7 +112,7 @@ struct VPhoneD16Diagnostic {
                 }
             }
             try bus.attachANS(ram: storage.memory.dma, image: storage.image)
-            return try storage.withMapping(staging: staging) {
+            return try storage.withMapping {
                 var report: Result
                 if let frame {
                     report = try diagnostic.runFrame(ipa, frame, storage: storage, display: display, render: render, compute: compute)
@@ -119,19 +138,8 @@ struct VPhoneD16Diagnostic {
             }
         }
         if let staging {
-            guard frame == nil else { throw VPhoneT8110Error("Unexpected frame in staging test") }
-            let ram = staging.ram
-            let base = staging.descriptorBase
-            let offset = Int(base - ram.base)
-            let length = size + staging.dataBytes
-            guard offset <= ram.size, length <= ram.size - offset else {
-                throw VPhoneT8110Error("Staging mapping outside device RAM")
-            }
-            return try ram.withReadOnlyMapping { bytes in
-                let start = UnsafeMutableRawPointer(mutating: bytes.advanced(by: offset))
-                try requireHV(hv_vm_map(start, base, length, UInt64(HV_MEMORY_READ)), "map firmware data")
-                defer { hv_vm_unmap(base, length) }
-                try diagnostic.set(HV_REG_X30, base)
+            return try staging.withGuestMapping {
+                try diagnostic.set(HV_REG_X30, staging.descriptorBase)
                 try diagnostic.set(HV_REG_X11, UInt64(staging.regions.count - (shortHandoff ? 1 : 0)))
                 var report = try diagnostic.execute(ipa)
                 report.program = staging.handoff == nil ? "D16 read-only memory diagnostic" : "D16 AP handoff readback"
@@ -261,6 +269,23 @@ struct VPhoneD16Diagnostic {
         return value
     }
 
+    // LstageReady writes the single UART marker before the storage
+    // program reuses X19...X26. Capture the EL1 values at that exit.
+    private mutating func captureHandoff(_ staging: VPhoneD16BootStaging) throws {
+        guard let layout = staging.handoff, result.handoff == nil,
+              try get(HV_REG_X11) == 0, try get(HV_REG_X13) == staging.dataBytes
+        else { throw VPhoneT8110Error("Unexpected AP handoff marker") }
+        let read = try Handoff(bootArgs: get(HV_REG_X19), ramBase: get(HV_REG_X20),
+                               ramBytes: get(HV_REG_X21), top: get(HV_REG_X22),
+                               deviceTree: get(HV_REG_X23), treeBytes: get(HV_REG_X24))
+        guard read.bootArgs == layout.bootArgs, read.ramBase == layout.ramBase,
+              read.ramBytes == layout.ramBytes, read.top == layout.top,
+              read.deviceTree == layout.deviceTree, read.treeBytes == layout.treeBytes,
+              try get(HV_REG_X25) == layout.top, try get(HV_REG_X26) == 1
+        else { throw VPhoneT8110Error("AP handoff fields differ in EL1") }
+        result.handoff = read
+    }
+
     private mutating func access(_ syndrome: UInt64, ipa: UInt64) throws {
         let access = vphone_mmio_access(syndrome)
         guard access.valid else { throw VPhoneT8110Error("Missing MMIO syndrome") }
@@ -268,6 +293,10 @@ struct VPhoneD16Diagnostic {
         if access.store {
             let value = try access.reg == 31 ? 0 : get(register)
             try bus.write(ipa, size: access.width, value: value)
+            if let staging, staging.handoff != nil, ipa == bus.board.uart.base + 0x20,
+               access.width == 1, value == 0x4D {
+                try captureHandoff(staging)
+            }
         } else {
             let value = try bus.read(ipa, size: access.width)
             if access.reg != 31 { try set(register, vphone_mmio_load_result(access, value)) }
@@ -350,7 +379,7 @@ struct VPhoneD16Diagnostic {
                     try ram.guestWrite(at: ram.base, count: VPhoneANSMemory.queueBytes)
                 }
                 try access(syndrome, ipa: fault.physical_address)
-                if let storage, storage.mode == .reopen, initialQueues == nil,
+                if let storage, storage.mode.reopens, initialQueues == nil,
                    fault.physical_address == bus.board.storage.nvme.base + 0x24910 {
                     initialQueues = try storage.firstRead()
                 }
@@ -392,7 +421,9 @@ struct VPhoneD16Diagnostic {
                     let cursor = try get(HV_REG_X27)
                     guard cursor >= tree.address + 8, cursor - tree.address <= storage.image.count,
                           cursor.isMultiple(of: 8) else { throw VPhoneT8110Error("Invalid staged comparison cursor") }
-                    throw VPhoneT8110Error("ANS DeviceTree mismatch in word at byte \(cursor - tree.address - 8)")
+                    let offset = Int(cursor - tree.address - 8)
+                    try storage.verifyMismatch(at: offset, media: get(HV_REG_X9), staged: get(HV_REG_X19))
+                    throw VPhoneT8110Error("ANS DeviceTree mismatch in word at byte \(offset)")
                 }
                 result.console = String(decoding: bus.console, as: UTF8.self)
                 result.event = bus.lastEvent
@@ -429,16 +460,8 @@ struct VPhoneD16Diagnostic {
                     } else if try get(HV_REG_X11) != 0 {
                         throw VPhoneT8110Error("Unchecked staging descriptors")
                     }
-                    if let layout = staging.handoff {
-                        let read = try Handoff(bootArgs: get(HV_REG_X19), ramBase: get(HV_REG_X20),
-                                               ramBytes: get(HV_REG_X21), top: get(HV_REG_X22),
-                                               deviceTree: get(HV_REG_X23), treeBytes: get(HV_REG_X24))
-                        guard read.bootArgs == layout.bootArgs, read.ramBase == layout.ramBase,
-                              read.ramBytes == layout.ramBytes, read.top == layout.top,
-                              read.deviceTree == layout.deviceTree, read.treeBytes == layout.treeBytes,
-                              try get(HV_REG_X25) == layout.top, try get(HV_REG_X26) == 1
-                        else { throw VPhoneT8110Error("AP handoff fields differ in EL1") }
-                        result.handoff = read
+                    if staging.handoff != nil && result.handoff == nil {
+                        throw VPhoneT8110Error("Missing AP handoff marker")
                     }
                     result.checkedRegions = staging.regions
                     result.checkedBytes = checked

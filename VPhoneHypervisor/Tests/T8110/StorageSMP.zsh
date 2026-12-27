@@ -6,7 +6,7 @@ inputs=${2:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-storage-smp.XXXXXXXX")
 function cleanup_storage_smp() {
-    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen}.json
+    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,storage-handoff,range}.json "$out/range.err"
     rmdir "$out"
 }
 trap cleanup_storage_smp EXIT
@@ -64,3 +64,32 @@ for i sq length in 0 16384 32 1 40960 "$((blocks - 32))"; do
     (( $(smp_field "$reopen" storage.reopen.blocks.$i) == length ))
 done
 print "Verified ANS2 queue recreation between reads, second admin wrap and unchanged six-core payload"
+
+for mode in ap-readback storage-handoff; do
+    "$lab" "$mode" "$inputs" > "$out/$mode.json"
+done
+function compare_handoff() {
+    plutil -extract "$1" xml1 -o - "$out/storage-handoff.json" | cmp - <(plutil -extract "$1" xml1 -o - "$out/$2.json")
+}
+for key in checkedRegions checkedBytes handoff; do compare_handoff "$key" ap-readback; done
+for key in console timerCount irqCount event mmio comparedTreeBytes storage.queues storage.reopen storage.blocks \
+           storage.irq storage.component storage.namespace storage.blockSize cluster.acknowledged cluster.local cluster.global; do
+    compare_handoff "$key" "$reopen"
+done
+for ((i=0;i<6;i++)); do
+    for key in id mpidr received value storageBlocks; do compare_handoff "cluster.cores.$i.$key" "$reopen"; done
+done
+bytes=$(smp_field storage-handoff handoff.treeBytes)
+(( $(smp_field storage-handoff checkedRegions) == 18 && $(smp_field storage-handoff storage.payloadBytes) == bytes ))
+(( $(smp_field storage-handoff storage.handoffRAMBytes) == $(smp_field ap-readback handoff.ramBytes) ))
+(( bytes > $(smp_field "$reopen" storage.payloadBytes) && (bytes + 4095) / 4096 == blocks ))
+(( $(smp_field storage-handoff storage.crc32) != $(smp_field "$reopen" storage.crc32) ))
+if "$lab" storage-handoff-range "$inputs" >"$out/range.json" 2>"$out/range.err"; then
+    print -u2 "EL1 accepted a different AP RAM range"
+    exit 1
+fi
+[[ ! -s "$out/range.json" ]]
+grep -qEx 'vphone-t8110-lab: ANS DeviceTree mismatch in word at byte [0-9]+' "$out/range.err"
+offset=$(awk '{print $NF}' "$out/range.err")
+(( offset > 0 && offset < bytes && offset % 8 == 0 ))
+print "Verified AP handoff and six-core ANS2 readback, different memory range rejected at word offset $offset"
