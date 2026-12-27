@@ -160,10 +160,18 @@ enum VPhoneASCEntry {
         case displayOffOnFrameFirst = "display-off-on-frame-first"
         case displayOffOnFramePending = "display-off-on-frame-pending"
         case displayOffOnFrame = "display-off-on-frame"
+        case displayOffOnNextIdle = "display-off-on-next-idle"
+        case displayOffOnNextZero = "display-off-on-next-zero"
+        case displayOffOnNextIRQ = "display-off-on-next-irq"
+        case displayOffOnNextWrites = "display-off-on-next-writes"
+        case displayOffOnNextPending = "display-off-on-next-pending"
+        case displayOffOnNext = "display-off-on-next"
 
+        private static let nextModes: [Self] = [.displayOffOnNextIdle, .displayOffOnNextZero, .displayOffOnNextIRQ,
+                                                .displayOffOnNextWrites, .displayOffOnNextPending, .displayOffOnNext]
         private static let redrawModes: [Self] = [.displayOffOnBeginPending, .displayOffOnLayerPending, .displayOffOnLayer,
                                                   .displayOffOnPlane, .displayOffOnFrameWrites, .displayOffOnFrameFirst,
-                                                  .displayOffOnFramePending, .displayOffOnFrame]
+                                                  .displayOffOnFramePending, .displayOffOnFrame] + nextModes
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -489,17 +497,39 @@ enum VPhoneASCEntry {
         }
         var receivesWakeMode: Bool { self == .displayOffOnModeReply || plansRedraw }
         var plansRedraw: Bool { Self.redrawModes.contains(self) }
+        var plansNext: Bool { Self.nextModes.contains(self) }
+        var redrawIRQ: VPhoneDCPDisplayIRQ.Input? {
+            switch self {
+            case .displayOffOnNextIdle: nil
+            case .displayOffOnNextZero: .zero
+            default: plansNext ? .bit10 : nil
+            }
+        }
+        var nextTables: VPhoneDCPSwapTables.Mode? {
+            switch self {
+            case .displayOffOnNextWrites: .wakeSecondWrites
+            case .displayOffOnNextPending, .displayOffOnNext: .wakeSecond
+            default: nil
+            }
+        }
+        func receivesRedraw(_ index: Int) -> Bool {
+            switch index {
+            case 0: self == .displayOffOnFrame || plansNext
+            case 1: self == .displayOffOnNext
+            default: false
+            }
+        }
         var redrawTables: VPhoneDCPSwapTables.Mode? {
             switch self {
             case .displayOffOnFrameWrites: .wakeWrites
             case .displayOffOnFrameFirst: .wakeFirst
             case .displayOffOnFramePending, .displayOffOnFrame: .wake
-            default: nil
+            default: plansNext ? .wake : nil
             }
         }
         func seriesBeforeWake(_ total: VPhoneDCPAFK.Series) throws -> VPhoneDCPAFK.Series {
             guard plansRedraw else { return total }
-            guard let initial = VPhoneDCPAFK.Series(rawValue: total.rawValue - 1) else {
+            guard let initial = VPhoneDCPAFK.Series(rawValue: total.rawValue - (plansNext ? 2 : 1)) else {
                 throw VPhoneT8110Error("Expected two or more DCP swaps before the first wake layer")
             }
             return initial
@@ -750,6 +780,9 @@ enum VPhoneASCEntry {
                     case (_, 7) where plansRedraw: return .swapBegin
                     case (_, 8) where plansRedraw: return .swapLayer
                     case (_, 9) where self == .displayOffOnPlane || redrawTables != nil: return .swapEnd
+                    case (_, 10) where plansNext && self != .displayOffOnNextIRQ: return .swapBegin
+                    case (_, 11) where plansNext: return .swapLayer
+                    case (_, 12) where plansNext: return .swapEnd
                     case (.displayModes, 1): return .timing
                     case (.displayModes, 2): return .color
                     default: return nil

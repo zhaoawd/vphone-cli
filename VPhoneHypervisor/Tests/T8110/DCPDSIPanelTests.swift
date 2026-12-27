@@ -21,6 +21,30 @@ func testDCPDSIPanel(_ board: VPhoneD16Board) throws {
             try check(wake.write(0x70, 0x0900002B) && wake.write(0x70, 0x23) && wake.write(0x6C, 0x529))
             try check(wake.columns == 1080 && wake.rows == 2340 && !wake.displayOn && wake.write(0x6C, 0x2905))
             try check(wake.displayOn && !wake.write(0x6C, 0x14B815, display: .afterWake))
+            try check(!wake.write(0x6C, 0x205315, display: .afterIRQ))
+            try check(!wake.write(0x6C, 0x205315, display: .afterReturn))
+            try check(!wake.write(0x70, 0x205315, display: .afterWakeIRQ))
+            try check(!wake.write(0x6C, 0x205314, display: .afterWakeIRQ))
+            try check(wake.write(0x6C, 0x205315, display: .afterWakeIRQ))
+            try check(wake.swapCommand == .issued && !wake.write(0x6C, 0x205315, display: .afterWakeIRQ))
+            try check(wake.read(0x74) == 5 && wake.reads.isEmpty && wake.offCommand == nil)
+            try check(!wake.write(0x70, 0x1F951, display: .afterReturn))
+            try check(!wake.write(0x6C, 0x329, display: .afterWakeReturn))
+            try check(wake.write(0x70, 0x1F951, display: .afterWakeReturn) && wake.swapCommand == .payload)
+            try check(!wake.write(0x70, 0x1F951, display: .afterWakeReturn))
+            try check(wake.write(0x6C, 0x329, display: .afterWakeReturn) && wake.swapCommand == .sent)
+            try check(wake.read(0x74) == 5 && wake.read(0x74) == 5)
+            let sequence: [(UInt64, UInt32?)] = [(0x6C, 0x205315), (0x74, nil), (0x70, 0x1F951),
+                                                  (0x6C, 0x329), (0x74, nil), (0x74, nil)]
+            for (i, access) in sequence.enumerated() {
+                let when: VPhoneDCPDSIPanel.Display = i < 2 ? .afterWakeIRQ : .afterWakeReturn
+                try check(VPhoneDCPDSI.wakeSwapAccess(i, access.0, access.1, display: when))
+                try check(!VPhoneDCPDSI.wakeSwapAccess(i, access.0 + 4, access.1, display: when))
+                try check(!VPhoneDCPDSI.wakeSwapAccess(i, access.0, 0, display: when))
+                try check(!VPhoneDCPDSI.wakeSwapAccess(i, access.0, access.1, display: nil))
+                try check(!VPhoneDCPDSI.wakeSwapAccess(i, access.0, access.1, display: i < 2 ? .afterWakeReturn : .afterWakeIRQ))
+            }
+            try check(!VPhoneDCPDSI.wakeSwapAccess(6, 0x74, nil, display: .afterWakeReturn))
         }
         try check(!panel.write(0x6c, 0xcdb114) && !panel.write(0xc0, 0x1fff))
         try check(panel.read(0xc0010) == 0 && !panel.write(0xc0, 0x2000))

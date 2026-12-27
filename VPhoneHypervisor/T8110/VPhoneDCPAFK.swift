@@ -93,6 +93,7 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var wakeModeFields: ReplyFields?
     private(set) var redrawSeries: Series?
     private(set) var wakeBeginHeader: UInt32?
+    private(set) var nextEndHeader: UInt32?
     private(set) var swapID: UInt32?
     private(set) var beginWord4, layerWord4: UInt32?
     private(set) var layer: VPhoneDCPBootLayer?
@@ -134,7 +135,7 @@ struct VPhoneDCPAFK: Encodable {
     }
 
     mutating func beginRedraw(_ total: Series) -> Bool {
-        guard beforeRedraw, redrawSeries == nil, total.rawValue == series.rawValue + 1, completed != nil else {
+        guard beforeRedraw, redrawSeries == nil, (1 ... 2).contains(total.rawValue - series.rawValue), completed != nil else {
             return false
         }
         redrawSeries = total
@@ -157,7 +158,9 @@ struct VPhoneDCPAFK: Encodable {
     private var completed: CompletedSwap? {
         guard (phase == .endReply && sequence == beginSequence + 2) || checkedPair != nil || beforeRedraw,
               layerResult == 0, endResult == 0, let swapID, let layer, let endFields,
-              let beginWord4, let layerWord4, priorCount == 0 || endFields.word4 == beginWord4 else { return nil }
+              let beginWord4, let layerWord4,
+              priorCount == 0 || endFields.word4 == beginWord4 || (redrawIndex == 0 && endFields.word4 == 0)
+        else { return nil }
         return .init(id: swapID, layer: layer, beginWord4: beginWord4, layerWord4: layerWord4, fields: endFields)
     }
 
@@ -245,7 +248,8 @@ struct VPhoneDCPAFK: Encodable {
                 guard packet.type == 0, data.count == 44, data.u64(8) == 0,
                       data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u32(32) == 1 else { return false }
                 let echo = Self.commandHeader(sequence)
-                let alternate = mode == .wakeMode && data.u32(0) == (0x6000_0000 | echo)
+                let nextEnd = mode == .wakeSwap && phase == .endingSwap && redrawIndex == 1
+                let alternate = (mode == .wakeMode || nextEnd) && data.u32(0) == (0x6000_0000 | echo)
                 guard alternate || data.u32(0) == (echo | (mode == .notifiedWake ? 0x4200_0000 : 0)) else { return false }
                 let fields = ReplyFields(word4: data.u32(4), word36: data.u32(36))
                 if mode == .wakeMode {
@@ -254,9 +258,10 @@ struct VPhoneDCPAFK: Encodable {
                           fields == ReplyFields(word4: alternate ? 0xF812_FDC7 : 0, word36: 0) else { return false }
                 } else if mode == .wakeSwap {
                     guard phase == .settingLayer || phase == .endingSwap,
+                          !nextEnd || repeatIRQ,
                           sequence == beginSequence + (phase == .settingLayer ? 1 : 2),
                           rx.cursors(in: bytes)?.writer == packet.next,
-                          fields == ReplyFields(word4: 0, word36: 0) else { return false }
+                          fields == ReplyFields(word4: alternate ? 0xF812_FDC7 : 0, word36: 0) else { return false }
                 } else if mode == .notifiedOff {
                     // The D16AP status after the final PTD notification
                     // differs from the synthetic status-only control.
@@ -303,6 +308,7 @@ struct VPhoneDCPAFK: Encodable {
                     layerResult = data.u32(40)
                     phase = .layerReply
                 case .endingSwap:
+                    if nextEnd { nextEndHeader = data.u32(0) }
                     endFields = fields
                     endResult = data.u32(40)
                     phase = .endReply
@@ -382,6 +388,12 @@ struct VPhoneDCPAFK: Encodable {
                   fields == ReplyFields(word4: alternate ? 0xF812_FDC7 : 0, word36: 0),
                   data.u32(52) == 1, data.u32(56) == 1, data.u32(60) == 1, data.u32(68) == 2,
                   let previousSwap, previousSwap.id <= UInt32.max - 2, data.u32(64) == previousSwap.id + 2
+            else { return false }
+        } else if operation == .swapBegin, redrawIndex == 1 {
+            guard sequence == beginSequence, wakeModeResult == 0, !alternate,
+                  fields == ReplyFields(word4: 0, word36: 0),
+                  data.u64(52) == 0, data.u32(60) == 0, data.u32(68) == 0,
+                  let previousSwap, previousSwap.id < UInt32.max, data.u32(64) == previousSwap.id + 1
             else { return false }
         } else if wakeResult != nil {
             guard wakeResult == 0, fields == ReplyFields(word4: alternate ? .max : 0, word36: 0) else { return false }
@@ -483,6 +495,8 @@ struct VPhoneDCPAFK: Encodable {
         case (.colorReply, .setMode): sequence == 4 && timing?.valid == 1 && color?.valid == 1
         case (.modeReply, .swapBegin) where redrawSeries != nil: beforeRedraw && completed != nil
         case (.modeReply, .swapBegin): sequence == 5 && modeResult == 0
+        case (.endReply, .swapBegin) where redrawIndex != nil:
+            priorCount + 1 < (redrawSeries?.rawValue ?? 0) && completed != nil
         case (.endReply, .swapBegin), (.colorReply, .swapBegin): priorCount + 1 < series.rawValue && completed != nil
         case (.endReply, .hpd): priorCount + 1 == series.rawValue && completed != nil
         case (.offReply, .hpd):

@@ -492,6 +492,25 @@ private func testDCPSwapTables() throws {
     try check(update.access(1, 0xC258, 0) == 0 && update.access(1, 0x14798, 0) == 0 && !update.complete)
     try check(update.access(0, 0x4602C, 0) == 0 && update.complete && update.access(0, 0x4602C, 0) == nil)
     try check(update.runs.count == 20 && update.writes == 25 && update.zeroInputs == 1 && update.postIndexed == 0)
+    for mode in [VPhoneDCPSwapTables.Mode.wakeSecondWrites, .wakeSecond] {
+        var next = VPhoneDCPSwapTables(mode: mode)
+        for offset in prefix { try check(next.access(0, offset, 0) == 0) }
+        try check(next.access(0, 0x100004, 0) == nil && next.writes == 16)
+        for offset: UInt64 in [0x180050, 0x180004, 0x180048, 0x18004C, 0x180000, 0x180044] {
+            try check(next.access(0, offset, 1) == 1)
+        }
+        try check(next.access(0, 0xC258, nil) == nil && next.access(1, 0x184010, 1991) == nil)
+        try check(next.access(0, 0x184010, 1991) == 1991 && next.writes == 23)
+        try check(next.access(0, 0x184010, 1991) == nil && next.access(0, 0xC258, 0) == nil)
+        if mode == .wakeSecondWrites {
+            try check(next.access(0, 0xC258, nil) == nil && !next.complete)
+            continue
+        }
+        try check(next.access(0, 0xC258, nil) == 0 && next.access(0, 0xC258, nil) == nil)
+        try check(next.access(1, 0xC258, 0) == 0 && next.access(1, 0x14798, 0) == 0 && !next.complete)
+        try check(next.access(0, 0x4602C, 0) == 0 && next.complete && next.writes == 26)
+        try check(next.runs.count == 21 && next.zeroInputs == 1 && next.postIndexed == 0)
+    }
     try testDCPWakeTables()
 }
 
@@ -521,6 +540,8 @@ private func testDCPPlane(_ initial: VPhoneDCPPipe, _ base: UInt64, _ other: UIn
     try check(!pipe.beginPlane())
     try check(!pipe.beginSecondPlane(tables: nil))
     try check(!pipe.beginPlane(tables: .wake) && !pipe.beginSecondPlane(tables: .wake))
+    try check(!pipe.beginRedraw(total: .cycle, tables: .wake))
+    try check(!pipe.beginRedrawIRQ(.bit10, after: 1) && !pipe.beginRedrawPlane(after: 1, tables: .wakeSecond))
     try check(pipe.access(ipa: base + 0x57700, write: 0) == nil)
     try check(pipe.access(ipa: other + 0xA0200, write: 0, postIndex: true) == nil)
     try check(pipe.access(ipa: base + 0x50238, write: nil) == nil)

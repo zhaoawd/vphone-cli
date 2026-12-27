@@ -17,7 +17,10 @@ struct VPhoneDCPDSIPanel: Encodable {
     private(set) var reads = [Read]()
     private(set) var columns, rows: Int?
     private(set) var displayOn = false
-    enum Display: Equatable { case afterIRQ, afterReturn, afterOffIRQ, afterOffTable, afterOffTimer, afterSleep, afterWake }
+    enum Display: Equatable {
+        case afterIRQ, afterReturn, afterOffIRQ, afterOffTable, afterOffTimer, afterSleep, afterWake
+        case afterWakeIRQ, afterWakeReturn
+    }
     enum SwapCommand: String, Encodable { case issued, payload, sent }
     private(set) var swapCommand: SwapCommand?
     enum OffCommand: String, Encodable { case issued, empty, linkIssued, linkEmpty, sleepIssued, sleepEmpty, portZero }
@@ -92,12 +95,17 @@ struct VPhoneDCPDSIPanel: Encodable {
         if let display {
             guard mode == .zeros, displayOn, drained else { return false }
             switch (display, swapCommand, header, offset, value) {
+            case (.afterWakeIRQ, nil, 0x2905, 0x6C, 0x205315) where reads.isEmpty && !ready:
+                swapCommand = .issued
+                header = value
             case (.afterIRQ, nil, 0x14B815, 0x6C, 0x205315):
                 swapCommand = .issued
                 header = value
-            case (.afterReturn, .issued, 0x205315, 0x70, 0x1F951):
+            case (.afterReturn, .issued, 0x205315, 0x70, 0x1F951) where !reads.isEmpty,
+                 (.afterWakeReturn, .issued, 0x205315, 0x70, 0x1F951) where reads.isEmpty:
                 swapCommand = .payload
-            case (.afterReturn, .payload, 0x205315, 0x6C, 0x329):
+            case (.afterReturn, .payload, 0x205315, 0x6C, 0x329) where !reads.isEmpty,
+                 (.afterWakeReturn, .payload, 0x205315, 0x6C, 0x329) where reads.isEmpty:
                 swapCommand = .sent
                 header = value
             case (.afterOffIRQ, .sent, 0x329, 0x6C, 0x5315):

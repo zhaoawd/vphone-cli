@@ -23,8 +23,9 @@ struct VPhoneARM64PostIndex {
 struct VPhoneDCPSwapTables: Encodable {
     enum Mode: String, Encodable {
         case tables, ltm, firstZero, bothZero, secondWrites, second, repeated
-        case wakeWrites, wakeFirst, wake
-        var afterWake: Bool { self == .wakeWrites || self == .wakeFirst || self == .wake }
+        case wakeWrites, wakeFirst, wake, wakeSecondWrites, wakeSecond
+        var firstAfterWake: Bool { self == .wakeWrites || self == .wakeFirst || self == .wake }
+        var secondAfterWake: Bool { self == .wakeSecondWrites || self == .wakeSecond }
     }
     enum Kind: String, Encodable { case write, postIndex, zero }
     struct Run: Encodable {
@@ -107,6 +108,7 @@ struct VPhoneDCPSwapTables: Encodable {
         Span(0, 0xC258, kind: .zero), Span(1, 0xC258), Span(1, 0x14798), Span(0, 0x4602C),
     ]
     private static let second = planeControls + secondOnly + update + [Span(0, 0x184010)] + finish
+    private static let wakeSecond = planeControls + update + [Span(0, 0x184010)] + finish
     private static let repeated = planeControls + update + finish
 
     // D16AP programs most of the cold tables again after SET_MODE.
@@ -142,6 +144,7 @@ struct VPhoneDCPSwapTables: Encodable {
         case .secondWrites, .second: Self.second
         case .repeated: Self.repeated
         case .wakeWrites, .wakeFirst, .wake: Self.wake
+        case .wakeSecondWrites, .wakeSecond: Self.wakeSecond
         default: Self.first
         }
     }
@@ -161,7 +164,8 @@ struct VPhoneDCPSwapTables: Encodable {
         let value: UInt32
         if span.kind == .zero {
             guard write == nil, mode == .bothZero || mode == .second || mode == .repeated ||
-                    mode == .wake || ((mode == .firstZero || mode == .wakeFirst) && zeroInputs == 0) else { return nil }
+                    mode == .wake || mode == .wakeSecond ||
+                    ((mode == .firstZero || mode == .wakeFirst) && zeroInputs == 0) else { return nil }
             zeroInputs += 1
             value = 0
         } else {

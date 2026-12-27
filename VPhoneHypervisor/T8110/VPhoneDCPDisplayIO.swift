@@ -333,39 +333,73 @@ struct VPhoneDCPPipe: Encodable {
     }
     private(set) var updates = [Update]()
     struct Redraw: Encodable {
+        let limit: Int
         var plane = VPhoneDCPPlane(second: true)
         var tables: VPhoneDCPSwapTables?
         var log = [Access]()
+        var updates = [Update]()
 
-        var accessCount: Int { log.count + (tables?.writes ?? 0) + (tables?.zeroInputs ?? 0) }
+        var accessCount: Int {
+            updates.reduce(log.count + (tables?.writes ?? 0) + (tables?.zeroInputs ?? 0)) { count, update in
+                count + update.irq.log.count + (update.tables?.writes ?? 0) + (update.tables?.zeroInputs ?? 0)
+            }
+        }
+        var activePlane: VPhoneDCPPlane? { updates.isEmpty ? plane : updates.last?.plane }
+        var tablesComplete: Bool { (updates.isEmpty ? tables : updates.last?.tables)?.complete == true }
 
         func matches(_ layer: VPhoneDCPBootLayer?) -> Bool {
-            guard plane.complete, tables?.complete == true, let surface = layer?.surface,
+            guard let plane = activePlane, plane.complete, tablesComplete, let surface = layer?.surface,
                   let width = plane.width, let height = plane.height, let stride = plane.stride else { return false }
             return plane.firstAddress == surface.address && plane.secondAddress == surface.address &&
                 width == surface.width && height == surface.height && stride == surface.stride
         }
 
         mutating func access(_ window: Int, _ offset: UInt64, _ write: UInt32?, postIndex: Bool) -> UInt32? {
-            if plane.complete { return tables?.access(window, offset, write, postIndex: postIndex) }
-            guard !postIndex, window == 0, let write, plane.store(offset, value: write) else { return nil }
+            if let i = updates.indices.last {
+                guard !postIndex else { return nil }
+                if let value = updates[i].irq.access(window, offset, write) { return value }
+                guard let current = updates[i].plane else { return nil }
+                if current.complete { return updates[i].tables?.access(window, offset, write) }
+            } else if plane.complete {
+                return tables?.access(window, offset, write, postIndex: postIndex)
+            }
+            guard !postIndex, window == 0, let write, var current = activePlane, current.store(offset, value: write) else { return nil }
+            if let i = updates.indices.last { updates[i].plane = current }
+            else { plane = current }
             log.append(.init(window: window, offset: offset, write: true, value: write))
             return write
         }
     }
     private(set) var redraw: Redraw?
 
-    mutating func beginRedraw(tables: VPhoneDCPSwapTables.Mode?) -> Bool {
+    mutating func beginRedraw(total: VPhoneDCPAFK.Series, tables: VPhoneDCPSwapTables.Mode?) -> Bool {
         guard redraw == nil, wake?.modeComplete == true, offIRQ?.completedM3 == true,
-              series.rawValue == updates.count + 2, activeTablesComplete,
-              tables == nil || tables?.afterWake == true else { return false }
-        redraw = Redraw(tables: tables.map { VPhoneDCPSwapTables(mode: $0) })
+              series.rawValue == updates.count + 2, activeTablesComplete, total.rawValue > series.rawValue,
+              tables == nil || tables?.firstAfterWake == true else { return false }
+        redraw = Redraw(limit: total.rawValue - series.rawValue, tables: tables.map { VPhoneDCPSwapTables(mode: $0) })
+        return true
+    }
+
+    mutating func beginRedrawIRQ(_ input: VPhoneDCPDisplayIRQ.Input, after count: Int) -> Bool {
+        guard let state = redraw, count == state.updates.count + 1, count < state.limit, state.tablesComplete,
+              input == .bit10 || input == .zero,
+              let irq = VPhoneDCPDisplayIRQ(input, mask: program?.displayMask, step: input == .bit10 ? .reply : nil)
+        else { return false }
+        redraw?.updates.append(.init(irq: irq))
+        return true
+    }
+
+    mutating func beginRedrawPlane(after count: Int, tables: VPhoneDCPSwapTables.Mode) -> Bool {
+        guard let i = redraw?.updates.indices.last, count == i + 1, i == 0, tables.secondAfterWake,
+              redraw?.updates[i].plane == nil, redraw?.updates[i].irq.commandReady == true else { return false }
+        redraw?.updates[i].plane = VPhoneDCPPlane(second: true)
+        redraw?.updates[i].tables = VPhoneDCPSwapTables(mode: tables)
         return true
     }
 
     private(set) var offIRQ: VPhoneDCPDisplayIRQ?
     private(set) var powerTable: VPhoneDCPPowerTable?
-    var currentIRQ: VPhoneDCPDisplayIRQ? { offIRQ ?? updates.last?.irq ?? displayIRQ }
+    var currentIRQ: VPhoneDCPDisplayIRQ? { redraw?.updates.last?.irq ?? offIRQ ?? updates.last?.irq ?? displayIRQ }
     var activeTablesComplete: Bool {
         if let last = updates.last { return last.tables?.complete == true }
         return secondPlane == nil ? swapTables?.complete == true : secondTables?.complete == true
@@ -378,6 +412,7 @@ struct VPhoneDCPPipe: Encodable {
     }
 
     mutating func claimDisplayIRQ(_ event: UInt32) -> Bool {
+        if let i = redraw?.updates.indices.last { return redraw?.updates[i].irq.claim(event) == true }
         if offIRQ != nil { return offIRQ?.claim(event) == true }
         if let i = updates.indices.last { return updates[i].irq.claim(event) }
         return displayIRQ?.claim(event) == true
@@ -415,7 +450,7 @@ struct VPhoneDCPPipe: Encodable {
     }
 
     mutating func beginPlane(tables: VPhoneDCPSwapTables.Mode? = nil) -> Bool {
-        guard modeCommandEnabled, plane == nil, tables?.afterWake != true,
+        guard modeCommandEnabled, plane == nil, tables?.firstAfterWake != true, tables?.secondAfterWake != true,
               tables != .second, tables != .secondWrites, tables != .repeated else { return false }
         plane = VPhoneDCPPlane()
         swapTables = tables.map { VPhoneDCPSwapTables(mode: $0) }
@@ -739,7 +774,10 @@ struct VPhoneDCPDisplayIO {
 
     mutating func accessDSI(ipa: UInt64, write: UInt32?, modeCommand: Bool,
                             display: VPhoneDCPDSIPanel.Display?) -> UInt32? {
-        if wakeDSI != nil { return wakeDSI?.access(ipa: ipa, write: write) }
+        if wakeDSI != nil {
+            let step = display == .afterWakeIRQ || display == .afterWakeReturn ? display : nil
+            return wakeDSI?.access(ipa: ipa, write: write, display: step)
+        }
         return dsi?.access(ipa: ipa, write: write, modeCommand: modeCommand, display: display)
     }
     private var control: UInt32 = 0

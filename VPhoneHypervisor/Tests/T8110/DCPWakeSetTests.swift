@@ -58,6 +58,7 @@ private struct WakeSetReport: Decodable {
         let sequence, writeCursor, readCursor, series: Int
         let swapID, query, redrawSeries: Int?
         let beginWord4, wakeBeginHeader, layerWord4, layerResult, endResult: UInt32?
+        let nextEndHeader: UInt32?
         let endFields: Fields?
         let layer: Layer?
         let previousSwap: Completed?
@@ -77,6 +78,11 @@ private struct WakeSetReport: Decodable {
     }
     struct Bank: Decodable { let logLimit: Int, logFull: Bool? }
     struct Performance: Decodable {
+        struct Completed: Decodable {
+            let swapNotification, returnNotification: UInt64
+        }
+        let previous: Completed?
+        let earlier: [Completed]
         let control, port, notification: UInt64
         let series, selection: Int
         let redrawSwaps: Int?
@@ -115,6 +121,20 @@ private struct WakeSetReport: Decodable {
                 let firstAddress, secondAddress: UInt64
                 let second: Bool
             }
+            struct Update: Decodable {
+                struct IRQ: Decodable {
+                    let log: [Word]
+                    let mask: UInt32
+                    let input: String
+                    let pending: Bool
+                    let step: String?
+                }
+                let irq: IRQ
+                let plane: Plane?
+                let tables: Tables?
+            }
+            let updates: [Update]
+            let limit: Int
             let plane: Plane
             let log: [Word]
             let tables: Tables?
@@ -146,10 +166,11 @@ private struct WakeSetReport: Decodable {
 
 func testDCPWakeSet(_ control: String, count total: Int, data: Data) throws {
     guard (2 ... 1024).contains(total) else { throw TestFailure("Invalid DCP series length") }
-    let frame = ["plane", "frame-writes", "frame-first", "frame-pending", "frame"].contains(control)
+    let next = ["next-idle", "next-zero", "next-irq", "next-writes", "next-pending", "next"].contains(control)
+    let frame = next || ["plane", "frame-writes", "frame-first", "frame-pending", "frame"].contains(control)
     let redraw = frame || ["begin-pending", "layer-pending", "layer"].contains(control)
     let mode = redraw ? "mode-reply" : control
-    let count = redraw ? total - 1 : total
+    let count = next ? total - 2 : redraw ? total - 1 : total
     let modeSet = ["mode-writes", "mode-first", "mode-pending", "mode-reply"].contains(mode)
     let subsequent = modeSet || ["next-gp13", "next-gp13-zero", "next-gp13-one",
                                  "panel-setup", "panel-command", "panel-bounds", "panel-on"].contains(mode)
@@ -218,7 +239,7 @@ func testDCPWakeSet(_ control: String, count total: Int, data: Data) throws {
     if subsequent {
         try check(wake.log.prefix(399).elementsEqual(expected))
         try check(key.value == 0x0300_0002 && key.status == 0 && key.consumed && key.notification == 0x80)
-        return try testWakePanel(report, wake, mode)
+        return try testWakePanel(report, wake, mode, control: control)
     }
     try check(wake.log == expected && wake.panel == nil && wake.wakePanel == nil)
     let status: Int? = mode == "gp12-zero" ? 0 : mode == "gp12-one" ? 1 : nil
@@ -234,21 +255,25 @@ func testDCPWakeSet(_ control: String, count total: Int, data: Data) throws {
 
 private func testWakeLayer(_ report: WakeSetReport, _ mode: String, _ total: Int, frame: Bool) throws {
     let afk = report.afk, rx = report.afkProgress.rx
-    let begin = mode == "begin-pending", pending = mode.hasSuffix("-pending")
-    let initial = total - 1, sequence = 3 * initial + 13
-    try check(afk.redrawSeries == total && !afk.repeatIRQ)
-    if mode != "frame" { try check(afk.endResult == nil && afk.endFields == nil) }
-    try check(afk.sequence == sequence + (begin ? 0 : frame ? 2 : 1))
+    let begin = mode == "begin-pending", pending = mode.hasSuffix("-pending") || mode == "next-idle" || mode == "next-zero"
+    let initial = afk.series, sequence = 3 * initial + 13
+    let additional = total - initial == 2 && mode != "next-irq"
+    let consumed = mode == "frame" || mode == "next-irq" || mode == "next"
+    try check(afk.redrawSeries == total && afk.repeatIRQ == (additional && mode != "next-idle" && mode != "next-zero"))
+    if !consumed { try check(afk.endResult == nil && afk.endFields == nil) }
+    if mode != "next" { try check(afk.nextEndHeader == nil) }
+    try check(afk.sequence == sequence + (begin ? 0 : frame ? 2 : 1) + (additional ? 3 : 0))
     guard let previous = afk.previousSwap, let first = afk.earlierSwaps.first, let prior = afk.earlierSwaps.last else {
         throw TestFailure("Missing pre-wake swap history")
     }
     let history = afk.earlierSwaps + [previous]
-    try check(history.count == initial)
+    try check(history.count == initial + (additional ? 1 : 0))
     let base = first.layer.surface.address
     try check(base.isMultiple(of: 16384) && base <= UInt64.max - 2 * 10190848)
     for (i, record) in history.enumerated() {
-        let word: UInt32 = i < 2 ? 0 : 0x100
-        try check(record.id == i + 1 && record.beginWord4 == word && record.layerWord4 == word)
+        let word: UInt32 = i < 2 || i == initial ? 0 : 0x100
+        try check(record.id == i + (i == initial ? 2 : 1) && record.layerWord4 == word)
+        if i < initial { try check(record.beginWord4 == word) }
         try check(record.fields == (i == 0 ? .init(word4: 1080, word36: 1080) : .init(word4: word, word36: 0)))
         try check(record.layer.rectangleWidth == 1080 && record.layer.mappedBytes == 10190848)
         try check(record.layer.surface == .init(address: base + UInt64(i % 2 * 10190848),
@@ -267,7 +292,7 @@ private func testWakeLayer(_ report: WakeSetReport, _ mode: String, _ total: Int
     }
     let echo = UInt32(sequence & 255) << 8 | 2
     let header = begin ? words?.first : afk.wakeBeginHeader
-    let field = begin ? words?[1] : afk.beginWord4
+    let field = begin ? words?[1] : additional ? previous.beginWord4 : afk.beginWord4
     try check((header == echo && field == 0) || (header == (0x6000_0000 | echo) && field == 0xF812_FDC7))
     if begin {
         try check(afk.phase == "querying" && afk.query == 15 && afk.wakeBeginHeader == nil && afk.beginWord4 == nil)
@@ -275,8 +300,19 @@ private func testWakeLayer(_ report: WakeSetReport, _ mode: String, _ total: Int
         try check(words?.suffix(7) == [15, 284, 1, 1, 1, UInt32(initial + 2), 2])
     } else {
         try check(afk.query == nil)
-        try check(afk.swapID == initial + 2 && afk.layer == prior.layer && afk.layer != previous.layer)
-        if pending { try check(words?[0] == UInt32(afk.sequence & 255) << 8 | 2 && words?[1] == 0) }
+        try check(afk.swapID == history.count + 2 && afk.layer == prior.layer && afk.layer != previous.layer)
+        let echo = UInt32(afk.sequence & 255) << 8 | 2
+        if additional {
+            try check(afk.beginWord4 == 0)
+            if pending || consumed {
+                let header = pending ? words?[0] : afk.nextEndHeader
+                let field = pending ? words?[1] : afk.endFields?.word4
+                try check((header == echo && field == 0) || (header == (0x6000_0000 | echo) && field == 0xF812_FDC7))
+                if consumed { try check(afk.endResult == 0 && afk.endFields?.word36 == 0) }
+            }
+        } else if pending {
+            try check(words?[0] == echo && words?[1] == 0)
+        }
         if frame {
             try testWakeFrame(report, mode, total)
         } else if pending {
@@ -286,42 +322,63 @@ private func testWakeLayer(_ report: WakeSetReport, _ mode: String, _ total: Int
             try check(afk.phase == "layerReply" && afk.layerWord4 == 0 && afk.layerResult == 0)
         }
     }
-    try testWakeCursors(report, pending: pending, awaitingReply: frame && !pending && mode != "frame")
+    try testWakeCursors(report, pending: pending, awaitingReply: frame && !pending && !consumed)
+}
+
+private func testWakePlane(_ plane: WakeSetReport.Pipe.Redraw.Plane, _ log: ArraySlice<WakeSetReport.Pipe.Word>,
+                           _ surface: WakeSetReport.AFK.Layer.Surface) throws {
+    var replay = VPhoneDCPPlane(second: true)
+    for access in log {
+        try check(access.write && access.window == 0 && replay.store(UInt64(access.offset), value: access.value))
+    }
+    try check(replay.complete && log.count == 34 && plane.writes == 34 && plane.second)
+    try check(plane.firstAddress == surface.address && plane.secondAddress == surface.address)
+    try check(replay.firstAddress == plane.firstAddress && replay.secondAddress == plane.secondAddress)
+    try check(plane.width == surface.width && plane.height == surface.height && plane.stride == surface.stride)
+    try check(replay.width == UInt32(plane.width) && replay.height == UInt32(plane.height) && replay.stride == UInt32(plane.stride))
 }
 
 private func testWakeFrame(_ report: WakeSetReport, _ mode: String, _ total: Int) throws {
     let afk = report.afk, pipe = report.pipe, original = report.performance
-    let finished = mode == "frame" || mode == "frame-pending"
-    guard let redraw = pipe.redraw, let perf = report.wakePerformance, let surface = afk.layer?.surface else {
-        throw TestFailure("Missing wake plane or PTD history")
-    }
+    let next = total - afk.series == 2
+    let finished = next || mode == "frame" || mode == "frame-pending"
+    let returned = finished && mode != "next-writes"
+    let consumed = mode == "frame" || mode == "next" || mode == "next-irq"
+    guard let redraw = pipe.redraw, let perf = report.wakePerformance, let surface = afk.layer?.surface,
+          let previous = afk.previousSwap?.layer.surface else { throw TestFailure("Missing wake plane or PTD history") }
     let signal: UInt64 = 1 << 61
-    try check(original.series == total - 1 && original.redrawSwaps == nil)
+    try check(original.series == afk.series && original.redrawSwaps == nil)
     try check(original.returnNotification == signal && original.offNotification == signal && original.wakeNotification == signal)
     try check(perf.control == original.control && perf.port == original.port && perf.notification == signal)
-    try check(perf.series == total && perf.redrawSwaps == 1 && perf.offNotification == nil && perf.wakeNotification == nil)
-    try check(perf.swap == "notify" && perf.swapNotification == signal | 2 && perf.selection == (finished ? 1 : 3))
-    try check(perf.returnStep == (finished ? "notify" : nil) && perf.returnNotification == (finished ? signal : nil))
+    try check(redraw.limit == total - afk.series && perf.series == total && perf.redrawSwaps == redraw.limit)
+    try check(perf.offNotification == nil && perf.wakeNotification == nil && perf.earlier.isEmpty)
+    try check(perf.swap == "notify" && perf.swapNotification == signal | 2 && perf.selection == (returned ? 1 : 3))
+    try check(perf.returnStep == (returned ? "notify" : nil) && perf.returnNotification == (returned ? signal : nil))
+    if afk.repeatIRQ {
+        try check(perf.previous?.swapNotification == signal | 2 && perf.previous?.returnNotification == signal)
+    } else { try check(perf.previous == nil) }
     var log = [WakeSetReport.Access]()
-    for target: UInt32 in finished ? [3, 1] : [3] {
+    var targets: [UInt32] = afk.repeatIRQ ? [3, 1, 3] : [3]
+    if returned { targets.append(1) }
+    for target in targets {
         log.append(.init(offset: 4, value: 0, write: false))
         for _ in 0 ..< 2 { log.append(.init(offset: 0, value: 4 - target, write: false)) }
         log.append(.init(offset: 0, value: target, write: true))
     }
     try check(perf.log == log)
-    try check(afk.phase == (mode == "frame" ? "endReply" : "endingSwap") && afk.layerResult == 0 && afk.layerWord4 == 0)
-    if mode == "frame" { try check(afk.endResult == 0 && afk.endFields == .init(word4: 0, word36: 0)) }
-    var replay = VPhoneDCPPlane(second: true)
-    for access in redraw.log {
-        try check(access.write && access.window == 0 && replay.store(UInt64(access.offset), value: access.value))
-    }
-    let plane = redraw.plane
-    try check(replay.complete && redraw.log.count == 34 && plane.writes == 34 && plane.second)
-    try check(plane.firstAddress == surface.address && plane.secondAddress == surface.address)
-    try check(replay.firstAddress == plane.firstAddress && replay.secondAddress == plane.secondAddress)
-    try check(plane.width == surface.width && plane.height == surface.height && plane.stride == surface.stride)
-    try check(replay.width == UInt32(plane.width) && replay.height == UInt32(plane.height) && replay.stride == UInt32(plane.stride))
-    if finished {
+    try check(afk.phase == (consumed ? "endReply" : "endingSwap") && afk.layerResult == 0 && afk.layerWord4 == 0)
+    if consumed && !afk.repeatIRQ { try check(afk.endResult == 0 && afk.endFields == .init(word4: 0, word36: 0)) }
+    try check(redraw.log.count == (afk.repeatIRQ ? 68 : 34))
+    try testWakePlane(redraw.plane, redraw.log.prefix(34), next && mode != "next-irq" ? previous : surface)
+    if next {
+        try testFollowupIRQ(report, mode, redraw, surface)
+    } else { try check(redraw.updates.isEmpty) }
+    if mode == "next-irq" {
+        try check(pipe.pending == nil)
+    } else if mode == "next-writes" {
+        try check(report.stop == "memoryRead" && report.pcOffset == 1594748 && report.accessIPA == "0x23000c258")
+        try check(pipe.pending?.window == 0 && pipe.pending?.offset == 0xC258 && pipe.pending?.width == 4 && pipe.pending?.store == nil)
+    } else if finished {
         try check(report.stop == "wait" && report.pcOffset == 8996 && report.accessIPA == nil && pipe.pending == nil)
     } else {
         guard let stop = pipe.pending else { throw TestFailure("Missing first unhandled display access") }
@@ -342,6 +399,43 @@ private func testWakeFrame(_ report: WakeSetReport, _ mode: String, _ total: Int
     try check(tables.zeroInputs == inputs && tables.postIndexed == (finished ? 8192 : 4096))
     try check(tables.writes == [41703, 42270, 46385][inputs] && tables.runs.count == [90, 95, 103][inputs])
     try testWakeTableRuns(pipe, tables)
+}
+
+private func testFollowupIRQ(_ report: WakeSetReport, _ mode: String, _ redraw: WakeSetReport.Pipe.Redraw,
+                             _ surface: WakeSetReport.AFK.Layer.Surface) throws {
+    if mode == "next-idle" { return try check(redraw.updates.isEmpty) }
+    guard redraw.updates.count == 1, let update = redraw.updates.first else { throw TestFailure("Missing wake IRQ") }
+    let irq = update.irq, zero = mode == "next-zero"
+    try check(irq.input == (zero ? "zero" : "bit10") && !irq.pending && irq.step == (zero ? nil : "reply"))
+    try check(irq.mask == 0xC010_0C08)
+    var log = [WakeSetReport.Pipe.Word(window: 0, offset: 0x45860, value: zero ? 0 : 1024, write: false)]
+    for offset: UInt32 in [0x45870, 0x97F88, 0xFFF88, 0x121F88] {
+        log.append(.init(window: 0, offset: offset, value: 0, write: false))
+    }
+    if !zero {
+        log.append(.init(window: 1, offset: 0x45860, value: 1024, write: true))
+        log.append(.init(window: 0, offset: 0x46384, value: 0, write: false))
+        log.append(.init(window: 0, offset: 0x45004, value: 0, write: false))
+    }
+    try check(irq.log == log)
+    if zero || mode == "next-irq" { return try check(update.plane == nil && update.tables == nil) }
+    guard let plane = update.plane, let tables = update.tables else { throw TestFailure("Missing second wake plane") }
+    try testWakePlane(plane, redraw.log.suffix(34), surface)
+    let stops = mode == "next-writes"
+    try check(tables.mode == (stops ? "wakeSecondWrites" : "wakeSecond"))
+    try check(tables.writes == (stops ? 23 : 26) && tables.postIndexed == 0 && tables.zeroInputs == (stops ? 0 : 1))
+    let second = report.pipe.secondTables.runs
+    try check(second.count == 30 && tables.runs.count == (stops ? 17 : 21))
+    let reference = Array(second.prefix(11)) + Array(second.suffix(10))
+    for (value, original) in zip(tables.runs, reference) {
+        try check(value.window == original.window && value.start == original.start && value.end == original.end)
+        try check(value.kind == original.kind)
+    }
+    try check(tables.runs[16].start == 0x184010 && tables.runs[16].firstValue == 0x7C7)
+    if !stops {
+        try check(tables.runs[17].start == 0xC258 && tables.runs[17].kind == "zero" && tables.runs[17].firstValue == 0)
+        try check(tables.runs[20].start == 0x4602C && tables.runs[20].lastValue == 0x1200)
+    }
 }
 
 private func testWakeTableRuns(_ pipe: WakeSetReport.Pipe, _ tables: WakeSetReport.Pipe.Tables) throws {
@@ -417,12 +511,12 @@ private func testWakeCursors(_ report: WakeSetReport, pending: Bool, awaitingRep
     }
     for _ in 0 ..< afk.series { swap() }
     for read in [64, 128, 64, 128, 128, 128, 64] { command(128, read) }
-    swap()
+    for _ in 0 ..< (afk.redrawSeries ?? afk.series) - afk.series { swap() }
     try check(sequence == afk.sequence && tx == afk.writeCursor && rx == afk.readCursor)
     try check(report.afkProgress.rx.writer == writer && afk.txWraps == sent && afk.rxWraps == received)
 }
 
-private func testWakePanel(_ report: WakeSetReport, _ wake: WakeSetReport.DSI, _ mode: String) throws {
+private func testWakePanel(_ report: WakeSetReport, _ wake: WakeSetReport.DSI, _ mode: String, control: String) throws {
     let smc = report.smc, timer = report.timerDelivery
     guard let key = smc.wakeNextGP13, let start = timer.wakeStart, let off = timer.offStart else {
         throw TestFailure("Missing wake timer or ninth SMC key")
@@ -453,7 +547,9 @@ private func testWakePanel(_ report: WakeSetReport, _ wake: WakeSetReport.DSI, _
     }
     guard let panel = wake.panel else { throw TestFailure("Missing new panel") }
     try check(wake.wakePanel == (on ? "on" : String(mode.dropFirst(6))) && panel.mode == "zeros" && panel.reads.isEmpty)
-    try check(panel.offCommand == nil && panel.swapCommand == nil && panel.displayOn == on)
+    let sent = control == "next-pending" || control == "next"
+    try check(panel.offCommand == nil && panel.displayOn == on)
+    try check(panel.swapCommand == (sent ? "sent" : control == "next-writes" ? "issued" : nil))
     let sized = on || mode == "panel-bounds"
     try check(panel.columns == (sized ? 1080 : nil) && panel.rows == (sized ? 2340 : nil))
     var expected = Array(report.dsi.log[406 ..< 418])
@@ -478,6 +574,12 @@ private func testWakePanel(_ report: WakeSetReport, _ wake: WakeSetReport.DSI, _
         expected.append(.init(offset: 0x68, value: 0x010F_7F00, write: false))
         expected.append(.init(offset: 0x68, value: 0x0107_7F00, write: true))
     }
+    if sent || control == "next-writes" { command(0x205315) }
+    if sent {
+        expected.append(.init(offset: 0x70, value: 0x1F951, write: true))
+        command(0x329)
+        expected.append(statusRead)
+    }
     try check(wake.log.dropFirst(399).elementsEqual(expected))
     switch mode {
     case "panel-setup": try pendingCommand(0x14B815)
@@ -496,7 +598,8 @@ private func testWakePanel(_ report: WakeSetReport, _ wake: WakeSetReport.DSI, _
         try check(report.stop == "memoryWrite" && report.accessIPA == "0x230848024" && report.pcOffset == 1753316)
         try check(wake.pending == nil && stop?.window == 1 && stop?.offset == 0x48024 && stop?.width == 4 && stop?.store == 0x2000_C000)
     default:
-        try check(wake.pending == nil)
+        if control == "next-irq" { try pendingCommand(0x205315) }
+        else { try check(wake.pending == nil) }
         try testWakeModeReply(report, mode)
     }
 }

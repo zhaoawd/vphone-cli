@@ -113,6 +113,19 @@ struct VPhoneDCPDSI: Encodable {
             panel?.columns == width && panel?.rows == height && panel?.reads.isEmpty == true
     }
 
+    var wakeSwapIssued: Bool { log.count == 432 && wakePanel == .on && panel?.swapCommand == .issued }
+    var wakeSwapSent: Bool { log.count == 436 && wakePanel == .on && panel?.swapCommand == .sent }
+
+    static func wakeSwapAccess(_ step: Int, _ offset: UInt64, _ write: UInt32?,
+                               display: VPhoneDCPDSIPanel.Display?) -> Bool {
+        switch (step, display, offset, write) {
+        case (0, .afterWakeIRQ, 0x6C, 0x205315), (1, .afterWakeIRQ, 0x74, nil),
+             (2, .afterWakeReturn, 0x70, 0x1F951), (3, .afterWakeReturn, 0x6C, 0x329),
+             (4, .afterWakeReturn, 0x74, nil), (5, .afterWakeReturn, 0x74, nil): true
+        default: false
+        }
+    }
+
     private mutating func read(_ offset: UInt64) -> UInt32? {
         if panel != nil {
             if offset == 0x68 && panel?.displayOn == true || offset == 0xA0 && panel?.sleeping == true {
@@ -197,10 +210,14 @@ struct VPhoneDCPDSI: Encodable {
               (0xC0000 ..< 0xC4000).contains(offset) else { return nil }
         pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
         var display = display
-        if let wakePanel {
+        if wakePanel == .on, log.count >= 430 {
+            guard !modeCommand, Self.wakeSwapAccess(log.count - 430, offset, write, display: display) else { return nil }
+        } else if let wakePanel {
             let step = log.count - 399
             guard display == nil, !modeCommand, wakeAccess(step, offset, write, input: wakePanel) else { return nil }
             if step == 12 || step == 14 { display = .afterWake }
+        } else if display == .afterWakeIRQ || display == .afterWakeReturn {
+            return nil
         } else if restart != nil {
             guard log.count < 399, !log.isEmpty || (offset == 0xC && write == 0) else { return nil }
         }
