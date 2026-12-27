@@ -105,8 +105,90 @@ private func testGFXUATLayout(sgx: VPhoneD16Device) throws {
     try check(report.pplHandoff.magicMatched && report.pplHandoff.activeContext == UInt32.max &&
               report.pplHandoff.sleeping == 0 && report.fwStatus.bannerPrinted == 1 &&
               report.fwStatus.initStarted == 1 && report.fwStatus.initComplete == 0 &&
-              report.sharedDataChangedPages == 1 && report.gptbatNonzeroBytes == 0)
+              report.sharedDataChangedPages == 1 && report.gptbatNonzeroBytes == 0 &&
+              report.gpuPowerState == nil && report.fwctrlReadPointer == nil &&
+              report.fwctrlWritePointer == nil && report.flushSlotContext == nil &&
+              report.flushSlotState == nil)
     try rejects { _ = try minimal.report(gptbat: Data(), ppl: ppl, sharedData: sharedData) }
+
+    // H9 grounded Fender sub-region & fwctrl flush layout variants.
+    try rejects { _ = try VPhoneGFXUATLayout(physical: base, sgx: sgx, variant: .fenderPower) }
+    let sgxPower = VPhoneD16Device(compatible: "gpu,t8110",
+                                   windows: [.init(index: 0, base: 0x2_0400_0000, size: 0x400_0000),
+                                             .init(index: 1, base: 0x2_04D0_0000, size: 0x2_0000)],
+                                   interrupts: [], mappers: [], clockGates: [], powerGates: [])
+    try rejects { _ = try VPhoneGFXUATLayout(physical: base, sgx: sgxPower, variant: .fwctrlFlush(context: 0x41, pending: true)) }
+    let fenderPower = try VPhoneGFXUATLayout(physical: base, sgx: sgxPower, variant: .fenderPower)
+    try check(fenderPower.fenderVA == VPhoneGFXUATLayout.fenderVA + UInt64(page) &&
+              fenderPower.fenderPhysical == 0x2_04D0_4000 &&
+              fenderPower.initMessage == 0x0081_0FA0_0000_0000 && fenderPower.doorbellMessage == nil)
+    try check(fenderPower.initialSharedData.u64(page + 0x26C) == VPhoneGFXUATLayout.sharedRegionVABase + UInt64(12 * page))
+    func checkIOMapping(_ layout: VPhoneGFXUATLayout, index: Int, phys: UInt64, virt: UInt64, size: UInt64) throws {
+        let entry = 2 * page + VPhoneGFXUATLayout.ioMappingsOffset + index * VPhoneGFXUATLayout.ioMappingStride
+        try check(layout.initialSharedData.u64(entry) == phys &&
+                  layout.initialSharedData.u64(entry + 8) == virt &&
+                  layout.initialSharedData.u64(entry + 16) == size)
+    }
+    try checkIOMapping(fenderPower, index: VPhoneGFXUATLayout.dfenderMGPURegionIndex,
+                       phys: 0x2_04D0_0000, virt: VPhoneGFXUATLayout.fenderVA, size: UInt64(page))
+    try checkIOMapping(fenderPower, index: VPhoneGFXUATLayout.fenderRegionIndex,
+                       phys: 0x2_04D0_4000, virt: VPhoneGFXUATLayout.fenderVA + UInt64(page), size: UInt64(3 * page))
+    try checkIOMapping(fenderPower, index: VPhoneGFXUATLayout.gcpmsRegionIndex,
+                       phys: 0x2_04D1_0000, virt: VPhoneGFXUATLayout.fenderVA + UInt64(4 * page), size: UInt64(page))
+    try checkIOMapping(fenderPower, index: VPhoneGFXUATLayout.gmgifafRegionIndex,
+                       phys: 0x2_04D6_1000, virt: VPhoneGFXUATLayout.fenderVA + UInt64(5 * page) + 0x1000, size: 0x1000)
+    var extTables = Data(count: 8 * page)
+    let root: UInt64 = 0x8_0007_C000
+    extTables.putLE(fenderPower.sharedL2Base | 0x403, at: 2 * 8)
+    for (va, expectedPA): (UInt64, UInt64) in [
+        (VPhoneGFXUATLayout.fenderVA + 0x1780, 0x2_04D0_1780),
+        (VPhoneGFXUATLayout.fenderVA + UInt64(page) + 0x1C, 0x2_04D0_401C),
+        (VPhoneGFXUATLayout.fenderVA + UInt64(4 * page) + 0x100, 0x2_04D1_0100),
+        (VPhoneGFXUATLayout.fenderVA + UInt64(5 * page) + 0x1070, 0x2_04D6_1070),
+    ] {
+        let walked = try VPhoneGFXWalk(address: va, control: 0x1_4019_8080, root: root, base: root,
+                                       tables: extTables, external: fenderPower.externalWalkTable)
+        try check(walked.plainTables && walked.physical == expectedPA &&
+                  (walked.leaf & 0xFFFF_0000_0000_0FFF) == VPhoneGFXUATLayout.sharedMMIOLeafFlags)
+    }
+    var powerShared = fenderPower.initialSharedData
+    powerShared.putLE(UInt32(4), at: 9 * page + 0x10)
+    let powerReport = try fenderPower.report(gptbat: Data(count: page), ppl: ppl, sharedData: powerShared)
+    try check(powerReport.gpuPowerState == 4 && powerReport.fwctrlReadPointer == nil &&
+              powerReport.fwctrlWritePointer == nil && powerReport.flushSlotContext == nil &&
+              powerReport.flushSlotState == nil)
+
+    for (ctx, pending): (UInt32, Bool) in [(VPhoneGFXUATLayout.kernelFlushContext, true),
+                                           (VPhoneGFXUATLayout.inactiveUserFlushContext, true),
+                                           (VPhoneGFXUATLayout.kernelFlushContext, false)] {
+        let flushLayout = try VPhoneGFXUATLayout(physical: base, sgx: sgxPower,
+                                                 variant: .fwctrlFlush(context: ctx, pending: pending))
+        try check(flushLayout.doorbellMessage == VPhoneGFXUATLayout.fwctrlDoorbellMessage)
+        try check(flushLayout.initialSharedData.u32(2 * page + 0x1088) == 1)
+        let ringVA = VPhoneGFXUATLayout.sharedRegionVABase + UInt64(12 * page)
+        try check(flushLayout.initialSharedData.u64(5 * page + 0x4BE0) == ringVA + UInt64(VPhoneGFXUATLayout.fwctrlRingHeaderOffset) &&
+                  flushLayout.initialSharedData.u64(5 * page + 0x4BE8) == ringVA + UInt64(VPhoneGFXUATLayout.fwctrlRingEntriesOffset))
+        let ringPage = 12 * page
+        try check(flushLayout.initialSharedData.u32(ringPage + VPhoneGFXUATLayout.fwctrlRingHeaderOffset) == 0 &&
+                  flushLayout.initialSharedData.u32(ringPage + VPhoneGFXUATLayout.fwctrlRingHeaderOffset + 0x10) == 1 &&
+                  flushLayout.initialSharedData.u32(ringPage + VPhoneGFXUATLayout.fwctrlRingEntriesOffset + 0x0C) == ctx)
+        let slot = VPhoneGFXUATLayout.pplFlushSlotBaseOffset + Int(ctx) * VPhoneGFXUATLayout.pplFlushSlotStride
+        try check(flushLayout.initialPPL.u32(slot) == (pending ? 1 : 0) &&
+                  flushLayout.initialPPL.u64(slot + 0x08) == VPhoneGFXUATLayout.sharedRegionVABase &&
+                  flushLayout.initialPPL.u64(slot + 0x10) == UInt64(page))
+        var flushPPL = flushLayout.initialPPL
+        flushPPL.putLE(VPhoneGFXUATLayout.pplHandoffMagic, at: 8)
+        if pending { flushPPL.putLE(UInt32(2), at: slot) }
+        var flushShared = flushLayout.initialSharedData
+        flushShared.putLE(UInt32(4), at: 9 * page + 0x10)
+        if pending { flushShared.putLE(UInt32(1), at: ringPage + VPhoneGFXUATLayout.fwctrlRingHeaderOffset) }
+        let flushReport = try flushLayout.report(gptbat: Data(count: page), ppl: flushPPL, sharedData: flushShared)
+        try check(flushReport.gpuPowerState == 4 &&
+                  flushReport.fwctrlReadPointer == (pending ? 1 : 0) &&
+                  flushReport.fwctrlWritePointer == 1 &&
+                  flushReport.flushSlotContext == ctx &&
+                  flushReport.flushSlotState == (pending ? 2 : 0))
+    }
 }
 
 func testGFXImages(_ directory: URL) throws {

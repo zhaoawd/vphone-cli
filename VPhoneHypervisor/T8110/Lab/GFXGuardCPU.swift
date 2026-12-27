@@ -346,7 +346,7 @@ final class VPhoneGFXGuardCPU {
                                                               far: far, ipa: ipa, virtual: image.base,
                                                               text: image.codeBytes,
                                                               allowHierarchyGrowth: allowGrowth,
-                                                              allowSharedRegionToggle: mode.gfxUATCommandsEnabled) { index in
+                                                              allowSharedRegionToggle: mode.gfxUATIdleEnabled) { index in
             try read(hv_reg_t(rawValue: HV_REG_X0.rawValue + index))
         }
         let guestBuffer = UnsafeMutableRawBufferPointer(start: payload + window.offset, count: window.count)
@@ -584,7 +584,9 @@ final class VPhoneGFXGuardCPU {
                        request - image.base <= UInt64(image.memory.count - 8),
                        request.isMultiple(of: 8) {
                         let cmd = payload.load(fromByteOffset: Int(request - image.base), as: UInt32.self)
-                        isUATCommand = cmd == VPhoneGFXUATCommand.idleCommand || cmd == VPhoneGFXUATCommand.wakeCommand
+                        isUATCommand = (mode.gfxUATIdleEnabled &&
+                            (cmd == VPhoneGFXUATCommand.idleCommand || cmd == VPhoneGFXUATCommand.wakeCommand)) ||
+                            (mode.gfxUATFlushEnabled && cmd == VPhoneGFXUATCommand.flushCommand)
                     } else {
                         isUATCommand = false
                     }
@@ -595,6 +597,7 @@ final class VPhoneGFXGuardCPU {
                         let uatCommand = try VPhoneGFXUATCommand(callOffset: offset, requestAddress: request,
                                                                  virtual: image.base, codeBytes: image.codeBytes,
                                                                  memorySize: image.memory.count,
+                                                                 allowFlush: mode.gfxUATFlushEnabled,
                                                                  readBytes: readGuest)
                         var existing = report.uatCommands ?? []
                         existing.append(uatCommand)

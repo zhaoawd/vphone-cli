@@ -543,7 +543,7 @@ private func testGFXUATCommandAndFenderIO() throws {
             Data(guest[$0 ..< ($0 + $1)])
         }
         try check(decoded.callOffset == 0xA94 && decoded.requestOffset == reqOff && decoded.command == cmd &&
-                  decoded.returnedTo == nil && decoded.result == nil)
+                  decoded.contextID == nil && decoded.returnedTo == nil && decoded.result == nil)
     }
     for badCmd: UInt32 in [0, 1, 4, 0x10, 0x21] {
         guest.putLE(badCmd, at: reqOff)
@@ -552,6 +552,39 @@ private func testGFXUATCommandAndFenderIO() throws {
                                         virtual: high, codeBytes: codeBytes, memorySize: memSize) {
                 Data(guest[$0 ..< ($0 + $1)])
             }
+        }
+    }
+    let payloadOff = 0xE6700
+    guest.putLE(VPhoneGFXUATCommand.flushCommand, at: reqOff)
+    guest.putLE(high + UInt64(payloadOff), at: reqOff + 8)
+    for ctx: UInt32 in [VPhoneGFXUATLayout.kernelFlushContext, VPhoneGFXUATLayout.inactiveUserFlushContext] {
+        guest.putLE(ctx, at: payloadOff + 4)
+        let decoded = try VPhoneGFXUATCommand(callOffset: 0xA94, requestAddress: high + UInt64(reqOff),
+                                              virtual: high, codeBytes: codeBytes, memorySize: memSize,
+                                              allowFlush: true) {
+            Data(guest[$0 ..< ($0 + $1)])
+        }
+        try check(decoded.callOffset == 0xA94 && decoded.requestOffset == reqOff &&
+                  decoded.command == VPhoneGFXUATCommand.flushCommand && decoded.contextID == ctx &&
+                  decoded.returnedTo == nil && decoded.result == nil)
+    }
+    for badPayload: UInt64 in [0, high + UInt64(codeBytes - 8), high + UInt64(payloadOff + 4),
+                               high + UInt64(memSize - 4), high + UInt64(memSize)] {
+        guest.putLE(badPayload, at: reqOff + 8)
+        try rejects {
+            _ = try VPhoneGFXUATCommand(callOffset: 0xA94, requestAddress: high + UInt64(reqOff),
+                                        virtual: high, codeBytes: codeBytes, memorySize: memSize,
+                                        allowFlush: true) {
+                Data(guest[$0 ..< ($0 + $1)])
+            }
+        }
+    }
+    guest.putLE(VPhoneGFXUATCommand.flushCommand, at: memSize - 8)
+    try rejects {
+        _ = try VPhoneGFXUATCommand(callOffset: 0xA94, requestAddress: high + UInt64(memSize - 8),
+                                    virtual: high, codeBytes: codeBytes, memorySize: memSize,
+                                    allowFlush: true) {
+            Data(guest[$0 ..< ($0 + $1)])
         }
     }
     guest.putLE(VPhoneGFXUATCommand.idleCommand, at: reqOff)
@@ -592,4 +625,57 @@ private func testGFXUATCommandAndFenderIO() throws {
     var bounded = try VPhoneGFXFenderIO(sgx: sgx)
     for _ in 0 ..< 64 { try check(bounded.access(ipa: bounded.base + 0x1C, write: nil) == 0) }
     try check(bounded.access(ipa: bounded.base + 0x1C, write: nil) == nil && bounded.log.count == 64)
+
+    // Grounded H9 Fender power sub-region profile (DFenderMGPUCfg, GFenderCfg, GCPMS, GMGIFAF).
+    try rejects { _ = try VPhoneGFXFenderIO(sgx: sgx, profile: .fenderPower) }
+    try rejects {
+        _ = try VPhoneGFXFenderIO(sgx: .init(compatible: "gpu,t8110",
+                                             windows: [.init(index: 0, base: 0x2_0400_0000, size: 0x400_0000),
+                                                       .init(index: 1, base: 0x2_04D0_4000, size: 0x2_0000)],
+                                             interrupts: [], mappers: [], clockGates: [], powerGates: []),
+                                  profile: .fenderPower)
+    }
+    try rejects {
+        _ = try VPhoneGFXFenderIO(sgx: .init(compatible: "gpu,t8110",
+                                             windows: [.init(index: 0, base: 0x2_0400_0000, size: 0x400_0000),
+                                                       .init(index: 1, base: 0x2_04D0_0000, size: 0x1_0000)],
+                                             interrupts: [], mappers: [], clockGates: [], powerGates: []),
+                                  profile: .fenderPower)
+    }
+    try rejects {
+        _ = try VPhoneGFXFenderIO(sgx: .init(compatible: "gpu,t8110",
+                                             windows: [.init(index: 0, base: 0x2_0400_0000, size: 0xD6_0000),
+                                                       .init(index: 1, base: 0x2_04D0_0000, size: 0x2_0000)],
+                                             interrupts: [], mappers: [], clockGates: [], powerGates: []),
+                                  profile: .fenderPower)
+    }
+    let sgxPower = VPhoneD16Device(compatible: "gpu,t8110",
+                                   windows: [.init(index: 0, base: 0x2_0400_0000, size: 0x400_0000),
+                                             .init(index: 1, base: 0x2_04D0_0000, size: 0x2_0000)],
+                                   interrupts: [], mappers: [], clockGates: [], powerGates: [])
+    var powerFender = try VPhoneGFXFenderIO(sgx: sgxPower, profile: .fenderPower)
+    try check(powerFender.profile == .fenderPower)
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgCoreOffset, write: nil) == 0)
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgCoreOffset, write: 1) == nil)
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.dfenderMGPUPowerOffset, write: nil) == nil)
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.dfenderMGPUPowerOffset, write: 0x8C21) == 0x8C21)
+    for off in stride(from: VPhoneGFXFenderIO.gcpmsTableOffsets.lowerBound,
+                      through: VPhoneGFXFenderIO.gcpmsTableOffsets.upperBound, by: 4) {
+        try check(powerFender.access(ipa: sgxPower.base + off, write: nil) == nil)
+        try check(powerFender.access(ipa: sgxPower.base + off, write: 0) == 0)
+    }
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gmgifafControlOffset, write: nil) == 0)
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gmgifafControlOffset, write: 0x1234) == 0x1234)
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gmgifafControlOffset, write: nil) == 0x1234)
+    for badOffset: UInt64 in [0x1C, 0xD0_177C, 0xD0_1784, 0xD1_00FC, 0xD1_0140, 0xD6_106C, 0xD6_1072, 0xD6_1074] {
+        try check(powerFender.access(ipa: sgxPower.base + badOffset, write: nil) == nil)
+        try check(powerFender.access(ipa: sgxPower.base + badOffset, write: 0) == nil)
+    }
+    try check(powerFender.log.count == 21)
+    var powerBounded = try VPhoneGFXFenderIO(sgx: sgxPower, profile: .fenderPower)
+    for _ in 0 ..< 64 {
+        try check(powerBounded.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgCoreOffset, write: nil) == 0)
+    }
+    try check(powerBounded.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgCoreOffset, write: nil) == nil &&
+              powerBounded.log.count == 64)
 }

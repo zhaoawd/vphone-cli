@@ -232,20 +232,23 @@ struct VPhoneGFXMapRequest: Encodable, Equatable {
     }
 }
 
-/// Decoded GL1 UAT lifecycle command (`command == 2` `__rtk_mmu_uat_idle`
-/// or `command == 3` `__rtk_mmu_uat_wake`) invoked through `GENTER #1`.
+/// Decoded GL1 UAT command (`command == 2` `__rtk_mmu_uat_idle`,
+/// `command == 3` `__rtk_mmu_uat_wake`, or opt-in `command == 0x21`
+/// `__rtk_mmu_uat_flush_request`) invoked through `GENTER #1`.
 struct VPhoneGFXUATCommand: Encodable, Equatable {
     static let idleCommand: UInt32 = 2
     static let wakeCommand: UInt32 = 3
+    static let flushCommand: UInt32 = 0x21
 
     let callOffset: Int
     var returnedTo: Int?
     let requestOffset: Int
     let command: UInt32
+    let contextID: UInt32?
     var result: String?
 
     init(callOffset: Int, requestAddress: UInt64, virtual: UInt64, codeBytes: Int, memorySize: Int,
-         readBytes: (Int, Int) -> Data) throws {
+         allowFlush: Bool = false, readBytes: (Int, Int) -> Data) throws {
         let invalid = VPhoneT8110Error("Invalid GFX GL1 UAT command")
         guard memorySize > codeBytes, virtual <= .max - UInt64(memorySize),
               requestAddress >= virtual + UInt64(codeBytes),
@@ -255,10 +258,27 @@ struct VPhoneGFXUATCommand: Encodable, Equatable {
         let header = readBytes(headerOffset, 4)
         guard header.count == 4 else { throw invalid }
         let cmd = header.u32(0)
-        guard cmd == Self.idleCommand || cmd == Self.wakeCommand else { throw invalid }
+        if cmd == Self.idleCommand || cmd == Self.wakeCommand {
+            self.callOffset = callOffset
+            self.requestOffset = headerOffset
+            self.command = cmd
+            self.contextID = nil
+            return
+        }
+        guard allowFlush, cmd == Self.flushCommand,
+              requestAddress - virtual <= UInt64(memorySize - 16) else { throw invalid }
+        let fullHeader = readBytes(headerOffset, 16)
+        guard fullHeader.count == 16 else { throw invalid }
+        let payloadAddress = fullHeader.u64(8)
+        guard payloadAddress >= virtual + UInt64(codeBytes),
+              payloadAddress - virtual <= UInt64(memorySize - 8),
+              payloadAddress.isMultiple(of: 8) else { throw invalid }
+        let body = readBytes(Int(payloadAddress - virtual), 8)
+        guard body.count == 8 else { throw invalid }
         self.callOffset = callOffset
         self.requestOffset = headerOffset
         self.command = cmd
+        self.contextID = body.u32(4)
     }
 }
 

@@ -169,6 +169,7 @@ enum VPhoneFirmwareEntry {
         var gfxQuiesce = false
         var gfxEndpoints = [UInt8]()
         let agxInitMessage = gfxUAT?.initMessage
+        let agxDoorbell = gfxUAT?.doorbellMessage
         var peerMode: VPhoneASCEntry.Mode?
         var delay: VPhoneASCEntry.Mode.Delay?
         var helloReadBeforeWait: Bool?
@@ -370,7 +371,7 @@ enum VPhoneFirmwareEntry {
                       mode.translatedStores || (gfx != nil && fault.syndrome >> 26 == 0x18) ||
                           (guarded != nil && fault.syndrome >> 26 == 0x30) ||
                           (guarded?.usesShadowTables == true && fault.syndrome >> 26 == 0x24) ||
-                          (gfxQuiesce && fault.syndrome >> 26 == 1),
+                          ((gfxQuiesce || agxDoorbell != nil) && fault.syndrome >> 26 == 1),
                       pc >= image.base, pc - image.base < codeEnd - physical else { break }
             } else if pc < physical || pc >= codeEnd { break }
             if let guarded, translated, fault.syndrome >> 26 == 0x30 {
@@ -429,6 +430,16 @@ enum VPhoneFirmwareEntry {
                 guard fifo?.requestIRQ == true,
                       io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for IOP quiesce")
+                continue
+            }
+            if translated, let agxDoorbell, let agxInitMessage, fifo?.power == .online, fault.syndrome >> 26 == 1,
+               fault.syndrome & 3 == 0, !pendingIRQ, let inboxLine, fifo?.messagesForIOP == 0,
+               fifo?.receivedByIOP.contains(.init(endpoint: 0x20, data: agxInitMessage)) == true,
+               fifo?.sentByAP.contains(where: { $0.endpoint == 0x21 }) == false {
+                try fifo?.sendGraphicsMessage(agxDoorbell, endpoint: 0x21)
+                guard fifo?.requestIRQ == true,
+                      io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for AGX fwctrl doorbell")
                 continue
             }
             if translated, let service, service.smcBase != nil, tuning?.contextPointer != nil,

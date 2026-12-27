@@ -904,3 +904,108 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
 done
 print "gfx-agx-power completed 64-bit CpAd +0x140120 RMW, woke agx_power worker, and reached unmapped GCPMS +0x100 (FAR=0x100) in both members"
+
+result=$("$lab" gfx-agx-idle "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    shadow=$index.gfxGuard.shadow
+    uat=$index.gfxUAT
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == false ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.io") == 77 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 20 ]]
+    [[ $(read_gfx_observation "$index.gfxFenderIO.0.offset") == $((0xd0401c)) && $(read_gfx_observation "$index.gfxFenderIO.0.write") == false && $(read_gfx_observation "$index.gfxFenderIO.0.value") == 0 ]]
+    for ((i = 0; i < 16; i++)); do
+        fidx=$((1 + i))
+        (( $(read_gfx_observation "$index.gfxFenderIO.$fidx.offset") == 0xd10100 + 4 * i ))
+        [[ $(read_gfx_observation "$index.gfxFenderIO.$fidx.write") == true && $(read_gfx_observation "$index.gfxFenderIO.$fidx.value") == 0 ]]
+    done
+    [[ $(read_gfx_observation "$index.gfxFenderIO.17.offset") == $((0xd01780)) && $(read_gfx_observation "$index.gfxFenderIO.17.write") == true && $(read_gfx_observation "$index.gfxFenderIO.17.value") == $((0x8c21)) ]]
+    [[ $(read_gfx_observation "$index.gfxFenderIO.18.offset") == $((0xd61070)) && $(read_gfx_observation "$index.gfxFenderIO.18.write") == false && $(read_gfx_observation "$index.gfxFenderIO.18.value") == 0 ]]
+    [[ $(read_gfx_observation "$index.gfxFenderIO.19.offset") == $((0xd61070)) && $(read_gfx_observation "$index.gfxFenderIO.19.write") == true && $(read_gfx_observation "$index.gfxFenderIO.19.value") == 0 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 24 && $(read_gfx_observation "$index.counterReads") == 17 ]]
+    [[ $(read_gfx_observation "$uat.fenderVA") == 0xffffffa001004000 && $(read_gfx_observation "$uat.fenderPhysical") == 0x204d04000 ]]
+    [[ $(read_gfx_observation "$uat.fwStatus.bannerPrinted") == 1 && $(read_gfx_observation "$uat.fwStatus.initStarted") == 1 && $(read_gfx_observation "$uat.fwStatus.initComplete") == 1 && $(read_gfx_observation "$uat.fwStatus.halted") == 0 ]]
+    [[ $(read_gfx_observation "$uat.gpuPowerState") == 4 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 3 && $(read_gfx_observation "$uat.gptbatNonzeroBytes") == 0 ]]
+    ! print -r -- "$result" | plutil -extract "$uat.fwctrlReadPointer" raw -o - - >/dev/null 2>&1
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$shadow.sharedRegionLinked") == true && $(read_gfx_observation "$shadow.updates") == 277 ]]
+    [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 12 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 11 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-idle completed all 4 grounded Fender sub-regions (20 accesses), agx_power case 0/4 (gpuPowerState=4), and converged all 6 AGX threads to idle WFI in both members"
+
+gfx_fwctrl_doorbell=0x0085000000000000
+fwctrl_req_offsets=(396256 445408)
+for probe in gfx-agx-fwctrl gfx-agx-fwctrl-inactive; do
+    result=$("$lab" "$probe" "$inputs")
+    [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+    if [[ $probe == gfx-agx-fwctrl ]]; then
+        expected_ctx=64
+        expected_rc=0x0
+    else
+        expected_ctx=1
+        expected_rc=0x2
+    fi
+    for index in 0 1; do
+        slot=$((index + 1))
+        shadow=$index.gfxGuard.shadow
+        uat=$index.gfxUAT
+        cmd=$index.gfxGuard.uatCommands.0
+        [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+        [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+        [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+        [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+        [[ $(read_gfx_observation "$index.receivedByIOP") == 10 && $(read_gfx_observation "$index.receivedByIOP.9.endpoint") == 33 ]]
+        (( $(read_gfx_observation "$index.receivedByIOP.9.data") == gfx_fwctrl_doorbell ))
+        [[ $(read_gfx_observation "$index.io") == 79 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 20 ]]
+        [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 25 && $(read_gfx_observation "$index.counterReads") == 18 ]]
+        [[ $(read_gfx_observation "$index.gfxGuard.uatCommands") == 1 ]]
+        [[ $(read_gfx_observation "$cmd.callOffset") == 2708 && $(read_gfx_observation "$cmd.returnedTo") == 2712 ]]
+        [[ $(read_gfx_observation "$cmd.requestOffset") == ${fwctrl_req_offsets[$slot]} && $(read_gfx_observation "$cmd.command") == 33 ]]
+        [[ $(read_gfx_observation "$cmd.contextID") == $expected_ctx && $(read_gfx_observation "$cmd.result") == $expected_rc ]]
+        [[ $(read_gfx_observation "$uat.gpuPowerState") == 4 && $(read_gfx_observation "$uat.fwctrlReadPointer") == 1 && $(read_gfx_observation "$uat.fwctrlWritePointer") == 1 ]]
+        [[ $(read_gfx_observation "$uat.flushSlotContext") == $expected_ctx && $(read_gfx_observation "$uat.flushSlotState") == 2 ]]
+        [[ $(read_gfx_observation "$uat.pplHandoff.magicMatched") == true && $(read_gfx_observation "$uat.pplHandoff.dekkerHostFlag") == 0 && $(read_gfx_observation "$uat.pplHandoff.dekkerIOPFlag") == 0 && $(read_gfx_observation "$uat.pplHandoff.dekkerTurn") == 0 ]]
+        [[ $(read_gfx_observation "$uat.sharedDataChangedPages") == 4 && $(read_gfx_observation "$uat.gptbatNonzeroBytes") == 0 ]]
+        ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+        [[ $(read_gfx_observation "$shadow.sharedRegionLinked") == true && $(read_gfx_observation "$shadow.updates") == 277 ]]
+        [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 12 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 11 ]]
+        [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+    done
+    print "$probe verified ep 0x21 doorbell 0x85 -> fwctrl -> live GL1 command 0x21 (ctx=$expected_ctx, W0=$expected_rc, slot 1->2, rptr 0->1) in both members"
+done
+
+result=$("$lab" gfx-agx-fwctrl-bad-slot "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    shadow=$index.gfxGuard.shadow
+    uat=$index.gfxUAT
+    cmd=$index.gfxGuard.uatCommands.0
+    [[ $(read_gfx_observation "$index.stop") == memoryWrite && $(read_gfx_observation "$index.accessIPA") == 0x206401010 ]]
+    [[ $(read_gfx_observation "$index.pcOffset") == ${agx_abort_pcs[$slot]} && $(read_gfx_observation "$index.power") == online ]]
+    [[ $(read_gfx_observation "$index.pendingIO.offset") == 4112 && $(read_gfx_observation "$index.pendingIO.width") == 4 && $(read_gfx_observation "$index.pendingIO.store") == 4294967295 ]]
+    [[ $(read_gfx_observation "$index.receivedByIOP") == 10 && $(read_gfx_observation "$index.receivedByIOP.9.endpoint") == 33 ]]
+    (( $(read_gfx_observation "$index.receivedByIOP.9.data") == gfx_fwctrl_doorbell ))
+    [[ $(read_gfx_observation "$index.toAP") == 1 && $(read_gfx_observation "$index.toAP.0.endpoint") == 1 ]]
+    (( $(read_gfx_observation "$index.toAP.0.data") == gfx_crashlog_reports[slot] ))
+    [[ $(read_gfx_observation "$index.io") == 86 && $(read_gfx_observation "$index.gfxCPUIO") == 11 && $(read_gfx_observation "$index.gfxFenderIO") == 20 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 24 && $(read_gfx_observation "$index.gfxGuard.uatCommands") == 1 ]]
+    [[ $(read_gfx_observation "$cmd.callOffset") == 2708 && $(read_gfx_observation "$cmd.returnedTo") == 2712 ]]
+    [[ $(read_gfx_observation "$cmd.requestOffset") == ${fwctrl_req_offsets[$slot]} && $(read_gfx_observation "$cmd.command") == 33 ]]
+    [[ $(read_gfx_observation "$cmd.contextID") == 64 && $(read_gfx_observation "$cmd.result") == 0x80030002 ]]
+    [[ $(read_gfx_observation "$uat.gpuPowerState") == 4 && $(read_gfx_observation "$uat.fwctrlReadPointer") == 0 && $(read_gfx_observation "$uat.fwctrlWritePointer") == 1 ]]
+    [[ $(read_gfx_observation "$uat.flushSlotContext") == 64 && $(read_gfx_observation "$uat.flushSlotState") == 0 ]]
+    [[ $(read_gfx_observation "$uat.sharedDataChangedPages") == 3 && $(read_gfx_observation "$uat.gptbatNonzeroBytes") == 0 ]]
+    [[ $(read_gfx_observation "$index.crash.version") == 771 && $(read_gfx_observation "$index.crash.flags") == 2080 ]]
+    [[ $(read_gfx_observation "$index.crash.offset") == ${agx_crash_offsets[$slot]} && $(read_gfx_observation "$index.crash.size") == 1952 ]]
+    [[ $(read_gfx_observation "$index.crash.messageID") == 1 && $(read_gfx_observation "$index.crash.message") == "UAT bad flush: 64 0" ]]
+    [[ $(read_gfx_observation "$index.crash.stacks.0.task") == 2 ]]
+    [[ $(read_gfx_observation "$shadow.sharedRegionLinked") == true && $(read_gfx_observation "$shadow.updates") == 277 ]]
+    [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 12 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 11 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-fwctrl-bad-slot verified negative control: GL1 command 0x21 returned 0x80030002, EL1 aborted with 'UAT bad flush: 64 0', and fwctrl.rptr stayed 0 in both members"
