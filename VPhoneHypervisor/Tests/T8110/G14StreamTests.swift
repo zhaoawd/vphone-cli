@@ -24,10 +24,51 @@ func testVDMLinks(_ command: Data) throws {
         }
     }
     try check(command.count == 104)
+    // A call can enclose any nonempty sequence of full records, including
+    // the initial PPP state. The terminator must remain in the caller.
+    let call = jump(middle, flags: 1 << 28)
+    var resume = Data(count: 4)
+    resume.putLE(UInt32(1 << 29 | 1 << 27), at: 0)
+    let boundaries = [0, 8, 24, 40, 56, 72]
+    for start in boundaries {
+        for end in boundaries where end > start {
+            let caller = Data(command.prefix(start)) + call + command.dropFirst(end)
+            let substream = command.subdata(in: start ..< end) + resume
+            let pieces = [root: caller, middle: substream]
+            try check(try resolve(pieces) == command)
+            try check(try resolve(pieces, declared: command.count) == command)
+            try rejects { _ = try resolve(pieces, declared: command.count + 4) }
+            try rejects { _ = try resolve(pieces, declared: command.count - 4) }
+        }
+    }
+    // A jump inside a call must leave its return address intact.
+    let caller = Data(command.prefix(24)) + call + command.dropFirst(40)
+    let draw = command.subdata(in: 24 ..< 40)
+    try check(try resolve([root: caller, middle: jump(tail), tail: draw + resume]) == command)
+    let pair = Data(command.prefix(24)) + call + jump(tail, flags: 1 << 28) + command.dropFirst(56)
+    try check(try resolve([root: pair, middle: draw + resume, tail: command.subdata(in: 40 ..< 56) + resume]) == command)
+    var invalid = resume
+    invalid[0] |= 8 // cache invalidation is outside the return-only profile
+    for bad in [resume, draw, draw + resume.prefix(3), draw + invalid, draw + jump(root + 32)] {
+        try rejects { _ = try resolve([root: caller, middle: bad]) }
+    }
+    try rejects { _ = try resolve([root: resume + command]) }
+    try rejects { _ = try resolve([root: Data(command.prefix(24)) + resume + command.dropFirst(24)]) }
+    try rejects { _ = try resolve([root: caller, middle: jump(tail, flags: 1 << 28) + resume, tail: draw + resume]) }
+    try rejects { _ = try resolve([root: caller, middle: draw + command.suffix(32)]) }
+    try rejects { _ = try resolve([root: caller.prefix(32), middle: draw + resume]) }
+    try rejects { _ = try resolve([root: pair, middle: draw + resume, tail: jump(middle)]) }
+    let edge: UInt64 = 1 << 40
+    func nearLimit(_ target: UInt64) throws -> Data {
+        let prefix = Data(command.prefix(24)) + jump(target, flags: 1 << 28)
+        return try resolve([root: prefix + command.dropFirst(40), target: draw + resume])
+    }
+    try check(try nearLimit(edge - 24) == command)
+    try rejects { _ = try nearLimit(edge - 16) }
     for length in [Int.min, -1, 0, 65, 105, 452, Int.max] {
         try rejects { _ = try resolve([root: command], declared: length) }
     }
-    for split in [0, 8, 24, 40, 56, 72] {
+    for split in boundaries {
         let parts = [root: Data(command.prefix(split)) + jump(middle), middle: jump(tail), tail: command.dropFirst(split)]
         try check(try resolve(parts) == command)
         try check(try resolve(parts, declared: command.count) == command)
@@ -55,21 +96,41 @@ func testVDMLinks(_ command: Data) throws {
     many[root + 128] = jump(tail)
     many[tail] = command
     try rejects { _ = try resolve(many) }
+    // A return does not consume an extra link. A ninth link is still excessive.
+    many[root + 112] = caller
+    many[middle] = draw + resume
+    many[root + 128] = nil
+    try check(try resolve(many) == command)
+    many[middle] = jump(tail)
+    many[tail] = draw + resume
+    try rejects { _ = try resolve(many) }
 }
 
-/// Split the link itself for a restart draw. A separate unmapped page
-/// always separates the jump from its target, even when it straddles pages.
+/// A gap separates the link from its target. The restart case splits
+/// the link itself. For calls, put only the return on a fourth page.
 func testVDMJumpPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace, program: VPhoneAGXRenderProgram) throws {
     let page = UInt64(VPhoneDeviceRAM.pageSize), source: UInt64 = 0xF8_0000
     let target = source + 3 * page
     let pte = base.contexts + 3 * page + (source / page) * 8
     let first = base.ramBase + 0xFC_8000, low = base.ramBase + 0xFC_4000, last = base.ramBase + 0xFC_0000
+    let returnPage = base.ramBase + 0xFB_C000
     let flags: UInt64 = 0x00E0_0000_0000_0443
-    enum Variant: CaseIterable { case valid, loop, absent, absentLow, header, pointer, payload, remap }
-    var trials = 0
-    for (shape, split): (VPhoneG14Geometry, Int) in [(.multi, 40), (.restart32, 52)] {
+    enum Variant {
+        case valid, loop, absent, absentLow, header, pointer, payload, remap
+        case absentReturn, returnWord, returnRemap, continuation
+    }
+    var jumps = 0, calls = 0
+    for (shape, split, body): (VPhoneG14Geometry, Int, Int) in [
+        (.multi, 40, 0), (.restart32, 52, 0), (.multi, 40, 24), (.restart32, 28, 24),
+    ] {
         let trace = try base.withGeometry(program, textureLayout: .gpu, shape: shape).withGraphicsQueues()
         let crosses = split % 8 != 0
+        let called = body != 0
+        let offset = called ? page - UInt64(body) : 0
+        let continuation = low + (crosses ? 4 : 0)
+        var variants: [Variant] = [.valid, .loop, .absent, .header, .pointer, .payload, .remap]
+        if crosses || called { variants.append(.absentLow) }
+        if called { variants += [.absentReturn, .returnWord, .returnRemap, .continuation] }
         func prepare(_ memory: VPhoneFrameMemory) throws {
             try memory.configureDisplay()
             _ = try memory.runCompute { code, input, count in
@@ -79,7 +140,7 @@ func testVDMJumpPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace, program: 
         let control = try VPhoneFrameMemory(trace, board: board)
         try prepare(control)
         let reference = try control.prepare().input.reference()
-        for variant in Variant.allCases where crosses || variant != .absentLow {
+        for variant in variants {
             let frame = try VPhoneFrameMemory(trace, board: board)
             let app = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: trace.context))
             let fw = VPhoneDMA(frame.ram, .uat(contexts: trace.contexts, context: 0))
@@ -87,25 +148,33 @@ func testVDMJumpPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace, program: 
             let original = try app.capture(at: job.commands.address, count: job.commands.length).data
             let size = UInt64(split + (crosses ? 4 : 8))
             let address = source + page - size
-            let link = jump(variant == .loop ? address : target)
+            let link = jump(variant == .loop ? address : target + offset, flags: called ? 1 << 28 : 0)
             let branch = first + page - size + UInt64(split)
             let pointer = crosses ? low : branch + 4
-            for i in 0 ..< 4 { try check(try frame.ram.word(at: pte + UInt64(i * 8)) == 0) }
+            for i in 0 ..< 5 { try check(try frame.ram.word(at: pte + UInt64(i * 8)) == 0) }
             try frame.ram.storeWord(first | flags, at: pte)
-            if crosses && variant != .absentLow { try frame.ram.storeWord(low | flags, at: pte + 8) }
+            if (crosses || called) && variant != .absentLow { try frame.ram.storeWord(low | flags, at: pte + 8) }
             if variant != .absent { try frame.ram.storeWord(last | flags, at: pte + 24) }
             try frame.ram.store(original.prefix(split), at: first + page - size)
             try frame.ram.store(link.prefix(4), at: branch)
             try frame.ram.store(link.suffix(4), at: pointer)
-            try frame.ram.store(original.dropFirst(split), at: last)
+            if called {
+                if variant != .absentReturn { try frame.ram.storeWord(returnPage | flags, at: pte + 32) }
+                try frame.ram.store(original.subdata(in: split ..< split + body), at: last + offset)
+                try frame.ram.storeWord(1 << 29 | 1 << 27, at: returnPage)
+                try frame.ram.store(original.dropFirst(split + body), at: continuation)
+                calls += 1
+            } else {
+                try frame.ram.store(original.dropFirst(split), at: last)
+                jumps += 1
+            }
             var field = Data(count: 8)
             field.putLE(address, at: 0)
             try fw.destination(at: job.tiler.workAddress + 0xB0, count: 8).commit(field)
             try prepare(frame)
             let output = try app.capture(at: trace.target.address, count: trace.target.byteCount())
             let event = try fw.capture(at: job.eventMessage, count: 56)
-            trials += 1
-            if variant == .loop || variant == .absent || variant == .absentLow {
+            if [.loop, .absent, .absentLow, .absentReturn].contains(variant) {
                 try rejects { _ = try frame.inspectGraphics() }
                 try rejects { _ = try frame.prepare() }
             } else {
@@ -122,8 +191,11 @@ func testVDMJumpPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace, program: 
                 switch variant {
                 case .header: try frame.ram.store(Data([link[0] ^ 1]), at: branch)
                 case .pointer: try frame.ram.store(Data([link[4] ^ 8]), at: pointer)
-                case .payload: try frame.ram.store(Data([original[split] ^ 1]), at: last)
+                case .payload: try frame.ram.store(Data([original[split] ^ 1]), at: last + offset)
                 case .remap: try frame.ram.storeWord(first | flags, at: pte + 24)
+                case .returnWord: try frame.ram.store(Data([8]), at: returnPage)
+                case .returnRemap: try frame.ram.storeWord(first | flags, at: pte + 32)
+                case .continuation: try frame.ram.store(Data([original[split + body] ^ 1]), at: continuation)
                 default: throw TestFailure("Expected linked stream mutation")
                 }
                 try rejects { try frame.commit(pending, bytes: reference) }
@@ -140,6 +212,6 @@ func testVDMJumpPages(_ board: VPhoneD16Board, base: VPhoneFrameTrace, program: 
             try check(frame.graphicsCompletion == nil)
         }
     }
-    try check(trials == 15)
-    print("Verified \(trials) linked VDM cases across sparse UAT pages, including split targets and stale submissions")
+    try check(jumps == 15 && calls == 24)
+    print("Verified \(jumps) linked VDM cases and \(calls) calls across sparse UAT pages, including split links and stale returns")
 }

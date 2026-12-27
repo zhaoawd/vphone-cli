@@ -113,9 +113,9 @@ struct VPhoneG14VDM: Codable {
         }
     }
 
-    // Mesa Asahi VDM_STREAM_LINK without return. Offsets and length in a
-    // trace count logical command bytes, excluding the eight-byte links.
-    // Only look for links at record boundaries visited by the scanner.
+    // Follow Mesa Asahi VDM_STREAM_LINK at record boundaries. Logical trace
+    // offsets exclude both links and the return-only VDM_BARRIER. Keep all
+    // control words in the same UAT reader's validation set as the draws.
     static func command(at root: UInt64, length expected: Int? = nil, read: VPhoneG14Queue.Reader) throws -> Data {
         let limit: UInt64 = 1 << 40
         guard root < limit, root.isMultiple(of: 8), expected.map(acceptsLength) ?? true else {
@@ -123,6 +123,8 @@ struct VPhoneG14VDM: Codable {
         }
         var start = root, cursor = root
         var prior = [Range<UInt64>]()
+        var links = 0
+        var caller: (address: UInt64, offset: Int)?
         var bytes = Data(capacity: expected ?? byteLimit)
         func take(_ size: Int) throws -> Data {
             guard size > 0, UInt64(size) <= limit - cursor else { throw VPhoneT8110Error("VDM address overflow") }
@@ -143,16 +145,33 @@ struct VPhoneG14VDM: Codable {
             while true {
                 let data = try take(4)
                 let word = data.u32(0)
-                if word >> 29 != 4 {
+                let target: UInt64
+                switch word >> 29 {
+                case 4:
+                    guard word & 0x0FFF_FF00 == 0, links < 8 else {
+                        throw VPhoneT8110Error("Unsupported or excessive VDM links")
+                    }
+                    links += 1
+                    let low = try take(4).u32(0)
+                    target = UInt64(word & 0xFF) << 32 | UInt64(low)
+                    guard target != 0, target.isMultiple(of: 8) else { throw VPhoneT8110Error("Invalid VDM link target") }
+                    if word & (1 << 28) != 0 {
+                        guard caller == nil else { throw VPhoneT8110Error("Nested VDM call") }
+                        caller = (cursor, bytes.count)
+                    }
+                case 1:
+                    guard word == (1 << 29 | 1 << 27), let saved = caller, bytes.count > saved.offset else {
+                        throw VPhoneT8110Error("Unsupported VDM barrier or unmatched return")
+                    }
+                    target = saved.address
+                    caller = nil
+                default:
+                    guard word >> 29 != 6 || caller == nil else {
+                        throw VPhoneT8110Error("VDM substream terminated before return")
+                    }
                     bytes.append(data)
                     return word
                 }
-                guard word & 0xFFFF_FF00 == 4 << 29, prior.count < 8 else {
-                    throw VPhoneT8110Error("Unsupported or excessive VDM links")
-                }
-                let low = try take(4).u32(0)
-                let target = UInt64(word & 0xFF) << 32 | UInt64(low)
-                guard target != 0, target.isMultiple(of: 8) else { throw VPhoneT8110Error("Invalid VDM link target") }
                 prior.append(start ..< cursor)
                 start = target
                 cursor = target
