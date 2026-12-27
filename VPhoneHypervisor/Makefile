@@ -145,7 +145,7 @@ test-t8110-storage: t8110-lab
 	@$(OUT)/vphone-t8110-lab storage "$(T8110_INPUTS)"
 	@$(OUT)/vphone-t8110-lab storage-queues "$(T8110_INPUTS)"
 
-$(OUT)/ConsoleGuest.o: T8110/Lab/ConsoleGuest.S T8110/Lab/StorageGuest.inc T8110/Lab/G14Loop.inc
+$(OUT)/ConsoleGuest.o: T8110/Lab/ConsoleGuest.S T8110/Lab/StorageGuest.inc T8110/Lab/G14Loop.inc T8110/Lab/TreeGuest.inc
 	@mkdir -p $(OUT)
 	$(CC) $(ARCHFLAGS) -c $< -o $@
 

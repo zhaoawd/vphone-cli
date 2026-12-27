@@ -138,6 +138,8 @@ Lstage:
     // ordinary five-image staging page leaves this slot clear.
     ldr x19, [x30, #0x800]
     cbz x19, Lregion
+    mov x27, x30
+    mov x28, x11
     add x25, x30, #4, lsl #12
     mov x26, #0
     ldr w8, [x19]
@@ -204,6 +206,13 @@ Lcrc:
     b.ne LbadHandoff
     cmp x26, #1
     b.ne LbadHandoff
+    ldr x8, [x27, #0x808]
+    cbz x8, LstageReady
+    cmp x8, x28
+    b.ne LbadHandoff
+    cmp x8, #85                   // 24-byte descriptors below +0x800
+    b.hi LbadHandoff
+    b Ltree
 LstageReady:
     mov w8, #'M'
     strb w8, [x0, #0x20]
@@ -507,6 +516,7 @@ Lvectors:
 
 #include "StorageGuest.inc"
 #include "G14Loop.inc"
+#include "TreeGuest.inc"
 .p2align 3
 .globl _vphone_d16_console_guest_end
 _vphone_d16_console_guest_end:

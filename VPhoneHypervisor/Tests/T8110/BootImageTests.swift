@@ -212,4 +212,29 @@ private func testAPReadback(_ plan: VPhoneD16BootPlan, _ layout: VPhoneAPMemory)
         try check(try readback.ram.word(at: descriptor + 16) == crc && row.crc32 == crc)
     }
     print("Verified 18 AP readback descriptors, padded contents and separation from the original layout")
+    try testTreeDescriptors(plan, readback)
+}
+
+private func testTreeDescriptors(_ plan: VPhoneD16BootPlan, _ baseline: VPhoneD16BootStaging) throws {
+    let page = VPhoneDeviceRAM.pageSize
+    let start = baseline.descriptorBase
+    let original = try baseline.ram.copy(at: start, count: page)
+    try check(baseline.tree == .none && original[0x808...].allSatisfy { $0 == 0 })
+    for input: VPhoneD16BootStaging.Tree in [.verify, .reordered] {
+        let trial = try VPhoneD16BootStaging(readback: plan, tree: input)
+        try check(trial.descriptorBase == start && trial.ram !== baseline.ram && trial.tree == input)
+        let record = try trial.ram.copy(at: start, count: page)
+        try check(record.prefix(0x808) == original.prefix(0x808) && record.u64(0x808) == baseline.regions.count)
+        for (index, region) in baseline.regions.enumerated() {
+            let slot = 0x810 + 32 * index
+            let source = input == .reordered && index < 2 ? 1 - index : index
+            let expected = baseline.regions[source].component.utf8
+            try check(record[slot ..< slot + expected.count].elementsEqual(expected))
+            try check(record[slot + expected.count ..< slot + 32].allSatisfy { $0 == 0 })
+            let from = try baseline.ram.copy(at: region.address, count: region.length)
+            try check(try trial.ram.copy(at: region.address, count: region.length) == from)
+        }
+        try check(record[(0x810 + 32 * baseline.regions.count)...].allSatisfy { $0 == 0 })
+    }
+    print("Verified the EL1 DeviceTree name lists without changes to AP ranges, CRCs or image bytes")
 }

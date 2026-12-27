@@ -4,6 +4,7 @@ import zlib
 /// A diagnostic mapping. The first page describes the read-only extents to
 /// ConsoleGuest.S. It is not an Apple boot argument block or a DRAM size.
 struct VPhoneD16BootStaging {
+    enum Tree { case none, verify, reordered }
     struct Region: Encodable {
         let component: String
         let address: UInt64
@@ -16,6 +17,7 @@ struct VPhoneD16BootStaging {
     let ram: VPhoneDeviceRAM
     let descriptorBase: UInt64
     let handoff: VPhoneAPMemory.Report?
+    let tree: Tree
     var dataBytes: Int { regions.reduce(0) { $0 + $1.length } }
 
     init(_ plan: VPhoneD16BootPlan, limit: Int = 128 << 20) throws {
@@ -48,6 +50,7 @@ struct VPhoneD16BootStaging {
         ram = try VPhoneDeviceRAM(base: base, size: size)
         descriptorBase = base
         handoff = nil
+        tree = .none
         self.regions = regions
         try writeDescriptors()
         for region in regions {
@@ -58,7 +61,7 @@ struct VPhoneD16BootStaging {
 
     /// Build a private copy of the AP lab layout. The descriptor page sits
     /// immediately before its first extent, outside the reported handoff.
-    init(readback plan: VPhoneD16BootPlan) throws {
+    init(readback plan: VPhoneD16BootPlan, tree: Tree = .none) throws {
         let layout = try VPhoneAPMemory(plan)
         let page = UInt64(VPhoneDeviceRAM.pageSize)
         let report = layout.report
@@ -85,6 +88,7 @@ struct VPhoneD16BootStaging {
         ram = layout.ram
         descriptorBase = first.address - page
         handoff = report
+        self.tree = tree
         self.regions = regions
         try writeDescriptors()
     }
@@ -100,5 +104,19 @@ struct VPhoneD16BootStaging {
             try ram.storeWord(UInt64(region.crc32), at: descriptor + 16)
         }
         if let handoff { try ram.storeWord(handoff.bootArgs, at: descriptorBase + 0x800) }
+        guard tree != .none else { return }
+        // Only the expected names accompany the existing descriptors.
+        // EL1 finds the nodes and property values in the staged tree.
+        var names = regions.map(\.component)
+        guard handoff != nil, names.count >= 2, Set(names).count == names.count,
+              names.count <= (VPhoneDeviceRAM.pageSize - 0x810) / 32,
+              names.allSatisfy({ !$0.isEmpty && $0.utf8.count < 32 && !$0.utf8.contains(0) })
+        else { throw VPhoneT8110Error("Invalid AP DeviceTree check names") }
+        if tree == .reordered { names.swapAt(0, 1) }
+        try ram.storeWord(UInt64(names.count), at: descriptorBase + 0x808)
+        for (index, name) in names.enumerated() {
+            try ram.store(Data(name.utf8) + Data(count: 32 - name.utf8.count),
+                          at: descriptorBase + 0x810 + UInt64(index * 32))
+        }
     }
 }

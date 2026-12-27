@@ -1,0 +1,210 @@
+.p2align 2
+// Read-only D16 DeviceTree diagnostic. Walk the tree starting at the
+// physical pointer from boot_args. The descriptor page supplies names,
+// never offsets into the tree or copies of the property values.
+// X27 descriptor base, X28 completed properties, X29 checked bytes.
+// X14 current node, X15 end of tree, X16 key. X2 and X3 became free
+// after the UART interrupt. X12 and X13 survive for ANS2.
+Ltree:
+    mov x28, #0
+    adds x15, x23, x24
+    b.cs LbadTree
+    tst x24, #3
+    b.ne LbadTree
+    mov x14, x23
+    adr x16, LmemoryName
+    bl LtreeChild
+    adr x16, LregKey
+    mov w2, #16
+    bl LtreeProp
+    bl LtreeRange
+    cmp x9, x20
+    b.ne LbadTree
+    cmp x10, x21
+    b.ne LbadTree
+    mov x28, #1
+
+    mov x14, x23
+    adr x16, LchosenName
+    bl LtreeChild
+    adr x16, LchipKey
+    mov w2, #4
+    bl LtreeProp
+    ldr w9, [x8]
+    mov w10, #0x8110
+    cmp w9, w10
+    b.ne LbadTree
+    add x28, x28, #1
+    adr x16, LboardKey
+    bl LtreeProp
+    ldr w9, [x8]
+    cmp w9, #8
+    b.ne LbadTree
+    add x28, x28, #1
+
+    adr x16, LmapName
+    bl LtreeChild
+    mov x29, #24
+    mov w2, #16
+LtreeRegion:
+    sub x9, x28, #3
+    add x16, x27, #0x810
+    add x16, x16, x9, lsl #5
+    bl LtreeProp
+    bl LtreeRange
+    sub x11, x28, #3
+    add x17, x11, x11, lsl #1
+    add x17, x27, x17, lsl #3
+    ldp x8, x18, [x17]
+    cmp x9, x8
+    b.ne LbadTree
+    cmp x10, x18
+    b.ne LbadTree
+    add x28, x28, #1
+    add x29, x29, #16
+    add x11, x11, #1
+    ldr x8, [x27, #0x808]
+    cmp x11, x8
+    b.lo LtreeRegion
+    mov x10, #0
+    mov x11, #0
+    b LstageReady
+
+// DeviceTree property values are only four-byte aligned.
+LtreeRange:
+    ldr w9, [x8]
+    ldr w11, [x8, #4]
+    orr x9, x9, x11, lsl #32
+    ldr w10, [x8, #8]
+    ldr w11, [x8, #12]
+    orr x10, x10, x11, lsl #32
+    ret
+
+// X8 addresses a key. Check the header and padded payload before
+// comparing any bytes. No template bit is valid in the serialized tree.
+.macro tree_property
+    add x9, x8, #36
+    cmp x9, x15
+    b.hi LbadTree
+    ldr w11, [x8, #32]
+    tbnz w11, #31, LbadTree
+    add x18, x9, x11
+    add x18, x18, #3
+    and x18, x18, #-4
+    cmp x18, x15
+    b.hi LbadTree
+.endm
+
+// Search direct children only. Count outstanding descendants of each
+// subtree in X3 so a nested node with the same name cannot match.
+// X17 is nonzero only while visiting an immediate child.
+LtreeChild:
+    add x8, x14, #8
+    cmp x8, x15
+    b.hi LbadTree
+    ldr w2, [x14, #4]
+    ldr w10, [x14]
+    mov x3, #0
+    mov x17, #0
+    mov x29, #0
+LtreeChildProps:
+    cbz w10, LtreeNextNode
+    tree_property
+    cbz x17, LtreeChildSkip
+    adr x14, LnameKey
+    ldr w14, [x14]
+    ldr w9, [x8]
+    cmp w9, w14
+    b.ne LtreeChildSkip
+    ldrb w9, [x8, #4]
+    cbnz w9, LtreeChildSkip
+    add x8, x8, #36
+    mov x9, #0
+LtreeNameByte:
+    ldrb w14, [x16, x9]
+    cmp x9, x11
+    b.eq LtreeNameEnd
+    ldrb w18, [x8, x9]
+    cmp w14, w18
+    b.ne LtreeNameNext
+    add x9, x9, #1
+    cbnz w14, LtreeNameByte
+LtreeNameEnd:
+    cbnz w14, LtreeNameNext
+    cbnz x29, LbadTree
+    mov x29, x17
+LtreeNameNext:
+    add x18, x8, x11
+    add x18, x18, #3
+    and x18, x18, #-4
+LtreeChildSkip:
+    mov x8, x18
+    sub w10, w10, #1
+    b LtreeChildProps
+LtreeNextNode:
+    mov x17, #0
+    cbnz x3, LtreeDescendant
+    cbz w2, LtreeFound
+    sub w2, w2, #1
+    mov x17, x8
+    b LtreeNode
+LtreeDescendant:
+    sub x3, x3, #1
+LtreeNode:
+    add x9, x8, #8
+    cmp x9, x15
+    b.hi LbadTree
+    ldr w10, [x8]
+    ldr w11, [x8, #4]
+    add x3, x3, x11
+    mov x8, x9
+    b LtreeChildProps
+LtreeFound:
+    cbz x29, LbadTree
+    mov x14, x29
+    ret
+
+// Find exactly one property of W2 bytes at the selected node. The
+// property's name must terminate within its 32-byte field.
+LtreeProp:
+    ldr w10, [x14]
+    add x8, x14, #8
+    mov x17, #0
+LtreeKey:
+    cbz w10, LtreeValue
+    tree_property
+    mov x3, #0
+LtreeKeyByte:
+    ldrb w9, [x8, x3]
+    ldrb w11, [x16, x3]
+    cmp w9, w11
+    b.ne LtreePropNext
+    cbz w9, LtreeKeyMatch
+    add x3, x3, #1
+    cmp x3, #32
+    b.lo LtreeKeyByte
+    b LbadTree
+LtreeKeyMatch:
+    cbnz x17, LbadTree
+    ldr w11, [x8, #32]
+    cmp w11, w2
+    b.ne LbadTree
+    add x17, x8, #36
+LtreePropNext:
+    mov x8, x18
+    sub w10, w10, #1
+    b LtreeKey
+LtreeValue:
+    cbz x17, LbadTree
+    mov x8, x17
+    ret
+LbadTree:
+    hvc #4
+
+LnameKey:    .asciz "name"
+LmemoryName: .asciz "memory"
+LchosenName: .asciz "chosen"
+LmapName:    .asciz "memory-map"
+LregKey:     .asciz "reg"
+LchipKey:    .asciz "chip-id"
+LboardKey:   .asciz "board-id"

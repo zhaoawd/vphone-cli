@@ -31,6 +31,9 @@ struct VPhoneD16Diagnostic {
     struct Handoff: Encodable {
         let bootArgs, ramBase, ramBytes, top, deviceTree, treeBytes: UInt64
     }
+    struct TreeCheck: Encodable {
+        let properties, bytes, memoryMapOffset: UInt64
+    }
 
     struct Result: Encodable {
         var program = "D16 console diagnostic"
@@ -43,6 +46,7 @@ struct VPhoneD16Diagnostic {
         var checkedRegions: [VPhoneD16BootStaging.Region]?
         var checkedBytes: UInt64?
         var handoff: Handoff?
+        var treeCheck: TreeCheck?
         var comparedTreeBytes: UInt64?
         var storage: VPhoneANSGuest.Report?
         var cluster: VPhoneClusterGuest.Report?
@@ -285,6 +289,15 @@ struct VPhoneD16Diagnostic {
               read.deviceTree == layout.deviceTree, read.treeBytes == layout.treeBytes,
               try get(HV_REG_X25) == layout.top, try get(HV_REG_X26) == 1
         else { throw VPhoneT8110Error("AP handoff fields differ in EL1") }
+        if staging.tree != .none {
+            let node = try get(HV_REG_X14), properties = try get(HV_REG_X28), bytes = try get(HV_REG_X29)
+            guard try get(HV_REG_X27) == staging.descriptorBase, properties == staging.regions.count + 3,
+                  bytes == 24 + staging.regions.count * 16, node.isMultiple(of: 4), node > read.deviceTree,
+                  read.treeBytes >= 8, node - read.deviceTree <= read.treeBytes - 8,
+                  try get(HV_REG_X15) == read.deviceTree + read.treeBytes
+            else { throw VPhoneT8110Error("Incomplete synthetic AP DeviceTree walk") }
+            result.treeCheck = TreeCheck(properties: properties, bytes: bytes, memoryMapOffset: node - read.deviceTree)
+        }
         result.handoff = read
     }
 
@@ -422,6 +435,9 @@ struct VPhoneD16Diagnostic {
                 }
                 try display?.poll()
             case 0x16:
+                if syndrome & 0xFFFF == 4, let staging, staging.tree != .none {
+                    throw VPhoneT8110Error("Synthetic AP DeviceTree mismatch after \(try get(HV_REG_X28)) properties")
+                }
                 if syndrome & 0xFFFF == 3, staging?.handoff != nil {
                     throw VPhoneT8110Error("Incomplete synthetic AP handoff at \(try get(HV_REG_X25))")
                 }
