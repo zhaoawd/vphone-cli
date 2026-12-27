@@ -77,6 +77,7 @@ enum VPhoneFirmwareEntry {
         let pipe: VPhoneDCPPipe?
         let ads: VPhoneDCPADS?
         let dsi: VPhoneDCPDSI?
+        let wakeDSI: VPhoneDCPDSI?
         let panel: VPhoneDCPDisplayTarget?
         let heap: VPhoneDCPHeap?
         let heapPages: Int?
@@ -584,6 +585,10 @@ enum VPhoneFirmwareEntry {
                    display?.pipe?.wake?.afterTiming != nil, let smcPage {
                     offered = smc?.offerWakeGP13(smcPage, response: response) == true
                 }
+                if !offered, let response = peerMode?.wakeGP12, fifo?.afk?.phase == .settingMode,
+                   fifo?.afk?.wakeResult == 0, display?.wakeDSI?.restartedPortsReady == true, let smcPage {
+                    offered = smc?.offerWakeGP12(smcPage, response: response) == true
+                }
                 if offered {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC reply")
                     continue
@@ -696,8 +701,19 @@ enum VPhoneFirmwareEntry {
                         throw VPhoneT8110Error("Missing DCP power-off state before PMGR wake")
                     }
                 }
-                if operation == .setMode, let input = peerMode?.modeSet, display?.pipe?.beginModeSet(input) != true {
-                    throw VPhoneT8110Error("SET_MODE without initialized pipe")
+                if operation == .setMode {
+                    if afk.wakeResult == 0 {
+                        if let restart = peerMode?.wakeDSIRestart {
+                            guard display?.wakeDSI == nil, display?.performance?.wakeNotification == 1 << 61,
+                                  display?.pipe?.wake?.afterTiming != nil, smc?.wakeGP13?.notification == 0x80,
+                                  let next = display?.dsi?.restarted(restart) else {
+                                throw VPhoneT8110Error("Missing display state before DSI restart")
+                            }
+                            display?.wakeDSI = next
+                        }
+                    } else if let input = peerMode?.modeSet, display?.pipe?.beginModeSet(input) != true {
+                        throw VPhoneT8110Error("SET_MODE without initialized pipe")
+                    }
                 }
                 if operation == .swapEnd, afk.previousSwap == nil, let input = peerMode?.swapPerformance,
                    display?.performance?.beginSwap(input) != true {
@@ -881,8 +897,10 @@ enum VPhoneFirmwareEntry {
                 if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {
                     result = UInt64(status)
                 } else if access.width == 4, let write, smc?.signal(ipa: fault.physical_address, value: write) == true {
-                    display?.dsi?.enableCommand(smc?.gp12, empty: peerMode == .gp12Empty)
-                    if let panelInput { display?.dsi?.enablePanel(smc?.nextGP13, mode: panelInput) }
+                    if fifo?.afk?.wakeResult == nil {
+                        display?.dsi?.enableCommand(smc?.gp12, empty: peerMode == .gp12Empty)
+                        if let panelInput { display?.dsi?.enablePanel(smc?.nextGP13, mode: panelInput) }
+                    }
                     result = UInt64(write)
                 } else if !access.store, access.width == 4, let io, fault.physical_address == io.window.base + 0x4120 {
                     result = smc?.readReplyStatus().map(UInt64.init)
@@ -928,8 +946,8 @@ enum VPhoneFirmwareEntry {
                     result = UInt64(value)
                 } else if access.width == 4, let value = display?.ads?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
-                } else if access.width == 4, let value = display?.dsi?.access(ipa: fault.physical_address, write: write,
-                                                                             modeCommand: modeCommand, display: panelStep) {
+                } else if access.width == 4, let value = display?.accessDSI(ipa: fault.physical_address, write: write,
+                                                                           modeCommand: modeCommand, display: panelStep) {
                     if panelStep == .afterOffTimer, write == 0x1005, delivery?.recordSleep() != true {
                         throw VPhoneT8110Error("Missing completed link timer event before DSI sleep")
                     }
@@ -1221,7 +1239,8 @@ enum VPhoneFirmwareEntry {
         if display?.performance?.offNotification != nil, let afk = fifo?.afk,
            let rings, let cursor = afk.readCursor, let packet = afk.rx?.peek(UnsafeRawBufferPointer(rings), cursor: cursor),
            packet.type == 0, packet.channel == afk.service?.channel,
-           ((afk.phase == .requestingOff || afk.phase == .requestingWake) && packet.body.count == 44) ||
+           ((afk.phase == .requestingOff || afk.phase == .requestingWake ||
+               (afk.phase == .settingMode && afk.wakeResult == 0)) && packet.body.count == 44) ||
                (afk.phase == .querying && afk.query == .hpd && packet.body.count == 64) ||
                (afk.phase == .querying && afk.wakeResult == 0 && (afk.query == .timing || afk.query == .color) &&
                    packet.body.count == 80) {
@@ -1242,7 +1261,7 @@ enum VPhoneFirmwareEntry {
                                displayTiming: displayTiming,
                                displayIO: display?.log,
                                displayBank: display?.bank, displayPMGR: display?.pmgr, performance: display?.performance,
-                               pipe: display?.pipe, ads: display?.ads, dsi: display?.dsi,
+                               pipe: display?.pipe, ads: display?.ads, dsi: display?.dsi, wakeDSI: display?.wakeDSI,
                                panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,
                                service: service, reportNonzeroBytes: changes.reportNonzeroBytes,

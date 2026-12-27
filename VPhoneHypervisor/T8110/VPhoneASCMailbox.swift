@@ -23,9 +23,10 @@ struct VPhoneDCPSMC: Encodable {
     private(set) var sleepGP13: DisplayWrite?
     private(set) var sleepGP12: DisplayWrite?
     private(set) var wakeGP13: DisplayWrite?
+    private(set) var wakeGP12: DisplayWrite?
     private enum CodingKeys: CodingKey {
         case window, requests, statusReads, replyReads, offered, received, notification
-        case gp13, gp12, nextGP13, sleepGP13, sleepGP12, wakeGP13
+        case gp13, gp12, nextGP13, sleepGP13, sleepGP12, wakeGP13, wakeGP12
     }
     var hasReply: Bool { inbox.first != nil }
 
@@ -110,6 +111,13 @@ struct VPhoneDCPSMC: Encodable {
         return wakeGP13?.status != nil
     }
 
+    mutating func offerWakeGP12(_ page: UnsafeRawBufferPointer, response: Response) -> Bool {
+        guard wakeGP12 == nil, wakeGP13?.status == 0, wakeGP13?.consumed == true,
+              wakeGP13?.notification == 0x80 else { return false }
+        wakeGP12 = offerWrite(page, command: 0x6750_3132_0004_0011, expected: 0x0300_0002, response: response)
+        return wakeGP12?.status != nil
+    }
+
     // Sample the page only at WFI. Match the key, tag, length and
     // payload before consuming the request. Passive probes leave it queued.
     private mutating func offerWrite(_ page: UnsafeRawBufferPointer, command: UInt64, expected: UInt32,
@@ -128,7 +136,8 @@ struct VPhoneDCPSMC: Encodable {
     mutating func receive(_ pair: VPhoneASCFIFOTrace.Pair) -> VPhoneASCMailbox.Message? {
         guard pair.offset == 0x4890, pair.first == nil, pair.second == nil,
               let reply = inbox.pop() else { return nil }
-        if wakeGP13?.status != nil { wakeGP13?.consumed = true }
+        if wakeGP12?.status != nil { wakeGP12?.consumed = true }
+        else if wakeGP13?.status != nil { wakeGP13?.consumed = true }
         else if sleepGP12?.status != nil { sleepGP12?.consumed = true }
         else if sleepGP13?.status != nil { sleepGP13?.consumed = true }
         else if nextGP13?.status != nil { nextGP13?.consumed = true }
@@ -143,6 +152,9 @@ struct VPhoneDCPSMC: Encodable {
               value.nonzeroBitCount == 1 else { return false }
         if notification == nil {
             notification = value
+        } else if wakeGP12?.consumed == true {
+            guard wakeGP12?.notification == nil, value == 0x80 else { return false }
+            wakeGP12?.notification = value
         } else if wakeGP13?.consumed == true {
             guard wakeGP13?.notification == nil, value == 0x80 else { return false }
             wakeGP13?.notification = value

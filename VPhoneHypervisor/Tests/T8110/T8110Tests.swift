@@ -73,6 +73,11 @@ struct T8110Tests {
 
     static func main() {
         do {
+            if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--dcp-wake-set",
+               let count = Int(CommandLine.arguments[3]) {
+                try testDCPWakeSet(CommandLine.arguments[2], count: count, data: FileHandle.standardInput.readDataToEndOfFile())
+                return
+            }
             if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--gfx-observation" {
                 let mode = CommandLine.arguments[2]
                 try testGFXObservation(mode, data: FileHandle.standardInput.readDataToEndOfFile())

@@ -256,6 +256,7 @@ struct VPhoneDCPAFK: Encodable {
                     wakeResult = data.u32(40)
                     phase = .wakeReply
                 case .settingMode:
+                    guard wakeResult == nil else { return false }
                     modeResult = data.u32(40)
                     phase = .modeReply
                 case .settingLayer:
@@ -288,10 +289,24 @@ struct VPhoneDCPAFK: Encodable {
 
     struct Timing: Codable, Equatable {
         let valid, width, height, fpsRaw, word4, word5: UInt32
+
+        // The opaque trailing words can change on wake. Preserve them
+        // for SET_MODE while matching the parameters used by the layer.
+        func matchesDisplay(_ other: Self?) -> Bool {
+            guard let other else { return false }
+            return valid == 1 && other.valid == 1 && width == other.width &&
+                height == other.height && fpsRaw == other.fpsRaw
+        }
     }
 
     struct Color: Codable, Equatable {
         let valid, colorimetry, eotf, encoding, bpp, word5: UInt32
+
+        func matchesDisplay(_ other: Self?) -> Bool {
+            guard let other else { return false }
+            return valid == 1 && other.valid == 1 && bpp == 32 && other.bpp == 32 &&
+                colorimetry == other.colorimetry && eotf == other.eotf && encoding == other.encoding
+        }
     }
 
     // Inline queries only. Limit each list to the single 24-byte mode
@@ -412,6 +427,10 @@ struct VPhoneDCPAFK: Encodable {
         case (.queried, .timing):
             sequence == 2 && powerResult == 0 && hpd?.connected == true && hpd?.timingCount == 1
         case (.timingReply, .color): sequence == 3 && hpd?.colorCount == 1
+        case (.colorReply, .setMode) where wakeResult != nil:
+            sequence == beginSequence + 8 && disconnectedAfterOff && wakeResult == 0 &&
+                wakeHPD == HPD(result: 0, connected: true, timingCount: 1, colorCount: 1) &&
+                wakeTiming?.matchesDisplay(timing) == true && wakeColor?.matchesDisplay(color) == true
         case (.colorReply, .setMode): sequence == 4 && timing?.valid == 1 && color?.valid == 1
         case (.modeReply, .swapBegin): sequence == 5 && modeResult == 0
         case (.endReply, .swapBegin), (.colorReply, .swapBegin): priorCount + 1 < series.rawValue && completed != nil
@@ -449,7 +468,8 @@ struct VPhoneDCPAFK: Encodable {
             payload = Data([0])
             nextPhase = .requestingOff
         case .setMode:
-            guard let timing, let color else { return false }
+            guard let timing = wakeResult == nil ? timing : wakeTiming,
+                  let color = wakeResult == nil ? color : wakeColor else { return false }
             // Echo the records returned by this display, including the
             // trailing words. The board's canvas is independent of them.
             let words = [timing.valid, timing.width, timing.height, timing.fpsRaw, timing.word4, timing.word5,

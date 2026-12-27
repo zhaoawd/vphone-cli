@@ -97,16 +97,9 @@ struct VPhoneDCPLiveLink {
         func follows(_ reply: Reply, off: PowerOff, timing expected: VPhoneDCPAFK.Timing) -> Bool {
             guard off.follows(reply), result == 0, modes.sequence == off.sequence + 4 else { return false }
             let echo = VPhoneDCPAFK.commandHeader(UInt16(off.sequence + 2))
-            let timing = modes.timing, color = modes.color
-            // The wake timing and color have different opaque tail words.
-            // Compare display parameters and keep both raw records.
             return (hpdHeader == echo || hpdHeader == (0x4100_0000 | echo)) &&
                 modes.hpd == .init(result: 0, connected: true, timingCount: 1, colorCount: 1) &&
-                expected.valid == 1 && timing.valid == 1 && timing.width == expected.width &&
-                timing.height == expected.height && timing.fpsRaw == expected.fpsRaw &&
-                initialColor.valid == 1 && color.valid == 1 && initialColor.bpp == 32 && color.bpp == 32 &&
-                color.colorimetry == initialColor.colorimetry && color.eotf == initialColor.eotf &&
-                color.encoding == initialColor.encoding &&
+                modes.timing.matchesDisplay(expected) && modes.color.matchesDisplay(initialColor) &&
                 advances(modes.txCursor, modes.txWraps, from: off.txCursor, wraps: off.txWraps, blocks: [2, 2, 2, 2]) &&
                 advances(modes.rxCursor, modes.rxWraps, from: off.rxCursor, wraps: off.rxWraps, blocks: [1, 2, 2, 2])
         }

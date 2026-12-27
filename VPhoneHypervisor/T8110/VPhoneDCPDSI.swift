@@ -3,6 +3,7 @@
 /// map them or dereference the port addresses written by the controller.
 struct VPhoneDCPDSI: Encodable {
     enum Mode: String, Encodable { case setup, held, waiting, partial, stop, ports }
+    enum Restart: String, Encodable { case retained, zero }
     let base: UInt64
     let mode: Mode
     private let width, height: Int
@@ -11,8 +12,9 @@ struct VPhoneDCPDSI: Encodable {
     private(set) var pending: VPhoneASCIOP.Pending?
     private(set) var full = false
     private(set) var commandEmpty: Bool?
+    private(set) var restart: Restart?
     private var values = [UInt64: UInt32]()
-    private enum CodingKeys: CodingKey { case base, mode, log, pending, full, commandEmpty, panel }
+    private enum CodingKeys: CodingKey { case base, mode, log, pending, full, commandEmpty, panel, restart }
 
     init(_ board: VPhoneD16Board, mode: Mode) throws {
         guard let display = board.devices["disp0"], display.compatible == "disp0,t8110",
@@ -26,6 +28,29 @@ struct VPhoneDCPDSI: Encodable {
         for offset: UInt64 in [0, 0x80000, 0xC0000] {
             try board.checkDisplayProbePage(base + offset)
         }
+    }
+
+    // Start a separate log only after the panel sleep and all 12 port
+    // operations. Retention and clearing are independent model inputs.
+    func restarted(_ input: Restart) -> Self? {
+        guard mode == .ports, restart == nil, !full, pending == nil, commandEmpty == nil,
+              let panel, panel.mode == .zeros, panel.displayOn, panel.sleeping, panel.swapCommand == .sent,
+              panel.offCommand == .portZero, portIndex == 12, values[4] == 0 else { return nil }
+        var next = self
+        next.restart = input
+        next.log = []
+        next.panel = nil
+        next.portIndex = 0
+        if input == .zero { next.values = [:] }
+        return next
+    }
+
+    var restartedPortsReady: Bool {
+        guard restart != nil, !full, pending == nil, portsReady, log.count == 399 else { return false }
+        // Require fresh port writes even when the old addresses were retained.
+        let offsets: [UInt64] = [4, 0xC0020, 0xC0028, 0xC0024, 0xC002C, 0xC4, 0xC8]
+        return values[4] == 1 && values[0xC4] == 0 && values[0xC8] == 0 &&
+            zip(log.suffix(7), offsets).allSatisfy { $0.write && $0.offset == $1 }
     }
 
     private var portsReady: Bool {
@@ -127,6 +152,9 @@ struct VPhoneDCPDSI: Encodable {
         guard offset < 0x4000 || (0x80000 ..< 0x84000).contains(offset) ||
               (0xC0000 ..< 0xC4000).contains(offset) else { return nil }
         pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
+        if restart != nil, panel == nil {
+            guard log.count < 399, !log.isEmpty || (offset == 0xC && write == 0) else { return nil }
+        }
         if display == .afterSleep {
             guard panel?.offCommand == .sleepEmpty, panel?.sleeping == true,
                   Self.portAccess(portIndex, offset, write, stored: values[offset]) else { return nil }

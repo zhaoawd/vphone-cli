@@ -136,6 +136,11 @@ enum VPhoneASCEntry {
         case displayOffOnTimingsPending = "display-off-on-timings-pending"
         case displayOffOnColorsPending = "display-off-on-colors-pending"
         case displayOffOnModes = "display-off-on-modes"
+        case displayOffOnSet = "display-off-on-set"
+        case displayOffOnDSIZero = "display-off-on-dsi-zero"
+        case displayOffOnGP12 = "display-off-on-gp12"
+        case displayOffOnGP12Zero = "display-off-on-gp12-zero"
+        case displayOffOnGP12One = "display-off-on-gp12-one"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -159,7 +164,9 @@ enum VPhoneASCEntry {
                                               .displayOffOnZero, .displayOffOnEight, .displayOffOnTiming,
                                               .displayOffOnGP13, .displayOffOnGP13Zero, .displayOffOnGP13One,
                                               .displayOffOnReply, .displayOffOnHPDPending, .displayOffOnHPD,
-                                              .displayOffOnTimingsPending, .displayOffOnColorsPending, .displayOffOnModes]
+                                              .displayOffOnTimingsPending, .displayOffOnColorsPending, .displayOffOnModes,
+                                              .displayOffOnSet, .displayOffOnDSIZero, .displayOffOnGP12,
+                                              .displayOffOnGP12Zero, .displayOffOnGP12One]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -414,7 +421,20 @@ enum VPhoneASCEntry {
         var receivesWake: Bool { self == .displayOffOnReply || queriesWakeHPD }
         var queriesWakeHPD: Bool { self == .displayOffOnHPDPending || self == .displayOffOnHPD || queriesWakeTiming }
         var queriesWakeTiming: Bool { self == .displayOffOnTimingsPending || queriesWakeColor }
-        var queriesWakeColor: Bool { self == .displayOffOnColorsPending || self == .displayOffOnModes }
+        var queriesWakeColor: Bool { self == .displayOffOnColorsPending || self == .displayOffOnModes || setsWakeMode }
+        var setsWakeMode: Bool { self == .displayOffOnSet || wakeGP12 != nil }
+        var wakeDSIRestart: VPhoneDCPDSI.Restart? {
+            guard wakeGP12 != nil else { return nil }
+            return self == .displayOffOnDSIZero ? .zero : .retained
+        }
+        var wakeGP12: VPhoneDCPSMC.Response? {
+            switch self {
+            case .displayOffOnDSIZero, .displayOffOnGP12: .observe
+            case .displayOffOnGP12Zero: .zero
+            case .displayOffOnGP12One: .one
+            default: nil
+            }
+        }
         var pendingWakeQuery: VPhoneDCPAFK.Operation? {
             switch self {
             case .displayOffOnHPDPending: .hpd
@@ -656,6 +676,7 @@ enum VPhoneASCEntry {
                     case (_, 3) where queriesWakeHPD: return .hpd
                     case (_, 4) where queriesWakeTiming: return .timing
                     case (_, 5) where queriesWakeColor: return .color
+                    case (_, 6) where setsWakeMode: return .setMode
                     case (.displayModes, 1): return .timing
                     case (.displayModes, 2): return .color
                     default: return nil
@@ -788,7 +809,7 @@ enum VPhoneASCEntry {
                                                      dsiPorts: mode.dsi == .ports,
                                                      extended: swaps > 2 || mode == .displayOffTimer ||
                                                          mode == .displayOffBankTimer || mode.offLinkTimer,
-                                                     series: series)
+                                                     series: series, restartDSI: mode.wakeDSIRestart != nil)
         }
         if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board, avSlot: mode.avSlot) }
         if let revision = mode.pipeRevision {

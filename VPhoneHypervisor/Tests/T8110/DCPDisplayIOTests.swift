@@ -54,10 +54,9 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
     var bank = try VPhoneDCPDisplayBank(board.devices["disp0"])
     let port = bank.window.base + 0x74
     try check(port == 0x2_3134_4074)
-    for extended in [false, true] {
+    for (extended, restart, limit) in [(false, false, 64), (true, false, 128), (true, true, 192)] {
         var trace = try VPhoneDCPDisplayIO(board.devices["disp0"], dcp: board.devices["dcp"])
-        trace.bank = try VPhoneDCPDisplayBank(board.devices["disp0"], extended: extended)
-        let limit = extended ? 128 : 64
+        trace.bank = try VPhoneDCPDisplayBank(board.devices["disp0"], extended: extended, restartDSI: restart)
         try check(trace.bank?.logLimit == limit)
         for i in 0 ..< limit {
             try check(trace.bank?.access(ipa: port, write: UInt32(i & 1)) == UInt32(i & 1))
@@ -257,6 +256,7 @@ private func testDCPDSI(_ board: VPhoneD16Board) throws {
     let modes: [VPhoneDCPDSI.Mode] = [.setup, .held, .waiting, .partial, .stop, .ports]
     for mode in modes {
         var dsi = try VPhoneDCPDSI(board, mode: mode)
+        try check(dsi.restarted(.retained) == nil && dsi.restarted(.zero) == nil && !dsi.restartedPortsReady)
         let base = dsi.base, top = base + 0x80000
         try check(base == 0x2_3100_0000)
         for invalid: UInt64 in [0, base - 4, base + 0x95, base + 0xd8, top + 0x20, top + 0x58, .max] {

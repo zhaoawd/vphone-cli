@@ -39,7 +39,7 @@ struct VPhoneDCPDisplayBank: Encodable {
     private(set) var logFull: Bool?
 
     init(_ device: VPhoneD16Device?, timing: Bool = false, dsiPorts: Bool = false, extended: Bool = false,
-         series: VPhoneDCPAFK.Series = .cycle) throws {
+         series: VPhoneDCPAFK.Series = .cycle, restartDSI: Bool = false) throws {
         guard let device, device.compatible == "disp0,t8110",
               let window = device.windows.first(where: { $0.index == 4 }),
               window.base.isMultiple(of: 0x4000), window.size >= 0x78,
@@ -49,7 +49,9 @@ struct VPhoneDCPDisplayBank: Encodable {
         self.window = window
         self.timing = timing
         self.dsiPorts = dsiPorts
-        logLimit = extended ? 128 + 8 * series.additionalSwaps : 64
+        // A second DSI initialization can fill the extended trace before
+        // the gP12 wait. Keep the original limits for all other inputs.
+        logLimit = extended ? (restartDSI ? 192 : 128) + 8 * series.additionalSwaps : 64
     }
 
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
@@ -690,6 +692,13 @@ struct VPhoneDCPDisplayIO {
     var pipe: VPhoneDCPPipe?
     var ads: VPhoneDCPADS?
     var dsi: VPhoneDCPDSI?
+    var wakeDSI: VPhoneDCPDSI?
+
+    mutating func accessDSI(ipa: UInt64, write: UInt32?, modeCommand: Bool,
+                            display: VPhoneDCPDSIPanel.Display?) -> UInt32? {
+        if wakeDSI != nil { return wakeDSI?.access(ipa: ipa, write: write) }
+        return dsi?.access(ipa: ipa, write: write, modeCommand: modeCommand, display: display)
+    }
     private var control: UInt32 = 0
     private let emptySnapshot: Bool
 
