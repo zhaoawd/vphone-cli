@@ -1,0 +1,318 @@
+import Foundation
+
+// MARK: - GL1 Model Synthetic Tests
+
+/// Verify virtual GL1 register bank save/restore, stack address boundaries,
+/// exception classification and mapping-retirement policy independently of
+/// Hypervisor.framework and firmware binaries.
+func testGFXGuardModel() throws {
+    try testGFXGuardBank()
+    try testGFXGuardExceptionClassification()
+    try testGFXGuardPolicyAndPermissions()
+    print("Verified GL1 register bank, stack boundaries, exception classification and mapping policy")
+}
+
+private func testGFXGuardBank() throws {
+    let high: UInt64 = 0xFFFF_FF80_0000_0000
+    let el1Vectors = high + 0x2000
+    let gl1Vectors = high + 0x1000
+    var bank = VPhoneGFXGuardBank(vectors: gl1Vectors)
+    try check(bank.inactive == [0, 0, 0, 0, 0, 0, gl1Vectors])
+    try check(bank.returnFlags == nil && bank.savedException == nil)
+
+    // Mock live EL1 system registers (including the observed caller fault at 0x8000006fc)
+    // and unrelated registers that must remain untouched across bank switches.
+    var live: [VPhoneGFXGuardBank.Slot: UInt64] = [
+        .sp: high + 0x60DE0,
+        .elr: 0x8_0000_06FC,
+        .spsr: 0x6000_03C5,
+        .far: 0x8_0000_06FC,
+        .esr: 0x8600_0004,
+        .tpidr: 0x1122_3344_5566_7788,
+        .vbar: el1Vectors,
+    ]
+    let callerSnapshot = VPhoneGFXGuardBank.Slot.allCases.map { live[$0]! }
+    let untouchedSP0: UInt64 = high + 0x60D80
+    var sp0 = untouchedSP0
+
+    // Enter GL1 (first GENTER): valid EL1t flags -> EL1h + DAIF masked.
+    for badFlags: UInt64 in [0x0, 0x1, 0x3C5, 0x3C8, 0x3C9, 0x3CD, 0x3CF] {
+        try rejects { _ = try bank.enter(callerFlags: badFlags) }
+    }
+    try check(bank.returnFlags == nil)
+    let callerFlags: UInt64 = 0x6000_0084 // NZCV=0x6, I=1, EL1t (M=4)
+    let guardedFlags = try bank.enter(callerFlags: callerFlags)
+    try check(guardedFlags == (callerFlags | 0x3C5) && guardedFlags & 15 == 5 && (guardedFlags & 0x3C0) == 0x3C0)
+    try check(bank.returnFlags == callerFlags)
+
+    // Restoring exception registers before capture must fail without touching live state.
+    var writes = 0
+    try rejects { try bank.restoreException { _, _ in writes += 1 } }
+    try check(writes == 0)
+
+    // EL1 -> GL1 bank swap.
+    try bank.swap(read: { live[$0]! }, write: { live[$0] = $1 })
+    try check(live[.sp] == 0 && live[.elr] == 0 && live[.spsr] == 0 && live[.far] == 0 && live[.esr] == 0)
+    try check(live[.tpidr] == 0 && live[.vbar] == gl1Vectors)
+    try check(bank.inactive == callerSnapshot && sp0 == untouchedSP0)
+
+    // Simulate firmware GL1 setup writing SP_EL1 and TPIDR_EL1.
+    live[.sp] = high + 0x58000
+    live[.tpidr] = 0xCAFE_BABE
+    let gl1Configured = VPhoneGFXGuardBank.Slot.allCases.map { live[$0]! }
+
+    // Incomplete write-back must fail without overwriting the inactive bank.
+    let savedInactive = bank.inactive
+    try rejects {
+        try bank.swap(read: { live[$0]! }, write: { slot, value in
+            if slot != .vbar { live[slot] = value }
+        })
+    }
+    try check(bank.inactive == savedInactive)
+
+    // Restore GL1 live registers and perform clean GL1 -> EL1 swap (GEXIT).
+    for (slot, value) in zip(VPhoneGFXGuardBank.Slot.allCases, gl1Configured) { live[slot] = value }
+    try bank.swap(read: { live[$0]! }, write: { live[$0] = $1 })
+    try check(VPhoneGFXGuardBank.Slot.allCases.map { live[$0]! } == callerSnapshot)
+    try check(bank.inactive == gl1Configured)
+    try check(bank.takeReturnFlags() == callerFlags && bank.takeReturnFlags() == nil)
+
+    // Re-enter GL1 (second GENTER): restore configured GL1 bank and capture exception state.
+    let reentryFlags: UInt64 = 0xA000_0004
+    try check(try bank.enter(callerFlags: reentryFlags) == (reentryFlags | 0x3C5))
+    try bank.swap(read: { live[$0]! }, write: { live[$0] = $1 })
+    try check(live[.sp] == high + 0x58000 && live[.tpidr] == 0xCAFE_BABE && live[.vbar] == gl1Vectors)
+    try check(bank.inactive == callerSnapshot)
+    try bank.captureException { live[$0]! }
+    try check(bank.savedException == [0, 0, 0, 0])
+
+    // Simulate two Data Aborts overwriting ELR/SPSR/FAR/ESR while preserving SP/TPIDR/VBAR.
+    for (faultPC, faultFAR): (UInt64, UInt64) in [(high + 0x48D68, high + 0x1FE_8090),
+                                                  (high + 0x48D68, high + 0x1FE_80A8)] {
+        live[.elr] = faultPC
+        live[.spsr] = 0x2000_03C5
+        live[.far] = faultFAR
+        live[.esr] = VPhoneGFXGuardException.writePermissionFaultESR
+        live[.sp] = high + 0x57DD0
+        sp0 = untouchedSP0
+        try bank.restoreException { live[$0] = $1 }
+        try check(live[.elr] == 0 && live[.spsr] == 0 && live[.far] == 0 && live[.esr] == 0)
+        try check(live[.sp] == high + 0x57DD0 && live[.tpidr] == 0xCAFE_BABE && live[.vbar] == gl1Vectors)
+        try check(sp0 == untouchedSP0)
+    }
+}
+
+private func testGFXGuardExceptionClassification() throws {
+    let page = UInt64(VPhoneDeviceRAM.pageSize)
+    let high: UInt64 = 0xFFFF_FF80_0000_0000
+    let vectors = high + 0x1000
+    let syncVector = vectors + 0x200
+    let esr = VPhoneGFXGuardException.writePermissionFaultESR
+    let spsr: UInt64 = 0x6000_03C5
+
+    // Observed a000 and b000 stack write faults at SP + 0x24.
+    for (stackOffset, spOffset, farOffset): (UInt64, UInt64, UInt64) in [
+        (0x54000, 0x57DD0, 0x57DF4),
+        (0x60000, 0x63DD0, 0x63DF4),
+    ] {
+        let base = high + stackOffset
+        let result = VPhoneGFXGuardException.classify(active: true, hasRequest: true, pc: syncVector,
+                                                      vectors: vectors, esr: esr, spsr: spsr,
+                                                      sp: high + spOffset, far: high + farOffset,
+                                                      stackBase: base, lastChange: .stack)
+        try check(result == .stackWrite(offset: 36) && result?.stopLabel == "guardedStackWrite")
+    }
+
+    // Valid stack page boundaries: offset 0, last byte of page (0x3FFF), and SP at last byte.
+    let stackBase = high + 0x54000
+    try check(VPhoneGFXGuardException.stackWriteOffset(sp: stackBase, far: stackBase, stackBase: stackBase) == 0)
+    try check(VPhoneGFXGuardException.stackWriteOffset(sp: stackBase, far: stackBase + page - 1,
+                                                       stackBase: stackBase) == Int(page - 1))
+    try check(VPhoneGFXGuardException.stackWriteOffset(sp: stackBase + page - 1, far: stackBase + page - 1,
+                                                       stackBase: stackBase) == 0)
+    try check(VPhoneGFXGuardException.stackWriteOffset(sp: stackBase + 0x2000, far: stackBase + 0x2024,
+                                                       stackBase: stackBase) == 0x24)
+
+    // Invalid stack boundaries: below base, below SP (including pre-indexed push), at/past stack top,
+    // into second __gxf_data page (+0x58000), zero addresses, non-positive pageSize, and UInt64 overflow.
+    let invalidPairs: [(UInt64, UInt64)] = [
+        (stackBase - 1, stackBase),
+        (stackBase - 0x10, stackBase - 0x10),
+        (stackBase + 0x100, stackBase + 0xF0), // far < sp (e.g., pre-indexed STP [SP, #-0x10]!)
+        (stackBase + 0x3DD0, stackBase + 0x3DCF),
+        (stackBase + 0x3FF0, stackBase + page), // exact stack top / start of __gxf_data page 1
+        (stackBase + page, stackBase + page),
+        (stackBase + 0x3DD0, stackBase + page + 0x24),
+        (0, 0),
+        (stackBase, .max),
+    ]
+    for (sp, far) in invalidPairs {
+        try check(VPhoneGFXGuardException.stackWriteOffset(sp: sp, far: far, stackBase: stackBase) == nil)
+        let classified = VPhoneGFXGuardException.classify(active: true, hasRequest: true, pc: syncVector,
+                                                          vectors: vectors, esr: esr, spsr: spsr,
+                                                          sp: sp, far: far, stackBase: stackBase,
+                                                          lastChange: .stack)
+        try check(classified == .unexpected && classified?.stopLabel == "guardedException")
+    }
+    try check(VPhoneGFXGuardException.stackWriteOffset(sp: .max - 0x800, far: .max - 0x100,
+                                                       stackBase: .max - 0x1000) == nil)
+    try check(VPhoneGFXGuardException.stackWriteOffset(sp: stackBase, far: stackBase,
+                                                       stackBase: stackBase, pageSize: 0) == nil)
+    try check(VPhoneGFXGuardException.stackWriteOffset(sp: stackBase, far: stackBase,
+                                                       stackBase: stackBase, pageSize: -1) == nil)
+
+    // Non-matching entry gates must return nil (not a guarded vector event).
+    try check(VPhoneGFXGuardException.classify(active: false, hasRequest: true, pc: syncVector, vectors: vectors,
+                                               esr: esr, spsr: spsr, sp: stackBase, far: stackBase,
+                                               stackBase: stackBase, lastChange: .stack) == nil)
+    try check(VPhoneGFXGuardException.classify(active: true, hasRequest: false, pc: syncVector, vectors: vectors,
+                                               esr: esr, spsr: spsr, sp: stackBase, far: stackBase,
+                                               stackBase: stackBase, lastChange: .stack) == nil)
+    for badPC in [vectors, syncVector - 4, syncVector + 4, vectors + 0x400] {
+        try check(VPhoneGFXGuardException.classify(active: true, hasRequest: true, pc: badPC, vectors: vectors,
+                                                   esr: esr, spsr: spsr, sp: stackBase, far: stackBase,
+                                                   stackBase: stackBase, lastChange: .stack) == nil)
+    }
+    try check(VPhoneGFXGuardException.classify(active: true, hasRequest: true, pc: .max, vectors: .max - 0x100,
+                                               esr: esr, spsr: spsr, sp: stackBase, far: stackBase,
+                                               stackBase: stackBase, lastChange: .stack) == nil)
+
+    // Wrong ESR_EL1 or non-EL1h SPSR_EL1 must classify as .unexpected regardless of lastChange.
+    let badESRs: [UInt64] = [0, 0x0200_0000, 0x8600_0004, 0x8600_000F, 0x9400_004F, 0x9600_000F,
+                             0x9600_0044, 0x9600_0047, 0x9600_004E]
+    for badESR in badESRs {
+        for last: VPhoneGFXMappingChange.Kind? in [nil, .text, .stack] {
+            let result = VPhoneGFXGuardException.classify(active: true, hasRequest: true, pc: syncVector,
+                                                          vectors: vectors, esr: badESR, spsr: spsr,
+                                                          sp: stackBase + 0x3DD0, far: stackBase + 0x3DF4,
+                                                          stackBase: stackBase, lastChange: last)
+            try check(result == .unexpected)
+        }
+    }
+    for badSPSR: UInt64 in [0x0, 0x3C0, 0x3C4, 0x3C8, 0x3C9, 0x3CD] {
+        for last: VPhoneGFXMappingChange.Kind? in [nil, .text, .stack] {
+            let result = VPhoneGFXGuardException.classify(active: true, hasRequest: true, pc: syncVector,
+                                                          vectors: vectors, esr: esr, spsr: badSPSR,
+                                                          sp: stackBase + 0x3DD0, far: stackBase + 0x3DF4,
+                                                          stackBase: stackBase, lastChange: last)
+            try check(result == .unexpected)
+        }
+    }
+
+    // Before the stack page is restricted (nil or .text), valid write permission fault -> .tableWrite.
+    for last: VPhoneGFXMappingChange.Kind? in [nil, .text] {
+        let result = VPhoneGFXGuardException.classify(active: true, hasRequest: true, pc: syncVector,
+                                                      vectors: vectors, esr: esr, spsr: spsr,
+                                                      sp: stackBase + 0x3DD0, far: high + 0x1FE_8090,
+                                                      stackBase: stackBase, lastChange: last)
+        try check(result == .tableWrite && result?.stopLabel == "guardedTableWrite")
+    }
+}
+
+private func testGFXGuardPolicyAndPermissions() throws {
+    let page = VPhoneDeviceRAM.pageSize
+    let high: UInt64 = 0xFFFF_FF80_0000_0000
+    let base = VPhoneASCPreload.isolatedBase
+    let control: UInt64 = 0x1_4019_8080
+    let alias: UInt64 = high + 0x1FE_8000
+    let sprr: UInt64 = 0xA0E5_8016_F030_C000
+    let instruction: UInt32 = 0xF836_7AA8 // STR X8, [X21, X22, LSL #3]
+
+    // Exercise both a000 (text 0x54000) and b000 (text 0x60000) geometry.
+    for (textSize, rootOffset, codeIndex, stackIndex, siteOffset): (Int, UInt64, UInt64, UInt64, UInt64) in [
+        (0x54000, 0x7C000, 18, 21, 0x48D68),
+        (0x60000, 0x88000, 21, 24, 0x54D68),
+    ] {
+        let root = base + rootOffset
+        var tables = Data(count: 8 * page)
+        tables.putLE(root + UInt64(page) + 0x403, at: 0)
+        tables.putLE(root + UInt64(2 * page) + 0x403, at: page)
+        let aliasEntry = 2 * page + 2042 * 8
+        tables.putLE(root + UInt64(2 * page) + 0x0020_0000_0000_04CB, at: aliasEntry)
+
+        let codePage = base + codeIndex * UInt64(page)
+        let stackPage = base + stackIndex * UInt64(page)
+        let globalsPage = base + (stackIndex + 1) * UInt64(page)
+        tables.putLE(codePage | 0x4C3, at: 2 * page + Int(codeIndex * 8))
+        tables.putLE(stackPage | 0x0060_0000_0000_0443, at: 2 * page + Int(stackIndex * 8))
+        tables.putLE(globalsPage | 0x0060_0000_0000_0443, at: 2 * page + Int((stackIndex + 1) * 8))
+
+        func decode(index: UInt64, value: UInt64, pcOffset: UInt64 = siteOffset,
+                    snapshot: Data = tables) throws -> VPhoneGFXMappingChange {
+            try VPhoneGFXMappingChange(guarded: true, pc: high + pcOffset, instruction: instruction,
+                                       far: alias + index * 8, virtual: high, physical: base,
+                                       text: textSize, sprr: sprr, control: control, root: root,
+                                       tables: snapshot) { reg in
+                switch reg {
+                case 21: alias
+                case 22: index
+                case 8: value
+                default: 0
+                }
+            }
+        }
+
+        let textChange = try decode(index: codeIndex, value: codePage | 0x483)
+        let stackChange = try decode(index: stackIndex, value: stackPage | 0x0020_0000_0000_06C3)
+        try check(textChange.kind == .text && stackChange.kind == .stack)
+
+        // Confirm the permission split behind the virtual GL1 stack write fault:
+        // Before: AP[2:1]=0b01 (EL1 RW) and SPRR index 7 -> 0xF (GL1 RW / EL1 RW).
+        // After:  AP[2:1]=0b11 (EL1 RO under ordinary ARMv8-A) while SPRR index 13 -> 0xE (GL1 RW / EL1 RO).
+        let beforeAP = (stackChange.before >> 6) & 3
+        let afterAP = (stackChange.after >> 6) & 3
+        let beforeSPRRIndex = Int(((stackChange.before >> 6 & 3) << 2) | (stackChange.before >> 53 & 3))
+        let afterSPRRIndex = Int(((stackChange.after >> 6 & 3) << 2) | (stackChange.after >> 53 & 3))
+        try check(beforeAP == 1 && afterAP == 3)
+        try check(beforeSPRRIndex == 7 && ((sprr >> (beforeSPRRIndex * 4)) & 15) == 0xF)
+        try check(afterSPRRIndex == 13 && ((sprr >> (afterSPRRIndex * 4)) & 15) == 0xE)
+
+        // The second __gxf_data page (+0x58000 / +0x64000) is outside the current single-stack-page model.
+        try rejects { _ = try decode(index: stackIndex + 1, value: globalsPage | 0x0020_0000_0000_06C3) }
+
+        // Mode retirement gates: dispatch never retires, restrict retires only text, stack-page retires both.
+        try check(!VPhoneGFXGuardPolicy.shouldRetire(control: nil, committed: [], allowStack: false))
+        try check(!VPhoneGFXGuardPolicy.shouldRetire(control: nil, committed: [], allowStack: true))
+        try check(VPhoneGFXGuardPolicy.shouldRetire(control: textChange, committed: [], allowStack: false))
+        try check(!VPhoneGFXGuardPolicy.shouldRetire(control: textChange, committed: [textChange], allowStack: false))
+        try check(VPhoneGFXGuardPolicy.shouldRetire(control: textChange, committed: [textChange], allowStack: true))
+
+        // Valid retirement sequence: text control match, then stack match with matching source and stack top.
+        let stackTop = textSize + page
+        try VPhoneGFXGuardPolicy.validateRetirement(change: textChange, control: textChange,
+                                                    committed: [], stackTop: stackTop)
+        try VPhoneGFXGuardPolicy.validateRetirement(change: stackChange, control: textChange,
+                                                    committed: [textChange], stackTop: stackTop)
+
+        // Error cases: control mismatch, wrong kind, wrong source PC, wrong/missing stack top, extra 3rd write.
+        let otherSourceText = try decode(index: codeIndex, value: codePage | 0x483, pcOffset: siteOffset - 4)
+        let otherSourceStack = try decode(index: stackIndex, value: stackPage | 0x0020_0000_0000_06C3,
+                                          pcOffset: siteOffset - 4)
+        try rejects {
+            try VPhoneGFXGuardPolicy.validateRetirement(change: otherSourceText, control: textChange,
+                                                        committed: [], stackTop: stackTop)
+        }
+        try rejects {
+            try VPhoneGFXGuardPolicy.validateRetirement(change: stackChange, control: textChange,
+                                                        committed: [], stackTop: stackTop)
+        }
+        try rejects {
+            try VPhoneGFXGuardPolicy.validateRetirement(change: textChange, control: textChange,
+                                                        committed: [textChange], stackTop: stackTop)
+        }
+        try rejects {
+            try VPhoneGFXGuardPolicy.validateRetirement(change: otherSourceStack, control: textChange,
+                                                        committed: [textChange], stackTop: stackTop)
+        }
+        for badTop in [nil, stackTop - page, stackTop + page, stackTop - 16, stackTop + 16] {
+            try rejects {
+                try VPhoneGFXGuardPolicy.validateRetirement(change: stackChange, control: textChange,
+                                                            committed: [textChange], stackTop: badTop)
+            }
+        }
+        try rejects {
+            try VPhoneGFXGuardPolicy.validateRetirement(change: stackChange, control: textChange,
+                                                        committed: [textChange, stackChange], stackTop: stackTop)
+        }
+    }
+}
