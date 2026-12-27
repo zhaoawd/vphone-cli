@@ -166,9 +166,11 @@ enum VPhoneASCEntry {
         case displayOffOnNextWrites = "display-off-on-next-writes"
         case displayOffOnNextPending = "display-off-on-next-pending"
         case displayOffOnNext = "display-off-on-next"
+        case displayOffOnFrames = "display-off-on-frames"
 
         private static let nextModes: [Self] = [.displayOffOnNextIdle, .displayOffOnNextZero, .displayOffOnNextIRQ,
-                                                .displayOffOnNextWrites, .displayOffOnNextPending, .displayOffOnNext]
+                                                .displayOffOnNextWrites, .displayOffOnNextPending, .displayOffOnNext,
+                                                .displayOffOnFrames]
         private static let redrawModes: [Self] = [.displayOffOnBeginPending, .displayOffOnLayerPending, .displayOffOnLayer,
                                                   .displayOffOnPlane, .displayOffOnFrameWrites, .displayOffOnFrameFirst,
                                                   .displayOffOnFramePending, .displayOffOnFrame] + nextModes
@@ -505,17 +507,19 @@ enum VPhoneASCEntry {
             default: plansNext ? .bit10 : nil
             }
         }
-        var nextTables: VPhoneDCPSwapTables.Mode? {
-            switch self {
+        func nextTables(_ index: Int) -> VPhoneDCPSwapTables.Mode? {
+            if index > 1 { return self == .displayOffOnFrames ? .repeated : nil }
+            return switch self {
             case .displayOffOnNextWrites: .wakeSecondWrites
-            case .displayOffOnNextPending, .displayOffOnNext: .wakeSecond
+            case .displayOffOnNextPending, .displayOffOnNext, .displayOffOnFrames: .wakeSecond
             default: nil
             }
         }
         func receivesRedraw(_ index: Int) -> Bool {
             switch index {
             case 0: self == .displayOffOnFrame || plansNext
-            case 1: self == .displayOffOnNext
+            case 1: self == .displayOffOnNext || self == .displayOffOnFrames
+            case 2...: self == .displayOffOnFrames
             default: false
             }
         }
@@ -529,6 +533,12 @@ enum VPhoneASCEntry {
         }
         func seriesBeforeWake(_ total: VPhoneDCPAFK.Series) throws -> VPhoneDCPAFK.Series {
             guard plansRedraw else { return total }
+            if self == .displayOffOnFrames {
+                guard total.rawValue >= 5, let pair = VPhoneDCPAFK.Series(rawValue: 2) else {
+                    throw VPhoneT8110Error("Expected two DCP swaps before shutdown and at least three after wake")
+                }
+                return pair
+            }
             guard let initial = VPhoneDCPAFK.Series(rawValue: total.rawValue - (plansNext ? 2 : 1)) else {
                 throw VPhoneT8110Error("Expected two or more DCP swaps before the first wake layer")
             }
@@ -766,7 +776,11 @@ enum VPhoneASCEntry {
                 let last = 5 + swaps * 3 + (self == .displayResume ? 3 : 0)
                 if Int(sequence) >= last {
                     let tail: Self = self == .displayResume ? .displayModes : self
-                    switch (tail, Int(sequence) - last) {
+                    let step = Int(sequence) - last
+                    if self == .displayOffOnFrames, step >= 10 {
+                        return [VPhoneDCPAFK.Operation.swapBegin, .swapLayer, .swapEnd][(step - 10) % 3]
+                    }
+                    switch (tail, step) {
                     case (.displayOff, 0), (.displayOffTimer, 0): return .panelOff
                     case (_, 0) where offStep != nil: return .panelOff
                     case (.displayHPD, 0), (.displayModes, 0): return .hpd

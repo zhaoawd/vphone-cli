@@ -1193,6 +1193,9 @@ private func testAFKRedraw(_ waiting: VPhoneASCFIFOTrace, _ initial: Data, _ doo
         throw TestFailure("Missing last layer before DCP wake")
     }
     try check(!peer.beginRedraw(.cycle))
+    // Only a two-swap shutdown has a checked third wake reply.
+    try check(!peer.beginRedraw(VPhoneDCPAFK.Series(rawValue: 11)!))
+    try check(peer.afk?.redrawSeries == nil && peer.afk?.swapID == id)
     try check(peer.beginRedraw(total) == (result == 0))
     guard result == 0 else {
         try check(peer.afk?.redrawSeries == nil && peer.afk?.canPost(.swapBegin) == false)

@@ -369,10 +369,16 @@ struct VPhoneASCFIFOTrace {
 
     init() throws { try box.write(0x44, 4, 0x10) }
 
+    // The initial series ends at power-off. Reserve the rest of the
+    // trace only after the second SET_MODE reply has been accepted.
+    private var additionalSwaps: Int {
+        (afk?.redrawSeries ?? afk?.series)?.additionalSwaps ?? 0
+    }
+
     private mutating func submit(_ data: UInt64, endpoint: UInt8 = 0) throws {
         // Posting a layer passes 128 AP messages including the syslog
         // acknowledgements. The hardware FIFO depth stays at 16.
-        let limit = afk?.swapID == nil && afk?.previousSwap == nil ? 128 : 256 + 4 * (afk?.series.additionalSwaps ?? 0)
+        let limit = afk?.swapID == nil && afk?.previousSwap == nil ? 128 : 256 + 4 * additionalSwaps
         guard sentByAP.count < limit else { throw VPhoneT8110Error("AP mailbox trace limit reached") }
         guard try box.read(0x8110, 4) & (1 << 16) == 0 else {
             throw VPhoneT8110Error("No room for an AP mailbox message")
@@ -615,7 +621,7 @@ struct VPhoneASCFIFOTrace {
         // A two-swap shutdown can cross 1024 accesses while acknowledging
         // syslog records. It has no third-swap IRQ to select the longer log.
         let extended = afk?.repeatIRQ == true || afk?.phase == .requestingOff || afk?.offResult != nil
-        let limit = extended ? 2048 + 32 * (afk?.series.additionalSwaps ?? 0) : 1024
+        let limit = extended ? 2048 + 32 * additionalSwaps : 1024
         guard log.count < limit else { return nil }
         let offset = pending.offset, width = pending.width
         let result: UInt64

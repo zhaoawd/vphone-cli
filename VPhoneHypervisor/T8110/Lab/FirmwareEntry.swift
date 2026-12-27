@@ -723,7 +723,8 @@ enum VPhoneFirmwareEntry {
                 if operation == .swapBegin, let index = afk.redrawIndex, let input = peerMode?.redrawIRQ {
                     guard display?.pipe?.redraw?.updates.count == index + 1, let irq = display?.pipe?.redraw?.updates.last?.irq,
                           irq.input == input, !irq.pending,
-                          input == .zero ? irq.log.count == 5 : irq.commandReady && display?.wakeDSI?.wakeSwapIssued == true else {
+                          input == .zero ? irq.log.count == 5 : irq.commandReady &&
+                              (index == 0 ? display?.wakeDSI?.wakeSwapIssued : display?.wakeDSI?.wakeSwapSent) == true else {
                         throw VPhoneT8110Error("Incomplete display IRQ or DSI command after DCP wake")
                     }
                     repeatIRQ = input == .bit10
@@ -779,7 +780,8 @@ enum VPhoneFirmwareEntry {
                     }
                 }
                 if operation == .swapEnd, afk.repeatIRQ, let index = afk.redrawIndex {
-                    guard display?.pipe?.redraw?.updates.last?.irq.commandReady == true, display?.wakeDSI?.wakeSwapIssued == true,
+                    guard display?.pipe?.redraw?.updates.last?.irq.commandReady == true,
+                          (index == 1 ? display?.wakeDSI?.wakeSwapIssued : display?.wakeDSI?.wakeSwapSent) == true,
                           display?.wakePerformance?.beginFollowingSwap(after: index) == true else {
                         throw VPhoneT8110Error("Missing wake display command or previous PTD return")
                     }
@@ -920,7 +922,8 @@ enum VPhoneFirmwareEntry {
                 let afterReturn = displayStep == .reply && display?.performance?.previous != nil &&
                     display?.performance?.returnNotification != nil
                 let panelStep: VPhoneDCPDSIPanel.Display?
-                if peerMode?.nextTables != nil, display?.pipe?.redraw?.updates.first?.irq.commandReady == true {
+                if peerMode?.nextTables(1) != nil, display?.pipe?.redraw?.updates.count == 1,
+                   display?.pipe?.redraw?.updates.first?.irq.commandReady == true {
                     panelStep = display?.wakePerformance?.priorCount == 1 && display?.wakePerformance?.returnNotification != nil ?
                         .afterWakeReturn : .afterWakeIRQ
                 } else if peerMode?.offTail != nil, fifo?.afk?.phase == .requestingOff,
@@ -996,7 +999,8 @@ enum VPhoneFirmwareEntry {
                             throw VPhoneT8110Error("Unqualified DCP plane after wake")
                         }
                         if index > 0, display?.pipe?.redraw?.activePlane == nil {
-                            guard let tables = peerMode?.nextTables, display?.pipe?.beginRedrawPlane(after: index, tables: tables) == true else {
+                            guard let tables = peerMode?.nextTables(index),
+                                  display?.pipe?.beginRedrawPlane(after: index, tables: tables) == true else {
                                 throw VPhoneT8110Error("Missing display IRQ before the next wake plane")
                             }
                         }

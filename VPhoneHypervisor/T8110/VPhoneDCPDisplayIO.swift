@@ -390,7 +390,8 @@ struct VPhoneDCPPipe: Encodable {
     }
 
     mutating func beginRedrawPlane(after count: Int, tables: VPhoneDCPSwapTables.Mode) -> Bool {
-        guard let i = redraw?.updates.indices.last, count == i + 1, i == 0, tables.secondAfterWake,
+        guard let i = redraw?.updates.indices.last, count == i + 1,
+              i == 0 ? tables.secondAfterWake : tables == .repeated,
               redraw?.updates[i].plane == nil, redraw?.updates[i].irq.commandReady == true else { return false }
         redraw?.updates[i].plane = VPhoneDCPPlane(second: true)
         redraw?.updates[i].tables = VPhoneDCPSwapTables(mode: tables)

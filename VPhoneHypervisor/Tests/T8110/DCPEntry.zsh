@@ -1690,4 +1690,14 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         done
     done
     print "Verified the wake display IRQ, DSI command and second plane against idle and zero controls"
+    for count in 1 2 3 4 1025; do
+        if "$lab" dcp-display-off-on-frames "$inputs" "$count" >/dev/null 2>&1; then
+            print -u2 "Unexpected wake stream length $count"
+            exit 1
+        fi
+    done
+    for count in 5 6 18 19 25 58 82 121; do
+        "$lab" dcp-display-off-on-frames "$inputs" "$count" | "${lab:h}/T8110Tests" --dcp-wake-set frames "$count"
+    done
+    print "Verified repeated wake planes, table updates, IRQs and mailbox delivery across both rings"
 fi

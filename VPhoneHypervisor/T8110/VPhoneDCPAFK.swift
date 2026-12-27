@@ -135,7 +135,8 @@ struct VPhoneDCPAFK: Encodable {
     }
 
     mutating func beginRedraw(_ total: Series) -> Bool {
-        guard beforeRedraw, redrawSeries == nil, (1 ... 2).contains(total.rawValue - series.rawValue), completed != nil else {
+        let count = total.rawValue - series.rawValue
+        guard beforeRedraw, redrawSeries == nil, count > 0, count <= 2 || series.rawValue == 2, completed != nil else {
             return false
         }
         redrawSeries = total
@@ -159,7 +160,8 @@ struct VPhoneDCPAFK: Encodable {
         guard (phase == .endReply && sequence == beginSequence + 2) || checkedPair != nil || beforeRedraw,
               layerResult == 0, endResult == 0, let swapID, let layer, let endFields,
               let beginWord4, let layerWord4,
-              priorCount == 0 || endFields.word4 == beginWord4 || (redrawIndex == 0 && endFields.word4 == 0)
+              priorCount == 0 || endFields.word4 == beginWord4 || (redrawIndex == 0 && endFields.word4 == 0) ||
+                  (redrawIndex == 1 && nextEndHeader != nil && endFields.word4 == 0xF812_FDC7)
         else { return nil }
         return .init(id: swapID, layer: layer, beginWord4: beginWord4, layerWord4: layerWord4, fields: endFields)
     }
@@ -258,7 +260,7 @@ struct VPhoneDCPAFK: Encodable {
                           fields == ReplyFields(word4: alternate ? 0xF812_FDC7 : 0, word36: 0) else { return false }
                 } else if mode == .wakeSwap {
                     guard phase == .settingLayer || phase == .endingSwap,
-                          !nextEnd || repeatIRQ,
+                          redrawIndex == 0 || phase == .settingLayer || repeatIRQ,
                           sequence == beginSequence + (phase == .settingLayer ? 1 : 2),
                           rx.cursors(in: bytes)?.writer == packet.next,
                           fields == ReplyFields(word4: alternate ? 0xF812_FDC7 : 0, word36: 0) else { return false }
@@ -395,6 +397,18 @@ struct VPhoneDCPAFK: Encodable {
                   data.u64(52) == 0, data.u32(60) == 0, data.u32(68) == 0,
                   let previousSwap, previousSwap.id < UInt32.max, data.u32(64) == previousSwap.id + 1
             else { return false }
+        } else if operation == .swapBegin, let index = redrawIndex, index >= 2 {
+            guard series.rawValue == 2, sequence == beginSequence, wakeModeResult == 0, repeatIRQ,
+                  !alternate, fields == ReplyFields(word4: 0, word36: 0),
+                  let previousSwap, previousSwap.id < UInt32.max, data.u32(64) == previousSwap.id + 1
+            else { return false }
+            if index == 2 {
+                // Compare the inline value only. The caller supplies the
+                // actual layer and the last word has no known meaning.
+                guard data.u64(52) == earlierSwaps.last?.layer.surface.address, data.u32(60) == 0x1C1 else { return false }
+            } else {
+                guard data.u64(52) == 0, data.u32(60) == 0x1C0, data.u32(68) == 0x100 else { return false }
+            }
         } else if wakeResult != nil {
             guard wakeResult == 0, fields == ReplyFields(word4: alternate ? .max : 0, word36: 0) else { return false }
             switch operation {
@@ -519,6 +533,7 @@ struct VPhoneDCPAFK: Encodable {
         guard opening == .iBoot, canPost(op, afterPair: afterPair), (op == .swapLayer) == (input != nil),
               let service, let tx, let rx, op != .swapBegin || phase != .colorReply || repeatIRQ,
               !repeatIRQ || (op == .swapBegin && previousSwap != nil && !beforeRedraw),
+              op != .swapBegin || (redrawIndex ?? 0) < 1 || repeatIRQ,
               tx.blockSize == 64, rx.blockSize == 64, let readCursor,
               rx.empty(in: bytes, cursor: readCursor) else { return false }
         let payload: Data
