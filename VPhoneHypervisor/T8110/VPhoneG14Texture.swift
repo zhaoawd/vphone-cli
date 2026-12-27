@@ -61,8 +61,17 @@ struct VPhoneG14Texture {
         return (record >> 27) << 3
     }
 
+    static func sampler(_ word: UInt64) throws -> VPhoneAGXTexture.Sampler {
+        guard let s = VPhoneAGXTexture.AddressMode(rawValue: (word >> 29) & 7),
+              let t = VPhoneAGXTexture.AddressMode(rawValue: (word >> 32) & 7) else {
+            throw VPhoneT8110Error("Unsupported G14 sampler address mode")
+        }
+        return try .init(filter: filter(word & ~(0x3F << 29)), s: s, t: t)
+    }
+
     static func filter(_ sampler: UInt64) throws -> VPhoneAGXTexture.Filter {
-        // Normalized coordinates, clamp to edge, no mipmaps or comparison.
+        // After extracting S and T, require normalized coordinates,
+        // identical min/mag filters, no mipmaps and no comparison.
         switch sampler {
         case 0: return .nearest
         case (1 << 23) | (1 << 25): return .linear

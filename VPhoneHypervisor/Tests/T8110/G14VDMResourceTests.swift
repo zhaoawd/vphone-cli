@@ -20,8 +20,8 @@ func testVDMResources(_ board: VPhoneD16Board) throws {
         case let .read(image):
             try check(program.operation == .read && image.surface.stride == 1088)
             try check(pixels.u32(64 * 1024 + 128 * 4) == image.pixels.u32(64 * image.surface.stride + 128 * 4))
-        case let .sample(coords, image, filter):
-            try check(coords.count == 9 && image.surface.width == 256 && filter == .linear)
+        case let .sample(coords, image, sampler):
+            try check(coords.count == 9 && image.surface.width == 256 && sampler == .linear)
             try check(program.operation == .sample)
             try check(image.pixels.count == 139264 && image.pixels[1088 * 64 + 128 * 4 + 3] == 255)
         case .none: throw TestFailure("Missing vertex or texture resources")
@@ -37,6 +37,7 @@ func testVDMResources(_ board: VPhoneD16Board) throws {
         try check(mesh.program == program && pending.input.pixels[4] == mesh.reference())
     }
     let trace = try base.withGeometry(sample)
+    try testVDMSampler(trace, board)
     for (vs, fs) in pairs.suffix(2) {
         let program = try VPhoneAGXRenderProgram(vertex: vs, fragment: fs)
         let linear = try VPhoneFrameMemory(base.withGeometry(program), board: board)
@@ -89,14 +90,29 @@ func testVDMResources(_ board: VPhoneD16Board) throws {
     let pending = try frame.prepare()
     let fw = VPhoneDMA(frame.ram, .uat(contexts: queued.contexts, context: 0))
     let app = VPhoneDMA(frame.ram, .uat(contexts: queued.contexts, context: 2))
-    let before = try app.capture(at: queued.target.address, count: 64).data
-    try frame.ram.storeWord(1, at: queued.ramBase + 0xF0_0000)
     let size = try queued.target.byteCount()
+    let before = try app.capture(at: queued.target.address, count: size).data
+    func checkPending() throws {
+        try check(try app.capture(at: queued.target.address, count: size).data == before)
+        try check(try fw.capture(at: job.tiler.stamp, count: 4).data.u32(0) == 0x200)
+        try check(try fw.capture(at: job.render.stamp, count: 4).data.u32(0) == 0x300)
+        try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0 && frame.graphicsCompletion == nil)
+        let current = try frame.inspectGraphics()
+        try check(current.tiler.next == job.tiler.next && current.render.next == job.render.next)
+        try check(current.tiler.head == job.tiler.head && current.render.head == job.render.head)
+    }
+    try frame.ram.storeWord(1, at: queued.ramBase + 0xF0_0000)
     try rejects { try frame.commit(pending, bytes: Data(repeating: 17, count: size)) }
-    try check(try app.capture(at: queued.target.address, count: 64).data == before)
-    try check(try fw.capture(at: job.tiler.stamp, count: 4).data.u32(0) == 0x200)
-    try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0)
-    try check(frame.graphicsCompletion == nil)
+    try checkPending()
+
+    let original = try frame.prepare()
+    let state = queued.ramBase + 0xDC_0A40
+    let sampler = try frame.ram.word(at: state)
+    try frame.ram.storeWord(sampler | (1 << 29), at: state)
+    try rejects { try frame.commit(original, bytes: Data(repeating: 21, count: size)) }
+    try checkPending()
+    try frame.ram.storeWord(sampler, at: state)
+
     // Change only the four channel selectors in the descriptor. The old
     // draw must stay pending. A fresh decode reads the same texture bytes.
     let bgra = try frame.prepare()
@@ -105,10 +121,7 @@ func testVDMResources(_ board: VPhoneD16Board) throws {
     try check(shape >> 16 & 0xFFF == 0x60A)
     try frame.ram.storeWord(shape & ~(0xFFF << 16) | (0x688 << 16), at: descriptor)
     try rejects { try frame.commit(bgra, bytes: Data(repeating: 23, count: size)) }
-    try check(try app.capture(at: queued.target.address, count: 64).data == before)
-    try check(try fw.capture(at: job.tiler.stamp, count: 4).data.u32(0) == 0x200)
-    try check(try fw.capture(at: job.render.stamp, count: 4).data.u32(0) == 0x300)
-    try check(try fw.capture(at: job.eventState + 32, count: 4).data.u32(0) == 0 && frame.graphicsCompletion == nil)
+    try checkPending()
     let rgba = try frame.prepare()
     let previous = bgra.input.pixels[4]
     var expected = previous
@@ -118,6 +131,26 @@ func testVDMResources(_ board: VPhoneD16Board) throws {
     try check(try frame.publish(rgba, bytes: output) == output)
     try check(frame.graphicsCompletion?.map(\.event) == [17, 73])
     print("Verified G14 PPP varyings, USC textures and stale UAT resource rejection")
+}
+
+private func testVDMSampler(_ trace: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {
+    let frame = try VPhoneFrameMemory(trace, board: board)
+    try frame.configureDisplay()
+    let command = trace.ramBase + 0xDC_0000
+    // Constant UV at texel (-63.5, 160.5) on a padded 256 × 128 input.
+    let uv = UInt64(Float(-63.5 / 256).bitPattern) | UInt64(Float(160.5 / 128).bitPattern) << 32
+    for vertex in 0 ..< 9 { try frame.ram.storeWord(uv, at: command + 0x900 + UInt64(vertex * 8)) }
+    for (bits, x, y): (UInt64, Int, Int) in [
+        (0, 0, 127), (1 << 29 | 2 << 32, 192, 95), (2 << 29 | 1 << 32, 63, 32),
+    ] {
+        try frame.ram.storeWord(bits, at: command + 0xA40)
+        let prepared = try frame.prepare()
+        guard let mesh = prepared.input.geometry[4], case let .sample(_, image, _) = mesh.input else {
+            throw TestFailure("Expected VDM sampler input")
+        }
+        let pixel = image.pixels.u32(y * image.surface.stride + x * 4)
+        try check(prepared.input.pixels[4].u32(64 * 1024 + 128 * 4) == pixel)
+    }
 }
 
 private func testVDMDrawOrder(_ base: VPhoneFrameTrace, _ board: VPhoneD16Board) throws {

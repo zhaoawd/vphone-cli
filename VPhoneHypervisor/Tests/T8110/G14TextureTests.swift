@@ -2,6 +2,7 @@ import Foundation
 
 func testG14TextureDescriptor() throws {
     try testG14TextureChannels()
+    try testG14Sampler()
     var bytes = Data(count: 16)
     // A 375x812 linear BGRA8 view at 0x4000, 1536-byte row stride.
     let extent = UInt64(374) << 28 | UInt64(811) << 42
@@ -34,6 +35,38 @@ func testG14TextureDescriptor() throws {
     try rejects { _ = try VPhoneG14Texture.reference(0x0000_0010_0030_00DD, sampler: false) }
 }
 
+private func testG14Sampler() throws {
+    let surface = VPhoneFrameSurface(address: 0x4000, width: 3, height: 2, stride: 16)
+    let rows: [UInt8] = [0, 40, 100, 253, 120, 160, 220, 253]
+    let image = try VPhoneAGXTexture(surface, Data(rows.flatMap { [$0, $0, $0, $0] }))
+    let modes: [VPhoneAGXTexture.AddressMode] = [.clampToEdge, .repeat, .mirrorRepeat]
+    for (s, x) in modes.enumerated() {
+        for (t, y) in modes.enumerated() {
+            let bits = UInt64(s) << 29 | UInt64(t) << 32
+            let nearest = try VPhoneG14Texture.sampler(bits)
+            let linear = try VPhoneG14Texture.sampler(bits | 0x2800000)
+            try check(nearest == .init(filter: .nearest, s: x, t: y))
+            try check(linear == .init(filter: .linear, s: x, t: y))
+            // A repeated edge averages opposite texels. A mirrored edge
+            // samples its own endpoint twice.
+            let low: Float = (s == 1 ? 50 : 0) + (t == 1 ? 60 : 0)
+            let high: Float = (s == 1 ? 50 : 100) + (t == 1 ? 60 : 120)
+            let end: Float = (s == 1 ? 0 : 100) + (t == 1 ? 0 : 120)
+            try check(image.sample([0, 0], sampler: linear) == SIMD4(repeating: low))
+            try check(image.sample([1, 1], sampler: linear) == SIMD4(repeating: high))
+            try check(image.sample([1, 1], sampler: nearest) == SIMD4(repeating: end))
+            let far: Float = (s == 0 ? 100 : 0) + (t == 1 ? 60 : 0)
+            try check(image.sample([4096, -4096], sampler: linear).x == far + (s == 1 ? 50 : 0))
+        }
+    }
+    for shift in [29, 32] {
+        for mode in 3 ... 7 { try rejects { _ = try VPhoneG14Texture.sampler(UInt64(mode) << shift) } }
+    }
+    for bit in 0 ..< 64 where !(29 ... 34).contains(bit) {
+        try rejects { _ = try VPhoneG14Texture.sampler(1 << bit) }
+    }
+}
+
 private func testG14TextureChannels() throws {
     // The scalar reference always returns BGRA. Distinct bytes make
     // red/blue order and the constant alpha selector independent.
@@ -47,7 +80,7 @@ private func testG14TextureChannels() throws {
         bytes.putLE(UInt64(0x1000), at: 8)
         let image = try VPhoneG14Texture(bytes).bind(storage)
         try check(image.pixels == storage && image.texel(0, 0) == pixel)
-        try check(image.sample([0.5, 0.5], filter: .nearest) == pixel)
-        try check(image.sample([0.5, 0.5], filter: .linear) == pixel)
+        try check(image.sample([0.5, 0.5], sampler: .nearest) == pixel)
+        try check(image.sample([0.5, 0.5], sampler: .linear) == pixel)
     }
 }

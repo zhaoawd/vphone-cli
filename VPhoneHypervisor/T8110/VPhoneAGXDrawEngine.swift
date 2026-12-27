@@ -11,7 +11,7 @@ final class VPhoneAGXDrawEngine {
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private var entries: [Entry] = []
-    private var samplers: [VPhoneAGXTexture.Filter: MTLSamplerState] = [:]
+    private var samplers: [VPhoneAGXTexture.Sampler: MTLSamplerState] = [:]
     private var untile: MTLComputePipelineState?
 
     init(_ renderer: VPhoneAGXRenderer) {
@@ -52,19 +52,26 @@ final class VPhoneAGXDrawEngine {
         return hits
     }
 
-    private func sampler(_ filter: VPhoneAGXTexture.Filter) throws -> MTLSamplerState {
-        if let existing = samplers[filter] { return existing }
+    private func sampler(_ key: VPhoneAGXTexture.Sampler) throws -> MTLSamplerState {
+        if let existing = samplers[key] { return existing }
+        func addressMode(_ mode: VPhoneAGXTexture.AddressMode) -> MTLSamplerAddressMode {
+            switch mode {
+            case .clampToEdge: .clampToEdge
+            case .repeat: .repeat
+            case .mirrorRepeat: .mirrorRepeat
+            }
+        }
         let config = MTLSamplerDescriptor()
-        config.minFilter = filter == .linear ? .linear : .nearest
+        config.minFilter = key.filter == .linear ? .linear : .nearest
         config.magFilter = config.minFilter
         config.mipFilter = .notMipmapped
         config.normalizedCoordinates = true
-        config.sAddressMode = .clampToEdge
-        config.tAddressMode = .clampToEdge
+        config.sAddressMode = addressMode(key.s)
+        config.tAddressMode = addressMode(key.t)
         guard let state = device.makeSamplerState(descriptor: config) else {
             throw VPhoneT8110Error("Cannot create texture sampler")
         }
-        samplers[filter] = state
+        samplers[key] = state
         return state
     }
 
@@ -163,9 +170,9 @@ final class VPhoneAGXDrawEngine {
         case .none, .read: break
         case let .colors(colors):
             colors.withUnsafeBytes { encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 1) }
-        case let .sample(coords, _, filter):
+        case let .sample(coords, _, state):
             coords.withUnsafeBytes { encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 1) }
-            encoder.setFragmentSamplerState(try sampler(filter), index: 0)
+            encoder.setFragmentSamplerState(try sampler(state), index: 0)
         }
         let primitive: MTLPrimitiveType = mesh.primitive == .triangles ? .triangle : .triangleStrip
         if let indices = mesh.indices {

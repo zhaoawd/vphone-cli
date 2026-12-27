@@ -126,7 +126,7 @@ func testAGXIndexedMetal(_ mesh: VPhoneAGXMesh, name: String, engine: VPhoneAGXD
     switch mesh.input {
     case .none, .read: input = mesh.input
     case let .colors(c): input = .colors(table.map { c[$0] })
-    case let .sample(uv, texture, filter): input = .sample(table.map { uv[$0] }, texture, filter)
+    case let .sample(uv, texture, sampler): input = .sample(table.map { uv[$0] }, texture, sampler)
     }
     let indexed = try VPhoneAGXMesh(program: mesh.program, vertices: table.map { mesh.vertices[$0] },
                                    target: mesh.target, input: input, indices: indices)

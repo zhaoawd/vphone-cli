@@ -60,7 +60,7 @@ struct VPhoneAGXMesh {
         case none
         case colors([SIMD4<Float>])
         case read(VPhoneAGXTexture)
-        case sample([SIMD2<Float>], VPhoneAGXTexture, VPhoneAGXTexture.Filter)
+        case sample([SIMD2<Float>], VPhoneAGXTexture, VPhoneAGXTexture.Sampler)
     }
 
     let program: VPhoneAGXRenderProgram
@@ -159,10 +159,10 @@ struct VPhoneAGXMesh {
                         let values = (colors[i] * Float(edge(b, c, p)) + colors[j] * Float(edge(c, a, p))
                                       + colors[k] * Float(edge(a, b, p))) / denominator
                         return bgra(SIMD4(values[varyings[0]], values[varyings[1]], values[varyings[2]], values[varyings[3]]))
-                    case let .sample(coords, texture, filter):
+                    case let .sample(coords, texture, sampler):
                         let uv = (coords[i] * Float(edge(b, c, p)) + coords[j] * Float(edge(c, a, p))
                                   + coords[k] * Float(edge(a, b, p))) / denominator
-                        return texture.sample(SIMD2(uv[varyings[0]], uv[varyings[1]]), filter: filter)
+                        return texture.sample(SIMD2(uv[varyings[0]], uv[varyings[1]]), sampler: sampler)
                     }
                 }
                 for y in min(a.y, b.y, c.y) / 2 ..< max(a.y, b.y, c.y) / 2 {

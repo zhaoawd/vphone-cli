@@ -67,6 +67,32 @@ func testAGXLayerMetal(_ program: VPhoneAGXRenderProgram, name: String, renderer
         previous = original
     }
     print("\(name): direct, indexed and strip native and translated Metal identical, maximum CPU byte errors \(errors)")
+    guard name == "draw_tex" else { return }
+    // Walk through multiple periods on both axes. The second ramp
+    // puts pixel centers on exact texel and period boundaries.
+    let ramps = [(try pattern(7, 5, offset: 37), uv.map { 4 * $0 - SIMD2(repeating: 1.5) }),
+                 (try pattern(4, 4, offset: 37), uv.map { 8 * $0 - SIMD2(3.53125, 3.5625) })]
+    var maximum = 0
+    for (image, coords) in ramps {
+        for s in 0 ... 2 {
+            for t in 0 ... 2 {
+                for mode: UInt64 in [0, 0x2800000] {
+                    let sampler = try VPhoneG14Texture.sampler(mode | UInt64(s) << 29 | UInt64(t) << 32)
+                    let mesh = try VPhoneAGXMesh(program: program, vertices: vertices, target: target,
+                                               input: .sample(coords, image, sampler))
+                    let original = try engine.render(mesh, pipeline: native)
+                    let translated = try engine.draw(mesh)
+                    try check(translated.cacheHit && translated.bytes == original)
+                    let reference = mesh.reference()
+                    try check(original.count == reference.count)
+                    let error = zip(original, reference).map { abs(Int($0) - Int($1)) }.max()!
+                    try check(error <= (mode == 0 ? 0 : 1), "Sampler \(sampler) at width \(image.surface.width), error \(error)")
+                    maximum = max(maximum, error)
+                }
+            }
+        }
+    }
+    print("36 G14 sampler draws matched native Metal, maximum CPU byte error \(maximum)")
 }
 
 func testAGXLayerReference() throws {
@@ -80,9 +106,9 @@ func testAGXLayerReference() throws {
                                    [1, -1, 0, 1], [-1, -1, 0, 1], [1, 1, 0, 1]]
     let uv: [SIMD2<Float>] = [[0, 0], [1, 0], [0, 1], [1, 1], [0, 1], [1, 0]]
     let sample = try VPhoneAGXRenderProgram(vertex: uvVertex, fragment: textureFragment)
-    func draw(_ coords: [SIMD2<Float>], _ filter: VPhoneAGXTexture.Filter) throws -> Data {
+    func draw(_ coords: [SIMD2<Float>], _ sampler: VPhoneAGXTexture.Sampler) throws -> Data {
         try VPhoneAGXMesh(program: sample, vertices: vertices, target: target,
-                          input: .sample(coords, texture, filter)).reference()
+                          input: .sample(coords, texture, sampler)).reference()
     }
     let scaled = try draw(uv, .nearest)
     let linear = try draw(uv, .linear)

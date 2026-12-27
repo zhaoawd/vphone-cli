@@ -439,8 +439,8 @@ struct VPhoneG14VDM: Codable {
             let image = try texture.bind(resource(texture.surface.address, texture.storageBytes))
             if hasSampler {
                 let state = try VPhoneG14Texture.reference(fs.u64(8), sampler: true)
-                let filter = try VPhoneG14Texture.filter(fetch(state, 8).u64(0))
-                input = .sample(try vertices(8, SIMD2<Float>.self), image, filter)
+                let sampler = try VPhoneG14Texture.sampler(fetch(state, 8).u64(0))
+                input = .sample(try vertices(8, SIMD2<Float>.self), image, sampler)
             } else { input = .read(image) }
         } else if varying { input = .colors(try vertices(8, SIMD4<Float>.self)) }
         else { input = .none }
