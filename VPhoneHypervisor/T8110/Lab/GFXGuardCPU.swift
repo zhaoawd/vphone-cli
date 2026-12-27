@@ -19,6 +19,7 @@ final class VPhoneGFXGuardCPU {
         var shadow: VPhoneGFXShadowTables.Report?
         var shadowStoreSyndrome: String?
         var el1Fault: VPhoneGFXSyncFault?
+        var mapRequests: [VPhoneGFXMapRequest]?
     }
 
     private struct Point {
@@ -57,7 +58,7 @@ final class VPhoneGFXGuardCPU {
         self.mode = mode
         self.image = image
         self.payload = payload
-        guard mode.gfxShadowTables == (gfx.projections != nil),
+        guard mode.gfxShadowTables == (gfx.projections != nil), gfx.window.platform?.inputs == mode.gfxInputs,
               !mode.gfxShadowTables || (permissions.el0 == 0 && gfx.restriction == nil && image.base == UInt64.max << 39) else {
             throw VPhoneT8110Error("Unexpected GFX shadow context")
         }
@@ -241,7 +242,8 @@ final class VPhoneGFXGuardCPU {
     func breakpoint(_ pc: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
         guard pc >= image.base, pc - image.base < image.codeBytes else { return false }
         let offset = Int(pc - image.base)
-        if mode == .gfxShadowFault, !active, dispatchReturn != nil, pc == (try system(HV_SYS_REG_VBAR_EL1)) {
+        if mode == .gfxShadowFault || mode.gfxInputs != nil, !active, dispatchReturn != nil,
+           pc == (try system(HV_SYS_REG_VBAR_EL1)) {
             try validate(system)
             report.el1Fault = try inspectFault(system)
             return false
@@ -305,7 +307,20 @@ final class VPhoneGFXGuardCPU {
             if !active, report.returnedTo != nil {
                 let selector = try read(HV_REG_X1)
                 report.nextSelector = Int(exactly: selector)
-                if dispatchReturn != nil { stop = "guardedShadowReentry"; return false }
+                if dispatchReturn != nil {
+                    guard let platform = window.platform, mode == .gfxWrapperInput,
+                          selector == 1, flags & 0x1F == 4, offset == dispatchCall,
+                          report.mapRequests == nil else { stop = "guardedShadowReentry"; return false }
+                    let lower = image.codeBytes + 2 * VPhoneDeviceRAM.pageSize
+                    guard lower < window.offset else { throw VPhoneT8110Error("Missing GFX request data") }
+                    let request = try VPhoneGFXMapRequest(region: .wrapper, platform: platform, callOffset: offset,
+                                                           requestAddress: read(HV_REG_X0), data: lower ..< window.offset) {
+                        Data(bytes: payload + $0, count: $1)
+                    }
+                    report.mapRequests = [request]
+                    stop = "guardedMapRequest"
+                    return false
+                }
                 if mode == .gfxReturn { stop = "guardedReentry"; return false }
                 guard selector == 1, flags & 0x1F == 4, let target = report.dispatcher, report.request == nil else {
                     throw VPhoneT8110Error("Unexpected GFX dispatch")

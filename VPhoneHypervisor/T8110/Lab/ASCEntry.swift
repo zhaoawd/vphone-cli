@@ -11,6 +11,7 @@ enum VPhoneASCEntry {
         case gfxEnter = "enter", gfxStack = "stack", gfxExit = "exit", gfxReturn = "return"
         case gfxDispatch = "dispatch", gfxRestrict = "restrict", gfxStackPage = "stack-page", gfxShadow = "shadow"
         case gfxShadowFault = "shadow-fault"
+        case gfxWrapperInput = "wrapper-input", gfxCPUInput = "cpu-input"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -127,7 +128,8 @@ enum VPhoneASCEntry {
                                               .displayOffOnRestore, .displayOffOnSwap, .displayOffOnProgram, .displayOffOnSize]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
-                                  .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault]
+                                  .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
+                                  .gfxWrapperInput, .gfxCPUInput]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -159,7 +161,14 @@ enum VPhoneASCEntry {
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
                                   .displayThirdIRQ, .displayCycle] + streams
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
-        var gfxShadowTables: Bool { self == .gfxShadow || self == .gfxShadowFault }
+        var gfxInputs: VPhoneGFXPlatform.Inputs? {
+            switch self {
+            case .gfxWrapperInput: .wrapper
+            case .gfxCPUInput: .cpu
+            default: nil
+            }
+        }
+        var gfxShadowTables: Bool { self == .gfxShadow || self == .gfxShadowFault || gfxInputs != nil }
         var gfxGuard: Bool {
             [.gfxEnter, .gfxStack, .gfxExit, .gfxReturn, .gfxDispatch].contains(self) || gfxRestriction || gfxShadowTables
         }
@@ -684,7 +693,9 @@ enum VPhoneASCEntry {
         let tables: VPhoneGFXTableWindow?
         switch mode {
         case .tables: tables = try VPhoneGFXTableWindow(image)
-        case _ where mode.gfxMemory: tables = try VPhoneGFXTableWindow(image, guestBase: physical)
+        case _ where mode.gfxMemory:
+            let platform = try mode.gfxInputs.map { try VPhoneGFXPlatform(board?.devices["gfx-asc"], inputs: $0) }
+            tables = try VPhoneGFXTableWindow(image, guestBase: physical, platform: platform)
         default: tables = nil
         }
         let panel: VPhoneDCPDisplayTarget?

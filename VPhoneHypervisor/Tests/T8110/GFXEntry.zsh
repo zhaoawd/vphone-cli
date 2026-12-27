@@ -27,6 +27,17 @@ function check_gfx_change() {
     done
 }
 
+function check_gfx_stop() {
+    local mode=$1 index=$2 expected=$3 field value
+    if [[ $(read_gfx_observation "$index.stop") != "$expected" ]]; then
+        print -u2 "$mode expected $expected at member index $index"
+        for field in member stop pcOffset guestSyndrome guestFaultAddress gfxGuard.shadow.updates; do
+            if value=$(read_gfx_observation "$index.$field" 2>/dev/null); then print -u2 "$field=$value"; fi
+        done
+        exit 1
+    fi
+}
+
 result=$("$lab" gfx-isolation)
 isolation_control=$result
 check_absent_gfx_field 4
@@ -334,6 +345,13 @@ print "gfx-shadow checked 11 restrictions, returned to EL1 and stopped at guest 
 # report with its two optional observations removed.
 shadow_control=$result
 result=$("$lab" gfx-shadow-fault "$inputs")
+for index in 0 1; do
+    check_gfx_stop gfx-shadow-fault "$index" guestSynchronous
+    if ! print -r -- "$result" | plutil -type "$index.gfxGuard.el1Fault" - >/dev/null; then
+        print -u2 "Missing GFX EL1 observation for member $index at $(read_gfx_observation "$index.guestFaultPC")"
+        exit 1
+    fi
+done
 stripped=$(print -r -- "$result" | plutil -remove 0.gfxGuard.el1Fault -o - - \
     | plutil -remove 1.gfxGuard.el1Fault -o - - | plutil -convert xml1 -o - -)
 [[ $stripped == "$(print -r -- "$shadow_control" | plutil -convert xml1 -o - -)" ]]
@@ -359,6 +377,54 @@ for index in 0 1; do
     done
 done
 print "gfx-shadow-fault verified the terminal EL1 read, the current slot and four unset input fields"
+
+# Isolate the two loader inputs. Neither probe may service MMIO.
+for mode tag value in cpu-input CpAd 8690597888 wrapper-input WrAd 8694792192; do
+    result=$("$lab" "gfx-$mode" "$inputs")
+    check_absent_gfx_field 2
+    [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+    for index in 0 1; do
+        report=$index.gfxGuard
+        if [[ $mode == cpu-input ]]; then
+            check_gfx_stop "gfx-$mode" "$index" guestSynchronous
+        else
+            check_gfx_stop "gfx-$mode" "$index" guardedMapRequest
+        fi
+        [[ $(read_gfx_observation "$index.tables.parameters") == 3 ]]
+        [[ $(read_gfx_observation "$index.tables.parameters.2.tag") == "$tag" ]]
+        [[ $(read_gfx_observation "$index.tables.parameters.2.initial") == 0 ]]
+        [[ $(read_gfx_observation "$index.tables.parameters.2.value") == "$value" ]]
+        [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.changedDataPages") == 12 ]]
+        [[ $(read_gfx_observation "$index.tablePages") == 3 ]]
+        check_absent_gfx_field "$index.io"
+        check_absent_gfx_field "$index.toAP"
+        [[ $(print -r -- "$result" | plutil -extract "$report.shadow" xml1 -o - -) == \
+           "$(print -r -- "$shadow_control" | plutil -extract "$report.shadow" xml1 -o - -)" ]]
+        if [[ $mode == cpu-input ]]; then
+            check_absent_gfx_field "$report.mapRequests"
+            [[ $(read_gfx_observation "$index.guestSyndrome") == 0x96000004 ]]
+            [[ $(read_gfx_observation "$index.guestFaultPC") == ${shadow_fault_pcs[$((index + 1))]} ]]
+            [[ $(read_gfx_observation "$index.guestFaultAddress") == 0x40 ]]
+            [[ $(read_gfx_observation "$report.el1Fault.access.baseValue") == 0x0 ]]
+            [[ $(read_gfx_observation "$report.el1Fault.baseLoad.loadedValue") == 0x0 ]]
+            [[ $(read_gfx_observation "$report.el1Fault.platformParameters.0.value") == "$value" ]]
+            [[ $(read_gfx_observation "$report.el1Fault.platformParameters.1.value") == 0 ]]
+        else
+            check_absent_gfx_field "$report.el1Fault"
+            [[ $(read_gfx_observation "$index.pcOffset") == 2708 ]]
+            [[ $(read_gfx_observation "$report.mapRequests") == 1 ]]
+            request=$report.mapRequests.0
+            [[ $(read_gfx_observation "$request.callOffset") == 2708 && $(read_gfx_observation "$request.command") == 16 ]]
+            [[ $(read_gfx_observation "$request.requestOffset") == $((396144 + index * 0xc000)) ]]
+            [[ $(read_gfx_observation "$request.physicalAddress") == 0x206400000 ]]
+            [[ $(read_gfx_observation "$request.virtualAddress") == 0xffffff9100000000 ]]
+            [[ $(read_gfx_observation "$request.pageCount") == 8 && $(read_gfx_observation "$request.flags") == 0x21b ]]
+            check_absent_gfx_field "$request.returnedTo"
+            check_absent_gfx_field "$request.result"
+        fi
+    done
+    print "gfx-$mode checked the single $tag input without supplying a device response"
+done
 result=$shadow_control
 
 # The first invocation of each mode has already passed its field checks.

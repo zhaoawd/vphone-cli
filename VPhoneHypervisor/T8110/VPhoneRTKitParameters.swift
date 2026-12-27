@@ -151,8 +151,11 @@ struct VPhoneGFXTableWindow: Encodable {
     let parameters: [Parameter]
     let preload: Data
 
-    init(_ image: VPhoneASCPreload, guestBase: UInt64? = nil) throws {
+    let platform: VPhoneGFXPlatform?
+
+    init(_ image: VPhoneASCPreload, guestBase: UInt64? = nil, platform: VPhoneGFXPlatform? = nil) throws {
         let failure = VPhoneT8110Error("No compatible GFX page table reservation")
+        self.platform = platform
         guard ["a000", "b000"].contains(image.tag),
               let config = image.sections["_rtk_patchbay"], let tables = image.sections["_rtk_page_tables"],
               tables.size == 8 * VPhoneDeviceRAM.pageSize, tables.offset.isMultiple(of: VPhoneDeviceRAM.pageSize),
@@ -163,6 +166,7 @@ struct VPhoneGFXTableWindow: Encodable {
         offset = tables.offset
         count = tables.size
         guard let guestBase else {
+            guard platform == nil else { throw failure }
             base = 0
             declaredSize = 0
             parameters = []
@@ -173,8 +177,16 @@ struct VPhoneGFXTableWindow: Encodable {
               guestBase <= UInt64.max - UInt64(image.memory.count) else { throw failure }
         base = guestBase + UInt64(offset)
         declaredSize = UInt64(count)
+        var entries = [("PTPB", base), ("PTPS", declaredSize)]
+        if let platform {
+            guard guestBase == VPhoneASCPreload.isolatedBase, try args.word("WrAd") == 0,
+                  try args.word("CpAd") == 0, try args.word("IOBA") == 0,
+                  try args.uint32("IOSZ") == 0 else { throw failure }
+            if platform.inputs != .cpu { entries.append(("WrAd", platform.wrapperBase)) }
+            if platform.inputs != .wrapper { entries.append(("CpAd", platform.cpuBase)) }
+        }
         var input = image.memory, fields = [Parameter]()
-        for (tag, value) in [("PTPB", base), ("PTPS", declaredSize)] {
+        for (tag, value) in entries {
             let position = try config.offset + args.wordOffset(tag)
             let initial = try args.word(tag)
             fields.append(Parameter(tag: tag, offset: position, initial: initial, value: value))

@@ -32,6 +32,8 @@ func testGFXWalk() throws {
 }
 
 func testGFXImages(_ directory: URL) throws {
+    let board = try VPhoneD16Board(directory: directory)
+    try rejects { _ = try VPhoneGFXPlatform(board.devices["dcp"], inputs: .both) }
     let images = try VPhoneASCPreload.loadGFX(directory)
     try check(images.map(\.tag) == ["a000", "b000"])
     try check(images.map(\.codeBytes) == [0x54000, 0x60000])
@@ -71,6 +73,23 @@ func testGFXImages(_ directory: URL) throws {
             original.putLE(field.initial, at: field.offset)
         }
         try check(original == image.memory)
+        for selection in [VPhoneGFXPlatform.Inputs.wrapper, .cpu, .both] {
+            let platform = try VPhoneGFXPlatform(board.devices["gfx-asc"], inputs: selection)
+            let configured = try VPhoneGFXTableWindow(image, guestBase: base, platform: platform)
+            let tags = ["PTPB", "PTPS"] + (selection == .cpu ? [] : ["WrAd"]) + (selection == .wrapper ? [] : ["CpAd"])
+            try check(configured.parameters.map(\.tag) == tags)
+            let inputs = try VPhoneGFXSyncFault.parameters(in: configured.preload, section: config)
+            try check(inputs.map(\.value) == [selection == .wrapper ? 0 : 0x2_0600_0000,
+                                               selection == .cpu ? 0 : 0x2_0640_0000, 0, 0])
+            var copy = configured.preload
+            for field in configured.parameters {
+                try check(field.initial == 0 && copy.u64(field.offset) == field.value)
+                copy.putLE(field.initial, at: field.offset)
+            }
+            try check(copy == image.memory)
+            try rejects { _ = try VPhoneGFXTableWindow(image, platform: platform) }
+            try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: base + 0x4000, platform: platform) }
+        }
         try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: 7) }
         try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: UInt64.max - 0x3fff) }
     }

@@ -147,7 +147,9 @@ struct T8110Lab {
             }
             if asc, let mode = VPhoneASCEntry.Mode(rawValue: String(arguments[1].dropFirst(4))) {
                 if gfx.contains(arguments[1]) {
-                    try report(VPhoneASCPreload.loadGFX(directory).map { try VPhoneASCEntry.run($0, mode: mode) })
+                    try report(VPhoneASCPreload.loadGFX(directory).map {
+                        try VPhoneASCEntry.run($0, mode: mode, board: mode.gfxInputs == nil ? nil : board)
+                    })
                 } else {
                     try report(VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode, board: board,
                                                   directory: directory, stream: stream))

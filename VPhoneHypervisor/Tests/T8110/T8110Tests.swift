@@ -94,6 +94,7 @@ struct T8110Tests {
             try testGFXGuardModel()
             try testGFXShadowTables()
             try testGFXSyncFault()
+            try testGFXPlatform()
             try testAPDebugRegisters()
             try testSART()
             try testNVMMU()
