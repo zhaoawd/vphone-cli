@@ -17,6 +17,33 @@ func testGFXWalk() throws {
     let result = try checkWalk(bytes, va: address, root: base, control: tcr)
     try check(result.ipa == "0x800003fff" && result.path.count == 3)
     try check(result.path[0].entry == "0x80007c028")
+    let resolved = try VPhoneGFXWalk.resolve(address: address, control: tcr, root: base, base: base, tables: bytes)
+    try check(resolved.physical == result.physical && resolved.leafAddress == base + UInt64(leaf))
+    try check(resolved.leaf == result.leaf && resolved.plainTables && result.plainTables)
+    let before = bytes
+    var alternate = bytes
+    alternate.putLE(base + UInt64(page) + 3, at: first)
+    try check(try !VPhoneGFXWalk.resolve(address: address, control: tcr, root: base,
+                                         base: base, tables: alternate).plainTables)
+    // Every page in the reservation can be a child, except the root
+    // and a page already visited. Include the last eight-byte slot.
+    for child in 0 ..< 8 {
+        var moved = bytes
+        moved.putLE(base + UInt64(child * page) + 0x403, at: second)
+        if child < 2 {
+            try rejects { _ = try checkWalk(moved, va: address, root: base, control: tcr) }
+            try rejects { _ = try VPhoneGFXWalk.resolve(address: address, control: tcr, root: base,
+                                                         base: base, tables: moved) }
+            continue
+        }
+        let slot = child * page + 2047 * 8
+        moved.putLE(bytes.u64(leaf), at: slot)
+        let full = try checkWalk(moved, va: address, root: base, control: tcr)
+        let quick = try VPhoneGFXWalk.resolve(address: address, control: tcr, root: base, base: base, tables: moved)
+        try check(full.leafAddress == base + UInt64(slot) && quick.leafAddress == full.leafAddress)
+        try check(full.physical == 0x8_0000_3FFF && quick.physical == full.physical)
+    }
+    try check(bytes == before)
     try rejects { _ = try checkWalk(bytes, va: high - 1, root: base, control: tcr) }
     try rejects { _ = try checkWalk(bytes, va: address, root: base + 8, control: tcr) }
     try rejects { _ = try checkWalk(bytes.dropLast(), va: address, root: base, control: tcr) }

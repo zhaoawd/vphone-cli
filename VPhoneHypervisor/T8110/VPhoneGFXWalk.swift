@@ -17,6 +17,28 @@ struct VPhoneGFXWalk: Encodable {
     private enum CodingKeys: CodingKey { case path, ipa }
 
     init(address: UInt64, control: UInt64, root: UInt64, base: UInt64, tables: Data) throws {
+        var steps = [Step]()
+        func hex(_ x: UInt64) -> String { "0x" + String(x, radix: 16) }
+        let result = try Self.resolve(address: address, control: control, root: root, base: base, tables: tables) {
+            steps.append(Step(entry: hex($0), descriptor: hex($1)))
+        }
+        path = steps
+        leaf = result.leaf
+        leafAddress = result.leafAddress
+        plainTables = result.plainTables
+        physical = result.physical
+        ipa = hex(physical)
+    }
+
+    struct Translation {
+        let physical, leaf, leafAddress: UInt64
+        let plainTables: Bool
+    }
+
+    /// Use the same bounds and cycle checks for reported paths and for
+    /// repeated lookups that need no strings or path array.
+    static func resolve(address: UInt64, control: UInt64, root: UInt64, base: UInt64, tables: Data,
+                        visit: (UInt64, UInt64) -> Void = { _, _ in }) throws -> Translation {
         let failure = VPhoneT8110Error("Unsupported GFX translation table or address")
         let page = UInt64(VPhoneDeviceRAM.pageSize)
         let limit: UInt64 = 1 << 36
@@ -25,30 +47,27 @@ struct VPhoneGFXWalk: Encodable {
               base < limit, base.isMultiple(of: page), root == base,
               tables.count == 8 * Int(page), UInt64(tables.count) <= limit - base else { throw failure }
         var next = root
-        var visited = Set<UInt64>()
-        var steps = [Step]()
-        func hex(_ x: UInt64) -> String { "0x" + String(x, radix: 16) }
+        var visited: UInt8 = 0
         var descriptor: UInt64 = 0
         var entry: UInt64 = 0
         var plain = true
-        for shift in [36, 25, 14] {
-            guard next >= base, next - base <= UInt64(tables.count) - page,
-                  visited.insert(next).inserted else { throw failure }
+        for level in 0 ..< 3 {
+            guard next >= base, next - base <= UInt64(tables.count) - page else { throw failure }
+            let bit = UInt8(1) << ((next - base) / page)
+            guard visited & bit == 0 else { throw failure }
+            visited |= bit
+            let shift = 36 - level * 11
             let index = (address >> shift) & (shift == 36 ? 7 : 2047)
             entry = next + index * 8
             descriptor = tables.u64(Int(entry - base))
             guard descriptor & 3 == 3 else { throw failure }
-            steps.append(Step(entry: hex(entry), descriptor: hex(descriptor)))
+            visit(entry, descriptor)
             next = descriptor & 0x0000_FFFF_FFFF_C000
             guard next < limit else { throw failure }
             if shift != 14, descriptor != next | 0x403 { plain = false }
         }
-        path = steps
-        leaf = descriptor
-        leafAddress = entry
-        plainTables = plain
-        physical = next | (address & (page - 1))
-        ipa = hex(physical)
+        return Translation(physical: next | (address & (page - 1)), leaf: descriptor,
+                           leafAddress: entry, plainTables: plain)
     }
 }
 

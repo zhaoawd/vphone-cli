@@ -187,7 +187,7 @@ struct VPhoneGFXShadowTables: Equatable {
         let base = try register(rn), scaled = try register(rm)
         guard ipa == guestRoot + UInt64(offset), far == alias + UInt64(offset),
               base == alias + UInt64(2 * size), scaled == UInt64(index) else { throw bad }
-        let slot = try VPhoneGFXWalk(address: far, control: control, root: guestRoot, base: guestRoot, tables: guestTables)
+        let slot = try VPhoneGFXWalk.resolve(address: far, control: control, root: guestRoot, base: guestRoot, tables: guestTables)
         let before = guestTables.u64(offset), value = try register(rt)
         guard slot.plainTables, slot.physical == ipa,
               try Self.permission(forLeaf: slot.leaf, sprrEL1: sprrEL1, guarded: true) == .rw,
