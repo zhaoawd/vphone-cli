@@ -75,26 +75,21 @@ struct VPhoneD16Diagnostic {
         try diagnostic.set(HV_REG_X14, 0)
         if let storage {
             guard staging == nil else { throw VPhoneT8110Error("Mixed ANS and staging test") }
-            let ram = storage.ram
+            let parameters = storage.memory.parameters
             if let frame {
                 guard frame.trace.origin == .synthetic, display?.loop != nil, storage.commandCount == 8,
-                      frame.ram.base + UInt64(frame.ram.size) == ram.base else {
+                      frame.ram.base + UInt64(frame.ram.size) == parameters.base else {
                     throw VPhoneT8110Error("Expected disjoint cyclic frame and ANS queue memory")
                 }
             }
-            try bus.attachANS(ram: ram, image: storage.image)
-            return try ram.withReadOnlyMapping { bytes in
-                try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,
-                                        UInt64(HV_MEMORY_READ)), "map ANS RAM")
-                defer { hv_vm_unmap(ram.base, ram.size) }
-                try requireHV(hv_vm_protect(ram.base + 0x4000, 0xC000, UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)),
-                              "ANS queue pages")
+            try bus.attachANS(ram: storage.memory.dma, image: storage.image)
+            return try storage.withMapping {
                 if let frame {
                     return try diagnostic.runFrame(ipa, frame, storage: storage, display: display, render: render, compute: compute)
                 }
                 try diagnostic.set(HV_REG_X10, 0)
                 try diagnostic.set(HV_REG_X11, 0)
-                try diagnostic.set(HV_REG_X30, ram.base)
+                try diagnostic.set(HV_REG_X30, parameters.base)
                 var report = try diagnostic.execute(ipa, storage: storage)
                 report.storage = try storage.verify(diagnostic.get(HV_REG_X13))
                 report.program = "D16 ANS2 read-only diagnostic"
@@ -159,12 +154,13 @@ struct VPhoneD16Diagnostic {
                 let inputs = [HV_REG_X10, HV_REG_X11, HV_REG_X12, HV_REG_X14, HV_REG_X15, HV_REG_X16,
                               HV_REG_X21, HV_REG_X22, HV_REG_X23, HV_REG_X24, HV_REG_X25, HV_REG_X26,
                               HV_REG_X27, HV_REG_X28, HV_REG_X29, HV_REG_X30]
+                let parameters = storage.memory.parameters
                 for (index, register) in inputs.enumerated() {
-                    try storage.ram.storeWord(get(register), at: storage.ram.base + 0x100 + UInt64(index * 8))
+                    try parameters.storeWord(get(register), at: parameters.base + 0x100 + UInt64(index * 8))
                 }
                 try set(HV_REG_X10, 0)
                 try set(HV_REG_X11, 0)
-                try set(HV_REG_X30, storage.ram.base)
+                try set(HV_REG_X30, parameters.base)
             }
             var report = try execute(ipa, frame: frame, storage: storage, display: display, render: render, compute: compute)
             report.displaySwap = try display?.finish(id: get(HV_REG_X27))
@@ -327,7 +323,8 @@ struct VPhoneD16Diagnostic {
             case 0x24:
                 if let storage, fault.physical_address == bus.board.storage.nvme.base + 0x2490C ||
                     fault.physical_address == bus.board.storage.nvme.base + 0x24910 {
-                    try storage.ram.guestWrite(at: storage.ram.base + 0x4000, count: 0xC000)
+                    let ram = storage.memory.dma
+                    try ram.guestWrite(at: ram.base, count: VPhoneANSMemory.queueBytes)
                 }
                 try access(syndrome, ipa: fault.physical_address)
                 if graphics.hasSubmission {

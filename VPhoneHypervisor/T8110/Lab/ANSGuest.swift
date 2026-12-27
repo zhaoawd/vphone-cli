@@ -1,4 +1,5 @@
 import Foundation
+import Hypervisor
 import zlib
 
 /// Read the manifest-matched D16AP tree as the contents of a disposable
@@ -17,7 +18,7 @@ struct VPhoneANSGuest {
         var queues: Queues?
     }
 
-    let ram: VPhoneDeviceRAM
+    let memory: VPhoneANSMemory
     let report: Report
     let image: Data
     private let queueRequest: UInt32?
@@ -45,26 +46,41 @@ struct VPhoneANSGuest {
         queueRequest = negotiateQueues ? 0x0001_0003 : nil
         let line = board.storage.irq
         report = Report(payloadBytes: size, blocks: blocks, crc32: checksum, irq: line)
-        // Double buffering and DCP IPC extend beyond the standalone ANS base.
-        // Keep the two allocations disjoint within the lab's 256 MiB AP range.
-        let base = frame.map { $0.base + UInt64($0.size) } ?? 0x8_0200_0000
-        guard base >= 0x8_0000_0000, base <= 0x8_1000_0000 - 0x50000 else {
-            throw VPhoneT8110Error("No room for ANS diagnostic RAM")
-        }
-        ram = try VPhoneDeviceRAM(base: base, size: 0x50000)
+        memory = try VPhoneANSMemory(after: frame)
         let values: [UInt64] = gates + [
             asc.base, board.storage.nvme.base, board.aic.base + VPhoneAIC2.maskClear + UInt64(line / 32) * 4,
             1 << (line % 32), 0x10000 | UInt64(line), UInt64(blocks), UInt64(checksum),
             UInt64(queueRequest ?? 0),
         ]
-        for (index, word) in values.enumerated() { try ram.storeWord(word, at: ram.base + UInt64(index * 8)) }
-        try ram.store(Data(repeating: 0xA5, count: 0x40000), at: ram.base + 0x10000)
+        let parameters = memory.parameters
+        for (index, word) in values.enumerated() { try parameters.storeWord(word, at: parameters.base + UInt64(index * 8)) }
+        try memory.dma.store(Data(repeating: 0xA5, count: VPhoneANSMemory.payloadBytes),
+                             at: memory.dma.base + UInt64(VPhoneANSMemory.queueBytes))
+    }
+
+    func withMapping<T>(_ body: () throws -> T) throws -> T {
+        func map(_ ram: VPhoneDeviceRAM, _ use: () throws -> T) throws -> T {
+            try ram.withReadOnlyMapping { bytes in
+                try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,
+                                        UInt64(HV_MEMORY_READ)), "map ANS RAM")
+                defer { hv_vm_unmap(ram.base, ram.size) }
+                return try use()
+            }
+        }
+        return try map(memory.parameters) {
+            try map(memory.dma) {
+                try requireHV(hv_vm_protect(memory.dma.base, VPhoneANSMemory.queueBytes,
+                                            UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "ANS queue pages")
+                return try body()
+            }
+        }
     }
 
     func verify(_ checksum: UInt64) throws -> Report {
         guard checksum == report.crc32 else { throw VPhoneT8110Error("ANS guest checksum mismatch") }
+        let ram = memory.dma
         for index in 0 ..< 64 {
-            let address = ram.base + 0x10000 + UInt64((index ^ 1) * 4096)
+            let address = ram.base + UInt64(VPhoneANSMemory.queueBytes) + UInt64((index ^ 1) * 4096)
             let data = try ram.copy(at: address, count: 4096)
             if index < report.blocks {
                 guard data == image[(index * 4096) ..< (index + 1) * 4096] else {
@@ -78,8 +94,8 @@ struct VPhoneANSGuest {
         if let queueRequest {
             // The two Create commands reused slots 0 and 1 after wrap.
             // Read back both feature commands and their retained completions.
-            let sq = try ram.copy(at: ram.base + 0x4000, count: 4 * 64)
-            let cq = try ram.copy(at: ram.base + 0x5000, count: 4 * 16)
+            let sq = try ram.copy(at: ram.base, count: 4 * 64)
+            let cq = try ram.copy(at: ram.base + 0x1000, count: 4 * 16)
             for (slot, opcode): (Int, UInt8) in [(0, 5), (1, 1), (2, 9), (3, 10)] {
                 guard sq[slot * 64] == opcode, sq.u16(slot * 64 + 2) == slot,
                       cq.u16(slot * 16 + 10) == 0, cq.u16(slot * 16 + 12) == slot,

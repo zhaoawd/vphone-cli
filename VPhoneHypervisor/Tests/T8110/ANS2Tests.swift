@@ -1,9 +1,33 @@
 import Foundation
 
 func testANS2(_ board: VPhoneD16Board) throws {
+    let control = try VPhoneDeviceRAM(base: 0x8_0000_0000, size: 0x50000)
+    try exerciseANS2(board, ram: control)
+    print("Verified ANS2 linear queues, NVMMU, Identify, Read, completion wrap and IRQ masking")
+    print("Verified ANS2 queue counts, completion SQID and ordering across creation, deletion and reset")
+    let standalone = try VPhoneANSMemory()
+    try check(standalone.parameters.base == 0x8_0200_0000 && standalone.dma.base == 0x8_0200_4000)
+    let frame = try VPhoneDeviceRAM(base: control.base, size: (32 << 20) + VPhoneDCPMemory.scratchSize)
+    let joined = try VPhoneANSMemory(after: frame)
+    let parameters = joined.parameters
+    try check(parameters.base == frame.base + UInt64(frame.size) && parameters.size == 0x4000)
+    try check(joined.dma.base == parameters.base + 0x4000 && joined.dma.size == 0x4C000)
+    let header = Data(repeating: 0x67, count: parameters.size)
+    try parameters.store(header, at: parameters.base)
+    try exerciseANS2(board, ram: joined.dma, parameters: parameters.base)
+    try check(try parameters.copy(at: parameters.base, count: header.count) == header)
+    let limit = try VPhoneDeviceRAM(base: control.base, size: (256 << 20) - 0x50000)
+    let last = try VPhoneANSMemory(after: limit)
+    try check(last.dma.base + UInt64(last.dma.size) == 0x8_1000_0000)
+    let over = try VPhoneDeviceRAM(base: control.base, size: limit.size + 0x4000)
+    try rejects { _ = try VPhoneANSMemory(after: over) }
+    try rejects { _ = try VPhoneANSMemory(after: standalone.parameters) }
+    print("Verified ANS2 diagnostic parameter isolation and DMA boundaries")
+}
+
+private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, parameters: UInt64? = nil) throws {
     let image = Data((0 ..< (4096 * 64)).map { UInt8(truncatingIfNeeded: $0 / 251) })
     let bus = try VPhoneD16Bus(board: board)
-    let ram = try VPhoneDeviceRAM(base: 0x8_0000_0000, size: 0x50000)
     try rejects { try bus.attachANS(ram: ram, image: Data(count: 1)) }
     try bus.attachANS(ram: ram, image: image)
     try rejects { try bus.attachANS(ram: ram, image: image) }
@@ -41,6 +65,14 @@ func testANS2(_ board: VPhoneD16Board) throws {
     try rejects { try set(0x14, 0x460001) } // SQ and CQ overlap
     try check(try read(0x1C) == 0)
     try set(0x30, adminCQ, 8)
+    if let parameters {
+        for (register, valid): (UInt64, UInt64) in [(0x28, admin), (0x30, adminCQ), (0x28108, adminTCB), (0x28110, ioTCB)] {
+            try set(register, parameters, 8)
+            try rejects { try set(0x14, 0x460001) }
+            try check(try read(0x1C) == 0 && !bus.irq)
+            try set(register, valid, 8)
+        }
+    }
     try set(0x14, 0x460001)
     try check(try read(0x1C) == 1 && read(0x28110, 8) == ioTCB)
     try rejects { try set(0x24, 0) }
@@ -91,8 +123,10 @@ func testANS2(_ board: VPhoneD16Board) throws {
     try post(2, 6, output, 0, 0, ns: 1)
     try check(try ram.word(at: output) == 64 && ram.copy(at: output + 130, count: 1).first == 12)
     try complete(1, 2)
+    if let parameters { try rejects { try post(1, 5, parameters, 0x30001, 3) } }
     try post(1, 5, ioCQ, 0x30001, 3)
     try complete(2, 1)
+    if let parameters { try rejects { try post(3, 1, parameters, 0x30001, 0x10001) } }
     try post(3, 1, io, 0x30001, 0x10001)
     try complete(3, 3)
     try post(0, 6, output, 1, 0)
@@ -107,6 +141,21 @@ func testANS2(_ board: VPhoneD16Board) throws {
     try post(1, 1, output, 7, 0, ns: 1, data: true)
     try complete(2, 1, data: true, status: 0x20)
     let saved = try ram.copy(at: output, count: 4096)
+    if let parameters {
+        let queue = try ram.copy(at: ioCQ, count: 64)
+        let list = output + 0x2000
+        try ram.storeWord(output + 0x3000, at: list)
+        let preceding = try ram.copy(at: output + 0x3000, count: 4096)
+        for address in [parameters, admin - 4096, admin + UInt64(ram.size)] {
+            try rejects { try post(1, 2, address, 0, 0, ns: 1, data: true) }
+            try rejects { try post(1, 2, output, 0, 0, 1, second: address, ns: 1, data: true) }
+            try rejects { try post(1, 2, output, 0, 0, 2, second: address, ns: 1, data: true) }
+            try ram.storeWord(address, at: list + 8)
+            try rejects { try post(1, 2, output, 0, 0, 2, second: list, ns: 1, data: true) }
+            try check(try ram.copy(at: output, count: 4096) == saved && ram.copy(at: output + 0x3000, count: 4096) == preceding)
+            try check(try ram.copy(at: ioCQ, count: 64) == queue && !bus.irq)
+        }
+    }
     try rejects { try post(1, 2, ioTCB, 0, 0, ns: 1, data: true) }
     try rejects { try post(1, 2, output, 0, 0, 1, second: ioCQ, ns: 1, data: true) }
     try check(try ram.copy(at: output, count: 4096) == saved && !bus.irq)
@@ -194,6 +243,4 @@ func testANS2(_ board: VPhoneD16Board) throws {
     try issue(9, 7)
     ram.invalidate()
     try rejects { _ = try read(0x1300) }
-    print("Verified ANS2 linear queues, NVMMU, Identify, Read, completion wrap and IRQ masking")
-    print("Verified ANS2 queue counts, completion SQID and ordering across creation, deletion and reset")
 }
