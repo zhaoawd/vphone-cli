@@ -42,6 +42,9 @@ struct VPhoneG14VertexDispatch {
     }
 }
 
+/// Placement changes only the synthetic stream, never the trace schema.
+enum VPhoneG14VDMPlacement { case contiguous, linked, called }
+
 /// The list and strip fixtures cover the same three disjoint quads.
 /// Indexed draws share the vertex and varying tables.
 enum VPhoneG14Geometry: String {
@@ -263,7 +266,7 @@ extension VPhoneFrameTrace {
     /// The intermediate remains private to the compositor.
     func withGeometry(_ program: VPhoneAGXRenderProgram, textureLayout: VPhoneG14Texture.Layout = .linear,
                       shape: VPhoneG14Geometry = .triangles, overlay: VPhoneAGXRenderProgram? = nil,
-                      vertices: VPhoneG14VertexDispatch? = nil, linkedVDM: Bool = false) throws -> Self {
+                      vertices: VPhoneG14VertexDispatch? = nil, vdmPlacement: VPhoneG14VDMPlacement = .contiguous) throws -> Self {
         guard origin == .synthetic, ramBase == 0x8_0000_0000, geometry == nil,
               let index = regions.firstIndex(where: { $0.address == contexts }),
               contexts == ramBase, regions[index].data.count == 6 * 0x4000, context == 2 else {
@@ -294,7 +297,7 @@ extension VPhoneFrameTrace {
         for (i, word) in vdm.enumerated() { blocks[0].page.putLE(word, at: i * 4) }
         var result = self
         var tables = regions[index].data
-        if linkedVDM {
+        if vdmPlacement != .contiguous {
             // Split at record boundaries. Keep the first PPP and all shader,
             // vertex and texture addresses identical to the contiguous case.
             let stream = try VPhoneG14VDM.scan { vdm[$0 / 4] }
@@ -303,14 +306,22 @@ extension VPhoneFrameTrace {
             let split = last.ppp == 0 ? first.offset : last.ppp
             let tail = last.offset > split ? last.offset : last.end
             let middleVA: UInt64 = 0xF8_0000, tailVA: UInt64 = 0xFA_0000
-            func jump(_ address: UInt64) -> Data {
+            func link(_ address: UInt64, call: Bool = false) -> Data {
                 var bytes = Data(count: 8)
-                bytes.putLE(UInt32(4 << 29) | UInt32(address >> 32), at: 0)
+                bytes.putLE(UInt32(4 << 29) | (call ? 1 << 28 : 0) | UInt32(address >> 32), at: 0)
                 bytes.putLE(UInt32(truncatingIfNeeded: address), at: 4)
                 return bytes
             }
-            let middle = blocks[0].page.subdata(in: split ..< tail) + jump(tailVA)
-            let end = blocks[0].page.subdata(in: tail ..< stream.length)
+            var branch = link(middleVA, call: vdmPlacement == .called)
+            let middle = blocks[0].page.subdata(in: split ..< tail) + link(tailVA)
+            var end = blocks[0].page.subdata(in: tail ..< stream.length)
+            if vdmPlacement == .called {
+                // The same middle fragment jumps to a return-only barrier.
+                // Resume in the caller with the original tail and terminator.
+                branch.append(end)
+                end = Data(count: 4)
+                end.putLE(UInt32(1 << 29 | 1 << 27), at: 0)
+            }
             for (va, physical, bytes) in [(middleVA, ramBase + 0xFC_8000, middle), (tailVA, ramBase + 0xFC_0000, end)] {
                 let pte = 3 * 0x4000 + Int(va / 0x4000) * 8
                 guard tables.u64(pte) == 0 else { throw VPhoneT8110Error("VDM continuation is already mapped") }
@@ -318,7 +329,7 @@ extension VPhoneFrameTrace {
                 result.regions.append(.init(address: physical, data: bytes))
             }
             blocks[0].page.resetBytes(in: split ..< stream.length)
-            blocks[0].page.replaceSubrange(split ..< split + 8, with: jump(middleVA))
+            blocks[0].page.replaceSubrange(split ..< split + branch.count, with: branch)
         }
         if let binding = vertices?.binding {
             // The synthetic AP updates one position pointer after display

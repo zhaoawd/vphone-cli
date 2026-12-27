@@ -5,10 +5,11 @@ func testG14FrameCompute(_ board: VPhoneD16Board, _ program: VPhoneAGXRenderProg
     let scalar: VPhoneAGXDispatch.Run = { bytes, input, count in
         (try VPhoneAGXComputeProgram(code: bytes).evaluate(input, threads: count), false)
     }
-    for indirect in [false, true] {
+    for placement: VPhoneG14VDMPlacement in [.contiguous, .linked, .called] {
+        let indirect = placement != .contiguous
         let loop = try VPhoneG14Loop(board: board, compute: scaleCode, draw: program, count: 260,
                                     background: indirect ? fill : nil, doubleBuffered: indirect,
-                                    linkedVDM: indirect, indirectCDM: indirect, chainedCDM: indirect, frameCompute: true)
+                                    vdmPlacement: placement, indirectCDM: indirect, chainedCDM: indirect, frameCompute: true)
         let memory = loop.memory, args = loop.descriptor
         let trace = memory.trace, ram = memory.ram
         try memory.configureDisplay()

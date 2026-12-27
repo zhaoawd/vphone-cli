@@ -12,7 +12,7 @@ function cleanup_dcp_frame_test() {
     rm -f "$out"/boot-{fill,tex,fill-tex,tex-fill}-{dcp-frame,dcp-frame-reference}.{json,png}
     rm -f "$out"/vertices-{fill,tex,fill-tex,tex-fill}-{queue.json,dcp-frame.json,dcp-frame-reference.json,dcp-frame.png,dcp-frame-reference.png}
     rm -f "$out"/{dcp-frames,dcp-frames-metal}.json
-    rm -f "$out"/indirect-{fill,tex,fill-tex,tex-fill}-{queue.json,grids.json,report.json,frame.png}
+    rm -f "$out"/indirect-{linked,called}-{fill,tex,fill-tex,tex-fill}-{queue.json,grids.json,report.json,frame.png}
     rmdir "$out"
 }
 trap cleanup_dcp_frame_test EXIT
@@ -100,26 +100,30 @@ for fragment in fill tex fill-tex tex-fill; do
     done
     print "CDM generated 12 $fragment vertices and both DCP frames matched the static position controls"
 
-    indirect="$out/indirect-$fragment"
-    "$lab" dcp-frame-sample "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_${fragment%%-*}.gpulib" \
-        "$indirect-queue.json" "${overlay[@]}" --computed-vertices --indirect-cdm --linked-vdm
-    "$lab" cdm "$inputs" "$indirect-queue.json" > "$indirect-grids.json"
-    [[ $(plutil -extract 0.mode raw -o - "$indirect-grids.json") == 1 ]]
-    [[ $(plutil -extract 1.mode raw -o - "$indirect-grids.json") == 2 ]]
-    [[ $(plutil -extract 1.localSize raw -o - "$indirect-grids.json") == 4 ]]
-    [[ $(plutil -extract 1.dispatch.threads raw -o - "$indirect-grids.json") == 12 ]]
-    "$lab" dcp-frame "$inputs" "$indirect-queue.json" "$indirect-frame.png" > "$indirect-report.json"
-    [[ $(plutil -extract guest.console raw -o - "$indirect-report.json") == DITTGR ]]
-    [[ $(plutil -extract completion.event raw -o - "$indirect-report.json") == 67 ]]
-    [[ $(plutil -extract bootDisplay.afk.endResult raw -o - "$indirect-report.json") == 0 ]]
-    cmp "$generated-dcp-frame.png" "$indirect-frame.png"
-    print "Indirect CDM grids and linked VDM matched direct $fragment output through DCP"
+    for placement in linked called; do
+        indirect="$out/indirect-$placement-$fragment"
+        "$lab" dcp-frame-sample "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_${fragment%%-*}.gpulib" \
+            "$indirect-queue.json" "${overlay[@]}" --computed-vertices --indirect-cdm "--$placement-vdm"
+        "$lab" cdm "$inputs" "$indirect-queue.json" > "$indirect-grids.json"
+        [[ $(plutil -extract 0.mode raw -o - "$indirect-grids.json") == 1 ]]
+        [[ $(plutil -extract 1.mode raw -o - "$indirect-grids.json") == 2 ]]
+        [[ $(plutil -extract 1.localSize raw -o - "$indirect-grids.json") == 4 ]]
+        [[ $(plutil -extract 1.dispatch.threads raw -o - "$indirect-grids.json") == 12 ]]
+        "$lab" dcp-frame "$inputs" "$indirect-queue.json" "$indirect-frame.png" > "$indirect-report.json"
+        [[ $(plutil -extract guest.console raw -o - "$indirect-report.json") == DITTGR ]]
+        [[ $(plutil -extract completion.event raw -o - "$indirect-report.json") == 67 ]]
+        [[ $(plutil -extract bootDisplay.afk.endResult raw -o - "$indirect-report.json") == 0 ]]
+        cmp "$generated-dcp-frame.png" "$indirect-frame.png"
+        print "Indirect CDM grids and $placement VDM matched direct $fragment output through DCP"
+    done
 done
 
 # These controls send only the last image from each buffer.
 function boot_sequence_field() { plutil -extract "$1" raw -o - "$report"; }
 for mode switches in frames "--double-buffer --display-irq" dcp-frames "--display-irq" \
-        dcp-frames "--double-buffer --display-irq --display-irq"; do
+        dcp-frames "--double-buffer --display-irq --display-irq" \
+        frames "--called-vdm --linked-vdm" frames "--linked-vdm --called-vdm" \
+        frames "--called-vdm --called-vdm" frames "--linked-vdm --linked-vdm"; do
     if "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" 3 ${=switches} >/dev/null 2>&1; then
         print -u2 "Unexpected acceptance of $mode $switches"
         exit 1
@@ -290,10 +294,12 @@ for mode frames in dcp-frames 8 dcp-frames 9 dcp-frames-metal 259 dcp-frames-met
 done
 
 # Every AP callback waits for its own swap, even after the AFK sequence byte wraps.
-for mode frames tx rx in dcp-frames 2 0 0 dcp-frames 3 0 0 dcp-frames-metal 84 3 1 dcp-frames-metal 259 9 4; do
+for mode frames tx rx placement in dcp-frames 2 0 0 linked dcp-frames 3 0 0 linked \
+        dcp-frames-metal 84 3 1 linked dcp-frames-metal 259 9 4 linked \
+        dcp-frames 3 0 0 called dcp-frames-metal 84 3 1 called; do
     report="$out/$mode.json"
     "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
-        "$shaders/draw_fill.gpulib" --display-stream --frame-compute --linked-vdm --indirect-cdm --chained-cdm > "$report"
+        "$shaders/draw_fill.gpulib" --display-stream --frame-compute "--$placement-vdm" --indirect-cdm --chained-cdm > "$report"
     (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
     (( $(boot_sequence_field guest.irqCount) == 1 + 3 * frames && $(boot_sequence_field guest.computeSubmissions) == frames ))
     (( $(boot_sequence_field guest.displaySwap.id) == frames && $(boot_sequence_field liveDisplay.firstFrame) == 1 ))
@@ -309,5 +315,5 @@ for mode frames tx rx in dcp-frames 2 0 0 dcp-frames 3 0 0 dcp-frames-metal 84 3
     if [[ $mode == dcp-frames-metal ]]; then
         (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
-    print "$mode verified all $frames synchronous swaps, including $tx TX and $rx RX ring wraps"
+    print "$mode verified all $frames synchronous swaps with $placement VDM, including $tx TX and $rx RX ring wraps"
 done

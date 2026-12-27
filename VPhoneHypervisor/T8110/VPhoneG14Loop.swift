@@ -16,7 +16,7 @@ struct VPhoneG14Loop {
 
     init(board: VPhoneD16Board, compute: Data, draw: VPhoneAGXRenderProgram, count: Int,
          background: VPhoneAGXRenderProgram? = nil, timing: VPhoneDCPAFK.Timing? = nil,
-         doubleBuffered: Bool = false, computedVertices: Bool = false, linkedVDM: Bool = false,
+         doubleBuffered: Bool = false, computedVertices: Bool = false, vdmPlacement: VPhoneG14VDMPlacement = .contiguous,
          indirectCDM: Bool = false, chainedCDM: Bool = false, frameCompute: Bool = false) throws {
         guard (2 ... 1024).contains(count), draw.operation == .sample,
               let graphics = board.devices["gfx-asc"], graphics.interrupts.count >= 4 else {
@@ -34,7 +34,7 @@ struct VPhoneG14Loop {
                                                    vertices: generated, indirectCDM: indirectCDM, chainedCDM: chainedCDM)
             .withFirmwareQueue(cyclic: frameCompute)
             .withGeometry(background ?? draw, textureLayout: .gpu, shape: background == nil ? .triangles : .rebind,
-                          overlay: background == nil ? nil : draw, vertices: generated, linkedVDM: linkedVDM)
+                          overlay: background == nil ? nil : draw, vertices: generated, vdmPlacement: vdmPlacement)
             .withGraphicsQueues(cyclic: true)
         let frame = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: true, doubleBuffered: doubleBuffered)
         memory = frame
