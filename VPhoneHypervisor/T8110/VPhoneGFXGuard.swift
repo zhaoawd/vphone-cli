@@ -169,3 +169,131 @@ enum VPhoneGFXGuardPolicy {
         }
     }
 }
+
+// MARK: - GL1 Map Request & Post-Map Stage-2 MMIO Observation
+
+/// Decoded GL1 `command == 0x10` (`__rtk_mmu_map`) request descriptor read from
+/// guest writable memory at `GENTER #1`.
+struct VPhoneGFXMapRequest: Encodable, Equatable {
+    static let mapCommand: UInt32 = 0x10
+    static let headerBytes = 16
+    static let payloadBytes = 36
+
+    let callOffset: Int
+    var returnedTo: Int?
+    let requestOffset: Int
+    let command: UInt32
+    let virtualAddress: String
+    let physicalAddress: String
+    let pageCount: UInt64
+    let flags: String
+    var result: String?
+
+    init(callOffset: Int, requestAddress: UInt64, virtual: UInt64, codeBytes: Int, memorySize: Int,
+         readBytes: (Int, Int) -> Data) throws {
+        let invalid = VPhoneT8110Error("Invalid GFX GL1 map request")
+        guard memorySize > codeBytes, virtual <= .max - UInt64(memorySize),
+              requestAddress >= virtual + UInt64(codeBytes),
+              requestAddress - virtual <= UInt64(memorySize - Self.headerBytes),
+              requestAddress.isMultiple(of: 8) else { throw invalid }
+        let headerOffset = Int(requestAddress - virtual)
+        let header = readBytes(headerOffset, Self.headerBytes)
+        guard header.count == Self.headerBytes else { throw invalid }
+        let cmd = header.u32(0)
+        let payloadAddress = header.u64(8)
+        guard cmd == Self.mapCommand,
+              payloadAddress >= virtual + UInt64(codeBytes),
+              payloadAddress - virtual <= UInt64(memorySize - Self.payloadBytes),
+              payloadAddress.isMultiple(of: 8) else { throw invalid }
+        let payloadOffset = Int(payloadAddress - virtual)
+        let body = readBytes(payloadOffset, Self.payloadBytes)
+        guard body.count == Self.payloadBytes else { throw invalid }
+        let vaPFN = body.u64(0)
+        let physPFN = body.u64(8)
+        let count = body.u64(16)
+        let rawFlags = body.u32(24)
+        let page = UInt64(VPhoneDeviceRAM.pageSize)
+        guard count > 0, rawFlags >> 24 == 0,
+              vaPFN < (1 << 50), count <= (1 << 50) - vaPFN,
+              physPFN <= (1 << (36 - 14)), count <= (1 << (36 - 14)) - physPFN else { throw invalid }
+        // 64-bit canonical TTBR1 address check: high 25 bits all 1 (39-bit T1SZ=25).
+        let canonicalVA = vaPFN << 14
+        let byteCount = count * page
+        let (endVA, overflow) = canonicalVA.addingReportingOverflow(byteCount)
+        guard canonicalVA | ((1 << 39) - 1) == .max, !overflow || endVA == 0 else { throw invalid }
+        let pa = physPFN << 14
+        self.callOffset = callOffset
+        self.requestOffset = headerOffset
+        self.command = cmd
+        self.virtualAddress = "0x" + String(canonicalVA, radix: 16)
+        self.physicalAddress = "0x" + String(pa, radix: 16)
+        self.pageCount = count
+        self.flags = "0x" + String(rawFlags, radix: 16)
+    }
+}
+
+/// Read-only verification of a post-`command == 0x10` Stage-2 MMIO trap,
+/// proving that Guest Stage-1 translated the mapped TTBR1 virtual address
+/// into the exact trapped Stage-2 IPA with Device-memory attributes.
+struct VPhoneGFXMMIOAccess: Encodable, Equatable {
+    let pc: String
+    let pcOffset: Int
+    let syndrome: String
+    let virtualAddress: String
+    let physicalAddress: String
+    let write: Bool
+    let width: Int
+    let register: UInt32
+    let instructionWord: String
+    let attrIndex: Int
+    let leafDescriptor: String
+    let el1ShadowLeaf: String
+    let el1Permission: VPhoneGFXShadowTables.Permission
+    let gl1Permission: VPhoneGFXShadowTables.Permission
+    let walk: VPhoneGFXWalk
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.pc == rhs.pc && lhs.pcOffset == rhs.pcOffset && lhs.syndrome == rhs.syndrome &&
+            lhs.virtualAddress == rhs.virtualAddress && lhs.physicalAddress == rhs.physicalAddress &&
+            lhs.write == rhs.write && lhs.width == rhs.width && lhs.register == rhs.register &&
+            lhs.instructionWord == rhs.instructionWord && lhs.attrIndex == rhs.attrIndex &&
+            lhs.leafDescriptor == rhs.leafDescriptor && lhs.el1ShadowLeaf == rhs.el1ShadowLeaf &&
+            lhs.el1Permission == rhs.el1Permission && lhs.gl1Permission == rhs.gl1Permission &&
+            lhs.walk.ipa == rhs.walk.ipa && lhs.walk.leaf == rhs.walk.leaf
+    }
+
+    init(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
+         virtual: UInt64, text: Data, sprrEL1: UInt64,
+         control: UInt64, root: UInt64, tables: Data) throws {
+        let invalid = VPhoneT8110Error("Invalid GFX Stage-2 MMIO observation")
+        guard text.count >= 4, virtual <= .max - UInt64(text.count),
+              pc >= virtual, pc - virtual <= UInt64(text.count - 4), pc.isMultiple(of: 4),
+              syndrome >> 26 == 0x24 else { throw invalid }
+        let decoded = vphone_mmio_access(syndrome)
+        guard decoded.valid, !decoded.sse,
+              (decoded.width == 4 && !decoded.sf) || (decoded.width == 8 && decoded.sf) else { throw invalid }
+        let offset = Int(pc - virtual)
+        let word = text.u32(offset)
+        let walked = try VPhoneGFXWalk(address: far, control: control, root: root, base: root, tables: tables)
+        guard walked.plainTables, walked.physical == ipa else { throw invalid }
+        let el1Perm = try VPhoneGFXShadowTables.permission(forLeaf: walked.leaf, sprrEL1: sprrEL1, guarded: false)
+        let gl1Perm = try VPhoneGFXShadowTables.permission(forLeaf: walked.leaf, sprrEL1: sprrEL1, guarded: true)
+        let shadowLeaf = try VPhoneGFXShadowTables.translateLeaf(walked.leaf, sprrEL1: sprrEL1, guarded: false)
+        func hex(_ v: UInt64) -> String { "0x" + String(v, radix: 16) }
+        self.pc = hex(pc)
+        self.pcOffset = offset
+        self.syndrome = hex(syndrome)
+        self.virtualAddress = hex(far)
+        self.physicalAddress = hex(ipa)
+        self.write = decoded.store
+        self.width = Int(decoded.width)
+        self.register = decoded.reg
+        self.instructionWord = hex(UInt64(word))
+        self.attrIndex = Int((walked.leaf >> 2) & 7)
+        self.leafDescriptor = hex(walked.leaf)
+        self.el1ShadowLeaf = hex(shadowLeaf)
+        self.el1Permission = el1Perm
+        self.gl1Permission = gl1Perm
+        self.walk = walked
+    }
+}

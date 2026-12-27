@@ -281,3 +281,50 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
 print "gfx-shadow completed GL1 command 1 via dual-view shadow tables, returned via GEXIT to EL1, and classified the post-GEXIT null-base +0x40 stage-1 read fault (WrAd/CpAd/IOBA/IOSZ unset)"
+
+result=$("$lab" gfx-mmio-map "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    guard_report=$index.gfxGuard
+    shadow=$guard_report.shadow
+    req=$guard_report.mapRequests.0
+    mmio=$guard_report.mmioAccess
+    slot=$((index + 1))
+    [[ $(read_gfx_observation "$index.stop") == memoryRead && $(read_gfx_observation "$index.syndrome") == 0x938a0006 ]]
+    [[ $(read_gfx_observation "$index.accessIPA") == 0x206400040 ]]
+    [[ $(read_gfx_observation "$index.pc") == ${shadow_fault_pcs[$slot]} ]]
+    [[ $(read_gfx_observation "$index.pcOffset") == ${shadow_fault_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.tables.parameters") == 4 ]]
+    [[ $(read_gfx_observation "$index.tables.parameters.2.tag") == WrAd && $(read_gfx_observation "$index.tables.parameters.2.value") == $((0x206400000)) ]]
+    [[ $(read_gfx_observation "$index.tables.parameters.3.tag") == CpAd && $(read_gfx_observation "$index.tables.parameters.3.value") == $((0x206000000)) ]]
+    ! print -r -- "$result" | plutil -extract "$guard_report.el1Fault" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$guard_report.mapRequests") == 1 ]]
+    [[ $(read_gfx_observation "$req.callOffset") == 2708 && $(read_gfx_observation "$req.returnedTo") == 2712 ]]
+    [[ $(read_gfx_observation "$req.command") == 16 && $(read_gfx_observation "$req.flags") == 0x21b ]]
+    [[ $(read_gfx_observation "$req.virtualAddress") == 0xffffff9100000000 && $(read_gfx_observation "$req.physicalAddress") == 0x206400000 ]]
+    [[ $(read_gfx_observation "$req.pageCount") == 8 && $(read_gfx_observation "$req.result") == 0x0 ]]
+    [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 11 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 10 ]]
+    [[ $(read_gfx_observation "$shadow.initializedTableEntries") == 4096 && $(read_gfx_observation "$shadow.mappedDevicePages") == 8 ]]
+    [[ $(read_gfx_observation "$shadow.tableLinks") == 2 ]]
+    [[ $(read_gfx_observation "$shadow.tableLinks.0.level") == 1 && $(read_gfx_observation "$shadow.tableLinks.0.offset") == 8 && $(read_gfx_observation "$shadow.tableLinks.0.childPage") == 3 ]]
+    [[ $(read_gfx_observation "$shadow.tableLinks.1.level") == 2 && $(read_gfx_observation "$shadow.tableLinks.1.offset") == 50176 && $(read_gfx_observation "$shadow.tableLinks.1.childPage") == 4 ]]
+    [[ $(read_gfx_observation "$shadow.updates") == 19 ]]
+    for i in {0..7}; do
+        upd=$((11 + i))
+        [[ $(read_gfx_observation "$shadow.updates.$upd.offset") == $((65536 + 8 * i)) ]]
+        [[ $(read_gfx_observation "$shadow.updates.$upd.el1Before") == --- && $(read_gfx_observation "$shadow.updates.$upd.el1After") == rw- ]]
+        [[ $(read_gfx_observation "$shadow.updates.$upd.gl1Before") == --- && $(read_gfx_observation "$shadow.updates.$upd.gl1After") == rw- ]]
+        [[ $(read_gfx_observation "$shadow.updates.$upd.after") == $((0x0060000206400447 + i * 0x4000)) ]]
+    done
+    [[ $(read_gfx_observation "$mmio.pc") == ${shadow_fault_pcs[$slot]} && $(read_gfx_observation "$mmio.pcOffset") == ${shadow_fault_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$mmio.syndrome") == 0x938a0006 && $(read_gfx_observation "$mmio.instructionWord") == 0xb940410a ]]
+    [[ $(read_gfx_observation "$mmio.virtualAddress") == 0xffffff9100000040 && $(read_gfx_observation "$mmio.physicalAddress") == 0x206400040 ]]
+    [[ $(read_gfx_observation "$mmio.write") == false && $(read_gfx_observation "$mmio.width") == 4 && $(read_gfx_observation "$mmio.register") == 10 ]]
+    [[ $(read_gfx_observation "$mmio.attrIndex") == 1 && $(read_gfx_observation "$mmio.leafDescriptor") == 0x60000206400447 ]]
+    [[ $(read_gfx_observation "$mmio.el1ShadowLeaf") == 0x60000206400c07 ]]
+    [[ $(read_gfx_observation "$mmio.el1Permission") == rw- && $(read_gfx_observation "$mmio.gl1Permission") == rw- ]]
+    [[ $(read_gfx_observation "$mmio.walk.ipa") == 0x206400040 && $(read_gfx_observation "$mmio.walk.path") == 3 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 14 ]]
+    [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-mmio-map completed GL1 command 0x10 (WrAd=0x206400000/CpAd=0x206000000) and reached the first verified Stage-2 GFX ASC MMIO read at IPA 0x206400040"

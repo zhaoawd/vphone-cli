@@ -138,7 +138,30 @@ struct VPhoneDCPHeap: Encodable {
 
 /// Compare the physical alias experiment with a loader-supplied PTPB
 /// and PTPS. In both cases the backing is the declared table reservation.
+/// Optional platform addresses supply the D16AP iBoot-verified WrAd/CpAd
+/// pair (leaving IOBA and IOSZ at zero) strictly for isolated MMIO-map probes.
 struct VPhoneGFXTableWindow: Encodable {
+    struct Platform: Equatable {
+        static let cpuOffset: UInt64 = 0x40_0000
+        let wrapperBase: UInt64
+        let cpuBase: UInt64
+
+        init(device: VPhoneD16Device) throws {
+            let page = UInt64(VPhoneDeviceRAM.pageSize)
+            let base = device.base
+            guard device.compatible == "iop,ascwrap-v4",
+                  base >= Self.cpuOffset,
+                  base.isMultiple(of: page),
+                  device.size >= page,
+                  base < (1 << 36),
+                  device.size <= (1 << 36) - base else {
+                throw VPhoneT8110Error("Unsupported GFX wrapper device window")
+            }
+            wrapperBase = base
+            cpuBase = base - Self.cpuOffset
+        }
+    }
+
     struct Parameter: Encodable {
         let tag: String
         let offset: Int
@@ -151,7 +174,7 @@ struct VPhoneGFXTableWindow: Encodable {
     let parameters: [Parameter]
     let preload: Data
 
-    init(_ image: VPhoneASCPreload, guestBase: UInt64? = nil) throws {
+    init(_ image: VPhoneASCPreload, guestBase: UInt64? = nil, platform: Platform? = nil) throws {
         let failure = VPhoneT8110Error("No compatible GFX page table reservation")
         guard ["a000", "b000"].contains(image.tag),
               let config = image.sections["_rtk_patchbay"], let tables = image.sections["_rtk_page_tables"],
@@ -163,6 +186,7 @@ struct VPhoneGFXTableWindow: Encodable {
         offset = tables.offset
         count = tables.size
         guard let guestBase else {
+            guard platform == nil else { throw failure }
             base = 0
             declaredSize = 0
             parameters = []
@@ -173,8 +197,15 @@ struct VPhoneGFXTableWindow: Encodable {
               guestBase <= UInt64.max - UInt64(image.memory.count) else { throw failure }
         base = guestBase + UInt64(offset)
         declaredSize = UInt64(count)
+        var entries: [(String, UInt64)] = [("PTPB", base), ("PTPS", declaredSize)]
+        if let platform {
+            guard try args.word("CpAd") == 0, try args.word("WrAd") == 0,
+                  try args.word("IOBA") == 0, try args.uint32("IOSZ") == 0 else { throw failure }
+            entries.append(("WrAd", platform.wrapperBase))
+            entries.append(("CpAd", platform.cpuBase))
+        }
         var input = image.memory, fields = [Parameter]()
-        for (tag, value) in [("PTPB", base), ("PTPS", declaredSize)] {
+        for (tag, value) in entries {
             let position = try config.offset + args.wordOffset(tag)
             let initial = try args.word(tag)
             fields.append(Parameter(tag: tag, offset: position, initial: initial, value: value))

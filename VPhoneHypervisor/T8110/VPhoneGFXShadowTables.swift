@@ -13,6 +13,11 @@ struct VPhoneGFXShadowTables {
     static let gl1ShadowOffset: UInt64 = 0x22_0000
     static let el1ASID: UInt64 = 1
     static let gl1ASID: UInt64 = 2
+    /// RTKit invalid-slot sentinels written by `_mmu_get_tt_info+0x68` when
+    /// initializing newly allocated L2 (`bit 0 = 0`) and L3 (`bit 1 = 1, bit 0 = 0`)
+    /// page-table pages. Architecturally invalid (faulting) in ARMv8-A.
+    static let invalidTableSentinel: UInt64 = 0x0000_03FF_FFFF_C000
+    static let invalidLeafSentinel: UInt64 = 0x0000_03FF_FFFF_C002
 
     private static let paMask: UInt64 = 0x0000_FFFF_FFFF_C000
     private static let permMask: UInt64 = (UInt64(3) << 6) | (UInt64(3) << 53)
@@ -35,6 +40,29 @@ struct VPhoneGFXShadowTables {
         let gl1Before, gl1After: Permission
     }
 
+    struct TableLink: Encodable, Equatable {
+        let source, level, offset, childPage: Int
+        let address: String
+        let before, after: UInt64
+    }
+
+    struct WriteResult: Equatable {
+        enum Kind: Equatable {
+            case initializedEntry
+            case tableLink(TableLink)
+            case leafUpdate(Update)
+        }
+
+        let offset: Int
+        let after: UInt64
+        let kind: Kind
+
+        var shadowChanged: Bool {
+            if case .initializedEntry = kind { return false }
+            return true
+        }
+    }
+
     struct Report: Encodable, Equatable {
         let el1Root, gl1Root: String
         let el1ASID, gl1ASID: UInt64
@@ -42,6 +70,9 @@ struct VPhoneGFXShadowTables {
         let dispatcherReturnedTo: Int?
         let el1RestrictedPages: Int
         let gl1WritableProtectedPages: Int
+        let initializedTableEntries: Int?
+        let tableLinks: [TableLink]?
+        let mappedDevicePages: Int?
     }
 
     let guestRoot: UInt64
@@ -53,7 +84,10 @@ struct VPhoneGFXShadowTables {
     private(set) var guestTables: Data
     private(set) var el1Shadow: Data
     private(set) var gl1Shadow: Data
+    private(set) var pageLevels: [Int: Int]
     private(set) var updates: [Update] = []
+    private(set) var tableLinks: [TableLink] = []
+    private(set) var initializedTableEntries = 0
 
     init(guestRoot: UInt64, el1ShadowBase: UInt64, gl1ShadowBase: UInt64,
          sprrEL1: UInt64, control: UInt64, guestTables: Data) throws {
@@ -74,17 +108,18 @@ struct VPhoneGFXShadowTables {
         self.sprrEL1 = sprrEL1
         self.control = control
         self.guestTables = guestTables
-        let synced = try Self.synthesize(guestTables: guestTables, guestRoot: guestRoot,
-                                         el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
-                                         sprrEL1: sprrEL1)
+        let synced = try Self.synthesizeWithLevels(guestTables: guestTables, guestRoot: guestRoot,
+                                                   el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
+                                                   sprrEL1: sprrEL1)
         el1Shadow = synced.el1
         gl1Shadow = synced.gl1
+        pageLevels = synced.levels
     }
 
     // MARK: - SPRR Permission Decoding & Leaf Translation
 
     static func permission(forLeaf descriptor: UInt64, sprrEL1: UInt64, guarded: Bool) throws -> Permission {
-        if descriptor == 0 { return .none }
+        if descriptor == 0 || descriptor == Self.invalidLeafSentinel { return .none }
         guard descriptor & 3 == 3, descriptor & reservedLeafMask == 0,
               (descriptor & paMask) < ipaLimit else {
             throw VPhoneT8110Error("Unsupported GFX shadow leaf descriptor")
@@ -124,6 +159,15 @@ struct VPhoneGFXShadowTables {
     static func synthesize(guestTables: Data, guestRoot: UInt64,
                            el1ShadowBase: UInt64, gl1ShadowBase: UInt64,
                            sprrEL1: UInt64) throws -> (el1: Data, gl1: Data) {
+        let result = try synthesizeWithLevels(guestTables: guestTables, guestRoot: guestRoot,
+                                              el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
+                                              sprrEL1: sprrEL1)
+        return (result.el1, result.gl1)
+    }
+
+    private static func synthesizeWithLevels(guestTables: Data, guestRoot: UInt64,
+                                             el1ShadowBase: UInt64, gl1ShadowBase: UInt64,
+                                             sprrEL1: UInt64) throws -> (el1: Data, gl1: Data, levels: [Int: Int]) {
         let page = VPhoneDeviceRAM.pageSize
         let invalid = VPhoneT8110Error("Unsupported GFX translation hierarchy for shadow tables")
         guard guestTables.count == tableBytes else { throw invalid }
@@ -153,7 +197,7 @@ struct VPhoneGFXShadowTables {
         for l1Index in 0 ..< 8 {
             let l1Offset = l1Index * 8
             let l1Desc = guestTables.u64(l1Offset)
-            if l1Desc == 0 { continue }
+            if l1Desc == 0 || l1Desc == Self.invalidTableSentinel { continue }
             let l2Page = try tableChildPage(l1Desc, expectedLevel: 2)
             let l2ByteOffset = UInt64(l2Page * page)
             el1.putLE((el1ShadowBase + l2ByteOffset) | 0x403, at: l1Offset)
@@ -164,7 +208,7 @@ struct VPhoneGFXShadowTables {
             for l2Index in 0 ..< (page / 8) {
                 let l2Offset = l2Page * page + l2Index * 8
                 let l2Desc = guestTables.u64(l2Offset)
-                if l2Desc == 0 { continue }
+                if l2Desc == 0 || l2Desc == Self.invalidTableSentinel { continue }
                 let l3Page = try tableChildPage(l2Desc, expectedLevel: 3)
                 let l3ByteOffset = UInt64(l3Page * page)
                 el1.putLE((el1ShadowBase + l3ByteOffset) | 0x403, at: l2Offset)
@@ -175,34 +219,40 @@ struct VPhoneGFXShadowTables {
                 for l3Index in 0 ..< (page / 8) {
                     let l3Offset = l3Page * page + l3Index * 8
                     let leaf = guestTables.u64(l3Offset)
-                    if leaf == 0 { continue }
+                    if leaf == 0 || leaf == Self.invalidLeafSentinel { continue }
                     el1.putLE(try translateLeaf(leaf, sprrEL1: sprrEL1, guarded: false), at: l3Offset)
                     gl1.putLE(try translateLeaf(leaf, sprrEL1: sprrEL1, guarded: true), at: l3Offset)
                 }
             }
         }
-        return (el1, gl1)
+        return (el1, gl1, pageLevel)
     }
 
     // MARK: - Guarded Stage-2 Table Write Emulation
 
     /// Decode and atomically apply a GL1 stage-2 trapped 64-bit register-offset
-    /// store (`STR Xt, [Xn, Xm, LSL #3]`) targeting the write-protected guest
-    /// page-table reservation, resynchronizing both shadow banks.
-    mutating func applyTableWrite(guarded: Bool, pc: UInt64, instruction: UInt32,
-                                  far: UInt64, ipa: UInt64, virtual: UInt64, text: Int,
-                                  register: (UInt32) throws -> UInt64) throws -> Update {
+    /// store (`STR Xt, [Xn, Xm, LSL #3]` or `STR Xt, [Xn, Wm, UXTW #3]`) targeting
+    /// the write-protected guest page-table reservation. Supports unlinked page
+    /// sentinel initialization, L1/L2 child-table linking, and L3 leaf updates.
+    mutating func applyGuardedTableWrite(guarded: Bool, pc: UInt64, instruction: UInt32,
+                                         far: UInt64, ipa: UInt64, virtual: UInt64, text: Int,
+                                         allowHierarchyGrowth: Bool,
+                                         register: (UInt32) throws -> UInt64) throws -> WriteResult {
         let bad = VPhoneT8110Error("Unsupported guarded GFX shadow table write")
         let size = UInt64(VPhoneDeviceRAM.pageSize)
+        let masked = instruction & 0xFFE0_FC00
+        let isLSL3 = masked == 0xF820_7800
+        let isUXTW3 = allowHierarchyGrowth && masked == 0xF820_5800
         guard guarded, text >= Int(size), virtual <= .max - UInt64(text), text.isMultiple(of: Int(size)),
               pc >= virtual, pc - virtual <= UInt64(text - 4), pc.isMultiple(of: 4),
-              instruction & 0xFFE0_FC00 == 0xF820_7800,
+              isLSL3 || isUXTW3,
               ipa >= guestRoot, ipa - guestRoot <= UInt64(Self.tableBytes - 8),
               ipa.isMultiple(of: 8), far.isMultiple(of: 8) else { throw bad }
         let rn = (instruction >> 5) & 31, rm = (instruction >> 16) & 31, rt = instruction & 31
         guard rn != 31, rm != 31 else { throw bad }
         let baseAddress = try register(rn)
-        let index = try register(rm)
+        let rawIndex = try register(rm)
+        let index: UInt64 = isUXTW3 ? UInt64(UInt32(truncatingIfNeeded: rawIndex)) : rawIndex
         let value: UInt64 = rt == 31 ? 0 : try register(rt)
         guard index < (1 << 58), baseAddress <= .max - (index << 3),
               far == baseAddress + (index << 3) else { throw bad }
@@ -217,34 +267,95 @@ struct VPhoneGFXShadowTables {
         }
 
         let offset = Int(ipa - guestRoot)
+        let pageIndex = offset / Int(size)
         let before = guestTables.u64(offset)
-        let el1Before = try Self.permission(forLeaf: before, sprrEL1: sprrEL1, guarded: false)
-        let gl1Before = try Self.permission(forLeaf: before, sprrEL1: sprrEL1, guarded: true)
-        let el1After = try Self.permission(forLeaf: value, sprrEL1: sprrEL1, guarded: false)
-        let gl1After = try Self.permission(forLeaf: value, sprrEL1: sprrEL1, guarded: true)
 
-        var candidate = guestTables
-        candidate.putLE(value, at: offset)
-        let synced = try Self.synthesize(guestTables: candidate, guestRoot: guestRoot,
-                                         el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
-                                         sprrEL1: sprrEL1)
-        guestTables = candidate
-        el1Shadow = synced.el1
-        gl1Shadow = synced.gl1
-        let update = Update(source: Int(pc - virtual), offset: offset,
-                            address: "0x" + String(far, radix: 16),
-                            before: before, after: value,
-                            el1Before: el1Before, el1After: el1After,
-                            gl1Before: gl1Before, gl1After: gl1After)
-        updates.append(update)
+        switch pageLevels[pageIndex] {
+        case nil:
+            guard allowHierarchyGrowth,
+                  value == 0 || value == Self.invalidTableSentinel || value == Self.invalidLeafSentinel else {
+                throw bad
+            }
+            guestTables.putLE(value, at: offset)
+            initializedTableEntries += 1
+            return WriteResult(offset: offset, after: value, kind: .initializedEntry)
+
+        case let level? where level == 1 || level == 2:
+            guard allowHierarchyGrowth else { throw bad }
+            if level == 1 { guard (offset % Int(size)) / 8 < 8 else { throw bad } }
+            let childPage: Int
+            if value == 0 || value == Self.invalidTableSentinel {
+                childPage = -1
+            } else {
+                let next = value & Self.paMask
+                guard value == next | 0x403, next >= guestRoot,
+                      next - guestRoot < UInt64(Self.tableBytes),
+                      (next - guestRoot).isMultiple(of: size) else { throw bad }
+                childPage = Int(next - guestRoot) / Int(size)
+                guard childPage != 0 else { throw bad }
+            }
+            var candidate = guestTables
+            candidate.putLE(value, at: offset)
+            let synced = try Self.synthesizeWithLevels(guestTables: candidate, guestRoot: guestRoot,
+                                                       el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
+                                                       sprrEL1: sprrEL1)
+            guestTables = candidate
+            el1Shadow = synced.el1
+            gl1Shadow = synced.gl1
+            pageLevels = synced.levels
+            let link = TableLink(source: Int(pc - virtual), level: level, offset: offset,
+                                 childPage: childPage, address: "0x" + String(far, radix: 16),
+                                 before: before, after: value)
+            tableLinks.append(link)
+            return WriteResult(offset: offset, after: value, kind: .tableLink(link))
+
+        case 3?:
+            let el1Before = try Self.permission(forLeaf: before, sprrEL1: sprrEL1, guarded: false)
+            let gl1Before = try Self.permission(forLeaf: before, sprrEL1: sprrEL1, guarded: true)
+            let el1After = try Self.permission(forLeaf: value, sprrEL1: sprrEL1, guarded: false)
+            let gl1After = try Self.permission(forLeaf: value, sprrEL1: sprrEL1, guarded: true)
+
+            var candidate = guestTables
+            candidate.putLE(value, at: offset)
+            let synced = try Self.synthesizeWithLevels(guestTables: candidate, guestRoot: guestRoot,
+                                                       el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
+                                                       sprrEL1: sprrEL1)
+            guestTables = candidate
+            el1Shadow = synced.el1
+            gl1Shadow = synced.gl1
+            pageLevels = synced.levels
+            let update = Update(source: Int(pc - virtual), offset: offset,
+                                address: "0x" + String(far, radix: 16),
+                                before: before, after: value,
+                                el1Before: el1Before, el1After: el1After,
+                                gl1Before: gl1Before, gl1After: gl1After)
+            updates.append(update)
+            return WriteResult(offset: offset, after: value, kind: .leafUpdate(update))
+
+        default:
+            throw bad
+        }
+    }
+
+    /// Decode and atomically apply a GL1 stage-2 trapped 64-bit register-offset
+    /// leaf store (`STR Xt, [Xn, Xm, LSL #3]`) targeting an active L3 page.
+    mutating func applyTableWrite(guarded: Bool, pc: UInt64, instruction: UInt32,
+                                  far: UInt64, ipa: UInt64, virtual: UInt64, text: Int,
+                                  register: (UInt32) throws -> UInt64) throws -> Update {
+        let result = try applyGuardedTableWrite(guarded: guarded, pc: pc, instruction: instruction,
+                                                far: far, ipa: ipa, virtual: virtual, text: text,
+                                                allowHierarchyGrowth: false, register: register)
+        guard case let .leafUpdate(update) = result.kind else {
+            throw VPhoneT8110Error("Unsupported guarded GFX shadow table write")
+        }
         return update
     }
 
     /// Count leaf mappings where EL1 is restricted relative to GL1 (e.g. EL1 RO/NX
-    /// while GL1 retains RW or RX).
-    func isolationCounts() throws -> (el1Restricted: Int, gl1WritableProtected: Int) {
+    /// while GL1 retains RW or RX), plus mapped device-memory leaves (AttrIndx == 1).
+    func mappingCounts() throws -> (el1Restricted: Int, gl1WritableProtected: Int, devicePages: Int) {
         let page = VPhoneDeviceRAM.pageSize
-        var el1Restricted = 0, gl1WritableProtected = 0
+        var el1Restricted = 0, gl1WritableProtected = 0, devicePages = 0
         var seenL2 = Set<Int>(), seenL3 = Set<Int>()
         for l1Index in 0 ..< 8 {
             let l1Desc = guestTables.u64(l1Index * 8)
@@ -258,19 +369,25 @@ struct VPhoneGFXShadowTables {
                 guard seenL3.insert(l3Page).inserted else { continue }
                 for l3Index in 0 ..< (page / 8) {
                     let leaf = guestTables.u64(l3Page * page + l3Index * 8)
-                    if leaf == 0 { continue }
+                    if leaf == 0 || leaf == Self.invalidLeafSentinel { continue }
                     let el1Perm = try Self.permission(forLeaf: leaf, sprrEL1: sprrEL1, guarded: false)
                     let gl1Perm = try Self.permission(forLeaf: leaf, sprrEL1: sprrEL1, guarded: true)
                     if el1Perm != gl1Perm { el1Restricted += 1 }
                     if gl1Perm == .rw && el1Perm != .rw { gl1WritableProtected += 1 }
+                    if ((leaf >> 2) & 7) == 1 { devicePages += 1 }
                 }
             }
         }
-        return (el1Restricted, gl1WritableProtected)
+        return (el1Restricted, gl1WritableProtected, devicePages)
+    }
+
+    func isolationCounts() throws -> (el1Restricted: Int, gl1WritableProtected: Int) {
+        let counts = try mappingCounts()
+        return (counts.el1Restricted, counts.gl1WritableProtected)
     }
 
     func report(dispatcherReturnedTo: Int?) throws -> Report {
-        let counts = try isolationCounts()
+        let counts = try mappingCounts()
         return Report(el1Root: "0x" + String(el1ShadowBase, radix: 16),
                       gl1Root: "0x" + String(gl1ShadowBase, radix: 16),
                       el1ASID: Self.el1ASID,
@@ -278,7 +395,10 @@ struct VPhoneGFXShadowTables {
                       updates: updates,
                       dispatcherReturnedTo: dispatcherReturnedTo,
                       el1RestrictedPages: counts.el1Restricted,
-                      gl1WritableProtectedPages: counts.gl1WritableProtected)
+                      gl1WritableProtectedPages: counts.gl1WritableProtected,
+                      initializedTableEntries: initializedTableEntries == 0 ? nil : initializedTableEntries,
+                      tableLinks: tableLinks.isEmpty ? nil : tableLinks,
+                      mappedDevicePages: counts.devicePages == 0 ? nil : counts.devicePages)
     }
 
     private static func decodeTwoBit(_ value: Int) -> Permission {

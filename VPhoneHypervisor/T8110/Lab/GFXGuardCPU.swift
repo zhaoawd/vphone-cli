@@ -18,6 +18,8 @@ final class VPhoneGFXGuardCPU {
         var stackFault: Int?
         var shadow: VPhoneGFXShadowTables.Report?
         var el1Fault: VPhoneGFXSyncFault?
+        var mapRequests: [VPhoneGFXMapRequest]?
+        var mmioAccess: VPhoneGFXMMIOAccess?
     }
 
     private struct Point {
@@ -43,6 +45,8 @@ final class VPhoneGFXGuardCPU {
     private var gl1ShadowStorage: UnsafeMutableRawPointer?
     private var savedTTBR0: UInt64 = 0
     private var dispatcherReturnedTo: Int?
+    private var activeMapRequestIndex: Int?
+    private var shadowWriteCount = 0
     private(set) var report: Report
     private(set) var stop: String?
     private(set) var active = false
@@ -158,7 +162,7 @@ final class VPhoneGFXGuardCPU {
         el1ShadowStorage = el1Raw
         gl1ShadowStorage = gl1Raw
         shadowTables = shadow
-        tables = current
+        tables = Data()
         report.shadow = try shadow.report(dispatcherReturnedTo: dispatcherReturnedTo)
     }
 
@@ -179,6 +183,7 @@ final class VPhoneGFXGuardCPU {
     func close() throws {
         if let shadow = shadowTables {
             report.shadow = try shadow.report(dispatcherReturnedTo: dispatcherReturnedTo)
+            tables = shadow.guestTables
             let bytes = VPhoneGFXShadowTables.tableBytes
             try put(HV_SYS_REG_TTBR1_EL1, root)
             try put(HV_SYS_REG_TTBR0_EL1, savedTTBR0)
@@ -198,7 +203,7 @@ final class VPhoneGFXGuardCPU {
         }
     }
 
-    private func validate(_ system: (hv_sys_reg_t) throws -> UInt64) throws {
+    private func validateTranslationRegisters(_ system: (hv_sys_reg_t) throws -> UInt64) throws {
         let expectedRoot: UInt64
         if let shadow = shadowTables {
             expectedRoot = active ? shadow.gl1ShadowBase : shadow.el1ShadowBase
@@ -214,17 +219,21 @@ final class VPhoneGFXGuardCPU {
               try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0 else {
             throw VPhoneT8110Error("GFX guard translation registers changed")
         }
-        guard tables.withUnsafeBytes({ memcmp(payload + window.offset, $0.baseAddress!, window.count) == 0 }) else {
+    }
+
+    private func validate(_ system: (hv_sys_reg_t) throws -> UInt64) throws {
+        try validateTranslationRegisters(system)
+        let authoritative = shadowTables?.guestTables ?? tables
+        guard authoritative.withUnsafeBytes({ memcmp(payload + window.offset, $0.baseAddress!, window.count) == 0 }) else {
             throw VPhoneT8110Error("GFX guard tables changed")
         }
         if let shadow = shadowTables, let el1ShadowStorage, let gl1ShadowStorage {
-            guard shadow.guestTables == tables,
-                  shadow.el1Shadow.withUnsafeBytes({ memcmp(el1ShadowStorage, $0.baseAddress!, window.count) == 0 }),
+            guard shadow.el1Shadow.withUnsafeBytes({ memcmp(el1ShadowStorage, $0.baseAddress!, window.count) == 0 }),
                   shadow.gl1Shadow.withUnsafeBytes({ memcmp(gl1ShadowStorage, $0.baseAddress!, window.count) == 0 }) else {
                 throw VPhoneT8110Error("GFX shadow tables diverged")
             }
         }
-        // The RX range also contains the RTKit PTPB/PTPS input fields.
+        // The RX range also contains the RTKit patchbay input fields.
         // Compare with the same prepared image used by ASCEntry.
         guard window.preload.withUnsafeBytes({ memcmp(payload, $0.baseAddress!, image.codeBytes) == 0 }) else {
             throw VPhoneT8110Error("GFX guard preload changed")
@@ -237,34 +246,55 @@ final class VPhoneGFXGuardCPU {
         }
     }
 
-    /// Emulate a stage-2 trapped GL1 page-table store in `gfx-shadow` mode,
+    /// Emulate a stage-2 trapped GL1 page-table store in shadow-table modes,
     /// keeping the authoritative guest tables and both EL1/GL1 shadow banks in lockstep.
     func tableStore(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
                     system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
-        guard var shadow = shadowTables, let el1ShadowStorage, let gl1ShadowStorage,
+        guard shadowTables != nil, let el1ShadowStorage, let gl1ShadowStorage,
               syndrome >> 26 == 0x24, syndrome & 64 != 0,
               ipa >= root, ipa - root < UInt64(window.count) else { return false }
-        guard active, shadow.updates.count < 256,
+        let allowGrowth = mode == .gfxMMIOMap
+        let writeLimit = allowGrowth ? 8192 : 256
+        guard active, shadowWriteCount < writeLimit,
               pc >= image.base, pc - image.base <= UInt64(image.codeBytes - 4), pc.isMultiple(of: 4) else {
             return false
         }
-        try validate(system)
+        if allowGrowth {
+            try validateTranslationRegisters(system)
+        } else {
+            try validate(system)
+        }
         let word = image.memory.u32(Int(pc - image.base))
-        let update = try shadow.applyTableWrite(guarded: active, pc: pc, instruction: word,
-                                                far: far, ipa: ipa, virtual: image.base,
-                                                text: image.codeBytes) { index in
+        let result = try shadowTables!.applyGuardedTableWrite(guarded: active, pc: pc, instruction: word,
+                                                              far: far, ipa: ipa, virtual: image.base,
+                                                              text: image.codeBytes,
+                                                              allowHierarchyGrowth: allowGrowth) { index in
             try read(hv_reg_t(rawValue: HV_REG_X0.rawValue + index))
         }
         let guestBuffer = UnsafeMutableRawBufferPointer(start: payload + window.offset, count: window.count)
-        guestBuffer.storeBytes(of: update.after.littleEndian, toByteOffset: update.offset, as: UInt64.self)
-        shadow.el1Shadow.copyBytes(to: el1ShadowStorage.assumingMemoryBound(to: UInt8.self), count: window.count)
-        shadow.gl1Shadow.copyBytes(to: gl1ShadowStorage.assumingMemoryBound(to: UInt8.self), count: window.count)
-        shadowTables = shadow
-        tables = shadow.guestTables
-        report.shadow = try shadow.report(dispatcherReturnedTo: dispatcherReturnedTo)
-        try validate(system)
+        guestBuffer.storeBytes(of: result.after.littleEndian, toByteOffset: result.offset, as: UInt64.self)
+        shadowWriteCount += 1
+        if result.shadowChanged, let shadow = shadowTables {
+            shadow.el1Shadow.copyBytes(to: el1ShadowStorage.assumingMemoryBound(to: UInt8.self), count: window.count)
+            shadow.gl1Shadow.copyBytes(to: gl1ShadowStorage.assumingMemoryBound(to: UInt8.self), count: window.count)
+            report.shadow = try shadow.report(dispatcherReturnedTo: dispatcherReturnedTo)
+            try validate(system)
+        }
         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "complete guarded GFX shadow table store")
         return true
+    }
+
+    /// Read-only verification of an unmapped Stage-2 MMIO trap in `gfx-mmio-map`
+    /// after GL1 `command == 0x10` mapped the wrapper window.
+    func recordMMIOAccess(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
+                          system: (hv_sys_reg_t) throws -> UInt64) throws {
+        guard mode == .gfxMMIOMap, !active, dispatcherReturnedTo != nil, activeMapRequestIndex == nil,
+              let shadow = shadowTables else { return }
+        try validate(system)
+        report.mmioAccess = try VPhoneGFXMMIOAccess(pc: pc, syndrome: syndrome, far: far, ipa: ipa,
+                                                    virtual: image.base, text: image.memory.prefix(image.codeBytes),
+                                                    sprrEL1: sprr, control: control, root: root,
+                                                    tables: shadow.guestTables)
     }
 
     private func mapping(_ site: UInt64, far: UInt64,
@@ -329,7 +359,7 @@ final class VPhoneGFXGuardCPU {
     func breakpoint(_ pc: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
         guard pc >= image.base, pc - image.base < image.codeBytes else { return false }
         let offset = Int(pc - image.base)
-        if mode == .gfxShadow, !active, dispatcherReturnedTo != nil,
+        if mode.gfxShadowTables, !active, dispatcherReturnedTo != nil,
            pc == (try system(HV_SYS_REG_VBAR_EL1)) {
             try validate(system)
             report.el1Fault = try inspectEL1Fault(system)
@@ -394,6 +424,32 @@ final class VPhoneGFXGuardCPU {
                     stop = "guardedShadowReentry"
                     return false
                 }
+                if mode == .gfxMMIOMap, dispatcherReturnedTo != nil {
+                    guard selector == 1, flags & 15 == 4, let target = report.dispatcher,
+                          activeMapRequestIndex == nil, (report.mapRequests?.count ?? 0) < 4 else {
+                        throw VPhoneT8110Error("Unexpected GFX map dispatch")
+                    }
+                    let request = try read(HV_REG_X0)
+                    let mapRequest = try VPhoneGFXMapRequest(callOffset: offset, requestAddress: request,
+                                                             virtual: image.base, codeBytes: image.codeBytes,
+                                                             memorySize: image.memory.count) { off, len in
+                        Data(bytes: payload + off, count: len)
+                    }
+                    var existing = report.mapRequests ?? []
+                    existing.append(mapRequest)
+                    report.mapRequests = existing
+                    activeMapRequestIndex = existing.count - 1
+                    callOffset = offset
+                    let guardedFlags = try bank.enter(callerFlags: flags)
+                    try switchBank(system)
+                    try bank.captureException { try system(sysReg(for: $0)) }
+                    try selectShadowBank(guarded: true)
+                    try put(HV_SYS_REG_DBGBVR0_EL1, vectors + 0x200)
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, guardedFlags), "select GFX guarded stack")
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, image.base + UInt64(target)), "enter GFX map dispatcher")
+                    active = true
+                    return true
+                }
                 guard selector == 1, flags & 15 == 4, let target = report.dispatcher, report.request == nil else {
                     throw VPhoneT8110Error("Unexpected GFX dispatch")
                 }
@@ -406,11 +462,11 @@ final class VPhoneGFXGuardCPU {
                 report.request = index
                 report.command = command
                 callOffset = offset
-                if mode == .gfxShadow { try activateShadowTables(system) }
+                if mode.gfxShadowTables { try activateShadowTables(system) }
                 let guardedFlags = try bank.enter(callerFlags: flags)
                 try switchBank(system)
                 try bank.captureException { try system(sysReg(for: $0)) }
-                if mode == .gfxShadow { try selectShadowBank(guarded: true) }
+                if mode.gfxShadowTables { try selectShadowBank(guarded: true) }
                 try put(HV_SYS_REG_DBGBVR0_EL1, vectors + 0x200)
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, guardedFlags), "select GFX guarded stack")
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, image.base + UInt64(target)), "enter GFX dispatcher")
@@ -435,20 +491,28 @@ final class VPhoneGFXGuardCPU {
         guard report.layout.exits.contains(offset) else { return false }
         try validate(system)
         let expectedStackTop = image.base + UInt64(image.codeBytes + VPhoneDeviceRAM.pageSize)
-        if mode == .gfxShadow, shadowTables != nil, report.request != nil, dispatcherReturnedTo == nil {
+        if mode.gfxShadowTables, shadowTables != nil, report.request != nil,
+           dispatcherReturnedTo == nil || activeMapRequestIndex != nil {
             guard active, offset != (report.dispatcher ?? -1) - 4,
                   try system(HV_SYS_REG_SP_EL1) == expectedStackTop,
                   let call = callOffset, let returnFlags = bank.takeReturnFlags() else {
                 throw VPhoneT8110Error("Incomplete GFX dispatcher return")
             }
+            let next = call + 4
+            if let mapIndex = activeMapRequestIndex {
+                let returnCode = try read(HV_REG_X0) & 0xFFFF_FFFF
+                report.mapRequests?[mapIndex].returnedTo = next
+                report.mapRequests?[mapIndex].result = "0x" + String(returnCode, radix: 16)
+                activeMapRequestIndex = nil
+            } else {
+                dispatcherReturnedTo = next
+            }
             try switchBank(system)
             try selectShadowBank(guarded: false)
             let callerVectors = try system(HV_SYS_REG_VBAR_EL1)
             try put(HV_SYS_REG_DBGBVR0_EL1, callerVectors)
-            let next = call + 4
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, returnFlags), "restore GFX caller")
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, image.base + UInt64(next)), "return from GFX dispatcher")
-            dispatcherReturnedTo = next
             active = false
             report.shadow = try shadowTables?.report(dispatcherReturnedTo: dispatcherReturnedTo)
             return true

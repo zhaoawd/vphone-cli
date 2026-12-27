@@ -9,7 +9,8 @@ func testGFXGuardModel() throws {
     try testGFXGuardBank()
     try testGFXGuardExceptionClassification()
     try testGFXGuardPolicyAndPermissions()
-    print("Verified GL1 register bank, stack boundaries, exception classification and mapping policy")
+    try testGFXMapRequestAndMMIOAccess()
+    print("Verified GL1 register bank, stack boundaries, exception classification, map requests and MMIO checks")
 }
 
 private func testGFXGuardBank() throws {
@@ -314,5 +315,126 @@ private func testGFXGuardPolicyAndPermissions() throws {
             try VPhoneGFXGuardPolicy.validateRetirement(change: stackChange, control: textChange,
                                                         committed: [textChange, stackChange], stackTop: stackTop)
         }
+    }
+}
+
+private func testGFXMapRequestAndMMIOAccess() throws {
+    let page = VPhoneDeviceRAM.pageSize
+    let high: UInt64 = 0xFFFF_FF80_0000_0000
+    let base = VPhoneASCPreload.isolatedBase
+    let textSize = 0x54000
+    let memSize = 0xF8000
+    let sprr: UInt64 = 0xA0E5_8016_F030_C000
+    let control: UInt64 = 0x1_4019_8080
+
+    // 1. VPhoneGFXTableWindow.Platform validation (D16AP gfx-asc WrAd=0x206400000, CpAd=0x206000000).
+    let validDevice = VPhoneD16Device(compatible: "iop,ascwrap-v4",
+                                      windows: [.init(index: 0, base: 0x2_0640_0000, size: 0x6C000),
+                                                .init(index: 1, base: 0x2_0605_0000, size: 8)],
+                                      interrupts: [], mappers: ["mapper-gfx-asc"], clockGates: [], powerGates: [])
+    let platform = try VPhoneGFXTableWindow.Platform(device: validDevice)
+    try check(platform.wrapperBase == 0x2_0640_0000 && platform.cpuBase == 0x2_0600_0000)
+
+    let badDevices: [VPhoneD16Device] = [
+        .init(compatible: "iop,ascwrap-v2", windows: validDevice.windows, interrupts: [], mappers: [], clockGates: [], powerGates: []),
+        .init(compatible: "iop,ascwrap-v4", windows: [.init(index: 0, base: 0x2_0640_0004, size: 0x6C000)], interrupts: [], mappers: [], clockGates: [], powerGates: []),
+        .init(compatible: "iop,ascwrap-v4", windows: [.init(index: 0, base: 0x20_0000, size: 0x6C000)], interrupts: [], mappers: [], clockGates: [], powerGates: []),
+        .init(compatible: "iop,ascwrap-v4", windows: [.init(index: 0, base: 0x2_0640_0000, size: 0x2000)], interrupts: [], mappers: [], clockGates: [], powerGates: []),
+        .init(compatible: "iop,ascwrap-v4", windows: [.init(index: 0, base: (1 << 36) - 0x4000, size: 0x8000)], interrupts: [], mappers: [], clockGates: [], powerGates: []),
+    ]
+    for bad in badDevices {
+        try rejects { _ = try VPhoneGFXTableWindow.Platform(device: bad) }
+    }
+
+    // 2. VPhoneGFXMapRequest decoding & rejections.
+    var memory = Data(count: memSize)
+    let reqOff = 0x60B70
+    let bodyOff = 0x60B38
+    func writeRequest(cmd: UInt32 = 0x10, bodyPtr: UInt64? = nil,
+                      vaPFN: UInt64 = 0xFFFF_FF91_0000_0000 >> 14,
+                      physPFN: UInt64 = 0x2_0640_0000 >> 14,
+                      count: UInt64 = 8, flags: UInt32 = 0x21B) {
+        memory.putLE(cmd, at: reqOff)
+        memory.putLE(bodyPtr ?? (high + UInt64(bodyOff)), at: reqOff + 8)
+        memory.putLE(vaPFN, at: bodyOff)
+        memory.putLE(physPFN, at: bodyOff + 8)
+        memory.putLE(count, at: bodyOff + 16)
+        memory.putLE(flags, at: bodyOff + 24)
+    }
+    func parseReq(addr: UInt64 = high + UInt64(reqOff)) throws -> VPhoneGFXMapRequest {
+        try VPhoneGFXMapRequest(callOffset: 0xA94, requestAddress: addr, virtual: high,
+                                codeBytes: textSize, memorySize: memSize) { off, len in
+            Data(memory[off ..< off + len])
+        }
+    }
+
+    writeRequest()
+    let validReq = try parseReq()
+    try check(validReq.command == 0x10 && validReq.virtualAddress == "0xffffff9100000000" &&
+              validReq.physicalAddress == "0x206400000" && validReq.pageCount == 8 && validReq.flags == "0x21b")
+
+    // Reject bad commands, misaligned/out-of-bounds addresses, zero count, invalid VA/PA/flags.
+    try rejects { _ = try parseReq(addr: high + UInt64(textSize - 16)) } // inside RX __TEXT
+    try rejects { _ = try parseReq(addr: high + UInt64(reqOff + 4)) }    // misaligned header
+    try rejects { _ = try parseReq(addr: high + UInt64(memSize - 8)) }   // header past end
+    writeRequest(cmd: 1); try rejects { _ = try parseReq() }
+    writeRequest(cmd: 0x11); try rejects { _ = try parseReq() }
+    writeRequest(bodyPtr: high + UInt64(textSize - 36)); try rejects { _ = try parseReq() }
+    writeRequest(bodyPtr: high + UInt64(bodyOff + 4)); try rejects { _ = try parseReq() }
+    writeRequest(count: 0); try rejects { _ = try parseReq() }
+    writeRequest(flags: 0x0100_021B); try rejects { _ = try parseReq() }
+    writeRequest(vaPFN: 0x0000_0001_0000_0000 >> 14); try rejects { _ = try parseReq() } // TTBR0 VA
+    writeRequest(vaPFN: UInt64(1) << 50); try rejects { _ = try parseReq() }
+    writeRequest(physPFN: (1 << 22) - 4, count: 8); try rejects { _ = try parseReq() } // >= 36-bit IPA
+
+    // 3. VPhoneGFXMMIOAccess verification & rejections.
+    let root = base + 0x7C000
+    var tables = Data(count: VPhoneGFXShadowTables.tableBytes)
+    tables.putLE((root + UInt64(3 * page)) | 0x403, at: 8)                      // L1[1] -> page 3
+    tables.putLE((root + UInt64(4 * page)) | 0x403, at: 3 * page + 128 * 8)     // L2[128] -> page 4
+    tables.putLE(UInt64(0x0060_0002_0640_0447), at: 4 * page)                  // L3[0] -> 0x206400000 Device RW
+    var text = Data(count: textSize)
+    let pcOffset = 0x402D8
+    text.putLE(UInt32(0xB940_410A), at: pcOffset) // LDR W10, [X8, #0x40]
+
+    let mmio = try VPhoneGFXMMIOAccess(pc: high + UInt64(pcOffset), syndrome: 0x938A_0006,
+                                       far: 0xFFFF_FF91_0000_0040, ipa: 0x2_0640_0040,
+                                       virtual: high, text: text, sprrEL1: sprr,
+                                       control: control, root: root, tables: tables)
+    try check(!mmio.write && mmio.width == 4 && mmio.register == 10 && mmio.instructionWord == "0xb940410a" &&
+              mmio.attrIndex == 1 && mmio.leafDescriptor == "0x60000206400447" &&
+              mmio.el1ShadowLeaf == "0x60000206400c07" && mmio.el1Permission == .rw &&
+              mmio.gl1Permission == .rw && mmio.walk.ipa == "0x206400040")
+
+    // Reject Stage-1 ESR, invalid ISV, SSE set, mismatched sf/width, IPA mismatch, unmapped VA, bad PC.
+    try rejects {
+        _ = try VPhoneGFXMMIOAccess(pc: high + UInt64(pcOffset), syndrome: 0x9600_0004,
+                                    far: 0xFFFF_FF91_0000_0040, ipa: 0x2_0640_0040,
+                                    virtual: high, text: text, sprrEL1: sprr,
+                                    control: control, root: root, tables: tables)
+    }
+    try rejects {
+        _ = try VPhoneGFXMMIOAccess(pc: high + UInt64(pcOffset), syndrome: 0x9200_0006,
+                                    far: 0xFFFF_FF91_0000_0040, ipa: 0x2_0640_0040,
+                                    virtual: high, text: text, sprrEL1: sprr,
+                                    control: control, root: root, tables: tables)
+    }
+    try rejects {
+        _ = try VPhoneGFXMMIOAccess(pc: high + UInt64(pcOffset), syndrome: 0x938A_0006,
+                                    far: 0xFFFF_FF91_0000_0040, ipa: 0x2_0640_0044,
+                                    virtual: high, text: text, sprrEL1: sprr,
+                                    control: control, root: root, tables: tables)
+    }
+    try rejects {
+        _ = try VPhoneGFXMMIOAccess(pc: high + UInt64(pcOffset), syndrome: 0x938A_0006,
+                                    far: 0xFFFF_FF91_0000_4040, ipa: 0x2_0640_4040,
+                                    virtual: high, text: text, sprrEL1: sprr,
+                                    control: control, root: root, tables: tables)
+    }
+    try rejects {
+        _ = try VPhoneGFXMMIOAccess(pc: high + UInt64(textSize), syndrome: 0x938A_0006,
+                                    far: 0xFFFF_FF91_0000_0040, ipa: 0x2_0640_0040,
+                                    virtual: high, text: text, sprrEL1: sprr,
+                                    control: control, root: root, tables: tables)
     }
 }

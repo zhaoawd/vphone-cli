@@ -5,8 +5,9 @@ import Foundation
 func testGFXShadowTables() throws {
     try testGFXShadowLeafTranslation()
     try testGFXShadowFullCommandOneSequence()
+    try testGFXShadowCommandTenHierarchyGrowth()
     try testGFXShadowRejectionsAndAtomicity()
-    print("Verified dual-view EL1/GL1 SPRR shadow tables, 11-entry command-1 sync and atomic rejections")
+    print("Verified dual-view EL1/GL1 SPRR shadow tables, command-1/0x10 sync and atomic rejections")
 }
 
 private func testGFXShadowLeafTranslation() throws {
@@ -14,9 +15,18 @@ private func testGFXShadowLeafTranslation() throws {
     let pa: UInt64 = 0x8_0005_4000
     let nG: UInt64 = 1 << 11
 
-    // Zero descriptor stays zero in both views.
+    // Zero descriptor and RTKit's 42-bit invalid-leaf sentinel stay unmapped in both views.
     try check(try VPhoneGFXShadowTables.translateLeaf(0, sprrEL1: sprr, guarded: false) == 0)
     try check(try VPhoneGFXShadowTables.translateLeaf(0, sprrEL1: sprr, guarded: true) == 0)
+    try check(try VPhoneGFXShadowTables.translateLeaf(VPhoneGFXShadowTables.invalidLeafSentinel, sprrEL1: sprr, guarded: false) == 0)
+    try check(try VPhoneGFXShadowTables.translateLeaf(VPhoneGFXShadowTables.invalidLeafSentinel, sprrEL1: sprr, guarded: true) == 0)
+    // Device MMIO leaf (AttrIndx=1, AF=1, SPRR index 7 -> rw-/rw-).
+    let mmioLeaf: UInt64 = 0x0060_0002_0640_0447
+    try check(try VPhoneGFXShadowTables.permission(forLeaf: mmioLeaf, sprrEL1: sprr, guarded: false) == .rw)
+    try check(try VPhoneGFXShadowTables.permission(forLeaf: mmioLeaf, sprrEL1: sprr, guarded: true) == .rw)
+    let mmioShadow = try VPhoneGFXShadowTables.translateLeaf(mmioLeaf, sprrEL1: sprr, guarded: false)
+    try check(mmioShadow == (0x0060_0002_0640_0407 | nG))
+    try check(try VPhoneGFXShadowTables.translateLeaf(mmioLeaf, sprrEL1: sprr, guarded: true) == mmioShadow)
 
     // Index 12 (0x4c3): nibble 0x5 -> GL1 r-x, EL1 r-x.
     let textBefore = pa | 0x4C3
@@ -197,6 +207,169 @@ private func testGFXShadowFullCommandOneSequence() throws {
         }
         try check(clearUpdate.after == 0 && clearUpdate.el1After == .none && clearUpdate.gl1After == .none)
         try check(shadow.el1Shadow.u64(2 * page + 30 * 8) == 0 && shadow.gl1Shadow.u64(2 * page + 30 * 8) == 0)
+    }
+}
+
+private func testGFXShadowCommandTenHierarchyGrowth() throws {
+    let page = VPhoneDeviceRAM.pageSize
+    let high: UInt64 = 0xFFFF_FF80_0000_0000
+    let base = VPhoneASCPreload.isolatedBase
+    let control: UInt64 = 0x1_4019_8080
+    let sprr: UInt64 = 0xA0E5_8016_F030_C000
+    let aliasBase: UInt64 = high + 0x1FE_0000
+    let fillInsn: UInt32 = 0xF828_780C   // STR X12, [X0, X8, LSL #3]
+    let linkInsn: UInt32 = 0xF83B_5A88   // STR X8, [X20, W27, UXTW #3]
+    let leafInsn: UInt32 = 0xF836_7AA8   // STR X8, [X21, X22, LSL #3]
+
+    for (textSize, rootOffset, fillSite, linkSite, leafSite): (Int, UInt64, UInt64, UInt64, UInt64) in [
+        (0x54000, 0x7C000, 0x4C4E8, 0x48F14, 0x48D68),
+        (0x60000, 0x88000, 0x584E8, 0x54F14, 0x54D68),
+    ] {
+        let root = base + rootOffset
+        let el1Base = base + VPhoneGFXShadowTables.el1ShadowOffset
+        let gl1Base = base + VPhoneGFXShadowTables.gl1ShadowOffset
+        var guest = Data(count: VPhoneGFXShadowTables.tableBytes)
+        guest.putLE(root + UInt64(page) + 0x403, at: 0)
+        guest.putLE(root + UInt64(2 * page) + 0x403, at: page)
+        for i in 0 ..< 8 {
+            // Post-command-1 alias permissions: EL1 r--, GL1 rw-.
+            guest.putLE((root + UInt64(i * page)) | 0x0020_0000_0000_04CB, at: 2 * page + (2040 + i) * 8)
+        }
+        var shadow = try VPhoneGFXShadowTables(guestRoot: root, el1ShadowBase: el1Base,
+                                               gl1ShadowBase: gl1Base, sprrEL1: sprr,
+                                               control: control, guestTables: guest)
+
+        // When allowHierarchyGrowth == false (gfx-shadow), unlinked fills, L1/L2 links and UXTW #3 are rejected.
+        let p3Alias = aliasBase + UInt64(3 * page)
+        let p3IPA = root + UInt64(3 * page)
+        try rejects {
+            _ = try shadow.applyGuardedTableWrite(guarded: true, pc: high + fillSite, instruction: fillInsn,
+                                                  far: p3Alias, ipa: p3IPA, virtual: high, text: textSize,
+                                                  allowHierarchyGrowth: false) {
+                $0 == 0 ? p3Alias : ($0 == 8 ? 0 : VPhoneGFXShadowTables.invalidTableSentinel)
+            }
+        }
+        try rejects {
+            _ = try shadow.applyGuardedTableWrite(guarded: true, pc: high + linkSite, instruction: linkInsn,
+                                                  far: aliasBase + 8, ipa: root + 8, virtual: high, text: textSize,
+                                                  allowHierarchyGrowth: false) {
+                $0 == 20 ? aliasBase : ($0 == 27 ? 1 : (p3IPA | 0x403))
+            }
+        }
+        try check(shadow.initializedTableEntries == 0 && shadow.tableLinks.isEmpty && shadow.updates.isEmpty)
+
+        // Unlinked page 3 must reject non-sentinel writes atomically.
+        let beforeNonSentinel = shadow.guestTables
+        try rejects {
+            _ = try shadow.applyGuardedTableWrite(guarded: true, pc: high + fillSite, instruction: fillInsn,
+                                                  far: p3Alias, ipa: p3IPA, virtual: high, text: textSize,
+                                                  allowHierarchyGrowth: true) {
+                $0 == 0 ? p3Alias : ($0 == 8 ? 0 : (0x206400000 | 0x447))
+            }
+        }
+        try check(shadow.guestTables == beforeNonSentinel && shadow.initializedTableEntries == 0)
+
+        // Initialize unlinked L2 page 3 with invalidTableSentinel (sample entries + L2[128]).
+        let el1BeforeFill = shadow.el1Shadow, gl1BeforeFill = shadow.gl1Shadow
+        for idx: UInt64 in [0, 1, 128, 2047] {
+            let res = try shadow.applyGuardedTableWrite(guarded: true, pc: high + fillSite, instruction: fillInsn,
+                                                        far: p3Alias + idx * 8, ipa: p3IPA + idx * 8,
+                                                        virtual: high, text: textSize, allowHierarchyGrowth: true) {
+                $0 == 0 ? p3Alias : ($0 == 8 ? idx : VPhoneGFXShadowTables.invalidTableSentinel)
+            }
+            try check(!res.shadowChanged && res.kind == .initializedEntry)
+        }
+        try check(shadow.initializedTableEntries == 4 && shadow.el1Shadow == el1BeforeFill && shadow.gl1Shadow == gl1BeforeFill)
+
+        // Link L1[1] -> page 3 via UXTW #3 with nonzero upper 32 bits in X27 (verifies W27 zero-extension).
+        let l1Link = try shadow.applyGuardedTableWrite(guarded: true, pc: high + linkSite, instruction: linkInsn,
+                                                       far: aliasBase + 8, ipa: root + 8,
+                                                       virtual: high, text: textSize, allowHierarchyGrowth: true) {
+            switch $0 {
+            case 20: aliasBase
+            case 27: 0xDEAD_BEEF_0000_0001
+            case 8: p3IPA | 0x403
+            default: 0
+            }
+        }
+        try check(l1Link.shadowChanged)
+        guard case let .tableLink(link1) = l1Link.kind else { throw TestFailure("Expected L1 table link") }
+        try check(link1.level == 1 && link1.childPage == 3 && link1.offset == 8)
+
+        // Initialize unlinked L3 page 4 with invalidLeafSentinel and link L2[128] -> page 4.
+        let p4Alias = aliasBase + UInt64(4 * page)
+        let p4IPA = root + UInt64(4 * page)
+        for idx: UInt64 in 0 ..< 8 {
+            let res = try shadow.applyGuardedTableWrite(guarded: true, pc: high + fillSite, instruction: fillInsn,
+                                                        far: p4Alias + idx * 8, ipa: p4IPA + idx * 8,
+                                                        virtual: high, text: textSize, allowHierarchyGrowth: true) {
+                $0 == 0 ? p4Alias : ($0 == 8 ? idx : VPhoneGFXShadowTables.invalidLeafSentinel)
+            }
+            try check(!res.shadowChanged)
+        }
+        let l2Link = try shadow.applyGuardedTableWrite(guarded: true, pc: high + linkSite, instruction: linkInsn,
+                                                       far: p3Alias + 128 * 8, ipa: p3IPA + 128 * 8,
+                                                       virtual: high, text: textSize, allowHierarchyGrowth: true) {
+            switch $0 {
+            case 20: p3Alias
+            case 27: 0xCAFE_BABE_0000_0080
+            case 8: p4IPA | 0x403
+            default: 0
+            }
+        }
+        guard case let .tableLink(link2) = l2Link.kind else { throw TestFailure("Expected L2 table link") }
+        try check(link2.level == 2 && link2.childPage == 4 && link2.offset == 3 * page + 128 * 8)
+
+        // Write 8 device leaves covering [0x206400000, +0x20000) at 0xffffff9100000000.
+        for i: UInt64 in 0 ..< 8 {
+            let pte = (0x2_0640_0000 + i * UInt64(page)) | 0x0060_0000_0000_0447
+            let res = try shadow.applyGuardedTableWrite(guarded: true, pc: high + leafSite, instruction: leafInsn,
+                                                        far: p4Alias + i * 8, ipa: p4IPA + i * 8,
+                                                        virtual: high, text: textSize, allowHierarchyGrowth: true) {
+                $0 == 21 ? p4Alias : ($0 == 22 ? i : pte)
+            }
+            guard case let .leafUpdate(upd) = res.kind else { throw TestFailure("Expected L3 leaf update") }
+            try check(upd.el1Before == .none && upd.el1After == .rw && upd.gl1Before == .none && upd.gl1After == .rw)
+        }
+
+        // Verify shadow report and independent walks for 0xffffff9100000040 -> 0x206400040.
+        let report = try shadow.report(dispatcherReturnedTo: 0xA98)
+        try check(report.initializedTableEntries == 12 && report.tableLinks?.count == 2 && report.mappedDevicePages == 8)
+        let mmioVA: UInt64 = 0xFFFF_FF91_0000_0040
+        let guestWalk = try VPhoneGFXWalk(address: mmioVA, control: control, root: root, base: root, tables: shadow.guestTables)
+        let el1Walk = try VPhoneGFXWalk(address: mmioVA, control: control, root: el1Base, base: el1Base, tables: shadow.el1Shadow)
+        let gl1Walk = try VPhoneGFXWalk(address: mmioVA, control: control, root: gl1Base, base: gl1Base, tables: shadow.gl1Shadow)
+        try check(guestWalk.physical == 0x2_0640_0040 && el1Walk.physical == 0x2_0640_0040 && gl1Walk.physical == 0x2_0640_0040)
+        try check(guestWalk.leaf == 0x0060_0002_0640_0447 && el1Walk.leaf == 0x0060_0002_0640_0C07 && gl1Walk.leaf == el1Walk.leaf)
+
+        // Reject invalid table links atomically: L1[8] out-of-range, cycle to page 0, cross-level page 3, wrong attrs.
+        let savedGuest = shadow.guestTables, savedEL1 = shadow.el1Shadow, savedGL1 = shadow.gl1Shadow
+        for (targetVA, targetIPA, idx, val): (UInt64, UInt64, UInt64, UInt64) in [
+            (aliasBase + 8 * 8, root + 8 * 8, 8, (root + UInt64(5 * page)) | 0x403),
+            (aliasBase + 2 * 8, root + 2 * 8, 2, root | 0x403),
+            (p3Alias + 129 * 8, p3IPA + 129 * 8, 129, p3IPA | 0x403),
+            (p3Alias + 129 * 8, p3IPA + 129 * 8, 129, (root + UInt64(5 * page)) | 0x401),
+            (p3Alias + 129 * 8, p3IPA + 129 * 8, 129, (root + UInt64(8 * page)) | 0x403),
+        ] {
+            let baseAlias = targetVA - idx * 8
+            try rejects {
+                _ = try shadow.applyGuardedTableWrite(guarded: true, pc: high + linkSite, instruction: linkInsn,
+                                                      far: targetVA, ipa: targetIPA, virtual: high, text: textSize,
+                                                      allowHierarchyGrowth: true) {
+                    $0 == 20 ? baseAlias : ($0 == 27 ? idx : val)
+                }
+            }
+        }
+        try check(shadow.guestTables == savedGuest && shadow.el1Shadow == savedEL1 && shadow.gl1Shadow == savedGL1)
+
+        // Unlinking L2[128] back to invalidTableSentinel clears the mapped device pages cleanly.
+        let unlink = try shadow.applyGuardedTableWrite(guarded: true, pc: high + linkSite, instruction: linkInsn,
+                                                       far: p3Alias + 128 * 8, ipa: p3IPA + 128 * 8,
+                                                       virtual: high, text: textSize, allowHierarchyGrowth: true) {
+            $0 == 20 ? p3Alias : ($0 == 27 ? 128 : VPhoneGFXShadowTables.invalidTableSentinel)
+        }
+        guard case let .tableLink(unlinkRec) = unlink.kind else { throw TestFailure("Expected unlink record") }
+        try check(unlinkRec.childPage == -1 && (try shadow.report(dispatcherReturnedTo: 0xA98).mappedDevicePages) == nil)
     }
 }
 

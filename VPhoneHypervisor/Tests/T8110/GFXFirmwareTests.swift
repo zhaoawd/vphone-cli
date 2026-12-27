@@ -69,6 +69,21 @@ func testGFXImages(_ directory: URL) throws {
             original.putLE(field.initial, at: field.offset)
         }
         try check(original == image.memory)
+        let board = try VPhoneD16Board(directory: directory)
+        let platform = try VPhoneGFXTableWindow.Platform(device: board.devices["gfx-asc"]!)
+        try check(platform.wrapperBase == 0x2_0640_0000 && platform.cpuBase == 0x2_0600_0000)
+        let withPlatform = try VPhoneGFXTableWindow(image, guestBase: base, platform: platform)
+        try check(withPlatform.parameters.map(\.tag) == ["PTPB", "PTPS", "WrAd", "CpAd"])
+        let withArgs = try VPhoneRTKitParameters(withPlatform.preload[config.offset ..< config.offset + config.size])
+        try check(try withArgs.word("WrAd") == 0x2_0640_0000 && withArgs.word("CpAd") == 0x2_0600_0000)
+        try check(try withArgs.word("IOBA") == 0 && withArgs.uint32("IOSZ") == 0)
+        var restored = withPlatform.preload
+        for field in withPlatform.parameters {
+            try check(restored.u64(field.offset) == field.value && field.initial == 0)
+            restored.putLE(field.initial, at: field.offset)
+        }
+        try check(restored == image.memory)
+        try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: nil, platform: platform) }
         try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: 7) }
         try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: UInt64.max - 0x3fff) }
     }

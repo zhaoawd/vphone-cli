@@ -329,6 +329,12 @@ enum VPhoneFirmwareEntry {
                                       ipa: fault.physical_address, system: system) {
                 continue
             }
+            if let guarded, translated, !guarded.active, fault.syndrome >> 26 == 0x24,
+               case let .asc(mode, _, _) = target, mode == .gfxMMIOMap {
+                try guarded.recordMMIOAccess(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
+                                             ipa: fault.physical_address, system: system)
+                break
+            }
             if let vectorObserver, translated, try vectorObserver.handle(pc: pc, esr: fault.syndrome) {
                 if vectorObserver.report != nil { break }
                 continue
