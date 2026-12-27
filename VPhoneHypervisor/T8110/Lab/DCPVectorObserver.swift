@@ -142,7 +142,8 @@ final class VPhoneDCPVectorObserver {
         points.removeAll()
     }
 
-    func handle(pc: UInt64, esr: UInt64, wakeStoreObserved: @autoclosure () -> Bool) throws -> Bool {
+    func handle(pc: UInt64, esr: UInt64, wakeStoreObserved: @autoclosure () -> Bool,
+                wakeModePosted: @autoclosure () -> Bool) throws -> Bool {
         guard esr >> 26 == 0x30, let index = points.firstIndex(where: {
             $0.entry + ($0.atNext ? 4 : 0) == pc
         }) else { return false }
@@ -172,7 +173,10 @@ final class VPhoneDCPVectorObserver {
             // The wake gP13 exchange reaches the shutdown observation
             // limit at eight swaps. Keep the original bound up to the
             // verified +0x48000 store, including all earlier controls.
-            guard calls < callLimit || (calls < callLimit + 96 && wakeStoreObserved()) else {
+            // The eighth SMC request alone reached 641 calls at eight
+            // swaps. Reserve the next block only after posting SET_MODE.
+            guard calls < callLimit || (wakeStoreObserved() && (calls < callLimit + 96 ||
+                (calls < callLimit + 192 && wakeModePosted()))) else {
                 throw VPhoneT8110Error("DCP SVC observation limit reached at \(calls) calls")
             }
             calls += 1

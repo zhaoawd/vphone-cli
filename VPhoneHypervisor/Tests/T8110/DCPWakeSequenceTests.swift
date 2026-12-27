@@ -344,6 +344,7 @@ private struct WakeTableFixture {
         }
         let end = next + (readsTail ? 2 : 0)
         try check(wake.accessCount == end && wake.afterTiming == nil)
+        try check(!wake.beginMode(.bothZero))
         try check(wake.access(window: 0, offset: 0x48000, write: 0) == nil)
         try check(wake.access(window: 1, offset: 0x48004, write: 0) == nil)
         try check(wake.access(window: 1, offset: 0x48000, write: 1) == nil)
@@ -353,5 +354,32 @@ private struct WakeTableFixture {
         try check(wake.access(window: 1, offset: 0x48000, write: 0) == nil)
         try check(wake.accessCount == end + (wake.step == .gp13 ? 1 : 0))
         try check(wake.afterTiming?.offset == (wake.step == .gp13 ? 0x48000 : nil))
+        if wake.step == .gp13 { try checkMode(wake) }
+    }
+
+    private func checkMode(_ source: VPhoneDCPWakeSequence) throws {
+        let accesses: [(Int, UInt64, UInt32?)] = [
+            (1, 0x48024, 0x2000_C000), (1, 0x4892C, 0x40), (1, 0x4892C, 0x51),
+            (1, 0x48024, 0x2000_8000), (0, 0x489B8, nil), (0, 0x4803C, nil),
+        ]
+        for (input, count): (VPhoneDCPWakeSequence.Mode, Int) in [(.writes, 4), (.firstZero, 5), (.bothZero, 6)] {
+            var trial = source
+            try check(trial.access(window: 1, offset: 0x48024, write: 0x2000_C000) == nil)
+            try check(trial.beginMode(input) && !trial.beginMode(.bothZero) && !trial.modeComplete)
+            for (index, (bank, offset, word)) in accesses.enumerated() {
+                try check(trial.access(window: 1 - bank, offset: offset, write: word) == nil)
+                try check(trial.access(window: bank, offset: offset + 4, write: word) == nil)
+                try check(trial.access(window: bank, offset: offset, write: word == nil ? 0 : nil) == nil)
+                if let word {
+                    try check(trial.access(window: bank, offset: offset, write: word ^ 1) == nil)
+                    if index == 1 { try check(trial.access(window: 1, offset: offset, write: 0x51) == nil) }
+                }
+                try check(trial.modeAccesses?.count == min(index, count))
+                try check(trial.access(window: bank, offset: offset, write: word) == (index < count ? word ?? 0 : nil))
+                try check(trial.access(window: bank, offset: offset, write: word) == nil)
+            }
+            try check(trial.accessCount == source.accessCount + count && trial.modeComplete == (count == 6))
+            try check(!trial.beginMode(input) && source.modeAccesses == nil)
+        }
     }
 }

@@ -1505,7 +1505,9 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             dcp-display-off-on-modes dcp-display-off-on-set dcp-display-off-on-dsi-zero dcp-display-off-on-gp12 \
             dcp-display-off-on-gp12-zero dcp-display-off-on-gp12-one dcp-display-off-on-next-gp13 \
             dcp-display-off-on-next-gp13-zero dcp-display-off-on-next-gp13-one dcp-display-off-on-panel-setup \
-            dcp-display-off-on-panel-command dcp-display-off-on-panel-bounds dcp-display-off-on-panel-on; do
+            dcp-display-off-on-panel-command dcp-display-off-on-panel-bounds dcp-display-off-on-panel-on \
+            dcp-display-off-on-mode-writes dcp-display-off-on-mode-first dcp-display-off-on-mode-pending \
+            dcp-display-off-on-mode-reply; do
         for count in 1 1025; do
             if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
                 print -u2 "Unexpected $probe length $count"
@@ -1647,10 +1649,16 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
     zsh ./DCPWakeModes.zsh "$lab" "$inputs"
     for count in 2 6 83; do
         for mode in set dsi-zero gp12 gp12-zero gp12-one next-gp13 next-gp13-zero next-gp13-one \
-                panel-setup panel-command panel-bounds panel-on; do
+                panel-setup panel-command panel-bounds panel-on mode-writes mode-first mode-pending mode-reply; do
             probe=dcp-display-off-on-$mode
             "$lab" "$probe" "$inputs" "$count" | "${lab:h}/T8110Tests" --dcp-wake-set "$mode" "$count"
         done
     done
-    print "Verified the wake SET_MODE request, DSI inputs, gP12 and gP13 controls and panel setup"
+    for count in 8 46 47 121; do
+        for mode in mode-pending mode-reply; do
+            probe=dcp-display-off-on-$mode
+            "$lab" "$probe" "$inputs" "$count" | "${lab:h}/T8110Tests" --dcp-wake-set "$mode" "$count"
+        done
+    done
+    print "Verified wake SET_MODE, DSI, SMC, panel setup and the second mode reply"
 fi

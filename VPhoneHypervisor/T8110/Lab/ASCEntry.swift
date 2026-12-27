@@ -148,6 +148,10 @@ enum VPhoneASCEntry {
         case displayOffOnPanelCommand = "display-off-on-panel-command"
         case displayOffOnPanelBounds = "display-off-on-panel-bounds"
         case displayOffOnPanelOn = "display-off-on-panel-on"
+        case displayOffOnModeWrites = "display-off-on-mode-writes"
+        case displayOffOnModeFirst = "display-off-on-mode-first"
+        case displayOffOnModePending = "display-off-on-mode-pending"
+        case displayOffOnModeReply = "display-off-on-mode-reply"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -175,7 +179,9 @@ enum VPhoneASCEntry {
                                               .displayOffOnSet, .displayOffOnDSIZero, .displayOffOnGP12,
                                               .displayOffOnGP12Zero, .displayOffOnGP12One, .displayOffOnNextGP13,
                                               .displayOffOnNextGP13Zero, .displayOffOnNextGP13One, .displayOffOnPanelSetup,
-                                              .displayOffOnPanelCommand, .displayOffOnPanelBounds, .displayOffOnPanelOn]
+                                              .displayOffOnPanelCommand, .displayOffOnPanelBounds, .displayOffOnPanelOn,
+                                              .displayOffOnModeWrites, .displayOffOnModeFirst,
+                                              .displayOffOnModePending, .displayOffOnModeReply]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -458,9 +464,18 @@ enum VPhoneASCEntry {
             case .displayOffOnPanelCommand: .command
             case .displayOffOnPanelBounds: .bounds
             case .displayOffOnPanelOn: .on
+            default: wakeModeInput == nil ? nil : .on
+            }
+        }
+        var wakeModeInput: VPhoneDCPWakeSequence.Mode? {
+            switch self {
+            case .displayOffOnModeWrites: .writes
+            case .displayOffOnModeFirst: .firstZero
+            case .displayOffOnModePending, .displayOffOnModeReply: .bothZero
             default: nil
             }
         }
+        var receivesWakeMode: Bool { self == .displayOffOnModeReply }
         var pendingWakeQuery: VPhoneDCPAFK.Operation? {
             switch self {
             case .displayOffOnHPDPending: .hpd

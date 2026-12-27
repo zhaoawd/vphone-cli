@@ -468,6 +468,11 @@ struct VPhoneDCPPipe: Encodable {
         return true
     }
 
+    mutating func beginWakeModeSet(_ input: VPhoneDCPWakeSequence.Mode) -> Bool {
+        guard modeCommandEnabled, pending == nil else { return false }
+        return wake?.beginMode(input) == true
+    }
+
     // SET_MODE writes window 1, then reads window 0. The zero inputs
     // are independent of any earlier tunable in the other window.
     private mutating func modeAccess(_ window: Int, _ offset: UInt64, _ write: UInt32?) -> UInt32? {

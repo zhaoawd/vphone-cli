@@ -15,10 +15,14 @@ struct VPhoneDCPWakeSequence: Encodable {
         var comparesSize: Bool { self == .size || comparesACD38 }
     }
     let step: Step
+    enum Mode: String, Encodable { case writes, firstZero, bothZero }
+    private(set) var mode: Mode?
+    private(set) var modeAccesses: [VPhoneDCPPipe.Access]?
+    var modeComplete: Bool { mode == .bothZero && modeAccesses?.count == 6 }
 
     private enum CodingKeys: CodingKey {
         case step, read, writes, programWrites, swapWord, sizeWord, acd38, acd7c, tableStores, resetRead
-        case timingReads, afterTiming
+        case timingReads, afterTiming, mode, modeAccesses
     }
     private var priorTiming = [VPhoneDCPPipe.Access]()
     private(set) var timingReads: [VPhoneDCPPipe.Access]?
@@ -55,7 +59,15 @@ struct VPhoneDCPWakeSequence: Encodable {
     var started: Bool { input != nil }
     var accessCount: Int {
         let reads = (read == nil ? 0 : 1) + (resetRead == nil ? 0 : 1) + (timingReads?.count ?? 0)
-        return reads + writes + programWrites + (tableStores?.count ?? 0) + (afterTiming == nil ? 0 : 1)
+        let setup = reads + writes + programWrites + (tableStores?.count ?? 0) + (afterTiming == nil ? 0 : 1)
+        return setup + (modeAccesses?.count ?? 0)
+    }
+
+    mutating func beginMode(_ input: Mode) -> Bool {
+        guard step == .gp13, afterTiming != nil, mode == nil else { return false }
+        mode = input
+        modeAccesses = []
+        return true
     }
 
     private func hasTableInputs(_ reads: [VPhoneDCPTunables.Run]) -> Bool {
@@ -172,6 +184,19 @@ struct VPhoneDCPWakeSequence: Encodable {
     }
 
     mutating func access(window: Int, offset: UInt64, write: UInt32?) -> UInt32? {
+        if let mode, let index = modeAccesses?.count {
+            // The first of the two +0x4892c stores differs from initial
+            // SET_MODE. Both zero reads are separate window 0 inputs.
+            switch (index, window, offset, write) {
+            case (0, 1, 0x48024, 0x2000_C000), (1, 1, 0x4892C, 0x40),
+                 (2, 1, 0x4892C, 0x51), (3, 1, 0x48024, 0x2000_8000): break
+            case (4, 0, 0x489B8, nil) where mode != .writes: break
+            case (5, 0, 0x4803C, nil) where mode == .bothZero: break
+            default: return nil
+            }
+            modeAccesses?.append(.init(window: window, offset: offset, write: write != nil, value: write ?? 0))
+            return write ?? 0
+        }
         if resetRead == 0, program.last?.offset == 0x461D0, programWrites + 1 >= program.count {
             guard let index = timingReads?.count else { return nil }
             if programWrites == program.count {

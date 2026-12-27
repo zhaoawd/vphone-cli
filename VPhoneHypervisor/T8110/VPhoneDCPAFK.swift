@@ -62,7 +62,7 @@ struct VPhoneDCPAFK: Encodable {
         func encode(to encoder: Encoder) throws { try opcode.encode(to: encoder) }
     }
     enum Action { case received, send(UInt64) }
-    enum ReplyMode { case normal, matchLayer, notifiedOff, notifiedWake }
+    enum ReplyMode { case normal, matchLayer, notifiedOff, notifiedWake, wakeMode }
 
     private(set) var phase = Phase.awaitingInit
     private(set) var tag: UInt16?
@@ -89,6 +89,8 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var wakeTiming: Timing?
     private(set) var wakeColor: Color?
     private(set) var modeResult: UInt32?
+    private(set) var wakeModeHeader, wakeModeResult: UInt32?
+    private(set) var wakeModeFields: ReplyFields?
     private(set) var swapID: UInt32?
     private(set) var beginWord4, layerWord4: UInt32?
     private(set) var layer: VPhoneDCPBootLayer?
@@ -196,7 +198,8 @@ struct VPhoneDCPAFK: Encodable {
                           mode: ReplyMode = .normal) -> Bool {
         guard message.endpoint == Self.endpoint, let rx,
               mode != .notifiedOff || phase == .requestingOff,
-              (mode == .notifiedWake) == (phase == .requestingWake) else { return false }
+              (mode == .notifiedWake) == (phase == .requestingWake),
+              (mode == .wakeMode) == (phase == .settingMode && wakeResult != nil) else { return false }
         if phase == .starting, message.data == 0x0086_0000_0000_0000 {
             phase = .started
             return true
@@ -217,13 +220,17 @@ struct VPhoneDCPAFK: Encodable {
                 // The status-only reply has no command echo. Correlate it
                 // with the sole request and the consumed TX entry.
                 let data = packet.body
-                // The second power-on reply carried this high byte on
-                // D16AP. Check it exactly without masking other headers.
-                let header = Self.commandHeader(sequence) | (mode == .notifiedWake ? 0x4200_0000 : 0)
-                guard packet.type == 0, data.count == 44, data.u32(0) == header, data.u64(8) == 0,
+                guard packet.type == 0, data.count == 44, data.u64(8) == 0,
                       data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u32(32) == 1 else { return false }
+                let echo = Self.commandHeader(sequence)
+                let alternate = mode == .wakeMode && data.u32(0) == (0x6000_0000 | echo)
+                guard alternate || data.u32(0) == (echo | (mode == .notifiedWake ? 0x4200_0000 : 0)) else { return false }
                 let fields = ReplyFields(word4: data.u32(4), word36: data.u32(36))
-                if mode == .notifiedOff {
+                if mode == .wakeMode {
+                    guard disconnectedAfterOff, wakeResult == 0, sequence == beginSequence + 9,
+                          rx.cursors(in: bytes)?.writer == packet.next,
+                          fields == ReplyFields(word4: alternate ? 0xF812_FDC7 : 0, word36: 0) else { return false }
+                } else if mode == .notifiedOff {
                     // The D16AP status after the final PTD notification
                     // differs from the synthetic status-only control.
                     guard previousSwap != nil, priorCount + 1 == series.rawValue, sequence == beginSequence + 3,
@@ -256,8 +263,13 @@ struct VPhoneDCPAFK: Encodable {
                     wakeResult = data.u32(40)
                     phase = .wakeReply
                 case .settingMode:
-                    guard wakeResult == nil else { return false }
-                    modeResult = data.u32(40)
+                    if mode == .wakeMode {
+                        wakeModeHeader = data.u32(0)
+                        wakeModeFields = fields
+                        wakeModeResult = data.u32(40)
+                    } else {
+                        modeResult = data.u32(40)
+                    }
                     phase = .modeReply
                 case .settingLayer:
                     layerWord4 = fields.word4

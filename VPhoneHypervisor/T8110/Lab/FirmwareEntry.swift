@@ -345,7 +345,10 @@ enum VPhoneFirmwareEntry {
                                 try fifo?.receiveAFK(rings, mode: .notifiedWake)
                             }
                         } else if fifo?.afk?.wakeResult != nil {
-                            if let query = fifo?.afk?.query, peerMode?.pendingWakeQuery != query {
+                            if fifo?.afk?.phase == .settingMode, peerMode?.receivesWakeMode == true,
+                               display?.pipe?.wake?.modeComplete == true, display?.wakeDSI?.wakePanelReady == true {
+                                try fifo?.receiveAFK(rings, mode: .wakeMode)
+                            } else if let query = fifo?.afk?.query, peerMode?.pendingWakeQuery != query {
                                 try fifo?.receiveAFK(rings)
                             }
                         } else if peerMode != .displayOffHPDPending || fifo?.afk?.offResult == nil {
@@ -379,8 +382,9 @@ enum VPhoneFirmwareEntry {
             let smcIRQ = smc?.hasReply == true && io?.canReceive(on: .smc) == true
             let mailboxPending = smcIRQ || fifo?.requestIRQ == true
             let timingOff = (peerMode == .displayOffTimer || delivery?.offStart != nil) && fifo?.afk?.phase == .requestingOff
-            let timerActive = delivery != nil && (fifo?.afk?.phase == .requestingPower || timingOff ||
-                                                   (delivery?.wakeStart != nil && fifo?.afk?.phase == .settingMode) ||
+            let timingMode = delivery?.wakeStart != nil && fifo?.afk?.phase == .settingMode &&
+                display?.pipe?.wake?.modeComplete != true
+            let timerActive = delivery != nil && (fifo?.afk?.phase == .requestingPower || timingOff || timingMode ||
                                                    delivery?.waitingForSwapTimer == true)
             let timerIRQ = timerActive && !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
                 io?.canReceive(on: .timer) == true
@@ -530,7 +534,9 @@ enum VPhoneFirmwareEntry {
                 continue
             }
             if let vectorObserver, translated,
-               try vectorObserver.handle(pc: pc, esr: fault.syndrome, wakeStoreObserved: display?.pipe?.wake?.afterTiming != nil) {
+               try vectorObserver.handle(pc: pc, esr: fault.syndrome, wakeStoreObserved: display?.pipe?.wake?.afterTiming != nil,
+                                         wakeModePosted: fifo?.afk?.wakeResult == 0 &&
+                                             (fifo?.afk?.phase == .settingMode || fifo?.afk?.wakeModeResult != nil)) {
                 if vectorObserver.report != nil { break }
                 continue
             }
@@ -976,6 +982,10 @@ enum VPhoneFirmwareEntry {
                     if panelStep == .afterSleep {
                         counterBudget.recordPort(display?.dsi?.panel?.offCommand, sleepTicks: delivery?.sleepTicks,
                                                  reads: counterReads)
+                    }
+                    if let input = peerMode?.wakeModeInput, display?.wakeDSI?.wakePanelReady == true,
+                       display?.pipe?.beginWakeModeSet(input) != true {
+                        throw VPhoneT8110Error("Missing initial mode or wake program before second SET_MODE stores")
                     }
                     result = UInt64(value)
                 } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write, afterDSI: offTail) {
