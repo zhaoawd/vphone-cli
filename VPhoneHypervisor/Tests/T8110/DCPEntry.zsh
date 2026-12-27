@@ -1661,4 +1661,17 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         done
     done
     print "Verified wake SET_MODE, DSI, SMC, panel setup and the second mode reply"
+    for mode in begin-pending layer-pending layer; do
+        probe=dcp-display-off-on-$mode
+        for count in 1 2 1025; do
+            if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
+                print -u2 "Unexpected $probe length $count"
+                exit 1
+            fi
+        done
+        for count in 3 7 9 82 185; do
+            "$lab" "$probe" "$inputs" "$count" | "${lab:h}/T8110Tests" --dcp-wake-set "$mode" "$count"
+        done
+    done
+    print "Verified the wake SWAP_BEGIN and SWAP_LAYER replies and both ring cursors"
 fi

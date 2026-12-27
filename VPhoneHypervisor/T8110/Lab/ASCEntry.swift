@@ -152,6 +152,11 @@ enum VPhoneASCEntry {
         case displayOffOnModeFirst = "display-off-on-mode-first"
         case displayOffOnModePending = "display-off-on-mode-pending"
         case displayOffOnModeReply = "display-off-on-mode-reply"
+        case displayOffOnBeginPending = "display-off-on-begin-pending"
+        case displayOffOnLayerPending = "display-off-on-layer-pending"
+        case displayOffOnLayer = "display-off-on-layer"
+
+        private static let redrawModes: [Self] = [.displayOffOnBeginPending, .displayOffOnLayerPending, .displayOffOnLayer]
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -181,7 +186,7 @@ enum VPhoneASCEntry {
                                               .displayOffOnNextGP13Zero, .displayOffOnNextGP13One, .displayOffOnPanelSetup,
                                               .displayOffOnPanelCommand, .displayOffOnPanelBounds, .displayOffOnPanelOn,
                                               .displayOffOnModeWrites, .displayOffOnModeFirst,
-                                              .displayOffOnModePending, .displayOffOnModeReply]
+                                              .displayOffOnModePending, .displayOffOnModeReply] + redrawModes
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -471,16 +476,25 @@ enum VPhoneASCEntry {
             switch self {
             case .displayOffOnModeWrites: .writes
             case .displayOffOnModeFirst: .firstZero
-            case .displayOffOnModePending, .displayOffOnModeReply: .bothZero
-            default: nil
+            case .displayOffOnModePending: .bothZero
+            default: receivesWakeMode ? .bothZero : nil
             }
         }
-        var receivesWakeMode: Bool { self == .displayOffOnModeReply }
+        var receivesWakeMode: Bool { self == .displayOffOnModeReply || plansRedraw }
+        var plansRedraw: Bool { Self.redrawModes.contains(self) }
+        func seriesBeforeWake(_ total: VPhoneDCPAFK.Series) throws -> VPhoneDCPAFK.Series {
+            guard plansRedraw else { return total }
+            guard let initial = VPhoneDCPAFK.Series(rawValue: total.rawValue - 1) else {
+                throw VPhoneT8110Error("Expected two or more DCP swaps before the first wake layer")
+            }
+            return initial
+        }
         var pendingWakeQuery: VPhoneDCPAFK.Operation? {
             switch self {
             case .displayOffOnHPDPending: .hpd
             case .displayOffOnTimingsPending: .timing
             case .displayOffOnColorsPending: .color
+            case .displayOffOnBeginPending: .swapBegin
             default: nil
             }
         }
@@ -718,6 +732,8 @@ enum VPhoneASCEntry {
                     case (_, 4) where queriesWakeTiming: return .timing
                     case (_, 5) where queriesWakeColor: return .color
                     case (_, 6) where setsWakeMode: return .setMode
+                    case (_, 7) where plansRedraw: return .swapBegin
+                    case (_, 8) where plansRedraw: return .swapLayer
                     case (.displayModes, 1): return .timing
                     case (.displayModes, 2): return .color
                     default: return nil
@@ -804,6 +820,7 @@ enum VPhoneASCEntry {
                     replaySetup: Bool = false, bootFrames: [VPhoneDCPBootFrame] = [], redraw: Redraw? = nil,
                     didSwap: SwapObserver? = nil, stream: VPhoneDCPAFK.Series? = nil) throws -> VPhoneFirmwareEntry.Observation {
         let series = stream ?? mode.series
+        let initialSeries = try mode.seriesBeforeWake(series)
         let swaps = mode.swapCount(in: series)
         let repeated = mode == .displayCycle || mode.isStream
         guard mode != .displayResume || swaps >= 3 else { throw VPhoneT8110Error("Expected at least three DCP swaps") }
@@ -864,13 +881,13 @@ enum VPhoneASCEntry {
             }
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state,
                                              tunableMode: mode.tunableMode, pioDMA: mode.pioDMA,
-                                             programming: mode.programming, timing: mode.timing, series: series,
+                                             programming: mode.programming, timing: mode.timing, series: initialSeries,
                                              powerTable: mode.powerTable, tailZero: mode.tailZero,
                                              wakeStep: mode.wakePipe)
             if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
             if let dsi = mode.dsi { display?.dsi = try VPhoneDCPDSI(board, mode: dsi) }
             if mode == .m3PMGR || mode.gp13 != nil {
-                display?.performance = try VPhoneDCPPerformance(board, notify: mode.gp13 != nil, series: series)
+                display?.performance = try VPhoneDCPPerformance(board, notify: mode.gp13 != nil, series: initialSeries)
             }
         }
         let heap = try mode.useHeap ? VPhoneDCPHeap(image: image, base: base + UInt64(pages.mappedBytes)) : nil

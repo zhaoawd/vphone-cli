@@ -478,6 +478,10 @@ struct VPhoneASCFIFOTrace {
         }
     }
 
+    mutating func beginRedraw(_ total: VPhoneDCPAFK.Series) -> Bool {
+        messagesForIOP == 0 && box.pendingForAP == 0 && afk?.beginRedraw(total) == true
+    }
+
     mutating func sendAFK(_ op: VPhoneDCPAFK.Operation, in rings: UnsafeMutableRawBufferPointer,
                           layer: VPhoneDCPBootLayer? = nil, repeatIRQ: Bool = false, afterPair: Bool = false) throws -> Bool {
         guard afk?.canPost(op, afterPair: afterPair) == true, messagesForIOP == 0, !box.irqLevels[2] else { return false }

@@ -254,6 +254,8 @@ enum VPhoneFirmwareEntry {
         // Only the synchronous display experiment waits for another
         // process to run the AP and render between firmware invocations.
         let swaps = peerMode?.swapCount(in: series) ?? 1
+        let initialSeries = try peerMode?.seriesBeforeWake(series) ?? series
+        let initialSwaps = peerMode?.swapCount(in: initialSeries) ?? 1
         let mapsGFXDevices, measureGFX: Bool
         if case let .asc(mode, _, _) = target {
             mapsGFXDevices = mode.gfxInputs == .both
@@ -325,7 +327,7 @@ enum VPhoneFirmwareEntry {
                 try fifo?.replyToBuffer(service)
                 try fifo?.configureSyslog(service)
                 try fifo?.offerDisplayMemory(service)
-                try fifo?.offerAFKMemory(service, rings: rings.map(UnsafeRawBufferPointer.init), series: series)
+                try fifo?.offerAFKMemory(service, rings: rings.map(UnsafeRawBufferPointer.init), series: initialSeries)
                 if peerMode == .afkDiscover || peerMode?.afkOpening == .iBoot, let rings {
                     let second = display?.performance?.previous != nil
                     let returned = display?.performance?.returnNotification != nil
@@ -348,6 +350,13 @@ enum VPhoneFirmwareEntry {
                             if fifo?.afk?.phase == .settingMode, peerMode?.receivesWakeMode == true,
                                display?.pipe?.wake?.modeComplete == true, display?.wakeDSI?.wakePanelReady == true {
                                 try fifo?.receiveAFK(rings, mode: .wakeMode)
+                                if peerMode?.plansRedraw == true, fifo?.afk?.wakeModeResult == 0,
+                                   fifo?.beginRedraw(series) != true {
+                                    throw VPhoneT8110Error("Invalid DCP redraw after the wake mode reply")
+                                }
+                            } else if fifo?.afk?.phase == .settingLayer, fifo?.afk?.redrawIndex != nil,
+                                      peerMode != .displayOffOnLayerPending {
+                                try fifo?.receiveAFK(rings, mode: .wakeSwap)
                             } else if let query = fifo?.afk?.query, peerMode?.pendingWakeQuery != query {
                                 try fifo?.receiveAFK(rings)
                             }
@@ -630,10 +639,10 @@ enum VPhoneFirmwareEntry {
             }
             if translated, let step = peerMode?.offStep, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0,
                !pendingIRQ, let afk = fifo?.afk, afk.phase == .requestingOff, display?.pipe?.offIRQ == nil {
-                guard afk.priorCount + 1 == swaps, afk.endResult == 0, let rings,
+                guard afk.priorCount + 1 == initialSwaps, afk.endResult == 0, let rings,
                       let progress = afk.progress(in: UnsafeRawBufferPointer(rings)), afk.drained(progress),
                       displayUnmasked, io?.canReceive(on: .display) == true,
-                      display?.performance?.priorCount == swaps - 1, display?.performance?.returnNotification != nil,
+                      display?.performance?.priorCount == initialSwaps - 1, display?.performance?.returnNotification != nil,
                       display?.dsi?.panel?.swapCommand == .sent, display?.pipe?.beginOffIRQ(step) == true else {
                     throw VPhoneT8110Error("Incomplete DCP power request before display IRQ")
                 }
@@ -645,7 +654,7 @@ enum VPhoneFirmwareEntry {
             let checkPair = peerMode == .displayResume && fifo?.afk?.priorCount == 1
             if translated, let input = peerMode?.repeatInput, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0,
                !pendingIRQ, let afk = fifo?.afk, afk.phase == (checkPair ? .colorReply : .endReply), afk.priorCount >= 1,
-               afk.priorCount + 1 < swaps, display?.pipe?.updates.count == afk.priorCount - 1 {
+               afk.priorCount + 1 < initialSwaps, display?.pipe?.updates.count == afk.priorCount - 1 {
                 guard afk.canPost(.swapBegin), displayUnmasked, io?.canReceive(on: .display) == true,
                       display?.performance?.priorCount == afk.priorCount, display?.performance?.returnNotification != nil,
                       display?.dsi?.panel?.swapCommand == .sent,
@@ -664,7 +673,7 @@ enum VPhoneFirmwareEntry {
             let waitForTimer = delivery?.waitingForSwapTimer == true
             if translated, !waitForTimer, let rings, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
-               let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence, swaps: swaps),
+               let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence, swaps: initialSwaps),
                afk.canPost(operation, afterPair: checkPair && operation == .hpd), io?.canReceive(on: .nonempty) == true {
                 // A newly claimed IRQ may already have an entry but its
                 // plane starts only after this layer's SWAP_END.
@@ -692,7 +701,7 @@ enum VPhoneFirmwareEntry {
                     }
                 }
                 var repeatIRQ = false
-                if operation == .swapBegin, afk.priorCount >= 1, let input = peerMode?.repeatInput {
+                if operation == .swapBegin, afk.wakeModeResult == nil, afk.priorCount >= 1, let input = peerMode?.repeatInput {
                     guard display?.pipe?.updates.count == afk.priorCount, let irq = display?.pipe?.updates.last?.irq,
                           irq.input == input, !irq.pending, input == .zero ? irq.log.count == 5 : irq.commandReady else {
                         throw VPhoneT8110Error("Incomplete DCP display IRQ before SWAP_BEGIN")
@@ -1273,6 +1282,8 @@ enum VPhoneFirmwareEntry {
            packet.type == 0, packet.channel == afk.service?.channel,
            ((afk.phase == .requestingOff || afk.phase == .requestingWake ||
                (afk.phase == .settingMode && afk.wakeResult == 0)) && packet.body.count == 44) ||
+               (afk.phase == .settingLayer && afk.redrawIndex != nil && packet.body.count == 44) ||
+               (afk.phase == .querying && afk.query == .swapBegin && afk.redrawIndex != nil && packet.body.count == 72) ||
                (afk.phase == .querying && afk.query == .hpd && packet.body.count == 64) ||
                (afk.phase == .querying && afk.wakeResult == 0 && (afk.query == .timing || afk.query == .color) &&
                    packet.body.count == 80) {

@@ -1165,6 +1165,7 @@ private func testAFKWakeSetMode(_ ready: VPhoneASCFIFOTrace, _ initial: Data) th
             try check(reply.modeResult == 0 && reply.wakeResult == 0 && reply.wakeTiming == ready.afk?.wakeTiming)
             try check(reply.wakeHPDHeader == ready.afk?.wakeHPDHeader && reply.previousSwap == ready.afk?.previousSwap)
             try check(!reply.canPost(.panelOn) && !reply.canPost(.setMode) && !reply.canPost(.swapBegin))
+            try testAFKRedraw(peer, bytes, doorbell, result: result)
             for variant in 0 ... 2 {
                 var bad = peer, data = bytes
                 if variant == 1 { data.putLE(UInt32(3520), at: rx + 128) }
@@ -1176,6 +1177,89 @@ private func testAFKWakeSetMode(_ ready: VPhoneASCFIFOTrace, _ initial: Data) th
                 try check(bad.afk?.wakeModeResult == nil && bad.afk?.modeResult == 0)
             }
         }
+    }
+}
+
+private func testAFKRedraw(_ waiting: VPhoneASCFIFOTrace, _ initial: Data, _ doorbell: UInt64, result: UInt32) throws {
+    let total = VPhoneDCPAFK.Series(rawValue: 9)!
+    var peer = waiting, bytes = initial
+    try check(!peer.beginRedraw(total))
+    try check(peer.transfer(.init(offset: 0x4820, first: doorbell, second: 35)) != nil)
+    try check(!peer.beginRedraw(total))
+    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, mode: .wakeMode) }
+    guard let original = peer.afk, let id = original.swapID, let layer = original.layer else {
+        throw TestFailure("Missing last layer before DCP wake")
+    }
+    try check(!peer.beginRedraw(.cycle))
+    try check(peer.beginRedraw(total) == (result == 0))
+    guard result == 0 else {
+        try check(peer.afk?.redrawSeries == nil && peer.afk?.canPost(.swapBegin) == false)
+        return
+    }
+    try check(!peer.beginRedraw(total) && peer.afk?.redrawSeries == total && peer.afk?.redrawIndex == nil)
+    try check(peer.afk?.canPost(.swapBegin) == true && peer.afk?.canPost(.panelOff) == false)
+    for variant in 0 ... 2 {
+        var busy = bytes
+        if variant < 2 { busy.putLE(UInt32(0), at: variant == 0 ? 64 : 16384 + 128) }
+        let saved = busy
+        try busy.withUnsafeMutableBytes { try check(try !peer.sendAFK(.swapBegin, in: $0, repeatIRQ: variant == 2)) }
+        try check(busy == saved && peer.afk?.swapID == id && peer.afk?.layer == layer)
+        try check(peer.afk?.previousSwap == original.previousSwap && peer.afk?.earlierSwaps == original.earlierSwaps)
+    }
+    try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(.swapBegin, in: $0)) }
+    try check(peer.afk?.sequence == 37 && peer.afk?.priorCount == 8 && peer.afk?.redrawIndex == 0)
+    try check(peer.afk?.previousSwap?.id == id && peer.afk?.previousSwap?.layer == layer)
+    try check(peer.afk?.earlierSwaps.last == original.previousSwap && peer.afk?.swapID == nil && peer.afk?.layer == nil)
+    try check(peer.afk?.offResult == 0 && peer.afk?.wakeModeResult == 0 && peer.afk?.repeatIRQ == false)
+    let queued = peer, rx = 16384, entry = rx + 192 + 3456
+    let begin: UInt64 = 0x0085_0D80_0E00_0D80
+    try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+    bytes.putLE(UInt32(6272), at: 64)
+    bytes.putLE(UInt32(3584), at: rx + 128)
+    for (header, word): (UInt32, UInt32) in [(0x2502, 0), (0x6000_2502, 0xF812_FDC7)] {
+        var current = peer, data = bytes
+        for (offset, value): (Int, UInt32) in [
+            (0, 0x2050_4F49), (4, 72), (8, 19), (16, header), (20, word), (32, 32),
+            (36, 0x00C0_2004), (48, 1), (60, 15), (64, 284), (68, 1), (72, 1), (76, 1), (80, id + 2), (84, 2),
+        ] { data.putLE(value, at: entry + offset) }
+        let reply = try testAFKReply(queued, current, data, begin, next: 3584,
+                                     extraFields: [18, 19, 20, 21, 22, 23, 24, 28, 56, 60, 64, 68, 72, 76, 80, 84])
+        try check(reply.swapID == id + 2 && reply.beginWord4 == word && reply.canPost(.swapLayer))
+        try check(!reply.canPost(.swapEnd) && !reply.canPost(.swapBegin))
+        for variant in 0 ... 3 {
+            var bad = current, changed = data
+            switch variant {
+            case 0: changed.putLE(id + 1, at: entry + 80)
+            case 1: changed.putLE(id, at: entry + 80)
+            case 2: changed.putLE(word == 0 ? UInt32(0xF812_FDC7) : 0, at: entry + 20)
+            default: changed.putLE(UInt32(3648), at: rx + 128)
+            }
+            let before = changed
+            try check(bad.transfer(.init(offset: 0x4820, first: begin, second: 35)) != nil)
+            try changed.withUnsafeMutableBytes { try bad.receiveAFK($0) }
+            try check(try bad.pendingMessages().count == 1 && changed == before && bad.afk?.swapID == nil)
+        }
+        try check(current.transfer(.init(offset: 0x4820, first: begin, second: 35)) != nil)
+        try data.withUnsafeMutableBytes { try current.receiveAFK($0) }
+        try data.withUnsafeMutableBytes { try check(try current.sendAFK(.swapLayer, in: $0, layer: layer)) }
+        let pending = current, status: UInt64 = 0x0085_0E00_0E40_0E00
+        try check(current.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+        data.putLE(UInt32(6592), at: 64)
+        data.putLE(UInt32(3648), at: rx + 128)
+        for (offset, value): (Int, UInt32) in [
+            (0, 0x2050_4F49), (4, 44), (8, 19), (16, 0x2602), (32, 4), (36, 0x00C0_2004), (48, 1),
+        ] { data.putLE(value, at: entry + 128 + offset) }
+        for statusCode: UInt32 in [0, .max] {
+            data.putLE(statusCode, at: entry + 128 + 56)
+            let accepted = try testAFKReply(pending, current, data, status, next: 3648,
+                                            extraFields: [18, 19, 20, 21, 24, 28], mode: .wakeSwap)
+            try check(accepted.layerWord4 == 0 && accepted.layerResult == statusCode && accepted.beginWord4 == word)
+            try check(accepted.canPost(.swapEnd) == (statusCode == 0) && accepted.previousSwap == reply.previousSwap)
+        }
+        try check(current.transfer(.init(offset: 0x4820, first: status, second: 35)) != nil)
+        let before = data
+        try data.withUnsafeMutableBytes { try current.receiveAFK($0) }
+        try check(try current.pendingMessages().count == 1 && current.afk?.readCursor == 3584 && data == before)
     }
 }
 
