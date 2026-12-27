@@ -42,7 +42,7 @@ struct VPhoneGFXShadowTables: Equatable {
     }
 
     let guestRoot: UInt64
-    private let textBytes: Int
+    let textBytes: Int
     let el1ShadowBase: UInt64
     let gl1ShadowBase: UInt64
     let sprrEL1: UInt64

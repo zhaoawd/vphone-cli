@@ -102,7 +102,7 @@ private func testGFXShadowLeafTranslation() throws {
     }
 }
 
-private func gfxShadowFixture(_ root: UInt64, _ text: Int) -> Data {
+func gfxShadowFixture(_ root: UInt64, _ text: Int) -> Data {
     let page = VPhoneDeviceRAM.pageSize
     var guest = Data(count: 8 * page)
     guest.putLE(root + UInt64(page) + 0x403, at: 0)
@@ -250,6 +250,7 @@ private func testGFXShadowFullCommandOneSequence() throws {
         try rejects { _ = try writeEntry(index: 30, value: 0) }
         try rejects { _ = try writeEntry(index: 2040, value: root | 0x0020_0000_0000_04CB) }
         try check(shadow == final)
+        try testGFXDeviceMap(final, text: textSize)
     }
 }
 
