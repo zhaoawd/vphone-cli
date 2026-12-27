@@ -8,6 +8,7 @@ import Foundation
 func testGFXGuardModel() throws {
     try testGFXGuardBank()
     try testGFXGuardExceptionClassification()
+    try testGFXSVC()
     try testGFXGuardPolicyAndPermissions()
     print("Verified GL1 register bank, stack boundaries, exception classification and mapping policy")
 }

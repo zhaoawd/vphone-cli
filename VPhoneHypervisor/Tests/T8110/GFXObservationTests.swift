@@ -44,6 +44,7 @@ private struct GFXMember: Decodable {
         let shadow: Shadow
         let mapRequests: [Request]
         let mmioAccess: Read?
+        let el1SVCs: Int?
     }
     let member, stop: String
     let pcOffset: Int?
@@ -112,13 +113,22 @@ private struct GFXMember: Decodable {
         write(0xA94, 0x80)
         read(0xA94, 0xFFFF_FF1F)
         write(0xA94, 0x100)
+        write(0x4100, 0x11)
+        write(0x4100, 0x1100)
+        for bit in 5 ... 8 {
+            if bit == 5 { write(0x4100, 0x11) }
+            if bit == 7 { write(0x4100, 0x1100) }
+            read(0xA94, 0xFFFF_FE1F)
+            write(0xA94, 1 << bit)
+        }
         return sequence
     }()
 
     func verifyStartup(_ mode: String, index: Int, object: [String: Any]) throws {
         let timer = "S3_3_C14_C2_1"
         let aon = "S3_7_C15_C4_0"
-        let hasCPU = mode == "gfx-asc-cpu"
+        let svc = mode == "gfx-asc-svc"
+        let hasCPU = mode == "gfx-asc-cpu" || svc
         let initial: Int? = hasCPU || mode == "gfx-asc-aon0" ? 0 : (mode == "gfx-asc-aon1" ? 1 : nil)
         let usesTimer = mode != "gfx-mmio-map" && mode != "gfx-asc-control"
         let accesses: Int
@@ -160,9 +170,16 @@ private struct GFXMember: Decodable {
             try check(pc == vectorBase && pc == "0xffffff8000002000")
             try check(guestFaultPC == (index == 0 ? "0xffffff80000397f0" : "0xffffff8000041f68"))
             accesses = 38
+        case "gfx-asc-svc":
+            try terminal("memoryWrite", 254336, "0x938a0046")
+            try check(guestFaultPC == (index == 0 ? "0xffffff800003a160" : "0xffffff80000428d8"))
+            address = "0x206404110"
+            pending = .init(offset: 0x4110, width: 4, store: 1)
+            accesses = 50
         default: throw TestFailure("Unknown GFX startup mode")
         }
-        try verifyMapping(index: index, cpu: accesses == 38, dataPages: hasCPU ? 17 : 14)
+        try verifyMapping(index: index, cpu: accesses >= 38, dataPages: svc ? 18 : (hasCPU ? 17 : 14))
+        try check(gfxGuard.el1SVCs == (svc ? 1 : nil))
         try check(mmu && tuningProfile == "m1-icestorm" && counterReads == (hasCPU ? 1 : 0))
         if hasCPU {
             try check(gfxCPUIO == [.init(offset: 0x12_0008, write: false, value: 0),
@@ -184,7 +201,8 @@ private struct GFXMember: Decodable {
         try check(io == (accesses == 0 ? nil : Array(Self.startup.prefix(accesses))))
         if accesses != 0 {
             let report = object["gfxGuard"] as? [String: Any]
-            try check(report?["mmioAccess"] == nil && report?["el1Fault"] == nil && report?["el1SVCs"] == nil)
+            try check(report?["mmioAccess"] == nil && report?["el1Fault"] == nil)
+            if !svc { try check(report?["el1SVCs"] == nil) }
         }
         if pending != nil, pending?.store == nil {
             try check((object["pendingIO"] as? [String: Any])?["store"] == nil)

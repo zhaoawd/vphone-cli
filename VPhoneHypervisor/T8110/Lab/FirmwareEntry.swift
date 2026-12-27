@@ -376,6 +376,7 @@ enum VPhoneFirmwareEntry {
                 if try guarded.breakpoint(pc, system: system) { continue }
                 break
             }
+            if guarded?.steppingVector == true { break }
             if translated, case let .asc(mode, _, _) = target, mode.gfxShadowTables, fault.syndrome >> 26 == 0x24 {
                 guard let guarded else { break }
                 if guarded.active {

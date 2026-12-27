@@ -19,6 +19,7 @@ final class VPhoneGFXGuardCPU {
         var shadow: VPhoneGFXShadowTables.Report?
         var shadowStoreSyndrome: String?
         var el1Fault: VPhoneGFXSyncFault?
+        var el1SVCs: Int?
         var mapRequests: [VPhoneGFXMapRequest]?
         var mmioAccess: VPhoneGFXMMIOAccess?
     }
@@ -44,6 +45,8 @@ final class VPhoneGFXGuardCPU {
     private var shadow: VPhoneGFXShadowTables?
     private var deviceMap: VPhoneGFXDeviceMap?
     private var cpuIO: VPhoneGFXCPUIO?
+    private var svc: VPhoneGFXSVC?
+    var steppingVector: Bool { svc?.pending == true }
     var cpuReads: [VPhoneGFXCPUIO.Access]? { cpuIO?.log }
     private var dispatchCall: Int?
     private var dispatchReturn: Int?
@@ -70,6 +73,10 @@ final class VPhoneGFXGuardCPU {
         controlStore = gfx.restriction
         window = gfx.window
         if mode.gfxCPU { cpuIO = try VPhoneGFXCPUIO(gfx.window.platform) }
+        if let limit = mode.gfxSVCLimit {
+            svc = try VPhoneGFXSVC(base: image.base, text: image.memory.prefix(image.codeBytes),
+                                   vector: gfx.breakpoint, limit: limit)
+        }
         sprr = permissions.el1
         entry = image.base + (start.walk.physical - physical)
         vectors = image.base + (vector.walk.physical - physical)
@@ -350,11 +357,21 @@ final class VPhoneGFXGuardCPU {
     func breakpoint(_ pc: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
         guard pc >= image.base, pc - image.base < image.codeBytes else { return false }
         let offset = Int(pc - image.base)
-        if mode == .gfxShadowFault || mode.gfxInputs != nil, !active, dispatchReturn != nil,
-           pc == (try system(HV_SYS_REG_VBAR_EL1)) {
-            try validate(system)
-            report.el1Fault = try inspectFault(system)
-            return false
+        if mode == .gfxShadowFault || mode.gfxInputs != nil, !active, dispatchReturn != nil {
+            let vector = try system(HV_SYS_REG_VBAR_EL1)
+            if steppingVector || pc == vector {
+                try validate(system)
+                if wrapperReady, cpuReads?.count == 2, svc != nil,
+                   let next = try svc?.next(pc: pc, vector: vector, watched: system(HV_SYS_REG_DBGBVR0_EL1),
+                                            esr: system(HV_SYS_REG_ESR_EL1), elr: system(HV_SYS_REG_ELR_EL1),
+                                            spsr: system(HV_SYS_REG_SPSR_EL1)) {
+                    try put(HV_SYS_REG_DBGBVR0_EL1, next)
+                    if !steppingVector { report.el1SVCs = svc?.completed }
+                    return true
+                }
+                if !steppingVector { report.el1Fault = try inspectFault(system) }
+                return false
+            }
         }
         if active, report.request != nil, pc == vectors + 0x200 {
             stop = VPhoneGFXGuardException.unexpected.stopLabel

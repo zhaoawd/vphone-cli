@@ -7,7 +7,7 @@ cd "${0:a:h}"
 probes=(gfx-asc-control gfx-asc-timer gfx-asc-ipi gfx-asc-mailbox gfx-asc-aon0 gfx-asc-aon1)
 rounds=1
 case "${3:-}" in
-    '') probes=(gfx-mmio-map "${probes[@]}" gfx-asc-cpu) ;;
+    '') probes=(gfx-mmio-map "${probes[@]}" gfx-asc-cpu gfx-asc-svc) ;;
     --repeat) rounds=50 ;;
     *) exit 2 ;;
 esac
