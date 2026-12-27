@@ -63,6 +63,13 @@ struct VPhoneGFXShadowTables {
         }
     }
 
+    struct SharedRegion: Equatable {
+        let guestL2Base: UInt64
+        let el1ShadowL2Base: UInt64
+        let gl1ShadowL2Base: UInt64
+        let guestTables: Data
+    }
+
     struct Report: Encodable, Equatable {
         let el1Root, gl1Root: String
         let el1ASID, gl1ASID: UInt64
@@ -73,6 +80,7 @@ struct VPhoneGFXShadowTables {
         let initializedTableEntries: Int?
         let tableLinks: [TableLink]?
         let mappedDevicePages: Int?
+        let sharedRegionLinked: Bool?
     }
 
     let guestRoot: UInt64
@@ -80,6 +88,9 @@ struct VPhoneGFXShadowTables {
     let gl1ShadowBase: UInt64
     let sprrEL1: UInt64
     let control: UInt64
+    let sharedRegion: SharedRegion?
+    let el1SharedShadow: Data?
+    let gl1SharedShadow: Data?
 
     private(set) var guestTables: Data
     private(set) var el1Shadow: Data
@@ -90,7 +101,8 @@ struct VPhoneGFXShadowTables {
     private(set) var initializedTableEntries = 0
 
     init(guestRoot: UInt64, el1ShadowBase: UInt64, gl1ShadowBase: UInt64,
-         sprrEL1: UInt64, control: UInt64, guestTables: Data) throws {
+         sprrEL1: UInt64, control: UInt64, guestTables: Data,
+         sharedRegion: SharedRegion? = nil) throws {
         let page = UInt64(VPhoneDeviceRAM.pageSize)
         let bytes = UInt64(Self.tableBytes)
         let invalid = VPhoneT8110Error("Invalid GFX shadow table configuration")
@@ -102,15 +114,44 @@ struct VPhoneGFXShadowTables {
               !Self.overlaps(guestRoot, el1ShadowBase, size: bytes),
               !Self.overlaps(guestRoot, gl1ShadowBase, size: bytes),
               !Self.overlaps(el1ShadowBase, gl1ShadowBase, size: bytes) else { throw invalid }
+        let synthesizedShared: (el1: Data, gl1: Data)?
+        if let sharedRegion {
+            let sharedBytes = UInt64(sharedRegion.guestTables.count)
+            guard sharedRegion.guestTables.count >= 2 * Int(page),
+                  sharedRegion.guestTables.count.isMultiple(of: Int(page)),
+                  sharedRegion.guestL2Base.isMultiple(of: page),
+                  sharedRegion.el1ShadowL2Base.isMultiple(of: page),
+                  sharedRegion.gl1ShadowL2Base.isMultiple(of: page),
+                  sharedRegion.guestL2Base <= Self.ipaLimit - sharedBytes,
+                  sharedRegion.el1ShadowL2Base <= Self.ipaLimit - sharedBytes,
+                  sharedRegion.gl1ShadowL2Base <= Self.ipaLimit - sharedBytes else { throw invalid }
+            let bases: [(UInt64, UInt64)] = [
+                (guestRoot, bytes), (el1ShadowBase, bytes), (gl1ShadowBase, bytes),
+                (sharedRegion.guestL2Base, sharedBytes),
+                (sharedRegion.el1ShadowL2Base, sharedBytes),
+                (sharedRegion.gl1ShadowL2Base, sharedBytes),
+            ]
+            for i in 0 ..< bases.count {
+                for j in (i + 1) ..< bases.count {
+                    guard !Self.overlaps(bases[i].0, bases[i].1, bases[j].0, bases[j].1) else { throw invalid }
+                }
+            }
+            synthesizedShared = try Self.synthesizeSharedRegion(sharedRegion, sprrEL1: sprrEL1)
+        } else {
+            synthesizedShared = nil
+        }
         self.guestRoot = guestRoot
         self.el1ShadowBase = el1ShadowBase
         self.gl1ShadowBase = gl1ShadowBase
         self.sprrEL1 = sprrEL1
         self.control = control
+        self.sharedRegion = sharedRegion
+        self.el1SharedShadow = synthesizedShared?.el1
+        self.gl1SharedShadow = synthesizedShared?.gl1
         self.guestTables = guestTables
         let synced = try Self.synthesizeWithLevels(guestTables: guestTables, guestRoot: guestRoot,
                                                    el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
-                                                   sprrEL1: sprrEL1)
+                                                   sprrEL1: sprrEL1, sharedRegion: sharedRegion)
         el1Shadow = synced.el1
         gl1Shadow = synced.gl1
         pageLevels = synced.levels
@@ -165,9 +206,44 @@ struct VPhoneGFXShadowTables {
         return (result.el1, result.gl1)
     }
 
+    private static func synthesizeSharedRegion(_ sharedRegion: SharedRegion,
+                                               sprrEL1: UInt64) throws -> (el1: Data, gl1: Data) {
+        let page = VPhoneDeviceRAM.pageSize
+        let invalid = VPhoneT8110Error("Unsupported GFX shared-region translation hierarchy")
+        let bytes = sharedRegion.guestTables.count
+        guard bytes >= 2 * page, bytes.isMultiple(of: page) else { throw invalid }
+        var el1 = Data(count: bytes)
+        var gl1 = Data(count: bytes)
+        var seenL3 = Set<Int>()
+        for l2Index in 0 ..< (page / 8) {
+            let l2Offset = l2Index * 8
+            let l2Desc = sharedRegion.guestTables.u64(l2Offset)
+            if l2Desc == 0 || l2Desc == Self.invalidTableSentinel { continue }
+            guard l2Desc & 3 == 3 else { throw invalid }
+            let next = l2Desc & paMask
+            guard l2Desc == next | 0x403, next >= sharedRegion.guestL2Base + UInt64(page),
+                  next - sharedRegion.guestL2Base < UInt64(bytes),
+                  (next - sharedRegion.guestL2Base).isMultiple(of: UInt64(page)) else { throw invalid }
+            let childPage = Int(next - sharedRegion.guestL2Base) / page
+            let childByteOffset = UInt64(childPage * page)
+            el1.putLE((sharedRegion.el1ShadowL2Base + childByteOffset) | 0x403, at: l2Offset)
+            gl1.putLE((sharedRegion.gl1ShadowL2Base + childByteOffset) | 0x403, at: l2Offset)
+            guard seenL3.insert(childPage).inserted else { continue }
+            for l3Index in 0 ..< (page / 8) {
+                let l3Offset = childPage * page + l3Index * 8
+                let leaf = sharedRegion.guestTables.u64(l3Offset)
+                if leaf == 0 || leaf == Self.invalidLeafSentinel { continue }
+                el1.putLE(try translateLeaf(leaf, sprrEL1: sprrEL1, guarded: false), at: l3Offset)
+                gl1.putLE(try translateLeaf(leaf, sprrEL1: sprrEL1, guarded: true), at: l3Offset)
+            }
+        }
+        return (el1, gl1)
+    }
+
     private static func synthesizeWithLevels(guestTables: Data, guestRoot: UInt64,
                                              el1ShadowBase: UInt64, gl1ShadowBase: UInt64,
-                                             sprrEL1: UInt64) throws -> (el1: Data, gl1: Data, levels: [Int: Int]) {
+                                             sprrEL1: UInt64,
+                                             sharedRegion: SharedRegion? = nil) throws -> (el1: Data, gl1: Data, levels: [Int: Int]) {
         let page = VPhoneDeviceRAM.pageSize
         let invalid = VPhoneT8110Error("Unsupported GFX translation hierarchy for shadow tables")
         guard guestTables.count == tableBytes else { throw invalid }
@@ -198,6 +274,11 @@ struct VPhoneGFXShadowTables {
             let l1Offset = l1Index * 8
             let l1Desc = guestTables.u64(l1Offset)
             if l1Desc == 0 || l1Desc == Self.invalidTableSentinel { continue }
+            if l1Index == 2, let sharedRegion, l1Desc == sharedRegion.guestL2Base | 0x403 {
+                el1.putLE(sharedRegion.el1ShadowL2Base | 0x403, at: l1Offset)
+                gl1.putLE(sharedRegion.gl1ShadowL2Base | 0x403, at: l1Offset)
+                continue
+            }
             let l2Page = try tableChildPage(l1Desc, expectedLevel: 2)
             let l2ByteOffset = UInt64(l2Page * page)
             el1.putLE((el1ShadowBase + l2ByteOffset) | 0x403, at: l1Offset)
@@ -298,7 +379,7 @@ struct VPhoneGFXShadowTables {
             candidate.putLE(value, at: offset)
             let synced = try Self.synthesizeWithLevels(guestTables: candidate, guestRoot: guestRoot,
                                                        el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
-                                                       sprrEL1: sprrEL1)
+                                                       sprrEL1: sprrEL1, sharedRegion: sharedRegion)
             guestTables = candidate
             el1Shadow = synced.el1
             gl1Shadow = synced.gl1
@@ -352,9 +433,15 @@ struct VPhoneGFXShadowTables {
     func verifySynthesisParity() throws {
         let synced = try Self.synthesizeWithLevels(guestTables: guestTables, guestRoot: guestRoot,
                                                    el1ShadowBase: el1ShadowBase, gl1ShadowBase: gl1ShadowBase,
-                                                   sprrEL1: sprrEL1)
+                                                   sprrEL1: sprrEL1, sharedRegion: sharedRegion)
         guard synced.el1 == el1Shadow, synced.gl1 == gl1Shadow, synced.levels == pageLevels else {
             throw VPhoneT8110Error("GFX shadow tables failed synthesis parity check")
+        }
+        if let sharedRegion {
+            let syncedShared = try Self.synthesizeSharedRegion(sharedRegion, sprrEL1: sprrEL1)
+            guard syncedShared.el1 == el1SharedShadow, syncedShared.gl1 == gl1SharedShadow else {
+                throw VPhoneT8110Error("GFX shared-region shadow tables failed synthesis parity check")
+            }
         }
     }
 
@@ -367,6 +454,7 @@ struct VPhoneGFXShadowTables {
         for l1Index in 0 ..< 8 {
             let l1Desc = guestTables.u64(l1Index * 8)
             guard l1Desc & 3 == 3 else { continue }
+            if l1Index == 2, let sharedRegion, l1Desc == sharedRegion.guestL2Base | 0x403 { continue }
             let l2Page = Int((l1Desc & Self.paMask) - guestRoot) / page
             guard seenL2.insert(l2Page).inserted else { continue }
             for l2Index in 0 ..< (page / 8) {
@@ -395,6 +483,7 @@ struct VPhoneGFXShadowTables {
 
     func report(dispatcherReturnedTo: Int?) throws -> Report {
         let counts = try mappingCounts()
+        let linked = sharedRegion.map { guestTables.u64(2 * 8) == $0.guestL2Base | 0x403 }
         return Report(el1Root: "0x" + String(el1ShadowBase, radix: 16),
                       gl1Root: "0x" + String(gl1ShadowBase, radix: 16),
                       el1ASID: Self.el1ASID,
@@ -405,7 +494,8 @@ struct VPhoneGFXShadowTables {
                       gl1WritableProtectedPages: counts.gl1WritableProtected,
                       initializedTableEntries: initializedTableEntries == 0 ? nil : initializedTableEntries,
                       tableLinks: tableLinks.isEmpty ? nil : tableLinks,
-                      mappedDevicePages: counts.devicePages == 0 ? nil : counts.devicePages)
+                      mappedDevicePages: counts.devicePages == 0 ? nil : counts.devicePages,
+                      sharedRegionLinked: linked)
     }
 
     private static func decodeTwoBit(_ value: Int) -> Permission {
@@ -418,6 +508,10 @@ struct VPhoneGFXShadowTables {
     }
 
     private static func overlaps(_ a: UInt64, _ b: UInt64, size: UInt64) -> Bool {
-        a < b + size && b < a + size
+        overlaps(a, size, b, size)
+    }
+
+    private static func overlaps(_ a: UInt64, _ aSize: UInt64, _ b: UInt64, _ bSize: UInt64) -> Bool {
+        a < b + bSize && b < a + aSize
     }
 }

@@ -22,6 +22,7 @@ enum VPhoneFirmwareEntry {
         var displayPages: [Int]?
         var tablePages: Int?
         var firstDescriptor: String?
+        var gfxUAT: VPhoneGFXUATLayout.Report?
     }
 
     struct GFXTranslation: Encodable {
@@ -124,6 +125,7 @@ enum VPhoneFirmwareEntry {
         let gfxTranslation: GFXTranslation?
         let gfxSetup: VPhoneGFXVectorSetup?
         let gfxGuard: VPhoneGFXGuardCPU.Report?
+        let gfxUAT: VPhoneGFXUATLayout.Report?
         let mmu: Bool
         let changedDataPages: Int
         let changedTextPages: Int
@@ -132,6 +134,7 @@ enum VPhoneFirmwareEntry {
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
                         virtual: UInt64?, codeEnd: UInt64, gfx initialGFX: VPhoneGFXEntry? = nil,
                         gfxCPU initialGFXCPU: VPhoneGFXCPUIO? = nil,
+                        gfxUAT: VPhoneGFXUATLayout? = nil,
                         io initial: VPhoneASCIOP? = nil,
                         smc initialSMC: VPhoneDCPSMC? = nil,
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
@@ -160,7 +163,8 @@ enum VPhoneFirmwareEntry {
         var services = false
         var requestsPower = false
         var acceptGFXCrashlog = false
-        var gfxEndpoint: UInt8?
+        var gfxEndpoints = [UInt8]()
+        let agxInitMessage = gfxUAT?.initMessage
         var peerMode: VPhoneASCEntry.Mode?
         var delay: VPhoneASCEntry.Mode.Delay?
         var helloReadBeforeWait: Bool?
@@ -188,7 +192,7 @@ enum VPhoneFirmwareEntry {
                 services = mode.gfxRTKitServicesEnabled
                 acceptGFXCrashlog = mode.gfxRTKitPowerEnabled
                 requestsPower = mode.gfxRTKitPowerEnabled
-                gfxEndpoint = mode.gfxRTKitEndpoint
+                gfxEndpoints = mode.gfxRTKitEndpoints
                 discover = mode.gfxRTKitEPMAPEnabled
                 reply = true
                 injectIRQ = mode.gfxRTKitIRQEnabled
@@ -319,8 +323,14 @@ enum VPhoneFirmwareEntry {
             if let endpoint = peerMode?.displayEndpoint, peerMode?.startAtWait == false {
                 try fifo?.startDisplayEndpoint(endpoint)
             }
-            if let endpoint = gfxEndpoint {
+            for endpoint in gfxEndpoints {
                 try fifo?.startGraphicsEndpoint(endpoint)
+            }
+            if let agxInitMessage,
+               gfxEndpoints.allSatisfy({ ep in
+                   fifo?.receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | UInt64(ep) << 32 | 2)) == true
+               }) {
+                try fifo?.sendGraphicsMessage(agxInitMessage, endpoint: 0x20)
             }
             if let link = peerMode?.afkLink {
                 try fifo?.beginAFK(link, opening: peerMode?.afkOpening ?? .reference)
@@ -708,6 +718,12 @@ enum VPhoneFirmwareEntry {
                     }
                 }
                 guard let value = result else {
+                    if case let .asc(mode, _, _) = target, mode == .gfxAGXInit, let guarded, !guarded.active,
+                       let gfxUAT, fault.physical_address >= gfxUAT.fenderPhysical,
+                       fault.physical_address - gfxUAT.fenderPhysical < UInt64(VPhoneGFXUATLayout.pageSize) {
+                        try guarded.recordMMIOAccess(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
+                                                     ipa: fault.physical_address, system: system)
+                    }
                     pendingIO = io?.pending(ipa: fault.physical_address, width: access.width, store: access.store ? raw : nil)
                     break
                 }
@@ -741,7 +757,8 @@ enum VPhoneFirmwareEntry {
                 try gfx?.observe(cpu: cpu, image: image, nested: mode == .gfxNested, system: system)
                 if mode.gfxGuard, let gfx {
                     guarded = try VPhoneGFXGuardCPU(cpu: cpu, mode: mode, image: image, payload: payload, gfx: gfx,
-                                                   permissions: permissions, physical: physical, system: system)
+                                                   permissions: permissions, physical: physical, uat: gfxUAT,
+                                                   system: system)
                 }
             }
             if guarded?.active == true, register.read { break }
@@ -898,10 +915,13 @@ enum VPhoneFirmwareEntry {
         let mmu = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
         var crash: VPhoneRTKitCrash?
         var diagnostics: [VPhoneDCPVectorObserver.Diagnostic]?
-        if case let .asc(mode, image, payload) = target, traceEntry == nil, mode == .abort || mode.useDisplayTarget {
+        if case let .asc(mode, image, payload) = target, traceEntry == nil,
+           mode == .abort || mode.useDisplayTarget || mode.gfxUATEnabled {
             let runtime = Data(bytes: payload, count: image.memory.count)
             crash = VPhoneRTKitCrash.find(in: runtime, original: image.memory, text: image.codeBytes)
-            diagnostics = VPhoneDCPVectorObserver.diagnostics(image, payload: payload)
+            if mode == .abort || mode.useDisplayTarget {
+                diagnostics = VPhoneDCPVectorObserver.diagnostics(image, payload: payload)
+            }
         }
         var gfxTranslation: GFXTranslation?
         if case let .asc(mode, _, payload) = target, mode.gfxMemory, mmu, let window = changes.tables,
@@ -967,7 +987,7 @@ enum VPhoneFirmwareEntry {
                                translationTable: hex(system(HV_SYS_REG_TTBR0_EL1)), translationTable1: hex(root),
                                tables: changes.tables, tablePages: changes.tablePages, firstDescriptor: changes.firstDescriptor,
                                translationControl: hex(tcr), gfxTranslation: gfxTranslation, gfxSetup: gfx?.setup,
-                               gfxGuard: guarded?.report,
+                               gfxGuard: guarded?.report, gfxUAT: changes.gfxUAT,
                                mmu: mmu, changedDataPages: changes.data,
                                changedTextPages: changes.text)
     }

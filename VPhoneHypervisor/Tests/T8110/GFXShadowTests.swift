@@ -6,8 +6,9 @@ func testGFXShadowTables() throws {
     try testGFXShadowLeafTranslation()
     try testGFXShadowFullCommandOneSequence()
     try testGFXShadowCommandTenHierarchyGrowth()
+    try testGFXShadowSharedRegion()
     try testGFXShadowRejectionsAndAtomicity()
-    print("Verified dual-view EL1/GL1 SPRR shadow tables, command-1/0x10 sync and atomic rejections")
+    print("Verified dual-view EL1/GL1 SPRR shadow tables, command-1/0x10/shared-region sync and atomic rejections")
 }
 
 private func testGFXShadowLeafTranslation() throws {
@@ -500,5 +501,107 @@ private func testGFXShadowRejectionsAndAtomicity() throws {
                                          far: goodFAR, ipa: goodIPA, virtual: high, text: 0x54000) {
             $0 == 21 ? l3Alias : ($0 == 22 ? 18 : goodValue)
         }
+    }
+}
+
+private func testGFXShadowSharedRegion() throws {
+    let page = VPhoneDeviceRAM.pageSize
+    let high: UInt64 = 0xFFFF_FF80_0000_0000
+    let base = VPhoneASCPreload.isolatedBase
+    let root = base + 0x7C000
+    let el1Base = base + VPhoneGFXShadowTables.el1ShadowOffset
+    let gl1Base = base + VPhoneGFXShadowTables.gl1ShadowOffset
+    let control: UInt64 = 0x1_4019_8080
+    let sprr: UInt64 = 0xA0E5_8016_F030_C000
+    let l3Alias: UInt64 = high + 0x1FE_8000
+    let leafInsn: UInt32 = 0xF836_7AA8 // STR X8, [X21, X22, LSL #3]
+
+    let sgx = VPhoneD16Device(compatible: "gpu,t8110",
+                              windows: [.init(index: 0, base: 0x2_0400_0000, size: 0x400_0000)],
+                              interrupts: [], mappers: [], clockGates: [], powerGates: [])
+    let uat = try VPhoneGFXUATLayout(physical: base, sgx: sgx, variant: .minimal)
+
+    var guest = Data(count: VPhoneGFXShadowTables.tableBytes)
+    guest.putLE((root + UInt64(page)) | 0x403, at: 0)
+    guest.putLE(uat.sharedL2Base | 0x403, at: 2 * 8) // L1[2] -> external Gx2S
+    guest.putLE((root + UInt64(2 * page)) | 0x403, at: page)
+    guest.putLE(uat.pplBase | 0x0060_0000_0000_044B, at: 2 * page + 2038 * 8)
+    guest.putLE(uat.gptbatBase | 0x0060_0000_0000_04CB, at: 2 * page + 2039 * 8)
+    for i in 0 ..< 8 {
+        guest.putLE((root + UInt64(i * page)) | 0x0020_0000_0000_04CB, at: 2 * page + (2040 + i) * 8)
+    }
+
+    // Without sharedRegion, L1[2] pointing outside guestRoot must be rejected.
+    try rejects {
+        _ = try VPhoneGFXShadowTables(guestRoot: root, el1ShadowBase: el1Base, gl1ShadowBase: gl1Base,
+                                      sprrEL1: sprr, control: control, guestTables: guest)
+    }
+    // Reject overlapping shared-region bases, unaligned bases, wrong size, and bad shared L2/L3 descriptors.
+    try rejects {
+        _ = try VPhoneGFXShadowTables(guestRoot: root, el1ShadowBase: el1Base, gl1ShadowBase: gl1Base,
+                                      sprrEL1: sprr, control: control, guestTables: guest,
+                                      sharedRegion: .init(guestL2Base: uat.sharedL2Base,
+                                                          el1ShadowL2Base: el1Base,
+                                                          gl1ShadowL2Base: uat.gl1SharedShadowBase,
+                                                          guestTables: uat.sharedTables))
+    }
+    try rejects {
+        _ = try VPhoneGFXShadowTables(guestRoot: root, el1ShadowBase: el1Base, gl1ShadowBase: gl1Base,
+                                      sprrEL1: sprr, control: control, guestTables: guest,
+                                      sharedRegion: .init(guestL2Base: uat.sharedL2Base,
+                                                          el1ShadowL2Base: uat.el1SharedShadowBase,
+                                                          gl1ShadowL2Base: uat.gl1SharedShadowBase,
+                                                          guestTables: Data(count: page)))
+    }
+    var badShared = uat.sharedTables
+    badShared.putLE(uat.sharedL2Base | 0x403, at: 0) // L2 pointing to itself
+    try rejects {
+        _ = try VPhoneGFXShadowTables(guestRoot: root, el1ShadowBase: el1Base, gl1ShadowBase: gl1Base,
+                                      sprrEL1: sprr, control: control, guestTables: guest,
+                                      sharedRegion: .init(guestL2Base: uat.sharedL2Base,
+                                                          el1ShadowL2Base: uat.el1SharedShadowBase,
+                                                          gl1ShadowL2Base: uat.gl1SharedShadowBase,
+                                                          guestTables: badShared))
+    }
+
+    var shadow = try VPhoneGFXShadowTables(guestRoot: root, el1ShadowBase: el1Base, gl1ShadowBase: gl1Base,
+                                           sprrEL1: sprr, control: control, guestTables: guest,
+                                           sharedRegion: uat.shadowSharedRegion)
+    try check(shadow.el1Shadow.u64(2 * 8) == uat.el1SharedShadowBase | 0x403)
+    try check(shadow.gl1Shadow.u64(2 * 8) == uat.gl1SharedShadowBase | 0x403)
+    try check(shadow.el1SharedShadow != nil && shadow.gl1SharedShadow != nil)
+    try shadow.verifySynthesisParity()
+    let beforeReport = try shadow.report(dispatcherReturnedTo: 0xA98)
+    try check(beforeReport.sharedRegionLinked == true && beforeReport.el1RestrictedPages == 8 &&
+              beforeReport.gl1WritableProtectedPages == 8 && beforeReport.mappedDevicePages == nil)
+
+    // Protect PplB (L3[2038]) from 0x41b (rw-/rw-) to 0x40b (r--/rw-), as command 1 does.
+    let pplUpdate = try shadow.applyGuardedTableWrite(guarded: true, pc: high + 0x48D68, instruction: leafInsn,
+                                                      far: l3Alias + 2038 * 8, ipa: root + UInt64(2 * page + 2038 * 8),
+                                                      virtual: high, text: 0x54000, allowHierarchyGrowth: true) {
+        $0 == 21 ? l3Alias : ($0 == 22 ? 2038 : (uat.pplBase | 0x0020_0000_0000_04CB))
+    }
+    guard case let .leafUpdate(upd) = pplUpdate.kind else { throw TestFailure("Expected PplB leaf update") }
+    try check(upd.el1Before == .rw && upd.el1After == .ro && upd.gl1Before == .rw && upd.gl1After == .rw)
+    try shadow.verifySynthesisParity()
+    let afterReport = try shadow.report(dispatcherReturnedTo: 0xA98)
+    try check(afterReport.sharedRegionLinked == true && afterReport.el1RestrictedPages == 9 &&
+              afterReport.gl1WritableProtectedPages == 9)
+
+    // Verify independent EL1/GL1 shadow walks across L1[2] to InitData RAM and Fender MMIO.
+    let el1Ext = VPhoneGFXWalk.ExternalTable(l1Index: 2, base: uat.el1SharedShadowBase, tables: shadow.el1SharedShadow!)
+    let gl1Ext = VPhoneGFXWalk.ExternalTable(l1Index: 2, base: uat.gl1SharedShadowBase, tables: shadow.gl1SharedShadow!)
+    for (va, expectedPA, expectedAttr): (UInt64, UInt64, UInt64) in [
+        (VPhoneGFXUATLayout.sharedRegionVABase + 0x2C, uat.sharedDataBase + 0x2C, 0),
+        (VPhoneGFXUATLayout.fenderVA + 0x1C, 0x2_0400_001C, 1),
+    ] {
+        let gWalk = try VPhoneGFXWalk(address: va, control: control, root: root, base: root,
+                                      tables: shadow.guestTables, external: uat.externalWalkTable)
+        let eWalk = try VPhoneGFXWalk(address: va, control: control, root: el1Base, base: el1Base,
+                                      tables: shadow.el1Shadow, external: el1Ext)
+        let lWalk = try VPhoneGFXWalk(address: va, control: control, root: gl1Base, base: gl1Base,
+                                      tables: shadow.gl1Shadow, external: gl1Ext)
+        try check(gWalk.physical == expectedPA && eWalk.physical == expectedPA && lWalk.physical == expectedPA)
+        try check(((gWalk.leaf >> 2) & 7) == expectedAttr && eWalk.leaf == lWalk.leaf && (eWalk.leaf >> 11) & 1 == 1)
     }
 }

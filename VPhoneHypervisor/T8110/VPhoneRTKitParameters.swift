@@ -162,6 +162,18 @@ struct VPhoneGFXTableWindow: Encodable {
         }
     }
 
+    struct UAT: Equatable {
+        let gptbatBase: UInt64
+        let pplBase: UInt64
+        let sharedL2Base: UInt64
+
+        init(gptbatBase: UInt64, pplBase: UInt64, sharedL2Base: UInt64) {
+            self.gptbatBase = gptbatBase
+            self.pplBase = pplBase
+            self.sharedL2Base = sharedL2Base
+        }
+    }
+
     struct Parameter: Encodable {
         let tag: String
         let offset: Int
@@ -174,7 +186,7 @@ struct VPhoneGFXTableWindow: Encodable {
     let parameters: [Parameter]
     let preload: Data
 
-    init(_ image: VPhoneASCPreload, guestBase: UInt64? = nil, platform: Platform? = nil) throws {
+    init(_ image: VPhoneASCPreload, guestBase: UInt64? = nil, platform: Platform? = nil, uat: UAT? = nil) throws {
         let failure = VPhoneT8110Error("No compatible GFX page table reservation")
         guard ["a000", "b000"].contains(image.tag),
               let config = image.sections["_rtk_patchbay"], let tables = image.sections["_rtk_page_tables"],
@@ -186,7 +198,7 @@ struct VPhoneGFXTableWindow: Encodable {
         offset = tables.offset
         count = tables.size
         guard let guestBase else {
-            guard platform == nil else { throw failure }
+            guard platform == nil, uat == nil else { throw failure }
             base = 0
             declaredSize = 0
             parameters = []
@@ -203,6 +215,19 @@ struct VPhoneGFXTableWindow: Encodable {
                   try args.word("IOBA") == 0, try args.uint32("IOSZ") == 0 else { throw failure }
             entries.append(("WrAd", platform.wrapperBase))
             entries.append(("CpAd", platform.cpuBase))
+        }
+        if let uat {
+            let page = UInt64(VPhoneDeviceRAM.pageSize)
+            let limit: UInt64 = 1 << 36
+            guard platform != nil,
+                  try args.word("GptB") == 0, try args.word("GptS") == page,
+                  try args.word("PplB") == 0, try args.word("Gx2S") == 0,
+                  uat.gptbatBase.isMultiple(of: page), uat.pplBase.isMultiple(of: page),
+                  uat.sharedL2Base.isMultiple(of: page),
+                  uat.gptbatBase < limit, uat.pplBase < limit, uat.sharedL2Base < limit else { throw failure }
+            entries.append(("GptB", uat.gptbatBase))
+            entries.append(("PplB", uat.pplBase))
+            entries.append(("Gx2S", uat.sharedL2Base))
         }
         var input = image.memory, fields = [Parameter]()
         for (tag, value) in entries {

@@ -387,6 +387,15 @@ struct VPhoneASCFIFOTrace {
         try submit(request)
     }
 
+    mutating func sendGraphicsMessage(_ data: UInt64, endpoint: UInt8 = 0x20) throws {
+        let start: UInt64 = 5 << 52 | UInt64(endpoint) << 32 | 2
+        guard power == .online, messagesForIOP == 0, map.endpoints.contains(endpoint),
+              VPhoneRTKit.Role.graphics.endpoints.contains(endpoint),
+              receivedByIOP.contains(.init(endpoint: 0, data: start)),
+              !sentByAP.contains(where: { $0.endpoint == endpoint }) else { return }
+        try submit(data, endpoint: endpoint)
+    }
+
     /// Accept an IOP-owned GFX crashlog buffer announcement (endpoint 1)
     /// that matches the image's built-in `_RTK_EXT_SHD_DTA` section.
     /// Sends no AP reply because the firmware owns the buffer allocation.

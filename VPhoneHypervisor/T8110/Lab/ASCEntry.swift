@@ -19,6 +19,8 @@ enum VPhoneASCEntry {
         case gfxRTKitInbox = "rtkit-inbox", gfxRTKitEPMAP = "rtkit-epmap"
         case gfxRTKitServices = "rtkit-services", gfxRTKitPower = "rtkit-power"
         case gfxRTKitEP32 = "rtkit-ep32", gfxRTKitEP33 = "rtkit-ep33"
+        case gfxUATBoot = "uat-boot", gfxAGXBadMsg = "agx-bad-msg", gfxAGXBadMagic = "agx-bad-magic"
+        case gfxAGXNoHostMap = "agx-no-host-map", gfxAGXInit = "agx-init"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -78,7 +80,8 @@ enum VPhoneASCEntry {
                                   .gfxASCCPU, .gfxASCSVC, .gfxASCFIFO,
                                   .gfxRTKitReply, .gfxRTKitWake, .gfxRTKitIRQ, .gfxRTKitEvent,
                                   .gfxRTKitAdjacent, .gfxRTKitInbox, .gfxRTKitEPMAP,
-                                  .gfxRTKitServices, .gfxRTKitPower, .gfxRTKitEP32, .gfxRTKitEP33]
+                                  .gfxRTKitServices, .gfxRTKitPower, .gfxRTKitEP32, .gfxRTKitEP33,
+                                  .gfxUATBoot, .gfxAGXBadMsg, .gfxAGXBadMagic, .gfxAGXNoHostMap, .gfxAGXInit]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -106,6 +109,17 @@ enum VPhoneASCEntry {
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
                                   .displayThirdIRQ, .displayCycle, .displayStream]
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
+        var gfxAGXVariant: VPhoneGFXUATLayout.InitDataVariant? {
+            switch self {
+            case .gfxUATBoot: .bootOnly
+            case .gfxAGXBadMsg: .badMessage
+            case .gfxAGXBadMagic: .badMagic
+            case .gfxAGXNoHostMap: .hostMapDisabled
+            case .gfxAGXInit: .minimal
+            default: nil
+            }
+        }
+        var gfxUATEnabled: Bool { gfxAGXVariant != nil }
         var gfxRTKitEndpoint: UInt8? {
             switch self {
             case .gfxRTKitEP32: 0x20
@@ -113,7 +127,11 @@ enum VPhoneASCEntry {
             default: nil
             }
         }
-        var gfxRTKitPowerEnabled: Bool { self == .gfxRTKitPower || gfxRTKitEndpoint != nil }
+        var gfxRTKitEndpoints: [UInt8] {
+            if gfxUATEnabled { return [0x20, 0x21] }
+            return gfxRTKitEndpoint.map { [$0] } ?? []
+        }
+        var gfxRTKitPowerEnabled: Bool { self == .gfxRTKitPower || gfxRTKitEndpoint != nil || gfxUATEnabled }
         var gfxRTKitServicesEnabled: Bool { self == .gfxRTKitServices || gfxRTKitPowerEnabled }
         var gfxRTKitEPMAPEnabled: Bool { self == .gfxRTKitEPMAP || gfxRTKitServicesEnabled }
         var gfxRTKitInboxLine: VPhoneASCIOP.InboxLine? {
@@ -502,7 +520,8 @@ enum VPhoneASCEntry {
         } else {
             io = nil
         }
-        let gfxCPU = try mode.gfxASCCPUEnabled ? VPhoneGFXCPUIO(device: board?.devices["gfx-asc"]) : nil
+        let gfxCPU = try mode.gfxASCCPUEnabled ?
+            VPhoneGFXCPUIO(device: board?.devices["gfx-asc"], allowErrorStatusReads: mode.gfxUATEnabled) : nil
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
@@ -543,13 +562,16 @@ enum VPhoneASCEntry {
         defer { munmap(storage, size) }
         let payload = storage + pages.prefix
         let physical = base + UInt64(pages.prefix)
+        let uat = try mode.gfxAGXVariant.map {
+            try VPhoneGFXUATLayout(physical: physical, sgx: board?.devices["sgx"], variant: $0)
+        }
         let tables: VPhoneGFXTableWindow?
         switch mode {
         case .tables: tables = try VPhoneGFXTableWindow(image)
         case _ where mode.gfxPlatformAddresses:
             guard let device = board?.devices["gfx-asc"] else { throw VPhoneT8110Error("Missing D16AP gfx-asc device") }
             let platform = try VPhoneGFXTableWindow.Platform(device: device)
-            tables = try VPhoneGFXTableWindow(image, guestBase: physical, platform: platform)
+            tables = try VPhoneGFXTableWindow(image, guestBase: physical, platform: platform, uat: uat?.patchbayUAT)
         case _ where mode.gfxMemory: tables = try VPhoneGFXTableWindow(image, guestBase: physical)
         default: tables = nil
         }
@@ -581,6 +603,51 @@ enum VPhoneASCEntry {
                           "GFX page-table alias")
         }
         defer { if let alias { hv_vm_unmap(alias.base, alias.count) } }
+        var uatGptbat: UnsafeMutableRawPointer?
+        var uatPPL: UnsafeMutableRawPointer?
+        var uatSharedData: UnsafeMutableRawPointer?
+        var uatSharedTables: UnsafeMutableRawPointer?
+        var uatMapped = [(UInt64, Int)]()
+        defer {
+            for (ipa, length) in uatMapped.reversed() { hv_vm_unmap(ipa, length) }
+            if let uatSharedTables { munmap(uatSharedTables, VPhoneGFXUATLayout.sharedTableBytes) }
+            if let uatSharedData { munmap(uatSharedData, VPhoneGFXUATLayout.sharedDataBytes) }
+            if let uatPPL { munmap(uatPPL, VPhoneGFXUATLayout.pplSize) }
+            if let uatGptbat { munmap(uatGptbat, VPhoneGFXUATLayout.gptbatSize) }
+        }
+        if let uat {
+            func allocUAT(_ size: Int) throws -> UnsafeMutableRawPointer {
+                guard let mem = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+                      mem != MAP_FAILED else { throw VPhoneT8110Error("Unavailable GFX UAT storage") }
+                return mem
+            }
+            let gptMem = try allocUAT(VPhoneGFXUATLayout.gptbatSize)
+            uatGptbat = gptMem
+            let pplMem = try allocUAT(VPhoneGFXUATLayout.pplSize)
+            uatPPL = pplMem
+            let dataMem = try allocUAT(VPhoneGFXUATLayout.sharedDataBytes)
+            uatSharedData = dataMem
+            let tableMem = try allocUAT(VPhoneGFXUATLayout.sharedTableBytes)
+            uatSharedTables = tableMem
+            uat.initialPPL.copyBytes(to: pplMem.assumingMemoryBound(to: UInt8.self), count: VPhoneGFXUATLayout.pplSize)
+            uat.initialSharedData.copyBytes(to: dataMem.assumingMemoryBound(to: UInt8.self),
+                                            count: VPhoneGFXUATLayout.sharedDataBytes)
+            uat.sharedTables.copyBytes(to: tableMem.assumingMemoryBound(to: UInt8.self),
+                                       count: VPhoneGFXUATLayout.sharedTableBytes)
+            guard mprotect(tableMem, VPhoneGFXUATLayout.sharedTableBytes, PROT_READ) == 0 else {
+                throw VPhoneT8110Error("Cannot write-protect GFX UAT shared tables")
+            }
+            let rw = UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)
+            try requireHV(hv_vm_map(gptMem, uat.gptbatBase, VPhoneGFXUATLayout.gptbatSize, rw), "map GFX GPTBAT")
+            uatMapped.append((uat.gptbatBase, VPhoneGFXUATLayout.gptbatSize))
+            try requireHV(hv_vm_map(pplMem, uat.pplBase, VPhoneGFXUATLayout.pplSize, rw), "map GFX PPL handoff")
+            uatMapped.append((uat.pplBase, VPhoneGFXUATLayout.pplSize))
+            try requireHV(hv_vm_map(dataMem, uat.sharedDataBase, VPhoneGFXUATLayout.sharedDataBytes, rw), "map GFX shared data")
+            uatMapped.append((uat.sharedDataBase, VPhoneGFXUATLayout.sharedDataBytes))
+            try requireHV(hv_vm_map(tableMem, uat.sharedL2Base, VPhoneGFXUATLayout.sharedTableBytes, UInt64(HV_MEMORY_READ)),
+                          "map GFX shared L2/L3 tables")
+            uatMapped.append((uat.sharedL2Base, VPhoneGFXUATLayout.sharedTableBytes))
+        }
         let target = VPhoneFirmwareEntry.Target.asc(mode, image, payload)
         let log = service?.syslogBase.map {
             UnsafeRawBufferPointer(start: storage + Int($0 - base), count: VPhoneDCPSyslog.byteCount)
@@ -674,7 +741,7 @@ enum VPhoneASCEntry {
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
                                                gfx: mode.gfxSetup ? tables.map { VPhoneGFXEntry($0, restriction: restriction) } : nil,
-                                               gfxCPU: gfxCPU,
+                                               gfxCPU: gfxCPU, gfxUAT: uat,
                                                io: io, smc: smc, display: display, service: service, syslog: log,
                                                channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry,
                                                series: series, prepareLayer: prepareLayer, redrawLayers: redraw != nil,
@@ -728,6 +795,12 @@ enum VPhoneASCEntry {
                     }.count
                 }
                 result.firstDescriptor = "0x" + String(tables.load(as: UInt64.self), radix: 16)
+            }
+            if let uat, let uatGptbat, let uatPPL, let uatSharedData {
+                let gpt = Data(bytes: uatGptbat, count: VPhoneGFXUATLayout.gptbatSize)
+                let ppl = Data(bytes: uatPPL, count: VPhoneGFXUATLayout.pplSize)
+                let shared = Data(bytes: uatSharedData, count: VPhoneGFXUATLayout.sharedDataBytes)
+                result.gfxUAT = try uat.report(gptbat: gpt, ppl: ppl, sharedData: shared)
             }
             return result
         }

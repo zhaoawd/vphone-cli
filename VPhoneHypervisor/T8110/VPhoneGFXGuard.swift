@@ -264,7 +264,8 @@ struct VPhoneGFXMMIOAccess: Encodable, Equatable {
 
     init(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
          virtual: UInt64, text: Data, sprrEL1: UInt64,
-         control: UInt64, root: UInt64, tables: Data) throws {
+         control: UInt64, root: UInt64, tables: Data,
+         external: VPhoneGFXWalk.ExternalTable? = nil) throws {
         let invalid = VPhoneT8110Error("Invalid GFX Stage-2 MMIO observation")
         guard text.count >= 4, virtual <= .max - UInt64(text.count),
               pc >= virtual, pc - virtual <= UInt64(text.count - 4), pc.isMultiple(of: 4),
@@ -274,7 +275,8 @@ struct VPhoneGFXMMIOAccess: Encodable, Equatable {
               (decoded.width == 4 && !decoded.sf) || (decoded.width == 8 && decoded.sf) else { throw invalid }
         let offset = Int(pc - virtual)
         let word = text.u32(offset)
-        let walked = try VPhoneGFXWalk(address: far, control: control, root: root, base: root, tables: tables)
+        let walked = try VPhoneGFXWalk(address: far, control: control, root: root, base: root,
+                                       tables: tables, external: external)
         guard walked.plainTables, walked.physical == ipa else { throw invalid }
         let el1Perm = try VPhoneGFXShadowTables.permission(forLeaf: walked.leaf, sprrEL1: sprrEL1, guarded: false)
         let gl1Perm = try VPhoneGFXShadowTables.permission(forLeaf: walked.leaf, sprrEL1: sprrEL1, guarded: true)

@@ -36,6 +36,77 @@ func testGFXWalk() throws {
         try rejects { _ = try checkWalk(bad, va: address, root: base, control: tcr) }
         try rejects { _ = try VPhoneGFXWalk.resolve(address: address, control: tcr, root: base, base: base, tables: bad) }
     }
+
+    // External L1[2] shared-region walk (used by G14P Gx2S) and its rejections.
+    let sgx = VPhoneD16Device(compatible: "gpu,t8110",
+                              windows: [.init(index: 0, base: 0x2_0400_0000, size: 0x400_0000)],
+                              interrupts: [], mappers: [], clockGates: [], powerGates: [])
+    let uat = try VPhoneGFXUATLayout(physical: VPhoneASCPreload.isolatedBase, sgx: sgx, variant: .minimal)
+    var withExt = bytes
+    withExt.putLE(uat.sharedL2Base | 0x403, at: 2 * 8)
+    let fenderVA = VPhoneGFXUATLayout.fenderVA + 0x1C
+    try rejects { _ = try checkWalk(withExt, va: fenderVA, root: base, control: tcr) }
+    let extWalk = try VPhoneGFXWalk(address: fenderVA, control: tcr, root: base, base: base,
+                                    tables: withExt, external: uat.externalWalkTable)
+    try check(extWalk.physical == 0x2_0400_001C && extWalk.ipa == "0x20400001c" && extWalk.path.count == 3)
+    try check(extWalk.plainTables && extWalk.leaf == (0x2_0400_0000 | VPhoneGFXUATLayout.sharedMMIOLeafFlags))
+    // Wrong external l1Index or mismatched base must reject.
+    try rejects {
+        _ = try VPhoneGFXWalk(address: fenderVA, control: tcr, root: base, base: base, tables: withExt,
+                              external: .init(l1Index: 3, base: uat.sharedL2Base, tables: uat.sharedTables))
+    }
+    try rejects {
+        _ = try VPhoneGFXWalk(address: fenderVA, control: tcr, root: base, base: base, tables: withExt,
+                              external: .init(l1Index: 2, base: uat.sharedL2Base + UInt64(page), tables: uat.sharedTables))
+    }
+    try testGFXUATLayout(sgx: sgx)
+}
+
+private func testGFXUATLayout(sgx: VPhoneD16Device) throws {
+    let base = VPhoneASCPreload.isolatedBase
+    let page = VPhoneDeviceRAM.pageSize
+    try rejects { _ = try VPhoneGFXUATLayout(physical: base, sgx: nil, variant: .minimal) }
+    try rejects {
+        _ = try VPhoneGFXUATLayout(physical: base,
+                                   sgx: .init(compatible: "gpu,other", windows: sgx.windows,
+                                              interrupts: [], mappers: [], clockGates: [], powerGates: []),
+                                   variant: .minimal)
+    }
+    try rejects { _ = try VPhoneGFXUATLayout(physical: base + 4, sgx: sgx, variant: .minimal) }
+
+    let bootOnly = try VPhoneGFXUATLayout(physical: base, sgx: sgx, variant: .bootOnly)
+    let badMsg = try VPhoneGFXUATLayout(physical: base, sgx: sgx, variant: .badMessage)
+    let badMagic = try VPhoneGFXUATLayout(physical: base, sgx: sgx, variant: .badMagic)
+    let noHostMap = try VPhoneGFXUATLayout(physical: base, sgx: sgx, variant: .hostMapDisabled)
+    let minimal = try VPhoneGFXUATLayout(physical: base, sgx: sgx, variant: .minimal)
+    try check(bootOnly.initMessage == nil)
+    try check(badMsg.initMessage == 0x0080_0FA0_0000_0000)
+    try check(badMagic.initMessage == 0x0081_0FA0_0000_0000 && badMagic.initialSharedData.u64(0) == 0)
+    try check(noHostMap.initMessage == 0x0081_0FA0_0000_0000 &&
+              noHostMap.initialSharedData.u64(0) == VPhoneGFXUATLayout.initDataMagic &&
+              noHostMap.initialSharedData.u32(0x2C) == 0)
+    try check(minimal.initMessage == 0x0081_0FA0_0000_0000 &&
+              minimal.initialSharedData.u64(0) == VPhoneGFXUATLayout.initDataMagic &&
+              minimal.initialSharedData.u32(0x2C) == 1 &&
+              minimal.initialSharedData.u64(0xA8) == VPhoneGFXUATLayout.sharedRegionVABase + UInt64(4 * page))
+    let fenderEntry = 2 * page + VPhoneGFXUATLayout.ioMappingsOffset +
+        VPhoneGFXUATLayout.fenderRegionIndex * VPhoneGFXUATLayout.ioMappingStride
+    try check(minimal.initialSharedData.u64(fenderEntry) == 0x2_0400_0000 &&
+              minimal.initialSharedData.u64(fenderEntry + 8) == VPhoneGFXUATLayout.fenderVA &&
+              minimal.initialSharedData.u64(fenderEntry + 16) == UInt64(page))
+
+    var ppl = minimal.initialPPL
+    ppl.putLE(VPhoneGFXUATLayout.pplHandoffMagic, at: 8)
+    ppl.putLE(UInt32.max, at: 0x18)
+    var sharedData = minimal.initialSharedData
+    sharedData.putLE(UInt32(1), at: 4 * page + 0x04)
+    sharedData.putLE(UInt32(1), at: 4 * page + 0x10)
+    let report = try minimal.report(gptbat: Data(count: page), ppl: ppl, sharedData: sharedData)
+    try check(report.pplHandoff.magicMatched && report.pplHandoff.activeContext == UInt32.max &&
+              report.pplHandoff.sleeping == 0 && report.fwStatus.bannerPrinted == 1 &&
+              report.fwStatus.initStarted == 1 && report.fwStatus.initComplete == 0 &&
+              report.sharedDataChangedPages == 1 && report.gptbatNonzeroBytes == 0)
+    try rejects { _ = try minimal.report(gptbat: Data(), ppl: ppl, sharedData: sharedData) }
 }
 
 func testGFXImages(_ directory: URL) throws {
@@ -91,7 +162,21 @@ func testGFXImages(_ directory: URL) throws {
             restored.putLE(field.initial, at: field.offset)
         }
         try check(restored == image.memory)
+        let uatLayout = try VPhoneGFXUATLayout(physical: base, sgx: board.devices["sgx"], variant: .minimal)
+        let withUAT = try VPhoneGFXTableWindow(image, guestBase: base, platform: platform, uat: uatLayout.patchbayUAT)
+        try check(withUAT.parameters.map(\.tag) == ["PTPB", "PTPS", "WrAd", "CpAd", "GptB", "PplB", "Gx2S"])
+        let uatArgs = try VPhoneRTKitParameters(withUAT.preload[config.offset ..< config.offset + config.size])
+        try check(try uatArgs.word("GptB") == uatLayout.gptbatBase && uatArgs.word("GptS") == 0x4000)
+        try check(try uatArgs.word("PplB") == uatLayout.pplBase && uatArgs.word("Gx2S") == uatLayout.sharedL2Base)
+        try check(try uatArgs.word("IOBA") == 0 && uatArgs.uint32("IOSZ") == 0)
+        var restoredUAT = withUAT.preload
+        for field in withUAT.parameters {
+            try check(restoredUAT.u64(field.offset) == field.value && field.initial == 0)
+            restoredUAT.putLE(field.initial, at: field.offset)
+        }
+        try check(restoredUAT == image.memory)
         try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: nil, platform: platform) }
+        try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: nil, uat: uatLayout.patchbayUAT) }
         try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: 7) }
         try rejects { _ = try VPhoneGFXTableWindow(image, guestBase: UInt64.max - 0x3fff) }
     }

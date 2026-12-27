@@ -615,8 +615,9 @@ private func testGFXRTKitMailbox() throws {
     try duplicate.acceptGFXCrashlog(builtIn: builtIn)
     try check(try duplicate.pendingMessages().count == 1)
 
-    // Reject startGraphicsEndpoint before power == .online.
+    // Reject startGraphicsEndpoint and sendGraphicsMessage before power == .online.
     try peer.startGraphicsEndpoint(0x20)
+    try peer.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: 0x20)
     try check(peer.messagesForIOP == 0)
 
     // Complete power state machine -> .online.
@@ -636,12 +637,30 @@ private func testGFXRTKitMailbox() throws {
     }
     for ep: UInt8 in [0x20, 0x21] {
         var session = peer
+        // sendGraphicsMessage must not fire before STARTEP(ep) is consumed.
+        try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
+        try check(session.messagesForIOP == 0)
         try session.startGraphicsEndpoint(ep)
         try check(session.messagesForIOP == 1)
         try session.startGraphicsEndpoint(ep)
+        try check(session.messagesForIOP == 1)
+        try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
         try check(session.messagesForIOP == 1)
         try check(session.transfer(read)?.0 == (0x0050_0000_0000_0002 | UInt64(ep) << 32))
         try session.startGraphicsEndpoint(ep)
+        try check(session.messagesForIOP == 0)
+        // Once STARTEP(ep) is consumed, sendGraphicsMessage admits exactly one payload on ep.
+        for badEp: UInt8 in [0, 1, 4, 35, 55] {
+            try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: badEp)
+            try check(session.messagesForIOP == 0)
+        }
+        try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
+        try check(session.messagesForIOP == 1)
+        try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
+        try check(session.messagesForIOP == 1)
+        let received = session.transfer(read)
+        try check(received?.0 == 0x0081_0FA0_0000_0000 && received?.1 == UInt64(ep))
+        try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
         try check(session.messagesForIOP == 0)
     }
 }

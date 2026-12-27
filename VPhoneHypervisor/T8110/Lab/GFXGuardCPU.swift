@@ -37,6 +37,7 @@ final class VPhoneGFXGuardCPU {
     private let physical, root, control, sprr: UInt64
     private var tables: Data
     private let window: VPhoneGFXTableWindow
+    private let uat: VPhoneGFXUATLayout?
     private var points = [Point]()
     private var initialData: Data?
     private var bank: VPhoneGFXGuardBank
@@ -44,6 +45,9 @@ final class VPhoneGFXGuardCPU {
     private var shadowTables: VPhoneGFXShadowTables?
     private var el1ShadowStorage: UnsafeMutableRawPointer?
     private var gl1ShadowStorage: UnsafeMutableRawPointer?
+    private var el1SharedShadowStorage: UnsafeMutableRawPointer?
+    private var gl1SharedShadowStorage: UnsafeMutableRawPointer?
+    private var sharedShadowBytes = 0
     private var savedTTBR0: UInt64 = 0
     private var dispatcherReturnedTo: Int?
     private var activeMapRequestIndex: Int?
@@ -56,7 +60,7 @@ final class VPhoneGFXGuardCPU {
     var usesShadowTables: Bool { shadowTables != nil }
 
     init(cpu: hv_vcpu_t, mode: VPhoneASCEntry.Mode, image: VPhoneASCPreload, payload: UnsafeMutableRawPointer,
-         gfx: VPhoneGFXEntry, permissions: VPhoneSPRR, physical: UInt64,
+         gfx: VPhoneGFXEntry, permissions: VPhoneSPRR, physical: UInt64, uat: VPhoneGFXUATLayout? = nil,
          system: (hv_sys_reg_t) throws -> UInt64) throws {
         guard gfx.setup.complete, let start = gfx.setup.entry, let vector = gfx.setup.vectors,
               start.walk.physical >= physical, vector.walk.physical >= physical else {
@@ -68,6 +72,7 @@ final class VPhoneGFXGuardCPU {
         self.payload = payload
         controlStore = gfx.restriction
         window = gfx.window
+        self.uat = uat
         self.physical = physical
         sprr = permissions.el1
         entry = image.base + (start.walk.physical - physical)
@@ -136,7 +141,8 @@ final class VPhoneGFXGuardCPU {
         let current = Data(bytes: payload + window.offset, count: bytes)
         let shadow = try VPhoneGFXShadowTables(guestRoot: root, el1ShadowBase: el1Base,
                                                gl1ShadowBase: gl1Base, sprrEL1: sprr,
-                                               control: control, guestTables: current)
+                                               control: control, guestTables: current,
+                                               sharedRegion: uat?.shadowSharedRegion)
         guard let el1Raw = mmap(nil, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
               el1Raw != MAP_FAILED else { throw VPhoneT8110Error("Unavailable EL1 shadow table storage") }
         guard let gl1Raw = mmap(nil, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
@@ -146,17 +152,61 @@ final class VPhoneGFXGuardCPU {
         }
         shadow.el1Shadow.copyBytes(to: el1Raw.assumingMemoryBound(to: UInt8.self), count: bytes)
         shadow.gl1Shadow.copyBytes(to: gl1Raw.assumingMemoryBound(to: UInt8.self), count: bytes)
+        var el1SharedRaw: UnsafeMutableRawPointer?
+        var gl1SharedRaw: UnsafeMutableRawPointer?
+        var sharedCount = 0
+        if let shared = shadow.sharedRegion, let el1Shared = shadow.el1SharedShadow, let gl1Shared = shadow.gl1SharedShadow {
+            sharedCount = shared.guestTables.count
+            guard let el1S = mmap(nil, sharedCount, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+                  el1S != MAP_FAILED else {
+                munmap(gl1Raw, bytes)
+                munmap(el1Raw, bytes)
+                throw VPhoneT8110Error("Unavailable EL1 shared-region shadow storage")
+            }
+            guard let gl1S = mmap(nil, sharedCount, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+                  gl1S != MAP_FAILED else {
+                munmap(el1S, sharedCount)
+                munmap(gl1Raw, bytes)
+                munmap(el1Raw, bytes)
+                throw VPhoneT8110Error("Unavailable GL1 shared-region shadow storage")
+            }
+            el1Shared.copyBytes(to: el1S.assumingMemoryBound(to: UInt8.self), count: sharedCount)
+            gl1Shared.copyBytes(to: gl1S.assumingMemoryBound(to: UInt8.self), count: sharedCount)
+            el1SharedRaw = el1S
+            gl1SharedRaw = gl1S
+        }
         do {
             try requireHV(hv_vm_map(el1Raw, el1Base, bytes, UInt64(HV_MEMORY_READ)), "map EL1 shadow tables")
             do {
                 try requireHV(hv_vm_map(gl1Raw, gl1Base, bytes, UInt64(HV_MEMORY_READ)), "map GL1 shadow tables")
-                try requireHV(hv_vm_protect(root, bytes, UInt64(HV_MEMORY_READ)), "write-protect GFX guest tables")
+                if let shared = shadow.sharedRegion, let el1S = el1SharedRaw, let gl1S = gl1SharedRaw {
+                    try requireHV(hv_vm_map(el1S, shared.el1ShadowL2Base, sharedCount, UInt64(HV_MEMORY_READ)),
+                                  "map EL1 shared-region shadow tables")
+                    do {
+                        try requireHV(hv_vm_map(gl1S, shared.gl1ShadowL2Base, sharedCount, UInt64(HV_MEMORY_READ)),
+                                      "map GL1 shared-region shadow tables")
+                    } catch {
+                        hv_vm_unmap(shared.el1ShadowL2Base, sharedCount)
+                        throw error
+                    }
+                }
+                do {
+                    try requireHV(hv_vm_protect(root, bytes, UInt64(HV_MEMORY_READ)), "write-protect GFX guest tables")
+                } catch {
+                    if let shared = shadow.sharedRegion {
+                        hv_vm_unmap(shared.gl1ShadowL2Base, sharedCount)
+                        hv_vm_unmap(shared.el1ShadowL2Base, sharedCount)
+                    }
+                    throw error
+                }
             } catch {
                 hv_vm_unmap(gl1Base, bytes)
                 hv_vm_unmap(el1Base, bytes)
                 throw error
             }
         } catch {
+            if let gl1S = gl1SharedRaw { munmap(gl1S, sharedCount) }
+            if let el1S = el1SharedRaw { munmap(el1S, sharedCount) }
             munmap(gl1Raw, bytes)
             munmap(el1Raw, bytes)
             throw error
@@ -164,6 +214,9 @@ final class VPhoneGFXGuardCPU {
         savedTTBR0 = try system(HV_SYS_REG_TTBR0_EL1)
         el1ShadowStorage = el1Raw
         gl1ShadowStorage = gl1Raw
+        el1SharedShadowStorage = el1SharedRaw
+        gl1SharedShadowStorage = gl1SharedRaw
+        sharedShadowBytes = sharedCount
         shadowTables = shadow
         tables = Data()
         report.shadow = try shadow.report(dispatcherReturnedTo: dispatcherReturnedTo)
@@ -179,6 +232,8 @@ final class VPhoneGFXGuardCPU {
 
     deinit {
         let bytes = VPhoneGFXShadowTables.tableBytes
+        if let gl1SharedShadowStorage { munmap(gl1SharedShadowStorage, sharedShadowBytes) }
+        if let el1SharedShadowStorage { munmap(el1SharedShadowStorage, sharedShadowBytes) }
         if let gl1ShadowStorage { munmap(gl1ShadowStorage, bytes) }
         if let el1ShadowStorage { munmap(el1ShadowStorage, bytes) }
     }
@@ -193,6 +248,15 @@ final class VPhoneGFXGuardCPU {
             try put(HV_SYS_REG_TTBR0_EL1, savedTTBR0)
             try requireHV(hv_vm_protect(root, bytes, UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)),
                           "restore GFX guest table permissions")
+            if let shared = shadow.sharedRegion {
+                hv_vm_unmap(shared.gl1ShadowL2Base, sharedShadowBytes)
+                hv_vm_unmap(shared.el1ShadowL2Base, sharedShadowBytes)
+            }
+            if let gl1SharedShadowStorage { munmap(gl1SharedShadowStorage, sharedShadowBytes) }
+            if let el1SharedShadowStorage { munmap(el1SharedShadowStorage, sharedShadowBytes) }
+            gl1SharedShadowStorage = nil
+            el1SharedShadowStorage = nil
+            sharedShadowBytes = 0
             hv_vm_unmap(shadow.gl1ShadowBase, bytes)
             hv_vm_unmap(shadow.el1ShadowBase, bytes)
             if let gl1ShadowStorage { munmap(gl1ShadowStorage, bytes) }
@@ -235,6 +299,13 @@ final class VPhoneGFXGuardCPU {
             guard shadow.el1Shadow.withUnsafeBytes({ memcmp(el1ShadowStorage, $0.baseAddress!, window.count) == 0 }),
                   shadow.gl1Shadow.withUnsafeBytes({ memcmp(gl1ShadowStorage, $0.baseAddress!, window.count) == 0 }) else {
                 throw VPhoneT8110Error("GFX shadow tables diverged")
+            }
+            if let el1Shared = shadow.el1SharedShadow, let gl1Shared = shadow.gl1SharedShadow,
+               let el1SharedShadowStorage, let gl1SharedShadowStorage {
+                guard el1Shared.withUnsafeBytes({ memcmp(el1SharedShadowStorage, $0.baseAddress!, sharedShadowBytes) == 0 }),
+                      gl1Shared.withUnsafeBytes({ memcmp(gl1SharedShadowStorage, $0.baseAddress!, sharedShadowBytes) == 0 }) else {
+                    throw VPhoneT8110Error("GFX shared-region shadow tables diverged")
+                }
             }
         }
         // The RX range also contains the RTKit patchbay input fields.
@@ -305,16 +376,17 @@ final class VPhoneGFXGuardCPU {
     }
 
     /// Read-only verification of an unmapped Stage-2 MMIO trap in `gfx-mmio-map`
-    /// after GL1 `command == 0x10` mapped the wrapper window.
+    /// (wrapper window via `command == 0x10`) or `gfx-agx-init` (Fender window via `Gx2S`).
     func recordMMIOAccess(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
                           system: (hv_sys_reg_t) throws -> UInt64) throws {
-        guard mode == .gfxMMIOMap, !active, dispatcherReturnedTo != nil, activeMapRequestIndex == nil,
-              let shadow = shadowTables else { return }
+        guard (mode == .gfxMMIOMap || mode == .gfxAGXInit), !active, dispatcherReturnedTo != nil,
+              activeMapRequestIndex == nil, let shadow = shadowTables else { return }
         try validate(system)
         report.mmioAccess = try VPhoneGFXMMIOAccess(pc: pc, syndrome: syndrome, far: far, ipa: ipa,
                                                     virtual: image.base, text: image.memory.prefix(image.codeBytes),
                                                     sprrEL1: sprr, control: control, root: root,
-                                                    tables: shadow.guestTables)
+                                                    tables: shadow.guestTables,
+                                                    external: uat?.externalWalkTable)
     }
 
     private func mapping(_ site: UInt64, far: UInt64,
@@ -373,6 +445,29 @@ final class VPhoneGFXGuardCPU {
                                           let byteOffset = Int(walk.physical - physical)
                                           return UInt64(littleEndian: payload.load(fromByteOffset: byteOffset, as: UInt64.self))
                                       })
+    }
+
+    /// Before the first `GENTER #1`, `__rtk_arm_start_bootstrap_area` maps
+    /// `GptB` (`L3[2039]`, `flags=0x409`), `PplB` (`L3[2038]`, `flags=0x41b`),
+    /// and the external shared region `Gx2S` (`L1[2] = sharedL2Base | 0x403`).
+    /// Admit only those exact three zero-to-expected transitions.
+    private func admitBootstrapUATMappings(_ uat: VPhoneGFXUATLayout) throws {
+        let page = VPhoneDeviceRAM.pageSize
+        let l1Offset = 2 * 8
+        let gptOffset = 2 * page + 2039 * 8
+        let pplOffset = 2 * page + 2038 * 8
+        guard tables.count == VPhoneGFXShadowTables.tableBytes,
+              tables.u64(l1Offset) == 0, tables.u64(gptOffset) == 0, tables.u64(pplOffset) == 0 else {
+            throw VPhoneT8110Error("Unexpected pre-GL1 GFX UAT page-table state")
+        }
+        var expected = tables
+        expected.putLE(uat.sharedL2Base | 0x403, at: l1Offset)
+        expected.putLE(uat.gptbatBase | 0x0060_0000_0000_04CB, at: gptOffset)
+        expected.putLE(uat.pplBase | 0x0060_0000_0000_044B, at: pplOffset)
+        guard expected.withUnsafeBytes({ memcmp(payload + window.offset, $0.baseAddress!, window.count) == 0 }) else {
+            throw VPhoneT8110Error("GFX guard tables changed")
+        }
+        tables = expected
     }
 
     /// Return true only if the intercepted instruction was modeled.
@@ -455,6 +550,9 @@ final class VPhoneGFXGuardCPU {
         }
         if report.layout.enters.contains(offset) {
             guard !el1VectorAtNext else { throw VPhoneT8110Error("Unexpected GFX GENTER during EL1 vector step") }
+            if !active, report.call == nil, shadowTables == nil, let uat {
+                try admitBootstrapUATMappings(uat)
+            }
             try validate(system)
             let flags = try read(HV_REG_CPSR)
             if !active, report.returnedTo != nil {

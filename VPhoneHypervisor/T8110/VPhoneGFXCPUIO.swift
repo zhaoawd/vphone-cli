@@ -2,10 +2,13 @@ import Foundation
 
 // MARK: - G14P ASC CPU-Core Register Aperture (CpAd)
 
-/// Coprocessor-side view of the two observed G14P ASC CPU-core registers
+/// Coprocessor-side view of the observed G14P ASC CPU-core registers
 /// inside the 4 MiB `CpAd` aperture (`[0x206000000, 0x206400000)`):
-/// `+0x120008` (zero-initialized control experiment) and `+0x51838`
-/// (read-only candidate EHID10 mirror). Never maps `CpAd` as RAM.
+/// `+0x120008` (zero-initialized control experiment), `+0x51838`
+/// (read-only candidate EHID10 mirror), and optionally the read-only
+/// L2C/core error-status registers dumped by `_RTK_dev_asc` during
+/// `_RTK_abort` crashlog collection (`0` = no hardware ECC/bus error).
+/// Never maps `CpAd` as RAM.
 struct VPhoneGFXCPUIO {
     struct Access: Encodable, Equatable {
         let offset: UInt64
@@ -16,13 +19,21 @@ struct VPhoneGFXCPUIO {
     static let apertureSize: UInt64 = 0x40_0000
     static let ehid10Offset: UInt64 = 0x5_1838
     static let controlOffset: UInt64 = 0x12_0008
+    /// Read-only CPU/L2 error-status registers sampled by `_RTK_dev_asc`'s
+    /// crashlog callback (`a000 0x3be00..0x3bed8`, `b000 0x44578..0x44650`).
+    static let errorStatusOffsets: Set<UInt64> = [
+        0x05_2038, 0x05_2058, 0x05_2068,
+        0x05_2138, 0x05_2158,
+        0x14_0008, 0x14_0010, 0x14_0018, 0x14_5018,
+    ]
 
     let base: UInt64
     let size: UInt64 = Self.apertureSize
+    let allowErrorStatusReads: Bool
     private(set) var log = [Access]()
     private var control: UInt32 = 0
 
-    init(device: VPhoneD16Device?) throws {
+    init(device: VPhoneD16Device?, allowErrorStatusReads: Bool = false) throws {
         guard let device else { throw VPhoneT8110Error("Missing D16AP gfx-asc device") }
         let platform = try VPhoneGFXTableWindow.Platform(device: device)
         // Cross-check the DeviceTree secondary window anchor (`CpAd + 0x50000`).
@@ -31,6 +42,7 @@ struct VPhoneGFXCPUIO {
             throw VPhoneT8110Error("Missing D16AP gfx-asc CPU register anchor")
         }
         base = platform.cpuBase
+        self.allowErrorStatusReads = allowErrorStatusReads
     }
 
     mutating func access(ipa: UInt64, write: UInt64?, tuning: VPhoneIcestormTuning? = nil) -> UInt64? {
@@ -39,6 +51,10 @@ struct VPhoneGFXCPUIO {
         if offset == Self.ehid10Offset, write == nil, let value = tuning?.ehid10 {
             log.append(.init(offset: offset, write: false, value: value))
             return value
+        }
+        if allowErrorStatusReads, write == nil, Self.errorStatusOffsets.contains(offset) {
+            log.append(.init(offset: offset, write: false, value: 0))
+            return 0
         }
         guard offset == Self.controlOffset else { return nil }
         if let write {

@@ -485,6 +485,17 @@ private func testGFXCPUIO() throws {
     }
     try check(cpuIO.log.count == 4)
 
+    // Crashlog CPU/L2 error-status offsets are rejected by default and read-only zero when enabled.
+    for errOffset in VPhoneGFXCPUIO.errorStatusOffsets {
+        try check(cpuIO.access(ipa: cpuIO.base + errOffset, write: nil, tuning: tuning) == nil)
+    }
+    var crashCPUIO = try VPhoneGFXCPUIO(device: valid, allowErrorStatusReads: true)
+    for errOffset in VPhoneGFXCPUIO.errorStatusOffsets.sorted() {
+        try check(crashCPUIO.access(ipa: crashCPUIO.base + errOffset, write: nil, tuning: tuning) == 0)
+        try check(crashCPUIO.access(ipa: crashCPUIO.base + errOffset, write: 1, tuning: tuning) == nil)
+    }
+    try check(crashCPUIO.log.count == VPhoneGFXCPUIO.errorStatusOffsets.count)
+
     // Verify log capacity bound (64 entries).
     var bounded = try VPhoneGFXCPUIO(device: valid)
     for _ in 0 ..< 64 { try check(bounded.access(ipa: controlIPA, write: nil, tuning: tuning) == 0) }

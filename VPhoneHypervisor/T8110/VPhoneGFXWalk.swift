@@ -10,13 +10,20 @@ struct VPhoneGFXWalk: Encodable {
         let descriptor: String
     }
 
+    struct ExternalTable {
+        let l1Index: Int
+        let base: UInt64
+        let tables: Data
+    }
+
     let path: [Step]
     let ipa: String
     let physical, leaf, leafAddress: UInt64
     let plainTables: Bool
     private enum CodingKeys: CodingKey { case path, ipa }
 
-    init(address: UInt64, control: UInt64, root: UInt64, base: UInt64, tables: Data) throws {
+    init(address: UInt64, control: UInt64, root: UInt64, base: UInt64, tables: Data,
+         external: ExternalTable? = nil) throws {
         let failure = VPhoneT8110Error("Unsupported GFX translation table or address")
         let page = UInt64(VPhoneDeviceRAM.pageSize)
         let limit: UInt64 = 1 << 36
@@ -24,6 +31,14 @@ struct VPhoneGFXWalk: Encodable {
               control & (1 << 23) == 0, (control >> 16) & 63 == 25, address | ((1 << 39) - 1) == .max,
               base < limit, base.isMultiple(of: page), root == base,
               tables.count == 8 * Int(page), UInt64(tables.count) <= limit - base else { throw failure }
+        if let external {
+            guard (0 ..< 8).contains(external.l1Index), external.base < limit,
+                  external.base.isMultiple(of: page), external.tables.count >= 2 * Int(page),
+                  external.tables.count.isMultiple(of: Int(page)),
+                  UInt64(external.tables.count) <= limit - external.base else { throw failure }
+        }
+        var activeBase = base
+        var activeTables = tables
         var next = root
         var visited = Set<UInt64>()
         var steps = [Step]()
@@ -32,16 +47,20 @@ struct VPhoneGFXWalk: Encodable {
         var entry: UInt64 = 0
         var plain = true
         for shift in [36, 25, 14] {
-            guard next >= base, next - base <= UInt64(tables.count) - page,
+            guard next >= activeBase, next - activeBase <= UInt64(activeTables.count) - page,
                   visited.insert(next).inserted else { throw failure }
             let index = (address >> shift) & (shift == 36 ? 7 : 2047)
             entry = next + index * 8
-            descriptor = tables.u64(Int(entry - base))
+            descriptor = activeTables.u64(Int(entry - activeBase))
             guard descriptor & 3 == 3 else { throw failure }
             steps.append(Step(entry: hex(entry), descriptor: hex(descriptor)))
             next = descriptor & 0x0000_FFFF_FFFF_C000
             guard next < limit else { throw failure }
             if shift != 14, descriptor != next | 0x403 { plain = false }
+            if shift == 36, let external, Int(index) == external.l1Index, next == external.base {
+                activeBase = external.base
+                activeTables = external.tables
+            }
         }
         path = steps
         leaf = descriptor
