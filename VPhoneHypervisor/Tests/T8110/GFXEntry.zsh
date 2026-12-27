@@ -27,13 +27,21 @@ function check_gfx_change() {
     done
 }
 
+function describe_gfx_member() {
+    local index=$1 field value
+    local -a fields
+    fields=("index=$index")
+    for field in member stop pcOffset guestSyndrome guestFaultAddress gfxGuard.shadow.updates; do
+        if value=$(read_gfx_observation "$index.$field" 2>/dev/null); then fields+=("$field=$value"); fi
+    done
+    print -ru2 -- "${(j: :)fields}"
+}
+
 function check_gfx_stop() {
-    local mode=$1 index=$2 expected=$3 field value
+    local mode=$1 index=$2 expected=$3
     if [[ $(read_gfx_observation "$index.stop") != "$expected" ]]; then
         print -u2 "$mode expected $expected at member index $index"
-        for field in member stop pcOffset guestSyndrome guestFaultAddress gfxGuard.shadow.updates; do
-            if value=$(read_gfx_observation "$index.$field" 2>/dev/null); then print -u2 "$field=$value"; fi
-        done
+        describe_gfx_member "$index"
         exit 1
     fi
 }
@@ -457,6 +465,10 @@ function repeat_gfx_reports() {
                 continue
             elif [[ $result != "${controls[$mode]}" ]]; then
                 print -u2 "$mode report changed on trial $trial"
+                if [[ $mode != gfx-isolation ]]; then
+                    describe_gfx_member 0
+                    describe_gfx_member 1
+                fi
                 # Keep a bounded diagnostic. The comparison already failed.
                 diff -u <(print -r -- "${controls[$mode]}") <(print -r -- "$result") \
                     | sed -n '3,26p' >&2 || :

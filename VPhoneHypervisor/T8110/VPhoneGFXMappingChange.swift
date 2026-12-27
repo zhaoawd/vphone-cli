@@ -7,6 +7,22 @@ struct VPhoneGFXTableAliases: Encodable, Equatable {
     let address: String
     let offsets: [Int]
 
+    // Failure diagnostics only. Compare complete stopped snapshots and
+    // retain at most eight offsets. No descriptor is reported or accepted.
+    struct Difference {
+        private(set) var words = 0
+        private(set) var offsets = [Int]()
+
+        init?(before: Data, after: Data) {
+            guard before.startIndex == 0, after.startIndex == 0,
+                  before.count == 8 * VPhoneDeviceRAM.pageSize, before.count == after.count else { return nil }
+            for offset in stride(from: 0, to: before.count, by: 8) where before.u64(offset) != after.u64(offset) {
+                words += 1
+                if offsets.count < 8 { offsets.append(offset) }
+            }
+        }
+    }
+
     init(far: UInt64, sprr: UInt64, control: UInt64, root: UInt64, before: Data, after: Data) throws {
         let invalid = VPhoneT8110Error("Unexpected GFX page table aliases")
         let size = UInt64(VPhoneDeviceRAM.pageSize)

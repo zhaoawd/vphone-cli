@@ -121,6 +121,33 @@ func testGFXMappingChange() throws {
     }
     let aliases = try inspect(restricted)
     try check(aliases.address == "0x" + String(start, radix: 16) && aliases.offsets == (0 ..< 8).map { first + $0 * 8 })
+    typealias Difference = VPhoneGFXTableAliases.Difference
+    for mask in 0 ... 255 {
+        var subset = original
+        var offsets = [Int]()
+        for (i, offset) in aliases.offsets.enumerated() where mask & (1 << i) != 0 {
+            subset.putLE(restricted.u64(offset), at: offset)
+            offsets.append(offset)
+        }
+        let difference = Difference(before: original, after: subset)
+        try check(difference?.words == mask.nonzeroBitCount && difference?.offsets == offsets)
+        if mask == 255 {
+            try check(subset == restricted)
+            try check(try inspect(subset) == aliases)
+        } else {
+            try rejects { _ = try inspect(subset) }
+        }
+    }
+    var partial = restricted
+    partial.putLE(partial.u64(leaf) ^ 1, at: leaf)
+    let extra = Difference(before: original, after: partial)
+    try check(extra?.words == 9 && extra?.offsets == [leaf] + Array(aliases.offsets.prefix(7)))
+    try rejects { _ = try inspect(partial) }
+    try check(Difference(before: original, after: original.dropLast()) == nil)
+    try check(Difference(before: Data(), after: Data()) == nil)
+    let slice = (Data([0]) + original).dropFirst()
+    try check(Difference(before: slice, after: original) == nil)
+    print("Verified bounded GFX table differences and rejected all 255 incomplete alias sets")
     try rejects { _ = try inspect(original) }
     for bit in [28, 30, 52, 54] { try rejects { _ = try inspect(restricted, sprr ^ UInt64(1) << bit) } }
     for location in [leaf, page, first - 8] + aliases.offsets {

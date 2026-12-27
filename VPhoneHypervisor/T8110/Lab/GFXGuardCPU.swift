@@ -317,11 +317,10 @@ final class VPhoneGFXGuardCPU {
                                                     base: read(HV_REG_X8), syndrome: syndrome, far: far, ipa: ipa)
     }
 
-    private func mapping(_ site: UInt64, far: UInt64,
+    private func mapping(_ site: UInt64, far: UInt64, current: Data,
                          system: (hv_sys_reg_t) throws -> UInt64) throws -> VPhoneGFXMappingChange {
         guard site >= image.base, site.isMultiple(of: 4), site - image.base < image.codeBytes,
               active, report.command == 1 else { throw VPhoneT8110Error("Invalid GFX mapping instruction") }
-        let current = Data(bytes: payload + window.offset, count: window.count)
         let change = try VPhoneGFXMappingChange(guarded: active, pc: site,
             instruction: image.memory.u32(Int(site - image.base)), far: far, virtual: image.base,
             physical: VPhoneASCPreload.isolatedBase, text: image.codeBytes, sprr: sprr,
@@ -410,14 +409,20 @@ final class VPhoneGFXGuardCPU {
                 return false
             case .tableWrite:
                 let site = try system(HV_SYS_REG_ELR_EL1)
+                let current = Data(bytes: payload + window.offset, count: window.count)
                 let change: VPhoneGFXMappingChange
                 do {
-                    change = try mapping(site, far: far, system: system)
+                    change = try mapping(site, far: far, current: current, system: system)
                 } catch {
                     // A nested dispatch control can fail before either
                     // member has been serialized. Keep its identity and stop.
                     let context = "gfx-\(mode.rawValue) \(image.tag) PC 0x\(String(site, radix: 16)) FAR 0x\(String(far, radix: 16))"
-                    throw VPhoneT8110Error("\(error) (\(context), \(report.changes.count) changes)")
+                    var detail = ""
+                    if report.aliases == nil, report.changes.isEmpty,
+                       let diff = VPhoneGFXTableAliases.Difference(before: tables, after: current) {
+                        detail = ", differing table words \(diff.words), first offsets \(diff.offsets)"
+                    }
+                    throw VPhoneT8110Error("\(error) (\(context), \(report.changes.count) changes\(detail))")
                 }
                 if let controlStore, VPhoneGFXGuardPolicy.shouldRetire(control: controlStore, committed: report.changes,
                                                                      allowStack: mode == .gfxStackPage) {
