@@ -36,6 +36,22 @@ func testASCPhysicalTimer() throws {
         try check(!delivery.register(0x1010, base: 0x1000, image: bytes))
     }
     try check(delivery.event == 0x70000 && delivery.deadline(timer, now: 1000) == nil)
+    // The long sample is available only once, after a local port stop.
+    for delta: UInt64 in [1_200_000, 1_200_001, 2_860_000, 3_000_000, 3_000_001] {
+        var active = delivery, control = delivery, wait = timer
+        try check(wait.write(tval, value: delta, now: 1000) && wait.write(write, value: 1, now: 1000))
+        let early = delta <= 1_200_000 ? delta + 1000 : nil
+        let expected = delta <= 3_000_000 ? delta + 1000 : nil
+        try check(active.idleDeadline(wait, now: 1000, stopped: false, extend: true) == early)
+        try check(active.portWaitTicks == nil)
+        try check(control.idleDeadline(wait, now: 1000, stopped: true, extend: false) == early)
+        try check(active.idleDeadline(wait, now: 1000, stopped: true, extend: true) == expected)
+        try check(control.portWaitTicks == delta && active.portWaitTicks == delta)
+        try check(active.idleDeadline(wait, now: 1000, stopped: true, extend: true) == early)
+        try check(!active.resume(wait, now: 999 + delta))
+        try check(active.resume(wait, now: 1000 + delta) && active.wakes == 1)
+    }
+    print("Verified DCP timer wait limits before and after the PMGR port stop")
     try check(timer.write(write, value: 3, now: 1000) && delivery.deadline(timer, now: 1000) == nil)
     try check(timer.write(write, value: 1, now: 1000) && timer.write(tval, value: 1_200_001, now: 1000))
     try check(delivery.deadline(timer, now: 1000) == nil && !delivery.resume(timer, now: 1001))

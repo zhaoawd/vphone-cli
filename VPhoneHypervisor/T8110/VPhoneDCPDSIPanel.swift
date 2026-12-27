@@ -17,10 +17,10 @@ struct VPhoneDCPDSIPanel: Encodable {
     private(set) var reads = [Read]()
     private(set) var columns, rows: Int?
     private(set) var displayOn = false
-    enum Display: Equatable { case afterIRQ, afterReturn, afterOffIRQ, afterOffTable, afterOffTimer }
+    enum Display: Equatable { case afterIRQ, afterReturn, afterOffIRQ, afterOffTable, afterOffTimer, afterSleep }
     enum SwapCommand: String, Encodable { case issued, payload, sent }
     private(set) var swapCommand: SwapCommand?
-    enum OffCommand: String, Encodable { case issued, empty, linkIssued, linkEmpty, sleepIssued, sleepEmpty }
+    enum OffCommand: String, Encodable { case issued, empty, linkIssued, linkEmpty, sleepIssued, sleepEmpty, portZero }
     private(set) var offCommand: OffCommand?
     private enum CodingKeys: CodingKey { case mode, reads, columns, rows, displayOn, swapCommand, offCommand }
     var sleeping: Bool { header == 0x1005 }
@@ -68,6 +68,10 @@ struct VPhoneDCPDSIPanel: Encodable {
 
     mutating func write(_ offset: UInt64, _ value: UInt32, modeCommand: Bool = false, display: Display? = nil) -> Bool {
         if let offCommand {
+            if display == .afterSleep, offCommand == .sleepEmpty, sleeping, offset == 4, value == 0 {
+                self.offCommand = .portZero
+                return true
+            }
             guard drained, offset == 0x6C else { return false }
             switch (display, offCommand, header, value) {
             case (.afterOffTable, .empty, 0x5315, 0x2805): self.offCommand = .linkIssued

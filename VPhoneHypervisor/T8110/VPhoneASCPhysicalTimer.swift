@@ -52,6 +52,7 @@ struct VPhoneDCPTimerDelivery: Encodable {
     private(set) var disables = 0
     private(set) var swapStarts: [Int]?
     private(set) var offStart: Int?
+    private(set) var portWaitTicks: UInt64?
 
     init(_ mode: Mode, panel: Bool = false) {
         self.mode = mode
@@ -94,6 +95,19 @@ struct VPhoneDCPTimerDelivery: Encodable {
         guard first == 0, second == VPhoneASCIOP.InboxLine.timer.rawValue else { return false }
         event = second
         return true
+    }
+
+    // Sample only the first idle wait after the local PMGR target
+    // returned to zero. A separate run can wait up to 125 ms for that
+    // one deadline. Both still use the hardware counter and claim budget.
+    mutating func idleDeadline(_ timer: VPhoneASCPhysicalTimer, now: UInt64, stopped: Bool, extend: Bool) -> UInt64? {
+        guard stopped, mode == .event, portWaitTicks == nil, let compare = timer.compare,
+              event != nil, timer.control == 1, claims == disables, wakes < budget, claims < budget
+        else { return deadline(timer, now: now) }
+        let ticks = timer.pending(now: now) ? 0 : compare &- now
+        portWaitTicks = ticks
+        if extend, ticks > 1_200_000, ticks <= 3_000_000 { return compare }
+        return deadline(timer, now: now)
     }
 
     func deadline(_ timer: VPhoneASCPhysicalTimer, now: UInt64) -> UInt64? {

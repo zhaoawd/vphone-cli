@@ -129,7 +129,47 @@ struct VPhoneDCPPMGR: Encodable {
     // gating transition is inferred in an isolated display run.
     private static let autoEnable: UInt32 = 1 << 28
     private var automatic = Set<UInt64>()
-    private enum CodingKeys: CodingKey { case base, controls, log, pending }
+    enum Off: String, Encodable { case disable, reset, pulse, cycle }
+    struct Reset: Encodable {
+        let input: Off
+        private(set) var steps = 0
+        var complete: Bool { steps == 10 }
+
+        // Model only the observed DEV_DISABLE (10) and RESET (31)
+        // changes at active state 15. The pulse control clears bit 31
+        // before the next read. Stop after two samples in either control.
+        mutating func access(_ write: UInt32?) -> UInt32? {
+            let value: UInt32
+            switch (steps, write) {
+            case (0, 0x4FF), (1, nil), (2, nil): value = 0x4FF
+            case (3, 0x8000_04FF) where input != .disable: value = 0x8000_04FF
+            case (4, nil), (5, nil): value = input == .pulse ? 0x4FF : 0x8000_04FF
+            case (6, 0x4FF), (7, nil), (8, nil):
+                guard input == .cycle else { return nil }
+                value = 0x4FF
+            case (9, 0xFF): value = 0xFF
+            default: return nil
+            }
+            steps += 1
+            return value
+        }
+    }
+    private(set) var reset: Reset?
+    private enum CodingKeys: CodingKey { case base, controls, log, pending, reset }
+
+    // Require the local slot to have left AUTO_ENABLE. No AP gate,
+    // sibling slot or second reset can enter this sequence.
+    private var readyForReset: Bool {
+        guard log.count >= 5 else { return false }
+        return log.suffix(5).enumerated().allSatisfy { index, entry in
+            entry.offset == 0x10 && entry.write == (index == 3) && entry.value == (index < 3 ? 0x1000_00FF : 0xFF)
+        }
+    }
+
+    var portStopped: Bool {
+        guard reset?.complete == true, let last = log.last else { return false }
+        return last.offset == 0x10 && !last.write && last.value == 0
+    }
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
 
@@ -152,7 +192,7 @@ struct VPhoneDCPPMGR: Encodable {
         power = VPhonePMGR(displayBank: base, offsets: slots)
     }
 
-    mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
+    mutating func access(ipa: UInt64, write: UInt32?, afterPorts: Off? = nil) -> UInt32? {
         pending = nil
         let field = ipa >= controls.base && ipa - controls.base <= controls.size - 4
         guard ipa >= base, ipa - base < 0x1000 || field, ipa.isMultiple(of: 4) else { return nil }
@@ -160,7 +200,14 @@ struct VPhoneDCPPMGR: Encodable {
         pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
         guard log.count < 256 else { return nil }
         let value: UInt32
-        if field {
+        if reset?.complete == false || (afterPorts != nil && write == 0x4FF) {
+            guard let afterPorts, offset == 0x10, (try? power.read(ipa)) == 0xFF, !automatic.contains(ipa),
+                  reset == nil ? readyForReset : reset?.input == afterPorts else { return nil }
+            var current = reset ?? Reset(input: afterPorts)
+            guard let word = current.access(write) else { return nil }
+            reset = current
+            value = word
+        } else if field {
             guard Self.fields.contains(ipa - controls.base) else { return nil }
             if let write {
                 guard write & ~(3 << 28) == 0 else { return nil }

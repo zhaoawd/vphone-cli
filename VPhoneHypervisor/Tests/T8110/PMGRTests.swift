@@ -45,7 +45,64 @@ func testPMGRLayout() throws {
     try check(try pmgr.read(0x10010) == 0)
 }
 
-private func testDisplayPMGR(_ board: VPhoneD16Board) throws {
+private func testDisplayReset(_ board: VPhoneD16Board) throws {
+    let baseline = try VPhoneDCPPMGR(board, avSlot: true)
+    let address = baseline.base + 0x10
+    var ap = try VPhonePMGR(board.pmgr)
+    let gate = baseline.base
+    try check(ap.contains(gate) && !ap.contains(address))
+    try rejects { try ap.write(address, 0x4FF) }
+    try rejects { try ap.write(gate, 0x8000_04FF) }
+    var prepared = baseline
+    try check(prepared.access(ipa: address, write: 0x4FF, afterPorts: .cycle) == nil)
+    try check(prepared.access(ipa: address, write: 15) == 15)
+    try check(prepared.access(ipa: address, write: 0x4FF, afterPorts: .cycle) == nil)
+    try check(prepared.access(ipa: address, write: 0x1000_00FF) == 0x1000_00FF)
+    for _ in 0 ..< 3 { try check(prepared.access(ipa: address, write: nil) == 0x1000_00FF) }
+    try check(prepared.access(ipa: address, write: 0xFF) == 0xFF)
+    try check(prepared.access(ipa: address, write: 0x4FF, afterPorts: .cycle) == nil)
+    try check(prepared.access(ipa: address, write: nil) == 0xFF)
+    try check(prepared.access(ipa: address, write: 0x4FF) == nil)
+    try check(prepared.access(ipa: address + 0x10, write: 0x4FF, afterPorts: .cycle) == nil)
+    try check(prepared.access(ipa: address, write: 0x8000_04FF, afterPorts: .cycle) == nil)
+    try check(prepared.reset == nil && !prepared.portStopped)
+    for input: VPhoneDCPPMGR.Off in [.disable, .reset, .pulse, .cycle] {
+        var pmgr = prepared
+        func access(_ value: UInt32?) -> UInt32? { pmgr.access(ipa: address, write: value, afterPorts: input) }
+        try check(access(0x4FF) == 0x4FF && access(0x4FF) == nil)
+        let first = pmgr.log.count
+        try check(access(0x8000_04FF) == nil && pmgr.access(ipa: address, write: nil) == nil)
+        try check(pmgr.access(ipa: address + 0x10, write: nil, afterPorts: input) == nil)
+        let other: VPhoneDCPPMGR.Off = input == .cycle ? .reset : .cycle
+        try check(pmgr.access(ipa: address, write: nil, afterPorts: other) == nil)
+        try check(pmgr.log.count == first && pmgr.reset?.steps == 1)
+        try check(access(nil) == 0x4FF && access(nil) == 0x4FF && access(nil) == nil)
+        if input == .disable {
+            try check(access(0x8000_04FF) == nil && pmgr.reset?.steps == 3)
+            continue
+        }
+        try check(access(0x8000_04FE) == nil && access(0x8000_04FF) == 0x8000_04FF)
+        let sample: UInt32 = input == .pulse ? 0x4FF : 0x8000_04FF
+        try check(access(nil) == sample && access(0x4FF) == nil && access(nil) == sample)
+        try check(access(nil) == nil && pmgr.reset?.steps == 6)
+        if input != .cycle {
+            try check(access(0x4FF) == nil && !pmgr.portStopped)
+            continue
+        }
+        try check(access(0x4FF) == 0x4FF && access(nil) == 0x4FF && access(nil) == 0x4FF)
+        try check(access(0xF0) == nil && access(0xFF) == 0xFF && pmgr.reset?.complete == true)
+        try check(access(0x4FF) == nil && access(nil) == 0xFF)
+        try check(access(0xF0) == 0xF0 && !pmgr.portStopped)
+        try check(access(nil) == 0 && pmgr.portStopped)
+        try check(pmgr.access(ipa: address + 0x10, write: nil) == 0)
+    }
+    try check(prepared.reset == nil && prepared.access(ipa: address, write: nil) == 0xFF)
+    try check(try ap.read(gate) == 0)
+    print("Verified DCP-local PMGR reset, two bit 31 readbacks and isolation from AP and other slots")
+}
+
+func testDisplayPMGR(_ board: VPhoneD16Board) throws {
+    try testDisplayReset(board)
     try testDisplayPerformance(board)
     var local = try VPhoneDCPPMGR(board)
     let slot = local.base + 0x38

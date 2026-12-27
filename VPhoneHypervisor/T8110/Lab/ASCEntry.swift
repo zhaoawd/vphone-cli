@@ -78,6 +78,10 @@ enum VPhoneASCEntry {
         case displayOffLink = "display-off-link"
         case displayOffLinkTimer = "display-off-link-timer"
         case displayOffSleep = "display-off-sleep"
+        case displayOffPorts = "display-off-ports"
+        case displayOffAV = "display-off-av"
+        case displayOffAVReset = "display-off-av-reset", displayOffAVPulse = "display-off-av-pulse"
+        case displayOffAVCycle = "display-off-av-cycle", displayOffAVWait = "display-off-av-wait"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -87,7 +91,9 @@ enum VPhoneASCEntry {
                                               .displayOffBankEcho, .displayOffBankPrior, .displayOffBankControl,
                                               .displayOffBankWrites, .displayOffM3Zero, .displayOffM3Echo, .displayOffM3Cycle,
                                               .displayOffTableFirst, .displayOffTableLast, .displayOffTableZero,
-                                              .displayOffTailZero, .displayOffLink, .displayOffLinkTimer, .displayOffSleep]
+                                              .displayOffTailZero, .displayOffLink, .displayOffLinkTimer, .displayOffSleep,
+                                              .displayOffPorts, .displayOffAV, .displayOffAVReset, .displayOffAVPulse,
+                                              .displayOffAVCycle, .displayOffAVWait]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -191,7 +197,18 @@ enum VPhoneASCEntry {
             default: offTail == nil ? nil : .status
             }
         }
-        var offLinkTimer: Bool { self == .displayOffLinkTimer || self == .displayOffSleep }
+        var offPMGR: VPhoneDCPPMGR.Off? {
+            switch self {
+            case .displayOffAV: .disable
+            case .displayOffAVReset: .reset
+            case .displayOffAVPulse: .pulse
+            case .displayOffAVCycle, .displayOffAVWait: .cycle
+            default: nil
+            }
+        }
+        var offPorts: Bool { self == .displayOffPorts || offPMGR != nil }
+        var offSleep: Bool { self == .displayOffSleep || offPorts }
+        var offLinkTimer: Bool { self == .displayOffLinkTimer || offSleep }
         var offLink: Bool { self == .displayOffLink || offLinkTimer }
         var tailZero: Bool { self == .displayOffTailZero || offLink }
         var powerTable: VPhoneDCPPowerTable.Input? {

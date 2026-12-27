@@ -174,6 +174,7 @@ func testDCPImage(_ directory: URL) throws {
             let heap = try VPhoneDCPHeap(image: dcp, base: 0x8_0054_8000)
             let board = try VPhoneD16Board(directory: directory)
             try testASCDisplay(board)
+            try testDisplayPMGR(board)
             var unprogrammed = try VPhoneDCPPipe(board.devices["disp0"], revision: .e4)
             for step in VPhoneDCPDisplayIRQ.OffStep.allCases {
                 try check(!unprogrammed.beginOffIRQ(step))

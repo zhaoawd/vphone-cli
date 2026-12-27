@@ -98,6 +98,20 @@ struct VPhoneDCPDSI: Encodable {
         }
     }
 
+    // Require the observed control sequence and return the stored register
+    // contents. The access index is local to this part of the power request.
+    private var portIndex = 0
+    static func portAccess(_ step: Int, _ offset: UInt64, _ write: UInt32?, stored: UInt32?) -> Bool {
+        switch (step, offset, write) {
+        case (0, 0xC4, 0), (1, 0xC8, 0), (3, 0x94, 2), (4, 0xC4, 0), (5, 0xC8, 0),
+             (6, 0xB4, 1), (8, 0xA0, 2), (10, 0xA0, 0), (11, 4, 0): true
+        case (2, 0x94, nil): stored == 3
+        case (7, 0xA0, nil): stored == 15
+        case (9, 0xA0, nil): stored == 2
+        default: false
+        }
+    }
+
     mutating func access(ipa: UInt64, write: UInt32?, modeCommand: Bool = false,
                          display: VPhoneDCPDSIPanel.Display? = nil) -> UInt32? {
         pending = nil
@@ -106,7 +120,10 @@ struct VPhoneDCPDSI: Encodable {
         guard offset < 0x4000 || (0x80000 ..< 0x84000).contains(offset) ||
               (0xC0000 ..< 0xC4000).contains(offset) else { return nil }
         pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
-        if display == .afterOffIRQ || display == .afterOffTable || display == .afterOffTimer || panel?.offCommand != nil {
+        if display == .afterSleep {
+            guard panel?.offCommand == .sleepEmpty, panel?.sleeping == true,
+                  Self.portAccess(portIndex, offset, write, stored: values[offset]) else { return nil }
+        } else if display == .afterOffIRQ || display == .afterOffTable || display == .afterOffTimer || panel?.offCommand != nil {
             switch (display, panel?.offCommand, offset, write) {
             case (.afterOffIRQ, nil, 0x6C, 0x5315), (.afterOffIRQ, .issued, 0x74, nil),
                  (.afterOffTable, .empty, 0x6C, 0x2805), (.afterOffTable, .linkIssued, 0x74, nil),
@@ -117,6 +134,7 @@ struct VPhoneDCPDSI: Encodable {
         let limit = switch display {
         case .afterOffTable: 517
         case .afterOffTimer: 519
+        case .afterSleep: 531
         default: panel?.swapCommand == nil ? 512 : 515
         }
         guard log.count < limit else { full = true; return nil }
@@ -129,6 +147,7 @@ struct VPhoneDCPDSI: Encodable {
             value = field
         }
         if let write { values[offset] = write }
+        if display == .afterSleep { portIndex += 1 }
         log.append(.init(offset: offset, write: write != nil, value: value))
         pending = nil
         return value

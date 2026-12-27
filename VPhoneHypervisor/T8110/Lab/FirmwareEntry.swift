@@ -529,13 +529,15 @@ enum VPhoneFirmwareEntry {
             if startOffTimer, delivery?.waitAfterOff() != true {
                 throw VPhoneT8110Error("Incomplete DCP timer state after power-off status read")
             }
+            let stopped = !pendingIRQ && display?.pmgr?.portStopped == true
             // Start only at an idle WFI after the gP12 reply. Recheck the
             // counter after waiting, including in the wake-only control.
             if translated, timerActive || waitForTimer || startOffTimer,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !mailboxPending,
                smc?.gp12?.notification == 0x80, smc?.gp12?.status == 0,
                io?.canReceive(on: .timer) == true,
-               let deadline = delivery?.deadline(timer, now: mach_absolute_time()) {
+               let deadline = delivery?.idleDeadline(timer, now: mach_absolute_time(),
+                                                       stopped: stopped, extend: peerMode == .displayOffAVWait) {
                 if deadline > mach_absolute_time() { _ = mach_wait_until(deadline) }
                 if delivery?.resume(timer, now: mach_absolute_time()) == true {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "resume DCP on physical timer expiry")
@@ -648,8 +650,11 @@ enum VPhoneFirmwareEntry {
                 if peerMode?.offTail != nil, fifo?.afk?.phase == .requestingOff,
                    display?.pipe?.offIRQ?.offStatusRead == true {
                     if peerMode?.offLink == true, display?.pipe?.powerTable?.tailComplete == true {
-                        panelStep = peerMode == .displayOffSleep && delivery?.offTicks == 1
-                            ? .afterOffTimer : .afterOffTable
+                        if peerMode?.offPorts == true, display?.dsi?.panel?.offCommand == .sleepEmpty {
+                            panelStep = .afterSleep
+                        } else {
+                            panelStep = peerMode?.offSleep == true && delivery?.offTicks == 1 ? .afterOffTimer : .afterOffTable
+                        }
                     } else {
                         panelStep = .afterOffIRQ
                     }
@@ -659,6 +664,8 @@ enum VPhoneFirmwareEntry {
                     panelStep = display?.pipe?.displayIRQ?.commandReady == true ? .afterIRQ : nil
                 }
                 var offTail = panelStep == .afterOffIRQ && display?.dsi?.panel?.offCommand == .empty ? peerMode?.offTail : nil
+                let afterPorts = fifo?.afk?.phase == .requestingOff && display?.dsi?.panel?.offCommand == .portZero
+                    ? peerMode?.offPMGR : nil
                 if offTail == .bankIdle, let ticks = delivery?.offTicks { offTail = .poll(ticks) }
                 let result: UInt64?
                 if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {
@@ -694,7 +701,7 @@ enum VPhoneFirmwareEntry {
                     result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
                 } else if let value = display?.bank?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
-                } else if let value = display?.pmgr?.access(ipa: fault.physical_address, write: write) {
+                } else if let value = display?.pmgr?.access(ipa: fault.physical_address, write: write, afterPorts: afterPorts) {
                     result = UInt64(value)
                 } else if access.width == 4, let value = display?.ads?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)

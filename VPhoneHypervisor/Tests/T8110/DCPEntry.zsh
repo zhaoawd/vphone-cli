@@ -1489,7 +1489,9 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             dcp-display-off-bank-timer dcp-display-off-bank-echo dcp-display-off-bank-prior dcp-display-off-bank-control \
             dcp-display-off-bank-writes dcp-display-off-m3-zero dcp-display-off-m3-echo dcp-display-off-m3-cycle \
             dcp-display-off-table-first dcp-display-off-table-last dcp-display-off-table-zero \
-            dcp-display-off-tail-zero dcp-display-off-link dcp-display-off-link-timer dcp-display-off-sleep; do
+            dcp-display-off-tail-zero dcp-display-off-link dcp-display-off-link-timer dcp-display-off-sleep \
+            dcp-display-off-ports dcp-display-off-av dcp-display-off-av-reset dcp-display-off-av-pulse \
+            dcp-display-off-av-cycle dcp-display-off-av-wait; do
         for count in 1 1025; do
             if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
                 print -u2 "Unexpected $probe length $count"
@@ -1622,4 +1624,5 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         done
     done
     zsh ./DCPPowerIRQ.zsh "$lab" "$inputs"
+    zsh ./DCPPowerPorts.zsh "$lab" "$inputs"
 fi

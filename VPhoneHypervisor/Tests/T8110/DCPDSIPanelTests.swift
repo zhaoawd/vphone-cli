@@ -90,6 +90,33 @@ func testDCPDSIPanel(_ board: VPhoneD16Board) throws {
         try check(panel.read(0x70) == nil && panel.read(0x74) == 0x15)
         try check(panel.offCommand == .sleepEmpty && panel.read(0x74) == nil)
         try check(panel.displayOn && panel.swapCommand == .sent && !panel.write(0xC4, 0))
+        try check(!panel.write(4, 0, display: .afterOffTimer) && !panel.write(4, 1, display: .afterSleep))
+        try check(panel.write(4, 0, display: .afterSleep) && panel.offCommand == .portZero)
+        try check(!panel.write(4, 0, display: .afterSleep) && panel.read(0x74) == nil)
+        try testSleepPorts()
         print("Verified DCP link and sleep headers, FIFO status and rejected out-of-order writes")
     }
+}
+
+private func testSleepPorts() throws {
+    let accesses: [(UInt64, UInt32?, UInt32?)] = [
+        (0xC4, 0, nil), (0xC8, 0, nil), (0x94, nil, 3), (0x94, 2, nil),
+        (0xC4, 0, nil), (0xC8, 0, nil), (0xB4, 1, nil), (0xA0, nil, 15),
+        (0xA0, 2, nil), (0xA0, nil, 2), (0xA0, 0, nil), (4, 0, nil),
+    ]
+    for (step, entry) in accesses.enumerated() {
+        let (offset, write, prior) = entry
+        try check(VPhoneDCPDSI.portAccess(step, offset, write, stored: prior))
+        try check(!VPhoneDCPDSI.portAccess(step + 1, offset, write, stored: prior))
+        try check(!VPhoneDCPDSI.portAccess(step, offset + 4, write, stored: prior))
+        try check(!VPhoneDCPDSI.portAccess(step, offset, write == nil ? 0 : nil, stored: prior))
+        if let prior {
+            try check(!VPhoneDCPDSI.portAccess(step, offset, nil, stored: nil))
+            try check(!VPhoneDCPDSI.portAccess(step, offset, nil, stored: prior ^ 1))
+        } else if let write {
+            try check(!VPhoneDCPDSI.portAccess(step, offset, write ^ 1, stored: nil))
+        }
+    }
+    try check(!VPhoneDCPDSI.portAccess(12, 0xC4, 0, stored: 0))
+    print("Verified 12 DSI accesses after the sleep command and three independent register readbacks")
 }
