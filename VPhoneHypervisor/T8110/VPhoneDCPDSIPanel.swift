@@ -17,10 +17,10 @@ struct VPhoneDCPDSIPanel: Encodable {
     private(set) var reads = [Read]()
     private(set) var columns, rows: Int?
     private(set) var displayOn = false
-    enum Display: Equatable { case afterIRQ, afterReturn, afterOffIRQ }
+    enum Display: Equatable { case afterIRQ, afterReturn, afterOffIRQ, afterOffTable, afterOffTimer }
     enum SwapCommand: String, Encodable { case issued, payload, sent }
     private(set) var swapCommand: SwapCommand?
-    enum OffCommand: String, Encodable { case issued, empty }
+    enum OffCommand: String, Encodable { case issued, empty, linkIssued, linkEmpty, sleepIssued, sleepEmpty }
     private(set) var offCommand: OffCommand?
     private enum CodingKeys: CodingKey { case mode, reads, columns, rows, displayOn, swapCommand, offCommand }
     var sleeping: Bool { header == 0x1005 }
@@ -38,8 +38,13 @@ struct VPhoneDCPDSIPanel: Encodable {
 
     mutating func read(_ offset: UInt64) -> UInt32? {
         if let offCommand {
-            guard offCommand == .issued, offset == 0x74, header == 0x5315, drained else { return nil }
-            self.offCommand = .empty
+            guard offset == 0x74, drained else { return nil }
+            switch (offCommand, header) {
+            case (.issued, 0x5315): self.offCommand = .empty
+            case (.linkIssued, 0x2805): self.offCommand = .linkEmpty
+            case (.sleepIssued, 0x1005): self.offCommand = .sleepEmpty
+            default: return nil
+            }
             return 0x15
         }
         switch offset {
@@ -62,7 +67,16 @@ struct VPhoneDCPDSIPanel: Encodable {
     }
 
     mutating func write(_ offset: UInt64, _ value: UInt32, modeCommand: Bool = false, display: Display? = nil) -> Bool {
-        guard offCommand == nil else { return false }
+        if let offCommand {
+            guard drained, offset == 0x6C else { return false }
+            switch (display, offCommand, header, value) {
+            case (.afterOffTable, .empty, 0x5315, 0x2805): self.offCommand = .linkIssued
+            case (.afterOffTimer, .linkEmpty, 0x2805, 0x1005): self.offCommand = .sleepIssued
+            default: return false
+            }
+            header = value
+            return true
+        }
         if let display {
             guard mode == .zeros, displayOn, drained else { return false }
             switch (display, swapCommand, header, offset, value) {

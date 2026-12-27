@@ -388,7 +388,7 @@ struct VPhoneDCPPipe: Encodable {
         let repeated = updates.reduce(0) { total, update in
             total + update.irq.log.count + (update.tables?.writes ?? 0) + (update.tables?.zeroInputs ?? 0)
         }
-        let off = (offIRQ?.log.count ?? 0) + (powerTable?.reads ?? 0)
+        let off = (offIRQ?.log.count ?? 0) + (powerTable?.accessCount ?? 0)
         return setup + (program?.writes ?? 0) + swap + second + repeated + off
     }
     private(set) var log = [Access]()
@@ -397,9 +397,11 @@ struct VPhoneDCPPipe: Encodable {
     init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly,
          tunableMode: VPhoneDCPTunables.Mode? = nil, pioDMA: PIODMA? = nil,
          programming: VPhoneDCPPipeProgram.Mode? = nil, timing: VPhoneDCPPipeProgram.Timing? = nil,
-         series: VPhoneDCPAFK.Series = .cycle, powerTable input: VPhoneDCPPowerTable.Input? = nil) throws {
+         series: VPhoneDCPAFK.Series = .cycle, powerTable input: VPhoneDCPPowerTable.Input? = nil,
+         tailZero: Bool = false) throws {
         self.series = series
-        powerTable = input.map(VPhoneDCPPowerTable.init)
+        guard !tailZero || input == .last else { throw VPhoneT8110Error("Missing last upload for DCP tail reads") }
+        powerTable = input.map { VPhoneDCPPowerTable($0, tailZero: tailZero) }
         guard timing == nil || programming == .clear else { throw VPhoneT8110Error("Missing reset input for timing") }
         guard programming == nil || pioDMA == .idle else { throw VPhoneT8110Error("Missing PIODMA for pipe programming") }
         program = programming.map { VPhoneDCPPipeProgram($0, timing: timing) }

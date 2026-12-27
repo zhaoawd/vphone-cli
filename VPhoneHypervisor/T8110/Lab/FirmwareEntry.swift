@@ -521,9 +521,11 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for boot display command")
                 continue
             }
-            let startOffTimer = peerMode == .displayOffBankTimer && delivery?.offStart == nil &&
+            let afterBank = peerMode == .displayOffBankTimer && display?.pipe?.offIRQ?.offBankRead == true
+            let afterLink = peerMode?.offLinkTimer == true && display?.dsi?.panel?.offCommand == .linkEmpty
+            let startOffTimer = (afterBank || afterLink) && delivery?.offStart == nil &&
                 translated && !pendingIRQ && fault.syndrome >> 26 == 1 && fault.syndrome & 3 == 0 &&
-                fifo?.afk?.phase == .requestingOff && display?.pipe?.offIRQ?.offBankRead == true
+                fifo?.afk?.phase == .requestingOff
             if startOffTimer, delivery?.waitAfterOff() != true {
                 throw VPhoneT8110Error("Incomplete DCP timer state after power-off status read")
             }
@@ -645,7 +647,12 @@ enum VPhoneFirmwareEntry {
                 let panelStep: VPhoneDCPDSIPanel.Display?
                 if peerMode?.offTail != nil, fifo?.afk?.phase == .requestingOff,
                    display?.pipe?.offIRQ?.offStatusRead == true {
-                    panelStep = .afterOffIRQ
+                    if peerMode?.offLink == true, display?.pipe?.powerTable?.tailComplete == true {
+                        panelStep = peerMode == .displayOffSleep && delivery?.offTicks == 1
+                            ? .afterOffTimer : .afterOffTable
+                    } else {
+                        panelStep = .afterOffIRQ
+                    }
                 } else if afterReturn {
                     panelStep = .afterReturn
                 } else {

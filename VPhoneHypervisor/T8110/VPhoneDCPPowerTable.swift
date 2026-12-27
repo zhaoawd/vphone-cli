@@ -8,7 +8,7 @@ struct VPhoneDCPPowerTable: Encodable {
     static let end: UInt64 = 0x114608
     static let count = Int((end - base) / 4) + 1
 
-    private enum CodingKeys: CodingKey { case input, uploads, differences, reads, firstValue, lastValue, crc32 }
+    private enum CodingKeys: CodingKey { case input, uploads, differences, reads, firstValue, lastValue, crc32, tailReads }
     struct Upload: Encodable {
         let first, last, crc32: UInt32
     }
@@ -19,7 +19,16 @@ struct VPhoneDCPPowerTable: Encodable {
     private(set) var reads = 0
     private(set) var firstValue, lastValue, crc32: UInt32?
 
-    init(_ input: Input) { self.input = input }
+    // No preceding window 1 store was recorded for this second range.
+    // Its zero inputs never contribute to the upload readback checksum.
+    private(set) var tailReads: Int?
+    var tailComplete: Bool { tailReads == 228 }
+    var accessCount: Int { reads + (tailReads ?? 0) }
+
+    init(_ input: Input, tailZero: Bool = false) {
+        self.input = input
+        if tailZero { tailReads = 0 }
+    }
 
     // Called only for aligned window 1 programming stores in this range.
     func expects(_ offset: UInt64) -> Bool {
@@ -38,6 +47,11 @@ struct VPhoneDCPPowerTable: Encodable {
     }
 
     mutating func read(_ offset: UInt64) -> UInt32? {
+        if reads == Self.count, let next = tailReads, !tailComplete {
+            guard offset == 0x115E6C + UInt64(next * 4) else { return nil }
+            tailReads = next + 1
+            return 0
+        }
         guard uploads.count == 2, reads < Self.count, offset == Self.base + UInt64(reads * 4) else { return nil }
         let value: UInt32 = switch input {
         case .first: words[reads]

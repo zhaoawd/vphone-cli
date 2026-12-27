@@ -106,12 +106,20 @@ struct VPhoneDCPDSI: Encodable {
         guard offset < 0x4000 || (0x80000 ..< 0x84000).contains(offset) ||
               (0xC0000 ..< 0xC4000).contains(offset) else { return nil }
         pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
-        if display == .afterOffIRQ || panel?.offCommand != nil {
-            guard display == .afterOffIRQ,
-                  (panel?.offCommand == nil && offset == 0x6C && write == 0x5315) ||
-                  (panel?.offCommand == .issued && offset == 0x74 && write == nil) else { return nil }
+        if display == .afterOffIRQ || display == .afterOffTable || display == .afterOffTimer || panel?.offCommand != nil {
+            switch (display, panel?.offCommand, offset, write) {
+            case (.afterOffIRQ, nil, 0x6C, 0x5315), (.afterOffIRQ, .issued, 0x74, nil),
+                 (.afterOffTable, .empty, 0x6C, 0x2805), (.afterOffTable, .linkIssued, 0x74, nil),
+                 (.afterOffTimer, .linkEmpty, 0x6C, 0x1005), (.afterOffTimer, .sleepIssued, 0x74, nil): break
+            default: return nil
+            }
         }
-        guard log.count < (panel?.swapCommand == nil ? 512 : 515) else { full = true; return nil }
+        let limit = switch display {
+        case .afterOffTable: 517
+        case .afterOffTimer: 519
+        default: panel?.swapCommand == nil ? 512 : 515
+        }
+        guard log.count < limit else { full = true; return nil }
         let value: UInt32
         if let write {
             guard accepts(offset, write, modeCommand: modeCommand, display: display) else { return nil }

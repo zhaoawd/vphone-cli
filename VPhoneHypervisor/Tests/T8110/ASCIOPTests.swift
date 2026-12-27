@@ -366,8 +366,10 @@ private func testDCPDisplayIRQ() throws {
 private func testPowerTable() throws {
     let base: UInt64 = 0x111000
     let count = 3459
-    for input in VPhoneDCPPowerTable.Input.allCases {
-        var table = VPhoneDCPPowerTable(input)
+    let variants: [(VPhoneDCPPowerTable.Input, Bool)] = [(.first, false), (.last, false), (.zero, false), (.last, true)]
+    for (input, tail) in variants {
+        var table = VPhoneDCPPowerTable(input, tailZero: tail)
+        try check(table.read(0x115E6C) == nil && !table.tailComplete)
         try check(table.read(base) == nil && !table.store(base + 4, 1))
         for upload in 0 ..< 2 {
             for i in 0 ..< count {
@@ -382,6 +384,7 @@ private func testPowerTable() throws {
             try check(table.uploads[upload].last == UInt32(count - 1 + upload * 16384))
         }
         try check(table.differences == count && !table.store(base, 1))
+        try check(table.read(0x115E6C) == nil)
         try check(table.read(base + 4) == nil && table.read(base + 2) == nil && table.reads == 0)
         for i in 0 ..< count {
             let offset = base + UInt64(i * 4)
@@ -389,6 +392,21 @@ private func testPowerTable() throws {
             try check(table.read(offset) == expected && table.read(offset) == nil && table.reads == i + 1)
         }
         try check(table.read(base) == nil && table.read(0x11460C) == nil)
+        if tail {
+            let crc = table.crc32
+            try check(table.read(0x115E68) == nil && table.read(0x115E70) == nil)
+            for i in 0 ..< 228 {
+                let offset = UInt64(0x115E6C + i * 4)
+                try check(!table.tailComplete && table.read(offset + 2) == nil)
+                try check(table.read(offset) == 0 && table.read(offset) == nil)
+                try check(table.tailReads == i + 1 && table.reads == count && table.crc32 == crc)
+                try check(table.accessCount == count + i + 1)
+            }
+            try check(table.tailComplete && table.read(0x1161FC) == nil && table.read(0x115E6C) == nil)
+        } else {
+            try check(table.read(0x115E6C) == nil && table.tailReads == nil && !table.tailComplete)
+            try check(table.accessCount == count)
+        }
         try check(table.uploads[0].crc32 != table.uploads[1].crc32)
         if input == .zero {
             try check(table.firstValue == 0 && table.lastValue == 0)

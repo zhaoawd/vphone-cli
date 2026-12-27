@@ -43,12 +43,28 @@ check_power_table() {
     [[ $(field lastValue) == "$(field "uploads.$selected.last")" ]]
     [[ $(field crc32) == "$(field "uploads.$selected.crc32")" ]]
 }
+check_panel_command() {
+    local index=$1 next=$(( $1 + 1 ))
+    [[ $(field "$index.offset") == 108 && $(field "$index.value") == "$2" ]]
+    [[ $(field "$index.write") == true && $(field "$next.write") == false ]]
+    [[ $(field "$next.offset") == 116 && $(field "$next.value") == 21 ]]
+}
+check_panel_log() {
+    local result=$1
+    check_panel_command 513 21269
+    case $suffix in
+        link|link-timer|sleep) check_panel_command 515 10245 ;;
+    esac
+    if [[ $suffix == sleep ]]; then check_panel_command 517 4101; fi
+}
 check_after_dsi() {
-    local trace start i value word=0 reads=41
-    [[ $(field dsi.panel.offCommand) == empty && $(field dsi.log) == 515 ]]
-    [[ $(field dsi.log.513.offset) == 108 && $(field dsi.log.513.value) == 21269 ]]
-    [[ $(field dsi.log.513.write) == true && $(field dsi.log.514.write) == false ]]
-    [[ $(field dsi.log.514.offset) == 116 && $(field dsi.log.514.value) == 21 ]]
+    local trace start i value word=0 reads=41 state=empty entries=515
+    case $suffix in
+        link|link-timer) state=linkEmpty; entries=517 ;;
+        sleep) state=sleepEmpty; entries=519 ;;
+    esac
+    [[ $(field dsi.panel.offCommand) == "$state" && $(field dsi.log) == "$entries" ]]
+    check_panel_log "$(print -r -- "$result" | plutil -extract dsi.log json -o - -)"
     case $suffix in
         dsi) [[ $(field accessIPA) == 0x2300489b8 && $(field pipe.pending.window) == 0 ]] ;;
         mode) [[ $(field accessIPA) == 0x230897f8c && $(field pipe.pending.store) == 0 ]] ;;
@@ -78,13 +94,31 @@ check_after_dsi() {
         table-*)
             [[ $(field accessIPA) == 0x230915e6c && $(field pipe.pending.window) == 1 ]]
             [[ $(field pipe.pending.offset) == 1138284 && $(field pipe.pending.width) == 4 ]]
+            absent pipe.powerTable.tailReads
             check_power_table "$(print -r -- "$result" | plutil -extract pipe.powerTable json -o - -)" "${suffix#table-}"
             absent pipe.pending.store ;;
+        tail-zero|link|link-timer|sleep)
+            absent pipe.pending
+            check_power_table "$(print -r -- "$result" | plutil -extract pipe.powerTable json -o - -)" last
+            [[ $(field pipe.powerTable.tailReads) == 228 ]]
+            case $suffix in
+                tail-zero|link-timer)
+                    value=10245
+                    if [[ $suffix == link-timer ]]; then value=4101; fi
+                    [[ $(field accessIPA) == 0x23100006c && $(field dsi.pending.offset) == 108 ]]
+                    [[ $(field dsi.pending.width) == 4 && $(field dsi.pending.store) == "$value" ]] ;;
+                link)
+                    absent accessIPA
+                    [[ $(field physicalTimerControl) == 1 ]] ;;
+                sleep)
+                    [[ $(field accessIPA) == 0x2310000c4 && $(field dsi.pending.offset) == 196 ]]
+                    [[ $(field dsi.pending.width) == 4 && $(field dsi.pending.store) == 0 ]] ;;
+            esac ;;
     esac
     case $suffix in
         bank-timer) reads=$size ;;
         bank-echo) word=64 ;;
-        bank-prior|bank-control|bank-writes|m3-*|table-*)
+        bank-prior|bank-control|bank-writes|m3-*|table-*|tail-zero|link|link-timer|sleep)
             for i in 205 206; do
                 [[ $(field "pipe.log.$i.offset") == 297260 && $(field "pipe.log.$i.window") == 1 ]]
                 [[ $(field "pipe.log.$i.write") == true && $(field "pipe.log.$i.value") == 81 ]]
@@ -151,13 +185,18 @@ for count in 2 83; do
             bank-writes status 47 memoryRead 1340392 m3-zero status 48 memoryRead 1340392 \
             m3-echo status 48 memoryWrite 1340600 m3-cycle status 52 memoryRead 1608928 \
             table-first status 52 memoryRead 1609008 table-last status 52 memoryRead 1609008 \
-            table-zero status 52 memoryRead 1609008; do
+            table-zero status 52 memoryRead 1609008 tail-zero status 52 memoryWrite 755504 \
+            link status 52 wait 8996 link-timer status 52 memoryWrite 755504 sleep status 52 memoryWrite 768364; do
         probe=dcp-display-off-$suffix
         result=$("$lab" "$probe" "$inputs" "$count")
         if [[ $suffix == bank-timer ]]; then
             start=$(field timerDelivery.offStart)
             (( start > 0 && start < 16 && $(field timerDelivery.claims) == 16 ))
             (( size += 16 - start ))
+        elif [[ $suffix == link-timer || $suffix == sleep ]]; then
+            start=$(field timerDelivery.offStart)
+            (( start > 0 && start < 16 && $(field timerDelivery.budget) == 16 ))
+            (( $(field timerDelivery.claims) == start + 1 && $(field timerDelivery.disables) == start + 1 ))
         else
             absent timerDelivery.offStart
         fi
@@ -200,7 +239,10 @@ for count in 2 83; do
                     absent pipe.pending ;;
             esac
         fi
-        if [[ $suffix != status ]]; then absent dsi.pending; fi
+        case $suffix in
+            status|tail-zero|link-timer|sleep) ;;
+            *) absent dsi.pending ;;
+        esac
         print "$probe recorded $size IRQ accesses after $count swaps without a power reply"
     done
 done

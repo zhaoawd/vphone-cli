@@ -61,8 +61,8 @@ struct VPhoneDCPTimerDelivery: Encodable {
     var waitingForSwapTimer: Bool { swapStarts != nil && disables < budget }
     var offTicks: Int? { offStart.map { disables - $0 } }
 
-    // Record the first idle WFI after the window 1 status read. Keep
-    // the original budget shared with the initial power request.
+    // Record the first idle WFI after the selected status read. Keep the
+    // original budget shared with the initial power request.
     mutating func waitAfterOff() -> Bool {
         guard mode == .event, event != nil, claims > 0, claims == disables, claims < budget,
               swapStarts == nil, offStart == nil else { return false }

@@ -74,6 +74,10 @@ enum VPhoneASCEntry {
         case displayOffM3Cycle = "display-off-m3-cycle"
         case displayOffTableFirst = "display-off-table-first", displayOffTableLast = "display-off-table-last"
         case displayOffTableZero = "display-off-table-zero"
+        case displayOffTailZero = "display-off-tail-zero"
+        case displayOffLink = "display-off-link"
+        case displayOffLinkTimer = "display-off-link-timer"
+        case displayOffSleep = "display-off-sleep"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -82,7 +86,8 @@ enum VPhoneASCEntry {
                                               .displayOffBankZero, .displayOffBankIdle, .displayOffBankTimer,
                                               .displayOffBankEcho, .displayOffBankPrior, .displayOffBankControl,
                                               .displayOffBankWrites, .displayOffM3Zero, .displayOffM3Echo, .displayOffM3Cycle,
-                                              .displayOffTableFirst, .displayOffTableLast, .displayOffTableZero]
+                                              .displayOffTableFirst, .displayOffTableLast, .displayOffTableZero,
+                                              .displayOffTailZero, .displayOffLink, .displayOffLinkTimer, .displayOffSleep]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -186,12 +191,15 @@ enum VPhoneASCEntry {
             default: offTail == nil ? nil : .status
             }
         }
+        var offLinkTimer: Bool { self == .displayOffLinkTimer || self == .displayOffSleep }
+        var offLink: Bool { self == .displayOffLink || offLinkTimer }
+        var tailZero: Bool { self == .displayOffTailZero || offLink }
         var powerTable: VPhoneDCPPowerTable.Input? {
             switch self {
             case .displayOffTableFirst: .first
             case .displayOffTableLast: .last
             case .displayOffTableZero: .zero
-            default: nil
+            default: tailZero ? .last : nil
             }
         }
         var offTail: VPhoneDCPDisplayIRQ.OffTail? {
@@ -523,7 +531,8 @@ enum VPhoneASCEntry {
             display?.bank = try VPhoneDCPDisplayBank(board?.devices["disp0"], timing: mode.timing != nil,
                                                      dsiPorts: mode.dsi == .ports,
                                                      extended: swaps > 2 || mode == .displayOffTimer ||
-                                                         mode == .displayOffBankTimer, series: series)
+                                                         mode == .displayOffBankTimer || mode.offLinkTimer,
+                                                     series: series)
         }
         if mode.displayPower { display?.pmgr = try VPhoneDCPPMGR(board, avSlot: mode.avSlot) }
         if let revision = mode.pipeRevision {
@@ -538,7 +547,7 @@ enum VPhoneASCEntry {
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state,
                                              tunableMode: mode.tunableMode, pioDMA: mode.pioDMA,
                                              programming: mode.programming, timing: mode.timing, series: series,
-                                             powerTable: mode.powerTable)
+                                             powerTable: mode.powerTable, tailZero: mode.tailZero)
             if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
             if let dsi = mode.dsi { display?.dsi = try VPhoneDCPDSI(board, mode: dsi) }
             if mode == .m3PMGR || mode.gp13 != nil {
