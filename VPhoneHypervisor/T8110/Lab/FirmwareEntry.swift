@@ -60,6 +60,7 @@ enum VPhoneFirmwareEntry {
         let pendingIO: VPhoneASCIOP.Pending?
         let afk: VPhoneDCPAFK?
         let afkProgress: VPhoneDCPAFK.Progress?
+        let pendingOffWords: [UInt32]?
         let displayTiming: VPhoneDCPBootCycle.HostTiming?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
         let displayBank: VPhoneDCPDisplayBank?
@@ -287,7 +288,13 @@ enum VPhoneFirmwareEntry {
                     if !second || (returned && display?.dsi?.panel?.swapCommand == .sent) {
                         let unchanged = (fifo?.afk?.priorCount ?? 0) >= 2 && fifo?.afk?.repeatIRQ == false
                         let match = peerMode?.matchesLayer == true && returned && (!second || unchanged)
-                        try fifo?.receiveAFK(rings, matchLayer: match)
+                        if fifo?.afk?.phase == .requestingOff, peerMode?.offPerformance == .notify {
+                            if peerMode == .displayOffReply, display?.performance?.offNotification == 1 << 61 {
+                                try fifo?.receiveAFK(rings, notifiedOff: true)
+                            }
+                        } else {
+                            try fifo?.receiveAFK(rings, matchLayer: match)
+                        }
                     }
                 }
                 if let command, let channel {
@@ -600,7 +607,8 @@ enum VPhoneFirmwareEntry {
                         }
                         vectorObserver = try VPhoneDCPVectorObserver(cpu: cpu, vectors: system(HV_SYS_REG_VBAR_EL1),
                                                                      text: image.codeBytes, traceEntry: site,
-                                                                     allocation: allocation, series: series)
+                                                                     allocation: allocation, series: series,
+                                                                     observesShutdown: peerMode?.offPerformance == .notify)
                     }
                 }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit IOP pair")
@@ -682,6 +690,8 @@ enum VPhoneFirmwareEntry {
                     afterPorts = nil
                 }
                 if offTail == .bankIdle, let ticks = delivery?.offTicks { offTail = .poll(ticks) }
+                let afterSleep = fifo?.afk?.phase == .requestingOff &&
+                    smc?.sleepGP12?.status == 0 && smc?.sleepGP12?.notification == 0x80 ? peerMode?.offPerformance : nil
                 let result: UInt64?
                 if !access.store, access.width == 4, let status = smc?.status(ipa: fault.physical_address) {
                     result = UInt64(status)
@@ -697,7 +707,8 @@ enum VPhoneFirmwareEntry {
                    (smc != nil && request.offset == 0x8114) {
                     result = fifo?.access(request)
                 } else if let value = display?.performance?.access(ipa: fault.physical_address,
-                                                                  width: Int(access.width), write: access.store ? raw : nil) {
+                                                                  width: Int(access.width), write: access.store ? raw : nil,
+                                                                  afterSleep: afterSleep) {
                     if peerMode?.placement != nil, display?.performance?.swapNotification != nil,
                        display?.pipe?.plane == nil, display?.pipe?.beginPlane(tables: peerMode?.tableMode) != true {
                         throw VPhoneT8110Error("PTD notification without completed mode programming")
@@ -798,7 +809,8 @@ enum VPhoneFirmwareEntry {
                 case let .asc(mode, _, _) where mode.physicalTimer && translated &&
                     (register.isPhysicalTimer || register.isPhysicalCounter):
                     if register.isPhysicalCounter {
-                        guard counterReads < (swaps > 2 ? 8192 + 256 * series.additionalSwaps : 4096) else {
+                        let extended = swaps > 2 || display?.performance?.offNotification != nil
+                        guard counterReads < (extended ? 8192 + 256 * series.additionalSwaps : 4096) else {
                             counterLimit = true
                             break execution
                         }
@@ -967,6 +979,12 @@ enum VPhoneFirmwareEntry {
         if let command, let channel, fifo?.sentByAP.contains(.init(endpoint: 55, data: command.word)) == true {
             result = command.inspect(channel)
         }
+        var pendingOffWords: [UInt32]?
+        if display?.performance?.offNotification != nil, let afk = fifo?.afk, afk.phase == .requestingOff,
+           let rings, let cursor = afk.readCursor, let packet = afk.rx?.peek(UnsafeRawBufferPointer(rings), cursor: cursor),
+           packet.type == 0, packet.channel == afk.service?.channel, packet.body.count == 44 {
+            pendingOffWords = (0 ..< 11).map { packet.body.u32(4 * $0) }
+        }
         return try Observation(member: member, resetIPA: hex(ipa),
                                stop: kind, pc: hex(pc), pcOffset: offset, syndrome: syndrome,
                                systemRegister: systemRegister, handledWrites: writes, handledReads: reads,
@@ -977,6 +995,7 @@ enum VPhoneFirmwareEntry {
                                contextPointer: tuning?.contextPointer, io: io?.log, smc: smc,
                                pendingIO: pendingIO, afk: fifo?.afk,
                                afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
+                               pendingOffWords: pendingOffWords,
                                displayTiming: displayTiming,
                                displayIO: display?.log,
                                displayBank: display?.bank, displayPMGR: display?.pmgr, performance: display?.performance,

@@ -102,8 +102,8 @@ final class VPhoneDCPVectorObserver {
     private(set) var report: Report?
 
     init(cpu: hv_vcpu_t, vectors: UInt64, text: Int, traceEntry: UInt64?, allocation: Bool = false,
-         series: VPhoneDCPAFK.Series = .cycle) throws {
-        callLimit = 512 + 32 * series.additionalSwaps
+         series: VPhoneDCPAFK.Series = .cycle, observesShutdown: Bool = false) throws {
+        callLimit = 512 + 32 * series.additionalSwaps + (observesShutdown ? 32 : 0)
         guard text >= 0x208, vectors.isMultiple(of: 0x800), vectors <= text - 0x208 else {
             throw VPhoneT8110Error("DCP vector address outside executable mapping")
         }

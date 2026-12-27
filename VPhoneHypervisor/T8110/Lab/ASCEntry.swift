@@ -93,6 +93,8 @@ enum VPhoneASCEntry {
         case displayOffGP13 = "display-off-gp13"
         case displayOffGP13Zero = "display-off-gp13-zero", displayOffGP13One = "display-off-gp13-one"
         case displayOffGP12Zero = "display-off-gp12-zero", displayOffGP12One = "display-off-gp12-one"
+        case displayOffSelect = "display-off-select", displayOffNotify = "display-off-notify"
+        case displayOffReply = "display-off-reply"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -106,7 +108,8 @@ enum VPhoneASCEntry {
                                               .displayOffPorts, .displayOffAV, .displayOffAVReset, .displayOffAVPulse,
                                               .displayOffAVCycle, .displayOffAVWait, .displayOffGP13,
                                               .displayOffGP13Zero, .displayOffGP13One,
-                                              .displayOffGP12Zero, .displayOffGP12One]
+                                              .displayOffGP12Zero, .displayOffGP12One,
+                                              .displayOffSelect, .displayOffNotify, .displayOffReply]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -236,6 +239,13 @@ enum VPhoneASCEntry {
             case .displayOffGP12Zero, .panelEmptyGP12Zero, .panelShortGP12Zero,
                  .panelEmptyHPD, .panelShortHPD, .panelEmptyModes, .panelShortModes: .zero
             case .displayOffGP12One, .panelEmptyGP12One, .panelShortGP12One: .one
+            default: offPerformance == nil ? nil : .zero
+            }
+        }
+        var offPerformance: VPhoneDCPPerformance.Swap? {
+            switch self {
+            case .displayOffSelect: .select
+            case .displayOffNotify, .displayOffReply: .notify
             default: nil
             }
         }

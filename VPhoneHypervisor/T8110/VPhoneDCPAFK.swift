@@ -90,7 +90,7 @@ struct VPhoneDCPAFK: Encodable {
     struct ReplyFields: Encodable, Equatable {
         let word4, word36: UInt32
     }
-    private(set) var endFields, finalHPDFields: ReplyFields?
+    private(set) var endFields, finalHPDFields, offFields: ReplyFields?
     struct CompletedSwap: Encodable, Equatable {
         let id: UInt32
         let layer: VPhoneDCPBootLayer
@@ -187,8 +187,8 @@ struct VPhoneDCPAFK: Encodable {
     }
 
     mutating func receive(_ message: VPhoneASCMailbox.Message, _ rings: UnsafeMutableRawBufferPointer,
-                          matchLayer: Bool = false) -> Bool {
-        guard message.endpoint == Self.endpoint, let rx else { return false }
+                          matchLayer: Bool = false, notifiedOff: Bool = false) -> Bool {
+        guard message.endpoint == Self.endpoint, let rx, !notifiedOff || phase == .requestingOff else { return false }
         if phase == .starting, message.data == 0x0086_0000_0000_0000 {
             phase = .started
             return true
@@ -212,7 +212,13 @@ struct VPhoneDCPAFK: Encodable {
                 guard packet.type == 0, data.count == 44, data.u32(0) == Self.commandHeader(sequence), data.u64(8) == 0,
                       data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u32(32) == 1 else { return false }
                 let fields = ReplyFields(word4: data.u32(4), word36: data.u32(36))
-                if phase == .endingSwap && matchLayer {
+                if notifiedOff {
+                    // The D16AP status after the final PTD notification
+                    // differs from the synthetic status-only control.
+                    guard previousSwap != nil, priorCount + 1 == series.rawValue, sequence == beginSequence + 3,
+                          rx.cursors(in: bytes)?.writer == packet.next,
+                          fields == ReplyFields(word4: 0, word36: .max) else { return false }
+                } else if phase == .endingSwap && matchLayer {
                     // The second D16AP reply has a distinct pair even
                     // on resubmission of the same layer. Keep both pairs.
                     if previousSwap != nil {
@@ -227,6 +233,7 @@ struct VPhoneDCPAFK: Encodable {
                     powerResult = data.u32(40)
                     phase = .powerReply
                 case .requestingOff:
+                    offFields = fields
                     offResult = data.u32(40)
                     phase = .offReply
                 case .settingMode:

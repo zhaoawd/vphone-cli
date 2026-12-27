@@ -251,6 +251,8 @@ struct VPhoneDCPPerformance: Encodable {
     private(set) var swapNotification: UInt64?
     private(set) var returnStep: Swap?
     private(set) var returnNotification: UInt64?
+    private(set) var offSelection: UInt32?
+    private(set) var offNotification: UInt64?
     private(set) var pending: VPhoneASCIOP.Pending?
 
     init(_ board: VPhoneD16Board, notify: Bool, series: VPhoneDCPAFK.Series = .cycle) throws {
@@ -288,7 +290,7 @@ struct VPhoneDCPPerformance: Encodable {
     }
 
     mutating func beginFollowingSwap(after count: Int) -> Bool {
-        guard count == priorCount + 1, count < series.rawValue,
+        guard offSelection == nil, count == priorCount + 1, count < series.rawValue,
               swap == .notify, returnStep == .notify, selection == 1,
               let requested = swapNotification, let returned = returnNotification,
               requested == (1 << 61 | 2), returned == 1 << 61 else { return false }
@@ -300,13 +302,28 @@ struct VPhoneDCPPerformance: Encodable {
         return true
     }
 
-    mutating func access(ipa: UInt64, width: Int, write: UInt64?) -> UInt64? {
+    // The last return to selection 1 and the repeated selection during
+    // shutdown have distinct read orders. Do not accept a second store
+    // or notification on the ordinary swap path.
+    private func selectedOne(reads: [UInt64]) -> Bool {
+        guard selection == 1, log.count > reads.count else { return false }
+        let entry = log[log.count - 1 - reads.count]
+        guard entry.write, entry.offset == 0, entry.value == 1 else { return false }
+        return zip(log.suffix(reads.count), reads).allSatisfy { read, offset in
+            !read.write && read.offset == offset && read.value == (offset == 4 ? 0 : 1)
+        }
+    }
+
+    mutating func access(ipa: UInt64, width: Int, write: UInt64?, afterSleep: Swap? = nil) -> UInt64? {
         pending = nil
         guard ipa == port || ipa == control || ipa == control + 4, let bytes = UInt32(exactly: width) else { return nil }
         pending = .init(offset: ipa == port ? 0x568 : ipa - control, width: bytes, store: write)
         if ipa == port {
             guard notify, width == 8 else { return nil }
-            if returnStep == .notify, selection == 1, returnNotification == nil, write == 1 << 61 {
+            if afterSleep == .notify, offSelection == 1, offNotification == nil, write == 1 << 61,
+               selectedOne(reads: [0, 4]) {
+                offNotification = write
+            } else if returnStep == .notify, selection == 1, returnNotification == nil, write == 1 << 61 {
                 returnNotification = write
             } else if swap == .notify, selection == 3, swapNotification == nil, write == (1 << 61 | 2) {
                 swapNotification = write
@@ -320,7 +337,10 @@ struct VPhoneDCPPerformance: Encodable {
         guard width == 4, log.count < (earlier.isEmpty ? 32 : 80 + 8 * series.additionalSwaps) else { return nil }
         if let write {
             guard ipa == control else { return nil }
-            if returnStep != nil {
+            if afterSleep != nil, write == 1, offSelection == nil, previous != nil,
+               returnNotification == 1 << 61, selectedOne(reads: [4, 0, 0]) {
+                offSelection = 1
+            } else if returnStep != nil {
                 guard selection == 3, write == 1 else { return nil }
                 selection = 1
             } else if swap != nil {

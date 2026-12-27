@@ -1492,7 +1492,8 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             dcp-display-off-tail-zero dcp-display-off-link dcp-display-off-link-timer dcp-display-off-sleep \
             dcp-display-off-ports dcp-display-off-av dcp-display-off-av-reset dcp-display-off-av-pulse \
             dcp-display-off-av-cycle dcp-display-off-av-wait dcp-display-off-gp13 \
-            dcp-display-off-gp13-zero dcp-display-off-gp13-one dcp-display-off-gp12-zero dcp-display-off-gp12-one; do
+            dcp-display-off-gp13-zero dcp-display-off-gp13-one dcp-display-off-gp12-zero dcp-display-off-gp12-one \
+            dcp-display-off-select dcp-display-off-notify dcp-display-off-reply; do
         for count in 1 1025; do
             if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
                 print -u2 "Unexpected $probe length $count"

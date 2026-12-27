@@ -125,3 +125,63 @@ for count in 2 83; do
         print "$probe reached $requests SMC requests and $replies replies after $count swaps"
     done
 done
+
+# Select again, allow the notification without an RX acknowledgement,
+# then consume only the observed status form in a fresh VM.
+for count tx cursor next in 2 1920 1216 1280 8 5376 2752 2816 83 128 5760 5824 250 15680 16128 0; do
+    (( sequence = count * 3 + 6 ))
+    (( doorbell = (0x85 << 48) | (cursor << 32) | (next << 16) | cursor ))
+    for mode in select notify reply; do
+        probe=dcp-display-off-$mode
+        result=$("$lab" "$probe" "$inputs" "$count")
+        [[ $(field changedTextPages) == 0 && $(field logPaddingChanged) == false ]]
+        [[ $(field pendingForIOP) == 0 && $(field smc.sleepGP12.notification) == 128 ]]
+        [[ $(field smc.sleepGP12.status) == 0 && $(field performance.offSelection) == 1 ]]
+        [[ $(field performance.returnNotification) == 2305843009213693952 ]]
+        [[ $(field afk.sequence) == "$sequence" && $(field afk.swapID) == "$count" ]]
+        [[ $(field afk.powerResult) == 0 && $(field afk.endResult) == 0 ]]
+        [[ $(field afkProgress.tx.reader) == "$tx" && $(field afkProgress.tx.writer) == "$tx" ]]
+        [[ $(field dsi.panel.offCommand) == portZero && $(field pipe.offIRQ.log) == 52 ]]
+        if [[ $mode == select ]]; then
+            [[ $(field stop) == memoryWrite && $(field accessIPA) == 0x23b3d0568 && $(field pcOffset) == 206388 ]]
+            [[ $(field performance.pending.width) == 8 && $(field performance.pending.store) == 2305843009213693952 ]]
+            [[ $(field displayPMGR.log) == 123 && $(field afkProgress.rx.writer) == "$cursor" ]]
+            absent performance.offNotification
+        else
+            [[ $(field stop) == wait && $(field pcOffset) == 8996 ]]
+            [[ $(field performance.offNotification) == 2305843009213693952 ]]
+            [[ $(field displayPMGR.log) == 181 && $(field displayPMGR.log.180.offset) == 8 ]]
+            [[ $(field displayPMGR.log.180.write) == false && $(field displayPMGR.log.180.value) == 0 ]]
+            [[ $(field afkProgress.rx.writer) == "$next" ]]
+            absent performance.pending
+            absent displayPMGR.pending
+        fi
+        if [[ $mode == notify ]]; then
+            [[ $(field toAP) == 1 && $(field toAP.0.endpoint) == 35 ]]
+            (( $(field toAP.0.data) == doorbell ))
+            [[ $(field pendingOffWords) == 11 && $(field pendingOffWords.1) == 0 ]]
+            (( $(field pendingOffWords.0) == ((sequence & 255) << 8 | 2) ))
+            [[ $(field pendingOffWords.9) == 4294967295 && $(field pendingOffWords.10) == 0 ]]
+        else
+            [[ $(field toAP) == 0 ]]
+            absent pendingOffWords
+        fi
+        if [[ $mode == reply ]]; then
+            [[ $(field afk.phase) == offReply && $(field afk.offResult) == 0 ]]
+            [[ $(field afk.offFields.word4) == 0 && $(field afk.offFields.word36) == 4294967295 ]]
+            [[ $(field afk.readCursor) == "$next" && $(field afkProgress.rx.reader) == "$next" ]]
+            last=$(( $(field receivedByAP) - 1 ))
+            [[ $(field "receivedByAP.$last.endpoint") == 35 ]]
+            (( $(field "receivedByAP.$last.data") == doorbell ))
+            if (( next == 0 )); then
+                [[ $(field afk.rxWraps.3.sequence) == "$sequence" ]]
+                [[ $(field afk.rxWraps.3.from) == "$cursor" && $(field afk.rxWraps.3.to) == 0 ]]
+            fi
+        else
+            [[ $(field afk.phase) == requestingOff && $(field afkProgress.rx.reader) == "$cursor" ]]
+            absent afk.offFields
+            absent afk.offResult
+        fi
+        print "$probe verified endpoint 35 at sequence $sequence after $count swaps"
+    done
+done

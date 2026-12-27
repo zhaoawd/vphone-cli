@@ -161,6 +161,43 @@ func testDisplayPMGR(_ board: VPhoneD16Board) throws {
     try rejects { _ = try VPhoneDCPPMGR(nil) }
 }
 
+private func testOffPerformance(_ current: VPhoneDCPPerformance) throws {
+    let control = current.control, port = current.port, value: UInt64 = 1 << 61
+    var wrong = current
+    try check(wrong.access(ipa: control, width: 4, write: 1, afterSleep: .notify) == nil)
+    for offset: UInt64 in [0, 0, 4] {
+        try check(wrong.access(ipa: control + offset, width: 4, write: nil) == (offset == 4 ? 0 : 1))
+    }
+    try check(wrong.access(ipa: control, width: 4, write: 1, afterSleep: .notify) == nil)
+    try check(wrong.offSelection == nil && wrong.offNotification == nil)
+    var ready = current
+    for offset: UInt64 in [4, 0, 0] {
+        try check(ready.access(ipa: control + offset, width: 4, write: nil) == (offset == 4 ? 0 : 1))
+    }
+    try check(ready.access(ipa: control, width: 4, write: 1) == nil)
+    try check(ready.access(ipa: control, width: 8, write: 1, afterSleep: .notify) == nil)
+    try check(ready.access(ipa: control, width: 4, write: 3, afterSleep: .notify) == nil)
+    try check(ready.access(ipa: control + 4, width: 4, write: 1, afterSleep: .notify) == nil)
+    try check(ready.access(ipa: port, width: 8, write: value, afterSleep: .notify) == nil)
+    for step: VPhoneDCPPerformance.Swap in [.select, .notify] {
+        var trial = ready
+        try check(trial.access(ipa: control, width: 4, write: 1, afterSleep: step) == 1)
+        try check(trial.offSelection == 1 && !trial.beginFollowingSwap(after: 2))
+        try check(trial.access(ipa: control, width: 4, write: 1, afterSleep: step) == nil)
+        try check(trial.access(ipa: port, width: 8, write: value, afterSleep: step) == nil)
+        try check(trial.access(ipa: control, width: 4, write: nil) == 1)
+        try check(trial.access(ipa: port, width: 8, write: value, afterSleep: step) == nil)
+        try check(trial.access(ipa: control + 4, width: 4, write: nil) == 0)
+        try check(trial.access(ipa: port, width: 4, write: value, afterSleep: step) == nil)
+        try check(trial.access(ipa: port, width: 8, write: value | 2, afterSleep: step) == nil)
+        let expected = step == .notify ? value : nil
+        try check(trial.access(ipa: port, width: 8, write: value, afterSleep: step) == expected)
+        try check(trial.access(ipa: port, width: 8, write: value, afterSleep: step) == nil)
+        try check(trial.offNotification == expected && trial.returnNotification == value && trial.notification == value)
+        try check(trial.swapNotification == value | 2 && trial.priorCount == 1 && !trial.beginFollowingSwap(after: 2))
+    }
+}
+
 private func testDisplayPerformance(_ board: VPhoneD16Board) throws {
     var perf = try VPhoneDCPPerformance(board, notify: true)
     let control = perf.control, port = perf.port
@@ -231,6 +268,7 @@ private func testDisplayPerformance(_ board: VPhoneD16Board) throws {
             try check(finish.access(ipa: port, width: 8, write: second) == second && finish.beginReturn(.notify))
             try check(finish.access(ipa: control, width: 4, write: 1) == 1)
             try check(finish.access(ipa: port, width: 8, write: 1 << 61) == 1 << 61 && !finish.beginSecondSwap())
+            try testOffPerformance(finish)
             for count in 2 ..< 8 {
                 try check(!finish.beginFollowingSwap(after: count + 1) && finish.beginFollowingSwap(after: count))
                 try check(finish.priorCount == count && !finish.beginFollowingSwap(after: count))

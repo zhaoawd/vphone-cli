@@ -823,10 +823,36 @@ private func testAFKPanelOff(_ complete: VPhoneASCFIFOTrace, _ initial: Data) th
         ] { bytes.putLE(value, at: entry + index) }
         let reply = try testAFKReply(queued, peer, bytes, notification, next: 2816, extraFields: [20, 21, 24])
         try check(reply.phase == .offReply && reply.offResult == status && reply.sequence == 30)
+        try check(reply.offFields == .init(word4: 0x100, word36: 0))
         try check(reply.powerResult == 0 && reply.endResult == 0 && reply.swapID == last.swapID)
         try check(reply.endFields == last.endFields && reply.layer == last.layer && reply.previousSwap == last.previousSwap)
         try check(reply.earlierSwaps == last.earlierSwaps && reply.finalHPD == nil && reply.hpd == last.hpd)
         try check(!reply.canPost(.panelOff) && !reply.canPost(.panelOn) && !reply.canPost(.hpd) && !reply.canPost(.swapBegin))
+
+        var observed = bytes
+        observed.putLE(UInt32(0), at: entry + 20)
+        observed.putLE(UInt32.max, at: entry + 52)
+        let shutdown = try testAFKReply(queued, peer, observed, notification, next: 2816,
+                                        extraFields: [20, 21, 22, 23, 24, 53, 54, 55], notifiedOff: true)
+        try check(shutdown.phase == .offReply && shutdown.offResult == status && shutdown.sequence == 30)
+        try check(shutdown.offFields == .init(word4: 0, word36: .max))
+        try check(shutdown.endFields == last.endFields && shutdown.previousSwap == last.previousSwap)
+        try check(shutdown.powerResult == 0 && shutdown.swapID == last.swapID && shutdown.endResult == 0)
+        for notified in [false, true] {
+            var wrong = peer
+            var stale = notified ? bytes : observed
+            let saved = stale
+            try check(wrong.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
+            try stale.withUnsafeMutableBytes { try wrong.receiveAFK($0, notifiedOff: notified) }
+            try check(stale == saved && wrong.afk?.phase == .requestingOff && wrong.afk?.offFields == nil)
+            try check(try wrong.pendingMessages().count == 1 && wrong.afk?.offResult == nil)
+        }
+        var more = peer
+        observed.putLE(UInt32(2880), at: rx + 128)
+        let saved = observed
+        try check(more.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
+        try observed.withUnsafeMutableBytes { try more.receiveAFK($0, notifiedOff: true) }
+        try check(try more.pendingMessages().count == 1 && observed == saved && more.afk?.offResult == nil)
     }
 }
 
@@ -932,18 +958,19 @@ private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFO
 }
 
 private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ initial: Data,
-                          _ recv: UInt64, next: Int, extraFields: [Int], matchLayer: Bool = false) throws -> VPhoneDCPAFK {
+                          _ recv: UInt64, next: Int, extraFields: [Int], matchLayer: Bool = false,
+                          notifiedOff: Bool = false) throws -> VPhoneDCPAFK {
     guard let cursor = sent.afk?.readCursor else { throw TestFailure("No AFK receive cursor") }
     let rx = 16384, entry = rx + 192 + cursor
     var bytes = initial
     func receive(_ peer: inout VPhoneASCFIFOTrace, _ data: inout Data, _ word: UInt64, _ endpoint: UInt64 = 35) throws {
         try check(peer.transfer(.init(offset: 0x4820, first: word, second: endpoint)) != nil)
-        try data.withUnsafeMutableBytes { try peer.receiveAFK($0, matchLayer: matchLayer) }
+        try data.withUnsafeMutableBytes { try peer.receiveAFK($0, matchLayer: matchLayer, notifiedOff: notifiedOff) }
     }
     func pending(_ peer: VPhoneASCFIFOTrace) throws {
         try check(try peer.pendingMessages().count == 1 && peer.afk?.phase == sent.afk?.phase)
         try check(peer.afk?.powerResult == sent.afk?.powerResult && peer.afk?.hpd == sent.afk?.hpd && peer.afk?.readCursor == cursor)
-        try check(peer.afk?.offResult == sent.afk?.offResult)
+        try check(peer.afk?.offResult == sent.afk?.offResult && peer.afk?.offFields == sent.afk?.offFields)
         try check(peer.afk?.query == sent.afk?.query && peer.afk?.timing == sent.afk?.timing && peer.afk?.color == sent.afk?.color)
         try check(peer.afk?.modeResult == sent.afk?.modeResult && peer.afk?.swapID == sent.afk?.swapID)
         try check(peer.afk?.layer == sent.afk?.layer && peer.afk?.layerResult == sent.afk?.layerResult)
