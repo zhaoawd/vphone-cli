@@ -72,6 +72,8 @@ enum VPhoneASCEntry {
         case displayOffBankWrites = "display-off-bank-writes"
         case displayOffM3Zero = "display-off-m3-zero", displayOffM3Echo = "display-off-m3-echo"
         case displayOffM3Cycle = "display-off-m3-cycle"
+        case displayOffTableFirst = "display-off-table-first", displayOffTableLast = "display-off-table-last"
+        case displayOffTableZero = "display-off-table-zero"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -79,7 +81,8 @@ enum VPhoneASCEntry {
                                               .displayOffDSI, .displayOffMode, .displayOffMasks,
                                               .displayOffBankZero, .displayOffBankIdle, .displayOffBankTimer,
                                               .displayOffBankEcho, .displayOffBankPrior, .displayOffBankControl,
-                                              .displayOffBankWrites, .displayOffM3Zero, .displayOffM3Echo, .displayOffM3Cycle]
+                                              .displayOffBankWrites, .displayOffM3Zero, .displayOffM3Echo, .displayOffM3Cycle,
+                                              .displayOffTableFirst, .displayOffTableLast, .displayOffTableZero]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -183,6 +186,14 @@ enum VPhoneASCEntry {
             default: offTail == nil ? nil : .status
             }
         }
+        var powerTable: VPhoneDCPPowerTable.Input? {
+            switch self {
+            case .displayOffTableFirst: .first
+            case .displayOffTableLast: .last
+            case .displayOffTableZero: .zero
+            default: nil
+            }
+        }
         var offTail: VPhoneDCPDisplayIRQ.OffTail? {
             switch self {
             case .displayOffDSI: .dsi
@@ -197,7 +208,7 @@ enum VPhoneASCEntry {
             case .displayOffM3Zero: .m3Zero
             case .displayOffM3Echo: .m3Echo
             case .displayOffM3Cycle: .m3Cycle
-            default: nil
+            default: powerTable == nil ? nil : .m3Cycle
             }
         }
         var series: VPhoneDCPAFK.Series { isStream ? .stream : .cycle }
@@ -526,7 +537,8 @@ enum VPhoneASCEntry {
             }
             display?.pipe = try VPhoneDCPPipe(board.devices["disp0"], revision: revision, state: state,
                                              tunableMode: mode.tunableMode, pioDMA: mode.pioDMA,
-                                             programming: mode.programming, timing: mode.timing, series: series)
+                                             programming: mode.programming, timing: mode.timing, series: series,
+                                             powerTable: mode.powerTable)
             if let version = mode.adsVersion { display?.ads = try VPhoneDCPADS(board, version: version) }
             if let dsi = mode.dsi { display?.dsi = try VPhoneDCPDSI(board, mode: dsi) }
             if mode == .m3PMGR || mode.gp13 != nil {

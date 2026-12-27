@@ -104,7 +104,7 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     try check(display.access(ipa: base + 0xA80, write: 4) == 4 && display.canReceive(on: .display))
     try check(display.claimInbox(ipa: base + 0x818, line: .display, pending: true) == 0x10002)
     try check(!display.canReceive(on: .display) && !display.canReceive(on: .nonempty))
-    try testDCPDisplayIRQ()
+    try testDCPDisplayTransactions()
     var late = fifo
     try check(late.access(ipa: base + 0x4100, write: 0x50000) == 0x50000)
     try check(late.access(ipa: base + 0x4100, write: nil) == 0x51101)
@@ -185,6 +185,12 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
         try check(observed.log.count == capacity.rawValue)
     }
     print("Verified DCP ASC register widths, fields and address range")
+}
+
+func testDCPDisplayTransactions() throws {
+    try testDCPDisplayIRQ()
+    try testPowerTable()
+    print("Verified DCP display IRQ order, M3 register pairs and both window 1 uploads")
 }
 
 private func testDCPDisplayIRQ() throws {
@@ -357,6 +363,43 @@ private func testDCPDisplayIRQ() throws {
     }
 }
 
+private func testPowerTable() throws {
+    let base: UInt64 = 0x111000
+    let count = 3459
+    for input in VPhoneDCPPowerTable.Input.allCases {
+        var table = VPhoneDCPPowerTable(input)
+        try check(table.read(base) == nil && !table.store(base + 4, 1))
+        for upload in 0 ..< 2 {
+            for i in 0 ..< count {
+                let offset = base + UInt64(i * 4)
+                let value = UInt32(i + upload * 16384)
+                if i == 1 { try check(!table.store(base, 0)) }
+                try check(table.read(base) == nil)
+                try check(table.store(offset, value))
+            }
+            try check(table.uploads.count == upload + 1)
+            try check(table.uploads[upload].first == UInt32(upload * 16384))
+            try check(table.uploads[upload].last == UInt32(count - 1 + upload * 16384))
+        }
+        try check(table.differences == count && !table.store(base, 1))
+        try check(table.read(base + 4) == nil && table.read(base + 2) == nil && table.reads == 0)
+        for i in 0 ..< count {
+            let offset = base + UInt64(i * 4)
+            let expected = input == .zero ? 0 : UInt32(i + (input == .last ? 16384 : 0))
+            try check(table.read(offset) == expected && table.read(offset) == nil && table.reads == i + 1)
+        }
+        try check(table.read(base) == nil && table.read(0x11460C) == nil)
+        try check(table.uploads[0].crc32 != table.uploads[1].crc32)
+        if input == .zero {
+            try check(table.firstValue == 0 && table.lastValue == 0)
+            try check(table.crc32 != table.uploads[0].crc32 && table.crc32 != table.uploads[1].crc32)
+        } else {
+            let source = table.uploads[input == .first ? 0 : 1]
+            try check(table.crc32 == source.crc32 && table.firstValue == source.first && table.lastValue == source.last)
+        }
+    }
+}
+
 private func testOffM3(_ original: VPhoneDCPDisplayIRQ) throws {
     var sample = original
     let words: [(UInt64, UInt32)] = [(0x184010, 0), (0x184014, 0), (0x1D4008, 2), (0x1D4048, 0), (0x1D405C, 0x2_0001)]
@@ -388,6 +431,7 @@ private func testOffM3(_ original: VPhoneDCPDisplayIRQ) throws {
         try check(copy.access(0, 0x1D4050, nil, afterDSI: input) == 0x2_0001)
         try check(copy.access(1, 0x1D4050, 0x2_0000, afterDSI: input) == 0x2_0000)
         try check(copy.log.count == 52 && copy.access(1, 0x111000, nil, afterDSI: input) == nil)
+        try check(copy.completedM3)
     }
     try check(original.log.count == 42)
 }

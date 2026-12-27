@@ -317,6 +317,7 @@ struct VPhoneDCPPipe: Encodable {
     }
     private(set) var updates = [Update]()
     private(set) var offIRQ: VPhoneDCPDisplayIRQ?
+    private(set) var powerTable: VPhoneDCPPowerTable?
     var currentIRQ: VPhoneDCPDisplayIRQ? { offIRQ ?? updates.last?.irq ?? displayIRQ }
     var activeTablesComplete: Bool {
         if let last = updates.last { return last.tables?.complete == true }
@@ -387,7 +388,8 @@ struct VPhoneDCPPipe: Encodable {
         let repeated = updates.reduce(0) { total, update in
             total + update.irq.log.count + (update.tables?.writes ?? 0) + (update.tables?.zeroInputs ?? 0)
         }
-        return setup + (program?.writes ?? 0) + swap + second + repeated
+        let off = (offIRQ?.log.count ?? 0) + (powerTable?.reads ?? 0)
+        return setup + (program?.writes ?? 0) + swap + second + repeated + off
     }
     private(set) var log = [Access]()
     private(set) var pending: Pending?
@@ -395,8 +397,9 @@ struct VPhoneDCPPipe: Encodable {
     init(_ device: VPhoneD16Device?, revision: Revision, state: State = .revisionOnly,
          tunableMode: VPhoneDCPTunables.Mode? = nil, pioDMA: PIODMA? = nil,
          programming: VPhoneDCPPipeProgram.Mode? = nil, timing: VPhoneDCPPipeProgram.Timing? = nil,
-         series: VPhoneDCPAFK.Series = .cycle) throws {
+         series: VPhoneDCPAFK.Series = .cycle, powerTable input: VPhoneDCPPowerTable.Input? = nil) throws {
         self.series = series
+        powerTable = input.map(VPhoneDCPPowerTable.init)
         guard timing == nil || programming == .clear else { throw VPhoneT8110Error("Missing reset input for timing") }
         guard programming == nil || pioDMA == .idle else { throw VPhoneT8110Error("Missing PIODMA for pipe programming") }
         program = programming.map { VPhoneDCPPipeProgram($0, timing: timing) }
@@ -472,6 +475,11 @@ struct VPhoneDCPPipe: Encodable {
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
         if offIRQ != nil {
+            if !postIndex, tail == .m3Cycle, modeCommandEnabled, offIRQ?.completedM3 == true,
+               bank.index == 1, write == nil, let value = powerTable?.read(offset) {
+                pending = nil
+                return value
+            }
             let prior = tail?.usesPrior == true && offset == 0x48930 ?
                 log.last(where: { $0.window == 1 && $0.offset == 0x4892C && $0.write })?.value : nil
             guard !postIndex, tail == nil || modeCommandEnabled,
@@ -536,11 +544,14 @@ struct VPhoneDCPPipe: Encodable {
             case (1, 0x1D4048):
                 guard write == 8 else { return nil }
             case (1, _) where program?.started == true:
+                let capture = powerTable != nil && (VPhoneDCPPowerTable.base ... VPhoneDCPPowerTable.end).contains(offset)
+                if capture && powerTable?.expects(offset) != true { return nil }
                 let index = accessCount
                 if let reason = program?.store(offset, value: write, logIndex: log.count, accessIndex: index) {
                     pending?.reason = reason
                     return nil
                 }
+                if capture { _ = powerTable?.store(offset, write) }
                 pending = nil
                 return write
             case (1, _) where tunables != nil && VPhoneDCPTunables.contains(offset):

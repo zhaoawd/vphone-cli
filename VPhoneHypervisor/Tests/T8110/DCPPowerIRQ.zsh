@@ -25,6 +25,24 @@ prior() {
         print -r -- "$1" | plutil -extract dsi.panel xml1 -o - -
     fi
 }
+check_power_table() {
+    local result=$1 input=$2 selected
+    [[ $(field input) == "$input" && $(field reads) == 3459 && $(field uploads) == 2 ]]
+    [[ $(field differences) == 3456 && $(field firstValue) == 0 ]]
+    [[ $(field uploads.0.first) == 0 && $(field uploads.0.last) == 15098488 ]]
+    [[ $(field uploads.1.first) == 0 && $(field uploads.1.last) == 524287 ]]
+    [[ $(field uploads.0.crc32) == 2377178564 && $(field uploads.1.crc32) == 564669949 ]]
+    case $input in
+        first) selected=0 ;;
+        last) selected=1 ;;
+        zero)
+            [[ $(field lastValue) == 0 && $(field crc32) == 1615601299 ]]
+            return ;;
+        *) return 1 ;;
+    esac
+    [[ $(field lastValue) == "$(field "uploads.$selected.last")" ]]
+    [[ $(field crc32) == "$(field "uploads.$selected.crc32")" ]]
+}
 check_after_dsi() {
     local trace start i value word=0 reads=41
     [[ $(field dsi.panel.offCommand) == empty && $(field dsi.log) == 515 ]]
@@ -55,12 +73,18 @@ check_after_dsi() {
             [[ $(field pipe.pending.store) == 131072 ]] ;;
         m3-cycle)
             [[ $(field accessIPA) == 0x230911000 && $(field pipe.pending.window) == 1 ]]
+            absent pipe.powerTable
+            absent pipe.pending.store ;;
+        table-*)
+            [[ $(field accessIPA) == 0x230915e6c && $(field pipe.pending.window) == 1 ]]
+            [[ $(field pipe.pending.offset) == 1138284 && $(field pipe.pending.width) == 4 ]]
+            check_power_table "$(print -r -- "$result" | plutil -extract pipe.powerTable json -o - -)" "${suffix#table-}"
             absent pipe.pending.store ;;
     esac
     case $suffix in
         bank-timer) reads=$size ;;
         bank-echo) word=64 ;;
-        bank-prior|bank-control|bank-writes|m3-*)
+        bank-prior|bank-control|bank-writes|m3-*|table-*)
             for i in 205 206; do
                 [[ $(field "pipe.log.$i.offset") == 297260 && $(field "pipe.log.$i.window") == 1 ]]
                 [[ $(field "pipe.log.$i.write") == true && $(field "pipe.log.$i.value") == 81 ]]
@@ -102,7 +126,7 @@ check_after_dsi() {
                 [[ $(field 47.offset) == 1917020 && $(field 47.window) == 0 ]]
                 [[ $(field 47.write) == false && $(field 47.value) == "$value" ]]
             fi
-            if [[ $suffix == m3-cycle ]]; then
+            if (( size == 52 )); then
                 for i start value in 48 1917020 131072 49 1917008 131073 51 1917008 131072; do
                     [[ $(field "$i.offset") == "$start" && $(field "$i.window") == 1 ]]
                     [[ $(field "$i.write") == true && $(field "$i.value") == "$value" ]]
@@ -125,7 +149,9 @@ for count in 2 83; do
             bank-idle status 41 wait 8996 bank-timer status 41 wait 8996 bank-echo status 41 wait 8996 \
             bank-prior status 41 memoryWrite 1752632 bank-control status 42 memoryWrite 2162328 \
             bank-writes status 47 memoryRead 1340392 m3-zero status 48 memoryRead 1340392 \
-            m3-echo status 48 memoryWrite 1340600 m3-cycle status 52 memoryRead 1608928; do
+            m3-echo status 48 memoryWrite 1340600 m3-cycle status 52 memoryRead 1608928 \
+            table-first status 52 memoryRead 1609008 table-last status 52 memoryRead 1609008 \
+            table-zero status 52 memoryRead 1609008; do
         probe=dcp-display-off-$suffix
         result=$("$lab" "$probe" "$inputs" "$count")
         if [[ $suffix == bank-timer ]]; then

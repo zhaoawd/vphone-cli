@@ -136,6 +136,7 @@ private func testSMCDisplayWrite(_ board: VPhoneD16Board, _ memory: VPhoneDCPSer
 }
 
 func testDCPImage(_ directory: URL) throws {
+    try testDCPDisplayTransactions()
     var cpu = VPhoneIcestormTuning()
     let read = VPhoneARM64SysRegister(esr: 0x62323d27)!
     let write = VPhoneARM64SysRegister(esr: 0x62323d26)!

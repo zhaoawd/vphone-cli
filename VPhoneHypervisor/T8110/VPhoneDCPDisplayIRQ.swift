@@ -69,6 +69,10 @@ struct VPhoneDCPDisplayIRQ: Encodable {
     private static let m3Offsets: [UInt64] = [0x1D405C, 0x1D4050]
     private static let firstOffWrite = offBankCount + 1
     var offBankRead: Bool { offStatusRead && log.count == Self.offBankCount }
+    var completedM3: Bool {
+        offStatusRead && log.count == Self.firstOffWrite + Self.offWrites.count + 3 * Self.m3Offsets.count &&
+            log.last?.offset == Self.m3Offsets.last && log.last?.write == true && log.last?.value == 0x2_0000
+    }
 
     // The two same-offset reads in window 0 are diagnostic inputs.
     // Each requires the matching store in window 1 immediately before it.
