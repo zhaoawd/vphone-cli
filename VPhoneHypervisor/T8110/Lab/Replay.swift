@@ -103,8 +103,8 @@ extension T8110Lab {
               let afk = observation.afk, afk.phase == .endReply, afk.endResult == 0, afk.layerResult == 0,
               afk.layer == frames[(count - 1) % frames.count].layer,
               afk.previousSwap?.layer == (pair ? frames[(count - 2) % 2].layer : nil),
-              let progress = observation.afkProgress, progress.tx.reader == progress.tx.writer,
-              progress.rx.reader == progress.rx.writer, let pipe = observation.pipe, let first = pipe.plane,
+              let progress = observation.afkProgress, afk.drained(progress),
+              let pipe = observation.pipe, let first = pipe.plane,
               (pipe.secondPlane != nil) == displayIRQ, (pipe.displayIRQ != nil) == displayIRQ,
               !displayIRQ || (pipe.secondTables?.complete == true && pipe.displayIRQ?.input == .bit10 &&
                               observation.dsi?.panel?.swapCommand == .sent && observation.performance?.returnNotification != nil) else {

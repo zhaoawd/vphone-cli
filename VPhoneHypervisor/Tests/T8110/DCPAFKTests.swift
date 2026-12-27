@@ -712,6 +712,23 @@ private func testAFKRepeatedSwaps(_ start: VPhoneASCFIFOTrace, _ initial: Data, 
     try check(peer.afk?.canPost(.swapBegin) == false)
     try check(peer.afk?.sequence == (repeatIRQ ? 29 : 14) && peer.afk?.phase == .endReply)
     try check(peer.afk?.readCursor == (repeatIRQ ? 2752 : 1472) && peer.afk?.writeCursor == (repeatIRQ ? 5248 : 2368))
+    guard let afk = peer.afk else { throw TestFailure("Missing completed DCP swap") }
+    func drained(_ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            guard let progress = afk.progress(in: bytes) else { return false }
+            return afk.drained(progress)
+        }
+    }
+    try check(drained(bytes))
+    // Aligned, equal cursors can still be stale. Check both rings against
+    // the last accepted request and response at the idle boundary.
+    for side in [0, 16384] {
+        for fields in [[64], [128], [64, 128]] {
+            var stale = bytes
+            for field in fields { stale.putLE(UInt32(64), at: side + field) }
+            try check(!drained(stale))
+        }
+    }
 }
 
 private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ request: Data) throws {

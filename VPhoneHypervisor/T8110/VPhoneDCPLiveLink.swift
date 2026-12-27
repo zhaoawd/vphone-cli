@@ -24,6 +24,19 @@ struct VPhoneDCPLiveLink {
         let first, second: UInt64
         let endResult: UInt32
         let txWraps, rxWraps: Int
+        let txCursor, rxCursor: Int
+
+        // One boot swap advances both rings by less than their capacities.
+        // A smaller offset therefore requires exactly one additional wrap.
+        func follows(_ prior: Reply?) -> Bool {
+            guard id > 0, (prior?.id ?? 0) == id - 1 else { return false }
+            func advanced(_ cursor: Int, _ wraps: Int, from old: Int, count: Int) -> Bool {
+                (0 ..< VPhoneDCPAFK.bufferSize).contains(cursor) && cursor.isMultiple(of: VPhoneDCPAFK.blockSize) &&
+                    cursor != old && (0 ..< id).contains(wraps) && wraps - (cursor < old ? 1 : 0) == count
+            }
+            return advanced(txCursor, txWraps, from: prior?.txCursor ?? 0, count: prior?.txWraps ?? 0) &&
+                advanced(rxCursor, rxWraps, from: prior?.rxCursor ?? 0, count: prior?.rxWraps ?? 0)
+        }
     }
 
     private let handle: FileHandle
@@ -69,10 +82,10 @@ struct VPhoneDCPLiveLink {
         try send(reply, pixels)
     }
 
-    func receiveReply(_ id: Int, _ surface: VPhoneFrameSurface, _ pixels: Data) throws -> Reply {
+    func receiveReply(_ id: Int, _ surface: VPhoneFrameSurface, _ pixels: Data, after previous: Reply?) throws -> Reply {
         let reply = try record(Reply.self)
         guard (1 ... series.rawValue).contains(id), reply.id == id, reply.sequence == 5 + 3 * id,
-              (0 ..< id).contains(reply.txWraps), (0 ..< id).contains(reply.rxWraps),
+              reply.follows(previous),
               reply.endResult == 0, reply.writes == (id == 1 ? 35 : 34), reply.first == surface.address,
               reply.second == surface.address, surface.isBGRA, pixels.count == (try surface.byteCount()),
               try read(pixels.count) == pixels else {

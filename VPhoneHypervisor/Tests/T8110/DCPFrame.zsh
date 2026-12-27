@@ -309,9 +309,10 @@ for mode frames in dcp-frames 8 dcp-frames 9 dcp-frames-metal 259 dcp-frames-met
 done
 
 # Every AP callback waits for its own swap, even after the AFK sequence byte wraps.
-for mode frames tx rx placement in dcp-frames 2 0 0 linked dcp-frames 3 0 0 linked \
-        dcp-frames-metal 84 3 1 linked dcp-frames-metal 259 9 4 linked \
-        dcp-frames 3 0 0 called dcp-frames-metal 84 3 1 called; do
+for mode frames tx rx tx_cursor rx_cursor placement in \
+        dcp-frames 2 0 0 1792 1216 linked dcp-frames 3 0 0 2368 1472 linked \
+        dcp-frames-metal 84 3 1 576 6016 linked dcp-frames-metal 259 9 4 4608 2304 linked \
+        dcp-frames 3 0 0 2368 1472 called dcp-frames-metal 84 3 1 576 6016 called; do
     report="$out/$mode.json"
     "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
         "$shaders/draw_fill.gpulib" --display-stream --frame-compute "--$placement-vdm" --indirect-cdm --chained-cdm > "$report"
@@ -327,6 +328,7 @@ for mode frames tx rx placement in dcp-frames 2 0 0 linked dcp-frames 3 0 0 link
         (( $(boot_sequence_field $reply.endResult) == 0 && $(boot_sequence_field $reply.writes) == (i == 0 ? 35 : 34) ))
     done
     (( $(boot_sequence_field $reply.txWraps) == tx && $(boot_sequence_field $reply.rxWraps) == rx ))
+    (( $(boot_sequence_field $reply.txCursor) == tx_cursor && $(boot_sequence_field $reply.rxCursor) == rx_cursor ))
     if [[ $mode == dcp-frames-metal ]]; then
         (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi

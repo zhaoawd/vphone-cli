@@ -48,7 +48,7 @@ final class VPhoneDCPLiveDisplay {
         }
         let id = index + 1
         try link.sendFrame(id, surface, pixels)
-        let reply = try link.receiveReply(id, surface, pixels)
+        let reply = try link.receiveReply(id, surface, pixels, after: report.replies.last)
         if id == series.rawValue {
             // Accept the last callback only after the firmware run has
             // also verified the final WFI, ring positions and code pages.
@@ -90,13 +90,14 @@ final class VPhoneDCPLiveDisplay {
             guard let frame = pending, afk.timing == timing, afk.powerResult == 0, afk.modeResult == 0,
                   afk.layer == frame.layer, afk.layerResult == 0, let status = afk.endResult, status == 0,
                   let id = afk.swapID, id == complete + 1, afk.priorCount == complete,
-                  let address = plane.firstAddress, let second = plane.secondAddress else {
+                  let address = plane.firstAddress, let second = plane.secondAddress, let rx = afk.readCursor else {
                 throw VPhoneT8110Error("Unexpected live SWAP_END reply")
             }
             let pixels = try frame.read(plane)
             try link.sendReply(.init(id: Int(id), sequence: Int(afk.sequence), writes: plane.writes,
                                      first: address, second: second, endResult: status,
-                                     txWraps: afk.txWraps.count, rxWraps: afk.rxWraps.count), pixels)
+                                     txWraps: afk.txWraps.count, rxWraps: afk.rxWraps.count,
+                                     txCursor: afk.writeCursor, rxCursor: rx), pixels)
             complete += 1
             pending = nil
         }

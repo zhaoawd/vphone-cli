@@ -378,7 +378,8 @@ enum VPhoneFirmwareEntry {
             if translated, let didSwap, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                let afk = fifo?.afk, afk.phase == .endReply, afk.priorCount == observedSwaps {
                 let plane = display?.pipe?.updates.last?.plane ?? display?.pipe?.secondPlane ?? display?.pipe?.plane
-                guard let plane, display?.performance?.priorCount == observedSwaps,
+                guard let rings, let progress = afk.progress(in: UnsafeRawBufferPointer(rings)), afk.drained(progress),
+                      let plane, display?.performance?.priorCount == observedSwaps,
                       display?.performance?.returnNotification != nil else {
                     throw VPhoneT8110Error("Incomplete idle display swap")
                 }

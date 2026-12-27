@@ -108,6 +108,13 @@ struct VPhoneDCPAFK: Encodable {
         return .init(tx: tx, rx: rx)
     }
 
+    // At an idle reply both ends must have reached the cursors of the
+    // current exchange, even when a wrap left one at offset zero.
+    func drained(_ progress: Progress) -> Bool {
+        progress.tx.reader == writeCursor && progress.tx.writer == writeCursor &&
+            progress.rx.reader == readCursor && progress.rx.writer == readCursor
+    }
+
     // Keep the request's tag for the ring descriptors. The GETBUF_ACK
     // carries only the address of the allocation reserved by this run.
     mutating func negotiate(_ message: VPhoneASCMailbox.Message, _ memory: VPhoneDCPServiceMemory,
