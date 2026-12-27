@@ -63,7 +63,12 @@ struct VPhoneAGXMesh {
         case sample([SIMD2<Float>], VPhoneAGXTexture, VPhoneAGXTexture.Sampler)
     }
 
+    struct Viewport {
+        let x, y, width, height: Int
+    }
+
     let program: VPhoneAGXRenderProgram
+    let viewport: Viewport
     let vertices: [SIMD4<Float>]
     let indices: [UInt16]?
     let primitive: Primitive
@@ -73,8 +78,15 @@ struct VPhoneAGXMesh {
     private let screen: [SIMD2<Int>]
 
     init(program: VPhoneAGXRenderProgram, vertices: [SIMD4<Float>], target: VPhoneFrameSurface,
-         input: Input = .none, indices: [UInt16]? = nil, primitive: Primitive = .triangles) throws {
+         input: Input = .none, indices: [UInt16]? = nil, primitive: Primitive = .triangles,
+         viewport: Viewport? = nil) throws {
         _ = try target.byteCount()
+        let view = viewport ?? Viewport(x: 0, y: 0, width: target.width, height: target.height)
+        guard view.x >= 0, view.y >= 0, view.width > 0, view.height > 0,
+              view.x <= target.width - view.width, view.y <= target.height - view.height else {
+            throw VPhoneT8110Error("Viewport exceeds the render target")
+        }
+        self.viewport = view
         let count = indices?.count ?? vertices.count
         guard target.isBGRA, (1 ... 192).contains(vertices.count), let triangles = primitive.triangleCount(count),
               target.width * target.height * triangles <= (16 << 20) else {
@@ -90,7 +102,9 @@ struct VPhoneAGXMesh {
                 throw VPhoneT8110Error("Expected normalized vertex colors")
             }
         case let (.read, .read(texture)):
-            guard texture.surface.width >= target.width, texture.surface.height >= target.height else {
+            // read() uses absolute fragment coordinates, including the
+            // origin. The validated viewport bounds every covered pixel.
+            guard texture.surface.width >= view.x + view.width, texture.surface.height >= view.y + view.height else {
                 throw VPhoneT8110Error("Texel fetch exceeds the source")
             }
         case let (.sample, .sample(coords, _, _)) where coords.count == vertices.count:
@@ -110,11 +124,11 @@ struct VPhoneAGXMesh {
         screen = try vertices.map { v in
             let x = v[lanes[0]], y = v[lanes[1]], z = v[lanes[2]], w = v[lanes[3]]
             guard x >= -1, x <= 1, y >= -1, y <= 1, z >= 0, z <= 1, w == 1,
-                  let px = Int(exactly: (1 + x) * Float(target.width) * 0.5),
-                  let py = Int(exactly: (1 - y) * Float(target.height) * 0.5) else {
+                  let px = Int(exactly: (1 + x) * Float(view.width) * 0.5),
+                  let py = Int(exactly: (1 - y) * Float(view.height) * 0.5) else {
                 throw VPhoneT8110Error("Expected finite in-volume positions on the integral viewport grid")
             }
-            return SIMD2(px * 2, py * 2)
+            return SIMD2((view.x + px) * 2, (view.y + py) * 2)
         }
     }
 

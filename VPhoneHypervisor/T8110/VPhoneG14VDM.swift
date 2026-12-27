@@ -358,11 +358,17 @@ struct VPhoneG14VDM: Codable {
         guard pp.u32(0) == flags, pp.u32(4) == 0, pp.u32(fsWord + 4) & 63 == 0, pp.u32(fsWord + 12) == 0 else {
             throw VPhoneT8110Error("Unsupported PPP fields")
         }
-        let halfWidth = Float(target.width) / 2, halfHeight = Float(target.height) / 2
-        let viewport: [Float] = [halfWidth, halfWidth, halfHeight, -halfHeight, 0, 1]
-        for (i, value) in viewport.enumerated() where Float(bitPattern: pp.u32(8 + i * 4)) != value {
-            throw VPhoneT8110Error("PPP viewport does not match the target")
+        // PPP stores the center and signed half extents. Keep differences
+        // in Double so that subtracting a rounded Float cannot hide a
+        // fractional origin on the supported integral grid.
+        func field(_ offset: Int) -> Double { Double(Float(bitPattern: pp.u32(offset))) }
+        let sx = field(12), sy = field(20)
+        guard field(24) == 0, field(28) == 1, sx > 0, sy < 0,
+              let width = Int(exactly: 2 * sx), let height = Int(exactly: -2 * sy),
+              let x = Int(exactly: field(8) - sx), let y = Int(exactly: field(16) + sy) else {
+            throw VPhoneT8110Error("Unsupported PPP viewport transform")
         }
+        let viewport = VPhoneAGXMesh.Viewport(x: x, y: y, width: width, height: height)
 
         let bindings = pp.u32(fsWord + 8)
         if varying {
@@ -445,6 +451,6 @@ struct VPhoneG14VDM: Codable {
         } else if varying { input = .colors(try vertices(8, SIMD4<Float>.self)) }
         else { input = .none }
         return try VPhoneAGXMesh(program: program, vertices: positions, target: target, input: input,
-                                 indices: indices, primitive: primitive)
+                                 indices: indices, primitive: primitive, viewport: viewport)
     }
 }

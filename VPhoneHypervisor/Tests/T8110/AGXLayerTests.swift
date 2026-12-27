@@ -67,6 +67,21 @@ func testAGXLayerMetal(_ program: VPhoneAGXRenderProgram, name: String, renderer
         previous = original
     }
     print("\(name): direct, indexed and strip native and translated Metal identical, maximum CPU byte errors \(errors)")
+    if name == "draw_read" {
+        let source = try pattern(97, 47, offset: 19)
+        let mesh = try VPhoneAGXMesh(program: program, vertices: vertices, target: target, input: .read(source),
+                                    viewport: .init(x: 11, y: 8, width: 86, height: 39))
+        var expected = Data(count: try target.byteCount())
+        for y in 8 ..< 47 {
+            let offset = y * source.surface.stride + 11 * 4, start = y * target.stride + 11 * 4
+            expected.replaceSubrange(start ..< start + 86 * 4, with: source.pixels[offset ..< offset + 86 * 4])
+        }
+        try check(mesh.reference() == expected)
+        try check(try engine.render(mesh, pipeline: native) == expected)
+        let translated = try engine.draw(mesh)
+        try check(translated.cacheHit && translated.bytes == expected)
+        print("Verified absolute texel reads at both viewport limits with padded rows on native and translated Metal")
+    }
     guard name == "draw_tex" else { return }
     // Walk through multiple periods on both axes. The second ramp
     // puts pixel centers on exact texel and period boundaries.
@@ -127,6 +142,17 @@ func testAGXLayerReference() throws {
     try check(result.prefix(8) == pixels.prefix(8) && result[12 ..< 20] == pixels[12 ..< 20])
     try check(result.u32(8) == 0 && result.u32(20) == 0)
     try rejects { _ = try VPhoneAGXMesh(program: read, vertices: vertices, target: target, input: .read(texture)) }
+    func readView(_ view: VPhoneAGXMesh.Viewport) throws -> Data {
+        try VPhoneAGXMesh(program: read, vertices: vertices, target: target, input: .read(texture),
+                          viewport: view).reference()
+    }
+    var corner = Data(count: try target.byteCount())
+    corner.replaceSubrange(24 ..< 28, with: pixels[16 ..< 20])
+    try check(try readView(.init(x: 1, y: 1, width: 1, height: 1)) == corner)
+    for (x, y, w, h) in [(1, 1, 2, 1), (1, 1, 1, 2), (-1, 0, 2, 2), (0, -1, 2, 2),
+                         (0, 0, 0, 1), (0, 0, 1, 0), (Int.max, 0, 1, 1), (0, 1, 1, Int.max)] {
+        try rejects { _ = try readView(.init(x: x, y: y, width: w, height: h)) }
+    }
     try rejects { _ = try VPhoneAGXMesh(program: sample, vertices: vertices, target: target) }
     try rejects { _ = try draw(Array(uv.dropLast()), .nearest) }
     var invalid = uv

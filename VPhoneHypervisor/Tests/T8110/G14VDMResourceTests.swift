@@ -113,6 +113,19 @@ func testVDMResources(_ board: VPhoneD16Board) throws {
     try checkPending()
     try frame.ram.storeWord(sampler, at: state)
 
+    let full = try frame.prepare()
+    let viewport = queued.ramBase + 0xDC_0108
+    let prior = try frame.ram.word(at: viewport)
+    let narrower = (prior & 0xFFFF_FFFF) | UInt64(Float(64).bitPattern) << 32
+    try frame.ram.storeWord(narrower, at: viewport)
+    try rejects { try frame.commit(full, bytes: Data(repeating: 31, count: size)) }
+    try checkPending()
+    let inset = try frame.prepare()
+    try check(inset.input.pixels[4] != full.input.pixels[4])
+    try frame.ram.storeWord(prior, at: viewport)
+    try rejects { try frame.commit(inset, bytes: Data(repeating: 32, count: size)) }
+    try checkPending()
+
     // Change only the four channel selectors in the descriptor. The old
     // draw must stay pending. A fresh decode reads the same texture bytes.
     let bgra = try frame.prepare()

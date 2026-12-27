@@ -1,6 +1,7 @@
 import Foundation
 
 func testG14VDM(_ board: VPhoneD16Board) throws {
+    try testG14Viewports(board)
     try testVDMResources(board)
     try testG14Indirect(board)
     let program = try VPhoneAGXRenderProgram(vertex: clipCode, fragment: amberCode)

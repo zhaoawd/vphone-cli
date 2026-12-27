@@ -163,6 +163,11 @@ final class VPhoneAGXDrawEngine {
     }
 
     private func draw(_ mesh: VPhoneAGXMesh, using encoder: MTLRenderCommandEncoder) throws {
+        // The encoder keeps its last viewport even across pipeline changes.
+        let view = mesh.viewport
+        encoder.setViewport(MTLViewport(originX: Double(view.x), originY: Double(view.y),
+                                        width: Double(view.width), height: Double(view.height),
+                                        znear: 0, zfar: 1))
         mesh.vertices.withUnsafeBytes {
             encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
         }

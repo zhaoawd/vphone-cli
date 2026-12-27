@@ -62,6 +62,7 @@ struct T8110Tests {
         let archives = Array(arguments.dropFirst())
         if !archives.isEmpty {
             for path in archives { try testLocalArchive(URL(fileURLWithPath: path)) }
+            try testG14Viewports(board, renderer: VPhoneAGXRenderer())
             try graphicsMetal(archives)
         }
     }
