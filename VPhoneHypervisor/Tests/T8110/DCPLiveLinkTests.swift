@@ -95,6 +95,9 @@ func testDCPLiveLink() throws {
                                                 color: .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 32, word5: 0))
             let wake = VPhoneDCPLiveLink.Wake(result: 0, hpdHeader: header, initialColor: final.color, modes: modes)
             try check(wake.follows(result, off: off, timing: timing))
+            if id == 2 {
+                try testLiveRedraw(result, off, wake, timing, surface, pixels)
+            }
             if [2, 5, 6, 58, 59, 82, 122, 185, 186, 249, 253, 1024].contains(id) {
                 let (ap, dcp) = try pair(VPhoneDCPAFK.Series(rawValue: id)!)
                 try dcp.sendPowerOff(off)
@@ -282,4 +285,69 @@ func testDCPLiveLink() throws {
     try rejects { try ap.sendFrame(1, surface, pixels) }
     try rejects { _ = try VPhoneDCPLiveLink(FileHandle.nullDevice) }
     print("Verified local DCP frame and reply identity, both addresses, status, every byte and peer shutdown")
+}
+
+private func testLiveRedraw(_ second: VPhoneDCPLiveLink.Reply, _ off: VPhoneDCPLiveLink.PowerOff,
+                            _ wake: VPhoneDCPLiveLink.Wake, _ timing: VPhoneDCPAFK.Timing,
+                            _ surface: VPhoneFrameSurface, _ pixels: Data) throws {
+    typealias Link = VPhoneDCPLiveLink
+    let mode = Link.Redraw(powerOff: off, wake: wake, sequence: 18, txCursor: 2688, rxCursor: 1920,
+                           txWraps: 0, rxWraps: 0, header: 0x6000_1202, word4: 0xF812_FDC7, word36: 0, result: 0)
+    func receive(_ reply: Link.Reply, after prior: Link.Reply, _ data: Data) throws -> Link.Reply {
+        let (ap, remote) = try Link.pair()
+        let dcp = try Link(remote)
+        try dcp.sendReply(reply, data)
+        return try ap.receiveReply(reply.id, surface, pixels, after: prior, redrawTiming: timing)
+    }
+    func reply(_ id: Int, _ sequence: Int, _ tx: Int, _ rx: Int) -> Link.Reply {
+        .init(id: id, sequence: sequence, writes: 34, first: surface.address, second: surface.address,
+              endResult: 0, txWraps: 0, rxWraps: 0, txCursor: tx, rxCursor: rx,
+              swapID: UInt32(id + 1), redraw: id == 3 ? mode : nil)
+    }
+    let third = reply(3, 21, 3264, 2176), fourth = reply(4, 24, 3840, 2432)
+    try check(try receive(third, after: second, pixels) == third)
+    try check(try receive(fourth, after: third, pixels) == fourth)
+    try check(!third.follows(second) && !fourth.follows(third))
+    try check(!third.follows(second, resumeTiming: timing, redrawTiming: timing))
+    var plain = third
+    plain.redraw?.header = 0x1202
+    plain.redraw?.word4 = 0
+    try check(try receive(plain, after: second, pixels) == plain)
+    for variant in 0 ... 17 {
+        var bad = third
+        switch variant {
+        case 0: bad.redraw = nil
+        case 1: bad.redraw?.powerOff.sequence -= 1
+        case 2: bad.redraw?.powerOff.offResult = 1
+        case 3: bad.redraw?.wake.modes.txCursor += 64
+        case 4: bad.redraw?.wake.result = 1
+        case 5: bad.redraw?.sequence = .max
+        case 6: bad.redraw?.header = 0x1202
+        case 7: bad.redraw?.word4 = 0
+        case 8: bad.redraw?.word36 = 1
+        case 9: bad.redraw?.result = 1
+        case 10: bad.redraw?.txCursor += 64
+        case 11: bad.redraw?.rxCursor = 1984
+        case 12: bad.redraw?.txWraps = 1
+        case 13: bad.redraw?.rxWraps = .max
+        case 14: bad.swapID = 3
+        case 15: bad.swapID = nil
+        case 16: bad.pairModes = wake.modes
+        default: bad.redraw?.wake.hpdHeader ^= 0x100
+        }
+        try rejects { _ = try receive(bad, after: second, pixels) }
+    }
+    for bad in [reply(3, 14, 3264, 2176), reply(3, 21, 3136, 2176), reply(3, 21, 3264, 2112)] {
+        try rejects { _ = try receive(bad, after: second, pixels) }
+    }
+    var stale = fourth
+    stale.redraw = mode
+    try rejects { _ = try receive(stale, after: third, pixels) }
+    stale = third
+    stale.swapID = 3
+    try rejects { _ = try receive(fourth, after: stale, pixels) }
+    var changed = pixels
+    changed[changed.count - 1] ^= 1
+    try rejects { _ = try receive(third, after: second, changed) }
+    print("Verified shutdown, wake modes, SET_MODE, the ID gap and post-wake pixels on the local DCP link")
 }

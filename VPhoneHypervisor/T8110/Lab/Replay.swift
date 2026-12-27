@@ -100,7 +100,7 @@ extension T8110Lab {
         let expected: VPhoneDCPAFK.Phase = switch queries {
         case .last, .resume, .wake: .colorReply
         case .off: .queried
-        case nil: .endReply
+        case .redraw, nil: .endReply
         }
         let pair = frames.count == 2
         let count = cycle?.series.rawValue ?? frames.count
@@ -120,12 +120,31 @@ extension T8110Lab {
         }
         // Compare each observed pair against its own frame in submission
         // order. The no-IRQ control only has the first pair of addresses.
-        let planes = [first, pipe.secondPlane].compactMap { $0 } + pipe.updates.compactMap(\.plane)
+        var planes = [first, pipe.secondPlane].compactMap { $0 } + pipe.updates.compactMap(\.plane)
+        let initial = queries == .redraw ? 2 : count
+        if queries == .redraw {
+            guard cycle != nil, count >= 3, afk.series.rawValue == initial, afk.redrawSeries?.rawValue == count,
+                  afk.swapID == UInt32(count + 1), afk.wakeModeResult == 0,
+                  let off = observation.beforeWake, off.offResult == 0, off.hpd == afk.finalHPD,
+                  off.sleepTicks == observation.timerDelivery?.sleepTicks,
+                  observation.dsi?.panel?.offCommand == .portZero, observation.smc?.sleepGP12?.notification == 0x80,
+                  observation.performance?.offNotification == 1 << 61, observation.performance?.wakeNotification == 1 << 61,
+                  pipe.wake?.modeComplete == true, let redraw = pipe.redraw, redraw.limit == count - initial,
+                  redraw.tables?.complete == true, redraw.updates.count == redraw.limit - 1,
+                  redraw.updates.allSatisfy({ $0.irq.commandReady && $0.tables?.complete == true }),
+                  redraw.matches(afk.layer), observation.wakePerformance?.priorCount == redraw.limit - 1,
+                  observation.wakePerformance?.returnNotification == 1 << 61,
+                  count == 3 || observation.wakeDSI?.wakeSwapSent == true else {
+                throw VPhoneT8110Error("Incomplete live DCP plane sequence after wake")
+            }
+            planes.append(redraw.plane)
+            planes += redraw.updates.compactMap(\.plane)
+        }
         if let cycle {
             guard let last = planes.last, planes.count == count, afk.priorCount + 1 == count,
-                  pipe.updates.count == count - 2,
+                  pipe.updates.count == initial - 2,
                   pipe.updates.allSatisfy({ $0.irq.commandReady && $0.tables?.complete == true }),
-                  observation.performance?.priorCount == count - 1 else {
+                  observation.performance?.priorCount == initial - 1 else {
                 throw VPhoneT8110Error("Incomplete DCP plane sequence")
             }
             try cycle.finish(last)

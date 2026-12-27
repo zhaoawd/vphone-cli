@@ -295,6 +295,8 @@ enum VPhoneFirmwareEntry {
         let displayStep = peerMode?.displayStep
         var observedSwaps = 0
         var beforeWake: VPhoneDCPLiveLink.PowerOff?
+        var wakeModes: VPhoneDCPLiveLink.Wake?
+        var beforeRedraw: VPhoneDCPLiveLink.Redraw?
         var displayUnmasked = false
         var counterReads = 0
         var counterBudget = VPhoneDCPCounterBudget(swaps: swaps, series: series, shutdown: peerMode?.offPerformance)
@@ -625,13 +627,26 @@ enum VPhoneFirmwareEntry {
             // the programmed addresses before delivering another IRQ.
             if translated, let didSwap, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                let afk = fifo?.afk, afk.phase == .endReply, afk.priorCount == observedSwaps {
-                let plane = display?.pipe?.updates.last?.plane ?? display?.pipe?.secondPlane ?? display?.pipe?.plane
+                let plane: VPhoneDCPPlane?
+                let performance: VPhoneDCPPerformance?
+                if let index = afk.redrawIndex {
+                    guard observedSwaps == initialSwaps + index, (beforeRedraw != nil) == (index == 0),
+                          display?.pipe?.redraw?.matches(afk.layer) == true else {
+                        throw VPhoneT8110Error("Missing live DCP plane after wake")
+                    }
+                    plane = display?.pipe?.redraw?.activePlane
+                    performance = display?.wakePerformance
+                } else {
+                    plane = display?.pipe?.updates.last?.plane ?? display?.pipe?.secondPlane ?? display?.pipe?.plane
+                    performance = display?.performance
+                }
                 guard let rings, let progress = afk.progress(in: UnsafeRawBufferPointer(rings)), afk.drained(progress),
-                      let plane, display?.performance?.priorCount == observedSwaps,
-                      display?.performance?.returnNotification != nil else {
+                      let plane, performance?.priorCount == (afk.redrawIndex ?? observedSwaps),
+                      performance?.returnNotification == 1 << 61 else {
                     throw VPhoneT8110Error("Incomplete idle display swap")
                 }
-                try didSwap(afk, plane)
+                try didSwap(afk, plane, beforeRedraw)
+                beforeRedraw = nil
                 observedSwaps += 1
             }
             if translated, let displayInput, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
@@ -696,8 +711,13 @@ enum VPhoneFirmwareEntry {
                afk.canPost(operation, afterPair: checkPair && operation == .hpd), io?.canReceive(on: .nonempty) == true {
                 // A newly claimed IRQ may already have an entry but its
                 // plane starts only after this layer's SWAP_END.
-                let previous = display?.pipe?.updates.last(where: { $0.plane != nil })?.plane ??
-                    display?.pipe?.secondPlane ?? display?.pipe?.plane
+                let previous: VPhoneDCPPlane?
+                if let redraw = display?.pipe?.redraw {
+                    previous = redraw.updates.last(where: { $0.plane != nil })?.plane ?? redraw.plane
+                } else {
+                    previous = display?.pipe?.updates.last(where: { $0.plane != nil })?.plane ??
+                        display?.pipe?.secondPlane ?? display?.pipe?.plane
+                }
                 var layer: VPhoneDCPBootLayer?
                 if operation == .swapLayer, let prepareLayer {
                     if var timing = displayTiming {
@@ -740,7 +760,7 @@ enum VPhoneFirmwareEntry {
                 if operation == .panelOn, afk.offResult != nil, peerMode?.wakePMGR == true {
                     // The local AFK value still has the drained shutdown
                     // cursors from before sendAFK posted the wake command.
-                    if didSwap != nil, peerMode == .displayOffOnModes {
+                    if didSwap != nil, peerMode == .displayOffOnModes || peerMode?.plansRedraw == true {
                         beforeWake = try .capture(afk, sleepTicks: delivery?.sleepTicks)
                     }
                     guard display?.dsi?.panel?.offCommand == .portZero, smc?.sleepGP12?.notification == 0x80,
@@ -750,6 +770,9 @@ enum VPhoneFirmwareEntry {
                 }
                 if operation == .setMode {
                     if afk.wakeResult == 0 {
+                        if didSwap != nil, peerMode?.plansRedraw == true {
+                            wakeModes = try .capture(afk)
+                        }
                         if let restart = peerMode?.wakeDSIRestart {
                             guard display?.wakeDSI == nil, display?.performance?.wakeNotification == 1 << 61,
                                   display?.pipe?.wake?.afterTiming != nil, smc?.wakeGP13?.notification == 0x80,
@@ -761,6 +784,12 @@ enum VPhoneFirmwareEntry {
                     } else if let input = peerMode?.modeSet, display?.pipe?.beginModeSet(input) != true {
                         throw VPhoneT8110Error("SET_MODE without initialized pipe")
                     }
+                }
+                if didSwap != nil, operation == .swapBegin, afk.phase == .modeReply, afk.redrawSeries != nil {
+                    guard let beforeWake, let wakeModes else {
+                        throw VPhoneT8110Error("Missing live DCP power transition")
+                    }
+                    beforeRedraw = try .capture(afk, powerOff: beforeWake, wake: wakeModes)
                 }
                 if operation == .swapEnd, afk.redrawIndex == 0 {
                     guard display?.wakePerformance == nil, let prior = display?.performance,

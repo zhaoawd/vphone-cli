@@ -19,21 +19,21 @@ function compare_board_field() {
     plutil -extract "$1" xml1 -o - "$out/board.json" | cmp - <(plutil -extract "$3" xml1 -o - "$out/$2.json")
 }
 function check_board_wake() {
-    local wake=liveDisplay.wake key value
+    local count=$1 wake=$2 key value
     local -a expected
-    local header=$(((((3 * frames + 9) & 255) << 8) | 2)) trailing=5445272
+    local header=$(((((3 * count + 9) & 255) << 8) | 2)) trailing=5445272
     # Compare with the isolated wake mode reports, including the RX
     # wrap at the power status and TX wrap during the list queries.
-    case $frames in
+    case $count in
         2) expected=(2560 1856 0 0) ;;
         6) expected=(4864 2880 0 0); header=$((header | 0x41000000)); trailing=56 ;;
         83) expected=(768 6400 3 1) ;;
         186) expected=(11712 384 6 3) ;;
         250) expected=(128 576 9 4) ;;
-        *) print -u2 "Missing wake control for $frames swaps"; return 1 ;;
+        *) print -u2 "Missing wake control for $count swaps"; return 1 ;;
     esac
     [[ $(board_field board "$wake.result") == 0 && $(board_field board "$wake.hpdHeader") == "$header" ]]
-    [[ $(board_field board "$wake.modes.sequence") == "$((11 + 3 * frames))" ]]
+    [[ $(board_field board "$wake.modes.sequence") == "$((11 + 3 * count))" ]]
     for key in txCursor rxCursor txWraps rxWraps; do
         [[ $(board_field board "$wake.modes.$key") == "$expected[1]" ]]
         shift expected
@@ -49,6 +49,42 @@ function check_board_wake() {
         [[ $(board_field board "$wake.modes.color.$key") == "$value" && $(board_field board "$wake.initialColor.$key") == "$value" ]]
     done
     [[ $(board_field board "$wake.initialColor.word5") == 4294967295 && $(board_field board "$wake.modes.color.word5") == 0 ]]
+}
+function check_board_redraw() {
+    local first=liveDisplay.replies.2 last=liveDisplay.replies.$((frames - 1)) key value
+    local -a expected
+    # The AP counts submitted frames. DCP skips ID 3 across power-off.
+    for key value in id 3 swapID 4 sequence 21 txCursor 3264 rxCursor 2176 endResult 0; do
+        [[ $(board_field board "$first.$key") == "$value" ]]
+    done
+    [[ $(board_field board "$first.first") == $(board_field board liveDisplay.replies.0.first) ]]
+    [[ $(board_field board "$first.first") != $(board_field board liveDisplay.replies.1.first) ]]
+    for key value in sequence 13 offResult 0 txCursor 2048 rxCursor 1408 txWraps 0 rxWraps 0 \
+            sleepTicks 1 hpd.connected false hpd.result 0 hpd.timingCount 0 hpd.colorCount 0; do
+        [[ $(board_field board "$first.redraw.powerOff.$key") == "$value" ]]
+    done
+    check_board_wake 2 "$first.redraw.wake"
+    for key value in sequence 18 txCursor 2688 rxCursor 1920 txWraps 0 rxWraps 0 \
+            header 1610617346 word4 4161994183 word36 0 result 0; do
+        [[ $(board_field board "$first.redraw.$key") == "$value" ]]
+    done
+    (( $(board_field board "$last.id") == frames && $(board_field board "$last.swapID") == frames + 1 ))
+    (( $(board_field board "$last.sequence") == 12 + 3 * frames ))
+    case $frames in
+        3) expected=(3264 2176 0 0) ;;
+        4) expected=(3840 2432 0 0) ;;
+        5) expected=(4416 2688 0 0) ;;
+        18) expected=(11904 6016 0 0) ;;
+        26) expected=(448 8064 1 0) ;;
+        58) expected=(2752 64 2 1) ;;
+        82) expected=(448 6208 3 1) ;;
+        121) expected=(6784 0 4 2) ;;
+        *) print -u2 "Missing redraw control for $frames swaps"; return 1 ;;
+    esac
+    for key in txCursor rxCursor txWraps rxWraps; do
+        [[ $(board_field board "$last.$key") == "$expected[1]" ]]
+        shift expected
+    done
 }
 
 "$lab" smoke "$inputs" > "$out/console.json"
@@ -112,7 +148,11 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         dcp-frames-metal 83 --display-off route \
         dcp-frames 2 --display-wake tree dcp-frames 6 --display-wake route \
         dcp-frames-metal 83 --display-wake wrap dcp-frames-metal 186 --display-wake route \
-        dcp-frames-metal 250 --display-wake tree; do
+        dcp-frames-metal 250 --display-wake tree \
+        dcp-frames 3 --display-redraw route dcp-frames 4 --display-redraw tree dcp-frames 5 --display-redraw reopen \
+        dcp-frames-metal 18 --display-redraw wrap dcp-frames-metal 26 --display-redraw route \
+        dcp-frames-metal 58 --display-redraw tree dcp-frames-metal 82 --display-redraw route \
+        dcp-frames-metal 121 --display-redraw route; do
     args=("$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames"
           "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm)
     if (( frames != 2 )); then args+=(--frame-compute); fi
@@ -227,9 +267,15 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         exit 1
     fi
     if [[ $option == --display-wake ]]; then
-        check_board_wake
+        check_board_wake "$frames" liveDisplay.wake
     elif plutil -type liveDisplay.wake "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected wake status with $option"
+        exit 1
+    fi
+    if [[ $option == --display-redraw ]]; then
+        check_board_redraw
+    elif plutil -type liveDisplay.replies.2.redraw "$out/board.json" >/dev/null 2>&1; then
+        print -u2 "Unexpected redraw with $option"
         exit 1
     fi
     if [[ $option == --display-off || $option == --display-wake ]]; then
@@ -267,7 +313,16 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
     print "Verified $storage_option and $frames G14P/DCP swaps in one AP VM ($mode)"
 done
 
+for flags in --display-stream --display-live --display-cycle --display-resume --display-modes \
+        --display-off --display-wake --display-redraw; do
+    if "$lab" dcp-frames "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" 5 \
+            --display-redraw "$flags" >/dev/null 2>&1; then
+        print -u2 "Unexpected success for --display-redraw $flags"
+        exit 1
+    fi
+done
 for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
+        frames "--display-redraw" dcp-frames "--display-redraw" \
         frames "--storage-route" dcp-frames "--storage-route" dcp-frames "--storage-route --display-off --storage-wrap" \
         dcp-frames "--storage-route --display-modes --storage-route" dcp-frames "--storage-route-mailbox --display-stream" \
         dcp-frames "--storage-route-bank --display-stream" dcp-frames "--storage-route-bit --display-stream" \

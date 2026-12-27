@@ -26,21 +26,34 @@ struct VPhoneDCPLiveLink {
         let txWraps, rxWraps: Int
         let txCursor, rxCursor: Int
         var pairModes: Modes?
+        // The stream counts submitted frames. D16AP skips a swap ID
+        // across power-off, so keep the observed ID after that point.
+        var swapID: UInt32?
+        var redraw: Redraw?
 
-        func follows(_ prior: Reply?, resumeTiming: VPhoneDCPAFK.Timing? = nil) -> Bool {
-            // Only the resume worker issues three queries between swaps
-            // two and three. Check both sides of that extra AFK traffic.
-            guard (1 ... 1024).contains(id), (prior?.id ?? 0) == id - 1,
-                  sequence == 5 + 3 * id + (id >= 3 && resumeTiming != nil ? 3 : 0),
-                  (pairModes != nil) == (id == 3 && resumeTiming != nil) else { return false }
+        func follows(_ prior: Reply?, resumeTiming: VPhoneDCPAFK.Timing? = nil,
+                     redrawTiming: VPhoneDCPAFK.Timing? = nil) -> Bool {
+            let afterWake = id >= 3 && redrawTiming != nil
+            let extra = afterWake ? 7 : id >= 3 && resumeTiming != nil ? 3 : 0
+            guard (1 ... 1024).contains(id), (prior == nil) == (id == 1), (prior?.id ?? 0) == id - 1,
+                  resumeTiming == nil || redrawTiming == nil, sequence == 5 + 3 * id + extra,
+                  (pairModes != nil) == (id == 3 && resumeTiming != nil),
+                  (redraw != nil) == (id == 3 && afterWake),
+                  swapID == (afterWake ? UInt32(id + 1) : nil),
+                  prior?.swapID == (afterWake && id > 3 ? UInt32(id) : nil) else { return false }
             if let pairModes {
                 guard let prior, prior.sequence == 11, let resumeTiming, pairModes.follows(prior, timing: resumeTiming) else { return false }
             }
+            if let redraw {
+                guard let prior, let redrawTiming, redraw.follows(prior, timing: redrawTiming) else { return false }
+            } else if afterWake && prior?.sequence != sequence - 3 { return false }
             // The first SWAP_BEGIN follows SET_MODE at TX 640 and RX 704.
-            return advances(txCursor, txWraps, from: pairModes?.txCursor ?? prior?.txCursor ?? 640,
-                            wraps: pairModes?.txWraps ?? prior?.txWraps ?? 0, blocks: [2, 5, 2]) &&
-                advances(rxCursor, rxWraps, from: pairModes?.rxCursor ?? prior?.rxCursor ?? 704,
-                         wraps: pairModes?.rxWraps ?? prior?.rxWraps ?? 0, blocks: [2, 1, 1])
+            let tx = redraw?.txCursor ?? pairModes?.txCursor ?? prior?.txCursor ?? 640
+            let rx = redraw?.rxCursor ?? pairModes?.rxCursor ?? prior?.rxCursor ?? 704
+            let sent = redraw?.txWraps ?? pairModes?.txWraps ?? prior?.txWraps ?? 0
+            let received = redraw?.rxWraps ?? pairModes?.rxWraps ?? prior?.rxWraps ?? 0
+            return advances(txCursor, txWraps, from: tx, wraps: sent, blocks: [2, 5, 2]) &&
+                advances(rxCursor, rxWraps, from: rx, wraps: received, blocks: [2, 1, 1])
         }
     }
 
@@ -81,7 +94,7 @@ struct VPhoneDCPLiveLink {
             // One 64-byte status and one 128-byte HPD response follow
             // the two 128-byte requests. Each entry wraps separately.
             (2 ... 1024).contains(reply.id) && reply.sequence == 5 + 3 * reply.id && reply.endResult == 0 &&
-                reply.pairModes == nil &&
+                reply.pairModes == nil && reply.redraw == nil && reply.swapID == nil &&
                 sequence == reply.sequence + 2 && offResult == 0 && (1 ... 2).contains(sleepTicks) &&
                 hpd == .init(result: 0, connected: false, timingCount: 0, colorCount: 0) &&
                 advances(txCursor, txWraps, from: reply.txCursor, wraps: reply.txWraps, blocks: [2, 2]) &&
@@ -94,6 +107,18 @@ struct VPhoneDCPLiveLink {
         var initialColor: VPhoneDCPAFK.Color
         var modes: Modes
 
+        static func capture(_ afk: VPhoneDCPAFK) throws -> Self {
+            guard afk.phase == .colorReply, let status = afk.wakeResult,
+                  let initialColor = afk.color, let header = afk.wakeHPDHeader,
+                  let hpd = afk.wakeHPD, let timing = afk.wakeTiming, let color = afk.wakeColor, let rx = afk.readCursor else {
+                throw VPhoneT8110Error("Missing DCP wake status or mode lists after live swaps")
+            }
+            return Self(result: status, hpdHeader: header, initialColor: initialColor,
+                        modes: .init(sequence: Int(afk.sequence), txCursor: afk.writeCursor, rxCursor: rx,
+                                     txWraps: afk.txWraps.count, rxWraps: afk.rxWraps.count,
+                                     hpd: hpd, timing: timing, color: color))
+        }
+
         func follows(_ reply: Reply, off: PowerOff, timing expected: VPhoneDCPAFK.Timing) -> Bool {
             guard off.follows(reply), result == 0, modes.sequence == off.sequence + 4 else { return false }
             let echo = VPhoneDCPAFK.commandHeader(UInt16(off.sequence + 2))
@@ -102,6 +127,33 @@ struct VPhoneDCPLiveLink {
                 modes.timing.matchesDisplay(expected) && modes.color.matchesDisplay(initialColor) &&
                 advances(modes.txCursor, modes.txWraps, from: off.txCursor, wraps: off.txWraps, blocks: [2, 2, 2, 2]) &&
                 advances(modes.rxCursor, modes.rxWraps, from: off.rxCursor, wraps: off.rxWraps, blocks: [1, 2, 2, 2])
+        }
+    }
+
+    struct Redraw: Codable, Equatable {
+        var powerOff: PowerOff
+        var wake: Wake
+        var sequence, txCursor, rxCursor, txWraps, rxWraps: Int
+        var header, word4, word36, result: UInt32
+
+        static func capture(_ afk: VPhoneDCPAFK, powerOff: PowerOff, wake: Wake) throws -> Self {
+            guard afk.phase == .modeReply, afk.series.rawValue == 2, afk.redrawSeries != nil,
+                  let header = afk.wakeModeHeader, let fields = afk.wakeModeFields,
+                  let result = afk.wakeModeResult, let rx = afk.readCursor else {
+                throw VPhoneT8110Error("Missing DCP mode acknowledgement before live redraw")
+            }
+            return Self(powerOff: powerOff, wake: wake, sequence: Int(afk.sequence),
+                        txCursor: afk.writeCursor, rxCursor: rx, txWraps: afk.txWraps.count, rxWraps: afk.rxWraps.count,
+                        header: header, word4: fields.word4, word36: fields.word36, result: result)
+        }
+
+        func follows(_ reply: Reply, timing: VPhoneDCPAFK.Timing) -> Bool {
+            guard reply.id == 2, wake.follows(reply, off: powerOff, timing: timing),
+                  sequence == wake.modes.sequence + 1, result == 0, word36 == 0 else { return false }
+            let echo = VPhoneDCPAFK.commandHeader(UInt16(sequence))
+            return ((header == echo && word4 == 0) || (header == (0x6000_0000 | echo) && word4 == 0xF812_FDC7)) &&
+                advances(txCursor, txWraps, from: wake.modes.txCursor, wraps: wake.modes.txWraps, blocks: [2]) &&
+                advances(rxCursor, rxWraps, from: wake.modes.rxCursor, wraps: wake.modes.rxWraps, blocks: [1])
         }
     }
 
@@ -170,9 +222,10 @@ struct VPhoneDCPLiveLink {
     }
 
     func receiveReply(_ id: Int, _ surface: VPhoneFrameSurface, _ pixels: Data, after previous: Reply?,
-                      resumeTiming: VPhoneDCPAFK.Timing? = nil) throws -> Reply {
+                      resumeTiming: VPhoneDCPAFK.Timing? = nil, redrawTiming: VPhoneDCPAFK.Timing? = nil) throws -> Reply {
         let reply = try record(Reply.self)
-        guard (1 ... series.rawValue).contains(id), reply.id == id, reply.follows(previous, resumeTiming: resumeTiming),
+        guard (1 ... series.rawValue).contains(id), reply.id == id,
+              reply.follows(previous, resumeTiming: resumeTiming, redrawTiming: redrawTiming),
               reply.endResult == 0, reply.writes == (id == 1 ? 35 : 34), reply.first == surface.address,
               reply.second == surface.address, surface.isBGRA, pixels.count == (try surface.byteCount()),
               try read(pixels.count) == pixels else {

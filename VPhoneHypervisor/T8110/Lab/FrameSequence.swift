@@ -42,7 +42,7 @@ extension T8110Lab {
                         displayCycle: Bool, liveSeries: VPhoneDCPAFK.Series?,
                         queries: VPhoneDCPLiveDisplay.Queries?) throws -> SequenceReport {
         guard (boot == nil) == (loop.timing == nil) else { throw VPhoneT8110Error("Missing boot timing or firmware") }
-        guard queries == nil || liveSeries?.rawValue == loop.count, queries != .resume || loop.count >= 3 else {
+        guard queries == nil || liveSeries?.rawValue == loop.count, queries?.requiresThirdFrame != true || loop.count >= 3 else {
             throw VPhoneT8110Error("Invalid DCP mode query sequence")
         }
         if let liveSeries {
@@ -184,7 +184,8 @@ extension T8110Lab {
         if let liveSeries {
             guard live?.report.replies.count == liveSeries.rawValue,
                   (live?.report.finalModes != nil) == (queries?.readsModes == true),
-                  (live?.report.powerOff != nil) == (queries?.powersOff == true),
+                  (live?.report.powerOff != nil) == (queries?.endsWithPowerReport == true),
+                  (live?.report.replies.contains { $0.redraw != nil } == true) == (queries == .redraw),
                   (live?.report.wake != nil) == (queries == .wake) else {
                 throw VPhoneT8110Error("Missing live DCP replies")
             }

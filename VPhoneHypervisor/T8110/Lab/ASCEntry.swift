@@ -876,7 +876,7 @@ enum VPhoneASCEntry {
     }
 
     typealias Redraw = (Int, VPhoneDCPPlane?) throws -> VPhoneDCPBootFrame
-    typealias SwapObserver = (VPhoneDCPAFK, VPhoneDCPPlane) throws -> Void
+    typealias SwapObserver = (VPhoneDCPAFK, VPhoneDCPPlane, VPhoneDCPLiveLink.Redraw?) throws -> Void
 
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil,
                     traceEntry: UInt64? = nil, directory: URL? = nil,
