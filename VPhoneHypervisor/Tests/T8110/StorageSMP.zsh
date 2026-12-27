@@ -6,7 +6,7 @@ inputs=${2:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-storage-smp.XXXXXXXX")
 function cleanup_storage_smp() {
-    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,storage-handoff,storage-batch,range}.json "$out/range.err"
+    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,ap-tree,storage-handoff,storage-batch,storage-tree,range}.json "$out/range.err"
     rmdir "$out"
 }
 trap cleanup_storage_smp EXIT
@@ -118,3 +118,21 @@ for i tag start length in 0 2 32 "$((blocks - 36))" 1 0 "$((blocks - 4))" 2 2 1 
     (( $(smp_field storage-batch storage.batch.blocks.$i) == length ))
 done
 print "Verified three masked ANS2 reads on the new queue, one completion IRQ and ordered invalidations"
+
+"$lab" ap-tree "$inputs" > "$out/ap-tree.json"
+"$lab" storage-tree "$inputs" > "$out/storage-tree.json"
+function compare_storage_tree() {
+    plutil -extract "$1" xml1 -o - "$out/storage-tree.json" | cmp - <(plutil -extract "$1" xml1 -o - "$out/$2.json")
+}
+if plutil -extract treeCheck xml1 -o - "$out/storage-batch.json" >/dev/null 2>&1; then
+    print -u2 "Unexpected DeviceTree walk in storage-batch"
+    exit 1
+fi
+for field in treeCheck handoff checkedBytes checkedRegions; do compare_storage_tree "$field" ap-tree; done
+for field in console mmio timerCount event irqCount storage comparedTreeBytes cluster.acknowledged; do
+    compare_storage_tree "$field" storage-batch
+done
+for ((i=0;i<6;i++)); do
+    for key in id mpidr received value storageBlocks; do compare_storage_tree "cluster.cores.$i.$key" storage-batch; done
+done
+print "Verified the EL1 DeviceTree walk before ANS2 batch reads and all six core comparisons"

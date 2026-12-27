@@ -16,8 +16,10 @@ struct VPhoneANSGuest {
         case handoff = "storage-handoff"
         case range = "storage-handoff-range"
         case batch = "storage-batch"
+        case tree = "storage-tree"
 
-        var usesHandoff: Bool { self == .handoff || self == .range || self == .batch }
+        var batchesReads: Bool { self == .batch || self == .tree }
+        var usesHandoff: Bool { self == .handoff || self == .range || batchesReads }
         var reopens: Bool { self == .reopen || usesHandoff }
         var comparesOnCores: Bool { self == .smp || (reopens && self != .range) }
         var stages: Bool { self == .stage || self == .padding || self == .range || comparesOnCores }
@@ -63,7 +65,7 @@ struct VPhoneANSGuest {
             guard plan.payloadBytes["DeviceTree"] == board.templateSize else {
                 throw VPhoneT8110Error("Unexpected AP tree template")
             }
-            staging = try VPhoneD16BootStaging(readback: plan)
+            staging = try VPhoneD16BootStaging(readback: plan, tree: mode == .tree ? .verify : .none)
             // Generate the namespace from a second layout. Only its
             // serialized tree leaves this scope. No scratch RAM is mapped.
             let scratch = try mode == .range ? VPhoneAPMemory(plan, bytes: 320 << 20) : VPhoneAPMemory(plan)
@@ -108,7 +110,7 @@ struct VPhoneANSGuest {
         let parameters = memory.parameters
         for (index, word) in values.enumerated() { try parameters.storeWord(word, at: parameters.base + UInt64(index * 8)) }
         if mode.reopens { try parameters.storeWord(UInt64(extraCommands), at: parameters.base + 120) }
-        if mode == .batch {
+        if mode.batchesReads {
             guard blocks >= 40, blocks.isMultiple(of: 2) else {
                 throw VPhoneT8110Error("ANS batch needs two complete trailing block pairs and a PRP list")
             }
@@ -220,7 +222,7 @@ struct VPhoneANSGuest {
         }
         try verifyPayload(through: report.blocks)
         var result = report
-        guard (batch != nil) == (mode == .batch) else { throw VPhoneT8110Error("Unexpected ANS batch") }
+        guard (batch != nil) == mode.batchesReads else { throw VPhoneT8110Error("Unexpected ANS batch") }
         result.batch = batch
         if let initial {
             result.queues = initial.queues

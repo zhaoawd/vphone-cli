@@ -110,7 +110,7 @@ struct VPhoneD16Diagnostic {
         try diagnostic.set(HV_REG_X14, 0)
         if let storage {
             let parameters = storage.memory.parameters
-            if storage.mode == .batch { diagnostic.batch = .init() }
+            if storage.mode.batchesReads { diagnostic.batch = .init() }
             if let frame {
                 guard frame.trace.origin == .synthetic, display?.loop != nil, storage.mode.supportsFrames,
                       frame.ram.base + UInt64(frame.ram.size) == parameters.base else {
