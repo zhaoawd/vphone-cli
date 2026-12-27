@@ -542,4 +542,13 @@ private func testGFXASCIOP(_ board: VPhoneD16Board) throws {
     try check(mailbox.access(ipa: base + 0x8830, write: 0) == nil)
     // CpAd + 0x120008 (0x206120008) is below gfx-asc wrapper base and must never be claimed as pendingIO.
     try check(mailbox.pending(ipa: 0x2_0612_0008, width: 8, store: nil) == nil)
+    for inputs: VPhoneGFXPlatform.Inputs in [.wrapper, .cpu] {
+        let partial = try VPhoneGFXPlatform(gfx, inputs: inputs)
+        try rejects { _ = try VPhoneGFXCPUIO(partial) }
+    }
+    var cpu = try VPhoneGFXCPUIO(VPhoneGFXPlatform(gfx, inputs: .both))
+    let tuning = VPhoneIcestormTuning(aon: 0)
+    try check(cpu.read(ipa: base + 0x40, width: 8, tuning: tuning) == nil)
+    try check(cpu.read(ipa: 0x2_0612_0008, width: 8, tuning: tuning) == 0)
+    try check(cpu.read(ipa: 0x2_0605_1838, width: 8, tuning: tuning) == tuning.ehid10)
 }

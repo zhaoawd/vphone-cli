@@ -25,6 +25,36 @@ func testGFXPlatform() throws {
         try rejects { _ = try platform(windows) }
     }
     try testGFXRequests(valid)
+    try testGFXCPUIO(valid)
+}
+
+private func testGFXCPUIO(_ platform: VPhoneGFXPlatform) throws {
+    try rejects { _ = try VPhoneGFXCPUIO(nil) }
+    let first = platform.cpuBase + 0x12_0008
+    let second = platform.cpuBase + 0x5_1838
+    var cpu = try VPhoneGFXCPUIO(platform)
+    var tuning = VPhoneIcestormTuning(aon: 0)
+    for ipa: UInt64 in [0, .max, platform.cpuBase, platform.wrapperBase, platform.cpuBase + 0x5_0000,
+                        first - 8, first + 4, second] {
+        try check(cpu.read(ipa: ipa, width: 8, tuning: tuning) == nil)
+    }
+    for width: UInt32 in [0, 1, 2, 4, 16, .max] {
+        try check(cpu.read(ipa: first, width: width, tuning: tuning) == nil)
+    }
+    try check(cpu.log.isEmpty)
+    try check(cpu.read(ipa: first, width: 8, tuning: tuning) == 0)
+    var independent = cpu
+    try check(cpu.read(ipa: first, width: 8, tuning: tuning) == nil)
+    try check(cpu.read(ipa: second, width: 8, tuning: nil) == nil)
+    try check(cpu.read(ipa: second, width: 4, tuning: tuning) == nil)
+    try check(cpu.read(ipa: second, width: 8, tuning: tuning) == 0x3_0005_2800_2788)
+    try check(cpu.read(ipa: second, width: 8, tuning: tuning) == nil)
+    try check(cpu.log == [.init(offset: 0x12_0008, write: false, value: 0),
+                          .init(offset: 0x5_1838, write: false, value: 0x3_0005_2800_2788)])
+    let write = VPhoneARM64SysRegister(esr: 0x6232_3C14)!
+    try check(write.name == "S3_0_C15_C10_1" && tuning.write(write, value: 0xABC))
+    try check(independent.read(ipa: second, width: 8, tuning: tuning) == 0xABC)
+    try check(cpu.log.last?.value == 0x3_0005_2800_2788)
 }
 
 private func testGFXRequests(_ platform: VPhoneGFXPlatform) throws {
