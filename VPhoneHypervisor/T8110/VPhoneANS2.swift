@@ -4,6 +4,7 @@ import Foundation
 /// doorbell synchronously against an immutable, private namespace.
 struct VPhoneANS2 {
     private struct Queue {
+        let id: UInt16
         var submission: UInt64
         let completion: UInt64
         let controls: UInt64
@@ -25,6 +26,7 @@ struct VPhoneANS2 {
 
         mutating func post(_ tag: UInt16, status: UInt16, ram: VPhoneDeviceRAM) throws {
             var result = Data(count: 16)
+            result.putLE(id, at: 10)
             result.putLE(tag, at: 12)
             result.putLE((status << 1) | phase, at: 14)
             try ram.store(result, at: completion + UInt64(tail * 16))
@@ -43,6 +45,7 @@ struct VPhoneANS2 {
     private var masked = false
     private var admin: Queue?
     private var io: Queue?
+    private var hasCreatedIOQueue = false
     private var tags = Set<UInt16>()
     private static let pairs: [UInt64] = [0x28, 0x30, 0x28108, 0x28110]
     private static let version: UInt32 = 0x0001_0300
@@ -62,14 +65,19 @@ struct VPhoneANS2 {
         return [admin, io].compactMap { $0 }.contains { $0.interrupt && !$0.pending.isEmpty }
     }
 
+    private mutating func resetQueues() {
+        tags.removeAll()
+        admin = nil
+        io = nil
+        hasCreatedIOQueue = false
+    }
+
     private mutating func synchronize() throws {
         guard ram.epoch == ramEpoch else { throw VPhoneT8110Error("Stale ANS backing RAM") }
         if ascEpoch != asc.epoch {
             config.removeAll()
-            tags.removeAll()
             masked = false
-            admin = nil
-            io = nil
+            resetQueues()
             ascEpoch = asc.epoch
         }
     }
@@ -127,9 +135,7 @@ struct VPhoneANS2 {
         case 0x14:
             guard value == 0 || value & ~1 == 0x46_0000 else { throw VPhoneT8110Error("Unsupported NVMe CC") }
             if value & 1 == 0 {
-                admin = nil
-                io = nil
-                tags.removeAll()
+                resetQueues()
             } else if admin == nil {
                 try enable()
             }
@@ -159,7 +165,7 @@ struct VPhoneANS2 {
               (2 ... 64).contains(depth), Int(size >> 16) + 1 == depth else {
             throw VPhoneT8110Error("Invalid ANS linear queue configuration")
         }
-        admin = Queue(submission: pointer(0x28), completion: pointer(0x30), controls: pointer(0x28108),
+        admin = Queue(id: 0, submission: pointer(0x28), completion: pointer(0x30), controls: pointer(0x28108),
                       depth: depth, interrupt: true)
         _ = try buffers()
     }
@@ -234,14 +240,27 @@ private extension VPhoneANS2 {
             return (0, page)
         }
 
-        guard request.namespace == 0, request.prp2 == 0, low & 0xFFFF == 1 else { return (2, nil) }
+        guard request.namespace == 0, request.prp2 == 0 else { return (2, nil) }
+        if request.opcode == 9 || request.opcode == 10 {
+            // Number of Queues, current value only. One SQ and one CQ
+            // are both encoded as zero in completion DW0. Get ignores DW11.
+            guard low == 7, request.prp1 == 0 else { return (2, nil) }
+            if request.opcode == 9 {
+                guard !hasCreatedIOQueue else { return (0x0C, nil) }
+                guard high & 0xFFFF != 0xFFFF, high >> 16 != 0xFFFF else { return (2, nil) }
+            }
+            return (0, nil)
+        }
+        guard low & 0xFFFF == 1 else { return (2, nil) }
         let depth = Int(low >> 16) + 1
         switch request.opcode {
         case 5: // Create I/O completion queue
             guard io == nil, (2 ... 64).contains(depth), high == 1 || high == 3 else { return (2, nil) }
-            io = Queue(submission: 0, completion: request.prp1, controls: pointer(0x28110),
+            io = Queue(id: 1, submission: 0, completion: request.prp1, controls: pointer(0x28110),
                        depth: depth, interrupt: high == 3)
             _ = try buffers()
+            // Deleting the queue does not reopen negotiation before reset.
+            hasCreatedIOQueue = true
         case 1: // Create I/O submission queue
             guard io?.submission == 0, io?.depth == depth, high == 0x1_0001, request.prp1 != 0 else { return (2, nil) }
             io?.submission = request.prp1

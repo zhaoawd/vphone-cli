@@ -24,14 +24,17 @@ func testANS2(_ board: VPhoneD16Board) throws {
     let admin = ram.base, adminCQ = admin + 0x1000, adminTCB = admin + 0x2000
     let io = admin + 0x4000, ioCQ = admin + 0x5000, ioTCB = admin + 0x6000
     let output = admin + 0x8000
-    try set(0x24908, 1)
-    try set(0x1210, 0x003F_003F)
-    try set(0x28100, 63)
-    try set(0x28108, adminTCB, 8)
-    try set(0x28110, ioTCB & 0xFFFF_FFFF)
-    try set(0x28114, ioTCB >> 32)
-    try set(0x30, adminCQ, 8)
-    try set(0x24, 0x30003)
+    func configure() throws {
+        try set(0x24908, 1)
+        try set(0x1210, 0x003F_003F)
+        try set(0x28100, 63)
+        try set(0x28108, adminTCB, 8)
+        try set(0x28110, ioTCB & 0xFFFF_FFFF)
+        try set(0x28114, ioTCB >> 32)
+        try set(0x30, adminCQ, 8)
+        try set(0x24, 0x30003)
+    }
+    try configure()
     try rejects { try set(0x14, 0x460001) } // Missing SQ.
     try set(0x28, admin, 8)
     try set(0x30, admin, 8)
@@ -67,7 +70,10 @@ func testANS2(_ board: VPhoneD16Board) throws {
     }
     func complete(_ index: UInt64, _ tag: UInt16, data: Bool = false, status: UInt16 = 0) throws {
         let entry = try ram.copy(at: (data ? ioCQ : adminCQ) + index % 4 * 16, count: 16)
-        try check(entry.u16(12) == tag && entry.u16(14) >> 1 == status)
+        try check(entry.u32(0) == 0 && entry.u16(10) == (data ? 1 : 0),
+                  "Unexpected result or SQID at completion \(index) for tag \(tag)")
+        try check(entry.u16(12) == tag && entry.u16(14) >> 1 == status,
+                  "Expected tag \(tag) status \(status) at completion \(index), got \(entry.u16(12)) and \(entry.u16(14) >> 1)")
         try check(entry.u16(14) & 1 == 1 - ((index / 4) & 1))
         try bus.write(mask, size: 4, value: 1 << (irq % 32))
         try check(try bus.irq && bus.read(aic + VPhoneAIC2.event, size: 4) == 0x10000 | UInt64(irq))
@@ -131,7 +137,63 @@ func testANS2(_ board: VPhoneD16Board) throws {
     try check(try read(0x1300) == 0)
     _ = try VPhoneRTKitDiagnostic(bus, .storage).start()
     try check(try read(0x28, 8) == 0 && read(0x28100) == 0)
+    // Start a separate controller session with the original four-slot
+    // admin CQ. Poison the entries to detect a stale result or SQID.
+    try configure()
+    try set(0x28, admin, 8)
+    try set(0x14, 0x460001)
+    try ram.store(Data(repeating: 0xA5, count: 64), at: adminCQ)
+    let prior = try ram.copy(at: output, count: 4096)
+    var ordinal: UInt64 = 0
+    func issue(_ opcode: UInt8, _ low: UInt32, _ high: UInt32 = 0, pointer: UInt64 = 0, second: UInt64 = 0,
+               ns: UInt32 = 0, cdw12: UInt16 = 0, status: UInt16 = 0) throws {
+        let tag = UInt16(ordinal % 4)
+        try post(tag, opcode, pointer, low, high, cdw12, second: second, ns: ns)
+        try complete(ordinal, tag, status: status)
+        ordinal += 1
+    }
+    // Number of Queues returns zero-based counts of zero in both halves.
+    try issue(9, 7)
+    try issue(9, 7, 0xFFFE_FFFE)
+    try issue(10, 7, .max)
+    for value: UInt32 in [0xFFFF, 0xFFFF_0000, .max] {
+        try issue(9, 7, value, status: 2)
+    }
+    try issue(9, 0x8000_0007, status: 2)
+    try issue(10, 0x107, status: 2)
+    for opcode: UInt8 in [9, 10] {
+        try issue(opcode, 6, status: 2)
+        try issue(opcode, 7, pointer: output, status: 2)
+        try issue(opcode, 7, second: output, status: 2)
+        try issue(opcode, 7, ns: 1, status: 2)
+        try issue(opcode, 7, cdw12: 1, status: 2)
+    }
+    try rejects { try post(UInt16(ordinal % 4), 5, admin, 0x30001, 3) } // Overlaps the admin SQ.
+    try issue(9, 7, 0x0001_0003)
+    try issue(5, 0x30001, 3, pointer: ioCQ)
+    try issue(9, 7, status: 0x0C)
+    try issue(1, 0x30001, 0x10001, pointer: io)
+    try issue(9, 7, status: 0x0C)
+    try issue(0, 1)
+    try issue(4, 1)
+    try issue(9, 7, status: 0x0C)
+    try check(try ram.copy(at: output, count: 4096) == prior)
+    try set(0x14, 0)
+    try set(0x14, 0x460001)
+    ordinal = 0
+    try issue(9, 7)
+    try issue(5, 0x30001, 3, pointer: ioCQ)
+    try bus.write(board.devices["ans"]!.base + 0x44, size: 4, value: 0)
+    _ = try VPhoneRTKitDiagnostic(bus, .storage).start()
+    try check(try read(0x1C) == 0 && !bus.irq)
+    try rejects { try set(0x2490C, 0) }
+    try configure()
+    try set(0x28, admin, 8)
+    try set(0x14, 0x460001)
+    ordinal = 0
+    try issue(9, 7)
     ram.invalidate()
     try rejects { _ = try read(0x1300) }
     print("Verified ANS2 linear queues, NVMMU, Identify, Read, completion wrap and IRQ masking")
+    print("Verified ANS2 queue counts, completion SQID and ordering across creation, deletion and reset")
 }
