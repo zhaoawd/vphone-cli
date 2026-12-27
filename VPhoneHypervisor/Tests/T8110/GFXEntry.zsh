@@ -25,6 +25,17 @@ function check_gfx_change() {
     done
 }
 
+result=$("$lab" gfx-isolation)
+for index priming syndrome in 0 none 0x93c18047 1 textAndData 0x93c1804f 2 tables 0x93c1804f 3 both 0x93c1804f; do
+    [[ $(read_gfx_observation "$index.priming") == "$priming" ]]
+    [[ $(read_gfx_observation "$index.tableWriteSyndrome") == "$syndrome" ]]
+    [[ $(read_gfx_observation "$index.restrictions") == 11 && $(read_gfx_observation "$index.switches") == 4 ]]
+    [[ $(read_gfx_observation "$index.textUnchanged") == true && $(read_gfx_observation "$index.tablesMatchModel") == true ]]
+    [[ $(read_gfx_observation "$index.readOnlyAliases") == 8 && $(read_gfx_observation "$index.directWriteFaults") == 16 ]]
+    [[ $(read_gfx_observation "$index.el1Denied") == 6 && $(read_gfx_observation "$index.gl1Allowed") == 6 ]]
+done
+print "gfx-isolation verified four initial access patterns, protected aliases and data and code access"
+
 for probe in gfx-entry gfx-setup; do
     result=$("$lab" "$probe" "$inputs")
     [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]

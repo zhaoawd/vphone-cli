@@ -59,6 +59,10 @@ struct T8110Lab {
             guard !displayIRQ || doubleBuffered else {
                 throw VPhoneT8110Error("--display-irq requires --double-buffer and a DCP frame sequence")
             }
+            if arguments.count == 2, arguments[1] == "gfx-isolation" {
+                try report(VPhoneGFXPermissionGuest.run())
+                return
+            }
             if arguments.count == 2, ["exclusive", "exclusive-model"].contains(arguments[1]) {
                 try report(VPhoneExclusiveGuest.run(model: arguments[1] == "exclusive-model"))
                 return
@@ -98,6 +102,7 @@ struct T8110Lab {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|storage-queues|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
+                       vphone-t8110-lab gfx-isolation
                        vphone-t8110-lab dcp-image|dcp-callers|\(dcp.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab dcp-display-stream|dcp-display-hpd|dcp-display-modes <firmware directory> [swap count]
                        vphone-t8110-lab ap-map|ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>

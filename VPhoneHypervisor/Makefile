@@ -158,7 +158,11 @@ $(OUT)/ExclusiveGuest.o: T8110/Lab/ExclusiveGuest.S
 	@mkdir -p $(OUT)
 	$(CC) $(ARCHFLAGS) -c $< -o $@
 
-$(OUT)/vphone-t8110-lab: $(T8110_COMMON) $(T8110_LAB) $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o $(OUT)/ExclusiveGuest.o T8110/Lab/Bridge.h entitlements.plist
+$(OUT)/GFXPermissionGuest.o: T8110/Lab/GFXPermissionGuest.S
+	@mkdir -p $(OUT)
+	$(CC) $(ARCHFLAGS) -c $< -o $@
+
+$(OUT)/vphone-t8110-lab: $(T8110_COMMON) $(T8110_LAB) $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o $(OUT)/ExclusiveGuest.o $(OUT)/GFXPermissionGuest.o T8110/Lab/Bridge.h entitlements.plist
 	$(T8110_SWIFT) -O -import-objc-header T8110/Lab/Bridge.h $(filter %.swift %.o,$^) $(T8110_LINK) -o $@
 ifeq ($(CODESIGN),1)
 	codesign -s - --entitlements entitlements.plist -f $@
@@ -338,7 +342,7 @@ test-usb-ip:
 
 clean:
 	rm -rf $(OUT)/.build/T8110Modules $(OUT)/.build/G14P
-	rm -f $(OUT)/DeviceTreeTests $(OUT)/T8110Tests $(OUT)/vphone-t8110-lab $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o $(OUT)/ExclusiveGuest.o
+	rm -f $(OUT)/DeviceTreeTests $(OUT)/T8110Tests $(OUT)/vphone-t8110-lab $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o $(OUT)/ExclusiveGuest.o $(OUT)/GFXPermissionGuest.o
 	rm -f $(LIB_OBJS) $(MAIN_OBJ) $(LIB) $(TARGET) $(BENCH) $(OUT)/vphone_hv_bench.o $(BLKBENCH) $(OUT)/vphone_hv_blkbench.o \
 	  $(OUT)/PowerSourceTests $(OUT)/ShadowTLBITests $(OUT)/OwedFlushModel $(OUT)/TLBIStubTests $(OUT)/SepMboxTests $(OUT)/RamEntryTests $(OUT)/CodeCopyTests $(OUT)/VsockCreditTests $(OUT)/NvramBankTests $(OUT)/QoSTests $(OUT)/GpuTaskTests $(OUT)/UsbTransportTests $(OUT)/UsbIpTests $(OUT)/UsbExportTests $(OUT)/UsbExportTests-tsan $(OUT)/snapshot_tests \
 	  $(addprefix $(OUT)/,blkio-tests blkio-tests-asan blkio-tests-tsan blkio-virtio-tests)
