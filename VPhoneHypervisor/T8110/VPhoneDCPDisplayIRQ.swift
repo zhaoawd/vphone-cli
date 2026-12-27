@@ -33,8 +33,11 @@ struct VPhoneDCPDisplayIRQ: Encodable {
         var recordsControls: Bool { self == .controls || self == .status }
     }
     enum OffTail: Equatable {
-        case dsi, mode, masks, bankZero, bankIdle
+        case dsi, mode, masks, bankZero, bankIdle, bankEcho, bankPrior, bankControl
         case poll(Int)
+
+        var usesPrior: Bool { self == .bankPrior || self == .bankControl }
+        var readsBankWord: Bool { self == .bankIdle || self == .bankEcho || usesPrior }
     }
     // Power-off writes are distinct from the preceding swap tables.
     // Record only the observed, ordered window 0 pairs.
@@ -78,14 +81,14 @@ struct VPhoneDCPDisplayIRQ: Encodable {
     }
 
     mutating func access(_ window: Int, _ offset: UInt64, _ write: UInt32?, afterDSI tail: OffTail? = nil,
-                         stored: UInt32? = nil) -> UInt32? {
+                         stored: UInt32? = nil, prior: UInt32? = nil) -> UInt32? {
         guard !pending, input != .unanswered else { return nil }
         let value: UInt32
         if offStatusRead {
             guard let tail, tail != .dsi else { return nil }
             if case .poll(let ticks) = tail {
                 guard ticks > 0, log.count - Self.offBankCount == ticks - 1, window == 1,
-                      offset == 0x48930, write == nil else { return nil }
+                      offset == 0x48930, write == nil, log.last?.value == 0 else { return nil }
                 log.append(.init(window: window, offset: offset, write: false, value: 0))
                 return 0
             }
@@ -96,15 +99,25 @@ struct VPhoneDCPDisplayIRQ: Encodable {
             case (_, 1, _, 0) where tail != .mode && Self.offMasks.indices.contains(index - 2):
                 guard offset == Self.offMasks[index - 2] else { return nil }
                 value = 0
-            case (_, 1, _, _) where tail == .bankZero || tail == .bankIdle:
+            case (_, 1, _, _) where tail == .bankZero || tail.readsBankWord:
                 let step = index - 2 - Self.offMasks.count
                 switch (step, offset, write) {
                 case (0, 0x45004, nil), (2, 0x4803C, nil), (3, 0x45004, nil): value = 0
                 case (1, 0x489B8, nil):
                     guard let stored else { return nil }
                     value = stored
-                case (4, 0x4892C, 0x40) where tail == .bankIdle: value = 0x40
+                case (4, 0x4892C, 0x40) where tail.readsBankWord: value = 0x40
                 case (5, 0x48930, nil) where tail == .bankIdle: value = 0
+                // Diagnostic inputs from observed +0x4892c writes.
+                // Neither is a measured +0x48930 hardware value.
+                case (5, 0x48930, nil) where tail == .bankEcho:
+                    guard let last = log.last, last.write, last.window == 1, last.offset == 0x4892C else { return nil }
+                    value = last.value
+                case (5, 0x48930, nil) where tail.usesPrior:
+                    guard let prior, prior == 0x51 else { return nil }
+                    value = prior
+                case (6, 0x48024, 0x2000_8000) where tail == .bankControl && log.last?.value == 0x51:
+                    value = 0x2000_8000
                 default: return nil
                 }
             default: return nil

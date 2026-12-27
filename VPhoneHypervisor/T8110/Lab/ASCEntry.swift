@@ -67,12 +67,15 @@ enum VPhoneASCEntry {
         case displayOffDSI = "display-off-dsi", displayOffMode = "display-off-mode"
         case displayOffMasks = "display-off-masks", displayOffBankZero = "display-off-bank-zero"
         case displayOffBankIdle = "display-off-bank-idle", displayOffBankTimer = "display-off-bank-timer"
+        case displayOffBankEcho = "display-off-bank-echo", displayOffBankPrior = "display-off-bank-prior"
+        case displayOffBankControl = "display-off-bank-control"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
                                               .displayOffRead, .displayOffControls, .displayOffStatus,
                                               .displayOffDSI, .displayOffMode, .displayOffMasks,
-                                              .displayOffBankZero, .displayOffBankIdle, .displayOffBankTimer]
+                                              .displayOffBankZero, .displayOffBankIdle, .displayOffBankTimer,
+                                              .displayOffBankEcho, .displayOffBankPrior, .displayOffBankControl]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -183,6 +186,9 @@ enum VPhoneASCEntry {
             case .displayOffMasks: .masks
             case .displayOffBankZero: .bankZero
             case .displayOffBankIdle, .displayOffBankTimer: .bankIdle
+            case .displayOffBankEcho: .bankEcho
+            case .displayOffBankPrior: .bankPrior
+            case .displayOffBankControl: .bankControl
             default: nil
             }
         }

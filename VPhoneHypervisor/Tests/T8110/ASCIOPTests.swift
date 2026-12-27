@@ -312,6 +312,30 @@ private func testDCPDisplayIRQ() throws {
             try check(trial.access(1, 0x4803C, nil, afterDSI: .bankZero) == 0)
             try check(trial.access(1, 0x45004, nil, afterDSI: .bankZero) == 0)
             try check(trial.access(1, 0x4892C, 0x40, afterDSI: .bankZero) == nil)
+            for input: VPhoneDCPDisplayIRQ.OffTail in [.bankEcho, .bankPrior, .bankControl] {
+                var sample = trial
+                try check(sample.access(1, 0x48930, nil, afterDSI: input) == nil)
+                try check(sample.access(0, 0x4892C, 0x40, afterDSI: input) == nil)
+                try check(sample.access(1, 0x4892C, 0x51, afterDSI: input) == nil)
+                try check(sample.access(1, 0x4892C, 0x40, afterDSI: input) == 0x40)
+                try check(sample.access(0, 0x48930, nil, afterDSI: input) == nil)
+                try check(sample.access(1, 0x48930, 0, afterDSI: input) == nil)
+                if input != .bankEcho {
+                    try check(sample.access(1, 0x48930, nil, afterDSI: input) == nil)
+                    try check(sample.access(1, 0x48930, nil, afterDSI: input, prior: 0x40) == nil)
+                }
+                let expected: UInt32 = input == .bankEcho ? 0x40 : 0x51
+                try check(sample.access(1, 0x48930, nil, afterDSI: input, prior: 0x51) == expected)
+                try check(sample.log.count == 41 && sample.log.last?.value == expected)
+                try check(sample.access(1, 0x48930, nil, afterDSI: input, prior: 0x51) == nil)
+                try check(sample.access(1, 0x48930, nil, afterDSI: .poll(1)) == nil)
+                try check(sample.access(0, 0x48024, 0x2000_8000, afterDSI: input) == nil)
+                try check(sample.access(1, 0x48024, 0x2000_C000, afterDSI: input) == nil)
+                try check(sample.access(1, 0x48024, nil, afterDSI: input) == nil)
+                let control: UInt32? = input == .bankControl ? 0x2000_8000 : nil
+                try check(sample.access(1, 0x48024, 0x2000_8000, afterDSI: input) == control)
+                try check(sample.access(1, 0x48024, 0x2000_8000, afterDSI: input) == nil)
+            }
             try check(trial.access(1, 0x4892C, 0x51, afterDSI: .bankIdle) == nil)
             try check(trial.access(1, 0x4892C, 0x40, afterDSI: .bankIdle) == 0x40)
             try check(!trial.offBankRead && trial.access(1, 0x48930, nil, afterDSI: .poll(1)) == nil)

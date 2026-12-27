@@ -472,9 +472,11 @@ struct VPhoneDCPPipe: Encodable {
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
         if offIRQ != nil {
+            let prior = tail?.usesPrior == true && offset == 0x48930 ?
+                log.last(where: { $0.window == 1 && $0.offset == 0x4892C && $0.write })?.value : nil
             guard !postIndex, tail == nil || modeCommandEnabled,
                   let value = offIRQ?.access(bank.index, offset, write, afterDSI: tail,
-                                             stored: tunables?.offModeWord) else { return nil }
+                                             stored: tunables?.offModeWord, prior: prior) else { return nil }
             pending = nil
             return value
         }

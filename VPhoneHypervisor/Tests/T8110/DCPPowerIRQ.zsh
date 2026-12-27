@@ -16,7 +16,7 @@ absent() {
 # Compare the complete earlier swaps, including the wrap at sequence 255.
 prior() {
     local key
-    for key in afk afkProgress pipe.updates pipe.program performance; do
+    for key in afk afkProgress pipe.log pipe.updates pipe.program performance; do
         print -r -- "$1" | plutil -extract "$key" xml1 -o - - || return 1
     done
     if [[ ${2:-} == after ]]; then
@@ -26,7 +26,7 @@ prior() {
     fi
 }
 check_after_dsi() {
-    local trace start i
+    local trace start i word=0 reads=41
     [[ $(field dsi.panel.offCommand) == empty && $(field dsi.log) == 515 ]]
     [[ $(field dsi.log.513.offset) == 108 && $(field dsi.log.513.value) == 21269 ]]
     [[ $(field dsi.log.513.write) == true && $(field dsi.log.514.write) == false ]]
@@ -36,11 +36,27 @@ check_after_dsi() {
         mode) [[ $(field accessIPA) == 0x230897f8c && $(field pipe.pending.store) == 0 ]] ;;
         masks) [[ $(field accessIPA) == 0x230845004 && $(field pipe.pending.window) == 1 ]] ;;
         bank-zero) [[ $(field accessIPA) == 0x23084892c && $(field pipe.pending.store) == 64 ]] ;;
-        bank-idle|bank-timer)
+        bank-idle|bank-timer|bank-echo)
             absent pipe.pending
             absent accessIPA
             [[ $(field timerDelivery.budget) == 16 && $(field physicalTimerControl) == 1 ]]
             [[ $(field timerDelivery.disables) == "$(field timerDelivery.claims)" ]] ;;
+        bank-prior)
+            [[ $(field accessIPA) == 0x230848024 && $(field pipe.pending.store) == 536903680 ]]
+            [[ $(field pipe.pending.window) == 1 && $(field pipe.pending.width) == 4 ]] ;;
+        bank-control)
+            [[ $(field accessIPA) == 0x230984010 && $(field pipe.pending.store) == 0 ]]
+            [[ $(field pipe.pending.window) == 1 && $(field pipe.pending.width) == 4 ]] ;;
+    esac
+    case $suffix in
+        bank-timer) reads=$size ;;
+        bank-echo) word=64 ;;
+        bank-prior|bank-control)
+            for i in 205 206; do
+                [[ $(field "pipe.log.$i.offset") == 297260 && $(field "pipe.log.$i.window") == 1 ]]
+                [[ $(field "pipe.log.$i.write") == true && $(field "pipe.log.$i.value") == 81 ]]
+            done
+            word=81 ;;
     esac
     trace=$(print -r -- "$result" | plutil -extract pipe.offIRQ.log json -o - -)
     local result=$trace
@@ -58,10 +74,14 @@ check_after_dsi() {
     fi
     if (( size >= 41 )); then
         [[ $(field 39.offset) == 297260 && $(field 39.value) == 64 && $(field 39.write) == true ]]
-        for ((i=40; i<size; ++i)); do
+        for ((i=40; i<reads; ++i)); do
             [[ $(field "$i.offset") == 297264 && $(field "$i.window") == 1 ]]
-            [[ $(field "$i.write") == false && $(field "$i.value") == 0 ]]
+            [[ $(field "$i.write") == false && $(field "$i.value") == "$word" ]]
         done
+        if [[ $suffix == bank-control ]]; then
+            [[ $(field 41.offset) == 294948 && $(field 41.window) == 1 ]]
+            [[ $(field 41.write) == true && $(field 41.value) == 536903680 ]]
+        fi
     fi
 }
 for count in 2 83; do
@@ -73,7 +93,8 @@ for count in 2 83; do
             controls controls 27 memoryRead 2204004 status status 28 memoryWrite 755504 \
             dsi status 28 memoryRead 1751204 mode status 30 memoryWrite 1399528 \
             masks status 35 memoryRead 2196292 bank-zero status 39 memoryWrite 1750668 \
-            bank-idle status 41 wait 8996 bank-timer status 41 wait 8996; do
+            bank-idle status 41 wait 8996 bank-timer status 41 wait 8996 bank-echo status 41 wait 8996 \
+            bank-prior status 41 memoryWrite 1752632 bank-control status 42 memoryWrite 2162328; do
         probe=dcp-display-off-$suffix
         result=$("$lab" "$probe" "$inputs" "$count")
         if [[ $suffix == bank-timer ]]; then
