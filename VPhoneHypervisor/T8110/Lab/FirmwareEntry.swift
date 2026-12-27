@@ -457,6 +457,19 @@ enum VPhoneFirmwareEntry {
                     if let action = mode.gfxAction, try gfxFIFO?.service(action) != true { break }
                     continue
                 }
+                if mode.gfxReadsStatus, fault.syndrome == 0x9200_0006 {
+                    guard let io, io.gfxEvent == .nonempty, gfxFIFO?.trace.log.count == 6,
+                          let pair = try guarded.inbox(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address)
+                    else { break }
+                    guard mode == .gfxASCInbox, let words = gfxFIFO?.receive(pair, io: io) else {
+                        pendingPair = pair
+                        break
+                    }
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X8, words.0), "return GFX inbox payload")
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X10, words.1), "return GFX inbox endpoint")
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance GFX ASC receive")
+                    continue
+                }
                 guard fault.syndrome >> 25 == 0x49, fault.syndrome & 0x7FBF == 6 else { break }
                 let access = vphone_mmio_access(fault.syndrome)
                 guard access.valid, !access.sse, access.width == 4, !access.sf, address.isMultiple(of: 4) else { break }
@@ -468,9 +481,21 @@ enum VPhoneFirmwareEntry {
                 let write = access.store ? UInt32(truncatingIfNeeded: raw) : nil
                 let request = io?.pending(ipa: address, width: access.width, store: access.store ? raw : nil)
                 let result: UInt64?
-                if let request, mode.gfxFIFOEnabled, request.offset == 0x4110 || request.offset == 0x4114 {
-                    guard guarded.report.el1SVCs == 1 else { break }
-                    result = gfxFIFO?.access(request)
+                if let request, request.offset == 0x818, let event = mode.gfxEvent, let gfxFIFO,
+                   observedMDSCR != nil, guarded.report.el1SVCs == 4, fault.syndrome == 0x9388_0006 {
+                    result = io?.claimGFX(request, event: event, fifo: gfxFIFO)
+                    if result != nil {
+                        // One event per trial. Only an inbox load may pop the reply.
+                        try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_IRQ, false), "GFX event claimed")
+                    }
+                } else if let request, mode.gfxFIFOEnabled, request.offset == 0x4110 || request.offset == 0x4114 {
+                    if guarded.report.el1SVCs == 1 {
+                        result = gfxFIFO?.access(request)
+                    } else if mode.gfxReadsStatus, let io, guarded.report.el1SVCs == 4, fault.syndrome == 0x9388_0006 {
+                        result = gfxFIFO?.inboxStatus(request, io: io)
+                    } else {
+                        result = nil
+                    }
                 } else {
                     result = io?.access(ipa: address, write: write).map(UInt64.init)
                 }
@@ -963,7 +988,7 @@ enum VPhoneFirmwareEntry {
                 switch target {
                 case .application: response = debug.read(register)
                 case let .asc(mode, _, _) where translated && register.op0 == 2 &&
-                    (mode.readDebug || (mode == .gfxASCClaimRead && gfxFIFO?.wait?.level == true &&
+                    (mode.readDebug || ((mode == .gfxASCClaimRead || mode.gfxEvent != nil) && gfxFIFO?.wait?.level == true &&
                         observedMDSCR == nil && register.gpr == 8)) &&
                     register.op1 == 0 && register.crn == 0 && register.crm == 2 && register.op2 == 2:
                     let control = try system(HV_SYS_REG_MDSCR_EL1)

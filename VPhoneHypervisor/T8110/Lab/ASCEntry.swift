@@ -18,6 +18,8 @@ enum VPhoneASCEntry {
         case gfxASCCPU = "asc-cpu", gfxASCSVC = "asc-svc", gfxASCFIFO = "asc-fifo"
         case gfxASCReceive = "asc-receive", gfxASCReply = "asc-reply"
         case gfxASCHeld = "asc-held", gfxASCIRQ = "asc-irq", gfxASCClaimRead = "asc-claim-read"
+        case gfxASCEvent = "asc-event", gfxASCAdjacent = "asc-adjacent"
+        case gfxASCStatus = "asc-status", gfxASCInbox = "asc-inbox"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -162,7 +164,8 @@ enum VPhoneASCEntry {
                                   .gfxWrapperInput, .gfxCPUInput, .gfxMMIOMap, .gfxASCControl, .gfxASCTimer,
                                   .gfxASCIPI, .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1,
                                   .gfxASCCPU, .gfxASCSVC, .gfxASCFIFO, .gfxASCReceive, .gfxASCReply,
-                                  .gfxASCHeld, .gfxASCIRQ, .gfxASCClaimRead]
+                                  .gfxASCHeld, .gfxASCIRQ, .gfxASCClaimRead,
+                                  .gfxASCEvent, .gfxASCAdjacent, .gfxASCStatus, .gfxASCInbox]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -197,17 +200,25 @@ enum VPhoneASCEntry {
         var gfxAction: VPhoneGFXFIFO.Action? {
             switch self {
             case .gfxASCReceive: .receive
-            case .gfxASCReply, .gfxASCHeld, .gfxASCIRQ, .gfxASCClaimRead: .reply
-            default: nil
+            case .gfxASCReply: .reply
+            default: gfxInboxLevel != nil ? .reply : nil
             }
         }
         var gfxInboxLevel: Bool? {
             switch self {
             case .gfxASCHeld: false
             case .gfxASCIRQ, .gfxASCClaimRead: true
+            default: gfxEvent != nil ? true : nil
+            }
+        }
+        var gfxEvent: VPhoneASCIOP.GFXEvent? {
+            switch self {
+            case .gfxASCAdjacent: .adjacent
+            case .gfxASCEvent, .gfxASCStatus, .gfxASCInbox: .nonempty
             default: nil
             }
         }
+        var gfxReadsStatus: Bool { self == .gfxASCStatus || self == .gfxASCInbox }
         var gfxFIFOEnabled: Bool { self == .gfxASCFIFO || gfxAction != nil }
         // Keep the DCP data layout, timer delivery, FIFO and display selections independent.
         var gfxIOProfile: VPhoneASCIOP.Profile? {

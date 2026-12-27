@@ -109,6 +109,17 @@ func testGFXFIFO(_ board: VPhoneD16Board) throws {
             } else { try check(trial.wait == nil) }
             try check(trial.trace.messagesForIOP == peer.trace.messagesForIOP && trial.trace.receivedByIOP.isEmpty)
             try check(trial.trace.log.count == 5 && trial.trace.sentByAP == peer.trace.sentByAP)
+            let claim = VPhoneASCIOP.Pending(offset: 0x818, width: 4, store: nil)
+            if action == .reply && level {
+                try testGFXClaim(trial, io: mask, claim: claim, ack: ack)
+                try check(active.claimGFX(claim, event: .nonempty, fifo: trial) == nil)
+                try check(disabled.claimGFX(claim, event: .nonempty, fifo: trial) == nil)
+                try check(remasked.claimGFX(claim, event: .nonempty, fifo: trial) == nil)
+            } else {
+                try check(mask.claimGFX(claim, event: .nonempty, fifo: trial) == nil)
+            }
+            try check(mask.claimGFX(claim, event: .adjacent, fifo: peer) == nil)
+            try check(mask.gfxEvent == nil && mask.log.count == 4)
         }
         for line in [VPhoneASCIOP.InboxLine.first, .second, .nonempty, .adjacent, .smc, .timer, .display] {
             try check(!mask.canReceive(on: line))
@@ -131,4 +142,55 @@ func testGFXFIFO(_ board: VPhoneD16Board) throws {
     }
     try check(try fifo.trace.pendingMessages() == [hello])
     try check(fifo.trace.sentByAP.isEmpty && fifo.trace.receivedByAP.isEmpty)
+}
+
+private func testGFXClaim(_ source: VPhoneGFXFIFO, io original: VPhoneASCIOP, claim: VPhoneASCIOP.Pending,
+                          ack: VPhoneASCMailbox.Message) throws {
+    let address = VPhoneGFXPlatform.Region.wrapper.virtualBase + 0x4810
+    func decode(_ word: UInt32 = 0xA940_2908, esr: UInt64 = 0x9200_0006,
+                far: UInt64? = nil, x8: UInt64? = nil) -> VPhoneASCFIFOTrace.Pair? {
+        VPhoneGFXFIFO.inbox(word: word, syndrome: esr, far: far ?? address, x8: x8 ?? address)
+    }
+    for word: UInt32 in [0xA900_2908, 0xA940_2909, 0xA940_2508, 0xA940_2928, 0xA940_A908, 0xA9C0_2908] {
+        try check(decode(word) == nil)
+    }
+    try check(decode(esr: 0x9200_0046) == nil && decode(x8: address + 8) == nil)
+    try check(decode(far: address + 16, x8: address + 16) == nil)
+    guard let pair = decode(), pair.offset == 0x4810, pair.first == nil, pair.second == nil else {
+        throw TestFailure("Missing GFX inbox load")
+    }
+    var io = original, adjacent = original, fifo = source
+    let status = VPhoneASCIOP.Pending(offset: 0x4110, width: 4, store: nil)
+    try check(fifo.inboxStatus(status, io: io) == nil && fifo.receive(pair, io: io) == nil)
+    for invalid in [VPhoneASCIOP.Pending(offset: 0x818, width: 8, store: nil),
+                    .init(offset: 0x818, width: 4, store: 0), .init(offset: 0x81C, width: 4, store: nil)] {
+        try check(io.claimGFX(invalid, event: .nonempty, fifo: fifo) == nil)
+    }
+    try check(io.gfxEvent == nil && io.log.count == 4)
+    try check(adjacent.claimGFX(claim, event: .adjacent, fifo: fifo) == 0x40001)
+    try check(adjacent.claimGFX(claim, event: .nonempty, fifo: fifo) == nil)
+    try check(fifo.inboxStatus(status, io: adjacent) == nil && fifo.receive(pair, io: adjacent) == nil)
+    try check(io.claimGFX(claim, event: .nonempty, fifo: fifo) == 0x40000)
+    try check(io.claimGFX(claim, event: .nonempty, fifo: fifo) == nil)
+    try check(!io.canReceive(on: .nonempty) && io.log.count == 5 && io.fifoMask == 0x1101)
+    try check(io.log.last?.offset == 0x818 && io.log.last?.write == false && io.log.last?.value == 0x40000)
+    try check(fifo.receive(pair, io: io) == nil)
+    for invalid in [claim, .init(offset: 0x4110, width: 8, store: nil), .init(offset: 0x4110, width: 4, store: 1),
+                    .init(offset: 0x4114, width: 4, store: nil)] {
+        try check(fifo.inboxStatus(invalid, io: io) == nil)
+    }
+    try check(fifo.trace.log.count == 5 && fifo.inboxStatus(status, io: io) == 0x10_0101)
+    try check(fifo.inboxStatus(status, io: io) == nil && fifo.receive(pair, io: adjacent) == nil)
+    for invalid in [VPhoneASCFIFOTrace.Pair(offset: 0x4818, first: nil, second: nil),
+                    .init(offset: 0x4810, first: 0, second: nil), .init(offset: 0x4810, first: nil, second: 0)] {
+        try check(fifo.receive(invalid, io: io) == nil)
+    }
+    try check(fifo.trace.log.count == 6 && fifo.trace.messagesForIOP == 1 && fifo.trace.requestIRQ)
+    try check(fifo.trace.readingByIOP == nil && fifo.trace.receivedByIOP.isEmpty)
+    let result = fifo.receive(pair, io: io)
+    try check(result?.0 == ack.data && result?.1 == 0 && fifo.receive(pair, io: io) == nil)
+    try check(fifo.trace.receivedByIOP == [ack] && fifo.trace.readingByIOP == nil)
+    try check(fifo.trace.log.count == 8 && fifo.trace.messagesForIOP == 0 && !fifo.trace.requestIRQ)
+    try check(!fifo.trace.map.complete && fifo.trace.requestedSystemEndpoints == nil)
+    try check(source.trace.log.count == 5 && source.trace.messagesForIOP == 1 && original.gfxEvent == nil)
 }

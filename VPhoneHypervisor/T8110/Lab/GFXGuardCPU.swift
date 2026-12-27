@@ -314,6 +314,14 @@ final class VPhoneGFXGuardCPU {
         }
     }
 
+    func inbox(pc: UInt64, syndrome: UInt64, far: UInt64) throws -> VPhoneASCFIFOTrace.Pair? {
+        guard mode.gfxReadsStatus, wrapperReady, report.el1SVCs == 4,
+              pc >= image.base, pc.isMultiple(of: 4), pc - image.base <= image.codeBytes - 4
+        else { return nil }
+        return try VPhoneGFXFIFO.inbox(word: image.memory.u32(Int(pc - image.base)), syndrome: syndrome,
+                                       far: far, x8: read(HV_REG_X8))
+    }
+
     func observeWrapper(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
                         system: (hv_sys_reg_t) throws -> UInt64) throws {
         guard mode == .gfxMMIOMap, !active, let deviceMap, pc >= image.base,

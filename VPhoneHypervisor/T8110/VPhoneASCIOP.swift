@@ -63,6 +63,18 @@ struct VPhoneASCIOP {
     private(set) var inboxLimit = false
 
     // An isolated GFX input only. It does not select any DCP event.
+    enum GFXEvent: UInt32 { case nonempty = 0x40000, adjacent = 0x40001 }
+    private(set) var gfxEvent: GFXEvent?
+
+    mutating func claimGFX(_ request: Pending, event: GFXEvent, fifo: VPhoneGFXFIFO) -> UInt64? {
+        guard !logFull, gfxInboxEnabled, gfxEvent == nil, fifo.wait?.level == true,
+              fifo.trace.log.count == 5, fifo.trace.messagesForIOP == 1, fifo.trace.requestIRQ,
+              request.offset == 0x818, request.width == 4, request.store == nil else { return nil }
+        gfxEvent = event
+        log.append(.init(offset: request.offset, write: false, value: event.rawValue))
+        return UInt64(event.rawValue)
+    }
+
     var gfxInboxEnabled: Bool {
         profile == .gfxFIFO && values[0x80C] == 0x6000_0001 && fifoMask == 0x1101
     }

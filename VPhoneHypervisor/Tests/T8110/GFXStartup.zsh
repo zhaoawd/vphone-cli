@@ -8,13 +8,15 @@ probes=(gfx-asc-control gfx-asc-timer gfx-asc-ipi gfx-asc-mailbox gfx-asc-aon0 g
 h5=(gfx-asc-cpu gfx-asc-svc gfx-asc-fifo)
 hello=(gfx-asc-receive gfx-asc-reply)
 irq=(gfx-asc-held gfx-asc-irq gfx-asc-claim-read)
+inbox=(gfx-asc-adjacent gfx-asc-event gfx-asc-status gfx-asc-inbox)
 rounds=1
 case "${3:-}" in
-    '') probes=(gfx-mmio-map "${probes[@]}" "${h5[@]}" "${hello[@]}" "${irq[@]}") ;;
+    '') probes=(gfx-mmio-map "${probes[@]}" "${h5[@]}" "${hello[@]}" "${irq[@]}" "${inbox[@]}") ;;
     --repeat) rounds=50 ;;
     --repeat-h5) rounds=50; probes=("${h5[@]}") ;;
     --repeat-hello) rounds=50; probes=(gfx-asc-fifo "${hello[@]}") ;;
     --repeat-irq) rounds=50; probes=("${irq[@]}") ;;
+    --repeat-inbox) rounds=50; probes=("${inbox[@]}") ;;
     *) exit 2 ;;
 esac
 
@@ -30,7 +32,7 @@ for ((run=1; run<=rounds; ++run)); do
         fi
         # The FIFO run reads the counter twice. Check both positive
         # deltas above, then exclude only their durations from equality.
-        if [[ "$probe" == gfx-asc-(fifo|receive|reply|held|irq|claim-read) ]] && (( rounds > 1 )); then
+        if (( rounds > 1 )) && [[ "$probe" == gfx-asc-(fifo|receive|reply|held|irq|claim-read|adjacent|event|status|inbox) ]]; then
             report=$(print -r -- "$report" | sed -E 's/^    "counterTicks" : [0-9]+,$/    "counterTicks" : 0,/')
         fi
         if [[ -z "${first[$probe]-}" ]]; then

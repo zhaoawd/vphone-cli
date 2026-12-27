@@ -25,6 +25,34 @@ struct VPhoneGFXFIFO {
 
     init() throws { trace = try VPhoneASCFIFOTrace() }
 
+    static func inbox(word: UInt32, syndrome: UInt64, far: UInt64, x8: UInt64) -> VPhoneASCFIFOTrace.Pair? {
+        // The first destination is also the address register. Validate
+        // its original value before either half of the load is returned.
+        guard far == VPhoneGFXPlatform.Region.wrapper.virtualBase + 0x4810, x8 == far,
+              let pair = VPhoneASCPair(word: word, syndrome: syndrome),
+              !pair.store, pair.first == 8, pair.second == 10, pair.base == 8 else { return nil }
+        return .init(offset: 0x4810, first: nil, second: nil)
+    }
+
+    mutating func inboxStatus(_ request: VPhoneASCIOP.Pending, io: VPhoneASCIOP) -> UInt64? {
+        guard wait?.level == true, io.gfxInboxEnabled, io.gfxEvent == .nonempty,
+              trace.log.count == 5, trace.requestIRQ, trace.messagesForIOP == 1,
+              request.offset == 0x4110, request.width == 4, request.store == nil else { return nil }
+        return trace.access(request)
+    }
+
+    mutating func receive(_ pair: VPhoneASCFIFOTrace.Pair, io: VPhoneASCIOP) -> (UInt64, UInt64)? {
+        guard wait?.level == true, io.gfxInboxEnabled, io.gfxEvent == .nonempty,
+              trace.log.count == 6, trace.log.last?.offset == 0x4110, trace.requestIRQ,
+              trace.messagesForIOP == 1, trace.readingByIOP == nil, trace.receivedByIOP.isEmpty,
+              pair.offset == 0x4810, pair.first == nil, pair.second == nil else { return nil }
+        var staged = trace
+        guard let words = staged.transfer(pair), staged.receivedByIOP == staged.sentByAP,
+              staged.messagesForIOP == 0, staged.readingByIOP == nil, !staged.requestIRQ else { return nil }
+        trace = staged
+        return words
+    }
+
     static func outbox(word: UInt32, syndrome: UInt64, far: UInt64,
                        read: (UInt32) throws -> UInt64) rethrows -> VPhoneASCFIFOTrace.Pair? {
         guard far == VPhoneGFXPlatform.Region.wrapper.virtualBase + 0x4820,

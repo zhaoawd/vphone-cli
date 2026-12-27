@@ -60,6 +60,7 @@ func testGFXWalk() throws {
 
 func testGFXImages(_ directory: URL) throws {
     let board = try VPhoneD16Board(directory: directory)
+    try testGFXFIFO(board)
     try rejects { _ = try VPhoneGFXPlatform(board.devices["dcp"], inputs: .both) }
     let images = try VPhoneASCPreload.loadGFX(directory)
     try check(images.map(\.tag) == ["a000", "b000"])
