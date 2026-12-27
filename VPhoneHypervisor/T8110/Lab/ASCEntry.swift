@@ -169,10 +169,16 @@ enum VPhoneASCEntry {
         case displayOffOnFrames = "display-off-on-frames"
         case displayOffOnRedrawHPDPending = "display-off-on-redraw-hpd-pending"
         case displayOffOnRedrawHPD = "display-off-on-redraw-hpd"
+        case displayOffOnRedrawTimingsPending = "display-off-on-redraw-timings-pending"
+        case displayOffOnRedrawColorsPending = "display-off-on-redraw-colors-pending"
+        case displayOffOnRedrawModes = "display-off-on-redraw-modes"
 
+        private static let redrawQueries: [Self] = [.displayOffOnRedrawHPDPending, .displayOffOnRedrawHPD,
+                                                    .displayOffOnRedrawTimingsPending, .displayOffOnRedrawColorsPending,
+                                                    .displayOffOnRedrawModes]
         private static let nextModes: [Self] = [.displayOffOnNextIdle, .displayOffOnNextZero, .displayOffOnNextIRQ,
                                                 .displayOffOnNextWrites, .displayOffOnNextPending, .displayOffOnNext,
-                                                .displayOffOnFrames, .displayOffOnRedrawHPDPending, .displayOffOnRedrawHPD]
+                                                .displayOffOnFrames] + redrawQueries
         private static let redrawModes: [Self] = [.displayOffOnBeginPending, .displayOffOnLayerPending, .displayOffOnLayer,
                                                   .displayOffOnPlane, .displayOffOnFrameWrites, .displayOffOnFrameFirst,
                                                   .displayOffOnFramePending, .displayOffOnFrame] + nextModes
@@ -502,7 +508,7 @@ enum VPhoneASCEntry {
         var receivesWakeMode: Bool { self == .displayOffOnModeReply || plansRedraw }
         var plansRedraw: Bool { Self.redrawModes.contains(self) }
         var plansNext: Bool { Self.nextModes.contains(self) }
-        var queriesRedraw: Bool { self == .displayOffOnRedrawHPDPending || self == .displayOffOnRedrawHPD }
+        var queriesRedraw: Bool { Self.redrawQueries.contains(self) }
         private var repeatsRedraw: Bool { self == .displayOffOnFrames || queriesRedraw }
         var redrawIRQ: VPhoneDCPDisplayIRQ.Input? {
             switch self {
@@ -552,7 +558,14 @@ enum VPhoneASCEntry {
             return initial
         }
         func pendingWakeQuery(afterRedraw: Bool) -> VPhoneDCPAFK.Operation? {
-            if afterRedraw { return self == .displayOffOnRedrawHPDPending ? .hpd : nil }
+            if afterRedraw {
+                return switch self {
+                case .displayOffOnRedrawHPDPending: .hpd
+                case .displayOffOnRedrawTimingsPending: .timing
+                case .displayOffOnRedrawColorsPending: .color
+                default: nil
+                }
+            }
             return switch self {
             case .displayOffOnHPDPending: .hpd
             case .displayOffOnTimingsPending: .timing
@@ -786,8 +799,16 @@ enum VPhoneASCEntry {
                     let tail: Self = self == .displayResume ? .displayModes : self
                     let step = Int(sequence) - last
                     if queriesRedraw {
-                        let queries = step - 7 - 3 * (total - swaps)
-                        if queries >= 0 { return queries == 0 ? .hpd : nil }
+                        let index = step - 7 - 3 * (total - swaps)
+                        if index >= 0 {
+                            let color = self == .displayOffOnRedrawColorsPending || self == .displayOffOnRedrawModes
+                            switch index {
+                            case 0: return .hpd
+                            case 1 where color || self == .displayOffOnRedrawTimingsPending: return .timing
+                            case 2 where color: return .color
+                            default: return nil
+                            }
+                        }
                     }
                     if repeatsRedraw, step >= 10 {
                         return [VPhoneDCPAFK.Operation.swapBegin, .swapLayer, .swapEnd][(step - 10) % 3]

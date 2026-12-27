@@ -1410,10 +1410,66 @@ private func testAFKRedrawHPD(_ complete: VPhoneASCFIFOTrace, _ initial: Data, w
                                      extraFields: [18, 19, 20, 24, 28, 56, 60, 64, 68, 70, 72, 76])
         try check(reply.phase == .queried && reply.sequence == last.sequence + 1)
         try check(reply.redrawHPD?.header == header && reply.redrawHPD?.word52 == word52)
+        try check(reply.canPost(.timing) && !reply.canPost(.color) && !reply.canPost(.setMode))
         try check(reply.redrawHPD?.fields == .init(word4: word4, word36: 0) && reply.redrawHPD?.hpd == last.hpd)
         try check(reply.finalHPD == last.finalHPD && reply.wakeHPD == last.wakeHPD && reply.wakeHPDHeader == last.wakeHPDHeader)
         try check(reply.swapID == last.swapID && reply.layer == last.layer && reply.endFields == last.endFields)
         try check(!reply.canPost(.hpd, hpdCheck: .afterRedraw) && !reply.canPost(.panelOff) && !reply.canPost(.swapBegin))
+        try testAFKRedrawModes(peer, bytes, message, high: high)
+    }
+}
+
+private func testAFKRedrawModes(_ sent: VPhoneASCFIFOTrace, _ initial: Data, _ notification: UInt64, high: Bool) throws {
+    var peer = sent, bytes = initial
+    try check(peer.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
+    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+    guard let last = peer.afk, last.redrawHPD != nil else { throw TestFailure("Missing HPD after the last redraw") }
+    let rx = 16384
+    for op in [VPhoneDCPAFK.Operation.timing, .color] {
+        let timing = op == .timing
+        let cursor = Int(bytes.u32(rx + 64)), next = cursor + 128, entry = rx + 192 + cursor
+        let word = UInt64(0x85) << 48 | UInt64(cursor) << 32 | UInt64(next) << 16 | UInt64(cursor)
+        try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(op, in: $0)) }
+        let queued = peer
+        try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+        bytes.putLE(bytes.u32(128), at: 64)
+        bytes.putLE(UInt32(next), at: rx + 128)
+        let echo = VPhoneDCPAFK.commandHeader(last.sequence + (timing ? 1 : 2))
+        // Vary the opaque words independently of the pre-redraw list.
+        for (offset, value): (Int, UInt32) in [
+            (0, 0x2050_4F49), (4, 80), (8, 19), (16, high ? 0x6000_0000 | echo : echo),
+            (20, high ? 0xF812_FDC7 : 0), (32, 40), (36, 0x00C0_2004), (48, 1),
+            (60, op.opcode), (64, 36), (68, 1), (72, 1), (76, timing ? 1080 : 1),
+            (80, timing ? 2340 : 1), (84, timing ? 60 << 16 : 2), (88, timing ? 12 : 32), (92, 13),
+        ] { bytes.putLE(value, at: entry + offset) }
+        let changed = [18, 19, 20, 24, 28, 56, 60, 64, 68, 72, 76, 80, 84] + (timing ? [] : [88])
+        let reply = try testAFKReply(queued, peer, bytes, word, next: next, extraFields: changed)
+        try check(reply.redrawHPD == last.redrawHPD && reply.wakeTiming == last.wakeTiming && reply.wakeColor == last.wakeColor)
+        try check(reply.timing == last.timing && reply.color == last.color && reply.finalTiming == nil && reply.finalColor == nil)
+        try check(reply.layer == last.layer && reply.swapID == last.swapID && reply.endResult == 0)
+        try check(reply.redrawTiming == .init(valid: 1, width: 1080, height: 2340, fpsRaw: 60 << 16, word4: 12, word5: 13))
+        if timing { try check(reply.redrawColor == nil && reply.phase == .timingReply) }
+        else {
+            try check(reply.redrawColor == .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 32, word5: 13))
+            try check(reply.phase == .colorReply)
+        }
+        try check(reply.canPost(.color) == timing && !reply.canPost(.timing) && !reply.canPost(.setMode))
+        for extra in [false, true] {
+            var bad = peer, copy = bytes
+            if extra {
+                copy.putLE(UInt32(next + 64), at: rx + 128)
+            } else {
+                copy.putLE(high ? echo : 0x6000_0000 | echo, at: entry + 16)
+                copy.putLE(high ? UInt32(0) : 0xF812_FDC7, at: entry + 20)
+            }
+            let before = copy
+            try check(bad.transfer(.init(offset: 0x4820, first: word, second: 35)) != nil)
+            try copy.withUnsafeMutableBytes { try bad.receiveAFK($0) }
+            try check(try bad.pendingMessages().count == 1 && before == copy && bad.afk?.query == op)
+            try check(bad.afk?.redrawTiming == peer.afk?.redrawTiming && bad.afk?.redrawColor == nil)
+        }
+        try check(peer.transfer(.init(offset: 0x4820, first: word, second: 35)) != nil)
+        try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
     }
 }
 
@@ -1536,6 +1592,7 @@ private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTra
         try check(peer.afk?.wakeHPD == sent.afk?.wakeHPD && peer.afk?.wakeHPDFields == sent.afk?.wakeHPDFields)
         try check(peer.afk?.wakeHPDHeader == sent.afk?.wakeHPDHeader)
         try check(peer.afk?.redrawHPD == sent.afk?.redrawHPD)
+        try check(peer.afk?.redrawTiming == sent.afk?.redrawTiming && peer.afk?.redrawColor == sent.afk?.redrawColor)
         try check(peer.afk?.wakeModeHeader == sent.afk?.wakeModeHeader && peer.afk?.wakeModeResult == sent.afk?.wakeModeResult)
         try check(peer.afk?.wakeModeFields == sent.afk?.wakeModeFields)
         try check(peer.afk?.wakeBeginHeader == sent.afk?.wakeBeginHeader && peer.afk?.nextEndHeader == sent.afk?.nextEndHeader)

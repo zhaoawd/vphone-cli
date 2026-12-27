@@ -98,6 +98,8 @@ struct VPhoneDCPAFK: Encodable {
         let hpd: HPD
     }
     private(set) var redrawHPD: RedrawHPD?
+    private(set) var redrawTiming: Timing?
+    private(set) var redrawColor: Color?
     private(set) var wakeBeginHeader: UInt32?
     private(set) var nextEndHeader: UInt32?
     private(set) var swapID: UInt32?
@@ -387,7 +389,7 @@ struct VPhoneDCPAFK: Encodable {
         // The two observed wake formats each retain their high byte
         // and word pair across GET_HPD and the two mode lists.
         let redraw = operation == .swapBegin && redrawIndex == 0
-        let afterRedraw = operation == .hpd && redrawIndex != nil
+        let afterRedraw = operation != .swapBegin && redrawIndex != nil
         let high: UInt32 = redraw || afterRedraw ? 0x6000_0000 : 0x4100_0000
         let alternate = wakeResult != nil && data.u32(0) == (high | echo)
         guard alternate || data.u32(0) == echo else { return false }
@@ -416,7 +418,7 @@ struct VPhoneDCPAFK: Encodable {
             } else {
                 guard data.u64(52) == 0, data.u32(60) == 0x1C0, data.u32(68) == 0x100 else { return false }
             }
-        } else if afterRedraw {
+        } else if afterRedraw && operation == .hpd {
             // Byte 52 is the connection flag. Preserve the other
             // bytes independently, including bit 16 on the second redraw.
             guard sequence == beginSequence + 3, priorCount + 1 == redrawSeries?.rawValue,
@@ -424,6 +426,12 @@ struct VPhoneDCPAFK: Encodable {
                   fields == ReplyFields(word4: alternate ? 0xF812_FDC7 : 0, word36: 0),
                   data.u32(52) == (redrawIndex == 1 ? 0x10001 : 1),
                   data.u32(56) == 1, data.u32(60) == 1 else { return false }
+        } else if afterRedraw {
+            // The mode lists echo the high header bits and field pair
+            // of the HPD reply immediately before them.
+            guard let redrawHPD, fields == redrawHPD.fields,
+                  data.u32(0) == ((redrawHPD.header & 0xFF00_0000) | echo),
+                  sequence == beginSequence + (operation == .timing ? 4 : 5) else { return false }
         } else if wakeResult != nil {
             guard wakeResult == 0, fields == ReplyFields(word4: alternate ? .max : 0, word36: 0) else { return false }
             switch operation {
@@ -469,7 +477,10 @@ struct VPhoneDCPAFK: Encodable {
             guard data.u32(52) == 1 else { return false }
             let value = Timing(valid: data.u32(56), width: data.u32(60), height: data.u32(64),
                                fpsRaw: data.u32(68), word4: data.u32(72), word5: data.u32(76))
-            if wakeResult != nil { wakeTiming = value }
+            if afterRedraw {
+                guard value.matchesDisplay(wakeTiming) else { return false }
+                redrawTiming = value
+            } else if wakeResult != nil { wakeTiming = value }
             else if swapID == nil { timing = value }
             else { finalTiming = value }
             phase = .timingReply
@@ -477,7 +488,10 @@ struct VPhoneDCPAFK: Encodable {
             guard data.u32(52) == 1 else { return false }
             let value = Color(valid: data.u32(56), colorimetry: data.u32(60), eotf: data.u32(64),
                               encoding: data.u32(68), bpp: data.u32(72), word5: data.u32(76))
-            if wakeResult != nil { wakeColor = value }
+            if afterRedraw {
+                guard value.matchesDisplay(wakeColor) else { return false }
+                redrawColor = value
+            } else if wakeResult != nil { wakeColor = value }
             else if swapID == nil { color = value }
             else { finalColor = value }
             phase = .colorReply
@@ -513,6 +527,10 @@ struct VPhoneDCPAFK: Encodable {
         case (.announced, .panelOn), (.announced, .hpd): sequence == 0
         case (.powerReply, .hpd): sequence == 1 && powerResult == 0
         case (.queried, .panelOn): sequence == beginSequence + 4 && disconnectedAfterOff
+        case (.queried, .timing) where redrawHPD != nil:
+            sequence == beginSequence + 3 && redrawHPD?.hpd == HPD(result: 0, connected: true, timingCount: 1, colorCount: 1)
+        case (.timingReply, .color) where redrawHPD != nil:
+            sequence == beginSequence + 4 && redrawTiming?.matchesDisplay(wakeTiming) == true && redrawHPD?.hpd.colorCount == 1
         case (.queried, .timing) where wakeResult != nil:
             sequence == beginSequence + 6 && wakeResult == 0 &&
                 wakeHPD == HPD(result: 0, connected: true, timingCount: 1, colorCount: 1)

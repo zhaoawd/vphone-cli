@@ -257,6 +257,7 @@ enum VPhoneFirmwareEntry {
         let swaps = peerMode?.swapCount(in: series) ?? 1
         let initialSeries = try peerMode?.seriesBeforeWake(series) ?? series
         let initialSwaps = peerMode?.swapCount(in: initialSeries) ?? 1
+        let queriesRedraw = peerMode?.queriesRedraw == true
         let mapsGFXDevices, measureGFX: Bool
         if case let .asc(mode, _, _) = target {
             mapsGFXDevices = mode.gfxInputs == .both
@@ -707,7 +708,7 @@ enum VPhoneFirmwareEntry {
             }
             let waitForTimer = delivery?.waitingForSwapTimer == true
             let hpdCheck: VPhoneDCPAFK.HPDCheck? = checkPair ? .afterPair :
-                peerMode?.queriesRedraw == true && fifo?.afk?.redrawIndex != nil ? .afterRedraw : nil
+                queriesRedraw && fifo?.afk?.redrawIndex != nil ? .afterRedraw : nil
             if translated, !waitForTimer, let rings, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence, swaps: initialSwaps, total: swaps),

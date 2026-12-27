@@ -36,6 +36,13 @@ private struct WakeSetReport: Decodable {
         let gp12, sleepGP12, wakeGP13: Key
         let wakeGP12, wakeNextGP13: Key?
     }
+    struct Syslog: Decodable {
+        struct Record: Decodable {
+            let index: Int
+            let message: String
+        }
+        let records: [Record]
+    }
     struct AFK: Decodable {
         struct Fields: Decodable, Equatable { let word4, word36: UInt32 }
         struct RedrawHPD: Decodable {
@@ -73,6 +80,8 @@ private struct WakeSetReport: Decodable {
         let powerResult, modeResult, offResult, wakeResult: Int
         let hpd, finalHPD, wakeHPD: VPhoneDCPAFK.HPD
         let redrawHPD: RedrawHPD?
+        let redrawTiming: VPhoneDCPAFK.Timing?
+        let redrawColor: VPhoneDCPAFK.Color?
         let timing, wakeTiming: VPhoneDCPAFK.Timing
         let color, wakeColor: VPhoneDCPAFK.Color
         let wakeModeHeader, wakeModeResult: UInt32?
@@ -160,6 +169,7 @@ private struct WakeSetReport: Decodable {
     let afk: AFK
     let afkProgress: Progress
     let smc: SMC
+    let syslog: Syslog?
     let dsi: DSI
     let wakeDSI: DSI?
     let stop: String
@@ -174,6 +184,18 @@ private struct WakeSetReport: Decodable {
 private enum RedrawQuery: String {
     case hpdPending = "redraw-hpd-pending"
     case hpd = "redraw-hpd"
+    case timingsPending = "redraw-timings-pending"
+    case colorsPending = "redraw-colors-pending"
+    case modes = "redraw-modes"
+
+    var commands: Int {
+        switch self {
+        case .hpdPending, .hpd: 1
+        case .timingsPending: 2
+        case .colorsPending, .modes: 3
+        }
+    }
+    var pending: Bool { self != .hpd && self != .modes }
 }
 
 func testDCPWakeSet(_ requested: String, count total: Int, data: Data) throws {
@@ -203,6 +225,8 @@ func testDCPWakeSet(_ requested: String, count total: Int, data: Data) throws {
     try check(report.pendingForIOP == 0 && report.pipe.modeStep == 6)
     try check(afk.series == count && report.pipe.series == count)
     if query == nil { try check(afk.redrawHPD == nil) }
+    if query != .colorsPending && query != .modes { try check(afk.redrawTiming == nil) }
+    if query != .modes { try check(afk.redrawColor == nil) }
     if !frame { try check(report.pipe.redraw == nil && report.wakePerformance == nil) }
     if redraw {
         try testWakeLayer(report, control, total, frame: frame, query: query)
@@ -277,26 +301,52 @@ private func testRedrawQuery(_ report: WakeSetReport, _ query: RedrawQuery, _ to
     let connected = VPhoneDCPAFK.HPD(result: 0, connected: true, timingCount: 1, colorCount: 1)
     try check(afk.hpd == connected && afk.wakeHPD == connected)
     try check(afk.finalHPD == .init(result: 0, connected: false, timingCount: 0, colorCount: 0))
-    try check(afk.sequence == 13 + 3 * total && afk.endResult == 0 && afk.swapID == total + 1)
+    try check(afk.sequence == 12 + 3 * total + query.commands && afk.endResult == 0 && afk.swapID == total + 1)
+    if query.pending {
+        let message = UInt64(0x85) << 48 | UInt64(rx.reader) << 32 | UInt64(rx.writer) << 16 | UInt64(rx.reader)
+        try check(report.toAP == [.init(endpoint: 35, data: message)])
+        try check(afk.phase == "querying" && afk.query == 2 + query.commands)
+    } else {
+        try check(afk.phase == (query == .hpd ? "queried" : "colorReply") && afk.query == nil)
+        try check(report.pendingOffWords == nil && report.toAP.isEmpty && rx.reader == rx.writer)
+    }
     let header, word4: UInt32
     if query == .hpdPending {
         guard let words = report.pendingOffWords, words.count == 16 else { throw TestFailure("Missing final HPD packet") }
-        try check(afk.phase == "querying" && afk.query == 3 && afk.redrawHPD == nil)
+        try check(afk.redrawHPD == nil)
         try check(words[2 ... 5].elementsEqual([0, 0, 24, 0x00C0_2004]))
         try check(words[8...].elementsEqual([1, 0, 0, 3, 20, word52, 1, 1]))
-        let message = UInt64(0x85) << 48 | UInt64(rx.reader) << 32 | UInt64(rx.writer) << 16 | UInt64(rx.reader)
-        try check(report.toAP == [.init(endpoint: 35, data: message)])
         header = words[0]
         word4 = words[1]
     } else {
         guard let result = afk.redrawHPD else { throw TestFailure("Missing final HPD result") }
-        try check(afk.phase == "queried" && afk.query == nil && report.pendingOffWords == nil)
-        try check(report.toAP.isEmpty && rx.reader == rx.writer && result.hpd == connected)
+        try check(result.hpd == connected)
         try check(result.word52 == word52 && result.fields.word36 == 0)
         header = result.header
         word4 = result.fields.word4
     }
     try check((header == echo && word4 == 0) || (header == (0x6000_0000 | echo) && word4 == 0xF812_FDC7))
+    guard query.commands > 1 else { return }
+    // Compare the D16AP trailing words separately from the mode parameters.
+    let timing = VPhoneDCPAFK.Timing(valid: 1, width: 1080, height: 2340, fpsRaw: 60 << 16,
+                                     word4: total == 4 ? 0x41FD_F128 : word4 == 0 ? 0 : 0x38,
+                                     word5: total == 4 ? .max : 0)
+    let color = VPhoneDCPAFK.Color(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 32, word5: 0)
+    try check(timing.matchesDisplay(afk.wakeTiming) && color == afk.wakeColor)
+    if query.commands == 3 { try check(afk.redrawTiming == timing) }
+    if query == .modes {
+        try check(afk.redrawColor == color)
+        return
+    }
+    guard let words = report.pendingOffWords, words.count == 20 else { throw TestFailure("Missing final mode packet") }
+    let modeEcho = UInt32(afk.sequence & 255) << 8 | 2
+    try check(words[0] == (header & 0xFF00_0000 | modeEcho) && words[1] == word4)
+    try check(words[2 ... 5].elementsEqual([0, 0, 40, 0x00C0_2004]))
+    try check(words[8 ... 13].elementsEqual([1, 0, 0, query == .timingsPending ? 4 : 5, 36, 1]))
+    let record = query == .timingsPending ?
+        [timing.valid, timing.width, timing.height, timing.fpsRaw, timing.word4, timing.word5] :
+        [color.valid, color.colorimetry, color.eotf, color.encoding, color.bpp, color.word5]
+    try check(words[14...].elementsEqual(record))
 }
 
 private func testWakeLayer(_ report: WakeSetReport, _ mode: String, _ total: Int, frame: Bool, query: RedrawQuery?) throws {
@@ -311,7 +361,7 @@ private func testWakeLayer(_ report: WakeSetReport, _ mode: String, _ total: Int
     if !consumed { try check(afk.endResult == nil && afk.endFields == nil) }
     if mode != "next" && !series { try check(afk.nextEndHeader == nil) }
     let endSequence = sequence + (begin ? 0 : frame ? 2 : 1) + 3 * following
-    try check(afk.sequence == endSequence + (query == nil ? 0 : 1))
+    try check(afk.sequence == endSequence + (query?.commands ?? 0))
     guard let previous = afk.previousSwap, let first = afk.earlierSwaps.first, let prior = afk.earlierSwaps.last else {
         throw TestFailure("Missing pre-wake swap history")
     }
@@ -382,8 +432,8 @@ private func testWakeLayer(_ report: WakeSetReport, _ mode: String, _ total: Int
             try check(afk.phase == "layerReply" && afk.layerWord4 == 0 && afk.layerResult == 0)
         }
     }
-    try testWakeCursors(report, pending: pending || query == .hpdPending, awaitingReply: frame && !pending && !consumed,
-                        extra: query == nil ? 0 : 1)
+    try testWakeCursors(report, pending: pending || query?.pending == true, awaitingReply: frame && !pending && !consumed,
+                        extra: query?.commands ?? 0)
 }
 
 private func testWakePlane(_ plane: WakeSetReport.Pipe.Redraw.Plane, _ log: ArraySlice<WakeSetReport.Pipe.Word>,
@@ -606,9 +656,27 @@ private func testWakeCursors(_ report: WakeSetReport, pending: Bool, awaitingRep
     try check(sequence == afk.sequence && tx == afk.writeCursor && rx == afk.readCursor)
     try check(report.afkProgress.rx.writer == writer && afk.txWraps == sent && afk.rxWraps == received)
     if let total = afk.redrawSeries, total > afk.series + 2 || extra > 0 {
-        let count = (total == 3 ? 198 : 202) + 3 * total + extra
+        // Each list query after HPD emits one syslog notification before
+        // the reply. The AP acknowledges it on the same endpoint.
+        let logs = max(0, extra - 1)
+        let count = (total == 3 ? 198 : 202) + 3 * total + extra + logs
         try check(report.sentByAP == report.receivedByIOP && report.sentByAP.count == count)
         try check(report.receivedByAP.count == report.sentByAP.count - (pending ? 2 : 1))
+        if logs > 0 {
+            let requests = Array(report.sentByAP.suffix(2 * logs))
+            let responses = Array((report.receivedByAP + report.toAP).suffix(2 * logs))
+            guard let records = report.syslog?.records.suffix(logs), records.count == logs else {
+                throw TestFailure("Missing mode query syslog records")
+            }
+            try check(responses.count == 2 * logs)
+            for (i, record) in records.enumerated() {
+                let slot = (total == 3 ? 32 : 36) + i
+                try check(record.index == slot && record.message == (i == 0 ? "getTimingModesRequest" : "getColorModesRequest"))
+                let log = VPhoneASCMailbox.Message(endpoint: 2, data: 0x0050_0000_0000_0000 | UInt64(slot))
+                try check(requests[2 * i].endpoint == 35 && requests[2 * i + 1] == log)
+                try check(responses[2 * i] == log && responses[2 * i + 1].endpoint == 35)
+            }
+        }
         let sent = report.sentByAP.filter { $0.endpoint == 35 }
         let received = report.receivedByAP.filter { $0.endpoint == 35 }
         try check(sent.count == sequence + 3 && sent.dropFirst(3).allSatisfy { $0.data == 0x00A2_0000_0000_0000 })
