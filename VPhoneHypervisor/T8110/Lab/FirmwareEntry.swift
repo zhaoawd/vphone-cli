@@ -56,6 +56,7 @@ enum VPhoneFirmwareEntry {
         let initialAON, finalAON, preLLCFlush: UInt32?
         let contextPointer: UInt64?
         let io: [VPhoneASCIOP.Access]?
+        let gfxCPUIO: [VPhoneGFXCPUIO.Access]?
         let smc: VPhoneDCPSMC?
         let pendingIO: VPhoneASCIOP.Pending?
         let afk: VPhoneDCPAFK?
@@ -130,6 +131,7 @@ enum VPhoneFirmwareEntry {
 
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
                         virtual: UInt64?, codeEnd: UInt64, gfx initialGFX: VPhoneGFXEntry? = nil,
+                        gfxCPU initialGFXCPU: VPhoneGFXCPUIO? = nil,
                         io initial: VPhoneASCIOP? = nil,
                         smc initialSMC: VPhoneDCPSMC? = nil,
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
@@ -145,6 +147,7 @@ enum VPhoneFirmwareEntry {
                         changedPages: () throws -> Changes) throws -> Observation {
         var io = initial
         var gfx = initialGFX
+        var gfxCPU = initialGFXCPU
         var guarded: VPhoneGFXGuardCPU?
         var smc = initialSMC
         var display = initialDisplay
@@ -165,17 +168,19 @@ enum VPhoneFirmwareEntry {
         var inboxLine: VPhoneASCIOP.InboxLine?
         var observedMDSCR: UInt64?
         var levels = [Bool]()
-        if case let .asc(mode, _, _) = target, mode.fifoEnabled {
+        if case let .asc(mode, _, _) = target, mode.fifoEnabled || mode.gfxASCFIFOEnabled {
             fifo = try .init()
-            delay = mode.delay
-            services = mode.startsServices
-            peerMode = mode
-            discover = mode == .epmap || services
-            reply = mode.replyEnabled && delay == nil
-            injectIRQ = mode.injectIRQ
-            edge = mode.edge
-            inboxLine = mode.inboxLine
-            if mode.sendWake { try fifo?.wake() }
+            if mode.fifoEnabled {
+                delay = mode.delay
+                services = mode.startsServices
+                peerMode = mode
+                discover = mode == .epmap || services
+                reply = mode.replyEnabled && delay == nil
+                injectIRQ = mode.injectIRQ
+                edge = mode.edge
+                inboxLine = mode.inboxLine
+                if mode.sendWake { try fifo?.wake() }
+            }
         }
         var pendingIO: VPhoneASCIOP.Pending?
         var cpu: hv_vcpu_t = 0
@@ -208,16 +213,18 @@ enum VPhoneFirmwareEntry {
         if case let .asc(mode, _, _) = target { isGFXMap = mode.gfxPlatformAddresses } else { isGFXMap = false }
         let swaps = peerMode?.swapCount(in: series) ?? 1
         let isolatedBudget = peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
-            (peerMode?.collectsLogs == true || isGFXMap ? 1000 : 200)
+            (isGFXMap ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200))
         let milliseconds = didSwap == nil ? isolatedBudget :
             15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
         var displayTiming = peerMode == .displayCycle && didSwap == nil ?
             VPhoneDCPBootCycle.HostTiming(limitMilliseconds: milliseconds, redraw: redrawLayers) : nil
         let started = DispatchTime.now()
+        var deadline = started + .milliseconds(milliseconds)
         func reschedule(_ elapsed: UInt64) {
-            timeout.schedule(deadline: started + .nanoseconds(Int(elapsed)), repeating: .milliseconds(10))
+            deadline = started + .nanoseconds(Int(elapsed))
+            timeout.schedule(deadline: deadline, repeating: .milliseconds(10))
         }
-        timeout.schedule(deadline: started + .milliseconds(milliseconds), repeating: .milliseconds(10))
+        timeout.schedule(deadline: deadline, repeating: .milliseconds(10))
         timeout.setEventHandler { [cpu] in
             var id = cpu
             hv_vcpus_exit(&id, 1)
@@ -311,6 +318,9 @@ enum VPhoneFirmwareEntry {
             try requireHV(hv_vcpu_run(cpu), "run isolated firmware entry")
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "firmware PC")
             let event = pointer.pointee
+            if event.reason == HV_EXIT_REASON_CANCELED, DispatchTime.now() < deadline {
+                continue
+            }
             guard setup, writes.count + reads.count < registerLimit, stores.count < 1024,
                   event.reason == HV_EXIT_REASON_EXCEPTION else { break }
             let fault = event.exception
@@ -502,7 +512,7 @@ enum VPhoneFirmwareEntry {
             }
             let smcWindow = smc?.window
             let toSMC = smcWindow.map { fault.physical_address >= $0.base && fault.physical_address - $0.base < $0.size } == true
-            if translated, fifo != nil, let window = toSMC ? smcWindow : io?.window, case let .asc(_, image, _) = target,
+            if translated, fifo != nil, guarded?.active != true, let window = toSMC ? smcWindow : io?.window, case let .asc(_, image, _) = target,
                pc.isMultiple(of: 4), pc - image.base <= UInt64(image.codeBytes - 4),
                let pair = VPhoneASCPair(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome),
                fault.physical_address >= window.base, fault.physical_address - window.base <= window.size - 16,
@@ -570,7 +580,8 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance DCP post-index store")
                 continue
             }
-            if translated, display != nil, case let .asc(_, image, _) = target,
+            if translated, display != nil || gfxCPU != nil, guarded?.active != true,
+               case let .asc(_, image, _) = target,
                pc.isMultiple(of: 4), image.codeBytes >= 4, pc - image.base <= UInt64(image.codeBytes - 4),
                let operation = VPhoneARM64PreIndex(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome) {
                 let base = hv_reg_t(rawValue: HV_REG_X0.rawValue + operation.base)
@@ -581,8 +592,10 @@ enum VPhoneFirmwareEntry {
                 if operation.store {
                     try requireHV(hv_vcpu_get_reg(cpu, data, &operand), "read DCP indexed store")
                 }
-                guard let value = display?.access(ipa: fault.physical_address, write: operation.store ? operand : nil,
-                                                tuning: tuning) else { break }
+                let response = display?.access(ipa: fault.physical_address, write: operation.store ? operand : nil,
+                                               tuning: tuning) ??
+                    gfxCPU?.access(ipa: fault.physical_address, write: operation.store ? operand : nil, tuning: tuning)
+                guard let value = response else { break }
                 if !operation.store {
                     try requireHV(hv_vcpu_set_reg(cpu, data, value), "return DCP indexed load")
                 }
@@ -635,7 +648,8 @@ enum VPhoneFirmwareEntry {
                     }
                     result = value
                 } else if access.width == 8 {
-                    result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
+                    result = display?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning) ??
+                        gfxCPU?.access(ipa: fault.physical_address, write: access.store ? raw : nil, tuning: tuning)
                 } else if let value = display?.bank?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
                 } else if let value = display?.pmgr?.access(ipa: fault.physical_address, write: write) {
@@ -890,7 +904,7 @@ enum VPhoneFirmwareEntry {
                                rejectedPermissionWrite: rejected, sprrConfig: permissions.config == 0 ? nil : hex(permissions.config),
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush,
-                               contextPointer: tuning?.contextPointer, io: io?.log, smc: smc,
+                               contextPointer: tuning?.contextPointer, io: io?.log, gfxCPUIO: gfxCPU?.log, smc: smc,
                                pendingIO: pendingIO, afk: fifo?.afk,
                                afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
                                displayTiming: displayTiming,

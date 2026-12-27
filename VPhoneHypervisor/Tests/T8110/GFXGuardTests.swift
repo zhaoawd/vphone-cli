@@ -10,7 +10,8 @@ func testGFXGuardModel() throws {
     try testGFXGuardExceptionClassification()
     try testGFXGuardPolicyAndPermissions()
     try testGFXMapRequestAndMMIOAccess()
-    print("Verified GL1 register bank, stack boundaries, exception classification, map requests and MMIO checks")
+    try testGFXCPUIO()
+    print("Verified GL1 register bank, stack boundaries, exception classification, map requests, MMIO and CpAd checks")
 }
 
 private func testGFXGuardBank() throws {
@@ -443,4 +444,63 @@ private func testGFXMapRequestAndMMIOAccess() throws {
                                     virtual: high, text: text, sprrEL1: sprr,
                                     control: control, root: root, tables: tables)
     }
+}
+
+private func testGFXCPUIO() throws {
+    let valid = VPhoneD16Device(compatible: "iop,ascwrap-v4",
+                                windows: [.init(index: 0, base: 0x2_0640_0000, size: 0x6C000),
+                                          .init(index: 1, base: 0x2_0605_0000, size: 8)],
+                                interrupts: [], mappers: ["mapper-gfx-asc"], clockGates: [], powerGates: [])
+    var cpuIO = try VPhoneGFXCPUIO(device: valid)
+    try check(cpuIO.base == 0x2_0600_0000 && cpuIO.size == 0x40_0000)
+
+    // Reject missing device, missing secondary anchor, wrong anchor offset, or non-v4 compatible.
+    try rejects { _ = try VPhoneGFXCPUIO(device: nil) }
+    try rejects {
+        _ = try VPhoneGFXCPUIO(device: .init(compatible: "iop,ascwrap-v4",
+                                             windows: [.init(index: 0, base: 0x2_0640_0000, size: 0x6C000)],
+                                             interrupts: [], mappers: [], clockGates: [], powerGates: []))
+    }
+    try rejects {
+        _ = try VPhoneGFXCPUIO(device: .init(compatible: "iop,ascwrap-v4",
+                                             windows: [.init(index: 0, base: 0x2_0640_0000, size: 0x6C000),
+                                                       .init(index: 1, base: 0x2_0604_0000, size: 8)],
+                                             interrupts: [], mappers: [], clockGates: [], powerGates: []))
+    }
+
+    // Observed +0x120008 (zero-init control R/W with UInt32 range check) and +0x51838 (read-only EHID10 mirror).
+    let tuning = VPhoneIcestormTuning(aon: 0)
+    let controlIPA = cpuIO.base + VPhoneGFXCPUIO.controlOffset
+    let ehid10IPA = cpuIO.base + VPhoneGFXCPUIO.ehid10Offset
+    try check(controlIPA == 0x2_0612_0008 && ehid10IPA == 0x2_0605_1838)
+    try check(cpuIO.access(ipa: controlIPA, write: nil, tuning: tuning) == 0)
+    try check(cpuIO.access(ipa: ehid10IPA, write: nil, tuning: nil) == nil)
+    try check(cpuIO.access(ipa: ehid10IPA, write: nil, tuning: tuning) == 0x3000528002788)
+    try check(cpuIO.access(ipa: ehid10IPA, write: 0, tuning: tuning) == nil)
+    try check(cpuIO.access(ipa: controlIPA, write: 0x1234_5678, tuning: tuning) == 0x1234_5678)
+    try check(cpuIO.access(ipa: controlIPA, write: nil, tuning: tuning) == 0x1234_5678)
+    try check(cpuIO.access(ipa: controlIPA, write: UInt64(1) << 32, tuning: tuning) == nil)
+    for badIPA: UInt64 in [0, cpuIO.base, controlIPA + 4, cpuIO.base + cpuIO.size, 0x2_0640_0040, .max] {
+        try check(cpuIO.access(ipa: badIPA, write: nil, tuning: tuning) == nil)
+    }
+    try check(cpuIO.log.count == 4)
+
+    // Verify log capacity bound (64 entries).
+    var bounded = try VPhoneGFXCPUIO(device: valid)
+    for _ in 0 ..< 64 { try check(bounded.access(ipa: controlIPA, write: nil, tuning: tuning) == 0) }
+    try check(bounded.access(ipa: controlIPA, write: nil, tuning: tuning) == nil && bounded.log.count == 64)
+
+    // Verify observed G14P pre-indexed CpAd load (`LDR X0, [X8, #8]!`) and OUTBOX/INBOX pair ops.
+    guard let preIdx = VPhoneARM64PreIndex(word: 0xF840_8D00, syndrome: 0x9200_0006) else {
+        throw TestFailure("Missing G14P CpAd pre-indexed load decoding")
+    }
+    try check(!preIdx.store && preIdx.base == 8 && preIdx.data == 0 && preIdx.displacement == 8)
+    try check(preIdx.matches(base: 0xFFFF_FF91_0014_0000, far: 0xFFFF_FF91_0014_0008))
+    try check(!preIdx.matches(base: 0xFFFF_FF91_0014_0000, far: 0xFFFF_FF91_0014_0000))
+    guard let sendPair = VPhoneASCPair(word: 0xA900_5117, syndrome: 0x9200_0046),
+          let recvPair = VPhoneASCPair(word: 0xA940_2508, syndrome: 0x9200_0006) else {
+        throw TestFailure("Missing G14P OUTBOX/INBOX pair decoding")
+    }
+    try check(sendPair.store && sendPair.base == 8 && sendPair.first == 23 && sendPair.second == 20)
+    try check(!recvPair.store && recvPair.base == 8 && recvPair.first == 8 && recvPair.second == 9)
 }

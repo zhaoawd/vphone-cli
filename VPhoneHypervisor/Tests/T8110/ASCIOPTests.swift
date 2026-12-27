@@ -309,4 +309,16 @@ private func testGFXASCIOP(_ board: VPhoneD16Board) throws {
     try check(mailbox.masks[5] == 0xFFFF_FE1F)
     // CpAd + 0x120008 (0x206120008) is below gfx-asc wrapper base and must never be claimed as pendingIO.
     try check(mailbox.pending(ipa: 0x2_0612_0008, width: 8, store: nil) == nil)
+
+    // FIFO profile on gfx-asc + CpAd CPU-core aperture check against real D16AP DeviceTree.
+    var fifo = try VPhoneASCIOP(gfx, profile: .fifo)
+    try check(fifo.access(ipa: base + 0x80C, write: 0x6000_0001) == 0x6000_0001)
+    try check(fifo.access(ipa: base + 0x4100, write: 0x11) == 0x11)
+    try check(fifo.access(ipa: base + 0x4100, write: 0x1100) == 0x1100)
+    try check(fifo.access(ipa: base + 0x4108, write: 0x10) == 0x10 && fifo.fifoMask == 0x1101)
+    try check(fifo.canReceive(on: .nonempty))
+    var cpuIO = try VPhoneGFXCPUIO(device: gfx)
+    try check(cpuIO.base == 0x2_0600_0000)
+    try check(cpuIO.access(ipa: 0x2_0612_0008, write: nil, tuning: VPhoneIcestormTuning(aon: 0)) == 0)
+    try check(cpuIO.access(ipa: 0x2_0605_1838, write: nil, tuning: VPhoneIcestormTuning(aon: 0)) == 0x3000528002788)
 }

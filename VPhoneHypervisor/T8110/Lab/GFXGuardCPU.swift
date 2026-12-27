@@ -18,6 +18,7 @@ final class VPhoneGFXGuardCPU {
         var stackFault: Int?
         var shadow: VPhoneGFXShadowTables.Report?
         var el1Fault: VPhoneGFXSyncFault?
+        var el1SVCs: Int?
         var mapRequests: [VPhoneGFXMapRequest]?
         var mmioAccess: VPhoneGFXMMIOAccess?
     }
@@ -47,6 +48,8 @@ final class VPhoneGFXGuardCPU {
     private var dispatcherReturnedTo: Int?
     private var activeMapRequestIndex: Int?
     private var shadowWriteCount = 0
+    private var el1VectorAtNext = false
+    private var el1SVCCount = 0
     private(set) var report: Report
     private(set) var stop: String?
     private(set) var active = false
@@ -376,11 +379,31 @@ final class VPhoneGFXGuardCPU {
     func breakpoint(_ pc: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
         guard pc >= image.base, pc - image.base < image.codeBytes else { return false }
         let offset = Int(pc - image.base)
-        if mode.gfxShadowTables, !active, dispatcherReturnedTo != nil,
-           pc == (try system(HV_SYS_REG_VBAR_EL1)) {
-            try validate(system)
-            report.el1Fault = try inspectEL1Fault(system)
-            return false
+        if mode.gfxShadowTables, !active, dispatcherReturnedTo != nil {
+            let vbar = try system(HV_SYS_REG_VBAR_EL1)
+            if el1VectorAtNext, pc == vbar + 4 {
+                try put(HV_SYS_REG_DBGBVR0_EL1, vbar)
+                el1VectorAtNext = false
+                return true
+            }
+            if !el1VectorAtNext, pc == vbar {
+                try validate(system)
+                if mode.gfxASCSVCEnabled {
+                    let esr = try system(HV_SYS_REG_ESR_EL1)
+                    if esr >> 26 == 0x15 {
+                        guard el1SVCCount < 256 else {
+                            throw VPhoneT8110Error("GFX EL1 SVC observation limit reached")
+                        }
+                        el1SVCCount += 1
+                        report.el1SVCs = el1SVCCount
+                        try put(HV_SYS_REG_DBGBVR0_EL1, vbar + 4)
+                        el1VectorAtNext = true
+                        return true
+                    }
+                }
+                report.el1Fault = try inspectEL1Fault(system)
+                return false
+            }
         }
         if active, report.request != nil, pc == vectors + 0x200 {
             stop = VPhoneGFXGuardException.unexpected.stopLabel
@@ -431,6 +454,7 @@ final class VPhoneGFXGuardCPU {
             }
         }
         if report.layout.enters.contains(offset) {
+            guard !el1VectorAtNext else { throw VPhoneT8110Error("Unexpected GFX GENTER during EL1 vector step") }
             try validate(system)
             let flags = try read(HV_REG_CPSR)
             if !active, report.returnedTo != nil {

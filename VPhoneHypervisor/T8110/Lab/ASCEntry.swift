@@ -13,6 +13,7 @@ enum VPhoneASCEntry {
         case gfxMMIOMap = "mmio-map"
         case gfxASCControl = "asc-control", gfxASCTimer = "asc-timer", gfxASCIPI = "asc-ipi"
         case gfxASCMailbox = "asc-mailbox", gfxASCAON0 = "asc-aon0", gfxASCAON1 = "asc-aon1"
+        case gfxASCCPU = "asc-cpu", gfxASCSVC = "asc-svc", gfxASCFIFO = "asc-fifo"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -68,7 +69,8 @@ enum VPhoneASCEntry {
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxMMIOMap,
-                                  .gfxASCControl, .gfxASCTimer, .gfxASCIPI, .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1]
+                                  .gfxASCControl, .gfxASCTimer, .gfxASCIPI, .gfxASCMailbox, .gfxASCAON0, .gfxASCAON1,
+                                  .gfxASCCPU, .gfxASCSVC, .gfxASCFIFO]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -96,11 +98,14 @@ enum VPhoneASCEntry {
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
                                   .displayThirdIRQ, .displayCycle, .displayStream]
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
+        var gfxASCFIFOEnabled: Bool { self == .gfxASCFIFO }
+        var gfxASCSVCEnabled: Bool { self == .gfxASCSVC || gfxASCFIFOEnabled }
+        var gfxASCCPUEnabled: Bool { self == .gfxASCCPU || gfxASCSVCEnabled }
         var gfxASCAON: UInt32? {
             switch self {
             case .gfxASCAON0: 0
             case .gfxASCAON1: 1
-            default: nil
+            default: gfxASCCPUEnabled ? 0 : nil
             }
         }
         var gfxASCMailboxControl: Bool { self == .gfxASCMailbox || gfxASCAON != nil }
@@ -462,12 +467,13 @@ enum VPhoneASCEntry {
             else { capacity = mode == .panelSetMode || mode.modeSet != nil ? .displayCommands : .standard }
             io = try VPhoneASCIOP(board?.devices["dcp"], profile: profile, capacity: capacity)
         } else if mode.gfxASCControlEnabled {
-            let profile: VPhoneASCIOP.Profile = mode.gfxASCMailboxControl ? .mailbox :
-                (mode == .gfxASCIPI ? .ipi : .control)
+            let profile: VPhoneASCIOP.Profile = mode.gfxASCFIFOEnabled ? .fifo :
+                (mode.gfxASCMailboxControl ? .mailbox : (mode == .gfxASCIPI ? .ipi : .control))
             io = try VPhoneASCIOP(board?.devices["gfx-asc"], profile: profile)
         } else {
             io = nil
         }
+        let gfxCPU = try mode.gfxASCCPUEnabled ? VPhoneGFXCPUIO(device: board?.devices["gfx-asc"]) : nil
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
@@ -639,6 +645,7 @@ enum VPhoneASCEntry {
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
                                                gfx: mode.gfxSetup ? tables.map { VPhoneGFXEntry($0, restriction: restriction) } : nil,
+                                               gfxCPU: gfxCPU,
                                                io: io, smc: smc, display: display, service: service, syslog: log,
                                                channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry,
                                                series: series, prepareLayer: prepareLayer, redrawLayers: redraw != nil,

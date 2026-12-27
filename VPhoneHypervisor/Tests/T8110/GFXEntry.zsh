@@ -447,3 +447,81 @@ for initial in 0 1; do
     done
 done
 print "gfx-asc-aon0 and gfx-asc-aon1 verified S3_7_C15_C4_0 / S3_5_C15_C7_0 reads and end-to-end CpAd translation to IPA 0x206120008"
+
+result=$("$lab" gfx-asc-cpu "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+asc_cpu_svc_offsets=(235504 270184)
+asc_cpu_counter_pcs=(0xffffff80000465b0 0xffffff800004ed28)
+for index in 0 1; do
+    slot=$((index + 1))
+    guard_report=$index.gfxGuard
+    shadow=$guard_report.shadow
+    fault=$guard_report.el1Fault
+    [[ $(read_gfx_observation "$index.stop") == guestSynchronous && $(read_gfx_observation "$index.pcOffset") == 8192 ]]
+    [[ $(read_gfx_observation "$index.initialAON") == 0 && $(read_gfx_observation "$index.finalAON") == 1 ]]
+    [[ $(read_gfx_observation "$index.preLLCFlush") == 256 ]]
+    [[ $(read_gfx_observation "$index.gfxCPUIO") == 2 ]]
+    [[ $(read_gfx_observation "$index.gfxCPUIO.0.offset") == 1179656 && $(read_gfx_observation "$index.gfxCPUIO.0.write") == false && $(read_gfx_observation "$index.gfxCPUIO.0.value") == 0 ]]
+    [[ $(read_gfx_observation "$index.gfxCPUIO.1.offset") == 333880 && $(read_gfx_observation "$index.gfxCPUIO.1.write") == false && $(read_gfx_observation "$index.gfxCPUIO.1.value") == 844447076722568 ]]
+    [[ $(read_gfx_observation "$index.counterReads") == 1 && $(read_gfx_observation "$index.counterTicks") == 0 ]]
+    [[ $(read_gfx_observation "$index.counterReturnPC") == ${asc_cpu_counter_pcs[$slot]} ]]
+    [[ $(read_gfx_observation "$index.handledReads.6") == S3_3_C14_C0_1 ]]
+    [[ $(read_gfx_observation "$index.handledWrites.16") == S3_7_C15_C4_0 && $(read_gfx_observation "$index.handledWrites.17") == S3_7_C15_C4_0 ]]
+    [[ $(read_gfx_observation "$fault.classification") == nonDataAbort && $(read_gfx_observation "$fault.ec") == 21 ]]
+    [[ $(read_gfx_observation "$fault.esr") == 0x56000000 && $(read_gfx_observation "$fault.faultKind") == ec0x15 ]]
+    [[ $(read_gfx_observation "$fault.faultPCOffset") == ${asc_cpu_svc_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.io") == 38 && $(read_gfx_observation "$guard_report.mapRequests") == 2 ]]
+    [[ $(read_gfx_observation "$shadow.updates") == 275 && $(read_gfx_observation "$shadow.mappedDevicePages") == 264 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 17 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-asc-cpu completed CpAd +0x120008/+0x51838 reads, finalAON=1, and reached the first RTKit scheduler SVC #0"
+
+result=$("$lab" gfx-asc-svc "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+asc_svc_offsets=(254336 289016)
+for index in 0 1; do
+    slot=$((index + 1))
+    guard_report=$index.gfxGuard
+    [[ $(read_gfx_observation "$index.stop") == memoryWrite && $(read_gfx_observation "$index.syndrome") == 0x938a0046 ]]
+    [[ $(read_gfx_observation "$index.accessIPA") == 0x206404110 && $(read_gfx_observation "$index.pcOffset") == ${asc_svc_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.pendingIO.offset") == 16656 && $(read_gfx_observation "$index.pendingIO.width") == 4 && $(read_gfx_observation "$index.pendingIO.store") == 1 ]]
+    [[ $(read_gfx_observation "$guard_report.el1SVCs") == 1 ]]
+    ! print -r -- "$result" | plutil -extract "$guard_report.el1Fault" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.gfxCPUIO") == 2 && $(read_gfx_observation "$index.io") == 50 ]]
+    [[ $(read_gfx_observation "$index.initialAON") == 0 && $(read_gfx_observation "$index.finalAON") == 1 && $(read_gfx_observation "$index.counterReads") == 1 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-asc-svc stepped the first RTKit SVC #0 and reached ASC FIFO enable at 0x206404110"
+
+result=$("$lab" gfx-asc-fifo "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+asc_fifo_wait_offsets=(221712 256392)
+asc_fifo_wait_links=(0xffffff8000039818 0xffffff8000041f90)
+asc_fifo_send_pcs=(0xffffff800003df5c 0xffffff80000466d4)
+asc_fifo_counter_pcs=(0xffffff800003b6e0 0xffffff8000043e58)
+for index in 0 1; do
+    slot=$((index + 1))
+    guard_report=$index.gfxGuard
+    shadow=$guard_report.shadow
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$guard_report.el1SVCs") == 4 ]]
+    ! print -r -- "$result" | plutil -extract "$guard_report.el1Fault" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.io") == 51 && $(read_gfx_observation "$index.fifoMask") == 4353 ]]
+    [[ $(read_gfx_observation "$index.io.50.offset") == 16648 && $(read_gfx_observation "$index.io.50.write") == true && $(read_gfx_observation "$index.io.50.value") == 16 ]]
+    [[ $(read_gfx_observation "$index.fifoIO") == 5 ]]
+    [[ $(read_gfx_observation "$index.fifoIO.0.offset") == 16656 && $(read_gfx_observation "$index.fifoIO.0.store") == true && $(read_gfx_observation "$index.fifoIO.0.value") == 1 ]]
+    [[ $(read_gfx_observation "$index.fifoIO.1.offset") == 16656 && $(read_gfx_observation "$index.fifoIO.1.store") == false && $(read_gfx_observation "$index.fifoIO.1.value") == 131073 ]]
+    [[ $(read_gfx_observation "$index.fifoIO.2.offset") == 16660 && $(read_gfx_observation "$index.fifoIO.2.store") == false && $(read_gfx_observation "$index.fifoIO.2.value") == 131073 ]]
+    [[ $(read_gfx_observation "$index.fifoIO.3.offset") == 18464 && $(read_gfx_observation "$index.fifoIO.3.width") == 8 && $(read_gfx_observation "$index.fifoIO.3.value") == 4503599628156940 ]]
+    [[ $(read_gfx_observation "$index.fifoIO.4.offset") == 18472 && $(read_gfx_observation "$index.fifoIO.4.width") == 8 && $(read_gfx_observation "$index.fifoIO.4.value") == 0 ]]
+    [[ $(read_gfx_observation "$index.firstSend.pc") == ${asc_fifo_send_pcs[$slot]} && $(read_gfx_observation "$index.firstSend.syndrome") == 0x92000046 ]]
+    [[ $(read_gfx_observation "$index.firstSend.guestSyndrome") == 0x56000000 ]]
+    [[ $(read_gfx_observation "$index.toAP") == 1 && $(read_gfx_observation "$index.toAP.0.endpoint") == 0 && $(read_gfx_observation "$index.toAP.0.data") == 4503599628156940 ]]
+    [[ $(read_gfx_observation "$index.counterReads") == 2 && $(read_gfx_observation "$index.counterReturnPC") == ${asc_fifo_counter_pcs[$slot]} ]]
+    [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 11 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 10 ]]
+    [[ $(read_gfx_observation "$shadow.updates") == 275 && $(read_gfx_observation "$shadow.mappedDevicePages") == 264 ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-asc-fifo observed passive FIFO enable, RTKit Management HELLO (ep 0, 0x00100000000c000c), and WFI idle in both members"
