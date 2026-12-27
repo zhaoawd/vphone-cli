@@ -112,6 +112,8 @@ enum VPhoneASCEntry {
         case displayOffOnSwap = "display-off-on-swap"
         case displayOffOnProgram = "display-off-on-program"
         case displayOffOnSize = "display-off-on-size"
+        case displayOffOnACD38 = "display-off-on-acd38"
+        case displayOffOnACD7C = "display-off-on-acd7c"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -129,7 +131,8 @@ enum VPhoneASCEntry {
                                               .displayOffSelect, .displayOffNotify, .displayOffReply,
                                               .displayOffHPDPending, .displayOffHPD, .displayOffOn, .displayOffOnPMGR,
                                               .displayOffOnSelect, .displayOffOnNotify, .displayOffOnRead, .displayOffOnWrites,
-                                              .displayOffOnRestore, .displayOffOnSwap, .displayOffOnProgram, .displayOffOnSize]
+                                              .displayOffOnRestore, .displayOffOnSwap, .displayOffOnProgram, .displayOffOnSize,
+                                              .displayOffOnACD38, .displayOffOnACD7C]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -326,6 +329,8 @@ enum VPhoneASCEntry {
             case .displayOffOnSwap: .swap
             case .displayOffOnProgram: .program
             case .displayOffOnSize: .size
+            case .displayOffOnACD38: .acd38
+            case .displayOffOnACD7C: .acd7c
             default: nil
             }
         }

@@ -13,7 +13,7 @@ function cleanup_dcp_wake() {
 trap cleanup_dcp_wake EXIT
 function wake_field() { plutil -extract "$1" raw -o - "$file"; }
 function no_wake_field() {
-    if plutil -extract "$1" xml1 -o - "$file" >/dev/null 2>&1; then
+    if plutil -type "$1" "$file" >/dev/null 2>&1; then
         print -u2 "Unexpected $1 in $probe"
         return 1
     fi

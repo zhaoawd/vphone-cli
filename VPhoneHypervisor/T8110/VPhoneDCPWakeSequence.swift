@@ -2,10 +2,15 @@
 /// compressed runs. Only the second display power request can consume
 /// this trace. The original register state remains available for checks.
 struct VPhoneDCPWakeSequence: Encodable {
-    enum Step: String, Encodable { case read, writes, restore, swap, program, size }
+    enum Step: String, Encodable {
+        case read, writes, restore, swap, program, size, acd38, acd7c
+
+        var comparesACD38: Bool { self == .acd38 || self == .acd7c }
+        var comparesSize: Bool { self == .size || comparesACD38 }
+    }
     let step: Step
 
-    private enum CodingKeys: CodingKey { case step, read, writes, programWrites, swapWord, sizeWord }
+    private enum CodingKeys: CodingKey { case step, read, writes, programWrites, swapWord, sizeWord, acd38, acd7c }
     private struct Word {
         let offset: UInt64
         let value: UInt32
@@ -17,6 +22,8 @@ struct VPhoneDCPWakeSequence: Encodable {
     private var priorSize: UInt32?
     private(set) var swapWord: UInt32?
     private(set) var sizeWord: UInt32?
+    private(set) var acd38: UInt32?
+    private(set) var acd7c: UInt32?
     private(set) var read: UInt32?
     private(set) var writes = 0
     private(set) var programWrites = 0
@@ -37,7 +44,7 @@ struct VPhoneDCPWakeSequence: Encodable {
         switch step {
         case .read, .writes: return
         case .restore, .swap: guard program.count < 56 else { return }
-        case .program, .size: break
+        case .program, .size, .acd38, .acd7c: break
         }
         program.append(.init(offset: offset, value: value))
     }
@@ -49,13 +56,19 @@ struct VPhoneDCPWakeSequence: Encodable {
         if step != .read && step != .writes && program.count < counts.restored { return false }
         // Compare the last restored store with a standalone swap word.
         // This does not make the two windows aliases.
-        if step == .swap || step == .program || step == .size {
+        if step == .swap || step == .program || step.comparesSize {
             guard program[55].offset == 0x46094, program[55].value == 0,
                   let prior, prior.kind == .write, prior.window == 0, prior.start == 0x46094,
                   prior.end == prior.start, prior.firstValue == 0x0E, prior.lastValue == prior.firstValue
             else { return false }
         }
-        if step == .size {
+        if step.comparesACD38 {
+            guard program.count > 93, program[93].offset == 0xACD38, program[93].value == 0 else { return false }
+        }
+        if step == .acd7c {
+            guard program.count > 94, program[94].offset == 0xACD7C, program[94].value == 0 else { return false }
+        }
+        if step.comparesSize {
             let sizes = program.filter { $0.offset == 0xAC01C }
             guard sizes.count == 2, sizes[0].value == 0, sizes[1].value == 0x0924_0438 else { return false }
             priorSize = sizes[1].value
@@ -83,10 +96,18 @@ struct VPhoneDCPWakeSequence: Encodable {
         guard offset == word.offset else { return nil }
         let swap = programWrites == 55 ? priorSwap : nil
         let size = offset == 0xAC01C && word.value == 0 ? priorSize : nil
-        let value = swap ?? size ?? word.value
+        // Compare only the two observed stores. No read or alias is implied.
+        let changed: UInt32? = switch programWrites {
+        case 93 where step.comparesACD38, 94 where step == .acd7c: 2
+        default: nil
+        }
+        let value = swap ?? size ?? changed ?? word.value
         guard write == value else { return nil }
         if let swap { swapWord = swap }
         if let size { sizeWord = size }
+        if let changed {
+            if programWrites == 93 { acd38 = changed } else { acd7c = changed }
+        }
         programWrites += 1
         return value
     }

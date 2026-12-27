@@ -47,8 +47,22 @@ func testDCPWakeSequence() throws {
     }
     try check(!probe.started && probe.accessCount == 0)
 
-    for step in [Wake.Step.read, .writes, .restore, .swap, .program, .size] {
+    func acdTrace(_ step: Wake.Step, first: UInt64 = 0xACD38, initial: UInt32 = 0,
+                  second: UInt64? = 0xACD7C, next: UInt32 = 0) -> Wake {
         var wake = trace(step)
+        for i in 59 ..< 93 { wake.captureProgram(0xAC108, value: UInt32(i)) }
+        wake.captureProgram(first, value: initial)
+        if let second { wake.captureProgram(second, value: next) }
+        return wake
+    }
+    for var bad in [trace(.acd38), acdTrace(.acd38, first: 0xACD3C), acdTrace(.acd38, initial: 2),
+                    acdTrace(.acd7c, initial: 2), acdTrace(.acd7c, second: nil),
+                    acdTrace(.acd7c, second: 0xACD78), acdTrace(.acd7c, next: 2)] {
+        try check(!bad.begin(initial, counts: counts, prior: swap()))
+        try check(!bad.started && bad.accessCount == 0)
+    }
+    for step in [Wake.Step.read, .writes, .restore, .swap, .program, .size, .acd38, .acd7c] {
+        var wake = step == .acd38 || step == .acd7c ? acdTrace(step) : trace(step)
         try check(wake.begin(initial, counts: counts, prior: swap()))
         try check(!wake.begin(initial, counts: counts, prior: swap()))
         wake.captureTuning(0x40004, value: 99)
@@ -90,14 +104,36 @@ func testDCPWakeSequence() throws {
         }
         try check(wake.access(window: 1, offset: 0x46040, write: nil) == nil)
         try check(wake.access(window: 1, offset: 0x48154, write: 1) == 1)
-        let firstSize: UInt32 = step == .size ? size : 0
+        let firstSize: UInt32 = step == .program ? 0 : size
         try check(wake.access(window: 1, offset: 0xAC01C, write: firstSize ^ size) == nil)
         try check(wake.sizeWord == nil && wake.programWrites == 57)
         try check(wake.access(window: 1, offset: 0xAC01C, write: firstSize) == firstSize)
-        try check(wake.sizeWord == (step == .size ? size : nil))
+        try check(wake.sizeWord == (step == .program ? nil : size))
         try check(wake.access(window: 1, offset: 0xAC01C, write: 0) == nil)
         try check(wake.access(window: 1, offset: 0xAC01C, write: size) == size)
         try check(wake.access(window: 1, offset: 0x48154, write: 1) == nil)
         try check(wake.accessCount == 63 && wake.programWrites == 59)
+        if step == .acd38 || step == .acd7c {
+            for i in 59 ..< 93 {
+                try check(wake.access(window: 1, offset: 0xAC108, write: UInt32(i)) == UInt32(i))
+            }
+            try check(wake.access(window: 0, offset: 0xACD38, write: 2) == nil)
+            try check(wake.access(window: 1, offset: 0xACD38, write: nil) == nil)
+            try check(wake.access(window: 1, offset: 0xACD38, write: 0) == nil)
+            try check(wake.access(window: 1, offset: 0xACD38, write: 3) == nil)
+            try check(wake.programWrites == 93 && wake.acd38 == nil)
+            try check(wake.access(window: 1, offset: 0xACD38, write: 2) == 2)
+            try check(wake.acd38 == 2 && wake.programWrites == 94)
+            let next: UInt32 = step == .acd38 ? 0 : 2
+            try check(wake.access(window: 0, offset: 0xACD7C, write: next) == nil)
+            try check(wake.access(window: 1, offset: 0xACD7C, write: nil) == nil)
+            try check(wake.access(window: 1, offset: 0xACD38, write: next) == nil)
+            try check(wake.access(window: 1, offset: 0xACD7C, write: next ^ 2) == nil)
+            try check(wake.programWrites == 94 && wake.acd7c == nil)
+            try check(wake.access(window: 1, offset: 0xACD7C, write: next) == next)
+            try check(wake.programWrites == 95 && wake.acd7c == (step == .acd38 ? nil : 2))
+            try check(wake.access(window: 1, offset: 0xACD7C, write: next) == nil)
+            try check(wake.access(window: 1, offset: 0x48154, write: 1) == nil)
+        }
     }
 }
