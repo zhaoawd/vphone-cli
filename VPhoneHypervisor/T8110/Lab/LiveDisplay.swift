@@ -4,6 +4,11 @@ import Foundation
 /// second process and a socket pair so neither guest can address the
 /// other's RAM. The D589 callback waits for the matching plane readback.
 final class VPhoneDCPLiveDisplay {
+    enum Queries: String {
+        case last = "--display-modes"
+        case resume = "--display-resume"
+    }
+
     struct Report: Encodable {
         let firstFrame: Int
         var checkedBytes = 0
@@ -15,22 +20,25 @@ final class VPhoneDCPLiveDisplay {
     private let link: VPhoneDCPLiveLink
     private let series: VPhoneDCPAFK.Series
     private let verifyTiming: VPhoneDCPAFK.Timing?
+    private let resume: Bool
     private let stopped = DispatchSemaphore(value: 0)
     private(set) var report: Report
 
-    init(_ directory: URL, firstFrame: Int, series: VPhoneDCPAFK.Series, verifyTiming: VPhoneDCPAFK.Timing?) throws {
-        guard let executable = Bundle.main.executableURL, firstFrame >= 1 else {
+    init(_ directory: URL, firstFrame: Int, series: VPhoneDCPAFK.Series,
+         queries: Queries?, timing: VPhoneDCPAFK.Timing) throws {
+        guard let executable = Bundle.main.executableURL, firstFrame >= 1, queries != .resume || series.rawValue >= 3 else {
             throw VPhoneT8110Error("Missing DCP process or AP frame")
         }
         self.series = series
-        self.verifyTiming = verifyTiming
+        verifyTiming = queries == nil ? nil : timing
+        resume = queries == .resume
         report = Report(firstFrame: firstFrame)
         let (local, remote) = try VPhoneDCPLiveLink.pair(series: series)
         link = local
         defer { try? remote.close() }
         process.executableURL = executable
         process.arguments = ["dcp-live-worker", directory.path, String((firstFrame - 1) % 2), String(series.rawValue)]
-        if verifyTiming != nil { process.arguments?.append("--display-modes") }
+        if let queries { process.arguments?.append(queries.rawValue) }
         process.standardInput = remote
         process.standardOutput = FileHandle.nullDevice
         process.terminationHandler = { [stopped] _ in stopped.signal() }
@@ -52,9 +60,11 @@ final class VPhoneDCPLiveDisplay {
         }
         let id = index + 1
         try link.sendFrame(id, surface, pixels)
-        let reply = try link.receiveReply(id, surface, pixels, after: report.replies.last)
+        let reply = try link.receiveReply(id, surface, pixels, after: report.replies.last,
+                                          resumeTiming: resume ? verifyTiming : nil)
         if id == series.rawValue {
-            let modes = try verifyTiming.map { try link.receiveModes(after: reply, timing: $0) }
+            let pair = resume ? (id == 3 ? reply : report.replies[2]).pairModes : nil
+            let modes = try verifyTiming.map { try link.receiveModes(after: reply, timing: $0, matching: pair) }
             // Accept the last callback only after the firmware run has
             // also verified the final WFI, ring positions and code pages.
             guard stopped.wait(timeout: .now() + .seconds(5)) == .success,
@@ -67,7 +77,7 @@ final class VPhoneDCPLiveDisplay {
         report.checkedBytes += pixels.count
     }
 
-    static func serve(_ directory: URL, first: Int, series: VPhoneDCPAFK.Series, queryModes: Bool) throws {
+    static func serve(_ directory: URL, first: Int, series: VPhoneDCPAFK.Series, queries: Queries?) throws {
         let link = try VPhoneDCPLiveLink(.standardInput, series: series)
         guard first == 0 || first == 1 else { throw VPhoneT8110Error("Invalid first display buffer") }
         let board = try VPhoneD16Board(directory: directory)
@@ -101,22 +111,35 @@ final class VPhoneDCPLiveDisplay {
                 throw VPhoneT8110Error("Unexpected live SWAP_END reply")
             }
             let pixels = try frame.read(plane)
+            var pair: VPhoneDCPLiveLink.Modes?
+            if queries == .resume, id == 3 {
+                guard let record = afk.pairModes, record.hpd == afk.hpd, record.timing == timing,
+                      record.color == afk.color else { throw VPhoneT8110Error("Missing second-swap mode records") }
+                pair = .init(sequence: Int(record.sequence), txCursor: record.txCursor, rxCursor: record.rxCursor,
+                             txWraps: afk.txWraps.filter { $0.sequence <= record.sequence }.count,
+                             rxWraps: afk.rxWraps.filter { $0.sequence <= record.sequence }.count,
+                             hpd: record.hpd, timing: record.timing, color: record.color)
+            }
             try link.sendReply(.init(id: Int(id), sequence: Int(afk.sequence), writes: plane.writes,
                                      first: address, second: second, endResult: status,
                                      txWraps: afk.txWraps.count, rxWraps: afk.rxWraps.count,
-                                     txCursor: afk.writeCursor, rxCursor: rx), pixels)
+                                     txCursor: afk.writeCursor, rxCursor: rx, pairModes: pair), pixels)
             complete += 1
             pending = nil
         }
-        let mode: VPhoneASCEntry.Mode = queryModes ? .displayModes : (series == .cycle ? .displayCycle : .displayStream)
+        let mode: VPhoneASCEntry.Mode = switch queries {
+        case .last: .displayModes
+        case .resume: .displayResume
+        case nil: series == .cycle ? .displayCycle : .displayStream
+        }
         let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode,
                                                   board: board, directory: directory, bootFrames: frames, redraw: supply,
                                                   didSwap: reply, stream: mode.isStream ? series : nil)
-        let result = try T8110Lab.bootPlanes(observation, frames, displayIRQ: true, cycle: cycle, queryModes: queryModes)
+        let result = try T8110Lab.bootPlanes(observation, frames, displayIRQ: true, cycle: cycle, queryModes: queries != nil)
         guard pending == nil, complete == series.rawValue else {
             throw VPhoneT8110Error("Incomplete synchronous DCP replies")
         }
-        if queryModes {
+        if queries != nil {
             let afk = result.afk
             guard let hpd = afk.finalHPD, hpd == afk.hpd, let finalTiming = afk.finalTiming, finalTiming == afk.timing,
                   let color = afk.finalColor, color == afk.color, let rx = afk.readCursor else {

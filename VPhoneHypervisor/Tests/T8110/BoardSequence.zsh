@@ -26,7 +26,8 @@ function compare_board_field() {
 (( $(board_field storage storage.queues.requestDW11) == 0x10003 ))
 (( $(board_field storage storage.queues.setDW0) == 0 && $(board_field storage storage.queues.getDW0) == 0 ))
 for mode frames option source in dcp-frames 2 --display-stream storage dcp-frames 3 --display-modes storage \
-        dcp-frames-metal 84 --display-modes storage dcp-frames 8 --display-stream staged dcp-frames-metal 83 --display-modes staged; do
+        dcp-frames-metal 84 --display-modes storage dcp-frames 8 --display-stream staged dcp-frames-metal 83 --display-modes staged \
+        dcp-frames 3 --display-resume staged dcp-frames-metal 82 --display-resume staged; do
     args=("$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames"
           "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm)
     if (( frames != 2 )); then args+=(--frame-compute); fi
@@ -55,13 +56,25 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         compare_board_field "$field" display "$field"
     done
     (( $(board_field board frameChanges) == frames - 1 && $(board_field board liveDisplay.checkedBytes) == 10183680 * frames ))
-    if [[ $option == --display-modes ]]; then
+    if [[ $option == --display-resume ]]; then
+        first=liveDisplay.replies.2.pairModes
+        last=liveDisplay.finalModes
+        (( $(board_field board liveDisplay.replies.1.sequence) == 11 && $(board_field board $first.sequence) == 14 ))
+        (( $(board_field board $first.txCursor) == 2176 && $(board_field board $first.rxCursor) == 1600 ))
+        (( $(board_field board liveDisplay.replies.2.sequence) == 17 && $(board_field board $last.sequence) == 11 + 3 * frames ))
+        for field in hpd timing color; do compare_board_field "$first.$field" board "$last.$field"; done
+        if (( frames == 82 )); then
+            (( $(board_field board $last.txCursor) == 256 && $(board_field board $last.rxCursor) == 6272 ))
+            (( $(board_field board $last.txWraps) == 3 && $(board_field board $last.rxWraps) == 1 ))
+        fi
+    elif [[ $option == --display-modes ]]; then
         (( $(board_field board liveDisplay.finalModes.sequence) == 8 + 3 * frames ))
     fi
     print "Verified $storage_option and $frames G14P/DCP swaps on one AP ($mode)"
 done
 
 for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
+        frames "--display-resume" dcp-frames "--display-resume" \
         frames "--storage-stage" dcp-frames "--storage-stage" dcp-frames "--storage-stage --display-modes --storage-stage" \
         dcp-frames "--storage-queues --display-modes --storage-stage" dcp-frames "--storage-stage --display-stream --storage-queues" \
         dcp-frames "--storage-queues --display-modes --storage-queues"; do

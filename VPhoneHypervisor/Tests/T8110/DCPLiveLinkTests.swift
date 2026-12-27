@@ -100,6 +100,56 @@ func testDCPLiveLink() throws {
         previous = result
     }
     try check(tx == 9792 && rx == 4608 && txWraps == 36 && rxWraps == 16)
+    // The intervening HPD and mode lists add 384 bytes on each ring.
+    // Only the third reply in the resume experiment carries them.
+    let timing = VPhoneDCPAFK.Timing(valid: 1, width: 1080, height: 2340, fpsRaw: 60 << 16, word4: 0, word5: 0)
+    let modes = VPhoneDCPLiveLink.Modes(sequence: 14, txCursor: 2176, rxCursor: 1600, txWraps: 0, rxWraps: 0,
+                                         hpd: .init(result: 0, connected: true, timingCount: 1, colorCount: 1),
+                                         timing: timing,
+                                         color: .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 32, word5: .max))
+    func swap(_ id: Int, _ sequence: Int, _ x: Int, _ y: Int, _ probe: VPhoneDCPLiveLink.Modes? = nil) -> VPhoneDCPLiveLink.Reply {
+        .init(id: id, sequence: sequence, writes: 34, first: surface.address, second: surface.address,
+              endResult: 0, txWraps: 0, rxWraps: 0, txCursor: x, rxCursor: y, pairModes: probe)
+    }
+    let second = swap(2, 11, 1792, 1216)
+    let third = swap(3, 17, 2752, 1856, modes)
+    let fourth = swap(4, 20, 3328, 2112)
+    func receive(_ reply: VPhoneDCPLiveLink.Reply, _ prior: VPhoneDCPLiveLink.Reply,
+                 _ expected: VPhoneDCPAFK.Timing?) throws -> VPhoneDCPLiveLink.Reply {
+        let (receiver, sender) = try pair()
+        try sender.sendReply(reply, pixels)
+        return try receiver.receiveReply(reply.id, surface, pixels, after: prior, resumeTiming: expected)
+    }
+    try check(try receive(third, second, timing) == third)
+    try check(try receive(fourth, third, timing) == fourth)
+    let (reader, writer) = try pair(VPhoneDCPAFK.Series(rawValue: 3)!)
+    var last = modes
+    last.sequence = 20
+    last.txCursor = 3136
+    last.rxCursor = 2240
+    try writer.sendModes(last)
+    try check(try reader.receiveModes(after: third, timing: timing, matching: modes) == last)
+    last.color = .init(valid: 1, colorimetry: 1, eotf: 1, encoding: 2, bpp: 32, word5: 0)
+    try writer.sendModes(last)
+    try rejects { _ = try reader.receiveModes(after: third, timing: timing, matching: modes) }
+    try rejects { _ = try receive(third, second, nil) }
+    try rejects { _ = try receive(fourth, third, nil) }
+    try rejects { _ = try receive(swap(4, 20, 3328, 2112, modes), third, timing) }
+    try rejects { _ = try receive(swap(3, 17, 2752, 1856), second, timing) }
+    try rejects { _ = try receive(swap(3, 14, 2752, 1856, modes), second, timing) }
+    try rejects { _ = try receive(swap(3, 17, 2368, 1472, modes), second, timing) }
+    for field in 0 ..< 6 {
+        var bad = modes
+        switch field {
+        case 0: bad.sequence -= 1
+        case 1: bad.txCursor += 64
+        case 2: bad.rxCursor -= 64
+        case 3: bad.txWraps += 1
+        case 4: bad.rxWraps += 1
+        default: bad.timing = .init(valid: 1, width: 1080, height: 2340, fpsRaw: 30 << 16, word4: 0, word5: 0)
+        }
+        try rejects { _ = try receive(swap(3, 17, 2752, 1856, bad), second, timing) }
+    }
     let (ap, dcp) = try pair()
     try rejects { try ap.sendFrame(0, surface, pixels) }
     try rejects { try ap.sendFrame(9, surface, pixels) }

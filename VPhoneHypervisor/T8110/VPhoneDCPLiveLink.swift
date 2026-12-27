@@ -25,12 +25,22 @@ struct VPhoneDCPLiveLink {
         let endResult: UInt32
         let txWraps, rxWraps: Int
         let txCursor, rxCursor: Int
+        var pairModes: Modes?
 
-        func follows(_ prior: Reply?) -> Bool {
-            guard id > 0, (prior?.id ?? 0) == id - 1 else { return false }
+        func follows(_ prior: Reply?, resumeTiming: VPhoneDCPAFK.Timing? = nil) -> Bool {
+            // Only the resume worker issues three queries between swaps
+            // two and three. Check both sides of that extra AFK traffic.
+            guard (1 ... 1024).contains(id), (prior?.id ?? 0) == id - 1,
+                  sequence == 5 + 3 * id + (id >= 3 && resumeTiming != nil ? 3 : 0),
+                  (pairModes != nil) == (id == 3 && resumeTiming != nil) else { return false }
+            if let pairModes {
+                guard let prior, prior.sequence == 11, let resumeTiming, pairModes.follows(prior, timing: resumeTiming) else { return false }
+            }
             // The first SWAP_BEGIN follows SET_MODE at TX 640 and RX 704.
-            return advances(txCursor, txWraps, from: prior?.txCursor ?? 640, wraps: prior?.txWraps ?? 0, blocks: [2, 5, 2]) &&
-                advances(rxCursor, rxWraps, from: prior?.rxCursor ?? 704, wraps: prior?.rxWraps ?? 0, blocks: [2, 1, 1])
+            return advances(txCursor, txWraps, from: pairModes?.txCursor ?? prior?.txCursor ?? 640,
+                            wraps: pairModes?.txWraps ?? prior?.txWraps ?? 0, blocks: [2, 5, 2]) &&
+                advances(rxCursor, rxWraps, from: pairModes?.rxCursor ?? prior?.rxCursor ?? 704,
+                         wraps: pairModes?.rxWraps ?? prior?.rxWraps ?? 0, blocks: [2, 1, 1])
         }
     }
 
@@ -114,10 +124,10 @@ struct VPhoneDCPLiveLink {
         try send(reply, pixels)
     }
 
-    func receiveReply(_ id: Int, _ surface: VPhoneFrameSurface, _ pixels: Data, after previous: Reply?) throws -> Reply {
+    func receiveReply(_ id: Int, _ surface: VPhoneFrameSurface, _ pixels: Data, after previous: Reply?,
+                      resumeTiming: VPhoneDCPAFK.Timing? = nil) throws -> Reply {
         let reply = try record(Reply.self)
-        guard (1 ... series.rawValue).contains(id), reply.id == id, reply.sequence == 5 + 3 * id,
-              reply.follows(previous),
+        guard (1 ... series.rawValue).contains(id), reply.id == id, reply.follows(previous, resumeTiming: resumeTiming),
               reply.endResult == 0, reply.writes == (id == 1 ? 35 : 34), reply.first == surface.address,
               reply.second == surface.address, surface.isBGRA, pixels.count == (try surface.byteCount()),
               try read(pixels.count) == pixels else {
@@ -128,9 +138,10 @@ struct VPhoneDCPLiveLink {
 
     func sendModes(_ modes: Modes) throws { try sendRecord(modes) }
 
-    func receiveModes(after reply: Reply, timing: VPhoneDCPAFK.Timing) throws -> Modes {
+    func receiveModes(after reply: Reply, timing: VPhoneDCPAFK.Timing, matching pair: Modes? = nil) throws -> Modes {
         let modes = try record(Modes.self)
-        guard reply.id == series.rawValue, modes.follows(reply, timing: timing) else {
+        guard reply.id == series.rawValue, modes.follows(reply, timing: timing),
+              pair == nil || (pair?.hpd == modes.hpd && pair?.timing == modes.timing && pair?.color == modes.color) else {
             throw VPhoneT8110Error("Inconsistent DCP modes after final swap")
         }
         return modes

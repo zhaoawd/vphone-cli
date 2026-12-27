@@ -5,11 +5,12 @@ struct T8110Lab {
     static func main() {
         do {
             var arguments = CommandLine.arguments
-            if arguments.count == 5 || (arguments.count == 6 && arguments.last == "--display-modes"),
+            typealias Queries = VPhoneDCPLiveDisplay.Queries
+            if arguments.count == 5 || (arguments.count == 6 && Queries(rawValue: arguments[5]) != nil),
                arguments[1] == "dcp-live-worker", let first = Int(arguments[3]),
                let count = Int(arguments[4]), let series = VPhoneDCPAFK.Series(rawValue: count) {
                 try VPhoneDCPLiveDisplay.serve(URL(fileURLWithPath: arguments[2], isDirectory: true),
-                                               first: first, series: series, queryModes: arguments.count == 6)
+                                               first: first, series: series, queries: arguments.last.flatMap(Queries.init))
                 return
             }
             let sequences = ["frames", "frames-metal", "dcp-frames", "dcp-frames-metal"]
@@ -18,7 +19,8 @@ struct T8110Lab {
             var insetViewport = false
             var indirectCDM = false, chainedCDM = false
             var displayCycle = false, displayLive = false, displayStream = false, frameCompute = false
-            var queryModes = false, storageQueues = false, storageStage = false
+            var queries: Queries?
+            var storageQueues = false, storageStage = false
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 let supportsCDM = sequence || ["cdm-sample", "submission-sample", "dcp-frame-sample"].contains(arguments[1])
@@ -38,10 +40,10 @@ struct T8110Lab {
                           !storageQueues, sequence, arguments[1].hasPrefix("dcp-") {
                     storageQueues = true
                     storageStage = option == "--storage-stage"
-                } else if option == "--display-stream" || option == "--display-modes",
+                } else if option == "--display-stream" || Queries(rawValue: option) != nil,
                           !displayStream, sequence, arguments[1].hasPrefix("dcp-") {
                     displayStream = true
-                    queryModes = option == "--display-modes"
+                    queries = Queries(rawValue: option)
                 } else if option == "--linked-vdm" || option == "--called-vdm", vdmPlacement == .contiguous,
                           sequence || arguments[1] == "geometry-sample" || arguments[1] == "dcp-frame-sample" {
                     vdmPlacement = option == "--called-vdm" ? .called : .linked
@@ -57,7 +59,7 @@ struct T8110Lab {
             let displayModes = [displayCycle, displayLive, displayStream].filter { $0 }.count
             guard displayModes <= 1 else { throw VPhoneT8110Error("Choose one DCP cycle mode") }
             guard !storageQueues || displayStream else {
-                throw VPhoneT8110Error("Staged or queued storage requires --display-stream or --display-modes")
+                throw VPhoneT8110Error("Storage requires --display-stream, --display-modes or --display-resume")
             }
             if displayModes == 1 { displayIRQ = true; doubleBuffered = true }
             guard !frameCompute || !computedVertices else {
@@ -126,7 +128,7 @@ struct T8110Lab {
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--inset-viewport] [--computed-vertices] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | --display-stream [--storage-queues | --storage-stage] | --display-modes [--storage-queues | --storage-stage]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume) [--storage-queues | --storage-stage]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -178,7 +180,7 @@ struct T8110Lab {
                                                                 negotiateQueues: true, after: loop.memory.ram) : nil
                 let staging = try storageStage ? VPhoneD16BootStaging(VPhoneD16BootPlan(directory: directory)) : nil
                 try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot, storage: storage, staging: staging,
-                                   displayIRQ: displayIRQ, displayCycle: displayCycle, liveSeries: liveSeries, queryModes: queryModes))
+                                   displayIRQ: displayIRQ, displayCycle: displayCycle, liveSeries: liveSeries, queries: queries))
             case "replay", "present", "dcp-frame":
                 let trace: VPhoneFrameTrace = try readCapture(arguments[3])
                 try report(replay(board, trace: trace, png: URL(fileURLWithPath: arguments[4]), present: arguments[1] == "present",
