@@ -10,6 +10,7 @@ enum VPhoneASCEntry {
         case gfxVectors = "vectors", gfxTuning = "tuning", gfxNested = "nested"
         case gfxEnter = "enter", gfxStack = "stack", gfxExit = "exit", gfxReturn = "return"
         case gfxDispatch = "dispatch", gfxRestrict = "restrict", gfxStackPage = "stack-page", gfxShadow = "shadow"
+        case gfxShadowFault = "shadow-fault"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -126,7 +127,7 @@ enum VPhoneASCEntry {
                                               .displayOffOnRestore, .displayOffOnSwap, .displayOffOnProgram, .displayOffOnSize]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
-                                  .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
+                                  .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -158,7 +159,10 @@ enum VPhoneASCEntry {
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
                                   .displayThirdIRQ, .displayCycle] + streams
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
-        var gfxGuard: Bool { [.gfxEnter, .gfxStack, .gfxExit, .gfxReturn, .gfxDispatch, .gfxShadow].contains(self) || gfxRestriction }
+        var gfxShadowTables: Bool { self == .gfxShadow || self == .gfxShadowFault }
+        var gfxGuard: Bool {
+            [.gfxEnter, .gfxStack, .gfxExit, .gfxReturn, .gfxDispatch].contains(self) || gfxRestriction || gfxShadowTables
+        }
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested || gfxGuard }
         var gfxSetup: Bool { self == .gfxVectors || gfxTuned }
         var gfxMemory: Bool { self == .memory || gfxSetup }
@@ -697,7 +701,7 @@ enum VPhoneASCEntry {
               mprotect(storage + writableStart, data.upperBound + extraBytes - writableStart, PROT_READ | PROT_WRITE) == 0 else {
             throw VPhoneT8110Error("Cannot protect ASC code and data")
         }
-        let projections = try mode == .gfxShadow ? VPhoneGFXShadowMemory() : nil
+        let projections = try mode.gfxShadowTables ? VPhoneGFXShadowMemory() : nil
         try requireHV(hv_vm_create(nil), "create isolated ASC")
         defer { withExtendedLifetime(projections) { _ = hv_vm_destroy() } }
         try requireHV(hv_vm_map(storage, base, size, UInt64(HV_MEMORY_READ)), "ASC image")

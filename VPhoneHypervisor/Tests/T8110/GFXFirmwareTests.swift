@@ -58,6 +58,11 @@ func testGFXImages(_ directory: URL) throws {
         try check(prepared.parameters.map(\.tag) == ["PTPB", "PTPS"])
         var original = prepared.preload
         let config = image.sections["_rtk_patchbay"]!
+        let fields = try VPhoneGFXSyncFault.parameters(in: original, section: config)
+        try check(fields.map(\.tag) == ["CpAd", "WrAd", "IOBA", "IOSZ"])
+        try check(fields.map(\.width) == [8, 8, 8, 4] && fields.allSatisfy { $0.value == 0 })
+        let cpuField = image.tag == "a000" ? 329327 : 378847
+        try check(fields.map(\.offset) == [cpuField, cpuField + 16, cpuField + 57, cpuField + 73])
         let args = try VPhoneRTKitParameters(original[config.offset ..< config.offset + config.size])
         try check(try args.word("PTPB") == prepared.base && args.word("PTPS") == prepared.declaredSize)
         for field in prepared.parameters {

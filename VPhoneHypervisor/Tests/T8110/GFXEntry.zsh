@@ -274,6 +274,7 @@ shadow_fault_pcs=(0xffffff80000402d8 0xffffff8000048a50)
 for index in 0 1; do
     guard_report=$index.gfxGuard
     shadow=$guard_report.shadow
+    check_absent_gfx_field "$guard_report.el1Fault"
     [[ $(read_gfx_observation "$guard_report.command") == 1 && $(read_gfx_observation "$guard_report.nextSelector") == 1 ]]
     [[ $(read_gfx_observation "$guard_report.request") == $((0x60d80 + index * 0xc000)) ]]
     [[ $(read_gfx_observation "$guard_report.changes") == 0 && $(read_gfx_observation "$guard_report.dataUnchanged") == true ]]
@@ -328,6 +329,37 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
 print "gfx-shadow checked 11 restrictions, returned to EL1 and stopped at guest FAR 0x40 in both members"
+
+# Leave gfx-shadow unchanged. Run a second VM and compare the full
+# report with its two optional observations removed.
+shadow_control=$result
+result=$("$lab" gfx-shadow-fault "$inputs")
+stripped=$(print -r -- "$result" | plutil -remove 0.gfxGuard.el1Fault -o - - \
+    | plutil -remove 1.gfxGuard.el1Fault -o - - | plutil -convert xml1 -o - -)
+[[ $stripped == "$(print -r -- "$shadow_control" | plutil -convert xml1 -o - -)" ]]
+for index in 0 1; do
+    fault=$index.gfxGuard.el1Fault
+    offset=$((0x402d8 + index * 0x8778))
+    [[ $(read_gfx_observation "$fault.faultPCOffset") == $offset ]]
+    [[ $(read_gfx_observation "$fault.linkOffset") == $((offset - 0x118)) ]]
+    [[ $(read_gfx_observation "$fault.epd0") == true && $(read_gfx_observation "$fault.ttbr0Base") == 0x0 ]]
+    [[ $(read_gfx_observation "$fault.access.word") == 0xb940410a && $(read_gfx_observation "$fault.access.width") == 4 ]]
+    [[ $(read_gfx_observation "$fault.access.baseRegister") == 8 && $(read_gfx_observation "$fault.access.targetRegister") == 10 ]]
+    [[ $(read_gfx_observation "$fault.access.baseValue") == 0x0 && $(read_gfx_observation "$fault.access.offset") == 64 ]]
+    [[ $(read_gfx_observation "$fault.access.computedAddress") == $(read_gfx_observation "$index.guestFaultAddress") ]]
+    [[ $(read_gfx_observation "$fault.baseLoad.sourceOffset") == $((offset - 8)) ]]
+    [[ $(read_gfx_observation "$fault.baseLoad.objectRegister") == 0 && $(read_gfx_observation "$fault.baseLoad.fieldOffset") == 8 ]]
+    [[ $(read_gfx_observation "$fault.baseLoad.objectAddress") == $(printf '0xffffff80%08x' $((0xef2c8 + index * 0xc000))) ]]
+    [[ $(read_gfx_observation "$fault.baseLoad.loadedValue") == 0x0 && $(read_gfx_observation "$fault.baseLoad.matchesBase") == true ]]
+    [[ $(read_gfx_observation "$fault.platformParameters") == 4 ]]
+    for i name width in 0 CpAd 8 1 WrAd 8 2 IOBA 8 3 IOSZ 4; do
+        field=$fault.platformParameters.$i
+        [[ $(read_gfx_observation "$field.tag") == $name && $(read_gfx_observation "$field.width") == $width ]]
+        [[ $(read_gfx_observation "$field.value") == 0 ]]
+    done
+done
+print "gfx-shadow-fault verified the terminal EL1 read, the current slot and four unset input fields"
+result=$shadow_control
 
 # The first invocation of each mode has already passed its field checks.
 # Compare complete reports before projecting the archived 13 columns.

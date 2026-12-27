@@ -365,14 +365,14 @@ enum VPhoneFirmwareEntry {
                 guard case let .asc(mode, image, _) = target,
                       mode.translatedStores || (gfx != nil && fault.syndrome >> 26 == 0x18) ||
                           (guarded != nil && fault.syndrome >> 26 == 0x30) ||
-                          (mode == .gfxShadow && fault.syndrome >> 26 == 0x24),
+                          (mode.gfxShadowTables && fault.syndrome >> 26 == 0x24),
                       pc >= image.base, pc - image.base < codeEnd - physical else { break }
             } else if pc < physical || pc >= codeEnd { break }
             if let guarded, translated, fault.syndrome >> 26 == 0x30 {
                 if try guarded.breakpoint(pc, system: system) { continue }
                 break
             }
-            if translated, case .asc(.gfxShadow, _, _) = target, fault.syndrome >> 26 == 0x24 {
+            if translated, case let .asc(mode, _, _) = target, mode.gfxShadowTables, fault.syndrome >> 26 == 0x24 {
                 guard let guarded, try guarded.tableStore(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
                                                           ipa: fault.physical_address, system: system) else { break }
                 continue

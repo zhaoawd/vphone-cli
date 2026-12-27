@@ -18,6 +18,7 @@ final class VPhoneGFXGuardCPU {
         var stackFault: Int?
         var shadow: VPhoneGFXShadowTables.Report?
         var shadowStoreSyndrome: String?
+        var el1Fault: VPhoneGFXSyncFault?
     }
 
     private struct Point {
@@ -56,8 +57,8 @@ final class VPhoneGFXGuardCPU {
         self.mode = mode
         self.image = image
         self.payload = payload
-        guard (mode == .gfxShadow) == (gfx.projections != nil),
-              mode != .gfxShadow || (permissions.el0 == 0 && gfx.restriction == nil && image.base == UInt64.max << 39) else {
+        guard mode.gfxShadowTables == (gfx.projections != nil),
+              !mode.gfxShadowTables || (permissions.el0 == 0 && gfx.restriction == nil && image.base == UInt64.max << 39) else {
             throw VPhoneT8110Error("Unexpected GFX shadow context")
         }
         projections = gfx.projections
@@ -167,7 +168,7 @@ final class VPhoneGFXGuardCPU {
     // can reach this path. Guest exceptions never enter the store model.
     func tableStore(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
                     system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
-        guard mode == .gfxShadow, let projections, var next = shadow, active, report.command == 1,
+        guard mode.gfxShadowTables, let projections, var next = shadow, active, report.command == 1,
               dispatchReturn == nil, pc >= image.base, pc - image.base <= UInt64(image.codeBytes - 4),
               pc.isMultiple(of: 4), ipa >= root, ipa - root < UInt64(window.count) else { return false }
         let word = image.memory.u32(Int(pc - image.base))
@@ -208,13 +209,46 @@ final class VPhoneGFXGuardCPU {
         return change
     }
 
+    // Inspect only the caller's data image, using the verified guest
+    // translation and the permissions of the current EL1 projection.
+    private func inspectFault(_ system: (hv_sys_reg_t) throws -> UInt64) throws -> VPhoneGFXSyncFault? {
+        guard let config = image.sections["_rtk_patchbay"], let shadow else {
+            throw VPhoneT8110Error("Missing GFX fault context")
+        }
+        return try VPhoneGFXSyncFault(elr: system(HV_SYS_REG_ELR_EL1), esr: system(HV_SYS_REG_ESR_EL1),
+                                       far: system(HV_SYS_REG_FAR_EL1), spsr: system(HV_SYS_REG_SPSR_EL1),
+                                       tcr: control, ttbr0: system(HV_SYS_REG_TTBR0_EL1),
+                                       virtual: image.base, text: image.memory.prefix(image.codeBytes),
+                                       parameters: VPhoneGFXSyncFault.parameters(in: window.preload, section: config),
+                                       register: { try read(hv_reg_t(rawValue: HV_REG_X0.rawValue + $0)) },
+                                       readWord64: { address in
+            let base = VPhoneASCPreload.isolatedBase
+            guard address >= image.base, address - image.base <= image.memory.count - 8,
+                  let walk = try? VPhoneGFXWalk(address: address, control: control, root: root,
+                                                base: root, tables: shadow.guestTables),
+                  walk.plainTables, walk.physical == base + (address - image.base),
+                  try VPhoneGFXShadowTables.permission(forLeaf: walk.leaf, sprrEL1: sprr, guarded: false) == .rw
+            else { return nil }
+            let offset = Int(address - image.base)
+            guard offset >= image.codeBytes, offset < window.offset || offset >= window.offset + window.count else {
+                return nil
+            }
+            return UInt64(littleEndian: payload.load(fromByteOffset: offset, as: UInt64.self))
+        })
+    }
+
     /// Return true only if the intercepted instruction was modeled.
     func breakpoint(_ pc: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
         guard pc >= image.base, pc - image.base < image.codeBytes else { return false }
         let offset = Int(pc - image.base)
+        if mode == .gfxShadowFault, !active, dispatchReturn != nil, pc == (try system(HV_SYS_REG_VBAR_EL1)) {
+            try validate(system)
+            report.el1Fault = try inspectFault(system)
+            return false
+        }
         if active, report.request != nil, pc == vectors + 0x200 {
             stop = VPhoneGFXGuardException.unexpected.stopLabel
-            if mode == .gfxShadow { return false }
+            if mode.gfxShadowTables { return false }
             let esr = try system(HV_SYS_REG_ESR_EL1)
             let spsr = try system(HV_SYS_REG_SPSR_EL1)
             let sp = try system(HV_SYS_REG_SP_EL1)
