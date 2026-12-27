@@ -295,6 +295,18 @@ final class VPhoneGFXGuardCPU {
         return true
     }
 
+    // The validated wrapper window remains unbacked. Capture only the
+    // observed aligned pair store and read both operands from the guest.
+    func outbox(pc: UInt64, syndrome: UInt64, far: UInt64) throws -> VPhoneASCFIFOTrace.Pair? {
+        guard mode == .gfxASCFIFO, wrapperReady, report.el1SVCs == 1,
+              pc >= image.base, pc.isMultiple(of: 4), pc - image.base <= image.codeBytes - 4
+        else { return nil }
+        let word = image.memory.u32(Int(pc - image.base))
+        return try VPhoneGFXFIFO.outbox(word: word, syndrome: syndrome, far: far) { field in
+            try read(hv_reg_t(rawValue: HV_REG_X0.rawValue + field))
+        }
+    }
+
     func observeWrapper(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
                         system: (hv_sys_reg_t) throws -> UInt64) throws {
         guard mode == .gfxMMIOMap, !active, let deviceMap, pc >= image.base,
@@ -360,15 +372,18 @@ final class VPhoneGFXGuardCPU {
         if mode == .gfxShadowFault || mode.gfxInputs != nil, !active, dispatchReturn != nil {
             let vector = try system(HV_SYS_REG_VBAR_EL1)
             if steppingVector || pc == vector {
-                try validate(system)
-                if wrapperReady, cpuReads?.count == 2, svc != nil,
-                   let next = try svc?.next(pc: pc, vector: vector, watched: system(HV_SYS_REG_DBGBVR0_EL1),
-                                            esr: system(HV_SYS_REG_ESR_EL1), elr: system(HV_SYS_REG_ELR_EL1),
-                                            spsr: system(HV_SYS_REG_SPSR_EL1)) {
-                    try put(HV_SYS_REG_DBGBVR0_EL1, next)
-                    if !steppingVector { report.el1SVCs = svc?.completed }
-                    return true
+                if wrapperReady, cpuReads?.count == 2, svc != nil {
+                    // The private table model stays frozen across both EL1 breakpoints.
+                    try validateLiveState(system)
+                    if let next = try svc?.next(pc: pc, vector: vector, watched: system(HV_SYS_REG_DBGBVR0_EL1),
+                                                esr: system(HV_SYS_REG_ESR_EL1), elr: system(HV_SYS_REG_ELR_EL1),
+                                                spsr: system(HV_SYS_REG_SPSR_EL1)) {
+                        try put(HV_SYS_REG_DBGBVR0_EL1, next)
+                        if !steppingVector { report.el1SVCs = svc?.completed }
+                        return true
+                    }
                 }
+                try validate(system)
                 if !steppingVector { report.el1Fault = try inspectFault(system) }
                 return false
             }
@@ -437,7 +452,8 @@ final class VPhoneGFXGuardCPU {
                     guard let platform = window.platform, mode == .gfxWrapperInput || mode.gfxInputs == .both,
                           let shadow, let target = report.dispatcher,
                           selector == 1, flags & 0x1F == 4, offset == dispatchCall,
-                          requests.isEmpty || (requests.count == 1 && wrapperReady && mode.gfxIOProfile == .mailbox)
+                          requests.isEmpty || (requests.count == 1 && wrapperReady &&
+                              (mode.gfxIOProfile == .mailbox || mode.gfxIOProfile == .gfxFIFO))
                     else { stop = "guardedShadowReentry"; return false }
                     let region: VPhoneGFXPlatform.Region = requests.isEmpty ? .wrapper : .cpu
                     let lower = image.codeBytes + 2 * VPhoneDeviceRAM.pageSize

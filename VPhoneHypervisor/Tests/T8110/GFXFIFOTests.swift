@@ -1,0 +1,68 @@
+func testGFXFIFO(_ board: VPhoneD16Board) throws {
+    guard let device = board.devices["gfx-asc"] else { throw TestFailure("Missing GFX ASC") }
+    let base = device.base
+    var mask = try VPhoneASCIOP(device, profile: .gfxFIFO)
+    try check(mask.access(ipa: base + 0x80C, write: 0x6000_0001) != nil)
+    try check(mask.access(ipa: base + 0x4100, write: 0x11) == 0x11)
+    try check(mask.access(ipa: base + 0x4100, write: 0x1100) == 0x1100)
+    try check(mask.fifoMask == 0x1111)
+    try check(mask.access(ipa: base + 0x4108, write: 0x10) == 0x10 && mask.fifoMask == 0x1101)
+    for offset: UInt64 in [0x4100, 0x4108, 0x4110, 0x4114, 0x4120, 0x4128] {
+        try check(mask.access(ipa: base + offset, write: 1) == nil)
+        try check(mask.access(ipa: base + offset, write: nil) == nil)
+    }
+    try check(mask.access(ipa: base + 0x4100, write: 0x50000) == nil)
+    try check(mask.fifoMask == 0x1101 && mask.log.count == 4)
+    try check(!mask.canReceive(on: .nonempty) && !mask.canReceive(on: .smc))
+    try rejects { _ = try VPhoneASCIOP(board.devices["dcp"], profile: .gfxFIFO) }
+    // The same mask in the existing active profile permits a nonempty event.
+    var active = try VPhoneASCIOP(device, profile: .fifo)
+    for entry in mask.log {
+        try check(active.access(ipa: base + entry.offset, write: entry.value) == entry.value)
+    }
+    try check(active.fifoMask == mask.fifoMask && active.canReceive(on: .nonempty))
+
+    var fifo = try VPhoneGFXFIFO()
+    let address = VPhoneGFXPlatform.Region.wrapper.virtualBase + 0x4820
+    func decode(_ word: UInt32 = 0xA900_5117, esr: UInt64 = 0x9200_0046,
+                far: UInt64? = nil, x8: UInt64? = nil) throws -> VPhoneASCFIFOTrace.Pair? {
+        try VPhoneGFXFIFO.outbox(word: word, syndrome: esr, far: far ?? address) { field in
+            switch field {
+            case 8: x8 ?? address
+            case 23: 0x0010_0000_000C_000C
+            case 20: 0
+            default: throw TestFailure("Unexpected GFX pair register")
+            }
+        }
+    }
+    for word: UInt32 in [0xA900_5116, 0xA900_5517, 0xA900_5137, 0xA900_D117, 0xA940_2508] {
+        try check(decode(word) == nil)
+    }
+    try check(decode(esr: 0x9200_0006) == nil)
+    try check(decode(0xA940_2508, esr: 0x9200_0006) == nil)
+    try check(decode(far: address + 8, x8: address + 8) == nil)
+    try check(decode(far: address - 16, x8: address - 16) == nil)
+    try check(decode(x8: address + 16) == nil)
+    guard let pair = try decode(), pair.offset == 0x4820, pair.first == 0x0010_0000_000C_000C, pair.second == 0
+    else { throw TestFailure("Missing GFX outbox store") }
+    try check(!fifo.send(pair))
+    try check(fifo.access(.init(offset: 0x4110, width: 4, store: nil)) == nil)
+    try check(fifo.access(.init(offset: 0x4110, width: 4, store: 0)) == nil)
+    try check(fifo.access(.init(offset: 0x4110, width: 8, store: 1)) == nil)
+    try check(fifo.access(.init(offset: 0x4110, width: 4, store: 1)) == 1)
+    try check(fifo.access(.init(offset: 0x4114, width: 4, store: nil)) == nil)
+    try check(fifo.access(.init(offset: 0x4110, width: 4, store: nil)) == 0x20001)
+    try check(fifo.access(.init(offset: 0x4114, width: 4, store: nil)) == 0x20001)
+    try check(fifo.access(.init(offset: 0x4820, width: 8, store: pair.first)) == nil)
+    try check(!fifo.send(.init(offset: 0x4810, first: nil, second: nil)))
+    try check(!fifo.send(.init(offset: 0x4820, first: pair.first, second: nil)))
+    try check(!fifo.send(.init(offset: 0x4820, first: pair.first, second: 1)))
+    try check(fifo.trace.log.count == 3 && fifo.trace.pendingMessages().isEmpty)
+    var other = fifo
+    try check(fifo.send(pair) && !fifo.send(pair))
+    try check(fifo.trace.log.count == 5 && fifo.trace.pendingMessages() == [.init(endpoint: 0, data: pair.first!)])
+    try check(fifo.trace.receivedByAP.isEmpty && fifo.trace.sentByAP.isEmpty && fifo.trace.receivedByIOP.isEmpty)
+    try check(fifo.trace.messagesForIOP == 0 && !fifo.trace.requestIRQ)
+    try check(other.send(.init(offset: 0x4820, first: 123, second: 0)))
+    try check(other.trace.pendingMessages() == [.init(endpoint: 0, data: 123)])
+}

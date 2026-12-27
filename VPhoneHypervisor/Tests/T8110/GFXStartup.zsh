@@ -5,10 +5,12 @@ out=${1:a}
 inputs=${2:a}
 cd "${0:a:h}"
 probes=(gfx-asc-control gfx-asc-timer gfx-asc-ipi gfx-asc-mailbox gfx-asc-aon0 gfx-asc-aon1)
+h5=(gfx-asc-cpu gfx-asc-svc gfx-asc-fifo)
 rounds=1
 case "${3:-}" in
-    '') probes=(gfx-mmio-map "${probes[@]}" gfx-asc-cpu gfx-asc-svc) ;;
+    '') probes=(gfx-mmio-map "${probes[@]}" "${h5[@]}") ;;
     --repeat) rounds=50 ;;
+    --repeat-h5) rounds=50; probes=("${h5[@]}") ;;
     *) exit 2 ;;
 esac
 
@@ -21,6 +23,11 @@ for ((run=1; run<=rounds; ++run)); do
             print -u2 -r -- "$probe round $run failed validation"
             failed=$((failed+1))
             continue
+        fi
+        # The FIFO run reads the counter twice. Check both positive
+        # deltas above, then exclude only their durations from equality.
+        if [[ "$probe" == gfx-asc-fifo ]] && (( rounds > 1 )); then
+            report=$(print -r -- "$report" | sed -E 's/^    "counterTicks" : [0-9]+,$/    "counterTicks" : 0,/')
         fi
         if [[ -z "${first[$probe]-}" ]]; then
             first[$probe]=$report

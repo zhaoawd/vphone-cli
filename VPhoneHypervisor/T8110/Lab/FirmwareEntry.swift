@@ -180,6 +180,8 @@ enum VPhoneFirmwareEntry {
         var smc = initialSMC
         var display = initialDisplay
         var fifo: VPhoneASCFIFOTrace?
+        var gfxFIFO: VPhoneGFXFIFO?
+        if case .asc(.gfxASCFIFO, _, _) = target { gfxFIFO = try VPhoneGFXFIFO() }
         var pendingPair: VPhoneASCFIFOTrace.Pair?
         var firstSend: MailboxSend?
         var vectorObserver: VPhoneDCPVectorObserver?
@@ -399,6 +401,16 @@ enum VPhoneFirmwareEntry {
                                               ipa: address, tuning: tuning) else { break }
                     continue
                 }
+                if mode == .gfxASCFIFO, fault.syndrome == 0x9200_0046 {
+                    guard firstSend == nil, io?.fifoMask == 0x1101,
+                          let pair = try guarded.outbox(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address),
+                          gfxFIFO?.send(pair) == true else { break }
+                    firstSend = try MailboxSend(pc: hex(pc), syndrome: hex(fault.syndrome),
+                                                guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)),
+                                                guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)))
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance GFX ASC send")
+                    continue
+                }
                 guard fault.syndrome >> 25 == 0x49, fault.syndrome & 0x7FBF == 6 else { break }
                 let access = vphone_mmio_access(fault.syndrome)
                 guard access.valid, !access.sse, access.width == 4, !access.sf, address.isMultiple(of: 4) else { break }
@@ -408,12 +420,20 @@ enum VPhoneFirmwareEntry {
                     try requireHV(hv_vcpu_get_reg(cpu, operand, &raw), "GFX ASC register operand")
                 }
                 let write = access.store ? UInt32(truncatingIfNeeded: raw) : nil
-                guard let value = io?.access(ipa: address, write: write) else {
-                    pendingIO = io?.pending(ipa: address, width: access.width, store: access.store ? raw : nil)
+                let request = io?.pending(ipa: address, width: access.width, store: access.store ? raw : nil)
+                let result: UInt64?
+                if let request, mode == .gfxASCFIFO, request.offset == 0x4110 || request.offset == 0x4114 {
+                    guard guarded.report.el1SVCs == 1 else { break }
+                    result = gfxFIFO?.access(request)
+                } else {
+                    result = io?.access(ipa: address, write: write).map(UInt64.init)
+                }
+                guard let value = result else {
+                    pendingIO = request
                     break
                 }
                 if !access.store, access.reg != 31 {
-                    try requireHV(hv_vcpu_set_reg(cpu, operand, UInt64(value)), "return GFX ASC read")
+                    try requireHV(hv_vcpu_set_reg(cpu, operand, value), "return GFX ASC read")
                 }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance GFX ASC access")
                 continue
@@ -884,12 +904,13 @@ enum VPhoneFirmwareEntry {
                     response = control
                 case let .asc(mode, _, _) where mode.gfxCPU && translated && register.isPhysicalCounter:
                     guard guarded?.wrapperReady == true, guarded?.cpuReads?.count == 2,
-                          register.gpr == 8, counterReads == 0 else { break execution }
+                          register.gpr == 8, counterReads == 0 ||
+                              (mode == .gfxASCFIFO && counterReads == 1 && firstSend != nil) else { break execution }
                     let link = hv_reg_t(rawValue: HV_REG_X0.rawValue + 30)
                     try requireHV(hv_vcpu_get_reg(cpu, link, &counterReturn), "GFX counter return address")
                     counterReads += 1
                     counterEnd = mach_absolute_time()
-                    counterStart = counterEnd
+                    if counterStart == nil { counterStart = counterEnd }
                     response = timer.read(register, now: counterEnd)
                 case let .asc(mode, _, _) where mode.physicalTimer && translated &&
                     (register.isPhysicalTimer || register.isPhysicalCounter):
@@ -990,6 +1011,12 @@ enum VPhoneFirmwareEntry {
         }
         try vectorObserver?.close()
         try guarded?.close(system)
+        // Keep the passive trace out of all DCP peer and interrupt handling.
+        // It is visible to the common reporting code only after execution.
+        if let gfxFIFO {
+            guard fifo == nil, peerMode == nil else { throw VPhoneT8110Error("Unexpected GFX mailbox peer") }
+            fifo = gfxFIFO.trace
+        }
         try gfx?.close(cpu)
         try monitor?.close()
         let exit = pointer.pointee

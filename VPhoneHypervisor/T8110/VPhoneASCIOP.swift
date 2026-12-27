@@ -24,7 +24,7 @@ struct VPhoneASCIOP {
     }
 
     let window: VPhoneD16Device.Window
-    enum Profile { case control, ipi, mailbox, fifo }
+    enum Profile { case control, ipi, mailbox, fifo, gfxFIFO }
     enum LogCapacity {
         case standard, displayCommands, displaySequence, displayStream(VPhoneDCPAFK.Series)
         var rawValue: Int {
@@ -102,13 +102,14 @@ struct VPhoneASCIOP {
               let window = device.windows.first, window.index == 0, window.size >= 0x8840 else {
             throw VPhoneT8110Error("No ASC v4 window")
         }
+        if profile == .gfxFIFO { _ = try VPhoneGFXPlatform(device, inputs: .both) }
         self.window = window
         self.profile = profile
         self.capacity = capacity
     }
 
     /// The reset values here are a zero-initialized experiment. Admit
-    /// only the control fields modified by the observed DCP startup code.
+    /// only control fields seen during ASC startup.
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
         guard !logFull, ipa >= window.base, ipa - window.base <= window.size - 4,
               ipa.isMultiple(of: 4) else { return nil }
@@ -121,7 +122,7 @@ struct VPhoneASCIOP {
         case 0xA00 ..< 0xA18, 0xA80 ..< 0xA98:
             let index = Int((offset & 0x7F) / 4)
             guard let write else {
-                guard profile == .mailbox || profile == .fifo else { return nil }
+                guard profile == .mailbox || profile == .fifo || profile == .gfxFIFO else { return nil }
                 log.append(.init(offset: offset, write: false, value: masks[index]))
                 return masks[index]
             }
@@ -141,12 +142,16 @@ struct VPhoneASCIOP {
             log.append(.init(offset: offset, write: false, value: fifoMask))
             return fifoMask
         case 0x4100, 0x4108:
-            // Candidate IOP mask set/clear pair. Retain the original
-            // mailbox profile as a separate startup observation.
-            // After RTKit online DCP sets 0x50000, then clears 0x40000.
-            // Bit 18 gates the separate SMC inbox in the init probe.
-            // DCP also sets bits 24 and 26 after publishing SMCService.
-            guard profile == .fifo, let write, write & ~0x0505_1111 == 0 else { return nil }
+            guard let write else { return nil }
+            if profile == .gfxFIFO {
+                // GFX mask changes do not select a DCP inbox, timer or SMC interrupt.
+                guard offset == 0x4100 ? (write == 0x11 || write == 0x1100) : write == 0x10 else { return nil }
+            } else {
+                // After RTKit online DCP sets 0x50000, then clears 0x40000.
+                // Bit 18 gates the separate SMC inbox in the init probe.
+                // DCP also sets bits 24 and 26 after publishing SMCService.
+                guard profile == .fifo, write & ~0x0505_1111 == 0 else { return nil }
+            }
             if offset == 0x4100 { fifoMask |= write } else { fifoMask &= ~write }
             log.append(.init(offset: offset, write: true, value: write))
             return write

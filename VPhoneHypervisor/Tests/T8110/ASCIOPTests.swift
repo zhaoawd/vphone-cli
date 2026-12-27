@@ -2,6 +2,7 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     try testDCPSMCOutbox(board)
     try testASCDisplay(board)
     try testGFXASCIOP(board)
+    try testGFXFIFO(board)
     let pair: UInt32 = (0xA9 << 24) | (27 << 10) | (8 << 5) | 19
     let write: UInt64 = 0x9200_0046
     guard let store = VPhoneASCPair(word: pair, syndrome: write),

@@ -79,6 +79,50 @@ private struct GFXMember: Decodable {
     let counterTicks: UInt64?
     let counterReturnPC: String?
 
+    struct FIFOAccess: Decodable, Equatable {
+        let offset, width: Int
+        let store: Bool
+        let value: UInt64
+    }
+    struct Message: Decodable, Equatable {
+        let endpoint: UInt8
+        let data: UInt64
+    }
+    struct Send: Decodable {
+        let pc, syndrome, guestSyndrome, guestFaultPC: String
+    }
+    struct Wait: Decodable {
+        let link: String
+        let irqMasked, fiqMasked: Bool
+    }
+    let fifoIO: [FIFOAccess]?
+    let fifoMask, pendingForIOP: Int?
+    let toAP, receivedByAP, sentByAP, receivedByIOP: [Message]?
+    let firstSend: Send?
+    let wait: Wait?
+
+    func verifyFIFO(index: Int) throws {
+        let hello: UInt64 = 0x0010_0000_000C_000C
+        try check(fifoMask == 0x1101)
+        try check(fifoIO == [
+            .init(offset: 0x4110, width: 4, store: true, value: 1),
+            .init(offset: 0x4110, width: 4, store: false, value: 0x20001),
+            .init(offset: 0x4114, width: 4, store: false, value: 0x20001),
+            .init(offset: 0x4820, width: 8, store: true, value: hello),
+            .init(offset: 0x4828, width: 8, store: true, value: 0),
+        ])
+        try check(firstSend?.pc == (index == 0 ? "0xffffff800003df5c" : "0xffffff80000466d4"))
+        try check(firstSend?.syndrome == "0x92000046" && firstSend?.guestSyndrome == "0x56000000")
+        try check(firstSend?.guestFaultPC == (index == 0 ? "0xffffff800003a160" : "0xffffff80000428d8"))
+        try check(toAP == [.init(endpoint: 0, data: hello)])
+        try check(receivedByAP == [] && sentByAP == [] && receivedByIOP == [] && pendingForIOP == 0)
+        try check(wait?.link == (index == 0 ? "0xffffff8000039818" : "0xffffff8000041f90"))
+        try check(wait?.irqMasked == true && wait?.fiqMasked == true)
+        try check(guestFaultPC == (index == 0 ? "0xffffff80000397f0" : "0xffffff8000041f68"))
+        try check(counterReturnPC == (index == 0 ? "0xffffff800003b6e0" : "0xffffff8000043e58"))
+        try check((counterTicks ?? 0) > 0)
+    }
+
     static let startup: [Access] = {
         var sequence: [Access] = []
         func read(_ offset: Int, _ value: UInt32) { sequence.append(.init(offset: offset, write: false, value: value)) }
@@ -121,13 +165,15 @@ private struct GFXMember: Decodable {
             read(0xA94, 0xFFFF_FE1F)
             write(0xA94, 1 << bit)
         }
+        write(0x4108, 0x10)
         return sequence
     }()
 
     func verifyStartup(_ mode: String, index: Int, object: [String: Any]) throws {
         let timer = "S3_3_C14_C2_1"
         let aon = "S3_7_C15_C4_0"
-        let svc = mode == "gfx-asc-svc"
+        let fifo = mode == "gfx-asc-fifo"
+        let svc = mode == "gfx-asc-svc" || fifo
         let hasCPU = mode == "gfx-asc-cpu" || svc
         let initial: Int? = hasCPU || mode == "gfx-asc-aon0" ? 0 : (mode == "gfx-asc-aon1" ? 1 : nil)
         let usesTimer = mode != "gfx-mmio-map" && mode != "gfx-asc-control"
@@ -176,16 +222,23 @@ private struct GFXMember: Decodable {
             address = "0x206404110"
             pending = .init(offset: 0x4110, width: 4, store: 1)
             accesses = 50
+        case "gfx-asc-fifo":
+            try terminal("wait", 221712, "0x7e00000")
+            try verifyFIFO(index: index)
+            accesses = 51
         default: throw TestFailure("Unknown GFX startup mode")
         }
         try verifyMapping(index: index, cpu: accesses >= 38, dataPages: svc ? 18 : (hasCPU ? 17 : 14))
-        try check(gfxGuard.el1SVCs == (svc ? 1 : nil))
-        try check(mmu && tuningProfile == "m1-icestorm" && counterReads == (hasCPU ? 1 : 0))
+        try check(gfxGuard.el1SVCs == (fifo ? 4 : (svc ? 1 : nil)))
+        try check(mmu && tuningProfile == "m1-icestorm" && counterReads == (fifo ? 2 : (hasCPU ? 1 : 0)))
         if hasCPU {
             try check(gfxCPUIO == [.init(offset: 0x12_0008, write: false, value: 0),
                                    .init(offset: 0x5_1838, write: false, value: 0x3_0005_280A_2788)])
-            try check(counterTicks == 0 && guestSyndrome == "0x56000000")
-            try check(counterReturnPC == (index == 0 ? "0xffffff80000465b0" : "0xffffff800004ed28"))
+            try check(guestSyndrome == "0x56000000")
+            if !fifo {
+                try check(counterTicks == 0)
+                try check(counterReturnPC == (index == 0 ? "0xffffff80000465b0" : "0xffffff800004ed28"))
+            }
         }
         try check(accessIPA == address && systemRegister == register && pendingIO == pending)
         try check(physicalTimerControl == (usesTimer ? 0 : nil))
@@ -207,8 +260,12 @@ private struct GFXMember: Decodable {
         if pending != nil, pending?.store == nil {
             try check((object["pendingIO"] as? [String: Any])?["store"] == nil)
         }
-        var absent = ["toAP", "receivedByAP", "sentByAP", "receivedByIOP", "fifoIO", "afk", "endpointMap",
-                      "power", "mailboxIRQ", "timerDelivery", "exclusive"]
+        var absent = ["afk", "endpointMap", "power", "mailboxIRQ", "timerDelivery", "exclusive", "pendingPair",
+                      "readingByIOP", "requestedSystemEndpoints", "replyAtWaitPC", "helloReadBeforeWait", "smc"]
+        if !fifo {
+            absent += ["toAP", "receivedByAP", "sentByAP", "receivedByIOP", "fifoIO", "pendingForIOP",
+                       "fifoMask", "wait", "firstSend"]
+        }
         if !hasCPU { absent += ["gfxCPUIO", "counterTicks", "counterReturnPC"] }
         if pending == nil { absent.append("pendingIO") }
         if !usesTimer { absent.append("physicalTimerControl") }
