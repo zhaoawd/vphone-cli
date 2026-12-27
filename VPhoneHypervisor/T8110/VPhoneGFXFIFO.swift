@@ -1,7 +1,8 @@
 /// GFX ASC FIFO. The DCP peer is never serviced here.
-/// Both halves of the one permitted send are staged by the ASC model.
+/// Both halves of each transfer are staged by the ASC model.
 struct VPhoneGFXFIFO {
     enum Action { case receive, reply }
+    enum MapStep { case counter, status, send, reply, vector }
     struct Wait: Encodable {
         let pc: String
         let irqMasked, fiqMasked, level: Bool
@@ -74,6 +75,48 @@ struct VPhoneGFXFIFO {
     mutating func send(_ pair: VPhoneASCFIFOTrace.Pair) -> Bool {
         guard trace.log.count == 3, pair.offset == 0x4820, pair.first != nil, pair.second == 0 else { return false }
         return trace.transfer(pair) != nil
+    }
+
+    // The third counter follows HELLO_ACK delivery. The fourth
+    // belongs to the vector control with the first map reply queued.
+    func mapCounter(after count: Int, step: MapStep?) -> Bool {
+        guard let step, trace.receivedByIOP.count == 1, trace.readingByIOP == nil else { return false }
+        switch count {
+        case 2: return trace.log.count == 8 && trace.messagesForIOP == 0
+        case 3:
+            return step == .vector && trace.log.count == 11 && trace.map.pages.count == 1 &&
+                !trace.map.complete && trace.messagesForIOP == 1 && trace.requestIRQ
+        default: return false
+        }
+    }
+
+    mutating func outboxStatus(_ request: VPhoneASCIOP.Pending, io: VPhoneASCIOP) -> UInt64? {
+        // The IOP clears bit 4 a second time after reading the inbox.
+        // The mask alone cannot distinguish the two writes.
+        guard io.gfxInboxEnabled, io.gfxEvent == .nonempty,
+              let claim = io.log.dropLast().last, claim.offset == 0x818, !claim.write,
+              let clear = io.log.last, clear.offset == 0x4108, clear.write, clear.value == 0x10,
+              trace.log.count == 8, trace.receivedByIOP.count == 1, trace.messagesForIOP == 0,
+              request.offset == 0x4114, request.width == 4, request.store == nil else { return nil }
+        return trace.access(request)
+    }
+
+    mutating func sendMap(_ pair: VPhoneASCFIFOTrace.Pair) -> Bool {
+        guard trace.log.count == 9, trace.log.last?.offset == 0x4114,
+              pair.offset == 0x4820, pair.first != nil, pair.second == 0 else { return false }
+        return trace.transfer(pair) != nil
+    }
+
+    mutating func replyToMap() throws -> Bool {
+        guard trace.log.count == 11, trace.map.pages.isEmpty, trace.messagesForIOP == 0,
+              trace.receivedByAP.count == 1, trace.sentByAP == trace.receivedByIOP else { return false }
+        // An unsupported advertisement remains available for inspection.
+        var staged = trace
+        try staged.replyToMap()
+        guard staged.map.pages.count == 1, staged.receivedByAP.count == 2,
+              staged.sentByAP.count == 2, staged.messagesForIOP == 1 else { return false }
+        trace = staged
+        return true
     }
 
     // One AP-side transaction after the guest store. Keep an unexpected

@@ -447,21 +447,36 @@ enum VPhoneFirmwareEntry {
                     continue
                 }
                 if mode.gfxFIFOEnabled, fault.syndrome == 0x9200_0046 {
-                    guard firstSend == nil, io?.fifoMask == 0x1101,
-                          let pair = try guarded.outbox(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address),
-                          gfxFIFO?.send(pair) == true else { break }
-                    firstSend = try MailboxSend(pc: hex(pc), syndrome: hex(fault.syndrome),
-                                                guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)),
-                                                guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)))
+                    guard io?.fifoMask == 0x1101,
+                          let pair = try guarded.outbox(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address)
+                    else { break }
+                    let hello = firstSend == nil
+                    if hello {
+                        guard guarded.report.el1SVCs == 1, gfxFIFO?.send(pair) == true else { break }
+                        firstSend = try MailboxSend(pc: hex(pc), syndrome: hex(fault.syndrome),
+                                                    guestSyndrome: hex(system(HV_SYS_REG_ESR_EL1)),
+                                                    guestFaultPC: hex(system(HV_SYS_REG_ELR_EL1)))
+                    } else {
+                        guard let step = mode.gfxMapStep, counterReads == 3, guarded.report.el1SVCs == 4,
+                              gfxFIFO?.trace.log.count == 9 else { break }
+                        guard step != .status, gfxFIFO?.sendMap(pair) == true else {
+                            pendingPair = pair
+                            break
+                        }
+                    }
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance GFX ASC send")
-                    if let action = mode.gfxAction, try gfxFIFO?.service(action) != true { break }
+                    if hello {
+                        if let action = mode.gfxAction, try gfxFIFO?.service(action) != true { break }
+                    } else if mode.gfxMapStep == .reply || mode.gfxMapStep == .vector {
+                        guard try gfxFIFO?.replyToMap() == true else { break }
+                    }
                     continue
                 }
                 if mode.gfxReadsStatus, fault.syndrome == 0x9200_0006 {
                     guard let io, io.gfxEvent == .nonempty, gfxFIFO?.trace.log.count == 6,
                           let pair = try guarded.inbox(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address)
                     else { break }
-                    guard mode == .gfxASCInbox, let words = gfxFIFO?.receive(pair, io: io) else {
+                    guard mode.gfxReceivesHello, let words = gfxFIFO?.receive(pair, io: io) else {
                         pendingPair = pair
                         break
                     }
@@ -491,6 +506,9 @@ enum VPhoneFirmwareEntry {
                 } else if let request, mode.gfxFIFOEnabled, request.offset == 0x4110 || request.offset == 0x4114 {
                     if guarded.report.el1SVCs == 1 {
                         result = gfxFIFO?.access(request)
+                    } else if let step = mode.gfxMapStep, step != .counter, counterReads == 3,
+                              let io, guarded.report.el1SVCs == 4, fault.syndrome == 0x9389_0006 {
+                        result = gfxFIFO?.outboxStatus(request, io: io)
                     } else if mode.gfxReadsStatus, let io, guarded.report.el1SVCs == 4, fault.syndrome == 0x9388_0006 {
                         result = gfxFIFO?.inboxStatus(request, io: io)
                     } else {
@@ -997,7 +1015,8 @@ enum VPhoneFirmwareEntry {
                 case let .asc(mode, _, _) where mode.gfxCPU && translated && register.isPhysicalCounter:
                     guard guarded?.wrapperReady == true, guarded?.cpuReads?.count == 2,
                           register.gpr == 8, counterReads == 0 ||
-                              (mode.gfxFIFOEnabled && counterReads == 1 && firstSend != nil) else { break execution }
+                              (mode.gfxFIFOEnabled && counterReads == 1 && firstSend != nil) ||
+                              gfxFIFO?.mapCounter(after: counterReads, step: mode.gfxMapStep) == true else { break execution }
                     let link = hv_reg_t(rawValue: HV_REG_X0.rawValue + 30)
                     try requireHV(hv_vcpu_get_reg(cpu, link, &counterReturn), "GFX counter return address")
                     counterReads += 1
@@ -1239,7 +1258,8 @@ enum VPhoneFirmwareEntry {
                                toAP: fifo?.pendingMessages(),
                                receivedByAP: fifo?.receivedByAP, sentByAP: fifo?.sentByAP,
                                receivedByIOP: fifo?.receivedByIOP, readingByIOP: fifo?.readingByIOP,
-                               pendingForIOP: fifo?.messagesForIOP, endpointMap: discover ? fifo?.map : nil,
+                               pendingForIOP: fifo?.messagesForIOP,
+                               endpointMap: discover || gfxFIFO?.trace.map.pages.isEmpty == false ? fifo?.map : nil,
                                requestedSystemEndpoints: fifo?.requestedSystemEndpoints,
                                power: peerMode?.requestsPower == true ? fifo?.power : nil,
                                mailboxIRQ: injectIRQ ? levels : nil,

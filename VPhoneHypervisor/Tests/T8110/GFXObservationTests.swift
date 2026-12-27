@@ -99,10 +99,18 @@ private struct GFXMember: Decodable {
         let pc: String
         let irqMasked, fiqMasked, level: Bool
     }
-    static let eventModes = ["gfx-asc-adjacent", "gfx-asc-event", "gfx-asc-status", "gfx-asc-inbox"]
+    struct EndpointMap: Decodable, Equatable {
+        let pages: [UInt32]
+        let complete: Bool
+        let endpoints: [UInt8]
+    }
+    static let mapReplies = ["gfx-map-reply", "gfx-map-vector"]
+    static let mapModes = ["gfx-map-counter", "gfx-map-status", "gfx-map-send"] + mapReplies
+    static let eventModes = ["gfx-asc-adjacent", "gfx-asc-event", "gfx-asc-status", "gfx-asc-inbox"] + mapModes
     static let waitModes = ["gfx-asc-held", "gfx-asc-irq", "gfx-asc-claim-read"] + eventModes
     let gfxWait: InboxWait?
     let pendingPair: [String: UInt64]?
+    let endpointMap: EndpointMap?
     let observedMDSCR: String?
     let fifoIO: [FIFOAccess]?
     let fifoMask, pendingForIOP: Int?
@@ -114,7 +122,11 @@ private struct GFXMember: Decodable {
         let hello: UInt64 = 0x0010_0000_000C_000C
         try check(fifoMask == 0x1101)
         let ack = Message(endpoint: 0, data: 0x0020_0000_000C_000C)
-        let delivered = mode == "gfx-asc-inbox"
+        let mapping = Self.mapModes.contains(mode)
+        let accepted = Self.mapReplies.contains(mode)
+        let delivered = mode == "gfx-asc-inbox" || mapping
+        let page = Message(endpoint: 0, data: 0x0080_0000_0000_0003)
+        let mapReply = Message(endpoint: 0, data: 0x0080_0000_0000_0001)
         var expected: [FIFOAccess] = [
             .init(offset: 0x4110, width: 4, store: true, value: 1),
             .init(offset: 0x4110, width: 4, store: false, value: 0x20001),
@@ -129,6 +141,13 @@ private struct GFXMember: Decodable {
             expected.append(.init(offset: 0x4810, width: 8, store: false, value: ack.data))
             expected.append(.init(offset: 0x4818, width: 8, store: false, value: 0))
         }
+        if mapping && mode != "gfx-map-counter" {
+            expected.append(.init(offset: 0x4114, width: 4, store: false, value: 0x21101))
+        }
+        if mode == "gfx-map-send" || accepted {
+            expected.append(.init(offset: 0x4820, width: 8, store: true, value: page.data))
+            expected.append(.init(offset: 0x4828, width: 8, store: true, value: 0))
+        }
         try check(fifoIO == expected)
         try check(firstSend?.pc == (index == 0 ? "0xffffff800003df5c" : "0xffffff80000466d4"))
         try check(firstSend?.syndrome == "0x92000046" && firstSend?.guestSyndrome == "0x56000000")
@@ -136,20 +155,28 @@ private struct GFXMember: Decodable {
         let received = mode != "gfx-asc-fifo"
         let replied = received && mode != "gfx-asc-receive"
         let message = Message(endpoint: 0, data: hello)
-        try check(toAP == (received ? [] : [message]))
-        try check(receivedByAP == (received ? [message] : []))
-        try check(sentByAP == (replied ? [ack] : []))
-        try check(receivedByIOP == (delivered ? [ack] : []) && pendingForIOP == (replied && !delivered ? 1 : 0))
+        if accepted {
+            try check(endpointMap == .init(pages: [3], complete: false, endpoints: [0, 1]))
+            try check(toAP == [] && receivedByAP == [message, page] && sentByAP == [ack, mapReply])
+            try check(receivedByIOP == [ack] && pendingForIOP == 1)
+        } else {
+            try check(toAP == (mode == "gfx-map-send" ? [page] : (received ? [] : [message])))
+            try check(receivedByAP == (received ? [message] : []))
+            try check(sentByAP == (replied ? [ack] : []))
+            try check(receivedByIOP == (delivered ? [ack] : []) && pendingForIOP == (replied && !delivered ? 1 : 0))
+        }
         let asserted = Self.waitModes.contains(mode) && mode != "gfx-asc-held"
         if Self.waitModes.contains(mode) {
             try check(gfxWait == .init(pc: index == 0 ? "0xffffff8000036210" : "0xffffff800003e988",
                                        irqMasked: true, fiqMasked: true, level: asserted))
         }
-        if asserted {
+        if asserted && !mapping {
             try check(guestFaultPC == (index == 0 ? "0xffffff8000039820" : "0xffffff8000041f98"))
         } else {
-            try check(wait?.link == (index == 0 ? "0xffffff8000039818" : "0xffffff8000041f90"))
-            try check(wait?.irqMasked == true && wait?.fiqMasked == true)
+            if !mapping {
+                try check(wait?.link == (index == 0 ? "0xffffff8000039818" : "0xffffff8000041f90"))
+                try check(wait?.irqMasked == true && wait?.fiqMasked == true)
+            }
             try check(guestFaultPC == (index == 0 ? "0xffffff80000397f0" : "0xffffff8000041f68"))
         }
         try check(counterReturnPC == (index == 0 ? "0xffffff800003b6e0" : "0xffffff8000043e58"))
@@ -288,6 +315,24 @@ private struct GFXMember: Decodable {
             try terminal("systemRead", 222608, "0x6232f901")
             register = "S3_3_C14_C0_1"
             accesses = 52
+        case "gfx-map-counter":
+            try terminal("memoryRead", 253616, "0x93890006")
+            address = "0x206404114"
+            pending = .init(offset: 0x4114, width: 4, store: nil)
+            accesses = 53
+        case "gfx-map-status":
+            try terminal("memoryWrite", 253788, "0x92000046")
+            address = "0x206404820"
+            try check(pendingPair == ["offset": 0x4820, "first": 0x0080_0000_0000_0003, "second": 0])
+            accesses = 53
+        case "gfx-map-send", "gfx-map-reply":
+            try terminal("systemRead", 222608, "0x6232f901")
+            register = "S3_3_C14_C0_1"
+            accesses = 53
+        case "gfx-map-vector":
+            try check(stop == "guestSynchronous" && syndrome == "0xc2000022" && pcOffset == 8192)
+            try check(pc == vectorBase && pc == "0xffffff8000002000")
+            accesses = 53
         default: throw TestFailure("Unknown GFX startup mode")
         }
         if fifo { try verifyFIFO(mode, index: index) }
@@ -305,7 +350,8 @@ private struct GFXMember: Decodable {
             try check(guestSyndrome == "0x86000004", "Unexpected guest ESR \(guestSyndrome)")
         }
         try check(gfxGuard.el1SVCs == (fifo ? 4 : (svc ? 1 : nil)))
-        try check(mmu && tuningProfile == "m1-icestorm" && counterReads == (fifo ? 2 : (hasCPU ? 1 : 0)))
+        let counters = Self.mapModes.contains(mode) ? (mode == "gfx-map-vector" ? 4 : 3) : (fifo ? 2 : (hasCPU ? 1 : 0))
+        try check(mmu && tuningProfile == "m1-icestorm" && counterReads == counters)
         if hasCPU {
             try check(gfxCPUIO == [.init(offset: 0x12_0008, write: false, value: 0),
                                    .init(offset: 0x5_1838, write: false, value: 0x3_0005_280A_2788)])
@@ -334,6 +380,9 @@ private struct GFXMember: Decodable {
         if Self.eventModes.contains(mode) {
             expectedIO.append(.init(offset: 0x818, write: false, value: mode == "gfx-asc-adjacent" ? 0x40001 : 0x40000))
         }
+        if Self.mapModes.contains(mode) {
+            expectedIO.append(.init(offset: 0x4108, write: true, value: 0x10))
+        }
         try check(expectedIO.count == accesses && io == (accesses == 0 ? nil : expectedIO))
         if accesses != 0 {
             let report = object["gfxGuard"] as? [String: Any]
@@ -343,14 +392,15 @@ private struct GFXMember: Decodable {
         if pending != nil, pending?.store == nil {
             try check((object["pendingIO"] as? [String: Any])?["store"] == nil)
         }
-        var absent = ["afk", "endpointMap", "power", "mailboxIRQ", "timerDelivery", "exclusive",
+        var absent = ["afk", "power", "mailboxIRQ", "timerDelivery", "exclusive",
                       "readingByIOP", "requestedSystemEndpoints", "replyAtWaitPC", "helloReadBeforeWait", "smc",
                       "afkProgress", "pendingOffWords", "offPortReads", "offNotificationReads", "displayWakePC",
                       "displayTiming", "displayIO", "displayBank", "displayPMGR", "performance", "pipe", "ads",
                       "dsi", "panel", "heap", "heapPages", "syslog", "displayPages", "logPaddingChanged", "beforeWake"]
         if !Self.waitModes.contains(mode) { absent.append("gfxWait") }
         if !readDebug { absent.append("observedMDSCR") }
-        if mode != "gfx-asc-status" { absent.append("pendingPair") }
+        if mode != "gfx-asc-status" && mode != "gfx-map-status" { absent.append("pendingPair") }
+        if !Self.mapReplies.contains(mode) { absent.append("endpointMap") }
         if Self.waitModes.contains(mode) && mode != "gfx-asc-held" { absent.append("wait") }
         if !fifo {
             absent += ["toAP", "receivedByAP", "sentByAP", "receivedByIOP", "fifoIO", "pendingForIOP",

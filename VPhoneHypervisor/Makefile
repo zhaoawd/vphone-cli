@@ -99,13 +99,14 @@ test-t8110-gfx test-t8110-gfx-repeat: $(OUT)/T8110Tests t8110-lab
 	@zsh Tests/T8110/GFXStartup.zsh "$(OUT)" "$(T8110_INPUTS)"
 
 GFX_REPEAT_TARGETS = test-t8110-gfx-asc-repeat test-t8110-gfx-h5-repeat test-t8110-gfx-hello-repeat \
-                     test-t8110-gfx-irq-repeat test-t8110-gfx-inbox-repeat
+                     test-t8110-gfx-irq-repeat test-t8110-gfx-inbox-repeat test-t8110-gfx-map-repeat
 .PHONY: $(GFX_REPEAT_TARGETS)
 test-t8110-gfx-asc-repeat: GFX_REPEAT = --repeat
 test-t8110-gfx-h5-repeat: GFX_REPEAT = --repeat-h5
 test-t8110-gfx-hello-repeat: GFX_REPEAT = --repeat-hello
 test-t8110-gfx-irq-repeat: GFX_REPEAT = --repeat-irq
 test-t8110-gfx-inbox-repeat: GFX_REPEAT = --repeat-inbox
+test-t8110-gfx-map-repeat: GFX_REPEAT = --repeat-map
 $(GFX_REPEAT_TARGETS): $(OUT)/T8110Tests t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@zsh Tests/T8110/GFXStartup.zsh "$(OUT)" "$(T8110_INPUTS)" $(GFX_REPEAT)

@@ -186,6 +186,7 @@ private func testGFXClaim(_ source: VPhoneGFXFIFO, io original: VPhoneASCIOP, cl
         try check(fifo.receive(invalid, io: io) == nil)
     }
     try check(fifo.trace.log.count == 6 && fifo.trace.messagesForIOP == 1 && fifo.trace.requestIRQ)
+    try check(!fifo.mapCounter(after: 2, step: .counter))
     try check(fifo.trace.readingByIOP == nil && fifo.trace.receivedByIOP.isEmpty)
     let result = fifo.receive(pair, io: io)
     try check(result?.0 == ack.data && result?.1 == 0 && fifo.receive(pair, io: io) == nil)
@@ -193,4 +194,56 @@ private func testGFXClaim(_ source: VPhoneGFXFIFO, io original: VPhoneASCIOP, cl
     try check(fifo.trace.log.count == 8 && fifo.trace.messagesForIOP == 0 && !fifo.trace.requestIRQ)
     try check(!fifo.trace.map.complete && fifo.trace.requestedSystemEndpoints == nil)
     try check(source.trace.log.count == 5 && source.trace.messagesForIOP == 1 && original.gfxEvent == nil)
+    try testGFXMap(fifo, io: io)
+}
+
+private func testGFXMap(_ source: VPhoneGFXFIFO, io original: VPhoneASCIOP) throws {
+    let status = VPhoneASCIOP.Pending(offset: 0x4114, width: 4, store: nil)
+    let offer = VPhoneASCFIFOTrace.Pair(offset: 0x4820, first: 0x0080_0000_0000_0003, second: 0)
+    var fifo = source, io = original
+    try check(!fifo.mapCounter(after: 2, step: nil) && fifo.mapCounter(after: 2, step: .counter))
+    try check(!fifo.mapCounter(after: 3, step: .vector) && !fifo.sendMap(offer))
+    try check(fifo.outboxStatus(status, io: io) == nil)
+    try check(io.access(ipa: io.window.base + 0x4108, write: 0x10) == 0x10)
+    try check(io.fifoMask == 0x1101 && io.gfxEvent == .nonempty)
+    var stale = io
+    try check(stale.access(ipa: stale.window.base + 0x4100, write: 0x11) == 0x11)
+    try check(fifo.outboxStatus(status, io: stale) == nil)
+    for invalid in [VPhoneASCIOP.Pending(offset: 0x4110, width: 4, store: nil),
+                    .init(offset: 0x4114, width: 8, store: nil), .init(offset: 0x4114, width: 4, store: 1)] {
+        try check(fifo.outboxStatus(invalid, io: io) == nil)
+    }
+    try check(fifo.trace.log.count == 8 && fifo.outboxStatus(status, io: io) == 0x21101)
+    try check(fifo.outboxStatus(status, io: io) == nil && !fifo.mapCounter(after: 2, step: .status))
+    try check(try !fifo.replyToMap())
+    for invalid in [VPhoneASCFIFOTrace.Pair(offset: 0x4810, first: offer.first, second: 0),
+                    .init(offset: 0x4820, first: nil, second: 0), .init(offset: 0x4820, first: offer.first, second: 1)] {
+        try check(!fifo.sendMap(invalid))
+    }
+    for data: UInt64 in [0, 0x0010_0000_000C_000C, 0x0080_0001_0000_0003, 0x0080_0008_0000_0003] {
+        var wrong = fifo
+        try check(wrong.sendMap(.init(offset: 0x4820, first: data, second: 0)))
+        try check(try !wrong.replyToMap())
+        try check(try wrong.trace.pendingMessages() == [.init(endpoint: 0, data: data)])
+        try check(wrong.trace.map.pages.isEmpty && wrong.trace.messagesForIOP == 0)
+        try check(wrong.trace.receivedByAP == source.trace.receivedByAP && wrong.trace.sentByAP == source.trace.sentByAP)
+    }
+    var alternate = fifo
+    try check(alternate.sendMap(.init(offset: 0x4820, first: 0x0088_0000_0000_0005, second: 0)))
+    try check(try alternate.replyToMap())
+    try check(alternate.trace.map.complete && alternate.trace.map.endpoints == [0, 2])
+    try check(alternate.trace.sentByAP.last == .init(endpoint: 0, data: 0x0088_0000_0000_0000))
+    try check(fifo.sendMap(offer) && !fifo.sendMap(offer))
+    let message = VPhoneASCMailbox.Message(endpoint: 0, data: 0x0080_0000_0000_0003)
+    try check(try fifo.trace.pendingMessages() == [message])
+    try check(fifo.trace.log.count == 11 && fifo.trace.messagesForIOP == 0 && fifo.trace.map.pages.isEmpty)
+    try check(!fifo.mapCounter(after: 3, step: .vector))
+    try check(try fifo.replyToMap() && !fifo.replyToMap())
+    try check(try fifo.trace.pendingMessages().isEmpty)
+    try check(fifo.trace.receivedByAP == source.trace.receivedByAP + [message])
+    try check(fifo.trace.sentByAP == source.trace.sentByAP + [.init(endpoint: 0, data: 0x0080_0000_0000_0001)])
+    try check(fifo.trace.requestIRQ && fifo.trace.messagesForIOP == 1 && fifo.trace.receivedByIOP == source.trace.receivedByIOP)
+    try check(fifo.trace.map.pages == [3] && !fifo.trace.map.complete && fifo.trace.map.endpoints == [0, 1])
+    try check(fifo.trace.requestedSystemEndpoints == nil && !fifo.mapCounter(after: 3, step: .reply))
+    try check(fifo.mapCounter(after: 3, step: .vector) && !fifo.mapCounter(after: 4, step: .vector))
 }
