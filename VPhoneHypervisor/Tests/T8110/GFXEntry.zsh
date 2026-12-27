@@ -807,3 +807,100 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
 done
 print "gfx-agx-init parsed InitData, updated fwStatus (bannerPrinted=1, initStarted=1), and reached GFenderCfg +0x1c (0x20400001c) in both members"
+
+gfx_quiesce_req=$(( (6 << 52) | 0x201 ))
+gfx_quiesce_ack=$(( (7 << 52) | 0x201 ))
+uat_idle_links=(0xffffff80000362d8 0xffffff800003ea50)
+uat_idle_sources=(296464 345616)
+uat_idle_req_offsets=(943664 992816)
+result=$("$lab" gfx-uat-idle "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    shadow=$index.gfxGuard.shadow
+    uat=$index.gfxUAT
+    cmd=$index.gfxGuard.uatCommands.0
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pc") == 0xffffff8000002994 && $(read_gfx_observation "$index.pcOffset") == 10644 ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${uat_idle_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == quiesced && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 7 && $(read_gfx_observation "$index.receivedByIOP") == 9 ]]
+    [[ $(read_gfx_observation "$index.receivedByIOP.8.endpoint") == 0 && $(read_gfx_observation "$index.receivedByAP.6.endpoint") == 0 ]]
+    (( $(read_gfx_observation "$index.receivedByIOP.8.data") == gfx_quiesce_req ))
+    (( $(read_gfx_observation "$index.receivedByAP.6.data") == gfx_quiesce_ack ))
+    [[ $(read_gfx_observation "$index.io") == 85 && $(read_gfx_observation "$index.gfxCPUIO") == 2 && $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 12 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.uatCommands") == 1 ]]
+    [[ $(read_gfx_observation "$cmd.callOffset") == 2708 && $(read_gfx_observation "$cmd.returnedTo") == 2712 ]]
+    [[ $(read_gfx_observation "$cmd.command") == 2 && $(read_gfx_observation "$cmd.requestOffset") == ${uat_idle_req_offsets[$slot]} && $(read_gfx_observation "$cmd.result") == 0x0 ]]
+    [[ $(read_gfx_observation "$shadow.tableLinks") == 3 && $(read_gfx_observation "$shadow.tableLinks.2.level") == 1 ]]
+    [[ $(read_gfx_observation "$shadow.tableLinks.2.offset") == 16 && $(read_gfx_observation "$shadow.tableLinks.2.childPage") == -1 ]]
+    [[ $(read_gfx_observation "$shadow.tableLinks.2.source") == ${uat_idle_sources[$slot]} ]]
+    [[ $(read_gfx_observation "$shadow.tableLinks.2.before") == $((0x800280403)) && $(read_gfx_observation "$shadow.tableLinks.2.after") == 0 ]]
+    [[ $(read_gfx_observation "$shadow.sharedRegionLinked") == false && $(read_gfx_observation "$shadow.updates") == 277 ]]
+    [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 12 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 11 ]]
+    [[ $(read_gfx_observation "$uat.pplHandoff.magicMatched") == true && $(read_gfx_observation "$uat.pplHandoff.sleeping") == 1 ]]
+    [[ $(read_gfx_observation "$uat.pplHandoff.dekkerHostFlag") == 0 && $(read_gfx_observation "$uat.pplHandoff.dekkerIOPFlag") == 0 && $(read_gfx_observation "$uat.pplHandoff.dekkerTurn") == 0 ]]
+    [[ $(read_gfx_observation "$uat.sharedDataChangedPages") == 0 && $(read_gfx_observation "$uat.gptbatNonzeroBytes") == 0 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 18 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-uat-idle verified IOP_PWR_STATE(0x201) -> IOP_PWR_ACK(0x201), live GL1 command 2 (__rtk_mmu_uat_idle), L1[2] unlink, PplB.sleeping=1, and dead-loop WFI in both members"
+
+agx_ready_pcs=(0xffffff800002ce20 0xffffff8000035598)
+agx_ready_offsets=(183840 218520)
+agx_ready_l1=(0x80007c008 0x800088008)
+agx_ready_l2=(0x800088400 0x800094400)
+agx_ready_l3=(0x80008c2c0 0x8000982c0)
+result=$("$lab" gfx-agx-ready "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    shadow=$index.gfxGuard.shadow
+    mmio=$index.gfxGuard.mmioAccess
+    uat=$index.gfxUAT
+    [[ $(read_gfx_observation "$index.stop") == memoryRead && $(read_gfx_observation "$index.syndrome") == 0x93cb8006 ]]
+    [[ $(read_gfx_observation "$index.accessIPA") == 0x206140120 && $(read_gfx_observation "$index.pcOffset") == ${agx_ready_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.io") == 77 && $(read_gfx_observation "$index.gfxCPUIO") == 2 && $(read_gfx_observation "$index.gfxFenderIO") == 1 ]]
+    [[ $(read_gfx_observation "$index.gfxFenderIO.0.offset") == 28 && $(read_gfx_observation "$index.gfxFenderIO.0.write") == false && $(read_gfx_observation "$index.gfxFenderIO.0.value") == 0 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 17 && $(read_gfx_observation "$index.counterReads") == 17 ]]
+    [[ $(read_gfx_observation "$uat.fwStatus.bannerPrinted") == 1 && $(read_gfx_observation "$uat.fwStatus.initStarted") == 1 ]]
+    [[ $(read_gfx_observation "$uat.fwStatus.initComplete") == 1 && $(read_gfx_observation "$uat.fwStatus.halted") == 0 ]]
+    [[ $(read_gfx_observation "$uat.sharedDataChangedPages") == 2 && $(read_gfx_observation "$uat.gptbatNonzeroBytes") == 0 ]]
+    [[ $(read_gfx_observation "$mmio.pc") == ${agx_ready_pcs[$slot]} && $(read_gfx_observation "$mmio.pcOffset") == ${agx_ready_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$mmio.syndrome") == 0x93cb8006 && $(read_gfx_observation "$mmio.virtualAddress") == 0xffffff9100160120 && $(read_gfx_observation "$mmio.physicalAddress") == 0x206140120 ]]
+    [[ $(read_gfx_observation "$mmio.write") == false && $(read_gfx_observation "$mmio.width") == 8 && $(read_gfx_observation "$mmio.register") == 11 && $(read_gfx_observation "$mmio.instructionWord") == 0xf940014b ]]
+    [[ $(read_gfx_observation "$mmio.attrIndex") == 1 && $(read_gfx_observation "$mmio.leafDescriptor") == 0x60000206140447 && $(read_gfx_observation "$mmio.el1ShadowLeaf") == 0x60000206140c07 ]]
+    [[ $(read_gfx_observation "$mmio.walk.path.0.entry") == ${agx_ready_l1[$slot]} && $(read_gfx_observation "$mmio.walk.path.1.entry") == ${agx_ready_l2[$slot]} && $(read_gfx_observation "$mmio.walk.path.2.entry") == ${agx_ready_l3[$slot]} ]]
+    [[ $(read_gfx_observation "$shadow.sharedRegionLinked") == true && $(read_gfx_observation "$shadow.updates") == 277 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-ready completed GFenderCfg +0x1c read, fwStatus.initComplete=1, 5 AGX worker spawns, and reached 64-bit CpAd +0x140120 (0x206140120) in both members"
+
+agx_power_pcs=(0xffffff8000035124 0xffffff800003d89c)
+agx_power_offsets=(217380 252060)
+result=$("$lab" gfx-agx-power "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    fault=$index.gfxGuard.el1Fault
+    shadow=$index.gfxGuard.shadow
+    uat=$index.gfxUAT
+    [[ $(read_gfx_observation "$index.stop") == guestSynchronous && $(read_gfx_observation "$index.pc") == 0xffffff8000002000 && $(read_gfx_observation "$index.pcOffset") == 8192 ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.io") == 77 && $(read_gfx_observation "$index.gfxFenderIO") == 1 ]]
+    [[ $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 18 ]]
+    [[ $(read_gfx_observation "$index.gfxCPUIO.2.offset") == 1311008 && $(read_gfx_observation "$index.gfxCPUIO.2.write") == false && $(read_gfx_observation "$index.gfxCPUIO.2.value") == 0 ]]
+    [[ $(read_gfx_observation "$index.gfxCPUIO.3.offset") == 1311008 && $(read_gfx_observation "$index.gfxCPUIO.3.write") == true && $(read_gfx_observation "$index.gfxCPUIO.3.value") == 0 ]]
+    [[ $(read_gfx_observation "$uat.fwStatus.bannerPrinted") == 1 && $(read_gfx_observation "$uat.fwStatus.initStarted") == 1 && $(read_gfx_observation "$uat.fwStatus.initComplete") == 1 && $(read_gfx_observation "$uat.fwStatus.halted") == 0 ]]
+    [[ $(read_gfx_observation "$uat.sharedDataChangedPages") == 2 && $(read_gfx_observation "$uat.gptbatNonzeroBytes") == 0 ]]
+    [[ $(read_gfx_observation "$fault.classification") == nullBaseDisabledTTBR0Write && $(read_gfx_observation "$fault.stage1Only") == true ]]
+    [[ $(read_gfx_observation "$fault.faultPC") == ${agx_power_pcs[$slot]} && $(read_gfx_observation "$fault.faultPCOffset") == ${agx_power_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$fault.far") == 0x100 && $(read_gfx_observation "$fault.esr") == 0x96000044 && $(read_gfx_observation "$fault.write") == true ]]
+    [[ $(read_gfx_observation "$fault.access.word") == 0xb901016c && $(read_gfx_observation "$fault.access.write") == true && $(read_gfx_observation "$fault.access.width") == 4 ]]
+    [[ $(read_gfx_observation "$fault.access.baseRegister") == 11 && $(read_gfx_observation "$fault.access.targetRegister") == 12 && $(read_gfx_observation "$fault.access.baseValue") == 0x0 && $(read_gfx_observation "$fault.access.offset") == 256 && $(read_gfx_observation "$fault.access.matchesFAR") == true ]]
+    [[ $(read_gfx_observation "$shadow.sharedRegionLinked") == true && $(read_gfx_observation "$shadow.updates") == 277 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-power completed 64-bit CpAd +0x140120 RMW, woke agx_power worker, and reached unmapped GCPMS +0x100 (FAR=0x100) in both members"

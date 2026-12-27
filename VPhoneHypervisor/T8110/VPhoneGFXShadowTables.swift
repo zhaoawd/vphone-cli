@@ -311,32 +311,42 @@ struct VPhoneGFXShadowTables {
 
     // MARK: - Guarded Stage-2 Table Write Emulation
 
-    /// Decode and atomically apply a GL1 stage-2 trapped 64-bit register-offset
-    /// store (`STR Xt, [Xn, Xm, LSL #3]` or `STR Xt, [Xn, Wm, UXTW #3]`) targeting
-    /// the write-protected guest page-table reservation. Supports unlinked page
-    /// sentinel initialization, L1/L2 child-table linking, and L3 leaf updates.
+    /// Decode and atomically apply a GL1 stage-2 trapped 64-bit store targeting
+    /// the write-protected guest page-table reservation: register-offset
+    /// (`STR Xt, [Xn, Xm, LSL #3]` / `STR Xt, [Xn, Wm, UXTW #3]`), or optionally
+    /// unsigned-immediate (`STR Xt, [Xn, #pimm]`) strictly for `L1[2]` shared-region
+    /// link/unlink (`__rtk_mmu_disable_shared_region` / `__rtk_mmu_set_shared_region`).
     mutating func applyGuardedTableWrite(guarded: Bool, pc: UInt64, instruction: UInt32,
                                          far: UInt64, ipa: UInt64, virtual: UInt64, text: Int,
                                          allowHierarchyGrowth: Bool,
+                                         allowSharedRegionToggle: Bool = false,
                                          register: (UInt32) throws -> UInt64) throws -> WriteResult {
         let bad = VPhoneT8110Error("Unsupported guarded GFX shadow table write")
         let size = UInt64(VPhoneDeviceRAM.pageSize)
         let masked = instruction & 0xFFE0_FC00
         let isLSL3 = masked == 0xF820_7800
         let isUXTW3 = allowHierarchyGrowth && masked == 0xF820_5800
+        let isImm64 = allowSharedRegionToggle && (instruction & 0xFFC0_0000) == 0xF900_0000
         guard guarded, text >= Int(size), virtual <= .max - UInt64(text), text.isMultiple(of: Int(size)),
               pc >= virtual, pc - virtual <= UInt64(text - 4), pc.isMultiple(of: 4),
-              isLSL3 || isUXTW3,
+              isLSL3 || isUXTW3 || isImm64,
               ipa >= guestRoot, ipa - guestRoot <= UInt64(Self.tableBytes - 8),
               ipa.isMultiple(of: 8), far.isMultiple(of: 8) else { throw bad }
-        let rn = (instruction >> 5) & 31, rm = (instruction >> 16) & 31, rt = instruction & 31
-        guard rn != 31, rm != 31 else { throw bad }
+        let rn = (instruction >> 5) & 31, rt = instruction & 31
+        guard rn != 31 else { throw bad }
         let baseAddress = try register(rn)
-        let rawIndex = try register(rm)
-        let index: UInt64 = isUXTW3 ? UInt64(UInt32(truncatingIfNeeded: rawIndex)) : rawIndex
         let value: UInt64 = rt == 31 ? 0 : try register(rt)
-        guard index < (1 << 58), baseAddress <= .max - (index << 3),
-              far == baseAddress + (index << 3) else { throw bad }
+        if isImm64 {
+            let byteOffset = UInt64((instruction >> 10) & 0xFFF) << 3
+            guard baseAddress <= .max - byteOffset, far == baseAddress + byteOffset else { throw bad }
+        } else {
+            let rm = (instruction >> 16) & 31
+            guard rm != 31 else { throw bad }
+            let rawIndex = try register(rm)
+            let index: UInt64 = isUXTW3 ? UInt64(UInt32(truncatingIfNeeded: rawIndex)) : rawIndex
+            guard index < (1 << 58), baseAddress <= .max - (index << 3),
+                  far == baseAddress + (index << 3) else { throw bad }
+        }
 
         // Verify the guest VA resolves through authoritative tables to this exact
         // table IPA and that SPRR GL1 permits writes through that mapping.
@@ -351,6 +361,11 @@ struct VPhoneGFXShadowTables {
         let pageIndex = offset / Int(size)
         let before = guestTables.u64(offset)
 
+        if isImm64 {
+            guard pageLevels[pageIndex] == 1, offset == 2 * 8, let sharedRegion,
+                  value == 0 || value == sharedRegion.guestL2Base | 0x403 else { throw bad }
+        }
+
         switch pageLevels[pageIndex] {
         case nil:
             guard allowHierarchyGrowth,
@@ -362,11 +377,13 @@ struct VPhoneGFXShadowTables {
             return WriteResult(offset: offset, after: value, kind: .initializedEntry)
 
         case let level? where level == 1 || level == 2:
-            guard allowHierarchyGrowth else { throw bad }
+            guard allowHierarchyGrowth || isImm64 else { throw bad }
             if level == 1 { guard (offset % Int(size)) / 8 < 8 else { throw bad } }
             let childPage: Int
             if value == 0 || value == Self.invalidTableSentinel {
                 childPage = -1
+            } else if level == 1, offset == 2 * 8, let sharedRegion, value == sharedRegion.guestL2Base | 0x403 {
+                childPage = -2
             } else {
                 let next = value & Self.paMask
                 guard value == next | 0x403, next >= guestRoot,

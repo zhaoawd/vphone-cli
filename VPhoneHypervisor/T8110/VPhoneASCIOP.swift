@@ -38,11 +38,13 @@ struct VPhoneASCIOP {
     }
     private let profile: Profile
     private let capacity: LogCapacity
+    private let allowSleepDrain: Bool
     private(set) var log: [Access] = []
     var logFull: Bool { log.count == capacity.rawValue }
     private var values: [UInt64: UInt32] = [:]
     private(set) var masks = [UInt32](repeating: 0, count: 6)
     private(set) var ipi: UInt32 = 0
+    private(set) var ipiB: UInt32 = 0
     private(set) var fifoMask: UInt32 = 0x1111
     // The two type-1 error interrupts use the normal mask bank. Type 4
     // routes the mailbox directly. The adjacent event is a deliberate
@@ -91,13 +93,21 @@ struct VPhoneASCIOP {
         return event
     }
 
+    mutating func drainInbox(ipa: UInt64, pending: Bool) -> UInt32? {
+        guard allowSleepDrain, !pending, !logFull, profile == .fifo,
+              ipa >= window.base, ipa - window.base == 0x818 else { return nil }
+        log.append(.init(offset: 0x818, write: false, value: 0))
+        return 0
+    }
+
     // For this observation require that DCP unmasked both candidate
     // A2I lines. No event number is selected by this condition.
     var receiveUnmasked: Bool {
         canReceive(on: .first) && canReceive(on: .second)
     }
 
-    init(_ device: VPhoneD16Device?, profile: Profile = .control, capacity: LogCapacity = .standard) throws {
+    init(_ device: VPhoneD16Device?, profile: Profile = .control, capacity: LogCapacity = .standard,
+         allowSleepDrain: Bool = false) throws {
         guard let device, device.compatible == "iop,ascwrap-v4",
               let window = device.windows.first, window.index == 0, window.size >= 0x8840 else {
             throw VPhoneT8110Error("No ASC v4 window")
@@ -105,6 +115,7 @@ struct VPhoneASCIOP {
         self.window = window
         self.profile = profile
         self.capacity = capacity
+        self.allowSleepDrain = allowSleepDrain
     }
 
     /// The reset values here are a zero-initialized experiment. Admit
@@ -158,6 +169,11 @@ struct VPhoneASCIOP {
         case 0x1010, 0x1018:
             guard let write, write & ~3 == 0 else { return nil }
             if offset == 0x1010 { ipi |= write } else { ipi &= ~write }
+            log.append(.init(offset: offset, write: true, value: write))
+            return write
+        case 0x1014 where allowSleepDrain:
+            guard let write, write & ~3 == 0 else { return nil }
+            ipiB |= write
             log.append(.init(offset: offset, write: true, value: write))
             return write
         default: return nil

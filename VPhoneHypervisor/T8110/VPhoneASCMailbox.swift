@@ -298,7 +298,9 @@ struct VPhoneASCFIFOTrace {
     private(set) var awaitingReply = false
     private(set) var map = VPhoneRTKitEndpointMap()
     private(set) var requestedSystemEndpoints: [UInt8]?
-    enum Power: String, Encodable { case waitingForIOP, waitingForAP, online }
+    enum Power: String, Encodable { case waitingForIOP, waitingForAP, online, quiesced }
+    static let quiesceRequest: UInt64 = 6 << 52 | 0x201
+    static let quiesceAck: UInt64 = 7 << 52 | 0x201
     private(set) var power = Power.waitingForIOP
     private(set) var syslog: VPhoneDCPSyslog?
     private(set) var afk: VPhoneDCPAFK?
@@ -538,8 +540,24 @@ struct VPhoneASCFIFOTrace {
             case .waitingForAP:
                 guard message == apOn, peer.receivedByIOP.contains(apOn) else { return false }
                 peer.power = .online
-            case .online: return false
+            case .online, .quiesced: return false
             }
+            return true
+        }
+    }
+
+    mutating func requestQuiesce() throws {
+        guard power == .online, messagesForIOP == 0,
+              !sentByAP.contains(.init(endpoint: 0, data: Self.quiesceRequest)) else { return }
+        try submit(Self.quiesceRequest)
+    }
+
+    mutating func acceptQuiesceAck() throws {
+        guard power == .online,
+              receivedByIOP.contains(.init(endpoint: 0, data: Self.quiesceRequest)) else { return }
+        try receive { peer, message in
+            guard message == .init(endpoint: 0, data: Self.quiesceAck) else { return false }
+            peer.power = .quiesced
             return true
         }
     }

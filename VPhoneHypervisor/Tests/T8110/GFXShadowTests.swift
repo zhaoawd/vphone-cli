@@ -604,4 +604,81 @@ private func testGFXShadowSharedRegion() throws {
         try check(gWalk.physical == expectedPA && eWalk.physical == expectedPA && lWalk.physical == expectedPA)
         try check(((gWalk.leaf >> 2) & 7) == expectedAttr && eWalk.leaf == lWalk.leaf && (eWalk.leaf >> 11) & 1 == 1)
     }
+
+    // Shared-region L1[2] unlink/relink via unsigned-immediate 64-bit stores
+    // (`STR XZR, [X8, #0x10]` / `STR X8, [X9, #0x10]`) used by GL1 commands 2 & 3.
+    let l1Alias: UInt64 = high + 0x1FE_0000
+    let unlinkInsn: UInt32 = 0xF900_091F // STR XZR, [X8, #0x10]
+    let relinkInsn: UInt32 = 0xF900_0928 // STR X8, [X9, #0x10]
+    let l1Slot2IPA = root + 2 * 8
+    let l1Slot2FAR = l1Alias + 2 * 8
+
+    // Must be rejected when allowSharedRegionToggle is false.
+    try rejects {
+        _ = try shadow.applyGuardedTableWrite(guarded: true, pc: high + 0x48610, instruction: unlinkInsn,
+                                              far: l1Slot2FAR, ipa: l1Slot2IPA,
+                                              virtual: high, text: 0x54000, allowHierarchyGrowth: true,
+                                              allowSharedRegionToggle: false) { $0 == 8 ? l1Alias : 0 }
+    }
+    // Reject EL1 mode, wrong L1 slot, wrong descriptor value, mismatched FAR, and SP as Rn.
+    let beforeToggleGuest = shadow.guestTables
+    let beforeToggleEL1 = shadow.el1Shadow
+    let beforeToggleGL1 = shadow.gl1Shadow
+    try rejects {
+        _ = try shadow.applyGuardedTableWrite(guarded: false, pc: high + 0x48610, instruction: unlinkInsn,
+                                              far: l1Slot2FAR, ipa: l1Slot2IPA,
+                                              virtual: high, text: 0x54000, allowHierarchyGrowth: true,
+                                              allowSharedRegionToggle: true) { $0 == 8 ? l1Alias : 0 }
+    }
+    try rejects {
+        _ = try shadow.applyGuardedTableWrite(guarded: true, pc: high + 0x48610, instruction: 0xF900_051F, // #0x08 -> L1[1]
+                                              far: l1Alias + 8, ipa: root + 8,
+                                              virtual: high, text: 0x54000, allowHierarchyGrowth: true,
+                                              allowSharedRegionToggle: true) { $0 == 8 ? l1Alias : 0 }
+    }
+    try rejects {
+        _ = try shadow.applyGuardedTableWrite(guarded: true, pc: high + 0x48654, instruction: relinkInsn,
+                                              far: l1Slot2FAR, ipa: l1Slot2IPA,
+                                              virtual: high, text: 0x54000, allowHierarchyGrowth: true,
+                                              allowSharedRegionToggle: true) {
+            $0 == 9 ? l1Alias : ($0 == 8 ? ((uat.sharedL2Base + UInt64(page)) | 0x403) : 0)
+        }
+    }
+    try rejects {
+        _ = try shadow.applyGuardedTableWrite(guarded: true, pc: high + 0x48610, instruction: unlinkInsn,
+                                              far: l1Slot2FAR + 8, ipa: l1Slot2IPA,
+                                              virtual: high, text: 0x54000, allowHierarchyGrowth: true,
+                                              allowSharedRegionToggle: true) { $0 == 8 ? l1Alias : 0 }
+    }
+    try check(shadow.guestTables == beforeToggleGuest && shadow.el1Shadow == beforeToggleEL1 &&
+              shadow.gl1Shadow == beforeToggleGL1)
+
+    // Unlink L1[2] (`__rtk_mmu_uat_idle`), verify shadow tables & parity.
+    let unlinkResult = try shadow.applyGuardedTableWrite(guarded: true, pc: high + 0x48610, instruction: unlinkInsn,
+                                                         far: l1Slot2FAR, ipa: l1Slot2IPA,
+                                                         virtual: high, text: 0x54000, allowHierarchyGrowth: true,
+                                                         allowSharedRegionToggle: true) { $0 == 8 ? l1Alias : 0 }
+    guard case let .tableLink(unlink) = unlinkResult.kind else { throw TestFailure("Expected L1[2] unlink") }
+    try check(unlink.level == 1 && unlink.offset == 16 && unlink.childPage == -1 &&
+              unlink.before == (uat.sharedL2Base | 0x403) && unlink.after == 0)
+    try check(shadow.el1Shadow.u64(16) == 0 && shadow.gl1Shadow.u64(16) == 0)
+    try check(try shadow.report(dispatcherReturnedTo: 0xA98).sharedRegionLinked == false)
+    try shadow.verifySynthesisParity()
+
+    // Relink L1[2] (`__rtk_mmu_uat_wake`), verify shadow tables & parity restore bit-for-bit.
+    let relinkResult = try shadow.applyGuardedTableWrite(guarded: true, pc: high + 0x48654, instruction: relinkInsn,
+                                                         far: l1Slot2FAR, ipa: l1Slot2IPA,
+                                                         virtual: high, text: 0x54000, allowHierarchyGrowth: true,
+                                                         allowSharedRegionToggle: true) {
+        $0 == 9 ? l1Alias : ($0 == 8 ? (uat.sharedL2Base | 0x403) : 0)
+    }
+    guard case let .tableLink(relink) = relinkResult.kind else { throw TestFailure("Expected L1[2] relink") }
+    try check(relink.level == 1 && relink.offset == 16 && relink.childPage == -2 &&
+              relink.before == 0 && relink.after == (uat.sharedL2Base | 0x403))
+    try check(shadow.el1Shadow.u64(16) == (uat.el1SharedShadowBase | 0x403) &&
+              shadow.gl1Shadow.u64(16) == (uat.gl1SharedShadowBase | 0x403))
+    try check(try shadow.report(dispatcherReturnedTo: 0xA98).sharedRegionLinked == true)
+    try check(shadow.guestTables == beforeToggleGuest && shadow.el1Shadow == beforeToggleEL1 &&
+              shadow.gl1Shadow == beforeToggleGL1)
+    try shadow.verifySynthesisParity()
 }

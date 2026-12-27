@@ -20,6 +20,7 @@ final class VPhoneGFXGuardCPU {
         var el1Fault: VPhoneGFXSyncFault?
         var el1SVCs: Int?
         var mapRequests: [VPhoneGFXMapRequest]?
+        var uatCommands: [VPhoneGFXUATCommand]?
         var mmioAccess: VPhoneGFXMMIOAccess?
     }
 
@@ -51,6 +52,7 @@ final class VPhoneGFXGuardCPU {
     private var savedTTBR0: UInt64 = 0
     private var dispatcherReturnedTo: Int?
     private var activeMapRequestIndex: Int?
+    private var activeUATCommandIndex: Int?
     private var shadowWriteCount = 0
     private var el1VectorAtNext = false
     private var el1SVCCount = 0
@@ -343,7 +345,8 @@ final class VPhoneGFXGuardCPU {
         let result = try shadowTables!.applyGuardedTableWrite(guarded: active, pc: pc, instruction: word,
                                                               far: far, ipa: ipa, virtual: image.base,
                                                               text: image.codeBytes,
-                                                              allowHierarchyGrowth: allowGrowth) { index in
+                                                              allowHierarchyGrowth: allowGrowth,
+                                                              allowSharedRegionToggle: mode.gfxUATCommandsEnabled) { index in
             try read(hv_reg_t(rawValue: HV_REG_X0.rawValue + index))
         }
         let guestBuffer = UnsafeMutableRawBufferPointer(start: payload + window.offset, count: window.count)
@@ -376,11 +379,14 @@ final class VPhoneGFXGuardCPU {
     }
 
     /// Read-only verification of an unmapped Stage-2 MMIO trap in `gfx-mmio-map`
-    /// (wrapper window via `command == 0x10`) or `gfx-agx-init` (Fender window via `Gx2S`).
+    /// (wrapper window via `command == 0x10`), `gfx-agx-init` (Fender window via `Gx2S`),
+    /// or `gfx-agx-ready` (cluster-config register in `CpAd`).
     func recordMMIOAccess(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
                           system: (hv_sys_reg_t) throws -> UInt64) throws {
-        guard (mode == .gfxMMIOMap || mode == .gfxAGXInit), !active, dispatcherReturnedTo != nil,
-              activeMapRequestIndex == nil, let shadow = shadowTables else { return }
+        guard (mode == .gfxMMIOMap || mode == .gfxAGXInit || mode == .gfxAGXReady),
+              !active, dispatcherReturnedTo != nil,
+              activeMapRequestIndex == nil, activeUATCommandIndex == nil,
+              let shadow = shadowTables else { return }
         try validate(system)
         report.mmioAccess = try VPhoneGFXMMIOAccess(pc: pc, syndrome: syndrome, far: far, ipa: ipa,
                                                     virtual: image.base, text: image.memory.prefix(image.codeBytes),
@@ -565,19 +571,48 @@ final class VPhoneGFXGuardCPU {
                 }
                 if mode.gfxPlatformAddresses, dispatcherReturnedTo != nil {
                     guard selector == 1, flags & 15 == 4, let target = report.dispatcher,
-                          activeMapRequestIndex == nil, (report.mapRequests?.count ?? 0) < 4 else {
+                          activeMapRequestIndex == nil, activeUATCommandIndex == nil else {
                         throw VPhoneT8110Error("Unexpected GFX map dispatch")
                     }
                     let request = try read(HV_REG_X0)
-                    let mapRequest = try VPhoneGFXMapRequest(callOffset: offset, requestAddress: request,
-                                                             virtual: image.base, codeBytes: image.codeBytes,
-                                                             memorySize: image.memory.count) { off, len in
-                        Data(bytes: payload + off, count: len)
+                    let readGuest: (Int, Int) -> Data = { off, len in
+                        Data(bytes: self.payload + off, count: len)
                     }
-                    var existing = report.mapRequests ?? []
-                    existing.append(mapRequest)
-                    report.mapRequests = existing
-                    activeMapRequestIndex = existing.count - 1
+                    let isUATCommand: Bool
+                    if mode.gfxUATCommandsEnabled,
+                       request >= image.base + UInt64(image.codeBytes),
+                       request - image.base <= UInt64(image.memory.count - 8),
+                       request.isMultiple(of: 8) {
+                        let cmd = payload.load(fromByteOffset: Int(request - image.base), as: UInt32.self)
+                        isUATCommand = cmd == VPhoneGFXUATCommand.idleCommand || cmd == VPhoneGFXUATCommand.wakeCommand
+                    } else {
+                        isUATCommand = false
+                    }
+                    if isUATCommand {
+                        guard (report.uatCommands?.count ?? 0) < 4 else {
+                            throw VPhoneT8110Error("Unexpected GFX UAT command count")
+                        }
+                        let uatCommand = try VPhoneGFXUATCommand(callOffset: offset, requestAddress: request,
+                                                                 virtual: image.base, codeBytes: image.codeBytes,
+                                                                 memorySize: image.memory.count,
+                                                                 readBytes: readGuest)
+                        var existing = report.uatCommands ?? []
+                        existing.append(uatCommand)
+                        report.uatCommands = existing
+                        activeUATCommandIndex = existing.count - 1
+                    } else {
+                        guard (report.mapRequests?.count ?? 0) < 4 else {
+                            throw VPhoneT8110Error("Unexpected GFX map dispatch")
+                        }
+                        let mapRequest = try VPhoneGFXMapRequest(callOffset: offset, requestAddress: request,
+                                                                 virtual: image.base, codeBytes: image.codeBytes,
+                                                                 memorySize: image.memory.count,
+                                                                 readBytes: readGuest)
+                        var existing = report.mapRequests ?? []
+                        existing.append(mapRequest)
+                        report.mapRequests = existing
+                        activeMapRequestIndex = existing.count - 1
+                    }
                     callOffset = offset
                     let guardedFlags = try bank.enter(callerFlags: flags)
                     try switchBank(system)
@@ -632,7 +667,7 @@ final class VPhoneGFXGuardCPU {
         try validate(system)
         let expectedStackTop = image.base + UInt64(image.codeBytes + VPhoneDeviceRAM.pageSize)
         if mode.gfxShadowTables, shadowTables != nil, report.request != nil,
-           dispatcherReturnedTo == nil || activeMapRequestIndex != nil {
+           dispatcherReturnedTo == nil || activeMapRequestIndex != nil || activeUATCommandIndex != nil {
             guard active, offset != (report.dispatcher ?? -1) - 4,
                   try system(HV_SYS_REG_SP_EL1) == expectedStackTop,
                   let call = callOffset, let returnFlags = bank.takeReturnFlags() else {
@@ -644,6 +679,11 @@ final class VPhoneGFXGuardCPU {
                 report.mapRequests?[mapIndex].returnedTo = next
                 report.mapRequests?[mapIndex].result = "0x" + String(returnCode, radix: 16)
                 activeMapRequestIndex = nil
+            } else if let uatIndex = activeUATCommandIndex {
+                let returnCode = try read(HV_REG_X0) & 0xFFFF_FFFF
+                report.uatCommands?[uatIndex].returnedTo = next
+                report.uatCommands?[uatIndex].result = "0x" + String(returnCode, radix: 16)
+                activeUATCommandIndex = nil
             } else {
                 dispatcherReturnedTo = next
             }

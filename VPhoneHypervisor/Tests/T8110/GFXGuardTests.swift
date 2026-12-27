@@ -10,8 +10,9 @@ func testGFXGuardModel() throws {
     try testGFXGuardExceptionClassification()
     try testGFXGuardPolicyAndPermissions()
     try testGFXMapRequestAndMMIOAccess()
+    try testGFXUATCommandAndFenderIO()
     try testGFXCPUIO()
-    print("Verified GL1 register bank, stack boundaries, exception classification, map requests, MMIO and CpAd checks")
+    print("Verified GL1 register bank, stack boundaries, exception classification, map/UAT requests, MMIO, Fender and CpAd checks")
 }
 
 private func testGFXGuardBank() throws {
@@ -496,6 +497,19 @@ private func testGFXCPUIO() throws {
     }
     try check(crashCPUIO.log.count == VPhoneGFXCPUIO.errorStatusOffsets.count)
 
+    // Cluster-config 64-bit RMW (+0x140120) is rejected by default and full 64-bit R/W when enabled.
+    let clusterIPA = cpuIO.base + VPhoneGFXCPUIO.clusterConfigOffset
+    try check(clusterIPA == 0x2_0614_0120)
+    try check(cpuIO.access(ipa: clusterIPA, write: nil, tuning: tuning) == nil)
+    try check(cpuIO.access(ipa: clusterIPA, write: 0, tuning: tuning) == nil)
+    var clusterCPUIO = try VPhoneGFXCPUIO(device: valid, allowErrorStatusReads: true, allowClusterConfigRMW: true)
+    try check(clusterCPUIO.access(ipa: clusterIPA, write: nil, tuning: tuning) == 0)
+    let sample64: UInt64 = 0x1234_5678_9ABC_DEF0
+    try check(clusterCPUIO.access(ipa: clusterIPA, write: sample64, tuning: tuning) == sample64)
+    try check(clusterCPUIO.access(ipa: clusterIPA, write: nil, tuning: tuning) == sample64)
+    try check(clusterCPUIO.access(ipa: clusterIPA + 4, write: nil, tuning: tuning) == nil)
+    try check(clusterCPUIO.log.count == 3 && clusterCPUIO.log[1].write && clusterCPUIO.log[1].value == sample64)
+
     // Verify log capacity bound (64 entries).
     var bounded = try VPhoneGFXCPUIO(device: valid)
     for _ in 0 ..< 64 { try check(bounded.access(ipa: controlIPA, write: nil, tuning: tuning) == 0) }
@@ -514,4 +528,68 @@ private func testGFXCPUIO() throws {
     }
     try check(sendPair.store && sendPair.base == 8 && sendPair.first == 23 && sendPair.second == 20)
     try check(!recvPair.store && recvPair.base == 8 && recvPair.first == 8 && recvPair.second == 9)
+}
+
+private func testGFXUATCommandAndFenderIO() throws {
+    let high: UInt64 = 0xFFFF_FF80_0000_0000
+    let codeBytes = 0x54000
+    let memSize = 0xF8000
+    var guest = Data(count: memSize)
+    let reqOff = 0xE6630
+    for cmd: UInt32 in [VPhoneGFXUATCommand.idleCommand, VPhoneGFXUATCommand.wakeCommand] {
+        guest.putLE(cmd, at: reqOff)
+        let decoded = try VPhoneGFXUATCommand(callOffset: 0xA94, requestAddress: high + UInt64(reqOff),
+                                              virtual: high, codeBytes: codeBytes, memorySize: memSize) {
+            Data(guest[$0 ..< ($0 + $1)])
+        }
+        try check(decoded.callOffset == 0xA94 && decoded.requestOffset == reqOff && decoded.command == cmd &&
+                  decoded.returnedTo == nil && decoded.result == nil)
+    }
+    for badCmd: UInt32 in [0, 1, 4, 0x10, 0x21] {
+        guest.putLE(badCmd, at: reqOff)
+        try rejects {
+            _ = try VPhoneGFXUATCommand(callOffset: 0xA94, requestAddress: high + UInt64(reqOff),
+                                        virtual: high, codeBytes: codeBytes, memorySize: memSize) {
+                Data(guest[$0 ..< ($0 + $1)])
+            }
+        }
+    }
+    guest.putLE(VPhoneGFXUATCommand.idleCommand, at: reqOff)
+    for badAddr: UInt64 in [high, high + UInt64(codeBytes - 8), high + UInt64(reqOff + 4),
+                            high + UInt64(memSize - 4), high + UInt64(memSize)] {
+        try rejects {
+            _ = try VPhoneGFXUATCommand(callOffset: 0xA94, requestAddress: badAddr,
+                                        virtual: high, codeBytes: codeBytes, memorySize: memSize) {
+                Data(guest[$0 ..< ($0 + $1)])
+            }
+        }
+    }
+
+    let sgx = VPhoneD16Device(compatible: "gpu,t8110",
+                              windows: [.init(index: 0, base: 0x2_0400_0000, size: 0x400_0000)],
+                              interrupts: [], mappers: [], clockGates: [], powerGates: [])
+    try rejects { _ = try VPhoneGFXFenderIO(sgx: nil) }
+    try rejects {
+        _ = try VPhoneGFXFenderIO(sgx: .init(compatible: "gpu,other", windows: sgx.windows,
+                                             interrupts: [], mappers: [], clockGates: [], powerGates: []))
+    }
+    try rejects {
+        _ = try VPhoneGFXFenderIO(sgx: .init(compatible: "gpu,t8110",
+                                             windows: [.init(index: 0, base: 0x2_0400_0004, size: 0x4000)],
+                                             interrupts: [], mappers: [], clockGates: [], powerGates: []))
+    }
+    var fender = try VPhoneGFXFenderIO(sgx: sgx)
+    try check(fender.base == 0x2_0400_0000 && fender.size == 0x400_0000 && fender.configValue == 0)
+    try check(fender.access(ipa: fender.base + 0x1C, write: nil) == 0)
+    try check(fender.access(ipa: fender.base + 0x1C, write: 0) == nil)
+    for badIPA: UInt64 in [0, fender.base, fender.base + 0x18, fender.base + 0x1E, fender.base + 0x20,
+                           fender.base + 0x2040, fender.base + fender.size] {
+        try check(fender.access(ipa: badIPA, write: nil) == nil)
+    }
+    try check(fender.log == [.init(offset: 0x1C, write: false, value: 0)])
+    var nonzero = try VPhoneGFXFenderIO(sgx: sgx, configValue: 0x4000)
+    try check(nonzero.access(ipa: nonzero.base + 0x1C, write: nil) == 0x4000)
+    var bounded = try VPhoneGFXFenderIO(sgx: sgx)
+    for _ in 0 ..< 64 { try check(bounded.access(ipa: bounded.base + 0x1C, write: nil) == 0) }
+    try check(bounded.access(ipa: bounded.base + 0x1C, write: nil) == nil && bounded.log.count == 64)
 }

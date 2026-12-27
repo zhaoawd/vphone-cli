@@ -19,6 +19,9 @@ struct VPhoneGFXCPUIO {
     static let apertureSize: UInt64 = 0x40_0000
     static let ehid10Offset: UInt64 = 0x5_1838
     static let controlOffset: UInt64 = 0x12_0008
+    /// 64-bit cluster-config register RMW'd by AGX main after worker spawn
+    /// (`a000 0x2ce20..0x2ce3c`, `b000 0x35598..0x355b4`).
+    static let clusterConfigOffset: UInt64 = 0x14_0120
     /// Read-only CPU/L2 error-status registers sampled by `_RTK_dev_asc`'s
     /// crashlog callback (`a000 0x3be00..0x3bed8`, `b000 0x44578..0x44650`).
     static let errorStatusOffsets: Set<UInt64> = [
@@ -30,10 +33,13 @@ struct VPhoneGFXCPUIO {
     let base: UInt64
     let size: UInt64 = Self.apertureSize
     let allowErrorStatusReads: Bool
+    let allowClusterConfigRMW: Bool
     private(set) var log = [Access]()
     private var control: UInt32 = 0
+    private var clusterConfig: UInt64 = 0
 
-    init(device: VPhoneD16Device?, allowErrorStatusReads: Bool = false) throws {
+    init(device: VPhoneD16Device?, allowErrorStatusReads: Bool = false,
+         allowClusterConfigRMW: Bool = false) throws {
         guard let device else { throw VPhoneT8110Error("Missing D16AP gfx-asc device") }
         let platform = try VPhoneGFXTableWindow.Platform(device: device)
         // Cross-check the DeviceTree secondary window anchor (`CpAd + 0x50000`).
@@ -43,6 +49,7 @@ struct VPhoneGFXCPUIO {
         }
         base = platform.cpuBase
         self.allowErrorStatusReads = allowErrorStatusReads
+        self.allowClusterConfigRMW = allowClusterConfigRMW
     }
 
     mutating func access(ipa: UInt64, write: UInt64?, tuning: VPhoneIcestormTuning? = nil) -> UInt64? {
@@ -55,6 +62,11 @@ struct VPhoneGFXCPUIO {
         if allowErrorStatusReads, write == nil, Self.errorStatusOffsets.contains(offset) {
             log.append(.init(offset: offset, write: false, value: 0))
             return 0
+        }
+        if allowClusterConfigRMW, offset == Self.clusterConfigOffset {
+            if let write { clusterConfig = write }
+            log.append(.init(offset: offset, write: write != nil, value: clusterConfig))
+            return clusterConfig
         }
         guard offset == Self.controlOffset else { return nil }
         if let write {

@@ -232,6 +232,36 @@ struct VPhoneGFXMapRequest: Encodable, Equatable {
     }
 }
 
+/// Decoded GL1 UAT lifecycle command (`command == 2` `__rtk_mmu_uat_idle`
+/// or `command == 3` `__rtk_mmu_uat_wake`) invoked through `GENTER #1`.
+struct VPhoneGFXUATCommand: Encodable, Equatable {
+    static let idleCommand: UInt32 = 2
+    static let wakeCommand: UInt32 = 3
+
+    let callOffset: Int
+    var returnedTo: Int?
+    let requestOffset: Int
+    let command: UInt32
+    var result: String?
+
+    init(callOffset: Int, requestAddress: UInt64, virtual: UInt64, codeBytes: Int, memorySize: Int,
+         readBytes: (Int, Int) -> Data) throws {
+        let invalid = VPhoneT8110Error("Invalid GFX GL1 UAT command")
+        guard memorySize > codeBytes, virtual <= .max - UInt64(memorySize),
+              requestAddress >= virtual + UInt64(codeBytes),
+              requestAddress - virtual <= UInt64(memorySize - 8),
+              requestAddress.isMultiple(of: 8) else { throw invalid }
+        let headerOffset = Int(requestAddress - virtual)
+        let header = readBytes(headerOffset, 4)
+        guard header.count == 4 else { throw invalid }
+        let cmd = header.u32(0)
+        guard cmd == Self.idleCommand || cmd == Self.wakeCommand else { throw invalid }
+        self.callOffset = callOffset
+        self.requestOffset = headerOffset
+        self.command = cmd
+    }
+}
+
 /// Read-only verification of a post-`command == 0x10` Stage-2 MMIO trap,
 /// proving that Guest Stage-1 translated the mapped TTBR1 virtual address
 /// into the exact trapped Stage-2 IPA with Device-memory attributes.

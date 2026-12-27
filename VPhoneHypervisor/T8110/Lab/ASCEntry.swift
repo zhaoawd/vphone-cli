@@ -21,6 +21,7 @@ enum VPhoneASCEntry {
         case gfxRTKitEP32 = "rtkit-ep32", gfxRTKitEP33 = "rtkit-ep33"
         case gfxUATBoot = "uat-boot", gfxAGXBadMsg = "agx-bad-msg", gfxAGXBadMagic = "agx-bad-magic"
         case gfxAGXNoHostMap = "agx-no-host-map", gfxAGXInit = "agx-init"
+        case gfxUATIdle = "uat-idle", gfxAGXReady = "agx-ready", gfxAGXPower = "agx-power"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -81,7 +82,8 @@ enum VPhoneASCEntry {
                                   .gfxRTKitReply, .gfxRTKitWake, .gfxRTKitIRQ, .gfxRTKitEvent,
                                   .gfxRTKitAdjacent, .gfxRTKitInbox, .gfxRTKitEPMAP,
                                   .gfxRTKitServices, .gfxRTKitPower, .gfxRTKitEP32, .gfxRTKitEP33,
-                                  .gfxUATBoot, .gfxAGXBadMsg, .gfxAGXBadMagic, .gfxAGXNoHostMap, .gfxAGXInit]
+                                  .gfxUATBoot, .gfxAGXBadMsg, .gfxAGXBadMagic, .gfxAGXNoHostMap, .gfxAGXInit,
+                                  .gfxUATIdle, .gfxAGXReady, .gfxAGXPower]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -111,14 +113,18 @@ enum VPhoneASCEntry {
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
         var gfxAGXVariant: VPhoneGFXUATLayout.InitDataVariant? {
             switch self {
-            case .gfxUATBoot: .bootOnly
+            case .gfxUATBoot, .gfxUATIdle: .bootOnly
             case .gfxAGXBadMsg: .badMessage
             case .gfxAGXBadMagic: .badMagic
             case .gfxAGXNoHostMap: .hostMapDisabled
-            case .gfxAGXInit: .minimal
+            case .gfxAGXInit, .gfxAGXReady, .gfxAGXPower: .minimal
             default: nil
             }
         }
+        var gfxUATIdleEnabled: Bool { self == .gfxUATIdle }
+        var gfxUATCommandsEnabled: Bool { self == .gfxUATIdle }
+        var gfxFenderEnabled: Bool { self == .gfxAGXReady || self == .gfxAGXPower }
+        var gfxCPUClusterConfigEnabled: Bool { self == .gfxAGXPower }
         var gfxUATEnabled: Bool { gfxAGXVariant != nil }
         var gfxRTKitEndpoint: UInt8? {
             switch self {
@@ -516,12 +522,17 @@ enum VPhoneASCEntry {
         } else if mode.gfxASCControlEnabled {
             let profile: VPhoneASCIOP.Profile = mode.gfxASCFIFOEnabled ? .fifo :
                 (mode.gfxASCMailboxControl ? .mailbox : (mode == .gfxASCIPI ? .ipi : .control))
-            io = try VPhoneASCIOP(board?.devices["gfx-asc"], profile: profile)
+            io = try VPhoneASCIOP(board?.devices["gfx-asc"], profile: profile,
+                                  allowSleepDrain: mode.gfxUATIdleEnabled)
         } else {
             io = nil
         }
         let gfxCPU = try mode.gfxASCCPUEnabled ?
-            VPhoneGFXCPUIO(device: board?.devices["gfx-asc"], allowErrorStatusReads: mode.gfxUATEnabled) : nil
+            VPhoneGFXCPUIO(device: board?.devices["gfx-asc"],
+                           allowErrorStatusReads: mode.gfxUATEnabled,
+                           allowClusterConfigRMW: mode.gfxCPUClusterConfigEnabled) : nil
+        let gfxFender = try mode.gfxFenderEnabled ?
+            VPhoneGFXFenderIO(sgx: board?.devices["sgx"]) : nil
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
@@ -741,7 +752,7 @@ enum VPhoneASCEntry {
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
                                                gfx: mode.gfxSetup ? tables.map { VPhoneGFXEntry($0, restriction: restriction) } : nil,
-                                               gfxCPU: gfxCPU, gfxUAT: uat,
+                                               gfxCPU: gfxCPU, gfxFender: gfxFender, gfxUAT: uat,
                                                io: io, smc: smc, display: display, service: service, syslog: log,
                                                channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry,
                                                series: series, prepareLayer: prepareLayer, redrawLayers: redraw != nil,

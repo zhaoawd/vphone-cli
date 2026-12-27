@@ -663,4 +663,42 @@ private func testGFXRTKitMailbox() throws {
         try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
         try check(session.messagesForIOP == 0)
     }
+
+    // Quiesce handshake (`IOP_PWR_STATE(0x201)` -> `IOP_PWR_ACK(0x201)`) and sleep-drain IOP controls.
+    var quiesce = peer
+    try quiesce.acceptQuiesceAck() // no-op before requestQuiesce is sent/consumed
+    try check(quiesce.power == .online)
+    try quiesce.requestQuiesce()
+    try check(quiesce.messagesForIOP == 1)
+    try quiesce.requestQuiesce() // duplicate ignored while pending
+    try check(quiesce.messagesForIOP == 1)
+    try check(quiesce.transfer(read)?.0 == VPhoneASCFIFOTrace.quiesceRequest)
+    try quiesce.requestQuiesce() // duplicate ignored after consumption
+    try check(quiesce.messagesForIOP == 0)
+    // Wrong power ACK stays pending and leaves power == .online.
+    var badAck = quiesce
+    try check(badAck.transfer(.init(offset: 0x4820, first: 7 << 52 | 0x20, second: 0)) != nil)
+    try badAck.acceptQuiesceAck()
+    try check(badAck.power == .online && (try badAck.pendingMessages().count == 1))
+    // Matching IOP_PWR_ACK(0x201) transitions power to .quiesced.
+    try check(quiesce.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.quiesceAck, second: 0)) != nil)
+    try quiesce.acceptQuiesceAck()
+    try check(quiesce.power == .quiesced && (try quiesce.pendingMessages().isEmpty))
+    try check(quiesce.receivedByAP.last == .init(endpoint: 0, data: VPhoneASCFIFOTrace.quiesceAck))
+    try quiesce.requestQuiesce()
+    try check(quiesce.messagesForIOP == 0)
+
+    let ascDevice = VPhoneD16Device(compatible: "iop,ascwrap-v4",
+                                    windows: [.init(index: 0, base: 0x2_0640_0000, size: 0x6C000)],
+                                    interrupts: [], mappers: [], clockGates: [], powerGates: [])
+    var defaultIOP = try VPhoneASCIOP(ascDevice, profile: .fifo)
+    try check(defaultIOP.access(ipa: 0x2_0640_1014, write: 2) == nil)
+    try check(defaultIOP.drainInbox(ipa: 0x2_0640_0818, pending: false) == nil)
+    var sleepIOP = try VPhoneASCIOP(ascDevice, profile: .fifo, allowSleepDrain: true)
+    try check(sleepIOP.access(ipa: 0x2_0640_1014, write: nil) == nil)
+    try check(sleepIOP.access(ipa: 0x2_0640_1014, write: 4) == nil)
+    try check(sleepIOP.access(ipa: 0x2_0640_1014, write: 2) == 2 && sleepIOP.ipiB == 2)
+    try check(sleepIOP.drainInbox(ipa: 0x2_0640_0818, pending: true) == nil)
+    try check(sleepIOP.drainInbox(ipa: 0x2_0640_081C, pending: false) == nil)
+    try check(sleepIOP.drainInbox(ipa: 0x2_0640_0818, pending: false) == 0)
 }

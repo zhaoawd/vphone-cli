@@ -58,6 +58,7 @@ enum VPhoneFirmwareEntry {
         let contextPointer: UInt64?
         let io: [VPhoneASCIOP.Access]?
         let gfxCPUIO: [VPhoneGFXCPUIO.Access]?
+        let gfxFenderIO: [VPhoneGFXFenderIO.Access]?
         let smc: VPhoneDCPSMC?
         let pendingIO: VPhoneASCIOP.Pending?
         let afk: VPhoneDCPAFK?
@@ -134,6 +135,7 @@ enum VPhoneFirmwareEntry {
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
                         virtual: UInt64?, codeEnd: UInt64, gfx initialGFX: VPhoneGFXEntry? = nil,
                         gfxCPU initialGFXCPU: VPhoneGFXCPUIO? = nil,
+                        gfxFender initialGFXFender: VPhoneGFXFenderIO? = nil,
                         gfxUAT: VPhoneGFXUATLayout? = nil,
                         io initial: VPhoneASCIOP? = nil,
                         smc initialSMC: VPhoneDCPSMC? = nil,
@@ -151,6 +153,7 @@ enum VPhoneFirmwareEntry {
         var io = initial
         var gfx = initialGFX
         var gfxCPU = initialGFXCPU
+        var gfxFender = initialGFXFender
         var guarded: VPhoneGFXGuardCPU?
         var smc = initialSMC
         var display = initialDisplay
@@ -163,6 +166,7 @@ enum VPhoneFirmwareEntry {
         var services = false
         var requestsPower = false
         var acceptGFXCrashlog = false
+        var gfxQuiesce = false
         var gfxEndpoints = [UInt8]()
         let agxInitMessage = gfxUAT?.initMessage
         var peerMode: VPhoneASCEntry.Mode?
@@ -192,6 +196,7 @@ enum VPhoneFirmwareEntry {
                 services = mode.gfxRTKitServicesEnabled
                 acceptGFXCrashlog = mode.gfxRTKitPowerEnabled
                 requestsPower = mode.gfxRTKitPowerEnabled
+                gfxQuiesce = mode.gfxUATIdleEnabled
                 gfxEndpoints = mode.gfxRTKitEndpoints
                 discover = mode.gfxRTKitEPMAPEnabled
                 reply = true
@@ -269,7 +274,7 @@ enum VPhoneFirmwareEntry {
         var debug = VPhoneAPDebug()
         var tuning: VPhoneIcestormTuning?
         if case let .asc(mode, _, _) = target, mode.useTuning || mode.gfxTuned {
-            tuning = .init(aon: mode.initialAON, modelIdle: mode.displayBank)
+            tuning = .init(aon: mode.initialAON, modelIdle: mode.displayBank || mode.gfxUATIdleEnabled)
         }
         var writes: [String] = []
         var reads: [String] = []
@@ -319,6 +324,7 @@ enum VPhoneFirmwareEntry {
                 try fifo?.acceptGFXCrashlog(builtIn: start ..< start + UInt64(shared.size))
             }
             if requestsPower { try fifo?.advancePower() }
+            if gfxQuiesce { try fifo?.acceptQuiesceAck() }
             if peerMode?.collectsLogs == true, let syslog { try fifo?.collectSyslog(syslog) }
             if let endpoint = peerMode?.displayEndpoint, peerMode?.startAtWait == false {
                 try fifo?.startDisplayEndpoint(endpoint)
@@ -363,7 +369,8 @@ enum VPhoneFirmwareEntry {
                 guard case let .asc(mode, image, _) = target,
                       mode.translatedStores || (gfx != nil && fault.syndrome >> 26 == 0x18) ||
                           (guarded != nil && fault.syndrome >> 26 == 0x30) ||
-                          (guarded?.usesShadowTables == true && fault.syndrome >> 26 == 0x24),
+                          (guarded?.usesShadowTables == true && fault.syndrome >> 26 == 0x24) ||
+                          (gfxQuiesce && fault.syndrome >> 26 == 1),
                       pc >= image.base, pc - image.base < codeEnd - physical else { break }
             } else if pc < physical || pc >= codeEnd { break }
             if let guarded, translated, fault.syndrome >> 26 == 0x30 {
@@ -410,6 +417,18 @@ enum VPhoneFirmwareEntry {
                       io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
                 displayWakePC = hex(pc)
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for STARTEP")
+                continue
+            }
+            if translated, gfxQuiesce, fifo?.power == .online, fault.syndrome >> 26 == 1,
+               fault.syndrome & 3 == 0, !pendingIRQ, let inboxLine, fifo?.messagesForIOP == 0,
+               fifo?.sentByAP.contains(.init(endpoint: 0, data: VPhoneASCFIFOTrace.quiesceRequest)) == false,
+               gfxEndpoints.allSatisfy({ ep in
+                   fifo?.receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | UInt64(ep) << 32 | 2)) == true
+               }) {
+                try fifo?.requestQuiesce()
+                guard fifo?.requestIRQ == true,
+                      io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for IOP quiesce")
                 continue
             }
             if translated, let service, service.smcBase != nil, tuning?.contextPointer != nil,
@@ -663,7 +682,7 @@ enum VPhoneFirmwareEntry {
                 } else if let request = io?.pending(ipa: fault.physical_address, width: access.width,
                                              store: access.store ? raw : nil),
                    (0x4110 ... 0x4114).contains(request.offset) || (0x4810 ... 0x4828).contains(request.offset) ||
-                   (smc != nil && request.offset == 0x8114) {
+                   ((smc != nil || gfxQuiesce) && request.offset == 0x8114) {
                     result = fifo?.access(request)
                 } else if let value = display?.performance?.access(ipa: fault.physical_address,
                                                                   width: Int(access.width), write: access.store ? raw : nil) {
@@ -700,11 +719,15 @@ enum VPhoneFirmwareEntry {
                         throw VPhoneT8110Error("Completed swap tables without the swap PTD notification")
                     }
                     result = UInt64(value)
+                } else if access.width == 4, let value = gfxFender?.access(ipa: fault.physical_address, write: write) {
+                    result = UInt64(value)
                 } else if !access.store, let activeLine,
                           let event = io?.claimInbox(ipa: fault.physical_address, line: activeLine, pending: pendingIRQ) {
                     if timerIRQ, delivery?.claim() != true { break execution }
                     if displayIRQ, display?.pipe?.claimDisplayIRQ(event) != true { break execution }
                     result = UInt64(event)
+                } else if !access.store, let drained = io?.drainInbox(ipa: fault.physical_address, pending: pendingIRQ) {
+                    result = UInt64(drained)
                 } else {
                     result = io?.access(ipa: fault.physical_address, write: write).map(UInt64.init)
                     // Check the registration operands at the single-bit unmask,
@@ -718,11 +741,16 @@ enum VPhoneFirmwareEntry {
                     }
                 }
                 guard let value = result else {
-                    if case let .asc(mode, _, _) = target, mode == .gfxAGXInit, let guarded, !guarded.active,
-                       let gfxUAT, fault.physical_address >= gfxUAT.fenderPhysical,
-                       fault.physical_address - gfxUAT.fenderPhysical < UInt64(VPhoneGFXUATLayout.pageSize) {
-                        try guarded.recordMMIOAccess(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
-                                                     ipa: fault.physical_address, system: system)
+                    if case let .asc(mode, _, _) = target, let guarded, !guarded.active {
+                        if mode == .gfxAGXInit, let gfxUAT, fault.physical_address >= gfxUAT.fenderPhysical,
+                           fault.physical_address - gfxUAT.fenderPhysical < UInt64(VPhoneGFXUATLayout.pageSize) {
+                            try guarded.recordMMIOAccess(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
+                                                         ipa: fault.physical_address, system: system)
+                        } else if mode == .gfxAGXReady, let gfxCPU, fault.physical_address >= gfxCPU.base,
+                                  fault.physical_address - gfxCPU.base < gfxCPU.size {
+                            try guarded.recordMMIOAccess(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
+                                                         ipa: fault.physical_address, system: system)
+                        }
                     }
                     pendingIO = io?.pending(ipa: fault.physical_address, width: access.width, store: access.store ? raw : nil)
                     break
@@ -948,7 +976,8 @@ enum VPhoneFirmwareEntry {
                                rejectedPermissionWrite: rejected, sprrConfig: permissions.config == 0 ? nil : hex(permissions.config),
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush,
-                               contextPointer: tuning?.contextPointer, io: io?.log, gfxCPUIO: gfxCPU?.log, smc: smc,
+                               contextPointer: tuning?.contextPointer, io: io?.log, gfxCPUIO: gfxCPU?.log,
+                               gfxFenderIO: gfxFender?.log, smc: smc,
                                pendingIO: pendingIO, afk: fifo?.afk,
                                afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
                                displayTiming: displayTiming,
