@@ -7,6 +7,21 @@ func testDCPDSIPanel(_ board: VPhoneD16Board) throws {
         try check(!panel.write(0x6c, 0x4905) && panel.write(0x6c, 0x1105))
         try check(panel.read(0xbc) == 0 && panel.read(0xc0) == 0)
         try check(!panel.write(0x6c, 0xffff37) && panel.write(0x6c, 0x2037))
+        var wake = panel
+        try check(!wake.write(0x6C, 0x14B815, modeCommand: true))
+        try check(!wake.write(0x6C, 0x205315, display: .afterWake))
+        try check(!wake.write(0x70, 0x14B815, display: .afterWake))
+        try check(wake.write(0x6C, 0x14B815, display: .afterWake) == (mode == .zeros))
+        if mode == .zeros {
+            try check(!wake.write(0x6C, 0x14B815, display: .afterWake) && wake.read(0x74) == 5)
+            try check(!wake.write(0x6C, 0x205315) && wake.write(0x6C, 0x205315, display: .afterWake))
+            try check(wake.swapCommand == nil && !wake.displayOn && wake.reads.isEmpty)
+            try check(!wake.write(0x6C, 0x205315, display: .afterWake) && wake.read(0x74) == 5)
+            try check(wake.write(0x70, 0x0400002A) && wake.write(0x70, 0x37) && wake.write(0x6C, 0x529))
+            try check(wake.write(0x70, 0x0900002B) && wake.write(0x70, 0x23) && wake.write(0x6C, 0x529))
+            try check(wake.columns == 1080 && wake.rows == 2340 && !wake.displayOn && wake.write(0x6C, 0x2905))
+            try check(wake.displayOn && !wake.write(0x6C, 0x14B815, display: .afterWake))
+        }
         try check(!panel.write(0x6c, 0xcdb114) && !panel.write(0xc0, 0x1fff))
         try check(panel.read(0xc0010) == 0 && !panel.write(0xc0, 0x2000))
         try check(panel.write(0xc0, 0x1fff) && !panel.write(0xc0, 0x1fff))

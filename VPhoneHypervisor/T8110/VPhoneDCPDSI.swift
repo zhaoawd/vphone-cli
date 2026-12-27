@@ -4,17 +4,19 @@
 struct VPhoneDCPDSI: Encodable {
     enum Mode: String, Encodable { case setup, held, waiting, partial, stop, ports }
     enum Restart: String, Encodable { case retained, zero }
+    enum WakePanel: String, Encodable { case setup, command, bounds, on }
     let base: UInt64
     let mode: Mode
-    private let width, height: Int
+    private var width, height: Int
     private(set) var panel: VPhoneDCPDSIPanel?
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var pending: VPhoneASCIOP.Pending?
     private(set) var full = false
     private(set) var commandEmpty: Bool?
     private(set) var restart: Restart?
+    private(set) var wakePanel: WakePanel?
     private var values = [UInt64: UInt32]()
-    private enum CodingKeys: CodingKey { case base, mode, log, pending, full, commandEmpty, panel, restart }
+    private enum CodingKeys: CodingKey { case base, mode, log, pending, full, commandEmpty, panel, restart, wakePanel }
 
     init(_ board: VPhoneD16Board, mode: Mode) throws {
         guard let display = board.devices["disp0"], display.compatible == "disp0,t8110",
@@ -32,11 +34,17 @@ struct VPhoneDCPDSI: Encodable {
 
     // Start a separate log only after the panel sleep and all 12 port
     // operations. Retention and clearing are independent model inputs.
-    func restarted(_ input: Restart) -> Self? {
+    func restarted(_ input: Restart, timing: VPhoneDCPAFK.Timing?) -> Self? {
         guard mode == .ports, restart == nil, !full, pending == nil, commandEmpty == nil,
               let panel, panel.mode == .zeros, panel.displayOn, panel.sleeping, panel.swapCommand == .sent,
-              panel.offCommand == .portZero, portIndex == 12, values[4] == 0 else { return nil }
+              panel.offCommand == .portZero, portIndex == 12, values[4] == 0,
+              let columns = panel.columns, let rows = panel.rows, columns <= width, rows <= height,
+              let timing, timing.valid == 1, timing.width == columns, timing.height == rows else { return nil }
         var next = self
+        // The D16AP canvas bounds the first setup. For the restart
+        // use the smaller panel dimensions confirmed by both sources.
+        next.width = columns
+        next.height = rows
         next.restart = input
         next.log = []
         next.panel = nil
@@ -59,14 +67,50 @@ struct VPhoneDCPDSI: Encodable {
     }
 
     mutating func enableCommand(_ gp12: VPhoneDCPSMC.DisplayWrite?, empty: Bool) {
-        guard portsReady, gp12?.status == 1, gp12?.consumed == true, gp12?.notification == 0x80 else { return }
+        guard restart == nil, portsReady, gp12?.status == 1, gp12?.consumed == true, gp12?.notification == 0x80 else { return }
         commandEmpty = empty
     }
 
     mutating func enablePanel(_ next: VPhoneDCPSMC.DisplayWrite?, mode: VPhoneDCPDSIPanel.Mode) {
-        guard portsReady, next?.value == 0x0080_0001, next?.status == 0,
+        guard restart == nil, portsReady, next?.value == 0x0080_0001, next?.status == 0,
               next?.consumed == true, next?.notification == 0x80 else { return }
         panel = .init(mode, width: width, height: height)
+    }
+
+    mutating func enableWakePanel(_ input: WakePanel, key: VPhoneDCPSMC.DisplayWrite?) -> Bool {
+        guard restart == .retained, restartedPortsReady, wakePanel == nil,
+              key?.value == 0x0080_0001, key?.status == 0, key?.consumed == true, key?.notification == 0x80 else { return false }
+        wakePanel = input
+        panel = .init(.zeros, width: width, height: height)
+        return true
+    }
+
+    // The second setup did not issue the two original panel reads.
+    // Retain the command FIFO status from the empty, unread panel.
+    private func wakeAccess(_ step: Int, _ offset: UInt64, _ write: UInt32?, input: WakePanel) -> Bool {
+        if input == .setup && step >= 12 || input == .command && step >= 14 || input == .bounds && step >= 26 {
+            return false
+        }
+        switch (step, offset, write) {
+        case (0, 0x6C, 0x4905), (2, 0x6C, 0x1105), (4, 0xBC, nil), (5, 0xC0, nil),
+             (6, 0xC4, 0), (7, 0xC8, 0), (9, 0x94, 3), (10, 0x6C, 0x2037),
+             (12, 0x6C, 0x14B815), (14, 0x6C, 0x205315),
+             (16, 0x70, 0x0400_002A), (17, 0x70, 0x37), (18, 0x6C, 0x529),
+             (21, 0x70, 0x0900_002B), (22, 0x70, 0x23), (23, 0x6C, 0x529): return true
+        case (8, 0x94, nil): return values[offset] == 2
+        case (1, 0x74, nil), (3, 0x74, nil), (11, 0x74, nil), (13, 0x74, nil), (15, 0x74, nil),
+             (19, 0x74, nil), (20, 0x74, nil), (24, 0x74, nil), (25, 0x74, nil), (27, 0x74, nil): return true
+        case (26, 0x6C, 0x2905): return panel?.columns == width && panel?.rows == height
+        case (28, 0x34, 1): return panel?.displayOn == true
+        case (29, 0x68, nil): return values[offset] == 0x010F_7F00
+        case (30, 0x68, 0x0107_7F00): return true
+        default: return false
+        }
+    }
+
+    var wakePanelReady: Bool {
+        wakePanel == .on && log.count == 430 && pending == nil && !full && panel?.displayOn == true &&
+            panel?.columns == width && panel?.rows == height && panel?.reads.isEmpty == true
     }
 
     private mutating func read(_ offset: UInt64) -> UInt32? {
@@ -152,7 +196,12 @@ struct VPhoneDCPDSI: Encodable {
         guard offset < 0x4000 || (0x80000 ..< 0x84000).contains(offset) ||
               (0xC0000 ..< 0xC4000).contains(offset) else { return nil }
         pending = .init(offset: offset, width: 4, store: write.map(UInt64.init))
-        if restart != nil, panel == nil {
+        var display = display
+        if let wakePanel {
+            let step = log.count - 399
+            guard display == nil, !modeCommand, wakeAccess(step, offset, write, input: wakePanel) else { return nil }
+            if step == 12 || step == 14 { display = .afterWake }
+        } else if restart != nil {
             guard log.count < 399, !log.isEmpty || (offset == 0xC && write == 0) else { return nil }
         }
         if display == .afterSleep {

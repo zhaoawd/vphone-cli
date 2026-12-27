@@ -313,7 +313,7 @@ enum VPhoneFirmwareEntry {
         var stores: [VPhoneASCPreload.DataStore] = []
         // IOReport sends repeated notices. Each inbox entry can trigger
         // another MDSCR_EL1 read in the IOP's interrupt handler.
-        let registerLimit = swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true ? 1024 :
+        var registerLimit = swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true ? 1024 :
             (delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true ? 256 : 32)))
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
         func serviceMailbox() throws {
@@ -380,6 +380,7 @@ enum VPhoneFirmwareEntry {
             let mailboxPending = smcIRQ || fifo?.requestIRQ == true
             let timingOff = (peerMode == .displayOffTimer || delivery?.offStart != nil) && fifo?.afk?.phase == .requestingOff
             let timerActive = delivery != nil && (fifo?.afk?.phase == .requestingPower || timingOff ||
+                                                   (delivery?.wakeStart != nil && fifo?.afk?.phase == .settingMode) ||
                                                    delivery?.waitingForSwapTimer == true)
             let timerIRQ = timerActive && !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
                 io?.canReceive(on: .timer) == true
@@ -589,6 +590,10 @@ enum VPhoneFirmwareEntry {
                    fifo?.afk?.wakeResult == 0, display?.wakeDSI?.restartedPortsReady == true, let smcPage {
                     offered = smc?.offerWakeGP12(smcPage, response: response) == true
                 }
+                if !offered, let response = peerMode?.wakeNextGP13, fifo?.afk?.phase == .settingMode,
+                   delivery?.completedWakeEvent == true, display?.wakeDSI?.restartedPortsReady == true, let smcPage {
+                    offered = smc?.offerWakeNextGP13(smcPage, response: response) == true
+                }
                 if offered {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC reply")
                     continue
@@ -706,7 +711,7 @@ enum VPhoneFirmwareEntry {
                         if let restart = peerMode?.wakeDSIRestart {
                             guard display?.wakeDSI == nil, display?.performance?.wakeNotification == 1 << 61,
                                   display?.pipe?.wake?.afterTiming != nil, smc?.wakeGP13?.notification == 0x80,
-                                  let next = display?.dsi?.restarted(restart) else {
+                                  let next = display?.dsi?.restarted(restart, timing: afk.wakeTiming) else {
                                 throw VPhoneT8110Error("Missing display state before DSI restart")
                             }
                             display?.wakeDSI = next
@@ -900,6 +905,23 @@ enum VPhoneFirmwareEntry {
                     if fifo?.afk?.wakeResult == nil {
                         display?.dsi?.enableCommand(smc?.gp12, empty: peerMode == .gp12Empty)
                         if let panelInput { display?.dsi?.enablePanel(smc?.nextGP13, mode: panelInput) }
+                    } else if fifo?.afk?.phase == .settingMode, peerMode?.wakeNextGP13 != nil {
+                        if let next = smc?.wakeNextGP13 {
+                            if let input = peerMode?.wakePanel {
+                                guard display?.wakeDSI?.enableWakePanel(input, key: next) == true,
+                                      input != .on || delivery?.waitForWakePanel(next) == true else {
+                                    throw VPhoneT8110Error("Unqualified DCP panel restart")
+                                }
+                            }
+                        } else {
+                            guard delivery?.waitAfterWakeKey(smc?.wakeGP12) == true else {
+                                throw VPhoneT8110Error("Unqualified DCP timer after wake gP12")
+                            }
+                            // The two-swap log can fill before the first DSI
+                            // header. Apply the longer series limit only on
+                            // entry to the timer experiment.
+                            registerLimit = max(registerLimit, 2048)
+                        }
                     }
                     result = UInt64(write)
                 } else if !access.store, access.width == 4, let io, fault.physical_address == io.window.base + 0x4120 {

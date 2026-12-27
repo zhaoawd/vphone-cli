@@ -76,6 +76,8 @@ struct VPhoneDCPTimerDelivery: Encodable {
     private(set) var disables = 0
     private(set) var swapStarts: [Int]?
     private(set) var offStart: Int?
+    private(set) var wakeStart: Int?
+    private(set) var wakePanelStart: Int?
     private(set) var sleepTicks: Int?
     private(set) var portWaitTicks: UInt64?
 
@@ -107,6 +109,31 @@ struct VPhoneDCPTimerDelivery: Encodable {
         guard mode == .event, event != nil, claims > 0, claims == disables, claims < budget,
               swapStarts == nil, offStart == nil else { return false }
         offStart = claims
+        return true
+    }
+
+    // A second gP12 notification can resume the already registered
+    // timer. This transition never allocates another event or resets it.
+    mutating func waitAfterWakeKey(_ key: VPhoneDCPSMC.DisplayWrite?) -> Bool {
+        guard mode == .event, event != nil, offStart != nil, sleepTicks != nil, wakeStart == nil,
+              claims == disables, claims < budget, key?.value == 0x0300_0002,
+              key?.status == 0, key?.consumed == true, key?.notification == 0x80 else { return false }
+        wakeStart = claims
+        return true
+    }
+
+    var completedWakeEvent: Bool {
+        guard let wakeStart else { return false }
+        return claims > wakeStart && claims == disables
+    }
+
+    // Only the explicit panel-on experiment can allocate a second
+    // eight-event allowance. Keep all counters and per-wait deadlines.
+    mutating func waitForWakePanel(_ key: VPhoneDCPSMC.DisplayWrite?) -> Bool {
+        guard completedWakeEvent, wakePanelStart == nil, key?.value == 0x0080_0001,
+              key?.status == 0, key?.consumed == true, key?.notification == 0x80 else { return false }
+        wakePanelStart = claims
+        budget += Self.limit
         return true
     }
 

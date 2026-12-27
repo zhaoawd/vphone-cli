@@ -141,6 +141,13 @@ enum VPhoneASCEntry {
         case displayOffOnGP12 = "display-off-on-gp12"
         case displayOffOnGP12Zero = "display-off-on-gp12-zero"
         case displayOffOnGP12One = "display-off-on-gp12-one"
+        case displayOffOnNextGP13 = "display-off-on-next-gp13"
+        case displayOffOnNextGP13Zero = "display-off-on-next-gp13-zero"
+        case displayOffOnNextGP13One = "display-off-on-next-gp13-one"
+        case displayOffOnPanelSetup = "display-off-on-panel-setup"
+        case displayOffOnPanelCommand = "display-off-on-panel-command"
+        case displayOffOnPanelBounds = "display-off-on-panel-bounds"
+        case displayOffOnPanelOn = "display-off-on-panel-on"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -166,7 +173,9 @@ enum VPhoneASCEntry {
                                               .displayOffOnReply, .displayOffOnHPDPending, .displayOffOnHPD,
                                               .displayOffOnTimingsPending, .displayOffOnColorsPending, .displayOffOnModes,
                                               .displayOffOnSet, .displayOffOnDSIZero, .displayOffOnGP12,
-                                              .displayOffOnGP12Zero, .displayOffOnGP12One]
+                                              .displayOffOnGP12Zero, .displayOffOnGP12One, .displayOffOnNextGP13,
+                                              .displayOffOnNextGP13Zero, .displayOffOnNextGP13One, .displayOffOnPanelSetup,
+                                              .displayOffOnPanelCommand, .displayOffOnPanelBounds, .displayOffOnPanelOn]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -432,6 +441,23 @@ enum VPhoneASCEntry {
             case .displayOffOnDSIZero, .displayOffOnGP12: .observe
             case .displayOffOnGP12Zero: .zero
             case .displayOffOnGP12One: .one
+            default: wakeNextGP13 == nil ? nil : .zero
+            }
+        }
+        var wakeNextGP13: VPhoneDCPSMC.Response? {
+            switch self {
+            case .displayOffOnNextGP13: .observe
+            case .displayOffOnNextGP13Zero: .zero
+            case .displayOffOnNextGP13One: .one
+            default: wakePanel == nil ? nil : .zero
+            }
+        }
+        var wakePanel: VPhoneDCPDSI.WakePanel? {
+            switch self {
+            case .displayOffOnPanelSetup: .setup
+            case .displayOffOnPanelCommand: .command
+            case .displayOffOnPanelBounds: .bounds
+            case .displayOffOnPanelOn: .on
             default: nil
             }
         }

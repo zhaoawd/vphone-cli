@@ -17,7 +17,7 @@ struct VPhoneDCPDSIPanel: Encodable {
     private(set) var reads = [Read]()
     private(set) var columns, rows: Int?
     private(set) var displayOn = false
-    enum Display: Equatable { case afterIRQ, afterReturn, afterOffIRQ, afterOffTable, afterOffTimer, afterSleep }
+    enum Display: Equatable { case afterIRQ, afterReturn, afterOffIRQ, afterOffTable, afterOffTimer, afterSleep, afterWake }
     enum SwapCommand: String, Encodable { case issued, payload, sent }
     private(set) var swapCommand: SwapCommand?
     enum OffCommand: String, Encodable { case issued, empty, linkIssued, linkEmpty, sleepIssued, sleepEmpty, portZero }
@@ -78,6 +78,14 @@ struct VPhoneDCPDSIPanel: Encodable {
             case (.afterOffTimer, .linkEmpty, 0x2805, 0x1005): self.offCommand = .sleepIssued
             default: return false
             }
+            header = value
+            return true
+        }
+        // On the second initialization these commands precede the
+        // column and row payloads. Neither starts a display IRQ swap.
+        if display == .afterWake {
+            guard mode == .zeros, !displayOn, reads.isEmpty, !ready, offset == 0x6C,
+                  (header == 0x2037 && value == 0x14B815) || (header == 0x14B815 && value == 0x205315) else { return false }
             header = value
             return true
         }

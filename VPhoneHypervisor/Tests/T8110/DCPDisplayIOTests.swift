@@ -256,7 +256,9 @@ private func testDCPDSI(_ board: VPhoneD16Board) throws {
     let modes: [VPhoneDCPDSI.Mode] = [.setup, .held, .waiting, .partial, .stop, .ports]
     for mode in modes {
         var dsi = try VPhoneDCPDSI(board, mode: mode)
-        try check(dsi.restarted(.retained) == nil && dsi.restarted(.zero) == nil && !dsi.restartedPortsReady)
+        let timing = VPhoneDCPAFK.Timing(valid: 1, width: 1080, height: 2340, fpsRaw: 60 << 16, word4: 0, word5: 0)
+        try check(dsi.restarted(.retained, timing: timing) == nil && dsi.restarted(.zero, timing: timing) == nil)
+        try check(!dsi.restartedPortsReady && !dsi.wakePanelReady && !dsi.enableWakePanel(.on, key: nil))
         let base = dsi.base, top = base + 0x80000
         try check(base == 0x2_3100_0000)
         for invalid: UInt64 in [0, base - 4, base + 0x95, base + 0xd8, top + 0x20, top + 0x58, .max] {

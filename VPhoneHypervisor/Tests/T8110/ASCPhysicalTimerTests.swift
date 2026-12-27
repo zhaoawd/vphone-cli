@@ -73,6 +73,10 @@ func testASCPhysicalTimer() throws {
     try check(wake.deadline(timer, now: 1025) == 1025 && wake.resume(timer, now: 1025))
     try check(!wake.pending(timer, now: 1025) && !wake.claim() && wake.deadline(timer, now: 1025) == nil)
     var off = delivery
+    let wakeKey = VPhoneDCPSMC.DisplayWrite(value: 0x0300_0002, status: 0, consumed: true, notification: 0x80)
+    let nextKey = VPhoneDCPSMC.DisplayWrite(value: 0x0080_0001, status: 0, consumed: true, notification: 0x80)
+    try check(!off.waitForWakePanel(nextKey))
+    try check(!off.waitAfterWakeKey(wakeKey) && off.wakeStart == nil)
     try check(!wake.waitAfterOff() && off.offTicks == nil && off.waitAfterOff() && off.offStart == 1)
     try check(!delivery.canSleep && !off.canSleep && !off.recordSleep() && off.sleepTicks == nil)
     try check(!off.waitAfterOff() && !off.waitAfterSwap(sequence: 8))
@@ -86,6 +90,27 @@ func testASCPhysicalTimer() throws {
         try check(sample.canSleep == observed && sample.recordSleep() == observed)
         try check(!sample.canSleep && !sample.recordSleep())
         try check(sample.sleepTicks == (observed ? tick : nil))
+        var restart = sample
+        for rejected in [
+            VPhoneDCPSMC.DisplayWrite(value: 0x0300_0001, status: 0, consumed: true, notification: 0x80),
+            .init(value: 0x0300_0002, status: 1, consumed: true, notification: 0x80),
+            .init(value: 0x0300_0002, status: 0, consumed: false, notification: 0x80),
+            .init(value: 0x0300_0002, status: 0, consumed: true, notification: nil),
+        ] {
+            try check(!restart.waitAfterWakeKey(rejected) && restart.wakeStart == nil)
+        }
+        try check(restart.waitAfterWakeKey(wakeKey) == observed && !restart.waitAfterWakeKey(wakeKey))
+        try check(restart.wakeStart == (observed ? sample.claims : nil) && restart.budget == sample.budget)
+        try check(!restart.completedWakeEvent)
+        if observed {
+            try check(restart.resume(timer, now: 1025) && restart.claim() && !restart.completedWakeEvent)
+            try check(!restart.waitForWakePanel(nextKey))
+            restart.disabled()
+            try check(restart.completedWakeEvent && restart.budget == sample.budget)
+            try check(!restart.waitForWakePanel(wakeKey))
+            try check(restart.waitForWakePanel(nextKey) && !restart.waitForWakePanel(nextKey))
+            try check(restart.budget == sample.budget + 8 && restart.wakePanelStart == restart.claims)
+        }
         if observed {
             try check(sample.resume(timer, now: 1025) && sample.claim())
             sample.disabled()
