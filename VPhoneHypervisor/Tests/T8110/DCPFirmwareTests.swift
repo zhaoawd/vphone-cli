@@ -211,11 +211,61 @@ private func testSMCSleep(_ start: VPhoneDCPSMC, ready: Bool) throws {
             let code: UInt64 = reply == .zero ? 0 : 1
             try check(trial.receive(pop) == .init(endpoint: 32, data: code))
             try check(trial.sleepGP12?.status == code && trial.sleepGP12?.consumed == true && !trial.hasReply)
+            try testSMCWake(trial, ready: false)
             try check(!trial.signal(ipa: signal, value: 1) && trial.signal(ipa: signal, value: 0x80))
             try check(!trial.signal(ipa: signal, value: 0x80) && trial.sleepGP12?.notification == 0x80)
             try check(trial.requests.count == 6 && trial.gp12?.value == 0x0300_0002 && trial.gp12?.status == 0)
             try check(trial.nextGP13?.value == 0x0080_0001 && trial.nextGP13?.notification == 0x80)
+            try testSMCWake(trial, ready: code == 0)
         }
+    }
+}
+
+private func testSMCWake(_ start: VPhoneDCPSMC, ready: Bool) throws {
+    let pop = VPhoneASCFIFOTrace.Pair(offset: 0x4890, first: nil, second: nil)
+    let signal = start.window.base + 0x30000
+    let command: UInt64 = 0x6750_3133_0004_0011
+    let request = VPhoneASCFIFOTrace.Pair(offset: 0xC800, first: command, second: 32)
+    var page = Data(count: VPhoneDeviceRAM.pageSize)
+    page.putLE(UInt32(0x0080_0000), at: 0)
+    var queued = start
+    try check(queued.send(request))
+    if !ready {
+        try page.withUnsafeBytes { try check(!queued.offerWakeGP13($0, response: .zero)) }
+        try check(queued.wakeGP13 == nil && !queued.hasReply)
+        return
+    }
+    for (word, endpoint): (UInt64, UInt64) in [(command, 33), (command ^ 1, 32), (command ^ 0x10000, 32),
+                                               (0x6750_3132_0004_0011, 32)] {
+        var wrong = start
+        try check(wrong.send(.init(offset: 0xC800, first: word, second: endpoint)))
+        try page.withUnsafeBytes { try check(!wrong.offerWakeGP13($0, response: .zero)) }
+        try check(!wrong.hasReply && wrong.wakeGP13 == nil)
+    }
+    var duplicate = queued
+    try check(duplicate.send(request))
+    try page.withUnsafeBytes { try check(!duplicate.offerWakeGP13($0, response: .zero)) }
+    var wrong = page
+    wrong[0] ^= 1
+    try wrong.withUnsafeBytes { try check(!queued.offerWakeGP13($0, response: .zero)) }
+    try page.dropLast().withUnsafeBytes { try check(!queued.offerWakeGP13($0, response: .zero)) }
+    try check(queued.wakeGP13 == nil && !queued.hasReply)
+    for response: VPhoneDCPSMC.Response in [.observe, .zero, .one] {
+        var peer = queued
+        try page.withUnsafeBytes { try check(peer.offerWakeGP13($0, response: response) == (response != .observe)) }
+        try check(peer.requests.count == 7 && peer.wakeGP13?.value == 0x0080_0000)
+        try check(peer.wakeGP13?.consumed == false && !peer.signal(ipa: signal, value: 0x80))
+        try page.withUnsafeBytes { try check(!peer.offerWakeGP13($0, response: .zero)) }
+        if response == .observe {
+            try check(peer.wakeGP13?.status == nil && peer.receive(pop) == nil)
+            continue
+        }
+        let code: UInt64 = response == .zero ? 0 : 1
+        try check(peer.receive(pop) == .init(endpoint: 32, data: code) && peer.receive(pop) == nil)
+        try check(peer.wakeGP13?.consumed == true && peer.wakeGP13?.status == code && !peer.hasReply)
+        try check(!peer.signal(ipa: signal, value: 1) && peer.signal(ipa: signal, value: 0x80))
+        try check(peer.wakeGP13?.notification == 0x80 && !peer.signal(ipa: signal, value: 0x80))
+        try check(peer.sleepGP12?.notification == 0x80 && peer.gp13?.value == 0x0080_0000)
     }
 }
 

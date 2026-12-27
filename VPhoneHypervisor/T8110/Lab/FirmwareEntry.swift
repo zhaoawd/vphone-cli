@@ -459,7 +459,8 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance GFX ASC access")
                 continue
             }
-            if let vectorObserver, translated, try vectorObserver.handle(pc: pc, esr: fault.syndrome) {
+            if let vectorObserver, translated,
+               try vectorObserver.handle(pc: pc, esr: fault.syndrome, wakeStoreObserved: display?.pipe?.wake?.afterTiming != nil) {
                 if vectorObserver.report != nil { break }
                 continue
             }
@@ -510,6 +511,10 @@ enum VPhoneFirmwareEntry {
                     if !offered {
                         offered = smc?.offerSleepGP12(smcPage, response: peerMode?.sleepGP12 ?? .observe) == true
                     }
+                }
+                if !offered, let response = peerMode?.wakeGP13, fifo?.afk?.phase == .requestingWake,
+                   display?.pipe?.wake?.afterTiming != nil, let smcPage {
+                    offered = smc?.offerWakeGP13(smcPage, response: response) == true
                 }
                 if offered {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for SMC reply")

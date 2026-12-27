@@ -4,9 +4,10 @@
 struct VPhoneDCPWakeSequence: Encodable {
     enum Step: String, Encodable {
         case read, writes, restore, swap, program, size, acd38, acd7c, tables, power, held, clear
-        case zero, eight, timing
+        case zero, eight, timing, gp13
 
-        var readsTiming: Bool { self == .zero || self == .eight || self == .timing }
+        var readsTimingTail: Bool { self == .timing || self == .gp13 }
+        var readsTiming: Bool { self == .zero || self == .eight || readsTimingTail }
         var comparesPower: Bool { self == .power || self == .held || self == .clear || readsTiming }
         var comparesTables: Bool { self == .tables || comparesPower }
         var comparesACD7C: Bool { self == .acd7c || comparesTables }
@@ -17,10 +18,11 @@ struct VPhoneDCPWakeSequence: Encodable {
 
     private enum CodingKeys: CodingKey {
         case step, read, writes, programWrites, swapWord, sizeWord, acd38, acd7c, tableStores, resetRead
-        case timingReads
+        case timingReads, afterTiming
     }
     private var priorTiming = [VPhoneDCPPipe.Access]()
     private(set) var timingReads: [VPhoneDCPPipe.Access]?
+    private(set) var afterTiming: VPhoneDCPPipe.Access?
     private var firstUpload: Range<Int>?
     private(set) var resetRead: UInt32?
     private(set) var tableStores: [VPhoneDCPPipe.Access]?
@@ -53,7 +55,7 @@ struct VPhoneDCPWakeSequence: Encodable {
     var started: Bool { input != nil }
     var accessCount: Int {
         let reads = (read == nil ? 0 : 1) + (resetRead == nil ? 0 : 1) + (timingReads?.count ?? 0)
-        return reads + writes + programWrites + (tableStores?.count ?? 0)
+        return reads + writes + programWrites + (tableStores?.count ?? 0) + (afterTiming == nil ? 0 : 1)
     }
 
     private func hasTableInputs(_ reads: [VPhoneDCPTunables.Run]) -> Bool {
@@ -96,7 +98,7 @@ struct VPhoneDCPWakeSequence: Encodable {
         switch step {
         case .read, .writes: return
         case .restore, .swap: guard program.count < 56 else { return }
-        case .program, .size, .acd38, .acd7c, .tables, .power, .held, .clear, .zero, .eight, .timing: break
+        case .program, .size, .acd38, .acd7c, .tables, .power, .held, .clear, .zero, .eight, .timing, .gp13: break
         }
         program.append(.init(offset: offset, value: value))
     }
@@ -173,7 +175,14 @@ struct VPhoneDCPWakeSequence: Encodable {
         if resetRead == 0, program.last?.offset == 0x461D0, programWrites + 1 >= program.count {
             guard let index = timingReads?.count else { return nil }
             if programWrites == program.count {
-                guard step == .timing, priorTiming.indices.contains(index), index > 0,
+                // This store is absent from the first program. Record it
+                // once without assigning a register function or a readback.
+                if step == .gp13, index == priorTiming.count, afterTiming == nil,
+                   window == 1, offset == 0x48000, write == 0 {
+                    afterTiming = .init(window: window, offset: offset, write: true, value: 0)
+                    return 0
+                }
+                guard step.readsTimingTail, priorTiming.indices.contains(index), index > 0,
                       window == 0, write == nil, priorTiming[index].offset == offset else { return nil }
                 let access = priorTiming[index]
                 timingReads?.append(access)

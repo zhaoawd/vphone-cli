@@ -142,7 +142,7 @@ final class VPhoneDCPVectorObserver {
         points.removeAll()
     }
 
-    func handle(pc: UInt64, esr: UInt64) throws -> Bool {
+    func handle(pc: UInt64, esr: UInt64, wakeStoreObserved: @autoclosure () -> Bool) throws -> Bool {
         guard esr >> 26 == 0x30, let index = points.firstIndex(where: {
             $0.entry + ($0.atNext ? 4 : 0) == pc
         }) else { return false }
@@ -169,7 +169,12 @@ final class VPhoneDCPVectorObserver {
             guard syndrome >> 26 == 0x15 else {
                 throw VPhoneT8110Error("Unexpected DCP exception during vector observation")
             }
-            guard calls < callLimit else { throw VPhoneT8110Error("DCP SVC observation limit reached") }
+            // The wake gP13 exchange reaches the shutdown observation
+            // limit at eight swaps. Keep the original bound up to the
+            // verified +0x48000 store, including all earlier controls.
+            guard calls < callLimit || (calls < callLimit + 96 && wakeStoreObserved()) else {
+                throw VPhoneT8110Error("DCP SVC observation limit reached at \(calls) calls")
+            }
             calls += 1
         }
         // Let each SVC execute its first instruction before watching the

@@ -122,6 +122,9 @@ enum VPhoneASCEntry {
         case displayOffOnZero = "display-off-on-zero"
         case displayOffOnEight = "display-off-on-eight"
         case displayOffOnTiming = "display-off-on-timing"
+        case displayOffOnGP13 = "display-off-on-gp13"
+        case displayOffOnGP13Zero = "display-off-on-gp13-zero"
+        case displayOffOnGP13One = "display-off-on-gp13-one"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -142,7 +145,8 @@ enum VPhoneASCEntry {
                                               .displayOffOnRestore, .displayOffOnSwap, .displayOffOnProgram, .displayOffOnSize,
                                               .displayOffOnACD38, .displayOffOnACD7C, .displayOffOnTables,
                                               .displayOffOnPower, .displayOffOnHeld, .displayOffOnClear,
-                                              .displayOffOnZero, .displayOffOnEight, .displayOffOnTiming]
+                                              .displayOffOnZero, .displayOffOnEight, .displayOffOnTiming,
+                                              .displayOffOnGP13, .displayOffOnGP13Zero, .displayOffOnGP13One]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -354,6 +358,14 @@ enum VPhoneASCEntry {
             case .displayOffOnZero: .zero
             case .displayOffOnEight: .eight
             case .displayOffOnTiming: .timing
+            default: wakeGP13 == nil ? nil : .gp13
+            }
+        }
+        var wakeGP13: VPhoneDCPSMC.Response? {
+            switch self {
+            case .displayOffOnGP13: .observe
+            case .displayOffOnGP13Zero: .zero
+            case .displayOffOnGP13One: .one
             default: nil
             }
         }

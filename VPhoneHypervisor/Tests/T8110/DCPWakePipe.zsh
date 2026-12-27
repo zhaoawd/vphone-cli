@@ -7,6 +7,7 @@ cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-dcp-wake-pipe.XXXXXXXX")
 function cleanup_wake_pipe() {
     rm -f "$out"/{notify,read,writes,restore,swap,program,size,acd38,acd7c,tables,power,held,clear,zero,eight,timing}.json
+    rm -f "$out"/{gp13,gp13-zero,gp13-one}.json
     rmdir "$out"
 }
 trap cleanup_wake_pipe EXIT
@@ -53,6 +54,53 @@ function check_timing_reads() {
     else
         [[ $messages != *"unknown precision"* ]]
     fi
+}
+
+function check_wake_gp13() {
+    local key cursor next sequence doorbell reply
+    [[ $(pipe_field stop) == wait && $(pipe_field pcOffset) == 8996 && $(pipe_field syndrome) == 0x7e00000 ]]
+    [[ $(pipe_field wait.irqMasked) == true && $(pipe_field wait.fiqMasked) == true ]]
+    [[ $(pipe_field pendingForIOP) == 0 && $(pipe_field changedTextPages) == 0 && $(pipe_field logPaddingChanged) == false ]]
+    no_pipe_field pipe.pending
+    no_pipe_field accessIPA
+    [[ $(pipe_field pipe.wake.step) == gp13 && $(pipe_field pipe.wake.programWrites) == 9359 ]]
+    [[ $(pipe_field pipe.wake.afterTiming.window) == 1 && $(pipe_field pipe.wake.afterTiming.write) == true ]]
+    [[ $(pipe_field pipe.wake.afterTiming.offset) == "$((0x48000))" && $(pipe_field pipe.wake.afterTiming.value) == 0 ]]
+    for key in afk afkProgress.tx displayPMGR performance dsi pipe.log pipe.tunables pipe.program \
+               pipe.swapTables pipe.offIRQ pipe.powerTable pipe.wake.timingReads pipe.wake.tableStores \
+               smc.window smc.gp13 smc.gp12 smc.nextGP13 smc.sleepGP13 smc.sleepGP12; do
+        compare_pipe_field "$key" timing
+    done
+    [[ $(pipe_field smc.requests) == 7 && $(pipe_field smc.statusReads) == 7 ]]
+    [[ $(pipe_field smc.requests.6.endpoint) == 32 && $(pipe_field smc.requests.6.data) == "$((0x6750313300040011))" ]]
+    [[ $(pipe_field smc.wakeGP13.value) == "$((0x800000))" ]]
+    no_pipe_field afk.wakeResult
+    no_pipe_field afk.wakeFields
+    if [[ $mode == gp13 ]]; then
+        [[ $(pipe_field smc.wakeGP13.consumed) == false && $(pipe_field smc.replyReads) == 6 ]]
+        no_pipe_field smc.wakeGP13.status
+        no_pipe_field smc.wakeGP13.notification
+        no_pipe_field pendingOffWords
+        [[ $(pipe_field toAP) == 0 ]]
+        compare_pipe_field afkProgress.rx timing
+        return
+    fi
+    reply=0
+    if [[ $mode == gp13-one ]]; then reply=1; fi
+    [[ $(pipe_field smc.wakeGP13.consumed) == true && $(pipe_field smc.replyReads) == 7 ]]
+    [[ $(pipe_field smc.wakeGP13.status) == "$reply" && $(pipe_field smc.wakeGP13.notification) == 128 ]]
+    sequence=$((3 * count + 8))
+    cursor=$(pipe_field afk.readCursor)
+    next=$(((cursor + 64) % 16192))
+    doorbell=$(((0x85 << 48) | (cursor << 32) | (next << 16) | cursor))
+    [[ $(pipe_field afk.sequence) == "$sequence" && $(pipe_field afkProgress.rx.reader) == "$cursor" ]]
+    [[ $(pipe_field afkProgress.rx.writer) == "$next" && $(pipe_field toAP) == 1 && $(pipe_field toAP.0.endpoint) == 35 ]]
+    [[ $(pipe_field toAP.0.data) == "$doorbell" && $(pipe_field pendingOffWords) == 11 ]]
+    [[ $(pipe_field pendingOffWords.0) == "$((0x42000002 | ((sequence & 255) << 8)))" ]]
+    [[ $(pipe_field pendingOffWords.1) == 4294967295 && $(pipe_field pendingOffWords.9) == 4294967295 ]]
+    [[ $(pipe_field pendingOffWords.2) == 0 && $(pipe_field pendingOffWords.3) == 0 ]]
+    [[ $(pipe_field pendingOffWords.4) == 4 && $(pipe_field pendingOffWords.5) == "$((0xc02004))" ]]
+    [[ $(pipe_field pendingOffWords.8) == 1 && $(pipe_field pendingOffWords.10) == 0 ]]
 }
 
 for count in 2 8 83; do
@@ -119,6 +167,8 @@ for count in 2 8 83; do
             fi
         fi
         [[ $(pipe_field pipe.wake.read) == 0 && $(pipe_field pipe.wake.writes) == "$writes" ]]
+        no_pipe_field pipe.wake.afterTiming
+        no_pipe_field smc.wakeGP13
         [[ $(pipe_field pipe.wake.programWrites) == "$programmed" ]]
         if (( programmed >= 56 )); then
             [[ $(pipe_field pipe.wake.swapWord) == 14 ]]
@@ -160,5 +210,12 @@ for count in 2 8 83; do
         done
         [[ $(pipe_field changedTextPages) == 0 && $(pipe_field logPaddingChanged) == false ]]
         print "$probe matched $writes tunable and $programmed program stores after $count swaps"
+    done
+    for mode in gp13 gp13-zero gp13-one; do
+        probe=dcp-display-off-on-$mode
+        file=$out/$mode.json
+        "$lab" "$probe" "$inputs" "$count" > "$file"
+        check_wake_gp13
+        print "$probe verified the wake gP13 request and AFK queue after $count swaps"
     done
 done

@@ -109,7 +109,7 @@ func testDCPWakeSequence() throws {
     }
     try check(!missingTiming.started && missingTiming.timingReads == nil && missingTiming.accessCount == 0)
     for step in [Wake.Step.read, .writes, .restore, .swap, .program, .size,
-                 .acd38, .acd7c, .tables, .power, .held, .clear, .zero, .eight, .timing] {
+                 .acd38, .acd7c, .tables, .power, .held, .clear, .zero, .eight, .timing, .gp13] {
         var wake = step.comparesACD38 ? acdTrace(step) : trace(step)
         if step.comparesTables { tables.capture(in: &wake) }
         try check(wake.begin(initial, counts: step.comparesTables ? tableCounts : counts, prior: swap(),
@@ -302,7 +302,7 @@ private struct WakeTableFixture {
         try check(wake.access(window: 1, offset: 0x184030, write: 1) == nil)
         let expected: UInt32? = switch wake.step {
         case .held: 1
-        case .clear, .zero, .eight, .timing: 0
+        case .clear, .zero, .eight, .timing, .gp13: 0
         default: nil
         }
         try check(wake.access(window: 1, offset: 0x184030, write: nil) == expected)
@@ -334,13 +334,24 @@ private struct WakeTableFixture {
         try check(wake.access(window: 1, offset: 0x461D0, write: 0x202) == nil)
         try check(wake.access(window: 0, offset: 0x4637C, write: nil) == nil)
         let next = wake.accessCount
+        let readsTail = wake.step == .timing || wake.step == .gp13
         for offset: UInt64 in [0x46378, 0x4637C] {
+            try check(wake.access(window: 1, offset: 0x48000, write: 0) == nil)
             try check(wake.access(window: 1, offset: offset, write: nil) == nil)
             try check(wake.access(window: 0, offset: offset, write: 0) == nil)
-            try check(wake.access(window: 0, offset: offset, write: nil) == (wake.step == .timing ? 0 : nil))
+            try check(wake.access(window: 0, offset: offset, write: nil) == (readsTail ? 0 : nil))
             try check(wake.access(window: 0, offset: offset, write: nil) == nil)
         }
-        try check(wake.accessCount == next + (wake.step == .timing ? 2 : 0))
+        let end = next + (readsTail ? 2 : 0)
+        try check(wake.accessCount == end && wake.afterTiming == nil)
+        try check(wake.access(window: 0, offset: 0x48000, write: 0) == nil)
+        try check(wake.access(window: 1, offset: 0x48004, write: 0) == nil)
+        try check(wake.access(window: 1, offset: 0x48000, write: 1) == nil)
+        try check(wake.access(window: 1, offset: 0x48000, write: nil) == nil)
+        try check(wake.access(window: 1, offset: 0x48000, write: 0) == (wake.step == .gp13 ? 0 : nil))
+        try check(wake.access(window: 1, offset: 0x48000, write: nil) == nil)
         try check(wake.access(window: 1, offset: 0x48000, write: 0) == nil)
+        try check(wake.accessCount == end + (wake.step == .gp13 ? 1 : 0))
+        try check(wake.afterTiming?.offset == (wake.step == .gp13 ? 0x48000 : nil))
     }
 }
