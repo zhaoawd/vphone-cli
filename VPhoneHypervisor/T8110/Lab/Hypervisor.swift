@@ -64,7 +64,7 @@ struct VPhoneD16Diagnostic {
     private let bus: VPhoneD16Bus
     private let staging: VPhoneD16BootStaging?
     private var result = Result()
-    private var batch: VPhoneANSGuest.Batch?
+    private var batch: VPhoneANSGuest.Batches?
 
     static func run(_ board: VPhoneD16Board, frame: VPhoneFrameMemory? = nil, staging standalone: VPhoneD16BootStaging? = nil,
                     storage: VPhoneANSGuest? = nil, display: VPhoneDCPGuest? = nil, render: (() throws -> Void)? = nil,

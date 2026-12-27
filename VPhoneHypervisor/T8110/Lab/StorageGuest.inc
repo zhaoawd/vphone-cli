@@ -153,7 +153,7 @@ LansRead:
     cbz x27, LansList
     ldr x18, [x12, #72]
     sub x18, x18, #33
-    ldr x8, [x12, #128]         // Reserve the last four blocks for direct PRPs
+    ldr x8, [x12, #128]         // Trailing blocks in direct PRP pairs
     sub x18, x18, x8
 LansList:
     mov x8, #0
@@ -217,7 +217,8 @@ LansBatch:
     mov x13, #2
     bl LansDeferred
     ldr x27, [x12, #72]
-    sub x27, x27, #4
+    ldr x8, [x12, #128]
+    sub x27, x27, x8
     mov x13, #0
 LansDirect:
     add x25, x29, x27, lsl #12
@@ -227,15 +228,33 @@ LansDirect:
     mov w9, #1
     bl LansDeferred
     add x27, x27, #2
-    add x13, x13, #1
+    cmp x13, #1
+    b.eq LansUnmask
     cmp x13, #2
-    b.lo LansDirect
+    cset x13, ne                // 2 -> 0, 0 -> 1
+    b LansDirect
+LansUnmask:
     add w28, w6, #1
     mov w8, #1
     str w8, [x14, #0x10]
     isb
     cmp w6, w28
     b.ne Lfailed
+    ldr x8, [x12, #72]
+    cmp x27, x8
+    b.eq LansCompare
+    // Tags 2, 0, 1 have all been invalidated. Reuse them for three
+    // more direct PRP pairs. The CQ crosses its phase boundary here.
+    sub x8, x8, x27
+    cmp x8, #6
+    b.ne Lfailed
+    mov w13, #1
+    str w13, [x14, #0xC]
+    ldr w13, [x14, #0xC]
+    cmp w13, #1
+    b.ne Lfailed
+    mov x13, #2
+    b LansDirect
 
 LansCompare:
     // Compare the staged DeviceTree and its zero padding in logical
@@ -330,14 +349,15 @@ LansPost:
 
 LansIRQ:
     dmb sy
-    mov x19, x13
+    mov x19, x16                // CQ ordinal including earlier wraps
     cbz w11, LansCQ
-    cmp x16, #3                 // Three masked I/O posts on the new pair
-    b.ne LansCQ
-    mov x19, #0
+    cmp x16, #3                 // One or two groups of three masked posts
+    b.lo LansCQ
+    sub x19, x16, #3
     mov x13, #2
 LansCQ:
-    add x8, x2, x19, lsl #4
+    and x8, x19, #3
+    add x8, x2, x8, lsl #4
     ldr w9, [x8]
     cbnz w9, Lfailed
     ldrh w9, [x8, #10]
@@ -346,7 +366,7 @@ LansCQ:
     ldr w8, [x8, #12]
     // The phase toggles every four completions on this queue.
     orr w9, w13, #0x10000
-    tst w16, #4
+    tst w19, #4
     csel w9, w9, w13, eq
     cmp w8, w9
     b.ne Lfailed
@@ -356,10 +376,11 @@ LansCQ:
     add w8, w19, #1
     cbz w11, LansHead
     cmp x16, #3
-    b.ne LansHead
-    mov x13, x19
+    b.lo LansHead
     mov x19, x8
-    cmp x19, #3
+    add x13, x19, #2
+    sub x13, x13, x16
+    cmp x19, x16
     b.lo LansCQ
 LansHead:
     and w8, w8, #3

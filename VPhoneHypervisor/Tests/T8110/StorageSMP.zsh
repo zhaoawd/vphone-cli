@@ -6,7 +6,7 @@ inputs=${2:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-storage-smp.XXXXXXXX")
 function cleanup_storage_smp() {
-    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,ap-tree,storage-handoff,storage-batch,storage-tree,range}.json "$out/range.err"
+    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,ap-tree,storage-handoff,storage-batch,storage-tree,storage-wrap,range}.json "$out/range.err"
     rmdir "$out"
 }
 trap cleanup_storage_smp EXIT
@@ -136,3 +136,35 @@ for ((i=0;i<6;i++)); do
     for key in id mpidr received value storageBlocks; do compare_storage_tree "cluster.cores.$i.$key" storage-batch; done
 done
 print "Verified the EL1 DeviceTree walk before ANS2 batch reads and all six core comparisons"
+
+"$lab" storage-wrap "$inputs" > "$out/storage-wrap.json"
+if plutil -extract storage.wrap xml1 -o - "$out/storage-tree.json" >/dev/null 2>&1; then
+    print -u2 "Unexpected wrapped CQ in storage-tree"
+    exit 1
+fi
+for field in treeCheck handoff checkedBytes checkedRegions console timerCount event comparedTreeBytes \
+             storage.crc32 storage.payloadBytes storage.blocks storage.queues storage.reopen cluster.acknowledged; do
+    compare_storage_tree "$field" storage-wrap
+done
+for ((i=0;i<6;i++)); do
+    for key in id mpidr received value storageBlocks; do compare_storage_tree "cluster.cores.$i.$key" storage-wrap; done
+done
+(( $(smp_field storage-wrap mmio) == $(smp_field storage-tree mmio) + 15 ))
+(( $(smp_field storage-wrap irqCount) == $(smp_field storage-tree irqCount) + 1 ))
+for group head before after in storage.batch 3 12 13 storage.wrap.batch 2 13 14; do
+    [[ $(smp_field storage-wrap $group.unmasked) == true && $(smp_field storage-wrap $group.head) == "$head" ]]
+    [[ $(smp_field storage-wrap $group.before) == "$before" && $(smp_field storage-wrap $group.after) == "$after" ]]
+    for field in tags invalidations firstLBA blocks; do [[ $(smp_field storage-wrap "$group.$field") == 3 ]]; done
+    for i tag in 0 2 1 0 2 1; do
+        [[ $(smp_field storage-wrap "$group.tags.$i") == "$tag" && $(smp_field storage-wrap "$group.invalidations.$i") == "$tag" ]]
+    done
+done
+for i start count in 0 32 "$((blocks - 42))" 1 "$((blocks - 10))" 2 2 "$((blocks - 8))" 2; do
+    [[ $(smp_field storage-wrap storage.batch.firstLBA.$i) == "$start" && $(smp_field storage-wrap storage.batch.blocks.$i) == "$count" ]]
+    [[ $(smp_field storage-wrap storage.wrap.batch.firstLBA.$i) == "$((blocks - 6 + 2*i))" ]]
+    [[ $(smp_field storage-wrap storage.wrap.batch.blocks.$i) == 2 ]]
+done
+for i tag phase in 0 0 0 1 1 0 2 1 1 3 2 1; do
+    [[ $(smp_field storage-wrap storage.wrap.tags.$i) == "$tag" && $(smp_field storage-wrap storage.wrap.phases.$i) == "$phase" ]]
+done
+print "Verified two ANS2 batches with tag reuse and a completion phase change in the second IRQ"

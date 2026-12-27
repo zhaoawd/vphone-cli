@@ -9,7 +9,7 @@ shaders=${3:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-board.XXXXXXXX")
 function cleanup_board_sequence() {
-    rm -f "$out"/{console,storage,staged,smp,reopen,ap,handoff,batch,tree,display,board}.json
+    rm -f "$out"/{console,storage,staged,smp,reopen,ap,handoff,batch,tree,wrap,display,board}.json
     rmdir "$out"
 }
 trap cleanup_board_sequence EXIT
@@ -27,6 +27,7 @@ function compare_board_field() {
 "$lab" storage-handoff "$inputs" > "$out/handoff.json"
 "$lab" storage-batch "$inputs" > "$out/batch.json"
 "$lab" storage-tree "$inputs" > "$out/tree.json"
+"$lab" storage-wrap "$inputs" > "$out/wrap.json"
 [[ $(board_field console console) == DITT && $(board_field storage console) == DITTN ]]
 (( $(board_field console irqCount) == 1 && $(board_field storage irqCount) == 9 ))
 (( $(board_field storage storage.queues.requestDW11) == 0x10003 ))
@@ -40,7 +41,9 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         dcp-frames 2 --display-stream batch dcp-frames 3 --display-modes batch dcp-frames-metal 82 --display-resume batch \
         dcp-frames 2 --display-stream tree dcp-frames 3 --display-modes tree dcp-frames-metal 82 --display-resume tree \
         dcp-frames 2 --display-off tree dcp-frames 3 --display-off tree dcp-frames 4 --display-off tree \
-        dcp-frames-metal 60 --display-off tree dcp-frames-metal 83 --display-off tree dcp-frames-metal 250 --display-off tree; do
+        dcp-frames-metal 60 --display-off tree dcp-frames-metal 83 --display-off tree dcp-frames-metal 250 --display-off tree \
+        dcp-frames 2 --display-stream wrap dcp-frames 3 --display-modes wrap dcp-frames-metal 82 --display-resume wrap \
+        dcp-frames-metal 83 --display-off wrap; do
     args=("$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames"
           "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm)
     if (( frames != 2 )); then args+=(--frame-compute); fi
@@ -52,6 +55,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
     if [[ $source == handoff ]]; then storage_option=--storage-handoff; fi
     if [[ $source == batch ]]; then storage_option=--storage-batch; fi
     if [[ $source == tree ]]; then storage_option=--storage-tree; fi
+    if [[ $source == wrap ]]; then storage_option=--storage-wrap; fi
     "$lab" "${args[@]}" "$storage_option" > "$out/board.json"
     display=$(board_field display guest.console)
     [[ $display == DITTGRP* && $(board_field board guest.console) == "$(board_field "$source" console)${display#DITT}" ]]
@@ -60,14 +64,19 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         (( $(board_field board guest.$field) == $(board_field "$source" $field) + $(board_field display guest.$field) - $(board_field console $field) ))
     done
     compare_board_field guest.storage "$source" storage
-    if [[ $source == tree ]]; then
+    if [[ $source == tree || $source == wrap ]]; then
         compare_board_field guest.treeCheck tree treeCheck
-        compare_board_field guest.storage batch storage
+        if [[ $source == tree ]]; then
+            compare_board_field guest.storage batch storage
+        else
+            compare_board_field guest.storage.wrap.batch.tags tree storage.batch.tags
+            compare_board_field guest.storage.wrap.batch.invalidations tree storage.batch.invalidations
+        fi
     elif plutil -extract guest.treeCheck xml1 -o - "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected DeviceTree walk in $source control"
         exit 1
     fi
-    if [[ $source == handoff || $source == batch || $source == tree ]]; then
+    if [[ $source == handoff || $source == batch || $source == tree || $source == wrap ]]; then
         for field in checkedBytes checkedRegions handoff; do
             compare_board_field "guest.$field" ap "$field"
         done
@@ -81,11 +90,11 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         print -u2 "Unexpected stage comparison in ANS control"
         exit 1
     fi
-    if [[ $source != handoff && $source != batch && $source != tree ]] && plutil -extract guest.handoff xml1 -o - "$out/board.json" >/dev/null 2>&1; then
+    if [[ $source != handoff && $source != batch && $source != tree && $source != wrap ]] && plutil -extract guest.handoff xml1 -o - "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected AP handoff in $source control"
         exit 1
     fi
-    if [[ $source == smp || $source == reopen || $source == handoff || $source == batch || $source == tree ]]; then
+    if [[ $source == smp || $source == reopen || $source == handoff || $source == batch || $source == tree || $source == wrap ]]; then
         (( $(board_field board guest.cluster.cores) == 6 && $(board_field board guest.cluster.acknowledged) == 192 ))
         for field in profile maxVCPUs rounds local global acknowledged; do
             compare_board_field "guest.cluster.$field" smp "cluster.$field"
@@ -152,6 +161,8 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
 done
 
 for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
+        frames "--storage-wrap" dcp-frames "--storage-wrap" dcp-frames "--storage-wrap --display-off --storage-tree" \
+        dcp-frames "--storage-wrap --display-modes --storage-wrap" \
         frames "--display-off" dcp-frames "--display-off --display-off" dcp-frames "--display-off --display-resume" \
         dcp-frames "--display-stream --display-off" dcp-frames "--display-off --display-modes" \
         frames "--storage-tree" dcp-frames "--storage-tree" dcp-frames "--storage-tree --display-resume --storage-batch" \

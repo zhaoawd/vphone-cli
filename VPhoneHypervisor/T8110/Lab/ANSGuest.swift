@@ -17,8 +17,14 @@ struct VPhoneANSGuest {
         case range = "storage-handoff-range"
         case batch = "storage-batch"
         case tree = "storage-tree"
+        case wrap = "storage-wrap"
 
-        var batchesReads: Bool { self == .batch || self == .tree }
+        var wraps: Bool { self == .wrap }
+        var walksTree: Bool { self == .tree || wraps }
+        // The first batch has a PRP list and two direct pairs. An
+        // optional second batch adds three direct pairs.
+        var trailingBlocks: Int { wraps ? 10 : 4 }
+        var batchesReads: Bool { self == .batch || walksTree }
         var usesHandoff: Bool { self == .handoff || self == .range || batchesReads }
         var reopens: Bool { self == .reopen || usesHandoff }
         var comparesOnCores: Bool { self == .smp || (reopens && self != .range) }
@@ -44,6 +50,11 @@ struct VPhoneANSGuest {
         var queues: Queues?
         var reopen: Reopen?
         var batch: Batch?
+        struct Wrap: Encodable {
+            let batch: Batch
+            let tags, phases: [UInt16] // In physical completion slot order
+        }
+        var wrap: Wrap?
     }
 
     let mode: Mode
@@ -52,9 +63,9 @@ struct VPhoneANSGuest {
     let report: Report
     let image: Data
     private let queueRequest: UInt32?
-    private var extraCommands: Int { mode.reopens ? 4 : 0 }
-    // The optional three-command batch still takes one completion IRQ.
-    var completionIRQs: Int { (queueRequest == nil ? 6 : 8) + extraCommands }
+    // Four extra admin commands on reopen, then one IRQ per group of three.
+    private var extraIRQs: Int { (mode.reopens ? 4 : 0) + (mode.wraps ? 1 : 0) }
+    var completionIRQs: Int { (queueRequest == nil ? 6 : 8) + extraIRQs }
 
     init(directory: URL, board: VPhoneD16Board, mode: Mode, after frame: VPhoneDeviceRAM? = nil) throws {
         self.mode = mode
@@ -65,7 +76,7 @@ struct VPhoneANSGuest {
             guard plan.payloadBytes["DeviceTree"] == board.templateSize else {
                 throw VPhoneT8110Error("Unexpected AP tree template")
             }
-            staging = try VPhoneD16BootStaging(readback: plan, tree: mode == .tree ? .verify : .none)
+            staging = try VPhoneD16BootStaging(readback: plan, tree: mode.walksTree ? .verify : .none)
             // Generate the namespace from a second layout. Only its
             // serialized tree leaves this scope. No scratch RAM is mapped.
             let scratch = try mode == .range ? VPhoneAPMemory(plan, bytes: 320 << 20) : VPhoneAPMemory(plan)
@@ -109,12 +120,12 @@ struct VPhoneANSGuest {
         ]
         let parameters = memory.parameters
         for (index, word) in values.enumerated() { try parameters.storeWord(word, at: parameters.base + UInt64(index * 8)) }
-        if mode.reopens { try parameters.storeWord(UInt64(extraCommands), at: parameters.base + 120) }
+        if mode.reopens { try parameters.storeWord(UInt64(extraIRQs), at: parameters.base + 120) }
         if mode.batchesReads {
-            guard blocks >= 40, blocks.isMultiple(of: 2) else {
-                throw VPhoneT8110Error("ANS batch needs two complete trailing block pairs and a PRP list")
+            guard blocks >= 36 + mode.trailingBlocks, blocks.isMultiple(of: 2) else {
+                throw VPhoneT8110Error("ANS batch needs complete trailing block pairs and a PRP list")
             }
-            try parameters.storeWord(4, at: parameters.base + 128)
+            try parameters.storeWord(UInt64(mode.trailingBlocks), at: parameters.base + 128)
         }
         try memory.dma.store(Data(repeating: 0xA5, count: VPhoneANSMemory.payloadBytes),
                              at: memory.dma.base + UInt64(VPhoneANSMemory.queueBytes))
@@ -180,23 +191,45 @@ struct VPhoneANSGuest {
         var unmasked = false
     }
 
-    func observeBatch(offset: UInt64, value: UInt64, bus: VPhoneD16Bus, log: inout Batch) throws {
-        if log.before == 0 && offset != 0x0C { return }
-        if log.head != 0 && offset == 0x14 && value == 0 { return }
+    struct Batches {
+        var first = Batch()
+        var second: Batch?
+    }
+
+    func observeBatch(offset: UInt64, value: UInt64, bus: VPhoneD16Bus, log: inout Batches) throws {
+        if log.first.before == 0 && offset != 0x0C { return }
+        if log.first.head == 0 {
+            try observeGroup(offset, value, bus, prior: nil, log: &log.first)
+        } else if offset == 0x14 && value == 0 {
+            guard !mode.wraps || log.second?.head == 2 else {
+                throw VPhoneT8110Error("ANS stopped before the wrapped completion head")
+            }
+        } else {
+            guard mode.wraps, (log.second?.head ?? 0) == 0 else {
+                throw VPhoneT8110Error("Unexpected ANS traffic after the batch")
+            }
+            var second = log.second ?? Batch()
+            try observeGroup(offset, value, bus, prior: log.first, log: &second)
+            log.second = second
+        }
+    }
+
+    private func observeGroup(_ offset: UInt64, _ value: UInt64, _ bus: VPhoneD16Bus,
+                              prior: Batch?, log: inout Batch) throws {
         let irq = try bus.irq
         let events = bus.events
+        let expected = prior?.after ?? (completionIRQs - (mode.wraps ? 1 : 0))
         switch offset {
-        // One UART IRQ and all ANS IRQs except this final group.
-        case 0x0C where value == 1 && log.before == 0 && events == completionIRQs && !irq:
+        case 0x0C where value == 1 && log.before == 0 && events == expected && !irq:
             log.before = events
         case 0x24910 where log.tags.count < 3 && events == log.before && !irq:
             let slot = log.tags.count
-            let first = 32 + log.blocks.reduce(0, +)
-            let count = slot == 0 ? report.blocks - 36 : 2
+            let first = 32 + (prior?.blocks.reduce(0, +) ?? 0) + log.blocks.reduce(0, +)
+            let count = first == 32 ? report.blocks - 32 - mode.trailingBlocks : 2
             guard value == Batch.order[slot] else { throw VPhoneT8110Error("Unexpected masked ANS tag") }
             let tag = Int(value)
             let length = try checkRead(at: memory.dma.base + 0xA000, first: first, count: count,
-                                       tag: tag, prior: log.tags)
+                                       tag: tag, prior: (prior?.tags ?? []) + log.tags)
             try verifyPayload(through: first + length)
             log.tags.append(tag)
             log.firstLBA.append(first)
@@ -209,21 +242,31 @@ struct VPhoneANSGuest {
                 throw VPhoneT8110Error("Out-of-order ANS invalidation")
             }
             log.invalidations.append(Int(value))
-        case 0x100C where value == 3 && log.invalidations.count == 3 && log.head == 0 && events == log.after && !irq:
+        case 0x100C where value == (prior == nil ? 3 : 2) && log.invalidations.count == 3 &&
+            log.head == 0 && events == log.after && !irq:
             log.head = Int(value)
         default:
             throw VPhoneT8110Error("Unexpected ANS batch store at \(offset)")
         }
     }
 
-    func verify(_ checksum: UInt64, initial: FirstRead?, batch: Batch?) throws -> Report {
+    func verify(_ checksum: UInt64, initial: FirstRead?, batch: Batches?) throws -> Report {
         guard checksum == report.crc32, mode.reopens == (initial != nil) else {
             throw VPhoneT8110Error("ANS guest checksum or first-read mismatch")
         }
         try verifyPayload(through: report.blocks)
         var result = report
         guard (batch != nil) == mode.batchesReads else { throw VPhoneT8110Error("Unexpected ANS batch") }
-        result.batch = batch
+        result.batch = batch?.first
+        if let second = batch?.second {
+            let cq = try memory.dma.copy(at: memory.dma.base + 0xB000, count: 64)
+            let tags = (0 ..< 4).map { cq.u16($0 * 16 + 12) }
+            let phases = (0 ..< 4).map { cq.u16($0 * 16 + 14) }
+            guard tags == [0, 1, 1, 2], phases == [0, 0, 1, 1] else {
+                throw VPhoneT8110Error("Unexpected ANS completions after tag reuse")
+            }
+            result.wrap = .init(batch: second, tags: tags, phases: phases)
+        }
         if let initial {
             result.queues = initial.queues
             result.reopen = try verifyReopen(initial, batch: batch)
@@ -298,7 +341,6 @@ struct VPhoneANSGuest {
     // SQ commands are selected by CID. CQ slots follow completion order.
     private func checkRead(at address: UInt64, first: Int, count: Int, tag: Int = 0, prior: [Int] = []) throws -> Int {
         let ram = memory.dma
-        let slot = prior.count
         let commands = try ram.copy(at: address, count: 256)
         let results = try ram.copy(at: address + 4096, count: 64)
         for unused in 0 ..< 4 where unused != tag && !prior.contains(unused) {
@@ -307,15 +349,24 @@ struct VPhoneANSGuest {
             }
         }
         let sq = commands.subdata(in: tag * 64 ..< (tag + 1) * 64)
-        let cq = results.subdata(in: slot * 16 ..< (slot + 1) * 16)
+        // Validate all four entries after each post. A second group
+        // wraps slots 0 and 1 and must leave slots 2 and 3 intact.
+        var expected = Data(count: 64)
+        for (ordinal, completed) in (prior + [tag]).enumerated() {
+            let offset = 16 * (ordinal % 4)
+            expected.putLE(UInt16(1), at: offset + 10)
+            expected.putLE(UInt16(completed), at: offset + 12)
+            expected.putLE(UInt16((ordinal / 4).isMultiple(of: 2) ? 1 : 0), at: offset + 14)
+        }
+        guard results == expected else {
+            throw VPhoneT8110Error("Unexpected ANS completion queue at LBA \(first)")
+        }
         let payload = ram.base + UInt64(VPhoneANSMemory.queueBytes)
         let list = ram.base + (first == 0 ? 0x8000 : 0x9000)
         let second = count == 2 ? payload + UInt64(((first + 1) ^ 1) * 4096) : list
         guard sq.u16(0) == 2, sq.u16(2) == tag, sq.u32(4) == 1,
               sq.u64(40) == first, sq.u32(48) == count - 1,
-              sq.u64(24) == payload + UInt64((first ^ 1) * 4096), sq.u64(32) == second,
-              cq.u32(0) == 0, cq.u16(10) == 1, cq.u16(12) == tag, cq.u16(14) == 1,
-              results.dropFirst((slot + 1) * 16).allSatisfy({ $0 == 0 }) else {
+              sq.u64(24) == payload + UInt64((first ^ 1) * 4096), sq.u64(32) == second else {
             throw VPhoneT8110Error("Unexpected ANS Read or completion at LBA \(first)")
         }
         if count > 2 {
@@ -329,7 +380,7 @@ struct VPhoneANSGuest {
         return Int(sq.u32(48)) + 1
     }
 
-    private func verifyReopen(_ initial: FirstRead, batch: Batch?) throws -> Report.Reopen {
+    private func verifyReopen(_ initial: FirstRead, batch: Batches?) throws -> Report.Reopen {
         let ram = memory.dma
         let sq = try ram.copy(at: ram.base, count: 256)
         let cq = try ram.copy(at: ram.base + 0x1000, count: 64)
@@ -355,9 +406,12 @@ struct VPhoneANSGuest {
         let submission = sq.u64(64 + 24), completion = sq.u64(24)
         let blocks: Int
         if let batch {
-            blocks = batch.blocks.reduce(0, +)
-            guard batch.head == 3, batch.tags == Batch.order, batch.invalidations == batch.tags,
-                  batch.unmasked, batch.after == batch.before + 1, initial.blocks + blocks == report.blocks
+            let groups = [batch.first, batch.second].compactMap { $0 }
+            blocks = groups.flatMap(\.blocks).reduce(0, +)
+            guard (batch.second != nil) == mode.wraps, batch.first.head == 3,
+                  groups.allSatisfy({ $0.tags == Batch.order && $0.invalidations == $0.tags &&
+                      $0.unmasked && $0.after == $0.before + 1 }),
+                  groups.last?.head == (mode.wraps ? 2 : 3), initial.blocks + blocks == report.blocks
             else { throw VPhoneT8110Error("Incomplete ANS batch") }
         } else {
             blocks = try checkRead(at: submission, first: initial.blocks, count: report.blocks - initial.blocks)
