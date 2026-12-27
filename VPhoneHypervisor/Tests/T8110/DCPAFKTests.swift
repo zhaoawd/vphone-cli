@@ -577,13 +577,13 @@ private func testAFKSwapEnd(_ queued: VPhoneASCFIFOTrace, _ initial: Data, surfa
     try check(try control.pendingMessages().count == 1 && control.afk?.endResult == nil)
     for status: UInt32 in [0xE000_02BC, 0] {
         bytes.putLE(status, at: entry + 56)
-        let reply = try testAFKReply(queued, peer, bytes, recv, next: 960, extraFields: [20, 24, 28], matchLayer: true)
+        let reply = try testAFKReply(queued, peer, bytes, recv, next: 960, extraFields: [20, 24, 28], mode: .matchLayer)
         try check(reply.phase == .endReply && reply.endResult == status && reply.swapID == 37)
         try check(reply.endFields?.word4 == surface && reply.endFields?.word36 == source)
         try check(!reply.canPost(.swapEnd) && reply.canPost(.swapBegin) == (status == 0))
     }
     try check(peer.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
-    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, matchLayer: true) }
+    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, mode: .matchLayer) }
     try testAFKSecondSwap(peer, bytes)
 }
 
@@ -627,7 +627,7 @@ private func testAFKSecondSwap(_ ready: VPhoneASCFIFOTrace, _ initial: Data) thr
             bytes.putLE(UInt32(39), at: entry + 80)
         }
         let reply = try testAFKReply(queued, peer, bytes, recv, next: rxNext,
-                                     extraFields: begin ? [20, 56, 60, 64, 80] : [20, 24], matchLayer: true)
+                                     extraFields: begin ? [20, 56, 60, 64, 80] : [20, 24], mode: .matchLayer)
         try check(reply.swapID == 39 && reply.previousSwap?.id == 37)
         if operation == .swapEnd {
             var updated = bytes
@@ -644,13 +644,13 @@ private func testAFKSecondSwap(_ ready: VPhoneASCFIFOTrace, _ initial: Data) thr
             for match in [false, true] {
                 var wrong = match ? updated : bytes, control = peer
                 try check(control.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
-                try wrong.withUnsafeMutableBytes { try control.receiveAFK($0, matchLayer: match) }
+                try wrong.withUnsafeMutableBytes { try control.receiveAFK($0, mode: match ? .matchLayer : .normal) }
                 try check(control.afk?.phase == .endingSwap && control.afk?.readCursor == peer.afk?.readCursor)
                 try check(wrong == (match ? updated : bytes))
             }
         }
         try check(peer.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
-        try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, matchLayer: true) }
+        try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, mode: .matchLayer) }
     }
     try check(peer.afk?.phase == .endReply && peer.afk?.endResult == 0)
     try check(peer.afk?.endFields?.word4 == 1 && peer.afk?.endFields?.word36 == 0)
@@ -739,7 +739,7 @@ private func testAFKRepeatedSwaps(_ start: VPhoneASCFIFOTrace, _ initial: Data, 
             }
             let match = !repeatIRQ && operation == .swapEnd
             let reply = try testAFKReply(queued, peer, bytes, message, next: next,
-                                         extraFields: begin ? [20, 21, 56, 60, 64] : [20, 21, 24, 52], matchLayer: match)
+                                         extraFields: begin ? [20, 21, 56, 60, 64] : [20, 21, 24, 52], mode: match ? .matchLayer : .normal)
             try check(reply.swapID == UInt32(37 + number) && reply.beginWord4 == (repeatIRQ ? 0x100 : 0))
             if !begin { try check(reply.layerWord4 == reply.beginWord4) }
             if operation == .swapEnd { try check(reply.endFields?.word4 == word && reply.endResult == 0) }
@@ -753,7 +753,7 @@ private func testAFKRepeatedSwaps(_ start: VPhoneASCFIFOTrace, _ initial: Data, 
                 }
             }
             try check(peer.transfer(.init(offset: 0x4820, first: message, second: 35)) != nil)
-            try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, matchLayer: match) }
+            try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, mode: match ? .matchLayer : .normal) }
         }
     }
     try check(peer.afk?.canPost(.swapBegin) == false)
@@ -833,7 +833,7 @@ private func testAFKPanelOff(_ complete: VPhoneASCFIFOTrace, _ initial: Data) th
         observed.putLE(UInt32(0), at: entry + 20)
         observed.putLE(UInt32.max, at: entry + 52)
         let shutdown = try testAFKReply(queued, peer, observed, notification, next: 2816,
-                                        extraFields: [20, 21, 22, 23, 24, 53, 54, 55], notifiedOff: true)
+                                        extraFields: [20, 21, 22, 23, 24, 53, 54, 55], mode: .notifiedOff)
         try check(shutdown.phase == .offReply && shutdown.offResult == status && shutdown.sequence == 30)
         try check(shutdown.offFields == .init(word4: 0, word36: .max))
         try check(shutdown.canPost(.hpd) == (status == 0))
@@ -845,7 +845,7 @@ private func testAFKPanelOff(_ complete: VPhoneASCFIFOTrace, _ initial: Data) th
             var stale = notified ? bytes : observed
             let saved = stale
             try check(wrong.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
-            try stale.withUnsafeMutableBytes { try wrong.receiveAFK($0, notifiedOff: notified) }
+            try stale.withUnsafeMutableBytes { try wrong.receiveAFK($0, mode: notified ? .notifiedOff : .normal) }
             try check(stale == saved && wrong.afk?.phase == .requestingOff && wrong.afk?.offFields == nil)
             try check(try wrong.pendingMessages().count == 1 && wrong.afk?.offResult == nil)
         }
@@ -853,7 +853,7 @@ private func testAFKPanelOff(_ complete: VPhoneASCFIFOTrace, _ initial: Data) th
         observed.putLE(UInt32(2880), at: rx + 128)
         let saved = observed
         try check(more.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
-        try observed.withUnsafeMutableBytes { try more.receiveAFK($0, notifiedOff: true) }
+        try observed.withUnsafeMutableBytes { try more.receiveAFK($0, mode: .notifiedOff) }
         try check(try more.pendingMessages().count == 1 && observed == saved && more.afk?.offResult == nil)
     }
 }
@@ -862,7 +862,7 @@ private func testAFKOffHPD(_ waiting: VPhoneASCFIFOTrace, _ initial: Data, _ not
     let rx = 16384, entry = rx + 192 + 2816, tx = 192 + 5376
     var peer = waiting, bytes = initial
     try check(peer.transfer(.init(offset: 0x4820, first: notification, second: 35)) != nil)
-    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, notifiedOff: true) }
+    try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0, mode: .notifiedOff) }
     try check(peer.afk?.offResult == 0 && peer.afk?.phase == .offReply)
     for index in [64, 128, rx + 64, rx + 128] {
         var busy = bytes
@@ -937,6 +937,7 @@ private func testAFKWake(_ sent: VPhoneASCFIFOTrace, _ initial: Data, _ message:
         try check(peer.afk?.powerResult == 0 && peer.afk?.modeResult == 0 && peer.afk?.offResult == 0)
         try check(peer.afk?.hpd == before?.hpd && peer.afk?.finalHPD == before?.finalHPD)
         try check(peer.afk?.previousSwap == before?.previousSwap && peer.afk?.endFields == before?.endFields)
+        let queued = peer
         try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
         bytes.putLE(UInt32(5632), at: 64)
         let saved = bytes
@@ -944,6 +945,43 @@ private func testAFKWake(_ sent: VPhoneASCFIFOTrace, _ initial: Data, _ message:
             try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(op, in: $0)) }
         }
         try check(bytes == saved && peer.afk?.sequence == 32)
+        try testAFKWakeReply(queued, peer, bytes)
+    }
+}
+
+private func testAFKWakeReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ initial: Data) throws {
+    let rx = 16384, entry = rx + 192 + 2944
+    let doorbell: UInt64 = 0x0085_0B80_0BC0_0B80
+    guard let before = sent.afk else { throw TestFailure("Missing second power request") }
+    var bytes = initial
+    bytes.putLE(UInt32(3008), at: rx + 128)
+    for result in [UInt32(0), 0xE000_0001] {
+        for (offset, value): (Int, UInt32) in [
+            (0, 0x2050_4F49), (4, 44), (8, 19), (12, 0),
+            (16, 0x4200_2002), (20, .max), (24, 0), (28, 0), (32, 4), (36, 0x00C0_2004),
+            (40, 0x1234), (44, 0x5678), (48, 1), (52, .max), (56, result),
+        ] { bytes.putLE(value, at: entry + offset) }
+        let reply = try testAFKReply(queued, sent, bytes, doorbell, next: 3008,
+                                     extraFields: [18, 19, 20, 21, 22, 23, 24, 28, 53, 54, 55], mode: .notifiedWake)
+        try check(reply.phase == .wakeReply && reply.sequence == 32 && reply.wakeResult == result)
+        try check(reply.wakeFields == .init(word4: .max, word36: .max))
+        try check(reply.hpd == before.hpd && reply.finalHPD == before.finalHPD && reply.offHPDWord52 == before.offHPDWord52)
+        try check(reply.powerResult == 0 && reply.offResult == 0 && reply.offFields == before.offFields)
+        try check(reply.modeResult == 0 && reply.endResult == 0 && reply.previousSwap == before.previousSwap)
+        try check(!reply.canPost(.hpd) && !reply.canPost(.panelOn) && !reply.canPost(.panelOff) && !reply.canPost(.swapBegin))
+        for mode: VPhoneDCPAFK.ReplyMode in [.normal, .matchLayer, .notifiedOff, .notifiedWake] {
+            var peer = sent, data = bytes
+            if mode == .notifiedWake { data.putLE(UInt32(3072), at: rx + 128) }
+            let saved = data
+            try check(peer.transfer(.init(offset: 0x4820, first: doorbell, second: 35)) != nil)
+            try data.withUnsafeMutableBytes { try peer.receiveAFK($0, mode: mode) }
+            try check(try peer.pendingMessages().count == 1 && data == saved && peer.afk?.phase == .requestingWake)
+            try check(peer.afk?.wakeResult == nil && peer.afk?.wakeFields == nil && peer.afk?.readCursor == 2944)
+        }
+        var extra = sent, duplicate = bytes
+        for _ in 0 ..< 2 { try check(extra.transfer(.init(offset: 0x4820, first: doorbell, second: 35)) != nil) }
+        try duplicate.withUnsafeMutableBytes { try extra.receiveAFK($0, mode: .notifiedWake) }
+        try check(try extra.pendingMessages().count == 2 && duplicate == bytes && extra.afk?.wakeResult == nil)
     }
 }
 
@@ -1049,19 +1087,20 @@ private func testAFKHPDReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFO
 }
 
 private func testAFKReply(_ queued: VPhoneASCFIFOTrace, _ sent: VPhoneASCFIFOTrace, _ initial: Data,
-                          _ recv: UInt64, next: Int, extraFields: [Int], matchLayer: Bool = false,
-                          notifiedOff: Bool = false) throws -> VPhoneDCPAFK {
+                          _ recv: UInt64, next: Int, extraFields: [Int],
+                          mode: VPhoneDCPAFK.ReplyMode = .normal) throws -> VPhoneDCPAFK {
     guard let cursor = sent.afk?.readCursor else { throw TestFailure("No AFK receive cursor") }
     let rx = 16384, entry = rx + 192 + cursor
     var bytes = initial
     func receive(_ peer: inout VPhoneASCFIFOTrace, _ data: inout Data, _ word: UInt64, _ endpoint: UInt64 = 35) throws {
         try check(peer.transfer(.init(offset: 0x4820, first: word, second: endpoint)) != nil)
-        try data.withUnsafeMutableBytes { try peer.receiveAFK($0, matchLayer: matchLayer, notifiedOff: notifiedOff) }
+        try data.withUnsafeMutableBytes { try peer.receiveAFK($0, mode: mode) }
     }
     func pending(_ peer: VPhoneASCFIFOTrace) throws {
         try check(try peer.pendingMessages().count == 1 && peer.afk?.phase == sent.afk?.phase)
         try check(peer.afk?.powerResult == sent.afk?.powerResult && peer.afk?.hpd == sent.afk?.hpd && peer.afk?.readCursor == cursor)
         try check(peer.afk?.offResult == sent.afk?.offResult && peer.afk?.offFields == sent.afk?.offFields)
+        try check(peer.afk?.wakeResult == sent.afk?.wakeResult && peer.afk?.wakeFields == sent.afk?.wakeFields)
         try check(peer.afk?.query == sent.afk?.query && peer.afk?.timing == sent.afk?.timing && peer.afk?.color == sent.afk?.color)
         try check(peer.afk?.modeResult == sent.afk?.modeResult && peer.afk?.swapID == sent.afk?.swapID)
         try check(peer.afk?.layer == sent.afk?.layer && peer.afk?.layerResult == sent.afk?.layerResult)

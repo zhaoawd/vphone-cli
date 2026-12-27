@@ -125,6 +125,7 @@ enum VPhoneASCEntry {
         case displayOffOnGP13 = "display-off-on-gp13"
         case displayOffOnGP13Zero = "display-off-on-gp13-zero"
         case displayOffOnGP13One = "display-off-on-gp13-one"
+        case displayOffOnReply = "display-off-on-reply"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -146,7 +147,8 @@ enum VPhoneASCEntry {
                                               .displayOffOnACD38, .displayOffOnACD7C, .displayOffOnTables,
                                               .displayOffOnPower, .displayOffOnHeld, .displayOffOnClear,
                                               .displayOffOnZero, .displayOffOnEight, .displayOffOnTiming,
-                                              .displayOffOnGP13, .displayOffOnGP13Zero, .displayOffOnGP13One]
+                                              .displayOffOnGP13, .displayOffOnGP13Zero, .displayOffOnGP13One,
+                                              .displayOffOnReply]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -364,7 +366,7 @@ enum VPhoneASCEntry {
         var wakeGP13: VPhoneDCPSMC.Response? {
             switch self {
             case .displayOffOnGP13: .observe
-            case .displayOffOnGP13Zero: .zero
+            case .displayOffOnGP13Zero, .displayOffOnReply: .zero
             case .displayOffOnGP13One: .one
             default: nil
             }

@@ -332,10 +332,16 @@ enum VPhoneFirmwareEntry {
                         let match = peerMode?.matchesLayer == true && returned && (!second || unchanged)
                         if fifo?.afk?.phase == .requestingOff, peerMode?.offPerformance == .notify {
                             if peerMode != .displayOffNotify, display?.performance?.offNotification == 1 << 61 {
-                                try fifo?.receiveAFK(rings, notifiedOff: true)
+                                try fifo?.receiveAFK(rings, mode: .notifiedOff)
+                            }
+                        } else if fifo?.afk?.phase == .requestingWake {
+                            if peerMode == .displayOffOnReply, display?.performance?.wakeNotification == 1 << 61,
+                               display?.pipe?.wake?.afterTiming != nil, let key = smc?.wakeGP13,
+                               key.status == 0, key.consumed, key.notification == 0x80 {
+                                try fifo?.receiveAFK(rings, mode: .notifiedWake)
                             }
                         } else if peerMode != .displayOffHPDPending || fifo?.afk?.offResult == nil {
-                            try fifo?.receiveAFK(rings, matchLayer: match)
+                            try fifo?.receiveAFK(rings, mode: match ? .matchLayer : .normal)
                         }
                     }
                 }

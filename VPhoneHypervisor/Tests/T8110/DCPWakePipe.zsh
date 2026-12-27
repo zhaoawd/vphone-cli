@@ -7,7 +7,7 @@ cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-dcp-wake-pipe.XXXXXXXX")
 function cleanup_wake_pipe() {
     rm -f "$out"/{notify,read,writes,restore,swap,program,size,acd38,acd7c,tables,power,held,clear,zero,eight,timing}.json
-    rm -f "$out"/{gp13,gp13-zero,gp13-one}.json
+    rm -f "$out"/{gp13,gp13-zero,gp13-one,reply}.json
     rmdir "$out"
 }
 trap cleanup_wake_pipe EXIT
@@ -101,6 +101,33 @@ function check_wake_gp13() {
     [[ $(pipe_field pendingOffWords.2) == 0 && $(pipe_field pendingOffWords.3) == 0 ]]
     [[ $(pipe_field pendingOffWords.4) == 4 && $(pipe_field pendingOffWords.5) == "$((0xc02004))" ]]
     [[ $(pipe_field pendingOffWords.8) == 1 && $(pipe_field pendingOffWords.10) == 0 ]]
+}
+
+function consume_wake_reply() {
+    local key next
+    probe=dcp-display-off-on-reply
+    file=$out/reply.json
+    "$lab" "$probe" "$inputs" "$count" > "$file"
+    [[ $(pipe_field stop) == wait && $(pipe_field pcOffset) == 8996 && $(pipe_field pendingForIOP) == 0 ]]
+    [[ $(pipe_field changedTextPages) == 0 && $(pipe_field logPaddingChanged) == false ]]
+    [[ $(pipe_field afk.phase) == wakeReply && $(pipe_field afk.wakeResult) == 0 ]]
+    [[ $(pipe_field afk.wakeFields.word4) == 4294967295 && $(pipe_field afk.wakeFields.word36) == 4294967295 ]]
+    [[ $(pipe_field afk.sequence) == "$((3 * count + 8))" && $(pipe_field afk.swapID) == "$count" ]]
+    [[ $(pipe_field afk.powerResult) == 0 && $(pipe_field afk.offResult) == 0 && $(pipe_field afk.endResult) == 0 ]]
+    [[ $(pipe_field toAP) == 0 ]]
+    no_pipe_field pendingOffWords
+    next=$(plutil -extract afkProgress.rx.writer raw -o - "$out/gp13-zero.json")
+    [[ $(pipe_field afkProgress.rx.reader) == "$next" && $(pipe_field afkProgress.rx.writer) == "$next" ]]
+    [[ $(pipe_field afk.readCursor) == "$next" ]]
+    if (( count == 186 )); then
+        [[ $(pipe_field afk.rxWraps) == 3 && $(pipe_field afk.rxWraps.2.sequence) == 566 ]]
+        [[ $(pipe_field afk.rxWraps.2.from) == 16128 && $(pipe_field afk.rxWraps.2.to) == 0 ]]
+    fi
+    for key in wait smc pipe displayPMGR performance dsi afkProgress.tx afk.hpd afk.finalHPD afk.finalHPDFields \
+               afk.offHPDWord52 afk.offFields afk.previousSwap afk.endFields; do
+        compare_pipe_field "$key" gp13-zero
+    done
+    print "$probe consumed one wake status after $count swaps"
 }
 
 for count in 2 8 83; do
@@ -218,4 +245,22 @@ for count in 2 8 83; do
         check_wake_gp13
         print "$probe verified the wake gP13 request and AFK queue after $count swaps"
     done
+    consume_wake_reply
+done
+
+# Exercise both ends of the sequence echo and the status packet
+# whose last byte occupies the end of the receive ring.
+for count cursor next header in \
+        168 11520 11584 0x42000002 \
+        186 16128 0     0x42003602 \
+        253 960   1024  0x4200ff02; do
+    probe=dcp-display-off-on-gp13-zero
+    file=$out/gp13-zero.json
+    "$lab" "$probe" "$inputs" "$count" > "$file"
+    [[ $(pipe_field afk.phase) == requestingWake && $(pipe_field pendingOffWords.0) == "$((header))" ]]
+    [[ $(pipe_field afkProgress.rx.reader) == "$cursor" && $(pipe_field afkProgress.rx.writer) == "$next" ]]
+    [[ $(pipe_field toAP) == 1 && $(pipe_field toAP.0.endpoint) == 35 ]]
+    [[ $(pipe_field toAP.0.data) == "$(((0x85 << 48) | (cursor << 32) | (next << 16) | cursor))" ]]
+    no_pipe_field afk.wakeResult
+    consume_wake_reply
 done

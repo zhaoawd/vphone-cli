@@ -33,11 +33,11 @@ struct VPhoneDCPAFK: Encodable {
     enum Phase: String, Encodable {
         case awaitingInit, awaitingBuffer, offered, starting, started, announced
         case requestingPower, powerReply, querying, queried, timingReply, colorReply, settingMode, modeReply
-        case swapBegun, settingLayer, layerReply, endingSwap, endReply, requestingOff, offReply, requestingWake
+        case swapBegun, settingLayer, layerReply, endingSwap, endReply, requestingOff, offReply, requestingWake, wakeReply
 
         var expectsStatus: Bool {
             switch self {
-            case .requestingPower, .settingMode, .settingLayer, .endingSwap, .requestingOff: true
+            case .requestingPower, .settingMode, .settingLayer, .endingSwap, .requestingOff, .requestingWake: true
             default: false
             }
         }
@@ -62,6 +62,7 @@ struct VPhoneDCPAFK: Encodable {
         func encode(to encoder: Encoder) throws { try opcode.encode(to: encoder) }
     }
     enum Action { case received, send(UInt64) }
+    enum ReplyMode { case normal, matchLayer, notifiedOff, notifiedWake }
 
     private(set) var phase = Phase.awaitingInit
     private(set) var tag: UInt16?
@@ -79,7 +80,7 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var sequence: UInt16 = 0
     private(set) var hpd, finalHPD: HPD?
     private(set) var offHPDWord52: UInt32?
-    private(set) var powerResult, offResult: UInt32?
+    private(set) var powerResult, offResult, wakeResult: UInt32?
     private(set) var query: Operation?
     private(set) var timing, finalTiming: Timing?
     private(set) var color, finalColor: Color?
@@ -91,7 +92,7 @@ struct VPhoneDCPAFK: Encodable {
     struct ReplyFields: Encodable, Equatable {
         let word4, word36: UInt32
     }
-    private(set) var endFields, finalHPDFields, offFields: ReplyFields?
+    private(set) var endFields, finalHPDFields, offFields, wakeFields: ReplyFields?
     struct CompletedSwap: Encodable, Equatable {
         let id: UInt32
         let layer: VPhoneDCPBootLayer
@@ -182,14 +183,16 @@ struct VPhoneDCPAFK: Encodable {
             return .send(0xA3 << 48)
         case .starting, .started, .announced, .requestingPower, .powerReply, .querying, .queried,
              .timingReply, .colorReply, .settingMode, .modeReply, .swapBegun, .settingLayer,
-             .layerReply, .endingSwap, .endReply, .requestingOff, .offReply, .requestingWake:
+             .layerReply, .endingSwap, .endReply, .requestingOff, .offReply, .requestingWake, .wakeReply:
             return nil
         }
     }
 
     mutating func receive(_ message: VPhoneASCMailbox.Message, _ rings: UnsafeMutableRawBufferPointer,
-                          matchLayer: Bool = false, notifiedOff: Bool = false) -> Bool {
-        guard message.endpoint == Self.endpoint, let rx, !notifiedOff || phase == .requestingOff else { return false }
+                          mode: ReplyMode = .normal) -> Bool {
+        guard message.endpoint == Self.endpoint, let rx,
+              mode != .notifiedOff || phase == .requestingOff,
+              (mode == .notifiedWake) == (phase == .requestingWake) else { return false }
         if phase == .starting, message.data == 0x0086_0000_0000_0000 {
             phase = .started
             return true
@@ -210,16 +213,23 @@ struct VPhoneDCPAFK: Encodable {
                 // The status-only reply has no command echo. Correlate it
                 // with the sole request and the consumed TX entry.
                 let data = packet.body
-                guard packet.type == 0, data.count == 44, data.u32(0) == Self.commandHeader(sequence), data.u64(8) == 0,
+                // The second power-on reply carried this high byte on
+                // D16AP. Check it exactly without masking other headers.
+                let header = Self.commandHeader(sequence) | (mode == .notifiedWake ? 0x4200_0000 : 0)
+                guard packet.type == 0, data.count == 44, data.u32(0) == header, data.u64(8) == 0,
                       data.u32(16) == 4, data.u32(20) == 0x00C0_2004, data.u32(32) == 1 else { return false }
                 let fields = ReplyFields(word4: data.u32(4), word36: data.u32(36))
-                if notifiedOff {
+                if mode == .notifiedOff {
                     // The D16AP status after the final PTD notification
                     // differs from the synthetic status-only control.
                     guard previousSwap != nil, priorCount + 1 == series.rawValue, sequence == beginSequence + 3,
                           rx.cursors(in: bytes)?.writer == packet.next,
                           fields == ReplyFields(word4: 0, word36: .max) else { return false }
-                } else if phase == .endingSwap && matchLayer {
+                } else if mode == .notifiedWake {
+                    guard disconnectedAfterOff, sequence == beginSequence + 5,
+                          rx.cursors(in: bytes)?.writer == packet.next,
+                          fields == ReplyFields(word4: .max, word36: .max) else { return false }
+                } else if phase == .endingSwap && mode == .matchLayer {
                     // The second D16AP reply has a distinct pair even
                     // on resubmission of the same layer. Keep both pairs.
                     if previousSwap != nil {
@@ -237,6 +247,10 @@ struct VPhoneDCPAFK: Encodable {
                     offFields = fields
                     offResult = data.u32(40)
                     phase = .offReply
+                case .requestingWake:
+                    wakeFields = fields
+                    wakeResult = data.u32(40)
+                    phase = .wakeReply
                 case .settingMode:
                     modeResult = data.u32(40)
                     phase = .modeReply
@@ -346,6 +360,13 @@ struct VPhoneDCPAFK: Encodable {
         return true
     }
 
+    private var disconnectedAfterOff: Bool {
+        previousSwap != nil && priorCount + 1 == series.rawValue &&
+            powerResult == 0 && hpd?.connected == true && modeResult == 0 && endResult == 0 &&
+            offResult == 0 && offFields == ReplyFields(word4: 0, word36: .max) &&
+            finalHPD == HPD(result: 0, connected: false, timingCount: 0, colorCount: 0)
+    }
+
     func canPost(_ op: Operation, afterPair: Bool = false) -> Bool {
         if afterPair {
             return op == .hpd && phase == .endReply && priorCount == 1 && series.rawValue > 2 && completed != nil
@@ -353,11 +374,7 @@ struct VPhoneDCPAFK: Encodable {
         return switch (phase, op) {
         case (.announced, .panelOn), (.announced, .hpd): sequence == 0
         case (.powerReply, .hpd): sequence == 1 && powerResult == 0
-        case (.queried, .panelOn):
-            sequence == beginSequence + 4 && previousSwap != nil && priorCount + 1 == series.rawValue &&
-                powerResult == 0 && hpd?.connected == true && modeResult == 0 && endResult == 0 &&
-                offResult == 0 && offFields == ReplyFields(word4: 0, word36: .max) &&
-                finalHPD == HPD(result: 0, connected: false, timingCount: 0, colorCount: 0)
+        case (.queried, .panelOn): sequence == beginSequence + 4 && disconnectedAfterOff
         case (.queried, .timing) where swapID != nil:
             sequence == beginSequence + 3 && finalHPD?.connected == true && finalHPD?.timingCount == 1
         case (.timingReply, .color) where swapID != nil:
