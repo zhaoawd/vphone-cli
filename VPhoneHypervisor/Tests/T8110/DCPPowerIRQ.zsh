@@ -26,7 +26,7 @@ prior() {
     fi
 }
 check_after_dsi() {
-    local trace start i word=0 reads=41
+    local trace start i value word=0 reads=41
     [[ $(field dsi.panel.offCommand) == empty && $(field dsi.log) == 515 ]]
     [[ $(field dsi.log.513.offset) == 108 && $(field dsi.log.513.value) == 21269 ]]
     [[ $(field dsi.log.513.write) == true && $(field dsi.log.514.write) == false ]]
@@ -47,11 +47,20 @@ check_after_dsi() {
         bank-control)
             [[ $(field accessIPA) == 0x230984010 && $(field pipe.pending.store) == 0 ]]
             [[ $(field pipe.pending.window) == 1 && $(field pipe.pending.width) == 4 ]] ;;
+        bank-writes|m3-zero)
+            [[ $(field accessIPA) == 0x2301d405c && $(field pipe.pending.window) == 0 ]]
+            absent pipe.pending.store ;;
+        m3-echo)
+            [[ $(field accessIPA) == 0x2309d405c && $(field pipe.pending.window) == 1 ]]
+            [[ $(field pipe.pending.store) == 131072 ]] ;;
+        m3-cycle)
+            [[ $(field accessIPA) == 0x230911000 && $(field pipe.pending.window) == 1 ]]
+            absent pipe.pending.store ;;
     esac
     case $suffix in
         bank-timer) reads=$size ;;
         bank-echo) word=64 ;;
-        bank-prior|bank-control)
+        bank-prior|bank-control|bank-writes|m3-*)
             for i in 205 206; do
                 [[ $(field "pipe.log.$i.offset") == 297260 && $(field "pipe.log.$i.window") == 1 ]]
                 [[ $(field "pipe.log.$i.write") == true && $(field "pipe.log.$i.value") == 81 ]]
@@ -78,9 +87,29 @@ check_after_dsi() {
             [[ $(field "$i.offset") == 297264 && $(field "$i.window") == 1 ]]
             [[ $(field "$i.write") == false && $(field "$i.value") == "$word" ]]
         done
-        if [[ $suffix == bank-control ]]; then
+        if (( word == 81 && size >= 42 )); then
             [[ $(field 41.offset) == 294948 && $(field 41.window) == 1 ]]
             [[ $(field 41.write) == true && $(field 41.value) == 536903680 ]]
+        fi
+        if (( word == 81 && size >= 47 )); then
+            for i start value in 42 1589264 0 43 1589268 0 44 1916936 2 45 1917000 0 46 1917020 131073; do
+                [[ $(field "$i.offset") == "$start" && $(field "$i.window") == 1 ]]
+                [[ $(field "$i.write") == true && $(field "$i.value") == "$value" ]]
+            done
+            if (( size >= 48 )); then
+                value=131073
+                if [[ $suffix == m3-zero ]]; then value=0; fi
+                [[ $(field 47.offset) == 1917020 && $(field 47.window) == 0 ]]
+                [[ $(field 47.write) == false && $(field 47.value) == "$value" ]]
+            fi
+            if [[ $suffix == m3-cycle ]]; then
+                for i start value in 48 1917020 131072 49 1917008 131073 51 1917008 131072; do
+                    [[ $(field "$i.offset") == "$start" && $(field "$i.window") == 1 ]]
+                    [[ $(field "$i.write") == true && $(field "$i.value") == "$value" ]]
+                done
+                [[ $(field 50.offset) == 1917008 && $(field 50.window) == 0 ]]
+                [[ $(field 50.write) == false && $(field 50.value) == 131073 ]]
+            fi
         fi
     fi
 }
@@ -94,7 +123,9 @@ for count in 2 83; do
             dsi status 28 memoryRead 1751204 mode status 30 memoryWrite 1399528 \
             masks status 35 memoryRead 2196292 bank-zero status 39 memoryWrite 1750668 \
             bank-idle status 41 wait 8996 bank-timer status 41 wait 8996 bank-echo status 41 wait 8996 \
-            bank-prior status 41 memoryWrite 1752632 bank-control status 42 memoryWrite 2162328; do
+            bank-prior status 41 memoryWrite 1752632 bank-control status 42 memoryWrite 2162328 \
+            bank-writes status 47 memoryRead 1340392 m3-zero status 48 memoryRead 1340392 \
+            m3-echo status 48 memoryWrite 1340600 m3-cycle status 52 memoryRead 1608928; do
         probe=dcp-display-off-$suffix
         result=$("$lab" "$probe" "$inputs" "$count")
         if [[ $suffix == bank-timer ]]; then

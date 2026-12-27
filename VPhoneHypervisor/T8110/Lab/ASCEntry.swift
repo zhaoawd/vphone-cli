@@ -69,13 +69,17 @@ enum VPhoneASCEntry {
         case displayOffBankIdle = "display-off-bank-idle", displayOffBankTimer = "display-off-bank-timer"
         case displayOffBankEcho = "display-off-bank-echo", displayOffBankPrior = "display-off-bank-prior"
         case displayOffBankControl = "display-off-bank-control"
+        case displayOffBankWrites = "display-off-bank-writes"
+        case displayOffM3Zero = "display-off-m3-zero", displayOffM3Echo = "display-off-m3-echo"
+        case displayOffM3Cycle = "display-off-m3-cycle"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
                                               .displayOffRead, .displayOffControls, .displayOffStatus,
                                               .displayOffDSI, .displayOffMode, .displayOffMasks,
                                               .displayOffBankZero, .displayOffBankIdle, .displayOffBankTimer,
-                                              .displayOffBankEcho, .displayOffBankPrior, .displayOffBankControl]
+                                              .displayOffBankEcho, .displayOffBankPrior, .displayOffBankControl,
+                                              .displayOffBankWrites, .displayOffM3Zero, .displayOffM3Echo, .displayOffM3Cycle]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow]
@@ -189,6 +193,10 @@ enum VPhoneASCEntry {
             case .displayOffBankEcho: .bankEcho
             case .displayOffBankPrior: .bankPrior
             case .displayOffBankControl: .bankControl
+            case .displayOffBankWrites: .bankWrites
+            case .displayOffM3Zero: .m3Zero
+            case .displayOffM3Echo: .m3Echo
+            case .displayOffM3Cycle: .m3Cycle
             default: nil
             }
         }

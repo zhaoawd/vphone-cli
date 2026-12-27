@@ -33,10 +33,13 @@ struct VPhoneDCPDisplayIRQ: Encodable {
         var recordsControls: Bool { self == .controls || self == .status }
     }
     enum OffTail: Equatable {
-        case dsi, mode, masks, bankZero, bankIdle, bankEcho, bankPrior, bankControl
-        case poll(Int)
+        case dsi, mode, masks, bankZero, bankIdle, bankEcho, bankPrior, bankControl, bankWrites, m3Zero, m3Echo
+        case m3Cycle, poll(Int)
 
-        var usesPrior: Bool { self == .bankPrior || self == .bankControl }
+        var readsM3: Bool { self == .m3Zero || self == .m3Echo || self == .m3Cycle }
+        var writesM3: Bool { self == .bankWrites || readsM3 }
+        var acceptsControl: Bool { self == .bankControl || writesM3 }
+        var usesPrior: Bool { self == .bankPrior || acceptsControl }
         var readsBankWord: Bool { self == .bankIdle || self == .bankEcho || usesPrior }
     }
     // Power-off writes are distinct from the preceding swap tables.
@@ -60,7 +63,34 @@ struct VPhoneDCPDisplayIRQ: Encodable {
     private static let offMasks: [UInt64] = [0x97F8C, 0x187F8C, 0xFFF8C, 0x121F8C, 0x45864]
     var offStatusRead: Bool { offStep == .status && log.count >= Self.offStatusCount }
     private static let offBankCount = offStatusCount + 2 + offMasks.count + 6
+    private static let offWrites: [(offset: UInt64, value: UInt32)] = [
+        (0x184010, 0), (0x184014, 0), (0x1D4008, 2), (0x1D4048, 0),
+    ]
+    private static let m3Offsets: [UInt64] = [0x1D405C, 0x1D4050]
+    private static let firstOffWrite = offBankCount + 1
     var offBankRead: Bool { offStatusRead && log.count == Self.offBankCount }
+
+    // The two same-offset reads in window 0 are diagnostic inputs.
+    // Each requires the matching store in window 1 immediately before it.
+    private func afterControl(_ window: Int, _ offset: UInt64, _ write: UInt32?, tail: OffTail) -> UInt32? {
+        let index = log.count - Self.firstOffWrite
+        if Self.offWrites.indices.contains(index) {
+            let expected = Self.offWrites[index]
+            guard window == 1, offset == expected.offset, write == expected.value else { return nil }
+            return expected.value
+        }
+        let step = index - Self.offWrites.count
+        guard step >= 0, Self.m3Offsets.indices.contains(step / 3),
+              Self.m3Offsets[step / 3] == offset, step < 2 || tail == .m3Cycle else { return nil }
+        switch (step % 3, window, write) {
+        case (0, 1, 0x2_0001): return 0x2_0001
+        case (1, 0, nil) where tail.readsM3:
+            guard let last = log.last, last.window == 1, last.write, last.offset == offset else { return nil }
+            return tail == .m3Zero ? 0 : last.value
+        case (2, 1, 0x2_0000) where log.last?.value == 0x2_0001: return 0x2_0000
+        default: return nil
+        }
+    }
 
     init?(_ input: Input, mask: UInt32?, step: Step? = nil) {
         guard let mask, mask != 0, input.bits & mask == input.bits, step == nil || input == .bit10 else { return nil }
@@ -88,7 +118,8 @@ struct VPhoneDCPDisplayIRQ: Encodable {
             guard let tail, tail != .dsi else { return nil }
             if case .poll(let ticks) = tail {
                 guard ticks > 0, log.count - Self.offBankCount == ticks - 1, window == 1,
-                      offset == 0x48930, write == nil, log.last?.value == 0 else { return nil }
+                      offset == 0x48930, write == nil, log.last?.offset == offset,
+                      log.last?.write == false, log.last?.value == 0 else { return nil }
                 log.append(.init(window: window, offset: offset, write: false, value: 0))
                 return 0
             }
@@ -99,6 +130,9 @@ struct VPhoneDCPDisplayIRQ: Encodable {
             case (_, 1, _, 0) where tail != .mode && Self.offMasks.indices.contains(index - 2):
                 guard offset == Self.offMasks[index - 2] else { return nil }
                 value = 0
+            case _ where tail.writesM3 && log.count >= Self.firstOffWrite:
+                guard let word = afterControl(window, offset, write, tail: tail) else { return nil }
+                value = word
             case (_, 1, _, _) where tail == .bankZero || tail.readsBankWord:
                 let step = index - 2 - Self.offMasks.count
                 switch (step, offset, write) {
@@ -116,7 +150,7 @@ struct VPhoneDCPDisplayIRQ: Encodable {
                 case (5, 0x48930, nil) where tail.usesPrior:
                     guard let prior, prior == 0x51 else { return nil }
                     value = prior
-                case (6, 0x48024, 0x2000_8000) where tail == .bankControl && log.last?.value == 0x51:
+                case (6, 0x48024, 0x2000_8000) where tail.acceptsControl && log.last?.value == 0x51:
                     value = 0x2000_8000
                 default: return nil
                 }

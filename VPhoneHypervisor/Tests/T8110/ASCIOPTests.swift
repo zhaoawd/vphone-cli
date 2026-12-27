@@ -335,6 +335,11 @@ private func testDCPDisplayIRQ() throws {
                 let control: UInt32? = input == .bankControl ? 0x2000_8000 : nil
                 try check(sample.access(1, 0x48024, 0x2000_8000, afterDSI: input) == control)
                 try check(sample.access(1, 0x48024, 0x2000_8000, afterDSI: input) == nil)
+                try check(sample.access(0, 0x184010, 0, afterDSI: input) == nil)
+                try check(sample.access(1, 0x184010, 0x7C6, afterDSI: input) == nil)
+                try check(sample.access(1, 0x184010, nil, afterDSI: input) == nil)
+                try check(sample.access(1, 0x184010, 0, afterDSI: input) == nil)
+                if input == .bankControl { try testOffM3(sample) }
             }
             try check(trial.access(1, 0x4892C, 0x51, afterDSI: .bankIdle) == nil)
             try check(trial.access(1, 0x4892C, 0x40, afterDSI: .bankIdle) == 0x40)
@@ -350,6 +355,41 @@ private func testDCPDisplayIRQ() throws {
             }
         }
     }
+}
+
+private func testOffM3(_ original: VPhoneDCPDisplayIRQ) throws {
+    var sample = original
+    let words: [(UInt64, UInt32)] = [(0x184010, 0), (0x184014, 0), (0x1D4008, 2), (0x1D4048, 0), (0x1D405C, 0x2_0001)]
+    for (offset, value) in words {
+        try check(sample.access(0, offset, value, afterDSI: .bankWrites) == nil)
+        try check(sample.access(1, offset, nil, afterDSI: .bankWrites) == nil)
+        try check(sample.access(1, offset, value ^ 1, afterDSI: .bankWrites) == nil)
+        try check(sample.access(1, offset, value, afterDSI: .bankWrites) == value)
+        try check(sample.access(1, offset, value, afterDSI: .bankWrites) == nil)
+        try check(sample.access(1, 0x48930, nil, afterDSI: .poll(sample.log.count - 40)) == nil)
+    }
+    try check(sample.log.count == 47 && sample.access(0, 0x1D405C, nil, afterDSI: .bankWrites) == nil)
+    for input: VPhoneDCPDisplayIRQ.OffTail in [.m3Zero, .m3Echo, .m3Cycle] {
+        var copy = sample
+        try check(copy.access(0, 0x1D4050, nil, afterDSI: input) == nil)
+        try check(copy.access(1, 0x1D405C, nil, afterDSI: input) == nil)
+        let expected: UInt32 = input == .m3Zero ? 0 : 0x2_0001
+        try check(copy.access(0, 0x1D405C, nil, afterDSI: input) == expected)
+        try check(copy.access(0, 0x1D405C, nil, afterDSI: input) == nil)
+        if input != .m3Cycle {
+            try check(copy.access(1, 0x1D405C, 0x2_0000, afterDSI: input) == nil)
+            continue
+        }
+        try check(copy.access(1, 0x1D4050, 0x2_0001, afterDSI: input) == nil)
+        try check(copy.access(1, 0x1D405C, 0x2_0000, afterDSI: input) == 0x2_0000)
+        try check(copy.access(0, 0x1D4050, nil, afterDSI: input) == nil)
+        try check(copy.access(1, 0x1D4050, 0x2_0001, afterDSI: input) == 0x2_0001)
+        try check(copy.access(0, 0x1D405C, nil, afterDSI: input) == nil)
+        try check(copy.access(0, 0x1D4050, nil, afterDSI: input) == 0x2_0001)
+        try check(copy.access(1, 0x1D4050, 0x2_0000, afterDSI: input) == 0x2_0000)
+        try check(copy.log.count == 52 && copy.access(1, 0x111000, nil, afterDSI: input) == nil)
+    }
+    try check(original.log.count == 42)
 }
 
 private func testDCPSMCOutbox(_ board: VPhoneD16Board) throws {
