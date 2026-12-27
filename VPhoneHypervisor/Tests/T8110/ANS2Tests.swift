@@ -7,6 +7,7 @@ func testANS2(_ board: VPhoneD16Board) throws {
     print("Verified masked ANS2 CQ order across phase wrap and unchanged DMA on a fourth doorbell")
     print("Verified ANS2 queue counts, completion SQID and ordering across creation, deletion and reset")
     print("Verified ANS2 busy deletion, retired queue isolation and phase restart on new pages")
+    print("Verified all four ANS2 heads and a new completion after returning the head to zero")
     let standalone = try VPhoneANSMemory()
     try check(standalone.parameters.base == 0x8_0200_0000 && standalone.dma.base == 0x8_0200_4000)
     let frame = try VPhoneDeviceRAM(base: control.base, size: (32 << 20) + VPhoneDCPMemory.scratchSize)
@@ -289,6 +290,40 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
     try set(0x14, 0x460001)
     ordinal = 0
     try issue(9, 7)
+    try issue(5, 0x30001, 3, pointer: ioCQ)
+    try issue(1, 0x30001, 0x10001, pointer: io)
+    // Exercise every possible head, including zero, with a single
+    // interrupt per group. Check the older slots after each overwrite.
+    let order: [UInt16] = [2, 0, 1]
+    let events = bus.events
+    for (group, head) in [3, 2, 1, 0].enumerated() {
+        try set(0x0C, 1)
+        for (index, tag) in order.enumerated() {
+            let n = group * 3 + index
+            try post(tag, 2, data, UInt32(n), 0, ns: 1, data: true)
+            if index == 0 {
+                try rejects { try set(0x100C, UInt64((n + 2) % 4)) }
+            }
+            for k in max(0, n - 3) ... n {
+                try checkEntry(UInt64(k), order[k % 3], data: true)
+            }
+            try check(try !bus.irq && bus.events == events + group)
+            try check(try ram.copy(at: data, count: 4096) == image[n * 4096 ..< (n + 1) * 4096])
+        }
+        try set(0x10, 1)
+        try check(try bus.irq && bus.read(aic + VPhoneAIC2.event, size: 4) == 0x10000 | UInt64(irq))
+        for tag in order {
+            try set(0x28118, UInt64(tag))
+            try check(try read(0x28120) == 0)
+        }
+        try rejects { try set(0x100C, 4) }
+        try set(0x100C, UInt64(head))
+        try bus.write(mask, size: 4, value: 1 << (irq % 32))
+        try check(try !bus.irq && bus.events == events + group + 1)
+    }
+    try post(2, 2, data, 12, 0, ns: 1, data: true)
+    try complete(12, 2, data: true)
+    try check(try ram.copy(at: data, count: 4096) == image[12 * 4096 ..< 13 * 4096])
     ram.invalidate()
     try rejects { _ = try read(0x1300) }
 }

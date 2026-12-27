@@ -243,10 +243,17 @@ LansUnmask:
     ldr x8, [x12, #72]
     cmp x27, x8
     b.eq LansCompare
-    // Tags 2, 0, 1 have all been invalidated. Reuse them for three
-    // more direct PRP pairs. The CQ crosses its phase boundary here.
+    // Tags 2, 0, 1 have all been invalidated. The first command
+    // used the list, followed by two direct pages per post.
     sub x8, x8, x27
+    ldr x9, [x12, #128]
+    add x9, x9, #2
+    sub x9, x9, x16, lsl #1
+    cmp x8, x9
+    b.ne Lfailed
     cmp x8, #6
+    ccmp x8, #12, #4, ne
+    ccmp x8, #18, #4, ne
     b.ne Lfailed
     mov w13, #1
     str w13, [x14, #0xC]
@@ -351,7 +358,7 @@ LansIRQ:
     dmb sy
     mov x19, x16                // CQ ordinal including earlier wraps
     cbz w11, LansCQ
-    cmp x16, #3                 // One or two groups of three masked posts
+    cmp x16, #3                 // Each group has three masked posts
     b.lo LansCQ
     sub x19, x16, #3
     mov x13, #2

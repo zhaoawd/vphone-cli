@@ -383,7 +383,7 @@ struct VPhoneD16Diagnostic {
                     guard let lines = bus.board.devices["ans"]?.interrupts, route.index == 4,
                           route.index < lines.count, lines[Int(route.index)] == route.irq,
                           route.irq == bus.board.storage.irq, route.queueEntries == bus.board.storage.queueEntries,
-                          storage.mode == .route else {
+                          storage.mode == .route || storage.mode == .fourBatches else {
                         throw VPhoneT8110Error("Unexpected ANS interrupt route in the EL1 DeviceTree walk")
                     }
                     result.ansRoute = route

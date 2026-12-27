@@ -6,7 +6,7 @@ inputs=${2:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-storage-smp.XXXXXXXX")
 function cleanup_storage_smp() {
-    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,ap-tree,storage-handoff,storage-batch,storage-tree,storage-wrap,storage-route,mailbox,range}.json \
+    rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,ap-tree,storage-handoff,storage-batch,storage-tree,storage-wrap,storage-route,storage-four-batches,mailbox,range}.json \
           "$out"/{range,mailbox}.err
     rmdir "$out"
 }
@@ -199,3 +199,46 @@ for field supplied derived in bank 0x23b0c31d0 0x23b0c31cc bit 0x400 0x10000; do
     grep -Fxq "vphone-t8110-lab: EL1 rejected ans mask-clear $field $supplied in place of $derived for IRQ 624" "$out/mailbox.err"
 done
 print "Verified the ANS completion event, mask-clear bank and bit in EL1 before storage setup"
+
+"$lab" storage-four-batches "$inputs" > "$out/storage-four-batches.json"
+for field in treeCheck handoff checkedBytes checkedRegions console timerCount event comparedTreeBytes ansRoute \
+             storage.crc32 storage.payloadBytes storage.blocks storage.queues storage.reopen cluster.acknowledged; do
+    plutil -extract "$field" xml1 -o - "$out/storage-four-batches.json" | cmp - <(plutil -extract "$field" xml1 -o - "$out/storage-route.json")
+done
+for ((i=0;i<6;i++)); do
+    for key in id mpidr received value storageBlocks; do compare_storage_tree "cluster.cores.$i.$key" storage-four-batches; done
+done
+(( $(smp_field storage-four-batches mmio) == $(smp_field storage-route mmio) + 30 ))
+(( $(smp_field storage-four-batches irqCount) == $(smp_field storage-route irqCount) + 2 ))
+if plutil -type storage.additionalBatches "$out/storage-route.json" >/dev/null 2>&1; then
+    print -u2 "Unexpected third ANS batch in the route control"
+    exit 1
+fi
+[[ $(smp_field storage-four-batches storage.additionalBatches) == 2 ]]
+start=32
+for group head before in storage.batch 3 12 storage.wrap.batch 2 13 \
+        storage.additionalBatches.0.batch 1 14 storage.additionalBatches.1.batch 0 15; do
+    [[ $(smp_field storage-four-batches "$group.unmasked") == true ]]
+    [[ $(smp_field storage-four-batches "$group.head") == "$head" ]]
+    [[ $(smp_field storage-four-batches "$group.before") == "$before" ]]
+    [[ $(smp_field storage-four-batches "$group.after") == "$((before + 1))" ]]
+    for field in tags invalidations firstLBA blocks; do [[ $(smp_field storage-four-batches "$group.$field") == 3 ]]; done
+    for i tag in 0 2 1 0 2 1; do
+        count=$((start == 32 ? blocks - 54 : 2))
+        [[ $(smp_field storage-four-batches "$group.tags.$i") == "$tag" ]]
+        [[ $(smp_field storage-four-batches "$group.invalidations.$i") == "$tag" ]]
+        [[ $(smp_field storage-four-batches "$group.firstLBA.$i") == "$start" ]]
+        [[ $(smp_field storage-four-batches "$group.blocks.$i") == "$count" ]]
+        (( start += count ))
+    done
+done
+(( start == blocks ))
+# Each column represents one physical slot, including older entries.
+for group tags phases in storage.wrap 0112 0011 storage.additionalBatches.0 1120 1000 storage.additionalBatches.1 1201 1111; do
+    [[ $(smp_field storage-four-batches "$group.tags") == 4 && $(smp_field storage-four-batches "$group.phases") == 4 ]]
+    for i in 0 1 2 3; do
+        [[ $(smp_field storage-four-batches "$group.tags.$i") == "$tags[i+1]" ]]
+        [[ $(smp_field storage-four-batches "$group.phases.$i") == "$phases[i+1]" ]]
+    done
+done
+print "Verified all four ANS completion heads, both phase transitions and four batches on the same queue"

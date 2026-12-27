@@ -9,7 +9,7 @@ shaders=${3:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-board.XXXXXXXX")
 function cleanup_board_sequence() {
-    rm -f "$out"/{console,storage,staged,smp,reopen,ap,handoff,batch,tree,wrap,route,display,board}.json \
+    rm -f "$out"/{console,storage,staged,smp,reopen,ap,handoff,batch,tree,wrap,route,four-batches,display,board}.json \
           "$out"/rejected.{json,err}
     rmdir "$out"
 }
@@ -98,6 +98,7 @@ function check_board_redraw() {
 "$lab" storage-tree "$inputs" > "$out/tree.json"
 "$lab" storage-wrap "$inputs" > "$out/wrap.json"
 "$lab" storage-route "$inputs" > "$out/route.json"
+"$lab" storage-four-batches "$inputs" > "$out/four-batches.json"
 if plutil -type frameRoute "$out/route.json" >/dev/null 2>&1; then
     print -u2 "Unexpected display route without a frame"
     exit 1
@@ -152,7 +153,10 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         dcp-frames 3 --display-redraw route dcp-frames 4 --display-redraw tree dcp-frames 5 --display-redraw reopen \
         dcp-frames-metal 18 --display-redraw wrap dcp-frames-metal 26 --display-redraw route \
         dcp-frames-metal 58 --display-redraw tree dcp-frames-metal 82 --display-redraw route \
-        dcp-frames-metal 121 --display-redraw route; do
+        dcp-frames-metal 121 --display-redraw route \
+        dcp-frames 2 --display-stream four-batches dcp-frames 3 --display-modes four-batches \
+        dcp-frames-metal 82 --display-resume four-batches dcp-frames-metal 83 --display-off four-batches \
+        dcp-frames 6 --display-wake four-batches dcp-frames-metal 121 --display-redraw four-batches; do
     args=("$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames"
           "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm)
     if (( frames != 2 )); then args+=(--frame-compute); fi
@@ -160,7 +164,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         storage) storage_option=--storage-queues ;;
         staged) storage_option=--storage-stage ;;
         reopen) storage_option=--storage-smp-reopen ;;
-        smp|handoff|batch|tree|wrap|route) storage_option=--storage-$source ;;
+        smp|handoff|batch|tree|wrap|route|four-batches) storage_option=--storage-$source ;;
         *) print -u2 "Missing storage control for $source"; exit 1 ;;
     esac
     # Both commands are independent. Keep the failing label, continue
@@ -185,7 +189,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         (( $(board_field board guest.$field) == $(board_field "$source" $field) + $(board_field display guest.$field) - $(board_field console $field) ))
     done
     compare_board_field guest.storage "$source" storage
-    if [[ $source == route ]]; then
+    if [[ $source == (route|four-batches) ]]; then
         compare_board_field guest.ansRoute route ansRoute
         (( $(board_field board guest.ansRoute.uartIRQ) == 639 ))
         (( 65536 + $(board_field board guest.ansRoute.uartIRQ) == $(board_field console event) ))
@@ -193,14 +197,20 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         (( $(board_field board guest.frameRoute.displayIRQ) == 457 ))
         compare_board_field guest.frameRoute.displayIRQ display guest.displaySwap.irq
         (( $(board_field board guest.event) == 65536 + $(board_field board guest.frameRoute.displayIRQ) ))
-        compare_board_field guest.storage wrap storage
+        if [[ $source == route ]]; then
+            compare_board_field guest.storage wrap storage
+        else
+            compare_board_field guest.storage.wrap.tags wrap storage.wrap.tags
+            compare_board_field guest.storage.wrap.phases wrap storage.wrap.phases
+            (( $(board_field board guest.storage.additionalBatches.1.batch.head) == 0 ))
+        fi
         (( $(board_field board guest.ansRoute.irq) + 65536 == $(board_field wrap event) ))
     elif plutil -type guest.ansRoute "$out/board.json" >/dev/null 2>&1 ||
          plutil -type guest.frameRoute "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected interrupt route in $source control"
         exit 1
     fi
-    if [[ $source == (tree|wrap|route) ]]; then
+    if [[ $source == (tree|wrap|route|four-batches) ]]; then
         compare_board_field guest.treeCheck tree treeCheck
         if [[ $source == tree ]]; then
             compare_board_field guest.storage batch storage
@@ -212,7 +222,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         print -u2 "Unexpected DeviceTree walk in $source control"
         exit 1
     fi
-    if [[ $source == (handoff|batch|tree|wrap|route) ]]; then
+    if [[ $source == (handoff|batch|tree|wrap|route|four-batches) ]]; then
         for field in checkedBytes checkedRegions handoff; do
             compare_board_field "guest.$field" ap "$field"
         done
@@ -226,11 +236,11 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         print -u2 "Unexpected stage comparison in ANS control"
         exit 1
     fi
-    if [[ $source != (handoff|batch|tree|wrap|route) ]] && plutil -type guest.handoff "$out/board.json" >/dev/null 2>&1; then
+    if [[ $source != (handoff|batch|tree|wrap|route|four-batches) ]] && plutil -type guest.handoff "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected AP handoff in $source control"
         exit 1
     fi
-    if [[ $source == (smp|reopen|handoff|batch|tree|wrap|route) ]]; then
+    if [[ $source == (smp|reopen|handoff|batch|tree|wrap|route|four-batches) ]]; then
         (( $(board_field board guest.cluster.cores) == 6 && $(board_field board guest.cluster.acknowledged) == 192 ))
         for field in profile maxVCPUs rounds local global acknowledged; do
             compare_board_field "guest.cluster.$field" smp "cluster.$field"
@@ -323,6 +333,9 @@ for flags in --display-stream --display-live --display-cycle --display-resume --
 done
 for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
         frames "--display-redraw" dcp-frames "--display-redraw" \
+        frames "--storage-four-batches" dcp-frames "--storage-four-batches" \
+        dcp-frames "--storage-route --display-stream --storage-four-batches" \
+        dcp-frames "--storage-four-batches --display-stream --storage-four-batches" \
         frames "--storage-route" dcp-frames "--storage-route" dcp-frames "--storage-route --display-off --storage-wrap" \
         dcp-frames "--storage-route --display-modes --storage-route" dcp-frames "--storage-route-mailbox --display-stream" \
         dcp-frames "--storage-route-bank --display-stream" dcp-frames "--storage-route-bit --display-stream" \
