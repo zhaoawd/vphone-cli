@@ -1260,6 +1260,34 @@ private func testAFKRedraw(_ waiting: VPhoneASCFIFOTrace, _ initial: Data, _ doo
         let before = data
         try data.withUnsafeMutableBytes { try current.receiveAFK($0) }
         try check(try current.pendingMessages().count == 1 && current.afk?.readCursor == 3584 && data == before)
+        data.putLE(UInt32(0), at: entry + 128 + 56)
+        try data.withUnsafeMutableBytes { try current.receiveAFK($0, mode: .wakeSwap) }
+        try data.withUnsafeMutableBytes { try check(try current.sendAFK(.swapEnd, in: $0)) }
+        let ending = current, end: UInt64 = 0x0085_0E40_0E80_0E40
+        try check(current.afk?.sequence == 39 && current.afk?.phase == .endingSwap)
+        try check(current.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+        data.putLE(UInt32(6720), at: 64)
+        data.putLE(UInt32(3712), at: rx + 128)
+        let last = entry + 192
+        data.replaceSubrange(last ..< last + 64, with: data[last - 64 ..< last])
+        data.putLE(UInt32(0x2702), at: last + 16)
+        for statusCode: UInt32 in [0, .max] {
+            data.putLE(statusCode, at: last + 56)
+            let accepted = try testAFKReply(ending, current, data, end, next: 3712,
+                                            extraFields: [18, 19, 20, 21, 24, 28], mode: .wakeSwap)
+            try check(accepted.endResult == statusCode && accepted.endFields == .init(word4: 0, word36: 0))
+            try check(accepted.swapID == id + 2 && accepted.layerResult == 0 && accepted.beginWord4 == word)
+            try check(!accepted.canPost(.swapBegin) && !accepted.canPost(.panelOff) && !accepted.canPost(.hpd))
+        }
+        for variant in 0 ... 2 {
+            var bad = current, changed = data
+            if variant == 1 { changed.putLE(UInt32(3776), at: rx + 128) }
+            if variant == 2 { changed.putLE(UInt32(1), at: last + 20) }
+            let before = changed
+            try check(bad.transfer(.init(offset: 0x4820, first: end, second: 35)) != nil)
+            try changed.withUnsafeMutableBytes { try bad.receiveAFK($0, mode: variant == 0 ? .matchLayer : .wakeSwap) }
+            try check(try bad.pendingMessages().count == 1 && changed == before && bad.afk?.endResult == nil)
+        }
     }
 }
 

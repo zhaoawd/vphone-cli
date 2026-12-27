@@ -332,6 +332,37 @@ struct VPhoneDCPPipe: Encodable {
         var tables: VPhoneDCPSwapTables?
     }
     private(set) var updates = [Update]()
+    struct Redraw: Encodable {
+        var plane = VPhoneDCPPlane(second: true)
+        var tables: VPhoneDCPSwapTables?
+        var log = [Access]()
+
+        var accessCount: Int { log.count + (tables?.writes ?? 0) + (tables?.zeroInputs ?? 0) }
+
+        func matches(_ layer: VPhoneDCPBootLayer?) -> Bool {
+            guard plane.complete, tables?.complete == true, let surface = layer?.surface,
+                  let width = plane.width, let height = plane.height, let stride = plane.stride else { return false }
+            return plane.firstAddress == surface.address && plane.secondAddress == surface.address &&
+                width == surface.width && height == surface.height && stride == surface.stride
+        }
+
+        mutating func access(_ window: Int, _ offset: UInt64, _ write: UInt32?, postIndex: Bool) -> UInt32? {
+            if plane.complete { return tables?.access(window, offset, write, postIndex: postIndex) }
+            guard !postIndex, window == 0, let write, plane.store(offset, value: write) else { return nil }
+            log.append(.init(window: window, offset: offset, write: true, value: write))
+            return write
+        }
+    }
+    private(set) var redraw: Redraw?
+
+    mutating func beginRedraw(tables: VPhoneDCPSwapTables.Mode?) -> Bool {
+        guard redraw == nil, wake?.modeComplete == true, offIRQ?.completedM3 == true,
+              series.rawValue == updates.count + 2, activeTablesComplete,
+              tables == nil || tables?.afterWake == true else { return false }
+        redraw = Redraw(tables: tables.map { VPhoneDCPSwapTables(mode: $0) })
+        return true
+    }
+
     private(set) var offIRQ: VPhoneDCPDisplayIRQ?
     private(set) var powerTable: VPhoneDCPPowerTable?
     var currentIRQ: VPhoneDCPDisplayIRQ? { offIRQ ?? updates.last?.irq ?? displayIRQ }
@@ -384,7 +415,8 @@ struct VPhoneDCPPipe: Encodable {
     }
 
     mutating func beginPlane(tables: VPhoneDCPSwapTables.Mode? = nil) -> Bool {
-        guard modeCommandEnabled, plane == nil, tables != .second, tables != .secondWrites, tables != .repeated else { return false }
+        guard modeCommandEnabled, plane == nil, tables?.afterWake != true,
+              tables != .second, tables != .secondWrites, tables != .repeated else { return false }
         plane = VPhoneDCPPlane()
         swapTables = tables.map { VPhoneDCPSwapTables(mode: $0) }
         return true
@@ -406,7 +438,7 @@ struct VPhoneDCPPipe: Encodable {
         }
         let off = (offIRQ?.log.count ?? 0) + (powerTable?.accessCount ?? 0)
         let initial = setup + (program?.writes ?? 0) + swap + second
-        return initial + repeated + off + (wake?.accessCount ?? 0)
+        return initial + repeated + off + (wake?.accessCount ?? 0) + (redraw?.accessCount ?? 0)
     }
     private(set) var log = [Access]()
     private(set) var pending: Pending?
@@ -499,6 +531,11 @@ struct VPhoneDCPPipe: Encodable {
         guard ipa >= bank.base, ipa - bank.base <= bank.size - 4 else { return nil }
         let offset = ipa - bank.base
         pending = .init(window: bank.index, offset: offset, store: write)
+        if redraw != nil {
+            guard tail == nil, let value = redraw?.access(bank.index, offset, write, postIndex: postIndex) else { return nil }
+            pending = nil
+            return value
+        }
         if wake?.started == true {
             guard !postIndex, tail == nil,
                   let result = wake?.access(window: bank.index, offset: offset, write: write) else { return nil }
@@ -694,6 +731,7 @@ struct VPhoneDCPDisplayIO {
     var bank: VPhoneDCPDisplayBank?
     var pmgr: VPhoneDCPPMGR?
     var performance: VPhoneDCPPerformance?
+    var wakePerformance: VPhoneDCPPerformance?
     var pipe: VPhoneDCPPipe?
     var ads: VPhoneDCPADS?
     var dsi: VPhoneDCPDSI?

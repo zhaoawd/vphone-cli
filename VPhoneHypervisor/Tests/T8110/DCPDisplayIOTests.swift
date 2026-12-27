@@ -492,12 +492,35 @@ private func testDCPSwapTables() throws {
     try check(update.access(1, 0xC258, 0) == 0 && update.access(1, 0x14798, 0) == 0 && !update.complete)
     try check(update.access(0, 0x4602C, 0) == 0 && update.complete && update.access(0, 0x4602C, 0) == nil)
     try check(update.runs.count == 20 && update.writes == 25 && update.zeroInputs == 1 && update.postIndexed == 0)
+    try testDCPWakeTables()
+}
+
+private func testDCPWakeTables() throws {
+    var cold = VPhoneDCPSwapTables(mode: .bothZero), wake = VPhoneDCPSwapTables(mode: .wake)
+    let common: [(Int, Int)] = [
+        (0x57700, 0x57FFC), (0x52000, 0x53E08), (0x501C4, 0x501FC), (0x54118, 0x569F4),
+        (0x50184, 0x50184), (0x50200, 0x50200), (0x500E0, 0x500EC), (0x50218, 0x5021C),
+        (0x50228, 0x50228), (0x50004, 0x50004), (0x51004, 0x51004), (0x58004, 0x58004),
+        (0x59004, 0x59004), (0x58218, 0x58218),
+    ]
+    for (first, last) in common {
+        for offset in stride(from: first, through: last, by: 4) {
+            try check(cold.access(0, UInt64(offset), 0) == 0 && wake.access(0, UInt64(offset), 0) == 0)
+        }
+    }
+    try check(wake.writes == 5144 && wake.runs.count == 14)
+    try check(cold.access(0, 0x6001C, 0) == nil && cold.access(0, 0x63C30, 0) == 0)
+    try check(wake.access(0, 0x63C30, 0) == nil && wake.access(0, 0x6001C, nil) == nil)
+    try check(wake.access(0, 0x6001C, 0, postIndex: true) == nil && wake.access(1, 0x6001C, 0) == nil)
+    try check(wake.access(0, 0x6001C, 1) == 1 && wake.writes == 5145 && wake.runs.count == 15)
+    try check(wake.access(0, 0x6001C, 1) == nil && wake.access(0, 0x60024, 1) == nil)
 }
 
 private func testDCPPlane(_ initial: VPhoneDCPPipe, _ base: UInt64, _ other: UInt64) throws {
     var pipe = initial
     try check(!pipe.beginPlane())
     try check(!pipe.beginSecondPlane(tables: nil))
+    try check(!pipe.beginPlane(tables: .wake) && !pipe.beginSecondPlane(tables: .wake))
     try check(pipe.access(ipa: base + 0x57700, write: 0) == nil)
     try check(pipe.access(ipa: other + 0xA0200, write: 0, postIndex: true) == nil)
     try check(pipe.access(ipa: base + 0x50238, write: nil) == nil)

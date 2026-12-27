@@ -252,8 +252,38 @@ private func testWakePerformance(_ initial: VPhoneDCPPerformance, notified: Bool
     try check(trial.access(ipa: port, width: 8, write: signal | 2, afterWake: .notify) == nil)
     try check(trial.access(ipa: port, width: 4, write: signal, afterWake: .notify) == nil)
     try check(trial.wakeNotification == nil && trial.offNotification == signal)
+    try check(VPhoneDCPPerformance(restarting: trial, after: 2, total: .cycle) == nil)
     try check(trial.access(ipa: port, width: 8, write: signal, afterWake: .notify) == signal)
     try check(trial.wakeNotification == signal && trial.offNotification == signal && trial.returnNotification == signal)
+    try check(VPhoneDCPPerformance(restarting: trial, after: 3, total: .cycle) == nil)
+    try check(VPhoneDCPPerformance(restarting: trial, after: 2, total: .init(rawValue: 2)!) == nil)
+    guard var redraw = VPhoneDCPPerformance(restarting: trial, after: 2, total: .init(rawValue: 3)!) else {
+        throw TestFailure("Missing wake performance state")
+    }
+    try check(redraw.log.isEmpty && redraw.selection == 1 && redraw.notification == signal && redraw.previous == nil)
+    try check(redraw.swapNotification == nil && redraw.returnNotification == nil && redraw.offNotification == nil)
+    try check(redraw.wakeNotification == nil && !redraw.beginSwap(.notify) && !redraw.beginReturn(.notify))
+    for value: UInt64 in [3, 1] {
+        try check(redraw.access(ipa: control, width: 4, write: value) == nil)
+        try check(redraw.access(ipa: control, width: 4, write: nil) == nil)
+        try check(redraw.access(ipa: control + 4, width: 4, write: nil) == 0)
+        try check(redraw.access(ipa: control + 4, width: 4, write: nil) == nil)
+        for _ in 0 ..< 2 { try check(redraw.access(ipa: control, width: 4, write: nil) == 4 - value) }
+        try check(redraw.access(ipa: control, width: 4, write: 4 - value) == nil)
+        try check(redraw.access(ipa: control, width: 4, write: value) == value)
+        try check(redraw.access(ipa: port, width: 8, write: value == 3 ? signal : signal | 2) == nil)
+        let notification = value == 3 ? signal | 2 : signal
+        try check(redraw.access(ipa: port, width: 8, write: notification) == notification)
+        try check(redraw.access(ipa: port, width: 8, write: notification) == nil)
+        if value == 3 {
+            try check(redraw.swapNotification == signal | 2 && redraw.returnNotification == nil)
+            try check(redraw.access(ipa: control + 4, width: 4, write: nil) == nil)
+            try check(redraw.beginReturn(.notify) && !redraw.beginReturn(.notify))
+        }
+    }
+    try check(redraw.log.count == 8 && redraw.returnNotification == signal && !redraw.beginFollowingSwap(after: 1))
+    try check(redraw.access(ipa: control + 4, width: 4, write: nil) == nil)
+    try check(trial.wakeNotification == signal && trial.offNotification == signal && trial.previous != nil)
     try check(trial.access(ipa: port, width: 8, write: signal, afterWake: .notify) == nil)
 }
 

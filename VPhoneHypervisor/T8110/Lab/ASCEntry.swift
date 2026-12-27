@@ -155,8 +155,15 @@ enum VPhoneASCEntry {
         case displayOffOnBeginPending = "display-off-on-begin-pending"
         case displayOffOnLayerPending = "display-off-on-layer-pending"
         case displayOffOnLayer = "display-off-on-layer"
+        case displayOffOnPlane = "display-off-on-plane"
+        case displayOffOnFrameWrites = "display-off-on-frame-writes"
+        case displayOffOnFrameFirst = "display-off-on-frame-first"
+        case displayOffOnFramePending = "display-off-on-frame-pending"
+        case displayOffOnFrame = "display-off-on-frame"
 
-        private static let redrawModes: [Self] = [.displayOffOnBeginPending, .displayOffOnLayerPending, .displayOffOnLayer]
+        private static let redrawModes: [Self] = [.displayOffOnBeginPending, .displayOffOnLayerPending, .displayOffOnLayer,
+                                                  .displayOffOnPlane, .displayOffOnFrameWrites, .displayOffOnFrameFirst,
+                                                  .displayOffOnFramePending, .displayOffOnFrame]
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -482,6 +489,14 @@ enum VPhoneASCEntry {
         }
         var receivesWakeMode: Bool { self == .displayOffOnModeReply || plansRedraw }
         var plansRedraw: Bool { Self.redrawModes.contains(self) }
+        var redrawTables: VPhoneDCPSwapTables.Mode? {
+            switch self {
+            case .displayOffOnFrameWrites: .wakeWrites
+            case .displayOffOnFrameFirst: .wakeFirst
+            case .displayOffOnFramePending, .displayOffOnFrame: .wake
+            default: nil
+            }
+        }
         func seriesBeforeWake(_ total: VPhoneDCPAFK.Series) throws -> VPhoneDCPAFK.Series {
             guard plansRedraw else { return total }
             guard let initial = VPhoneDCPAFK.Series(rawValue: total.rawValue - 1) else {
@@ -734,6 +749,7 @@ enum VPhoneASCEntry {
                     case (_, 6) where setsWakeMode: return .setMode
                     case (_, 7) where plansRedraw: return .swapBegin
                     case (_, 8) where plansRedraw: return .swapLayer
+                    case (_, 9) where self == .displayOffOnPlane || redrawTables != nil: return .swapEnd
                     case (.displayModes, 1): return .timing
                     case (.displayModes, 2): return .color
                     default: return nil

@@ -74,6 +74,7 @@ enum VPhoneFirmwareEntry {
         let displayBank: VPhoneDCPDisplayBank?
         let displayPMGR: VPhoneDCPPMGR?
         let performance: VPhoneDCPPerformance?
+        let wakePerformance: VPhoneDCPPerformance?
         let pipe: VPhoneDCPPipe?
         let ads: VPhoneDCPADS?
         let dsi: VPhoneDCPDSI?
@@ -356,6 +357,10 @@ enum VPhoneFirmwareEntry {
                                 }
                             } else if fifo?.afk?.phase == .settingLayer, fifo?.afk?.redrawIndex != nil,
                                       peerMode != .displayOffOnLayerPending {
+                                try fifo?.receiveAFK(rings, mode: .wakeSwap)
+                            } else if peerMode == .displayOffOnFrame, let afk = fifo?.afk, afk.phase == .endingSwap,
+                                      afk.redrawIndex == 0, display?.wakePerformance?.returnNotification == 1 << 61,
+                                      display?.pipe?.redraw?.matches(afk.layer) == true {
                                 try fifo?.receiveAFK(rings, mode: .wakeSwap)
                             } else if let query = fifo?.afk?.query, peerMode?.pendingWakeQuery != query {
                                 try fifo?.receiveAFK(rings)
@@ -735,6 +740,14 @@ enum VPhoneFirmwareEntry {
                         throw VPhoneT8110Error("SET_MODE without initialized pipe")
                     }
                 }
+                if operation == .swapEnd, afk.redrawIndex == 0 {
+                    guard display?.wakePerformance == nil, let prior = display?.performance,
+                          display?.pipe?.wake?.modeComplete == true, display?.wakeDSI?.wakePanelReady == true,
+                          let next = VPhoneDCPPerformance(restarting: prior, after: afk.priorCount, total: series) else {
+                        throw VPhoneT8110Error("Missing display power or wake mode before the first redraw")
+                    }
+                    display?.wakePerformance = next
+                }
                 if operation == .swapEnd, afk.previousSwap == nil, let input = peerMode?.swapPerformance,
                    display?.performance?.beginSwap(input) != true {
                     throw VPhoneT8110Error("SWAP_END without prior PTD notification")
@@ -946,7 +959,14 @@ enum VPhoneFirmwareEntry {
                    (0x4110 ... 0x4114).contains(request.offset) || (0x4810 ... 0x4828).contains(request.offset) ||
                    (smc != nil && request.offset == 0x8114) {
                     result = fifo?.access(request)
-                } else if let value = display?.performance?.access(ipa: fault.physical_address,
+                } else if let value = display?.wakePerformance?.access(ipa: fault.physical_address,
+                                                                     width: Int(access.width), write: access.store ? raw : nil) {
+                    if display?.wakePerformance?.swapNotification != nil, display?.pipe?.redraw == nil,
+                       display?.pipe?.beginRedraw(tables: peerMode?.redrawTables) != true {
+                        throw VPhoneT8110Error("Unqualified DCP plane after wake")
+                    }
+                    result = value
+                } else if display?.wakePerformance == nil, let value = display?.performance?.access(ipa: fault.physical_address,
                                                                   width: Int(access.width), write: access.store ? raw : nil,
                                                                   afterSleep: afterSleep, afterWake: afterWake) {
                     if swaps == 2, afterSleep == .notify, access.store,
@@ -998,7 +1018,13 @@ enum VPhoneFirmwareEntry {
                     }
                     result = UInt64(value)
                 } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write, afterDSI: offTail) {
-                    if let step = peerMode?.returnStep, display?.performance?.returnStep == nil,
+                    if display?.wakePerformance != nil, display?.wakePerformance?.returnStep == nil,
+                       display?.pipe?.redraw?.tables?.complete == true {
+                        guard display?.pipe?.redraw?.matches(fifo?.afk?.layer) == true,
+                              display?.wakePerformance?.beginReturn(.notify) == true else {
+                            throw VPhoneT8110Error("Incomplete DCP wake layer or PTD notification")
+                        }
+                    } else if display?.wakePerformance == nil, let step = peerMode?.returnStep, display?.performance?.returnStep == nil,
                        display?.pipe?.activeTablesComplete == true,
                        display?.performance?.beginReturn(step) != true {
                         throw VPhoneT8110Error("Completed swap tables without the swap PTD notification")
@@ -1282,7 +1308,7 @@ enum VPhoneFirmwareEntry {
            packet.type == 0, packet.channel == afk.service?.channel,
            ((afk.phase == .requestingOff || afk.phase == .requestingWake ||
                (afk.phase == .settingMode && afk.wakeResult == 0)) && packet.body.count == 44) ||
-               (afk.phase == .settingLayer && afk.redrawIndex != nil && packet.body.count == 44) ||
+               ((afk.phase == .settingLayer || afk.phase == .endingSwap) && afk.redrawIndex != nil && packet.body.count == 44) ||
                (afk.phase == .querying && afk.query == .swapBegin && afk.redrawIndex != nil && packet.body.count == 72) ||
                (afk.phase == .querying && afk.query == .hpd && packet.body.count == 64) ||
                (afk.phase == .querying && afk.wakeResult == 0 && (afk.query == .timing || afk.query == .color) &&
@@ -1304,6 +1330,7 @@ enum VPhoneFirmwareEntry {
                                displayTiming: displayTiming,
                                displayIO: display?.log,
                                displayBank: display?.bank, displayPMGR: display?.pmgr, performance: display?.performance,
+                               wakePerformance: display?.wakePerformance,
                                pipe: display?.pipe, ads: display?.ads, dsi: display?.dsi, wakeDSI: display?.wakeDSI,
                                panel: changes.panel,
                                heap: changes.heap, heapPages: changes.heapPages,

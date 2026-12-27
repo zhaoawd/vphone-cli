@@ -256,6 +256,7 @@ struct VPhoneDCPPerformance: Encodable {
     let control, port: UInt64
     let notify: Bool
     private let series: VPhoneDCPAFK.Series
+    private let redrawSwaps: Int?
     private(set) var log = [VPhoneASCIOP.Access]()
     private(set) var selection: UInt32 = 0
     private(set) var notification: UInt64?
@@ -271,6 +272,7 @@ struct VPhoneDCPPerformance: Encodable {
 
     init(_ board: VPhoneD16Board, notify: Bool, series: VPhoneDCPAFK.Series = .cycle) throws {
         self.series = series
+        redrawSwaps = nil
         guard let windows = board.devices["pmgr"]?.windows,
               let pmgr = windows.first(where: { $0.index == 2 }), pmgr.size >= 0x60008,
               pmgr.base.isMultiple(of: 4), pmgr.base <= UInt64.max - pmgr.size,
@@ -285,6 +287,23 @@ struct VPhoneDCPPerformance: Encodable {
         control = pmgr.base + 0x60000
         port = display.base + 0x568
         self.notify = notify
+    }
+
+    // Retain the original PTD history in the power-off observation. Only
+    // the acknowledged selection and the board's two ports carry over.
+    init?(restarting prior: Self, after count: Int, total: VPhoneDCPAFK.Series) {
+        guard count >= 2, count == prior.priorCount + 1, count < total.rawValue,
+              prior.notify, prior.redrawSwaps == nil, prior.selection == 1,
+              prior.returnNotification == 1 << 61, prior.offNotification == 1 << 61,
+              prior.wakeSelection == 1, prior.wakeNotification == 1 << 61 else { return nil }
+        control = prior.control
+        port = prior.port
+        notify = prior.notify
+        series = total
+        redrawSwaps = total.rawValue - count
+        selection = 1
+        notification = prior.wakeNotification
+        swap = .notify
     }
 
     mutating func beginSwap(_ input: Swap) -> Bool {
@@ -304,7 +323,7 @@ struct VPhoneDCPPerformance: Encodable {
     }
 
     mutating func beginFollowingSwap(after count: Int) -> Bool {
-        guard offSelection == nil, count == priorCount + 1, count < series.rawValue,
+        guard offSelection == nil, count == priorCount + 1, count < (redrawSwaps ?? series.rawValue),
               swap == .notify, returnStep == .notify, selection == 1,
               let requested = swapNotification, let returned = returnNotification,
               requested == (1 << 61 | 2), returned == 1 << 61 else { return false }
@@ -333,6 +352,20 @@ struct VPhoneDCPPerformance: Encodable {
         pending = nil
         guard ipa == port || ipa == control || ipa == control + 4, let bytes = UInt32(exactly: width) else { return nil }
         pending = .init(offset: ipa == port ? 0x568 : ipa - control, width: bytes, store: write)
+        if redrawSwaps != nil {
+            guard afterSleep == nil, afterWake == nil, returnNotification == nil else { return nil }
+            // Each selection on the wake path has three reads, a write
+            // and a separate notification. Wait for the table sequence
+            // to finish before accepting the return to selection 1.
+            let index = log.count - 8 * priorCount
+            let start = returnStep == nil ? 0 : 4
+            if ipa == port {
+                guard index == start + 4 else { return nil }
+            } else {
+                guard (start ..< start + 4).contains(index), ipa == control + (index == start ? 4 : 0),
+                      (write != nil) == (index == start + 3) else { return nil }
+            }
+        }
         guard afterWake == nil || (afterSleep == nil && offNotification == 1 << 61) else { return nil }
         if ipa == port {
             guard notify, width == 8 else { return nil }
