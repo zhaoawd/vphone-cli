@@ -6,13 +6,15 @@ import Hypervisor
 struct VPhoneGFXEntry {
     let window: VPhoneGFXTableWindow
     let restriction: VPhoneGFXMappingChange?
+    let projections: VPhoneGFXShadowMemory?
     private(set) var setup = VPhoneGFXVectorSetup()
     private(set) var breakpoint: UInt64?
     private var savedAddress: UInt64 = 0, savedControl: UInt64 = 0, savedDebug: UInt64 = 0
 
-    init(_ window: VPhoneGFXTableWindow, restriction: VPhoneGFXMappingChange?) {
+    init(_ window: VPhoneGFXTableWindow, restriction: VPhoneGFXMappingChange?, projections: VPhoneGFXShadowMemory?) {
         self.window = window
         self.restriction = restriction
+        self.projections = projections
     }
 
     mutating func record(_ register: VPhoneARM64SysRegister, value: UInt64, config: UInt64,

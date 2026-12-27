@@ -337,12 +337,18 @@ enum VPhoneFirmwareEntry {
             if translated {
                 guard case let .asc(mode, image, _) = target,
                       mode.translatedStores || (gfx != nil && fault.syndrome >> 26 == 0x18) ||
-                          (guarded != nil && fault.syndrome >> 26 == 0x30),
+                          (guarded != nil && fault.syndrome >> 26 == 0x30) ||
+                          (mode == .gfxShadow && fault.syndrome >> 26 == 0x24),
                       pc >= image.base, pc - image.base < codeEnd - physical else { break }
             } else if pc < physical || pc >= codeEnd { break }
             if let guarded, translated, fault.syndrome >> 26 == 0x30 {
                 if try guarded.breakpoint(pc, system: system) { continue }
                 break
+            }
+            if translated, case .asc(.gfxShadow, _, _) = target, fault.syndrome >> 26 == 0x24 {
+                guard let guarded, try guarded.tableStore(pc: pc, syndrome: fault.syndrome, far: fault.virtual_address,
+                                                          ipa: fault.physical_address, system: system) else { break }
+                continue
             }
             if let vectorObserver, translated, try vectorObserver.handle(pc: pc, esr: fault.syndrome) {
                 if vectorObserver.report != nil { break }
@@ -817,7 +823,7 @@ enum VPhoneFirmwareEntry {
             displayTiming = timing
         }
         try vectorObserver?.close()
-        try guarded?.close()
+        try guarded?.close(system)
         try gfx?.close(cpu)
         try monitor?.close()
         let exit = pointer.pointee

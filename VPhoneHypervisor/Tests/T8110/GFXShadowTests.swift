@@ -1,6 +1,14 @@
 import Foundation
 
 func testGFXShadowTables() throws {
+    let store: UInt32 = 0xF836_7AA8
+    let permission: UInt64 = 0x93C8_804F
+    try check(VPhoneGFXShadowTables.matchesTableExit(instruction: store, syndrome: permission))
+    for bit in 0 ..< 64 {
+        try check(!VPhoneGFXShadowTables.matchesTableExit(instruction: store, syndrome: permission ^ (UInt64(1) << bit)))
+    }
+    try check(!VPhoneGFXShadowTables.matchesTableExit(instruction: store ^ 1, syndrome: permission))
+    try check(!VPhoneGFXShadowTables.matchesTableExit(instruction: store ^ (1 << 22), syndrome: permission))
     try testGFXShadowLeafTranslation()
     try testGFXShadowFullCommandOneSequence()
     try testGFXShadowRejectionsAndAtomicity()

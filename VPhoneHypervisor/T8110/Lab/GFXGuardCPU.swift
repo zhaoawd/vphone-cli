@@ -16,6 +16,8 @@ final class VPhoneGFXGuardCPU {
         var pending: VPhoneGFXMappingChange?
         var changes = [VPhoneGFXMappingChange]()
         var stackFault: Int?
+        var shadow: VPhoneGFXShadowTables.Report?
+        var shadowStoreSyndrome: String?
     }
 
     private struct Point {
@@ -35,6 +37,10 @@ final class VPhoneGFXGuardCPU {
     private var points = [Point]()
     private var initialData: Data?
     private var bank: VPhoneGFXGuardBank
+    private let projections: VPhoneGFXShadowMemory?
+    private var shadow: VPhoneGFXShadowTables?
+    private var dispatchCall: Int?
+    private var dispatchReturn: Int?
     private(set) var report: Report
     private(set) var stop: String?
     private(set) var active = false
@@ -50,6 +56,11 @@ final class VPhoneGFXGuardCPU {
         self.mode = mode
         self.image = image
         self.payload = payload
+        guard (mode == .gfxShadow) == (gfx.projections != nil),
+              mode != .gfxShadow || (permissions.el0 == 0 && gfx.restriction == nil && image.base == UInt64.max << 39) else {
+            throw VPhoneT8110Error("Unexpected GFX shadow context")
+        }
+        projections = gfx.projections
         controlStore = gfx.restriction
         window = gfx.window
         sprr = permissions.el1
@@ -110,7 +121,15 @@ final class VPhoneGFXGuardCPU {
                       write: { try put(sysReg(for: $0), $1) })
     }
 
-    func close() throws {
+    func close(_ system: (hv_sys_reg_t) throws -> UInt64) throws {
+        if let shadow {
+            try validate(system)
+            report.shadow = try shadow.report(dispatcherReturnedTo: dispatchReturn)
+            // No further vCPU runs. Report the original guest table
+            // coordinates, retaining stage-2 protection until teardown.
+            try put(HV_SYS_REG_TTBR1_EL1, root)
+            try put(HV_SYS_REG_TTBR0_EL1, 0)
+        }
         for p in points {
             try put(p.control, p.savedControl)
             try put(p.value, p.savedValue)
@@ -118,9 +137,15 @@ final class VPhoneGFXGuardCPU {
     }
 
     private func validate(_ system: (hv_sys_reg_t) throws -> UInt64) throws {
-        guard try system(HV_SYS_REG_TTBR1_EL1) == root, try system(HV_SYS_REG_TCR_EL1) == control,
-              try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0 else {
+        guard try system(HV_SYS_REG_TCR_EL1) == control, try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0 else {
             throw VPhoneT8110Error("GFX guard translation registers changed")
+        }
+        if let shadow {
+            guard let projections, shadow.guestTables == tables else { throw VPhoneT8110Error("Missing GFX projection") }
+            try VPhoneGFXShadowMemory.checkSelection(shadow, guarded: active, cpu: cpu)
+            try projections.validate(shadow)
+        } else if try system(HV_SYS_REG_TTBR1_EL1) != root {
+            throw VPhoneT8110Error("Unexpected GFX table root")
         }
         guard tables.withUnsafeBytes({ memcmp(payload + window.offset, $0.baseAddress!, window.count) == 0 }) else {
             throw VPhoneT8110Error("GFX guard tables changed")
@@ -136,6 +161,31 @@ final class VPhoneGFXGuardCPU {
             }
             guard report.dataUnchanged == true else { throw VPhoneT8110Error("Unexpected GFX setup data write") }
         }
+    }
+
+    // Only the private stage-2 trap for an already mapped table page
+    // can reach this path. Guest exceptions never enter the store model.
+    func tableStore(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
+                    system: (hv_sys_reg_t) throws -> UInt64) throws -> Bool {
+        guard mode == .gfxShadow, let projections, var next = shadow, active, report.command == 1,
+              dispatchReturn == nil, pc >= image.base, pc - image.base <= UInt64(image.codeBytes - 4),
+              pc.isMultiple(of: 4), ipa >= root, ipa - root < UInt64(window.count) else { return false }
+        let word = image.memory.u32(Int(pc - image.base))
+        guard VPhoneGFXShadowTables.matchesTableExit(instruction: word, syndrome: syndrome) else { return false }
+        try validate(system)
+        let update = try next.applyTableWrite(guarded: active, pc: pc, instruction: word, far: far, ipa: ipa,
+                                              virtual: image.base, text: image.codeBytes) { index in
+            try read(hv_reg_t(rawValue: HV_REG_X0.rawValue + index))
+        }
+        try projections.update(next)
+        let guest = UnsafeMutableRawBufferPointer(start: payload + window.offset, count: window.count)
+        guest.storeBytes(of: update.after.littleEndian, toByteOffset: update.offset, as: UInt64.self)
+        shadow = next
+        tables = next.guestTables
+        report.shadowStoreSyndrome = "0x" + String(syndrome, radix: 16)
+        try validate(system)
+        try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "complete GFX table restriction")
+        return true
     }
 
     private func mapping(_ site: UInt64, far: UInt64,
@@ -164,6 +214,7 @@ final class VPhoneGFXGuardCPU {
         let offset = Int(pc - image.base)
         if active, report.request != nil, pc == vectors + 0x200 {
             stop = VPhoneGFXGuardException.unexpected.stopLabel
+            if mode == .gfxShadow { return false }
             let esr = try system(HV_SYS_REG_ESR_EL1)
             let spsr = try system(HV_SYS_REG_SPSR_EL1)
             let sp = try system(HV_SYS_REG_SP_EL1)
@@ -220,6 +271,7 @@ final class VPhoneGFXGuardCPU {
             if !active, report.returnedTo != nil {
                 let selector = try read(HV_REG_X1)
                 report.nextSelector = Int(exactly: selector)
+                if dispatchReturn != nil { stop = "guardedShadowReentry"; return false }
                 if mode == .gfxReturn { stop = "guardedReentry"; return false }
                 guard selector == 1, flags & 0x1F == 4, let target = report.dispatcher, report.request == nil else {
                     throw VPhoneT8110Error("Unexpected GFX dispatch")
@@ -232,9 +284,24 @@ final class VPhoneGFXGuardCPU {
                 guard command == 1 else { throw VPhoneT8110Error("Unsupported GFX request") }
                 report.request = index
                 report.command = command
+                if let projections {
+                    guard shadow == nil, try system(HV_SYS_REG_TTBR0_EL1) == 0 else {
+                        throw VPhoneT8110Error("Unexpected initial GFX address space")
+                    }
+                    let base = VPhoneASCPreload.isolatedBase
+                    let model = try VPhoneGFXShadowTables(guestRoot: root,
+                                                          el1ShadowBase: base + VPhoneGFXShadowTables.el1ShadowOffset,
+                                                          gl1ShadowBase: base + VPhoneGFXShadowTables.gl1ShadowOffset,
+                                                          sprrEL1: sprr, control: control, guestTables: tables,
+                                                          textBytes: image.codeBytes, imageBytes: image.memory.count)
+                    try projections.install(model)
+                    dispatchCall = offset
+                    shadow = model
+                }
                 let guardedFlags = try bank.enter(callerFlags: flags)
                 try switchBank(system)
                 try bank.captureException { try system(sysReg(for: $0)) }
+                if let shadow { try VPhoneGFXShadowMemory.select(shadow, guarded: true, cpu: cpu) }
                 try put(HV_SYS_REG_DBGBVR0_EL1, vectors + 0x200)
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, guardedFlags), "select GFX guarded stack")
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, image.base + UInt64(target)), "enter GFX dispatcher")
@@ -257,6 +324,22 @@ final class VPhoneGFXGuardCPU {
         }
         guard report.layout.exits.contains(offset) else { return false }
         try validate(system)
+        if let shadow {
+            guard active, report.command == 1, let dispatcher = report.dispatcher, offset > dispatcher,
+                  report.layout.exits.filter({ $0 > dispatcher }) == [offset], dispatchReturn == nil,
+                  let call = dispatchCall, try shadow.isolationCounts() == (11, 10),
+                  try system(HV_SYS_REG_SP_EL1) == image.base + UInt64(image.codeBytes + VPhoneDeviceRAM.pageSize),
+                  let flags = bank.takeReturnFlags() else { throw VPhoneT8110Error("Incomplete GFX command 1 return") }
+            try switchBank(system)
+            try VPhoneGFXShadowMemory.select(shadow, guarded: false, cpu: cpu)
+            try put(HV_SYS_REG_DBGBVR0_EL1, system(HV_SYS_REG_VBAR_EL1))
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, flags), "restore GFX caller")
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, image.base + UInt64(call + 4)), "return from GFX command 1")
+            dispatchReturn = call + 4
+            active = false
+            try validate(system)
+            return true
+        }
         guard active, report.dispatcher == offset + 4, report.secondary != nil,
               try system(HV_SYS_REG_SP_EL1) == image.base + UInt64(image.codeBytes + VPhoneDeviceRAM.pageSize) else {
             throw VPhoneT8110Error("Incomplete GFX guarded configuration")

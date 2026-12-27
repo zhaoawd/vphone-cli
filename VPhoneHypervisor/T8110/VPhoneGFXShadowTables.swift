@@ -142,6 +142,15 @@ struct VPhoneGFXShadowTables: Equatable {
 
     // MARK: - Command 1 restrictions
 
+    /// The isolated firmware may update an existing table only on a
+    /// permission exit for this exact 64-bit store and data register.
+    /// In particular, a translation fault is never a table update.
+    static func matchesTableExit(instruction: UInt32, syndrome: UInt64) -> Bool {
+        let rt = UInt64(instruction & 31)
+        return instruction & 0xFFE0_FC00 == 0xF820_7800 && rt != 31 &&
+            syndrome == 0x93C0_804F | (rt << 16)
+    }
+
     /// Validate the address and both current views before committing any
     /// byte. Every transition preserves the physical page and GL1 rights
     /// and removes one EL1 right. The third alias maps this leaf table.

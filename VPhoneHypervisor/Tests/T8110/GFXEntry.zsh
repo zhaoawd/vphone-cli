@@ -258,3 +258,64 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
 print "gfx-stack-page verified both GL1 page changes and the expected guardedStackWrite fault at SP +0x24"
+
+result=$("$lab" gfx-shadow "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+shadow_fault_pcs=(0xffffff80000402d8 0xffffff8000048a50)
+for index in 0 1; do
+    guard_report=$index.gfxGuard
+    shadow=$guard_report.shadow
+    [[ $(read_gfx_observation "$guard_report.command") == 1 && $(read_gfx_observation "$guard_report.nextSelector") == 1 ]]
+    [[ $(read_gfx_observation "$guard_report.request") == $((0x60d80 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$guard_report.changes") == 0 && $(read_gfx_observation "$guard_report.dataUnchanged") == true ]]
+    [[ $(read_gfx_observation "$guard_report.shadowStoreSyndrome") == 0x93c8804f ]]
+    [[ $(read_gfx_observation "$index.translationTable") == 0x0 ]]
+    [[ $(read_gfx_observation "$index.translationTable1") == $(printf '0x%x' $((0x80007c000 + index * 0xc000))) ]]
+    check_absent_gfx_field "$guard_report.pending"
+    check_absent_gfx_field "$guard_report.stackFault"
+    [[ $(read_gfx_observation "$index.stop") == guestSynchronous && $(read_gfx_observation "$index.pcOffset") == 8192 ]]
+    [[ $(read_gfx_observation "$index.vectorBase") == 0xffffff8000002000 ]]
+    [[ $(read_gfx_observation "$index.guestSyndrome") == 0x96000004 ]]
+    [[ $(read_gfx_observation "$index.guestFaultAddress") == 0x40 ]]
+    [[ $(read_gfx_observation "$index.guestFaultPC") == ${shadow_fault_pcs[$((index + 1))]} ]]
+    [[ $(read_gfx_observation "$shadow.el1Root") == 0x800200000 && $(read_gfx_observation "$shadow.gl1Root") == 0x800220000 ]]
+    [[ $(read_gfx_observation "$shadow.el1ASID") == 1 && $(read_gfx_observation "$shadow.gl1ASID") == 2 ]]
+    [[ $(read_gfx_observation "$shadow.dispatcherReturnedTo") == 2712 ]]
+    [[ $(read_gfx_observation "$shadow.el1RestrictedPages") == 11 && $(read_gfx_observation "$shadow.gl1WritableProtectedPages") == 10 ]]
+    [[ $(read_gfx_observation "$shadow.updates") == 11 ]]
+    for i in {0..10}; do
+        entry=$shadow.updates.$i
+        [[ $(read_gfx_observation "$entry.source") == $((0x48d68 + index * 0xc000)) ]]
+        offset=$(read_gfx_observation "$entry.offset")
+        [[ $(read_gfx_observation "$entry.address") == $(printf '0xffffff8001fe%04x' "$offset") ]]
+    done
+    for i in {0..7}; do
+        physical=$((0x80007c000 + index * 0xc000 + i * 0x4000))
+        [[ $(read_gfx_observation "$shadow.updates.$i.before") == $((physical | 0x6000000000044b)) ]]
+        [[ $(read_gfx_observation "$shadow.updates.$i.after") == $((physical | 0x200000000004cb)) ]]
+        [[ $(read_gfx_observation "$shadow.updates.$i.offset") == $((49088 + 8 * i)) ]]
+        [[ $(read_gfx_observation "$shadow.updates.$i.el1Before") == rw- && $(read_gfx_observation "$shadow.updates.$i.el1After") == r-- ]]
+        [[ $(read_gfx_observation "$shadow.updates.$i.gl1Before") == rw- && $(read_gfx_observation "$shadow.updates.$i.gl1After") == rw- ]]
+    done
+    [[ $(read_gfx_observation "$shadow.updates.8.offset") == $((0x8090 + index * 24)) ]]
+    [[ $(read_gfx_observation "$shadow.updates.8.el1Before") == r-x && $(read_gfx_observation "$shadow.updates.8.el1After") == r-- ]]
+    [[ $(read_gfx_observation "$shadow.updates.8.gl1Before") == r-x && $(read_gfx_observation "$shadow.updates.8.gl1After") == r-x ]]
+    [[ $(read_gfx_observation "$shadow.updates.9.offset") == $((0x80a8 + index * 24)) ]]
+    [[ $(read_gfx_observation "$shadow.updates.9.el1Before") == rw- && $(read_gfx_observation "$shadow.updates.9.el1After") == r-- ]]
+    [[ $(read_gfx_observation "$shadow.updates.9.gl1Before") == rw- && $(read_gfx_observation "$shadow.updates.9.gl1After") == rw- ]]
+    [[ $(read_gfx_observation "$shadow.updates.10.offset") == $((0x80b0 + index * 24)) ]]
+    for field in address before after offset source; do
+        for i in 8 9; do
+            if (( i == 8 )); then previous=$dispatch_control; else previous=$restrict_control; fi
+            value=$(print -r -- "$previous" | plutil -extract "$guard_report.pending.$field" raw -o - -)
+            [[ $(read_gfx_observation "$shadow.updates.$i.$field") == "$value" ]]
+        done
+    done
+    [[ $(read_gfx_observation "$shadow.updates.10.before") == $((0x60000800058443 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$shadow.updates.10.after") == $((0x200008000586c3 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$shadow.updates.10.el1Before") == rw- && $(read_gfx_observation "$shadow.updates.10.el1After") == r-- ]]
+    [[ $(read_gfx_observation "$shadow.updates.10.gl1Before") == rw- && $(read_gfx_observation "$shadow.updates.10.gl1After") == rw- ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 12 ]]
+    [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
+done
+print "gfx-shadow checked 11 restrictions, returned to EL1 and stopped at guest FAR 0x40 in both members"
