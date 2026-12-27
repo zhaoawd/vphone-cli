@@ -13,6 +13,7 @@ final class VPhoneDCPGuest {
     }
 
     let setup: VPhoneDCPMemory
+    let eventAddress: UInt64
     let memory: VPhoneFrameMemory
     let loop: VPhoneG14Loop?
     var frameCount: Int { loop?.count ?? 1 }
@@ -44,7 +45,9 @@ final class VPhoneDCPGuest {
         var args = power
         for (address, value) in setup.registers { args += [address, value] }
         args += [device.base, setup.shared, (setup.iova << 16) | 0x40,
-                 bus.board.aic.base + VPhoneAIC2.maskClear + (irq / 32) * 4, 1 << (irq % 32), 0x10000 | irq]
+                 bus.board.aic.base + VPhoneAIC2.maskClear + (irq / 32) * 4, 1 << (irq % 32)]
+        eventAddress = setup.descriptor + UInt64(args.count * 8)
+        args.append(0x10000 | irq)
         if loop != nil {
             args += [memory.buffers[0].displayAddress, memory.buffers[memory.buffers.count - 1].displayAddress,
                      setup.shared + 0x3FC0 + 12 + UInt64(VPhoneDCPSwap.iovas)]

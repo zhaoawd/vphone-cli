@@ -9,7 +9,8 @@ shaders=${3:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-board.XXXXXXXX")
 function cleanup_board_sequence() {
-    rm -f "$out"/{console,storage,staged,smp,reopen,ap,handoff,batch,tree,wrap,route,display,board}.json
+    rm -f "$out"/{console,storage,staged,smp,reopen,ap,handoff,batch,tree,wrap,route,display,board}.json \
+          "$out"/rejected.{json,err}
     rmdir "$out"
 }
 trap cleanup_board_sequence EXIT
@@ -29,10 +30,30 @@ function compare_board_field() {
 "$lab" storage-tree "$inputs" > "$out/tree.json"
 "$lab" storage-wrap "$inputs" > "$out/wrap.json"
 "$lab" storage-route "$inputs" > "$out/route.json"
+if plutil -type frameRoute "$out/route.json" >/dev/null 2>&1; then
+    print -u2 "Unexpected display route without a frame"
+    exit 1
+fi
+for control role first selected in gfx gfx-asc 66146 66148 dcp dcp 65991 65993; do
+    option=--storage-route-$control-first
+    if "$lab" dcp-frames "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" 2 \
+        --display-stream "$option" > "$out/rejected.json" 2> "$out/rejected.err"; then
+        print -u2 "EL1 accepted the first $role mailbox event"
+        exit 1
+    fi
+    [[ ! -s "$out/rejected.json" ]]
+    grep -qx "vphone-t8110-lab: EL1 rejected $role event $first in place of $selected" "$out/rejected.err"
+    if "$lab" "${option#--}" "$inputs" > "$out/rejected.json" 2> "$out/rejected.err"; then
+        print -u2 "Unexpected standalone frame control $option"
+        exit 1
+    fi
+    grep -qx "vphone-t8110-lab: Frame interrupt control requires a display stream" "$out/rejected.err"
+done
 [[ $(board_field console console) == DITT && $(board_field storage console) == DITTN ]]
 (( $(board_field console irqCount) == 1 && $(board_field storage irqCount) == 9 ))
 (( $(board_field storage storage.queues.requestDW11) == 0x10003 ))
 (( $(board_field storage storage.queues.setDW0) == 0 && $(board_field storage storage.queues.getDW0) == 0 ))
+failed_pairs=0
 for mode frames option source in dcp-frames 2 --display-stream storage dcp-frames 3 --display-modes storage \
         dcp-frames-metal 84 --display-modes storage dcp-frames 8 --display-stream staged dcp-frames-metal 83 --display-modes staged \
         dcp-frames 3 --display-resume staged dcp-frames-metal 82 --display-resume staged \
@@ -50,7 +71,6 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
     args=("$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames"
           "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm)
     if (( frames != 2 )); then args+=(--frame-compute); fi
-    "$lab" "${args[@]}" > "$out/display.json"
     case $source in
         storage) storage_option=--storage-queues ;;
         staged) storage_option=--storage-stage ;;
@@ -58,7 +78,21 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         smp|handoff|batch|tree|wrap|route) storage_option=--storage-$source ;;
         *) print -u2 "Missing storage control for $source"; exit 1 ;;
     esac
-    "$lab" "${args[@]}" "$storage_option" > "$out/board.json"
+    # Both commands are independent. Keep the failing label, continue
+    # the other cases and never compare a partial report or retry a run.
+    complete=1
+    if ! "$lab" "${args[@]}" > "$out/display.json"; then
+        print -u2 "Display control failed for $mode $frames $option (paired with $storage_option)"
+        complete=0
+    fi
+    if ! "$lab" "${args[@]}" "$storage_option" > "$out/board.json"; then
+        print -u2 "Board run failed for $mode $frames $option $storage_option"
+        complete=0
+    fi
+    if (( ! complete )); then
+        (( ++failed_pairs ))
+        continue
+    fi
     display=$(board_field display guest.console)
     [[ $display == DITTGRP* && $(board_field board guest.console) == "$(board_field "$source" console)${display#DITT}" ]]
     (( $(board_field board guest.timerCount) == 2 && $(board_field board guest.displaySwap.id) == frames ))
@@ -68,10 +102,15 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
     compare_board_field guest.storage "$source" storage
     if [[ $source == route ]]; then
         compare_board_field guest.ansRoute route ansRoute
+        (( $(board_field board guest.frameRoute.graphicsIRQ) == 612 ))
+        (( $(board_field board guest.frameRoute.displayIRQ) == 457 ))
+        compare_board_field guest.frameRoute.displayIRQ display guest.displaySwap.irq
+        (( $(board_field board guest.event) == 65536 + $(board_field board guest.frameRoute.displayIRQ) ))
         compare_board_field guest.storage wrap storage
         (( $(board_field board guest.ansRoute.irq) + 65536 == $(board_field wrap event) ))
-    elif plutil -extract guest.ansRoute xml1 -o - "$out/board.json" >/dev/null 2>&1; then
-        print -u2 "Unexpected ANS interrupt route in $source control"
+    elif plutil -type guest.ansRoute "$out/board.json" >/dev/null 2>&1 ||
+         plutil -type guest.frameRoute "$out/board.json" >/dev/null 2>&1; then
+        print -u2 "Unexpected interrupt route in $source control"
         exit 1
     fi
     if [[ $source == (tree|wrap|route) ]]; then
@@ -82,7 +121,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
             compare_board_field guest.storage.wrap.batch.tags tree storage.batch.tags
             compare_board_field guest.storage.wrap.batch.invalidations tree storage.batch.invalidations
         fi
-    elif plutil -extract guest.treeCheck xml1 -o - "$out/board.json" >/dev/null 2>&1; then
+    elif plutil -type guest.treeCheck "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected DeviceTree walk in $source control"
         exit 1
     fi
@@ -96,11 +135,11 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
             compare_board_field "guest.$field" staged "$field"
         done
         (( $(board_field board guest.comparedTreeBytes) == $(board_field storage storage.blocks) * 4096 ))
-    elif plutil -extract guest.comparedTreeBytes raw -o - "$out/board.json" >/dev/null 2>&1; then
+    elif plutil -type guest.comparedTreeBytes "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected stage comparison in ANS control"
         exit 1
     fi
-    if [[ $source != (handoff|batch|tree|wrap|route) ]] && plutil -extract guest.handoff xml1 -o - "$out/board.json" >/dev/null 2>&1; then
+    if [[ $source != (handoff|batch|tree|wrap|route) ]] && plutil -type guest.handoff "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected AP handoff in $source control"
         exit 1
     fi
@@ -114,7 +153,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
                 compare_board_field "guest.cluster.cores.$i.$field" smp "cluster.cores.$i.$field"
             done
         done
-    elif plutil -extract guest.cluster xml1 -o - "$out/board.json" >/dev/null 2>&1; then
+    elif plutil -type guest.cluster "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected SMP phase in $source control"
         exit 1
     fi
@@ -145,7 +184,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
             [[ $(board_field board "$last.$field") == 0 ]]
         done
         [[ $(board_field board $last.hpd.connected) == false ]]
-        if plutil -extract liveDisplay.finalModes xml1 -o - "$out/board.json" >/dev/null 2>&1; then
+        if plutil -type liveDisplay.finalModes "$out/board.json" >/dev/null 2>&1; then
             print -u2 "Unexpected mode lists after shutdown"
             exit 1
         fi
@@ -163,7 +202,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
             [[ $(board_field board "$last.$field") == "$expected[1]" ]]
             shift expected
         done
-    elif plutil -extract liveDisplay.powerOff xml1 -o - "$out/board.json" >/dev/null 2>&1; then
+    elif plutil -type liveDisplay.powerOff "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected power-off status with $option"
         exit 1
     fi
@@ -199,3 +238,7 @@ for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
         exit 1
     fi
 done
+if (( failed_pairs )); then
+    print -u2 "Incomplete board comparisons: $failed_pairs"
+    exit 1
+fi

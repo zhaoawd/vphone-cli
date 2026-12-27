@@ -20,8 +20,17 @@ struct VPhoneANSGuest {
         case wrap = "storage-wrap"
         case route = "storage-route"
         case wrongIRQ = "storage-route-mailbox"
+        case firstGFX = "storage-route-gfx-first"
+        case firstDCP = "storage-route-dcp-first"
 
-        var checksIRQ: Bool { self == .route || self == .wrongIRQ }
+        var frameControl: VPhoneRTKit.Role? {
+            switch self {
+            case .firstGFX: .graphics
+            case .firstDCP: .display
+            default: nil
+            }
+        }
+        var checksIRQ: Bool { self == .route || self == .wrongIRQ || frameControl != nil }
         var wraps: Bool { self == .wrap || checksIRQ }
         var walksTree: Bool { self == .tree || wraps }
         // The first batch has a PRP list and two direct pairs. An
@@ -61,6 +70,7 @@ struct VPhoneANSGuest {
     }
 
     let mode: Mode
+    let hasFrame: Bool
     let staging: VPhoneD16BootStaging?
     let memory: VPhoneANSMemory
     let report: Report
@@ -72,6 +82,10 @@ struct VPhoneANSGuest {
 
     init(directory: URL, board: VPhoneD16Board, mode: Mode, after frame: VPhoneDeviceRAM? = nil) throws {
         self.mode = mode
+        hasFrame = frame != nil
+        guard hasFrame || mode.frameControl == nil else {
+            throw VPhoneT8110Error("Frame interrupt control requires a display stream")
+        }
         var media: Data
         var handoffRAMBytes: Int?
         if mode.usesHandoff {

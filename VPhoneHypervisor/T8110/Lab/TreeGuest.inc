@@ -5,6 +5,42 @@
 // X27 descriptor base, X28 completed properties, X29 checked bytes.
 // X14 current node, X15 end of tree, X16 key. X2 and X3 became free
 // after the UART interrupt. X12 and X13 survive for ANS2.
+.macro tree_device node
+    mov x14, x23
+    adr x16, LarmIOName
+    bl LtreeChild
+    adr x16, \node
+    bl LtreeChild
+    adr x16, LparentKey
+    mov w2, #4
+    bl LtreeProp
+    mrs x29, tpidr_el0
+    ldr w9, [x8]
+    cmp w9, w29
+    b.ne LbadTree
+.endm
+
+// X17 addresses a (mask-clear register, bit, event) triple used later
+// by the diagnostic. W9 is the interrupt line read from the device.
+.macro tree_event mismatch
+    cmp w9, #896
+    b.hs LbadTree
+    ldr x18, [x17, #16]
+    orr w11, w9, #0x10000
+    cmp x11, x18
+    b.ne \mismatch
+    lsr x10, x9, #5
+    add x10, x1, x10, lsl #2
+    ldr x18, [x17]
+    cmp x10, x18
+    b.ne LbadTree
+    mov w10, #1
+    lsl w10, w10, w9
+    ldr x18, [x17, #8]
+    cmp x10, x18
+    b.ne LbadTree
+.endm
+
 Ltree:
     mov x28, #0
     adds x15, x23, x24
@@ -32,18 +68,40 @@ Ltree:
     ldr w9, [x8]
     cbz w9, LbadTree
     msr tpidr_el0, x9
-    mov x14, x23
-    adr x16, LarmIOName
-    bl LtreeChild
-    adr x16, LansName
-    bl LtreeChild
-    adr x16, LparentKey
-    mov w2, #4
+    ldr x8, [x12, #0x100]       // Display DART base in the continuation
+    cbz x8, LtreeANS
+
+    // Both ASCs use the third mailbox IRQ. Check the actual X21-X23
+    // inputs of the graphics continuation and the display descriptor.
+    tree_device LgraphicsName
+    adr x16, LinterruptsKey
+    mov w2, #16
     bl LtreeProp
-    mrs x29, tpidr_el0
-    ldr w9, [x8]
-    cmp w9, w29
+    ldr w9, [x8, #8]
+    add x17, x12, #0x130
+    tree_event LbadFrameEvent
+    msr tpidr_el1, x9
+    tree_device LdcpName
+    adr x16, LinterruptsKey
+    mov w2, #16
+    bl LtreeProp
+    ldr w9, [x8, #8]
+    ldr x17, [x12, #0x178]     // Saved X30 points to the descriptor
+    tst x17, #0x3fff
     b.ne LbadTree
+    cmp x17, x20
+    b.lo LbadTree
+    cmp x17, x12
+    b.hs LbadTree
+    add x17, x17, #104         // Four gates, three DART pairs, three IPC words
+    tree_event LbadFrameEvent
+    // The host samples these lines at M. LstageReady then replaces
+    // TPIDR_EL1 with the staged byte count before any ANS request.
+    mrs x10, tpidr_el1
+    orr x10, x10, x9, lsl #16
+    msr tpidr_el1, x10
+LtreeANS:
+    tree_device LansName
 
     // D16AP has four mailbox vectors and one NVMe completion
     // vector. Read the index from the device before using the list.
@@ -63,24 +121,10 @@ Ltree:
     bl LtreeProp
     uxth w9, w29
     ldr w9, [x8, x9, lsl #2]
-    tst w9, #0xffff0000
-    b.ne LbadTree
     orr x29, x29, x9, lsl #32
     msr tpidr_el0, x29
-    ldr x18, [x12, #64]
-    orr w11, w9, #0x10000
-    cmp x11, x18
-    b.ne LbadANSEvent
-    lsr x10, x9, #5
-    add x10, x1, x10, lsl #2
-    ldr x18, [x12, #48]
-    cmp x10, x18
-    b.ne LbadTree
-    mov w10, #1
-    lsl w10, w10, w9
-    ldr x18, [x12, #56]
-    cmp x10, x18
-    b.ne LbadTree
+    add x17, x12, #48
+    tree_event LbadANSEvent
 LtreeMemory:
     mov x14, x23
     adr x16, LmemoryName
@@ -273,6 +317,8 @@ LbadTree:
     hvc #4
 LbadANSEvent:
     hvc #5
+LbadFrameEvent:
+    hvc #6
 
 LnameKey:    .asciz "name"
 LmemoryName: .asciz "memory"
@@ -284,6 +330,8 @@ LboardKey:   .asciz "board-id"
 LarmIOName:  .asciz "arm-io"
 LaicName:    .asciz "aic"
 LansName:    .asciz "ans"
+LgraphicsName: .asciz "gfx-asc"
+LdcpName:    .asciz "dcp"
 LhandleKey:  .asciz "AAPL,phandle"
 LparentKey:  .asciz "interrupt-parent"
 LentriesKey: .asciz "nvme-queue-entries"

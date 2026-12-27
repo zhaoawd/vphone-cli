@@ -112,7 +112,7 @@ struct T8110Lab {
                 twoPrograms || asc || storageCommand != nil else {
                 let fixed = VPhoneASCEntry.Mode.dcp.filter { !$0.isStream }.map { "dcp-" + $0.rawValue }
                 let streams = VPhoneASCEntry.Mode.dcp.filter(\.isStream).map { "dcp-" + $0.rawValue }
-                let standalone = VPhoneANSGuest.Mode.allCases.map(\.rawValue)
+                let standalone = VPhoneANSGuest.Mode.allCases.filter { $0.frameControl == nil }.map(\.rawValue)
                 let storageFlags = VPhoneANSGuest.Mode.allCases.filter(\.supportsFrames).map { "--" + $0.rawValue }
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
