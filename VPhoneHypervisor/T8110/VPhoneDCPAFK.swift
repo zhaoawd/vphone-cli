@@ -85,13 +85,33 @@ struct VPhoneDCPAFK: Encodable {
     private(set) var previousSwap: CompletedSwap?
     private(set) var earlierSwaps = [CompletedSwap]()
     private(set) var repeatIRQ = false
+    struct PairModes: Encodable, Equatable {
+        let sequence: UInt16
+        let txCursor, rxCursor: Int
+        let hpd: HPD
+        let timing: Timing
+        let color: Color
+        let fields: ReplyFields
+    }
+    private(set) var pairModes: PairModes?
     var priorCount: Int { earlierSwaps.count + (previousSwap == nil ? 0 : 1) }
-    private var beginSequence: UInt16 { UInt16(6 + priorCount * 3) }
+    private var beginSequence: UInt16 { UInt16(6 + priorCount * 3 + (pairModes == nil ? 0 : 3)) }
+
+    // Before the third swap the panel must still advertise exactly the
+    // connection and two records used for the original SET_MODE.
+    private var checkedPair: PairModes? {
+        guard phase == .colorReply, priorCount == 1, series.rawValue > 2, pairModes == nil,
+              sequence == beginSequence + 5, let readCursor, let finalHPDFields,
+              let finalHPD, let finalTiming, let finalColor,
+              finalHPD == hpd, finalTiming == timing, finalColor == color else { return nil }
+        return .init(sequence: sequence, txCursor: writeCursor, rxCursor: readCursor, hpd: finalHPD,
+                     timing: finalTiming, color: finalColor, fields: finalHPDFields)
+    }
 
     // Only the first reply and a subsequent reprogrammed plane have
     // a tested continuation. Stop after the observed 1/0 control reply.
     private var completed: CompletedSwap? {
-        guard phase == .endReply, sequence == beginSequence + 2,
+        guard (phase == .endReply && sequence == beginSequence + 2) || checkedPair != nil,
               layerResult == 0, endResult == 0, let swapID, let layer, let endFields,
               let beginWord4, let layerWord4, priorCount == 0 || endFields.word4 == beginWord4 else { return nil }
         return .init(id: swapID, layer: layer, beginWord4: beginWord4, layerWord4: layerWord4, fields: endFields)
@@ -290,8 +310,11 @@ struct VPhoneDCPAFK: Encodable {
         return true
     }
 
-    func canPost(_ op: Operation) -> Bool {
-        switch (phase, op) {
+    func canPost(_ op: Operation, afterPair: Bool = false) -> Bool {
+        if afterPair {
+            return op == .hpd && phase == .endReply && priorCount == 1 && series.rawValue > 2 && completed != nil
+        }
+        return switch (phase, op) {
         case (.announced, .panelOn), (.announced, .hpd): sequence == 0
         case (.powerReply, .hpd): sequence == 1 && powerResult == 0
         case (.queried, .timing) where swapID != nil:
@@ -303,7 +326,7 @@ struct VPhoneDCPAFK: Encodable {
         case (.timingReply, .color): sequence == 3 && hpd?.colorCount == 1
         case (.colorReply, .setMode): sequence == 4 && timing?.valid == 1 && color?.valid == 1
         case (.modeReply, .swapBegin): sequence == 5 && modeResult == 0
-        case (.endReply, .swapBegin): priorCount + 1 < series.rawValue && completed != nil
+        case (.endReply, .swapBegin), (.colorReply, .swapBegin): priorCount + 1 < series.rawValue && completed != nil
         case (.endReply, .hpd): priorCount + 1 == series.rawValue && completed != nil
         case (.swapBegun, .swapLayer): sequence == beginSequence && swapID != nil && color?.bpp == 32
         case (.layerReply, .swapEnd): sequence == beginSequence + 1 && layerResult == 0
@@ -313,9 +336,10 @@ struct VPhoneDCPAFK: Encodable {
 
     // At most one outstanding command for display 0. Both rings must be idle.
     mutating func post(_ op: Operation, in rings: UnsafeMutableRawBufferPointer, layer input: VPhoneDCPBootLayer? = nil,
-                       repeatIRQ: Bool = false) -> Bool {
+                       repeatIRQ: Bool = false, afterPair: Bool = false) -> Bool {
         let bytes = UnsafeRawBufferPointer(rings)
-        guard opening == .iBoot, canPost(op), (op == .swapLayer) == (input != nil), let service, let tx, let rx,
+        guard opening == .iBoot, canPost(op, afterPair: afterPair), (op == .swapLayer) == (input != nil),
+              let service, let tx, let rx, op != .swapBegin || phase != .colorReply || repeatIRQ,
               !repeatIRQ || (op == .swapBegin && previousSwap != nil),
               tx.blockSize == 64, rx.blockSize == 64, let readCursor,
               rx.empty(in: bytes, cursor: readCursor) else { return false }
@@ -367,6 +391,13 @@ struct VPhoneDCPAFK: Encodable {
         // Archive only after publication. A busy ring must leave the
         // successfully acknowledged layer and all its results intact.
         if op == .swapBegin, let completed {
+            if let checkedPair {
+                pairModes = checkedPair
+                finalHPD = nil
+                finalHPDFields = nil
+                finalTiming = nil
+                finalColor = nil
+            }
             if let previousSwap { earlierSwaps.append(previousSwap) }
             previousSwap = completed
             self.repeatIRQ = repeatIRQ

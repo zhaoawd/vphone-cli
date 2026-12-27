@@ -640,6 +640,7 @@ private func testAFKSecondSwap(_ ready: VPhoneASCFIFOTrace, _ initial: Data) thr
             try check(withIRQ.afk?.canPost(.swapBegin) == true)
             try testAFKRepeatedSwaps(withIRQ, updated, repeatIRQ: false)
             try testAFKRepeatedSwaps(withIRQ, updated, repeatIRQ: true)
+            try testAFKAfterPair(withIRQ, updated)
             for match in [false, true] {
                 var wrong = match ? updated : bytes, control = peer
                 try check(control.transfer(.init(offset: 0x4820, first: recv, second: 35)) != nil)
@@ -654,6 +655,47 @@ private func testAFKSecondSwap(_ ready: VPhoneASCFIFOTrace, _ initial: Data) thr
     try check(peer.afk?.phase == .endReply && peer.afk?.endResult == 0)
     try check(peer.afk?.endFields?.word4 == 1 && peer.afk?.endFields?.word36 == 0)
     try check(peer.afk?.canPost(.swapBegin) == false)
+}
+
+private func testAFKAfterPair(_ start: VPhoneASCFIFOTrace, _ initial: Data) throws {
+    guard let second = start.afk else { throw TestFailure("Missing second swap") }
+    try check(!second.canPost(.hpd) && second.canPost(.hpd, afterPair: true))
+    try check(!second.canPost(.timing, afterPair: true) && !second.canPost(.swapBegin, afterPair: true))
+    let rx = 16384
+    for changed: VPhoneDCPAFK.Operation? in [nil, .timing, .color] {
+        var peer = start, bytes = initial
+        for (index, op) in [VPhoneDCPAFK.Operation.hpd, .timing, .color].enumerated() {
+            let cursor = 1216 + 128 * index, next = cursor + 128, entry = rx + 192 + cursor
+            let word = UInt64(0x85) << 48 | UInt64(cursor) << 32 | UInt64(next) << 16 | UInt64(cursor)
+            try bytes.withUnsafeMutableBytes { try check(try peer.sendAFK(op, in: $0, afterPair: index == 0)) }
+            try check(peer.afk?.sequence == UInt16(12 + index) && peer.afk?.swapID == second.swapID)
+            try check(peer.transfer(.init(offset: 0x4810, first: nil, second: nil))?.0 == 0x00A2_0000_0000_0000)
+            bytes.putLE(UInt32(1920 + 128 * index), at: 64)
+            bytes.putLE(UInt32(next), at: rx + 128)
+            let size: UInt32 = op == .hpd ? 64 : 80
+            for (offset, value): (Int, UInt32) in [
+                (0, 0x2050_4F49), (4, size), (8, 19), (16, UInt32(12 + index) << 8 | 2),
+                (32, size - 40), (36, 0x00C0_2004), (48, 1), (60, op.rawValue), (64, size - 44), (68, 1),
+            ] { bytes.putLE(value, at: entry + offset) }
+            let record: [UInt32] = op == .hpd ? [1, 1] : op == .timing ? [1, 1080, 2340, 60 << 16, 0, 0] : [1, 1, 1, 2, 32, .max]
+            for (i, value) in record.enumerated() { bytes.putLE(value, at: entry + 72 + i * 4) }
+            if changed == op { bytes[entry + 92] ^= 1 } // Last word of either list.
+            try check(peer.transfer(.init(offset: 0x4820, first: word, second: 35)) != nil)
+            try bytes.withUnsafeMutableBytes { try peer.receiveAFK($0) }
+            guard let reply = peer.afk else { throw TestFailure("Missing pair query response") }
+            try check(reply.readCursor == next && reply.priorCount == 1 && reply.pairModes == nil)
+            try check(reply.canPost(.swapBegin) == (op == .color && changed == nil))
+            try check(!reply.canPost(.hpd, afterPair: true) && !reply.canPost(.setMode))
+        }
+        let before = bytes
+        try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.swapBegin, in: $0)) }
+        try check(bytes == before && peer.afk?.swapID == second.swapID && peer.afk?.layer == second.layer)
+        if changed == nil { try testAFKRepeatedSwaps(peer, bytes, repeatIRQ: true) }
+        else {
+            try bytes.withUnsafeMutableBytes { try check(try !peer.sendAFK(.swapBegin, in: $0, repeatIRQ: true)) }
+            try check(bytes == before && peer.afk?.previousSwap == second.previousSwap)
+        }
+    }
 }
 
 private func testAFKRepeatedSwaps(_ start: VPhoneASCFIFOTrace, _ initial: Data, repeatIRQ: Bool) throws {
@@ -715,6 +757,16 @@ private func testAFKRepeatedSwaps(_ start: VPhoneASCFIFOTrace, _ initial: Data, 
         }
     }
     try check(peer.afk?.canPost(.swapBegin) == false)
+    if start.afk?.phase == .colorReply {
+        guard let afk = peer.afk, let pair = afk.pairModes else { throw TestFailure("Missing mode records after pair") }
+        try check(afk.sequence == 32 && afk.phase == .endReply && afk.swapID == 45 && afk.earlierSwaps.count == 6)
+        try check(afk.readCursor == 3136 && afk.writeCursor == 5632 && afk.canPost(.hpd))
+        try check(pair.sequence == 14 && pair.txCursor == 2176 && pair.rxCursor == 1600)
+        try check(pair.hpd == afk.hpd && pair.timing == afk.timing && pair.color == afk.color)
+        try check(afk.finalHPD == nil && afk.finalTiming == nil && afk.finalColor == nil && afk.finalHPDFields == nil)
+        try check(!afk.canPost(.hpd, afterPair: true))
+        return
+    }
     try check(peer.afk?.sequence == (repeatIRQ ? 29 : 14) && peer.afk?.phase == .endReply)
     try check(peer.afk?.readCursor == (repeatIRQ ? 2752 : 1472) && peer.afk?.writeCursor == (repeatIRQ ? 5248 : 2368))
     guard let afk = peer.afk else { throw TestFailure("Missing completed DCP swap") }

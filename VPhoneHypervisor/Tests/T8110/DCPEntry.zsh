@@ -1478,7 +1478,7 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
         print "$probe completed $count boot swaps with $programmed plane programming sequences"
     done
 
-    for probe in dcp-display-stream dcp-display-hpd dcp-display-modes; do
+    for probe in dcp-display-stream dcp-display-hpd dcp-display-modes dcp-display-resume; do
         for count in 1 1025; do
             if "$lab" "$probe" "$inputs" "$count" >/dev/null 2>&1; then
                 print -u2 "Unexpected $probe length $count"
@@ -1486,6 +1486,10 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             fi
         done
     done
+    if "$lab" dcp-display-resume "$inputs" 2 >/dev/null 2>&1; then
+        print -u2 "Expected another swap after the first two"
+        exit 1
+    fi
     check_dcp_stream() {
         local probe=$1 count=$2 tx=$3 rx=$4 cursor
         result=$("$lab" "$probe" "$inputs" "$count")
@@ -1552,5 +1556,29 @@ if [[ -f "$inputs/Firmware/all_flash/iBoot.d16.RELEASE.im4p" ]]; then
             [[ $(dcp_observation rxWraps.0.from) == 16064 && $(dcp_observation rxWraps.0.to) == 0 ]]
         fi
         print "DCP returned both original mode records after $count swaps at sequence $((8 + 3 * count))"
+    done
+    # Read both lists between the second and third swaps. The last
+    # timing query at 82 swaps crosses TX and wire sequence boundaries.
+    for count tx rx in 3 3136 2240 58 2560 128 82 256 6272 167 832 11904 253 1984 1664; do
+        check_dcp_stream dcp-display-resume "$count" "$tx" "$rx"
+        [[ $(dcp_observation phase) == colorReply && $(dcp_observation modeResult) == 0 ]]
+        (( $(dcp_observation sequence) == 11 + 3 * count && $(dcp_observation earlierSwaps) == count - 2 ))
+        (( $(dcp_observation pairModes.sequence) == 14 && $(dcp_observation pairModes.txCursor) == 2176 ))
+        (( $(dcp_observation pairModes.rxCursor) == 1600 && $(dcp_observation earlierSwaps.0.id) == 1 ))
+        for field in word4 word36; do
+            [[ $(dcp_observation "pairModes.fields.$field") == 0 && $(dcp_observation "finalHPDFields.$field") == 1080 ]]
+        done
+        for record last in hpd finalHPD timing finalTiming color finalColor; do
+            original=$(print -r -- "$result" | plutil -extract "$record" xml1 -o - -)
+            for current in "pairModes.$record" "$last"; do
+                [[ $(print -r -- "$result" | plutil -extract "$current" xml1 -o - -) == "$original" ]]
+            done
+        done
+        if (( count == 58 )); then
+            [[ $(dcp_observation rxWraps.0.sequence) == 184 && $(dcp_observation rxWraps.0.to) == 0 ]]
+        elif (( count == 82 )); then
+            [[ $(dcp_observation txWraps.2.sequence) == 256 && $(dcp_observation txWraps.2.to) == 128 ]]
+        fi
+        print "DCP resumed after both lists, completed $count swaps and repeated the queries"
     done
 fi

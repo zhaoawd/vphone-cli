@@ -61,6 +61,7 @@ enum VPhoneASCEntry {
         case displayThird = "display-third", displayThirdZero = "display-third-zero"
         case displayThirdIRQ = "display-third-irq", displayCycle = "display-cycle"
         case displayStream = "display-stream", displayHPD = "display-hpd", displayModes = "display-modes"
+        case displayResume = "display-resume"
 
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
@@ -90,7 +91,7 @@ enum VPhoneASCEntry {
                                   .displayIRQ, .displayZero, .displayBit3, .displayBit10, .displayBit11, .displayBit20,
                                   .displayBit30, .displayBit31, .displayDSI, .displayRequest, .displayPlane, .displayTables,
                                   .displayReturned, .displayNew, .displaySame, .displayThird, .displayThirdZero,
-                                  .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes]
+                                  .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes, .displayResume]
         var gfxRestriction: Bool { self == .gfxRestrict || self == .gfxStackPage }
         var gfxGuard: Bool { [.gfxEnter, .gfxStack, .gfxExit, .gfxReturn, .gfxDispatch, .gfxShadow].contains(self) || gfxRestriction }
         var gfxTuned: Bool { self == .gfxTuning || self == .gfxNested || gfxGuard }
@@ -133,7 +134,7 @@ enum VPhoneASCEntry {
             case .displayTables: .tables
             case .displayReturned: .returned
             case .displaySame, .displayNew, .displayThird, .displayThirdZero,
-                 .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes: .reply
+                 .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes, .displayResume: .reply
             default: nil
             }
         }
@@ -154,11 +155,13 @@ enum VPhoneASCEntry {
             self == .secondBegin || self == .secondLayer || self == .secondSame || self == .secondNew ||
                 self == .secondTimer || displayInput != nil
         }
-        var isStream: Bool { self == .displayStream || self == .displayHPD || self == .displayModes }
+        var isStream: Bool {
+            self == .displayStream || self == .displayHPD || self == .displayModes || self == .displayResume
+        }
         var series: VPhoneDCPAFK.Series { isStream ? .stream : .cycle }
         func swapCount(in series: VPhoneDCPAFK.Series) -> Int {
             switch self {
-            case .displayCycle, .displayStream, .displayHPD, .displayModes: series.rawValue
+            case .displayCycle, .displayStream, .displayHPD, .displayModes, .displayResume: series.rawValue
             case .displayThird, .displayThirdZero, .displayThirdIRQ: 3
             default: secondSwap ? 2 : 1
             }
@@ -166,7 +169,7 @@ enum VPhoneASCEntry {
         var repeatInput: VPhoneDCPDisplayIRQ.Input? {
             switch self {
             case .displayThirdZero: .zero
-            case .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes: .bit10
+            case .displayThirdIRQ, .displayCycle, .displayStream, .displayHPD, .displayModes, .displayResume: .bit10
             default: nil
             }
         }
@@ -332,9 +335,13 @@ enum VPhoneASCEntry {
         func afkCommand(_ sequence: UInt16, swaps: Int) -> VPhoneDCPAFK.Operation? {
             if sequence == 0 { return afkOperation }
             if sequence >= 11 {
-                let last = 5 + swaps * 3
+                if self == .displayResume, sequence < 14 {
+                    return [VPhoneDCPAFK.Operation.hpd, .timing, .color][Int(sequence) - 11]
+                }
+                let last = 5 + swaps * 3 + (self == .displayResume ? 3 : 0)
                 if Int(sequence) >= last {
-                    switch (self, Int(sequence) - last) {
+                    let tail: Self = self == .displayResume ? .displayModes : self
+                    switch (tail, Int(sequence) - last) {
                     case (.displayHPD, 0), (.displayModes, 0): return .hpd
                     case (.displayModes, 1): return .timing
                     case (.displayModes, 2): return .color
@@ -424,6 +431,7 @@ enum VPhoneASCEntry {
         let series = stream ?? mode.series
         let swaps = mode.swapCount(in: series)
         let repeated = mode == .displayCycle || mode.isStream
+        guard mode != .displayResume || swaps >= 3 else { throw VPhoneT8110Error("Expected at least three DCP swaps") }
         guard !replaySetup || mode == .modeReady,
               stream == nil || mode.isStream, didSwap == nil || redraw != nil,
               (redraw != nil) == (repeated && !bootFrames.isEmpty),

@@ -416,11 +416,11 @@ struct VPhoneASCFIFOTrace {
     }
 
     mutating func sendAFK(_ op: VPhoneDCPAFK.Operation, in rings: UnsafeMutableRawBufferPointer,
-                          layer: VPhoneDCPBootLayer? = nil, repeatIRQ: Bool = false) throws -> Bool {
-        guard afk?.canPost(op) == true, messagesForIOP == 0, !box.irqLevels[2] else { return false }
+                          layer: VPhoneDCPBootLayer? = nil, repeatIRQ: Bool = false, afterPair: Bool = false) throws -> Bool {
+        guard afk?.canPost(op, afterPair: afterPair) == true, messagesForIOP == 0, !box.irqLevels[2] else { return false }
         var staged = self
         try staged.submit(0xA2 << 48, endpoint: VPhoneDCPAFK.endpoint)
-        guard staged.afk?.post(op, in: rings, layer: layer, repeatIRQ: repeatIRQ) == true else { return false }
+        guard staged.afk?.post(op, in: rings, layer: layer, repeatIRQ: repeatIRQ, afterPair: afterPair) == true else { return false }
         self = staged
         return true
     }

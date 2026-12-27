@@ -423,8 +423,11 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake DCP for display IRQ")
                 continue
             }
+            // In the resume probe the third IRQ waits for all three
+            // query replies. The control sends it at the second SWAP_END.
+            let checkPair = peerMode == .displayResume && fifo?.afk?.priorCount == 1
             if translated, let input = peerMode?.repeatInput, fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0,
-               !pendingIRQ, let afk = fifo?.afk, afk.phase == .endReply, afk.priorCount >= 1,
+               !pendingIRQ, let afk = fifo?.afk, afk.phase == (checkPair ? .colorReply : .endReply), afk.priorCount >= 1,
                afk.priorCount + 1 < swaps, display?.pipe?.updates.count == afk.priorCount - 1 {
                 guard afk.canPost(.swapBegin), displayUnmasked, io?.canReceive(on: .display) == true,
                       display?.performance?.priorCount == afk.priorCount, display?.performance?.returnNotification != nil,
@@ -445,7 +448,7 @@ enum VPhoneFirmwareEntry {
             if translated, !waitForTimer, let rings, tuning?.contextPointer != nil,
                fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
                let afk = fifo?.afk, let operation = peerMode?.afkCommand(afk.sequence, swaps: swaps),
-               afk.canPost(operation), io?.canReceive(on: .nonempty) == true {
+               afk.canPost(operation, afterPair: checkPair && operation == .hpd), io?.canReceive(on: .nonempty) == true {
                 // A newly claimed IRQ may already have an entry but its
                 // plane starts only after this layer's SWAP_END.
                 let previous = display?.pipe?.updates.last(where: { $0.plane != nil })?.plane ??
@@ -479,7 +482,8 @@ enum VPhoneFirmwareEntry {
                     }
                     repeatIRQ = input == .bit10
                 }
-                guard try fifo?.sendAFK(operation, in: rings, layer: layer, repeatIRQ: repeatIRQ) == true else { break }
+                guard try fifo?.sendAFK(operation, in: rings, layer: layer, repeatIRQ: repeatIRQ,
+                                        afterPair: checkPair && operation == .hpd) == true else { break }
                 if operation == .setMode, let input = peerMode?.modeSet, display?.pipe?.beginModeSet(input) != true {
                     throw VPhoneT8110Error("SET_MODE without initialized pipe")
                 }
