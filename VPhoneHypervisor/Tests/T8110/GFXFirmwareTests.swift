@@ -32,9 +32,6 @@ func testGFXWalk() throws {
 }
 
 func testGFXImages(_ directory: URL) throws {
-    try testGFXWalk()
-    try testGFXVectorSetup()
-    try testGFXMappingChange()
     let images = try VPhoneASCPreload.loadGFX(directory)
     try check(images.map(\.tag) == ["a000", "b000"])
     try check(images.map(\.codeBytes) == [0x54000, 0x60000])
@@ -144,7 +141,7 @@ private func testGuardLayout(_ image: VPhoneASCPreload, _ window: VPhoneGFXTable
     }
 }
 
-private func testGFXVectorSetup() throws {
+func testGFXVectorSetup() throws {
     let page = VPhoneDeviceRAM.pageSize
     let high: UInt64 = 0xFFFF_FF80_0000_0000, base = VPhoneASCPreload.isolatedBase
     let root = base + UInt64(page), tcr: UInt64 = 0x1_4019_8080

@@ -34,12 +34,7 @@ final class VPhoneGFXGuardCPU {
     private let window: VPhoneGFXTableWindow
     private var points = [Point]()
     private var initialData: Data?
-    private let banked = [HV_SYS_REG_SP_EL1, HV_SYS_REG_ELR_EL1, HV_SYS_REG_SPSR_EL1, HV_SYS_REG_FAR_EL1,
-                          HV_SYS_REG_ESR_EL1, HV_SYS_REG_TPIDR_EL1, HV_SYS_REG_VBAR_EL1]
-    private var inactive: [UInt64]
-    private var returnFlags: UInt64?
-    private let exceptionFields = [HV_SYS_REG_ELR_EL1, HV_SYS_REG_SPSR_EL1, HV_SYS_REG_FAR_EL1, HV_SYS_REG_ESR_EL1]
-    private var savedException: [UInt64]?
+    private var bank: VPhoneGFXGuardBank
     private(set) var report: Report
     private(set) var stop: String?
     private(set) var active = false
@@ -60,7 +55,7 @@ final class VPhoneGFXGuardCPU {
         sprr = permissions.el1
         entry = image.base + (start.walk.physical - physical)
         vectors = image.base + (vector.walk.physical - physical)
-        inactive = [0, 0, 0, 0, 0, 0, vectors]
+        bank = VPhoneGFXGuardBank(vectors: vectors)
         root = try system(HV_SYS_REG_TTBR1_EL1)
         control = try system(HV_SYS_REG_TCR_EL1)
         tables = Data(bytes: payload + window.offset, count: window.count)
@@ -96,13 +91,23 @@ final class VPhoneGFXGuardCPU {
         return value
     }
 
+    private func sysReg(for slot: VPhoneGFXGuardBank.Slot) -> hv_sys_reg_t {
+        switch slot {
+        case .sp: HV_SYS_REG_SP_EL1
+        case .elr: HV_SYS_REG_ELR_EL1
+        case .spsr: HV_SYS_REG_SPSR_EL1
+        case .far: HV_SYS_REG_FAR_EL1
+        case .esr: HV_SYS_REG_ESR_EL1
+        case .tpidr: HV_SYS_REG_TPIDR_EL1
+        case .vbar: HV_SYS_REG_VBAR_EL1
+        }
+    }
+
     /// The guest uses the current EL1 bank while the other bank stays
     /// private to this vCPU. Leave SP_EL0 and the general registers live.
     private func switchBank(_ system: (hv_sys_reg_t) throws -> UInt64) throws {
-        let previous = try banked.map(system)
-        for (field, value) in zip(banked, inactive) { try put(field, value) }
-        guard try banked.map(system) == inactive else { throw VPhoneT8110Error("Incomplete GFX bank switch") }
-        inactive = previous
+        try bank.swap(read: { try system(sysReg(for: $0)) },
+                      write: { try put(sysReg(for: $0), $1) })
     }
 
     func close() throws {
@@ -158,47 +163,56 @@ final class VPhoneGFXGuardCPU {
         guard pc >= image.base, pc - image.base < image.codeBytes else { return false }
         let offset = Int(pc - image.base)
         if active, report.request != nil, pc == vectors + 0x200 {
-            stop = "guardedException"
-            guard try system(HV_SYS_REG_ESR_EL1) == 0x9600_004F,
-                  try system(HV_SYS_REG_SPSR_EL1) & 15 == 5 else { return false }
-            let site = try system(HV_SYS_REG_ELR_EL1)
+            stop = VPhoneGFXGuardException.unexpected.stopLabel
+            let esr = try system(HV_SYS_REG_ESR_EL1)
+            let spsr = try system(HV_SYS_REG_SPSR_EL1)
+            let sp = try system(HV_SYS_REG_SP_EL1)
             let far = try system(HV_SYS_REG_FAR_EL1)
-            if report.changes.last?.kind == .stack {
+            let classification = VPhoneGFXGuardException.classify(active: active, hasRequest: report.request != nil,
+                                                                  pc: pc, vectors: vectors, esr: esr, spsr: spsr,
+                                                                  sp: sp, far: far,
+                                                                  stackBase: image.base + UInt64(image.codeBytes),
+                                                                  lastChange: report.changes.last?.kind)
+            switch classification {
+            case .stackWrite(let delta):
                 try validate(system)
-                let sp = try system(HV_SYS_REG_SP_EL1)
-                let stackBase = image.base + UInt64(image.codeBytes)
-                guard sp >= stackBase, far >= sp, far - stackBase < VPhoneDeviceRAM.pageSize else { return false }
-                report.stackFault = Int(far - sp)
-                stop = "guardedStackWrite"
+                report.stackFault = delta
+                stop = classification?.stopLabel
+                return false
+            case .unexpected, nil:
+                return false
+            case .tableWrite:
+                let site = try system(HV_SYS_REG_ELR_EL1)
+                let change: VPhoneGFXMappingChange
+                do {
+                    change = try mapping(site, far: far, system: system)
+                } catch {
+                    // A nested dispatch control can fail before either
+                    // member has been serialized. Keep its identity and stop.
+                    let context = "gfx-\(mode.rawValue) \(image.tag) PC 0x\(String(site, radix: 16)) FAR 0x\(String(far, radix: 16))"
+                    throw VPhoneT8110Error("\(error) (\(context), \(report.changes.count) changes)")
+                }
+                if let controlStore, VPhoneGFXGuardPolicy.shouldRetire(control: controlStore, committed: report.changes,
+                                                                     allowStack: mode == .gfxStackPage) {
+                    guard bank.savedException != nil else { throw VPhoneT8110Error("Missing GFX exception bank") }
+                    try VPhoneGFXGuardPolicy.validateRetirement(change: change, control: controlStore,
+                                                                committed: report.changes, stackTop: report.stack)
+                    let live = UnsafeMutableRawBufferPointer(start: payload + window.offset, count: window.count)
+                    try change.commit(guarded: active, snapshot: &tables, live: live)
+                    try validate(system)
+                    report.changes.append(change)
+                    // The ordinary EL1 permission check trapped a store that the
+                    // virtual GL1 alias permits. Retire only that decoded store.
+                    try bank.restoreException { try put(sysReg(for: $0), $1) }
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, spsr), "restore guarded GFX processor state")
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, site + 4), "complete guarded GFX table store")
+                    stop = nil
+                    return true
+                }
+                report.pending = change
+                stop = VPhoneGFXGuardException.tableWrite.stopLabel
                 return false
             }
-            let change = try mapping(site, far: far, system: system)
-            if let controlStore, report.changes.isEmpty || mode == .gfxStackPage {
-                guard let savedException else { throw VPhoneT8110Error("Missing GFX exception bank") }
-                if report.changes.isEmpty {
-                    guard change == controlStore else { throw VPhoneT8110Error("GFX table write differs from control") }
-                } else {
-                    guard report.changes == [controlStore], change.kind == .stack,
-                          change.source == controlStore.source, report.stack == change.page + VPhoneDeviceRAM.pageSize else {
-                        throw VPhoneT8110Error("Unexpected GFX guarded stack change")
-                    }
-                }
-                let flags = try system(HV_SYS_REG_SPSR_EL1)
-                let live = UnsafeMutableRawBufferPointer(start: payload + window.offset, count: window.count)
-                try change.commit(guarded: active, snapshot: &tables, live: live)
-                try validate(system)
-                report.changes.append(change)
-                // The ordinary EL1 permission check trapped a store that the
-                // virtual GL1 alias permits. Retire only that decoded store.
-                for (field, value) in zip(exceptionFields, savedException) { try put(field, value) }
-                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, flags), "restore guarded GFX processor state")
-                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, site + 4), "complete guarded GFX table store")
-                stop = nil
-                return true
-            }
-            report.pending = change
-            stop = "guardedTableWrite"
-            return false
         }
         if report.layout.enters.contains(offset) {
             try validate(system)
@@ -207,7 +221,7 @@ final class VPhoneGFXGuardCPU {
                 let selector = try read(HV_REG_X1)
                 report.nextSelector = Int(exactly: selector)
                 if mode == .gfxReturn { stop = "guardedReentry"; return false }
-                guard selector == 1, flags & 15 == 4, let target = report.dispatcher, report.request == nil else {
+                guard selector == 1, flags & 0x1F == 4, let target = report.dispatcher, report.request == nil else {
                     throw VPhoneT8110Error("Unexpected GFX dispatch")
                 }
                 let request = try read(HV_REG_X0)
@@ -218,25 +232,25 @@ final class VPhoneGFXGuardCPU {
                 guard command == 1 else { throw VPhoneT8110Error("Unsupported GFX request") }
                 report.request = index
                 report.command = command
-                returnFlags = flags
+                let guardedFlags = try bank.enter(callerFlags: flags)
                 try switchBank(system)
-                savedException = try exceptionFields.map(system)
+                try bank.captureException { try system(sysReg(for: $0)) }
                 try put(HV_SYS_REG_DBGBVR0_EL1, vectors + 0x200)
-                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, flags | 0x3C5), "select GFX guarded stack")
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, guardedFlags), "select GFX guarded stack")
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, image.base + UInt64(target)), "enter GFX dispatcher")
                 active = true
                 return true
             }
-            guard !active, report.call == nil, try read(HV_REG_X1) == 1, flags & 15 == 4 else {
+            guard !active, report.call == nil, try read(HV_REG_X1) == 1, flags & 0x1F == 4 else {
                 throw VPhoneT8110Error("Unexpected initial GFX GENTER")
             }
             report.call = offset
             report.selector = 1
             if mode == .gfxEnter { stop = "guardedEntry"; return false }
             initialData = Data(bytes: payload + image.codeBytes, count: image.mapping.writable.count)
-            returnFlags = flags
+            let guardedFlags = try bank.enter(callerFlags: flags)
             try switchBank(system)
-            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, flags | 0x3C5), "select GFX guarded stack")
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, guardedFlags), "select GFX guarded stack")
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, entry), "enter virtual GFX GL1")
             active = true
             return true
@@ -247,7 +261,7 @@ final class VPhoneGFXGuardCPU {
               try system(HV_SYS_REG_SP_EL1) == image.base + UInt64(image.codeBytes + VPhoneDeviceRAM.pageSize) else {
             throw VPhoneT8110Error("Incomplete GFX guarded configuration")
         }
-        guard mode != .gfxExit, let call = report.call, let returnFlags else {
+        guard mode != .gfxExit, let call = report.call, let returnFlags = bank.takeReturnFlags() else {
             stop = "guardedExit"
             return false
         }

@@ -5,9 +5,28 @@ set -euo pipefail
 lab=${1:a}
 inputs=${2:a}
 cd "${0:a:h}"
+
+function read_gfx_observation() {
+    print -r -- "$result" | plutil -extract "$1" raw -o - -
+}
+
+function check_absent_gfx_field() {
+    if print -r -- "$result" | plutil -extract "$1" json -o - - >/dev/null 2>&1; then
+        print -u2 "Unexpected GFX observation at $1"
+        exit 1
+    fi
+}
+
+function check_gfx_change() {
+    local earlier=$1 pending=$2 applied=$3 field value
+    for field in kind source offset page address before after; do
+        value=$(print -r -- "$earlier" | plutil -extract "$pending.$field" raw -o - -)
+        [[ $(read_gfx_observation "$applied.$field") == "$value" ]]
+    done
+}
+
 for probe in gfx-entry gfx-setup; do
     result=$("$lab" "$probe" "$inputs")
-    read_gfx_observation() { print -r -- "$result" | plutil -extract "$1" raw -o - -; }
     [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
     for index in 0 1; do
         [[ $(read_gfx_observation "$index.stop") == systemWrite ]]
@@ -146,14 +165,23 @@ for probe in gfx-enter gfx-stack gfx-exit gfx-return; do
 done
 
 result=$("$lab" gfx-dispatch "$inputs")
+dispatch_control=$result
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
 for index in 0 1; do
     guard_report=$index.gfxGuard
     [[ $(read_gfx_observation "$index.stop") == guardedTableWrite && $(read_gfx_observation "$index.pcOffset") == 4608 ]]
+    [[ $(read_gfx_observation "$index.vectorBase") == 0xffffff8000001000 ]]
     [[ $(read_gfx_observation "$index.guestSyndrome") == 0x9600004f ]]
+    [[ $(read_gfx_observation "$index.guestFaultPC") == $(printf '0xffffff80%08x' $((0x48d68 + index * 0xc000))) ]]
+    [[ $(read_gfx_observation "$guard_report.returnedTo") == 2712 ]]
     [[ $(read_gfx_observation "$guard_report.command") == 1 && $(read_gfx_observation "$guard_report.nextSelector") == 1 ]]
     [[ $(read_gfx_observation "$guard_report.request") == $((0x60d80 + index * 0xc000)) ]]
     [[ $(read_gfx_observation "$guard_report.aliases.address") == 0xffffff8001fe0000 ]]
     [[ $(read_gfx_observation "$guard_report.aliases.offsets") == 8 ]]
+    [[ $(read_gfx_observation "$guard_report.changes") == 0 && $(read_gfx_observation "$guard_report.pending.kind") == text ]]
+    [[ $(read_gfx_observation "$index.guestFaultAddress") == $(printf '0xffffff8001fe%04x' $((0x8090 + index * 24))) ]]
+    check_absent_gfx_field "$guard_report.stackFault"
+    check_absent_gfx_field "$guard_report.shadow"
     for i in {0..7}; do
         [[ $(read_gfx_observation "$guard_report.aliases.offsets.$i") == $((49088 + 8 * i)) ]]
     done
@@ -164,14 +192,27 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$guard_report.pending.page") == $page ]]
     [[ $(read_gfx_observation "$guard_report.pending.before") == $((0x8000004c3 + page)) ]]
     [[ $(read_gfx_observation "$guard_report.pending.after") == $((0x800000483 + page)) ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 10 ]]
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
-print "gfx-dispatch verified eight table aliases and the first pending guarded write in both members"
+print "gfx-dispatch verified eight table aliases and the first pending guarded write control in both members"
 
 result=$("$lab" gfx-restrict "$inputs")
+restrict_control=$result
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
 for index in 0 1; do
     guard_report=$index.gfxGuard
-    [[ $(read_gfx_observation "$index.stop") == guardedTableWrite && $(read_gfx_observation "$guard_report.changes") == 1 ]]
+    [[ $(read_gfx_observation "$index.stop") == guardedTableWrite && $(read_gfx_observation "$index.pcOffset") == 4608 ]]
+    [[ $(read_gfx_observation "$index.vectorBase") == 0xffffff8000001000 && $(read_gfx_observation "$guard_report.returnedTo") == 2712 ]]
+    [[ $(read_gfx_observation "$index.guestSyndrome") == 0x9600004f ]]
+    [[ $(read_gfx_observation "$index.guestFaultPC") == $(printf '0xffffff80%08x' $((0x48d68 + index * 0xc000))) ]]
+    [[ $(read_gfx_observation "$guard_report.changes") == 1 ]]
+    check_gfx_change "$dispatch_control" "$guard_report.pending" "$guard_report.changes.0"
+    [[ $(read_gfx_observation "$index.guestFaultAddress") == $(printf '0xffffff8001fe%04x' $((0x80a8 + index * 24))) ]]
+    [[ $(read_gfx_observation "$guard_report.pending.address") == $(read_gfx_observation "$index.guestFaultAddress") ]]
+    [[ $(read_gfx_observation "$guard_report.pending.source") == $((0x48d68 + index * 0xc000)) ]]
+    check_absent_gfx_field "$guard_report.stackFault"
+    check_absent_gfx_field "$guard_report.shadow"
     [[ $(read_gfx_observation "$guard_report.changes.0.kind") == text ]]
     [[ $(read_gfx_observation "$guard_report.changes.0.page") == $((0x48000 + index * 0xc000)) ]]
     [[ $(read_gfx_observation "$guard_report.changes.0.after") == $((0x800048483 + index * 0xc000)) ]]
@@ -180,18 +221,29 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$guard_report.pending.offset") == $((0x80a8 + index * 24)) ]]
     [[ $(read_gfx_observation "$guard_report.pending.before") == $((0x60000800054443 + index * 0xc000)) ]]
     [[ $(read_gfx_observation "$guard_report.pending.after") == $((0x200008000546c3 + index * 0xc000)) ]]
+    [[ $(read_gfx_observation "$index.changedDataPages") == 10 ]]
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
-print "gfx-restrict applied the observed text restriction and stopped before the stack change"
+print "gfx-restrict applied the observed text restriction and stopped before the stack change (control)"
 
 result=$("$lab" gfx-stack-page "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
 for index in 0 1; do
     guard_report=$index.gfxGuard
-    [[ $(read_gfx_observation "$index.stop") == guardedStackWrite && $(read_gfx_observation "$guard_report.changes") == 2 ]]
+    [[ $(read_gfx_observation "$index.stop") == guardedStackWrite && $(read_gfx_observation "$index.pcOffset") == 4608 ]]
+    [[ $(read_gfx_observation "$index.vectorBase") == 0xffffff8000001000 && $(read_gfx_observation "$guard_report.returnedTo") == 2712 ]]
+    [[ $(read_gfx_observation "$index.guestFaultPC") == $(printf '0xffffff80%08x' $((0x48d18 + index * 0xc000))) ]]
+    [[ $(read_gfx_observation "$index.guestFaultAddress") == $(printf '0xffffff80%08x' $((0x57df4 + index * 0xc000))) ]]
+    [[ $(read_gfx_observation "$guard_report.changes") == 2 ]]
+    check_gfx_change "$dispatch_control" "$guard_report.pending" "$guard_report.changes.0"
+    check_gfx_change "$restrict_control" "$guard_report.pending" "$guard_report.changes.1"
     [[ $(read_gfx_observation "$guard_report.changes.0.kind") == text && $(read_gfx_observation "$guard_report.changes.1.kind") == stack ]]
     [[ $(read_gfx_observation "$guard_report.changes.1.page") == $((0x54000 + index * 0xc000)) ]]
     [[ $(read_gfx_observation "$guard_report.changes.1.after") == $((0x200008000546c3 + index * 0xc000)) ]]
     [[ $(read_gfx_observation "$guard_report.stackFault") == 36 && $(read_gfx_observation "$index.guestSyndrome") == 0x9600004f ]]
+    check_absent_gfx_field "$guard_report.pending"
+    check_absent_gfx_field "$guard_report.shadow"
+    [[ $(read_gfx_observation "$index.changedDataPages") == 10 ]]
     [[ $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 3 ]]
 done
-print "gfx-stack-page verified both GL1 page changes and the next stack write at SP +0x24"
+print "gfx-stack-page verified both GL1 page changes and the expected guardedStackWrite fault at SP +0x24"
