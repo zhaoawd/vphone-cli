@@ -105,6 +105,7 @@ enum VPhoneFirmwareEntry {
         let observedMDSCR: String?
         let physicalTimerControl: UInt64?
         let timerDelivery: VPhoneDCPTimerDelivery?
+        let offPortReads, offNotificationReads: Int?
         let counterReads: Int
         let counterTicks: UInt64?
         let counterReturnPC: String?
@@ -131,6 +132,11 @@ enum VPhoneFirmwareEntry {
 
         var displayStop: String {
             var reason = "at \(pc) (\(stop))"
+            if stop == "counterLimit" {
+                reason += ", counter reads \(counterReads), return \(counterReturnPC ?? "unknown")"
+                if let offPortReads { reason += ", port zero at \(offPortReads)" }
+                if let offNotificationReads { reason += ", off notification at \(offNotificationReads)" }
+            }
             if let afk { reason += ", AFK \(afk.phase) sequence \(afk.sequence)" }
             if let accessIPA { reason += ", IPA \(accessIPA)" }
             if let pending = pipe?.pending {
@@ -272,6 +278,8 @@ enum VPhoneFirmwareEntry {
         var observedSwaps = 0
         var displayUnmasked = false
         var counterReads = 0
+        var counterBudget = VPhoneDCPCounterBudget(swaps: swaps, series: series, shutdown: peerMode?.offPerformance)
+        var offNotificationReads: Int?
         var counterLimit = false
         var counterStart: UInt64?
         var counterEnd: UInt64 = 0, counterReturn: UInt64 = 0
@@ -795,6 +803,11 @@ enum VPhoneFirmwareEntry {
                 } else if let value = display?.performance?.access(ipa: fault.physical_address,
                                                                   width: Int(access.width), write: access.store ? raw : nil,
                                                                   afterSleep: afterSleep, afterWake: afterWake) {
+                    if swaps == 2, afterSleep == .notify, access.store,
+                       fault.physical_address == display?.performance?.port,
+                       display?.performance?.offNotification == 1 << 61 {
+                        offNotificationReads = counterReads
+                    }
                     if peerMode?.wakePipe != nil, afterWake == .notify, access.store,
                        fault.physical_address == display?.performance?.port {
                         guard display?.performance?.wakeNotification == 1 << 61,
@@ -828,6 +841,10 @@ enum VPhoneFirmwareEntry {
                                                                              modeCommand: modeCommand, display: panelStep) {
                     if panelStep == .afterOffTimer, write == 0x1005, delivery?.recordSleep() != true {
                         throw VPhoneT8110Error("Missing completed link timer event before DSI sleep")
+                    }
+                    if panelStep == .afterSleep {
+                        counterBudget.recordPort(display?.dsi?.panel?.offCommand, sleepTicks: delivery?.sleepTicks,
+                                                 reads: counterReads)
                     }
                     result = UInt64(value)
                 } else if let value = display?.pipe?.access(ipa: fault.physical_address, write: write, afterDSI: offTail) {
@@ -915,8 +932,7 @@ enum VPhoneFirmwareEntry {
                 case let .asc(mode, _, _) where mode.physicalTimer && translated &&
                     (register.isPhysicalTimer || register.isPhysicalCounter):
                     if register.isPhysicalCounter {
-                        let extended = swaps > 2 || display?.performance?.offNotification != nil
-                        guard counterReads < (extended ? 8192 + 256 * series.additionalSwaps : 4096) else {
+                        guard counterBudget.permits(counterReads) else {
                             counterLimit = true
                             break execution
                         }
@@ -1140,6 +1156,7 @@ enum VPhoneFirmwareEntry {
                                observedMDSCR: observedMDSCR.map(hex),
                                physicalTimerControl: timer.accessed ? timer.control : nil,
                                timerDelivery: delivery,
+                               offPortReads: counterBudget.offPortReads, offNotificationReads: offNotificationReads,
                                counterReads: counterReads,
                                counterTicks: counterStart.map { counterEnd &- $0 },
                                counterReturnPC: counterStart == nil ? nil : hex(counterReturn),

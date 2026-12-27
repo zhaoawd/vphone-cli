@@ -34,6 +34,7 @@ for count in 2 8 83; do
     [[ $(pipe_field pipe.tunables.runs.6.lastValue) == "$((0x1100210))" ]]
     [[ $(pipe_field pipe.log.48.window) == 1 && $(pipe_field pipe.log.48.write) == false ]]
     [[ $(pipe_field pipe.log.48.offset) == "$((0x46044))" && $(pipe_field pipe.log.48.value) == "$((0x1100210))" ]]
+    [[ $(pipe_field pipe.log.49.window) == 1 && $(pipe_field pipe.log.49.write) == false ]]
     [[ $(pipe_field pipe.log.49.offset) == "$((0x46094))" && $(pipe_field pipe.log.49.value) == 0 ]]
     [[ $(pipe_field pipe.program.runs.24.start) == 286868 && $(pipe_field pipe.program.runs.24.firstValue) == 0 ]]
     [[ $(pipe_field pipe.swapTables.runs.68.window) == 0 && $(pipe_field pipe.swapTables.runs.68.start) == 286868 ]]

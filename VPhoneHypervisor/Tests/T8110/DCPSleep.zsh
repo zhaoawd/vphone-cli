@@ -7,7 +7,7 @@ cd "${0:a:h}"
 trap 'print -u2 "DCP sleep assertion failed in $probe at $0:$LINENO"' ZERR
 field() { print -r -- "$result" | plutil -extract "$1" raw -o - -; }
 absent() {
-    if field "$1" >/dev/null 2>&1; then
+    if print -r -- "$result" | plutil -type "$1" - >/dev/null 2>&1; then
         print -u2 "Unexpected $1 in $probe"
         return 1
     fi
@@ -142,6 +142,14 @@ for count tx cursor next in 2 1920 1216 1280 8 5376 2752 2816 83 128 5760 5824 2
         [[ $(field afk.powerResult) == 0 && $(field afk.endResult) == 0 ]]
         [[ $(field afkProgress.tx.reader) == "$tx" && $(field afkProgress.tx.writer) == "$tx" ]]
         [[ $(field dsi.panel.offCommand) == portZero && $(field pipe.offIRQ.log) == 52 ]]
+        if (( count == 2 )) && [[ $mode != select ]]; then
+            (( $(field offPortReads) > 0 && $(field offPortReads) <= 4096 ))
+            (( $(field offNotificationReads) > $(field offPortReads) ))
+            (( $(field offNotificationReads) < $(field counterReads) && $(field counterReads) <= 8192 ))
+        else
+            absent offPortReads
+            absent offNotificationReads
+        fi
         if [[ $mode == select ]]; then
             [[ $(field stop) == memoryWrite && $(field accessIPA) == 0x23b3d0568 && $(field pcOffset) == 206388 ]]
             [[ $(field performance.pending.width) == 8 && $(field performance.pending.store) == 2305843009213693952 ]]

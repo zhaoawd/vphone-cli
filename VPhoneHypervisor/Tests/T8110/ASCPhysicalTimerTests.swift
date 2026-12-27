@@ -1,4 +1,5 @@
 func testASCPhysicalTimer() throws {
+    try testDCPReadBudget()
     var timer = VPhoneASCPhysicalTimer()
     let write = VPhoneARM64SysRegister(esr: 0x6232f904)!
     let read = VPhoneARM64SysRegister(esr: 0x6232f905)!
@@ -118,4 +119,39 @@ func testASCPhysicalTimer() throws {
     }
     try check(delivery.swapStarts == [initial, initial + 3] && delivery.disables == initial + 6)
     try check(!delivery.waitAfterSwap(sequence: 8) && !delivery.waitAfterSwap(sequence: 14))
+}
+
+private func testDCPReadBudget() throws {
+    func budget(_ count: Int, _ off: VPhoneDCPPerformance.Swap?) -> VPhoneDCPCounterBudget {
+        .init(swaps: count, series: .init(rawValue: max(2, count))!, shutdown: off)
+    }
+    for var control in [budget(1, nil), budget(2, nil), budget(2, .select)] {
+        control.recordPort(.portZero, sleepTicks: 1, reads: 3851)
+        try check(control.offPortReads == nil && control.limit == 4096)
+    }
+    var short = budget(2, .notify)
+    for command: VPhoneDCPDSIPanel.OffCommand? in [nil, .issued, .linkEmpty, .sleepIssued, .sleepEmpty] {
+        short.recordPort(command, sleepTicks: 1, reads: 3851)
+    }
+    for ticks: Int? in [nil, 0, 3] { short.recordPort(.portZero, sleepTicks: ticks, reads: 3851) }
+    for count in [0, 4097] { short.recordPort(.portZero, sleepTicks: 1, reads: count) }
+    try check(short.offPortReads == nil && short.limit == 4096)
+    for ticks in 1 ... 2 {
+        var notified = short
+        notified.recordPort(.portZero, sleepTicks: ticks, reads: 3851)
+        notified.recordPort(.portZero, sleepTicks: ticks, reads: 4096)
+        try check(notified.offPortReads == 3851 && notified.limit == 8192)
+        try check(notified.permits(4096) && notified.permits(8191) && !notified.permits(8192))
+    }
+    try check(short.permits(4095) && !short.permits(4096))
+    short.recordPort(.portZero, sleepTicks: 1, reads: 4096)
+    try check(short.offPortReads == 4096 && short.permits(4096))
+    for count in [3, 8, 9, 83, 1024] {
+        var longer = budget(count, .notify)
+        let limit = 8192 + 256 * max(0, count - 8)
+        try check(longer.permits(limit - 1) && !longer.permits(limit))
+        longer.recordPort(.portZero, sleepTicks: 2, reads: 4000)
+        try check(longer.offPortReads == nil && longer.limit == limit)
+    }
+    print("Verified DCP counter limits before and after the two-swap DSI port stop")
 }

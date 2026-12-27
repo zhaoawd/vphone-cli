@@ -39,6 +39,30 @@ struct VPhoneASCPhysicalTimer {
     }
 }
 
+/// Counts physical counter reads for the diagnostic. This never changes
+/// the counter value, timer claims or the independent wall deadline.
+struct VPhoneDCPCounterBudget {
+    private let observesPort: Bool
+    private(set) var limit: Int
+    private(set) var offPortReads: Int?
+
+    init(swaps: Int, series: VPhoneDCPAFK.Series, shutdown: VPhoneDCPPerformance.Swap?) {
+        observesPort = swaps == 2 && shutdown == .notify
+        limit = swaps > 2 ? 8192 + 256 * series.additionalSwaps : 4096
+    }
+
+    func permits(_ completed: Int) -> Bool { completed < limit }
+
+    // Grant the existing 8192-read allowance at the last validated port
+    // write. The notification itself can arrive after read 4096.
+    mutating func recordPort(_ command: VPhoneDCPDSIPanel.OffCommand?, sleepTicks: Int?, reads: Int) {
+        guard observesPort, offPortReads == nil, command == .portZero,
+              let sleepTicks, (1 ... 2).contains(sleepTicks), (1 ... limit).contains(reads) else { return }
+        offPortReads = reads
+        limit = 8192
+    }
+}
+
 /// DCP-only WFI experiments. Check the two fields used at timer
 /// registration before offering a type-7 event on the ASC IRQ.
 struct VPhoneDCPTimerDelivery: Encodable {
