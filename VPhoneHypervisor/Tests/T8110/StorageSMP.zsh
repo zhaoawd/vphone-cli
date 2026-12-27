@@ -180,6 +180,7 @@ for field in treeCheck handoff checkedBytes checkedRegions console timerCount ev
     plutil -extract "$field" xml1 -o - "$out/storage-route.json" | cmp - <(plutil -extract "$field" xml1 -o - "$out/storage-wrap.json")
 done
 (( $(smp_field storage-route ansRoute.index) == 4 && $(smp_field storage-route ansRoute.queueEntries) == 64 ))
+(( $(smp_field storage-route ansRoute.uartIRQ) == 639 ))
 (( $(smp_field storage-route ansRoute.irq) == 624 && $(smp_field storage-route storage.irq) == 624 ))
 (( $(smp_field storage-route event) == 66160 ))
 if "$lab" storage-route-mailbox "$inputs" > "$out/mailbox.json" 2> "$out/mailbox.err"; then

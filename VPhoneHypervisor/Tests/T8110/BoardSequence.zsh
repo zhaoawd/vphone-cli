@@ -112,6 +112,8 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
     compare_board_field guest.storage "$source" storage
     if [[ $source == route ]]; then
         compare_board_field guest.ansRoute route ansRoute
+        (( $(board_field board guest.ansRoute.uartIRQ) == 639 ))
+        (( 65536 + $(board_field board guest.ansRoute.uartIRQ) == $(board_field console event) ))
         (( $(board_field board guest.frameRoute.graphicsIRQ) == 612 ))
         (( $(board_field board guest.frameRoute.displayIRQ) == 457 ))
         compare_board_field guest.frameRoute.displayIRQ display guest.displaySwap.irq
@@ -185,6 +187,9 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         fi
     elif [[ $option == --display-modes ]]; then
         (( $(board_field board liveDisplay.finalModes.sequence) == 8 + 3 * frames ))
+    elif [[ $option == --display-stream ]] && plutil -type liveDisplay.finalModes "$out/board.json" >/dev/null 2>&1; then
+        print -u2 "Unexpected mode lists after ordinary display stream"
+        exit 1
     fi
     if [[ $option == --display-off ]]; then
         last=liveDisplay.powerOff

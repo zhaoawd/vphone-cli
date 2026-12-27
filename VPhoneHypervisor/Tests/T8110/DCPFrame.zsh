@@ -18,6 +18,12 @@ function cleanup_dcp_frame_test() {
 trap cleanup_dcp_frame_test EXIT
 
 function boot_sequence_field() { plutil -extract "$1" raw -o - "$report"; }
+function no_sequence_field() {
+    if plutil -type "$1" "$report" >/dev/null 2>&1; then
+        print -u2 "Unexpected $1 in $mode ($frames frames)"
+        return 1
+    fi
+}
 function check_replay_budget() {
     local timing=bootDisplay.displayTiming
     local elapsed thread vcpu layers credit wait_credit expected=0
@@ -371,10 +377,8 @@ for mode frames tx rx tx_cursor rx_cursor placement in \
     done
     (( $(boot_sequence_field $reply.txWraps) == tx && $(boot_sequence_field $reply.rxWraps) == rx ))
     (( $(boot_sequence_field $reply.txCursor) == tx_cursor && $(boot_sequence_field $reply.rxCursor) == rx_cursor ))
-    if plutil -extract liveDisplay.finalModes json -o - "$report" >/dev/null 2>&1; then
-        print -u2 "Unexpected list query after the ordinary display stream"
-        exit 1
-    fi
+    no_sequence_field liveDisplay.finalModes
+    no_sequence_field liveDisplay.powerOff
     if [[ $mode == dcp-frames-metal ]]; then
         (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
@@ -390,6 +394,7 @@ for mode frames tx rx tx_cursor rx_cursor in \
     "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
         "$shaders/draw_fill.gpulib" --display-modes --frame-compute --called-vdm --indirect-cdm --chained-cdm > "$report"
     final=liveDisplay.finalModes
+    no_sequence_field liveDisplay.powerOff
     (( $(boot_sequence_field frames) == frames && $(boot_sequence_field frameChanges) == frames - 1 ))
     (( $(boot_sequence_field guest.irqCount) == 1 + 3 * frames && $(boot_sequence_field guest.displaySwap.id) == frames ))
     (( $(boot_sequence_field liveDisplay.checkedBytes) == frames * 10183680 && $(boot_sequence_field liveDisplay.replies) == frames ))

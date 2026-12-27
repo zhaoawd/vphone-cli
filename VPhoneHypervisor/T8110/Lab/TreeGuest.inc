@@ -51,12 +51,16 @@ Ltree:
     ldr x8, [x12, #136]
     cbz x8, LtreeMemory
 
-    // Derive the start of the mask-clear bank from the UART event
-    // and its working register, before tree lookup reuses X2.
+    // The UART handler compared its event with W5. Check the bit
+    // before tree lookup reuses X2 and X3.
+    mov w9, #1
+    lsl w9, w9, w5
+    cmp x9, x3
+    b.ne LbadTree
     ubfx x1, x5, #5, #11
     sub x1, x2, x1, lsl #2
-    // Read the AIC handle and ANS interrupt parent from separate
-    // children. TPIDR_EL0 is free until the final ANS byte comparison.
+    // Keep the AIC handle in the low half of TPIDR_EL0 until the
+    // final parent comparison. X1 holds the mask-clear bank base.
     mov x14, x23
     adr x16, LarmIOName
     bl LtreeChild
@@ -68,6 +72,21 @@ Ltree:
     ldr w9, [x8]
     cbz w9, LbadTree
     msr tpidr_el0, x9
+
+    // Check the reference event against the serialized uart0 node
+    // before using X1 to check any other device.
+    tree_device LuartName
+    adr x16, LinterruptsKey
+    mov w2, #4
+    bl LtreeProp
+    ldr w9, [x8]
+    cmp w9, #896
+    b.hs LbadTree
+    orr w11, w9, #0x10000
+    cmp x11, x5
+    b.ne LbadTree
+    orr x29, x29, x9, lsl #32
+    msr tpidr_el0, x29
     ldr x8, [x12, #0x100]       // Display DART base in the continuation
     cbz x8, LtreeANS
 
@@ -122,9 +141,14 @@ LtreeANS:
     uxth w9, w29
     ldr w9, [x8, x9, lsl #2]
     orr x29, x29, x9, lsl #32
-    msr tpidr_el0, x29
     add x17, x12, #48
     tree_event LbadANSEvent
+    // Four 16-bit fields at M, from low to high. ANS vector index,
+    // queue depth, completion line and the verified UART line.
+    mrs x10, tpidr_el0
+    lsr x10, x10, #32
+    orr x29, x29, x10, lsl #48
+    msr tpidr_el0, x29
 LtreeMemory:
     mov x14, x23
     adr x16, LmemoryName
@@ -333,6 +357,7 @@ LchipKey:    .asciz "chip-id"
 LboardKey:   .asciz "board-id"
 LarmIOName:  .asciz "arm-io"
 LaicName:    .asciz "aic"
+LuartName:   .asciz "uart0"
 LansName:    .asciz "ans"
 LgraphicsName: .asciz "gfx-asc"
 LdcpName:    .asciz "dcp"

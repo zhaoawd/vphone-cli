@@ -35,7 +35,7 @@ struct VPhoneD16Diagnostic {
         let properties, bytes, memoryMapOffset: UInt64
     }
     struct ANSRoute: Encodable {
-        let index, queueEntries, irq: UInt64
+        let index, queueEntries, irq, uartIRQ: UInt64
     }
     struct FrameRoute: Encodable {
         let graphicsIRQ, displayIRQ: UInt64
@@ -374,11 +374,16 @@ struct VPhoneD16Diagnostic {
                 if let storage, storage.mode.checksIRQ {
                     try storage.verifyBeforeSetup()
                     let packed = try system(HV_SYS_REG_TPIDR_EL0)
-                    let route = ANSRoute(index: packed & 0xFFFF, queueEntries: (packed >> 16) & 0xFFFF, irq: packed >> 32)
+                    let route = ANSRoute(index: packed & 0xFFFF, queueEntries: (packed >> 16) & 0xFFFF,
+                                         irq: (packed >> 32) & 0xFFFF, uartIRQ: packed >> 48)
+                    guard route.uartIRQ == bus.uartIRQ, bus.events == 1,
+                          bus.lastEvent == (0x10000 | bus.uartIRQ), try get(HV_REG_X5) == UInt64(bus.lastEvent) else {
+                        throw VPhoneT8110Error("Unexpected UART reference in the EL1 DeviceTree walk")
+                    }
                     guard let lines = bus.board.devices["ans"]?.interrupts, route.index == 4,
                           route.index < lines.count, lines[Int(route.index)] == route.irq,
                           route.irq == bus.board.storage.irq, route.queueEntries == bus.board.storage.queueEntries,
-                          bus.events == 1, storage.mode == .route else {
+                          storage.mode == .route else {
                         throw VPhoneT8110Error("Unexpected ANS interrupt route in the EL1 DeviceTree walk")
                     }
                     result.ansRoute = route
