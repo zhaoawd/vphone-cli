@@ -93,7 +93,8 @@ struct T8110Lab {
                           "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6, "dcp-frame": 5, "dcp-frame-reference": 5,
                           "dcp-frames": 6, "dcp-frames-metal": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
-                          "ap-map": 3, "ap-entry": 3, "ap-setup": 3, "ap-dram": 3, "ap-sprr": 3]
+                          "ap-map": 3, "ap-readback": 3, "ap-readback-short": 3,
+                          "ap-entry": 3, "ap-setup": 3, "ap-dram": 3, "ap-sprr": 3]
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
             var stream: VPhoneDCPAFK.Series?
@@ -116,7 +117,7 @@ struct T8110Lab {
                        vphone-t8110-lab gfx-isolation
                        vphone-t8110-lab dcp-image|dcp-callers|\(fixed.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab \(streams.joined(separator: "|")) <firmware directory> [swap count]
-                       vphone-t8110-lab ap-map|ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>
+                       vphone-t8110-lab ap-map|ap-readback|ap-readback-short|ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>
                        vphone-t8110-lab exclusive|exclusive-model
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
@@ -256,6 +257,9 @@ struct T8110Lab {
                 let ap = try VPhoneAPMemory(VPhoneD16BootPlan(directory: directory))
                 if let mode = VPhoneAPEntry.Mode(rawValue: arguments[1]) { try report(VPhoneAPEntry.run(ap, mode: mode)) }
                 else { try report(ap.report) }
+            case "ap-readback", "ap-readback-short":
+                let staging = try VPhoneD16BootStaging(readback: VPhoneD16BootPlan(directory: directory))
+                try report(VPhoneD16Diagnostic.run(board, staging: staging, shortHandoff: arguments[1] == "ap-readback-short"))
             case "gfx-images": try report(VPhoneASCPreload.loadGFX(directory))
             case "dcp-image": try report(VPhoneASCPreload.loadDCP(directory))
             case "dcp-callers": try report(VPhoneDCPVectorObserver.replay(VPhoneASCPreload.loadDCP(directory), board: board))

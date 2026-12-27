@@ -134,8 +134,57 @@ Lfailed:
     // zero-filled page tails, using the architectural CRC-32 instruction.
 Lstage:
     mov x13, #0
+    // X19 is nonzero only for the read-only AP layout test. The
+    // ordinary five-image staging page leaves this slot clear.
+    ldr x19, [x30, #0x800]
+    cbz x19, Lregion
+    add x25, x30, #4, lsl #12
+    mov x26, #0
+    ldr w8, [x19]
+    mov w9, #2
+    orr w9, w9, w9, lsl #16
+    cmp w8, w9
+    b.ne LbadHandoff
+    ldp x20, x21, [x19, #16]      // Physical base and RAM size
+    ldr x22, [x19, #32]           // First free byte
+    ldr x8, [x19, #0x478]
+    cmp x8, x21
+    b.ne LbadHandoff
+    adds x8, x20, x21
+    b.cs LbadHandoff
+    cmp x8, x22
+    b.lo LbadHandoff
+    add x8, x19, #4, lsl #12
+    cmp x8, x22
+    b.ne LbadHandoff
+    cmp x25, x20
+    b.lo LbadHandoff
+    ldr x8, [x19, #8]
+    ldr x23, [x19, #0x60]
+    ldr w24, [x19, #0x68]
+    cbz w24, LbadHandoff
+    subs x23, x23, x8             // DeviceTree virtual to physical
+    b.lo LbadHandoff
+    adds x23, x23, x20
+    b.cs LbadHandoff
 Lregion:
     ldp x9, x15, [x30]
+    cbz x19, LregionCRC
+    cmp x9, x25
+    b.ne LbadHandoff
+    cbz x15, LbadHandoff
+    tst x15, #0x3fff
+    b.ne LbadHandoff
+    adds x25, x25, x15
+    b.cs LbadHandoff
+    cmp x25, x22
+    b.hi LbadHandoff
+    cmp x9, x23
+    b.ne LregionCRC
+    cmp x15, x24
+    b.lo LbadHandoff
+    add x26, x26, #1
+LregionCRC:
     ldr x17, [x30, #16]
     add x30, x30, #24
     add x13, x13, x15
@@ -150,11 +199,19 @@ Lcrc:
     b.ne Lfailed
     subs x11, x11, #1
     b.ne Lregion
+    cbz x19, LstageReady
+    cmp x25, x22
+    b.ne LbadHandoff
+    cmp x26, #1
+    b.ne LbadHandoff
+LstageReady:
     mov w8, #'M'
     strb w8, [x0, #0x20]
     cbz x12, Ldone
     msr tpidr_el1, x13           // Staged byte count across later IRQs
     b LansStart
+LbadHandoff:
+    hvc #3
 
 Lirq:
     ldr w9, [x4]

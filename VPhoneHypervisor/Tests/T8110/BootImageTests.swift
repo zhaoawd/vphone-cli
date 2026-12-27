@@ -1,5 +1,6 @@
 import Foundation
 import MachO
+import zlib
 
 func testBootImage() throws {
     func image(fileOffset: UInt64 = 0x4000, virtual: UInt64 = 0x104000, length: UInt64 = 4,
@@ -73,6 +74,8 @@ func testTargetBootPlan(_ directory: URL) throws {
     try check(plan.fields["/chosen/memory-map/MemoryMapReserved-15"]?.template == false)
     let staging = try VPhoneD16BootStaging(plan)
     try check(staging.regions.count == 5)
+    try check(staging.handoff == nil && staging.descriptorBase == staging.ram.base)
+    try check(try staging.ram.word(at: staging.descriptorBase + 0x800) == 0)
     var end = staging.ram.base + UInt64(VPhoneDeviceRAM.pageSize)
     for (index, region) in staging.regions.enumerated() {
         let descriptor = staging.ram.base + UInt64(index * 24)
@@ -106,6 +109,7 @@ private func testAPMemory(_ plan: VPhoneD16BootPlan) throws {
     let template = plan.payloads["DeviceTree"]!
     let tree = try ram.copy(at: report.deviceTree, count: report.treeBytes)
     try check(template != tree)
+    try testSerializedHandoff(tree, report, plan)
     let original = try template.withUnsafeBytes { try VPhoneD16Board(raw: $0.bindMemory(to: UInt8.self)) }
     let updated = try tree.withUnsafeBytes { try VPhoneD16Board(raw: $0.bindMemory(to: UInt8.self)) }
     let encoder = JSONEncoder()
@@ -143,5 +147,69 @@ private func testAPMemory(_ plan: VPhoneD16BootPlan) throws {
     try check(layout.permissions.filter(\.executable).count == 1)
     try check(!layout.permissions.contains { $0.writable && $0.executable })
     try check(layout.permissions.contains { $0.executable && $0.range.contains(report.entry) })
+    try testAPReadback(plan, layout)
     print("Verified D16AP runtime memory map, boot_args and byte-preserving AP placement")
+}
+
+// Check the actual bytes staged for EL1, after serialization and placement.
+private func testSerializedHandoff(_ bytes: Data, _ report: VPhoneAPMemory.Report, _ plan: VPhoneD16BootPlan) throws {
+    guard let root = bytes.withUnsafeBytes({ vphone_dt_parse($0.bindMemory(to: UInt8.self).baseAddress, $0.count) })
+    else { throw TestFailure("Missing serialized AP tree") }
+    defer { vphone_dt_free(root) }
+    guard let memory = vphone_dt_find(root, "memory"), let chosen = vphone_dt_find(root, "chosen"),
+          let map = vphone_dt_find(chosen, "memory-map") else { throw TestFailure("Missing AP memory map") }
+    func field(_ node: OpaquePointer, _ key: String, size: Int = 16) throws -> Data {
+        var length: UInt32 = 0
+        guard let value = vphone_dt_prop(node, key, &length), length == size else {
+            throw TestFailure("Missing or wrong-sized AP property \(key)")
+        }
+        return Data(bytes: value, count: size)
+    }
+    let range = try field(memory, "reg")
+    try check(range.u64(0) == report.ramBase && range.u64(8) == report.ramBytes)
+    try check(try field(chosen, "chip-id", size: 4).u32(0) == 0x8110)
+    try check(try field(chosen, "board-id", size: 4).u32(0) == 8)
+    for region in report.regions {
+        let pair = try field(map, region.name)
+        try check(pair.u64(0) == region.address && pair.u64(8) == region.length, region.name)
+    }
+    for (prefix, component) in [("TXM", "Ap,TrustedExecutionMonitor"), ("BootKC", "KernelCache")] {
+        guard let image = plan.images[component] else { throw TestFailure("Missing AP image") }
+        let base = try field(map, prefix + "-virt"), entry = try field(map, prefix + "-entry")
+        try check(base.u64(8) == 0 && entry.u64(8) == 0)
+        try check("0x" + String(base.u64(0), radix: 16) == image.virtualBase)
+        try check(entry.u64(0) >= base.u64(0) && entry.u64(0) - base.u64(0) == image.entryOffset)
+    }
+    for index in 0 ..< 16 {
+        try check(try field(map, "MemoryMapReserved-\(index)").allSatisfy { $0 == 0 })
+    }
+    print("Verified physical RAM, board ID, chip ID, 18 extents, four image references and 16 empty reserved pairs")
+}
+
+private func testAPReadback(_ plan: VPhoneD16BootPlan, _ layout: VPhoneAPMemory) throws {
+    let readback = try VPhoneD16BootStaging(readback: plan)
+    let report = layout.report
+    let page = UInt64(VPhoneDeviceRAM.pageSize)
+    let start = readback.descriptorBase
+    try check(layout.ram !== readback.ram && start > layout.ram.base)
+    try check(readback.handoff?.bootArgs == report.bootArgs && readback.regions.count == 18)
+    try check(try readback.ram.word(at: start + 0x800) == report.bootArgs)
+    try check(try layout.ram.copy(at: start, count: Int(page)).allSatisfy { $0 == 0 })
+    try check(start + page == report.regions.first?.address)
+    try check(start + page + UInt64(readback.dataBytes) == report.top)
+    for (index, extent) in report.regions.enumerated() {
+        let row = readback.regions[index]
+        let descriptor = start + UInt64(24 * index)
+        try check(row.component == extent.name && row.address == extent.address)
+        try check(row.length == extent.length && row.payloadBytes == extent.payloadBytes)
+        try check(try readback.ram.word(at: descriptor) == extent.address)
+        try check(try readback.ram.word(at: descriptor + 8) == extent.length)
+        let original = try layout.ram.copy(at: extent.address, count: extent.length)
+        try check(try readback.ram.copy(at: row.address, count: row.length) == original)
+        let crc = original.withUnsafeBytes { raw in
+            zlib.crc32(0, raw.bindMemory(to: UInt8.self).baseAddress, UInt32(raw.count))
+        }
+        try check(try readback.ram.word(at: descriptor + 16) == crc && row.crc32 == crc)
+    }
+    print("Verified 18 AP readback descriptors, padded contents and separation from the original layout")
 }
