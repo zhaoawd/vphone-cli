@@ -119,6 +119,9 @@ enum VPhoneASCEntry {
         case displayOffOnPower = "display-off-on-power"
         case displayOffOnHeld = "display-off-on-held"
         case displayOffOnClear = "display-off-on-clear"
+        case displayOffOnZero = "display-off-on-zero"
+        case displayOffOnEight = "display-off-on-eight"
+        case displayOffOnTiming = "display-off-on-timing"
 
         private static let streams: [Self] = [.displayStream, .displayHPD, .displayModes, .displayResume,
                                               .displayOff, .displayOffTimer, .displayOffZero, .displayOffIRQ,
@@ -138,7 +141,8 @@ enum VPhoneASCEntry {
                                               .displayOffOnSelect, .displayOffOnNotify, .displayOffOnRead, .displayOffOnWrites,
                                               .displayOffOnRestore, .displayOffOnSwap, .displayOffOnProgram, .displayOffOnSize,
                                               .displayOffOnACD38, .displayOffOnACD7C, .displayOffOnTables,
-                                              .displayOffOnPower, .displayOffOnHeld, .displayOffOnClear]
+                                              .displayOffOnPower, .displayOffOnHeld, .displayOffOnClear,
+                                              .displayOffOnZero, .displayOffOnEight, .displayOffOnTiming]
         static let gfx: [Self] = [.first, .setup, .permissions, .lock, .tables, .memory,
                                   .gfxVectors, .gfxTuning, .gfxNested, .gfxEnter, .gfxStack, .gfxExit,
                                   .gfxReturn, .gfxDispatch, .gfxRestrict, .gfxStackPage, .gfxShadow, .gfxShadowFault,
@@ -347,6 +351,9 @@ enum VPhoneASCEntry {
             case .displayOffOnPower: .power
             case .displayOffOnHeld: .held
             case .displayOffOnClear: .clear
+            case .displayOffOnZero: .zero
+            case .displayOffOnEight: .eight
+            case .displayOffOnTiming: .timing
             default: nil
             }
         }

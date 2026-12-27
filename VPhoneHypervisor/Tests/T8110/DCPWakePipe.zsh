@@ -6,7 +6,7 @@ inputs=${2:a}
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-dcp-wake-pipe.XXXXXXXX")
 function cleanup_wake_pipe() {
-    rm -f "$out"/{notify,read,writes,restore,swap,program,size,acd38,acd7c,tables,power,held,clear}.json
+    rm -f "$out"/{notify,read,writes,restore,swap,program,size,acd38,acd7c,tables,power,held,clear,zero,eight,timing}.json
     rmdir "$out"
 }
 trap cleanup_wake_pipe EXIT
@@ -34,6 +34,27 @@ function check_table_stores() {
     done
 }
 
+function check_timing_reads() {
+    local i=0 key offset expected=1 value=$((8 << 28)) messages
+    if [[ $mode == timing ]]; then expected=3; fi
+    if [[ $mode == zero ]]; then value=0; fi
+    [[ $(pipe_field pipe.wake.timingReads) == "$expected" ]]
+    for offset in 0x460e4 0x46378 0x4637c; do
+        key=pipe.wake.timingReads.$i
+        [[ $(pipe_field "$key.window") == 0 && $(pipe_field "$key.write") == false ]]
+        [[ $(pipe_field "$key.offset") == "$((offset))" && $(pipe_field "$key.value") == "$value" ]]
+        (( ++i ))
+        if (( i == expected )); then break; fi
+        value=0
+    done
+    messages=$(plutil -extract syslog.records xml1 -o - "$file")
+    if [[ $mode == zero ]]; then
+        [[ $messages == *"unknown precision 0, using worst case of 14"* ]]
+    else
+        [[ $messages != *"unknown precision"* ]]
+    fi
+}
+
 for count in 2 8 83; do
     probe=dcp-display-off-on-notify
     file=$out/notify.json
@@ -55,6 +76,8 @@ for count in 2 8 83; do
     [[ $(pipe_field pipe.program.runs.35.end) == 704540 && $(pipe_field pipe.program.runs.35.lastValue) == 153355320 ]]
     [[ $(pipe_field pipe.program.runs.43.start) == 707896 && $(pipe_field pipe.program.runs.43.firstValue) == 0 ]]
     [[ $(pipe_field pipe.program.runs.44.start) == "$((0xacd7c))" && $(pipe_field pipe.program.runs.44.firstValue) == 0 ]]
+    [[ $(pipe_field pipe.program.writes) == 9359 && $(pipe_field pipe.program.runs.82.firstValue) == 514 ]]
+    [[ $(pipe_field pipe.log.195.offset) == "$((0x460e4))" && $(pipe_field pipe.log.195.value) == "$((8 << 28))" ]]
     [[ $(pipe_field afk.hpd.connected) == true && $(pipe_field afk.finalHPD.connected) == false ]]
     [[ $(pipe_field afk.offHPDWord52) == "$((count == 2 ? 256 : 0))" ]]
     for mode writes programmed offset value pc in \
@@ -69,7 +92,10 @@ for count in 2 8 83; do
         tables   13727 2416 0x111004 0x200   0xf091c \
         power    13727 9341 0x184030 read    0x210400 \
         held     13727 9341 0        wait    0x2324 \
-        clear    13727 9358 0x460e4  read    0x23c600; do
+        clear    13727 9358 0x460e4  read    0x23c600 \
+        zero     13727 9358 0x461d0  0x303   0x23c67c \
+        eight    13727 9359 0x46378  read    0x23c6bc \
+        timing   13727 9359 0x48000  0       0x1abbf8; do
         probe=dcp-display-off-on-$mode
         file=$out/$mode.json
         "$lab" "$probe" "$inputs" "$count" > "$file"
@@ -81,7 +107,8 @@ for count in 2 8 83; do
             no_pipe_field accessIPA
         else
             bank=1
-            if [[ $mode == clear ]]; then bank=0; fi
+            if [[ $mode == clear || $mode == eight ]]; then bank=0; fi
+            [[ $(pipe_field accessIPA) == "$(printf '0x%x' $((0x230000000 + bank * 0x800000 + offset)))" ]]
             [[ $(pipe_field pipe.pending.window) == "$bank" && $(pipe_field pipe.pending.width) == 4 ]]
             [[ $(pipe_field pipe.pending.reason) == unsupported && $(pipe_field pipe.pending.offset) == "$((offset))" ]]
             if [[ $value == read ]]; then
@@ -115,13 +142,17 @@ for count in 2 8 83; do
         fi
         case $mode in
             tables) check_table_stores ;;
-            power|held|clear) compare_pipe_field pipe.wake.tableStores tables ;;
+            power|held|clear|zero|eight|timing) compare_pipe_field pipe.wake.tableStores tables ;;
             *) no_pipe_field pipe.wake.tableStores ;;
         esac
         case $mode in
             held) [[ $(pipe_field pipe.wake.resetRead) == 1 ]] ;;
-            clear) [[ $(pipe_field pipe.wake.resetRead) == 0 ]] ;;
+            clear|zero|eight|timing) [[ $(pipe_field pipe.wake.resetRead) == 0 ]] ;;
             *) no_pipe_field pipe.wake.resetRead ;;
+        esac
+        case $mode in
+            zero|eight|timing) check_timing_reads ;;
+            *) no_pipe_field pipe.wake.timingReads ;;
         esac
         for key in afk afkProgress displayPMGR performance smc dsi pipe.log pipe.tunables pipe.program \
                    pipe.swapTables pipe.offIRQ pipe.powerTable; do

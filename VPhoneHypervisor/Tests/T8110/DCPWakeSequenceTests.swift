@@ -79,12 +79,42 @@ func testDCPWakeSequence() throws {
                                     tableReads: bad, powerTable: tables.power))
         try check(!probeTable.started && probeTable.tableStores == nil && probeTable.accessCount == 0)
     }
+    var missingTiming = acdTrace(.timing)
+    tables.capture(in: &missingTiming)
+    try check(!missingTiming.begin(initial, counts: tableCounts, prior: swap(),
+                                   tableReads: tables.reads, powerTable: tables.power))
+    try check(!missingTiming.started && missingTiming.timingReads == nil)
+    let runs = tables.timingRuns()
+    let log = tables.timingLog
+    for i in log.indices {
+        let read = log[i]
+        for replacement in [Access(window: 1, offset: read.offset, write: false, value: read.value),
+                            Access(window: 0, offset: read.offset, write: true, value: read.value),
+                            Access(window: 0, offset: read.offset, write: false, value: read.value ^ 1)] {
+            var changed = log
+            changed[i] = replacement
+            try check(!missingTiming.begin(initial, counts: tableCounts, prior: swap(), tableReads: tables.reads,
+                                           powerTable: tables.power, programRuns: runs, log: changed))
+        }
+    }
+    for bad in [[], Array(log.dropLast()), Array(log.reversed())] {
+        try check(!missingTiming.begin(initial, counts: tableCounts, prior: swap(), tableReads: tables.reads,
+                                       powerTable: tables.power, programRuns: runs, log: bad))
+    }
+    var changedRun = runs
+    changedRun[1].lastValue = 0x303
+    for bad in [[], Array(runs.dropLast()), Array(runs.reversed()), changedRun, tables.timingRuns(gap: 3)] {
+        try check(!missingTiming.begin(initial, counts: tableCounts, prior: swap(), tableReads: tables.reads,
+                                       powerTable: tables.power, programRuns: bad, log: log))
+    }
+    try check(!missingTiming.started && missingTiming.timingReads == nil && missingTiming.accessCount == 0)
     for step in [Wake.Step.read, .writes, .restore, .swap, .program, .size,
-                 .acd38, .acd7c, .tables, .power, .held, .clear] {
+                 .acd38, .acd7c, .tables, .power, .held, .clear, .zero, .eight, .timing] {
         var wake = step.comparesACD38 ? acdTrace(step) : trace(step)
         if step.comparesTables { tables.capture(in: &wake) }
         try check(wake.begin(initial, counts: step.comparesTables ? tableCounts : counts, prior: swap(),
-                             tableReads: tables.reads, powerTable: tables.power))
+                             tableReads: tables.reads, powerTable: tables.power, programRuns: runs, log: log))
+        try check(wake.timingReads?.count == (step.readsTiming ? 0 : nil))
         try check(!wake.begin(initial, counts: counts, prior: swap()))
         wake.captureTuning(0x40004, value: 99)
         wake.captureProgram(0x48154, value: 1)
@@ -201,6 +231,18 @@ private struct WakeTableFixture {
         UInt32(i) + (last && i > 0 && i < Power.count - 1 ? 0x200 : 0)
     }
 
+    let timingLog: [VPhoneDCPPipe.Access] = [
+        .init(window: 0, offset: 0x460E4, write: false, value: 8 << 28),
+        .init(window: 0, offset: 0x46378, write: false, value: 0),
+        .init(window: 0, offset: 0x4637C, write: false, value: 0),
+    ]
+    func timingRuns(gap: Int = 2) -> [VPhoneDCPTunables.Run] {
+        [.init(logIndex: 0, accessIndex: 100, source: nil, start: 0x45864, firstValue: 0xC010_0C08,
+               end: 0x45864, lastValue: 0xC010_0C08),
+         .init(logIndex: 1, accessIndex: 100 + gap, source: nil, start: 0x461D0, firstValue: 0x202,
+               end: 0x461D0, lastValue: 0x202)]
+    }
+
     func capture(in wake: inout VPhoneDCPWakeSequence, changed: Bool = false) {
         for i in 0 ..< Power.count {
             let value = word(i, last: true) ^ (changed && i == Power.count / 2 ? 1 : 0)
@@ -216,6 +258,8 @@ private struct WakeTableFixture {
         }
         wake.captureProgram(0x184030, value: 1)
         wake.captureProgram(0x187F88, value: 3)
+        wake.captureProgram(0x45864, value: 0xC010_0C08)
+        wake.captureProgram(0x461D0, value: 0x202)
     }
 
     func checkStores(_ wake: inout VPhoneDCPWakeSequence) throws {
@@ -258,12 +302,45 @@ private struct WakeTableFixture {
         try check(wake.access(window: 1, offset: 0x184030, write: 1) == nil)
         let expected: UInt32? = switch wake.step {
         case .held: 1
-        case .clear: 0
+        case .clear, .zero, .eight, .timing: 0
         default: nil
         }
         try check(wake.access(window: 1, offset: 0x184030, write: nil) == expected)
         try check(wake.access(window: 1, offset: 0x184030, write: nil) == nil)
         try check(wake.accessCount == count + (expected == nil ? 0 : 1) && wake.resetRead == expected)
+        try check(wake.access(window: 0, offset: 0x460E4, write: nil) == nil)
         try check(wake.access(window: 1, offset: 0x187F88, write: 3) == (expected == 0 ? 3 : nil))
+        guard expected == 0 else { return }
+        try check(wake.access(window: 1, offset: 0x45864, write: 0xC010_0C08) == 0xC010_0C08)
+        try checkTiming(&wake)
+    }
+
+    private func checkTiming(_ wake: inout VPhoneDCPWakeSequence) throws {
+        let before = wake.accessCount
+        try check(wake.access(window: 1, offset: 0x461D0, write: 0x202) == nil)
+        try check(wake.access(window: 0, offset: 0x46378, write: nil) == nil)
+        try check(wake.access(window: 1, offset: 0x460E4, write: nil) == nil)
+        try check(wake.access(window: 0, offset: 0x460E4, write: 0) == nil)
+        let value: UInt32? = wake.step.readsTiming ? (wake.step == .zero ? 0 : 8 << 28) : nil
+        try check(wake.access(window: 0, offset: 0x460E4, write: nil) == value)
+        try check(wake.access(window: 0, offset: 0x460E4, write: nil) == nil)
+        try check(wake.access(window: 0, offset: 0x46378, write: nil) == nil)
+        try check(wake.accessCount == before + (value == nil ? 0 : 1))
+        try check(wake.timingReads?.first?.value == value)
+        try check(wake.access(window: 1, offset: 0x461D0, write: 0x303) == nil)
+        try check(wake.access(window: 0, offset: 0x461D0, write: 0x202) == nil)
+        let accepted = value == 8 << 28
+        try check(wake.access(window: 1, offset: 0x461D0, write: 0x202) == (accepted ? 0x202 : nil))
+        try check(wake.access(window: 1, offset: 0x461D0, write: 0x202) == nil)
+        try check(wake.access(window: 0, offset: 0x4637C, write: nil) == nil)
+        let next = wake.accessCount
+        for offset: UInt64 in [0x46378, 0x4637C] {
+            try check(wake.access(window: 1, offset: offset, write: nil) == nil)
+            try check(wake.access(window: 0, offset: offset, write: 0) == nil)
+            try check(wake.access(window: 0, offset: offset, write: nil) == (wake.step == .timing ? 0 : nil))
+            try check(wake.access(window: 0, offset: offset, write: nil) == nil)
+        }
+        try check(wake.accessCount == next + (wake.step == .timing ? 2 : 0))
+        try check(wake.access(window: 1, offset: 0x48000, write: 0) == nil)
     }
 }
