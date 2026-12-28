@@ -368,7 +368,7 @@ enum VPhoneFirmwareEntry {
                                       display?.pipe?.redraw?.matches(afk.layer) == true {
                                 try fifo?.receiveAFK(rings, mode: .wakeSwap)
                             } else if let afk = fifo?.afk, let query = afk.query,
-                                      peerMode?.pendingWakeQuery(afterRedraw: afk.redrawIndex != nil) != query {
+                                      peerMode?.pendingWakeQuery(redrawIndex: afk.redrawIndex) != query {
                                 try fifo?.receiveAFK(rings)
                             }
                         } else if peerMode != .displayOffHPDPending || fifo?.afk?.offResult == nil {

@@ -361,7 +361,11 @@ private func testWakeLayer(_ report: WakeSetReport, _ mode: String, _ total: Int
     if !consumed { try check(afk.endResult == nil && afk.endFields == nil) }
     if mode != "next" && !series { try check(afk.nextEndHeader == nil) }
     let endSequence = sequence + (begin ? 0 : frame ? 2 : 1) + 3 * following
-    try check(afk.sequence == endSequence + (query?.commands ?? 0))
+    let expectedSequence = endSequence + (query?.commands ?? 0)
+    guard afk.sequence == expectedSequence else {
+        throw TestFailure("DCP \(query?.rawValue ?? mode) at \(total) swaps expected AFK sequence \(expectedSequence), " +
+                          "observed \(afk.sequence) in \(afk.phase) (\(report.stop), pcOffset \(report.pcOffset))")
+    }
     guard let previous = afk.previousSwap, let first = afk.earlierSwaps.first, let prior = afk.earlierSwaps.last else {
         throw TestFailure("Missing pre-wake swap history")
     }

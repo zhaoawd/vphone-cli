@@ -557,20 +557,17 @@ enum VPhoneASCEntry {
             }
             return initial
         }
-        func pendingWakeQuery(afterRedraw: Bool) -> VPhoneDCPAFK.Operation? {
-            if afterRedraw {
-                return switch self {
-                case .displayOffOnRedrawHPDPending: .hpd
-                case .displayOffOnRedrawTimingsPending: .timing
-                case .displayOffOnRedrawColorsPending: .color
-                default: nil
-                }
-            }
-            return switch self {
-            case .displayOffOnHPDPending: .hpd
-            case .displayOffOnTimingsPending: .timing
-            case .displayOffOnColorsPending: .color
-            case .displayOffOnBeginPending: .swapBegin
+        func pendingWakeQuery(redrawIndex: Int?) -> VPhoneDCPAFK.Operation? {
+            // Publishing the first SWAP_BEGIN archives the last pre-wake
+            // swap. The index is already zero while its reply is pending.
+            switch (self, redrawIndex) {
+            case (.displayOffOnHPDPending, nil): .hpd
+            case (.displayOffOnTimingsPending, nil): .timing
+            case (.displayOffOnColorsPending, nil): .color
+            case (.displayOffOnBeginPending, 0): .swapBegin
+            case (.displayOffOnRedrawHPDPending, .some): .hpd
+            case (.displayOffOnRedrawTimingsPending, .some): .timing
+            case (.displayOffOnRedrawColorsPending, .some): .color
             default: nil
             }
         }
