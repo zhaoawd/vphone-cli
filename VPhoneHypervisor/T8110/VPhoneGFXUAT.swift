@@ -47,6 +47,9 @@ struct VPhoneGFXUATLayout {
     static let taDoorbellMessage: UInt64 = 0x0083_0000_0000_0000
     static let deviceControlDoorbellMessage: UInt64 = 0x0084_0000_0000_0000
     static let fwctrlDoorbellMessage: UInt64 = 0x0085_0000_0000_0000
+    static let hostHaltDoorbellTag: UInt64 = 0x0086_0000_0000_0000
+    static let hostHaltCookie: UInt64 = 0x0000_0481_2C00_4B1D
+    static let hostHaltWrongCookie: UInt64 = 0x0000_0481_2C00_4B1E
     static let earlyWakeDoorbellMessage: UInt64 = 0x0087_0000_0000_0000
     static let badDoorbellMessage: UInt64 = 0x0088_0000_0000_0000
     static let deviceControlEarlyWakeCommand: UInt32 = 0x0A
@@ -84,6 +87,10 @@ struct VPhoneGFXUATLayout {
     static let h11TAChannelAuxOffset = h11ControlPageOffset + 0x2300
     static let h11TAMicroOpOffset = h11ControlPageOffset + 0x2400
     static let h11EventEntriesOffset = 5 * pageSize
+    static let h11RegionDHaltCookieOffset = 0x4BF0
+    static let h11RegionDHaltStateOffset = 0x4C00
+    static let h11RegionDHaltFlagOffset = 0x4C10
+    static let h11HaltStatusBlockOffset = 7 * pageSize + 0x3300
 
     /// Shared-region page flags using SPRR index 7 (EL1 rw-, GL1 rw-).
     static let sharedRAMLeafFlags: UInt64 = 0x0060_0000_0000_0743 // AttrIndx=0 (Normal WB), SH=IS, AF=1
@@ -104,6 +111,9 @@ struct VPhoneGFXUATLayout {
         case deviceControlMMUFlush
         case earlyWakeGated
         case earlyWake
+        case hostHaltBadCookie
+        case hostHaltWait
+        case hostHaltRecover
     }
 
     struct PPLHandoff: Encodable, Equatable {
@@ -156,6 +166,14 @@ struct VPhoneGFXUATLayout {
         let taChannelReadPointer: UInt32?
         let taChannelCachedWritePointer: UInt32?
         let taChannelWritePointer: UInt32?
+        let haltCookie: String?
+        let haltState: UInt32?
+        let haltFlag: UInt32?
+        let haltStatusState: UInt32?
+        let haltStatusRequested: UInt32?
+        let haltStatusAck: UInt32?
+        let haltStatusCount: UInt32?
+        let observedHaltStates: [UInt32]?
     }
 
     let gptbatBase: UInt64
@@ -198,7 +216,8 @@ struct VPhoneGFXUATLayout {
         case .badMessage: return Self.badMessageTag | low44
         case .badMagic, .hostMapDisabled, .minimal, .fenderPower, .fwctrlFlush,
              .badDoorbell, .deviceControlEvent, .deviceControlBadCommand,
-             .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake:
+             .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake,
+             .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover:
             return Self.initDataMessageTag | low44
         }
     }
@@ -217,8 +236,22 @@ struct VPhoneGFXUATLayout {
         case .submitTA: [Self.taDoorbellMessage]
         case .earlyWakeGated: [Self.earlyWakeDoorbellMessage]
         case .earlyWake: [Self.deviceControlDoorbellMessage, Self.earlyWakeDoorbellMessage]
+        case .hostHaltBadCookie: [Self.hostHaltDoorbellTag | Self.hostHaltWrongCookie]
+        case .hostHaltWait: [Self.hostHaltDoorbellTag | Self.hostHaltCookie]
+        case .hostHaltRecover: [Self.hostHaltDoorbellTag | Self.hostHaltCookie, Self.deviceControlDoorbellMessage]
         case .bootOnly, .badMessage, .badMagic, .hostMapDisabled, .minimal, .fenderPower:
             []
+        }
+    }
+
+    /// Guest virtual address of `RegionD[+0x4c00]` (`haltState`) watched during
+    /// `0x86` Host Halt observation/recovery probes, or `nil` when unused.
+    var hostHaltStateVA: UInt64? {
+        switch variant {
+        case .hostHaltWait, .hostHaltRecover:
+            Self.sharedRegionVABase + UInt64(Self.sharedDataPages * Self.pageSize + Self.h11RegionDHaltStateOffset)
+        default:
+            nil
         }
     }
 
@@ -228,10 +261,11 @@ struct VPhoneGFXUATLayout {
         let usesExtendedH11: Bool
         let mapsSGXCore: Bool
         switch variant {
-        case .badDoorbell, .deviceControlEvent, .deviceControlBadCommand:
+        case .badDoorbell, .deviceControlEvent, .deviceControlBadCommand,
+             .hostHaltBadCookie, .hostHaltWait:
             usesExtendedH11 = true
             mapsSGXCore = false
-        case .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake:
+        case .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake, .hostHaltRecover:
             usesExtendedH11 = true
             mapsSGXCore = true
         case .bootOnly, .badMessage, .badMagic, .hostMapDisabled, .minimal, .fenderPower, .fwctrlFlush:
@@ -251,7 +285,8 @@ struct VPhoneGFXUATLayout {
         let usesGroundedFender: Bool
         switch variant {
         case .fenderPower, .badDoorbell, .deviceControlEvent, .deviceControlBadCommand,
-             .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake:
+             .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake,
+             .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover:
             usesGroundedFender = true
         case let .fwctrlFlush(context, _):
             guard context <= Self.kernelFlushContext else {
@@ -419,7 +454,8 @@ struct VPhoneGFXUATLayout {
                 data.putLE(context, at: ringPageOffset + Self.fwctrlRingEntriesOffset + 0x0C)
             }
         case .badDoorbell, .deviceControlEvent, .deviceControlBadCommand,
-             .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake:
+             .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake,
+             .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover:
             populateCoreInitData()
             populateGroundedFender()
             // Map InitData +0x08 (RegionA) to zero page so AGFAPowerHandlePowerUp's 0x8d9c sees count=0.
@@ -477,16 +513,20 @@ struct VPhoneGFXUATLayout {
                 h11Data?.putLE(UInt16(1), at: Self.h11TARingEntriesOffset + 0x14)
                 h11Data?[Self.h11TARingEntriesOffset + 0x16] = 0
                 h11Data?[Self.h11TARingEntriesOffset + 0x17] = 1
-                // TA channel header (0x90 bytes), state (+0x50 capacity=16), command pointer ring, and micro-op 8 (NOOP).
+                // TA channel header (0x90 bytes), state (+0x50 capacity=16), aux scheduler state
+                // (queue/pid indices 0xff/0xff so 0x108a8 allocates slots dynamically), command pointer
+                // ring, and 8-byte micro-op 10 (0x0a: registers queue via 0x19144 -> 0x108a8).
                 h11Data?.putLE(h11VA(Self.h11TAChannelStateOffset), at: Self.h11TAChannelOffset + 0x00)
                 h11Data?.putLE(h11VA(Self.h11TAChannelCmdRingOffset), at: Self.h11TAChannelOffset + 0x08)
                 h11Data?.putLE(h11VA(7 * Self.pageSize), at: Self.h11TAChannelOffset + 0x18)
                 h11Data?.putLE(UInt32(1), at: Self.h11TAChannelOffset + 0x44)
                 h11Data?.putLE(h11VA(Self.h11TAChannelAuxOffset), at: Self.h11TAChannelOffset + 0x7C)
+                h11Data?[Self.h11TAChannelAuxOffset + 0x00] = 0xFF
+                h11Data?[Self.h11TAChannelAuxOffset + 0x01] = 0xFF
                 h11Data?.putLE(UInt32(16), at: Self.h11TAChannelStateOffset + 0x50)
                 h11Data?.putLE(h11VA(Self.h11TAMicroOpOffset), at: Self.h11TAChannelCmdRingOffset + 0x00)
-                h11Data?.putLE(UInt32(8), at: Self.h11TAMicroOpOffset + 0x00)
-                h11Data?.putLE(UInt32.max, at: Self.h11TAMicroOpOffset + 0x0C)
+                h11Data?.putLE(UInt32(10), at: Self.h11TAMicroOpOffset + 0x00)
+                h11Data?.putLE(UInt32(0), at: Self.h11TAMicroOpOffset + 0x04)
             case .earlyWakeGated:
                 // Enable RegionC +0x78=1 and RegionE +0x684=1 while leaving firmware's internal
                 // early-wake gate [0xec178] == 0 so doorbell 0x87 is gated off cleanly at 0x348d8.
@@ -503,6 +543,18 @@ struct VPhoneGFXUATLayout {
                 let dcEntriesOffset = 3 * Self.pageSize
                 h11Data?.putLE(Self.deviceControlEarlyWakeCommand, at: dcEntriesOffset + 0x00)
                 h11Data?.putLE(UInt32(1), at: dcEntriesOffset + 0x04)
+            case .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover:
+                // Dedicated [RegionB+0x26c] host-halt status block and 44-bit RegionD[+0x4bf0] cookie.
+                data.putLE(h11VA(Self.h11HaltStatusBlockOffset), at: regionBOffset + 0x26C)
+                h11Data?.putLE(Self.hostHaltCookie, at: Self.h11RegionDHaltCookieOffset)
+                if variant == .hostHaltRecover {
+                    // Prepare post-recovery DeviceControl cmd 0x29 (DestroyQueue) to verify ep 0x21 re-registration.
+                    let dcEntriesOffset = 3 * Self.pageSize
+                    h11Data?.putLE(Self.deviceControlDestroyQueueCommand, at: dcEntriesOffset + 0x00)
+                    h11Data?.putLE(h11VA(Self.h11DestroyQueueStructOffset), at: dcEntriesOffset + 0x04)
+                    h11Data?.putLE(Self.destroyQueueEventTag, at: dcEntriesOffset + 0x0C)
+                    h11Data?[Self.h11DestroyQueueStructOffset + 0x01] = 0xFF
+                }
             case .badDoorbell:
                 break
             default:
@@ -517,6 +569,9 @@ struct VPhoneGFXUATLayout {
     /// from `0` to `1` immediately before ringing `doorbellMessages[step]`
     /// at an online idle `WFI`, mirroring live AP driver ordering.
     func doorbellWritePointerOffset(step: Int) -> Int? {
+        if variant == .hostHaltRecover {
+            return step == 1 ? Self.h11DeviceControlWritePtrOffset : nil
+        }
         guard step == 0 else { return nil }
         switch variant {
         case .deviceControlEvent, .deviceControlBadCommand, .deviceControlMMUFlush, .earlyWake:
@@ -528,7 +583,8 @@ struct VPhoneGFXUATLayout {
         }
     }
 
-    func report(gptbat: Data, ppl: Data, sharedData: Data, h11Data: Data? = nil) throws -> Report {
+    func report(gptbat: Data, ppl: Data, sharedData: Data, h11Data: Data? = nil,
+                observedHaltStates: [UInt32]? = nil) throws -> Report {
         guard gptbat.count == Self.gptbatSize, ppl.count == Self.pplSize,
               sharedData.count == Self.sharedDataBytes,
               (h11Data == nil) == (initialH11Data == nil),
@@ -581,6 +637,14 @@ struct VPhoneGFXUATLayout {
         var taChannelReadPointer: UInt32?
         var taChannelCachedWritePointer: UInt32?
         var taChannelWritePointer: UInt32?
+        var haltCookie: String?
+        var haltState: UInt32?
+        var haltFlag: UInt32?
+        var haltStatusState: UInt32?
+        var haltStatusRequested: UInt32?
+        var haltStatusAck: UInt32?
+        var haltStatusCount: UInt32?
+        var haltStates: [UInt32]?
         switch variant {
         case .fenderPower, .badDoorbell, .earlyWakeGated:
             gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
@@ -618,6 +682,30 @@ struct VPhoneGFXUATLayout {
                 taChannelCachedWritePointer = h11Data.u32(Self.h11TAChannelOffset + 0x24)
                 taChannelWritePointer = h11Data.u32(Self.h11TAChannelOffset + 0x28)
             }
+        case .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover:
+            gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
+            if let h11Data {
+                haltCookie = hex(h11Data.u64(Self.h11RegionDHaltCookieOffset))
+                haltState = h11Data.u32(Self.h11RegionDHaltStateOffset)
+                haltFlag = h11Data.u32(Self.h11RegionDHaltFlagOffset)
+                haltStatusState = h11Data.u32(Self.h11HaltStatusBlockOffset + 0x00)
+                haltStatusRequested = h11Data.u32(Self.h11HaltStatusBlockOffset + 0x04)
+                haltStatusAck = h11Data.u32(Self.h11HaltStatusBlockOffset + 0x08)
+                haltStatusCount = h11Data.u32(Self.h11HaltStatusBlockOffset + 0x1C)
+                haltStates = observedHaltStates
+                if variant == .hostHaltRecover {
+                    deviceControlReadPointer = h11Data.u32(Self.h11DeviceControlReadPtrOffset)
+                    deviceControlCachedWritePointer = h11Data.u32(Self.h11DeviceControlCachedWritePtrOffset)
+                    deviceControlWritePointer = h11Data.u32(Self.h11DeviceControlWritePtrOffset)
+                    deviceControlProcessedCount = h11Data.u32(0x8A38)
+                    eventRingReadPointer = h11Data.u32(Self.h11EventHeaderOffset)
+                    eventRingWritePointer = h11Data.u32(Self.h11EventHeaderOffset + 0x20)
+                    if (eventRingWritePointer ?? 0) > 0 {
+                        eventType = h11Data.u32(Self.h11EventEntriesOffset + 0x00)
+                        eventPayload = hex(h11Data.u64(Self.h11EventEntriesOffset + 0x04))
+                    }
+                }
+            }
         case .bootOnly, .badMessage, .badMagic, .hostMapDisabled, .minimal:
             break
         }
@@ -651,6 +739,14 @@ struct VPhoneGFXUATLayout {
                       taRingWritePointer: taRingWritePointer,
                       taChannelReadPointer: taChannelReadPointer,
                       taChannelCachedWritePointer: taChannelCachedWritePointer,
-                      taChannelWritePointer: taChannelWritePointer)
+                      taChannelWritePointer: taChannelWritePointer,
+                      haltCookie: haltCookie,
+                      haltState: haltState,
+                      haltFlag: haltFlag,
+                      haltStatusState: haltStatusState,
+                      haltStatusRequested: haltStatusRequested,
+                      haltStatusAck: haltStatusAck,
+                      haltStatusCount: haltStatusCount,
+                      observedHaltStates: haltStates)
     }
 }

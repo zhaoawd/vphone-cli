@@ -793,4 +793,75 @@ private func testGFXUATCommandAndFenderIO() throws {
                                 sharedData: h9Layout.initialSharedData,
                                 h11Data: Data(count: VPhoneGFXUATLayout.h11DataBytes))
     }
+
+    // H12: Opt-in DFenderMGPUCfg +0x1500 (`allowPowerUp`), SGX Core `.powerUp` profile, and 0x86 Host Halt layouts.
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.dfenderMGPUCoreMaskOffset, write: nil) == nil)
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.dfenderMGPUCoreMaskOffset, write: 0) == nil)
+    var legacyPowerUp = try VPhoneGFXFenderIO(sgx: sgxPower, profile: .legacyGFenderCfg, allowPowerUp: true)
+    try check(legacyPowerUp.access(ipa: sgxPower.base + VPhoneGFXFenderIO.dfenderMGPUCoreMaskOffset, write: nil) == nil)
+    var powerUpFender = try VPhoneGFXFenderIO(sgx: sgxPower, profile: .fenderPower, allowPowerUp: true)
+    try check(powerUpFender.allowPowerUp)
+    try check(powerUpFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.dfenderMGPUCoreMaskOffset, write: nil) == 0)
+    try check(powerUpFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.dfenderMGPUCoreMaskOffset, write: 1) == nil)
+    for badOffset: UInt64 in [0xD0_14FC, 0xD0_1504, 0xD1_0000, 0xD1_0010, 0xD1_1008] {
+        try check(powerUpFender.access(ipa: sgxPower.base + badOffset, write: nil) == nil)
+        try check(powerUpFender.access(ipa: sgxPower.base + badOffset, write: 0) == nil)
+    }
+    try check(powerUpFender.log == [.init(offset: VPhoneGFXFenderIO.dfenderMGPUCoreMaskOffset, write: false, value: 0)])
+
+    // SGX Core `.powerUp`: 92 empirically hit 64-bit offsets (84 WO, 1 RO, 7 RW) + 2 `.mmuFlush` offsets; logLimit = 256.
+    try check(VPhoneGFXSGXIO.powerUpWriteOnlyOffsets.count == 84 &&
+              VPhoneGFXSGXIO.powerUpReadOnlyOffsets.count == 1 &&
+              VPhoneGFXSGXIO.powerUpReadWriteOffsets.count == 7 &&
+              VPhoneGFXSGXIO.powerUpWriteOnlyOffsets.isDisjoint(with: VPhoneGFXSGXIO.powerUpReadOnlyOffsets) &&
+              VPhoneGFXSGXIO.powerUpWriteOnlyOffsets.isDisjoint(with: VPhoneGFXSGXIO.powerUpReadWriteOffsets) &&
+              VPhoneGFXSGXIO.powerUpReadOnlyOffsets.isDisjoint(with: VPhoneGFXSGXIO.powerUpReadWriteOffsets))
+    var sgxPowerUp = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .powerUp)
+    try check(sgxPowerUp.logLimit == 256 && sgxIO.logLimit == 64)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_7608, width: 8, write: 3) == 3)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_7608, width: 8, write: nil) == nil)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_7608, width: 4, write: 3) == nil)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_C058, width: 8, write: 0) == 0)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_0A08, width: 8, write: 0xA_0002_0C3C) == 0xA_0002_0C3C)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_3028, width: 8, write: nil) == 0)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_3028, width: 8, write: 1) == nil)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_5200, width: 8, write: nil) == 0)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_5200, width: 8, write: 0x1_0000) == 0x1_0000)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_5200, width: 8, write: nil) == 0x1_0000)
+    try check(sgxPowerUp.access(ipa: flushCmdIPA, width: 8, write: flushValue) == flushValue)
+    try check(sgxPowerUp.access(ipa: flushStatusIPA, width: 8, write: nil) == 0)
+    for unhitOffset: UInt64 in [0x0, 0x0_1048, 0x0_1108, 0x0_1B08, 0x0_40E0, 0x1_5050, 0x1_7610, 0x1_C054, 0x2_0000] {
+        try check(sgxPowerUp.access(ipa: sgxPowerUp.base + unhitOffset, width: 8, write: nil) == nil)
+        try check(sgxPowerUp.access(ipa: sgxPowerUp.base + unhitOffset, width: 8, write: 0) == nil)
+    }
+    try check(sgxPowerUp.log.count == 9)
+    var sgxPowerUpBounded = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .powerUp)
+    for _ in 0 ..< 256 { try check(sgxPowerUpBounded.access(ipa: sgxPowerUpBounded.base + 0x1_3028, width: 8, write: nil) == 0) }
+    try check(sgxPowerUpBounded.access(ipa: sgxPowerUpBounded.base + 0x1_3028, width: 8, write: nil) == nil &&
+              sgxPowerUpBounded.log.count == 256)
+
+    // H12 Host Halt (0x86) layouts: cookie mismatch, watchpoint wait, and 4-state recovery + post-recovery cmd 0x29.
+    let expectedHaltVA = VPhoneGFXUATLayout.sharedRegionVABase +
+        UInt64(VPhoneGFXUATLayout.sharedDataPages * VPhoneGFXUATLayout.pageSize + VPhoneGFXUATLayout.h11RegionDHaltStateOffset)
+    let haltBad = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .hostHaltBadCookie)
+    try check(haltBad.sgxCorePhysical == nil && haltBad.hostHaltStateVA == nil &&
+              haltBad.doorbellMessages == [VPhoneGFXUATLayout.hostHaltDoorbellTag | VPhoneGFXUATLayout.hostHaltWrongCookie] &&
+              haltBad.doorbellWritePointerOffset(step: 0) == nil)
+    let haltWait = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .hostHaltWait)
+    try check(haltWait.sgxCorePhysical == nil && haltWait.hostHaltStateVA == expectedHaltVA &&
+              haltWait.doorbellMessages == [VPhoneGFXUATLayout.hostHaltDoorbellTag | VPhoneGFXUATLayout.hostHaltCookie] &&
+              haltWait.doorbellWritePointerOffset(step: 0) == nil)
+    let haltRecover = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .hostHaltRecover)
+    try check(haltRecover.sgxCorePhysical == sgxPower.base && haltRecover.hostHaltStateVA == expectedHaltVA &&
+              haltRecover.doorbellMessages == [VPhoneGFXUATLayout.hostHaltDoorbellTag | VPhoneGFXUATLayout.hostHaltCookie,
+                                               VPhoneGFXUATLayout.deviceControlDoorbellMessage] &&
+              haltRecover.doorbellWritePointerOffset(step: 0) == nil &&
+              haltRecover.doorbellWritePointerOffset(step: 1) == VPhoneGFXUATLayout.h11DeviceControlWritePtrOffset)
+    let haltReport = try haltRecover.report(gptbat: emptyGPT, ppl: haltRecover.initialPPL,
+                                            sharedData: haltRecover.initialSharedData,
+                                            h11Data: haltRecover.initialH11Data,
+                                            observedHaltStates: [1, 3])
+    try check(haltReport.haltCookie == "0x4812c004b1d" && haltReport.haltState == 0 && haltReport.haltFlag == 0 &&
+              haltReport.haltStatusState == 0 && haltReport.haltStatusCount == 0 &&
+              haltReport.observedHaltStates == [1, 3])
 }

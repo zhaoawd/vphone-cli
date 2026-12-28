@@ -30,6 +30,9 @@ enum VPhoneASCEntry {
         case gfxAGXDevCtrlBadCmd = "agx-devctrl-bad-cmd", gfxAGXSubmitTATrap = "agx-submit-ta-trap"
         case gfxAGXGPUMMUTrap = "agx-gpu-mmu-trap", gfxAGXGPUMMUFlush = "agx-gpu-mmu-flush"
         case gfxAGXEarlyWakeGated = "agx-early-wake-gated", gfxAGXEarlyWakeTrap = "agx-early-wake-trap"
+        case gfxAGXHaltBadCookie = "agx-halt-bad-cookie", gfxAGXHaltWait = "agx-halt-wait"
+        case gfxAGXHaltRecover = "agx-halt-recover"
+        case gfxAGXEarlyWakePowerUp = "agx-early-wake-powerup", gfxAGXSubmitTAPowerUp = "agx-submit-ta-powerup"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -96,7 +99,9 @@ enum VPhoneASCEntry {
                                   .gfxAGXQuiesce, .gfxUATWake, .gfxUATWakeFWCtrl, .gfxUATWakeBadReset,
                                   .gfxAGXDoorbellBad, .gfxAGXDevCtrlEvent, .gfxAGXDevCtrlBadCmd,
                                   .gfxAGXSubmitTATrap, .gfxAGXGPUMMUTrap, .gfxAGXGPUMMUFlush,
-                                  .gfxAGXEarlyWakeGated, .gfxAGXEarlyWakeTrap]
+                                  .gfxAGXEarlyWakeGated, .gfxAGXEarlyWakeTrap,
+                                  .gfxAGXHaltBadCookie, .gfxAGXHaltWait, .gfxAGXHaltRecover,
+                                  .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -138,19 +143,32 @@ enum VPhoneASCEntry {
             case .gfxAGXDoorbellBad: .badDoorbell
             case .gfxAGXDevCtrlEvent: .deviceControlEvent
             case .gfxAGXDevCtrlBadCmd: .deviceControlBadCommand
-            case .gfxAGXSubmitTATrap: .submitTA
+            case .gfxAGXSubmitTATrap, .gfxAGXSubmitTAPowerUp: .submitTA
             case .gfxAGXGPUMMUTrap, .gfxAGXGPUMMUFlush: .deviceControlMMUFlush
             case .gfxAGXEarlyWakeGated: .earlyWakeGated
-            case .gfxAGXEarlyWakeTrap: .earlyWake
+            case .gfxAGXEarlyWakeTrap, .gfxAGXEarlyWakePowerUp: .earlyWake
+            case .gfxAGXHaltBadCookie: .hostHaltBadCookie
+            case .gfxAGXHaltWait: .hostHaltWait
+            case .gfxAGXHaltRecover: .hostHaltRecover
             default: nil
             }
         }
-        var gfxAGXAcceptNotificationEnabled: Bool { self == .gfxAGXDevCtrlEvent }
+        var gfxAGXAcceptNotificationEnabled: Bool {
+            self == .gfxAGXDevCtrlEvent || self == .gfxAGXHaltRecover
+        }
         var gfxSGXProfile: VPhoneGFXSGXIO.Profile? {
-            self == .gfxAGXGPUMMUFlush ? .mmuFlush : nil
+            switch self {
+            case .gfxAGXGPUMMUFlush: .mmuFlush
+            case .gfxAGXHaltRecover, .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp: .powerUp
+            default: nil
+            }
+        }
+        var gfxFenderPowerUpEnabled: Bool {
+            self == .gfxAGXHaltRecover || self == .gfxAGXEarlyWakePowerUp || self == .gfxAGXSubmitTAPowerUp
         }
         var gfxRecordSGXMMIOFault: Bool {
-            self == .gfxAGXGPUMMUTrap || self == .gfxAGXSubmitTATrap || self == .gfxAGXEarlyWakeTrap
+            self == .gfxAGXGPUMMUTrap || self == .gfxAGXSubmitTATrap || self == .gfxAGXEarlyWakeTrap ||
+                gfxFenderPowerUpEnabled
         }
         var gfxUATWakeEnabled: Bool {
             self == .gfxUATWake || self == .gfxUATWakeFWCtrl || self == .gfxUATWakeBadReset
@@ -168,7 +186,9 @@ enum VPhoneASCEntry {
                  .gfxAGXQuiesce, .gfxUATWake, .gfxUATWakeFWCtrl, .gfxUATWakeBadReset,
                  .gfxAGXDoorbellBad, .gfxAGXDevCtrlEvent, .gfxAGXDevCtrlBadCmd,
                  .gfxAGXSubmitTATrap, .gfxAGXGPUMMUTrap, .gfxAGXGPUMMUFlush,
-                 .gfxAGXEarlyWakeGated, .gfxAGXEarlyWakeTrap: .fenderPower
+                 .gfxAGXEarlyWakeGated, .gfxAGXEarlyWakeTrap,
+                 .gfxAGXHaltBadCookie, .gfxAGXHaltWait, .gfxAGXHaltRecover,
+                 .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp: .fenderPower
             default: nil
             }
         }
@@ -582,7 +602,8 @@ enum VPhoneASCEntry {
                            allowClusterConfigRMW: mode.gfxCPUClusterConfigEnabled) : nil
         let gfxFender = try mode.gfxFenderProfile.map {
             try VPhoneGFXFenderIO(sgx: board?.devices["sgx"], profile: $0,
-                                  allowSleepFlag: mode.gfxFenderSleepFlagEnabled)
+                                  allowSleepFlag: mode.gfxFenderSleepFlagEnabled,
+                                  allowPowerUp: mode.gfxFenderPowerUpEnabled)
         }
         let gfxSGX = try mode.gfxSGXProfile.map {
             try VPhoneGFXSGXIO(sgx: board?.devices["sgx"], profile: $0)
@@ -812,11 +833,17 @@ enum VPhoneASCEntry {
             framebuffers.append(ram)
             return layer
         }
+        var observedHaltStates = [UInt32]()
+        let haltStateBuffer = (uat?.hostHaltStateVA != nil)
+            ? uatH11Data.map { UnsafeMutableRawPointer($0 + VPhoneGFXUATLayout.h11RegionDHaltStateOffset) }
+            : nil
         return try VPhoneFirmwareEntry.observe(target, member: image.tag,
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
                                                gfx: mode.gfxSetup ? tables.map { VPhoneGFXEntry($0, restriction: restriction) } : nil,
                                                gfxCPU: gfxCPU, gfxFender: gfxFender, gfxSGX: gfxSGX, gfxUAT: uat,
+                                               haltStateBuffer: haltStateBuffer,
+                                               onHaltState: { observedHaltStates.append($0) },
                                                stageAGXDoorbell: { step in
                                                    if let uat, let uatH11Data,
                                                       let offset = uat.doorbellWritePointerOffset(step: step) {
@@ -885,7 +912,8 @@ enum VPhoneASCEntry {
                 let ppl = Data(bytes: uatPPL, count: VPhoneGFXUATLayout.pplSize)
                 let shared = Data(bytes: uatSharedData, count: VPhoneGFXUATLayout.sharedDataBytes)
                 let h11 = uatH11Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h11DataBytes) }
-                result.gfxUAT = try uat.report(gptbat: gpt, ppl: ppl, sharedData: shared, h11Data: h11)
+                result.gfxUAT = try uat.report(gptbat: gpt, ppl: ppl, sharedData: shared, h11Data: h11,
+                                               observedHaltStates: observedHaltStates.isEmpty ? nil : observedHaltStates)
             }
             return result
         }

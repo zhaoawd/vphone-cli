@@ -166,6 +166,8 @@ enum VPhoneFirmwareEntry {
                         gfxFender initialGFXFender: VPhoneGFXFenderIO? = nil,
                         gfxSGX initialGFXSGX: VPhoneGFXSGXIO? = nil,
                         gfxUAT: VPhoneGFXUATLayout? = nil,
+                        haltStateBuffer: UnsafeMutableRawPointer? = nil,
+                        onHaltState: ((UInt32) -> Void)? = nil,
                         stageAGXDoorbell: ((Int) -> Void)? = nil,
                         io initial: VPhoneASCIOP? = nil,
                         smc initialSMC: VPhoneDCPSMC? = nil,
@@ -204,6 +206,10 @@ enum VPhoneFirmwareEntry {
         var gfxEndpoints = [UInt8]()
         let agxInitMessage = gfxUAT?.initMessage
         let agxDoorbells = gfxUAT?.doorbellMessages ?? []
+        let haltStateVA = gfxUAT?.hostHaltStateVA
+        var haltWatchpointArmed = false
+        var haltStatesSeen = [UInt32]()
+        var hostHaltWaited = false
         var peerMode: VPhoneASCEntry.Mode?
         var delay: VPhoneASCEntry.Mode.Delay?
         var helloReadBeforeWait: Bool?
@@ -450,10 +456,55 @@ enum VPhoneFirmwareEntry {
                 guard case let .asc(mode, image, _) = target,
                       mode.translatedStores || (gfx != nil && fault.syndrome >> 26 == 0x18) ||
                           (guarded != nil && fault.syndrome >> 26 == 0x30) ||
+                          (haltWatchpointArmed && fault.syndrome >> 26 == 0x34) ||
                           (guarded?.usesShadowTables == true && fault.syndrome >> 26 == 0x24) ||
                           ((gfxQuiesce || !agxDoorbells.isEmpty) && fault.syndrome >> 26 == 1),
                       pc >= image.base, pc - image.base < codeEnd - physical else { break }
             } else if pc < physical || pc >= codeEnd { break }
+            if haltWatchpointArmed, translated, fault.syndrome >> 26 == 0x34,
+               let haltStateVA, let haltStateBuffer, case let .asc(mode, image, _) = target {
+                guard fault.virtual_address == haltStateVA, guarded?.active != true else { break }
+                let state = UInt32(littleEndian: haltStateBuffer.load(as: UInt32.self))
+                if mode == .gfxAGXHaltWait {
+                    haltStatesSeen.append(state)
+                    onHaltState?(state)
+                    hostHaltWaited = true
+                    break
+                }
+                guard mode == .gfxAGXHaltRecover, pc.isMultiple(of: 4),
+                      pc - image.base <= UInt64(image.codeBytes - 4) else { break }
+                let word = image.memory.u32(Int(pc - image.base))
+                // Match 32-bit unsigned-offset LDR Wt, [Xn, #imm12] polling RegionD[+0x4c00].
+                guard word & 0xFFC0_0000 == 0xB940_0000 else { break }
+                let rt = word & 31
+                let rn = (word >> 5) & 31
+                let imm = UInt64(((word >> 10) & 0xFFF) * 4)
+                guard rt != 31, rn != 31 else { break }
+                var baseAddress: UInt64 = 0
+                try requireHV(hv_vcpu_get_reg(cpu, hv_reg_t(rawValue: HV_REG_X0.rawValue + rn), &baseAddress),
+                              "read halt poll base")
+                guard baseAddress &+ imm == haltStateVA else { break }
+                let reply: UInt32
+                if state == 1, haltStatesSeen.isEmpty {
+                    reply = 2
+                } else if state == 3, haltStatesSeen == [1] {
+                    reply = 0
+                } else {
+                    break
+                }
+                haltStatesSeen.append(state)
+                onHaltState?(state)
+                haltStateBuffer.storeBytes(of: reply.littleEndian, as: UInt32.self)
+                try requireHV(hv_vcpu_set_reg(cpu, hv_reg_t(rawValue: HV_REG_X0.rawValue + rt), UInt64(reply)),
+                              "deliver host halt recovery state")
+                if reply == 0 {
+                    try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGWCR0_EL1, 0), "disarm halt watchpoint")
+                    try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGWVR0_EL1, 0), "clear halt watchpoint")
+                    haltWatchpointArmed = false
+                }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance halt poll load")
+                continue
+            }
             if let guarded, translated, fault.syndrome >> 26 == 0x30 {
                 if try guarded.breakpoint(pc, system: system) { continue }
                 break
@@ -538,6 +589,14 @@ enum VPhoneFirmwareEntry {
                 let sentCount = fifo?.sentByAP.count(where: { $0.endpoint == 0x21 }) ?? 0
                 let receivedCount = fifo?.receivedByIOP.count(where: { $0.endpoint == 0x21 }) ?? 0
                 if sentCount < agxDoorbells.count, sentCount == receivedCount {
+                    if sentCount == 0, let haltStateVA, !haltWatchpointArmed {
+                        // Arm 4-byte EL1 load-only hardware watchpoint on RegionD[+0x4c00] (BAS=0xF, LSC=01, PAC=01, E=1).
+                        try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGWVR0_EL1, haltStateVA),
+                                      "arm halt state watchpoint address")
+                        try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGWCR0_EL1, 0x1EB),
+                                      "arm halt state watchpoint control")
+                        haltWatchpointArmed = true
+                    }
                     stageAGXDoorbell?(sentCount)
                     try fifo?.sendGraphicsMessage(agxDoorbells[sentCount], endpoint: 0x21,
                                                   allowMultiple: sentCount > 0)
@@ -749,7 +808,7 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "advance DCP post-index store")
                 continue
             }
-            if translated, display != nil || gfxCPU != nil, guarded?.active != true,
+            if translated, display != nil || gfxCPU != nil || gfxSGX != nil, guarded?.active != true,
                case let .asc(_, image, _) = target,
                pc.isMultiple(of: 4), image.codeBytes >= 4, pc - image.base <= UInt64(image.codeBytes - 4),
                let operation = VPhoneARM64PreIndex(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome) {
@@ -758,12 +817,13 @@ enum VPhoneFirmwareEntry {
                 var address: UInt64 = 0, operand: UInt64 = 0
                 try requireHV(hv_vcpu_get_reg(cpu, base, &address), "read DCP indexed base")
                 guard operation.matches(base: address, far: fault.virtual_address) else { break }
-                if operation.store {
+                if operation.store, operation.data != 31 {
                     try requireHV(hv_vcpu_get_reg(cpu, data, &operand), "read DCP indexed store")
                 }
                 let response = display?.access(ipa: fault.physical_address, write: operation.store ? operand : nil,
                                                tuning: tuning) ??
-                    gfxCPU?.access(ipa: fault.physical_address, write: operation.store ? operand : nil, tuning: tuning)
+                    gfxCPU?.access(ipa: fault.physical_address, write: operation.store ? operand : nil, tuning: tuning) ??
+                    gfxSGX?.access(ipa: fault.physical_address, width: 8, write: operation.store ? operand : nil)
                 guard let value = response else { break }
                 if !operation.store {
                     try requireHV(hv_vcpu_set_reg(cpu, data, value), "return DCP indexed load")
@@ -1017,6 +1077,11 @@ enum VPhoneFirmwareEntry {
             if register.isPhysicalCounter { try monitor?.afterCounter(pc + 4) }
         }
         displayTiming?.elapsedNanoseconds = DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
+        if haltWatchpointArmed {
+            try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGWCR0_EL1, 0), "cleanup halt watchpoint control")
+            try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGWVR0_EL1, 0), "cleanup halt watchpoint address")
+            haltWatchpointArmed = false
+        }
         try vectorObserver?.close()
         try guarded?.close()
         try gfx?.close(cpu)
@@ -1036,6 +1101,7 @@ enum VPhoneFirmwareEntry {
             case _ where stores.count >= 1024: kind = "storeLimit"
             case 0x30 where vectorObserver?.report != nil: kind = "guestDataAbort"
             case 0x30 where unexpectedResetTrap == pc: kind = "unexpectedReset"
+            case 0x34 where hostHaltWaited: kind = "hostHaltWait"
             case 0x30 where gfx != nil:
                 kind = guarded?.stop ?? (gfx?.breakpoint == pc ? "guestSynchronous" : "unexpectedDebugExit")
             case 1:

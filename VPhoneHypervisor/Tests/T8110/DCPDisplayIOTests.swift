@@ -6,20 +6,25 @@ func testASCDisplay(_ board: VPhoneD16Board) throws {
     let fields: UInt32 = (0xF8 << 24) | (3 << 10) | (8 << 5)
     let load = fields | (1 << 22) | (8 << 12)
     let store = fields | (8 << 12) | 9
+    let zeroStore = fields | (0x58 << 12) | 31
     guard let ldr = VPhoneARM64PreIndex(word: load, syndrome: read),
           let str = VPhoneARM64PreIndex(word: store, syndrome: write),
+          let strZero = VPhoneARM64PreIndex(word: zeroStore, syndrome: write),
           let negative = VPhoneARM64PreIndex(word: fields | (504 << 12) | 2, syndrome: write)
     else { throw TestFailure("Missing pre-index store or load") }
     try check(ldr.base == 8 && ldr.data == 0 && !ldr.store && ldr.displacement == 8)
     try check(str.base == 8 && str.data == 9 && str.store && str.matches(base: 16, far: 24))
+    try check(strZero.base == 8 && strZero.data == 31 && strZero.store && strZero.displacement == 0x58 &&
+              strZero.matches(base: 0xFFFF_FFA0_0103_C000, far: 0xFFFF_FFA0_0103_C058))
     try check(!ldr.matches(base: 0x1001, far: 0x1009) && !ldr.matches(base: 8, far: 24))
     try check(!ldr.matches(base: UInt64.max - 7, far: 0))
     try check(negative.displacement == -8 && negative.matches(base: 24, far: 16))
     try check(!negative.matches(base: 0, far: UInt64.max - 7))
     for word in [load | 8, load | 31, load | (31 << 5), load ^ (1 << 30),
-                 load | (1 << 21), load ^ (1 << 11), load ^ (1 << 10), store] {
+                 load | (1 << 21), load ^ (1 << 11), load ^ (1 << 10), store, zeroStore] {
         try check(VPhoneARM64PreIndex(word: word, syndrome: read) == nil)
     }
+    try check(VPhoneARM64PreIndex(word: fields | (31 << 5) | 31, syndrome: write) == nil)
     try check(VPhoneARM64PreIndex(word: load, syndrome: read | (1 << 24)) == nil)
     try check(VPhoneARM64PreIndex(word: load, syndrome: read ^ 1) == nil)
     try rejects { _ = try VPhoneDCPDisplayIO(board.devices["dcp"], dcp: nil) }

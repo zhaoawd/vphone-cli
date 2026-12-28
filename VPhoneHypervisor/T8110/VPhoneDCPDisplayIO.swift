@@ -16,7 +16,7 @@ struct VPhoneARM64PreIndex {
         base = (word >> 5) & 31
         data = word & 31
         store = word & (1 << 22) == 0
-        guard base != data, base != 31, data != 31, store == (syndrome & 64 != 0) else { return nil }
+        guard base != data, base != 31, (store || data != 31), store == (syndrome & 64 != 0) else { return nil }
         displacement = Int(Int32(bitPattern: word << 11) >> 23)
     }
 

@@ -6,7 +6,8 @@ import Foundation
 /// - `.legacyGFenderCfg` (default, H8 controls): read-only `sgx.base + 0x1c`.
 /// - `.fenderPower` (H9, grounded directly from `com.apple.AGXG14P` table at
 ///   `0xfffffff007114e88`, DeviceTree `sgx` windows `[0]`/`[1]`, and `a000`/`b000`):
-///   - `DFenderMGPUCfg` (`+0xd00000`, `0x204d00000`, `sgx.windows[1].base`): `+0x1780` 32-bit W
+///   - `DFenderMGPUCfg` (`+0xd00000`, `0x204d00000`, `sgx.windows[1].base`): `+0x1780` 32-bit W,
+///     plus opt-in `+0x1500` (`allowPowerUp`) 32-bit R core-mask query (`AGFAPowerHandlePowerUp` / `0x024688`)
 ///   - `GFenderCfg` (`+0xd04000`, `0x204d04000`, `0xc000`): `+0x1c` 32-bit R (`configValue`),
 ///     plus opt-in `+0x2040` (`+0xd06040`) 32-bit R/W for hibernate-wake RMW (`a000 0x2d818` / `b000 0x35f90`)
 ///   - `GCPMS` (`+0xd10000`, `0x204d10000`, `0x4000`): `+0x100..+0x13c` (16 × 32-bit W)
@@ -26,6 +27,7 @@ struct VPhoneGFXFenderIO {
 
     static let configOffset: UInt64 = 0x1C
     static let dfenderMGPUOffset: UInt64 = 0xD0_0000
+    static let dfenderMGPUCoreMaskOffset: UInt64 = 0xD0_1500
     static let dfenderMGPUPowerOffset: UInt64 = 0xD0_1780
     static let gfenderCfgOffset: UInt64 = 0xD0_4000
     static let gfenderCfgCoreOffset: UInt64 = 0xD0_401C
@@ -40,11 +42,12 @@ struct VPhoneGFXFenderIO {
     let configValue: UInt32
     let profile: Profile
     let allowSleepFlag: Bool
+    let allowPowerUp: Bool
     private(set) var registers = [UInt64: UInt32]()
     private(set) var log = [Access]()
 
     init(sgx: VPhoneD16Device?, configValue: UInt32 = 0, profile: Profile = .legacyGFenderCfg,
-         allowSleepFlag: Bool = false) throws {
+         allowSleepFlag: Bool = false, allowPowerUp: Bool = false) throws {
         let page = UInt64(VPhoneDeviceRAM.pageSize)
         let limit: UInt64 = 1 << 36
         guard let sgx, sgx.compatible == "gpu,t8110",
@@ -65,6 +68,7 @@ struct VPhoneGFXFenderIO {
         self.configValue = configValue
         self.profile = profile
         self.allowSleepFlag = allowSleepFlag
+        self.allowPowerUp = allowPowerUp
     }
 
     mutating func access(ipa: UInt64, write: UInt32?) -> UInt32? {
@@ -106,6 +110,10 @@ struct VPhoneGFXFenderIO {
                 }
                 log.append(.init(offset: offset, write: write != nil, value: value))
                 return value
+            case Self.dfenderMGPUCoreMaskOffset where allowPowerUp:
+                guard write == nil else { return nil }
+                log.append(.init(offset: offset, write: false, value: 0))
+                return 0
             default:
                 return nil
             }
