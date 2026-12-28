@@ -61,6 +61,7 @@ enum VPhoneFirmwareEntry {
         let gfxCPUIO: [VPhoneGFXCPUIO.Access]?
         let gfxFenderIO: [VPhoneGFXFenderIO.Access]?
         let gfxSGXIO: [VPhoneGFXSGXIO.Access]?
+        let gfxSGXKicks: VPhoneGFXSGXIO.KickSummary?
         let smc: VPhoneDCPSMC?
         let pendingIO: VPhoneASCIOP.Pending?
         let afk: VPhoneDCPAFK?
@@ -203,6 +204,7 @@ enum VPhoneFirmwareEntry {
         var gfxQuiesce = false
         var gfxWake = false
         var gfxBadReset = false
+        var gfxGPUCompletionIRQ = false
         var gfxEndpoints = [UInt8]()
         let agxInitMessage = gfxUAT?.initMessage
         let agxDoorbells = gfxUAT?.doorbellMessages ?? []
@@ -241,6 +243,7 @@ enum VPhoneFirmwareEntry {
                 gfxQuiesce = mode.gfxUATIdleEnabled
                 gfxWake = mode.gfxUATWakeEnabled
                 gfxBadReset = mode == .gfxUATWakeBadReset
+                gfxGPUCompletionIRQ = mode.gfxGPUCompletionIRQEnabled
                 gfxEndpoints = mode.gfxRTKitEndpoints
                 discover = mode.gfxRTKitEPMAPEnabled
                 reply = true
@@ -375,7 +378,7 @@ enum VPhoneFirmwareEntry {
         execution: while true {
             // Observe a completed drain even when the peer immediately
             // refills the FIFO at the same exit.
-            if services, fifo?.messagesForIOP == 0, smc?.hasReply != true {
+            if services, fifo?.messagesForIOP == 0, smc?.hasReply != true, gfxSGX?.hasPendingGPUIRQ != true {
                 _ = io?.inboxIRQ(pending: false, line: inboxLine, edge: edge)
             }
             if delay == .acknowledgement { try fifo?.receiveHello() }
@@ -434,9 +437,10 @@ enum VPhoneFirmwareEntry {
             let timerIRQ = timerActive && !mailboxPending && delivery?.pending(timer, now: mach_absolute_time()) == true &&
                 io?.canReceive(on: .timer) == true
             let displayIRQ = !mailboxPending && !timerIRQ && display?.pipe?.currentIRQ?.pending == true
+            let gpuIRQ = !mailboxPending && !timerIRQ && !displayIRQ && gfxSGX?.hasPendingGPUIRQ == true
             let mailboxLine = smcIRQ ? VPhoneASCIOP.InboxLine.smc : inboxLine
-            let activeLine = displayIRQ ? .display : (timerIRQ ? .timer : mailboxLine)
-            let pendingIRQ = mailboxPending || timerIRQ || displayIRQ
+            let activeLine = displayIRQ ? .display : (timerIRQ ? .timer : (gpuIRQ ? .gpu : mailboxLine))
+            let pendingIRQ = mailboxPending || timerIRQ || displayIRQ || gpuIRQ
             if injectIRQ {
                 let level = io?.inboxIRQ(pending: pendingIRQ, line: activeLine, edge: edge) == true
                 if levels.last != level { levels.append(level) }
@@ -603,6 +607,22 @@ enum VPhoneFirmwareEntry {
                     guard fifo?.requestIRQ == true,
                           io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for AGX doorbell")
+                    continue
+                }
+            }
+            if translated, gfxGPUCompletionIRQ, fifo?.power == .online, fault.syndrome >> 26 == 1,
+               fault.syndrome & 3 == 0, !pendingIRQ, fifo?.messagesForIOP == 0,
+               io?.canReceive(on: .gpu) == true, let sgx = gfxSGX {
+                if sgx.cdmKickCount > sgx.gpuIRQDeliveredCount {
+                    gfxSGX?.raiseCDMCompletionIRQ()
+                    guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for CDM completion IRQ")
+                    continue
+                }
+                if sgx.vdmKickCount > sgx.gpuIRQDeliveredCount {
+                    gfxSGX?.raiseTACompletionIRQ()
+                    guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for VDM completion IRQ")
                     continue
                 }
             }
@@ -898,6 +918,10 @@ enum VPhoneFirmwareEntry {
                     result = UInt64(value)
                 } else if access.width == 4, let value = gfxFender?.access(ipa: fault.physical_address, write: write) {
                     result = UInt64(value)
+                } else if access.width == 4,
+                          let value = gfxSGX?.access(ipa: fault.physical_address, width: access.width,
+                                                     write: write.map(UInt64.init)) {
+                    result = value
                 } else if !access.store, let activeLine,
                           let event = io?.claimInbox(ipa: fault.physical_address, line: activeLine, pending: pendingIRQ) {
                     if timerIRQ, delivery?.claim() != true { break execution }
@@ -1175,7 +1199,7 @@ enum VPhoneFirmwareEntry {
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush,
                                contextPointer: tuning?.contextPointer, io: io?.log, gfxCPUIO: gfxCPU?.log,
-                               gfxFenderIO: gfxFender?.log, gfxSGXIO: gfxSGX?.log, smc: smc,
+                               gfxFenderIO: gfxFender?.log, gfxSGXIO: gfxSGX?.log, gfxSGXKicks: gfxSGX?.kickSummary, smc: smc,
                                pendingIO: pendingIO, afk: fifo?.afk,
                                afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
                                displayTiming: displayTiming,

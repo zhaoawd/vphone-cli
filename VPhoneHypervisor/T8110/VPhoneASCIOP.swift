@@ -50,6 +50,7 @@ struct VPhoneASCIOP {
     // routes the mailbox directly. The adjacent event is a deliberate
     // negative control for the same nonempty condition in the lab.
     enum InboxLine: UInt32 {
+        case gpu = 0x10000
         case display = 0x10002
         case first = 0x100A5, second = 0x100A6
         case nonempty = 0x40000, adjacent = 0x40001, smc = 0x40004
@@ -74,7 +75,7 @@ struct VPhoneASCIOP {
         guard (values[0x80C] ?? 0) & 1 != 0, profile == .fifo else { return false }
         if line == .timer { return true }
         if line == .smc { return fifoMask & 0x40000 == 0 && values[0x4120] == 1 }
-        guard line == .display || fifoMask & 0x10 == 0 else { return false }
+        guard line == .display || line == .gpu || fifoMask & 0x10 == 0 else { return false }
         guard let (index, bit) = line.bankMask else { return true }
         return masks[index] & bit == 0
     }

@@ -173,6 +173,21 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     }
     _ = fifo.access(ipa: base + 0xA94, write: 32)
     try check(fifo.claimInbox(ipa: base + 0x818, line: .first, pending: true) == nil && fifo.inboxLimit)
+    // H13: GPU hardware completion IRQ 0x10000 (bank 0 bit 0, requires AIC enable +0x80C=1, masked via +0xA00, unmasked via +0xA80).
+    var gpuIRQ = try VPhoneASCIOP(board.devices["gfx-asc"], profile: .fifo)
+    let gfxBase = board.devices["gfx-asc"]!.base
+    try check(!gpuIRQ.canReceive(on: .gpu))
+    try check(gpuIRQ.access(ipa: gfxBase + 0x80C, write: 1) == 1)
+    try check(gpuIRQ.access(ipa: gfxBase + 0xA00, write: 1) == 1)
+    try check(!gpuIRQ.canReceive(on: .gpu) && !gpuIRQ.inboxIRQ(pending: true, line: .gpu, edge: false))
+    try check(gpuIRQ.claimInbox(ipa: gfxBase + 0x818, line: .gpu, pending: true) == nil)
+    try check(gpuIRQ.access(ipa: gfxBase + 0xA80, write: 1) == 1)
+    try check(gpuIRQ.canReceive(on: .gpu) && gpuIRQ.inboxIRQ(pending: true, line: .gpu, edge: false))
+    try check(!gpuIRQ.inboxIRQ(pending: false, line: .gpu, edge: false))
+    try check(gpuIRQ.claimInbox(ipa: gfxBase + 0x818, line: .gpu, pending: true) == 0x10000)
+    try check(gpuIRQ.masks[0] == 1 && !gpuIRQ.canReceive(on: .gpu))
+    try check(gpuIRQ.claimInbox(ipa: gfxBase + 0x818, line: .gpu, pending: true) == nil)
+    try check(gpuIRQ.access(ipa: gfxBase + 0xA80, write: 1) == 1 && gpuIRQ.canReceive(on: .gpu))
     for capacity: VPhoneASCIOP.LogCapacity in [.standard, .displayCommands] {
         var observed = try VPhoneASCIOP(board.devices["dcp"], profile: .fifo, capacity: capacity)
         try check(observed.access(ipa: base + 0x80C, write: 1) == 1)

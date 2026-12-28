@@ -33,6 +33,9 @@ enum VPhoneASCEntry {
         case gfxAGXHaltBadCookie = "agx-halt-bad-cookie", gfxAGXHaltWait = "agx-halt-wait"
         case gfxAGXHaltRecover = "agx-halt-recover"
         case gfxAGXEarlyWakePowerUp = "agx-early-wake-powerup", gfxAGXSubmitTAPowerUp = "agx-submit-ta-powerup"
+        case gfxAGXSubmitCLTrap = "agx-submit-cl-trap", gfxAGXSubmitCLWait = "agx-submit-cl-wait"
+        case gfxAGXSubmitCLComplete = "agx-submit-cl-complete"
+        case gfxAGXSubmitTAKickTrap = "agx-submit-ta-kick-trap", gfxAGXSubmitTAComplete = "agx-submit-ta-complete"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -101,7 +104,9 @@ enum VPhoneASCEntry {
                                   .gfxAGXSubmitTATrap, .gfxAGXGPUMMUTrap, .gfxAGXGPUMMUFlush,
                                   .gfxAGXEarlyWakeGated, .gfxAGXEarlyWakeTrap,
                                   .gfxAGXHaltBadCookie, .gfxAGXHaltWait, .gfxAGXHaltRecover,
-                                  .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp]
+                                  .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp,
+                                  .gfxAGXSubmitCLTrap, .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete,
+                                  .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -150,21 +155,31 @@ enum VPhoneASCEntry {
             case .gfxAGXHaltBadCookie: .hostHaltBadCookie
             case .gfxAGXHaltWait: .hostHaltWait
             case .gfxAGXHaltRecover: .hostHaltRecover
+            case .gfxAGXSubmitCLTrap, .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete: .submitCompute
+            case .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete: .submitTAWork
             default: nil
             }
         }
         var gfxAGXAcceptNotificationEnabled: Bool {
-            self == .gfxAGXDevCtrlEvent || self == .gfxAGXHaltRecover
+            self == .gfxAGXDevCtrlEvent || self == .gfxAGXHaltRecover ||
+                self == .gfxAGXSubmitCLComplete || self == .gfxAGXSubmitTAComplete
+        }
+        var gfxGPUCompletionIRQEnabled: Bool {
+            self == .gfxAGXSubmitCLComplete || self == .gfxAGXSubmitTAComplete
         }
         var gfxSGXProfile: VPhoneGFXSGXIO.Profile? {
             switch self {
             case .gfxAGXGPUMMUFlush: .mmuFlush
-            case .gfxAGXHaltRecover, .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp: .powerUp
+            case .gfxAGXHaltRecover, .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp,
+                 .gfxAGXSubmitCLTrap, .gfxAGXSubmitTAKickTrap: .powerUp
+            case .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete, .gfxAGXSubmitTAComplete: .submitKick
             default: nil
             }
         }
         var gfxFenderPowerUpEnabled: Bool {
-            self == .gfxAGXHaltRecover || self == .gfxAGXEarlyWakePowerUp || self == .gfxAGXSubmitTAPowerUp
+            self == .gfxAGXHaltRecover || self == .gfxAGXEarlyWakePowerUp || self == .gfxAGXSubmitTAPowerUp ||
+                self == .gfxAGXSubmitCLTrap || self == .gfxAGXSubmitCLWait || self == .gfxAGXSubmitCLComplete ||
+                self == .gfxAGXSubmitTAKickTrap || self == .gfxAGXSubmitTAComplete
         }
         var gfxRecordSGXMMIOFault: Bool {
             self == .gfxAGXGPUMMUTrap || self == .gfxAGXSubmitTATrap || self == .gfxAGXEarlyWakeTrap ||
@@ -188,7 +203,9 @@ enum VPhoneASCEntry {
                  .gfxAGXSubmitTATrap, .gfxAGXGPUMMUTrap, .gfxAGXGPUMMUFlush,
                  .gfxAGXEarlyWakeGated, .gfxAGXEarlyWakeTrap,
                  .gfxAGXHaltBadCookie, .gfxAGXHaltWait, .gfxAGXHaltRecover,
-                 .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp: .fenderPower
+                 .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp,
+                 .gfxAGXSubmitCLTrap, .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete,
+                 .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete: .fenderPower
             default: nil
             }
         }

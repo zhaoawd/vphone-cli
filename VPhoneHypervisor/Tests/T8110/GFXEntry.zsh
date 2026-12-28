@@ -1467,3 +1467,169 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
 done
 print "gfx-agx-submit-ta-powerup verified ep 0x21 0x83 TA work submission -> AGFAPowerHandlePowerUp -> AGFACREInit (103 SGX IO) -> TA prio-0 ring & channel consumption (rptr 0->1, micro-op 10) -> clean WFI in both members"
+
+cl_trap_pcs=(0xffffff80000156dc 0xffffff80000156d8)
+cl_trap_offsets=(87772 87768)
+result=$("$lab" gfx-agx-submit-cl-trap "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    mmio=$index.gfxGuard.mmioAccess
+    [[ $(read_gfx_observation "$index.stop") == memoryWrite && $(read_gfx_observation "$index.syndrome") == 0x938c0046 ]]
+    [[ $(read_gfx_observation "$index.pc") == ${cl_trap_pcs[$slot]} && $(read_gfx_observation "$index.pcOffset") == ${cl_trap_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.accessIPA") == 0x204010200 && $(read_gfx_observation "$index.power") == online ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 6 && $(read_gfx_observation "$index.receivedByIOP") == 10 && $(read_gfx_observation "$index.receivedByIOP.9.endpoint") == 33 ]]
+    (( $(read_gfx_observation "$index.receivedByIOP.9.data") == gfx_ta_doorbell ))
+    [[ $(read_gfx_observation "$index.io") == 87 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 111 ]]
+    ! print -r -- "$result" | plutil -extract "$index.gfxSGXKicks" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 29 && $(read_gfx_observation "$index.counterReads") == 23 ]]
+    [[ $(read_gfx_observation "$mmio.pc") == ${cl_trap_pcs[$slot]} && $(read_gfx_observation "$mmio.pcOffset") == ${cl_trap_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$mmio.virtualAddress") == 0xffffffa001030200 && $(read_gfx_observation "$mmio.physicalAddress") == 0x204010200 ]]
+    [[ $(read_gfx_observation "$mmio.write") == true && $(read_gfx_observation "$mmio.width") == 4 && $(read_gfx_observation "$mmio.register") == 12 && $(read_gfx_observation "$mmio.instructionWord") == 0xb901910c ]]
+    [[ $(read_gfx_observation "$mmio.attrIndex") == 1 && $(read_gfx_observation "$mmio.leafDescriptor") == 0x60000204010447 && $(read_gfx_observation "$mmio.el1ShadowLeaf") == 0x60000204010c07 ]]
+    [[ $(read_gfx_observation "$uat.dagInitFlag") == 0 && $(read_gfx_observation "$uat.gpuPowerState") == 4 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 8 ]]
+    [[ $(read_gfx_observation "$uat.computeRingReadPointer") == 0 && $(read_gfx_observation "$uat.computeChannelReadPointer") == 1 ]]
+    [[ $(read_gfx_observation "$uat.workStamp64") == 0x0 && $(read_gfx_observation "$uat.workFWStamp32") == 0 && $(read_gfx_observation "$uat.eventRingWritePointer") == 0 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-submit-cl-trap verified negative control: Compute micro-op 3 on .powerUp traps at StartCompute 32-bit W SGX Core +0x10200 (0x204010200) in both members"
+
+result=$("$lab" gfx-agx-submit-cl-wait "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 6 && $(read_gfx_observation "$index.receivedByIOP") == 10 && $(read_gfx_observation "$index.receivedByIOP.9.endpoint") == 33 ]]
+    (( $(read_gfx_observation "$index.receivedByIOP.9.data") == gfx_ta_doorbell ))
+    [[ $(read_gfx_observation "$index.io") == 87 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 132 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.107.offset") == $((0x100f0)) && $(read_gfx_observation "$index.gfxSGXIO.107.width") == 8 && $(read_gfx_observation "$index.gfxSGXIO.107.write") == true && $(read_gfx_observation "$index.gfxSGXIO.107.value") == 0 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.123.offset") == $((0x11840)) && $(read_gfx_observation "$index.gfxSGXIO.123.width") == 8 && $(read_gfx_observation "$index.gfxSGXIO.123.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.123.value") == 0x100004000 ))
+    [[ $(read_gfx_observation "$index.gfxSGXIO.129.offset") == $((0x10180)) && $(read_gfx_observation "$index.gfxSGXIO.129.width") == 4 && $(read_gfx_observation "$index.gfxSGXIO.129.write") == true && $(read_gfx_observation "$index.gfxSGXIO.129.value") == 1 ]]
+    [[ $(read_gfx_observation "$kicks.cdmKicks") == 1 && $(read_gfx_observation "$kicks.vdmKicks") == 0 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 0 ]]
+    [[ $(read_gfx_observation "$kicks.pendingGPUIRQStatus") == 0x0 && $(read_gfx_observation "$kicks.pendingCDMCompleteMask") == 0x0 && $(read_gfx_observation "$kicks.pendingTACompleteMask") == 0x0 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 31 && $(read_gfx_observation "$index.counterReads") == 23 ]]
+    [[ $(read_gfx_observation "$uat.dagInitFlag") == 0 && $(read_gfx_observation "$uat.gpuPowerState") == 4 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 8 ]]
+    [[ $(read_gfx_observation "$uat.computeRingReadPointer") == 1 && $(read_gfx_observation "$uat.computeRingCachedWritePointer") == 1 && $(read_gfx_observation "$uat.computeRingWritePointer") == 1 ]]
+    [[ $(read_gfx_observation "$uat.computeChannelReadPointer") == 1 && $(read_gfx_observation "$uat.computeChannelCachedWritePointer") == 1 && $(read_gfx_observation "$uat.computeChannelWritePointer") == 1 ]]
+    [[ $(read_gfx_observation "$uat.workStamp64") == 0x0 && $(read_gfx_observation "$uat.workFWStamp32") == 0 && $(read_gfx_observation "$uat.eventRingWritePointer") == 0 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-submit-cl-wait verified StartCompute -> CDM_CTRL_STREAM_START (+0x11840 = 0x100004000) -> CDM_KICK (+0x10180 = 1) -> WaitForIdle WFI without completion IRQ in both members"
+
+result=$("$lab" gfx-agx-submit-cl-complete "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByIOP") == 10 && $(read_gfx_observation "$index.receivedByIOP.9.endpoint") == 33 ]]
+    (( $(read_gfx_observation "$index.receivedByIOP.9.data") == gfx_ta_doorbell ))
+    [[ $(read_gfx_observation "$index.receivedByAP") == 8 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP.6.endpoint") == 32 && $(read_gfx_observation "$index.receivedByAP.7.endpoint") == 32 ]]
+    (( $(read_gfx_observation "$index.receivedByAP.6.data") == gfx_agx_host_notify ))
+    (( $(read_gfx_observation "$index.receivedByAP.7.data") == gfx_agx_host_notify ))
+    [[ $(read_gfx_observation "$index.io") == 89 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 161 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.123.offset") == $((0x11840)) && $(read_gfx_observation "$index.gfxSGXIO.123.width") == 8 && $(read_gfx_observation "$index.gfxSGXIO.123.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.123.value") == 0x100004000 ))
+    [[ $(read_gfx_observation "$index.gfxSGXIO.129.offset") == $((0x10180)) && $(read_gfx_observation "$index.gfxSGXIO.129.width") == 4 && $(read_gfx_observation "$index.gfxSGXIO.129.write") == true && $(read_gfx_observation "$index.gfxSGXIO.129.value") == 1 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.132.offset") == $((0x10a10)) && $(read_gfx_observation "$index.gfxSGXIO.132.write") == false && $(read_gfx_observation "$index.gfxSGXIO.132.value") == $((0x20000)) ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.133.offset") == $((0x10a18)) && $(read_gfx_observation "$index.gfxSGXIO.133.write") == true && $(read_gfx_observation "$index.gfxSGXIO.133.value") == $((0x20000)) ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.134.offset") == $((0x10ad0)) && $(read_gfx_observation "$index.gfxSGXIO.134.write") == false && $(read_gfx_observation "$index.gfxSGXIO.134.value") == 1 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.135.offset") == $((0x10ad8)) && $(read_gfx_observation "$index.gfxSGXIO.135.write") == true && $(read_gfx_observation "$index.gfxSGXIO.135.value") == 1 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.140.offset") == $((0x1a450)) && $(read_gfx_observation "$index.gfxSGXIO.140.width") == 4 && $(read_gfx_observation "$index.gfxSGXIO.140.write") == false ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.141.offset") == $((0x18030)) && $(read_gfx_observation "$index.gfxSGXIO.141.write") == true && $(read_gfx_observation "$index.gfxSGXIO.141.value") == $((0x0f0000)) ]]
+    [[ $(read_gfx_observation "$kicks.cdmKicks") == 1 && $(read_gfx_observation "$kicks.vdmKicks") == 0 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 1 ]]
+    [[ $(read_gfx_observation "$kicks.pendingGPUIRQStatus") == 0x0 && $(read_gfx_observation "$kicks.pendingCDMCompleteMask") == 0x0 && $(read_gfx_observation "$kicks.pendingTACompleteMask") == 0x0 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 33 && $(read_gfx_observation "$index.counterReads") == 26 ]]
+    [[ $(read_gfx_observation "$uat.dagInitFlag") == 0 && $(read_gfx_observation "$uat.gpuPowerState") == 4 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 9 ]]
+    [[ $(read_gfx_observation "$uat.computeRingReadPointer") == 1 && $(read_gfx_observation "$uat.computeChannelReadPointer") == 1 ]]
+    [[ $(read_gfx_observation "$uat.workStamp64") == 0x100 && $(read_gfx_observation "$uat.workFWStamp32") == 256 ]]
+    [[ $(read_gfx_observation "$uat.eventRingReadPointer") == 0 && $(read_gfx_observation "$uat.eventRingWritePointer") == 2 ]]
+    [[ $(read_gfx_observation "$uat.eventType") == 10 && $(read_gfx_observation "$uat.eventPayload") == 0x483133434c000001 && $(read_gfx_observation "$uat.eventStamp64") == 0x100 ]]
+    [[ $(read_gfx_observation "$uat.secondEventType") == 1 && $(read_gfx_observation "$uat.secondEventMask") == 0x1 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-submit-cl-complete verified full Compute loop: StartCompute -> CDM_KICK -> IRQ 0x10000 -> FinishCompute -> RetireStamp (stamp64=0x100, fwStamp32=0x100, Event 0x0a + Event 0x01, 2x ep 0x20 0x0042) -> clean WFI in both members"
+
+ta_kick_trap_pcs=(0xffffff80000138e0 0xffffff80000138dc)
+ta_kick_trap_offsets=(80096 80092)
+result=$("$lab" gfx-agx-submit-ta-kick-trap "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    mmio=$index.gfxGuard.mmioAccess
+    [[ $(read_gfx_observation "$index.stop") == memoryWrite && $(read_gfx_observation "$index.syndrome") == 0x93d98046 ]]
+    [[ $(read_gfx_observation "$index.pc") == ${ta_kick_trap_pcs[$slot]} && $(read_gfx_observation "$index.pcOffset") == ${ta_kick_trap_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.accessIPA") == 0x204001930 && $(read_gfx_observation "$index.power") == online ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 6 && $(read_gfx_observation "$index.receivedByIOP") == 10 && $(read_gfx_observation "$index.receivedByIOP.9.endpoint") == 33 ]]
+    (( $(read_gfx_observation "$index.receivedByIOP.9.data") == gfx_ta_doorbell ))
+    [[ $(read_gfx_observation "$index.io") == 87 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 108 ]]
+    ! print -r -- "$result" | plutil -extract "$index.gfxSGXKicks" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 29 && $(read_gfx_observation "$index.counterReads") == 23 ]]
+    [[ $(read_gfx_observation "$mmio.pc") == ${ta_kick_trap_pcs[$slot]} && $(read_gfx_observation "$mmio.pcOffset") == ${ta_kick_trap_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$mmio.virtualAddress") == 0xffffffa001021930 && $(read_gfx_observation "$mmio.physicalAddress") == 0x204001930 ]]
+    [[ $(read_gfx_observation "$mmio.write") == true && $(read_gfx_observation "$mmio.width") == 8 && $(read_gfx_observation "$mmio.register") == 25 && $(read_gfx_observation "$mmio.instructionWord") == 0xf8286939 ]]
+    [[ $(read_gfx_observation "$mmio.attrIndex") == 1 && $(read_gfx_observation "$mmio.leafDescriptor") == 0x60000204000447 && $(read_gfx_observation "$mmio.el1ShadowLeaf") == 0x60000204000c07 ]]
+    [[ $(read_gfx_observation "$uat.dagInitFlag") == 0 && $(read_gfx_observation "$uat.gpuPowerState") == 4 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 8 ]]
+    [[ $(read_gfx_observation "$uat.taRingReadPointer") == 0 && $(read_gfx_observation "$uat.taChannelReadPointer") == 1 ]]
+    [[ $(read_gfx_observation "$uat.workStamp64") == 0x0 && $(read_gfx_observation "$uat.workFWStamp32") == 0 && $(read_gfx_observation "$uat.eventRingWritePointer") == 0 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-submit-ta-kick-trap verified negative control: TA micro-op 0 on .powerUp traps at scheduler TA-active 64-bit W SGX Core +0x1930 (0x204001930) in both members"
+
+result=$("$lab" gfx-agx-submit-ta-complete "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByIOP") == 10 && $(read_gfx_observation "$index.receivedByIOP.9.endpoint") == 33 ]]
+    (( $(read_gfx_observation "$index.receivedByIOP.9.data") == gfx_ta_doorbell ))
+    [[ $(read_gfx_observation "$index.receivedByAP") == 8 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP.6.endpoint") == 32 && $(read_gfx_observation "$index.receivedByAP.7.endpoint") == 32 ]]
+    (( $(read_gfx_observation "$index.receivedByAP.6.data") == gfx_agx_host_notify ))
+    (( $(read_gfx_observation "$index.receivedByAP.7.data") == gfx_agx_host_notify ))
+    [[ $(read_gfx_observation "$index.io") == 89 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 181 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.151.offset") == $((0x11800)) && $(read_gfx_observation "$index.gfxSGXIO.151.width") == 8 && $(read_gfx_observation "$index.gfxSGXIO.151.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.151.value") == 0x100008000 ))
+    [[ $(read_gfx_observation "$index.gfxSGXIO.155.offset") == $((0x16850)) && $(read_gfx_observation "$index.gfxSGXIO.155.width") == 4 && $(read_gfx_observation "$index.gfxSGXIO.155.write") == true && $(read_gfx_observation "$index.gfxSGXIO.155.value") == 1 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.157.offset") == $((0x10a10)) && $(read_gfx_observation "$index.gfxSGXIO.157.write") == false && $(read_gfx_observation "$index.gfxSGXIO.157.value") == 4 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.158.offset") == $((0x10a18)) && $(read_gfx_observation "$index.gfxSGXIO.158.write") == true && $(read_gfx_observation "$index.gfxSGXIO.158.value") == 4 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.159.offset") == $((0x10a40)) && $(read_gfx_observation "$index.gfxSGXIO.159.write") == false && $(read_gfx_observation "$index.gfxSGXIO.159.value") == 1 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.160.offset") == $((0x10a48)) && $(read_gfx_observation "$index.gfxSGXIO.160.write") == true && $(read_gfx_observation "$index.gfxSGXIO.160.value") == 1 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.163.offset") == $((0x168b8)) && $(read_gfx_observation "$index.gfxSGXIO.163.width") == 4 && $(read_gfx_observation "$index.gfxSGXIO.163.write") == false ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.164.offset") == $((0x16920)) && $(read_gfx_observation "$index.gfxSGXIO.164.width") == 4 && $(read_gfx_observation "$index.gfxSGXIO.164.write") == false ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.165.offset") == $((0x18030)) && $(read_gfx_observation "$index.gfxSGXIO.165.write") == true && $(read_gfx_observation "$index.gfxSGXIO.165.value") == $((0x0f0000)) ]]
+    [[ $(read_gfx_observation "$kicks.cdmKicks") == 0 && $(read_gfx_observation "$kicks.vdmKicks") == 1 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 1 ]]
+    [[ $(read_gfx_observation "$kicks.pendingGPUIRQStatus") == 0x0 && $(read_gfx_observation "$kicks.pendingCDMCompleteMask") == 0x0 && $(read_gfx_observation "$kicks.pendingTACompleteMask") == 0x0 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 33 && $(read_gfx_observation "$index.counterReads") == 26 ]]
+    [[ $(read_gfx_observation "$uat.dagInitFlag") == 0 && $(read_gfx_observation "$uat.gpuPowerState") == 4 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 9 ]]
+    [[ $(read_gfx_observation "$uat.taRingReadPointer") == 1 && $(read_gfx_observation "$uat.taChannelReadPointer") == 1 ]]
+    [[ $(read_gfx_observation "$uat.workStamp64") == 0x200 && $(read_gfx_observation "$uat.workFWStamp32") == 512 ]]
+    [[ $(read_gfx_observation "$uat.eventRingReadPointer") == 0 && $(read_gfx_observation "$uat.eventRingWritePointer") == 2 ]]
+    [[ $(read_gfx_observation "$uat.eventType") == 10 && $(read_gfx_observation "$uat.eventPayload") == 0x4831335441000001 && $(read_gfx_observation "$uat.eventStamp64") == 0x200 ]]
+    [[ $(read_gfx_observation "$uat.secondEventType") == 1 && $(read_gfx_observation "$uat.secondEventMask") == 0x1 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-submit-ta-complete verified full TA loop: StartTA -> VDM_KICK -> IRQ 0x10000 -> FinishTA -> RetireStamp (stamp64=0x200, fwStamp32=0x200, Event 0x0a + Event 0x01, 2x ep 0x20 0x0042) -> clean WFI in both members"

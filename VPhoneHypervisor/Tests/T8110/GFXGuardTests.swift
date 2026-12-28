@@ -864,4 +864,97 @@ private func testGFXUATCommandAndFenderIO() throws {
     try check(haltReport.haltCookie == "0x4812c004b1d" && haltReport.haltState == 0 && haltReport.haltFlag == 0 &&
               haltReport.haltStatusState == 0 && haltReport.haltStatusCount == 0 &&
               haltReport.observedHaltStates == [1, 3])
+
+    // H13: SGX Core `.submitKick` profile (48 WO64, 2 RO64, 1 RW64, 15 WO32, 3 RO32 + 2 kicks + 6 GPU IRQ regs; logLimit = 512).
+    try check(VPhoneGFXSGXIO.submitKickWriteOnly64Offsets.count == 48 &&
+              VPhoneGFXSGXIO.submitKickReadOnly64Offsets.count == 2 &&
+              VPhoneGFXSGXIO.submitKickReadWrite64Offsets.count == 1 &&
+              VPhoneGFXSGXIO.submitKickWriteOnly32Offsets.count == 15 &&
+              VPhoneGFXSGXIO.submitKickReadOnly32Offsets.count == 3 &&
+              VPhoneGFXSGXIO.submitKickWriteOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.submitKickReadOnly64Offsets) &&
+              VPhoneGFXSGXIO.submitKickWriteOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.submitKickReadWrite64Offsets) &&
+              VPhoneGFXSGXIO.submitKickReadOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.submitKickReadWrite64Offsets) &&
+              VPhoneGFXSGXIO.submitKickWriteOnly32Offsets.isDisjoint(with: VPhoneGFXSGXIO.submitKickReadOnly32Offsets) &&
+              VPhoneGFXSGXIO.submitKickWriteOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.powerUpWriteOnlyOffsets) &&
+              VPhoneGFXSGXIO.submitKickReadOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.powerUpReadOnlyOffsets))
+    // `.powerUp` must continue rejecting 32-bit writes, kick registers, and submitKick offsets.
+    try check(sgxPowerUp.kickSummary == nil && !sgxPowerUp.hasPendingGPUIRQ)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + VPhoneGFXSGXIO.cdmKickOffset, width: 4, write: 1) == nil)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + VPhoneGFXSGXIO.vdmKickOffset, width: 4, write: 1) == nil)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x1_0200, width: 4, write: 0) == nil)
+    try check(sgxPowerUp.access(ipa: sgxPowerUp.base + 0x0_1930, width: 8, write: 1) == nil)
+
+    var sgxKick = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submitKick)
+    try check(sgxKick.logLimit == 512 && !sgxKick.hasPendingGPUIRQ)
+    try check(sgxKick.kickSummary == .init(cdmKicks: 0, vdmKicks: 0, gpuIRQDeliveries: 0,
+                                           pendingGPUIRQStatus: "0x0",
+                                           pendingCDMCompleteMask: "0x0",
+                                           pendingTACompleteMask: "0x0"))
+    // Slot selection + CDM kick derives slot mask (slot 2 -> 0x4) and raises/ACKs GPU IRQ bit 17 (0x20000).
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.cdmSlotSelectOffset, width: 8, write: 2) == 2)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.cdmKickOffset, width: 4, write: nil) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.cdmKickOffset, width: 8, write: 1) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.cdmKickOffset, width: 4, write: 1) == 1)
+    try check(sgxKick.cdmKickCount == 1 && sgxKick.vdmKickCount == 0 && sgxKick.lastCDMSlotMask == 0x4)
+    sgxKick.raiseCDMCompletionIRQ()
+    try check(sgxKick.hasPendingGPUIRQ &&
+              sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.gpuIRQStatusOffset, width: 8, write: nil) == 0x2_0000 &&
+              sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.cdmCompleteStatusOffset, width: 8, write: nil) == 0x4)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.gpuIRQStatusOffset, width: 8, write: 0) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.gpuIRQAckOffset, width: 8, write: nil) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.gpuIRQAckOffset, width: 8, write: 0x2_0000) == 0x2_0000 &&
+              sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.cdmCompleteAckOffset, width: 8, write: 0x4) == 0x4 &&
+              !sgxKick.hasPendingGPUIRQ && sgxKick.cdmCompleteMask == 0)
+    // Slot selection + VDM kick derives slot mask (slot 1 -> 0x2) and raises/ACKs GPU IRQ bit 2 (0x4).
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.taSlotSelectOffset, width: 8, write: 1) == 1)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.vdmKickOffset, width: 4, write: 1) == 1)
+    try check(sgxKick.vdmKickCount == 1 && sgxKick.lastVDMSlotMask == 0x2)
+    sgxKick.raiseTACompletionIRQ()
+    try check(sgxKick.hasPendingGPUIRQ &&
+              sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.gpuIRQStatusOffset, width: 8, write: nil) == 0x4 &&
+              sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.taCompleteStatusOffset, width: 8, write: nil) == 0x2)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.gpuIRQAckOffset, width: 8, write: 0x4) == 0x4 &&
+              sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.taCompleteAckOffset, width: 8, write: 0x2) == 0x2 &&
+              !sgxKick.hasPendingGPUIRQ && sgxKick.taCompleteMask == 0)
+    // Read-only 32/64, write-only 32/64, R/W 64, and strict rejection of pruned/unhit offsets.
+    try check(sgxKick.access(ipa: sgxKick.base + 0x1_A450, width: 4, write: nil) == 0)
+    try check(sgxKick.access(ipa: sgxKick.base + 0x1_A450, width: 4, write: 1) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + 0x1_7638, width: 8, write: nil) == 0)
+    try check(sgxKick.access(ipa: sgxKick.base + 0x1_7638, width: 8, write: 1) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + 0x1_7610, width: 8, write: 0x55) == 0x55)
+    try check(sgxKick.access(ipa: sgxKick.base + 0x1_7610, width: 8, write: nil) == 0x55)
+    for badOff: UInt64 in [0x0_1920, 0x0_40D0, 0x0_40D8, 0x1_0A50, 0x1_0A58, 0x1_6854, 0x1_7640] {
+        try check(sgxKick.access(ipa: sgxKick.base + badOff, width: 4, write: nil) == nil)
+        try check(sgxKick.access(ipa: sgxKick.base + badOff, width: 4, write: 0) == nil)
+        try check(sgxKick.access(ipa: sgxKick.base + badOff, width: 8, write: nil) == nil)
+        try check(sgxKick.access(ipa: sgxKick.base + badOff, width: 8, write: 0) == nil)
+    }
+    var sgxKickBounded = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submitKick)
+    for _ in 0 ..< 512 { try check(sgxKickBounded.access(ipa: sgxKickBounded.base + 0x1_7638, width: 8, write: nil) == 0) }
+    try check(sgxKickBounded.access(ipa: sgxKickBounded.base + 0x1_7638, width: 8, write: nil) == nil &&
+              sgxKickBounded.log.count == 512)
+
+    // H13 Compute & TA work submission UAT layouts and reports.
+    let clWork = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitCompute)
+    try check(clWork.sgxCorePhysical == sgxPower.base &&
+              clWork.doorbellMessages == [VPhoneGFXUATLayout.taDoorbellMessage] &&
+              clWork.doorbellWritePointerOffset(step: 0) == VPhoneGFXUATLayout.h13ComputeRingWritePtrOffset &&
+              clWork.doorbellWritePointerOffset(step: 1) == nil)
+    let clReport = try clWork.report(gptbat: emptyGPT, ppl: clWork.initialPPL,
+                                     sharedData: clWork.initialSharedData, h11Data: clWork.initialH11Data)
+    try check(clReport.dagInitFlag == 1 && clReport.computeRingReadPointer == 0 &&
+              clReport.computeChannelReadPointer == 0 && clReport.workStamp64 == "0x0" &&
+              clReport.workFWStamp32 == 0 && clReport.eventRingWritePointer == 0 &&
+              clReport.secondEventType == nil && clReport.secondEventMask == nil)
+    let taWork = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitTAWork)
+    try check(taWork.sgxCorePhysical == sgxPower.base &&
+              taWork.doorbellMessages == [VPhoneGFXUATLayout.taDoorbellMessage] &&
+              taWork.doorbellWritePointerOffset(step: 0) == VPhoneGFXUATLayout.h11TARingWritePtrOffset &&
+              taWork.doorbellWritePointerOffset(step: 1) == nil)
+    let taWorkReport = try taWork.report(gptbat: emptyGPT, ppl: taWork.initialPPL,
+                                         sharedData: taWork.initialSharedData, h11Data: taWork.initialH11Data)
+    try check(taWorkReport.dagInitFlag == 1 && taWorkReport.taRingReadPointer == 0 &&
+              taWorkReport.taChannelReadPointer == 0 && taWorkReport.workStamp64 == "0x0" &&
+              taWorkReport.workFWStamp32 == 0 && taWorkReport.eventRingWritePointer == 0 &&
+              taWorkReport.secondEventType == nil && taWorkReport.secondEventMask == nil)
 }

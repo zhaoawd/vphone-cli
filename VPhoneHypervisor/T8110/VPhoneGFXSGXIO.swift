@@ -15,6 +15,11 @@ import Foundation
 ///   offsets empirically executed during unmodified `a000`/`b000`
 ///   `AGFAPowerHandlePowerUp` (`0x00cdc4`), `AGFACREInit` (`0x008f80`),
 ///   `0x022df4`, `0x024688`, and `0x02c828` (GPU IRQ enable mask `+0x10a08`).
+/// - `.submitKick`: models `.powerUp` plus the exact 32-bit and 64-bit CDM
+///   (Compute, opcode 11/12) and VDM (TA, opcode 5/6) hardware submission,
+///   kick (`+0x10180` CDM_KICK, `+0x16850` VDM_KICK), fault/status, and GPU
+///   IRQ status/ACK registers (`+0x10a10/+0x10a18`, `+0x10ad0/+0x10ad8`,
+///   `+0x10a40/+0x10a48`).
 ///
 /// Rejects all unmodeled offsets, wrong widths, unaligned addresses, and
 /// disallowed access directions.
@@ -22,6 +27,7 @@ struct VPhoneGFXSGXIO {
     enum Profile: Equatable {
         case mmuFlush
         case powerUp
+        case submitKick
     }
 
     struct Access: Encodable, Equatable {
@@ -31,9 +37,30 @@ struct VPhoneGFXSGXIO {
         let value: UInt64
     }
 
+    struct KickSummary: Encodable, Equatable {
+        let cdmKicks: Int
+        let vdmKicks: Int
+        let gpuIRQDeliveries: Int
+        let pendingGPUIRQStatus: String
+        let pendingCDMCompleteMask: String
+        let pendingTACompleteMask: String
+    }
+
     static let apertureSize: UInt64 = 0x2_0000
     static let mmuFlushCommandOffset: UInt64 = 0x1_8030
     static let mmuFlushStatusOffset: UInt64 = 0x1_8038
+    static let taSlotSelectOffset: UInt64 = 0x1_00E8
+    static let cdmSlotSelectOffset: UInt64 = 0x1_00F0
+    static let cdmKickOffset: UInt64 = 0x1_0180
+    static let vdmKickOffset: UInt64 = 0x1_6850
+    static let gpuIRQStatusOffset: UInt64 = 0x1_0A10
+    static let gpuIRQAckOffset: UInt64 = 0x1_0A18
+    static let taCompleteStatusOffset: UInt64 = 0x1_0A40
+    static let taCompleteAckOffset: UInt64 = 0x1_0A48
+    static let cdmCompleteStatusOffset: UInt64 = 0x1_0AD0
+    static let cdmCompleteAckOffset: UInt64 = 0x1_0AD8
+    static let gpuIRQBitTA: UInt64 = 0x0000_0004
+    static let gpuIRQBitCDM: UInt64 = 0x0002_0000
 
     /// Exact 84 unique 64-bit write-only SGX Core offsets grounded in
     /// `AGFACREInit`, `0x022df4`, `0x024688`, and `0x02c828`.
@@ -74,13 +101,81 @@ struct VPhoneGFXSGXIO {
         0x1_7028,
     ]
 
+    /// Exact 48 unique 64-bit write-only SGX Core offsets empirically hit across
+    /// scheduler (`0x13888`), `StartCompute` (opcode 11), `StartTA` (opcode 5),
+    /// and post-completion counter sampling (`0x25498`).
+    static let submitKickWriteOnly64Offsets: Set<UInt64> = [
+        0x0_1928, 0x0_1930, 0x0_1938,
+        0x0_40E0,
+        0x1_0060, 0x1_0070, 0x1_0080,
+        0x1_0100, 0x1_0108, 0x1_0110, 0x1_0118,
+        0x1_0138, 0x1_0140, 0x1_0148, 0x1_0150, 0x1_0178,
+        0x1_0240, 0x1_0248,
+        0x1_1000,
+        0x1_1800, 0x1_1808, 0x1_1840, 0x1_1848, 0x1_1860, 0x1_18E0, 0x1_1F80,
+        0x1_2090, 0x1_2098,
+        0x1_4820,
+        0x1_6880, 0x1_6930, 0x1_6950, 0x1_6958,
+        0x1_A420, 0x1_A440, 0x1_A458,
+        0x1_A4D0, 0x1_A4D8, 0x1_A4E0, 0x1_A4E8,
+        0x1_C050, 0x1_C060, 0x1_C0A0,
+        0x1_C198, 0x1_C1A0, 0x1_C1A8, 0x1_C1B0, 0x1_C1B8,
+    ]
+
+    /// Exact 2 unique 64-bit read-only SGX Core offsets empirically hit in
+    /// post-completion counter sampling (`0x254a0`) and fault status check (`0x1dd84`).
+    static let submitKickReadOnly64Offsets: Set<UInt64> = [
+        0x0_40E8,
+        0x1_7638,
+    ]
+
+    /// Exact 64-bit R/W SGX Core offset grounded in `StartCompute` and `StartTA` RMW.
+    static let submitKickReadWrite64Offsets: Set<UInt64> = [
+        0x1_7610,
+    ]
+
+    /// Exact 32-bit write-only SGX Core offsets grounded in `StartCompute` and `StartTA`.
+    static let submitKickWriteOnly32Offsets: Set<UInt64> = [
+        0x1_0120, 0x1_0128, 0x1_0130, 0x1_0168, 0x1_0170, 0x1_01B0, 0x1_01B8,
+        0x1_0200, 0x1_0208,
+        0x1_1F70,
+        0x1_6830,
+        0x1_C068, 0x1_C070, 0x1_C080, 0x1_C0A8,
+    ]
+
+    /// Exact 32-bit read-only SGX Core offsets grounded in `FinishCompute` and `FinishTA`.
+    static let submitKickReadOnly32Offsets: Set<UInt64> = [
+        0x1_68B8, 0x1_6920, 0x1_A450,
+    ]
+
     let base: UInt64
     let size: UInt64
     let profile: Profile
     let logLimit: Int
     private(set) var lastFlushCommand: UInt64?
+    private(set) var cdmKickCount = 0
+    private(set) var vdmKickCount = 0
+    private(set) var lastCDMSlotMask: UInt64 = 1
+    private(set) var lastVDMSlotMask: UInt64 = 1
+    private(set) var gpuIRQDeliveredCount = 0
+    private(set) var gpuIRQStatus: UInt64 = 0
+    private(set) var cdmCompleteMask: UInt64 = 0
+    private(set) var taCompleteMask: UInt64 = 0
     private(set) var registers = [UInt64: UInt64]()
     private(set) var log = [Access]()
+
+    var hasPendingGPUIRQ: Bool { gpuIRQStatus != 0 }
+
+    var kickSummary: KickSummary? {
+        guard profile == .submitKick else { return nil }
+        func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+        return KickSummary(cdmKicks: cdmKickCount,
+                           vdmKicks: vdmKickCount,
+                           gpuIRQDeliveries: gpuIRQDeliveredCount,
+                           pendingGPUIRQStatus: hex(gpuIRQStatus),
+                           pendingCDMCompleteMask: hex(cdmCompleteMask),
+                           pendingTACompleteMask: hex(taCompleteMask))
+    }
 
     init(sgx: VPhoneD16Device?, profile: Profile) throws {
         let page = UInt64(VPhoneDeviceRAM.pageSize)
@@ -93,12 +188,70 @@ struct VPhoneGFXSGXIO {
         base = sgx.base
         size = Self.apertureSize
         self.profile = profile
-        logLimit = profile == .powerUp ? 256 : 64
+        logLimit = switch profile {
+        case .mmuFlush: 64
+        case .powerUp: 256
+        case .submitKick: 512
+        }
+    }
+
+    mutating func raiseCDMCompletionIRQ(slotMask: UInt64? = nil) {
+        let mask = slotMask ?? lastCDMSlotMask
+        guard profile == .submitKick, mask != 0 else { return }
+        gpuIRQStatus |= Self.gpuIRQBitCDM
+        cdmCompleteMask |= mask
+        gpuIRQDeliveredCount += 1
+    }
+
+    mutating func raiseTACompletionIRQ(slotMask: UInt64? = nil) {
+        let mask = slotMask ?? lastVDMSlotMask
+        guard profile == .submitKick, mask != 0 else { return }
+        gpuIRQStatus |= Self.gpuIRQBitTA
+        taCompleteMask |= mask
+        gpuIRQDeliveredCount += 1
     }
 
     mutating func access(ipa: UInt64, width: UInt32, write: UInt64?) -> UInt64? {
-        guard log.count < logLimit, width == 8, ipa >= base, ipa - base <= size - 8,
-              ipa.isMultiple(of: 8) else { return nil }
+        guard log.count < logLimit, ipa >= base else { return nil }
+        if width == 4 {
+            guard profile == .submitKick, ipa - base <= size - 4, ipa.isMultiple(of: 4) else { return nil }
+            let offset = ipa - base
+            if offset == Self.cdmKickOffset {
+                guard let write else { return nil }
+                let value = write & 0xFFFF_FFFF
+                let slot = (registers[Self.cdmSlotSelectOffset] ?? 0) & 63
+                lastCDMSlotMask = UInt64(1) << slot
+                cdmKickCount += 1
+                registers[offset] = value
+                log.append(.init(offset: offset, width: width, write: true, value: value))
+                return value
+            }
+            if offset == Self.vdmKickOffset {
+                guard let write else { return nil }
+                let value = write & 0xFFFF_FFFF
+                let slot = (registers[Self.taSlotSelectOffset] ?? 0) & 63
+                lastVDMSlotMask = UInt64(1) << slot
+                vdmKickCount += 1
+                registers[offset] = value
+                log.append(.init(offset: offset, width: width, write: true, value: value))
+                return value
+            }
+            if Self.submitKickWriteOnly32Offsets.contains(offset) {
+                guard let write else { return nil }
+                let value = write & 0xFFFF_FFFF
+                registers[offset] = value
+                log.append(.init(offset: offset, width: width, write: true, value: value))
+                return value
+            }
+            if Self.submitKickReadOnly32Offsets.contains(offset) {
+                guard write == nil else { return nil }
+                let value = (registers[offset] ?? 0) & 0xFFFF_FFFF
+                log.append(.init(offset: offset, width: width, write: false, value: value))
+                return value
+            }
+            return nil
+        }
+        guard width == 8, ipa - base <= size - 8, ipa.isMultiple(of: 8) else { return nil }
         let offset = ipa - base
         switch offset {
         case Self.mmuFlushCommandOffset:
@@ -115,7 +268,7 @@ struct VPhoneGFXSGXIO {
         default:
             break
         }
-        guard profile == .powerUp else { return nil }
+        guard profile == .powerUp || profile == .submitKick else { return nil }
         if Self.powerUpWriteOnlyOffsets.contains(offset) {
             guard let write else { return nil }
             registers[offset] = write
@@ -129,6 +282,64 @@ struct VPhoneGFXSGXIO {
             return value
         }
         if Self.powerUpReadWriteOffsets.contains(offset) {
+            let value: UInt64
+            if let write {
+                registers[offset] = write
+                value = write
+            } else {
+                value = registers[offset] ?? 0
+            }
+            log.append(.init(offset: offset, width: width, write: write != nil, value: value))
+            return value
+        }
+        guard profile == .submitKick else { return nil }
+        switch offset {
+        case Self.gpuIRQStatusOffset:
+            guard write == nil else { return nil }
+            let value = gpuIRQStatus
+            log.append(.init(offset: offset, width: width, write: false, value: value))
+            return value
+        case Self.gpuIRQAckOffset:
+            guard let write else { return nil }
+            gpuIRQStatus &= ~write
+            log.append(.init(offset: offset, width: width, write: true, value: write))
+            return write
+        case Self.cdmCompleteStatusOffset:
+            guard write == nil else { return nil }
+            let value = cdmCompleteMask
+            log.append(.init(offset: offset, width: width, write: false, value: value))
+            return value
+        case Self.cdmCompleteAckOffset:
+            guard let write else { return nil }
+            cdmCompleteMask &= ~write
+            log.append(.init(offset: offset, width: width, write: true, value: write))
+            return write
+        case Self.taCompleteStatusOffset:
+            guard write == nil else { return nil }
+            let value = taCompleteMask
+            log.append(.init(offset: offset, width: width, write: false, value: value))
+            return value
+        case Self.taCompleteAckOffset:
+            guard let write else { return nil }
+            taCompleteMask &= ~write
+            log.append(.init(offset: offset, width: width, write: true, value: write))
+            return write
+        default:
+            break
+        }
+        if Self.submitKickWriteOnly64Offsets.contains(offset) {
+            guard let write else { return nil }
+            registers[offset] = write
+            log.append(.init(offset: offset, width: width, write: true, value: write))
+            return write
+        }
+        if Self.submitKickReadOnly64Offsets.contains(offset) {
+            guard write == nil else { return nil }
+            let value = registers[offset] ?? 0
+            log.append(.init(offset: offset, width: width, write: false, value: value))
+            return value
+        }
+        if Self.submitKickReadWrite64Offsets.contains(offset) {
             let value: UInt64
             if let write {
                 registers[offset] = write
