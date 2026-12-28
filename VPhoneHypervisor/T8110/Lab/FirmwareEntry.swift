@@ -1,5 +1,6 @@
 import Foundation
 import Hypervisor
+import os
 
 /// First exits from unmodified firmware. The caller owns the VM mappings.
 /// No device is attached and no unknown operation receives a response.
@@ -127,9 +128,35 @@ enum VPhoneFirmwareEntry {
         let gfxSetup: VPhoneGFXVectorSetup?
         let gfxGuard: VPhoneGFXGuardCPU.Report?
         let gfxUAT: VPhoneGFXUATLayout.Report?
+        let coldResets: Int?
         let mmu: Bool
         let changedDataPages: Int
         let changedTextPages: Int
+    }
+
+    /// Locate `__rtk_unexpected_reset` (`b .`) dynamically from the boot
+    /// resume-flag comparison against `0xbaadf1ac` (`LDR Xt, lit; CMP; B.EQ`).
+    private static func findUnexpectedResetOffset(in image: VPhoneASCPreload) -> Int? {
+        let limit = min(image.codeBytes, 0x2000)
+        guard limit >= 12 else { return nil }
+        for offset in stride(from: 0, to: limit - 12, by: 4) {
+            let ldr = image.memory.u32(offset)
+            guard (ldr & 0xFF00_0000) == 0x5800_0000 else { continue }
+            var litImm = Int((ldr >> 5) & 0x7_FFFF)
+            if litImm & 0x4_0000 != 0 { litImm -= 0x8_0000 }
+            let litOffset = offset + litImm * 4
+            guard litOffset >= 0, litOffset <= image.codeBytes - 8, litOffset.isMultiple(of: 8),
+                  image.memory.u64(litOffset) == 0x0000_0000_BAAD_F1AC else { continue }
+            let beq = image.memory.u32(offset + 8)
+            guard (beq & 0xFF00_001F) == 0x5400_0000 else { continue }
+            var brImm = Int((beq >> 5) & 0x7_FFFF)
+            if brImm & 0x4_0000 != 0 { brImm -= 0x8_0000 }
+            let target = (offset + 8) + brImm * 4
+            guard target >= 0, target <= image.codeBytes - 4,
+                  image.memory.u32(target) == 0x1400_0000 else { continue }
+            return target
+        }
+        return nil
     }
 
     static func observe(_ target: Target, member: String, ipa: UInt64, physical: UInt64,
@@ -167,6 +194,8 @@ enum VPhoneFirmwareEntry {
         var requestsPower = false
         var acceptGFXCrashlog = false
         var gfxQuiesce = false
+        var gfxWake = false
+        var gfxBadReset = false
         var gfxEndpoints = [UInt8]()
         let agxInitMessage = gfxUAT?.initMessage
         let agxDoorbell = gfxUAT?.doorbellMessage
@@ -198,6 +227,8 @@ enum VPhoneFirmwareEntry {
                 acceptGFXCrashlog = mode.gfxRTKitPowerEnabled
                 requestsPower = mode.gfxRTKitPowerEnabled
                 gfxQuiesce = mode.gfxUATIdleEnabled
+                gfxWake = mode.gfxUATWakeEnabled
+                gfxBadReset = mode == .gfxUATWakeBadReset
                 gfxEndpoints = mode.gfxRTKitEndpoints
                 discover = mode.gfxRTKitEPMAPEnabled
                 reply = true
@@ -209,10 +240,16 @@ enum VPhoneFirmwareEntry {
         }
         var pendingIO: VPhoneASCIOP.Pending?
         var cpu: hv_vcpu_t = 0
+        var cpuActive = false
         var pointer: UnsafeMutablePointer<hv_vcpu_exit_t>?
         try requireHV(hv_vcpu_create(&cpu, &pointer, nil), "create firmware CPU")
-        defer { hv_vcpu_destroy(cpu) }
-        guard let pointer else { throw VPhoneT8110Error("No firmware exit information") }
+        cpuActive = true
+        let activeCPU = OSAllocatedUnfairLock<hv_vcpu_t?>(initialState: cpu)
+        defer {
+            activeCPU.withLock { $0 = nil }
+            if cpuActive { hv_vcpu_destroy(cpu) }
+        }
+        guard pointer != nil else { throw VPhoneT8110Error("No firmware exit information") }
         func system(_ register: hv_sys_reg_t) throws -> UInt64 {
             var value: UInt64 = 0
             try requireHV(hv_vcpu_get_sys_reg(cpu, register, &value), "read firmware system register")
@@ -250,9 +287,10 @@ enum VPhoneFirmwareEntry {
             timeout.schedule(deadline: deadline, repeating: .milliseconds(10))
         }
         timeout.schedule(deadline: deadline, repeating: .milliseconds(10))
-        timeout.setEventHandler { [cpu] in
-            var id = cpu
-            hv_vcpus_exit(&id, 1)
+        timeout.setEventHandler {
+            if var id = activeCPU.withLock({ $0 }) {
+                hv_vcpus_exit(&id, 1)
+            }
         }
         timeout.resume()
         defer { timeout.cancel(); queue.sync {} }
@@ -287,6 +325,40 @@ enum VPhoneFirmwareEntry {
         let registerLimit = swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true ? 1024 :
             (delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true || isGFXRTKitIRQ ? 256 : 32)))
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
+        var coldResets = 0
+        var unexpectedResetTrap: UInt64?
+        func performColdReset(unexpected: Bool, image: VPhoneASCPreload) throws {
+            activeCPU.withLock { $0 = nil }
+            queue.sync {}
+            if cpuActive {
+                hv_vcpu_destroy(cpu)
+                cpuActive = false
+            }
+            try requireHV(hv_vcpu_create(&cpu, &pointer, nil), "recreate firmware CPU for cold reset")
+            cpuActive = true
+            let currentCPU = cpu
+            activeCPU.withLock { $0 = currentCPU }
+            guard pointer != nil else { throw VPhoneT8110Error("No firmware exit information after cold reset") }
+            try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SCTLR_EL1, system(HV_SYS_REG_SCTLR_EL1) & ~1), "cold reset MMU")
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, ipa), "cold reset PC")
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, 0x3C5), "cold reset EL1h")
+            permissions = VPhoneSPRR()
+            gfx?.resetForColdResume()
+            try guarded?.prepareColdReset(newCPU: cpu)
+            if !unexpected { try fifo?.beginWakeHandshake() }
+            coldResets += 1
+            if unexpected {
+                guard let targetOffset = Self.findUnexpectedResetOffset(in: image) else {
+                    throw VPhoneT8110Error("Missing GFX unexpected-reset loop target")
+                }
+                let trapAddress = physical + UInt64(targetOffset)
+                try requireHV(hv_vcpu_set_trap_debug_exceptions(cpu, true), "observe GFX unexpected reset")
+                try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGBVR0_EL1, trapAddress), "watch GFX unexpected reset")
+                try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_MDSCR_EL1, 0xA000), "enable GFX unexpected reset watch")
+                try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGBCR0_EL1, 0x1E3), "arm GFX unexpected reset breakpoint")
+                unexpectedResetTrap = trapAddress
+            }
+        }
         var pc: UInt64 = 0
         execution: while true {
             // Observe a completed drain even when the peer immediately
@@ -326,6 +398,7 @@ enum VPhoneFirmwareEntry {
             }
             if requestsPower { try fifo?.advancePower() }
             if gfxQuiesce { try fifo?.acceptQuiesceAck() }
+            if gfxWake { try fifo?.advanceWakeHandshake(endpoints: gfxEndpoints) }
             if peerMode?.collectsLogs == true, let syslog { try fifo?.collectSyslog(syslog) }
             if let endpoint = peerMode?.displayEndpoint, peerMode?.startAtWait == false {
                 try fifo?.startDisplayEndpoint(endpoint)
@@ -358,7 +431,7 @@ enum VPhoneFirmwareEntry {
             }
             try requireHV(hv_vcpu_run(cpu), "run isolated firmware entry")
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "firmware PC")
-            let event = pointer.pointee
+            guard let event = pointer?.pointee else { throw VPhoneT8110Error("No firmware exit information") }
             if event.reason == HV_EXIT_REASON_CANCELED, DispatchTime.now() < deadline {
                 continue
             }
@@ -425,15 +498,35 @@ enum VPhoneFirmwareEntry {
                fifo?.sentByAP.contains(.init(endpoint: 0, data: VPhoneASCFIFOTrace.quiesceRequest)) == false,
                gfxEndpoints.allSatisfy({ ep in
                    fifo?.receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | UInt64(ep) << 32 | 2)) == true
-               }) {
+               }),
+               (agxInitMessage.map { fifo?.receivedByIOP.contains(.init(endpoint: 0x20, data: $0)) == true } ?? true) {
                 try fifo?.requestQuiesce()
                 guard fifo?.requestIRQ == true,
                       io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for IOP quiesce")
                 continue
             }
+            if translated, gfxWake, coldResets == 0, fifo?.power == .quiesced,
+               guarded?.report.shadow?.sharedRegionLinked == false,
+               fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
+               case let .asc(_, image, _) = target {
+                var status: UInt64 = 0
+                try requireHV(hv_vcpu_get_reg(cpu, HV_REG_CPSR, &status), "read quiesced CPSR")
+                guard status & 0xC0 == 0xC0 else { break }
+                try performColdReset(unexpected: false, image: image)
+                continue
+            }
+            if translated, gfxBadReset, coldResets == 1, fifo?.power == .online,
+               guarded?.report.shadow?.sharedRegionLinked == true,
+               fault.syndrome >> 26 == 1, fault.syndrome & 3 == 0, !pendingIRQ,
+               fifo?.messagesForIOP == 0,
+               case let .asc(_, image, _) = target {
+                try performColdReset(unexpected: true, image: image)
+                continue
+            }
             if translated, let agxDoorbell, let agxInitMessage, fifo?.power == .online, fault.syndrome >> 26 == 1,
                fault.syndrome & 3 == 0, !pendingIRQ, let inboxLine, fifo?.messagesForIOP == 0,
+               (!gfxWake || coldResets >= 1),
                fifo?.receivedByIOP.contains(.init(endpoint: 0x20, data: agxInitMessage)) == true,
                fifo?.sentByAP.contains(where: { $0.endpoint == 0x21 }) == false {
                 try fifo?.sendGraphicsMessage(agxDoorbell, endpoint: 0x21)
@@ -866,6 +959,10 @@ enum VPhoneFirmwareEntry {
                     guard try gfx?.record(register, value: value, config: permissions.config,
                                           image: image, physical: physical, payload: payload,
                                           system: system) == true else { break execution }
+                    if let guarded, guarded.awaitingResumeReattach, let currentGFX = gfx, currentGFX.setup.complete {
+                        try gfx?.observeResume(cpu: cpu, address: guarded.el1Vectors, system: system)
+                        try guarded.reattachAfterColdResume(gfx: currentGFX, permissions: permissions, system: system)
+                    }
                 case .asc where translated && guarded?.active == true:
                     guard try guarded?.write(register, value: value, system: system) == true else { break execution }
                 case .asc where translated:
@@ -901,7 +998,7 @@ enum VPhoneFirmwareEntry {
         try guarded?.close()
         try gfx?.close(cpu)
         try monitor?.close()
-        let exit = pointer.pointee
+        guard let exit = pointer?.pointee else { throw VPhoneT8110Error("No firmware exit information") }
         let kind: String
         var syndrome: String?
         var systemRegister: String?
@@ -915,6 +1012,7 @@ enum VPhoneFirmwareEntry {
             case _ where writes.count + reads.count >= registerLimit: kind = "registerLimit"
             case _ where stores.count >= 1024: kind = "storeLimit"
             case 0x30 where vectorObserver?.report != nil: kind = "guestDataAbort"
+            case 0x30 where unexpectedResetTrap == pc: kind = "unexpectedReset"
             case 0x30 where gfx != nil:
                 kind = guarded?.stop ?? (gfx?.breakpoint == pc ? "guestSynchronous" : "unexpectedDebugExit")
             case 1:
@@ -1028,6 +1126,7 @@ enum VPhoneFirmwareEntry {
                                tables: changes.tables, tablePages: changes.tablePages, firstDescriptor: changes.firstDescriptor,
                                translationControl: hex(tcr), gfxTranslation: gfxTranslation, gfxSetup: gfx?.setup,
                                gfxGuard: guarded?.report, gfxUAT: changes.gfxUAT,
+                               coldResets: coldResets == 0 ? nil : coldResets,
                                mmu: mmu, changedDataPages: changes.data,
                                changedTextPages: changes.text)
     }

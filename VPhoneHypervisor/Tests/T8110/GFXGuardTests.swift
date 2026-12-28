@@ -678,4 +678,36 @@ private func testGFXUATCommandAndFenderIO() throws {
     }
     try check(powerBounded.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgCoreOffset, write: nil) == nil &&
               powerBounded.log.count == 64)
+
+    // H10: VPhoneGFXGuardBank.enterResumeConfig (EL1h M == 5) and GFenderCfg +0x2040 sleep-flag opt-in.
+    var resumeBank = VPhoneGFXGuardBank(vectors: 0xFFFF_FF80_0000_1000)
+    try rejects { _ = try resumeBank.enter(callerFlags: 0x3C5) }
+    try check(resumeBank.returnFlags == nil)
+    for badMode: UInt64 in [0, 1, 2, 3, 4, 6, 7, 8, 9, 15] {
+        try rejects { _ = try resumeBank.enterResumeConfig(callerFlags: 0x3C0 | badMode) }
+        try check(resumeBank.returnFlags == nil)
+    }
+    try check(try resumeBank.enterResumeConfig(callerFlags: 0x3C5) == 0x3C5)
+    try check(resumeBank.takeReturnFlags() == 0x3C5 && resumeBank.takeReturnFlags() == nil)
+    try check(try resumeBank.enterResumeConfig(callerFlags: 0x6000_0005) == 0x6000_03C5)
+    try check(resumeBank.takeReturnFlags() == 0x6000_0005)
+
+    // Default .fenderPower (allowSleepFlag == false) and .legacyGFenderCfg reject GFenderCfg +0x2040.
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgSleepOffset, write: nil) == nil)
+    try check(powerFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgSleepOffset, write: 0) == nil)
+    var legacyWithFlag = try VPhoneGFXFenderIO(sgx: sgxPower, profile: .legacyGFenderCfg, allowSleepFlag: true)
+    try check(legacyWithFlag.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgSleepOffset, write: nil) == nil)
+    try check(legacyWithFlag.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgSleepOffset, write: 0) == nil)
+    var wakeFender = try VPhoneGFXFenderIO(sgx: sgxPower, profile: .fenderPower, allowSleepFlag: true)
+    try check(wakeFender.allowSleepFlag)
+    try check(wakeFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgSleepOffset, write: nil) == 0)
+    try check(wakeFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgSleepOffset, write: 3) == 3)
+    try check(wakeFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgSleepOffset, write: nil) == 3)
+    try check(wakeFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgSleepOffset, write: 2) == 2)
+    try check(wakeFender.access(ipa: sgxPower.base + VPhoneGFXFenderIO.gfenderCfgSleepOffset, write: nil) == 2)
+    for badOffset: UInt64 in [0xD0_603C, 0xD0_6042, 0xD0_6044] {
+        try check(wakeFender.access(ipa: sgxPower.base + badOffset, write: nil) == nil)
+        try check(wakeFender.access(ipa: sgxPower.base + badOffset, write: 0) == nil)
+    }
+    try check(wakeFender.log.count == 5)
 }

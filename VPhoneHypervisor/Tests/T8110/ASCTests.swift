@@ -701,4 +701,60 @@ private func testGFXRTKitMailbox() throws {
     try check(sleepIOP.drainInbox(ipa: 0x2_0640_0818, pending: true) == nil)
     try check(sleepIOP.drainInbox(ipa: 0x2_0640_081C, pending: false) == nil)
     try check(sleepIOP.drainInbox(ipa: 0x2_0640_0818, pending: false) == 0)
+
+    // H10: Post-quiesce 0x8114 outbox status restore with hardware pointer advance
+    // and full post-cold-reset RTKit wake re-handshake (HELLO -> EPMAP -> IOP_PWR_ACK -> STARTEP).
+    var wakeRejectOnline = peer
+    try rejects { try wakeRejectOnline.beginWakeHandshake() }
+
+    // Save 0x8114 BEFORE IOP_PWR_ACK(0x201) advances outbox head/tail, then restore after quiesce.
+    var wakePeer = peer
+    try wakePeer.requestQuiesce()
+    try check(wakePeer.transfer(read)?.0 == VPhoneASCFIFOTrace.quiesceRequest)
+    let savedStatus = wakePeer.access(.init(offset: 0x8114, width: 4, store: nil))
+    try check(savedStatus != nil)
+    try check(wakePeer.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.quiesceAck, second: 0)) != nil)
+    try wakePeer.acceptQuiesceAck()
+    try check(wakePeer.power == .quiesced)
+    // Wrong word or overflow bit is rejected even while quiesced.
+    try check(wakePeer.access(.init(offset: 0x8114, width: 4, store: (savedStatus ?? 0) ^ 1)) == nil)
+    try check(wakePeer.access(.init(offset: 0x8114, width: 4, store: (savedStatus ?? 0) | 0x40000)) == nil)
+    // Exact saved word restores enabled bit despite head/tail advancing during IOP_PWR_ACK(0x201).
+    let restoredStatus = wakePeer.access(.init(offset: 0x8114, width: 4, store: savedStatus))
+    try check(restoredStatus != nil && restoredStatus != savedStatus &&
+              ((restoredStatus ?? 0) & ~0xFF00) == ((savedStatus ?? 0) & ~0xFF00))
+
+    try wakePeer.beginWakeHandshake()
+    try rejects { try wakePeer.beginWakeHandshake() }
+    // Wrong message while awaiting HELLO stays pending.
+    var wrongHello = wakePeer
+    try check(wrongHello.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.wakeAck, second: 0)) != nil)
+    try wrongHello.advanceWakeHandshake(endpoints: [0x20, 0x21])
+    try check(wrongHello.power == .quiesced && wrongHello.messagesForIOP == 0 && (try wrongHello.pendingMessages().count == 1))
+
+    // Complete HELLO -> HELLO_REPLY -> EPMAP[0..1] -> EPMAP_ACK[0..1] -> IOP_PWR_ACK(0x20) -> serialized STARTEP(32, 33).
+    try check(wakePeer.transfer(.init(offset: 0x4820, first: 1 << 52 | 12 << 16 | 12, second: 0)) != nil)
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21])
+    try check(wakePeer.power == .quiesced && wakePeer.transfer(read)?.0 == (2 << 52 | 12 << 16 | 12))
+    try check(wakePeer.transfer(.init(offset: 0x4820, first: 8 << 52 | 0x3, second: 0)) != nil)
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21])
+    try check(wakePeer.transfer(read)?.0 == (8 << 52 | 1))
+    try check(wakePeer.transfer(.init(offset: 0x4820, first: 8 << 52 | 1 << 51 | 1 << 32 | 0x3, second: 0)) != nil)
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21])
+    try check(wakePeer.transfer(read)?.0 == (8 << 52 | 1 << 51 | 1 << 32))
+    // Wrong power ACK stays pending while awaiting IOP_PWR_ACK(0x20).
+    var wrongWakeAck = wakePeer
+    try check(wrongWakeAck.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.quiesceAck, second: 0)) != nil)
+    try wrongWakeAck.advanceWakeHandshake(endpoints: [0x20, 0x21])
+    try check(wrongWakeAck.power == .quiesced && (try wrongWakeAck.pendingMessages().count == 1))
+    // Matching IOP_PWR_ACK(0x20) queues STARTEP(0x20) first, then STARTEP(0x21) after consumption, then .online.
+    try check(wakePeer.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.wakeAck, second: 0)) != nil)
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21, 0x23])
+    try check(wakePeer.power == .quiesced && wakePeer.messagesForIOP == 1)
+    try check(wakePeer.transfer(read)?.0 == (5 << 52 | 0x20 << 32 | 2))
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21, 0x23])
+    try check(wakePeer.power == .quiesced && wakePeer.messagesForIOP == 1)
+    try check(wakePeer.transfer(read)?.0 == (5 << 52 | 0x21 << 32 | 2))
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21, 0x23])
+    try check(wakePeer.power == .online && wakePeer.messagesForIOP == 0 && (try wakePeer.pendingMessages().isEmpty))
 }

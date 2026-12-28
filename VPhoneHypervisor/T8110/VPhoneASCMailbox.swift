@@ -301,7 +301,14 @@ struct VPhoneASCFIFOTrace {
     enum Power: String, Encodable { case waitingForIOP, waitingForAP, online, quiesced }
     static let quiesceRequest: UInt64 = 6 << 52 | 0x201
     static let quiesceAck: UInt64 = 7 << 52 | 0x201
+    static let wakeAck: UInt64 = 7 << 52 | 0x20
     private(set) var power = Power.waitingForIOP
+    private enum WakeStage {
+        case awaitingHello, awaitingMap, awaitingIOPPowerAck, startingEndpoints
+    }
+    private var wakeStage: WakeStage?
+    private var wakeMap = VPhoneRTKitEndpointMap()
+    private var wakePendingEndpoints = [UInt8]()
     private(set) var syslog: VPhoneDCPSyslog?
     private(set) var afk: VPhoneDCPAFK?
     private var box = VPhoneASCMailbox()
@@ -562,6 +569,64 @@ struct VPhoneASCFIFOTrace {
         }
     }
 
+    mutating func beginWakeHandshake() throws {
+        guard power == .quiesced, wakeStage == nil, messagesForIOP == 0 else {
+            throw VPhoneT8110Error("Invalid ASC state for post-quiesce wake handshake")
+        }
+        wakeMap = VPhoneRTKitEndpointMap()
+        wakePendingEndpoints = []
+        wakeStage = .awaitingHello
+    }
+
+    mutating func advanceWakeHandshake(endpoints: [UInt8]) throws {
+        guard let stage = wakeStage, power == .quiesced, messagesForIOP == 0 else { return }
+        if stage == .startingEndpoints {
+            if let next = wakePendingEndpoints.first {
+                try submit(5 << 52 | UInt64(next) << 32 | 2)
+                wakePendingEndpoints.removeFirst()
+            } else {
+                power = .online
+                wakeStage = nil
+            }
+            return
+        }
+        guard box.irqLevels[2] else { return }
+        switch stage {
+        case .awaitingHello:
+            try receive { peer, message in
+                let data = message.data
+                guard message.endpoint == 0, data >> 32 == 1 << 20,
+                      (data & 0xFFFF) <= 12, ((data >> 16) & 0xFFFF) >= 12 else { return false }
+                try peer.submit(2 << 52 | 12 << 16 | 12)
+                peer.wakeStage = .awaitingMap
+                return true
+            }
+        case .awaitingMap:
+            try receive { peer, message in
+                guard let reply = peer.wakeMap.accept(message) else { return false }
+                try peer.submit(reply)
+                if peer.wakeMap.complete { peer.wakeStage = .awaitingIOPPowerAck }
+                return true
+            }
+        case .awaitingIOPPowerAck:
+            try receive { peer, message in
+                guard message == .init(endpoint: 0, data: Self.wakeAck) else { return false }
+                peer.wakePendingEndpoints = endpoints.filter { peer.wakeMap.endpoints.contains($0) }
+                if let first = peer.wakePendingEndpoints.first {
+                    try peer.submit(5 << 52 | UInt64(first) << 32 | 2)
+                    peer.wakePendingEndpoints.removeFirst()
+                    peer.wakeStage = .startingEndpoints
+                } else {
+                    peer.power = .online
+                    peer.wakeStage = nil
+                }
+                return true
+            }
+        case .startingEndpoints:
+            break
+        }
+    }
+
     mutating func configureSyslog(_ memory: VPhoneDCPServiceMemory) throws {
         guard power == .waitingForAP, let base = memory.syslogBase else { return }
         try receive { peer, message in
@@ -599,11 +664,15 @@ struct VPhoneASCFIFOTrace {
         let result: UInt64
         do {
             if offset == 0x8114 {
-                // The DCP idle path saves the AP status and restores the
-                // same word on wake. Queue pointers remain hardware-owned.
+                // The idle/quiesce path saves the AP outbox status before
+                // sleep and writes the same word back on wake. Queue head/tail
+                // pointers (bits 8..15) remain hardware-owned and may advance
+                // when IOP_PWR_ACK(0x201) is sent and drained while quiescing.
                 let current = try box.read(offset, width)
                 if let store = pending.store {
-                    guard store == savedOutboxStatus, store == current, store & 0x40000 == 0 else { return nil }
+                    let pointersMatch = store == current ||
+                        (power == .quiesced && (store & ~0xFF00) == (current & ~0xFF00))
+                    guard store == savedOutboxStatus, pointersMatch, store & 0x40000 == 0 else { return nil }
                     try box.write(offset, width, store & 1)
                     savedOutboxStatus = nil
                 } else {

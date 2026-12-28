@@ -24,6 +24,8 @@ enum VPhoneASCEntry {
         case gfxUATIdle = "uat-idle", gfxAGXReady = "agx-ready", gfxAGXPower = "agx-power"
         case gfxAGXIdle = "agx-idle", gfxAGXFWCtrl = "agx-fwctrl"
         case gfxAGXFWCtrlInactive = "agx-fwctrl-inactive", gfxAGXFWCtrlBadSlot = "agx-fwctrl-bad-slot"
+        case gfxAGXQuiesce = "agx-quiesce", gfxUATWake = "uat-wake"
+        case gfxUATWakeFWCtrl = "uat-wake-fwctrl", gfxUATWakeBadReset = "uat-wake-bad-reset"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -86,7 +88,8 @@ enum VPhoneASCEntry {
                                   .gfxRTKitServices, .gfxRTKitPower, .gfxRTKitEP32, .gfxRTKitEP33,
                                   .gfxUATBoot, .gfxAGXBadMsg, .gfxAGXBadMagic, .gfxAGXNoHostMap, .gfxAGXInit,
                                   .gfxUATIdle, .gfxAGXReady, .gfxAGXPower,
-                                  .gfxAGXIdle, .gfxAGXFWCtrl, .gfxAGXFWCtrlInactive, .gfxAGXFWCtrlBadSlot]
+                                  .gfxAGXIdle, .gfxAGXFWCtrl, .gfxAGXFWCtrlInactive, .gfxAGXFWCtrlBadSlot,
+                                  .gfxAGXQuiesce, .gfxUATWake, .gfxUATWakeFWCtrl, .gfxUATWakeBadReset]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -121,23 +124,31 @@ enum VPhoneASCEntry {
             case .gfxAGXBadMagic: .badMagic
             case .gfxAGXNoHostMap: .hostMapDisabled
             case .gfxAGXInit, .gfxAGXReady, .gfxAGXPower: .minimal
-            case .gfxAGXIdle: .fenderPower
-            case .gfxAGXFWCtrl: .fwctrlFlush(context: VPhoneGFXUATLayout.kernelFlushContext, pending: true)
+            case .gfxAGXIdle, .gfxAGXQuiesce, .gfxUATWake, .gfxUATWakeBadReset: .fenderPower
+            case .gfxAGXFWCtrl, .gfxUATWakeFWCtrl: .fwctrlFlush(context: VPhoneGFXUATLayout.kernelFlushContext, pending: true)
             case .gfxAGXFWCtrlInactive: .fwctrlFlush(context: VPhoneGFXUATLayout.inactiveUserFlushContext, pending: true)
             case .gfxAGXFWCtrlBadSlot: .fwctrlFlush(context: VPhoneGFXUATLayout.kernelFlushContext, pending: false)
             default: nil
             }
         }
-        var gfxUATIdleEnabled: Bool { self == .gfxUATIdle }
-        var gfxUATFlushEnabled: Bool { self == .gfxAGXFWCtrl || self == .gfxAGXFWCtrlInactive || self == .gfxAGXFWCtrlBadSlot }
+        var gfxUATWakeEnabled: Bool {
+            self == .gfxUATWake || self == .gfxUATWakeFWCtrl || self == .gfxUATWakeBadReset
+        }
+        var gfxUATIdleEnabled: Bool { self == .gfxUATIdle || self == .gfxAGXQuiesce || gfxUATWakeEnabled }
+        var gfxUATFlushEnabled: Bool {
+            self == .gfxAGXFWCtrl || self == .gfxAGXFWCtrlInactive ||
+                self == .gfxAGXFWCtrlBadSlot || self == .gfxUATWakeFWCtrl
+        }
         var gfxUATCommandsEnabled: Bool { gfxUATIdleEnabled || gfxUATFlushEnabled }
         var gfxFenderProfile: VPhoneGFXFenderIO.Profile? {
             switch self {
             case .gfxAGXReady, .gfxAGXPower: .legacyGFenderCfg
-            case .gfxAGXIdle, .gfxAGXFWCtrl, .gfxAGXFWCtrlInactive, .gfxAGXFWCtrlBadSlot: .fenderPower
+            case .gfxAGXIdle, .gfxAGXFWCtrl, .gfxAGXFWCtrlInactive, .gfxAGXFWCtrlBadSlot,
+                 .gfxAGXQuiesce, .gfxUATWake, .gfxUATWakeFWCtrl, .gfxUATWakeBadReset: .fenderPower
             default: nil
             }
         }
+        var gfxFenderSleepFlagEnabled: Bool { gfxUATWakeEnabled }
         var gfxCPUClusterConfigEnabled: Bool { self == .gfxAGXPower || gfxFenderProfile == .fenderPower }
         var gfxUATEnabled: Bool { gfxAGXVariant != nil }
         var gfxRTKitEndpoint: UInt8? {
@@ -546,7 +557,8 @@ enum VPhoneASCEntry {
                            allowErrorStatusReads: mode.gfxUATEnabled,
                            allowClusterConfigRMW: mode.gfxCPUClusterConfigEnabled) : nil
         let gfxFender = try mode.gfxFenderProfile.map {
-            try VPhoneGFXFenderIO(sgx: board?.devices["sgx"], profile: $0)
+            try VPhoneGFXFenderIO(sgx: board?.devices["sgx"], profile: $0,
+                                  allowSleepFlag: mode.gfxFenderSleepFlagEnabled)
         }
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?

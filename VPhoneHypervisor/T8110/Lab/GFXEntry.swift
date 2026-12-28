@@ -48,6 +48,32 @@ struct VPhoneGFXEntry {
         breakpoint = address
     }
 
+    mutating func resetForColdResume() {
+        setup = VPhoneGFXVectorSetup()
+        breakpoint = nil
+        savedAddress = 0
+        savedControl = 0
+        savedDebug = 0
+    }
+
+    mutating func observeResume(cpu: hv_vcpu_t, address: UInt64,
+                                system: (hv_sys_reg_t) throws -> UInt64) throws {
+        guard setup.complete, breakpoint == nil else {
+            throw VPhoneT8110Error("Unexpected GFX resume vector observer state")
+        }
+        savedAddress = try system(HV_SYS_REG_DBGBVR0_EL1)
+        savedControl = try system(HV_SYS_REG_DBGBCR0_EL1)
+        savedDebug = try system(HV_SYS_REG_MDSCR_EL1)
+        guard savedControl & 1 == 0, savedDebug & 1 == 0 else {
+            throw VPhoneT8110Error("GFX resume needs an available vector breakpoint")
+        }
+        try requireHV(hv_vcpu_set_trap_debug_exceptions(cpu, true), "observe GFX resume debug exits")
+        try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGBVR0_EL1, address), "watch GFX resume vector")
+        try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_MDSCR_EL1, savedDebug | 0xA000), "enable GFX resume observer")
+        try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGBCR0_EL1, 0x1E3), "watch GFX resume EL1 sync entry")
+        breakpoint = address
+    }
+
     func close(_ cpu: hv_vcpu_t) throws {
         guard breakpoint != nil else { return }
         try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGBCR0_EL1, savedControl), "restore GFX breakpoint")

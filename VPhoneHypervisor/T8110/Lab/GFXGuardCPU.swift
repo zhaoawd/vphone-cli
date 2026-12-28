@@ -22,6 +22,7 @@ final class VPhoneGFXGuardCPU {
         var mapRequests: [VPhoneGFXMapRequest]?
         var uatCommands: [VPhoneGFXUATCommand]?
         var mmioAccess: VPhoneGFXMMIOAccess?
+        var resumeConfigCall, resumeConfigReturnedTo: Int?
     }
 
     private struct Point {
@@ -29,12 +30,13 @@ final class VPhoneGFXGuardCPU {
         let savedValue, savedControl: UInt64
     }
 
-    private let cpu: hv_vcpu_t
+    private var cpu: hv_vcpu_t
     private let mode: VPhoneASCEntry.Mode
     private let image: VPhoneASCPreload
     private let payload: UnsafeMutableRawPointer
     private let controlStore: VPhoneGFXMappingChange?
     private let entry, vectors: UInt64
+    let el1Vectors: UInt64
     private let physical, root, control, sprr: UInt64
     private var tables: Data
     private let window: VPhoneGFXTableWindow
@@ -56,6 +58,8 @@ final class VPhoneGFXGuardCPU {
     private var shadowWriteCount = 0
     private var el1VectorAtNext = false
     private var el1SVCCount = 0
+    private(set) var awaitingResumeReattach = false
+    private var resumingConfig = false
     private(set) var report: Report
     private(set) var stop: String?
     private(set) var active = false
@@ -79,6 +83,7 @@ final class VPhoneGFXGuardCPU {
         sprr = permissions.el1
         entry = image.base + (start.walk.physical - physical)
         vectors = image.base + (vector.walk.physical - physical)
+        el1Vectors = try system(HV_SYS_REG_VBAR_EL1)
         bank = VPhoneGFXGuardBank(vectors: vectors)
         root = try system(HV_SYS_REG_TTBR1_EL1)
         control = try system(HV_SYS_REG_TCR_EL1)
@@ -240,14 +245,65 @@ final class VPhoneGFXGuardCPU {
         if let el1ShadowStorage { munmap(el1ShadowStorage, bytes) }
     }
 
+    func prepareColdReset(newCPU: hv_vcpu_t) throws {
+        guard !active, shadowTables != nil, dispatcherReturnedTo != nil,
+              activeMapRequestIndex == nil, activeUATCommandIndex == nil else {
+            throw VPhoneT8110Error("Invalid GFX guard state for cold reset")
+        }
+        cpu = newCPU
+        callOffset = nil
+        el1VectorAtNext = false
+        bank = VPhoneGFXGuardBank(vectors: vectors)
+        points = []
+        awaitingResumeReattach = true
+        resumingConfig = false
+    }
+
+    func reattachAfterColdResume(gfx: VPhoneGFXEntry, permissions: VPhoneSPRR,
+                                 system: (hv_sys_reg_t) throws -> UInt64) throws {
+        guard awaitingResumeReattach, !active, shadowTables != nil,
+              gfx.setup.complete, let start = gfx.setup.entry, let vector = gfx.setup.vectors,
+              start.walk.physical == physical + (entry - image.base),
+              vector.walk.physical == physical + (vectors - image.base),
+              permissions.config == 0xF3, permissions.el1 == sprr,
+              permissions.slots[7] == 0xF6D8, permissions.slots.compactMap({ $0 }).count == 1,
+              try system(HV_SYS_REG_TTBR1_EL1) == root,
+              try system(HV_SYS_REG_TCR_EL1) == control,
+              try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0 else {
+            throw VPhoneT8110Error("Invalid GFX cold-resume guard state")
+        }
+        let slots = [(HV_SYS_REG_DBGBVR1_EL1, HV_SYS_REG_DBGBCR1_EL1),
+                     (HV_SYS_REG_DBGBVR2_EL1, HV_SYS_REG_DBGBCR2_EL1),
+                     (HV_SYS_REG_DBGBVR3_EL1, HV_SYS_REG_DBGBCR3_EL1),
+                     (HV_SYS_REG_DBGBVR4_EL1, HV_SYS_REG_DBGBCR4_EL1),
+                     (HV_SYS_REG_DBGBVR5_EL1, HV_SYS_REG_DBGBCR5_EL1)]
+        let offsets = report.layout.enters + report.layout.exits
+        guard offsets.count <= slots.count else { throw VPhoneT8110Error("Too many GFX guarded sites") }
+        for (value, control) in slots.prefix(offsets.count) {
+            let saved = try system(control)
+            guard saved & 1 == 0 else { throw VPhoneT8110Error("GFX resume guard needs an available breakpoint") }
+            points.append(try Point(value: value, control: control, savedValue: system(value), savedControl: saved))
+        }
+        for (offset, point) in zip(offsets, points) {
+            try put(point.value, image.base + UInt64(offset))
+            try put(point.control, 0x1E3)
+        }
+        try selectShadowBank(guarded: false)
+        awaitingResumeReattach = false
+        resumingConfig = true
+        try validate(system)
+    }
+
     func close() throws {
         if let shadow = shadowTables {
             try shadow.verifySynthesisParity()
             report.shadow = try shadow.report(dispatcherReturnedTo: dispatcherReturnedTo)
             tables = shadow.guestTables
             let bytes = VPhoneGFXShadowTables.tableBytes
-            try put(HV_SYS_REG_TTBR1_EL1, root)
-            try put(HV_SYS_REG_TTBR0_EL1, savedTTBR0)
+            if !awaitingResumeReattach {
+                try put(HV_SYS_REG_TTBR1_EL1, root)
+                try put(HV_SYS_REG_TTBR0_EL1, savedTTBR0)
+            }
             try requireHV(hv_vm_protect(root, bytes, UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)),
                           "restore GFX guest table permissions")
             if let shared = shadow.sharedRegion {
@@ -561,6 +617,21 @@ final class VPhoneGFXGuardCPU {
             }
             try validate(system)
             let flags = try read(HV_REG_CPSR)
+            if !active, resumingConfig {
+                guard offset != report.call, flags & 15 == 5 else {
+                    throw VPhoneT8110Error("Unexpected GFX resume GENTER")
+                }
+                callOffset = offset
+                report.resumeConfigCall = offset
+                let guardedFlags = try bank.enterResumeConfig(callerFlags: flags)
+                try switchBank(system)
+                try selectShadowBank(guarded: true)
+                try put(HV_SYS_REG_DBGBVR0_EL1, vectors + 0x200)
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, guardedFlags), "select GFX guarded resume stack")
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, entry), "enter GFX resume config")
+                active = true
+                return true
+            }
             if !active, report.returnedTo != nil {
                 let selector = try read(HV_REG_X1)
                 report.nextSelector = Int(exactly: selector)
@@ -669,6 +740,23 @@ final class VPhoneGFXGuardCPU {
         try shadowTables?.verifySynthesisParity()
         try validate(system)
         let expectedStackTop = image.base + UInt64(image.codeBytes + VPhoneDeviceRAM.pageSize)
+        if resumingConfig {
+            guard active, report.dispatcher == offset + 4, report.secondary != nil,
+                  try system(HV_SYS_REG_SP_EL1) == expectedStackTop,
+                  let call = callOffset, let returnFlags = bank.takeReturnFlags() else {
+                throw VPhoneT8110Error("Incomplete GFX resume configuration")
+            }
+            try switchBank(system)
+            try selectShadowBank(guarded: false)
+            try put(HV_SYS_REG_DBGBVR0_EL1, el1Vectors)
+            let next = call + 4
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, returnFlags), "restore GFX resume caller")
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, image.base + UInt64(next)), "return from GFX resume config")
+            report.resumeConfigReturnedTo = next
+            resumingConfig = false
+            active = false
+            return true
+        }
         if mode.gfxShadowTables, shadowTables != nil, report.request != nil,
            dispatcherReturnedTo == nil || activeMapRequestIndex != nil || activeUATCommandIndex != nil {
             guard active, offset != (report.dispatcher ?? -1) - 4,
@@ -730,6 +818,16 @@ final class VPhoneGFXGuardCPU {
         guard try system(HV_SYS_REG_SP_EL1) == image.base + UInt64(top),
               try read(HV_REG_X1) == UInt64(page) else { throw VPhoneT8110Error("Invalid GFX guarded stack") }
         report.stack = top
+        if resumingConfig {
+            switch register.op2 {
+            case 2 where report.secondary == offset && value == vectors + 0x200:
+                return true
+            case 1 where report.dispatcher == offset && report.layout.exits.contains(offset - 4):
+                return true
+            default:
+                return false
+            }
+        }
         switch register.op2 {
         case 2 where report.secondary == nil && value == vectors + 0x200:
             report.secondary = offset

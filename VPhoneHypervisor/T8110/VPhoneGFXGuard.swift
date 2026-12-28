@@ -87,6 +87,14 @@ struct VPhoneGFXGuardBank: Equatable {
         return callerFlags | 0x3C5
     }
 
+    /// Validate an EL1h caller CPSR (`M == 5`) for the cold-resume trampoline
+    /// `GENTER #1` (`__arm_arch_resume_uat` -> `__rtk_mmu_gxf_config`).
+    mutating func enterResumeConfig(callerFlags: UInt64) throws -> UInt64 {
+        guard callerFlags & 15 == 5 else { throw VPhoneT8110Error("Unexpected GFX resume caller processor state") }
+        returnFlags = callerFlags
+        return callerFlags | 0x3C5
+    }
+
     mutating func takeReturnFlags() -> UInt64? {
         defer { returnFlags = nil }
         return returnFlags
