@@ -396,13 +396,25 @@ struct VPhoneASCFIFOTrace {
         try submit(request)
     }
 
-    mutating func sendGraphicsMessage(_ data: UInt64, endpoint: UInt8 = 0x20) throws {
+    static let agxHostNotification: UInt64 = 0x0042_0000_0000_0000
+
+    mutating func sendGraphicsMessage(_ data: UInt64, endpoint: UInt8 = 0x20, allowMultiple: Bool = false) throws {
         let start: UInt64 = 5 << 52 | UInt64(endpoint) << 32 | 2
         guard power == .online, messagesForIOP == 0, map.endpoints.contains(endpoint),
               VPhoneRTKit.Role.graphics.endpoints.contains(endpoint),
               receivedByIOP.contains(.init(endpoint: 0, data: start)),
-              !sentByAP.contains(where: { $0.endpoint == endpoint }) else { return }
+              (allowMultiple && endpoint == 0x21) || !sentByAP.contains(where: { $0.endpoint == endpoint }) else { return }
         try submit(data, endpoint: endpoint)
+    }
+
+    /// Accept a firmware-initiated AGX host notification on `endpoint 0x20`
+    /// (`0x0042_0000_0000_0000`). Sends no AP reply.
+    mutating func acceptGraphicsNotification() throws {
+        guard power == .online, map.endpoints.contains(0x20),
+              receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | 0x20 << 32 | 2)) else { return }
+        try receive { _, message in
+            message == .init(endpoint: 0x20, data: Self.agxHostNotification)
+        }
     }
 
     /// Accept an IOP-owned GFX crashlog buffer announcement (endpoint 1)

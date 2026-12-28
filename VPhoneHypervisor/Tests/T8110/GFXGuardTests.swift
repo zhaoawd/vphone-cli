@@ -710,4 +710,87 @@ private func testGFXUATCommandAndFenderIO() throws {
         try check(wakeFender.access(ipa: sgxPower.base + badOffset, write: 0) == nil)
     }
     try check(wakeFender.log.count == 5)
+
+    // H11: Isolated 64-bit SGX Core aperture observation model (.mmuFlush) and H11 UAT layout variants.
+    try rejects { _ = try VPhoneGFXSGXIO(sgx: nil, profile: .mmuFlush) }
+    try rejects {
+        _ = try VPhoneGFXSGXIO(sgx: .init(compatible: "gpu,other", windows: sgxPower.windows,
+                                          interrupts: [], mappers: [], clockGates: [], powerGates: []),
+                               profile: .mmuFlush)
+    }
+    try rejects {
+        _ = try VPhoneGFXSGXIO(sgx: .init(compatible: "gpu,t8110",
+                                          windows: [.init(index: 0, base: 0x2_0400_0004, size: 0x2_0000)],
+                                          interrupts: [], mappers: [], clockGates: [], powerGates: []),
+                               profile: .mmuFlush)
+    }
+    try rejects {
+        _ = try VPhoneGFXSGXIO(sgx: .init(compatible: "gpu,t8110",
+                                          windows: [.init(index: 0, base: 0x2_0400_0000, size: 0x1_0000)],
+                                          interrupts: [], mappers: [], clockGates: [], powerGates: []),
+                               profile: .mmuFlush)
+    }
+    var sgxIO = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .mmuFlush)
+    try check(sgxIO.base == 0x2_0400_0000 && sgxIO.size == 0x2_0000 && sgxIO.lastFlushCommand == nil)
+    let flushCmdIPA = sgxIO.base + VPhoneGFXSGXIO.mmuFlushCommandOffset
+    let flushStatusIPA = sgxIO.base + VPhoneGFXSGXIO.mmuFlushStatusOffset
+    let flushValue: UInt64 = 0x0000_0011_000B_0000
+    // Reject wrong width, unaligned IPA, disallowed directions, and unmodeled offsets (including AGFACREInit +0x17608).
+    try check(sgxIO.access(ipa: flushCmdIPA, width: 4, write: flushValue) == nil)
+    try check(sgxIO.access(ipa: flushCmdIPA + 4, width: 8, write: flushValue) == nil)
+    try check(sgxIO.access(ipa: flushCmdIPA, width: 8, write: nil) == nil)
+    try check(sgxIO.access(ipa: flushStatusIPA, width: 4, write: nil) == nil)
+    try check(sgxIO.access(ipa: flushStatusIPA, width: 8, write: 0) == nil)
+    for badOffset: UInt64 in [0x0, 0x1_7608, 0x1_8028, 0x1_8034, 0x1_8040, 0x2_0000] {
+        try check(sgxIO.access(ipa: sgxIO.base + badOffset, width: 8, write: nil) == nil)
+        try check(sgxIO.access(ipa: sgxIO.base + badOffset, width: 8, write: 3) == nil)
+    }
+    try check(sgxIO.log.isEmpty && sgxIO.lastFlushCommand == nil)
+    try check(sgxIO.access(ipa: flushCmdIPA, width: 8, write: flushValue) == flushValue)
+    try check(sgxIO.access(ipa: flushStatusIPA, width: 8, write: nil) == 0)
+    try check(sgxIO.lastFlushCommand == flushValue && sgxIO.log == [
+        .init(offset: VPhoneGFXSGXIO.mmuFlushCommandOffset, width: 8, write: true, value: flushValue),
+        .init(offset: VPhoneGFXSGXIO.mmuFlushStatusOffset, width: 8, write: false, value: 0),
+    ])
+    var sgxBounded = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .mmuFlush)
+    for _ in 0 ..< 64 { try check(sgxBounded.access(ipa: flushStatusIPA, width: 8, write: nil) == 0) }
+    try check(sgxBounded.access(ipa: flushStatusIPA, width: 8, write: nil) == nil && sgxBounded.log.count == 64)
+
+    // H11 UAT layout variants: doorbell sequences, SGX Core mapping opt-in, and snapshot validation.
+    let basePA: UInt64 = 0x8_0000_0000
+    let dcEventLayout = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .deviceControlEvent)
+    try check(dcEventLayout.h11DataBase == basePA + VPhoneGFXUATLayout.h11DataOffset &&
+              dcEventLayout.initialH11Data?.count == VPhoneGFXUATLayout.h11DataBytes &&
+              dcEventLayout.sgxCorePhysical == nil && dcEventLayout.sgxCoreVA == nil &&
+              dcEventLayout.doorbellMessages == [VPhoneGFXUATLayout.deviceControlDoorbellMessage] &&
+              dcEventLayout.doorbellWritePointerOffset(step: 0) == VPhoneGFXUATLayout.h11DeviceControlWritePtrOffset &&
+              dcEventLayout.doorbellWritePointerOffset(step: 1) == nil)
+    let mmuLayout = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .deviceControlMMUFlush)
+    try check(mmuLayout.sgxCorePhysical == sgxPower.base && mmuLayout.sgxCoreVA == VPhoneGFXUATLayout.sgxCoreVA &&
+              mmuLayout.doorbellMessages == [VPhoneGFXUATLayout.deviceControlDoorbellMessage])
+    let taLayout = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitTA)
+    try check(taLayout.sgxCorePhysical == sgxPower.base &&
+              taLayout.doorbellMessages == [VPhoneGFXUATLayout.taDoorbellMessage] &&
+              taLayout.doorbellWritePointerOffset(step: 0) == VPhoneGFXUATLayout.h11TARingWritePtrOffset)
+    let wakeLayout = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .earlyWake)
+    try check(wakeLayout.sgxCorePhysical == sgxPower.base &&
+              wakeLayout.doorbellMessages == [VPhoneGFXUATLayout.deviceControlDoorbellMessage,
+                                              VPhoneGFXUATLayout.earlyWakeDoorbellMessage] &&
+              wakeLayout.doorbellWritePointerOffset(step: 0) == VPhoneGFXUATLayout.h11DeviceControlWritePtrOffset &&
+              wakeLayout.doorbellWritePointerOffset(step: 1) == nil)
+    let emptyGPT = Data(count: VPhoneGFXUATLayout.gptbatSize)
+    try rejects {
+        _ = try dcEventLayout.report(gptbat: emptyGPT, ppl: dcEventLayout.initialPPL,
+                                     sharedData: dcEventLayout.initialSharedData, h11Data: nil)
+    }
+    try rejects {
+        _ = try dcEventLayout.report(gptbat: emptyGPT, ppl: dcEventLayout.initialPPL,
+                                     sharedData: dcEventLayout.initialSharedData, h11Data: Data(count: 16))
+    }
+    let h9Layout = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .fenderPower)
+    try rejects {
+        _ = try h9Layout.report(gptbat: emptyGPT, ppl: h9Layout.initialPPL,
+                                sharedData: h9Layout.initialSharedData,
+                                h11Data: Data(count: VPhoneGFXUATLayout.h11DataBytes))
+    }
 }

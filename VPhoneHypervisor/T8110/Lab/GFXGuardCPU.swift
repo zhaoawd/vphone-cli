@@ -439,7 +439,7 @@ final class VPhoneGFXGuardCPU {
     /// or `gfx-agx-ready` (cluster-config register in `CpAd`).
     func recordMMIOAccess(pc: UInt64, syndrome: UInt64, far: UInt64, ipa: UInt64,
                           system: (hv_sys_reg_t) throws -> UInt64) throws {
-        guard (mode == .gfxMMIOMap || mode == .gfxAGXInit || mode == .gfxAGXReady),
+        guard (mode == .gfxMMIOMap || mode == .gfxAGXInit || mode == .gfxAGXReady || mode.gfxRecordSGXMMIOFault),
               !active, dispatcherReturnedTo != nil,
               activeMapRequestIndex == nil, activeUATCommandIndex == nil,
               let shadow = shadowTables else { return }

@@ -26,6 +26,10 @@ enum VPhoneASCEntry {
         case gfxAGXFWCtrlInactive = "agx-fwctrl-inactive", gfxAGXFWCtrlBadSlot = "agx-fwctrl-bad-slot"
         case gfxAGXQuiesce = "agx-quiesce", gfxUATWake = "uat-wake"
         case gfxUATWakeFWCtrl = "uat-wake-fwctrl", gfxUATWakeBadReset = "uat-wake-bad-reset"
+        case gfxAGXDoorbellBad = "agx-doorbell-bad", gfxAGXDevCtrlEvent = "agx-devctrl-event"
+        case gfxAGXDevCtrlBadCmd = "agx-devctrl-bad-cmd", gfxAGXSubmitTATrap = "agx-submit-ta-trap"
+        case gfxAGXGPUMMUTrap = "agx-gpu-mmu-trap", gfxAGXGPUMMUFlush = "agx-gpu-mmu-flush"
+        case gfxAGXEarlyWakeGated = "agx-early-wake-gated", gfxAGXEarlyWakeTrap = "agx-early-wake-trap"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -89,7 +93,10 @@ enum VPhoneASCEntry {
                                   .gfxUATBoot, .gfxAGXBadMsg, .gfxAGXBadMagic, .gfxAGXNoHostMap, .gfxAGXInit,
                                   .gfxUATIdle, .gfxAGXReady, .gfxAGXPower,
                                   .gfxAGXIdle, .gfxAGXFWCtrl, .gfxAGXFWCtrlInactive, .gfxAGXFWCtrlBadSlot,
-                                  .gfxAGXQuiesce, .gfxUATWake, .gfxUATWakeFWCtrl, .gfxUATWakeBadReset]
+                                  .gfxAGXQuiesce, .gfxUATWake, .gfxUATWakeFWCtrl, .gfxUATWakeBadReset,
+                                  .gfxAGXDoorbellBad, .gfxAGXDevCtrlEvent, .gfxAGXDevCtrlBadCmd,
+                                  .gfxAGXSubmitTATrap, .gfxAGXGPUMMUTrap, .gfxAGXGPUMMUFlush,
+                                  .gfxAGXEarlyWakeGated, .gfxAGXEarlyWakeTrap]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -128,8 +135,22 @@ enum VPhoneASCEntry {
             case .gfxAGXFWCtrl, .gfxUATWakeFWCtrl: .fwctrlFlush(context: VPhoneGFXUATLayout.kernelFlushContext, pending: true)
             case .gfxAGXFWCtrlInactive: .fwctrlFlush(context: VPhoneGFXUATLayout.inactiveUserFlushContext, pending: true)
             case .gfxAGXFWCtrlBadSlot: .fwctrlFlush(context: VPhoneGFXUATLayout.kernelFlushContext, pending: false)
+            case .gfxAGXDoorbellBad: .badDoorbell
+            case .gfxAGXDevCtrlEvent: .deviceControlEvent
+            case .gfxAGXDevCtrlBadCmd: .deviceControlBadCommand
+            case .gfxAGXSubmitTATrap: .submitTA
+            case .gfxAGXGPUMMUTrap, .gfxAGXGPUMMUFlush: .deviceControlMMUFlush
+            case .gfxAGXEarlyWakeGated: .earlyWakeGated
+            case .gfxAGXEarlyWakeTrap: .earlyWake
             default: nil
             }
+        }
+        var gfxAGXAcceptNotificationEnabled: Bool { self == .gfxAGXDevCtrlEvent }
+        var gfxSGXProfile: VPhoneGFXSGXIO.Profile? {
+            self == .gfxAGXGPUMMUFlush ? .mmuFlush : nil
+        }
+        var gfxRecordSGXMMIOFault: Bool {
+            self == .gfxAGXGPUMMUTrap || self == .gfxAGXSubmitTATrap || self == .gfxAGXEarlyWakeTrap
         }
         var gfxUATWakeEnabled: Bool {
             self == .gfxUATWake || self == .gfxUATWakeFWCtrl || self == .gfxUATWakeBadReset
@@ -144,7 +165,10 @@ enum VPhoneASCEntry {
             switch self {
             case .gfxAGXReady, .gfxAGXPower: .legacyGFenderCfg
             case .gfxAGXIdle, .gfxAGXFWCtrl, .gfxAGXFWCtrlInactive, .gfxAGXFWCtrlBadSlot,
-                 .gfxAGXQuiesce, .gfxUATWake, .gfxUATWakeFWCtrl, .gfxUATWakeBadReset: .fenderPower
+                 .gfxAGXQuiesce, .gfxUATWake, .gfxUATWakeFWCtrl, .gfxUATWakeBadReset,
+                 .gfxAGXDoorbellBad, .gfxAGXDevCtrlEvent, .gfxAGXDevCtrlBadCmd,
+                 .gfxAGXSubmitTATrap, .gfxAGXGPUMMUTrap, .gfxAGXGPUMMUFlush,
+                 .gfxAGXEarlyWakeGated, .gfxAGXEarlyWakeTrap: .fenderPower
             default: nil
             }
         }
@@ -560,6 +584,9 @@ enum VPhoneASCEntry {
             try VPhoneGFXFenderIO(sgx: board?.devices["sgx"], profile: $0,
                                   allowSleepFlag: mode.gfxFenderSleepFlagEnabled)
         }
+        let gfxSGX = try mode.gfxSGXProfile.map {
+            try VPhoneGFXSGXIO(sgx: board?.devices["sgx"], profile: $0)
+        }
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
@@ -644,11 +671,13 @@ enum VPhoneASCEntry {
         var uatGptbat: UnsafeMutableRawPointer?
         var uatPPL: UnsafeMutableRawPointer?
         var uatSharedData: UnsafeMutableRawPointer?
+        var uatH11Data: UnsafeMutableRawPointer?
         var uatSharedTables: UnsafeMutableRawPointer?
         var uatMapped = [(UInt64, Int)]()
         defer {
             for (ipa, length) in uatMapped.reversed() { hv_vm_unmap(ipa, length) }
             if let uatSharedTables { munmap(uatSharedTables, VPhoneGFXUATLayout.sharedTableBytes) }
+            if let uatH11Data { munmap(uatH11Data, VPhoneGFXUATLayout.h11DataBytes) }
             if let uatSharedData { munmap(uatSharedData, VPhoneGFXUATLayout.sharedDataBytes) }
             if let uatPPL { munmap(uatPPL, VPhoneGFXUATLayout.pplSize) }
             if let uatGptbat { munmap(uatGptbat, VPhoneGFXUATLayout.gptbatSize) }
@@ -682,6 +711,14 @@ enum VPhoneASCEntry {
             uatMapped.append((uat.pplBase, VPhoneGFXUATLayout.pplSize))
             try requireHV(hv_vm_map(dataMem, uat.sharedDataBase, VPhoneGFXUATLayout.sharedDataBytes, rw), "map GFX shared data")
             uatMapped.append((uat.sharedDataBase, VPhoneGFXUATLayout.sharedDataBytes))
+            if let h11Base = uat.h11DataBase, let initialH11 = uat.initialH11Data {
+                let h11Mem = try allocUAT(VPhoneGFXUATLayout.h11DataBytes)
+                uatH11Data = h11Mem
+                initialH11.copyBytes(to: h11Mem.assumingMemoryBound(to: UInt8.self),
+                                     count: VPhoneGFXUATLayout.h11DataBytes)
+                try requireHV(hv_vm_map(h11Mem, h11Base, VPhoneGFXUATLayout.h11DataBytes, rw), "map GFX H11 shared data")
+                uatMapped.append((h11Base, VPhoneGFXUATLayout.h11DataBytes))
+            }
             try requireHV(hv_vm_map(tableMem, uat.sharedL2Base, VPhoneGFXUATLayout.sharedTableBytes, UInt64(HV_MEMORY_READ)),
                           "map GFX shared L2/L3 tables")
             uatMapped.append((uat.sharedL2Base, VPhoneGFXUATLayout.sharedTableBytes))
@@ -779,7 +816,16 @@ enum VPhoneASCEntry {
                                                ipa: physical + UInt64(image.entryOffset), physical: physical,
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
                                                gfx: mode.gfxSetup ? tables.map { VPhoneGFXEntry($0, restriction: restriction) } : nil,
-                                               gfxCPU: gfxCPU, gfxFender: gfxFender, gfxUAT: uat,
+                                               gfxCPU: gfxCPU, gfxFender: gfxFender, gfxSGX: gfxSGX, gfxUAT: uat,
+                                               stageAGXDoorbell: { step in
+                                                   if let uat, let uatH11Data,
+                                                      let offset = uat.doorbellWritePointerOffset(step: step) {
+                                                       let one = UInt32(1).littleEndian
+                                                       UnsafeMutableRawBufferPointer(start: uatH11Data,
+                                                                                     count: VPhoneGFXUATLayout.h11DataBytes)
+                                                           .storeBytes(of: one, toByteOffset: offset, as: UInt32.self)
+                                                   }
+                                               },
                                                io: io, smc: smc, display: display, service: service, syslog: log,
                                                channel: channel, rings: rings, smcPage: smcPage, traceEntry: traceEntry,
                                                series: series, prepareLayer: prepareLayer, redrawLayers: redraw != nil,
@@ -838,7 +884,8 @@ enum VPhoneASCEntry {
                 let gpt = Data(bytes: uatGptbat, count: VPhoneGFXUATLayout.gptbatSize)
                 let ppl = Data(bytes: uatPPL, count: VPhoneGFXUATLayout.pplSize)
                 let shared = Data(bytes: uatSharedData, count: VPhoneGFXUATLayout.sharedDataBytes)
-                result.gfxUAT = try uat.report(gptbat: gpt, ppl: ppl, sharedData: shared)
+                let h11 = uatH11Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h11DataBytes) }
+                result.gfxUAT = try uat.report(gptbat: gpt, ppl: ppl, sharedData: shared, h11Data: h11)
             }
             return result
         }

@@ -757,4 +757,46 @@ private func testGFXRTKitMailbox() throws {
     try check(wakePeer.transfer(read)?.0 == (5 << 52 | 0x21 << 32 | 2))
     try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21, 0x23])
     try check(wakePeer.power == .online && wakePeer.messagesForIOP == 0 && (try wakePeer.pendingMessages().isEmpty))
+
+    // H11: Firmware-initiated AGX host notification (ep 0x20: 0x0042_0000_0000_0000)
+    // and multi-step ep 0x21 doorbell delivery while ep 0x20 remains one-shot.
+    var earlyNotify = peer
+    try check(earlyNotify.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.agxHostNotification, second: 0x20)) != nil)
+    try earlyNotify.acceptGraphicsNotification()
+    try check(try earlyNotify.pendingMessages().count == 1)
+
+    var h11Peer = peer
+    try h11Peer.startGraphicsEndpoint(0x20)
+    try check(h11Peer.transfer(read)?.0 == (5 << 52 | 0x20 << 32 | 2))
+    try h11Peer.startGraphicsEndpoint(0x21)
+    try check(h11Peer.transfer(read)?.0 == (5 << 52 | 0x21 << 32 | 2))
+    for (word, ep): (UInt64, UInt64) in [
+        (0x0041_0000_0000_0000, 0x20),
+        (0x0042_0000_0000_0001, 0x20),
+        (VPhoneASCFIFOTrace.agxHostNotification, 0x21),
+        (VPhoneASCFIFOTrace.agxHostNotification, 0),
+    ] {
+        var bad = h11Peer
+        try check(bad.transfer(.init(offset: 0x4820, first: word, second: ep)) != nil)
+        try bad.acceptGraphicsNotification()
+        try check(try bad.pendingMessages() == [.init(endpoint: UInt8(ep), data: word)] && bad.messagesForIOP == 0)
+    }
+    try check(h11Peer.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.agxHostNotification, second: 0x20)) != nil)
+    try h11Peer.acceptGraphicsNotification()
+    try check(try h11Peer.pendingMessages().isEmpty && h11Peer.messagesForIOP == 0)
+    try check(h11Peer.receivedByAP.last == .init(endpoint: 0x20, data: VPhoneASCFIFOTrace.agxHostNotification))
+
+    // ep 0x20 stays one-shot even if allowMultiple is requested; ep 0x21 supports multi-step doorbells when opted in.
+    try h11Peer.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: 0x20)
+    try check(h11Peer.transfer(read)?.0 == 0x0081_0FA0_0000_0000)
+    try h11Peer.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: 0x20, allowMultiple: true)
+    try check(h11Peer.messagesForIOP == 0)
+    try h11Peer.sendGraphicsMessage(0x0084_0000_0000_0000, endpoint: 0x21)
+    try h11Peer.sendGraphicsMessage(0x0087_0000_0000_0000, endpoint: 0x21, allowMultiple: true)
+    try check(h11Peer.messagesForIOP == 1)
+    try check(h11Peer.transfer(read)?.0 == 0x0084_0000_0000_0000)
+    try h11Peer.sendGraphicsMessage(0x0087_0000_0000_0000, endpoint: 0x21, allowMultiple: false)
+    try check(h11Peer.messagesForIOP == 0)
+    try h11Peer.sendGraphicsMessage(0x0087_0000_0000_0000, endpoint: 0x21, allowMultiple: true)
+    try check(h11Peer.messagesForIOP == 1 && h11Peer.transfer(read)?.0 == 0x0087_0000_0000_0000)
 }

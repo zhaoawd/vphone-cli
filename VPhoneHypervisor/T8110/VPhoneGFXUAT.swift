@@ -14,6 +14,8 @@ struct VPhoneGFXUATLayout {
     static let sharedDataBytes = sharedDataPages * pageSize
     static let sharedTablePages = 2
     static let sharedTableBytes = sharedTablePages * pageSize
+    static let h11DataPages = 8
+    static let h11DataBytes = h11DataPages * pageSize
 
     /// Offsets relative to `VPhoneASCPreload.isolatedBase` (`0x8_0000_0000`),
     /// placed cleanly above `el1ShadowBase` (`+0x20_0000`) and `gl1ShadowBase` (`+0x22_0000`).
@@ -23,6 +25,7 @@ struct VPhoneGFXUATLayout {
     static let sharedL2Offset: UInt64 = 0x28_0000
     static let el1SharedShadowOffset: UInt64 = 0x29_0000
     static let gl1SharedShadowOffset: UInt64 = 0x2A_0000
+    static let h11DataOffset: UInt64 = 0x2C_0000
 
     /// Unmodified `a000` / `b000` UAT/AGX protocol constants.
     static let pplHandoffMagic: UInt64 = 0x4B1D_0000_0000_0002
@@ -31,20 +34,56 @@ struct VPhoneGFXUATLayout {
     static let badMessageTag: UInt64 = 0x0080_0000_0000_0000
     static let sharedRegionVABase: UInt64 = 0xFFFF_FFA0_0000_0000
     static let fenderVA: UInt64 = 0xFFFF_FFA0_0100_0000
+    static let sgxCoreVA: UInt64 = 0xFFFF_FFA0_0102_0000
     static let fenderL3Index = 1024
+    static let sgxCoreL3Index = 1032
+    static let sgxCoreRegionIndex = 17        // com.apple.AGXG14P core SGX register aperture (0x204000000, 0x20000)
     static let fenderRegionIndex = 31         // kAGFIPIORegionTypeFenderRegsGFenderCfg
     static let gmgifafRegionIndex = 32        // kAGFIPIORegionTypeGMGIFAFRegisters
     static let gcpmsRegionIndex = 34          // kAGFIPIORegionTypeFenderRegsGCPMS
     static let dfenderMGPURegionIndex = 40    // kAGFIPIORegionTypeFenderRegsDFenderMGPUCfg
     static let ioMappingsOffset = 0x640
     static let ioMappingStride = 40
+    static let taDoorbellMessage: UInt64 = 0x0083_0000_0000_0000
+    static let deviceControlDoorbellMessage: UInt64 = 0x0084_0000_0000_0000
     static let fwctrlDoorbellMessage: UInt64 = 0x0085_0000_0000_0000
+    static let earlyWakeDoorbellMessage: UInt64 = 0x0087_0000_0000_0000
+    static let badDoorbellMessage: UInt64 = 0x0088_0000_0000_0000
+    static let deviceControlEarlyWakeCommand: UInt32 = 0x0A
+    static let deviceControlDestroyQueueCommand: UInt32 = 0x29
+    static let deviceControlBadCommand: UInt32 = 0x2C
+    static let deviceControlMMUFlushCommand: UInt32 = 0x33
+    static let destroyQueueEventTag: UInt64 = 0x4831_3154_4147_0001
+    static let mmuFlushArgument: UInt32 = 0x11
     static let fwctrlRingHeaderOffset = 0x80
     static let fwctrlRingEntriesOffset = 0x100
     static let pplFlushSlotBaseOffset = 0x20
     static let pplFlushSlotStride = 24
     static let kernelFlushContext: UInt32 = 0x40
     static let inactiveUserFlushContext: UInt32 = 1
+
+    /// H11 extended shared-data sub-page offsets (relative to `h11DataBase`, pages 13..20):
+    /// - pages 0..2 (L3[13..15]): RegionD (48 KB, covering `+0x4be0`, `+0x6c44`, `+0x8a38`)
+    /// - page 3 (L3[16]): DeviceControl TX ring entries (256 × 64 B)
+    /// - page 4 (L3[17]): Control pointers, Event RX header, DestroyQueue struct, TA TX ring & TA channel
+    /// - pages 5..6 (L3[18..19]): Event RX ring entries (256 × 72 B)
+    /// - page 7 (L3[20]): TA work-queue slots & status scratch
+    static let h11ControlPageOffset = 4 * pageSize
+    static let h11DeviceControlReadPtrOffset = h11ControlPageOffset + 0x000
+    static let h11DeviceControlCachedWritePtrOffset = h11ControlPageOffset + 0x040
+    static let h11DeviceControlWritePtrOffset = h11ControlPageOffset + 0x080
+    static let h11EventHeaderOffset = h11ControlPageOffset + 0x100
+    static let h11DestroyQueueStructOffset = h11ControlPageOffset + 0x200
+    static let h11TARingReadPtrOffset = h11ControlPageOffset + 0x300
+    static let h11TARingCachedWritePtrOffset = h11ControlPageOffset + 0x340
+    static let h11TARingWritePtrOffset = h11ControlPageOffset + 0x380
+    static let h11TARingEntriesOffset = h11ControlPageOffset + 0x400
+    static let h11TAChannelOffset = h11ControlPageOffset + 0x2000
+    static let h11TAChannelStateOffset = h11ControlPageOffset + 0x2100
+    static let h11TAChannelCmdRingOffset = h11ControlPageOffset + 0x2200
+    static let h11TAChannelAuxOffset = h11ControlPageOffset + 0x2300
+    static let h11TAMicroOpOffset = h11ControlPageOffset + 0x2400
+    static let h11EventEntriesOffset = 5 * pageSize
 
     /// Shared-region page flags using SPRR index 7 (EL1 rw-, GL1 rw-).
     static let sharedRAMLeafFlags: UInt64 = 0x0060_0000_0000_0743 // AttrIndx=0 (Normal WB), SH=IS, AF=1
@@ -58,6 +97,13 @@ struct VPhoneGFXUATLayout {
         case minimal
         case fenderPower
         case fwctrlFlush(context: UInt32, pending: Bool)
+        case badDoorbell
+        case deviceControlEvent
+        case deviceControlBadCommand
+        case submitTA
+        case deviceControlMMUFlush
+        case earlyWakeGated
+        case earlyWake
     }
 
     struct PPLHandoff: Encodable, Equatable {
@@ -85,6 +131,8 @@ struct VPhoneGFXUATLayout {
         let initDataVA: String
         let fenderVA: String
         let fenderPhysical: String
+        let sgxCoreVA: String?
+        let sgxCorePhysical: String?
         let pplHandoff: PPLHandoff
         let fwStatus: FWStatus
         let sharedDataChangedPages: Int
@@ -94,6 +142,20 @@ struct VPhoneGFXUATLayout {
         let fwctrlWritePointer: UInt32?
         let flushSlotContext: UInt32?
         let flushSlotState: UInt32?
+        let deviceControlReadPointer: UInt32?
+        let deviceControlCachedWritePointer: UInt32?
+        let deviceControlWritePointer: UInt32?
+        let deviceControlProcessedCount: UInt32?
+        let eventRingReadPointer: UInt32?
+        let eventRingWritePointer: UInt32?
+        let eventType: UInt32?
+        let eventPayload: String?
+        let taRingReadPointer: UInt32?
+        let taRingCachedWritePointer: UInt32?
+        let taRingWritePointer: UInt32?
+        let taChannelReadPointer: UInt32?
+        let taChannelCachedWritePointer: UInt32?
+        let taChannelWritePointer: UInt32?
     }
 
     let gptbatBase: UInt64
@@ -102,12 +164,16 @@ struct VPhoneGFXUATLayout {
     let sharedL2Base: UInt64
     let el1SharedShadowBase: UInt64
     let gl1SharedShadowBase: UInt64
+    let h11DataBase: UInt64?
     let fenderVA: UInt64
     let fenderPhysical: UInt64
+    let sgxCoreVA: UInt64?
+    let sgxCorePhysical: UInt64?
     let variant: InitDataVariant
 
     let initialPPL: Data
     let initialSharedData: Data
+    let initialH11Data: Data?
     let sharedTables: Data
 
     var patchbayUAT: VPhoneGFXTableWindow.UAT {
@@ -130,23 +196,53 @@ struct VPhoneGFXUATLayout {
         switch variant {
         case .bootOnly: return nil
         case .badMessage: return Self.badMessageTag | low44
-        case .badMagic, .hostMapDisabled, .minimal, .fenderPower, .fwctrlFlush:
+        case .badMagic, .hostMapDisabled, .minimal, .fenderPower, .fwctrlFlush,
+             .badDoorbell, .deviceControlEvent, .deviceControlBadCommand,
+             .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake:
             return Self.initDataMessageTag | low44
         }
     }
 
-    /// 64-bit `endpoint 0x21` (`gfx_ints`) doorbell sent by AP at the first idle
-    /// `WFI` after AGX initialization completes, or `nil` when unused.
-    var doorbellMessage: UInt64? {
-        if case .fwctrlFlush = variant { return Self.fwctrlDoorbellMessage }
-        return nil
+    /// First `endpoint 0x21` doorbell sent by AP, or `nil` when unused.
+    var doorbellMessage: UInt64? { doorbellMessages.first }
+
+    /// Ordered `endpoint 0x21` (`gfx_ints`) doorbells sent by AP at successive
+    /// online idle `WFI` points after AGX initialization completes.
+    var doorbellMessages: [UInt64] {
+        switch variant {
+        case .fwctrlFlush: [Self.fwctrlDoorbellMessage]
+        case .badDoorbell: [Self.badDoorbellMessage]
+        case .deviceControlEvent, .deviceControlBadCommand, .deviceControlMMUFlush:
+            [Self.deviceControlDoorbellMessage]
+        case .submitTA: [Self.taDoorbellMessage]
+        case .earlyWakeGated: [Self.earlyWakeDoorbellMessage]
+        case .earlyWake: [Self.deviceControlDoorbellMessage, Self.earlyWakeDoorbellMessage]
+        case .bootOnly, .badMessage, .badMagic, .hostMapDisabled, .minimal, .fenderPower:
+            []
+        }
     }
 
     init(physical: UInt64, sgx: VPhoneD16Device?, variant: InitDataVariant) throws {
         let page = UInt64(Self.pageSize)
         let limit: UInt64 = 1 << 36
+        let usesExtendedH11: Bool
+        let mapsSGXCore: Bool
+        switch variant {
+        case .badDoorbell, .deviceControlEvent, .deviceControlBadCommand:
+            usesExtendedH11 = true
+            mapsSGXCore = false
+        case .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake:
+            usesExtendedH11 = true
+            mapsSGXCore = true
+        case .bootOnly, .badMessage, .badMagic, .hostMapDisabled, .minimal, .fenderPower, .fwctrlFlush:
+            usesExtendedH11 = false
+            mapsSGXCore = false
+        }
+        let requiredEnd = usesExtendedH11
+            ? (Self.h11DataOffset + UInt64(Self.h11DataBytes))
+            : (Self.gl1SharedShadowOffset + UInt64(Self.sharedTableBytes))
         guard page == 1 << 14, physical.isMultiple(of: page),
-              physical <= limit - (Self.gl1SharedShadowOffset + UInt64(Self.sharedTableBytes)),
+              physical <= limit - requiredEnd,
               let sgx, sgx.compatible == "gpu,t8110",
               sgx.base.isMultiple(of: page), sgx.size >= page,
               sgx.base < limit, sgx.size <= limit - sgx.base else {
@@ -154,7 +250,8 @@ struct VPhoneGFXUATLayout {
         }
         let usesGroundedFender: Bool
         switch variant {
-        case .fenderPower:
+        case .fenderPower, .badDoorbell, .deviceControlEvent, .deviceControlBadCommand,
+             .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake:
             usesGroundedFender = true
         case let .fwctrlFlush(context, _):
             guard context <= Self.kernelFlushContext else {
@@ -172,14 +269,22 @@ struct VPhoneGFXUATLayout {
                 throw VPhoneT8110Error("Unsupported D16AP SGX Fender sub-region windows")
             }
         }
+        if mapsSGXCore {
+            guard sgx.size >= VPhoneGFXSGXIO.apertureSize else {
+                throw VPhoneT8110Error("Unsupported D16AP SGX core aperture size")
+            }
+        }
         gptbatBase = physical + Self.gptbatOffset
         pplBase = physical + Self.pplOffset
         sharedDataBase = physical + Self.sharedDataOffset
         sharedL2Base = physical + Self.sharedL2Offset
         el1SharedShadowBase = physical + Self.el1SharedShadowOffset
         gl1SharedShadowBase = physical + Self.gl1SharedShadowOffset
+        h11DataBase = usesExtendedH11 ? (physical + Self.h11DataOffset) : nil
         fenderVA = usesGroundedFender ? (Self.fenderVA + page) : Self.fenderVA
         fenderPhysical = usesGroundedFender ? (sgx.base + VPhoneGFXFenderIO.gfenderCfgOffset) : sgx.base
+        sgxCoreVA = mapsSGXCore ? Self.sgxCoreVA : nil
+        sgxCorePhysical = mapsSGXCore ? sgx.base : nil
         self.variant = variant
 
         var ppl = Data(count: Self.pplSize)
@@ -197,6 +302,13 @@ struct VPhoneGFXUATLayout {
         for i in 0 ..< Self.sharedDataPages {
             let pa = sharedDataBase + UInt64(i) * page
             tables.putLE(pa | Self.sharedRAMLeafFlags, at: Self.pageSize + i * 8)
+        }
+        if let h11Base = h11DataBase {
+            for i in 0 ..< Self.h11DataPages {
+                let pa = h11Base + UInt64(i) * page
+                tables.putLE(pa | Self.sharedRAMLeafFlags,
+                             at: Self.pageSize + (Self.sharedDataPages + i) * 8)
+            }
         }
         if usesGroundedFender {
             // Exact com.apple.AGXG14P Fender sub-regions (0xfffffff007114e88):
@@ -219,10 +331,20 @@ struct VPhoneGFXUATLayout {
             tables.putLE(fenderPhysical | Self.sharedMMIOLeafFlags,
                          at: Self.pageSize + Self.fenderL3Index * 8)
         }
+        if mapsSGXCore {
+            // com.apple.AGXG14P region 17 (0x11): SGX core aperture (0x204000000, 0x20000 = 8 pages).
+            let sgxPages = Int(VPhoneGFXSGXIO.apertureSize / page)
+            for i in 0 ..< sgxPages {
+                tables.putLE((sgx.base + UInt64(i) * page) | Self.sharedMMIOLeafFlags,
+                             at: Self.pageSize + (Self.sgxCoreL3Index + i) * 8)
+            }
+        }
         sharedTables = tables
 
         var data = Data(count: Self.sharedDataBytes)
+        var h11Data = usesExtendedH11 ? Data(count: Self.h11DataBytes) : nil
         func pageVA(_ index: Int) -> UInt64 { Self.sharedRegionVABase + UInt64(index) * page }
+        func h11VA(_ byteOffset: Int) -> UInt64 { pageVA(Self.sharedDataPages) + UInt64(byteOffset) }
         func populateCoreInitData() {
             // Page 0: InitData header (0xc8 bytes copied by AGX main at a000 0x28ab8 / b000 0x28ab4).
             data.putLE(Self.initDataMagic, at: 0x00)
@@ -252,16 +374,7 @@ struct VPhoneGFXUATLayout {
             data.putLE(virt, at: entry + 0x08)
             data.putLE(size, at: entry + 0x10)
         }
-        switch variant {
-        case .bootOnly, .badMessage, .badMagic:
-            break
-        case .hostMapDisabled:
-            data.putLE(Self.initDataMagic, at: 0)
-        case .minimal:
-            populateCoreInitData()
-            setIOMapping(index: Self.fenderRegionIndex, phys: fenderPhysical, virt: Self.fenderVA, size: page)
-        case .fenderPower, .fwctrlFlush:
-            populateCoreInitData()
+        func populateGroundedFender() {
             let regionBOffset = 1 * Self.pageSize
             let zeroRingsVA = pageVA(12)
             // Mapped status pointer dereferenced by AGX main post-handler check (a000 0x2ddcc).
@@ -279,12 +392,25 @@ struct VPhoneGFXUATLayout {
             setIOMapping(index: Self.gmgifafRegionIndex,
                          phys: sgx.base + VPhoneGFXFenderIO.gmgifafOffset,
                          virt: Self.fenderVA + 5 * page + gmgifafSubPage, size: 0x1000)
+        }
+        switch variant {
+        case .bootOnly, .badMessage, .badMagic:
+            break
+        case .hostMapDisabled:
+            data.putLE(Self.initDataMagic, at: 0)
+        case .minimal:
+            populateCoreInitData()
+            setIOMapping(index: Self.fenderRegionIndex, phys: fenderPhysical, virt: Self.fenderVA, size: page)
+        case .fenderPower, .fwctrlFlush:
+            populateCoreInitData()
+            populateGroundedFender()
             if case let .fwctrlFlush(context, _) = variant {
                 // Enable GL1 command 0x21 (__rtk_mmu_uat_flush_request) in fwctrl handler (a000 0x292b8).
                 let hwdataOffset = 2 * Self.pageSize
                 data.putLE(UInt32(1), at: hwdataOffset + 0x1088)
                 // RegionD +0x4be0/+0x4be8: fwctrl ring header (rptr=0, wptr=1) and 24-byte entry 0.
                 let regionDOffset = 5 * Self.pageSize
+                let zeroRingsVA = pageVA(12)
                 data.putLE(zeroRingsVA + UInt64(Self.fwctrlRingHeaderOffset), at: regionDOffset + 0x4BE0)
                 data.putLE(zeroRingsVA + UInt64(Self.fwctrlRingEntriesOffset), at: regionDOffset + 0x4BE8)
                 let ringPageOffset = 12 * Self.pageSize
@@ -292,13 +418,121 @@ struct VPhoneGFXUATLayout {
                 data.putLE(UInt32(1), at: ringPageOffset + Self.fwctrlRingHeaderOffset + 0x10)
                 data.putLE(context, at: ringPageOffset + Self.fwctrlRingEntriesOffset + 0x0C)
             }
+        case .badDoorbell, .deviceControlEvent, .deviceControlBadCommand,
+             .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake:
+            populateCoreInitData()
+            populateGroundedFender()
+            // Map InitData +0x08 (RegionA) to zero page so AGFAPowerHandlePowerUp's 0x8d9c sees count=0.
+            data.putLE(pageVA(12), at: 0x08)
+            // Dedicated 48 KB RegionD in H11 pages 0..2 (L3[13..15]) covering +0x4be0, +0x6c44, and +0x8a38.
+            data.putLE(pageVA(Self.sharedDataPages), at: 0xB0)
+            let regionBOffset = 1 * Self.pageSize
+            let zeroRingsVA = pageVA(12)
+            // Populate all 8-byte ring slots (+0x20..+0x1b8: rptr, cached_wptr, wptr, entries) so every ring is valid.
+            for off in stride(from: 0x20, through: 0x1B8, by: 0x08) {
+                data.putLE(zeroRingsVA, at: regionBOffset + off)
+            }
+            // Dedicated DeviceControl TX ring (+0x1a0..+0x1b8) and Event RX ring (+0x1c0/+0x1c8).
+            data.putLE(h11VA(Self.h11DeviceControlReadPtrOffset), at: regionBOffset + 0x1A0)
+            data.putLE(h11VA(Self.h11DeviceControlCachedWritePtrOffset), at: regionBOffset + 0x1A8)
+            data.putLE(h11VA(Self.h11DeviceControlWritePtrOffset), at: regionBOffset + 0x1B0)
+            data.putLE(h11VA(3 * Self.pageSize), at: regionBOffset + 0x1B8)
+            data.putLE(h11VA(Self.h11EventHeaderOffset), at: regionBOffset + 0x1C0)
+            data.putLE(h11VA(Self.h11EventEntriesOffset), at: regionBOffset + 0x1C8)
+            // Safe mapped buffers for RegionB status pointers (+0x254, +0x25c, +0x264) and RegionD fwctrl (+0x4be0/+0x4be8).
+            let scratchStatusVA = h11VA(7 * Self.pageSize + 0x3000)
+            data.putLE(scratchStatusVA, at: regionBOffset + 0x254)
+            data.putLE(scratchStatusVA + 0x100, at: regionBOffset + 0x25C)
+            data.putLE(scratchStatusVA + 0x200, at: regionBOffset + 0x264)
+            h11Data?.putLE(zeroRingsVA + UInt64(Self.fwctrlRingHeaderOffset), at: 0x4BE0)
+            h11Data?.putLE(zeroRingsVA + UInt64(Self.fwctrlRingEntriesOffset), at: 0x4BE8)
+            if mapsSGXCore {
+                setIOMapping(index: Self.sgxCoreRegionIndex,
+                             phys: sgx.base, virt: Self.sgxCoreVA, size: VPhoneGFXSGXIO.apertureSize)
+            }
+            switch variant {
+            case .deviceControlEvent:
+                let dcEntriesOffset = 3 * Self.pageSize
+                h11Data?.putLE(Self.deviceControlDestroyQueueCommand, at: dcEntriesOffset + 0x00)
+                h11Data?.putLE(h11VA(Self.h11DestroyQueueStructOffset), at: dcEntriesOffset + 0x04)
+                h11Data?.putLE(Self.destroyQueueEventTag, at: dcEntriesOffset + 0x0C)
+                // Fast-path DestroyQueue flag (queue[+1] == 0xff) emits Event RX type 0x0c + ep 0x20 0x0042_0000_0000_0000.
+                h11Data?[Self.h11DestroyQueueStructOffset + 0x01] = 0xFF
+            case .deviceControlBadCommand:
+                let dcEntriesOffset = 3 * Self.pageSize
+                h11Data?.putLE(Self.deviceControlBadCommand, at: dcEntriesOffset + 0x00)
+            case .deviceControlMMUFlush:
+                let dcEntriesOffset = 3 * Self.pageSize
+                h11Data?.putLE(Self.deviceControlMMUFlushCommand, at: dcEntriesOffset + 0x00)
+                h11Data?.putLE(Self.mmuFlushArgument, at: dcEntriesOffset + 0x08)
+            case .submitTA:
+                // Dedicated TA priority-0 TX ring at RegionB +0x20..+0x38.
+                data.putLE(h11VA(Self.h11TARingReadPtrOffset), at: regionBOffset + 0x20)
+                data.putLE(h11VA(Self.h11TARingCachedWritePtrOffset), at: regionBOffset + 0x28)
+                data.putLE(h11VA(Self.h11TARingWritePtrOffset), at: regionBOffset + 0x30)
+                data.putLE(h11VA(Self.h11TARingEntriesOffset), at: regionBOffset + 0x38)
+                // 24-byte TX entry 0: channelPtr (+0x08), valid=0 (+0x10), wptr=1 (+0x14), slot=0 (+0x16), invalidate=1 (+0x17).
+                h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: Self.h11TARingEntriesOffset + 0x08)
+                h11Data?.putLE(UInt32(0), at: Self.h11TARingEntriesOffset + 0x10)
+                h11Data?.putLE(UInt16(1), at: Self.h11TARingEntriesOffset + 0x14)
+                h11Data?[Self.h11TARingEntriesOffset + 0x16] = 0
+                h11Data?[Self.h11TARingEntriesOffset + 0x17] = 1
+                // TA channel header (0x90 bytes), state (+0x50 capacity=16), command pointer ring, and micro-op 8 (NOOP).
+                h11Data?.putLE(h11VA(Self.h11TAChannelStateOffset), at: Self.h11TAChannelOffset + 0x00)
+                h11Data?.putLE(h11VA(Self.h11TAChannelCmdRingOffset), at: Self.h11TAChannelOffset + 0x08)
+                h11Data?.putLE(h11VA(7 * Self.pageSize), at: Self.h11TAChannelOffset + 0x18)
+                h11Data?.putLE(UInt32(1), at: Self.h11TAChannelOffset + 0x44)
+                h11Data?.putLE(h11VA(Self.h11TAChannelAuxOffset), at: Self.h11TAChannelOffset + 0x7C)
+                h11Data?.putLE(UInt32(16), at: Self.h11TAChannelStateOffset + 0x50)
+                h11Data?.putLE(h11VA(Self.h11TAMicroOpOffset), at: Self.h11TAChannelCmdRingOffset + 0x00)
+                h11Data?.putLE(UInt32(8), at: Self.h11TAMicroOpOffset + 0x00)
+                h11Data?.putLE(UInt32.max, at: Self.h11TAMicroOpOffset + 0x0C)
+            case .earlyWakeGated:
+                // Enable RegionC +0x78=1 and RegionE +0x684=1 while leaving firmware's internal
+                // early-wake gate [0xec178] == 0 so doorbell 0x87 is gated off cleanly at 0x348d8.
+                data.putLE(UInt32(1), at: 3 * Self.pageSize + 0x78)
+                data.putLE(UInt32(1), at: 7 * Self.pageSize + 0x684)
+                data.putLE(UInt32(1), at: 9 * Self.pageSize + 0xA4)
+            case .earlyWake:
+                // Two-step early-wake activation:
+                // 1) DeviceControl cmd 0x0a (arg=1, a000/b000 0x43dc) sets [0xec178] = 1 on doorbell 0x84.
+                // 2) Early-wake doorbell 0x87 passes 0x348d8 -> 0x35568 -> 0xdc7c -> 0xcdc4 -> AGFACREInit.
+                data.putLE(UInt32(1), at: 3 * Self.pageSize + 0x78)
+                data.putLE(UInt32(1), at: 7 * Self.pageSize + 0x684)
+                data.putLE(UInt32(1), at: 9 * Self.pageSize + 0xA4)
+                let dcEntriesOffset = 3 * Self.pageSize
+                h11Data?.putLE(Self.deviceControlEarlyWakeCommand, at: dcEntriesOffset + 0x00)
+                h11Data?.putLE(UInt32(1), at: dcEntriesOffset + 0x04)
+            case .badDoorbell:
+                break
+            default:
+                break
+            }
         }
         initialSharedData = data
+        initialH11Data = h11Data
     }
 
-    func report(gptbat: Data, ppl: Data, sharedData: Data) throws -> Report {
+    /// Byte offset inside `h11Data` whose 32-bit write pointer AP advances
+    /// from `0` to `1` immediately before ringing `doorbellMessages[step]`
+    /// at an online idle `WFI`, mirroring live AP driver ordering.
+    func doorbellWritePointerOffset(step: Int) -> Int? {
+        guard step == 0 else { return nil }
+        switch variant {
+        case .deviceControlEvent, .deviceControlBadCommand, .deviceControlMMUFlush, .earlyWake:
+            return Self.h11DeviceControlWritePtrOffset
+        case .submitTA:
+            return Self.h11TARingWritePtrOffset
+        default:
+            return nil
+        }
+    }
+
+    func report(gptbat: Data, ppl: Data, sharedData: Data, h11Data: Data? = nil) throws -> Report {
         guard gptbat.count == Self.gptbatSize, ppl.count == Self.pplSize,
-              sharedData.count == Self.sharedDataBytes else {
+              sharedData.count == Self.sharedDataBytes,
+              (h11Data == nil) == (initialH11Data == nil),
+              h11Data.map({ $0.count == Self.h11DataBytes }) ?? true else {
             throw VPhoneT8110Error("Invalid GFX UAT snapshot size")
         }
         func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
@@ -317,23 +551,39 @@ struct VPhoneGFXUATLayout {
                               initStarted: sharedData.u32(statusOffset + 0x10),
                               initComplete: sharedData.u32(statusOffset + 0x14),
                               halted: sharedData.u32(statusOffset + 0x1C))
-        let changedPages = (0 ..< Self.sharedDataPages).filter { index in
+        var changedPages = (0 ..< Self.sharedDataPages).filter { index in
             let range = (index * Self.pageSize) ..< ((index + 1) * Self.pageSize)
             return sharedData[range] != initialSharedData[range]
         }.count
+        if let h11Data, let initialH11Data {
+            changedPages += (0 ..< Self.h11DataPages).filter { index in
+                let range = (index * Self.pageSize) ..< ((index + 1) * Self.pageSize)
+                return h11Data[range] != initialH11Data[range]
+            }.count
+        }
         let gptbatNonzero = gptbat.count(where: { $0 != 0 })
-        let gpuPowerState: UInt32?
-        let fwctrlReadPointer: UInt32?
-        let fwctrlWritePointer: UInt32?
-        let flushSlotContext: UInt32?
-        let flushSlotState: UInt32?
+        var gpuPowerState: UInt32?
+        var fwctrlReadPointer: UInt32?
+        var fwctrlWritePointer: UInt32?
+        var flushSlotContext: UInt32?
+        var flushSlotState: UInt32?
+        var deviceControlReadPointer: UInt32?
+        var deviceControlCachedWritePointer: UInt32?
+        var deviceControlWritePointer: UInt32?
+        var deviceControlProcessedCount: UInt32?
+        var eventRingReadPointer: UInt32?
+        var eventRingWritePointer: UInt32?
+        var eventType: UInt32?
+        var eventPayload: String?
+        var taRingReadPointer: UInt32?
+        var taRingCachedWritePointer: UInt32?
+        var taRingWritePointer: UInt32?
+        var taChannelReadPointer: UInt32?
+        var taChannelCachedWritePointer: UInt32?
+        var taChannelWritePointer: UInt32?
         switch variant {
-        case .fenderPower:
+        case .fenderPower, .badDoorbell, .earlyWakeGated:
             gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
-            fwctrlReadPointer = nil
-            fwctrlWritePointer = nil
-            flushSlotContext = nil
-            flushSlotState = nil
         case let .fwctrlFlush(context, _):
             let ringPageOffset = 12 * Self.pageSize
             let slot = Self.pplFlushSlotBaseOffset + Int(context) * Self.pplFlushSlotStride
@@ -342,12 +592,34 @@ struct VPhoneGFXUATLayout {
             fwctrlWritePointer = sharedData.u32(ringPageOffset + Self.fwctrlRingHeaderOffset + 0x10)
             flushSlotContext = context
             flushSlotState = ppl.u32(slot)
+        case .deviceControlEvent, .deviceControlBadCommand, .deviceControlMMUFlush, .earlyWake:
+            gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
+            if let h11Data {
+                deviceControlReadPointer = h11Data.u32(Self.h11DeviceControlReadPtrOffset)
+                deviceControlCachedWritePointer = h11Data.u32(Self.h11DeviceControlCachedWritePtrOffset)
+                deviceControlWritePointer = h11Data.u32(Self.h11DeviceControlWritePtrOffset)
+                deviceControlProcessedCount = h11Data.u32(0x8A38)
+                if variant != .earlyWake {
+                    eventRingReadPointer = h11Data.u32(Self.h11EventHeaderOffset)
+                    eventRingWritePointer = h11Data.u32(Self.h11EventHeaderOffset + 0x20)
+                    if (eventRingWritePointer ?? 0) > 0 {
+                        eventType = h11Data.u32(Self.h11EventEntriesOffset + 0x00)
+                        eventPayload = hex(h11Data.u64(Self.h11EventEntriesOffset + 0x04))
+                    }
+                }
+            }
+        case .submitTA:
+            gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
+            if let h11Data {
+                taRingReadPointer = h11Data.u32(Self.h11TARingReadPtrOffset)
+                taRingCachedWritePointer = h11Data.u32(Self.h11TARingCachedWritePtrOffset)
+                taRingWritePointer = h11Data.u32(Self.h11TARingWritePtrOffset)
+                taChannelReadPointer = h11Data.u32(Self.h11TAChannelOffset + 0x20)
+                taChannelCachedWritePointer = h11Data.u32(Self.h11TAChannelOffset + 0x24)
+                taChannelWritePointer = h11Data.u32(Self.h11TAChannelOffset + 0x28)
+            }
         case .bootOnly, .badMessage, .badMagic, .hostMapDisabled, .minimal:
-            gpuPowerState = nil
-            fwctrlReadPointer = nil
-            fwctrlWritePointer = nil
-            flushSlotContext = nil
-            flushSlotState = nil
+            break
         }
         return Report(gptbatBase: hex(gptbatBase),
                       pplBase: hex(pplBase),
@@ -355,6 +627,8 @@ struct VPhoneGFXUATLayout {
                       initDataVA: hex(Self.sharedRegionVABase),
                       fenderVA: hex(fenderVA),
                       fenderPhysical: hex(fenderPhysical),
+                      sgxCoreVA: sgxCoreVA.map(hex),
+                      sgxCorePhysical: sgxCorePhysical.map(hex),
                       pplHandoff: handoff,
                       fwStatus: status,
                       sharedDataChangedPages: changedPages,
@@ -363,6 +637,20 @@ struct VPhoneGFXUATLayout {
                       fwctrlReadPointer: fwctrlReadPointer,
                       fwctrlWritePointer: fwctrlWritePointer,
                       flushSlotContext: flushSlotContext,
-                      flushSlotState: flushSlotState)
+                      flushSlotState: flushSlotState,
+                      deviceControlReadPointer: deviceControlReadPointer,
+                      deviceControlCachedWritePointer: deviceControlCachedWritePointer,
+                      deviceControlWritePointer: deviceControlWritePointer,
+                      deviceControlProcessedCount: deviceControlProcessedCount,
+                      eventRingReadPointer: eventRingReadPointer,
+                      eventRingWritePointer: eventRingWritePointer,
+                      eventType: eventType,
+                      eventPayload: eventPayload,
+                      taRingReadPointer: taRingReadPointer,
+                      taRingCachedWritePointer: taRingCachedWritePointer,
+                      taRingWritePointer: taRingWritePointer,
+                      taChannelReadPointer: taChannelReadPointer,
+                      taChannelCachedWritePointer: taChannelCachedWritePointer,
+                      taChannelWritePointer: taChannelWritePointer)
     }
 }
