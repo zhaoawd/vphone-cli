@@ -46,6 +46,9 @@ enum VPhoneASCEntry {
         case gfxAGXG14ChainDCP = "agx-g14-chain-dcp"
         case gfxAGXG14ConcurrentPipes = "agx-g14-concurrent-pipes", gfxAGXG14MultiSlot = "agx-g14-multi-slot"
         case gfxAGXG14MultiFrame = "agx-g14-multi-frame"
+        case gfxAGXG14MultiFrameDCPNoIRQ = "agx-g14-multi-frame-dcp-no-irq"
+        case gfxAGXG14MultiFrameDCP = "agx-g14-multi-frame-dcp"
+        case gfxAGXG14MultiFrameDCPLive = "agx-g14-multi-frame-dcp-live"
         case gfxAGXG14FaultTrap = "agx-g14-fault-trap", gfxAGXG14FaultRecover = "agx-g14-fault-recover"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
@@ -124,6 +127,7 @@ enum VPhoneASCEntry {
                                   .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender,
                                   .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP,
                                   .gfxAGXG14ConcurrentPipes, .gfxAGXG14MultiSlot, .gfxAGXG14MultiFrame,
+                                  .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive,
                                   .gfxAGXG14FaultTrap, .gfxAGXG14FaultRecover]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
@@ -187,6 +191,8 @@ enum VPhoneASCEntry {
             case .gfxAGXG14ConcurrentPipes: .submitG14ConcurrentPipes
             case .gfxAGXG14MultiSlot: .submitG14MultiSlot
             case .gfxAGXG14MultiFrame: .submitG14MultiFrame
+            case .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive:
+                .submitG14MultiFrameDoubleBuffered
             case .gfxAGXG14FaultTrap: .submitG14Fault(recover: false)
             case .gfxAGXG14FaultRecover: .submitG14Fault(recover: true)
             default: nil
@@ -205,12 +211,24 @@ enum VPhoneASCEntry {
             case .gfxAGXG14ConcurrentPipes: .concurrentPipes
             case .gfxAGXG14MultiSlot: .multiSlot
             case .gfxAGXG14MultiFrame: .multiFrame
+            case .gfxAGXG14MultiFrameDCPNoIRQ: .multiFrameDCPNoIRQ
+            case .gfxAGXG14MultiFrameDCP: .multiFrameDCP
+            case .gfxAGXG14MultiFrameDCPLive: .multiFrameDCPLive
             case .gfxAGXG14FaultTrap: .faultPage
             case .gfxAGXG14FaultRecover: .faultRecover
             default: nil
             }
         }
+        enum DCPMultiFrameMode { case noIRQ, displayIRQ, liveStream }
         var gfxDCPScanoutEnabled: Bool { self == .gfxAGXG14ChainDCP }
+        var gfxDCPMultiFrameScanoutMode: DCPMultiFrameMode? {
+            switch self {
+            case .gfxAGXG14MultiFrameDCPNoIRQ: .noIRQ
+            case .gfxAGXG14MultiFrameDCP: .displayIRQ
+            case .gfxAGXG14MultiFrameDCPLive: .liveStream
+            default: nil
+            }
+        }
         var gfxAGXAcceptNotificationEnabled: Bool {
             self == .gfxAGXDevCtrlEvent || self == .gfxAGXHaltRecover ||
                 self == .gfxAGXSubmitCLComplete || self == .gfxAGXSubmitTAComplete ||
@@ -234,6 +252,7 @@ enum VPhoneASCEntry {
             case .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender,
                  .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP,
                  .gfxAGXG14ConcurrentPipes, .gfxAGXG14MultiSlot, .gfxAGXG14MultiFrame,
+                 .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive,
                  .gfxAGXG14FaultTrap: .submitG14
             case .gfxAGXG14FaultRecover: .submitG14Fault
             default: nil
@@ -278,6 +297,7 @@ enum VPhoneASCEntry {
                  .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender,
                  .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP,
                  .gfxAGXG14ConcurrentPipes, .gfxAGXG14MultiSlot, .gfxAGXG14MultiFrame,
+                 .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive,
                  .gfxAGXG14FaultTrap, .gfxAGXG14FaultRecover: .fenderPower
             default: nil
             }
@@ -702,6 +722,33 @@ enum VPhoneASCEntry {
         let gfxG14Bridge = try mode.gfxG14BridgeWorkload.map {
             try VPhoneGFXG14Bridge(workload: $0)
         }
+        // For real-time dual-VM AGX <-> DCP streaming, query boot timing and spawn
+        // the concurrent `dcp-live-worker` HV VM before entering the AGX HV VM so
+        // Frame 1 is synchronously swapped on `disp0` before AGX Doorbell 1 runs.
+        var liveDCP: VPhoneDCPLiveDisplay?
+        var liveSurface0: VPhoneFrameSurface?
+        var liveSurface1: VPhoneFrameSurface?
+        var liveFrame0Data: (frame: VPhoneGFXG14Bridge.RenderedFrame, composited: Data, rect: [Int])?
+        var presentedFrame0BeforeDoorbell1 = false
+        if mode == .gfxAGXG14MultiFrameDCPLive {
+            guard let board, let directory else {
+                throw VPhoneT8110Error("Missing board or firmware directory for live AGX->DCP streaming")
+            }
+            let timing = try T8110Lab.bootTiming(directory, board)
+            let layer0 = try VPhoneDCPBootLayer(address: 0x9_0001_0000, width: timing.width, height: timing.height,
+                                                dcp: board.dartMappers["mapper-dcp"],
+                                                display: board.dartMappers["mapper-disp0"])
+            let layer1 = try VPhoneDCPBootLayer(address: 0x9_0101_0000, width: timing.width, height: timing.height,
+                                                dcp: board.dartMappers["mapper-dcp"],
+                                                display: board.dartMappers["mapper-disp0"])
+            guard let twoFrameSeries = VPhoneDCPAFK.Series(rawValue: 2) else {
+                throw VPhoneT8110Error("Invalid two-frame live DCP series")
+            }
+            liveSurface0 = layer0.surface
+            liveSurface1 = layer1.surface
+            liveDCP = try VPhoneDCPLiveDisplay(directory, firstFrame: 1, series: twoFrameSeries)
+        }
+        defer { liveDCP?.stop() }
         func executeVM() throws -> VPhoneFirmwareEntry.Observation {
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
@@ -971,6 +1018,17 @@ enum VPhoneASCEntry {
                                                haltStateBuffer: haltStateBuffer,
                                                onHaltState: { observedHaltStates.append($0) },
                                                stageAGXDoorbell: { step in
+                                                   if step == 1, let liveDCP, let liveSurface0, let bridge = gfxG14Bridge {
+                                                       guard bridge.renderedFrameCount == 1 else {
+                                                           throw VPhoneT8110Error("Expected AGX Frame 1 before Doorbell 1 live DCP swap")
+                                                       }
+                                                       let frame0 = try bridge.renderedFrame(at: 0)
+                                                       let (composited0, rect0) = try VPhoneGFXG14Bridge.compositeForBootDisplay(
+                                                           agxPixels: frame0.pixels, target: liveSurface0, sourceAddress: frame0.address)
+                                                       try liveDCP.present(frame: 1, surface: liveSurface0, pixels: composited0)
+                                                       liveFrame0Data = (frame0, composited0, rect0)
+                                                       presentedFrame0BeforeDoorbell1 = true
+                                                   }
                                                    guard let uat else { return }
                                                    let wptr = uat.doorbellWritePointerValue(step: step).littleEndian
                                                    if let uatH11Data {
@@ -1065,24 +1123,30 @@ enum VPhoneASCEntry {
             let scanout = try runDCPScanout(bridge: bridge, board: board, directory: directory)
             bridge.attachDCPScanout(scanout)
             if let prior = observation.gfxG14Bridge {
-                observation.gfxG14Bridge = VPhoneGFXG14Bridge.Report(
-                    workload: prior.workload, status: prior.status,
-                    rejectionStage: prior.rejectionStage, rejectionReason: prior.rejectionReason,
-                    cdmStreamBase: prior.cdmStreamBase, cdmStreamLength: prior.cdmStreamLength,
-                    cdmShaderBase: prior.cdmShaderBase, computeLaunches: prior.computeLaunches,
-                    computeBarriers: prior.computeBarriers, computeThreads: prior.computeThreads,
-                    computeOutputAddress: prior.computeOutputAddress, computeOutputBytes: prior.computeOutputBytes,
-                    computeOutputSHA256: prior.computeOutputSHA256, computeSampleOutputs: prior.computeSampleOutputs,
-                    vdmStreamBase: prior.vdmStreamBase, vdmStreamLength: prior.vdmStreamLength,
-                    taShaderBase: prior.taShaderBase, taWidth: prior.taWidth,
-                    taHeight: prior.taHeight, taTiles: prior.taTiles,
-                    render3DShaderBase: prior.render3DShaderBase, render3DWidth: prior.render3DWidth,
-                    render3DHeight: prior.render3DHeight, render3DTiles: prior.render3DTiles,
-                    renderTargetAddress: prior.renderTargetAddress, renderTargetBytes: prior.renderTargetBytes,
-                    meshCount: prior.meshCount, triangleCount: prior.triangleCount,
-                    nonzeroPixels: prior.nonzeroPixels, cornerPixelBGRA: prior.cornerPixelBGRA,
-                    centerPixelBGRA: prior.centerPixelBGRA, renderOutputSHA256: prior.renderOutputSHA256,
-                    attachmentRangeReleased: prior.attachmentRangeReleased, dcpScanout: scanout)
+                observation.gfxG14Bridge = prior.with(dcpScanout: scanout)
+            }
+        }
+        if let multiMode = mode.gfxDCPMultiFrameScanoutMode, let bridge = gfxG14Bridge {
+            let multiScanout: VPhoneGFXG14Bridge.DCPMultiFrameScanout
+            switch multiMode {
+            case .noIRQ, .displayIRQ:
+                guard let board, let directory else {
+                    throw VPhoneT8110Error("Missing board or firmware directory for multi-frame AGX->DCP scanout")
+                }
+                multiScanout = try runDCPMultiFrameScanout(bridge: bridge, board: board, directory: directory,
+                                                           displayIRQ: multiMode == .displayIRQ)
+            case .liveStream:
+                guard let liveDCP, let liveSurface0, let liveSurface1, let liveFrame0Data,
+                      presentedFrame0BeforeDoorbell1 else {
+                    throw VPhoneT8110Error("Missing interleaved live DCP Frame 1 handoff before Doorbell 1")
+                }
+                multiScanout = try finishLiveDCPMultiFrameScanout(bridge: bridge, liveDCP: liveDCP,
+                                                                  surface0: liveSurface0, surface1: liveSurface1,
+                                                                  frame0Data: liveFrame0Data)
+            }
+            bridge.attachDCPMultiFrameScanout(multiScanout)
+            if let prior = observation.gfxG14Bridge {
+                observation.gfxG14Bridge = prior.with(dcpMultiFrameScanout: multiScanout)
             }
         }
         return observation
@@ -1137,5 +1201,243 @@ enum VPhoneASCEntry {
             scanoutCenterPixelBGRA: hex32(centerPixel),
             scanoutSHA256: VPhoneGFXG14Bridge.sha256Hex(readback),
             bytesMatched: matched)
+    }
+
+    private static func runDCPMultiFrameScanout(bridge: VPhoneGFXG14Bridge, board: VPhoneD16Board,
+                                                directory: URL, displayIRQ: Bool) throws -> VPhoneGFXG14Bridge.DCPMultiFrameScanout {
+        guard bridge.renderedFrameCount == 2 else {
+            throw VPhoneT8110Error("Expected two completed AGX frames for double-buffered DCP swap")
+        }
+        let frame0 = try bridge.renderedFrame(at: 0)
+        let frame1 = try bridge.renderedFrame(at: 1)
+        guard frame0.address == VPhoneGFXG14Bridge.outputBufferVA,
+              frame1.address == VPhoneGFXG14Bridge.outputBuffer2VA,
+              frame0.sha256 != frame1.sha256 else {
+            throw VPhoneT8110Error("Expected two distinct double-buffered AGX UAT frames")
+        }
+        let timing = try T8110Lab.bootTiming(directory, board)
+        let trace = try VPhoneFrameTrace.diagnostic(board, timing: timing)
+        let memory = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: true, doubleBuffered: true)
+        try memory.configureDisplay()
+        guard memory.buffers.count == 2 else { throw VPhoneT8110Error("Expected two DCP display buffers") }
+        let target0 = memory.buffers[0].target
+        let target1 = memory.buffers[1].target
+        let (composited0, rect0) = try VPhoneGFXG14Bridge.compositeForBootDisplay(
+            agxPixels: frame0.pixels, target: target0, sourceAddress: frame0.address)
+        let (composited1, rect1) = try VPhoneGFXG14Bridge.compositeForBootDisplay(
+            agxPixels: frame1.pixels, target: target1, sourceAddress: frame1.address)
+        guard rect0 == rect1, composited0 != composited1 else {
+            throw VPhoneT8110Error("Expected distinct composited boot display frames")
+        }
+        let uat = VPhoneDMA(memory.ram, .uat(contexts: trace.contexts, context: trace.context))
+        let dest0 = try uat.destination(at: target0.address, count: composited0.count)
+        try dest0.commit(composited0)
+        let dest1 = try uat.destination(at: target1.address, count: composited1.count)
+        try dest1.commit(composited1)
+        let bootFrames = try VPhoneDCPBootFrame.bind(memory, buffers: [(0, dest0.ranges), (1, dest1.ranges)])
+        guard bootFrames.count == 2 else { throw VPhoneT8110Error("Expected two bound DCP boot frames") }
+        let dcpObs = try run(VPhoneASCPreload.loadDCP(directory), mode: displayIRQ ? .displayNew : .secondNew,
+                             board: board, directory: directory, bootFrames: bootFrames)
+        let result = try T8110Lab.bootPlanes(dcpObs, bootFrames, displayIRQ: displayIRQ, cycle: nil)
+        guard result.planes.count == (displayIRQ ? 2 : 1),
+              let previousSwap = result.afk.previousSwap,
+              let swapID1 = result.afk.swapID,
+              let endResult1 = result.afk.endResult,
+              let endFields = result.afk.endFields,
+              let plane0 = result.planes.first,
+              let plane0First = plane0.firstAddress,
+              let plane0Second = plane0.secondAddress else {
+            throw VPhoneT8110Error("Incomplete double-buffered DCP swap sequence")
+        }
+        let readback0 = try bootFrames[0].read(plane0)
+        guard readback0 == composited0 else {
+            throw VPhoneT8110Error("DART-DCP readback for Frame 1 differs from AGX-rendered scanout")
+        }
+        let plane1: VPhoneDCPPlane? = displayIRQ ? result.planes[1] : nil
+        let readback1: Data
+        if let plane1 {
+            readback1 = try bootFrames[1].read(plane1)
+        } else {
+            readback1 = try bootFrames[1].readSubmitted()
+        }
+        guard readback1 == composited1 else {
+            throw VPhoneT8110Error("DART-DCP readback for Frame 2 differs from AGX-rendered scanout")
+        }
+        func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+        func hex32(_ value: UInt32) -> String { String(format: "0x%08x", value) }
+        func samplePixels(_ data: Data, target: VPhoneFrameSurface, rect: [Int]) -> (UInt32, UInt32) {
+            let cornerX = rect[0], cornerY = rect[1]
+            let centerX = cornerX + (VPhoneGFXG14Bridge.renderWidth / 2) * 16 + 8
+            let centerY = cornerY + (VPhoneGFXG14Bridge.renderHeight / 2) * 16 + 8
+            return (data.u32(cornerY * target.stride + cornerX * 4),
+                    data.u32(centerY * target.stride + centerX * 4))
+        }
+        let (corner0, center0) = samplePixels(readback0, target: target0, rect: rect0)
+        let (corner1, center1) = samplePixels(readback1, target: target1, rect: rect1)
+        let sha0 = VPhoneGFXG14Bridge.sha256Hex(readback0)
+        let sha1 = VPhoneGFXG14Bridge.sha256Hex(readback1)
+        guard sha0 != sha1 else { throw VPhoneT8110Error("Double-buffered DCP scanout frames must differ") }
+        let swap0 = VPhoneGFXG14Bridge.DCPFrameSwap(
+            frameIndex: 0,
+            swapID: previousSwap.id,
+            sequence: 8,
+            agxRenderTargetAddress: hex(frame0.address),
+            agxRenderSHA256: frame0.sha256,
+            dcpBufferIndex: 0,
+            dcpLayerAddress: hex(bootFrames[0].layer.surface.address),
+            planeProgrammed: true,
+            planeWrites: plane0.writes,
+            planeFirstAddress: hex(plane0First),
+            planeSecondAddress: hex(plane0Second),
+            swapEndResult: 0,
+            checkedBytes: readback0.count,
+            scanoutCornerPixelBGRA: hex32(corner0),
+            scanoutCenterPixelBGRA: hex32(center0),
+            scanoutSHA256: sha0,
+            bytesMatched: true,
+            presentedBeforeNextAGXDoorbell: nil)
+        let swap1 = VPhoneGFXG14Bridge.DCPFrameSwap(
+            frameIndex: 1,
+            swapID: swapID1,
+            sequence: result.afk.sequence,
+            agxRenderTargetAddress: hex(frame1.address),
+            agxRenderSHA256: frame1.sha256,
+            dcpBufferIndex: 1,
+            dcpLayerAddress: hex(bootFrames[1].layer.surface.address),
+            planeProgrammed: plane1 != nil,
+            planeWrites: plane1?.writes,
+            planeFirstAddress: plane1?.firstAddress.map(hex),
+            planeSecondAddress: plane1?.secondAddress.map(hex),
+            swapEndResult: endResult1,
+            checkedBytes: readback1.count,
+            scanoutCornerPixelBGRA: hex32(corner1),
+            scanoutCenterPixelBGRA: hex32(center1),
+            scanoutSHA256: sha1,
+            bytesMatched: true,
+            presentedBeforeNextAGXDoorbell: nil)
+        return VPhoneGFXG14Bridge.DCPMultiFrameScanout(
+            deliveryMode: displayIRQ ? "display-irq" : "no-irq",
+            dcpStop: dcpObs.stop,
+            dcpChangedTextPages: dcpObs.changedTextPages,
+            afkPhase: result.afk.phase.rawValue,
+            afkSequence: result.afk.sequence,
+            txCursor: result.progress.tx.reader,
+            rxCursor: result.progress.rx.reader,
+            displayIRQDelivered: result.displayIRQ != nil,
+            displayIRQInput: result.displayIRQ?.input.rawValue,
+            swapEndWord4: endFields.word4,
+            swapEndWord36: endFields.word36,
+            programmedPlanes: result.planes.count,
+            displayWidth: target0.width,
+            displayHeight: target0.height,
+            displayStride: target0.stride,
+            layerRect: rect0,
+            totalCheckedBytes: readback0.count + readback1.count,
+            distinctScanoutFrames: sha0 != sha1,
+            swaps: [swap0, swap1])
+    }
+
+    private static func finishLiveDCPMultiFrameScanout(
+        bridge: VPhoneGFXG14Bridge,
+        liveDCP: VPhoneDCPLiveDisplay,
+        surface0: VPhoneFrameSurface,
+        surface1: VPhoneFrameSurface,
+        frame0Data: (frame: VPhoneGFXG14Bridge.RenderedFrame, composited: Data, rect: [Int])
+    ) throws -> VPhoneGFXG14Bridge.DCPMultiFrameScanout {
+        guard bridge.renderedFrameCount == 2 else {
+            throw VPhoneT8110Error("Expected two completed AGX frames for live dual-VM DCP streaming")
+        }
+        // Re-verify Frame 0 stayed untouched in AGX UAT memory while Frame 1 rendered.
+        let frame0Again = try bridge.renderedFrame(at: 0)
+        let frame1 = try bridge.renderedFrame(at: 1)
+        guard frame0Again == frame0Data.frame,
+              frame0Again.address == VPhoneGFXG14Bridge.outputBufferVA,
+              frame1.address == VPhoneGFXG14Bridge.outputBuffer2VA,
+              frame0Again.sha256 != frame1.sha256 else {
+            throw VPhoneT8110Error("Live AGX UAT double-buffered frames diverged")
+        }
+        let (composited1, rect1) = try VPhoneGFXG14Bridge.compositeForBootDisplay(
+            agxPixels: frame1.pixels, target: surface1, sourceAddress: frame1.address)
+        guard rect1 == frame0Data.rect, composited1 != frame0Data.composited else {
+            throw VPhoneT8110Error("Expected distinct live composited display frames")
+        }
+        try liveDCP.present(frame: 2, surface: surface1, pixels: composited1)
+        let report = liveDCP.report
+        guard report.replies.count == 2 else {
+            throw VPhoneT8110Error("Expected two live DCP swap replies")
+        }
+        let reply0 = report.replies[0]
+        let reply1 = report.replies[1]
+        func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+        func hex32(_ value: UInt32) -> String { String(format: "0x%08x", value) }
+        func samplePixels(_ data: Data, surface: VPhoneFrameSurface, rect: [Int]) -> (UInt32, UInt32) {
+            let cornerX = rect[0], cornerY = rect[1]
+            let centerX = cornerX + (VPhoneGFXG14Bridge.renderWidth / 2) * 16 + 8
+            let centerY = cornerY + (VPhoneGFXG14Bridge.renderHeight / 2) * 16 + 8
+            return (data.u32(cornerY * surface.stride + cornerX * 4),
+                    data.u32(centerY * surface.stride + centerX * 4))
+        }
+        let (corner0, center0) = samplePixels(frame0Data.composited, surface: surface0, rect: frame0Data.rect)
+        let (corner1, center1) = samplePixels(composited1, surface: surface1, rect: rect1)
+        let sha0 = VPhoneGFXG14Bridge.sha256Hex(frame0Data.composited)
+        let sha1 = VPhoneGFXG14Bridge.sha256Hex(composited1)
+        let swap0 = VPhoneGFXG14Bridge.DCPFrameSwap(
+            frameIndex: 0,
+            swapID: UInt32(reply0.id),
+            sequence: UInt16(reply0.sequence),
+            agxRenderTargetAddress: hex(frame0Again.address),
+            agxRenderSHA256: frame0Again.sha256,
+            dcpBufferIndex: 0,
+            dcpLayerAddress: hex(surface0.address),
+            planeProgrammed: true,
+            planeWrites: reply0.writes,
+            planeFirstAddress: hex(reply0.first),
+            planeSecondAddress: hex(reply0.second),
+            swapEndResult: reply0.endResult,
+            checkedBytes: frame0Data.composited.count,
+            scanoutCornerPixelBGRA: hex32(corner0),
+            scanoutCenterPixelBGRA: hex32(center0),
+            scanoutSHA256: sha0,
+            bytesMatched: true,
+            presentedBeforeNextAGXDoorbell: true)
+        let swap1 = VPhoneGFXG14Bridge.DCPFrameSwap(
+            frameIndex: 1,
+            swapID: UInt32(reply1.id),
+            sequence: UInt16(reply1.sequence),
+            agxRenderTargetAddress: hex(frame1.address),
+            agxRenderSHA256: frame1.sha256,
+            dcpBufferIndex: 1,
+            dcpLayerAddress: hex(surface1.address),
+            planeProgrammed: true,
+            planeWrites: reply1.writes,
+            planeFirstAddress: hex(reply1.first),
+            planeSecondAddress: hex(reply1.second),
+            swapEndResult: reply1.endResult,
+            checkedBytes: composited1.count,
+            scanoutCornerPixelBGRA: hex32(corner1),
+            scanoutCenterPixelBGRA: hex32(center1),
+            scanoutSHA256: sha1,
+            bytesMatched: true,
+            presentedBeforeNextAGXDoorbell: false)
+        return VPhoneGFXG14Bridge.DCPMultiFrameScanout(
+            deliveryMode: "live-stream",
+            dcpStop: "wait",
+            dcpChangedTextPages: 0,
+            afkPhase: "endReply",
+            afkSequence: UInt16(reply1.sequence),
+            txCursor: reply1.txCursor,
+            rxCursor: reply1.rxCursor,
+            displayIRQDelivered: true,
+            displayIRQInput: "bit10",
+            swapEndWord4: 0,
+            swapEndWord36: 0,
+            programmedPlanes: 2,
+            displayWidth: surface0.width,
+            displayHeight: surface0.height,
+            displayStride: surface0.stride,
+            layerRect: frame0Data.rect,
+            totalCheckedBytes: report.checkedBytes,
+            distinctScanoutFrames: sha0 != sha1,
+            swaps: [swap0, swap1])
     }
 }

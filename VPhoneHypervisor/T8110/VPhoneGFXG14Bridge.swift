@@ -25,8 +25,19 @@ final class VPhoneGFXG14Bridge {
         case concurrentPipes = "concurrent-pipes"
         case multiSlot = "multi-slot"
         case multiFrame = "multi-frame"
+        case multiFrameDCPNoIRQ = "multi-frame-dcp-no-irq"
+        case multiFrameDCP = "multi-frame-dcp"
+        case multiFrameDCPLive = "multi-frame-dcp-live"
         case faultPage = "fault-page"
         case faultRecover = "fault-recover"
+
+        var isDoubleBufferedMultiFrame: Bool {
+            self == .multiFrameDCPNoIRQ || self == .multiFrameDCP || self == .multiFrameDCPLive
+        }
+
+        var isMultiFrame: Bool {
+            self == .multiFrame || isDoubleBufferedMultiFrame
+        }
     }
 
     enum KickOutcome: Equatable {
@@ -52,6 +63,58 @@ final class VPhoneGFXG14Bridge {
         let scanoutCenterPixelBGRA: String
         let scanoutSHA256: String
         let bytesMatched: Bool
+    }
+
+    struct DCPFrameSwap: Encodable, Equatable {
+        let frameIndex: Int
+        let swapID: UInt32
+        let sequence: UInt16
+        let agxRenderTargetAddress: String
+        let agxRenderSHA256: String
+        let dcpBufferIndex: Int
+        let dcpLayerAddress: String
+        let planeProgrammed: Bool
+        let planeWrites: Int?
+        let planeFirstAddress: String?
+        let planeSecondAddress: String?
+        let swapEndResult: UInt32
+        let checkedBytes: Int
+        let scanoutCornerPixelBGRA: String
+        let scanoutCenterPixelBGRA: String
+        let scanoutSHA256: String
+        let bytesMatched: Bool
+        let presentedBeforeNextAGXDoorbell: Bool?
+    }
+
+    struct DCPMultiFrameScanout: Encodable, Equatable {
+        let deliveryMode: String
+        let dcpStop: String
+        let dcpChangedTextPages: Int
+        let afkPhase: String
+        let afkSequence: UInt16
+        let txCursor: Int
+        let rxCursor: Int
+        let displayIRQDelivered: Bool
+        let displayIRQInput: String?
+        let swapEndWord4: UInt32
+        let swapEndWord36: UInt32
+        let programmedPlanes: Int
+        let displayWidth: Int
+        let displayHeight: Int
+        let displayStride: Int
+        let layerRect: [Int]
+        let totalCheckedBytes: Int
+        let distinctScanoutFrames: Bool
+        let swaps: [DCPFrameSwap]
+    }
+
+    struct RenderedFrame: Equatable {
+        let address: UInt64
+        let bytes: Int
+        let sha256: String
+        let cornerPixelBGRA: UInt32
+        let centerPixelBGRA: UInt32
+        let pixels: Data
     }
 
     struct Report: Encodable, Equatable {
@@ -93,8 +156,10 @@ final class VPhoneGFXG14Bridge {
         let computeDispatchSHA256s: [String]?
         let renderFrames: Int?
         let renderFrameSHA256s: [String]?
+        let renderTargetAddresses: [String]?
         let faultedVA: String?
         let faultInterruptCount: Int?
+        let dcpMultiFrameScanout: DCPMultiFrameScanout?
 
         init(workload: String, status: String, rejectionStage: String?, rejectionReason: String?,
              cdmStreamBase: String?, cdmStreamLength: Int?, cdmShaderBase: String?,
@@ -108,7 +173,9 @@ final class VPhoneGFXG14Bridge {
              renderOutputSHA256: String?, attachmentRangeReleased: Bool?, dcpScanout: DCPScanout?,
              computeDispatches: Int? = nil, computeDispatchSHA256s: [String]? = nil,
              renderFrames: Int? = nil, renderFrameSHA256s: [String]? = nil,
-             faultedVA: String? = nil, faultInterruptCount: Int? = nil) {
+             renderTargetAddresses: [String]? = nil,
+             faultedVA: String? = nil, faultInterruptCount: Int? = nil,
+             dcpMultiFrameScanout: DCPMultiFrameScanout? = nil) {
             self.workload = workload
             self.status = status
             self.rejectionStage = rejectionStage
@@ -147,8 +214,37 @@ final class VPhoneGFXG14Bridge {
             self.computeDispatchSHA256s = computeDispatchSHA256s
             self.renderFrames = renderFrames
             self.renderFrameSHA256s = renderFrameSHA256s
+            self.renderTargetAddresses = renderTargetAddresses
             self.faultedVA = faultedVA
             self.faultInterruptCount = faultInterruptCount
+            self.dcpMultiFrameScanout = dcpMultiFrameScanout
+        }
+
+        func with(dcpScanout: DCPScanout? = nil,
+                  dcpMultiFrameScanout: DCPMultiFrameScanout? = nil) -> Report {
+            Report(workload: workload, status: status,
+                   rejectionStage: rejectionStage, rejectionReason: rejectionReason,
+                   cdmStreamBase: cdmStreamBase, cdmStreamLength: cdmStreamLength,
+                   cdmShaderBase: cdmShaderBase, computeLaunches: computeLaunches,
+                   computeBarriers: computeBarriers, computeThreads: computeThreads,
+                   computeOutputAddress: computeOutputAddress, computeOutputBytes: computeOutputBytes,
+                   computeOutputSHA256: computeOutputSHA256, computeSampleOutputs: computeSampleOutputs,
+                   vdmStreamBase: vdmStreamBase, vdmStreamLength: vdmStreamLength,
+                   taShaderBase: taShaderBase, taWidth: taWidth,
+                   taHeight: taHeight, taTiles: taTiles,
+                   render3DShaderBase: render3DShaderBase, render3DWidth: render3DWidth,
+                   render3DHeight: render3DHeight, render3DTiles: render3DTiles,
+                   renderTargetAddress: renderTargetAddress, renderTargetBytes: renderTargetBytes,
+                   meshCount: meshCount, triangleCount: triangleCount,
+                   nonzeroPixels: nonzeroPixels, cornerPixelBGRA: cornerPixelBGRA,
+                   centerPixelBGRA: centerPixelBGRA, renderOutputSHA256: renderOutputSHA256,
+                   attachmentRangeReleased: attachmentRangeReleased,
+                   dcpScanout: dcpScanout ?? self.dcpScanout,
+                   computeDispatches: computeDispatches, computeDispatchSHA256s: computeDispatchSHA256s,
+                   renderFrames: renderFrames, renderFrameSHA256s: renderFrameSHA256s,
+                   renderTargetAddresses: renderTargetAddresses,
+                   faultedVA: faultedVA, faultInterruptCount: faultInterruptCount,
+                   dcpMultiFrameScanout: dcpMultiFrameScanout ?? self.dcpMultiFrameScanout)
         }
     }
 
@@ -163,6 +259,11 @@ final class VPhoneGFXG14Bridge {
     static let vertexBufferVA: UInt64 = 0x0000_0001_0001_4000
     static let cdmStream2VA: UInt64 = 0x0000_0001_0001_8000
     static let computeInput2VA: UInt64 = 0x0000_0001_0001_C000
+    /// Secondary RW render target mapped exclusively at UAT context-1 `L3[8]`
+    /// for H18 double-buffered multi-frame AGX -> DCP workloads so Frame 1
+    /// (`outputBufferVA`) and Frame 2 (`outputBuffer2VA`) remain simultaneously
+    /// resident in guest GPU memory without overwriting each other.
+    static let outputBuffer2VA: UInt64 = 0x0000_0001_0002_0000
     /// Intentionally unmapped guest GPU virtual address used to trigger a genuine
     /// UAT page-fault translation error and GPU page-fault IRQ bit 35.
     static let unmappedFaultVA: UInt64 = 0x0000_0001_000F_0000
@@ -230,24 +331,26 @@ final class VPhoneGFXG14Bridge {
     private var renderOutputSHA256: String?
     private var saw3DAttachmentProgrammed = false
     private var dcpScanout: DCPScanout?
+    private var dcpMultiFrameScanout: DCPMultiFrameScanout?
     private var computeDispatches = 0
     private var computeDispatchSHA256s = [String]()
     private var renderFrames = 0
     private var renderFrameSHA256s = [String]()
+    private var renderedFrames = [RenderedFrame]()
     private var faultedVA: UInt64?
     private var faultInterruptCount = 0
 
     init(workload: Workload) throws {
         self.workload = workload
         let page = UInt64(VPhoneDeviceRAM.pageSize)
-        let pageCount = 12
+        let pageCount = workload.isDoubleBufferedMultiFrame ? 13 : 12
         let ram = try VPhoneDeviceRAM(base: Self.gpuRAMBase, size: pageCount * Int(page))
 
         // Build real 3-level Apple UAT page tables for context 1 at pages 0..3:
         // page 0: GPTBAT (context 1 TTBR0 -> page 1)
         // page 1: L1 (slot 0 -> page 2)
         // page 2: L2 (slot 128 for 0x1_0000_0000 -> page 3)
-        // page 3: L3 (slots 0..7 -> backing pages 4..11; slots 4..5 RW)
+        // page 3: L3 (slots 0..7 -> backing pages 4..11; slots 4..5 RW; opt-in slot 8 RW -> page 12)
         let contextsPA = Self.gpuRAMBase
         let l1PA = contextsPA + page
         let l2PA = contextsPA + 2 * page
@@ -260,6 +363,7 @@ final class VPhoneGFXG14Bridge {
         let vertexPagePA = contextsPA + 9 * page
         let cdm2PagePA = contextsPA + 10 * page
         let input2PagePA = contextsPA + 11 * page
+        let output2PagePA = contextsPA + 12 * page
 
         let roFlags: UInt64 = 0x00E0_0000_0000_0443
         let rwFlags: UInt64 = 0x00E0_0000_0000_0403
@@ -276,6 +380,9 @@ final class VPhoneGFXG14Bridge {
         try ram.storeWord(vertexPagePA | rwFlags, at: l3PA + 5 * 8)
         try ram.storeWord(cdm2PagePA | roFlags, at: l3PA + 6 * 8)
         try ram.storeWord(input2PagePA | roFlags, at: l3PA + 7 * 8)
+        if workload.isDoubleBufferedMultiFrame {
+            try ram.storeWord(output2PagePA | rwFlags, at: l3PA + 8 * 8)
+        }
 
         switch workload {
         case .compute, .computeBadStream:
@@ -305,7 +412,7 @@ final class VPhoneGFXG14Bridge {
             try ram.store(cdmPage, at: cdmPagePA)
             try ram.store(cdm2Page, at: cdm2PagePA)
             try ram.store(inputPage, at: inputPagePA)
-        case .multiFrame:
+        case .multiFrame, .multiFrameDCPNoIRQ, .multiFrameDCP, .multiFrameDCPLive:
             let (shaderPage, cdmPage, cdm2Page, vdmPage, inputPage, input2Page) = Self.buildMultiFramePages()
             try ram.store(shaderPage, at: shaderPagePA)
             try ram.store(cdmPage, at: cdmPagePA)
@@ -401,7 +508,7 @@ final class VPhoneGFXG14Bridge {
             computeDispatches += 1
             computeDispatchSHA256s.append(digest)
             let hasSubsequentRender = workload == .chain || workload == .chainDCP ||
-                workload == .concurrentPipes || workload == .multiFrame
+                workload == .concurrentPipes || workload.isMultiFrame
             status = hasSubsequentRender ? "compute-completed" : "completed"
             return .completed
         } catch {
@@ -525,12 +632,17 @@ final class VPhoneGFXG14Bridge {
                 }
             }
             nonzeroPixels = lit
-            cornerPixelBGRA = verified.u32(0)
-            centerPixelBGRA = verified.u32((height / 2) * surface.stride + (width / 2) * 4)
+            let corner = verified.u32(0)
+            let center = verified.u32((height / 2) * surface.stride + (width / 2) * 4)
+            cornerPixelBGRA = corner
+            centerPixelBGRA = center
             let renderDigest = Self.sha256Hex(verified)
             renderOutputSHA256 = renderDigest
             renderFrames += 1
             renderFrameSHA256s.append(renderDigest)
+            renderedFrames.append(RenderedFrame(address: targetAddress, bytes: verified.count,
+                                                sha256: renderDigest, cornerPixelBGRA: corner,
+                                                centerPixelBGRA: center, pixels: verified))
             status = "completed"
             return true
         } catch {
@@ -541,6 +653,8 @@ final class VPhoneGFXG14Bridge {
         }
     }
 
+    var renderedFrameCount: Int { renderedFrames.count }
+
     func renderedPixels() throws -> Data {
         guard status == "completed", let targetAddress = renderTargetAddress, let targetBytes = renderTargetBytes else {
             throw VPhoneT8110Error("No completed AGX 3D render target available for display scanout")
@@ -548,14 +662,36 @@ final class VPhoneGFXG14Bridge {
         return try dma.capture(at: targetAddress, count: targetBytes).data
     }
 
+    /// Reads back a completed frame by index and, for double-buffered workloads,
+    /// verifies that its UAT backing page still holds the exact live render output
+    /// without overwrite from sibling frames.
+    func renderedFrame(at index: Int) throws -> RenderedFrame {
+        guard renderedFrames.indices.contains(index) else {
+            throw VPhoneT8110Error("Missing rendered AGX frame \(index)")
+        }
+        let frame = renderedFrames[index]
+        if workload.isDoubleBufferedMultiFrame {
+            let live = try dma.capture(at: frame.address, count: frame.bytes).data
+            guard live == frame.pixels, Self.sha256Hex(live) == frame.sha256 else {
+                throw VPhoneT8110Error("Double-buffered AGX UAT frame \(index) at 0x\(String(frame.address, radix: 16)) changed")
+            }
+        }
+        return frame
+    }
+
     func attachDCPScanout(_ scanout: DCPScanout) {
         dcpScanout = scanout
     }
 
+    func attachDCPMultiFrameScanout(_ scanout: DCPMultiFrameScanout) {
+        dcpMultiFrameScanout = scanout
+    }
+
     /// Composites a live AGX-rendered `64×64` BGRA8 frame centered at 16× integer
     /// scale (`1024×1024` at `(28, 658)`) onto the D16AP boot-display target surface.
-    static func compositeForBootDisplay(agxPixels: Data, target: VPhoneFrameSurface) throws -> (pixels: Data, layerRect: [Int]) {
-        let source = VPhoneFrameSurface(address: outputBufferVA, width: renderWidth, height: renderHeight,
+    static func compositeForBootDisplay(agxPixels: Data, target: VPhoneFrameSurface,
+                                        sourceAddress: UInt64 = outputBufferVA) throws -> (pixels: Data, layerRect: [Int]) {
+        let source = VPhoneFrameSurface(address: sourceAddress, width: renderWidth, height: renderHeight,
                                         stride: renderStride, format: .bgra8)
         guard agxPixels.count == (try source.byteCount()),
               target.width >= 1024, target.height >= 1024 else {
@@ -578,8 +714,9 @@ final class VPhoneGFXG14Bridge {
         let released: Bool? = saw3DAttachmentProgrammed
             ? ((registers[VPhoneGFXSGXIO.attachmentRange0EndOffset] ?? 1) == 0)
             : nil
+        let isH18 = workload.isDoubleBufferedMultiFrame
         let isH17 = workload == .concurrentPipes || workload == .multiSlot ||
-            workload == .multiFrame || workload == .faultPage || workload == .faultRecover
+            workload == .multiFrame || workload == .faultPage || workload == .faultRecover || isH18
         return Report(workload: workload.rawValue,
                       status: status,
                       rejectionStage: rejectionStage,
@@ -618,8 +755,10 @@ final class VPhoneGFXG14Bridge {
                       computeDispatchSHA256s: isH17 && !computeDispatchSHA256s.isEmpty ? computeDispatchSHA256s : nil,
                       renderFrames: isH17 && renderFrames > 0 ? renderFrames : nil,
                       renderFrameSHA256s: isH17 && !renderFrameSHA256s.isEmpty ? renderFrameSHA256s : nil,
+                      renderTargetAddresses: isH18 && !renderedFrames.isEmpty ? renderedFrames.map { hex($0.address) } : nil,
                       faultedVA: faultedVA.map(hex),
-                      faultInterruptCount: isH17 && faultInterruptCount > 0 ? faultInterruptCount : nil)
+                      faultInterruptCount: isH17 && faultInterruptCount > 0 ? faultInterruptCount : nil,
+                      dcpMultiFrameScanout: isH18 ? dcpMultiFrameScanout : nil)
     }
 
     // MARK: - Stream Scanning & Deterministic Workload Construction

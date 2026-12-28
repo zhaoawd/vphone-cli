@@ -2206,3 +2206,83 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
 done
 print "gfx-agx-g14-fault-recover verified end-to-end GPU Page-Fault IRQ -> AGFARecoverFromFault (guilty channel 0x42, Event type 4, halt 1->2->3->0, AGFAPowerHandlePowerDown/PowerUp) -> live post-recovery Compute (slot 1, stamp 0x200, 128 B UAT writeback) in both members"
+
+for h18_probe workload delivery_mode expect_irq expect_planes expect_word4 in \
+    gfx-agx-g14-multi-frame-dcp-no-irq multi-frame-dcp-no-irq no-irq false 1 1 \
+    gfx-agx-g14-multi-frame-dcp multi-frame-dcp display-irq true 2 0 \
+    gfx-agx-g14-multi-frame-dcp-live multi-frame-dcp-live live-stream true 2 0; do
+    result=$("$lab" "$h18_probe" "$inputs")
+    [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+    for index in 0 1; do
+        slot=$((index + 1))
+        uat=$index.gfxUAT
+        kicks=$index.gfxSGXKicks
+        bridge=$index.gfxG14Bridge
+        dcp=$bridge.dcpMultiFrameScanout
+        [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+        [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+        [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+        [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+        [[ $(read_gfx_observation "$index.receivedByAP") == 15 && $(read_gfx_observation "$index.receivedByIOP") == 11 ]]
+        [[ $(read_gfx_observation "$index.io") == 101 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 611 ]]
+        # Verify unmodified AGX firmware programmed distinct 3D attachment cache-line targets: 0x1_0001_0000 (Frame 1) and 0x1_0002_0000 (Frame 2), releasing both.
+        [[ $(read_gfx_observation "$index.gfxSGXIO.306.offset") == $((0x17040)) && $(read_gfx_observation "$index.gfxSGXIO.306.write") == true ]]
+        (( $(read_gfx_observation "$index.gfxSGXIO.306.value") == 0x800002000200 ))
+        [[ $(read_gfx_observation "$index.gfxSGXIO.338.offset") == $((0x17048)) && $(read_gfx_observation "$index.gfxSGXIO.338.write") == true && $(read_gfx_observation "$index.gfxSGXIO.338.value") == 0 ]]
+        [[ $(read_gfx_observation "$index.gfxSGXIO.563.offset") == $((0x17040)) && $(read_gfx_observation "$index.gfxSGXIO.563.write") == true ]]
+        (( $(read_gfx_observation "$index.gfxSGXIO.563.value") == 0x800002000400 ))
+        [[ $(read_gfx_observation "$index.gfxSGXIO.594.offset") == $((0x17048)) && $(read_gfx_observation "$index.gfxSGXIO.594.write") == true && $(read_gfx_observation "$index.gfxSGXIO.594.value") == 0 ]]
+        [[ $(read_gfx_observation "$kicks.cdmKicks") == 2 && $(read_gfx_observation "$kicks.vdmKicks") == 2 && $(read_gfx_observation "$kicks.render3DKicks") == 2 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 6 ]]
+        [[ $(read_gfx_observation "$kicks.observedCDMSlots.0") == 0 && $(read_gfx_observation "$kicks.observedCDMSlots.1") == 0 ]]
+        [[ $(read_gfx_observation "$bridge.workload") == $workload && $(read_gfx_observation "$bridge.status") == completed ]]
+        [[ $(read_gfx_observation "$bridge.computeDispatches") == 2 && $(read_gfx_observation "$bridge.renderFrames") == 2 && $(read_gfx_observation "$bridge.attachmentRangeReleased") == true ]]
+        [[ $(read_gfx_observation "$bridge.renderTargetAddresses.0") == 0x100010000 && $(read_gfx_observation "$bridge.renderTargetAddresses.1") == 0x100020000 ]]
+        [[ $(read_gfx_observation "$bridge.computeDispatchSHA256s.0") == 0ce0d2b41128beb62e4609766a2697fa892c363b46a7282a31549b7e5408b142 ]]
+        [[ $(read_gfx_observation "$bridge.computeDispatchSHA256s.1") == 69bafd32621c3d40ec1eedefa8a0d77446c292ab0f57c62fa95210521f155302 ]]
+        [[ $(read_gfx_observation "$bridge.renderFrameSHA256s.0") == 7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963 ]]
+        [[ $(read_gfx_observation "$bridge.renderFrameSHA256s.1") == a08aa8ddbd9d6d9769fff56eab4a960cf25e7b0f300225844764d4f535408973 ]]
+        [[ $(read_gfx_observation "$uat.computeStamp64") == 0x200 && $(read_gfx_observation "$uat.workStamp64") == 0x300 && $(read_gfx_observation "$uat.render3DStamp64") == 0x400 ]]
+        [[ $(read_gfx_observation "$uat.eventRingWritePointer") == 9 && $(read_gfx_observation "$uat.lastEventType") == 10 && $(read_gfx_observation "$uat.lastEventStamp64") == 0x400 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 13 ]]
+        [[ $(read_gfx_observation "$dcp.deliveryMode") == $delivery_mode && $(read_gfx_observation "$dcp.dcpStop") == wait && $(read_gfx_observation "$dcp.dcpChangedTextPages") == 0 ]]
+        [[ $(read_gfx_observation "$dcp.afkPhase") == endReply && $(read_gfx_observation "$dcp.afkSequence") == 11 && $(read_gfx_observation "$dcp.txCursor") == 1792 && $(read_gfx_observation "$dcp.rxCursor") == 1216 ]]
+        [[ $(read_gfx_observation "$dcp.displayIRQDelivered") == $expect_irq && $(read_gfx_observation "$dcp.programmedPlanes") == $expect_planes ]]
+        [[ $(read_gfx_observation "$dcp.swapEndWord4") == $expect_word4 && $(read_gfx_observation "$dcp.swapEndWord36") == 0 ]]
+        [[ $(read_gfx_observation "$dcp.displayWidth") == 1080 && $(read_gfx_observation "$dcp.displayHeight") == 2340 && $(read_gfx_observation "$dcp.displayStride") == 4352 ]]
+        [[ $(read_gfx_observation "$dcp.layerRect.0") == 28 && $(read_gfx_observation "$dcp.layerRect.1") == 658 && $(read_gfx_observation "$dcp.layerRect.2") == 1024 && $(read_gfx_observation "$dcp.layerRect.3") == 1024 ]]
+        [[ $(read_gfx_observation "$dcp.totalCheckedBytes") == 20367360 && $(read_gfx_observation "$dcp.distinctScanoutFrames") == true ]]
+        [[ $(read_gfx_observation "$dcp.swaps.0.frameIndex") == 0 && $(read_gfx_observation "$dcp.swaps.0.swapID") == 1 && $(read_gfx_observation "$dcp.swaps.0.sequence") == 8 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.0.agxRenderTargetAddress") == 0x100010000 && $(read_gfx_observation "$dcp.swaps.0.agxRenderSHA256") == 7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.0.dcpBufferIndex") == 0 && $(read_gfx_observation "$dcp.swaps.0.dcpLayerAddress") == 0x900010000 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.0.planeProgrammed") == true && $(read_gfx_observation "$dcp.swaps.0.planeWrites") == 35 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.0.planeFirstAddress") == 0x900010000 && $(read_gfx_observation "$dcp.swaps.0.planeSecondAddress") == 0x900010000 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.0.swapEndResult") == 0 && $(read_gfx_observation "$dcp.swaps.0.checkedBytes") == 10183680 && $(read_gfx_observation "$dcp.swaps.0.bytesMatched") == true ]]
+        [[ $(read_gfx_observation "$dcp.swaps.0.scanoutCornerPixelBGRA") == 0xffff8020 && $(read_gfx_observation "$dcp.swaps.0.scanoutCenterPixelBGRA") == 0xff3e7c46 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.0.scanoutSHA256") == d59b5aac182bd116dd9a86a9f9525b0fec531a559dfd572153c0a2a051c9e6e9 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.1.frameIndex") == 1 && $(read_gfx_observation "$dcp.swaps.1.swapID") == 2 && $(read_gfx_observation "$dcp.swaps.1.sequence") == 11 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.1.agxRenderTargetAddress") == 0x100020000 && $(read_gfx_observation "$dcp.swaps.1.agxRenderSHA256") == a08aa8ddbd9d6d9769fff56eab4a960cf25e7b0f300225844764d4f535408973 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.1.dcpBufferIndex") == 1 && $(read_gfx_observation "$dcp.swaps.1.dcpLayerAddress") == 0x901010000 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.1.swapEndResult") == 0 && $(read_gfx_observation "$dcp.swaps.1.checkedBytes") == 10183680 && $(read_gfx_observation "$dcp.swaps.1.bytesMatched") == true ]]
+        [[ $(read_gfx_observation "$dcp.swaps.1.scanoutCornerPixelBGRA") == 0xffff8020 && $(read_gfx_observation "$dcp.swaps.1.scanoutCenterPixelBGRA") == 0xff3b8340 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.1.scanoutSHA256") == 4cee67e9d9f3cc04e26b5490324ab360a7e9312a17aeea65339aee9cd37c8d20 ]]
+        if [[ $expect_irq == true ]]; then
+            [[ $(read_gfx_observation "$dcp.displayIRQInput") == bit10 ]]
+            [[ $(read_gfx_observation "$dcp.swaps.1.planeProgrammed") == true && $(read_gfx_observation "$dcp.swaps.1.planeWrites") == 34 ]]
+            [[ $(read_gfx_observation "$dcp.swaps.1.planeFirstAddress") == 0x901010000 && $(read_gfx_observation "$dcp.swaps.1.planeSecondAddress") == 0x901010000 ]]
+        else
+            ! print -r -- "$result" | plutil -extract "$dcp.displayIRQInput" raw -o - - >/dev/null 2>&1
+            [[ $(read_gfx_observation "$dcp.swaps.1.planeProgrammed") == false ]]
+            ! print -r -- "$result" | plutil -extract "$dcp.swaps.1.planeWrites" raw -o - - >/dev/null 2>&1
+            ! print -r -- "$result" | plutil -extract "$dcp.swaps.1.planeFirstAddress" raw -o - - >/dev/null 2>&1
+        fi
+        if [[ $delivery_mode == live-stream ]]; then
+            [[ $(read_gfx_observation "$dcp.swaps.0.presentedBeforeNextAGXDoorbell") == true ]]
+            [[ $(read_gfx_observation "$dcp.swaps.1.presentedBeforeNextAGXDoorbell") == false ]]
+        else
+            ! print -r -- "$result" | plutil -extract "$dcp.swaps.0.presentedBeforeNextAGXDoorbell" raw -o - - >/dev/null 2>&1
+        fi
+        [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 54 && $(read_gfx_observation "$index.counterReads") == 38 ]]
+        ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+        [[ $(read_gfx_observation "$index.changedDataPages") == 21 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+    done
+    print "$h18_probe verified double-buffered AGX (0x100010000/0x100020000) -> unmodified dcp.im4p ($delivery_mode, planes=$expect_planes, 20,367,360 B dart-dcp verified) in both members"
+done

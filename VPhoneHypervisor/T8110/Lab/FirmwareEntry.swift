@@ -171,7 +171,7 @@ enum VPhoneFirmwareEntry {
                         gfxG14Bridge: VPhoneGFXG14Bridge? = nil,
                         haltStateBuffer: UnsafeMutableRawPointer? = nil,
                         onHaltState: ((UInt32) -> Void)? = nil,
-                        stageAGXDoorbell: ((Int) -> Void)? = nil,
+                        stageAGXDoorbell: ((Int) throws -> Void)? = nil,
                         io initial: VPhoneASCIOP? = nil,
                         smc initialSMC: VPhoneDCPSMC? = nil,
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
@@ -289,10 +289,17 @@ enum VPhoneFirmwareEntry {
         // Only the synchronous display experiment waits for another
         // process to run the AP and render between firmware invocations.
         let isGFXMap: Bool
-        if case let .asc(mode, _, _) = target { isGFXMap = mode.gfxPlatformAddresses } else { isGFXMap = false }
+        let isLiveDualVM: Bool
+        if case let .asc(mode, _, _) = target {
+            isGFXMap = mode.gfxPlatformAddresses
+            isLiveDualVM = mode == .gfxAGXG14MultiFrameDCPLive
+        } else {
+            isGFXMap = false
+            isLiveDualVM = false
+        }
         let swaps = peerMode?.swapCount(in: series) ?? 1
         let isolatedBudget = peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
-            (isGFXMap ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200))
+            (isLiveDualVM ? 15000 : (isGFXMap ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200)))
         let milliseconds = didSwap == nil ? isolatedBudget :
             15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
         var displayTiming = peerMode == .displayCycle && didSwap == nil ?
@@ -605,7 +612,7 @@ enum VPhoneFirmwareEntry {
                                       "arm halt state watchpoint control")
                         haltWatchpointArmed = true
                     }
-                    stageAGXDoorbell?(sentCount)
+                    try stageAGXDoorbell?(sentCount)
                     try fifo?.sendGraphicsMessage(agxDoorbells[sentCount], endpoint: 0x21,
                                                   allowMultiple: sentCount > 0)
                     guard fifo?.requestIRQ == true,

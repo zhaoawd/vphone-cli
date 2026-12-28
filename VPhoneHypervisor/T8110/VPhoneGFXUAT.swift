@@ -259,7 +259,12 @@ struct VPhoneGFXUATLayout {
         case submitG14ConcurrentPipes
         case submitG14MultiSlot
         case submitG14MultiFrame
+        case submitG14MultiFrameDoubleBuffered
         case submitG14Fault(recover: Bool)
+
+        var isMultiFrame: Bool {
+            self == .submitG14MultiFrame || self == .submitG14MultiFrameDoubleBuffered
+        }
     }
 
     struct PPLHandoff: Encodable, Equatable {
@@ -415,7 +420,8 @@ struct VPhoneGFXUATLayout {
              .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover,
              .submitCompute, .submitTAWork, .submit3D, .submitTA3D,
              .submitG14Compute, .submitG14Draw, .submitG14Chain,
-             .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame, .submitG14Fault:
+             .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame,
+             .submitG14MultiFrameDoubleBuffered, .submitG14Fault:
             return Self.initDataMessageTag | low44
         }
     }
@@ -434,7 +440,8 @@ struct VPhoneGFXUATLayout {
         case .submitTA, .submitCompute, .submitTAWork, .submit3D, .submitTA3D,
              .submitG14Compute, .submitG14Draw, .submitG14Chain,
              .submitG14ConcurrentPipes, .submitG14MultiSlot: [Self.taDoorbellMessage]
-        case .submitG14MultiFrame: [Self.taDoorbellMessage, Self.taDoorbellMessage]
+        case .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered:
+            [Self.taDoorbellMessage, Self.taDoorbellMessage]
         case let .submitG14Fault(recover):
             recover ? [Self.taDoorbellMessage, Self.taDoorbellMessage] : [Self.taDoorbellMessage]
         case .earlyWakeGated: [Self.earlyWakeDoorbellMessage]
@@ -493,7 +500,7 @@ struct VPhoneGFXUATLayout {
             usesExtendedH16 = true
             usesExtendedH17 = false
             mapsSGXCore = true
-        case .submitG14MultiSlot, .submitG14MultiFrame, .submitG14Fault:
+        case .submitG14MultiSlot, .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered, .submitG14Fault:
             usesExtendedH11 = true
             usesExtendedH14 = true
             usesExtendedH16 = true
@@ -529,7 +536,8 @@ struct VPhoneGFXUATLayout {
              .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover,
              .submitCompute, .submitTAWork, .submit3D, .submitTA3D,
              .submitG14Compute, .submitG14Draw, .submitG14Chain,
-             .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame, .submitG14Fault:
+             .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame,
+             .submitG14MultiFrameDoubleBuffered, .submitG14Fault:
             usesGroundedFender = true
         case let .fwctrlFlush(context, _):
             guard context <= Self.kernelFlushContext else {
@@ -735,7 +743,8 @@ struct VPhoneGFXUATLayout {
              .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover,
              .submitCompute, .submitTAWork, .submit3D, .submitTA3D,
              .submitG14Compute, .submitG14Draw, .submitG14Chain,
-             .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame, .submitG14Fault:
+             .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame,
+             .submitG14MultiFrameDoubleBuffered, .submitG14Fault:
             populateCoreInitData()
             populateGroundedFender()
             // Map InitData +0x08 (RegionA) to zero page so AGFAPowerHandlePowerUp's 0x8d9c sees count=0.
@@ -1025,10 +1034,11 @@ struct VPhoneGFXUATLayout {
                 h11Data?.putLE(h11VA(Self.h13WorkStamp64Offset), at: rs + 0x28)
                 h11Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: rs + 0x30)
                 h11Data?.putLE(UInt32(Self.taWorkStampValue), at: rs + 0x38)
-            case .submit3D, .submitTA3D, .submitG14Draw, .submitG14Chain, .submitG14ConcurrentPipes, .submitG14MultiFrame:
-                let isG14Chain = variant == .submitG14Chain || variant == .submitG14MultiFrame
+            case .submit3D, .submitTA3D, .submitG14Draw, .submitG14Chain, .submitG14ConcurrentPipes,
+                 .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered:
+                let isG14Chain = variant == .submitG14Chain || variant.isMultiFrame
                 let isConcurrentPipes = variant == .submitG14ConcurrentPipes
-                let isMultiFrame = variant == .submitG14MultiFrame
+                let isMultiFrame = variant.isMultiFrame
                 let includeCompute = isG14Chain || isConcurrentPipes
                 let g14DrawCacheLines: UInt32?
                 if case let .submitG14Draw(lines) = variant {
@@ -1549,7 +1559,10 @@ struct VPhoneGFXUATLayout {
                     h17Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: ms3d2 + 0x074)
                     h17Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: ms3d2 + 0x07C)
                     let ms3d2Attach = ms3d2 + 0x0A0
-                    h17Data?.putLE(VPhoneGFXG14Bridge.outputBufferVA, at: ms3d2Attach + 0x00)
+                    let frame2OutputVA = variant == .submitG14MultiFrameDoubleBuffered
+                        ? VPhoneGFXG14Bridge.outputBuffer2VA
+                        : VPhoneGFXG14Bridge.outputBufferVA
+                    h17Data?.putLE(frame2OutputVA, at: ms3d2Attach + 0x00)
                     h17Data?.putLE(VPhoneGFXG14Bridge.renderCacheLines, at: ms3d2Attach + 0x08)
                     h17Data?[ms3d2Attach + 0x0C] = 0
                     h17Data?.putLE(UInt16(1), at: ms3d2Attach + 0x0E)
@@ -1786,7 +1799,7 @@ struct VPhoneGFXUATLayout {
         switch variant {
         case .submitG14MultiSlot:
             return step == 0 ? 2 : 0
-        case .submitG14MultiFrame, .submitG14Fault(recover: true):
+        case .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered, .submitG14Fault(recover: true):
             return UInt32(step + 1)
         default:
             return 1
@@ -1799,7 +1812,7 @@ struct VPhoneGFXUATLayout {
         if variant == .hostHaltRecover {
             return step == 1 ? [Self.h11DeviceControlWritePtrOffset] : []
         }
-        if variant == .submitG14MultiFrame {
+        if variant.isMultiFrame {
             return (step == 0 || step == 1) ? [Self.h13ComputeRingWritePtrOffset, Self.h11TARingWritePtrOffset] : []
         }
         if variant == .submitG14Fault(recover: true) {
@@ -1827,7 +1840,7 @@ struct VPhoneGFXUATLayout {
     /// Byte offset inside `h14Data` whose 32-bit write pointer AP advances
     /// immediately before ringing `doorbellMessages[step]`.
     func doorbellH14WritePointerOffset(step: Int) -> Int? {
-        if variant == .submitG14MultiFrame {
+        if variant.isMultiFrame {
             return (step == 0 || step == 1) ? Self.h14Render3DRingWritePtrOffset : nil
         }
         guard step == 0 else { return nil }
@@ -2080,8 +2093,9 @@ struct VPhoneGFXUATLayout {
                     secondEventMask = hex(h11Data.u64(secondOffset + 0x04))
                 }
             }
-        case .submit3D, .submitTA3D, .submitG14Draw, .submitG14Chain, .submitG14ConcurrentPipes, .submitG14MultiFrame:
-            let hasCompute = variant == .submitG14Chain || variant == .submitG14ConcurrentPipes || variant == .submitG14MultiFrame
+        case .submit3D, .submitTA3D, .submitG14Draw, .submitG14Chain, .submitG14ConcurrentPipes,
+             .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered:
+            let hasCompute = variant == .submitG14Chain || variant == .submitG14ConcurrentPipes || variant.isMultiFrame
             let hasTA: Bool
             if case .submitG14Draw = variant { hasTA = true } else { hasTA = variant == .submitTA3D || hasCompute }
             gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
@@ -2150,7 +2164,7 @@ struct VPhoneGFXUATLayout {
                     sixthEventType = h11Data.u32(sixthOffset + 0x00)
                     sixthEventMask = hex(h11Data.u64(sixthOffset + 0x04))
                 }
-                if variant == .submitG14MultiFrame, evCount >= 2 {
+                if variant.isMultiFrame, evCount >= 2 {
                     let lastRetireOffset = Self.h11EventEntriesOffset + Int(evCount - 2) * 72
                     lastEventType = h11Data.u32(lastRetireOffset + 0x00)
                     lastEventPayload = hex(h11Data.u64(lastRetireOffset + 0x04))

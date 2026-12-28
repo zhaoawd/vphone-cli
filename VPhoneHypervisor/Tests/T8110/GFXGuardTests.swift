@@ -1451,4 +1451,67 @@ private func testGFXUATCommandAndFenderIO() throws {
     try check(faultReport.status == "completed" && faultReport.faultedVA == "0x1000f0000" &&
               faultReport.faultInterruptCount == 1 &&
               faultReport.computeOutputSHA256 == "81b9bf440e9ec93a8d07257cd734a6333d778ae109aabff2f62f1a7c59c864ca")
+
+    // H18: Double-buffered AGX multi-frame UAT layout & bridge isolation (0x1_0001_0000 + 0x1_0002_0000).
+    let g14MultiFrameDB = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14MultiFrameDoubleBuffered)
+    try check(g14MultiFrameDB.h17DataBase == basePA + VPhoneGFXUATLayout.h17DataOffset &&
+              g14MultiFrameDB.doorbellMessages.count == 2 &&
+              g14MultiFrameDB.doorbellWritePointerValue(step: 0) == 1 &&
+              g14MultiFrameDB.doorbellWritePointerValue(step: 1) == 2 &&
+              g14MultiFrameDB.initialH14Data?.u64(VPhoneGFXUATLayout.h14Render3DMicroseqOffset + 0x0A0) == VPhoneGFXG14Bridge.outputBufferVA &&
+              g14MultiFrameDB.initialH17Data?.u64(VPhoneGFXUATLayout.h17F23DMicroseqOffset + 0x0A0) == VPhoneGFXG14Bridge.outputBuffer2VA &&
+              g14MultiFrame.initialH17Data?.u64(VPhoneGFXUATLayout.h17F23DMicroseqOffset + 0x0A0) == VPhoneGFXG14Bridge.outputBufferVA)
+    // Secondary render target (0x1_0002_0000) must stay unmapped on non-double-buffered H17 multiFrame.
+    try rejects { _ = try mfBridge.dma.capture(at: VPhoneGFXG14Bridge.outputBuffer2VA, count: 64) }
+    try check(mfReport.renderTargetAddresses == nil && mfReport.dcpMultiFrameScanout == nil)
+
+    let dbBridge = try VPhoneGFXG14Bridge(workload: .multiFrameDCP)
+    try check(try dbBridge.dma.capture(at: VPhoneGFXG14Bridge.outputBufferVA, count: 16384).data == Data(count: 16384))
+    try check(try dbBridge.dma.capture(at: VPhoneGFXG14Bridge.outputBuffer2VA, count: 16384).data == Data(count: 16384))
+    try check(dbBridge.handleCDMKick(registers: mfRegs1) &&
+              dbBridge.handleVDMKick(registers: mfRegs1) &&
+              dbBridge.handle3DKick(registers: mfRegs1))
+    try check(dbBridge.renderedFrameCount == 1 &&
+              (try dbBridge.renderedFrame(at: 0).address) == VPhoneGFXG14Bridge.outputBufferVA &&
+              (try dbBridge.dma.capture(at: VPhoneGFXG14Bridge.outputBuffer2VA, count: 16384).data) == Data(count: 16384))
+    var dbRegs2 = mfRegs2
+    dbRegs2[VPhoneGFXSGXIO.attachmentRange0StartOffset] = (VPhoneGFXG14Bridge.outputBuffer2VA >> 7) | (1 << 47)
+    dbRegs2[VPhoneGFXSGXIO.attachmentRange0EndOffset] =
+        ((VPhoneGFXG14Bridge.outputBuffer2VA >> 7) + UInt64(VPhoneGFXG14Bridge.renderCacheLines)) | (1 << 33) | (2 << 34)
+    try check(dbBridge.handleCDMKick(registers: dbRegs2) &&
+              dbBridge.handleVDMKick(registers: dbRegs2) &&
+              dbBridge.handle3DKick(registers: dbRegs2))
+    dbRegs2[VPhoneGFXSGXIO.attachmentRange0EndOffset] = 0
+    // Both UAT render targets must remain simultaneously intact without overwrite.
+    let dbFrame0 = try dbBridge.renderedFrame(at: 0)
+    let dbFrame1 = try dbBridge.renderedFrame(at: 1)
+    try check(dbBridge.renderedFrameCount == 2 &&
+              dbFrame0.address == VPhoneGFXG14Bridge.outputBufferVA &&
+              dbFrame1.address == VPhoneGFXG14Bridge.outputBuffer2VA &&
+              dbFrame0.sha256 == "7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963" &&
+              dbFrame1.sha256 == "a08aa8ddbd9d6d9769fff56eab4a960cf25e7b0f300225844764d4f535408973" &&
+              dbFrame0.centerPixelBGRA == 0xFF3E_7C46 && dbFrame1.centerPixelBGRA == 0xFF3B_8340)
+    let (composited2, rect2) = try VPhoneGFXG14Bridge.compositeForBootDisplay(
+        agxPixels: dbFrame1.pixels, target: bootTarget, sourceAddress: dbFrame1.address)
+    try check(rect2 == [28, 658, 1024, 1024] && composited2.count == 10_183_680 &&
+              composited2.u32(658 * 4352 + 28 * 4) == 0xFFFF_8020 &&
+              composited2.u32((658 + 32 * 16 + 8) * 4352 + (28 + 32 * 16 + 8) * 4) == 0xFF3B_8340 &&
+              VPhoneGFXG14Bridge.sha256Hex(composited2) == "4cee67e9d9f3cc04e26b5490324ab360a7e9312a17aeea65339aee9cd37c8d20")
+    let dbReport = dbBridge.report(registers: dbRegs2)
+    try check(dbReport.status == "completed" && dbReport.computeDispatches == 2 && dbReport.renderFrames == 2 &&
+              dbReport.renderTargetAddresses == ["0x100010000", "0x100020000"] &&
+              dbReport.renderFrameSHA256s == [dbFrame0.sha256, dbFrame1.sha256] &&
+              dbReport.attachmentRangeReleased == true)
+    let dummyScanout = VPhoneGFXG14Bridge.DCPMultiFrameScanout(
+        deliveryMode: "display-irq", dcpStop: "wait", dcpChangedTextPages: 0,
+        afkPhase: "endReply", afkSequence: 11, txCursor: 1792, rxCursor: 1216,
+        displayIRQDelivered: true, displayIRQInput: "bit10",
+        swapEndWord4: 0, swapEndWord36: 0, programmedPlanes: 2,
+        displayWidth: 1080, displayHeight: 2340, displayStride: 4352,
+        layerRect: rect2, totalCheckedBytes: 20_367_360, distinctScanoutFrames: true, swaps: [])
+    let attachedReport = dbReport.with(dcpMultiFrameScanout: dummyScanout)
+    try check(attachedReport.dcpMultiFrameScanout == dummyScanout &&
+              attachedReport.renderTargetAddresses == ["0x100010000", "0x100020000"] &&
+              attachedReport.renderFrameSHA256s == [dbFrame0.sha256, dbFrame1.sha256] &&
+              attachedReport.computeDispatches == 2)
 }
