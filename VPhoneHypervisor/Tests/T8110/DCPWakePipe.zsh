@@ -11,8 +11,22 @@ function cleanup_wake_pipe() {
     rmdir "$out"
 }
 trap cleanup_wake_pipe EXIT
-trap 'print -u2 "DCP wake pipe assertion failed in $probe ($count swaps) at $0:$LINENO"' ZERR
 function pipe_field() { plutil -extract "$1" raw -o - "$file"; }
+function report_wake_pipe_failure() {
+    # A missing field can also fail inside a command substitution.
+    (( ZSH_SUBSHELL == 0 )) || return 0
+    print -u2 "DCP wake pipe assertion failed in $probe ($count swaps) at $1"
+    # The exit trap removes the temporary reports. Keep the observed
+    # stop and progress in the test log even if the wake never started.
+    [[ -s ${file:-} ]] || return 0
+    local key value
+    for key in stop pcOffset afk.phase afk.swapID afk.sequence pipe.wake.step \
+            pipe.wake.writes pipe.wake.programWrites displayTiming.elapsedNanoseconds displayTiming.limitMilliseconds; do
+        if ! value=$(pipe_field "$key" 2>/dev/null); then value=absent; fi
+        print -r -u2 -- "  $key=$value"
+    done
+}
+trap 'report_wake_pipe_failure "$0:$LINENO"' ZERR
 function no_pipe_field() {
     if plutil -type "$1" "$file" >/dev/null 2>&1; then
         print -u2 "Unexpected $1 in $probe"

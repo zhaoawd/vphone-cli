@@ -11,13 +11,20 @@ function cleanup_dcp_frame_test() {
     rm -f "$out"/{boot,inset}-{fill,tex,fill-tex,tex-fill}-{queue.json,render.json,frame.png}
     rm -f "$out"/{boot,inset}-{fill,tex,fill-tex,tex-fill}-{dcp-frame,dcp-frame-reference}.{json,png}
     rm -f "$out"/vertices-{fill,tex,fill-tex,tex-fill}-{queue.json,dcp-frame.json,dcp-frame-reference.json,dcp-frame.png,dcp-frame-reference.png}
-    rm -f "$out"/{dcp-frames,dcp-frames-metal}.json
+    rm -f "$out"/{dcp-frames,dcp-frames-metal,redraw}.json
     rm -f "$out"/indirect-{linked,called}-{fill,tex,fill-tex,tex-fill}-{queue.json,grids.json,report.json,frame.png}
     rmdir "$out"
 }
 trap cleanup_dcp_frame_test EXIT
 
 function boot_sequence_field() { plutil -extract "$1" raw -o - "$report"; }
+function expect_sequence_field() {
+    local actual
+    if ! actual=$(boot_sequence_field "$1") || [[ $actual != "$2" ]]; then
+        print -u2 "Expected $1 = $2 for $option at $frames frames, received ${actual:-no value}"
+        return 1
+    fi
+}
 function no_sequence_field() {
     if plutil -type "$1" "$report" >/dev/null 2>&1; then
         print -u2 "Unexpected $1 in $mode ($frames frames)"
@@ -412,4 +419,43 @@ for mode frames tx rx tx_cursor rx_cursor in \
         (( $(boot_sequence_field surfaceChecks) == frames && $(boot_sequence_field maxReferenceError) <= 1 ))
     fi
     print "$mode verified HPD, timing and color after all $frames synchronous swaps"
+done
+
+# Isolate the final queries from storage and from the number of compute
+# submissions. The three DCP commands leave the AP frame sequence intact.
+mode=dcp-frames
+for frames positions submissions in 3 inline 1 4 generated 1 5 per-frame 5; do
+    options_for_loop=()
+    case $positions in
+        generated) options_for_loop=("$shaders/draw_fill.gpulib" --computed-vertices --linked-vdm) ;;
+        per-frame) options_for_loop=("$shaders/draw_fill.gpulib" --frame-compute --linked-vdm --indirect-cdm) ;;
+    esac
+    for option in --display-redraw --display-redraw-modes; do
+        report="$out/$mode.json"
+        "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" \
+            "${options_for_loop[@]}" "$option" > "$report"
+        no_sequence_field guest.storage
+        no_sequence_field liveDisplay.powerOff
+        no_sequence_field liveDisplay.wake
+        expect_sequence_field guest.timerCount 2
+        expect_sequence_field guest.computeSubmissions "$submissions"
+        expect_sequence_field guest.irqCount "$((1 + submissions + 2 * frames))"
+        expect_sequence_field liveDisplay.checkedBytes "$((frames * 10183680))"
+        expect_sequence_field "liveDisplay.replies.$((frames - 1)).sequence" "$((12 + 3 * frames))"
+        if [[ $option == --display-redraw ]]; then
+            no_sequence_field liveDisplay.finalModes
+            cp "$report" "$out/redraw.json"
+        fi
+    done
+    for field in liveDisplay.replies guest.console guest.mmio guest.event guest.displaySwap frameChanges bufferVisits; do
+        plutil -extract "$field" xml1 -o - "$report" | cmp - <(plutil -extract "$field" xml1 -o - "$out/redraw.json")
+    done
+    final=liveDisplay.finalModes
+    expect_sequence_field "$final.sequence" "$((15 + 3 * frames))"
+    expect_sequence_field "$final.hpd.connected" true
+    for field in hpd color timing.valid timing.width timing.height timing.fpsRaw; do
+        plutil -extract "$final.$field" xml1 -o - "$report" |
+            cmp - <(plutil -extract "liveDisplay.replies.2.redraw.wake.modes.$field" xml1 -o - "$report")
+    done
+    print "$mode matched redraws with $positions positions before the final mode queries"
 done

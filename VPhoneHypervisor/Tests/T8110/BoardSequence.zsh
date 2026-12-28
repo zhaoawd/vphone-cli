@@ -10,7 +10,7 @@ cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-board.XXXXXXXX")
 function cleanup_board_sequence() {
     rm -f "$out"/{console,storage,staged,smp,reopen,ap,handoff,batch,tree,wrap,route,four-batches,display,board}.json \
-          "$out"/rejected.{json,err}
+          "$out"/rejected.{json,err} "$out"/redraw-*.json(N)
     rmdir "$out"
 }
 trap cleanup_board_sequence EXIT
@@ -49,6 +49,10 @@ function check_board_wake() {
         [[ $(board_field board "$wake.modes.color.$key") == "$value" && $(board_field board "$wake.initialColor.$key") == "$value" ]]
     done
     [[ $(board_field board "$wake.initialColor.word5") == 4294967295 && $(board_field board "$wake.modes.color.word5") == 0 ]]
+    if plutil -type "$wake.modes.redrawHeader" "$out/board.json" >/dev/null 2>&1; then
+        print -u2 "Unexpected post-redraw header in the wake reply"
+        return 1
+    fi
 }
 function check_board_redraw() {
     local first=liveDisplay.replies.2 last=liveDisplay.replies.$((frames - 1)) key value
@@ -70,21 +74,55 @@ function check_board_redraw() {
     done
     (( $(board_field board "$last.id") == frames && $(board_field board "$last.swapID") == frames + 1 ))
     (( $(board_field board "$last.sequence") == 12 + 3 * frames ))
+    # TX, RX and their wrap counts at SWAP_END, then at the color
+    # reply for lengths also covered by the isolated redraw queries.
     case $frames in
-        3) expected=(3264 2176 0 0) ;;
-        4) expected=(3840 2432 0 0) ;;
-        5) expected=(4416 2688 0 0) ;;
-        18) expected=(11904 6016 0 0) ;;
-        26) expected=(448 8064 1 0) ;;
-        58) expected=(2752 64 2 1) ;;
-        82) expected=(448 6208 3 1) ;;
-        121) expected=(6784 0 4 2) ;;
+        3) expected=(3264 2176 0 0  3648 2560 0 0) ;;
+        4) expected=(3840 2432 0 0  4224 2816 0 0) ;;
+        5) expected=(4416 2688 0 0  4800 3072 0 0) ;;
+        18) expected=(11904 6016 0 0  12288 6400 0 0) ;;
+        26) expected=(448 8064 1 0  832 8448 1 0) ;;
+        27) expected=(1024 8320 1 0  1408 8704 1 0) ;;
+        53) expected=(16000 14976 1 0  256 15360 2 0) ;;
+        57) expected=(2176 16000 2 0  2560 256 2 1) ;;
+        58) expected=(2752 64 2 1  3136 448 2 1) ;;
+        81) expected=(16000 5952 2 1  256 6336 3 1) ;;
+        82) expected=(448 6208 3 1  832 6592 3 1) ;;
+        120) expected=(6208 15936 4 1  6592 128 4 2) ;;
+        121) expected=(6784 0 4 2  7168 384 4 2) ;;
+        183) expected=(10240 15872 6 2  10624 128 6 3) ;;
+        184) expected=(10816 16128 6 2  11200 384 6 3) ;;
         *) print -u2 "Missing redraw control for $frames swaps"; return 1 ;;
     esac
     for key in txCursor rxCursor txWraps rxWraps; do
         [[ $(board_field board "$last.$key") == "$expected[1]" ]]
         shift expected
     done
+    if [[ $option == --display-redraw ]]; then
+        if plutil -type liveDisplay.finalModes "$out/board.json" >/dev/null 2>&1; then
+            print -u2 "Unexpected mode lists after the redraw control"
+            return 1
+        fi
+        return 0
+    fi
+    local modes=liveDisplay.finalModes wake=$first.redraw.wake.modes
+    local header=$(((((3 * frames + 13) & 255) << 8) | 2)) word4=0 word52=1 timing4=0 timing5=0
+    case $frames in
+        4) word52=$((0x10001)); timing4=$((0x41FDF128)); timing5=$((0xFFFFFFFF)) ;;
+        5|18|26) header=$((header | 0x60000000)); word4=$((0xF812FDC7)); timing4=56 ;;
+    esac
+    [[ $(board_field board "$modes.sequence") == "$((15 + 3 * frames))" ]]
+    for key in txCursor rxCursor txWraps rxWraps; do
+        [[ $(board_field board "$modes.$key") == "$expected[1]" ]]
+        shift expected
+    done
+    for key value in header "$header" word4 "$word4" word36 0 word52 "$word52"; do
+        [[ $(board_field board "$modes.redrawHeader.$key") == "$value" ]]
+    done
+    for key in hpd color timing.valid timing.width timing.height timing.fpsRaw; do
+        compare_board_field "$modes.$key" board "$wake.$key"
+    done
+    [[ $(board_field board "$modes.timing.word4") == "$timing4" && $(board_field board "$modes.timing.word5") == "$timing5" ]]
 }
 
 "$lab" smoke "$inputs" > "$out/console.json"
@@ -133,6 +171,8 @@ done
 (( $(board_field storage storage.queues.requestDW11) == 0x10003 ))
 (( $(board_field storage storage.queues.setDW0) == 0 && $(board_field storage storage.queues.getDW0) == 0 ))
 failed_pairs=0
+redraw_controls=0
+redraw_pairs=0
 for mode frames option source in dcp-frames 2 --display-stream storage dcp-frames 3 --display-modes storage \
         dcp-frames-metal 84 --display-modes storage dcp-frames 8 --display-stream staged dcp-frames-metal 83 --display-modes staged \
         dcp-frames 3 --display-resume staged dcp-frames-metal 82 --display-resume staged \
@@ -154,9 +194,20 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         dcp-frames-metal 18 --display-redraw wrap dcp-frames-metal 26 --display-redraw route \
         dcp-frames-metal 58 --display-redraw tree dcp-frames-metal 82 --display-redraw route \
         dcp-frames-metal 121 --display-redraw route \
+        dcp-frames 3 --display-redraw-modes storage dcp-frames 4 --display-redraw-modes staged \
+        dcp-frames 5 --display-redraw-modes smp dcp-frames 3 --display-redraw-modes handoff \
+        dcp-frames 4 --display-redraw-modes batch \
+        dcp-frames 3 --display-redraw-modes route dcp-frames 4 --display-redraw-modes tree \
+        dcp-frames 5 --display-redraw-modes reopen dcp-frames-metal 18 --display-redraw-modes wrap \
+        dcp-frames-metal 26 --display-redraw-modes route dcp-frames-metal 27 --display-redraw-modes four-batches \
+        dcp-frames-metal 53 --display-redraw-modes wrap dcp-frames-metal 57 --display-redraw-modes tree \
+        dcp-frames-metal 81 --display-redraw-modes route dcp-frames-metal 120 --display-redraw-modes four-batches \
+        dcp-frames-metal 183 --display-redraw-modes route dcp-frames-metal 184 --display-redraw-modes four-batches \
         dcp-frames 2 --display-stream four-batches dcp-frames 3 --display-modes four-batches \
         dcp-frames-metal 82 --display-resume four-batches dcp-frames-metal 83 --display-off four-batches \
-        dcp-frames 6 --display-wake four-batches dcp-frames-metal 121 --display-redraw four-batches; do
+        dcp-frames 6 --display-wake four-batches dcp-frames-metal 121 --display-redraw four-batches \
+        dcp-frames-metal 58 --display-redraw-modes tree dcp-frames-metal 82 --display-redraw-modes route \
+        dcp-frames-metal 121 --display-redraw-modes route dcp-frames-metal 121 --display-redraw-modes four-batches; do
     args=("$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames"
           "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm)
     if (( frames != 2 )); then args+=(--frame-compute); fi
@@ -282,7 +333,7 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         print -u2 "Unexpected wake status with $option"
         exit 1
     fi
-    if [[ $option == --display-redraw ]]; then
+    if [[ $option == --display-redraw || $option == --display-redraw-modes ]]; then
         check_board_redraw
     elif plutil -type liveDisplay.replies.2.redraw "$out/board.json" >/dev/null 2>&1; then
         print -u2 "Unexpected redraw with $option"
@@ -320,19 +371,62 @@ for mode frames option source in dcp-frames 2 --display-stream storage dcp-frame
         print -u2 "Unexpected power-off status with $option"
         exit 1
     fi
-    print "Verified $storage_option and $frames G14P/DCP swaps in one AP VM ($mode)"
+    # Keep the completed controls until the corresponding list queries.
+    # Compare only runs with the same renderer, frame count and storage.
+    control=redraw-$mode-$frames-$source
+    if [[ $option == --display-redraw ]]; then
+        cp "$out/board.json" "$out/$control.json"
+        (( ++redraw_controls ))
+    elif [[ $option == --display-redraw-modes && -s "$out/$control.json" ]]; then
+        for field in liveDisplay.firstFrame liveDisplay.checkedBytes liveDisplay.replies \
+                guest.storage guest.event guest.displaySwap guest.mmio guest.irqCount guest.timerCount \
+                frameChanges bufferVisits surfaceChecks maxReferenceError; do
+            compare_board_field "$field" "$control" "$field"
+        done
+        (( ++redraw_pairs ))
+    fi
+    print "Verified $storage_option and $frames G14P/DCP swaps in one AP VM ($mode $option)"
 done
 
-for flags in --display-stream --display-live --display-cycle --display-resume --display-modes \
-        --display-off --display-wake --display-redraw; do
-    if "$lab" dcp-frames "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" 5 \
-            --display-redraw "$flags" >/dev/null 2>&1; then
-        print -u2 "Unexpected success for --display-redraw $flags"
-        exit 1
+# A crash or an unrelated input error must not count as option validation.
+function expect_board_rejection() {
+    local mode=$1 frames=$2 expected=$3 result=0
+    shift 3
+    "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" "$frames" "$@" \
+        > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
+    if (( result != 1 )) || [[ -s "$out/rejected.json" ]] ||
+            ! grep -Eq "^vphone-t8110-lab: ($expected)$" "$out/rejected.err"; then
+        print -r -u2 -- "Expected $expected for $mode $frames $* (exit $result)"
+        head -n 1 "$out/rejected.err" >&2
+        return 1
     fi
+}
+for option in --display-redraw --display-redraw-modes; do
+    for flags in --display-stream --display-live --display-cycle --display-resume --display-modes \
+            --display-off --display-wake --display-redraw --display-redraw-modes; do
+        # The lab consumes options from the right. Check both orders,
+        # counting the two redraw options only once per ordered pair.
+        if [[ $flags == --display-live || $flags == --display-cycle ]]; then
+            expected="Choose one DCP cycle mode"
+            reverse=$expected
+        else
+            expected="Invalid frame option $option"
+            reverse="Invalid frame option $flags"
+        fi
+        expect_board_rejection dcp-frames 5 "$expected" "$option" "$flags"
+        if [[ $flags != --display-redraw && $flags != --display-redraw-modes ]]; then
+            expect_board_rejection dcp-frames 5 "$reverse" "$flags" "$option"
+        fi
+    done
+    for frames in 0 1 2 1025; do
+        expected="Invalid DCP stream count"
+        if (( frames == 2 )); then expected="Invalid DCP mode query sequence"; fi
+        expect_board_rejection dcp-frames "$frames" "$expected" "$option"
+    done
+    expect_board_rejection dcp-frames 2 "Invalid DCP mode query sequence" "$option" --storage-queues
 done
 for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
-        frames "--display-redraw" dcp-frames "--display-redraw" \
+        frames "--display-redraw" frames "--display-redraw-modes" \
         frames "--storage-four-batches" dcp-frames "--storage-four-batches" \
         dcp-frames "--storage-route --display-stream --storage-four-batches" \
         dcp-frames "--storage-four-batches --display-stream --storage-four-batches" \
@@ -364,12 +458,23 @@ for mode flags in frames "--storage-queues" dcp-frames "--storage-queues" \
         frames "--storage-stage" dcp-frames "--storage-stage" dcp-frames "--storage-stage --display-modes --storage-stage" \
         dcp-frames "--storage-queues --display-modes --storage-stage" dcp-frames "--storage-stage --display-stream --storage-queues" \
         dcp-frames "--storage-queues --display-modes --storage-queues"; do
-    if "$lab" "$mode" "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" 2 ${=flags} >/dev/null 2>&1; then
-        print -u2 "Unexpected success for $mode $flags"
-        exit 1
+    if [[ $flags == *--display-live* || $flags == *--display-cycle* ]]; then
+        expected="Choose one DCP cycle mode"
+    elif [[ $mode == frames || $flags == *" "* ]]; then
+        expected="Invalid frame option --[a-z-]+"
+    elif [[ $flags == --storage-* ]]; then
+        expected="Storage requires --display-.*"
+    else
+        expected="Invalid DCP mode query sequence"
     fi
+    expect_board_rejection "$mode" 2 "$expected" ${=flags}
 done
 if (( failed_pairs )); then
     print -u2 "Incomplete board comparisons: $failed_pairs"
     exit 1
 fi
+if (( redraw_pairs != redraw_controls || redraw_pairs < 9 )); then
+    print -u2 "Matched $redraw_pairs of $redraw_controls redraw controls, expected at least 9"
+    exit 1
+fi
+print "Matched $redraw_pairs redraw controls through the last SWAP_END"
