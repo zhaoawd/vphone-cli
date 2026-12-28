@@ -62,6 +62,7 @@ enum VPhoneFirmwareEntry {
         let gfxFenderIO: [VPhoneGFXFenderIO.Access]?
         let gfxSGXIO: [VPhoneGFXSGXIO.Access]?
         let gfxSGXKicks: VPhoneGFXSGXIO.KickSummary?
+        let gfxG14Bridge: VPhoneGFXG14Bridge.Report?
         let smc: VPhoneDCPSMC?
         let pendingIO: VPhoneASCIOP.Pending?
         let afk: VPhoneDCPAFK?
@@ -167,6 +168,7 @@ enum VPhoneFirmwareEntry {
                         gfxFender initialGFXFender: VPhoneGFXFenderIO? = nil,
                         gfxSGX initialGFXSGX: VPhoneGFXSGXIO? = nil,
                         gfxUAT: VPhoneGFXUATLayout? = nil,
+                        gfxG14Bridge: VPhoneGFXG14Bridge? = nil,
                         haltStateBuffer: UnsafeMutableRawPointer? = nil,
                         onHaltState: ((UInt32) -> Void)? = nil,
                         stageAGXDoorbell: ((Int) -> Void)? = nil,
@@ -614,18 +616,27 @@ enum VPhoneFirmwareEntry {
                fault.syndrome & 3 == 0, !pendingIRQ, fifo?.messagesForIOP == 0,
                io?.canReceive(on: .gpu) == true, let sgx = gfxSGX {
                 if sgx.cdmKickCount > sgx.cdmIRQDeliveredCount {
+                    if let bridge = gfxG14Bridge, !bridge.handleCDMKick(registers: sgx.registers) {
+                        break
+                    }
                     gfxSGX?.raiseCDMCompletionIRQ()
                     guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for CDM completion IRQ")
                     continue
                 }
                 if sgx.vdmKickCount > sgx.vdmIRQDeliveredCount {
+                    if let bridge = gfxG14Bridge, !bridge.handleVDMKick(registers: sgx.registers) {
+                        break
+                    }
                     gfxSGX?.raiseTACompletionIRQ()
                     guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for VDM completion IRQ")
                     continue
                 }
                 if sgx.render3DKickCount > sgx.render3DIRQDeliveredCount {
+                    if let bridge = gfxG14Bridge, !bridge.handle3DKick(registers: sgx.registers) {
+                        break
+                    }
                     gfxSGX?.raise3DCompletionIRQ()
                     guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for 3D completion IRQ")
@@ -1205,7 +1216,8 @@ enum VPhoneFirmwareEntry {
                                dataStores: stores, tuningProfile: tuning == nil ? nil : "m1-icestorm",
                                initialAON: tuning?.initialAON, finalAON: tuning?.aon, preLLCFlush: tuning?.preLLCFlush,
                                contextPointer: tuning?.contextPointer, io: io?.log, gfxCPUIO: gfxCPU?.log,
-                               gfxFenderIO: gfxFender?.log, gfxSGXIO: gfxSGX?.log, gfxSGXKicks: gfxSGX?.kickSummary, smc: smc,
+                               gfxFenderIO: gfxFender?.log, gfxSGXIO: gfxSGX?.log, gfxSGXKicks: gfxSGX?.kickSummary,
+                               gfxG14Bridge: gfxG14Bridge?.report(registers: gfxSGX?.registers ?? [:]), smc: smc,
                                pendingIO: pendingIO, afk: fifo?.afk,
                                afkProgress: rings.flatMap { fifo?.afk?.progress(in: UnsafeRawBufferPointer($0)) },
                                displayTiming: displayTiming,

@@ -1810,3 +1810,156 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedDataPages") == 21 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
 done
 print "gfx-agx-submit-ta-3d-complete verified cross-pipeline TA -> DAG Barrier -> 3D closed loop: single ep 0x21 0x83 -> VDM_KICK -> IRQ bit 2 -> TA RetireStamp (0x200) -> auto DAG wakeup -> ISP_KICK -> IRQ bit 10 -> 3D RetireStamp (0x300) -> 4 Events + 4x ep 0x20 0x0042 -> clean WFI in both members"
+
+result=$("$lab" gfx-agx-g14-compute-bad-stream "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    bridge=$index.gfxG14Bridge
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 6 && $(read_gfx_observation "$index.receivedByIOP") == 10 ]]
+    [[ $(read_gfx_observation "$index.io") == 87 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 132 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.115.offset") == $((0x1a420)) && $(read_gfx_observation "$index.gfxSGXIO.115.width") == 8 && $(read_gfx_observation "$index.gfxSGXIO.115.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.115.value") == 0x100004000 ))
+    [[ $(read_gfx_observation "$index.gfxSGXIO.120.offset") == $((0x10070)) && $(read_gfx_observation "$index.gfxSGXIO.120.width") == 8 && $(read_gfx_observation "$index.gfxSGXIO.120.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.120.value") == 0x100000000 ))
+    [[ $(read_gfx_observation "$kicks.cdmKicks") == 1 && $(read_gfx_observation "$kicks.vdmKicks") == 0 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 0 ]]
+    [[ $(read_gfx_observation "$bridge.workload") == compute-bad-stream && $(read_gfx_observation "$bridge.status") == rejected && $(read_gfx_observation "$bridge.rejectionStage") == cdm ]]
+    [[ $(read_gfx_observation "$bridge.cdmStreamBase") == 0x100004000 && $(read_gfx_observation "$bridge.cdmShaderBase") == 0x100000000 ]]
+    ! print -r -- "$result" | plutil -extract "$bridge.computeOutputSHA256" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$uat.workStamp64") == 0x0 && $(read_gfx_observation "$uat.workFWStamp32") == 0 && $(read_gfx_observation "$uat.eventRingWritePointer") == 0 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 31 && $(read_gfx_observation "$index.counterReads") == 23 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-g14-compute-bad-stream verified negative control: malformed CDM at +0x1a420 rejects cleanly and withholds CDM completion IRQ in both members"
+
+result=$("$lab" gfx-agx-g14-compute-exec "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    bridge=$index.gfxG14Bridge
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 8 && $(read_gfx_observation "$index.receivedByIOP") == 10 ]]
+    [[ $(read_gfx_observation "$index.io") == 89 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 161 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.115.offset") == $((0x1a420)) && $(read_gfx_observation "$index.gfxSGXIO.115.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.115.value") == 0x100004000 ))
+    [[ $(read_gfx_observation "$index.gfxSGXIO.120.offset") == $((0x10070)) && $(read_gfx_observation "$index.gfxSGXIO.120.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.120.value") == 0x100000000 ))
+    [[ $(read_gfx_observation "$kicks.cdmKicks") == 1 && $(read_gfx_observation "$kicks.vdmKicks") == 0 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 1 ]]
+    [[ $(read_gfx_observation "$kicks.pendingGPUIRQStatus") == 0x0 && $(read_gfx_observation "$kicks.pendingCDMCompleteMask") == 0x0 ]]
+    [[ $(read_gfx_observation "$bridge.workload") == compute && $(read_gfx_observation "$bridge.status") == completed ]]
+    [[ $(read_gfx_observation "$bridge.cdmStreamBase") == 0x100004000 && $(read_gfx_observation "$bridge.cdmStreamLength") == 76 && $(read_gfx_observation "$bridge.cdmShaderBase") == 0x100000000 ]]
+    [[ $(read_gfx_observation "$bridge.computeLaunches") == 2 && $(read_gfx_observation "$bridge.computeBarriers") == 1 && $(read_gfx_observation "$bridge.computeThreads") == 32 ]]
+    [[ $(read_gfx_observation "$bridge.computeOutputAddress") == 0x100010000 && $(read_gfx_observation "$bridge.computeOutputBytes") == 128 ]]
+    [[ $(read_gfx_observation "$bridge.computeOutputSHA256") == 81b9bf440e9ec93a8d07257cd734a6333d778ae109aabff2f62f1a7c59c864ca ]]
+    [[ $(read_gfx_observation "$bridge.computeSampleOutputs.0") == -1.125000 && $(read_gfx_observation "$bridge.computeSampleOutputs.1") == -0.781250 && $(read_gfx_observation "$bridge.computeSampleOutputs.4") == 0 && $(read_gfx_observation "$bridge.computeSampleOutputs.5") == 0.218750 ]]
+    [[ $(read_gfx_observation "$uat.workStamp64") == 0x100 && $(read_gfx_observation "$uat.workFWStamp32") == 256 && $(read_gfx_observation "$uat.eventRingWritePointer") == 2 ]]
+    [[ $(read_gfx_observation "$uat.eventType") == 10 && $(read_gfx_observation "$uat.secondEventType") == 1 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 33 && $(read_gfx_observation "$index.counterReads") == 26 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-g14-compute-exec verified live StartCompute -> CDM_KICK -> VPhoneG14CDM (vphone_sum + barrier + vphone_limit, 32 threads, 128 B UAT writeback) -> IRQ bit 17 -> RetireStamp 0x100 in both members"
+
+result=$("$lab" gfx-agx-g14-draw-bad-vdm "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    bridge=$index.gfxG14Bridge
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.receivedByAP") == 6 && $(read_gfx_observation "$index.io") == 87 && $(read_gfx_observation "$index.gfxSGXIO") == 162 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.139.offset") == $((0x16880)) && $(read_gfx_observation "$index.gfxSGXIO.139.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.139.value") == 0x100008000 ))
+    [[ $(read_gfx_observation "$index.gfxSGXIO.146.offset") == $((0x10060)) && $(read_gfx_observation "$index.gfxSGXIO.146.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.146.value") == 0x100000000 ))
+    [[ $(read_gfx_observation "$kicks.vdmKicks") == 1 && $(read_gfx_observation "$kicks.render3DKicks") == 0 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 0 ]]
+    [[ $(read_gfx_observation "$bridge.workload") == draw-bad-vdm && $(read_gfx_observation "$bridge.status") == rejected && $(read_gfx_observation "$bridge.rejectionStage") == vdm ]]
+    [[ $(read_gfx_observation "$bridge.vdmStreamBase") == 0x100008000 && $(read_gfx_observation "$bridge.taShaderBase") == 0x100000000 && $(read_gfx_observation "$bridge.taWidth") == 64 && $(read_gfx_observation "$bridge.taHeight") == 64 ]]
+    [[ $(read_gfx_observation "$uat.workStamp64") == 0x0 && $(read_gfx_observation "$uat.render3DStamp64") == 0x0 && $(read_gfx_observation "$uat.eventRingWritePointer") == 0 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 33 && $(read_gfx_observation "$index.counterReads") == 24 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 21 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-g14-draw-bad-vdm verified negative control: malformed VDM at +0x16880 rejects at TA and keeps 3D DAG blocked in both members"
+
+result=$("$lab" gfx-agx-g14-draw-bad-target "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    bridge=$index.gfxG14Bridge
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.receivedByAP") == 8 && $(read_gfx_observation "$index.io") == 89 && $(read_gfx_observation "$index.gfxSGXIO") == 267 ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.246.offset") == $((0x17040)) && $(read_gfx_observation "$index.gfxSGXIO.246.write") == true ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.247.offset") == $((0x17048)) && $(read_gfx_observation "$index.gfxSGXIO.247.write") == true ]]
+    [[ $(read_gfx_observation "$kicks.vdmKicks") == 1 && $(read_gfx_observation "$kicks.render3DKicks") == 1 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 1 ]]
+    [[ $(read_gfx_observation "$bridge.workload") == draw-bad-target && $(read_gfx_observation "$bridge.status") == rejected && $(read_gfx_observation "$bridge.rejectionStage") == 3d ]]
+    [[ $(read_gfx_observation "$bridge.renderTargetAddress") == 0x100010000 && $(read_gfx_observation "$bridge.renderTargetBytes") == 2048 && $(read_gfx_observation "$bridge.attachmentRangeReleased") == false ]]
+    ! print -r -- "$result" | plutil -extract "$bridge.renderOutputSHA256" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$uat.workStamp64") == 0x200 && $(read_gfx_observation "$uat.render3DStamp64") == 0x0 && $(read_gfx_observation "$uat.eventRingWritePointer") == 2 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 35 && $(read_gfx_observation "$index.counterReads") == 26 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 21 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-g14-draw-bad-target verified negative control: TA retires (0x200) and wakes 3D, undersized +0x17040/+0x17048 attachment (2048 B < 16384 B) rejects cleanly and withholds 3D IRQ in both members"
+
+result=$("$lab" gfx-agx-g14-draw-render "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    bridge=$index.gfxG14Bridge
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 10 && $(read_gfx_observation "$index.receivedByIOP") == 10 ]]
+    [[ $(read_gfx_observation "$index.io") == 91 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 294 ]]
+    # Grounded hardware registers programmed by unmodified StartTA, Start3D (0x284ac), and Finish3D (0x28768).
+    [[ $(read_gfx_observation "$index.gfxSGXIO.139.offset") == $((0x16880)) && $(read_gfx_observation "$index.gfxSGXIO.139.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.139.value") == 0x100008000 ))
+    [[ $(read_gfx_observation "$index.gfxSGXIO.146.offset") == $((0x10060)) && $(read_gfx_observation "$index.gfxSGXIO.146.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.146.value") == 0x100000000 ))
+    [[ $(read_gfx_observation "$index.gfxSGXIO.200.offset") == $((0x15210)) && $(read_gfx_observation "$index.gfxSGXIO.200.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.200.value") == ((64 << 32) | 64) ))
+    [[ $(read_gfx_observation "$index.gfxSGXIO.239.offset") == $((0x10068)) && $(read_gfx_observation "$index.gfxSGXIO.239.write") == true ]]
+    (( $(read_gfx_observation "$index.gfxSGXIO.239.value") == 0x100000000 ))
+    [[ $(read_gfx_observation "$index.gfxSGXIO.246.offset") == $((0x17040)) && $(read_gfx_observation "$index.gfxSGXIO.246.write") == true ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.247.offset") == $((0x17048)) && $(read_gfx_observation "$index.gfxSGXIO.247.write") == true ]]
+    [[ $(read_gfx_observation "$index.gfxSGXIO.277.offset") == $((0x17048)) && $(read_gfx_observation "$index.gfxSGXIO.277.write") == true && $(read_gfx_observation "$index.gfxSGXIO.277.value") == 0 ]]
+    [[ $(read_gfx_observation "$kicks.cdmKicks") == 0 && $(read_gfx_observation "$kicks.vdmKicks") == 1 && $(read_gfx_observation "$kicks.render3DKicks") == 1 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 2 ]]
+    [[ $(read_gfx_observation "$kicks.pendingGPUIRQStatus") == 0x0 && $(read_gfx_observation "$kicks.pendingTACompleteMask") == 0x0 && $(read_gfx_observation "$kicks.pending3DCompleteMask") == 0x0 ]]
+    [[ $(read_gfx_observation "$bridge.workload") == draw && $(read_gfx_observation "$bridge.status") == completed ]]
+    [[ $(read_gfx_observation "$bridge.vdmStreamBase") == 0x100008000 && $(read_gfx_observation "$bridge.vdmStreamLength") == 112 && $(read_gfx_observation "$bridge.taShaderBase") == 0x100000000 ]]
+    [[ $(read_gfx_observation "$bridge.render3DShaderBase") == 0x100000000 && $(read_gfx_observation "$bridge.render3DWidth") == 64 && $(read_gfx_observation "$bridge.render3DHeight") == 64 && $(read_gfx_observation "$bridge.render3DTiles") == 0x1001 ]]
+    [[ $(read_gfx_observation "$bridge.renderTargetAddress") == 0x100010000 && $(read_gfx_observation "$bridge.renderTargetBytes") == 16384 ]]
+    [[ $(read_gfx_observation "$bridge.meshCount") == 2 && $(read_gfx_observation "$bridge.triangleCount") == 3 && $(read_gfx_observation "$bridge.nonzeroPixels") == 4096 ]]
+    [[ $(read_gfx_observation "$bridge.cornerPixelBGRA") == 0xffff8020 && $(read_gfx_observation "$bridge.centerPixelBGRA") == 0xff3e7c46 ]]
+    [[ $(read_gfx_observation "$bridge.renderOutputSHA256") == 7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963 ]]
+    [[ $(read_gfx_observation "$bridge.attachmentRangeReleased") == true ]]
+    [[ $(read_gfx_observation "$uat.workStamp64") == 0x200 && $(read_gfx_observation "$uat.workFWStamp32") == 512 ]]
+    [[ $(read_gfx_observation "$uat.render3DStamp64") == 0x300 && $(read_gfx_observation "$uat.render3DFWStamp32") == 768 ]]
+    [[ $(read_gfx_observation "$uat.eventRingReadPointer") == 0 && $(read_gfx_observation "$uat.eventRingWritePointer") == 4 ]]
+    [[ $(read_gfx_observation "$uat.eventType") == 10 && $(read_gfx_observation "$uat.secondEventType") == 1 && $(read_gfx_observation "$uat.thirdEventType") == 10 && $(read_gfx_observation "$uat.fourthEventType") == 1 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 37 && $(read_gfx_observation "$index.counterReads") == 29 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 21 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-g14-draw-render verified live TA -> DAG Barrier -> 3D -> VPhoneG14VDM + VPhoneAGXRenderPass (2 meshes, 3 tris, 64x64 BGRA8 UAT writeback, corner=0xffff8020, center=0xff3e7c46) -> Finish3D attachment release (+0x17048=0) -> RetireStamp 0x300 in both members"

@@ -1072,4 +1072,149 @@ private func testGFXUATCommandAndFenderIO() throws {
     try check(ta3DReport.dagInitFlag == 1 && ta3DReport.taRingReadPointer == 0 &&
               ta3DReport.render3DRingReadPointer == 0 && ta3DReport.workStamp64 == "0x0" &&
               ta3DReport.render3DStamp64 == "0x0" && ta3DReport.eventRingWritePointer == 0)
+
+    // H15: SGX Core `.submitG14` profile (2 new WO64 attachment cache-range registers +0x17040/+0x17048; logLimit = 1024).
+    try check(VPhoneGFXSGXIO.submitG14WriteOnly64Offsets.count == 2 &&
+              VPhoneGFXSGXIO.submitG14WriteOnly64Offsets == [
+                  VPhoneGFXSGXIO.attachmentRange0StartOffset,
+                  VPhoneGFXSGXIO.attachmentRange0EndOffset,
+              ] &&
+              VPhoneGFXSGXIO.submitG14WriteOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.powerUpWriteOnlyOffsets) &&
+              VPhoneGFXSGXIO.submitG14WriteOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.submitKickWriteOnly64Offsets) &&
+              VPhoneGFXSGXIO.submitG14WriteOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.submit3DWriteOnly64Offsets))
+    // `.submit3D` must continue strictly rejecting `+0x17040` and `+0x17048`.
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.attachmentRange0StartOffset, width: 8, write: 0) == nil)
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.attachmentRange0EndOffset, width: 8, write: 0) == nil)
+
+    var sgxG14 = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submitG14)
+    try check(sgxG14.logLimit == 1024 && sgxG14.kickSummary?.render3DKicks == 0)
+    let startRangeVal: UInt64 = (VPhoneGFXG14Bridge.outputBufferVA >> 7) | (1 << 47)
+    let endRangeVal: UInt64 = ((VPhoneGFXG14Bridge.outputBufferVA >> 7) + UInt64(VPhoneGFXG14Bridge.renderCacheLines)) | (1 << 33) | (2 << 34)
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.attachmentRange0StartOffset, width: 8, write: nil) == nil)
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.attachmentRange0StartOffset, width: 4, write: 0) == nil)
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.attachmentRange0EndOffset, width: 8, write: nil) == nil)
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.attachmentRange0StartOffset, width: 8, write: startRangeVal) == startRangeVal)
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.attachmentRange0EndOffset, width: 8, write: endRangeVal) == endRangeVal)
+    try check(sgxG14.registers[VPhoneGFXSGXIO.attachmentRange0StartOffset] == startRangeVal &&
+              sgxG14.registers[VPhoneGFXSGXIO.attachmentRange0EndOffset] == endRangeVal)
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.attachmentRange0EndOffset, width: 8, write: 0) == 0 &&
+              sgxG14.registers[VPhoneGFXSGXIO.attachmentRange0EndOffset] == 0)
+    // Unmodeled neighbor slots (+0x17050, +0x17038) must remain rejected in `.submitG14`.
+    for badOff: UInt64 in [0x1_7038, 0x1_7050, 0x1_7058, 0x1_71E0] {
+        try check(sgxG14.access(ipa: sgxG14.base + badOff, width: 8, write: nil) == nil)
+        try check(sgxG14.access(ipa: sgxG14.base + badOff, width: 8, write: 0) == nil)
+    }
+
+    // H15 UAT layouts (`submitG14Compute`, `submitG14Draw`) stage grounded hardware registers without altering H13/H14.
+    let g14CL = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14Compute)
+    try check(g14CL.sgxCorePhysical == sgxPower.base && g14CL.h14DataBase == nil &&
+              g14CL.doorbellWritePointerOffset(step: 0) == VPhoneGFXUATLayout.h13ComputeRingWritePtrOffset &&
+              g14CL.initialH11Data?.u64(VPhoneGFXUATLayout.h13Regs64Offset + 0x08) == VPhoneGFXG14Bridge.cdmStreamVA &&
+              g14CL.initialH11Data?.u64(VPhoneGFXUATLayout.h13Regs64Offset + 0x30) == VPhoneGFXG14Bridge.shaderHeapVA)
+    let g14Draw = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower,
+                                         variant: .submitG14Draw(attachmentCacheLines: VPhoneGFXG14Bridge.renderCacheLines))
+    try check(g14Draw.sgxCorePhysical == sgxPower.base && g14Draw.h14DataBase == basePA + VPhoneGFXUATLayout.h14DataOffset &&
+              g14Draw.doorbellWritePointerOffset(step: 0) == VPhoneGFXUATLayout.h11TARingWritePtrOffset &&
+              g14Draw.doorbellH14WritePointerOffset(step: 0) == VPhoneGFXUATLayout.h14Render3DRingWritePtrOffset &&
+              g14Draw.initialH11Data?.u64(VPhoneGFXUATLayout.h13Regs64Offset + 0x70) == VPhoneGFXG14Bridge.vdmStreamVA &&
+              g14Draw.initialH11Data?.u64(VPhoneGFXUATLayout.h13Regs64Offset + 0xA8) == VPhoneGFXG14Bridge.shaderHeapVA &&
+              g14Draw.initialH14Data?.u64(VPhoneGFXUATLayout.h14Render3DRegs64Offset + 0x38) ==
+                  (UInt64(VPhoneGFXG14Bridge.renderWidth) | (UInt64(VPhoneGFXG14Bridge.renderHeight) << 32)) &&
+              g14Draw.initialH14Data?.u64(VPhoneGFXUATLayout.h14Render3DRegs64Offset + 0x170) == VPhoneGFXG14Bridge.shaderHeapVA &&
+              g14Draw.initialH14Data?.u64(VPhoneGFXUATLayout.h14Render3DMicroseqOffset + 0x0A0) == VPhoneGFXG14Bridge.outputBufferVA &&
+              g14Draw.initialH14Data?.u32(VPhoneGFXUATLayout.h14Render3DMicroseqOffset + 0x1A0) == 1 &&
+              g14Draw.initialH14Data?[VPhoneGFXUATLayout.h14Render3DMicroseqOffset + 0x1B8 + 0x9C] == 1)
+
+    // H15 VPhoneGFXG14Bridge direct unit tests: CDM decode/execute, VDM+3D decode/rasterize, and strict negative controls.
+    let computeBridge = try VPhoneGFXG14Bridge(workload: .compute)
+    let cdmRegs: [UInt64: UInt64] = [
+        VPhoneGFXSGXIO.cdmControlStreamStartOffset: VPhoneGFXG14Bridge.cdmStreamVA,
+        VPhoneGFXSGXIO.uscExecBaseCDMOffset: VPhoneGFXG14Bridge.shaderHeapVA,
+    ]
+    try check(computeBridge.handleCDMKick(registers: cdmRegs))
+    let computeReport = computeBridge.report(registers: cdmRegs)
+    try check(computeReport.status == "completed" && computeReport.rejectionStage == nil &&
+              computeReport.cdmStreamBase == "0x100004000" && computeReport.cdmStreamLength == 76 &&
+              computeReport.cdmShaderBase == "0x100000000" &&
+              computeReport.computeLaunches == 2 && computeReport.computeBarriers == 1 &&
+              computeReport.computeThreads == 32 && computeReport.computeOutputBytes == 128 &&
+              computeReport.computeOutputAddress == "0x100010000" &&
+              computeReport.computeOutputSHA256 == "81b9bf440e9ec93a8d07257cd734a6333d778ae109aabff2f62f1a7c59c864ca" &&
+              computeReport.computeSampleOutputs == [-1.125, -0.78125, -0.4375, -0.09375, 0, 0.21875, 0.4375, 0.65625] &&
+              computeReport.attachmentRangeReleased == nil)
+    // Verify UAT output buffer actually holds all 32 expected floats (vphone_sum followed by vphone_limit).
+    let expectedSum = try VPhoneAGXComputeProgram(code: VPhoneGFXG14Bridge.computeSumCode)
+        .evaluate(VPhoneGFXG14Bridge.computeInputs(), threads: VPhoneGFXG14Bridge.computeThreadsPerLaunch)
+    let expectedLimit = try VPhoneAGXComputeProgram(code: VPhoneGFXG14Bridge.computeLimitCode)
+        .evaluate(VPhoneGFXG14Bridge.computeInputs(), threads: VPhoneGFXG14Bridge.computeThreadsPerLaunch)
+    let expectedComputeData = (expectedSum + expectedLimit).withUnsafeBytes { Data($0) }
+    try check(try computeBridge.dma.capture(at: VPhoneGFXG14Bridge.outputBufferVA, count: 128).data == expectedComputeData)
+
+    let badComputeBridge = try VPhoneGFXG14Bridge(workload: .computeBadStream)
+    try check(!badComputeBridge.handleCDMKick(registers: cdmRegs))
+    let badComputeReport = badComputeBridge.report(registers: cdmRegs)
+    try check(badComputeReport.status == "rejected" && badComputeReport.rejectionStage == "cdm" &&
+              badComputeReport.computeLaunches == nil && badComputeReport.computeOutputSHA256 == nil)
+    try check(try badComputeBridge.dma.capture(at: VPhoneGFXG14Bridge.outputBufferVA, count: 128).data == Data(count: 128))
+
+    let zeroCDMBridge = try VPhoneGFXG14Bridge(workload: .compute)
+    try check(!zeroCDMBridge.handleCDMKick(registers: [:]))
+    try check(zeroCDMBridge.report(registers: [:]).status == "rejected")
+    try rejects { _ = try VPhoneGFXG14Bridge.scanCDMLength(at: 0x1_0000_4002) { _, _ in Data(count: 4) } }
+    try rejects { _ = try VPhoneGFXG14Bridge.scanCDMLength(at: 0x1_0000_4000) { _, _ in Data([0, 0, 0, 0x40]) } }
+
+    let taDimWord = UInt64(((VPhoneGFXG14Bridge.renderHeight - 1) << 16) | (VPhoneGFXG14Bridge.renderWidth - 1))
+    let r3dDimWord = UInt64(VPhoneGFXG14Bridge.renderWidth) | (UInt64(VPhoneGFXG14Bridge.renderHeight) << 32)
+    let drawRegs: [UInt64: UInt64] = [
+        VPhoneGFXSGXIO.vdmControlStreamBaseOffset: VPhoneGFXG14Bridge.vdmStreamVA,
+        VPhoneGFXSGXIO.uscExecBaseTAOffset: VPhoneGFXG14Bridge.shaderHeapVA,
+        VPhoneGFXSGXIO.taDimensionsOffset: taDimWord,
+        VPhoneGFXSGXIO.taTilesOffset: UInt64(VPhoneGFXG14Bridge.renderTilesWord),
+        VPhoneGFXSGXIO.render3DDimensionsOffset: r3dDimWord,
+        VPhoneGFXSGXIO.render3DTilesOffset: UInt64(VPhoneGFXG14Bridge.renderTilesWord),
+        VPhoneGFXSGXIO.uscExecBase3DOffset: VPhoneGFXG14Bridge.shaderHeapVA,
+        VPhoneGFXSGXIO.attachmentRange0StartOffset: startRangeVal,
+        VPhoneGFXSGXIO.attachmentRange0EndOffset: endRangeVal,
+    ]
+    let drawBridge = try VPhoneGFXG14Bridge(workload: .draw)
+    try check(drawBridge.handleVDMKick(registers: drawRegs))
+    try check(drawBridge.handle3DKick(registers: drawRegs))
+    try check(drawBridge.report(registers: drawRegs).attachmentRangeReleased == false)
+    var releasedRegs = drawRegs
+    releasedRegs[VPhoneGFXSGXIO.attachmentRange0EndOffset] = 0
+    let drawReport = drawBridge.report(registers: releasedRegs)
+    try check(drawReport.status == "completed" && drawReport.rejectionStage == nil &&
+              drawReport.vdmStreamBase == "0x100008000" && drawReport.vdmStreamLength == 112 &&
+              drawReport.taShaderBase == "0x100000000" && drawReport.render3DShaderBase == "0x100000000" &&
+              drawReport.render3DWidth == 64 && drawReport.render3DHeight == 64 &&
+              drawReport.renderTargetAddress == "0x100010000" && drawReport.renderTargetBytes == 16384 &&
+              drawReport.meshCount == 2 && drawReport.triangleCount == 3 && drawReport.nonzeroPixels == 4096 &&
+              drawReport.cornerPixelBGRA == "0xffff8020" && drawReport.centerPixelBGRA == "0xff3e7c46" &&
+              drawReport.renderOutputSHA256 == "7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963" &&
+              drawReport.attachmentRangeReleased == true)
+
+    let badVDMBridge = try VPhoneGFXG14Bridge(workload: .drawBadVDM)
+    try check(!badVDMBridge.handleVDMKick(registers: drawRegs))
+    try check(!badVDMBridge.handle3DKick(registers: drawRegs))
+    try check(badVDMBridge.report(registers: drawRegs).rejectionStage == "vdm")
+
+    let badTargetBridge = try VPhoneGFXG14Bridge(workload: .drawBadTarget)
+    var smallTargetRegs = drawRegs
+    smallTargetRegs[VPhoneGFXSGXIO.attachmentRange0EndOffset] =
+        ((VPhoneGFXG14Bridge.outputBufferVA >> 7) + UInt64(VPhoneGFXG14Bridge.badRenderCacheLines)) | (1 << 33) | (2 << 34)
+    try check(badTargetBridge.handleVDMKick(registers: smallTargetRegs))
+    try check(!badTargetBridge.handle3DKick(registers: smallTargetRegs))
+    let badTargetReport = badTargetBridge.report(registers: smallTargetRegs)
+    try check(badTargetReport.status == "rejected" && badTargetReport.rejectionStage == "3d" &&
+              badTargetReport.renderTargetBytes == 2048 && badTargetReport.attachmentRangeReleased == false)
+    try check(try badTargetBridge.dma.capture(at: VPhoneGFXG14Bridge.outputBufferVA, count: 16384).data == Data(count: 16384))
+
+    // Unstaged 3D kick and mismatched TA/3D dimension registers must be rejected cleanly.
+    let unstagedBridge = try VPhoneGFXG14Bridge(workload: .draw)
+    try check(!unstagedBridge.handle3DKick(registers: drawRegs))
+    let mismatchBridge = try VPhoneGFXG14Bridge(workload: .draw)
+    try check(mismatchBridge.handleVDMKick(registers: drawRegs))
+    var mismatchRegs = drawRegs
+    mismatchRegs[VPhoneGFXSGXIO.render3DDimensionsOffset] = UInt64(32) | (UInt64(64) << 32)
+    try check(!mismatchBridge.handle3DKick(registers: mismatchRegs))
 }

@@ -1,0 +1,625 @@
+import CryptoKit
+import Foundation
+
+// MARK: - Live AGX Firmware Kick to Host G14 Execution Bridge
+
+/// Bridges unmodified D16AP AGX firmware hardware kicks (`CDM_KICK`, `VDM_KICK`,
+/// `ISP_KICK`) to the host G14 command decoders (`VPhoneG14CDM`, `VPhoneG14VDM`)
+/// and G14P AGX ISA compute/render executors over a real 3-level UAT-mapped
+/// guest GPU address space (`VPhoneDeviceRAM` + `VPhoneDMA` + `VPhoneAGXCommandMemory`).
+///
+/// Every stream pointer, shader heap base, tile/dimension setting, and render
+/// target cache-line range is read strictly from the SGX Core MMIO registers
+/// programmed by unmodified `a000`/`b000` firmware before kick. Invalid streams
+/// or mismatched hardware state reject cleanly and withhold the GPU completion IRQ.
+final class VPhoneGFXG14Bridge {
+    enum Workload: String, Equatable {
+        case compute = "compute"
+        case computeBadStream = "compute-bad-stream"
+        case draw = "draw"
+        case drawBadVDM = "draw-bad-vdm"
+        case drawBadTarget = "draw-bad-target"
+    }
+
+    struct Report: Encodable, Equatable {
+        let workload: String
+        let status: String
+        let rejectionStage: String?
+        let rejectionReason: String?
+        let cdmStreamBase: String?
+        let cdmStreamLength: Int?
+        let cdmShaderBase: String?
+        let computeLaunches: Int?
+        let computeBarriers: Int?
+        let computeThreads: Int?
+        let computeOutputAddress: String?
+        let computeOutputBytes: Int?
+        let computeOutputSHA256: String?
+        let computeSampleOutputs: [Float]?
+        let vdmStreamBase: String?
+        let vdmStreamLength: Int?
+        let taShaderBase: String?
+        let taWidth: Int?
+        let taHeight: Int?
+        let taTiles: String?
+        let render3DShaderBase: String?
+        let render3DWidth: Int?
+        let render3DHeight: Int?
+        let render3DTiles: String?
+        let renderTargetAddress: String?
+        let renderTargetBytes: Int?
+        let meshCount: Int?
+        let triangleCount: Int?
+        let nonzeroPixels: Int?
+        let cornerPixelBGRA: String?
+        let centerPixelBGRA: String?
+        let renderOutputSHA256: String?
+        let attachmentRangeReleased: Bool?
+    }
+
+    // Guest GPU virtual addresses mapped in UAT context 1 (`0x1_0000_0000+`).
+    static let gpuRAMBase: UInt64 = 0x8_1000_0000
+    static let uatContext: UInt16 = 1
+    static let shaderHeapVA: UInt64 = 0x0000_0001_0000_0000
+    static let cdmStreamVA: UInt64 = 0x0000_0001_0000_4000
+    static let vdmStreamVA: UInt64 = 0x0000_0001_0000_8000
+    static let computeInputVA: UInt64 = 0x0000_0001_0000_C000
+    static let outputBufferVA: UInt64 = 0x0000_0001_0001_0000
+    static let renderWidth = 64
+    static let renderHeight = 64
+    static let renderStride = renderWidth * 4
+    static let renderByteCount = renderHeight * renderStride
+    static let renderCacheLines = UInt32((renderByteCount + 127) / 128)
+    static let badRenderCacheLines: UInt32 = 16
+    static let renderTilesX = (renderWidth + 31) / 32
+    static let renderTilesY = (renderHeight + 31) / 32
+    static let renderTilesWord = UInt32(((renderTilesY - 1) << 12) | (renderTilesX - 1))
+    static let computeThreadsPerLaunch = 16
+
+    // Real Apple `metal-tt` compiled G14P AGX ISA binaries from Tests/T8110/Shaders.
+    static let computeSumCode = Data(base64Encoded: "chEQBAUBgA4AyPIAOAC6gcJCLMACADqBxsICwAIARQGEDgDAEgCIAA==")!
+    static let computeLimitCode = Data(base64Encoded: "chEQBAUBgA4AyPIAOAD6gcJCLMACADqBxsICwAIARQGEDgDAEgCIAA==")!
+    static let clipVertexCode = Data(base64Encoded: "BQGgDgDI8gA4ABEAgIARBIGAEQiCgJEMg4CIAA==")!
+    static let amberFragmentCode = Data(base64Encoded: "YoEAAIA/AEBiDQAAgD9iBQAAAD9iCQAAAD5IAMIASAwAAAkBAATw/IADiAA=")!
+    static let colorVertexCode = Data(base64Encoded: "BTGgDgDI8gAFAaQOAMjyADgAERiAgBEcgYARIIKAESSDgBEAhIARBIWAEQiGgJEMh4CIAA==")!
+    static let colorFragmentCode = Data(base64Encoded: "IYEAAABAEABIAMIASAwAAAkBAATw/AADiAA=")!
+
+    private struct StagedTA {
+        let vdmStreamBase: UInt64
+        let vdmStreamLength: Int
+        let shaderBase: UInt64
+        let width: Int
+        let height: Int
+        let tiles: UInt32
+    }
+
+    let workload: Workload
+    let ram: VPhoneDeviceRAM
+    let dma: VPhoneDMA
+
+    private var status = "idle"
+    private var rejectionStage: String?
+    private var rejectionReason: String?
+
+    private var cdmStreamBase: UInt64?
+    private var cdmStreamLength: Int?
+    private var cdmShaderBase: UInt64?
+    private var computeLaunches: Int?
+    private var computeBarriers: Int?
+    private var computeThreads: Int?
+    private var computeOutputAddress: UInt64?
+    private var computeOutputBytes: Int?
+    private var computeOutputSHA256: String?
+    private var computeSampleOutputs: [Float]?
+
+    private var stagedTA: StagedTA?
+    private var render3DShaderBase: UInt64?
+    private var render3DWidth: Int?
+    private var render3DHeight: Int?
+    private var render3DTiles: UInt32?
+    private var renderTargetAddress: UInt64?
+    private var renderTargetBytes: Int?
+    private var meshCount: Int?
+    private var triangleCount: Int?
+    private var nonzeroPixels: Int?
+    private var cornerPixelBGRA: UInt32?
+    private var centerPixelBGRA: UInt32?
+    private var renderOutputSHA256: String?
+    private var saw3DAttachmentProgrammed = false
+
+    init(workload: Workload) throws {
+        self.workload = workload
+        let page = UInt64(VPhoneDeviceRAM.pageSize)
+        let pageCount = 10
+        let ram = try VPhoneDeviceRAM(base: Self.gpuRAMBase, size: pageCount * Int(page))
+
+        // Build real 3-level Apple UAT page tables for context 1 at pages 0..3:
+        // page 0: GPTBAT (context 1 TTBR0 -> page 1)
+        // page 1: L1 (slot 0 -> page 2)
+        // page 2: L2 (slot 128 for 0x1_0000_0000 -> page 3)
+        // page 3: L3 (slots 0..4 -> backing pages 4..8)
+        let contextsPA = Self.gpuRAMBase
+        let l1PA = contextsPA + page
+        let l2PA = contextsPA + 2 * page
+        let l3PA = contextsPA + 3 * page
+        let shaderPagePA = contextsPA + 4 * page
+        let cdmPagePA = contextsPA + 5 * page
+        let vdmPagePA = contextsPA + 6 * page
+        let inputPagePA = contextsPA + 7 * page
+        let outputPagePA = contextsPA + 8 * page
+
+        let roFlags: UInt64 = 0x00E0_0000_0000_0443
+        let rwFlags: UInt64 = 0x00E0_0000_0000_0403
+        let l2Slot = Int((Self.shaderHeapVA >> 25) & 2047)
+
+        try ram.storeWord(l1PA | 1, at: contextsPA + UInt64(Self.uatContext) * 16)
+        try ram.storeWord(l2PA | 3, at: l1PA)
+        try ram.storeWord(l3PA | 3, at: l2PA + UInt64(l2Slot) * 8)
+        try ram.storeWord(shaderPagePA | roFlags, at: l3PA + 0 * 8)
+        try ram.storeWord(cdmPagePA | roFlags, at: l3PA + 1 * 8)
+        try ram.storeWord(vdmPagePA | roFlags, at: l3PA + 2 * 8)
+        try ram.storeWord(inputPagePA | roFlags, at: l3PA + 3 * 8)
+        try ram.storeWord(outputPagePA | rwFlags, at: l3PA + 4 * 8)
+
+        switch workload {
+        case .compute, .computeBadStream:
+            let (shaderPage, cdmPage, inputPage) = Self.buildComputePages(malformed: workload == .computeBadStream)
+            try ram.store(shaderPage, at: shaderPagePA)
+            try ram.store(cdmPage, at: cdmPagePA)
+            try ram.store(inputPage, at: inputPagePA)
+        case .draw, .drawBadVDM, .drawBadTarget:
+            let (shaderPage, vdmPage) = Self.buildDrawPages(malformedVDM: workload == .drawBadVDM)
+            try ram.store(shaderPage, at: shaderPagePA)
+            try ram.store(vdmPage, at: vdmPagePA)
+        }
+
+        self.ram = ram
+        self.dma = VPhoneDMA(ram, .uat(contexts: contextsPA, context: Self.uatContext))
+    }
+
+    // MARK: - Kick Execution Entry Points
+
+    /// Executes a live CDM hardware kick using only SGX Core registers written
+    /// by unmodified `StartCompute` (`+0x1a420` stream start, `+0x10070` USC base).
+    /// Returns `true` only after real G14P AGX ISA execution and atomic UAT
+    /// writeback succeed; returns `false` on rejection so the caller withholds
+    /// the GPU completion IRQ.
+    func handleCDMKick(registers: [UInt64: UInt64]) -> Bool {
+        guard rejectionStage == nil else { return false }
+        let streamStart = registers[VPhoneGFXSGXIO.cdmControlStreamStartOffset] ?? 0
+        let shaderBase = registers[VPhoneGFXSGXIO.uscExecBaseCDMOffset] ?? 0
+        cdmStreamBase = streamStart
+        cdmShaderBase = shaderBase
+        do {
+            guard streamStart != 0 else { throw VPhoneT8110Error("Zero CDM_CTRL_STREAM_START register") }
+            let memory = VPhoneAGXCommandMemory(dma)
+            let streamLength = try Self.scanCDMLength(at: streamStart, read: memory.read)
+            cdmStreamLength = streamLength
+            let cdm = VPhoneG14CDM(layout: .g14, address: streamStart, length: streamLength, shaderBase: shaderBase)
+            let launches = try cdm.decode(memory.read)
+            var totalThreads = 0
+            var barrierCount = 0
+            var firstOutputAddress: UInt64?
+            var totalOutputBytes = 0
+            var sampleOutputs = [Float]()
+            var writes = [(VPhoneDMA.Destination, Data)]()
+
+            for launch in launches {
+                let dispatch = launch.dispatch
+                let code = try memory.read(dispatch.programAddress, dispatch.byteCount)
+                let program = try VPhoneAGXComputeProgram(code: code)
+                var inputFloats = [Float]()
+                var inputMappings = memory.mappings
+                if let inputAddress = dispatch.inputAddress {
+                    let countBytes = dispatch.threads * program.inputWidth * 4
+                    let snapshot = try dma.capture(at: inputAddress, count: countBytes)
+                    inputMappings.append(snapshot.mapping)
+                    inputFloats.reserveCapacity(dispatch.threads * program.inputWidth)
+                    snapshot.data.withUnsafeBytes { raw in
+                        for i in 0 ..< dispatch.threads * program.inputWidth {
+                            inputFloats.append(Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self))))
+                        }
+                    }
+                }
+                let outputFloats = try program.evaluate(inputFloats, threads: dispatch.threads)
+                let outputData = outputFloats.withUnsafeBytes { Data($0) }
+                let dest = try dma.destination(at: dispatch.outputAddress, count: outputData.count,
+                                               protecting: inputMappings)
+                writes.append((dest, outputData))
+                if firstOutputAddress == nil { firstOutputAddress = dispatch.outputAddress }
+                totalOutputBytes += outputData.count
+                totalThreads += dispatch.threads
+                if launch.barrierAfter { barrierCount += 1 }
+                sampleOutputs.append(contentsOf: outputFloats.prefix(4))
+            }
+
+            try VPhoneDMA.commit(writes)
+            guard let outputBase = firstOutputAddress else { throw VPhoneT8110Error("No CDM output written") }
+            let verified = try dma.capture(at: outputBase, count: totalOutputBytes).data
+            computeLaunches = launches.count
+            computeBarriers = barrierCount
+            computeThreads = totalThreads
+            computeOutputAddress = outputBase
+            computeOutputBytes = totalOutputBytes
+            computeOutputSHA256 = Self.sha256Hex(verified)
+            computeSampleOutputs = sampleOutputs
+            status = "completed"
+            return true
+        } catch {
+            status = "rejected"
+            rejectionStage = "cdm"
+            rejectionReason = String(describing: error)
+            return false
+        }
+    }
+
+    /// Captures and validates a live VDM/TA hardware kick from unmodified
+    /// `StartTA` registers (`+0x16880` VDM base, `+0x10060` USC base,
+    /// `+0x10128` dimensions, `+0x101b8` tiles). Returns `false` on malformed
+    /// VDM so TA completion IRQ is withheld and the firmware DAG keeps 3D blocked.
+    func handleVDMKick(registers: [UInt64: UInt64]) -> Bool {
+        guard rejectionStage == nil else { return false }
+        let vdmBase = registers[VPhoneGFXSGXIO.vdmControlStreamBaseOffset] ?? 0
+        let shaderBase = registers[VPhoneGFXSGXIO.uscExecBaseTAOffset] ?? 0
+        let dimWord = UInt32(truncatingIfNeeded: registers[VPhoneGFXSGXIO.taDimensionsOffset] ?? 0)
+        let tilesWord = UInt32(truncatingIfNeeded: registers[VPhoneGFXSGXIO.taTilesOffset] ?? 0)
+        let width = Int(dimWord & 0xFFFF) + 1
+        let height = Int((dimWord >> 16) & 0xFFFF) + 1
+        do {
+            guard vdmBase != 0, shaderBase < 1 << 40, shaderBase.isMultiple(of: 1 << 32) else {
+                throw VPhoneT8110Error("Invalid VDM stream or TA shader base register")
+            }
+            let expectedTiles = UInt32((((height + 31) / 32 - 1) << 12) | ((width + 31) / 32 - 1))
+            guard dimWord != 0, tilesWord == expectedTiles else {
+                throw VPhoneT8110Error("Mismatched TA dimension and tile registers")
+            }
+            let memory = VPhoneAGXCommandMemory(dma)
+            let command = try VPhoneG14VDM.command(at: vdmBase, read: memory.read)
+            let vdm = VPhoneG14VDM(layout: .g14, address: vdmBase, length: command.count,
+                                   shaderBase: shaderBase, layer: 0)
+            let draws = try vdm.records(in: command)
+            guard !draws.isEmpty else { throw VPhoneT8110Error("Empty VDM draw stream") }
+            stagedTA = StagedTA(vdmStreamBase: vdmBase, vdmStreamLength: command.count,
+                                shaderBase: shaderBase, width: width, height: height, tiles: tilesWord)
+            status = "ta-staged"
+            return true
+        } catch {
+            stagedTA = StagedTA(vdmStreamBase: vdmBase, vdmStreamLength: 0,
+                                shaderBase: shaderBase, width: width, height: height, tiles: tilesWord)
+            status = "rejected"
+            rejectionStage = "vdm"
+            rejectionReason = String(describing: error)
+            return false
+        }
+    }
+
+    /// Executes a live 3D/ISP hardware kick using only SGX Core registers written
+    /// by unmodified `Start3D` (`+0x15210` dimensions, `+0x100d8` tiles,
+    /// `+0x10068` USC base, `+0x17040/+0x17048` attachment cache-line range)
+    /// paired with the TA-captured VDM stream. Writes BGRA8 pixels atomically
+    /// to guest GPU memory via UAT before returning `true` to raise 3D IRQ bit 10.
+    func handle3DKick(registers: [UInt64: UInt64]) -> Bool {
+        guard rejectionStage == nil else { return false }
+        let dimWord = registers[VPhoneGFXSGXIO.render3DDimensionsOffset] ?? 0
+        let width = Int(dimWord & 0xFFFF_FFFF)
+        let height = Int((dimWord >> 32) & 0xFFFF_FFFF)
+        let tilesWord = UInt32(truncatingIfNeeded: registers[VPhoneGFXSGXIO.render3DTilesOffset] ?? 0)
+        let shaderBase = registers[VPhoneGFXSGXIO.uscExecBase3DOffset] ?? 0
+        let attachStartReg = registers[VPhoneGFXSGXIO.attachmentRange0StartOffset] ?? 0
+        let attachEndReg = registers[VPhoneGFXSGXIO.attachmentRange0EndOffset] ?? 0
+        render3DShaderBase = shaderBase
+        render3DWidth = width
+        render3DHeight = height
+        render3DTiles = tilesWord
+        do {
+            guard let ta = stagedTA, ta.vdmStreamLength > 0 else {
+                throw VPhoneT8110Error("3D kick without staged TA VDM stream")
+            }
+            guard width == ta.width, height == ta.height, tilesWord == ta.tiles, shaderBase == ta.shaderBase else {
+                throw VPhoneT8110Error("3D hardware registers do not match staged TA geometry")
+            }
+            // Decode hardware cache-line attachment descriptor written by a000/b000 0x284ac:
+            // +0x17040: bit 47 = valid, bits [32:0] = address >> 7
+            // +0x17048: bit 33 = active, bits [32:0] = (address >> 7) + cacheLines
+            guard (attachStartReg & (1 << 47)) != 0, (attachEndReg & (1 << 33)) != 0 else {
+                throw VPhoneT8110Error("Missing active 3D attachment cache-range descriptor")
+            }
+            saw3DAttachmentProgrammed = true
+            let startLine = attachStartReg & 0x1_FFFF_FFFF
+            let endLine = attachEndReg & 0x1_FFFF_FFFF
+            guard endLine > startLine else {
+                throw VPhoneT8110Error("Invalid 3D attachment cache-line extent")
+            }
+            let targetAddress = startLine << 7
+            let targetBytes = Int((endLine - startLine) << 7)
+            renderTargetAddress = targetAddress
+            renderTargetBytes = targetBytes
+            let surface = VPhoneFrameSurface(address: targetAddress, width: width, height: height, stride: width * 4)
+            let requiredBytes = try surface.byteCount()
+            guard targetBytes >= requiredBytes else {
+                throw VPhoneT8110Error("3D attachment size \(targetBytes) smaller than surface \(requiredBytes)")
+            }
+            let memory = VPhoneAGXCommandMemory(dma)
+            let vdm = VPhoneG14VDM(layout: .g14, address: ta.vdmStreamBase, length: ta.vdmStreamLength,
+                                   shaderBase: shaderBase, layer: 0)
+            let pass = try vdm.decode(target: surface, resource: memory.resource, read: memory.read)
+            let pixels = pass.reference()
+            let dest = try dma.destination(at: targetAddress, count: pixels.count, protecting: memory.mappings)
+            try dest.commit(pixels)
+            let verified = try dma.capture(at: targetAddress, count: pixels.count).data
+            meshCount = pass.meshes.count
+            triangleCount = pass.triangleCount
+            var lit = 0
+            verified.withUnsafeBytes { raw in
+                for y in 0 ..< height {
+                    for x in 0 ..< width {
+                        let px = UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: y * surface.stride + x * 4, as: UInt32.self))
+                        if px != 0 { lit += 1 }
+                    }
+                }
+            }
+            nonzeroPixels = lit
+            cornerPixelBGRA = verified.u32(0)
+            centerPixelBGRA = verified.u32((height / 2) * surface.stride + (width / 2) * 4)
+            renderOutputSHA256 = Self.sha256Hex(verified)
+            status = "completed"
+            return true
+        } catch {
+            status = "rejected"
+            rejectionStage = "3d"
+            rejectionReason = String(describing: error)
+            return false
+        }
+    }
+
+    func report(registers: [UInt64: UInt64]) -> Report {
+        func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+        func hex32(_ value: UInt32) -> String { String(format: "0x%08x", value) }
+        let released: Bool? = saw3DAttachmentProgrammed
+            ? ((registers[VPhoneGFXSGXIO.attachmentRange0EndOffset] ?? 1) == 0)
+            : nil
+        return Report(workload: workload.rawValue,
+                      status: status,
+                      rejectionStage: rejectionStage,
+                      rejectionReason: rejectionReason,
+                      cdmStreamBase: cdmStreamBase.map(hex),
+                      cdmStreamLength: cdmStreamLength,
+                      cdmShaderBase: cdmShaderBase.map(hex),
+                      computeLaunches: computeLaunches,
+                      computeBarriers: computeBarriers,
+                      computeThreads: computeThreads,
+                      computeOutputAddress: computeOutputAddress.map(hex),
+                      computeOutputBytes: computeOutputBytes,
+                      computeOutputSHA256: computeOutputSHA256,
+                      computeSampleOutputs: computeSampleOutputs,
+                      vdmStreamBase: stagedTA.map { hex($0.vdmStreamBase) },
+                      vdmStreamLength: stagedTA.flatMap { $0.vdmStreamLength > 0 ? $0.vdmStreamLength : nil },
+                      taShaderBase: stagedTA.map { hex($0.shaderBase) },
+                      taWidth: stagedTA?.width,
+                      taHeight: stagedTA?.height,
+                      taTiles: stagedTA.map { hex(UInt64($0.tiles)) },
+                      render3DShaderBase: render3DShaderBase.map(hex),
+                      render3DWidth: render3DWidth,
+                      render3DHeight: render3DHeight,
+                      render3DTiles: render3DTiles.map { hex(UInt64($0)) },
+                      renderTargetAddress: renderTargetAddress.map(hex),
+                      renderTargetBytes: renderTargetBytes,
+                      meshCount: meshCount,
+                      triangleCount: triangleCount,
+                      nonzeroPixels: nonzeroPixels,
+                      cornerPixelBGRA: cornerPixelBGRA.map(hex32),
+                      centerPixelBGRA: centerPixelBGRA.map(hex32),
+                      renderOutputSHA256: renderOutputSHA256,
+                      attachmentRangeReleased: released)
+    }
+
+    // MARK: - Stream Scanning & Deterministic Workload Construction
+
+    /// Scans a G14 CDM root stream starting at `address` until `CDM_STREAM_TERMINATE`
+    /// (`2 << 29`, `0`) without hardcoding stream length, bounded to 4096 bytes.
+    static func scanCDMLength(at address: UInt64, read: VPhoneG14Queue.Reader) throws -> Int {
+        guard address < 1 << 40, address.isMultiple(of: 4) else {
+            throw VPhoneT8110Error("Invalid CDM stream base")
+        }
+        var offset = 0
+        while offset <= 4096 - 4 {
+            let word = try read(address + UInt64(offset), 4).u32(0)
+            if word == 2 << 29 {
+                guard offset + 8 <= 4096, try read(address + UInt64(offset + 4), 4).u32(0) == 0 else {
+                    throw VPhoneT8110Error("Invalid CDM terminator")
+                }
+                return offset + 8
+            }
+            if word == (3 << 29 | 0xF_FFFF) {
+                offset += 4
+                continue
+            }
+            if word & ~0xFF == (1 << 29 | 1 << 28) {
+                offset += 8
+                continue
+            }
+            guard word & ~(3 << 27) == 2, let mode = VPhoneG14CDM.Mode(rawValue: word >> 27) else {
+                throw VPhoneT8110Error("Unsupported CDM block header 0x\(String(word, radix: 16))")
+            }
+            offset += 8 + mode.sizeBytes
+        }
+        throw VPhoneT8110Error("Unterminated CDM stream")
+    }
+
+    private static func sha256Hex(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func computeInputs() -> [Float] {
+        var values = [Float]()
+        values.reserveCapacity(computeThreadsPerLaunch * 4)
+        for i in 0 ..< computeThreadsPerLaunch {
+            let x = Float(i - 4) * 0.25
+            let y = Float((i % 4) + 1) * 0.25
+            let z = Float((i / 4) - 1) * 0.5
+            let w = Float(i % 5) * 0.25
+            values += [x, y, z, w]
+        }
+        return values
+    }
+
+    private static func buildComputePages(malformed: Bool) -> (shader: Data, cdm: Data, input: Data) {
+        let pageSize = VPhoneDeviceRAM.pageSize
+        var shader = Data(count: pageSize)
+        var cdm = Data(count: pageSize)
+        var input = Data(count: pageSize)
+
+        func writePipeline(at offset: Int, bindingsVA: UInt64, codeOffset: UInt32) {
+            shader.putLE((bindingsVA << 24) | (8 << 20) | 0x1D, at: offset + 0)
+            shader.putLE(UInt32(0x904D), at: offset + 8)
+            shader.putLE(UInt16(0x0C0D), at: offset + 12)
+            shader.putLE(codeOffset, at: offset + 14)
+            shader.putLE(UInt32(0x0100_108D), at: offset + 18)
+            shader.putLE(UInt16(0x88), at: offset + 22)
+        }
+
+        // Launch 0 (`vphone_sum`): pipeline +0x000, bindings +0x040, code +0x100 -> output +0x00.
+        writePipeline(at: 0x000, bindingsVA: shaderHeapVA + 0x040, codeOffset: 0x100)
+        shader.putLE(computeInputVA, at: 0x040)
+        shader.putLE(outputBufferVA, at: 0x048)
+        shader.replaceSubrange(0x100 ..< 0x100 + computeSumCode.count, with: computeSumCode)
+
+        // Launch 1 (`vphone_limit`): pipeline +0x080, bindings +0x0c0, code +0x180 -> output +0x40.
+        writePipeline(at: 0x080, bindingsVA: shaderHeapVA + 0x0C0, codeOffset: 0x180)
+        shader.putLE(computeInputVA, at: 0x0C0)
+        shader.putLE(outputBufferVA + UInt64(computeThreadsPerLaunch * 4), at: 0x0C8)
+        shader.replaceSubrange(0x180 ..< 0x180 + computeLimitCode.count, with: computeLimitCode)
+
+        let inputBytes = computeInputs().withUnsafeBytes { Data($0) }
+        input.replaceSubrange(0 ..< inputBytes.count, with: inputBytes)
+
+        if malformed {
+            cdm.putLE(UInt32(0xFFFF_FFFF), at: 0)
+        } else {
+            let threads = UInt32(computeThreadsPerLaunch)
+            let words: [UInt32] = [
+                2, 0x000, threads, 1, 1, 4, 1, 1,
+                3 << 29 | 0xF_FFFF,
+                2, 0x080, threads, 1, 1, 4, 1, 1,
+                2 << 29, 0,
+            ]
+            for (index, word) in words.enumerated() {
+                cdm.putLE(word, at: index * 4)
+            }
+        }
+        return (shader, cdm, input)
+    }
+
+    private static func buildDrawPages(malformedVDM: Bool) -> (shader: Data, vdm: Data) {
+        let pageSize = VPhoneDeviceRAM.pageSize
+        var shader = Data(count: pageSize)
+        var vdm = Data(count: pageSize)
+
+        // Mesh 0 (`vphone_clip` + `vphone_amber`, constant background quad):
+        // VS USC +0x200, FS USC +0x300, uniform table +0x400, VS code +0x500, FS code +0x600.
+        shader.putLE(((shaderHeapVA + 0x400) << 24) | 0x40_001D, at: 0x200)
+        shader.putLE(UInt32(0x904D), at: 0x208)
+        shader.putLE(UInt16(0x0C0D), at: 0x20C)
+        shader.putLE(UInt32(0x500), at: 0x20E)
+        shader.putLE(UInt32(0x0100_028D), at: 0x212)
+        shader.putLE(UInt16(0x88), at: 0x216)
+
+        shader.putLE(UInt32(0x0010_BC4D), at: 0x300)
+        shader.putLE(UInt16(0x080D), at: 0x304)
+        shader.putLE(UInt32(0x600), at: 0x306)
+        shader.putLE(UInt32(0x0100_228D), at: 0x30A)
+        shader.putLE(UInt32(0x0002_F358), at: 0x30E)
+        shader.putLE(UInt16(0x88), at: 0x312)
+
+        shader.putLE(vdmStreamVA + 0x800, at: 0x400)
+        shader.replaceSubrange(0x500 ..< 0x500 + clipVertexCode.count, with: clipVertexCode)
+        shader.replaceSubrange(0x600 ..< 0x600 + amberFragmentCode.count, with: amberFragmentCode)
+
+        // Mesh 1 (`vphone_color` + `vphone_fill`, 4-channel interpolated RGB triangle):
+        // VS USC +0x240, FS USC +0x340, uniform table +0x420, VS code +0x540, FS code +0x640, CF +0x700.
+        shader.putLE(((shaderHeapVA + 0x420) << 24) | 0x80_001D, at: 0x240)
+        shader.putLE(UInt32(0x904D), at: 0x248)
+        shader.putLE(UInt16(0x0C0D), at: 0x24C)
+        shader.putLE(UInt32(0x540), at: 0x24E)
+        shader.putLE(UInt32(0x0100_028D), at: 0x252)
+        shader.putLE(UInt16(0x88), at: 0x256)
+
+        shader.putLE(UInt32(0x0010_BC4D), at: 0x340)
+        shader.putLE(UInt16(0x080D), at: 0x344)
+        shader.putLE(UInt32(0x640), at: 0x346)
+        shader.putLE(UInt32(0x0100_228D), at: 0x34A)
+        shader.putLE(UInt32(0x0002_F358), at: 0x34E)
+        shader.putLE(UInt16(0x88), at: 0x352)
+
+        shader.putLE(vdmStreamVA + 0x840, at: 0x420)
+        shader.putLE(vdmStreamVA + 0x900, at: 0x428)
+        shader.replaceSubrange(0x540 ..< 0x540 + colorVertexCode.count, with: colorVertexCode)
+        shader.replaceSubrange(0x640 ..< 0x640 + colorFragmentCode.count, with: colorFragmentCode)
+        shader.putLE(UInt32((4 << 8) | 5), at: 0x700)
+        shader.putLE(UInt32((1 << 8) | (3 << 2) | 3), at: 0x704)
+
+        // PPP states at vdm + 0x100 (mesh 0, 48 B) and vdm + 0x140 (mesh 1, 56 B).
+        let halfW = Float(renderWidth) / 2
+        let halfH = Float(renderHeight) / 2
+        let viewport: [Float] = [halfW, halfW, halfH, -halfH, 0, 1]
+
+        vdm.putLE(UInt32((1 << 23) | (1 << 11)), at: 0x100)
+        for (i, value) in viewport.enumerated() { vdm.putLE(value.bitPattern, at: 0x108 + i * 4) }
+        vdm.putLE(UInt32(0), at: 0x120)
+        vdm.putLE(UInt32(0x300), at: 0x124)
+
+        vdm.putLE(UInt32((1 << 23) | (1 << 11) | (1 << 17) | (1 << 18)), at: 0x140)
+        for (i, value) in viewport.enumerated() { vdm.putLE(value.bitPattern, at: 0x148 + i * 4) }
+        vdm.putLE(UInt32(1 << 16), at: 0x160)
+        vdm.putLE(UInt32(4 << 16), at: 0x164)
+        vdm.putLE(UInt32(0x1_0000), at: 0x168)
+        vdm.putLE(UInt32(0x340), at: 0x16C)
+        vdm.putLE(UInt32(0x700), at: 0x170)
+
+        // Vertex positions (quad at +0x800, triangle at +0x840) and colors (+0x900).
+        let quadVertices: [Float] = [
+            -1, 1, 0, 1,
+             1, 1, 0, 1,
+            -1, -1, 0, 1,
+             1, -1, 0, 1,
+        ]
+        for (i, v) in quadVertices.enumerated() { vdm.putLE(v.bitPattern, at: 0x800 + i * 4) }
+
+        let triVertices: [Float] = [
+            -0.5, -0.5, 0, 1,
+             0.0,  0.5, 0, 1,
+             0.5, -0.5, 0, 1,
+        ]
+        for (i, v) in triVertices.enumerated() { vdm.putLE(v.bitPattern, at: 0x840 + i * 4) }
+
+        let triColors: [Float] = [
+            1, 0, 0, 1,
+            0, 1, 0, 1,
+            0, 0, 1, 1,
+        ]
+        for (i, v) in triColors.enumerated() { vdm.putLE(v.bitPattern, at: 0x900 + i * 4) }
+
+        if malformedVDM {
+            // Invalid VDM header: unsupported PPP word count triggers VPhoneG14VDM.scan rejection.
+            vdm.putLE(UInt32(0xDEAD_BEEF), at: 0)
+        } else {
+            let ppp0VA = vdmStreamVA + 0x100
+            let ppp1VA = vdmStreamVA + 0x140
+            let stripDraw = UInt32((3 << 29) | (7 << 22)) | (VPhoneAGXMesh.Primitive.triangleStrip.rawValue << 8)
+            let triDraw = UInt32((3 << 29) | (7 << 22)) | (VPhoneAGXMesh.Primitive.triangles.rawValue << 8)
+            let words: [UInt32] = [
+                UInt32(12 << 8) | UInt32((ppp0VA >> 32) & 0xFF), UInt32(truncatingIfNeeded: ppp0VA),
+                2 << 29 | 14, 2, 0x200, 0x0404,
+                stripDraw, 4, 1, 0,
+                UInt32(14 << 8) | UInt32((ppp1VA >> 32) & 0xFF), UInt32(truncatingIfNeeded: ppp1VA),
+                2 << 29 | 14, 2, 0x240, 0x0808,
+                triDraw, 3, 1, 0,
+                6 << 29,
+            ]
+            for (index, word) in words.enumerated() {
+                vdm.putLE(word, at: index * 4)
+            }
+        }
+        return (shader, vdm)
+    }
+}

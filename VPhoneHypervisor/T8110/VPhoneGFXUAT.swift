@@ -155,6 +155,11 @@ struct VPhoneGFXUATLayout {
     static let h14Render3DMicroOpOffset = pageSize + 0x0000
     static let h14BarrierMicroOpOffset = pageSize + 0x0A00
     static let h14Render3DMicroseqOffset = pageSize + 0x0B00
+    /// H15 attachment cache-range tracking scratch inside unused tail of `h14Data` page 1
+    /// (`RegionB[+0x2c8/+0x2d0/+0x2d8]` read/written by unmodified `0x284ac`/`0x28768`).
+    static let h15AttachBanksOffset = pageSize + 0x0E00
+    static let h15AttachSlotsOffset = pageSize + 0x0F00
+    static let h15AttachMasksOffset = pageSize + 0x1200
 
     /// Shared-region page flags using SPRR index 7 (EL1 rw-, GL1 rw-).
     static let sharedRAMLeafFlags: UInt64 = 0x0060_0000_0000_0743 // AttrIndx=0 (Normal WB), SH=IS, AF=1
@@ -182,6 +187,8 @@ struct VPhoneGFXUATLayout {
         case submitTAWork
         case submit3D
         case submitTA3D
+        case submitG14Compute
+        case submitG14Draw(attachmentCacheLines: UInt32)
     }
 
     struct PPLHandoff: Encodable, Equatable {
@@ -313,7 +320,8 @@ struct VPhoneGFXUATLayout {
              .badDoorbell, .deviceControlEvent, .deviceControlBadCommand,
              .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake,
              .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover,
-             .submitCompute, .submitTAWork, .submit3D, .submitTA3D:
+             .submitCompute, .submitTAWork, .submit3D, .submitTA3D,
+             .submitG14Compute, .submitG14Draw:
             return Self.initDataMessageTag | low44
         }
     }
@@ -329,7 +337,8 @@ struct VPhoneGFXUATLayout {
         case .badDoorbell: [Self.badDoorbellMessage]
         case .deviceControlEvent, .deviceControlBadCommand, .deviceControlMMUFlush:
             [Self.deviceControlDoorbellMessage]
-        case .submitTA, .submitCompute, .submitTAWork, .submit3D, .submitTA3D: [Self.taDoorbellMessage]
+        case .submitTA, .submitCompute, .submitTAWork, .submit3D, .submitTA3D,
+             .submitG14Compute, .submitG14Draw: [Self.taDoorbellMessage]
         case .earlyWakeGated: [Self.earlyWakeDoorbellMessage]
         case .earlyWake: [Self.deviceControlDoorbellMessage, Self.earlyWakeDoorbellMessage]
         case .hostHaltBadCookie: [Self.hostHaltDoorbellTag | Self.hostHaltWrongCookie]
@@ -364,11 +373,11 @@ struct VPhoneGFXUATLayout {
             usesExtendedH14 = false
             mapsSGXCore = false
         case .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake, .hostHaltRecover,
-             .submitCompute, .submitTAWork:
+             .submitCompute, .submitTAWork, .submitG14Compute:
             usesExtendedH11 = true
             usesExtendedH14 = false
             mapsSGXCore = true
-        case .submit3D, .submitTA3D:
+        case .submit3D, .submitTA3D, .submitG14Draw:
             usesExtendedH11 = true
             usesExtendedH14 = true
             mapsSGXCore = true
@@ -394,7 +403,8 @@ struct VPhoneGFXUATLayout {
         case .fenderPower, .badDoorbell, .deviceControlEvent, .deviceControlBadCommand,
              .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake,
              .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover,
-             .submitCompute, .submitTAWork, .submit3D, .submitTA3D:
+             .submitCompute, .submitTAWork, .submit3D, .submitTA3D,
+             .submitG14Compute, .submitG14Draw:
             usesGroundedFender = true
         case let .fwctrlFlush(context, _):
             guard context <= Self.kernelFlushContext else {
@@ -574,7 +584,8 @@ struct VPhoneGFXUATLayout {
         case .badDoorbell, .deviceControlEvent, .deviceControlBadCommand,
              .submitTA, .deviceControlMMUFlush, .earlyWakeGated, .earlyWake,
              .hostHaltBadCookie, .hostHaltWait, .hostHaltRecover,
-             .submitCompute, .submitTAWork, .submit3D, .submitTA3D:
+             .submitCompute, .submitTAWork, .submit3D, .submitTA3D,
+             .submitG14Compute, .submitG14Draw:
             populateCoreInitData()
             populateGroundedFender()
             // Map InitData +0x08 (RegionA) to zero page so AGFAPowerHandlePowerUp's 0x8d9c sees count=0.
@@ -676,7 +687,7 @@ struct VPhoneGFXUATLayout {
                     h11Data?.putLE(Self.destroyQueueEventTag, at: dcEntriesOffset + 0x0C)
                     h11Data?[Self.h11DestroyQueueStructOffset + 0x01] = 0xFF
                 }
-            case .submitCompute:
+            case .submitCompute, .submitG14Compute:
                 // Enable G14P TA/3D/CL hardware slot masks in HardwareDataA (+0x2668/+0x266c/+0x2670 -> 0xed3fc..0xed404)
                 // so 0x11bf8 preserves non-zero available_hw_slots in 0x9cfb8 + i*0xd0.
                 let hwdataOffset = 2 * Self.pageSize
@@ -732,8 +743,13 @@ struct VPhoneGFXUATLayout {
                 h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: clOp + 0x2B8)
                 h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: clOp + 0x2CC)
                 h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: clOp + 0x2D4)
-                // Distinct CDM_CTRL_STREAM_START value at cdmRegs[+0x40] -> SGX +0x11840.
+                // Distinct CDM hardware registers: cdmRegs64[+0x40] -> SGX +0x11840;
+                // H15 G14 bridge also programs CDM_CTRL_STREAM_START (+0x08 -> +0x1a420) and USC_EXEC_BASE_CDM (+0x30 -> +0x10070).
                 h11Data?.putLE(Self.computeControlStreamBase, at: Self.h13Regs64Offset + 0x40)
+                if variant == .submitG14Compute {
+                    h11Data?.putLE(VPhoneGFXG14Bridge.cdmStreamVA, at: Self.h13Regs64Offset + 0x08)
+                    h11Data?.putLE(VPhoneGFXG14Bridge.shaderHeapVA, at: Self.h13Regs64Offset + 0x30)
+                }
                 // Packed microsequence: StartCompute (0x16c) -> WaitForIdle (0x04) -> FinishCompute (0x84) -> RetireStamp (0x4c).
                 let ms = Self.h13MicroseqOffset
                 // 1) Opcode 11 (StartCompute, 0x16c B, x20 = ms + 0x04)
@@ -859,8 +875,14 @@ struct VPhoneGFXUATLayout {
                 h11Data?.putLE(h11VA(Self.h13WorkStamp64Offset), at: rs + 0x28)
                 h11Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: rs + 0x30)
                 h11Data?.putLE(UInt32(Self.taWorkStampValue), at: rs + 0x38)
-            case .submit3D, .submitTA3D:
-                let includeTA = variant == .submitTA3D
+            case .submit3D, .submitTA3D, .submitG14Draw:
+                let g14DrawCacheLines: UInt32?
+                if case let .submitG14Draw(lines) = variant {
+                    g14DrawCacheLines = lines
+                } else {
+                    g14DrawCacheLines = nil
+                }
+                let includeTA = variant == .submitTA3D || g14DrawCacheLines != nil
                 let render3DDAGSlot: UInt8 = includeTA ? 1 : 0
                 // Enable G14P TA/3D/CL hardware slot masks in HardwareDataA (+0x2668/+0x266c/+0x2670 -> 0xed3fc..0xed404).
                 let hwdataOffset = 2 * Self.pageSize
@@ -913,6 +935,19 @@ struct VPhoneGFXUATLayout {
                     h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: taOp + 0x5D4)
                     h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: taOp + 0x5DC)
                     h11Data?.putLE(Self.taControlStreamBase, at: Self.h13Regs64Offset + 0xB8)
+                    if g14DrawCacheLines != nil {
+                        // Grounded StartTA G14 geometry registers:
+                        // taRegs32[+0x0c] -> +0x10128 ((height-1)<<16 | (width-1))
+                        // taRegs32[+0x10] -> +0x101b8 (tiles)
+                        // taRegs64[+0x70] -> +0x16880 (VDM_CTRL_STREAM_BASE)
+                        // taRegs64[+0xa8] -> +0x10060 (USC_EXEC_BASE_TA)
+                        let dimWord = UInt32(((VPhoneGFXG14Bridge.renderHeight - 1) << 16) |
+                                             (VPhoneGFXG14Bridge.renderWidth - 1))
+                        h11Data?.putLE(dimWord, at: Self.h13Regs32Offset + 0x0C)
+                        h11Data?.putLE(VPhoneGFXG14Bridge.renderTilesWord, at: Self.h13Regs32Offset + 0x10)
+                        h11Data?.putLE(VPhoneGFXG14Bridge.vdmStreamVA, at: Self.h13Regs64Offset + 0x70)
+                        h11Data?.putLE(VPhoneGFXG14Bridge.shaderHeapVA, at: Self.h13Regs64Offset + 0xA8)
+                    }
                     let ms = Self.h13MicroseqOffset
                     h11Data?.putLE(UInt32(5), at: ms + 0x000)
                     h11Data?.putLE(h11VA(Self.h13Regs32Offset), at: ms + 0x004)
@@ -1016,6 +1051,29 @@ struct VPhoneGFXUATLayout {
                 // Distinct 3D hardware base addresses: ISP_RGN_BASE (+0x15020 from regs64+0x30) and USC_EXEC_BASE_ISP (+0x11820 from regs64+0x180).
                 h14Data?.putLE(Self.render3DRegionBase, at: Self.h14Render3DRegs64Offset + 0x30)
                 h14Data?.putLE(Self.render3DShaderBase, at: Self.h14Render3DRegs64Offset + 0x180)
+                if let g14DrawCacheLines {
+                    // Grounded Start3D G14 render registers & attachment cache-range tables (`0x284ac` / `0x28768`):
+                    // dRegs32[+0x28] -> +0x100d8 (tiles)
+                    // dRegs64[+0x38] -> +0x15210 (width | height<<32)
+                    // dRegs64[+0x110] -> +0x16428 (TVB_TILEMAP)
+                    // dRegs64[+0x170] -> +0x10068 (USC_EXEC_BASE_3D)
+                    h14Data?.putLE(VPhoneGFXG14Bridge.renderTilesWord, at: Self.h14Render3DRegs32Offset + 0x28)
+                    let dim64 = UInt64(VPhoneGFXG14Bridge.renderWidth) | (UInt64(VPhoneGFXG14Bridge.renderHeight) << 32)
+                    h14Data?.putLE(dim64, at: Self.h14Render3DRegs64Offset + 0x38)
+                    h14Data?.putLE(Self.render3DRegionBase, at: Self.h14Render3DRegs64Offset + 0x110)
+                    h14Data?.putLE(VPhoneGFXG14Bridge.shaderHeapVA, at: Self.h14Render3DRegs64Offset + 0x170)
+                    // RegionB[+0x2c8/+0x2d0/+0x2d8]: attachment bank/slot/mask tables for a000/b000 0x284ac & 0x28768.
+                    data.putLE(h14VA(Self.h15AttachBanksOffset), at: regionBOffset + 0x2C8)
+                    data.putLE(h14VA(Self.h15AttachSlotsOffset), at: regionBOffset + 0x2D0)
+                    data.putLE(h14VA(Self.h15AttachMasksOffset), at: regionBOffset + 0x2D8)
+                    // Start3D attachments[0] at ms3d + 0xA0 (x27 + 0x9c) and num_attachments = 1 at ms3d + 0x1A0.
+                    let ms3dAttach = Self.h14Render3DMicroseqOffset + 0x0A0
+                    h14Data?.putLE(VPhoneGFXG14Bridge.outputBufferVA, at: ms3dAttach + 0x00)
+                    h14Data?.putLE(g14DrawCacheLines, at: ms3dAttach + 0x08)
+                    h14Data?[ms3dAttach + 0x0C] = 0
+                    h14Data?.putLE(UInt16(1), at: ms3dAttach + 0x0E)
+                    h14Data?.putLE(UInt32(1), at: ms3dAttach + 0x100)
+                }
                 // Packed 3D microsequence: Start3D (0x1b4) -> WaitForIdle (0x04) -> Finish3D (0xbc) -> RetireStamp (0x4c).
                 let ms3d = Self.h14Render3DMicroseqOffset
                 // 1) Opcode 7 (Start3D, 4-byte header + 0x1b0 body = 0x1b4 B, pre-indexed x27 = ms3d + 0x04)
@@ -1047,6 +1105,10 @@ struct VPhoneGFXUATLayout {
                 h14Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: f3d + 0x50)
                 h14Data?.putLE(h14VA(Self.h14Render3DMicroOpOffset), at: f3d + 0x58)
                 h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: f3d + 0x64)
+                if g14DrawCacheLines != nil {
+                    // Finish3D attachment-release flag (x19 + 0x98 == f3d + 0x9c) -> invokes 0x28768 to clear SGX +0x17048.
+                    h14Data?[f3d + 0x9C] = 1
+                }
                 h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: f3d + 0xAD)
                 // 4) Opcode 14 (RetireStamp, 0x4c B)
                 let rs3d = ms3d + 0x274
@@ -1080,9 +1142,9 @@ struct VPhoneGFXUATLayout {
         switch variant {
         case .deviceControlEvent, .deviceControlBadCommand, .deviceControlMMUFlush, .earlyWake:
             return Self.h11DeviceControlWritePtrOffset
-        case .submitTA, .submitTAWork, .submitTA3D:
+        case .submitTA, .submitTAWork, .submitTA3D, .submitG14Draw:
             return Self.h11TARingWritePtrOffset
-        case .submitCompute:
+        case .submitCompute, .submitG14Compute:
             return Self.h13ComputeRingWritePtrOffset
         default:
             return nil
@@ -1094,7 +1156,7 @@ struct VPhoneGFXUATLayout {
     func doorbellH14WritePointerOffset(step: Int) -> Int? {
         guard step == 0 else { return nil }
         switch variant {
-        case .submit3D, .submitTA3D:
+        case .submit3D, .submitTA3D, .submitG14Draw:
             return Self.h14Render3DRingWritePtrOffset
         default:
             return nil
@@ -1257,7 +1319,7 @@ struct VPhoneGFXUATLayout {
                     }
                 }
             }
-        case .submitCompute:
+        case .submitCompute, .submitG14Compute:
             gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
             if let h11Data {
                 dagInitFlag = h11Data.u32(Self.h11RegionDDAGInitFlagOffset)
@@ -1307,11 +1369,13 @@ struct VPhoneGFXUATLayout {
                     secondEventMask = hex(h11Data.u64(secondOffset + 0x04))
                 }
             }
-        case .submit3D, .submitTA3D:
+        case .submit3D, .submitTA3D, .submitG14Draw:
+            let hasTA: Bool
+            if case .submitG14Draw = variant { hasTA = true } else { hasTA = variant == .submitTA3D }
             gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
             if let h11Data, let h14Data {
                 dagInitFlag = h11Data.u32(Self.h11RegionDDAGInitFlagOffset)
-                if variant == .submitTA3D {
+                if hasTA {
                     taRingReadPointer = h11Data.u32(Self.h11TARingReadPtrOffset)
                     taRingCachedWritePointer = h11Data.u32(Self.h11TARingCachedWritePtrOffset)
                     taRingWritePointer = h11Data.u32(Self.h11TARingWritePtrOffset)

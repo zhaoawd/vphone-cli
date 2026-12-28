@@ -39,6 +39,9 @@ enum VPhoneASCEntry {
         case gfxAGXSubmit3DTrap = "agx-submit-3d-trap", gfxAGXSubmit3DWait = "agx-submit-3d-wait"
         case gfxAGXSubmit3DComplete = "agx-submit-3d-complete"
         case gfxAGXSubmitTA3DBlocked = "agx-submit-ta-3d-blocked", gfxAGXSubmitTA3DComplete = "agx-submit-ta-3d-complete"
+        case gfxAGXG14ComputeBadStream = "agx-g14-compute-bad-stream", gfxAGXG14ComputeExec = "agx-g14-compute-exec"
+        case gfxAGXG14DrawBadVDM = "agx-g14-draw-bad-vdm", gfxAGXG14DrawBadTarget = "agx-g14-draw-bad-target"
+        case gfxAGXG14DrawRender = "agx-g14-draw-render"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -111,7 +114,9 @@ enum VPhoneASCEntry {
                                   .gfxAGXSubmitCLTrap, .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete,
                                   .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete,
                                   .gfxAGXSubmit3DTrap, .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete,
-                                  .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete]
+                                  .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete,
+                                  .gfxAGXG14ComputeBadStream, .gfxAGXG14ComputeExec,
+                                  .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -164,17 +169,34 @@ enum VPhoneASCEntry {
             case .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete: .submitTAWork
             case .gfxAGXSubmit3DTrap, .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete: .submit3D
             case .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete: .submitTA3D
+            case .gfxAGXG14ComputeBadStream, .gfxAGXG14ComputeExec: .submitG14Compute
+            case .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawRender:
+                .submitG14Draw(attachmentCacheLines: VPhoneGFXG14Bridge.renderCacheLines)
+            case .gfxAGXG14DrawBadTarget:
+                .submitG14Draw(attachmentCacheLines: VPhoneGFXG14Bridge.badRenderCacheLines)
+            default: nil
+            }
+        }
+        var gfxG14BridgeWorkload: VPhoneGFXG14Bridge.Workload? {
+            switch self {
+            case .gfxAGXG14ComputeBadStream: .computeBadStream
+            case .gfxAGXG14ComputeExec: .compute
+            case .gfxAGXG14DrawBadVDM: .drawBadVDM
+            case .gfxAGXG14DrawBadTarget: .drawBadTarget
+            case .gfxAGXG14DrawRender: .draw
             default: nil
             }
         }
         var gfxAGXAcceptNotificationEnabled: Bool {
             self == .gfxAGXDevCtrlEvent || self == .gfxAGXHaltRecover ||
                 self == .gfxAGXSubmitCLComplete || self == .gfxAGXSubmitTAComplete ||
-                self == .gfxAGXSubmit3DComplete || self == .gfxAGXSubmitTA3DComplete
+                self == .gfxAGXSubmit3DComplete || self == .gfxAGXSubmitTA3DComplete ||
+                gfxG14BridgeWorkload != nil
         }
         var gfxGPUCompletionIRQEnabled: Bool {
             self == .gfxAGXSubmitCLComplete || self == .gfxAGXSubmitTAComplete ||
-                self == .gfxAGXSubmit3DComplete || self == .gfxAGXSubmitTA3DComplete
+                self == .gfxAGXSubmit3DComplete || self == .gfxAGXSubmitTA3DComplete ||
+                gfxG14BridgeWorkload != nil
         }
         var gfxSGXProfile: VPhoneGFXSGXIO.Profile? {
             switch self {
@@ -182,9 +204,10 @@ enum VPhoneASCEntry {
             case .gfxAGXHaltRecover, .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp,
                  .gfxAGXSubmitCLTrap, .gfxAGXSubmitTAKickTrap: .powerUp
             case .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete, .gfxAGXSubmitTAComplete,
-                 .gfxAGXSubmit3DTrap: .submitKick
+                 .gfxAGXSubmit3DTrap, .gfxAGXG14ComputeBadStream, .gfxAGXG14ComputeExec: .submitKick
             case .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete,
                  .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete: .submit3D
+            case .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender: .submitG14
             default: nil
             }
         }
@@ -193,7 +216,8 @@ enum VPhoneASCEntry {
                 self == .gfxAGXSubmitCLTrap || self == .gfxAGXSubmitCLWait || self == .gfxAGXSubmitCLComplete ||
                 self == .gfxAGXSubmitTAKickTrap || self == .gfxAGXSubmitTAComplete ||
                 self == .gfxAGXSubmit3DTrap || self == .gfxAGXSubmit3DWait || self == .gfxAGXSubmit3DComplete ||
-                self == .gfxAGXSubmitTA3DBlocked || self == .gfxAGXSubmitTA3DComplete
+                self == .gfxAGXSubmitTA3DBlocked || self == .gfxAGXSubmitTA3DComplete ||
+                gfxG14BridgeWorkload != nil
         }
         var gfxRecordSGXMMIOFault: Bool {
             self == .gfxAGXGPUMMUTrap || self == .gfxAGXSubmitTATrap || self == .gfxAGXEarlyWakeTrap ||
@@ -221,7 +245,9 @@ enum VPhoneASCEntry {
                  .gfxAGXSubmitCLTrap, .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete,
                  .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete,
                  .gfxAGXSubmit3DTrap, .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete,
-                 .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete: .fenderPower
+                 .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete,
+                 .gfxAGXG14ComputeBadStream, .gfxAGXG14ComputeExec,
+                 .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender: .fenderPower
             default: nil
             }
         }
@@ -641,6 +667,9 @@ enum VPhoneASCEntry {
         let gfxSGX = try mode.gfxSGXProfile.map {
             try VPhoneGFXSGXIO(sgx: board?.devices["sgx"], profile: $0)
         }
+        let gfxG14Bridge = try mode.gfxG14BridgeWorkload.map {
+            try VPhoneGFXG14Bridge(workload: $0)
+        }
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
@@ -885,6 +914,7 @@ enum VPhoneASCEntry {
                                                virtual: image.base, codeEnd: base + UInt64(pages.executableBytes),
                                                gfx: mode.gfxSetup ? tables.map { VPhoneGFXEntry($0, restriction: restriction) } : nil,
                                                gfxCPU: gfxCPU, gfxFender: gfxFender, gfxSGX: gfxSGX, gfxUAT: uat,
+                                               gfxG14Bridge: gfxG14Bridge,
                                                haltStateBuffer: haltStateBuffer,
                                                onHaltState: { observedHaltStates.append($0) },
                                                stageAGXDoorbell: { step in
