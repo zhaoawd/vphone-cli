@@ -956,5 +956,120 @@ private func testGFXUATCommandAndFenderIO() throws {
     try check(taWorkReport.dagInitFlag == 1 && taWorkReport.taRingReadPointer == 0 &&
               taWorkReport.taChannelReadPointer == 0 && taWorkReport.workStamp64 == "0x0" &&
               taWorkReport.workFWStamp32 == 0 && taWorkReport.eventRingWritePointer == 0 &&
-              taWorkReport.secondEventType == nil && taWorkReport.secondEventMask == nil)
+              taWorkReport.secondEventType == nil && taWorkReport.secondEventMask == nil &&
+              taWorkReport.render3DRingReadPointer == nil && taWorkReport.render3DStamp64 == nil)
+
+    // H14: SGX Core `.submit3D` profile (54 WO64, 15 WO32, 2 RW32 + ISP_KICK + 3D status + 2 IRQ bit 10 regs; logLimit = 1024).
+    try check(VPhoneGFXSGXIO.submit3DWriteOnly64Offsets.count == 54 &&
+              VPhoneGFXSGXIO.submit3DWriteOnly32Offsets.count == 15 &&
+              VPhoneGFXSGXIO.submit3DReadWrite32Offsets.count == 2 &&
+              VPhoneGFXSGXIO.submit3DWriteOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.powerUpWriteOnlyOffsets) &&
+              VPhoneGFXSGXIO.submit3DWriteOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.submitKickWriteOnly64Offsets) &&
+              VPhoneGFXSGXIO.submit3DWriteOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.submitKickReadOnly64Offsets) &&
+              VPhoneGFXSGXIO.submit3DWriteOnly64Offsets.isDisjoint(with: VPhoneGFXSGXIO.submitKickReadWrite64Offsets) &&
+              VPhoneGFXSGXIO.submit3DWriteOnly32Offsets.isDisjoint(with: VPhoneGFXSGXIO.submitKickWriteOnly32Offsets) &&
+              VPhoneGFXSGXIO.submit3DWriteOnly32Offsets.isDisjoint(with: VPhoneGFXSGXIO.submitKickReadOnly32Offsets) &&
+              VPhoneGFXSGXIO.submit3DWriteOnly32Offsets.isDisjoint(with: VPhoneGFXSGXIO.submit3DReadWrite32Offsets))
+    // `.submitKick` must strictly reject 3D-only registers and omit 3D fields from KickSummary.
+    try check(sgxKick.kickSummary?.render3DKicks == nil && sgxKick.kickSummary?.pending3DCompleteMask == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + 0x0_1920, width: 8, write: 1) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.ispKickOffset, width: 4, write: 1) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.render3DStatusOffset, width: 8, write: nil) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.render3DCompleteStatusOffset, width: 8, write: nil) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + VPhoneGFXSGXIO.render3DCompleteAckOffset, width: 8, write: 1) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + 0x1_6830, width: 4, write: nil) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + 0x1_6838, width: 4, write: 0) == nil)
+    try check(sgxKick.access(ipa: sgxKick.base + 0x1_5020, width: 8, write: 0) == nil)
+
+    var sgx3D = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submit3D)
+    try check(sgx3D.logLimit == 1024 && !sgx3D.hasPendingGPUIRQ)
+    try check(sgx3D.kickSummary == .init(cdmKicks: 0, vdmKicks: 0, render3DKicks: 0,
+                                         gpuIRQDeliveries: 0,
+                                         pendingGPUIRQStatus: "0x0",
+                                         pendingCDMCompleteMask: "0x0",
+                                         pendingTACompleteMask: "0x0",
+                                         pending3DCompleteMask: "0x0"))
+    // Slot selection (+0x100e0) + ISP_KICK (+0x10040) derives 3D slot mask (slot 2 -> 0x4), resets +0x16038 to 0,
+    // and raises/ACKs GPU IRQ bit 10 (0x400) + +0x10aa0/+0x10aa8 + sets +0x16038 = 1.
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.render3DSlotSelectOffset, width: 8, write: 2) == 2)
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.ispKickOffset, width: 4, write: nil) == nil)
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.ispKickOffset, width: 8, write: 1) == nil)
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.ispKickOffset, width: 4, write: 1) == 1)
+    try check(sgx3D.render3DKickCount == 1 && sgx3D.last3DSlotMask == 0x4 &&
+              sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.render3DStatusOffset, width: 8, write: nil) == 0)
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.render3DStatusOffset, width: 8, write: 1) == nil)
+    sgx3D.raise3DCompletionIRQ()
+    try check(sgx3D.hasPendingGPUIRQ && sgx3D.render3DIRQDeliveredCount == 1 && sgx3D.gpuIRQDeliveredCount == 1 &&
+              sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.gpuIRQStatusOffset, width: 8, write: nil) == 0x400 &&
+              sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.render3DCompleteStatusOffset, width: 8, write: nil) == 0x4 &&
+              sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.render3DStatusOffset, width: 8, write: nil) == 1)
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.render3DCompleteStatusOffset, width: 8, write: 0) == nil)
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.render3DCompleteAckOffset, width: 8, write: nil) == nil)
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.gpuIRQAckOffset, width: 8, write: 0x400) == 0x400 &&
+              sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.render3DCompleteAckOffset, width: 8, write: 0x4) == 0x4 &&
+              !sgx3D.hasPendingGPUIRQ && sgx3D.render3DCompleteMask == 0)
+    // Next ISP kick clears +0x16038 back to 0 until the next 3D completion IRQ.
+    try check(sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.ispKickOffset, width: 4, write: 1) == 1 &&
+              sgx3D.access(ipa: sgx3D.base + VPhoneGFXSGXIO.render3DStatusOffset, width: 8, write: nil) == 0)
+    // 32-bit R/W sync registers (+0x16830, +0x16838) and strict rejection of unhit offsets in `.submit3D`.
+    try check(sgx3D.access(ipa: sgx3D.base + 0x1_6830, width: 4, write: 0x12) == 0x12 &&
+              sgx3D.access(ipa: sgx3D.base + 0x1_6830, width: 4, write: nil) == 0x12 &&
+              sgx3D.access(ipa: sgx3D.base + 0x1_6838, width: 4, write: 0x34) == 0x34 &&
+              sgx3D.access(ipa: sgx3D.base + 0x1_6838, width: 4, write: nil) == 0x34)
+    for badOff: UInt64 in [0x0_40D0, 0x1_0A50, 0x1_0AB0, 0x1_1900, 0x1_68D8, 0x1_6908, 0x1_7040] {
+        try check(sgx3D.access(ipa: sgx3D.base + badOff, width: 4, write: nil) == nil)
+        try check(sgx3D.access(ipa: sgx3D.base + badOff, width: 4, write: 0) == nil)
+        try check(sgx3D.access(ipa: sgx3D.base + badOff, width: 8, write: nil) == nil)
+        try check(sgx3D.access(ipa: sgx3D.base + badOff, width: 8, write: 0) == nil)
+    }
+    var sgx3DBounded = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submit3D)
+    for _ in 0 ..< 1024 { try check(sgx3DBounded.access(ipa: sgx3DBounded.base + VPhoneGFXSGXIO.render3DStatusOffset, width: 8, write: nil) == 0) }
+    try check(sgx3DBounded.access(ipa: sgx3DBounded.base + VPhoneGFXSGXIO.render3DStatusOffset, width: 8, write: nil) == nil &&
+              sgx3DBounded.log.count == 1024)
+
+    // H14 3D & TA->3D barrier UAT layouts, snapshot validation, and reports.
+    let render3D = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submit3D)
+    try check(render3D.sgxCorePhysical == sgxPower.base &&
+              render3D.h14DataBase == basePA + VPhoneGFXUATLayout.h14DataOffset &&
+              render3D.initialH14Data?.count == VPhoneGFXUATLayout.h14DataBytes &&
+              render3D.doorbellMessages == [VPhoneGFXUATLayout.taDoorbellMessage] &&
+              render3D.doorbellWritePointerOffset(step: 0) == nil &&
+              render3D.doorbellH14WritePointerOffset(step: 0) == VPhoneGFXUATLayout.h14Render3DRingWritePtrOffset &&
+              render3D.doorbellH14WritePointerOffset(step: 1) == nil)
+    try rejects {
+        _ = try render3D.report(gptbat: emptyGPT, ppl: render3D.initialPPL,
+                                sharedData: render3D.initialSharedData, h11Data: render3D.initialH11Data, h14Data: nil)
+    }
+    try rejects {
+        _ = try render3D.report(gptbat: emptyGPT, ppl: render3D.initialPPL,
+                                sharedData: render3D.initialSharedData, h11Data: render3D.initialH11Data,
+                                h14Data: Data(count: 16))
+    }
+    try rejects {
+        _ = try taWork.report(gptbat: emptyGPT, ppl: taWork.initialPPL,
+                              sharedData: taWork.initialSharedData, h11Data: taWork.initialH11Data,
+                              h14Data: Data(count: VPhoneGFXUATLayout.h14DataBytes))
+    }
+    let render3DReport = try render3D.report(gptbat: emptyGPT, ppl: render3D.initialPPL,
+                                             sharedData: render3D.initialSharedData,
+                                             h11Data: render3D.initialH11Data,
+                                             h14Data: render3D.initialH14Data)
+    try check(render3DReport.dagInitFlag == 1 && render3DReport.taRingReadPointer == nil &&
+              render3DReport.render3DRingReadPointer == 0 && render3DReport.render3DChannelReadPointer == 0 &&
+              render3DReport.render3DStamp64 == "0x0" && render3DReport.render3DFWStamp32 == 0 &&
+              render3DReport.eventRingWritePointer == 0 && render3DReport.thirdEventType == nil &&
+              render3DReport.fourthEventType == nil)
+    let ta3D = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitTA3D)
+    try check(ta3D.sgxCorePhysical == sgxPower.base &&
+              ta3D.h14DataBase == basePA + VPhoneGFXUATLayout.h14DataOffset &&
+              ta3D.doorbellMessages == [VPhoneGFXUATLayout.taDoorbellMessage] &&
+              ta3D.doorbellWritePointerOffset(step: 0) == VPhoneGFXUATLayout.h11TARingWritePtrOffset &&
+              ta3D.doorbellH14WritePointerOffset(step: 0) == VPhoneGFXUATLayout.h14Render3DRingWritePtrOffset)
+    let ta3DReport = try ta3D.report(gptbat: emptyGPT, ppl: ta3D.initialPPL,
+                                     sharedData: ta3D.initialSharedData,
+                                     h11Data: ta3D.initialH11Data,
+                                     h14Data: ta3D.initialH14Data)
+    try check(ta3DReport.dagInitFlag == 1 && ta3DReport.taRingReadPointer == 0 &&
+              ta3DReport.render3DRingReadPointer == 0 && ta3DReport.workStamp64 == "0x0" &&
+              ta3DReport.render3DStamp64 == "0x0" && ta3DReport.eventRingWritePointer == 0)
 }

@@ -36,6 +36,9 @@ enum VPhoneASCEntry {
         case gfxAGXSubmitCLTrap = "agx-submit-cl-trap", gfxAGXSubmitCLWait = "agx-submit-cl-wait"
         case gfxAGXSubmitCLComplete = "agx-submit-cl-complete"
         case gfxAGXSubmitTAKickTrap = "agx-submit-ta-kick-trap", gfxAGXSubmitTAComplete = "agx-submit-ta-complete"
+        case gfxAGXSubmit3DTrap = "agx-submit-3d-trap", gfxAGXSubmit3DWait = "agx-submit-3d-wait"
+        case gfxAGXSubmit3DComplete = "agx-submit-3d-complete"
+        case gfxAGXSubmitTA3DBlocked = "agx-submit-ta-3d-blocked", gfxAGXSubmitTA3DComplete = "agx-submit-ta-3d-complete"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -106,7 +109,9 @@ enum VPhoneASCEntry {
                                   .gfxAGXHaltBadCookie, .gfxAGXHaltWait, .gfxAGXHaltRecover,
                                   .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp,
                                   .gfxAGXSubmitCLTrap, .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete,
-                                  .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete]
+                                  .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete,
+                                  .gfxAGXSubmit3DTrap, .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete,
+                                  .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -157,29 +162,38 @@ enum VPhoneASCEntry {
             case .gfxAGXHaltRecover: .hostHaltRecover
             case .gfxAGXSubmitCLTrap, .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete: .submitCompute
             case .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete: .submitTAWork
+            case .gfxAGXSubmit3DTrap, .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete: .submit3D
+            case .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete: .submitTA3D
             default: nil
             }
         }
         var gfxAGXAcceptNotificationEnabled: Bool {
             self == .gfxAGXDevCtrlEvent || self == .gfxAGXHaltRecover ||
-                self == .gfxAGXSubmitCLComplete || self == .gfxAGXSubmitTAComplete
+                self == .gfxAGXSubmitCLComplete || self == .gfxAGXSubmitTAComplete ||
+                self == .gfxAGXSubmit3DComplete || self == .gfxAGXSubmitTA3DComplete
         }
         var gfxGPUCompletionIRQEnabled: Bool {
-            self == .gfxAGXSubmitCLComplete || self == .gfxAGXSubmitTAComplete
+            self == .gfxAGXSubmitCLComplete || self == .gfxAGXSubmitTAComplete ||
+                self == .gfxAGXSubmit3DComplete || self == .gfxAGXSubmitTA3DComplete
         }
         var gfxSGXProfile: VPhoneGFXSGXIO.Profile? {
             switch self {
             case .gfxAGXGPUMMUFlush: .mmuFlush
             case .gfxAGXHaltRecover, .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp,
                  .gfxAGXSubmitCLTrap, .gfxAGXSubmitTAKickTrap: .powerUp
-            case .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete, .gfxAGXSubmitTAComplete: .submitKick
+            case .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete, .gfxAGXSubmitTAComplete,
+                 .gfxAGXSubmit3DTrap: .submitKick
+            case .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete,
+                 .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete: .submit3D
             default: nil
             }
         }
         var gfxFenderPowerUpEnabled: Bool {
             self == .gfxAGXHaltRecover || self == .gfxAGXEarlyWakePowerUp || self == .gfxAGXSubmitTAPowerUp ||
                 self == .gfxAGXSubmitCLTrap || self == .gfxAGXSubmitCLWait || self == .gfxAGXSubmitCLComplete ||
-                self == .gfxAGXSubmitTAKickTrap || self == .gfxAGXSubmitTAComplete
+                self == .gfxAGXSubmitTAKickTrap || self == .gfxAGXSubmitTAComplete ||
+                self == .gfxAGXSubmit3DTrap || self == .gfxAGXSubmit3DWait || self == .gfxAGXSubmit3DComplete ||
+                self == .gfxAGXSubmitTA3DBlocked || self == .gfxAGXSubmitTA3DComplete
         }
         var gfxRecordSGXMMIOFault: Bool {
             self == .gfxAGXGPUMMUTrap || self == .gfxAGXSubmitTATrap || self == .gfxAGXEarlyWakeTrap ||
@@ -205,7 +219,9 @@ enum VPhoneASCEntry {
                  .gfxAGXHaltBadCookie, .gfxAGXHaltWait, .gfxAGXHaltRecover,
                  .gfxAGXEarlyWakePowerUp, .gfxAGXSubmitTAPowerUp,
                  .gfxAGXSubmitCLTrap, .gfxAGXSubmitCLWait, .gfxAGXSubmitCLComplete,
-                 .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete: .fenderPower
+                 .gfxAGXSubmitTAKickTrap, .gfxAGXSubmitTAComplete,
+                 .gfxAGXSubmit3DTrap, .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete,
+                 .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete: .fenderPower
             default: nil
             }
         }
@@ -710,11 +726,13 @@ enum VPhoneASCEntry {
         var uatPPL: UnsafeMutableRawPointer?
         var uatSharedData: UnsafeMutableRawPointer?
         var uatH11Data: UnsafeMutableRawPointer?
+        var uatH14Data: UnsafeMutableRawPointer?
         var uatSharedTables: UnsafeMutableRawPointer?
         var uatMapped = [(UInt64, Int)]()
         defer {
             for (ipa, length) in uatMapped.reversed() { hv_vm_unmap(ipa, length) }
             if let uatSharedTables { munmap(uatSharedTables, VPhoneGFXUATLayout.sharedTableBytes) }
+            if let uatH14Data { munmap(uatH14Data, VPhoneGFXUATLayout.h14DataBytes) }
             if let uatH11Data { munmap(uatH11Data, VPhoneGFXUATLayout.h11DataBytes) }
             if let uatSharedData { munmap(uatSharedData, VPhoneGFXUATLayout.sharedDataBytes) }
             if let uatPPL { munmap(uatPPL, VPhoneGFXUATLayout.pplSize) }
@@ -756,6 +774,14 @@ enum VPhoneASCEntry {
                                      count: VPhoneGFXUATLayout.h11DataBytes)
                 try requireHV(hv_vm_map(h11Mem, h11Base, VPhoneGFXUATLayout.h11DataBytes, rw), "map GFX H11 shared data")
                 uatMapped.append((h11Base, VPhoneGFXUATLayout.h11DataBytes))
+            }
+            if let h14Base = uat.h14DataBase, let initialH14 = uat.initialH14Data {
+                let h14Mem = try allocUAT(VPhoneGFXUATLayout.h14DataBytes)
+                uatH14Data = h14Mem
+                initialH14.copyBytes(to: h14Mem.assumingMemoryBound(to: UInt8.self),
+                                     count: VPhoneGFXUATLayout.h14DataBytes)
+                try requireHV(hv_vm_map(h14Mem, h14Base, VPhoneGFXUATLayout.h14DataBytes, rw), "map GFX H14 shared data")
+                uatMapped.append((h14Base, VPhoneGFXUATLayout.h14DataBytes))
             }
             try requireHV(hv_vm_map(tableMem, uat.sharedL2Base, VPhoneGFXUATLayout.sharedTableBytes, UInt64(HV_MEMORY_READ)),
                           "map GFX shared L2/L3 tables")
@@ -862,11 +888,17 @@ enum VPhoneASCEntry {
                                                haltStateBuffer: haltStateBuffer,
                                                onHaltState: { observedHaltStates.append($0) },
                                                stageAGXDoorbell: { step in
+                                                   let one = UInt32(1).littleEndian
                                                    if let uat, let uatH11Data,
                                                       let offset = uat.doorbellWritePointerOffset(step: step) {
-                                                       let one = UInt32(1).littleEndian
                                                        UnsafeMutableRawBufferPointer(start: uatH11Data,
                                                                                      count: VPhoneGFXUATLayout.h11DataBytes)
+                                                           .storeBytes(of: one, toByteOffset: offset, as: UInt32.self)
+                                                   }
+                                                   if let uat, let uatH14Data,
+                                                      let offset = uat.doorbellH14WritePointerOffset(step: step) {
+                                                       UnsafeMutableRawBufferPointer(start: uatH14Data,
+                                                                                     count: VPhoneGFXUATLayout.h14DataBytes)
                                                            .storeBytes(of: one, toByteOffset: offset, as: UInt32.self)
                                                    }
                                                },
@@ -929,7 +961,8 @@ enum VPhoneASCEntry {
                 let ppl = Data(bytes: uatPPL, count: VPhoneGFXUATLayout.pplSize)
                 let shared = Data(bytes: uatSharedData, count: VPhoneGFXUATLayout.sharedDataBytes)
                 let h11 = uatH11Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h11DataBytes) }
-                result.gfxUAT = try uat.report(gptbat: gpt, ppl: ppl, sharedData: shared, h11Data: h11,
+                let h14 = uatH14Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h14DataBytes) }
+                result.gfxUAT = try uat.report(gptbat: gpt, ppl: ppl, sharedData: shared, h11Data: h11, h14Data: h14,
                                                observedHaltStates: observedHaltStates.isEmpty ? nil : observedHaltStates)
             }
             return result

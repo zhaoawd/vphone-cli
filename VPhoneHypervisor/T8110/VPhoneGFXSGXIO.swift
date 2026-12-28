@@ -20,6 +20,10 @@ import Foundation
 ///   kick (`+0x10180` CDM_KICK, `+0x16850` VDM_KICK), fault/status, and GPU
 ///   IRQ status/ACK registers (`+0x10a10/+0x10a18`, `+0x10ad0/+0x10ad8`,
 ///   `+0x10a40/+0x10a48`).
+/// - `.submit3D`: models `.submitKick` plus the exact 32-bit and 64-bit ISP/3D
+///   (Render 3D, opcode 7/8) hardware submission, kick (`+0x10040` ISP_KICK),
+///   completion status (`+0x16038`), TA/3D sync reads (`+0x16830`/`+0x16838`),
+///   and GPU IRQ bit 10 status/ACK registers (`+0x10aa0/+0x10aa8`).
 ///
 /// Rejects all unmodeled offsets, wrong widths, unaligned addresses, and
 /// disallowed access directions.
@@ -28,6 +32,7 @@ struct VPhoneGFXSGXIO {
         case mmuFlush
         case powerUp
         case submitKick
+        case submit3D
     }
 
     struct Access: Encodable, Equatable {
@@ -40,26 +45,48 @@ struct VPhoneGFXSGXIO {
     struct KickSummary: Encodable, Equatable {
         let cdmKicks: Int
         let vdmKicks: Int
+        let render3DKicks: Int?
         let gpuIRQDeliveries: Int
         let pendingGPUIRQStatus: String
         let pendingCDMCompleteMask: String
         let pendingTACompleteMask: String
+        let pending3DCompleteMask: String?
+
+        init(cdmKicks: Int, vdmKicks: Int, render3DKicks: Int? = nil,
+             gpuIRQDeliveries: Int, pendingGPUIRQStatus: String,
+             pendingCDMCompleteMask: String, pendingTACompleteMask: String,
+             pending3DCompleteMask: String? = nil) {
+            self.cdmKicks = cdmKicks
+            self.vdmKicks = vdmKicks
+            self.render3DKicks = render3DKicks
+            self.gpuIRQDeliveries = gpuIRQDeliveries
+            self.pendingGPUIRQStatus = pendingGPUIRQStatus
+            self.pendingCDMCompleteMask = pendingCDMCompleteMask
+            self.pendingTACompleteMask = pendingTACompleteMask
+            self.pending3DCompleteMask = pending3DCompleteMask
+        }
     }
 
     static let apertureSize: UInt64 = 0x2_0000
     static let mmuFlushCommandOffset: UInt64 = 0x1_8030
     static let mmuFlushStatusOffset: UInt64 = 0x1_8038
+    static let render3DSlotSelectOffset: UInt64 = 0x1_00E0
     static let taSlotSelectOffset: UInt64 = 0x1_00E8
     static let cdmSlotSelectOffset: UInt64 = 0x1_00F0
+    static let ispKickOffset: UInt64 = 0x1_0040
     static let cdmKickOffset: UInt64 = 0x1_0180
+    static let render3DStatusOffset: UInt64 = 0x1_6038
     static let vdmKickOffset: UInt64 = 0x1_6850
     static let gpuIRQStatusOffset: UInt64 = 0x1_0A10
     static let gpuIRQAckOffset: UInt64 = 0x1_0A18
     static let taCompleteStatusOffset: UInt64 = 0x1_0A40
     static let taCompleteAckOffset: UInt64 = 0x1_0A48
+    static let render3DCompleteStatusOffset: UInt64 = 0x1_0AA0
+    static let render3DCompleteAckOffset: UInt64 = 0x1_0AA8
     static let cdmCompleteStatusOffset: UInt64 = 0x1_0AD0
     static let cdmCompleteAckOffset: UInt64 = 0x1_0AD8
     static let gpuIRQBitTA: UInt64 = 0x0000_0004
+    static let gpuIRQBit3D: UInt64 = 0x0000_0400
     static let gpuIRQBitCDM: UInt64 = 0x0002_0000
 
     /// Exact 84 unique 64-bit write-only SGX Core offsets grounded in
@@ -148,6 +175,40 @@ struct VPhoneGFXSGXIO {
         0x1_68B8, 0x1_6920, 0x1_A450,
     ]
 
+    /// Exact 54 unique 64-bit write-only SGX Core offsets grounded in the
+    /// scheduler 3D-active write (`0x138cc`) and `Start3D` (opcode 7, `0x14894..0x15f84`).
+    static let submit3DWriteOnly64Offsets: Set<UInt64> = [
+        0x0_1920,
+        0x1_0008, 0x1_0018, 0x1_0038, 0x1_0068, 0x1_00A0, 0x1_00B8, 0x1_00C0,
+        0x1_1820, 0x1_1828, 0x1_18A0,
+        0x1_20A0,
+        0x1_5020, 0x1_5048, 0x1_5068, 0x1_5070,
+        0x1_5100, 0x1_5108,
+        0x1_5210, 0x1_5220, 0x1_5228, 0x1_5230, 0x1_5238,
+        0x1_5310, 0x1_5318, 0x1_5320, 0x1_5328, 0x1_5330, 0x1_5338, 0x1_5340, 0x1_5348, 0x1_5350,
+        0x1_5368, 0x1_5370,
+        0x1_53C0, 0x1_53C8, 0x1_53D0, 0x1_53D8,
+        0x1_5400, 0x1_5408, 0x1_5410, 0x1_5418, 0x1_5420, 0x1_5428, 0x1_5430, 0x1_5438,
+        0x1_6058, 0x1_6060, 0x1_6098,
+        0x1_6428, 0x1_6430,
+        0x1_68C0, 0x1_68D0, 0x1_6900,
+    ]
+
+    /// Exact 15 unique 32-bit write-only SGX Core offsets grounded in `Start3D` (opcode 7).
+    static let submit3DWriteOnly32Offsets: Set<UInt64> = [
+        0x1_0050, 0x1_00B0, 0x1_00D8, 0x1_0210,
+        0x1_1F78,
+        0x1_5130, 0x1_5138,
+        0x1_5300, 0x1_5308, 0x1_5358, 0x1_5378, 0x1_5380,
+        0x1_6090, 0x1_6450, 0x1_68F0,
+    ]
+
+    /// Exact 32-bit R/W SGX Core offsets grounded in `Start3D` (`+0x16838` W),
+    /// `StartTA` (`+0x16830` W), and `Finish3D` (`+0x16838` R, `+0x16830` R).
+    static let submit3DReadWrite32Offsets: Set<UInt64> = [
+        0x1_6830, 0x1_6838,
+    ]
+
     let base: UInt64
     let size: UInt64
     let profile: Profile
@@ -155,26 +216,35 @@ struct VPhoneGFXSGXIO {
     private(set) var lastFlushCommand: UInt64?
     private(set) var cdmKickCount = 0
     private(set) var vdmKickCount = 0
+    private(set) var render3DKickCount = 0
     private(set) var lastCDMSlotMask: UInt64 = 1
     private(set) var lastVDMSlotMask: UInt64 = 1
-    private(set) var gpuIRQDeliveredCount = 0
+    private(set) var last3DSlotMask: UInt64 = 1
+    private(set) var cdmIRQDeliveredCount = 0
+    private(set) var vdmIRQDeliveredCount = 0
+    private(set) var render3DIRQDeliveredCount = 0
+    var gpuIRQDeliveredCount: Int { cdmIRQDeliveredCount + vdmIRQDeliveredCount + render3DIRQDeliveredCount }
     private(set) var gpuIRQStatus: UInt64 = 0
     private(set) var cdmCompleteMask: UInt64 = 0
     private(set) var taCompleteMask: UInt64 = 0
+    private(set) var render3DCompleteMask: UInt64 = 0
+    private(set) var render3DStatus: UInt64 = 0
     private(set) var registers = [UInt64: UInt64]()
     private(set) var log = [Access]()
 
     var hasPendingGPUIRQ: Bool { gpuIRQStatus != 0 }
 
     var kickSummary: KickSummary? {
-        guard profile == .submitKick else { return nil }
+        guard profile == .submitKick || profile == .submit3D else { return nil }
         func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
         return KickSummary(cdmKicks: cdmKickCount,
                            vdmKicks: vdmKickCount,
+                           render3DKicks: profile == .submit3D ? render3DKickCount : nil,
                            gpuIRQDeliveries: gpuIRQDeliveredCount,
                            pendingGPUIRQStatus: hex(gpuIRQStatus),
                            pendingCDMCompleteMask: hex(cdmCompleteMask),
-                           pendingTACompleteMask: hex(taCompleteMask))
+                           pendingTACompleteMask: hex(taCompleteMask),
+                           pending3DCompleteMask: profile == .submit3D ? hex(render3DCompleteMask) : nil)
     }
 
     init(sgx: VPhoneD16Device?, profile: Profile) throws {
@@ -192,29 +262,40 @@ struct VPhoneGFXSGXIO {
         case .mmuFlush: 64
         case .powerUp: 256
         case .submitKick: 512
+        case .submit3D: 1024
         }
     }
 
     mutating func raiseCDMCompletionIRQ(slotMask: UInt64? = nil) {
         let mask = slotMask ?? lastCDMSlotMask
-        guard profile == .submitKick, mask != 0 else { return }
+        guard profile == .submitKick || profile == .submit3D, mask != 0 else { return }
         gpuIRQStatus |= Self.gpuIRQBitCDM
         cdmCompleteMask |= mask
-        gpuIRQDeliveredCount += 1
+        cdmIRQDeliveredCount += 1
     }
 
     mutating func raiseTACompletionIRQ(slotMask: UInt64? = nil) {
         let mask = slotMask ?? lastVDMSlotMask
-        guard profile == .submitKick, mask != 0 else { return }
+        guard profile == .submitKick || profile == .submit3D, mask != 0 else { return }
         gpuIRQStatus |= Self.gpuIRQBitTA
         taCompleteMask |= mask
-        gpuIRQDeliveredCount += 1
+        vdmIRQDeliveredCount += 1
+    }
+
+    mutating func raise3DCompletionIRQ(slotMask: UInt64? = nil) {
+        let mask = slotMask ?? last3DSlotMask
+        guard profile == .submit3D, mask != 0 else { return }
+        gpuIRQStatus |= Self.gpuIRQBit3D
+        render3DCompleteMask |= mask
+        render3DStatus = 1
+        render3DIRQDeliveredCount += 1
     }
 
     mutating func access(ipa: UInt64, width: UInt32, write: UInt64?) -> UInt64? {
         guard log.count < logLimit, ipa >= base else { return nil }
+        let isSubmit = profile == .submitKick || profile == .submit3D
         if width == 4 {
-            guard profile == .submitKick, ipa - base <= size - 4, ipa.isMultiple(of: 4) else { return nil }
+            guard isSubmit, ipa - base <= size - 4, ipa.isMultiple(of: 4) else { return nil }
             let offset = ipa - base
             if offset == Self.cdmKickOffset {
                 guard let write else { return nil }
@@ -236,7 +317,30 @@ struct VPhoneGFXSGXIO {
                 log.append(.init(offset: offset, width: width, write: true, value: value))
                 return value
             }
-            if Self.submitKickWriteOnly32Offsets.contains(offset) {
+            if profile == .submit3D, offset == Self.ispKickOffset {
+                guard let write else { return nil }
+                let value = write & 0xFFFF_FFFF
+                let slot = (registers[Self.render3DSlotSelectOffset] ?? 0) & 63
+                last3DSlotMask = UInt64(1) << slot
+                render3DKickCount += 1
+                render3DStatus = 0
+                registers[offset] = value
+                log.append(.init(offset: offset, width: width, write: true, value: value))
+                return value
+            }
+            if profile == .submit3D, Self.submit3DReadWrite32Offsets.contains(offset) {
+                let value: UInt64
+                if let write {
+                    value = write & 0xFFFF_FFFF
+                    registers[offset] = value
+                } else {
+                    value = (registers[offset] ?? 0) & 0xFFFF_FFFF
+                }
+                log.append(.init(offset: offset, width: width, write: write != nil, value: value))
+                return value
+            }
+            if Self.submitKickWriteOnly32Offsets.contains(offset) ||
+                (profile == .submit3D && Self.submit3DWriteOnly32Offsets.contains(offset)) {
                 guard let write else { return nil }
                 let value = write & 0xFFFF_FFFF
                 registers[offset] = value
@@ -268,7 +372,7 @@ struct VPhoneGFXSGXIO {
         default:
             break
         }
-        guard profile == .powerUp || profile == .submitKick else { return nil }
+        guard profile == .powerUp || isSubmit else { return nil }
         if Self.powerUpWriteOnlyOffsets.contains(offset) {
             guard let write else { return nil }
             registers[offset] = write
@@ -292,7 +396,7 @@ struct VPhoneGFXSGXIO {
             log.append(.init(offset: offset, width: width, write: write != nil, value: value))
             return value
         }
-        guard profile == .submitKick else { return nil }
+        guard isSubmit else { return nil }
         switch offset {
         case Self.gpuIRQStatusOffset:
             guard write == nil else { return nil }
@@ -324,10 +428,26 @@ struct VPhoneGFXSGXIO {
             taCompleteMask &= ~write
             log.append(.init(offset: offset, width: width, write: true, value: write))
             return write
+        case Self.render3DCompleteStatusOffset where profile == .submit3D:
+            guard write == nil else { return nil }
+            let value = render3DCompleteMask
+            log.append(.init(offset: offset, width: width, write: false, value: value))
+            return value
+        case Self.render3DCompleteAckOffset where profile == .submit3D:
+            guard let write else { return nil }
+            render3DCompleteMask &= ~write
+            log.append(.init(offset: offset, width: width, write: true, value: write))
+            return write
+        case Self.render3DStatusOffset where profile == .submit3D:
+            guard write == nil else { return nil }
+            let value = render3DStatus
+            log.append(.init(offset: offset, width: width, write: false, value: value))
+            return value
         default:
             break
         }
-        if Self.submitKickWriteOnly64Offsets.contains(offset) {
+        if Self.submitKickWriteOnly64Offsets.contains(offset) ||
+            (profile == .submit3D && Self.submit3DWriteOnly64Offsets.contains(offset)) {
             guard let write else { return nil }
             registers[offset] = write
             log.append(.init(offset: offset, width: width, write: true, value: write))

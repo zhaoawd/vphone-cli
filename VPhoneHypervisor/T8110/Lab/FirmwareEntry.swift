@@ -613,16 +613,22 @@ enum VPhoneFirmwareEntry {
             if translated, gfxGPUCompletionIRQ, fifo?.power == .online, fault.syndrome >> 26 == 1,
                fault.syndrome & 3 == 0, !pendingIRQ, fifo?.messagesForIOP == 0,
                io?.canReceive(on: .gpu) == true, let sgx = gfxSGX {
-                if sgx.cdmKickCount > sgx.gpuIRQDeliveredCount {
+                if sgx.cdmKickCount > sgx.cdmIRQDeliveredCount {
                     gfxSGX?.raiseCDMCompletionIRQ()
                     guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for CDM completion IRQ")
                     continue
                 }
-                if sgx.vdmKickCount > sgx.gpuIRQDeliveredCount {
+                if sgx.vdmKickCount > sgx.vdmIRQDeliveredCount {
                     gfxSGX?.raiseTACompletionIRQ()
                     guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for VDM completion IRQ")
+                    continue
+                }
+                if sgx.render3DKickCount > sgx.render3DIRQDeliveredCount {
+                    gfxSGX?.raise3DCompletionIRQ()
+                    guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for 3D completion IRQ")
                     continue
                 }
             }
