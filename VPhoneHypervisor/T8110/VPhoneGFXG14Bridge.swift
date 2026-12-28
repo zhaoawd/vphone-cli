@@ -22,6 +22,17 @@ final class VPhoneGFXG14Bridge {
         case chain = "chain"
         case chainBlocked = "chain-blocked"
         case chainDCP = "chain-dcp"
+        case concurrentPipes = "concurrent-pipes"
+        case multiSlot = "multi-slot"
+        case multiFrame = "multi-frame"
+        case faultPage = "fault-page"
+        case faultRecover = "fault-recover"
+    }
+
+    enum KickOutcome: Equatable {
+        case completed
+        case rejected
+        case pageFault(mmuFaultInfo: UInt64, faultVA: UInt64)
     }
 
     struct DCPScanout: Encodable, Equatable {
@@ -78,6 +89,67 @@ final class VPhoneGFXG14Bridge {
         let renderOutputSHA256: String?
         let attachmentRangeReleased: Bool?
         let dcpScanout: DCPScanout?
+        let computeDispatches: Int?
+        let computeDispatchSHA256s: [String]?
+        let renderFrames: Int?
+        let renderFrameSHA256s: [String]?
+        let faultedVA: String?
+        let faultInterruptCount: Int?
+
+        init(workload: String, status: String, rejectionStage: String?, rejectionReason: String?,
+             cdmStreamBase: String?, cdmStreamLength: Int?, cdmShaderBase: String?,
+             computeLaunches: Int?, computeBarriers: Int?, computeThreads: Int?,
+             computeOutputAddress: String?, computeOutputBytes: Int?, computeOutputSHA256: String?,
+             computeSampleOutputs: [Float]?, vdmStreamBase: String?, vdmStreamLength: Int?,
+             taShaderBase: String?, taWidth: Int?, taHeight: Int?, taTiles: String?,
+             render3DShaderBase: String?, render3DWidth: Int?, render3DHeight: Int?, render3DTiles: String?,
+             renderTargetAddress: String?, renderTargetBytes: Int?, meshCount: Int?, triangleCount: Int?,
+             nonzeroPixels: Int?, cornerPixelBGRA: String?, centerPixelBGRA: String?,
+             renderOutputSHA256: String?, attachmentRangeReleased: Bool?, dcpScanout: DCPScanout?,
+             computeDispatches: Int? = nil, computeDispatchSHA256s: [String]? = nil,
+             renderFrames: Int? = nil, renderFrameSHA256s: [String]? = nil,
+             faultedVA: String? = nil, faultInterruptCount: Int? = nil) {
+            self.workload = workload
+            self.status = status
+            self.rejectionStage = rejectionStage
+            self.rejectionReason = rejectionReason
+            self.cdmStreamBase = cdmStreamBase
+            self.cdmStreamLength = cdmStreamLength
+            self.cdmShaderBase = cdmShaderBase
+            self.computeLaunches = computeLaunches
+            self.computeBarriers = computeBarriers
+            self.computeThreads = computeThreads
+            self.computeOutputAddress = computeOutputAddress
+            self.computeOutputBytes = computeOutputBytes
+            self.computeOutputSHA256 = computeOutputSHA256
+            self.computeSampleOutputs = computeSampleOutputs
+            self.vdmStreamBase = vdmStreamBase
+            self.vdmStreamLength = vdmStreamLength
+            self.taShaderBase = taShaderBase
+            self.taWidth = taWidth
+            self.taHeight = taHeight
+            self.taTiles = taTiles
+            self.render3DShaderBase = render3DShaderBase
+            self.render3DWidth = render3DWidth
+            self.render3DHeight = render3DHeight
+            self.render3DTiles = render3DTiles
+            self.renderTargetAddress = renderTargetAddress
+            self.renderTargetBytes = renderTargetBytes
+            self.meshCount = meshCount
+            self.triangleCount = triangleCount
+            self.nonzeroPixels = nonzeroPixels
+            self.cornerPixelBGRA = cornerPixelBGRA
+            self.centerPixelBGRA = centerPixelBGRA
+            self.renderOutputSHA256 = renderOutputSHA256
+            self.attachmentRangeReleased = attachmentRangeReleased
+            self.dcpScanout = dcpScanout
+            self.computeDispatches = computeDispatches
+            self.computeDispatchSHA256s = computeDispatchSHA256s
+            self.renderFrames = renderFrames
+            self.renderFrameSHA256s = renderFrameSHA256s
+            self.faultedVA = faultedVA
+            self.faultInterruptCount = faultInterruptCount
+        }
     }
 
     // Guest GPU virtual addresses mapped in UAT context 1 (`0x1_0000_0000+`).
@@ -89,6 +161,11 @@ final class VPhoneGFXG14Bridge {
     static let computeInputVA: UInt64 = 0x0000_0001_0000_C000
     static let outputBufferVA: UInt64 = 0x0000_0001_0001_0000
     static let vertexBufferVA: UInt64 = 0x0000_0001_0001_4000
+    static let cdmStream2VA: UInt64 = 0x0000_0001_0001_8000
+    static let computeInput2VA: UInt64 = 0x0000_0001_0001_C000
+    /// Intentionally unmapped guest GPU virtual address used to trigger a genuine
+    /// UAT page-fault translation error and GPU page-fault IRQ bit 35.
+    static let unmappedFaultVA: UInt64 = 0x0000_0001_000F_0000
     static let renderWidth = 64
     static let renderHeight = 64
     static let renderStride = renderWidth * 4
@@ -153,18 +230,24 @@ final class VPhoneGFXG14Bridge {
     private var renderOutputSHA256: String?
     private var saw3DAttachmentProgrammed = false
     private var dcpScanout: DCPScanout?
+    private var computeDispatches = 0
+    private var computeDispatchSHA256s = [String]()
+    private var renderFrames = 0
+    private var renderFrameSHA256s = [String]()
+    private var faultedVA: UInt64?
+    private var faultInterruptCount = 0
 
     init(workload: Workload) throws {
         self.workload = workload
         let page = UInt64(VPhoneDeviceRAM.pageSize)
-        let pageCount = 11
+        let pageCount = 12
         let ram = try VPhoneDeviceRAM(base: Self.gpuRAMBase, size: pageCount * Int(page))
 
         // Build real 3-level Apple UAT page tables for context 1 at pages 0..3:
         // page 0: GPTBAT (context 1 TTBR0 -> page 1)
         // page 1: L1 (slot 0 -> page 2)
         // page 2: L2 (slot 128 for 0x1_0000_0000 -> page 3)
-        // page 3: L3 (slots 0..5 -> backing pages 4..9; slot 5 RW for Compute-generated vertices)
+        // page 3: L3 (slots 0..7 -> backing pages 4..11; slots 4..5 RW)
         let contextsPA = Self.gpuRAMBase
         let l1PA = contextsPA + page
         let l2PA = contextsPA + 2 * page
@@ -175,6 +258,8 @@ final class VPhoneGFXG14Bridge {
         let inputPagePA = contextsPA + 7 * page
         let outputPagePA = contextsPA + 8 * page
         let vertexPagePA = contextsPA + 9 * page
+        let cdm2PagePA = contextsPA + 10 * page
+        let input2PagePA = contextsPA + 11 * page
 
         let roFlags: UInt64 = 0x00E0_0000_0000_0443
         let rwFlags: UInt64 = 0x00E0_0000_0000_0403
@@ -189,6 +274,8 @@ final class VPhoneGFXG14Bridge {
         try ram.storeWord(inputPagePA | roFlags, at: l3PA + 3 * 8)
         try ram.storeWord(outputPagePA | rwFlags, at: l3PA + 4 * 8)
         try ram.storeWord(vertexPagePA | rwFlags, at: l3PA + 5 * 8)
+        try ram.storeWord(cdm2PagePA | roFlags, at: l3PA + 6 * 8)
+        try ram.storeWord(input2PagePA | roFlags, at: l3PA + 7 * 8)
 
         switch workload {
         case .compute, .computeBadStream:
@@ -206,6 +293,32 @@ final class VPhoneGFXG14Bridge {
             try ram.store(cdmPage, at: cdmPagePA)
             try ram.store(vdmPage, at: vdmPagePA)
             try ram.store(inputPage, at: inputPagePA)
+        case .concurrentPipes:
+            let (shaderPage, cdmPage, vdmPage, inputPage) = Self.buildConcurrentPipePages()
+            try ram.store(shaderPage, at: shaderPagePA)
+            try ram.store(cdmPage, at: cdmPagePA)
+            try ram.store(vdmPage, at: vdmPagePA)
+            try ram.store(inputPage, at: inputPagePA)
+        case .multiSlot:
+            let (shaderPage, cdmPage, cdm2Page, inputPage) = Self.buildMultiSlotPages()
+            try ram.store(shaderPage, at: shaderPagePA)
+            try ram.store(cdmPage, at: cdmPagePA)
+            try ram.store(cdm2Page, at: cdm2PagePA)
+            try ram.store(inputPage, at: inputPagePA)
+        case .multiFrame:
+            let (shaderPage, cdmPage, cdm2Page, vdmPage, inputPage, input2Page) = Self.buildMultiFramePages()
+            try ram.store(shaderPage, at: shaderPagePA)
+            try ram.store(cdmPage, at: cdmPagePA)
+            try ram.store(cdm2Page, at: cdm2PagePA)
+            try ram.store(vdmPage, at: vdmPagePA)
+            try ram.store(inputPage, at: inputPagePA)
+            try ram.store(input2Page, at: input2PagePA)
+        case .faultPage, .faultRecover:
+            let (shaderPage, cdmPage, cdm2Page, inputPage) = Self.buildFaultPages()
+            try ram.store(shaderPage, at: shaderPagePA)
+            try ram.store(cdmPage, at: cdmPagePA)
+            try ram.store(cdm2Page, at: cdm2PagePA)
+            try ram.store(inputPage, at: inputPagePA)
         }
 
         self.ram = ram
@@ -220,11 +333,16 @@ final class VPhoneGFXG14Bridge {
     /// writeback succeed; returns `false` on rejection so the caller withholds
     /// the GPU completion IRQ.
     func handleCDMKick(registers: [UInt64: UInt64]) -> Bool {
-        guard rejectionStage == nil else { return false }
+        executeCDMKick(registers: registers) == .completed
+    }
+
+    func executeCDMKick(registers: [UInt64: UInt64]) -> KickOutcome {
+        guard rejectionStage == nil else { return .rejected }
         let streamStart = registers[VPhoneGFXSGXIO.cdmControlStreamStartOffset] ?? 0
         let shaderBase = registers[VPhoneGFXSGXIO.uscExecBaseCDMOffset] ?? 0
         cdmStreamBase = streamStart
         cdmShaderBase = shaderBase
+        var attemptedOutputVA: UInt64?
         do {
             guard streamStart != 0 else { throw VPhoneT8110Error("Zero CDM_CTRL_STREAM_START register") }
             let memory = VPhoneAGXCommandMemory(dma)
@@ -258,6 +376,7 @@ final class VPhoneGFXG14Bridge {
                 }
                 let outputFloats = try program.evaluate(inputFloats, threads: dispatch.threads)
                 let outputData = outputFloats.withUnsafeBytes { Data($0) }
+                attemptedOutputVA = dispatch.outputAddress
                 let dest = try dma.destination(at: dispatch.outputAddress, count: outputData.count,
                                                protecting: inputMappings)
                 writes.append((dest, outputData))
@@ -271,20 +390,32 @@ final class VPhoneGFXG14Bridge {
             try VPhoneDMA.commit(writes)
             guard let outputBase = firstOutputAddress else { throw VPhoneT8110Error("No CDM output written") }
             let verified = try dma.capture(at: outputBase, count: totalOutputBytes).data
+            let digest = Self.sha256Hex(verified)
             computeLaunches = launches.count
             computeBarriers = barrierCount
             computeThreads = totalThreads
             computeOutputAddress = outputBase
             computeOutputBytes = totalOutputBytes
-            computeOutputSHA256 = Self.sha256Hex(verified)
+            computeOutputSHA256 = digest
             computeSampleOutputs = sampleOutputs
-            status = (workload == .chain || workload == .chainDCP) ? "compute-completed" : "completed"
-            return true
+            computeDispatches += 1
+            computeDispatchSHA256s.append(digest)
+            let hasSubsequentRender = workload == .chain || workload == .chainDCP ||
+                workload == .concurrentPipes || workload == .multiFrame
+            status = hasSubsequentRender ? "compute-completed" : "completed"
+            return .completed
         } catch {
+            if (workload == .faultPage || workload == .faultRecover),
+               let va = attemptedOutputVA, va == Self.unmappedFaultVA {
+                faultedVA = va
+                faultInterruptCount += 1
+                status = "faulted"
+                return .pageFault(mmuFaultInfo: VPhoneGFXSGXIO.mmuFaultInfoCDMRequestor, faultVA: va)
+            }
             status = "rejected"
             rejectionStage = "cdm"
             rejectionReason = String(describing: error)
-            return false
+            return .rejected
         }
     }
 
@@ -396,7 +527,10 @@ final class VPhoneGFXG14Bridge {
             nonzeroPixels = lit
             cornerPixelBGRA = verified.u32(0)
             centerPixelBGRA = verified.u32((height / 2) * surface.stride + (width / 2) * 4)
-            renderOutputSHA256 = Self.sha256Hex(verified)
+            let renderDigest = Self.sha256Hex(verified)
+            renderOutputSHA256 = renderDigest
+            renderFrames += 1
+            renderFrameSHA256s.append(renderDigest)
             status = "completed"
             return true
         } catch {
@@ -444,6 +578,8 @@ final class VPhoneGFXG14Bridge {
         let released: Bool? = saw3DAttachmentProgrammed
             ? ((registers[VPhoneGFXSGXIO.attachmentRange0EndOffset] ?? 1) == 0)
             : nil
+        let isH17 = workload == .concurrentPipes || workload == .multiSlot ||
+            workload == .multiFrame || workload == .faultPage || workload == .faultRecover
         return Report(workload: workload.rawValue,
                       status: status,
                       rejectionStage: rejectionStage,
@@ -477,7 +613,13 @@ final class VPhoneGFXG14Bridge {
                       centerPixelBGRA: centerPixelBGRA.map(hex32),
                       renderOutputSHA256: renderOutputSHA256,
                       attachmentRangeReleased: released,
-                      dcpScanout: dcpScanout)
+                      dcpScanout: dcpScanout,
+                      computeDispatches: isH17 && computeDispatches > 0 ? computeDispatches : nil,
+                      computeDispatchSHA256s: isH17 && !computeDispatchSHA256s.isEmpty ? computeDispatchSHA256s : nil,
+                      renderFrames: isH17 && renderFrames > 0 ? renderFrames : nil,
+                      renderFrameSHA256s: isH17 && !renderFrameSHA256s.isEmpty ? renderFrameSHA256s : nil,
+                      faultedVA: faultedVA.map(hex),
+                      faultInterruptCount: isH17 && faultInterruptCount > 0 ? faultInterruptCount : nil)
     }
 
     // MARK: - Stream Scanning & Deterministic Workload Construction
@@ -739,5 +881,169 @@ final class VPhoneGFXG14Bridge {
             }
         }
         return (shader, cdm, vdm, input)
+    }
+
+    /// Second-frame clip-space preimages for `vphone_scale` producing an inverted
+    /// triangle `(-0.75, 0.5) / (0.0, -0.5) / (0.75, 0.5)` on the exact integral
+    /// `64×64` viewport grid (`x = 8, 32, 56`, `y = 16, 48`) so Frame 2 renders a
+    /// distinct verified `64×64` BGRA8 frame from Frame 1.
+    static func frame2VertexPreimages() -> [Float] {
+        let targets: [(Float, Float, Float, Float)] = [
+            (-1.0,  1.0, 0.0, 1.0),
+            ( 1.0,  1.0, 0.0, 1.0),
+            (-1.0, -1.0, 0.0, 1.0),
+            ( 1.0, -1.0, 0.0, 1.0),
+            (-0.75,  0.5, 0.0, 1.0),
+            ( 0.0,  -0.5, 0.0, 1.0),
+            ( 0.75,  0.5, 0.0, 1.0),
+        ]
+        var preimages = [Float]()
+        preimages.reserveCapacity(targets.count * 4)
+        for (tx, ty, tz, tw) in targets {
+            preimages.append(tz / 0.75)
+            preimages.append(ty * 4.0)
+            preimages.append((tx - 0.25) * 2.0)
+            preimages.append(tw)
+        }
+        return preimages
+    }
+
+    /// Independent concurrent Compute (`vphone_sum + barrier + vphone_limit` -> `vertexBufferVA`, 128 B)
+    /// alongside static-vertex TA+3D (`64×64` BGRA8 -> `outputBufferVA`, 16,384 B).
+    private static func buildConcurrentPipePages() -> (shader: Data, cdm: Data, vdm: Data, input: Data) {
+        let pageSize = VPhoneDeviceRAM.pageSize
+        var (shader, vdm) = buildDrawPages(malformedVDM: false, computedVertices: false)
+        var cdm = Data(count: pageSize)
+        var input = Data(count: pageSize)
+
+        // Compute pipeline 0 (`vphone_sum`) at +0x000 -> vertexBufferVA + 0x00 (64 B).
+        shader.putLE(((shaderHeapVA + 0x040) << 24) | (8 << 20) | 0x1D, at: 0x000)
+        shader.putLE(UInt32(0x904D), at: 0x008)
+        shader.putLE(UInt16(0x0C0D), at: 0x00C)
+        shader.putLE(UInt32(0x100), at: 0x00E)
+        shader.putLE(UInt32(0x0100_108D), at: 0x012)
+        shader.putLE(UInt16(0x88), at: 0x016)
+        shader.putLE(computeInputVA, at: 0x040)
+        shader.putLE(vertexBufferVA, at: 0x048)
+        shader.replaceSubrange(0x100 ..< 0x100 + computeSumCode.count, with: computeSumCode)
+
+        // Compute pipeline 1 (`vphone_limit`) at +0x080 -> vertexBufferVA + 0x40 (64 B).
+        shader.putLE(((shaderHeapVA + 0x0C0) << 24) | (8 << 20) | 0x1D, at: 0x080)
+        shader.putLE(UInt32(0x904D), at: 0x088)
+        shader.putLE(UInt16(0x0C0D), at: 0x08C)
+        shader.putLE(UInt32(0x180), at: 0x08E)
+        shader.putLE(UInt32(0x0100_108D), at: 0x092)
+        shader.putLE(UInt16(0x88), at: 0x096)
+        shader.putLE(computeInputVA, at: 0x0C0)
+        shader.putLE(vertexBufferVA + 0x40, at: 0x0C8)
+        shader.replaceSubrange(0x180 ..< 0x180 + computeLimitCode.count, with: computeLimitCode)
+
+        let inputBytes = computeInputs().withUnsafeBytes { Data($0) }
+        input.replaceSubrange(0 ..< inputBytes.count, with: inputBytes)
+
+        let threads = UInt32(computeThreadsPerLaunch)
+        let words: [UInt32] = [
+            2, 0x000, threads, 1, 1, 4, 1, 1,
+            3 << 29 | 0xF_FFFF,
+            2, 0x080, threads, 1, 1, 4, 1, 1,
+            2 << 29, 0,
+        ]
+        for (index, word) in words.enumerated() { cdm.putLE(word, at: index * 4) }
+        return (shader, cdm, vdm, input)
+    }
+
+    /// Two independent CDM streams for concurrent multi-slot Compute execution:
+    /// - `cdmStreamVA` (Slot 0): `vphone_sum` (16 threads -> `outputBufferVA`, 64 B)
+    /// - `cdmStream2VA` (Slot 1): `vphone_limit` (16 threads -> `vertexBufferVA`, 64 B)
+    private static func buildMultiSlotPages() -> (shader: Data, cdm0: Data, cdm1: Data, input: Data) {
+        let pageSize = VPhoneDeviceRAM.pageSize
+        var shader = Data(count: pageSize)
+        var cdm0 = Data(count: pageSize)
+        var cdm1 = Data(count: pageSize)
+        var input = Data(count: pageSize)
+
+        shader.putLE(((shaderHeapVA + 0x040) << 24) | (8 << 20) | 0x1D, at: 0x000)
+        shader.putLE(UInt32(0x904D), at: 0x008)
+        shader.putLE(UInt16(0x0C0D), at: 0x00C)
+        shader.putLE(UInt32(0x100), at: 0x00E)
+        shader.putLE(UInt32(0x0100_108D), at: 0x012)
+        shader.putLE(UInt16(0x88), at: 0x016)
+        shader.putLE(computeInputVA, at: 0x040)
+        shader.putLE(outputBufferVA, at: 0x048)
+        shader.replaceSubrange(0x100 ..< 0x100 + computeSumCode.count, with: computeSumCode)
+
+        shader.putLE(((shaderHeapVA + 0x0C0) << 24) | (8 << 20) | 0x1D, at: 0x080)
+        shader.putLE(UInt32(0x904D), at: 0x088)
+        shader.putLE(UInt16(0x0C0D), at: 0x08C)
+        shader.putLE(UInt32(0x180), at: 0x08E)
+        shader.putLE(UInt32(0x0100_108D), at: 0x092)
+        shader.putLE(UInt16(0x88), at: 0x096)
+        shader.putLE(computeInputVA, at: 0x0C0)
+        shader.putLE(vertexBufferVA, at: 0x0C8)
+        shader.replaceSubrange(0x180 ..< 0x180 + computeLimitCode.count, with: computeLimitCode)
+
+        let inputBytes = computeInputs().withUnsafeBytes { Data($0) }
+        input.replaceSubrange(0 ..< inputBytes.count, with: inputBytes)
+
+        let threads = UInt32(computeThreadsPerLaunch)
+        let words0: [UInt32] = [2, 0x000, threads, 1, 1, 4, 1, 1, 2 << 29, 0]
+        let words1: [UInt32] = [2, 0x080, threads, 1, 1, 4, 1, 1, 2 << 29, 0]
+        for (i, w) in words0.enumerated() { cdm0.putLE(w, at: i * 4) }
+        for (i, w) in words1.enumerated() { cdm1.putLE(w, at: i * 4) }
+        return (shader, cdm0, cdm1, input)
+    }
+
+    /// Two sequential Compute->TA->3D frames sharing the same UAT vertex & render target buffers:
+    /// - Frame 1 (`cdmStreamVA`, `computeInputVA`): `chainVertexPreimages()` -> `7affec9e...`
+    /// - Frame 2 (`cdmStream2VA`, `computeInput2VA`): `frame2VertexPreimages()` -> distinct inverted triangle
+    private static func buildMultiFramePages() -> (shader: Data, cdm1: Data, cdm2: Data, vdm: Data, input1: Data, input2: Data) {
+        let pageSize = VPhoneDeviceRAM.pageSize
+        var (shader, cdm1, vdm, input1) = buildChainPages(malformedCDM: false)
+        var cdm2 = Data(count: pageSize)
+        var input2 = Data(count: pageSize)
+
+        // Second compute pipeline at shader + 0x080 reading computeInput2VA -> writing vertexBufferVA.
+        shader.putLE(((shaderHeapVA + 0x0C0) << 24) | (8 << 20) | 0x1D, at: 0x080)
+        shader.putLE(UInt32(0x904D), at: 0x088)
+        shader.putLE(UInt16(0x0C0D), at: 0x08C)
+        shader.putLE(UInt32(0x100), at: 0x08E)
+        shader.putLE(UInt32(0x0100_108D), at: 0x092)
+        shader.putLE(UInt16(0x88), at: 0x096)
+        shader.putLE(computeInput2VA, at: 0x0C0)
+        shader.putLE(vertexBufferVA, at: 0x0C8)
+
+        let preimages2 = frame2VertexPreimages().withUnsafeBytes { Data($0) }
+        input2.replaceSubrange(0 ..< preimages2.count, with: preimages2)
+
+        let words2: [UInt32] = [
+            2, 0x080, UInt32(chainVertexCount), 1, 1, UInt32(chainVertexCount), 1, 1,
+            2 << 29, 0,
+        ]
+        for (i, w) in words2.enumerated() { cdm2.putLE(w, at: i * 4) }
+        return (shader, cdm1, cdm2, vdm, input1, input2)
+    }
+
+    /// Fault-and-recovery CDM pages:
+    /// - `cdmStreamVA` (Doorbell 0): `vphone_sum` targeting intentionally unmapped `unmappedFaultVA` -> UAT fault -> GPU IRQ bit 35
+    /// - `cdmStream2VA` (Doorbell 1 post-recovery): valid `vphone_sum + barrier + vphone_limit` -> `outputBufferVA` (128 B)
+    private static func buildFaultPages() -> (shader: Data, faultCDM: Data, recoverCDM: Data, input: Data) {
+        let pageSize = VPhoneDeviceRAM.pageSize
+        var (shader, recoverCDM, input) = buildComputePages(malformed: false)
+        var faultCDM = Data(count: pageSize)
+
+        // Faulting compute pipeline at shader + 0x200 pointing output at unmappedFaultVA (0x1_000F_0000).
+        shader.putLE(((shaderHeapVA + 0x240) << 24) | (8 << 20) | 0x1D, at: 0x200)
+        shader.putLE(UInt32(0x904D), at: 0x208)
+        shader.putLE(UInt16(0x0C0D), at: 0x20C)
+        shader.putLE(UInt32(0x100), at: 0x20E)
+        shader.putLE(UInt32(0x0100_108D), at: 0x212)
+        shader.putLE(UInt16(0x88), at: 0x216)
+        shader.putLE(computeInputVA, at: 0x240)
+        shader.putLE(unmappedFaultVA, at: 0x248)
+
+        let threads = UInt32(computeThreadsPerLaunch)
+        let faultWords: [UInt32] = [2, 0x200, threads, 1, 1, 4, 1, 1, 2 << 29, 0]
+        for (i, w) in faultWords.enumerated() { faultCDM.putLE(w, at: i * 4) }
+        return (shader, faultCDM, recoverCDM, input)
     }
 }

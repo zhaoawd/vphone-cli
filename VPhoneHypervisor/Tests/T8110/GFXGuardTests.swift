@@ -1289,4 +1289,166 @@ private func testGFXUATCommandAndFenderIO() throws {
     try check(blockedChainBridge.report(registers: chainRegs).rejectionStage == "cdm")
     try check(try blockedChainBridge.dma.capture(at: VPhoneGFXG14Bridge.vertexBufferVA, count: 112).data == Data(count: 112))
     try rejects { _ = try blockedChainBridge.renderedPixels() }
+
+    // H17: Fender opt-in `allowPowerDown` (GCPMS +0x00/+0x10/+0x80 & DFenderMGPU +0x1000) isolated from H1-H16.
+    var fenderNoPD = try VPhoneGFXFenderIO(sgx: sgxPower, profile: .fenderPower, allowPowerUp: true)
+    try check(fenderNoPD.logLimit == 64 && !fenderNoPD.allowPowerDown)
+    for pdOff: UInt64 in [
+        VPhoneGFXFenderIO.gcpmsDashboardOffset,
+        VPhoneGFXFenderIO.gcpmsDisableControlOffset,
+        VPhoneGFXFenderIO.gcpmsDisableStatusOffset,
+        VPhoneGFXFenderIO.dfenderMGPUPStateOffset,
+    ] {
+        try check(fenderNoPD.access(ipa: fenderNoPD.base + pdOff, write: nil) == nil)
+        try check(fenderNoPD.access(ipa: fenderNoPD.base + pdOff, write: 0) == nil)
+    }
+    var fenderPD = try VPhoneGFXFenderIO(sgx: sgxPower, profile: .fenderPower, allowPowerUp: true, allowPowerDown: true)
+    try check(fenderPD.logLimit == 256 && fenderPD.allowPowerDown)
+    try check(fenderPD.access(ipa: fenderPD.base + VPhoneGFXFenderIO.gcpmsDashboardOffset, write: 3) == 3)
+    try check(fenderPD.access(ipa: fenderPD.base + VPhoneGFXFenderIO.gcpmsDashboardOffset, write: nil) == 0)
+    try check(fenderPD.access(ipa: fenderPD.base + VPhoneGFXFenderIO.gcpmsDisableControlOffset, write: nil) == nil)
+    try check(fenderPD.access(ipa: fenderPD.base + VPhoneGFXFenderIO.gcpmsDisableControlOffset, write: 0xA5) == 0xA5)
+    try check(fenderPD.access(ipa: fenderPD.base + VPhoneGFXFenderIO.gcpmsDisableStatusOffset, write: 0) == nil)
+    try check(fenderPD.access(ipa: fenderPD.base + VPhoneGFXFenderIO.gcpmsDisableStatusOffset, write: nil) == 0xA5)
+    try check(fenderPD.access(ipa: fenderPD.base + VPhoneGFXFenderIO.dfenderMGPUPStateOffset, write: 0x17) == 0x17)
+    try check(fenderPD.access(ipa: fenderPD.base + VPhoneGFXFenderIO.dfenderMGPUPStateOffset, write: nil) == 0x07)
+    try check(fenderPD.access(ipa: fenderPD.base + VPhoneGFXFenderIO.gcpmsOffset + 0x20, write: nil) == nil)
+
+    // H17: SGX Core `.submitG14Fault` isolation, 251-offset exact boundary, multi-slot concurrency, and GPU Page-Fault IRQ bit 35.
+    // `.submitG14` must strictly reject `.submitG14Fault`-only accesses (including 32-bit reads on slot-select/CDM context).
+    for ro64: UInt64 in [
+        VPhoneGFXSGXIO.gpuCycleCounterOffset,
+        VPhoneGFXSGXIO.gpuActiveCounterOffset,
+        VPhoneGFXSGXIO.powerDownFenceOffset,
+        VPhoneGFXSGXIO.mmuFaultInfoOffset,
+    ] {
+        try check(sgxG14.access(ipa: sgxG14.base + ro64, width: 8, write: nil) == nil)
+        try check(sgxG14.access(ipa: sgxG14.base + ro64, width: 8, write: 0) == nil)
+    }
+    for ro32: UInt64 in [
+        VPhoneGFXSGXIO.render3DSlotSelectOffset,
+        VPhoneGFXSGXIO.taSlotSelectOffset,
+        VPhoneGFXSGXIO.cdmSlotSelectOffset,
+        VPhoneGFXSGXIO.cdmContextOffset,
+    ] {
+        try check(sgxG14.access(ipa: sgxG14.base + ro32, width: 4, write: nil) == nil)
+    }
+    var sgxFault = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submitG14Fault)
+    try check(sgxFault.logLimit == 2048)
+    // Unhit offset `+0x11108` must remain rejected (100% empirical hit coverage).
+    try check(sgxFault.access(ipa: sgxFault.base + 0x1_1108, width: 8, write: nil) == nil)
+    try check(sgxFault.access(ipa: sgxFault.base + 0x1_1108, width: 8, write: 0) == nil)
+    // Multi-slot CDM + multi-pipe concurrent kick queueing & high-water tracking.
+    try check(sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.cdmSlotSelectOffset, width: 8, write: 0) == 0)
+    try check(sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.cdmContextOffset, width: 4, write: 0x200) == 0x200)
+    try check(sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.cdmKickOffset, width: 4, write: 1) == 1)
+    try check(sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.cdmSlotSelectOffset, width: 8, write: 1) == 1)
+    try check(sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.cdmKickOffset, width: 4, write: 1) == 1)
+    try check(sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.taSlotSelectOffset, width: 8, write: 0) == 0)
+    try check(sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.vdmKickOffset, width: 4, write: 1) == 1)
+    try check(sgxFault.maxConcurrentCDMSlots == 2 && sgxFault.maxConcurrentPipes == 2 &&
+              sgxFault.observedCDMSlots == [0, 1] && sgxFault.pendingCDMKicks.count == 2 &&
+              sgxFault.pendingVDMKicks.count == 1)
+    let drainedCDM = sgxFault.takePendingCDMKicks()
+    let drainedVDM = sgxFault.takePendingVDMKicks()
+    try check(drainedCDM.map(\.slot) == [0, 1] && drainedVDM.map(\.slot) == [0] && !sgxFault.hasPendingKick)
+    // Fault IRQ bit 35, 32-bit slot/context reads, and power-down counter/fence R64 reads.
+    sgxFault.raiseGPUFaultIRQ(mmuFaultInfo: VPhoneGFXSGXIO.mmuFaultInfoCDMRequestor)
+    try check(sgxFault.hasPendingGPUIRQ &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.gpuIRQStatusOffset, width: 8, write: nil) == VPhoneGFXSGXIO.gpuIRQBitFault &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.gpuIRQAckOffset, width: 8, write: VPhoneGFXSGXIO.gpuIRQBitFault) == VPhoneGFXSGXIO.gpuIRQBitFault &&
+              !sgxFault.hasPendingGPUIRQ)
+    try check(sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.mmuFaultInfoOffset, width: 8, write: nil) == VPhoneGFXSGXIO.mmuFaultInfoCDMRequestor &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.mmuFaultInfoOffset, width: 8, write: 0) == nil &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.gpuCycleCounterOffset, width: 8, write: nil) == 0 &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.gpuActiveCounterOffset, width: 8, write: nil) == 0 &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.powerDownFenceOffset, width: 8, write: nil) == 0 &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.cdmSlotSelectOffset, width: 4, write: nil) == 1 &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.cdmSlotSelectOffset, width: 4, write: 0) == nil &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.taSlotSelectOffset, width: 4, write: nil) == 0 &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.render3DSlotSelectOffset, width: 4, write: nil) == 0 &&
+              sgxFault.access(ipa: sgxFault.base + VPhoneGFXSGXIO.cdmContextOffset, width: 4, write: nil) == 0x200)
+
+    // H17 UAT layouts: concurrentPipes, multiSlot, multiFrame, fault(recover: false/true).
+    let g14Concurrent = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14ConcurrentPipes)
+    try check(g14Concurrent.h16DataBase == basePA + VPhoneGFXUATLayout.h16DataOffset &&
+              g14Concurrent.h17DataBase == nil &&
+              g14Concurrent.initialH11Data?.u16(VPhoneGFXUATLayout.h11TARingEntriesOffset + 0x14) == 1 &&
+              g14Concurrent.doorbellMessages.count == 1)
+    let g14MultiSlot = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14MultiSlot)
+    try check(g14MultiSlot.h17DataBase == basePA + VPhoneGFXUATLayout.h17DataOffset &&
+              g14MultiSlot.doorbellWritePointerValue(step: 0) == 2 &&
+              g14MultiSlot.initialH17Data?.u64(VPhoneGFXUATLayout.h17Compute2Regs64Offset + 0x08) == VPhoneGFXG14Bridge.cdmStream2VA)
+    let g14MultiFrame = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14MultiFrame)
+    try check(g14MultiFrame.h17DataBase == basePA + VPhoneGFXUATLayout.h17DataOffset &&
+              g14MultiFrame.doorbellMessages.count == 2 &&
+              g14MultiFrame.doorbellWritePointerValue(step: 0) == 1 &&
+              g14MultiFrame.doorbellWritePointerValue(step: 1) == 2 &&
+              g14MultiFrame.initialH16Data?.u32(VPhoneGFXUATLayout.h16ComputeMicroseqOffset + 0x1F4) == 2 &&
+              g14MultiFrame.initialH11Data?.u32(VPhoneGFXUATLayout.h13MicroseqOffset + 0x23C) == 2 &&
+              g14MultiFrame.initialH14Data?.u32(VPhoneGFXUATLayout.h14Render3DMicroseqOffset + 0x274) == 2)
+    let g14FaultTrap = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14Fault(recover: false))
+    let g14FaultRecover = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14Fault(recover: true))
+    let ptdMappingEntry = 2 * VPhoneGFXUATLayout.pageSize + VPhoneGFXUATLayout.ioMappingsOffset +
+        VPhoneGFXUATLayout.ptdRegionIndex * VPhoneGFXUATLayout.ioMappingStride
+    try check(g14FaultTrap.doorbellMessages.count == 1 && g14FaultTrap.hostHaltStateVA == nil &&
+              g14FaultTrap.initialSharedData.u64(ptdMappingEntry + 0x08) == 0 &&
+              g14FaultRecover.doorbellMessages.count == 2 && g14FaultRecover.hostHaltStateVA != nil &&
+              g14FaultRecover.initialSharedData.u64(ptdMappingEntry + 0x08) != 0 &&
+              g14FaultRecover.initialH16Data?.u32(VPhoneGFXUATLayout.h16ComputeMicroseqOffset + 0x1F4) == 2 &&
+              g14FaultRecover.initialH17Data?[VPhoneGFXUATLayout.h17Compute2MicroseqOffset + 0x168] == 1)
+    try rejects {
+        _ = try g14FaultRecover.report(gptbat: Data(count: VPhoneGFXUATLayout.gptbatSize),
+                                       ppl: g14FaultRecover.initialPPL,
+                                       sharedData: g14FaultRecover.initialSharedData,
+                                       h11Data: g14FaultRecover.initialH11Data,
+                                       h14Data: g14FaultRecover.initialH14Data,
+                                       h16Data: g14FaultRecover.initialH16Data,
+                                       h17Data: nil)
+    }
+
+    // H17 VPhoneGFXG14Bridge unit tests: multiSlot, multiFrame (2 distinct frames), and faultRecover.
+    let msBridge = try VPhoneGFXG14Bridge(workload: .multiSlot)
+    let msRegs0 = cdmRegs
+    var msRegs1 = cdmRegs
+    msRegs1[VPhoneGFXSGXIO.cdmControlStreamStartOffset] = VPhoneGFXG14Bridge.cdmStream2VA
+    try check(msBridge.executeCDMKick(registers: msRegs0) == .completed &&
+              msBridge.executeCDMKick(registers: msRegs1) == .completed)
+    let msReport = msBridge.report(registers: msRegs1)
+    try check(msReport.status == "completed" && msReport.computeDispatches == 2 &&
+              msReport.computeDispatchSHA256s == [
+                  "3e1750884d3e5e07c4004adae0ab6797eb009184027b16c650efa6226cc7f648",
+                  "be35a357bba2575f3559d3ed33a50c3b62a48ffefa4d44f7d9ba14c87200bd33",
+              ])
+    let mfBridge = try VPhoneGFXG14Bridge(workload: .multiFrame)
+    var mfRegs1 = chainRegs
+    mfRegs1[VPhoneGFXSGXIO.attachmentRange0EndOffset] = endRangeVal
+    try check(mfBridge.handleCDMKick(registers: mfRegs1) &&
+              mfBridge.handleVDMKick(registers: mfRegs1) &&
+              mfBridge.handle3DKick(registers: mfRegs1))
+    var mfRegs2 = mfRegs1
+    mfRegs2[VPhoneGFXSGXIO.cdmControlStreamStartOffset] = VPhoneGFXG14Bridge.cdmStream2VA
+    try check(mfBridge.handleCDMKick(registers: mfRegs2) &&
+              mfBridge.handleVDMKick(registers: mfRegs2) &&
+              mfBridge.handle3DKick(registers: mfRegs2))
+    mfRegs2[VPhoneGFXSGXIO.attachmentRange0EndOffset] = 0
+    let mfReport = mfBridge.report(registers: mfRegs2)
+    try check(mfReport.status == "completed" && mfReport.computeDispatches == 2 && mfReport.renderFrames == 2 &&
+              mfReport.computeDispatchSHA256s == [
+                  "0ce0d2b41128beb62e4609766a2697fa892c363b46a7282a31549b7e5408b142",
+                  "69bafd32621c3d40ec1eedefa8a0d77446c292ab0f57c62fa95210521f155302",
+              ] &&
+              mfReport.renderFrameSHA256s == [
+                  "7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963",
+                  "a08aa8ddbd9d6d9769fff56eab4a960cf25e7b0f300225844764d4f535408973",
+              ] &&
+              mfReport.centerPixelBGRA == "0xff3b8340" && mfReport.attachmentRangeReleased == true)
+    let faultBridge = try VPhoneGFXG14Bridge(workload: .faultRecover)
+    try check(faultBridge.executeCDMKick(registers: msRegs0) ==
+              .pageFault(mmuFaultInfo: VPhoneGFXSGXIO.mmuFaultInfoCDMRequestor, faultVA: VPhoneGFXG14Bridge.unmappedFaultVA))
+    try check(faultBridge.executeCDMKick(registers: msRegs1) == .completed)
+    let faultReport = faultBridge.report(registers: msRegs1)
+    try check(faultReport.status == "completed" && faultReport.faultedVA == "0x1000f0000" &&
+              faultReport.faultInterruptCount == 1 &&
+              faultReport.computeOutputSHA256 == "81b9bf440e9ec93a8d07257cd734a6333d778ae109aabff2f62f1a7c59c864ca")
 }

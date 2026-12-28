@@ -477,7 +477,7 @@ enum VPhoneFirmwareEntry {
                     hostHaltWaited = true
                     break
                 }
-                guard mode == .gfxAGXHaltRecover, pc.isMultiple(of: 4),
+                guard (mode == .gfxAGXHaltRecover || mode == .gfxAGXG14FaultRecover), pc.isMultiple(of: 4),
                       pc - image.base <= UInt64(image.codeBytes - 4) else { break }
                 let word = image.memory.u32(Int(pc - image.base))
                 // Match 32-bit unsigned-offset LDR Wt, [Xn, #imm12] polling RegionD[+0x4c00].
@@ -594,7 +594,9 @@ enum VPhoneFirmwareEntry {
                fifo?.receivedByIOP.contains(.init(endpoint: 0x20, data: agxInitMessage)) == true {
                 let sentCount = fifo?.sentByAP.count(where: { $0.endpoint == 0x21 }) ?? 0
                 let receivedCount = fifo?.receivedByIOP.count(where: { $0.endpoint == 0x21 }) ?? 0
-                if sentCount < agxDoorbells.count, sentCount == receivedCount {
+                let gpuBusy = gfxSGX?.hasPendingKick == true
+                let waitingForRecovery = sentCount > 0 && haltWatchpointArmed
+                if sentCount < agxDoorbells.count, sentCount == receivedCount, !gpuBusy, !waitingForRecovery {
                     if sentCount == 0, let haltStateVA, !haltWatchpointArmed {
                         // Arm 4-byte EL1 load-only hardware watchpoint on RegionD[+0x4c00] (BAS=0xF, LSC=01, PAC=01, E=1).
                         try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_DBGWVR0_EL1, haltStateVA),
@@ -614,32 +616,59 @@ enum VPhoneFirmwareEntry {
             }
             if translated, gfxGPUCompletionIRQ, fifo?.power == .online, fault.syndrome >> 26 == 1,
                fault.syndrome & 3 == 0, !pendingIRQ, fifo?.messagesForIOP == 0,
-               io?.canReceive(on: .gpu) == true, let sgx = gfxSGX {
-                if sgx.cdmKickCount > sgx.cdmIRQDeliveredCount {
-                    if let bridge = gfxG14Bridge, !bridge.handleCDMKick(registers: sgx.registers) {
-                        break
+               io?.canReceive(on: .gpu) == true, gfxSGX?.hasPendingKick == true {
+                let cdmKicks = gfxSGX?.takePendingCDMKicks() ?? []
+                let vdmKicks = gfxSGX?.takePendingVDMKicks() ?? []
+                let r3dKicks = gfxSGX?.takePending3DKicks() ?? []
+                var cdmMask: UInt64 = 0
+                var vdmMask: UInt64 = 0
+                var r3dMask: UInt64 = 0
+                var faultMMUInfo: UInt64?
+                var rejected = false
+                for kick in cdmKicks {
+                    if let bridge = gfxG14Bridge {
+                        switch bridge.executeCDMKick(registers: kick.registers) {
+                        case .completed:
+                            cdmMask |= UInt64(1) << UInt64(kick.slot)
+                        case let .pageFault(mmuFaultInfo, _):
+                            faultMMUInfo = mmuFaultInfo
+                        case .rejected:
+                            rejected = true
+                        }
+                    } else {
+                        cdmMask |= UInt64(1) << UInt64(kick.slot)
                     }
-                    gfxSGX?.raiseCDMCompletionIRQ()
+                    if faultMMUInfo != nil || rejected { break }
+                }
+                if let mmuFaultInfo = faultMMUInfo {
+                    gfxSGX?.raiseGPUFaultIRQ(mmuFaultInfo: mmuFaultInfo)
                     guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
-                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for CDM completion IRQ")
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for GPU page-fault IRQ")
                     continue
                 }
-                if sgx.vdmKickCount > sgx.vdmIRQDeliveredCount {
-                    if let bridge = gfxG14Bridge, !bridge.handleVDMKick(registers: sgx.registers) {
+                if rejected { break }
+                for kick in vdmKicks {
+                    if let bridge = gfxG14Bridge, !bridge.handleVDMKick(registers: kick.registers) {
+                        rejected = true
                         break
                     }
-                    gfxSGX?.raiseTACompletionIRQ()
-                    guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
-                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for VDM completion IRQ")
-                    continue
+                    vdmMask |= UInt64(1) << UInt64(kick.slot)
                 }
-                if sgx.render3DKickCount > sgx.render3DIRQDeliveredCount {
-                    if let bridge = gfxG14Bridge, !bridge.handle3DKick(registers: sgx.registers) {
+                if rejected { break }
+                for kick in r3dKicks {
+                    if let bridge = gfxG14Bridge, !bridge.handle3DKick(registers: kick.registers) {
+                        rejected = true
                         break
                     }
-                    gfxSGX?.raise3DCompletionIRQ()
+                    r3dMask |= UInt64(1) << UInt64(kick.slot)
+                }
+                if rejected { break }
+                if cdmMask != 0 { gfxSGX?.raiseCDMCompletionIRQ(slotMask: cdmMask) }
+                if vdmMask != 0 { gfxSGX?.raiseTACompletionIRQ(slotMask: vdmMask) }
+                if r3dMask != 0 { gfxSGX?.raise3DCompletionIRQ(slotMask: r3dMask) }
+                if gfxSGX?.hasPendingGPUIRQ == true {
                     guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
-                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for 3D completion IRQ")
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for GPU completion IRQ")
                     continue
                 }
             }

@@ -44,6 +44,9 @@ enum VPhoneASCEntry {
         case gfxAGXG14DrawRender = "agx-g14-draw-render"
         case gfxAGXG14ChainBlocked = "agx-g14-chain-blocked", gfxAGXG14ChainExec = "agx-g14-chain-exec"
         case gfxAGXG14ChainDCP = "agx-g14-chain-dcp"
+        case gfxAGXG14ConcurrentPipes = "agx-g14-concurrent-pipes", gfxAGXG14MultiSlot = "agx-g14-multi-slot"
+        case gfxAGXG14MultiFrame = "agx-g14-multi-frame"
+        case gfxAGXG14FaultTrap = "agx-g14-fault-trap", gfxAGXG14FaultRecover = "agx-g14-fault-recover"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -119,7 +122,9 @@ enum VPhoneASCEntry {
                                   .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete,
                                   .gfxAGXG14ComputeBadStream, .gfxAGXG14ComputeExec,
                                   .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender,
-                                  .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP]
+                                  .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP,
+                                  .gfxAGXG14ConcurrentPipes, .gfxAGXG14MultiSlot, .gfxAGXG14MultiFrame,
+                                  .gfxAGXG14FaultTrap, .gfxAGXG14FaultRecover]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -179,6 +184,11 @@ enum VPhoneASCEntry {
                 .submitG14Draw(attachmentCacheLines: VPhoneGFXG14Bridge.badRenderCacheLines)
             case .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP:
                 .submitG14Chain
+            case .gfxAGXG14ConcurrentPipes: .submitG14ConcurrentPipes
+            case .gfxAGXG14MultiSlot: .submitG14MultiSlot
+            case .gfxAGXG14MultiFrame: .submitG14MultiFrame
+            case .gfxAGXG14FaultTrap: .submitG14Fault(recover: false)
+            case .gfxAGXG14FaultRecover: .submitG14Fault(recover: true)
             default: nil
             }
         }
@@ -192,6 +202,11 @@ enum VPhoneASCEntry {
             case .gfxAGXG14ChainBlocked: .chainBlocked
             case .gfxAGXG14ChainExec: .chain
             case .gfxAGXG14ChainDCP: .chainDCP
+            case .gfxAGXG14ConcurrentPipes: .concurrentPipes
+            case .gfxAGXG14MultiSlot: .multiSlot
+            case .gfxAGXG14MultiFrame: .multiFrame
+            case .gfxAGXG14FaultTrap: .faultPage
+            case .gfxAGXG14FaultRecover: .faultRecover
             default: nil
             }
         }
@@ -217,7 +232,10 @@ enum VPhoneASCEntry {
             case .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete,
                  .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete: .submit3D
             case .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender,
-                 .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP: .submitG14
+                 .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP,
+                 .gfxAGXG14ConcurrentPipes, .gfxAGXG14MultiSlot, .gfxAGXG14MultiFrame,
+                 .gfxAGXG14FaultTrap: .submitG14
+            case .gfxAGXG14FaultRecover: .submitG14Fault
             default: nil
             }
         }
@@ -258,7 +276,9 @@ enum VPhoneASCEntry {
                  .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete,
                  .gfxAGXG14ComputeBadStream, .gfxAGXG14ComputeExec,
                  .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender,
-                 .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP: .fenderPower
+                 .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP,
+                 .gfxAGXG14ConcurrentPipes, .gfxAGXG14MultiSlot, .gfxAGXG14MultiFrame,
+                 .gfxAGXG14FaultTrap, .gfxAGXG14FaultRecover: .fenderPower
             default: nil
             }
         }
@@ -673,7 +693,8 @@ enum VPhoneASCEntry {
         let gfxFender = try mode.gfxFenderProfile.map {
             try VPhoneGFXFenderIO(sgx: board?.devices["sgx"], profile: $0,
                                   allowSleepFlag: mode.gfxFenderSleepFlagEnabled,
-                                  allowPowerUp: mode.gfxFenderPowerUpEnabled)
+                                  allowPowerUp: mode.gfxFenderPowerUpEnabled,
+                                  allowPowerDown: mode == .gfxAGXG14FaultRecover)
         }
         let gfxSGX = try mode.gfxSGXProfile.map {
             try VPhoneGFXSGXIO(sgx: board?.devices["sgx"], profile: $0)
@@ -769,11 +790,13 @@ enum VPhoneASCEntry {
         var uatH11Data: UnsafeMutableRawPointer?
         var uatH14Data: UnsafeMutableRawPointer?
         var uatH16Data: UnsafeMutableRawPointer?
+        var uatH17Data: UnsafeMutableRawPointer?
         var uatSharedTables: UnsafeMutableRawPointer?
         var uatMapped = [(UInt64, Int)]()
         defer {
             for (ipa, length) in uatMapped.reversed() { hv_vm_unmap(ipa, length) }
             if let uatSharedTables { munmap(uatSharedTables, VPhoneGFXUATLayout.sharedTableBytes) }
+            if let uatH17Data { munmap(uatH17Data, VPhoneGFXUATLayout.h17DataBytes) }
             if let uatH16Data { munmap(uatH16Data, VPhoneGFXUATLayout.h16DataBytes) }
             if let uatH14Data { munmap(uatH14Data, VPhoneGFXUATLayout.h14DataBytes) }
             if let uatH11Data { munmap(uatH11Data, VPhoneGFXUATLayout.h11DataBytes) }
@@ -833,6 +856,14 @@ enum VPhoneASCEntry {
                                      count: VPhoneGFXUATLayout.h16DataBytes)
                 try requireHV(hv_vm_map(h16Mem, h16Base, VPhoneGFXUATLayout.h16DataBytes, rw), "map GFX H16 shared data")
                 uatMapped.append((h16Base, VPhoneGFXUATLayout.h16DataBytes))
+            }
+            if let h17Base = uat.h17DataBase, let initialH17 = uat.initialH17Data {
+                let h17Mem = try allocUAT(VPhoneGFXUATLayout.h17DataBytes)
+                uatH17Data = h17Mem
+                initialH17.copyBytes(to: h17Mem.assumingMemoryBound(to: UInt8.self),
+                                     count: VPhoneGFXUATLayout.h17DataBytes)
+                try requireHV(hv_vm_map(h17Mem, h17Base, VPhoneGFXUATLayout.h17DataBytes, rw), "map GFX H17 shared data")
+                uatMapped.append((h17Base, VPhoneGFXUATLayout.h17DataBytes))
             }
             try requireHV(hv_vm_map(tableMem, uat.sharedL2Base, VPhoneGFXUATLayout.sharedTableBytes, UInt64(HV_MEMORY_READ)),
                           "map GFX shared L2/L3 tables")
@@ -940,19 +971,20 @@ enum VPhoneASCEntry {
                                                haltStateBuffer: haltStateBuffer,
                                                onHaltState: { observedHaltStates.append($0) },
                                                stageAGXDoorbell: { step in
-                                                   let one = UInt32(1).littleEndian
-                                                   if let uat, let uatH11Data {
+                                                   guard let uat else { return }
+                                                   let wptr = uat.doorbellWritePointerValue(step: step).littleEndian
+                                                   if let uatH11Data {
                                                        let buf = UnsafeMutableRawBufferPointer(start: uatH11Data,
                                                                                                count: VPhoneGFXUATLayout.h11DataBytes)
                                                        for offset in uat.doorbellWritePointerOffsets(step: step) {
-                                                           buf.storeBytes(of: one, toByteOffset: offset, as: UInt32.self)
+                                                           buf.storeBytes(of: wptr, toByteOffset: offset, as: UInt32.self)
                                                        }
                                                    }
-                                                   if let uat, let uatH14Data,
+                                                   if let uatH14Data,
                                                       let offset = uat.doorbellH14WritePointerOffset(step: step) {
                                                        UnsafeMutableRawBufferPointer(start: uatH14Data,
                                                                                      count: VPhoneGFXUATLayout.h14DataBytes)
-                                                           .storeBytes(of: one, toByteOffset: offset, as: UInt32.self)
+                                                           .storeBytes(of: wptr, toByteOffset: offset, as: UInt32.self)
                                                    }
                                                },
                                                io: io, smc: smc, display: display, service: service, syslog: log,
@@ -1016,8 +1048,9 @@ enum VPhoneASCEntry {
                 let h11 = uatH11Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h11DataBytes) }
                 let h14 = uatH14Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h14DataBytes) }
                 let h16 = uatH16Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h16DataBytes) }
+                let h17 = uatH17Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h17DataBytes) }
                 result.gfxUAT = try uat.report(gptbat: gpt, ppl: ppl, sharedData: shared,
-                                               h11Data: h11, h14Data: h14, h16Data: h16,
+                                               h11Data: h11, h14Data: h14, h16Data: h16, h17Data: h17,
                                                observedHaltStates: observedHaltStates.isEmpty ? nil : observedHaltStates)
             }
             return result
