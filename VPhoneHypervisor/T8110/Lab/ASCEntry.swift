@@ -42,6 +42,8 @@ enum VPhoneASCEntry {
         case gfxAGXG14ComputeBadStream = "agx-g14-compute-bad-stream", gfxAGXG14ComputeExec = "agx-g14-compute-exec"
         case gfxAGXG14DrawBadVDM = "agx-g14-draw-bad-vdm", gfxAGXG14DrawBadTarget = "agx-g14-draw-bad-target"
         case gfxAGXG14DrawRender = "agx-g14-draw-render"
+        case gfxAGXG14ChainBlocked = "agx-g14-chain-blocked", gfxAGXG14ChainExec = "agx-g14-chain-exec"
+        case gfxAGXG14ChainDCP = "agx-g14-chain-dcp"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -116,7 +118,8 @@ enum VPhoneASCEntry {
                                   .gfxAGXSubmit3DTrap, .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete,
                                   .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete,
                                   .gfxAGXG14ComputeBadStream, .gfxAGXG14ComputeExec,
-                                  .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender]
+                                  .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender,
+                                  .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -174,6 +177,8 @@ enum VPhoneASCEntry {
                 .submitG14Draw(attachmentCacheLines: VPhoneGFXG14Bridge.renderCacheLines)
             case .gfxAGXG14DrawBadTarget:
                 .submitG14Draw(attachmentCacheLines: VPhoneGFXG14Bridge.badRenderCacheLines)
+            case .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP:
+                .submitG14Chain
             default: nil
             }
         }
@@ -184,9 +189,13 @@ enum VPhoneASCEntry {
             case .gfxAGXG14DrawBadVDM: .drawBadVDM
             case .gfxAGXG14DrawBadTarget: .drawBadTarget
             case .gfxAGXG14DrawRender: .draw
+            case .gfxAGXG14ChainBlocked: .chainBlocked
+            case .gfxAGXG14ChainExec: .chain
+            case .gfxAGXG14ChainDCP: .chainDCP
             default: nil
             }
         }
+        var gfxDCPScanoutEnabled: Bool { self == .gfxAGXG14ChainDCP }
         var gfxAGXAcceptNotificationEnabled: Bool {
             self == .gfxAGXDevCtrlEvent || self == .gfxAGXHaltRecover ||
                 self == .gfxAGXSubmitCLComplete || self == .gfxAGXSubmitTAComplete ||
@@ -207,7 +216,8 @@ enum VPhoneASCEntry {
                  .gfxAGXSubmit3DTrap, .gfxAGXG14ComputeBadStream, .gfxAGXG14ComputeExec: .submitKick
             case .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete,
                  .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete: .submit3D
-            case .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender: .submitG14
+            case .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender,
+                 .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP: .submitG14
             default: nil
             }
         }
@@ -247,7 +257,8 @@ enum VPhoneASCEntry {
                  .gfxAGXSubmit3DTrap, .gfxAGXSubmit3DWait, .gfxAGXSubmit3DComplete,
                  .gfxAGXSubmitTA3DBlocked, .gfxAGXSubmitTA3DComplete,
                  .gfxAGXG14ComputeBadStream, .gfxAGXG14ComputeExec,
-                 .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender: .fenderPower
+                 .gfxAGXG14DrawBadVDM, .gfxAGXG14DrawBadTarget, .gfxAGXG14DrawRender,
+                 .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP: .fenderPower
             default: nil
             }
         }
@@ -670,6 +681,7 @@ enum VPhoneASCEntry {
         let gfxG14Bridge = try mode.gfxG14BridgeWorkload.map {
             try VPhoneGFXG14Bridge(workload: $0)
         }
+        func executeVM() throws -> VPhoneFirmwareEntry.Observation {
         let smc = try mode == .bootMailbox || mode.displayBank ? VPhoneDCPSMC(board?.devices["smc"]) : nil
         var display = try mode == .display || mode.monitorExclusive ?
             VPhoneDCPDisplayIO(board?.devices["disp0"], dcp: board?.devices["dcp"], emptySnapshot: mode.emptySnapshot) : nil
@@ -756,11 +768,13 @@ enum VPhoneASCEntry {
         var uatSharedData: UnsafeMutableRawPointer?
         var uatH11Data: UnsafeMutableRawPointer?
         var uatH14Data: UnsafeMutableRawPointer?
+        var uatH16Data: UnsafeMutableRawPointer?
         var uatSharedTables: UnsafeMutableRawPointer?
         var uatMapped = [(UInt64, Int)]()
         defer {
             for (ipa, length) in uatMapped.reversed() { hv_vm_unmap(ipa, length) }
             if let uatSharedTables { munmap(uatSharedTables, VPhoneGFXUATLayout.sharedTableBytes) }
+            if let uatH16Data { munmap(uatH16Data, VPhoneGFXUATLayout.h16DataBytes) }
             if let uatH14Data { munmap(uatH14Data, VPhoneGFXUATLayout.h14DataBytes) }
             if let uatH11Data { munmap(uatH11Data, VPhoneGFXUATLayout.h11DataBytes) }
             if let uatSharedData { munmap(uatSharedData, VPhoneGFXUATLayout.sharedDataBytes) }
@@ -811,6 +825,14 @@ enum VPhoneASCEntry {
                                      count: VPhoneGFXUATLayout.h14DataBytes)
                 try requireHV(hv_vm_map(h14Mem, h14Base, VPhoneGFXUATLayout.h14DataBytes, rw), "map GFX H14 shared data")
                 uatMapped.append((h14Base, VPhoneGFXUATLayout.h14DataBytes))
+            }
+            if let h16Base = uat.h16DataBase, let initialH16 = uat.initialH16Data {
+                let h16Mem = try allocUAT(VPhoneGFXUATLayout.h16DataBytes)
+                uatH16Data = h16Mem
+                initialH16.copyBytes(to: h16Mem.assumingMemoryBound(to: UInt8.self),
+                                     count: VPhoneGFXUATLayout.h16DataBytes)
+                try requireHV(hv_vm_map(h16Mem, h16Base, VPhoneGFXUATLayout.h16DataBytes, rw), "map GFX H16 shared data")
+                uatMapped.append((h16Base, VPhoneGFXUATLayout.h16DataBytes))
             }
             try requireHV(hv_vm_map(tableMem, uat.sharedL2Base, VPhoneGFXUATLayout.sharedTableBytes, UInt64(HV_MEMORY_READ)),
                           "map GFX shared L2/L3 tables")
@@ -919,11 +941,12 @@ enum VPhoneASCEntry {
                                                onHaltState: { observedHaltStates.append($0) },
                                                stageAGXDoorbell: { step in
                                                    let one = UInt32(1).littleEndian
-                                                   if let uat, let uatH11Data,
-                                                      let offset = uat.doorbellWritePointerOffset(step: step) {
-                                                       UnsafeMutableRawBufferPointer(start: uatH11Data,
-                                                                                     count: VPhoneGFXUATLayout.h11DataBytes)
-                                                           .storeBytes(of: one, toByteOffset: offset, as: UInt32.self)
+                                                   if let uat, let uatH11Data {
+                                                       let buf = UnsafeMutableRawBufferPointer(start: uatH11Data,
+                                                                                               count: VPhoneGFXUATLayout.h11DataBytes)
+                                                       for offset in uat.doorbellWritePointerOffsets(step: step) {
+                                                           buf.storeBytes(of: one, toByteOffset: offset, as: UInt32.self)
+                                                       }
                                                    }
                                                    if let uat, let uatH14Data,
                                                       let offset = uat.doorbellH14WritePointerOffset(step: step) {
@@ -992,10 +1015,94 @@ enum VPhoneASCEntry {
                 let shared = Data(bytes: uatSharedData, count: VPhoneGFXUATLayout.sharedDataBytes)
                 let h11 = uatH11Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h11DataBytes) }
                 let h14 = uatH14Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h14DataBytes) }
-                result.gfxUAT = try uat.report(gptbat: gpt, ppl: ppl, sharedData: shared, h11Data: h11, h14Data: h14,
+                let h16 = uatH16Data.map { Data(bytes: $0, count: VPhoneGFXUATLayout.h16DataBytes) }
+                result.gfxUAT = try uat.report(gptbat: gpt, ppl: ppl, sharedData: shared,
+                                               h11Data: h11, h14Data: h14, h16Data: h16,
                                                observedHaltStates: observedHaltStates.isEmpty ? nil : observedHaltStates)
             }
             return result
         }
+        }
+        var observation = try executeVM()
+        // AGX HV VM is fully torn down before booting the isolated DCP VM for live display scanout.
+        if mode.gfxDCPScanoutEnabled, let bridge = gfxG14Bridge {
+            guard let board, let directory else {
+                throw VPhoneT8110Error("Missing board or firmware directory for live AGX->DCP scanout")
+            }
+            let scanout = try runDCPScanout(bridge: bridge, board: board, directory: directory)
+            bridge.attachDCPScanout(scanout)
+            if let prior = observation.gfxG14Bridge {
+                observation.gfxG14Bridge = VPhoneGFXG14Bridge.Report(
+                    workload: prior.workload, status: prior.status,
+                    rejectionStage: prior.rejectionStage, rejectionReason: prior.rejectionReason,
+                    cdmStreamBase: prior.cdmStreamBase, cdmStreamLength: prior.cdmStreamLength,
+                    cdmShaderBase: prior.cdmShaderBase, computeLaunches: prior.computeLaunches,
+                    computeBarriers: prior.computeBarriers, computeThreads: prior.computeThreads,
+                    computeOutputAddress: prior.computeOutputAddress, computeOutputBytes: prior.computeOutputBytes,
+                    computeOutputSHA256: prior.computeOutputSHA256, computeSampleOutputs: prior.computeSampleOutputs,
+                    vdmStreamBase: prior.vdmStreamBase, vdmStreamLength: prior.vdmStreamLength,
+                    taShaderBase: prior.taShaderBase, taWidth: prior.taWidth,
+                    taHeight: prior.taHeight, taTiles: prior.taTiles,
+                    render3DShaderBase: prior.render3DShaderBase, render3DWidth: prior.render3DWidth,
+                    render3DHeight: prior.render3DHeight, render3DTiles: prior.render3DTiles,
+                    renderTargetAddress: prior.renderTargetAddress, renderTargetBytes: prior.renderTargetBytes,
+                    meshCount: prior.meshCount, triangleCount: prior.triangleCount,
+                    nonzeroPixels: prior.nonzeroPixels, cornerPixelBGRA: prior.cornerPixelBGRA,
+                    centerPixelBGRA: prior.centerPixelBGRA, renderOutputSHA256: prior.renderOutputSHA256,
+                    attachmentRangeReleased: prior.attachmentRangeReleased, dcpScanout: scanout)
+            }
+        }
+        return observation
+    }
+
+    private static func runDCPScanout(bridge: VPhoneGFXG14Bridge, board: VPhoneD16Board,
+                                      directory: URL) throws -> VPhoneGFXG14Bridge.DCPScanout {
+        let agxPixels = try bridge.renderedPixels()
+        let timing = try T8110Lab.bootTiming(directory, board)
+        let trace = try VPhoneFrameTrace.diagnostic(board, timing: timing)
+        let memory = try VPhoneFrameMemory(trace, board: board, reserveDisplayIPC: true)
+        try memory.configureDisplay()
+        let target = memory.buffers[0].target
+        let (composited, layerRect) = try VPhoneGFXG14Bridge.compositeForBootDisplay(agxPixels: agxPixels, target: target)
+        let uat = VPhoneDMA(memory.ram, .uat(contexts: trace.contexts, context: trace.context))
+        let dest = try uat.destination(at: target.address, count: composited.count)
+        try dest.commit(composited)
+        let bootFrames = try VPhoneDCPBootFrame.bind(memory, buffers: [(0, dest.ranges)])
+        guard bootFrames.count == 1 else { throw VPhoneT8110Error("Expected one DCP boot frame") }
+        let dcpObs = try run(VPhoneASCPreload.loadDCP(directory), mode: .swapStatus,
+                             board: board, directory: directory, bootFrames: bootFrames)
+        let planes = try T8110Lab.bootPlanes(dcpObs, bootFrames, displayIRQ: false, cycle: nil)
+        guard let plane = planes.planes.first,
+              let firstAddress = plane.firstAddress, let secondAddress = plane.secondAddress,
+              let endResult = planes.afk.endResult else {
+            throw VPhoneT8110Error("Missing programmed DCP Window-0 plane after SWAP_END")
+        }
+        let readback = try bootFrames[0].read(plane)
+        let matched = readback == composited
+        guard matched else { throw VPhoneT8110Error("DART-DCP hardware readback differs from AGX-rendered scanout") }
+        func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+        func hex32(_ value: UInt32) -> String { String(format: "0x%08x", value) }
+        let cornerX = layerRect[0], cornerY = layerRect[1]
+        let centerX = cornerX + (VPhoneGFXG14Bridge.renderWidth / 2) * 16 + 8
+        let centerY = cornerY + (VPhoneGFXG14Bridge.renderHeight / 2) * 16 + 8
+        let cornerPixel = readback.u32(cornerY * target.stride + cornerX * 4)
+        let centerPixel = readback.u32(centerY * target.stride + centerX * 4)
+        return VPhoneGFXG14Bridge.DCPScanout(
+            dcpStop: dcpObs.stop,
+            dcpChangedTextPages: dcpObs.changedTextPages,
+            afkPhase: planes.afk.phase.rawValue,
+            swapEndResult: endResult,
+            planeWrites: plane.writes,
+            planeFirstAddress: hex(firstAddress),
+            planeSecondAddress: hex(secondAddress),
+            displayWidth: target.width,
+            displayHeight: target.height,
+            displayStride: target.stride,
+            checkedBytes: readback.count,
+            layerRect: layerRect,
+            scanoutCornerPixelBGRA: hex32(cornerPixel),
+            scanoutCenterPixelBGRA: hex32(centerPixel),
+            scanoutSHA256: VPhoneGFXG14Bridge.sha256Hex(readback),
+            bytesMatched: matched)
     }
 }

@@ -1217,4 +1217,76 @@ private func testGFXUATCommandAndFenderIO() throws {
     var mismatchRegs = drawRegs
     mismatchRegs[VPhoneGFXSGXIO.render3DDimensionsOffset] = UInt64(32) | (UInt64(64) << 32)
     try check(!mismatchBridge.handle3DKick(registers: mismatchRegs))
+
+    // H16 UAT layout (`submitG14Chain`): 3-pipe Compute(slot 0) -> TA(slot 1) -> 3D(slot 2) with opt-in h16Data (L3[23]).
+    let g14Chain = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14Chain)
+    try check(g14Chain.sgxCorePhysical == sgxPower.base &&
+              g14Chain.h11DataBase == basePA + VPhoneGFXUATLayout.h11DataOffset &&
+              g14Chain.h14DataBase == basePA + VPhoneGFXUATLayout.h14DataOffset &&
+              g14Chain.h16DataBase == basePA + VPhoneGFXUATLayout.h16DataOffset &&
+              g14Chain.doorbellWritePointerOffsets(step: 0) == [
+                  VPhoneGFXUATLayout.h13ComputeRingWritePtrOffset,
+                  VPhoneGFXUATLayout.h11TARingWritePtrOffset,
+              ] &&
+              g14Chain.doorbellH14WritePointerOffset(step: 0) == VPhoneGFXUATLayout.h14Render3DRingWritePtrOffset &&
+              g14Chain.initialH11Data?[VPhoneGFXUATLayout.h13ComputeRingEntriesOffset + 0x16] == 0 &&
+              g14Chain.initialH11Data?[VPhoneGFXUATLayout.h11TARingEntriesOffset + 0x16] == 1 &&
+              g14Chain.initialH11Data?.u16(VPhoneGFXUATLayout.h11TARingEntriesOffset + 0x14) == 2 &&
+              g14Chain.initialH14Data?[VPhoneGFXUATLayout.h14Render3DRingEntriesOffset + 0x16] == 2 &&
+              g14Chain.initialH14Data?.u16(VPhoneGFXUATLayout.h14Render3DRingEntriesOffset + 0x14) == 2 &&
+              g14Chain.initialH16Data?.u64(VPhoneGFXUATLayout.h16ComputeRegs64Offset + 0x08) == VPhoneGFXG14Bridge.cdmStreamVA &&
+              g14Chain.initialH16Data?.u64(VPhoneGFXUATLayout.h16ComputeRegs64Offset + 0x30) == VPhoneGFXG14Bridge.shaderHeapVA &&
+              g14Chain.initialH16Data?.u32(VPhoneGFXUATLayout.h16TABarrierMicroOpOffset + 0x00) == 4 &&
+              g14Chain.initialH16Data?.u32(VPhoneGFXUATLayout.h16TABarrierMicroOpOffset + 0x14) == UInt32(VPhoneGFXUATLayout.computeStampValue) &&
+              g14Chain.initialH16Data?.u32(VPhoneGFXUATLayout.h16TABarrierMicroOpOffset + 0x20) == 0 &&
+              g14Chain.initialH16Data?.u32(VPhoneGFXUATLayout.h16TABarrierMicroOpOffset + 0x24) == UInt32(VPhoneGFXUATLayout.taWorkStampValue) &&
+              g14Chain.initialH14Data?.u32(VPhoneGFXUATLayout.h14BarrierMicroOpOffset + 0x20) == 1 &&
+              g14Chain.initialH14Data?.u32(VPhoneGFXUATLayout.h14BarrierMicroOpOffset + 0x14) == UInt32(VPhoneGFXUATLayout.taWorkStampValue))
+    try rejects {
+        _ = try g14Chain.report(gptbat: Data(count: VPhoneGFXUATLayout.gptbatSize),
+                                ppl: g14Chain.initialPPL,
+                                sharedData: g14Chain.initialSharedData,
+                                h11Data: g14Chain.initialH11Data,
+                                h14Data: g14Chain.initialH14Data,
+                                h16Data: nil)
+    }
+
+    // H16 VPhoneGFXG14Bridge direct 3-pipe chain + DCP scanout compositing unit tests.
+    let chainBridge = try VPhoneGFXG14Bridge(workload: .chain)
+    // Vertex buffer (0x1_0001_4000) and output target (0x1_0001_0000) MUST start all zero before Compute executes.
+    try check(try chainBridge.dma.capture(at: VPhoneGFXG14Bridge.vertexBufferVA, count: 112).data == Data(count: 112))
+    try check(try chainBridge.dma.capture(at: VPhoneGFXG14Bridge.outputBufferVA, count: 16384).data == Data(count: 16384))
+    var chainRegs = drawRegs
+    chainRegs[VPhoneGFXSGXIO.cdmControlStreamStartOffset] = VPhoneGFXG14Bridge.cdmStreamVA
+    chainRegs[VPhoneGFXSGXIO.uscExecBaseCDMOffset] = VPhoneGFXG14Bridge.shaderHeapVA
+    try check(chainBridge.handleCDMKick(registers: chainRegs))
+    let afterCL = chainBridge.report(registers: chainRegs)
+    try check(afterCL.status == "compute-completed" && afterCL.computeLaunches == 1 && afterCL.computeThreads == 7 &&
+              afterCL.computeOutputAddress == "0x100014000" && afterCL.computeOutputBytes == 112 &&
+              afterCL.computeOutputSHA256 == "0ce0d2b41128beb62e4609766a2697fa892c363b46a7282a31549b7e5408b142" &&
+              afterCL.computeSampleOutputs == [-1, 1, 0, 1])
+    try check(chainBridge.handleVDMKick(registers: chainRegs))
+    try check(chainBridge.handle3DKick(registers: chainRegs))
+    chainRegs[VPhoneGFXSGXIO.attachmentRange0EndOffset] = 0
+    let chainReport = chainBridge.report(registers: chainRegs)
+    try check(chainReport.status == "completed" && chainReport.rejectionStage == nil &&
+              chainReport.renderOutputSHA256 == "7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963" &&
+              chainReport.cornerPixelBGRA == "0xffff8020" && chainReport.centerPixelBGRA == "0xff3e7c46" &&
+              chainReport.attachmentRangeReleased == true)
+    let agxFrame = try chainBridge.renderedPixels()
+    try check(agxFrame.count == 16384 &&
+              VPhoneGFXG14Bridge.sha256Hex(agxFrame) == "7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963")
+    let bootTarget = VPhoneFrameSurface(address: 0x9_0001_0000, width: 1080, height: 2340, stride: 4352, format: .bgra8)
+    let (composited, rect) = try VPhoneGFXG14Bridge.compositeForBootDisplay(agxPixels: agxFrame, target: bootTarget)
+    try check(rect == [28, 658, 1024, 1024] && composited.count == 10_183_680 &&
+              composited.u32(0) == 0xFF00_0000 &&
+              composited.u32(658 * 4352 + 28 * 4) == 0xFFFF_8020 &&
+              composited.u32((658 + 32 * 16 + 8) * 4352 + (28 + 32 * 16 + 8) * 4) == 0xFF3E_7C46 &&
+              VPhoneGFXG14Bridge.sha256Hex(composited) == "d59b5aac182bd116dd9a86a9f9525b0fec531a559dfd572153c0a2a051c9e6e9")
+
+    let blockedChainBridge = try VPhoneGFXG14Bridge(workload: .chainBlocked)
+    try check(!blockedChainBridge.handleCDMKick(registers: chainRegs))
+    try check(blockedChainBridge.report(registers: chainRegs).rejectionStage == "cdm")
+    try check(try blockedChainBridge.dma.capture(at: VPhoneGFXG14Bridge.vertexBufferVA, count: 112).data == Data(count: 112))
+    try rejects { _ = try blockedChainBridge.renderedPixels() }
 }

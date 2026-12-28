@@ -62,7 +62,7 @@ enum VPhoneFirmwareEntry {
         let gfxFenderIO: [VPhoneGFXFenderIO.Access]?
         let gfxSGXIO: [VPhoneGFXSGXIO.Access]?
         let gfxSGXKicks: VPhoneGFXSGXIO.KickSummary?
-        let gfxG14Bridge: VPhoneGFXG14Bridge.Report?
+        var gfxG14Bridge: VPhoneGFXG14Bridge.Report?
         let smc: VPhoneDCPSMC?
         let pendingIO: VPhoneASCIOP.Pending?
         let afk: VPhoneDCPAFK?

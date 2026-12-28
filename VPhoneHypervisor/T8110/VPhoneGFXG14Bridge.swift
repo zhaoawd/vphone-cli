@@ -19,6 +19,28 @@ final class VPhoneGFXG14Bridge {
         case draw = "draw"
         case drawBadVDM = "draw-bad-vdm"
         case drawBadTarget = "draw-bad-target"
+        case chain = "chain"
+        case chainBlocked = "chain-blocked"
+        case chainDCP = "chain-dcp"
+    }
+
+    struct DCPScanout: Encodable, Equatable {
+        let dcpStop: String
+        let dcpChangedTextPages: Int
+        let afkPhase: String
+        let swapEndResult: UInt32
+        let planeWrites: Int
+        let planeFirstAddress: String
+        let planeSecondAddress: String
+        let displayWidth: Int
+        let displayHeight: Int
+        let displayStride: Int
+        let checkedBytes: Int
+        let layerRect: [Int]
+        let scanoutCornerPixelBGRA: String
+        let scanoutCenterPixelBGRA: String
+        let scanoutSHA256: String
+        let bytesMatched: Bool
     }
 
     struct Report: Encodable, Equatable {
@@ -55,6 +77,7 @@ final class VPhoneGFXG14Bridge {
         let centerPixelBGRA: String?
         let renderOutputSHA256: String?
         let attachmentRangeReleased: Bool?
+        let dcpScanout: DCPScanout?
     }
 
     // Guest GPU virtual addresses mapped in UAT context 1 (`0x1_0000_0000+`).
@@ -65,6 +88,7 @@ final class VPhoneGFXG14Bridge {
     static let vdmStreamVA: UInt64 = 0x0000_0001_0000_8000
     static let computeInputVA: UInt64 = 0x0000_0001_0000_C000
     static let outputBufferVA: UInt64 = 0x0000_0001_0001_0000
+    static let vertexBufferVA: UInt64 = 0x0000_0001_0001_4000
     static let renderWidth = 64
     static let renderHeight = 64
     static let renderStride = renderWidth * 4
@@ -75,10 +99,12 @@ final class VPhoneGFXG14Bridge {
     static let renderTilesY = (renderHeight + 31) / 32
     static let renderTilesWord = UInt32(((renderTilesY - 1) << 12) | (renderTilesX - 1))
     static let computeThreadsPerLaunch = 16
+    static let chainVertexCount = 7
 
     // Real Apple `metal-tt` compiled G14P AGX ISA binaries from Tests/T8110/Shaders.
     static let computeSumCode = Data(base64Encoded: "chEQBAUBgA4AyPIAOAC6gcJCLMACADqBxsICwAIARQGEDgDAEgCIAA==")!
     static let computeLimitCode = Data(base64Encoded: "chEQBAUBgA4AyPIAOAD6gcJCLMACADqBxsICwAIARQGEDgDAEgCIAA==")!
+    static let computeScaleCode = Data(base64Encoded: "chkQBAURwA4AyPIAOAA6AcgCAhAahcYCAQAaicSCAgB+DcoKgABFAcQOAMjyAIgA")!
     static let clipVertexCode = Data(base64Encoded: "BQGgDgDI8gA4ABEAgIARBIGAEQiCgJEMg4CIAA==")!
     static let amberFragmentCode = Data(base64Encoded: "YoEAAIA/AEBiDQAAgD9iBQAAAD9iCQAAAD5IAMIASAwAAAkBAATw/IADiAA=")!
     static let colorVertexCode = Data(base64Encoded: "BTGgDgDI8gAFAaQOAMjyADgAERiAgBEcgYARIIKAESSDgBEAhIARBIWAEQiGgJEMh4CIAA==")!
@@ -126,18 +152,19 @@ final class VPhoneGFXG14Bridge {
     private var centerPixelBGRA: UInt32?
     private var renderOutputSHA256: String?
     private var saw3DAttachmentProgrammed = false
+    private var dcpScanout: DCPScanout?
 
     init(workload: Workload) throws {
         self.workload = workload
         let page = UInt64(VPhoneDeviceRAM.pageSize)
-        let pageCount = 10
+        let pageCount = 11
         let ram = try VPhoneDeviceRAM(base: Self.gpuRAMBase, size: pageCount * Int(page))
 
         // Build real 3-level Apple UAT page tables for context 1 at pages 0..3:
         // page 0: GPTBAT (context 1 TTBR0 -> page 1)
         // page 1: L1 (slot 0 -> page 2)
         // page 2: L2 (slot 128 for 0x1_0000_0000 -> page 3)
-        // page 3: L3 (slots 0..4 -> backing pages 4..8)
+        // page 3: L3 (slots 0..5 -> backing pages 4..9; slot 5 RW for Compute-generated vertices)
         let contextsPA = Self.gpuRAMBase
         let l1PA = contextsPA + page
         let l2PA = contextsPA + 2 * page
@@ -147,6 +174,7 @@ final class VPhoneGFXG14Bridge {
         let vdmPagePA = contextsPA + 6 * page
         let inputPagePA = contextsPA + 7 * page
         let outputPagePA = contextsPA + 8 * page
+        let vertexPagePA = contextsPA + 9 * page
 
         let roFlags: UInt64 = 0x00E0_0000_0000_0443
         let rwFlags: UInt64 = 0x00E0_0000_0000_0403
@@ -160,6 +188,7 @@ final class VPhoneGFXG14Bridge {
         try ram.storeWord(vdmPagePA | roFlags, at: l3PA + 2 * 8)
         try ram.storeWord(inputPagePA | roFlags, at: l3PA + 3 * 8)
         try ram.storeWord(outputPagePA | rwFlags, at: l3PA + 4 * 8)
+        try ram.storeWord(vertexPagePA | rwFlags, at: l3PA + 5 * 8)
 
         switch workload {
         case .compute, .computeBadStream:
@@ -168,9 +197,15 @@ final class VPhoneGFXG14Bridge {
             try ram.store(cdmPage, at: cdmPagePA)
             try ram.store(inputPage, at: inputPagePA)
         case .draw, .drawBadVDM, .drawBadTarget:
-            let (shaderPage, vdmPage) = Self.buildDrawPages(malformedVDM: workload == .drawBadVDM)
+            let (shaderPage, vdmPage) = Self.buildDrawPages(malformedVDM: workload == .drawBadVDM, computedVertices: false)
             try ram.store(shaderPage, at: shaderPagePA)
             try ram.store(vdmPage, at: vdmPagePA)
+        case .chain, .chainBlocked, .chainDCP:
+            let (shaderPage, cdmPage, vdmPage, inputPage) = Self.buildChainPages(malformedCDM: workload == .chainBlocked)
+            try ram.store(shaderPage, at: shaderPagePA)
+            try ram.store(cdmPage, at: cdmPagePA)
+            try ram.store(vdmPage, at: vdmPagePA)
+            try ram.store(inputPage, at: inputPagePA)
         }
 
         self.ram = ram
@@ -243,7 +278,7 @@ final class VPhoneGFXG14Bridge {
             computeOutputBytes = totalOutputBytes
             computeOutputSHA256 = Self.sha256Hex(verified)
             computeSampleOutputs = sampleOutputs
-            status = "completed"
+            status = (workload == .chain || workload == .chainDCP) ? "compute-completed" : "completed"
             return true
         } catch {
             status = "rejected"
@@ -372,6 +407,37 @@ final class VPhoneGFXG14Bridge {
         }
     }
 
+    func renderedPixels() throws -> Data {
+        guard status == "completed", let targetAddress = renderTargetAddress, let targetBytes = renderTargetBytes else {
+            throw VPhoneT8110Error("No completed AGX 3D render target available for display scanout")
+        }
+        return try dma.capture(at: targetAddress, count: targetBytes).data
+    }
+
+    func attachDCPScanout(_ scanout: DCPScanout) {
+        dcpScanout = scanout
+    }
+
+    /// Composites a live AGX-rendered `64×64` BGRA8 frame centered at 16× integer
+    /// scale (`1024×1024` at `(28, 658)`) onto the D16AP boot-display target surface.
+    static func compositeForBootDisplay(agxPixels: Data, target: VPhoneFrameSurface) throws -> (pixels: Data, layerRect: [Int]) {
+        let source = VPhoneFrameSurface(address: outputBufferVA, width: renderWidth, height: renderHeight,
+                                        stride: renderStride, format: .bgra8)
+        guard agxPixels.count == (try source.byteCount()),
+              target.width >= 1024, target.height >= 1024 else {
+            throw VPhoneT8110Error("Invalid AGX or DCP display surface geometry")
+        }
+        let scaleWidth = renderWidth * 16
+        let scaleHeight = renderHeight * 16
+        let originX = (target.width - scaleWidth) / 2
+        let originY = (target.height - scaleHeight) / 2
+        let layer = VPhoneRenderLayer(source: source, x: originX, y: originY,
+                                      width: scaleWidth, height: scaleHeight,
+                                      opacity: 255, operation: .copy)
+        let input = try VPhoneRenderInput(target: target, layers: [layer], pixels: [agxPixels])
+        return (input.reference(), [originX, originY, scaleWidth, scaleHeight])
+    }
+
     func report(registers: [UInt64: UInt64]) -> Report {
         func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
         func hex32(_ value: UInt32) -> String { String(format: "0x%08x", value) }
@@ -410,7 +476,8 @@ final class VPhoneGFXG14Bridge {
                       cornerPixelBGRA: cornerPixelBGRA.map(hex32),
                       centerPixelBGRA: centerPixelBGRA.map(hex32),
                       renderOutputSHA256: renderOutputSHA256,
-                      attachmentRangeReleased: released)
+                      attachmentRangeReleased: released,
+                      dcpScanout: dcpScanout)
     }
 
     // MARK: - Stream Scanning & Deterministic Workload Construction
@@ -446,8 +513,23 @@ final class VPhoneGFXG14Bridge {
         throw VPhoneT8110Error("Unterminated CDM stream")
     }
 
-    private static func sha256Hex(_ data: Data) -> String {
+    static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func chainVertexPreimages() -> [Float] {
+        // Preimages of the 4 background quad vertices + 3 RGB triangle vertices
+        // under `vphone_scale`: out = (p.b*0.5 + 0.25, p.g*0.25, p.r*0.75, p.a).
+        let targets: [(Float, Float)] = [
+            (-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0),
+            (-0.5, -0.5), (0.0, 0.5), (0.5, -0.5),
+        ]
+        var values = [Float]()
+        values.reserveCapacity(targets.count * 4)
+        for (x, y) in targets {
+            values += [0, y * 4, (x - 0.25) * 2, 1]
+        }
+        return values
     }
 
     static func computeInputs() -> [Float] {
@@ -510,7 +592,7 @@ final class VPhoneGFXG14Bridge {
         return (shader, cdm, input)
     }
 
-    private static func buildDrawPages(malformedVDM: Bool) -> (shader: Data, vdm: Data) {
+    private static func buildDrawPages(malformedVDM: Bool, computedVertices: Bool) -> (shader: Data, vdm: Data) {
         let pageSize = VPhoneDeviceRAM.pageSize
         var shader = Data(count: pageSize)
         var vdm = Data(count: pageSize)
@@ -531,7 +613,7 @@ final class VPhoneGFXG14Bridge {
         shader.putLE(UInt32(0x0002_F358), at: 0x30E)
         shader.putLE(UInt16(0x88), at: 0x312)
 
-        shader.putLE(vdmStreamVA + 0x800, at: 0x400)
+        shader.putLE(computedVertices ? vertexBufferVA : (vdmStreamVA + 0x800), at: 0x400)
         shader.replaceSubrange(0x500 ..< 0x500 + clipVertexCode.count, with: clipVertexCode)
         shader.replaceSubrange(0x600 ..< 0x600 + amberFragmentCode.count, with: amberFragmentCode)
 
@@ -551,7 +633,7 @@ final class VPhoneGFXG14Bridge {
         shader.putLE(UInt32(0x0002_F358), at: 0x34E)
         shader.putLE(UInt16(0x88), at: 0x352)
 
-        shader.putLE(vdmStreamVA + 0x840, at: 0x420)
+        shader.putLE(computedVertices ? (vertexBufferVA + 0x40) : (vdmStreamVA + 0x840), at: 0x420)
         shader.putLE(vdmStreamVA + 0x900, at: 0x428)
         shader.replaceSubrange(0x540 ..< 0x540 + colorVertexCode.count, with: colorVertexCode)
         shader.replaceSubrange(0x640 ..< 0x640 + colorFragmentCode.count, with: colorFragmentCode)
@@ -576,21 +658,23 @@ final class VPhoneGFXG14Bridge {
         vdm.putLE(UInt32(0x340), at: 0x16C)
         vdm.putLE(UInt32(0x700), at: 0x170)
 
-        // Vertex positions (quad at +0x800, triangle at +0x840) and colors (+0x900).
-        let quadVertices: [Float] = [
-            -1, 1, 0, 1,
-             1, 1, 0, 1,
-            -1, -1, 0, 1,
-             1, -1, 0, 1,
-        ]
-        for (i, v) in quadVertices.enumerated() { vdm.putLE(v.bitPattern, at: 0x800 + i * 4) }
+        if !computedVertices {
+            // Static vertex positions (quad at +0x800, triangle at +0x840) for draw-only probes.
+            let quadVertices: [Float] = [
+                -1, 1, 0, 1,
+                 1, 1, 0, 1,
+                -1, -1, 0, 1,
+                 1, -1, 0, 1,
+            ]
+            for (i, v) in quadVertices.enumerated() { vdm.putLE(v.bitPattern, at: 0x800 + i * 4) }
 
-        let triVertices: [Float] = [
-            -0.5, -0.5, 0, 1,
-             0.0,  0.5, 0, 1,
-             0.5, -0.5, 0, 1,
-        ]
-        for (i, v) in triVertices.enumerated() { vdm.putLE(v.bitPattern, at: 0x840 + i * 4) }
+            let triVertices: [Float] = [
+                -0.5, -0.5, 0, 1,
+                 0.0,  0.5, 0, 1,
+                 0.5, -0.5, 0, 1,
+            ]
+            for (i, v) in triVertices.enumerated() { vdm.putLE(v.bitPattern, at: 0x840 + i * 4) }
+        }
 
         let triColors: [Float] = [
             1, 0, 0, 1,
@@ -621,5 +705,39 @@ final class VPhoneGFXG14Bridge {
             }
         }
         return (shader, vdm)
+    }
+
+    private static func buildChainPages(malformedCDM: Bool) -> (shader: Data, cdm: Data, vdm: Data, input: Data) {
+        let pageSize = VPhoneDeviceRAM.pageSize
+        var (shader, vdm) = buildDrawPages(malformedVDM: false, computedVertices: true)
+        var cdm = Data(count: pageSize)
+        var input = Data(count: pageSize)
+
+        // Compute pipeline at shaderHeap + 0x000 (`vphone_scale`, 7 threads -> vertexBufferVA).
+        shader.putLE(((shaderHeapVA + 0x040) << 24) | (8 << 20) | 0x1D, at: 0x000)
+        shader.putLE(UInt32(0x904D), at: 0x008)
+        shader.putLE(UInt16(0x0C0D), at: 0x00C)
+        shader.putLE(UInt32(0x100), at: 0x00E)
+        shader.putLE(UInt32(0x0100_108D), at: 0x012)
+        shader.putLE(UInt16(0x88), at: 0x016)
+        shader.putLE(computeInputVA, at: 0x040)
+        shader.putLE(vertexBufferVA, at: 0x048)
+        shader.replaceSubrange(0x100 ..< 0x100 + computeScaleCode.count, with: computeScaleCode)
+
+        let preimages = chainVertexPreimages().withUnsafeBytes { Data($0) }
+        input.replaceSubrange(0 ..< preimages.count, with: preimages)
+
+        if malformedCDM {
+            cdm.putLE(UInt32(0xFFFF_FFFF), at: 0)
+        } else {
+            let words: [UInt32] = [
+                2, 0x000, UInt32(chainVertexCount), 1, 1, UInt32(chainVertexCount), 1, 1,
+                2 << 29, 0,
+            ]
+            for (index, word) in words.enumerated() {
+                cdm.putLE(word, at: index * 4)
+            }
+        }
+        return (shader, cdm, vdm, input)
     }
 }
