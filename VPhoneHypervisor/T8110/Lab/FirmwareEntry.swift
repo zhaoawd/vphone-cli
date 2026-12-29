@@ -7,7 +7,9 @@ import os
 enum VPhoneFirmwareEntry {
     enum Target {
         case asc(VPhoneASCEntry.Mode, VPhoneASCPreload, UnsafeMutableRawPointer)
-        case application(bootArgs: UInt64, mode: VPhoneAPEntry.Mode)
+        case application(bootArgs: UInt64, mode: VPhoneAPEntry.Mode,
+                         ramBase: UInt64, ramSize: Int, ramPointer: UnsafeRawPointer,
+                         mmio: VPhoneAPMMIO?, shadow: VPhoneAPShadow?)
     }
 
     struct Changes {
@@ -133,6 +135,8 @@ enum VPhoneFirmwareEntry {
         let gfxUAT: VPhoneGFXUATLayout.Report?
         let coldResets: Int?
         let mmu: Bool
+        var apSysRegs: VPhoneAPSysRegs.Report?
+        let apMMIO: [VPhoneAPMMIO.Access]?
         let changedDataPages: Int
         let changedTextPages: Int
     }
@@ -279,11 +283,45 @@ enum VPhoneFirmwareEntry {
         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, ipa), "set firmware PC")
         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, 0x3C5), "set firmware EL1h")
         let setup: Bool
+        var apSysRegs: VPhoneAPSysRegs?
+        var apMMIO: VPhoneAPMMIO?
+        var apGuard: VPhoneAPGuardCPU?
+        var apGuardStop: String?
+        var apGuardFaultInstruction: UInt32?
+        var apGuardFaultPTE: UInt64?
+        var apGuardSystemRegister: String?
+        var apSetMIDR = false
+        var apSetCPACR = false
+        var apTimeoutMs: Int?
         switch target {
         case let .asc(mode, _, _): setup = mode != .first
-        case let .application(bootArgs, mode):
+        case let .application(bootArgs, mode, ramBase, ramSize, ramPointer, mmio, shadow):
             setup = mode != .first
+            apMMIO = mmio
+            if mode == .mmuVA41 { apTimeoutMs = 20 }
+            else if mode == .sptmReady || mode == .uatHandoff { apTimeoutMs = 80 }
+            else if mode == .iommu || mode == .txm || mode == .txmRun || mode == .xnu { apTimeoutMs = 4000 }
             try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_MPIDR_EL1, 0x8000_0000), "boot MPIDR")
+            if mode.useT8110MIDR {
+                try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_MIDR_EL1, VPhoneAPSysRegs.t8110BlizzardMIDR), "boot MIDR")
+                apSetMIDR = true
+            }
+            if mode.enableFP {
+                try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_CPACR_EL1, 0x30_0000), "boot CPACR FPEN")
+                apSetCPACR = true
+            }
+            if let profile = mode.apSysRegsProfile {
+                apSysRegs = VPhoneAPSysRegs(profile)
+            }
+            if mode.observeVectors {
+                let readVBARVA = mode.keepShadowOnExit ? VPhoneAPGuardCPU.findSPTMReadVBARVA(
+                    ramBase: ramBase, ramSize: ramSize, ramPointer: ramPointer,
+                    physical: physical, virtual: virtual, codeEnd: codeEnd) : nil
+                apGuard = VPhoneAPGuardCPU(cpu: cpu, ramBase: ramBase, ramSize: ramSize,
+                                           ramPointer: ramPointer, shadow: shadow,
+                                           keepShadowOnExit: mode.keepShadowOnExit,
+                                           sptmReadVBARVA: readVBARVA)
+            }
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X0, bootArgs), "boot_args")
         }
         let queue = DispatchQueue(label: "vphone.firmware.entry")
@@ -312,9 +350,9 @@ enum VPhoneFirmwareEntry {
             isMidStreamPowerReset = false
         }
         let swaps = peerMode?.swapCount(in: series) ?? 1
-        let isolatedBudget = peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
+        let isolatedBudget = apTimeoutMs ?? (peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
             (isLiveDualVM ? (isLongStream ? 120000 : (isStreamMultiFrame ? 30000 : 15000)) :
-                (isLongStream ? 60000 : (isStreamMultiFrame ? 15000 : (isGFXMap ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200)))))
+                (isLongStream ? 60000 : (isStreamMultiFrame ? 15000 : (isGFXMap ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200))))))
         let milliseconds = didSwap == nil ? isolatedBudget :
             15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
         var displayTiming = peerMode == .displayCycle && didSwap == nil ?
@@ -356,13 +394,26 @@ enum VPhoneFirmwareEntry {
         }
         var writes: [String] = []
         var reads: [String] = []
+        var apSysRegOps = 0
         var stores: [VPhoneASCPreload.DataStore] = []
         // IOReport sends repeated notices. Each inbox entry can trigger
         // another MDSCR_EL1 read in the IOP's interrupt handler.
         let isGFXRTKitIRQ: Bool
-        if case let .asc(mode, _, _) = target { isGFXRTKitIRQ = mode.gfxRTKitIRQEnabled } else { isGFXRTKitIRQ = false }
-        let registerLimit = swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true || isLongStream ? 1024 :
-            (delivery != nil || isStreamMultiFrame ? 512 : (peerMode?.acknowledgesIOReport == true || isGFXRTKitIRQ ? 256 : 32)))
+        let apRegisterLimit: Int
+        switch target {
+        case let .asc(mode, _, _):
+            isGFXRTKitIRQ = mode.gfxRTKitIRQEnabled
+            apRegisterLimit = 0
+        case let .application(_, mode, _, _, _, _, _):
+            isGFXRTKitIRQ = false
+            if mode == .sptmReady || mode == .uatHandoff || mode == .iommu || mode == .txm || mode == .txmRun || mode == .xnu { apRegisterLimit = 65536 }
+            else if mode == .gxf || mode == .cpuLock { apRegisterLimit = 4096 }
+            else if mode.apSysRegsProfile != nil && mode != .pacStall { apRegisterLimit = 256 }
+            else { apRegisterLimit = 0 }
+        }
+        let registerLimit = apRegisterLimit > 0 ? apRegisterLimit :
+            (swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true || isLongStream ? 1024 :
+            (delivery != nil || isStreamMultiFrame ? 512 : (peerMode?.acknowledgesIOReport == true || isGFXRTKitIRQ ? 256 : 32))))
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
         var coldResets = 0
         var unexpectedResetTrap: UInt64?
@@ -476,19 +527,78 @@ enum VPhoneFirmwareEntry {
             if event.reason == HV_EXIT_REASON_CANCELED, DispatchTime.now() < deadline {
                 continue
             }
-            guard setup, writes.count + reads.count < registerLimit, stores.count < 1024,
+            let opCount = apSysRegs?.profile.cpuLock == true ? apSysRegOps : (writes.count + reads.count)
+            guard setup, opCount < registerLimit, stores.count < 1024,
                   event.reason == HV_EXIT_REASON_EXCEPTION else { break }
             let fault = event.exception
             let translated = try system(HV_SYS_REG_SCTLR_EL1) & 1 != 0
             if translated {
-                guard case let .asc(mode, image, _) = target,
-                      mode.translatedStores || (gfx != nil && fault.syndrome >> 26 == 0x18) ||
+                switch target {
+                case let .asc(mode, image, _):
+                    guard mode.translatedStores || (gfx != nil && fault.syndrome >> 26 == 0x18) ||
                           (guarded != nil && fault.syndrome >> 26 == 0x30) ||
                           (haltWatchpointArmed && fault.syndrome >> 26 == 0x34) ||
                           (guarded?.usesShadowTables == true && fault.syndrome >> 26 == 0x24) ||
                           ((gfxQuiesce || !agxDoorbells.isEmpty) && fault.syndrome >> 26 == 1),
-                      pc >= image.base, pc - image.base < codeEnd - physical else { break }
+                          pc >= image.base, pc - image.base < codeEnd - physical else { break execution }
+                case let .application(_, mode, _, _, _, _, _):
+                    guard mode.allowTranslated else { break execution }
+                    let inPhysical = pc >= physical && pc < codeEnd
+                    let inVirtual = virtual.map { pc >= $0 && pc - $0 < codeEnd - physical } ?? false
+                    let inPayloadVA = mode.executablePayloads && pc >= 0xFFFF_FF80_0000_0000
+                    guard inPhysical || inVirtual || inPayloadVA else { break execution }
+                }
             } else if pc < physical || pc >= codeEnd { break }
+            if let apGuard, translated, !apGuard.armed, fault.syndrome >> 26 == 0x18 {
+                let vbar = try system(HV_SYS_REG_VBAR_EL1)
+                if let virtual, vbar >= virtual, vbar - virtual < codeEnd - physical {
+                    try apGuard.armIfNeeded(vbar: vbar, system: system)
+                }
+            }
+            if let apGuard, apGuard.armed, fault.syndrome >> 26 == 0x30, var sysRegs = apSysRegs {
+                let beforeReads = reads.count, beforeWrites = writes.count
+                let action = try apGuard.handleBreakpoint(pc: pc, sysRegs: &sysRegs,
+                                                          sprrEL0: permissions.el0, sprrEL1: permissions.el1,
+                                                          reads: &reads, writes: &writes, system: system)
+                apSysRegs = sysRegs
+                if reads.count > beforeReads {
+                    apSysRegOps += 1
+                    apSysRegs?.noteRead()
+                    if sysRegs.profile.cpuLock, reads.count > 512 { reads.removeLast() }
+                }
+                if writes.count > beforeWrites {
+                    apSysRegOps += 1
+                    apSysRegs?.noteWrite()
+                    if sysRegs.profile.cpuLock, writes.count > 512 { writes.removeLast() }
+                }
+                switch action {
+                case .resumed: continue
+                case let .stop(reason, _, faultInstruction, faultPTE, regName):
+                    apGuardStop = reason
+                    apGuardFaultInstruction = faultInstruction
+                    apGuardFaultPTE = faultPTE
+                    apGuardSystemRegister = regName
+                    break execution
+                }
+            }
+            if translated, apMMIO != nil, fault.syndrome >> 26 == 0x24 {
+                let access = vphone_mmio_access(fault.syndrome)
+                let widthOK = (access.width == 8 && access.sf) ||
+                    (apMMIO?.hasUART == true && (access.width == 4 || access.width == 1))
+                guard access.valid, !access.sse, widthOK else { break }
+                let operand = hv_reg_t(rawValue: HV_REG_X0.rawValue + access.reg)
+                var raw: UInt64 = 0
+                if access.store, access.reg != 31 {
+                    try requireHV(hv_vcpu_get_reg(cpu, operand, &raw), "AP MMIO write operand")
+                }
+                guard let value = apMMIO?.access(ipa: fault.physical_address, width: access.width,
+                                                 write: access.store ? raw : nil) else { break }
+                if !access.store, access.reg != 31 {
+                    try requireHV(hv_vcpu_set_reg(cpu, operand, value), "AP MMIO read result")
+                }
+                try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit AP MMIO access")
+                continue
+            }
             if haltWatchpointArmed, translated, fault.syndrome >> 26 == 0x34,
                let haltStateVA, let haltStateBuffer, case let .asc(mode, image, _) = target {
                 guard fault.virtual_address == haltStateVA, guarded?.active != true else { break }
@@ -1138,7 +1248,12 @@ enum VPhoneFirmwareEntry {
             if register.read {
                 let response: UInt64?
                 switch target {
-                case .application: response = debug.read(register)
+                case .application:
+                    if apSysRegs?.profile.sprrExtended == true, let perm = permissions.readAP(register) {
+                        response = perm
+                    } else {
+                        response = debug.read(register) ?? apSysRegs?.read(register, now: mach_absolute_time())
+                    }
                 case let .asc(mode, _, _) where (mode.readDebug || mode.gfxRTKitReadDebug) && translated &&
                     register.op0 == 2 && register.op1 == 0 && register.crn == 0 && register.crm == 2 && register.op2 == 2:
                     let control = try system(HV_SYS_REG_MDSCR_EL1)
@@ -1175,7 +1290,16 @@ enum VPhoneFirmwareEntry {
                 if register.gpr != 31 {
                     try requireHV(hv_vcpu_set_reg(cpu, operand, value), "firmware system register result")
                 }
-                if !register.isPhysicalCounter || counterReads == 1 { reads.append(register.name) }
+                if !register.isPhysicalCounter || counterReads == 1 {
+                    if apSysRegs?.profile.cpuLock != true || reads.count < 512 {
+                        reads.append(register.name)
+                    }
+                }
+                if case .application = target {
+                    apSysRegOps += 1
+                    apSysRegs?.noteRead()
+                    try apGuard?.ensureDebugEnabled(system: system)
+                }
             } else {
                 var value: UInt64 = 0
                 if register.gpr != 31 {
@@ -1223,12 +1347,47 @@ enum VPhoneFirmwareEntry {
                 case .asc:
                     guard writes.count < 3, register.isPermissionWrite else { break execution }
                     try permissions.write(register, value: value)
-                case let .application(_, mode):
-                    if mode == .sprr && register.isPermissionWrite {
-                        try permissions.write(register, value: value)
+                case let .application(_, mode, _, _, _, _, _):
+                    if mode.sprrEnabled && register.isPermissionWrite {
+                        if apSysRegs?.profile.sprrExtended == true {
+                            try permissions.writeAP(register, value: value, guarded: apSysRegs?.guarded == true)
+                            if apGuard?.shadow != nil, apSysRegs?.guarded == true,
+                               register.op2 == 0, value == 0xFF {
+                                // Activate nG=1 GL1 shadow right before SPTM's `tlbi vmalle1` (+0xad18c),
+                                // eliminating all prior nG=0 global TLB entries before TXM dispatch.
+                                try apGuard?.activateShadow(sprr0: 0, sprr1: permissions.el1,
+                                                            armLowerVector: false, system: system)
+                            }
+                        } else {
+                            try permissions.write(register, value: value)
+                        }
+                    } else if apSysRegs?.write(register, value: value) == true {
+                        if apSysRegs?.guarded == true {
+                            if register.isVBARGL1 {
+                                try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_VBAR_EL1, value), "sync active VBAR_GL1")
+                                try apGuard?.updateVBAR(value)
+                            } else if register.isELRGL1 {
+                                try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_ELR_EL1, value), "sync active ELR_GL1")
+                            } else if register.isSPSRGL1 {
+                                try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_SPSR_EL1, value), "sync active SPSR_GL1")
+                                if let elrGL1 = apSysRegs?.elrGL1, elrGL1 != 0 {
+                                    try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_ELR_EL1, elrGL1), "sync active ELR_GL1")
+                                }
+                                if (value & 0xF) == 0, apGuard?.shadow != nil {
+                                    try apGuard?.armNextERET(from: pc, system: system)
+                                }
+                            }
+                        }
                     } else if !debug.write(register, value: value) { break execution }
+                    try apGuard?.ensureDebugEnabled(system: system)
                 }
-                writes.append(register.name)
+                if apSysRegs?.profile.cpuLock != true || writes.count < 512 {
+                    writes.append(register.name)
+                }
+                if case .application = target {
+                    apSysRegOps += 1
+                    apSysRegs?.noteWrite()
+                }
             }
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "commit firmware register access")
             if register.isPhysicalCounter { try monitor?.afterCounter(pc + 4) }
@@ -1240,6 +1399,7 @@ enum VPhoneFirmwareEntry {
             haltWatchpointArmed = false
         }
         try vectorObserver?.close()
+        try apGuard?.close()
         try guarded?.close()
         try gfx?.close(cpu)
         try monitor?.close()
@@ -1253,12 +1413,16 @@ enum VPhoneFirmwareEntry {
         case HV_EXIT_REASON_EXCEPTION:
             let esr = exit.exception.syndrome
             syndrome = hex(esr)
+            let finalOpCount = apSysRegs?.profile.cpuLock == true ? apSysRegOps : (writes.count + reads.count)
             switch esr >> 26 & 63 {
-            case _ where writes.count + reads.count >= registerLimit: kind = "registerLimit"
+            case _ where finalOpCount >= registerLimit: kind = "registerLimit"
             case _ where stores.count >= 1024: kind = "storeLimit"
             case 0x30 where vectorObserver?.report != nil: kind = "guestDataAbort"
             case 0x30 where unexpectedResetTrap == pc: kind = "unexpectedReset"
             case 0x34 where hostHaltWaited: kind = "hostHaltWait"
+            case 0x30 where apGuardStop != nil:
+                kind = apGuardStop!
+                systemRegister = apGuardSystemRegister
             case 0x30 where gfx != nil:
                 kind = guarded?.stop ?? (gfx?.breakpoint == pc ? "guestSynchronous" : "unexpectedDebugExit")
             case 1:
@@ -1324,6 +1488,19 @@ enum VPhoneFirmwareEntry {
         if let command, let channel, fifo?.sentByAP.contains(.init(endpoint: 55, data: command.word)) == true {
             result = command.inspect(channel)
         }
+        let apReport: VPhoneAPSysRegs.Report? = try apSysRegs.map {
+            let shadowInfo = apGuard?.shadow
+            return try $0.report(midr: apSetMIDR ? system(HV_SYS_REG_MIDR_EL1) : nil,
+                                 cpacr: apSetCPACR ? system(HV_SYS_REG_CPACR_EL1) : nil,
+                                 sctlr: system(HV_SYS_REG_SCTLR_EL1),
+                                 mair: system(HV_SYS_REG_MAIR_EL1),
+                                 txmSVCCount: shadowInfo != nil ? apGuard?.txmSVCCount : nil,
+                                 shadowRebuilds: shadowInfo.map(\.rebuilds),
+                                 shadowPagesUsed: shadowInfo.map(\.lastPagesUsed),
+                                 faultInstruction: apGuardFaultInstruction,
+                                 faultPTE: apGuardFaultPTE,
+                                 uartText: apMMIO?.uartText)
+        }
         return try Observation(member: member, resetIPA: hex(ipa),
                                stop: kind, pc: hex(pc), pcOffset: offset, syndrome: syndrome,
                                systemRegister: systemRegister, handledWrites: writes, handledReads: reads,
@@ -1374,7 +1551,8 @@ enum VPhoneFirmwareEntry {
                                translationControl: hex(tcr), gfxTranslation: gfxTranslation, gfxSetup: gfx?.setup,
                                gfxGuard: guarded?.report, gfxUAT: changes.gfxUAT,
                                coldResets: coldResets == 0 ? nil : coldResets,
-                               mmu: mmu, changedDataPages: changes.data,
+                               mmu: mmu, apSysRegs: apReport, apMMIO: apMMIO?.log,
+                               changedDataPages: changes.data,
                                changedTextPages: changes.text)
     }
 }

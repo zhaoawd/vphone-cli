@@ -80,9 +80,10 @@ struct T8110Lab {
                           "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6, "dcp-frame": 5, "dcp-frame-reference": 5,
                           "dcp-frames": 6, "dcp-frames-metal": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
-                          "ap-map": 3, "ap-entry": 3, "ap-setup": 3, "ap-dram": 3, "ap-sprr": 3]
+                          "ap-map": 3]
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
+            let apModes = VPhoneAPEntry.Mode.allCases.map(\.rawValue)
             var stream: VPhoneDCPAFK.Series?
             if arguments.count == 4, arguments[1] == "dcp-display-stream" {
                 guard let count = Int(arguments.removeLast()), let series = VPhoneDCPAFK.Series(rawValue: count) else {
@@ -91,15 +92,16 @@ struct T8110Lab {
                 stream = series
             }
             let asc = arguments.count == 3 && (gfx.contains(arguments[1]) || dcp.contains(arguments[1]))
+            let apCommand = arguments.count == 3 && apModes.contains(arguments[1])
             let geometryOptions = (7 ... 8).contains(arguments.count) && arguments[1] == "geometry-sample"
             let twoPrograms = arguments.count == 7 && (arguments[1] == "dcp-frame-sample" || sequences.contains(arguments[1]))
-            guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || twoPrograms || asc else {
+            guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions || twoPrograms || asc || apCommand else {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|storage|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab dcp-image|dcp-callers|\(dcp.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab dcp-display-stream <firmware directory> [swap count]
-                       vphone-t8110-lab ap-map|ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>
+                       vphone-t8110-lab ap-map|\(apModes.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab exclusive|exclusive-model
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
@@ -241,10 +243,18 @@ struct T8110Lab {
                 try save(trace, path: arguments[arguments.count - 1])
             case "verify": try report(VPhoneD16Firmware.inventory(directory))
             case "boot-plan": try report(VPhoneD16BootPlan(directory: directory))
-            case "ap-map", "ap-entry", "ap-setup", "ap-dram", "ap-sprr":
+            case "ap-map":
                 let ap = try VPhoneAPMemory(VPhoneD16BootPlan(directory: directory))
-                if let mode = VPhoneAPEntry.Mode(rawValue: arguments[1]) { try report(VPhoneAPEntry.run(ap, mode: mode)) }
-                else { try report(ap.report) }
+                try report(ap.report)
+            case _ where apCommand:
+                guard let mode = VPhoneAPEntry.Mode(rawValue: arguments[1]) else { throw VPhoneT8110Error("Unknown AP mode") }
+                let ap = try VPhoneAPMemory(VPhoneD16BootPlan(directory: directory),
+                                            virtualBase: mode.virtualBase,
+                                            includeBootProperties: mode.includeBootProperties,
+                                            includeUATCarveouts: mode.includeUATCarveouts,
+                                            includeDARTIDs: mode.includeDARTIDs,
+                                            reserveShadowArena: mode.shadowEnabled)
+                try report(VPhoneAPEntry.run(ap, mode: mode))
             case "gfx-images": try report(VPhoneASCPreload.loadGFX(directory))
             case "dcp-image": try report(VPhoneASCPreload.loadDCP(directory))
             case "dcp-callers": try report(VPhoneDCPVectorObserver.replay(VPhoneASCPreload.loadDCP(directory), board: board))

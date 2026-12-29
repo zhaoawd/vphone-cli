@@ -182,7 +182,8 @@ extension VPhoneD16Board {
     /// Build a disposable tree from this board. Keep the original device
     /// topology and platform properties, with no PCC merge or identity data.
     static func handoff(_ original: Data, base: UInt64, size: UInt64, regions: [VPhoneAPMemory.Region],
-                        references: [String: UInt64]) throws -> Data {
+                        references: [String: UInt64], includeBootProperties: Bool = false,
+                        uatCarveoutBase: UInt64? = nil, includeDARTIDs: Bool = false) throws -> Data {
         guard let root = original.withUnsafeBytes({
             vphone_dt_parse($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
         }) else { throw VPhoneT8110Error("Missing AP template tree") }
@@ -199,13 +200,60 @@ extension VPhoneD16Board {
             withUnsafeBytes(of: value.littleEndian) { vphone_dt_set_prop(chosen.pointer, key, $0.baseAddress, 4) }
             guard try chosen.word(key) == value else { throw VPhoneT8110Error("Failed to set \(key)") }
         }
+        if includeBootProperties {
+            for (key, value) in [("dram-base", base), ("dram-size", size)] {
+                withUnsafeBytes(of: value.littleEndian) { vphone_dt_set_prop(chosen.pointer, key, $0.baseAddress, 8) }
+            }
+            let ctrrDisabled: UInt32 = 0
+            withUnsafeBytes(of: ctrrDisabled.littleEndian) {
+                vphone_dt_set_prop(chosen.pointer, "kernel-ctrr-to-be-enabled", $0.baseAddress, 4)
+            }
+        }
         var additions = [(String, UInt64, UInt64)]()
         for region in regions { additions.append((region.name, region.address, UInt64(region.length))) }
         for name in references.keys.sorted() { additions.append((name, references[name]!, 0)) }
+        if includeBootProperties {
+            additions.append(("slide", 0, 0))
+            for absent in ["CL4-rx", "CL4-ro", "CL4-rw", "CL4-le", "CL4-dummypage", "CL4-entry", "CL4-virt",
+                           "AuxKC-ro", "AuxKC-rx", "AuxKC-rw", "AuxKC-le"] {
+                additions.append((absent, UInt64.max, 0))
+            }
+        }
         for (key, address, count) in additions {
             guard key.utf8.count < 32, !map.has(key) else { throw VPhoneT8110Error("Unexpected memory-map key") }
             vphone_dt_set_range(map.pointer, key, address, count)
             guard try map.words(key, UInt64.self) == [address, count] else { throw VPhoneT8110Error("Invalid \(key)") }
+        }
+        if let carveout = uatCarveoutBase {
+            let sgx = try tree.child("arm-io").child("sgx")
+            // 24A437 SPTM uat_bootstrap_parse_dt (+0xab678..+0xab9d0) expects these 4 iBoot UAT carveouts
+            // outside [dram-base, dram-base + dram-size), page-aligned, with L2 region size == 16 KiB.
+            let uatProps: [(String, UInt64)] = [
+                ("gfx-shared-region-base", carveout),
+                ("gfx-shared-region-size", 0x4_0000),
+                ("gfx-shared-l2-region-base", carveout + 0x4_0000),
+                ("gfx-shared-l2-region-size", 0x4000),
+                ("gpu-region-base", carveout + 0x4_4000),
+                ("gpu-region-size", 0x4000),
+                ("gfx-handoff-base", carveout + 0x4_8000),
+                ("gfx-handoff-size", 0x4000),
+            ]
+            for (key, value) in uatProps {
+                withUnsafeBytes(of: value.littleEndian) { vphone_dt_set_prop(sgx.pointer, key, $0.baseAddress, 8) }
+            }
+        }
+        if includeDARTIDs {
+            // 24A437 SPTM t8110dart_bootstrap_instance (+0xc7ac0) requires a unique u32 `dart-id` (< 0x100)
+            // on every `/arm-io/dart-*` node (`compatible == "dart,t8110"`), normally populated by iBoot.
+            let bus = try tree.child("arm-io")
+            var nextDartID: UInt32 = 0
+            for child in bus.children() {
+                if child.has("compatible"), (try? child.string("compatible")) == "dart,t8110" {
+                    let id = nextDartID
+                    withUnsafeBytes(of: id.littleEndian) { vphone_dt_set_prop(child.pointer, "dart-id", $0.baseAddress, 4) }
+                    nextDartID += 1
+                }
+            }
         }
         guard try memory.words("reg", UInt64.self) == [base, size] else { throw VPhoneT8110Error("Invalid AP RAM range") }
         var bytes = Data(count: vphone_dt_serialize(root, nil))

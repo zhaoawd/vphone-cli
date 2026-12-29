@@ -53,3 +53,130 @@ for probe in ap-entry ap-setup ap-dram ap-sprr; do
     fi
     print "$probe reproduced SPTM $(read_ap_observation stop) exit"
 done
+
+for probe in ap-pac-stall ap-pac ap-mmu-va41 ap-mmu ap-init-nofp ap-init ap-dt ap-sprr-lock ap-gxf ap-cpu-lock ap-sptm-ready ap-uat-handoff ap-iommu ap-txm ap-txm-run ap-xnu; do
+    result=$("$lab" "$probe" "$inputs")
+    [[ $(read_ap_observation member) == SPTM ]]
+    case "$probe" in
+        ap-pac-stall)
+            [[ $(read_ap_observation stop) == registerLimit ]]
+            [[ $(read_ap_observation mmu) == false ]]
+            [[ $(read_ap_observation apSysRegs.apsts) == 0x0 ]]
+            (( $(read_ap_observation pcOffset) == 0x9f77c ))
+            ;;
+        ap-pac)
+            [[ $(read_ap_observation stop) == systemRead ]]
+            [[ $(read_ap_observation systemRegister) == S3_0_C15_C4_1 ]]
+            [[ $(read_ap_observation mmu) == true ]]
+            [[ $(read_ap_observation apSysRegs.apsts) == 0x1 ]]
+            [[ $(read_ap_observation apSysRegs.apctl) == 0x11 ]]
+            [[ $(read_ap_observation apSysRegs.pacKeysWritten) == 6 ]]
+            (( $(read_ap_observation pcOffset) == 0x9f944 ))
+            ;;
+        ap-mmu-va41)
+            [[ $(read_ap_observation stop) == deadline ]]
+            [[ $(read_ap_observation mmu) == true ]]
+            [[ $(read_ap_observation guestSyndrome) == 0x86000004 ]]
+            [[ $(read_ap_observation apSysRegs.midr) == 0x610f0300 ]]
+            [[ $(read_ap_observation apSysRegs.ehid4) == 0x100000000800 ]]
+            [[ $(read_ap_observation apSysRegs.ehid0) == 0x100000000 ]]
+            [[ $(read_ap_observation apSysRegs.ehid10) == 0x2000000000000 ]]
+            ;;
+        ap-mmu)
+            [[ $(read_ap_observation stop) == systemRead ]]
+            [[ $(read_ap_observation systemRegister) == S3_4_C15_C10_6 ]]
+            [[ $(read_ap_observation mmu) == true ]]
+            [[ $(read_ap_observation guestSyndrome) == 0x0 ]]
+            (( $(read_ap_observation pcOffset) == 0xcc5ac ))
+            ;;
+        ap-init-nofp)
+            [[ $(read_ap_observation stop) == guestVector ]]
+            [[ $(read_ap_observation guestSyndrome) == 0x1fe00000 ]]
+            [[ $(read_ap_observation apSysRegs.faultInstruction) == 0xac400c22 ]]
+            [[ $(read_ap_observation apSysRegs.counterAliasReads) == 1 ]]
+            ;;
+        ap-init)
+            [[ $(read_ap_observation stop) == memoryWrite ]]
+            [[ $(read_ap_observation accessIPA) == 0x807aef440 ]]
+            [[ $(read_ap_observation apSysRegs.cpacr) == 0x300000 ]]
+            (( $(read_ap_observation pcOffset) == 0xa0310 ))
+            ;;
+        ap-dt)
+            [[ $(read_ap_observation stop) == guestVector ]]
+            [[ $(read_ap_observation systemRegister) == S3_4_C13_C0_2 ]]
+            [[ $(read_ap_observation guestSyndrome) == 0x2000000 ]]
+            [[ $(read_ap_observation apSysRegs.faultInstruction) == 0xd51cd048 ]]
+            ;;
+        ap-sprr-lock)
+            [[ $(read_ap_observation stop) == systemWrite ]]
+            [[ $(read_ap_observation systemRegister) == S3_6_C15_C1_2 ]]
+            [[ $(read_ap_observation sprrConfig) == 0xfb ]]
+            [[ $(read_ap_observation apSysRegs.sprrUmask1) == 0x40010 ]]
+            [[ $(read_ap_observation apSysRegs.emulatedEL2Ops) == 1 ]]
+            (( $(read_ap_observation pcOffset) == 0x9fee0 ))
+            ;;
+        ap-gxf)
+            [[ $(read_ap_observation stop) == systemWrite ]]
+            [[ $(read_ap_observation systemRegister) == S3_4_C15_C1_2 ]]
+            [[ $(read_ap_observation apSysRegs.guarded) == true ]]
+            [[ $(read_ap_observation apSysRegs.genterCount) == 1 ]]
+            [[ $(read_ap_observation apSysRegs.gxfConfig) == 0x1 ]]
+            (( $(read_ap_observation pcOffset) == 0xacda0 ))
+            ;;
+        ap-cpu-lock)
+            [[ $(read_ap_observation stop) == memoryRead ]]
+            [[ $(read_ap_observation accessIPA) == 0x210055008 ]]
+            [[ $(read_ap_observation apSysRegs.apVmsaCtl) == 0x8000000000000010 ]]
+            (( $(read_ap_observation pcOffset) == 0xafcec ))
+            ;;
+        ap-sptm-ready)
+            [[ $(read_ap_observation stop) == deadline ]]
+            [[ $(read_ap_observation apSysRegs.gxfConfig) == 0x6f ]]
+            [[ $(read_ap_observation apSysRegs.apSecurityCtl0) == 0xffff7ffff7ffffef ]]
+            [[ $(read_ap_observation apSysRegs.apSecurityCtl1) == 0x1 ]]
+            [[ $(read_ap_observation apSysRegs.panicMessage) == *"gfx-shared-region-base"* ]]
+            [[ $(print -r -- "$result" | jq '.apMMIO | length') == 6 ]]
+            ;;
+        ap-uat-handoff)
+            [[ $(read_ap_observation stop) == deadline ]]
+            [[ $(read_ap_observation apSysRegs.panicMessage) == *"error -1 getting dart-id"* ]]
+            [[ $(print -r -- "$result" | jq '.apMMIO | length') == 6 ]]
+            ;;
+        ap-iommu)
+            [[ $(read_ap_observation stop) == systemRead ]]
+            [[ $(read_ap_observation systemRegister) == S2_0_C0_C2_2 ]]
+            [[ $(read_ap_observation sprrConfig) == 0xff ]]
+            [[ $(read_ap_observation apSysRegs.spsrGL1) == 0x13c0 ]]
+            (( $(read_ap_observation pcOffset) == 0x96aa0 ))
+            ;;
+        ap-txm)
+            [[ $(read_ap_observation stop) == guestLowerVector ]]
+            [[ $(read_ap_observation guestSyndrome) == 0x9200000f ]]
+            [[ $(read_ap_observation apSysRegs.faultInstruction) == 0xf9400001 ]]
+            [[ $(read_ap_observation apSysRegs.guestMDSCR) == 0x1000 ]]
+            ;;
+        ap-txm-run)
+            [[ $(read_ap_observation stop) == systemRead ]]
+            [[ $(read_ap_observation systemRegister) == S3_5_C15_C5_0 ]]
+            [[ $(read_ap_observation pc) == 0xfffffff02b57c040 ]]
+            [[ $(read_ap_observation apSysRegs.guarded) == false ]]
+            [[ $(read_ap_observation apSysRegs.genterCount) == 1 ]]
+            [[ $(read_ap_observation apSysRegs.gexitCount) == 1 ]]
+            [[ $(read_ap_observation apSysRegs.txmSVCCount) == 22 ]]
+            [[ $(read_ap_observation apSysRegs.shadowRebuilds) == 45 ]]
+            ;;
+        ap-xnu)
+            [[ $(read_ap_observation stop) == systemWrite ]]
+            [[ $(read_ap_observation systemRegister) == S3_4_C15_C5_0 ]]
+            [[ $(read_ap_observation pc) == 0xfffffff02aea6850 ]]
+            [[ $(read_ap_observation vectorBase) == 0xfffffff02acdc000 ]]
+            [[ $(read_ap_observation apSysRegs.guarded) == false ]]
+            [[ $(read_ap_observation apSysRegs.genterCount) == 3 ]]
+            [[ $(read_ap_observation apSysRegs.gexitCount) == 3 ]]
+            [[ $(read_ap_observation apSysRegs.txmSVCCount) == 22 ]]
+            [[ $(read_ap_observation apSysRegs.amxidrReads) == 1 ]]
+            [[ $(read_ap_observation apSysRegs.apVmsaCtl) == 0x8000000000000011 ]]
+            ;;
+    esac
+    print "$probe reproduced $(read_ap_observation stop) exit"
+done

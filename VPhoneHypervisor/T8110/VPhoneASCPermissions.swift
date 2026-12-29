@@ -1,8 +1,18 @@
 /// AArch64 ESR_EL2 for a trapped AArch64 system instruction.
-struct VPhoneARM64SysRegister {
+struct VPhoneARM64SysRegister: Equatable, Sendable {
     let op0, op1, op2, crn, crm, gpr: UInt32
     let read: Bool
     var name: String { "S\(op0)_\(op1)_C\(crn)_C\(crm)_\(op2)" }
+
+    init(op0: UInt32, op1: UInt32, op2: UInt32, crn: UInt32, crm: UInt32, gpr: UInt32, read: Bool) {
+        self.op0 = op0
+        self.op1 = op1
+        self.op2 = op2
+        self.crn = crn
+        self.crm = crm
+        self.gpr = gpr
+        self.read = read
+    }
 
     init?(esr: UInt64) {
         guard esr >> 26 & 63 == 0x18, esr & (1 << 25) != 0 else { return nil }
@@ -18,6 +28,10 @@ struct VPhoneARM64SysRegister {
 
     var isPermissionWrite: Bool {
         !read && op0 == 3 && op1 == 6 && crn == 15 && crm == 1 && [0, 5, 6].contains(op2)
+    }
+
+    var isPermissionRead: Bool {
+        read && op0 == 3 && op1 == 6 && crn == 15 && crm == 1 && [0, 5, 6].contains(op2)
     }
 
     /// UPERM_SH01...07 and PPERM_SH01...07 occupy adjacent encodings.
@@ -67,6 +81,44 @@ struct VPhoneSPRR {
             el0 = value
         case 6:
             guard config & 0x21 == 1 else { throw failure }
+            el1 = value
+        default: throw failure
+        }
+    }
+
+    /// Readback of SPRR_CONFIG_EL1 / SPRR_PERM_EL0 / SPRR_PERM_EL1 for AP progression probes.
+    /// Verified in 24A437 SPTM +0x9fdd0 (`mrs x1, S3_6_C15_C1_6` compared against 0x2020a52a302abaf5).
+    func readAP(_ register: VPhoneARM64SysRegister) -> UInt64? {
+        guard register.isPermissionRead else { return nil }
+        switch register.op2 {
+        case 0: return config
+        case 5: return el0
+        case 6: return el1
+        default: return nil
+        }
+    }
+
+    /// Extended AP SPRR write semantics grounded in 24A437 SPTM:
+    /// +0x9f6c4 (0x1 -> EL1 perm -> 0x0), +0x9fdb0 (0x1 -> EL0 perm -> 0xfb),
+    /// and inside GL1 +0x9fe90 (EL1 perm -> 0xff lock).
+    mutating func writeAP(_ register: VPhoneARM64SysRegister, value: UInt64, guarded: Bool) throws {
+        let failure = VPhoneT8110Error("Unsupported AP SPRR write to \(register.name)")
+        guard register.isPermissionWrite else { throw failure }
+        switch register.op2 {
+        case 0:
+            if config == 0xFF { throw failure }
+            if config == 0xFB {
+                guard guarded, value == 0xFF else { throw failure }
+                config = value
+                return
+            }
+            guard value == 0 || value == 1 || value == 0x33 || value == 0xFB else { throw failure }
+            config = value
+        case 5:
+            guard config & 1 == 1 else { throw failure }
+            el0 = value
+        case 6:
+            guard config & 1 == 1, config != 0xFF || guarded else { throw failure }
             el1 = value
         default: throw failure
         }
