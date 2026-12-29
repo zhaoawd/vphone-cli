@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vphone_hv.h"
+#include "vphone_hv_frame.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -25,5 +26,10 @@ typedef void (*vphone_ui_close_fn)(void *ctx);
 void vphone_ui_run_window(vphone_pg_bridge_t *pg, const char *title,
                           vphone_ui_touch_fn touch_cb, vphone_ui_key_fn key_cb,
                           vphone_ui_button_fn btn_cb, vphone_ui_close_fn close_cb, void *ctx);
+/* Guest-GPU-agnostic window entry point backed by `vphone_display_sink_t` (e.g. T8110 AGX + DCP). */
+void vphone_ui_run_display_sink_window(vphone_display_sink_t *sink, const char *title,
+                                       vphone_ui_touch_fn touch_cb, vphone_ui_key_fn key_cb,
+                                       vphone_ui_button_fn btn_cb, vphone_ui_close_fn close_cb, void *ctx);
 void vphone_ui_stop(void);
 void vphone_ui_rebind_pg(vphone_pg_bridge_t *pg);
+void vphone_ui_rebind_display_sink(vphone_display_sink_t *sink);

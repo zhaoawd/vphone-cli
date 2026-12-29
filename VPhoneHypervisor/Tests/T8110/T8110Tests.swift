@@ -95,6 +95,7 @@ struct T8110Tests {
             try testUATRead()
             try testUATWrite()
             try testDART()
+            try testT8110RuntimeIntegration()
             try graphicsCore()
             if CommandLine.arguments.dropFirst().first == "--metal" {
                 try graphicsMetal(Array(CommandLine.arguments.dropFirst(2)))
@@ -107,7 +108,9 @@ struct T8110Tests {
             } else if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--dcp" {
                 try testDCPImage(URL(fileURLWithPath: CommandLine.arguments[2]))
             } else if let directory = CommandLine.arguments.dropFirst().first {
-                try testTargetTree(URL(fileURLWithPath: directory))
+                let url = URL(fileURLWithPath: directory)
+                try testTargetTree(url)
+                try testT8110BoardRuntimeTopology(VPhoneD16Board(directory: url))
             }
             print("T8110 tests passed")
         } catch {

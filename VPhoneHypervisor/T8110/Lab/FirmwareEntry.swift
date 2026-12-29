@@ -172,6 +172,8 @@ enum VPhoneFirmwareEntry {
                         haltStateBuffer: UnsafeMutableRawPointer? = nil,
                         onHaltState: ((UInt32) -> Void)? = nil,
                         stageAGXDoorbell: ((Int) throws -> Void)? = nil,
+                        onMidStreamPreQuiesce: (() throws -> Void)? = nil,
+                        onColdResetWake: (() throws -> Void)? = nil,
                         io initial: VPhoneASCIOP? = nil,
                         smc initialSMC: VPhoneDCPSMC? = nil,
                         display initialDisplay: VPhoneDCPDisplayIO? = nil,
@@ -292,16 +294,20 @@ enum VPhoneFirmwareEntry {
         let isLiveDualVM: Bool
         let isStreamMultiFrame: Bool
         let isLongStream: Bool
+        let isMidStreamPowerReset: Bool
         if case let .asc(mode, _, _) = target {
             isGFXMap = mode.gfxPlatformAddresses
-            isLiveDualVM = mode == .gfxAGXG14MultiFrameDCPLive || mode == .gfxAGXG14StreamLiveDCP || mode == .gfxAGXG14StreamWrapLiveDCP
-            isStreamMultiFrame = mode.gfxAGXStreamFrameCount > 2
+            isLiveDualVM = mode == .gfxAGXG14MultiFrameDCPLive || mode == .gfxAGXG14StreamLiveDCP ||
+                mode == .gfxAGXG14StreamWrapLiveDCP || mode.gfxH22RuntimeIntegrationEnabled
+            isStreamMultiFrame = mode.gfxAGXStreamFrameCount > 2 || mode == .gfxAGXG14HVPowerReset
             isLongStream = mode.gfxAGXStreamFrameCount > 8
+            isMidStreamPowerReset = mode == .gfxAGXG14HVPowerReset
         } else {
             isGFXMap = false
             isLiveDualVM = false
             isStreamMultiFrame = false
             isLongStream = false
+            isMidStreamPowerReset = false
         }
         let swaps = peerMode?.swapCount(in: series) ?? 1
         let isolatedBudget = peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
@@ -578,7 +584,17 @@ enum VPhoneFirmwareEntry {
                gfxEndpoints.allSatisfy({ ep in
                    fifo?.receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | UInt64(ep) << 32 | 2)) == true
                }),
-               (agxInitMessage.map { fifo?.receivedByIOP.contains(.init(endpoint: 0x20, data: $0)) == true } ?? true) {
+               (agxInitMessage.map { fifo?.receivedByIOP.contains(.init(endpoint: 0x20, data: $0)) == true } ?? true),
+               (!isMidStreamPowerReset || (
+                   (fifo?.sentByAP.count(where: { $0.endpoint == 0x21 }) ?? 0) == 1 &&
+                   (fifo?.receivedByIOP.count(where: { $0.endpoint == 0x21 }) ?? 0) == 1 &&
+                   gfxSGX?.hasPendingKick != true &&
+                   gfxSGX?.hasPendingPreempt != true &&
+                   gfxG14Bridge?.renderedFrameCount == 1
+               )) {
+                if isMidStreamPowerReset {
+                    try onMidStreamPreQuiesce?()
+                }
                 try fifo?.requestQuiesce()
                 guard fifo?.requestIRQ == true,
                       io?.inboxIRQ(pending: true, line: inboxLine, edge: edge) == true else { break }
@@ -593,6 +609,7 @@ enum VPhoneFirmwareEntry {
                 try requireHV(hv_vcpu_get_reg(cpu, HV_REG_CPSR, &status), "read quiesced CPSR")
                 guard status & 0xC0 == 0xC0 else { break }
                 try performColdReset(unexpected: false, image: image)
+                try onColdResetWake?()
                 continue
             }
             if translated, gfxBadReset, coldResets == 1, fifo?.power == .online,
@@ -605,7 +622,7 @@ enum VPhoneFirmwareEntry {
             }
             if translated, !agxDoorbells.isEmpty, let agxInitMessage, fifo?.power == .online, fault.syndrome >> 26 == 1,
                fault.syndrome & 3 == 0, !pendingIRQ, let inboxLine, fifo?.messagesForIOP == 0,
-               (!gfxWake || coldResets >= 1),
+               (!gfxWake || coldResets >= 1 || (isMidStreamPowerReset && (fifo?.sentByAP.count(where: { $0.endpoint == 0x21 }) ?? 0) == 0)),
                fifo?.receivedByIOP.contains(.init(endpoint: 0x20, data: agxInitMessage)) == true {
                 let sentCount = fifo?.sentByAP.count(where: { $0.endpoint == 0x21 }) ?? 0
                 let receivedCount = fifo?.receivedByIOP.count(where: { $0.endpoint == 0x21 }) ?? 0

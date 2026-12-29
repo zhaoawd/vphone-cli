@@ -66,6 +66,7 @@ bool vphone_hv_g_external_disk_snapshot = false;
 
 vphone_pci_bus_t *vphone_hv_g_pci = NULL;
 vphone_pg_bridge_t *vphone_hv_g_pg = NULL;
+vphone_display_sink_t *vphone_hv_g_display_sink = NULL;
 vphone_sep_t *vphone_hv_g_sep = NULL;
 vphone_smp_t *vphone_hv_g_smp = NULL;
 vphone_pl011_t *vphone_hv_g_pl011 = NULL;
@@ -459,7 +460,7 @@ void vphone_hv_reset_globals(void) {
     vphone_hv_mmio_reset();
     memset(vphone_hv_g_sv_buf, 0, sizeof(vphone_hv_g_sv_buf));
     memset(vphone_hv_g_bmeas_buf, 0, sizeof(vphone_hv_g_bmeas_buf));
-    vphone_hv_g_pci = NULL; vphone_hv_g_pg = NULL; vphone_hv_g_sep = NULL; vphone_hv_g_smp = NULL;
+    vphone_hv_g_pci = NULL; vphone_hv_g_pg = NULL; vphone_hv_g_display_sink = NULL; vphone_hv_g_sep = NULL; vphone_hv_g_smp = NULL;
     vphone_hv_g_pl011 = NULL; vphone_hv_g_pl061 = NULL; vphone_hv_g_gdb = NULL; vphone_hv_g_usb = NULL; vphone_hv_g_usb_dev = NULL; vphone_hv_g_power = NULL;
     memset(vphone_hv_g_ap_vcpus, 0, sizeof(vphone_hv_g_ap_vcpus));
     for (uint32_t c = 0; c < VPHONE_MAX_AP_CPUS; c++) {
@@ -607,6 +608,15 @@ void vphone_hv_teardown_engine(bool print_stats) {
             int prc = vphone_hv_g_png_path ? vphone_pg_save_png(vphone_hv_g_pg, vphone_hv_g_png_path) : -1;
             printf("[PG] gfx=(%llu/%llu) iosfc=(%llu/%llu) spi48=%llu spi49=%llu frames=%llu png_rc=%d\n",pg_gr,pg_gw,pg_ir,pg_iw,pg_s48,pg_s49,pg_fr,prc);
         }
+    } else if (vphone_hv_g_display_sink) {
+        pg_fr = vphone_display_sink_frame_count(vphone_hv_g_display_sink);
+        pg_t_fr = vphone_display_sink_first_frame_ticks(vphone_hv_g_display_sink);
+        if (print_stats) {
+            int prc = vphone_hv_g_png_path ? vphone_display_sink_save_png(vphone_hv_g_display_sink, vphone_hv_g_png_path) : -1;
+            printf("[DISPLAY] epoch=%llu frames=%llu rejected=%llu png_rc=%d\n",
+                   (unsigned long long)vphone_display_sink_epoch(vphone_hv_g_display_sink), pg_fr,
+                   (unsigned long long)vphone_display_sink_rejected_frames(vphone_hv_g_display_sink), prc);
+        }
     }
     if (vphone_hv_g_usb) {
         if (print_stats) {
@@ -638,6 +648,10 @@ void vphone_hv_teardown_engine(bool print_stats) {
     }
     if (vphone_hv_g_pg) {
         vphone_pg_destroy(vphone_hv_g_pg); vphone_hv_g_pg = NULL;
+    }
+    if (vphone_hv_g_display_sink) {
+        vphone_display_sink_release(vphone_hv_g_display_sink);
+        vphone_hv_g_display_sink = NULL;
     }
     if (vphone_hv_g_sep) {
         vphone_sep_get_stats(vphone_hv_g_sep,&sep_r,&sep_w,&sep_isv0,&sep_msgs,&sep_tz0,&sep_pc);

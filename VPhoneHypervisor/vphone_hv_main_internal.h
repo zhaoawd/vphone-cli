@@ -3,6 +3,7 @@
 #include "vphone_hv.h"
 #include "vphone_hv_avp_accel.h"
 #include "vphone_hv_embed.h"
+#include "vphone_hv_frame.h"
 #include "vphone_hv_gdb.h"
 #include "vphone_hv_periph.h"
 #include "vphone_hv_qos.h"
@@ -171,6 +172,7 @@ extern uint8_t *vphone_hv_g_ram, *vphone_hv_g_rom, vphone_hv_g_sv_buf[0x100000],
 
 extern vphone_pci_bus_t *vphone_hv_g_pci;
 extern vphone_pg_bridge_t *vphone_hv_g_pg;
+extern vphone_display_sink_t *vphone_hv_g_display_sink;
 extern vphone_sep_t *vphone_hv_g_sep;
 extern vphone_smp_t *vphone_hv_g_smp;
 extern vphone_pl011_t *vphone_hv_g_pl011;

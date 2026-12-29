@@ -491,27 +491,60 @@ void *vphone_hv_copy_current_iosurface_host_device(void) {
     return dev;
 }
 
+void vphone_hv_session_attach_display_sink(vphone_hv_session_t *s, struct vphone_display_sink *sink_or_null) {
+    pthread_mutex_lock(&g_pg_lock);
+    if (s) {
+        vphone_display_sink_t *retained = sink_or_null ? vphone_display_sink_retain(sink_or_null) : NULL;
+        vphone_display_sink_t *old = vphone_hv_g_display_sink;
+        vphone_hv_g_display_sink = retained;
+        pthread_mutex_unlock(&g_pg_lock);
+        if (old) vphone_display_sink_release(old);
+        return;
+    }
+    pthread_mutex_unlock(&g_pg_lock);
+}
+
+struct vphone_display_sink *vphone_hv_session_get_display_sink(vphone_hv_session_t *s) {
+    pthread_mutex_lock(&g_pg_lock);
+    vphone_display_sink_t *sink = s ? vphone_hv_g_display_sink : NULL;
+    pthread_mutex_unlock(&g_pg_lock);
+    return sink;
+}
+
 void vphone_hv_session_set_metal_layer(vphone_hv_session_t *s, void *ca_metal_layer_or_null) {
     pthread_mutex_lock(&g_pg_lock);
-    if (s && vphone_hv_g_pg) vphone_pg_set_metal_layer(vphone_hv_g_pg, ca_metal_layer_or_null);
+    if (s) {
+        if (vphone_hv_g_pg) vphone_pg_set_metal_layer(vphone_hv_g_pg, ca_metal_layer_or_null);
+        else if (vphone_hv_g_display_sink) vphone_display_sink_set_metal_layer(vphone_hv_g_display_sink, ca_metal_layer_or_null);
+    }
     pthread_mutex_unlock(&g_pg_lock);
 }
 
 void vphone_hv_session_set_ui_visible(vphone_hv_session_t *s, bool visible) {
     pthread_mutex_lock(&g_pg_lock);
-    if (s && vphone_hv_g_pg) vphone_pg_set_ui_visible(vphone_hv_g_pg, visible);
+    if (s) {
+        if (vphone_hv_g_pg) vphone_pg_set_ui_visible(vphone_hv_g_pg, visible);
+        else if (vphone_hv_g_display_sink) vphone_display_sink_set_ui_visible(vphone_hv_g_display_sink, visible);
+    }
     pthread_mutex_unlock(&g_pg_lock);
 }
 
 void vphone_hv_session_present_existing_frame(vphone_hv_session_t *s) {
     pthread_mutex_lock(&g_pg_lock);
-    if (s && vphone_hv_g_pg) vphone_pg_present_existing_frame(vphone_hv_g_pg);
+    if (s) {
+        if (vphone_hv_g_pg) vphone_pg_present_existing_frame(vphone_hv_g_pg);
+        else if (vphone_hv_g_display_sink) vphone_display_sink_present_existing_frame(vphone_hv_g_display_sink);
+    }
     pthread_mutex_unlock(&g_pg_lock);
 }
 
 CGImageRef vphone_hv_session_copy_cgimage(vphone_hv_session_t *s) {
     pthread_mutex_lock(&g_pg_lock);
-    CGImageRef img = (s && vphone_hv_g_pg) ? vphone_pg_copy_cgimage(vphone_hv_g_pg) : NULL;
+    CGImageRef img = NULL;
+    if (s) {
+        if (vphone_hv_g_pg) img = vphone_pg_copy_cgimage(vphone_hv_g_pg);
+        else if (vphone_hv_g_display_sink) img = vphone_display_sink_copy_cgimage(vphone_hv_g_display_sink);
+    }
     pthread_mutex_unlock(&g_pg_lock);
     return img;
 }
@@ -519,17 +552,28 @@ CGImageRef vphone_hv_session_copy_cgimage(vphone_hv_session_t *s) {
 IOSurfaceRef vphone_hv_session_copy_iosurface(vphone_hv_session_t *s) {
     pthread_mutex_lock(&g_pg_lock);
     vphone_pg_bridge_t *pg = (s && vphone_hv_g_pg) ? vphone_pg_retain(vphone_hv_g_pg) : NULL;
+    vphone_display_sink_t *sink = (s && !pg && vphone_hv_g_display_sink)
+        ? vphone_display_sink_retain(vphone_hv_g_display_sink) : NULL;
     pthread_mutex_unlock(&g_pg_lock);
-    if (!pg) return NULL;
-    IOSurfaceRef surf = vphone_pg_copy_iosurface(pg);
-    vphone_pg_release(pg);
-    return surf;
+    if (pg) {
+        IOSurfaceRef surf = vphone_pg_copy_iosurface(pg);
+        vphone_pg_release(pg);
+        return surf;
+    }
+    if (sink) {
+        IOSurfaceRef surf = vphone_display_sink_copy_iosurface(sink);
+        vphone_display_sink_release(sink);
+        return surf;
+    }
+    return NULL;
 }
 
 void vphone_hv_session_get_display_size(vphone_hv_session_t *s, uint32_t *out_w, uint32_t *out_h) {
     pthread_mutex_lock(&g_pg_lock);
     if (s && vphone_hv_g_pg) {
         vphone_pg_get_display_size(vphone_hv_g_pg, out_w, out_h);
+    } else if (s && vphone_hv_g_display_sink) {
+        vphone_display_sink_get_display_size(vphone_hv_g_display_sink, out_w, out_h);
     } else {
         if (out_w) *out_w = vphone_hv_g_width;
         if (out_h) *out_h = vphone_hv_g_height;
@@ -539,7 +583,11 @@ void vphone_hv_session_get_display_size(vphone_hv_session_t *s, uint32_t *out_w,
 
 uint64_t vphone_hv_session_get_frame_count(vphone_hv_session_t *s) {
     pthread_mutex_lock(&g_pg_lock);
-    uint64_t fc = (s && vphone_hv_g_pg) ? vphone_pg_frame_count(vphone_hv_g_pg) : 0ULL;
+    uint64_t fc = 0ULL;
+    if (s) {
+        if (vphone_hv_g_pg) fc = vphone_pg_frame_count(vphone_hv_g_pg);
+        else if (vphone_hv_g_display_sink) fc = vphone_display_sink_frame_count(vphone_hv_g_display_sink);
+    }
     pthread_mutex_unlock(&g_pg_lock);
     return fc;
 }

@@ -125,6 +125,7 @@ static uint16_t vphone_macos_vk_to_linux(uint16_t vk) {
 @interface VPhoneMetalView : NSView {
 @public
     __weak VPhonePGBridgeObj *_pg;
+    __weak VPhoneDisplaySink *_sink;
     vphone_ui_touch_fn _touchCb;
     vphone_ui_key_fn _keyCb;
     void *_ctx;
@@ -277,6 +278,7 @@ static uint16_t vphone_macos_vk_to_linux(uint16_t vk) {
 @interface VPhoneUIController : NSObject <NSApplicationDelegate, NSWindowDelegate> {
 @public
     __weak VPhonePGBridgeObj *_pg;
+    __weak VPhoneDisplaySink *_sink;
     NSWindow *_window;
     VPhoneMetalView *_view;
     vphone_ui_button_fn _btnCb;
@@ -343,6 +345,11 @@ static void vphone_ui_stop_runloop_main(void) {
         pg->_modeChangeBlock = nil;
         pthread_mutex_unlock(&pg->_frameLock);
     }
+    VPhoneDisplaySink *sink = _sink;
+    if (sink) {
+        [sink attachMetalLayer:nil];
+        [sink setModeChangeBlock:nil];
+    }
 
     NSWindow *w = _window;
     _window = nil;
@@ -370,12 +377,18 @@ static void vphone_ui_stop_runloop_main(void) {
 
 - (void)windowDidChangeOcclusionState:(NSNotification *)notification {
     (void)notification;
-    VPhonePGBridgeObj *pg = _pg;
     NSWindow *w = _window;
-    if (!pg || !w) return;
+    if (!w) return;
     bool visible = (w.occlusionState & NSWindowOcclusionStateVisible) != 0;
-    atomic_store_explicit(&pg->_uiVisible, visible, memory_order_release);
-    if (visible) [pg presentExistingFrame];
+    VPhonePGBridgeObj *pg = _pg;
+    if (pg) {
+        atomic_store_explicit(&pg->_uiVisible, visible, memory_order_release);
+        if (visible) [pg presentExistingFrame];
+    }
+    VPhoneDisplaySink *sink = _sink;
+    if (sink) {
+        [sink setUIVisible:visible ? YES : NO];
+    }
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
@@ -545,13 +558,141 @@ void vphone_ui_run_window(vphone_pg_bridge_t *pg, const char *title,
     }
 }
 
+void vphone_ui_run_display_sink_window(vphone_display_sink_t *sink, const char *title,
+                                       vphone_ui_touch_fn touch_cb, vphone_ui_key_fn key_cb,
+                                       vphone_ui_button_fn btn_cb, vphone_ui_close_fn close_cb, void *ctx) {
+    VPhoneDisplaySink *obj = vphone_display_sink_obj(sink);
+    if (!obj || !obj.isPowered) return;
+
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+
+        uint32_t gw = obj.width ? obj.width : 1125U;
+        uint32_t gh = obj.height ? obj.height : 2436U;
+
+        NSRect screenFrame = [NSScreen mainScreen] ? [NSScreen mainScreen].visibleFrame : NSMakeRect(0, 0, 1440, 900);
+        CGFloat maxH = floor(screenFrame.size.height * 0.78);
+        CGFloat maxW = floor(screenFrame.size.width * 0.78);
+        CGFloat aspect = (CGFloat)gw / (CGFloat)gh;
+        CGFloat winH = maxH;
+        CGFloat winW = floor(winH * aspect);
+        if (winW > maxW) {
+            winW = maxW;
+            winH = floor(winW / aspect);
+        }
+        if (winW < 280.0) { winW = 280.0; winH = floor(winW / aspect); }
+
+        NSRect contentRect = NSMakeRect(0, 0, winW, winH);
+        NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+        NSWindow *window = [[NSWindow alloc] initWithContentRect:contentRect
+                                                       styleMask:style
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:NO];
+        window.releasedWhenClosed = NO;
+        window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        window.backgroundColor = [NSColor colorWithSRGBRed:(CGFloat)0x1a / 255.0
+                                                     green:(CGFloat)0x1a / 255.0
+                                                      blue:(CGFloat)0x1a / 255.0
+                                                     alpha:1.0];
+        NSString *winTitle = (title && title[0] != '\0') ? [NSString stringWithUTF8String:title] : @"vPhone";
+        window.title = winTitle ? winTitle : @"vPhone";
+        window.contentAspectRatio = NSMakeSize((CGFloat)gw, (CGFloat)gh);
+        window.contentMinSize = NSMakeSize(240.0, floor(240.0 / aspect));
+
+        VPhoneMetalView *view = [[VPhoneMetalView alloc] initWithFrame:contentRect];
+        view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        view->_sink = obj;
+        view->_touchCb = touch_cb;
+        view->_keyCb = key_cb;
+        view->_ctx = ctx;
+
+        CAMetalLayer *ml = view.metalLayer;
+        if (obj.metalDevice) ml.device = obj.metalDevice;
+        ml.contentsScale = window.backingScaleFactor;
+        [view updateGuestSizeWithWidth:gw height:gh];
+
+        window.contentView = view;
+
+        VPhoneUIController *ctrl = [[VPhoneUIController alloc] init];
+        ctrl->_sink = obj;
+        ctrl->_window = window;
+        ctrl->_view = view;
+        ctrl->_btnCb = btn_cb;
+        ctrl->_closeCb = close_cb;
+        ctrl->_ctx = ctx;
+
+        window.delegate = ctrl;
+        [NSApp setDelegate:ctrl];
+        [NSApp setMainMenu:vphone_ui_build_menu(ctrl, window.title)];
+
+        __weak VPhoneMetalView *weakView = view;
+        __weak NSWindow *weakWindow = window;
+        [obj setModeChangeBlock:^(uint32_t nw, uint32_t nh, uint64_t epoch) {
+            (void)epoch;
+            VPhoneMetalView *sv = weakView;
+            NSWindow *sw = weakWindow;
+            if (sv) [sv updateGuestSizeWithWidth:nw height:nh];
+            if (sw && nw > 0U && nh > 0U) sw.contentAspectRatio = NSMakeSize((CGFloat)nw, (CGFloat)nh);
+        }];
+        [obj attachMetalLayer:ml];
+        [obj setUIVisible:YES];
+
+        g_ui_controller = ctrl;
+        g_ui_running = true;
+
+        [window center];
+        [window makeKeyAndOrderFront:nil];
+        [window makeFirstResponder:view];
+        [NSApp activate];
+
+        [obj presentExistingFrame];
+
+        if (!atomic_load_explicit(&g_ui_stop_requested, memory_order_acquire)) {
+            [NSApp run];
+        }
+
+        if (g_ui_controller == ctrl) {
+            [ctrl detachAndCloseNotify:NO];
+            g_ui_controller = nil;
+        }
+        g_ui_running = false;
+        atomic_store_explicit(&g_ui_stop_requested, false, memory_order_release);
+        [NSApp setDelegate:nil];
+    }
+}
+
 void vphone_ui_rebind_pg(vphone_pg_bridge_t *pg) {
     VPhonePGBridgeObj *obj = pg_obj(pg);
     void (^apply)(void) = ^{
         VPhoneUIController *ctrl = g_ui_controller;
         if (!ctrl) return;
         ctrl->_pg = obj;
-        if (ctrl->_view) ctrl->_view->_pg = obj;
+        ctrl->_sink = nil;
+        if (ctrl->_view) {
+            ctrl->_view->_pg = obj;
+            ctrl->_view->_sink = nil;
+        }
+    };
+    if ([NSThread isMainThread]) {
+        apply();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), apply);
+    }
+}
+
+void vphone_ui_rebind_display_sink(vphone_display_sink_t *sink) {
+    VPhoneDisplaySink *obj = vphone_display_sink_obj(sink);
+    void (^apply)(void) = ^{
+        VPhoneUIController *ctrl = g_ui_controller;
+        if (!ctrl) return;
+        ctrl->_sink = obj;
+        ctrl->_pg = nil;
+        if (ctrl->_view) {
+            ctrl->_view->_sink = obj;
+            ctrl->_view->_pg = nil;
+        }
     };
     if ([NSThread isMainThread]) {
         apply();

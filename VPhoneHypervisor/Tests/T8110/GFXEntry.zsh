@@ -2708,3 +2708,79 @@ for h21_probe workload delivery_mode expect_word4 in \
     done
     print "$h21_probe verified 64-frame AGX wraparound stream (TX 224->32, cmdRing ->0, EventRX 128->67, 192 kicks/IRQs, 16359 SGX IO, stamps 0x4000/0x4100/0x4200, delivery=$delivery_mode) in both members"
 done
+
+for h22_probe workload expect_resets expect_epoch expect_rejected expect_ap expect_iop expect_io expect_fifo expect_cpuio expect_fender expect_svcs expect_cnt expect_agx_trans in \
+    gfx-agx-g14-hv-sink hv-sink 0 1 0 15 11 101 80 4 21 54 38 5 \
+    gfx-agx-g14-hv-power-reset hv-power-reset 1 2 1 20 17 168 117 6 23 62 52 10; do
+    result=$("$lab" "$h22_probe" "$inputs")
+    [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+    for index in 0 1; do
+        slot=$((index + 1))
+        uat=$index.gfxUAT
+        kicks=$index.gfxSGXKicks
+        bridge=$index.gfxG14Bridge
+        dcp=$bridge.dcpMultiFrameScanout
+        hv=$bridge.hvRuntimeIntegration
+        topo=$hv.topology
+        [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+        [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+        [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+        [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+        [[ $(read_gfx_observation "$index.receivedByAP") == $expect_ap && $(read_gfx_observation "$index.receivedByIOP") == $expect_iop ]]
+        [[ $(read_gfx_observation "$index.io") == $expect_io && $(read_gfx_observation "$index.fifoIO") == $expect_fifo ]]
+        [[ $(read_gfx_observation "$index.gfxCPUIO") == $expect_cpuio && $(read_gfx_observation "$index.gfxFenderIO") == $expect_fender && $(read_gfx_observation "$index.gfxSGXIO") == 611 ]]
+        if (( expect_resets == 0 )); then
+            ! print -r -- "$result" | plutil -extract "$index.coldResets" raw -o - - >/dev/null 2>&1
+        else
+            [[ $(read_gfx_observation "$index.coldResets") == $expect_resets ]]
+            [[ $(read_gfx_observation "$index.gfxGuard.resumeConfigCall") == 6700 && $(read_gfx_observation "$index.gfxGuard.resumeConfigReturnedTo") == 6704 ]]
+            [[ $(read_gfx_observation "$index.gfxGuard.uatCommands") == 2 && $(read_gfx_observation "$index.gfxGuard.uatCommands.0.command") == 2 && $(read_gfx_observation "$index.gfxGuard.uatCommands.1.command") == 3 ]]
+        fi
+        [[ $(read_gfx_observation "$kicks.cdmKicks") == 2 && $(read_gfx_observation "$kicks.vdmKicks") == 2 && $(read_gfx_observation "$kicks.render3DKicks") == 2 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 6 ]]
+        [[ $(read_gfx_observation "$bridge.workload") == $workload && $(read_gfx_observation "$bridge.status") == completed ]]
+        [[ $(read_gfx_observation "$bridge.computeDispatches") == 2 && $(read_gfx_observation "$bridge.renderFrames") == 2 && $(read_gfx_observation "$bridge.attachmentRangeReleased") == true ]]
+        [[ $(read_gfx_observation "$bridge.renderTargetAddresses.0") == 0x100010000 && $(read_gfx_observation "$bridge.renderTargetAddresses.1") == 0x100020000 ]]
+        [[ $(read_gfx_observation "$bridge.computeDispatchSHA256s.0") == 0ce0d2b41128beb62e4609766a2697fa892c363b46a7282a31549b7e5408b142 ]]
+        [[ $(read_gfx_observation "$bridge.computeDispatchSHA256s.1") == 69bafd32621c3d40ec1eedefa8a0d77446c292ab0f57c62fa95210521f155302 ]]
+        [[ $(read_gfx_observation "$bridge.renderFrameSHA256s.0") == 7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963 ]]
+        [[ $(read_gfx_observation "$bridge.renderFrameSHA256s.1") == a08aa8ddbd9d6d9769fff56eab4a960cf25e7b0f300225844764d4f535408973 ]]
+        [[ $(read_gfx_observation "$uat.computeRingReadPointer") == 2 && $(read_gfx_observation "$uat.taRingReadPointer") == 2 && $(read_gfx_observation "$uat.render3DRingReadPointer") == 2 ]]
+        [[ $(read_gfx_observation "$uat.computeChannelReadPointer") == 2 && $(read_gfx_observation "$uat.taChannelReadPointer") == 4 && $(read_gfx_observation "$uat.render3DChannelReadPointer") == 4 ]]
+        [[ $(read_gfx_observation "$uat.computeStamp64") == 0x200 && $(read_gfx_observation "$uat.workStamp64") == 0x300 && $(read_gfx_observation "$uat.render3DStamp64") == 0x400 ]]
+        [[ $(read_gfx_observation "$uat.eventRingWritePointer") == 9 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 13 ]]
+        [[ $(read_gfx_observation "$dcp.deliveryMode") == live-stream && $(read_gfx_observation "$dcp.dcpStop") == wait && $(read_gfx_observation "$dcp.dcpChangedTextPages") == 0 ]]
+        [[ $(read_gfx_observation "$dcp.afkPhase") == endReply && $(read_gfx_observation "$dcp.afkSequence") == 11 && $(read_gfx_observation "$dcp.txCursor") == 1792 && $(read_gfx_observation "$dcp.rxCursor") == 1216 ]]
+        [[ $(read_gfx_observation "$dcp.swapEndWord4") == 0 && $(read_gfx_observation "$dcp.swapEndWord36") == 0 ]]
+        [[ $(read_gfx_observation "$dcp.programmedPlanes") == 2 && $(read_gfx_observation "$dcp.totalCheckedBytes") == 20367360 && $(read_gfx_observation "$dcp.distinctScanoutFrames") == true ]]
+        [[ $(read_gfx_observation "$dcp.swaps.0.scanoutSHA256") == d59b5aac182bd116dd9a86a9f9525b0fec531a559dfd572153c0a2a051c9e6e9 ]]
+        [[ $(read_gfx_observation "$dcp.swaps.1.scanoutSHA256") == 4cee67e9d9f3cc04e26b5490324ab360a7e9312a17aeea65339aee9cd37c8d20 ]]
+        [[ $(read_gfx_observation "$topo.boardModel") == "iPhone14,4 (D16AP)" && $(read_gfx_observation "$topo.domains") == 3 ]]
+        [[ $(read_gfx_observation "$topo.requiresIsolatedCoprocessorVMs") == true && $(read_gfx_observation "$topo.usesUserspaceAIC2") == true ]]
+        [[ $(read_gfx_observation "$topo.sgxSuperApertureContainsGFXASC") == true && $(read_gfx_observation "$topo.dartDisplaySharedFaultIRQ") == 469 ]]
+        [[ $(read_gfx_observation "$topo.mmioWindowsDisjoint") == true && $(read_gfx_observation "$topo.aicInterruptsDisjoint") == true ]]
+        [[ $(read_gfx_observation "$hv.agxColdResets") == $expect_resets && $(read_gfx_observation "$hv.agxHardResets") == 0 ]]
+        [[ $(read_gfx_observation "$hv.agxEpoch") == $expect_epoch && $(read_gfx_observation "$hv.displayEpoch") == $expect_epoch ]]
+        [[ $(read_gfx_observation "$hv.agxTransitions") == $expect_agx_trans && $(read_gfx_observation "$hv.dcpTransitions") == 6 ]]
+        [[ $(read_gfx_observation "$hv.finalAGXState") == agxActive && $(read_gfx_observation "$hv.finalDCPState") == scanningOut ]]
+        [[ $(read_gfx_observation "$hv.hostSinkPowered") == true && $(read_gfx_observation "$hv.hostSinkUIVisible") == false ]]
+        [[ $(read_gfx_observation "$hv.hostSinkWidth") == 1080 && $(read_gfx_observation "$hv.hostSinkHeight") == 2340 ]]
+        [[ $(read_gfx_observation "$hv.hostSinkAcceptedFrames") == 2 && $(read_gfx_observation "$hv.hostSinkRejectedFrames") == $expect_rejected ]]
+        [[ $(read_gfx_observation "$hv.publications") == 2 ]]
+        [[ $(read_gfx_observation "$hv.publications.0.agxEpoch") == 1 && $(read_gfx_observation "$hv.publications.0.displayEpoch") == 1 ]]
+        [[ $(read_gfx_observation "$hv.publications.1.agxEpoch") == $expect_epoch && $(read_gfx_observation "$hv.publications.1.displayEpoch") == $expect_epoch ]]
+        [[ $(read_gfx_observation "$hv.publications.0.dcpPlaneAddress") == 0x900010000 && $(read_gfx_observation "$hv.publications.0.bytesMatchedScanout") == true && $(read_gfx_observation "$hv.publications.0.cgImageExported") == true ]]
+        [[ $(read_gfx_observation "$hv.publications.1.dcpPlaneAddress") == 0x901010000 && $(read_gfx_observation "$hv.publications.1.bytesMatchedScanout") == true && $(read_gfx_observation "$hv.publications.1.cgImageExported") == true ]]
+        [[ $(read_gfx_observation "$hv.publications.0.exportedPixelSHA256") == 64fca874c02425f482a9121f5aecb36d037c14777580a6b41e2eae7e1d136bfe ]]
+        [[ $(read_gfx_observation "$hv.publications.1.exportedPixelSHA256") == cb2465c3ba7809b2e20d76860e2ee3afee9e0e387fdaffbc37544049cfb477f2 ]]
+        if [[ $(read_gfx_observation "$hv.publications.0.iosurfaceExported") == true ]]; then
+            [[ $(read_gfx_observation "$hv.publications.0.iosurfaceBytesPerRow") == 4352 && $(read_gfx_observation "$hv.publications.1.iosurfaceBytesPerRow") == 4352 ]]
+            [[ $(read_gfx_observation "$hv.distinctIOSurfaceExportsVerified") == true ]]
+        else
+            [[ $(read_gfx_observation "$hv.distinctIOSurfaceExportsVerified") == false ]]
+        fi
+        [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == $expect_svcs && $(read_gfx_observation "$index.counterReads") == $expect_cnt ]]
+        ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+        [[ $(read_gfx_observation "$index.changedDataPages") == 21 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+    done
+    print "$h22_probe verified 3-domain D16AP runtime topology, live AGX+DCP -> VPhoneDisplaySink host export (resets=$expect_resets, epoch=$expect_epoch, rejected=$expect_rejected) in both members"
+done

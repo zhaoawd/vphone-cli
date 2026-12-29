@@ -163,6 +163,11 @@ bool                 vphone_hv_session_get_ram_view(
                          uint64_t *out_ram_size);
 
 /* Display & Input */
+struct vphone_display_sink;
+/* Attaches (+1 retain) or detaches (NULL) a guest-GPU-agnostic display sink (e.g. T8110 AGX + DCP)
+ * used by the session display/capture APIs whenever ParavirtualizedGraphics is inactive. */
+void                 vphone_hv_session_attach_display_sink(vphone_hv_session_t *s, struct vphone_display_sink *sink_or_null);
+struct vphone_display_sink *vphone_hv_session_get_display_sink(vphone_hv_session_t *s);
 void                 vphone_hv_session_set_metal_layer(vphone_hv_session_t *s, void *ca_metal_layer_or_null);
 void                 vphone_hv_session_set_ui_visible(vphone_hv_session_t *s, bool visible);
 void                 vphone_hv_session_present_existing_frame(vphone_hv_session_t *s);

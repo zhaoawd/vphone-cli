@@ -45,6 +45,12 @@ final class VPhoneGFXG14Bridge {
         case taPreemptResume = "ta-preempt-resume"
         case render3DPreemptTrap = "3d-preempt-trap"
         case render3DPreemptResume = "3d-preempt-resume"
+        case hvSink = "hv-sink"
+        case hvPowerReset = "hv-power-reset"
+
+        var isH22RuntimeIntegration: Bool {
+            self == .hvSink || self == .hvPowerReset
+        }
 
         var isLongStreamMultiFrame: Bool {
             self == .streamWrap || self == .streamWrapDCP || self == .streamWrapLiveDCP
@@ -57,7 +63,7 @@ final class VPhoneGFXG14Bridge {
 
         var isDoubleBufferedMultiFrame: Bool {
             self == .multiFrameDCPNoIRQ || self == .multiFrameDCP || self == .multiFrameDCPLive ||
-                isStreamMultiFrame
+                isStreamMultiFrame || isH22RuntimeIntegration
         }
 
         var isMultiFrame: Bool {
@@ -237,6 +243,7 @@ final class VPhoneGFXG14Bridge {
         let faultedVA: String?
         let faultInterruptCount: Int?
         let dcpMultiFrameScanout: DCPMultiFrameScanout?
+        let hvRuntimeIntegration: VPhoneT8110RuntimeCoordinator.Report?
 
         init(workload: String, status: String, rejectionStage: String?, rejectionReason: String?,
              cdmStreamBase: String?, cdmStreamLength: Int?, cdmShaderBase: String?,
@@ -254,7 +261,8 @@ final class VPhoneGFXG14Bridge {
              renderFrames: Int? = nil, renderFrameSHA256s: [String]? = nil,
              renderTargetAddresses: [String]? = nil,
              faultedVA: String? = nil, faultInterruptCount: Int? = nil,
-             dcpMultiFrameScanout: DCPMultiFrameScanout? = nil) {
+             dcpMultiFrameScanout: DCPMultiFrameScanout? = nil,
+             hvRuntimeIntegration: VPhoneT8110RuntimeCoordinator.Report? = nil) {
             self.workload = workload
             self.status = status
             self.rejectionStage = rejectionStage
@@ -300,10 +308,12 @@ final class VPhoneGFXG14Bridge {
             self.faultedVA = faultedVA
             self.faultInterruptCount = faultInterruptCount
             self.dcpMultiFrameScanout = dcpMultiFrameScanout
+            self.hvRuntimeIntegration = hvRuntimeIntegration
         }
 
         func with(dcpScanout: DCPScanout? = nil,
-                  dcpMultiFrameScanout: DCPMultiFrameScanout? = nil) -> Report {
+                  dcpMultiFrameScanout: DCPMultiFrameScanout? = nil,
+                  hvRuntimeIntegration: VPhoneT8110RuntimeCoordinator.Report? = nil) -> Report {
             Report(workload: workload, status: status,
                    rejectionStage: rejectionStage, rejectionReason: rejectionReason,
                    cdmStreamBase: cdmStreamBase, cdmStreamLength: cdmStreamLength,
@@ -328,7 +338,8 @@ final class VPhoneGFXG14Bridge {
                    renderFrames: renderFrames, renderFrameSHA256s: renderFrameSHA256s,
                    renderTargetAddresses: renderTargetAddresses,
                    faultedVA: faultedVA, faultInterruptCount: faultInterruptCount,
-                   dcpMultiFrameScanout: dcpMultiFrameScanout ?? self.dcpMultiFrameScanout)
+                   dcpMultiFrameScanout: dcpMultiFrameScanout ?? self.dcpMultiFrameScanout,
+                   hvRuntimeIntegration: hvRuntimeIntegration ?? self.hvRuntimeIntegration)
         }
     }
 
@@ -505,7 +516,8 @@ final class VPhoneGFXG14Bridge {
             try ram.store(inputPage, at: inputPagePA)
         case .multiFrame, .multiFrameDCPNoIRQ, .multiFrameDCP, .multiFrameDCPLive,
              .streamCycle, .streamCycleDCP, .streamLiveDCP,
-             .streamWrap, .streamWrapDCP, .streamWrapLiveDCP:
+             .streamWrap, .streamWrapDCP, .streamWrapLiveDCP,
+             .hvSink, .hvPowerReset:
             let (shaderPage, cdmPage, cdm2Page, vdmPage, inputPage, input2Page) = Self.buildMultiFramePages()
             try ram.store(shaderPage, at: shaderPagePA)
             try ram.store(cdmPage, at: cdmPagePA)
