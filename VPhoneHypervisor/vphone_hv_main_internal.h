@@ -7,6 +7,7 @@
 #include "vphone_hv_gdb.h"
 #include "vphone_hv_periph.h"
 #include "vphone_hv_qos.h"
+#include "vphone_hv_t8110_board.h"
 #include "vphone_hv_ui.h"
 #include "vphone_hv_usb.h"
 
@@ -173,6 +174,13 @@ extern uint8_t *vphone_hv_g_ram, *vphone_hv_g_rom, vphone_hv_g_sv_buf[0x100000],
 extern vphone_pci_bus_t *vphone_hv_g_pci;
 extern vphone_pg_bridge_t *vphone_hv_g_pg;
 extern vphone_display_sink_t *vphone_hv_g_display_sink;
+extern vphone_hv_board_kind_t vphone_hv_g_board_kind;
+extern const char *vphone_hv_g_t8110_worker_exe;
+extern const char *vphone_hv_g_t8110_gfx_member;
+extern bool vphone_hv_g_t8110_spawn_workers;
+extern uint64_t vphone_hv_g_t8110_entry_pa;
+extern uint64_t vphone_hv_g_t8110_boot_arg_pa;
+extern vphone_t8110_board_t *vphone_hv_g_t8110_board;
 extern vphone_sep_t *vphone_hv_g_sep;
 extern vphone_smp_t *vphone_hv_g_smp;
 extern vphone_pl011_t *vphone_hv_g_pl011;
@@ -395,6 +403,7 @@ bool vphone_hv_vcpu_is_user_paused(void);
 void vphone_hv_vcpu_clear_pause_and_wake(void);
 void vphone_hv_vcpu_wake_waiters(void);
 void vphone_hv_vcpu_notify_irq(void);
+void vphone_hv_vcpu_kick_irq_targets(void);
 void vphone_hv_vcpu_enter_remap_trap(void);
 void vphone_hv_vcpu_leave_remap_trap(void);
 void vphone_hv_vcpu_pause_peers_for_remap(void);

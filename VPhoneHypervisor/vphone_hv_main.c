@@ -67,6 +67,13 @@ bool vphone_hv_g_external_disk_snapshot = false;
 vphone_pci_bus_t *vphone_hv_g_pci = NULL;
 vphone_pg_bridge_t *vphone_hv_g_pg = NULL;
 vphone_display_sink_t *vphone_hv_g_display_sink = NULL;
+vphone_hv_board_kind_t vphone_hv_g_board_kind = VPHONE_HV_BOARD_VPHONE600;
+const char *vphone_hv_g_t8110_worker_exe = NULL;
+const char *vphone_hv_g_t8110_gfx_member = NULL;
+bool vphone_hv_g_t8110_spawn_workers = false;
+uint64_t vphone_hv_g_t8110_entry_pa = 0ULL;
+uint64_t vphone_hv_g_t8110_boot_arg_pa = 0ULL;
+vphone_t8110_board_t *vphone_hv_g_t8110_board = NULL;
 vphone_sep_t *vphone_hv_g_sep = NULL;
 vphone_smp_t *vphone_hv_g_smp = NULL;
 vphone_pl011_t *vphone_hv_g_pl011 = NULL;
@@ -460,7 +467,15 @@ void vphone_hv_reset_globals(void) {
     vphone_hv_mmio_reset();
     memset(vphone_hv_g_sv_buf, 0, sizeof(vphone_hv_g_sv_buf));
     memset(vphone_hv_g_bmeas_buf, 0, sizeof(vphone_hv_g_bmeas_buf));
-    vphone_hv_g_pci = NULL; vphone_hv_g_pg = NULL; vphone_hv_g_display_sink = NULL; vphone_hv_g_sep = NULL; vphone_hv_g_smp = NULL;
+    vphone_hv_g_pci = NULL; vphone_hv_g_pg = NULL; vphone_hv_g_display_sink = NULL;
+    vphone_hv_g_board_kind = VPHONE_HV_BOARD_VPHONE600;
+    vphone_hv_g_t8110_worker_exe = NULL;
+    vphone_hv_g_t8110_gfx_member = NULL;
+    vphone_hv_g_t8110_spawn_workers = false;
+    vphone_hv_g_t8110_entry_pa = 0ULL;
+    vphone_hv_g_t8110_boot_arg_pa = 0ULL;
+    vphone_hv_g_t8110_board = NULL;
+    vphone_hv_g_sep = NULL; vphone_hv_g_smp = NULL;
     vphone_hv_g_pl011 = NULL; vphone_hv_g_pl061 = NULL; vphone_hv_g_gdb = NULL; vphone_hv_g_usb = NULL; vphone_hv_g_usb_dev = NULL; vphone_hv_g_power = NULL;
     memset(vphone_hv_g_ap_vcpus, 0, sizeof(vphone_hv_g_ap_vcpus));
     for (uint32_t c = 0; c < VPHONE_MAX_AP_CPUS; c++) {
@@ -653,6 +668,20 @@ void vphone_hv_teardown_engine(bool print_stats) {
         vphone_display_sink_release(vphone_hv_g_display_sink);
         vphone_hv_g_display_sink = NULL;
     }
+    if (vphone_hv_g_t8110_board) {
+        if (print_stats) {
+            vphone_t8110_board_stats_t bs = {0};
+            vphone_t8110_board_get_stats(vphone_hv_g_t8110_board, &bs);
+            printf("[T8110] mmio=(%llu/%llu unhandled=%llu) aic_events=%llu uart_tx=%llu epoch=%llu scanouts=(%llu/%llu) sysreg=(%llu/%llu)\n",
+                   (unsigned long long)bs.mmio_reads, (unsigned long long)bs.mmio_writes,
+                   (unsigned long long)bs.unhandled_mmio, (unsigned long long)bs.aic_events,
+                   (unsigned long long)bs.uart_tx_bytes, (unsigned long long)bs.display_epoch,
+                   (unsigned long long)bs.scanouts_presented, (unsigned long long)bs.scanouts_rejected,
+                   (unsigned long long)bs.sysreg_traps_handled, (unsigned long long)bs.sysreg_traps_total);
+        }
+        vphone_t8110_board_destroy(vphone_hv_g_t8110_board);
+        vphone_hv_g_t8110_board = NULL;
+    }
     if (vphone_hv_g_sep) {
         vphone_sep_get_stats(vphone_hv_g_sep,&sep_r,&sep_w,&sep_isv0,&sep_msgs,&sep_tz0,&sep_pc);
         if (print_stats) {
@@ -754,10 +783,100 @@ static void usb_pci_on_restored(vphone_pci_dev_t *dev, uint8_t status, uint8_t s
     if (vphone_hv_g_usb) vphone_usb_restore_attach(vphone_hv_g_usb, status, snap_state != 0U);
 }
 
+static void t8110_board_irq_wake_cb(void *ctx) {
+    (void)ctx;
+    vphone_hv_vcpu_kick_irq_targets();
+}
+
+static void t8110_board_uart_tx_cb(uint8_t byte, void *ctx) {
+    (void)ctx;
+    atomic_fetch_add_explicit(&vphone_hv_g_uart_w_cnt, 1ULL, memory_order_relaxed);
+    vphone_hv_uart_observe_char((char)byte);
+}
+
+static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, uint64_t *out_ba_pa,
+                                   char *err_buf, size_t err_cap) {
+    if (vctx) memset(vctx, 0, sizeof(*vctx));
+    vphone_hv_g_dram_base = VPHONE_T8110_DRAM_BASE;
+    vphone_hv_g_use_pg = false;
+    vphone_hv_g_use_pci = false;
+    atomic_store(&vphone_hv_g_use_sep, 0);
+
+    if (!(vphone_hv_g_ram = vphone_hv_alloc_ram(vphone_hv_g_dram_size, err_buf, err_cap))) {
+        return -1;
+    }
+
+    /* Create the T8110 board (and optional coprocessor workers) BEFORE hv_vm_map so that
+     * both Mach memory-entry handoff and Seatbelt fd-fallback mappings share the exact same
+     * backing VM object with Stage-2. */
+    vphone_t8110_board_config_t bcfg = {
+        .dram_base = vphone_hv_g_dram_base,
+        .dram_size = vphone_hv_g_dram_size,
+        .existing_ram_entry = vphone_hv_g_ram_entry,
+        .existing_ram_ptr = vphone_hv_g_ram,
+        .display_width = vphone_hv_g_width ? vphone_hv_g_width : VPHONE_T8110_CANVAS_WIDTH,
+        .display_height = vphone_hv_g_height ? vphone_hv_g_height : VPHONE_T8110_CANVAS_HEIGHT,
+        .headless_cpu_sink = false,
+        .spawn_workers = vphone_hv_g_t8110_spawn_workers,
+        .worker_exe = vphone_hv_g_t8110_worker_exe,
+        .fw_dir = vphone_hv_g_fw_dir,
+        .gfx_member = vphone_hv_g_t8110_gfx_member,
+        .irq_wake_cb = t8110_board_irq_wake_cb,
+        .irq_wake_ctx = NULL,
+        .uart_tx_cb = t8110_board_uart_tx_cb,
+        .uart_tx_ctx = NULL,
+    };
+    vphone_hv_g_t8110_board = vphone_t8110_board_create(&bcfg, err_buf, err_cap);
+    if (!vphone_hv_g_t8110_board) {
+        return -1;
+    }
+
+    if (hv_vm_create(NULL) != HV_SUCCESS) {
+        vphone_hv_set_err(err_buf, err_cap, "hv_vm_create failed for T8110 board");
+        return -1;
+    }
+    g_hv_vm_created = true;
+    /* Intentionally skip hv_gic_create(): Apple Silicon prohibits hv_vcpu_set_pending_interrupt
+     * when a hardware GIC is active; D16AP routes interrupts via userspace AIC2 instead. */
+    if (hv_vm_map(vphone_hv_g_ram, vphone_hv_g_dram_base, vphone_hv_g_dram_size,
+                  HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != HV_SUCCESS) {
+        vphone_hv_set_err(err_buf, err_cap, "hv_vm_map(T8110 DRAM) failed");
+        return -1;
+    }
+
+    /* Automatically attach the board's guest-GPU-agnostic VPhoneDisplaySink to the session. */
+    vphone_display_sink_t *sink = vphone_t8110_board_display_sink(vphone_hv_g_t8110_board);
+    if (sink) {
+        vphone_hv_g_display_sink = vphone_display_sink_retain(sink);
+    }
+
+    vphone_hv_g_active_vctx = vctx;
+    if (!(vphone_hv_g_smp = vphone_smp_create(vphone_hv_g_smp_cpus, vphone_hv_ap_vcpu_run, vctx))) {
+        vphone_hv_set_err(err_buf, err_cap, "vphone_smp_create failed for T8110 board");
+        return -1;
+    }
+    if (vphone_hv_g_gdb_port >= 0) {
+        vphone_hv_g_gdb = vphone_gdb_create(vphone_hv_g_gdb_port, vphone_hv_vcpu_get_gdb_ops(), NULL);
+        if (!vphone_hv_g_gdb) fprintf(stderr, "[VMM] WARN: failed to bind GDB stub on port %d\n", vphone_hv_g_gdb_port);
+    }
+    vphone_hv_g_t_fw_loaded = mach_absolute_time();
+    *out_entry_pa = vphone_hv_g_t8110_entry_pa ? vphone_hv_g_t8110_entry_pa : vphone_hv_g_dram_base;
+    *out_ba_pa = vphone_hv_g_t8110_boot_arg_pa;
+    return 0;
+}
+
 int vphone_hv_init_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, uint64_t *out_ba_pa,
                           char *err_buf, size_t err_cap) {
     vphone_hv_qos_init_process();
     vphone_snap_tx_init(&vphone_hv_g_snap_tx);
+    vphone_hv_g_boot_cntvct = mach_absolute_time();
+    vphone_hv_g_t_boot_start = vphone_hv_g_boot_cntvct;
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP) {
+        if (init_t8110_board_engine(vctx, out_entry_pa, out_ba_pa, err_buf, err_cap) != 0) {
+            goto fail;
+        }
+        return 0;
+    }
     if (vphone_hv_g_disk_path && vphone_hv_g_disk_path[0] && !vphone_blkio_is_url(vphone_hv_g_disk_path)) {
         char vm_dir[1024];
         if (vmm_parent_dir(vphone_hv_g_disk_path, vm_dir, sizeof(vm_dir))) {
@@ -769,8 +888,6 @@ int vphone_hv_init_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, uin
         vphone_hv_set_err(err_buf, err_cap, "DFU mode needs a local disk image");
         goto fail;
     }
-    vphone_hv_g_boot_cntvct = mach_absolute_time();
-    vphone_hv_g_t_boot_start = vphone_hv_g_boot_cntvct;
     vphone_hv_g_dram_base = vphone_hv_g_dfu_mode ? VPHONE_SRAM_BASE : VPHONE_DRAM_BASE;
     vphone_hv_g_snap_restoring = false;
     char snap_sstor_target[1024] = {0};

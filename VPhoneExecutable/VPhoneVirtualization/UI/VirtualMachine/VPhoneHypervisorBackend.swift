@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Darwin
 import Foundation
+import IOSurface
 import os
 import QuartzCore
 import VPhoneCoreKit
@@ -14,6 +15,22 @@ import VPhoneHypervisorEmbed
 /// Owns the C session lifecycle and translates between `VPhoneVirtualMachine`'s
 /// shared host services / AppKit UI and the Full-SIP `Hypervisor.framework` VMM.
 final class VPhoneHypervisorBackend: @unchecked Sendable {
+    enum BoardKind: Sendable, Equatable {
+        case vphone600
+        case t8110D16AP
+
+        var cValue: vphone_hv_board_kind_t {
+            switch self {
+            case .vphone600: VPHONE_HV_BOARD_VPHONE600
+            case .t8110D16AP: VPHONE_HV_BOARD_T8110_D16AP
+            }
+        }
+
+        init(cValue: vphone_hv_board_kind_t) {
+            self = (cValue == VPHONE_HV_BOARD_T8110_D16AP) ? .t8110D16AP : .vphone600
+        }
+    }
+
     enum BackendError: LocalizedError, CustomStringConvertible {
         case createFailed(String)
         case startFailed(Int32)
@@ -93,6 +110,7 @@ final class VPhoneHypervisorBackend: @unchecked Sendable {
     let isACPowerOnly: Bool
     let isDFU: Bool
     let hasRemoteDisk: Bool
+    let boardKind: BoardKind
 
     var hasNetworkDevice: Bool {
         lifecycleLock.withLock { $0.hasNetworkDevice }
@@ -134,6 +152,7 @@ final class VPhoneHypervisorBackend: @unchecked Sendable {
         balloonEnabled: Bool,
         balloonFloorBytes: UInt64,
         shaderCachePath: String? = nil,
+        boardKind: BoardKind = .vphone600,
         headless: Bool,
         onExit: @escaping @Sendable (Int32, String?) -> Void,
     ) throws {
@@ -145,6 +164,7 @@ final class VPhoneHypervisorBackend: @unchecked Sendable {
         isACPowerOnly = !options.hasInternalBattery
         isDFU = options.isDFU
         hasRemoteDisk = options.disk.isRemote
+        self.boardKind = boardKind
         memoryMB = options.memorySize / (1024 * 1024)
 
         let bundleURL = options.configURL.deletingLastPathComponent()
@@ -230,7 +250,8 @@ final class VPhoneHypervisorBackend: @unchecked Sendable {
         cfg.screen_ppi = UInt32(max(1, options.screenPPI))
         cfg.screen_scale = UInt32(max(1, Int(options.screenScale.rounded())))
         cfg.screen_refresh_hz = UInt32(max(1, options.screenRefreshRate))
-        cfg.shader_cache_path = options.isDFU ? nil : own(shaderCachePath)
+        cfg.board_kind = boardKind.cValue
+        cfg.shader_cache_path = (options.isDFU || boardKind == .t8110D16AP) ? nil : own(shaderCachePath)
         let snapLoadCStr = options.snapshotLoadDir.flatMap { strdup($0) }
         defer { if let p = snapLoadCStr { free(p) } }
         cfg.snapshot_load_dir = snapLoadCStr.map { UnsafePointer($0) }
@@ -547,6 +568,26 @@ final class VPhoneHypervisorBackend: @unchecked Sendable {
     func presentExistingFrame() {
         guard let session = activeSession else { return }
         vphone_hv_session_present_existing_frame(session)
+    }
+
+    var activeBoardKind: BoardKind {
+        guard let session = activeSession else { return boardKind }
+        return BoardKind(cValue: vphone_hv_session_get_board_kind(session))
+    }
+
+    var displaySink: OpaquePointer? {
+        guard let session = activeSession else { return nil }
+        return vphone_hv_session_get_display_sink(session)
+    }
+
+    func attachDisplaySink(_ sink: OpaquePointer?) {
+        guard let session = activeSession else { return }
+        vphone_hv_session_attach_display_sink(session, sink)
+    }
+
+    func captureDisplayIOSurface() -> IOSurfaceRef? {
+        guard let session = activeSession else { return nil }
+        return vphone_hv_session_copy_iosurface(session)?.takeRetainedValue()
     }
 
     func captureDisplayCGImage() -> CGImage? {

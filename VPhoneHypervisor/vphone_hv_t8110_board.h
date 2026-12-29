@@ -1,0 +1,346 @@
+#ifndef VPHONE_HV_T8110_BOARD_H
+#define VPHONE_HV_T8110_BOARD_H
+
+#include "vphone_hv_frame.h"
+#include "vphone_hv_t8110_coproc.h"
+
+#include <Hypervisor/Hypervisor.h>
+#include <mach/mach.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ============================================================================
+ * T8110 (iPhone14,4 / D16AP) Board Abstraction for vphone-hv
+ *
+ * Provides the userspace hardware model needed to decouple vphone-hv from
+ * vphone600's GICv3 / PL011 / ParavirtualizedGraphics assumptions:
+ *   1. Thread-safe userspace AIC2 (896 lines, 1024-slot layout, wired-OR
+ *      per-source reference counting for shared IRQ lines like #469).
+ *   2. Thread-safe Samsung UART (`uart-1,samsung`, TX/RX FIFO + UINTSP/UINTM)
+ *      driving AIC2 #639.
+ *   3. Grounded D16AP non-shadowing MMIO bus derived from DeviceTree.d16ap:
+ *      explicitly routes the 4 disjoint sub-apertures inside sgx[0] (64 MiB)
+ *      without shadowing gfx-asc, models DART-DCP / DART-DISP0 wired-OR fault
+ *      lines (#469) and PMGR dependency chains (GFX gate 261, DCP gate 372),
+ *      and forwards ASCv4 MMIO / PMGR / scanout over AF_UNIX to --gfx-worker
+ *      and --dcp-worker while feeding VPhoneDisplaySink zero-copy from shared
+ *      1x ledger-tagged Mach DRAM with synchronized cold-reset epoch fencing.
+ *   4. Extensible AP system-register trap hook seam (`vphone_t8110_sysreg_hook_fn`)
+ *      reserved for empirically verified D16AP SPTM/TXM sysreg handlers.
+ * ============================================================================ */
+
+/* Grounded D16AP physical memory & display defaults (DeviceTree.d16ap.im4p) */
+#define VPHONE_T8110_DRAM_BASE             0x800000000ULL
+#define VPHONE_T8110_CANVAS_WIDTH          1125U
+#define VPHONE_T8110_CANVAS_HEIGHT         2436U
+
+/* Grounded D16AP MMIO windows (explicitly non-shadowing, pairwise disjoint) */
+#define VPHONE_T8110_SGX_SUPER_BASE        0x204000000ULL
+#define VPHONE_T8110_SGX_SUPER_SIZE        0x004000000ULL /* 64 MiB enclosing super-aperture (NOT routed blindly) */
+
+#define VPHONE_T8110_SGX_CORE_BASE         0x204000000ULL
+#define VPHONE_T8110_SGX_CORE_SIZE         0x000020000ULL
+#define VPHONE_T8110_SGX_FENDER_BASE       0x204d00000ULL
+#define VPHONE_T8110_SGX_FENDER_SIZE       0x000062000ULL
+#define VPHONE_T8110_GFX_ASC1_BASE         0x206050000ULL
+#define VPHONE_T8110_GFX_ASC1_SIZE         0x000000008ULL
+#define VPHONE_T8110_GFX_ASC0_BASE         0x206400000ULL
+#define VPHONE_T8110_GFX_ASC0_SIZE         0x00006c000ULL
+
+#define VPHONE_T8110_DISP0_BASE            0x230000000ULL
+#define VPHONE_T8110_DISP0_SIZE            0x0001e0000ULL
+#define VPHONE_T8110_DART_DISP0_1_BASE     0x231300000ULL
+#define VPHONE_T8110_DART_DISP0_1_SIZE     0x000004000ULL
+#define VPHONE_T8110_DART_DISP0_0_BASE     0x231304000ULL
+#define VPHONE_T8110_DART_DISP0_0_SIZE     0x000004000ULL
+#define VPHONE_T8110_DART_DCP_BASE         0x23130c000ULL
+#define VPHONE_T8110_DART_DCP_SIZE         0x000004000ULL
+#define VPHONE_T8110_DCP1_BASE             0x231850000ULL
+#define VPHONE_T8110_DCP1_SIZE             0x000004000ULL
+#define VPHONE_T8110_DCP0_BASE             0x231c00000ULL
+#define VPHONE_T8110_DCP0_SIZE             0x00006c000ULL
+
+#define VPHONE_T8110_UART0_BASE            0x235200000ULL
+#define VPHONE_T8110_UART0_SIZE            0x000004000ULL
+#define VPHONE_T8110_AIC_BASE              0x23b0c0000ULL
+#define VPHONE_T8110_AIC_SIZE              0x000020000ULL
+#define VPHONE_T8110_PMGR_BASE             0x23b700000ULL
+#define VPHONE_T8110_PMGR_SIZE             0x0000cc000ULL
+#define VPHONE_T8110_SMC0_BASE             0x23e400000ULL
+#define VPHONE_T8110_SMC0_SIZE             0x00006c000ULL
+
+/* Grounded D16AP PMGR physical power-state register addresses & gate IDs */
+#define VPHONE_T8110_PMGR_SIO_BUSIF_ADDR   0x23b7001a8ULL
+#define VPHONE_T8110_PMGR_SIO_ADDR         0x23b7001b0ULL
+#define VPHONE_T8110_PMGR_UART_P_ADDR      0x23b700208ULL
+#define VPHONE_T8110_PMGR_UART0_ADDR       0x23b700248ULL
+#define VPHONE_T8110_PMGR_RMX_ADDR         0x23b700310ULL
+#define VPHONE_T8110_PMGR_DISP0_SYS_ADDR   0x23b700340ULL
+#define VPHONE_T8110_PMGR_DISP0_FE_ADDR    0x23b700348ULL
+#define VPHONE_T8110_PMGR_GFX_ADDR         0x23b7003c8ULL
+#define VPHONE_T8110_PMGR_DISP0_CPU0_ADDR  0x23b710000ULL
+
+#define VPHONE_T8110_PMGR_GATE_GFX_ASC     261U
+#define VPHONE_T8110_PMGR_GATE_DCP         372U
+
+/* Grounded D16AP AIC2 interrupt numbers */
+#define VPHONE_T8110_IRQ_SMC_BASE          423U
+#define VPHONE_T8110_IRQ_DCP_0             455U
+#define VPHONE_T8110_IRQ_DCP_1             454U
+#define VPHONE_T8110_IRQ_DCP_2             457U
+#define VPHONE_T8110_IRQ_DCP_3             456U
+#define VPHONE_T8110_IRQ_DART_DISPLAY      469U /* Shared wired-OR: dart-dcp + dart-disp0[0] + dart-disp0[1] */
+#define VPHONE_T8110_IRQ_GFX_ASC_0         610U
+#define VPHONE_T8110_IRQ_GFX_ASC_1         609U
+#define VPHONE_T8110_IRQ_GFX_ASC_2         612U
+#define VPHONE_T8110_IRQ_GFX_ASC_3         611U
+#define VPHONE_T8110_IRQ_UART0             639U
+
+/* ==================== Userspace AIC2 (`aic,2`) ==================== */
+
+#define VPHONE_T8110_AIC2_LINE_COUNT       896U
+#define VPHONE_T8110_AIC2_CAPACITY         1024U
+#define VPHONE_T8110_AIC2_SLOTS            (VPHONE_T8110_AIC2_CAPACITY / 32U)
+#define VPHONE_T8110_AIC2_BANK_BYTES       ((uint64_t)VPHONE_T8110_AIC2_SLOTS * 4ULL)
+#define VPHONE_T8110_AIC2_REG_CONFIG       0x2000ULL
+#define VPHONE_T8110_AIC2_REG_SW_SET       (VPHONE_T8110_AIC2_REG_CONFIG + (uint64_t)VPHONE_T8110_AIC2_CAPACITY * 4ULL)
+#define VPHONE_T8110_AIC2_REG_SW_CLR       (VPHONE_T8110_AIC2_REG_SW_SET + VPHONE_T8110_AIC2_BANK_BYTES)
+#define VPHONE_T8110_AIC2_REG_MASK_SET     (VPHONE_T8110_AIC2_REG_SW_CLR + VPHONE_T8110_AIC2_BANK_BYTES)
+#define VPHONE_T8110_AIC2_REG_MASK_CLR     (VPHONE_T8110_AIC2_REG_MASK_SET + VPHONE_T8110_AIC2_BANK_BYTES)
+#define VPHONE_T8110_AIC2_REG_HW_STATE     (VPHONE_T8110_AIC2_REG_MASK_CLR + VPHONE_T8110_AIC2_BANK_BYTES)
+#define VPHONE_T8110_AIC2_REG_EVENT        0x4000ULL
+
+#define VPHONE_T8110_AIC2_MAX_SOURCES      32U
+
+typedef void (*vphone_t8110_irq_wake_fn)(void *ctx);
+
+typedef struct vphone_t8110_aic2 {
+    pthread_mutex_t lock;
+    uint32_t        control;
+    uint32_t        routes[VPHONE_T8110_AIC2_CAPACITY];
+    uint32_t        lines[VPHONE_T8110_AIC2_SLOTS];
+    uint32_t        software[VPHONE_T8110_AIC2_SLOTS];
+    uint32_t        masked[VPHONE_T8110_AIC2_SLOTS];
+    /* Per-line wired-OR source bitmask (up to 32 independent sources per IRQ line). */
+    uint32_t        line_sources[VPHONE_T8110_AIC2_LINE_COUNT];
+    _Atomic bool    pending_atomic;
+    uint64_t        events_claimed;
+    uint32_t        last_event;
+    vphone_t8110_irq_wake_fn wake_cb;
+    void           *wake_ctx;
+} vphone_t8110_aic2_t;
+
+void     vphone_t8110_aic2_init(vphone_t8110_aic2_t *aic, vphone_t8110_irq_wake_fn wake_cb, void *wake_ctx);
+void     vphone_t8110_aic2_destroy(vphone_t8110_aic2_t *aic);
+void     vphone_t8110_aic2_set_wake_cb(vphone_t8110_aic2_t *aic, vphone_t8110_irq_wake_fn wake_cb, void *wake_ctx);
+bool     vphone_t8110_aic2_is_pending(const vphone_t8110_aic2_t *aic);
+bool     vphone_t8110_aic2_set_line(vphone_t8110_aic2_t *aic, uint32_t irq, bool high);
+bool     vphone_t8110_aic2_set_line_source(vphone_t8110_aic2_t *aic, uint32_t irq, uint8_t source_id, bool high);
+uint32_t vphone_t8110_aic2_line_refcount(vphone_t8110_aic2_t *aic, uint32_t irq);
+bool     vphone_t8110_aic2_read(vphone_t8110_aic2_t *aic, uint64_t offset, uint32_t *out_val);
+bool     vphone_t8110_aic2_write(vphone_t8110_aic2_t *aic, uint64_t offset, uint32_t val);
+
+/* ==================== Samsung UART (`uart-1,samsung`) ==================== */
+
+#define VPHONE_T8110_UART_RX_FIFO_CAP      16U
+#define VPHONE_T8110_UART_TX_CAPTURE_CAP   65536U
+
+typedef void (*vphone_t8110_uart_tx_fn)(uint8_t byte, void *ctx);
+typedef void (*vphone_t8110_uart_irq_fn)(bool level, void *ctx);
+
+typedef struct vphone_t8110_uart {
+    pthread_mutex_t lock;
+    uint32_t        ulcon;   /* +0x00 */
+    uint32_t        ucon;    /* +0x04 */
+    uint32_t        ufcon;   /* +0x08 */
+    uint32_t        umcon;   /* +0x0c */
+    uint32_t        latched; /* +0x10 latched status bits (bit 4=RX, bit 5=TX) */
+    uint32_t        ubrdiv;  /* +0x28 */
+    uint32_t        ufrac;   /* +0x2c */
+    uint32_t        uintm;   /* +0x38 interrupt mask (1=masked, 0=unmasked) */
+    uint8_t         rx_fifo[VPHONE_T8110_UART_RX_FIFO_CAP];
+    uint32_t        rx_head;
+    uint32_t        rx_tail;
+    uint32_t        rx_count;
+    uint8_t         tx_buf[VPHONE_T8110_UART_TX_CAPTURE_CAP];
+    size_t          tx_len;
+    uint64_t        tx_total;
+    bool            irq_level;
+    vphone_t8110_uart_irq_fn irq_cb;
+    void           *irq_ctx;
+    vphone_t8110_uart_tx_fn  tx_cb;
+    void           *tx_ctx;
+} vphone_t8110_uart_t;
+
+void   vphone_t8110_uart_init(vphone_t8110_uart_t *u,
+                              vphone_t8110_uart_irq_fn irq_cb, void *irq_ctx,
+                              vphone_t8110_uart_tx_fn tx_cb, void *tx_ctx);
+void   vphone_t8110_uart_destroy(vphone_t8110_uart_t *u);
+void   vphone_t8110_uart_set_tx_cb(vphone_t8110_uart_t *u, vphone_t8110_uart_tx_fn tx_cb, void *tx_ctx);
+bool   vphone_t8110_uart_is_pending(vphone_t8110_uart_t *u);
+bool   vphone_t8110_uart_receive(vphone_t8110_uart_t *u, uint8_t byte);
+bool   vphone_t8110_uart_read(vphone_t8110_uart_t *u, uint64_t offset, uint32_t width, uint32_t *out_val);
+bool   vphone_t8110_uart_write(vphone_t8110_uart_t *u, uint64_t offset, uint32_t width, uint32_t val);
+size_t vphone_t8110_uart_copy_tx(vphone_t8110_uart_t *u, uint8_t *out_buf, size_t cap);
+void   vphone_t8110_uart_clear_tx(vphone_t8110_uart_t *u);
+
+/* ==================== Pluggable AP System-Register Trap Seam (Track A) ==================== */
+
+#define VPHONE_T8110_MAX_SYSREG_HOOKS      16U
+
+typedef struct vphone_t8110_sysreg_trap {
+    uint32_t  cpu_id;
+    hv_vcpu_t vcpu;
+    uint64_t  pc;
+    uint64_t  syndrome;
+    uint32_t  op0;
+    uint32_t  op1;
+    uint32_t  crn;
+    uint32_t  crm;
+    uint32_t  op2;
+    uint32_t  rt;
+    bool      is_read;
+} vphone_t8110_sysreg_trap_t;
+
+/* Return true when the hook handled the trapped MSR/MRS instruction (updating
+ * *inout_val on reads or consuming *inout_val on writes). Return false to let
+ * subsequent hooks or fallback handling run. */
+typedef bool (*vphone_t8110_sysreg_hook_fn)(
+    const vphone_t8110_sysreg_trap_t *trap,
+    uint64_t *inout_val,
+    void *user_ctx);
+
+/* ==================== D16AP Board Controller ==================== */
+
+typedef enum {
+    VPHONE_T8110_MMIO_NONE = 0,
+    VPHONE_T8110_MMIO_AIC,
+    VPHONE_T8110_MMIO_UART0,
+    VPHONE_T8110_MMIO_PMGR,
+    VPHONE_T8110_MMIO_SGX_CORE,
+    VPHONE_T8110_MMIO_SGX_FENDER,
+    VPHONE_T8110_MMIO_GFX_ASC0,
+    VPHONE_T8110_MMIO_GFX_ASC1,
+    VPHONE_T8110_MMIO_DCP0,
+    VPHONE_T8110_MMIO_DCP1,
+    VPHONE_T8110_MMIO_DISP0,
+    VPHONE_T8110_MMIO_DART_DCP,
+    VPHONE_T8110_MMIO_DART_DISP0_0,
+    VPHONE_T8110_MMIO_DART_DISP0_1,
+    VPHONE_T8110_MMIO_SMC0,
+} vphone_t8110_mmio_target_t;
+
+typedef enum {
+    VPHONE_T8110_DART_BANK_DCP     = 0,
+    VPHONE_T8110_DART_BANK_DISP0_0 = 1,
+    VPHONE_T8110_DART_BANK_DISP0_1 = 2,
+    VPHONE_T8110_DART_BANK_COUNT   = 3,
+} vphone_t8110_dart_bank_t;
+
+typedef struct vphone_t8110_board_config {
+    uint64_t                 dram_base;          /* 0 = VPHONE_T8110_DRAM_BASE (0x800000000) */
+    uint64_t                 dram_size;          /* 0 = 64 MiB default */
+    mach_port_t              existing_ram_entry; /* MACH_PORT_NULL = create new 1x ledger-tagged entry */
+    void                    *existing_ram_ptr;   /* Required when existing_ram_entry != MACH_PORT_NULL */
+    uint32_t                 display_width;      /* 0 = 1125 */
+    uint32_t                 display_height;     /* 0 = 2436 */
+    bool                     headless_cpu_sink;  /* true = CPU-only VPhoneDisplaySink when creating sink */
+    bool                     spawn_workers;      /* true = spawn --gfx-worker and --dcp-worker during create */
+    const char              *worker_exe;         /* NULL = current executable */
+    const char              *fw_dir;             /* Optional firmware directory passed to workers */
+    const char              *gfx_member;         /* NULL = "a000" */
+    vphone_display_sink_t   *display_sink;       /* Optional externally owned sink (+1 retained); NULL = board creates */
+    vphone_t8110_irq_wake_fn irq_wake_cb;
+    void                    *irq_wake_ctx;
+    vphone_t8110_uart_tx_fn  uart_tx_cb;
+    void                    *uart_tx_ctx;
+} vphone_t8110_board_config_t;
+
+typedef struct vphone_t8110_board_stats {
+    uint64_t mmio_reads;
+    uint64_t mmio_writes;
+    uint64_t unhandled_mmio;
+    uint64_t last_unhandled_ipa;
+    uint64_t aic_events;
+    uint64_t uart_tx_bytes;
+    uint64_t gfx_epoch;
+    uint64_t dcp_epoch;
+    uint64_t display_epoch;
+    uint64_t cold_resets;
+    uint64_t scanouts_presented;
+    uint64_t scanouts_rejected;
+    uint64_t sysreg_traps_total;
+    uint64_t sysreg_traps_handled;
+    uint64_t sysreg_traps_unhandled;
+    bool     paused;
+    bool     gfx_pmgr_active;
+    bool     dcp_pmgr_active;
+} vphone_t8110_board_stats_t;
+
+typedef struct vphone_t8110_board vphone_t8110_board_t;
+
+/* Lifecycle */
+vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_t *cfg, char *err_buf, size_t err_cap);
+int  vphone_t8110_board_spawn_workers(vphone_t8110_board_t *board,
+                                      const char *worker_exe_or_null,
+                                      const char *fw_dir_or_null,
+                                      const char *gfx_member_or_null,
+                                      char *err_buf, size_t err_cap);
+int  vphone_t8110_board_pause(vphone_t8110_board_t *board);
+int  vphone_t8110_board_resume(vphone_t8110_board_t *board);
+int  vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new_epoch);
+void vphone_t8110_board_destroy(vphone_t8110_board_t *board);
+
+/* Accessors */
+vphone_t8110_aic2_t   *vphone_t8110_board_aic2(vphone_t8110_board_t *board);
+vphone_t8110_uart_t   *vphone_t8110_board_uart(vphone_t8110_board_t *board);
+vphone_t8110_ram_t    *vphone_t8110_board_ram(vphone_t8110_board_t *board);
+vphone_display_sink_t *vphone_t8110_board_display_sink(vphone_t8110_board_t *board);
+vphone_t8110_coproc_t *vphone_t8110_board_gfx_worker(vphone_t8110_board_t *board);
+vphone_t8110_coproc_t *vphone_t8110_board_dcp_worker(vphone_t8110_board_t *board);
+uint64_t               vphone_t8110_board_display_epoch(const vphone_t8110_board_t *board);
+bool                   vphone_t8110_board_irq_pending(const vphone_t8110_board_t *board);
+void                   vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_board_stats_t *out_stats);
+
+/* Explicit non-shadowing MMIO classification & dispatch */
+vphone_t8110_mmio_target_t vphone_t8110_board_classify_mmio(uint64_t ipa, uint32_t width, uint64_t *out_offset);
+bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uint32_t width, uint64_t *out_val);
+bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, uint32_t width, uint64_t val);
+
+/* UART RX, PMGR control, DART shared-IRQ fault injection & zero-copy scanout */
+bool vphone_t8110_board_uart_rx(vphone_t8110_board_t *board, uint8_t byte);
+int  vphone_t8110_board_set_pmgr_gate(vphone_t8110_board_t *board, uint16_t gate_id, bool active, bool reset, uint64_t *out_epoch);
+bool vphone_t8110_board_dart_raise_fault(vphone_t8110_board_t *board,
+                                         vphone_t8110_dart_bank_t bank,
+                                         uint32_t stream,
+                                         uint64_t fault_addr,
+                                         uint32_t cause_bits,
+                                         bool is_write);
+int  vphone_t8110_board_present_scanout(vphone_t8110_board_t *board,
+                                        const vphone_t8110_scanout_t *req,
+                                        uint64_t request_epoch,
+                                        vphone_t8110_scanout_t *out_ack,
+                                        uint64_t *out_ack_epoch);
+
+/* Pluggable AP system-register trap hook registration (Track A seam) */
+int  vphone_t8110_board_register_sysreg_hook(vphone_t8110_board_t *board,
+                                             vphone_t8110_sysreg_hook_fn fn,
+                                             void *user_ctx);
+bool vphone_t8110_board_unregister_sysreg_hook(vphone_t8110_board_t *board, int handle);
+void vphone_t8110_board_clear_sysreg_hooks(vphone_t8110_board_t *board);
+bool vphone_t8110_board_dispatch_sysreg(vphone_t8110_board_t *board,
+                                        const vphone_t8110_sysreg_trap_t *trap,
+                                        uint64_t *inout_val);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* VPHONE_HV_T8110_BOARD_H */

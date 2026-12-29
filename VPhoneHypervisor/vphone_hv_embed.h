@@ -9,12 +9,18 @@
 #include <mach/port.h>
 
 #include "vphone_hv_blkio_options.h"
+#include "vphone_hv_t8110_coproc.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef struct vphone_hv_session vphone_hv_session_t;
+
+typedef enum {
+    VPHONE_HV_BOARD_VPHONE600   = 0,
+    VPHONE_HV_BOARD_T8110_D16AP = 1,
+} vphone_hv_board_kind_t;
 
 typedef void (*vphone_hv_exit_cb)(int exit_code, const char *reason, void *ctx);
 
@@ -95,6 +101,14 @@ typedef struct vphone_hv_config {
     bool     external_disk_snapshot;
     uint32_t screen_refresh_hz; /* Rate of the display mode, which the guest draws at (0 = 60) */
     const char *shader_cache_path; /* Optional host cache directory for ParavirtualizedGraphics (NULL = disabled) */
+
+    /* Additive board abstraction options (zero-initialized defaults preserve vphone600 ABI/behavior) */
+    vphone_hv_board_kind_t board_kind;          /* 0 = VPHONE_HV_BOARD_VPHONE600 (default), 1 = T8110 D16AP */
+    const char            *t8110_worker_exe;    /* Optional executable path for --gfx-worker / --dcp-worker (NULL = self) */
+    const char            *t8110_gfx_member;    /* Optional GFX firmware member tag (NULL = "a000") */
+    bool                   t8110_spawn_workers; /* Spawn --gfx-worker and --dcp-worker during T8110 session init */
+    uint64_t               t8110_entry_pa;      /* Optional initial PC IPA for T8110 sessions (0 = dram_base) */
+    uint64_t               t8110_boot_arg_pa;   /* Optional initial X0 argument for T8110 sessions */
 } vphone_hv_config_t;
 
 /* Lifecycle */
@@ -103,6 +117,12 @@ int                  vphone_hv_session_start(vphone_hv_session_t *s);
 void                 vphone_hv_session_stop(vphone_hv_session_t *s);
 void                 vphone_hv_session_destroy(vphone_hv_session_t *s);
 bool                 vphone_hv_session_is_running(vphone_hv_session_t *s);
+
+/* Board abstraction introspection & T8110 worker hook registration */
+struct vphone_t8110_board;
+vphone_hv_board_kind_t     vphone_hv_session_get_board_kind(vphone_hv_session_t *s);
+struct vphone_t8110_board *vphone_hv_session_get_t8110_board(vphone_hv_session_t *s);
+void                       vphone_hv_board_t8110_worker_register_hooks(vphone_t8110_worker_custom_fn fn, void *user_ctx);
 
 /* Pause / Resume (synchronously parks all AP vCPUs + pauses SEP) */
 int                  vphone_hv_session_pause(vphone_hv_session_t *s);

@@ -59,6 +59,7 @@ enum VPhoneVirtualMachine {
 nonisolated(unsafe) private var recorded: String?
 nonisolated(unsafe) private var recordedRefreshRate: UInt32 = 0
 nonisolated(unsafe) private var recordedShaderCachePath: String?
+nonisolated(unsafe) private var recordedBoardKind: vphone_hv_board_kind_t = VPHONE_HV_BOARD_VPHONE600
 
 @_cdecl("vphone_hv_session_create")
 func recordConfiguration(
@@ -67,6 +68,7 @@ func recordConfiguration(
     recorded = configuration.pointee.boot_args.map { String(cString: $0) }
     recordedRefreshRate = configuration.pointee.screen_refresh_hz
     recordedShaderCachePath = configuration.pointee.shader_cache_path.map { String(cString: $0) }
+    recordedBoardKind = configuration.pointee.board_kind
     return nil
 }
 
@@ -94,22 +96,31 @@ enum BackendBootArgumentsTests {
             "DFU", disk: local, isDFU: true, shaderCachePath: "/tmp/com.apple.paravirtualizedgraphics-1",
             planned: "if_attach_nx=0x3", expected: nil, expectedShaderCachePath: nil,
         )
-        print("backend boot arguments, refresh rate and shader cache: 4 cases passed")
+        check(
+            "T8110 D16AP", disk: local, shaderCachePath: "/tmp/com.apple.paravirtualizedgraphics-1",
+            boardKind: .t8110D16AP, planned: nil, expected: nil, expectedShaderCachePath: nil,
+            expectedBoardKind: VPHONE_HV_BOARD_T8110_D16AP,
+        )
+        print("backend boot arguments, refresh rate, shader cache and board kind: 5 cases passed")
     }
 
     static func check(
         _ name: String, disk: VPhoneMachineDisk, isDFU: Bool = false, refreshRate: Int = 60,
-        shaderCachePath: String? = nil, planned: String?, expected: String?, expectedShaderCachePath: String?,
+        shaderCachePath: String? = nil, boardKind: VPhoneHypervisorBackend.BoardKind = .vphone600,
+        planned: String?, expected: String?, expectedShaderCachePath: String?,
+        expectedBoardKind: vphone_hv_board_kind_t = VPHONE_HV_BOARD_VPHONE600,
     ) {
         VPhoneHypervisorBootPlanner.arguments = planned
         recorded = "never created"
         recordedRefreshRate = 0
         recordedShaderCachePath = "never created"
+        recordedBoardKind = VPHONE_HV_BOARD_VPHONE600
         _ = try? VPhoneHypervisorBackend(
             options: .init(disk: disk, isDFU: isDFU, screenRefreshRate: refreshRate),
             manifest: .init(), netFD: nil, macAddress: nil, ecid: 1,
             controlSockPath: "", cameraSockPath: "", usbSockPath: "", usbmuxdSockPath: "",
-            balloonEnabled: false, balloonFloorBytes: 0, shaderCachePath: shaderCachePath, headless: true,
+            balloonEnabled: false, balloonFloorBytes: 0, shaderCachePath: shaderCachePath,
+            boardKind: boardKind, headless: true,
             onExit: { _, _ in },
         )
         guard recorded == expected else {
@@ -123,6 +134,12 @@ enum BackendBootArgumentsTests {
         guard recordedShaderCachePath == expectedShaderCachePath else {
             FileHandle.standardError.write(
                 Data("FAIL \(name): expected shaderCachePath \(expectedShaderCachePath ?? "NULL"), got \(recordedShaderCachePath ?? "NULL")\n".utf8),
+            )
+            exit(1)
+        }
+        guard recordedBoardKind == expectedBoardKind else {
+            FileHandle.standardError.write(
+                Data("FAIL \(name): expected boardKind \(expectedBoardKind.rawValue), got \(recordedBoardKind.rawValue)\n".utf8),
             )
             exit(1)
         }

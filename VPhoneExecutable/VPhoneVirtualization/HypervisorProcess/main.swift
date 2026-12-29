@@ -28,8 +28,9 @@ if CommandLine.argc >= 2,
     }
 }
 
-// 2. Standalone low-level C CLI mode (`--fw-dir ...`).
-if CommandLine.arguments.dropFirst().contains("--fw-dir") {
+// 2. Standalone low-level C CLI mode (`--fw-dir ...` or `--board ...`).
+let cliArgs = CommandLine.arguments.dropFirst()
+if cliArgs.contains("--fw-dir") || cliArgs.contains("--board") {
     exit(vphone_hv_cli_main(CommandLine.argc, CommandLine.unsafeArgv))
 }
 

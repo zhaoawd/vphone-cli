@@ -80,7 +80,10 @@ static void *cpu0_worker(void *arg) {
     }
     (void)hv_vcpu_set_vtimer_offset(cpu0, vphone_hv_g_boot_cntvct);
     hv_vcpu_set_sys_reg(cpu0, HV_SYS_REG_MPIDR_EL1, 0x80000000ULL);
-    hv_ipa_t rbase = 0; hv_gic_get_redistributor_base(cpu0, &rbase);
+    hv_ipa_t rbase = 0;
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600) {
+        hv_gic_get_redistributor_base(cpu0, &rbase);
+    }
     if (vphone_smp_register_cpu0(vphone_hv_g_smp, cpu0, rbase) != 0) {
         hv_vcpu_destroy(cpu0);
         vphone_hv_snap_restore_abort();
@@ -104,6 +107,7 @@ static void *cpu0_worker(void *arg) {
 static void print_usage(const char *prog) {
     printf("Usage: %s [options]\n"
            "  --fw-dir <dir>              Firmware directory (default: fw)\n"
+           "  --board <vphone600|t8110>   Board hardware model (default: vphone600)\n"
            "  --dfu                       Boot OpenAVB ROM in DFU mode with dynamic iBEC -> SPTM handoff\n"
            "  --rom <path>                OpenAVB boot ROM image path (required with --dfu)\n"
            "  --nvram <path>              Optional NVRAM storage path (SimpleVirtioBlock 0x30010000)\n"
@@ -185,6 +189,12 @@ int vphone_hv_cli_main(int argc, char **argv) {
         else if (!strcmp(a, "-v") || !strcmp(a, "--verbose")) vphone_hv_g_verbose = true;
         else if (!v) continue;
         else if (!strcmp(a, "--fw-dir")) vphone_hv_g_fw_dir = argv[++i];
+        else if (!strcmp(a, "--board")) {
+            const char *bk = argv[++i];
+            if (!strcmp(bk, "vphone600")) vphone_hv_g_board_kind = VPHONE_HV_BOARD_VPHONE600;
+            else if (!strcmp(bk, "t8110") || !strcmp(bk, "t8110-d16ap")) vphone_hv_g_board_kind = VPHONE_HV_BOARD_T8110_D16AP;
+            else { fprintf(stderr, "[VMM] Unknown --board '%s'\n", bk); return 1; }
+        }
         else if (!strcmp(a, "--rom")) vphone_hv_g_rom_path = argv[++i];
         else if (!strcmp(a, "--nvram")) vphone_hv_g_nvram_path = argv[++i];
         else if (!strcmp(a, "--cmdline")) vphone_hv_g_cmdline = argv[++i];
@@ -237,7 +247,8 @@ int vphone_hv_cli_main(int argc, char **argv) {
         return 1;
     }
 
-    bool run_gui = !vphone_hv_g_headless && vphone_hv_g_use_pg && vphone_hv_g_pg != NULL && vphone_hv_g_wd_sec == 0 && vphone_hv_g_png_path == NULL;
+    bool has_gui_source = (vphone_hv_g_use_pg && vphone_hv_g_pg != NULL) || (vphone_hv_g_display_sink != NULL);
+    bool run_gui = !vphone_hv_g_headless && has_gui_source && vphone_hv_g_wd_sec == 0 && vphone_hv_g_png_path == NULL;
     char qos_sum[64] = {0};
     vphone_hv_qos_summary(qos_sum, sizeof(qos_sum));
     printf("[VMM] smp=%u dram=%lluMB entry=0x%llx ec0=0x%llx sign=0x%llx ret=0x%llx wd=%ds gui=%d net_fd=%d gdb_port=%d qos=%s hw_regs=dbg45:%d,csv2_2:%d,amair:%d,afsr0:%d,mdccint:%d,scxtnum0:%d,scxtnum1:%d\n",
@@ -255,7 +266,11 @@ int vphone_hv_cli_main(int argc, char **argv) {
             vphone_hv_teardown_engine(false);
             return 1;
         }
-        vphone_ui_run_window(vphone_hv_g_pg, "vphone-hv", ui_touch_cb, ui_key_cb, ui_btn_cb, ui_close_cb, NULL);
+        if (vphone_hv_g_pg) {
+            vphone_ui_run_window(vphone_hv_g_pg, "vphone-hv", ui_touch_cb, ui_key_cb, ui_btn_cb, ui_close_cb, NULL);
+        } else if (vphone_hv_g_display_sink) {
+            vphone_ui_run_display_sink_window(vphone_hv_g_display_sink, "vphone-hv", ui_touch_cb, ui_key_cb, ui_btn_cb, ui_close_cb, NULL);
+        }
         atomic_store(&vphone_hv_g_clean_exit, 1); atomic_store(&vphone_hv_g_wd_fired, 1);
         vphone_hv_vcpu_wake_waiters();
         pthread_join(c0_th, NULL);
