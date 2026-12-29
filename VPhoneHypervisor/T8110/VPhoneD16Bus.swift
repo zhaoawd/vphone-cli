@@ -23,6 +23,7 @@ final class VPhoneD16Bus {
         let asc: VPhoneASC
     }
     private var coprocessors: [VPhoneRTKit.Role: Coprocessor] = [:]
+    private var remoteWorkers: [VPhoneRTKit.Role: VPhoneT8110CoprocWorker] = [:]
     private(set) var lastEvent: UInt32 = 0
     private(set) var events = 0
     var irq: Bool {
@@ -91,14 +92,22 @@ final class VPhoneD16Bus {
         ans = try VPhoneANS2(ram: ram, image: image, asc: coprocessor(.storage))
     }
 
+    func attachRemoteWorker(_ worker: VPhoneT8110CoprocWorker, for role: VPhoneRTKit.Role) throws {
+        guard coprocessors[role] != nil else {
+            throw VPhoneT8110Error("Missing D16AP ASC controller for \(role.rawValue)")
+        }
+        remoteWorkers[role] = worker
+    }
+
     private func updateExternalLines() throws {
         // A DMA walk can fail without an MMIO write. Poll the level before
         // each IRQ injection and AIC read. DCP and both display banks share it.
         for (line, controllers) in dartIRQs {
             try aic.setLine(line, high: controllers.contains(where: \.pending))
         }
-        for item in coprocessors.values {
-            for (line, level) in zip(item.device.interrupts, item.asc.irqLevels) {
+        for (role, item) in coprocessors {
+            let levels = remoteWorkers[role]?.irqLevels ?? item.asc.irqLevels
+            for (line, level) in zip(item.device.interrupts, levels) {
                 try aic.setLine(line, high: level)
             }
         }
@@ -129,7 +138,7 @@ final class VPhoneD16Bus {
         case sart(UInt64)
         case nvme(UInt64)
         case dart(VPhoneDART, UInt64)
-        case asc(VPhoneASC, UInt64)
+        case asc(VPhoneRTKit.Role, VPhoneASC, UInt8, UInt64)
     }
 
     private func register(_ address: UInt64, size: UInt32) throws -> Register {
@@ -156,11 +165,20 @@ final class VPhoneD16Bus {
         }) {
             return .dart(bank.device, address - bank.window.base)
         }
-        if let item = coprocessors.values.first(where: {
-            address >= $0.device.base && address - $0.device.base < $0.device.size
+        if let (role, item) = coprocessors.first(where: {
+            address >= $0.value.device.base && address - $0.value.device.base < $0.value.device.size
         }) {
             guard pmgr.active(item.power) else { throw VPhoneT8110Error("ASC accessed with inactive PMGR gate") }
-            return .asc(item.asc, address - item.device.base)
+            return .asc(role, item.asc, 0, address - item.device.base)
+        }
+        if let (role, item) = coprocessors.first(where: {
+            remoteWorkers[$0.key] != nil &&
+                $0.value.device.windows.count >= 2 &&
+                address >= $0.value.device.windows[1].base &&
+                address - $0.value.device.windows[1].base < $0.value.device.windows[1].size
+        }) {
+            guard pmgr.active(item.power) else { throw VPhoneT8110Error("ASC secondary window accessed with inactive PMGR gate") }
+            return .asc(role, item.asc, 1, address - item.device.windows[1].base)
         }
         throw VPhoneT8110Error("Unsupported \(size)-byte MMIO at 0x\(String(address, radix: 16))")
     }
@@ -171,7 +189,13 @@ final class VPhoneD16Bus {
         case let .sart(offset): return try UInt64(sart.read(offset))
         case let .nvme(offset): return try ans!.read(offset, size)
         case let .dart(dart, offset): return try UInt64(dart.read(offset))
-        case let .asc(asc, offset): return try asc.read(offset, size)
+        case let .asc(role, asc, windowIndex, offset):
+            if let remote = remoteWorkers[role] {
+                let val = try remote.ascMMIORead(windowIndex: windowIndex, offset: offset, width: size)
+                try updateExternalLines()
+                return val
+            }
+            return try asc.read(offset, size)
         case let .aic(offset):
             try updateExternalLines()
             let value = try aic.read(offset)
@@ -194,15 +218,26 @@ final class VPhoneD16Bus {
             if let path = coprocessors[.storage]?.power, path.contains(address) {
                 sart.power(active: pmgr.active(path), reset: value & 15 == 0)
             }
-            if value & 15 == 0 {
-                for item in coprocessors.values where item.power.contains(address) {
+            let isReset = (value & 15 == 0)
+            for (role, item) in coprocessors where item.power.contains(address) {
+                if isReset {
                     try item.asc.write(0x44, 4, 0)
+                }
+                if let remote = remoteWorkers[role] {
+                    let gateID = UInt16(truncatingIfNeeded: item.device.powerGates.first ?? 0)
+                    _ = try remote.setPMGR(gateID: gateID, active: pmgr.active(item.power), reset: isReset)
                 }
             }
         case let .sart(offset): try sart.write(offset, UInt32(truncatingIfNeeded: value))
         case let .nvme(offset): try ans!.write(offset, size, value)
         case let .dart(dart, offset): try dart.write(offset, UInt32(truncatingIfNeeded: value))
-        case let .asc(asc, offset): try asc.write(offset, size, value)
+        case let .asc(role, asc, windowIndex, offset):
+            if let remote = remoteWorkers[role] {
+                try remote.ascMMIOWrite(windowIndex: windowIndex, offset: offset, width: size, value: value)
+                try updateExternalLines()
+            } else {
+                try asc.write(offset, size, value)
+            }
         case let .aic(offset):
             try aic.write(offset, UInt32(truncatingIfNeeded: value))
         case let .uart(offset):

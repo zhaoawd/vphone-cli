@@ -147,3 +147,106 @@ func testT8110BoardRuntimeTopology(_ board: VPhoneD16Board) throws {
     sink.invalidate()
     print("Verified D16AP board runtime topology, PMGR gate activation and disjoint MMIO/AIC2 boundaries")
 }
+
+func testT8110MultiprocessBusBridge(_ board: VPhoneD16Board) throws {
+    let sharedDRAM = try VPhoneT8110SharedDRAM(byteCount: 2 << 20)
+    let gfxWorker = try VPhoneT8110CoprocWorker(role: .gfx, sharedDRAM: sharedDRAM, member: "a000")
+    let dcpWorker = try VPhoneT8110CoprocWorker(role: .dcp, sharedDRAM: sharedDRAM, member: "dcp")
+
+    let apPID = getpid()
+    try check(gfxWorker.pid > 0 && dcpWorker.pid > 0 &&
+              gfxWorker.pid != apPID && dcpWorker.pid != apPID && gfxWorker.pid != dcpWorker.pid)
+    try check(gfxWorker.writableMapped && !dcpWorker.writableMapped && dcpWorker.roUpgradeRejected)
+
+    let bus = try VPhoneD16Bus(board: board)
+    try bus.attachRemoteWorker(gfxWorker, for: .graphics)
+    try bus.attachRemoteWorker(dcpWorker, for: .display)
+    try bus.activate(.graphics)
+    try bus.activate(.display)
+
+    guard let gfxDev = board.devices["gfx-asc"],
+          let dcpDev = board.devices["dcp"],
+          let gfxIRQ = gfxDev.interrupts.first,
+          let dcpIRQ = dcpDev.interrupts.first else {
+        throw TestFailure("Missing D16AP gfx-asc or dcp interrupts")
+    }
+    try bus.write(board.aic.base + 0x14, size: 4, value: 1)
+    try bus.write(board.aic.base + VPhoneAIC2.maskClear + UInt64((gfxIRQ / 32) * 4), size: 4, value: UInt64(1 << (gfxIRQ % 32)))
+    try bus.write(board.aic.base + VPhoneAIC2.maskClear + UInt64((dcpIRQ / 32) * 4), size: 4, value: UInt64(1 << (dcpIRQ % 32)))
+
+    try bus.write(gfxDev.base + 0xA80, size: 4, value: 1 << 17)
+    try bus.write(gfxDev.base + 0x44, size: 4, value: 0x10)
+    try bus.write(dcpDev.base + 0xA80, size: 4, value: 1 << 17)
+    try bus.write(dcpDev.base + 0x44, size: 4, value: 0x10)
+    try check(bus.irq)
+
+    let ev0 = UInt32(try bus.read(board.aic.base + VPhoneAIC2.event, size: 4) & 0xFFFF)
+    let ev1 = UInt32(try bus.read(board.aic.base + VPhoneAIC2.event, size: 4) & 0xFFFF)
+    try check([ev0, ev1].sorted() == [dcpIRQ, gfxIRQ].sorted())
+
+    for dev in [gfxDev, dcpDev] {
+        let msg = try bus.read(dev.base + 0x8800, size: 8)
+        let ep = try bus.read(dev.base + 0x8810, size: 8)
+        try check(msg == ((1 << 52) | 0x000C_000C) && ep == 0)
+    }
+    try check(!(try bus.irq))
+
+    let surface = VPhoneFrameSurface(address: 0x9_0001_0000, width: 64, height: 32, stride: 256)
+    var pixels = Data(count: 256 * 32)
+    for i in stride(from: 0, to: pixels.count, by: 4) {
+        pixels[i + 0] = UInt8((i / 4) & 0xFF)
+        pixels[i + 1] = 0x77
+        pixels[i + 2] = 0x33
+        pixels[i + 3] = 0xFF
+    }
+    try sharedDRAM.writeBytes(pixels, at: 0x4000)
+    var stampCmd = Data(count: 16)
+    stampCmd.putLE(UInt64(0x4000), at: 0)
+    stampCmd.putLE(UInt64(0xFFAA_5511_FF22_88CC), at: 8)
+    _ = try gfxWorker.customRPC(stampCmd)
+
+    let scReq = vphone_t8110_scanout_t(
+        shared_ram_offset: 0x4000,
+        dcp_layer_iova: surface.address,
+        plane_first_iova: surface.address,
+        plane_second_iova: surface.address,
+        agx_render_iova: 0x1_0001_0000,
+        frame_index: 0,
+        swap_id: 1,
+        width: 64,
+        height: 32,
+        stride: 256,
+        pixel_format: UInt32(VPHONE_DISPLAY_PIXEL_BGRA8_UNORM.rawValue),
+        reserved: 0
+    )
+    let (_, scEpoch) = try dcpWorker.verifyScanout(scReq)
+    try check(scEpoch == 1)
+
+    let sink = VPhoneDisplaySink(device: nil, width: 64, height: 32)
+    let coordinator = VPhoneT8110RuntimeCoordinator(topology: nil, sink: sink)
+    try coordinator.powerOnAGXPMGR()
+    try coordinator.startAGXRTKit()
+    try coordinator.completeAGXRTKitOnline()
+    try coordinator.activateAGXWorkloadEngine()
+    try coordinator.powerOnDCPPMGR()
+    try coordinator.completeDCPRTKitOnline()
+    try coordinator.completeDCPPanelPowerOn()
+    try coordinator.lockDCPDisplayMode(width: 64, height: 32)
+    let pub = try coordinator.publishZeroCopyDCPScanout(
+        frameIndex: 0, swapID: 1,
+        agxRenderTargetAddress: 0x1_0001_0000,
+        dcpLayerAddress: surface.address,
+        planeFirstAddress: surface.address,
+        planeSecondAddress: surface.address,
+        surface: surface, sharedDRAM: sharedDRAM, offset: 0x4000
+    )
+    try check(pub.bytesMatchedScanout && sink.frameCount == 1)
+
+    _ = try dcpWorker.coldReset()
+    try check(dcpWorker.tryVerifyStaleScanout(scReq, staleEpoch: 1))
+
+    try gfxWorker.shutdown()
+    try dcpWorker.shutdown()
+    sink.invalidate()
+    print("Verified 3-process T8110 VPhoneD16Bus PMGR/ASCv4/AIC2 bridge, RO DRAM enforcement and zero-copy scanout")
+}

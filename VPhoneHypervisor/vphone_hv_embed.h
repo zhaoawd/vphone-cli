@@ -184,9 +184,13 @@ void                 vphone_hv_session_send_button(vphone_hv_session_t *s, uint3
 
 /* Pre-AppKit entry hooks for vphone-hv binary:
  * - --sep-worker ... -> vphone_hv_sep_worker_main(argc, argv)
+ * - --gfx-worker ... -> vphone_hv_gfx_worker_main(argc, argv)
+ * - --dcp-worker ... -> vphone_hv_dcp_worker_main(argc, argv)
  * - standalone C CLI (--fw-dir ...) -> vphone_hv_cli_main(argc, argv)
  */
 int                  vphone_hv_sep_worker_main(int argc, char **argv);
+int                  vphone_hv_gfx_worker_main(int argc, char **argv);
+int                  vphone_hv_dcp_worker_main(int argc, char **argv);
 int                  vphone_hv_cli_main(int argc, char **argv);
 
 #ifdef __cplusplus

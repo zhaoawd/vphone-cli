@@ -47,9 +47,15 @@ final class VPhoneGFXG14Bridge {
         case render3DPreemptResume = "3d-preempt-resume"
         case hvSink = "hv-sink"
         case hvPowerReset = "hv-power-reset"
+        case hvWorkers = "hv-workers"
+        case hvWorkersReset = "hv-workers-reset"
+
+        var isH23MultiprocessWorkers: Bool {
+            self == .hvWorkers || self == .hvWorkersReset
+        }
 
         var isH22RuntimeIntegration: Bool {
-            self == .hvSink || self == .hvPowerReset
+            self == .hvSink || self == .hvPowerReset || isH23MultiprocessWorkers
         }
 
         var isLongStreamMultiFrame: Bool {
@@ -517,7 +523,7 @@ final class VPhoneGFXG14Bridge {
         case .multiFrame, .multiFrameDCPNoIRQ, .multiFrameDCP, .multiFrameDCPLive,
              .streamCycle, .streamCycleDCP, .streamLiveDCP,
              .streamWrap, .streamWrapDCP, .streamWrapLiveDCP,
-             .hvSink, .hvPowerReset:
+             .hvSink, .hvPowerReset, .hvWorkers, .hvWorkersReset:
             let (shaderPage, cdmPage, cdm2Page, vdmPage, inputPage, input2Page) = Self.buildMultiFramePages()
             try ram.store(shaderPage, at: shaderPagePA)
             try ram.store(cdmPage, at: cdmPagePA)

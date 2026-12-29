@@ -5,6 +5,14 @@ struct T8110Lab {
     static func main() {
         do {
             var arguments = CommandLine.arguments
+            if arguments.dropFirst().contains("--gfx-worker") {
+                VPhoneT8110LabWorkers.installFirmwareWorkerHooks()
+                exit(vphone_hv_gfx_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+            }
+            if arguments.dropFirst().contains("--dcp-worker") {
+                VPhoneT8110LabWorkers.installFirmwareWorkerHooks()
+                exit(vphone_hv_dcp_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+            }
             if arguments.count == 5, arguments[1] == "dcp-live-worker", let first = Int(arguments[3]),
                let count = Int(arguments[4]), let series = VPhoneDCPAFK.Series(rawValue: count) {
                 try VPhoneDCPLiveDisplay.serve(URL(fileURLWithPath: arguments[2], isDirectory: true), first: first, series: series)
@@ -111,6 +119,13 @@ struct T8110Lab {
             let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
             let board = try VPhoneD16Board(directory: directory)
             if asc, let mode = VPhoneASCEntry.Mode(rawValue: String(arguments[1].dropFirst(4))) {
+                if mode.gfxH23MultiprocessWorkersEnabled {
+                    let json = try VPhoneT8110LabWorkers.runThreeProcessCluster(
+                        mode: mode, board: board, directory: directory)
+                    FileHandle.standardOutput.write(json)
+                    FileHandle.standardOutput.write(Data([10]))
+                    return
+                }
                 if gfx.contains(arguments[1]) {
                     try report(VPhoneASCPreload.loadGFX(directory).map {
                         try VPhoneASCEntry.run($0, mode: mode, board: board, directory: directory)

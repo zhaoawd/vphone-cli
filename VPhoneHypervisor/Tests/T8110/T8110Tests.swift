@@ -68,6 +68,12 @@ struct T8110Tests {
 
     static func main() {
         do {
+            if CommandLine.arguments.dropFirst().contains("--gfx-worker") {
+                exit(vphone_hv_gfx_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+            }
+            if CommandLine.arguments.dropFirst().contains("--dcp-worker") {
+                exit(vphone_hv_dcp_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+            }
             if CommandLine.arguments.dropFirst().first == "--graphics" {
                 try graphics(CommandLine.arguments.dropFirst(2))
                 print("T8110 graphics tests passed")
@@ -109,8 +115,10 @@ struct T8110Tests {
                 try testDCPImage(URL(fileURLWithPath: CommandLine.arguments[2]))
             } else if let directory = CommandLine.arguments.dropFirst().first {
                 let url = URL(fileURLWithPath: directory)
+                let board = try VPhoneD16Board(directory: url)
                 try testTargetTree(url)
-                try testT8110BoardRuntimeTopology(VPhoneD16Board(directory: url))
+                try testT8110BoardRuntimeTopology(board)
+                try testT8110MultiprocessBusBridge(board)
             }
             print("T8110 tests passed")
         } catch {

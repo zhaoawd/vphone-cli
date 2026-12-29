@@ -1883,28 +1883,29 @@ private func testGFXUATCommandAndFenderIO() throws {
               ] &&
               r3dPreemptReport.attachmentRangeReleased == true)
 
-    // H22: Runtime display sink & power/reset workloads preserve exact double-buffered UAT/G14 behavior and omit hvRuntimeIntegration on H1-H21.
+    // H22 & H23: Runtime display sink, power/reset, and 3-process worker workloads preserve exact double-buffered UAT/G14 behavior and omit hvRuntimeIntegration on H1-H21.
     try check(r3dPreemptReport.hvRuntimeIntegration == nil && longReport.hvRuntimeIntegration == nil)
-    for h22Workload in [VPhoneGFXG14Bridge.Workload.hvSink, .hvPowerReset] {
-        try check(h22Workload.isH22RuntimeIntegration &&
-                  h22Workload.isDoubleBufferedMultiFrame &&
-                  h22Workload.mapsSecondaryOutputBuffer &&
-                  !h22Workload.isStreamMultiFrame)
-        let h22Bridge = try VPhoneGFXG14Bridge(workload: h22Workload)
-        try check(h22Bridge.handleCDMKick(registers: mfRegs1) &&
-                  h22Bridge.handleVDMKick(registers: mfRegs1) &&
-                  h22Bridge.handle3DKick(registers: mfRegs1))
-        var h22Regs2 = dbRegs2
-        h22Regs2[VPhoneGFXSGXIO.attachmentRange0StartOffset] = (VPhoneGFXG14Bridge.outputBuffer2VA >> 7) | (1 << 47)
-        h22Regs2[VPhoneGFXSGXIO.attachmentRange0EndOffset] =
+    for hvWorkload in [VPhoneGFXG14Bridge.Workload.hvSink, .hvPowerReset, .hvWorkers, .hvWorkersReset] {
+        try check(hvWorkload.isH22RuntimeIntegration &&
+                  hvWorkload.isDoubleBufferedMultiFrame &&
+                  hvWorkload.mapsSecondaryOutputBuffer &&
+                  !hvWorkload.isStreamMultiFrame)
+        try check(hvWorkload.isH23MultiprocessWorkers == (hvWorkload == .hvWorkers || hvWorkload == .hvWorkersReset))
+        let hvBridge = try VPhoneGFXG14Bridge(workload: hvWorkload)
+        try check(hvBridge.handleCDMKick(registers: mfRegs1) &&
+                  hvBridge.handleVDMKick(registers: mfRegs1) &&
+                  hvBridge.handle3DKick(registers: mfRegs1))
+        var hvRegs2 = dbRegs2
+        hvRegs2[VPhoneGFXSGXIO.attachmentRange0StartOffset] = (VPhoneGFXG14Bridge.outputBuffer2VA >> 7) | (1 << 47)
+        hvRegs2[VPhoneGFXSGXIO.attachmentRange0EndOffset] =
             ((VPhoneGFXG14Bridge.outputBuffer2VA >> 7) + UInt64(VPhoneGFXG14Bridge.renderCacheLines)) | (1 << 33) | (2 << 34)
-        try check(h22Bridge.handleCDMKick(registers: h22Regs2) &&
-                  h22Bridge.handleVDMKick(registers: h22Regs2) &&
-                  h22Bridge.handle3DKick(registers: h22Regs2))
-        h22Regs2[VPhoneGFXSGXIO.attachmentRange0EndOffset] = 0
-        let h22Report = h22Bridge.report(registers: h22Regs2)
-        try check(h22Report.status == "completed" && h22Report.renderFrames == 2 &&
-                  h22Report.renderTargetAddresses == ["0x100010000", "0x100020000"] &&
-                  h22Report.attachmentRangeReleased == true)
+        try check(hvBridge.handleCDMKick(registers: hvRegs2) &&
+                  hvBridge.handleVDMKick(registers: hvRegs2) &&
+                  hvBridge.handle3DKick(registers: hvRegs2))
+        hvRegs2[VPhoneGFXSGXIO.attachmentRange0EndOffset] = 0
+        let hvReport = hvBridge.report(registers: hvRegs2)
+        try check(hvReport.status == "completed" && hvReport.renderFrames == 2 &&
+                  hvReport.renderTargetAddresses == ["0x100010000", "0x100020000"] &&
+                  hvReport.attachmentRangeReleased == true)
     }
 }

@@ -66,6 +66,8 @@ enum VPhoneASCEntry {
         case gfxAGXG143DPreemptResume = "agx-g14-3d-preempt-resume"
         case gfxAGXG14HVSink = "agx-g14-hv-sink"
         case gfxAGXG14HVPowerReset = "agx-g14-hv-power-reset"
+        case gfxAGXG14HVWorkers = "agx-g14-hv-workers"
+        case gfxAGXG14HVWorkersReset = "agx-g14-hv-workers-reset"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -152,7 +154,8 @@ enum VPhoneASCEntry {
                                   .gfxAGXG14StreamWrap, .gfxAGXG14StreamWrapDCP, .gfxAGXG14StreamWrapLiveDCP,
                                   .gfxAGXG14TAPreemptTrap, .gfxAGXG14TAPreemptResume,
                                   .gfxAGXG143DPreemptTrap, .gfxAGXG143DPreemptResume,
-                                  .gfxAGXG14HVSink, .gfxAGXG14HVPowerReset]
+                                  .gfxAGXG14HVSink, .gfxAGXG14HVPowerReset,
+                                  .gfxAGXG14HVWorkers, .gfxAGXG14HVWorkersReset]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -216,7 +219,8 @@ enum VPhoneASCEntry {
             case .gfxAGXG14MultiSlot: .submitG14MultiSlot
             case .gfxAGXG14MultiFrame: .submitG14MultiFrame
             case .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive,
-                 .gfxAGXG14HVSink, .gfxAGXG14HVPowerReset:
+                 .gfxAGXG14HVSink, .gfxAGXG14HVPowerReset,
+                 .gfxAGXG14HVWorkers, .gfxAGXG14HVWorkersReset:
                 .submitG14MultiFrameDoubleBuffered
             case .gfxAGXG14FaultTrap: .submitG14Fault(recover: false)
             case .gfxAGXG14FaultRecover: .submitG14Fault(recover: true)
@@ -270,11 +274,16 @@ enum VPhoneASCEntry {
             case .gfxAGXG143DPreemptResume: .render3DPreemptResume
             case .gfxAGXG14HVSink: .hvSink
             case .gfxAGXG14HVPowerReset: .hvPowerReset
+            case .gfxAGXG14HVWorkers: .hvWorkers
+            case .gfxAGXG14HVWorkersReset: .hvWorkersReset
             default: nil
             }
         }
         var gfxH22RuntimeIntegrationEnabled: Bool {
             self == .gfxAGXG14HVSink || self == .gfxAGXG14HVPowerReset
+        }
+        var gfxH23MultiprocessWorkersEnabled: Bool {
+            self == .gfxAGXG14HVWorkers || self == .gfxAGXG14HVWorkersReset
         }
         var gfxAGXStreamFrameCount: Int {
             switch self {
@@ -283,7 +292,8 @@ enum VPhoneASCEntry {
             case .gfxAGXG14StreamCycle, .gfxAGXG14StreamCycleDCP, .gfxAGXG14StreamLiveDCP:
                 VPhoneGFXG14Bridge.streamFrameCount
             case .gfxAGXG14MultiFrame, .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive,
-                 .gfxAGXG14HVSink, .gfxAGXG14HVPowerReset:
+                 .gfxAGXG14HVSink, .gfxAGXG14HVPowerReset,
+                 .gfxAGXG14HVWorkers, .gfxAGXG14HVWorkersReset:
                 2
             default:
                 1
@@ -341,8 +351,9 @@ enum VPhoneASCEntry {
                  .gfxAGXG14StreamCycle, .gfxAGXG14StreamCycleDCP, .gfxAGXG14StreamLiveDCP,
                  .gfxAGXG14StreamWrap, .gfxAGXG14StreamWrapDCP, .gfxAGXG14StreamWrapLiveDCP,
                  .gfxAGXG14TAPreemptTrap, .gfxAGXG143DPreemptTrap,
-                 .gfxAGXG14HVSink: .submitG14
-            case .gfxAGXG14FaultRecover, .gfxAGXG14NonMMUFaultTrap, .gfxAGXG14HVPowerReset: .submitG14Fault
+                 .gfxAGXG14HVSink, .gfxAGXG14HVWorkers: .submitG14
+            case .gfxAGXG14FaultRecover, .gfxAGXG14NonMMUFaultTrap,
+                 .gfxAGXG14HVPowerReset, .gfxAGXG14HVWorkersReset: .submitG14Fault
             case .gfxAGXG14PreemptResume, .gfxAGXG14TAPreemptResume, .gfxAGXG143DPreemptResume: .submitG14Preempt
             case .gfxAGXG14NonMMUFaultRecover: .submitG14NonMMUFault
             default: nil
@@ -362,7 +373,7 @@ enum VPhoneASCEntry {
         }
         var gfxUATWakeEnabled: Bool {
             self == .gfxUATWake || self == .gfxUATWakeFWCtrl || self == .gfxUATWakeBadReset ||
-                self == .gfxAGXG14HVPowerReset
+                self == .gfxAGXG14HVPowerReset || self == .gfxAGXG14HVWorkersReset
         }
         var gfxUATIdleEnabled: Bool { self == .gfxUATIdle || self == .gfxAGXQuiesce || gfxUATWakeEnabled }
         var gfxUATFlushEnabled: Bool {
@@ -397,7 +408,8 @@ enum VPhoneASCEntry {
                  .gfxAGXG14StreamWrap, .gfxAGXG14StreamWrapDCP, .gfxAGXG14StreamWrapLiveDCP,
                  .gfxAGXG14TAPreemptTrap, .gfxAGXG14TAPreemptResume,
                  .gfxAGXG143DPreemptTrap, .gfxAGXG143DPreemptResume,
-                 .gfxAGXG14HVSink, .gfxAGXG14HVPowerReset: .fenderPower
+                 .gfxAGXG14HVSink, .gfxAGXG14HVPowerReset,
+                 .gfxAGXG14HVWorkers, .gfxAGXG14HVWorkersReset: .fenderPower
             default: nil
             }
         }
@@ -761,10 +773,16 @@ enum VPhoneASCEntry {
     typealias Redraw = (Int, VPhoneDCPPlane?) throws -> VPhoneDCPBootFrame
     typealias SwapObserver = (VPhoneDCPAFK, VPhoneDCPPlane) throws -> Void
 
+    struct ExternalZeroCopyGFXHooks {
+        let onFrame0Ready: (VPhoneGFXG14Bridge.RenderedFrame) throws -> Void
+        let onFrame1Ready: (VPhoneGFXG14Bridge.RenderedFrame) throws -> Void
+    }
+
     static func run(_ image: VPhoneASCPreload, mode: Mode, board: VPhoneD16Board? = nil,
                     traceEntry: UInt64? = nil, directory: URL? = nil,
                     bootFrames: [VPhoneDCPBootFrame] = [], redraw: Redraw? = nil,
-                    didSwap: SwapObserver? = nil, stream: VPhoneDCPAFK.Series? = nil) throws -> VPhoneFirmwareEntry.Observation {
+                    didSwap: SwapObserver? = nil, stream: VPhoneDCPAFK.Series? = nil,
+                    externalZeroCopyGFX: ExternalZeroCopyGFXHooks? = nil) throws -> VPhoneFirmwareEntry.Observation {
         let series = stream ?? mode.series
         let swaps = mode.swapCount(in: series)
         let repeated = mode == .displayCycle || mode == .displayStream
@@ -815,7 +833,7 @@ enum VPhoneASCEntry {
                                   allowSleepFlag: mode.gfxFenderSleepFlagEnabled,
                                   allowPowerUp: mode.gfxFenderPowerUpEnabled,
                                   allowPowerDown: mode == .gfxAGXG14FaultRecover || mode == .gfxAGXG14NonMMUFaultRecover ||
-                                      mode == .gfxAGXG14HVPowerReset)
+                                      mode == .gfxAGXG14HVPowerReset || mode == .gfxAGXG14HVWorkersReset)
         }
         let gfxSGX = try mode.gfxSGXProfile.map {
             try VPhoneGFXSGXIO(sgx: board?.devices["sgx"], profile: $0,
@@ -1149,6 +1167,13 @@ enum VPhoneASCEntry {
                                                        try hvCoordinator.completeAGXRTKitOnline()
                                                        try hvCoordinator.activateAGXWorkloadEngine()
                                                    }
+                                                   if step >= 1, mode == .gfxAGXG14HVWorkers,
+                                                      let externalZeroCopyGFX, let bridge = gfxG14Bridge {
+                                                       guard bridge.renderedFrameCount == step else {
+                                                           throw VPhoneT8110Error("Expected AGX Frame \(step) before --gfx-worker Doorbell \(step)")
+                                                       }
+                                                       try externalZeroCopyGFX.onFrame0Ready(bridge.renderedFrame(at: 0))
+                                                   }
                                                    if step >= 1, livePresentedFrames.count < step,
                                                       let liveDCP, let liveSurface0, let liveSurface1,
                                                       let bridge = gfxG14Bridge {
@@ -1208,7 +1233,14 @@ enum VPhoneASCEntry {
                                                            .storeBytes(of: wptr, toByteOffset: offset, as: UInt32.self)
                                                    }
                                                },
-                                               onMidStreamPreQuiesce: mode == .gfxAGXG14HVPowerReset ? {
+                                               onMidStreamPreQuiesce: (mode == .gfxAGXG14HVPowerReset || mode == .gfxAGXG14HVWorkersReset) ? {
+                                                   if mode == .gfxAGXG14HVWorkersReset {
+                                                       guard let externalZeroCopyGFX, let bridge = gfxG14Bridge else {
+                                                           throw VPhoneT8110Error("Missing zero-copy hooks in --gfx-worker mid-stream quiesce")
+                                                       }
+                                                       try externalZeroCopyGFX.onFrame0Ready(bridge.renderedFrame(at: 0))
+                                                       return
+                                                   }
                                                    guard livePresentedFrames.isEmpty,
                                                          let liveDCP, let liveSurface0,
                                                          let bridge = gfxG14Bridge,
@@ -1325,6 +1357,9 @@ enum VPhoneASCEntry {
         }
         }
         var observation = try executeVM()
+        if let externalZeroCopyGFX, let bridge = gfxG14Bridge, mode.gfxH23MultiprocessWorkersEnabled {
+            try externalZeroCopyGFX.onFrame1Ready(bridge.renderedFrame(at: 1))
+        }
         // AGX HV VM is fully torn down before booting the isolated DCP VM for live display scanout.
         if mode.gfxDCPScanoutEnabled, let bridge = gfxG14Bridge {
             guard let board, let directory else {

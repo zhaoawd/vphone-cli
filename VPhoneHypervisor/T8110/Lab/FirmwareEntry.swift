@@ -298,10 +298,12 @@ enum VPhoneFirmwareEntry {
         if case let .asc(mode, _, _) = target {
             isGFXMap = mode.gfxPlatformAddresses
             isLiveDualVM = mode == .gfxAGXG14MultiFrameDCPLive || mode == .gfxAGXG14StreamLiveDCP ||
-                mode == .gfxAGXG14StreamWrapLiveDCP || mode.gfxH22RuntimeIntegrationEnabled
-            isStreamMultiFrame = mode.gfxAGXStreamFrameCount > 2 || mode == .gfxAGXG14HVPowerReset
+                mode == .gfxAGXG14StreamWrapLiveDCP || mode.gfxH22RuntimeIntegrationEnabled ||
+                mode.gfxH23MultiprocessWorkersEnabled
+            isStreamMultiFrame = mode.gfxAGXStreamFrameCount > 2 || mode == .gfxAGXG14HVPowerReset ||
+                mode == .gfxAGXG14HVWorkersReset
             isLongStream = mode.gfxAGXStreamFrameCount > 8
-            isMidStreamPowerReset = mode == .gfxAGXG14HVPowerReset
+            isMidStreamPowerReset = mode == .gfxAGXG14HVPowerReset || mode == .gfxAGXG14HVWorkersReset
         } else {
             isGFXMap = false
             isLiveDualVM = false

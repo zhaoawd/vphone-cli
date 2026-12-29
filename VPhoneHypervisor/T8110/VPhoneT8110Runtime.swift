@@ -273,10 +273,12 @@ final class VPhoneT8110RuntimeCoordinator {
         let agxTransitions: [String]
         let dcpTransitions: [String]
         let publications: [FramePublication]
+        let multiprocessCluster: VPhoneT8110MultiprocessClusterReport?
     }
 
     let topology: VPhoneT8110RuntimeTopology?
     let sink: VPhoneDisplaySink
+    private(set) var multiprocessCluster: VPhoneT8110MultiprocessClusterReport?
     private(set) var agxState: AGXState = .poweredOff
     private(set) var dcpState: DCPState = .poweredOff
     private(set) var agxEpoch: UInt64 = 1
@@ -591,6 +593,36 @@ final class VPhoneT8110RuntimeCoordinator {
         return record
     }
 
+    func attachMultiprocessClusterReport(_ cluster: VPhoneT8110MultiprocessClusterReport) {
+        multiprocessCluster = cluster
+    }
+
+    @discardableResult
+    func publishZeroCopyDCPScanout(
+        frameIndex: Int,
+        swapID: UInt32,
+        agxRenderTargetAddress: UInt64,
+        dcpLayerAddress: UInt64,
+        planeFirstAddress: UInt64,
+        planeSecondAddress: UInt64,
+        surface: VPhoneFrameSurface,
+        sharedDRAM: VPhoneT8110SharedDRAM,
+        offset: Int
+    ) throws -> FramePublication {
+        let byteCount = try surface.byteCount()
+        let zeroCopyPixels = try sharedDRAM.readBytes(at: offset, count: byteCount)
+        return try publishDCPScanout(
+            frameIndex: frameIndex,
+            swapID: swapID,
+            agxRenderTargetAddress: agxRenderTargetAddress,
+            dcpLayerAddress: dcpLayerAddress,
+            planeFirstAddress: planeFirstAddress,
+            planeSecondAddress: planeSecondAddress,
+            surface: surface,
+            pixels: zeroCopyPixels
+        )
+    }
+
     func report() -> Report {
         Report(
             topology: topology,
@@ -611,7 +643,8 @@ final class VPhoneT8110RuntimeCoordinator {
             distinctIOSurfaceExportsVerified: distinctIOSurfaceExportsVerified,
             agxTransitions: agxTransitions,
             dcpTransitions: dcpTransitions,
-            publications: publications
+            publications: publications,
+            multiprocessCluster: multiprocessCluster
         )
     }
 
