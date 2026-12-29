@@ -35,9 +35,17 @@ final class VPhoneGFXG14Bridge {
         case nonMMUFaultTrap = "nonmmu-fault-trap"
         case nonMMUFaultRecover = "nonmmu-fault-recover"
         case queueLifecycle = "queue-lifecycle"
+        case streamCycle = "stream-cycle"
+        case streamCycleDCP = "stream-cycle-dcp"
+        case streamLiveDCP = "stream-live-dcp"
+
+        var isStreamMultiFrame: Bool {
+            self == .streamCycle || self == .streamCycleDCP || self == .streamLiveDCP
+        }
 
         var isDoubleBufferedMultiFrame: Bool {
-            self == .multiFrameDCPNoIRQ || self == .multiFrameDCP || self == .multiFrameDCPLive
+            self == .multiFrameDCPNoIRQ || self == .multiFrameDCP || self == .multiFrameDCPLive ||
+                isStreamMultiFrame
         }
 
         var isMultiFrame: Bool {
@@ -424,7 +432,8 @@ final class VPhoneGFXG14Bridge {
             try ram.store(cdmPage, at: cdmPagePA)
             try ram.store(cdm2Page, at: cdm2PagePA)
             try ram.store(inputPage, at: inputPagePA)
-        case .multiFrame, .multiFrameDCPNoIRQ, .multiFrameDCP, .multiFrameDCPLive:
+        case .multiFrame, .multiFrameDCPNoIRQ, .multiFrameDCP, .multiFrameDCPLive,
+             .streamCycle, .streamCycleDCP, .streamLiveDCP:
             let (shaderPage, cdmPage, cdm2Page, vdmPage, inputPage, input2Page) = Self.buildMultiFramePages()
             try ram.store(shaderPage, at: shaderPagePA)
             try ram.store(cdmPage, at: cdmPagePA)
@@ -683,19 +692,35 @@ final class VPhoneGFXG14Bridge {
 
     /// Reads back a completed frame by index and, for double-buffered workloads,
     /// verifies that its UAT backing page still holds the exact live render output
-    /// without overwrite from sibling frames.
+    /// without overwrite from sibling frames (checking the two currently resident
+    /// ping-pong buffers on multi-frame streams of length > 2).
     func renderedFrame(at index: Int) throws -> RenderedFrame {
         guard renderedFrames.indices.contains(index) else {
             throw VPhoneT8110Error("Missing rendered AGX frame \(index)")
         }
         let frame = renderedFrames[index]
-        if workload.isDoubleBufferedMultiFrame {
+        let isResidentInUAT = workload.isDoubleBufferedMultiFrame &&
+            (!workload.isStreamMultiFrame || index >= renderedFrames.count - 2)
+        if isResidentInUAT {
             let live = try dma.capture(at: frame.address, count: frame.bytes).data
             guard live == frame.pixels, Self.sha256Hex(live) == frame.sha256 else {
                 throw VPhoneT8110Error("Double-buffered AGX UAT frame \(index) at 0x\(String(frame.address, radix: 16)) changed")
             }
         }
         return frame
+    }
+
+    /// Stages the clip-space vertex preimages for `frameIndex` (`0 ..< 8`) into the
+    /// active ping-pong compute input UAT page (`computeInputVA` for even frames,
+    /// `computeInput2VA` for odd frames) before ringing the next AGX doorbell.
+    func stageStreamFrame(_ frameIndex: Int) throws {
+        guard workload.isStreamMultiFrame else { return }
+        let page = UInt64(VPhoneDeviceRAM.pageSize)
+        let pagePA = Self.gpuRAMBase + UInt64(frameIndex.isMultiple(of: 2) ? 7 : 11) * page
+        var input = Data(count: VPhoneDeviceRAM.pageSize)
+        let preimages = Self.streamVertexPreimages(frameIndex: frameIndex).withUnsafeBytes { Data($0) }
+        input.replaceSubrange(0 ..< preimages.count, with: preimages)
+        try ram.store(input, at: pagePA)
     }
 
     func attachDCPScanout(_ scanout: DCPScanout) {
@@ -1040,6 +1065,37 @@ final class VPhoneGFXG14Bridge {
             }
         }
         return (shader, cdm, vdm, input)
+    }
+
+    /// Eight geometrically distinct animated clip-space triangles on the exact
+    /// integral `64×64` viewport grid (exact binary floats in multiples of `0.125`)
+    /// for H20 continuous 8-frame (`VPhoneDCPAFK.Series.cycle`) AGX -> DCP streaming.
+    /// Frames 0 and 1 match `chainVertexPreimages()` (`7affec9e...`) and
+    /// `frame2VertexPreimages()` (`a08aa8dd...`) verbatim.
+    static let streamFrameCount = VPhoneDCPAFK.Series.cycle.rawValue
+
+    static func streamVertexPreimages(frameIndex: Int) -> [Float] {
+        let triangles: [[(Float, Float)]] = [
+            [(-0.5, -0.5), (0.0, 0.5), (0.5, -0.5)],
+            [(-0.75, 0.5), (0.0, -0.5), (0.75, 0.5)],
+            [(-0.5, -0.75), (-0.5, 0.75), (0.75, 0.0)],
+            [(0.5, -0.75), (0.5, 0.75), (-0.75, 0.0)],
+            [(-0.75, -0.75), (0.25, 0.75), (0.75, -0.25)],
+            [(-0.75, 0.25), (-0.25, -0.75), (0.75, 0.75)],
+            [(-0.625, -0.375), (0.125, 0.75), (0.625, -0.625)],
+            [(-0.625, 0.625), (-0.125, -0.75), (0.625, 0.375)],
+        ]
+        let tri = triangles[((frameIndex % triangles.count) + triangles.count) % triangles.count]
+        let targets: [(Float, Float)] = [
+            (-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0),
+            tri[0], tri[1], tri[2],
+        ]
+        var preimages = [Float]()
+        preimages.reserveCapacity(targets.count * 4)
+        for (tx, ty) in targets {
+            preimages += [0, ty * 4.0, (tx - 0.25) * 2.0, 1.0]
+        }
+        return preimages
     }
 
     /// Second-frame clip-space preimages for `vphone_scale` producing an inverted

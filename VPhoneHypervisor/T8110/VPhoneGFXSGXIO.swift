@@ -375,7 +375,7 @@ struct VPhoneGFXSGXIO {
                            gpuNonMMUFaultIRQDeliveries: includeNonMMU ? gpuNonMMUFaultIRQDeliveredCount : nil)
     }
 
-    init(sgx: VPhoneD16Device?, profile: Profile) throws {
+    init(sgx: VPhoneD16Device?, profile: Profile, logLimit customLogLimit: Int? = nil) throws {
         let page = UInt64(VPhoneDeviceRAM.pageSize)
         let limit: UInt64 = 1 << 36
         guard let sgx, sgx.compatible == "gpu,t8110",
@@ -386,13 +386,14 @@ struct VPhoneGFXSGXIO {
         base = sgx.base
         size = Self.apertureSize
         self.profile = profile
-        logLimit = switch profile {
+        let defaultLimit: Int = switch profile {
         case .mmuFlush: 64
         case .powerUp: 256
         case .submitKick: 512
         case .submit3D, .submitG14, .submitG14Preempt: 1024
         case .submitG14Fault, .submitG14NonMMUFault: 2048
         }
+        logLimit = customLogLimit ?? defaultLimit
     }
 
     mutating func takePendingCDMKicks() -> [KickRecord] {

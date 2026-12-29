@@ -2421,3 +2421,106 @@ for index in 0 1; do
     [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
 done
 print "gfx-agx-g14-queue-lifecycle verified live non-0xff Queue 1 (index=0) execution -> DeviceControl 0x29 DestroyQueue (destroyedFlag=1, Event 0x0c) -> rebuilt Queue 2 (index=1) execution in both members"
+
+h20_cl_shas=(
+    0ce0d2b41128beb62e4609766a2697fa892c363b46a7282a31549b7e5408b142
+    69bafd32621c3d40ec1eedefa8a0d77446c292ab0f57c62fa95210521f155302
+    49bb88f8ef27b32a462df4adbb2a457714abae026e08ca9bc7afa84d619e27b1
+    eef2e9a5190cc60733bc855e727dfba30039b2bb1a58c26c657df38ac0945c91
+    d91fba0cb90e9549bed2652ff4ccbddc43c34322a27899585347705b95fa2fd5
+    795ad4c382b8b82df272931588c53ecc71f7d15d4c26957cbd7ffbcf30de9ea8
+    699e4510c9f2b13f98eb8797917efc56cb2e73f9aafdeb37a88219968c683d8d
+    d789b27f6fe859229eb69bd13a2418465cff70e509ea2afbd6b6a625157cb8a6
+)
+h20_3d_shas=(
+    7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963
+    a08aa8ddbd9d6d9769fff56eab4a960cf25e7b0f300225844764d4f535408973
+    bfb4efb1282b985f9df4c4de1a3dad95d295c75b4e00278dadc45bc593b78c7d
+    83c349f6e845f645b92e3f69af92a67ec0272824d73017fbed09fa0454b33e54
+    08673347c59b39bed9d95df41e0549dc1d5668a0848fb0bad0f3c27d9f564cd1
+    213c33af638a3dc4e4dd26fd6a0f904827dee6905c1a2967959ec5e3af80e42a
+    949d400de5a963ef0fc533ae7bc935f2d8190899f3546c2971b6ce1fd3f700d1
+    7adb135f0aefbadd58db3ac11b0bc673d3facf0983bcfc8d93be54d1d88cae50
+)
+h20_dcp_shas=(
+    d59b5aac182bd116dd9a86a9f9525b0fec531a559dfd572153c0a2a051c9e6e9
+    4cee67e9d9f3cc04e26b5490324ab360a7e9312a17aeea65339aee9cd37c8d20
+    9986e2291959afc991d7453c78aa3ccd7955d6fd11dde451d5c7c5cd1c046be6
+    0be30d1deffe1fc71df8c0b6c74d431aac3b43e256a9c4f1b602c4ee8fe988e4
+    251eeaf9bc296e28773c12b320c30843d6bf6642ebdc24dc8eb775bf1af6d156
+    1a3fc813cdfaaf69152e56ee5d38ea907393d93aac581ba9450f4a197489ec06
+    cf116e1f18162bec55eaa3a7ac33879395dbd5b720c8b4f7e55e970504885349
+    b2637f14e531a73a91793b736f34448c1dc3cf31c5ad87427070f23958d78da8
+)
+
+for h20_probe workload delivery_mode expect_word4 in \
+    gfx-agx-g14-stream-cycle stream-cycle none none \
+    gfx-agx-g14-stream-cycle-dcp stream-cycle-dcp display-cycle 256 \
+    gfx-agx-g14-stream-live-dcp stream-live-dcp live-cycle 0; do
+    result=$("$lab" "$h20_probe" "$inputs")
+    [[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+    for index in 0 1; do
+        slot=$((index + 1))
+        uat=$index.gfxUAT
+        kicks=$index.gfxSGXKicks
+        bridge=$index.gfxG14Bridge
+        dcp=$bridge.dcpMultiFrameScanout
+        [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+        [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+        [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+        [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+        [[ $(read_gfx_observation "$index.receivedByAP") == 33 && $(read_gfx_observation "$index.receivedByIOP") == 17 ]]
+        [[ $(read_gfx_observation "$index.io") == 149 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 2135 ]]
+        [[ $(read_gfx_observation "$kicks.cdmKicks") == 8 && $(read_gfx_observation "$kicks.vdmKicks") == 8 && $(read_gfx_observation "$kicks.render3DKicks") == 8 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 24 ]]
+        [[ $(read_gfx_observation "$kicks.observedCDMSlots") == 8 && $(read_gfx_observation "$kicks.observedCDMSlots.0") == 0 && $(read_gfx_observation "$kicks.observedCDMSlots.7") == 0 ]]
+        [[ $(read_gfx_observation "$bridge.workload") == $workload && $(read_gfx_observation "$bridge.status") == completed ]]
+        [[ $(read_gfx_observation "$bridge.computeDispatches") == 8 && $(read_gfx_observation "$bridge.renderFrames") == 8 && $(read_gfx_observation "$bridge.attachmentRangeReleased") == true ]]
+        for fidx in 0 1 2 3 4 5 6 7; do
+            fslot=$((fidx + 1))
+            if (( fidx % 2 == 0 )); then
+                expect_agx=0x100010000
+                expect_dcp=0x900010000
+            else
+                expect_agx=0x100020000
+                expect_dcp=0x901010000
+            fi
+            [[ $(read_gfx_observation "$bridge.renderTargetAddresses.$fidx") == $expect_agx ]]
+            [[ $(read_gfx_observation "$bridge.computeDispatchSHA256s.$fidx") == ${h20_cl_shas[$fslot]} ]]
+            [[ $(read_gfx_observation "$bridge.renderFrameSHA256s.$fidx") == ${h20_3d_shas[$fslot]} ]]
+            if [[ $delivery_mode != none ]]; then
+                [[ $(read_gfx_observation "$dcp.swaps.$fidx.frameIndex") == $fidx && $(read_gfx_observation "$dcp.swaps.$fidx.swapID") == $fslot ]]
+                [[ $(read_gfx_observation "$dcp.swaps.$fidx.sequence") == $((8 + fidx * 3)) ]]
+                [[ $(read_gfx_observation "$dcp.swaps.$fidx.agxRenderTargetAddress") == $expect_agx ]]
+                [[ $(read_gfx_observation "$dcp.swaps.$fidx.agxRenderSHA256") == ${h20_3d_shas[$fslot]} ]]
+                [[ $(read_gfx_observation "$dcp.swaps.$fidx.dcpBufferIndex") == $((fidx % 2)) && $(read_gfx_observation "$dcp.swaps.$fidx.dcpLayerAddress") == $expect_dcp ]]
+                [[ $(read_gfx_observation "$dcp.swaps.$fidx.planeProgrammed") == true && $(read_gfx_observation "$dcp.swaps.$fidx.planeWrites") == $((fidx == 0 ? 35 : 34)) ]]
+                [[ $(read_gfx_observation "$dcp.swaps.$fidx.planeFirstAddress") == $expect_dcp && $(read_gfx_observation "$dcp.swaps.$fidx.planeSecondAddress") == $expect_dcp ]]
+                [[ $(read_gfx_observation "$dcp.swaps.$fidx.swapEndResult") == 0 && $(read_gfx_observation "$dcp.swaps.$fidx.checkedBytes") == 10183680 && $(read_gfx_observation "$dcp.swaps.$fidx.bytesMatched") == true ]]
+                [[ $(read_gfx_observation "$dcp.swaps.$fidx.scanoutSHA256") == ${h20_dcp_shas[$fslot]} ]]
+                if [[ $delivery_mode == live-cycle ]]; then
+                    expect_before=$( (( fidx < 7 )) && print true || print false )
+                    [[ $(read_gfx_observation "$dcp.swaps.$fidx.presentedBeforeNextAGXDoorbell") == $expect_before ]]
+                else
+                    ! print -r -- "$result" | plutil -extract "$dcp.swaps.$fidx.presentedBeforeNextAGXDoorbell" raw -o - - >/dev/null 2>&1
+                fi
+            fi
+        done
+        [[ $(read_gfx_observation "$uat.computeRingReadPointer") == 8 && $(read_gfx_observation "$uat.taRingReadPointer") == 8 && $(read_gfx_observation "$uat.render3DRingReadPointer") == 8 ]]
+        [[ $(read_gfx_observation "$uat.computeChannelReadPointer") == 8 && $(read_gfx_observation "$uat.taChannelReadPointer") == 16 && $(read_gfx_observation "$uat.render3DChannelReadPointer") == 16 ]]
+        [[ $(read_gfx_observation "$uat.computeStamp64") == 0x800 && $(read_gfx_observation "$uat.workStamp64") == 0x900 && $(read_gfx_observation "$uat.render3DStamp64") == 0xa00 ]]
+        [[ $(read_gfx_observation "$uat.eventRingWritePointer") == 27 && $(read_gfx_observation "$uat.lastEventType") == 10 && $(read_gfx_observation "$uat.lastEventStamp64") == 0xa00 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 13 ]]
+        if [[ $delivery_mode == none ]]; then
+            ! print -r -- "$result" | plutil -extract "$dcp" raw -o - - >/dev/null 2>&1
+        else
+            [[ $(read_gfx_observation "$dcp.deliveryMode") == $delivery_mode && $(read_gfx_observation "$dcp.dcpStop") == wait && $(read_gfx_observation "$dcp.dcpChangedTextPages") == 0 ]]
+            [[ $(read_gfx_observation "$dcp.afkPhase") == endReply && $(read_gfx_observation "$dcp.afkSequence") == 29 && $(read_gfx_observation "$dcp.txCursor") == 5248 && $(read_gfx_observation "$dcp.rxCursor") == 2752 ]]
+            [[ $(read_gfx_observation "$dcp.displayIRQDelivered") == true && $(read_gfx_observation "$dcp.displayIRQInput") == bit10 ]]
+            [[ $(read_gfx_observation "$dcp.swapEndWord4") == $expect_word4 && $(read_gfx_observation "$dcp.swapEndWord36") == 0 ]]
+            [[ $(read_gfx_observation "$dcp.programmedPlanes") == 8 && $(read_gfx_observation "$dcp.totalCheckedBytes") == 81469440 && $(read_gfx_observation "$dcp.distinctScanoutFrames") == true ]]
+        fi
+        [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 132 && $(read_gfx_observation "$index.counterReads") == 74 ]]
+        ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+        [[ $(read_gfx_observation "$index.changedDataPages") == 21 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+    done
+    print "$h20_probe verified 8-frame AGX Opcode-2 ring loop (24 kicks/IRQs, 2135 SGX IO, stamps 0x800/0x900/0xa00, delivery=$delivery_mode) in both members"
+done

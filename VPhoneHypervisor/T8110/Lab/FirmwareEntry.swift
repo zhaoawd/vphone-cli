@@ -290,16 +290,20 @@ enum VPhoneFirmwareEntry {
         // process to run the AP and render between firmware invocations.
         let isGFXMap: Bool
         let isLiveDualVM: Bool
+        let isStreamMultiFrame: Bool
         if case let .asc(mode, _, _) = target {
             isGFXMap = mode.gfxPlatformAddresses
-            isLiveDualVM = mode == .gfxAGXG14MultiFrameDCPLive
+            isLiveDualVM = mode == .gfxAGXG14MultiFrameDCPLive || mode == .gfxAGXG14StreamLiveDCP
+            isStreamMultiFrame = mode.gfxAGXStreamFrameCount > 2
         } else {
             isGFXMap = false
             isLiveDualVM = false
+            isStreamMultiFrame = false
         }
         let swaps = peerMode?.swapCount(in: series) ?? 1
         let isolatedBudget = peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
-            (isLiveDualVM ? 15000 : (isGFXMap ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200)))
+            (isLiveDualVM ? (isStreamMultiFrame ? 30000 : 15000) :
+                (isStreamMultiFrame ? 15000 : (isGFXMap ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200))))
         let milliseconds = didSwap == nil ? isolatedBudget :
             15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
         var displayTiming = peerMode == .displayCycle && didSwap == nil ?
@@ -347,7 +351,7 @@ enum VPhoneFirmwareEntry {
         let isGFXRTKitIRQ: Bool
         if case let .asc(mode, _, _) = target { isGFXRTKitIRQ = mode.gfxRTKitIRQEnabled } else { isGFXRTKitIRQ = false }
         let registerLimit = swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true ? 1024 :
-            (delivery != nil ? 512 : (peerMode?.acknowledgesIOReport == true || isGFXRTKitIRQ ? 256 : 32)))
+            (delivery != nil || isStreamMultiFrame ? 512 : (peerMode?.acknowledgesIOReport == true || isGFXRTKitIRQ ? 256 : 32)))
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
         var coldResets = 0
         var unexpectedResetTrap: UInt64?

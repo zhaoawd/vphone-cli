@@ -271,9 +271,20 @@ struct VPhoneGFXUATLayout {
         case submitG14Preempt
         case submitG14NonMMUFault(recover: Bool)
         case submitG14QueueLifecycle
+        case submitG14Stream(frames: Int)
+
+        var isStream: Bool {
+            if case .submitG14Stream = self { return true }
+            return false
+        }
+
+        var streamFrameCount: Int {
+            if case let .submitG14Stream(frames) = self { return frames }
+            return isMultiFrame ? 2 : 1
+        }
 
         var isMultiFrame: Bool {
-            self == .submitG14MultiFrame || self == .submitG14MultiFrameDoubleBuffered
+            self == .submitG14MultiFrame || self == .submitG14MultiFrameDoubleBuffered || isStream
         }
 
         var isFaultVariant: Bool {
@@ -451,7 +462,8 @@ struct VPhoneGFXUATLayout {
              .submitG14Compute, .submitG14Draw, .submitG14Chain,
              .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame,
              .submitG14MultiFrameDoubleBuffered, .submitG14Fault,
-             .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle:
+             .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle,
+             .submitG14Stream:
             return Self.initDataMessageTag | low44
         }
     }
@@ -472,6 +484,8 @@ struct VPhoneGFXUATLayout {
              .submitG14ConcurrentPipes, .submitG14MultiSlot: [Self.taDoorbellMessage]
         case .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered, .submitG14Preempt:
             [Self.taDoorbellMessage, Self.taDoorbellMessage]
+        case let .submitG14Stream(frames):
+            Array(repeating: Self.taDoorbellMessage, count: frames)
         case let .submitG14Fault(recover), let .submitG14NonMMUFault(recover):
             recover ? [Self.taDoorbellMessage, Self.taDoorbellMessage] : [Self.taDoorbellMessage]
         case .submitG14QueueLifecycle:
@@ -534,7 +548,8 @@ struct VPhoneGFXUATLayout {
             usesExtendedH17 = false
             mapsSGXCore = true
         case .submitG14MultiSlot, .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered,
-             .submitG14Fault, .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle:
+             .submitG14Fault, .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle,
+             .submitG14Stream:
             usesExtendedH11 = true
             usesExtendedH14 = true
             usesExtendedH16 = true
@@ -572,7 +587,8 @@ struct VPhoneGFXUATLayout {
              .submitG14Compute, .submitG14Draw, .submitG14Chain,
              .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame,
              .submitG14MultiFrameDoubleBuffered, .submitG14Fault,
-             .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle:
+             .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle,
+             .submitG14Stream:
             usesGroundedFender = true
         case let .fwctrlFlush(context, _):
             guard context <= Self.kernelFlushContext else {
@@ -780,7 +796,8 @@ struct VPhoneGFXUATLayout {
              .submitG14Compute, .submitG14Draw, .submitG14Chain,
              .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame,
              .submitG14MultiFrameDoubleBuffered, .submitG14Fault,
-             .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle:
+             .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle,
+             .submitG14Stream:
             populateCoreInitData()
             populateGroundedFender()
             // Map InitData +0x08 (RegionA) to zero page so AGFAPowerHandlePowerUp's 0x8d9c sees count=0.
@@ -1071,10 +1088,13 @@ struct VPhoneGFXUATLayout {
                 h11Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: rs + 0x30)
                 h11Data?.putLE(UInt32(Self.taWorkStampValue), at: rs + 0x38)
             case .submit3D, .submitTA3D, .submitG14Draw, .submitG14Chain, .submitG14ConcurrentPipes,
-                 .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered:
+                 .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered, .submitG14Stream:
                 let isG14Chain = variant == .submitG14Chain || variant.isMultiFrame
                 let isConcurrentPipes = variant == .submitG14ConcurrentPipes
                 let isMultiFrame = variant.isMultiFrame
+                let isStream = variant.isStream
+                let streamFrames = variant.streamFrameCount
+                let cmdRingCapacity: UInt32 = isStream ? 32 : 16
                 let includeCompute = isG14Chain || isConcurrentPipes
                 let g14DrawCacheLines: UInt32?
                 if case let .submitG14Draw(lines) = variant {
@@ -1121,7 +1141,7 @@ struct VPhoneGFXUATLayout {
                     h11Data?.putLE(h11VA(Self.h13ComputeChannelAuxOffset), at: Self.h13ComputeChannelOffset + 0x7C)
                     h11Data?[Self.h13ComputeChannelAuxOffset + 0x00] = 0xFF
                     h11Data?[Self.h13ComputeChannelAuxOffset + 0x01] = 0xFF
-                    h11Data?.putLE(UInt32(16), at: Self.h13ComputeChannelStateOffset + 0x50)
+                    h11Data?.putLE(cmdRingCapacity, at: Self.h13ComputeChannelStateOffset + 0x50)
                     h11Data?.putLE(h11VA(Self.h13ComputeMicroOpOffset), at: Self.h13ComputeChannelCmdRingOffset + 0x00)
                     let clOp = Self.h13ComputeMicroOpOffset
                     let clMicroseqLen: UInt32 = 0x16C + 0x04 + 0x84 + (isMultiFrame ? 0x04 : 0x4C)
@@ -1198,7 +1218,7 @@ struct VPhoneGFXUATLayout {
                     h11Data?.putLE(h11VA(Self.h11TAChannelAuxOffset), at: Self.h11TAChannelOffset + 0x7C)
                     h11Data?[Self.h11TAChannelAuxOffset + 0x00] = 0xFF
                     h11Data?[Self.h11TAChannelAuxOffset + 0x01] = 0xFF
-                    h11Data?.putLE(UInt32(16), at: Self.h11TAChannelStateOffset + 0x50)
+                    h11Data?.putLE(cmdRingCapacity, at: Self.h11TAChannelStateOffset + 0x50)
                     if isG14Chain {
                         // cmdRing[0] = micro-op 4 (Barrier waiting on Compute DAG slot 0 stamp 0x100 -> TA stamp 0x200),
                         // cmdRing[1] = micro-op 0 (TA).
@@ -1316,7 +1336,7 @@ struct VPhoneGFXUATLayout {
                 h14Data?.putLE(h14VA(Self.h14Render3DChannelAuxOffset), at: Self.h14Render3DChannelOffset + 0x7C)
                 h14Data?[Self.h14Render3DChannelAuxOffset + 0x00] = 0xFF
                 h14Data?[Self.h14Render3DChannelAuxOffset + 0x01] = 0xFF
-                h14Data?.putLE(UInt32(16), at: Self.h14Render3DChannelStateOffset + 0x50)
+                h14Data?.putLE(cmdRingCapacity, at: Self.h14Render3DChannelStateOffset + 0x50)
                 if includeTA {
                     // cmdRing[0] = micro-op 4 (Barrier waiting on TA DAG slot 0 stamp 0x200 -> 3D stamp 0x300),
                     // cmdRing[1] = micro-op 1 (Render3D).
@@ -1595,7 +1615,7 @@ struct VPhoneGFXUATLayout {
                     h17Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: ms3d2 + 0x074)
                     h17Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: ms3d2 + 0x07C)
                     let ms3d2Attach = ms3d2 + 0x0A0
-                    let frame2OutputVA = variant == .submitG14MultiFrameDoubleBuffered
+                    let frame2OutputVA = (variant == .submitG14MultiFrameDoubleBuffered || isStream)
                         ? VPhoneGFXG14Bridge.outputBuffer2VA
                         : VPhoneGFXG14Bridge.outputBufferVA
                     h17Data?.putLE(frame2OutputVA, at: ms3d2Attach + 0x00)
@@ -1628,6 +1648,44 @@ struct VPhoneGFXUATLayout {
                     h17Data?.putLE(h14VA(Self.h14Render3DStamp64Offset), at: rs3d2 + 0x28)
                     h17Data?.putLE(h14VA(Self.h14Render3DFWStamp32Offset), at: rs3d2 + 0x30)
                     h17Data?.putLE(UInt32(Self.render3DFrame2StampValue), at: rs3d2 + 0x38)
+
+                    if isStream, streamFrames > 2 {
+                        guard streamFrames <= 16 else {
+                            throw VPhoneT8110Error("Stream frame count exceeds cmdRing capacity")
+                        }
+                        for frame in 2 ..< streamFrames {
+                            let even = frame.isMultiple(of: 2)
+                            let txOff = frame * 0x18
+                            // Compute TX[frame] & cmdRing[frame]:
+                            h11Data?.putLE(h11VA(Self.h13ComputeChannelOffset), at: Self.h13ComputeRingEntriesOffset + txOff + 0x08)
+                            h11Data?.putLE(UInt32(2), at: Self.h13ComputeRingEntriesOffset + txOff + 0x10)
+                            h11Data?.putLE(UInt16(frame + 1), at: Self.h13ComputeRingEntriesOffset + txOff + 0x14)
+                            h11Data?[Self.h13ComputeRingEntriesOffset + txOff + 0x16] = 0
+                            h11Data?[Self.h13ComputeRingEntriesOffset + txOff + 0x17] = 0
+                            h11Data?.putLE(even ? h11VA(Self.h13ComputeMicroOpOffset) : h17VA(Self.h17F2ComputeMicroOpOffset),
+                                           at: Self.h13ComputeChannelCmdRingOffset + frame * 8)
+                            // TA TX[frame] & cmdRing[2*frame ..< 2*frame+2]:
+                            h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: Self.h11TARingEntriesOffset + txOff + 0x08)
+                            h11Data?.putLE(UInt32(0), at: Self.h11TARingEntriesOffset + txOff + 0x10)
+                            h11Data?.putLE(UInt16((frame + 1) * 2), at: Self.h11TARingEntriesOffset + txOff + 0x14)
+                            h11Data?[Self.h11TARingEntriesOffset + txOff + 0x16] = 1
+                            h11Data?[Self.h11TARingEntriesOffset + txOff + 0x17] = 0
+                            h11Data?.putLE(even ? h16VA(Self.h16TABarrierMicroOpOffset) : h17VA(Self.h17F2TABarrierMicroOpOffset),
+                                           at: Self.h11TAChannelCmdRingOffset + (frame * 2) * 8)
+                            h11Data?.putLE(even ? h11VA(Self.h11TAMicroOpOffset) : h17VA(Self.h17F2TAMicroOpOffset),
+                                           at: Self.h11TAChannelCmdRingOffset + (frame * 2 + 1) * 8)
+                            // 3D TX[frame] & cmdRing[2*frame ..< 2*frame+2]:
+                            h14Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: Self.h14Render3DRingEntriesOffset + txOff + 0x08)
+                            h14Data?.putLE(UInt32(1), at: Self.h14Render3DRingEntriesOffset + txOff + 0x10)
+                            h14Data?.putLE(UInt16((frame + 1) * 2), at: Self.h14Render3DRingEntriesOffset + txOff + 0x14)
+                            h14Data?[Self.h14Render3DRingEntriesOffset + txOff + 0x16] = 2
+                            h14Data?[Self.h14Render3DRingEntriesOffset + txOff + 0x17] = 0
+                            h14Data?.putLE(even ? h14VA(Self.h14BarrierMicroOpOffset) : h17VA(Self.h17F23DBarrierMicroOpOffset),
+                                           at: Self.h14Render3DChannelCmdRingOffset + (frame * 2) * 8)
+                            h14Data?.putLE(even ? h14VA(Self.h14Render3DMicroOpOffset) : h17VA(Self.h17F23DMicroOpOffset),
+                                           at: Self.h14Render3DChannelCmdRingOffset + (frame * 2 + 1) * 8)
+                        }
+                    }
                 }
             case .submitG14MultiSlot, .submitG14Fault,
                  .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle:
@@ -1902,7 +1960,7 @@ struct VPhoneGFXUATLayout {
         switch variant {
         case .submitG14MultiSlot:
             return step == 0 ? 2 : 0
-        case .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered,
+        case .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered, .submitG14Stream,
              .submitG14Fault(recover: true), .submitG14NonMMUFault(recover: true):
             return UInt32(step + 1)
         case .submitG14Preempt:
@@ -1921,7 +1979,8 @@ struct VPhoneGFXUATLayout {
             return step == 1 ? [Self.h11DeviceControlWritePtrOffset] : []
         }
         if variant.isMultiFrame {
-            return (step == 0 || step == 1) ? [Self.h13ComputeRingWritePtrOffset, Self.h11TARingWritePtrOffset] : []
+            return (0 ..< variant.streamFrameCount).contains(step)
+                ? [Self.h13ComputeRingWritePtrOffset, Self.h11TARingWritePtrOffset] : []
         }
         if variant == .submitG14Fault(recover: true) || variant == .submitG14NonMMUFault(recover: true) {
             return (step == 0 || step == 1) ? [Self.h13ComputeRingWritePtrOffset] : []
@@ -1969,7 +2028,7 @@ struct VPhoneGFXUATLayout {
     /// immediately before ringing `doorbellMessages[step]`.
     func doorbellH14WritePointerOffset(step: Int) -> Int? {
         if variant.isMultiFrame {
-            return (step == 0 || step == 1) ? Self.h14Render3DRingWritePtrOffset : nil
+            return (0 ..< variant.streamFrameCount).contains(step) ? Self.h14Render3DRingWritePtrOffset : nil
         }
         guard step == 0 else { return nil }
         switch variant {
@@ -1977,6 +2036,120 @@ struct VPhoneGFXUATLayout {
             return Self.h14Render3DRingWritePtrOffset
         default:
             return nil
+        }
+    }
+
+    /// Dynamically restages the active ping-pong micro-op / barrier / microsequence
+    /// slot for `step` (`0 ..< frames`) in `.submitG14Stream`, advancing contiguous
+    /// monotonic stamps (`+0x100` per frame across Compute/TA/3D), clearing the
+    /// reused 200-byte stamp nodes, and terminating frames `0 ..< frames - 1` with
+    /// `Opcode 2` (slot-0 release) and the final frame with `Opcode 14` (`RetireStamp`).
+    func stageStreamFrame(step: Int,
+                          h11: UnsafeMutableRawBufferPointer,
+                          h14: UnsafeMutableRawBufferPointer,
+                          h16: UnsafeMutableRawBufferPointer,
+                          h17: UnsafeMutableRawBufferPointer) {
+        guard case let .submitG14Stream(frames) = variant, (0 ..< frames).contains(step) else { return }
+        func h11VA(_ offset: Int) -> UInt64 { Self.sharedRegionVABase + UInt64(Self.sharedDataBytes + offset) }
+        func h14VA(_ offset: Int) -> UInt64 { Self.sharedRegionVABase + UInt64(Self.sharedDataBytes + Self.h11DataBytes + offset) }
+        func h16VA(_ offset: Int) -> UInt64 { Self.sharedRegionVABase + UInt64(Self.sharedDataBytes + Self.h11DataBytes + Self.h14DataBytes + offset) }
+        func put32(_ buf: UnsafeMutableRawBufferPointer, _ value: UInt32, at offset: Int) {
+            buf.storeBytes(of: value.littleEndian, toByteOffset: offset, as: UInt32.self)
+        }
+        func put64(_ buf: UnsafeMutableRawBufferPointer, _ value: UInt64, at offset: Int) {
+            buf.storeBytes(of: value.littleEndian, toByteOffset: offset, as: UInt64.self)
+        }
+        func resetStampNode(_ buf: UnsafeMutableRawBufferPointer, at offset: Int, expectedPtrVA: UInt64) {
+            for i in 0 ..< 0xC8 { buf[offset + i] = 0 }
+            put64(buf, expectedPtrVA, at: offset + 0x00)
+        }
+        func writeTerminator(_ buf: UnsafeMutableRawBufferPointer, at offset: Int, final: Bool,
+                             tag: UInt64, stamp: UInt32, stamp64VA: UInt64, fwStamp32VA: UInt64) {
+            if final {
+                put32(buf, 14, at: offset + 0x00)
+                put32(buf, 0, at: offset + 0x04)
+                put64(buf, tag, at: offset + 0x10)
+                put64(buf, UInt64(stamp), at: offset + 0x18)
+                put64(buf, 0, at: offset + 0x20)
+                put64(buf, stamp64VA, at: offset + 0x28)
+                put64(buf, fwStamp32VA, at: offset + 0x30)
+                put32(buf, stamp, at: offset + 0x38)
+            } else {
+                put32(buf, 2, at: offset + 0x00)
+            }
+        }
+        let cStamp = UInt32((step + 1) * 0x100)
+        let tStamp = UInt32((step + 2) * 0x100)
+        let rStamp = UInt32((step + 3) * 0x100)
+        let isFinal = (step + 1 == frames)
+        let tailBytes: UInt32 = isFinal ? 0x4C : 0x04
+        let clLen: UInt32 = 0x16C + 0x04 + 0x84 + tailBytes
+        let taLen: UInt32 = 0x19C + 0x04 + 0x9C + tailBytes
+        let r3dLen: UInt32 = 0x1B4 + 0x04 + 0xBC + tailBytes
+        if step.isMultiple(of: 2) {
+            // Even ping-pong slot (h11/h14/h16 -> outputBufferVA):
+            resetStampNode(h16, at: Self.h16ComputeStampNodeOffset, expectedPtrVA: h16VA(Self.h16ComputeScratchOffset + 0x40))
+            put32(h11, clLen, at: Self.h13ComputeMicroOpOffset + 0x1F0)
+            put32(h11, cStamp, at: Self.h13ComputeMicroOpOffset + 0x2A8)
+            put32(h16, cStamp, at: Self.h16ComputeMicroseqOffset + 0x170 + 0x34)
+            writeTerminator(h16, at: Self.h16ComputeMicroseqOffset + 0x1F4, final: isFinal,
+                            tag: Self.computeEventTag, stamp: cStamp,
+                            stamp64VA: h16VA(Self.h16ComputeStamp64Offset),
+                            fwStamp32VA: h16VA(Self.h16ComputeFWStamp32Offset))
+
+            put32(h16, cStamp, at: Self.h16TABarrierMicroOpOffset + 0x14)
+            put32(h16, tStamp, at: Self.h16TABarrierMicroOpOffset + 0x24)
+            resetStampNode(h11, at: Self.h13StampNodeOffset, expectedPtrVA: h11VA(Self.h13ScratchOffset + 0x40))
+            put32(h11, taLen, at: Self.h11TAMicroOpOffset + 0x474)
+            put32(h11, tStamp, at: Self.h11TAMicroOpOffset + 0x594)
+            put32(h11, tStamp, at: Self.h13MicroseqOffset + 0x1A0 + 0x50)
+            writeTerminator(h11, at: Self.h13MicroseqOffset + 0x23C, final: isFinal,
+                            tag: Self.taWorkEventTag, stamp: tStamp,
+                            stamp64VA: h11VA(Self.h13WorkStamp64Offset),
+                            fwStamp32VA: h11VA(Self.h13WorkFWStamp32Offset))
+
+            put32(h14, tStamp, at: Self.h14BarrierMicroOpOffset + 0x14)
+            put32(h14, rStamp, at: Self.h14BarrierMicroOpOffset + 0x24)
+            resetStampNode(h14, at: Self.h14Render3DStampNodeOffset, expectedPtrVA: h14VA(Self.h14Render3DScratchOffset + 0x40))
+            put32(h14, r3dLen, at: Self.h14Render3DMicroOpOffset + 0x1C)
+            put32(h14, rStamp, at: Self.h14Render3DMicroOpOffset + 0x8F8)
+            put32(h14, rStamp, at: Self.h14Render3DMicroseqOffset + 0x1B8 + 0x14)
+            writeTerminator(h14, at: Self.h14Render3DMicroseqOffset + 0x274, final: isFinal,
+                            tag: Self.render3DEventTag, stamp: rStamp,
+                            stamp64VA: h14VA(Self.h14Render3DStamp64Offset),
+                            fwStamp32VA: h14VA(Self.h14Render3DFWStamp32Offset))
+        } else {
+            // Odd ping-pong slot (h17 -> outputBuffer2VA):
+            resetStampNode(h17, at: Self.h17F2ComputeStampNodeOffset, expectedPtrVA: h16VA(Self.h16ComputeScratchOffset + 0x40))
+            put32(h17, clLen, at: Self.h17F2ComputeMicroOpOffset + 0x1F0)
+            put32(h17, cStamp, at: Self.h17F2ComputeMicroOpOffset + 0x2A8)
+            put32(h17, cStamp, at: Self.h17F2ComputeMicroseqOffset + 0x170 + 0x34)
+            writeTerminator(h17, at: Self.h17F2ComputeMicroseqOffset + 0x1F4, final: isFinal,
+                            tag: Self.computeEventTag, stamp: cStamp,
+                            stamp64VA: h16VA(Self.h16ComputeStamp64Offset),
+                            fwStamp32VA: h16VA(Self.h16ComputeFWStamp32Offset))
+
+            put32(h17, cStamp, at: Self.h17F2TABarrierMicroOpOffset + 0x14)
+            put32(h17, tStamp, at: Self.h17F2TABarrierMicroOpOffset + 0x24)
+            resetStampNode(h17, at: Self.h17F2TAStampNodeOffset, expectedPtrVA: h11VA(Self.h13ScratchOffset + 0x40))
+            put32(h17, taLen, at: Self.h17F2TAMicroOpOffset + 0x474)
+            put32(h17, tStamp, at: Self.h17F2TAMicroOpOffset + 0x594)
+            put32(h17, tStamp, at: Self.h17F2TAMicroseqOffset + 0x1A0 + 0x50)
+            writeTerminator(h17, at: Self.h17F2TAMicroseqOffset + 0x23C, final: isFinal,
+                            tag: Self.taWorkEventTag, stamp: tStamp,
+                            stamp64VA: h11VA(Self.h13WorkStamp64Offset),
+                            fwStamp32VA: h11VA(Self.h13WorkFWStamp32Offset))
+
+            put32(h17, tStamp, at: Self.h17F23DBarrierMicroOpOffset + 0x14)
+            put32(h17, rStamp, at: Self.h17F23DBarrierMicroOpOffset + 0x24)
+            resetStampNode(h17, at: Self.h17F23DStampNodeOffset, expectedPtrVA: h14VA(Self.h14Render3DScratchOffset + 0x40))
+            put32(h17, r3dLen, at: Self.h17F23DMicroOpOffset + 0x1C)
+            put32(h17, rStamp, at: Self.h17F23DMicroOpOffset + 0x8F8)
+            put32(h17, rStamp, at: Self.h17F23DMicroseqOffset + 0x1B8 + 0x14)
+            writeTerminator(h17, at: Self.h17F23DMicroseqOffset + 0x274, final: isFinal,
+                            tag: Self.render3DEventTag, stamp: rStamp,
+                            stamp64VA: h14VA(Self.h14Render3DStamp64Offset),
+                            fwStamp32VA: h14VA(Self.h14Render3DFWStamp32Offset))
         }
     }
 
@@ -2235,7 +2408,7 @@ struct VPhoneGFXUATLayout {
                 }
             }
         case .submit3D, .submitTA3D, .submitG14Draw, .submitG14Chain, .submitG14ConcurrentPipes,
-             .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered:
+             .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered, .submitG14Stream:
             let hasCompute = variant == .submitG14Chain || variant == .submitG14ConcurrentPipes || variant.isMultiFrame
             let hasTA: Bool
             if case .submitG14Draw = variant { hasTA = true } else { hasTA = variant == .submitTA3D || hasCompute }

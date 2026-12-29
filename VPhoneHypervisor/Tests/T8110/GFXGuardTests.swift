@@ -1644,4 +1644,79 @@ private func testGFXUATCommandAndFenderIO() throws {
                   "3e1750884d3e5e07c4004adae0ab6797eb009184027b16c650efa6226cc7f648",
                   "be35a357bba2575f3559d3ed33a50c3b62a48ffefa4d44f7d9ba14c87200bd33",
               ])
+
+    // H20: Opt-in SGX custom logLimit, 8-frame `.submitG14Stream` UAT layout & dynamic restaging,
+    // and 8-frame animated G14 bridge verification.
+    let sgxStream = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submitG14, logLimit: 4096)
+    try check(sgxStream.logLimit == 4096 && sgxG14.logLimit == 1024)
+
+    let g14Stream = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14Stream(frames: 8))
+    try check(g14Stream.doorbellMessages.count == 8 &&
+              g14Stream.doorbellWritePointerValue(step: 7) == 8 &&
+              g14Stream.doorbellWritePointerOffsets(step: 7) == [VPhoneGFXUATLayout.h13ComputeRingWritePtrOffset,
+                                                                 VPhoneGFXUATLayout.h11TARingWritePtrOffset] &&
+              g14Stream.doorbellH14WritePointerOffset(step: 7) == VPhoneGFXUATLayout.h14Render3DRingWritePtrOffset &&
+              g14Stream.initialH11Data?.u32(VPhoneGFXUATLayout.h13ComputeChannelStateOffset + 0x50) == 32 &&
+              g14Stream.initialH11Data?.u32(VPhoneGFXUATLayout.h11TAChannelStateOffset + 0x50) == 32 &&
+              g14Stream.initialH14Data?.u32(VPhoneGFXUATLayout.h14Render3DChannelStateOffset + 0x50) == 32 &&
+              g14Stream.initialH11Data?.u16(VPhoneGFXUATLayout.h13ComputeRingEntriesOffset + 7 * 0x18 + 0x14) == 8 &&
+              g14Stream.initialH11Data?.u16(VPhoneGFXUATLayout.h11TARingEntriesOffset + 7 * 0x18 + 0x14) == 16 &&
+              g14Stream.initialH14Data?.u16(VPhoneGFXUATLayout.h14Render3DRingEntriesOffset + 7 * 0x18 + 0x14) == 16)
+    var h11Buf = g14Stream.initialH11Data!
+    var h14Buf = g14Stream.initialH14Data!
+    var h16Buf = g14Stream.initialH16Data!
+    var h17Buf = g14Stream.initialH17Data!
+    h11Buf.withUnsafeMutableBytes { h11Raw in
+        h14Buf.withUnsafeMutableBytes { h14Raw in
+            h16Buf.withUnsafeMutableBytes { h16Raw in
+                h17Buf.withUnsafeMutableBytes { h17Raw in
+                    g14Stream.stageStreamFrame(step: 6, h11: h11Raw, h14: h14Raw, h16: h16Raw, h17: h17Raw)
+                    g14Stream.stageStreamFrame(step: 7, h11: h11Raw, h14: h14Raw, h16: h16Raw, h17: h17Raw)
+                }
+            }
+        }
+    }
+    try check(h11Buf.u32(VPhoneGFXUATLayout.h13ComputeMicroOpOffset + 0x2A8) == 0x700 &&
+              h16Buf.u32(VPhoneGFXUATLayout.h16ComputeMicroseqOffset + 0x1F4) == 2 &&
+              h11Buf.u32(VPhoneGFXUATLayout.h13MicroseqOffset + 0x23C) == 2 &&
+              h14Buf.u32(VPhoneGFXUATLayout.h14Render3DMicroseqOffset + 0x274) == 2 &&
+              h17Buf.u32(VPhoneGFXUATLayout.h17F2ComputeMicroOpOffset + 0x2A8) == 0x800 &&
+              h17Buf.u32(VPhoneGFXUATLayout.h17F2ComputeMicroseqOffset + 0x1F4) == 14 &&
+              h17Buf.u32(VPhoneGFXUATLayout.h17F2TAMicroseqOffset + 0x23C) == 14 &&
+              h17Buf.u32(VPhoneGFXUATLayout.h17F23DMicroseqOffset + 0x274) == 14 &&
+              h17Buf.u32(VPhoneGFXUATLayout.h17F23DMicroseqOffset + 0x274 + 0x38) == 0xA00)
+
+    let streamBridge = try VPhoneGFXG14Bridge(workload: .streamCycle)
+    for step in 0 ..< VPhoneGFXG14Bridge.streamFrameCount {
+        try streamBridge.stageStreamFrame(step)
+        var regs = step.isMultiple(of: 2) ? mfRegs1 : dbRegs2
+        let targetVA = step.isMultiple(of: 2) ? VPhoneGFXG14Bridge.outputBufferVA : VPhoneGFXG14Bridge.outputBuffer2VA
+        regs[VPhoneGFXSGXIO.attachmentRange0StartOffset] = (targetVA >> 7) | (1 << 47)
+        regs[VPhoneGFXSGXIO.attachmentRange0EndOffset] =
+            ((targetVA >> 7) + UInt64(VPhoneGFXG14Bridge.renderCacheLines)) | (1 << 33) | (2 << 34)
+        try check(streamBridge.handleCDMKick(registers: regs) &&
+                  streamBridge.handleVDMKick(registers: regs) &&
+                  streamBridge.handle3DKick(registers: regs))
+    }
+    var finalStreamRegs = dbRegs2
+    finalStreamRegs[VPhoneGFXSGXIO.attachmentRange0EndOffset] = 0
+    let streamReport = streamBridge.report(registers: finalStreamRegs)
+    let uniqueCL = Set(streamReport.computeDispatchSHA256s ?? [])
+    let unique3D = Set(streamReport.renderFrameSHA256s ?? [])
+    try check(streamReport.status == "completed" &&
+              streamReport.computeDispatches == 8 && streamReport.renderFrames == 8 &&
+              uniqueCL.count == 8 && unique3D.count == 8 &&
+              streamReport.renderFrameSHA256s?.first == "7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963" &&
+              streamReport.renderFrameSHA256s?[1] == "a08aa8ddbd9d6d9769fff56eab4a960cf25e7b0f300225844764d4f535408973" &&
+              streamReport.renderTargetAddresses == [
+                  "0x100010000", "0x100020000", "0x100010000", "0x100020000",
+                  "0x100010000", "0x100020000", "0x100010000", "0x100020000",
+              ] &&
+              streamReport.attachmentRangeReleased == true)
+    // Both penultimate (Frame 6 at 0x100010000) and final (Frame 7 at 0x100020000) remain simultaneously resident.
+    let streamF6 = try streamBridge.renderedFrame(at: 6)
+    let streamF7 = try streamBridge.renderedFrame(at: 7)
+    try check(streamF6.address == VPhoneGFXG14Bridge.outputBufferVA &&
+              streamF7.address == VPhoneGFXG14Bridge.outputBuffer2VA &&
+              streamF6.sha256 != streamF7.sha256)
 }
