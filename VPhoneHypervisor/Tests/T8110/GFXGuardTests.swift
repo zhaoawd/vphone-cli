@@ -1719,4 +1719,167 @@ private func testGFXUATCommandAndFenderIO() throws {
     try check(streamF6.address == VPhoneGFXG14Bridge.outputBufferVA &&
               streamF7.address == VPhoneGFXG14Bridge.outputBuffer2VA &&
               streamF6.sha256 != streamF7.sha256)
+
+    // H21: Opt-in 32-bit pre-indexed load/store (`0xB843_8D09`: `ldr w9, [x8, #0x38]!` at a000 0x17c50).
+    let ldrW9Pre: UInt32 = 0xB843_8D09
+    try check(VPhoneARM64PreIndex(word: ldrW9Pre, syndrome: 0x9200_0006) == nil)
+    guard let preIdx32 = VPhoneARM64PreIndex(word: ldrW9Pre, syndrome: 0x9200_0006, allow32Bit: true) else {
+        throw TestFailure("Missing opt-in 32-bit pre-indexed load decoder")
+    }
+    try check(preIdx32.width == 4 && preIdx32.base == 8 && preIdx32.data == 9 &&
+              !preIdx32.store && preIdx32.displacement == 0x38 &&
+              preIdx32.matches(base: 0xFFFF_FFA0_0103_0000, far: 0xFFFF_FFA0_0103_0038) &&
+              !preIdx32.matches(base: 0xFFFF_FFA0_0103_0000, far: 0xFFFF_FFA0_0103_003A))
+
+    // H21: SGX Core isolation for all 5 new TA/3D preemption offsets + RW32/RW64 preemption semantics.
+    for w4Off: UInt64 in [VPhoneGFXSGXIO.vdmPreemptOffset, VPhoneGFXSGXIO.ispPreemptOffset] {
+        try check(sgxG14.access(ipa: sgxG14.base + w4Off, width: 4, write: 1) == nil)
+        try check(sgxFault.access(ipa: sgxFault.base + w4Off, width: 4, write: 1) == nil)
+        try check(sgxNonMMU.access(ipa: sgxNonMMU.base + w4Off, width: 4, write: 1) == nil)
+    }
+    for w8Off: UInt64 in [VPhoneGFXSGXIO.vdmResumeSceneOffset] {
+        try check(sgxG14.access(ipa: sgxG14.base + w8Off, width: 8, write: 1) == nil)
+        try check(sgxFault.access(ipa: sgxFault.base + w8Off, width: 8, write: 1) == nil)
+    }
+    for r8Off: UInt64 in [VPhoneGFXSGXIO.ispPreemptSave0Offset, VPhoneGFXSGXIO.ispPreemptSave1Offset] {
+        try check(sgxG14.access(ipa: sgxG14.base + r8Off, width: 8, write: nil) == nil)
+        try check(sgxFault.access(ipa: sgxFault.base + r8Off, width: 8, write: nil) == nil)
+    }
+    // Negative-control traps on `.submitG14`: 32-bit reads of VDM_KICK/ISP_KICK/ISP_CTRL and 64-bit reads of +0x16950/+0x16958 must reject.
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.vdmKickOffset, width: 4, write: nil) == nil)
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.ispKickOffset, width: 4, write: nil) == nil)
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.ispControlOffset, width: 4, write: nil) == nil)
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.vdmPreemptStateLoOffset, width: 8, write: nil) == nil)
+    try check(sgxG14.access(ipa: sgxG14.base + VPhoneGFXSGXIO.vdmPreemptStateHiOffset, width: 8, write: nil) == nil)
+
+    var sgxPreemptTA3D = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submitG14Preempt)
+    try check(sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.taSlotSelectOffset, width: 8, write: 0) == 0)
+    try check(sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmPreemptStateHiOffset, width: 8, write: VPhoneGFXUATLayout.h21TAPreemptSave0Token) == VPhoneGFXUATLayout.h21TAPreemptSave0Token)
+    try check(sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmPreemptStateLoOffset, width: 8, write: VPhoneGFXUATLayout.h21TAPreemptSave1Token) == VPhoneGFXUATLayout.h21TAPreemptSave1Token)
+    try check(sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmKickOffset, width: 4, write: 1) == 1)
+    try check(sgxPreemptTA3D.hasPendingVDMKick &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmKickOffset, width: 4, write: 2) == 2 &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmKickOffset, width: 4, write: nil) == 0x1_0000 &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmPreemptOffset, width: 4, write: 1) == 1 &&
+              sgxPreemptTA3D.vdmPreemptCount == 1 && sgxPreemptTA3D.takePendingVDMPreemptSlots() == [0])
+    sgxPreemptTA3D.raiseTAPreemptCompletionIRQ(slotMask: 1)
+    try check(sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmStatusOffset, width: 4, write: nil) == 2 &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmPreemptStateHiOffset, width: 8, write: nil) == VPhoneGFXUATLayout.h21TAPreemptSave0Token &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmPreemptStateLoOffset, width: 8, write: nil) == VPhoneGFXUATLayout.h21TAPreemptSave1Token &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmResumeSceneOffset, width: 8, write: 1) == 1 &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmKickOffset, width: 4, write: 5) == 5 &&
+              sgxPreemptTA3D.vdmResumeKickCount == 1 &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.vdmStatusOffset, width: 4, write: nil) == 0)
+    _ = sgxPreemptTA3D.takePendingVDMKicks()
+    try check(sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.render3DSlotSelectOffset, width: 8, write: 0) == 0)
+    try check(sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.ispKickOffset, width: 4, write: 1) == 1)
+    try check(sgxPreemptTA3D.hasPending3DKick &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.ispKickOffset, width: 4, write: 2) == 2 &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.ispKickOffset, width: 4, write: nil) == 0x2_0000 &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.ispPreemptOffset, width: 4, write: 1) == 1 &&
+              sgxPreemptTA3D.render3DPreemptCount == 1 && sgxPreemptTA3D.takePending3DPreemptSlots() == [0])
+    sgxPreemptTA3D.raise3DPreemptCompletionIRQ(slotMask: 1)
+    try check(sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.render3DStatusOffset, width: 8, write: nil) == 0 &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.ispPreemptSave0Offset, width: 8, write: nil) == VPhoneGFXSGXIO.ispPreemptSave0Token &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.ispPreemptSave1Offset, width: 8, write: nil) == VPhoneGFXSGXIO.ispPreemptSave1Token &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.ispControlOffset, width: 4, write: 0x10) == 0x10 &&
+              sgxPreemptTA3D.access(ipa: sgxPreemptTA3D.base + VPhoneGFXSGXIO.ispKickOffset, width: 4, write: 1) == 1 &&
+              sgxPreemptTA3D.render3DResumeKickCount == 1 &&
+              sgxPreemptTA3D.kickSummary?.vdmPreempts == 1 && sgxPreemptTA3D.kickSummary?.vdmResumeKicks == 1 &&
+              sgxPreemptTA3D.kickSummary?.render3DPreempts == 1 && sgxPreemptTA3D.kickSummary?.render3DResumeKicks == 1)
+
+    let sgxLongStream = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submitG14, logLimit: 20480)
+    try check(sgxLongStream.logLimit == 20480)
+    _ = try VPhoneASCFIFOTrace(logLimit: 2048)
+
+    // H21: 64-frame wraparound UAT layout & bridge (256-entry TX wrap 224->32, 32-entry cmdRing wrap, 256-entry Event RX wrap).
+    let g14LongStream = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14Stream(frames: 64))
+    try check(g14LongStream.variant.isLongStream && g14LongStream.doorbellMessages.count == 64 &&
+              g14LongStream.doorbellWritePointerValue(step: 0) == 225 &&
+              g14LongStream.doorbellWritePointerValue(step: 31) == 0 &&
+              g14LongStream.doorbellWritePointerValue(step: 63) == 32 &&
+              g14LongStream.initialH11Data?.u32(VPhoneGFXUATLayout.h13ComputeRingReadPtrOffset) == 224 &&
+              g14LongStream.initialH11Data?.u32(VPhoneGFXUATLayout.h11TARingReadPtrOffset) == 224 &&
+              g14LongStream.initialH14Data?.u32(VPhoneGFXUATLayout.h14Render3DRingReadPtrOffset) == 224 &&
+              g14LongStream.initialH11Data?.u32(VPhoneGFXUATLayout.h11EventHeaderOffset) == 128 &&
+              g14LongStream.initialH11Data?.u32(VPhoneGFXUATLayout.h11EventHeaderOffset + 0x20) == 128 &&
+              g14LongStream.initialH17Data?.u16(VPhoneGFXUATLayout.h21LongComputeTXRingEntriesOffset + 255 * 0x18 + 0x14) == 0 &&
+              g14LongStream.initialH17Data?.u16(VPhoneGFXUATLayout.h21LongComputeTXRingEntriesOffset + 0 * 0x18 + 0x14) == 1 &&
+              g14LongStream.initialH11Data?.u16(VPhoneGFXUATLayout.h11TARingEntriesOffset + 255 * 0x18 + 0x14) == 0 &&
+              g14LongStream.initialH11Data?.u16(VPhoneGFXUATLayout.h11TARingEntriesOffset + 0 * 0x18 + 0x14) == 2 &&
+              g14LongStream.initialH17Data?.u16(VPhoneGFXUATLayout.h21Long3DTXRingEntriesOffset + 255 * 0x18 + 0x14) == 0 &&
+              g14LongStream.initialH17Data?.u16(VPhoneGFXUATLayout.h21Long3DTXRingEntriesOffset + 0 * 0x18 + 0x14) == 2)
+    let longBridge = try VPhoneGFXG14Bridge(workload: .streamWrap)
+    for step in 0 ..< 64 {
+        try longBridge.stageStreamFrame(step)
+        var regs = step.isMultiple(of: 2) ? mfRegs1 : dbRegs2
+        let targetVA = step.isMultiple(of: 2) ? VPhoneGFXG14Bridge.outputBufferVA : VPhoneGFXG14Bridge.outputBuffer2VA
+        regs[VPhoneGFXSGXIO.attachmentRange0StartOffset] = (targetVA >> 7) | (1 << 47)
+        regs[VPhoneGFXSGXIO.attachmentRange0EndOffset] =
+            ((targetVA >> 7) + UInt64(VPhoneGFXG14Bridge.renderCacheLines)) | (1 << 33) | (2 << 34)
+        try check(longBridge.handleCDMKick(registers: regs) &&
+                  longBridge.handleVDMKick(registers: regs) &&
+                  longBridge.handle3DKick(registers: regs))
+    }
+    let longReport = longBridge.report(registers: finalStreamRegs)
+    try check(longReport.status == "completed" && longReport.computeDispatches == 64 && longReport.renderFrames == 64 &&
+              Set(longReport.computeDispatchSHA256s ?? []).count == 64 &&
+              Set(longReport.renderFrameSHA256s ?? []).count == 64 &&
+              longReport.renderFrameSHA256s?.prefix(8).map { $0 } == streamReport.renderFrameSHA256s)
+
+    // H21: TA & 3D cross-priority preemption UAT layouts and inverted-order G14 bridge checks.
+    let g14TAPreempt = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14TAPreempt)
+    let h17BaseVA = VPhoneGFXUATLayout.sharedRegionVABase +
+        UInt64(VPhoneGFXUATLayout.sharedDataBytes + VPhoneGFXUATLayout.h11DataBytes +
+               VPhoneGFXUATLayout.h14DataBytes + VPhoneGFXUATLayout.h16DataBytes)
+    try check(g14TAPreempt.doorbellMessages.count == 2 &&
+              g14TAPreempt.initialSharedData.u32(2 * VPhoneGFXUATLayout.pageSize + 0x2668) == 1 &&
+              g14TAPreempt.doorbellH17WritePointerOffset(step: 0) == VPhoneGFXUATLayout.h19LoComputeRingWritePtrOffset &&
+              g14TAPreempt.doorbellWritePointerOffsets(step: 1) == [VPhoneGFXUATLayout.h11TARingWritePtrOffset] &&
+              g14TAPreempt.initialH11Data?.u64(VPhoneGFXUATLayout.h13MicroseqOffset + 0x24) == h17BaseVA + UInt64(VPhoneGFXUATLayout.h17StatusBuf0Offset) + 4 &&
+              g14TAPreempt.initialH11Data?.u32(VPhoneGFXUATLayout.h13MicroseqOffset + 0x1A0 + 0x78) == UInt32(bitPattern: Int32(-0x1A0)) &&
+              g14TAPreempt.initialH17Data?.u64(VPhoneGFXUATLayout.h19PreemptResumeFlagOffset + 0x24) == VPhoneGFXG14Bridge.vdmStreamVA &&
+              g14TAPreempt.initialH14Data?.u32(VPhoneGFXUATLayout.h14Render3DMicroseqOffset + 0x23C) == 2)
+
+    let g143DPreempt = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG143DPreempt)
+    try check(g143DPreempt.doorbellMessages.count == 2 &&
+              g143DPreempt.initialSharedData.u32(2 * VPhoneGFXUATLayout.pageSize + 0x266C) == 1 &&
+              g143DPreempt.doorbellWritePointerOffsets(step: 0) == [VPhoneGFXUATLayout.h11TARingWritePtrOffset] &&
+              g143DPreempt.doorbellH17WritePointerOffset(step: 0) == VPhoneGFXUATLayout.h19LoComputeRingWritePtrOffset &&
+              g143DPreempt.doorbellH14WritePointerOffset(step: 1) == VPhoneGFXUATLayout.h14Render3DRingWritePtrOffset &&
+              g143DPreempt.initialH14Data?.u64(VPhoneGFXUATLayout.h14Render3DMicroseqOffset + 0x1C) == h17BaseVA + UInt64(VPhoneGFXUATLayout.h17StatusBuf1Offset) + 8 &&
+              g143DPreempt.initialH14Data?.u32(VPhoneGFXUATLayout.h14Render3DMicroseqOffset + 0x1B8 + 0x98) == UInt32(bitPattern: Int32(-0x1B8)) &&
+              g143DPreempt.initialH17Data?.u32(VPhoneGFXUATLayout.h17F23DMicroseqOffset + 0x274) == 2)
+
+    let taPreemptBridge = try VPhoneGFXG14Bridge(workload: .taPreemptResume)
+    var taHiRegs = mfRegs1
+    taHiRegs[VPhoneGFXSGXIO.vdmControlStreamBaseOffset] = VPhoneGFXG14Bridge.vdmStream2VA
+    try check(taPreemptBridge.handleVDMKick(registers: taHiRegs) &&
+              taPreemptBridge.handleVDMKick(registers: mfRegs1))
+    let taPreemptReport = taPreemptBridge.report(registers: mfRegs1)
+    try check(taPreemptReport.status == "completed" && taPreemptReport.vdmDispatches == 2 &&
+              taPreemptReport.vdmDispatchAddresses == ["0x100018000", "0x100008000"] &&
+              Set(taPreemptReport.vdmDispatchSHA256s ?? []).count == 2)
+
+    let r3dPreemptBridge = try VPhoneGFXG14Bridge(workload: .render3DPreemptResume)
+    try check(r3dPreemptBridge.handleVDMKick(registers: mfRegs1) &&
+              r3dPreemptBridge.handleVDMKick(registers: taHiRegs))
+    var r3dHiRegs = dbRegs2
+    r3dHiRegs[VPhoneGFXSGXIO.attachmentRange0StartOffset] = (VPhoneGFXG14Bridge.outputBuffer2VA >> 7) | (1 << 47)
+    r3dHiRegs[VPhoneGFXSGXIO.attachmentRange0EndOffset] =
+        ((VPhoneGFXG14Bridge.outputBuffer2VA >> 7) + UInt64(VPhoneGFXG14Bridge.renderCacheLines)) | (1 << 33) | (2 << 34)
+    r3dHiRegs[VPhoneGFXSGXIO.tvbTilemapOffset] = VPhoneGFXG14Bridge.vdmStream2VA
+    var r3dLoRegs = mfRegs1
+    r3dLoRegs[VPhoneGFXSGXIO.tvbTilemapOffset] = VPhoneGFXG14Bridge.vdmStreamVA
+    try check(r3dPreemptBridge.handle3DKick(registers: r3dHiRegs) &&
+              r3dPreemptBridge.handle3DKick(registers: r3dLoRegs))
+    r3dLoRegs[VPhoneGFXSGXIO.attachmentRange0EndOffset] = 0
+    let r3dPreemptReport = r3dPreemptBridge.report(registers: r3dLoRegs)
+    try check(r3dPreemptReport.status == "completed" && r3dPreemptReport.renderFrames == 2 &&
+              r3dPreemptReport.renderTargetAddresses == ["0x100020000", "0x100010000"] &&
+              r3dPreemptReport.renderFrameSHA256s == [
+                  "a08aa8ddbd9d6d9769fff56eab4a960cf25e7b0f300225844764d4f535408973",
+                  "7affec9e19255c77a5c8c2b53c7fd42cbff996f417072256f7cea81cff4bb963",
+              ] &&
+              r3dPreemptReport.attachmentRangeReleased == true)
 }

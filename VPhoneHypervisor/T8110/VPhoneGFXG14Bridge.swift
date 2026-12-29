@@ -38,9 +38,21 @@ final class VPhoneGFXG14Bridge {
         case streamCycle = "stream-cycle"
         case streamCycleDCP = "stream-cycle-dcp"
         case streamLiveDCP = "stream-live-dcp"
+        case streamWrap = "stream-wrap"
+        case streamWrapDCP = "stream-wrap-dcp"
+        case streamWrapLiveDCP = "stream-wrap-live-dcp"
+        case taPreemptTrap = "ta-preempt-trap"
+        case taPreemptResume = "ta-preempt-resume"
+        case render3DPreemptTrap = "3d-preempt-trap"
+        case render3DPreemptResume = "3d-preempt-resume"
+
+        var isLongStreamMultiFrame: Bool {
+            self == .streamWrap || self == .streamWrapDCP || self == .streamWrapLiveDCP
+        }
 
         var isStreamMultiFrame: Bool {
-            self == .streamCycle || self == .streamCycleDCP || self == .streamLiveDCP
+            self == .streamCycle || self == .streamCycleDCP || self == .streamLiveDCP ||
+                isLongStreamMultiFrame
         }
 
         var isDoubleBufferedMultiFrame: Bool {
@@ -56,6 +68,15 @@ final class VPhoneGFXG14Bridge {
             self == .preemptTrap || self == .preemptResume ||
                 self == .nonMMUFaultTrap || self == .nonMMUFaultRecover ||
                 self == .queueLifecycle
+        }
+
+        var isH21Preempt: Bool {
+            self == .taPreemptTrap || self == .taPreemptResume ||
+                self == .render3DPreemptTrap || self == .render3DPreemptResume
+        }
+
+        var mapsSecondaryOutputBuffer: Bool {
+            isDoubleBufferedMultiFrame || self == .render3DPreemptTrap || self == .render3DPreemptResume
         }
     }
 
@@ -114,6 +135,8 @@ final class VPhoneGFXG14Bridge {
         let afkSequence: UInt16
         let txCursor: Int
         let rxCursor: Int
+        let afkTXWraps: Int?
+        let afkRXWraps: Int?
         let displayIRQDelivered: Bool
         let displayIRQInput: String?
         let swapEndWord4: UInt32
@@ -126,6 +149,37 @@ final class VPhoneGFXG14Bridge {
         let totalCheckedBytes: Int
         let distinctScanoutFrames: Bool
         let swaps: [DCPFrameSwap]
+
+        init(deliveryMode: String, dcpStop: String, dcpChangedTextPages: Int,
+             afkPhase: String, afkSequence: UInt16, txCursor: Int, rxCursor: Int,
+             afkTXWraps: Int? = nil, afkRXWraps: Int? = nil,
+             displayIRQDelivered: Bool, displayIRQInput: String?,
+             swapEndWord4: UInt32, swapEndWord36: UInt32, programmedPlanes: Int,
+             displayWidth: Int, displayHeight: Int, displayStride: Int,
+             layerRect: [Int], totalCheckedBytes: Int, distinctScanoutFrames: Bool,
+             swaps: [DCPFrameSwap]) {
+            self.deliveryMode = deliveryMode
+            self.dcpStop = dcpStop
+            self.dcpChangedTextPages = dcpChangedTextPages
+            self.afkPhase = afkPhase
+            self.afkSequence = afkSequence
+            self.txCursor = txCursor
+            self.rxCursor = rxCursor
+            self.afkTXWraps = afkTXWraps
+            self.afkRXWraps = afkRXWraps
+            self.displayIRQDelivered = displayIRQDelivered
+            self.displayIRQInput = displayIRQInput
+            self.swapEndWord4 = swapEndWord4
+            self.swapEndWord36 = swapEndWord36
+            self.programmedPlanes = programmedPlanes
+            self.displayWidth = displayWidth
+            self.displayHeight = displayHeight
+            self.displayStride = displayStride
+            self.layerRect = layerRect
+            self.totalCheckedBytes = totalCheckedBytes
+            self.distinctScanoutFrames = distinctScanoutFrames
+            self.swaps = swaps
+        }
     }
 
     struct RenderedFrame: Equatable {
@@ -174,6 +228,9 @@ final class VPhoneGFXG14Bridge {
         let dcpScanout: DCPScanout?
         let computeDispatches: Int?
         let computeDispatchSHA256s: [String]?
+        let vdmDispatches: Int?
+        let vdmDispatchAddresses: [String]?
+        let vdmDispatchSHA256s: [String]?
         let renderFrames: Int?
         let renderFrameSHA256s: [String]?
         let renderTargetAddresses: [String]?
@@ -192,6 +249,8 @@ final class VPhoneGFXG14Bridge {
              nonzeroPixels: Int?, cornerPixelBGRA: String?, centerPixelBGRA: String?,
              renderOutputSHA256: String?, attachmentRangeReleased: Bool?, dcpScanout: DCPScanout?,
              computeDispatches: Int? = nil, computeDispatchSHA256s: [String]? = nil,
+             vdmDispatches: Int? = nil, vdmDispatchAddresses: [String]? = nil,
+             vdmDispatchSHA256s: [String]? = nil,
              renderFrames: Int? = nil, renderFrameSHA256s: [String]? = nil,
              renderTargetAddresses: [String]? = nil,
              faultedVA: String? = nil, faultInterruptCount: Int? = nil,
@@ -232,6 +291,9 @@ final class VPhoneGFXG14Bridge {
             self.dcpScanout = dcpScanout
             self.computeDispatches = computeDispatches
             self.computeDispatchSHA256s = computeDispatchSHA256s
+            self.vdmDispatches = vdmDispatches
+            self.vdmDispatchAddresses = vdmDispatchAddresses
+            self.vdmDispatchSHA256s = vdmDispatchSHA256s
             self.renderFrames = renderFrames
             self.renderFrameSHA256s = renderFrameSHA256s
             self.renderTargetAddresses = renderTargetAddresses
@@ -261,6 +323,8 @@ final class VPhoneGFXG14Bridge {
                    attachmentRangeReleased: attachmentRangeReleased,
                    dcpScanout: dcpScanout ?? self.dcpScanout,
                    computeDispatches: computeDispatches, computeDispatchSHA256s: computeDispatchSHA256s,
+                   vdmDispatches: vdmDispatches, vdmDispatchAddresses: vdmDispatchAddresses,
+                   vdmDispatchSHA256s: vdmDispatchSHA256s,
                    renderFrames: renderFrames, renderFrameSHA256s: renderFrameSHA256s,
                    renderTargetAddresses: renderTargetAddresses,
                    faultedVA: faultedVA, faultInterruptCount: faultInterruptCount,
@@ -278,6 +342,9 @@ final class VPhoneGFXG14Bridge {
     static let outputBufferVA: UInt64 = 0x0000_0001_0001_0000
     static let vertexBufferVA: UInt64 = 0x0000_0001_0001_4000
     static let cdmStream2VA: UInt64 = 0x0000_0001_0001_8000
+    /// Secondary RO VDM stream page reusing UAT context-1 `L3[6]` for H21 TA/3D
+    /// cross-priority preemption workloads (no CDM stream runs on those workloads).
+    static let vdmStream2VA: UInt64 = cdmStream2VA
     static let computeInput2VA: UInt64 = 0x0000_0001_0001_C000
     /// Secondary RW render target mapped exclusively at UAT context-1 `L3[8]`
     /// for H18 double-buffered multi-frame AGX -> DCP workloads so Frame 1
@@ -337,6 +404,10 @@ final class VPhoneGFXG14Bridge {
     private var computeSampleOutputs: [Float]?
 
     private var stagedTA: StagedTA?
+    private var stagedTAsByVDM = [UInt64: StagedTA]()
+    private var vdmDispatches = 0
+    private var vdmDispatchAddresses = [UInt64]()
+    private var vdmDispatchSHA256s = [String]()
     private var render3DShaderBase: UInt64?
     private var render3DWidth: Int?
     private var render3DHeight: Int?
@@ -363,7 +434,7 @@ final class VPhoneGFXG14Bridge {
     init(workload: Workload) throws {
         self.workload = workload
         let page = UInt64(VPhoneDeviceRAM.pageSize)
-        let pageCount = workload.isDoubleBufferedMultiFrame ? 13 : 12
+        let pageCount = workload.mapsSecondaryOutputBuffer ? 13 : 12
         let ram = try VPhoneDeviceRAM(base: Self.gpuRAMBase, size: pageCount * Int(page))
 
         // Build real 3-level Apple UAT page tables for context 1 at pages 0..3:
@@ -400,7 +471,7 @@ final class VPhoneGFXG14Bridge {
         try ram.storeWord(vertexPagePA | rwFlags, at: l3PA + 5 * 8)
         try ram.storeWord(cdm2PagePA | roFlags, at: l3PA + 6 * 8)
         try ram.storeWord(input2PagePA | roFlags, at: l3PA + 7 * 8)
-        if workload.isDoubleBufferedMultiFrame {
+        if workload.mapsSecondaryOutputBuffer {
             try ram.storeWord(output2PagePA | rwFlags, at: l3PA + 8 * 8)
         }
 
@@ -433,7 +504,8 @@ final class VPhoneGFXG14Bridge {
             try ram.store(cdm2Page, at: cdm2PagePA)
             try ram.store(inputPage, at: inputPagePA)
         case .multiFrame, .multiFrameDCPNoIRQ, .multiFrameDCP, .multiFrameDCPLive,
-             .streamCycle, .streamCycleDCP, .streamLiveDCP:
+             .streamCycle, .streamCycleDCP, .streamLiveDCP,
+             .streamWrap, .streamWrapDCP, .streamWrapLiveDCP:
             let (shaderPage, cdmPage, cdm2Page, vdmPage, inputPage, input2Page) = Self.buildMultiFramePages()
             try ram.store(shaderPage, at: shaderPagePA)
             try ram.store(cdmPage, at: cdmPagePA)
@@ -441,6 +513,11 @@ final class VPhoneGFXG14Bridge {
             try ram.store(vdmPage, at: vdmPagePA)
             try ram.store(inputPage, at: inputPagePA)
             try ram.store(input2Page, at: input2PagePA)
+        case .taPreemptTrap, .taPreemptResume, .render3DPreemptTrap, .render3DPreemptResume:
+            let (shaderPage, vdmPage, vdm2Page) = Self.buildDualVDMPages()
+            try ram.store(shaderPage, at: shaderPagePA)
+            try ram.store(vdmPage, at: vdmPagePA)
+            try ram.store(vdm2Page, at: cdm2PagePA)
         case .faultPage, .faultRecover, .nonMMUFaultTrap, .nonMMUFaultRecover:
             let (shaderPage, cdmPage, cdm2Page, inputPage) = Self.buildFaultPages()
             try ram.store(shaderPage, at: shaderPagePA)
@@ -580,9 +657,14 @@ final class VPhoneGFXG14Bridge {
                                    shaderBase: shaderBase, layer: 0)
             let draws = try vdm.records(in: command)
             guard !draws.isEmpty else { throw VPhoneT8110Error("Empty VDM draw stream") }
-            stagedTA = StagedTA(vdmStreamBase: vdmBase, vdmStreamLength: command.count,
-                                shaderBase: shaderBase, width: width, height: height, tiles: tilesWord)
-            status = "ta-staged"
+            let staged = StagedTA(vdmStreamBase: vdmBase, vdmStreamLength: command.count,
+                                  shaderBase: shaderBase, width: width, height: height, tiles: tilesWord)
+            stagedTA = staged
+            stagedTAsByVDM[vdmBase] = staged
+            vdmDispatches += 1
+            vdmDispatchAddresses.append(vdmBase)
+            vdmDispatchSHA256s.append(Self.sha256Hex(command))
+            status = (workload == .taPreemptTrap || workload == .taPreemptResume) ? "completed" : "ta-staged"
             return true
         } catch {
             stagedTA = StagedTA(vdmStreamBase: vdmBase, vdmStreamLength: 0,
@@ -613,7 +695,8 @@ final class VPhoneGFXG14Bridge {
         render3DHeight = height
         render3DTiles = tilesWord
         do {
-            guard let ta = stagedTA, ta.vdmStreamLength > 0 else {
+            let tvbTilemap = registers[VPhoneGFXSGXIO.tvbTilemapOffset] ?? 0
+            guard let ta = (stagedTAsByVDM[tvbTilemap] ?? stagedTA), ta.vdmStreamLength > 0 else {
                 throw VPhoneT8110Error("3D kick without staged TA VDM stream")
             }
             guard width == ta.width, height == ta.height, tilesWord == ta.tiles, shaderBase == ta.shaderBase else {
@@ -699,7 +782,7 @@ final class VPhoneGFXG14Bridge {
             throw VPhoneT8110Error("Missing rendered AGX frame \(index)")
         }
         let frame = renderedFrames[index]
-        let isResidentInUAT = workload.isDoubleBufferedMultiFrame &&
+        let isResidentInUAT = workload.mapsSecondaryOutputBuffer &&
             (!workload.isStreamMultiFrame || index >= renderedFrames.count - 2)
         if isResidentInUAT {
             let live = try dma.capture(at: frame.address, count: frame.bytes).data
@@ -759,9 +842,10 @@ final class VPhoneGFXG14Bridge {
             ? ((registers[VPhoneGFXSGXIO.attachmentRange0EndOffset] ?? 1) == 0)
             : nil
         let isH18 = workload.isDoubleBufferedMultiFrame
+        let isH21 = workload.isH21Preempt
         let isH17 = workload == .concurrentPipes || workload == .multiSlot ||
             workload == .multiFrame || workload == .faultPage || workload == .faultRecover ||
-            isH18 || workload.isH19
+            isH18 || workload.isH19 || isH21
         return Report(workload: workload.rawValue,
                       status: status,
                       rejectionStage: rejectionStage,
@@ -798,9 +882,12 @@ final class VPhoneGFXG14Bridge {
                       dcpScanout: dcpScanout,
                       computeDispatches: isH17 && computeDispatches > 0 ? computeDispatches : nil,
                       computeDispatchSHA256s: isH17 && !computeDispatchSHA256s.isEmpty ? computeDispatchSHA256s : nil,
+                      vdmDispatches: isH21 && vdmDispatches > 0 ? vdmDispatches : nil,
+                      vdmDispatchAddresses: isH21 && !vdmDispatchAddresses.isEmpty ? vdmDispatchAddresses.map(hex) : nil,
+                      vdmDispatchSHA256s: isH21 && !vdmDispatchSHA256s.isEmpty ? vdmDispatchSHA256s : nil,
                       renderFrames: isH17 && renderFrames > 0 ? renderFrames : nil,
                       renderFrameSHA256s: isH17 && !renderFrameSHA256s.isEmpty ? renderFrameSHA256s : nil,
-                      renderTargetAddresses: isH18 && !renderedFrames.isEmpty ? renderedFrames.map { hex($0.address) } : nil,
+                      renderTargetAddresses: (isH18 || isH21) && !renderedFrames.isEmpty ? renderedFrames.map { hex($0.address) } : nil,
                       faultedVA: faultedVA.map(hex),
                       faultInterruptCount: isH17 && faultInterruptCount > 0 ? faultInterruptCount : nil,
                       dcpMultiFrameScanout: isH18 ? dcpMultiFrameScanout : nil)
@@ -1067,15 +1154,17 @@ final class VPhoneGFXG14Bridge {
         return (shader, cdm, vdm, input)
     }
 
-    /// Eight geometrically distinct animated clip-space triangles on the exact
+    /// Sixty-four geometrically distinct animated clip-space triangles on the exact
     /// integral `64×64` viewport grid (exact binary floats in multiples of `0.125`)
-    /// for H20 continuous 8-frame (`VPhoneDCPAFK.Series.cycle`) AGX -> DCP streaming.
-    /// Frames 0 and 1 match `chainVertexPreimages()` (`7affec9e...`) and
-    /// `frame2VertexPreimages()` (`a08aa8dd...`) verbatim.
+    /// for H20 8-frame (`Series.cycle`) and H21 64-frame (`Series.stream`) streaming.
+    /// Frames `0 ..< 8` match H20 verbatim (with frames 0 and 1 matching H16/H18
+    /// `7affec9e...` and `a08aa8dd...`), while frames `8 ..< 64` span 56 unique
+    /// grid-aligned triangles so all 64 Compute/3D/DCP scanout digests are distinct.
     static let streamFrameCount = VPhoneDCPAFK.Series.cycle.rawValue
+    static let streamWrapFrameCount = VPhoneDCPAFK.Series.stream.rawValue
 
     static func streamVertexPreimages(frameIndex: Int) -> [Float] {
-        let triangles: [[(Float, Float)]] = [
+        let baseTriangles: [[(Float, Float)]] = [
             [(-0.5, -0.5), (0.0, 0.5), (0.5, -0.5)],
             [(-0.75, 0.5), (0.0, -0.5), (0.75, 0.5)],
             [(-0.5, -0.75), (-0.5, 0.75), (0.75, 0.0)],
@@ -1085,7 +1174,22 @@ final class VPhoneGFXG14Bridge {
             [(-0.625, -0.375), (0.125, 0.75), (0.625, -0.625)],
             [(-0.625, 0.625), (-0.125, -0.75), (0.625, 0.375)],
         ]
-        let tri = triangles[((frameIndex % triangles.count) + triangles.count) % triangles.count]
+        let idx = ((frameIndex % streamWrapFrameCount) + streamWrapFrameCount) % streamWrapFrameCount
+        let tri: [(Float, Float)]
+        if idx < baseTriangles.count {
+            tri = baseTriangles[idx]
+        } else {
+            let k = idx - baseTriangles.count
+            let a = k % 7
+            let b = k / 7
+            let x0: Float = -0.875 + Float(a % 4) * 0.125
+            let y0: Float = -0.875 + Float(b % 4) * 0.125
+            let x1: Float = -0.375 + Float(a) * 0.125
+            let y1: Float = 0.5 + Float(b / 4) * 0.25
+            let x2: Float = 0.875 - Float((a + b) % 4) * 0.125
+            let y2: Float = -0.75 + Float((b / 2) % 4) * 0.125
+            tri = [(x0, y0), (x1, y1), (x2, y2)]
+        }
         let targets: [(Float, Float)] = [
             (-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0),
             tri[0], tri[1], tri[2],
@@ -1096,6 +1200,69 @@ final class VPhoneGFXG14Bridge {
             preimages += [0, ty * 4.0, (tx - 0.25) * 2.0, 1.0]
         }
         return preimages
+    }
+
+    /// Two independent static-vertex VDM streams for H21 TA and 3D cross-priority
+    /// preemption probes:
+    /// - `vdmStreamVA` (`0x1_0000_8000`): Frame 1 quad + upright RGB triangle (`7affec9e...`)
+    /// - `vdmStream2VA` (`0x1_0001_8000`): Frame 2 quad + inverted RGB triangle (`a08aa8dd...`)
+    private static func buildDualVDMPages() -> (shader: Data, vdm0: Data, vdm1: Data) {
+        let pageSize = VPhoneDeviceRAM.pageSize
+        var (shader, vdm0) = buildDrawPages(malformedVDM: false, computedVertices: false)
+        var vdm1 = Data(count: pageSize)
+
+        // Secondary Mesh 1 VS USC at shader + 0x280 with uniform table at shader + 0x440
+        // reading the inverted Frame 2 triangle vertices from vdmStream2VA + 0x840.
+        shader.putLE(((shaderHeapVA + 0x440) << 24) | 0x80_001D, at: 0x280)
+        shader.putLE(UInt32(0x904D), at: 0x288)
+        shader.putLE(UInt16(0x0C0D), at: 0x28C)
+        shader.putLE(UInt32(0x540), at: 0x28E)
+        shader.putLE(UInt32(0x0100_028D), at: 0x292)
+        shader.putLE(UInt16(0x88), at: 0x296)
+        shader.putLE(vdmStream2VA + 0x840, at: 0x440)
+        shader.putLE(vdmStreamVA + 0x900, at: 0x448)
+
+        let halfW = Float(renderWidth) / 2
+        let halfH = Float(renderHeight) / 2
+        let viewport: [Float] = [halfW, halfW, halfH, -halfH, 0, 1]
+
+        vdm1.putLE(UInt32((1 << 23) | (1 << 11)), at: 0x100)
+        for (i, value) in viewport.enumerated() { vdm1.putLE(value.bitPattern, at: 0x108 + i * 4) }
+        vdm1.putLE(UInt32(0), at: 0x120)
+        vdm1.putLE(UInt32(0x300), at: 0x124)
+
+        vdm1.putLE(UInt32((1 << 23) | (1 << 11) | (1 << 17) | (1 << 18)), at: 0x140)
+        for (i, value) in viewport.enumerated() { vdm1.putLE(value.bitPattern, at: 0x148 + i * 4) }
+        vdm1.putLE(UInt32(1 << 16), at: 0x160)
+        vdm1.putLE(UInt32(4 << 16), at: 0x164)
+        vdm1.putLE(UInt32(0x1_0000), at: 0x168)
+        vdm1.putLE(UInt32(0x340), at: 0x16C)
+        vdm1.putLE(UInt32(0x700), at: 0x170)
+
+        let tri2Vertices: [Float] = [
+            -0.75,  0.5, 0, 1,
+             0.0,  -0.5, 0, 1,
+             0.75,  0.5, 0, 1,
+        ]
+        for (i, v) in tri2Vertices.enumerated() { vdm1.putLE(v.bitPattern, at: 0x840 + i * 4) }
+
+        let ppp0VA = vdmStream2VA + 0x100
+        let ppp1VA = vdmStream2VA + 0x140
+        let stripDraw = UInt32((3 << 29) | (7 << 22)) | (VPhoneAGXMesh.Primitive.triangleStrip.rawValue << 8)
+        let triDraw = UInt32((3 << 29) | (7 << 22)) | (VPhoneAGXMesh.Primitive.triangles.rawValue << 8)
+        let words: [UInt32] = [
+            UInt32(12 << 8) | UInt32((ppp0VA >> 32) & 0xFF), UInt32(truncatingIfNeeded: ppp0VA),
+            2 << 29 | 14, 2, 0x200, 0x0404,
+            stripDraw, 4, 1, 0,
+            UInt32(14 << 8) | UInt32((ppp1VA >> 32) & 0xFF), UInt32(truncatingIfNeeded: ppp1VA),
+            2 << 29 | 14, 2, 0x280, 0x0808,
+            triDraw, 3, 1, 0,
+            6 << 29,
+        ]
+        for (index, word) in words.enumerated() {
+            vdm1.putLE(word, at: index * 4)
+        }
+        return (shader, vdm0, vdm1)
     }
 
     /// Second-frame clip-space preimages for `vphone_scale` producing an inverted

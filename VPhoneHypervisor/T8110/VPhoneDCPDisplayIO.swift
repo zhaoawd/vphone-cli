@@ -4,15 +4,18 @@ import Foundation
 /// syndrome. Admit only the 64-bit immediate forms with distinct general
 /// registers. The guest's reported virtual address must match writeback.
 struct VPhoneARM64PreIndex {
-    let base, data: UInt32
+    let base, data, width: UInt32
     let store: Bool
     let displacement: Int
 
-    init?(word: UInt32, syndrome: UInt64) {
+    init?(word: UInt32, syndrome: UInt64, allow32Bit: Bool = false) {
         // Data abort from EL1, no valid instruction syndrome, stage-2
         // translation fault. No sign extension, atomics or pair transfers.
-        guard syndrome & ~UInt64(0x40) == 0x9200_0006, word >> 24 == 0xF8,
+        let top = word >> 24
+        guard syndrome & ~UInt64(0x40) == 0x9200_0006,
+              top == 0xF8 || (allow32Bit && top == 0xB8),
               word & (1 << 23 | 1 << 21) == 0, (word >> 10) & 3 == 3 else { return nil }
+        width = top == 0xF8 ? 8 : 4
         base = (word >> 5) & 31
         data = word & 31
         store = word & (1 << 22) == 0
@@ -23,7 +26,7 @@ struct VPhoneARM64PreIndex {
     func matches(base: UInt64, far: UInt64) -> Bool {
         let (address, overflow) = displacement < 0 ? base.subtractingReportingOverflow(UInt64(-displacement)) :
             base.addingReportingOverflow(UInt64(displacement))
-        return !overflow && address == far && far.isMultiple(of: 8)
+        return !overflow && address == far && far.isMultiple(of: UInt64(width))
     }
 }
 

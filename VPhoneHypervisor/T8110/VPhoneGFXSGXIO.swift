@@ -35,11 +35,17 @@ import Foundation
 ///   and `+0x10200` CDM context RW32) grounded in unmodified `a000`/`b000`
 ///   `AGFARecoverFromFault` (`0x006b04..0x006f5c`), `AGFAPowerHandlePowerDown`
 ///   (`0x00c870`), and P-state down (`0x021544..0x021548`).
-/// - `.submitG14Preempt`: models `.submitG14` plus the 2 empirically hit
-///   32-bit write-only CDM hardware preemption and resume registers
-///   (`+0x10088` `CDM_PREEMPT` written by `0x12264`, `+0x10188`
-///   `CDM_RESUME_KICK` written by `StartCompute` `0x17520 -> 0x16924`), plus
-///   preempted-slot reporting on bit 1 of `+0x1a450` (`CDM_CS_STATUS`).
+/// - `.submitG14Preempt`: models `.submitG14` plus the empirically hit hardware
+///   preemption, state-save, and resume registers across all three pipes:
+///   - CDM: `+0x10088` (`CDM_PREEMPT`, W32), `+0x10188` (`CDM_RESUME_KICK`, W32),
+///     and preempted-slot bit 1 on `+0x1a450` (`CDM_CS_STATUS`).
+///   - TA/VDM: `+0x16850` (`VDM_KICK`, RW32 probe/resume=5), `+0x168b0`
+///     (`VDM_PREEMPT`, W32), `+0x16918` (`VDM_RESUME_SCENE`, W64), `+0x16950`/
+///     `+0x16958` (RW64 state save/restore), and preempted-slot bit 1 on
+///     `+0x168b8` (`VDM_STATUS`).
+///   - 3D/ISP: `+0x10040` (`ISP_KICK`, RW32 probe), `+0x16020` (`ISP_PREEMPT`,
+///     W32), `+0x16908`/`+0x168d8` (RO64 state save), `+0x10038` (RW32 resume
+///     flag RMW), and bit 0 = 0 on `+0x16038` (`ISP_STATUS`).
 /// - `.submitG14NonMMUFault`: models `.submitG14Fault` plus the 4 empirically
 ///   hit 64-bit non-MMU GPU fault control/info registers (`+0x11100`,
 ///   `+0x11120`, `+0x11140` RW64 programmed by `AGFACREInit` `0x95bc..0x9868`,
@@ -87,6 +93,10 @@ struct VPhoneGFXSGXIO {
         let gpuFaultIRQDeliveries: Int?
         let cdmPreempts: Int?
         let cdmResumeKicks: Int?
+        let vdmPreempts: Int?
+        let vdmResumeKicks: Int?
+        let render3DPreempts: Int?
+        let render3DResumeKicks: Int?
         let gpuNonMMUFaultIRQDeliveries: Int?
 
         init(cdmKicks: Int, vdmKicks: Int, render3DKicks: Int? = nil,
@@ -99,6 +109,10 @@ struct VPhoneGFXSGXIO {
              gpuFaultIRQDeliveries: Int? = nil,
              cdmPreempts: Int? = nil,
              cdmResumeKicks: Int? = nil,
+             vdmPreempts: Int? = nil,
+             vdmResumeKicks: Int? = nil,
+             render3DPreempts: Int? = nil,
+             render3DResumeKicks: Int? = nil,
              gpuNonMMUFaultIRQDeliveries: Int? = nil) {
             self.cdmKicks = cdmKicks
             self.vdmKicks = vdmKicks
@@ -114,6 +128,10 @@ struct VPhoneGFXSGXIO {
             self.gpuFaultIRQDeliveries = gpuFaultIRQDeliveries
             self.cdmPreempts = cdmPreempts
             self.cdmResumeKicks = cdmResumeKicks
+            self.vdmPreempts = vdmPreempts
+            self.vdmResumeKicks = vdmResumeKicks
+            self.render3DPreempts = render3DPreempts
+            self.render3DResumeKicks = render3DResumeKicks
             self.gpuNonMMUFaultIRQDeliveries = gpuNonMMUFaultIRQDeliveries
         }
     }
@@ -135,6 +153,7 @@ struct VPhoneGFXSGXIO {
     static let taDimensionsOffset: UInt64 = 0x1_0128
     static let taTilesOffset: UInt64 = 0x1_01B8
     static let cdmContextOffset: UInt64 = 0x1_0200
+    static let ispControlOffset: UInt64 = 0x1_0038
     static let ispKickOffset: UInt64 = 0x1_0040
     static let cdmKickOffset: UInt64 = 0x1_0180
     static let cdmResumeKickOffset: UInt64 = 0x1_0188
@@ -143,11 +162,21 @@ struct VPhoneGFXSGXIO {
     static let nonMMUFaultControl3DOffset: UInt64 = 0x1_1120
     static let nonMMUFaultControlCDMOffset: UInt64 = 0x1_1140
     static let render3DDimensionsOffset: UInt64 = 0x1_5210
+    static let ispPreemptOffset: UInt64 = 0x1_6020
     static let render3DStatusOffset: UInt64 = 0x1_6038
     static let tvbTilemapOffset: UInt64 = 0x1_6428
     static let vdmKickOffset: UInt64 = 0x1_6850
     static let vdmControlStreamBaseOffset: UInt64 = 0x1_6880
+    static let vdmPreemptOffset: UInt64 = 0x1_68B0
+    static let vdmStatusOffset: UInt64 = 0x1_68B8
     static let tvbSceneOffset: UInt64 = 0x1_68C0
+    static let ispPreemptSave1Offset: UInt64 = 0x1_68D8
+    static let ispPreemptSave0Offset: UInt64 = 0x1_6908
+    static let vdmResumeSceneOffset: UInt64 = 0x1_6918
+    static let vdmPreemptStateLoOffset: UInt64 = 0x1_6950
+    static let vdmPreemptStateHiOffset: UInt64 = 0x1_6958
+    static let ispPreemptSave0Token: UInt64 = 0x4832_3133_4400_0001
+    static let ispPreemptSave1Token: UInt64 = 0x4832_3133_4400_0002
     static let mmuFaultInfoOffset: UInt64 = 0x1_7030
     static let attachmentRange0StartOffset: UInt64 = 0x1_7040
     static let attachmentRange0EndOffset: UInt64 = 0x1_7048
@@ -310,7 +339,11 @@ struct VPhoneGFXSGXIO {
     private(set) var cdmPreemptCount = 0
     private(set) var cdmResumeKickCount = 0
     private(set) var vdmKickCount = 0
+    private(set) var vdmPreemptCount = 0
+    private(set) var vdmResumeKickCount = 0
     private(set) var render3DKickCount = 0
+    private(set) var render3DPreemptCount = 0
+    private(set) var render3DResumeKickCount = 0
     private(set) var lastCDMSlotMask: UInt64 = 1
     private(set) var lastVDMSlotMask: UInt64 = 1
     private(set) var last3DSlotMask: UInt64 = 1
@@ -326,14 +359,18 @@ struct VPhoneGFXSGXIO {
     private(set) var cdmCompleteMask: UInt64 = 0
     private(set) var cdmPreemptedSlotMask: UInt64 = 0
     private(set) var taCompleteMask: UInt64 = 0
+    private(set) var taPreemptedSlotMask: UInt64 = 0
     private(set) var render3DCompleteMask: UInt64 = 0
+    private(set) var render3DPreemptedSlotMask: UInt64 = 0
     private(set) var render3DStatus: UInt64 = 0
     private(set) var mmuFaultInfo: UInt64 = 0
     private(set) var nonMMUFaultInfo: UInt64 = 0
     private(set) var pendingCDMKicks = [KickRecord]()
     private(set) var pendingCDMPreemptSlots = [UInt32]()
     private(set) var pendingVDMKicks = [KickRecord]()
+    private(set) var pendingVDMPreemptSlots = [UInt32]()
     private(set) var pending3DKicks = [KickRecord]()
+    private(set) var pending3DPreemptSlots = [UInt32]()
     private(set) var observedCDMSlots = [UInt32]()
     private(set) var maxConcurrentCDMSlots = 0
     private(set) var maxConcurrentPipes = 0
@@ -341,8 +378,13 @@ struct VPhoneGFXSGXIO {
     private(set) var log = [Access]()
 
     var hasPendingGPUIRQ: Bool { gpuIRQStatus != 0 }
-    var hasPendingPreempt: Bool { !pendingCDMPreemptSlots.isEmpty }
-    var hasPendingKick: Bool { !pendingCDMKicks.isEmpty || !pendingVDMKicks.isEmpty || !pending3DKicks.isEmpty }
+    var hasPendingCDMKick: Bool { !pendingCDMKicks.isEmpty }
+    var hasPendingVDMKick: Bool { !pendingVDMKicks.isEmpty }
+    var hasPending3DKick: Bool { !pending3DKicks.isEmpty }
+    var hasPendingPreempt: Bool {
+        !pendingCDMPreemptSlots.isEmpty || !pendingVDMPreemptSlots.isEmpty || !pending3DPreemptSlots.isEmpty
+    }
+    var hasPendingKick: Bool { hasPendingCDMKick || hasPendingVDMKick || hasPending3DKick }
 
     private var isSubmitNonMMUFaultProfile: Bool { profile == .submitG14NonMMUFault }
     private var isSubmitFaultProfile: Bool { profile == .submitG14Fault || isSubmitNonMMUFaultProfile }
@@ -356,7 +398,10 @@ struct VPhoneGFXSGXIO {
         func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
         let includeExtended = observedCDMSlots.count > 1 || maxConcurrentPipes > 1 ||
             gpuFaultIRQDeliveredCount > 0 || isSubmitFaultProfile || isSubmitPreemptProfile
-        let includePreempt = isSubmitPreemptProfile || cdmPreemptCount > 0 || cdmResumeKickCount > 0
+        let includeCDMPreempt = (isSubmitPreemptProfile && vdmPreemptCount == 0 && render3DPreemptCount == 0) ||
+            cdmPreemptCount > 0 || cdmResumeKickCount > 0
+        let includeVDMPreempt = vdmPreemptCount > 0 || vdmResumeKickCount > 0
+        let include3DPreempt = render3DPreemptCount > 0 || render3DResumeKickCount > 0
         let includeNonMMU = isSubmitNonMMUFaultProfile || gpuNonMMUFaultIRQDeliveredCount > 0
         return KickSummary(cdmKicks: cdmKickCount,
                            vdmKicks: vdmKickCount,
@@ -370,8 +415,12 @@ struct VPhoneGFXSGXIO {
                            maxConcurrentCDMSlots: includeExtended ? maxConcurrentCDMSlots : nil,
                            maxConcurrentPipes: includeExtended ? maxConcurrentPipes : nil,
                            gpuFaultIRQDeliveries: includeExtended ? gpuFaultIRQDeliveredCount : nil,
-                           cdmPreempts: includePreempt ? cdmPreemptCount : nil,
-                           cdmResumeKicks: includePreempt ? cdmResumeKickCount : nil,
+                           cdmPreempts: includeCDMPreempt ? cdmPreemptCount : nil,
+                           cdmResumeKicks: includeCDMPreempt ? cdmResumeKickCount : nil,
+                           vdmPreempts: includeVDMPreempt ? vdmPreemptCount : nil,
+                           vdmResumeKicks: includeVDMPreempt ? vdmResumeKickCount : nil,
+                           render3DPreempts: include3DPreempt ? render3DPreemptCount : nil,
+                           render3DResumeKicks: include3DPreempt ? render3DResumeKickCount : nil,
                            gpuNonMMUFaultIRQDeliveries: includeNonMMU ? gpuNonMMUFaultIRQDeliveredCount : nil)
     }
 
@@ -408,10 +457,22 @@ struct VPhoneGFXSGXIO {
         return slots
     }
 
+    mutating func takePendingVDMPreemptSlots() -> [UInt32] {
+        let slots = pendingVDMPreemptSlots
+        pendingVDMPreemptSlots.removeAll(keepingCapacity: true)
+        return slots
+    }
+
     mutating func takePendingVDMKicks() -> [KickRecord] {
         let kicks = pendingVDMKicks
         pendingVDMKicks.removeAll(keepingCapacity: true)
         return kicks
+    }
+
+    mutating func takePending3DPreemptSlots() -> [UInt32] {
+        let slots = pending3DPreemptSlots
+        pending3DPreemptSlots.removeAll(keepingCapacity: true)
+        return slots
     }
 
     mutating func takePending3DKicks() -> [KickRecord] {
@@ -463,6 +524,23 @@ struct VPhoneGFXSGXIO {
         gpuIRQStatus |= Self.gpuIRQBitCDM
         cdmCompleteMask |= slotMask
         cdmIRQDeliveredCount += 1
+    }
+
+    mutating func raiseTAPreemptCompletionIRQ(slotMask: UInt64) {
+        guard isSubmitPreemptProfile, slotMask != 0 else { return }
+        taPreemptedSlotMask |= slotMask
+        gpuIRQStatus |= Self.gpuIRQBitTA
+        taCompleteMask |= slotMask
+        vdmIRQDeliveredCount += 1
+    }
+
+    mutating func raise3DPreemptCompletionIRQ(slotMask: UInt64) {
+        guard isSubmitPreemptProfile, slotMask != 0 else { return }
+        render3DPreemptedSlotMask |= slotMask
+        render3DStatus = 0
+        gpuIRQStatus |= Self.gpuIRQBit3D
+        render3DCompleteMask |= slotMask
+        render3DIRQDeliveredCount += 1
     }
 
     mutating func raiseGPUFaultIRQ(mmuFaultInfo: UInt64) {
@@ -528,28 +606,91 @@ struct VPhoneGFXSGXIO {
                 return value
             }
             if offset == Self.vdmKickOffset {
-                guard let write else { return nil }
-                let value = write & 0xFFFF_FFFF
                 let slot = (registers[Self.taSlotSelectOffset] ?? 0) & 63
+                guard let write else {
+                    guard isSubmitPreemptProfile else { return nil }
+                    let active = pendingVDMKicks.contains(where: { $0.slot == UInt32(slot) })
+                    let value: UInt64 = active ? 0x1_0000 : 0
+                    log.append(.init(offset: offset, width: width, write: false, value: value))
+                    return value
+                }
+                let value = write & 0xFFFF_FFFF
+                if isSubmitPreemptProfile, value == 2 {
+                    registers[offset] = value
+                    log.append(.init(offset: offset, width: width, write: true, value: value))
+                    return value
+                }
                 lastVDMSlotMask = UInt64(1) << slot
+                taPreemptedSlotMask &= ~lastVDMSlotMask
                 vdmKickCount += 1
+                if isSubmitPreemptProfile, value == 5 {
+                    vdmResumeKickCount += 1
+                }
                 registers[offset] = value
                 pendingVDMKicks.append(KickRecord(slot: UInt32(slot), registers: registers))
                 updateConcurrencyHighWater()
                 log.append(.init(offset: offset, width: width, write: true, value: value))
                 return value
             }
-            if is3D, offset == Self.ispKickOffset {
+            if isSubmitPreemptProfile, offset == Self.vdmPreemptOffset {
                 guard let write else { return nil }
                 let value = write & 0xFFFF_FFFF
+                let slot = UInt32((registers[Self.taSlotSelectOffset] ?? 0) & 63)
+                vdmPreemptCount += 1
+                registers[offset] = value
+                pendingVDMKicks.removeAll(where: { $0.slot == slot })
+                pendingVDMPreemptSlots.append(slot)
+                log.append(.init(offset: offset, width: width, write: true, value: value))
+                return value
+            }
+            if is3D, offset == Self.ispKickOffset {
                 let slot = (registers[Self.render3DSlotSelectOffset] ?? 0) & 63
+                guard let write else {
+                    guard isSubmitPreemptProfile else { return nil }
+                    let active = pending3DKicks.contains(where: { $0.slot == UInt32(slot) })
+                    let value: UInt64 = active ? 0x2_0000 : 0
+                    log.append(.init(offset: offset, width: width, write: false, value: value))
+                    return value
+                }
+                let value = write & 0xFFFF_FFFF
+                if isSubmitPreemptProfile, value == 2 {
+                    registers[offset] = value
+                    log.append(.init(offset: offset, width: width, write: true, value: value))
+                    return value
+                }
                 last3DSlotMask = UInt64(1) << slot
+                render3DPreemptedSlotMask &= ~last3DSlotMask
                 render3DKickCount += 1
+                if isSubmitPreemptProfile, ((registers[Self.ispControlOffset] ?? 0) & 0x10) != 0 {
+                    render3DResumeKickCount += 1
+                }
                 render3DStatus = 0
                 registers[offset] = value
                 pending3DKicks.append(KickRecord(slot: UInt32(slot), registers: registers))
                 updateConcurrencyHighWater()
                 log.append(.init(offset: offset, width: width, write: true, value: value))
+                return value
+            }
+            if isSubmitPreemptProfile, offset == Self.ispPreemptOffset {
+                guard let write else { return nil }
+                let value = write & 0xFFFF_FFFF
+                let slot = UInt32((registers[Self.render3DSlotSelectOffset] ?? 0) & 63)
+                render3DPreemptCount += 1
+                registers[offset] = value
+                pending3DKicks.removeAll(where: { $0.slot == slot })
+                pending3DPreemptSlots.append(slot)
+                log.append(.init(offset: offset, width: width, write: true, value: value))
+                return value
+            }
+            if isSubmitPreemptProfile, offset == Self.ispControlOffset {
+                let value: UInt64
+                if let write {
+                    value = write & 0xFFFF_FFFF
+                    registers[offset] = ((registers[offset] ?? 0) & 0xFFFF_FFFF_0000_0000) | value
+                } else {
+                    value = (registers[offset] ?? 0) & 0xFFFF_FFFF
+                }
+                log.append(.init(offset: offset, width: width, write: write != nil, value: value))
                 return value
             }
             if isSubmitFaultProfile,
@@ -593,6 +734,10 @@ struct VPhoneGFXSGXIO {
                 if isSubmitPreemptProfile, offset == Self.cdmStatusOffset {
                     let slot = (registers[Self.cdmSlotSelectOffset] ?? 0) & 63
                     let preempted = (cdmPreemptedSlotMask & (UInt64(1) << slot)) != 0
+                    value = preempted ? 2 : ((registers[offset] ?? 0) & 0xFFFF_FFFF)
+                } else if isSubmitPreemptProfile, offset == Self.vdmStatusOffset {
+                    let slot = (registers[Self.taSlotSelectOffset] ?? 0) & 63
+                    let preempted = (taPreemptedSlotMask & (UInt64(1) << slot)) != 0
                     value = preempted ? 2 : ((registers[offset] ?? 0) & 0xFFFF_FFFF)
                 } else {
                     value = (registers[offset] ?? 0) & 0xFFFF_FFFF
@@ -688,6 +833,32 @@ struct VPhoneGFXSGXIO {
         case Self.render3DStatusOffset where is3D:
             guard write == nil else { return nil }
             let value = render3DStatus
+            log.append(.init(offset: offset, width: width, write: false, value: value))
+            return value
+        case Self.vdmResumeSceneOffset where isSubmitPreemptProfile:
+            guard let write else { return nil }
+            registers[offset] = write
+            log.append(.init(offset: offset, width: width, write: true, value: write))
+            return write
+        case Self.vdmPreemptStateLoOffset where isSubmitPreemptProfile,
+             Self.vdmPreemptStateHiOffset where isSubmitPreemptProfile:
+            let value: UInt64
+            if let write {
+                registers[offset] = write
+                value = write
+            } else {
+                value = registers[offset] ?? 0
+            }
+            log.append(.init(offset: offset, width: width, write: write != nil, value: value))
+            return value
+        case Self.ispPreemptSave0Offset where isSubmitPreemptProfile:
+            guard write == nil else { return nil }
+            let value = Self.ispPreemptSave0Token
+            log.append(.init(offset: offset, width: width, write: false, value: value))
+            return value
+        case Self.ispPreemptSave1Offset where isSubmitPreemptProfile:
+            guard write == nil else { return nil }
+            let value = Self.ispPreemptSave1Token
             log.append(.init(offset: offset, width: width, write: false, value: value))
             return value
         case Self.mmuFaultInfoOffset where isSubmitFaultProfile:

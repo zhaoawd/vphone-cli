@@ -313,8 +313,12 @@ struct VPhoneASCFIFOTrace {
     private(set) var afk: VPhoneDCPAFK?
     private var box = VPhoneASCMailbox()
     private var savedOutboxStatus: UInt64?
+    private let customLogLimit: Int?
 
-    init() throws { try box.write(0x44, 4, 0x10) }
+    init(logLimit customLogLimit: Int? = nil) throws {
+        self.customLogLimit = customLogLimit
+        try box.write(0x44, 4, 0x10)
+    }
 
     private mutating func submit(_ data: UInt64, endpoint: UInt8 = 0) throws {
         // Posting a layer passes 128 AP messages including the syslog
@@ -670,7 +674,8 @@ struct VPhoneASCFIFOTrace {
     }
 
     mutating func access(_ pending: VPhoneASCIOP.Pending) -> UInt64? {
-        let limit = afk?.repeatIRQ == true ? 2048 + 32 * (afk?.series.additionalSwaps ?? 0) : 1024
+        let defaultLimit = afk?.repeatIRQ == true ? 2048 + 32 * (afk?.series.additionalSwaps ?? 0) : 1024
+        let limit = customLogLimit ?? defaultLimit
         guard log.count < limit else { return nil }
         let offset = pending.offset, width = pending.width
         let result: UInt64

@@ -224,12 +224,38 @@ struct VPhoneGFXUATLayout {
     static let h17F23DMicroOpOffset = 2 * pageSize + 0x1800
     static let h17F23DMicroseqOffset = 2 * pageSize + 0x2200
     /// H19 opt-in sub-offsets in unused tail of `h17Data` page 2 (`+0x2800..+0x2fff`)
-    /// for Priority-1 Compute TX ring and preemption resume flag (zero impact on H1-H18).
+    /// for Priority-1 TX ring and preemption resume flag/state (zero impact on H1-H18).
     static let h19LoComputeRingReadPtrOffset = 2 * pageSize + 0x2800
     static let h19LoComputeRingCachedWritePtrOffset = 2 * pageSize + 0x2840
     static let h19LoComputeRingWritePtrOffset = 2 * pageSize + 0x2880
     static let h19LoComputeRingEntriesOffset = 2 * pageSize + 0x28C0
     static let h19PreemptResumeFlagOffset = 2 * pageSize + 0x2940
+    /// H21 opt-in offsets reusing unused pages/tails in `h16Data` and `h17Data` (zero new UAT pages):
+    /// - 64-frame wraparound stream: full 256-entry (`0x1800` B) Compute & 3D TX rings in `h17Data` page 0,
+    ///   starting at TX slot 224 (`0xE0`) and Event RX slot 128 (`0x80`) to cross every ring wrap boundary.
+    /// - 3D cross-priority preemption: Priority-0 3D channel in `h16Data` + TA1/3D1 regs64 in `h17Data` page 2 tail.
+    static let h21LongStreamTXStart: UInt32 = 224
+    static let h21LongStreamEventStart: UInt32 = 128
+    static let h21LongComputeTXRingEntriesOffset = 0x0000
+    static let h21Long3DTXRingEntriesOffset = 0x1800
+    static let h21TA2Regs64Offset = 2 * pageSize + 0x2B00
+    static let h213D2Regs64Offset = 2 * pageSize + 0x2D00
+    static let h21TAPreemptSave0Token: UInt64 = 0x4832_3154_4100_0001
+    static let h21TAPreemptSave1Token: UInt64 = 0x4832_3154_4100_0002
+    static let h213D2WorkQueueSlotsOffset = 0x0000
+    static let h213D2ChannelOffset = 0x2C00
+    static let h213D2ChannelStateOffset = 0x2D00
+    static let h213D2ChannelCmdRingOffset = 0x2E00
+    static let h213D2ChannelAuxOffset = 0x2F00
+    static let h213D2StampListHeadOffset = 0x2F40
+    static let h213D2AuxStructOffset = 0x2F80
+    static let h213D2AuxStatsOffset = 0x2FC0
+    static let h213D2ZeroFlagOffset = 0x3080
+    static let h213D2Stamp64Offset = 0x30A0
+    static let h213D2FWStamp32Offset = 0x30C0
+    static let h213D2ScratchOffset = 0x3100
+    static let h213D2SceneOffset = 0x3200
+    static let h213D2Regs32Offset = 0x3300
     static let h11RegionDFaultCountOffset = 0x4B20
     static let h11RegionDFaultChannelIDOffset = 0x4B28
     static let h11RegionDFaultReasonOffset = 0x4B2C
@@ -272,9 +298,16 @@ struct VPhoneGFXUATLayout {
         case submitG14NonMMUFault(recover: Bool)
         case submitG14QueueLifecycle
         case submitG14Stream(frames: Int)
+        case submitG14TAPreempt
+        case submitG143DPreempt
 
         var isStream: Bool {
             if case .submitG14Stream = self { return true }
+            return false
+        }
+
+        var isLongStream: Bool {
+            if case let .submitG14Stream(frames) = self { return frames > 16 }
             return false
         }
 
@@ -408,6 +441,16 @@ struct VPhoneGFXUATLayout {
         let queue2DestroyedFlag: UInt32?
         let destroyedEventType: UInt32?
         let destroyedEventPayload: String?
+        let lowPriorityTARingReadPointer: UInt32?
+        let lowPriorityTARingWritePointer: UInt32?
+        let secondTAChannelReadPointer: UInt32?
+        let secondTAFWStamp32: UInt32?
+        let lowPriority3DRingReadPointer: UInt32?
+        let lowPriority3DRingWritePointer: UInt32?
+        let second3DChannelReadPointer: UInt32?
+        let second3DFWStamp32: UInt32?
+        let preemptSavedState0: String?
+        let preemptSavedState1: String?
     }
 
     let gptbatBase: UInt64
@@ -463,7 +506,7 @@ struct VPhoneGFXUATLayout {
              .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame,
              .submitG14MultiFrameDoubleBuffered, .submitG14Fault,
              .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle,
-             .submitG14Stream:
+             .submitG14Stream, .submitG14TAPreempt, .submitG143DPreempt:
             return Self.initDataMessageTag | low44
         }
     }
@@ -482,7 +525,8 @@ struct VPhoneGFXUATLayout {
         case .submitTA, .submitCompute, .submitTAWork, .submit3D, .submitTA3D,
              .submitG14Compute, .submitG14Draw, .submitG14Chain,
              .submitG14ConcurrentPipes, .submitG14MultiSlot: [Self.taDoorbellMessage]
-        case .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered, .submitG14Preempt:
+        case .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered,
+             .submitG14Preempt, .submitG14TAPreempt, .submitG143DPreempt:
             [Self.taDoorbellMessage, Self.taDoorbellMessage]
         case let .submitG14Stream(frames):
             Array(repeating: Self.taDoorbellMessage, count: frames)
@@ -549,7 +593,7 @@ struct VPhoneGFXUATLayout {
             mapsSGXCore = true
         case .submitG14MultiSlot, .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered,
              .submitG14Fault, .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle,
-             .submitG14Stream:
+             .submitG14Stream, .submitG14TAPreempt, .submitG143DPreempt:
             usesExtendedH11 = true
             usesExtendedH14 = true
             usesExtendedH16 = true
@@ -588,7 +632,7 @@ struct VPhoneGFXUATLayout {
              .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame,
              .submitG14MultiFrameDoubleBuffered, .submitG14Fault,
              .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle,
-             .submitG14Stream:
+             .submitG14Stream, .submitG14TAPreempt, .submitG143DPreempt:
             usesGroundedFender = true
         case let .fwctrlFlush(context, _):
             guard context <= Self.kernelFlushContext else {
@@ -797,7 +841,7 @@ struct VPhoneGFXUATLayout {
              .submitG14ConcurrentPipes, .submitG14MultiSlot, .submitG14MultiFrame,
              .submitG14MultiFrameDoubleBuffered, .submitG14Fault,
              .submitG14Preempt, .submitG14NonMMUFault, .submitG14QueueLifecycle,
-             .submitG14Stream:
+             .submitG14Stream, .submitG14TAPreempt, .submitG143DPreempt:
             populateCoreInitData()
             populateGroundedFender()
             // Map InitData +0x08 (RegionA) to zero page so AGFAPowerHandlePowerUp's 0x8d9c sees count=0.
@@ -1093,6 +1137,7 @@ struct VPhoneGFXUATLayout {
                 let isConcurrentPipes = variant == .submitG14ConcurrentPipes
                 let isMultiFrame = variant.isMultiFrame
                 let isStream = variant.isStream
+                let isLongStream = variant.isLongStream
                 let streamFrames = variant.streamFrameCount
                 let cmdRingCapacity: UInt32 = isStream ? 32 : 16
                 let includeCompute = isG14Chain || isConcurrentPipes
@@ -1120,12 +1165,15 @@ struct VPhoneGFXUATLayout {
                     data.putLE(h11VA(Self.h13ComputeRingReadPtrOffset), at: regionBOffset + 0x60)
                     data.putLE(h11VA(Self.h13ComputeRingCachedWritePtrOffset), at: regionBOffset + 0x68)
                     data.putLE(h11VA(Self.h13ComputeRingWritePtrOffset), at: regionBOffset + 0x70)
-                    data.putLE(h11VA(Self.h13ComputeRingEntriesOffset), at: regionBOffset + 0x78)
-                    h11Data?.putLE(h11VA(Self.h13ComputeChannelOffset), at: Self.h13ComputeRingEntriesOffset + 0x08)
-                    h11Data?.putLE(UInt32(2), at: Self.h13ComputeRingEntriesOffset + 0x10)
-                    h11Data?.putLE(UInt16(1), at: Self.h13ComputeRingEntriesOffset + 0x14)
-                    h11Data?[Self.h13ComputeRingEntriesOffset + 0x16] = 0
-                    h11Data?[Self.h13ComputeRingEntriesOffset + 0x17] = 1
+                    data.putLE(isLongStream ? h17VA(Self.h21LongComputeTXRingEntriesOffset) : h11VA(Self.h13ComputeRingEntriesOffset),
+                               at: regionBOffset + 0x78)
+                    if !isLongStream {
+                        h11Data?.putLE(h11VA(Self.h13ComputeChannelOffset), at: Self.h13ComputeRingEntriesOffset + 0x08)
+                        h11Data?.putLE(UInt32(2), at: Self.h13ComputeRingEntriesOffset + 0x10)
+                        h11Data?.putLE(UInt16(1), at: Self.h13ComputeRingEntriesOffset + 0x14)
+                        h11Data?[Self.h13ComputeRingEntriesOffset + 0x16] = 0
+                        h11Data?[Self.h13ComputeRingEntriesOffset + 0x17] = 1
+                    }
                     h16Data?.putLE(h16VA(Self.h16ComputeStampListHeadOffset), at: Self.h16ComputeStampListHeadOffset + 0x08)
                     h16Data?.putLE(UInt32(1), at: Self.h16ComputeScratchOffset + 0x40)
                     h16Data?.putLE(h16VA(Self.h16ComputeScratchOffset + 0x40), at: Self.h16ComputeStampNodeOffset + 0x00)
@@ -1198,11 +1246,13 @@ struct VPhoneGFXUATLayout {
                     data.putLE(h11VA(Self.h11TARingCachedWritePtrOffset), at: regionBOffset + 0x28)
                     data.putLE(h11VA(Self.h11TARingWritePtrOffset), at: regionBOffset + 0x30)
                     data.putLE(h11VA(Self.h11TARingEntriesOffset), at: regionBOffset + 0x38)
-                    h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: Self.h11TARingEntriesOffset + 0x08)
-                    h11Data?.putLE(UInt32(0), at: Self.h11TARingEntriesOffset + 0x10)
-                    h11Data?.putLE(UInt16(isG14Chain ? 2 : 1), at: Self.h11TARingEntriesOffset + 0x14)
-                    h11Data?[Self.h11TARingEntriesOffset + 0x16] = taDAGSlot
-                    h11Data?[Self.h11TARingEntriesOffset + 0x17] = 1
+                    if !isLongStream {
+                        h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: Self.h11TARingEntriesOffset + 0x08)
+                        h11Data?.putLE(UInt32(0), at: Self.h11TARingEntriesOffset + 0x10)
+                        h11Data?.putLE(UInt16(isG14Chain ? 2 : 1), at: Self.h11TARingEntriesOffset + 0x14)
+                        h11Data?[Self.h11TARingEntriesOffset + 0x16] = taDAGSlot
+                        h11Data?[Self.h11TARingEntriesOffset + 0x17] = 1
+                    }
                     h11Data?.putLE(h11VA(Self.h13StampListHeadOffset), at: Self.h13StampListHeadOffset + 0x08)
                     h11Data?.putLE(UInt32(1), at: Self.h13ScratchOffset + 0x40)
                     h11Data?.putLE(h11VA(Self.h13ScratchOffset + 0x40), at: Self.h13StampNodeOffset + 0x00)
@@ -1306,13 +1356,16 @@ struct VPhoneGFXUATLayout {
                 data.putLE(h14VA(Self.h14Render3DRingReadPtrOffset), at: regionBOffset + 0x40)
                 data.putLE(h14VA(Self.h14Render3DRingCachedWritePtrOffset), at: regionBOffset + 0x48)
                 data.putLE(h14VA(Self.h14Render3DRingWritePtrOffset), at: regionBOffset + 0x50)
-                data.putLE(h14VA(Self.h14Render3DRingEntriesOffset), at: regionBOffset + 0x58)
-                // 24-byte TX entry 0: channelPtr (+0x08), pipeType=1 (3D) (+0x10), wptr=1 or 2 (+0x14), dagSlot (+0x16), inv=1.
-                h14Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: Self.h14Render3DRingEntriesOffset + 0x08)
-                h14Data?.putLE(UInt32(1), at: Self.h14Render3DRingEntriesOffset + 0x10)
-                h14Data?.putLE(UInt16(includeTA ? 2 : 1), at: Self.h14Render3DRingEntriesOffset + 0x14)
-                h14Data?[Self.h14Render3DRingEntriesOffset + 0x16] = render3DDAGSlot
-                h14Data?[Self.h14Render3DRingEntriesOffset + 0x17] = 1
+                data.putLE(isLongStream ? h17VA(Self.h21Long3DTXRingEntriesOffset) : h14VA(Self.h14Render3DRingEntriesOffset),
+                           at: regionBOffset + 0x58)
+                if !isLongStream {
+                    // 24-byte TX entry 0: channelPtr (+0x08), pipeType=1 (3D) (+0x10), wptr=1 or 2 (+0x14), dagSlot (+0x16), inv=1.
+                    h14Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: Self.h14Render3DRingEntriesOffset + 0x08)
+                    h14Data?.putLE(UInt32(1), at: Self.h14Render3DRingEntriesOffset + 0x10)
+                    h14Data?.putLE(UInt16(includeTA ? 2 : 1), at: Self.h14Render3DRingEntriesOffset + 0x14)
+                    h14Data?[Self.h14Render3DRingEntriesOffset + 0x16] = render3DDAGSlot
+                    h14Data?[Self.h14Render3DRingEntriesOffset + 0x17] = 1
+                }
                 // Empty BSD TAILQ_HEAD at stampListHead: first=0, last=&first (self).
                 h14Data?.putLE(h14VA(Self.h14Render3DStampListHeadOffset), at: Self.h14Render3DStampListHeadOffset + 0x08)
                 // Stamp node (+0x00 = &expectedCount (=1), +0x0c = completedCount (0->1)) for post-RetireStamp unlink (0x1e150).
@@ -1452,11 +1505,13 @@ struct VPhoneGFXUATLayout {
                     // Frame 2 sequential submission on Doorbell 1 (TX ring[1] on all 3 pipes,
                     // contiguous +0x100 stamps: Compute 0x200 -> TA 0x300 -> 3D 0x400).
                     // Compute TX[1] & cmdRing[1] (cdmStream2VA, stamp 0x200):
-                    h11Data?.putLE(h11VA(Self.h13ComputeChannelOffset), at: Self.h13ComputeRingEntriesOffset + 0x18 + 0x08)
-                    h11Data?.putLE(UInt32(2), at: Self.h13ComputeRingEntriesOffset + 0x18 + 0x10)
-                    h11Data?.putLE(UInt16(2), at: Self.h13ComputeRingEntriesOffset + 0x18 + 0x14)
-                    h11Data?[Self.h13ComputeRingEntriesOffset + 0x18 + 0x16] = 0
-                    h11Data?[Self.h13ComputeRingEntriesOffset + 0x18 + 0x17] = 0
+                    if !isLongStream {
+                        h11Data?.putLE(h11VA(Self.h13ComputeChannelOffset), at: Self.h13ComputeRingEntriesOffset + 0x18 + 0x08)
+                        h11Data?.putLE(UInt32(2), at: Self.h13ComputeRingEntriesOffset + 0x18 + 0x10)
+                        h11Data?.putLE(UInt16(2), at: Self.h13ComputeRingEntriesOffset + 0x18 + 0x14)
+                        h11Data?[Self.h13ComputeRingEntriesOffset + 0x18 + 0x16] = 0
+                        h11Data?[Self.h13ComputeRingEntriesOffset + 0x18 + 0x17] = 0
+                    }
                     h11Data?.putLE(h17VA(Self.h17F2ComputeMicroOpOffset), at: Self.h13ComputeChannelCmdRingOffset + 0x08)
                     h17Data?.putLE(h16VA(Self.h16ComputeScratchOffset + 0x40), at: Self.h17F2ComputeStampNodeOffset + 0x00)
                     h17Data?.putLE(UInt32(0), at: Self.h17F2ComputeStampNodeOffset + 0x0C)
@@ -1504,11 +1559,13 @@ struct VPhoneGFXUATLayout {
                     h17Data?.putLE(UInt32(Self.compute2StampValue), at: rsCL2 + 0x38)
 
                     // TA TX[1] & cmdRing[2..3] (Barrier waiting on Compute 0x200 -> TA 0x300):
-                    h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: Self.h11TARingEntriesOffset + 0x18 + 0x08)
-                    h11Data?.putLE(UInt32(0), at: Self.h11TARingEntriesOffset + 0x18 + 0x10)
-                    h11Data?.putLE(UInt16(4), at: Self.h11TARingEntriesOffset + 0x18 + 0x14)
-                    h11Data?[Self.h11TARingEntriesOffset + 0x18 + 0x16] = 1
-                    h11Data?[Self.h11TARingEntriesOffset + 0x18 + 0x17] = 0
+                    if !isLongStream {
+                        h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: Self.h11TARingEntriesOffset + 0x18 + 0x08)
+                        h11Data?.putLE(UInt32(0), at: Self.h11TARingEntriesOffset + 0x18 + 0x10)
+                        h11Data?.putLE(UInt16(4), at: Self.h11TARingEntriesOffset + 0x18 + 0x14)
+                        h11Data?[Self.h11TARingEntriesOffset + 0x18 + 0x16] = 1
+                        h11Data?[Self.h11TARingEntriesOffset + 0x18 + 0x17] = 0
+                    }
                     h11Data?.putLE(h17VA(Self.h17F2TABarrierMicroOpOffset), at: Self.h11TAChannelCmdRingOffset + 0x10)
                     h11Data?.putLE(h17VA(Self.h17F2TAMicroOpOffset), at: Self.h11TAChannelCmdRingOffset + 0x18)
                     let taB2 = Self.h17F2TABarrierMicroOpOffset
@@ -1569,11 +1626,13 @@ struct VPhoneGFXUATLayout {
                     h17Data?.putLE(UInt32(Self.taFrame2StampValue), at: rsTA2 + 0x38)
 
                     // 3D TX[1] & cmdRing[2..3] (Barrier waiting on TA 0x300 -> 3D 0x400):
-                    h14Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: Self.h14Render3DRingEntriesOffset + 0x18 + 0x08)
-                    h14Data?.putLE(UInt32(1), at: Self.h14Render3DRingEntriesOffset + 0x18 + 0x10)
-                    h14Data?.putLE(UInt16(4), at: Self.h14Render3DRingEntriesOffset + 0x18 + 0x14)
-                    h14Data?[Self.h14Render3DRingEntriesOffset + 0x18 + 0x16] = 2
-                    h14Data?[Self.h14Render3DRingEntriesOffset + 0x18 + 0x17] = 0
+                    if !isLongStream {
+                        h14Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: Self.h14Render3DRingEntriesOffset + 0x18 + 0x08)
+                        h14Data?.putLE(UInt32(1), at: Self.h14Render3DRingEntriesOffset + 0x18 + 0x10)
+                        h14Data?.putLE(UInt16(4), at: Self.h14Render3DRingEntriesOffset + 0x18 + 0x14)
+                        h14Data?[Self.h14Render3DRingEntriesOffset + 0x18 + 0x16] = 2
+                        h14Data?[Self.h14Render3DRingEntriesOffset + 0x18 + 0x17] = 0
+                    }
                     h14Data?.putLE(h17VA(Self.h17F23DBarrierMicroOpOffset), at: Self.h14Render3DChannelCmdRingOffset + 0x10)
                     h14Data?.putLE(h17VA(Self.h17F23DMicroOpOffset), at: Self.h14Render3DChannelCmdRingOffset + 0x18)
                     let r3dB2 = Self.h17F23DBarrierMicroOpOffset
@@ -1649,7 +1708,68 @@ struct VPhoneGFXUATLayout {
                     h17Data?.putLE(h14VA(Self.h14Render3DFWStamp32Offset), at: rs3d2 + 0x30)
                     h17Data?.putLE(UInt32(Self.render3DFrame2StampValue), at: rs3d2 + 0x38)
 
-                    if isStream, streamFrames > 2 {
+                    if isLongStream {
+                        guard streamFrames <= 255 else {
+                            throw VPhoneT8110Error("Long stream frame count exceeds 256-entry TX ring")
+                        }
+                        // Pre-seed all 3 TX rings at index 224 (`0xE0`) and Event RX ring at 128 (`0x80`)
+                        // so 64 continuous frames cross the 256-entry TX ring wrap (`255 -> 0`), the 32-entry
+                        // channel cmdRing wrap (2× Compute, 4× TA, 4× 3D), and the 256-entry Event RX ring wrap.
+                        let txStart = Self.h21LongStreamTXStart
+                        h11Data?.putLE(txStart, at: Self.h13ComputeRingReadPtrOffset)
+                        h11Data?.putLE(txStart, at: Self.h13ComputeRingCachedWritePtrOffset)
+                        h11Data?.putLE(txStart, at: Self.h13ComputeRingWritePtrOffset)
+                        h11Data?.putLE(txStart, at: Self.h11TARingReadPtrOffset)
+                        h11Data?.putLE(txStart, at: Self.h11TARingCachedWritePtrOffset)
+                        h11Data?.putLE(txStart, at: Self.h11TARingWritePtrOffset)
+                        h14Data?.putLE(txStart, at: Self.h14Render3DRingReadPtrOffset)
+                        h14Data?.putLE(txStart, at: Self.h14Render3DRingCachedWritePtrOffset)
+                        h14Data?.putLE(txStart, at: Self.h14Render3DRingWritePtrOffset)
+                        h11Data?.putLE(Self.h21LongStreamEventStart, at: Self.h11EventHeaderOffset + 0x00)
+                        h11Data?.putLE(Self.h21LongStreamEventStart, at: Self.h11EventHeaderOffset + 0x20)
+                        // Fill all 32 slots of each channel's cmdRing with alternating ping-pong micro-ops.
+                        for slot in 0 ..< Int(cmdRingCapacity) {
+                            let even = slot.isMultiple(of: 2)
+                            h11Data?.putLE(even ? h11VA(Self.h13ComputeMicroOpOffset) : h17VA(Self.h17F2ComputeMicroOpOffset),
+                                           at: Self.h13ComputeChannelCmdRingOffset + slot * 8)
+                        }
+                        for pair in 0 ..< (Int(cmdRingCapacity) / 2) {
+                            let even = pair.isMultiple(of: 2)
+                            h11Data?.putLE(even ? h16VA(Self.h16TABarrierMicroOpOffset) : h17VA(Self.h17F2TABarrierMicroOpOffset),
+                                           at: Self.h11TAChannelCmdRingOffset + (pair * 2) * 8)
+                            h11Data?.putLE(even ? h11VA(Self.h11TAMicroOpOffset) : h17VA(Self.h17F2TAMicroOpOffset),
+                                           at: Self.h11TAChannelCmdRingOffset + (pair * 2 + 1) * 8)
+                            h14Data?.putLE(even ? h14VA(Self.h14BarrierMicroOpOffset) : h17VA(Self.h17F23DBarrierMicroOpOffset),
+                                           at: Self.h14Render3DChannelCmdRingOffset + (pair * 2) * 8)
+                            h14Data?.putLE(even ? h14VA(Self.h14Render3DMicroOpOffset) : h17VA(Self.h17F23DMicroOpOffset),
+                                           at: Self.h14Render3DChannelCmdRingOffset + (pair * 2 + 1) * 8)
+                        }
+                        // Populate all 64 TX ring entries wrapping from 224..255 into 0..31.
+                        for frame in 0 ..< streamFrames {
+                            let txSlot = (Int(txStart) + frame) & 0xFF
+                            let txOff = txSlot * 0x18
+                            let inv: UInt8 = frame == 0 ? 1 : 0
+                            let clWptr = UInt16((frame + 1) % Int(cmdRingCapacity))
+                            let ta3DWptr = UInt16(((frame + 1) * 2) % Int(cmdRingCapacity))
+                            h17Data?.putLE(h11VA(Self.h13ComputeChannelOffset), at: Self.h21LongComputeTXRingEntriesOffset + txOff + 0x08)
+                            h17Data?.putLE(UInt32(2), at: Self.h21LongComputeTXRingEntriesOffset + txOff + 0x10)
+                            h17Data?.putLE(clWptr, at: Self.h21LongComputeTXRingEntriesOffset + txOff + 0x14)
+                            h17Data?[Self.h21LongComputeTXRingEntriesOffset + txOff + 0x16] = 0
+                            h17Data?[Self.h21LongComputeTXRingEntriesOffset + txOff + 0x17] = inv
+
+                            h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: Self.h11TARingEntriesOffset + txOff + 0x08)
+                            h11Data?.putLE(UInt32(0), at: Self.h11TARingEntriesOffset + txOff + 0x10)
+                            h11Data?.putLE(ta3DWptr, at: Self.h11TARingEntriesOffset + txOff + 0x14)
+                            h11Data?[Self.h11TARingEntriesOffset + txOff + 0x16] = 1
+                            h11Data?[Self.h11TARingEntriesOffset + txOff + 0x17] = inv
+
+                            h17Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: Self.h21Long3DTXRingEntriesOffset + txOff + 0x08)
+                            h17Data?.putLE(UInt32(1), at: Self.h21Long3DTXRingEntriesOffset + txOff + 0x10)
+                            h17Data?.putLE(ta3DWptr, at: Self.h21Long3DTXRingEntriesOffset + txOff + 0x14)
+                            h17Data?[Self.h21Long3DTXRingEntriesOffset + txOff + 0x16] = 2
+                            h17Data?[Self.h21Long3DTXRingEntriesOffset + txOff + 0x17] = inv
+                        }
+                    } else if isStream, streamFrames > 2 {
                         guard streamFrames <= 16 else {
                             throw VPhoneT8110Error("Stream frame count exceeds cmdRing capacity")
                         }
@@ -1942,6 +2062,537 @@ struct VPhoneGFXUATLayout {
                         h17Data?.putLE(UInt32(Self.compute2StampValue), at: rsCL2 + 0x38)
                     }
                 }
+            case .submitG14TAPreempt:
+                // Cross-priority TA (pipe 0) preemption:
+                // - Restrict TA to 1 HW slot (HardwareDataA[+0x2668] = 1) so Priority-0 hiTA
+                //   preempts in-flight Priority-1 loTA via a000/b000 0x1b298 -> 0x12264(pipe=0).
+                // - RegionB[+0x254] points to h17StatusBuf0; 0x1b410 passes RegionB[+0x254] + 4
+                //   to 0x12264, so both StartTA[+0x24] and FinishTA[+0x14] use h17StatusBuf0 + 4.
+                let hwdataOffset = 2 * Self.pageSize
+                data.putLE(UInt32(0x1), at: hwdataOffset + 0x2668)
+                data.putLE(UInt32(0x5), at: hwdataOffset + 0x266C)
+                data.putLE(UInt32(0x7), at: hwdataOffset + 0x2670)
+                h11Data?.putLE(UInt32(1), at: Self.h11RegionDDAGInitFlagOffset)
+                data.putLE(h17VA(Self.h17StatsRingHeaderOffset), at: regionBOffset + 0x1F0)
+                data.putLE(h17VA(Self.h17StatsRingEntriesOffset), at: regionBOffset + 0x1F8)
+                data.putLE(h17VA(Self.h17StatusBuf0Offset), at: regionBOffset + 0x254)
+                data.putLE(h17VA(Self.h17StatusBuf1Offset), at: regionBOffset + 0x25C)
+                data.putLE(h17VA(Self.h17StatusBuf2Offset), at: regionBOffset + 0x264)
+                data.putLE(h17VA(Self.h17FaultStatusBlockOffset), at: regionBOffset + 0x26C)
+                let taStatusSlotsVA = h17VA(Self.h17StatusBuf0Offset) + 4
+                let dimWord = UInt32(((VPhoneGFXG14Bridge.renderHeight - 1) << 16) |
+                                     (VPhoneGFXG14Bridge.renderWidth - 1))
+
+                // Priority-1 TA TX ring at RegionB +0x80..+0x98 -> loTA (h11Data, prio 1, vdmStreamVA, stamp 0x200).
+                data.putLE(h17VA(Self.h19LoComputeRingReadPtrOffset), at: regionBOffset + 0x80)
+                data.putLE(h17VA(Self.h19LoComputeRingCachedWritePtrOffset), at: regionBOffset + 0x88)
+                data.putLE(h17VA(Self.h19LoComputeRingWritePtrOffset), at: regionBOffset + 0x90)
+                data.putLE(h17VA(Self.h19LoComputeRingEntriesOffset), at: regionBOffset + 0x98)
+                h17Data?.putLE(h11VA(Self.h11TAChannelOffset), at: Self.h19LoComputeRingEntriesOffset + 0x08)
+                h17Data?.putLE(UInt32(0), at: Self.h19LoComputeRingEntriesOffset + 0x10)
+                h17Data?.putLE(UInt16(1), at: Self.h19LoComputeRingEntriesOffset + 0x14)
+                h17Data?[Self.h19LoComputeRingEntriesOffset + 0x16] = 0
+                h17Data?[Self.h19LoComputeRingEntriesOffset + 0x17] = 1
+                h11Data?.putLE(h11VA(Self.h13StampListHeadOffset), at: Self.h13StampListHeadOffset + 0x08)
+                h11Data?.putLE(UInt32(1), at: Self.h13ScratchOffset + 0x40)
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset + 0x40), at: Self.h13StampNodeOffset + 0x00)
+                h11Data?.putLE(UInt32(0), at: Self.h13StampNodeOffset + 0x0C)
+                h11Data?.putLE(UInt32(1), at: Self.h13SceneOffset + 0x00)
+                h11Data?.putLE(Self.render3DTVBBase, at: Self.h13SceneOffset + 0x18)
+                h11Data?.putLE(h11VA(Self.h11TAChannelStateOffset), at: Self.h11TAChannelOffset + 0x00)
+                h11Data?.putLE(h11VA(Self.h11TAChannelCmdRingOffset), at: Self.h11TAChannelOffset + 0x08)
+                h11Data?.putLE(h11VA(Self.h13StampListHeadOffset), at: Self.h11TAChannelOffset + 0x10)
+                h11Data?.putLE(h11VA(7 * Self.pageSize), at: Self.h11TAChannelOffset + 0x18)
+                h11Data?.putLE(UInt32(1), at: Self.h11TAChannelOffset + 0x30)
+                h11Data?.putLE(UInt64(0xFFFF_FFFF_FFFF_0000), at: Self.h11TAChannelOffset + 0x38)
+                h11Data?.putLE(UInt32(1), at: Self.h11TAChannelOffset + 0x44)
+                h11Data?.putLE(UInt32(0), at: Self.h11TAChannelOffset + 0x48)
+                h11Data?.putLE(UInt32(0xFFFF_FFFF), at: Self.h11TAChannelOffset + 0x50)
+                h11Data?.putLE(h11VA(Self.h11TAChannelAuxOffset), at: Self.h11TAChannelOffset + 0x7C)
+                h11Data?[Self.h11TAChannelAuxOffset + 0x00] = 0xFF
+                h11Data?[Self.h11TAChannelAuxOffset + 0x01] = 0xFF
+                h11Data?.putLE(UInt32(16), at: Self.h11TAChannelStateOffset + 0x50)
+                h11Data?.putLE(h11VA(Self.h11TAMicroOpOffset), at: Self.h11TAChannelCmdRingOffset + 0x00)
+                let loTAOp = Self.h11TAMicroOpOffset
+                let loTAMicroseqLen: UInt32 = 0x19C + 0x04 + 0x9C + 0x4C
+                h11Data?.putLE(UInt32(0), at: loTAOp + 0x00)
+                h11Data?.putLE(UInt32(0), at: loTAOp + 0x0C)
+                h11Data?.putLE(h11VA(Self.h13StampNodeOffset), at: loTAOp + 0x10)
+                h11Data?.putLE(h11VA(Self.h13AuxStructOffset), at: loTAOp + 0x20)
+                h11Data?.putLE(h11VA(Self.h13SceneOffset), at: loTAOp + 0x28)
+                h11Data?.putLE(h11VA(Self.h13MicroseqOffset), at: loTAOp + 0x46C)
+                h11Data?.putLE(loTAMicroseqLen, at: loTAOp + 0x474)
+                h11Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: loTAOp + 0x584)
+                h11Data?.putLE(UInt32(Self.taWorkStampValue), at: loTAOp + 0x594)
+                h11Data?[loTAOp + 0x598] = 0
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: loTAOp + 0x5A4)
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: loTAOp + 0x5D4)
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: loTAOp + 0x5DC)
+                h11Data?.putLE(dimWord, at: Self.h13Regs32Offset + 0x0C)
+                h11Data?.putLE(VPhoneGFXG14Bridge.renderTilesWord, at: Self.h13Regs32Offset + 0x10)
+                h11Data?.putLE(Self.h21TAPreemptSave0Token, at: Self.h13Regs64Offset + 0x60)
+                h11Data?.putLE(Self.h21TAPreemptSave1Token, at: Self.h13Regs64Offset + 0x68)
+                h11Data?.putLE(VPhoneGFXG14Bridge.vdmStreamVA, at: Self.h13Regs64Offset + 0x70)
+                h11Data?.putLE(VPhoneGFXG14Bridge.shaderHeapVA, at: Self.h13Regs64Offset + 0xA8)
+                h11Data?.putLE(VPhoneGFXG14Bridge.vdmStreamVA, at: Self.h13Regs64Offset + 0xB8)
+                // Pre-seed taResumeState[+0x24] = vdmStreamVA so StartTA resume (0x17d14) restores +0x16880 cleanly.
+                h17Data?.putLE(VPhoneGFXG14Bridge.vdmStreamVA, at: Self.h19PreemptResumeFlagOffset + 0x24)
+                let msTA = Self.h13MicroseqOffset
+                h11Data?.putLE(UInt32(5), at: msTA + 0x000)
+                h11Data?.putLE(h11VA(Self.h13Regs32Offset), at: msTA + 0x004)
+                h11Data?.putLE(h11VA(Self.h13Regs64Offset), at: msTA + 0x00C)
+                h11Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: msTA + 0x014)
+                h11Data?.putLE(h11VA(Self.h13SceneOffset), at: msTA + 0x01C)
+                h11Data?.putLE(taStatusSlotsVA, at: msTA + 0x024)
+                h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: msTA + 0x02C)
+                h11Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: msTA + 0x034)
+                h11Data?.putLE(h17VA(Self.h19PreemptResumeFlagOffset), at: msTA + 0x05C)
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: msTA + 0x064)
+                h11Data?.putLE(UInt32(0x0000_0100), at: msTA + 0x19C)
+                let ft = msTA + 0x1A0
+                h11Data?.putLE(UInt32(6), at: ft + 0x00)
+                h11Data?.putLE(h11VA(Self.h13SceneOffset), at: ft + 0x04)
+                h11Data?.putLE(h11VA(Self.h13AuxStructOffset), at: ft + 0x0C)
+                h11Data?.putLE(taStatusSlotsVA, at: ft + 0x14)
+                h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: ft + 0x1C)
+                h11Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: ft + 0x24)
+                h11Data?.putLE(h17VA(Self.h19PreemptResumeFlagOffset), at: ft + 0x34)
+                h11Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: ft + 0x48)
+                h11Data?.putLE(UInt32(Self.taWorkStampValue), at: ft + 0x50)
+                // Signed microsequence PC rewind offset at FinishTA[+0x78] (a000 0x17190)
+                // rewinds x27 from FinishTA (msTA+0x1a0) back to StartTA (msTA+0x000),
+                // and [ft+0x8d] supplies the scratch struct copied at 0x17418 on preemption.
+                h11Data?.putLE(UInt32(bitPattern: Int32(-0x1A0)), at: ft + 0x78)
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: ft + 0x8D)
+                let rsTA = msTA + 0x23C
+                h11Data?.putLE(UInt32(14), at: rsTA + 0x00)
+                h11Data?.putLE(UInt32(0), at: rsTA + 0x04)
+                h11Data?.putLE(Self.taWorkEventTag, at: rsTA + 0x10)
+                h11Data?.putLE(Self.taWorkStampValue, at: rsTA + 0x18)
+                h11Data?.putLE(UInt64(0), at: rsTA + 0x20)
+                h11Data?.putLE(h11VA(Self.h13WorkStamp64Offset), at: rsTA + 0x28)
+                h11Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: rsTA + 0x30)
+                h11Data?.putLE(UInt32(Self.taWorkStampValue), at: rsTA + 0x38)
+
+                // Priority-0 TA TX ring at RegionB +0x20..+0x38 -> hiTA (h14Data, prio 0, vdmStream2VA, stamp 0x300, Opcode 2).
+                data.putLE(h11VA(Self.h11TARingReadPtrOffset), at: regionBOffset + 0x20)
+                data.putLE(h11VA(Self.h11TARingCachedWritePtrOffset), at: regionBOffset + 0x28)
+                data.putLE(h11VA(Self.h11TARingWritePtrOffset), at: regionBOffset + 0x30)
+                data.putLE(h11VA(Self.h11TARingEntriesOffset), at: regionBOffset + 0x38)
+                h11Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: Self.h11TARingEntriesOffset + 0x08)
+                h11Data?.putLE(UInt32(0), at: Self.h11TARingEntriesOffset + 0x10)
+                h11Data?.putLE(UInt16(1), at: Self.h11TARingEntriesOffset + 0x14)
+                h11Data?[Self.h11TARingEntriesOffset + 0x16] = 1
+                h11Data?[Self.h11TARingEntriesOffset + 0x17] = 1
+                h14Data?.putLE(h14VA(Self.h14Render3DStampListHeadOffset), at: Self.h14Render3DStampListHeadOffset + 0x08)
+                h14Data?.putLE(UInt32(1), at: Self.h14Render3DScratchOffset + 0x40)
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset + 0x40), at: Self.h14Render3DStampNodeOffset + 0x00)
+                h14Data?.putLE(UInt32(0), at: Self.h14Render3DStampNodeOffset + 0x0C)
+                h14Data?.putLE(UInt32(1), at: Self.h14Render3DSceneOffset + 0x00)
+                h14Data?.putLE(Self.render3DTVBBase, at: Self.h14Render3DSceneOffset + 0x18)
+                h14Data?.putLE(h14VA(Self.h14Render3DChannelStateOffset), at: Self.h14Render3DChannelOffset + 0x00)
+                h14Data?.putLE(h14VA(Self.h14Render3DChannelCmdRingOffset), at: Self.h14Render3DChannelOffset + 0x08)
+                h14Data?.putLE(h14VA(Self.h14Render3DStampListHeadOffset), at: Self.h14Render3DChannelOffset + 0x10)
+                h14Data?.putLE(h14VA(Self.h14Render3DWorkQueueSlotsOffset), at: Self.h14Render3DChannelOffset + 0x18)
+                h14Data?.putLE(UInt32(0), at: Self.h14Render3DChannelOffset + 0x30)
+                h14Data?.putLE(UInt64.max, at: Self.h14Render3DChannelOffset + 0x38)
+                h14Data?.putLE(UInt32(1), at: Self.h14Render3DChannelOffset + 0x44)
+                h14Data?.putLE(UInt32(0), at: Self.h14Render3DChannelOffset + 0x48)
+                h14Data?.putLE(UInt32(0xFFFF_FFFF), at: Self.h14Render3DChannelOffset + 0x50)
+                h14Data?.putLE(h14VA(Self.h14Render3DChannelAuxOffset), at: Self.h14Render3DChannelOffset + 0x7C)
+                h14Data?[Self.h14Render3DChannelAuxOffset + 0x00] = 0xFF
+                h14Data?[Self.h14Render3DChannelAuxOffset + 0x01] = 0xFF
+                h14Data?.putLE(UInt32(16), at: Self.h14Render3DChannelStateOffset + 0x50)
+                h14Data?.putLE(h14VA(Self.h14Render3DMicroOpOffset), at: Self.h14Render3DChannelCmdRingOffset + 0x00)
+                let hiTAOp = Self.h14Render3DMicroOpOffset
+                let hiTAMicroseqLen: UInt32 = 0x19C + 0x04 + 0x9C + 0x04
+                h14Data?.putLE(UInt32(0), at: hiTAOp + 0x00)
+                h14Data?.putLE(UInt32(0), at: hiTAOp + 0x0C)
+                h14Data?.putLE(h14VA(Self.h14Render3DStampNodeOffset), at: hiTAOp + 0x10)
+                h14Data?.putLE(h14VA(Self.h14Render3DAuxStructOffset), at: hiTAOp + 0x20)
+                h14Data?.putLE(h14VA(Self.h14Render3DSceneOffset), at: hiTAOp + 0x28)
+                h14Data?.putLE(h14VA(Self.h14Render3DMicroseqOffset), at: hiTAOp + 0x46C)
+                h14Data?.putLE(hiTAMicroseqLen, at: hiTAOp + 0x474)
+                h14Data?.putLE(h14VA(Self.h14Render3DFWStamp32Offset), at: hiTAOp + 0x584)
+                h14Data?.putLE(UInt32(Self.taFrame2StampValue), at: hiTAOp + 0x594)
+                h14Data?[hiTAOp + 0x598] = 1
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: hiTAOp + 0x5A4)
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: hiTAOp + 0x5D4)
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: hiTAOp + 0x5DC)
+                h14Data?.putLE(dimWord, at: Self.h14Render3DRegs32Offset + 0x0C)
+                h14Data?.putLE(VPhoneGFXG14Bridge.renderTilesWord, at: Self.h14Render3DRegs32Offset + 0x10)
+                h14Data?.putLE(VPhoneGFXG14Bridge.vdmStream2VA, at: Self.h14Render3DRegs64Offset + 0x70)
+                h14Data?.putLE(VPhoneGFXG14Bridge.shaderHeapVA, at: Self.h14Render3DRegs64Offset + 0xA8)
+                h14Data?.putLE(VPhoneGFXG14Bridge.vdmStream2VA, at: Self.h14Render3DRegs64Offset + 0xB8)
+                let msTA2 = Self.h14Render3DMicroseqOffset
+                h14Data?.putLE(UInt32(5), at: msTA2 + 0x000)
+                h14Data?.putLE(h14VA(Self.h14Render3DRegs32Offset), at: msTA2 + 0x004)
+                h14Data?.putLE(h14VA(Self.h14Render3DRegs64Offset), at: msTA2 + 0x00C)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: msTA2 + 0x014)
+                h14Data?.putLE(h14VA(Self.h14Render3DSceneOffset), at: msTA2 + 0x01C)
+                h14Data?.putLE(taStatusSlotsVA, at: msTA2 + 0x024)
+                h14Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: msTA2 + 0x02C)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: msTA2 + 0x034)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: msTA2 + 0x05C)
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: msTA2 + 0x064)
+                h14Data?.putLE(UInt32(0x0000_0100), at: msTA2 + 0x19C)
+                let ft2 = msTA2 + 0x1A0
+                h14Data?.putLE(UInt32(6), at: ft2 + 0x00)
+                h14Data?.putLE(h14VA(Self.h14Render3DSceneOffset), at: ft2 + 0x04)
+                h14Data?.putLE(h14VA(Self.h14Render3DAuxStructOffset), at: ft2 + 0x0C)
+                h14Data?.putLE(taStatusSlotsVA, at: ft2 + 0x14)
+                h14Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: ft2 + 0x1C)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: ft2 + 0x24)
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: ft2 + 0x34)
+                h14Data?.putLE(h14VA(Self.h14Render3DFWStamp32Offset), at: ft2 + 0x48)
+                h14Data?.putLE(UInt32(Self.taFrame2StampValue), at: ft2 + 0x50)
+                h14Data?.putLE(UInt32(2), at: msTA2 + 0x23C)
+            case .submitG143DPreempt:
+                // Cross-priority 3D (pipe 1) preemption:
+                // - Doorbell 0 stages TA0 (vdmStreamVA, stamp 0x100) + TA1 (vdmStream2VA, stamp 0x200)
+                //   on Priority-0 TA TX ring, plus Barrier(TA 0x200 -> 3D 0x300) + lo3D (outputBufferVA,
+                //   prio 1) on Priority-1 3D TX ring (RegionB[+0xa0..+0xb8]).
+                // - Once lo3D kicks ISP slot 0 (sole 3D HW slot via HardwareDataA[+0x266c] = 1),
+                //   Doorbell 1 submits Priority-0 hi3D (outputBuffer2VA, stamp 0x400, Opcode 2) on
+                //   RegionB[+0x40..+0x58], forcing a000/b000 0x1b298 -> 0x12264(pipe=1) -> +0x16020.
+                // - 0x1b3fc passes RegionB[+0x25c] + 8 to 0x12264, so Start3D[+0x1c] and Finish3D[+0x30]
+                //   use h17StatusBuf1 + 8.
+                let hwdataOffset = 2 * Self.pageSize
+                data.putLE(UInt32(0x1), at: hwdataOffset + 0x2668)
+                data.putLE(UInt32(0x1), at: hwdataOffset + 0x266C)
+                data.putLE(UInt32(0x7), at: hwdataOffset + 0x2670)
+                h11Data?.putLE(UInt32(1), at: Self.h11RegionDDAGInitFlagOffset)
+                data.putLE(h17VA(Self.h17StatsRingHeaderOffset), at: regionBOffset + 0x1F0)
+                data.putLE(h17VA(Self.h17StatsRingEntriesOffset), at: regionBOffset + 0x1F8)
+                data.putLE(h17VA(Self.h17StatusBuf0Offset), at: regionBOffset + 0x254)
+                data.putLE(h17VA(Self.h17StatusBuf1Offset), at: regionBOffset + 0x25C)
+                data.putLE(h17VA(Self.h17StatusBuf2Offset), at: regionBOffset + 0x264)
+                data.putLE(h17VA(Self.h17FaultStatusBlockOffset), at: regionBOffset + 0x26C)
+                data.putLE(h14VA(Self.h15AttachBanksOffset), at: regionBOffset + 0x2C8)
+                data.putLE(h14VA(Self.h15AttachSlotsOffset), at: regionBOffset + 0x2D0)
+                data.putLE(h14VA(Self.h15AttachMasksOffset), at: regionBOffset + 0x2D8)
+                let taStatusSlotsVA = h17VA(Self.h17StatusBuf0Offset) + 4
+                let r3dStatusSlotsVA = h17VA(Self.h17StatusBuf1Offset) + 8
+                let dimWord = UInt32(((VPhoneGFXG14Bridge.renderHeight - 1) << 16) |
+                                     (VPhoneGFXG14Bridge.renderWidth - 1))
+                let dim64 = UInt64(VPhoneGFXG14Bridge.renderWidth) | (UInt64(VPhoneGFXG14Bridge.renderHeight) << 32)
+
+                // 1) Priority-0 TA TX ring (RegionB +0x20..+0x38, DAG slot 0): TA0 (0x100) then TA1 (0x200).
+                data.putLE(h11VA(Self.h11TARingReadPtrOffset), at: regionBOffset + 0x20)
+                data.putLE(h11VA(Self.h11TARingCachedWritePtrOffset), at: regionBOffset + 0x28)
+                data.putLE(h11VA(Self.h11TARingWritePtrOffset), at: regionBOffset + 0x30)
+                data.putLE(h11VA(Self.h11TARingEntriesOffset), at: regionBOffset + 0x38)
+                h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: Self.h11TARingEntriesOffset + 0x08)
+                h11Data?.putLE(UInt32(0), at: Self.h11TARingEntriesOffset + 0x10)
+                h11Data?.putLE(UInt16(2), at: Self.h11TARingEntriesOffset + 0x14)
+                h11Data?[Self.h11TARingEntriesOffset + 0x16] = 0
+                h11Data?[Self.h11TARingEntriesOffset + 0x17] = 1
+                h11Data?.putLE(h11VA(Self.h13StampListHeadOffset), at: Self.h13StampListHeadOffset + 0x08)
+                h11Data?.putLE(UInt32(1), at: Self.h13ScratchOffset + 0x40)
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset + 0x40), at: Self.h13StampNodeOffset + 0x00)
+                h11Data?.putLE(UInt32(0), at: Self.h13StampNodeOffset + 0x0C)
+                h11Data?.putLE(h11VA(Self.h11TAChannelStateOffset), at: Self.h11TAChannelOffset + 0x00)
+                h11Data?.putLE(h11VA(Self.h11TAChannelCmdRingOffset), at: Self.h11TAChannelOffset + 0x08)
+                h11Data?.putLE(h11VA(Self.h13StampListHeadOffset), at: Self.h11TAChannelOffset + 0x10)
+                h11Data?.putLE(h11VA(7 * Self.pageSize), at: Self.h11TAChannelOffset + 0x18)
+                h11Data?.putLE(UInt32(0), at: Self.h11TAChannelOffset + 0x30)
+                h11Data?.putLE(UInt64.max, at: Self.h11TAChannelOffset + 0x38)
+                h11Data?.putLE(UInt32(1), at: Self.h11TAChannelOffset + 0x44)
+                h11Data?.putLE(UInt32(0xFFFF_FFFF), at: Self.h11TAChannelOffset + 0x48)
+                h11Data?.putLE(UInt32(0xFFFF_FFFF), at: Self.h11TAChannelOffset + 0x50)
+                h11Data?.putLE(h11VA(Self.h11TAChannelAuxOffset), at: Self.h11TAChannelOffset + 0x7C)
+                h11Data?[Self.h11TAChannelAuxOffset + 0x00] = 0xFF
+                h11Data?[Self.h11TAChannelAuxOffset + 0x01] = 0xFF
+                h11Data?.putLE(UInt32(16), at: Self.h11TAChannelStateOffset + 0x50)
+                h11Data?.putLE(h11VA(Self.h11TAMicroOpOffset), at: Self.h11TAChannelCmdRingOffset + 0x00)
+                h11Data?.putLE(h17VA(Self.h17F2TAMicroOpOffset), at: Self.h11TAChannelCmdRingOffset + 0x08)
+                // TA0 (vdmStreamVA, stamp 0x100, Opcode 2):
+                let ta0MicroseqLen: UInt32 = 0x19C + 0x04 + 0x9C + 0x04
+                let ta0Op = Self.h11TAMicroOpOffset
+                h11Data?.putLE(UInt32(0), at: ta0Op + 0x00)
+                h11Data?.putLE(UInt32(0), at: ta0Op + 0x0C)
+                h11Data?.putLE(h11VA(Self.h13StampNodeOffset), at: ta0Op + 0x10)
+                h11Data?.putLE(h11VA(Self.h13AuxStructOffset), at: ta0Op + 0x20)
+                h11Data?.putLE(h11VA(Self.h13SceneOffset), at: ta0Op + 0x28)
+                h11Data?.putLE(h11VA(Self.h13MicroseqOffset), at: ta0Op + 0x46C)
+                h11Data?.putLE(ta0MicroseqLen, at: ta0Op + 0x474)
+                h11Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: ta0Op + 0x584)
+                h11Data?.putLE(UInt32(Self.computeStampValue), at: ta0Op + 0x594)
+                h11Data?[ta0Op + 0x598] = 0
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: ta0Op + 0x5A4)
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: ta0Op + 0x5D4)
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: ta0Op + 0x5DC)
+                h11Data?.putLE(dimWord, at: Self.h13Regs32Offset + 0x0C)
+                h11Data?.putLE(VPhoneGFXG14Bridge.renderTilesWord, at: Self.h13Regs32Offset + 0x10)
+                h11Data?.putLE(VPhoneGFXG14Bridge.vdmStreamVA, at: Self.h13Regs64Offset + 0x70)
+                h11Data?.putLE(VPhoneGFXG14Bridge.shaderHeapVA, at: Self.h13Regs64Offset + 0xA8)
+                h11Data?.putLE(VPhoneGFXG14Bridge.vdmStreamVA, at: Self.h13Regs64Offset + 0xB8)
+                let msTA0 = Self.h13MicroseqOffset
+                h11Data?.putLE(UInt32(5), at: msTA0 + 0x000)
+                h11Data?.putLE(h11VA(Self.h13Regs32Offset), at: msTA0 + 0x004)
+                h11Data?.putLE(h11VA(Self.h13Regs64Offset), at: msTA0 + 0x00C)
+                h11Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: msTA0 + 0x014)
+                h11Data?.putLE(h11VA(Self.h13SceneOffset), at: msTA0 + 0x01C)
+                h11Data?.putLE(taStatusSlotsVA, at: msTA0 + 0x024)
+                h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: msTA0 + 0x02C)
+                h11Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: msTA0 + 0x034)
+                h11Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: msTA0 + 0x05C)
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: msTA0 + 0x064)
+                h11Data?.putLE(UInt32(0x0000_0100), at: msTA0 + 0x19C)
+                let ft0 = msTA0 + 0x1A0
+                h11Data?.putLE(UInt32(6), at: ft0 + 0x00)
+                h11Data?.putLE(h11VA(Self.h13SceneOffset), at: ft0 + 0x04)
+                h11Data?.putLE(h11VA(Self.h13AuxStructOffset), at: ft0 + 0x0C)
+                h11Data?.putLE(taStatusSlotsVA, at: ft0 + 0x14)
+                h11Data?.putLE(h11VA(Self.h11TAChannelOffset), at: ft0 + 0x1C)
+                h11Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: ft0 + 0x24)
+                h11Data?.putLE(h11VA(Self.h13ScratchOffset), at: ft0 + 0x34)
+                h11Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: ft0 + 0x48)
+                h11Data?.putLE(UInt32(Self.computeStampValue), at: ft0 + 0x50)
+                h11Data?.putLE(UInt32(2), at: msTA0 + 0x23C)
+                // TA1 (vdmStream2VA, stamp 0x200, Opcode 2 -> wakes lo3D barrier):
+                h17Data?.putLE(h11VA(Self.h13ScratchOffset + 0x40), at: Self.h17F2TAStampNodeOffset + 0x00)
+                h17Data?.putLE(UInt32(0), at: Self.h17F2TAStampNodeOffset + 0x0C)
+                let ta1Op = Self.h17F2TAMicroOpOffset
+                h17Data?.putLE(UInt32(0), at: ta1Op + 0x00)
+                h17Data?.putLE(UInt32(0), at: ta1Op + 0x0C)
+                h17Data?.putLE(h17VA(Self.h17F2TAStampNodeOffset), at: ta1Op + 0x10)
+                h17Data?.putLE(h11VA(Self.h13AuxStructOffset), at: ta1Op + 0x20)
+                h17Data?.putLE(h11VA(Self.h13SceneOffset), at: ta1Op + 0x28)
+                h17Data?.putLE(h17VA(Self.h17F2TAMicroseqOffset), at: ta1Op + 0x46C)
+                h17Data?.putLE(ta0MicroseqLen, at: ta1Op + 0x474)
+                h17Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: ta1Op + 0x584)
+                h17Data?.putLE(UInt32(Self.taWorkStampValue), at: ta1Op + 0x594)
+                h17Data?[ta1Op + 0x598] = 0
+                h17Data?.putLE(h11VA(Self.h13ScratchOffset), at: ta1Op + 0x5A4)
+                h17Data?.putLE(h11VA(Self.h13ScratchOffset), at: ta1Op + 0x5D4)
+                h17Data?.putLE(h11VA(Self.h13ScratchOffset), at: ta1Op + 0x5DC)
+                h17Data?.putLE(VPhoneGFXG14Bridge.vdmStream2VA, at: Self.h21TA2Regs64Offset + 0x70)
+                h17Data?.putLE(VPhoneGFXG14Bridge.shaderHeapVA, at: Self.h21TA2Regs64Offset + 0xA8)
+                h17Data?.putLE(VPhoneGFXG14Bridge.vdmStream2VA, at: Self.h21TA2Regs64Offset + 0xB8)
+                let msTA1 = Self.h17F2TAMicroseqOffset
+                h17Data?.putLE(UInt32(5), at: msTA1 + 0x000)
+                h17Data?.putLE(h11VA(Self.h13Regs32Offset), at: msTA1 + 0x004)
+                h17Data?.putLE(h17VA(Self.h21TA2Regs64Offset), at: msTA1 + 0x00C)
+                h17Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: msTA1 + 0x014)
+                h17Data?.putLE(h11VA(Self.h13SceneOffset), at: msTA1 + 0x01C)
+                h17Data?.putLE(taStatusSlotsVA, at: msTA1 + 0x024)
+                h17Data?.putLE(h11VA(Self.h11TAChannelOffset), at: msTA1 + 0x02C)
+                h17Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: msTA1 + 0x034)
+                h17Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: msTA1 + 0x05C)
+                h17Data?.putLE(h11VA(Self.h13ScratchOffset), at: msTA1 + 0x064)
+                h17Data?.putLE(UInt32(0x0000_0100), at: msTA1 + 0x19C)
+                let ft1 = msTA1 + 0x1A0
+                h17Data?.putLE(UInt32(6), at: ft1 + 0x00)
+                h17Data?.putLE(h11VA(Self.h13SceneOffset), at: ft1 + 0x04)
+                h17Data?.putLE(h11VA(Self.h13AuxStructOffset), at: ft1 + 0x0C)
+                h17Data?.putLE(taStatusSlotsVA, at: ft1 + 0x14)
+                h17Data?.putLE(h11VA(Self.h11TAChannelOffset), at: ft1 + 0x1C)
+                h17Data?.putLE(h11VA(Self.h13ZeroFlagOffset), at: ft1 + 0x24)
+                h17Data?.putLE(h11VA(Self.h13ScratchOffset), at: ft1 + 0x34)
+                h17Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: ft1 + 0x48)
+                h17Data?.putLE(UInt32(Self.taWorkStampValue), at: ft1 + 0x50)
+                h17Data?.putLE(UInt32(2), at: msTA1 + 0x23C)
+
+                // 2) Priority-1 3D TX ring (RegionB +0xa0..+0xb8, DAG slot 1) -> lo3D (outputBufferVA, vdmStreamVA, stamp 0x300, Opcode 14).
+                data.putLE(h17VA(Self.h19LoComputeRingReadPtrOffset), at: regionBOffset + 0xA0)
+                data.putLE(h17VA(Self.h19LoComputeRingCachedWritePtrOffset), at: regionBOffset + 0xA8)
+                data.putLE(h17VA(Self.h19LoComputeRingWritePtrOffset), at: regionBOffset + 0xB0)
+                data.putLE(h17VA(Self.h19LoComputeRingEntriesOffset), at: regionBOffset + 0xB8)
+                h17Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: Self.h19LoComputeRingEntriesOffset + 0x08)
+                h17Data?.putLE(UInt32(1), at: Self.h19LoComputeRingEntriesOffset + 0x10)
+                h17Data?.putLE(UInt16(2), at: Self.h19LoComputeRingEntriesOffset + 0x14)
+                h17Data?[Self.h19LoComputeRingEntriesOffset + 0x16] = 1
+                h17Data?[Self.h19LoComputeRingEntriesOffset + 0x17] = 1
+                h14Data?.putLE(h14VA(Self.h14Render3DStampListHeadOffset), at: Self.h14Render3DStampListHeadOffset + 0x08)
+                h14Data?.putLE(UInt32(1), at: Self.h14Render3DScratchOffset + 0x40)
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset + 0x40), at: Self.h14Render3DStampNodeOffset + 0x00)
+                h14Data?.putLE(UInt32(0), at: Self.h14Render3DStampNodeOffset + 0x0C)
+                h14Data?.putLE(h14VA(Self.h14Render3DAuxStatsOffset), at: Self.h14Render3DAuxStructOffset + 0x30)
+                h14Data?.putLE(UInt32(1), at: Self.h14Render3DSceneOffset + 0x00)
+                h14Data?.putLE(Self.render3DTVBBase, at: Self.h14Render3DSceneOffset + 0x18)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: Self.h14Render3DSceneOffset + 0x5C)
+                h14Data?.putLE(h14VA(Self.h14Render3DChannelStateOffset), at: Self.h14Render3DChannelOffset + 0x00)
+                h14Data?.putLE(h14VA(Self.h14Render3DChannelCmdRingOffset), at: Self.h14Render3DChannelOffset + 0x08)
+                h14Data?.putLE(h14VA(Self.h14Render3DStampListHeadOffset), at: Self.h14Render3DChannelOffset + 0x10)
+                h14Data?.putLE(h14VA(Self.h14Render3DWorkQueueSlotsOffset), at: Self.h14Render3DChannelOffset + 0x18)
+                h14Data?.putLE(UInt32(1), at: Self.h14Render3DChannelOffset + 0x30)
+                h14Data?.putLE(UInt64(0xFFFF_FFFF_FFFF_0000), at: Self.h14Render3DChannelOffset + 0x38)
+                h14Data?.putLE(UInt32(1), at: Self.h14Render3DChannelOffset + 0x44)
+                h14Data?.putLE(UInt32(0), at: Self.h14Render3DChannelOffset + 0x48)
+                h14Data?.putLE(UInt32(0xFFFF_FFFF), at: Self.h14Render3DChannelOffset + 0x50)
+                h14Data?.putLE(h14VA(Self.h14Render3DChannelAuxOffset), at: Self.h14Render3DChannelOffset + 0x7C)
+                h14Data?[Self.h14Render3DChannelAuxOffset + 0x00] = 0xFF
+                h14Data?[Self.h14Render3DChannelAuxOffset + 0x01] = 0xFF
+                h14Data?.putLE(UInt32(16), at: Self.h14Render3DChannelStateOffset + 0x50)
+                h14Data?.putLE(h14VA(Self.h14BarrierMicroOpOffset), at: Self.h14Render3DChannelCmdRingOffset + 0x00)
+                h14Data?.putLE(h14VA(Self.h14Render3DMicroOpOffset), at: Self.h14Render3DChannelCmdRingOffset + 0x08)
+                let lo3DBarrier = Self.h14BarrierMicroOpOffset
+                h14Data?.putLE(UInt32(4), at: lo3DBarrier + 0x00)
+                h14Data?.putLE(h11VA(Self.h13WorkFWStamp32Offset), at: lo3DBarrier + 0x04)
+                h14Data?.putLE(UInt64(0), at: lo3DBarrier + 0x0C)
+                h14Data?.putLE(UInt32(Self.taWorkStampValue), at: lo3DBarrier + 0x14)
+                h14Data?.putLE(UInt32(0), at: lo3DBarrier + 0x20)
+                h14Data?.putLE(UInt32(Self.render3DStampValue), at: lo3DBarrier + 0x24)
+                h14Data?.putLE(UInt32(0), at: lo3DBarrier + 0x30)
+                let lo3DOp = Self.h14Render3DMicroOpOffset
+                let lo3DMicroseqLen: UInt32 = 0x1B4 + 0x04 + 0xBC + 0x4C
+                h14Data?.putLE(UInt32(1), at: lo3DOp + 0x00)
+                h14Data?.putLE(UInt32(0), at: lo3DOp + 0x0C)
+                h14Data?.putLE(h14VA(Self.h14Render3DMicroseqOffset), at: lo3DOp + 0x14)
+                h14Data?.putLE(lo3DMicroseqLen, at: lo3DOp + 0x1C)
+                h14Data?.putLE(h14VA(Self.h14Render3DStampNodeOffset), at: lo3DOp + 0x20)
+                h14Data?.putLE(h14VA(Self.h14Render3DSceneOffset), at: lo3DOp + 0x28)
+                h14Data?.putLE(h14VA(Self.h14Render3DAuxStructOffset), at: lo3DOp + 0x30)
+                h14Data?.putLE(h14VA(Self.h14Render3DFWStamp32Offset), at: lo3DOp + 0x8E8)
+                h14Data?.putLE(UInt32(Self.render3DStampValue), at: lo3DOp + 0x8F8)
+                h14Data?[lo3DOp + 0x8FC] = 1
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: lo3DOp + 0x908)
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: lo3DOp + 0x938)
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: lo3DOp + 0x940)
+                h14Data?.putLE(VPhoneGFXG14Bridge.renderTilesWord, at: Self.h14Render3DRegs32Offset + 0x28)
+                h14Data?.putLE(Self.render3DRegionBase, at: Self.h14Render3DRegs64Offset + 0x30)
+                h14Data?.putLE(dim64, at: Self.h14Render3DRegs64Offset + 0x38)
+                h14Data?.putLE(VPhoneGFXG14Bridge.vdmStreamVA, at: Self.h14Render3DRegs64Offset + 0x110)
+                h14Data?.putLE(VPhoneGFXG14Bridge.shaderHeapVA, at: Self.h14Render3DRegs64Offset + 0x170)
+                h14Data?.putLE(Self.render3DShaderBase, at: Self.h14Render3DRegs64Offset + 0x180)
+                let loMs3D = Self.h14Render3DMicroseqOffset
+                let loAttach = loMs3D + 0x0A0
+                h14Data?.putLE(VPhoneGFXG14Bridge.outputBufferVA, at: loAttach + 0x00)
+                h14Data?.putLE(VPhoneGFXG14Bridge.renderCacheLines, at: loAttach + 0x08)
+                h14Data?[loAttach + 0x0C] = 0
+                h14Data?.putLE(UInt16(1), at: loAttach + 0x0E)
+                h14Data?.putLE(UInt32(1), at: loAttach + 0x100)
+                h14Data?.putLE(UInt32(7), at: loMs3D + 0x000)
+                h14Data?.putLE(h14VA(Self.h14Render3DRegs32Offset), at: loMs3D + 0x004)
+                h14Data?.putLE(h14VA(Self.h14Render3DRegs64Offset), at: loMs3D + 0x00C)
+                h14Data?.putLE(h14VA(Self.h14Render3DSceneOffset), at: loMs3D + 0x014)
+                h14Data?.putLE(r3dStatusSlotsVA, at: loMs3D + 0x01C)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: loMs3D + 0x024)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: loMs3D + 0x02C)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: loMs3D + 0x034)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: loMs3D + 0x03C)
+                h14Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: loMs3D + 0x044)
+                h14Data?.putLE(h17VA(Self.h19PreemptResumeFlagOffset), at: loMs3D + 0x074)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: loMs3D + 0x07C)
+                h14Data?.putLE(UInt32(0x0001_0000), at: loMs3D + 0x1B4)
+                let loF3D = loMs3D + 0x1B8
+                h14Data?.putLE(UInt32(8), at: loF3D + 0x00)
+                h14Data?.putLE(h14VA(Self.h14Render3DFWStamp32Offset), at: loF3D + 0x0C)
+                h14Data?.putLE(UInt32(Self.render3DStampValue), at: loF3D + 0x14)
+                h14Data?.putLE(h14VA(Self.h14Render3DSceneOffset), at: loF3D + 0x1C)
+                h14Data?.putLE(h14VA(Self.h14Render3DAuxStructOffset), at: loF3D + 0x24)
+                h14Data?.putLE(r3dStatusSlotsVA, at: loF3D + 0x30)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: loF3D + 0x38)
+                h14Data?.putLE(h14VA(Self.h14Render3DZeroFlagOffset), at: loF3D + 0x40)
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: loF3D + 0x48)
+                h14Data?.putLE(h14VA(Self.h14Render3DChannelOffset), at: loF3D + 0x50)
+                h14Data?.putLE(h14VA(Self.h14Render3DMicroOpOffset), at: loF3D + 0x58)
+                h14Data?.putLE(h17VA(Self.h19PreemptResumeFlagOffset), at: loF3D + 0x64)
+                // Signed microsequence PC rewind offset at Finish3D[+0x98] (a000 0x16f68)
+                // rewinds x27 from Finish3D (loMs3D+0x1b8) back to Start3D (loMs3D+0x000).
+                h14Data?.putLE(UInt32(bitPattern: Int32(-0x1B8)), at: loF3D + 0x98)
+                h14Data?[loF3D + 0x9C] = 1
+                h14Data?.putLE(h14VA(Self.h14Render3DScratchOffset), at: loF3D + 0xAD)
+                let loRs3D = loMs3D + 0x274
+                h14Data?.putLE(UInt32(14), at: loRs3D + 0x00)
+                h14Data?.putLE(UInt32(0), at: loRs3D + 0x04)
+                h14Data?.putLE(Self.render3DEventTag, at: loRs3D + 0x10)
+                h14Data?.putLE(Self.render3DStampValue, at: loRs3D + 0x18)
+                h14Data?.putLE(UInt64(0), at: loRs3D + 0x20)
+                h14Data?.putLE(h14VA(Self.h14Render3DStamp64Offset), at: loRs3D + 0x28)
+                h14Data?.putLE(h14VA(Self.h14Render3DFWStamp32Offset), at: loRs3D + 0x30)
+                h14Data?.putLE(UInt32(Self.render3DStampValue), at: loRs3D + 0x38)
+
+                // 3) Priority-0 3D TX ring (RegionB +0x40..+0x58, DAG slot 2) -> hi3D (outputBuffer2VA, vdmStream2VA, stamp 0x400, Opcode 2).
+                data.putLE(h14VA(Self.h14Render3DRingReadPtrOffset), at: regionBOffset + 0x40)
+                data.putLE(h14VA(Self.h14Render3DRingCachedWritePtrOffset), at: regionBOffset + 0x48)
+                data.putLE(h14VA(Self.h14Render3DRingWritePtrOffset), at: regionBOffset + 0x50)
+                data.putLE(h14VA(Self.h14Render3DRingEntriesOffset), at: regionBOffset + 0x58)
+                h14Data?.putLE(h16VA(Self.h213D2ChannelOffset), at: Self.h14Render3DRingEntriesOffset + 0x08)
+                h14Data?.putLE(UInt32(1), at: Self.h14Render3DRingEntriesOffset + 0x10)
+                h14Data?.putLE(UInt16(1), at: Self.h14Render3DRingEntriesOffset + 0x14)
+                h14Data?[Self.h14Render3DRingEntriesOffset + 0x16] = 2
+                h14Data?[Self.h14Render3DRingEntriesOffset + 0x17] = 1
+                h16Data?.putLE(h16VA(Self.h213D2StampListHeadOffset), at: Self.h213D2StampListHeadOffset + 0x08)
+                h16Data?.putLE(UInt32(1), at: Self.h213D2ScratchOffset + 0x40)
+                h17Data?.putLE(h16VA(Self.h213D2ScratchOffset + 0x40), at: Self.h17F23DStampNodeOffset + 0x00)
+                h17Data?.putLE(UInt32(0), at: Self.h17F23DStampNodeOffset + 0x0C)
+                h16Data?.putLE(h16VA(Self.h213D2AuxStatsOffset), at: Self.h213D2AuxStructOffset + 0x30)
+                h16Data?.putLE(UInt32(1), at: Self.h213D2SceneOffset + 0x00)
+                h16Data?.putLE(Self.render3DTVBBase, at: Self.h213D2SceneOffset + 0x18)
+                h16Data?.putLE(h16VA(Self.h213D2ZeroFlagOffset), at: Self.h213D2SceneOffset + 0x5C)
+                h16Data?.putLE(h16VA(Self.h213D2ChannelStateOffset), at: Self.h213D2ChannelOffset + 0x00)
+                h16Data?.putLE(h16VA(Self.h213D2ChannelCmdRingOffset), at: Self.h213D2ChannelOffset + 0x08)
+                h16Data?.putLE(h16VA(Self.h213D2StampListHeadOffset), at: Self.h213D2ChannelOffset + 0x10)
+                h16Data?.putLE(h16VA(Self.h213D2WorkQueueSlotsOffset), at: Self.h213D2ChannelOffset + 0x18)
+                h16Data?.putLE(UInt32(0), at: Self.h213D2ChannelOffset + 0x30)
+                h16Data?.putLE(UInt64.max, at: Self.h213D2ChannelOffset + 0x38)
+                h16Data?.putLE(UInt32(1), at: Self.h213D2ChannelOffset + 0x44)
+                h16Data?.putLE(UInt32(0), at: Self.h213D2ChannelOffset + 0x48)
+                h16Data?.putLE(UInt32(0xFFFF_FFFF), at: Self.h213D2ChannelOffset + 0x50)
+                h16Data?.putLE(h16VA(Self.h213D2ChannelAuxOffset), at: Self.h213D2ChannelOffset + 0x7C)
+                h16Data?[Self.h213D2ChannelAuxOffset + 0x00] = 0xFF
+                h16Data?[Self.h213D2ChannelAuxOffset + 0x01] = 0xFF
+                h16Data?.putLE(UInt32(16), at: Self.h213D2ChannelStateOffset + 0x50)
+                h16Data?.putLE(h17VA(Self.h17F23DMicroOpOffset), at: Self.h213D2ChannelCmdRingOffset + 0x00)
+                let hi3DOp = Self.h17F23DMicroOpOffset
+                let hi3DMicroseqLen: UInt32 = 0x1B4 + 0x04 + 0xBC + 0x04
+                h17Data?.putLE(UInt32(1), at: hi3DOp + 0x00)
+                h17Data?.putLE(UInt32(0), at: hi3DOp + 0x0C)
+                h17Data?.putLE(h17VA(Self.h17F23DMicroseqOffset), at: hi3DOp + 0x14)
+                h17Data?.putLE(hi3DMicroseqLen, at: hi3DOp + 0x1C)
+                h17Data?.putLE(h17VA(Self.h17F23DStampNodeOffset), at: hi3DOp + 0x20)
+                h17Data?.putLE(h16VA(Self.h213D2SceneOffset), at: hi3DOp + 0x28)
+                h17Data?.putLE(h16VA(Self.h213D2AuxStructOffset), at: hi3DOp + 0x30)
+                h17Data?.putLE(h16VA(Self.h213D2FWStamp32Offset), at: hi3DOp + 0x8E8)
+                h17Data?.putLE(UInt32(Self.render3DFrame2StampValue), at: hi3DOp + 0x8F8)
+                h17Data?[hi3DOp + 0x8FC] = 2
+                h17Data?.putLE(h16VA(Self.h213D2ScratchOffset), at: hi3DOp + 0x908)
+                h17Data?.putLE(h16VA(Self.h213D2ScratchOffset), at: hi3DOp + 0x938)
+                h17Data?.putLE(h16VA(Self.h213D2ScratchOffset), at: hi3DOp + 0x940)
+                h16Data?.putLE(VPhoneGFXG14Bridge.renderTilesWord, at: Self.h213D2Regs32Offset + 0x28)
+                h17Data?.putLE(Self.render3DRegionBase, at: Self.h213D2Regs64Offset + 0x30)
+                h17Data?.putLE(dim64, at: Self.h213D2Regs64Offset + 0x38)
+                h17Data?.putLE(VPhoneGFXG14Bridge.vdmStream2VA, at: Self.h213D2Regs64Offset + 0x110)
+                h17Data?.putLE(VPhoneGFXG14Bridge.shaderHeapVA, at: Self.h213D2Regs64Offset + 0x170)
+                h17Data?.putLE(Self.render3DShaderBase, at: Self.h213D2Regs64Offset + 0x180)
+                let hiMs3D = Self.h17F23DMicroseqOffset
+                let hiAttach = hiMs3D + 0x0A0
+                h17Data?.putLE(VPhoneGFXG14Bridge.outputBuffer2VA, at: hiAttach + 0x00)
+                h17Data?.putLE(VPhoneGFXG14Bridge.renderCacheLines, at: hiAttach + 0x08)
+                h17Data?[hiAttach + 0x0C] = 0
+                h17Data?.putLE(UInt16(1), at: hiAttach + 0x0E)
+                h17Data?.putLE(UInt32(1), at: hiAttach + 0x100)
+                h17Data?.putLE(UInt32(7), at: hiMs3D + 0x000)
+                h17Data?.putLE(h16VA(Self.h213D2Regs32Offset), at: hiMs3D + 0x004)
+                h17Data?.putLE(h17VA(Self.h213D2Regs64Offset), at: hiMs3D + 0x00C)
+                h17Data?.putLE(h16VA(Self.h213D2SceneOffset), at: hiMs3D + 0x014)
+                h17Data?.putLE(r3dStatusSlotsVA, at: hiMs3D + 0x01C)
+                h17Data?.putLE(h16VA(Self.h213D2ZeroFlagOffset), at: hiMs3D + 0x024)
+                h17Data?.putLE(h16VA(Self.h213D2ZeroFlagOffset), at: hiMs3D + 0x02C)
+                h17Data?.putLE(h16VA(Self.h213D2ZeroFlagOffset), at: hiMs3D + 0x034)
+                h17Data?.putLE(h16VA(Self.h213D2ZeroFlagOffset), at: hiMs3D + 0x03C)
+                h17Data?.putLE(h16VA(Self.h213D2ChannelOffset), at: hiMs3D + 0x044)
+                h17Data?.putLE(h16VA(Self.h213D2ZeroFlagOffset), at: hiMs3D + 0x074)
+                h17Data?.putLE(h16VA(Self.h213D2ZeroFlagOffset), at: hiMs3D + 0x07C)
+                h17Data?.putLE(UInt32(0x0001_0000), at: hiMs3D + 0x1B4)
+                let hiF3D = hiMs3D + 0x1B8
+                h17Data?.putLE(UInt32(8), at: hiF3D + 0x00)
+                h17Data?.putLE(h16VA(Self.h213D2FWStamp32Offset), at: hiF3D + 0x0C)
+                h17Data?.putLE(UInt32(Self.render3DFrame2StampValue), at: hiF3D + 0x14)
+                h17Data?.putLE(h16VA(Self.h213D2SceneOffset), at: hiF3D + 0x1C)
+                h17Data?.putLE(h16VA(Self.h213D2AuxStructOffset), at: hiF3D + 0x24)
+                h17Data?.putLE(r3dStatusSlotsVA, at: hiF3D + 0x30)
+                h17Data?.putLE(h16VA(Self.h213D2ZeroFlagOffset), at: hiF3D + 0x38)
+                h17Data?.putLE(h16VA(Self.h213D2ZeroFlagOffset), at: hiF3D + 0x40)
+                h17Data?.putLE(h16VA(Self.h213D2ScratchOffset), at: hiF3D + 0x48)
+                h17Data?.putLE(h16VA(Self.h213D2ChannelOffset), at: hiF3D + 0x50)
+                h17Data?.putLE(h17VA(Self.h17F23DMicroOpOffset), at: hiF3D + 0x58)
+                h17Data?.putLE(h16VA(Self.h213D2ScratchOffset), at: hiF3D + 0x64)
+                h17Data?[hiF3D + 0x9C] = 1
+                h17Data?.putLE(h16VA(Self.h213D2ScratchOffset), at: hiF3D + 0xAD)
+                h17Data?.putLE(UInt32(2), at: hiMs3D + 0x274)
             case .badDoorbell:
                 break
             default:
@@ -1960,10 +2611,12 @@ struct VPhoneGFXUATLayout {
         switch variant {
         case .submitG14MultiSlot:
             return step == 0 ? 2 : 0
+        case .submitG14Stream where variant.isLongStream:
+            return UInt32((Int(Self.h21LongStreamTXStart) + step + 1) & 0xFF)
         case .submitG14MultiFrame, .submitG14MultiFrameDoubleBuffered, .submitG14Stream,
              .submitG14Fault(recover: true), .submitG14NonMMUFault(recover: true):
             return UInt32(step + 1)
-        case .submitG14Preempt:
+        case .submitG14Preempt, .submitG14TAPreempt, .submitG143DPreempt:
             return 1
         case .submitG14QueueLifecycle:
             return step == 2 ? 2 : 1
@@ -1988,6 +2641,14 @@ struct VPhoneGFXUATLayout {
         if variant == .submitG14Preempt {
             // Step 0 advances Priority-1 Compute TX ring in h17Data; Step 1 advances Priority-0 Compute TX ring in h11Data.
             return step == 1 ? [Self.h13ComputeRingWritePtrOffset] : []
+        }
+        if variant == .submitG14TAPreempt {
+            // Step 0 advances Priority-1 TA TX ring in h17Data; Step 1 advances Priority-0 TA TX ring in h11Data.
+            return step == 1 ? [Self.h11TARingWritePtrOffset] : []
+        }
+        if variant == .submitG143DPreempt {
+            // Step 0 advances Priority-0 TA TX ring (TA0+TA1) in h11Data alongside Priority-1 3D TX ring in h17Data.
+            return step == 0 ? [Self.h11TARingWritePtrOffset] : []
         }
         if variant == .submitG14QueueLifecycle {
             switch step {
@@ -2018,7 +2679,8 @@ struct VPhoneGFXUATLayout {
     /// Byte offset inside `h17Data` whose 32-bit write pointer AP advances
     /// immediately before ringing `doorbellMessages[step]`.
     func doorbellH17WritePointerOffset(step: Int) -> Int? {
-        if variant == .submitG14Preempt, step == 0 {
+        if (variant == .submitG14Preempt || variant == .submitG14TAPreempt || variant == .submitG143DPreempt),
+           step == 0 {
             return Self.h19LoComputeRingWritePtrOffset
         }
         return nil
@@ -2029,6 +2691,9 @@ struct VPhoneGFXUATLayout {
     func doorbellH14WritePointerOffset(step: Int) -> Int? {
         if variant.isMultiFrame {
             return (0 ..< variant.streamFrameCount).contains(step) ? Self.h14Render3DRingWritePtrOffset : nil
+        }
+        if variant == .submitG143DPreempt {
+            return step == 1 ? Self.h14Render3DRingWritePtrOffset : nil
         }
         guard step == 0 else { return nil }
         switch variant {
@@ -2296,6 +2961,16 @@ struct VPhoneGFXUATLayout {
         var queue2DestroyedFlag: UInt32?
         var destroyedEventType: UInt32?
         var destroyedEventPayload: String?
+        var lowPriorityTARingReadPointer: UInt32?
+        var lowPriorityTARingWritePointer: UInt32?
+        var secondTAChannelReadPointer: UInt32?
+        var secondTAFWStamp32: UInt32?
+        var lowPriority3DRingReadPointer: UInt32?
+        var lowPriority3DRingWritePointer: UInt32?
+        var second3DChannelReadPointer: UInt32?
+        var second3DFWStamp32: UInt32?
+        var preemptSavedState0: String?
+        var preemptSavedState1: String?
         switch variant {
         case .fenderPower, .badDoorbell, .earlyWakeGated:
             gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
@@ -2478,8 +3153,9 @@ struct VPhoneGFXUATLayout {
                     sixthEventType = h11Data.u32(sixthOffset + 0x00)
                     sixthEventMask = hex(h11Data.u64(sixthOffset + 0x04))
                 }
-                if variant.isMultiFrame, evCount >= 2 {
-                    let lastRetireOffset = Self.h11EventEntriesOffset + Int(evCount - 2) * 72
+                if variant.isMultiFrame, evCount >= 2 || variant.isLongStream {
+                    let lastRetireSlot = (Int(evCount) + 256 - 2) & 0xFF
+                    let lastRetireOffset = Self.h11EventEntriesOffset + lastRetireSlot * 72
                     lastEventType = h11Data.u32(lastRetireOffset + 0x00)
                     lastEventPayload = hex(h11Data.u64(lastRetireOffset + 0x04))
                     lastEventStamp64 = hex(h11Data.u64(lastRetireOffset + 0x0C))
@@ -2608,6 +3284,96 @@ struct VPhoneGFXUATLayout {
                     fourthEventMask = hex(h11Data.u64(fifthOffset + 0x04))
                 }
             }
+        case .submitG14TAPreempt:
+            gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
+            if let h11Data, let h14Data, let h17Data {
+                dagInitFlag = h11Data.u32(Self.h11RegionDDAGInitFlagOffset)
+                taRingReadPointer = h11Data.u32(Self.h11TARingReadPtrOffset)
+                taRingCachedWritePointer = h11Data.u32(Self.h11TARingCachedWritePtrOffset)
+                taRingWritePointer = h11Data.u32(Self.h11TARingWritePtrOffset)
+                taChannelReadPointer = h11Data.u32(Self.h11TAChannelOffset + 0x20)
+                taChannelCachedWritePointer = h11Data.u32(Self.h11TAChannelOffset + 0x24)
+                taChannelWritePointer = h11Data.u32(Self.h11TAChannelOffset + 0x28)
+                workStamp64 = hex(h11Data.u64(Self.h13WorkStamp64Offset))
+                workFWStamp32 = h11Data.u32(Self.h13WorkFWStamp32Offset)
+                lowPriorityTARingReadPointer = h17Data.u32(Self.h19LoComputeRingReadPtrOffset)
+                lowPriorityTARingWritePointer = h17Data.u32(Self.h19LoComputeRingWritePtrOffset)
+                secondTAChannelReadPointer = h14Data.u32(Self.h14Render3DChannelOffset + 0x20)
+                secondTAFWStamp32 = h14Data.u32(Self.h14Render3DFWStamp32Offset)
+                preemptResumeFlag = h17Data.u32(Self.h19PreemptResumeFlagOffset)
+                preemptTimestampNonzero = h11Data.u64(Self.h11TAMicroOpOffset + 0x60C) != 0
+                preemptSavedState0 = hex(h17Data.u64(Self.h19PreemptResumeFlagOffset + 0x2C))
+                preemptSavedState1 = hex(h17Data.u64(Self.h19PreemptResumeFlagOffset + 0x34))
+                eventRingReadPointer = h11Data.u32(Self.h11EventHeaderOffset)
+                eventRingWritePointer = h11Data.u32(Self.h11EventHeaderOffset + 0x20)
+                let evCount = eventRingWritePointer ?? 0
+                if evCount > 0 {
+                    eventType = h11Data.u32(Self.h11EventEntriesOffset + 0x00)
+                    eventPayload = hex(h11Data.u64(Self.h11EventEntriesOffset + 0x04))
+                    eventStamp64 = hex(h11Data.u64(Self.h11EventEntriesOffset + 0x0C))
+                }
+                if evCount > 1 {
+                    let secondOffset = Self.h11EventEntriesOffset + 72
+                    secondEventType = h11Data.u32(secondOffset + 0x00)
+                    if secondEventType == 10 {
+                        lastEventType = secondEventType
+                        lastEventPayload = hex(h11Data.u64(secondOffset + 0x04))
+                        lastEventStamp64 = hex(h11Data.u64(secondOffset + 0x0C))
+                    } else {
+                        secondEventMask = hex(h11Data.u64(secondOffset + 0x04))
+                    }
+                }
+                if evCount > 2 {
+                    let thirdOffset = Self.h11EventEntriesOffset + 2 * 72
+                    thirdEventType = h11Data.u32(thirdOffset + 0x00)
+                    if thirdEventType == 1 {
+                        fourthEventType = thirdEventType
+                        fourthEventMask = hex(h11Data.u64(thirdOffset + 0x04))
+                    }
+                }
+            }
+        case .submitG143DPreempt:
+            gpuPowerState = sharedData.u32(9 * Self.pageSize + 0x10)
+            if let h11Data, let h14Data, let h16Data, let h17Data {
+                dagInitFlag = h11Data.u32(Self.h11RegionDDAGInitFlagOffset)
+                taRingReadPointer = h11Data.u32(Self.h11TARingReadPtrOffset)
+                taRingCachedWritePointer = h11Data.u32(Self.h11TARingCachedWritePtrOffset)
+                taRingWritePointer = h11Data.u32(Self.h11TARingWritePtrOffset)
+                taChannelReadPointer = h11Data.u32(Self.h11TAChannelOffset + 0x20)
+                taChannelCachedWritePointer = h11Data.u32(Self.h11TAChannelOffset + 0x24)
+                taChannelWritePointer = h11Data.u32(Self.h11TAChannelOffset + 0x28)
+                workFWStamp32 = h11Data.u32(Self.h13WorkFWStamp32Offset)
+                render3DRingReadPointer = h14Data.u32(Self.h14Render3DRingReadPtrOffset)
+                render3DRingCachedWritePointer = h14Data.u32(Self.h14Render3DRingCachedWritePtrOffset)
+                render3DRingWritePointer = h14Data.u32(Self.h14Render3DRingWritePtrOffset)
+                render3DChannelReadPointer = h14Data.u32(Self.h14Render3DChannelOffset + 0x20)
+                render3DChannelCachedWritePointer = h14Data.u32(Self.h14Render3DChannelOffset + 0x24)
+                render3DChannelWritePointer = h14Data.u32(Self.h14Render3DChannelOffset + 0x28)
+                render3DStamp64 = hex(h14Data.u64(Self.h14Render3DStamp64Offset))
+                render3DFWStamp32 = h14Data.u32(Self.h14Render3DFWStamp32Offset)
+                lowPriority3DRingReadPointer = h17Data.u32(Self.h19LoComputeRingReadPtrOffset)
+                lowPriority3DRingWritePointer = h17Data.u32(Self.h19LoComputeRingWritePtrOffset)
+                second3DChannelReadPointer = h16Data.u32(Self.h213D2ChannelOffset + 0x20)
+                second3DFWStamp32 = h16Data.u32(Self.h213D2FWStamp32Offset)
+                preemptResumeFlag = h17Data.u32(Self.h19PreemptResumeFlagOffset)
+                preemptTimestampNonzero = h14Data.u64(Self.h14Render3DMicroOpOffset + 0x970) != 0
+                preemptSavedState0 = hex(h17Data.u64(Self.h19PreemptResumeFlagOffset + 0x108))
+                preemptSavedState1 = hex(h17Data.u64(Self.h19PreemptResumeFlagOffset + 0x110))
+                eventRingReadPointer = h11Data.u32(Self.h11EventHeaderOffset)
+                eventRingWritePointer = h11Data.u32(Self.h11EventHeaderOffset + 0x20)
+                let evCount = eventRingWritePointer ?? 0
+                if evCount > 0 {
+                    eventType = h11Data.u32(Self.h11EventEntriesOffset + 0x00)
+                    eventPayload = hex(h11Data.u64(Self.h11EventEntriesOffset + 0x04))
+                    eventStamp64 = hex(h11Data.u64(Self.h11EventEntriesOffset + 0x0C))
+                }
+                if evCount >= 2 {
+                    let lastRetireOffset = Self.h11EventEntriesOffset + Int(evCount - 2) * 72
+                    lastEventType = h11Data.u32(lastRetireOffset + 0x00)
+                    lastEventPayload = hex(h11Data.u64(lastRetireOffset + 0x04))
+                    lastEventStamp64 = hex(h11Data.u64(lastRetireOffset + 0x0C))
+                }
+            }
         case .bootOnly, .badMessage, .badMagic, .hostMapDisabled, .minimal:
             break
         }
@@ -2705,6 +3471,16 @@ struct VPhoneGFXUATLayout {
                       queue2Index: queue2Index,
                       queue2DestroyedFlag: queue2DestroyedFlag,
                       destroyedEventType: destroyedEventType,
-                      destroyedEventPayload: destroyedEventPayload)
+                      destroyedEventPayload: destroyedEventPayload,
+                      lowPriorityTARingReadPointer: lowPriorityTARingReadPointer,
+                      lowPriorityTARingWritePointer: lowPriorityTARingWritePointer,
+                      secondTAChannelReadPointer: secondTAChannelReadPointer,
+                      secondTAFWStamp32: secondTAFWStamp32,
+                      lowPriority3DRingReadPointer: lowPriority3DRingReadPointer,
+                      lowPriority3DRingWritePointer: lowPriority3DRingWritePointer,
+                      second3DChannelReadPointer: second3DChannelReadPointer,
+                      second3DFWStamp32: second3DFWStamp32,
+                      preemptSavedState0: preemptSavedState0,
+                      preemptSavedState1: preemptSavedState1)
     }
 }

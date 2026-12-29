@@ -225,7 +225,7 @@ enum VPhoneFirmwareEntry {
         var observedMDSCR: UInt64?
         var levels = [Bool]()
         if case let .asc(mode, _, _) = target, mode.fifoEnabled || mode.gfxASCFIFOEnabled {
-            fifo = try .init()
+            fifo = try .init(logLimit: mode.gfxAGXStreamFrameCount > 8 ? 2048 : nil)
             if mode.fifoEnabled {
                 delay = mode.delay
                 services = mode.startsServices
@@ -291,19 +291,22 @@ enum VPhoneFirmwareEntry {
         let isGFXMap: Bool
         let isLiveDualVM: Bool
         let isStreamMultiFrame: Bool
+        let isLongStream: Bool
         if case let .asc(mode, _, _) = target {
             isGFXMap = mode.gfxPlatformAddresses
-            isLiveDualVM = mode == .gfxAGXG14MultiFrameDCPLive || mode == .gfxAGXG14StreamLiveDCP
+            isLiveDualVM = mode == .gfxAGXG14MultiFrameDCPLive || mode == .gfxAGXG14StreamLiveDCP || mode == .gfxAGXG14StreamWrapLiveDCP
             isStreamMultiFrame = mode.gfxAGXStreamFrameCount > 2
+            isLongStream = mode.gfxAGXStreamFrameCount > 8
         } else {
             isGFXMap = false
             isLiveDualVM = false
             isStreamMultiFrame = false
+            isLongStream = false
         }
         let swaps = peerMode?.swapCount(in: series) ?? 1
         let isolatedBudget = peerMode == .displayStream ? 5000 + 50 * series.additionalSwaps :
-            (isLiveDualVM ? (isStreamMultiFrame ? 30000 : 15000) :
-                (isStreamMultiFrame ? 15000 : (isGFXMap ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200))))
+            (isLiveDualVM ? (isLongStream ? 120000 : (isStreamMultiFrame ? 30000 : 15000)) :
+                (isLongStream ? 60000 : (isStreamMultiFrame ? 15000 : (isGFXMap ? 5000 : (peerMode?.collectsLogs == true ? 1000 : 200)))))
         let milliseconds = didSwap == nil ? isolatedBudget :
             15000 + VPhoneDCPBootCycle.HostTiming.millisecondsPerSwap * series.additionalSwaps
         var displayTiming = peerMode == .displayCycle && didSwap == nil ?
@@ -350,7 +353,7 @@ enum VPhoneFirmwareEntry {
         // another MDSCR_EL1 read in the IOP's interrupt handler.
         let isGFXRTKitIRQ: Bool
         if case let .asc(mode, _, _) = target { isGFXRTKitIRQ = mode.gfxRTKitIRQEnabled } else { isGFXRTKitIRQ = false }
-        let registerLimit = swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true ? 1024 :
+        let registerLimit = swaps > 2 ? 2048 + 80 * series.additionalSwaps : (peerMode?.postsLayer == true || isLongStream ? 1024 :
             (delivery != nil || isStreamMultiFrame ? 512 : (peerMode?.acknowledgesIOReport == true || isGFXRTKitIRQ ? 256 : 32)))
         let command = try peerMode == .start ? VPhoneDCPCommand.start() : nil
         var coldResets = 0
@@ -607,8 +610,12 @@ enum VPhoneFirmwareEntry {
                 let sentCount = fifo?.sentByAP.count(where: { $0.endpoint == 0x21 }) ?? 0
                 let receivedCount = fifo?.receivedByIOP.count(where: { $0.endpoint == 0x21 }) ?? 0
                 let allowBusyDoorbell: Bool
-                if case let .asc(mode, _, _) = target {
-                    allowBusyDoorbell = mode.gfxPreemptDoorbellWhileBusy && sentCount == 1 && gfxSGX?.hasPendingKick == true
+                if case let .asc(mode, _, _) = target, sentCount == 1, let pipe = mode.gfxPreemptPipe {
+                    switch pipe {
+                    case .cdm: allowBusyDoorbell = gfxSGX?.hasPendingCDMKick == true
+                    case .ta: allowBusyDoorbell = gfxSGX?.hasPendingVDMKick == true
+                    case .render3D: allowBusyDoorbell = gfxSGX?.hasPending3DKick == true
+                    }
                 } else {
                     allowBusyDoorbell = false
                 }
@@ -636,11 +643,25 @@ enum VPhoneFirmwareEntry {
                fault.syndrome & 3 == 0, !pendingIRQ, fifo?.messagesForIOP == 0,
                io?.canReceive(on: .gpu) == true,
                (gfxSGX?.hasPendingPreempt == true || gfxSGX?.hasPendingKick == true) {
-                let preemptSlots = gfxSGX?.takePendingCDMPreemptSlots() ?? []
-                if !preemptSlots.isEmpty {
-                    var preemptMask: UInt64 = 0
-                    for slot in preemptSlots { preemptMask |= UInt64(1) << UInt64(slot) }
-                    gfxSGX?.raiseCDMPreemptCompletionIRQ(slotMask: preemptMask)
+                let cdmPreemptSlots = gfxSGX?.takePendingCDMPreemptSlots() ?? []
+                let vdmPreemptSlots = gfxSGX?.takePendingVDMPreemptSlots() ?? []
+                let r3dPreemptSlots = gfxSGX?.takePending3DPreemptSlots() ?? []
+                if !cdmPreemptSlots.isEmpty || !vdmPreemptSlots.isEmpty || !r3dPreemptSlots.isEmpty {
+                    if !cdmPreemptSlots.isEmpty {
+                        var preemptMask: UInt64 = 0
+                        for slot in cdmPreemptSlots { preemptMask |= UInt64(1) << UInt64(slot) }
+                        gfxSGX?.raiseCDMPreemptCompletionIRQ(slotMask: preemptMask)
+                    }
+                    if !vdmPreemptSlots.isEmpty {
+                        var preemptMask: UInt64 = 0
+                        for slot in vdmPreemptSlots { preemptMask |= UInt64(1) << UInt64(slot) }
+                        gfxSGX?.raiseTAPreemptCompletionIRQ(slotMask: preemptMask)
+                    }
+                    if !r3dPreemptSlots.isEmpty {
+                        var preemptMask: UInt64 = 0
+                        for slot in r3dPreemptSlots { preemptMask |= UInt64(1) << UInt64(slot) }
+                        gfxSGX?.raise3DPreemptCompletionIRQ(slotMask: preemptMask)
+                    }
                     if gfxSGX?.hasPendingGPUIRQ == true {
                         guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
                         try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for GPU preempt completion IRQ")
@@ -916,7 +937,9 @@ enum VPhoneFirmwareEntry {
             if translated, display != nil || gfxCPU != nil || gfxSGX != nil, guarded?.active != true,
                case let .asc(_, image, _) = target,
                pc.isMultiple(of: 4), image.codeBytes >= 4, pc - image.base <= UInt64(image.codeBytes - 4),
-               let operation = VPhoneARM64PreIndex(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome) {
+               let operation = VPhoneARM64PreIndex(word: image.memory.u32(Int(pc - image.base)),
+                                                   syndrome: fault.syndrome,
+                                                   allow32Bit: gfxSGX?.profile == .submitG14Preempt) {
                 let base = hv_reg_t(rawValue: HV_REG_X0.rawValue + operation.base)
                 let data = hv_reg_t(rawValue: HV_REG_X0.rawValue + operation.data)
                 var address: UInt64 = 0, operand: UInt64 = 0
@@ -925,10 +948,16 @@ enum VPhoneFirmwareEntry {
                 if operation.store, operation.data != 31 {
                     try requireHV(hv_vcpu_get_reg(cpu, data, &operand), "read DCP indexed store")
                 }
-                let response = display?.access(ipa: fault.physical_address, write: operation.store ? operand : nil,
+                let response: UInt64?
+                if operation.width == 4 {
+                    response = gfxSGX?.access(ipa: fault.physical_address, width: 4,
+                                              write: operation.store ? (operand & 0xFFFF_FFFF) : nil)
+                } else {
+                    response = display?.access(ipa: fault.physical_address, write: operation.store ? operand : nil,
                                                tuning: tuning) ??
-                    gfxCPU?.access(ipa: fault.physical_address, write: operation.store ? operand : nil, tuning: tuning) ??
-                    gfxSGX?.access(ipa: fault.physical_address, width: 8, write: operation.store ? operand : nil)
+                        gfxCPU?.access(ipa: fault.physical_address, write: operation.store ? operand : nil, tuning: tuning) ??
+                        gfxSGX?.access(ipa: fault.physical_address, width: 8, write: operation.store ? operand : nil)
+                }
                 guard let value = response else { break }
                 if !operation.store {
                     try requireHV(hv_vcpu_set_reg(cpu, data, value), "return DCP indexed load")

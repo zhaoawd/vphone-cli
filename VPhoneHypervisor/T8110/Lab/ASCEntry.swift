@@ -57,6 +57,13 @@ enum VPhoneASCEntry {
         case gfxAGXG14StreamCycle = "agx-g14-stream-cycle"
         case gfxAGXG14StreamCycleDCP = "agx-g14-stream-cycle-dcp"
         case gfxAGXG14StreamLiveDCP = "agx-g14-stream-live-dcp"
+        case gfxAGXG14StreamWrap = "agx-g14-stream-wrap"
+        case gfxAGXG14StreamWrapDCP = "agx-g14-stream-wrap-dcp"
+        case gfxAGXG14StreamWrapLiveDCP = "agx-g14-stream-wrap-live-dcp"
+        case gfxAGXG14TAPreemptTrap = "agx-g14-ta-preempt-trap"
+        case gfxAGXG14TAPreemptResume = "agx-g14-ta-preempt-resume"
+        case gfxAGXG143DPreemptTrap = "agx-g14-3d-preempt-trap"
+        case gfxAGXG143DPreemptResume = "agx-g14-3d-preempt-resume"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -139,7 +146,10 @@ enum VPhoneASCEntry {
                                   .gfxAGXG14PreemptTrap, .gfxAGXG14PreemptResume,
                                   .gfxAGXG14NonMMUFaultTrap, .gfxAGXG14NonMMUFaultRecover,
                                   .gfxAGXG14QueueLifecycle,
-                                  .gfxAGXG14StreamCycle, .gfxAGXG14StreamCycleDCP, .gfxAGXG14StreamLiveDCP]
+                                  .gfxAGXG14StreamCycle, .gfxAGXG14StreamCycleDCP, .gfxAGXG14StreamLiveDCP,
+                                  .gfxAGXG14StreamWrap, .gfxAGXG14StreamWrapDCP, .gfxAGXG14StreamWrapLiveDCP,
+                                  .gfxAGXG14TAPreemptTrap, .gfxAGXG14TAPreemptResume,
+                                  .gfxAGXG143DPreemptTrap, .gfxAGXG143DPreemptResume]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -212,6 +222,12 @@ enum VPhoneASCEntry {
             case .gfxAGXG14QueueLifecycle: .submitG14QueueLifecycle
             case .gfxAGXG14StreamCycle, .gfxAGXG14StreamCycleDCP, .gfxAGXG14StreamLiveDCP:
                 .submitG14Stream(frames: VPhoneGFXG14Bridge.streamFrameCount)
+            case .gfxAGXG14StreamWrap, .gfxAGXG14StreamWrapDCP, .gfxAGXG14StreamWrapLiveDCP:
+                .submitG14Stream(frames: VPhoneDCPAFK.Series.stream.rawValue)
+            case .gfxAGXG14TAPreemptTrap, .gfxAGXG14TAPreemptResume:
+                .submitG14TAPreempt
+            case .gfxAGXG143DPreemptTrap, .gfxAGXG143DPreemptResume:
+                .submitG143DPreempt
             default: nil
             }
         }
@@ -241,11 +257,20 @@ enum VPhoneASCEntry {
             case .gfxAGXG14StreamCycle: .streamCycle
             case .gfxAGXG14StreamCycleDCP: .streamCycleDCP
             case .gfxAGXG14StreamLiveDCP: .streamLiveDCP
+            case .gfxAGXG14StreamWrap: .streamWrap
+            case .gfxAGXG14StreamWrapDCP: .streamWrapDCP
+            case .gfxAGXG14StreamWrapLiveDCP: .streamWrapLiveDCP
+            case .gfxAGXG14TAPreemptTrap: .taPreemptTrap
+            case .gfxAGXG14TAPreemptResume: .taPreemptResume
+            case .gfxAGXG143DPreemptTrap: .render3DPreemptTrap
+            case .gfxAGXG143DPreemptResume: .render3DPreemptResume
             default: nil
             }
         }
         var gfxAGXStreamFrameCount: Int {
             switch self {
+            case .gfxAGXG14StreamWrap, .gfxAGXG14StreamWrapDCP, .gfxAGXG14StreamWrapLiveDCP:
+                VPhoneDCPAFK.Series.stream.rawValue
             case .gfxAGXG14StreamCycle, .gfxAGXG14StreamCycleDCP, .gfxAGXG14StreamLiveDCP:
                 VPhoneGFXG14Bridge.streamFrameCount
             case .gfxAGXG14MultiFrame, .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive:
@@ -254,10 +279,17 @@ enum VPhoneASCEntry {
                 1
             }
         }
-        var gfxPreemptDoorbellWhileBusy: Bool {
-            self == .gfxAGXG14PreemptTrap || self == .gfxAGXG14PreemptResume
+        enum PreemptPipe { case cdm, ta, render3D }
+        var gfxPreemptPipe: PreemptPipe? {
+            switch self {
+            case .gfxAGXG14PreemptTrap, .gfxAGXG14PreemptResume: .cdm
+            case .gfxAGXG14TAPreemptTrap, .gfxAGXG14TAPreemptResume: .ta
+            case .gfxAGXG143DPreemptTrap, .gfxAGXG143DPreemptResume: .render3D
+            default: nil
+            }
         }
-        enum DCPMultiFrameMode { case noIRQ, displayIRQ, liveStream, displayCycle, liveCycle }
+        var gfxPreemptDoorbellWhileBusy: Bool { gfxPreemptPipe != nil }
+        enum DCPMultiFrameMode { case noIRQ, displayIRQ, liveStream, displayCycle, liveCycle, displayStream, liveStreamWrap }
         var gfxDCPScanoutEnabled: Bool { self == .gfxAGXG14ChainDCP }
         var gfxDCPMultiFrameScanoutMode: DCPMultiFrameMode? {
             switch self {
@@ -266,6 +298,8 @@ enum VPhoneASCEntry {
             case .gfxAGXG14MultiFrameDCPLive: .liveStream
             case .gfxAGXG14StreamCycleDCP: .displayCycle
             case .gfxAGXG14StreamLiveDCP: .liveCycle
+            case .gfxAGXG14StreamWrapDCP: .displayStream
+            case .gfxAGXG14StreamWrapLiveDCP: .liveStreamWrap
             default: nil
             }
         }
@@ -294,9 +328,11 @@ enum VPhoneASCEntry {
                  .gfxAGXG14ConcurrentPipes, .gfxAGXG14MultiSlot, .gfxAGXG14MultiFrame,
                  .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive,
                  .gfxAGXG14FaultTrap, .gfxAGXG14PreemptTrap, .gfxAGXG14QueueLifecycle,
-                 .gfxAGXG14StreamCycle, .gfxAGXG14StreamCycleDCP, .gfxAGXG14StreamLiveDCP: .submitG14
+                 .gfxAGXG14StreamCycle, .gfxAGXG14StreamCycleDCP, .gfxAGXG14StreamLiveDCP,
+                 .gfxAGXG14StreamWrap, .gfxAGXG14StreamWrapDCP, .gfxAGXG14StreamWrapLiveDCP,
+                 .gfxAGXG14TAPreemptTrap, .gfxAGXG143DPreemptTrap: .submitG14
             case .gfxAGXG14FaultRecover, .gfxAGXG14NonMMUFaultTrap: .submitG14Fault
-            case .gfxAGXG14PreemptResume: .submitG14Preempt
+            case .gfxAGXG14PreemptResume, .gfxAGXG14TAPreemptResume, .gfxAGXG143DPreemptResume: .submitG14Preempt
             case .gfxAGXG14NonMMUFaultRecover: .submitG14NonMMUFault
             default: nil
             }
@@ -345,7 +381,10 @@ enum VPhoneASCEntry {
                  .gfxAGXG14PreemptTrap, .gfxAGXG14PreemptResume,
                  .gfxAGXG14NonMMUFaultTrap, .gfxAGXG14NonMMUFaultRecover,
                  .gfxAGXG14QueueLifecycle,
-                 .gfxAGXG14StreamCycle, .gfxAGXG14StreamCycleDCP, .gfxAGXG14StreamLiveDCP: .fenderPower
+                 .gfxAGXG14StreamCycle, .gfxAGXG14StreamCycleDCP, .gfxAGXG14StreamLiveDCP,
+                 .gfxAGXG14StreamWrap, .gfxAGXG14StreamWrapDCP, .gfxAGXG14StreamWrapLiveDCP,
+                 .gfxAGXG14TAPreemptTrap, .gfxAGXG14TAPreemptResume,
+                 .gfxAGXG143DPreemptTrap, .gfxAGXG143DPreemptResume: .fenderPower
             default: nil
             }
         }
@@ -749,6 +788,7 @@ enum VPhoneASCEntry {
             let profile: VPhoneASCIOP.Profile = mode.gfxASCFIFOEnabled ? .fifo :
                 (mode.gfxASCMailboxControl ? .mailbox : (mode == .gfxASCIPI ? .ipi : .control))
             io = try VPhoneASCIOP(board?.devices["gfx-asc"], profile: profile,
+                                  capacity: mode.gfxAGXStreamFrameCount > 8 ? .displayCommands : .standard,
                                   allowSleepDrain: mode.gfxUATIdleEnabled)
         } else {
             io = nil
@@ -765,12 +805,13 @@ enum VPhoneASCEntry {
         }
         let gfxSGX = try mode.gfxSGXProfile.map {
             try VPhoneGFXSGXIO(sgx: board?.devices["sgx"], profile: $0,
-                               logLimit: mode.gfxAGXStreamFrameCount > 2 ? 4096 : nil)
+                               logLimit: mode.gfxAGXStreamFrameCount > 8 ? 20480 :
+                                   (mode.gfxAGXStreamFrameCount > 2 ? 4096 : nil))
         }
         let gfxG14Bridge = try mode.gfxG14BridgeWorkload.map {
             try VPhoneGFXG14Bridge(workload: $0)
         }
-        // For real-time dual-VM AGX <-> DCP streaming (2-frame H18 or 8-frame H20),
+        // For real-time dual-VM AGX <-> DCP streaming (2-frame H18, 8-frame H20, or 64-frame H21),
         // query boot timing and spawn the concurrent `dcp-live-worker` HV VM before
         // entering the AGX HV VM so each AGX frame `k` (`0 ..< N-1`) is synchronously
         // swapped on `disp0` before AGX Doorbell `k+1` runs.
@@ -778,7 +819,7 @@ enum VPhoneASCEntry {
         var liveSurface0: VPhoneFrameSurface?
         var liveSurface1: VPhoneFrameSurface?
         var livePresentedFrames = [(frame: VPhoneGFXG14Bridge.RenderedFrame, composited: Data, rect: [Int])]()
-        if mode == .gfxAGXG14MultiFrameDCPLive || mode == .gfxAGXG14StreamLiveDCP {
+        if mode == .gfxAGXG14MultiFrameDCPLive || mode == .gfxAGXG14StreamLiveDCP || mode == .gfxAGXG14StreamWrapLiveDCP {
             guard let board, let directory else {
                 throw VPhoneT8110Error("Missing board or firmware directory for live AGX->DCP streaming")
             }
@@ -1203,22 +1244,29 @@ enum VPhoneASCEntry {
                 }
                 multiScanout = try runDCPMultiFrameScanout(bridge: bridge, board: board, directory: directory,
                                                            displayIRQ: multiMode == .displayIRQ)
-            case .liveStream, .liveCycle:
+            case .liveStream, .liveCycle, .liveStreamWrap:
                 let expectedFrames = mode.gfxAGXStreamFrameCount
                 guard let liveDCP, let liveSurface0, let liveSurface1,
                       livePresentedFrames.count == expectedFrames - 1 else {
                     throw VPhoneT8110Error("Missing interleaved live DCP frame handoffs before AGX doorbells")
                 }
+                let deliveryMode: String = switch multiMode {
+                case .liveStreamWrap: "live-stream-wrap"
+                case .liveCycle: "live-cycle"
+                default: "live-stream"
+                }
                 multiScanout = try finishLiveDCPMultiFrameScanout(
                     bridge: bridge, liveDCP: liveDCP,
                     surface0: liveSurface0, surface1: liveSurface1,
                     priorFrames: livePresentedFrames,
-                    deliveryMode: multiMode == .liveCycle ? "live-cycle" : "live-stream")
-            case .displayCycle:
+                    deliveryMode: deliveryMode)
+            case .displayCycle, .displayStream:
                 guard let board, let directory else {
-                    throw VPhoneT8110Error("Missing board or firmware directory for 8-frame AGX->DCP cycle scanout")
+                    throw VPhoneT8110Error("Missing board or firmware directory for AGX->DCP cycle/stream scanout")
                 }
-                multiScanout = try runDCPStreamCycleScanout(bridge: bridge, board: board, directory: directory)
+                multiScanout = try runDCPStreamCycleScanout(
+                    bridge: bridge, board: board, directory: directory,
+                    series: multiMode == .displayStream ? .stream : .cycle)
             }
             bridge.attachDCPMultiFrameScanout(multiScanout)
             if let prior = observation.gfxG14Bridge {
@@ -1414,11 +1462,11 @@ enum VPhoneASCEntry {
     }
 
     private static func runDCPStreamCycleScanout(
-        bridge: VPhoneGFXG14Bridge, board: VPhoneD16Board, directory: URL
+        bridge: VPhoneGFXG14Bridge, board: VPhoneD16Board, directory: URL, series: VPhoneDCPAFK.Series
     ) throws -> VPhoneGFXG14Bridge.DCPMultiFrameScanout {
-        let frameCount = VPhoneDCPAFK.Series.cycle.rawValue
+        let frameCount = series.rawValue
         guard bridge.renderedFrameCount == frameCount else {
-            throw VPhoneT8110Error("Expected \(frameCount) completed AGX frames for DCP display-cycle scanout")
+            throw VPhoneT8110Error("Expected \(frameCount) completed AGX frames for DCP display scanout")
         }
         let timing = try T8110Lab.bootTiming(directory, board)
         let trace = try VPhoneFrameTrace.diagnostic(board, timing: timing)
@@ -1457,7 +1505,7 @@ enum VPhoneASCEntry {
         try dest1.commit(compositedFrames[1])
         let bootFrames = try VPhoneDCPBootFrame.bind(memory, buffers: [(0, dest0.ranges), (1, dest1.ranges)])
         guard bootFrames.count == 2 else { throw VPhoneT8110Error("Expected two bound DCP boot frames") }
-        let cycle = try VPhoneDCPBootCycle(memory, frames: bootFrames, first: 0, series: .cycle)
+        let cycle = try VPhoneDCPBootCycle(memory, frames: bootFrames, first: 0, series: series)
         let redraw: Redraw = { index, previous in
             let slot = index % 2
             return try cycle.submit(index, buffer: slot, pages: bootFrames[slot].pages,
@@ -1465,13 +1513,15 @@ enum VPhoneASCEntry {
                 compositedFrames[index]
             }
         }
-        let dcpObs = try run(VPhoneASCPreload.loadDCP(directory), mode: .displayCycle,
-                             board: board, directory: directory, bootFrames: bootFrames, redraw: redraw)
+        let dcpObs = try run(VPhoneASCPreload.loadDCP(directory),
+                             mode: series == .stream ? .displayStream : .displayCycle,
+                             board: board, directory: directory, bootFrames: bootFrames,
+                             redraw: redraw, stream: series == .stream ? .stream : nil)
         let result = try T8110Lab.bootPlanes(dcpObs, bootFrames, displayIRQ: true, cycle: cycle)
         guard result.planes.count == frameCount,
               cycle.checked == frameCount,
               let endFields = result.afk.endFields else {
-            throw VPhoneT8110Error("Incomplete 8-frame DCP display-cycle sequence")
+            throw VPhoneT8110Error("Incomplete \(frameCount)-frame DCP display sequence")
         }
         func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
         func hex32(_ value: UInt32) -> String { String(format: "0x%08x", value) }
@@ -1519,13 +1569,15 @@ enum VPhoneASCEntry {
                 presentedBeforeNextAGXDoorbell: nil))
         }
         return VPhoneGFXG14Bridge.DCPMultiFrameScanout(
-            deliveryMode: "display-cycle",
+            deliveryMode: series == .stream ? "display-stream" : "display-cycle",
             dcpStop: dcpObs.stop,
             dcpChangedTextPages: dcpObs.changedTextPages,
             afkPhase: result.afk.phase.rawValue,
             afkSequence: result.afk.sequence,
             txCursor: result.progress.tx.reader,
             rxCursor: result.progress.rx.reader,
+            afkTXWraps: series == .stream ? result.afk.txWraps.count : nil,
+            afkRXWraps: series == .stream ? result.afk.rxWraps.count : nil,
             displayIRQDelivered: result.displayIRQ != nil,
             displayIRQInput: result.displayIRQ?.input.rawValue,
             swapEndWord4: endFields.word4,
@@ -1630,6 +1682,8 @@ enum VPhoneASCEntry {
             afkSequence: UInt16(lastReply.sequence),
             txCursor: lastReply.txCursor,
             rxCursor: lastReply.rxCursor,
+            afkTXWraps: frameCount > 8 ? lastReply.txWraps : nil,
+            afkRXWraps: frameCount > 8 ? lastReply.rxWraps : nil,
             displayIRQDelivered: true,
             displayIRQInput: "bit10",
             swapEndWord4: 0,

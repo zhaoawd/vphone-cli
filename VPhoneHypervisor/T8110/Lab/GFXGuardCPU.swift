@@ -548,7 +548,8 @@ final class VPhoneGFXGuardCPU {
                 if mode.gfxASCSVCEnabled {
                     let esr = try system(HV_SYS_REG_ESR_EL1)
                     if esr >> 26 == 0x15 {
-                        guard el1SVCCount < 256 else {
+                        let svcLimit = mode.gfxAGXStreamFrameCount > 8 ? 2048 : 256
+                        guard el1SVCCount < svcLimit else {
                             throw VPhoneT8110Error("GFX EL1 SVC observation limit reached")
                         }
                         el1SVCCount += 1
