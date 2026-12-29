@@ -2286,3 +2286,138 @@ for h18_probe workload delivery_mode expect_irq expect_planes expect_word4 in \
     done
     print "$h18_probe verified double-buffered AGX (0x100010000/0x100020000) -> unmodified dcp.im4p ($delivery_mode, planes=$expect_planes, 20,367,360 B dart-dcp verified) in both members"
 done
+
+preempt_trap_pcs=(0xffffff80000129d4 0xffffff80000129d0)
+preempt_trap_offsets=(76244 76240)
+result=$("$lab" gfx-agx-g14-preempt-trap "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    mmio=$index.gfxGuard.mmioAccess
+    bridge=$index.gfxG14Bridge
+    [[ $(read_gfx_observation "$index.stop") == memoryWrite && $(read_gfx_observation "$index.syndrome") == 0x93990046 ]]
+    [[ $(read_gfx_observation "$index.pc") == ${preempt_trap_pcs[$slot]} && $(read_gfx_observation "$index.pcOffset") == ${preempt_trap_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.accessIPA") == 0x204010088 && $(read_gfx_observation "$index.power") == online ]]
+    [[ $(read_gfx_observation "$mmio.virtualAddress") == 0xffffffa001030088 && $(read_gfx_observation "$mmio.physicalAddress") == 0x204010088 ]]
+    [[ $(read_gfx_observation "$mmio.write") == true && $(read_gfx_observation "$mmio.width") == 4 && $(read_gfx_observation "$mmio.register") == 25 && $(read_gfx_observation "$mmio.instructionWord") == 0xb9000139 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 6 && $(read_gfx_observation "$index.receivedByIOP") == 11 ]]
+    [[ $(read_gfx_observation "$index.io") == 89 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 138 ]]
+    [[ $(read_gfx_observation "$kicks.cdmKicks") == 1 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 0 ]]
+    [[ $(read_gfx_observation "$bridge.workload") == preempt-trap && $(read_gfx_observation "$bridge.status") == idle ]]
+    [[ $(read_gfx_observation "$uat.lowPriorityComputeRingReadPointer") == 1 && $(read_gfx_observation "$uat.computeChannelReadPointer") == 1 && $(read_gfx_observation "$uat.secondComputeChannelReadPointer") == 1 ]]
+    [[ $(read_gfx_observation "$uat.preemptResumeFlag") == 0 && $(read_gfx_observation "$uat.eventRingWritePointer") == 0 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 11 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 31 && $(read_gfx_observation "$index.counterReads") == 25 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-g14-preempt-trap verified negative control: Priority-0 hiChannel preempting in-flight Priority-1 loChannel traps deterministically at 0x129d4/0x129d0 (32-bit W SGX +0x10088 CDM_PREEMPT) on .submitG14 in both members"
+
+result=$("$lab" gfx-agx-g14-preempt-resume "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    bridge=$index.gfxG14Bridge
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 9 && $(read_gfx_observation "$index.receivedByIOP") == 11 ]]
+    [[ $(read_gfx_observation "$index.io") == 95 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 262 ]]
+    [[ $(read_gfx_observation "$kicks.cdmKicks") == 3 && $(read_gfx_observation "$kicks.cdmPreempts") == 1 && $(read_gfx_observation "$kicks.cdmResumeKicks") == 1 ]]
+    [[ $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 3 && $(read_gfx_observation "$kicks.gpuFaultIRQDeliveries") == 0 && $(read_gfx_observation "$kicks.maxConcurrentCDMSlots") == 1 ]]
+    [[ $(read_gfx_observation "$kicks.observedCDMSlots.0") == 0 && $(read_gfx_observation "$kicks.observedCDMSlots.1") == 0 && $(read_gfx_observation "$kicks.observedCDMSlots.2") == 0 ]]
+    [[ $(read_gfx_observation "$bridge.workload") == preempt-resume && $(read_gfx_observation "$bridge.status") == completed && $(read_gfx_observation "$bridge.computeDispatches") == 2 ]]
+    # Cryptographically verify inverted execution order: Priority-0 hiChannel (be35a357...) completed FIRST, preempted Priority-1 loChannel (3e175088...) resumed via +0x10188 and completed SECOND.
+    [[ $(read_gfx_observation "$bridge.computeDispatchSHA256s.0") == be35a357bba2575f3559d3ed33a50c3b62a48ffefa4d44f7d9ba14c87200bd33 ]]
+    [[ $(read_gfx_observation "$bridge.computeDispatchSHA256s.1") == 3e1750884d3e5e07c4004adae0ab6797eb009184027b16c650efa6226cc7f648 ]]
+    [[ $(read_gfx_observation "$uat.lowPriorityComputeRingReadPointer") == 1 && $(read_gfx_observation "$uat.computeRingReadPointer") == 1 ]]
+    [[ $(read_gfx_observation "$uat.computeChannelReadPointer") == 1 && $(read_gfx_observation "$uat.secondComputeChannelReadPointer") == 1 ]]
+    [[ $(read_gfx_observation "$uat.computeFWStamp32") == 256 && $(read_gfx_observation "$uat.secondComputeFWStamp32") == 512 && $(read_gfx_observation "$uat.computeStamp64") == 0x100 ]]
+    [[ $(read_gfx_observation "$uat.preemptResumeFlag") == 1 && $(read_gfx_observation "$uat.preemptTimestampNonzero") == true ]]
+    [[ $(read_gfx_observation "$uat.eventRingWritePointer") == 3 && $(read_gfx_observation "$uat.eventType") == 1 && $(read_gfx_observation "$uat.secondEventType") == 10 && $(read_gfx_observation "$uat.lastEventType") == 10 && $(read_gfx_observation "$uat.lastEventStamp64") == 0x100 ]]
+    [[ $(read_gfx_observation "$uat.sharedDataChangedPages") == 13 && $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 43 && $(read_gfx_observation "$index.counterReads") == 29 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-g14-preempt-resume verified cross-priority CDM preemption (+0x10088), FinishCompute -0x170 rewind (resumeFlag=1), inverted completion (hiChannel be35a357... first -> loChannel 3e175088... resumed via +0x10188 second) in both members"
+
+result=$("$lab" gfx-agx-g14-nonmmu-fault-trap "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    uat=$index.gfxUAT
+    mmio=$index.gfxGuard.mmioAccess
+    bridge=$index.gfxG14Bridge
+    [[ $(read_gfx_observation "$index.stop") == memoryRead && $(read_gfx_observation "$index.syndrome") == 0x93d58006 ]]
+    [[ $(read_gfx_observation "$index.pc") == 0xffffff80000095d8 && $(read_gfx_observation "$index.pcOffset") == 38360 ]]
+    [[ $(read_gfx_observation "$index.accessIPA") == 0x204011100 && $(read_gfx_observation "$index.power") == online ]]
+    [[ $(read_gfx_observation "$mmio.virtualAddress") == 0xffffffa001031100 && $(read_gfx_observation "$mmio.physicalAddress") == 0x204011100 ]]
+    [[ $(read_gfx_observation "$mmio.write") == false && $(read_gfx_observation "$mmio.width") == 8 && $(read_gfx_observation "$mmio.register") == 21 && $(read_gfx_observation "$mmio.instructionWord") == 0xf9400115 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 6 && $(read_gfx_observation "$index.receivedByIOP") == 10 ]]
+    [[ $(read_gfx_observation "$index.io") == 79 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 20 && $(read_gfx_observation "$index.gfxSGXIO") == 6 ]]
+    [[ $(read_gfx_observation "$bridge.workload") == nonmmu-fault-trap && $(read_gfx_observation "$bridge.status") == idle ]]
+    [[ $(read_gfx_observation "$uat.nonMMUFaultValid") == 0 && $(read_gfx_observation "$uat.nonMMUFaultPipe") == 0 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 6 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 27 && $(read_gfx_observation "$index.counterReads") == 18 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-g14-nonmmu-fault-trap verified negative control: HardwareDataA[+0x1024]=2 traps deterministically at AGFACREInit 0x95d8 (64-bit R SGX +0x11100) on .submitG14Fault in both members"
+
+result=$("$lab" gfx-agx-g14-nonmmu-fault-recover "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    bridge=$index.gfxG14Bridge
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 10 && $(read_gfx_observation "$index.receivedByIOP") == 11 ]]
+    [[ $(read_gfx_observation "$index.io") == 104 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 29 && $(read_gfx_observation "$index.gfxSGXIO") == 456 ]]
+    [[ $(read_gfx_observation "$kicks.cdmKicks") == 2 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 2 && $(read_gfx_observation "$kicks.gpuFaultIRQDeliveries") == 1 && $(read_gfx_observation "$kicks.gpuNonMMUFaultIRQDeliveries") == 1 ]]
+    [[ $(read_gfx_observation "$kicks.observedCDMSlots.0") == 0 && $(read_gfx_observation "$kicks.observedCDMSlots.1") == 1 ]]
+    [[ $(read_gfx_observation "$uat.nonMMUFaultValid") == 1 && $(read_gfx_observation "$uat.nonMMUFaultPipe") == 2 && $(read_gfx_observation "$uat.faultChannelID") == 66 ]]
+    [[ $(read_gfx_observation "$uat.haltState") == 0 && $(read_gfx_observation "$uat.haltCookie") == 0x4812c004b1e && $(read_gfx_observation "$uat.observedHaltStates.0") == 1 && $(read_gfx_observation "$uat.observedHaltStates.1") == 3 ]]
+    [[ $(read_gfx_observation "$uat.computeFWStamp32") == 256 && $(read_gfx_observation "$uat.secondComputeStamp64") == 0x200 && $(read_gfx_observation "$uat.secondComputeFWStamp32") == 512 ]]
+    [[ $(read_gfx_observation "$uat.eventRingWritePointer") == 4 && $(read_gfx_observation "$uat.eventType") == 4 && $(read_gfx_observation "$uat.eventPayload") == 0x4812c004b1d && $(read_gfx_observation "$uat.sharedDataChangedPages") == 13 ]]
+    [[ $(read_gfx_observation "$bridge.workload") == nonmmu-fault-recover && $(read_gfx_observation "$bridge.status") == completed && $(read_gfx_observation "$bridge.faultInterruptCount") == 1 ]]
+    [[ $(read_gfx_observation "$bridge.computeOutputSHA256") == 81b9bf440e9ec93a8d07257cd734a6333d778ae109aabff2f62f1a7c59c864ca ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 54 && $(read_gfx_observation "$index.counterReads") == 47 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-g14-nonmmu-fault-recover verified GPU IRQ bit 34 -> AGFARecoverFromFault SGX +0x11108 decode (valid=1, pipe=2 CDM, guilty channel 0x42, skipping MMU +0x17030) -> Host Halt 1->2->3->0 + power-down/up -> post-recovery Compute 2 in both members"
+
+result=$("$lab" gfx-agx-g14-queue-lifecycle "$inputs")
+[[ $(read_gfx_observation 0.member) == a000 && $(read_gfx_observation 1.member) == b000 ]]
+for index in 0 1; do
+    slot=$((index + 1))
+    uat=$index.gfxUAT
+    kicks=$index.gfxSGXKicks
+    bridge=$index.gfxG14Bridge
+    [[ $(read_gfx_observation "$index.stop") == wait && $(read_gfx_observation "$index.pcOffset") == ${asc_fifo_wait_offsets[$slot]} ]]
+    [[ $(read_gfx_observation "$index.wait.irqMasked") == true && $(read_gfx_observation "$index.wait.fiqMasked") == true ]]
+    [[ $(read_gfx_observation "$index.wait.link") == ${asc_fifo_wait_links[$slot]} ]]
+    [[ $(read_gfx_observation "$index.power") == online && $(read_gfx_observation "$index.pendingForIOP") == 0 && $(read_gfx_observation "$index.toAP") == 0 ]]
+    [[ $(read_gfx_observation "$index.receivedByAP") == 11 && $(read_gfx_observation "$index.receivedByIOP") == 12 ]]
+    [[ $(read_gfx_observation "$index.io") == 95 && $(read_gfx_observation "$index.gfxCPUIO") == 4 && $(read_gfx_observation "$index.gfxFenderIO") == 21 && $(read_gfx_observation "$index.gfxSGXIO") == 219 ]]
+    [[ $(read_gfx_observation "$kicks.cdmKicks") == 2 && $(read_gfx_observation "$kicks.gpuIRQDeliveries") == 2 && $(read_gfx_observation "$kicks.gpuFaultIRQDeliveries") == 0 ]]
+    [[ $(read_gfx_observation "$kicks.observedCDMSlots.0") == 0 && $(read_gfx_observation "$kicks.observedCDMSlots.1") == 1 ]]
+    [[ $(read_gfx_observation "$uat.queue1Index") == 0 && $(read_gfx_observation "$uat.queue1DestroyedFlag") == 1 ]]
+    [[ $(read_gfx_observation "$uat.queue2Index") == 1 && $(read_gfx_observation "$uat.queue2DestroyedFlag") == 0 ]]
+    [[ $(read_gfx_observation "$uat.destroyedEventType") == 12 && $(read_gfx_observation "$uat.destroyedEventPayload") == 0x4831315441470001 ]]
+    [[ $(read_gfx_observation "$uat.computeRingReadPointer") == 2 && $(read_gfx_observation "$uat.computeFWStamp32") == 256 && $(read_gfx_observation "$uat.secondComputeFWStamp32") == 512 ]]
+    [[ $(read_gfx_observation "$uat.eventRingWritePointer") == 5 && $(read_gfx_observation "$uat.eventType") == 10 && $(read_gfx_observation "$uat.lastEventType") == 10 && $(read_gfx_observation "$uat.lastEventStamp64") == 0x200 && $(read_gfx_observation "$uat.sharedDataChangedPages") == 13 ]]
+    [[ $(read_gfx_observation "$bridge.workload") == queue-lifecycle && $(read_gfx_observation "$bridge.status") == completed && $(read_gfx_observation "$bridge.computeDispatches") == 2 ]]
+    [[ $(read_gfx_observation "$bridge.computeDispatchSHA256s.0") == 3e1750884d3e5e07c4004adae0ab6797eb009184027b16c650efa6226cc7f648 ]]
+    [[ $(read_gfx_observation "$bridge.computeDispatchSHA256s.1") == be35a357bba2575f3559d3ed33a50c3b62a48ffefa4d44f7d9ba14c87200bd33 ]]
+    [[ $(read_gfx_observation "$index.gfxGuard.el1SVCs") == 41 && $(read_gfx_observation "$index.counterReads") == 33 ]]
+    ! print -r -- "$result" | plutil -extract "$index.crash" raw -o - - >/dev/null 2>&1
+    [[ $(read_gfx_observation "$index.changedDataPages") == 20 && $(read_gfx_observation "$index.changedTextPages") == 0 && $(read_gfx_observation "$index.tablePages") == 5 ]]
+done
+print "gfx-agx-g14-queue-lifecycle verified live non-0xff Queue 1 (index=0) execution -> DeviceControl 0x29 DestroyQueue (destroyedFlag=1, Event 0x0c) -> rebuilt Queue 2 (index=1) execution in both members"

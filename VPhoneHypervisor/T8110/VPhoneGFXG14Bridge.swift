@@ -30,6 +30,11 @@ final class VPhoneGFXG14Bridge {
         case multiFrameDCPLive = "multi-frame-dcp-live"
         case faultPage = "fault-page"
         case faultRecover = "fault-recover"
+        case preemptTrap = "preempt-trap"
+        case preemptResume = "preempt-resume"
+        case nonMMUFaultTrap = "nonmmu-fault-trap"
+        case nonMMUFaultRecover = "nonmmu-fault-recover"
+        case queueLifecycle = "queue-lifecycle"
 
         var isDoubleBufferedMultiFrame: Bool {
             self == .multiFrameDCPNoIRQ || self == .multiFrameDCP || self == .multiFrameDCPLive
@@ -38,12 +43,19 @@ final class VPhoneGFXG14Bridge {
         var isMultiFrame: Bool {
             self == .multiFrame || isDoubleBufferedMultiFrame
         }
+
+        var isH19: Bool {
+            self == .preemptTrap || self == .preemptResume ||
+                self == .nonMMUFaultTrap || self == .nonMMUFaultRecover ||
+                self == .queueLifecycle
+        }
     }
 
     enum KickOutcome: Equatable {
         case completed
         case rejected
         case pageFault(mmuFaultInfo: UInt64, faultVA: UInt64)
+        case nonMMUFault(faultInfo: UInt64, faultVA: UInt64)
     }
 
     struct DCPScanout: Encodable, Equatable {
@@ -406,7 +418,7 @@ final class VPhoneGFXG14Bridge {
             try ram.store(cdmPage, at: cdmPagePA)
             try ram.store(vdmPage, at: vdmPagePA)
             try ram.store(inputPage, at: inputPagePA)
-        case .multiSlot:
+        case .multiSlot, .preemptTrap, .preemptResume, .queueLifecycle:
             let (shaderPage, cdmPage, cdm2Page, inputPage) = Self.buildMultiSlotPages()
             try ram.store(shaderPage, at: shaderPagePA)
             try ram.store(cdmPage, at: cdmPagePA)
@@ -420,7 +432,7 @@ final class VPhoneGFXG14Bridge {
             try ram.store(vdmPage, at: vdmPagePA)
             try ram.store(inputPage, at: inputPagePA)
             try ram.store(input2Page, at: input2PagePA)
-        case .faultPage, .faultRecover:
+        case .faultPage, .faultRecover, .nonMMUFaultTrap, .nonMMUFaultRecover:
             let (shaderPage, cdmPage, cdm2Page, inputPage) = Self.buildFaultPages()
             try ram.store(shaderPage, at: shaderPagePA)
             try ram.store(cdmPage, at: cdmPagePA)
@@ -518,6 +530,13 @@ final class VPhoneGFXG14Bridge {
                 faultInterruptCount += 1
                 status = "faulted"
                 return .pageFault(mmuFaultInfo: VPhoneGFXSGXIO.mmuFaultInfoCDMRequestor, faultVA: va)
+            }
+            if (workload == .nonMMUFaultTrap || workload == .nonMMUFaultRecover),
+               let va = attemptedOutputVA, va == Self.unmappedFaultVA {
+                faultedVA = va
+                faultInterruptCount += 1
+                status = "faulted"
+                return .nonMMUFault(faultInfo: VPhoneGFXSGXIO.nonMMUFaultInfoCDM, faultVA: va)
             }
             status = "rejected"
             rejectionStage = "cdm"
@@ -716,7 +735,8 @@ final class VPhoneGFXG14Bridge {
             : nil
         let isH18 = workload.isDoubleBufferedMultiFrame
         let isH17 = workload == .concurrentPipes || workload == .multiSlot ||
-            workload == .multiFrame || workload == .faultPage || workload == .faultRecover || isH18
+            workload == .multiFrame || workload == .faultPage || workload == .faultRecover ||
+            isH18 || workload.isH19
         return Report(workload: workload.rawValue,
                       status: status,
                       rejectionStage: rejectionStage,

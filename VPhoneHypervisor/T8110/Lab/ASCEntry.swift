@@ -50,6 +50,10 @@ enum VPhoneASCEntry {
         case gfxAGXG14MultiFrameDCP = "agx-g14-multi-frame-dcp"
         case gfxAGXG14MultiFrameDCPLive = "agx-g14-multi-frame-dcp-live"
         case gfxAGXG14FaultTrap = "agx-g14-fault-trap", gfxAGXG14FaultRecover = "agx-g14-fault-recover"
+        case gfxAGXG14PreemptTrap = "agx-g14-preempt-trap", gfxAGXG14PreemptResume = "agx-g14-preempt-resume"
+        case gfxAGXG14NonMMUFaultTrap = "agx-g14-nonmmu-fault-trap"
+        case gfxAGXG14NonMMUFaultRecover = "agx-g14-nonmmu-fault-recover"
+        case gfxAGXG14QueueLifecycle = "agx-g14-queue-lifecycle"
         case linked, relocated, mapped, icestorm, aligned, control, timer, ipi, mailbox, aon0, aon1
         case display, exclusive, fifo, reply, wake, irq, event, event165, event166, edge165, edge166, abort
         case panel, snapshot, exchange, allocation, heap, heapPeer = "heap-peer", heap165, heap166
@@ -128,7 +132,10 @@ enum VPhoneASCEntry {
                                   .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP,
                                   .gfxAGXG14ConcurrentPipes, .gfxAGXG14MultiSlot, .gfxAGXG14MultiFrame,
                                   .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive,
-                                  .gfxAGXG14FaultTrap, .gfxAGXG14FaultRecover]
+                                  .gfxAGXG14FaultTrap, .gfxAGXG14FaultRecover,
+                                  .gfxAGXG14PreemptTrap, .gfxAGXG14PreemptResume,
+                                  .gfxAGXG14NonMMUFaultTrap, .gfxAGXG14NonMMUFaultRecover,
+                                  .gfxAGXG14QueueLifecycle]
         static let dcp: [Self] = [.first, .setup, .linked, .relocated, .mapped, .icestorm, .aligned,
                                   .control, .timer, .ipi, .mailbox, .aon0, .aon1, .display, .exclusive,
                                   .fifo, .reply, .wake, .irq, .event, .event165, .event166, .edge165, .edge166, .abort,
@@ -195,6 +202,10 @@ enum VPhoneASCEntry {
                 .submitG14MultiFrameDoubleBuffered
             case .gfxAGXG14FaultTrap: .submitG14Fault(recover: false)
             case .gfxAGXG14FaultRecover: .submitG14Fault(recover: true)
+            case .gfxAGXG14PreemptTrap, .gfxAGXG14PreemptResume: .submitG14Preempt
+            case .gfxAGXG14NonMMUFaultTrap: .submitG14NonMMUFault(recover: false)
+            case .gfxAGXG14NonMMUFaultRecover: .submitG14NonMMUFault(recover: true)
+            case .gfxAGXG14QueueLifecycle: .submitG14QueueLifecycle
             default: nil
             }
         }
@@ -216,8 +227,16 @@ enum VPhoneASCEntry {
             case .gfxAGXG14MultiFrameDCPLive: .multiFrameDCPLive
             case .gfxAGXG14FaultTrap: .faultPage
             case .gfxAGXG14FaultRecover: .faultRecover
+            case .gfxAGXG14PreemptTrap: .preemptTrap
+            case .gfxAGXG14PreemptResume: .preemptResume
+            case .gfxAGXG14NonMMUFaultTrap: .nonMMUFaultTrap
+            case .gfxAGXG14NonMMUFaultRecover: .nonMMUFaultRecover
+            case .gfxAGXG14QueueLifecycle: .queueLifecycle
             default: nil
             }
+        }
+        var gfxPreemptDoorbellWhileBusy: Bool {
+            self == .gfxAGXG14PreemptTrap || self == .gfxAGXG14PreemptResume
         }
         enum DCPMultiFrameMode { case noIRQ, displayIRQ, liveStream }
         var gfxDCPScanoutEnabled: Bool { self == .gfxAGXG14ChainDCP }
@@ -253,8 +272,10 @@ enum VPhoneASCEntry {
                  .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP,
                  .gfxAGXG14ConcurrentPipes, .gfxAGXG14MultiSlot, .gfxAGXG14MultiFrame,
                  .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive,
-                 .gfxAGXG14FaultTrap: .submitG14
-            case .gfxAGXG14FaultRecover: .submitG14Fault
+                 .gfxAGXG14FaultTrap, .gfxAGXG14PreemptTrap, .gfxAGXG14QueueLifecycle: .submitG14
+            case .gfxAGXG14FaultRecover, .gfxAGXG14NonMMUFaultTrap: .submitG14Fault
+            case .gfxAGXG14PreemptResume: .submitG14Preempt
+            case .gfxAGXG14NonMMUFaultRecover: .submitG14NonMMUFault
             default: nil
             }
         }
@@ -298,7 +319,10 @@ enum VPhoneASCEntry {
                  .gfxAGXG14ChainBlocked, .gfxAGXG14ChainExec, .gfxAGXG14ChainDCP,
                  .gfxAGXG14ConcurrentPipes, .gfxAGXG14MultiSlot, .gfxAGXG14MultiFrame,
                  .gfxAGXG14MultiFrameDCPNoIRQ, .gfxAGXG14MultiFrameDCP, .gfxAGXG14MultiFrameDCPLive,
-                 .gfxAGXG14FaultTrap, .gfxAGXG14FaultRecover: .fenderPower
+                 .gfxAGXG14FaultTrap, .gfxAGXG14FaultRecover,
+                 .gfxAGXG14PreemptTrap, .gfxAGXG14PreemptResume,
+                 .gfxAGXG14NonMMUFaultTrap, .gfxAGXG14NonMMUFaultRecover,
+                 .gfxAGXG14QueueLifecycle: .fenderPower
             default: nil
             }
         }
@@ -714,7 +738,7 @@ enum VPhoneASCEntry {
             try VPhoneGFXFenderIO(sgx: board?.devices["sgx"], profile: $0,
                                   allowSleepFlag: mode.gfxFenderSleepFlagEnabled,
                                   allowPowerUp: mode.gfxFenderPowerUpEnabled,
-                                  allowPowerDown: mode == .gfxAGXG14FaultRecover)
+                                  allowPowerDown: mode == .gfxAGXG14FaultRecover || mode == .gfxAGXG14NonMMUFaultRecover)
         }
         let gfxSGX = try mode.gfxSGXProfile.map {
             try VPhoneGFXSGXIO(sgx: board?.devices["sgx"], profile: $0)
@@ -1042,6 +1066,12 @@ enum VPhoneASCEntry {
                                                       let offset = uat.doorbellH14WritePointerOffset(step: step) {
                                                        UnsafeMutableRawBufferPointer(start: uatH14Data,
                                                                                      count: VPhoneGFXUATLayout.h14DataBytes)
+                                                           .storeBytes(of: wptr, toByteOffset: offset, as: UInt32.self)
+                                                   }
+                                                   if let uatH17Data,
+                                                      let offset = uat.doorbellH17WritePointerOffset(step: step) {
+                                                       UnsafeMutableRawBufferPointer(start: uatH17Data,
+                                                                                     count: VPhoneGFXUATLayout.h17DataBytes)
                                                            .storeBytes(of: wptr, toByteOffset: offset, as: UInt32.self)
                                                    }
                                                },

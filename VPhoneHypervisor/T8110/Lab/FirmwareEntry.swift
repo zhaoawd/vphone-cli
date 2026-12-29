@@ -484,7 +484,8 @@ enum VPhoneFirmwareEntry {
                     hostHaltWaited = true
                     break
                 }
-                guard (mode == .gfxAGXHaltRecover || mode == .gfxAGXG14FaultRecover), pc.isMultiple(of: 4),
+                guard (mode == .gfxAGXHaltRecover || mode == .gfxAGXG14FaultRecover ||
+                       mode == .gfxAGXG14NonMMUFaultRecover), pc.isMultiple(of: 4),
                       pc - image.base <= UInt64(image.codeBytes - 4) else { break }
                 let word = image.memory.u32(Int(pc - image.base))
                 // Match 32-bit unsigned-offset LDR Wt, [Xn, #imm12] polling RegionD[+0x4c00].
@@ -601,7 +602,13 @@ enum VPhoneFirmwareEntry {
                fifo?.receivedByIOP.contains(.init(endpoint: 0x20, data: agxInitMessage)) == true {
                 let sentCount = fifo?.sentByAP.count(where: { $0.endpoint == 0x21 }) ?? 0
                 let receivedCount = fifo?.receivedByIOP.count(where: { $0.endpoint == 0x21 }) ?? 0
-                let gpuBusy = gfxSGX?.hasPendingKick == true
+                let allowBusyDoorbell: Bool
+                if case let .asc(mode, _, _) = target {
+                    allowBusyDoorbell = mode.gfxPreemptDoorbellWhileBusy && sentCount == 1 && gfxSGX?.hasPendingKick == true
+                } else {
+                    allowBusyDoorbell = false
+                }
+                let gpuBusy = (gfxSGX?.hasPendingKick == true || gfxSGX?.hasPendingPreempt == true) && !allowBusyDoorbell
                 let waitingForRecovery = sentCount > 0 && haltWatchpointArmed
                 if sentCount < agxDoorbells.count, sentCount == receivedCount, !gpuBusy, !waitingForRecovery {
                     if sentCount == 0, let haltStateVA, !haltWatchpointArmed {
@@ -623,7 +630,19 @@ enum VPhoneFirmwareEntry {
             }
             if translated, gfxGPUCompletionIRQ, fifo?.power == .online, fault.syndrome >> 26 == 1,
                fault.syndrome & 3 == 0, !pendingIRQ, fifo?.messagesForIOP == 0,
-               io?.canReceive(on: .gpu) == true, gfxSGX?.hasPendingKick == true {
+               io?.canReceive(on: .gpu) == true,
+               (gfxSGX?.hasPendingPreempt == true || gfxSGX?.hasPendingKick == true) {
+                let preemptSlots = gfxSGX?.takePendingCDMPreemptSlots() ?? []
+                if !preemptSlots.isEmpty {
+                    var preemptMask: UInt64 = 0
+                    for slot in preemptSlots { preemptMask |= UInt64(1) << UInt64(slot) }
+                    gfxSGX?.raiseCDMPreemptCompletionIRQ(slotMask: preemptMask)
+                    if gfxSGX?.hasPendingGPUIRQ == true {
+                        guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
+                        try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for GPU preempt completion IRQ")
+                        continue
+                    }
+                }
                 let cdmKicks = gfxSGX?.takePendingCDMKicks() ?? []
                 let vdmKicks = gfxSGX?.takePendingVDMKicks() ?? []
                 let r3dKicks = gfxSGX?.takePending3DKicks() ?? []
@@ -631,6 +650,7 @@ enum VPhoneFirmwareEntry {
                 var vdmMask: UInt64 = 0
                 var r3dMask: UInt64 = 0
                 var faultMMUInfo: UInt64?
+                var nonMMUFaultInfo: UInt64?
                 var rejected = false
                 for kick in cdmKicks {
                     if let bridge = gfxG14Bridge {
@@ -639,18 +659,26 @@ enum VPhoneFirmwareEntry {
                             cdmMask |= UInt64(1) << UInt64(kick.slot)
                         case let .pageFault(mmuFaultInfo, _):
                             faultMMUInfo = mmuFaultInfo
+                        case let .nonMMUFault(faultInfo, _):
+                            nonMMUFaultInfo = faultInfo
                         case .rejected:
                             rejected = true
                         }
                     } else {
                         cdmMask |= UInt64(1) << UInt64(kick.slot)
                     }
-                    if faultMMUInfo != nil || rejected { break }
+                    if faultMMUInfo != nil || nonMMUFaultInfo != nil || rejected { break }
                 }
                 if let mmuFaultInfo = faultMMUInfo {
                     gfxSGX?.raiseGPUFaultIRQ(mmuFaultInfo: mmuFaultInfo)
                     guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for GPU page-fault IRQ")
+                    continue
+                }
+                if let nonMMUFaultInfo {
+                    gfxSGX?.raiseNonMMUGPUFaultIRQ(faultInfo: nonMMUFaultInfo)
+                    guard io?.inboxIRQ(pending: true, line: .gpu, edge: edge) == true else { break }
+                    try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "wake GFX for GPU non-MMU fault IRQ")
                     continue
                 }
                 if rejected { break }

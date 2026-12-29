@@ -1514,4 +1514,134 @@ private func testGFXUATCommandAndFenderIO() throws {
               attachedReport.renderTargetAddresses == ["0x100010000", "0x100020000"] &&
               attachedReport.renderFrameSHA256s == [dbFrame0.sha256, dbFrame1.sha256] &&
               attachedReport.computeDispatches == 2)
+
+    // H19: `.submitG14Preempt` and `.submitG14NonMMUFault` SGX register isolation & mechanics.
+    for preemptReg: UInt64 in [VPhoneGFXSGXIO.cdmPreemptOffset, VPhoneGFXSGXIO.cdmResumeKickOffset] {
+        try check(sgxG14.access(ipa: sgxG14.base + preemptReg, width: 4, write: 1) == nil)
+        try check(sgxG14.access(ipa: sgxG14.base + preemptReg, width: 4, write: nil) == nil)
+        try check(sgxFault.access(ipa: sgxFault.base + preemptReg, width: 4, write: 1) == nil)
+    }
+    for nonMMUReg: UInt64 in [
+        VPhoneGFXSGXIO.nonMMUFaultControlTAOffset,
+        VPhoneGFXSGXIO.nonMMUFaultInfoOffset,
+        VPhoneGFXSGXIO.nonMMUFaultControl3DOffset,
+        VPhoneGFXSGXIO.nonMMUFaultControlCDMOffset,
+    ] {
+        try check(sgxG14.access(ipa: sgxG14.base + nonMMUReg, width: 8, write: nil) == nil)
+        try check(sgxG14.access(ipa: sgxG14.base + nonMMUReg, width: 8, write: 0) == nil)
+        try check(sgxFault.access(ipa: sgxFault.base + nonMMUReg, width: 8, write: nil) == nil)
+        try check(sgxFault.access(ipa: sgxFault.base + nonMMUReg, width: 8, write: 0) == nil)
+    }
+
+    var sgxPreempt = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submitG14Preempt)
+    try check(sgxPreempt.logLimit == 1024)
+    // Non-MMU fault registers remain rejected on `.submitG14Preempt`.
+    try check(sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.nonMMUFaultInfoOffset, width: 8, write: nil) == nil)
+    try check(sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.cdmPreemptOffset, width: 4, write: nil) == nil)
+    try check(sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.cdmResumeKickOffset, width: 4, write: nil) == nil)
+    // Initial CDM slot 0 kick -> preempt via +0x10088 -> preempt completion IRQ sets bit 1 on +0x1a450 -> resume kick via +0x10188 clears bit 1.
+    try check(sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.cdmSlotSelectOffset, width: 8, write: 0) == 0)
+    try check(sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.cdmKickOffset, width: 4, write: 1) == 1)
+    try check(sgxPreempt.hasPendingKick && sgxPreempt.cdmKickCount == 1 && !sgxPreempt.hasPendingPreempt)
+    try check(sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.cdmPreemptOffset, width: 4, write: 1) == 1)
+    try check(sgxPreempt.cdmPreemptCount == 1 && sgxPreempt.hasPendingPreempt && !sgxPreempt.hasPendingKick)
+    try check(sgxPreempt.takePendingCDMPreemptSlots() == [0] && !sgxPreempt.hasPendingPreempt)
+    sgxPreempt.raiseCDMPreemptCompletionIRQ(slotMask: 1)
+    try check(sgxPreempt.hasPendingGPUIRQ &&
+              sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.gpuIRQStatusOffset, width: 8, write: nil) == VPhoneGFXSGXIO.gpuIRQBitCDM &&
+              sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.cdmCompleteStatusOffset, width: 8, write: nil) == 1 &&
+              sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.cdmStatusOffset, width: 4, write: nil) == 2)
+    try check(sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.cdmCompleteAckOffset, width: 8, write: 1) == 1 &&
+              sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.gpuIRQAckOffset, width: 8, write: VPhoneGFXSGXIO.gpuIRQBitCDM) == VPhoneGFXSGXIO.gpuIRQBitCDM)
+    try check(sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.cdmResumeKickOffset, width: 4, write: 1) == 1)
+    try check(sgxPreempt.cdmResumeKickCount == 1 && sgxPreempt.cdmKickCount == 2 &&
+              sgxPreempt.access(ipa: sgxPreempt.base + VPhoneGFXSGXIO.cdmStatusOffset, width: 4, write: nil) == 0 &&
+              sgxPreempt.takePendingCDMKicks().map(\.slot) == [0])
+    try check(sgxPreempt.kickSummary?.cdmPreempts == 1 && sgxPreempt.kickSummary?.cdmResumeKicks == 1 &&
+              sgxPreempt.kickSummary?.gpuNonMMUFaultIRQDeliveries == nil)
+
+    var sgxNonMMU = try VPhoneGFXSGXIO(sgx: sgxPower, profile: .submitG14NonMMUFault)
+    try check(sgxNonMMU.logLimit == 2048)
+    // Preempt registers remain rejected on `.submitG14NonMMUFault`.
+    try check(sgxNonMMU.access(ipa: sgxNonMMU.base + VPhoneGFXSGXIO.cdmPreemptOffset, width: 4, write: 1) == nil)
+    for ctrlOff: UInt64 in [
+        VPhoneGFXSGXIO.nonMMUFaultControlTAOffset,
+        VPhoneGFXSGXIO.nonMMUFaultControl3DOffset,
+        VPhoneGFXSGXIO.nonMMUFaultControlCDMOffset,
+    ] {
+        try check(sgxNonMMU.access(ipa: sgxNonMMU.base + ctrlOff, width: 8, write: nil) == 0)
+        try check(sgxNonMMU.access(ipa: sgxNonMMU.base + ctrlOff, width: 8, write: 0x3) == 0x3)
+        try check(sgxNonMMU.access(ipa: sgxNonMMU.base + ctrlOff, width: 8, write: nil) == 0x3)
+        try check(sgxNonMMU.access(ipa: sgxNonMMU.base + ctrlOff, width: 4, write: nil) == nil)
+    }
+    try check(sgxNonMMU.access(ipa: sgxNonMMU.base + VPhoneGFXSGXIO.nonMMUFaultInfoOffset, width: 8, write: 1) == nil)
+    sgxNonMMU.raiseNonMMUGPUFaultIRQ(faultInfo: VPhoneGFXSGXIO.nonMMUFaultInfoCDM)
+    try check(sgxNonMMU.hasPendingGPUIRQ &&
+              sgxNonMMU.access(ipa: sgxNonMMU.base + VPhoneGFXSGXIO.gpuIRQStatusOffset, width: 8, write: nil) == VPhoneGFXSGXIO.gpuIRQBitNonMMUFault &&
+              sgxNonMMU.access(ipa: sgxNonMMU.base + VPhoneGFXSGXIO.nonMMUFaultInfoOffset, width: 8, write: nil) == VPhoneGFXSGXIO.nonMMUFaultInfoCDM &&
+              sgxNonMMU.access(ipa: sgxNonMMU.base + VPhoneGFXSGXIO.gpuIRQAckOffset, width: 8, write: VPhoneGFXSGXIO.gpuIRQBitNonMMUFault) == VPhoneGFXSGXIO.gpuIRQBitNonMMUFault &&
+              !sgxNonMMU.hasPendingGPUIRQ &&
+              sgxNonMMU.kickSummary?.gpuNonMMUFaultIRQDeliveries == 1 &&
+              sgxNonMMU.kickSummary?.gpuFaultIRQDeliveries == 1 &&
+              sgxNonMMU.kickSummary?.cdmPreempts == nil)
+
+    // H19 UAT layouts & G14 bridge workloads: preempt, non-MMU fault, queue lifecycle.
+    let g14Preempt = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14Preempt)
+    try check(g14Preempt.h17DataBase == basePA + VPhoneGFXUATLayout.h17DataOffset &&
+              g14Preempt.doorbellMessages.count == 2 &&
+              g14Preempt.doorbellH17WritePointerOffset(step: 0) == VPhoneGFXUATLayout.h19LoComputeRingWritePtrOffset &&
+              g14Preempt.doorbellH17WritePointerOffset(step: 1) == nil &&
+              g14Preempt.doorbellWritePointerOffsets(step: 0).isEmpty &&
+              g14Preempt.doorbellWritePointerOffsets(step: 1) == [VPhoneGFXUATLayout.h13ComputeRingWritePtrOffset] &&
+              g14Preempt.initialSharedData.u32(2 * VPhoneGFXUATLayout.pageSize + 0x2670) == 1 &&
+              g14Preempt.initialH11Data?.u32(VPhoneGFXUATLayout.h13ComputeChannelOffset + 0x30) == 1 &&
+              g14Preempt.initialH11Data?.u64(VPhoneGFXUATLayout.h13ComputeChannelOffset + 0x38) == 0xFFFF_FFFF_FFFF_0000 &&
+              g14Preempt.initialH17Data?.u32(VPhoneGFXUATLayout.h17Compute2ChannelOffset + 0x30) == 0 &&
+              g14Preempt.initialH17Data?.u64(VPhoneGFXUATLayout.h17Compute2ChannelOffset + 0x38) == UInt64.max &&
+              g14Preempt.initialH16Data?.u32(VPhoneGFXUATLayout.h16ComputeMicroseqOffset + 0x170 + 0x5C) == UInt32(bitPattern: Int32(-0x170)) &&
+              g14Preempt.initialH17Data?.u32(VPhoneGFXUATLayout.h17Compute2MicroseqOffset + 0x1F4) == 2)
+    let g14NonMMUTrap = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14NonMMUFault(recover: false))
+    let g14NonMMURecover = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14NonMMUFault(recover: true))
+    try check(g14NonMMUTrap.initialSharedData.u32(2 * VPhoneGFXUATLayout.pageSize + 0x1024) == 2 &&
+              g14NonMMUTrap.doorbellMessages.count == 1 && g14NonMMUTrap.hostHaltStateVA == nil &&
+              g14NonMMURecover.initialSharedData.u32(2 * VPhoneGFXUATLayout.pageSize + 0x1024) == 2 &&
+              g14NonMMURecover.doorbellMessages.count == 2 && g14NonMMURecover.hostHaltStateVA != nil &&
+              g14NonMMURecover.initialSharedData.u64(ptdMappingEntry + 0x08) != 0)
+    let g14QueueLifecycle = try VPhoneGFXUATLayout(physical: basePA, sgx: sgxPower, variant: .submitG14QueueLifecycle)
+    let h11BaseVA = VPhoneGFXUATLayout.sharedRegionVABase + UInt64(VPhoneGFXUATLayout.sharedDataBytes)
+    try check(g14QueueLifecycle.doorbellMessages.count == 3 &&
+              g14QueueLifecycle.doorbellMessages[1] == VPhoneGFXUATLayout.deviceControlDoorbellMessage &&
+              g14QueueLifecycle.doorbellWritePointerValue(step: 0) == 1 &&
+              g14QueueLifecycle.doorbellWritePointerValue(step: 1) == 1 &&
+              g14QueueLifecycle.doorbellWritePointerValue(step: 2) == 2 &&
+              g14QueueLifecycle.initialH11Data?.u32(3 * VPhoneGFXUATLayout.pageSize) == VPhoneGFXUATLayout.deviceControlDestroyQueueCommand &&
+              g14QueueLifecycle.initialH11Data?.u64(3 * VPhoneGFXUATLayout.pageSize + 4) ==
+                  h11BaseVA + UInt64(VPhoneGFXUATLayout.h13ComputeChannelAuxOffset))
+
+    let preemptBridge = try VPhoneGFXG14Bridge(workload: .preemptResume)
+    try check(preemptBridge.executeCDMKick(registers: msRegs1) == .completed &&
+              preemptBridge.executeCDMKick(registers: msRegs0) == .completed)
+    let preemptReport = preemptBridge.report(registers: msRegs0)
+    try check(preemptReport.status == "completed" && preemptReport.computeDispatches == 2 &&
+              preemptReport.computeDispatchSHA256s == [
+                  "be35a357bba2575f3559d3ed33a50c3b62a48ffefa4d44f7d9ba14c87200bd33",
+                  "3e1750884d3e5e07c4004adae0ab6797eb009184027b16c650efa6226cc7f648",
+              ])
+    let nonMMUBridge = try VPhoneGFXG14Bridge(workload: .nonMMUFaultRecover)
+    try check(nonMMUBridge.executeCDMKick(registers: msRegs0) ==
+              .nonMMUFault(faultInfo: VPhoneGFXSGXIO.nonMMUFaultInfoCDM, faultVA: VPhoneGFXG14Bridge.unmappedFaultVA) &&
+              nonMMUBridge.executeCDMKick(registers: msRegs1) == .completed)
+    let nonMMUReport = nonMMUBridge.report(registers: msRegs1)
+    try check(nonMMUReport.status == "completed" && nonMMUReport.faultedVA == "0x1000f0000" &&
+              nonMMUReport.faultInterruptCount == 1 &&
+              nonMMUReport.computeOutputSHA256 == "81b9bf440e9ec93a8d07257cd734a6333d778ae109aabff2f62f1a7c59c864ca")
+    let qlBridge = try VPhoneGFXG14Bridge(workload: .queueLifecycle)
+    try check(qlBridge.executeCDMKick(registers: msRegs0) == .completed &&
+              qlBridge.executeCDMKick(registers: msRegs1) == .completed)
+    let qlReport = qlBridge.report(registers: msRegs1)
+    try check(qlReport.status == "completed" && qlReport.computeDispatches == 2 &&
+              qlReport.computeDispatchSHA256s == [
+                  "3e1750884d3e5e07c4004adae0ab6797eb009184027b16c650efa6226cc7f648",
+                  "be35a357bba2575f3559d3ed33a50c3b62a48ffefa4d44f7d9ba14c87200bd33",
+              ])
 }
