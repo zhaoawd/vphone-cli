@@ -106,9 +106,10 @@ typedef struct vphone_hv_config {
     vphone_hv_board_kind_t board_kind;          /* 0 = VPHONE_HV_BOARD_VPHONE600 (default), 1 = T8110 D16AP */
     const char            *t8110_worker_exe;    /* Optional executable path for --gfx-worker / --dcp-worker (NULL = self) */
     const char            *t8110_gfx_member;    /* Optional GFX firmware member tag (NULL = "a000") */
-    bool                   t8110_spawn_workers; /* Spawn --gfx-worker and --dcp-worker during T8110 session init */
-    uint64_t               t8110_entry_pa;      /* Optional initial PC IPA for T8110 sessions (0 = dram_base) */
-    uint64_t               t8110_boot_arg_pa;   /* Optional initial X0 argument for T8110 sessions */
+    bool                   t8110_spawn_workers;    /* Spawn --gfx-worker and --dcp-worker during T8110 session init */
+    uint64_t               t8110_entry_pa;         /* Optional initial PC IPA for T8110 sessions (0 = dram_base) */
+    uint64_t               t8110_boot_arg_pa;      /* Optional initial X0 argument for T8110 sessions */
+    bool                   t8110_enable_ap_sysregs;/* Enable Track A empirical 24A437 D16AP AP sysregs & Blizzard MIDR */
 } vphone_hv_config_t;
 
 /* Lifecycle */

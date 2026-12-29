@@ -71,6 +71,7 @@ vphone_hv_board_kind_t vphone_hv_g_board_kind = VPHONE_HV_BOARD_VPHONE600;
 const char *vphone_hv_g_t8110_worker_exe = NULL;
 const char *vphone_hv_g_t8110_gfx_member = NULL;
 bool vphone_hv_g_t8110_spawn_workers = false;
+bool vphone_hv_g_t8110_enable_ap_sysregs = false;
 uint64_t vphone_hv_g_t8110_entry_pa = 0ULL;
 uint64_t vphone_hv_g_t8110_boot_arg_pa = 0ULL;
 vphone_t8110_board_t *vphone_hv_g_t8110_board = NULL;
@@ -472,6 +473,7 @@ void vphone_hv_reset_globals(void) {
     vphone_hv_g_t8110_worker_exe = NULL;
     vphone_hv_g_t8110_gfx_member = NULL;
     vphone_hv_g_t8110_spawn_workers = false;
+    vphone_hv_g_t8110_enable_ap_sysregs = false;
     vphone_hv_g_t8110_entry_pa = 0ULL;
     vphone_hv_g_t8110_boot_arg_pa = 0ULL;
     vphone_hv_g_t8110_board = NULL;
@@ -825,6 +827,7 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
         .irq_wake_ctx = NULL,
         .uart_tx_cb = t8110_board_uart_tx_cb,
         .uart_tx_ctx = NULL,
+        .enable_ap_sysregs = vphone_hv_g_t8110_enable_ap_sysregs,
     };
     vphone_hv_g_t8110_board = vphone_t8110_board_create(&bcfg, err_buf, err_cap);
     if (!vphone_hv_g_t8110_board) {

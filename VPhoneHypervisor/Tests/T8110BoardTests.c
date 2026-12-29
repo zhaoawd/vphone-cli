@@ -985,6 +985,254 @@ static void test5_sysreg_hook_seam(void) {
     printf("[PASS] Test 5: Pluggable AP sysreg hook registration, chaining, fallback & capacity limits\n");
 }
 
+/* ==================== Test 6: Track A Empirical D16AP AP Sysregs & CPU/CPM Impl MMIO ==================== */
+
+static void build_test6_d16ap_ap_guest(uint8_t *ram, uint64_t dram_base) {
+    const uint64_t scratch_pa = dram_base + 0x2000ULL;
+    uint32_t *code = (uint32_t *)ram;
+    uint32_t n = 0U;
+
+    emit_mov64(code, &n, 20U, scratch_pa);
+    emit_mov64(code, &n, 21U, VPHONE_T8110_CPU0_IMPL_BASE + 0x5000ULL);
+    emit_mov64(code, &n, 22U, VPHONE_T8110_CPM0_IMPL_BASE + 0x9000ULL);
+    emit_mov64(code, &n, 23U, VPHONE_T8110_UART0_BASE);
+
+    /* 1. Verify T8110 Blizzard MIDR_EL1 == 0x610f0300. */
+    code[n++] = arm64_mrs_sysreg(0U, 3U, 0U, 0U, 0U, 0U); /* mrs x0, MIDR_EL1 */
+    code[n++] = arm64_str_x(0U, 20U, 0x00U);
+
+    /* 2. Early SPTM debug unlock (OSLAR_EL1 = 0 -> OSLSR_EL1 == 8). */
+    code[n++] = arm64_movz(0U, 0U, 0U);
+    code[n++] = arm64_msr_sysreg(2U, 0U, 1U, 0U, 4U, 0U); /* msr OSLAR_EL1, x0 */
+    code[n++] = arm64_mrs_sysreg(1U, 2U, 0U, 1U, 1U, 4U); /* mrs x1, OSLSR_EL1 */
+    code[n++] = arm64_str_x(1U, 20U, 0x08U);
+
+    /* 3. SPTM SPRR setup (SPRR_CONFIG=1 -> SPRR_PERM_EL1=0x2020a52a302abaf5 -> readback -> 0xFB). */
+    code[n++] = arm64_movz(0U, 1U, 0U);
+    code[n++] = arm64_msr_sysreg(3U, 6U, 15U, 1U, 0U, 0U); /* SPRR_CONFIG_EL1 = 1 */
+    emit_mov64(code, &n, 0U, 0x2020a52a302abaf5ULL);
+    code[n++] = arm64_msr_sysreg(3U, 6U, 15U, 1U, 6U, 0U); /* SPRR_PERM_EL1 */
+    code[n++] = arm64_mrs_sysreg(1U, 3U, 6U, 15U, 1U, 6U); /* readback */
+    code[n++] = arm64_str_x(1U, 20U, 0x10U);
+    code[n++] = arm64_movz(0U, 0xfbU, 0U);
+    code[n++] = arm64_msr_sysreg(3U, 6U, 15U, 1U, 0U, 0U); /* SPRR_CONFIG_EL1 = 0xFB */
+
+    /* 4. SPTM PAC sequence: APSTS_EL1 == 1, APCTL_EL1 = 0x11, PACKeyControl = 2, 6 PAC keys. */
+    code[n++] = arm64_mrs_sysreg(0U, 3U, 6U, 15U, 12U, 4U); /* APSTS_EL1 */
+    code[n++] = arm64_str_x(0U, 20U, 0x18U);
+    code[n++] = arm64_movz(0U, 0x11U, 0U);
+    code[n++] = arm64_msr_sysreg(3U, 4U, 15U, 0U, 4U, 0U);  /* APCTL_EL1 */
+    code[n++] = arm64_movz(0U, 2U, 0U);
+    code[n++] = arm64_msr_sysreg(3U, 4U, 15U, 15U, 4U, 0U); /* PACKeyControl */
+    for (uint32_t k = 0U; k < 2U; k++) {
+        code[n++] = arm64_movz(0U, (uint16_t)(0x100U + k), 0U);
+        code[n++] = arm64_msr_sysreg(3U, 4U, 15U, 1U, k, 0U);
+    }
+    for (uint32_t k = 0U; k < 4U; k++) {
+        code[n++] = arm64_movz(0U, (uint16_t)(0x200U + k), 0U);
+        code[n++] = arm64_msr_sysreg(3U, 4U, 15U, 10U, k, 0U);
+    }
+
+    /* 5. E-core HID bank + Apple 24 MHz counter alias + GXF/CPU lock registers. */
+    emit_mov64(code, &n, 0U, 0x100000000800ULL);
+    code[n++] = arm64_msr_sysreg(3U, 0U, 15U, 4U, 1U, 0U);  /* EHID4_EL1 */
+    emit_mov64(code, &n, 0U, 1ULL << 32);
+    code[n++] = arm64_msr_sysreg(3U, 0U, 15U, 0U, 1U, 0U);  /* EHID0_EL1 */
+    emit_mov64(code, &n, 0U, 1ULL << 49);
+    code[n++] = arm64_msr_sysreg(3U, 0U, 15U, 10U, 1U, 0U); /* EHID10_EL1 */
+    code[n++] = arm64_mrs_sysreg(1U, 3U, 4U, 15U, 10U, 6U); /* Apple 24 MHz counter alias */
+    code[n++] = arm64_str_x(1U, 20U, 0x20U);
+    code[n++] = arm64_movz(0U, 0x6fU, 0U);
+    code[n++] = arm64_msr_sysreg(3U, 6U, 15U, 1U, 2U, 0U);  /* GXF_CONFIG_EL1 */
+    emit_mov64(code, &n, 0U, 0x8000000000000010ULL);
+    code[n++] = arm64_msr_sysreg(3U, 4U, 15U, 1U, 2U, 0U);  /* APVMSACtl */
+
+    /* 6. SPTM cpu-impl-reg (+0x5008/+0x5000) and cpm-impl-reg (+0x9008/+0x9000) 64-bit MMIO. */
+    emit_mov64(code, &n, 0U, 0xffbfffffffffffffULL);
+    code[n++] = arm64_str_x(0U, 21U, 0x08U); /* cpu-impl-reg +0x5008 */
+    code[n++] = arm64_ldr_x(1U, 21U, 0x08U);
+    code[n++] = arm64_str_x(1U, 20U, 0x28U);
+    code[n++] = arm64_movz(0U, 1U, 0U);
+    code[n++] = arm64_str_x(0U, 21U, 0x00U); /* cpu-impl-reg +0x5000 */
+    emit_mov64(code, &n, 0U, 0xff5fffffffffffffULL);
+    code[n++] = arm64_str_x(0U, 22U, 0x08U); /* cpm-impl-reg +0x9008 */
+    code[n++] = arm64_ldr_x(1U, 22U, 0x08U);
+    code[n++] = arm64_str_x(1U, 20U, 0x30U);
+    code[n++] = arm64_movz(0U, 1U, 0U);
+    code[n++] = arm64_str_x(0U, 22U, 0x00U); /* cpm-impl-reg +0x9000 */
+
+    /* 7. XNU start_first_cpu CYC_OVRD_EL1 + machine_routines_apple.c AMXIDR_EL1 (0x3). */
+    code[n++] = arm64_movz(0U, 0x00aaU, 0U);
+    code[n++] = arm64_msr_sysreg(3U, 5U, 15U, 5U, 0U, 0U);  /* CYC_OVRD_EL1 */
+    code[n++] = arm64_mrs_sysreg(1U, 3U, 5U, 15U, 5U, 0U);
+    code[n++] = arm64_str_x(1U, 20U, 0x38U);
+    code[n++] = arm64_mrs_sysreg(1U, 3U, 6U, 15U, 2U, 7U);  /* AMXIDR_EL1 */
+    code[n++] = arm64_str_x(1U, 20U, 0x40U);
+
+    /* 8. Emit "APOK" to Samsung UART and power off via PSCI SYSTEM_OFF. */
+    static const char k_msg[4] = { 'A', 'P', 'O', 'K' };
+    for (size_t i = 0; i < 4; i++) {
+        code[n++] = arm64_movz(0U, (uint16_t)(uint8_t)k_msg[i], 0U);
+        code[n++] = arm64_str_w(0U, 23U, 0x20U);
+    }
+    emit_mov64(code, &n, 0U, 0x84000008ULL);
+    code[n++] = 0xd4000002U; /* hvc #0 */
+    CHECK(n * 4U < 0x1000U, "Test 6 guest code too large");
+    sys_icache_invalidate(ram, 0x1000U);
+}
+
+static void test6_empirical_d16ap_ap_sysregs_and_impl_mmio(void) {
+    /* Part A: Unit checks for cpu-impl-reg / cpm-impl-reg MMIO & ap_sysregs negative controls. */
+    uint64_t off = 0ULL;
+    CHECK(vphone_t8110_board_classify_mmio(VPHONE_T8110_CPU0_IMPL_BASE + 0x5008ULL, 8U, &off) == VPHONE_T8110_MMIO_CPU_IMPL &&
+          off == 0x5008ULL, "classify cpu0-impl-reg");
+    CHECK(vphone_t8110_board_classify_mmio(VPHONE_T8110_CPU5_IMPL_BASE + 0x5000ULL, 8U, &off) == VPHONE_T8110_MMIO_CPU_IMPL &&
+          off == 0x5000ULL, "classify cpu5-impl-reg");
+    CHECK(vphone_t8110_board_classify_mmio(VPHONE_T8110_CPM0_IMPL_BASE + 0x9008ULL, 8U, &off) == VPHONE_T8110_MMIO_CPM_IMPL &&
+          off == 0x9008ULL, "classify cpm0-impl-reg");
+    CHECK(vphone_t8110_board_classify_mmio(VPHONE_T8110_CPM1_IMPL_BASE + 0x9000ULL, 8U, &off) == VPHONE_T8110_MMIO_CPM_IMPL &&
+          off == 0x9000ULL, "classify cpm1-impl-reg");
+
+    char err[256] = "";
+    vphone_t8110_board_config_t unit_cfg = {
+        .dram_size = 16ULL << 20,
+        .display_width = 64U,
+        .display_height = 32U,
+        .headless_cpu_sink = true,
+        .enable_ap_sysregs = false,
+    };
+    vphone_t8110_board_t *ub = vphone_t8110_board_create(&unit_cfg, err, sizeof(err));
+    CHECK(ub != NULL, "unit board create: %s", err);
+
+    /* Unmodeled offsets and non-8-byte widths inside cpu-impl-reg / cpm-impl-reg must fail explicitly. */
+    uint64_t mv = 0ULL;
+    CHECK(!vphone_t8110_board_mmio_read(ub, VPHONE_T8110_CPU0_IMPL_BASE + 0x5010ULL, 8U, &mv), "cpu-impl +0x5010 must fail");
+    CHECK(!vphone_t8110_board_mmio_read(ub, VPHONE_T8110_CPU0_IMPL_BASE + 0x5008ULL, 4U, &mv), "cpu-impl 4B must fail");
+    CHECK(!vphone_t8110_board_mmio_write(ub, VPHONE_T8110_CPM0_IMPL_BASE + 0x0ULL, 8U, 1ULL), "cpm-impl +0x0 must fail");
+    CHECK(vphone_t8110_board_mmio_write(ub, VPHONE_T8110_CPU4_IMPL_BASE + 0x5008ULL, 8U, 0x12345678ULL), "cpu4 +0x5008 wr");
+    CHECK(vphone_t8110_board_mmio_read(ub, VPHONE_T8110_CPU4_IMPL_BASE + 0x5008ULL, 8U, &mv) && mv == 0x12345678ULL, "cpu4 +0x5008 rd");
+
+    /* Negative control: APSTS_EL1 stall (apsts_ready = false), unguarded 0xFF lock rejection, AMXIDR RO. */
+    vphone_t8110_ap_sysregs_profile_t stall_prof = vphone_t8110_ap_sysregs_profile_full();
+    stall_prof.apsts_ready = false;
+    CHECK(vphone_t8110_board_enable_ap_sysregs(ub, &stall_prof) >= 0, "enable ap sysregs (stall profile)");
+    vphone_t8110_sysreg_trap_t tr = { .cpu_id = 0U, .op0 = 3U, .op1 = 6U, .crn = 15U, .crm = 12U, .op2 = 4U, .is_read = true };
+    uint64_t sv = 99ULL;
+    CHECK(vphone_t8110_board_dispatch_sysreg(ub, &tr, &sv) && sv == 0ULL, "APSTS_EL1 stall must return 0");
+    /* Unguarded SPRR_CONFIG_EL1 0xFB -> 0xFF must be rejected; guarded 0xFF must succeed, then lock further writes. */
+    vphone_t8110_sysreg_trap_t sprr_cfg_w = { .cpu_id = 0U, .op0 = 3U, .op1 = 6U, .crn = 15U, .crm = 1U, .op2 = 0U, .is_read = false };
+    sv = 0xfbULL; CHECK(vphone_t8110_board_dispatch_sysreg(ub, &sprr_cfg_w, &sv), "SPRR 0xFB");
+    sv = 0xffULL; CHECK(!vphone_t8110_board_dispatch_sysreg(ub, &sprr_cfg_w, &sv), "unguarded SPRR 0xFF must reject");
+    vphone_t8110_sysreg_trap_t gxf_cfg_w = { .cpu_id = 0U, .op0 = 3U, .op1 = 6U, .crn = 15U, .crm = 1U, .op2 = 2U, .is_read = false };
+    vphone_t8110_sysreg_trap_t gxf_ent_w = { .cpu_id = 0U, .op0 = 3U, .op1 = 6U, .crn = 15U, .crm = 8U, .op2 = 1U, .is_read = false };
+    sv = 1ULL; CHECK(vphone_t8110_board_dispatch_sysreg(ub, &gxf_cfg_w, &sv), "GXF_CONFIG = 1");
+    sv = 0xfffffff007bca5d8ULL; CHECK(vphone_t8110_board_dispatch_sysreg(ub, &gxf_ent_w, &sv), "GXF_ENTER");
+    uint64_t gtarget = 0ULL;
+    CHECK(vphone_t8110_ap_sysregs_enter_gxf(vphone_t8110_board_ap_sysregs(ub), 0U, 0U, 0x1004ULL, 0x3c5ULL, &gtarget) &&
+          gtarget == 0xfffffff007bca5d8ULL, "enter_gxf");
+    sv = 0xffULL; CHECK(vphone_t8110_board_dispatch_sysreg(ub, &sprr_cfg_w, &sv), "guarded SPRR 0xFF lock");
+    sv = 0ULL; CHECK(!vphone_t8110_board_dispatch_sysreg(ub, &sprr_cfg_w, &sv), "SPRR config locked after 0xFF");
+    uint64_t exit_pc = 0ULL, exit_cpsr = 0ULL;
+    CHECK(vphone_t8110_ap_sysregs_exit_gxf(vphone_t8110_board_ap_sysregs(ub), 0U, &exit_pc, &exit_cpsr) &&
+          exit_pc == 0x1004ULL && exit_cpsr == 0x3c5ULL, "exit_gxf");
+    /* AMXIDR_EL1 write must reject; unknown sysreg must reject. */
+    vphone_t8110_sysreg_trap_t amx_w = { .cpu_id = 0U, .op0 = 3U, .op1 = 6U, .crn = 15U, .crm = 2U, .op2 = 7U, .is_read = false };
+    sv = 0ULL; CHECK(!vphone_t8110_board_dispatch_sysreg(ub, &amx_w, &sv), "AMXIDR_EL1 must be read-only");
+    vphone_t8110_board_destroy(ub);
+
+    /* Part B: Live HV ARM64 guest on vphone_hv_session_t with t8110_enable_ap_sysregs = true. */
+    test3_exit_t ex_state = {
+        .lock = PTHREAD_MUTEX_INITIALIZER,
+        .cv = PTHREAD_COND_INITIALIZER,
+        .exited = false,
+        .code = -1,
+    };
+    vphone_hv_config_t cfg = {0};
+    cfg.board_kind = VPHONE_HV_BOARD_T8110_D16AP;
+    cfg.t8110_spawn_workers = false;
+    cfg.t8110_enable_ap_sysregs = true;
+    cfg.t8110_entry_pa = VPHONE_T8110_DRAM_BASE;
+    cfg.cpu_count = 1U;
+    cfg.memory_bytes = 32ULL << 20;
+    cfg.screen_width = 64U;
+    cfg.screen_height = 32U;
+    cfg.net_fd = -1;
+    cfg.gdb_port = -1;
+    cfg.headless = true;
+    cfg.on_exit = test3_on_exit;
+    cfg.on_exit_ctx = &ex_state;
+
+    vphone_hv_session_t *s = vphone_hv_session_create(&cfg, err, sizeof(err));
+    CHECK(s != NULL, "Test 6 session_create failed: %s", err);
+    vphone_t8110_board_t *board = vphone_hv_session_get_t8110_board(s);
+    CHECK(board != NULL, "Test 6 board NULL");
+    uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(board));
+    CHECK(ram != NULL, "Test 6 ram NULL");
+
+    build_test6_d16ap_ap_guest(ram, VPHONE_T8110_DRAM_BASE);
+    CHECK(vphone_hv_session_start(s) == 0, "Test 6 session_start failed");
+
+    struct timespec dl;
+    clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_sec += 10;
+    pthread_mutex_lock(&ex_state.lock);
+    while (!ex_state.exited) {
+        if (pthread_cond_timedwait(&ex_state.cv, &ex_state.lock, &dl) == ETIMEDOUT) break;
+    }
+    bool did_exit = ex_state.exited;
+    int exit_code = ex_state.code;
+    pthread_mutex_unlock(&ex_state.lock);
+    CHECK(did_exit && exit_code == 0, "Test 6 live AP guest failed: exited=%d code=%d", did_exit, exit_code);
+
+    const uint8_t *scratch = ram + 0x2000ULL;
+    uint64_t r_midr = 0, r_oslsr = 0, r_sprr1 = 0, r_apsts = 0, r_cnt = 0;
+    uint64_t r_cpu5008 = 0, r_cpm9008 = 0, r_cyc = 0, r_amx = 0;
+    memcpy(&r_midr,    scratch + 0x00U, 8U);
+    memcpy(&r_oslsr,   scratch + 0x08U, 8U);
+    memcpy(&r_sprr1,   scratch + 0x10U, 8U);
+    memcpy(&r_apsts,   scratch + 0x18U, 8U);
+    memcpy(&r_cnt,     scratch + 0x20U, 8U);
+    memcpy(&r_cpu5008, scratch + 0x28U, 8U);
+    memcpy(&r_cpm9008, scratch + 0x30U, 8U);
+    memcpy(&r_cyc,     scratch + 0x38U, 8U);
+    memcpy(&r_amx,     scratch + 0x40U, 8U);
+
+    CHECK(r_midr == VPHONE_T8110_BLIZZARD_MIDR_EL1, "MIDR_EL1=0x%llx", (unsigned long long)r_midr);
+    CHECK(r_oslsr == 8ULL, "OSLSR_EL1=0x%llx", (unsigned long long)r_oslsr);
+    CHECK(r_sprr1 == 0x2020a52a302abaf5ULL, "SPRR_PERM_EL1=0x%llx", (unsigned long long)r_sprr1);
+    CHECK(r_apsts == 1ULL, "APSTS_EL1=0x%llx", (unsigned long long)r_apsts);
+    CHECK(r_cnt != 0ULL, "Apple 24 MHz counter alias must be non-zero");
+    CHECK(r_cpu5008 == 0xffbfffffffffffffULL, "cpu-impl-reg +0x5008=0x%llx", (unsigned long long)r_cpu5008);
+    CHECK(r_cpm9008 == 0xff5fffffffffffffULL, "cpm-impl-reg +0x9008=0x%llx", (unsigned long long)r_cpm9008);
+    CHECK(r_cyc == 0x00aaULL, "CYC_OVRD_EL1=0x%llx", (unsigned long long)r_cyc);
+    CHECK(r_amx == VPHONE_T8110_AMXIDR_V2, "AMXIDR_EL1=0x%llx", (unsigned long long)r_amx);
+
+    vphone_t8110_ap_cpu_sysregs_t snap = {0};
+    CHECK(vphone_t8110_ap_sysregs_snapshot_cpu(vphone_t8110_board_ap_sysregs(board), 0U, &snap), "snapshot cpu0");
+    CHECK(!snap.os_locked && snap.sprr_config == 0xfbULL && snap.apctl == 0x11ULL &&
+          snap.pac_key_control == 2ULL && snap.pac_keys_written == 6U &&
+          snap.ehid4 == 0x100000000800ULL && snap.ehid0 == (1ULL << 32) && snap.ehid10 == (1ULL << 49) &&
+          snap.counter_alias_reads == 1ULL && snap.gxf_config == 0x6fULL &&
+          snap.ap_vmsa_ctl == 0x8000000000000010ULL && snap.cyc_ovrd == 0x00aaULL && snap.amxidr_reads == 1ULL,
+          "AP sysreg snapshot mismatch (pac=%u ehid4=0x%llx amx=%llu)",
+          snap.pac_keys_written, (unsigned long long)snap.ehid4, (unsigned long long)snap.amxidr_reads);
+
+    uint8_t uart_tx[16] = {0};
+    size_t uart_n = vphone_t8110_uart_copy_tx(vphone_t8110_board_uart(board), uart_tx, sizeof(uart_tx));
+    CHECK(uart_n == 4U && memcmp(uart_tx, "APOK", 4U) == 0, "Test 6 UART expected 'APOK', got '%.*s'", (int)uart_n, (const char *)uart_tx);
+
+    vphone_t8110_board_stats_t bstats = {0};
+    vphone_t8110_board_get_stats(board, &bstats);
+    CHECK(bstats.unhandled_mmio == 0ULL && bstats.sysreg_traps_unhandled == 0ULL && bstats.sysreg_traps_handled >= 20ULL,
+          "Test 6 stats unexpected: unhandled_mmio=%llu sr_u=%llu sr_h=%llu",
+          (unsigned long long)bstats.unhandled_mmio,
+          (unsigned long long)bstats.sysreg_traps_unhandled,
+          (unsigned long long)bstats.sysreg_traps_handled);
+
+    vphone_hv_session_destroy(s);
+    printf("[PASS] Test 6: Track A empirical D16AP AP sysregs (Blizzard MIDR/SPRR/PAC/HID/GXF/CYC_OVRD/AMXIDR) & cpu/cpm-impl-reg MMIO on live HV guest\n");
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -994,7 +1242,8 @@ int main(int argc, char **argv) {
     test3_live_hv_guest_without_gic(hv_exe);
     test4_three_process_scanout_and_cold_reset(hv_exe);
     test5_sysreg_hook_seam();
+    test6_empirical_d16ap_ap_sysregs_and_impl_mmio();
 
-    printf("T8110BoardTests: ALL 5 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 6 TESTS PASSED\n");
     return 0;
 }

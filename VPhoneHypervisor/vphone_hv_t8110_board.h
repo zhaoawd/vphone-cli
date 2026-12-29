@@ -36,10 +36,26 @@ extern "C" {
  *      reserved for empirically verified D16AP SPTM/TXM sysreg handlers.
  * ============================================================================ */
 
-/* Grounded D16AP physical memory & display defaults (DeviceTree.d16ap.im4p) */
+/* Grounded D16AP physical memory, AP CPU/CPM identity & display defaults (DeviceTree.d16ap.im4p) */
 #define VPHONE_T8110_DRAM_BASE             0x800000000ULL
 #define VPHONE_T8110_CANVAS_WIDTH          1125U
 #define VPHONE_T8110_CANVAS_HEIGHT         2436U
+#define VPHONE_T8110_BLIZZARD_MIDR_EL1     0x610f0300ULL
+#define VPHONE_T8110_AMXIDR_V2             0x3ULL
+
+/* Grounded D16AP /cpus/cpu0..5 implementation register windows (DeviceTree.d16ap.im4p) */
+#define VPHONE_T8110_CPU_CORE_COUNT        6U
+#define VPHONE_T8110_CPM_CLUSTER_COUNT     2U
+#define VPHONE_T8110_CPU0_IMPL_BASE        0x210050000ULL
+#define VPHONE_T8110_CPU1_IMPL_BASE        0x210150000ULL
+#define VPHONE_T8110_CPU2_IMPL_BASE        0x210250000ULL
+#define VPHONE_T8110_CPU3_IMPL_BASE        0x210350000ULL
+#define VPHONE_T8110_CPU4_IMPL_BASE        0x211050000ULL
+#define VPHONE_T8110_CPU5_IMPL_BASE        0x211150000ULL
+#define VPHONE_T8110_CPU_IMPL_SIZE         0x000009008ULL
+#define VPHONE_T8110_CPM0_IMPL_BASE        0x210e40000ULL
+#define VPHONE_T8110_CPM1_IMPL_BASE        0x211e40000ULL
+#define VPHONE_T8110_CPM_IMPL_SIZE         0x000009010ULL
 
 /* Grounded D16AP MMIO windows (explicitly non-shadowing, pairwise disjoint) */
 #define VPHONE_T8110_SGX_SUPER_BASE        0x204000000ULL
@@ -217,6 +233,95 @@ typedef bool (*vphone_t8110_sysreg_hook_fn)(
     uint64_t *inout_val,
     void *user_ctx);
 
+/* ==================== Empirical D16AP AP System-Register Bank (Track A) ==================== */
+
+#define VPHONE_T8110_AP_SYSREGS_MAX_CPUS   8U
+
+typedef struct vphone_t8110_ap_sysregs_profile {
+    bool apsts_ready;   /* S3_6_C15_C12_4 (APSTS_EL1) ready bit (false = stall negative control) */
+    bool debug_lock;    /* S2_0_C1_C0_4 / S2_0_C1_C1_4 (OSLAR_EL1 / OSLSR_EL1) */
+    bool sprr;          /* S3_6_C15_C1_0/5/6 + S3_6_C15_C3_0/1 (SPRR config/perm/umask) */
+    bool pac;           /* APCTL_EL1, PACKeyControl, KERNKeyLo/Hi, VMKey[0..3] */
+    bool hid;           /* EHID0/4/10 + HIDAux */
+    bool counter;       /* S3_4_C15_C10_6 (24 MHz timebase alias) */
+    bool gxf;           /* GXF_CONFIG/STATUS/ENTER/ABORT/VMSA_LOCK/GL1 regs/DomainCtl */
+    bool cpu_lock;      /* APVMSACtl, APSecurityCtl0/1, GXFExtraCtl */
+    bool txm_dispatch;  /* Virtualized MDSCR_EL1 (S2_0_C0_C2_2) */
+    bool xnu_early;     /* XNU CYC_OVRD_EL1 (S3_5_C15_C5_0) + AMXIDR_EL1 (S3_6_C15_C2_7) */
+} vphone_t8110_ap_sysregs_profile_t;
+
+typedef struct vphone_t8110_ap_cpu_sysregs {
+    bool     os_locked;
+    uint64_t sprr_config;
+    uint64_t sprr_perm_el0;
+    uint64_t sprr_perm_el1;
+    uint64_t sprr_umask0;
+    uint64_t sprr_umask1;
+    uint64_t apctl;
+    uint64_t pac_key_control;
+    uint64_t kern_keys[2];
+    uint64_t vm_keys[4];
+    uint32_t pac_keys_written;
+    uint64_t ehid0;
+    uint64_t ehid4;
+    uint64_t ehid10;
+    uint64_t hid_aux;
+    uint64_t counter_alias_reads;
+    bool     guarded;
+    uint64_t genter_count;
+    uint64_t gexit_count;
+    uint64_t gxf_config;
+    uint64_t gxf_enter;
+    uint64_t gxf_abort;
+    uint64_t gxf_vmsa_lock;
+    uint64_t gxf_vmsa_lock_alt;
+    uint64_t sp_gl0;
+    uint64_t vbar_gl1;
+    uint64_t spsr_gl1;
+    uint64_t aspsr_gl1;
+    uint64_t esr_gl1;
+    uint64_t elr_gl1;
+    uint64_t far_gl1;
+    uint64_t tpidr_gl1;
+    uint64_t gxf_domain_ctl[3];
+    uint64_t ap_vmsa_ctl;
+    uint64_t ap_security_ctl0;
+    uint64_t ap_security_ctl1;
+    uint64_t gxf_extra_ctl;
+    uint64_t guest_mdscr;
+    uint64_t cyc_ovrd;
+    uint64_t amxidr_reads;
+    uint64_t reads_handled;
+    uint64_t writes_handled;
+} vphone_t8110_ap_cpu_sysregs_t;
+
+typedef struct vphone_t8110_ap_sysregs {
+    pthread_mutex_t                   lock;
+    vphone_t8110_ap_sysregs_profile_t profile;
+    vphone_t8110_ap_cpu_sysregs_t     cpus[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
+} vphone_t8110_ap_sysregs_t;
+
+vphone_t8110_ap_sysregs_profile_t vphone_t8110_ap_sysregs_profile_full(void);
+void vphone_t8110_ap_sysregs_init(vphone_t8110_ap_sysregs_t *state,
+                                  const vphone_t8110_ap_sysregs_profile_t *profile);
+void vphone_t8110_ap_sysregs_destroy(vphone_t8110_ap_sysregs_t *state);
+bool vphone_t8110_ap_sysregs_hook(const vphone_t8110_sysreg_trap_t *trap,
+                                  uint64_t *inout_val,
+                                  void *user_ctx);
+bool vphone_t8110_ap_sysregs_enter_gxf(vphone_t8110_ap_sysregs_t *state,
+                                       uint32_t cpu_id,
+                                       uint32_t imm,
+                                       uint64_t return_pc,
+                                       uint64_t saved_cpsr,
+                                       uint64_t *out_enter_target);
+bool vphone_t8110_ap_sysregs_exit_gxf(vphone_t8110_ap_sysregs_t *state,
+                                      uint32_t cpu_id,
+                                      uint64_t *out_pc,
+                                      uint64_t *out_cpsr);
+bool vphone_t8110_ap_sysregs_snapshot_cpu(vphone_t8110_ap_sysregs_t *state,
+                                          uint32_t cpu_id,
+                                          vphone_t8110_ap_cpu_sysregs_t *out_cpu);
+
 /* ==================== D16AP Board Controller ==================== */
 
 typedef enum {
@@ -235,6 +340,8 @@ typedef enum {
     VPHONE_T8110_MMIO_DART_DISP0_0,
     VPHONE_T8110_MMIO_DART_DISP0_1,
     VPHONE_T8110_MMIO_SMC0,
+    VPHONE_T8110_MMIO_CPU_IMPL,
+    VPHONE_T8110_MMIO_CPM_IMPL,
 } vphone_t8110_mmio_target_t;
 
 typedef enum {
@@ -261,6 +368,7 @@ typedef struct vphone_t8110_board_config {
     void                    *irq_wake_ctx;
     vphone_t8110_uart_tx_fn  uart_tx_cb;
     void                    *uart_tx_ctx;
+    bool                     enable_ap_sysregs; /* Auto-register empirical 24A437 D16AP AP sysreg hook */
 } vphone_t8110_board_config_t;
 
 typedef struct vphone_t8110_board_stats {
@@ -338,6 +446,9 @@ void vphone_t8110_board_clear_sysreg_hooks(vphone_t8110_board_t *board);
 bool vphone_t8110_board_dispatch_sysreg(vphone_t8110_board_t *board,
                                         const vphone_t8110_sysreg_trap_t *trap,
                                         uint64_t *inout_val);
+int  vphone_t8110_board_enable_ap_sysregs(vphone_t8110_board_t *board,
+                                          const vphone_t8110_ap_sysregs_profile_t *profile_or_null);
+vphone_t8110_ap_sysregs_t *vphone_t8110_board_ap_sysregs(vphone_t8110_board_t *board);
 
 #ifdef __cplusplus
 }
