@@ -27,7 +27,7 @@ LIB_C_SRCS := vphone_hv_main.c vphone_hv_boot.c vphone_hv_dfu.c vphone_hv_mmio.c
               vphone_hv_pci_input.c vphone_hv_pci_snd.c \
               vphone_hv_pci_fs.c vphone_hv_pci_fs_inode.c vphone_hv_pci_power.c vphone_hv_pci_blkio.c $(BLKIO_SRCS) \
               vphone_hv_periph.c vphone_hv_snap.c vphone_hv_sep.c vphone_hv_sep_vcpu.c vphone_hv_psci.c \
-              vphone_hv_t8110_coproc.c vphone_hv_t8110_board.c \
+              vphone_hv_t8110_coproc.c vphone_hv_t8110_board.c vphone_hv_t8110_boot.c \
               vphone_hv_gdb.c \
               vphone_hv_usb.c vphone_hv_usb_transport.c vphone_hv_usb_xfer.c \
               vphone_hv_usb_rpc.c vphone_hv_usb_mux_plist.c vphone_hv_usb_pair.c vphone_hv_usb_mux_proto.c vphone_hv_usb_mux.c \
@@ -43,7 +43,7 @@ HDRS       := vphone_hv.h vphone_hv_main_internal.h vphone_hv_mmio_internal.h vp
               vphone_hv_gpu_internal.h vphone_hv_frame.h vphone_hv_ui.h \
               vphone_hv_avp_accel.h vphone_hv_avp_accel_internal.h \
               vphone_hv_gdb.h vphone_hv_usb.h vphone_hv_usb_internal.h vphone_hv_usb_ip.h vphone_hv_embed.h \
-              vphone_hv_t8110_coproc.h vphone_hv_t8110_board.h \
+              vphone_hv_t8110_coproc.h vphone_hv_t8110_board.h vphone_hv_t8110_boot.h \
               vphone_hv_unix.h \
               vphone_hv_blkio.h vphone_hv_blkio_options.h vphone_hv_blkio_internal.h vphone_hv_blkio_core.h \
               vphone_hv_blkio_nbd_internal.h
@@ -308,7 +308,7 @@ test-qos:
 		Tests/QoSTests.c vphone_hv_qos.c -lpthread -o $(OUT)/QoSTests
 	@$(OUT)/QoSTests
 
-.PHONY: test-gpu-tasks test-display-sink test-t8110-coproc test-t8110-board
+.PHONY: test-gpu-tasks test-display-sink test-t8110-coproc test-t8110-board test-t8110-hv-boot
 test-gpu-tasks: $(LIB)
 	@mkdir -p $(OUT)
 	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -fobjc-arc -fno-common $(ARCHFLAGS) \
@@ -336,6 +336,16 @@ ifeq ($(CODESIGN),1)
 endif
 	@$(OUT)/T8110BoardTests "$(TARGET)"
 
+test-t8110-hv-boot: $(LIB) $(TARGET)
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@mkdir -p $(OUT)
+	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -std=c11 -fno-common $(ARCHFLAGS) \
+		Tests/T8110BootTests.c $(LIB) $(LDFLAGS) -o $(OUT)/T8110BootTests
+ifeq ($(CODESIGN),1)
+	codesign -s - --entitlements entitlements.plist -f $(OUT)/T8110BootTests
+endif
+	@$(OUT)/T8110BootTests "$(T8110_INPUTS)" $(if $(T8110_BOOT_REPEAT),--repeat $(T8110_BOOT_REPEAT))
+
 USB_SRCS := vphone_hv_usb.c vphone_hv_usb_transport.c vphone_hv_usb_xfer.c vphone_hv_usb_rpc.c \
             vphone_hv_usb_mux.c vphone_hv_usb_mux_proto.c vphone_hv_usb_mux_plist.c vphone_hv_usb_pair.c \
             vphone_hv_usb_ip.c vphone_hv_usb_export.c vphone_hv_qos.c vphone_hv_unix.c
@@ -362,9 +372,9 @@ clean:
 	rm -rf $(OUT)/.build/T8110Modules $(OUT)/.build/G14P
 	rm -f $(OUT)/DeviceTreeTests $(OUT)/T8110Tests $(OUT)/vphone-t8110-lab $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o $(OUT)/ExclusiveGuest.o
 	rm -f $(LIB_OBJS) $(MAIN_OBJ) $(LIB) $(TARGET) $(BENCH) $(OUT)/vphone_hv_bench.o $(BLKBENCH) $(OUT)/vphone_hv_blkbench.o \
-	  $(OUT)/PowerSourceTests $(OUT)/ShadowTLBITests $(OUT)/OwedFlushModel $(OUT)/TLBIStubTests $(OUT)/SepMboxTests $(OUT)/RamEntryTests $(OUT)/CodeCopyTests $(OUT)/VsockCreditTests $(OUT)/NvramBankTests $(OUT)/QoSTests $(OUT)/GpuTaskTests $(OUT)/DisplaySinkTests $(OUT)/T8110CoprocTests $(OUT)/T8110BoardTests $(OUT)/UsbTransportTests $(OUT)/UsbIpTests $(OUT)/UsbExportTests $(OUT)/UsbExportTests-tsan $(OUT)/snapshot_tests \
+	  $(OUT)/PowerSourceTests $(OUT)/ShadowTLBITests $(OUT)/OwedFlushModel $(OUT)/TLBIStubTests $(OUT)/SepMboxTests $(OUT)/RamEntryTests $(OUT)/CodeCopyTests $(OUT)/VsockCreditTests $(OUT)/NvramBankTests $(OUT)/QoSTests $(OUT)/GpuTaskTests $(OUT)/DisplaySinkTests $(OUT)/T8110CoprocTests $(OUT)/T8110BoardTests $(OUT)/T8110BootTests $(OUT)/UsbTransportTests $(OUT)/UsbIpTests $(OUT)/UsbExportTests $(OUT)/UsbExportTests-tsan $(OUT)/snapshot_tests \
 	  $(addprefix $(OUT)/,blkio-tests blkio-tests-asan blkio-tests-tsan blkio-virtio-tests)
-	rm -rf $(addprefix $(OUT)/,blkio-tsan OwedFlushModel.dSYM blkio-tests.dSYM blkio-tests-asan.dSYM blkio-tests-tsan.dSYM blkio-virtio-tests.dSYM UsbTransportTests.dSYM GpuTaskTests.dSYM DisplaySinkTests.dSYM T8110CoprocTests.dSYM T8110BoardTests.dSYM UsbIpTests.dSYM UsbExportTests.dSYM UsbExportTests-tsan.dSYM)
+	rm -rf $(addprefix $(OUT)/,blkio-tsan OwedFlushModel.dSYM blkio-tests.dSYM blkio-tests-asan.dSYM blkio-tests-tsan.dSYM blkio-virtio-tests.dSYM UsbTransportTests.dSYM GpuTaskTests.dSYM DisplaySinkTests.dSYM T8110CoprocTests.dSYM T8110BoardTests.dSYM T8110BootTests.dSYM UsbIpTests.dSYM UsbExportTests.dSYM UsbExportTests-tsan.dSYM)
 
 test-snapshot: $(OUT)/libvphone_hv.a Tests/SnapshotTests.c
 	$(CC) $(CFLAGS) Tests/SnapshotTests.c $(OUT)/libvphone_hv.a $(LDFLAGS) -o $(OUT)/snapshot_tests

@@ -110,6 +110,8 @@ typedef struct vphone_hv_config {
     uint64_t               t8110_entry_pa;         /* Optional initial PC IPA for T8110 sessions (0 = dram_base) */
     uint64_t               t8110_boot_arg_pa;      /* Optional initial X0 argument for T8110 sessions */
     bool                   t8110_enable_ap_sysregs;/* Enable Track A empirical 24A437 D16AP AP sysregs & Blizzard MIDR */
+    bool                   t8110_direct_boot;      /* Stage unmodified D16AP fw_dir + run C11 SPRR/GXF/EL2 guard */
+    const char            *t8110_boot_args;        /* Optional ARM64 boot_args command_line for T8110 direct boot */
 } vphone_hv_config_t;
 
 /* Lifecycle */
@@ -121,8 +123,14 @@ bool                 vphone_hv_session_is_running(vphone_hv_session_t *s);
 
 /* Board abstraction introspection & T8110 worker hook registration */
 struct vphone_t8110_board;
+struct vphone_t8110_ap_guard_stats;
+struct vphone_t8110_boot_layout;
 vphone_hv_board_kind_t     vphone_hv_session_get_board_kind(vphone_hv_session_t *s);
 struct vphone_t8110_board *vphone_hv_session_get_t8110_board(vphone_hv_session_t *s);
+bool                       vphone_hv_session_get_t8110_boot_stats(vphone_hv_session_t *s,
+                                                                  struct vphone_t8110_ap_guard_stats *out_stats);
+bool                       vphone_hv_session_get_t8110_boot_layout(vphone_hv_session_t *s,
+                                                                   struct vphone_t8110_boot_layout *out_layout);
 void                       vphone_hv_board_t8110_worker_register_hooks(vphone_t8110_worker_custom_fn fn, void *user_ctx);
 
 /* Pause / Resume (synchronously parks all AP vCPUs + pauses SEP) */

@@ -72,9 +72,15 @@ const char *vphone_hv_g_t8110_worker_exe = NULL;
 const char *vphone_hv_g_t8110_gfx_member = NULL;
 bool vphone_hv_g_t8110_spawn_workers = false;
 bool vphone_hv_g_t8110_enable_ap_sysregs = false;
+bool vphone_hv_g_t8110_direct_boot = false;
+const char *vphone_hv_g_t8110_boot_args = NULL;
 uint64_t vphone_hv_g_t8110_entry_pa = 0ULL;
 uint64_t vphone_hv_g_t8110_boot_arg_pa = 0ULL;
 vphone_t8110_board_t *vphone_hv_g_t8110_board = NULL;
+vphone_t8110_boot_layout_t vphone_hv_g_t8110_boot_layout = {0};
+bool vphone_hv_g_t8110_boot_layout_valid = false;
+vphone_t8110_ap_guard_stats_t vphone_hv_g_t8110_boot_stats = {0};
+pthread_mutex_t vphone_hv_g_t8110_boot_stats_lock = PTHREAD_MUTEX_INITIALIZER;
 vphone_sep_t *vphone_hv_g_sep = NULL;
 vphone_smp_t *vphone_hv_g_smp = NULL;
 vphone_pl011_t *vphone_hv_g_pl011 = NULL;
@@ -474,9 +480,16 @@ void vphone_hv_reset_globals(void) {
     vphone_hv_g_t8110_gfx_member = NULL;
     vphone_hv_g_t8110_spawn_workers = false;
     vphone_hv_g_t8110_enable_ap_sysregs = false;
+    vphone_hv_g_t8110_direct_boot = false;
+    vphone_hv_g_t8110_boot_args = NULL;
     vphone_hv_g_t8110_entry_pa = 0ULL;
     vphone_hv_g_t8110_boot_arg_pa = 0ULL;
     vphone_hv_g_t8110_board = NULL;
+    memset(&vphone_hv_g_t8110_boot_layout, 0, sizeof(vphone_hv_g_t8110_boot_layout));
+    vphone_hv_g_t8110_boot_layout_valid = false;
+    pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
+    memset(&vphone_hv_g_t8110_boot_stats, 0, sizeof(vphone_hv_g_t8110_boot_stats));
+    pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
     vphone_hv_g_sep = NULL; vphone_hv_g_smp = NULL;
     vphone_hv_g_pl011 = NULL; vphone_hv_g_pl061 = NULL; vphone_hv_g_gdb = NULL; vphone_hv_g_usb = NULL; vphone_hv_g_usb_dev = NULL; vphone_hv_g_power = NULL;
     memset(vphone_hv_g_ap_vcpus, 0, sizeof(vphone_hv_g_ap_vcpus));
@@ -680,6 +693,21 @@ void vphone_hv_teardown_engine(bool print_stats) {
                    (unsigned long long)bs.uart_tx_bytes, (unsigned long long)bs.display_epoch,
                    (unsigned long long)bs.scanouts_presented, (unsigned long long)bs.scanouts_rejected,
                    (unsigned long long)bs.sysreg_traps_handled, (unsigned long long)bs.sysreg_traps_total);
+            if (vphone_hv_g_t8110_direct_boot) {
+                vphone_t8110_ap_guard_stats_t gs = {0};
+                pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
+                gs = vphone_hv_g_t8110_boot_stats;
+                pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
+                if (gs.valid) {
+                    printf("[T8110-BOOT] stop=%s pc=0x%llx sysreg=%s vbar=0x%llx genter=%llu gexit=%llu txm_svc=%llu el2=%llu shadow_rebuilds=%llu amxidr=%llu\n",
+                           gs.last_stop_reason, (unsigned long long)gs.last_stop_pc,
+                           gs.last_stop_sysreg[0] ? gs.last_stop_sysreg : "-",
+                           (unsigned long long)gs.last_vector_base,
+                           (unsigned long long)gs.genter_count, (unsigned long long)gs.gexit_count,
+                           (unsigned long long)gs.txm_svc_count, (unsigned long long)gs.el2_ops,
+                           (unsigned long long)gs.shadow_rebuilds, (unsigned long long)gs.amxidr_reads);
+                }
+            }
         }
         vphone_t8110_board_destroy(vphone_hv_g_t8110_board);
         vphone_hv_g_t8110_board = NULL;
@@ -804,6 +832,14 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
     vphone_hv_g_use_pci = false;
     atomic_store(&vphone_hv_g_use_sep, 0);
 
+    if (vphone_hv_g_t8110_direct_boot) {
+        if (!vphone_hv_g_fw_dir || !vphone_hv_g_fw_dir[0]) {
+            vphone_hv_set_err(err_buf, err_cap, "T8110 direct boot requires fw_dir");
+            return -1;
+        }
+        vphone_hv_g_t8110_enable_ap_sysregs = true;
+    }
+
     if (!(vphone_hv_g_ram = vphone_hv_alloc_ram(vphone_hv_g_dram_size, err_buf, err_cap))) {
         return -1;
     }
@@ -818,7 +854,7 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
         .existing_ram_ptr = vphone_hv_g_ram,
         .display_width = vphone_hv_g_width ? vphone_hv_g_width : VPHONE_T8110_CANVAS_WIDTH,
         .display_height = vphone_hv_g_height ? vphone_hv_g_height : VPHONE_T8110_CANVAS_HEIGHT,
-        .headless_cpu_sink = false,
+        .headless_cpu_sink = vphone_hv_g_headless,
         .spawn_workers = vphone_hv_g_t8110_spawn_workers,
         .worker_exe = vphone_hv_g_t8110_worker_exe,
         .fw_dir = vphone_hv_g_fw_dir,
@@ -834,6 +870,17 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
         return -1;
     }
 
+    if (vphone_hv_g_t8110_direct_boot) {
+        if (!vphone_t8110_boot_stage_firmware(vphone_t8110_board_ram(vphone_hv_g_t8110_board),
+                                              vphone_hv_g_fw_dir,
+                                              vphone_hv_g_t8110_boot_args,
+                                              &vphone_hv_g_t8110_boot_layout,
+                                              err_buf, err_cap)) {
+            return -1;
+        }
+        vphone_hv_g_t8110_boot_layout_valid = true;
+    }
+
     if (hv_vm_create(NULL) != HV_SUCCESS) {
         vphone_hv_set_err(err_buf, err_cap, "hv_vm_create failed for T8110 board");
         return -1;
@@ -845,6 +892,14 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
                   HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != HV_SUCCESS) {
         vphone_hv_set_err(err_buf, err_cap, "hv_vm_map(T8110 DRAM) failed");
         return -1;
+    }
+    if (vphone_hv_g_t8110_direct_boot && vphone_hv_g_t8110_boot_layout_valid) {
+        if (hv_vm_protect(vphone_hv_g_t8110_boot_layout.shadow_arena_base,
+                          vphone_hv_g_t8110_boot_layout.shadow_arena_size,
+                          HV_MEMORY_READ) != HV_SUCCESS) {
+            vphone_hv_set_err(err_buf, err_cap, "hv_vm_protect(T8110 shadow arena RO) failed");
+            return -1;
+        }
     }
 
     /* Automatically attach the board's guest-GPU-agnostic VPhoneDisplaySink to the session. */
@@ -863,8 +918,13 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
         if (!vphone_hv_g_gdb) fprintf(stderr, "[VMM] WARN: failed to bind GDB stub on port %d\n", vphone_hv_g_gdb_port);
     }
     vphone_hv_g_t_fw_loaded = mach_absolute_time();
-    *out_entry_pa = vphone_hv_g_t8110_entry_pa ? vphone_hv_g_t8110_entry_pa : vphone_hv_g_dram_base;
-    *out_ba_pa = vphone_hv_g_t8110_boot_arg_pa;
+    if (vphone_hv_g_t8110_direct_boot && vphone_hv_g_t8110_boot_layout_valid) {
+        *out_entry_pa = vphone_hv_g_t8110_boot_layout.entry_pa;
+        *out_ba_pa = vphone_hv_g_t8110_boot_layout.boot_args_pa;
+    } else {
+        *out_entry_pa = vphone_hv_g_t8110_entry_pa ? vphone_hv_g_t8110_entry_pa : vphone_hv_g_dram_base;
+        *out_ba_pa = vphone_hv_g_t8110_boot_arg_pa;
+    }
     return 0;
 }
 

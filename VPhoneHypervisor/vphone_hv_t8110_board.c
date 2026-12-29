@@ -1666,6 +1666,7 @@ vphone_t8110_ap_sysregs_profile_t vphone_t8110_ap_sysregs_profile_full(void) {
         .pac = true,
         .hid = true,
         .counter = true,
+        .el2 = true,
         .gxf = true,
         .cpu_lock = true,
         .txm_dispatch = true,
@@ -1933,6 +1934,81 @@ bool vphone_t8110_ap_sysregs_exit_gxf(vphone_t8110_ap_sysregs_t *state,
     }
     pthread_mutex_unlock(&state->lock);
     return ok;
+}
+
+bool vphone_t8110_ap_sysregs_read_el2(vphone_t8110_ap_sysregs_t *state,
+                                      uint32_t cpu_id,
+                                      const vphone_t8110_sysreg_trap_t *trap,
+                                      uint64_t *out_val) {
+    if (!state || !trap || !out_val || !trap->is_read || cpu_id >= VPHONE_T8110_AP_SYSREGS_MAX_CPUS) {
+        return false;
+    }
+    bool ok = false;
+    pthread_mutex_lock(&state->lock);
+    if (state->profile.el2) {
+        vphone_t8110_ap_cpu_sysregs_t *c = &state->cpus[cpu_id];
+        if (ap_sysreg_is(trap, 3U, 4U, 13U, 0U, 2U)) {
+            /* S3_4_C13_C0_2 (TPIDR_EL2) */
+            c->emulated_el2_ops++;
+            c->reads_handled++;
+            *out_val = c->tpidr_el2;
+            ok = true;
+        } else if (ap_sysreg_is(trap, 3U, 4U, 1U, 1U, 0U)) {
+            /* S3_4_C1_C1_0 (HCR_EL2) */
+            c->emulated_el2_ops++;
+            c->reads_handled++;
+            *out_val = c->hcr_el2;
+            ok = true;
+        }
+    }
+    pthread_mutex_unlock(&state->lock);
+    return ok;
+}
+
+bool vphone_t8110_ap_sysregs_write_el2(vphone_t8110_ap_sysregs_t *state,
+                                       uint32_t cpu_id,
+                                       const vphone_t8110_sysreg_trap_t *trap,
+                                       uint64_t val) {
+    if (!state || !trap || trap->is_read || cpu_id >= VPHONE_T8110_AP_SYSREGS_MAX_CPUS) {
+        return false;
+    }
+    bool ok = false;
+    pthread_mutex_lock(&state->lock);
+    if (state->profile.el2) {
+        vphone_t8110_ap_cpu_sysregs_t *c = &state->cpus[cpu_id];
+        if (ap_sysreg_is(trap, 3U, 4U, 13U, 0U, 2U)) {
+            /* S3_4_C13_C0_2 (TPIDR_EL2) */
+            c->tpidr_el2 = val;
+            c->emulated_el2_ops++;
+            c->writes_handled++;
+            ok = true;
+        } else if (ap_sysreg_is(trap, 3U, 4U, 1U, 1U, 0U)) {
+            /* S3_4_C1_C1_0 (HCR_EL2) */
+            c->hcr_el2 = val;
+            c->emulated_el2_ops++;
+            c->writes_handled++;
+            ok = true;
+        }
+    }
+    pthread_mutex_unlock(&state->lock);
+    return ok;
+}
+
+bool vphone_t8110_ap_sysregs_capture_lower_exception(vphone_t8110_ap_sysregs_t *state,
+                                                     uint32_t cpu_id,
+                                                     uint64_t esr,
+                                                     uint64_t elr,
+                                                     uint64_t spsr,
+                                                     uint64_t far) {
+    if (!state || cpu_id >= VPHONE_T8110_AP_SYSREGS_MAX_CPUS) return false;
+    pthread_mutex_lock(&state->lock);
+    vphone_t8110_ap_cpu_sysregs_t *c = &state->cpus[cpu_id];
+    c->esr_gl1 = esr;
+    c->elr_gl1 = elr;
+    c->spsr_gl1 = spsr;
+    c->far_gl1 = far;
+    pthread_mutex_unlock(&state->lock);
+    return true;
 }
 
 bool vphone_t8110_ap_sysregs_snapshot_cpu(vphone_t8110_ap_sysregs_t *state,

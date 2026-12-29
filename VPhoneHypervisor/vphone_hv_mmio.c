@@ -237,6 +237,26 @@ static void simd_mmio_store(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uin
 
 bool vphone_hv_boot_handle_ro_write_fault(uint64_t ipa);
 
+bool vphone_hv_handle_t8110_direct_mmio_trap(hv_vcpu_t vcpu, uint64_t syn, uint64_t ipa, uint64_t pc) {
+    vphone_hv_t_cpu->mmio_cnt++;
+    vphone_mmio_access_t access = vphone_mmio_access(syn);
+    if (!access.valid || access.sse || !vphone_hv_g_t8110_board) return false;
+    if (access.store) {
+        if (!vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board, ipa, access.width,
+                                           vphone_hv_get_gpr(access.reg))) {
+            return false;
+        }
+    } else {
+        uint64_t val = 0ULL;
+        if (!vphone_t8110_board_mmio_read(vphone_hv_g_t8110_board, ipa, access.width, &val)) {
+            return false;
+        }
+        vphone_hv_set_gpr(access.reg, vphone_mmio_load_result(access, val));
+    }
+    hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4ULL);
+    return true;
+}
+
 void vphone_hv_handle_mmio_trap(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uint64_t syn, uint64_t ipa, uint64_t pc) {
     uint32_t dfsc = (uint32_t)(syn & 0x3fU);
     if ((syn & (1ULL << 6)) != 0ULL &&

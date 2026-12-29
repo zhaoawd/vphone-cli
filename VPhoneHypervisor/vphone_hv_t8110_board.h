@@ -244,6 +244,7 @@ typedef struct vphone_t8110_ap_sysregs_profile {
     bool pac;           /* APCTL_EL1, PACKeyControl, KERNKeyLo/Hi, VMKey[0..3] */
     bool hid;           /* EHID0/4/10 + HIDAux */
     bool counter;       /* S3_4_C15_C10_6 (24 MHz timebase alias) */
+    bool el2;           /* Emulated EL2 UNDEF traps: TPIDR_EL2 / HCR_EL2 */
     bool gxf;           /* GXF_CONFIG/STATUS/ENTER/ABORT/VMSA_LOCK/GL1 regs/DomainCtl */
     bool cpu_lock;      /* APVMSACtl, APSecurityCtl0/1, GXFExtraCtl */
     bool txm_dispatch;  /* Virtualized MDSCR_EL1 (S2_0_C0_C2_2) */
@@ -267,6 +268,9 @@ typedef struct vphone_t8110_ap_cpu_sysregs {
     uint64_t ehid10;
     uint64_t hid_aux;
     uint64_t counter_alias_reads;
+    uint64_t tpidr_el2;
+    uint64_t hcr_el2;
+    uint64_t emulated_el2_ops;
     bool     guarded;
     uint64_t genter_count;
     uint64_t gexit_count;
@@ -318,6 +322,20 @@ bool vphone_t8110_ap_sysregs_exit_gxf(vphone_t8110_ap_sysregs_t *state,
                                       uint32_t cpu_id,
                                       uint64_t *out_pc,
                                       uint64_t *out_cpsr);
+bool vphone_t8110_ap_sysregs_read_el2(vphone_t8110_ap_sysregs_t *state,
+                                      uint32_t cpu_id,
+                                      const vphone_t8110_sysreg_trap_t *trap,
+                                      uint64_t *out_val);
+bool vphone_t8110_ap_sysregs_write_el2(vphone_t8110_ap_sysregs_t *state,
+                                       uint32_t cpu_id,
+                                       const vphone_t8110_sysreg_trap_t *trap,
+                                       uint64_t val);
+bool vphone_t8110_ap_sysregs_capture_lower_exception(vphone_t8110_ap_sysregs_t *state,
+                                                     uint32_t cpu_id,
+                                                     uint64_t esr,
+                                                     uint64_t elr,
+                                                     uint64_t spsr,
+                                                     uint64_t far);
 bool vphone_t8110_ap_sysregs_snapshot_cpu(vphone_t8110_ap_sysregs_t *state,
                                           uint32_t cpu_id,
                                           vphone_t8110_ap_cpu_sysregs_t *out_cpu);

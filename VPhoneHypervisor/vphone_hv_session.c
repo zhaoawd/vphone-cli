@@ -40,6 +40,7 @@ struct vphone_hv_session {
     char               *shader_cache_path_owned;
     char               *t8110_worker_exe_owned;
     char               *t8110_gfx_member_owned;
+    char               *t8110_boot_args_owned;
 };
 
 static vphone_hv_session_t *g_active_session = NULL;
@@ -57,7 +58,9 @@ static void *session_cpu0_worker(void *arg) {
         rc = 1;
         reason = "hv_vcpu_create_failed";
     } else {
-        (void)hv_vcpu_set_vtimer_offset(cpu0, vphone_hv_g_boot_cntvct);
+        if (!(vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP && vphone_hv_g_t8110_direct_boot)) {
+            (void)hv_vcpu_set_vtimer_offset(cpu0, vphone_hv_g_boot_cntvct);
+        }
         hv_vcpu_set_sys_reg(cpu0, HV_SYS_REG_MPIDR_EL1, 0x80000000ULL);
         hv_ipa_t rbase = 0;
         if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600) {
@@ -82,13 +85,26 @@ static void *session_cpu0_worker(void *arg) {
                 reason = "reboot";
             } else if (atomic_load_explicit(&vphone_hv_g_clean_exit, memory_order_acquire)) {
                 reason = "stopped";
+            } else if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP && vphone_hv_g_t8110_direct_boot) {
+                char stop_r[64] = {0};
+                pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
+                if (vphone_hv_g_t8110_boot_stats.valid && vphone_hv_g_t8110_boot_stats.last_stop_reason[0] != '\0') {
+                    snprintf(stop_r, sizeof(stop_r), "%s", vphone_hv_g_t8110_boot_stats.last_stop_reason);
+                }
+                pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
+                if (stop_r[0] != '\0') {
+                    snprintf(s->exit_reason, sizeof(s->exit_reason), "%s", stop_r);
+                    reason = NULL;
+                }
             }
         }
     }
     atomic_store_explicit(&vphone_hv_g_wd_fired, 1, memory_order_release);
     vphone_hv_kick_all_ap();
     s->exit_code = rc;
-    snprintf(s->exit_reason, sizeof(s->exit_reason), "%s", reason);
+    if (reason != NULL) {
+        snprintf(s->exit_reason, sizeof(s->exit_reason), "%s", reason);
+    }
     atomic_store_explicit(&s->running, 0, memory_order_release);
     if (s->on_exit && atomic_exchange_explicit(&s->exit_notified, 1, memory_order_acq_rel) == 0) {
         s->on_exit(s->exit_code, s->exit_reason, s->on_exit_ctx);
@@ -146,6 +162,7 @@ static void session_free_owned_strings(vphone_hv_session_t *s) {
     free(s->shader_cache_path_owned); s->shader_cache_path_owned = NULL;
     free(s->t8110_worker_exe_owned);  s->t8110_worker_exe_owned = NULL;
     free(s->t8110_gfx_member_owned);  s->t8110_gfx_member_owned = NULL;
+    free(s->t8110_boot_args_owned);   s->t8110_boot_args_owned = NULL;
     for (size_t i = 0; i < sizeof(s->disk_io_owned) / sizeof(s->disk_io_owned[0]); i++) {
         free(s->disk_io_owned[i]); s->disk_io_owned[i] = NULL;
     }
@@ -203,9 +220,13 @@ vphone_hv_session_t *vphone_hv_session_create(const vphone_hv_config_t *cfg, cha
     s->board_kind = cfg->board_kind;
     vphone_hv_g_board_kind = cfg->board_kind;
     vphone_hv_g_t8110_spawn_workers = cfg->t8110_spawn_workers;
-    vphone_hv_g_t8110_enable_ap_sysregs = cfg->t8110_enable_ap_sysregs;
+    vphone_hv_g_t8110_enable_ap_sysregs = cfg->t8110_enable_ap_sysregs || cfg->t8110_direct_boot;
+    vphone_hv_g_t8110_direct_boot = cfg->t8110_direct_boot;
     vphone_hv_g_t8110_entry_pa = cfg->t8110_entry_pa;
     vphone_hv_g_t8110_boot_arg_pa = cfg->t8110_boot_arg_pa;
+    if (cfg->t8110_boot_args && cfg->t8110_boot_args[0]) {
+        if (!session_dup_str(cfg->t8110_boot_args, &s->t8110_boot_args_owned, &vphone_hv_g_t8110_boot_args, err_buf, err_cap)) goto fail;
+    }
     if (cfg->t8110_worker_exe && cfg->t8110_worker_exe[0]) {
         if (!session_dup_str(cfg->t8110_worker_exe, &s->t8110_worker_exe_owned, &vphone_hv_g_t8110_worker_exe, err_buf, err_cap)) goto fail;
     }
@@ -310,7 +331,7 @@ vphone_hv_session_t *vphone_hv_session_create(const vphone_hv_config_t *cfg, cha
     vphone_hv_g_smp_cpus = cpus;
     uint64_t mem = cfg->memory_bytes;
     if (cfg->board_kind == VPHONE_HV_BOARD_T8110_D16AP) {
-        if (mem == 0ULL) mem = 64ULL << 20;
+        if (mem == 0ULL) mem = cfg->t8110_direct_boot ? VPHONE_T8110_DEFAULT_DIRECT_DRAM : (64ULL << 20);
     } else if (mem < (512ULL << 20)) {
         mem = 2048ULL << 20;
     }
@@ -434,6 +455,27 @@ vphone_hv_board_kind_t vphone_hv_session_get_board_kind(vphone_hv_session_t *s) 
 
 struct vphone_t8110_board *vphone_hv_session_get_t8110_board(vphone_hv_session_t *s) {
     return (s && s->board_kind == VPHONE_HV_BOARD_T8110_D16AP) ? vphone_hv_g_t8110_board : NULL;
+}
+
+bool vphone_hv_session_get_t8110_boot_stats(vphone_hv_session_t *s,
+                                            struct vphone_t8110_ap_guard_stats *out_stats) {
+    if (!s || !out_stats || s->board_kind != VPHONE_HV_BOARD_T8110_D16AP || !vphone_hv_g_t8110_direct_boot) {
+        return false;
+    }
+    pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
+    bool valid = vphone_hv_g_t8110_boot_stats.valid;
+    if (valid) *out_stats = vphone_hv_g_t8110_boot_stats;
+    pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
+    return valid;
+}
+
+bool vphone_hv_session_get_t8110_boot_layout(vphone_hv_session_t *s,
+                                             struct vphone_t8110_boot_layout *out_layout) {
+    if (!s || !out_layout || s->board_kind != VPHONE_HV_BOARD_T8110_D16AP || !vphone_hv_g_t8110_boot_layout_valid) {
+        return false;
+    }
+    *out_layout = vphone_hv_g_t8110_boot_layout;
+    return true;
 }
 
 void vphone_hv_board_t8110_worker_register_hooks(vphone_t8110_worker_custom_fn fn, void *user_ctx) {

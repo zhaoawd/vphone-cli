@@ -8,6 +8,7 @@
 #include "vphone_hv_periph.h"
 #include "vphone_hv_qos.h"
 #include "vphone_hv_t8110_board.h"
+#include "vphone_hv_t8110_boot.h"
 #include "vphone_hv_ui.h"
 #include "vphone_hv_usb.h"
 
@@ -179,9 +180,15 @@ extern const char *vphone_hv_g_t8110_worker_exe;
 extern const char *vphone_hv_g_t8110_gfx_member;
 extern bool vphone_hv_g_t8110_spawn_workers;
 extern bool vphone_hv_g_t8110_enable_ap_sysregs;
+extern bool vphone_hv_g_t8110_direct_boot;
+extern const char *vphone_hv_g_t8110_boot_args;
 extern uint64_t vphone_hv_g_t8110_entry_pa;
 extern uint64_t vphone_hv_g_t8110_boot_arg_pa;
 extern vphone_t8110_board_t *vphone_hv_g_t8110_board;
+extern vphone_t8110_boot_layout_t vphone_hv_g_t8110_boot_layout;
+extern bool vphone_hv_g_t8110_boot_layout_valid;
+extern vphone_t8110_ap_guard_stats_t vphone_hv_g_t8110_boot_stats;
+extern pthread_mutex_t vphone_hv_g_t8110_boot_stats_lock;
 extern vphone_sep_t *vphone_hv_g_sep;
 extern vphone_smp_t *vphone_hv_g_smp;
 extern vphone_pl011_t *vphone_hv_g_pl011;
@@ -349,6 +356,7 @@ int  vphone_hv_init_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, ui
 void vphone_hv_pci_msi_cb(uint64_t a, uint32_t d, uint32_t fb, void *ctx);
 void vphone_hv_spi_cb(uint32_t spi, bool lvl, void *ctx);
 void vphone_hv_handle_mmio_trap(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uint64_t syn, uint64_t ipa, uint64_t pc);
+bool vphone_hv_handle_t8110_direct_mmio_trap(hv_vcpu_t vcpu, uint64_t syn, uint64_t ipa, uint64_t pc);
 void vphone_hv_mmio_init_dfu_blks(void);
 void vphone_hv_mmio_reset(void);
 void vphone_hv_mmio_join_sep_boot(void);
