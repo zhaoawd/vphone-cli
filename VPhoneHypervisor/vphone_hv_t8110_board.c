@@ -2717,8 +2717,10 @@ static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin,
         }
         case 0x09U: { /* Set Features */
             uint32_t fid = cdw10 & 0xffU;
-            if (fid < 32U) n->features[fid] = cdw11;
-            if (fid == 0x07U) res_cdw0 = 0x00000000U; /* 1 SQ, 1 CQ (0-based) */
+            /* Get Number of Queues reports the allocated pair, even when
+             * the driver requested more. Both counts are zero-based. */
+            if (fid == 0x07U) n->features[fid] = res_cdw0 = 0U;
+            else if (fid < 32U) n->features[fid] = cdw11;
             break;
         }
         case 0x0aU: { /* Get Features */

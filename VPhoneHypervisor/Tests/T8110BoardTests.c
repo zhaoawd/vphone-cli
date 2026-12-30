@@ -25,7 +25,9 @@
  *           PAC sysregs, WDT/AON/GPIO I2C open-drain pull-ups, MCC ways status, AES,
  *           SPMI gen=2, generic DART/DAPF, PMGR ps-regs/DVFS fANE0..2/misc-cores start
  *           callback, CoreSight CPU debug, DWI/MCA/DockChannel/SPI3/SEP, interrupt-
- *           driven I2C REV>=3 TX_FIFO_HOLD commit, apcie ECAM/PHY, atc-phy, usb-drd). */
+ *           driven I2C REV>=3 TX_FIFO_HOLD commit, apcie ECAM/PHY, atc-phy, usb-drd).
+ *   Test 8: H27 SPMI, SART, ANS2 RTKit, linear NVMe, AES and media windows.
+ *   Test 9: ANS2 Set/Get Features across an admin completion queue wrap. */
 #define _DARWIN_C_SOURCE
 #include "../vphone_hv_embed.h"
 #include "../vphone_hv_frame.h"
@@ -1724,6 +1726,51 @@ static void test8_h27_spmi_ans2_sart3_nvme_aes_and_media(void) {
     printf("[PASS] Test 8: H27 SPMI gen2 (parity+IRQ #365), SARTv3 throttles, ANS2 RTKit v12, Linear-SQ NVMe/NVRAM/file disk, S8000 AES-CBC (#659) & media/ISP\n");
 }
 
+/* Match the EL1 diagnostic's four-entry admin CQ. It requests four
+ * submission queues and two completion queues, both encoded from zero.
+ * The native board has one I/O pair, so Get must agree with Set's DW0. */
+static void test9_ans_queue_negotiation(void) {
+    vphone_t8110_board_config_t cfg = {0};
+    cfg.dram_base = VPHONE_T8110_DRAM_BASE;
+    cfg.dram_size = 4ULL << 20;
+    cfg.headless_cpu_sink = true;
+    char err[256] = "";
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, err, sizeof(err));
+    CHECK(b != NULL, "Test 9 board_create failed: %s", err);
+    uint8_t *sq = vphone_t8110_ram_bytes(vphone_t8110_board_ram(b));
+    uint8_t *cq = sq + 0x1000U;
+    const uint64_t bar = VPHONE_T8110_ANS_NVME_BASE;
+    CHECK(vphone_t8110_board_mmio_write(b, bar + 0x24908, 4, 1) &&
+          vphone_t8110_board_mmio_write(b, bar + 0x24, 4, 0x00030003) &&
+          vphone_t8110_board_mmio_write(b, bar + 0x28, 8, cfg.dram_base) &&
+          vphone_t8110_board_mmio_write(b, bar + 0x30, 8, cfg.dram_base + 0x1000) &&
+          vphone_t8110_board_mmio_write(b, bar + 0x14, 4, 0x00460001), "enable ANS admin queue");
+
+    /* Round-trip a second feature before the wrap to ensure that the
+     * one-pair result is specific to Number of Queues. */
+    const uint32_t features[] = {7, 6, 7};
+    const uint32_t requests[] = {0x00010003, 1, 0};
+    const uint32_t allocated[] = {0, 1, 0};
+    for (uint32_t i = 0; i < 6; i++) {
+        const uint32_t slot = i % 4U;
+        uint8_t *cmd = sq + slot * 64U;
+        memset(cmd, 0, 64);
+        h27_put_le32(cmd, ((i & 1U) ? 0x0aU : 0x09U) | (slot << 16));
+        h27_put_le32(cmd + 40, features[i / 2]);
+        if (!(i & 1U)) h27_put_le32(cmd + 44, requests[i / 2]);
+        CHECK(vphone_t8110_board_mmio_write(b, bar + 0x2490c, 4, slot), "submit command %u", i);
+        const uint8_t *entry = cq + slot * 16U;
+        const uint32_t dw0 = h27_get_le32(entry);
+        CHECK(h27_get_le32(entry + 12) == (slot | ((1U - i / 4U) << 16)), "bad CID/status/phase %u", i);
+        CHECK(dw0 == ((i & 1U) ? allocated[i / 2] : 0U), "ANS command %u feature %u returned DW0=0x%x",
+              i, features[i / 2], dw0);
+        CHECK(vphone_t8110_board_mmio_write(b, bar + 0x28118, 4, slot) &&
+              vphone_t8110_board_mmio_write(b, bar + 0x1004, 4, (slot + 1U) % 4U), "retire command %u", i);
+    }
+    vphone_t8110_board_destroy(b);
+    printf("[PASS] Test 9: ANS2 Set/Get Number of Queues and write cache across CQ wrap\n");
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -1736,7 +1783,8 @@ int main(int argc, char **argv) {
     test6_empirical_d16ap_ap_sysregs_and_impl_mmio();
     test7_h26_d16ap_platform_and_smp_primitives();
     test8_h27_spmi_ans2_sart3_nvme_aes_and_media();
+    test9_ans_queue_negotiation();
 
-    printf("T8110BoardTests: ALL 8 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 9 TESTS PASSED\n");
     return 0;
 }
