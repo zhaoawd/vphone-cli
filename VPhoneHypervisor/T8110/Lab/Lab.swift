@@ -32,26 +32,12 @@ struct T8110Lab {
                     }
                     nativeImage = String(arguments.removeLast().dropFirst(nativeMode.rawValue.count))
                 }
-                var session: String?
+                let mountOptions = try takeMount(&arguments, direct: guestIO)
                 var metadataName: String?
-                var rootName: String?
-                if arguments.count >= 6, arguments.last?.hasPrefix("--verify-root=") == true {
-                    let name = String(arguments.removeLast().dropFirst("--verify-root=".count))
-                    guard arguments.count >= 6, !name.isEmpty, arguments.last?.hasPrefix("--mount=") == true else {
-                        throw VPhoneT8110Error("ANS root verification requires a mount and a volume name")
-                    }
-                    rootName = name
-                }
-                if arguments.count >= 6, arguments.last?.hasPrefix("--metadata=") == true {
+                if mountOptions == nil, arguments.count >= 6, arguments.last?.hasPrefix("--metadata=") == true {
                     let name = String(arguments.removeLast().dropFirst("--metadata=".count))
                     guard !name.isEmpty else { throw VPhoneT8110Error("Missing APFS metadata volume name") }
                     metadataName = name
-                } else if arguments.count >= 6, arguments.last?.hasPrefix("--mount=") == true {
-                    let file = String(arguments.removeLast().dropFirst("--mount=".count))
-                    guard guestIO, !file.isEmpty else {
-                        throw VPhoneT8110Error("ANS mount requires a new session file and direct native I/O")
-                    }
-                    session = file
                 }
                 guard arguments.count <= 6 else { throw VPhoneT8110Error("Unexpected ANS volume argument") }
                 var delays = arguments.count == 6 ? try VPhoneANS2.Delays(volumeOption: arguments[5]) : nil
@@ -65,7 +51,7 @@ struct T8110Lab {
                 let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
                 let media = try readMedia(arguments[3])
                 let metadata = try metadataName.map { try VPhoneANSMetadata(media: media, name: $0) }
-                let mount = session.map { VPhoneANSMount(bytes: media.partition.count, session: $0, rootName: rootName) }
+                let mount = mountOptions.map { VPhoneANSMount(bytes: media.partition.count, session: $0.path, rootName: $0.name) }
                 let volume = VPhoneANSVolume(media, metadata: metadata, mount: mount)
                 let board = try VPhoneD16Board(directory: directory)
                 let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode, volume: volume, delays: delays)
@@ -102,6 +88,13 @@ struct T8110Lab {
             var queries: Queries?
             var storageMode: VPhoneANSGuest.Mode?
             var volumePath: String?
+            var namespace: String?
+            let startup = VPhoneANSBoard.Mode.startup.rawValue
+            if arguments.count >= 7, sequences.contains(arguments[1]), arguments[1].hasPrefix("dcp-"),
+               arguments.last?.hasPrefix(startup) == true {
+                namespace = String(arguments.removeLast().dropFirst(startup.count))
+            }
+            let frameMount = namespace != nil ? try takeMount(&arguments, direct: true) : nil
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 let supportsCDM = sequence || ["cdm-sample", "submission-sample", "dcp-frame-sample"].contains(arguments[1])
@@ -142,6 +135,11 @@ struct T8110Lab {
                 arguments.removeLast()
             }
             let displayModes = [displayCycle, displayLive, displayStream].filter { $0 }.count
+            if let namespace {
+                guard !namespace.isEmpty, volumePath != nil, storageMode?.storageProfile == .endpoint1 else {
+                    throw VPhoneT8110Error("Native ANS display requires an endpoint volume and a namespace file")
+                }
+            }
             guard displayModes <= 1 else { throw VPhoneT8110Error("Choose one DCP cycle mode") }
             guard storageMode == nil || displayStream else {
                 throw VPhoneT8110Error("Storage requires --display-stream, --display-modes, --display-resume, --display-off, --display-wake, --display-redraw or --display-redraw-modes")
@@ -232,7 +230,7 @@ struct T8110Lab {
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--inset-viewport] [--computed-vertices] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume | --display-off | --display-wake | --display-redraw | --display-redraw-modes) [\(storageFlags.joined(separator: " | "))]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume | --display-off | --display-wake | --display-redraw | --display-redraw-modes) [\(storageFlags.joined(separator: " | "))]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm] [[--mount=<new session file> [--verify-root=<volume name>]] --native-startup=<namespace.img>]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -301,9 +299,18 @@ struct T8110Lab {
                                              computedVertices: computedVertices, vdmPlacement: vdmPlacement,
                                              indirectCDM: indirectCDM, chainedCDM: chainedCDM, frameCompute: frameCompute,
                                              storageProfile: storageMode?.storageProfile ?? .management)
-                let volume = try volumePath.map { try VPhoneANSVolume(readMedia($0)) }
-                let storage = try storageMode.map { try VPhoneANSGuest(directory: directory, board: board, mode: $0,
-                                                                         after: loop.memory.ram, volume: volume) }
+                let volume = try volumePath.map { path in
+                    let media = try readMedia(path)
+                    let mount = frameMount.map { VPhoneANSMount(bytes: media.partition.count, session: $0.path, rootName: $0.name) }
+                    return VPhoneANSVolume(media, mount: mount)
+                }
+                let storage = try storageMode.map {
+                    try VPhoneANSGuest(directory: directory, board: board, mode: $0, after: loop.memory.ram,
+                                       volume: volume, delays: namespace == nil ? nil : .init())
+                }
+                if let namespace, let volume, let storage {
+                    volume.native = try VPhoneANSBoard(board: board, ram: storage.memory.dma, mode: .startup, path: namespace)
+                }
                 try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot, storage: storage,
                                    displayIRQ: displayIRQ, displayCycle: displayCycle, liveSeries: liveSeries, queries: queries))
             case "replay", "present", "dcp-frame":
@@ -460,6 +467,23 @@ struct T8110Lab {
         let data = try JSONEncoder().encode(trace)
         try data.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
         try report(["sampleBytes": data.count])
+    }
+
+    private static func takeMount(_ arguments: inout [String], direct: Bool) throws -> (path: String, name: String?)? {
+        var rootName: String?
+        if arguments.count >= 6, arguments.last?.hasPrefix("--verify-root=") == true {
+            let name = String(arguments.removeLast().dropFirst("--verify-root=".count))
+            guard arguments.count >= 6, !name.isEmpty, arguments.last?.hasPrefix("--mount=") == true else {
+                throw VPhoneT8110Error("ANS root verification requires a mount and a volume name")
+            }
+            rootName = name
+        }
+        guard arguments.count >= 6, arguments.last?.hasPrefix("--mount=") == true else { return nil }
+        let file = String(arguments.removeLast().dropFirst("--mount=".count))
+        guard direct, !file.isEmpty else {
+            throw VPhoneT8110Error("ANS mount requires a new session file and direct native I/O")
+        }
+        return (file, rootName)
     }
 
     static func readMedia(_ path: String, requireNamespace: Bool = false) throws -> VPhoneANSMedia {

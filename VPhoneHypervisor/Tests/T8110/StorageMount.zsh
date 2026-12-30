@@ -3,6 +3,13 @@ set -euo pipefail
 
 lab=${1:a}
 inputs=${2:a}
+frames=0
+frameArgs=()
+if [[ ${3:-} == --mount-display ]]; then
+    shaders=${4:a}
+    frames=$5
+    [[ $frames == 6 || $frames == 82 ]]
+fi
 cd "${0:a:h}"
 source ./StorageFixture.zsh
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-ans-mount.XXXXXXXX")
@@ -42,9 +49,9 @@ rootOptions=()
 medium=$image
 sector=$(ans_reference volume.layout.sourceBlockBytes)
 first=$(ans_reference volume.layout.sourceFirstLBA)
-if [[ ${3:-} == --file || ${3:-} == --startup || ${3:-} == --mount-root ]]; then
+if [[ ${3:-} == --file || ${3:-} == --startup || ${3:-} == --mount-root || $frames != 0 ]]; then
     backend=--native-${3#--}
-    if [[ $3 == --mount-root ]]; then
+    if [[ $3 == --mount-root || $frames != 0 ]]; then
         backend=--native-startup
         rootOptions=(--verify-root=D16ANSRoot)
     fi
@@ -127,7 +134,9 @@ function check_mounted_inode() {
 
 function start_ans_mount() {
     local native=$1 attempt
-    "$lab" storage-volume-$profile "$inputs" "$image" "$out/$profile.img" \
+    local -a args=(storage-volume-$profile "$inputs" "$image" "$out/$profile.img")
+    if (( $#frameArgs )); then args=("${frameArgs[@]}" "--storage-volume-$profile=$image"); fi
+    "$lab" "${args[@]}" \
         "--mount=$session" "${rootOptions[@]}" "$backend=$native" > "$out/$profile.json" 2> "$out/lab.err" &
     worker=$!
     for attempt in {1..200}; do
@@ -205,6 +214,11 @@ function check_ans_mount_root() {
     print "Verified $profile root using $count metadata reads from complete responses through request $lastResponse of $atMount at mount"
 }
 
+if (( frames )); then
+    source ./StorageMountDisplay.zsh
+    prepare_ans_display
+fi
+
 for profile in endpoint ap-first masked smp; do
     if [[ ${3:-} == --startup ]]; then compare_ans_startup "$profile"; fi
     start_ans_mount "$medium"
@@ -236,7 +250,13 @@ for profile in endpoint ap-first masked smp; do
     mv "$session" "$out/$profile.ranges"
     wait "$worker"
     worker=""
-    cmp "$out/control.img" "$out/$profile.img"
+    if (( frames )); then
+        mv "$out/$profile.json" "$out/$profile.frames.json"
+        check_ans_display "$profile" "$out/$profile.frames.json"
+        plutil -extract guest json -o "$out/$profile.json" "$out/$profile.frames.json"
+    else
+        cmp "$out/control.img" "$out/$profile.img"
+    fi
     [[ $(shasum -a 256 "$image") == "$original" ]]
 
     # Recompute command and DMA counts directly from the byte intervals.

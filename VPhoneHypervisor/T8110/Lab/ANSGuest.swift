@@ -292,7 +292,7 @@ struct VPhoneANSGuest {
         if let routeControl, routeControl.role == .storage {
             try routeControl.substitute(in: parameters, at: parameters.base + 48)
         }
-        if mode.reopens || (volume != nil && hasFrame) {
+        if mode.reopens || (volume != nil && volume?.mount == nil && hasFrame) {
             // The EL1 continuation adds the UART IRQ and the original
             // eight ANS completions to this delta before it starts G14.
             try parameters.storeWord(UInt64(completionIRQs - 8), at: parameters.base + 120)

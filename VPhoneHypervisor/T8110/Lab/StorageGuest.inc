@@ -385,8 +385,16 @@ LansChecksum:
     add x8, x12, #0x100
     ldp x10, x11, [x8]
     cbz x10, Ldone
+    // Mount reads are known only after ejection. x16 counts the I/O
+    // completions. The other seven events are UART and six admin IRQs.
+    ldr w9, [x12, #136]
+    tbz w9, #10, LansFixedIRQs
+    add w9, w16, #7
+    b LansCheckIRQs
+LansFixedIRQs:
     ldr w9, [x12, #120]
     add w9, w9, #9              // UART, eight commands and optional reopen
+LansCheckIRQs:
     cmp w6, w9
     b.ne Lfailed
     mov x2, x13
