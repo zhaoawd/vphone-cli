@@ -15,6 +15,7 @@ final class VPhoneANSMount {
     }
 
     struct Root: Encodable {
+        let volumeUUID: UUID
         let blocks: [UInt64]
         let firstResponses: [Int]
         let inodeModes: [String: UInt16]
@@ -180,7 +181,7 @@ final class VPhoneANSMount {
         var blocks = [UInt64]()
         var responses = [Int]()
         var records = [VPhoneAPFSInodeTable.DirectoryRecord]()
-        let inodes = try VPhoneAPFSInodeTable.readVolumeInodes(
+        let (uuid, inodes) = try VPhoneAPFSInodeTable.readVolumeMetadata(
             blockCount: UInt64(size / Self.page), volume: .name(name), onDirectoryRecord: { records.append($0) }
         ) { [delivered] block in
             guard let page = delivered[block] else {
@@ -204,7 +205,7 @@ final class VPhoneANSMount {
                 throw VPhoneT8110Error("Duplicate APFS directory entry under inode \(record.parentID)")
             }
         }
-        return Root(blocks: blocks, firstResponses: responses,
+        return Root(volumeUUID: uuid, blocks: blocks, firstResponses: responses,
                     inodeModes: Dictionary(uniqueKeysWithValues: inodes.map { (String($0.key), $0.value.mode) }),
                     directory: directory)
     }

@@ -49,6 +49,27 @@ struct APFSBlockReaderTests {
         }
         #expect(catalog == expected)
         #expect(directoryReads == requests)
+        var identityReads = [UInt64]()
+        let selected = try VPhoneAPFSInodeTable.readVolumeMetadata(blockCount: count, volume: .name("TestRoot")) { block in
+            identityReads.append(block)
+            let offset = start + Int(block) * 4096
+            return bytes[offset ..< offset + 4096]
+        }
+        #expect(selected.inodes == expected)
+        #expect(identityReads == requests)
+        let byUUID = try VPhoneAPFSInodeTable.readVolumeInodes(imageAt: image, volume: .uuid(selected.uuid))
+        #expect(byUUID == expected)
+        var other = selected.uuid.uuid
+        other.15 ^= 1
+        do {
+            _ = try VPhoneAPFSInodeTable.readVolumeMetadata(blockCount: count, volume: .uuid(UUID(uuid: other))) { block in
+                let offset = start + Int(block) * 4096
+                return bytes[offset ..< offset + 4096]
+            }
+            Issue.record("A different volume UUID selected TestRoot")
+        } catch VPhoneAPFSInodeTableError.volumeNotFound {
+            // Only the exact identifier can select this volume.
+        }
         let folder = try #require(records.first { $0.parentID == 2 && $0.name == "nested" })
         let link = try #require(records.first { $0.parentID == 2 && $0.name == "alias" })
         let top = try #require(records.first { $0.parentID == 2 && $0.name == "sample" })

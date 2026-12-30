@@ -240,13 +240,26 @@ public enum VPhoneAPFSInodeTable {
         onDirectoryRecord: ((DirectoryRecord) throws -> Void)? = nil,
         readBlock: @escaping (UInt64) throws -> Data,
     ) throws -> [UInt64: VPhoneAPFSInodeAttributes] {
+        try readVolumeMetadata(blockCount: blockCount, volume: volume, onDirectoryRecord: onDirectoryRecord,
+                               readBlock: readBlock).inodes
+    }
+
+    /// The UUID and inode tree must come from the same selected superblock.
+    static func readVolumeMetadata(
+        blockCount: UInt64,
+        volume: VPhoneAPFSVolumeSelector,
+        onDirectoryRecord: ((DirectoryRecord) throws -> Void)? = nil,
+        readBlock: @escaping (UInt64) throws -> Data,
+    ) throws -> (uuid: UUID, inodes: [UInt64: VPhoneAPFSInodeAttributes]) {
         let blockSize = VPhoneAPFSSnapshot.blockSize
         let (size, overflow) = blockCount.multipliedReportingOverflow(by: UInt64(blockSize))
         guard blockCount > 0, !overflow else {
             throw VPhoneAPFSInodeTableError.invalidContainer("Invalid APFS device block count")
         }
         let io = APFSBlockIO(source: .readOnly(readBlock), fileSize: size, baseOffset: 0, blockSize: blockSize)
-        return try readVolumeInodes(context: openVolumeContext(io: io, selector: volume), onDirectoryRecord: onDirectoryRecord)
+        let context = try openVolumeContext(io: io, selector: volume)
+        let inodes = try readVolumeInodes(context: context, onDirectoryRecord: onDirectoryRecord)
+        return (context.volume.uuid, inodes)
     }
 
     private static func readVolumeInodes(

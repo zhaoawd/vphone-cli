@@ -392,6 +392,8 @@ struct VPhoneD16Diagnostic {
     }
 
     private mutating func access(_ syndrome: UInt64, ipa: UInt64, storage: VPhoneANSGuest?) throws {
+        // Keep the bus reference separate while mutating the result observers.
+        let bus = self.bus
         let access = vphone_mmio_access(syndrome)
         guard access.valid else { throw VPhoneT8110Error("Missing MMIO syndrome") }
         let register = hv_reg_t(rawValue: HV_REG_X0.rawValue + access.reg)
@@ -491,6 +493,7 @@ struct VPhoneD16Diagnostic {
                                   storage: VPhoneANSGuest? = nil,
                                   display: VPhoneDCPGuest? = nil, render: (() throws -> Void)? = nil,
                                   compute: VPhoneAGXDispatch.Run? = nil) throws -> Result {
+        let bus = self.bus
         let submits = frame?.trace.submission != nil
         let draws = frame?.trace.graphics != nil
         let graphics = try bus.coprocessor(.graphics)

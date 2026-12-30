@@ -18,13 +18,20 @@ mounted="$out/mounted"
 session="$out/session"
 worker=""
 
+function wait_ans_mount() {
+    local code=0
+    wait "$worker" || code=$?
+    worker=""
+    return "$code"
+}
+
 function stop_ans_mount() {
     if [[ -d $mounted ]] && [[ $(diskutil info -plist "$mounted" | plutil -extract MountPoint raw -o - -) == "$mounted" ]]; then
         diskutil eject "$mounted"
     fi
     if [[ -n $worker ]]; then
         if [[ -f $session ]]; then mv "$session" "$out/aborted"; fi
-        wait "$worker" || true
+        wait_ans_mount || true
     fi
     if [[ -s $out/lab.err ]]; then head -5 "$out/lab.err" >&2; fi
     print -u2 "Retained ANS mount reports in $out"
@@ -49,9 +56,12 @@ rootOptions=()
 medium=$image
 sector=$(ans_reference volume.layout.sourceBlockBytes)
 first=$(ans_reference volume.layout.sourceFirstLBA)
-if [[ ${3:-} == --file || ${3:-} == --startup || ${3:-} == --mount-root || $frames != 0 ]]; then
+if [[ ${3:-} == --file || ${3:-} == --startup || ${3:-} == --mount-root || ${3:-} == --mount-stepped || $frames != 0 ]]; then
     backend=--native-${3#--}
-    if [[ $3 == --mount-root || $frames != 0 ]]; then
+    if [[ $3 == --mount-stepped ]]; then
+        backend=--native-stepped
+        rootOptions=(--verify-root=D16ANSRoot)
+    elif [[ $3 == --mount-root || $frames != 0 ]]; then
         backend=--native-startup
         rootOptions=(--verify-root=D16ANSRoot)
     fi
@@ -102,6 +112,24 @@ for control in shadow existing; do
     fi
 done
 
+if [[ $backend == --native-stepped ]]; then
+    # A session is published only after EL1 has completed all GPT reads.
+    for steps in 5,4,4 4,5,4 4,4,5; do
+        case $steps in
+            5,*,*) phase=boot ;;
+            *,5,*) phase=enable ;;
+            *,*,5) phase=read ;;
+        esac
+        result=0
+        "$lab" storage-volume-endpoint "$inputs" "$image" "$out/unexpected.img" "--steps=$steps" \
+            "--mount=$session" "${rootOptions[@]}" "$backend=$medium" \
+            > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
+        [[ $result == 1 && ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" && ! -e $session ]]
+        grep -Fxq "vphone-t8110-lab: EL1 ANS $phase timeout after 4 steps" "$out/rejected.err"
+    done
+    print "Verified no mount session, image or report on boot, enable and first-read timeouts"
+fi
+
 function compare_ans_startup() {
     local profile=$1 pathMode report i
     for pathMode in file startup; do
@@ -135,6 +163,7 @@ function check_mounted_inode() {
 function start_ans_mount() {
     local native=$1 attempt
     local -a args=(storage-volume-$profile "$inputs" "$image" "$out/$profile.img")
+    if [[ $backend == --native-stepped ]]; then args+=("--steps=$mountSteps"); fi
     if (( $#frameArgs )); then args=("${frameArgs[@]}" "--storage-volume-$profile=$image"); fi
     "$lab" "${args[@]}" \
         "--mount=$session" "${rootOptions[@]}" "$backend=$native" > "$out/$profile.json" 2> "$out/lab.err" &
@@ -152,6 +181,7 @@ function start_ans_mount() {
 # The first request spans a page boundary. The second one needs two
 # commands. A mismatch in its last command must withhold the entire reply.
 profile=endpoint
+mountSteps=2,3,4
 offset=$((sector * first + 33 * 4096))
 cp "$medium" "$out/different.img"
 byte=$(od -An -tu1 -j "$offset" -N 1 "$medium")
@@ -166,8 +196,7 @@ if "${client[@]}" --range 4095-135169 "$url" > "$out/partial"; then
     exit 1
 fi
 result=0
-wait "$worker" || result=$?
-worker=""
+wait_ans_mount || result=$?
 [[ $result == 1 && ! -s "$out/partial" && ! -s "$out/endpoint.json" && ! -e "$out/endpoint.img" ]]
 grep -Fxq "vphone-t8110-lab: Native ANS DMA mismatch at LBA $(( $(ans_reference volume.layout.firstLBA) + 32 ))" "$out/lab.err"
 [[ $(wc -l < "$session") -eq 2 ]]
@@ -183,8 +212,7 @@ if (( $#rootOptions )); then
         [[ $(tail -1 "$session") == "0 $((last + 1)) 1 1" ]]
         mv "$session" "$out/short-$last.ranges"
         result=0
-        wait "$worker" || result=$?
-        worker=""
+        wait_ans_mount || result=$?
         [[ $result == 1 && ! -s "$out/endpoint.json" && ! -e "$out/endpoint.img" ]]
         missing=0
         if (( last == 4095 )); then missing=$(ans_reference volume.metadata.blocks.1); fi
@@ -207,6 +235,8 @@ function record_ans_directory() {
 
 function check_ans_mount_root() {
     local field count i block firstResponse lastResponse=0 parent name inode entries=0
+    [[ $(ans_result volume.mount.root.volumeUUID) == "${uuid:u}" ]]
+    [[ $(ans_result volume.mount.root.directory.1.root) == 2 ]]
     for field in blocks inodeModes; do
         plutil -extract "volume.metadata.$field" xml1 -o "$out/reference.plist" "$out/control.json"
         plutil -extract "volume.mount.root.$field" xml1 -o "$out/observed.plist" "$out/$profile.json"
@@ -228,7 +258,7 @@ function check_ans_mount_root() {
         (( ++entries ))
     done < "$out/$profile.directory"
     (( entries == 13 ))
-    print "Matched $entries parent, name and inode triples from the $profile mount"
+    print "Matched $entries parent, name and inode triples from the $profile mount and its APFS volume UUID"
     print "Verified $profile root using $count metadata reads from complete responses through request $lastResponse of $atMount at mount"
 }
 
@@ -238,6 +268,11 @@ if (( frames )); then
 fi
 
 for profile in endpoint ap-first masked smp; do
+    case $profile in
+        endpoint|masked) mountSteps=2,3,4 ;;
+        ap-first) mountSteps=0,0,0 ;;
+        smp) mountSteps=4,4,4 ;;
+    esac
     if [[ ${3:-} == --startup ]]; then compare_ans_startup "$profile"; fi
     start_ans_mount "$medium"
     diskutil image attach --readOnly --nobrowse --mountPoint "$mounted" "$url" > "$out/$profile.attach"
@@ -267,8 +302,7 @@ for profile in endpoint ap-first masked smp; do
     diskutil eject "$mounted"
     [[ ! -d $mounted ]]
     mv "$session" "$out/$profile.ranges"
-    wait "$worker"
-    worker=""
+    wait_ans_mount
     if (( frames )); then
         mv "$out/$profile.json" "$out/$profile.frames.json"
         check_ans_display "$profile" "$out/$profile.frames.json"
@@ -309,7 +343,10 @@ for profile in endpoint ap-first masked smp; do
         (( fileBytes == (11 + blocks + pages) * 4096 ))
         print "Verified $profile with $fileBytes bytes read from the native namespace file"
     fi
-    if [[ $backend == --native-startup ]]; then
+    if [[ $backend == --native-stepped ]]; then
+        check_ans_stepped "$out/$profile.json" "$mountSteps"
+        print "Verified $profile native ANS steps $mountSteps before the first mount request"
+    elif [[ $backend == --native-startup ]]; then
         (( $(ans_result volume.native.startupReplies) == 5 ))
         [[ $(ans_result volume.native.rtkitReady.5) == true && $(ans_result volume.native.serviceReady.6) == false ]]
         [[ $(ans_result volume.native.serviceReady.7) == true ]]
