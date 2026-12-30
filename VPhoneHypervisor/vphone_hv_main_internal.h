@@ -179,6 +179,7 @@ extern vphone_hv_board_kind_t vphone_hv_g_board_kind;
 extern const char *vphone_hv_g_t8110_worker_exe;
 extern const char *vphone_hv_g_t8110_gfx_member;
 extern bool vphone_hv_g_t8110_spawn_workers;
+extern bool vphone_hv_g_t8110_dcp_live_worker;
 extern bool vphone_hv_g_t8110_enable_ap_sysregs;
 extern bool vphone_hv_g_t8110_direct_boot;
 extern const char *vphone_hv_g_t8110_boot_args;

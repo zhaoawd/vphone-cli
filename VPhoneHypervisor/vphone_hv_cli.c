@@ -111,6 +111,8 @@ static void print_usage(const char *prog) {
            "  --fw-dir <dir>              Firmware directory (default: fw)\n"
            "  --board <vphone600|t8110>   Board hardware model (default: vphone600)\n"
            "  --t8110-direct-boot         Stage unmodified D16AP firmware from --fw-dir (with --board t8110)\n"
+           "  --t8110-dcp-worker          Force live unmodified iphone14d1ydcp.im4p --dcp-worker (auto on direct boot)\n"
+           "  --no-t8110-dcp-worker       Disable live --dcp-worker on T8110 direct boot\n"
            "  --ramdisk <path>            Optional raw/IM4P/IMG4 RAMDisk for T8110 direct boot (use with rd=md0)\n"
            "  --trustcache <path>         Optional extra TrustCache to merge into T8110 StaticTrustCache\n"
            "  --root-hash <path>          Optional SSV isys root_hash for T8110 /chosen/system-volume-auth-blob\n"
@@ -170,7 +172,8 @@ int vphone_hv_cli_main(int argc, char **argv) {
         }
     }
 
-    bool cli_dram_explicit = false;
+    bool cli_dram_explicit = false, cli_width_explicit = false, cli_height_explicit = false;
+    int cli_dcp_worker = -1;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = (i + 1 < argc) ? argv[i + 1] : NULL;
         int used = vphone_blkio_parse_option(&vphone_hv_g_disk_io, a, v);
@@ -181,6 +184,8 @@ int vphone_hv_cli_main(int argc, char **argv) {
         if (!strcmp(a, "-h") || !strcmp(a, "--help")) { print_usage(argv[0]); return 0; }
         else if (!strcmp(a, "--dfu")) vphone_hv_g_dfu_mode = true;
         else if (!strcmp(a, "--t8110-direct-boot")) vphone_hv_g_t8110_direct_boot = true;
+        else if (!strcmp(a, "--t8110-dcp-worker")) cli_dcp_worker = 1;
+        else if (!strcmp(a, "--no-t8110-dcp-worker")) cli_dcp_worker = 0;
         else if (!strcmp(a, "--boot-disk")) vphone_hv_g_boot_disk = true;
         else if (!strcmp(a, "--sepos-preboot")) { vphone_hv_g_sepos_preboot = true; if (atomic_load(&vphone_hv_g_use_sep) == 3) atomic_store(&vphone_hv_g_use_sep, 1); }
         else if (!strcmp(a, "--no-sep")) atomic_store(&vphone_hv_g_use_sep, 0);
@@ -237,8 +242,8 @@ int vphone_hv_cli_main(int argc, char **argv) {
         else if (!strcmp(a, "--opensep") || !strcmp(a, "--sep-rom")) vphone_hv_g_opensep_path = argv[++i];
         else if (!strcmp(a, "--config")) { vphone_hv_g_config_path = argv[++i]; (void)vphone_hv_g_config_path; }
         else if (!strcmp(a, "--wd")) vphone_hv_g_wd_sec = atoi(argv[++i]);
-        else if (!strcmp(a, "--width")) vphone_hv_g_width = (uint32_t)atoi(argv[++i]);
-        else if (!strcmp(a, "--height")) vphone_hv_g_height = (uint32_t)atoi(argv[++i]);
+        else if (!strcmp(a, "--width")) { vphone_hv_g_width = (uint32_t)atoi(argv[++i]); cli_width_explicit = true; }
+        else if (!strcmp(a, "--height")) { vphone_hv_g_height = (uint32_t)atoi(argv[++i]); cli_height_explicit = true; }
         else if (!strcmp(a, "--scale")) { int sc = atoi(argv[++i]); if (sc >= 1 && sc <= 4) vphone_hv_g_scale = (uint32_t)sc; }
         else if (!strcmp(a, "--dram-mb")) { uint64_t mb = strtoull(argv[++i], NULL, 0); if (mb >= 128) { vphone_hv_g_dram_size = mb << 20; cli_dram_explicit = true; } }
         else if (!strcmp(a, "--min-dram-mb")) { uint64_t mb = strtoull(argv[++i], NULL, 0); vphone_hv_g_min_dram_size = mb << 20; }
@@ -250,7 +255,18 @@ int vphone_hv_cli_main(int argc, char **argv) {
     }
     if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP && vphone_hv_g_t8110_direct_boot) {
         if (!cli_dram_explicit) vphone_hv_g_dram_size = VPHONE_T8110_DEFAULT_DIRECT_DRAM;
+        if (!cli_width_explicit) vphone_hv_g_width = VPHONE_T8110_CANVAS_WIDTH;
+        if (!cli_height_explicit) vphone_hv_g_height = VPHONE_T8110_CANVAS_HEIGHT;
         if (vphone_hv_g_cmdline && vphone_hv_g_cmdline[0]) vphone_hv_g_t8110_boot_args = vphone_hv_g_cmdline;
+        if (cli_dcp_worker >= 0) {
+            vphone_hv_g_t8110_dcp_live_worker = (cli_dcp_worker != 0);
+        } else if (vphone_hv_g_fw_dir && vphone_hv_g_fw_dir[0]) {
+            char dcp_fw[1024];
+            int dn = snprintf(dcp_fw, sizeof(dcp_fw), "%s/Firmware/dcp/iphone14d1ydcp.im4p", vphone_hv_g_fw_dir);
+            if (dn > 0 && (size_t)dn < sizeof(dcp_fw) && access(dcp_fw, R_OK) == 0) {
+                vphone_hv_g_t8110_dcp_live_worker = true;
+            }
+        }
     } else if (vphone_hv_g_dram_size < (512ULL << 20)) {
         vphone_hv_g_dram_size = 2048ULL << 20;
     }

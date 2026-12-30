@@ -51,6 +51,10 @@ typedef enum {
     VPHONE_T8110_MSG_CUSTOM_REPLY    = 12,
     VPHONE_T8110_MSG_SHUTDOWN        = 13,
     VPHONE_T8110_MSG_SHUTDOWN_ACK    = 14,
+    VPHONE_T8110_MSG_DART_SYNC       = 15,
+    VPHONE_T8110_MSG_DART_SYNC_ACK   = 16,
+    VPHONE_T8110_MSG_DCP_POLL        = 17,
+    VPHONE_T8110_MSG_DCP_POLL_ACK    = 18,
 } vphone_t8110_msg_type_t;
 
 typedef struct {
@@ -108,6 +112,36 @@ typedef struct {
     uint32_t reserved;
 } vphone_t8110_scanout_t;
 
+/* Compact DART-DCP / DART-DISP0 register snapshot sent from AP to --dcp-worker
+ * so --dcp-worker can walk live AP DART tables directly in its RO Mach DRAM. */
+typedef struct {
+    uint32_t dcp_enabled_mask;
+    uint32_t disp0_0_enabled_mask;
+    uint32_t disp0_1_enabled_mask;
+    uint32_t reserved;
+    uint32_t dcp_tcr[16];
+    uint32_t dcp_ttbr[16];
+    uint32_t disp0_0_tcr[16];
+    uint32_t disp0_0_ttbr[16];
+    uint32_t disp0_1_tcr[16];
+    uint32_t disp0_1_ttbr[16];
+} vphone_t8110_dart_sync_t;
+
+/* Compact non-pixel DART-DCP RPC write delta emitted by --dcp-worker back to AP
+ * (preserves kernel-enforced RO Mach DRAM on --dcp-worker; zero pixel bytes on wire). */
+typedef struct {
+    uint64_t guest_pa;
+    uint32_t length;
+    uint32_t reserved;
+} vphone_t8110_dma_write_hdr_t;
+
+/* Extended ASC_MMIO_ACK trailer header (present when ASC_MMIO_ACK payload > sizeof(vphone_t8110_mmio_t)).
+ * Layout: [vphone_t8110_mmio_t][vphone_t8110_asc_sideband_t][optional scanout][dma_writes...]. */
+typedef struct {
+    uint32_t has_scanout;
+    uint32_t dma_bytes;
+} vphone_t8110_asc_sideband_t;
+
 /* Shared ledger-tagged DRAM aperture owned by the AP coordinator process. */
 typedef struct vphone_t8110_ram vphone_t8110_ram_t;
 
@@ -142,6 +176,28 @@ uint64_t vphone_t8110_coproc_messages(const vphone_t8110_coproc_t *c);
 int vphone_t8110_coproc_set_pmgr(vphone_t8110_coproc_t *c, uint16_t gate_id, bool active, bool reset, uint64_t *out_epoch);
 int vphone_t8110_coproc_asc_mmio_read(vphone_t8110_coproc_t *c, uint8_t window_index, uint64_t offset, uint32_t width, uint64_t *out_val, uint32_t *out_irqs);
 int vphone_t8110_coproc_asc_mmio_write(vphone_t8110_coproc_t *c, uint8_t window_index, uint64_t offset, uint32_t width, uint64_t val, uint32_t *out_irqs);
+int vphone_t8110_coproc_sync_dart(vphone_t8110_coproc_t *c, const vphone_t8110_dart_sync_t *sync);
+int vphone_t8110_coproc_asc_mmio_ex(
+    vphone_t8110_coproc_t *c,
+    uint8_t window_index,
+    uint64_t offset,
+    uint32_t width,
+    bool is_write,
+    uint64_t *inout_val,
+    uint32_t *out_irqs,
+    uint8_t *out_dma_buf,
+    uint32_t out_dma_cap,
+    uint32_t *out_dma_len,
+    vphone_t8110_scanout_t *out_scanout,
+    bool *out_has_scanout);
+int vphone_t8110_coproc_dcp_poll(
+    vphone_t8110_coproc_t *c,
+    uint32_t *out_irqs,
+    uint8_t *out_dma_buf,
+    uint32_t out_dma_cap,
+    uint32_t *out_dma_len,
+    vphone_t8110_scanout_t *out_scanout,
+    bool *out_has_scanout);
 int vphone_t8110_coproc_cold_reset(vphone_t8110_coproc_t *c, uint64_t *out_new_epoch);
 int vphone_t8110_coproc_verify_scanout(vphone_t8110_coproc_t *c, const vphone_t8110_scanout_t *req, vphone_t8110_scanout_t *out_ack, uint64_t *out_ack_epoch);
 int vphone_t8110_coproc_verify_scanout_at_epoch(vphone_t8110_coproc_t *c, uint64_t request_epoch, const vphone_t8110_scanout_t *req, vphone_t8110_scanout_t *out_ack, uint64_t *out_ack_epoch);

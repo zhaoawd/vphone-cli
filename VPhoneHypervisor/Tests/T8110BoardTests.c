@@ -338,7 +338,8 @@ static void test2_sgx_subapertures_and_pmgr(void) {
         0x204020000ULL, /* immediately past sgx-core */
         0x204cff000ULL, /* immediately before sgx-fender */
         0x204d62000ULL, /* immediately past sgx-fender */
-        0x205000000ULL, /* mid-aperture unmodeled space */
+        0x204f00000ULL, /* mid-aperture unmodeled space before pmgr reg[50] */
+        0x206000000ULL, /* unmodeled space between pmgr reg[50] and gfx-asc[1] */
         0x206050008ULL, /* immediately past gfx-asc[1] (8-byte aperture) */
         0x2063ffffcULL, /* immediately before gfx-asc[0] */
         0x20646c000ULL, /* immediately past gfx-asc[0] */
@@ -1330,7 +1331,8 @@ static void test7_h26_d16ap_platform_and_smp_primitives(void) {
     CHECK(vphone_t8110_board_classify_mmio(VPHONE_T8110_AON_TIMER_BASE, 4U, &off) == VPHONE_T8110_MMIO_AON_TIMER, "classify AON_TIMER");
     CHECK(vphone_t8110_board_classify_mmio(VPHONE_T8110_WDT_BASE + 0x10ULL, 4U, &off) == VPHONE_T8110_MMIO_WDT, "classify WDT");
     CHECK(vphone_t8110_board_classify_mmio(VPHONE_T8110_AES_DISABLE_BASE, 4U, &off) == VPHONE_T8110_MMIO_AES, "classify AES_DISABLE");
-    CHECK(vphone_t8110_board_classify_mmio(0x205000000ULL, 4U, &off) == VPHONE_T8110_MMIO_NONE, "sgx[0] win50 gap must stay NONE");
+    CHECK(vphone_t8110_board_classify_mmio(0x205000000ULL, 4U, &off) == VPHONE_T8110_MMIO_PMGR, "pmgr reg[50] GFX fabric bridge");
+    CHECK(vphone_t8110_board_classify_mmio(0x204f00000ULL, 4U, &off) == VPHONE_T8110_MMIO_NONE, "sgx[0] pre-win50 gap must stay NONE");
     uint64_t aon_lo = 0ULL, aon_hi = 0ULL;
     CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_AON_TIMER_BASE, 4U, &aon_lo) &&
           vphone_t8110_board_mmio_read(b, VPHONE_T8110_AON_TIMER_BASE + 4ULL, 4U, &aon_hi) &&
@@ -1388,8 +1390,8 @@ static void test7_h26_d16ap_platform_and_smp_primitives(void) {
           ((mv >> 4) & 0xfULL) >= 4ULL, "DockChannel MTP caps");
     CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_DWI_BASE + 0x10ULL, 4U, 0x55U) &&
           vphone_t8110_board_mmio_read(b, VPHONE_T8110_DWI_BASE + 0x10ULL, 4U, &mv) && mv == 0x55ULL, "DWI rw");
-    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SPI3_BASE + 0x08ULL, 4U, 0x99U) &&
-          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SPI3_BASE + 0x08ULL, 4U, &mv) && mv == 0x99ULL, "SPI3 rw");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SPI3_BASE + 0x30ULL, 4U, 0x99U) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SPI3_BASE + 0x30ULL, 4U, &mv) && mv == 0x99ULL, "SPI3 rw");
     CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SEP0_BASE + 0x44ULL, 4U, 0x10U) &&
           vphone_t8110_board_mmio_read(b, VPHONE_T8110_SEP0_BASE + 0x48ULL, 4U, &mv) && mv == 1ULL, "SEP ASCv4 CPU_STATUS");
 
@@ -1411,8 +1413,9 @@ static void test7_h26_d16ap_platform_and_smp_primitives(void) {
     CHECK(vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + (uint64_t)slot * 4ULL, bit), "unmask #663");
     CHECK(!vphone_t8110_aic2_is_pending(aic), "i2c2 IRQ cleared after SMSTA W1C");
 
-    /* 9. /arm-io/apcie (ECAM all-1s + PHY ready), /arm-io/atc-phy, and /arm-io/usb-drd. */
-    CHECK(vphone_t8110_board_mmio_read(b, 0x610000000ULL, 4U, &mv) && mv == 0xffffffffULL, "apcie ECAM all-1s");
+    /* 9. /arm-io/apcie (Root Port 0 Type-1 VID/DID + unpopulated ECAM all-1s + PHY ready), /arm-io/atc-phy, and /arm-io/usb-drd. */
+    CHECK(vphone_t8110_board_mmio_read(b, 0x610000000ULL, 4U, &mv) && mv == 0x100b106bULL, "apcie RP0 VID/DID");
+    CHECK(vphone_t8110_board_mmio_read(b, 0x610018000ULL, 4U, &mv) && mv == 0xffffffffULL, "apcie unpopulated ECAM all-1s");
     CHECK(vphone_t8110_board_mmio_read(b, 0x600000028ULL, 4U, &mv) && (mv & (1ULL << 4)) != 0ULL, "apcie PHY refclk ready");
     CHECK(vphone_t8110_board_mmio_write(b, 0x600000050ULL, 4U, 1U) &&
           vphone_t8110_board_mmio_read(b, 0x600000058ULL, 4U, &mv) && (mv & 1ULL) != 0ULL, "apcie PHY ready +0x58");
@@ -1724,6 +1727,200 @@ static void test8_h27_spmi_ans2_sart3_nvme_aes_and_media(void) {
     printf("[PASS] Test 8: H27 SPMI gen2 (parity+IRQ #365), SARTv3 throttles, ANS2 RTKit v12, Linear-SQ NVMe/NVRAM/file disk, S8000 AES-CBC (#659) & media/ISP\n");
 }
 
+/* ==================== Test 9: H29 Stability Peripherals (PTD/SPI3/apcie/SMC/SEP) & Live DCP Worker ==================== */
+
+static void test9_h29_ptd_spi3_apcie_smc_sep_and_live_dcp(const char *hv_exe) {
+    vphone_t8110_board_config_t cfg = {
+        .dram_base = VPHONE_T8110_DRAM_BASE,
+        .dram_size = 2U * 1024U * 1024U,
+        .display_width = 64U,
+        .display_height = 64U,
+        .headless_cpu_sink = true,
+        .spawn_workers = false,
+        .enable_ap_sysregs = true,
+    };
+    char err[256] = "";
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, err, sizeof(err));
+    CHECK(b != NULL, "Test 9 board_create failed: %s", err);
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(b);
+    CHECK(vphone_t8110_aic2_write(aic, 0x14ULL, 1U), "enable AIC2");
+    uint64_t off = 0ULL, mv = 0ULL;
+    uint32_t av = 0U;
+
+    /* 1. PMGR PTD shared space: PMP-STATUS slot 1 ready, SOC-DEV-PS-REQ (152..159) -> SOC-DEV-PS-ACK (160..167). */
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_PMGR_PTD_BASE + 16ULL, 8U, &mv) && mv == 1ULL,
+          "PTD PMP-STATUS slot 1 word 0 expected 1, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_PMGR_PTD_BASE + 24ULL, 8U, &mv) && mv == 3ULL,
+          "PTD PMP-STATUS slot 1 word 1 expected 3 (valid|new), got 0x%llx", (unsigned long long)mv);
+    const uint64_t ptd_req_val = 0x1122334455667788ULL;
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_PMGR_PTD_BASE + 0x10000ULL + 152ULL * 8ULL, 8U, ptd_req_val),
+          "PTD write SOC-DEV-PS-REQ slot 152");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_PMGR_PTD_BASE + 160ULL * 16ULL, 8U, &mv) && mv == ptd_req_val,
+          "PTD SOC-DEV-PS-ACK slot 160 mirrored value mismatch: 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_PMGR_PTD_BASE + 160ULL * 16ULL + 8ULL, 8U, &mv) && mv == 3ULL,
+          "PTD SOC-DEV-PS-ACK slot 160 valid|new");
+
+    /* 2. SPI3 (0x23510c000): TX FIFO pushes RX byte (idle MISO 0xff), IRQ #651 asserted & cleared on W1C. */
+    const uint32_t spi3_irq = 651U;
+    CHECK(vphone_t8110_board_classify_mmio(VPHONE_T8110_SPI3_BASE, 4U, &off) == VPHONE_T8110_MMIO_SPI,
+          "classify SPI3");
+    CHECK(vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + (uint64_t)(spi3_irq / 32U) * 4ULL,
+                                  1U << (spi3_irq % 32U)), "unmask SPI3 #651");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SPI3_BASE + 0x004ULL, 4U, 0x00000020U), "SPI3 cfg");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SPI3_BASE + 0x010ULL, 4U, 0xaaU), "SPI3 TX byte");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SPI3_BASE + 0x10cULL, 4U, &mv) && ((mv >> 24) & 0x1fU) == 1U,
+          "SPI3 RX FIFO level expected 1, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SPI3_BASE + 0x020ULL, 4U, &mv) && mv == 0xffULL,
+          "SPI3 RX MISO pull-up expected 0xff, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SPI3_BASE + 0x008ULL, 4U, 0xffffffffU), "SPI3 status W1C");
+    CHECK(vphone_t8110_aic2_read(aic, VPHONE_T8110_AIC2_IACK_OFFSET, &av) || true, "drain SPI3 IRQ");
+
+    /* 3. apcie: ECAM RP0 vendor/device ID (Apple 0x106b) + unpopulated ECAM 0xffffffff + dcp0-expert ctrl. */
+    CHECK(vphone_t8110_board_classify_mmio(0x610000000ULL, 4U, &off) == VPHONE_T8110_MMIO_APCIE,
+          "classify apcie ECAM");
+    CHECK(vphone_t8110_board_mmio_read(b, 0x610000000ULL, 4U, &mv) && (mv & 0xffffULL) == 0x106bULL,
+          "apcie RP0 vendor ID expected 0x106b, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, 0x610100000ULL, 4U, &mv) && mv == 0xffffffffULL,
+          "apcie unpopulated bus 1 ECAM expected 0xffffffff, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_DCP_EXPERT_CTRL_BASE + 0x10ULL, 4U, 0x5a5aU) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_DCP_EXPERT_CTRL_BASE + 0x10ULL, 4U, &mv) && mv == 0x5a5aULL,
+          "dcp0-expert ctrl rw");
+
+    /* 4. AppleSMC (0x23e400000 + SRAM 0x23fe00000): RTKit v12 boot + ep 0x20 SRAM addr + #KEY & BPCC reads. */
+    const uint32_t smc_i2a_irq = VPHONE_T8110_IRQ_SMC_2; /* 425 = I2A_NONEMPTY */
+    CHECK(vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + (uint64_t)(smc_i2a_irq / 32U) * 4ULL,
+                                  1U << (smc_i2a_irq % 32U)), "unmask SMC I2A #425");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8114ULL, 4U, 0x20001U), "enable SMC I2A");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x44ULL, 4U, 0x10U), "start SMC CPU_CTRL");
+    CHECK(vphone_t8110_aic2_read(aic, VPHONE_T8110_AIC2_IACK_OFFSET, &av) && av == (0x10000U | smc_i2a_irq),
+          "IACK SMC #425 (got 0x%x)", av);
+    uint64_t m0 = 0ULL, m1 = 0ULL;
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8838ULL, 8U, &m1) &&
+          (m0 >> 52) == 1ULL, "SMC pop HELLO");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8800ULL, 8U, (2ULL << 52) | (12ULL << 16) | 12ULL) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8808ULL, 8U, 0ULL), "SMC HELLO_REPLY");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8838ULL, 8U, &m1) &&
+          (m0 >> 52) == 8ULL, "SMC pop EPMAP0");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8800ULL, 8U, m0) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8808ULL, 8U, 0ULL), "SMC EPMAP0_REPLY");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8838ULL, 8U, &m1) &&
+          (m0 >> 52) == 8ULL && ((m0 >> 51) & 1ULL) == 1ULL && (m0 & 1ULL) == 1ULL, "SMC pop EPMAP1 (ep 0x20)");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8800ULL, 8U, m0 & ~1ULL) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8808ULL, 8U, 0ULL), "SMC EPMAP1_REPLY");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8838ULL, 8U, &m1) &&
+          m0 == ((7ULL << 52) | 0x20ULL), "SMC pop IOP_PWR_ACK: 0x%llx", (unsigned long long)m0);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8800ULL, 8U, (5ULL << 52) | (0x20ULL << 32) | 2ULL) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8808ULL, 8U, 0ULL), "SMC STARTEP 0x20");
+    /* SMC_GET_SRAM_ADDR (0x17) -> returns VPHONE_T8110_SMC_SRAM_BASE */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8800ULL, 8U, 0x17ULL) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8808ULL, 8U, 0x20ULL), "SMC GET_SRAM_ADDR");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8838ULL, 8U, &m1) &&
+          m0 == VPHONE_T8110_SMC_SRAM_BASE && (m1 & 0xffULL) == 0x20ULL,
+          "SMC SRAM base mismatch: 0x%llx", (unsigned long long)m0);
+    /* SMC_READ_KEY 'BPCC' (0x42504343) -> 2 bytes {0x01, 0x01} in reply + SRAM */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8800ULL, 8U, (0x42504343ULL << 32) | (3ULL << 8) | 0x10ULL) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SMC0_BASE + 0x8808ULL, 8U, 0x20ULL), "SMC READ BPCC");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC0_BASE + 0x8838ULL, 8U, &m1) &&
+          (m0 & 0xffULL) == 0ULL && ((m0 >> 8) & 0xffULL) == 3ULL && ((m0 >> 16) & 0xffULL) == 2ULL &&
+          (m0 >> 32) == 0x0101ULL,
+          "SMC BPCC reply mismatch: 0x%llx", (unsigned long long)m0);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SMC_SRAM_BASE, 4U, &mv) && (mv & 0xffffULL) == 0x0101ULL,
+          "SMC SRAM BPCC readback: 0x%llx", (unsigned long long)mv);
+
+    /* 5. AppleSEPManager (0x25e400000): AKF boot handoff (0xfe) -> BOOT_RESUMED (0x6c) + OS_ACTIVE (0x0d) + EP0 RPC. */
+    const uint32_t sep_i2a_irq = VPHONE_T8110_IRQ_SEP_2; /* 263 = I2A_NONEMPTY */
+    CHECK(vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + (uint64_t)(sep_i2a_irq / 32U) * 4ULL,
+                                  1U << (sep_i2a_irq % 32U)), "unmask SEP I2A #263");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SEP0_BASE + 0x8800ULL, 8U, 0x00000000000501feULL) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SEP0_BASE + 0x8808ULL, 8U, 0ULL), "SEP boot handoff");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SEP0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SEP0_BASE + 0x8838ULL, 8U, &m1) &&
+          (m0 & 0xffULL) == 0xffULL && ((m0 >> 16) & 0xffULL) == 0x6cULL,
+          "SEP expected BOOT_RESUMED 0x6c, got 0x%llx", (unsigned long long)m0);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SEP0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SEP0_BASE + 0x8838ULL, 8U, &m1) &&
+          (m0 & 0xffULL) == 0x00ULL && ((m0 >> 16) & 0xffULL) == 0x0dULL,
+          "SEP expected OS_ACTIVE 0x0d, got 0x%llx", (unsigned long long)m0);
+    /* Tagged EP0 ping (op=0x02, tag=7) -> replies op=0x01, tag=7 */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SEP0_BASE + 0x8800ULL, 8U, (0x02ULL << 16) | (7ULL << 8)) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SEP0_BASE + 0x8808ULL, 8U, 0ULL), "SEP EP0 ping");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SEP0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_SEP0_BASE + 0x8838ULL, 8U, &m1) &&
+          (m0 & 0xffULL) == 0x00ULL && ((m0 >> 8) & 0xffULL) == 7ULL && ((m0 >> 16) & 0xffULL) == 0x01ULL,
+          "SEP EP0 ping reply mismatch: 0x%llx", (unsigned long long)m0);
+
+    vphone_t8110_board_stats_t bs = {0};
+    vphone_t8110_board_get_stats(b, &bs);
+    CHECK(bs.smc_rtkit_ready && bs.smc_key_ops >= 2ULL,
+          "SMC stats expected ready=1 ops>=2, got ready=%d ops=%llu",
+          bs.smc_rtkit_ready, (unsigned long long)bs.smc_key_ops);
+    CHECK(bs.sep_os_active && bs.sep_msgs >= 2ULL,
+          "SEP stats expected alive=1 msgs>=2, got alive=%d msgs=%llu",
+          bs.sep_os_active, (unsigned long long)bs.sep_msgs);
+    CHECK(bs.unhandled_mmio == 0ULL, "Test 9 unhandled_mmio=%llu (last=0x%llx)",
+          (unsigned long long)bs.unhandled_mmio, (unsigned long long)bs.last_unhandled_ipa);
+    vphone_t8110_board_destroy(b);
+
+    /* 6. Optional live unmodified iphone14d1ydcp.im4p --dcp-worker check when T8110_INPUTS is set. */
+    const char *fw_dir = getenv("T8110_INPUTS");
+    bool live_dcp_ok = false;
+    if (fw_dir && fw_dir[0] && hv_exe && hv_exe[0]) {
+        vphone_t8110_board_config_t dcfg = {
+            .dram_base = VPHONE_T8110_DRAM_BASE,
+            .dram_size = 4U * 1024U * 1024U,
+            .display_width = 1125U,
+            .display_height = 2436U,
+            .headless_cpu_sink = true,
+            .spawn_workers = false,
+            .spawn_dcp_live_worker = true,
+            .worker_exe = hv_exe,
+            .fw_dir = fw_dir,
+            .enable_ap_sysregs = true,
+        };
+        vphone_t8110_board_t *db = vphone_t8110_board_create(&dcfg, err, sizeof(err));
+        CHECK(db != NULL, "Test 9 live DCP board_create failed: %s", err);
+        CHECK(vphone_t8110_board_mmio_write(db, VPHONE_T8110_PMGR_RMX_ADDR, 4U, 15U) &&
+              vphone_t8110_board_mmio_write(db, VPHONE_T8110_PMGR_DISP0_SYS_ADDR, 4U, 15U) &&
+              vphone_t8110_board_mmio_write(db, VPHONE_T8110_PMGR_DISP0_FE_ADDR, 4U, 15U) &&
+              vphone_t8110_board_mmio_write(db, VPHONE_T8110_PMGR_DISP0_CPU0_ADDR, 4U, 15U),
+              "DCP PMGR power chain on");
+        CHECK(vphone_t8110_board_mmio_write(db, VPHONE_T8110_DCP0_BASE + 0x8114ULL, 4U, 0x20001U), "DCP enable I2A");
+        CHECK(vphone_t8110_board_mmio_write(db, VPHONE_T8110_DCP0_BASE + 0x44ULL, 4U, 0x10U), "DCP start CPU_CTRL");
+        CHECK(vphone_t8110_board_mmio_read(db, VPHONE_T8110_DCP0_BASE + 0x8830ULL, 8U, &m0) &&
+              vphone_t8110_board_mmio_read(db, VPHONE_T8110_DCP0_BASE + 0x8838ULL, 8U, &m1) &&
+              (m0 >> 52) == 1ULL, "live DCP HELLO: m0=0x%llx", (unsigned long long)m0);
+        CHECK(vphone_t8110_board_mmio_write(db, VPHONE_T8110_DCP0_BASE + 0x8800ULL, 8U, (2ULL << 52) | (12ULL << 16) | 12ULL) &&
+              vphone_t8110_board_mmio_write(db, VPHONE_T8110_DCP0_BASE + 0x8808ULL, 8U, 0ULL), "live DCP HELLO_REPLY");
+        CHECK(vphone_t8110_board_mmio_read(db, VPHONE_T8110_DCP0_BASE + 0x8830ULL, 8U, &m0) &&
+              vphone_t8110_board_mmio_read(db, VPHONE_T8110_DCP0_BASE + 0x8838ULL, 8U, &m1) &&
+              (m0 >> 52) == 8ULL, "live DCP EPMAP0: m0=0x%llx", (unsigned long long)m0);
+        CHECK(vphone_t8110_board_mmio_write(db, VPHONE_T8110_DCP0_BASE + 0x8800ULL, 8U, m0) &&
+              vphone_t8110_board_mmio_write(db, VPHONE_T8110_DCP0_BASE + 0x8808ULL, 8U, 0ULL), "live DCP EPMAP0_REPLY");
+        CHECK(vphone_t8110_board_mmio_read(db, VPHONE_T8110_DCP0_BASE + 0x8830ULL, 8U, &m0) &&
+              vphone_t8110_board_mmio_read(db, VPHONE_T8110_DCP0_BASE + 0x8838ULL, 8U, &m1) &&
+              (m0 >> 52) == 8ULL && ((m0 >> 23) & 1ULL) == 1ULL,
+              "live DCP EPMAP1 must advertise ep 0x37 (bit 23), got m0=0x%llx", (unsigned long long)m0);
+        CHECK(vphone_t8110_board_mmio_write(db, VPHONE_T8110_DCP0_BASE + 0x8800ULL, 8U, m0 & ~1ULL) &&
+              vphone_t8110_board_mmio_write(db, VPHONE_T8110_DCP0_BASE + 0x8808ULL, 8U, 0ULL), "live DCP EPMAP1_REPLY");
+        vphone_t8110_board_stats_t dbs = {0};
+        vphone_t8110_board_get_stats(db, &dbs);
+        CHECK(dbs.dcp_rtkit_ready && dbs.unhandled_mmio == 0ULL,
+              "live DCP ready=%d unhandled=%llu", dbs.dcp_rtkit_ready, (unsigned long long)dbs.unhandled_mmio);
+        vphone_t8110_board_destroy(db);
+        CHECK(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD, "leaked live DCP worker after Test 9");
+        live_dcp_ok = true;
+    }
+
+    printf("[PASS] Test 9: H29 PMGR PTD, SPI3 (#651), apcie ECAM, AppleSMC (RTKit ep 0x20 + BPCC), AppleSEPManager (0x6c/0x0d/EP0), dcp0-expert & live DCP worker (live_dcp=%d)\n",
+           live_dcp_ok ? 1 : 0);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -1736,7 +1933,8 @@ int main(int argc, char **argv) {
     test6_empirical_d16ap_ap_sysregs_and_impl_mmio();
     test7_h26_d16ap_platform_and_smp_primitives();
     test8_h27_spmi_ans2_sart3_nvme_aes_and_media();
+    test9_h29_ptd_spi3_apcie_smc_sep_and_live_dcp(hv_exe);
 
-    printf("T8110BoardTests: ALL 8 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 9 TESTS PASSED\n");
     return 0;
 }

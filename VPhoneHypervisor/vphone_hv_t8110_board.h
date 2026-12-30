@@ -113,6 +113,8 @@ extern "C" {
 #define VPHONE_T8110_PMGR_WIN3_SIZE        0x00007c000ULL
 #define VPHONE_T8110_PMGR_MISC_BASE        0x23d004000ULL
 #define VPHONE_T8110_PMGR_MISC_SIZE        0x000001000ULL
+#define VPHONE_T8110_DCP_EXPERT_CTRL_BASE  0x23d008000ULL
+#define VPHONE_T8110_DCP_EXPERT_CTRL_SIZE  0x000001000ULL
 #define VPHONE_T8110_PMGR_WIN27_BASE       0x23b204000ULL
 #define VPHONE_T8110_PMGR_WIN27_SIZE       0x000004000ULL
 #define VPHONE_T8110_PMGR_PTD_BASE         0x23b3c0000ULL
@@ -180,8 +182,14 @@ extern "C" {
 #define VPHONE_T8110_AOP_SPMI1_WIN0_BASE   0x24a8d4000ULL
 #define VPHONE_T8110_AOP_SPMI1_WIN1_BASE   0x24a8c4000ULL
 #define VPHONE_T8110_SPMI_WIN_SIZE         0x000004000ULL
+#define VPHONE_T8110_SMC1_BASE             0x23e050000ULL
+#define VPHONE_T8110_SMC1_SIZE             0x000004000ULL
 #define VPHONE_T8110_SMC0_BASE             0x23e400000ULL
 #define VPHONE_T8110_SMC0_SIZE             0x00006c000ULL
+#define VPHONE_T8110_SMC_TIMERS_BASE       0x23e810000ULL
+#define VPHONE_T8110_SMC_TIMERS_SIZE       0x000004000ULL
+#define VPHONE_T8110_SMC_SRAM_BASE         0x23fe00000ULL
+#define VPHONE_T8110_SMC_SRAM_SIZE         0x000004000ULL
 #define VPHONE_T8110_GPIO_SMC_BASE         0x23e820000ULL
 #define VPHONE_T8110_GPIO_SMC_SIZE         0x000004000ULL
 #define VPHONE_T8110_GPIO_AOP_BASE         0x24a820000ULL
@@ -227,11 +235,19 @@ extern "C" {
 #define VPHONE_T8110_PMGR_GATE_DCP         372U
 
 /* Grounded D16AP AIC2 interrupt numbers */
+#define VPHONE_T8110_IRQ_SEP_0             261U
+#define VPHONE_T8110_IRQ_SEP_1             260U
+#define VPHONE_T8110_IRQ_SEP_2             263U
+#define VPHONE_T8110_IRQ_SEP_3             262U
 #define VPHONE_T8110_IRQ_AOP_SPMI0         337U
 #define VPHONE_T8110_IRQ_AOP_SPMI1         341U
 #define VPHONE_T8110_IRQ_NUB_SPMI0         365U
 #define VPHONE_T8110_IRQ_NUB_SPMI1         375U
 #define VPHONE_T8110_IRQ_SMC_BASE          423U
+#define VPHONE_T8110_IRQ_SMC_0             423U
+#define VPHONE_T8110_IRQ_SMC_1             422U
+#define VPHONE_T8110_IRQ_SMC_2             425U
+#define VPHONE_T8110_IRQ_SMC_3             424U
 #define VPHONE_T8110_IRQ_DCP_0             455U
 #define VPHONE_T8110_IRQ_DCP_1             454U
 #define VPHONE_T8110_IRQ_DCP_2             457U
@@ -473,10 +489,12 @@ typedef struct vphone_t8110_ap_cpu_sysregs {
 
 typedef struct vphone_t8110_ap_sysregs {
     pthread_mutex_t                   lock;
+    pthread_mutex_t                   cpu_locks[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
     vphone_t8110_ap_sysregs_profile_t profile;
     vphone_t8110_ap_cpu_sysregs_t     cpus[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
     _Atomic bool                      guarded_atomic[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
     _Atomic bool                      ipi_pending_atomic[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
+    _Atomic uint64_t                  ipi_sr_atomic[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
     vphone_t8110_irq_wake_fn          ipi_wake_cb;
     void                             *ipi_wake_ctx;
 } vphone_t8110_ap_sysregs_t;
@@ -587,6 +605,7 @@ typedef struct vphone_t8110_board_config {
     uint32_t                 display_height;     /* 0 = 2436 */
     bool                     headless_cpu_sink;  /* true = CPU-only VPhoneDisplaySink when creating sink */
     bool                     spawn_workers;      /* true = spawn --gfx-worker and --dcp-worker during create */
+    bool                     spawn_dcp_live_worker; /* true = spawn isolated live iphone14d1ydcp.im4p --dcp-worker */
     const char              *worker_exe;         /* NULL = current executable */
     const char              *fw_dir;             /* Optional firmware directory passed to workers */
     const char              *gfx_member;         /* NULL = "a000" */
@@ -621,7 +640,13 @@ typedef struct vphone_t8110_board_stats {
     uint64_t ans_nvme_cmds;
     uint64_t ans_nvme_reads;
     uint64_t ans_nvme_writes;
+    uint64_t smc_key_ops;
+    uint64_t sep_msgs;
+    uint64_t dcp_swaps;
     bool     ans_rtkit_ready;
+    bool     smc_rtkit_ready;
+    bool     sep_os_active;
+    bool     dcp_rtkit_ready;
     bool     paused;
     bool     gfx_pmgr_active;
     bool     dcp_pmgr_active;
@@ -636,6 +661,11 @@ int  vphone_t8110_board_spawn_workers(vphone_t8110_board_t *board,
                                       const char *fw_dir_or_null,
                                       const char *gfx_member_or_null,
                                       char *err_buf, size_t err_cap);
+int  vphone_t8110_board_spawn_dcp_live_worker(vphone_t8110_board_t *board,
+                                              const char *worker_exe_or_null,
+                                              const char *fw_dir,
+                                              char *err_buf, size_t err_cap);
+void vphone_t8110_board_poll_dcp(vphone_t8110_board_t *board);
 int  vphone_t8110_board_pause(vphone_t8110_board_t *board);
 int  vphone_t8110_board_resume(vphone_t8110_board_t *board);
 int  vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new_epoch);
