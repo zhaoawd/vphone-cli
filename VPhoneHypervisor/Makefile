@@ -215,8 +215,9 @@ test-t8110-storage-native test-t8110-storage-root test-t8110-storage-metadata: t
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@zsh Tests/T8110/StorageNative.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" $(patsubst test-t8110-storage-%,--%,$(filter-out test-t8110-storage-native,$@))
 
-.PHONY: test-t8110-storage-mount test-t8110-storage-file test-t8110-storage-startup
-test-t8110-storage-mount test-t8110-storage-file test-t8110-storage-startup: t8110-lab
+ANS_MOUNT_TARGETS := test-t8110-storage-mount test-t8110-storage-file test-t8110-storage-startup test-t8110-storage-mount-root
+.PHONY: $(ANS_MOUNT_TARGETS)
+$(ANS_MOUNT_TARGETS): t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@zsh Tests/T8110/StorageMount.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" $(patsubst test-t8110-storage-%,--%,$(filter-out test-t8110-storage-mount,$@))
 

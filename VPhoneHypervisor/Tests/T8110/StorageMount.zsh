@@ -38,11 +38,16 @@ linear=$((4 + (blocks - 1 + 31) / 32))
 grep -Fq 'Checking the fsroot tree' "$out/check.log"
 
 backend=--native-io
+rootOptions=()
 medium=$image
 sector=$(ans_reference volume.layout.sourceBlockBytes)
 first=$(ans_reference volume.layout.sourceFirstLBA)
-if [[ ${3:-} == --file || ${3:-} == --startup ]]; then
+if [[ ${3:-} == --file || ${3:-} == --startup || ${3:-} == --mount-root ]]; then
     backend=--native-${3#--}
+    if [[ $3 == --mount-root ]]; then
+        backend=--native-startup
+        rootOptions=(--verify-root=D16ANSRoot)
+    fi
     medium="$out/namespace.img"
     "$lab" storage-media "$image" "$medium" > "$out/source.json"
     "$lab" storage-media "$medium" "$out/second.img" > "$out/namespace.json"
@@ -123,7 +128,7 @@ function check_mounted_inode() {
 function start_ans_mount() {
     local native=$1 attempt
     "$lab" storage-volume-$profile "$inputs" "$image" "$out/$profile.img" \
-        "--mount=$session" "$backend=$native" > "$out/$profile.json" 2> "$out/lab.err" &
+        "--mount=$session" "${rootOptions[@]}" "$backend=$native" > "$out/$profile.json" 2> "$out/lab.err" &
     worker=$!
     for attempt in {1..200}; do
         if [[ -s $session ]]; then break; fi
@@ -160,8 +165,48 @@ grep -Fxq "vphone-t8110-lab: Native ANS DMA mismatch at LBA $(( $(ans_reference 
 mv "$session" "$out/divergent.ranges"
 print "Verified unaligned range and no partial response after a second-command DMA mismatch"
 
+if (( $#rootOptions )); then
+    # A partial response can touch the same DMA page as a complete block.
+    for last in 4094 4095; do
+        start_ans_mount "$medium"
+        "${client[@]}" --fail --range "0-$last" "$url" > "$out/short"
+        (( $(stat -f %z "$out/short") == last + 1 ))
+        [[ $(tail -1 "$session") == "0 $((last + 1)) 1 1" ]]
+        mv "$session" "$out/short-$last.ranges"
+        result=0
+        wait "$worker" || result=$?
+        worker=""
+        [[ $result == 1 && ! -s "$out/endpoint.json" && ! -e "$out/endpoint.img" ]]
+        missing=0
+        if (( last == 4095 )); then missing=$(ans_reference volume.metadata.blocks.1); fi
+        grep -Fxq "vphone-t8110-lab: ANS mount missing complete metadata block $missing" "$out/lab.err"
+    done
+    print "Rejected a partial container header and a complete header without checkpoint data"
+fi
+
+function check_ans_mount_root() {
+    local field count i block firstResponse lastResponse=0
+    for field in blocks inodeModes; do
+        plutil -extract "volume.metadata.$field" xml1 -o "$out/reference.plist" "$out/control.json"
+        plutil -extract "volume.mount.root.$field" xml1 -o "$out/observed.plist" "$out/$profile.json"
+        cmp "$out/reference.plist" "$out/observed.plist"
+    done
+    count=$(ans_reference volume.metadata.blocks)
+    (( count > 1 && $(ans_result volume.mount.root.firstResponses) == count ))
+    for ((i=0; i<count; i++)); do
+        block=$(ans_reference "volume.metadata.blocks.$i")
+        firstResponse=$(awk -v pos="$((block * 4096))" '
+            NR > 1 && $1 <= pos && $1 + $2 >= pos + 4096 { print NR - 1; exit }
+        ' "$out/$profile.ranges")
+        [[ -n $firstResponse && $firstResponse == $(ans_result "volume.mount.root.firstResponses.$i") ]]
+        if (( firstResponse > lastResponse )); then lastResponse=$firstResponse; fi
+    done
+    (( lastResponse <= atMount ))
+    print "Verified $profile root using $count metadata reads from complete responses through request $lastResponse of $atMount at mount"
+}
+
 for profile in endpoint ap-first masked smp; do
-    if [[ $backend == --native-startup ]]; then compare_ans_startup "$profile"; fi
+    if [[ ${3:-} == --startup ]]; then compare_ans_startup "$profile"; fi
     start_ans_mount "$medium"
     diskutil image attach --readOnly --nobrowse --mountPoint "$mounted" "$url" > "$out/$profile.attach"
     atMount=$(( $(wc -l < "$session") - 1 ))
@@ -218,6 +263,7 @@ for profile in endpoint ap-first masked smp; do
     (( $(ans_result volume.native.interrupts) == 6 + linear + reads ))
     (( $(ans_result timing.firstEvent) == 8 && $(ans_result volume.firstContainerEvent) == 11 ))
     [[ $(ans_result volume.native.guestIO) == true ]]
+    if (( $#rootOptions )); then check_ans_mount_root; fi
     if [[ $backend != --native-io ]]; then
         [[ $(shasum -a 256 "$medium") == "$diskHash" ]]
         fileBytes=$(ans_result volume.native.fileReadBytes)

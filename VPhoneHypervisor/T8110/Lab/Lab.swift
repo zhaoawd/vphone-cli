@@ -20,7 +20,7 @@ struct T8110Lab {
                 try report(media.layout)
                 return
             }
-            if (5 ... 8).contains(arguments.count), let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]), mode.usesVolume {
+            if (5 ... 9).contains(arguments.count), let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]), mode.usesVolume {
                 let nativeMode = VPhoneANSBoard.Mode.allCases.first { option in
                     arguments.count >= 6 && arguments.last?.hasPrefix(option.rawValue) == true
                 }
@@ -34,6 +34,14 @@ struct T8110Lab {
                 }
                 var session: String?
                 var metadataName: String?
+                var rootName: String?
+                if arguments.count >= 6, arguments.last?.hasPrefix("--verify-root=") == true {
+                    let name = String(arguments.removeLast().dropFirst("--verify-root=".count))
+                    guard arguments.count >= 6, !name.isEmpty, arguments.last?.hasPrefix("--mount=") == true else {
+                        throw VPhoneT8110Error("ANS root verification requires a mount and a volume name")
+                    }
+                    rootName = name
+                }
                 if arguments.count >= 6, arguments.last?.hasPrefix("--metadata=") == true {
                     let name = String(arguments.removeLast().dropFirst("--metadata=".count))
                     guard !name.isEmpty else { throw VPhoneT8110Error("Missing APFS metadata volume name") }
@@ -57,7 +65,7 @@ struct T8110Lab {
                 let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
                 let media = try readMedia(arguments[3])
                 let metadata = try metadataName.map { try VPhoneANSMetadata(media: media, name: $0) }
-                let mount = session.map { VPhoneANSMount(bytes: media.partition.count, session: $0) }
+                let mount = session.map { VPhoneANSMount(bytes: media.partition.count, session: $0, rootName: rootName) }
                 let volume = VPhoneANSVolume(media, metadata: metadata, mount: mount)
                 let board = try VPhoneD16Board(directory: directory)
                 let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode, volume: volume, delays: delays)
@@ -204,7 +212,7 @@ struct T8110Lab {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab storage-media <test.img> [new namespace.img]
-                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>|--mount=<new session file>] [--native=<second test.img>|--native-io=<second test.img>|--native-file=<namespace.img>|--native-startup=<namespace.img>]
+                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>|--mount=<new session file> [--verify-root=<volume name>]] [--native=<second test.img>|--native-io=<second test.img>|--native-file=<namespace.img>|--native-startup=<namespace.img>]
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab h26-gfx-<mode> <firmware directory>
                        vphone-t8110-lab gfx-isolation
