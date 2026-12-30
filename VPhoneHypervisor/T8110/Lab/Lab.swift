@@ -204,7 +204,7 @@ struct T8110Lab {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab storage-media <test.img> [new namespace.img]
-                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>|--mount=<new session file>] [--native=<second test.img>|--native-io=<second test.img>|--native-file=<namespace.img>]
+                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>|--mount=<new session file>] [--native=<second test.img>|--native-io=<second test.img>|--native-file=<namespace.img>|--native-startup=<namespace.img>]
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab h26-gfx-<mode> <firmware directory>
                        vphone-t8110-lab gfx-isolation

@@ -8,8 +8,10 @@ final class VPhoneANSBoard {
         case paired = "--native="
         case direct = "--native-io="
         case file = "--native-file="
+        case startup = "--native-startup="
 
         var guestIO: Bool { self != .paired }
+        var fileBacked: Bool { self == .file || self == .startup }
     }
 
     struct Report: Encodable {
@@ -24,6 +26,7 @@ final class VPhoneANSBoard {
         var firstMasked = false
         var guestIO: Bool?
         var fileReadBytes: UInt64?
+        var startupReplies: Int?
     }
 
     private let handle: OpaquePointer
@@ -44,9 +47,9 @@ final class VPhoneANSBoard {
         config.dram_base = ram.base
         config.dram_size = UInt64(ram.size)
         config.headless_cpu_sink = true
-        let media = try T8110Lab.readMedia(path, requireNamespace: mode == .file)
+        let media = try T8110Lab.readMedia(path, requireNamespace: mode.fileBacked)
         let created: OpaquePointer?
-        if mode == .file {
+        if mode.fileBacked {
             created = path.withCString { file in
                 var disk = config
                 disk.ans_disk_path = file
@@ -60,7 +63,7 @@ final class VPhoneANSBoard {
             throw VPhoneT8110Error("Could not create native ANS board")
         }
         let memory = vphone_t8110_board_ram(native)
-        let attached = mode == .file || media.image.withUnsafeBytes {
+        let attached = mode.fileBacked || media.image.withUnsafeBytes {
             vphone_t8110_board_attach_ans_disk_memory(native, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, true)
         }
         guard attached, vphone_t8110_ram_size(memory) == config.dram_size,
@@ -79,6 +82,7 @@ final class VPhoneANSBoard {
     deinit { vphone_t8110_board_destroy(handle) }
 
     var guestDMA: UnsafeRawPointer? { guestIO ? UnsafeRawPointer(dma) : nil }
+    var drivesStartup: Bool { mode == .startup }
 
     private var pending: Bool { vphone_t8110_aic2_is_pending(vphone_t8110_board_aic2(handle)) }
 
@@ -192,6 +196,13 @@ final class VPhoneANSBoard {
                   ready == peer.ready else {
                 throw VPhoneT8110Error("Native ANS initialization mismatch at sample \(report.bootStatus.count)")
             }
+            if drivesStartup {
+                // Keep the independent Swift readiness policy as a control.
+                guard value == (ready ? observed : 0), !enabled, !pending,
+                      ram.withReadOnlyMapping({ memcmp(dma, $0, ram.size) == 0 }) else {
+                    throw VPhoneT8110Error("Unexpected ANS activity before controller setup")
+                }
+            }
             report.bootStatus.append(observed)
             report.rtkitReady.append(state.ans_rtkit_ready)
             report.serviceReady.append(ready)
@@ -209,14 +220,15 @@ final class VPhoneANSBoard {
             if address == asc.base + 0x8838 {
                 mask = 0xFF
                 guard (observed >> 52) & 15 == 1 else { throw VPhoneT8110Error("Native ANS FIFO count mismatch") }
+                if drivesStartup { report.startupReplies = (report.startupReplies ?? 0) + 1 }
             }
             guard observed & mask == value & mask else {
                 throw VPhoneT8110Error("Native ANS response mismatch at \(String(address, radix: 16))")
             }
             if claim { report.interrupts += 1 }
         }
-        // Retain the Swift startup observations, including its delayed
-        // boot status. Source NVMe register reads and IACK from the board.
+        if drivesStartup { return observed }
+        // Other profiles keep the Swift boot status and ASC responses.
         return guestIO && !mailbox && address != nvme.base + 0x1300 ? observed : value
     }
 
@@ -238,11 +250,14 @@ final class VPhoneANSBoard {
               result.ans_nvme_writes == 0, result.aic_events == report.interrupts,
               result.unhandled_mmio == 0 else { throw VPhoneT8110Error("Incomplete native ANS comparison") }
         if guestIO { report.guestIO = true }
-        let expectedBytes = mode == .file ? UInt64(blocks * VPhoneNVMMU.page) : 0
+        if drivesStartup, report.startupReplies != 5 || report.bootStatus.count != 8 {
+            throw VPhoneT8110Error("Incomplete native ANS startup")
+        }
+        let expectedBytes = mode.fileBacked ? UInt64(blocks * VPhoneNVMMU.page) : 0
         guard result.ans_file_read_bytes == expectedBytes else {
             throw VPhoneT8110Error("Unexpected ANS namespace file read count")
         }
-        if mode == .file { report.fileReadBytes = result.ans_file_read_bytes }
+        if mode.fileBacked { report.fileReadBytes = result.ans_file_read_bytes }
         return report
     }
 }

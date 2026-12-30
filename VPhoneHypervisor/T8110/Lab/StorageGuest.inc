@@ -22,7 +22,9 @@ LansPower:
     tbz w9, #2, LansStartASC
     ldr x8, [x12, #40]
     ldr w8, [x8, #0x1300]
-    cbnz w8, Lfailed
+    ldr w17, [x12, #152]
+    cmp w8, w17
+    b.ne Lfailed
 LansStartASC:
     ldr x14, [x12, #32]
     ldp x21, x22, [x12, #48]
@@ -45,15 +47,24 @@ LansTwoPages:
     adr x16, LansAPFirstEnd
     b Lstep
 
-// Between management messages the boot status must stay clear, even
-// after the endpoint map and one of the two power acknowledgments.
+// A prebooted ASC reports the magic value throughout negotiation.
+// Check its pre-pop count on each reply and still finish every step.
+// The other profiles retain the zero intermediate status check.
 LansNext:
+    ldr w17, [x12, #152]
+    cbz w17, LansNextStatus
+    cbz x18, LansNextStatus
+    ubfx x8, x20, #52, #4
+    cmp x8, #1
+    b.ne Lfailed
+LansNextStatus:
     cmp x15, x16
     b.hs LansSetup
     tbz w9, #2, Lstep
     ldr x8, [x12, #40]
     ldr w8, [x8, #0x1300]
-    cbnz w8, Lfailed
+    cmp w8, w17
+    b.ne Lfailed
     b Lstep
 
 LansSetup:

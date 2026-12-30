@@ -16,32 +16,18 @@ create_ans_root_fixture "$out" "$pages"
 
 function native_field() { plutil -extract "volume.native.$1" raw -o - "$out/paired.json"; }
 
-function normalize_native_report() {
-    local report=$1 profile=$2 i
-    plutil -convert xml1 -o "$out/$report.plist" "$out/$report.json"
-    if [[ $profile == smp ]]; then
-        # Independently scheduled vCPUs can receive an IPI before WFI.
-        # Keep every delivery, slice, CRC and acknowledgment in the diff.
-        [[ $(plutil -extract cluster.acknowledged raw -o - "$out/$report.json") == 192 ]]
-        for i in {0..5}; do
-            plutil -remove "cluster.cores.$i.waits" "$out/$report.plist"
-            plutil -remove "cluster.cores.$i.earlyReturns" "$out/$report.plist"
-        done
-    fi
-}
-
 for profile in endpoint ap-first masked smp; do
     for steps in 0,0,0 2,3,4 4,4,4; do
         mode=storage-volume-$profile
         "$lab" "$mode" "$inputs" "$out/test.img" "$out/control.img" "--steps=$steps" > "$out/control.json"
         "$lab" "$mode" "$inputs" "$out/test.img" "$out/paired.img" "--steps=$steps" "--native=$out/test.img" > "$out/paired.json"
         cmp "$out/control.img" "$out/paired.img"
-        normalize_native_report control "$profile"
-        normalize_native_report paired "$profile"
+        normalize_native_report "$out/control" "$profile"
+        normalize_native_report "$out/paired" "$profile"
         if [[ $steps == 0,0,0 ]]; then
             "$lab" "$mode" "$inputs" "$out/test.img" "$out/direct.img" "--native-io=$out/test.img" > "$out/direct.json"
             cmp "$out/control.img" "$out/direct.img"
-            normalize_native_report direct "$profile"
+            normalize_native_report "$out/direct" "$profile"
             [[ $(plutil -extract volume.native.guestIO raw -o - "$out/direct.plist") == true ]]
             plutil -remove volume.native.guestIO "$out/direct.plist"
             diff -u "$out/paired.plist" "$out/direct.plist"

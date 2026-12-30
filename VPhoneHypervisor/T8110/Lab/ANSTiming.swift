@@ -42,10 +42,11 @@ extension VPhoneANSGuest {
                 try guest.verifyBeforeSetup()
                 let asc = try bus.coprocessor(.storage)
                 let peer = asc.service
+                let prebooted = guest.volume?.native?.drivesStartup == true
                 if guest.mode.storageProfile == .endpoint1, bootStatus.isEmpty {
                     if management == nil { management = [] }
                     let index = management?.count ?? 0
-                    let expected: UInt64 = peer.ready && guest.delays?.boot == 0 ? 0xDE71_CE55 : 0
+                    let expected: UInt64 = prebooted || (peer.ready && guest.delays?.boot == 0) ? 0xDE71_CE55 : 0
                     guard peer.storageProfile == .endpoint1, index < 8, peer.ready == (index == 7),
                           value == expected, bus.events == 1, try !bus.irq else {
                         throw VPhoneT8110Error("Unexpected ANS endpoint readiness at sample \(index)")
@@ -55,7 +56,7 @@ extension VPhoneANSGuest {
                                              started: peer.started.contains(0x20)))
                 }
                 if peer.ready { bootStatus.append(value) }
-                else if value != 0 { throw VPhoneT8110Error("ANS status before RTKit power") }
+                else if !prebooted, value != 0 { throw VPhoneT8110Error("ANS status before RTKit power") }
                 return
             }
             if !store, address == nvme + 0x1C {

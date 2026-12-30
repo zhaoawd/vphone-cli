@@ -41,8 +41,8 @@ backend=--native-io
 medium=$image
 sector=$(ans_reference volume.layout.sourceBlockBytes)
 first=$(ans_reference volume.layout.sourceFirstLBA)
-if [[ ${3:-} == --file ]]; then
-    backend=--native-file
+if [[ ${3:-} == --file || ${3:-} == --startup ]]; then
+    backend=--native-${3#--}
     medium="$out/namespace.img"
     "$lab" storage-media "$image" "$medium" > "$out/source.json"
     "$lab" storage-media "$medium" "$out/second.img" > "$out/namespace.json"
@@ -62,7 +62,7 @@ if [[ ${3:-} == --file ]]; then
     printf '\001' | dd of="$out/second.img" bs=1 seek=512 conv=notrunc 2>/dev/null
     result=0
     "$lab" storage-volume-endpoint "$inputs" "$image" "$out/unexpected.img" \
-        "--native-file=$out/second.img" > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
+        "$backend=$out/second.img" > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
     [[ $result == 1 && ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" ]]
     grep -Fxq 'vphone-t8110-lab: Native ANS file requires a normalized 4 KiB namespace' "$out/rejected.err"
     print "Verified repeatable 4 KiB GPT layout, intact partition, exclusive creation and file format rejection"
@@ -89,6 +89,28 @@ for control in shadow existing; do
         [[ ! -e $session ]]
     fi
 done
+
+function compare_ans_startup() {
+    local profile=$1 pathMode report i
+    for pathMode in file startup; do
+        report="$out/$profile-$pathMode"
+        "$lab" "storage-volume-$profile" "$inputs" "$image" "$report.img" --metadata=D16ANSRoot \
+            "--native-$pathMode=$medium" > "$report.json"
+        cmp "$out/control.img" "$report.img"
+        normalize_native_report "$report" "$profile"
+    done
+    # Check both policies before removing the two startup differences.
+    local baseline="$out/$profile-file.plist" native="$out/$profile-startup.plist"
+    for i in {0..6}; do
+        (( $(plutil -extract "timing.management.$i.status" raw -o - "$baseline") == 0 ))
+        (( $(plutil -extract "timing.management.$i.status" raw -o - "$native") == 0xde71ce55 ))
+        plutil -replace "timing.management.$i.status" -integer 0 "$native"
+    done
+    (( $(plutil -extract volume.native.startupReplies raw -o - "$native") == 5 ))
+    plutil -remove volume.native.startupReplies "$native"
+    diff -u "$baseline" "$native"
+    print "Matched $profile metadata, queues, interrupts and readback across both startup policies"
+}
 
 function check_mounted_inode() {
     local inode mode
@@ -139,6 +161,7 @@ mv "$session" "$out/divergent.ranges"
 print "Verified unaligned range and no partial response after a second-command DMA mismatch"
 
 for profile in endpoint ap-first masked smp; do
+    if [[ $backend == --native-startup ]]; then compare_ans_startup "$profile"; fi
     start_ans_mount "$medium"
     diskutil image attach --readOnly --nobrowse --mountPoint "$mounted" "$url" > "$out/$profile.attach"
     atMount=$(( $(wc -l < "$session") - 1 ))
@@ -195,11 +218,23 @@ for profile in endpoint ap-first masked smp; do
     (( $(ans_result volume.native.interrupts) == 6 + linear + reads ))
     (( $(ans_result timing.firstEvent) == 8 && $(ans_result volume.firstContainerEvent) == 11 ))
     [[ $(ans_result volume.native.guestIO) == true ]]
-    if [[ $backend == --native-file ]]; then
+    if [[ $backend != --native-io ]]; then
         [[ $(shasum -a 256 "$medium") == "$diskHash" ]]
         fileBytes=$(ans_result volume.native.fileReadBytes)
         (( fileBytes == (11 + blocks + pages) * 4096 ))
         print "Verified $profile with $fileBytes bytes read from the native namespace file"
+    fi
+    if [[ $backend == --native-startup ]]; then
+        (( $(ans_result volume.native.startupReplies) == 5 ))
+        [[ $(ans_result volume.native.rtkitReady.5) == true && $(ans_result volume.native.serviceReady.6) == false ]]
+        [[ $(ans_result volume.native.serviceReady.7) == true ]]
+        for i in {0..7}; do
+            (( $(ans_result timing.management.$i.status) == 0xde71ce55 ))
+        done
+        print "Verified $profile with eight preboot status samples and five native RTKit replies"
+    else
+        (( $(ans_result timing.management.0.status) == 0 && $(ans_result timing.management.6.status) == 0 ))
+        (( $(ans_result timing.management.7.status) == 0xde71ce55 ))
     fi
     if [[ $profile == masked ]]; then [[ $(ans_result volume.native.firstMasked) == true ]]; fi
     if [[ $profile == smp ]]; then (( $(ans_result cluster.acknowledged) == 192 )); fi
