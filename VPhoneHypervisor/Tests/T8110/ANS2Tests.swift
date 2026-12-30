@@ -22,6 +22,7 @@ func testANS2(_ board: VPhoneD16Board) throws {
     try exerciseANS2(board, ram: joined.dma, parameters: parameters.base)
     try check(try parameters.copy(at: parameters.base, count: header.count) == header)
     print("Verified pending ANS2 reads across clock stop, power loss and queue rebuild in both DMA layouts")
+    print("Verified ANS2 offline accesses and queue restart after RTKit AP power withdrawal with PMGR active")
     let limit = try VPhoneDeviceRAM(base: control.base, size: (256 << 20) - 0x50000)
     let last = try VPhoneANSMemory(after: limit)
     try check(last.dma.base + UInt64(last.dma.size) == 0x8_1000_0000)
@@ -78,10 +79,22 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
     func set(_ offset: UInt64, _ value: UInt64, _ size: UInt32 = 4) throws {
         try bus.write(base + offset, size: size, value: value)
     }
+    func checkOffline() throws {
+        func offline(_ access: () throws -> Void) throws {
+            do {
+                try access()
+                throw TestFailure("ANS access accepted while RTKit was offline")
+            } catch let error as VPhoneT8110Error where error.description == "ANS RTKit offline" {}
+        }
+        try check(try read(0x1300) == 0 && !bus.irq)
+        try offline { _ = try read(0x1C) }
+        try offline { try set(0x24908, 1) }
+        try offline { try set(0x14, 0x460001) }
+        try offline { try set(0x24910, 1) }
+    }
     try rejects { _ = try read(0x1300) }
     try bus.activate(.storage)
-    try check(try read(0x1300) == 0)
-    try rejects { try set(0x14, 0x460001) }
+    try checkOffline()
     _ = try VPhoneRTKitDiagnostic(bus, .storage).start()
     try check(try read(0x1300) == 0xDE71CE55 && read(0, 8) & 0xFFFF == 63)
     try bus.write(aic + 0x14, size: 4, value: 1)
@@ -397,21 +410,54 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
             try rejects { _ = try read(0x1C) }
         }
     }
-    _ = try VPhoneRTKitDiagnostic(bus, .storage).start()
-    try check(try !bus.irq && read(0x1C) == 0 && read(0x14) == 0 && read(0x28, 8) == 0)
-    try rejects { try set(0x100C, 3) }
-    try rejects { try set(0x24910, 1) }
-    try rejects { try set(0x14, 0x460001) }
-    try configure()
-    try set(0x28, admin, 8)
-    try set(0x14, 0x460001)
-    ordinal = 0
-    try issue(9, 7)
-    try issue(5, 0x30001, 3, pointer: ioCQ)
-    try issue(1, 0x30001, 0x10001, pointer: io)
-    try post(1, 2, data, 15, 0, ns: 1, data: true)
-    try complete(0, 1, data: true)
-    try check(try bus.events == beforePowerChange + 5 && ram.copy(at: data, count: 4096) == image[15 * 4096 ..< 16 * 4096])
+    func restartQueues(staleHead: UInt64, block: Int) throws {
+        try check(try !bus.irq && read(0x1300) == 0xDE71CE55 && read(0x1C) == 0)
+        try check(try read(0x14) == 0 && read(0x28, 8) == 0 && read(0x24908) == 0)
+        try rejects { try set(0x100C, staleHead) }
+        try rejects { try set(0x24910, 1) }
+        try rejects { try set(0x28118, 1) }
+        try rejects { try set(0x14, 0x460001) }
+        try configure()
+        try set(0x28, admin, 8)
+        try set(0x14, 0x460001)
+        ordinal = 0
+        try issue(9, 7)
+        try issue(5, 0x30001, 3, pointer: ioCQ)
+        try issue(1, 0x30001, 0x10001, pointer: io)
+        try post(1, 2, data, UInt32(block), 0, ns: 1, data: true)
+        try complete(0, 1, data: true)
+        try check(try ram.copy(at: data, count: 4096) == image[block * 4096 ..< (block + 1) * 4096])
+    }
+    let peer = try VPhoneRTKitDiagnostic(bus, .storage)
+    _ = try peer.start()
+    try restartQueues(staleHead: 3, block: 15)
+    try check(bus.events == beforePowerChange + 5)
+
+    // Keep the ASC running and all PMGR switches active. A repeated
+    // AP-on request must leave the pending completion alone.
+    func requestAP(_ state: UInt64) throws {
+        let request = 11 << 52 | state
+        try peer.send(request)
+        try check(try peer.receive() == .init(endpoint: 0, data: request))
+    }
+    try bus.write(sart + 64, size: 4, value: data >> 12)
+    try bus.write(sart + 128, size: 4, value: 1)
+    try bus.write(sart, size: 4, value: 255)
+    try post(1, 2, data, 16, 0, ns: 1, data: true)
+    try checkEntry(1, 1, data: true)
+    try check(try bus.irq && ram.copy(at: data, count: 4096) == image[16 * 4096 ..< 17 * 4096])
+    let pendingRead = try ram.copy(at: ram.base, count: ram.size)
+    try requestAP(0x20)
+    try check(try bus.irq && read(0x1C) == 1)
+    try requestAP(0)
+    try checkOffline()
+    for gate in gates { try check(try bus.read(gate, size: 4) == 0xFF) }
+    try check(try bus.read(asc, size: 4) == 16 && bus.read(sart, size: 4) == 255)
+    try requestAP(0x20)
+    try check(try !bus.irq && bus.events == beforePowerChange + 5)
+    try check(try ram.copy(at: ram.base, count: ram.size) == pendingRead)
+    try restartQueues(staleHead: 2, block: 17)
+    try check(bus.events == beforePowerChange + 9)
     ram.invalidate()
     try rejects { _ = try read(0x1300) }
 }
