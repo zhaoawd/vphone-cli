@@ -426,6 +426,10 @@ LansAwaitIRQ:
     cbnz x27, Lfailed
     ldr w8, [x12, #136]
     tbz w8, #4, Lfailed
+    tbz w8, #8, LansWaitStep
+    ldr w8, [x2, #12]            // First I/O tag and CQ status
+    cbnz w8, LansVolumePolled
+LansWaitStep:
     cbz w20, LansTimeout
     sub w20, w20, #1
     hvc #10

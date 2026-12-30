@@ -10,7 +10,7 @@ final class VPhoneANSVolume {
         let crc32: UInt32
     }
 
-    private enum Phase { case idle, waiting, posted, delivered, invalidated, acknowledged, stopped, verified }
+    private enum Phase { case idle, waiting, polled, posted, delivered, invalidated, acknowledged, stopped, verified }
     private var phase = Phase.idle
     private var completed = 0
     private var transferred = 0
@@ -72,6 +72,8 @@ final class VPhoneANSVolume {
             }
             if completed == 3 { firstContainerEvent = bus.events }
             phase = .delivered
+        } else if store, address == nvme + 0x10, phase == .polled, value == 1, bus.events == 7, try bus.irq {
+            phase = .posted
         } else if store, address == nvme + 0x28118, phase == .delivered, value == slot {
             phase = .invalidated
         } else if store, address == nvme + 0x100C, phase == .invalidated, value == (slot + 1) % 4 {
@@ -88,8 +90,8 @@ final class VPhoneANSVolume {
     }
 
     // Called before injecting the IRQ. Only the first request can be deferred.
-    func capture(_ bus: VPhoneD16Bus, _ ram: VPhoneDeviceRAM) throws {
-        guard phase == .waiting, try bus.irq, bus.events == completed + 7 else {
+    func capture(_ bus: VPhoneD16Bus, _ ram: VPhoneDeviceRAM, masked: Bool = false) throws {
+        guard phase == .waiting, try bus.irq != masked, bus.events == completed + 7 else {
             throw VPhoneT8110Error("Missing ANS volume completion")
         }
         let slot = completed % 4
@@ -103,16 +105,18 @@ final class VPhoneANSVolume {
         if completed >= 3 { readback.append(bytes.prefix(count * page)) }
         transferred += count
         lastReadBlocks = count
-        phase = .posted
+        phase = masked ? .polled : .posted
     }
 
     func checkHeader(_ checksum: UInt64) throws -> Int {
         let bytes = 2 * VPhoneNVMMU.page
-        guard phase == .idle, completed == 1, !headerChecked,
+        let polled = phase == .polled && completed == 0
+        guard polled || (phase == .idle && completed == 1), !headerChecked,
               checksum == VPhoneANSMedia.crc(window.prefix(bytes)) else {
             throw VPhoneT8110Error("Incomplete EL1 ANS volume header check")
         }
-        headerChecked = true
+        // Only the check after IRQ acknowledgment permits reuse of the window.
+        if !polled { headerChecked = true }
         return bytes
     }
 

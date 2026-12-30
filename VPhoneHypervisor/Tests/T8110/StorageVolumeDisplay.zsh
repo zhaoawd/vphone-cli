@@ -27,7 +27,7 @@ for frames option in 6 --display-wake 82 --display-redraw-modes; do
     args=(dcp-frames-metal "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib"
           "$frames" "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm --frame-compute)
     "$lab" "${args[@]}" --storage-timing > "$out/display.json"
-    for profile in volume endpoint ap-first smp; do
+    for profile in volume endpoint ap-first masked smp; do
         flag=--storage-volume
         if [[ $profile != volume ]]; then flag+="-$profile"; fi
         "$lab" "${args[@]}" "$flag=$out/test.img" > "$out/joined.json"

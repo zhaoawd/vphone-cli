@@ -30,6 +30,7 @@ struct VPhoneANSGuest {
         case volume = "storage-volume"
         case volumeEndpoint = "storage-volume-endpoint"
         case volumeAPFirst = "storage-volume-ap-first"
+        case volumeMasked = "storage-volume-masked"
         case volumeSMP = "storage-volume-smp"
         case volumeMismatch = "storage-volume-smp-mismatch"
         case timingRange = "storage-timing-range"
@@ -72,13 +73,14 @@ struct VPhoneANSGuest {
         }
         var requiresFrame: Bool { control != nil && control?.role != .storage }
         var storageProfile: VPhoneRTKit.StorageProfile {
-            self == .volumeEndpoint || self == .volumeAPFirst || checksVolumeOnCores ? .endpoint1 : .management
+            self == .volumeEndpoint || self == .volumeAPFirst || self == .volumeMasked || checksVolumeOnCores
+                ? .endpoint1 : .management
         }
         var checksVolumeOnCores: Bool { self == .volumeSMP || self == .volumeMismatch }
         var usesVolume: Bool { self == .volume || storageProfile == .endpoint1 }
         var delays: VPhoneANS2.Delays? {
             switch self {
-            case .timing, .volume, .volumeEndpoint, .volumeAPFirst, .volumeSMP, .volumeMismatch,
+            case .timing, .volume, .volumeEndpoint, .volumeAPFirst, .volumeMasked, .volumeSMP, .volumeMismatch,
                  .timingRange, .bootTimeout, .enableTimeout, .readTimeout:
                 .init(boot: self == .bootTimeout ? 5 : 2, enable: self == .enableTimeout ? 5 : 3,
                       firstRead: self == .readTimeout ? 5 : 4)
@@ -274,6 +276,7 @@ struct VPhoneANSGuest {
             // Bits 6 and 7 select the two-page endpoint map and AP power order.
             if mode.storageProfile == .endpoint1 { checks |= 64 }
             if mode == .volumeAPFirst { checks |= 128 }
+            if mode == .volumeMasked { checks |= 256 } // Poll the first CQ entry with IRQ delivery masked.
             try parameters.storeWord(checks, at: parameters.base + 136)
         }
         if let window = mode.wrongWindow {

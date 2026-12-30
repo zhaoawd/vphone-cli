@@ -590,6 +590,15 @@ struct VPhoneD16Diagnostic {
                 try display?.poll()
             case 0x16:
                 let hvc = syndrome & 0xFFFF
+                if hvc == 14 {
+                    guard let storage, result.timing != nil, try get(HV_REG_X16) == 0,
+                          try get(HV_REG_X6) == bus.events else {
+                        throw VPhoneT8110Error("Unexpected ANS masked CQ checkpoint")
+                    }
+                    let checksum = try get(HV_REG_X13)
+                    try result.timing?.pollFirst(checksum, bus, storage)
+                    continue
+                }
                 if hvc == 13 {
                     guard let volume = storage?.volume, let timing = result.timing,
                           timing.rearmed, timing.firstComparedBytes == nil, timing.firstEvent == bus.events,

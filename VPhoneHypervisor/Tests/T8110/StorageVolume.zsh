@@ -18,9 +18,9 @@ function finish_ans_volume() {
         print -u2 "Retained ANS volume reports in $out"
         return
     fi
-    rm -f "$out/source"/{D16Probe.txt,Pages.dat} "$out"/{test,readback,damaged,endpoint,ap-first,smp}.img \
+    rm -f "$out/source"/{D16Probe.txt,Pages.dat} "$out"/{test,readback,damaged,endpoint,ap-first,masked,smp}.img \
           "$out"/{display,joined}.json \
-          "$out"/{endpoint,ap-first,smp}.json \
+          "$out"/{endpoint,ap-first,masked,smp}.json \
           "$out"/{media,volume,rejected,control}.json "$out"/{volume,control,info}.plist "$out/rejected.err"
     rmdir "$out/source" "$out"
 }
@@ -112,6 +112,19 @@ for profile in endpoint ap-first; do
     done
     print "Verified deferred IOP reply, $profile order, matching admin and I/O completions and identical APFS bytes"
 done
+
+# The AP masks INTMS, reads it back, polls the CQ and checks both blocks
+# before writing INTMC. The IRQ sequence and readback must stay unchanged.
+"$lab" storage-volume-masked "$inputs" "$out/test.img" "$out/masked.img" > "$out/masked.json"
+cmp "$out/endpoint.img" "$out/masked.img"
+base=$(plutil -extract mmio raw -o - "$out/endpoint.json")
+plutil -convert xml1 -o "$out/control.plist" "$out/endpoint.json"
+plutil -replace mmio -integer $((base + 3)) "$out/control.plist"
+plutil -insert timing.eventsAtMask -integer 7 "$out/control.plist"
+plutil -insert timing.firstPolledBytes -integer 8192 "$out/control.plist"
+plutil -convert xml1 -o "$out/volume.plist" "$out/masked.json"
+diff -u "$out/control.plist" "$out/volume.plist"
+print "Verified 8192 bytes and the first CQ entry while masked, then the same read IRQ and acknowledgments"
 
 function volume_smp_field() { plutil -extract "$1" raw -o - "$out/smp.json"; }
 "$lab" storage-volume-smp "$inputs" "$out/test.img" "$out/smp.img" > "$out/smp.json"

@@ -57,7 +57,7 @@ function check_volume_steps() {
     (( ++successes ))
 }
 
-for profile in endpoint ap-first volume; do
+for profile in endpoint ap-first volume masked; do
     successes=0
     bootTimeouts=0
     enableTimeouts=0

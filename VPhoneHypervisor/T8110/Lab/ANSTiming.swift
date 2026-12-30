@@ -24,6 +24,8 @@ extension VPhoneANSGuest {
         var adminEvents = [Int]()
         var steps = [0, 0, 0]
         var submitted = false
+        var eventsAtMask: Int?
+        var firstPolledBytes: Int?
         var firstBlocks: Int?
         var firstEvent: Int?
         var invalidated = false
@@ -77,12 +79,23 @@ extension VPhoneANSGuest {
                     }
                 }
                 adminOpcodes.append(command[0])
+            } else if store, address == nvme + 0x0C {
+                guard guest.mode == .volumeMasked, !submitted, adminEvents.count == 6, eventsAtMask == nil,
+                      value == 1, bus.events == 7, try !bus.irq else {
+                    throw VPhoneT8110Error("Unexpected ANS interrupt mask before first read")
+                }
+                eventsAtMask = bus.events
             } else if store, address == nvme + 0x24910 {
                 guard !submitted, adminEvents.count == 6, value == 0 else {
                     throw VPhoneT8110Error("Unexpected initial ANS read doorbell")
                 }
                 submitted = true
-                if let volume = guest.volume, guest.delays?.firstRead == 0 {
+                if guest.mode == .volumeMasked {
+                    guard eventsAtMask == 7, try !bus.irq else {
+                        throw VPhoneT8110Error("ANS first read submitted without masking")
+                    }
+                    if guest.delays?.firstRead != 0 { try checkPending(bus, guest) }
+                } else if let volume = guest.volume, guest.delays?.firstRead == 0 {
                     try captureFirst(volume, bus, guest)
                 } else {
                     try checkPending(bus, guest)
@@ -114,6 +127,17 @@ extension VPhoneANSGuest {
                     throw VPhoneT8110Error("Unexpected ANS first completion acknowledgment")
                 }
             }
+        }
+
+        mutating func pollFirst(_ checksum: UInt64, _ bus: VPhoneD16Bus, _ guest: VPhoneANSGuest) throws {
+            guard guest.mode == .volumeMasked, let volume = guest.volume, submitted, eventsAtMask == bus.events,
+                  firstPolledBytes == nil, firstBlocks == nil, firstEvent == nil,
+                  let delays = guest.delays, steps[2] == delays.firstRead else {
+                throw VPhoneT8110Error("Unexpected ANS masked first read")
+            }
+            try volume.capture(bus, guest.memory.dma, masked: true)
+            firstPolledBytes = try volume.checkHeader(checksum)
+            firstBlocks = 2
         }
 
         private mutating func captureFirst(_ volume: VPhoneANSVolume, _ bus: VPhoneD16Bus, _ guest: VPhoneANSGuest) throws {
@@ -155,6 +179,7 @@ extension VPhoneANSGuest {
             steps[phase] += 1
             try bus.advanceANS()
             if submitted, try bus.irq {
+                guard guest.mode != .volumeMasked else { throw VPhoneT8110Error("ANS IRQ while masked") }
                 if let volume = guest.volume {
                     try captureFirst(volume, bus, guest)
                     return nil

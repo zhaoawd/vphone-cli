@@ -2,6 +2,13 @@
 // and w18 is the zero-based length. The read-only window at x29 is
 // reused only after the AP has handled and acknowledged the IRQ.
 LansVolume:
+    tbz w8, #8, LansVolumeStart
+    mov w8, #1
+    str w8, [x14, #0xc]         // Mask the controller after the sixth admin IRQ.
+    ldr w8, [x14, #0xc]
+    cmp w8, #1
+    b.ne Lfailed
+LansVolumeStart:
     mov x27, #0
     mov w18, #1
     bl LansVolumeRead
@@ -122,6 +129,28 @@ LansVolumeData:
     lsl x9, x9, #12
     msr tpidr_el0, x9            // Bytes included in the final CRC
     b LansChecksum
+
+// The first entry must show tag zero, success and phase one. Check
+// the DMA window before allowing the usual IRQ handler to consume it.
+LansVolumePolled:
+    cmp w8, #0x10000
+    b.ne Lfailed
+    dmb sy
+    mov x20, x30
+    mov w13, #-1
+    mov x8, x29
+    mov x9, #8192
+    bl LansVolumeCRC
+    mvn w13, w13
+    mov x30, x20
+    hvc #14
+    mov w13, #0                 // Restore the tag for LansIRQ.
+    mov w8, #1
+    str w8, [x14, #0x10]
+    isb
+    cmp w6, w28
+    b.ne Lfailed
+    b LansPosted
 
 LansVolumeHeader:
     adr x8, LansVolumeSignature
