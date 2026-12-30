@@ -185,7 +185,7 @@ extension VPhoneD16Board {
                         references: [String: UInt64], includeBootProperties: Bool = false,
                         uatCarveoutBase: UInt64? = nil, includeDARTIDs: Bool = false,
                         markBootCPURunning: Bool = false, seedEntropy: Bool = false,
-                        seedNVRAM: Bool = false) throws -> Data {
+                        seedNVRAM: Bool = false, includePlatformProperties: Bool = false) throws -> Data {
         guard let root = original.withUnsafeBytes({
             vphone_dt_parse($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
         }) else { throw VPhoneT8110Error("Missing AP template tree") }
@@ -298,6 +298,51 @@ extension VPhoneD16Board {
             withUnsafeBytes(of: bankCount.littleEndian) { vphone_dt_set_prop(chosen.pointer, "nvram-bank-count", $0.baseAddress, 4) }
             guard try chosen.word("nvram-bank-size") == proxySize, try chosen.word("nvram-bank-count") == bankCount else {
                 throw VPhoneT8110Error("Failed to set /chosen NVRAM bank metadata")
+            }
+        }
+        if includePlatformProperties {
+            // Mirror iBoot 24 MHz clock frequencies, AIC2 iack offset (0x8000), and PMGR
+            // voltage-states%u tables (H26 D16AP platform bring-up).
+            let timebaseHz: UInt64 = 24_000_000
+            let freq32 = UInt32(timebaseHz).littleEndian
+            let freq64 = timebaseHz.littleEndian
+            let cpu0 = try tree.child("cpus").child("cpu0")
+            for key in ["clock-frequency", "memory-frequency", "bus-frequency",
+                        "peripheral-frequency", "fixed-frequency", "timebase-frequency"] {
+                withUnsafeBytes(of: freq64) { vphone_dt_set_prop(cpu0.pointer, key, $0.baseAddress, 8) }
+            }
+            let bus = try tree.child("arm-io")
+            withUnsafeBytes(of: freq32) { vphone_dt_set_prop(tree.pointer, "clock-frequency", $0.baseAddress, 4) }
+            withUnsafeBytes(of: freq32) { vphone_dt_set_prop(bus.pointer, "usbphy-frequency", $0.baseAddress, 4) }
+            let aic = try bus.child("aic")
+            let iackOffset = VPhoneAIC2.iackOffset.littleEndian
+            withUnsafeBytes(of: iackOffset) { vphone_dt_set_prop(aic.pointer, "aic-iack-offset", $0.baseAddress, 8) }
+            let pmgr = try bus.child("pmgr")
+            let defaultStates: [UInt32] = [
+                600_000_000, 700,
+                900_000_000, 800,
+                1_200_000_000, 900,
+                1_500_000_000, 1000,
+            ]
+            var statesBytes = Data(capacity: defaultStates.count * 4)
+            for s in defaultStates {
+                withUnsafeBytes(of: s.littleEndian) { statesBytes.append(contentsOf: $0) }
+            }
+            let zeroPlaceholder = Data(count: 8)
+            func populateVoltageStates(_ name: String) {
+                let existing = try? Data(pmgr.bytes(name))
+                if existing == nil || existing == zeroPlaceholder {
+                    statesBytes.withUnsafeBytes {
+                        vphone_dt_set_prop(pmgr.pointer, name, $0.baseAddress, UInt32($0.count))
+                    }
+                }
+            }
+            if let perfDomains = try? Data(pmgr.bytes("perf-domains")),
+               perfDomains.count >= 28, perfDomains.count.isMultiple(of: 28) {
+                for off in stride(from: 0, to: perfDomains.count, by: 28) {
+                    populateVoltageStates("voltage-states\(perfDomains[off])")
+                }
+                populateVoltageStates("voltage-states9")
             }
         }
         guard try memory.words("reg", UInt64.self) == [base, size] else { throw VPhoneT8110Error("Invalid AP RAM range") }

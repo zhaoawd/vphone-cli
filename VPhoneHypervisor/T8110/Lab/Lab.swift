@@ -80,7 +80,7 @@ struct T8110Lab {
                           "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6, "dcp-frame": 5, "dcp-frame-reference": 5,
                           "dcp-frames": 6, "dcp-frames-metal": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
-                          "ap-map": 3]
+                          "ap-map": 3, "ap-platform-map": 3]
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
             let apModes = VPhoneAPEntry.Mode.allCases.map(\.rawValue)
@@ -246,6 +246,8 @@ struct T8110Lab {
             case "ap-map":
                 let ap = try VPhoneAPMemory(VPhoneD16BootPlan(directory: directory))
                 try report(ap.report)
+            case "ap-platform-map":
+                try report(VPhoneAPEntry.platformMap(VPhoneD16BootPlan(directory: directory)))
             case _ where apCommand:
                 guard let mode = VPhoneAPEntry.Mode(rawValue: arguments[1]) else { throw VPhoneT8110Error("Unknown AP mode") }
                 let ap = try VPhoneAPMemory(VPhoneD16BootPlan(directory: directory),
@@ -259,6 +261,7 @@ struct T8110Lab {
                                             markBootCPURunning: mode.markBootCPURunning,
                                             seedEntropy: mode.seedEntropy,
                                             seedNVRAM: mode.seedNVRAM,
+                                            includePlatformProperties: mode.includePlatformProperties,
                                             commandLine: mode.commandLine)
                 try report(VPhoneAPEntry.run(ap, mode: mode))
             case "gfx-images": try report(VPhoneASCPreload.loadGFX(directory))

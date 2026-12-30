@@ -84,6 +84,51 @@ final class VPhoneAPGuardCPU {
         return matchOffset.map { virtual &+ UInt64($0) }
     }
 
+    /// Locate SPTM's unique banked `VBAR_EL1` writer stub (`bti c; msr VBAR_EL1, x0; ret`)
+    /// inside the unmodified SPTM executable segment without hardcoded offsets.
+    static func findSPTMWriteVBARVA(ramBase: UInt64, ramSize: Int, ramPointer: UnsafeRawPointer,
+                                    physical: UInt64, virtual: UInt64?, codeEnd: UInt64) -> UInt64? {
+        guard let virtual, codeEnd > physical + 12,
+              physical >= ramBase, codeEnd - ramBase <= UInt64(ramSize) else { return nil }
+        let start = Int(physical - ramBase)
+        let length = Int(codeEnd - physical)
+        var matchOffset: Int?
+        for offset in stride(from: 0, to: length - 8, by: 4) {
+            let w0 = UInt32(littleEndian: ramPointer.loadUnaligned(fromByteOffset: start + offset, as: UInt32.self))
+            guard w0 == 0xD503_245F else { continue }
+            let w1 = UInt32(littleEndian: ramPointer.loadUnaligned(fromByteOffset: start + offset + 4, as: UInt32.self))
+            let w2 = UInt32(littleEndian: ramPointer.loadUnaligned(fromByteOffset: start + offset + 8, as: UInt32.self))
+            if w1 == 0xD518_C000 && w2 == 0xD65F_03C0 {
+                if matchOffset != nil { return nil }
+                matchOffset = offset + 4
+            }
+        }
+        return matchOffset.map { virtual &+ UInt64($0) }
+    }
+
+    /// Locate SPTM's unique cold secondary-CPU reset entry (`mov x27, xzr; msr OSLAR_EL1, xzr;
+    /// msr DAIFSet, #0xf; mrs x15, MPIDR_EL1`) inside unmodified SPTM without hardcoded offsets.
+    static func findSPTMSecondaryEntryPA(ramBase: UInt64, ramSize: Int, ramPointer: UnsafeRawPointer,
+                                         physical: UInt64, codeEnd: UInt64) -> UInt64? {
+        guard codeEnd > physical + 16,
+              physical >= ramBase, codeEnd - ramBase <= UInt64(ramSize) else { return nil }
+        let start = Int(physical - ramBase)
+        let length = Int(codeEnd - physical)
+        var matchOffset: Int?
+        for offset in stride(from: 0, to: length - 12, by: 4) {
+            let w0 = UInt32(littleEndian: ramPointer.loadUnaligned(fromByteOffset: start + offset, as: UInt32.self))
+            guard w0 == 0xAA1F_03FB else { continue }
+            let w1 = UInt32(littleEndian: ramPointer.loadUnaligned(fromByteOffset: start + offset + 4, as: UInt32.self))
+            let w2 = UInt32(littleEndian: ramPointer.loadUnaligned(fromByteOffset: start + offset + 8, as: UInt32.self))
+            let w3 = UInt32(littleEndian: ramPointer.loadUnaligned(fromByteOffset: start + offset + 12, as: UInt32.self))
+            if w1 == 0xD510_109F && w2 == 0xD503_4FDF && w3 == 0xD538_00AF {
+                if matchOffset != nil { return nil }
+                matchOffset = offset
+            }
+        }
+        return matchOffset.map { physical &+ UInt64($0) }
+    }
+
     func armIfNeeded(vbar: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws {
         guard vbar != 0 else { return }
         if !armed {

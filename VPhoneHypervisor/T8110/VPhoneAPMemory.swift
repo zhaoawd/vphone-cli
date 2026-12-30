@@ -57,7 +57,7 @@ struct VPhoneAPMemory {
          includeDARTIDs: Bool = false, reserveShadowArena: Bool = false,
          shadowArenaPages: Int = VPhoneAPShadow.arenaPages,
          markBootCPURunning: Bool = false, seedEntropy: Bool = false, seedNVRAM: Bool = false,
-         commandLine: String = "") throws {
+         includePlatformProperties: Bool = false, commandLine: String = "") throws {
         let page = VPhoneDeviceRAM.pageSize
         let base: UInt64 = 0x8_0000_0000
         let carveoutBytes = includeUATCarveouts ? (1 << 20) : 0
@@ -117,7 +117,7 @@ struct VPhoneAPMemory {
             cursor += UInt64(span)
         }
         func align(_ count: Int) -> Int { (count + page - 1) & ~(page - 1) }
-        let dtSlot = align(template.count + page * (includeDARTIDs ? 2 : 1))
+        let dtSlot = align(template.count + page * (includePlatformProperties ? 4 : (includeDARTIDs ? 2 : 1)))
         let order = ["TXM-ro", "TXM-rx", "TXM-bx", "TrustCache", "BootKC-rx", "BootKC-bx", "BootKC-ro",
                      "BootKC-rs", "DeviceTree", "SPTM-ro", "SPTM-rx", "SPTM-rw", "SPTM-le",
                      "TXM-rw", "TXM-le", "BootKC-rw", "BootKC-le"]
@@ -153,7 +153,8 @@ struct VPhoneAPMemory {
                                               includeDARTIDs: includeDARTIDs,
                                               markBootCPURunning: markBootCPURunning,
                                               seedEntropy: seedEntropy,
-                                              seedNVRAM: seedNVRAM)
+                                              seedNVRAM: seedNVRAM,
+                                              includePlatformProperties: includePlatformProperties)
         guard tree.count <= dtSlot else { throw VPhoneT8110Error("AP device tree outgrew the reserved slot") }
         try ram.store(tree, at: dt)
 

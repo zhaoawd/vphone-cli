@@ -140,6 +140,9 @@ bool vphone_t8110_aic2_read(vphone_t8110_aic2_t *aic, uint64_t offset, uint32_t 
         val = VPHONE_T8110_AIC2_CAPACITY | (1U << 24);
     } else if (offset == 0x14ULL) {
         val = aic->control;
+    } else if (offset >= VPHONE_T8110_AIC2_TS_CFG_BASE &&
+               offset < VPHONE_T8110_AIC2_TS_CFG_BASE + (uint64_t)VPHONE_T8110_AIC2_TS_COUNT * 4ULL) {
+        val = aic->ts_cfg[(offset - VPHONE_T8110_AIC2_TS_CFG_BASE) / 4ULL];
     } else if (offset >= VPHONE_T8110_AIC2_REG_CONFIG && offset < VPHONE_T8110_AIC2_REG_SW_SET) {
         val = aic->routes[(offset - VPHONE_T8110_AIC2_REG_CONFIG) / 4ULL];
     } else if (offset >= VPHONE_T8110_AIC2_REG_SW_SET && offset < VPHONE_T8110_AIC2_REG_MASK_SET) {
@@ -152,7 +155,19 @@ bool vphone_t8110_aic2_read(vphone_t8110_aic2_t *aic, uint64_t offset, uint32_t 
                offset < VPHONE_T8110_AIC2_REG_HW_STATE + VPHONE_T8110_AIC2_BANK_BYTES) {
         uint32_t slot = (uint32_t)((offset % VPHONE_T8110_AIC2_BANK_BYTES) / 4ULL);
         val = aic->lines[slot];
-    } else if (offset == VPHONE_T8110_AIC2_REG_EVENT) {
+    } else if (offset >= VPHONE_T8110_AIC2_HW_SW_SET &&
+               offset < VPHONE_T8110_AIC2_HW_SW_SET + 2ULL * VPHONE_T8110_AIC2_HW_BANK_BYTES) {
+        uint32_t slot = (uint32_t)(((offset - VPHONE_T8110_AIC2_HW_SW_SET) % VPHONE_T8110_AIC2_HW_BANK_BYTES) / 4ULL);
+        val = (slot < VPHONE_T8110_AIC2_SLOTS) ? aic->software[slot] : 0U;
+    } else if (offset >= VPHONE_T8110_AIC2_HW_MASK_SET &&
+               offset < VPHONE_T8110_AIC2_HW_MASK_SET + 2ULL * VPHONE_T8110_AIC2_HW_BANK_BYTES) {
+        uint32_t slot = (uint32_t)(((offset - VPHONE_T8110_AIC2_HW_MASK_SET) % VPHONE_T8110_AIC2_HW_BANK_BYTES) / 4ULL);
+        val = (slot < VPHONE_T8110_AIC2_SLOTS) ? aic->masked[slot] : UINT32_MAX;
+    } else if (offset >= VPHONE_T8110_AIC2_HW_HW_STATE &&
+               offset < VPHONE_T8110_AIC2_HW_HW_STATE + VPHONE_T8110_AIC2_HW_BANK_BYTES) {
+        uint32_t slot = (uint32_t)((offset - VPHONE_T8110_AIC2_HW_HW_STATE) / 4ULL);
+        val = (slot < VPHONE_T8110_AIC2_SLOTS) ? aic->lines[slot] : 0U;
+    } else if (offset == VPHONE_T8110_AIC2_REG_EVENT || offset == VPHONE_T8110_AIC2_IACK_OFFSET) {
         int irq = aic2_find_asserted_locked(aic);
         if (irq >= 0) {
             uint32_t uirq = (uint32_t)irq;
@@ -196,6 +211,9 @@ bool vphone_t8110_aic2_write(vphone_t8110_aic2_t *aic, uint64_t offset, uint32_t
         }
     } else if (offset == 0x14ULL) {
         aic->control = val;
+    } else if (offset >= VPHONE_T8110_AIC2_TS_CFG_BASE &&
+               offset < VPHONE_T8110_AIC2_TS_CFG_BASE + (uint64_t)VPHONE_T8110_AIC2_TS_COUNT * 4ULL) {
+        aic->ts_cfg[(offset - VPHONE_T8110_AIC2_TS_CFG_BASE) / 4ULL] = val;
     } else if (offset >= VPHONE_T8110_AIC2_REG_CONFIG && offset < VPHONE_T8110_AIC2_REG_SW_SET) {
         aic->routes[(offset - VPHONE_T8110_AIC2_REG_CONFIG) / 4ULL] = val;
     } else if (offset >= VPHONE_T8110_AIC2_REG_SW_SET && offset < VPHONE_T8110_AIC2_REG_SW_CLR) {
@@ -206,6 +224,18 @@ bool vphone_t8110_aic2_write(vphone_t8110_aic2_t *aic, uint64_t offset, uint32_t
         aic->masked[slot] |= val;
     } else if (offset >= VPHONE_T8110_AIC2_REG_MASK_CLR && offset < VPHONE_T8110_AIC2_REG_HW_STATE) {
         aic->masked[slot] &= ~val;
+    } else if (offset >= VPHONE_T8110_AIC2_HW_SW_SET && offset < VPHONE_T8110_AIC2_HW_SW_CLR) {
+        uint32_t hw_slot = (uint32_t)((offset - VPHONE_T8110_AIC2_HW_SW_SET) / 4ULL);
+        if (hw_slot < VPHONE_T8110_AIC2_SLOTS) aic->software[hw_slot] |= val;
+    } else if (offset >= VPHONE_T8110_AIC2_HW_SW_CLR && offset < VPHONE_T8110_AIC2_HW_MASK_SET) {
+        uint32_t hw_slot = (uint32_t)((offset - VPHONE_T8110_AIC2_HW_SW_CLR) / 4ULL);
+        if (hw_slot < VPHONE_T8110_AIC2_SLOTS) aic->software[hw_slot] &= ~val;
+    } else if (offset >= VPHONE_T8110_AIC2_HW_MASK_SET && offset < VPHONE_T8110_AIC2_HW_MASK_CLR) {
+        uint32_t hw_slot = (uint32_t)((offset - VPHONE_T8110_AIC2_HW_MASK_SET) / 4ULL);
+        if (hw_slot < VPHONE_T8110_AIC2_SLOTS) aic->masked[hw_slot] |= val;
+    } else if (offset >= VPHONE_T8110_AIC2_HW_MASK_CLR && offset < VPHONE_T8110_AIC2_HW_HW_STATE) {
+        uint32_t hw_slot = (uint32_t)((offset - VPHONE_T8110_AIC2_HW_MASK_CLR) / 4ULL);
+        if (hw_slot < VPHONE_T8110_AIC2_SLOTS) aic->masked[hw_slot] &= ~val;
     } else {
         ok = false;
     }
@@ -525,15 +555,24 @@ static const uint32_t k_dcp_asc_irqs[4] = {
     VPHONE_T8110_IRQ_DCP_3,
 };
 
+#define T8110_DART_MAX_STREAMS 64U
+#define T8110_DART_BITMAP_WORDS (T8110_DART_MAX_STREAMS / 32U)
+
 typedef struct {
     uint32_t stream_count;
+    bool     strict_display_mode;
+    uint8_t  apf_slices; /* PARAMS2 bits [15:8] for DART instances with a paired DAPF */
+    bool     is_dapf;    /* True for DAPF filter windows (64-byte slice register array) */
     uint32_t fault_status;
     uint32_t fault_disabled;
     uint32_t fault_secondary;
     uint64_t fault_addr;
-    uint32_t enabled_mask;
-    uint32_t tcr[16];
-    uint32_t ttbr[16];
+    uint32_t enabled_mask[T8110_DART_BITMAP_WORDS];
+    uint32_t tcr[T8110_DART_MAX_STREAMS];
+    uint32_t ttbr[T8110_DART_MAX_STREAMS];
+    uint32_t config_regs[8]; /* +0x10..0x2c */
+    uint32_t dapf_regs[512]; /* 0x000..0x7fc for DAPF windows (up to 32 slices * 0x40 B) */
+    uint32_t apf_lock;       /* +0x200 / +0x208 lock bits */
     uint64_t generation;
 } dart_bank_state_t;
 
@@ -543,12 +582,25 @@ static bool dart_bank_pending(const dart_bank_state_t *d) {
 
 static bool dart_bank_read(const dart_bank_state_t *d, uint64_t off, uint32_t width, uint64_t *out_val) {
     if (width != 4U || (off & 3ULL) != 0ULL) return false;
+    if (d->is_dapf) {
+        if (off >= (uint64_t)sizeof(d->dapf_regs)) return false;
+        *out_val = (uint64_t)d->dapf_regs[off / 4ULL];
+        return true;
+    }
     uint32_t v = 0U;
-    if (off == 0x8ULL) {
+    if (off == 0x0ULL) {
+        /* PARAMS1: bit 31 = LOCKED/CONFIG_LOCK, bits [27:24] = page_shift (14 = 16 KiB). */
+        v = (1U << 31) | (14U << 24);
+    } else if (off == 0x4ULL) {
+        /* PARAMS2: bit 0 = BYPASS_SUPPORT, bits [15:8] = NUM_APF_SLICES. */
+        v = 1U | ((uint32_t)d->apf_slices << 8);
+    } else if (off == 0x8ULL) {
         v = (42U << 24) | (36U << 16) | (1U << 8);
     } else if (off == 0xcULL) {
         v = d->stream_count | (d->stream_count << 16);
-    } else if (off == 0x80ULL) {
+    } else if (off >= 0x10ULL && off < 0x30ULL) {
+        v = d->config_regs[(off - 0x10ULL) / 4ULL];
+    } else if (off >= 0x80ULL && off <= 0xa0ULL) {
         v = 0U;
     } else if (off == 0x100ULL) {
         v = d->fault_status;
@@ -560,8 +612,18 @@ static bool dart_bank_read(const dart_bank_state_t *d, uint64_t off, uint32_t wi
         v = (uint32_t)(d->fault_addr >> 32);
     } else if (off == 0x1c0ULL) {
         v = d->fault_secondary;
-    } else if (off == 0xc00ULL || off == 0xc20ULL) {
-        v = d->enabled_mask;
+    } else if (off == 0x200ULL || off == 0x208ULL) {
+        v = d->apf_lock;
+    } else if ((off >= 0x200ULL && off <= 0x23cULL) || (off >= 0x400ULL && off <= 0x41cULL)) {
+        v = 0U;
+    } else if (off >= 0xc00ULL && off < 0xc00ULL + (uint64_t)T8110_DART_BITMAP_WORDS * 4ULL) {
+        uint32_t widx = (uint32_t)((off - 0xc00ULL) / 4ULL);
+        if (d->strict_display_mode && widx > 0U) return false;
+        v = d->enabled_mask[widx];
+    } else if (off >= 0xc20ULL && off < 0xc20ULL + (uint64_t)T8110_DART_BITMAP_WORDS * 4ULL) {
+        uint32_t widx = (uint32_t)((off - 0xc20ULL) / 4ULL);
+        if (d->strict_display_mode && widx > 0U) return false;
+        v = d->enabled_mask[widx];
     } else if (off >= 0x1000ULL && off < 0x1400ULL) {
         uint32_t sid = (uint32_t)((off - 0x1000ULL) / 4ULL);
         if (sid >= d->stream_count) return false;
@@ -580,31 +642,59 @@ static bool dart_bank_read(const dart_bank_state_t *d, uint64_t off, uint32_t wi
 static bool dart_bank_write(dart_bank_state_t *d, uint64_t off, uint32_t width, uint64_t raw_val) {
     if (width != 4U || (off & 3ULL) != 0ULL) return false;
     uint32_t v = (uint32_t)raw_val;
-    if (off == 0x100ULL) {
+    if (d->is_dapf) {
+        if (off >= (uint64_t)sizeof(d->dapf_regs)) return false;
+        d->dapf_regs[off / 4ULL] = v;
+        return true;
+    }
+    if (off >= 0x10ULL && off < 0x30ULL) {
+        d->config_regs[(off - 0x10ULL) / 4ULL] = v;
+        return true;
+    } else if (off == 0x200ULL || off == 0x208ULL) {
+        d->apf_lock |= v;
+        return true;
+    } else if (off == 0x100ULL) {
         if ((v & 0x80000000U) != 0U) d->fault_status = 0U;
     } else if (off == 0x104ULL) {
         d->fault_disabled = v & 0x7fffU;
     } else if (off == 0x1c0ULL) {
         d->fault_secondary &= ~v;
     } else if (off == 0x80ULL) {
-        uint32_t op = v >> 8;
-        if (op != 0U && op != 1U) return false;
-        if (op == 1U && (v & 0xffU) >= d->stream_count) return false;
+        if (d->strict_display_mode) {
+            uint32_t op = v >> 8;
+            if (op != 0U && op != 1U) return false;
+            if (op == 1U && (v & 0xffU) >= d->stream_count) return false;
+        }
         d->generation++;
-    } else if (off == 0xc00ULL || off == 0xc20ULL) {
-        uint32_t known = (d->stream_count >= 32U) ? UINT32_MAX : ((1U << d->stream_count) - 1U);
-        if (off == 0xc00ULL && (v & ~known) != 0U) return false;
-        if (off == 0xc00ULL) d->enabled_mask |= (v & known);
-        else d->enabled_mask &= ~(v & known);
+    } else if (off >= 0x84ULL && off <= 0xa0ULL) {
+        d->generation++;
+    } else if ((off >= 0x200ULL && off <= 0x23cULL) || (off >= 0x400ULL && off <= 0x41cULL)) {
+        return true;
+    } else if (off >= 0xc00ULL && off < 0xc00ULL + (uint64_t)T8110_DART_BITMAP_WORDS * 4ULL) {
+        uint32_t widx = (uint32_t)((off - 0xc00ULL) / 4ULL);
+        if (d->strict_display_mode && widx > 0U) return false;
+        uint32_t rem = (d->stream_count > widx * 32U) ? (d->stream_count - widx * 32U) : 0U;
+        uint32_t known = (rem >= 32U) ? UINT32_MAX : ((rem == 0U) ? 0U : ((1U << rem) - 1U));
+        if (d->strict_display_mode && (v & ~known) != 0U) return false;
+        d->enabled_mask[widx] |= (v & known);
+        d->generation++;
+    } else if (off >= 0xc20ULL && off < 0xc20ULL + (uint64_t)T8110_DART_BITMAP_WORDS * 4ULL) {
+        uint32_t widx = (uint32_t)((off - 0xc20ULL) / 4ULL);
+        if (d->strict_display_mode && widx > 0U) return false;
+        uint32_t rem = (d->stream_count > widx * 32U) ? (d->stream_count - widx * 32U) : 0U;
+        uint32_t known = (rem >= 32U) ? UINT32_MAX : ((rem == 0U) ? 0U : ((1U << rem) - 1U));
+        d->enabled_mask[widx] &= ~(v & known);
         d->generation++;
     } else if (off >= 0x1000ULL && off < 0x1400ULL) {
         uint32_t sid = (uint32_t)((off - 0x1000ULL) / 4ULL);
-        if (sid >= d->stream_count || v > 1U) return false;
+        if (sid >= d->stream_count) return false;
+        if (d->strict_display_mode && v > 1U) return false;
         d->tcr[sid] = v;
         d->generation++;
     } else if (off >= 0x1400ULL && off < 0x1800ULL) {
         uint32_t sid = (uint32_t)((off - 0x1400ULL) / 4ULL);
-        if (sid >= d->stream_count || (v & 0xc0000002U) != 0U) return false;
+        if (sid >= d->stream_count) return false;
+        if (d->strict_display_mode && (v & 0xc0000002U) != 0U) return false;
         d->ttbr[sid] = v;
         d->generation++;
     } else {
@@ -613,7 +703,230 @@ static bool dart_bank_write(dart_bank_state_t *d, uint64_t off, uint32_t width, 
     return true;
 }
 
+/* Grounded D16AP generic dart,t8110 windows (excluding the 3 display DARTs above). */
+#define T8110_GENERIC_DART_COUNT 32U
+
+static const uint64_t k_d16ap_generic_dart_bases[T8110_GENERIC_DART_COUNT] = {
+    0x24a808000ULL, 0x24a80c000ULL, /* dart-aop[0..1] */
+    0x23b300000ULL, 0x23b304000ULL, /* dart-pmp[0..1] */
+    0x25d2c0000ULL,                 /* dart-sep */
+    0x235004000ULL,                 /* dart-sio */
+    0x23d33c000ULL,                 /* dart-rsm */
+    0x24e808000ULL, 0x24e80c000ULL, /* dart-mtp[0..1] */
+    0x261030000ULL,                 /* dart-usb */
+    0x231350000ULL, 0x23134c000ULL, /* dart-dispgrt[0..1] */
+    0x263200000ULL,                 /* dart-scaler */
+    0x265004000ULL,                 /* dart-jpeg0 */
+    0x26500c000ULL,                 /* dart-jpeg1 */
+    0x22c4a8000ULL, 0x22c4b4000ULL, 0x22c4bc000ULL,
+    0x22c4b0000ULL, 0x22c4b8000ULL, 0x22c4ac000ULL, /* dart-isp[0..5] */
+    0x267030000ULL, 0x267040000ULL, 0x267020000ULL, 0x267044000ULL, /* dart-ave[0..3] */
+    0x269010000ULL,                 /* dart-avd */
+    0x26d008000ULL,                 /* dart-apr */
+    0x26b800000ULL, 0x26b810000ULL, 0x26b820000ULL, 0x26b804000ULL, /* dart-ane[0..3] */
+    0x602008000ULL,                 /* dart-apcie1 */
+};
+
+#define T8110_GENERIC_DART_EXTRA_BASE 0x603008000ULL /* dart-apcie2 */
+#define T8110_GENERIC_DART_TOTAL      (T8110_GENERIC_DART_COUNT + 1U)
+
+static bool find_generic_dart(uint64_t ipa, uint32_t width, uint32_t *out_idx, uint64_t *out_off) {
+    for (uint32_t i = 0U; i < T8110_GENERIC_DART_COUNT; i++) {
+        if (range_contains(k_d16ap_generic_dart_bases[i], 0x4000ULL, ipa, width, out_off)) {
+            if (out_idx) *out_idx = i;
+            return true;
+        }
+    }
+    if (range_contains(T8110_GENERIC_DART_EXTRA_BASE, 0x4000ULL, ipa, width, out_off)) {
+        if (out_idx) *out_idx = T8110_GENERIC_DART_COUNT;
+        return true;
+    }
+    return false;
+}
+
 /* ==================== D16AP Board Struct ==================== */
+
+#define T8110_GPIO_BANK_COUNT 5U
+#define T8110_GPIO_MAX_PINS   256U
+#define T8110_GPIO_INT_GROUPS 7U
+#define T8110_GPIO_INT_WORDS  8U /* ceil(256 / 32) */
+#define T8110_WDT_REG_COUNT   24U /* 0x00 .. 0x5c */
+
+typedef struct {
+    uint64_t base;
+    uint64_t size;
+    uint32_t pin_count;
+} gpio_bank_desc_t;
+
+static const gpio_bank_desc_t k_d16ap_gpio_banks[T8110_GPIO_BANK_COUNT] = {
+    { VPHONE_T8110_GPIO_AP_BASE,  VPHONE_T8110_GPIO_AP_SIZE,  212U }, /* /arm-io/gpio */
+    { VPHONE_T8110_GPIO_NUB_BASE, VPHONE_T8110_GPIO_NUB_SIZE,  15U }, /* /arm-io/nub-gpio */
+    { VPHONE_T8110_GPIO_AOP_BASE, VPHONE_T8110_GPIO_AOP_SIZE,  52U }, /* /arm-io/aop-gpio */
+    { VPHONE_T8110_GPIO_SMC_BASE, VPHONE_T8110_GPIO_SMC_SIZE,   6U }, /* /arm-io/smc-gpio */
+    { VPHONE_T8110_GPIO_MTP_BASE, VPHONE_T8110_GPIO_MTP_SIZE,  10U }, /* /arm-io/mtp-gpio */
+};
+
+/* Grounded D16AP /arm-io/pmgr ps-regs table (16 groups across PMGR win0 & win1). */
+#define T8110_PMGR_PS_GROUPS 16U
+#define T8110_PMGR_PS_SLOTS  32U
+#define T8110_PMGR_AUX_SLOTS 2048U
+
+typedef struct {
+    uint64_t ipa;
+    uint64_t val;
+} pmgr_aux_slot_t;
+
+typedef struct {
+    uint64_t base;
+    uint32_t valid_mask;
+} pmgr_ps_group_t;
+
+static const pmgr_ps_group_t k_d16ap_pmgr_ps_groups[T8110_PMGR_PS_GROUPS] = {
+    { VPHONE_T8110_PMGR_NUB_BASE + 0x00058ULL, 0x000001ffU }, /* grp 0 */
+    { VPHONE_T8110_PMGR_NUB_BASE + 0x04000ULL, 0x00000200U }, /* grp 1 */
+    { VPHONE_T8110_PMGR_NUB_BASE + 0x04100ULL, 0x00000000U }, /* grp 2 */
+    { VPHONE_T8110_PMGR_NUB_BASE + 0x08000ULL, 0x00000040U }, /* grp 3 */
+    { VPHONE_T8110_PMGR_NUB_BASE + 0x0c000ULL, 0x00000000U }, /* grp 4 */
+    { VPHONE_T8110_PMGR_NUB_BASE + 0x10000ULL, 0x00000000U }, /* grp 5 */
+    { VPHONE_T8110_PMGR_NUB_BASE + 0x14000ULL, 0x00000000U }, /* grp 6 */
+    { VPHONE_T8110_PMGR_BASE     + 0x00000ULL, 0x0000033fU }, /* grp 7 */
+    { VPHONE_T8110_PMGR_BASE     + 0x00100ULL, 0xffffffffU }, /* grp 8 */
+    { VPHONE_T8110_PMGR_BASE     + 0x00200ULL, 0xffffffffU }, /* grp 9 */
+    { VPHONE_T8110_PMGR_BASE     + 0x00300ULL, 0xfffe0fffU }, /* grp 10 */
+    { VPHONE_T8110_PMGR_BASE     + 0x00c00ULL, 0x00000001U }, /* grp 11 */
+    { VPHONE_T8110_PMGR_BASE     + 0x04000ULL, 0x00000000U }, /* grp 12 */
+    { VPHONE_T8110_PMGR_BASE     + 0x08000ULL, 0x0000001fU }, /* grp 13 */
+    { VPHONE_T8110_PMGR_BASE     + 0x0c000ULL, 0x00000000U }, /* grp 14 */
+    { VPHONE_T8110_PMGR_BASE     + 0x10000ULL, 0x00000001U }, /* grp 15 */
+};
+
+/* Grounded D16AP AppleSPMIController (gen=2) instances: nub-spmi0/1 & aop-spmi0/1. */
+#define T8110_SPMI_COUNT     4U
+#define T8110_SPMI_REG_WORDS 64U /* 0x00..0xfc */
+#define T8110_SPMI_STATUS_CMD_EMPTY (1U << 8)
+#define T8110_SPMI_STATUS_RSP_EMPTY (1U << 24)
+
+typedef struct {
+    uint64_t win0_base;
+    uint64_t win1_base;
+} spmi_desc_t;
+
+static const spmi_desc_t k_d16ap_spmi_descs[T8110_SPMI_COUNT] = {
+    { VPHONE_T8110_NUB_SPMI0_WIN0_BASE, VPHONE_T8110_NUB_SPMI0_WIN1_BASE },
+    { VPHONE_T8110_NUB_SPMI1_WIN0_BASE, VPHONE_T8110_NUB_SPMI1_WIN1_BASE },
+    { VPHONE_T8110_AOP_SPMI0_WIN0_BASE, VPHONE_T8110_AOP_SPMI0_WIN1_BASE },
+    { VPHONE_T8110_AOP_SPMI1_WIN0_BASE, VPHONE_T8110_AOP_SPMI1_WIN1_BASE },
+};
+
+typedef struct {
+    uint32_t win0_regs[T8110_SPMI_REG_WORDS];
+    uint32_t win1_regs[16];
+} spmi_state_t;
+
+#define T8110_DOCK_MTP_WINS 6U
+
+static const uint64_t k_d16ap_dock_mtp_bases[T8110_DOCK_MTP_WINS] = {
+    VPHONE_T8110_DOCK_MTP_WIN0_BASE,
+    VPHONE_T8110_DOCK_MTP_WIN1_BASE,
+    VPHONE_T8110_DOCK_MTP_WIN2_BASE,
+    VPHONE_T8110_DOCK_MTP_WIN3_BASE,
+    VPHONE_T8110_DOCK_MTP_WIN4_BASE,
+    VPHONE_T8110_DOCK_MTP_WIN5_BASE,
+};
+
+typedef struct {
+    uint32_t regs[T8110_DOCK_MTP_WINS][32];
+} dock_mtp_state_t;
+
+typedef struct {
+    uint32_t regs[64];
+} dwi_state_t;
+
+#define T8110_MCA_REG_SLOTS 512U
+
+typedef struct {
+    uint64_t ipa;
+    uint32_t val;
+} mca_reg_slot_t;
+
+typedef struct {
+    uint32_t       slot_count;
+    mca_reg_slot_t slots[T8110_MCA_REG_SLOTS];
+} mca_state_t;
+
+typedef struct {
+    uint32_t edlar[VPHONE_T8110_CPU_CORE_COUNT];
+    uint32_t oslar[VPHONE_T8110_CPU_CORE_COUNT];
+} cpu_dbg_state_t;
+
+#define T8110_I2C_COUNT 4U
+
+static const uint64_t k_d16ap_i2c_bases[T8110_I2C_COUNT] = {
+    0x235018000ULL, /* i2c2 */
+    0x23501c000ULL, /* i2c3 */
+    0x235020000ULL, /* i2c4 */
+    0x23ed08000ULL, /* smc-i2c1 */
+};
+
+static const uint32_t k_d16ap_i2c_irqs[T8110_I2C_COUNT] = {
+    663U, /* /arm-io/i2c2 */
+    664U, /* /arm-io/i2c3 */
+    665U, /* /arm-io/i2c4 */
+    407U, /* /arm-io/smc-i2c1 */
+};
+
+typedef struct {
+    uint32_t regs[128];
+} simple_mmio32_state_t;
+
+typedef struct {
+    uint32_t regs[128];
+    uint32_t rx_count;
+    uint32_t pending_smsta;
+    bool     irq_level;
+} i2c_state_t;
+
+typedef struct {
+    uint32_t cpu_ctrl;
+    uint32_t mbox_regs[128]; /* 0x8000..0x81fc */
+} sep_asc_state_t;
+
+#define T8110_APCIE_SLOTS 256U
+
+typedef struct {
+    uint32_t       rc_regs[64]; /* window [1] 0x600000000..+0x100 (PHY_CTL/STAT +0x24/+0x28/+0x34/+0x50/+0x54/+0x58) */
+    uint32_t       slot_count;
+    uint64_t       slot_ipa[T8110_APCIE_SLOTS];
+    uint32_t       slot_val[T8110_APCIE_SLOTS];
+} apcie_state_t;
+
+typedef struct {
+    uint32_t pin_cfg[T8110_GPIO_MAX_PINS];
+    uint32_t int_stat[T8110_GPIO_INT_GROUPS][T8110_GPIO_INT_WORDS];
+} gpio_bank_state_t;
+
+typedef struct {
+    uint32_t regs[T8110_WDT_REG_COUNT];
+    uint32_t aux[3]; /* 0x23d2b8008, 0x23d2b800c, 0x23d2bc210 */
+} wdt_state_t;
+
+#define T8110_MCC_REG_SLOTS 512U
+
+typedef struct {
+    uint64_t ipa;
+    uint64_t val;
+} mcc_reg_slot_t;
+
+typedef struct {
+    uint32_t       plane_way_target[4]; /* AMCC broadcast +0x1c00 -> plane 0..3 +0x1c04 status */
+    uint32_t       slot_count;
+    mcc_reg_slot_t slots[T8110_MCC_REG_SLOTS];
+} mcc_state_t;
+
+typedef struct {
+    uint32_t disable_reg;
+    uint32_t ctrl_regs[64];
+} aes_state_t;
 
 typedef struct {
     bool                       active;
@@ -632,7 +945,12 @@ struct vphone_t8110_board {
     vphone_t8110_coproc_t *dcp_worker;
 
     uint8_t               pmgr_modes[PMGR_GATE_COUNT];
+    uint32_t              pmgr_flags[PMGR_GATE_COUNT];
+    uint32_t              pmgr_ps_regs[T8110_PMGR_PS_GROUPS][T8110_PMGR_PS_SLOTS];
+    uint32_t              pmgr_aux_count;
+    pmgr_aux_slot_t       pmgr_aux_slots[T8110_PMGR_AUX_SLOTS];
     dart_bank_state_t     dart[VPHONE_T8110_DART_BANK_COUNT];
+    dart_bank_state_t     generic_dart[T8110_GENERIC_DART_TOTAL];
 
     /* Grounded minimal register state for non-ASC sub-apertures. */
     uint64_t              sgx_mmu_flush_cmd;
@@ -648,11 +966,40 @@ struct vphone_t8110_board {
     uint32_t              disp0_ctrl;
     uint32_t              smc_cpu_ctrl;
 
-    /* Grounded D16AP /cpus/cpu0..5 cpu-impl-reg (+0x5000/+0x5008) & cpm-impl-reg (+0x9000/+0x9008). */
+    /* Grounded D16AP /cpus/cpu0..5 cpu-impl-reg (+0x5000/+0x5008/+0x9000) & cpm-impl-reg. */
     uint64_t              cpu_impl_5000[VPHONE_T8110_CPU_CORE_COUNT];
     uint64_t              cpu_impl_5008[VPHONE_T8110_CPU_CORE_COUNT];
+    uint64_t              cpu_impl_9000[VPHONE_T8110_CPU_CORE_COUNT];
     uint64_t              cpm_impl_9000[VPHONE_T8110_CPM_CLUSTER_COUNT];
     uint64_t              cpm_impl_9008[VPHONE_T8110_CPM_CLUSTER_COUNT];
+
+    /* Grounded D16AP /arm-io/wdt (wdt,t8101) & GPIO controllers (gpio,t8101) state. */
+    wdt_state_t           wdt;
+    gpio_bank_state_t     gpio[T8110_GPIO_BANK_COUNT];
+    mcc_state_t           mcc;
+    aes_state_t           aes;
+    spmi_state_t          spmi[T8110_SPMI_COUNT];
+    dock_mtp_state_t      dock_mtp;
+    dwi_state_t           dwi;
+    mca_state_t           mca;
+    cpu_dbg_state_t       cpu_dbg;
+    simple_mmio32_state_t spi3;
+    i2c_state_t           i2c[T8110_I2C_COUNT];
+    sep_asc_state_t       sep;
+    apcie_state_t         apcie;
+    struct {
+        uint64_t slot_ipa[128];
+        uint32_t slot_val[128];
+        uint32_t slot_count;
+    }                     atc_phy;
+    struct {
+        uint64_t slot_ipa[128];
+        uint32_t slot_val[128];
+        uint32_t slot_count;
+    }                     usb_drd;
+    vphone_t8110_cpu_start_fn cpu_start_cb;
+    void                 *cpu_start_ctx;
+    uint32_t              pmgr_cores_released_mask;
 
     /* Synchronized 3-domain power & reset epochs. */
     uint64_t              gfx_epoch;
@@ -753,6 +1100,412 @@ static bool find_cpm_impl_window(uint64_t ipa, uint32_t width, uint32_t *out_clu
     return false;
 }
 
+static bool find_gpio_bank(uint64_t ipa, uint32_t width, uint32_t *out_bank, uint64_t *out_offset) {
+    for (uint32_t i = 0U; i < T8110_GPIO_BANK_COUNT; i++) {
+        if (range_contains(k_d16ap_gpio_banks[i].base, k_d16ap_gpio_banks[i].size, ipa, width, out_offset)) {
+            if (out_bank) *out_bank = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_wdt_window(uint64_t ipa, uint32_t width, uint64_t *out_offset) {
+    if (range_contains(VPHONE_T8110_WDT_BASE, VPHONE_T8110_WDT_SIZE, ipa, width, out_offset)) {
+        return true;
+    }
+    if (width == 4U && (ipa == VPHONE_T8110_WDT_AUX0_ADDR ||
+                        ipa == VPHONE_T8110_WDT_AUX1_ADDR ||
+                        ipa == VPHONE_T8110_WDT_AUX2_ADDR)) {
+        if (out_offset) *out_offset = ipa - VPHONE_T8110_WDT_BASE;
+        return true;
+    }
+    return false;
+}
+
+static bool gpio_pin_has_i2c_pullup(uint32_t bank, uint32_t pin) {
+    /* Grounded D16AP open-drain I2C SCL/SDA pull-up lines from DeviceTree.d16ap:
+     * /arm-io/gpio (bank 0): i2c2 (42, 43), i2c4 (196, 197), i2c3 (198, 199).
+     * /arm-io/smc-gpio (bank 3): smc-i2c1 (4, 5). */
+    if (bank == 0U) {
+        return pin == 42U || pin == 43U || pin == 196U || pin == 197U || pin == 198U || pin == 199U;
+    }
+    if (bank == 3U) {
+        return pin == 4U || pin == 5U;
+    }
+    return false;
+}
+
+static bool gpio_bank_access_locked(gpio_bank_state_t *g, uint32_t bank, uint32_t pin_count,
+                                    uint64_t off, uint32_t width, bool is_write, uint64_t *inout_val) {
+    if (width != 4U || (off & 3ULL) != 0ULL) return false;
+    if (off < (uint64_t)pin_count * 4ULL) {
+        uint32_t pin = (uint32_t)(off / 4ULL);
+        if (is_write) {
+            g->pin_cfg[pin] = (uint32_t)(*inout_val);
+        } else {
+            uint32_t v = g->pin_cfg[pin];
+            if (gpio_pin_has_i2c_pullup(bank, pin)) {
+                bool driving_gpio_out = ((v & 0x60U) == 0U) && ((v & 0x0eU) == 0x02U);
+                if (!driving_gpio_out) v |= 1U;
+            }
+            *inout_val = (uint64_t)v;
+        }
+        return true;
+    }
+    if (off >= 0x800ULL && off < 0x800ULL + (uint64_t)T8110_GPIO_INT_GROUPS * 0x40ULL) {
+        uint32_t rel = (uint32_t)(off - 0x800ULL);
+        uint32_t grp = rel / 0x40U;
+        uint32_t word = (rel % 0x40U) / 4U;
+        uint32_t words = (pin_count + 31U) / 32U;
+        if (grp >= T8110_GPIO_INT_GROUPS || word >= words) return false;
+        if (is_write) g->int_stat[grp][word] &= ~(uint32_t)(*inout_val); /* W1C */
+        else *inout_val = (uint64_t)g->int_stat[grp][word];
+        return true;
+    }
+    return false;
+}
+
+static bool wdt_access_locked(wdt_state_t *w, uint64_t ipa, uint64_t off,
+                              uint32_t width, bool is_write, uint64_t *inout_val) {
+    if (width != 4U || (ipa & 3ULL) != 0ULL) return false;
+    if (ipa == VPHONE_T8110_WDT_AUX0_ADDR) {
+        if (is_write) w->aux[0] = (uint32_t)(*inout_val); else *inout_val = (uint64_t)w->aux[0];
+        return true;
+    }
+    if (ipa == VPHONE_T8110_WDT_AUX1_ADDR) {
+        if (is_write) w->aux[1] = (uint32_t)(*inout_val); else *inout_val = (uint64_t)w->aux[1];
+        return true;
+    }
+    if (ipa == VPHONE_T8110_WDT_AUX2_ADDR) {
+        if (is_write) w->aux[2] = (uint32_t)(*inout_val); else *inout_val = (uint64_t)w->aux[2];
+        return true;
+    }
+    if (off < (uint64_t)T8110_WDT_REG_COUNT * 4ULL) {
+        uint32_t idx = (uint32_t)(off / 4ULL);
+        if (is_write) w->regs[idx] = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)w->regs[idx];
+        return true;
+    }
+    return false;
+}
+
+static bool mcc_access_locked(mcc_state_t *m, uint64_t ipa, uint32_t width, bool is_write, uint64_t *inout_val) {
+    if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) return false;
+    /* AMCC broadcast plane +0x1c00 sets target active ways across all 4 planes;
+     * per-plane +0x1c04 reports cur_data_way_count[14:10] and cur_tag_way_count[9:5]
+     * (AppleT8110MemCacheController::_mccWaitForWaysPwrOn @ 0xfffffff0092e3cf0..0x3dc8). */
+    if (width == 4U && ipa == VPHONE_T8110_MCC_BCAST_BASE + 0x1c00ULL) {
+        if (is_write) {
+            uint32_t ways = (uint32_t)(*inout_val) & 0x1fU;
+            for (uint32_t p = 0U; p < 4U; p++) m->plane_way_target[p] = ways;
+        } else {
+            *inout_val = (uint64_t)m->plane_way_target[0];
+        }
+        return true;
+    }
+    if (width == 4U && ipa >= VPHONE_T8110_MCC_LOW_BASE && ipa < VPHONE_T8110_MCC_LOW_BASE + 0x100000ULL) {
+        uint64_t rel = ipa - VPHONE_T8110_MCC_LOW_BASE;
+        uint32_t plane = (uint32_t)(rel >> 18);
+        uint64_t poff = rel & 0x3ffffULL;
+        if (plane < 4U && poff == 0x1c00ULL) {
+            if (is_write) m->plane_way_target[plane] = (uint32_t)(*inout_val) & 0x1fU;
+            else *inout_val = (uint64_t)m->plane_way_target[plane];
+            return true;
+        }
+        if (plane < 4U && poff == 0x1c04ULL) {
+            uint32_t w = m->plane_way_target[plane] & 0x1fU;
+            if (!is_write) *inout_val = (uint64_t)((w << 10) | (w << 5) | w);
+            return true;
+        }
+    }
+    for (uint32_t i = 0U; i < m->slot_count; i++) {
+        if (m->slots[i].ipa == ipa) {
+            if (is_write) m->slots[i].val = *inout_val;
+            else *inout_val = m->slots[i].val;
+            return true;
+        }
+    }
+    if (is_write) {
+        if (m->slot_count < T8110_MCC_REG_SLOTS) {
+            m->slots[m->slot_count].ipa = ipa;
+            m->slots[m->slot_count].val = *inout_val;
+            m->slot_count++;
+        }
+    } else {
+        *inout_val = 0ULL;
+    }
+    return true;
+}
+
+static bool pmgr_find_ps_slot(uint64_t ipa, uint32_t *out_grp, uint32_t *out_slot) {
+    for (uint32_t g = 0U; g < T8110_PMGR_PS_GROUPS; g++) {
+        uint64_t base = k_d16ap_pmgr_ps_groups[g].base;
+        if (ipa >= base && ipa < base + (uint64_t)T8110_PMGR_PS_SLOTS * 8ULL) {
+            uint64_t rel = ipa - base;
+            if ((rel & 7ULL) == 0ULL) {
+                uint32_t slot = (uint32_t)(rel / 8ULL);
+                if (slot < T8110_PMGR_PS_SLOTS) {
+                    if (out_grp) *out_grp = g;
+                    if (out_slot) *out_slot = slot;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+static bool pmgr_aux_access_locked(vphone_t8110_board_t *b, uint64_t ipa, uint32_t width,
+                                   bool is_write, uint64_t *inout_val) {
+    if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) return false;
+    for (uint32_t i = 0U; i < b->pmgr_aux_count; i++) {
+        if (b->pmgr_aux_slots[i].ipa == ipa) {
+            if (is_write) b->pmgr_aux_slots[i].val = *inout_val;
+            else *inout_val = b->pmgr_aux_slots[i].val;
+            return true;
+        }
+    }
+    if (is_write) {
+        if (b->pmgr_aux_count < T8110_PMGR_AUX_SLOTS) {
+            b->pmgr_aux_slots[b->pmgr_aux_count].ipa = ipa;
+            b->pmgr_aux_slots[b->pmgr_aux_count].val = *inout_val;
+            b->pmgr_aux_count++;
+        }
+    } else {
+        /* Grounded T8110 ECPM/PCPM DVFS P-state table (0x210e78000 / 0x211e78000, stride 0x40):
+         * AppleT8110PMGR vtable +0xc60 (0xfffffff00937003c) reads +0x8010 + state*0x40 for
+         * fANE0 [33:29], fANE1 [38:34], fANE2 [43:39]. Provide ascending non-zero iBoot
+         * P-state values (1..31) when unwritten so ApplePPMCPMS has a valid ANE curve. */
+        uint64_t dvfs_base = 0ULL;
+        if (ipa >= VPHONE_T8110_PMGR_ECPM_DVFS_BASE + 0x8000ULL &&
+            ipa < VPHONE_T8110_PMGR_ECPM_DVFS_BASE + 0x8800ULL) {
+            dvfs_base = VPHONE_T8110_PMGR_ECPM_DVFS_BASE + 0x8000ULL;
+        } else if (ipa >= VPHONE_T8110_PMGR_PCPM_DVFS_BASE + 0x8000ULL &&
+                   ipa < VPHONE_T8110_PMGR_PCPM_DVFS_BASE + 0x8800ULL) {
+            dvfs_base = VPHONE_T8110_PMGR_PCPM_DVFS_BASE + 0x8000ULL;
+        }
+        if (dvfs_base != 0ULL) {
+            uint64_t rel = ipa - dvfs_base;
+            uint32_t state_idx = (uint32_t)(rel >> 6);
+            uint64_t sub = rel & 0x3fULL;
+            if (state_idx < 31U && (sub == 0x10ULL || (width == 4U && sub == 0x14ULL))) {
+                uint64_t f = (uint64_t)(state_idx + 1U);
+                uint64_t full = (f << 29) | (f << 34) | (f << 39);
+                *inout_val = (width == 8U) ? full
+                    : ((sub == 0x14ULL) ? (full >> 32) : (full & 0xffffffffULL));
+                return true;
+            }
+        }
+        *inout_val = 0ULL;
+    }
+    return true;
+}
+
+static bool find_spmi_window(uint64_t ipa, uint32_t width, uint32_t *out_idx, uint32_t *out_win, uint64_t *out_off) {
+    for (uint32_t i = 0U; i < T8110_SPMI_COUNT; i++) {
+        if (range_contains(k_d16ap_spmi_descs[i].win0_base, VPHONE_T8110_SPMI_WIN_SIZE, ipa, width, out_off)) {
+            if (out_idx) *out_idx = i;
+            if (out_win) *out_win = 0U;
+            return true;
+        }
+        if (range_contains(k_d16ap_spmi_descs[i].win1_base, VPHONE_T8110_SPMI_WIN_SIZE, ipa, width, out_off)) {
+            if (out_idx) *out_idx = i;
+            if (out_win) *out_win = 1U;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool spmi_access_locked(spmi_state_t *s, uint32_t win, uint64_t off,
+                               uint32_t width, bool is_write, uint64_t *inout_val) {
+    if (width != 4U || (off & 3ULL) != 0ULL) return false;
+    if (win == 0U) {
+        if (off == 0x00ULL) {
+            /* AppleSPMIController gen=2 status register: bit 8=CMD empty, bit 24=RSP empty. */
+            if (!is_write) *inout_val = (uint64_t)(T8110_SPMI_STATUS_CMD_EMPTY | T8110_SPMI_STATUS_RSP_EMPTY);
+            return true;
+        }
+        if (off == 0x04ULL || off == 0x08ULL) {
+            /* CMD FIFO write (+0x04), RSP FIFO read (+0x08). */
+            if (!is_write) *inout_val = 0ULL;
+            return true;
+        }
+        if (off < (uint64_t)T8110_SPMI_REG_WORDS * 4ULL) {
+            uint32_t idx = (uint32_t)(off / 4ULL);
+            if (is_write) s->win0_regs[idx] = (uint32_t)(*inout_val);
+            else *inout_val = (uint64_t)s->win0_regs[idx];
+            return true;
+        }
+        return false;
+    }
+    if (win == 1U && off < 16ULL * 4ULL) {
+        uint32_t idx = (uint32_t)(off / 4ULL);
+        if (is_write) s->win1_regs[idx] = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)s->win1_regs[idx];
+        return true;
+    }
+    return false;
+}
+
+static bool find_dock_mtp_window(uint64_t ipa, uint32_t width, uint32_t *out_win, uint64_t *out_off) {
+    for (uint32_t i = 0U; i < T8110_DOCK_MTP_WINS; i++) {
+        if (range_contains(k_d16ap_dock_mtp_bases[i], VPHONE_T8110_DOCK_MTP_WIN_SIZE, ipa, width, out_off)) {
+            if (out_win) *out_win = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool dock_mtp_access_locked(dock_mtp_state_t *d, uint32_t win, uint64_t off,
+                                   uint32_t width, bool is_write, uint64_t *inout_val) {
+    if (width != 4U || (off & 3ULL) != 0ULL || win >= T8110_DOCK_MTP_WINS) return false;
+    if (win == 0U && off == 0x04ULL && !is_write) {
+        /* DockChannel capabilities @ +0x04: bits [7:4] advertise max channel count (>= channel-number). */
+        *inout_val = (uint64_t)(d->regs[0][1] | (4U << 4));
+        return true;
+    }
+    if (off < 32ULL * 4ULL) {
+        uint32_t idx = (uint32_t)(off / 4ULL);
+        if (is_write) d->regs[win][idx] = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)d->regs[win][idx];
+        return true;
+    }
+    return false;
+}
+
+static const uint64_t k_d16ap_cpu_dbg_bases[VPHONE_T8110_CPU_CORE_COUNT] = {
+    VPHONE_T8110_CPU0_DBG_BASE,
+    VPHONE_T8110_CPU1_DBG_BASE,
+    VPHONE_T8110_CPU2_DBG_BASE,
+    VPHONE_T8110_CPU3_DBG_BASE,
+    VPHONE_T8110_CPU4_DBG_BASE,
+    VPHONE_T8110_CPU5_DBG_BASE,
+};
+
+static bool find_cpu_dbg_window(uint64_t ipa, uint32_t width, uint32_t *out_core, uint64_t *out_off) {
+    for (uint32_t i = 0U; i < VPHONE_T8110_CPU_CORE_COUNT; i++) {
+        if (range_contains(k_d16ap_cpu_dbg_bases[i], VPHONE_T8110_CPU_DBG_SIZE, ipa, width, out_off)) {
+            if (out_core) *out_core = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool mca_access_locked(mca_state_t *m, uint64_t ipa, uint32_t width, bool is_write, uint64_t *inout_val) {
+    if (width != 4U || (ipa & 3ULL) != 0ULL) return false;
+    /* In each 0x4000 MCA cluster (0x238400000..0x238418000), sub-block STATUS/RESET registers
+     * live at offset 0x000, 0x100, 0x200, 0x300, 0x400, 0x500; reset bits self-clear immediately. */
+    if (ipa >= VPHONE_T8110_MCA_BASE && ipa < VPHONE_T8110_MCA_BASE + VPHONE_T8110_MCA_SIZE) {
+        uint64_t coff = (ipa - VPHONE_T8110_MCA_BASE) & 0x3fffULL;
+        if (coff <= 0x500ULL && (coff & 0xffULL) == 0ULL) {
+            if (!is_write) *inout_val = 0ULL;
+            return true;
+        }
+    }
+    for (uint32_t i = 0U; i < m->slot_count; i++) {
+        if (m->slots[i].ipa == ipa) {
+            if (is_write) m->slots[i].val = (uint32_t)(*inout_val);
+            else *inout_val = (uint64_t)m->slots[i].val;
+            return true;
+        }
+    }
+    if (is_write) {
+        if (m->slot_count < T8110_MCA_REG_SLOTS) {
+            m->slots[m->slot_count].ipa = ipa;
+            m->slots[m->slot_count].val = (uint32_t)(*inout_val);
+            m->slot_count++;
+        }
+    } else {
+        *inout_val = 0ULL;
+    }
+    return true;
+}
+
+static bool find_i2c_window(uint64_t ipa, uint32_t width, uint32_t *out_idx, uint64_t *out_off) {
+    for (uint32_t i = 0U; i < T8110_I2C_COUNT; i++) {
+        if (range_contains(k_d16ap_i2c_bases[i], 0x4000ULL, ipa, width, out_off)) {
+            if (out_idx) *out_idx = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool find_apcie_window(uint64_t ipa, uint32_t width, bool *out_is_ecam, uint64_t *out_off) {
+    /* Grounded /arm-io/apcie reg windows from DeviceTree.d16ap (excluding win[5] inside NUB PMGR;
+     * dart-apcie1/2 at 0x602008000 / 0x603008000 are classified earlier as DART_GENERIC). */
+    static const struct { uint64_t base; uint64_t size; bool is_ecam; } k_apcie_wins[] = {
+        { 0x610000000ULL, 0x10000000ULL, true  }, /* win[0]  PCIe ECAM */
+        { 0x600000000ULL, 0x00004000ULL, false }, /* win[1]  PHY common/RC */
+        { 0x600080000ULL, 0x00090000ULL, false }, /* win[2]  PHY glue/lanes */
+        { 0x6000c0000ULL, 0x00028000ULL, false }, /* win[3]  PHY IP */
+        { 0x60c000000ULL, 0x00004000ULL, false }, /* win[4]  AXI/RC */
+        { 0x601000000ULL, 0x00008000ULL, false }, /* win[6]  port0 */
+        { 0x601010000ULL, 0x00001000ULL, false }, /* win[7]  port0 cfg */
+        { 0x60100c000ULL, 0x00004000ULL, false }, /* win[10] port0 msi */
+        { 0x602000000ULL, 0x00008000ULL, false }, /* win[11] port1 */
+        { 0x602010000ULL, 0x00001000ULL, false }, /* win[12] port1 cfg */
+        { 0x60200c000ULL, 0x00004000ULL, false }, /* win[15] port1 msi */
+        { 0x603000000ULL, 0x00008000ULL, false }, /* win[16] port2 */
+        { 0x603010000ULL, 0x00001000ULL, false }, /* win[17] port2 cfg */
+        { 0x60300c000ULL, 0x00004000ULL, false }, /* win[20] port2 msi */
+    };
+    for (size_t i = 0U; i < sizeof(k_apcie_wins) / sizeof(k_apcie_wins[0]); i++) {
+        if (range_contains(k_apcie_wins[i].base, k_apcie_wins[i].size, ipa, width, out_off)) {
+            if (out_is_ecam) *out_is_ecam = k_apcie_wins[i].is_ecam;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_pmgr_extra_bridge(uint64_t ipa, uint32_t width, uint64_t *out_off) {
+    /* Grounded D16AP /arm-io/pmgr fabric bridge windows (excluding win 50 @ 0x205000000 inside sgx[0]). */
+    static const struct { uint64_t base; uint64_t size; } k_bridges[] = {
+        { 0x226000000ULL, 0x0000c000ULL }, /* wins 53..55 */
+        { 0x234000000ULL, 0x01000000ULL }, /* win 62 */
+        { 0x25f000000ULL, 0x00004000ULL }, /* win 64 */
+        { 0x260000000ULL, 0x01000000ULL }, /* win 63 */
+        { 0x262000000ULL, 0x01000000ULL }, /* win 56 */
+        { 0x264000000ULL, 0x01000000ULL }, /* win 52 */
+        { 0x266000000ULL, 0x01000000ULL }, /* win 47 */
+        { 0x268000000ULL, 0x01000000ULL }, /* win 46 */
+        { 0x26a000000ULL, 0x01000000ULL }, /* win 44 */
+        { 0x26c000000ULL, 0x00004000ULL }, /* win 58 */
+        { 0x272000000ULL, 0x01000000ULL }, /* win 49 */
+        { 0x279000000ULL, 0x01000000ULL }, /* win 45 */
+        { 0x60c000000ULL, 0x01000000ULL }, /* win 57 */
+    };
+    for (size_t i = 0U; i < sizeof(k_bridges) / sizeof(k_bridges[0]); i++) {
+        if (range_contains(k_bridges[i].base, k_bridges[i].size, ipa, width, out_off)) return true;
+    }
+    return false;
+}
+
+static bool aes_access_locked(aes_state_t *a, uint64_t ipa, uint32_t width, bool is_write, uint64_t *inout_val) {
+    if (width != 4U || (ipa & 3ULL) != 0ULL) return false;
+    if (ipa >= VPHONE_T8110_AES_DISABLE_BASE && ipa < VPHONE_T8110_AES_DISABLE_BASE + VPHONE_T8110_AES_DISABLE_SIZE) {
+        uint64_t off = ipa - VPHONE_T8110_AES_DISABLE_BASE;
+        if (off == 0ULL) {
+            if (is_write) a->disable_reg = (uint32_t)(*inout_val);
+            else *inout_val = (uint64_t)a->disable_reg;
+            return true;
+        }
+        return false;
+    }
+    if (ipa >= VPHONE_T8110_AES_BASE && ipa < VPHONE_T8110_AES_BASE + 0x100ULL) {
+        uint32_t idx = (uint32_t)((ipa - VPHONE_T8110_AES_BASE) / 4ULL);
+        if (is_write) a->ctrl_regs[idx] = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)a->ctrl_regs[idx];
+        return true;
+    }
+    return false;
+}
+
 /* ==================== MMIO Classification (Explicit Non-Shadowing Map) ==================== */
 
 vphone_t8110_mmio_target_t vphone_t8110_board_classify_mmio(uint64_t ipa, uint32_t width, uint64_t *out_offset) {
@@ -767,6 +1520,8 @@ vphone_t8110_mmio_target_t vphone_t8110_board_classify_mmio(uint64_t ipa, uint32
     if (range_contains(VPHONE_T8110_GFX_ASC0_BASE, VPHONE_T8110_GFX_ASC0_SIZE, ipa, width, out_offset))
         return VPHONE_T8110_MMIO_GFX_ASC0;
 
+    if (find_cpu_dbg_window(ipa, width, NULL, out_offset))
+        return VPHONE_T8110_MMIO_CPU_DBG;
     if (find_cpu_impl_window(ipa, width, NULL, out_offset))
         return VPHONE_T8110_MMIO_CPU_IMPL;
     if (find_cpm_impl_window(ipa, width, NULL, out_offset))
@@ -776,7 +1531,32 @@ vphone_t8110_mmio_target_t vphone_t8110_board_classify_mmio(uint64_t ipa, uint32
         return VPHONE_T8110_MMIO_AIC;
     if (range_contains(VPHONE_T8110_UART0_BASE, VPHONE_T8110_UART0_SIZE, ipa, width, out_offset))
         return VPHONE_T8110_MMIO_UART0;
-    if (range_contains(VPHONE_T8110_PMGR_BASE, VPHONE_T8110_PMGR_SIZE, ipa, width, out_offset))
+
+    /* Classify specific sub-windows inside NUB PMGR's 0x23d280000..0x23d2fc000 range BEFORE PMGR
+     * so PMGR never shadows AON_TIMER (0x23d2a8000), WDT (0x23d2b0000+), or AES_DISABLE (0x23d2dc000). */
+    if (is_wdt_window(ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_WDT;
+    if (range_contains(VPHONE_T8110_AON_TIMER_BASE, VPHONE_T8110_AON_TIMER_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_AON_TIMER;
+    if (range_contains(VPHONE_T8110_AES_BASE, VPHONE_T8110_AES_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_AES_DISABLE_BASE, VPHONE_T8110_AES_DISABLE_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_AES;
+
+    if (range_contains(VPHONE_T8110_PMGR_BASE, VPHONE_T8110_PMGR_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_NUB_BASE, VPHONE_T8110_PMGR_NUB_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_WIN2_BASE, VPHONE_T8110_PMGR_WIN2_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_WIN3_BASE, VPHONE_T8110_PMGR_WIN3_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_MISC_BASE, VPHONE_T8110_PMGR_MISC_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_WIN27_BASE, VPHONE_T8110_PMGR_WIN27_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_PTD_BASE, VPHONE_T8110_PMGR_PTD_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_ECPM_CTL_BASE, VPHONE_T8110_PMGR_CPM_CTL_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_PCPM_CTL_BASE, VPHONE_T8110_PMGR_CPM_CTL_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_ECPM_DVFS_BASE, VPHONE_T8110_PMGR_DVFS_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_PCPM_DVFS_BASE, VPHONE_T8110_PMGR_DVFS_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_BRIDGE0_BASE, VPHONE_T8110_PMGR_BRIDGE0_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_ISP_BRG_BASE, VPHONE_T8110_PMGR_ISP_BRG_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_PMGR_DISP_BRG_BASE, VPHONE_T8110_PMGR_DISP_BRG_SIZE, ipa, width, out_offset) ||
+        is_pmgr_extra_bridge(ipa, width, out_offset))
         return VPHONE_T8110_MMIO_PMGR;
 
     if (range_contains(VPHONE_T8110_DART_DCP_BASE, VPHONE_T8110_DART_DCP_SIZE, ipa, width, out_offset))
@@ -785,6 +1565,8 @@ vphone_t8110_mmio_target_t vphone_t8110_board_classify_mmio(uint64_t ipa, uint32
         return VPHONE_T8110_MMIO_DART_DISP0_0;
     if (range_contains(VPHONE_T8110_DART_DISP0_1_BASE, VPHONE_T8110_DART_DISP0_1_SIZE, ipa, width, out_offset))
         return VPHONE_T8110_MMIO_DART_DISP0_1;
+    if (find_generic_dart(ipa, width, NULL, out_offset))
+        return VPHONE_T8110_MMIO_DART_GENERIC;
 
     if (range_contains(VPHONE_T8110_DCP0_BASE, VPHONE_T8110_DCP0_SIZE, ipa, width, out_offset))
         return VPHONE_T8110_MMIO_DCP0;
@@ -792,8 +1574,36 @@ vphone_t8110_mmio_target_t vphone_t8110_board_classify_mmio(uint64_t ipa, uint32
         return VPHONE_T8110_MMIO_DCP1;
     if (range_contains(VPHONE_T8110_DISP0_BASE, VPHONE_T8110_DISP0_SIZE, ipa, width, out_offset))
         return VPHONE_T8110_MMIO_DISP0;
+    if (range_contains(VPHONE_T8110_MCC_LOW_BASE, VPHONE_T8110_MCC_LOW_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_MCC_BCAST_BASE, VPHONE_T8110_MCC_BCAST_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_MCC;
     if (range_contains(VPHONE_T8110_SMC0_BASE, VPHONE_T8110_SMC0_SIZE, ipa, width, out_offset))
         return VPHONE_T8110_MMIO_SMC0;
+    if (find_gpio_bank(ipa, width, NULL, out_offset))
+        return VPHONE_T8110_MMIO_GPIO;
+    if (find_spmi_window(ipa, width, NULL, NULL, out_offset))
+        return VPHONE_T8110_MMIO_SPMI;
+    if (find_dock_mtp_window(ipa, width, NULL, out_offset))
+        return VPHONE_T8110_MMIO_DOCK_MTP;
+    if (range_contains(VPHONE_T8110_DWI_BASE, VPHONE_T8110_DWI_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_DWI;
+    if (range_contains(VPHONE_T8110_MCA_BASE, VPHONE_T8110_MCA_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_MCA_DMA_BASE, VPHONE_T8110_MCA_DMA_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_MCA_SW_BASE, VPHONE_T8110_MCA_SW_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_MCA;
+    if (range_contains(VPHONE_T8110_SPI3_BASE, VPHONE_T8110_SPI3_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_SPI;
+    if (find_i2c_window(ipa, width, NULL, out_offset))
+        return VPHONE_T8110_MMIO_I2C;
+    if (range_contains(VPHONE_T8110_SEP0_BASE, VPHONE_T8110_SEP0_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_SEP1_BASE, VPHONE_T8110_SEP1_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_SEP;
+    if (find_apcie_window(ipa, width, NULL, out_offset))
+        return VPHONE_T8110_MMIO_APCIE;
+    if (range_contains(VPHONE_T8110_ATC_PHY_BASE, VPHONE_T8110_ATC_PHY_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_ATC_PHY;
+    if (range_contains(VPHONE_T8110_USB_DRD_BASE, VPHONE_T8110_USB_DRD_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_USB_DRD;
 
     return VPHONE_T8110_MMIO_NONE;
 }
@@ -824,11 +1634,33 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
     vphone_t8110_uart_init(&b->uart, board_uart_irq_cb, b, cfg->uart_tx_cb, cfg->uart_tx_ctx);
 
     b->dart[VPHONE_T8110_DART_BANK_DCP].stream_count = 16U;
+    b->dart[VPHONE_T8110_DART_BANK_DCP].strict_display_mode = true;
     b->dart[VPHONE_T8110_DART_BANK_DISP0_0].stream_count = 16U;
+    b->dart[VPHONE_T8110_DART_BANK_DISP0_0].strict_display_mode = true;
     b->dart[VPHONE_T8110_DART_BANK_DISP0_1].stream_count = 16U;
+    b->dart[VPHONE_T8110_DART_BANK_DISP0_1].strict_display_mode = true;
+    for (uint32_t i = 0U; i < T8110_GENERIC_DART_TOTAL; i++) {
+        b->generic_dart[i].stream_count = T8110_DART_MAX_STREAMS;
+        b->generic_dart[i].strict_display_mode = false;
+        uint64_t base = (i < T8110_GENERIC_DART_COUNT) ? k_d16ap_generic_dart_bases[i] : T8110_GENERIC_DART_EXTRA_BASE;
+        /* Mark the 6 D16AP DART instances that own a DAPF window in DeviceTree.d16ap. */
+        if (base == 0x24a808000ULL || base == 0x23b300000ULL || base == 0x24e808000ULL ||
+            base == 0x22c4a8000ULL || base == 0x267040000ULL || base == 0x26b800000ULL) {
+            b->generic_dart[i].apf_slices = 16U;
+        }
+        /* Mark the 6 paired DAPF filter windows in DeviceTree.d16ap. */
+        if (base == 0x24a80c000ULL || base == 0x23b304000ULL || base == 0x24e80c000ULL ||
+            base == 0x22c4ac000ULL || base == 0x267044000ULL || base == 0x26b804000ULL) {
+            b->generic_dart[i].is_dapf = true;
+        }
+    }
     b->gfx_epoch = 1ULL;
     b->dcp_epoch = 1ULL;
     b->display_epoch = 1ULL;
+    b->cpu_start_cb = cfg->cpu_start_cb;
+    b->cpu_start_ctx = cfg->cpu_start_ctx;
+    b->pmgr_cores_released_mask = 1U; /* CPU 0 boots cold */
+    vphone_t8110_ap_sysregs_set_wake_cb(&b->ap_sysregs, cfg->irq_wake_cb, cfg->irq_wake_ctx);
 
     if (MACH_PORT_VALID(cfg->existing_ram_entry)) {
         b->ram = vphone_t8110_ram_wrap(cfg->existing_ram_entry, cfg->existing_ram_ptr,
@@ -1100,14 +1932,27 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
     }
     case VPHONE_T8110_MMIO_PMGR: {
         int gidx = -1;
-        if (width != 4U || (ipa & 3ULL) != 0ULL || !pmgr_find_addr(ipa, &gidx)) {
-            record_unhandled(board, ipa);
-            return false;
+        if (width == 4U && (ipa & 3ULL) == 0ULL && pmgr_find_addr(ipa, &gidx)) {
+            pthread_mutex_lock(&board->lock);
+            uint32_t m = board->pmgr_modes[gidx];
+            uint32_t fl = board->pmgr_flags[gidx];
+            pthread_mutex_unlock(&board->lock);
+            *out_val = (uint64_t)(fl | m | (m << 4));
+            return true;
         }
+        uint32_t grp = 0U, slot = 0U;
+        if (width == 4U && (ipa & 3ULL) == 0ULL && pmgr_find_ps_slot(ipa, &grp, &slot)) {
+            pthread_mutex_lock(&board->lock);
+            *out_val = (uint64_t)board->pmgr_ps_regs[grp][slot];
+            pthread_mutex_unlock(&board->lock);
+            return true;
+        }
+        uint64_t aval = 0ULL;
         pthread_mutex_lock(&board->lock);
-        uint32_t m = board->pmgr_modes[gidx];
+        bool ok = pmgr_aux_access_locked(board, ipa, width, false, &aval);
         pthread_mutex_unlock(&board->lock);
-        *out_val = (uint64_t)(m | (m << 4));
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = aval;
         return true;
     }
     case VPHONE_T8110_MMIO_SGX_CORE: {
@@ -1203,6 +2048,15 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
         if (!ok) { record_unhandled(board, ipa); return false; }
         return true;
     }
+    case VPHONE_T8110_MMIO_DART_GENERIC: {
+        uint32_t didx = 0U;
+        if (!find_generic_dart(ipa, width, &didx, &off)) { record_unhandled(board, ipa); return false; }
+        pthread_mutex_lock(&board->lock);
+        bool ok = dart_bank_read(&board->generic_dart[didx], off, width, out_val);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
     case VPHONE_T8110_MMIO_DISP0: {
         if (width != 4U || off != 0ULL) { record_unhandled(board, ipa); return false; }
         pthread_mutex_lock(&board->lock);
@@ -1219,26 +2073,269 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
     }
     case VPHONE_T8110_MMIO_CPU_IMPL: {
         uint32_t core = 0U;
-        if (width != 8U || (off & 7ULL) != 0ULL || (off != 0x5000ULL && off != 0x5008ULL) ||
+        if (width != 8U || (off & 7ULL) != 0ULL ||
+            (off != 0x5000ULL && off != 0x5008ULL && off != 0x9000ULL) ||
             !find_cpu_impl_window(ipa, width, &core, &off)) {
             record_unhandled(board, ipa);
             return false;
         }
         pthread_mutex_lock(&board->lock);
-        *out_val = (off == 0x5000ULL) ? board->cpu_impl_5000[core] : board->cpu_impl_5008[core];
+        if (off == 0x5000ULL) *out_val = board->cpu_impl_5000[core];
+        else if (off == 0x5008ULL) *out_val = board->cpu_impl_5008[core];
+        else *out_val = board->cpu_impl_9000[core];
         pthread_mutex_unlock(&board->lock);
         return true;
     }
     case VPHONE_T8110_MMIO_CPM_IMPL: {
         uint32_t cluster = 0U;
-        if (width != 8U || (off & 7ULL) != 0ULL || (off != 0x9000ULL && off != 0x9008ULL) ||
+        if ((width != 4U && width != 8U) || (off & ((uint64_t)width - 1ULL)) != 0ULL ||
+            off < 0x200ULL ||
             !find_cpm_impl_window(ipa, width, &cluster, &off)) {
             record_unhandled(board, ipa);
             return false;
         }
         pthread_mutex_lock(&board->lock);
-        *out_val = (off == 0x9000ULL) ? board->cpm_impl_9000[cluster] : board->cpm_impl_9008[cluster];
+        if (width == 8U && off == 0x9000ULL) {
+            *out_val = board->cpm_impl_9000[cluster];
+            pthread_mutex_unlock(&board->lock);
+            return true;
+        }
+        if (width == 8U && off == 0x9008ULL) {
+            *out_val = board->cpm_impl_9008[cluster];
+            pthread_mutex_unlock(&board->lock);
+            return true;
+        }
+        uint64_t aval = 0ULL;
+        bool ok = pmgr_aux_access_locked(board, ipa, width, false, &aval);
         pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = aval;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_WDT: {
+        uint64_t val = 0ULL;
+        pthread_mutex_lock(&board->lock);
+        bool ok = wdt_access_locked(&board->wdt, ipa, off, width, false, &val);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = val;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_GPIO: {
+        uint32_t bank = 0U;
+        if (!find_gpio_bank(ipa, width, &bank, &off)) { record_unhandled(board, ipa); return false; }
+        uint64_t val = 0ULL;
+        pthread_mutex_lock(&board->lock);
+        bool ok = gpio_bank_access_locked(&board->gpio[bank], bank, k_d16ap_gpio_banks[bank].pin_count,
+                                          off, width, false, &val);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = val;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_MCC: {
+        uint64_t val = 0ULL;
+        pthread_mutex_lock(&board->lock);
+        bool ok = mcc_access_locked(&board->mcc, ipa, width, false, &val);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = val;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_AES: {
+        uint64_t val = 0ULL;
+        pthread_mutex_lock(&board->lock);
+        bool ok = aes_access_locked(&board->aes, ipa, width, false, &val);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = val;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_SPMI: {
+        uint32_t idx = 0U, win = 0U;
+        if (!find_spmi_window(ipa, width, &idx, &win, &off)) { record_unhandled(board, ipa); return false; }
+        uint64_t val = 0ULL;
+        pthread_mutex_lock(&board->lock);
+        bool ok = spmi_access_locked(&board->spmi[idx], win, off, width, false, &val);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = val;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_AON_TIMER: {
+        if (width != 4U || (off != 0ULL && off != 4ULL)) { record_unhandled(board, ipa); return false; }
+        uint64_t now = mach_absolute_time();
+        *out_val = (off == 0ULL) ? (now & 0xffffffffULL) : (now >> 32);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_DOCK_MTP: {
+        uint32_t win = 0U;
+        if (!find_dock_mtp_window(ipa, width, &win, &off)) { record_unhandled(board, ipa); return false; }
+        uint64_t val = 0ULL;
+        pthread_mutex_lock(&board->lock);
+        bool ok = dock_mtp_access_locked(&board->dock_mtp, win, off, width, false, &val);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = val;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_CPU_DBG: {
+        uint32_t core = 0U;
+        if (width != 4U || (off & 3ULL) != 0ULL || !find_cpu_dbg_window(ipa, width, &core, &off)) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        uint32_t v = 0U;
+        if (off == 0xfb4ULL) v = (board->cpu_dbg.edlar[core] == 0xc5acce55U) ? 1U : 3U; /* EDLSR */
+        else if (off == 0x304ULL) v = 8U | ((board->cpu_dbg.oslar[core] & 1U) ? 2U : 0U); /* OSLSR */
+        pthread_mutex_unlock(&board->lock);
+        *out_val = (uint64_t)v;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_DWI: {
+        if (width != 4U || (off & 3ULL) != 0ULL || off >= 64ULL * 4ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        *out_val = (uint64_t)board->dwi.regs[off / 4ULL];
+        pthread_mutex_unlock(&board->lock);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_MCA: {
+        uint64_t val = 0ULL;
+        pthread_mutex_lock(&board->lock);
+        bool ok = mca_access_locked(&board->mca, ipa, width, false, &val);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = val;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_SPI: {
+        if (width != 4U || (off & 3ULL) != 0ULL || off >= 128ULL * 4ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        *out_val = (uint64_t)board->spi3.regs[off / 4ULL];
+        pthread_mutex_unlock(&board->lock);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_I2C: {
+        uint32_t idx = 0U;
+        if (width != 4U || (off & 3ULL) != 0ULL || !find_i2c_window(ipa, width, &idx, &off) || off >= 128ULL * 4ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        i2c_state_t *ic = &board->i2c[idx];
+        uint32_t v = ic->regs[off / 4ULL];
+        if (off == 0x28ULL && v == 0U) {
+            v = 6U; /* AppleS5L8940XI2CController REV >= 6 on T8110 */
+        } else if (off == 0x04ULL) {
+            /* MRXFIFO: bit 8 == 1 when empty; drain queued RX bytes cleanly. */
+            if (ic->rx_count > 0U) {
+                ic->rx_count--;
+                v = 0U;
+            } else {
+                v = (1U << 8);
+            }
+        } else if (off == 0x08ULL) {
+            /* FIFOSTAT: TX count [7:0] = 0, RX count [15:8] = rx_count. */
+            v = (ic->rx_count & 0xffU) << 8;
+        }
+        pthread_mutex_unlock(&board->lock);
+        *out_val = (uint64_t)v;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_SEP: {
+        if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        uint64_t v = 0ULL;
+        if (ipa >= VPHONE_T8110_SEP0_BASE && ipa < VPHONE_T8110_SEP0_BASE + VPHONE_T8110_SEP0_SIZE) {
+            uint64_t soff = ipa - VPHONE_T8110_SEP0_BASE;
+            if (soff == 0x44ULL) v = board->sep.cpu_ctrl;
+            else if (soff == 0x48ULL) v = (board->sep.cpu_ctrl & 0x10U) ? 1U : 2U;
+            else if (soff >= 0x8000ULL && soff < 0x8200ULL) v = board->sep.mbox_regs[(soff - 0x8000ULL) / 4ULL];
+        }
+        pthread_mutex_unlock(&board->lock);
+        *out_val = v;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_APCIE: {
+        bool is_ecam = false;
+        if ((width != 1U && width != 2U && width != 4U && width != 8U) ||
+            (ipa & ((uint64_t)width - 1ULL)) != 0ULL ||
+            !find_apcie_window(ipa, width, &is_ecam, &off)) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        if (is_ecam) {
+            /* Unpopulated PCIe ECAM returns all-1s per PCIe specification. */
+            *out_val = (width == 8U) ? UINT64_MAX : ((1ULL << (width * 8U)) - 1ULL);
+            return true;
+        }
+        pthread_mutex_lock(&board->lock);
+        uint64_t v = 0ULL;
+        if (ipa >= 0x600000000ULL && ipa < 0x600000100ULL && width == 4U) {
+            uint32_t reg_idx = (uint32_t)((ipa - 0x600000000ULL) / 4ULL);
+            uint32_t r = board->apcie.rc_regs[reg_idx];
+            if (ipa == 0x600000028ULL) {
+                /* AppleT8110PCIe polls bit 4 == 1 (PHY refclk/power ready). */
+                r |= (1U << 4);
+            } else if (ipa == 0x600000058ULL) {
+                /* AppleT8110PCIe polls bit 0 == 1 after writing +0x50 = 1 (PHY ready). */
+                if ((board->apcie.rc_regs[0x50U / 4U] & 1U) != 0U) r |= 1U;
+            }
+            v = (uint64_t)r;
+        } else {
+            for (uint32_t i = 0U; i < board->apcie.slot_count; i++) {
+                if (board->apcie.slot_ipa[i] == ipa) {
+                    v = (uint64_t)board->apcie.slot_val[i];
+                    break;
+                }
+            }
+        }
+        pthread_mutex_unlock(&board->lock);
+        *out_val = v;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_ATC_PHY: {
+        if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        uint64_t v = 0ULL;
+        for (uint32_t i = 0U; i < board->atc_phy.slot_count; i++) {
+            if (board->atc_phy.slot_ipa[i] == ipa) {
+                v = (uint64_t)board->atc_phy.slot_val[i];
+                break;
+            }
+        }
+        pthread_mutex_unlock(&board->lock);
+        *out_val = v;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_USB_DRD: {
+        if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        uint64_t v = 0ULL;
+        for (uint32_t i = 0U; i < board->usb_drd.slot_count; i++) {
+            if (board->usb_drd.slot_ipa[i] == ipa) {
+                v = (uint64_t)board->usb_drd.slot_val[i];
+                break;
+            }
+        }
+        pthread_mutex_unlock(&board->lock);
+        *out_val = v;
         return true;
     }
     case VPHONE_T8110_MMIO_NONE:
@@ -1269,9 +2366,53 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
         return true;
     case VPHONE_T8110_MMIO_PMGR: {
         int gidx = -1;
-        uint32_t mode = (uint32_t)(val & 0xfULL);
-        if (width != 4U || (ipa & 3ULL) != 0ULL || !pmgr_find_addr(ipa, &gidx) ||
-            val > 0xffULL || !(mode == 0U || mode == 4U || mode == 15U)) {
+        if (!(width == 4U && (ipa & 3ULL) == 0ULL && pmgr_find_addr(ipa, &gidx))) {
+            uint32_t grp = 0U, slot = 0U;
+            if (width == 4U && (ipa & 3ULL) == 0ULL && pmgr_find_ps_slot(ipa, &grp, &slot)) {
+                uint32_t v32 = (uint32_t)val;
+                uint32_t mode = v32 & 0xfU;
+                uint32_t next = (v32 & ~0xf0U) | (mode << 4);
+                pthread_mutex_lock(&board->lock);
+                board->pmgr_ps_regs[grp][slot] = next;
+                pthread_mutex_unlock(&board->lock);
+                return true;
+            }
+            uint64_t wval = val;
+            uint32_t newly_released = 0U;
+            vphone_t8110_cpu_start_fn start_cb = NULL;
+            void *start_ctx = NULL;
+            pthread_mutex_lock(&board->lock);
+            bool ok = pmgr_aux_access_locked(board, ipa, width, true, &wval);
+            if (ok && width == 4U && board->cpu_start_cb != NULL) {
+                /* AppleT8110PMGR::enableCPUCore releases cores via misc-cores-offset (0x34000):
+                 * +0x8 (0x23b734008) = cluster 0 (cpu0..3) mask, +0xc (0x23b73400c) = cluster 1 (cpu4..5) mask. */
+                uint32_t req_mask = 0U;
+                if (ipa == VPHONE_T8110_PMGR_BASE + 0x34008ULL) {
+                    req_mask = ((uint32_t)val & 0xfU) & ~1U;
+                } else if (ipa == VPHONE_T8110_PMGR_BASE + 0x3400cULL) {
+                    req_mask = (((uint32_t)val & 0x3U) << 4);
+                }
+                newly_released = req_mask & ~board->pmgr_cores_released_mask;
+                if (newly_released != 0U) {
+                    board->pmgr_cores_released_mask |= newly_released;
+                    start_cb = board->cpu_start_cb;
+                    start_ctx = board->cpu_start_ctx;
+                }
+            }
+            pthread_mutex_unlock(&board->lock);
+            if (!ok) { record_unhandled(board, ipa); return false; }
+            if (start_cb != NULL && newly_released != 0U) {
+                for (uint32_t cid = 1U; cid < VPHONE_T8110_CPU_CORE_COUNT; cid++) {
+                    if ((newly_released & (1U << cid)) != 0U) {
+                        start_cb(cid, start_ctx);
+                    }
+                }
+            }
+            return true;
+        }
+        uint32_t v32 = (uint32_t)val;
+        uint32_t mode = v32 & 0xfU;
+        if (!(mode == 0U || mode == 4U || mode == 15U)) {
             record_unhandled(board, ipa);
             return false;
         }
@@ -1287,6 +2428,7 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
             ok = false;
         } else {
             board->pmgr_modes[gidx] = (uint8_t)mode;
+            board->pmgr_flags[gidx] = v32 & ~0xffU;
             if (gidx == PMGR_IDX_GFX) {
                 bool active = pmgr_path_active_locked(board, PMGR_IDX_GFX);
                 bool reset = (mode == 0U);
@@ -1419,6 +2561,15 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
         (void)vphone_t8110_aic2_set_line_source(&board->aic, VPHONE_T8110_IRQ_DART_DISPLAY, (uint8_t)bank, pending);
         return true;
     }
+    case VPHONE_T8110_MMIO_DART_GENERIC: {
+        uint32_t didx = 0U;
+        if (!find_generic_dart(ipa, width, &didx, &off)) { record_unhandled(board, ipa); return false; }
+        pthread_mutex_lock(&board->lock);
+        bool ok = dart_bank_write(&board->generic_dart[didx], off, width, val);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
     case VPHONE_T8110_MMIO_DISP0: {
         if (width != 4U || off != 0ULL) { record_unhandled(board, ipa); return false; }
         pthread_mutex_lock(&board->lock);
@@ -1435,27 +2586,287 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
     }
     case VPHONE_T8110_MMIO_CPU_IMPL: {
         uint32_t core = 0U;
-        if (width != 8U || (off & 7ULL) != 0ULL || (off != 0x5000ULL && off != 0x5008ULL) ||
+        if (width != 8U || (off & 7ULL) != 0ULL ||
+            (off != 0x5000ULL && off != 0x5008ULL && off != 0x9000ULL) ||
             !find_cpu_impl_window(ipa, width, &core, &off)) {
             record_unhandled(board, ipa);
             return false;
         }
         pthread_mutex_lock(&board->lock);
         if (off == 0x5000ULL) board->cpu_impl_5000[core] = val;
-        else board->cpu_impl_5008[core] = val;
+        else if (off == 0x5008ULL) board->cpu_impl_5008[core] = val;
+        else board->cpu_impl_9000[core] = val;
         pthread_mutex_unlock(&board->lock);
         return true;
     }
     case VPHONE_T8110_MMIO_CPM_IMPL: {
         uint32_t cluster = 0U;
-        if (width != 8U || (off & 7ULL) != 0ULL || (off != 0x9000ULL && off != 0x9008ULL) ||
+        if ((width != 4U && width != 8U) || (off & ((uint64_t)width - 1ULL)) != 0ULL ||
+            off < 0x200ULL ||
             !find_cpm_impl_window(ipa, width, &cluster, &off)) {
             record_unhandled(board, ipa);
             return false;
         }
         pthread_mutex_lock(&board->lock);
-        if (off == 0x9000ULL) board->cpm_impl_9000[cluster] = val;
-        else board->cpm_impl_9008[cluster] = val;
+        if (width == 8U && off == 0x9000ULL) {
+            board->cpm_impl_9000[cluster] = val;
+            pthread_mutex_unlock(&board->lock);
+            return true;
+        }
+        if (width == 8U && off == 0x9008ULL) {
+            board->cpm_impl_9008[cluster] = val;
+            pthread_mutex_unlock(&board->lock);
+            return true;
+        }
+        uint64_t wval = val;
+        bool ok = pmgr_aux_access_locked(board, ipa, width, true, &wval);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
+    case VPHONE_T8110_MMIO_WDT: {
+        uint64_t wval = val;
+        pthread_mutex_lock(&board->lock);
+        bool ok = wdt_access_locked(&board->wdt, ipa, off, width, true, &wval);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
+    case VPHONE_T8110_MMIO_GPIO: {
+        uint32_t bank = 0U;
+        if (!find_gpio_bank(ipa, width, &bank, &off)) { record_unhandled(board, ipa); return false; }
+        uint64_t wval = val;
+        pthread_mutex_lock(&board->lock);
+        bool ok = gpio_bank_access_locked(&board->gpio[bank], bank, k_d16ap_gpio_banks[bank].pin_count,
+                                          off, width, true, &wval);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
+    case VPHONE_T8110_MMIO_MCC: {
+        uint64_t wval = val;
+        pthread_mutex_lock(&board->lock);
+        bool ok = mcc_access_locked(&board->mcc, ipa, width, true, &wval);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
+    case VPHONE_T8110_MMIO_AES: {
+        uint64_t wval = val;
+        pthread_mutex_lock(&board->lock);
+        bool ok = aes_access_locked(&board->aes, ipa, width, true, &wval);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
+    case VPHONE_T8110_MMIO_SPMI: {
+        uint32_t idx = 0U, win = 0U;
+        if (!find_spmi_window(ipa, width, &idx, &win, &off)) { record_unhandled(board, ipa); return false; }
+        uint64_t wval = val;
+        pthread_mutex_lock(&board->lock);
+        bool ok = spmi_access_locked(&board->spmi[idx], win, off, width, true, &wval);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
+    case VPHONE_T8110_MMIO_AON_TIMER:
+        record_unhandled(board, ipa);
+        return false;
+    case VPHONE_T8110_MMIO_DOCK_MTP: {
+        uint32_t win = 0U;
+        if (!find_dock_mtp_window(ipa, width, &win, &off)) { record_unhandled(board, ipa); return false; }
+        uint64_t wval = val;
+        pthread_mutex_lock(&board->lock);
+        bool ok = dock_mtp_access_locked(&board->dock_mtp, win, off, width, true, &wval);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
+    case VPHONE_T8110_MMIO_CPU_DBG: {
+        uint32_t core = 0U;
+        if (width != 4U || (off & 3ULL) != 0ULL || !find_cpu_dbg_window(ipa, width, &core, &off)) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        if (off == 0xfb0ULL) board->cpu_dbg.edlar[core] = (uint32_t)val;
+        else if (off == 0x300ULL) board->cpu_dbg.oslar[core] = (uint32_t)val;
+        pthread_mutex_unlock(&board->lock);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_DWI: {
+        if (width != 4U || (off & 3ULL) != 0ULL || off >= 64ULL * 4ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        board->dwi.regs[off / 4ULL] = (uint32_t)val;
+        pthread_mutex_unlock(&board->lock);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_MCA: {
+        uint64_t wval = val;
+        pthread_mutex_lock(&board->lock);
+        bool ok = mca_access_locked(&board->mca, ipa, width, true, &wval);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
+    case VPHONE_T8110_MMIO_SPI: {
+        if (width != 4U || (off & 3ULL) != 0ULL || off >= 128ULL * 4ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        board->spi3.regs[off / 4ULL] = (uint32_t)val;
+        pthread_mutex_unlock(&board->lock);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_I2C: {
+        uint32_t idx = 0U;
+        if (width != 4U || (off & 3ULL) != 0ULL || !find_i2c_window(ipa, width, &idx, &off) || off >= 128ULL * 4ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        bool change_irq = false;
+        bool next_irq = false;
+        pthread_mutex_lock(&board->lock);
+        i2c_state_t *ic = &board->i2c[idx];
+        if (off == 0x14ULL) {
+            /* SMSTA: write-1-to-clear interrupt/status bits (AppleS5L8940XI2CController). */
+            ic->regs[off / 4ULL] &= ~(uint32_t)val;
+        } else if (off == 0x00ULL) {
+            /* MTXFIFO: READ cmd (bit 10) queues rx_count bytes + XEN|RX_DONE; STOP (bit 9) latches XEN.
+             * While TX_FIFO_HOLD (+0x44 bit 0) is set (REV >= 3 atomic enqueue), defer latching
+             * into SMSTA/AIC2 until +0x44 is cleared to 0 so SMP IRQs never race _xferInProgress. */
+            uint32_t status = 0U;
+            if ((val & (1U << 10)) != 0U) {
+                uint32_t n = (uint32_t)(val & 0xffU);
+                ic->rx_count = (n == 0U) ? 256U : n;
+                status = (1U << 27) | (1U << 20);
+            } else if ((val & (1U << 9)) != 0U) {
+                status = (1U << 27);
+            }
+            if (status != 0U) {
+                if ((ic->regs[0x44U / 4U] & 1U) != 0U) {
+                    ic->pending_smsta |= status;
+                } else {
+                    ic->regs[0x14U / 4U] |= status;
+                }
+            }
+        } else if (off == 0x44ULL) {
+            /* TX_FIFO_HOLD (REV >= 3): writing 0 commits queued FIFO commands and latches SMSTA. */
+            ic->regs[off / 4ULL] = (uint32_t)val;
+            if ((val & 1U) == 0U && ic->pending_smsta != 0U) {
+                ic->regs[0x14U / 4U] |= ic->pending_smsta;
+                ic->pending_smsta = 0U;
+            }
+        } else if (off == 0x10ULL) {
+            /* FIFO_CLR: self-clearing when bit 31 is written. */
+            if ((val & (1U << 31)) != 0U) {
+                ic->rx_count = 0U;
+                ic->pending_smsta = 0U;
+            }
+            ic->regs[off / 4ULL] = (uint32_t)val & ~(1U << 31);
+        } else if (off != 0x28ULL) {
+            ic->regs[off / 4ULL] = (uint32_t)val;
+        }
+        next_irq = (ic->regs[0x14U / 4U] & ic->regs[0x18U / 4U]) != 0U;
+        if (next_irq != ic->irq_level) {
+            ic->irq_level = next_irq;
+            change_irq = true;
+        }
+        pthread_mutex_unlock(&board->lock);
+        if (change_irq) {
+            (void)vphone_t8110_aic2_set_line(&board->aic, k_d16ap_i2c_irqs[idx], next_irq);
+        }
+        return true;
+    }
+    case VPHONE_T8110_MMIO_SEP: {
+        if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        if (ipa >= VPHONE_T8110_SEP0_BASE && ipa < VPHONE_T8110_SEP0_BASE + VPHONE_T8110_SEP0_SIZE) {
+            uint64_t soff = ipa - VPHONE_T8110_SEP0_BASE;
+            if (soff == 0x44ULL) board->sep.cpu_ctrl = (uint32_t)val;
+            else if (soff >= 0x8000ULL && soff < 0x8200ULL) board->sep.mbox_regs[(soff - 0x8000ULL) / 4ULL] = (uint32_t)val;
+        }
+        pthread_mutex_unlock(&board->lock);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_APCIE: {
+        bool is_ecam = false;
+        if ((width != 1U && width != 2U && width != 4U && width != 8U) ||
+            (ipa & ((uint64_t)width - 1ULL)) != 0ULL ||
+            !find_apcie_window(ipa, width, &is_ecam, &off)) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        if (is_ecam) return true;
+        pthread_mutex_lock(&board->lock);
+        if (ipa >= 0x600000000ULL && ipa < 0x600000100ULL && width == 4U) {
+            board->apcie.rc_regs[(ipa - 0x600000000ULL) / 4ULL] = (uint32_t)val;
+        } else {
+            bool found = false;
+            for (uint32_t i = 0U; i < board->apcie.slot_count; i++) {
+                if (board->apcie.slot_ipa[i] == ipa) {
+                    board->apcie.slot_val[i] = (uint32_t)val;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found && board->apcie.slot_count < T8110_APCIE_SLOTS) {
+                uint32_t s = board->apcie.slot_count++;
+                board->apcie.slot_ipa[s] = ipa;
+                board->apcie.slot_val[s] = (uint32_t)val;
+            }
+        }
+        pthread_mutex_unlock(&board->lock);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_ATC_PHY: {
+        if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        bool found = false;
+        for (uint32_t i = 0U; i < board->atc_phy.slot_count; i++) {
+            if (board->atc_phy.slot_ipa[i] == ipa) {
+                board->atc_phy.slot_val[i] = (uint32_t)val;
+                found = true;
+                break;
+            }
+        }
+        if (!found && board->atc_phy.slot_count < 128U) {
+            uint32_t s = board->atc_phy.slot_count++;
+            board->atc_phy.slot_ipa[s] = ipa;
+            board->atc_phy.slot_val[s] = (uint32_t)val;
+        }
+        pthread_mutex_unlock(&board->lock);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_USB_DRD: {
+        if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        bool found = false;
+        for (uint32_t i = 0U; i < board->usb_drd.slot_count; i++) {
+            if (board->usb_drd.slot_ipa[i] == ipa) {
+                board->usb_drd.slot_val[i] = (uint32_t)val;
+                found = true;
+                break;
+            }
+        }
+        if (!found && board->usb_drd.slot_count < 128U) {
+            uint32_t s = board->usb_drd.slot_count++;
+            board->usb_drd.slot_ipa[s] = ipa;
+            board->usb_drd.slot_val[s] = (uint32_t)val;
+        }
         pthread_mutex_unlock(&board->lock);
         return true;
     }
@@ -1690,6 +3101,21 @@ bool vphone_t8110_ap_sysregs_is_guarded(const vphone_t8110_ap_sysregs_t *state, 
     return atomic_load_explicit(&state->guarded_atomic[cpu_id], memory_order_acquire);
 }
 
+bool vphone_t8110_ap_sysregs_ipi_pending(const vphone_t8110_ap_sysregs_t *state, uint32_t cpu_id) {
+    if (!state || cpu_id >= VPHONE_T8110_AP_SYSREGS_MAX_CPUS) return false;
+    return atomic_load_explicit(&state->ipi_pending_atomic[cpu_id], memory_order_acquire);
+}
+
+void vphone_t8110_ap_sysregs_set_wake_cb(vphone_t8110_ap_sysregs_t *state,
+                                         vphone_t8110_irq_wake_fn wake_cb,
+                                         void *wake_ctx) {
+    if (!state) return;
+    pthread_mutex_lock(&state->lock);
+    state->ipi_wake_cb = wake_cb;
+    state->ipi_wake_ctx = wake_ctx;
+    pthread_mutex_unlock(&state->lock);
+}
+
 void vphone_t8110_ap_sysregs_init(vphone_t8110_ap_sysregs_t *state,
                                   const vphone_t8110_ap_sysregs_profile_t *profile) {
     if (!state) return;
@@ -1699,6 +3125,7 @@ void vphone_t8110_ap_sysregs_init(vphone_t8110_ap_sysregs_t *state,
     for (uint32_t i = 0U; i < VPHONE_T8110_AP_SYSREGS_MAX_CPUS; i++) {
         state->cpus[i].os_locked = true;
         atomic_init(&state->guarded_atomic[i], false);
+        atomic_init(&state->ipi_pending_atomic[i], false);
     }
 }
 
@@ -1730,6 +3157,29 @@ static int ap_sysreg_pmu_ctl_key(const vphone_t8110_sysreg_trap_t *t) {
         (t->crm == 1U && t->op2 == 4U) || (t->crm == 14U && t->op2 == 1U)) {
         return (int)((t->crm << 3) | t->op2);
     }
+    return -1;
+}
+
+static int ap_sysreg_hid_p_index(const vphone_t8110_sysreg_trap_t *t) {
+    /* Avalanche P-core (MIDR 0x310) HID/errata sysregs touched in SPTM secondary init. */
+    if (t->op0 == 3U && t->op1 == 0U && t->crn == 15U) {
+        if (t->crm == 0U && t->op2 == 3U)  return 0;  /* S3_0_C15_C0_3 */
+        if (t->crm == 0U && t->op2 == 4U)  return 1;  /* S3_0_C15_C0_4 */
+        if (t->crm == 1U && t->op2 == 0U)  return 2;  /* S3_0_C15_C1_0 */
+        if (t->crm == 1U && t->op2 == 3U)  return 3;  /* S3_0_C15_C1_3 */
+        if (t->crm == 4U && t->op2 == 0U)  return 4;  /* S3_0_C15_C4_0 (HID4) */
+        if (t->crm == 5U && t->op2 == 0U)  return 5;  /* S3_0_C15_C5_0 (HID5) */
+        if (t->crm == 7U && t->op2 == 0U)  return 6;  /* S3_0_C15_C7_0 (HID7) */
+        if (t->crm == 9U && t->op2 == 0U)  return 7;  /* S3_0_C15_C9_0 (HID9) */
+        if (t->crm == 9U && t->op2 == 1U)  return 8;  /* S3_0_C15_C9_1 */
+        if (t->crm == 10U && t->op2 == 0U) return 9;  /* S3_0_C15_C10_0 (HID10) */
+        if (t->crm == 11U && t->op2 == 0U) return 10; /* S3_0_C15_C11_0 (HID11) */
+        if (t->crm == 11U && t->op2 == 2U) return 11; /* S3_0_C15_C11_2 */
+        if (t->crm == 11U && t->op2 == 3U) return 12; /* S3_0_C15_C11_3 */
+        if (t->crm == 14U && t->op2 == 0U) return 13; /* S3_0_C15_C14_0 (HID14) */
+        if (t->crm == 15U && t->op2 == 0U) return 14; /* S3_0_C15_C15_0 (HID15) */
+    }
+    if (ap_sysreg_is(t, 3U, 4U, 15U, 0U, 1U)) return 15; /* S3_4_C15_C0_1 */
     return -1;
 }
 
@@ -1769,12 +3219,18 @@ static bool ap_sysregs_read_locked(const vphone_t8110_ap_sysregs_profile_t *p,
             *out_val = c->vm_keys[t->op2];
             return true;
         }
+        if (t->op0 == 3U && t->op1 == 4U && t->crn == 15U && t->crm == 13U && (t->op2 == 6U || t->op2 == 7U)) {
+            *out_val = c->pac_extra_keys[t->op2 - 6U];
+            return true;
+        }
     }
     if (p->hid) {
         if (ap_sysreg_is(t, 3U, 0U, 15U, 0U, 1U)) { *out_val = c->ehid0; return true; }
         if (ap_sysreg_is(t, 3U, 0U, 15U, 4U, 1U)) { *out_val = c->ehid4; return true; }
         if (ap_sysreg_is(t, 3U, 0U, 15U, 10U, 1U)) { *out_val = c->ehid10; return true; }
         if (ap_sysreg_is(t, 3U, 4U, 15U, 0U, 3U)) { *out_val = c->hid_aux; return true; }
+        int hp = ap_sysreg_hid_p_index(t);
+        if (hp >= 0) { *out_val = c->hid_p_regs[hp]; return true; }
     }
     if (p->counter && ap_sysreg_is(t, 3U, 4U, 15U, 10U, 6U)) {
         /* S3_4_C15_C10_6: 24 MHz timebase counter alias (SPTM +0xcc5ac / XNU random_bootstrap). */
@@ -1863,10 +3319,12 @@ static bool ap_sysregs_read_locked(const vphone_t8110_ap_sysregs_profile_t *p,
     return false;
 }
 
-static bool ap_sysregs_write_locked(const vphone_t8110_ap_sysregs_profile_t *p,
+static bool ap_sysregs_write_locked(vphone_t8110_ap_sysregs_t *state,
+                                    const vphone_t8110_ap_sysregs_profile_t *p,
                                     vphone_t8110_ap_cpu_sysregs_t *c,
                                     const vphone_t8110_sysreg_trap_t *t,
-                                    uint64_t val) {
+                                    uint64_t val,
+                                    bool *out_kick_peers) {
     if (p->debug_lock && ap_sysreg_is(t, 2U, 0U, 1U, 0U, 4U)) {
         /* OSLAR_EL1 (S2_0_C1_C0_4) */
         c->os_locked = (val & 1ULL) != 0ULL;
@@ -1912,12 +3370,19 @@ static bool ap_sysregs_write_locked(const vphone_t8110_ap_sysregs_profile_t *p,
             c->pac_keys_written++;
             return true;
         }
+        if (t->op0 == 3U && t->op1 == 4U && t->crn == 15U && t->crm == 13U && (t->op2 == 6U || t->op2 == 7U)) {
+            c->pac_extra_keys[t->op2 - 6U] = val;
+            c->pac_keys_written++;
+            return true;
+        }
     }
     if (p->hid) {
         if (ap_sysreg_is(t, 3U, 0U, 15U, 0U, 1U)) { c->ehid0 = val; return true; }
         if (ap_sysreg_is(t, 3U, 0U, 15U, 4U, 1U)) { c->ehid4 = val; return true; }
         if (ap_sysreg_is(t, 3U, 0U, 15U, 10U, 1U)) { c->ehid10 = val; return true; }
         if (ap_sysreg_is(t, 3U, 4U, 15U, 0U, 3U)) { c->hid_aux = val; return true; }
+        int hp = ap_sysreg_hid_p_index(t);
+        if (hp >= 0) { c->hid_p_regs[hp] = val; return true; }
     }
     if (p->gxf) {
         if (ap_sysreg_is(t, 3U, 6U, 15U, 1U, 2U)) { c->gxf_config = val; return true; }
@@ -1988,9 +3453,37 @@ static bool ap_sysregs_write_locked(const vphone_t8110_ap_sysregs_profile_t *p,
         if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 5U)) { c->ctrr_ctl = val; return true; }
     }
     if (p->xnu_iokit) {
-        if (ap_sysreg_is(t, 3U, 5U, 15U, 1U, 1U))  { c->ipi_sr &= ~val; return true; }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 1U, 1U))  {
+            c->ipi_sr &= ~val;
+            atomic_store_explicit(&state->ipi_pending_atomic[t->cpu_id],
+                                  (c->ipi_sr & 1ULL) != 0ULL, memory_order_release);
+            return true;
+        }
         if (ap_sysreg_is(t, 3U, 5U, 15U, 3U, 1U))  { c->ipi_cr = val; return true; }
-        if (ap_sysreg_is(t, 3U, 5U, 15U, 0U, 0U) || ap_sysreg_is(t, 3U, 5U, 15U, 0U, 1U)) { return true; }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 0U, 0U))  {
+            /* IPI_RR_LOCAL_EL1: bits [7:0] = core within sender's cluster -> assert target IPI_SR bit 0 (FIQ). */
+            uint32_t core = (uint32_t)(val & 0xffULL);
+            uint32_t cluster_base = (t->cpu_id < 4U) ? 0U : 4U;
+            uint32_t target = cluster_base + core;
+            if (target < VPHONE_T8110_AP_SYSREGS_MAX_CPUS) {
+                state->cpus[target].ipi_sr |= 1ULL;
+                atomic_store_explicit(&state->ipi_pending_atomic[target], true, memory_order_release);
+                if (out_kick_peers && target != t->cpu_id) *out_kick_peers = true;
+            }
+            return true;
+        }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 0U, 1U))  {
+            /* IPI_RR_GLOBAL_EL1: bits [23:16] = cluster, bits [7:0] = core -> assert target IPI_SR bit 0 (FIQ). */
+            uint32_t cluster = (uint32_t)((val >> 16) & 0xffULL);
+            uint32_t core = (uint32_t)(val & 0xffULL);
+            uint32_t target = (cluster == 0U) ? core : (4U + core);
+            if (target < VPHONE_T8110_AP_SYSREGS_MAX_CPUS) {
+                state->cpus[target].ipi_sr |= 1ULL;
+                atomic_store_explicit(&state->ipi_pending_atomic[target], true, memory_order_release);
+                if (out_kick_peers && target != t->cpu_id) *out_kick_peers = true;
+            }
+            return true;
+        }
         if (ap_sysreg_is(t, 3U, 5U, 15U, 1U, 4U))  { c->ctx_switch_aux0 = val; return true; }
         if (ap_sysreg_is(t, 3U, 5U, 15U, 10U, 1U)) { c->ctx_switch_aux1 = val; return true; }
         if (ap_sysreg_is(t, 3U, 4U, 15U, 15U, 6U)) { c->thread_jop_hash = val; return true; }
@@ -2006,16 +3499,26 @@ bool vphone_t8110_ap_sysregs_hook(const vphone_t8110_sysreg_trap_t *trap,
         return false;
     }
     bool ok = false;
+    bool kick_peers = false;
+    vphone_t8110_irq_wake_fn wake_cb = NULL;
+    void *wake_ctx = NULL;
     pthread_mutex_lock(&state->lock);
     vphone_t8110_ap_cpu_sysregs_t *c = &state->cpus[trap->cpu_id];
     if (trap->is_read) {
         ok = ap_sysregs_read_locked(&state->profile, c, trap, inout_val);
         if (ok) c->reads_handled++;
     } else {
-        ok = ap_sysregs_write_locked(&state->profile, c, trap, *inout_val);
+        ok = ap_sysregs_write_locked(state, &state->profile, c, trap, *inout_val, &kick_peers);
         if (ok) c->writes_handled++;
+        if (kick_peers) {
+            wake_cb = state->ipi_wake_cb;
+            wake_ctx = state->ipi_wake_ctx;
+        }
     }
     pthread_mutex_unlock(&state->lock);
+    if (kick_peers && wake_cb != NULL) {
+        wake_cb(wake_ctx);
+    }
     return ok;
 }
 

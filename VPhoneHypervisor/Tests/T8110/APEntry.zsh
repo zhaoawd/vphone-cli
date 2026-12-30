@@ -54,7 +54,7 @@ for probe in ap-entry ap-setup ap-dram ap-sprr; do
     print "$probe reproduced SPTM $(read_ap_observation stop) exit"
 done
 
-for probe in ap-pac-stall ap-pac ap-mmu-va41 ap-mmu ap-init-nofp ap-init ap-dt ap-sprr-lock ap-gxf ap-cpu-lock ap-sptm-ready ap-uat-handoff ap-iommu ap-txm ap-txm-run ap-xnu ap-xnu-amx ap-xnu-topology ap-xnu-vm ap-xnu-serial ap-xnu-bootstrap ap-xnu-iokit; do
+for probe in ap-pac-stall ap-pac ap-mmu-va41 ap-mmu ap-init-nofp ap-init ap-dt ap-sprr-lock ap-gxf ap-cpu-lock ap-sptm-ready ap-uat-handoff ap-iommu ap-txm ap-txm-run ap-xnu ap-xnu-amx ap-xnu-topology ap-xnu-vm ap-xnu-serial ap-xnu-bootstrap ap-xnu-iokit ap-xnu-platform-dt ap-xnu-platform; do
     result=$("$lab" "$probe" "$inputs")
     [[ $(read_ap_observation member) == SPTM ]]
     case "$probe" in
@@ -250,6 +250,41 @@ for probe in ap-pac-stall ap-pac ap-mmu-va41 ap-mmu ap-init-nofp ap-init ap-dt a
                 [[ $(read_ap_observation apSysRegs.panicMessage) == *"aic-iack-offset"* || $(read_ap_observation apSysRegs.panicMessage) == *"does not match absolute time"* ]]
             fi
             ;;
+        ap-xnu-platform-dt)
+            [[ $(read_ap_observation stop) == guestVector ]]
+            [[ $(read_ap_observation apSysRegs.cntpCtl) == 0x2 ]]
+            [[ $(read_ap_observation apSysRegs.cntpWrites) == 1 ]]
+            [[ $(read_ap_observation apSysRegs.genterCount) == 165 ]]
+            [[ $(read_ap_observation apSysRegs.gexitCount) == 165 ]]
+            [[ $(read_ap_observation apSysRegs.panicMessage) == *"Expected %u seed bytes from bootloader"* ]]
+            [[ $(print -r -- "$result" | jq '[.apMMIO[] | select(.bank == "uart0")] | length') == 8 ]]
+            ;;
+        ap-xnu-platform)
+            [[ $(read_ap_observation stop) == memoryRead || $(read_ap_observation stop) == memoryWrite ]]
+            [[ $(read_ap_observation accessIPA) != 0x23c100000 ]]
+            [[ $(read_ap_observation apSysRegs.guarded) == false ]]
+            [[ $(read_ap_observation apSysRegs.amxidrReads) == 1 ]]
+            [[ $(read_ap_observation apSysRegs.ctrrReads) == 2 ]]
+            [[ $(read_ap_observation apSysRegs.pmuWrites) == 21 ]]
+            [[ $(read_ap_observation apSysRegs.cntpCtl) == 0x2 ]]
+            [[ $(read_ap_observation apSysRegs.txmSVCCount) == 72 ]]
+            (( $(read_ap_observation apSysRegs.genterCount) >= 7000 ))
+            (( $(read_ap_observation apSysRegs.genterCount) == $(read_ap_observation apSysRegs.gexitCount) ))
+            [[ $(print -r -- "$result" | jq -r '.apSysRegs.panicMessage // ""') == "" ]]
+            [[ $(read_ap_observation apSysRegs.uartText) == *"Darwin Image4 Extension Version 7.0.0"* ]]
+            [[ $(read_ap_observation apSysRegs.uartText) == *"AMFI: queried model name from device tree: iPhone14,4"* ]]
+            ;;
     esac
     print "$probe reproduced $(read_ap_observation stop) exit"
 done
+
+pmap=$("$lab" ap-platform-map "$inputs")
+[[ $(print -r -- "$pmap" | jq -r '.aicIackOffset') == 0x8000 ]]
+[[ $(print -r -- "$pmap" | jq -r '.timebaseFrequencyHz') == 24000000 ]]
+[[ $(print -r -- "$pmap" | jq -r '.shadowArenaBytes') == 67108864 ]]
+[[ $(print -r -- "$pmap" | jq -r '.perCPUShadowSliceBytes') == 8388608 ]]
+[[ $(print -r -- "$pmap" | jq -r '.cpuCount') == 6 ]]
+[[ $(print -r -- "$pmap" | jq -r '.sptmReadVBARVA') == 0xfffffff0* ]]
+[[ $(print -r -- "$pmap" | jq -r '.sptmWriteVBARVA') == 0xfffffff0* ]]
+[[ $(print -r -- "$pmap" | jq -r '.sptmSecondaryEntryPA') == 0x80* ]]
+print "ap-platform-map reproduced dynamic SPTM VBAR/secondary anchors"

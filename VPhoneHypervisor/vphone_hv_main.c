@@ -700,9 +700,11 @@ void vphone_hv_teardown_engine(bool print_stats) {
                 gs = vphone_hv_g_t8110_boot_stats;
                 pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
                 if (gs.valid) {
-                    printf("[T8110-BOOT] stop=%s pc=0x%llx ipa=0x%llx sysreg=%s vbar=0x%llx genter=%llu gexit=%llu txm_svc=%llu el2=%llu sync_fwd=%llu shadow=(rebuilds=%llu hits=%llu) pmu=%llu ctrr=%llu ipi=%llu panic=\"%s\"\n",
+                    printf("[T8110-BOOT] stop=%s pc=0x%llx ipa=0x%llx esr=0x%llx insn=0x%08x sysreg=%s vbar=0x%llx genter=%llu gexit=%llu txm_svc=%llu el2=%llu sync_fwd=%llu shadow=(rebuilds=%llu hits=%llu) pmu=%llu ctrr=%llu ipi=%llu panic=\"%s\"\n",
                            gs.last_stop_reason, (unsigned long long)gs.last_stop_pc,
                            (unsigned long long)gs.last_stop_ipa,
+                           (unsigned long long)gs.last_stop_esr,
+                           gs.last_stop_insn_valid ? gs.last_stop_insn : 0U,
                            gs.last_stop_sysreg[0] ? gs.last_stop_sysreg : "-",
                            (unsigned long long)gs.last_vector_base,
                            (unsigned long long)gs.genter_count, (unsigned long long)gs.gexit_count,
@@ -834,6 +836,17 @@ static void t8110_board_uart_tx_cb(uint8_t byte, void *ctx) {
     }
 }
 
+static void t8110_board_cpu_start_cb(uint32_t cpu_id, void *ctx) {
+    (void)ctx;
+    if (!vphone_hv_g_t8110_direct_boot || !vphone_hv_g_t8110_boot_layout_valid || !vphone_hv_g_smp) return;
+    uint64_t sec_pa = vphone_hv_g_t8110_boot_layout.sptm_secondary_entry_pa;
+    if (sec_pa == 0ULL || cpu_id == 0U || cpu_id >= vphone_hv_g_smp_cpus) return;
+    uint64_t rc = vphone_smp_handle_psci(vphone_hv_g_smp, 0U, 0xc4000003ULL, (uint64_t)cpu_id, sec_pa, 0ULL, NULL);
+    if (rc == 0ULL) {
+        atomic_fetch_add_explicit(&vphone_hv_g_psci_on_cnt, 1ULL, memory_order_relaxed);
+    }
+}
+
 static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, uint64_t *out_ba_pa,
                                    char *err_buf, size_t err_cap) {
     if (vctx) memset(vctx, 0, sizeof(*vctx));
@@ -873,6 +886,8 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
         .irq_wake_ctx = NULL,
         .uart_tx_cb = t8110_board_uart_tx_cb,
         .uart_tx_ctx = NULL,
+        .cpu_start_cb = t8110_board_cpu_start_cb,
+        .cpu_start_ctx = NULL,
         .enable_ap_sysregs = vphone_hv_g_t8110_enable_ap_sysregs,
     };
     vphone_hv_g_t8110_board = vphone_t8110_board_create(&bcfg, err_buf, err_cap);
@@ -881,6 +896,9 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
     }
 
     if (vphone_hv_g_t8110_direct_boot) {
+        /* Emulate iBoot's AIC2 enable (+0x14 = 1) before handing off to SPTM/XNU. */
+        (void)vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board,
+                                            VPHONE_T8110_AIC_BASE + 0x14ULL, 4U, 1ULL);
         if (!vphone_t8110_boot_stage_firmware(vphone_t8110_board_ram(vphone_hv_g_t8110_board),
                                               vphone_hv_g_fw_dir,
                                               vphone_hv_g_t8110_boot_args,

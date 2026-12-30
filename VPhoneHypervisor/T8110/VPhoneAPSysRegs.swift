@@ -19,6 +19,7 @@ struct VPhoneAPSysRegs: Sendable {
         var xnuSerial = false
         var xnuBootstrap = false
         var xnuIOKit = false
+        var xnuPlatform = false
     }
 
     struct Report: Encodable, Sendable {
@@ -82,6 +83,8 @@ struct VPhoneAPSysRegs: Sendable {
     /// T8110 (A15) Blizzard E-core MIDR_EL1 (implementer 0x61, arch 0xf, part 0x030).
     /// Matches SPTM's `and x13, x12, #0xfff0; cmp x13, #0x300` check at +0x9fb30.
     static let t8110BlizzardMIDR: UInt64 = 0x610f_0300
+    /// T8110 (A15) Avalanche P-core MIDR_EL1 (implementer 0x61, arch 0xf, part 0x031).
+    static let t8110AvalancheMIDR: UInt64 = 0x610f_0310
 
     let profile: Profile
     private(set) var apstsReads = 0
@@ -91,6 +94,7 @@ struct VPhoneAPSysRegs: Sendable {
     private(set) var pacKeyControlWritten = false
     private(set) var kernKey = [UInt64](repeating: 0, count: 2)
     private(set) var vmKeys = [UInt64](repeating: 0, count: 4)
+    private(set) var pacExtraKeys = [UInt64](repeating: 0, count: 2)
     private(set) var pacKeysWritten = 0
     private(set) var ehid0: UInt64 = 0
     private(set) var ehid0Written = false
@@ -100,6 +104,7 @@ struct VPhoneAPSysRegs: Sendable {
     private(set) var ehid10Written = false
     private(set) var hidAux: UInt64 = 0
     private(set) var hidAuxWritten = false
+    private(set) var hidPRegs = [UInt64](repeating: 0, count: 16)
     private(set) var counterAliasReads = 0
 
     // Extended SPRR + EL2 + GXF state (24A437 SPTM +0x9fd90..+0xaf47c+)
@@ -309,6 +314,10 @@ struct VPhoneAPSysRegs: Sendable {
             if register.isCtxSwitchAux1 { return ctxSwitchAux1 }
             if register.isThreadJOPHash { return threadJOPHash }
             if register.isAMXStatus { return 0 }
+        }
+        if profile.xnuPlatform {
+            if let idx = register.pacExtraKeyIndex { return pacExtraKeys[idx] }
+            if let idx = register.hidPIndex { return hidPRegs[idx] }
         }
         return nil
     }
@@ -544,6 +553,17 @@ struct VPhoneAPSysRegs: Sendable {
             if register.isCtxSwitchAux0 { ctxSwitchAux0 = value; return true }
             if register.isCtxSwitchAux1 { ctxSwitchAux1 = value; return true }
             if register.isThreadJOPHash { threadJOPHash = value; return true }
+        }
+        if profile.xnuPlatform {
+            if let idx = register.pacExtraKeyIndex {
+                pacExtraKeys[idx] = value
+                pacKeysWritten += 1
+                return true
+            }
+            if let idx = register.hidPIndex {
+                hidPRegs[idx] = value
+                return true
+            }
         }
         return false
     }
@@ -808,4 +828,34 @@ extension VPhoneARM64SysRegister {
     var isThreadJOPHash: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 15 && op2 == 6 }
     /// S3_4_C15_C1_3 (AMX_STATUS_EL1, XNU machine_switch_context 0xfffffff00a37936c; 0 = AMX idle)
     var isAMXStatus: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 1 && op2 == 3 }
+    /// S3_4_C15_C13_6..7 (Apple per-thread extra PAC keys, XNU Switch_context 0xfffffff00a1afc18)
+    var pacExtraKeyIndex: Int? {
+        guard op0 == 3, op1 == 4, crn == 15, crm == 13, op2 == 6 || op2 == 7 else { return nil }
+        return Int(op2 - 6)
+    }
+    /// Avalanche P-core (MIDR 0x310) HID/errata sysregs touched during SPTM secondary-CPU init.
+    var hidPIndex: Int? {
+        if op0 == 3, op1 == 0, crn == 15 {
+            switch (crm, op2) {
+            case (0, 3): return 0
+            case (0, 4): return 1
+            case (1, 0): return 2
+            case (1, 3): return 3
+            case (4, 0): return 4
+            case (5, 0): return 5
+            case (7, 0): return 6
+            case (9, 0): return 7
+            case (9, 1): return 8
+            case (10, 0): return 9
+            case (11, 0): return 10
+            case (11, 2): return 11
+            case (11, 3): return 12
+            case (14, 0): return 13
+            case (15, 0): return 14
+            default: break
+            }
+        }
+        if op0 == 3, op1 == 4, crn == 15, crm == 0, op2 == 1 { return 15 }
+        return nil
+    }
 }

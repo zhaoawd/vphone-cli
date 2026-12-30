@@ -7,6 +7,7 @@ func testAPBringUp() throws {
     try testAPMMIO()
     try testAPShadow()
     try testAPCHRPBank()
+    try testAPPlatformH26()
 }
 
 private func testAPSysRegs() throws {
@@ -383,4 +384,56 @@ private func testAPCHRPBank() throws {
         s2 = (s2 + s1) % 65521
     }
     try check(gen == 1 && storedAdler == ((s2 << 16) | s1))
+}
+
+private func testAPPlatformH26() throws {
+    // 1. AIC2 T8110 hardware bank layout (0x1800 timestamp cfg, 0x6000..0x6800 HW banks, 0x8000 IACK).
+    var aic = VPhoneAIC2()
+    aic.enableForDirectBoot()
+    try aic.write(VPhoneAIC2.timestampConfigBase + 15 * 4, 0x1234_5678)
+    try check(try aic.read(VPhoneAIC2.timestampConfigBase + 15 * 4) == 0x1234_5678)
+    let irq: UInt32 = 663
+    let slot = UInt64(irq / 32)
+    let bit: UInt32 = 1 << (irq % 32)
+    try aic.write(VPhoneAIC2.hwMaskClear + slot * 4, bit)
+    try aic.write(VPhoneAIC2.hwSoftwareSet + slot * 4, bit)
+    try check(aic.pending && (try aic.read(VPhoneAIC2.iackOffset) == (0x1_0000 | irq)))
+    try aic.write(VPhoneAIC2.hwSoftwareClear + slot * 4, bit)
+    try aic.write(VPhoneAIC2.hwMaskClear + slot * 4, bit)
+    try check(!aic.pending)
+
+    // 2. Avalanche P-core HID sysregs & Switch_context extra PAC keys gated by xnuPlatform.
+    let noPlat = VPhoneAPSysRegs.Profile(apstsReady: true, pac: true, hid: true, xnuIOKit: true)
+    var baseRegs = VPhoneAPSysRegs(noPlat)
+    let hid4Wr = VPhoneARM64SysRegister(op0: 3, op1: 0, op2: 0, crn: 15, crm: 4, gpr: 8, read: false)
+    let hid4Rd = VPhoneARM64SysRegister(op0: 3, op1: 0, op2: 0, crn: 15, crm: 4, gpr: 8, read: true)
+    let pac6Wr = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 6, crn: 15, crm: 13, gpr: 8, read: false)
+    let pac7Wr = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 7, crn: 15, crm: 13, gpr: 8, read: false)
+    let pac7Rd = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 7, crn: 15, crm: 13, gpr: 8, read: true)
+    try check(!baseRegs.write(hid4Wr, value: 1) && !baseRegs.write(pac6Wr, value: 1))
+
+    var platProfile = noPlat
+    platProfile.xnuPlatform = true
+    var platRegs = VPhoneAPSysRegs(platProfile)
+    try check(platRegs.write(hid4Wr, value: 0xA5A5_1234) && platRegs.read(hid4Rd, now: 0) == 0xA5A5_1234)
+    try check(platRegs.write(pac6Wr, value: 0x1111_2222) && platRegs.write(pac7Wr, value: 0x3333_4444))
+    try check(platRegs.read(pac7Rd, now: 0) == 0x3333_4444 && platRegs.pacKeysWritten == 2)
+
+    // 3. VPhoneAPMMIO H26 platform routing (AIC2, AON timer RO, WDT, 5-bank GPIO I2C pull-ups, cpu-impl +0x9000).
+    var mmio = try VPhoneAPMMIO(cpuImplBase: 0x2_1005_0000, cpuImplSize: 0x1_0000,
+                                cpmImplBase: 0x2_10E4_0000, cpmImplSize: 0x1_0000,
+                                uartBase: 0x2_3520_0000, uartSize: 0x4000,
+                                includePlatformMMIO: true)
+    try check(mmio.access(ipa: 0x2_1005_9000, width: 8, write: 0xCAFE) == 0xCAFE)
+    try check(mmio.access(ipa: 0x2_3B0C_0004, width: 4, write: nil) == 896)
+    try check(mmio.access(ipa: 0x2_3D2A_8000, width: 4, write: 0) == nil) // AON timer RO
+    try check((mmio.access(ipa: 0x2_3D2A_8000, width: 4, write: nil) ?? 0) |
+              ((mmio.access(ipa: 0x2_3D2A_8004, width: 4, write: nil) ?? 0) << 32) != 0)
+    try check(mmio.access(ipa: 0x2_3D2B_001C, width: 4, write: 7) == 7 &&
+              mmio.access(ipa: 0x2_3D2B_001C, width: 4, write: nil) == 7)
+    try check((mmio.access(ipa: 0x2_3C10_0000 + 42 * 4, width: 4, write: nil) ?? 0) & 1 == 1)
+    try check(mmio.access(ipa: 0x2_3C10_0000 + 42 * 4, width: 4, write: 0x02) == 0x02)
+    try check((mmio.access(ipa: 0x2_3C10_0000 + 42 * 4, width: 4, write: nil) ?? 1) & 1 == 0)
+    try check((mmio.access(ipa: 0x2_3E82_0000 + 4 * 4, width: 4, write: nil) ?? 0) & 1 == 1)
+    try check((mmio.access(ipa: 0x2_3C10_0000 + 10 * 4, width: 4, write: nil) ?? 1) & 1 == 0)
 }

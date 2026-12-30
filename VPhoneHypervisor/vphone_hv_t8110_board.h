@@ -41,12 +41,20 @@ extern "C" {
 #define VPHONE_T8110_CANVAS_WIDTH          1125U
 #define VPHONE_T8110_CANVAS_HEIGHT         2436U
 #define VPHONE_T8110_BLIZZARD_MIDR_EL1     0x610f0300ULL
+#define VPHONE_T8110_AVALANCHE_MIDR_EL1    0x610f0310ULL
 #define VPHONE_T8110_AMXIDR_V2             0x3ULL
 #define VPHONE_T8110_INITIAL_GUEST_TIMEBASE 0x1000000ULL
 
 /* Grounded D16AP /cpus/cpu0..5 implementation register windows (DeviceTree.d16ap.im4p) */
 #define VPHONE_T8110_CPU_CORE_COUNT        6U
 #define VPHONE_T8110_CPM_CLUSTER_COUNT     2U
+#define VPHONE_T8110_CPU0_DBG_BASE         0x210010000ULL
+#define VPHONE_T8110_CPU1_DBG_BASE         0x210110000ULL
+#define VPHONE_T8110_CPU2_DBG_BASE         0x210210000ULL
+#define VPHONE_T8110_CPU3_DBG_BASE         0x210310000ULL
+#define VPHONE_T8110_CPU4_DBG_BASE         0x211010000ULL
+#define VPHONE_T8110_CPU5_DBG_BASE         0x211110000ULL
+#define VPHONE_T8110_CPU_DBG_SIZE          0x000004000ULL
 #define VPHONE_T8110_CPU0_IMPL_BASE        0x210050000ULL
 #define VPHONE_T8110_CPU1_IMPL_BASE        0x210150000ULL
 #define VPHONE_T8110_CPU2_IMPL_BASE        0x210250000ULL
@@ -59,6 +67,11 @@ extern "C" {
 #define VPHONE_T8110_CPM_IMPL_SIZE         0x000009010ULL
 
 /* Grounded D16AP MMIO windows (explicitly non-shadowing, pairwise disjoint) */
+#define VPHONE_T8110_MCC_LOW_BASE          0x200000000ULL
+#define VPHONE_T8110_MCC_LOW_SIZE          0x000300000ULL /* AMCC planes 0..3 + non-plane + DCS */
+#define VPHONE_T8110_MCC_BCAST_BASE        0x200f00000ULL
+#define VPHONE_T8110_MCC_BCAST_SIZE        0x000100000ULL /* AMCC broadcast plane */
+
 #define VPHONE_T8110_SGX_SUPER_BASE        0x204000000ULL
 #define VPHONE_T8110_SGX_SUPER_SIZE        0x004000000ULL /* 64 MiB enclosing super-aperture (NOT routed blindly) */
 
@@ -84,14 +97,97 @@ extern "C" {
 #define VPHONE_T8110_DCP0_BASE             0x231c00000ULL
 #define VPHONE_T8110_DCP0_SIZE             0x00006c000ULL
 
+#define VPHONE_T8110_AES_BASE              0x23500c000ULL
+#define VPHONE_T8110_AES_SIZE              0x000004000ULL
 #define VPHONE_T8110_UART0_BASE            0x235200000ULL
 #define VPHONE_T8110_UART0_SIZE            0x000004000ULL
 #define VPHONE_T8110_AIC_BASE              0x23b0c0000ULL
 #define VPHONE_T8110_AIC_SIZE              0x000020000ULL
 #define VPHONE_T8110_PMGR_BASE             0x23b700000ULL
 #define VPHONE_T8110_PMGR_SIZE             0x0000cc000ULL
+#define VPHONE_T8110_PMGR_NUB_BASE         0x23d280000ULL
+#define VPHONE_T8110_PMGR_NUB_SIZE         0x00007c000ULL
+#define VPHONE_T8110_PMGR_WIN2_BASE        0x23b000000ULL
+#define VPHONE_T8110_PMGR_WIN2_SIZE        0x000070000ULL
+#define VPHONE_T8110_PMGR_WIN3_BASE        0x23d200000ULL
+#define VPHONE_T8110_PMGR_WIN3_SIZE        0x00007c000ULL
+#define VPHONE_T8110_PMGR_MISC_BASE        0x23d004000ULL
+#define VPHONE_T8110_PMGR_MISC_SIZE        0x000001000ULL
+#define VPHONE_T8110_PMGR_WIN27_BASE       0x23b204000ULL
+#define VPHONE_T8110_PMGR_WIN27_SIZE       0x000004000ULL
+#define VPHONE_T8110_PMGR_PTD_BASE         0x23b3c0000ULL
+#define VPHONE_T8110_PMGR_PTD_SIZE         0x000020000ULL
+#define VPHONE_T8110_PMGR_ECPM_CTL_BASE    0x210e20000ULL
+#define VPHONE_T8110_PMGR_PCPM_CTL_BASE    0x211e20000ULL
+#define VPHONE_T8110_PMGR_CPM_CTL_SIZE     0x000002000ULL
+#define VPHONE_T8110_PMGR_ECPM_DVFS_BASE   0x210e70000ULL
+#define VPHONE_T8110_PMGR_PCPM_DVFS_BASE   0x211e70000ULL
+#define VPHONE_T8110_PMGR_DVFS_SIZE        0x000010000ULL
+#define VPHONE_T8110_PMGR_BRIDGE0_BASE     0x225000000ULL
+#define VPHONE_T8110_PMGR_BRIDGE0_SIZE     0x00000c000ULL
+#define VPHONE_T8110_PMGR_ISP_BRG_BASE     0x22a000000ULL
+#define VPHONE_T8110_PMGR_ISP_BRG_SIZE     0x01000000ULL
+#define VPHONE_T8110_PMGR_DISP_BRG_BASE    0x232000000ULL
+#define VPHONE_T8110_PMGR_DISP_BRG_SIZE    0x01000000ULL
+#define VPHONE_T8110_PMGR_USB_BRG_BASE     0x260000000ULL
+#define VPHONE_T8110_PMGR_USB_BRG_SIZE     0x01000000ULL
+#define VPHONE_T8110_ATC_PHY_BASE          0x261000000ULL
+#define VPHONE_T8110_ATC_PHY_SIZE          0x000008000ULL
+#define VPHONE_T8110_USB_DRD_BASE          0x261010000ULL
+#define VPHONE_T8110_USB_DRD_SIZE          0x000014000ULL
+#define VPHONE_T8110_SPI3_BASE             0x23510c000ULL
+#define VPHONE_T8110_SPI3_SIZE             0x000004000ULL
+#define VPHONE_T8110_SEP0_BASE             0x25e400000ULL
+#define VPHONE_T8110_SEP0_SIZE             0x00006c000ULL
+#define VPHONE_T8110_SEP1_BASE             0x25e050000ULL
+#define VPHONE_T8110_SEP1_SIZE             0x000060000ULL
+#define VPHONE_T8110_DWI_BASE              0x23b200000ULL
+#define VPHONE_T8110_DWI_SIZE              0x000004000ULL
+#define VPHONE_T8110_MCA_DMA_BASE          0x238300000ULL
+#define VPHONE_T8110_MCA_DMA_SIZE          0x00030000ULL
+#define VPHONE_T8110_MCA_BASE              0x238400000ULL
+#define VPHONE_T8110_MCA_SIZE              0x00018000ULL
+#define VPHONE_T8110_MCA_SW_BASE           0x238500000ULL
+#define VPHONE_T8110_MCA_SW_SIZE           0x00004000ULL
+#define VPHONE_T8110_GPIO_AP_BASE          0x23c100000ULL
+#define VPHONE_T8110_GPIO_AP_SIZE          0x000100000ULL
+#define VPHONE_T8110_GPIO_NUB_BASE         0x23d1f0000ULL
+#define VPHONE_T8110_GPIO_NUB_SIZE         0x000004000ULL
+#define VPHONE_T8110_AON_TIMER_BASE        0x23d2a8000ULL
+#define VPHONE_T8110_AON_TIMER_SIZE        0x000000008ULL
+#define VPHONE_T8110_WDT_BASE              0x23d2b0000ULL
+#define VPHONE_T8110_WDT_SIZE              0x000004000ULL
+#define VPHONE_T8110_WDT_AUX0_ADDR         0x23d2b8008ULL
+#define VPHONE_T8110_WDT_AUX1_ADDR         0x23d2b800cULL
+#define VPHONE_T8110_WDT_AUX2_ADDR         0x23d2bc210ULL
+#define VPHONE_T8110_AES_DISABLE_BASE      0x23d2dc000ULL
+#define VPHONE_T8110_AES_DISABLE_SIZE      0x000000010ULL
+#define VPHONE_T8110_NUB_SPMI0_WIN0_BASE   0x23d714000ULL
+#define VPHONE_T8110_NUB_SPMI0_WIN1_BASE   0x23d704000ULL
+#define VPHONE_T8110_NUB_SPMI1_WIN0_BASE   0x23d794000ULL
+#define VPHONE_T8110_NUB_SPMI1_WIN1_BASE   0x23d784000ULL
+#define VPHONE_T8110_AOP_SPMI0_WIN0_BASE   0x24a894000ULL
+#define VPHONE_T8110_AOP_SPMI0_WIN1_BASE   0x24a884000ULL
+#define VPHONE_T8110_AOP_SPMI1_WIN0_BASE   0x24a8d4000ULL
+#define VPHONE_T8110_AOP_SPMI1_WIN1_BASE   0x24a8c4000ULL
+#define VPHONE_T8110_SPMI_WIN_SIZE         0x000004000ULL
 #define VPHONE_T8110_SMC0_BASE             0x23e400000ULL
 #define VPHONE_T8110_SMC0_SIZE             0x00006c000ULL
+#define VPHONE_T8110_GPIO_SMC_BASE         0x23e820000ULL
+#define VPHONE_T8110_GPIO_SMC_SIZE         0x000004000ULL
+#define VPHONE_T8110_GPIO_AOP_BASE         0x24a820000ULL
+#define VPHONE_T8110_GPIO_AOP_SIZE         0x000004000ULL
+#define VPHONE_T8110_GPIO_MTP_BASE         0x24e820000ULL
+#define VPHONE_T8110_GPIO_MTP_SIZE         0x000004000ULL
+#define VPHONE_T8110_DOCK_MTP_WIN0_BASE    0x24eb00000ULL
+#define VPHONE_T8110_DOCK_MTP_WIN1_BASE    0x24eb14000ULL
+#define VPHONE_T8110_DOCK_MTP_WIN2_BASE    0x24eb30000ULL
+#define VPHONE_T8110_DOCK_MTP_WIN3_BASE    0x24eb34000ULL
+#define VPHONE_T8110_DOCK_MTP_WIN4_BASE    0x24eb28000ULL
+#define VPHONE_T8110_DOCK_MTP_WIN5_BASE    0x24eb2c000ULL
+#define VPHONE_T8110_DOCK_MTP_WIN_SIZE     0x000001000ULL
+
+#define VPHONE_T8110_TIMEBASE_HZ           24000000ULL
 
 /* Grounded D16AP PMGR physical power-state register addresses & gate IDs */
 #define VPHONE_T8110_PMGR_SIO_BUSIF_ADDR   0x23b7001a8ULL
@@ -133,6 +229,16 @@ extern "C" {
 #define VPHONE_T8110_AIC2_REG_MASK_CLR     (VPHONE_T8110_AIC2_REG_MASK_SET + VPHONE_T8110_AIC2_BANK_BYTES)
 #define VPHONE_T8110_AIC2_REG_HW_STATE     (VPHONE_T8110_AIC2_REG_MASK_CLR + VPHONE_T8110_AIC2_BANK_BYTES)
 #define VPHONE_T8110_AIC2_REG_EVENT        0x4000ULL
+/* Real T8110 AppleInterruptControllerV2 hardware bank layout (die stride 0x4a00, iack @ 0x8000). */
+#define VPHONE_T8110_AIC2_HW_BANK_BYTES    0x200ULL
+#define VPHONE_T8110_AIC2_TS_CFG_BASE      0x1800ULL
+#define VPHONE_T8110_AIC2_TS_COUNT         16U
+#define VPHONE_T8110_AIC2_HW_SW_SET        0x6000ULL
+#define VPHONE_T8110_AIC2_HW_SW_CLR        0x6200ULL
+#define VPHONE_T8110_AIC2_HW_MASK_SET      0x6400ULL
+#define VPHONE_T8110_AIC2_HW_MASK_CLR      0x6600ULL
+#define VPHONE_T8110_AIC2_HW_HW_STATE      0x6800ULL
+#define VPHONE_T8110_AIC2_IACK_OFFSET      0x8000ULL
 
 #define VPHONE_T8110_AIC2_MAX_SOURCES      32U
 
@@ -145,6 +251,7 @@ typedef struct vphone_t8110_aic2 {
     uint32_t        lines[VPHONE_T8110_AIC2_SLOTS];
     uint32_t        software[VPHONE_T8110_AIC2_SLOTS];
     uint32_t        masked[VPHONE_T8110_AIC2_SLOTS];
+    uint32_t        ts_cfg[VPHONE_T8110_AIC2_TS_COUNT];
     /* Per-line wired-OR source bitmask (up to 32 independent sources per IRQ line). */
     uint32_t        line_sources[VPHONE_T8110_AIC2_LINE_COUNT];
     _Atomic bool    pending_atomic;
@@ -269,11 +376,13 @@ typedef struct vphone_t8110_ap_cpu_sysregs {
     uint64_t pac_key_control;
     uint64_t kern_keys[2];
     uint64_t vm_keys[4];
+    uint64_t pac_extra_keys[2];
     uint32_t pac_keys_written;
     uint64_t ehid0;
     uint64_t ehid4;
     uint64_t ehid10;
     uint64_t hid_aux;
+    uint64_t hid_p_regs[16];
     uint64_t counter_alias_reads;
     uint64_t tpidr_el2;
     uint64_t hcr_el2;
@@ -334,11 +443,18 @@ typedef struct vphone_t8110_ap_sysregs {
     vphone_t8110_ap_sysregs_profile_t profile;
     vphone_t8110_ap_cpu_sysregs_t     cpus[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
     _Atomic bool                      guarded_atomic[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
+    _Atomic bool                      ipi_pending_atomic[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
+    vphone_t8110_irq_wake_fn          ipi_wake_cb;
+    void                             *ipi_wake_ctx;
 } vphone_t8110_ap_sysregs_t;
 
 vphone_t8110_ap_sysregs_profile_t vphone_t8110_ap_sysregs_profile_full(void);
 vphone_t8110_ap_sysregs_profile_t vphone_t8110_ap_sysregs_profile_xnu_early(void);
 bool vphone_t8110_ap_sysregs_is_guarded(const vphone_t8110_ap_sysregs_t *state, uint32_t cpu_id);
+bool vphone_t8110_ap_sysregs_ipi_pending(const vphone_t8110_ap_sysregs_t *state, uint32_t cpu_id);
+void vphone_t8110_ap_sysregs_set_wake_cb(vphone_t8110_ap_sysregs_t *state,
+                                         vphone_t8110_irq_wake_fn wake_cb,
+                                         void *wake_ctx);
 void vphone_t8110_ap_sysregs_init(vphone_t8110_ap_sysregs_t *state,
                                   const vphone_t8110_ap_sysregs_profile_t *profile);
 void vphone_t8110_ap_sysregs_destroy(vphone_t8110_ap_sysregs_t *state);
@@ -390,9 +506,26 @@ typedef enum {
     VPHONE_T8110_MMIO_DART_DCP,
     VPHONE_T8110_MMIO_DART_DISP0_0,
     VPHONE_T8110_MMIO_DART_DISP0_1,
+    VPHONE_T8110_MMIO_DART_GENERIC,
     VPHONE_T8110_MMIO_SMC0,
     VPHONE_T8110_MMIO_CPU_IMPL,
     VPHONE_T8110_MMIO_CPM_IMPL,
+    VPHONE_T8110_MMIO_WDT,
+    VPHONE_T8110_MMIO_GPIO,
+    VPHONE_T8110_MMIO_MCC,
+    VPHONE_T8110_MMIO_AES,
+    VPHONE_T8110_MMIO_SPMI,
+    VPHONE_T8110_MMIO_AON_TIMER,
+    VPHONE_T8110_MMIO_DOCK_MTP,
+    VPHONE_T8110_MMIO_CPU_DBG,
+    VPHONE_T8110_MMIO_DWI,
+    VPHONE_T8110_MMIO_MCA,
+    VPHONE_T8110_MMIO_SPI,
+    VPHONE_T8110_MMIO_I2C,
+    VPHONE_T8110_MMIO_SEP,
+    VPHONE_T8110_MMIO_APCIE,
+    VPHONE_T8110_MMIO_ATC_PHY,
+    VPHONE_T8110_MMIO_USB_DRD,
 } vphone_t8110_mmio_target_t;
 
 typedef enum {
@@ -401,6 +534,8 @@ typedef enum {
     VPHONE_T8110_DART_BANK_DISP0_1 = 2,
     VPHONE_T8110_DART_BANK_COUNT   = 3,
 } vphone_t8110_dart_bank_t;
+
+typedef void (*vphone_t8110_cpu_start_fn)(uint32_t cpu_id, void *ctx);
 
 typedef struct vphone_t8110_board_config {
     uint64_t                 dram_base;          /* 0 = VPHONE_T8110_DRAM_BASE (0x800000000) */
@@ -419,6 +554,8 @@ typedef struct vphone_t8110_board_config {
     void                    *irq_wake_ctx;
     vphone_t8110_uart_tx_fn  uart_tx_cb;
     void                    *uart_tx_ctx;
+    vphone_t8110_cpu_start_fn cpu_start_cb;
+    void                    *cpu_start_ctx;
     bool                     enable_ap_sysregs; /* Auto-register empirical 24A437 D16AP AP sysreg hook */
 } vphone_t8110_board_config_t;
 

@@ -31,88 +31,103 @@ enum VPhoneAPEntry {
         case xnuSerial = "ap-xnu-serial"
         case xnuBootstrap = "ap-xnu-bootstrap"
         case xnuIOKit = "ap-xnu-iokit"
+        case xnuPlatformDT = "ap-xnu-platform-dt"
+        case xnuPlatform = "ap-xnu-platform"
 
         var isXNUOrLater: Bool {
             switch self {
-            case .xnu, .xnuAMX, .xnuTopology, .xnuVM, .xnuSerial, .xnuBootstrap, .xnuIOKit: true
+            case .xnu, .xnuAMX, .xnuTopology, .xnuVM, .xnuSerial, .xnuBootstrap, .xnuIOKit,
+                 .xnuPlatformDT, .xnuPlatform: true
             default: false
             }
         }
 
         var markBootCPURunning: Bool {
             switch self {
-            case .xnuTopology, .xnuVM, .xnuSerial, .xnuBootstrap, .xnuIOKit: true
+            case .xnuTopology, .xnuVM, .xnuSerial, .xnuBootstrap, .xnuIOKit,
+                 .xnuPlatformDT, .xnuPlatform: true
             default: false
             }
         }
 
         var seedEntropy: Bool {
             switch self {
-            case .xnuBootstrap, .xnuIOKit: true
+            case .xnuBootstrap, .xnuIOKit, .xnuPlatform: true
             default: false
             }
         }
 
         var seedNVRAM: Bool {
             switch self {
-            case .xnuIOKit: true
+            case .xnuIOKit, .xnuPlatform: true
             default: false
             }
         }
 
+        var includePlatformProperties: Bool {
+            switch self {
+            case .xnuPlatformDT, .xnuPlatform: true
+            default: false
+            }
+        }
+
+        var includePlatformMMIO: Bool {
+            self == .xnuPlatform
+        }
+
         var ramBytes: Int {
             switch self {
-            case .xnuBootstrap, .xnuIOKit: 1024 << 20
+            case .xnuBootstrap, .xnuIOKit, .xnuPlatform: 1024 << 20
             default: 256 << 20
             }
         }
 
         var shadowArenaPages: Int {
             switch self {
-            case .xnuBootstrap, .xnuIOKit: 1024
+            case .xnuBootstrap, .xnuIOKit, .xnuPlatform: 1024
             default: VPhoneAPShadow.arenaPages
             }
         }
 
         var allowNormalSPRRPerm: Bool {
             switch self {
-            case .xnuBootstrap, .xnuIOKit: true
+            case .xnuBootstrap, .xnuIOKit, .xnuPlatform: true
             default: false
             }
         }
 
         var handleVTimer: Bool {
             switch self {
-            case .xnuBootstrap, .xnuIOKit: true
+            case .xnuBootstrap, .xnuIOKit, .xnuPlatform: true
             default: false
             }
         }
 
         var allowGuestSyncVectors: Bool {
             switch self {
-            case .xnuBootstrap, .xnuIOKit: true
+            case .xnuBootstrap, .xnuIOKit, .xnuPlatform: true
             default: false
             }
         }
 
         var useShadowCache: Bool {
             switch self {
-            case .xnuBootstrap, .xnuIOKit: true
+            case .xnuBootstrap, .xnuIOKit, .xnuPlatform: true
             default: false
             }
         }
 
         var extendedBudget: Bool {
             switch self {
-            case .xnuVM, .xnuSerial, .xnuBootstrap, .xnuIOKit: true
+            case .xnuVM, .xnuSerial, .xnuBootstrap, .xnuIOKit, .xnuPlatformDT, .xnuPlatform: true
             default: false
             }
         }
 
         var commandLine: String {
             switch self {
-            case .xnuSerial: "serial=3 debug=0x8"
-            case .xnuBootstrap, .xnuIOKit: "serial=3 debug=0x8 -v"
+            case .xnuSerial, .xnuPlatformDT: "serial=3 debug=0x8"
+            case .xnuBootstrap, .xnuIOKit, .xnuPlatform: "serial=3 debug=0x8 -v"
             default: ""
             }
         }
@@ -233,13 +248,84 @@ enum VPhoneAPEntry {
                 .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true)
             case .xnuVM:
                 .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true, xnuVM: true)
-            case .xnuSerial:
+            case .xnuSerial, .xnuPlatformDT:
                 .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true, xnuVM: true, xnuSerial: true)
             case .xnuBootstrap:
                 .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true, xnuVM: true, xnuSerial: true, xnuBootstrap: true)
             case .xnuIOKit:
                 .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true, xnuVM: true, xnuSerial: true, xnuBootstrap: true, xnuIOKit: true)
+            case .xnuPlatform:
+                .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true, xnuVM: true, xnuSerial: true, xnuBootstrap: true, xnuIOKit: true, xnuPlatform: true)
             }
+        }
+    }
+
+    struct PlatformMapReport: Encodable {
+        let profile = "D16AP H26 platform handoff, unpersonalized"
+        let ramBase: String
+        let ramBytes: Int
+        let shadowArenaBytes: Int
+        let perCPUShadowSliceBytes: Int
+        let maxCPUs: Int
+        let cpuCount: Int
+        let monitorBase: String
+        let entry: String
+        let sptmReadVBARVA: String
+        let sptmWriteVBARVA: String
+        let sptmSecondaryEntryPA: String
+        let aicIackOffset: String
+        let timebaseFrequencyHz: UInt64
+        let treeBytes: Int
+    }
+
+    static func platformMap(_ plan: VPhoneD16BootPlan) throws -> PlatformMapReport {
+        let ap = try VPhoneAPMemory(plan,
+                                    bytes: 1024 << 20,
+                                    virtualBase: VPhoneAPMemory.d16VirtualBase,
+                                    includeBootProperties: true,
+                                    includeUATCarveouts: true,
+                                    includeDARTIDs: true,
+                                    reserveShadowArena: true,
+                                    shadowArenaPages: 4096,
+                                    markBootCPURunning: true,
+                                    seedEntropy: true,
+                                    seedNVRAM: true,
+                                    includePlatformProperties: true,
+                                    commandLine: "serial=3 debug=0x8 -v")
+        guard let code = ap.permissions.first(where: \.executable) else {
+            throw VPhoneT8110Error("Missing monitor entry segment")
+        }
+        let virtualBase = ap.virtualBase + (ap.report.monitorBase - ap.ram.base)
+        return try ap.ram.withReadOnlyMapping { pointer in
+            guard let readVA = VPhoneAPGuardCPU.findSPTMReadVBARVA(
+                ramBase: ap.ram.base, ramSize: ap.ram.size, ramPointer: pointer,
+                physical: ap.report.monitorBase, virtual: virtualBase, codeEnd: code.range.upperBound
+            ), let writeVA = VPhoneAPGuardCPU.findSPTMWriteVBARVA(
+                ramBase: ap.ram.base, ramSize: ap.ram.size, ramPointer: pointer,
+                physical: ap.report.monitorBase, virtual: virtualBase, codeEnd: code.range.upperBound
+            ), let secondaryPA = VPhoneAPGuardCPU.findSPTMSecondaryEntryPA(
+                ramBase: ap.ram.base, ramSize: ap.ram.size, ramPointer: pointer,
+                physical: ap.report.monitorBase, codeEnd: code.range.upperBound
+            ) else {
+                throw VPhoneT8110Error("Failed to dynamically discover SPTM VBAR/secondary anchors")
+            }
+            func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+            return PlatformMapReport(
+                ramBase: hex(ap.ram.base),
+                ramBytes: ap.ram.size,
+                shadowArenaBytes: ap.shadowArenaBytes,
+                perCPUShadowSliceBytes: ap.shadowArenaBytes / 8,
+                maxCPUs: 8,
+                cpuCount: 6,
+                monitorBase: hex(ap.report.monitorBase),
+                entry: hex(ap.report.entry),
+                sptmReadVBARVA: hex(readVA),
+                sptmWriteVBARVA: hex(writeVA),
+                sptmSecondaryEntryPA: hex(secondaryPA),
+                aicIackOffset: hex(VPhoneAIC2.iackOffset),
+                timebaseFrequencyHz: 24_000_000,
+                treeBytes: ap.report.treeBytes
+            )
         }
     }
 
@@ -279,7 +365,8 @@ enum VPhoneAPEntry {
                 }
             }
             let apMMIO = mode.apMMIOEnabled ? try VPhoneAPMMIO(deviceTree: ap.deviceTreeTemplate,
-                                                               includeUART: mode.includeUART) : nil
+                                                               includeUART: mode.includeUART,
+                                                               includePlatformMMIO: mode.includePlatformMMIO) : nil
             let apShadow: VPhoneAPShadow?
             if mode.shadowEnabled, let arenaBase = ap.shadowArenaBase {
                 try requireHV(hv_vm_protect(arenaBase, ap.shadowArenaBytes, UInt64(HV_MEMORY_READ)),
