@@ -7,7 +7,7 @@ cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-storage-smp.XXXXXXXX")
 function cleanup_storage_smp() {
     rm -f "$out"/{storage-stage,smp,storage-smp,storage-smp-reopen,ap-readback,ap-tree,storage-handoff,storage-batch,storage-tree,storage-wrap,storage-route,storage-four-batches,mailbox,range}.json \
-          "$out"/{range,mailbox}.err
+          "$out"/storage-startup.json "$out"/{range,mailbox}.err
     rmdir "$out"
 }
 trap cleanup_storage_smp EXIT
@@ -199,6 +199,20 @@ for field supplied derived in bank 0x23b0c31d0 0x23b0c31cc bit 0x400 0x10000; do
     grep -Fxq "vphone-t8110-lab: EL1 rejected ans mask-clear $field $supplied in place of $derived for IRQ 624" "$out/mailbox.err"
 done
 print "Verified the ANS completion event, mask-clear bank and bit in EL1 before storage setup"
+
+"$lab" storage-startup "$inputs" > "$out/storage-startup.json"
+if plutil -type startup "$out/storage-route.json" >/dev/null 2>&1; then
+    print -u2 "Unexpected startup report in the interrupt control"
+    exit 1
+fi
+for field in treeCheck handoff checkedBytes checkedRegions console timerCount event comparedTreeBytes \
+             storage irqCount mmio ansRoute cluster.acknowledged; do
+    plutil -extract "$field" xml1 -o - "$out/storage-startup.json" | cmp - <(plutil -extract "$field" xml1 -o - "$out/storage-route.json")
+done
+(( $(smp_field storage-startup startup.ans.gate) == 102 ))
+(( $(smp_field storage-startup startup.ans.base) == 0x277400000 ))
+(( $(smp_field storage-startup startup.nvme) == 0x27bcc0000 ))
+print "Verified the ANS gate and both register windows before power-up"
 
 "$lab" storage-four-batches "$inputs" > "$out/storage-four-batches.json"
 for field in treeCheck handoff checkedBytes checkedRegions console timerCount event comparedTreeBytes ansRoute \

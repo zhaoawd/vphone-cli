@@ -149,6 +149,41 @@ LtreeANS:
     lsr x10, x10, #32
     orr x29, x29, x10, lsl #48
     msr tpidr_el0, x29
+    ldr x8, [x12, #136]
+    tbz x8, #1, LtreeMemory
+
+    // Read both D16AP arm-io range triples. The IRQ checks have
+    // finished using X1, which now carries the gate ID to marker M.
+    mov x14, x23
+    adr x16, LarmIOName
+    bl LtreeChild
+    adr x16, LrangesKey
+    mov w2, #48
+    bl LtreeProp
+    mov x28, x8
+    adr x16, LansName
+    bl LtreeChild
+    adr x16, LpowerKey
+    mov w2, #4
+    bl LtreeProp
+    ldr w1, [x8]
+    adr x16, LclockKey
+    bl LtreeProp
+    ldr w9, [x8]
+    cmp w9, w1
+    b.ne LbadTree
+    adr x16, LregKey
+    mov w2, #224
+    bl LtreeProp
+    bl LtreeRange
+    add x17, x12, #32
+    bl LtreeWindow
+    // reg[2] is empty. Preserve the original index of the NVMe bank.
+    add x8, x8, #48
+    bl LtreeRange
+    add x17, x12, #40
+    bl LtreeWindow
+    mov x28, #0
 LtreeMemory:
     mov x14, x23
     adr x16, LmemoryName
@@ -218,6 +253,43 @@ LtreeRange:
     ldr w11, [x8, #12]
     orr x10, x10, x11, lsl #32
     ret
+
+// Translate the complete reg span in X9:X10. Compare the result with
+// the descriptor word at X17 before issuing any power or device access.
+// The tree is four-byte aligned, so read each cell as two halves.
+LtreeWindow:
+    cbz x10, LbadTree
+    mov x16, x28
+LtreeWindowRange:
+    ldr w2, [x16]
+    ldr w3, [x16, #4]
+    orr x2, x2, x3, lsl #32
+    subs x2, x9, x2
+    b.lo LtreeWindowNext
+    ldr w11, [x16, #16]
+    ldr w3, [x16, #20]
+    orr x11, x11, x3, lsl #32
+    subs x11, x11, x10
+    b.lo LtreeWindowNext
+    cmp x2, x11
+    b.hi LtreeWindowNext
+    ldr w9, [x16, #8]
+    ldr w3, [x16, #12]
+    orr x9, x9, x3, lsl #32
+    adds x9, x9, x2
+    b.cs LbadTree
+    adds x11, x9, x10
+    b.cs LbadTree
+    ldr x18, [x17]
+    cmp x9, x18
+    b.ne LbadWindow
+    ret
+LtreeWindowNext:
+    add x16, x16, #24
+    add x2, x28, #48
+    cmp x16, x2
+    b.lo LtreeWindowRange
+    b LbadTree
 
 // X8 addresses a key. Check the header and padded payload before
 // comparing any bytes. No template bit is valid in the serialized tree.
@@ -347,6 +419,8 @@ LbadRouteBank:
     hvc #7
 LbadRouteBit:
     hvc #8
+LbadWindow:
+    hvc #9
 
 LnameKey:    .asciz "name"
 LmemoryName: .asciz "memory"
@@ -366,3 +440,6 @@ LparentKey:  .asciz "interrupt-parent"
 LentriesKey: .asciz "nvme-queue-entries"
 LvectorKey:  .asciz "nvme-interrupt-idx"
 LinterruptsKey: .asciz "interrupts"
+LrangesKey:  .asciz "ranges"
+LpowerKey:   .asciz "power-gates"
+LclockKey:   .asciz "clock-gates"
