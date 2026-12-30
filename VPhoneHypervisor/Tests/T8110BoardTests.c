@@ -1943,6 +1943,49 @@ static void test12_ans_namespaces_after_reset(void) {
     printf("[PASS] Test 12: ANS reset preserves emulated NVRAM and read-only disk attachment\n");
 }
 
+static void test13_ans_repeat_iop_power(void) {
+    const uint64_t asc = VPHONE_T8110_ANS_ASC0_BASE;
+    const uint32_t irq = VPHONE_T8110_IRQ_ANS_ASC_2;
+    const uint64_t power = 6ULL << 52, ack = (7ULL << 52) | 0x20;
+    for (unsigned early = 0; early <= 1; early++) {
+        for (unsigned pages = 0; pages <= 2; pages++) {
+            vphone_t8110_board_config_t cfg = {.dram_size = 4ULL << 20, .headless_cpu_sink = true};
+            vphone_t8110_board_t *board = vphone_t8110_board_create(&cfg, NULL, 0);
+            CHECK(board, "create ANS repeat request board");
+            vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(board);
+            CHECK(vphone_t8110_aic2_write(aic, 0x14, 1) &&
+                  vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + 4 * (irq / 32), 1U << (irq % 32)),
+                  "unmask ANS receive IRQ");
+            ans_start_map(board, early != 0, pages);
+            ans_send_management(board, power | 0x20);
+            bool deferred = early || pages == 0;
+            if (!deferred) ans_expect_management(board, ack);
+            CHECK(!vphone_t8110_aic2_is_pending(aic),
+                  "early=%u pages=%u unexpected power IRQ during EPMAP", early, pages);
+            if (pages == 0) {
+                ans_send_management(board, (2ULL << 52) | (12ULL << 16) | 12);
+                ans_expect_management(board, (8ULL << 52) | 1);
+            }
+            if (pages < 2) {
+                ans_send_management(board, (8ULL << 52) | 1);
+                ans_expect_management(board, (8ULL << 52) | (1ULL << 51) | (1ULL << 32) | 1);
+            }
+            ans_send_management(board, (8ULL << 52) | (1ULL << 51) | (1ULL << 32));
+            if (deferred) {
+                CHECK(vphone_t8110_aic2_is_pending(aic), "missing deferred power IRQ");
+                ans_expect_management(board, ack);
+            }
+            uint64_t status = 0;
+            CHECK(vphone_t8110_board_mmio_read(board, asc + 0x8114, 4, &status) && (status & (1U << 17)) &&
+                  !vphone_t8110_aic2_is_pending(aic), "duplicate power reply");
+            ans_send_management(board, power | 0x220);
+            ans_expect_management(board, ack);
+            vphone_t8110_board_destroy(board);
+        }
+    }
+    printf("[PASS] Test 13: ANS IOP power requests before and during both map pages\n");
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -1959,7 +2002,8 @@ int main(int argc, char **argv) {
     test10_ans_cancel_pending_power();
     test11_ans_first_read_after_reset();
     test12_ans_namespaces_after_reset();
+    test13_ans_repeat_iop_power();
 
-    printf("T8110BoardTests: ALL 12 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 13 TESTS PASSED\n");
     return 0;
 }

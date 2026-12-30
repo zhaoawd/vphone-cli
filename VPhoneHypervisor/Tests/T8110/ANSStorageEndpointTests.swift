@@ -100,4 +100,29 @@ func testANSStorageEndpoint(_ board: VPhoneD16Board) throws {
     let restarted = try client.start()
     try check(restarted.endpoints == [0x20] && restarted.version == 12)
     try online()
+
+    // Compare a new power request with a retry of one sent before HELLO_REPLY.
+    // Only an outstanding early request stays deferred across both map pages.
+    for early in [false, true] {
+        for pages in 0 ... 2 {
+            var service = VPhoneRTKit(.storage, storageProfile: .endpoint1)
+            if early { try check(try service.manage(power) == nil) }
+            for page in 0 ... 2 {
+                if page == pages {
+                    let reply = try service.manage(0x0060_0000_0000_0020)
+                    try check(reply == (early || pages == 0 ? nil : powerReply))
+                }
+                switch page {
+                case 0: try check(try service.manage(0x0020_0000_000C_000C) == 0x0080_0000_0000_0001)
+                case 1: try check(try service.manage(0x0080_0000_0000_0001) == 0x0088_0001_0000_0001)
+                default:
+                    let reply = try service.manage(0x0088_0001_0000_0000)
+                    try check(reply == (early || pages == 0 ? powerReply : nil))
+                }
+            }
+            try check(service.iopPower == 0x20 && service.endpointMapAcknowledged && !service.ready)
+            try check(try service.manage(power) == powerReply)
+        }
+    }
+    print("Verified six ANS IOP power request and retry sequences during RTKit endpoint negotiation")
 }

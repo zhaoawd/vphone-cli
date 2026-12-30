@@ -2104,7 +2104,10 @@ static void asc_rtkit_process_a2i_locked(asc_rtkit_state_t *a) {
             case 6U: { /* IOP_PWR_STATE */
                 uint16_t req = (uint16_t)(body & 0xffffU);
                 if (req == 0x220U || req == 0x20U) {
-                    if (a->rtk_phase == 0U) {
+                    /* Keep an early request pending until the last EPMAP reply.
+                     * Retrying it while the map is in progress must not add a
+                     * second acknowledgment to the receive FIFO. */
+                    if (a->rtk_phase == 0U || a->iop_pwr_pending) {
                         if (!a->hello_sent) asc_rtkit_send_hello_locked(a);
                         a->iop_pwr_pending = true;
                     } else {
