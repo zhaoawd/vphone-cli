@@ -18,9 +18,9 @@ function finish_ans_volume() {
         print -u2 "Retained ANS volume reports in $out"
         return
     fi
-    rm -f "$out/source"/{D16Probe.txt,Pages.dat} "$out"/{test,readback,damaged,endpoint,ap-first}.img \
+    rm -f "$out/source"/{D16Probe.txt,Pages.dat} "$out"/{test,readback,damaged,endpoint,ap-first,smp}.img \
           "$out"/{display,joined}.json \
-          "$out"/{endpoint,ap-first}.json \
+          "$out"/{endpoint,ap-first,smp}.json \
           "$out"/{media,volume,rejected,control}.json "$out"/{volume,control,info}.plist "$out/rejected.err"
     rmdir "$out/source" "$out"
 }
@@ -112,6 +112,33 @@ for profile in endpoint ap-first; do
     done
     print "Verified deferred IOP reply, $profile order, matching admin and I/O completions and identical APFS bytes"
 done
+
+function volume_smp_field() { plutil -extract "$1" raw -o - "$out/smp.json"; }
+"$lab" storage-volume-smp "$inputs" "$out/test.img" "$out/smp.img" > "$out/smp.json"
+cmp "$out/endpoint.img" "$out/smp.img"
+for field in timing volume irqCount console event startup ansRoute; do
+    plutil -extract "$field" xml1 -o "$out/volume.plist" "$out/endpoint.json"
+    plutil -extract "$field" xml1 -o "$out/control.plist" "$out/smp.json"
+    cmp "$out/volume.plist" "$out/control.plist"
+done
+for field in acknowledged rounds local global; do
+    [[ $(volume_smp_field "cluster.$field") == $(plutil -extract "cluster.$field" raw -o - "$out/control.json") ]]
+done
+(( $(volume_smp_field cluster.cores) == 6 && $(volume_smp_field cluster.acknowledged) == 192 ))
+for ((i=0; i<6; i++)); do
+    entry="cluster.cores.$i"
+    (( $(volume_smp_field "$entry.id") == i && $(volume_smp_field "$entry.received") == 32 ))
+    (( $(volume_smp_field "$entry.volume.firstBlock") == blocks * i / 6 ))
+    (( $(volume_smp_field "$entry.volume.blocks") == blocks * (i + 1) / 6 - blocks * i / 6 ))
+    plutil -extract "$entry.volume.crc32" raw -o - "$out/smp.json" > /dev/null
+done
+if "$lab" storage-volume-smp-mismatch "$inputs" "$out/test.img" "$out/invalid.img" > "$out/rejected.json" 2> "$out/rejected.err"; then
+    print -u2 "Accepted an altered copy of the DMA readback"
+    exit 1
+fi
+[[ ! -s "$out/rejected.json" && ! -e "$out/invalid.img" ]]
+grep -Fxq 'vphone-t8110-lab: CPU 4: ANS volume comparison failed' "$out/rejected.err"
+print "Verified $blocks APFS blocks on six cores, 192 IPIs and rejection at the CPU 4 boundary"
 
 diskutil image attach --readOnly --nobrowse --mountPoint "$mounted" "$out/readback.img" > /dev/null
 diskutil info -plist "$mounted" > "$out/info.plist"

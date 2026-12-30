@@ -15,7 +15,8 @@ Lreset:
     mov x6, #0
     mov x7, #0
     mov x26, #0
-    mov x27, #0                   // Compared LBA bitmap
+    mov x27, #0                   // Tree LBA bitmap or volume block count
+    mov w29, #-1                  // Running CRC for the per-core volume slice
     ldp x14, x15, [x0]
     ldp x16, x28, [x0, #16]      // Rounds and optional ANS parameters
     add x17, x0, #32
@@ -97,6 +98,8 @@ Lreceived:
     b.ne LbadValue
     cbz x6, Ladvance
 Lsend:
+    ldp x9, x10, [x0, #256]      // Optional immutable volume and block count
+    cbnz x9, Lvolume
     // With ANS data present each slot checks its own logical block
     // before signaling the next core. The two sources are read-only.
     cbz x28, Lpublish
@@ -120,6 +123,28 @@ Lcompare:
     mov x10, #1
     lsl x10, x10, x9
     orr x27, x27, x10
+    b Lpublish
+
+Lvolume:
+    // Divide the container into cores * rounds adjacent pieces.
+    // Current piece = core ID * rounds + round. Each CPU consumes a
+    // contiguous slice even if the block count is not divisible by six.
+    mul x11, x15, x16
+    madd x12, x6, x16, x5
+    mul x12, x12, x10
+    add x13, x12, x10
+    udiv x12, x12, x11
+    udiv x13, x13, x11
+    add x9, x9, x12, lsl #12
+    subs x12, x13, x12
+    b.eq Lpublish
+    add x27, x27, x12
+    lsl x12, x12, #9
+LvolumeCRC:
+    ldr x13, [x9], #8
+    crc32x w29, w29, x13
+    subs x12, x12, #1
+    b.ne LvolumeCRC
 Lpublish:
     str x23, [x25]
     dmb sy

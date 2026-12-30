@@ -5,11 +5,17 @@ import Hypervisor
 /// host state. It also serializes CPU startup and IPI MMIO/sysreg exits.
 /// The only asynchronous HVF operation is cancellation via hv_vcpus_exit.
 final class VPhoneClusterGuest: @unchecked Sendable {
+    struct VolumeSlice: Encodable {
+        let firstBlock, blocks: Int
+        let crc32: UInt32
+    }
+
     struct Core: Encodable {
         let id: Int
         let mpidr, received, value, earlyReturns: UInt64
         let waits: Int
         let storageBlocks: [Int]?
+        var volume: VolumeSlice?
     }
 
     struct Report: Encodable {
@@ -25,11 +31,19 @@ final class VPhoneClusterGuest: @unchecked Sendable {
         let cpu: hv_vcpu_t
         let state: UnsafeMutablePointer<hv_vcpu_exit_t>
         let parameters: UInt64
+        let blocks: Int?
+        var volume: Volume?
+    }
+
+    private struct Volume {
+        let base: UInt64
         let blocks: Int
+        let slices: [VolumeSlice]
     }
 
     private let base: UInt64
     private let blocks: Int?
+    private let volume: Volume?
     private static let page = VPhoneDeviceRAM.pageSize
     private static let rounds = 32
     private let layout: VPhoneCPUClusterLayout
@@ -39,10 +53,11 @@ final class VPhoneClusterGuest: @unchecked Sendable {
     private var results = [Core]()
     private var failure: String?
 
-    private init(_ layout: VPhoneCPUClusterLayout, base: UInt64, blocks: Int?) {
+    private init(_ layout: VPhoneCPUClusterLayout, base: UInt64, primary: Primary?) {
         self.layout = layout
         self.base = base
-        self.blocks = blocks
+        blocks = primary?.blocks
+        volume = primary?.volume
         control = VPhoneCPUStart(layout, resetVector: base)
     }
 
@@ -57,10 +72,44 @@ final class VPhoneClusterGuest: @unchecked Sendable {
         let base: UInt64 = 0x8_0300_0000
         let dma = storage.memory.dma
         guard dma.base + UInt64(dma.size) <= base, base + UInt64(3 * page) <= staging.descriptorBase,
-              (1 ... 64).contains(storage.report.blocks), storage.report.blocks <= rounds * board.cpus.cores.count,
               board.cpus.cores.first?.id == 0 else { throw VPhoneT8110Error("Unsupported SMP storage layout") }
         // All controller work is complete. No AP needs writable queues.
         try requireHV(hv_vm_protect(dma.base, dma.size, UInt64(HV_MEMORY_READ)), "seal ANS queues for SMP")
+        if let volume = storage.volume, let layout = staging.handoff, storage.mode.checksVolumeOnCores {
+            let bytes = try volume.verifiedReadback()
+            let length = (bytes.count + page - 1) / page * page
+            let limit = layout.ramBase + UInt64(layout.ramBytes)
+            let cores = board.cpus.cores.count
+            guard cores == 6, layout.top.isMultiple(of: UInt64(page)), layout.top <= limit,
+                  UInt64(length) <= limit - layout.top else { throw VPhoneT8110Error("No room for SMP volume snapshot") }
+            let memory = try VPhoneDeviceRAM(base: layout.top, size: length)
+            try memory.store(bytes, at: memory.base)
+            let count = volume.media.layout.partitionBlocks
+            let slices = (0 ..< cores).map { id in
+                let first = count * id / cores, end = count * (id + 1) / cores
+                let range = (first * VPhoneNVMMU.page) ..< (end * VPhoneNVMMU.page)
+                return VolumeSlice(firstBlock: first, blocks: end - first,
+                                   crc32: VPhoneANSMedia.crc(volume.media.partition[range]))
+            }
+            if storage.mode == .volumeMismatch {
+                // Change only the copy in the new mapping, before sealing it.
+                guard slices[4].blocks > 0 else { throw VPhoneT8110Error("Empty CPU 4 volume slice") }
+                let index = slices[4].firstBlock * VPhoneNVMMU.page
+                try memory.store(Data([bytes[index] ^ 1]), at: memory.base + UInt64(index))
+            }
+            let snapshot = Volume(base: memory.base, blocks: count, slices: slices)
+            let primary = Primary(cpu: cpu, state: state, parameters: 0, blocks: nil, volume: snapshot)
+            return try memory.withReadOnlyMapping { raw in
+                try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: raw), memory.base, memory.size,
+                                        UInt64(HV_MEMORY_READ)), "map read-only SMP volume")
+                defer { hv_vm_unmap(memory.base, memory.size) }
+                return try run(board, base: base, primary: primary)
+            }
+        }
+        guard storage.volume == nil, (1 ... 64).contains(storage.report.blocks),
+              storage.report.blocks <= rounds * board.cpus.cores.count else {
+            throw VPhoneT8110Error("Unsupported SMP DeviceTree block count")
+        }
         let primary = Primary(cpu: cpu, state: state, parameters: storage.memory.parameters.base, blocks: storage.report.blocks)
         return try run(board, base: base, primary: primary)
     }
@@ -78,6 +127,10 @@ final class VPhoneClusterGuest: @unchecked Sendable {
         try memory.storeWord(UInt64(board.cpus.cores.count), at: header + 8)
         try memory.storeWord(UInt64(rounds), at: header + 16)
         try memory.storeWord(primary?.parameters ?? 0, at: header + 24)
+        if let volume = primary?.volume {
+            try memory.storeWord(volume.base, at: header + 256)
+            try memory.storeWord(UInt64(volume.blocks), at: header + 264)
+        }
         for core in board.cpus.cores {
             let address = header + 32 + UInt64(core.id) * 16
             try memory.storeWord(UInt64(core.affinity), at: address)
@@ -92,7 +145,7 @@ final class VPhoneClusterGuest: @unchecked Sendable {
             try requireHV(hv_vm_protect(base, page, UInt64(HV_MEMORY_READ | HV_MEMORY_EXEC)), "SMP code")
             let shared = header + UInt64(page)
             try requireHV(hv_vm_protect(shared, page, UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "SMP shared page")
-            let report = try Self(board.cpus, base: base, blocks: primary?.blocks).start(maximum, primary: primary)
+            let report = try Self(board.cpus, base: base, primary: primary).start(maximum, primary: primary)
             try memory.guestWrite(at: shared, count: page)
             for core in report.cores {
                 let value = try memory.word(at: shared + UInt64(core.id * 64))
@@ -258,6 +311,15 @@ final class VPhoneClusterGuest: @unchecked Sendable {
                     throw VPhoneT8110Error("SMP assertion \(info) \(event) x8=\(actual) x24=\(expectedWord)")
                 }
                 let mask = try get(HV_REG_X27)
+                if let volume {
+                    let slice = volume.slices[core.id]
+                    let crc = ~UInt32(truncatingIfNeeded: try get(HV_REG_X29))
+                    guard mask == slice.blocks, crc == slice.crc32 else {
+                        throw VPhoneT8110Error("ANS volume comparison failed")
+                    }
+                    return try Core(id: core.id, mpidr: identity, received: received, value: value,
+                                    earlyReturns: get(HV_REG_X26), waits: waits, storageBlocks: nil, volume: slice)
+                }
                 let compared = (0 ..< UInt64.bitWidth).filter { mask & (UInt64(1) << $0) != 0 }
                 let assigned = blocks.map { Array(stride(from: core.id, to: $0, by: layout.cores.count)) }
                 guard compared == (assigned ?? []) else { throw VPhoneT8110Error("Wrong ANS block set on CPU \(core.id)") }

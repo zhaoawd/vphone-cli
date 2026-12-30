@@ -126,10 +126,14 @@ final class VPhoneANSVolume {
                       partitionBytes: readback.count, crc32: UInt32(checksum))
     }
 
-    func save(_ path: String) throws {
+    func verifiedReadback() throws -> Data {
         guard phase == .verified else { throw VPhoneT8110Error("Unverified ANS volume") }
+        return readback
+    }
+
+    func save(_ path: String) throws {
         do {
-            try readback.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+            try verifiedReadback().write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
         } catch CocoaError.fileWriteFileExists {
             throw VPhoneT8110Error("ANS readback already exists")
         }

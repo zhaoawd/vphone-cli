@@ -30,6 +30,8 @@ struct VPhoneANSGuest {
         case volume = "storage-volume"
         case volumeEndpoint = "storage-volume-endpoint"
         case volumeAPFirst = "storage-volume-ap-first"
+        case volumeSMP = "storage-volume-smp"
+        case volumeMismatch = "storage-volume-smp-mismatch"
         case timingRange = "storage-timing-range"
         case bootTimeout = "storage-timing-timeout-boot"
         case enableTimeout = "storage-timing-timeout-enable"
@@ -70,12 +72,14 @@ struct VPhoneANSGuest {
         }
         var requiresFrame: Bool { control != nil && control?.role != .storage }
         var storageProfile: VPhoneRTKit.StorageProfile {
-            self == .volumeEndpoint || self == .volumeAPFirst ? .endpoint1 : .management
+            self == .volumeEndpoint || self == .volumeAPFirst || checksVolumeOnCores ? .endpoint1 : .management
         }
+        var checksVolumeOnCores: Bool { self == .volumeSMP || self == .volumeMismatch }
         var usesVolume: Bool { self == .volume || storageProfile == .endpoint1 }
         var delays: VPhoneANS2.Delays? {
             switch self {
-            case .timing, .volume, .volumeEndpoint, .volumeAPFirst, .timingRange, .bootTimeout, .enableTimeout, .readTimeout:
+            case .timing, .volume, .volumeEndpoint, .volumeAPFirst, .volumeSMP, .volumeMismatch,
+                 .timingRange, .bootTimeout, .enableTimeout, .readTimeout:
                 .init(boot: self == .bootTimeout ? 5 : 2, enable: self == .enableTimeout ? 5 : 3,
                       firstRead: self == .readTimeout ? 5 : 4)
             default: nil
@@ -97,7 +101,7 @@ struct VPhoneANSGuest {
         var comparesOnCores: Bool { self == .smp || (reopens && self != .range) }
         var stages: Bool { self == .stage || self == .padding || self == .range || comparesOnCores }
         var supportsFrames: Bool {
-            if delays != nil { return self == .timing || usesVolume }
+            if delays != nil { return self == .timing || (usesVolume && self != .volumeMismatch) }
             return self == .queues || self == .stage || (comparesOnCores && control?.role != .storage && wrongWindow == nil)
         }
     }

@@ -147,10 +147,16 @@ struct VPhoneD16Diagnostic {
                     report = try diagnostic.execute(ipa, storage: storage)
                     report.program = staging == nil ? "D16 ANS2 read-only diagnostic" : "D16 staging and ANS2 diagnostic"
                 }
-                if storage.mode.comparesOnCores {
+                if storage.mode.comparesOnCores || storage.mode.checksVolumeOnCores {
                     // Only a completed diagnostic reaches this point. The
                     // original vCPU owner enters a second EL1 test program.
-                    guard let staging, let bytes = report.comparedTreeBytes, bytes == storage.image.count else {
+                    let compared: Bool
+                    if let volume = storage.volume {
+                        compared = report.volume?.partitionBytes == volume.media.partition.count
+                    } else {
+                        compared = report.comparedTreeBytes == UInt64(storage.image.count)
+                    }
+                    guard let staging, compared else {
                         throw VPhoneT8110Error("Missing primary ANS comparison")
                     }
                     try requireHV(hv_vm_protect(ipa, size, UInt64(HV_MEMORY_READ)), "retire console code")

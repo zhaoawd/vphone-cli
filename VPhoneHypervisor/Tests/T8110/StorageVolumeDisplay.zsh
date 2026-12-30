@@ -27,13 +27,19 @@ for frames option in 6 --display-wake 82 --display-redraw-modes; do
     args=(dcp-frames-metal "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib"
           "$frames" "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm --frame-compute)
     "$lab" "${args[@]}" --storage-timing > "$out/display.json"
-    for profile in volume endpoint ap-first; do
+    for profile in volume endpoint ap-first smp; do
         flag=--storage-volume
         if [[ $profile != volume ]]; then flag+="-$profile"; fi
         "$lab" "${args[@]}" "$flag=$out/test.img" > "$out/joined.json"
         for field in volume timing ansRoute startup treeCheck checkedBytes handoff; do
             compare_joint_field "$field" "$profile" "guest.$field"
         done
+        if [[ $profile == smp ]]; then
+            compare_joint_field cluster.acknowledged smp guest.cluster.acknowledged
+            for ((i=0; i<6; i++)); do
+                compare_joint_field "cluster.cores.$i.volume" smp "guest.cluster.cores.$i.volume"
+            done
+        fi
         for field in guest.frameRoute guest.displaySwap guest.graphicsCompletion guest.console guest.event \
                      liveDisplay bufferVisits frameChanges surfaceChecks maxReferenceError bootTiming; do
             compare_joint_field "$field" display "$field"
