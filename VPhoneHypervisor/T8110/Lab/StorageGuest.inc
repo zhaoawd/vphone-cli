@@ -50,7 +50,18 @@ LansNext:
 
 LansSetup:
     ldr x14, [x12, #40]
+    // HVC 10 advances one synthetic step. HVC 11 reports exhaustion.
+    // Every stage allows one initial observation and four retries.
+    mov w20, #4
+LansBootPoll:
     ldr w8, [x14, #0x1300]
+    cbnz w8, LansBootReady
+    tbz w9, #4, Lfailed
+    cbz w20, LansTimeout
+    sub w20, w20, #1
+    hvc #10
+    b LansBootPoll
+LansBootReady:
     tbz w9, #2, LansCheckReady
     ldr w9, [x14, #0x1c]
     cbnz w9, Lfailed
@@ -81,8 +92,17 @@ LansCheckReady:
     movz w8, #0x46, lsl #16
     orr w8, w8, #1
     str w8, [x14, #0x14]
+    mov w20, #4
+LansEnablePoll:
     ldr w8, [x14, #0x1c]
-    tbz w8, #0, Lfailed
+    tbnz w8, #0, LansEnabled
+    ldr w9, [x12, #136]
+    tbz w9, #4, Lfailed
+    cbz w20, LansTimeout
+    sub w20, w20, #1
+    hvc #10
+    b LansEnablePoll
+LansEnabled:
     str w22, [x21]
     add x17, x11, #0x90c
     add x26, x14, #1, lsl #12
@@ -372,9 +392,25 @@ LansPost:
     stp x24, x25, [x20, #24]
     dmb sy
     str w13, [x17]
+    mov w20, #4
+LansAwaitIRQ:
     isb
     cmp w6, w28
-    b.ne Lfailed
+    b.eq LansPosted
+    // Only the first I/O doorbell may wait for a deferred completion.
+    cbz w11, Lfailed
+    cbnz x16, Lfailed
+    cbnz x27, Lfailed
+    ldr w8, [x12, #136]
+    tbz w8, #4, Lfailed
+    cbz w20, LansTimeout
+    sub w20, w20, #1
+    hvc #10
+    b LansAwaitIRQ
+LansTimeout:
+    hvc #11
+    b Lfailed
+LansPosted:
     add x16, x16, #1
     ret
 

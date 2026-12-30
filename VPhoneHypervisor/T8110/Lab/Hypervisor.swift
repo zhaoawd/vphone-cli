@@ -61,6 +61,7 @@ struct VPhoneD16Diagnostic {
         var ansRoute: ANSRoute?
         var startup: Startup?
         var readiness: VPhoneANSGuest.Readiness?
+        var timing: VPhoneANSGuest.Timing?
         var frameRoute: FrameRoute?
         var comparedTreeBytes: UInt64?
         var storage: VPhoneANSGuest.Report?
@@ -132,7 +133,7 @@ struct VPhoneD16Diagnostic {
                     throw VPhoneT8110Error("Expected disjoint cyclic frame and ANS queue memory")
                 }
             }
-            try bus.attachANS(ram: storage.memory.dma, image: storage.image)
+            try bus.attachANS(ram: storage.memory.dma, image: storage.image, delays: storage.mode.delays ?? .init())
             return try storage.withMapping {
                 var report: Result
                 if let frame {
@@ -389,6 +390,7 @@ struct VPhoneD16Diagnostic {
         if access.store {
             let value = try access.reg == 31 ? 0 : get(register)
             try bus.write(ipa, size: access.width, value: value)
+            if let storage { try result.timing?.observe(ipa, store: true, value: value, bus: bus, guest: storage) }
             if let storage, var sample = batch {
                 let nvme = bus.board.storage.nvme
                 if ipa >= nvme.base, ipa - nvme.base < nvme.size {
@@ -427,6 +429,7 @@ struct VPhoneD16Diagnostic {
                         }
                         result.startup = Startup(ans: .init(gate: gate, base: base), nvme: nvme)
                         if storage.mode.checksReadiness { result.readiness = .init() }
+                        if storage.mode.delays != nil { result.timing = .init() }
                     }
                     if storage.hasFrame {
                         let lines = try system(HV_SYS_REG_TPIDR_EL1)
@@ -442,7 +445,10 @@ struct VPhoneD16Diagnostic {
             }
         } else {
             let value = try bus.read(ipa, size: access.width)
-            if let storage { try result.readiness?.observe(ipa, value: value, bus: bus, guest: storage) }
+            if let storage {
+                try result.readiness?.observe(ipa, value: value, bus: bus, guest: storage)
+                try result.timing?.observe(ipa, store: false, value: value, bus: bus, guest: storage)
+            }
             if access.reg != 31 { try set(register, vphone_mmio_load_result(access, value)) }
         }
         result.mmio += 1
@@ -523,7 +529,7 @@ struct VPhoneD16Diagnostic {
                     try ram.guestWrite(at: ram.base, count: VPhoneANSMemory.queueBytes)
                 }
                 try access(syndrome, ipa: fault.physical_address, storage: storage)
-                if let storage, storage.mode.reopens, initialQueues == nil,
+                if let storage, storage.mode.reopens, storage.mode.delays == nil, initialQueues == nil,
                    fault.physical_address == bus.board.storage.nvme.base + 0x24910 {
                     initialQueues = try storage.firstRead()
                 }
@@ -558,6 +564,13 @@ struct VPhoneD16Diagnostic {
                 try display?.poll()
             case 0x16:
                 let hvc = syndrome & 0xFFFF
+                if hvc == 10 || hvc == 11 {
+                    guard let storage, result.timing != nil, initialQueues == nil else {
+                        throw VPhoneT8110Error("Unexpected ANS wait")
+                    }
+                    initialQueues = try result.timing?.wait(bus, storage, timeout: hvc == 11)
+                    continue
+                }
                 if hvc == 9, let storage, storage.mode.checksStartup, initialQueues == nil {
                     try rejectWindow(storage)
                 }
@@ -621,6 +634,11 @@ struct VPhoneD16Diagnostic {
                     result.checkedBytes = checked
                 }
                 if let storage {
+                    if storage.mode.delays != nil {
+                        guard let timing = result.timing, timing.rearmed, timing.csts.last == 0 else {
+                            throw VPhoneT8110Error("Incomplete timed ANS sequence")
+                        }
+                    }
                     if storage.mode.checksReadiness, result.readiness?.csts.count != 3 {
                         throw VPhoneT8110Error("Incomplete ANS readiness sequence")
                     }

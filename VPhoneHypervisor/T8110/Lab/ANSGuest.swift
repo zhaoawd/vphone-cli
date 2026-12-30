@@ -27,6 +27,10 @@ struct VPhoneANSGuest {
         case startup = "storage-startup"
         case readiness = "storage-readiness"
         case lateIOP = "storage-readiness-late-iop"
+        case timing = "storage-timing"
+        case bootTimeout = "storage-timing-timeout-boot"
+        case enableTimeout = "storage-timing-timeout-enable"
+        case readTimeout = "storage-timing-timeout-read"
         case wrongASC = "storage-startup-wrong-asc"
         case wrongNVMe = "storage-startup-wrong-nvme"
         case fourBatches = "storage-four-batches"
@@ -62,8 +66,16 @@ struct VPhoneANSGuest {
             }
         }
         var requiresFrame: Bool { control != nil && control?.role != .storage }
+        var delays: VPhoneANS2.Delays? {
+            switch self {
+            case .timing, .bootTimeout, .enableTimeout, .readTimeout:
+                .init(boot: self == .bootTimeout ? 5 : 2, enable: self == .enableTimeout ? 5 : 3,
+                      firstRead: self == .readTimeout ? 5 : 4)
+            default: nil
+            }
+        }
         var checksReadiness: Bool { self == .readiness || self == .lateIOP }
-        var checksStartup: Bool { self == .startup || checksReadiness || wrongWindow != nil }
+        var checksStartup: Bool { self == .startup || checksReadiness || delays != nil || wrongWindow != nil }
         var checksIRQ: Bool { self == .route || checksStartup || self == .fourBatches || control != nil }
         var wraps: Bool { self == .wrap || checksIRQ }
         var walksTree: Bool { self == .tree || wraps }
@@ -77,7 +89,8 @@ struct VPhoneANSGuest {
         var comparesOnCores: Bool { self == .smp || (reopens && self != .range) }
         var stages: Bool { self == .stage || self == .padding || self == .range || comparesOnCores }
         var supportsFrames: Bool {
-            self == .queues || self == .stage || (comparesOnCores && control?.role != .storage && wrongWindow == nil)
+            if delays != nil { return self == .timing }
+            return self == .queues || self == .stage || (comparesOnCores && control?.role != .storage && wrongWindow == nil)
         }
     }
 
@@ -229,6 +242,8 @@ struct VPhoneANSGuest {
             var checks: UInt64 = mode.checksStartup ? 3 : 1
             if mode.checksReadiness { checks |= 4 }
             if mode == .lateIOP { checks |= 8 }
+            // Retain intermediate boot samples and allow bounded waits.
+            if mode.delays != nil { checks |= 4 | 16 }
             try parameters.storeWord(checks, at: parameters.base + 136)
         }
         if let window = mode.wrongWindow {
@@ -473,7 +488,7 @@ struct VPhoneANSGuest {
         try verifyPayload(through: 0)
     }
 
-    private func verifyPayload(through blocks: Int) throws {
+    func verifyPayload(through blocks: Int) throws {
         let ram = memory.dma
         for index in 0 ..< 64 {
             let address = ram.base + UInt64(VPhoneANSMemory.queueBytes) + UInt64((index ^ 1) * 4096)
