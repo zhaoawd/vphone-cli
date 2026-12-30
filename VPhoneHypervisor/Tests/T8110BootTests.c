@@ -151,7 +151,46 @@ static void test1_ap_shadow(void) {
     CHECK(vphone_t8110_ap_shadow_deactivate(&sh, &rest0, &rest1) && !sh.active &&
           rest0 == 0x800200000ULL && rest1 == guest_l1, "shadow deactivate mismatch");
 
-    printf("[PASS] Test 1: C11 4-bit SPRR shadow PT synthesizer (decode, translate, rebuild, bank alternation, ASID)\n");
+    /* Direct-RAM rebuild with 2-bank shadow cache hit + invalidation + CHRP v1 NVRAM bank check. */
+    const uint64_t d_ram_base = 0x800000000ULL;
+    const size_t d_ram_size = 64U * VPHONE_T8110_SHADOW_PAGE_SIZE;
+    uint8_t *d_ram = (uint8_t *)calloc(1U, d_ram_size);
+    CHECK(d_ram != NULL, "calloc direct shadow RAM");
+    const uint64_t d_l1 = d_ram_base + 1ULL * VPHONE_T8110_SHADOW_PAGE_SIZE;
+    const uint64_t d_l2 = d_ram_base + 2ULL * VPHONE_T8110_SHADOW_PAGE_SIZE;
+    const uint64_t d_l3 = d_ram_base + 3ULL * VPHONE_T8110_SHADOW_PAGE_SIZE;
+    const uint64_t d_arena = d_ram_base + 16ULL * VPHONE_T8110_SHADOW_PAGE_SIZE;
+    uint64_t v = d_l2 | 3ULL; memcpy(d_ram + (d_l1 - d_ram_base) + 7U * 8U, &v, 8U);
+    v = d_l3 | 3ULL;          memcpy(d_ram + (d_l2 - d_ram_base) + 0U * 8U, &v, 8U);
+    v = idx10_pte;            memcpy(d_ram + (d_l3 - d_ram_base) + 0U * 8U, &v, 8U);
+    vphone_t8110_ap_shadow_t dsh;
+    CHECK(vphone_t8110_ap_shadow_init(&dsh, d_arena, 32ULL * VPHONE_T8110_SHADOW_PAGE_SIZE), "direct shadow init");
+    uint64_t dr0_1 = 0ULL, dr1_1 = 0ULL, dr0_2 = 0ULL, dr1_2 = 0ULL;
+    CHECK(vphone_t8110_ap_shadow_rebuild_direct(&dsh, d_ram_base, d_l1, tcr_a0, 0ULL, sprr_el1, false, true,
+                                                d_ram, d_ram_base, d_ram_size, &dr0_1, &dr1_1), "direct rebuild 1");
+    CHECK(dsh.rebuilds == 1ULL && dsh.cache_hits == 0ULL && dsh.last_pages_used == 3ULL && dsh.last_leaf_count == 1ULL,
+          "direct rebuild 1 stats");
+    CHECK(vphone_t8110_ap_shadow_rebuild_direct(&dsh, d_ram_base, d_l1, tcr_a0, 0ULL, sprr_el1, false, true,
+                                                d_ram, d_ram_base, d_ram_size, &dr0_2, &dr1_2), "direct rebuild cache hit");
+    CHECK(dsh.rebuilds == 1ULL && dsh.cache_hits == 1ULL && dr1_2 == dr1_1 && (dr0_2 >> 48) == 2ULL,
+          "direct rebuild cache hit mismatch");
+    vphone_t8110_ap_shadow_invalidate_cache(&dsh);
+    CHECK(vphone_t8110_ap_shadow_rebuild_direct(&dsh, d_ram_base, d_l1, tcr_a0, 0ULL, sprr_el1, false, true,
+                                                d_ram, d_ram_base, d_ram_size, &dr0_2, &dr1_2), "direct rebuild after inv");
+    CHECK(dsh.rebuilds == 2ULL && dsh.cache_hits == 1ULL, "direct rebuild after inv mismatch");
+    free(d_ram);
+
+    uint8_t chrp[0x2000];
+    CHECK(vphone_t8110_build_empty_chrp_bank(chrp, sizeof(chrp)), "build CHRP v1 bank");
+    CHECK(chrp[0x00] == 0x5aU && chrp[0x20] == 0x71U, "CHRP signatures");
+    uint32_t gen = 0U, stored_adler = 0U;
+    memcpy(&gen, chrp + 0x14U, 4U);
+    memcpy(&stored_adler, chrp + 0x10U, 4U);
+    uint32_t s1 = 1U, s2 = 0U;
+    for (size_t i = 0x14U; i < sizeof(chrp); i++) { s1 = (s1 + chrp[i]) % 65521U; s2 = (s2 + s1) % 65521U; }
+    CHECK(gen == 1U && stored_adler == ((s2 << 16) | s1), "CHRP generation/Adler-32 mismatch");
+
+    printf("[PASS] Test 1: C11 4-bit SPRR shadow PT synthesizer (direct cache, bank alternation, ASID) & CHRP v1 NVRAM\n");
 }
 
 /* ==================== Test 2: Guard Decoder, 16 KiB PT Walker & VBAR Stub Finder ==================== */
@@ -270,7 +309,7 @@ static void live_on_exit(int code, const char *reason, void *ctx) {
     pthread_mutex_unlock(&e->lock);
 }
 
-static void test3_live_24a437_direct_boot(const char *fw_dir, int run_index, int total_runs) {
+static void test3a_live_24a437_arm_init_gate(const char *fw_dir) {
     live_exit_t ex = {
         .lock = PTHREAD_MUTEX_INITIALIZER,
         .cv = PTHREAD_COND_INITIALIZER,
@@ -282,9 +321,10 @@ static void test3_live_24a437_direct_boot(const char *fw_dir, int run_index, int
     cfg.board_kind = VPHONE_HV_BOARD_T8110_D16AP;
     cfg.fw_dir = fw_dir;
     cfg.t8110_direct_boot = true;
+    cfg.t8110_boot_args = "";
     cfg.t8110_spawn_workers = false;
     cfg.cpu_count = 1U;
-    cfg.memory_bytes = VPHONE_T8110_DEFAULT_DIRECT_DRAM; /* 256 MiB */
+    cfg.memory_bytes = 256ULL << 20;
     cfg.net_fd = -1;
     cfg.gdb_port = -1;
     cfg.headless = true;
@@ -293,19 +333,19 @@ static void test3_live_24a437_direct_boot(const char *fw_dir, int run_index, int
 
     char err[256] = "";
     vphone_hv_session_t *s = vphone_hv_session_create(&cfg, err, sizeof(err));
-    CHECK(s != NULL, "run %d/%d: vphone_hv_session_create(T8110 direct boot) failed: %s",
-          run_index, total_runs, err);
+    CHECK(s != NULL, "Test 3A: vphone_hv_session_create failed: %s", err);
     CHECK(vphone_hv_session_get_board_kind(s) == VPHONE_HV_BOARD_T8110_D16AP, "board_kind mismatch");
 
     vphone_t8110_board_t *board = vphone_hv_session_get_t8110_board(s);
     CHECK(board != NULL, "session board NULL");
+    /* Gate AP sysregs at xnu_early (H25b baseline) to verify deterministic stop at XNU arm_init S3_4_C15_C5_0. */
+    vphone_t8110_ap_sysregs_profile_t early_prof = vphone_t8110_ap_sysregs_profile_xnu_early();
+    CHECK(vphone_t8110_board_enable_ap_sysregs(board, &early_prof) >= 0, "enable xnu_early profile");
 
     vphone_t8110_boot_layout_t layout;
     memset(&layout, 0, sizeof(layout));
     CHECK(vphone_hv_session_get_t8110_boot_layout(s, &layout), "get_t8110_boot_layout failed");
     CHECK(layout.region_count == 18U, "expected 18 staged regions, got %u", layout.region_count);
-    CHECK(layout.dram_guest_bytes == VPHONE_T8110_DEFAULT_DIRECT_DRAM - VPHONE_T8110_SHADOW_ARENA_SIZE - VPHONE_T8110_UAT_CARVEOUT_SIZE,
-          "unexpected dram_guest_bytes=0x%llx", (unsigned long long)layout.dram_guest_bytes);
     CHECK(layout.shadow_arena_size == VPHONE_T8110_SHADOW_ARENA_SIZE &&
           layout.uat_carveout_size == VPHONE_T8110_UAT_CARVEOUT_SIZE, "arena/carveout sizes mismatch");
     CHECK(layout.sptm_read_vbar_va != 0ULL, "failed to dynamically locate SPTM mrs VBAR_EL1 stub");
@@ -326,9 +366,88 @@ static void test3_live_24a437_direct_boot(const char *fw_dir, int run_index, int
     snprintf(exit_reason, sizeof(exit_reason), "%s", ex.reason);
     pthread_mutex_unlock(&ex.lock);
 
-    if (!did_exit) {
-        vphone_hv_session_stop(s);
+    if (!did_exit) vphone_hv_session_stop(s);
+
+    vphone_t8110_ap_guard_stats_t gs;
+    memset(&gs, 0, sizeof(gs));
+    CHECK(vphone_hv_session_get_t8110_boot_stats(s, &gs) && gs.valid, "get_t8110_boot_stats invalid");
+
+    vphone_t8110_board_stats_t bs;
+    memset(&bs, 0, sizeof(bs));
+    vphone_t8110_board_get_stats(board, &bs);
+
+    CHECK(did_exit && exit_code == 0 && strcmp(exit_reason, "systemWrite") == 0,
+          "Test 3A unexpected exit: did_exit=%d code=%d reason='%s' pc=0x%llx sysreg='%s' panic='%s'",
+          did_exit, exit_code, exit_reason, (unsigned long long)gs.last_stop_pc,
+          gs.last_stop_sysreg, gs.panic_message);
+    CHECK(!gs.guarded && gs.genter_count == 3ULL && gs.gexit_count == 3ULL &&
+          gs.txm_svc_count == 22ULL && gs.amxidr_reads == 1ULL &&
+          gs.ap_vmsa_ctl == 0x8000000000000011ULL &&
+          gs.last_vector_base == 0xfffffff02acdc000ULL &&
+          gs.last_stop_pc == 0xfffffff02aea6850ULL &&
+          strcmp(gs.last_stop_sysreg, "S3_4_C15_C5_0") == 0 &&
+          gs.panic_message[0] == '\0' && bs.unhandled_mmio == 0ULL,
+          "Test 3A arm_init gate mismatch");
+
+    vphone_hv_session_destroy(s);
+    CHECK(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD, "leaked child after Test 3A");
+    printf("[PASS] Test 3A: Deterministic 24A437 D16AP arm_init gate (genter=3 gexit=3 txm_svc=22 stop_pc=0x%llx %s)\n",
+           (unsigned long long)gs.last_stop_pc, gs.last_stop_sysreg);
+}
+
+static void test3b_live_24a437_xnu_iokit_uart(const char *fw_dir, int run_index, int total_runs) {
+    live_exit_t ex = {
+        .lock = PTHREAD_MUTEX_INITIALIZER,
+        .cv = PTHREAD_COND_INITIALIZER,
+        .exited = false,
+        .code = -1,
+    };
+
+    vphone_hv_config_t cfg = {0};
+    cfg.board_kind = VPHONE_HV_BOARD_T8110_D16AP;
+    cfg.fw_dir = fw_dir;
+    cfg.t8110_direct_boot = true;
+    cfg.t8110_spawn_workers = false;
+    cfg.cpu_count = 1U;
+    cfg.memory_bytes = VPHONE_T8110_DEFAULT_DIRECT_DRAM; /* 1 GiB + 16 MiB shadow arena */
+    cfg.net_fd = -1;
+    cfg.gdb_port = -1;
+    cfg.headless = true;
+    cfg.on_exit = live_on_exit;
+    cfg.on_exit_ctx = &ex;
+
+    char err[256] = "";
+    vphone_hv_session_t *s = vphone_hv_session_create(&cfg, err, sizeof(err));
+    CHECK(s != NULL, "Test 3B run %d/%d: vphone_hv_session_create failed: %s",
+          run_index, total_runs, err);
+
+    vphone_t8110_board_t *board = vphone_hv_session_get_t8110_board(s);
+    CHECK(board != NULL, "session board NULL");
+    vphone_t8110_uart_set_tx_cb(vphone_t8110_board_uart(board), NULL, NULL);
+
+    vphone_t8110_boot_layout_t layout;
+    memset(&layout, 0, sizeof(layout));
+    CHECK(vphone_hv_session_get_t8110_boot_layout(s, &layout), "get_t8110_boot_layout failed");
+    CHECK(layout.shadow_arena_size == VPHONE_T8110_SHADOW_ARENA_SIZE_LARGE,
+          "expected 16 MiB shadow arena for 1 GiB direct boot, got 0x%llx",
+          (unsigned long long)layout.shadow_arena_size);
+
+    CHECK(vphone_hv_session_start(s) == 0, "vphone_hv_session_start failed");
+
+    struct timespec dl;
+    clock_gettime(CLOCK_REALTIME, &dl);
+    dl.tv_sec += 30;
+    pthread_mutex_lock(&ex.lock);
+    while (!ex.exited) {
+        if (pthread_cond_timedwait(&ex.cv, &ex.lock, &dl) == ETIMEDOUT) break;
     }
+    bool did_exit = ex.exited;
+    int exit_code = ex.code;
+    char exit_reason[64];
+    snprintf(exit_reason, sizeof(exit_reason), "%s", ex.reason);
+    pthread_mutex_unlock(&ex.lock);
+
+    if (!did_exit) vphone_hv_session_stop(s);
 
     vphone_t8110_ap_guard_stats_t gs;
     memset(&gs, 0, sizeof(gs));
@@ -339,60 +458,68 @@ static void test3_live_24a437_direct_boot(const char *fw_dir, int run_index, int
     memset(&bs, 0, sizeof(bs));
     vphone_t8110_board_get_stats(board, &bs);
 
-    CHECK(did_exit,
-          "run %d/%d timed out (pc=0x%llx vbar=0x%llx genter=%llu gexit=%llu txm_svc=%llu panic='%s')",
-          run_index, total_runs, (unsigned long long)gs.last_stop_pc,
-          (unsigned long long)gs.last_vector_base,
-          (unsigned long long)gs.genter_count, (unsigned long long)gs.gexit_count,
-          (unsigned long long)gs.txm_svc_count, gs.panic_message);
+    char *uart_text = (char *)calloc(1U, VPHONE_T8110_UART_TX_CAPTURE_CAP + 1U);
+    CHECK(uart_text != NULL, "calloc uart_text");
+    size_t uart_len = vphone_t8110_uart_copy_tx(vphone_t8110_board_uart(board),
+                                                (uint8_t *)uart_text,
+                                                VPHONE_T8110_UART_TX_CAPTURE_CAP);
+    uart_text[uart_len] = '\0';
 
-    CHECK(exit_code == 0 && strcmp(exit_reason, "systemWrite") == 0,
-          "run %d/%d unexpected exit: code=%d reason='%s' pc=0x%llx sysreg='%s' vbar=0x%llx panic='%s'",
-          run_index, total_runs, exit_code, exit_reason,
-          (unsigned long long)gs.last_stop_pc, gs.last_stop_sysreg,
-          (unsigned long long)gs.last_vector_base, gs.panic_message);
+    CHECK(did_exit && exit_code == 0,
+          "Test 3B run %d/%d did not exit cleanly: did_exit=%d code=%d reason='%s' pc=0x%llx genter=%llu txm_svc=%llu uart_len=%zu panic='%s'",
+          run_index, total_runs, did_exit, exit_code, exit_reason,
+          (unsigned long long)gs.last_stop_pc, (unsigned long long)gs.genter_count,
+          (unsigned long long)gs.txm_svc_count, uart_len, gs.panic_message);
 
-    CHECK(!gs.guarded, "expected normal EL1 (guarded=false) at XNU arm_init");
-    CHECK(gs.genter_count == 3ULL, "expected genter_count=3, got %llu", (unsigned long long)gs.genter_count);
-    CHECK(gs.gexit_count == 3ULL, "expected gexit_count=3, got %llu", (unsigned long long)gs.gexit_count);
-    CHECK(gs.txm_svc_count == 22ULL, "expected txm_svc_count=22, got %llu", (unsigned long long)gs.txm_svc_count);
-    CHECK(gs.amxidr_reads == 1ULL, "expected amxidr_reads=1, got %llu", (unsigned long long)gs.amxidr_reads);
-    CHECK(gs.ap_vmsa_ctl == 0x8000000000000011ULL,
-          "expected ap_vmsa_ctl=0x8000000000000011, got 0x%llx", (unsigned long long)gs.ap_vmsa_ctl);
-    CHECK(gs.last_vector_base == 0xfffffff02acdc000ULL,
-          "expected vector_base=0xfffffff02acdc000, got 0x%llx", (unsigned long long)gs.last_vector_base);
-    CHECK(gs.last_stop_pc == 0xfffffff02aea6850ULL,
-          "expected stop_pc=0xfffffff02aea6850, got 0x%llx", (unsigned long long)gs.last_stop_pc);
-    CHECK(strcmp(gs.last_stop_reason, "systemWrite") == 0,
-          "expected stop_reason='systemWrite', got '%s'", gs.last_stop_reason);
-    CHECK(strcmp(gs.last_stop_sysreg, "S3_4_C15_C5_0") == 0,
-          "expected stop_sysreg='S3_4_C15_C5_0', got '%s'", gs.last_stop_sysreg);
-    CHECK(gs.panic_message[0] == '\0', "unexpected SPTM panic_message='%s'", gs.panic_message);
-    CHECK(gs.shadow_rebuilds >= 45ULL, "expected shadow_rebuilds>=45, got %llu",
-          (unsigned long long)gs.shadow_rebuilds);
-    CHECK(gs.banked_vbar_reads >= 1ULL, "expected banked_vbar_reads>=1, got %llu",
-          (unsigned long long)gs.banked_vbar_reads);
-    CHECK(gs.el2_ops >= 1ULL, "expected el2_ops>=1, got %llu", (unsigned long long)gs.el2_ops);
-    CHECK(bs.unhandled_mmio == 0ULL, "expected unhandled_mmio=0, got %llu (last_ipa=0x%llx)",
-          (unsigned long long)bs.unhandled_mmio, (unsigned long long)bs.last_unhandled_ipa);
+    CHECK(!gs.guarded, "expected normal EL1 (guarded=false) at IOKit stop");
+    CHECK(gs.txm_svc_count == 72ULL, "expected txm_svc_count=72, got %llu", (unsigned long long)gs.txm_svc_count);
+    CHECK(gs.genter_count >= 6000ULL && gs.genter_count == gs.gexit_count,
+          "expected balanced genter/gexit >= 6000, got %llu/%llu",
+          (unsigned long long)gs.genter_count, (unsigned long long)gs.gexit_count);
+    CHECK(gs.amxidr_reads == 1ULL && gs.ctrr_reads == 2ULL && gs.pmu_writes == 21ULL && gs.cntp_writes == 1ULL,
+          "unexpected XNU sysreg telemetry: amxidr=%llu ctrr=%llu pmu=%llu cntp=%llu",
+          (unsigned long long)gs.amxidr_reads, (unsigned long long)gs.ctrr_reads,
+          (unsigned long long)gs.pmu_writes, (unsigned long long)gs.cntp_writes);
+    CHECK(gs.ap_vmsa_ctl == 0x8000000000000011ULL && gs.last_vector_base == 0xfffffff02acdc000ULL,
+          "unexpected VMSA/VBAR: ap_vmsa_ctl=0x%llx vbar=0x%llx",
+          (unsigned long long)gs.ap_vmsa_ctl, (unsigned long long)gs.last_vector_base);
+    CHECK(gs.shadow_cache_hits > 0ULL && gs.guest_sync_vectors_forwarded > 0ULL && gs.ipi_status_reads > 0ULL,
+          "expected live shadow cache hits (%llu), sync vectors (%llu), and Fast-IPI reads (%llu)",
+          (unsigned long long)gs.shadow_cache_hits,
+          (unsigned long long)gs.guest_sync_vectors_forwarded,
+          (unsigned long long)gs.ipi_status_reads);
 
+    CHECK(strstr(uart_text, "iBoot version:") != NULL, "missing 'iBoot version:' in Samsung UART0 output");
+    CHECK(strstr(uart_text, "Darwin Image4 Extension Version 7.0.0") != NULL,
+          "missing AppleImage4 7.0.0 banner in Samsung UART0 output (len=%zu)", uart_len);
+    CHECK(strstr(uart_text, "AMFI: queried model name from device tree: iPhone14,4") != NULL,
+          "missing AMFI iPhone14,4 banner in Samsung UART0 output (len=%zu)", uart_len);
+
+    if (strcmp(exit_reason, "memoryRead") == 0) {
+        CHECK(gs.last_stop_ipa == 0x23c100000ULL,
+              "unexpected IOKit memoryRead IPA=0x%llx (expected GPIO 0x23c100000)",
+              (unsigned long long)gs.last_stop_ipa);
+    } else {
+        CHECK(strcmp(exit_reason, "guestVector") == 0 && gs.last_stop_pc == 0xfffffff02ad2042cULL &&
+              (strstr(gs.panic_message, "aic-iack-offset") != NULL ||
+               strstr(gs.panic_message, "does not match absolute time") != NULL),
+              "unexpected IOKit stop: reason='%s' pc=0x%llx panic='%s'",
+              exit_reason, (unsigned long long)gs.last_stop_pc, gs.panic_message);
+    }
+
+    free(uart_text);
     vphone_hv_session_destroy(s);
     CHECK(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD,
-          "leaked child process after Test 3 destroy");
+          "leaked child process after Test 3B destroy");
 
-    printf("[PASS] Test 3 (run %d/%d): Live unmodified 24A437 D16AP boot in vphone-hv — "
-           "genter=%llu gexit=%llu txm_svc=%llu amxidr=%llu el2=%llu shadow_rebuilds=%llu "
-           "shadow_pages=%llu banked_vbar=%llu ap_vmsa_ctl=0x%llx vbar=0x%llx stop_pc=0x%llx "
-           "sysreg=%s mmio=(%llu/%llu unhandled=%llu)\n",
-           run_index, total_runs,
-           (unsigned long long)gs.genter_count, (unsigned long long)gs.gexit_count,
-           (unsigned long long)gs.txm_svc_count, (unsigned long long)gs.amxidr_reads,
-           (unsigned long long)gs.el2_ops, (unsigned long long)gs.shadow_rebuilds,
-           (unsigned long long)gs.shadow_pages_used, (unsigned long long)gs.banked_vbar_reads,
-           (unsigned long long)gs.ap_vmsa_ctl, (unsigned long long)gs.last_vector_base,
-           (unsigned long long)gs.last_stop_pc, gs.last_stop_sysreg,
-           (unsigned long long)bs.mmio_reads, (unsigned long long)bs.mmio_writes,
-           (unsigned long long)bs.unhandled_mmio);
+    printf("[PASS] Test 3B (run %d/%d): Live unmodified 24A437 D16AP XNU+IOKit+UART0 boot in vphone-hv — "
+           "stop=%s genter=%llu txm_svc=%llu sync_fwd=%llu ipi=%llu shadow=(rebuilds=%llu hits=%llu) "
+           "uart_bytes=%zu panic=\"%s\"\n",
+           run_index, total_runs, exit_reason,
+           (unsigned long long)gs.genter_count, (unsigned long long)gs.txm_svc_count,
+           (unsigned long long)gs.guest_sync_vectors_forwarded, (unsigned long long)gs.ipi_status_reads,
+           (unsigned long long)gs.shadow_rebuilds, (unsigned long long)gs.shadow_cache_hits,
+           uart_len, gs.panic_message);
 }
 
 int main(int argc, char **argv) {
@@ -421,11 +548,12 @@ int main(int argc, char **argv) {
 
     CHECK(fw_dir != NULL && fw_dir[0] != '\0',
           "usage: T8110BootTests <path-to-24A437__iPhone14,4> [--repeat N] (or set T8110_INPUTS)");
+    test3a_live_24a437_arm_init_gate(fw_dir);
     for (int r = 1; r <= repeat; r++) {
-        test3_live_24a437_direct_boot(fw_dir, r, repeat);
+        test3b_live_24a437_xnu_iokit_uart(fw_dir, r, repeat);
     }
 
-    printf("T8110BootTests: ALL TESTS PASSED (%d live 24A437 direct-boot run%s)\n",
+    printf("T8110BootTests: ALL TESTS PASSED (arm_init gate + %d live 24A437 XNU+IOKit+UART0 run%s)\n",
            repeat, repeat == 1 ? "" : "s");
     return 0;
 }

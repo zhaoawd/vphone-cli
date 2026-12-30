@@ -400,6 +400,7 @@ bool     vphone_hv_handle_hvc(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, u
 void     vphone_hv_trap_reset(void);
 void     vphone_hv_uart_flush(void);
 void     vphone_hv_uart_observe_char(char ch);
+void     vphone_hv_uart_emit_char(char ch);
 
 /* vphone_hv_vcpu.c */
 void vphone_hv_kick_all_ap(void);

@@ -27,11 +27,14 @@ extern "C" {
  * ============================================================================ */
 
 #define VPHONE_T8110_D16_VA_BASE           0xfffffff000000000ULL
-#define VPHONE_T8110_DEFAULT_DIRECT_DRAM   (256ULL << 20)
+#define VPHONE_T8110_DEFAULT_DIRECT_DRAM   (1024ULL << 20)
 #define VPHONE_T8110_SHADOW_PAGE_SIZE      0x4000ULL
 #define VPHONE_T8110_SHADOW_ARENA_PAGES    256U
+#define VPHONE_T8110_SHADOW_ARENA_PAGES_LARGE 1024U
 #define VPHONE_T8110_SHADOW_ARENA_SIZE     ((uint64_t)VPHONE_T8110_SHADOW_ARENA_PAGES * VPHONE_T8110_SHADOW_PAGE_SIZE) /* 4 MiB */
+#define VPHONE_T8110_SHADOW_ARENA_SIZE_LARGE ((uint64_t)VPHONE_T8110_SHADOW_ARENA_PAGES_LARGE * VPHONE_T8110_SHADOW_PAGE_SIZE) /* 16 MiB */
 #define VPHONE_T8110_UAT_CARVEOUT_SIZE     (1ULL << 20) /* 1 MiB */
+#define VPHONE_T8110_DEFAULT_BOOT_ARGS     "serial=3 debug=0x8 -v"
 #define VPHONE_T8110_BOOT_MAX_REGIONS      20U
 #define VPHONE_T8110_SPTM_PANIC_BUF_OFFSET 0xfe084ULL
 
@@ -75,6 +78,10 @@ bool vphone_t8110_boot_stage_firmware(
     char *err_buf,
     size_t err_cap);
 
+/* Build a minimal valid CHRP v1 NVRAM bank (0x5A "nvram" + generation 1 + Adler-32 + 0x71 "common")
+ * matching XNU's IONVRAMCHRPHandler::unserializeImage. */
+bool vphone_t8110_build_empty_chrp_bank(uint8_t *out_buf, size_t size);
+
 /* Dynamically locate SPTM's unique banked VBAR_EL1 reader (`bti c; mrs x0, VBAR_EL1; ret`).
  * Returns the VA of the `mrs x0, VBAR_EL1` instruction, or 0 if 0 or >1 matches exist. */
 uint64_t vphone_t8110_find_sptm_read_vbar_va(
@@ -94,6 +101,18 @@ typedef struct vphone_t8110_pt_ops {
     void *ctx;
 } vphone_t8110_pt_ops_t;
 
+typedef struct vphone_t8110_shadow_bank_key {
+    uint64_t guest_ttbr1;
+    uint64_t tcr;
+    uint64_t sprr0;
+    uint64_t sprr1;
+    bool     guarded;
+    uint64_t root_pa;
+    uint64_t pages_used;
+    uint64_t leaf_count;
+    bool     valid;
+} vphone_t8110_shadow_bank_key_t;
+
 typedef struct vphone_t8110_ap_shadow {
     uint64_t arena_base;
     uint64_t arena_size;
@@ -103,11 +122,14 @@ typedef struct vphone_t8110_ap_shadow {
     uint32_t bank_index;
     bool     active;
     uint64_t rebuilds;
+    uint64_t cache_hits;
     uint64_t last_pages_used;
     uint64_t last_leaf_count;
+    vphone_t8110_shadow_bank_key_t bank_cache[2];
 } vphone_t8110_ap_shadow_t;
 
 bool     vphone_t8110_ap_shadow_init(vphone_t8110_ap_shadow_t *sh, uint64_t arena_base, uint64_t arena_size);
+void     vphone_t8110_ap_shadow_invalidate_cache(vphone_t8110_ap_shadow_t *sh);
 uint32_t vphone_t8110_ap_shadow_sprr_index(uint64_t pte);
 bool     vphone_t8110_ap_shadow_decode_sprr_perm(uint32_t n0, uint32_t n1, bool guarded, uint64_t *out_perm);
 uint64_t vphone_t8110_ap_shadow_translate_leaf(uint64_t pte, uint64_t sprr0, uint64_t sprr1, bool guarded);
@@ -122,6 +144,20 @@ bool     vphone_t8110_ap_shadow_rebuild(
     uint64_t sprr1,
     bool guarded,
     const vphone_t8110_pt_ops_t *ops,
+    uint64_t *out_ttbr0,
+    uint64_t *out_ttbr1);
+bool     vphone_t8110_ap_shadow_rebuild_direct(
+    vphone_t8110_ap_shadow_t *sh,
+    uint64_t guest_ttbr0,
+    uint64_t guest_ttbr1,
+    uint64_t tcr,
+    uint64_t sprr0,
+    uint64_t sprr1,
+    bool guarded,
+    bool use_cache,
+    uint8_t *ram,
+    uint64_t ram_base,
+    uint64_t ram_size,
     uint64_t *out_ttbr0,
     uint64_t *out_ttbr1);
 
@@ -172,10 +208,16 @@ typedef struct vphone_t8110_ap_guard_stats {
     uint64_t txm_svc_count;
     uint64_t el2_ops;
     uint64_t shadow_rebuilds;
+    uint64_t shadow_cache_hits;
     uint64_t shadow_pages_used;
     uint64_t shadow_leaf_count;
     uint64_t banked_vbar_reads;
+    uint64_t guest_sync_vectors_forwarded;
     uint64_t amxidr_reads;
+    uint64_t pmu_writes;
+    uint64_t cntp_writes;
+    uint64_t ctrr_reads;
+    uint64_t ipi_status_reads;
     uint64_t ap_vmsa_ctl;
     uint64_t sprr_config;
     uint64_t last_stop_pc;
@@ -232,6 +274,10 @@ typedef struct vphone_t8110_ap_guard {
 
     uint64_t                      txm_svc_count;
     uint64_t                      banked_vbar_reads;
+    uint64_t                      guest_sync_vectors_forwarded;
+    uint64_t                      last_forwarded_fault_pc;
+    uint64_t                      last_forwarded_fault_esr;
+    uint64_t                      last_forwarded_fault_far;
     vphone_t8110_ap_guard_stats_t stop_stats;
 } vphone_t8110_ap_guard_t;
 

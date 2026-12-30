@@ -42,6 +42,7 @@ extern "C" {
 #define VPHONE_T8110_CANVAS_HEIGHT         2436U
 #define VPHONE_T8110_BLIZZARD_MIDR_EL1     0x610f0300ULL
 #define VPHONE_T8110_AMXIDR_V2             0x3ULL
+#define VPHONE_T8110_INITIAL_GUEST_TIMEBASE 0x1000000ULL
 
 /* Grounded D16AP /cpus/cpu0..5 implementation register windows (DeviceTree.d16ap.im4p) */
 #define VPHONE_T8110_CPU_CORE_COUNT        6U
@@ -223,6 +224,7 @@ typedef struct vphone_t8110_sysreg_trap {
     uint32_t  op2;
     uint32_t  rt;
     bool      is_read;
+    uint64_t  guest_now; /* Optional monotonic guest timebase; 0 falls back to mach_absolute_time() */
 } vphone_t8110_sysreg_trap_t;
 
 /* Return true when the hook handled the trapped MSR/MRS instruction (updating
@@ -249,6 +251,11 @@ typedef struct vphone_t8110_ap_sysregs_profile {
     bool cpu_lock;      /* APVMSACtl, APSecurityCtl0/1, GXFExtraCtl */
     bool txm_dispatch;  /* Virtualized MDSCR_EL1 (S2_0_C0_C2_2) */
     bool xnu_early;     /* XNU CYC_OVRD_EL1 (S3_5_C15_C5_0) + AMXIDR_EL1 (S3_6_C15_C2_7) */
+    bool xnu_amx;       /* AMX_STATE_T_EL1 / AMX_CTL_EL1 / AMX_CFG_EL1 */
+    bool xnu_vm;        /* SIQ_CFG_EL1 / ACC_CFG_EL1 / Apple Core PMU PMC0..9 & S3_1_C15_* */
+    bool xnu_serial;    /* CNTPCT_EL0 / CNTP_TVAL/CTL/CVAL_EL0 */
+    bool xnu_bootstrap; /* CTRR_LOCK/A_LWR/A_UPR/CTL_EL1 + normal-EL1 SPRR_PERM_EL1 (zalloc_ro_mut) */
+    bool xnu_iokit;     /* Fast IPI, UPMSR_EL1, ctx-switch aux, thread JOP hash, AMX_STATUS_EL1, PAN */
 } vphone_t8110_ap_sysregs_profile_t;
 
 typedef struct vphone_t8110_ap_cpu_sysregs {
@@ -295,6 +302,29 @@ typedef struct vphone_t8110_ap_cpu_sysregs {
     uint64_t guest_mdscr;
     uint64_t cyc_ovrd;
     uint64_t amxidr_reads;
+    uint64_t amx_state_t;
+    uint64_t amx_ctl;
+    uint64_t amx_cfg;
+    uint64_t siq_cfg;
+    uint64_t acc_cfg;
+    uint64_t pmc[10];
+    uint64_t pmcr0;
+    uint64_t pmu_ctl[128];
+    uint64_t pmu_writes;
+    uint64_t cntp_ctl;
+    uint64_t cntp_cval;
+    uint64_t cntp_writes;
+    uint64_t ctrr_lock;
+    uint64_t ctrr_lower;
+    uint64_t ctrr_upper;
+    uint64_t ctrr_ctl;
+    uint64_t ctrr_reads;
+    uint64_t ipi_sr;
+    uint64_t ipi_cr;
+    uint64_t ipi_status_reads;
+    uint64_t ctx_switch_aux0;
+    uint64_t ctx_switch_aux1;
+    uint64_t thread_jop_hash;
     uint64_t reads_handled;
     uint64_t writes_handled;
 } vphone_t8110_ap_cpu_sysregs_t;
@@ -303,9 +333,12 @@ typedef struct vphone_t8110_ap_sysregs {
     pthread_mutex_t                   lock;
     vphone_t8110_ap_sysregs_profile_t profile;
     vphone_t8110_ap_cpu_sysregs_t     cpus[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
+    _Atomic bool                      guarded_atomic[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
 } vphone_t8110_ap_sysregs_t;
 
 vphone_t8110_ap_sysregs_profile_t vphone_t8110_ap_sysregs_profile_full(void);
+vphone_t8110_ap_sysregs_profile_t vphone_t8110_ap_sysregs_profile_xnu_early(void);
+bool vphone_t8110_ap_sysregs_is_guarded(const vphone_t8110_ap_sysregs_t *state, uint32_t cpu_id);
 void vphone_t8110_ap_sysregs_init(vphone_t8110_ap_sysregs_t *state,
                                   const vphone_t8110_ap_sysregs_profile_t *profile);
 void vphone_t8110_ap_sysregs_destroy(vphone_t8110_ap_sysregs_t *state);

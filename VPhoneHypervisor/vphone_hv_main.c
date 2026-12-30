@@ -684,6 +684,7 @@ void vphone_hv_teardown_engine(bool print_stats) {
         vphone_hv_g_display_sink = NULL;
     }
     if (vphone_hv_g_t8110_board) {
+        vphone_hv_uart_flush();
         if (print_stats) {
             vphone_t8110_board_stats_t bs = {0};
             vphone_t8110_board_get_stats(vphone_hv_g_t8110_board, &bs);
@@ -699,13 +700,18 @@ void vphone_hv_teardown_engine(bool print_stats) {
                 gs = vphone_hv_g_t8110_boot_stats;
                 pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
                 if (gs.valid) {
-                    printf("[T8110-BOOT] stop=%s pc=0x%llx sysreg=%s vbar=0x%llx genter=%llu gexit=%llu txm_svc=%llu el2=%llu shadow_rebuilds=%llu amxidr=%llu\n",
+                    printf("[T8110-BOOT] stop=%s pc=0x%llx ipa=0x%llx sysreg=%s vbar=0x%llx genter=%llu gexit=%llu txm_svc=%llu el2=%llu sync_fwd=%llu shadow=(rebuilds=%llu hits=%llu) pmu=%llu ctrr=%llu ipi=%llu panic=\"%s\"\n",
                            gs.last_stop_reason, (unsigned long long)gs.last_stop_pc,
+                           (unsigned long long)gs.last_stop_ipa,
                            gs.last_stop_sysreg[0] ? gs.last_stop_sysreg : "-",
                            (unsigned long long)gs.last_vector_base,
                            (unsigned long long)gs.genter_count, (unsigned long long)gs.gexit_count,
                            (unsigned long long)gs.txm_svc_count, (unsigned long long)gs.el2_ops,
-                           (unsigned long long)gs.shadow_rebuilds, (unsigned long long)gs.amxidr_reads);
+                           (unsigned long long)gs.guest_sync_vectors_forwarded,
+                           (unsigned long long)gs.shadow_rebuilds, (unsigned long long)gs.shadow_cache_hits,
+                           (unsigned long long)gs.pmu_writes, (unsigned long long)gs.ctrr_reads,
+                           (unsigned long long)gs.ipi_status_reads,
+                           gs.panic_message);
                 }
             }
         }
@@ -821,7 +827,11 @@ static void t8110_board_irq_wake_cb(void *ctx) {
 static void t8110_board_uart_tx_cb(uint8_t byte, void *ctx) {
     (void)ctx;
     atomic_fetch_add_explicit(&vphone_hv_g_uart_w_cnt, 1ULL, memory_order_relaxed);
-    vphone_hv_uart_observe_char((char)byte);
+    if (vphone_hv_g_t8110_direct_boot) {
+        vphone_hv_uart_emit_char((char)byte);
+    } else {
+        vphone_hv_uart_observe_char((char)byte);
+    }
 }
 
 static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, uint64_t *out_ba_pa,

@@ -1658,7 +1658,7 @@ bool vphone_t8110_board_dispatch_sysreg(vphone_t8110_board_t *board,
 
 /* ==================== Empirical D16AP AP System-Register Bank (Track A) ==================== */
 
-vphone_t8110_ap_sysregs_profile_t vphone_t8110_ap_sysregs_profile_full(void) {
+vphone_t8110_ap_sysregs_profile_t vphone_t8110_ap_sysregs_profile_xnu_early(void) {
     vphone_t8110_ap_sysregs_profile_t p = {
         .apsts_ready = true,
         .debug_lock = true,
@@ -1675,6 +1675,21 @@ vphone_t8110_ap_sysregs_profile_t vphone_t8110_ap_sysregs_profile_full(void) {
     return p;
 }
 
+vphone_t8110_ap_sysregs_profile_t vphone_t8110_ap_sysregs_profile_full(void) {
+    vphone_t8110_ap_sysregs_profile_t p = vphone_t8110_ap_sysregs_profile_xnu_early();
+    p.xnu_amx = true;
+    p.xnu_vm = true;
+    p.xnu_serial = true;
+    p.xnu_bootstrap = true;
+    p.xnu_iokit = true;
+    return p;
+}
+
+bool vphone_t8110_ap_sysregs_is_guarded(const vphone_t8110_ap_sysregs_t *state, uint32_t cpu_id) {
+    if (!state || cpu_id >= VPHONE_T8110_AP_SYSREGS_MAX_CPUS) return false;
+    return atomic_load_explicit(&state->guarded_atomic[cpu_id], memory_order_acquire);
+}
+
 void vphone_t8110_ap_sysregs_init(vphone_t8110_ap_sysregs_t *state,
                                   const vphone_t8110_ap_sysregs_profile_t *profile) {
     if (!state) return;
@@ -1683,6 +1698,7 @@ void vphone_t8110_ap_sysregs_init(vphone_t8110_ap_sysregs_t *state,
     state->profile = profile ? *profile : vphone_t8110_ap_sysregs_profile_full();
     for (uint32_t i = 0U; i < VPHONE_T8110_AP_SYSREGS_MAX_CPUS; i++) {
         state->cpus[i].os_locked = true;
+        atomic_init(&state->guarded_atomic[i], false);
     }
 }
 
@@ -1694,6 +1710,31 @@ void vphone_t8110_ap_sysregs_destroy(vphone_t8110_ap_sysregs_t *state) {
 static bool ap_sysreg_is(const vphone_t8110_sysreg_trap_t *t,
                          uint32_t op0, uint32_t op1, uint32_t crn, uint32_t crm, uint32_t op2) {
     return t->op0 == op0 && t->op1 == op1 && t->crn == crn && t->crm == crm && t->op2 == op2;
+}
+
+static int ap_sysreg_pmc_index(const vphone_t8110_sysreg_trap_t *t) {
+    if (t->op0 != 3U || t->op1 != 2U || t->crn != 15U || t->op2 != 0U) return -1;
+    if (t->crm <= 7U) return (int)t->crm;
+    if (t->crm == 9U) return 8;
+    if (t->crm == 10U) return 9;
+    return -1;
+}
+
+static int ap_sysreg_pmu_ctl_key(const vphone_t8110_sysreg_trap_t *t) {
+    if (t->op0 != 3U || t->op1 != 1U || t->crn != 15U) return -1;
+    /* Explicitly excludes S3_1_C15_C8_2 (GXF VMSA lock companion). */
+    if (t->op2 == 0U && (t->crm <= 10U || t->crm == 13U)) {
+        return (int)((t->crm << 3) | t->op2);
+    }
+    if ((t->crm == 7U && t->op2 == 2U) || (t->crm == 0U && t->op2 == 4U) ||
+        (t->crm == 1U && t->op2 == 4U) || (t->crm == 14U && t->op2 == 1U)) {
+        return (int)((t->crm << 3) | t->op2);
+    }
+    return -1;
+}
+
+static uint64_t ap_sysreg_effective_now(const vphone_t8110_sysreg_trap_t *t) {
+    return (t->guest_now != 0ULL) ? t->guest_now : mach_absolute_time();
 }
 
 static bool ap_sysregs_read_locked(const vphone_t8110_ap_sysregs_profile_t *p,
@@ -1736,9 +1777,9 @@ static bool ap_sysregs_read_locked(const vphone_t8110_ap_sysregs_profile_t *p,
         if (ap_sysreg_is(t, 3U, 4U, 15U, 0U, 3U)) { *out_val = c->hid_aux; return true; }
     }
     if (p->counter && ap_sysreg_is(t, 3U, 4U, 15U, 10U, 6U)) {
-        /* S3_4_C15_C10_6: 24 MHz timebase counter alias (SPTM +0xcc5ac). */
+        /* S3_4_C15_C10_6: 24 MHz timebase counter alias (SPTM +0xcc5ac / XNU random_bootstrap). */
         c->counter_alias_reads++;
-        *out_val = mach_absolute_time();
+        *out_val = ap_sysreg_effective_now(t);
         return true;
     }
     if (p->gxf) {
@@ -1778,6 +1819,47 @@ static bool ap_sysregs_read_locked(const vphone_t8110_ap_sysregs_profile_t *p,
             return true;
         }
     }
+    if (p->xnu_amx) {
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 5U, 0U))  { *out_val = c->amx_state_t; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 1U, 4U))  { *out_val = c->amx_ctl; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 12U, 0U)) { *out_val = c->amx_cfg; return true; }
+    }
+    if (p->xnu_vm) {
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 10U, 4U)) { *out_val = c->siq_cfg; return true; }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 4U, 0U))  { *out_val = c->acc_cfg; return true; }
+        int pmc_idx = ap_sysreg_pmc_index(t);
+        if (pmc_idx >= 0) { *out_val = c->pmc[pmc_idx]; return true; }
+        int pmu_key = ap_sysreg_pmu_ctl_key(t);
+        if (pmu_key >= 0) { *out_val = (pmu_key == 0) ? c->pmcr0 : c->pmu_ctl[pmu_key]; return true; }
+    }
+    if (p->xnu_serial) {
+        const uint64_t now = ap_sysreg_effective_now(t);
+        if (ap_sysreg_is(t, 3U, 3U, 14U, 0U, 1U)) { *out_val = now; return true; } /* CNTPCT_EL0 */
+        if (t->op0 == 3U && t->op1 == 3U && t->crn == 14U && t->crm == 2U) {
+            if (t->op2 == 0U) { *out_val = (c->cntp_cval - now) & 0xffffffffULL; return true; }
+            if (t->op2 == 1U) {
+                uint64_t istatus = ((c->cntp_ctl & 1ULL) != 0ULL && (int64_t)(now - c->cntp_cval) >= 0) ? 4ULL : 0ULL;
+                *out_val = (c->cntp_ctl & 3ULL) | istatus;
+                return true;
+            }
+            if (t->op2 == 2U) { *out_val = c->cntp_cval; return true; }
+        }
+    }
+    if (p->xnu_bootstrap) {
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 2U)) { c->ctrr_reads++; *out_val = c->ctrr_lock; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 3U)) { c->ctrr_reads++; *out_val = c->ctrr_lower; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 4U)) { c->ctrr_reads++; *out_val = c->ctrr_upper; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 5U)) { c->ctrr_reads++; *out_val = c->ctrr_ctl; return true; }
+    }
+    if (p->xnu_iokit) {
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 1U, 1U))  { c->ipi_status_reads++; *out_val = c->ipi_sr; return true; }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 3U, 1U))  { *out_val = c->ipi_cr; return true; }
+        if (ap_sysreg_is(t, 3U, 7U, 15U, 6U, 4U))  { *out_val = 0ULL; return true; } /* UPMSR_EL1 */
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 1U, 4U))  { *out_val = c->ctx_switch_aux0; return true; }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 10U, 1U)) { *out_val = c->ctx_switch_aux1; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 15U, 6U)) { *out_val = c->thread_jop_hash; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 1U, 3U))  { *out_val = 0ULL; return true; } /* AMX_STATUS_EL1 (idle) */
+    }
     return false;
 }
 
@@ -1809,7 +1891,8 @@ static bool ap_sysregs_write_locked(const vphone_t8110_ap_sysregs_profile_t *p,
             return true;
         }
         if (ap_sysreg_is(t, 3U, 6U, 15U, 1U, 6U)) {
-            if ((c->sprr_config & 1ULL) == 0ULL || (c->sprr_config == 0xffULL && !c->guarded)) return false;
+            if ((c->sprr_config & 1ULL) == 0ULL ||
+                (c->sprr_config == 0xffULL && !c->guarded && !p->xnu_bootstrap)) return false;
             c->sprr_perm_el1 = val;
             return true;
         }
@@ -1869,6 +1952,49 @@ static bool ap_sysregs_write_locked(const vphone_t8110_ap_sysregs_profile_t *p,
         c->cyc_ovrd = val;
         return true;
     }
+    if (p->xnu_amx) {
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 5U, 0U))  { c->amx_state_t = val; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 1U, 4U))  { c->amx_ctl = val; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 12U, 0U)) { c->amx_cfg = val; return true; }
+    }
+    if (p->xnu_vm) {
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 10U, 4U)) { c->siq_cfg = val; return true; }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 4U, 0U))  { c->acc_cfg = val; return true; }
+        int pmc_idx = ap_sysreg_pmc_index(t);
+        if (pmc_idx >= 0) { c->pmc[pmc_idx] = val; c->pmu_writes++; return true; }
+        int pmu_key = ap_sysreg_pmu_ctl_key(t);
+        if (pmu_key >= 0) {
+            if (pmu_key == 0) c->pmcr0 = val;
+            else c->pmu_ctl[pmu_key] = val;
+            c->pmu_writes++;
+            return true;
+        }
+    }
+    if (p->xnu_serial && t->op0 == 3U && t->op1 == 3U && t->crn == 14U && t->crm == 2U) {
+        const uint64_t now = ap_sysreg_effective_now(t);
+        if (t->op2 == 0U) {
+            int64_t delta = (int64_t)(int32_t)(uint32_t)val;
+            c->cntp_cval = now + (uint64_t)delta;
+            c->cntp_writes++;
+            return true;
+        }
+        if (t->op2 == 1U) { c->cntp_ctl = val & 3ULL; c->cntp_writes++; return true; }
+        if (t->op2 == 2U) { c->cntp_cval = val; c->cntp_writes++; return true; }
+    }
+    if (p->xnu_bootstrap) {
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 2U)) { c->ctrr_lock = val; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 3U)) { c->ctrr_lower = val; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 4U)) { c->ctrr_upper = val; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 5U)) { c->ctrr_ctl = val; return true; }
+    }
+    if (p->xnu_iokit) {
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 1U, 1U))  { c->ipi_sr &= ~val; return true; }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 3U, 1U))  { c->ipi_cr = val; return true; }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 0U, 0U) || ap_sysreg_is(t, 3U, 5U, 15U, 0U, 1U)) { return true; }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 1U, 4U))  { c->ctx_switch_aux0 = val; return true; }
+        if (ap_sysreg_is(t, 3U, 5U, 15U, 10U, 1U)) { c->ctx_switch_aux1 = val; return true; }
+        if (ap_sysreg_is(t, 3U, 4U, 15U, 15U, 6U)) { c->thread_jop_hash = val; return true; }
+    }
     return false;
 }
 
@@ -1905,6 +2031,7 @@ bool vphone_t8110_ap_sysregs_enter_gxf(vphone_t8110_ap_sysregs_t *state,
     vphone_t8110_ap_cpu_sysregs_t *c = &state->cpus[cpu_id];
     if (state->profile.gxf && (c->gxf_config & 1ULL) == 1ULL && c->gxf_enter != 0ULL) {
         c->guarded = true;
+        atomic_store_explicit(&state->guarded_atomic[cpu_id], true, memory_order_release);
         c->genter_count++;
         c->elr_gl1 = return_pc;
         c->spsr_gl1 = saved_cpsr;
@@ -1927,9 +2054,12 @@ bool vphone_t8110_ap_sysregs_exit_gxf(vphone_t8110_ap_sysregs_t *state,
     vphone_t8110_ap_cpu_sysregs_t *c = &state->cpus[cpu_id];
     if (state->profile.gxf && c->guarded && c->elr_gl1 != 0ULL) {
         c->guarded = false;
+        atomic_store_explicit(&state->guarded_atomic[cpu_id], false, memory_order_release);
         c->gexit_count++;
         *out_pc = c->elr_gl1;
-        *out_cpsr = c->spsr_gl1 & 0xffffffffULL & ~(1ULL << 22);
+        *out_cpsr = state->profile.xnu_iokit
+            ? (c->spsr_gl1 & 0xffffffffULL)
+            : (c->spsr_gl1 & 0xffffffffULL & ~(1ULL << 22));
         ok = true;
     }
     pthread_mutex_unlock(&state->lock);
@@ -2029,6 +2159,7 @@ int vphone_t8110_board_enable_ap_sysregs(vphone_t8110_board_t *board,
     memset(board->ap_sysregs.cpus, 0, sizeof(board->ap_sysregs.cpus));
     for (uint32_t i = 0U; i < VPHONE_T8110_AP_SYSREGS_MAX_CPUS; i++) {
         board->ap_sysregs.cpus[i].os_locked = true;
+        atomic_store_explicit(&board->ap_sysregs.guarded_atomic[i], false, memory_order_release);
     }
     pthread_mutex_unlock(&board->ap_sysregs.lock);
 
