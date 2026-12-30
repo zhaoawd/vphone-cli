@@ -1,0 +1,137 @@
+import Foundation
+
+/// Independent observer of the EL1 diagnostic's one-at-a-time reads.
+/// Only bytes captured from the device's DMA window enter the readback.
+final class VPhoneANSVolume {
+    struct Report: Encodable {
+        let layout: VPhoneANSMedia.Layout
+        let queues: VPhoneANSGuest.Report.Queues
+        let ioReads, ioBlocks, cqWraps, firstContainerEvent, lastReadBlocks, partitionBytes: Int
+        let crc32: UInt32
+    }
+
+    private enum Phase { case idle, waiting, posted, delivered, invalidated, acknowledged, stopped, verified }
+    private var phase = Phase.idle
+    private var completed = 0
+    private var transferred = 0
+    private var firstContainerEvent: Int?
+    private var lastReadBlocks = 0
+    private var headerChecked = false
+    private var window = Data(repeating: 0xA5, count: VPhoneANSMemory.payloadBytes)
+    private var readback = Data()
+    let media: VPhoneANSMedia
+    let reads: Int
+
+    init(_ media: VPhoneANSMedia) {
+        self.media = media
+        let max = VPhoneNVMMU.maxBlocks
+        reads = 4 + (media.layout.partitionBlocks - 1 + max - 1) / max
+    }
+
+    private var extent: (lba: Int, count: Int) {
+        switch completed {
+        case 0: return (0, 2) // PMBR and primary GPT header
+        case 1: return (2, 4)
+        case 2: return (media.layout.namespaceBlocks - 5, 5)
+        case 3: return (media.layout.firstLBA, 1) // Probe NXSB before reading the rest of the container
+        default:
+            let offset = 1 + (completed - 4) * VPhoneNVMMU.maxBlocks
+            return (media.layout.firstLBA + offset, min(VPhoneNVMMU.maxBlocks, media.layout.partitionBlocks - offset))
+        }
+    }
+
+    func observe(_ address: UInt64, store: Bool, value: UInt64, bus: VPhoneD16Bus, ram: VPhoneDeviceRAM) throws {
+        let nvme = bus.board.storage.nvme.base
+        let aic = bus.board.aic.base, irq = UInt64(bus.board.storage.irq)
+        let slot = completed % 4
+        if store, address == nvme + 0x24910 {
+            guard phase == .idle, completed < reads, bus.events == 7 + completed, value == slot,
+                  completed == 0 || headerChecked else { throw VPhoneT8110Error("Unexpected ANS volume doorbell") }
+            let sq = try ram.copy(at: ram.base + 0x4000 + UInt64(slot * 64), count: 64)
+            let payload = ram.base + UInt64(VPhoneANSMemory.queueBytes)
+            let (lba, count) = extent
+            let second = count == 1 ? 0 : count == 2 ? payload + 4096 : ram.base + 0x8000
+            guard sq[0] == 2, sq.u16(2) == slot, sq.u32(4) == 1, sq.u64(24) == payload, sq.u64(32) == second,
+                  sq.u64(40) == lba, sq.u32(48) == count - 1 else {
+                throw VPhoneT8110Error("Unexpected ANS volume command at read \(completed)")
+            }
+            if count > 2 {
+                let list = try ram.copy(at: second, count: (count - 1) * 8)
+                for i in 1 ..< count where list.u64((i - 1) * 8) != payload + UInt64(i * 4096) {
+                    throw VPhoneT8110Error("Unexpected ANS volume PRP at page \(i)")
+                }
+            }
+            phase = .waiting
+            if completed != 0 { try capture(bus, ram) }
+            return
+        }
+        guard phase != .stopped, completed > 0 || phase != .idle else { return }
+        if !store, address == aic + VPhoneAIC2.event {
+            guard phase == .posted, value == 0x10000 | irq, bus.events == 8 + completed else {
+                throw VPhoneT8110Error("Unexpected ANS volume IRQ")
+            }
+            if completed == 3 { firstContainerEvent = bus.events }
+            phase = .delivered
+        } else if store, address == nvme + 0x28118, phase == .delivered, value == slot {
+            phase = .invalidated
+        } else if store, address == nvme + 0x100C, phase == .invalidated, value == (slot + 1) % 4 {
+            phase = .acknowledged
+        } else if store, address == aic + VPhoneAIC2.maskClear + 4 * (irq / 32),
+                  phase == .acknowledged, value == 1 << (irq % 32), try !bus.irq {
+            completed += 1
+            phase = .idle
+        } else if store, address == nvme + 0x14, value == 0, completed == reads, phase == .idle {
+            phase = .stopped
+        } else if store {
+            throw VPhoneT8110Error("Unexpected ANS volume write during read \(completed)")
+        }
+    }
+
+    // Called before injecting the IRQ. Only the first request is deferred.
+    func capture(_ bus: VPhoneD16Bus, _ ram: VPhoneDeviceRAM) throws {
+        guard phase == .waiting, try bus.irq, bus.events == completed + 7 else {
+            throw VPhoneT8110Error("Missing ANS volume completion")
+        }
+        let slot = completed % 4
+        let cq = try ram.copy(at: ram.base + 0x5000 + UInt64(slot * 16), count: 16)
+        let (lba, count) = extent
+        let page = VPhoneNVMMU.page
+        let bytes = try ram.copy(at: ram.base + UInt64(VPhoneANSMemory.queueBytes), count: window.count)
+        window.replaceSubrange(0 ..< count * page, with: media.image[lba * page ..< (lba + count) * page])
+        guard cq.u32(0) == 0, cq.u16(10) == 1, cq.u16(12) == slot, cq.u16(14) == 1 - (completed / 4) % 2,
+              bytes == window else { throw VPhoneT8110Error("ANS volume CQ or DMA mismatch at LBA \(lba)") }
+        if completed >= 3 { readback.append(bytes.prefix(count * page)) }
+        transferred += count
+        lastReadBlocks = count
+        phase = .posted
+    }
+
+    func checkHeader(_ checksum: UInt64) throws -> Int {
+        let bytes = 2 * VPhoneNVMMU.page
+        guard phase == .idle, completed == 1, !headerChecked,
+              checksum == VPhoneANSMedia.crc(window.prefix(bytes)) else {
+            throw VPhoneT8110Error("Incomplete EL1 ANS volume header check")
+        }
+        headerChecked = true
+        return bytes
+    }
+
+    func verify(_ checksum: UInt64, bytes: UInt64, queues: VPhoneANSGuest.Report.Queues) throws -> Report {
+        guard phase == .stopped, completed == reads, transferred == media.layout.namespaceBlocks,
+              headerChecked, let firstContainerEvent, bytes == readback.count, readback == media.partition,
+              checksum == media.layout.partitionCRC32 else { throw VPhoneT8110Error("Incomplete ANS volume readback") }
+        phase = .verified
+        return Report(layout: media.layout, queues: queues, ioReads: completed, ioBlocks: transferred,
+                      cqWraps: completed / 4, firstContainerEvent: firstContainerEvent, lastReadBlocks: lastReadBlocks,
+                      partitionBytes: readback.count, crc32: UInt32(checksum))
+    }
+
+    func save(_ path: String) throws {
+        guard phase == .verified else { throw VPhoneT8110Error("Unverified ANS volume") }
+        do {
+            try readback.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        } catch CocoaError.fileWriteFileExists {
+            throw VPhoneT8110Error("ANS readback already exists")
+        }
+    }
+}

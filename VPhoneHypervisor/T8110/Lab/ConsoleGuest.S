@@ -515,6 +515,7 @@ Lvectors:
 .endr
 
 #include "StorageGuest.inc"
+#include "ANSVolume.inc"
 #include "G14Loop.inc"
 #include "TreeGuest.inc"
 .p2align 3

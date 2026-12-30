@@ -182,6 +182,8 @@ LansCreateCQ:
     mov w11, #1
     add x29, x12, #16, lsl #12
     b.eq LansSecond
+    ldr w8, [x12, #136]
+    tbnz w8, #5, LansVolume
     mov x27, #0
     add x25, x12, #12, lsl #12
     b LansRead
@@ -431,6 +433,8 @@ LansIRQ:
     dmb sy
     mov x19, x16                // CQ ordinal including earlier wraps
     cbz w11, LansCQ
+    ldr w9, [x12, #136]
+    tbnz w9, #5, LansCQ          // Unbatched test volume
     cmp x16, #3                 // Each group has three masked posts
     b.lo LansCQ
     sub x19, x16, #3
@@ -455,6 +459,8 @@ LansCQ:
     cbnz w8, Lfailed
     add w8, w19, #1
     cbz w11, LansHead
+    ldr w9, [x12, #136]
+    tbnz w9, #5, LansHead
     cmp x16, #3
     b.lo LansHead
     mov x19, x8

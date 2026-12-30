@@ -60,7 +60,7 @@ extension VPhoneANSGuest {
                     throw VPhoneT8110Error("Unexpected ANS completion event")
                 }
                 if submitted {
-                    guard firstBlocks == 32, firstEvent == nil else {
+                    guard firstBlocks == (guest.volume == nil ? 32 : 2), firstEvent == nil else {
                         throw VPhoneT8110Error("ANS read IRQ before data and CQ")
                     }
                     firstEvent = bus.events
@@ -118,6 +118,11 @@ extension VPhoneANSGuest {
             steps[phase] += 1
             try bus.advanceANS()
             if submitted, try bus.irq {
+                if let volume = guest.volume {
+                    try volume.capture(bus, guest.memory.dma)
+                    firstBlocks = 2
+                    return nil
+                }
                 let first = try guest.firstRead()
                 firstBlocks = first.blocks
                 return first

@@ -2,9 +2,8 @@ import Foundation
 import Hypervisor
 import zlib
 
-/// Read a D16AP template or independently built AP tree from a disposable
-/// namespace. EL1 writes just the SQ, TCB and PRP list area. Payload
-/// pages can be filled only by the emulated controller.
+/// Read a D16AP tree or a disposable GPT volume. EL1 writes just the
+/// queue, TCB and PRP list area. Only the controller fills payload pages.
 struct VPhoneANSGuest {
     enum Window: String {
         case asc, nvme
@@ -28,6 +27,7 @@ struct VPhoneANSGuest {
         case readiness = "storage-readiness"
         case lateIOP = "storage-readiness-late-iop"
         case timing = "storage-timing"
+        case volume = "storage-volume"
         case timingRange = "storage-timing-range"
         case bootTimeout = "storage-timing-timeout-boot"
         case enableTimeout = "storage-timing-timeout-enable"
@@ -69,7 +69,7 @@ struct VPhoneANSGuest {
         var requiresFrame: Bool { control != nil && control?.role != .storage }
         var delays: VPhoneANS2.Delays? {
             switch self {
-            case .timing, .timingRange, .bootTimeout, .enableTimeout, .readTimeout:
+            case .timing, .volume, .timingRange, .bootTimeout, .enableTimeout, .readTimeout:
                 .init(boot: self == .bootTimeout ? 5 : 2, enable: self == .enableTimeout ? 5 : 3,
                       firstRead: self == .readTimeout ? 5 : 4)
             default: nil
@@ -79,7 +79,7 @@ struct VPhoneANSGuest {
         var differentRAM: Bool { self == .range || self == .timingRange }
         var checksStartup: Bool { self == .startup || checksReadiness || delays != nil || wrongWindow != nil }
         var checksIRQ: Bool { self == .route || checksStartup || self == .fourBatches || control != nil }
-        var wraps: Bool { self == .wrap || checksIRQ }
+        var wraps: Bool { self == .wrap || (checksIRQ && self != .volume) }
         var walksTree: Bool { self == .tree || wraps }
         // Only the first post uses a PRP list. Each remaining post
         // transfers a pair of pages in reverse physical order.
@@ -151,7 +151,7 @@ struct VPhoneANSGuest {
             let submissions, completions: [Int] // Byte offsets relative to DMA RAM
             let blocks: [Int]
         }
-        let component = "DeviceTree"
+        let component: String
         let namespace = 1
         let blockSize = VPhoneNVMMU.page
         let payloadBytes, blocks: Int
@@ -175,13 +175,20 @@ struct VPhoneANSGuest {
     let memory: VPhoneANSMemory
     let report: Report
     let image: Data
+    let volume: VPhoneANSVolume?
     private let queueRequest: UInt32?
     // Four extra admin commands on reopen, then one IRQ per group of three.
     private var extraIRQs: Int { (mode.reopens ? 4 : 0) + mode.batchCount - 1 }
-    var completionIRQs: Int { (queueRequest == nil ? 6 : 8) + extraIRQs }
+    var completionIRQs: Int {
+        if let volume { return 6 + volume.reads }
+        return (queueRequest == nil ? 6 : 8) + extraIRQs
+    }
 
-    init(directory: URL, board: VPhoneD16Board, mode: Mode, after frame: VPhoneDeviceRAM? = nil) throws {
+    init(directory: URL, board: VPhoneD16Board, mode: Mode, after frame: VPhoneDeviceRAM? = nil,
+         volume: VPhoneANSVolume? = nil) throws {
         self.mode = mode
+        guard (mode == .volume) == (volume != nil) else { throw VPhoneT8110Error("Expected an ANS test volume") }
+        self.volume = volume
         hasFrame = frame != nil
         guard hasFrame || !mode.requiresFrame else {
             throw VPhoneT8110Error("Frame interrupt control requires a display stream")
@@ -189,7 +196,11 @@ struct VPhoneANSGuest {
         routeControl = try mode.control.map { try RouteControl(role: $0.role, field: $0.field, board: board) }
         var media: Data
         var handoffRAMBytes: Int?
-        if mode.usesHandoff {
+        if let volume {
+            let plan = try VPhoneD16BootPlan(directory: directory)
+            staging = try VPhoneD16BootStaging(readback: plan, tree: .verify)
+            media = volume.media.image
+        } else if mode.usesHandoff {
             let plan = try VPhoneD16BootPlan(directory: directory)
             guard plan.payloadBytes["DeviceTree"] == board.templateSize else {
                 throw VPhoneT8110Error("Unexpected AP tree template")
@@ -211,7 +222,7 @@ struct VPhoneANSGuest {
         let size = media.count
         let blocks = (size + 4095) / 4096
         let gates = try board.powerPath("ans").compactMap(\.address)
-        guard (35 ... 64).contains(blocks),
+        guard volume != nil || (35 ... 64).contains(blocks),
               let asc = board.devices["ans"], gates.count == 4 else {
             throw VPhoneT8110Error("Unsupported ANS diagnostic tree size or topology")
         }
@@ -222,14 +233,13 @@ struct VPhoneANSGuest {
             guard size < media.count else { throw VPhoneT8110Error("No namespace padding to compare") }
             media[media.count - 1] = 0xA5
         }
-        let checksum = media.withUnsafeBytes { raw in
-            UInt32(zlib.crc32(0, raw.bindMemory(to: UInt8.self).baseAddress, UInt32(raw.count)))
-        }
+        let checksum = volume?.media.layout.partitionCRC32 ?? VPhoneANSMedia.crc(media)
         image = media
         // Four submission and two completion queues, encoded from zero.
         queueRequest = mode == .read ? nil : 0x0001_0003
         let line = board.storage.irq
-        report = Report(payloadBytes: size, blocks: blocks, crc32: checksum, irq: line, handoffRAMBytes: handoffRAMBytes)
+        report = Report(component: volume == nil ? "DeviceTree" : "APFS", payloadBytes: volume?.media.partition.count ?? size,
+                        blocks: blocks, crc32: checksum, irq: line, handoffRAMBytes: handoffRAMBytes)
         memory = try VPhoneANSMemory(after: frame)
         let values: [UInt64] = gates + [
             asc.base, board.storage.nvme.base, board.aic.base + VPhoneAIC2.maskClear + UInt64(line / 32) * 4,
@@ -246,6 +256,7 @@ struct VPhoneANSGuest {
             if mode == .lateIOP { checks |= 8 }
             // Retain intermediate boot samples and allow bounded waits.
             if mode.delays != nil { checks |= 4 | 16 }
+            if volume != nil { checks |= 32 }
             try parameters.storeWord(checks, at: parameters.base + 136)
         }
         if let window = mode.wrongWindow {
@@ -279,7 +290,7 @@ struct VPhoneANSGuest {
         if let staging {
             guard queueRequest != nil, memory.dma.base + UInt64(memory.dma.size) <= staging.descriptorBase,
                   let tree = staging.regions.first(where: { $0.component == "DeviceTree" }),
-                  tree.payloadBytes == report.payloadBytes, tree.length >= image.count else {
+                  volume != nil || (tree.payloadBytes == report.payloadBytes && tree.length >= image.count) else {
                 throw VPhoneT8110Error("Incompatible ANS and DeviceTree staging regions")
             }
             let parameters = memory.parameters
@@ -427,6 +438,11 @@ struct VPhoneANSGuest {
         default:
             throw VPhoneT8110Error("Unexpected ANS batch store at \(offset)")
         }
+    }
+
+    func verifyVolume(_ checksum: UInt64, bytes: UInt64) throws -> VPhoneANSVolume.Report {
+        guard let volume, let queueRequest else { throw VPhoneT8110Error("Missing ANS volume queues") }
+        return try volume.verify(checksum, bytes: bytes, queues: verifyQueues(queueRequest))
     }
 
     func verify(_ checksum: UInt64, initial: FirstRead?, batch: Batches?) throws -> Report {

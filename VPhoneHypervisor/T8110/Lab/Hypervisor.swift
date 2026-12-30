@@ -65,6 +65,7 @@ struct VPhoneD16Diagnostic {
         var frameRoute: FrameRoute?
         var comparedTreeBytes: UInt64?
         var storage: VPhoneANSGuest.Report?
+        var volume: VPhoneANSVolume.Report?
         var cluster: VPhoneClusterGuest.Report?
         var displayProgrammed = false
         var displaySwap: VPhoneDCPGuest.Report?
@@ -390,7 +391,10 @@ struct VPhoneD16Diagnostic {
         if access.store {
             let value = try access.reg == 31 ? 0 : get(register)
             try bus.write(ipa, size: access.width, value: value)
-            if let storage { try result.timing?.observe(ipa, store: true, value: value, bus: bus, guest: storage) }
+            if let storage {
+                try result.timing?.observe(ipa, store: true, value: value, bus: bus, guest: storage)
+                try storage.volume?.observe(ipa, store: true, value: value, bus: bus, ram: storage.memory.dma)
+            }
             if let storage, var sample = batch {
                 let nvme = bus.board.storage.nvme
                 if ipa >= nvme.base, ipa - nvme.base < nvme.size {
@@ -448,6 +452,7 @@ struct VPhoneD16Diagnostic {
             if let storage {
                 try result.readiness?.observe(ipa, value: value, bus: bus, guest: storage)
                 try result.timing?.observe(ipa, store: false, value: value, bus: bus, guest: storage)
+                try storage.volume?.observe(ipa, store: false, value: value, bus: bus, ram: storage.memory.dma)
             }
             if access.reg != 31 { try set(register, vphone_mmio_load_result(access, value)) }
         }
@@ -492,7 +497,7 @@ struct VPhoneD16Diagnostic {
         watchdog.resume()
         defer { watchdog.cancel(); queue.sync {} }
 
-        let exitLimit = 1024 + (frames - 1) * 128
+        let exitLimit = 1024 + (frames - 1) * 128 + (storage?.volume?.reads ?? 0) * 8
         var initialQueues: VPhoneANSGuest.FirstRead?
         for exits in 0 ..< exitLimit {
             guard DispatchTime.now() < deadline else {
@@ -564,6 +569,16 @@ struct VPhoneD16Diagnostic {
                 try display?.poll()
             case 0x16:
                 let hvc = syndrome & 0xFFFF
+                if hvc == 13 {
+                    guard let volume = storage?.volume, let timing = result.timing,
+                          timing.rearmed, timing.firstComparedBytes == nil, timing.firstEvent == bus.events,
+                          try !bus.irq, try get(HV_REG_X16) == 1 else {
+                        throw VPhoneT8110Error("Unexpected ANS GPT checkpoint")
+                    }
+                    let bytes = try volume.checkHeader(get(HV_REG_X13))
+                    result.timing?.firstComparedBytes = bytes
+                    continue
+                }
                 if hvc == 12 {
                     guard let storage, let initialQueues, let timing = result.timing,
                           timing.rearmed, timing.firstComparedBytes == nil, timing.firstEvent == bus.events,
@@ -639,11 +654,11 @@ struct VPhoneD16Diagnostic {
                     guard checked == staging.dataBytes else {
                         throw VPhoneT8110Error("Incomplete guest memory check")
                     }
-                    if let storage {
+                    if let storage, storage.volume == nil {
                         let compared = try system(HV_SYS_REG_TPIDR_EL0)
                         guard compared == storage.image.count else { throw VPhoneT8110Error("Incomplete ANS comparison") }
                         result.comparedTreeBytes = compared
-                    } else if try get(HV_REG_X11) != 0 {
+                    } else if storage == nil, try get(HV_REG_X11) != 0 {
                         throw VPhoneT8110Error("Unchecked staging descriptors")
                     }
                     if staging.handoff != nil && result.handoff == nil {
@@ -663,7 +678,11 @@ struct VPhoneD16Diagnostic {
                         throw VPhoneT8110Error("Incomplete ANS readiness sequence")
                     }
                     let checksum = try get(frame == nil ? HV_REG_X13 : HV_REG_X2)
-                    result.storage = try storage.verify(checksum, initial: initialQueues, batch: batch)
+                    if storage.volume != nil {
+                        result.volume = try storage.verifyVolume(checksum, bytes: system(HV_SYS_REG_TPIDR_EL0))
+                    } else {
+                        result.storage = try storage.verify(checksum, initial: initialQueues, batch: batch)
+                    }
                 }
                 return result
             default:
