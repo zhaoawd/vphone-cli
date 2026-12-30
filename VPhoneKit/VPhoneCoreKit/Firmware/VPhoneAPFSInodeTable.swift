@@ -205,11 +205,39 @@ public enum VPhoneAPFSInodeTable {
         return try readVolumeInodes(context: context)
     }
 
+    /// A j_drec_key_t or j_drec_hashed_key_t and its j_drec_val_t.
+    /// The caller gets the recorded spelling without following symlinks.
+    struct DirectoryRecord: Equatable, Sendable {
+        let parentID: UInt64
+        let name: String
+        let fileID: UInt64
+        let type: UInt16
+
+        init(key: Data, value: Data, hashed: Bool) throws {
+            let prefix = hashed ? 12 : 10
+            guard key.count >= prefix, value.count >= 18,
+                  key.readUInt64LE(at: 0) >> 60 == APFSConstants.jObjTypeDirectoryRecord else {
+                throw VPhoneAPFSInodeTableError.corruptedBTree("Invalid APFS directory record")
+            }
+            let length = hashed ? Int(key.readUInt32LE(at: 8) & 0x3FF) : Int(key.readUInt16LE(at: 8))
+            let bytes = key.dropFirst(prefix).dropLast()
+            guard length > 1, length == key.count - prefix, key.last == 0,
+                  !bytes.contains(0), !bytes.contains(0x2F), let name = String(data: bytes, encoding: .utf8) else {
+                throw VPhoneAPFSInodeTableError.corruptedBTree("Invalid APFS directory name")
+            }
+            parentID = key.readUInt64LE(at: 0) & APFSConstants.objIDMask
+            self.name = name
+            fileID = value.readUInt64LE(at: 0)
+            type = value.readUInt16LE(at: 16) & 0xF
+        }
+    }
+
     /// The device presents a single APFS container starting at block zero.
     /// Each request must return one complete 4 KiB physical block.
     static func readVolumeInodes(
         blockCount: UInt64,
         volume: VPhoneAPFSVolumeSelector = .first,
+        onDirectoryRecord: ((DirectoryRecord) throws -> Void)? = nil,
         readBlock: @escaping (UInt64) throws -> Data,
     ) throws -> [UInt64: VPhoneAPFSInodeAttributes] {
         let blockSize = VPhoneAPFSSnapshot.blockSize
@@ -218,16 +246,26 @@ public enum VPhoneAPFSInodeTable {
             throw VPhoneAPFSInodeTableError.invalidContainer("Invalid APFS device block count")
         }
         let io = APFSBlockIO(source: .readOnly(readBlock), fileSize: size, baseOffset: 0, blockSize: blockSize)
-        return try readVolumeInodes(context: openVolumeContext(io: io, selector: volume))
+        return try readVolumeInodes(context: openVolumeContext(io: io, selector: volume), onDirectoryRecord: onDirectoryRecord)
     }
 
-    private static func readVolumeInodes(context: APFSVolumeContext) throws -> [UInt64: VPhoneAPFSInodeAttributes] {
+    private static func readVolumeInodes(
+        context: APFSVolumeContext,
+        onDirectoryRecord: ((DirectoryRecord) throws -> Void)? = nil,
+    ) throws -> [UInt64: VPhoneAPFSInodeAttributes] {
         var inodes: [UInt64: VPhoneAPFSInodeAttributes] = [:]
         try walkFileSystemLeaves(context: context) { block, _, entries in
             for entry in entries {
                 guard entry.keyLength >= 8 else { continue }
                 let objIdAndType = block.readUInt64LE(at: entry.keyStart)
                 let objType = UInt8(objIdAndType >> 60)
+                if objType == APFSConstants.jObjTypeDirectoryRecord, let onDirectoryRecord {
+                    try onDirectoryRecord(DirectoryRecord(
+                        key: block[entry.keyStart ..< entry.keyStart + entry.keyLength],
+                        value: block[entry.valueStart ..< entry.valueStart + entry.valueLength],
+                        hashed: context.volume.hashedNames,
+                    ))
+                }
                 guard objType == APFSConstants.jObjTypeInode else { continue }
                 guard entry.valueLength >= APFSConstants.inodeValMinSize else {
                     throw VPhoneAPFSInodeTableError.corruptedBTree(
@@ -390,6 +428,9 @@ private enum APFSConstants {
 
     static let objIDMask: UInt64 = 0x0FFF_FFFF_FFFF_FFFF
     static let jObjTypeInode: UInt8 = 3
+    static let jObjTypeDirectoryRecord: UInt8 = 9
+    static let apfsIncompatCaseInsensitive: UInt64 = 1
+    static let apfsIncompatNormalizationInsensitive: UInt64 = 8
     static let inodeOwnerOffset = 72
     static let inodeGroupOffset = 76
     static let inodeModeOffset = 80
@@ -545,6 +586,7 @@ private struct NXSuperblock {
 
 private struct APFSVolumeSuperblock {
     let xid: UInt64
+    let hashedNames: Bool
     let rootTreeType: UInt32
     let omapOID: UInt64
     let rootTreeOID: UInt64
@@ -893,8 +935,10 @@ private extension VPhoneAPFSInodeTable {
         let name = String(decoding: nameBytes, as: UTF8.self)
         let role = block.readUInt16LE(at: 964)
 
+        let nameFlags = APFSConstants.apfsIncompatCaseInsensitive | APFSConstants.apfsIncompatNormalizationInsensitive
         return APFSVolumeSuperblock(
             xid: block.readUInt64LE(at: 16),
+            hashedNames: block.readUInt64LE(at: 56) & nameFlags != 0,
             rootTreeType: block.readUInt32LE(at: 116),
             omapOID: block.readUInt64LE(at: 128),
             rootTreeOID: block.readUInt64LE(at: 136),

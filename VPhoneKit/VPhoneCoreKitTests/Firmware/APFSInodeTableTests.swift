@@ -12,6 +12,10 @@ struct APFSBlockReaderTests {
         let source = directory.appendingPathComponent("source")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("test file".utf8).write(to: source.appendingPathComponent("sample"))
+        let nested = source.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+        try Data("different file".utf8).write(to: nested.appendingPathComponent("sample"))
+        try FileManager.default.createSymbolicLink(atPath: source.appendingPathComponent("alias").path, withDestinationPath: "nested")
         let image = directory.appendingPathComponent("fixture.img")
         _ = try APFSInodeTableTests.run("/usr/sbin/diskutil", [
             "image", "create", "from", "--format", "RAW", "--volumeName", "TestRoot", source.path, image.path,
@@ -34,6 +38,28 @@ struct APFSBlockReaderTests {
         #expect(requests.first == 0)
         #expect(requests.count > 1)
         #expect(requests.allSatisfy { $0 < count })
+        var records = [VPhoneAPFSInodeTable.DirectoryRecord]()
+        var directoryReads = [UInt64]()
+        let catalog = try VPhoneAPFSInodeTable.readVolumeInodes(
+            blockCount: count, volume: .name("TestRoot"), onDirectoryRecord: { records.append($0) }
+        ) { block in
+            directoryReads.append(block)
+            let offset = start + Int(block) * 4096
+            return bytes[offset ..< offset + 4096]
+        }
+        #expect(catalog == expected)
+        #expect(directoryReads == requests)
+        let folder = try #require(records.first { $0.parentID == 2 && $0.name == "nested" })
+        let link = try #require(records.first { $0.parentID == 2 && $0.name == "alias" })
+        let top = try #require(records.first { $0.parentID == 2 && $0.name == "sample" })
+        let child = try #require(records.first { $0.parentID == folder.fileID && $0.name == "sample" })
+        #expect(top.fileID != child.fileID)
+        #expect(folder.type == S_IFDIR >> 12)
+        #expect(link.type == S_IFLNK >> 12)
+        #expect(top.type == S_IFREG >> 12)
+        for entry in [folder, link, top, child] {
+            #expect(catalog[entry.fileID].map { $0.mode >> 12 } == entry.type)
+        }
         #expect(throws: VPhoneAPFSInodeTableError.self) {
             try VPhoneAPFSInodeTable.readVolumeInodes(blockCount: count + 1) { block in
                 #expect(block == 0)
@@ -49,6 +75,30 @@ struct APFSBlockReaderTests {
                 return bytes[offset ..< offset + 4096]
             }
         }
+    }
+
+    @Test
+    func directoryRecordLengthsAndNames() throws {
+        typealias Record = VPhoneAPFSInodeTable.DirectoryRecord
+        // Parent 2, APFS_TYPE_DIR_REC, child 42. High flag bits are reserved.
+        let header = Data([2, 0, 0, 0, 0, 0, 0, 0x90])
+        let value = Data([42]) + Data(count: 15) + Data([8, 0x80])
+        let name = Data("abc\0".utf8)
+        let plain = header + Data([4, 0]) + name
+        let hashed = header + Data([4, 0xFC, 0x93, 0x91]) + name
+        let a = try Record(key: plain, value: value, hashed: false)
+        let b = try Record(key: (Data([1]) + hashed).dropFirst(), value: (Data([1]) + value).dropFirst(), hashed: true)
+        #expect(a == b)
+        #expect(a.parentID == 2 && a.fileID == 42 && a.name == "abc" && a.type == 8)
+        let malformed: [[UInt8]] = [
+            [0, 0], [2, 0, 0xff, 0], [2, 0, 47, 0], [4, 0, 97, 0, 99, 0], [2, 0, 97, 98],
+        ]
+        let shortKeys: [Data] = [Data(), header, plain.dropLast(), hashed]
+        for key in shortKeys + malformed.map({ header + Data($0) }) {
+            #expect(throws: VPhoneAPFSInodeTableError.self) { try Record(key: key, value: value, hashed: false) }
+        }
+        #expect(throws: VPhoneAPFSInodeTableError.self) { try Record(key: plain, value: value.dropLast(), hashed: false) }
+        #expect(throws: VPhoneAPFSInodeTableError.self) { try Record(key: hashed.dropLast(), value: value, hashed: true) }
     }
 
     @Test
