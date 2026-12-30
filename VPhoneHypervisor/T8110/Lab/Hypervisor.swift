@@ -135,7 +135,7 @@ struct VPhoneD16Diagnostic {
                     throw VPhoneT8110Error("Expected disjoint cyclic frame and ANS queue memory")
                 }
             }
-            try bus.attachANS(ram: storage.memory.dma, image: storage.image, delays: storage.mode.delays ?? .init())
+            try bus.attachANS(ram: storage.memory.dma, image: storage.image, delays: storage.delays ?? .init())
             return try storage.withMapping {
                 var report: Result
                 if let frame {
@@ -399,8 +399,9 @@ struct VPhoneD16Diagnostic {
             let value = try access.reg == 31 ? 0 : get(register)
             try bus.write(ipa, size: access.width, value: value)
             if let storage {
-                try result.timing?.observe(ipa, store: true, value: value, bus: bus, guest: storage)
+                // Validate the SQ entry before timing can capture an immediate completion.
                 try storage.volume?.observe(ipa, store: true, value: value, bus: bus, ram: storage.memory.dma)
+                try result.timing?.observe(ipa, store: true, value: value, bus: bus, guest: storage)
                 if storage.volume != nil, ipa == bus.board.uart.base + 0x20, access.width == 1 {
                     if value == 0x4E {
                         guard result.volume == nil, bus.events == storage.completionIRQs + 1,
@@ -453,7 +454,7 @@ struct VPhoneD16Diagnostic {
                         }
                         result.startup = Startup(ans: .init(gate: gate, base: base), nvme: nvme)
                         if storage.mode.checksReadiness { result.readiness = .init() }
-                        if storage.mode.delays != nil { result.timing = .init() }
+                        if storage.delays != nil { result.timing = .init() }
                     }
                     if storage.hasFrame {
                         let lines = try system(HV_SYS_REG_TPIDR_EL1)
@@ -554,7 +555,7 @@ struct VPhoneD16Diagnostic {
                     try ram.guestWrite(at: ram.base, count: VPhoneANSMemory.queueBytes)
                 }
                 try access(syndrome, ipa: fault.physical_address, storage: storage)
-                if let storage, storage.mode.reopens, storage.mode.delays == nil, initialQueues == nil,
+                if let storage, storage.mode.reopens, storage.delays == nil, initialQueues == nil,
                    fault.physical_address == bus.board.storage.nvme.base + 0x24910 {
                     initialQueues = try storage.firstRead()
                 }
@@ -688,7 +689,7 @@ struct VPhoneD16Diagnostic {
                     result.checkedBytes = checked
                 }
                 if let storage {
-                    if storage.mode.delays != nil {
+                    if storage.delays != nil {
                         guard let timing = result.timing, timing.rearmed, timing.firstComparedBytes != nil,
                               timing.csts.last == 0 else {
                             throw VPhoneT8110Error("Incomplete timed ANS sequence")

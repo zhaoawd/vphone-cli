@@ -9,11 +9,12 @@ struct T8110Lab {
                 try report(readMedia(arguments[2]).layout)
                 return
             }
-            if arguments.count == 5, let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]), mode.usesVolume {
+            if (5 ... 6).contains(arguments.count), let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]), mode.usesVolume {
+                let delays = arguments.count == 6 ? try VPhoneANS2.Delays(volumeOption: arguments[5]) : nil
                 let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
                 let volume = try VPhoneANSVolume(readMedia(arguments[3]))
                 let board = try VPhoneD16Board(directory: directory)
-                let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode, volume: volume)
+                let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode, volume: volume, delays: delays)
                 let result = try VPhoneD16Diagnostic.run(board, storage: storage)
                 try volume.save(arguments[4])
                 try report(result)
@@ -153,7 +154,7 @@ struct T8110Lab {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab storage-media <test.img>
-                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img>
+                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read]
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab h26-gfx-<mode> <firmware directory>
                        vphone-t8110-lab gfx-isolation

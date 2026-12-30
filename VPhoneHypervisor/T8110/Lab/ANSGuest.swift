@@ -179,6 +179,7 @@ struct VPhoneANSGuest {
     }
 
     let mode: Mode
+    let delays: VPhoneANS2.Delays?
     let routeControl: RouteControl?
     let hasFrame: Bool
     let staging: VPhoneD16BootStaging?
@@ -195,10 +196,13 @@ struct VPhoneANSGuest {
     }
 
     init(directory: URL, board: VPhoneD16Board, mode: Mode, after frame: VPhoneDeviceRAM? = nil,
-         volume: VPhoneANSVolume? = nil) throws {
+         volume: VPhoneANSVolume? = nil, delays: VPhoneANS2.Delays? = nil) throws {
         self.mode = mode
-        guard mode.usesVolume == (volume != nil) else { throw VPhoneT8110Error("Expected an ANS test volume") }
+        guard mode.usesVolume == (volume != nil), delays == nil || mode.usesVolume else {
+            throw VPhoneT8110Error("Expected an ANS test volume")
+        }
         self.volume = volume
+        self.delays = delays ?? mode.delays
         hasFrame = frame != nil
         guard hasFrame || !mode.requiresFrame else {
             throw VPhoneT8110Error("Frame interrupt control requires a display stream")
@@ -265,7 +269,7 @@ struct VPhoneANSGuest {
             if mode.checksReadiness { checks |= 4 }
             if mode == .lateIOP { checks |= 8 }
             // Retain intermediate boot samples and allow bounded waits.
-            if mode.delays != nil { checks |= 4 | 16 }
+            if self.delays != nil { checks |= 4 | 16 }
             if volume != nil { checks |= 32 }
             // Bits 6 and 7 select the two-page endpoint map and AP power order.
             if mode.storageProfile == .endpoint1 { checks |= 64 }

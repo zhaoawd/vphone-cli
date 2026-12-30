@@ -87,7 +87,7 @@ final class VPhoneANSVolume {
         }
     }
 
-    // Called before injecting the IRQ. Only the first request is deferred.
+    // Called before injecting the IRQ. Only the first request can be deferred.
     func capture(_ bus: VPhoneD16Bus, _ ram: VPhoneDeviceRAM) throws {
         guard phase == .waiting, try bus.irq, bus.events == completed + 7 else {
             throw VPhoneT8110Error("Missing ANS volume completion")

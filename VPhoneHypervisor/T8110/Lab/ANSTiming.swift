@@ -1,5 +1,19 @@
 import Foundation
 
+extension VPhoneANS2.Delays {
+    init(volumeOption: String) throws {
+        let prefix = "--steps="
+        let fields = volumeOption.dropFirst(prefix.count).split(separator: ",", omittingEmptySubsequences: false)
+        // Five steps exercises the first value outside the guest's four retries.
+        guard volumeOption.hasPrefix(prefix), fields.count == 3, fields.allSatisfy({ $0.utf8.count == 1 }),
+              let boot = UInt32(fields[0]), boot <= 5, let enable = UInt32(fields[1]), enable <= 5,
+              let read = UInt32(fields[2]), read <= 5 else {
+            throw VPhoneT8110Error("Expected --steps=boot,enable,read with values 0...5")
+        }
+        self.init(boot: boot, enable: enable, firstRead: read)
+    }
+}
+
 extension VPhoneANSGuest {
     // Observe the AP's existing MMIO. Only HVC 10 advances the controller.
     struct Timing: Encodable {
@@ -29,8 +43,9 @@ extension VPhoneANSGuest {
                 if guest.mode.storageProfile == .endpoint1, bootStatus.isEmpty {
                     if management == nil { management = [] }
                     let index = management?.count ?? 0
+                    let expected: UInt64 = peer.ready && guest.delays?.boot == 0 ? 0xDE71_CE55 : 0
                     guard peer.storageProfile == .endpoint1, index < 8, peer.ready == (index == 7),
-                          value == 0, bus.events == 1, try !bus.irq else {
+                          value == expected, bus.events == 1, try !bus.irq else {
                         throw VPhoneT8110Error("Unexpected ANS endpoint readiness at sample \(index)")
                     }
                     management?.append(.init(running: asc.running, iopPower: peer.iopPower, version: peer.version ?? 0,
@@ -67,7 +82,11 @@ extension VPhoneANSGuest {
                     throw VPhoneT8110Error("Unexpected initial ANS read doorbell")
                 }
                 submitted = true
-                try checkPending(bus, guest)
+                if let volume = guest.volume, guest.delays?.firstRead == 0 {
+                    try captureFirst(volume, bus, guest)
+                } else {
+                    try checkPending(bus, guest)
+                }
             } else if !store, address == aic + VPhoneAIC2.event {
                 guard value == 0x10000 | UInt64(line), bus.events == adminEvents.count + 2 else {
                     throw VPhoneT8110Error("Unexpected ANS completion event")
@@ -95,6 +114,11 @@ extension VPhoneANSGuest {
                     throw VPhoneT8110Error("Unexpected ANS first completion acknowledgment")
                 }
             }
+        }
+
+        private mutating func captureFirst(_ volume: VPhoneANSVolume, _ bus: VPhoneD16Bus, _ guest: VPhoneANSGuest) throws {
+            try volume.capture(bus, guest.memory.dma)
+            firstBlocks = 2
         }
 
         private func checkPending(_ bus: VPhoneD16Bus, _ guest: VPhoneANSGuest) throws {
@@ -132,8 +156,7 @@ extension VPhoneANSGuest {
             try bus.advanceANS()
             if submitted, try bus.irq {
                 if let volume = guest.volume {
-                    try volume.capture(bus, guest.memory.dma)
-                    firstBlocks = 2
+                    try captureFirst(volume, bus, guest)
                     return nil
                 }
                 let first = try guest.firstRead()

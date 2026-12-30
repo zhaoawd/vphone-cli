@@ -151,6 +151,7 @@ diskutil eject "$mounted"
 [[ ! -d "$mounted" ]]
 print "Verified two files on the read-only macOS APFS mount of the ANS2 readback and ejected it"
 
+zsh ./StorageVolumeTiming.zsh "$lab" "$inputs" "$out" "${3:-}"
 if [[ -n ${shaders:-} ]]; then
     zsh ./StorageVolumeDisplay.zsh "$lab" "$inputs" "$shaders" "$out"
 fi
