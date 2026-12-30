@@ -8,6 +8,7 @@ final class VPhoneANSVolume {
         let queues: VPhoneANSGuest.Report.Queues
         let ioReads, ioBlocks, cqWraps, firstContainerEvent, lastReadBlocks, partitionBytes: Int
         let crc32: UInt32
+        let native: VPhoneANSBoard.Report?
     }
 
     private enum Phase { case idle, waiting, polled, posted, delivered, invalidated, acknowledged, stopped, verified }
@@ -21,6 +22,7 @@ final class VPhoneANSVolume {
     private var readback = Data()
     let media: VPhoneANSMedia
     let reads: Int
+    var native: VPhoneANSBoard?
 
     init(_ media: VPhoneANSMedia) {
         self.media = media
@@ -40,7 +42,8 @@ final class VPhoneANSVolume {
         }
     }
 
-    func observe(_ address: UInt64, store: Bool, value: UInt64, bus: VPhoneD16Bus, ram: VPhoneDeviceRAM) throws {
+    func observe(_ address: UInt64, width: UInt32, store: Bool, value: UInt64, bus: VPhoneD16Bus, ram: VPhoneDeviceRAM) throws {
+        try native?.observe(address, width: width, store: store, value: value, bus: bus, ram: ram)
         let nvme = bus.board.storage.nvme.base
         let aic = bus.board.aic.base, irq = UInt64(bus.board.storage.irq)
         let slot = completed % 4
@@ -102,7 +105,8 @@ final class VPhoneANSVolume {
         window.replaceSubrange(0 ..< count * page, with: media.image[lba * page ..< (lba + count) * page])
         guard cq.u32(0) == 0, cq.u16(10) == 1, cq.u16(12) == slot, cq.u16(14) == 1 - (completed / 4) % 2,
               bytes == window else { throw VPhoneT8110Error("ANS volume CQ or DMA mismatch at LBA \(lba)") }
-        if completed >= 3 { readback.append(bytes.prefix(count * page)) }
+        let paired = try native?.capture(slot: slot, lba: lba, count: count, completion: cq, window: bytes)
+        if completed >= 3 { readback.append(paired ?? bytes.prefix(count * page)) }
         transferred += count
         lastReadBlocks = count
         phase = masked ? .polled : .posted
@@ -124,10 +128,11 @@ final class VPhoneANSVolume {
         guard phase == .stopped, completed == reads, transferred == media.layout.namespaceBlocks,
               headerChecked, let firstContainerEvent, bytes == readback.count, readback == media.partition,
               checksum == media.layout.partitionCRC32 else { throw VPhoneT8110Error("Incomplete ANS volume readback") }
+        let comparison = try native?.verify(reads: reads)
         phase = .verified
         return Report(layout: media.layout, queues: queues, ioReads: completed, ioBlocks: transferred,
                       cqWraps: completed / 4, firstContainerEvent: firstContainerEvent, lastReadBlocks: lastReadBlocks,
-                      partitionBytes: readback.count, crc32: UInt32(checksum))
+                      partitionBytes: readback.count, crc32: UInt32(checksum), native: comparison)
     }
 
     func verifiedReadback() throws -> Data {

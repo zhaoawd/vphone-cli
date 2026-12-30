@@ -400,7 +400,7 @@ struct VPhoneD16Diagnostic {
             try bus.write(ipa, size: access.width, value: value)
             if let storage {
                 // Validate the SQ entry before timing can capture an immediate completion.
-                try storage.volume?.observe(ipa, store: true, value: value, bus: bus, ram: storage.memory.dma)
+                try storage.volume?.observe(ipa, width: access.width, store: true, value: value, bus: bus, ram: storage.memory.dma)
                 try result.timing?.observe(ipa, store: true, value: value, bus: bus, guest: storage)
                 if storage.volume != nil, ipa == bus.board.uart.base + 0x20, access.width == 1 {
                     if value == 0x4E {
@@ -473,7 +473,7 @@ struct VPhoneD16Diagnostic {
             if let storage {
                 try result.readiness?.observe(ipa, value: value, bus: bus, guest: storage)
                 try result.timing?.observe(ipa, store: false, value: value, bus: bus, guest: storage)
-                try storage.volume?.observe(ipa, store: false, value: value, bus: bus, ram: storage.memory.dma)
+                try storage.volume?.observe(ipa, width: access.width, store: false, value: value, bus: bus, ram: storage.memory.dma)
             }
             if access.reg != 31 { try set(register, vphone_mmio_load_result(access, value)) }
         }

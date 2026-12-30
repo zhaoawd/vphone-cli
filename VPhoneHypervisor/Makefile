@@ -207,6 +207,11 @@ test-t8110-storage-volume: t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@zsh Tests/T8110/StorageVolume.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
 
+.PHONY: test-t8110-storage-native
+test-t8110-storage-native: t8110-lab
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@zsh Tests/T8110/StorageNative.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
+
 .PHONY: test-t8110-storage-delays
 test-t8110-storage-delays: t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
@@ -234,7 +239,7 @@ $(OUT)/GFXPermissionGuest.o: T8110/Lab/GFXPermissionGuest.S
 	@mkdir -p $(OUT)
 	$(CC) $(ARCHFLAGS) -c $< -o $@
 
-$(OUT)/vphone-t8110-lab: $(T8110_COMMON) $(T8110_LAB) $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o $(OUT)/ExclusiveGuest.o $(OUT)/GFXPermissionGuest.o T8110/Lab/Bridge.h entitlements.plist
+$(OUT)/vphone-t8110-lab: $(T8110_COMMON) $(T8110_LAB) $(OUT)/vphone_hv_t8110_board.o $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o $(OUT)/ExclusiveGuest.o $(OUT)/GFXPermissionGuest.o T8110/Lab/Bridge.h entitlements.plist
 	$(T8110_SWIFT) -O -import-objc-header T8110/Lab/Bridge.h $(filter %.swift %.o,$^) $(T8110_LINK) -o $@
 ifeq ($(CODESIGN),1)
 	codesign -s - --entitlements entitlements.plist -f $@

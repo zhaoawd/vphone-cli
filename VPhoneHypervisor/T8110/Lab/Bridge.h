@@ -1,5 +1,6 @@
 #pragma once
 #include "../Bridge.h"
+#include "../../vphone_hv_t8110_board.h"
 #include <libkern/OSCacheControl.h>
 
 extern const uint8_t vphone_gfx_guest[], vphone_gfx_guest_end[], vphone_gfx_target[], vphone_gfx_store[];
