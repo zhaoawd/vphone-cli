@@ -42,7 +42,7 @@ extension VPhoneANSGuest {
                 try guest.verifyBeforeSetup()
                 let asc = try bus.coprocessor(.storage)
                 let peer = asc.service
-                let prebooted = guest.volume?.native?.drivesStartup == true
+                let prebooted = guest.volume?.native?.prebooted == true
                 if guest.mode.storageProfile == .endpoint1, bootStatus.isEmpty {
                     if management == nil { management = [] }
                     let index = management?.count ?? 0
@@ -179,6 +179,7 @@ extension VPhoneANSGuest {
             guard steps[phase] < 4 else { throw VPhoneT8110Error("Exceeded ANS wait budget") }
             steps[phase] += 1
             try bus.advanceANS()
+            try guest.volume?.native?.advance(phase: phase, ram: guest.memory.dma)
             if submitted, try bus.irq {
                 guard guest.mode != .volumeMasked else { throw VPhoneT8110Error("ANS IRQ while masked") }
                 if let volume = guest.volume {

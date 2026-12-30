@@ -327,7 +327,7 @@ struct VPhoneANSGuest {
             try parameters.storeWord(UInt64(staging.regions.count), at: parameters.base + 104)
             try parameters.storeWord(tree.address, at: parameters.base + 112)
         }
-        if volume?.native?.drivesStartup == true {
+        if volume?.native?.prebooted == true {
             // The other drivers expect zero before management completes.
             try memory.parameters.storeWord(0xDE71_CE55, at: memory.parameters.base + 152)
         }

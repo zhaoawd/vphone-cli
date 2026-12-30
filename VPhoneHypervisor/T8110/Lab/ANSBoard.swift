@@ -9,9 +9,10 @@ final class VPhoneANSBoard {
         case direct = "--native-io="
         case file = "--native-file="
         case startup = "--native-startup="
+        case stepped = "--native-stepped="
 
         var guestIO: Bool { self != .paired }
-        var fileBacked: Bool { self == .file || self == .startup }
+        var fileBacked: Bool { self == .file || self == .startup || self == .stepped }
     }
 
     struct Report: Encodable {
@@ -27,18 +28,25 @@ final class VPhoneANSBoard {
         var guestIO: Bool?
         var fileReadBytes: UInt64?
         var startupReplies: Int?
+        var steps: [Int]?
+        var firstReadFileBytes: [UInt64]?
     }
 
     private let handle: OpaquePointer
     private let dma: UnsafeMutablePointer<UInt8>
     private let asc: VPhoneD16Device.Window
     private let mode: Mode
+    private let delays: VPhoneANS2.Delays?
+    private var elapsed = [0, 0, 0]
     private var guestIO: Bool { mode.guestIO }
     private var report = Report()
     private var masked = false
     private var enabled = false
 
-    init(board: VPhoneD16Board, ram: VPhoneDeviceRAM, mode: Mode, path: String) throws {
+    init(board: VPhoneD16Board, ram: VPhoneDeviceRAM, mode: Mode, path: String,
+         delays: VPhoneANS2.Delays? = nil) throws {
+        guard (mode == .stepped) == (delays != nil) else { throw VPhoneT8110Error("Invalid native ANS timing mode") }
+        self.delays = delays
         guard let window = board.devices["ans"]?.windows.first,
               ram.size == VPhoneANSMemory.queueBytes + VPhoneANSMemory.payloadBytes else {
             throw VPhoneT8110Error("Missing native ANS diagnostic windows")
@@ -47,6 +55,11 @@ final class VPhoneANSBoard {
         config.dram_base = ram.base
         config.dram_size = UInt64(ram.size)
         config.headless_cpu_sink = true
+        if let delays {
+            config.ans_timing = .init(enabled: true, boot_steps: delays.boot, enable_steps: delays.enable,
+                                      first_read_steps: delays.firstRead)
+            report.firstReadFileBytes = []
+        }
         let media = try T8110Lab.readMedia(path, requireNamespace: mode.fileBacked)
         let created: OpaquePointer?
         if mode.fileBacked {
@@ -82,7 +95,8 @@ final class VPhoneANSBoard {
     deinit { vphone_t8110_board_destroy(handle) }
 
     var guestDMA: UnsafeRawPointer? { guestIO ? UnsafeRawPointer(dma) : nil }
-    var drivesStartup: Bool { mode == .startup }
+    var prebooted: Bool { mode == .startup }
+    private var drivesStartup: Bool { prebooted || mode == .stepped }
 
     private var pending: Bool { vphone_t8110_aic2_is_pending(vphone_t8110_board_aic2(handle)) }
 
@@ -141,6 +155,40 @@ final class VPhoneANSBoard {
         }
     }
 
+    // The stepped board accepts the first command at the doorbell but
+    // cannot touch the file, DMA window, CQ or IRQ until its final step.
+    private func checkRead(_ ram: VPhoneDeviceRAM) throws {
+        let state = stats
+        if let delays, report.reads == 0 {
+            report.firstReadFileBytes?.append(state.ans_file_read_bytes)
+            if elapsed[2] < delays.firstRead {
+                let offset = VPhoneANSMemory.queueBytes
+                guard !pending, state.ans_nvme_reads == 0, state.ans_file_read_bytes == 0,
+                      ram.withReadOnlyMapping({ bytes in
+                          memcmp(dma + 0x5000, bytes + 0x5000, 64) == 0 &&
+                              memcmp(dma + offset, bytes + offset, VPhoneANSMemory.payloadBytes) == 0
+                      }) else { throw VPhoneT8110Error("Early native ANS read at step \(elapsed[2])") }
+                return
+            }
+            guard state.ans_file_read_bytes == 8192 else {
+                throw VPhoneT8110Error("Incorrect native ANS first file read size")
+            }
+        }
+        guard pending != masked, state.ans_nvme_reads == report.reads + 1 else {
+            throw VPhoneT8110Error("Missing native ANS read completion")
+        }
+        report.reads += 1
+    }
+
+    func advance(phase: Int, ram: VPhoneDeviceRAM) throws {
+        guard delays != nil else { return }
+        guard vphone_t8110_board_advance_ans(handle) else {
+            throw VPhoneT8110Error("Native ANS did not advance in phase \(phase)")
+        }
+        elapsed[phase] += 1
+        if phase == 2 { try checkRead(ram) }
+    }
+
     @discardableResult
     func access(_ address: UInt64, width: UInt32, store: Bool, value: UInt64,
                 bus: VPhoneD16Bus, ram: VPhoneDeviceRAM) throws -> UInt64 {
@@ -166,13 +214,8 @@ final class VPhoneANSBoard {
             }
             if admin { try checkAdmin(ram, tag: value) }
             if io {
-                // H27 finishes the transfer during the doorbell write, even
-                // when the independent Swift controller still has steps left.
-                guard pending != masked, stats.ans_nvme_reads == report.reads + 1 else {
-                    throw VPhoneT8110Error("Native ANS read not posted at doorbell")
-                }
                 if report.reads == 0 { report.firstMasked = masked }
-                report.reads += 1
+                try checkRead(ram)
             }
             if admin || io { report.commands += 1 }
             if rearm && pending { throw VPhoneT8110Error("Native ANS IRQ remained pending after rearm") }
@@ -190,7 +233,8 @@ final class VPhoneANSBoard {
             // endpoint dependencies independently of that register.
             let ready = state.ans_rtkit_ready && state.ans_iop_power == 0x20 &&
                 state.ans_ap_power == 0x20 && state.ans_endpoint1_started
-            guard observed == 0xDE71_CE55, state.ans_rtkit_version == (peer.version ?? 0),
+            let booted = delays.map { ready && elapsed[0] == $0.boot } ?? true
+            guard observed == (booted ? 0xDE71_CE55 : 0), state.ans_rtkit_version == (peer.version ?? 0),
                   state.ans_rtkit_ready == peer.endpointMapAcknowledged, state.ans_iop_power == peer.iopPower,
                   state.ans_ap_power == peer.apPower, state.ans_endpoint1_started == peer.started.contains(0x20),
                   ready == peer.ready else {
@@ -207,7 +251,8 @@ final class VPhoneANSBoard {
             report.rtkitReady.append(state.ans_rtkit_ready)
             report.serviceReady.append(ready)
         } else if address == nvme.base + 0x1C {
-            guard observed == (enabled ? 1 : 0), !guestIO || value == observed else {
+            let ready = enabled && elapsed[1] == (delays?.enable ?? 0)
+            guard observed == (ready ? 1 : 0), !guestIO || value == observed else {
                 throw VPhoneT8110Error("Native ANS CSTS mismatch")
             }
             report.csts.append(observed)
@@ -250,7 +295,13 @@ final class VPhoneANSBoard {
               result.ans_nvme_writes == 0, result.aic_events == report.interrupts,
               result.unhandled_mmio == 0 else { throw VPhoneT8110Error("Incomplete native ANS comparison") }
         if guestIO { report.guestIO = true }
-        if drivesStartup, report.startupReplies != 5 || report.bootStatus.count != 8 {
+        if let delays {
+            guard elapsed == [Int(delays.boot), Int(delays.enable), Int(delays.firstRead)] else {
+                throw VPhoneT8110Error("Native ANS retry count mismatch")
+            }
+            report.steps = elapsed
+        }
+        if drivesStartup, report.startupReplies != 5 || report.bootStatus.count != 8 + elapsed[0] {
             throw VPhoneT8110Error("Incomplete native ANS startup")
         }
         let expectedBytes = mode.fileBacked ? UInt64(blocks * VPhoneNVMMU.page) : 0

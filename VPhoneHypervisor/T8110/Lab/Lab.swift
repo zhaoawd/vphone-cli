@@ -41,7 +41,7 @@ struct T8110Lab {
                 }
                 guard arguments.count <= 6 else { throw VPhoneT8110Error("Unexpected ANS volume argument") }
                 var delays = arguments.count == 6 ? try VPhoneANS2.Delays(volumeOption: arguments[5]) : nil
-                if guestIO {
+                if guestIO && nativeMode != .stepped {
                     let requested = delays ?? .init()
                     guard requested.boot == 0, requested.enable == 0, requested.firstRead == 0 else {
                         throw VPhoneT8110Error("Direct native ANS I/O requires zero delay")
@@ -56,7 +56,8 @@ struct T8110Lab {
                 let board = try VPhoneD16Board(directory: directory)
                 let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode, volume: volume, delays: delays)
                 if let nativeMode, let nativeImage {
-                    volume.native = try VPhoneANSBoard(board: board, ram: storage.memory.dma, mode: nativeMode, path: nativeImage)
+                    volume.native = try VPhoneANSBoard(board: board, ram: storage.memory.dma, mode: nativeMode,
+                                                       path: nativeImage, delays: nativeMode == .stepped ? storage.delays : nil)
                 }
                 let result = try VPhoneD16Diagnostic.run(board, storage: storage)
                 try volume.save(arguments[4])
@@ -210,7 +211,7 @@ struct T8110Lab {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab storage-media <test.img> [new namespace.img]
-                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>|--mount=<new session file> [--verify-root=<volume name>]] [--native=<second test.img>|--native-io=<second test.img>|--native-file=<namespace.img>|--native-startup=<namespace.img>]
+                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>|--mount=<new session file> [--verify-root=<volume name>]] [--native=<second test.img>|--native-io=<second test.img>|--native-file=<namespace.img>|--native-startup=<namespace.img>|--native-stepped=<namespace.img>]
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab h26-gfx-<mode> <firmware directory>
                        vphone-t8110-lab gfx-isolation

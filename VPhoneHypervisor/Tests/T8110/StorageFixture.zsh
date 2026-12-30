@@ -13,6 +13,31 @@ function create_ans_root_fixture() {
     diskutil image create from --format RAW --volumeName D16ANSRoot "$out/source" "$out/test.img" > /dev/null
 }
 
+# Compare each status poll and the file bytes observed at the first
+# doorbell and after each step. Seven early boot samples precede the
+# final RTKit dependency. CSTS also has a disabled poll at each end.
+function check_ans_stepped() {
+    local json=$1 steps=$2 i boot enable delay
+    local -a polls=(0 0 0 0 0 0 0) csts=(0) bytes=()
+    IFS=, read -r boot enable delay <<< "$steps"
+    for ((i=0; i<boot; i++)); do polls+=(0); done
+    polls+=($((0xde71ce55)))
+    for ((i=0; i<enable; i++)); do csts+=(0); done
+    csts+=(1 0)
+    for ((i=0; i<delay; i++)); do bytes+=(0); done
+    bytes+=(8192)
+    [[ $(plutil -extract timing.steps json -o - "$json") == "[$steps]" ]]
+    [[ $(plutil -extract volume.native.steps json -o - "$json") == "[$steps]" ]]
+    [[ $(plutil -extract volume.native.bootStatus json -o - "$json") == "[${(j:,:)polls}]" ]]
+    [[ $(plutil -extract volume.native.csts json -o - "$json") == "[${(j:,:)csts}]" ]]
+    [[ $(plutil -extract volume.native.firstReadFileBytes json -o - "$json") == "[${(j:,:)bytes}]" ]]
+    [[ $(plutil -extract volume.native.guestIO raw -o - "$json") == true ]]
+    (( $(plutil -extract volume.native.startupReplies raw -o - "$json") == 5 ))
+    (( $(plutil -extract volume.native.fileReadBytes raw -o - "$json") == 4096 * $(plutil -extract volume.ioBlocks raw -o - "$json") ))
+    (( $(plutil -extract timing.firstEvent raw -o - "$json") == 8 ))
+    (( $(plutil -extract volume.firstContainerEvent raw -o - "$json") == 11 ))
+}
+
 function normalize_native_report() {
     local report=$1 profile=$2 i
     plutil -convert xml1 -o "$report.plist" "$report.json"

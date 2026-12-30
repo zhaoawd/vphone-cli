@@ -14,9 +14,18 @@ pages=257
 if [[ ${3:-} == --root || ${3:-} == --metadata ]]; then pages=5121; fi
 create_ans_root_fixture "$out" "$pages"
 
+backend="--native=$out/test.img"
+comparison=paired
+if [[ ${3:-} == --stepped || ${3:-} == --stepped-delays ]]; then
+    "$lab" storage-media "$out/test.img" "$out/namespace.img" > "$out/layout.json"
+    backend="--native-stepped=$out/namespace.img"
+    diskHash=$(shasum -a 256 "$out/namespace.img")
+    comparison=stepped
+fi
+
 function native_field() { plutil -extract "volume.native.$1" raw -o - "$out/paired.json"; }
 
-# A synchronous C completion cannot advance the Swift retry budget.
+# Check the exact failing stage and the absence of a partial readback.
 function expect_native_timeout() {
     local phase=$1 result=0
     shift
@@ -27,7 +36,11 @@ function expect_native_timeout() {
 }
 
 cases=(0,0,0 2,3,4 4,4,4 5,4,4 4,5,4 4,4,5)
-if [[ ${3:-} == --native-delays ]]; then cases=( {0..5},{0..5},{0..5} ); fi
+sweep=0
+if [[ ${3:-} == --native-delays || ${3:-} == --stepped-delays ]]; then
+    sweep=1
+    cases=( {0..5},{0..5},{0..5} )
+fi
 for profile in endpoint ap-first masked smp; do
     mode=storage-volume-$profile
     successes=0 bootTimeouts=0 enableTimeouts=0 readTimeouts=0
@@ -41,16 +54,19 @@ for profile in endpoint ap-first masked smp; do
             *,*,5) phase=read; (( ++readTimeouts )) ;;
         esac
         if [[ -n $phase ]]; then
-            if [[ ${3:-} == --native-delays ]]; then expect_native_timeout "$phase"; fi
-            expect_native_timeout "$phase" "--native=$out/test.img"
+            if (( sweep )); then expect_native_timeout "$phase"; fi
+            expect_native_timeout "$phase" "$backend"
             continue
         fi
         "$lab" "$mode" "$inputs" "$out/test.img" "$out/control.img" "--steps=$steps" > "$out/control.json"
-        "$lab" "$mode" "$inputs" "$out/test.img" "$out/paired.img" "--steps=$steps" "--native=$out/test.img" > "$out/paired.json"
+        "$lab" "$mode" "$inputs" "$out/test.img" "$out/paired.img" "--steps=$steps" "$backend" > "$out/paired.json"
         cmp "$out/control.img" "$out/paired.img"
         normalize_native_report "$out/control" "$profile"
         normalize_native_report "$out/paired" "$profile"
-        if [[ $steps == 0,0,0 ]]; then
+        if [[ $comparison == stepped ]]; then
+            check_ans_stepped "$out/paired.json" "$steps"
+            if [[ $profile == endpoint && $steps == 0,0,0 ]]; then cp "$out/control.img" "$out/readback.img"; fi
+        elif [[ $steps == 0,0,0 ]]; then
             "$lab" "$mode" "$inputs" "$out/test.img" "$out/direct.img" "--native-io=$out/test.img" > "$out/direct.json"
             cmp "$out/control.img" "$out/direct.img"
             normalize_native_report "$out/direct" "$profile"
@@ -68,7 +84,9 @@ for profile in endpoint ap-first masked smp; do
         (( $(native_field reads) == reads && $(native_field firstComparedBytes) == 8192 ))
         [[ $(native_field rtkitReady.4) == false && $(native_field rtkitReady.5) == true ]]
         [[ $(native_field serviceReady.6) == false && $(native_field serviceReady.7) == true ]]
-        (( $(native_field bootStatus.0) == 0xde71ce55 && $(native_field csts.1) == 1 ))
+        if [[ $comparison == paired ]]; then
+            (( $(native_field bootStatus.0) == 0xde71ce55 && $(native_field csts.1) == 1 ))
+        fi
         expected=false
         if [[ $profile == masked ]]; then expected=true; fi
         [[ $(native_field firstMasked) == $expected ]]
@@ -76,9 +94,12 @@ for profile in endpoint ap-first masked smp; do
         rm -f "$out/"{paired,control}.img
         (( ++successes ))
     done
-    if [[ ${3:-} == --native-delays ]]; then
+    if (( sweep )); then
         (( successes == 125 && bootTimeouts == 36 && enableTimeouts == 30 && readTimeouts == 25 ))
-        print "Verified paired $profile cases (success=$successes bootTimeout=$bootTimeouts enableTimeout=$enableTimeouts readTimeout=$readTimeouts)"
+        print "Verified $comparison $profile cases (success=$successes bootTimeout=$bootTimeouts enableTimeout=$enableTimeouts readTimeout=$readTimeouts)"
+    elif [[ $comparison == stepped ]]; then
+        (( successes == 3 && bootTimeouts == 1 && enableTimeouts == 1 && readTimeouts == 1 ))
+        print "Verified stepped $profile with $reads reads at 0/0/0, 2/3/4 and 4/4/4, and three timeouts"
     else
         (( successes == 3 && bootTimeouts == 1 && enableTimeouts == 1 && readTimeouts == 1 ))
         print "Verified native ANS2 $profile at three timing settings with $reads reads and three separate timeouts"
@@ -111,8 +132,15 @@ for lba in 0 6; do
     cp "$out/test.img" "$out/different.img"
     byte=$(od -An -tu1 -j "$offset" -N 1 "$out/test.img")
     printf "\\$(printf '%03o' $((byte ^ 1)))" | dd of="$out/different.img" bs=1 seek="$offset" conv=notrunc 2>/dev/null
-    for source in native native-io; do
-        if "$lab" storage-volume-endpoint "$inputs" "$out/test.img" "$out/unexpected.img" "--$source=$out/different.img" \
+    sources=(native native-io)
+    input="$out/different.img"
+    if [[ $comparison == stepped ]]; then
+        sources=(native-stepped)
+        input="$out/different-$lba.img"
+        "$lab" storage-media "$out/different.img" "$input" > "$out/layout.json"
+    fi
+    for source in $sources; do
+        if "$lab" storage-volume-endpoint "$inputs" "$out/test.img" "$out/unexpected.img" "--$source=$input" \
             > "$out/rejected.json" 2> "$out/rejected.err"; then
             print -u2 "Accepted mismatched $source data at LBA $lba"
             exit 1
@@ -122,6 +150,9 @@ for lba in 0 6; do
     done
 done
 print "Verified rejection of divergent native data on the first GPT and APFS reads"
+if [[ $comparison == stepped ]]; then
+    [[ $(shasum -a 256 "$out/namespace.img") == "$diskHash" ]]
+fi
 if [[ ${3:-} != --root && ${3:-} != --metadata ]]; then
     rm -rf "$out"
     exit 0
