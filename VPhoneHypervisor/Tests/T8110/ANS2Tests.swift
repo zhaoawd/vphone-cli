@@ -27,6 +27,26 @@ func testANS2(_ board: VPhoneD16Board) throws {
         try exerciseANS2(board, ram: VPhoneANSMemory().dma, timed: stop)
     }
     print("Verified ANS2 boot, enable and first read delays, masked delivery and cancellation before DMA")
+    // Cancel at submission, after each intermediate step or after the
+    // CQ is visible but before the masked interrupt has been delivered.
+    for stop in [TimedRead.disable, .powerLoss, .withdrawAP] {
+        for elapsed in 0 ... 4 {
+            for display in [nil, frame] {
+                for profile in [VPhoneRTKit.StorageProfile.management, .endpoint1] {
+                    let memory = try VPhoneANSMemory(after: display)
+                    try memory.parameters.store(header, at: memory.parameters.base)
+                    do {
+                        try exerciseANS2(board, ram: memory.dma, parameters: memory.parameters.base,
+                                         timed: stop, restartAfter: elapsed, profile: profile)
+                        try check(try memory.parameters.copy(at: memory.parameters.base, count: header.count) == header)
+                    } catch {
+                        throw TestFailure("ANS restart \(stop) step \(elapsed), \(profile), display=\(display != nil): \(error)")
+                    }
+                }
+            }
+        }
+    }
+    print("Verified 60 ANS2 queue restarts at five first-read boundaries, two DMA layouts and two RTKit profiles")
     print("Verified pending ANS2 reads across clock stop, power loss and queue rebuild in both DMA layouts")
     print("Verified ANS2 offline accesses and queue restart after RTKit AP power withdrawal with PMGR active")
     let limit = try VPhoneDeviceRAM(base: control.base, size: (256 << 20) - 0x50000)
@@ -77,9 +97,10 @@ private enum TimedRead: CaseIterable {
 }
 
 private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, parameters: UInt64? = nil,
-                          timed: TimedRead? = nil) throws {
+                          timed: TimedRead? = nil, restartAfter: Int? = nil,
+                          profile: VPhoneRTKit.StorageProfile = .management) throws {
     let image = Data((0 ..< (4096 * 64)).map { UInt8(truncatingIfNeeded: $0 / 251) })
-    let bus = try VPhoneD16Bus(board: board)
+    let bus = try VPhoneD16Bus(board: board, storageProfile: profile)
     try rejects { try bus.attachANS(ram: ram, image: Data(count: 1)) }
     let delays = timed == nil ? VPhoneANS2.Delays() : .init(boot: 2, enable: 3, firstRead: 4)
     try bus.attachANS(ram: ram, image: image, delays: delays)
@@ -147,15 +168,24 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
             try set(register, valid, 8)
         }
     }
-    try set(0x14, 0x460001)
-    if timed != nil {
-        for _ in 0 ..< 3 {
-            try check(try read(0x14) == 0x460001 && read(0x1C) == 0 && !bus.irq)
-            try rejects { try set(0x2490C, 0) }
-            try bus.advanceANS()
+    func enableController() throws {
+        if restartAfter != nil {
+            let peer = try bus.coprocessor(.storage).service
+            let endpoints: Set<UInt8> = profile == .endpoint1 ? [0x20] : []
+            try check(peer.ready && peer.storageProfile == profile && peer.version == 12 && peer.started == endpoints)
         }
+        let priorEvents = bus.events
+        try set(0x14, 0x460001)
+        if timed != nil {
+            for _ in 0 ..< 3 {
+                try check(try read(0x14) == 0x460001 && read(0x1C) == 0 && !bus.irq)
+                try rejects { try set(0x2490C, 0) }
+                try bus.advanceANS()
+            }
+        }
+        try check(try read(0x1C) == 1 && read(0x28110, 8) == ioTCB && !bus.irq && bus.events == priorEvents)
     }
-    try check(try read(0x1C) == 1 && read(0x28110, 8) == ioTCB)
+    try enableController()
     try rejects { try set(0x24, 0) }
     try rejects { try set(0x24910, 0) } // No I/O queues yet.
     func post(_ tag: UInt16, _ opcode: UInt8, _ pointer: UInt64, _ low: UInt32, _ high: UInt32,
@@ -226,9 +256,17 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
         try rejects { try set(0x24910, 0) }
         try rejects { try set(0x28118, 0) }
         try check(try ram.copy(at: output, count: 4096) == before && ram.word(at: ioCQ + 8) == 0)
-        for _ in 1 ..< 4 {
+        let elapsed = restartAfter ?? 3
+        for _ in 0 ..< min(elapsed, 3) {
             try bus.advanceANS()
             try check(try !bus.irq && bus.events == events && ram.copy(at: ram.base, count: ram.size) == submitted)
+        }
+        var beforeReset = submitted
+        if elapsed == 4 {
+            try bus.advanceANS()
+            try checkEntry(0, 0, data: true)
+            try check(try !bus.irq && bus.events == events && ram.copy(at: output, count: 4096) == image[7 * 4096 ..< 8 * 4096])
+            beforeReset = try ram.copy(at: ram.base, count: ram.size)
         }
         switch timed {
         case .complete:
@@ -265,10 +303,65 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
             try check(try !bus.irq && ram.copy(at: ram.base, count: ram.size) == submitted)
             return
         }
-        for _ in 0 ..< 6 { try bus.advanceANS() }
+        for step in 0 ..< 6 {
+            if restartAfter != nil {
+                let ready = timed == .disable || step >= 2
+                try check(try read(0x1300) == (ready ? 0xDE71CE55 : 0) && !bus.irq && bus.events == events)
+                try check(try ram.copy(at: ram.base, count: ram.size) == beforeReset)
+            }
+            try bus.advanceANS()
+        }
         try set(0x10, 1)
         try check(try read(0x1C) == 0 && !bus.irq && bus.events == events)
-        try check(try ram.copy(at: ram.base, count: ram.size) == submitted)
+        try check(try ram.copy(at: ram.base, count: ram.size) == beforeReset)
+        guard restartAfter != nil else { return }
+
+        // Start a new queue pair on other pages in the same controller.
+        // The previous tag, doorbell and CQ head must no longer be usable.
+        try check(try read(0x1300) == 0xDE71CE55)
+        try rejects { try set(0x28118, 0) }
+        try rejects { try set(0x24910, 0) }
+        try rejects { try set(0x100C, 1) }
+        let retired = io
+        let oldQueues = try ram.copy(at: retired, count: 0x2000)
+        let oldBytes = try ram.copy(at: output, count: 4096)
+        io = admin + 0xA000
+        ioCQ = admin + 0xB000
+        let buffer = admin + UInt64(VPhoneANSMemory.queueBytes)
+        try ram.store(Data(count: 64), at: adminCQ)
+        try configure()
+        try set(0x28, admin, 8)
+        try enableController()
+        try post(0, 9, 0, 7, 0)
+        try complete(0, 0)
+        try post(1, 5, ioCQ, 0x30001, 3)
+        try complete(1, 1)
+        try post(2, 1, io, 0x30001, 0x10001)
+        try complete(2, 2)
+
+        // Reuse tag zero for a different LBA and both direct PRPs.
+        let sentinel = Data(repeating: 0xA5, count: 8192)
+        try ram.store(sentinel, at: buffer)
+        let emptyCQ = try ram.copy(at: ioCQ, count: 64)
+        try post(0, 2, buffer, 8, 0, 1, second: buffer + 4096, ns: 1, data: true)
+        try check(try !bus.irq && bus.events == events + 3 && ram.copy(at: buffer, count: 8192) == sentinel)
+        try check(try ram.copy(at: ioCQ, count: 64) == emptyCQ)
+        let restarted = try ram.copy(at: ram.base, count: ram.size)
+        for _ in 1 ..< 4 {
+            try bus.advanceANS()
+            try check(try !bus.irq && bus.events == events + 3 && ram.copy(at: ram.base, count: ram.size) == restarted)
+        }
+        try bus.advanceANS()
+        try check(try bus.irq && ram.copy(at: buffer, count: 8192) == image[8 * 4096 ..< 10 * 4096])
+        try complete(0, 0, data: true)
+        try post(0, 2, buffer, 10, 0, ns: 1, data: true)
+        try complete(1, 0, data: true)
+        try check(try ram.copy(at: buffer, count: 4096) == image[10 * 4096 ..< 11 * 4096])
+        try check(try ram.copy(at: buffer + 4096, count: 4096) == image[9 * 4096 ..< 10 * 4096])
+        let settled = try ram.copy(at: ram.base, count: ram.size)
+        for _ in 0 ..< 6 { try bus.advanceANS() }
+        try check(try !bus.irq && bus.events == events + 5 && ram.copy(at: ram.base, count: ram.size) == settled)
+        try check(try ram.copy(at: retired, count: 0x2000) == oldQueues && ram.copy(at: output, count: 4096) == oldBytes)
         return
     }
     try post(0, 2, output, 7, 0, 1, second: output + 0x5000, ns: 1, data: true)
