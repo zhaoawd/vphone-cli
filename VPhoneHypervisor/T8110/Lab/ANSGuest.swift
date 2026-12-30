@@ -25,6 +25,8 @@ struct VPhoneANSGuest {
         case wrap = "storage-wrap"
         case route = "storage-route"
         case startup = "storage-startup"
+        case readiness = "storage-readiness"
+        case lateIOP = "storage-readiness-late-iop"
         case wrongASC = "storage-startup-wrong-asc"
         case wrongNVMe = "storage-startup-wrong-nvme"
         case fourBatches = "storage-four-batches"
@@ -60,7 +62,8 @@ struct VPhoneANSGuest {
             }
         }
         var requiresFrame: Bool { control != nil && control?.role != .storage }
-        var checksStartup: Bool { self == .startup || wrongWindow != nil }
+        var checksReadiness: Bool { self == .readiness || self == .lateIOP }
+        var checksStartup: Bool { self == .startup || checksReadiness || wrongWindow != nil }
         var checksIRQ: Bool { self == .route || checksStartup || self == .fourBatches || control != nil }
         var wraps: Bool { self == .wrap || checksIRQ }
         var walksTree: Bool { self == .tree || wraps }
@@ -221,8 +224,12 @@ struct VPhoneANSGuest {
         let parameters = memory.parameters
         for (index, word) in values.enumerated() { try parameters.storeWord(word, at: parameters.base + UInt64(index * 8)) }
         if mode.checksIRQ {
-            // TreeGuest checks the IRQ route first, then the gate and both register windows.
-            try parameters.storeWord(mode.checksStartup ? 3 : 1, at: parameters.base + 136)
+            // Bits 0/1 select route and window checks in TreeGuest. Bits 2/3
+            // select intermediate ANS reads and the delayed IOP request.
+            var checks: UInt64 = mode.checksStartup ? 3 : 1
+            if mode.checksReadiness { checks |= 4 }
+            if mode == .lateIOP { checks |= 8 }
+            try parameters.storeWord(checks, at: parameters.base + 136)
         }
         if let window = mode.wrongWindow {
             // Substitute one descriptor word. The serialized tree stays unchanged.
@@ -269,6 +276,44 @@ struct VPhoneANSGuest {
                                             UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "ANS queue pages")
                 if let staging { return try staging.withGuestMapping(body) }
                 return try body()
+            }
+        }
+    }
+
+    // Pair each EL1 read with the state of the local management peer.
+    // Observation must not consume a mailbox reply or issue extra MMIO.
+    struct Readiness: Encodable {
+        struct Sample: Encodable {
+            let running: Bool
+            let iopPower, version: UInt16
+            let mapped: Bool
+            let apPower: UInt16
+            let status: UInt64
+        }
+        var boot = [Sample]()
+        var csts = [UInt64]()
+
+        mutating func observe(_ address: UInt64, value: UInt64, bus: VPhoneD16Bus, guest: VPhoneANSGuest) throws {
+            let base = bus.board.storage.nvme.base
+            guard address == base + 0x1300 || address == base + 0x1C else { return }
+            if csts.isEmpty {
+                try guest.verifyBeforeSetup()
+                guard bus.events == 1, try !bus.irq else { throw VPhoneT8110Error("Early IRQ during ANS setup") }
+            }
+            if address == base + 0x1300 {
+                let asc = try bus.coprocessor(.storage)
+                let peer = asc.service
+                guard csts.isEmpty, boot.count < 6, peer.ready == (boot.count == 5),
+                      value == (peer.ready ? 0xDE71_CE55 : 0) else {
+                    throw VPhoneT8110Error("Unexpected ANS boot status at sample \(boot.count)")
+                }
+                boot.append(Sample(running: asc.running, iopPower: peer.iopPower, version: peer.version ?? 0,
+                                   mapped: peer.endpointMapAcknowledged, apPower: peer.apPower, status: value))
+            } else {
+                guard boot.count == 6, csts.count < 3, value == (csts.count == 1 ? 1 : 0) else {
+                    throw VPhoneT8110Error("Unexpected ANS CSTS at sample \(csts.count)")
+                }
+                csts.append(value)
             }
         }
     }

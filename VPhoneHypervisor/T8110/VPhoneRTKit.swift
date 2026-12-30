@@ -51,12 +51,13 @@ struct VPhoneRTKit {
 
     let role: Role
     private var phase = Phase.hello
-    private var iopPower: UInt16 = 0
-    private var apPower: UInt16 = 0
+    private(set) var iopPower: UInt16 = 0
+    private(set) var apPower: UInt16 = 0
     private var initialized = false
     private(set) var version: UInt16?
     private(set) var started = Set<UInt8>()
-    var ready: Bool { phase == .online && iopPower == 0x20 && apPower == 0x20 }
+    var endpointMapAcknowledged: Bool { phase == .online }
+    var ready: Bool { endpointMapAcknowledged && iopPower == 0x20 && apPower == 0x20 }
     var canNotify: Bool { role == .graphics && ready && initialized && started.contains(0x20) }
     // Retain the synthetic 11...12 GFX and ANS controls. D16AP 24A437
     // DCP and both isolated G14P images offered only 12. VPhoneGFXFIFO

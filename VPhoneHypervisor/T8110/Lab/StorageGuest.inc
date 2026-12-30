@@ -18,6 +18,12 @@ LansPower:
     b.ne Lfailed
     subs w11, w11, #1
     b.ne LansPower
+    ldr w9, [x12, #136]
+    tbz w9, #2, LansStartASC
+    ldr x8, [x12, #40]
+    ldr w8, [x8, #0x1300]
+    cbnz w8, Lfailed
+LansStartASC:
     ldr x14, [x12, #32]
     ldp x21, x22, [x12, #48]
     ldr x23, [x12, #64]
@@ -26,11 +32,29 @@ LansPower:
     add x14, x14, #8, lsl #12
     adr x15, LansManagement
     adr x16, LansManagementEnd
+    tbz w9, #3, Lstep
+    adr x15, LansLateIOP
+    adr x16, LansLateIOPEnd
+    b Lstep
+
+// Between management messages the boot status must stay clear, even
+// after the endpoint map and one of the two power acknowledgments.
+LansNext:
+    cmp x15, x16
+    b.hs LansSetup
+    tbz w9, #2, Lstep
+    ldr x8, [x12, #40]
+    ldr w8, [x8, #0x1300]
+    cbnz w8, Lfailed
     b Lstep
 
 LansSetup:
     ldr x14, [x12, #40]
     ldr w8, [x14, #0x1300]
+    tbz w9, #2, LansCheckReady
+    ldr w9, [x14, #0x1c]
+    cbnz w9, Lfailed
+LansCheckReady:
     mov w9, #0xce55
     movk w9, #0xde71, lsl #16
     cmp w8, w9
@@ -404,3 +428,11 @@ LansManagement:
     .quad 0x0088000000000000, 0
     .quad 0x00b0000000000020, 0x00b0000000000020
 LansManagementEnd:
+// Keep the same five transactions, moving IOP power after AP power.
+LansLateIOP:
+    .quad 0, 0x00100000000c000b
+    .quad 0x00200000000c000c, 0x0088000000000001
+    .quad 0x0088000000000000, 0
+    .quad 0x00b0000000000020, 0x00b0000000000020
+    .quad 0x0060000000000220, 0x0070000000000020
+LansLateIOPEnd:

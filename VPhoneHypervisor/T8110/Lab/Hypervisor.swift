@@ -60,6 +60,7 @@ struct VPhoneD16Diagnostic {
         var treeCheck: TreeCheck?
         var ansRoute: ANSRoute?
         var startup: Startup?
+        var readiness: VPhoneANSGuest.Readiness?
         var frameRoute: FrameRoute?
         var comparedTreeBytes: UInt64?
         var storage: VPhoneANSGuest.Report?
@@ -414,7 +415,7 @@ struct VPhoneD16Diagnostic {
                         throw VPhoneT8110Error("Unexpected ANS interrupt route in the EL1 DeviceTree walk")
                     }
                     result.ansRoute = route
-                    if storage.mode == .startup {
+                    if storage.mode.checksStartup {
                         let gate = try get(HV_REG_X1)
                         let parameters = storage.memory.parameters
                         let base = try parameters.word(at: parameters.base + VPhoneANSGuest.Window.asc.offset)
@@ -425,6 +426,7 @@ struct VPhoneD16Diagnostic {
                             throw VPhoneT8110Error("Unexpected ANS startup values in the EL1 DeviceTree walk")
                         }
                         result.startup = Startup(ans: .init(gate: gate, base: base), nvme: nvme)
+                        if storage.mode.checksReadiness { result.readiness = .init() }
                     }
                     if storage.hasFrame {
                         let lines = try system(HV_SYS_REG_TPIDR_EL1)
@@ -440,6 +442,7 @@ struct VPhoneD16Diagnostic {
             }
         } else {
             let value = try bus.read(ipa, size: access.width)
+            if let storage { try result.readiness?.observe(ipa, value: value, bus: bus, guest: storage) }
             if access.reg != 31 { try set(register, vphone_mmio_load_result(access, value)) }
         }
         result.mmio += 1
@@ -618,6 +621,9 @@ struct VPhoneD16Diagnostic {
                     result.checkedBytes = checked
                 }
                 if let storage {
+                    if storage.mode.checksReadiness, result.readiness?.csts.count != 3 {
+                        throw VPhoneT8110Error("Incomplete ANS readiness sequence")
+                    }
                     let checksum = try get(frame == nil ? HV_REG_X13 : HV_REG_X2)
                     result.storage = try storage.verify(checksum, initial: initialQueues, batch: batch)
                 }

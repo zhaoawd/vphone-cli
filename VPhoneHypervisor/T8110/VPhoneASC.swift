@@ -6,6 +6,7 @@ final class VPhoneASC {
     private(set) var service: VPhoneRTKit
     private(set) var epoch: UInt64 = 0
     private var requests = [VPhoneRTKit.Request]()
+    var running: Bool { mailbox.running }
     var irqLevels: [Bool] { mailbox.irqLevels }
     var hasDisplayRequest: Bool {
         if case .display = requests.first { return true }

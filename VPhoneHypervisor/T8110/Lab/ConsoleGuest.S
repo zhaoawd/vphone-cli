@@ -90,9 +90,9 @@ Lread:
     cmp x19, x18
     b.ne Lfailed
 Lnext:
+    cbz x10, LansNext
     cmp x15, x16
     b.lo Lstep
-    cbz x10, LansSetup
     cbz w11, Lswap
     mov w20, #0x20
     str x24, [x14, #0x800]
