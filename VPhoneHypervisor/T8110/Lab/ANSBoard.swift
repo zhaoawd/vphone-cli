@@ -4,6 +4,14 @@ import Foundation
 /// The Swift bus drives the normal comparison. In direct I/O mode the AP
 /// uses the C board's queues, data and storage IRQ after controller enable.
 final class VPhoneANSBoard {
+    enum Mode: String, CaseIterable {
+        case paired = "--native="
+        case direct = "--native-io="
+        case file = "--native-file="
+
+        var guestIO: Bool { self != .paired }
+    }
+
     struct Report: Encodable {
         var bootStatus = [UInt64]()
         var rtkitReady = [Bool]()
@@ -14,17 +22,19 @@ final class VPhoneANSBoard {
         var firstComparedBytes = 0
         var firstMasked = false
         var guestIO: Bool?
+        var fileReadBytes: UInt64?
     }
 
     private let handle: OpaquePointer
     private let dma: UnsafeMutablePointer<UInt8>
     private let asc: VPhoneD16Device.Window
-    private let guestIO: Bool
+    private let mode: Mode
+    private var guestIO: Bool { mode.guestIO }
     private var report = Report()
     private var masked = false
     private var enabled = false
 
-    init(board: VPhoneD16Board, ram: VPhoneDeviceRAM, media: VPhoneANSMedia, guestIO: Bool) throws {
+    init(board: VPhoneD16Board, ram: VPhoneDeviceRAM, mode: Mode, path: String) throws {
         guard let window = board.devices["ans"]?.windows.first,
               ram.size == VPhoneANSMemory.queueBytes + VPhoneANSMemory.payloadBytes else {
             throw VPhoneT8110Error("Missing native ANS diagnostic windows")
@@ -33,11 +43,23 @@ final class VPhoneANSBoard {
         config.dram_base = ram.base
         config.dram_size = UInt64(ram.size)
         config.headless_cpu_sink = true
-        guard let native = vphone_t8110_board_create(&config, nil, 0) else {
+        let media = try T8110Lab.readMedia(path, requireNamespace: mode == .file)
+        let created: OpaquePointer?
+        if mode == .file {
+            created = path.withCString { file in
+                var disk = config
+                disk.ans_disk_path = file
+                disk.ans_disk_readonly = true
+                return vphone_t8110_board_create(&disk, nil, 0)
+            }
+        } else {
+            created = vphone_t8110_board_create(&config, nil, 0)
+        }
+        guard let native = created else {
             throw VPhoneT8110Error("Could not create native ANS board")
         }
         let memory = vphone_t8110_board_ram(native)
-        let attached = media.image.withUnsafeBytes {
+        let attached = mode == .file || media.image.withUnsafeBytes {
             vphone_t8110_board_attach_ans_disk_memory(native, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, true)
         }
         guard attached, vphone_t8110_ram_size(memory) == config.dram_size,
@@ -49,7 +71,7 @@ final class VPhoneANSBoard {
         handle = native
         dma = pointer
         asc = window
-        self.guestIO = guestIO
+        self.mode = mode
         memset(dma + VPhoneANSMemory.queueBytes, 0xA5, VPhoneANSMemory.payloadBytes)
     }
 
@@ -199,7 +221,7 @@ final class VPhoneANSBoard {
         return payload.prefix(bytes)
     }
 
-    func verify(reads: Int) throws -> Report {
+    func verify(reads: Int, blocks: Int) throws -> Report {
         let result = stats
         guard !enabled, !masked, !pending, report.reads == reads, report.firstComparedBytes == 8192,
               report.commands == 6 + reads, report.interrupts == report.commands,
@@ -207,6 +229,11 @@ final class VPhoneANSBoard {
               result.ans_nvme_writes == 0, result.aic_events == report.interrupts,
               result.unhandled_mmio == 0 else { throw VPhoneT8110Error("Incomplete native ANS comparison") }
         if guestIO { report.guestIO = true }
+        let expectedBytes = mode == .file ? UInt64(blocks * VPhoneNVMMU.page) : 0
+        guard result.ans_file_read_bytes == expectedBytes else {
+            throw VPhoneT8110Error("Unexpected ANS namespace file read count")
+        }
+        if mode == .file { report.fileReadBytes = result.ans_file_read_bytes }
         return report
     }
 }

@@ -37,13 +37,44 @@ linear=$((4 + (blocks - 1 + 31) / 32))
 /sbin/fsck_apfs -n "$out/control.img" > "$out/check.log" 2>&1
 grep -Fq 'Checking the fsroot tree' "$out/check.log"
 
+backend=--native-io
+medium=$image
+sector=$(ans_reference volume.layout.sourceBlockBytes)
+first=$(ans_reference volume.layout.sourceFirstLBA)
+if [[ ${3:-} == --file ]]; then
+    backend=--native-file
+    medium="$out/namespace.img"
+    "$lab" storage-media "$image" "$medium" > "$out/source.json"
+    "$lab" storage-media "$medium" "$out/second.img" > "$out/namespace.json"
+    cmp "$medium" "$out/second.img"
+    sector=$(plutil -extract sourceBlockBytes raw -o - "$out/namespace.json")
+    first=$(plutil -extract sourceFirstLBA raw -o - "$out/namespace.json")
+    (( sector == 4096 && first == $(ans_reference volume.layout.firstLBA) ))
+    (( $(stat -f %z "$medium") == (blocks + 11) * 4096 ))
+    dd if="$medium" bs=4096 skip="$first" count="$blocks" 2>/dev/null | cmp - "$out/control.img"
+    diskHash=$(shasum -a 256 "$medium")
+    result=0
+    "$lab" storage-media "$image" "$medium" > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
+    [[ $result == 1 && ! -s "$out/rejected.json" && $(shasum -a 256 "$medium") == "$diskHash" ]]
+    grep -Fxq 'vphone-t8110-lab: ANS namespace already exists' "$out/rejected.err"
+    # A nonzero padding byte would be lost by normalizing the GPT again.
+    # Reject that input before the C board opens it as a raw namespace.
+    printf '\001' | dd of="$out/second.img" bs=1 seek=512 conv=notrunc 2>/dev/null
+    result=0
+    "$lab" storage-volume-endpoint "$inputs" "$image" "$out/unexpected.img" \
+        "--native-file=$out/second.img" > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
+    [[ $result == 1 && ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" ]]
+    grep -Fxq 'vphone-t8110-lab: Native ANS file requires a normalized 4 KiB namespace' "$out/rejected.err"
+    print "Verified repeatable 4 KiB GPT layout, intact partition, exclusive creation and file format rejection"
+fi
+
 # No listener without an explicit direct driver and a new session file.
 for control in shadow existing; do
     option="--native=$image"
     expected="ANS mount requires a new session file and direct native I/O"
     if [[ $control == existing ]]; then
         print -r -- "unchanged" > "$session"
-        option="--native-io=$image"
+        option="$backend=$medium"
         expected="Expected a new ANS mount session file"
     fi
     result=0
@@ -70,7 +101,7 @@ function check_mounted_inode() {
 function start_ans_mount() {
     local native=$1 attempt
     "$lab" storage-volume-$profile "$inputs" "$image" "$out/$profile.img" \
-        "--mount=$session" "--native-io=$native" > "$out/$profile.json" 2> "$out/lab.err" &
+        "--mount=$session" "$backend=$native" > "$out/$profile.json" 2> "$out/lab.err" &
     worker=$!
     for attempt in {1..200}; do
         if [[ -s $session ]]; then break; fi
@@ -85,11 +116,9 @@ function start_ans_mount() {
 # The first request spans a page boundary. The second one needs two
 # commands. A mismatch in its last command must withhold the entire reply.
 profile=endpoint
-sector=$(ans_reference volume.layout.sourceBlockBytes)
-first=$(ans_reference volume.layout.sourceFirstLBA)
 offset=$((sector * first + 33 * 4096))
-cp "$image" "$out/different.img"
-byte=$(od -An -tu1 -j "$offset" -N 1 "$image")
+cp "$medium" "$out/different.img"
+byte=$(od -An -tu1 -j "$offset" -N 1 "$medium")
 printf "\\$(printf '%03o' $((byte ^ 1)))" | dd of="$out/different.img" bs=1 seek="$offset" conv=notrunc 2>/dev/null
 start_ans_mount "$out/different.img"
 client=(/usr/bin/curl -q --noproxy '*' --proto '=http' --silent --max-time 5)
@@ -110,7 +139,7 @@ mv "$session" "$out/divergent.ranges"
 print "Verified unaligned range and no partial response after a second-command DMA mismatch"
 
 for profile in endpoint ap-first masked smp; do
-    start_ans_mount "$image"
+    start_ans_mount "$medium"
     diskutil image attach --readOnly --nobrowse --mountPoint "$mounted" "$url" > "$out/$profile.attach"
     atMount=$(( $(wc -l < "$session") - 1 ))
     (( atMount > 0 ))
@@ -166,6 +195,12 @@ for profile in endpoint ap-first masked smp; do
     (( $(ans_result volume.native.interrupts) == 6 + linear + reads ))
     (( $(ans_result timing.firstEvent) == 8 && $(ans_result volume.firstContainerEvent) == 11 ))
     [[ $(ans_result volume.native.guestIO) == true ]]
+    if [[ $backend == --native-file ]]; then
+        [[ $(shasum -a 256 "$medium") == "$diskHash" ]]
+        fileBytes=$(ans_result volume.native.fileReadBytes)
+        (( fileBytes == (11 + blocks + pages) * 4096 ))
+        print "Verified $profile with $fileBytes bytes read from the native namespace file"
+    fi
     if [[ $profile == masked ]]; then [[ $(ans_result volume.native.firstMasked) == true ]]; fi
     if [[ $profile == smp ]]; then (( $(ans_result cluster.acknowledged) == 192 )); fi
     print "Verified $profile read-only APFS mount with $atMount ranges at mount, $afterFiles after file reads, $requests total, $bytes bytes, $reads ANS reads and $pages DMA blocks"

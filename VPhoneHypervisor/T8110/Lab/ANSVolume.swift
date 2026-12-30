@@ -160,7 +160,7 @@ final class VPhoneANSVolume {
               metadata == nil || metadata?.report != nil,
               headerChecked, let firstContainerEvent, bytes == readback.count, readback == media.partition,
               checksum == media.layout.partitionCRC32 else { throw VPhoneT8110Error("Incomplete ANS volume readback") }
-        let comparison = try native?.verify(reads: reads)
+        let comparison = try native?.verify(reads: reads, blocks: transferred)
         phase = .verified
         return Report(layout: media.layout, queues: queues, ioReads: completed, ioBlocks: transferred,
                       cqWraps: completed / 4, firstContainerEvent: firstContainerEvent, lastReadBlocks: lastReadBlocks,

@@ -625,6 +625,7 @@ typedef struct vphone_t8110_board_stats {
     bool     paused;
     bool     gfx_pmgr_active;
     bool     dcp_pmgr_active;
+    uint64_t ans_file_read_bytes;  /* Complete reads from the file-backed namespace only. */
 } vphone_t8110_board_stats_t;
 
 typedef struct vphone_t8110_board vphone_t8110_board_t;

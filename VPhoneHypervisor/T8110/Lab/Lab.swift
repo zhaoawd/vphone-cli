@@ -5,19 +5,32 @@ struct T8110Lab {
     static func main() {
         do {
             var arguments = CommandLine.arguments
-            if arguments.count == 3, arguments[1] == "storage-media" {
-                try report(readMedia(arguments[2]).layout)
+            if (3 ... 4).contains(arguments.count), arguments[1] == "storage-media" {
+                let media = try readMedia(arguments[2])
+                if arguments.count == 4 {
+                    guard media.image.count <= VPhoneANSMedia.limit else {
+                        throw VPhoneT8110Error("Normalized ANS namespace exceeds the test image limit")
+                    }
+                    do {
+                        try media.image.write(to: URL(fileURLWithPath: arguments[3]), options: .withoutOverwriting)
+                    } catch CocoaError.fileWriteFileExists {
+                        throw VPhoneT8110Error("ANS namespace already exists")
+                    }
+                }
+                try report(media.layout)
                 return
             }
             if (5 ... 8).contains(arguments.count), let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]), mode.usesVolume {
-                let guestIO = arguments.count >= 6 && arguments.last?.hasPrefix("--native-io=") == true
-                let prefix = guestIO ? "--native-io=" : "--native="
+                let nativeMode = VPhoneANSBoard.Mode.allCases.first { option in
+                    arguments.count >= 6 && arguments.last?.hasPrefix(option.rawValue) == true
+                }
+                let guestIO = nativeMode?.guestIO == true
                 var nativeImage: String?
-                if arguments.count >= 6, arguments.last?.hasPrefix(prefix) == true {
+                if let nativeMode {
                     guard mode.storageProfile == .endpoint1 else {
                         throw VPhoneT8110Error("Native ANS comparison requires the two-page endpoint map")
                     }
-                    nativeImage = String(arguments.removeLast().dropFirst(prefix.count))
+                    nativeImage = String(arguments.removeLast().dropFirst(nativeMode.rawValue.count))
                 }
                 var session: String?
                 var metadataName: String?
@@ -48,9 +61,8 @@ struct T8110Lab {
                 let volume = VPhoneANSVolume(media, metadata: metadata, mount: mount)
                 let board = try VPhoneD16Board(directory: directory)
                 let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode, volume: volume, delays: delays)
-                if let nativeImage {
-                    volume.native = try VPhoneANSBoard(board: board, ram: storage.memory.dma,
-                                                       media: readMedia(nativeImage), guestIO: guestIO)
+                if let nativeMode, let nativeImage {
+                    volume.native = try VPhoneANSBoard(board: board, ram: storage.memory.dma, mode: nativeMode, path: nativeImage)
                 }
                 let result = try VPhoneD16Diagnostic.run(board, storage: storage)
                 try volume.save(arguments[4])
@@ -191,8 +203,8 @@ struct T8110Lab {
                 }
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
-                       vphone-t8110-lab storage-media <test.img>
-                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>|--mount=<new session file>] [--native=<second test.img>|--native-io=<second test.img>]
+                       vphone-t8110-lab storage-media <test.img> [new namespace.img]
+                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>|--mount=<new session file>] [--native=<second test.img>|--native-io=<second test.img>|--native-file=<namespace.img>]
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab h26-gfx-<mode> <firmware directory>
                        vphone-t8110-lab gfx-isolation
@@ -442,12 +454,17 @@ struct T8110Lab {
         try report(["sampleBytes": data.count])
     }
 
-    static func readMedia(_ path: String) throws -> VPhoneANSMedia {
+    static func readMedia(_ path: String, requireNamespace: Bool = false) throws -> VPhoneANSMedia {
         let url = URL(fileURLWithPath: path)
         guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw VPhoneT8110Error("Expected a disposable ANS disk image file")
         }
-        return try VPhoneANSMedia(readBytes(path, limit: VPhoneANSMedia.limit))
+        let data = try readBytes(path, limit: VPhoneANSMedia.limit)
+        let media = try VPhoneANSMedia(data)
+        if requireNamespace, data != media.image {
+            throw VPhoneT8110Error("Native ANS file requires a normalized 4 KiB namespace")
+        }
+        return media
     }
 
     static func readBytes(_ path: String, limit: Int) throws -> Data {

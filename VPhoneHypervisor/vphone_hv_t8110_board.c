@@ -1087,6 +1087,7 @@ typedef struct {
     uint64_t     cmds_total;
     uint64_t     reads_total;
     uint64_t     writes_total;
+    uint64_t     file_read_bytes;
     bool         trace;
 } ans_nvme_state_t;
 
@@ -2529,6 +2530,7 @@ static bool ans_disk_rw_locked(ans_nvme_state_t *n, uint64_t byte_off, uint8_t *
             }
             done += (size_t)r;
         }
+        if (!is_write) n->file_read_bytes += len;
         return true;
     }
     if (!n->disk_mem) return false;
@@ -3560,6 +3562,7 @@ void vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_boar
     out_stats->ans_nvme_cmds = board->ans_nvme.cmds_total;
     out_stats->ans_nvme_reads = board->ans_nvme.reads_total;
     out_stats->ans_nvme_writes = board->ans_nvme.writes_total;
+    out_stats->ans_file_read_bytes = board->ans_nvme.file_read_bytes;
     out_stats->ans_rtkit_ready = (board->ans_asc.rtk_phase >= 3U);
     pthread_mutex_unlock(&board->lock);
 
