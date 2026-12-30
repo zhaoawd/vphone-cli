@@ -4958,6 +4958,18 @@ void vphone_t8110_ap_sysregs_set_wake_cb(vphone_t8110_ap_sysregs_t *state,
     pthread_mutex_unlock(&state->lock);
 }
 
+void vphone_t8110_ap_sysregs_set_ctrr_range(vphone_t8110_ap_sysregs_t *state,
+                                            uint64_t ctrr_lower_pa,
+                                            uint64_t ctrr_upper_pa) {
+    if (!state) return;
+    pthread_mutex_lock(&state->lock);
+    for (uint32_t i = 0U; i < VPHONE_T8110_AP_SYSREGS_MAX_CPUS; i++) {
+        state->cpus[i].ctrr_lower = ctrr_lower_pa;
+        state->cpus[i].ctrr_upper = ctrr_upper_pa;
+    }
+    pthread_mutex_unlock(&state->lock);
+}
+
 void vphone_t8110_ap_sysregs_init(vphone_t8110_ap_sysregs_t *state,
                                   const vphone_t8110_ap_sysregs_profile_t *profile) {
     if (!state) return;
@@ -5143,7 +5155,7 @@ static bool ap_sysregs_read_locked(const vphone_t8110_ap_sysregs_profile_t *p,
             if (t->op2 == 2U) { *out_val = c->cntp_cval; return true; }
         }
     }
-    if (p->xnu_bootstrap) {
+    if (p->xnu_early || p->xnu_bootstrap) {
         if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 2U)) { c->ctrr_reads++; *out_val = c->ctrr_lock; return true; }
         if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 3U)) { c->ctrr_reads++; *out_val = c->ctrr_lower; return true; }
         if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 4U)) { c->ctrr_reads++; *out_val = c->ctrr_upper; return true; }
@@ -5288,7 +5300,7 @@ static bool ap_sysregs_write_locked(vphone_t8110_ap_sysregs_t *state,
         if (t->op2 == 1U) { c->cntp_ctl = val & 3ULL; c->cntp_writes++; return true; }
         if (t->op2 == 2U) { c->cntp_cval = val; c->cntp_writes++; return true; }
     }
-    if (p->xnu_bootstrap) {
+    if (p->xnu_early || p->xnu_bootstrap) {
         if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 2U)) { c->ctrr_lock = val; return true; }
         if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 3U)) { c->ctrr_lower = val; return true; }
         if (ap_sysreg_is(t, 3U, 4U, 15U, 2U, 4U)) { c->ctrr_upper = val; return true; }

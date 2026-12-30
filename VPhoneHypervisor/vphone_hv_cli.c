@@ -111,6 +111,9 @@ static void print_usage(const char *prog) {
            "  --fw-dir <dir>              Firmware directory (default: fw)\n"
            "  --board <vphone600|t8110>   Board hardware model (default: vphone600)\n"
            "  --t8110-direct-boot         Stage unmodified D16AP firmware from --fw-dir (with --board t8110)\n"
+           "  --ramdisk <path>            Optional raw/IM4P/IMG4 RAMDisk for T8110 direct boot (use with rd=md0)\n"
+           "  --trustcache <path>         Optional extra TrustCache to merge into T8110 StaticTrustCache\n"
+           "  --root-hash <path>          Optional SSV isys root_hash for T8110 /chosen/system-volume-auth-blob\n"
            "  --dfu                       Boot OpenAVB ROM in DFU mode with dynamic iBEC -> SPTM handoff\n"
            "  --rom <path>                OpenAVB boot ROM image path (required with --dfu)\n"
            "  --nvram <path>              Optional NVRAM storage path (SimpleVirtioBlock 0x30010000)\n"
@@ -207,6 +210,9 @@ int vphone_hv_cli_main(int argc, char **argv) {
         else if (!strcmp(a, "--shader-cache")) vphone_hv_g_shader_cache_path = argv[++i];
         else if (!strcmp(a, "--bench-json")) vphone_hv_g_bench_json_path = argv[++i];
         else if (!strcmp(a, "--disk")) { vphone_hv_g_disk_path = argv[++i]; vphone_hv_g_disk_explicit = true; }
+        else if (!strcmp(a, "--ramdisk")) vphone_hv_g_t8110_ramdisk_path = argv[++i];
+        else if (!strcmp(a, "--trustcache")) vphone_hv_g_t8110_trustcache_path = argv[++i];
+        else if (!strcmp(a, "--root-hash")) vphone_hv_g_t8110_root_hash_path = argv[++i];
         else if (!strcmp(a, "--vsock-sock")) vphone_hv_g_vsock_sock = argv[++i];
         else if (!strcmp(a, "--camera-sock")) vphone_hv_g_camera_sock = argv[++i];
         else if (!strcmp(a, "--usb-sock")) vphone_hv_g_usb_sock = argv[++i];

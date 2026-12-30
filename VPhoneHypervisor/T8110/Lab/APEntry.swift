@@ -429,6 +429,109 @@ enum VPhoneAPEntry {
         )
     }
 
+    struct UserspaceMapReport: Encodable {
+        let profile = "D16AP H28 EL0 userspace /sbin/launchd + TTBR0/CTRR-A/TrustCache v2 handoff, unpersonalized"
+        let ctrrALowerPA: String
+        let ctrrAUpperPA: String
+        let ctrrASpanBytes: UInt64
+        let trustCacheBasePA: String
+        let trustCacheBytes: UInt64
+        let sptmWriteSctlrVA: String
+        let sptmWriteTtbr0VA: String
+        let userT0SZ: UInt32
+        let userT0L1Entries: UInt32
+        let userT0MinAlignmentBytes: UInt32
+        let el0SprrPermMask: String
+        let el0VectorOffset: String
+        let pacBKeysBankedOnGXF: Bool
+        let requiredMachOFlags: [String]
+        let requiredCpuSubtype: String
+        let requiredDylinkerPath: String
+        let codeDirectoryVersion: String
+        let codeDirectoryPageShift: UInt32
+        let ramdiskBootArg: String
+        let ramdiskDeviceTreeProp: String
+        let ramdiskDefaultBytes: UInt64
+        let trustCacheVersion: UInt32
+    }
+
+    static func userspaceMap(_ plan: VPhoneD16BootPlan) throws -> UserspaceMapReport {
+        let ap = try VPhoneAPMemory(plan,
+                                    bytes: 1024 << 20,
+                                    virtualBase: VPhoneAPMemory.d16VirtualBase,
+                                    includeBootProperties: true,
+                                    includeUATCarveouts: true,
+                                    includeDARTIDs: true,
+                                    reserveShadowArena: true,
+                                    shadowArenaPages: 4096,
+                                    markBootCPURunning: true,
+                                    seedEntropy: true,
+                                    seedNVRAM: true,
+                                    includePlatformProperties: true,
+                                    commandLine: "serial=3 debug=0x14e -v rd=md0")
+        guard let code = ap.permissions.first(where: \.executable),
+              let tc = ap.report.regions.first(where: { $0.name == "TrustCache" }) else {
+            throw VPhoneT8110Error("Missing SPTM or TrustCache region for userspaceMap")
+        }
+        let roNames = Set(["BootKC-rx", "BootKC-bx", "BootKC-ro", "BootKC-rs"])
+        let roRegions = ap.report.regions.filter { roNames.contains($0.name) }
+        guard let lo = roRegions.map(\.address).min(),
+              let hiEnd = roRegions.map({ $0.address + UInt64($0.length) }).max(),
+              hiEnd > lo + 0x1000 else {
+            throw VPhoneT8110Error("Missing BootKC CTRR-A immutable span for userspaceMap")
+        }
+        let virtualBase = ap.virtualBase + (ap.report.monitorBase - ap.ram.base)
+        let (sctlrVA, ttbr0VA): (UInt64, UInt64) = try ap.ram.withReadOnlyMapping { pointer in
+            let startOff = Int(ap.report.monitorBase - ap.ram.base)
+            let endOff = Int(code.range.upperBound - ap.ram.base)
+            func findUnique3(_ w0: UInt32, _ w1: UInt32, _ w2: UInt32) -> UInt64? {
+                var match: UInt64?
+                var off = startOff
+                while off + 12 <= endOff {
+                    let a = pointer.load(fromByteOffset: off, as: UInt32.self).littleEndian
+                    let b = pointer.load(fromByteOffset: off + 4, as: UInt32.self).littleEndian
+                    let c = pointer.load(fromByteOffset: off + 8, as: UInt32.self).littleEndian
+                    if a == w0 && b == w1 && c == w2 {
+                        if match != nil { return nil }
+                        match = virtualBase + UInt64(off + 4 - startOff)
+                    }
+                    off += 4
+                }
+                return match
+            }
+            guard let s = findUnique3(0xd503_245f, 0xd518_1000, 0xd65f_03c0),
+                  let t = findUnique3(0xd503_245f, 0xd518_2000, 0xd65f_03c0) else {
+                throw VPhoneT8110Error("Failed to locate SPTM SCTLR_EL1/TTBR0_EL1 write stubs")
+            }
+            return (s, t)
+        }
+        func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+        return UserspaceMapReport(
+            ctrrALowerPA: hex(lo),
+            ctrrAUpperPA: hex(hiEnd - 0x1000),
+            ctrrASpanBytes: hiEnd - lo,
+            trustCacheBasePA: hex(tc.address),
+            trustCacheBytes: UInt64(tc.length),
+            sptmWriteSctlrVA: hex(sctlrVA),
+            sptmWriteTtbr0VA: hex(ttbr0VA),
+            userT0SZ: 21,
+            userT0L1Entries: 128,
+            userT0MinAlignmentBytes: 1024,
+            el0SprrPermMask: hex(0x2010_0020_3010_0000),
+            el0VectorOffset: hex(0x400),
+            pacBKeysBankedOnGXF: true,
+            requiredMachOFlags: ["MH_DYLDLINK", "MH_PIE"],
+            requiredCpuSubtype: "arm64e",
+            requiredDylinkerPath: "/usr/lib/dyld",
+            codeDirectoryVersion: hex(0x20400),
+            codeDirectoryPageShift: 14,
+            ramdiskBootArg: "rd=md0",
+            ramdiskDeviceTreeProp: "/chosen/memory-map/RAMDisk",
+            ramdiskDefaultBytes: 4 * 1024 * 1024,
+            trustCacheVersion: 2
+        )
+    }
+
     static func run(_ ap: VPhoneAPMemory, mode: Mode) throws -> VPhoneFirmwareEntry.Observation {
         let ram = ap.ram
         let page = VPhoneDeviceRAM.pageSize

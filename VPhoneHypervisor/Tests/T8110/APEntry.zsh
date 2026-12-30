@@ -303,3 +303,24 @@ smap=$("$lab" ap-storage-map "$inputs")
 [[ $(print -r -- "$smap" | jq -r '.sptmAppleBarrierVA') == 0xfffffff0* ]]
 [[ $(print -r -- "$smap" | jq -r '.nvramNamespaceID') == 255 ]]
 print "ap-storage-map reproduced H27 SPMI/ANS2/SART3/NVMe/AES/SPTM anchors"
+
+umap=$("$lab" ap-userspace-map "$inputs")
+[[ $(print -r -- "$umap" | jq -r '.ctrrALowerPA') == 0x80* ]]
+[[ $(print -r -- "$umap" | jq -r '.ctrrAUpperPA') == 0x80* ]]
+(( $(print -r -- "$umap" | jq -r '.ctrrASpanBytes') > 0 ))
+[[ $(print -r -- "$umap" | jq -r '.trustCacheBasePA') == 0x80* ]]
+[[ $(print -r -- "$umap" | jq -r '.sptmWriteSctlrVA') == 0xfffffff0* ]]
+[[ $(print -r -- "$umap" | jq -r '.sptmWriteTtbr0VA') == 0xfffffff0* ]]
+[[ $(print -r -- "$umap" | jq -r '.userT0SZ') == 21 ]]
+[[ $(print -r -- "$umap" | jq -r '.userT0L1Entries') == 128 ]]
+[[ $(print -r -- "$umap" | jq -r '.userT0MinAlignmentBytes') == 1024 ]]
+[[ $(print -r -- "$umap" | jq -r '.el0SprrPermMask') == 0x2010002030100000 ]]
+[[ $(print -r -- "$umap" | jq -r '.el0VectorOffset') == 0x400 ]]
+[[ $(print -r -- "$umap" | jq -r '.pacBKeysBankedOnGXF') == true ]]
+[[ $(print -r -- "$umap" | jq -r '.requiredCpuSubtype') == arm64e ]]
+[[ $(print -r -- "$umap" | jq -r '.requiredDylinkerPath') == /usr/lib/dyld ]]
+[[ $(print -r -- "$umap" | jq -r '.codeDirectoryVersion') == 0x20400 ]]
+[[ $(print -r -- "$umap" | jq -r '.codeDirectoryPageShift') == 14 ]]
+[[ $(print -r -- "$umap" | jq -r '.ramdiskBootArg') == rd=md0 ]]
+[[ $(print -r -- "$umap" | jq -r '.trustCacheVersion') == 2 ]]
+print "ap-userspace-map reproduced H28 EL0 userspace/TTBR0/CTRR-A/TrustCache anchors"

@@ -74,6 +74,13 @@ bool vphone_hv_g_t8110_spawn_workers = false;
 bool vphone_hv_g_t8110_enable_ap_sysregs = false;
 bool vphone_hv_g_t8110_direct_boot = false;
 const char *vphone_hv_g_t8110_boot_args = NULL;
+const char *vphone_hv_g_t8110_ramdisk_path = NULL;
+const uint8_t *vphone_hv_g_t8110_ramdisk_bytes = NULL;
+size_t vphone_hv_g_t8110_ramdisk_len = 0U;
+const char *vphone_hv_g_t8110_trustcache_path = NULL;
+const uint8_t (*vphone_hv_g_t8110_extra_cdhashes)[20] = NULL;
+size_t vphone_hv_g_t8110_extra_cdhash_count = 0U;
+const char *vphone_hv_g_t8110_root_hash_path = NULL;
 uint64_t vphone_hv_g_t8110_entry_pa = 0ULL;
 uint64_t vphone_hv_g_t8110_boot_arg_pa = 0ULL;
 vphone_t8110_board_t *vphone_hv_g_t8110_board = NULL;
@@ -482,6 +489,13 @@ void vphone_hv_reset_globals(void) {
     vphone_hv_g_t8110_enable_ap_sysregs = false;
     vphone_hv_g_t8110_direct_boot = false;
     vphone_hv_g_t8110_boot_args = NULL;
+    vphone_hv_g_t8110_ramdisk_path = NULL;
+    vphone_hv_g_t8110_ramdisk_bytes = NULL;
+    vphone_hv_g_t8110_ramdisk_len = 0U;
+    vphone_hv_g_t8110_trustcache_path = NULL;
+    vphone_hv_g_t8110_extra_cdhashes = NULL;
+    vphone_hv_g_t8110_extra_cdhash_count = 0U;
+    vphone_hv_g_t8110_root_hash_path = NULL;
     vphone_hv_g_t8110_entry_pa = 0ULL;
     vphone_hv_g_t8110_boot_arg_pa = 0ULL;
     vphone_hv_g_t8110_board = NULL;
@@ -702,7 +716,7 @@ void vphone_hv_teardown_engine(bool print_stats) {
                 gs = vphone_hv_g_t8110_boot_stats;
                 pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
                 if (gs.valid) {
-                    printf("[T8110-BOOT] stop=%s pc=0x%llx ipa=0x%llx esr=0x%llx insn=0x%08x sysreg=%s vbar=0x%llx genter=%llu gexit=%llu txm_svc=%llu el2=%llu sync_fwd=%llu shadow=(rebuilds=%llu hits=%llu) pmu=%llu ctrr=%llu ipi=%llu panic=\"%s\"\n",
+                    printf("[T8110-BOOT] stop=%s pc=0x%llx ipa=0x%llx esr=0x%llx insn=0x%08x sysreg=%s vbar=0x%llx genter=%llu gexit=%llu txm_svc=%llu el0=(svc=%llu flt=%llu t0=%llu) el2=%llu sync_fwd=%llu shadow=(rebuilds=%llu hits=%llu) pmu=%llu ctrr=%llu ipi=%llu panic=\"%s\"\n",
                            gs.last_stop_reason, (unsigned long long)gs.last_stop_pc,
                            (unsigned long long)gs.last_stop_ipa,
                            (unsigned long long)gs.last_stop_esr,
@@ -710,7 +724,10 @@ void vphone_hv_teardown_engine(bool print_stats) {
                            gs.last_stop_sysreg[0] ? gs.last_stop_sysreg : "-",
                            (unsigned long long)gs.last_vector_base,
                            (unsigned long long)gs.genter_count, (unsigned long long)gs.gexit_count,
-                           (unsigned long long)gs.txm_svc_count, (unsigned long long)gs.el2_ops,
+                           (unsigned long long)gs.txm_svc_count,
+                           (unsigned long long)gs.el0_svc_count, (unsigned long long)gs.el0_fault_count,
+                           (unsigned long long)gs.shadow_ttbr0_leaf_count,
+                           (unsigned long long)gs.el2_ops,
                            (unsigned long long)gs.guest_sync_vectors_forwarded,
                            (unsigned long long)gs.shadow_rebuilds, (unsigned long long)gs.shadow_cache_hits,
                            (unsigned long long)gs.pmu_writes, (unsigned long long)gs.ctrr_reads,
@@ -903,12 +920,48 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
         /* Emulate iBoot's AIC2 enable (+0x14 = 1) before handing off to SPTM/XNU. */
         (void)vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board,
                                             VPHONE_T8110_AIC_BASE + 0x14ULL, 4U, 1ULL);
-        if (!vphone_t8110_boot_stage_firmware(vphone_t8110_board_ram(vphone_hv_g_t8110_board),
-                                              vphone_hv_g_fw_dir,
-                                              vphone_hv_g_t8110_boot_args,
-                                              &vphone_hv_g_t8110_boot_layout,
-                                              err_buf, err_cap)) {
+        vphone_t8110_trustcache_entry_t *extra_entries = NULL;
+        if (vphone_hv_g_t8110_extra_cdhashes && vphone_hv_g_t8110_extra_cdhash_count > 0U) {
+            extra_entries = calloc(vphone_hv_g_t8110_extra_cdhash_count, sizeof(*extra_entries));
+            if (!extra_entries) {
+                vphone_hv_set_err(err_buf, err_cap, "out of memory for extra TrustCache entries");
+                return -1;
+            }
+            for (size_t i = 0U; i < vphone_hv_g_t8110_extra_cdhash_count; i++) {
+                memcpy(extra_entries[i].cdhash, vphone_hv_g_t8110_extra_cdhashes[i], 20U);
+                extra_entries[i].hash_type = 2U; /* CS_HASHTYPE_SHA256 */
+                extra_entries[i].flags = 0U;
+                extra_entries[i].constraint_category = 0U;
+                extra_entries[i].reserved = 0U;
+            }
+        }
+        vphone_t8110_boot_options_t boot_opts = {
+            .command_line = vphone_hv_g_t8110_boot_args,
+            .ramdisk_path = vphone_hv_g_t8110_ramdisk_path,
+            .ramdisk_bytes = vphone_hv_g_t8110_ramdisk_bytes,
+            .ramdisk_len = vphone_hv_g_t8110_ramdisk_len,
+            .extra_trustcache_path = vphone_hv_g_t8110_trustcache_path,
+            .extra_tc_entries = extra_entries,
+            .extra_tc_entry_count = vphone_hv_g_t8110_extra_cdhash_count,
+            .root_hash_path = vphone_hv_g_t8110_root_hash_path,
+        };
+        bool staged = vphone_t8110_boot_stage_firmware_ex(
+            vphone_t8110_board_ram(vphone_hv_g_t8110_board),
+            vphone_hv_g_fw_dir,
+            &boot_opts,
+            &vphone_hv_g_t8110_boot_layout,
+            err_buf, err_cap);
+        free(extra_entries);
+        if (!staged) {
             return -1;
+        }
+        /* Seed CTRR_A_LWR_EL1 / CTRR_A_UPR_EL1 to the immutable BootKC-rx..BootKC-rs physical
+         * range so XNU's machine_init (rorgn_begin/rorgn_end) and post-lockdown zalloc_ro_mut
+         * recognize kernel const data without requiring synthetic AMCC lock-regs in DT. */
+        if (vphone_hv_g_t8110_boot_layout.ctrr_a_upper_pa > vphone_hv_g_t8110_boot_layout.ctrr_a_lower_pa) {
+            vphone_t8110_ap_sysregs_set_ctrr_range(vphone_t8110_board_ap_sysregs(vphone_hv_g_t8110_board),
+                                                   vphone_hv_g_t8110_boot_layout.ctrr_a_lower_pa,
+                                                   vphone_hv_g_t8110_boot_layout.ctrr_a_upper_pa);
         }
         vphone_hv_g_t8110_boot_layout_valid = true;
     }

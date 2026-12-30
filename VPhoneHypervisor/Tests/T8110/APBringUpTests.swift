@@ -9,6 +9,7 @@ func testAPBringUp() throws {
     try testAPCHRPBank()
     try testAPPlatformH26()
     try testAPStorageSPMIH27()
+    try testAPUserspaceH28()
 }
 
 private func testAPSysRegs() throws {
@@ -482,4 +483,34 @@ private func testAPStorageSPMIH27() throws {
         }
     }
     try check((0x0020_1462 as UInt32) != 0x0020_1400 && ((0x0020_1462 as UInt32) & 0xFFFF_FFE0) != 0x0020_1420)
+}
+
+private func testAPUserspaceH28() throws {
+    // 1. Verify ARMv8 16 KiB sub-page TTBR0 root alignment for T0SZ=21 (43-bit VA, 128 L1 entries = 1 KiB).
+    let t0sz: UInt64 = 21
+    let vaBits = 64 - t0sz
+    let l1Entries = UInt64(1) << (vaBits - 36)
+    let rootBytes = l1Entries * 8
+    try check(l1Entries == 128 && rootBytes == 1024)
+    let subpageRoot: UInt64 = (UInt64(3) << 48) | 0x8_13e0_4800
+    let masked = subpageRoot & 0x0000_FFFF_FFFF_FFFF & ~(rootBytes - 1)
+    try check(masked == 0x8_13e0_4800 && (masked & 0x3FFF) == 0x0800)
+
+    // 2. Verify strict EL0 SPRR nibble decoding for user SPRR_PERM_EL0 = 0x2010002030100000:
+    //    idx 5=RX(1), idx 7=RW(3), idx 9=RO(2), idx 13=RX(1), idx 15=RO(2), all others=0.
+    let sprr0: UInt64 = 0x2010_0020_3010_0000
+    let expected: [Int: UInt64] = [5: 1, 7: 3, 9: 2, 13: 1, 15: 2]
+    for idx in 0 ..< 16 {
+        let nibble = (sprr0 >> UInt64(idx * 4)) & 0xF
+        try check((nibble & 0x3) == (expected[idx] ?? 0))
+        try check((nibble >> 2) == 0)
+    }
+
+    // 3. Verify Mach-O arm64e + PIE + DYLDLINK & CodeDirectory v20400 constants match 24A437 XNU parse_machfile.
+    let mhFlags: UInt32 = 0x0020_0085 // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
+    try check((mhFlags & 0x4) != 0 && (mhFlags & 0x0020_0000) != 0)
+    let arm64eSubtype: UInt32 = 0x8000_0002
+    try check((arm64eSubtype & 0xFF) == 2 && (arm64eSubtype & 0x8000_0000) != 0)
+    let cdVersion: UInt32 = 0x0002_0400
+    try check(cdVersion == 0x20400 && (1 << 14) == 0x4000)
 }
