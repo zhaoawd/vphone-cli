@@ -9,6 +9,7 @@ final class VPhoneANSVolume {
         let ioReads, ioBlocks, cqWraps, firstContainerEvent, lastReadBlocks, partitionBytes: Int
         let crc32: UInt32
         let native: VPhoneANSBoard.Report?
+        let metadata: VPhoneANSMetadata.Report?
     }
 
     private enum Phase { case idle, waiting, polled, posted, delivered, invalidated, acknowledged, stopped, verified }
@@ -21,23 +22,31 @@ final class VPhoneANSVolume {
     private var window = Data(repeating: 0xA5, count: VPhoneANSMemory.payloadBytes)
     private var readback = Data()
     let media: VPhoneANSMedia
+    let metadata: VPhoneANSMetadata?
     let reads: Int
     var native: VPhoneANSBoard?
 
-    init(_ media: VPhoneANSMedia) {
+    init(_ media: VPhoneANSMedia, metadata: VPhoneANSMetadata? = nil) {
         self.media = media
+        self.metadata = metadata
         let max = VPhoneNVMMU.maxBlocks
-        reads = 4 + (media.layout.partitionBlocks - 1 + max - 1) / max
+        reads = 4 + (media.layout.partitionBlocks - 1 + max - 1) / max + (metadata?.reads ?? 0)
     }
 
+    private var metadataReads: Int { metadata?.reads ?? 0 }
+
     private var extent: (lba: Int, count: Int) {
-        switch completed {
+        if let metadata, (3 ..< 3 + metadata.reads).contains(completed) {
+            return (media.layout.firstLBA + metadata.block(at: completed - 3), 1)
+        }
+        let linear = completed < 3 ? completed : completed - metadataReads
+        switch linear {
         case 0: return (0, 2) // PMBR and primary GPT header
         case 1: return (2, 4)
         case 2: return (media.layout.namespaceBlocks - 5, 5)
         case 3: return (media.layout.firstLBA, 1) // Probe NXSB before reading the rest of the container
         default:
-            let offset = 1 + (completed - 4) * VPhoneNVMMU.maxBlocks
+            let offset = 1 + (linear - 4) * VPhoneNVMMU.maxBlocks
             return (media.layout.firstLBA + offset, min(VPhoneNVMMU.maxBlocks, media.layout.partitionBlocks - offset))
         }
     }
@@ -105,7 +114,14 @@ final class VPhoneANSVolume {
         guard cq.u32(0) == 0, cq.u16(10) == 1, cq.u16(12) == slot, cq.u16(14) == 1 - (completed / 4) % 2,
               bytes == window else { throw VPhoneT8110Error("ANS volume CQ or DMA mismatch at LBA \(lba)") }
         let paired = try native?.capture(slot: slot, lba: lba, count: count, completion: cq, window: bytes)
-        if completed >= 3 { readback.append(paired ?? bytes.prefix(count * page)) }
+        if completed >= 3 {
+            let data = paired ?? bytes.prefix(count * page)
+            if let metadata, completed < 3 + metadata.reads {
+                try metadata.capture(data, index: completed - 3)
+            } else {
+                readback.append(data)
+            }
+        }
         transferred += count
         lastReadBlocks = count
         phase = masked ? .polled : .posted
@@ -124,14 +140,15 @@ final class VPhoneANSVolume {
     }
 
     func verify(_ checksum: UInt64, bytes: UInt64, queues: VPhoneANSGuest.Report.Queues) throws -> Report {
-        guard phase == .stopped, completed == reads, transferred == media.layout.namespaceBlocks,
+        guard phase == .stopped, completed == reads, transferred == media.layout.namespaceBlocks + metadataReads,
+              metadata == nil || metadata?.report != nil,
               headerChecked, let firstContainerEvent, bytes == readback.count, readback == media.partition,
               checksum == media.layout.partitionCRC32 else { throw VPhoneT8110Error("Incomplete ANS volume readback") }
         let comparison = try native?.verify(reads: reads)
         phase = .verified
         return Report(layout: media.layout, queues: queues, ioReads: completed, ioBlocks: transferred,
                       cqWraps: completed / 4, firstContainerEvent: firstContainerEvent, lastReadBlocks: lastReadBlocks,
-                      partitionBytes: readback.count, crc32: UInt32(checksum), native: comparison)
+                      partitionBytes: readback.count, crc32: UInt32(checksum), native: comparison, metadata: metadata?.report)
     }
 
     func verifiedReadback() throws -> Data {

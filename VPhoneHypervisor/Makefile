@@ -68,6 +68,9 @@ test-dt: $(OUT)/vphone_hv_fw.o
 T8110_SRC := $(wildcard T8110/*.swift)
 T8110_TESTS := $(wildcard Tests/T8110/*.swift)
 T8110_LAB := $(wildcard T8110/Lab/*.swift)
+# Share the existing offline APFS reader with the research harness only.
+T8110_LAB += ../VPhoneKit/VPhoneCoreKit/Firmware/VPhoneAPFSInodeTable.swift \
+             ../VPhoneKit/VPhoneCoreKit/Firmware/VPhoneAPFSSnapshot.swift
 T8110_COMMON := $(T8110_SRC) $(OUT)/vphone_hv_fw.o $(OUT)/vphone_hv_frame.o $(OUT)/vphone_hv_t8110_coproc.o $(OUT)/vphone_hv_qos.o T8110/Bridge.h vphone_hv_mmio_access.h vphone_hv_t8110_coproc.h Makefile
 T8110_LINK := -lcompression -lbsm -lpthread -framework Hypervisor -framework Metal -framework IOSurface -framework QuartzCore -framework CoreGraphics -framework ImageIO
 T8110_SWIFT := xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.2 \
@@ -207,10 +210,10 @@ test-t8110-storage-volume: t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@zsh Tests/T8110/StorageVolume.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
 
-.PHONY: test-t8110-storage-native test-t8110-storage-root
-test-t8110-storage-native test-t8110-storage-root: t8110-lab
+.PHONY: test-t8110-storage-native test-t8110-storage-root test-t8110-storage-metadata
+test-t8110-storage-native test-t8110-storage-root test-t8110-storage-metadata: t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
-	@zsh Tests/T8110/StorageNative.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" $(if $(filter test-t8110-storage-root,$@),--root)
+	@zsh Tests/T8110/StorageNative.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" $(patsubst test-t8110-storage-%,--%,$(filter-out test-t8110-storage-native,$@))
 
 .PHONY: test-t8110-storage-delays
 test-t8110-storage-delays: t8110-lab

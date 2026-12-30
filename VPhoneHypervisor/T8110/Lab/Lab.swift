@@ -9,7 +9,7 @@ struct T8110Lab {
                 try report(readMedia(arguments[2]).layout)
                 return
             }
-            if (5 ... 7).contains(arguments.count), let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]), mode.usesVolume {
+            if (5 ... 8).contains(arguments.count), let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]), mode.usesVolume {
                 let guestIO = arguments.count >= 6 && arguments.last?.hasPrefix("--native-io=") == true
                 let prefix = guestIO ? "--native-io=" : "--native="
                 var nativeImage: String?
@@ -18,6 +18,12 @@ struct T8110Lab {
                         throw VPhoneT8110Error("Native ANS comparison requires the two-page endpoint map")
                     }
                     nativeImage = String(arguments.removeLast().dropFirst(prefix.count))
+                }
+                var metadataName: String?
+                if arguments.count >= 6, arguments.last?.hasPrefix("--metadata=") == true {
+                    let name = String(arguments.removeLast().dropFirst("--metadata=".count))
+                    guard !name.isEmpty else { throw VPhoneT8110Error("Missing APFS metadata volume name") }
+                    metadataName = name
                 }
                 guard arguments.count <= 6 else { throw VPhoneT8110Error("Unexpected ANS volume argument") }
                 var delays = arguments.count == 6 ? try VPhoneANS2.Delays(volumeOption: arguments[5]) : nil
@@ -29,7 +35,9 @@ struct T8110Lab {
                     delays = requested
                 }
                 let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
-                let volume = try VPhoneANSVolume(readMedia(arguments[3]))
+                let media = try readMedia(arguments[3])
+                let metadata = try metadataName.map { try VPhoneANSMetadata(media: media, name: $0) }
+                let volume = VPhoneANSVolume(media, metadata: metadata)
                 let board = try VPhoneD16Board(directory: directory)
                 let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode, volume: volume, delays: delays)
                 if let nativeImage {
@@ -176,7 +184,7 @@ struct T8110Lab {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab storage-media <test.img>
-                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--native=<second test.img>|--native-io=<second test.img>]
+                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>] [--native=<second test.img>|--native-io=<second test.img>]
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab h26-gfx-<mode> <firmware directory>
                        vphone-t8110-lab gfx-isolation

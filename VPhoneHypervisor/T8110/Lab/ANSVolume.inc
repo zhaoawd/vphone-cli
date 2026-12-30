@@ -80,6 +80,35 @@ LansVolumeStart:
     cmp w8, w9
     b.ne Lfailed
 
+    // Optional APFS metadata replay. Keep the three GPT requests and
+    // the subsequent linear sweep on the same four-slot I/O queue.
+    ldr w8, [x12, #136]
+    tbz w8, #9, LansVolumeLinear
+    ldr x8, [x12, #144]
+    cbz x8, Lfailed
+    cmp x8, #512
+    b.hi Lfailed
+LansVolumeMetadata:
+    sub x9, x16, #3             // Completed metadata reads
+    ldr x8, [x12, #144]
+    cmp x9, x8
+    b.lo LansVolumeBlock
+    sub x9, x9, x8
+    cmp x9, x8
+    b.hs LansVolumeLinear
+LansVolumeBlock:
+    add x8, x12, #1, lsl #12
+    ldr x27, [x8, x9, lsl #3]
+    add x20, x12, #13, lsl #12
+    ldp x8, x9, [x20]
+    adds x27, x27, x8
+    b.cs Lfailed
+    cmp x27, x9
+    b.hs Lfailed
+    mov w18, #0
+    bl LansVolumeRead
+    b LansVolumeMetadata
+LansVolumeLinear:
     add x20, x12, #13, lsl #12
     ldr x27, [x20]
     mov w13, #-1

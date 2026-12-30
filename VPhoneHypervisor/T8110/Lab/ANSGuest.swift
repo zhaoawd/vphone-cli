@@ -277,6 +277,10 @@ struct VPhoneANSGuest {
             if mode.storageProfile == .endpoint1 { checks |= 64 }
             if mode == .volumeAPFirst { checks |= 128 }
             if mode == .volumeMasked { checks |= 256 } // Poll the first CQ entry with IRQ delivery masked.
+            if let metadata = volume?.metadata {
+                checks |= 512
+                try metadata.install(in: parameters)
+            }
             try parameters.storeWord(checks, at: parameters.base + 136)
         }
         if let window = mode.wrongWindow {

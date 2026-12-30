@@ -16,7 +16,7 @@ print -r -- 'T8110 non-executable file lookup fixture B' > "$out/source/usr/lib/
 print -r -- 'T8110 read-only APFS fixture' > "$out/source/private/etc/ans-volume"
 ln -s private/etc "$out/source/etc"
 pages=257
-if [[ ${3:-} == --root ]]; then pages=5121; fi
+if [[ ${3:-} == --root || ${3:-} == --metadata ]]; then pages=5121; fi
 for ((i=1; i<=pages; i++)); do printf '%04096d' "$i"; done > "$out/source/System/Library/ANSFixture/Blocks"
 diskutil image create from --format RAW --volumeName D16ANSRoot "$out/source" "$out/test.img" > /dev/null
 
@@ -122,7 +122,7 @@ for lba in 0 6; do
     done
 done
 print "Verified rejection of divergent native data on the first GPT and APFS reads"
-if [[ ${3:-} != --root ]]; then
+if [[ ${3:-} != --root && ${3:-} != --metadata ]]; then
     rm -rf "$out"
     exit 0
 fi
@@ -136,6 +136,71 @@ wraps=$(plutil -extract volume.cqWraps raw -o - "$out/control.json")
 print "Verified $blocks APFS blocks, $reads reads and $wraps I/O CQ wraps on both controllers"
 dd if="$out/test.img" of="$out/source-partition.img" bs=4096 skip=$((sector * first / 4096)) count=$blocks 2>/dev/null
 cmp "$out/source-partition.img" "$out/readback.img"
+function metadata_field() { plutil -extract "volume.metadata.$1" raw -o - "$out/metadata.json"; }
+function verify_metadata_inode() {
+    local inode mode
+    inode=$(stat -f %i "$1")
+    mode=$(stat -f %p "$1")
+    [[ $(printf '%o' "$(metadata_field inodeModes.$inode)") == "$mode" ]]
+}
+if [[ $3 == --metadata ]]; then
+    for profile in endpoint ap-first masked smp; do
+        mode=storage-volume-$profile
+        "$lab" "$mode" "$inputs" "$out/test.img" "$out/metadata.img" \
+            --metadata=D16ANSRoot "--native-io=$out/test.img" > "$out/metadata.json"
+        "$lab" "$mode" "$inputs" "$out/test.img" "$out/delayed.img" \
+            --steps=2,3,4 --metadata=D16ANSRoot "--native=$out/test.img" > "$out/delayed.json"
+        cmp "$out/metadata.img" "$out/readback.img"
+        cmp "$out/metadata.img" "$out/delayed.img"
+        plutil -extract volume.metadata xml1 -o "$out/direct-metadata.plist" "$out/metadata.json"
+        plutil -extract volume.metadata xml1 -o "$out/delayed-metadata.plist" "$out/delayed.json"
+        cmp "$out/direct-metadata.plist" "$out/delayed-metadata.plist"
+        if [[ $profile == endpoint ]]; then
+            cp "$out/direct-metadata.plist" "$out/reference.plist"
+            cp "$out/metadata.img" "$out/readback.img"
+        fi
+        cmp "$out/direct-metadata.plist" "$out/reference.plist"
+        count=$(metadata_field blocks)
+        (( count > 1 && $(metadata_field blocks.0) == 0 && $(metadata_field passes) == 2 ))
+        total=$(( reads + 2 * count ))
+        for report in metadata delayed; do
+            json="$out/$report.json"
+            (( $(plutil -extract volume.ioReads raw -o - "$json") == total ))
+            (( $(plutil -extract volume.cqWraps raw -o - "$json") == total / 4 ))
+            (( $(plutil -extract volume.native.interrupts raw -o - "$json") == total + 6 ))
+            (( $(plutil -extract timing.firstEvent raw -o - "$json") == 8 ))
+            (( $(plutil -extract volume.firstContainerEvent raw -o - "$json") == 11 ))
+        done
+        rm -f "$out/metadata.img" "$out/delayed.img"
+        print "Verified $profile with two passes of $count APFS metadata reads, $total total reads and $(( total / 4 )) I/O CQ wraps"
+    done
+
+    # Change one byte in the final requested filesystem tree block.
+    # The copied image retains a valid GPT, NXSB and checkpoint.
+    last=$(metadata_field blocks.$((count - 1)))
+    (( last > 0 && last < blocks ))
+    offset=$((sector * first + last * 4096 + 256))
+    cp "$out/test.img" "$out/changed.img"
+    byte=$(od -An -tu1 -j "$offset" -N 1 "$out/test.img")
+    printf "\\$(printf '%03o' $((byte ^ 1)))" | dd of="$out/changed.img" bs=1 seek="$offset" conv=notrunc 2>/dev/null
+    firstLBA=$(plutil -extract volume.layout.firstLBA raw -o - "$out/metadata.json")
+    for check in transfer tree name; do
+        image="$out/test.img"
+        reference="$out/changed.img"
+        name=D16ANSRoot
+        case $check in
+            transfer) error="Native ANS DMA mismatch at LBA $((firstLBA + last))" ;;
+            tree) image="$reference"; error="Invalid checksum on FS Root B-tree node at block $last" ;;
+            name) reference="$image"; name=MissingRoot; error="APFS volume not found" ;;
+        esac
+        result=0
+        "$lab" storage-volume-endpoint "$inputs" "$image" "$out/unexpected.img" \
+            "--metadata=$name" "--native-io=$reference" > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
+        [[ $result == 1 && ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" ]]
+        grep -Fq "$error" "$out/rejected.err"
+    done
+    print "Verified separate ANS DMA, filesystem tree and missing volume failures before output"
+fi
 before=$(shasum -a 256 "$out/readback.img")
 /sbin/fsck_apfs -n "$out/readback.img" > "$out/check.log" 2>&1
 grep -Fq 'Checking the fsroot tree' "$out/check.log"
@@ -173,11 +238,18 @@ for attempt in 1 2; do
     grep -Fiq "$uuid" "$out/check.log"
     [[ $(stat -f %i "$mounted") == 2 && $(stat -f %d "$mounted") != $(stat -f %d "$out") ]]
     [[ $(readlink "$mounted/etc") == private/etc ]]
+    if [[ $3 == --metadata ]]; then
+        verify_metadata_inode "$mounted"
+        verify_metadata_inode "$mounted/etc"
+        verify_metadata_inode "$mounted/private/etc"
+    fi
     for file in sbin/launchd usr/lib/dyld etc/ans-volume System/Library/ANSFixture/Blocks; do
         [[ -f "$mounted/$file" && ! -L "$mounted/$file" && ! -x "$mounted/$file" ]]
         [[ $(stat -f %d "$mounted/$file") == $(stat -f %d "$mounted") ]]
         cmp "$out/source/$file" "$mounted/$file"
+        if [[ $3 == --metadata ]]; then verify_metadata_inode "$mounted/$file"; fi
     done
+    if [[ $3 == --metadata ]]; then print "Matched seven inode numbers and modes on macOS mount $attempt"; fi
     eject_native_volume
     [[ ! -d "$mounted" && $(shasum -a 256 "$out/readback.img") == "$before" ]]
     print "Verified read-only APFS volume root, relative symlink and four files on macOS mount $attempt"
