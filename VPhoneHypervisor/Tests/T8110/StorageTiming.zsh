@@ -57,7 +57,25 @@ timing_values timing.adminEvents 2 3 4 5 6 7
 timing_values timing.steps 2 3 4
 [[ $(timing_field timing.firstBlocks) == 32 && $(timing_field timing.firstEvent) == 8 ]]
 [[ $(timing_field timing.firstHead) == 1 && $(timing_field timing.rearmed) == true ]]
+(( $(timing_field timing.firstComparedBytes) == 32 * 4096 ))
 print "Verified delayed boot, controller enable, six admin IRQs and 32 blocks before the first read IRQ"
+
+# Use the original full comparison to locate the changed word independently.
+for mode in storage-handoff-range storage-timing-range; do
+    if "$lab" "$mode" "$inputs" > "$out/rejected.json" 2> "$out/rejected.err"; then
+        print -u2 "EL1 accepted a different RAM range in $mode"
+        exit 1
+    fi
+    [[ ! -s "$out/rejected.json" ]]
+    if [[ $mode == storage-handoff-range ]]; then
+        grep -Eqx 'vphone-t8110-lab: ANS DeviceTree mismatch in word at byte [0-9]+' "$out/rejected.err"
+        offset=$(awk '{print $NF}' "$out/rejected.err")
+        (( offset > 0 && offset % 8 == 0 && offset < 32 * 4096 ))
+    else
+        grep -Fxq "vphone-t8110-lab: ANS first read mismatch before queue deletion at byte $offset" "$out/rejected.err"
+    fi
+done
+print "Verified first read rejection at byte $offset before queue deletion"
 
 for phase in boot enable read; do
     if "$lab" "storage-timing-timeout-$phase" "$inputs" > "$out/rejected.json" 2> "$out/rejected.err"; then

@@ -28,6 +28,7 @@ struct VPhoneANSGuest {
         case readiness = "storage-readiness"
         case lateIOP = "storage-readiness-late-iop"
         case timing = "storage-timing"
+        case timingRange = "storage-timing-range"
         case bootTimeout = "storage-timing-timeout-boot"
         case enableTimeout = "storage-timing-timeout-enable"
         case readTimeout = "storage-timing-timeout-read"
@@ -68,13 +69,14 @@ struct VPhoneANSGuest {
         var requiresFrame: Bool { control != nil && control?.role != .storage }
         var delays: VPhoneANS2.Delays? {
             switch self {
-            case .timing, .bootTimeout, .enableTimeout, .readTimeout:
+            case .timing, .timingRange, .bootTimeout, .enableTimeout, .readTimeout:
                 .init(boot: self == .bootTimeout ? 5 : 2, enable: self == .enableTimeout ? 5 : 3,
                       firstRead: self == .readTimeout ? 5 : 4)
             default: nil
             }
         }
         var checksReadiness: Bool { self == .readiness || self == .lateIOP }
+        var differentRAM: Bool { self == .range || self == .timingRange }
         var checksStartup: Bool { self == .startup || checksReadiness || delays != nil || wrongWindow != nil }
         var checksIRQ: Bool { self == .route || checksStartup || self == .fourBatches || control != nil }
         var wraps: Bool { self == .wrap || checksIRQ }
@@ -195,7 +197,7 @@ struct VPhoneANSGuest {
             staging = try VPhoneD16BootStaging(readback: plan, tree: mode.walksTree ? .verify : .none)
             // Generate the namespace from a second layout. Only its
             // serialized tree leaves this scope. No scratch RAM is mapped.
-            let scratch = try mode == .range ? VPhoneAPMemory(plan, bytes: 320 << 20) : VPhoneAPMemory(plan)
+            let scratch = try mode.differentRAM ? VPhoneAPMemory(plan, bytes: 320 << 20) : VPhoneAPMemory(plan)
             handoffRAMBytes = scratch.report.ramBytes
             media = try scratch.ram.copy(at: scratch.report.deviceTree, count: scratch.report.treeBytes)
         } else {
@@ -452,6 +454,25 @@ struct VPhoneANSGuest {
         return result
     }
 
+    /// Check the guest cursor and CRC against the independent staged tree
+    /// before the AP retires the first I/O queue pair.
+    func verifyFirstComparison(cursor: UInt64, checksum: UInt64, blocks: Int) throws -> Int {
+        let bytes = blocks * VPhoneNVMMU.page
+        guard let staging, let tree = staging.regions.first(where: { $0.component == "DeviceTree" }),
+              cursor == tree.address + UInt64(bytes), bytes <= image.count else {
+            throw VPhoneT8110Error("Invalid ANS first read cursor")
+        }
+        try verifyPayload(through: blocks)
+        let reference = try staging.ram.copy(at: tree.address, count: bytes)
+        let crc = reference.withUnsafeBytes { raw in
+            UInt32(zlib.crc32(0, raw.bindMemory(to: UInt8.self).baseAddress, UInt32(bytes)))
+        }
+        guard reference == image.prefix(bytes), checksum == crc else {
+            throw VPhoneT8110Error("ANS first read differs from staged prefix")
+        }
+        return bytes
+    }
+
     /// HVC #2 leaves the two unequal EL1 loads in X9 and X19. Check
     /// the DMA and the actual staged bytes before reporting the cursor.
     func verifyMismatch(at offset: Int, media: UInt64, staged: UInt64) throws {
@@ -459,14 +480,14 @@ struct VPhoneANSGuest {
               offset >= 0, offset.isMultiple(of: 8), offset <= image.count - 8 else {
             throw VPhoneT8110Error("Invalid ANS mismatch offset")
         }
-        try verifyPayload(through: report.blocks)
+        try verifyPayload(through: mode == .timingRange ? 32 : report.blocks)
         var reference = try staging.ram.copy(at: tree.address, count: image.count)
         guard media != staged, media == image.withUnsafeBytes({ $0.loadUnaligned(fromByteOffset: offset, as: UInt64.self) }),
               staged == (try staging.ram.word(at: tree.address + UInt64(offset))),
               image.prefix(offset) == reference.prefix(offset) else {
             throw VPhoneT8110Error("ANS first mismatch differs from EL1")
         }
-        if mode == .range {
+        if mode.differentRAM {
             guard let layout = staging.handoff, let size = report.handoffRAMBytes, layout.ramBytes != size
             else { throw VPhoneT8110Error("Missing second AP memory range") }
             func memoryReg(_ bytes: Int) -> Data {

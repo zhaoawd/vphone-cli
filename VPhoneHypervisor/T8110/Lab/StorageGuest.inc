@@ -225,6 +225,11 @@ LansSingle:
     // at phase 0, then slots 0 and 1 at phase 1. No CC reset.
     cmp w6, #8
     b.ne Lfailed
+    ldr w8, [x12, #136]
+    tbz w8, #4, LansReopen
+    mov x20, #32
+    b LansCompareCount
+LansReopen:
     sub x1, x1, #4, lsl #12
     sub x2, x2, #4, lsl #12
     sub x3, x3, #4, lsl #12
@@ -308,6 +313,8 @@ LansUnmask:
     b LansDirect
 
 LansCompare:
+    ldr x20, [x12, #72]
+LansCompareCount:
     // Compare the staged DeviceTree and its zero padding in logical
     // block order, independently of the per-image CRC checks.
     ldr x27, [x12, #112]
@@ -329,9 +336,15 @@ LansUpdate:
     subs x18, x18, #1
     b.ne LansCRC
     add x16, x16, #1
-    ldr x8, [x12, #72]
-    cmp x16, x8
+    cmp x16, x20
     b.lo LansBlock
+    // Every full namespace in this diagnostic has at least 35 blocks.
+    cmp x20, #32
+    b.ne LansFullComparison
+    mvn w13, w13
+    hvc #12                     // First read cursor and CRC before Delete SQ
+    b LansReopen
+LansFullComparison:
     cbz x27, LansChecksum
     ldr x8, [x12, #112]
     sub x27, x27, x8

@@ -14,6 +14,7 @@ extension VPhoneANSGuest {
         var invalidated = false
         var firstHead: UInt64?
         var rearmed = false
+        var firstComparedBytes: Int?
 
         mutating func observe(_ address: UInt64, store: Bool, value: UInt64,
                               bus: VPhoneD16Bus, guest: VPhoneANSGuest) throws {

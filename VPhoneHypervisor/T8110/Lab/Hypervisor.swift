@@ -564,6 +564,17 @@ struct VPhoneD16Diagnostic {
                 try display?.poll()
             case 0x16:
                 let hvc = syndrome & 0xFFFF
+                if hvc == 12 {
+                    guard let storage, let initialQueues, let timing = result.timing,
+                          timing.rearmed, timing.firstComparedBytes == nil, timing.firstEvent == bus.events,
+                          try !bus.irq, try get(HV_REG_X16) == initialQueues.blocks else {
+                        throw VPhoneT8110Error("Unexpected ANS first read checkpoint")
+                    }
+                    let bytes = try storage.verifyFirstComparison(
+                        cursor: get(HV_REG_X27), checksum: get(HV_REG_X13), blocks: initialQueues.blocks)
+                    result.timing?.firstComparedBytes = bytes
+                    continue
+                }
                 if hvc == 10 || hvc == 11 {
                     guard let storage, result.timing != nil, initialQueues == nil else {
                         throw VPhoneT8110Error("Unexpected ANS wait")
@@ -590,6 +601,14 @@ struct VPhoneD16Diagnostic {
                           cursor.isMultiple(of: 8) else { throw VPhoneT8110Error("Invalid staged comparison cursor") }
                     let offset = Int(cursor - tree.address - 8)
                     try storage.verifyMismatch(at: offset, media: get(HV_REG_X9), staged: get(HV_REG_X19))
+                    if storage.mode == .timingRange {
+                        guard let initialQueues, let timing = result.timing,
+                              timing.rearmed, timing.firstComparedBytes == nil, timing.firstEvent == bus.events,
+                              try !bus.irq, offset < initialQueues.blocks * VPhoneNVMMU.page else {
+                            throw VPhoneT8110Error("Late ANS first read rejection")
+                        }
+                        throw VPhoneT8110Error("ANS first read mismatch before queue deletion at byte \(offset)")
+                    }
                     throw VPhoneT8110Error("ANS DeviceTree mismatch in word at byte \(offset)")
                 }
                 result.console = String(decoding: bus.console, as: UTF8.self)
@@ -635,7 +654,8 @@ struct VPhoneD16Diagnostic {
                 }
                 if let storage {
                     if storage.mode.delays != nil {
-                        guard let timing = result.timing, timing.rearmed, timing.csts.last == 0 else {
+                        guard let timing = result.timing, timing.rearmed, timing.firstComparedBytes != nil,
+                              timing.csts.last == 0 else {
                             throw VPhoneT8110Error("Incomplete timed ANS sequence")
                         }
                     }
