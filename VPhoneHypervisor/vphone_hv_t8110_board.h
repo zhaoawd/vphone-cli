@@ -578,6 +578,15 @@ typedef enum {
 
 typedef void (*vphone_t8110_cpu_start_fn)(uint32_t cpu_id, void *ctx);
 
+/* Synthetic EL1 timing control. The zero-initialized board retains its
+ * prebooted ASC and synchronous queues. Steps have no wall-clock units. */
+typedef struct vphone_t8110_ans_timing {
+    bool     enabled;
+    uint32_t boot_steps;
+    uint32_t enable_steps;
+    uint32_t first_read_steps;
+} vphone_t8110_ans_timing_t;
+
 typedef struct vphone_t8110_board_config {
     uint64_t                 dram_base;          /* 0 = VPHONE_T8110_DRAM_BASE (0x800000000) */
     uint64_t                 dram_size;          /* 0 = 64 MiB default */
@@ -600,6 +609,7 @@ typedef struct vphone_t8110_board_config {
     bool                     enable_ap_sysregs; /* Auto-register empirical 24A437 D16AP AP sysreg hook */
     const char              *ans_disk_path;     /* Optional host raw image path for ANS2 NVMe namespace 1 */
     bool                     ans_disk_readonly;
+    vphone_t8110_ans_timing_t ans_timing;
 } vphone_t8110_board_config_t;
 
 typedef struct vphone_t8110_board_stats {
@@ -668,6 +678,8 @@ bool vphone_t8110_board_attach_ans_disk_memory(vphone_t8110_board_t *board, cons
 bool vphone_t8110_board_attach_ans_disk_file(vphone_t8110_board_t *board, const char *path, bool readonly, char *err_buf, size_t err_cap);
 bool vphone_t8110_board_attach_default_gpt_disk(vphone_t8110_board_t *board, size_t size_bytes);
 bool vphone_t8110_board_ans_sart_check(vphone_t8110_board_t *board, uint64_t pa, uint64_t len);
+/* Consume a single pending boot, enable or first linear read step. */
+bool vphone_t8110_board_advance_ans(vphone_t8110_board_t *board);
 int  vphone_t8110_board_set_pmgr_gate(vphone_t8110_board_t *board, uint16_t gate_id, bool active, bool reset, uint64_t *out_epoch);
 bool vphone_t8110_board_dart_raise_fault(vphone_t8110_board_t *board,
                                          vphone_t8110_dart_bank_t bank,

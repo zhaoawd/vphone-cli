@@ -1077,8 +1077,15 @@ typedef struct {
     uint32_t     aux_count;
     uint64_t     aux_ipa[T8110_NVME_AUX_SLOTS];
     uint32_t     aux_val[T8110_NVME_AUX_SLOTS];
+    uint32_t     boot_left;
+    uint32_t     enable_left;
+    uint32_t     read_left;
+    bool         read_pending;
+    uint16_t     read_tag;
+    uint8_t      read_sqe[64];
     /* Everything from nvram_ns onward survives a controller cold reset. */
     uint8_t      nvram_ns[8192]; /* NSID 255 (AppleEmbeddedNVMeNVRAM, 2 x 4 KiB blocks) */
+    vphone_t8110_ans_timing_t timing;
     /* Backing storage: either host fd (>= 0) or heap buffer (disk_mem). */
     int          disk_fd;
     uint8_t     *disk_mem;
@@ -2836,12 +2843,60 @@ static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin,
     (void)ans_nvme_post_cqe_locked(board->ram, q, is_admin ? 0U : 1U, cid, res_cdw0, status);
 }
 
+static bool ans_service_ready_locked(const vphone_t8110_board_t *board) {
+    const asc_rtkit_state_t *a = &board->ans_asc;
+    return (a->cpu_ctrl & 0x10U) && a->rtk_phase >= 3U && a->iop_pwr == 0x20U && a->ap_pwr == 0x20U &&
+           (a->started_eps & (1ULL << 0x20));
+}
+
+static bool ans_booted_locked(const vphone_t8110_board_t *board) {
+    const ans_nvme_state_t *n = &board->ans_nvme;
+    if (!n->timing.enabled) return (board->ans_asc.cpu_ctrl & 0x10U) != 0U;
+    return ans_service_ready_locked(board) && !n->boot_left;
+}
+
+/* Only the synthetic driver calls this function. Polls never advance a
+ * transition. The first read uses its accepted SQE until DMA and CQE. */
+bool vphone_t8110_board_advance_ans(vphone_t8110_board_t *board) {
+    if (!board) return false;
+    pthread_mutex_lock(&board->lock);
+    ans_nvme_state_t *n = &board->ans_nvme;
+    bool advanced = false;
+    bool raise = false;
+    if (n->timing.enabled && ans_service_ready_locked(board)) {
+        if (n->boot_left) {
+            n->boot_left--;
+            advanced = true;
+        } else if (n->enable_left) {
+            n->enable_left--;
+            advanced = true;
+        } else if (n->read_pending) {
+            advanced = true;
+            if (--n->read_left == 0) {
+                n->read_pending = false;
+                ans_nvme_exec_cmd_locked(board, false, n->read_tag, n->read_sqe);
+                raise = !n->irq_level && ans_nvme_irq_pending_locked(n);
+                if (raise) n->irq_level = true;
+            }
+        }
+    }
+    pthread_mutex_unlock(&board->lock);
+    if (raise) (void)vphone_t8110_aic2_set_line(&board->aic, VPHONE_T8110_IRQ_ANS_NVME, true);
+    return advanced;
+}
+
 static bool ans_nvme_submit_linear_locked(vphone_t8110_board_t *board, bool is_admin, uint32_t tag) {
     ans_nvme_state_t *n = &board->ans_nvme;
     nvme_queue_t *q = is_admin ? &n->admin_q : &n->io_q;
     if (!q->active || q->sq_base == 0ULL || tag >= T8110_NVME_MAX_TAGS) return false;
     uint8_t sqe[64];
     if (!ans_ram_rw(board->ram, q->sq_base + (uint64_t)tag * 64ULL, sqe, sizeof(sqe), false)) return false;
+    if (!is_admin && n->read_left && sqe[0] == 0x02U && t8110_get_le32(sqe + 4) == 1U) {
+        n->read_pending = true;
+        n->read_tag = (uint16_t)tag;
+        memcpy(n->read_sqe, sqe, sizeof(sqe));
+        return true;
+    }
     ans_nvme_exec_cmd_locked(board, is_admin, (uint16_t)tag, sqe);
     return true;
 }
@@ -2895,7 +2950,7 @@ static bool ans_nvme_word_read_locked(vphone_t8110_board_t *board, uint64_t off,
     case 0x0010ULL: *out_w = n->irq_masked ? 1U : 0U; return true;
     case 0x0014ULL: *out_w = n->cc; return true;
     case 0x001cULL: {
-        uint32_t csts = ((n->cc & 1U) != 0U && n->admin_q.active) ? 1U : 0U;
+        uint32_t csts = ((n->cc & 1U) != 0U && n->admin_q.active && !n->enable_left) ? 1U : 0U;
         if (((n->cc >> 14) & 3U) != 0U) csts |= (2U << 2); /* SHST = shutdown complete */
         *out_w = csts;
         return true;
@@ -2910,7 +2965,7 @@ static bool ans_nvme_word_read_locked(vphone_t8110_board_t *board, uint64_t off,
     case 0x1208ULL: *out_w = (uint32_t)(n->iocq_bar & 0xffffffffULL); return true;
     case 0x120cULL: *out_w = (uint32_t)(n->iocq_bar >> 32); return true;
     case 0x1210ULL: *out_w = n->max_pend_cmds; return true;
-    case 0x1300ULL: *out_w = ((board->ans_asc.cpu_ctrl & 0x10U) != 0U) ? T8110_NVME_BOOT_MAGIC : 0U; return true;
+    case 0x1300ULL: *out_w = ans_booted_locked(board) ? T8110_NVME_BOOT_MAGIC : 0U; return true;
     case 0x13e8ULL: *out_w = n->sart_pwr_ctrl; return true;
     case 0x24908ULL:
     case 0x2813cULL: *out_w = n->linear_sq_en; return true;
@@ -2931,6 +2986,17 @@ static bool ans_nvme_word_read_locked(vphone_t8110_board_t *board, uint64_t off,
 
 static bool ans_nvme_word_write_locked(vphone_t8110_board_t *board, uint64_t off, uint32_t val) {
     ans_nvme_state_t *n = &board->ans_nvme;
+    if (n->timing.enabled) {
+        /* This diagnostic serializes linear submissions, including admin
+         * commands. A second doorbell cannot replace a pending command. */
+        if (!ans_booted_locked(board) || off == 0x1000 || off == 0x1008) return false;
+        if (n->enable_left || n->read_pending) {
+            bool mask = off == 0x0c || off == 0x10;
+            bool control = off == 0x14 && (!(val & 1U) || val == n->cc);
+            if (!mask && !control) return false;
+        }
+        if ((off == 0x2490c || off == 0x24910) && !(n->cc & 1U)) return false;
+    }
     switch (off) {
     case 0x000cULL:
         if ((val & 1U) != 0U) n->irq_masked = true;
@@ -2944,7 +3010,13 @@ static bool ans_nvme_word_write_locked(vphone_t8110_board_t *board, uint64_t off
             memset(&n->admin_q, 0, sizeof(n->admin_q));
             memset(&n->io_q, 0, sizeof(n->io_q));
             n->active_tags = 0ULL;
+            n->enable_left = n->read_left = 0;
+            n->read_pending = false;
         } else if (!n->admin_q.active) {
+            if (n->timing.enabled) {
+                n->enable_left = n->timing.enable_steps;
+                n->read_left = n->timing.first_read_steps;
+            }
             uint32_t asq_depth = (n->aqa & 0xfffU) + 1U;
             uint32_t acq_depth = ((n->aqa >> 16) & 0xfffU) + 1U;
             if (asq_depth < 2U) asq_depth = 64U;
@@ -3032,12 +3104,10 @@ static bool ans_nvme_word_write_locked(vphone_t8110_board_t *board, uint64_t off
         return true;
     case 0x2490cULL:
         if (n->trace) fprintf(stderr, "[ANS-NVME] LINEAR_ADMIN_DB tag=%u\n", val);
-        (void)ans_nvme_submit_linear_locked(board, true, val);
-        return true;
+        return ans_nvme_submit_linear_locked(board, true, val) || !n->timing.enabled;
     case 0x24910ULL:
         if (n->trace) fprintf(stderr, "[ANS-NVME] LINEAR_IO_DB tag=%u\n", val);
-        (void)ans_nvme_submit_linear_locked(board, false, val);
-        return true;
+        return ans_nvme_submit_linear_locked(board, false, val) || !n->timing.enabled;
     case 0x28100ULL: n->nvmmu_num = val; return true;
     case 0x28108ULL: n->nvmmu_asq_tcb = (n->nvmmu_asq_tcb & 0xffffffff00000000ULL) | (uint64_t)val; return true;
     case 0x2810cULL:
@@ -3256,11 +3326,16 @@ vphone_t8110_mmio_target_t vphone_t8110_board_classify_mmio(uint64_t ipa, uint32
 
 /* ==================== Lifecycle ==================== */
 
+static void ans_reset_controller_locked(ans_nvme_state_t *n) {
+    memset(n, 0, offsetof(ans_nvme_state_t, nvram_ns));
+    if (n->timing.enabled) n->boot_left = n->timing.boot_steps;
+}
+
 static void ans_cold_reset_locked(vphone_t8110_board_t *board) {
     /* Recreate the prebooted transport without detaching either namespace
      * or restarting the board's cumulative command counters. */
     ans_nvme_state_t *n = &board->ans_nvme;
-    memset(n, 0, offsetof(ans_nvme_state_t, nvram_ns));
+    ans_reset_controller_locked(n);
     sart3_init_locked(&board->sart_ans, n->trace);
     asc_rtkit_init_locked(&board->ans_asc, 0x1U /* ep 0x20 = ANS2Endpoint1 */, true, n->trace);
 }
@@ -3318,6 +3393,7 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
     vphone_t8110_ap_sysregs_set_wake_cb(&b->ap_sysregs, cfg->irq_wake_cb, cfg->irq_wake_ctx);
 
     b->ans_nvme.disk_fd = -1;
+    b->ans_nvme.timing = cfg->ans_timing;
     b->ans_nvme.trace = (getenv("VPHONE_T8110_TRACE_ANS") != NULL);
     ans_cold_reset_locked(b);
     if (cfg->ans_disk_path && cfg->ans_disk_path[0]) {
@@ -4642,8 +4718,15 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
         bool irq_changed = false;
         uint32_t irq_levels = 0U;
         pthread_mutex_lock(&board->lock);
+        bool was_ready = board->ans_nvme.timing.enabled && ans_service_ready_locked(board);
         bool ok = asc_rtkit_access_locked(&board->ans_asc, win, off, width, true, &wval, &irq_changed, &irq_levels);
+        bool clear_nvme = false;
+        if (was_ready && !ans_service_ready_locked(board)) {
+            clear_nvme = board->ans_nvme.irq_level;
+            ans_reset_controller_locked(&board->ans_nvme);
+        }
         pthread_mutex_unlock(&board->lock);
+        if (clear_nvme) (void)vphone_t8110_aic2_set_line(&board->aic, VPHONE_T8110_IRQ_ANS_NVME, false);
         if (!ok) { record_unhandled(board, ipa); return false; }
         if (irq_changed) board_apply_asc_irqs(board, k_ans_asc_irqs, irq_levels);
         return true;
