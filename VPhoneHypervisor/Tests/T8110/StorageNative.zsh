@@ -16,9 +16,35 @@ create_ans_root_fixture "$out" "$pages"
 
 function native_field() { plutil -extract "volume.native.$1" raw -o - "$out/paired.json"; }
 
+# A synchronous C completion cannot advance the Swift retry budget.
+function expect_native_timeout() {
+    local phase=$1 result=0
+    shift
+    "$lab" "$mode" "$inputs" "$out/test.img" "$out/unexpected.img" "--steps=$steps" "$@" \
+        > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
+    [[ $result == 1 && ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" ]]
+    grep -Fxq "vphone-t8110-lab: EL1 ANS $phase timeout after 4 steps" "$out/rejected.err"
+}
+
+cases=(0,0,0 2,3,4 4,4,4 5,4,4 4,5,4 4,4,5)
+if [[ ${3:-} == --native-delays ]]; then cases=( {0..5},{0..5},{0..5} ); fi
 for profile in endpoint ap-first masked smp; do
-    for steps in 0,0,0 2,3,4 4,4,4; do
-        mode=storage-volume-$profile
+    mode=storage-volume-$profile
+    successes=0 bootTimeouts=0 enableTimeouts=0 readTimeouts=0
+    for steps in $cases; do
+        print -r -- "$mode --steps=$steps" > "$out/case"
+        # When several budgets are exceeded, the first wait must fail.
+        phase=""
+        case $steps in
+            5,*,*) phase=boot; (( ++bootTimeouts )) ;;
+            *,5,*) phase=enable; (( ++enableTimeouts )) ;;
+            *,*,5) phase=read; (( ++readTimeouts )) ;;
+        esac
+        if [[ -n $phase ]]; then
+            if [[ ${3:-} == --native-delays ]]; then expect_native_timeout "$phase"; fi
+            expect_native_timeout "$phase" "--native=$out/test.img"
+            continue
+        fi
         "$lab" "$mode" "$inputs" "$out/test.img" "$out/control.img" "--steps=$steps" > "$out/control.json"
         "$lab" "$mode" "$inputs" "$out/test.img" "$out/paired.img" "--steps=$steps" "--native=$out/test.img" > "$out/paired.json"
         cmp "$out/control.img" "$out/paired.img"
@@ -48,22 +74,15 @@ for profile in endpoint ap-first masked smp; do
         [[ $(native_field firstMasked) == $expected ]]
         cmp "$out/readback.img" "$out/paired.img"
         rm -f "$out/"{paired,control}.img
+        (( ++successes ))
     done
-    # Native completion must never advance the Swift controller's retry
-    # budget or publish a readback that the AP could not validate.
-    for phase in boot enable read; do
-        case $phase in
-            boot) steps=5,4,4 ;;
-            enable) steps=4,5,4 ;;
-            read) steps=4,4,5 ;;
-        esac
-        result=0
-        "$lab" "$mode" "$inputs" "$out/test.img" "$out/unexpected.img" "--steps=$steps" "--native=$out/test.img" \
-            > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
-        [[ $result == 1 && ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" ]]
-        grep -Fxq "vphone-t8110-lab: EL1 ANS $phase timeout after 4 steps" "$out/rejected.err"
-    done
-    print "Verified native ANS2 $profile at three timing settings with $reads reads and three separate timeouts"
+    if [[ ${3:-} == --native-delays ]]; then
+        (( successes == 125 && bootTimeouts == 36 && enableTimeouts == 30 && readTimeouts == 25 ))
+        print "Verified paired $profile cases (success=$successes bootTimeout=$bootTimeouts enableTimeout=$enableTimeouts readTimeout=$readTimeouts)"
+    else
+        (( successes == 3 && bootTimeouts == 1 && enableTimeouts == 1 && readTimeouts == 1 ))
+        print "Verified native ANS2 $profile at three timing settings with $reads reads and three separate timeouts"
+    fi
 done
 
 if "$lab" storage-volume "$inputs" "$out/test.img" "$out/unexpected.img" "--native=$out/test.img" \
