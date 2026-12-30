@@ -1,9 +1,8 @@
 import Foundation
 
-/// Replay the synthetic AP's storage MMIO against the in-process C board.
-/// The Swift bus drives guest execution. Each controller has its own medium,
-/// DMA memory, queues and interrupt state. Nothing from this board is
-/// injected into the running guest.
+/// Each controller has independent media, DMA memory, queues and IRQs.
+/// The Swift bus drives the normal comparison. In direct I/O mode the AP
+/// uses the C board's queues, data and storage IRQ after controller enable.
 final class VPhoneANSBoard {
     struct Report: Encodable {
         var bootStatus = [UInt64]()
@@ -14,16 +13,18 @@ final class VPhoneANSBoard {
         var interrupts = 0
         var firstComparedBytes = 0
         var firstMasked = false
+        var guestIO: Bool?
     }
 
     private let handle: OpaquePointer
     private let dma: UnsafeMutablePointer<UInt8>
     private let asc: VPhoneD16Device.Window
+    private let guestIO: Bool
     private var report = Report()
     private var masked = false
     private var enabled = false
 
-    init(board: VPhoneD16Board, ram: VPhoneDeviceRAM, media: VPhoneANSMedia) throws {
+    init(board: VPhoneD16Board, ram: VPhoneDeviceRAM, media: VPhoneANSMedia, guestIO: Bool) throws {
         guard let window = board.devices["ans"]?.windows.first,
               ram.size == VPhoneANSMemory.queueBytes + VPhoneANSMemory.payloadBytes else {
             throw VPhoneT8110Error("Missing native ANS diagnostic windows")
@@ -48,12 +49,22 @@ final class VPhoneANSBoard {
         handle = native
         dma = pointer
         asc = window
+        self.guestIO = guestIO
         memset(dma + VPhoneANSMemory.queueBytes, 0xA5, VPhoneANSMemory.payloadBytes)
     }
 
     deinit { vphone_t8110_board_destroy(handle) }
 
+    var guestDMA: UnsafeRawPointer? { guestIO ? UnsafeRawPointer(dma) : nil }
+
     private var pending: Bool { vphone_t8110_aic2_is_pending(vphone_t8110_board_aic2(handle)) }
+
+    func interrupt(reference: Bool) throws -> Bool {
+        guard guestIO, enabled else { return reference }
+        let line = pending
+        guard line == reference else { throw VPhoneT8110Error("Native ANS interrupt diverged from reference") }
+        return line
+    }
 
     private var stats: vphone_t8110_board_stats_t {
         var value = vphone_t8110_board_stats_t()
@@ -61,19 +72,26 @@ final class VPhoneANSBoard {
         return value
     }
 
-    // Copy only driver-owned command, TCB and PRP-list bytes. Never seed
-    // native completions, Identify results or data from the Swift device.
-    private func prepare(_ ram: VPhoneDeviceRAM, tag: UInt64, admin: Bool) throws {
+    // Before either doorbell, copy only the driver-owned fields from
+    // guest memory to the other controller. Neither side receives the
+    // other controller's completions, Identify results or data.
+    func prepare(_ address: UInt64, nvme: UInt64, tag: UInt64, ram: VPhoneDeviceRAM) throws {
+        let admin = address == nvme + 0x2490C
+        guard admin || address == nvme + 0x24910 else { return }
         guard tag < 4, enabled, !pending else { throw VPhoneT8110Error("Unexpected native ANS submission") }
-        let base = admin ? 0 : 0x4000
-        ram.withReadOnlyMapping { bytes in
-            let slot = Int(tag)
-            let sq = base + slot * 64
-            let tcb = base + 0x2000 + slot * 128
-            memcpy(dma + sq, bytes + sq, 64)
-            memcpy(dma + tcb, bytes + tcb, 128)
-            if !admin { memcpy(dma + 0x8000, bytes + 0x8000, VPhoneNVMMU.page) }
+        func copy(_ offset: Int, _ count: Int) throws {
+            if guestIO {
+                try ram.store(Data(bytes: dma + offset, count: count), at: ram.base + UInt64(offset))
+            } else {
+                ram.withReadOnlyMapping { bytes in
+                    _ = memcpy(dma + offset, bytes + offset, count)
+                }
+            }
         }
+        let base = admin ? 0 : 0x4000
+        try copy(base + Int(tag) * 64, 64)
+        try copy(base + 0x2000 + Int(tag) * 128, 128)
+        if !admin { try copy(0x8000, VPhoneNVMMU.page) }
     }
 
     private func checkAdmin(_ ram: VPhoneDeviceRAM, tag: UInt64) throws {
@@ -96,20 +114,20 @@ final class VPhoneANSBoard {
         }
     }
 
-    func observe(_ address: UInt64, width: UInt32, store: Bool, value: UInt64,
-                 bus: VPhoneD16Bus, ram: VPhoneDeviceRAM) throws {
+    @discardableResult
+    func access(_ address: UInt64, width: UInt32, store: Bool, value: UInt64,
+                bus: VPhoneD16Bus, ram: VPhoneDeviceRAM) throws -> UInt64 {
         let nvme = bus.board.storage.nvme
         let line = UInt64(bus.board.storage.irq)
         let aic = bus.board.aic.base
         let rearm = store && address == aic + VPhoneAIC2.maskClear + 4 * (line / 32) && value == 1 << (line % 32)
         let claim = !store && address == aic + VPhoneAIC2.event && value == 0x10000 | line
         let mailbox = address >= asc.base && address - asc.base < asc.size
-        guard mailbox || claim || rearm || (address >= nvme.base && address - nvme.base < nvme.size) else { return }
+        guard mailbox || claim || rearm || (address >= nvme.base && address - nvme.base < nvme.size) else { return value }
 
         if store {
             let admin = address == nvme.base + 0x2490C
             let io = address == nvme.base + 0x24910
-            if admin || io { try prepare(ram, tag: value, admin: admin) }
             guard vphone_t8110_board_mmio_write(handle, address, width, value) else {
                 throw VPhoneT8110Error("Native ANS write failed at \(String(address, radix: 16))")
             }
@@ -131,7 +149,7 @@ final class VPhoneANSBoard {
             }
             if admin || io { report.commands += 1 }
             if rearm && pending { throw VPhoneT8110Error("Native ANS IRQ remained pending after rearm") }
-            return
+            return value
         }
 
         var observed: UInt64 = 0
@@ -147,7 +165,9 @@ final class VPhoneANSBoard {
             report.bootStatus.append(observed)
             report.rtkitReady.append(ready)
         } else if address == nvme.base + 0x1C {
-            guard observed == (enabled ? 1 : 0) else { throw VPhoneT8110Error("Native ANS CSTS mismatch") }
+            guard observed == (enabled ? 1 : 0), !guestIO || value == observed else {
+                throw VPhoneT8110Error("Native ANS CSTS mismatch")
+            }
             report.csts.append(observed)
         } else {
             // The AP tests FIFO full/empty and endpoint fields. The C board
@@ -164,6 +184,9 @@ final class VPhoneANSBoard {
             }
             if claim { report.interrupts += 1 }
         }
+        // Retain the Swift startup observations, including its delayed
+        // boot status. Source NVMe register reads and IACK from the board.
+        return guestIO && !mailbox && address != nvme.base + 0x1300 ? observed : value
     }
 
     func capture(slot: Int, lba: Int, count: Int, completion: Data, window: Data) throws -> Data {
@@ -183,6 +206,7 @@ final class VPhoneANSBoard {
               result.ans_nvme_cmds == report.commands, result.ans_nvme_reads == reads,
               result.ans_nvme_writes == 0, result.aic_events == report.interrupts,
               result.unhandled_mmio == 0 else { throw VPhoneT8110Error("Incomplete native ANS comparison") }
+        if guestIO { report.guestIO = true }
         return report
     }
 }

@@ -42,8 +42,7 @@ final class VPhoneANSVolume {
         }
     }
 
-    func observe(_ address: UInt64, width: UInt32, store: Bool, value: UInt64, bus: VPhoneD16Bus, ram: VPhoneDeviceRAM) throws {
-        try native?.observe(address, width: width, store: store, value: value, bus: bus, ram: ram)
+    func observe(_ address: UInt64, store: Bool, value: UInt64, bus: VPhoneD16Bus, ram: VPhoneDeviceRAM) throws {
         let nvme = bus.board.storage.nvme.base
         let aic = bus.board.aic.base, irq = UInt64(bus.board.storage.irq)
         let slot = completed % 4

@@ -397,10 +397,14 @@ struct VPhoneD16Diagnostic {
         let register = hv_reg_t(rawValue: HV_REG_X0.rawValue + access.reg)
         if access.store {
             let value = try access.reg == 31 ? 0 : get(register)
+            if let storage {
+                try storage.volume?.native?.prepare(ipa, nvme: bus.board.storage.nvme.base, tag: value, ram: storage.memory.dma)
+            }
             try bus.write(ipa, size: access.width, value: value)
             if let storage {
+                try storage.volume?.native?.access(ipa, width: access.width, store: true, value: value, bus: bus, ram: storage.memory.dma)
                 // Validate the SQ entry before timing can capture an immediate completion.
-                try storage.volume?.observe(ipa, width: access.width, store: true, value: value, bus: bus, ram: storage.memory.dma)
+                try storage.volume?.observe(ipa, store: true, value: value, bus: bus, ram: storage.memory.dma)
                 try result.timing?.observe(ipa, store: true, value: value, bus: bus, guest: storage)
                 if storage.volume != nil, ipa == bus.board.uart.base + 0x20, access.width == 1 {
                     if value == 0x4E {
@@ -469,11 +473,14 @@ struct VPhoneD16Diagnostic {
                 }
             }
         } else {
-            let value = try bus.read(ipa, size: access.width)
+            var value = try bus.read(ipa, size: access.width)
             if let storage {
+                if let native = storage.volume?.native {
+                    value = try native.access(ipa, width: access.width, store: false, value: value, bus: bus, ram: storage.memory.dma)
+                }
                 try result.readiness?.observe(ipa, value: value, bus: bus, guest: storage)
                 try result.timing?.observe(ipa, store: false, value: value, bus: bus, guest: storage)
-                try storage.volume?.observe(ipa, width: access.width, store: false, value: value, bus: bus, ram: storage.memory.dma)
+                try storage.volume?.observe(ipa, store: false, value: value, bus: bus, ram: storage.memory.dma)
             }
             if access.reg != 31 { try set(register, vphone_mmio_load_result(access, value)) }
         }
@@ -529,7 +536,9 @@ struct VPhoneD16Diagnostic {
             let expires = try system(HV_SYS_REG_CNTV_CVAL_EL0)
             let timer = enabled && mach_absolute_time() >= expires
             try requireHV(hv_vcpu_set_vtimer_mask(cpu, timer), "mask timer")
-            try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_IRQ, bus.irq), "inject IRQ")
+            var irq = try bus.irq
+            if let native = storage?.volume?.native { irq = try native.interrupt(reference: irq) }
+            try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_IRQ, irq), "inject IRQ")
             try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_FIQ, timer), "inject FIQ")
             try requireHV(hv_vcpu_run(cpu), "hv_vcpu_run")
             switch state.pointee.reason {

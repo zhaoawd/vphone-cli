@@ -303,9 +303,9 @@ struct VPhoneANSGuest {
     }
 
     func withMapping<T>(_ body: () throws -> T) throws -> T {
-        func map(_ ram: VPhoneDeviceRAM, _ use: () throws -> T) throws -> T {
+        func map(_ ram: VPhoneDeviceRAM, guestDMA: UnsafeRawPointer? = nil, _ use: () throws -> T) throws -> T {
             try ram.withReadOnlyMapping { bytes in
-                try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: bytes), ram.base, ram.size,
+                try requireHV(hv_vm_map(UnsafeMutableRawPointer(mutating: guestDMA ?? bytes), ram.base, ram.size,
                                         UInt64(HV_MEMORY_READ)), "map diagnostic memory")
                 defer { hv_vm_unmap(ram.base, ram.size) }
                 return try use()
@@ -323,7 +323,7 @@ struct VPhoneANSGuest {
             try parameters.storeWord(tree.address, at: parameters.base + 112)
         }
         return try map(memory.parameters) {
-            try map(memory.dma) {
+            try map(memory.dma, guestDMA: volume?.native?.guestDMA) {
                 try requireHV(hv_vm_protect(memory.dma.base, VPhoneANSMemory.queueBytes,
                                             UInt64(HV_MEMORY_READ | HV_MEMORY_WRITE)), "ANS queue pages")
                 if let staging { return try staging.withGuestMapping(body) }

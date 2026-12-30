@@ -10,7 +10,8 @@ struct T8110Lab {
                 return
             }
             if (5 ... 7).contains(arguments.count), let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]), mode.usesVolume {
-                let prefix = "--native="
+                let guestIO = arguments.count >= 6 && arguments.last?.hasPrefix("--native-io=") == true
+                let prefix = guestIO ? "--native-io=" : "--native="
                 var nativeImage: String?
                 if arguments.count >= 6, arguments.last?.hasPrefix(prefix) == true {
                     guard mode.storageProfile == .endpoint1 else {
@@ -19,13 +20,21 @@ struct T8110Lab {
                     nativeImage = String(arguments.removeLast().dropFirst(prefix.count))
                 }
                 guard arguments.count <= 6 else { throw VPhoneT8110Error("Unexpected ANS volume argument") }
-                let delays = arguments.count == 6 ? try VPhoneANS2.Delays(volumeOption: arguments[5]) : nil
+                var delays = arguments.count == 6 ? try VPhoneANS2.Delays(volumeOption: arguments[5]) : nil
+                if guestIO {
+                    let requested = delays ?? .init()
+                    guard requested.boot == 0, requested.enable == 0, requested.firstRead == 0 else {
+                        throw VPhoneT8110Error("Direct native ANS I/O requires zero delay")
+                    }
+                    delays = requested
+                }
                 let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
                 let volume = try VPhoneANSVolume(readMedia(arguments[3]))
                 let board = try VPhoneD16Board(directory: directory)
                 let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode, volume: volume, delays: delays)
                 if let nativeImage {
-                    volume.native = try VPhoneANSBoard(board: board, ram: storage.memory.dma, media: readMedia(nativeImage))
+                    volume.native = try VPhoneANSBoard(board: board, ram: storage.memory.dma,
+                                                       media: readMedia(nativeImage), guestIO: guestIO)
                 }
                 let result = try VPhoneD16Diagnostic.run(board, storage: storage)
                 try volume.save(arguments[4])
@@ -167,7 +176,7 @@ struct T8110Lab {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab storage-media <test.img>
-                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--native=<second test.img>]
+                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--native=<second test.img>|--native-io=<second test.img>]
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab h26-gfx-<mode> <firmware directory>
                        vphone-t8110-lab gfx-isolation

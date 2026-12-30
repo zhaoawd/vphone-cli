@@ -21,26 +21,41 @@ for ((i=1; i<=pages; i++)); do printf '%04096d' "$i"; done > "$out/source/System
 diskutil image create from --format RAW --volumeName D16ANSRoot "$out/source" "$out/test.img" > /dev/null
 
 function native_field() { plutil -extract "volume.native.$1" raw -o - "$out/paired.json"; }
+
+function normalize_native_report() {
+    local report=$1 profile=$2 i
+    plutil -convert xml1 -o "$out/$report.plist" "$out/$report.json"
+    if [[ $profile == smp ]]; then
+        # Independently scheduled vCPUs can receive an IPI before WFI.
+        # Keep every delivery, slice, CRC and acknowledgment in the diff.
+        [[ $(plutil -extract cluster.acknowledged raw -o - "$out/$report.json") == 192 ]]
+        for i in {0..5}; do
+            plutil -remove "cluster.cores.$i.waits" "$out/$report.plist"
+            plutil -remove "cluster.cores.$i.earlyReturns" "$out/$report.plist"
+        done
+    fi
+}
+
 for profile in endpoint ap-first masked smp; do
     for steps in 0,0,0 2,3,4 4,4,4; do
         mode=storage-volume-$profile
         "$lab" "$mode" "$inputs" "$out/test.img" "$out/control.img" "--steps=$steps" > "$out/control.json"
         "$lab" "$mode" "$inputs" "$out/test.img" "$out/paired.img" "--steps=$steps" "--native=$out/test.img" > "$out/paired.json"
         cmp "$out/control.img" "$out/paired.img"
-        plutil -convert xml1 -o "$out/control.plist" "$out/control.json"
-        plutil -convert xml1 -o "$out/paired.plist" "$out/paired.json"
-        plutil -remove volume.native "$out/paired.plist"
-        if [[ $profile == smp ]]; then
-            # Independently scheduled vCPUs can receive an IPI before WFI.
-            # Keep every delivery, slice, CRC and acknowledgment in the diff.
-            for report in control paired; do
-                [[ $(plutil -extract cluster.acknowledged raw -o - "$out/$report.json") == 192 ]]
-                for i in {0..5}; do
-                    plutil -remove "cluster.cores.$i.waits" "$out/$report.plist"
-                    plutil -remove "cluster.cores.$i.earlyReturns" "$out/$report.plist"
-                done
-            done
+        normalize_native_report control "$profile"
+        normalize_native_report paired "$profile"
+        if [[ $steps == 0,0,0 ]]; then
+            "$lab" "$mode" "$inputs" "$out/test.img" "$out/direct.img" "--native-io=$out/test.img" > "$out/direct.json"
+            cmp "$out/control.img" "$out/direct.img"
+            normalize_native_report direct "$profile"
+            [[ $(plutil -extract volume.native.guestIO raw -o - "$out/direct.plist") == true ]]
+            plutil -remove volume.native.guestIO "$out/direct.plist"
+            diff -u "$out/paired.plist" "$out/direct.plist"
+            if [[ $profile == endpoint ]]; then cp "$out/direct.img" "$out/readback.img"; fi
+            rm -f "$out/direct.img"
+            print "Verified EL1 using native queues, data and storage interrupts for $profile"
         fi
+        plutil -remove volume.native "$out/paired.plist"
         diff -u "$out/control.plist" "$out/paired.plist"
         reads=$(plutil -extract volume.ioReads raw -o - "$out/control.json")
         (( $(native_field commands) == 6 + reads && $(native_field interrupts) == 6 + reads ))
@@ -50,11 +65,7 @@ for profile in endpoint ap-first masked smp; do
         expected=false
         if [[ $profile == masked ]]; then expected=true; fi
         [[ $(native_field firstMasked) == $expected ]]
-        if [[ $profile == endpoint && $steps == 0,0,0 ]]; then
-            cp "$out/paired.img" "$out/readback.img"
-        else
-            cmp "$out/readback.img" "$out/paired.img"
-        fi
+        cmp "$out/readback.img" "$out/paired.img"
         rm -f "$out/"{paired,control}.img
     done
     # Native completion must never advance the Swift controller's retry
@@ -82,6 +93,14 @@ fi
 [[ ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" ]]
 grep -Fxq 'vphone-t8110-lab: Native ANS comparison requires the two-page endpoint map' "$out/rejected.err"
 
+if "$lab" storage-volume-endpoint "$inputs" "$out/test.img" "$out/unexpected.img" --steps=0,0,1 "--native-io=$out/test.img" \
+    > "$out/rejected.json" 2> "$out/rejected.err"; then
+    print -u2 "Accepted delayed reads with synchronous native I/O"
+    exit 1
+fi
+[[ ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" ]]
+grep -Fxq 'vphone-t8110-lab: Direct native ANS I/O requires zero delay' "$out/rejected.err"
+
 # Only the native copy differs. Change one PMBR byte outside the GPT
 # fields, then one byte in the first APFS block. Both retain valid geometry.
 sector=$(plutil -extract volume.layout.sourceBlockBytes raw -o - "$out/control.json")
@@ -92,13 +111,15 @@ for lba in 0 6; do
     cp "$out/test.img" "$out/different.img"
     byte=$(od -An -tu1 -j "$offset" -N 1 "$out/test.img")
     printf "\\$(printf '%03o' $((byte ^ 1)))" | dd of="$out/different.img" bs=1 seek="$offset" conv=notrunc 2>/dev/null
-    if "$lab" storage-volume-endpoint "$inputs" "$out/test.img" "$out/unexpected.img" "--native=$out/different.img" \
-        > "$out/rejected.json" 2> "$out/rejected.err"; then
-        print -u2 "Accepted mismatched native data at LBA $lba"
-        exit 1
-    fi
-    [[ ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" ]]
-    grep -Fxq "vphone-t8110-lab: Native ANS DMA mismatch at LBA $lba" "$out/rejected.err"
+    for source in native native-io; do
+        if "$lab" storage-volume-endpoint "$inputs" "$out/test.img" "$out/unexpected.img" "--$source=$out/different.img" \
+            > "$out/rejected.json" 2> "$out/rejected.err"; then
+            print -u2 "Accepted mismatched $source data at LBA $lba"
+            exit 1
+        fi
+        [[ ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" ]]
+        grep -Fxq "vphone-t8110-lab: Native ANS DMA mismatch at LBA $lba" "$out/rejected.err"
+    done
 done
 print "Verified rejection of divergent native data on the first GPT and APFS reads"
 if [[ ${3:-} != --root ]]; then
