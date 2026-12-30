@@ -214,6 +214,20 @@ done
 (( $(smp_field storage-startup startup.nvme) == 0x27bcc0000 ))
 print "Verified the ANS gate and both register windows before power-up"
 
+for window supplied expected in asc 0x27bcc0000 0x277400000 nvme 0x277400000 0x27bcc0000; do
+    if "$lab" "storage-startup-wrong-$window" "$inputs" > "$out/mailbox.json" 2> "$out/mailbox.err"; then
+        print -u2 "EL1 accepted the wrong $window register window"
+        exit 1
+    fi
+    [[ ! -s "$out/mailbox.json" ]]
+    if ! grep -Fxq "vphone-t8110-lab: EL1 rejected $window base $supplied in place of $expected" "$out/mailbox.err"; then
+        print -u2 "Unexpected $window rejection"
+        head -c 512 "$out/mailbox.err" >&2
+        exit 1
+    fi
+done
+print "Verified that EL1 rejects either misplaced ANS window before power-up"
+
 "$lab" storage-four-batches "$inputs" > "$out/storage-four-batches.json"
 for field in treeCheck handoff checkedBytes checkedRegions console timerCount event comparedTreeBytes ansRoute \
              storage.crc32 storage.payloadBytes storage.blocks storage.queues storage.reopen cluster.acknowledged; do

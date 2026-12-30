@@ -6,6 +6,11 @@ import zlib
 /// namespace. EL1 writes just the SQ, TCB and PRP list area. Payload
 /// pages can be filled only by the emulated controller.
 struct VPhoneANSGuest {
+    enum Window: String {
+        case asc, nvme
+        var offset: UInt64 { self == .asc ? 32 : 40 }
+    }
+
     enum Mode: String, CaseIterable {
         case read = "storage"
         case queues = "storage-queues"
@@ -20,6 +25,8 @@ struct VPhoneANSGuest {
         case wrap = "storage-wrap"
         case route = "storage-route"
         case startup = "storage-startup"
+        case wrongASC = "storage-startup-wrong-asc"
+        case wrongNVMe = "storage-startup-wrong-nvme"
         case fourBatches = "storage-four-batches"
         case wrongIRQ = "storage-route-mailbox"
         case wrongBank = "storage-route-bank"
@@ -45,8 +52,16 @@ struct VPhoneANSGuest {
             default: nil
             }
         }
+        var wrongWindow: Window? {
+            switch self {
+            case .wrongASC: .asc
+            case .wrongNVMe: .nvme
+            default: nil
+            }
+        }
         var requiresFrame: Bool { control != nil && control?.role != .storage }
-        var checksIRQ: Bool { self == .route || self == .startup || self == .fourBatches || control != nil }
+        var checksStartup: Bool { self == .startup || wrongWindow != nil }
+        var checksIRQ: Bool { self == .route || checksStartup || self == .fourBatches || control != nil }
         var wraps: Bool { self == .wrap || checksIRQ }
         var walksTree: Bool { self == .tree || wraps }
         // Only the first post uses a PRP list. Each remaining post
@@ -58,7 +73,9 @@ struct VPhoneANSGuest {
         var reopens: Bool { self == .reopen || usesHandoff }
         var comparesOnCores: Bool { self == .smp || (reopens && self != .range) }
         var stages: Bool { self == .stage || self == .padding || self == .range || comparesOnCores }
-        var supportsFrames: Bool { self == .queues || self == .stage || (comparesOnCores && control?.role != .storage) }
+        var supportsFrames: Bool {
+            self == .queues || self == .stage || (comparesOnCores && control?.role != .storage && wrongWindow == nil)
+        }
     }
 
     // The synthetic guest consumes the same three words for each device.
@@ -205,7 +222,12 @@ struct VPhoneANSGuest {
         for (index, word) in values.enumerated() { try parameters.storeWord(word, at: parameters.base + UInt64(index * 8)) }
         if mode.checksIRQ {
             // TreeGuest checks the IRQ route first, then the gate and both register windows.
-            try parameters.storeWord(mode == .startup ? 3 : 1, at: parameters.base + 136)
+            try parameters.storeWord(mode.checksStartup ? 3 : 1, at: parameters.base + 136)
+        }
+        if let window = mode.wrongWindow {
+            // Substitute one descriptor word. The serialized tree stays unchanged.
+            let other = window == .asc ? board.storage.nvme.base : asc.base
+            try parameters.storeWord(other, at: parameters.base + window.offset)
         }
         if let routeControl, routeControl.role == .storage {
             try routeControl.substitute(in: parameters, at: parameters.base + 48)

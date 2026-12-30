@@ -173,12 +173,33 @@ struct VPhoneD16Diagnostic {
         return try diagnostic.runFrame(ipa, frame, storage: nil, display: display, render: render, compute: compute)
     }
 
-    private func rejectRoute(_ hvc: UInt64, _ storage: VPhoneANSGuest, display: VPhoneDCPGuest?) throws -> Never {
+    private func verifyBeforePower(_ storage: VPhoneANSGuest) throws {
         try storage.verifyBeforeSetup()
-        guard let control = storage.routeControl, bus.events == 1, result.mmio == 12,
+        guard bus.events == 1, result.mmio == 12,
               bus.lastEvent == (0x10000 | bus.uartIRQ), result.handoff == nil,
               result.ansRoute == nil, result.frameRoute == nil, result.graphicsCompletion == nil,
               String(decoding: bus.console, as: UTF8.self) == "DITT" else {
+            throw VPhoneT8110Error("Unexpected failure outside the EL1 DeviceTree walk")
+        }
+    }
+
+    private func rejectWindow(_ storage: VPhoneANSGuest) throws -> Never {
+        try verifyBeforePower(storage)
+        let supplied = try get(HV_REG_X18)
+        let derived = try get(HV_REG_X9)
+        guard let window = storage.mode.wrongWindow, let asc = bus.board.devices["ans"],
+              try get(HV_REG_X17) == storage.memory.parameters.base + window.offset,
+              derived == (window == .asc ? asc.base : bus.board.storage.nvme.base),
+              supplied == (window == .asc ? bus.board.storage.nvme.base : asc.base), supplied != derived else {
+            throw VPhoneT8110Error("Unexpected ANS register window mismatch in the EL1 DeviceTree walk")
+        }
+        throw VPhoneT8110Error("EL1 rejected \(window.rawValue) base 0x\(String(supplied, radix: 16)) " +
+                              "in place of 0x\(String(derived, radix: 16))")
+    }
+
+    private func rejectRoute(_ hvc: UInt64, _ storage: VPhoneANSGuest, display: VPhoneDCPGuest?) throws -> Never {
+        try verifyBeforePower(storage)
+        guard let control = storage.routeControl else {
             throw VPhoneT8110Error("Unexpected route failure outside the EL1 DeviceTree walk")
         }
         let parameters = storage.memory.parameters.base
@@ -389,15 +410,15 @@ struct VPhoneD16Diagnostic {
                     guard let lines = bus.board.devices["ans"]?.interrupts, route.index == 4,
                           route.index < lines.count, lines[Int(route.index)] == route.irq,
                           route.irq == bus.board.storage.irq, route.queueEntries == bus.board.storage.queueEntries,
-                          storage.routeControl == nil else {
+                          storage.routeControl == nil, storage.mode.wrongWindow == nil else {
                         throw VPhoneT8110Error("Unexpected ANS interrupt route in the EL1 DeviceTree walk")
                     }
                     result.ansRoute = route
                     if storage.mode == .startup {
                         let gate = try get(HV_REG_X1)
                         let parameters = storage.memory.parameters
-                        let base = try parameters.word(at: parameters.base + 32)
-                        let nvme = try parameters.word(at: parameters.base + 40)
+                        let base = try parameters.word(at: parameters.base + VPhoneANSGuest.Window.asc.offset)
+                        let nvme = try parameters.word(at: parameters.base + VPhoneANSGuest.Window.nvme.offset)
                         guard let ans = bus.board.devices["ans"], let id = UInt32(exactly: gate),
                               ans.powerGates == [id], ans.clockGates == [id],
                               base == ans.base, nvme == bus.board.storage.nvme.base else {
@@ -534,9 +555,8 @@ struct VPhoneD16Diagnostic {
                 try display?.poll()
             case 0x16:
                 let hvc = syndrome & 0xFFFF
-                if hvc == 9, let storage, storage.mode == .startup, initialQueues == nil {
-                    try storage.verifyBeforeSetup()
-                    throw VPhoneT8110Error("EL1 rejected ANS register window \(try get(HV_REG_X18)), expected \(try get(HV_REG_X9))")
+                if hvc == 9, let storage, storage.mode.checksStartup, initialQueues == nil {
+                    try rejectWindow(storage)
                 }
                 if (5 ... 8).contains(hvc), let storage, storage.mode.checksIRQ, initialQueues == nil {
                     try rejectRoute(hvc, storage, display: display)
