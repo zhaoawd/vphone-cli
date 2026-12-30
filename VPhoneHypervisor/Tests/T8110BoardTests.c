@@ -30,7 +30,9 @@
  *   Test 9: ANS2 Set/Get Features across an admin completion queue wrap.
  *   Test 10: Cancel pending IOP power at each ANS2 map boundary.
  *   Test 11: Cold reset before retiring the first two-block read.
- *   Test 12: Emulated NVRAM and write protection across board resets. */
+ *   Test 12: Emulated NVRAM and write protection across board resets.
+ *   Test 13: Repeat an early IOP power request during endpoint mapping.
+ *   Test 14: ANS2 power, RTKit version and endpoint lifetime across restarts. */
 #define _DARWIN_C_SOURCE
 #include "../vphone_hv_embed.h"
 #include "../vphone_hv_frame.h"
@@ -1986,6 +1988,57 @@ static void test13_ans_repeat_iop_power(void) {
     printf("[PASS] Test 13: ANS IOP power requests before and during both map pages\n");
 }
 
+static void ans_expect_service(vphone_t8110_board_t *board, unsigned version, bool mapped,
+                               unsigned iop, unsigned ap, bool started) {
+    vphone_t8110_board_stats_t s = {0};
+    vphone_t8110_board_get_stats(board, &s);
+    CHECK(s.ans_rtkit_version == version && s.ans_rtkit_ready == mapped &&
+          s.ans_iop_power == iop && s.ans_ap_power == ap && s.ans_endpoint1_started == started,
+          "ANS service expected v%u map=%d IOP=%u AP=%u EP=%d, got v%u map=%d IOP=%u AP=%u EP=%d",
+          version, mapped, iop, ap, started, s.ans_rtkit_version, s.ans_rtkit_ready,
+          s.ans_iop_power, s.ans_ap_power, s.ans_endpoint1_started);
+}
+
+static void test14_ans_power_lifetime(void) {
+    const uint64_t ap = 11ULL << 52;
+    const uint64_t start = (5ULL << 52) | (0x20ULL << 32) | 2;
+    vphone_t8110_board_config_t cfg = {.dram_size = 4ULL << 20, .headless_cpu_sink = true};
+    vphone_t8110_board_t *board = vphone_t8110_board_create(&cfg, NULL, 0);
+    CHECK(board != NULL, "create ANS power cycle board");
+    ans_expect_service(board, 0, false, 0, 0, false);
+    for (unsigned pass = 0; pass < 4; pass++) {
+        const bool ap_first = (pass & 1) != 0;
+        ans_start_map(board, true, 2);
+        ans_expect_service(board, 12, false, 0, 0, false);
+        ans_send_management(board, (8ULL << 52) | (1ULL << 51) | (1ULL << 32));
+        ans_expect_management(board, (7ULL << 52) | 0x20);
+        ans_expect_service(board, 12, true, 0x20, 0, false);
+        ans_send_management(board, ap_first ? ap | 0x20 : start);
+        if (ap_first) ans_expect_management(board, ap | 0x20);
+        ans_expect_service(board, 12, true, 0x20, ap_first ? 0x20 : 0, !ap_first);
+        ans_send_management(board, ap_first ? start : ap | 0x20);
+        if (!ap_first) ans_expect_management(board, ap | 0x20);
+        ans_expect_service(board, 12, true, 0x20, 0x20, true);
+
+        ans_send_management(board, ap);
+        ans_expect_management(board, ap);
+        ans_expect_service(board, 12, true, 0x20, 0, true);
+        ans_send_management(board, ap | 0x20);
+        ans_expect_management(board, ap | 0x20);
+        ans_expect_service(board, 12, true, 0x20, 0x20, true);
+        if (pass < 2) {
+            ans_send_management(board, 6ULL << 52);
+            ans_expect_management(board, 7ULL << 52);
+        } else {
+            CHECK(vphone_t8110_board_mmio_write(board, VPHONE_T8110_ANS_ASC0_BASE + 0x44, 4, 0),
+                  "stop ANS ASC");
+        }
+        ans_expect_service(board, 0, false, 0, 0, false);
+    }
+    vphone_t8110_board_destroy(board);
+    printf("[PASS] Test 14: ANS2 power and endpoint lifetime across IOP and ASC restarts\n");
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -2003,7 +2056,8 @@ int main(int argc, char **argv) {
     test11_ans_first_read_after_reset();
     test12_ans_namespaces_after_reset();
     test13_ans_repeat_iop_power();
+    test14_ans_power_lifetime();
 
-    printf("T8110BoardTests: ALL 13 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 14 TESTS PASSED\n");
     return 0;
 }

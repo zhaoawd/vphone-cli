@@ -621,11 +621,15 @@ typedef struct vphone_t8110_board_stats {
     uint64_t ans_nvme_cmds;
     uint64_t ans_nvme_reads;
     uint64_t ans_nvme_writes;
-    bool     ans_rtkit_ready;
+    bool     ans_rtkit_ready;  /* Last endpoint map page acknowledged. */
     bool     paused;
     bool     gfx_pmgr_active;
     bool     dcp_pmgr_active;
     uint64_t ans_file_read_bytes;  /* Complete reads from the file-backed namespace only. */
+    uint16_t ans_rtkit_version;
+    uint16_t ans_iop_power;
+    uint16_t ans_ap_power;
+    bool     ans_endpoint1_started;
 } vphone_t8110_board_stats_t;
 
 typedef struct vphone_t8110_board vphone_t8110_board_t;

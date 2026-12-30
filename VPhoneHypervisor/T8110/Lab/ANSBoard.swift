@@ -15,6 +15,7 @@ final class VPhoneANSBoard {
     struct Report: Encodable {
         var bootStatus = [UInt64]()
         var rtkitReady = [Bool]()
+        var serviceReady = [Bool]()
         var csts = [UInt64]()
         var commands = 0
         var reads = 0
@@ -179,13 +180,21 @@ final class VPhoneANSBoard {
             throw VPhoneT8110Error("Native ANS read failed at \(String(address, radix: 16))")
         }
         if address == nvme.base + 0x1300 {
-            let mapped = try bus.coprocessor(.storage).service.endpointMapAcknowledged
-            let ready = stats.ans_rtkit_ready
-            guard observed == 0xDE71_CE55, ready == mapped else {
-                throw VPhoneT8110Error("Native ANS preboot or RTKit map mismatch")
+            let peer = try bus.coprocessor(.storage).service
+            let state = stats
+            // The H27 boot register reports a prebooted CPU. Track the
+            // endpoint dependencies independently of that register.
+            let ready = state.ans_rtkit_ready && state.ans_iop_power == 0x20 &&
+                state.ans_ap_power == 0x20 && state.ans_endpoint1_started
+            guard observed == 0xDE71_CE55, state.ans_rtkit_version == (peer.version ?? 0),
+                  state.ans_rtkit_ready == peer.endpointMapAcknowledged, state.ans_iop_power == peer.iopPower,
+                  state.ans_ap_power == peer.apPower, state.ans_endpoint1_started == peer.started.contains(0x20),
+                  ready == peer.ready else {
+                throw VPhoneT8110Error("Native ANS initialization mismatch at sample \(report.bootStatus.count)")
             }
             report.bootStatus.append(observed)
-            report.rtkitReady.append(ready)
+            report.rtkitReady.append(state.ans_rtkit_ready)
+            report.serviceReady.append(ready)
         } else if address == nvme.base + 0x1C {
             guard observed == (enabled ? 1 : 0), !guestIO || value == observed else {
                 throw VPhoneT8110Error("Native ANS CSTS mismatch")

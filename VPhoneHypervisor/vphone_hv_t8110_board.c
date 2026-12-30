@@ -2062,6 +2062,18 @@ static void asc_rtkit_init_locked(asc_rtkit_state_t *a, uint32_t app_ep_mask, bo
     a->irq_levels = asc_rtkit_irq_levels_locked(a);
 }
 
+/* Both IOP power-off and CPU stop end the negotiation. Only CPU stop
+ * resets the mailbox FIFOs. Power-off still has an ACK to deliver. */
+static void asc_rtkit_end_session_locked(asc_rtkit_state_t *a) {
+    a->rtk_phase = 0U;
+    a->rtk_version = 0U;
+    a->hello_sent = false;
+    a->iop_pwr_pending = false;
+    a->iop_pwr = 0U;
+    a->ap_pwr = 0U;
+    a->started_eps = 0ULL;
+}
+
 static void asc_rtkit_send_hello_locked(asc_rtkit_state_t *a) {
     const uint64_t hello = (1ULL << 52) | (12ULL << 16) | 11ULL;
     (void)asc_fifo_push(&a->i2a, hello, 0U);
@@ -2118,13 +2130,8 @@ static void asc_rtkit_process_a2i_locked(asc_rtkit_state_t *a) {
                         if (a->trace) fprintf(stderr, "[ANS-RTK] -> IOP_PWR_ACK 0x%016llx\n", (unsigned long long)ack);
                     }
                 } else {
-                    a->iop_pwr = req;
-                    if (req == 0U) {
-                        a->rtk_phase = 0U;
-                        a->hello_sent = false;
-                        a->iop_pwr_pending = false;
-                        a->started_eps = 0ULL;
-                    }
+                    if (req == 0U) asc_rtkit_end_session_locked(a);
+                    else a->iop_pwr = req;
                     uint64_t ack = (7ULL << 52) | (uint64_t)req;
                     (void)asc_fifo_push(&a->i2a, ack, 0U);
                     if (a->trace) fprintf(stderr, "[ANS-RTK] -> IOP_PWR_ACK 0x%016llx\n", (unsigned long long)ack);
@@ -2198,12 +2205,7 @@ static bool asc_rtkit_access_locked(asc_rtkit_state_t *a, uint32_t win, uint64_t
             if ((next & 0x10U) == 0U) {
                 asc_fifo_reset(&a->a2i, true);
                 asc_fifo_reset(&a->i2a, true);
-                a->rtk_phase = 0U;
-                a->hello_sent = false;
-                a->iop_pwr_pending = false;
-                a->iop_pwr = 0U;
-                a->ap_pwr = 0U;
-                a->started_eps = 0ULL;
+                asc_rtkit_end_session_locked(a);
             } else if (!a->hello_sent) {
                 a->a2i.enabled = true;
                 a->i2a.enabled = true;
@@ -3564,6 +3566,10 @@ void vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_boar
     out_stats->ans_nvme_writes = board->ans_nvme.writes_total;
     out_stats->ans_file_read_bytes = board->ans_nvme.file_read_bytes;
     out_stats->ans_rtkit_ready = (board->ans_asc.rtk_phase >= 3U);
+    out_stats->ans_rtkit_version = board->ans_asc.rtk_version;
+    out_stats->ans_iop_power = board->ans_asc.iop_pwr;
+    out_stats->ans_ap_power = board->ans_asc.ap_pwr;
+    out_stats->ans_endpoint1_started = (board->ans_asc.started_eps & (1ULL << 0x20)) != 0;
     pthread_mutex_unlock(&board->lock);
 
     pthread_mutex_lock(&board->aic.lock);

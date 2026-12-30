@@ -55,6 +55,7 @@ for profile in endpoint ap-first masked smp; do
         (( $(native_field commands) == 6 + reads && $(native_field interrupts) == 6 + reads ))
         (( $(native_field reads) == reads && $(native_field firstComparedBytes) == 8192 ))
         [[ $(native_field rtkitReady.4) == false && $(native_field rtkitReady.5) == true ]]
+        [[ $(native_field serviceReady.6) == false && $(native_field serviceReady.7) == true ]]
         (( $(native_field bootStatus.0) == 0xde71ce55 && $(native_field csts.1) == 1 ))
         expected=false
         if [[ $profile == masked ]]; then expected=true; fi
