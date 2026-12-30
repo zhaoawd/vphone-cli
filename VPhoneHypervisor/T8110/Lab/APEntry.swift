@@ -329,6 +329,106 @@ enum VPhoneAPEntry {
         }
     }
 
+    struct StorageMapReport: Encodable {
+        let profile = "D16AP H27 SPMI/ANS2/SART3/NVMe/AES handoff, unpersonalized"
+        let ansAsc0Base: String
+        let ansAsc0Size: UInt64
+        let ansAsc1Base: String
+        let ansAsc1Size: UInt64
+        let ansNvmeBase: String
+        let ansNvmeSize: UInt64
+        let ansNvmeQueueEntries: UInt32
+        let ansNvmeIRQ: UInt32
+        let ansAscIRQs: [UInt32]
+        let sartAnsBase: String
+        let sartAnsSize: UInt64
+        let sartVersion: UInt32
+        let sartPowerRegOffset: String
+        let sartThrottleOffsets: [String]
+        let spmiGen2IRQs: [UInt32]
+        let aesBase: String
+        let aesDisableBase: String
+        let aesIRQ: UInt32
+        let aesDpaSeededStatus: String
+        let ispVersionRegIPA: String
+        let ispVersionValue: String
+        let sptmAppleBarrierWord: String
+        let sptmAppleBarrierVA: String
+        let defaultGptBlockBytes: UInt32
+        let nvramNamespaceID: UInt32
+        let nvramNamespaceBytes: UInt32
+    }
+
+    static func storageMap(_ plan: VPhoneD16BootPlan, board: VPhoneD16Board) throws -> StorageMapReport {
+        let ap = try VPhoneAPMemory(plan,
+                                    bytes: 1024 << 20,
+                                    virtualBase: VPhoneAPMemory.d16VirtualBase,
+                                    includeBootProperties: true,
+                                    includeUATCarveouts: true,
+                                    includeDARTIDs: true,
+                                    reserveShadowArena: true,
+                                    shadowArenaPages: 4096,
+                                    markBootCPURunning: true,
+                                    seedEntropy: true,
+                                    seedNVRAM: true,
+                                    includePlatformProperties: true,
+                                    commandLine: "serial=3 debug=0x14e -v keepsyms=1 rd=disk0s1")
+        guard let code = ap.permissions.first(where: \.executable),
+              let ans = board.devices["ans"],
+              ans.windows.count >= 2,
+              ans.interrupts.count >= 5 else {
+            throw VPhoneT8110Error("Missing D16AP ANS/SPTM anchors for storageMap")
+        }
+        let virtualBase = ap.virtualBase + (ap.report.monitorBase - ap.ram.base)
+        let barrierVA: UInt64 = try ap.ram.withReadOnlyMapping { pointer in
+            let startOff = Int(ap.report.monitorBase - ap.ram.base)
+            let endOff = Int(code.range.upperBound - ap.ram.base)
+            var found: UInt64?
+            var off = startOff
+            while off + 4 <= endOff {
+                let w = pointer.load(fromByteOffset: off, as: UInt32.self).littleEndian
+                if w == 0x0020_1462 {
+                    found = virtualBase + UInt64(off - startOff)
+                    break
+                }
+                off += 4
+            }
+            guard let va = found else {
+                throw VPhoneT8110Error("Failed to dynamically locate SPTM 0x00201462 barrier")
+            }
+            return va
+        }
+        func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+        return StorageMapReport(
+            ansAsc0Base: hex(ans.windows[0].base),
+            ansAsc0Size: ans.windows[0].size,
+            ansAsc1Base: hex(ans.windows[1].base),
+            ansAsc1Size: ans.windows[1].size,
+            ansNvmeBase: hex(board.storage.nvme.base),
+            ansNvmeSize: board.storage.nvme.size,
+            ansNvmeQueueEntries: board.storage.queueEntries,
+            ansNvmeIRQ: board.storage.irq,
+            ansAscIRQs: Array(ans.interrupts.prefix(4)),
+            sartAnsBase: hex(board.storage.sart.base),
+            sartAnsSize: board.storage.sart.size,
+            sartVersion: board.storage.sartVersion,
+            sartPowerRegOffset: hex(UInt64(board.storage.sartPowerOffset)),
+            sartThrottleOffsets: ["0x8014", "0x801c", "0x8024"],
+            spmiGen2IRQs: [337, 341, 365, 375],
+            aesBase: hex(0x2_3500_c000),
+            aesDisableBase: hex(0x2_3d2d_c000),
+            aesIRQ: 659,
+            aesDpaSeededStatus: hex(0x3f80),
+            ispVersionRegIPA: hex(0x2_2b80_0000),
+            ispVersionValue: hex(0x000c_0000),
+            sptmAppleBarrierWord: hex(0x0020_1462),
+            sptmAppleBarrierVA: hex(barrierVA),
+            defaultGptBlockBytes: 4096,
+            nvramNamespaceID: 255,
+            nvramNamespaceBytes: 8192
+        )
+    }
+
     static func run(_ ap: VPhoneAPMemory, mode: Mode) throws -> VPhoneFirmwareEntry.Observation {
         let ram = ap.ram
         let page = VPhoneDeviceRAM.pageSize

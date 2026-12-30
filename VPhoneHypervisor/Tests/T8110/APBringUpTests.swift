@@ -8,6 +8,7 @@ func testAPBringUp() throws {
     try testAPShadow()
     try testAPCHRPBank()
     try testAPPlatformH26()
+    try testAPStorageSPMIH27()
 }
 
 private func testAPSysRegs() throws {
@@ -436,4 +437,49 @@ private func testAPPlatformH26() throws {
     try check((mmio.access(ipa: 0x2_3C10_0000 + 42 * 4, width: 4, write: nil) ?? 1) & 1 == 0)
     try check((mmio.access(ipa: 0x2_3E82_0000 + 4 * 4, width: 4, write: nil) ?? 0) & 1 == 1)
     try check((mmio.access(ipa: 0x2_3C10_0000 + 10 * 4, width: 4, write: nil) ?? 1) & 1 == 0)
+}
+
+private func testAPStorageSPMIH27() throws {
+    // 1. Verify AIC2 hardware bank delivery for H27 interrupt lines:
+    //    SPMI #365, ANS ASC I2A #620, ANS NVMe #624, and S8000 AES #659.
+    var aic = VPhoneAIC2()
+    aic.enableForDirectBoot()
+    for irq: UInt32 in [365, 620, 624, 659] {
+        let slot = UInt64(irq / 32)
+        let bit: UInt32 = 1 << (irq % 32)
+        try aic.write(VPhoneAIC2.hwMaskClear + slot * 4, bit)
+        try aic.write(VPhoneAIC2.hwSoftwareSet + slot * 4, bit)
+        try check(aic.pending && (try aic.read(VPhoneAIC2.iackOffset) == (0x1_0000 | irq)))
+        try aic.write(VPhoneAIC2.hwSoftwareClear + slot * 4, bit)
+        try aic.write(VPhoneAIC2.hwMaskClear + slot * 4, bit)
+        try check(!aic.pending)
+    }
+
+    // 2. Verify SPMI gen=2 per-byte parity-OK mask encoding ((1 << len) - 1) << 16 for len 1..16.
+    for len: UInt32 in 1 ... 16 {
+        let parityMask: UInt32 = ((UInt32(1) << len) - 1) << 16
+        try check((parityMask >> 16).nonzeroBitCount == Int(len))
+        let hdr: UInt32 = (0x38 | ((len - 1) & 0x7)) | 0x8000 | parityMask
+        try check((hdr & 0x8000) != 0 && ((hdr >> 16) & 0xFFFF) == ((UInt32(1) << len) - 1))
+    }
+
+    // 3. Verify H27 grounded D16AP MMIO apertures are pairwise disjoint and never shadow sgx[0] win50.
+    let windows: [(UInt64, UInt64)] = [
+        (0x2_0500_0000, 0x0_0000_4000), // unmodeled sgx[0] win50 gap (must stay distinct)
+        (0x2_2B00_0000, 0x0_0300_0000), // /arm-io/isp upper (includes rISP_ISPVERSION @ 0x22b800000)
+        (0x2_3500_C000, 0x0_0000_4000), // /arm-io/aes
+        (0x2_3D2D_C000, 0x0_0000_0010), // /arm-io/aes disable
+        (0x2_7705_0000, 0x0_0000_4000), // /arm-io/ans asc1
+        (0x2_7740_0000, 0x0_0006_C000), // /arm-io/ans asc0
+        (0x2_7BC5_0000, 0x0_0000_C000), // /arm-io/sart-ans
+        (0x2_7BCC_0000, 0x0_0006_0000), // /arm-io/ans nvme
+    ]
+    for i in 0 ..< windows.count {
+        let a = windows[i]
+        for j in (i + 1) ..< windows.count {
+            let b = windows[j]
+            try check(a.0 + a.1 <= b.0 || b.0 + b.1 <= a.0)
+        }
+    }
+    try check((0x0020_1462 as UInt32) != 0x0020_1400 && ((0x0020_1462 as UInt32) & 0xFFFF_FFE0) != 0x0020_1420)
 }

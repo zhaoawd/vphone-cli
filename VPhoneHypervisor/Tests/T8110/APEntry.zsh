@@ -288,3 +288,18 @@ pmap=$("$lab" ap-platform-map "$inputs")
 [[ $(print -r -- "$pmap" | jq -r '.sptmWriteVBARVA') == 0xfffffff0* ]]
 [[ $(print -r -- "$pmap" | jq -r '.sptmSecondaryEntryPA') == 0x80* ]]
 print "ap-platform-map reproduced dynamic SPTM VBAR/secondary anchors"
+
+smap=$("$lab" ap-storage-map "$inputs")
+[[ $(print -r -- "$smap" | jq -r '.ansAsc0Base') == 0x277400000 ]]
+[[ $(print -r -- "$smap" | jq -r '.ansNvmeBase') == 0x27bcc0000 ]]
+[[ $(print -r -- "$smap" | jq -r '.ansNvmeQueueEntries') == 64 ]]
+[[ $(print -r -- "$smap" | jq -r '.ansNvmeIRQ') == 624 ]]
+[[ $(print -r -- "$smap" | jq -r '.sartAnsBase') == 0x27bc50000 ]]
+[[ $(print -r -- "$smap" | jq -r '.sartVersion') == 3 ]]
+[[ $(print -r -- "$smap" | jq -r '.sartPowerRegOffset') == 0x13e8 ]]
+[[ $(print -r -- "$smap" | jq -r '.aesIRQ') == 659 ]]
+[[ $(print -r -- "$smap" | jq -r '.aesDpaSeededStatus') == 0x3f80 ]]
+[[ $(print -r -- "$smap" | jq -r '.sptmAppleBarrierWord') == 0x201462 ]]
+[[ $(print -r -- "$smap" | jq -r '.sptmAppleBarrierVA') == 0xfffffff0* ]]
+[[ $(print -r -- "$smap" | jq -r '.nvramNamespaceID') == 255 ]]
+print "ap-storage-map reproduced H27 SPMI/ANS2/SART3/NVMe/AES/SPTM anchors"

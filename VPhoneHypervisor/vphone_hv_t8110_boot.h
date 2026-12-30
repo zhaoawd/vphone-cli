@@ -205,6 +205,7 @@ typedef enum {
     VPHONE_T8110_INSN_GENTER,
     VPHONE_T8110_INSN_GEXIT,
     VPHONE_T8110_INSN_SYSREG,
+    VPHONE_T8110_INSN_APPLE_BARRIER,
 } vphone_t8110_insn_kind_t;
 
 typedef struct vphone_t8110_decoded_insn {

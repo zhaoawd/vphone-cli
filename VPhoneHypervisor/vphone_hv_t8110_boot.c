@@ -632,6 +632,19 @@ bool vphone_t8110_boot_stage_firmware(
         vphone_dt_set_prop(aic_n, "aic-iack-offset", &iack_off, sizeof(iack_off));
     }
 
+    /* Mark /arm-io/ans/iop-ans-nub as "running" + "pre-loaded" with its carved-out firmware region
+     * (RTBuddy::start 0x9f20848/0x9f20850 & 0x9f284e4/0x9f28534) matching iBoot pre-booted ANS2 handoff. */
+    vphone_dt_node_t *ans_n = dt_direct_child(arm_io_n, "ans");
+    vphone_dt_node_t *ans_nub = dt_direct_child(ans_n, "iop-ans-nub");
+    if (ans_nub) {
+        const uint64_t ans_reg_base = uat_carveout_base + 0x50000ULL;
+        const uint64_t ans_reg_size = 0x10000ULL;
+        vphone_dt_set_prop(ans_nub, "running", "", 0U);
+        vphone_dt_set_prop(ans_nub, "pre-loaded", "", 0U);
+        vphone_dt_set_prop(ans_nub, "region-base", &ans_reg_base, sizeof(ans_reg_base));
+        vphone_dt_set_prop(ans_nub, "region-size", &ans_reg_size, sizeof(ans_reg_size));
+    }
+
     /* Populate missing /arm-io/pmgr/voltage-states%u for each 28-byte entry in perf-domains
      * (ApplePMGR::initDriver @ 0xfffffff008f32cc4..0x3258 expects voltage-states%u with
      * enough states to cover every device's req_state index in /arm-io/pmgr/devices, max 2). */
@@ -1208,6 +1221,12 @@ void vphone_t8110_ap_decode_insn(uint32_t word, vphone_t8110_decoded_insn_t *out
     }
     if (word == 0x00201400U) {
         out->kind = VPHONE_T8110_INSN_GEXIT;
+        return;
+    }
+    /* Apple Silicon microarchitectural barrier/drain hint (0x00201462) used before
+     * `isb` in SPTM FlushPoC_DcacheRegion (0xfffffff0270a3fd0) and XNU pmap. */
+    if (word == 0x00201462U) {
+        out->kind = VPHONE_T8110_INSN_APPLE_BARRIER;
         return;
     }
     /* MRS Xt, sysreg (0xD5300000) / MSR sysreg, Xt (0xD5100000) */
@@ -2196,6 +2215,20 @@ vphone_t8110_guard_action_t vphone_t8110_ap_guard_handle_brk(vphone_t8110_ap_gua
             return VPHONE_T8110_GUARD_RESUMED;
         }
         return guard_complete_gexit(g, &snap, elr, word, elr_pte, has_elr_pte);
+    }
+
+    case VPHONE_T8110_INSN_APPLE_BARRIER: {
+        __asm__ volatile("dsb ish" ::: "memory");
+        (void)hv_vcpu_set_reg(g->vcpu, HV_REG_CPSR, spsr);
+        (void)guard_set_sysreg(g, HV_SYS_REG_ESR_EL1, 0ULL);
+        if (snap.guarded) {
+            (void)guard_set_sysreg(g, HV_SYS_REG_ELR_EL1, snap.elr_gl1);
+            (void)guard_set_sysreg(g, HV_SYS_REG_SPSR_EL1, snap.spsr_gl1);
+        } else {
+            (void)guard_set_sysreg(g, HV_SYS_REG_ELR_EL1, 0ULL);
+        }
+        (void)hv_vcpu_set_reg(g->vcpu, HV_REG_PC, elr + 4ULL);
+        return VPHONE_T8110_GUARD_RESUMED;
     }
 
     case VPHONE_T8110_INSN_OTHER:

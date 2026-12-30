@@ -135,6 +135,15 @@ extern "C" {
 #define VPHONE_T8110_ATC_PHY_SIZE          0x000008000ULL
 #define VPHONE_T8110_USB_DRD_BASE          0x261010000ULL
 #define VPHONE_T8110_USB_DRD_SIZE          0x000014000ULL
+#define VPHONE_T8110_SCALER0_BASE          0x263000000ULL
+#define VPHONE_T8110_SCALER0_SIZE          0x000028000ULL
+#define VPHONE_T8110_JPEG0_BASE            0x265000000ULL
+#define VPHONE_T8110_JPEG1_BASE            0x265008000ULL
+#define VPHONE_T8110_JPEG_SIZE             0x000004000ULL
+#define VPHONE_T8110_AVD_BASE              0x269000000ULL
+#define VPHONE_T8110_AVD_SIZE              0x000404000ULL
+#define VPHONE_T8110_APR_BASE              0x26d000000ULL
+#define VPHONE_T8110_APR_SIZE              0x000004000ULL
 #define VPHONE_T8110_SPI3_BASE             0x23510c000ULL
 #define VPHONE_T8110_SPI3_SIZE             0x000004000ULL
 #define VPHONE_T8110_SEP0_BASE             0x25e400000ULL
@@ -186,6 +195,20 @@ extern "C" {
 #define VPHONE_T8110_DOCK_MTP_WIN4_BASE    0x24eb28000ULL
 #define VPHONE_T8110_DOCK_MTP_WIN5_BASE    0x24eb2c000ULL
 #define VPHONE_T8110_DOCK_MTP_WIN_SIZE     0x000001000ULL
+#define VPHONE_T8110_ANS_ASC1_BASE         0x277050000ULL
+#define VPHONE_T8110_ANS_ASC1_SIZE         0x000004000ULL
+#define VPHONE_T8110_ANS_ASC0_BASE         0x277400000ULL
+#define VPHONE_T8110_ANS_ASC0_SIZE         0x00006c000ULL
+#define VPHONE_T8110_ANS_AUX2_BASE         0x27b100000ULL
+#define VPHONE_T8110_ANS_AUX2_SIZE         0x000044000ULL
+#define VPHONE_T8110_ANS_AUX0_BASE         0x27bb90000ULL
+#define VPHONE_T8110_ANS_AUX0_SIZE         0x00000c000ULL
+#define VPHONE_T8110_SART_ANS_BASE         0x27bc50000ULL
+#define VPHONE_T8110_SART_ANS_SIZE         0x00000c000ULL
+#define VPHONE_T8110_ANS_NVME_BASE         0x27bcc0000ULL
+#define VPHONE_T8110_ANS_NVME_SIZE         0x000060000ULL
+#define VPHONE_T8110_ANS_AUX1_BASE         0x27bd47c00ULL
+#define VPHONE_T8110_ANS_AUX1_SIZE         0x000004000ULL
 
 #define VPHONE_T8110_TIMEBASE_HZ           24000000ULL
 
@@ -204,6 +227,10 @@ extern "C" {
 #define VPHONE_T8110_PMGR_GATE_DCP         372U
 
 /* Grounded D16AP AIC2 interrupt numbers */
+#define VPHONE_T8110_IRQ_AOP_SPMI0         337U
+#define VPHONE_T8110_IRQ_AOP_SPMI1         341U
+#define VPHONE_T8110_IRQ_NUB_SPMI0         365U
+#define VPHONE_T8110_IRQ_NUB_SPMI1         375U
 #define VPHONE_T8110_IRQ_SMC_BASE          423U
 #define VPHONE_T8110_IRQ_DCP_0             455U
 #define VPHONE_T8110_IRQ_DCP_1             454U
@@ -214,7 +241,13 @@ extern "C" {
 #define VPHONE_T8110_IRQ_GFX_ASC_1         609U
 #define VPHONE_T8110_IRQ_GFX_ASC_2         612U
 #define VPHONE_T8110_IRQ_GFX_ASC_3         611U
+#define VPHONE_T8110_IRQ_ANS_ASC_0         618U
+#define VPHONE_T8110_IRQ_ANS_ASC_1         617U
+#define VPHONE_T8110_IRQ_ANS_ASC_2         620U
+#define VPHONE_T8110_IRQ_ANS_ASC_3         619U
+#define VPHONE_T8110_IRQ_ANS_NVME          624U
 #define VPHONE_T8110_IRQ_UART0             639U
+#define VPHONE_T8110_IRQ_AES               659U
 
 /* ==================== Userspace AIC2 (`aic,2`) ==================== */
 
@@ -526,6 +559,11 @@ typedef enum {
     VPHONE_T8110_MMIO_APCIE,
     VPHONE_T8110_MMIO_ATC_PHY,
     VPHONE_T8110_MMIO_USB_DRD,
+    VPHONE_T8110_MMIO_MEDIA,
+    VPHONE_T8110_MMIO_ANS_ASC0,
+    VPHONE_T8110_MMIO_ANS_ASC1,
+    VPHONE_T8110_MMIO_SART_ANS,
+    VPHONE_T8110_MMIO_ANS_NVME,
 } vphone_t8110_mmio_target_t;
 
 typedef enum {
@@ -557,6 +595,8 @@ typedef struct vphone_t8110_board_config {
     vphone_t8110_cpu_start_fn cpu_start_cb;
     void                    *cpu_start_ctx;
     bool                     enable_ap_sysregs; /* Auto-register empirical 24A437 D16AP AP sysreg hook */
+    const char              *ans_disk_path;     /* Optional host raw image path for ANS2 NVMe namespace 1 */
+    bool                     ans_disk_readonly;
 } vphone_t8110_board_config_t;
 
 typedef struct vphone_t8110_board_stats {
@@ -575,6 +615,10 @@ typedef struct vphone_t8110_board_stats {
     uint64_t sysreg_traps_total;
     uint64_t sysreg_traps_handled;
     uint64_t sysreg_traps_unhandled;
+    uint64_t ans_nvme_cmds;
+    uint64_t ans_nvme_reads;
+    uint64_t ans_nvme_writes;
+    bool     ans_rtkit_ready;
     bool     paused;
     bool     gfx_pmgr_active;
     bool     dcp_pmgr_active;
@@ -612,6 +656,10 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
 
 /* UART RX, PMGR control, DART shared-IRQ fault injection & zero-copy scanout */
 bool vphone_t8110_board_uart_rx(vphone_t8110_board_t *board, uint8_t byte);
+bool vphone_t8110_board_attach_ans_disk_memory(vphone_t8110_board_t *board, const uint8_t *bytes, size_t size, bool readonly);
+bool vphone_t8110_board_attach_ans_disk_file(vphone_t8110_board_t *board, const char *path, bool readonly, char *err_buf, size_t err_cap);
+bool vphone_t8110_board_attach_default_gpt_disk(vphone_t8110_board_t *board, size_t size_bytes);
+bool vphone_t8110_board_ans_sart_check(vphone_t8110_board_t *board, uint64_t pa, uint64_t len);
 int  vphone_t8110_board_set_pmgr_gate(vphone_t8110_board_t *board, uint16_t gate_id, bool active, bool reset, uint64_t *out_epoch);
 bool vphone_t8110_board_dart_raise_fault(vphone_t8110_board_t *board,
                                          vphone_t8110_dart_bank_t bank,

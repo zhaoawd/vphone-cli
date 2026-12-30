@@ -1425,6 +1425,305 @@ static void test7_h26_d16ap_platform_and_smp_primitives(void) {
     printf("[PASS] Test 7: H26 D16AP platform peripherals (AIC2 HW/IACK, Fast-IPI, P-core HID/PAC, WDT/AON/GPIO pull-ups, MCC/AES/SPMI/DART/DVFS/cores/I2C/PCIe/USB)\n");
 }
 
+static void h27_put_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xffU);
+    p[1] = (uint8_t)((v >> 8) & 0xffU);
+    p[2] = (uint8_t)((v >> 16) & 0xffU);
+    p[3] = (uint8_t)((v >> 24) & 0xffU);
+}
+
+static void h27_put_le64(uint8_t *p, uint64_t v) {
+    h27_put_le32(p, (uint32_t)(v & 0xffffffffULL));
+    h27_put_le32(p + 4, (uint32_t)(v >> 32));
+}
+
+static uint32_t h27_get_le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void test8_h27_spmi_ans2_sart3_nvme_aes_and_media(void) {
+    vphone_t8110_board_config_t cfg = {0};
+    cfg.dram_base = VPHONE_T8110_DRAM_BASE;
+    cfg.dram_size = 8ULL * 1024ULL * 1024ULL;
+    cfg.headless_cpu_sink = true;
+
+    char err[256] = "";
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, err, sizeof(err));
+    CHECK(b != NULL, "Test 8 board_create failed: %s", err);
+
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(b);
+    CHECK(vphone_t8110_aic2_write(aic, 0x14ULL, 1U), "enable AIC2");
+
+    uint64_t mv = 0ULL, off = 0ULL;
+    uint32_t av = 0U;
+
+    /* 1. Interrupt-driven SPMI gen=2 (nub-spmi0 IRQ #365): write/read backing store + parity-OK bits [31:16]. */
+    const uint32_t spmi_irq = VPHONE_T8110_IRQ_NUB_SPMI0;
+    CHECK(vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + (uint64_t)(spmi_irq / 32U) * 4ULL,
+                                  1U << (spmi_irq % 32U)), "unmask SPMI #365");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_NUB_SPMI0_WIN0_BASE + 0x40ULL, 4U, 1U), "SPMI IRQ_EN[8]=1");
+    /* ExtRegWriteLong (op=0x33 = 4 bytes, sid=0, addr=0x0120, final bit15=1) -> payload 0x44332211 */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_NUB_SPMI0_WIN0_BASE + 0x04ULL, 4U,
+                                        (0x0120U << 16) | 0x8000U | 0x33U), "SPMI ExtRegWriteLong hdr");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_NUB_SPMI0_WIN0_BASE + 0x04ULL, 4U, 0x44332211U),
+          "SPMI ExtRegWriteLong data");
+    CHECK(vphone_t8110_aic2_is_pending(aic), "SPMI write must assert IRQ #365");
+    CHECK(vphone_t8110_aic2_read(aic, VPHONE_T8110_AIC2_IACK_OFFSET, &av) && av == (0x10000U | spmi_irq),
+          "IACK SPMI #365");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_NUB_SPMI0_WIN0_BASE + 0x08ULL, 4U, &mv) &&
+          mv == (0x8000ULL | 0x33ULL), "SPMI write ACK rsp=0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_NUB_SPMI0_WIN0_BASE + 0x80ULL, 4U, 1U), "SPMI IRQ_STAT[8] W1C");
+    CHECK(vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + (uint64_t)(spmi_irq / 32U) * 4ULL,
+                                  1U << (spmi_irq % 32U)), "re-unmask SPMI #365");
+    CHECK(!vphone_t8110_aic2_is_pending(aic), "SPMI IRQ #365 cleared after W1C");
+    /* ExtRegReadLong (op=0x3b = 4 bytes, sid=0, addr=0x0120, final bit15=1) */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_NUB_SPMI0_WIN0_BASE + 0x04ULL, 4U,
+                                        (0x0120U << 16) | 0x8000U | 0x3bU), "SPMI ExtRegReadLong");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_NUB_SPMI0_WIN0_BASE + 0x08ULL, 4U, &mv) &&
+          mv == ((0x000fULL << 16) | 0x8000ULL | 0x3bULL),
+          "SPMI read rsp must carry 4-byte parity-OK mask 0x000f in [31:16], got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_NUB_SPMI0_WIN0_BASE + 0x08ULL, 4U, &mv) &&
+          mv == 0x44332211ULL, "SPMI slave backing store readback=0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_NUB_SPMI0_WIN0_BASE + 0x80ULL, 4U, 1U), "SPMI clear read IRQ");
+    CHECK(vphone_t8110_aic2_read(aic, VPHONE_T8110_AIC2_IACK_OFFSET, &av) && av == 0U, "no lingering SPMI IRQ");
+
+    /* 2. SARTv3 (0x27bc50000): SPTM throttle defaults + size-minus-one entry check + CoastGuard power reg. */
+    CHECK(vphone_t8110_board_classify_mmio(VPHONE_T8110_SART_ANS_BASE, 4U, &off) == VPHONE_T8110_MMIO_SART_ANS,
+          "classify SART_ANS");
+    static const uint64_t k_sart_throttles[3] = { 0x8014ULL, 0x801cULL, 0x8024ULL };
+    for (size_t i = 0; i < 3; i++) {
+        CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SART_ANS_BASE + k_sart_throttles[i], 4U, &mv) && mv != 0ULL,
+              "SARTv3 throttle cfg [%zu] (+0x%llx) must be non-zero", i, (unsigned long long)k_sart_throttles[i]);
+    }
+    CHECK(!vphone_t8110_board_ans_sart_check(b, 0x800000000ULL, 0x4000ULL), "unmapped SART check must fail");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SART_ANS_BASE + 0x00ULL, 4U, 0xffU) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SART_ANS_BASE + 0x40ULL, 4U, 0x800000U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SART_ANS_BASE + 0x80ULL, 4U, 3U), /* 4 pages (size-1) */
+          "program SARTv3 slot 0");
+    CHECK(vphone_t8110_board_ans_sart_check(b, 0x800000000ULL, 0x4000ULL), "SARTv3 4-page exact match");
+    CHECK(!vphone_t8110_board_ans_sart_check(b, 0x800000000ULL, 0x5000ULL), "SARTv3 overflow must fail");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x13e8ULL, 4U, 0U) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_NVME_BASE + 0x13e8ULL, 4U, &mv) && mv == 0ULL,
+          "CoastGuard sart-power-reg +0x13e8");
+
+    /* 3. ANS2 ASCv4 + RTKit v12 handshake (IRQ #620 + 0x8838 high-word pre-pop status + ep 0x20). */
+    const uint32_t ans_i2a_irq = VPHONE_T8110_IRQ_ANS_ASC_2; /* 620 = I2A_NONEMPTY */
+    CHECK(vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + (uint64_t)(ans_i2a_irq / 32U) * 4ULL,
+                                  1U << (ans_i2a_irq % 32U)), "unmask ANS I2A #620");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8114ULL, 4U, 0x20001U), "enable ANS I2A");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x44ULL, 4U, 0x10U), "start ANS CPU_CTRL");
+    CHECK(vphone_t8110_aic2_is_pending(aic), "ANS HELLO must assert IRQ #620");
+    CHECK(vphone_t8110_aic2_read(aic, VPHONE_T8110_AIC2_IACK_OFFSET, &av) && av == (0x10000U | ans_i2a_irq),
+          "IACK ANS #620");
+    uint64_t m0 = 0ULL, m1 = 0ULL;
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8838ULL, 8U, &m1), "pop HELLO");
+    CHECK((m0 >> 52) == 1ULL && (m1 & 0xffULL) == 0ULL && (((m1 >> 32) & 0xf00000ULL) == 0x100000ULL),
+          "HELLO + pre-pop count==1 in 0x8838 hi: m0=0x%llx m1=0x%llx", (unsigned long long)m0, (unsigned long long)m1);
+    /* Send HELLO_REPLY (v12) -> pop EPMAP0 -> reply -> pop EPMAP1 (ep 0x20) -> reply -> STARTEP 0x20 */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8800ULL, 8U, (2ULL << 52) | (12ULL << 16) | 12ULL) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8808ULL, 8U, 0ULL), "send HELLO_REPLY");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8838ULL, 8U, &m1) &&
+          (m0 >> 52) == 8ULL && (m0 & 0x1ULL) == 1ULL, "pop EPMAP0");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8800ULL, 8U, m0) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8808ULL, 8U, 0ULL), "send EPMAP0_REPLY");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8830ULL, 8U, &m0) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8838ULL, 8U, &m1) &&
+          (m0 >> 52) == 8ULL && ((m0 >> 51) & 1ULL) == 1ULL && ((m0 >> 32) & 0xffULL) == 1ULL && (m0 & 1ULL) == 1ULL,
+          "pop EPMAP1 advertising ep 0x20 (ANS2Endpoint1)");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8800ULL, 8U, m0 & ~(1ULL)) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8808ULL, 8U, 0ULL), "send EPMAP1_REPLY");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8800ULL, 8U, (5ULL << 52) | (0x20ULL << 32) | 2ULL) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8808ULL, 8U, 0ULL), "send STARTEP 0x20");
+    vphone_t8110_board_stats_t bs = {0};
+    vphone_t8110_board_get_stats(b, &bs);
+    CHECK(bs.ans_rtkit_ready, "ans_rtkit_ready must be true after EPMAP1");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_NVME_BASE + 0x1300ULL, 4U, &mv) && mv == 0xde71ce55ULL,
+          "ANS NVMe boot magic +0x1300 == 0xde71ce55");
+
+    /* 4. ANS3 CoastGuard + Linear-SQ NVMe/NVMMU: CAP.MQES=64, Identify, GPT read, R/W, NVRAM NSID 255, file disk. */
+    const uint32_t nvme_irq = VPHONE_T8110_IRQ_ANS_NVME; /* 624 */
+    CHECK(vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + (uint64_t)(nvme_irq / 32U) * 4ULL,
+                                  1U << (nvme_irq % 32U)), "unmask ANS NVMe #624");
+    uint64_t cap_lo = 0ULL, cap_hi = 0ULL;
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_NVME_BASE + 0x00ULL, 4U, &cap_lo) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_NVME_BASE + 0x04ULL, 4U, &cap_hi) &&
+          (cap_lo & 0xffffULL) == 64ULL, "CAP.MQES must equal 64 (0x40), got %llu", (unsigned long long)(cap_lo & 0xffffULL));
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_NVME_BASE + 0x08ULL, 4U, &mv) && mv == 0x00010300ULL, "NVMe VS 1.3");
+
+    uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(b));
+    const uint64_t asq_pa = cfg.dram_base + 0x10000ULL;
+    const uint64_t acq_pa = cfg.dram_base + 0x20000ULL;
+    const uint64_t iosq_pa = cfg.dram_base + 0x30000ULL;
+    const uint64_t iocq_pa = cfg.dram_base + 0x40000ULL;
+    const uint64_t dma_pa = cfg.dram_base + 0x50000ULL;
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24ULL, 4U, (64U << 16) | 64U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x28ULL, 8U, asq_pa) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x30ULL, 8U, acq_pa) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x1200ULL, 8U, iosq_pa) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x1208ULL, 8U, iocq_pa) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x1210ULL, 4U, (64U << 16) | 64U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24908ULL, 4U, 1U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x14ULL, 4U, (6U << 16) | (4U << 20) | 1U),
+          "enable NVMe CC.EN=1");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_NVME_BASE + 0x1cULL, 4U, &mv) && (mv & 1ULL) == 1ULL,
+          "NVMe CSTS.RDY=1");
+
+    /* Admin tag 0: Identify Controller (opc=0x06, cns=1) */
+    uint8_t *sqe = ram + (asq_pa - cfg.dram_base);
+    memset(sqe, 0, 64);
+    h27_put_le32(sqe + 0, 0x06U | (0U << 16));
+    h27_put_le64(sqe + 24, dma_pa);
+    h27_put_le32(sqe + 40, 1U);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x2490cULL, 4U, 0U), "Linear Admin DB tag 0");
+    CHECK(vphone_t8110_aic2_is_pending(aic), "NVMe CQE must assert IRQ #624");
+    CHECK(vphone_t8110_aic2_read(aic, VPHONE_T8110_AIC2_IACK_OFFSET, &av) && av == (0x10000U | nvme_irq),
+          "IACK NVMe #624");
+    uint8_t *id_buf = ram + (dma_pa - cfg.dram_base);
+    CHECK(id_buf[0] == 0x6bU && id_buf[1] == 0x10U && memcmp(id_buf + 24, "APPLE SSD AP0128Q", 17) == 0,
+          "Identify Controller Apple VID/model mismatch");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x1004ULL, 4U, 1U), "advance ACQ head");
+    CHECK(vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + (uint64_t)(nvme_irq / 32U) * 4ULL,
+                                  1U << (nvme_irq % 32U)), "re-unmask NVMe #624");
+    CHECK(!vphone_t8110_aic2_is_pending(aic), "NVMe IRQ #624 cleared after ACQ head ACK");
+
+    /* I/O Read default GPT LBA 0 (MBR) & LBA 1 (EFI PART) */
+    uint8_t *isqe = ram + (iosq_pa - cfg.dram_base);
+    uint8_t *icqe = ram + (iocq_pa - cfg.dram_base);
+    memset(isqe, 0, 64);
+    h27_put_le32(isqe + 0, 0x02U | (1U << 16));
+    h27_put_le32(isqe + 4, 1U); /* nsid 1 */
+    h27_put_le64(isqe + 24, dma_pa);
+    h27_put_le32(isqe + 40, 0U); /* LBA 0 */
+    h27_put_le32(isqe + 48, 0U); /* 1 block */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24910ULL, 4U, 0U), "IO Read LBA 0");
+    CHECK(id_buf[446 + 4] == 0xeeU && id_buf[510] == 0x55U && id_buf[511] == 0xaaU, "default GPT protective MBR");
+    h27_put_le32(isqe + 40, 1U); /* LBA 1 */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24910ULL, 4U, 0U), "IO Read LBA 1");
+    CHECK(memcmp(id_buf, "EFI PART", 8) == 0, "default GPT primary header");
+
+    /* I/O Write + Readback on LBA 10, plus NSID 255 NVRAM Write/Readback + OOR LBA 2 rejection */
+    memset(id_buf, 0xa5, 4096);
+    h27_put_le32(isqe + 0, 0x01U | (2U << 16));
+    h27_put_le32(isqe + 4, 1U);
+    h27_put_le32(isqe + 40, 10U);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24910ULL, 4U, 0U), "IO Write LBA 10");
+    memset(id_buf, 0, 4096);
+    h27_put_le32(isqe + 0, 0x02U | (3U << 16));
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24910ULL, 4U, 0U), "IO Readback LBA 10");
+    CHECK(id_buf[0] == 0xa5U && id_buf[4095] == 0xa5U, "LBA 10 write/readback mismatch");
+
+    memset(id_buf, 0x5c, 4096);
+    h27_put_le32(isqe + 0, 0x01U | (4U << 16));
+    h27_put_le32(isqe + 4, 255U); /* NVRAM NSID 255 */
+    h27_put_le32(isqe + 40, 1U);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24910ULL, 4U, 0U), "NVRAM NSID 255 Write");
+    memset(id_buf, 0, 4096);
+    h27_put_le32(isqe + 0, 0x02U | (5U << 16));
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24910ULL, 4U, 0U), "NVRAM NSID 255 Readback");
+    CHECK(id_buf[0] == 0x5cU && id_buf[4095] == 0x5cU, "NVRAM NSID 255 readback mismatch");
+    h27_put_le32(isqe + 0, 0x02U | (6U << 16));
+    h27_put_le32(isqe + 40, 2U); /* OOR for 8 KiB NVRAM */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24910ULL, 4U, 0U), "NVRAM OOR LBA 2");
+    uint32_t oor_st = (h27_get_le32(icqe + 6 * 16 + 12) >> 17) & 0x7fffU;
+    CHECK(oor_st == 0x0080U, "expected NVRAM OOR status 0x80, got 0x%x", oor_st);
+
+    /* File-backed disk attach (RW + readonly write rejection 0x20) */
+    char tmp_path[] = "/tmp/vphone_t8110_h27_disk_XXXXXX";
+    int tfd = mkstemp(tmp_path);
+    CHECK(tfd >= 0, "mkstemp failed");
+    CHECK(ftruncate(tfd, 64 * 4096) == 0, "ftruncate tmp disk");
+    close(tfd);
+    CHECK(vphone_t8110_board_attach_ans_disk_file(b, tmp_path, false, err, sizeof(err)), "attach RW disk: %s", err);
+    memset(id_buf, 0x7e, 4096);
+    h27_put_le32(isqe + 0, 0x01U | (7U << 16));
+    h27_put_le32(isqe + 4, 1U);
+    h27_put_le32(isqe + 40, 2U);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24910ULL, 4U, 0U), "file disk write");
+    CHECK(vphone_t8110_board_attach_ans_disk_file(b, tmp_path, true, err, sizeof(err)), "re-attach RO disk: %s", err);
+    memset(id_buf, 0, 4096);
+    h27_put_le32(isqe + 0, 0x02U | (8U << 16));
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24910ULL, 4U, 0U), "RO disk readback");
+    CHECK(id_buf[0] == 0x7eU && id_buf[4095] == 0x7eU, "RO disk persisted write mismatch");
+    h27_put_le32(isqe + 0, 0x01U | (9U << 16));
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x24910ULL, 4U, 0U), "RO disk write attempt");
+    uint32_t ro_st = (h27_get_le32(icqe + 9 * 16 + 12) >> 17) & 0x7fffU;
+    CHECK(ro_st == 0x0020U, "expected RO write status 0x20, got 0x%x", ro_st);
+    unlink(tmp_path);
+
+    /* 5. AppleS8000AESAccelerator: DPA seeded status (0x3f80/0x3fc0) + DMA AES-CBC round-trip + IRQ #659. */
+    const uint32_t aes_irq = VPHONE_T8110_IRQ_AES; /* 659 */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + 0x100cULL, 4U, 10U), "ack IOCQ");
+    CHECK(vphone_t8110_aic2_read(aic, VPHONE_T8110_AIC2_IACK_OFFSET, &av) || true, "drain NVMe irq");
+    CHECK(vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + (uint64_t)(aes_irq / 32U) * 4ULL,
+                                  1U << (aes_irq % 32U)), "unmask AES #659");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_AES_BASE + 0x0cULL, 4U, &mv) && mv == 0x3f80ULL,
+          "AES initial DPA-seeded status == 0x3f80, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x08ULL, 4U, 1U) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_AES_BASE + 0x0cULL, 4U, &mv) && mv == 0x3fc0ULL,
+          "AES enabled status == 0x3fc0");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x1cULL, 4U, (1U << 5)), "AES IRQ_EN bit 5");
+    const uint64_t aes_pt_pa = cfg.dram_base + 0x60000ULL;
+    const uint64_t aes_ct_pa = cfg.dram_base + 0x61000ULL;
+    const uint64_t aes_dec_pa = cfg.dram_base + 0x62000ULL;
+    const uint64_t aes_flag_pa = cfg.dram_base + 0x63000ULL;
+    uint8_t *pt = ram + (aes_pt_pa - cfg.dram_base);
+    uint8_t *ct = ram + (aes_ct_pa - cfg.dram_base);
+    uint8_t *dec = ram + (aes_dec_pa - cfg.dram_base);
+    memcpy(pt, "H27-T8110-AES-OK", 16);
+    memset(ct, 0, 16);
+    memset(dec, 0, 16);
+    /* Encrypt: op=1 KEY(enc), op=2 IV(0), op=5 DATA(16B pt->ct), op=6 FLAG, op=8 COMMIT */
+    uint32_t hi_enc = (uint32_t)(((aes_pt_pa >> 32) & 0xfU) | (((aes_ct_pa >> 32) & 0xfU) << 16));
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0x10010001U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0x20000000U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0x50000010U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, hi_enc) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, (uint32_t)aes_pt_pa) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, (uint32_t)aes_ct_pa) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0x60000000U | (uint32_t)((aes_flag_pa >> 32) & 0xfU) | 0x42U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, (uint32_t)aes_flag_pa) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0x88000027U),
+          "AES encrypt cmd sequence");
+    CHECK(memcmp(ct, pt, 16) != 0, "AES ciphertext must differ from plaintext");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_AES_BASE + 0x30ULL, 4U, &mv) && mv == 0x27ULL, "AES hw_flag=0x27");
+    CHECK(vphone_t8110_aic2_read(aic, VPHONE_T8110_AIC2_IACK_OFFSET, &av) && av == (0x10000U | aes_irq),
+          "IACK AES #659");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x18ULL, 4U, (1U << 5)), "AES IRQ_ST W1C");
+    /* Decrypt ct -> dec */
+    uint32_t hi_dec = (uint32_t)(((aes_ct_pa >> 32) & 0xfU) | (((aes_dec_pa >> 32) & 0xfU) << 16));
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0x10000001U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0x20000000U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, 0x50000010U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, hi_dec) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, (uint32_t)aes_ct_pa) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_AES_BASE + 0x200ULL, 4U, (uint32_t)aes_dec_pa),
+          "AES decrypt cmd sequence");
+    CHECK(memcmp(dec, pt, 16) == 0, "AES decrypt round-trip mismatch");
+
+    /* 6. Disjoint media apertures (rISP_ISPVERSION=0x000c0000) & generic DART +0x600 remap (display DART stays strict). */
+    CHECK(vphone_t8110_board_classify_mmio(0x22b800000ULL, 4U, &off) == VPHONE_T8110_MMIO_MEDIA, "classify ISP");
+    CHECK(vphone_t8110_board_mmio_read(b, 0x22b800000ULL, 4U, &mv) && mv == 0x000c0000ULL, "ISP rISP_ISPVERSION=0x0c");
+    CHECK(vphone_t8110_board_mmio_write(b, 0x269104114ULL, 4U, 0x1234U) &&
+          vphone_t8110_board_mmio_read(b, 0x269104114ULL, 4U, &mv) && mv == 0x1234ULL, "AVD upper media rw");
+    CHECK(vphone_t8110_board_mmio_write(b, 0x26d008704ULL, 4U, 0x11223344U) &&
+          vphone_t8110_board_mmio_read(b, 0x26d008704ULL, 4U, &mv) && mv == 0x11223344ULL, "dart-apr +0x704 remap rw");
+    CHECK(!vphone_t8110_board_mmio_write(b, VPHONE_T8110_DART_DCP_BASE + 0x600ULL, 4U, 1U),
+          "strict display DART-DCP must reject +0x600 remap write");
+
+    vphone_t8110_board_destroy(b);
+    printf("[PASS] Test 8: H27 SPMI gen2 (parity+IRQ #365), SARTv3 throttles, ANS2 RTKit v12, Linear-SQ NVMe/NVRAM/file disk, S8000 AES-CBC (#659) & media/ISP\n");
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -1436,7 +1735,8 @@ int main(int argc, char **argv) {
     test5_sysreg_hook_seam();
     test6_empirical_d16ap_ap_sysregs_and_impl_mmio();
     test7_h26_d16ap_platform_and_smp_primitives();
+    test8_h27_spmi_ans2_sart3_nvme_aes_and_media();
 
-    printf("T8110BoardTests: ALL 7 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 8 TESTS PASSED\n");
     return 0;
 }
