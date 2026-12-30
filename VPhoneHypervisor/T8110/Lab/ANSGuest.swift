@@ -28,6 +28,8 @@ struct VPhoneANSGuest {
         case lateIOP = "storage-readiness-late-iop"
         case timing = "storage-timing"
         case volume = "storage-volume"
+        case volumeEndpoint = "storage-volume-endpoint"
+        case volumeAPFirst = "storage-volume-ap-first"
         case timingRange = "storage-timing-range"
         case bootTimeout = "storage-timing-timeout-boot"
         case enableTimeout = "storage-timing-timeout-enable"
@@ -67,9 +69,13 @@ struct VPhoneANSGuest {
             }
         }
         var requiresFrame: Bool { control != nil && control?.role != .storage }
+        var storageProfile: VPhoneRTKit.StorageProfile {
+            self == .volumeEndpoint || self == .volumeAPFirst ? .endpoint1 : .management
+        }
+        var usesVolume: Bool { self == .volume || storageProfile == .endpoint1 }
         var delays: VPhoneANS2.Delays? {
             switch self {
-            case .timing, .volume, .timingRange, .bootTimeout, .enableTimeout, .readTimeout:
+            case .timing, .volume, .volumeEndpoint, .volumeAPFirst, .timingRange, .bootTimeout, .enableTimeout, .readTimeout:
                 .init(boot: self == .bootTimeout ? 5 : 2, enable: self == .enableTimeout ? 5 : 3,
                       firstRead: self == .readTimeout ? 5 : 4)
             default: nil
@@ -79,7 +85,7 @@ struct VPhoneANSGuest {
         var differentRAM: Bool { self == .range || self == .timingRange }
         var checksStartup: Bool { self == .startup || checksReadiness || delays != nil || wrongWindow != nil }
         var checksIRQ: Bool { self == .route || checksStartup || self == .fourBatches || control != nil }
-        var wraps: Bool { self == .wrap || (checksIRQ && self != .volume) }
+        var wraps: Bool { self == .wrap || (checksIRQ && !usesVolume) }
         var walksTree: Bool { self == .tree || wraps }
         // Only the first post uses a PRP list. Each remaining post
         // transfers a pair of pages in reverse physical order.
@@ -187,7 +193,7 @@ struct VPhoneANSGuest {
     init(directory: URL, board: VPhoneD16Board, mode: Mode, after frame: VPhoneDeviceRAM? = nil,
          volume: VPhoneANSVolume? = nil) throws {
         self.mode = mode
-        guard (mode == .volume) == (volume != nil) else { throw VPhoneT8110Error("Expected an ANS test volume") }
+        guard mode.usesVolume == (volume != nil) else { throw VPhoneT8110Error("Expected an ANS test volume") }
         self.volume = volume
         hasFrame = frame != nil
         guard hasFrame || !mode.requiresFrame else {
@@ -257,6 +263,9 @@ struct VPhoneANSGuest {
             // Retain intermediate boot samples and allow bounded waits.
             if mode.delays != nil { checks |= 4 | 16 }
             if volume != nil { checks |= 32 }
+            // Bits 6 and 7 select the two-page endpoint map and AP power order.
+            if mode.storageProfile == .endpoint1 { checks |= 64 }
+            if mode == .volumeAPFirst { checks |= 128 }
             try parameters.storeWord(checks, at: parameters.base + 136)
         }
         if let window = mode.wrongWindow {
@@ -317,6 +326,7 @@ struct VPhoneANSGuest {
             let mapped: Bool
             let apPower: UInt16
             let status: UInt64
+            var started: Bool?
         }
         var boot = [Sample]()
         var csts = [UInt64]()

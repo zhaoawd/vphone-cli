@@ -34,7 +34,7 @@ final class VPhoneD16Bus {
     }
     var console: [UInt8] { uart.transmitted }
 
-    init(board: VPhoneD16Board) throws {
+    init(board: VPhoneD16Board, storageProfile: VPhoneRTKit.StorageProfile = .management) throws {
         guard let irq = board.uart.interrupts.first, irq < VPhoneAIC2.lineCount,
               board.aic.size >= VPhoneAIC2.event + 4, board.uart.size >= 0x30 else {
             throw VPhoneT8110Error("Invalid D16AP console or AIC window")
@@ -67,7 +67,8 @@ final class VPhoneD16Bus {
             }
             let power = try board.powerPath(role.rawValue).compactMap(\.address)
             guard !power.isEmpty else { throw VPhoneT8110Error("Missing PMGR path for \(role.rawValue)") }
-            coprocessors[role] = Coprocessor(device: device, power: power, asc: VPhoneASC(role))
+            let asc = VPhoneASC(role, storageProfile: storageProfile)
+            coprocessors[role] = Coprocessor(device: device, power: power, asc: asc)
         }
         guard board.storage.irq < VPhoneAIC2.lineCount, !occupied.contains(board.storage.irq) else {
             throw VPhoneT8110Error("Conflicting ANS2 interrupt")

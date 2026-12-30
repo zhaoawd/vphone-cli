@@ -3,6 +3,7 @@ import Foundation
 extension VPhoneANSGuest {
     // Observe the AP's existing MMIO. Only HVC 10 advances the controller.
     struct Timing: Encodable {
+        var management: [Readiness.Sample]?
         var bootStatus = [UInt64]()
         var csts = [UInt64]()
         var adminOpcodes = [UInt8]()
@@ -23,7 +24,19 @@ extension VPhoneANSGuest {
             let line = bus.board.storage.irq
             if !store, address == nvme + 0x1300 {
                 try guest.verifyBeforeSetup()
-                let peer = try bus.coprocessor(.storage).service
+                let asc = try bus.coprocessor(.storage)
+                let peer = asc.service
+                if guest.mode.storageProfile == .endpoint1, bootStatus.isEmpty {
+                    if management == nil { management = [] }
+                    let index = management?.count ?? 0
+                    guard peer.storageProfile == .endpoint1, index < 8, peer.ready == (index == 7),
+                          value == 0, bus.events == 1, try !bus.irq else {
+                        throw VPhoneT8110Error("Unexpected ANS endpoint readiness at sample \(index)")
+                    }
+                    management?.append(.init(running: asc.running, iopPower: peer.iopPower, version: peer.version ?? 0,
+                                             mapped: peer.endpointMapAcknowledged, apPower: peer.apPower, status: value,
+                                             started: peer.started.contains(0x20)))
+                }
                 if peer.ready { bootStatus.append(value) }
                 else if value != 0 { throw VPhoneT8110Error("ANS status before RTKit power") }
                 return

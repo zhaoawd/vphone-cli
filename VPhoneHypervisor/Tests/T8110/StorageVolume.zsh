@@ -17,7 +17,8 @@ function finish_ans_volume() {
         print -u2 "Retained ANS volume reports in $out"
         return
     fi
-    rm -f "$out/source"/{D16Probe.txt,Pages.dat} "$out"/{test,readback,damaged}.img \
+    rm -f "$out/source"/{D16Probe.txt,Pages.dat} "$out"/{test,readback,damaged,endpoint,ap-first}.img \
+          "$out"/{endpoint,ap-first}.json \
           "$out"/{media,volume,rejected,control}.json "$out"/{volume,control,info}.plist "$out/rejected.err"
     rmdir "$out/source" "$out"
 }
@@ -74,6 +75,41 @@ fi
 [[ ! -s "$out/rejected.json" ]]
 grep -q 'ANS readback already exists' "$out/rejected.err"
 print "Verified damaged GPT rejection and exclusive readback creation"
+
+function management_field() { plutil -extract "timing.management.$1" raw -o - "$out/$profile.json"; }
+if plutil -type timing.management "$out/volume.json" > /dev/null 2>&1; then
+    print -u2 "Unexpected two-page management trace on the original ANS peer"
+    exit 1
+fi
+for profile in endpoint ap-first; do
+    "$lab" "storage-volume-$profile" "$inputs" "$out/test.img" "$out/$profile.img" > "$out/$profile.json"
+    cmp "$out/readback.img" "$out/$profile.img"
+    for field in volume timing irqCount event console ansRoute startup handoff treeCheck; do
+        plutil -extract "$field" xml1 -o "$out/volume.plist" "$out/volume.json"
+        plutil -extract "$field" xml1 -o "$out/control.plist" "$out/$profile.json"
+        if [[ $field == timing ]]; then plutil -remove management "$out/control.plist"; fi
+        cmp "$out/volume.plist" "$out/control.plist"
+    done
+    [[ $(plutil -extract timing.management raw -o - "$out/$profile.json") == 8 ]]
+    for ((i=0; i<8; i++)); do
+        [[ $(management_field "$i.status") == 0 ]]
+        expected=false
+        if (( i > 0 )); then expected=true; fi
+        [[ $(management_field "$i.running") == "$expected" ]]
+        (( $(management_field "$i.version") == (i < 3 ? 0 : 12) ))
+        (( $(management_field "$i.iopPower") == (i < 5 ? 0 : 32) ))
+        expected=false
+        if (( i >= 5 )); then expected=true; fi
+        [[ $(management_field "$i.mapped") == "$expected" ]]
+        expected=false
+        if (( i == 7 )) || [[ $i == 6 && $profile == endpoint ]]; then expected=true; fi
+        [[ $(management_field "$i.started") == "$expected" ]]
+        power=0
+        if (( i == 7 )) || [[ $i == 6 && $profile == ap-first ]]; then power=32; fi
+        [[ $(management_field "$i.apPower") == "$power" ]]
+    done
+    print "Verified deferred IOP reply, $profile order, matching admin and I/O completions and identical APFS bytes"
+done
 
 diskutil image attach --readOnly --nobrowse --mountPoint "$mounted" "$out/readback.img" > /dev/null
 diskutil info -plist "$mounted" > "$out/info.plist"

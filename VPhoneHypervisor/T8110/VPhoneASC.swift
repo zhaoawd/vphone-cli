@@ -25,8 +25,8 @@ final class VPhoneASC {
         return true
     }
 
-    init(_ role: VPhoneRTKit.Role) {
-        service = VPhoneRTKit(role)
+    init(_ role: VPhoneRTKit.Role, storageProfile: VPhoneRTKit.StorageProfile = .management) {
+        service = VPhoneRTKit(role, storageProfile: storageProfile)
     }
 
     func read(_ offset: UInt64, _ size: UInt32) throws -> UInt64 {
@@ -38,7 +38,7 @@ final class VPhoneASC {
         try mailbox.write(offset, size, value)
         if !mailbox.running {
             if running { epoch &+= 1 }
-            service = VPhoneRTKit(service.role)
+            service.reset()
             requests.removeAll()
             return
         }

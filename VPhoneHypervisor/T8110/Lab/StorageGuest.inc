@@ -30,11 +30,19 @@ LansStartASC:
     mov w8, #16
     str w8, [x14, #0x44]
     add x14, x14, #8, lsl #12
+    tbnz w9, #6, LansTwoPages
     adr x15, LansManagement
     adr x16, LansManagementEnd
     tbz w9, #3, Lstep
     adr x15, LansLateIOP
     adr x16, LansLateIOPEnd
+    b Lstep
+LansTwoPages:
+    adr x15, LansEndpoint
+    adr x16, LansEndpointEnd
+    tbz w9, #7, Lstep
+    adr x15, LansAPFirst
+    adr x16, LansAPFirstEnd
     b Lstep
 
 // Between management messages the boot status must stay clear, even
@@ -491,3 +499,23 @@ LansLateIOP:
     .quad 0x00b0000000000020, 0x00b0000000000020
     .quad 0x0060000000000220, 0x0070000000000020
 LansLateIOPEnd:
+
+// The early IOP power request is acknowledged with the second page
+// acknowledgment. Keep that exchange fixed and vary the final pair.
+.macro ans_endpoint_map
+    .quad 0, 0x00100000000c000b
+    .quad 0x0060000000000220, 0
+    .quad 0x00200000000c000c, 0x0080000000000001
+    .quad 0x0080000000000001, 0x0088000100000001
+    .quad 0x0088000100000000, 0x0070000000000020
+.endm
+LansEndpoint:
+    ans_endpoint_map
+    .quad 0x0050002000000002, 0
+    .quad 0x00b0000000000020, 0x00b0000000000020
+LansEndpointEnd:
+LansAPFirst:
+    ans_endpoint_map
+    .quad 0x00b0000000000020, 0x00b0000000000020
+    .quad 0x0050002000000002, 0
+LansAPFirstEnd:

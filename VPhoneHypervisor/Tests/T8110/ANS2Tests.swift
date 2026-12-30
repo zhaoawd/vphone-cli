@@ -3,6 +3,8 @@ import Foundation
 func testANS2(_ board: VPhoneD16Board) throws {
     try testANSPowerPath(board)
     print("Verified both ANS parent orders and rejection of partial power paths")
+    try testANSStorageEndpoint(board)
+    print("Verified delayed ANS IOP reply, endpoint 0x20, both AP power orders and reset")
     let control = try VPhoneDeviceRAM(base: 0x8_0000_0000, size: 0x50000)
     try exerciseANS2(board, ram: control)
     print("Verified ANS2 linear queues, NVMMU, Identify, Read, completion wrap and IRQ masking")

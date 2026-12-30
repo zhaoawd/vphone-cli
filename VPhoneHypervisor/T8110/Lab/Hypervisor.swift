@@ -91,7 +91,7 @@ struct VPhoneD16Diagnostic {
         else { throw VPhoneT8110Error("Inconsistent standalone staging") }
         let staging = storage?.staging ?? standalone
         if let display, display.memory !== frame { throw VPhoneT8110Error("Foreign DCP memory") }
-        let bus = try frame?.bus ?? VPhoneD16Bus(board: board)
+        let bus = try frame?.bus ?? VPhoneD16Bus(board: board, storageProfile: storage?.mode.storageProfile ?? .management)
         try bus.receive(0x49)
         let size = Int(VPHONE_PAGE_SZ)
         let ipa: UInt64 = 0x7_FFFF_C000

@@ -52,13 +52,19 @@ struct VPhoneRTKitDiagnostic {
         let maximum = UInt16(truncatingIfNeeded: hello >> 16)
         let version = min(12, maximum)
         guard version >= max(11, minimum) else { throw VPhoneT8110Error("Incompatible RTKit version") }
+        let deferred = try bus.coprocessor(role).service.storageProfile == .endpoint1
         try send(6 << 52 | 0x220)
-        guard try expect(7) == 0x20 else { throw VPhoneT8110Error("IOP power mismatch") }
+        if !deferred {
+            guard try expect(7) == 0x20 else { throw VPhoneT8110Error("IOP power mismatch") }
+        }
         try send(2 << 52 | UInt64(version) << 16 | UInt64(version))
         var map = VPhoneRTKitEndpointMap()
         while !map.complete {
             guard let reply = try map.accept(receive()) else { throw VPhoneT8110Error("Invalid endpoint map") }
             try send(reply)
+        }
+        if deferred {
+            guard try expect(7) == 0x20 else { throw VPhoneT8110Error("Deferred IOP power mismatch") }
         }
         let endpoints = map.endpoints.filter { $0 != 0 }
         for ep in endpoints { try send(5 << 52 | UInt64(ep) << 32 | 2) }

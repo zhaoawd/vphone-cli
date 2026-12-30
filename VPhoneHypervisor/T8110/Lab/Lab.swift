@@ -9,11 +9,11 @@ struct T8110Lab {
                 try report(readMedia(arguments[2]).layout)
                 return
             }
-            if arguments.count == 5, arguments[1] == VPhoneANSGuest.Mode.volume.rawValue {
+            if arguments.count == 5, let mode = VPhoneANSGuest.Mode(rawValue: arguments[1]), mode.usesVolume {
                 let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
                 let volume = try VPhoneANSVolume(readMedia(arguments[3]))
                 let board = try VPhoneD16Board(directory: directory)
-                let storage = try VPhoneANSGuest(directory: directory, board: board, mode: .volume, volume: volume)
+                let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode, volume: volume)
                 let result = try VPhoneD16Diagnostic.run(board, storage: storage)
                 try volume.save(arguments[4])
                 try report(result)
@@ -140,12 +140,12 @@ struct T8110Lab {
                 twoPrograms || asc || apCommand || h26Command != nil || storageCommand != nil else {
                 let fixed = VPhoneASCEntry.Mode.dcp.filter { !$0.isStream }.map { "dcp-" + $0.rawValue }
                 let streams = VPhoneASCEntry.Mode.dcp.filter(\.isStream).map { "dcp-" + $0.rawValue }
-                let standalone = VPhoneANSGuest.Mode.allCases.filter { !$0.requiresFrame && $0 != .volume }.map(\.rawValue)
+                let standalone = VPhoneANSGuest.Mode.allCases.filter { !$0.requiresFrame && !$0.usesVolume }.map(\.rawValue)
                 let storageFlags = VPhoneANSGuest.Mode.allCases.filter(\.supportsFrames).map { "--" + $0.rawValue }
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab storage-media <test.img>
-                       vphone-t8110-lab storage-volume <firmware directory> <test.img> <new readback.img>
+                       vphone-t8110-lab storage-volume|storage-volume-endpoint|storage-volume-ap-first <firmware directory> <test.img> <new readback.img>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab h26-gfx-<mode> <firmware directory>
                        vphone-t8110-lab gfx-isolation
