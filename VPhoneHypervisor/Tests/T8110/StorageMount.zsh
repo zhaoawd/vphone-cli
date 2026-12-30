@@ -193,8 +193,20 @@ if (( $#rootOptions )); then
     print "Rejected a partial container header and a complete header without checkpoint data"
 fi
 
+function record_ans_directory() {
+    local item target parent inode
+    # Walk only the named fixture entries. stat keeps the final symlink
+    # separate from the directory named by its relative target.
+    for item in "$out/source"/**/*; do
+        target="$mounted/${item#"$out/source/"}"
+        parent=$(stat -f %i "${target:h}")
+        inode=$(stat -f %i "$target")
+        print -r -- "$parent ${target:t} $inode"
+    done
+}
+
 function check_ans_mount_root() {
-    local field count i block firstResponse lastResponse=0
+    local field count i block firstResponse lastResponse=0 parent name inode entries=0
     for field in blocks inodeModes; do
         plutil -extract "volume.metadata.$field" xml1 -o "$out/reference.plist" "$out/control.json"
         plutil -extract "volume.mount.root.$field" xml1 -o "$out/observed.plist" "$out/$profile.json"
@@ -211,6 +223,12 @@ function check_ans_mount_root() {
         if (( firstResponse > lastResponse )); then lastResponse=$firstResponse; fi
     done
     (( lastResponse <= atMount ))
+    while read -r parent name inode; do
+        [[ $(ans_result "volume.mount.root.directory.$parent.$name") == "$inode" ]]
+        (( ++entries ))
+    done < "$out/$profile.directory"
+    (( entries == 13 ))
+    print "Matched $entries parent, name and inode triples from the $profile mount"
     print "Verified $profile root using $count metadata reads from complete responses through request $lastResponse of $atMount at mount"
 }
 
@@ -244,6 +262,7 @@ for profile in endpoint ap-first masked smp; do
     done
     afterFiles=$(( $(wc -l < "$session") - 1 ))
     (( afterFiles > atMount ))
+    if (( $#rootOptions )); then record_ans_directory > "$out/$profile.directory"; fi
     [[ ! -e "$out/$profile.img" && ! -s "$out/$profile.json" ]]
     diskutil eject "$mounted"
     [[ ! -d $mounted ]]

@@ -18,6 +18,7 @@ final class VPhoneANSMount {
         let blocks: [UInt64]
         let firstResponses: [Int]
         let inodeModes: [String: UInt16]
+        let directory: [String: [String: UInt64]]
     }
 
     static let maxReads = 4096
@@ -178,8 +179,9 @@ final class VPhoneANSMount {
     private func readRoot(_ name: String) throws -> Root {
         var blocks = [UInt64]()
         var responses = [Int]()
+        var records = [VPhoneAPFSInodeTable.DirectoryRecord]()
         let inodes = try VPhoneAPFSInodeTable.readVolumeInodes(
-            blockCount: UInt64(size / Self.page), volume: .name(name)
+            blockCount: UInt64(size / Self.page), volume: .name(name), onDirectoryRecord: { records.append($0) }
         ) { [delivered] block in
             guard let page = delivered[block] else {
                 throw VPhoneT8110Error("ANS mount missing complete metadata block \(block)")
@@ -192,8 +194,19 @@ final class VPhoneANSMount {
         guard let root = inodes[2], root.mode & S_IFMT == S_IFDIR else {
             throw VPhoneT8110Error("Missing APFS root directory")
         }
+        var directory = [String: [String: UInt64]]()
+        for record in records {
+            guard let child = inodes[record.fileID], child.mode >> 12 == record.type else {
+                throw VPhoneT8110Error("APFS directory entry and inode type disagree at inode \(record.fileID)")
+            }
+            let parent = String(record.parentID)
+            guard directory[parent, default: [:]].updateValue(record.fileID, forKey: record.name) == nil else {
+                throw VPhoneT8110Error("Duplicate APFS directory entry under inode \(record.parentID)")
+            }
+        }
         return Root(blocks: blocks, firstResponses: responses,
-                    inodeModes: Dictionary(uniqueKeysWithValues: inodes.map { (String($0.key), $0.value.mode) }))
+                    inodeModes: Dictionary(uniqueKeysWithValues: inodes.map { (String($0.key), $0.value.mode) }),
+                    directory: directory)
     }
 
     func capture(_ data: Data) throws {
