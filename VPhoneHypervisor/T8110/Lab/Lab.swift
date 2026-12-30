@@ -19,11 +19,18 @@ struct T8110Lab {
                     }
                     nativeImage = String(arguments.removeLast().dropFirst(prefix.count))
                 }
+                var session: String?
                 var metadataName: String?
                 if arguments.count >= 6, arguments.last?.hasPrefix("--metadata=") == true {
                     let name = String(arguments.removeLast().dropFirst("--metadata=".count))
                     guard !name.isEmpty else { throw VPhoneT8110Error("Missing APFS metadata volume name") }
                     metadataName = name
+                } else if arguments.count >= 6, arguments.last?.hasPrefix("--mount=") == true {
+                    let file = String(arguments.removeLast().dropFirst("--mount=".count))
+                    guard guestIO, !file.isEmpty else {
+                        throw VPhoneT8110Error("ANS mount requires a new session file and direct native I/O")
+                    }
+                    session = file
                 }
                 guard arguments.count <= 6 else { throw VPhoneT8110Error("Unexpected ANS volume argument") }
                 var delays = arguments.count == 6 ? try VPhoneANS2.Delays(volumeOption: arguments[5]) : nil
@@ -37,7 +44,8 @@ struct T8110Lab {
                 let directory = URL(fileURLWithPath: arguments[2], isDirectory: true)
                 let media = try readMedia(arguments[3])
                 let metadata = try metadataName.map { try VPhoneANSMetadata(media: media, name: $0) }
-                let volume = VPhoneANSVolume(media, metadata: metadata)
+                let mount = session.map { VPhoneANSMount(bytes: media.partition.count, session: $0) }
+                let volume = VPhoneANSVolume(media, metadata: metadata, mount: mount)
                 let board = try VPhoneD16Board(directory: directory)
                 let storage = try VPhoneANSGuest(directory: directory, board: board, mode: mode, volume: volume, delays: delays)
                 if let nativeImage {
@@ -184,7 +192,7 @@ struct T8110Lab {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab storage-media <test.img>
-                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>] [--native=<second test.img>|--native-io=<second test.img>]
+                       vphone-t8110-lab \(VPhoneANSGuest.Mode.allCases.filter(\.usesVolume).map(\.rawValue).joined(separator: "|")) <firmware directory> <test.img> <new readback.img> [--steps=boot,enable,read] [--metadata=<volume name>|--mount=<new session file>] [--native=<second test.img>|--native-io=<second test.img>]
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab h26-gfx-<mode> <firmware directory>
                        vphone-t8110-lab gfx-isolation

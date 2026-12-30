@@ -281,6 +281,7 @@ struct VPhoneANSGuest {
                 checks |= 512
                 try metadata.install(in: parameters)
             }
+            if volume?.mount != nil { checks |= 1024 }
             try parameters.storeWord(checks, at: parameters.base + 136)
         }
         if let window = mode.wrongWindow {

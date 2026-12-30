@@ -9,16 +9,10 @@ out=${out:A}
 trap 'if (( $? != 0 )); then print -u2 "Retained ANS native reports in $out"; fi' EXIT
 trap 'exit 1' INT TERM HUP
 
-# This tree contains ordinary non-executable test files only.
-mkdir -p "$out/source"/{sbin,usr/lib,private/etc,System/Library/ANSFixture}
-print -r -- 'T8110 non-executable file lookup fixture A' > "$out/source/sbin/launchd"
-print -r -- 'T8110 non-executable file lookup fixture B' > "$out/source/usr/lib/dyld"
-print -r -- 'T8110 read-only APFS fixture' > "$out/source/private/etc/ans-volume"
-ln -s private/etc "$out/source/etc"
+source ./StorageFixture.zsh
 pages=257
 if [[ ${3:-} == --root || ${3:-} == --metadata ]]; then pages=5121; fi
-for ((i=1; i<=pages; i++)); do printf '%04096d' "$i"; done > "$out/source/System/Library/ANSFixture/Blocks"
-diskutil image create from --format RAW --volumeName D16ANSRoot "$out/source" "$out/test.img" > /dev/null
+create_ans_root_fixture "$out" "$pages"
 
 function native_field() { plutil -extract "volume.native.$1" raw -o - "$out/paired.json"; }
 

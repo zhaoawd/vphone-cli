@@ -10,6 +10,7 @@ final class VPhoneANSVolume {
         let crc32: UInt32
         let native: VPhoneANSBoard.Report?
         let metadata: VPhoneANSMetadata.Report?
+        let mount: VPhoneANSMount.Report?
     }
 
     private enum Phase { case idle, waiting, polled, posted, delivered, invalidated, acknowledged, stopped, verified }
@@ -23,23 +24,27 @@ final class VPhoneANSVolume {
     private var readback = Data()
     let media: VPhoneANSMedia
     let metadata: VPhoneANSMetadata?
-    let reads: Int
+    let mount: VPhoneANSMount?
+    private let linearReads: Int
+    var reads: Int { linearReads + metadataReads + (mount?.report.ioReads ?? 0) }
     var native: VPhoneANSBoard?
 
-    init(_ media: VPhoneANSMedia, metadata: VPhoneANSMetadata? = nil) {
+    init(_ media: VPhoneANSMedia, metadata: VPhoneANSMetadata? = nil, mount: VPhoneANSMount? = nil) {
         self.media = media
         self.metadata = metadata
+        self.mount = mount
         let max = VPhoneNVMMU.maxBlocks
-        reads = 4 + (media.layout.partitionBlocks - 1 + max - 1) / max + (metadata?.reads ?? 0)
+        linearReads = 4 + (media.layout.partitionBlocks - 1 + max - 1) / max
     }
 
     private var metadataReads: Int { metadata?.reads ?? 0 }
 
     private var extent: (lba: Int, count: Int) {
+        if let request = mount?.extent { return (media.layout.firstLBA + request.block, request.count) }
         if let metadata, (3 ..< 3 + metadata.reads).contains(completed) {
             return (media.layout.firstLBA + metadata.block(at: completed - 3), 1)
         }
-        let linear = completed < 3 ? completed : completed - metadataReads
+        let linear = completed < 3 ? completed : completed - metadataReads - (mount?.report.ioReads ?? 0)
         switch linear {
         case 0: return (0, 2) // PMBR and primary GPT header
         case 1: return (2, 4)
@@ -116,7 +121,9 @@ final class VPhoneANSVolume {
         let paired = try native?.capture(slot: slot, lba: lba, count: count, completion: cq, window: bytes)
         if completed >= 3 {
             let data = paired ?? bytes.prefix(count * page)
-            if let metadata, completed < 3 + metadata.reads {
+            if let mount, mount.extent != nil {
+                try mount.capture(data)
+            } else if let metadata, completed < 3 + metadata.reads {
                 try metadata.capture(data, index: completed - 3)
             } else {
                 readback.append(data)
@@ -125,6 +132,14 @@ final class VPhoneANSVolume {
         transferred += count
         lastReadBlocks = count
         phase = masked ? .polled : .posted
+    }
+
+    func nextMountRead(ordinal: UInt64, crc: UInt64, deadline: DispatchTime) throws -> (block: Int, count: Int)? {
+        guard let mount, metadata == nil, headerChecked, phase == .idle,
+              ordinal == completed, completed == 3 + mount.report.ioReads else {
+            throw VPhoneT8110Error("Unexpected ANS mount checkpoint")
+        }
+        return try mount.next(crc, deadline: deadline)
     }
 
     func checkHeader(_ checksum: UInt64) throws -> Int {
@@ -140,7 +155,8 @@ final class VPhoneANSVolume {
     }
 
     func verify(_ checksum: UInt64, bytes: UInt64, queues: VPhoneANSGuest.Report.Queues) throws -> Report {
-        guard phase == .stopped, completed == reads, transferred == media.layout.namespaceBlocks + metadataReads,
+        guard phase == .stopped, completed == reads, mount?.finished != false,
+              transferred == media.layout.namespaceBlocks + metadataReads + (mount?.report.ioBlocks ?? 0),
               metadata == nil || metadata?.report != nil,
               headerChecked, let firstContainerEvent, bytes == readback.count, readback == media.partition,
               checksum == media.layout.partitionCRC32 else { throw VPhoneT8110Error("Incomplete ANS volume readback") }
@@ -148,7 +164,8 @@ final class VPhoneANSVolume {
         phase = .verified
         return Report(layout: media.layout, queues: queues, ioReads: completed, ioBlocks: transferred,
                       cqWraps: completed / 4, firstContainerEvent: firstContainerEvent, lastReadBlocks: lastReadBlocks,
-                      partitionBytes: readback.count, crc32: UInt32(checksum), native: comparison, metadata: metadata?.report)
+                      partitionBytes: readback.count, crc32: UInt32(checksum), native: comparison,
+                      metadata: metadata?.report, mount: mount?.report)
     }
 
     func verifiedReadback() throws -> Data {

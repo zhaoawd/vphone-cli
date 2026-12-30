@@ -1,0 +1,174 @@
+#!/bin/zsh
+set -euo pipefail
+
+lab=${1:a}
+inputs=${2:a}
+cd "${0:a:h}"
+source ./StorageFixture.zsh
+out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-ans-mount.XXXXXXXX")
+out=${out:A}
+mounted="$out/mounted"
+session="$out/session"
+worker=""
+
+function stop_ans_mount() {
+    if [[ -d $mounted ]] && [[ $(diskutil info -plist "$mounted" | plutil -extract MountPoint raw -o - -) == "$mounted" ]]; then
+        diskutil eject "$mounted"
+    fi
+    if [[ -n $worker ]]; then
+        if [[ -f $session ]]; then mv "$session" "$out/aborted"; fi
+        wait "$worker" || true
+    fi
+    if [[ -s $out/lab.err ]]; then head -5 "$out/lab.err" >&2; fi
+    print -u2 "Retained ANS mount reports in $out"
+}
+trap stop_ans_mount EXIT
+trap 'exit 1' INT TERM HUP
+
+create_ans_root_fixture "$out" 5121
+image="$out/test.img"
+original=$(shasum -a 256 "$image")
+"$lab" storage-volume-endpoint "$inputs" "$image" "$out/control.img" --metadata=D16ANSRoot > "$out/control.json"
+function ans_reference() { plutil -extract "$1" raw -o - "$out/control.json"; }
+function ans_result() { plutil -extract "$1" raw -o - "$out/$profile.json"; }
+function ans_info() { plutil -extract "$1" raw -o - "$out/info.plist"; }
+blocks=$(ans_reference volume.layout.partitionBlocks)
+linear=$((4 + (blocks - 1 + 31) / 32))
+/sbin/fsck_apfs -n "$out/control.img" > "$out/check.log" 2>&1
+grep -Fq 'Checking the fsroot tree' "$out/check.log"
+
+# No listener without an explicit direct driver and a new session file.
+for control in shadow existing; do
+    option="--native=$image"
+    expected="ANS mount requires a new session file and direct native I/O"
+    if [[ $control == existing ]]; then
+        print -r -- "unchanged" > "$session"
+        option="--native-io=$image"
+        expected="Expected a new ANS mount session file"
+    fi
+    result=0
+    "$lab" storage-volume-endpoint "$inputs" "$image" "$out/unexpected.img" "--mount=$session" "$option" \
+        > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
+    [[ $result == 1 && ! -s "$out/rejected.json" && ! -e "$out/unexpected.img" ]]
+    grep -Fxq "vphone-t8110-lab: $expected" "$out/rejected.err"
+    if [[ $control == existing ]]; then
+        [[ $(<"$session") == unchanged ]]
+        mv "$session" "$out/existing"
+    else
+        [[ ! -e $session ]]
+    fi
+done
+
+function check_mounted_inode() {
+    local inode mode
+    inode=$(stat -f %i "$1")
+    mode=$(stat -f %p "$1")
+    [[ $(printf '%o' "$(ans_reference volume.metadata.inodeModes.$inode)") == "$mode" ]]
+    [[ $(stat -f %d "$1") == $(stat -f %d "$mounted") ]]
+}
+
+function start_ans_mount() {
+    local native=$1 attempt
+    "$lab" storage-volume-$profile "$inputs" "$image" "$out/$profile.img" \
+        "--mount=$session" "--native-io=$native" > "$out/$profile.json" 2> "$out/lab.err" &
+    worker=$!
+    for attempt in {1..200}; do
+        if [[ -s $session ]]; then break; fi
+        kill -0 "$worker" 2>/dev/null
+        sleep 0.05
+    done
+    [[ -s $session && $(stat -f %Lp "$session") == 600 ]]
+    url=$(head -1 "$session")
+    [[ $url == http://127.0.0.1:<->/*/volume.img ]]
+}
+
+# The first request spans a page boundary. The second one needs two
+# commands. A mismatch in its last command must withhold the entire reply.
+profile=endpoint
+sector=$(ans_reference volume.layout.sourceBlockBytes)
+first=$(ans_reference volume.layout.sourceFirstLBA)
+offset=$((sector * first + 33 * 4096))
+cp "$image" "$out/different.img"
+byte=$(od -An -tu1 -j "$offset" -N 1 "$image")
+printf "\\$(printf '%03o' $((byte ^ 1)))" | dd of="$out/different.img" bs=1 seek="$offset" conv=notrunc 2>/dev/null
+start_ans_mount "$out/different.img"
+client=(/usr/bin/curl -q --noproxy '*' --proto '=http' --silent --max-time 5)
+"${client[@]}" --fail --range 4095-4096 "$url" > "$out/boundary"
+dd if="$out/control.img" bs=1 skip=4095 count=2 2>/dev/null | cmp - "$out/boundary"
+[[ $(tail -1 "$session") == "4095 2 1 2" ]]
+if "${client[@]}" --range 4095-135169 "$url" > "$out/partial"; then
+    print -u2 "Received a successful response for divergent native data"
+    exit 1
+fi
+result=0
+wait "$worker" || result=$?
+worker=""
+[[ $result == 1 && ! -s "$out/partial" && ! -s "$out/endpoint.json" && ! -e "$out/endpoint.img" ]]
+grep -Fxq "vphone-t8110-lab: Native ANS DMA mismatch at LBA $(( $(ans_reference volume.layout.firstLBA) + 32 ))" "$out/lab.err"
+[[ $(wc -l < "$session") -eq 2 ]]
+mv "$session" "$out/divergent.ranges"
+print "Verified unaligned range and no partial response after a second-command DMA mismatch"
+
+for profile in endpoint ap-first masked smp; do
+    start_ans_mount "$image"
+    diskutil image attach --readOnly --nobrowse --mountPoint "$mounted" "$url" > "$out/$profile.attach"
+    atMount=$(( $(wc -l < "$session") - 1 ))
+    (( atMount > 0 ))
+    diskutil info -plist "$mounted" > "$out/info.plist"
+    [[ $(ans_info MountPoint) == "$mounted" && $(ans_info VolumeName) == D16ANSRoot ]]
+    [[ $(ans_info FilesystemType) == apfs && $(ans_info WritableMedia) == false ]]
+    [[ $(ans_info WritableVolume) == false && $(ans_info Writable) == false ]]
+    uuid=$(ans_info VolumeUUID)
+    [[ -n $uuid ]]
+    grep -Fiq "$uuid" "$out/check.log"
+    [[ $(stat -f %i "$mounted") == 2 && $(stat -f %d "$mounted") != $(stat -f %d "$out") ]]
+    [[ $(readlink "$mounted/etc") == private/etc ]]
+    check_mounted_inode "$mounted"
+    check_mounted_inode "$mounted/etc"
+    check_mounted_inode "$mounted/private/etc"
+    for file in sbin/launchd usr/lib/dyld etc/ans-volume System/Library/ANSFixture/Blocks; do
+        [[ -f "$mounted/$file" && ! -L "$mounted/$file" && ! -x "$mounted/$file" ]]
+        check_mounted_inode "$mounted/$file"
+        cmp "$out/source/$file" "$mounted/$file"
+    done
+    afterFiles=$(( $(wc -l < "$session") - 1 ))
+    (( afterFiles > atMount ))
+    [[ ! -e "$out/$profile.img" && ! -s "$out/$profile.json" ]]
+    diskutil eject "$mounted"
+    [[ ! -d $mounted ]]
+    mv "$session" "$out/$profile.ranges"
+    wait "$worker"
+    worker=""
+    cmp "$out/control.img" "$out/$profile.img"
+    [[ $(shasum -a 256 "$image") == "$original" ]]
+
+    # Recompute command and DMA counts directly from the byte intervals.
+    awk -v size="$((blocks * 4096))" -v mounted="$atMount" '
+        NR == 1 { next }
+        {
+            if (NF != 4 || $1 < 0 || $2 <= 0 || $1 + $2 > size) exit 1
+            pages = int(($1 + $2 + 4095) / 4096) - int($1 / 4096)
+            bytes += $2
+            blocks += pages
+            reads += int((pages + 31) / 32)
+            if (reads != $3 || blocks != $4) exit 1
+            if ($2 > largest) largest = $2
+            if (NR == mounted + 1 && bytes >= size) exit 1
+        }
+        END { print NR - 1, bytes, reads, blocks, largest }
+    ' "$out/$profile.ranges" > "$out/$profile.counts"
+    read -r requests bytes reads pages largest < "$out/$profile.counts"
+    (( $(ans_result volume.mount.requests) == requests && requests >= afterFiles ))
+    (( $(ans_result volume.mount.bytes) == bytes && $(ans_result volume.mount.largestRequest) == largest ))
+    (( $(ans_result volume.mount.ioReads) == reads && $(ans_result volume.mount.ioBlocks) == pages ))
+    (( $(ans_result volume.ioReads) == linear + reads && $(ans_result volume.ioBlocks) == 11 + blocks + pages ))
+    (( $(ans_result volume.cqWraps) == (linear + reads) / 4 ))
+    (( $(ans_result volume.native.interrupts) == 6 + linear + reads ))
+    (( $(ans_result timing.firstEvent) == 8 && $(ans_result volume.firstContainerEvent) == 11 ))
+    [[ $(ans_result volume.native.guestIO) == true ]]
+    if [[ $profile == masked ]]; then [[ $(ans_result volume.native.firstMasked) == true ]]; fi
+    if [[ $profile == smp ]]; then (( $(ans_result cluster.acknowledged) == 192 )); fi
+    print "Verified $profile read-only APFS mount with $atMount ranges at mount, $afterFiles after file reads, $requests total, $bytes bytes, $reads ANS reads and $pages DMA blocks"
+done
+trap - EXIT
+rm -rf "$out"

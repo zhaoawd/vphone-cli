@@ -83,6 +83,7 @@ LansVolumeStart:
     // Optional APFS metadata replay. Keep the three GPT requests and
     // the subsequent linear sweep on the same four-slot I/O queue.
     ldr w8, [x12, #136]
+    tbnz w8, #10, LansVolumeDemand
     tbz w8, #9, LansVolumeLinear
     ldr x8, [x12, #144]
     cbz x8, Lfailed
@@ -108,6 +109,29 @@ LansVolumeBlock:
     mov w18, #0
     bl LansVolumeRead
     b LansVolumeMetadata
+LansVolumeDemand:
+    // An empty reply ends the host mount. Bounds come from the GPT entry.
+    hvc #15
+    cbz x18, LansVolumeLinear
+    cmp x18, #32
+    b.hi Lfailed
+    add x20, x12, #13, lsl #12
+    ldp x8, x9, [x20]
+    adds x27, x27, x8
+    b.cs Lfailed
+    adds x8, x27, x18
+    b.cs Lfailed
+    cmp x8, x9
+    b.hi Lfailed
+    sub x18, x18, #1
+    bl LansVolumeRead
+    mov w13, #-1
+    mov x8, x29
+    add x9, x18, #1
+    lsl x9, x9, #12
+    bl LansVolumeCRC
+    mvn w13, w13
+    b LansVolumeDemand
 LansVolumeLinear:
     add x20, x12, #13, lsl #12
     ldr x27, [x20]

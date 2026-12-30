@@ -515,7 +515,8 @@ struct VPhoneD16Diagnostic {
         let watchdog = DispatchSource.makeTimerSource(queue: queue)
         let frames = display?.frameCount ?? 1
         let frameCompute = display?.loop?.frameCompute != nil
-        let milliseconds = (submits ? 15000 : 3000) + (frames - 1) * 350
+        let mounting = storage?.volume?.mount != nil
+        let milliseconds = mounting ? VPhoneANSMount.timeoutMS : (submits ? 15000 : 3000) + (frames - 1) * 350
         let deadline = DispatchTime.now() + .milliseconds(milliseconds)
         watchdog.schedule(deadline: deadline, repeating: .milliseconds(20))
         watchdog.setEventHandler { [cpu] in
@@ -525,7 +526,8 @@ struct VPhoneD16Diagnostic {
         watchdog.resume()
         defer { watchdog.cancel(); queue.sync {} }
 
-        let exitLimit = 1024 + (frames - 1) * 128 + (storage?.volume?.reads ?? 0) * 8
+        let mountExits = mounting ? VPhoneANSMount.maxReads * 9 + 1 : 0
+        let exitLimit = 1024 + (frames - 1) * 128 + (storage?.volume?.reads ?? 0) * 8 + mountExits
         var initialQueues: VPhoneANSGuest.FirstRead?
         for exits in 0 ..< exitLimit {
             guard DispatchTime.now() < deadline else {
@@ -599,6 +601,13 @@ struct VPhoneD16Diagnostic {
                 try display?.poll()
             case 0x16:
                 let hvc = syndrome & 0xFFFF
+                if hvc == 15, let volume = storage?.volume, mounting {
+                    guard try !bus.irq else { throw VPhoneT8110Error("Pending ANS IRQ at mount checkpoint") }
+                    let next = try volume.nextMountRead(ordinal: get(HV_REG_X16), crc: get(HV_REG_X13), deadline: deadline)
+                    try set(HV_REG_X27, UInt64(next?.block ?? 0))
+                    try set(HV_REG_X18, UInt64(next?.count ?? 0))
+                    continue
+                }
                 if hvc == 14 {
                     guard let storage, result.timing != nil, try get(HV_REG_X16) == 0,
                           try get(HV_REG_X6) == bus.events else {
