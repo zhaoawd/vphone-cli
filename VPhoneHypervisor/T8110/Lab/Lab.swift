@@ -122,7 +122,7 @@ struct T8110Lab {
                           "dcp-frames": 6, "dcp-frames-metal": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
                           "ap-map": 3, "ap-readback": 3, "ap-readback-short": 3, "ap-tree": 3, "ap-tree-order": 3,
-                          "ap-platform-map": 3, "ap-storage-map": 3]
+                          "ap-platform-map": 3, "ap-storage-map": 3, "ap-userspace-map": 3]
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
             let apModes = VPhoneAPEntry.Mode.allCases.map(\.rawValue)
@@ -162,7 +162,7 @@ struct T8110Lab {
                        vphone-t8110-lab dcp-image|dcp-callers|\(fixed.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab \(streams.joined(separator: "|")) <firmware directory> [swap count]
                        vphone-t8110-lab ap-map|ap-readback|ap-readback-short|ap-tree|ap-tree-order <firmware directory>
-                       vphone-t8110-lab ap-platform-map|ap-storage-map|\(apModes.joined(separator: "|")) <firmware directory>
+                       vphone-t8110-lab ap-platform-map|ap-storage-map|ap-userspace-map|\(apModes.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab exclusive|exclusive-model
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
@@ -334,6 +334,8 @@ struct T8110Lab {
                 try report(VPhoneAPEntry.platformMap(VPhoneD16BootPlan(directory: directory)))
             case "ap-storage-map":
                 try report(VPhoneAPEntry.storageMap(VPhoneD16BootPlan(directory: directory), board: board))
+            case "ap-userspace-map":
+                try report(VPhoneAPEntry.userspaceMap(VPhoneD16BootPlan(directory: directory)))
             case _ where apCommand:
                 guard let mode = VPhoneAPEntry.Mode(rawValue: arguments[1]) else { throw VPhoneT8110Error("Unknown AP mode") }
                 let ap = try VPhoneAPMemory(VPhoneD16BootPlan(directory: directory),

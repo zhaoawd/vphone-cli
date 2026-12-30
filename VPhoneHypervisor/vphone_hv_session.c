@@ -41,6 +41,9 @@ struct vphone_hv_session {
     char               *t8110_worker_exe_owned;
     char               *t8110_gfx_member_owned;
     char               *t8110_boot_args_owned;
+    char               *t8110_ramdisk_path_owned;
+    char               *t8110_trustcache_path_owned;
+    char               *t8110_root_hash_path_owned;
 };
 
 static vphone_hv_session_t *g_active_session = NULL;
@@ -163,6 +166,9 @@ static void session_free_owned_strings(vphone_hv_session_t *s) {
     free(s->t8110_worker_exe_owned);  s->t8110_worker_exe_owned = NULL;
     free(s->t8110_gfx_member_owned);  s->t8110_gfx_member_owned = NULL;
     free(s->t8110_boot_args_owned);   s->t8110_boot_args_owned = NULL;
+    free(s->t8110_ramdisk_path_owned); s->t8110_ramdisk_path_owned = NULL;
+    free(s->t8110_trustcache_path_owned); s->t8110_trustcache_path_owned = NULL;
+    free(s->t8110_root_hash_path_owned); s->t8110_root_hash_path_owned = NULL;
     for (size_t i = 0; i < sizeof(s->disk_io_owned) / sizeof(s->disk_io_owned[0]); i++) {
         free(s->disk_io_owned[i]); s->disk_io_owned[i] = NULL;
     }
@@ -226,6 +232,19 @@ vphone_hv_session_t *vphone_hv_session_create(const vphone_hv_config_t *cfg, cha
     vphone_hv_g_t8110_boot_arg_pa = cfg->t8110_boot_arg_pa;
     if (cfg->t8110_boot_args && cfg->t8110_boot_args[0]) {
         if (!session_dup_str(cfg->t8110_boot_args, &s->t8110_boot_args_owned, &vphone_hv_g_t8110_boot_args, err_buf, err_cap)) goto fail;
+    }
+    if (cfg->t8110_ramdisk_path && cfg->t8110_ramdisk_path[0]) {
+        if (!session_dup_str(cfg->t8110_ramdisk_path, &s->t8110_ramdisk_path_owned, &vphone_hv_g_t8110_ramdisk_path, err_buf, err_cap)) goto fail;
+    }
+    vphone_hv_g_t8110_ramdisk_bytes = cfg->t8110_ramdisk_bytes;
+    vphone_hv_g_t8110_ramdisk_len = cfg->t8110_ramdisk_len;
+    if (cfg->t8110_trustcache_path && cfg->t8110_trustcache_path[0]) {
+        if (!session_dup_str(cfg->t8110_trustcache_path, &s->t8110_trustcache_path_owned, &vphone_hv_g_t8110_trustcache_path, err_buf, err_cap)) goto fail;
+    }
+    vphone_hv_g_t8110_extra_cdhashes = cfg->t8110_extra_cdhashes;
+    vphone_hv_g_t8110_extra_cdhash_count = cfg->t8110_extra_cdhash_count;
+    if (cfg->t8110_root_hash_path && cfg->t8110_root_hash_path[0]) {
+        if (!session_dup_str(cfg->t8110_root_hash_path, &s->t8110_root_hash_path_owned, &vphone_hv_g_t8110_root_hash_path, err_buf, err_cap)) goto fail;
     }
     if (cfg->t8110_worker_exe && cfg->t8110_worker_exe[0]) {
         if (!session_dup_str(cfg->t8110_worker_exe, &s->t8110_worker_exe_owned, &vphone_hv_g_t8110_worker_exe, err_buf, err_cap)) goto fail;

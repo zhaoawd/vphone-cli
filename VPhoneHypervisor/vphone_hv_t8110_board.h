@@ -488,6 +488,9 @@ bool vphone_t8110_ap_sysregs_ipi_pending(const vphone_t8110_ap_sysregs_t *state,
 void vphone_t8110_ap_sysregs_set_wake_cb(vphone_t8110_ap_sysregs_t *state,
                                          vphone_t8110_irq_wake_fn wake_cb,
                                          void *wake_ctx);
+void vphone_t8110_ap_sysregs_set_ctrr_range(vphone_t8110_ap_sysregs_t *state,
+                                            uint64_t ctrr_lower_pa,
+                                            uint64_t ctrr_upper_pa);
 void vphone_t8110_ap_sysregs_init(vphone_t8110_ap_sysregs_t *state,
                                   const vphone_t8110_ap_sysregs_profile_t *profile);
 void vphone_t8110_ap_sysregs_destroy(vphone_t8110_ap_sysregs_t *state);

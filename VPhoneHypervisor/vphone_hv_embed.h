@@ -112,6 +112,13 @@ typedef struct vphone_hv_config {
     bool                   t8110_enable_ap_sysregs;/* Enable Track A empirical 24A437 D16AP AP sysregs & Blizzard MIDR */
     bool                   t8110_direct_boot;      /* Stage unmodified D16AP fw_dir + run C11 SPRR/GXF/EL2 guard */
     const char            *t8110_boot_args;        /* Optional ARM64 boot_args command_line for T8110 direct boot */
+    const char            *t8110_ramdisk_path;     /* Optional raw/IM4P/IMG4 RAMDisk path for T8110 direct boot */
+    const uint8_t         *t8110_ramdisk_bytes;    /* Optional in-memory RAMDisk payload (caller owns until create returns) */
+    size_t                 t8110_ramdisk_len;
+    const char            *t8110_trustcache_path;  /* Optional extra raw/IM4P TrustCache to merge into StaticTrustCache */
+    const uint8_t        (*t8110_extra_cdhashes)[20]; /* Optional SHA-256 CDHashes to merge into StaticTrustCache */
+    size_t                 t8110_extra_cdhash_count;
+    const char            *t8110_root_hash_path;   /* Optional SSV isys root_hash path for /chosen/system-volume-auth-blob */
 } vphone_hv_config_t;
 
 /* Lifecycle */

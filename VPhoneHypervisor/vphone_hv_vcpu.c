@@ -2186,7 +2186,21 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
             }
             pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
             if (!vphone_hv_g_t8110_boot_stats.valid || vphone_hv_g_t8110_boot_stats.last_stop_reason[0] == '\0') {
+                uint64_t prev_el0_svc = vphone_hv_g_t8110_boot_stats.el0_svc_count;
+                uint64_t prev_el0_flt = vphone_hv_g_t8110_boot_stats.el0_fault_count;
+                uint64_t prev_t0 = vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count;
                 vphone_hv_g_t8110_boot_stats = final_stats;
+                vphone_hv_g_t8110_boot_stats.el0_svc_count += prev_el0_svc;
+                vphone_hv_g_t8110_boot_stats.el0_fault_count += prev_el0_flt;
+                if (prev_t0 > vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count) {
+                    vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count = prev_t0;
+                }
+            } else {
+                vphone_hv_g_t8110_boot_stats.el0_svc_count += final_stats.el0_svc_count;
+                vphone_hv_g_t8110_boot_stats.el0_fault_count += final_stats.el0_fault_count;
+                if (final_stats.shadow_ttbr0_leaf_count > vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count) {
+                    vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count = final_stats.shadow_ttbr0_leaf_count;
+                }
             }
             pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
         } else if (final_stats.last_stop_reason[0] != '\0' &&
@@ -2194,7 +2208,21 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
                    !atomic_load(&vphone_hv_g_clean_exit)) {
             pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
             if (!vphone_hv_g_t8110_boot_stats.valid || vphone_hv_g_t8110_boot_stats.last_stop_reason[0] == '\0') {
+                uint64_t prev_el0_svc = vphone_hv_g_t8110_boot_stats.el0_svc_count;
+                uint64_t prev_el0_flt = vphone_hv_g_t8110_boot_stats.el0_fault_count;
+                uint64_t prev_t0 = vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count;
                 vphone_hv_g_t8110_boot_stats = final_stats;
+                vphone_hv_g_t8110_boot_stats.el0_svc_count += prev_el0_svc;
+                vphone_hv_g_t8110_boot_stats.el0_fault_count += prev_el0_flt;
+                if (prev_t0 > vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count) {
+                    vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count = prev_t0;
+                }
+            } else {
+                vphone_hv_g_t8110_boot_stats.el0_svc_count += final_stats.el0_svc_count;
+                vphone_hv_g_t8110_boot_stats.el0_fault_count += final_stats.el0_fault_count;
+                if (final_stats.shadow_ttbr0_leaf_count > vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count) {
+                    vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count = final_stats.shadow_ttbr0_leaf_count;
+                }
             }
             pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
             fprintf(stderr, "\n[T8110-CPU%u STOP] reason=%s pc=0x%llx ipa=0x%llx esr=0x%llx insn=0x%08x panic=\"%s\"\n",
@@ -2205,6 +2233,14 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
                     final_stats.last_stop_insn, final_stats.panic_message);
             atomic_store_explicit(&vphone_hv_g_clean_exit, 1, memory_order_release);
             vphone_hv_kick_all_ap();
+        } else {
+            pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
+            vphone_hv_g_t8110_boot_stats.el0_svc_count += final_stats.el0_svc_count;
+            vphone_hv_g_t8110_boot_stats.el0_fault_count += final_stats.el0_fault_count;
+            if (final_stats.shadow_ttbr0_leaf_count > vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count) {
+                vphone_hv_g_t8110_boot_stats.shadow_ttbr0_leaf_count = final_stats.shadow_ttbr0_leaf_count;
+            }
+            pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
         }
         vphone_t8110_ap_guard_close(&ap_guard);
     }

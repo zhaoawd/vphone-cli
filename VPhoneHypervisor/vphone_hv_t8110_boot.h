@@ -67,12 +67,47 @@ typedef struct vphone_t8110_boot_layout {
     uint64_t sptm_write_vbar_va;   /* Dynamic SPTM `msr VBAR_EL1, x0` stub VA (0 if not uniquely found) */
     uint64_t sptm_tlbi_va;         /* Dynamic SPTM `tlbi vmalle1; dsb sy; isb; ret` VA (0 if not uniquely found) */
     uint64_t sptm_secondary_entry_pa; /* Dynamic SPTM cold secondary CPU reset entry PA (0 if not found) */
+    uint64_t ramdisk_pa;              /* Staged RAMDisk PA (0 if no RAMDisk staged) */
+    uint64_t ramdisk_size;            /* Staged RAMDisk payload byte size */
+    uint64_t ctrr_a_lower_pa;         /* Immutable BootKC-rx..BootKC-rs CTRR-A lower PA */
+    uint64_t ctrr_a_upper_pa;         /* Immutable BootKC-rx..BootKC-rs CTRR-A upper PA (page-aligned, +0xfff = end) */
+    uint32_t trustcache_entries;      /* Entry count in staged StaticTrustCache */
+    bool     root_hash_present;       /* True if /chosen/system-volume-auth-blob & root-snapshot-name populated */
     uint32_t dart_count;
     uint32_t region_count;
     vphone_t8110_boot_region_t regions[VPHONE_T8110_BOOT_MAX_REGIONS];
 } vphone_t8110_boot_layout_t;
 
-/* Stage unmodified 24A437 D16AP firmware from fw_dir into ram. */
+typedef struct vphone_t8110_trustcache_entry {
+    uint8_t cdhash[20];
+    uint8_t hash_type;           /* 2 = CS_HASHTYPE_SHA256 */
+    uint8_t flags;               /* 0x00 standard, 0xC0 REM both phases */
+    uint8_t constraint_category; /* 0 = unconstrained */
+    uint8_t reserved;            /* 0 */
+} vphone_t8110_trustcache_entry_t;
+
+typedef struct vphone_t8110_boot_options {
+    const char *command_line;                       /* Optional ARM64 boot_args command line */
+    const char *ramdisk_path;                       /* Optional raw/IM4P/IMG4 RAMDisk file */
+    const uint8_t *ramdisk_bytes;                   /* Optional in-memory RAMDisk payload (overrides path) */
+    size_t ramdisk_len;
+    const char *extra_trustcache_path;              /* Optional extra raw/IM4P TrustCache to merge */
+    const vphone_t8110_trustcache_entry_t *extra_tc_entries;
+    size_t extra_tc_entry_count;
+    const char *root_hash_path;                     /* Optional SSV isys root_hash file */
+} vphone_t8110_boot_options_t;
+
+/* Stage unmodified 24A437 D16AP firmware from fw_dir into ram (with optional RAMDisk,
+ * in-memory TrustCache v2 merge, and SSV root_hash DeviceTree forwarding). */
+bool vphone_t8110_boot_stage_firmware_ex(
+    vphone_t8110_ram_t *ram,
+    const char *fw_dir,
+    const vphone_t8110_boot_options_t *opts_or_null,
+    vphone_t8110_boot_layout_t *out_layout,
+    char *err_buf,
+    size_t err_cap);
+
+/* Stage unmodified 24A437 D16AP firmware from fw_dir into ram (default options). */
 bool vphone_t8110_boot_stage_firmware(
     vphone_t8110_ram_t *ram,
     const char *fw_dir,
@@ -80,6 +115,26 @@ bool vphone_t8110_boot_stage_firmware(
     vphone_t8110_boot_layout_t *out_layout,
     char *err_buf,
     size_t err_cap);
+
+/* Merge a base TrustCache v1/v2 payload with an optional second payload and/or explicit v2
+ * entries into a sorted, deduplicated TrustCache v2 payload (caller frees *out_buf). */
+bool vphone_t8110_merge_trustcache_v2(
+    const uint8_t *base_tc,
+    size_t base_len,
+    const uint8_t *extra_tc,
+    size_t extra_len,
+    const vphone_t8110_trustcache_entry_t *extra_entries,
+    size_t extra_entry_count,
+    uint8_t **out_buf,
+    size_t *out_len,
+    uint32_t *out_entry_count);
+
+/* Format `/chosen/root-snapshot-name` ("com.apple.os.update-<HEX>") from an `isys` root_hash payload. */
+bool vphone_t8110_format_root_snapshot_name(
+    const uint8_t *rh_buf,
+    size_t rh_len,
+    char *out_name,
+    size_t out_cap);
 
 /* Build a minimal valid CHRP v1 NVRAM bank (0x5A "nvram" + generation 1 + Adler-32 + 0x71 "common")
  * matching XNU's IONVRAMCHRPHandler::unserializeImage. */
@@ -135,16 +190,21 @@ typedef struct vphone_t8110_pt_ops {
 } vphone_t8110_pt_ops_t;
 
 typedef struct vphone_t8110_shadow_bank_key {
+    uint64_t guest_ttbr0;
     uint64_t guest_ttbr1;
     uint64_t tcr;
     uint64_t sprr0;
     uint64_t sprr1;
     bool     guarded;
+    uint64_t root_pa0;
     uint64_t root_pa;
     uint64_t pages_used;
     uint64_t leaf_count;
+    uint64_t ttbr0_leaf_count;
     bool     valid;
 } vphone_t8110_shadow_bank_key_t;
+
+struct vphone_t8110_shadow_inc;
 
 typedef struct vphone_t8110_ap_shadow {
     uint64_t arena_base;
@@ -161,10 +221,15 @@ typedef struct vphone_t8110_ap_shadow {
     uint64_t cache_hits;
     uint64_t last_pages_used;
     uint64_t last_leaf_count;
+    uint64_t last_ttbr0_leaf_count;
+    uint64_t max_ttbr0_leaf_count;
     vphone_t8110_shadow_bank_key_t bank_cache[2];
+    struct vphone_t8110_shadow_inc *inc;
 } vphone_t8110_ap_shadow_t;
 
 bool     vphone_t8110_ap_shadow_init(vphone_t8110_ap_shadow_t *sh, uint64_t arena_base, uint64_t arena_size);
+void     vphone_t8110_ap_shadow_enable_incremental(vphone_t8110_ap_shadow_t *sh);
+void     vphone_t8110_ap_shadow_destroy(vphone_t8110_ap_shadow_t *sh);
 void     vphone_t8110_ap_shadow_invalidate_cache(vphone_t8110_ap_shadow_t *sh);
 void     vphone_t8110_ap_shadow_reset_asids_after_tlbi(vphone_t8110_ap_shadow_t *sh, uint64_t active_gl1_asid);
 uint32_t vphone_t8110_ap_shadow_sprr_index(uint64_t pte);
@@ -244,11 +309,14 @@ typedef struct vphone_t8110_ap_guard_stats {
     uint64_t genter_count;
     uint64_t gexit_count;
     uint64_t txm_svc_count;
+    uint64_t el0_svc_count;
+    uint64_t el0_fault_count;
     uint64_t el2_ops;
     uint64_t shadow_rebuilds;
     uint64_t shadow_cache_hits;
     uint64_t shadow_pages_used;
     uint64_t shadow_leaf_count;
+    uint64_t shadow_ttbr0_leaf_count;
     uint64_t tlbi_flushes;
     uint64_t banked_vbar_reads;
     uint64_t guest_sync_vectors_forwarded;
@@ -316,8 +384,14 @@ typedef struct vphone_t8110_ap_guard {
 
     vphone_t8110_el1_bank_t       saved_el1;
     uint64_t                      saved_gl1_sp;
+    uint64_t                      saved_el1_pac[4];
+    uint64_t                      saved_gl1_pac[4];
+    bool                          el1_pac_keys_saved;
+    bool                          gl1_pac_keys_saved;
 
     uint64_t                      txm_svc_count;
+    uint64_t                      el0_svc_count;
+    uint64_t                      el0_fault_count;
     uint64_t                      tlbi_flushes;
     uint64_t                      banked_vbar_reads;
     uint64_t                      guest_sync_vectors_forwarded;
