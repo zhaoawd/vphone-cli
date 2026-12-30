@@ -15,7 +15,9 @@ print -r -- 'T8110 non-executable file lookup fixture A' > "$out/source/sbin/lau
 print -r -- 'T8110 non-executable file lookup fixture B' > "$out/source/usr/lib/dyld"
 print -r -- 'T8110 read-only APFS fixture' > "$out/source/private/etc/ans-volume"
 ln -s private/etc "$out/source/etc"
-for ((i=1; i<=257; i++)); do printf '%04096d' "$i"; done > "$out/source/System/Library/ANSFixture/Blocks"
+pages=257
+if [[ ${3:-} == --root ]]; then pages=5121; fi
+for ((i=1; i<=pages; i++)); do printf '%04096d' "$i"; done > "$out/source/System/Library/ANSFixture/Blocks"
 diskutil image create from --format RAW --volumeName D16ANSRoot "$out/source" "$out/test.img" > /dev/null
 
 function native_field() { plutil -extract "volume.native.$1" raw -o - "$out/paired.json"; }
@@ -99,4 +101,65 @@ for lba in 0 6; do
     grep -Fxq "vphone-t8110-lab: Native ANS DMA mismatch at LBA $lba" "$out/rejected.err"
 done
 print "Verified rejection of divergent native data on the first GPT and APFS reads"
+if [[ ${3:-} != --root ]]; then
+    rm -rf "$out"
+    exit 0
+fi
+
+# Check the partition bytes directly against the source before asking
+# macOS to mount this run's native readback. Never attach the input GPT.
+blocks=$(plutil -extract volume.layout.partitionBlocks raw -o - "$out/control.json")
+wraps=$(plutil -extract volume.cqWraps raw -o - "$out/control.json")
+(( reads == 4 + (blocks - 1 + 31) / 32 && wraps == reads / 4 ))
+(( $(stat -f %z "$out/readback.img") == blocks * 4096 ))
+print "Verified $blocks APFS blocks, $reads reads and $wraps I/O CQ wraps on both controllers"
+dd if="$out/test.img" of="$out/source-partition.img" bs=4096 skip=$((sector * first / 4096)) count=$blocks 2>/dev/null
+cmp "$out/source-partition.img" "$out/readback.img"
+before=$(shasum -a 256 "$out/readback.img")
+/sbin/fsck_apfs -n "$out/readback.img" > "$out/check.log" 2>&1
+grep -Fq 'Checking the fsroot tree' "$out/check.log"
+grep -Fq "The container $out/readback.img appears to be OK" "$out/check.log"
+
+# Keep valid GPT tables, the NXSB and the same length, but omit the
+# checkpoint and filesystem data. Both controllers can read the bytes.
+cp "$out/test.img" "$out/header-only.img"
+dd if=/dev/zero of="$out/header-only.img" bs=4096 seek=$((sector * first / 4096 + 1)) count=$((blocks - 1)) conv=notrunc 2>/dev/null
+"$lab" storage-volume-endpoint "$inputs" "$out/header-only.img" "$out/incomplete.img" \
+    "--native=$out/header-only.img" > "$out/incomplete.json"
+if /sbin/fsck_apfs -n "$out/incomplete.img" > "$out/incomplete.log" 2>&1; then
+    print -u2 'Accepted an APFS header without a checkpoint'
+    exit 1
+fi
+grep -Fq 'no valid checkpoint found' "$out/incomplete.log"
+print "Verified that GPT and NXSB readback alone cannot establish APFS consistency"
+
+mounted="$out/mounted"
+function eject_native_volume() {
+    if [[ -d "$mounted" ]] && [[ $(diskutil info -plist "$mounted" | plutil -extract MountPoint raw -o - -) == "$mounted" ]]; then
+        diskutil eject "$mounted" || { print -u2 "Could not eject $mounted"; exit 1; }
+    fi
+}
+trap 'eject_native_volume; print -u2 "Retained ANS native reports in $out"' EXIT
+function mount_field() { plutil -extract "$1" raw -o - "$out/info.plist"; }
+for attempt in 1 2; do
+    diskutil image attach --readOnly --nobrowse --mountPoint "$mounted" "$out/readback.img" > "$out/attach.log"
+    diskutil info -plist "$mounted" > "$out/info.plist"
+    [[ $(mount_field MountPoint) == "$mounted" && $(mount_field VolumeName) == D16ANSRoot ]]
+    [[ $(mount_field FilesystemType) == apfs && $(mount_field WritableMedia) == false ]]
+    [[ $(mount_field WritableVolume) == false && $(mount_field Writable) == false ]]
+    uuid=$(mount_field VolumeUUID)
+    [[ -n $uuid ]]
+    grep -Fiq "$uuid" "$out/check.log"
+    [[ $(stat -f %i "$mounted") == 2 && $(stat -f %d "$mounted") != $(stat -f %d "$out") ]]
+    [[ $(readlink "$mounted/etc") == private/etc ]]
+    for file in sbin/launchd usr/lib/dyld etc/ans-volume System/Library/ANSFixture/Blocks; do
+        [[ -f "$mounted/$file" && ! -L "$mounted/$file" && ! -x "$mounted/$file" ]]
+        [[ $(stat -f %d "$mounted/$file") == $(stat -f %d "$mounted") ]]
+        cmp "$out/source/$file" "$mounted/$file"
+    done
+    eject_native_volume
+    [[ ! -d "$mounted" && $(shasum -a 256 "$out/readback.img") == "$before" ]]
+    print "Verified read-only APFS volume root, relative symlink and four files on macOS mount $attempt"
+done
+trap - EXIT
 rm -rf "$out"
