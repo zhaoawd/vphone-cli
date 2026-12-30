@@ -21,6 +21,10 @@ func testANS2(_ board: VPhoneD16Board) throws {
     try parameters.store(header, at: parameters.base)
     try exerciseANS2(board, ram: joined.dma, parameters: parameters.base)
     try check(try parameters.copy(at: parameters.base, count: header.count) == header)
+    for stop in TimedRead.allCases {
+        try exerciseANS2(board, ram: VPhoneANSMemory().dma, timed: stop)
+    }
+    print("Verified ANS2 boot, enable and first read delays, masked delivery and cancellation before DMA")
     print("Verified pending ANS2 reads across clock stop, power loss and queue rebuild in both DMA layouts")
     print("Verified ANS2 offline accesses and queue restart after RTKit AP power withdrawal with PMGR active")
     let limit = try VPhoneDeviceRAM(base: control.base, size: (256 << 20) - 0x50000)
@@ -66,11 +70,17 @@ private func testANSPowerPath(_ board: VPhoneD16Board) throws {
     }
 }
 
-private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, parameters: UInt64? = nil) throws {
+private enum TimedRead: CaseIterable {
+    case complete, disable, powerLoss, withdrawAP, invalidateRAM
+}
+
+private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, parameters: UInt64? = nil,
+                          timed: TimedRead? = nil) throws {
     let image = Data((0 ..< (4096 * 64)).map { UInt8(truncatingIfNeeded: $0 / 251) })
     let bus = try VPhoneD16Bus(board: board)
     try rejects { try bus.attachANS(ram: ram, image: Data(count: 1)) }
-    try bus.attachANS(ram: ram, image: image)
+    let delays = timed == nil ? VPhoneANS2.Delays() : .init(boot: 2, enable: 3, firstRead: 4)
+    try bus.attachANS(ram: ram, image: image, delays: delays)
     try rejects { try bus.attachANS(ram: ram, image: image) }
     let base = board.storage.nvme.base
     let aic = board.aic.base, irq = board.storage.irq
@@ -96,6 +106,14 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
     try bus.activate(.storage)
     try checkOffline()
     _ = try VPhoneRTKitDiagnostic(bus, .storage).start()
+    if timed != nil {
+        for _ in 0 ..< 2 {
+            try check(try read(0x1300) == 0 && read(0x1300) == 0 && !bus.irq)
+            try rejects { try set(0x24908, 1) }
+            try rejects { _ = try read(0x1C) }
+            try bus.advanceANS()
+        }
+    }
     try check(try read(0x1300) == 0xDE71CE55 && read(0, 8) & 0xFFFF == 63)
     try bus.write(aic + 0x14, size: 4, value: 1)
     let admin = ram.base, adminCQ = admin + 0x1000, adminTCB = admin + 0x2000
@@ -128,6 +146,13 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
         }
     }
     try set(0x14, 0x460001)
+    if timed != nil {
+        for _ in 0 ..< 3 {
+            try check(try read(0x14) == 0x460001 && read(0x1C) == 0 && !bus.irq)
+            try rejects { try set(0x2490C, 0) }
+            try bus.advanceANS()
+        }
+    }
     try check(try read(0x1C) == 1 && read(0x28110, 8) == ioTCB)
     try rejects { try set(0x24, 0) }
     try rejects { try set(0x24910, 0) } // No I/O queues yet.
@@ -189,6 +214,61 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
     try post(0, 6, output, 1, 0)
     try rejects { try post(0, 2, output, 3, 0, ns: 1, data: true) } // shared tag
     try complete(4, 0)
+    if let timed {
+        let events = bus.events
+        let leaf = try board.powerPath("ans").last!.address!
+        let before = try ram.copy(at: output, count: 4096)
+        try set(0x0C, 1)
+        try post(0, 2, output, 7, 0, ns: 1, data: true)
+        let submitted = try ram.copy(at: ram.base, count: ram.size)
+        try rejects { try set(0x24910, 0) }
+        try rejects { try set(0x28118, 0) }
+        try check(try ram.copy(at: output, count: 4096) == before && ram.word(at: ioCQ + 8) == 0)
+        for _ in 1 ..< 4 {
+            try bus.advanceANS()
+            try check(try !bus.irq && bus.events == events && ram.copy(at: ram.base, count: ram.size) == submitted)
+        }
+        switch timed {
+        case .complete:
+            try bus.write(leaf, size: 4, value: 4)
+            try bus.advanceANS()
+            try bus.write(leaf, size: 4, value: 15)
+            try check(try ram.copy(at: ram.base, count: ram.size) == submitted)
+            // The controller has already accepted the descriptor for LBA 7.
+            try ram.storeWord(8, at: io + 40)
+            try bus.advanceANS()
+            try checkEntry(0, 0, data: true)
+            try check(try !bus.irq && ram.copy(at: output, count: 4096) == image[7 * 4096 ..< 8 * 4096])
+            try set(0x10, 1)
+            try complete(0, 0, data: true)
+            try post(0, 2, output, 8, 0, ns: 1, data: true)
+            try complete(1, 0, data: true)
+            try check(try ram.copy(at: output, count: 4096) == image[8 * 4096 ..< 9 * 4096])
+            try check(bus.events == events + 2)
+            return
+        case .disable:
+            try set(0x14, 0)
+        case .powerLoss:
+            try bus.write(leaf, size: 4, value: 0)
+            _ = try VPhoneRTKitDiagnostic(bus, .storage).start()
+        case .withdrawAP:
+            let peer = try VPhoneRTKitDiagnostic(bus, .storage)
+            for request: UInt64 in [11 << 52, 11 << 52 | 0x20] {
+                try peer.send(request)
+                try check(try peer.receive().data == request)
+            }
+        case .invalidateRAM:
+            ram.invalidate()
+            try rejects { try bus.advanceANS() }
+            try check(try !bus.irq && ram.copy(at: ram.base, count: ram.size) == submitted)
+            return
+        }
+        for _ in 0 ..< 6 { try bus.advanceANS() }
+        try set(0x10, 1)
+        try check(try read(0x1C) == 0 && !bus.irq && bus.events == events)
+        try check(try ram.copy(at: ram.base, count: ram.size) == submitted)
+        return
+    }
     try post(0, 2, output, 7, 0, 1, second: output + 0x5000, ns: 1, data: true)
     try check(try ram.copy(at: output, count: 4096) == image[7 * 4096 ..< 8 * 4096])
     try check(try ram.copy(at: output + 0x5000, count: 4096) == image[8 * 4096 ..< 9 * 4096])

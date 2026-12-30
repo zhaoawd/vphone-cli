@@ -1,8 +1,19 @@
 import Foundation
 
-/// Read-only reference controller. The vCPU owner processes each linear
-/// doorbell synchronously against an immutable, private namespace.
+/// Read-only reference controller. By default each doorbell completes
+/// synchronously. The lab can advance selected transitions explicitly.
 struct VPhoneANS2 {
+    struct Delays {
+        var boot: UInt32 = 0
+        var enable: UInt32 = 0
+        var firstRead: UInt32 = 0
+    }
+
+    private struct DeferredRead {
+        let tag: UInt16
+        let transfers: [VPhoneNVMMU.Write]
+    }
+
     private struct Queue {
         let id: UInt16
         var submission: UInt64
@@ -40,6 +51,9 @@ struct VPhoneANS2 {
     private let image: Data
     private let asc: VPhoneASC
     private let ramEpoch: UInt64
+    private let delays: Delays
+    private var remaining: Delays
+    private var deferred: DeferredRead?
     private var ascEpoch: UInt64
     private var config = [UInt64: UInt32]()
     private var masked = false
@@ -50,12 +64,14 @@ struct VPhoneANS2 {
     private static let pairs: [UInt64] = [0x28, 0x30, 0x28108, 0x28110]
     private static let version: UInt32 = 0x0001_0300
 
-    init(ram: VPhoneDeviceRAM, image: Data, asc: VPhoneASC) throws {
+    init(ram: VPhoneDeviceRAM, image: Data, asc: VPhoneASC, delays: Delays = .init()) throws {
         guard !image.isEmpty, image.count.isMultiple(of: VPhoneNVMMU.page),
               asc.service.role == .storage else { throw VPhoneT8110Error("Expected a block-aligned ANS namespace") }
         self.ram = ram
         self.image = image
         self.asc = asc
+        self.delays = delays
+        remaining = Delays(boot: delays.boot)
         ascEpoch = asc.epoch
         ramEpoch = ram.epoch
     }
@@ -66,6 +82,9 @@ struct VPhoneANS2 {
     }
 
     private mutating func resetQueues() {
+        deferred = nil
+        remaining.enable = 0
+        remaining.firstRead = 0
         tags.removeAll()
         admin = nil
         io = nil
@@ -78,7 +97,32 @@ struct VPhoneANS2 {
             config.removeAll()
             masked = false
             resetQueues()
+            remaining.boot = delays.boot
             ascEpoch = asc.epoch
+        }
+    }
+
+    // A step belongs to one transition. Repeated MMIO reads do not
+    // advance time. The accepted PRP destinations stay fixed until DMA.
+    mutating func advance() throws {
+        try synchronize()
+        guard asc.service.ready else { return }
+        if remaining.boot > 0 {
+            remaining.boot -= 1
+        } else if remaining.enable > 0 {
+            remaining.enable -= 1
+        } else if let deferred {
+            if remaining.firstRead > 1 {
+                remaining.firstRead -= 1
+                return
+            }
+            guard var queue = io else { throw VPhoneT8110Error("Missing deferred ANS read queue") }
+            for part in deferred.transfers { try ram.store(part.data, at: part.address) }
+            try queue.post(deferred.tag, status: 0, ram: ram)
+            tags.insert(deferred.tag)
+            io = queue
+            self.deferred = nil
+            remaining.firstRead = 0
         }
     }
 
@@ -87,14 +131,15 @@ struct VPhoneANS2 {
     }
 
     private func word(_ offset: UInt64) throws -> UInt32 {
-        if offset == 0x1300 { return asc.service.ready ? 0xDE71_CE55 : 0 }
+        if offset == 0x1300 { return asc.service.ready && remaining.boot == 0 ? 0xDE71_CE55 : 0 }
         guard asc.service.ready else { throw VPhoneT8110Error("ANS RTKit offline") }
+        guard remaining.boot == 0 else { throw VPhoneT8110Error("ANS boot in progress") }
         switch offset {
         case 0: return 63 | 1 << 16 | 1 << 24
         case 4: return 1 << 5 // NVM command set, 4 KiB memory pages
         case 8: return Self.version
         case 0x0C, 0x10: return masked ? 1 : 0
-        case 0x1C: return admin == nil ? 0 : 1
+        case 0x1C: return admin == nil || remaining.enable > 0 ? 0 : 1
         case 0x14, 0x24, 0x1210, 0x24908, 0x28100: return config[offset, default: 0]
         case 0x28120: return 0 // invalidation completes synchronously
         default:
@@ -115,6 +160,7 @@ struct VPhoneANS2 {
     mutating func write(_ offset: UInt64, _ size: UInt32, _ value: UInt64) throws {
         try synchronize()
         guard asc.service.ready else { throw VPhoneT8110Error("ANS RTKit offline") }
+        guard remaining.boot == 0 else { throw VPhoneT8110Error("ANS boot in progress") }
         // Keep controller state unchanged when an invalid request fails.
         var next = self
         if size == 8, Self.pairs.contains(offset) {
@@ -138,6 +184,8 @@ struct VPhoneANS2 {
                 resetQueues()
             } else if admin == nil {
                 try enable()
+                remaining.enable = delays.enable
+                remaining.firstRead = delays.firstRead
             }
             config[offset] = value
         case 0x1004, 0x100C:
@@ -191,6 +239,11 @@ struct VPhoneANS2 {
     }
 
     private mutating func submit(_ tag: UInt16, isAdmin: Bool) throws {
+        // The delayed profile serializes the first data read. Neither
+        // queue may be reused or deleted before that read completes.
+        guard remaining.enable == 0, deferred == nil else {
+            throw VPhoneT8110Error("ANS controller enabling or first read in progress")
+        }
         guard var queue = isAdmin ? admin : io, queue.submission != 0,
               tag < queue.depth, queue.pending.count < queue.depth - 1,
               !tags.contains(tag), admin?.pending.contains(tag) != true, io?.pending.contains(tag) != true else {
@@ -202,6 +255,10 @@ struct VPhoneANS2 {
         let response = try isAdmin ? administrative(request) : ioRequest(request)
         if let payload = response.bytes {
             let parts = try request.transfers(payload, ram: ram, excluding: buffers())
+            if !isAdmin, remaining.firstRead > 0 {
+                deferred = DeferredRead(tag: tag, transfers: parts)
+                return
+            }
             for part in parts { try ram.store(part.data, at: part.address) }
         }
         try queue.post(tag, status: response.status, ram: ram)

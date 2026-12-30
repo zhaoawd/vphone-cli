@@ -87,9 +87,14 @@ final class VPhoneD16Bus {
         return instance.asc
     }
 
-    func attachANS(ram: VPhoneDeviceRAM, image: Data) throws {
+    func attachANS(ram: VPhoneDeviceRAM, image: Data, delays: VPhoneANS2.Delays = .init()) throws {
         guard ans == nil else { throw VPhoneT8110Error("ANS namespace already installed") }
-        ans = try VPhoneANS2(ram: ram, image: image, asc: coprocessor(.storage))
+        ans = try VPhoneANS2(ram: ram, image: image, asc: coprocessor(.storage), delays: delays)
+    }
+
+    func advanceANS() throws {
+        guard let path = coprocessors[.storage]?.power, pmgr.active(path) else { return }
+        try ans?.advance()
     }
 
     func attachRemoteWorker(_ worker: VPhoneT8110CoprocWorker, for role: VPhoneRTKit.Role) throws {
