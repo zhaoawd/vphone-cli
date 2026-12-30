@@ -5,6 +5,10 @@ struct T8110Lab {
     static func main() {
         do {
             var arguments = CommandLine.arguments
+            if arguments.count == 3, arguments[1] == "storage-media" {
+                try report(readMedia(arguments[2]).layout)
+                return
+            }
             if arguments.dropFirst().contains("--gfx-worker") {
                 VPhoneT8110LabWorkers.installFirmwareWorkerHooks()
                 exit(vphone_hv_gfx_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
@@ -371,6 +375,14 @@ struct T8110Lab {
         let data = try JSONEncoder().encode(trace)
         try data.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
         try report(["sampleBytes": data.count])
+    }
+
+    static func readMedia(_ path: String) throws -> VPhoneANSMedia {
+        let url = URL(fileURLWithPath: path)
+        guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw VPhoneT8110Error("Expected a disposable ANS disk image file")
+        }
+        return try VPhoneANSMedia(readBytes(path, limit: VPhoneANSMedia.limit))
     }
 
     static func readBytes(_ path: String, limit: Int) throws -> Data {

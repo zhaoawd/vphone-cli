@@ -121,6 +121,7 @@ struct T8110Tests {
             try testAPBringUp()
             try testSART()
             try testNVMMU()
+            try testANSMedia()
             try testPhysicalMemory()
             try testUATRead()
             try testUATWrite()
