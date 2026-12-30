@@ -14,6 +14,11 @@ struct VPhoneAPSysRegs: Sendable {
         var cpuLock = false
         var txmDispatch = false
         var xnuEarly = false
+        var xnuAMX = false
+        var xnuVM = false
+        var xnuSerial = false
+        var xnuBootstrap = false
+        var xnuIOKit = false
     }
 
     struct Report: Encodable, Sendable {
@@ -47,6 +52,17 @@ struct VPhoneAPSysRegs: Sendable {
         let guestMDSCR: String?
         let cycOvrd: String?
         let amxidrReads: Int?
+        let amxStateT: String?
+        let amxCtl: String?
+        let amxCfg: String?
+        let siqCfg: String?
+        let accCfg: String?
+        let pmcr0: String?
+        let pmuWrites: Int?
+        let cntpCtl: String?
+        let cntpWrites: Int?
+        let ctrrReads: Int?
+        let ipiStatusReads: Int?
         let guarded: Bool?
         let genterCount: Int?
         let gexitCount: Int?
@@ -54,6 +70,7 @@ struct VPhoneAPSysRegs: Sendable {
         let totalSysRegReads: Int?
         let totalSysRegWrites: Int?
         let txmSVCCount: Int?
+        let guestSyncVectorsForwarded: Int?
         let shadowRebuilds: Int?
         let shadowPagesUsed: Int?
         var faultInstruction: String?
@@ -127,8 +144,42 @@ struct VPhoneAPSysRegs: Sendable {
     private(set) var cycOvrd: UInt64 = 0
     private(set) var cycOvrdWritten = false
     private(set) var amxidrReads = 0
+    private(set) var amxStateT: UInt64 = 0
+    private(set) var amxStateTWritten = false
+    private(set) var amxCtl: UInt64 = 0
+    private(set) var amxCtlWritten = false
+    private(set) var amxCfg: UInt64 = 0
+    private(set) var amxCfgWritten = false
+    private(set) var siqCfg: UInt64 = 0
+    private(set) var siqCfgWritten = false
+    private(set) var accCfg: UInt64 = 0
+    private(set) var accCfgWritten = false
+    private(set) var pmc = [UInt64](repeating: 0, count: 10)
+    private(set) var pmcr0: UInt64 = 0
+    private(set) var pmcr0Written = false
+    private(set) var pmuCtl: [UInt32: UInt64] = [:]
+    private(set) var pmuWrites = 0
+    private(set) var cntpCtl: UInt64 = 0
+    private(set) var cntpCtlWritten = false
+    private(set) var cntpCval: UInt64 = 0
+    private(set) var cntpWrites = 0
+    private(set) var ctrrLock: UInt64 = 0
+    private(set) var ctrrLower: UInt64 = 0
+    private(set) var ctrrUpper: UInt64 = 0
+    private(set) var ctrrCtl: UInt64 = 0
+    private(set) var ctrrReads = 0
+    private(set) var ipiSR: UInt64 = 0
+    private(set) var ipiCR: UInt64 = 0
+    private(set) var ipiStatusReads = 0
+    private(set) var ctxSwitchAux0: UInt64 = 0
+    private(set) var ctxSwitchAux1: UInt64 = 0
+    private(set) var threadJOPHash: UInt64 = 0
     private(set) var totalReads = 0
     private(set) var totalWrites = 0
+
+    /// Initial virtual guest timebase offset (`CNTVCT_EL0` / `S3_4_C15_C10_6` / `CNTPCT_EL0`)
+    /// so all guest timer views stay strictly monotonic and non-zero from entry.
+    static let initialGuestTimebase: UInt64 = 0x100_0000
 
     init(_ profile: Profile) {
         self.profile = profile
@@ -160,7 +211,7 @@ struct VPhoneAPSysRegs: Sendable {
             if register.isEHID10 { return ehid10 }
         }
         if profile.counter, register.isAppleCounterAlias {
-            // S3_4_C15_C10_6: SPTM +0xcc5ac reads 24 MHz timebase counter (compared against CNTFRQ_EL0).
+            // S3_4_C15_C10_6: SPTM +0xcc5ac & XNU random_bootstrap (0xfffffff00a34bff4) read 24 MHz timebase.
             counterAliasReads += 1
             return now
         }
@@ -206,13 +257,66 @@ struct VPhoneAPSysRegs: Sendable {
                 return 0x3
             }
         }
+        if profile.xnuAMX {
+            // S3_4_C15_C5_0 (AMX_STATE_T_EL1): XNU arm_init AMX setup +0x70 writes core ID (MPIDR_EL1 & 0xff).
+            if register.isAMXStateT { return amxStateT }
+            // S3_4_C15_C1_4 (AMX_CTL_EL1): XNU arm_init AMX setup +0x60 writes 0x100.
+            if register.isAMXCtl { return amxCtl }
+            // S3_4_C15_C12_0 (AMX_CFG_EL1): XNU arm_init AMX setup +0x64..+0x70 RMW clears bit 1.
+            if register.isAMXCfg { return amxCfg }
+        }
+        if profile.xnuVM {
+            // S3_4_C15_C10_4 (SIQ_CFG_EL1): XNU machine_routines_nos.c (0xfffffff00a375e84) clears realtime SIQ mode.
+            if register.isSIQCfg { return siqCfg }
+            // S3_5_C15_C4_0 (ACC_CFG_EL1 / bpret): XNU 0xfffffff00a1b07c0..0x7d0 RMW bits [3:2].
+            if register.isACCCfg { return accCfg }
+            // Apple Core PMU counters PMC0..9 (S3_2_C15_C{0..7,9,10}_0) & control regs (S3_1_C15_*):
+            // grounded in 24A437 XNU mt_cpu_up (0xfffffff00a33df20..0x0a33dfb0) & 0xfffffff00a3813e0..0x15b0.
+            if let idx = register.applePMCIndex { return pmc[idx] }
+            if let key = register.applePMUCtlKey { return key == 0 ? pmcr0 : pmuCtl[key, default: 0] }
+        }
+        if profile.xnuSerial {
+            // S3_3_C14_C0_1 (CNTPCT_EL0) & S3_3_C14_C2_0..2 (CNTP_TVAL/CTL/CVAL_EL0):
+            // grounded in 24A437 XNU arm_init 0xfffffff00aa36ea8 (`msr CNTP_CTL_EL0, #2`).
+            if register.isPhysicalCounter { return now }
+            if register.isPhysicalTimer {
+                switch register.op2 {
+                case 0: return (cntpCval &- now) & 0xFFFF_FFFF
+                case 1:
+                    let istatus: UInt64 = (cntpCtl & 1 != 0 && Int64(bitPattern: now &- cntpCval) >= 0) ? 4 : 0
+                    return (cntpCtl & 3) | istatus
+                case 2: return cntpCval
+                default: break
+                }
+            }
+        }
+        if profile.xnuBootstrap {
+            // S3_4_C15_C2_2..5 (CTRR_LOCK/A_LWR/A_UPR/CTL_EL1):
+            // grounded in 24A437 SPTM 0xfffffff0270b52b4..0x53f0 and XNU machine_init 0xfffffff00a373270..0x3288.
+            if register.isCTRRLock { ctrrReads += 1; return ctrrLock }
+            if register.isCTRRALower { ctrrReads += 1; return ctrrLower }
+            if register.isCTRRAUpper { ctrrReads += 1; return ctrrUpper }
+            if register.isCTRRCtl { ctrrReads += 1; return ctrrCtl }
+        }
+        if profile.xnuIOKit {
+            // Apple Fast IPI & Uncore PMU FIQ status registers grounded in 24A437 XNU
+            // sleh_fiq (0xfffffff00a370e6c..0x0e90) and fast IPI send (0xfffffff00a3732b8..0x32cc);
+            // context-switch state grounded in machine_switch_context (0xfffffff00a379024..0x9044).
+            if register.isIPISR { ipiStatusReads += 1; return ipiSR }
+            if register.isIPICR { return ipiCR }
+            if register.isUPMSR { return 0 }
+            if register.isCtxSwitchAux0 { return ctxSwitchAux0 }
+            if register.isCtxSwitchAux1 { return ctxSwitchAux1 }
+            if register.isThreadJOPHash { return threadJOPHash }
+            if register.isAMXStatus { return 0 }
+        }
         return nil
     }
 
     mutating func noteRead() { totalReads += 1 }
     mutating func noteWrite() { totalWrites += 1 }
 
-    mutating func write(_ register: VPhoneARM64SysRegister, value: UInt64) -> Bool {
+    mutating func write(_ register: VPhoneARM64SysRegister, value: UInt64, now: UInt64 = 0) -> Bool {
         guard !register.read else { return false }
         if profile.pac {
             if register.isAPCTL {
@@ -364,6 +468,83 @@ struct VPhoneAPSysRegs: Sendable {
                 return true
             }
         }
+        if profile.xnuAMX {
+            if register.isAMXStateT {
+                amxStateT = value
+                amxStateTWritten = true
+                return true
+            }
+            if register.isAMXCtl {
+                amxCtl = value
+                amxCtlWritten = true
+                return true
+            }
+            if register.isAMXCfg {
+                amxCfg = value
+                amxCfgWritten = true
+                return true
+            }
+        }
+        if profile.xnuVM {
+            if register.isSIQCfg {
+                siqCfg = value
+                siqCfgWritten = true
+                return true
+            }
+            if register.isACCCfg {
+                accCfg = value
+                accCfgWritten = true
+                return true
+            }
+            if let idx = register.applePMCIndex {
+                pmc[idx] = value
+                pmuWrites += 1
+                return true
+            }
+            if let key = register.applePMUCtlKey {
+                if key == 0 {
+                    pmcr0 = value
+                    pmcr0Written = true
+                } else {
+                    pmuCtl[key] = value
+                }
+                pmuWrites += 1
+                return true
+            }
+        }
+        if profile.xnuSerial, register.isPhysicalTimer {
+            switch register.op2 {
+            case 0:
+                let delta = Int64(Int32(truncatingIfNeeded: value))
+                cntpCval = now &+ UInt64(bitPattern: delta)
+                cntpWrites += 1
+                return true
+            case 1:
+                cntpCtl = value & 3
+                cntpCtlWritten = true
+                cntpWrites += 1
+                return true
+            case 2:
+                cntpCval = value
+                cntpWrites += 1
+                return true
+            default: break
+            }
+        }
+        if profile.xnuBootstrap {
+            if register.isCTRRLock { ctrrLock = value; return true }
+            if register.isCTRRALower { ctrrLower = value; return true }
+            if register.isCTRRAUpper { ctrrUpper = value; return true }
+            if register.isCTRRCtl { ctrrCtl = value; return true }
+        }
+        if profile.xnuIOKit {
+            if register.isIPISR { ipiSR &= ~value; return true }
+            if register.isIPICR { ipiCR = value; return true }
+            if register.isIPIRRLocal || register.isIPIRRGlobal { return true }
+            if register.isCtxSwitchAux0 { ctxSwitchAux0 = value; return true }
+            if register.isCtxSwitchAux1 { ctxSwitchAux1 = value; return true }
+            if register.isThreadJOPHash { threadJOPHash = value; return true }
+        }
         return false
     }
 
@@ -414,7 +595,8 @@ struct VPhoneAPSysRegs: Sendable {
         guard profile.gxf, guarded, elrGL1 != 0 else { return nil }
         guarded = false
         gexitCount += 1
-        return (elrGL1, spsrGL1 & 0xFFFF_FFFF & ~(UInt64(1) << 22))
+        let cpsr = profile.xnuIOKit ? (spsrGL1 & 0xFFFF_FFFF) : (spsrGL1 & 0xFFFF_FFFF & ~(UInt64(1) << 22))
+        return (elrGL1, cpsr)
     }
 
     mutating func captureLowerException(esr: UInt64, elr: UInt64, spsr: UInt64, far: UInt64) {
@@ -425,7 +607,8 @@ struct VPhoneAPSysRegs: Sendable {
     }
 
     func report(midr: UInt64?, cpacr: UInt64?, sctlr: UInt64, mair: UInt64,
-                txmSVCCount: Int? = nil, shadowRebuilds: Int? = nil, shadowPagesUsed: Int? = nil,
+                txmSVCCount: Int? = nil, guestSyncVectorsForwarded: Int? = nil,
+                shadowRebuilds: Int? = nil, shadowPagesUsed: Int? = nil,
                 faultInstruction: UInt32? = nil, faultPTE: UInt64? = nil,
                 panicMessage: String? = nil, uartText: String? = nil) -> Report {
         func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
@@ -460,6 +643,17 @@ struct VPhoneAPSysRegs: Sendable {
             guestMDSCR: guestMDSCRWritten ? hex(guestMDSCR) : nil,
             cycOvrd: cycOvrdWritten ? hex(cycOvrd) : nil,
             amxidrReads: amxidrReads > 0 ? amxidrReads : nil,
+            amxStateT: amxStateTWritten ? hex(amxStateT) : nil,
+            amxCtl: amxCtlWritten ? hex(amxCtl) : nil,
+            amxCfg: amxCfgWritten ? hex(amxCfg) : nil,
+            siqCfg: siqCfgWritten ? hex(siqCfg) : nil,
+            accCfg: accCfgWritten ? hex(accCfg) : nil,
+            pmcr0: pmcr0Written ? hex(pmcr0) : nil,
+            pmuWrites: pmuWrites > 0 ? pmuWrites : nil,
+            cntpCtl: cntpCtlWritten ? hex(cntpCtl) : nil,
+            cntpWrites: cntpWrites > 0 ? cntpWrites : nil,
+            ctrrReads: ctrrReads > 0 ? ctrrReads : nil,
+            ipiStatusReads: ipiStatusReads > 0 ? ipiStatusReads : nil,
             guarded: profile.gxf ? guarded : nil,
             genterCount: genterCount > 0 ? genterCount : nil,
             gexitCount: gexitCount > 0 ? gexitCount : nil,
@@ -467,6 +661,7 @@ struct VPhoneAPSysRegs: Sendable {
             totalSysRegReads: profile.cpuLock ? totalReads : nil,
             totalSysRegWrites: profile.cpuLock ? totalWrites : nil,
             txmSVCCount: txmSVCCount,
+            guestSyncVectorsForwarded: guestSyncVectorsForwarded,
             shadowRebuilds: shadowRebuilds,
             shadowPagesUsed: shadowPagesUsed,
             faultInstruction: faultInstruction.map { hex(UInt64($0)) },
@@ -559,4 +754,58 @@ extension VPhoneARM64SysRegister {
     var isCycOvrd: Bool { op0 == 3 && op1 == 5 && crn == 15 && crm == 5 && op2 == 0 }
     /// S3_6_C15_C2_7 (AMXIDR_EL1, XNU machine_routines_apple.c +0x5f78 AMX feature ID)
     var isAMXIDR: Bool { op0 == 3 && op1 == 6 && crn == 15 && crm == 2 && op2 == 7 }
+    /// S3_4_C15_C5_0 (AMX_STATE_T_EL1, XNU 0xfffffff00a376850 AMX core ID)
+    var isAMXStateT: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 5 && op2 == 0 }
+    /// S3_4_C15_C1_4 (AMX_CTL_EL1, XNU 0xfffffff00a376840 AMX control = 0x100)
+    var isAMXCtl: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 1 && op2 == 4 }
+    /// S3_4_C15_C12_0 (AMX_CFG_EL1, XNU 0xfffffff00a3767e4..0x7f0 RMW bit 1)
+    var isAMXCfg: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 12 && op2 == 0 }
+    /// S3_4_C15_C10_4 (SIQ_CFG_EL1, XNU machine_routines_nos.c 0xfffffff00a375e84)
+    var isSIQCfg: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 10 && op2 == 4 }
+    /// S3_5_C15_C4_0 (ACC_CFG_EL1 / bpret, XNU 0xfffffff00a1b07c0..0x7d0)
+    var isACCCfg: Bool { op0 == 3 && op1 == 5 && crn == 15 && crm == 4 && op2 == 0 }
+    /// Apple Core PMU counters PMC0..9: S3_2_C15_C{0..7,9,10}_0 (XNU mt_cpu_up 0xfffffff00a33df20..0xdf68)
+    var applePMCIndex: Int? {
+        guard op0 == 3, op1 == 2, crn == 15, op2 == 0 else { return nil }
+        if crm <= 7 { return Int(crm) }
+        if crm == 9 { return 8 }
+        if crm == 10 { return 9 }
+        return nil
+    }
+    /// Apple Core PMU control/event-select regs under S3_1_C15_* (XNU 0xfffffff00a3813e0..0x1c30).
+    /// Explicitly excludes S3_1_C15_C8_2 (GXF VMSA lock companion).
+    var applePMUCtlKey: UInt32? {
+        guard op0 == 3, op1 == 1, crn == 15 else { return nil }
+        if op2 == 0, crm <= 10 || crm == 13 { return (crm << 3) | op2 }
+        if (crm == 7 && op2 == 2) || (crm == 0 && op2 == 4) || (crm == 1 && op2 == 4) || (crm == 14 && op2 == 1) {
+            return (crm << 3) | op2
+        }
+        return nil
+    }
+    /// S3_4_C15_C2_2 (CTRR_LOCK_EL1, SPTM 0xfffffff0270b53c4..0x53ec)
+    var isCTRRLock: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 2 && op2 == 2 }
+    /// S3_4_C15_C2_3 (CTRR_A_LWR_EL1, SPTM 0xfffffff0270b52b8 / XNU machine_init 0xfffffff00a373270)
+    var isCTRRALower: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 2 && op2 == 3 }
+    /// S3_4_C15_C2_4 (CTRR_A_UPR_EL1, SPTM 0xfffffff0270b52c4 / XNU machine_init 0xfffffff00a37327c)
+    var isCTRRAUpper: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 2 && op2 == 4 }
+    /// S3_4_C15_C2_5 (CTRR_CTL_EL1, SPTM 0xfffffff0270b53d0..0x53dc)
+    var isCTRRCtl: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 2 && op2 == 5 }
+    /// S3_5_C15_C0_0 (IPI_RR_LOCAL_EL1, XNU 0xfffffff00a3732b8)
+    var isIPIRRLocal: Bool { op0 == 3 && op1 == 5 && crn == 15 && crm == 0 && op2 == 0 }
+    /// S3_5_C15_C0_1 (IPI_RR_GLOBAL_EL1, XNU 0xfffffff00a3732cc)
+    var isIPIRRGlobal: Bool { op0 == 3 && op1 == 5 && crn == 15 && crm == 0 && op2 == 1 }
+    /// S3_5_C15_C1_1 (IPI_SR_EL1, XNU sleh_fiq 0xfffffff00a370e6c)
+    var isIPISR: Bool { op0 == 3 && op1 == 5 && crn == 15 && crm == 1 && op2 == 1 }
+    /// S3_5_C15_C3_1 (IPI_CR_EL1, Apple Fast IPI deferred countdown)
+    var isIPICR: Bool { op0 == 3 && op1 == 5 && crn == 15 && crm == 3 && op2 == 1 }
+    /// S3_7_C15_C6_4 (UPMSR_EL1, XNU sleh_fiq 0xfffffff00a370e90)
+    var isUPMSR: Bool { op0 == 3 && op1 == 7 && crn == 15 && crm == 6 && op2 == 4 }
+    /// S3_5_C15_C1_4 (Apple per-thread context-switch state 0, XNU machine_switch_context 0xfffffff00a379024)
+    var isCtxSwitchAux0: Bool { op0 == 3 && op1 == 5 && crn == 15 && crm == 1 && op2 == 4 }
+    /// S3_5_C15_C10_1 (Apple per-thread context-switch state 1, XNU machine_switch_context 0xfffffff00a379028)
+    var isCtxSwitchAux1: Bool { op0 == 3 && op1 == 5 && crn == 15 && crm == 10 && op2 == 1 }
+    /// S3_4_C15_C15_6 (Apple per-thread JOP/PAC hash saved at [thread+0x1a8], XNU 0xfffffff00a379038..0x9044)
+    var isThreadJOPHash: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 15 && op2 == 6 }
+    /// S3_4_C15_C1_3 (AMX_STATUS_EL1, XNU machine_switch_context 0xfffffff00a37936c; 0 = AMX idle)
+    var isAMXStatus: Bool { op0 == 3 && op1 == 4 && crn == 15 && crm == 1 && op2 == 3 }
 }

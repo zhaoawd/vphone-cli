@@ -183,7 +183,9 @@ extension VPhoneD16Board {
     /// topology and platform properties, with no PCC merge or identity data.
     static func handoff(_ original: Data, base: UInt64, size: UInt64, regions: [VPhoneAPMemory.Region],
                         references: [String: UInt64], includeBootProperties: Bool = false,
-                        uatCarveoutBase: UInt64? = nil, includeDARTIDs: Bool = false) throws -> Data {
+                        uatCarveoutBase: UInt64? = nil, includeDARTIDs: Bool = false,
+                        markBootCPURunning: Bool = false, seedEntropy: Bool = false,
+                        seedNVRAM: Bool = false) throws -> Data {
         guard let root = original.withUnsafeBytes({
             vphone_dt_parse($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
         }) else { throw VPhoneT8110Error("Missing AP template tree") }
@@ -255,12 +257,88 @@ extension VPhoneD16Board {
                 }
             }
         }
+        if markBootCPURunning {
+            // 24A437 XNU ml_parse_cpu_topology (0xfffffff00a373b10..0xc18) selects boot_cpu by
+            // matching `/cpus/cpu*/state == "running"`; the restore template leaves every CPU "waiting".
+            let cpu0 = try tree.child("cpus").child("cpu0")
+            let running = Array("running\0".utf8)
+            running.withUnsafeBytes { vphone_dt_set_prop(cpu0.pointer, "state", $0.baseAddress, UInt32($0.count)) }
+            guard try cpu0.string("state") == "running" else {
+                throw VPhoneT8110Error("Failed to mark /cpus/cpu0 running")
+            }
+        }
+        if seedEntropy {
+            // 24A437 SPTM (0xfffffff0270b22d8) copies /chosen/random-seed (256 bytes) into sptm_args;
+            // XNU PE_get_random_seed (0xfffffff00a9f0eb4) rejects an all-zero seed.
+            var state: UInt64 = 0xD16A_24A4_3700_0001
+            var seed = Data(capacity: 256)
+            for _ in 0 ..< 32 {
+                state &+= 0x9E37_79B9_7F4A_7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                z ^= z >> 31
+                withUnsafeBytes(of: z.littleEndian) { seed.append(contentsOf: $0) }
+            }
+            seed.withUnsafeBytes { vphone_dt_set_prop(chosen.pointer, "random-seed", $0.baseAddress, UInt32($0.count)) }
+        }
+        if seedNVRAM {
+            // 24A437 XNU IODTNVRAM (0xfffffff00a967780..0x7c18) and IONVRAMCHRPHandler
+            // (0xfffffff00a96ab2c..0xd154) require /chosen/nvram-bank-size == proxy length
+            // and a valid CHRP v1 bank header (0x5A "nvram" + Adler-32 + 0x71 "common").
+            let proxyLength = (try chosen.bytes("nvram-proxy-data")).count
+            guard proxyLength >= 0x40, proxyLength.isMultiple(of: 16) else {
+                throw VPhoneT8110Error("Missing or malformed /chosen/nvram-proxy-data in D16AP tree")
+            }
+            let proxySize = UInt32(proxyLength)
+            let bankCount: UInt32 = 1
+            let bank = Self.emptyCHRPBank(size: proxyLength)
+            bank.withUnsafeBytes { vphone_dt_set_prop(chosen.pointer, "nvram-proxy-data", $0.baseAddress, proxySize) }
+            withUnsafeBytes(of: proxySize.littleEndian) { vphone_dt_set_prop(chosen.pointer, "nvram-bank-size", $0.baseAddress, 4) }
+            withUnsafeBytes(of: bankCount.littleEndian) { vphone_dt_set_prop(chosen.pointer, "nvram-bank-count", $0.baseAddress, 4) }
+            guard try chosen.word("nvram-bank-size") == proxySize, try chosen.word("nvram-bank-count") == bankCount else {
+                throw VPhoneT8110Error("Failed to set /chosen NVRAM bank metadata")
+            }
+        }
         guard try memory.words("reg", UInt64.self) == [base, size] else { throw VPhoneT8110Error("Invalid AP RAM range") }
         var bytes = Data(count: vphone_dt_serialize(root, nil))
         let count = bytes.withUnsafeMutableBytes { vphone_dt_serialize(root, $0.bindMemory(to: UInt8.self).baseAddress) }
         guard bytes.count == count else { throw VPhoneT8110Error("Inconsistent runtime tree length") }
         _ = try bytes.withUnsafeBytes { try Self(raw: $0.bindMemory(to: UInt8.self)) }
         return bytes
+    }
+
+    /// Build a minimal valid CHRP v1 NVRAM bank (`0x5A` "nvram" header + generation 1 +
+    /// Adler-32 over `[0x14 ..< size]` + `0x71` "common" partition) matching XNU's
+    /// `IONVRAMCHRPHandler::unserializeImage`.
+    static func emptyCHRPBank(size: Int) -> Data {
+        var bank = Data(count: size)
+        func putPartition(at offset: Int, signature: UInt8, length: Int, name: String) {
+            let blocks = UInt16(length / 16)
+            bank[offset] = signature
+            bank[offset + 2] = UInt8(blocks & 0xFF)
+            bank[offset + 3] = UInt8(blocks >> 8)
+            for (i, byte) in name.utf8.enumerated() where i < 12 {
+                bank[offset + 4 + i] = byte
+            }
+            var sum: UInt32 = 0
+            for i in 0 ..< 16 where i != 1 { sum += UInt32(bank[offset + i]) }
+            while sum > 0xFF { sum = (sum >> 8) + (sum & 0xFF) }
+            bank[offset + 1] = UInt8(sum)
+        }
+        putPartition(at: 0x00, signature: 0x5A, length: 0x20, name: "nvram")
+        putPartition(at: 0x20, signature: 0x71, length: size - 0x20, name: "common")
+        let generation = UInt32(1).littleEndian
+        withUnsafeBytes(of: generation) { bank.replaceSubrange(0x14 ..< 0x18, with: $0) }
+        var s1: UInt32 = 1
+        var s2: UInt32 = 0
+        for i in 0x14 ..< size {
+            s1 = (s1 + UInt32(bank[i])) % 65521
+            s2 = (s2 + s1) % 65521
+        }
+        let adler = ((s2 << 16) | s1).littleEndian
+        withUnsafeBytes(of: adler) { bank.replaceSubrange(0x10 ..< 0x14, with: $0) }
+        return bank
     }
 
     static func bootFields(_ raw: UnsafeBufferPointer<UInt8>) throws -> [String: VPhoneD16BootPlan.Field] {

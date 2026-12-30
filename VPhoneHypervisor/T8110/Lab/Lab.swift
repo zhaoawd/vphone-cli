@@ -249,11 +249,17 @@ struct T8110Lab {
             case _ where apCommand:
                 guard let mode = VPhoneAPEntry.Mode(rawValue: arguments[1]) else { throw VPhoneT8110Error("Unknown AP mode") }
                 let ap = try VPhoneAPMemory(VPhoneD16BootPlan(directory: directory),
+                                            bytes: mode.ramBytes,
                                             virtualBase: mode.virtualBase,
                                             includeBootProperties: mode.includeBootProperties,
                                             includeUATCarveouts: mode.includeUATCarveouts,
                                             includeDARTIDs: mode.includeDARTIDs,
-                                            reserveShadowArena: mode.shadowEnabled)
+                                            reserveShadowArena: mode.shadowEnabled,
+                                            shadowArenaPages: mode.shadowArenaPages,
+                                            markBootCPURunning: mode.markBootCPURunning,
+                                            seedEntropy: mode.seedEntropy,
+                                            seedNVRAM: mode.seedNVRAM,
+                                            commandLine: mode.commandLine)
                 try report(VPhoneAPEntry.run(ap, mode: mode))
             case "gfx-images": try report(VPhoneASCPreload.loadGFX(directory))
             case "dcp-image": try report(VPhoneASCPreload.loadDCP(directory))

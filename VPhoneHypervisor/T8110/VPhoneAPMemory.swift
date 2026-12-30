@@ -45,20 +45,28 @@ struct VPhoneAPMemory {
     let virtualBase: UInt64
     let deviceTreeTemplate: Data
     let shadowArenaBase: UInt64?
+    let shadowArenaBytes: Int
     let report: Report
     let permissions: [Permission]
 
+    static let commandLineOffset = 0x6C
+    static let commandLineCapacity = 608
+
     init(_ plan: VPhoneD16BootPlan, bytes: Int = 256 << 20, virtualBase va: UInt64 = defaultVirtualBase,
          includeBootProperties: Bool = false, includeUATCarveouts: Bool = false,
-         includeDARTIDs: Bool = false, reserveShadowArena: Bool = false) throws {
+         includeDARTIDs: Bool = false, reserveShadowArena: Bool = false,
+         shadowArenaPages: Int = VPhoneAPShadow.arenaPages,
+         markBootCPURunning: Bool = false, seedEntropy: Bool = false, seedNVRAM: Bool = false,
+         commandLine: String = "") throws {
         let page = VPhoneDeviceRAM.pageSize
         let base: UInt64 = 0x8_0000_0000
         let carveoutBytes = includeUATCarveouts ? (1 << 20) : 0
-        let shadowBytes = reserveShadowArena ? VPhoneAPShadow.arenaBytes : 0
+        let shadowBytes = reserveShadowArena ? shadowArenaPages * page : 0
         let dramBytes = bytes - carveoutBytes - shadowBytes
         self.virtualBase = va
         shadowArenaBase = reserveShadowArena ? (base + UInt64(dramBytes)) : nil
-        guard bytes > 64 << 20, bytes <= 512 << 20, bytes.isMultiple(of: page),
+        shadowArenaBytes = shadowBytes
+        guard bytes > 64 << 20, bytes <= 2048 << 20, bytes.isMultiple(of: page),
               let template = plan.payloads["DeviceTree"], let trust = plan.payloads["StaticTrustCache"],
               let monitor = plan.images["Ap,SecurePageTableMonitor"] else {
             throw VPhoneT8110Error("Invalid AP diagnostic inputs")
@@ -142,7 +150,10 @@ struct VPhoneAPMemory {
                                               regions: regions, references: references,
                                               includeBootProperties: includeBootProperties,
                                               uatCarveoutBase: uatBase,
-                                              includeDARTIDs: includeDARTIDs)
+                                              includeDARTIDs: includeDARTIDs,
+                                              markBootCPURunning: markBootCPURunning,
+                                              seedEntropy: seedEntropy,
+                                              seedNVRAM: seedNVRAM)
         guard tree.count <= dtSlot else { throw VPhoneT8110Error("AP device tree outgrew the reserved slot") }
         try ram.store(tree, at: dt)
 
@@ -157,6 +168,13 @@ struct VPhoneAPMemory {
         header.putLE(cursor, at: 32)
         header.putLE(va + (dt - base), at: 0x60)
         header.putLE(UInt32(tree.count), at: 0x68)
+        if !commandLine.isEmpty {
+            let utf8 = Array(commandLine.utf8)
+            guard utf8.count < Self.commandLineCapacity, !utf8.contains(0) else {
+                throw VPhoneT8110Error("Invalid AP boot_args command line")
+            }
+            header.replaceSubrange(Self.commandLineOffset ..< Self.commandLineOffset + utf8.count, with: utf8)
+        }
         header.putLE(UInt64(dramBytes), at: 0x478)
         try ram.store(header, at: args)
         for i in regions.indices {

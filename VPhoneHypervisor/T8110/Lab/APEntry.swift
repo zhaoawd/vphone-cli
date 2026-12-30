@@ -25,6 +25,97 @@ enum VPhoneAPEntry {
         case txm = "ap-txm"
         case txmRun = "ap-txm-run"
         case xnu = "ap-xnu"
+        case xnuAMX = "ap-xnu-amx"
+        case xnuTopology = "ap-xnu-topology"
+        case xnuVM = "ap-xnu-vm"
+        case xnuSerial = "ap-xnu-serial"
+        case xnuBootstrap = "ap-xnu-bootstrap"
+        case xnuIOKit = "ap-xnu-iokit"
+
+        var isXNUOrLater: Bool {
+            switch self {
+            case .xnu, .xnuAMX, .xnuTopology, .xnuVM, .xnuSerial, .xnuBootstrap, .xnuIOKit: true
+            default: false
+            }
+        }
+
+        var markBootCPURunning: Bool {
+            switch self {
+            case .xnuTopology, .xnuVM, .xnuSerial, .xnuBootstrap, .xnuIOKit: true
+            default: false
+            }
+        }
+
+        var seedEntropy: Bool {
+            switch self {
+            case .xnuBootstrap, .xnuIOKit: true
+            default: false
+            }
+        }
+
+        var seedNVRAM: Bool {
+            switch self {
+            case .xnuIOKit: true
+            default: false
+            }
+        }
+
+        var ramBytes: Int {
+            switch self {
+            case .xnuBootstrap, .xnuIOKit: 1024 << 20
+            default: 256 << 20
+            }
+        }
+
+        var shadowArenaPages: Int {
+            switch self {
+            case .xnuBootstrap, .xnuIOKit: 1024
+            default: VPhoneAPShadow.arenaPages
+            }
+        }
+
+        var allowNormalSPRRPerm: Bool {
+            switch self {
+            case .xnuBootstrap, .xnuIOKit: true
+            default: false
+            }
+        }
+
+        var handleVTimer: Bool {
+            switch self {
+            case .xnuBootstrap, .xnuIOKit: true
+            default: false
+            }
+        }
+
+        var allowGuestSyncVectors: Bool {
+            switch self {
+            case .xnuBootstrap, .xnuIOKit: true
+            default: false
+            }
+        }
+
+        var useShadowCache: Bool {
+            switch self {
+            case .xnuBootstrap, .xnuIOKit: true
+            default: false
+            }
+        }
+
+        var extendedBudget: Bool {
+            switch self {
+            case .xnuVM, .xnuSerial, .xnuBootstrap, .xnuIOKit: true
+            default: false
+            }
+        }
+
+        var commandLine: String {
+            switch self {
+            case .xnuSerial: "serial=3 debug=0x8"
+            case .xnuBootstrap, .xnuIOKit: "serial=3 debug=0x8 -v"
+            default: ""
+            }
+        }
 
         var writableEntryText: Bool {
             self != .first && self != .setup
@@ -32,8 +123,8 @@ enum VPhoneAPEntry {
 
         var writableDRAM: Bool {
             switch self {
-            case .dtHandoff, .sprrLock, .gxf, .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun, .xnu: true
-            default: false
+            case .dtHandoff, .sprrLock, .gxf, .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun: true
+            default: isXNUOrLater
             }
         }
 
@@ -44,82 +135,82 @@ enum VPhoneAPEntry {
         var allowTranslated: Bool {
             switch self {
             case .pac, .mmuVA41, .mmu, .initNoFP, .sptmInit, .dtHandoff, .sprrLock, .gxf,
-                 .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun, .xnu: true
-            default: false
+                 .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun: true
+            default: isXNUOrLater
             }
         }
 
         var useT8110MIDR: Bool {
             switch self {
             case .mmuVA41, .mmu, .initNoFP, .sptmInit, .dtHandoff, .sprrLock, .gxf,
-                 .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun, .xnu: true
-            default: false
+                 .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun: true
+            default: isXNUOrLater
             }
         }
 
         var enableFP: Bool {
             switch self {
-            case .sptmInit, .dtHandoff, .sprrLock, .gxf, .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun, .xnu: true
-            default: false
+            case .sptmInit, .dtHandoff, .sprrLock, .gxf, .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun: true
+            default: isXNUOrLater
             }
         }
 
         var includeBootProperties: Bool {
             switch self {
-            case .dtHandoff, .sprrLock, .gxf, .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun, .xnu: true
-            default: false
+            case .dtHandoff, .sprrLock, .gxf, .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun: true
+            default: isXNUOrLater
             }
         }
 
         var includeUATCarveouts: Bool {
             switch self {
-            case .uatHandoff, .iommu, .txm, .txmRun, .xnu: true
-            default: false
+            case .uatHandoff, .iommu, .txm, .txmRun: true
+            default: isXNUOrLater
             }
         }
 
         var includeDARTIDs: Bool {
             switch self {
-            case .iommu, .txm, .txmRun, .xnu: true
-            default: false
+            case .iommu, .txm, .txmRun: true
+            default: isXNUOrLater
             }
         }
 
         var executablePayloads: Bool {
-            self == .txm || self == .txmRun || self == .xnu
+            self == .txm || self == .txmRun || isXNUOrLater
         }
 
         var shadowEnabled: Bool {
-            self == .txmRun || self == .xnu
+            self == .txmRun || isXNUOrLater
         }
 
         var keepShadowOnExit: Bool {
-            self == .xnu
+            isXNUOrLater
         }
 
         var includeUART: Bool {
-            self == .xnu
+            isXNUOrLater
         }
 
         var observeVectors: Bool {
             switch self {
-            case .initNoFP, .dtHandoff, .sprrLock, .gxf, .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun, .xnu: true
-            default: false
+            case .initNoFP, .dtHandoff, .sprrLock, .gxf, .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun: true
+            default: isXNUOrLater
             }
         }
 
         var apMMIOEnabled: Bool {
             switch self {
-            case .sptmReady, .uatHandoff, .iommu, .txm, .txmRun, .xnu: true
-            default: false
+            case .sptmReady, .uatHandoff, .iommu, .txm, .txmRun: true
+            default: isXNUOrLater
             }
         }
 
         var virtualBase: UInt64 {
             switch self {
             case .mmu, .initNoFP, .sptmInit, .dtHandoff, .sprrLock, .gxf,
-                 .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun, .xnu: VPhoneAPMemory.d16VirtualBase
-            default: VPhoneAPMemory.defaultVirtualBase
+                 .cpuLock, .sptmReady, .uatHandoff, .iommu, .txm, .txmRun: VPhoneAPMemory.d16VirtualBase
+            default: isXNUOrLater ? VPhoneAPMemory.d16VirtualBase : VPhoneAPMemory.defaultVirtualBase
             }
         }
 
@@ -138,6 +229,16 @@ enum VPhoneAPEntry {
                 .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true)
             case .xnu:
                 .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true)
+            case .xnuAMX, .xnuTopology:
+                .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true)
+            case .xnuVM:
+                .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true, xnuVM: true)
+            case .xnuSerial:
+                .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true, xnuVM: true, xnuSerial: true)
+            case .xnuBootstrap:
+                .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true, xnuVM: true, xnuSerial: true, xnuBootstrap: true)
+            case .xnuIOKit:
+                .init(apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true, el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true, xnuAMX: true, xnuVM: true, xnuSerial: true, xnuBootstrap: true, xnuIOKit: true)
             }
         }
     }
@@ -181,9 +282,9 @@ enum VPhoneAPEntry {
                                                                includeUART: mode.includeUART) : nil
             let apShadow: VPhoneAPShadow?
             if mode.shadowEnabled, let arenaBase = ap.shadowArenaBase {
-                try requireHV(hv_vm_protect(arenaBase, VPhoneAPShadow.arenaBytes, UInt64(HV_MEMORY_READ)),
+                try requireHV(hv_vm_protect(arenaBase, ap.shadowArenaBytes, UInt64(HV_MEMORY_READ)),
                               "protect AP shadow arena")
-                apShadow = try VPhoneAPShadow(arenaBase: arenaBase)
+                apShadow = try VPhoneAPShadow(arenaBase: arenaBase, arenaSize: ap.shadowArenaBytes)
             } else {
                 apShadow = nil
             }

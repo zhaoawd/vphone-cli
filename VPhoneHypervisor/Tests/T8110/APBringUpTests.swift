@@ -2,9 +2,11 @@ import Foundation
 
 func testAPBringUp() throws {
     try testAPSysRegs()
+    try testAPXNUIOKitSysRegs()
     try testAPGuard()
     try testAPMMIO()
     try testAPShadow()
+    try testAPCHRPBank()
 }
 
 private func testAPSysRegs() throws {
@@ -113,6 +115,85 @@ private func testAPSysRegs() throws {
     try rejects("unguarded EL1 perm write after 0xFF") { try sprr.writeAP(sprrEL1Wr, value: 0, guarded: false) }
     try sprr.writeAP(sprrEL1Wr, value: 0x2020_A52A_302A_BAE6, guarded: true)
     try check(sprr.readAP(sprrEL1Rd) == 0x2020_A52A_302A_BAE6)
+    // Normal-EL1 zalloc_ro_mut SPRR_PERM_EL1 updates succeed when opted in, while SPRR_CONFIG stays locked.
+    try sprr.writeAP(sprrEL1Wr, value: 0x2020_A52A_302A_BBE6, guarded: false, allowNormalEL1Perm: true)
+    try check(sprr.readAP(sprrEL1Rd) == 0x2020_A52A_302A_BBE6)
+    try rejects("config write after 0xFF even with allowNormalEL1Perm") {
+        try sprr.writeAP(sprrCfgWr, value: 0, guarded: false, allowNormalEL1Perm: true)
+    }
+}
+
+private func testAPXNUIOKitSysRegs() throws {
+    // Full XNU + IOKit sysreg profile (H25a): AMX, SIQ, ACC, PMU, CNTP, CTRR, Fast-IPI, CtxSwitch.
+    let iokitProfile = VPhoneAPSysRegs.Profile(
+        apstsReady: true, pac: true, hid: true, counter: true, sprrExtended: true,
+        el2: true, gxf: true, cpuLock: true, txmDispatch: true, xnuEarly: true,
+        xnuAMX: true, xnuVM: true, xnuSerial: true, xnuBootstrap: true, xnuIOKit: true
+    )
+    var regs = VPhoneAPSysRegs(iokitProfile)
+
+    // AMX setup & status registers.
+    let amxStateWr = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 0, crn: 15, crm: 5, gpr: 8, read: false)
+    let amxStateRd = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 0, crn: 15, crm: 5, gpr: 8, read: true)
+    let amxCtlWr = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 4, crn: 15, crm: 1, gpr: 8, read: false)
+    let amxCfgWr = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 0, crn: 15, crm: 12, gpr: 8, read: false)
+    let amxStatusRd = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 3, crn: 15, crm: 1, gpr: 8, read: true)
+    let amxStatusWr = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 3, crn: 15, crm: 1, gpr: 8, read: false)
+    try check(regs.write(amxStateWr, value: 0) && regs.read(amxStateRd, now: 0) == 0)
+    try check(regs.write(amxCtlWr, value: 0x100) && regs.amxCtl == 0x100)
+    try check(regs.write(amxCfgWr, value: 0x2) && regs.amxCfg == 0x2)
+    try check(regs.read(amxStatusRd, now: 0) == 0 && !regs.write(amxStatusWr, value: 1))
+
+    // SIQ_CFG_EL1, ACC_CFG_EL1, Apple Core PMU (PMC0..9 + PMCR0/S3_1_C15_*; excluding S3_1_C15_C8_2).
+    let siqWr = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 4, crn: 15, crm: 10, gpr: 8, read: false)
+    let accWr = VPhoneARM64SysRegister(op0: 3, op1: 5, op2: 0, crn: 15, crm: 4, gpr: 8, read: false)
+    let accRd = VPhoneARM64SysRegister(op0: 3, op1: 5, op2: 0, crn: 15, crm: 4, gpr: 8, read: true)
+    try check(regs.write(siqWr, value: 0) && regs.write(accWr, value: 0xC) && regs.read(accRd, now: 0) == 0xC)
+    let pmc0Wr = VPhoneARM64SysRegister(op0: 3, op1: 2, op2: 0, crn: 15, crm: 0, gpr: 8, read: false)
+    let pmc9Wr = VPhoneARM64SysRegister(op0: 3, op1: 2, op2: 0, crn: 15, crm: 10, gpr: 8, read: false)
+    let pmc9Rd = VPhoneARM64SysRegister(op0: 3, op1: 2, op2: 0, crn: 15, crm: 10, gpr: 8, read: true)
+    let pmcr0Wr = VPhoneARM64SysRegister(op0: 3, op1: 1, op2: 0, crn: 15, crm: 0, gpr: 8, read: false)
+    let pmuAuxWr = VPhoneARM64SysRegister(op0: 3, op1: 1, op2: 1, crn: 15, crm: 14, gpr: 8, read: false)
+    let gxfLockAlt = VPhoneARM64SysRegister(op0: 3, op1: 1, op2: 2, crn: 15, crm: 8, gpr: 8, read: true)
+    try check(gxfLockAlt.applePMUCtlKey == nil && gxfLockAlt.isGXFVMsaLockAlt)
+    try check(regs.write(pmc0Wr, value: 11) && regs.write(pmc9Wr, value: 99) && regs.read(pmc9Rd, now: 0) == 99)
+    try check(regs.write(pmcr0Wr, value: 0x3403) && regs.write(pmuAuxWr, value: 0x55) && regs.pmcr0 == 0x3403 && regs.pmuWrites == 4)
+
+    // Physical counter & timer (CNTPCT_EL0, CNTP_TVAL/CTL/CVAL_EL0) with unified timebase and ISTATUS.
+    let cntpctRd = VPhoneARM64SysRegister(op0: 3, op1: 3, op2: 1, crn: 14, crm: 0, gpr: 8, read: true)
+    let cntpTvalWr = VPhoneARM64SysRegister(op0: 3, op1: 3, op2: 0, crn: 14, crm: 2, gpr: 8, read: false)
+    let cntpCtlWr = VPhoneARM64SysRegister(op0: 3, op1: 3, op2: 1, crn: 14, crm: 2, gpr: 8, read: false)
+    let cntpCtlRd = VPhoneARM64SysRegister(op0: 3, op1: 3, op2: 1, crn: 14, crm: 2, gpr: 8, read: true)
+    let cntpCvalRd = VPhoneARM64SysRegister(op0: 3, op1: 3, op2: 2, crn: 14, crm: 2, gpr: 8, read: true)
+    try check(regs.read(cntpctRd, now: 5000) == 5000)
+    try check(regs.write(cntpTvalWr, value: 100, now: 5000) && regs.read(cntpCvalRd, now: 5000) == 5100)
+    try check(regs.write(cntpCtlWr, value: 1, now: 5000) && regs.read(cntpCtlRd, now: 5050) == 1)
+    try check(regs.read(cntpCtlRd, now: 5100) == 5 && regs.cntpWrites == 2)
+
+    // CTRR lock/bounds/control + Fast IPI + UPMSR + context-switch aux + thread JOP hash.
+    let ctrrLoWr = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 3, crn: 15, crm: 2, gpr: 8, read: false)
+    let ctrrLoRd = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 3, crn: 15, crm: 2, gpr: 8, read: true)
+    let ctrrHiWr = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 4, crn: 15, crm: 2, gpr: 8, read: false)
+    let ctrrHiRd = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 4, crn: 15, crm: 2, gpr: 8, read: true)
+    try check(regs.write(ctrrLoWr, value: 0x1000) && regs.write(ctrrHiWr, value: 0x2000))
+    try check(regs.read(ctrrLoRd, now: 0) == 0x1000 && regs.read(ctrrHiRd, now: 0) == 0x2000 && regs.ctrrReads == 2)
+    let ipiSRRd = VPhoneARM64SysRegister(op0: 3, op1: 5, op2: 1, crn: 15, crm: 1, gpr: 8, read: true)
+    let ipiLocalWr = VPhoneARM64SysRegister(op0: 3, op1: 5, op2: 0, crn: 15, crm: 0, gpr: 8, read: false)
+    let upmsrRd = VPhoneARM64SysRegister(op0: 3, op1: 7, op2: 4, crn: 15, crm: 6, gpr: 8, read: true)
+    let jopWr = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 6, crn: 15, crm: 15, gpr: 8, read: false)
+    let jopRd = VPhoneARM64SysRegister(op0: 3, op1: 4, op2: 6, crn: 15, crm: 15, gpr: 8, read: true)
+    try check(regs.read(ipiSRRd, now: 0) == 0 && regs.ipiStatusReads == 1 && regs.write(ipiLocalWr, value: 0))
+    try check(regs.read(upmsrRd, now: 0) == 0)
+    try check(regs.write(jopWr, value: 0xDEAD_BEEF) && regs.read(jopRd, now: 0) == 0xDEAD_BEEF)
+
+    // In xnuIOKit mode, exitGXF preserves PSTATE.PAN (bit 22) across genter/gexit.
+    let gxfCfgWr = VPhoneARM64SysRegister(op0: 3, op1: 6, op2: 2, crn: 15, crm: 1, gpr: 8, read: false)
+    let gxfEnterWr = VPhoneARM64SysRegister(op0: 3, op1: 6, op2: 1, crn: 15, crm: 8, gpr: 8, read: false)
+    try check(regs.write(gxfCfgWr, value: 1) && regs.write(gxfEnterWr, value: 0xFFFF_FFF0_07BC_A5D8))
+    let panCPSR: UInt64 = (1 << 22) | 0x3C5
+    try check(regs.enterGXF(imm: 0, returnPC: 0xFFFF_FFF0_2B54_E5AC, savedCPSR: panCPSR) != nil)
+    let exitWithPAN = regs.exitGXF()
+    try check(exitWithPAN?.cpsr == panCPSR)
 }
 
 private func testAPGuard() throws {
@@ -242,4 +323,64 @@ private func testAPShadow() throws {
     try check(shadow.rebuilds == 2 && (roots2.ttbr1 >> 48) == 2 && (roots2.ttbr1 & 0xFFFF_FFFF_C000) > arenaBase)
     let restored = shadow.deactivate()
     try check(!shadow.active && restored?.ttbr0 == 0x8_0020_0000 && restored?.ttbr1 == guestL1)
+
+    // Direct-RAM shadow rebuild produces bit-identical output and honors 2-bank cache + invalidation.
+    let ramBase: UInt64 = 0x8_0000_0000
+    let ramSize = 64 * VPhoneAPShadow.pageSize
+    let directArena = ramBase + UInt64(16 * VPhoneAPShadow.pageSize)
+    var ramBytes = [UInt8](repeating: 0, count: ramSize)
+    let dL1 = ramBase + UInt64(1 * VPhoneAPShadow.pageSize)
+    let dL2 = ramBase + UInt64(2 * VPhoneAPShadow.pageSize)
+    let dL3 = ramBase + UInt64(3 * VPhoneAPShadow.pageSize)
+    ramBytes.withUnsafeMutableBytes { buf in
+        func put(_ pa: UInt64, _ val: UInt64) {
+            buf.storeBytes(of: val.littleEndian, toByteOffset: Int(pa - ramBase), as: UInt64.self)
+        }
+        put(dL1 + 7 * 8, dL2 | 3)
+        put(dL2 + 0 * 8, dL3 | 3)
+        put(dL3 + 0 * 8, idx10PTE)
+    }
+    var directShadow = try VPhoneAPShadow(arenaBase: directArena, arenaSize: 32 * VPhoneAPShadow.pageSize)
+    try ramBytes.withUnsafeMutableBytes { buf in
+        let basePtr = buf.baseAddress!
+        let r1 = try directShadow.rebuildDirect(
+            guestTTBR0: 0x8_0000_0000, guestTTBR1: dL1, tcr: tcrA0, sprr0: 0, sprr1: sprrEL1,
+            guarded: false, useCache: true, ramBase: ramBase, ramSize: ramSize, ramPointer: basePtr
+        )
+        try check(directShadow.rebuilds == 1 && directShadow.cacheHits == 0 && directShadow.lastPagesUsed == 3 && directShadow.lastLeafCount == 1)
+        let r2 = try directShadow.rebuildDirect(
+            guestTTBR0: 0x8_0000_0000, guestTTBR1: dL1, tcr: tcrA0, sprr0: 0, sprr1: sprrEL1,
+            guarded: false, useCache: true, ramBase: ramBase, ramSize: ramSize, ramPointer: basePtr
+        )
+        try check(directShadow.rebuilds == 1 && directShadow.cacheHits == 1 && r2.ttbr1 == r1.ttbr1 && (r2.ttbr0 >> 48) == 2)
+        directShadow.invalidateCache()
+        _ = try directShadow.rebuildDirect(
+            guestTTBR0: 0x8_0000_0000, guestTTBR1: dL1, tcr: tcrA0, sprr0: 0, sprr1: sprrEL1,
+            guarded: false, useCache: true, ramBase: ramBase, ramSize: ramSize, ramPointer: basePtr
+        )
+        try check(directShadow.rebuilds == 2 && directShadow.cacheHits == 1)
+    }
+}
+
+private func testAPCHRPBank() throws {
+    let size = 0x2000
+    let bank = VPhoneD16Board.emptyCHRPBank(size: size)
+    try check(bank.count == size)
+    try check(bank[0x00] == 0x5A && bank[0x20] == 0x71)
+    // Verify CHRP 8-bit ones'-complement header checksums for both partitions.
+    for offset in [0x00, 0x20] {
+        var sum: UInt32 = 0
+        for i in 0 ..< 16 where i != 1 { sum += UInt32(bank[offset + i]) }
+        while sum > 0xFF { sum = (sum >> 8) + (sum & 0xFF) }
+        try check(bank[offset + 1] == UInt8(sum))
+    }
+    // Verify generation == 1 and Adler-32 over [0x14 ..< size].
+    let gen = bank.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 0x14, as: UInt32.self)) }
+    let storedAdler = bank.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 0x10, as: UInt32.self)) }
+    var s1: UInt32 = 1, s2: UInt32 = 0
+    for i in 0x14 ..< size {
+        s1 = (s1 + UInt32(bank[i])) % 65521
+        s2 = (s2 + s1) % 65521
+    }
+    try check(gen == 1 && storedAdler == ((s2 << 16) | s1))
 }

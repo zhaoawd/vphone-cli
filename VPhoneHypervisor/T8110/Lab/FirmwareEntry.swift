@@ -290,6 +290,7 @@ enum VPhoneFirmwareEntry {
         var apGuardFaultInstruction: UInt32?
         var apGuardFaultPTE: UInt64?
         var apGuardSystemRegister: String?
+        var apGuardPanicMessage: String?
         var apSetMIDR = false
         var apSetCPACR = false
         var apTimeoutMs: Int?
@@ -300,7 +301,8 @@ enum VPhoneFirmwareEntry {
             apMMIO = mmio
             if mode == .mmuVA41 { apTimeoutMs = 20 }
             else if mode == .sptmReady || mode == .uatHandoff { apTimeoutMs = 80 }
-            else if mode == .iommu || mode == .txm || mode == .txmRun || mode == .xnu { apTimeoutMs = 4000 }
+            else if mode.extendedBudget { apTimeoutMs = 30000 }
+            else if mode == .iommu || mode == .txm || mode == .txmRun || mode.isXNUOrLater { apTimeoutMs = 4000 }
             try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_MPIDR_EL1, 0x8000_0000), "boot MPIDR")
             if mode.useT8110MIDR {
                 try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_MIDR_EL1, VPhoneAPSysRegs.t8110BlizzardMIDR), "boot MIDR")
@@ -320,9 +322,18 @@ enum VPhoneFirmwareEntry {
                 apGuard = VPhoneAPGuardCPU(cpu: cpu, ramBase: ramBase, ramSize: ramSize,
                                            ramPointer: ramPointer, shadow: shadow,
                                            keepShadowOnExit: mode.keepShadowOnExit,
+                                           allowGuestSyncVectors: mode.allowGuestSyncVectors,
+                                           useShadowCache: mode.useShadowCache,
                                            sptmReadVBARVA: readVBARVA)
             }
             try requireHV(hv_vcpu_set_reg(cpu, HV_REG_X0, bootArgs), "boot_args")
+        }
+        var apVTimerOffset: UInt64 = 0
+        var apLastHostTick: UInt64 = 0
+        if case let .application(_, mode, _, _, _, _, _) = target, mode.handleVTimer {
+            apLastHostTick = mach_absolute_time()
+            apVTimerOffset = apLastHostTick &- VPhoneAPSysRegs.initialGuestTimebase
+            try requireHV(hv_vcpu_set_vtimer_offset(cpu, apVTimerOffset), "AP vtimer offset")
         }
         let queue = DispatchQueue(label: "vphone.firmware.entry")
         let timeout = DispatchSource.makeTimerSource(queue: queue)
@@ -406,7 +417,8 @@ enum VPhoneFirmwareEntry {
             apRegisterLimit = 0
         case let .application(_, mode, _, _, _, _, _):
             isGFXRTKitIRQ = false
-            if mode == .sptmReady || mode == .uatHandoff || mode == .iommu || mode == .txm || mode == .txmRun || mode == .xnu { apRegisterLimit = 65536 }
+            if mode.extendedBudget { apRegisterLimit = 2_000_000 }
+            else if mode == .sptmReady || mode == .uatHandoff || mode == .iommu || mode == .txm || mode == .txmRun || mode.isXNUOrLater { apRegisterLimit = 65536 }
             else if mode == .gxf || mode == .cpuLock { apRegisterLimit = 4096 }
             else if mode.apSysRegsProfile != nil && mode != .pacStall { apRegisterLimit = 256 }
             else { apRegisterLimit = 0 }
@@ -521,10 +533,36 @@ enum VPhoneFirmwareEntry {
                 if levels.last != level { levels.append(level) }
                 try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_IRQ, level), "IOP inbox IRQ")
             }
+            if case let .application(_, mode, _, _, _, _, _) = target, mode.handleVTimer {
+                let preRunHost = mach_absolute_time()
+                if apLastHostTick != 0 {
+                    apVTimerOffset &+= (preRunHost &- apLastHostTick)
+                    try requireHV(hv_vcpu_set_vtimer_offset(cpu, apVTimerOffset), "AP vtimer host-exit pause")
+                }
+                let inGuarded = apSysRegs?.guarded == true
+                let cntvCtl = try system(HV_SYS_REG_CNTV_CTL_EL0)
+                let cntvCval = try system(HV_SYS_REG_CNTV_CVAL_EL0)
+                let nowCnt = preRunHost &- apVTimerOffset
+                let timerFired = (cntvCtl & 3) == 1 && nowCnt >= cntvCval
+                // Defer normal-EL1 timer FIQ delivery while executing inside guarded mode (SPTM/TXM);
+                // keep the host vtimer masked so it does not spin, and deliver immediately upon gexit.
+                try requireHV(hv_vcpu_set_vtimer_mask(cpu, timerFired || inGuarded), "AP vtimer mask")
+                try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_FIQ, timerFired && !inGuarded), "AP vtimer FIQ")
+            }
             try requireHV(hv_vcpu_run(cpu), "run isolated firmware entry")
+            if apLastHostTick != 0 {
+                apLastHostTick = mach_absolute_time()
+            }
             try requireHV(hv_vcpu_get_reg(cpu, HV_REG_PC, &pc), "firmware PC")
             guard let event = pointer?.pointee else { throw VPhoneT8110Error("No firmware exit information") }
             if event.reason == HV_EXIT_REASON_CANCELED, DispatchTime.now() < deadline {
+                continue
+            }
+            if event.reason == HV_EXIT_REASON_VTIMER_ACTIVATED,
+               case let .application(_, mode, _, _, _, _, _) = target, mode.handleVTimer {
+                let inGuarded = apSysRegs?.guarded == true
+                try requireHV(hv_vcpu_set_vtimer_mask(cpu, true), "mask AP vtimer")
+                try requireHV(hv_vcpu_set_pending_interrupt(cpu, HV_INTERRUPT_TYPE_FIQ, !inGuarded), "AP vtimer FIQ")
                 continue
             }
             let opCount = apSysRegs?.profile.cpuLock == true ? apSysRegOps : (writes.count + reads.count)
@@ -573,11 +611,12 @@ enum VPhoneFirmwareEntry {
                 }
                 switch action {
                 case .resumed: continue
-                case let .stop(reason, _, faultInstruction, faultPTE, regName):
+                case let .stop(reason, _, faultInstruction, faultPTE, regName, panicMessage):
                     apGuardStop = reason
                     apGuardFaultInstruction = faultInstruction
                     apGuardFaultPTE = faultPTE
                     apGuardSystemRegister = regName
+                    apGuardPanicMessage = panicMessage
                     break execution
                 }
             }
@@ -1252,7 +1291,8 @@ enum VPhoneFirmwareEntry {
                     if apSysRegs?.profile.sprrExtended == true, let perm = permissions.readAP(register) {
                         response = perm
                     } else {
-                        response = debug.read(register) ?? apSysRegs?.read(register, now: mach_absolute_time())
+                        let apGuestNow = apLastHostTick != 0 ? (apLastHostTick &- apVTimerOffset) : mach_absolute_time()
+                        response = debug.read(register) ?? apSysRegs?.read(register, now: apGuestNow)
                     }
                 case let .asc(mode, _, _) where (mode.readDebug || mode.gfxRTKitReadDebug) && translated &&
                     register.op0 == 2 && register.op1 == 0 && register.crn == 0 && register.crm == 2 && register.op2 == 2:
@@ -1350,18 +1390,25 @@ enum VPhoneFirmwareEntry {
                 case let .application(_, mode, _, _, _, _, _):
                     if mode.sprrEnabled && register.isPermissionWrite {
                         if apSysRegs?.profile.sprrExtended == true {
-                            try permissions.writeAP(register, value: value, guarded: apSysRegs?.guarded == true)
+                            try permissions.writeAP(register, value: value, guarded: apSysRegs?.guarded == true,
+                                                    allowNormalEL1Perm: mode.allowNormalSPRRPerm)
                             if apGuard?.shadow != nil, apSysRegs?.guarded == true,
                                register.op2 == 0, value == 0xFF {
                                 // Activate nG=1 GL1 shadow right before SPTM's `tlbi vmalle1` (+0xad18c),
                                 // eliminating all prior nG=0 global TLB entries before TXM dispatch.
                                 try apGuard?.activateShadow(sprr0: 0, sprr1: permissions.el1,
                                                             armLowerVector: false, system: system)
+                            } else if mode.allowNormalSPRRPerm, apGuard?.shadow?.active == true,
+                                      apSysRegs?.guarded == false, register.op2 == 6 {
+                                // Normal-EL1 XNU updated SPRR_PERM_EL1 (e.g. zalloc_ro_mut toggling index 2).
+                                try apGuard?.activateShadow(sprr0: 0, sprr1: permissions.el1, guarded: false,
+                                                            armLowerVector: false, system: system)
                             }
                         } else {
                             try permissions.write(register, value: value)
                         }
-                    } else if apSysRegs?.write(register, value: value) == true {
+                    } else if apSysRegs?.write(register, value: value,
+                                               now: apLastHostTick != 0 ? (apLastHostTick &- apVTimerOffset) : mach_absolute_time()) == true {
                         if apSysRegs?.guarded == true {
                             if register.isVBARGL1 {
                                 try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_VBAR_EL1, value), "sync active VBAR_GL1")
@@ -1495,10 +1542,12 @@ enum VPhoneFirmwareEntry {
                                  sctlr: system(HV_SYS_REG_SCTLR_EL1),
                                  mair: system(HV_SYS_REG_MAIR_EL1),
                                  txmSVCCount: shadowInfo != nil ? apGuard?.txmSVCCount : nil,
+                                 guestSyncVectorsForwarded: apGuard.flatMap { $0.guestSyncVectorsForwarded > 0 ? $0.guestSyncVectorsForwarded : nil },
                                  shadowRebuilds: shadowInfo.map(\.rebuilds),
                                  shadowPagesUsed: shadowInfo.map(\.lastPagesUsed),
                                  faultInstruction: apGuardFaultInstruction,
                                  faultPTE: apGuardFaultPTE,
+                                 panicMessage: apGuardPanicMessage,
                                  uartText: apMMIO?.uartText)
         }
         return try Observation(member: member, resetIPA: hex(ipa),

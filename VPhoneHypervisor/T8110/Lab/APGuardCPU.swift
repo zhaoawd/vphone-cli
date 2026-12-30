@@ -9,7 +9,8 @@ import Hypervisor
 final class VPhoneAPGuardCPU {
     enum Action {
         case resumed
-        case stop(reason: String, faultPC: UInt64, faultInstruction: UInt32?, faultPTE: UInt64?, systemRegister: String?)
+        case stop(reason: String, faultPC: UInt64, faultInstruction: UInt32?, faultPTE: UInt64?,
+                  systemRegister: String?, panicMessage: String? = nil)
     }
 
     private let cpu: hv_vcpu_t
@@ -24,7 +25,13 @@ final class VPhoneAPGuardCPU {
     private(set) var watchedGenter: UInt64 = 0
     private(set) var watchedVBARRead: UInt64 = 0
     private(set) var txmSVCCount = 0
+    private(set) var guestSyncVectorsForwarded = 0
+    private var lastForwardedFaultPC: UInt64 = 0
+    private var lastForwardedFaultESR: UInt64 = 0
+    private var lastForwardedFaultFAR: UInt64 = 0
     let keepShadowOnExit: Bool
+    let allowGuestSyncVectors: Bool
+    let useShadowCache: Bool
     let sptmReadVBARVA: UInt64?
     var shadow: VPhoneAPShadow?
     private var savedBVR0: UInt64 = 0, savedBCR0: UInt64 = 0
@@ -42,6 +49,7 @@ final class VPhoneAPGuardCPU {
 
     init(cpu: hv_vcpu_t, ramBase: UInt64, ramSize: Int, ramPointer: UnsafeRawPointer,
          shadow: VPhoneAPShadow? = nil, keepShadowOnExit: Bool = false,
+         allowGuestSyncVectors: Bool = false, useShadowCache: Bool = false,
          sptmReadVBARVA: UInt64? = nil) {
         self.cpu = cpu
         self.ramBase = ramBase
@@ -49,6 +57,8 @@ final class VPhoneAPGuardCPU {
         self.ramPointer = ramPointer
         self.shadow = shadow
         self.keepShadowOnExit = keepShadowOnExit
+        self.allowGuestSyncVectors = allowGuestSyncVectors
+        self.useShadowCache = useShadowCache
         self.sptmReadVBARVA = sptmReadVBARVA
     }
 
@@ -120,19 +130,13 @@ final class VPhoneAPGuardCPU {
         currentShadow.recordGuestRoots(ttbr0: liveTTBR0, ttbr1: liveTTBR1)
         let tcr = try system(HV_SYS_REG_TCR_EL1)
         let mutableRAM = UnsafeMutableRawPointer(mutating: ramPointer)
-        let roots = try currentShadow.rebuild(
+        let roots = try currentShadow.rebuildDirect(
             guestTTBR0: currentShadow.guestTTBR0, guestTTBR1: currentShadow.guestTTBR1,
             tcr: tcr, sprr0: sprr0, sprr1: sprr1, guarded: guarded,
-            readU64: { self.readGuestU64(pa: $0) },
-            writeZeroPage: { pa in
-                guard pa >= self.ramBase, pa - self.ramBase <= UInt64(self.ramSize - VPhoneAPShadow.pageSize) else { return }
-                memset(mutableRAM + Int(pa - self.ramBase), 0, VPhoneAPShadow.pageSize)
-            },
-            writeU64: { pa, val in
-                guard pa >= self.ramBase, pa.isMultiple(of: 8), pa - self.ramBase <= UInt64(self.ramSize - 8) else { return }
-                mutableRAM.storeBytes(of: val.littleEndian, toByteOffset: Int(pa - self.ramBase), as: UInt64.self)
-            }
+            useCache: useShadowCache && !guarded,
+            ramBase: ramBase, ramSize: ramSize, ramPointer: mutableRAM
         )
+        if guarded { currentShadow.invalidateCache() }
         shadow = currentShadow
         try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_TTBR0_EL1, roots.ttbr0), "switch to shadow ASID")
         try requireHV(hv_vcpu_set_sys_reg(cpu, HV_SYS_REG_TTBR1_EL1, roots.ttbr1), "switch to shadow TTBR1")
@@ -269,6 +273,28 @@ final class VPhoneAPGuardCPU {
         return UInt32(littleEndian: ramPointer.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
     }
 
+    private func readGuestCString(va: UInt64, maxLength: Int = 256,
+                                  system: (hv_sys_reg_t) throws -> UInt64) throws -> String? {
+        guard va != 0 else { return nil }
+        let mmu = try (system(HV_SYS_REG_SCTLR_EL1) & 1) != 0
+        guard mmu else { return nil }
+        let tcr = try system(HV_SYS_REG_TCR_EL1)
+        let ttbr0 = try system(HV_SYS_REG_TTBR0_EL1)
+        let ttbr1 = try system(HV_SYS_REG_TTBR1_EL1)
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(maxLength)
+        for i in 0 ..< maxLength {
+            guard let pa = VPhoneAPGuard.translate(va: va &+ UInt64(i), tcr: tcr, ttbr0: ttbr0, ttbr1: ttbr1,
+                                                   readU64: { self.readGuestU64(pa: $0) }),
+                  pa >= ramBase, pa - ramBase < UInt64(ramSize) else { break }
+            let b = ramPointer.load(fromByteOffset: Int(pa - ramBase), as: UInt8.self)
+            if b == 0 { break }
+            bytes.append(b)
+        }
+        guard !bytes.isEmpty else { return nil }
+        return String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func fetchInstruction(va: UInt64, system: (hv_sys_reg_t) throws -> UInt64) throws -> (word: UInt32?, pte: UInt64?) {
         let mmu = try (system(HV_SYS_REG_SCTLR_EL1) & 1) != 0
         if mmu {
@@ -388,6 +414,7 @@ final class VPhoneAPGuardCPU {
             if far != lastShadowRefreshFAR || lastShadowRefreshGuarded != sysRegs.guarded {
                 lastShadowRefreshFAR = far
                 lastShadowRefreshGuarded = sysRegs.guarded
+                shadow?.invalidateCache()
                 try activateShadow(sprr0: 0, sprr1: sprrEL1, guarded: sysRegs.guarded,
                                    armLowerVector: false, system: system)
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_CPSR, spsr), "restore CPSR after shadow refresh")
@@ -401,6 +428,20 @@ final class VPhoneAPGuardCPU {
                 try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, elr), "retry instruction after shadow refresh")
                 return .resumed
             }
+        }
+        if allowGuestSyncVectors, !sysRegs.guarded, ec != 0x00,
+           let vecWord = try fetchInstruction(va: pc, system: system).word,
+           (vecWord & 0xFC00_0000) == 0x1400_0000 {
+            let imm26 = Int64(Int32(bitPattern: vecWord << 6) >> 6)
+            let targetPC = UInt64(bitPattern: Int64(bitPattern: pc) &+ (imm26 * 4))
+            lastShadowRefreshFAR = 0
+            lastShadowRefreshGuarded = nil
+            lastForwardedFaultPC = elr
+            lastForwardedFaultESR = esr
+            lastForwardedFaultFAR = try system(HV_SYS_REG_FAR_EL1)
+            guestSyncVectorsForwarded += 1
+            try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, targetPC), "forward guest sync vector")
+            return .resumed
         }
         guard ec == 0x00, let word = fetched.word else {
             let far = try system(HV_SYS_REG_FAR_EL1)
@@ -480,6 +521,7 @@ final class VPhoneAPGuardCPU {
                              faultPTE: fetched.pte, systemRegister: nil)
             }
             if keepShadowOnExit, shadow != nil {
+                shadow?.invalidateCache()
                 try activateShadow(sprr0: 0, sprr1: sprrEL1, guarded: false, armLowerVector: false, system: system)
             } else {
                 try deactivateShadow()
@@ -502,8 +544,23 @@ final class VPhoneAPGuardCPU {
             return .resumed
 
         case .other:
+            var panicMessage: String?
+            if word == 0xE7FF_DEFF {
+                var x1: UInt64 = 0, x2: UInt64 = 0, x7: UInt64 = 0
+                try requireHV(hv_vcpu_get_reg(cpu, HV_REG_X1, &x1), "read XNU panic message")
+                try requireHV(hv_vcpu_get_reg(cpu, HV_REG_X2, &x2), "read XNU panic string")
+                try requireHV(hv_vcpu_get_reg(cpu, HV_REG_X7, &x7), "read XNU panic caller")
+                let str = try readGuestCString(va: x2, system: system) ?? readGuestCString(va: x1, system: system)
+                if let str, !str.isEmpty {
+                    var summary = x7 != 0 ? "\(str) [caller=0x\(String(x7, radix: 16))]" : str
+                    if str.hasPrefix("%s at pc "), lastForwardedFaultPC != 0 {
+                        summary += " [faultPC=0x\(String(lastForwardedFaultPC, radix: 16)), esr=0x\(String(lastForwardedFaultESR, radix: 16)), far=0x\(String(lastForwardedFaultFAR, radix: 16))]"
+                    }
+                    panicMessage = summary
+                }
+            }
             return .stop(reason: "guestVector", faultPC: elr, faultInstruction: word,
-                         faultPTE: fetched.pte, systemRegister: nil)
+                         faultPTE: fetched.pte, systemRegister: nil, panicMessage: panicMessage)
         }
     }
 }

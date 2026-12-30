@@ -54,7 +54,7 @@ for probe in ap-entry ap-setup ap-dram ap-sprr; do
     print "$probe reproduced SPTM $(read_ap_observation stop) exit"
 done
 
-for probe in ap-pac-stall ap-pac ap-mmu-va41 ap-mmu ap-init-nofp ap-init ap-dt ap-sprr-lock ap-gxf ap-cpu-lock ap-sptm-ready ap-uat-handoff ap-iommu ap-txm ap-txm-run ap-xnu; do
+for probe in ap-pac-stall ap-pac ap-mmu-va41 ap-mmu ap-init-nofp ap-init ap-dt ap-sprr-lock ap-gxf ap-cpu-lock ap-sptm-ready ap-uat-handoff ap-iommu ap-txm ap-txm-run ap-xnu ap-xnu-amx ap-xnu-topology ap-xnu-vm ap-xnu-serial ap-xnu-bootstrap ap-xnu-iokit; do
     result=$("$lab" "$probe" "$inputs")
     [[ $(read_ap_observation member) == SPTM ]]
     case "$probe" in
@@ -176,6 +176,79 @@ for probe in ap-pac-stall ap-pac ap-mmu-va41 ap-mmu ap-init-nofp ap-init ap-dt a
             [[ $(read_ap_observation apSysRegs.txmSVCCount) == 22 ]]
             [[ $(read_ap_observation apSysRegs.amxidrReads) == 1 ]]
             [[ $(read_ap_observation apSysRegs.apVmsaCtl) == 0x8000000000000011 ]]
+            ;;
+        ap-xnu-amx)
+            [[ $(read_ap_observation stop) == guestVector ]]
+            [[ $(read_ap_observation guestFaultPC) == 0xfffffff02aea453c ]]
+            [[ $(read_ap_observation guestSyndrome) == 0x96000005 ]]
+            [[ $(read_ap_observation vectorBase) == 0xfffffff02acdc000 ]]
+            [[ $(read_ap_observation apSysRegs.amxCtl) == 0x100 ]]
+            [[ $(read_ap_observation apSysRegs.amxStateT) == 0x0 ]]
+            [[ $(read_ap_observation apSysRegs.amxCfg) == 0x0 ]]
+            [[ $(read_ap_observation apSysRegs.faultInstruction) == 0xb9400109 ]]
+            [[ $(read_ap_observation apSysRegs.genterCount) == 9 ]]
+            [[ $(read_ap_observation apSysRegs.gexitCount) == 9 ]]
+            [[ $(read_ap_observation apSysRegs.txmSVCCount) == 22 ]]
+            ;;
+        ap-xnu-topology)
+            [[ $(read_ap_observation stop) == systemWrite ]]
+            [[ $(read_ap_observation systemRegister) == S3_4_C15_C10_4 ]]
+            [[ $(read_ap_observation pc) == 0xfffffff02aea5e84 ]]
+            [[ $(read_ap_observation vectorBase) == 0xfffffff02acdc000 ]]
+            [[ $(read_ap_observation apSysRegs.genterCount) == 9 ]]
+            [[ $(read_ap_observation apSysRegs.gexitCount) == 9 ]]
+            ;;
+        ap-xnu-vm)
+            [[ $(read_ap_observation stop) == systemWrite ]]
+            [[ $(read_ap_observation systemRegister) == S3_3_C14_C2_1 ]]
+            [[ $(read_ap_observation pc) == 0xfffffff02b566ea8 ]]
+            [[ $(read_ap_observation apSysRegs.accCfg) == 0xc ]]
+            [[ $(read_ap_observation apSysRegs.pmcr0) == 0x3403 ]]
+            [[ $(read_ap_observation apSysRegs.pmuWrites) == 21 ]]
+            [[ $(read_ap_observation apSysRegs.genterCount) == 164 ]]
+            [[ $(read_ap_observation apSysRegs.gexitCount) == 164 ]]
+            [[ $(print -r -- "$result" | jq '.apMMIO | length') == 14 ]]
+            ;;
+        ap-xnu-serial)
+            [[ $(read_ap_observation stop) == guestVector ]]
+            [[ $(read_ap_observation guestFaultPC) == 0xfffffff02ad2042c ]]
+            [[ $(read_ap_observation apSysRegs.cntpCtl) == 0x2 ]]
+            [[ $(read_ap_observation apSysRegs.cntpWrites) == 1 ]]
+            [[ $(read_ap_observation apSysRegs.genterCount) == 165 ]]
+            [[ $(read_ap_observation apSysRegs.gexitCount) == 165 ]]
+            [[ $(read_ap_observation apSysRegs.panicMessage) == *"Expected %u seed bytes from bootloader"* ]]
+            [[ $(print -r -- "$result" | jq '[.apMMIO[] | select(.bank == "uart0")] | length') == 8 ]]
+            ;;
+        ap-xnu-bootstrap)
+            [[ $(read_ap_observation stop) == guestVector ]]
+            [[ $(read_ap_observation guestFaultPC) == 0xfffffff02ad2042c ]]
+            [[ $(read_ap_observation vectorBase) == 0xfffffff02acdc000 ]]
+            [[ $(read_ap_observation apSysRegs.ctrrReads) == 2 ]]
+            [[ $(read_ap_observation apSysRegs.txmSVCCount) == 44 ]]
+            (( $(read_ap_observation apSysRegs.genterCount) >= 2000 ))
+            (( $(read_ap_observation apSysRegs.genterCount) == $(read_ap_observation apSysRegs.gexitCount) ))
+            [[ $(read_ap_observation apSysRegs.panicMessage) == *"NVRAM size is 0 bytes"* ]]
+            [[ $(read_ap_observation apSysRegs.uartText) == *"iBoot version: "* ]]
+            ;;
+        ap-xnu-iokit)
+            [[ $(read_ap_observation vectorBase) == 0xfffffff02acdc000 ]]
+            [[ $(read_ap_observation apSysRegs.guarded) == false ]]
+            [[ $(read_ap_observation apSysRegs.amxidrReads) == 1 ]]
+            [[ $(read_ap_observation apSysRegs.ctrrReads) == 2 ]]
+            [[ $(read_ap_observation apSysRegs.pmuWrites) == 21 ]]
+            [[ $(read_ap_observation apSysRegs.cntpCtl) == 0x2 ]]
+            [[ $(read_ap_observation apSysRegs.txmSVCCount) == 72 ]]
+            (( $(read_ap_observation apSysRegs.genterCount) >= 6000 ))
+            (( $(read_ap_observation apSysRegs.genterCount) == $(read_ap_observation apSysRegs.gexitCount) ))
+            [[ $(read_ap_observation apSysRegs.uartText) == *"Darwin Image4 Extension Version 7.0.0"* ]]
+            [[ $(read_ap_observation apSysRegs.uartText) == *"AMFI: queried model name from device tree: iPhone14,4"* ]]
+            if [[ $(read_ap_observation stop) == memoryRead ]]; then
+                [[ $(read_ap_observation accessIPA) == 0x23c100000 ]]
+            else
+                [[ $(read_ap_observation stop) == guestVector ]]
+                [[ $(read_ap_observation guestFaultPC) == 0xfffffff02ad2042c ]]
+                [[ $(read_ap_observation apSysRegs.panicMessage) == *"aic-iack-offset"* || $(read_ap_observation apSysRegs.panicMessage) == *"does not match absolute time"* ]]
+            fi
             ;;
     esac
     print "$probe reproduced $(read_ap_observation stop) exit"

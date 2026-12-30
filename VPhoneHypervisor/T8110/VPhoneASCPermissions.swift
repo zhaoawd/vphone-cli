@@ -100,8 +100,11 @@ struct VPhoneSPRR {
 
     /// Extended AP SPRR write semantics grounded in 24A437 SPTM:
     /// +0x9f6c4 (0x1 -> EL1 perm -> 0x0), +0x9fdb0 (0x1 -> EL0 perm -> 0xfb),
-    /// and inside GL1 +0x9fe90 (EL1 perm -> 0xff lock).
-    mutating func writeAP(_ register: VPhoneARM64SysRegister, value: UInt64, guarded: Bool) throws {
+    /// inside GL1 +0x9fe90 (EL1 perm -> 0xff lock), and normal-EL1 `zalloc_ro_mut`
+    /// (`0xfffffff00a360154`) toggling SPRR_PERM_EL1 index 2 (`0xa <-> 0xb`) when
+    /// `allowNormalEL1Perm` is enabled.
+    mutating func writeAP(_ register: VPhoneARM64SysRegister, value: UInt64, guarded: Bool,
+                          allowNormalEL1Perm: Bool = false) throws {
         let failure = VPhoneT8110Error("Unsupported AP SPRR write to \(register.name)")
         guard register.isPermissionWrite else { throw failure }
         switch register.op2 {
@@ -118,7 +121,7 @@ struct VPhoneSPRR {
             guard config & 1 == 1 else { throw failure }
             el0 = value
         case 6:
-            guard config & 1 == 1, config != 0xFF || guarded else { throw failure }
+            guard config & 1 == 1, config != 0xFF || guarded || allowNormalEL1Perm else { throw failure }
             el1 = value
         default: throw failure
         }

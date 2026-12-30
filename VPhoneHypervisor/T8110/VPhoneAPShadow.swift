@@ -25,6 +25,24 @@ struct VPhoneAPShadow: Sendable {
     private(set) var lastLeafCount = 0
     private var nextASID: UInt64 = 1
     private var bankIndex = 0
+    private struct BankKey: Equatable, Sendable {
+        var guestTTBR1: UInt64 = 0
+        var tcr: UInt64 = 0
+        var sprr0: UInt64 = 0
+        var sprr1: UInt64 = 0
+        var guarded: Bool = false
+        var rootPA: UInt64 = 0
+        var pagesUsed: Int = 0
+        var leafCount: Int = 0
+        var valid: Bool = false
+    }
+    private var bankCache = [BankKey(), BankKey()]
+    private(set) var cacheHits = 0
+
+    mutating func invalidateCache() {
+        bankCache[0].valid = false
+        bankCache[1].valid = false
+    }
 
     init(arenaBase: UInt64, arenaSize: Int = Self.arenaBytes) throws {
         let page = UInt64(Self.pageSize)
@@ -95,6 +113,14 @@ struct VPhoneAPShadow: Sendable {
         if !active {
             guestTTBR0 = ttbr0
             guestTTBR1 = ttbr1
+        } else {
+            let ttbr1PA = ttbr1 & Self.paMask
+            if ttbr1PA < arenaBase || ttbr1PA >= arenaBase + UInt64(arenaSize) {
+                guestTTBR1 = ttbr1
+            }
+            if (ttbr0 & 0x0000_FFFF_FFFF_FFFF) != (guestTTBR0 & 0x0000_FFFF_FFFF_FFFF) {
+                guestTTBR0 = ttbr0
+            }
         }
     }
 
@@ -164,7 +190,9 @@ struct VPhoneAPShadow: Sendable {
         }
         let asid = nextASID
         nextASID = (nextASID % 254) + 1
+        let writtenSlot = bankIndex
         bankIndex ^= 1
+        bankCache[writtenSlot].valid = false
         self.guestTTBR0 = guestTTBR0
         self.guestTTBR1 = guestTTBR1
         active = true
@@ -176,5 +204,153 @@ struct VPhoneAPShadow: Sendable {
             return (guestTTBR0, (asid << 48) | shadowL1)
         }
         return ((asid << 48) | (guestTTBR0 & 0x0000_FFFF_FFFF_FFFF), shadowL1)
+    }
+
+    /// High-throughput direct-RAM variant of `rebuild` with a precomputed 16-entry SPRR
+    /// permission table. Produces bit-identical shadow page tables and counters while
+    /// avoiding per-entry closure overhead during high-frequency XNU SPTM calls.
+    mutating func rebuildDirect(guestTTBR0: UInt64, guestTTBR1: UInt64, tcr: UInt64,
+                                sprr0: UInt64, sprr1: UInt64, guarded: Bool = true,
+                                useCache: Bool = false,
+                                ramBase: UInt64, ramSize: Int,
+                                ramPointer: UnsafeMutableRawPointer) throws -> (ttbr0: UInt64, ttbr1: UInt64) {
+        if useCache {
+            for slot in 0 ..< 2 {
+                let entry = bankCache[slot]
+                if entry.valid && entry.guestTTBR1 == guestTTBR1 && entry.tcr == tcr &&
+                    entry.sprr0 == sprr0 && entry.sprr1 == sprr1 && entry.guarded == guarded {
+                    let asid = nextASID
+                    nextASID = (nextASID % 254) + 1
+                    bankIndex = slot ^ 1
+                    self.guestTTBR0 = guestTTBR0
+                    self.guestTTBR1 = guestTTBR1
+                    active = true
+                    cacheHits += 1
+                    lastPagesUsed = entry.pagesUsed
+                    lastLeafCount = entry.leafCount
+                    let asidInTTBR1 = ((tcr >> 22) & 1) != 0
+                    if asidInTTBR1 {
+                        return (guestTTBR0, (asid << 48) | entry.rootPA)
+                    }
+                    return ((asid << 48) | (guestTTBR0 & 0x0000_FFFF_FFFF_FFFF), entry.rootPA)
+                }
+            }
+        }
+        guard ((tcr >> 30) & 3) == 1 else {
+            throw VPhoneT8110Error("Unsupported TTBR1 granule for AP shadow tables")
+        }
+        let t1sz = (tcr >> 16) & 0x3F
+        guard t1sz >= 17 && t1sz <= 28 else {
+            throw VPhoneT8110Error("Unsupported T1SZ \(t1sz) for AP shadow tables")
+        }
+        let rootPA = guestTTBR1 & Self.paMask
+        let ramSizeU64 = UInt64(ramSize)
+        let pageSizeU64 = UInt64(Self.pageSize)
+        guard rootPA != 0, rootPA >= ramBase, rootPA - ramBase <= ramSizeU64 - pageSizeU64 else {
+            throw VPhoneT8110Error("Missing guest TTBR1 root")
+        }
+        var permTable = (UInt64(0), UInt64(0), UInt64(0), UInt64(0),
+                         UInt64(0), UInt64(0), UInt64(0), UInt64(0),
+                         UInt64(0), UInt64(0), UInt64(0), UInt64(0),
+                         UInt64(0), UInt64(0), UInt64(0), UInt64(0))
+        withUnsafeMutableBytes(of: &permTable) { raw in
+            let dst = raw.bindMemory(to: UInt64.self)
+            for idx in 0 ..< 16 {
+                let n0 = UInt32((sprr0 >> (idx * 4)) & 0xF)
+                let n1 = UInt32((sprr1 >> (idx * 4)) & 0xF)
+                if let perm = Self.decodeSPRRPermBits(n0: n0, n1: n1, guarded: guarded) {
+                    dst[idx] = perm | Self.nonGlobalBit
+                }
+            }
+        }
+        let l1Count = 1 << (64 - Int(t1sz) - 36)
+        let bankPages = (arenaSize / Self.pageSize) / 2
+        let bankBase = arenaBase + UInt64(bankIndex * bankPages * Self.pageSize)
+        var usedPages = 0
+        func allocPage() throws -> (pa: UInt64, ptr: UnsafeMutablePointer<UInt64>) {
+            guard usedPages < bankPages else {
+                throw VPhoneT8110Error("AP shadow page-table arena exhausted (\(bankPages) pages)")
+            }
+            let pa = bankBase + UInt64(usedPages * Self.pageSize)
+            usedPages += 1
+            guard pa >= ramBase, pa - ramBase <= ramSizeU64 - pageSizeU64 else {
+                throw VPhoneT8110Error("AP shadow page outside RAM")
+            }
+            let ptr = ramPointer.advanced(by: Int(pa - ramBase))
+            memset(ptr, 0, Self.pageSize)
+            return (pa, ptr.assumingMemoryBound(to: UInt64.self))
+        }
+        func tablePtr(_ pa: UInt64) -> UnsafePointer<UInt64>? {
+            guard pa >= ramBase, pa.isMultiple(of: pageSizeU64), pa - ramBase <= ramSizeU64 - pageSizeU64 else {
+                return nil
+            }
+            return UnsafeRawPointer(ramPointer.advanced(by: Int(pa - ramBase))).assumingMemoryBound(to: UInt64.self)
+        }
+
+        let (shadowL1PA, shadowL1) = try allocPage()
+        let guestL1 = UnsafeRawPointer(ramPointer.advanced(by: Int(rootPA - ramBase))).assumingMemoryBound(to: UInt64.self)
+        var leaves = 0
+        try withUnsafeBytes(of: &permTable) { permRaw in
+            let perms = permRaw.bindMemory(to: UInt64.self)
+            let invPermMask = ~Self.permMask
+            let keepTableMask = ~Self.paMask & ~Self.tableAttrMask
+            for i1 in 0 ..< l1Count {
+                let l1Desc = UInt64(littleEndian: guestL1[i1])
+                guard (l1Desc & 3) == 3, let guestL2 = tablePtr(l1Desc & Self.paMask) else { continue }
+                let (shadowL2PA, shadowL2) = try allocPage()
+                shadowL1[i1] = ((l1Desc & keepTableMask) | shadowL2PA | 3).littleEndian
+                for i2 in 0 ..< 2048 {
+                    let l2Desc = UInt64(littleEndian: guestL2[i2])
+                    let low2 = l2Desc & 3
+                    if low2 == 0 { continue }
+                    if low2 == 1 {
+                        let idx = Int(((l2Desc >> 4) & 0xC) | ((l2Desc >> 53) & 0x3))
+                        let perm = perms[idx]
+                        if perm != 0 {
+                            shadowL2[i2] = ((l2Desc & invPermMask) | perm).littleEndian
+                            leaves += 1
+                        }
+                        continue
+                    }
+                    guard low2 == 3, let guestL3 = tablePtr(l2Desc & Self.paMask) else { continue }
+                    let (shadowL3PA, shadowL3) = try allocPage()
+                    shadowL2[i2] = ((l2Desc & keepTableMask) | shadowL3PA | 3).littleEndian
+                    for i3 in 0 ..< 2048 {
+                        let l3Desc = UInt64(littleEndian: guestL3[i3])
+                        if (l3Desc & 3) != 3 { continue }
+                        let idx = Int(((l3Desc >> 4) & 0xC) | ((l3Desc >> 53) & 0x3))
+                        let perm = perms[idx]
+                        if perm != 0 {
+                            shadowL3[i3] = ((l3Desc & invPermMask) | perm).littleEndian
+                            leaves += 1
+                        }
+                    }
+                }
+            }
+        }
+        let asid = nextASID
+        nextASID = (nextASID % 254) + 1
+        let writtenSlot = bankIndex
+        bankIndex ^= 1
+        if useCache {
+            bankCache[writtenSlot] = BankKey(
+                guestTTBR1: guestTTBR1, tcr: tcr, sprr0: sprr0, sprr1: sprr1,
+                guarded: guarded, rootPA: shadowL1PA, pagesUsed: usedPages,
+                leafCount: leaves, valid: true
+            )
+        } else {
+            bankCache[writtenSlot].valid = false
+        }
+        self.guestTTBR0 = guestTTBR0
+        self.guestTTBR1 = guestTTBR1
+        active = true
+        rebuilds += 1
+        lastPagesUsed = usedPages
+        lastLeafCount = leaves
+        let asidInTTBR1 = ((tcr >> 22) & 1) != 0
+        if asidInTTBR1 {
+            return (guestTTBR0, (asid << 48) | shadowL1PA)
+        }
+        return ((asid << 48) | (guestTTBR0 & 0x0000_FFFF_FFFF_FFFF), shadowL1PA)
     }
 }
