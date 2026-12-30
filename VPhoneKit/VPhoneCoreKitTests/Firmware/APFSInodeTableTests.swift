@@ -3,6 +3,76 @@ import Foundation
 import Testing
 @testable import VPhoneCoreKit
 
+@Suite("Read APFS inodes from a read-only block device")
+struct APFSBlockReaderTests {
+    @Test
+    func readsUnencryptedContainer() throws {
+        let directory = try APFSInodeTableTests.makeTempWorkDir()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data("test file".utf8).write(to: source.appendingPathComponent("sample"))
+        let image = directory.appendingPathComponent("fixture.img")
+        _ = try APFSInodeTableTests.run("/usr/sbin/diskutil", [
+            "image", "create", "from", "--format", "RAW", "--volumeName", "TestRoot", source.path, image.path,
+        ])
+        let expected = try VPhoneAPFSInodeTable.readVolumeInodes(imageAt: image, volume: .name("TestRoot"))
+        let bytes = try Data(contentsOf: image)
+        // Supply just the container from the one-volume test image.
+        let start = try #require(bytes.range(of: Data("NXSB".utf8))).lowerBound - 32
+        try #require(start >= 0 && start <= bytes.count - 4096)
+        let count = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: start + 40, as: UInt64.self).littleEndian }
+        try #require(count <= UInt64((bytes.count - start) / 4096))
+        var requests = [UInt64]()
+        let result = try VPhoneAPFSInodeTable.readVolumeInodes(blockCount: count, volume: .name("TestRoot")) { block in
+            requests.append(block)
+            let offset = start + Int(block) * 4096
+            return bytes[offset ..< offset + 4096]
+        }
+        #expect(result == expected)
+        #expect(result[2].map { $0.mode & S_IFMT } == S_IFDIR)
+        #expect(requests.first == 0)
+        #expect(requests.count > 1)
+        #expect(requests.allSatisfy { $0 < count })
+        #expect(throws: VPhoneAPFSInodeTableError.self) {
+            try VPhoneAPFSInodeTable.readVolumeInodes(blockCount: count + 1) { block in
+                #expect(block == 0)
+                return bytes[start ..< start + 4096]
+            }
+        }
+        let missing = try #require(requests.last)
+        enum ReadFailure: Error { case unavailable }
+        #expect(throws: ReadFailure.self) {
+            try VPhoneAPFSInodeTable.readVolumeInodes(blockCount: count) { block in
+                guard block != missing else { throw ReadFailure.unavailable }
+                let offset = start + Int(block) * 4096
+                return bytes[offset ..< offset + 4096]
+            }
+        }
+    }
+
+    @Test
+    func rejectsInvalidBlockSource() {
+        for count: UInt64 in [0, .max] {
+            #expect(throws: VPhoneAPFSInodeTableError.self) {
+                try VPhoneAPFSInodeTable.readVolumeInodes(blockCount: count) { _ in
+                    Issue.record("Invalid device size reached the block reader")
+                    return Data()
+                }
+            }
+        }
+        for length in [0, 4095, 4097] {
+            #expect(throws: VPhoneAPFSInodeTableError.self) {
+                try VPhoneAPFSInodeTable.readVolumeInodes(blockCount: 8) { _ in Data(count: length) }
+            }
+        }
+        enum ReadFailure: Error { case unavailable }
+        #expect(throws: ReadFailure.self) {
+            try VPhoneAPFSInodeTable.readVolumeInodes(blockCount: 8) { _ in throw ReadFailure.unavailable }
+        }
+    }
+}
+
 @Suite("APFS Inode Table & Ownership Ledger", .serialized)
 struct APFSInodeTableTests {
     // MARK: - Subprocess & Diskutil Helpers

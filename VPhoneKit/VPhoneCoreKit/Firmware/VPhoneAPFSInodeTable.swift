@@ -202,6 +202,26 @@ public enum VPhoneAPFSInodeTable {
         defer { close(fd) }
 
         let context = try openVolumeContext(fd: fd, url: url, selector: volume)
+        return try readVolumeInodes(context: context)
+    }
+
+    /// The device presents a single APFS container starting at block zero.
+    /// Each request must return one complete 4 KiB physical block.
+    static func readVolumeInodes(
+        blockCount: UInt64,
+        volume: VPhoneAPFSVolumeSelector = .first,
+        readBlock: @escaping (UInt64) throws -> Data,
+    ) throws -> [UInt64: VPhoneAPFSInodeAttributes] {
+        let blockSize = VPhoneAPFSSnapshot.blockSize
+        let (size, overflow) = blockCount.multipliedReportingOverflow(by: UInt64(blockSize))
+        guard blockCount > 0, !overflow else {
+            throw VPhoneAPFSInodeTableError.invalidContainer("Invalid APFS device block count")
+        }
+        let io = APFSBlockIO(source: .readOnly(readBlock), fileSize: size, baseOffset: 0, blockSize: blockSize)
+        return try readVolumeInodes(context: openVolumeContext(io: io, selector: volume))
+    }
+
+    private static func readVolumeInodes(context: APFSVolumeContext) throws -> [UInt64: VPhoneAPFSInodeAttributes] {
         var inodes: [UInt64: VPhoneAPFSInodeAttributes] = [:]
         try walkFileSystemLeaves(context: context) { block, _, entries in
             for entry in entries {
@@ -379,8 +399,12 @@ private enum APFSConstants {
 }
 
 private struct APFSBlockIO {
-    let fd: Int32
-    let url: URL
+    enum Source {
+        case file(Int32, URL)
+        case readOnly((UInt64) throws -> Data)
+    }
+
+    let source: Source
     let fileSize: UInt64
     let baseOffset: UInt64
     let blockSize: Int
@@ -442,10 +466,22 @@ private struct APFSBlockIO {
 
     func readBlock(paddr: UInt64) throws -> Data {
         let offset = try blockFileOffset(paddr: paddr)
-        return try Self.readRaw(fd: fd, url: url, fileSize: fileSize, offset: offset, count: blockSize)
+        switch source {
+        case let .file(fd, url):
+            return try Self.readRaw(fd: fd, url: url, fileSize: fileSize, offset: offset, count: blockSize)
+        case let .readOnly(read):
+            let block = try read(paddr)
+            guard block.count == blockSize else {
+                throw VPhoneAPFSInodeTableError.corruptedBTree("Read \(block.count) bytes for physical block \(paddr)")
+            }
+            return Data(block)
+        }
     }
 
     func writeBlock(_ block: Data, paddr: UInt64) throws {
+        guard case let .file(fd, url) = source else {
+            throw VPhoneAPFSInodeTableError.invalidContainer("Cannot write to a read-only block device")
+        }
         guard block.count == blockSize else {
             throw VPhoneAPFSInodeTableError.corruptedBTree("Block write size mismatch (\(block.count) != \(blockSize))")
         }
@@ -726,7 +762,11 @@ private extension VPhoneAPFSInodeTable {
             throw VPhoneAPFSInodeTableError.invalidContainer("Unsupported APFS block size \(blockSize)")
         }
 
-        let io = APFSBlockIO(fd: fd, url: url, fileSize: fileSize, baseOffset: baseOffset, blockSize: blockSize)
+        let io = APFSBlockIO(source: .file(fd, url), fileSize: fileSize, baseOffset: baseOffset, blockSize: blockSize)
+        return try openVolumeContext(io: io, selector: selector)
+    }
+
+    static func openVolumeContext(io: APFSBlockIO, selector: VPhoneAPFSVolumeSelector) throws -> APFSVolumeContext {
         let nx = try readLatestContainerSuperblock(io: io)
         let containerOmap = try APFSOmapResolver(io: io, omapPhysOID: nx.omapOID)
 
@@ -774,6 +814,13 @@ private extension VPhoneAPFSInodeTable {
 
     static func readLatestContainerSuperblock(io: APFSBlockIO) throws -> NXSuperblock {
         let block0 = try io.readBlock(paddr: 0)
+        if case .readOnly = io.source {
+            guard block0.matches(APFSConstants.nxMagic, at: 32),
+                  block0.readUInt32LE(at: 36) == io.blockSize,
+                  block0.readUInt64LE(at: 40) == io.fileSize / UInt64(io.blockSize) else {
+                throw VPhoneAPFSInodeTableError.invalidContainer("APFS geometry differs from the block device")
+            }
+        }
         var bestBlock: Data?
         var bestXid: UInt64 = 0
 
