@@ -1,6 +1,8 @@
 import Foundation
 
 func testANS2(_ board: VPhoneD16Board) throws {
+    try testANSPowerPath(board)
+    print("Verified both ANS parent orders and rejection of partial power paths")
     let control = try VPhoneDeviceRAM(base: 0x8_0000_0000, size: 0x50000)
     try exerciseANS2(board, ram: control)
     print("Verified ANS2 linear queues, NVMMU, Identify, Read, completion wrap and IRQ masking")
@@ -19,6 +21,7 @@ func testANS2(_ board: VPhoneD16Board) throws {
     try parameters.store(header, at: parameters.base)
     try exerciseANS2(board, ram: joined.dma, parameters: parameters.base)
     try check(try parameters.copy(at: parameters.base, count: header.count) == header)
+    print("Verified pending ANS2 reads across clock stop, power loss and queue rebuild in both DMA layouts")
     let limit = try VPhoneDeviceRAM(base: control.base, size: (256 << 20) - 0x50000)
     let last = try VPhoneANSMemory(after: limit)
     try check(last.dma.base + UInt64(last.dma.size) == 0x8_1000_0000)
@@ -26,6 +29,40 @@ func testANS2(_ board: VPhoneD16Board) throws {
     try rejects { _ = try VPhoneANSMemory(after: over) }
     try rejects { _ = try VPhoneANSMemory(after: standalone.parameters) }
     print("Verified ANS2 diagnostic parameter isolation and DMA boundaries")
+}
+
+private func testANSPowerPath(_ board: VPhoneD16Board) throws {
+    let path = try board.powerPath("ans")
+    let gates = path.compactMap(\.address)
+    try check(path.map(\.name) == ["IMX", "APCIE", "ANS", "APCIE_ST"] && gates.count == 4)
+    let asc = board.devices["ans"]!.base + 0x44
+    let ready = board.storage.nvme.base + 0x1300
+    let sart = board.storage.sart.base
+    // Both branches require IMX. Each branch alone must leave APCIE_ST unavailable.
+    for (first, second) in [(gates[1], gates[2]), (gates[2], gates[1])] {
+        let bus = try VPhoneD16Bus(board: board)
+        let ram = try VPhoneANSMemory()
+        try bus.attachANS(ram: ram.dma, image: Data(count: 4096))
+        func unavailable() throws {
+            try rejects { _ = try bus.read(asc, size: 4) }
+            try rejects { _ = try bus.read(ready, size: 4) }
+            try rejects { _ = try bus.read(sart, size: 4) }
+            try check(try !bus.irq)
+        }
+        try rejects { try bus.write(first, size: 4, value: 15) }
+        try check(try bus.read(first, size: 4) == 0)
+        try unavailable()
+        try bus.write(gates[0], size: 4, value: 15)
+        try bus.write(first, size: 4, value: 15)
+        try rejects { try bus.write(gates[3], size: 4, value: 15) }
+        try check(try bus.read(gates[3], size: 4) == 0)
+        try unavailable()
+        try bus.write(second, size: 4, value: 15)
+        try unavailable()
+        try bus.write(gates[3], size: 4, value: 15)
+        for address in [asc, ready, sart] { try check(try bus.read(address, size: 4) == 0) }
+        try rejects { _ = try bus.read(board.storage.nvme.base + 0x1C, size: 4) }
+    }
 }
 
 private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, parameters: UInt64? = nil) throws {
@@ -324,6 +361,57 @@ private func exerciseANS2(_ board: VPhoneD16Board, ram: VPhoneDeviceRAM, paramet
     try post(2, 2, data, 12, 0, ns: 1, data: true)
     try complete(12, 2, data: true)
     try check(try ram.copy(at: data, count: 4096) == image[12 * 4096 ..< 13 * 4096])
+
+    // Leave one completed read unacknowledged. A clock stop hides the
+    // line but retains the CQ, while a power cut discards controller state.
+    let gates = try board.powerPath("ans").compactMap(\.address)
+    guard let leaf = gates.last else { throw TestFailure("Missing ANS gate") }
+    let sart = board.storage.sart.base
+    let asc = board.devices["ans"]!.base + 0x44
+    try bus.write(sart + 64, size: 4, value: data >> 12)
+    try bus.write(sart + 128, size: 4, value: 1)
+    try bus.write(sart, size: 4, value: 255)
+    let beforePowerChange = bus.events
+    for (index, mode) in [(13, 4), (14, 0)] {
+        try post(1, 2, data, UInt32(index), 0, ns: 1, data: true)
+        try checkEntry(UInt64(index), 1, data: true)
+        try check(try bus.irq && ram.copy(at: data, count: 4096) == image[index * 4096 ..< (index + 1) * 4096])
+        let snapshot = try ram.copy(at: ram.base, count: ram.size)
+        for parent in gates.dropLast() {
+            try rejects { try bus.write(parent, size: 4, value: UInt64(mode)) }
+            try check(try bus.read(parent, size: 4) == 0xFF && bus.irq)
+        }
+        try bus.write(leaf, size: 4, value: UInt64(mode))
+        try check(try !bus.irq)
+        for address in [asc, sart, base + 0x1300] { try rejects { _ = try bus.read(address, size: 4) } }
+        try rejects { try set(0x100C, UInt64((index + 1) % 4)) }
+        try bus.write(leaf, size: 4, value: 15)
+        try check(try ram.copy(at: ram.base, count: ram.size) == snapshot)
+        if mode == 4 {
+            try check(try bus.irq && bus.events == beforePowerChange && bus.read(sart, size: 4) == 255)
+            try check(try bus.read(asc, size: 4) == 16 && read(0x1300) == 0xDE71CE55 && read(0x1C) == 1)
+            try complete(UInt64(index), 1, data: true)
+        } else {
+            try check(try !bus.irq && bus.events == beforePowerChange + 1 && bus.read(sart, size: 4) == 0)
+            try check(try bus.read(asc, size: 4) == 0 && read(0x1300) == 0)
+            try rejects { _ = try read(0x1C) }
+        }
+    }
+    _ = try VPhoneRTKitDiagnostic(bus, .storage).start()
+    try check(try !bus.irq && read(0x1C) == 0 && read(0x14) == 0 && read(0x28, 8) == 0)
+    try rejects { try set(0x100C, 3) }
+    try rejects { try set(0x24910, 1) }
+    try rejects { try set(0x14, 0x460001) }
+    try configure()
+    try set(0x28, admin, 8)
+    try set(0x14, 0x460001)
+    ordinal = 0
+    try issue(9, 7)
+    try issue(5, 0x30001, 3, pointer: ioCQ)
+    try issue(1, 0x30001, 0x10001, pointer: io)
+    try post(1, 2, data, 15, 0, ns: 1, data: true)
+    try complete(0, 1, data: true)
+    try check(try bus.events == beforePowerChange + 5 && ram.copy(at: data, count: 4096) == image[15 * 4096 ..< 16 * 4096])
     ram.invalidate()
     try rejects { _ = try read(0x1300) }
 }
