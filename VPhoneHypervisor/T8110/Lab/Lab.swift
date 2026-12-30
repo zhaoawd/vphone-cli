@@ -43,6 +43,7 @@ struct T8110Lab {
             var displayCycle = false, displayLive = false, displayStream = false, frameCompute = false
             var queries: Queries?
             var storageMode: VPhoneANSGuest.Mode?
+            var volumePath: String?
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 let supportsCDM = sequence || ["cdm-sample", "submission-sample", "dcp-frame-sample"].contains(arguments[1])
@@ -58,8 +59,13 @@ struct T8110Lab {
                     displayCycle = true
                 } else if option == "--display-live", !displayLive, sequence, arguments[1].hasPrefix("dcp-") {
                     displayLive = true
-                } else if let requested = VPhoneANSGuest.Mode(rawValue: String(option.dropFirst(2))),
-                          storageMode == nil, requested.supportsFrames, sequence, arguments[1].hasPrefix("dcp-") {
+                } else if option.hasPrefix("--storage-"), storageMode == nil, sequence, arguments[1].hasPrefix("dcp-") {
+                    let parts = option.dropFirst(2).split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                    guard let requested = VPhoneANSGuest.Mode(rawValue: String(parts[0])), requested.supportsFrames,
+                          requested.usesVolume ? (parts.count == 2 && !parts[1].isEmpty) : parts.count == 1 else {
+                        throw VPhoneT8110Error("Invalid frame option \(option)")
+                    }
+                    if requested.usesVolume { volumePath = String(parts[1]) }
                     storageMode = requested
                 } else if option == "--display-stream" || Queries(rawValue: option) != nil,
                           !displayStream, sequence, arguments[1].hasPrefix("dcp-") {
@@ -141,7 +147,9 @@ struct T8110Lab {
                 let fixed = VPhoneASCEntry.Mode.dcp.filter { !$0.isStream }.map { "dcp-" + $0.rawValue }
                 let streams = VPhoneASCEntry.Mode.dcp.filter(\.isStream).map { "dcp-" + $0.rawValue }
                 let standalone = VPhoneANSGuest.Mode.allCases.filter { !$0.requiresFrame && !$0.usesVolume }.map(\.rawValue)
-                let storageFlags = VPhoneANSGuest.Mode.allCases.filter(\.supportsFrames).map { "--" + $0.rawValue }
+                let storageFlags = VPhoneANSGuest.Mode.allCases.filter(\.supportsFrames).map {
+                    "--" + $0.rawValue + ($0.usesVolume ? "=<test.img>" : "")
+                }
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab storage-media <test.img>
@@ -232,9 +240,11 @@ struct T8110Lab {
                                              background: twoPrograms ? renderShader(arguments[6]) : nil,
                                              timing: boot.map { try bootTiming($0, board) }, doubleBuffered: doubleBuffered,
                                              computedVertices: computedVertices, vdmPlacement: vdmPlacement,
-                                             indirectCDM: indirectCDM, chainedCDM: chainedCDM, frameCompute: frameCompute)
+                                             indirectCDM: indirectCDM, chainedCDM: chainedCDM, frameCompute: frameCompute,
+                                             storageProfile: storageMode?.storageProfile ?? .management)
+                let volume = try volumePath.map { try VPhoneANSVolume(readMedia($0)) }
                 let storage = try storageMode.map { try VPhoneANSGuest(directory: directory, board: board, mode: $0,
-                                                                         after: loop.memory.ram) }
+                                                                         after: loop.memory.ram, volume: volume) }
                 try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot, storage: storage,
                                    displayIRQ: displayIRQ, displayCycle: displayCycle, liveSeries: liveSeries, queries: queries))
             case "replay", "present", "dcp-frame":

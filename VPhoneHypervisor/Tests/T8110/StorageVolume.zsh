@@ -3,6 +3,7 @@ set -euo pipefail
 
 lab=${1:a}
 inputs=${2:a}
+if [[ -n ${T8110_SHADERS:-} ]]; then shaders=${T8110_SHADERS:a}; fi
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-ans-volume.XXXXXXXX")
 out=${out:A}
@@ -18,6 +19,7 @@ function finish_ans_volume() {
         return
     fi
     rm -f "$out/source"/{D16Probe.txt,Pages.dat} "$out"/{test,readback,damaged,endpoint,ap-first}.img \
+          "$out"/{display,joined}.json \
           "$out"/{endpoint,ap-first}.json \
           "$out"/{media,volume,rejected,control}.json "$out"/{volume,control,info}.plist "$out/rejected.err"
     rmdir "$out/source" "$out"
@@ -121,3 +123,7 @@ for item in D16Probe.txt Pages.dat; do cmp "$out/source/$item" "$mounted/$item";
 diskutil eject "$mounted"
 [[ ! -d "$mounted" ]]
 print "Verified two files on the read-only macOS APFS mount of the ANS2 readback and ejected it"
+
+if [[ -n ${shaders:-} ]]; then
+    zsh ./StorageVolumeDisplay.zsh "$lab" "$inputs" "$shaders" "$out"
+fi

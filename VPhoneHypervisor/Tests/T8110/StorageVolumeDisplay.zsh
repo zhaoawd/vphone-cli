@@ -1,0 +1,51 @@
+#!/bin/zsh
+set -euo pipefail
+
+# Run only from StorageVolume.zsh with its freshly created fixture.
+lab=${1:a}
+inputs=${2:a}
+shaders=${3:a}
+out=${4:a}
+cd "${0:a:h}"
+
+for flag in --storage-volume --storage-volume-endpoint= --storage-volume-ap-first --storage-timing="$out/test.img"; do
+    result=0
+    "$lab" dcp-frames-metal "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib" 6 \
+        --display-wake "$flag" > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
+    [[ $result == 1 && ! -s "$out/rejected.json" ]]
+    grep -Fxq "vphone-t8110-lab: Invalid frame option $flag" "$out/rejected.err"
+done
+print "Verified missing or misplaced volume arguments"
+
+function read_joint_field() { plutil -extract "$1" raw -o - "$out/joined.json"; }
+function compare_joint_field() {
+    plutil -extract "$1" xml1 -o "$out/volume.plist" "$out/$2.json"
+    plutil -extract "$3" xml1 -o "$out/control.plist" "$out/joined.json"
+    cmp "$out/volume.plist" "$out/control.plist"
+}
+for frames option in 6 --display-wake 82 --display-redraw-modes; do
+    args=(dcp-frames-metal "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib"
+          "$frames" "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm --frame-compute)
+    "$lab" "${args[@]}" --storage-timing > "$out/display.json"
+    for profile in volume endpoint ap-first; do
+        flag=--storage-volume
+        if [[ $profile != volume ]]; then flag+="-$profile"; fi
+        "$lab" "${args[@]}" "$flag=$out/test.img" > "$out/joined.json"
+        for field in volume timing ansRoute startup treeCheck checkedBytes handoff; do
+            compare_joint_field "$field" "$profile" "guest.$field"
+        done
+        for field in guest.frameRoute guest.displaySwap guest.graphicsCompletion guest.console guest.event \
+                     liveDisplay bufferVisits frameChanges surfaceChecks maxReferenceError bootTiming; do
+            compare_joint_field "$field" display "$field"
+        done
+        end=$(plutil -extract irqCount raw -o - "$out/$profile.json")
+        (( $(read_joint_field guest.deviceEvents.lastRead) == end ))
+        (( $(read_joint_field guest.deviceEvents.firstCompute) == end + 1 ))
+        (( $(read_joint_field guest.deviceEvents.firstDraw) == end + 2 ))
+        (( $(read_joint_field guest.deviceEvents.firstSwap) == end + 3 ))
+        (( $(read_joint_field guest.irqCount) == end + 3 * frames ))
+        (( $(read_joint_field guest.computeSubmissions) == frames && $(read_joint_field liveDisplay.replies) == frames ))
+        (( $(read_joint_field surfaceChecks) == frames && $(read_joint_field maxReferenceError) <= 1 ))
+        print "Verified $flag through the first G14 compute/draw and DCP swap, then $frames frames ($option)"
+    done
+done

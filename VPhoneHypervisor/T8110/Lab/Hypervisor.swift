@@ -66,6 +66,7 @@ struct VPhoneD16Diagnostic {
         var comparedTreeBytes: UInt64?
         var storage: VPhoneANSGuest.Report?
         var volume: VPhoneANSVolume.Report?
+        var deviceEvents: DeviceEvents?
         var cluster: VPhoneClusterGuest.Report?
         var displayProgrammed = false
         var displaySwap: VPhoneDCPGuest.Report?
@@ -394,6 +395,19 @@ struct VPhoneD16Diagnostic {
             if let storage {
                 try result.timing?.observe(ipa, store: true, value: value, bus: bus, guest: storage)
                 try storage.volume?.observe(ipa, store: true, value: value, bus: bus, ram: storage.memory.dma)
+                if storage.volume != nil, ipa == bus.board.uart.base + 0x20, access.width == 1 {
+                    if value == 0x4E {
+                        guard result.volume == nil, bus.events == storage.completionIRQs + 1,
+                              bus.lastEvent == 0x10000 | bus.board.storage.irq, try !bus.irq,
+                              try !bus.coprocessor(.graphics).running, try !bus.coprocessor(.display).running else {
+                            throw VPhoneT8110Error("Unexpected device state at the end of ANS readback")
+                        }
+                        result.volume = try storage.verifyVolume(get(HV_REG_X13), bytes: system(HV_SYS_REG_TPIDR_EL0))
+                        if storage.hasFrame { result.deviceEvents = .init(lastRead: bus.events) }
+                    } else if let route = result.frameRoute {
+                        try result.deviceEvents?.observe(value, bus, route: route)
+                    }
+                }
             }
             if let storage, var sample = batch {
                 let nvme = bus.board.storage.nvme
@@ -679,7 +693,11 @@ struct VPhoneD16Diagnostic {
                     }
                     let checksum = try get(frame == nil ? HV_REG_X13 : HV_REG_X2)
                     if storage.volume != nil {
-                        result.volume = try storage.verifyVolume(checksum, bytes: system(HV_SYS_REG_TPIDR_EL0))
+                        guard let volume = result.volume, volume.crc32 == checksum,
+                              try system(HV_SYS_REG_TPIDR_EL0) == volume.partitionBytes,
+                              !storage.hasFrame || result.deviceEvents?.firstSwap != nil else {
+                            throw VPhoneT8110Error("Incomplete ANS volume handoff")
+                        }
                     } else {
                         result.storage = try storage.verify(checksum, initial: initialQueues, batch: batch)
                     }

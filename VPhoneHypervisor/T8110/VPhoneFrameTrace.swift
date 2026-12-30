@@ -80,7 +80,7 @@ final class VPhoneFrameMemory {
     }
 
     init(_ source: VPhoneFrameTrace, board: VPhoneD16Board, reserveDisplayIPC: Bool = false,
-         doubleBuffered: Bool = false) throws {
+         doubleBuffered: Bool = false, storageProfile: VPhoneRTKit.StorageProfile = .management) throws {
         var trace = source
         var outputs = [VPhoneFrameBuffer(target: trace.target, displayAddress: trace.displayAddress)]
         if doubleBuffered { outputs.append(try trace.addBackBuffer()) }
@@ -106,7 +106,7 @@ final class VPhoneFrameMemory {
         bankBase = bank.base
         stream = mapper.stream
         ram = try trace.makeRAM(reserveDisplayIPC: reserveDisplayIPC)
-        bus = try VPhoneD16Bus(board: board)
+        bus = try VPhoneD16Bus(board: board, storageProfile: storageProfile)
         gpu = VPhoneDMA(ram, .uat(contexts: trace.contexts, context: trace.context))
         display = try bus.client(mapper: "mapper-disp0", bank: trace.displayBank, ram: ram)
     }

@@ -65,7 +65,7 @@ final class VPhoneANSVolume {
             if completed != 0 { try capture(bus, ram) }
             return
         }
-        guard phase != .stopped, completed > 0 || phase != .idle else { return }
+        guard phase != .stopped && phase != .verified, completed > 0 || phase != .idle else { return }
         if !store, address == aic + VPhoneAIC2.event {
             guard phase == .posted, value == 0x10000 | irq, bus.events == 8 + completed else {
                 throw VPhoneT8110Error("Unexpected ANS volume IRQ")
@@ -132,6 +132,38 @@ final class VPhoneANSVolume {
             try readback.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
         } catch CocoaError.fileWriteFileExists {
             throw VPhoneT8110Error("ANS readback already exists")
+        }
+    }
+}
+
+extension VPhoneD16Diagnostic {
+    /// AIC event ordinals at the guest's existing UART markers. Only
+    /// the first frame is recorded. No additional MMIO is issued.
+    struct DeviceEvents: Encodable {
+        let lastRead: Int
+        var firstCompute, firstDraw, firstSwap: Int?
+
+        mutating func observe(_ marker: UInt64, _ bus: VPhoneD16Bus, route: FrameRoute) throws {
+            guard firstSwap == nil else { return }
+            let graphics = try bus.coprocessor(.graphics).service
+            let display = try bus.coprocessor(.display)
+            guard graphics.version == 12, graphics.canNotify, graphics.started == [0x20, 0x21] else {
+                throw VPhoneT8110Error("Missing G14 endpoints after ANS completion")
+            }
+            let event = UInt64(bus.lastEvent)
+            if firstCompute == nil, marker == 0x47, !display.running,
+               event == 0x10000 | route.graphicsIRQ, bus.events == lastRead + 1 {
+                firstCompute = bus.events
+            } else if firstCompute != nil, firstDraw == nil, marker == 0x52, !display.running,
+                      event == 0x10000 | route.graphicsIRQ, bus.events == lastRead + 2 {
+                firstDraw = bus.events
+            } else if firstDraw != nil, marker == 0x50, display.service.ready, display.service.version == 12,
+                      display.service.started == [0x20, 0x37], event == 0x10000 | route.displayIRQ,
+                      bus.events == lastRead + 3 {
+                firstSwap = bus.events
+            } else {
+                throw VPhoneT8110Error("Unexpected G14 or DCP state at event \(bus.events)")
+            }
         }
     }
 }

@@ -97,7 +97,7 @@ struct VPhoneANSGuest {
         var comparesOnCores: Bool { self == .smp || (reopens && self != .range) }
         var stages: Bool { self == .stage || self == .padding || self == .range || comparesOnCores }
         var supportsFrames: Bool {
-            if delays != nil { return self == .timing }
+            if delays != nil { return self == .timing || usesVolume }
             return self == .queues || self == .stage || (comparesOnCores && control?.role != .storage && wrongWindow == nil)
         }
     }
@@ -276,7 +276,11 @@ struct VPhoneANSGuest {
         if let routeControl, routeControl.role == .storage {
             try routeControl.substitute(in: parameters, at: parameters.base + 48)
         }
-        if mode.reopens { try parameters.storeWord(UInt64(extraIRQs), at: parameters.base + 120) }
+        if mode.reopens || (volume != nil && hasFrame) {
+            // The EL1 continuation adds the UART IRQ and the original
+            // eight ANS completions to this delta before it starts G14.
+            try parameters.storeWord(UInt64(completionIRQs - 8), at: parameters.base + 120)
+        }
         if mode.batchesReads {
             guard blocks >= 36 + mode.trailingBlocks, blocks.isMultiple(of: 2) else {
                 throw VPhoneT8110Error("ANS batch needs complete trailing block pairs and a PRP list")
