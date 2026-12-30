@@ -688,12 +688,14 @@ void vphone_hv_teardown_engine(bool print_stats) {
         if (print_stats) {
             vphone_t8110_board_stats_t bs = {0};
             vphone_t8110_board_get_stats(vphone_hv_g_t8110_board, &bs);
-            printf("[T8110] mmio=(%llu/%llu unhandled=%llu) aic_events=%llu uart_tx=%llu epoch=%llu scanouts=(%llu/%llu) sysreg=(%llu/%llu)\n",
+            printf("[T8110] mmio=(%llu/%llu unhandled=%llu) aic_events=%llu uart_tx=%llu epoch=%llu scanouts=(%llu/%llu) sysreg=(%llu/%llu) ans=(rtk=%d cmds=%llu r=%llu w=%llu)\n",
                    (unsigned long long)bs.mmio_reads, (unsigned long long)bs.mmio_writes,
                    (unsigned long long)bs.unhandled_mmio, (unsigned long long)bs.aic_events,
                    (unsigned long long)bs.uart_tx_bytes, (unsigned long long)bs.display_epoch,
                    (unsigned long long)bs.scanouts_presented, (unsigned long long)bs.scanouts_rejected,
-                   (unsigned long long)bs.sysreg_traps_handled, (unsigned long long)bs.sysreg_traps_total);
+                   (unsigned long long)bs.sysreg_traps_handled, (unsigned long long)bs.sysreg_traps_total,
+                   bs.ans_rtkit_ready ? 1 : 0, (unsigned long long)bs.ans_nvme_cmds,
+                   (unsigned long long)bs.ans_nvme_reads, (unsigned long long)bs.ans_nvme_writes);
             if (vphone_hv_g_t8110_direct_boot) {
                 vphone_t8110_ap_guard_stats_t gs = {0};
                 pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
@@ -889,6 +891,8 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
         .cpu_start_cb = t8110_board_cpu_start_cb,
         .cpu_start_ctx = NULL,
         .enable_ap_sysregs = vphone_hv_g_t8110_enable_ap_sysregs,
+        .ans_disk_path = vphone_hv_g_disk_explicit ? vphone_hv_g_disk_path : NULL,
+        .ans_disk_readonly = false,
     };
     vphone_hv_g_t8110_board = vphone_t8110_board_create(&bcfg, err_buf, err_cap);
     if (!vphone_hv_g_t8110_board) {

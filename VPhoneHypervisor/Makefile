@@ -86,6 +86,11 @@ test-t8110-boot: $(OUT)/T8110Tests t8110-lab
 
 t8110-lab: $(OUT)/vphone-t8110-lab
 
+.PHONY: test-t8110-ap-maps
+test-t8110-ap-maps: t8110-lab
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@zsh Tests/T8110/APMaps.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
+
 .PHONY: test-t8110-ap test-t8110-h26-ap
 test-t8110-ap test-t8110-h26-ap: $(OUT)/T8110Tests t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }

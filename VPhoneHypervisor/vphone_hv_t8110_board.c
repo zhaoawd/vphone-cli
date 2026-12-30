@@ -1,11 +1,15 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_t8110_board.h"
 
+#include <CommonCrypto/CommonCryptor.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <mach/mach_time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* ==================== Helpers ==================== */
 
@@ -555,6 +559,13 @@ static const uint32_t k_dcp_asc_irqs[4] = {
     VPHONE_T8110_IRQ_DCP_3,
 };
 
+static const uint32_t k_ans_asc_irqs[4] = {
+    VPHONE_T8110_IRQ_ANS_ASC_0,
+    VPHONE_T8110_IRQ_ANS_ASC_1,
+    VPHONE_T8110_IRQ_ANS_ASC_2,
+    VPHONE_T8110_IRQ_ANS_ASC_3,
+};
+
 #define T8110_DART_MAX_STREAMS 64U
 #define T8110_DART_BITMAP_WORDS (T8110_DART_MAX_STREAMS / 32U)
 
@@ -571,6 +582,7 @@ typedef struct {
     uint32_t tcr[T8110_DART_MAX_STREAMS];
     uint32_t ttbr[T8110_DART_MAX_STREAMS];
     uint32_t config_regs[8]; /* +0x10..0x2c */
+    uint32_t remap_regs[128]; /* +0x600..0x7fc (T8110 DART stream remap/subpage regs for generic DARTs) */
     uint32_t dapf_regs[512]; /* 0x000..0x7fc for DAPF windows (up to 32 slices * 0x40 B) */
     uint32_t apf_lock;       /* +0x200 / +0x208 lock bits */
     uint64_t generation;
@@ -616,6 +628,8 @@ static bool dart_bank_read(const dart_bank_state_t *d, uint64_t off, uint32_t wi
         v = d->apf_lock;
     } else if ((off >= 0x200ULL && off <= 0x23cULL) || (off >= 0x400ULL && off <= 0x41cULL)) {
         v = 0U;
+    } else if (!d->strict_display_mode && off >= 0x600ULL && off < 0x800ULL) {
+        v = d->remap_regs[(off - 0x600ULL) / 4ULL];
     } else if (off >= 0xc00ULL && off < 0xc00ULL + (uint64_t)T8110_DART_BITMAP_WORDS * 4ULL) {
         uint32_t widx = (uint32_t)((off - 0xc00ULL) / 4ULL);
         if (d->strict_display_mode && widx > 0U) return false;
@@ -669,6 +683,10 @@ static bool dart_bank_write(dart_bank_state_t *d, uint64_t off, uint32_t width, 
     } else if (off >= 0x84ULL && off <= 0xa0ULL) {
         d->generation++;
     } else if ((off >= 0x200ULL && off <= 0x23cULL) || (off >= 0x400ULL && off <= 0x41cULL)) {
+        return true;
+    } else if (!d->strict_display_mode && off >= 0x600ULL && off < 0x800ULL) {
+        d->remap_regs[(off - 0x600ULL) / 4ULL] = v;
+        d->generation++;
         return true;
     } else if (off >= 0xc00ULL && off < 0xc00ULL + (uint64_t)T8110_DART_BITMAP_WORDS * 4ULL) {
         uint32_t widx = (uint32_t)((off - 0xc00ULL) / 4ULL);
@@ -801,26 +819,47 @@ static const pmgr_ps_group_t k_d16ap_pmgr_ps_groups[T8110_PMGR_PS_GROUPS] = {
 };
 
 /* Grounded D16AP AppleSPMIController (gen=2) instances: nub-spmi0/1 & aop-spmi0/1. */
-#define T8110_SPMI_COUNT     4U
-#define T8110_SPMI_REG_WORDS 64U /* 0x00..0xfc */
+#define T8110_SPMI_COUNT            4U
+#define T8110_SPMI_REG_WORDS        64U /* 0x00..0xfc */
+#define T8110_SPMI_IRQ_WORDS        9U  /* 0x20..0x40 (EN), 0x60..0x80 (STAT); word 8 bit 0 = IRQ 0x100 */
+#define T8110_SPMI_RSP_FIFO_CAP     512U
+#define T8110_SPMI_SLAVE_REG_SLOTS  1024U
 #define T8110_SPMI_STATUS_CMD_EMPTY (1U << 8)
 #define T8110_SPMI_STATUS_RSP_EMPTY (1U << 24)
 
 typedef struct {
     uint64_t win0_base;
     uint64_t win1_base;
+    uint32_t irq;
 } spmi_desc_t;
 
 static const spmi_desc_t k_d16ap_spmi_descs[T8110_SPMI_COUNT] = {
-    { VPHONE_T8110_NUB_SPMI0_WIN0_BASE, VPHONE_T8110_NUB_SPMI0_WIN1_BASE },
-    { VPHONE_T8110_NUB_SPMI1_WIN0_BASE, VPHONE_T8110_NUB_SPMI1_WIN1_BASE },
-    { VPHONE_T8110_AOP_SPMI0_WIN0_BASE, VPHONE_T8110_AOP_SPMI0_WIN1_BASE },
-    { VPHONE_T8110_AOP_SPMI1_WIN0_BASE, VPHONE_T8110_AOP_SPMI1_WIN1_BASE },
+    { VPHONE_T8110_NUB_SPMI0_WIN0_BASE, VPHONE_T8110_NUB_SPMI0_WIN1_BASE, VPHONE_T8110_IRQ_NUB_SPMI0 },
+    { VPHONE_T8110_NUB_SPMI1_WIN0_BASE, VPHONE_T8110_NUB_SPMI1_WIN1_BASE, VPHONE_T8110_IRQ_NUB_SPMI1 },
+    { VPHONE_T8110_AOP_SPMI0_WIN0_BASE, VPHONE_T8110_AOP_SPMI0_WIN1_BASE, VPHONE_T8110_IRQ_AOP_SPMI0 },
+    { VPHONE_T8110_AOP_SPMI1_WIN0_BASE, VPHONE_T8110_AOP_SPMI1_WIN1_BASE, VPHONE_T8110_IRQ_AOP_SPMI1 },
 };
 
 typedef struct {
-    uint32_t win0_regs[T8110_SPMI_REG_WORDS];
-    uint32_t win1_regs[16];
+    uint32_t key; /* (sid << 16) | addr16 */
+    uint8_t  val;
+} spmi_slave_reg_t;
+
+typedef struct {
+    uint32_t         win0_regs[T8110_SPMI_REG_WORDS];
+    uint32_t         win1_regs[16];
+    uint32_t         rsp_fifo[T8110_SPMI_RSP_FIFO_CAP];
+    uint32_t         rsp_head;
+    uint32_t         rsp_tail;
+    uint32_t         rsp_count;
+    uint32_t         cmd_hdr;
+    uint32_t         cmd_sid;
+    uint32_t         cmd_addr;
+    uint32_t         cmd_rem_bytes;
+    uint32_t         cmd_rem_words;
+    uint32_t         slave_reg_count;
+    spmi_slave_reg_t slave_regs[T8110_SPMI_SLAVE_REG_SLOTS];
+    bool             irq_level;
 } spmi_state_t;
 
 #define T8110_DOCK_MTP_WINS 6U
@@ -925,8 +964,129 @@ typedef struct {
 
 typedef struct {
     uint32_t disable_reg;
-    uint32_t ctrl_regs[64];
+    uint32_t ctrl;
+    bool     enabled;
+    uint32_t irq_st;
+    uint32_t irq_en;
+    uint32_t water;
+    uint32_t hw_flag;
+    uint32_t key_cmd;
+    uint8_t  iv[16];
+    uint64_t flag_pa;
+    uint32_t fval;
+    uint32_t cmd_buf[8];
+    uint32_t cmd_idx;
+    uint32_t cmd_need;
+    bool     irq_level;
+    uint32_t ctrl_regs[256]; /* 0x000..0x3fc fallback */
 } aes_state_t;
+
+/* ==================== In-Board ASCv4 + RTKit v12, SARTv3 & Linear-SQ NVMe (ANS2/ANS3) ==================== */
+
+#define T8110_ASC_FIFO_CAP      16U
+#define T8110_SART3_SLOTS       16U
+#define T8110_SART3_AUX_SLOTS   128U
+#define T8110_NVME_MAX_TAGS     64U
+#define T8110_NVME_AUX_SLOTS    256U
+#define T8110_NVME_BLOCK_BYTES  4096U
+#define T8110_NVME_BOOT_MAGIC   0xde71ce55U
+
+typedef struct {
+    uint64_t data;
+    uint8_t  ep;
+} asc_msg_t;
+
+typedef struct {
+    asc_msg_t entries[T8110_ASC_FIFO_CAP];
+    uint32_t  head;
+    uint32_t  tail;
+    uint32_t  count;
+    bool      enabled;
+    bool      overflow;
+    bool      reading;
+    bool      has_payload;
+    uint64_t  staged_payload;
+} asc_fifo_t;
+
+typedef struct {
+    uint32_t   cpu_ctrl;      /* +0x44: bit 4 (0x10) = RUN */
+    uint32_t   wrap_1004;     /* +0x1004 */
+    uint32_t   wrap_1014;     /* +0x1014 */
+    uint32_t   akf_8000;      /* +0x8000 */
+    uint32_t   asc1_regs[64]; /* reg[1] 0x277050000 */
+    uint32_t   aux_regs[128]; /* +0x8150..+0x834c */
+    asc_fifo_t a2i;           /* AP -> IOP inbox */
+    asc_fifo_t i2a;           /* IOP -> AP outbox */
+    uint32_t   rtk_phase;     /* 0=HELLO, 1=EPMAP0, 2=EPMAP1, 3=ONLINE */
+    bool       hello_sent;
+    bool       iop_pwr_pending;
+    uint16_t   rtk_version;
+    uint16_t   iop_pwr;
+    uint16_t   ap_pwr;
+    uint32_t   app_ep_mask;   /* Page 1 application endpoint bitmap (bit 0 = ep 0x20 = ANS2Endpoint1) */
+    uint64_t   started_eps;   /* Endpoints started via STARTEP */
+    uint32_t   irq_levels;    /* Cached 4-bit AIC2 level mask */
+    bool       trace;
+} asc_rtkit_state_t;
+
+typedef struct {
+    uint32_t flags[T8110_SART3_SLOTS];
+    uint32_t start[T8110_SART3_SLOTS];
+    uint32_t count[T8110_SART3_SLOTS];
+    uint32_t aux_count;
+    uint64_t aux_off[T8110_SART3_AUX_SLOTS];
+    uint32_t aux_val[T8110_SART3_AUX_SLOTS];
+    bool     trace;
+} sart3_state_t;
+
+typedef struct {
+    bool     active;
+    bool     irq_en;
+    uint64_t sq_base;
+    uint64_t cq_base;
+    uint64_t tcb_base;
+    uint32_t sq_depth;
+    uint32_t cq_depth;
+    uint32_t sq_head;
+    uint32_t sq_tail;
+    uint32_t cq_head;
+    uint32_t cq_tail;
+    uint16_t cq_phase;
+} nvme_queue_t;
+
+typedef struct {
+    uint32_t     cc;
+    uint32_t     aqa;
+    uint64_t     asq;
+    uint64_t     acq;
+    uint64_t     iosq_bar;       /* +0x1200/+0x1204 (SPTM sptm_nvme_bar_iosq_reg) */
+    uint64_t     iocq_bar;       /* +0x1208/+0x120c (SPTM sptm_nvme_bar_iocq_reg) */
+    uint32_t     max_pend_cmds;  /* +0x1210 (SPTM sptm_nvme_bar_ioqa_reg) */
+    uint32_t     sart_pwr_ctrl;  /* +0x13e8 (sart-power-reg-offset) */
+    uint32_t     linear_sq_en;   /* +0x24908 / +0x2813c */
+    uint32_t     nvmmu_num;      /* +0x28100 */
+    uint64_t     nvmmu_asq_tcb;  /* +0x28108 */
+    uint64_t     nvmmu_iosq_tcb; /* +0x28110 */
+    uint64_t     active_tags;    /* Bitmask of tags 0..63 awaiting TCB invalidation */
+    bool         irq_masked;
+    bool         irq_level;
+    nvme_queue_t admin_q;
+    nvme_queue_t io_q;
+    uint32_t     features[32];
+    uint32_t     aux_count;
+    uint64_t     aux_ipa[T8110_NVME_AUX_SLOTS];
+    uint32_t     aux_val[T8110_NVME_AUX_SLOTS];
+    uint8_t      nvram_ns[8192]; /* NSID 255 (AppleEmbeddedNVMeNVRAM, 2 x 4 KiB blocks) */
+    /* Backing storage: either host fd (>= 0) or heap buffer (disk_mem). */
+    int          disk_fd;
+    uint8_t     *disk_mem;
+    uint64_t     disk_size;
+    bool         disk_readonly;
+    uint64_t     cmds_total;
+    uint64_t     reads_total;
+    uint64_t     writes_total;
+    bool         trace;
+} ans_nvme_state_t;
 
 typedef struct {
     bool                       active;
@@ -997,6 +1157,14 @@ struct vphone_t8110_board {
         uint32_t slot_val[128];
         uint32_t slot_count;
     }                     usb_drd;
+    struct {
+        uint64_t slot_ipa[256];
+        uint32_t slot_val[256];
+        uint32_t slot_count;
+    }                     media;
+    asc_rtkit_state_t     ans_asc;
+    sart3_state_t         sart_ans;
+    ans_nvme_state_t      ans_nvme;
     vphone_t8110_cpu_start_fn cpu_start_cb;
     void                 *cpu_start_ctx;
     uint32_t              pmgr_cores_released_mask;
@@ -1318,32 +1486,238 @@ static bool find_spmi_window(uint64_t ipa, uint32_t width, uint32_t *out_idx, ui
     return false;
 }
 
+static void spmi_rsp_push(spmi_state_t *s, uint32_t word) {
+    if (s->rsp_count >= T8110_SPMI_RSP_FIFO_CAP) return;
+    s->rsp_fifo[s->rsp_tail] = word;
+    s->rsp_tail = (s->rsp_tail + 1U) % T8110_SPMI_RSP_FIFO_CAP;
+    s->rsp_count++;
+}
+
+static uint32_t spmi_rsp_pop(spmi_state_t *s) {
+    if (s->rsp_count == 0U) return 0U;
+    uint32_t w = s->rsp_fifo[s->rsp_head];
+    s->rsp_head = (s->rsp_head + 1U) % T8110_SPMI_RSP_FIFO_CAP;
+    s->rsp_count--;
+    return w;
+}
+
+static uint8_t spmi_slave_read_byte(const spmi_state_t *s, uint32_t sid, uint32_t addr16) {
+    const uint32_t key = ((sid & 0xfU) << 16) | (addr16 & 0xffffU);
+    for (uint32_t i = 0U; i < s->slave_reg_count; i++) {
+        if (s->slave_regs[i].key == key) return s->slave_regs[i].val;
+    }
+    return 0U;
+}
+
+static void spmi_slave_write_byte(spmi_state_t *s, uint32_t sid, uint32_t addr16, uint8_t val) {
+    const uint32_t key = ((sid & 0xfU) << 16) | (addr16 & 0xffffU);
+    for (uint32_t i = 0U; i < s->slave_reg_count; i++) {
+        if (s->slave_regs[i].key == key) {
+            s->slave_regs[i].val = val;
+            return;
+        }
+    }
+    if (s->slave_reg_count < T8110_SPMI_SLAVE_REG_SLOTS) {
+        s->slave_regs[s->slave_reg_count].key = key;
+        s->slave_regs[s->slave_reg_count].val = val;
+        s->slave_reg_count++;
+    }
+}
+
+static bool spmi_compute_irq_locked(const spmi_state_t *s) {
+    for (uint32_t i = 0U; i < T8110_SPMI_IRQ_WORDS; i++) {
+        uint32_t en = s->win0_regs[0x20U / 4U + i];
+        uint32_t st = s->win0_regs[0x60U / 4U + i];
+        if ((en & st) != 0U) return true;
+    }
+    return false;
+}
+
+static void spmi_cmd_push_locked(spmi_state_t *s, uint32_t w) {
+    if (s->cmd_rem_words > 0U) {
+        uint32_t n = (s->cmd_rem_bytes < 4U) ? s->cmd_rem_bytes : 4U;
+        for (uint32_t i = 0U; i < n; i++) {
+            uint8_t byte = (uint8_t)((w >> (i * 8U)) & 0xffU);
+            spmi_slave_write_byte(s, s->cmd_sid, (s->cmd_addr + i) & 0xffffU, byte);
+        }
+        s->cmd_addr = (s->cmd_addr + n) & 0xffffU;
+        s->cmd_rem_bytes -= n;
+        s->cmd_rem_words--;
+        if (s->cmd_rem_words == 0U) {
+            /* Echo command low 12 bits + bit 15 ACK (AppleSPMIController 0x91e8390/0x91e84ec). */
+            spmi_rsp_push(s, (s->cmd_hdr & 0x0fffU) | 0x8000U);
+            if ((s->cmd_hdr & 0x8000U) != 0U) {
+                s->win0_regs[0x80U / 4U] |= 1U; /* IRQ 0x100 = response complete */
+            }
+        }
+        return;
+    }
+
+    const uint32_t op = w & 0xffU;
+    const uint32_t sid = (w >> 8) & 0xfU;
+    const uint32_t addr16 = (w >> 16) & 0xffffU;
+    const bool is_final = (w & 0x8000U) != 0U;
+    const uint32_t rsp_hdr = (w & 0x0fffU) | 0x8000U;
+
+    if ((op & 0xf0U) == 0x00U) {
+        /* Extended Register Write (1..16 bytes) */
+        uint32_t len = (op & 0xfU) + 1U;
+        s->cmd_hdr = w;
+        s->cmd_sid = sid;
+        s->cmd_addr = addr16;
+        s->cmd_rem_bytes = len;
+        s->cmd_rem_words = (len + 3U) / 4U;
+        return;
+    }
+    if ((op & 0xf0U) == 0x20U) {
+        /* Extended Register Read (1..16 bytes): bits [31:16] = per-byte parity-OK mask. */
+        uint32_t len = (op & 0xfU) + 1U;
+        uint32_t words = (len + 3U) / 4U;
+        uint32_t parity_ok = ((1U << len) - 1U) << 16;
+        spmi_rsp_push(s, rsp_hdr | parity_ok);
+        for (uint32_t wi = 0U; wi < words; wi++) {
+            uint32_t dw = 0U;
+            for (uint32_t bi = 0U; bi < 4U && (wi * 4U + bi) < len; bi++) {
+                uint8_t b = spmi_slave_read_byte(s, sid, (addr16 + wi * 4U + bi) & 0xffffU);
+                dw |= ((uint32_t)b) << (bi * 8U);
+            }
+            spmi_rsp_push(s, dw);
+        }
+        if (is_final) s->win0_regs[0x80U / 4U] |= 1U;
+        return;
+    }
+    if ((op & 0xf8U) == 0x30U) {
+        /* Extended Register Write Long (1..8 bytes, 16-bit address) */
+        uint32_t len = (op & 0x7U) + 1U;
+        s->cmd_hdr = w;
+        s->cmd_sid = sid;
+        s->cmd_addr = addr16;
+        s->cmd_rem_bytes = len;
+        s->cmd_rem_words = (len + 3U) / 4U;
+        return;
+    }
+    if ((op & 0xf8U) == 0x38U) {
+        /* Extended Register Read Long (1..8 bytes, 16-bit address): bits [31:16] = per-byte parity-OK mask. */
+        uint32_t len = (op & 0x7U) + 1U;
+        uint32_t words = (len + 3U) / 4U;
+        uint32_t parity_ok = ((1U << len) - 1U) << 16;
+        spmi_rsp_push(s, rsp_hdr | parity_ok);
+        for (uint32_t wi = 0U; wi < words; wi++) {
+            uint32_t dw = 0U;
+            for (uint32_t bi = 0U; bi < 4U && (wi * 4U + bi) < len; bi++) {
+                uint8_t b = spmi_slave_read_byte(s, sid, (addr16 + wi * 4U + bi) & 0xffffU);
+                dw |= ((uint32_t)b) << (bi * 8U);
+            }
+            spmi_rsp_push(s, dw);
+        }
+        if (is_final) s->win0_regs[0x80U / 4U] |= 1U;
+        return;
+    }
+    if ((op & 0xe0U) == 0x40U) {
+        /* Register Write (5-bit address, 1 byte in next CMD word) */
+        s->cmd_hdr = w;
+        s->cmd_sid = sid;
+        s->cmd_addr = op & 0x1fU;
+        s->cmd_rem_bytes = 1U;
+        s->cmd_rem_words = 1U;
+        return;
+    }
+    if ((op & 0xe0U) == 0x60U) {
+        /* Register Read (5-bit address, 1 byte): bit 16 = byte-0 parity-OK. */
+        spmi_rsp_push(s, rsp_hdr | (1U << 16));
+        spmi_rsp_push(s, (uint32_t)spmi_slave_read_byte(s, sid, op & 0x1fU));
+        if (is_final) s->win0_regs[0x80U / 4U] |= 1U;
+        return;
+    }
+    if ((op & 0x80U) == 0x80U) {
+        /* Register 0 Write (7-bit data in [31:24]) */
+        spmi_slave_write_byte(s, sid, 0U, (uint8_t)((w >> 24) & 0x7fU));
+        spmi_rsp_push(s, rsp_hdr);
+        if (is_final) s->win0_regs[0x80U / 4U] |= 1U;
+        return;
+    }
+    /* Zero-payload control commands (0x10..0x1c): ACK immediately. */
+    spmi_rsp_push(s, rsp_hdr);
+    if (is_final) s->win0_regs[0x80U / 4U] |= 1U;
+}
+
 static bool spmi_access_locked(spmi_state_t *s, uint32_t win, uint64_t off,
-                               uint32_t width, bool is_write, uint64_t *inout_val) {
+                               uint32_t width, bool is_write, uint64_t *inout_val,
+                               bool *out_irq_changed, bool *out_next_irq) {
+    if (out_irq_changed) *out_irq_changed = false;
     if (width != 4U || (off & 3ULL) != 0ULL) return false;
     if (win == 0U) {
         if (off == 0x00ULL) {
             /* AppleSPMIController gen=2 status register: bit 8=CMD empty, bit 24=RSP empty. */
-            if (!is_write) *inout_val = (uint64_t)(T8110_SPMI_STATUS_CMD_EMPTY | T8110_SPMI_STATUS_RSP_EMPTY);
+            if (!is_write) {
+                uint32_t st = T8110_SPMI_STATUS_CMD_EMPTY;
+                if (s->rsp_count == 0U) st |= T8110_SPMI_STATUS_RSP_EMPTY;
+                *inout_val = (uint64_t)st;
+            }
             return true;
         }
-        if (off == 0x04ULL || off == 0x08ULL) {
-            /* CMD FIFO write (+0x04), RSP FIFO read (+0x08). */
-            if (!is_write) *inout_val = 0ULL;
+        if (off == 0x04ULL) {
+            if (is_write) {
+                spmi_cmd_push_locked(s, (uint32_t)(*inout_val));
+                bool next_irq = spmi_compute_irq_locked(s);
+                if (next_irq != s->irq_level) {
+                    s->irq_level = next_irq;
+                    if (out_irq_changed) *out_irq_changed = true;
+                    if (out_next_irq) *out_next_irq = next_irq;
+                }
+            } else {
+                *inout_val = 0ULL;
+            }
+            return true;
+        }
+        if (off == 0x08ULL) {
+            if (!is_write) *inout_val = (uint64_t)spmi_rsp_pop(s);
+            return true;
+        }
+        if (off >= 0x60ULL && off < 0x60ULL + (uint64_t)T8110_SPMI_IRQ_WORDS * 4ULL) {
+            /* IRQ_STAT[0..8] (+0x60..+0x80): W1C. */
+            uint32_t idx = (uint32_t)(off / 4ULL);
+            if (is_write) {
+                s->win0_regs[idx] &= ~(uint32_t)(*inout_val);
+                bool next_irq = spmi_compute_irq_locked(s);
+                if (next_irq != s->irq_level) {
+                    s->irq_level = next_irq;
+                    if (out_irq_changed) *out_irq_changed = true;
+                    if (out_next_irq) *out_next_irq = next_irq;
+                }
+            } else {
+                *inout_val = (uint64_t)s->win0_regs[idx];
+            }
             return true;
         }
         if (off < (uint64_t)T8110_SPMI_REG_WORDS * 4ULL) {
             uint32_t idx = (uint32_t)(off / 4ULL);
-            if (is_write) s->win0_regs[idx] = (uint32_t)(*inout_val);
-            else *inout_val = (uint64_t)s->win0_regs[idx];
+            if (is_write) {
+                s->win0_regs[idx] = (uint32_t)(*inout_val);
+                if (off >= 0x20ULL && off < 0x20ULL + (uint64_t)T8110_SPMI_IRQ_WORDS * 4ULL) {
+                    bool next_irq = spmi_compute_irq_locked(s);
+                    if (next_irq != s->irq_level) {
+                        s->irq_level = next_irq;
+                        if (out_irq_changed) *out_irq_changed = true;
+                        if (out_next_irq) *out_next_irq = next_irq;
+                    }
+                }
+            } else {
+                *inout_val = (uint64_t)s->win0_regs[idx];
+            }
             return true;
         }
         return false;
     }
     if (win == 1U && off < 16ULL * 4ULL) {
         uint32_t idx = (uint32_t)(off / 4ULL);
-        if (is_write) s->win1_regs[idx] = (uint32_t)(*inout_val);
-        else *inout_val = (uint64_t)s->win1_regs[idx];
+        if (is_write) {
+            s->win1_regs[idx] = (uint32_t)(*inout_val);
+        } else if (off == 0x00ULL) {
+            *inout_val = (uint64_t)T8110_SPMI_STATUS_RSP_EMPTY;
+        } else {
+            *inout_val = (uint64_t)s->win1_regs[idx];
+        }
         return true;
     }
     return false;
@@ -1486,22 +1860,1269 @@ static bool is_pmgr_extra_bridge(uint64_t ipa, uint32_t width, uint64_t *out_off
     return false;
 }
 
-static bool aes_access_locked(aes_state_t *a, uint64_t ipa, uint32_t width, bool is_write, uint64_t *inout_val) {
+static bool aes_ram_rw(vphone_t8110_ram_t *ram, uint64_t pa, void *buf, size_t len, bool is_write) {
+    if (!ram || len == 0U) return false;
+    uint8_t *base_ptr = vphone_t8110_ram_bytes(ram);
+    uint64_t ram_base = vphone_t8110_ram_base(ram);
+    uint64_t ram_size = vphone_t8110_ram_size(ram);
+    if (!base_ptr || pa < ram_base) return false;
+    uint64_t off = pa - ram_base;
+    if (off > ram_size || (uint64_t)len > ram_size - off) return false;
+    if (is_write) memcpy(base_ptr + off, buf, len);
+    else memcpy(buf, base_ptr + off, len);
+    return true;
+}
+
+static bool aes_access_locked(vphone_t8110_board_t *board, uint64_t ipa, uint32_t width,
+                              bool is_write, uint64_t *inout_val,
+                              bool *out_irq_changed, bool *out_next_irq) {
+    if (out_irq_changed) *out_irq_changed = false;
     if (width != 4U || (ipa & 3ULL) != 0ULL) return false;
+    aes_state_t *a = &board->aes;
     if (ipa >= VPHONE_T8110_AES_DISABLE_BASE && ipa < VPHONE_T8110_AES_DISABLE_BASE + VPHONE_T8110_AES_DISABLE_SIZE) {
         uint64_t off = ipa - VPHONE_T8110_AES_DISABLE_BASE;
         if (off == 0ULL) {
-            if (is_write) a->disable_reg = (uint32_t)(*inout_val);
+            if (is_write) a->disable_reg |= (uint32_t)(*inout_val & 0xfULL);
             else *inout_val = (uint64_t)a->disable_reg;
             return true;
         }
         return false;
     }
-    if (ipa >= VPHONE_T8110_AES_BASE && ipa < VPHONE_T8110_AES_BASE + 0x100ULL) {
-        uint32_t idx = (uint32_t)((ipa - VPHONE_T8110_AES_BASE) / 4ULL);
-        if (is_write) a->ctrl_regs[idx] = (uint32_t)(*inout_val);
-        else *inout_val = (uint64_t)a->ctrl_regs[idx];
+    if (ipa >= VPHONE_T8110_AES_BASE && ipa < VPHONE_T8110_AES_BASE + 0x400ULL) {
+        uint64_t off = ipa - VPHONE_T8110_AES_BASE;
+        if (!is_write) {
+            uint32_t r = 0U;
+            switch (off) {
+            case 0x08ULL: r = 0U; break;
+            case 0x0cULL:
+                /* Grounded from AppleS8000AESAccelerator::_enableAES (0xfffffff0090b9e58..0x90b9e7c):
+                 * bits [13:7] (0x3f80) report DPA seeded; bit 6 (0x40) reports AES enabled. */
+                r = a->enabled ? 0x3fc0U : 0x3f80U;
+                break;
+            case 0x18ULL: r = a->irq_st; break;
+            case 0x1cULL: r = a->irq_en; break;
+            case 0x20ULL: r = a->water; break;
+            case 0x24ULL: r = a->cmd_need ? (a->cmd_idx << 8) : 2U; break;
+            case 0x30ULL: r = a->hw_flag; break;
+            default:      r = a->ctrl_regs[off / 4ULL]; break;
+            }
+            *inout_val = (uint64_t)r;
+            return true;
+        }
+        uint32_t val = (uint32_t)(*inout_val);
+        switch (off) {
+        case 0x08ULL:
+            a->ctrl = val;
+            if ((val & 1U) != 0U) a->enabled = true;
+            if ((val & 2U) != 0U) a->enabled = false;
+            break;
+        case 0x18ULL:
+            a->irq_st &= ~val;
+            break;
+        case 0x1cULL:
+            a->irq_en = val;
+            break;
+        case 0x20ULL:
+            a->water = val;
+            break;
+        case 0x200ULL: {
+            if (!a->cmd_need) {
+                uint32_t op = (val >> 28) & 0xfU;
+                a->cmd_buf[0] = val;
+                a->cmd_idx = 1U;
+                a->cmd_need = (op == 2U) ? 5U : (op == 5U) ? 4U : (op == 6U) ? 2U : 1U;
+            } else if (a->cmd_idx < 8U) {
+                a->cmd_buf[a->cmd_idx++] = val;
+            }
+            if (a->cmd_idx >= a->cmd_need) {
+                uint32_t c0 = a->cmd_buf[0];
+                uint32_t op = (c0 >> 28) & 0xfU;
+                if (op == 1U) {
+                    a->key_cmd = c0;
+                } else if (op == 2U) {
+                    memcpy(a->iv, &a->cmd_buf[1], 16U);
+                } else if (op == 5U) {
+                    uint32_t len = c0 & 0xffffffU;
+                    uint32_t hi = a->cmd_buf[1];
+                    uint64_t spa = ((uint64_t)(hi & 0xfU) << 32) | (uint64_t)a->cmd_buf[2];
+                    uint64_t dpa = ((uint64_t)((hi >> 16) & 0xfU) << 32) | (uint64_t)a->cmd_buf[3];
+                    if (len > 0U && len <= (1U << 20)) {
+                        uint8_t *sbuf = malloc(len);
+                        uint8_t *dbuf = malloc(len);
+                        if (sbuf && dbuf && aes_ram_rw(board->ram, spa, sbuf, len, false)) {
+                            uint8_t key[16] = {0x56,0x50,0x48,0x4f,0x4e,0x45,0x41,0x45,0x53,0x4b,0x45,0x59,0,0,0,0};
+                            uint32_t kt = a->key_cmd & ~0x00010000U;
+                            memcpy(key + 12, &kt, 4U);
+                            size_t ol = 0U;
+                            if (CCCrypt((a->key_cmd & 0x00010000U) ? kCCEncrypt : kCCDecrypt,
+                                        kCCAlgorithmAES, 0, key, 16U, a->iv,
+                                        sbuf, len, dbuf, len, &ol) == kCCSuccess) {
+                                (void)aes_ram_rw(board->ram, dpa, dbuf, len, true);
+                            }
+                        }
+                        free(sbuf);
+                        free(dbuf);
+                    }
+                } else if (op == 6U) {
+                    a->flag_pa = ((uint64_t)(c0 & 0xfU) << 32) | (uint64_t)a->cmd_buf[1];
+                    a->fval = c0 & 0x3ffU;
+                } else if (op == 8U && (c0 & 0xff000000U) == 0x88000000U) {
+                    uint32_t fv = a->fval;
+                    (void)aes_ram_rw(board->ram, a->flag_pa, &fv, sizeof(fv), true);
+                    a->hw_flag = c0 & 0xffU;
+                    a->irq_st |= (1U << 5);
+                }
+                a->cmd_need = 0U;
+            }
+            break;
+        }
+        default:
+            a->ctrl_regs[off / 4ULL] = val;
+            break;
+        }
+        bool next_irq = ((a->irq_st & a->irq_en) != 0U);
+        if (next_irq != a->irq_level) {
+            a->irq_level = next_irq;
+            if (out_irq_changed) *out_irq_changed = true;
+            if (out_next_irq) *out_next_irq = next_irq;
+        }
         return true;
+    }
+    return false;
+}
+
+/* ==================== In-Board ASCv4 + RTKit v12 Engine (ANS2) ==================== */
+
+static void asc_fifo_reset(asc_fifo_t *f, bool enabled) {
+    memset(f, 0, sizeof(*f));
+    f->enabled = enabled;
+}
+
+static bool asc_fifo_push(asc_fifo_t *f, uint64_t data, uint8_t ep) {
+    if (!f->enabled) return false;
+    if (f->count >= T8110_ASC_FIFO_CAP) {
+        f->overflow = true;
+        return false;
+    }
+    f->entries[f->tail].data = data;
+    f->entries[f->tail].ep = ep;
+    f->tail = (f->tail + 1U) % T8110_ASC_FIFO_CAP;
+    f->count++;
+    return true;
+}
+
+static bool asc_fifo_pop(asc_fifo_t *f, asc_msg_t *out) {
+    if (!f->enabled || f->count == 0U) return false;
+    if (out) *out = f->entries[f->head];
+    f->head = (f->head + 1U) % T8110_ASC_FIFO_CAP;
+    f->count--;
+    return true;
+}
+
+static uint32_t asc_fifo_status(const asc_fifo_t *f) {
+    uint32_t v = f->enabled ? 1U : 0U;
+    v |= ((f->tail & 0xfU) << 8) | ((f->head & 0xfU) << 12);
+    if (f->count == T8110_ASC_FIFO_CAP) v |= (1U << 16);
+    if (f->count == 0U) v |= (1U << 17);
+    if (f->overflow) v |= (1U << 18);
+    uint32_t c = (f->count < 15U) ? f->count : 15U;
+    v |= (c << 20);
+    return v;
+}
+
+static void asc_fifo_config(asc_fifo_t *f, uint32_t val) {
+    f->enabled = (val & 1U) != 0U;
+    if ((val & (1U << 18)) != 0U) f->overflow = false;
+}
+
+static uint32_t asc_rtkit_irq_levels_locked(const asc_rtkit_state_t *a) {
+    bool running = (a->cpu_ctrl & 0x10U) != 0U;
+    if (!running) return 0U;
+    uint32_t mask = 0U;
+    if (a->a2i.enabled && a->a2i.count != 0U) mask |= (1U << 0);
+    if (a->a2i.enabled && a->a2i.count == 0U) mask |= (1U << 1);
+    if (a->i2a.enabled && a->i2a.count != 0U) mask |= (1U << 2);
+    if (a->i2a.enabled && a->i2a.count == 0U) mask |= (1U << 3);
+    return mask;
+}
+
+static void asc_rtkit_init_locked(asc_rtkit_state_t *a, uint32_t app_ep_mask, bool prebooted, bool trace) {
+    memset(a, 0, sizeof(*a));
+    a->app_ep_mask = app_ep_mask;
+    a->trace = trace;
+    asc_fifo_reset(&a->a2i, true);
+    asc_fifo_reset(&a->i2a, true);
+    if (prebooted) {
+        a->cpu_ctrl = 0x10U;
+        a->akf_8000 = 0x1U;
+    }
+    a->irq_levels = asc_rtkit_irq_levels_locked(a);
+}
+
+static void asc_rtkit_send_hello_locked(asc_rtkit_state_t *a) {
+    const uint64_t hello = (1ULL << 52) | (12ULL << 16) | 11ULL;
+    (void)asc_fifo_push(&a->i2a, hello, 0U);
+    a->hello_sent = true;
+    if (a->trace) {
+        fprintf(stderr, "[ANS-RTK] -> HELLO 0x%016llx\n", (unsigned long long)hello);
+    }
+}
+
+static void asc_rtkit_process_a2i_locked(asc_rtkit_state_t *a) {
+    asc_msg_t msg;
+    while (asc_fifo_pop(&a->a2i, &msg)) {
+        if (a->trace) {
+            fprintf(stderr, "[ANS-RTK] <- ep=0x%02x data=0x%016llx (phase=%u)\n",
+                    msg.ep, (unsigned long long)msg.data, a->rtk_phase);
+        }
+        if (msg.ep == 0U) {
+            const uint32_t type = (uint32_t)(msg.data >> 52);
+            const uint64_t body = msg.data & ((1ULL << 52) - 1ULL);
+            switch (type) {
+            case 2U: { /* HELLO_REPLY */
+                a->rtk_version = (uint16_t)(body & 0xffffU);
+                a->rtk_phase = 1U;
+                uint64_t ep0 = (8ULL << 52) | 0x1ULL; /* Page 0: endpoint 0 (management) */
+                if (a->app_ep_mask == 0U) ep0 |= (1ULL << 51);
+                (void)asc_fifo_push(&a->i2a, ep0, 0U);
+                if (a->trace) fprintf(stderr, "[ANS-RTK] -> EPMAP0 0x%016llx\n", (unsigned long long)ep0);
+                break;
+            }
+            case 3U: { /* PING -> PONG */
+                uint64_t pong = (4ULL << 52) | body;
+                (void)asc_fifo_push(&a->i2a, pong, 0U);
+                break;
+            }
+            case 5U: { /* STARTEP */
+                uint32_t ep_id = (uint32_t)((body >> 32) & 0xffU);
+                if (ep_id < 64U) a->started_eps |= (1ULL << ep_id);
+                if (a->trace) fprintf(stderr, "[ANS-RTK] STARTEP ep=0x%02x (state=0x%x)\n", ep_id, (unsigned)(body & 0xffffU));
+                break;
+            }
+            case 6U: { /* IOP_PWR_STATE */
+                uint16_t req = (uint16_t)(body & 0xffffU);
+                if (req == 0x220U || req == 0x20U) {
+                    if (a->rtk_phase == 0U) {
+                        if (!a->hello_sent) asc_rtkit_send_hello_locked(a);
+                        a->iop_pwr_pending = true;
+                    } else {
+                        a->iop_pwr = 0x20U;
+                        uint64_t ack = (7ULL << 52) | 0x20ULL;
+                        (void)asc_fifo_push(&a->i2a, ack, 0U);
+                        if (a->trace) fprintf(stderr, "[ANS-RTK] -> IOP_PWR_ACK 0x%016llx\n", (unsigned long long)ack);
+                    }
+                } else {
+                    a->iop_pwr = req;
+                    if (req == 0U) {
+                        a->rtk_phase = 0U;
+                        a->hello_sent = false;
+                        a->started_eps = 0ULL;
+                    }
+                    uint64_t ack = (7ULL << 52) | (uint64_t)req;
+                    (void)asc_fifo_push(&a->i2a, ack, 0U);
+                    if (a->trace) fprintf(stderr, "[ANS-RTK] -> IOP_PWR_ACK 0x%016llx\n", (unsigned long long)ack);
+                }
+                break;
+            }
+            case 8U: { /* EPMAP_REPLY */
+                if (a->rtk_phase == 1U && a->app_ep_mask != 0U) {
+                    a->rtk_phase = 2U;
+                    uint64_t ep1 = (8ULL << 52) | (1ULL << 51) | (1ULL << 32) | (uint64_t)a->app_ep_mask;
+                    (void)asc_fifo_push(&a->i2a, ep1, 0U);
+                    if (a->trace) fprintf(stderr, "[ANS-RTK] -> EPMAP1 0x%016llx\n", (unsigned long long)ep1);
+                } else if (a->rtk_phase == 1U || a->rtk_phase == 2U) {
+                    a->rtk_phase = 3U;
+                    if (a->iop_pwr_pending) {
+                        a->iop_pwr_pending = false;
+                        a->iop_pwr = 0x20U;
+                        uint64_t ack = (7ULL << 52) | 0x20ULL;
+                        (void)asc_fifo_push(&a->i2a, ack, 0U);
+                        if (a->trace) fprintf(stderr, "[ANS-RTK] -> IOP_PWR_ACK 0x%016llx\n", (unsigned long long)ack);
+                    }
+                }
+                break;
+            }
+            case 11U: { /* AP_PWR_STATE */
+                a->ap_pwr = (uint16_t)(body & 0xffffU);
+                (void)asc_fifo_push(&a->i2a, msg.data, 0U);
+                if (a->trace) fprintf(stderr, "[ANS-RTK] -> AP_PWR_ACK 0x%016llx\n", (unsigned long long)msg.data);
+                break;
+            }
+            default:
+                break;
+            }
+        } else {
+            /* Application endpoint (e.g. 0x20 = ANS2Endpoint1): echo/ack if needed; trace for bring-up. */
+            if (a->trace) {
+                fprintf(stderr, "[ANS-EP] app msg ep=0x%02x data=0x%016llx\n",
+                        msg.ep, (unsigned long long)msg.data);
+            }
+        }
+    }
+}
+
+static bool asc_rtkit_access_locked(asc_rtkit_state_t *a, uint32_t win, uint64_t off,
+                                    uint32_t width, bool is_write, uint64_t *inout_val,
+                                    bool *out_irq_changed, uint32_t *out_irq_levels) {
+    if (out_irq_changed) *out_irq_changed = false;
+    if ((width != 4U && width != 8U) || (off & ((uint64_t)width - 1ULL)) != 0ULL) return false;
+
+    if (win == 1U) {
+        if (off >= 64ULL * 4ULL) {
+            if (!is_write) *inout_val = 0ULL;
+            return true;
+        }
+        uint32_t idx = (uint32_t)(off / 4ULL);
+        if (is_write) a->asc1_regs[idx] = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)a->asc1_regs[idx];
+        return true;
+    }
+
+    bool ok = false;
+    if (a->trace && (is_write || (off != 0x8114ULL && off != 0x8110ULL))) {
+        fprintf(stderr, "[ANS-ASC%u] %s off=0x%llx w=%u val=0x%llx (ctl=0x%x ph=%u)\n",
+                win, is_write ? "W" : "R", (unsigned long long)off, width,
+                (unsigned long long)(*inout_val), a->cpu_ctrl, a->rtk_phase);
+    }
+    if (off == 0x44ULL && width == 4U) {
+        if (is_write) {
+            uint32_t next = (uint32_t)(*inout_val);
+            a->cpu_ctrl = next;
+            if ((next & 0x10U) == 0U) {
+                asc_fifo_reset(&a->a2i, true);
+                asc_fifo_reset(&a->i2a, true);
+                a->rtk_phase = 0U;
+                a->hello_sent = false;
+                a->iop_pwr_pending = false;
+                a->iop_pwr = 0U;
+                a->ap_pwr = 0U;
+                a->started_eps = 0ULL;
+            } else if (!a->hello_sent) {
+                a->a2i.enabled = true;
+                a->i2a.enabled = true;
+                asc_rtkit_send_hello_locked(a);
+            }
+        } else {
+            *inout_val = (uint64_t)a->cpu_ctrl;
+        }
+        ok = true;
+    } else if (off == 0x48ULL && width == 4U) {
+        if (!is_write) *inout_val = (a->cpu_ctrl & 0x10U) ? 1ULL : 2ULL;
+        ok = true;
+    } else if (off == 0x1004ULL && width == 4U) {
+        if (is_write) a->wrap_1004 = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)a->wrap_1004;
+        ok = true;
+    } else if (off == 0x1014ULL && width == 4U) {
+        if (is_write) a->wrap_1014 = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)a->wrap_1014;
+        ok = true;
+    } else if (off == 0x8000ULL && width == 4U) {
+        if (is_write) a->akf_8000 = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)(a->akf_8000 | ((a->cpu_ctrl & 0x10U) ? 1U : 0U));
+        ok = true;
+    } else if (off == 0x8110ULL && width == 4U) {
+        if (is_write) asc_fifo_config(&a->a2i, (uint32_t)(*inout_val));
+        else *inout_val = (uint64_t)asc_fifo_status(&a->a2i);
+        ok = true;
+    } else if (off == 0x8114ULL && width == 4U) {
+        if (is_write) asc_fifo_config(&a->i2a, (uint32_t)(*inout_val));
+        else *inout_val = (uint64_t)asc_fifo_status(&a->i2a);
+        ok = true;
+    } else if (off == 0x8800ULL && width == 8U) {
+        if (is_write) {
+            a->a2i.staged_payload = *inout_val;
+            a->a2i.has_payload = true;
+        } else {
+            *inout_val = 0ULL;
+        }
+        ok = true;
+    } else if (off == 0x8808ULL && width == 8U) {
+        if (is_write) {
+            uint8_t ep = (uint8_t)((*inout_val) & 0xffULL);
+            uint64_t payload = a->a2i.has_payload ? a->a2i.staged_payload : 0ULL;
+            a->a2i.has_payload = false;
+            (void)asc_fifo_push(&a->a2i, payload, ep);
+            asc_rtkit_process_a2i_locked(a);
+        } else {
+            *inout_val = 0ULL;
+        }
+        ok = true;
+    } else if (off == 0x8830ULL && width == 8U) {
+        if (!is_write) {
+            if (a->i2a.enabled && a->i2a.count > 0U) {
+                a->i2a.reading = true;
+                *inout_val = a->i2a.entries[a->i2a.head].data;
+            } else {
+                *inout_val = 0ULL;
+            }
+        }
+        ok = true;
+    } else if (off == 0x8838ULL && width == 8U) {
+        if (!is_write) {
+            asc_msg_t msg = {0};
+            uint32_t pre_status = asc_fifo_status(&a->i2a);
+            if (a->i2a.reading && asc_fifo_pop(&a->i2a, &msg)) {
+                a->i2a.reading = false;
+                /* Grounded from AppleASCWrapV4 (0xfffffff008257da0..0x8257dc4): high 32 bits of
+                 * I2A msg1 carry pre-pop FIFO status so count==1 (0x100000) terminates the drain. */
+                *inout_val = ((uint64_t)pre_status << 32) | (uint64_t)msg.ep;
+            } else {
+                a->i2a.reading = false;
+                *inout_val = ((uint64_t)pre_status << 32);
+            }
+        }
+        ok = true;
+    } else if (off >= 0x8150ULL && off < 0x8150ULL + 128ULL * 4ULL && width == 4U) {
+        uint32_t idx = (uint32_t)((off - 0x8150ULL) / 4ULL);
+        if (is_write) a->aux_regs[idx] = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)a->aux_regs[idx];
+        ok = true;
+    } else if (width == 4U) {
+        /* Remaining ASCv4/AKF wrap config offsets: safe zero/ignore with optional trace. */
+        if (a->trace) {
+            fprintf(stderr, "[ANS-ASC] aux %s off=0x%llx val=0x%llx\n",
+                    is_write ? "W" : "R", (unsigned long long)off, (unsigned long long)(*inout_val));
+        }
+        if (!is_write) *inout_val = 0ULL;
+        ok = true;
+    }
+
+    if (ok) {
+        uint32_t next_irqs = asc_rtkit_irq_levels_locked(a);
+        if (next_irqs != a->irq_levels) {
+            a->irq_levels = next_irqs;
+            if (out_irq_changed) *out_irq_changed = true;
+        }
+        if (out_irq_levels) *out_irq_levels = next_irqs;
+    }
+    return ok;
+}
+
+/* ==================== SARTv3 (`sart,coastguard`, /arm-io/sart-ans) ==================== */
+
+static bool sart3_access_locked(sart3_state_t *s, uint64_t off, uint32_t width,
+                                bool is_write, uint64_t *inout_val) {
+    if (width != 4U || (off & 3ULL) != 0ULL) return false;
+    if (s->trace && is_write) {
+        fprintf(stderr, "[ANS-SART] W off=0x%llx val=0x%llx\n",
+                (unsigned long long)off, (unsigned long long)(*inout_val));
+    }
+    if (off < 0x40ULL) {
+        uint32_t slot = (uint32_t)(off / 4ULL);
+        if (is_write) s->flags[slot] = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)s->flags[slot];
+        return true;
+    }
+    if (off < 0x80ULL) {
+        uint32_t slot = (uint32_t)((off - 0x40ULL) / 4ULL);
+        if (is_write) s->start[slot] = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)s->start[slot];
+        return true;
+    }
+    if (off < 0xc0ULL) {
+        uint32_t slot = (uint32_t)((off - 0x80ULL) / 4ULL);
+        if (is_write) s->count[slot] = (uint32_t)(*inout_val);
+        else *inout_val = (uint64_t)s->count[slot];
+        return true;
+    }
+    for (uint32_t i = 0U; i < s->aux_count; i++) {
+        if (s->aux_off[i] == off) {
+            if (is_write) s->aux_val[i] = (uint32_t)(*inout_val);
+            else *inout_val = (uint64_t)s->aux_val[i];
+            return true;
+        }
+    }
+    if (is_write) {
+        if (s->aux_count < T8110_SART3_AUX_SLOTS) {
+            uint32_t idx = s->aux_count++;
+            s->aux_off[idx] = off;
+            s->aux_val[idx] = (uint32_t)(*inout_val);
+        }
+    } else {
+        *inout_val = 0ULL;
+    }
+    return true;
+}
+
+static void sart3_init_locked(sart3_state_t *s, bool trace) {
+    memset(s, 0, sizeof(*s));
+    s->trace = trace;
+    /* Grounded from SPTM 24A437 sart_sanity_check_throttles (ver 3 table @ 0xfffffff0270199f8):
+     * iBoot leaves the 3 SARTv3 throttle ctrl/cfg register pairs non-zero before handing off. */
+    static const uint64_t k_throttle_offs[6] = {
+        0x8010ULL, 0x8014ULL, 0x8018ULL, 0x801cULL, 0x8020ULL, 0x8024ULL
+    };
+    for (uint32_t i = 0U; i < 6U; i++) {
+        s->aux_off[s->aux_count] = k_throttle_offs[i];
+        s->aux_val[s->aux_count] = 0x00000101U;
+        s->aux_count++;
+    }
+}
+
+static bool sart3_check_locked(const sart3_state_t *s, uint64_t pa, uint64_t len) {
+    if (len == 0ULL || len > UINT64_MAX - pa) return false;
+    uint64_t end = pa + len;
+    uint64_t cur = pa;
+    while (cur < end) {
+        uint64_t limit = cur;
+        for (uint32_t i = 0U; i < T8110_SART3_SLOTS; i++) {
+            /* Grounded from SPTM sart_set_registers (ver 3, sart_size_is_minus_one=1):
+             * non-zero permission bits in flags[i] enable entry i with size = (count[i] + 1) * 4 KiB. */
+            if ((s->flags[i] & 0xffU) == 0U) continue;
+            uint64_t lo = ((uint64_t)s->start[i]) << 12;
+            uint64_t pages = (uint64_t)s->count[i] + 1ULL;
+            uint64_t hi = lo + (pages << 12);
+            if (lo <= cur && hi > limit) limit = hi;
+        }
+        if (limit <= cur) return false;
+        cur = limit;
+    }
+    return true;
+}
+
+/* ==================== GPT Disk Image Helper (4 KiB Sectors) ==================== */
+
+static uint32_t t8110_crc32(const uint8_t *buf, size_t len) {
+    uint32_t crc = 0xffffffffU;
+    for (size_t i = 0U; i < len; i++) {
+        crc ^= (uint32_t)buf[i];
+        for (int b = 0; b < 8; b++) {
+            crc = (crc >> 1) ^ (0xedb88320U & (uint32_t)(-(int32_t)(crc & 1U)));
+        }
+    }
+    return ~crc;
+}
+
+static void t8110_put_le16(uint8_t *p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xffU);
+    p[1] = (uint8_t)((v >> 8) & 0xffU);
+}
+
+static void t8110_put_le32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xffU);
+    p[1] = (uint8_t)((v >> 8) & 0xffU);
+    p[2] = (uint8_t)((v >> 16) & 0xffU);
+    p[3] = (uint8_t)((v >> 24) & 0xffU);
+}
+
+static void t8110_put_le64(uint8_t *p, uint64_t v) {
+    t8110_put_le32(p, (uint32_t)(v & 0xffffffffULL));
+    t8110_put_le32(p + 4, (uint32_t)(v >> 32));
+}
+
+static uint16_t t8110_get_le16(const uint8_t *p) {
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static uint32_t t8110_get_le32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t t8110_get_le64(const uint8_t *p) {
+    return (uint64_t)t8110_get_le32(p) | ((uint64_t)t8110_get_le32(p + 4) << 32);
+}
+
+static uint8_t *t8110_build_default_gpt_image(size_t size_bytes) {
+    const size_t blk = T8110_NVME_BLOCK_BYTES;
+    if (size_bytes < 64U * blk || (size_bytes % blk) != 0U) return NULL;
+    uint8_t *img = calloc(1U, size_bytes);
+    if (!img) return NULL;
+
+    const uint64_t total_lbas = (uint64_t)(size_bytes / blk);
+    const uint64_t first_usable = 6ULL;
+    const uint64_t last_usable = total_lbas - 6ULL;
+
+    /* LBA 0: Protective MBR */
+    uint8_t *mbr = img;
+    mbr[446 + 4] = 0xeeU; /* GPT protective partition */
+    t8110_put_le32(mbr + 446 + 8, 1U);
+    t8110_put_le32(mbr + 446 + 12, (total_lbas - 1ULL > 0xffffffffULL) ? 0xffffffffU : (uint32_t)(total_lbas - 1ULL));
+    mbr[510] = 0x55U;
+    mbr[511] = 0xaaU;
+
+    /* LBA 2..5: Partition Entry Array (128 entries x 128 B = 16 KiB = 4 blocks) */
+    uint8_t *pe = img + 2U * blk;
+    /* Partition 1: Apple_APFS GUID 7C3457EF-0000-11AA-AA11-00306543ECAC (mixed endian) */
+    static const uint8_t k_apfs_type_guid[16] = {
+        0xef, 0x57, 0x34, 0x7c, 0x00, 0x00, 0xaa, 0x11,
+        0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac
+    };
+    static const uint8_t k_part1_guid[16] = {
+        0x10, 0x81, 0x16, 0xd1, 0x24, 0xa4, 0x37, 0x40,
+        0x80, 0x01, 0x76, 0x70, 0x68, 0x6f, 0x6e, 0x65
+    };
+    memcpy(pe + 0, k_apfs_type_guid, 16U);
+    memcpy(pe + 16, k_part1_guid, 16U);
+    t8110_put_le64(pe + 32, first_usable);
+    t8110_put_le64(pe + 40, last_usable);
+    static const char k_pname[] = "Container";
+    for (size_t i = 0U; k_pname[i] != '\0'; i++) {
+        t8110_put_le16(pe + 56 + i * 2U, (uint16_t)(uint8_t)k_pname[i]);
+    }
+    const uint32_t pe_crc = t8110_crc32(pe, 128U * 128U);
+    /* Mirror backup partition entries at total_lbas - 5 */
+    memcpy(img + (size_t)(total_lbas - 5ULL) * blk, pe, 4U * blk);
+
+    /* LBA 1: Primary GPT Header */
+    static const uint8_t k_disk_guid[16] = {
+        0x11, 0x81, 0x16, 0xd1, 0x24, 0xa4, 0x37, 0x41,
+        0x90, 0x00, 0x76, 0x70, 0x68, 0x6f, 0x6e, 0x65
+    };
+    uint8_t *hdr = img + 1U * blk;
+    memcpy(hdr + 0, "EFI PART", 8U);
+    t8110_put_le32(hdr + 8, 0x00010000U);
+    t8110_put_le32(hdr + 12, 92U);
+    t8110_put_le64(hdr + 24, 1ULL);
+    t8110_put_le64(hdr + 32, total_lbas - 1ULL);
+    t8110_put_le64(hdr + 40, first_usable);
+    t8110_put_le64(hdr + 48, last_usable);
+    memcpy(hdr + 56, k_disk_guid, 16U);
+    t8110_put_le64(hdr + 72, 2ULL);
+    t8110_put_le32(hdr + 80, 128U);
+    t8110_put_le32(hdr + 84, 128U);
+    t8110_put_le32(hdr + 88, pe_crc);
+    t8110_put_le32(hdr + 16, t8110_crc32(hdr, 92U));
+
+    /* Last LBA: Backup GPT Header */
+    uint8_t *bhdr = img + (size_t)(total_lbas - 1ULL) * blk;
+    memcpy(bhdr, hdr, 92U);
+    t8110_put_le32(bhdr + 16, 0U);
+    t8110_put_le64(bhdr + 24, total_lbas - 1ULL);
+    t8110_put_le64(bhdr + 32, 1ULL);
+    t8110_put_le64(bhdr + 72, total_lbas - 5ULL);
+    t8110_put_le32(bhdr + 16, t8110_crc32(bhdr, 92U));
+    return img;
+}
+
+/* ==================== ANS2/ANS3 Linear-SQ NVMe + NVMMU ==================== */
+
+static bool ans_ram_rw(const vphone_t8110_ram_t *ram, uint64_t pa, void *buf, size_t len, bool write_to_ram) {
+    if (!ram || !buf || len == 0U) return false;
+    uint8_t *bytes = vphone_t8110_ram_bytes(ram);
+    uint64_t base = vphone_t8110_ram_base(ram);
+    uint64_t size = vphone_t8110_ram_size(ram);
+    if (!bytes || pa < base || (uint64_t)len > size || pa - base > size - (uint64_t)len) return false;
+    if (write_to_ram) memcpy(bytes + (pa - base), buf, len);
+    else memcpy(buf, bytes + (pa - base), len);
+    return true;
+}
+
+static bool ans_disk_rw_locked(ans_nvme_state_t *n, uint64_t byte_off, uint8_t *buf, size_t len, bool is_write) {
+    if (len == 0U || byte_off > n->disk_size || (uint64_t)len > n->disk_size - byte_off) return false;
+    if (is_write && n->disk_readonly) return false;
+    if (n->disk_fd >= 0) {
+        size_t done = 0U;
+        while (done < len) {
+            ssize_t r = is_write
+                ? pwrite(n->disk_fd, buf + done, len - done, (off_t)(byte_off + done))
+                : pread(n->disk_fd, buf + done, len - done, (off_t)(byte_off + done));
+            if (r <= 0) {
+                if (r < 0 && errno == EINTR) continue;
+                return false;
+            }
+            done += (size_t)r;
+        }
+        return true;
+    }
+    if (!n->disk_mem) return false;
+    if (is_write) memcpy(n->disk_mem + byte_off, buf, len);
+    else memcpy(buf, n->disk_mem + byte_off, len);
+    return true;
+}
+
+static bool ans_prp_dma_locked(const vphone_t8110_ram_t *ram, uint32_t cc,
+                               uint64_t prp1, uint64_t prp2,
+                               uint8_t *buf, size_t total_len, bool to_guest_ram) {
+    if (total_len == 0U) return true;
+    uint32_t mps = (cc >> 7) & 0xfU;
+    if (mps > 4U) mps = 0U;
+    const uint64_t page_sz = 4096ULL << mps;
+
+    size_t pos = 0U;
+    uint64_t off_in_page = prp1 & (page_sz - 1ULL);
+    size_t chunk = (size_t)(page_sz - off_in_page);
+    if (chunk > total_len) chunk = total_len;
+    if (!ans_ram_rw(ram, prp1, buf, chunk, to_guest_ram)) return false;
+    pos += chunk;
+    if (pos >= total_len) return true;
+
+    size_t rem = total_len - pos;
+    if (rem <= (size_t)page_sz) {
+        return ans_ram_rw(ram, prp2, buf + pos, rem, to_guest_ram);
+    }
+
+    /* PRP2 points to a PRP list page (array of uint64_t guest PAs, possibly chained). */
+    uint64_t list_pa = prp2;
+    uint32_t max_hops = 16U;
+    while (pos < total_len && max_hops-- > 0U) {
+        uint64_t list_off = list_pa & (page_sz - 1ULL);
+        uint32_t entries_in_page = (uint32_t)((page_sz - list_off) / 8ULL);
+        if (entries_in_page == 0U) return false;
+        for (uint32_t i = 0U; i < entries_in_page && pos < total_len; i++) {
+            uint8_t raw8[8];
+            if (!ans_ram_rw(ram, list_pa + (uint64_t)i * 8ULL, raw8, 8U, false)) return false;
+            uint64_t entry_pa = t8110_get_le64(raw8);
+            size_t left = total_len - pos;
+            if (i + 1U == entries_in_page && left > (size_t)page_sz) {
+                /* Last slot chains to next PRP list page. */
+                list_pa = entry_pa;
+                break;
+            }
+            size_t n = (left < (size_t)page_sz) ? left : (size_t)page_sz;
+            if (!ans_ram_rw(ram, entry_pa, buf + pos, n, to_guest_ram)) return false;
+            pos += n;
+        }
+    }
+    return pos == total_len;
+}
+
+static bool ans_nvme_irq_pending_locked(const ans_nvme_state_t *n) {
+    if (n->irq_masked) return false;
+    if (n->admin_q.active && n->admin_q.irq_en && n->admin_q.cq_head != n->admin_q.cq_tail) return true;
+    if (n->io_q.active && n->io_q.irq_en && n->io_q.cq_head != n->io_q.cq_tail) return true;
+    return false;
+}
+
+static bool ans_nvme_post_cqe_locked(const vphone_t8110_ram_t *ram, nvme_queue_t *q,
+                                     uint16_t sq_id, uint16_t cid, uint32_t cdw0, uint16_t status) {
+    if (!q || !q->active || q->cq_depth == 0U) return false;
+    uint8_t cqe[16];
+    memset(cqe, 0, sizeof(cqe));
+    t8110_put_le32(cqe + 0, cdw0);
+    t8110_put_le16(cqe + 8, (uint16_t)q->sq_head);
+    t8110_put_le16(cqe + 10, sq_id);
+    t8110_put_le16(cqe + 12, cid);
+    t8110_put_le16(cqe + 14, (uint16_t)((status << 1) | (q->cq_phase & 1U)));
+    uint64_t dst = q->cq_base + (uint64_t)q->cq_tail * 16ULL;
+    if (!ans_ram_rw(ram, dst, cqe, sizeof(cqe), true)) return false;
+    q->cq_tail = (q->cq_tail + 1U) % q->cq_depth;
+    if (q->cq_tail == 0U) q->cq_phase ^= 1U;
+    return true;
+}
+
+static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin, uint16_t tag, const uint8_t sqe[64]) {
+    ans_nvme_state_t *n = &board->ans_nvme;
+    nvme_queue_t *q = is_admin ? &n->admin_q : &n->io_q;
+    const uint8_t  opc   = sqe[0];
+    const uint16_t cid   = t8110_get_le16(sqe + 2);
+    const uint32_t nsid  = t8110_get_le32(sqe + 4);
+    const uint64_t prp1  = t8110_get_le64(sqe + 24);
+    const uint64_t prp2  = t8110_get_le64(sqe + 32);
+    const uint32_t cdw10 = t8110_get_le32(sqe + 40);
+    const uint32_t cdw11 = t8110_get_le32(sqe + 44);
+    const uint32_t cdw12 = t8110_get_le32(sqe + 48);
+
+    n->cmds_total++;
+    if (tag < T8110_NVME_MAX_TAGS) n->active_tags |= (1ULL << tag);
+
+    uint32_t res_cdw0 = 0U;
+    uint16_t status = 0U;
+
+    if (n->trace) {
+        fprintf(stderr, "[ANS-NVME] %s tag=%u opc=0x%02x cid=%u nsid=%u prp1=0x%llx cdw10=0x%x cdw11=0x%x cdw12=0x%x\n",
+                is_admin ? "ADMIN" : "IO", tag, opc, cid, nsid,
+                (unsigned long long)prp1, cdw10, cdw11, cdw12);
+    }
+
+    if (is_admin) {
+        switch (opc) {
+        case 0x06U: { /* Identify */
+            uint8_t page[4096];
+            memset(page, 0, sizeof(page));
+            uint32_t cns = cdw10 & 0xffU;
+            if (cns == 1U) {
+                /* Identify Controller */
+                t8110_put_le16(page + 0, 0x106bU); /* Apple VID */
+                t8110_put_le16(page + 2, 0x106bU); /* SSVID */
+                memset(page + 4, ' ', 68U);
+                memcpy(page + 4,  "VPHONE-T8110-ANS2", 17U);
+                memcpy(page + 24, "APPLE SSD AP0128Q", 17U);
+                memcpy(page + 64, "24A43700", 8U);
+                page[77] = 5U; /* MDTS = 2^5 * 4 KiB = 128 KiB */
+                t8110_put_le32(page + 80, 0x00010300U); /* VER = 1.3.0 */
+                page[512] = 0x66U; /* SQES: 64 B */
+                page[513] = 0x44U; /* CQES: 16 B */
+                t8110_put_le16(page + 514, 64U); /* MAXCMD */
+                t8110_put_le32(page + 516, 1U);  /* NN = 1 namespace */
+                t8110_put_le16(page + 520, 0x0004U); /* ONCS: DSM supported */
+                page[525] = 0x01U; /* VWC present */
+            } else if (cns == 0U && (nsid == 1U || nsid == 0xffffffffU)) {
+                /* Identify Namespace 1 (4 KiB LBA) */
+                uint64_t nblocks = n->disk_size / (uint64_t)T8110_NVME_BLOCK_BYTES;
+                t8110_put_le64(page + 0, nblocks);  /* NSZE */
+                t8110_put_le64(page + 8, nblocks);  /* NCAP */
+                t8110_put_le64(page + 16, nblocks); /* NUSE */
+                page[25] = 0U;  /* NLBAF = 0 (1 LBA format) */
+                page[26] = 0U;  /* FLBAS = 0 */
+                page[130] = 12U; /* LBAF[0].LBADS = 12 (4096 B) */
+            } else if (cns == 2U) {
+                /* Active Namespace ID List */
+                t8110_put_le32(page + 0, 1U);
+            } else if (cns == 3U) {
+                /* Namespace Identification Descriptor List (EUI64/UUID) */
+                page[0] = 3U;  /* NIDT = UUID */
+                page[1] = 16U; /* NIDL = 16 */
+                static const uint8_t k_ns_uuid[16] = {
+                    0x10, 0x81, 0x16, 0xd1, 0x24, 0xa4, 0x37, 0x42,
+                    0x80, 0x02, 0x76, 0x70, 0x68, 0x6f, 0x6e, 0x65
+                };
+                memcpy(page + 4, k_ns_uuid, 16U);
+            } else {
+                status = 0x0002U; /* Invalid Field in Command */
+            }
+            if (status == 0U && prp1 != 0ULL) {
+                if (!ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, page, sizeof(page), true)) {
+                    status = 0x0004U; /* Data Transfer Error */
+                }
+            }
+            break;
+        }
+        case 0x05U: { /* Create I/O Completion Queue */
+            uint32_t qid = cdw10 & 0xffffU;
+            uint32_t depth = ((cdw10 >> 16) & 0xffffU) + 1U;
+            if (qid != 1U || depth < 2U || depth > 256U || prp1 == 0ULL) {
+                status = 0x0002U;
+            } else {
+                memset(&n->io_q, 0, sizeof(n->io_q));
+                n->io_q.active = true;
+                n->io_q.irq_en = (cdw11 & 2U) != 0U;
+                n->io_q.cq_base = prp1;
+                n->io_q.cq_depth = depth;
+                n->io_q.tcb_base = n->nvmmu_iosq_tcb;
+                n->io_q.cq_phase = 1U;
+            }
+            break;
+        }
+        case 0x01U: { /* Create I/O Submission Queue */
+            uint32_t qid = cdw10 & 0xffffU;
+            uint32_t depth = ((cdw10 >> 16) & 0xffffU) + 1U;
+            if (qid != 1U || !n->io_q.active || depth < 2U || depth > 256U || prp1 == 0ULL) {
+                status = 0x0002U;
+            } else {
+                n->io_q.sq_base = prp1;
+                n->io_q.sq_depth = depth;
+                n->io_q.tcb_base = n->nvmmu_iosq_tcb;
+            }
+            break;
+        }
+        case 0x00U: { /* Delete I/O SQ */
+            n->io_q.sq_base = 0ULL;
+            n->io_q.sq_depth = 0U;
+            break;
+        }
+        case 0x04U: { /* Delete I/O CQ */
+            memset(&n->io_q, 0, sizeof(n->io_q));
+            break;
+        }
+        case 0x09U: { /* Set Features */
+            uint32_t fid = cdw10 & 0xffU;
+            if (fid < 32U) n->features[fid] = cdw11;
+            if (fid == 0x07U) res_cdw0 = 0x00000000U; /* 1 SQ, 1 CQ (0-based) */
+            break;
+        }
+        case 0x0aU: { /* Get Features */
+            uint32_t fid = cdw10 & 0xffU;
+            res_cdw0 = (fid < 32U) ? n->features[fid] : 0U;
+            break;
+        }
+        case 0x02U: { /* Get Log Page */
+            uint32_t numdw = ((cdw10 >> 16) & 0xfffU) + 1U;
+            size_t len = (size_t)numdw * 4U;
+            if (len > 4096U) len = 4096U;
+            uint8_t zero[4096];
+            memset(zero, 0, len);
+            if (prp1 != 0ULL && !ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, zero, len, true)) {
+                status = 0x0004U;
+            }
+            break;
+        }
+        case 0x0cU: /* Asynchronous Event Request: hold without immediate completion */
+            return;
+        case 0x18U: /* Keep Alive */
+            break;
+        default:
+            /* Apple vendor-specific admin opcodes (>= 0xc0): return success (zeroed page if read). */
+            if (opc >= 0xc0U) {
+                if ((opc & 3U) == 2U && prp1 != 0ULL) {
+                    uint8_t zero[4096];
+                    memset(zero, 0, sizeof(zero));
+                    (void)ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, zero, 4096U, true);
+                }
+                status = 0U;
+            } else {
+                status = 0x0001U; /* Invalid Command Opcode */
+            }
+            break;
+        }
+    } else {
+        /* I/O Command Set (NSID 1 = main disk, NSID 255 = 8 KiB AppleEmbeddedNVMeNVRAM) */
+        const bool is_nvram_ns = (nsid == 255U);
+        if (nsid != 1U && !is_nvram_ns && opc != 0x00U) {
+            status = 0x000bU; /* Invalid Namespace or Format */
+        } else if (opc == 0x00U) {
+            /* Flush */
+            if (!is_nvram_ns && n->disk_fd >= 0 && !n->disk_readonly) (void)fsync(n->disk_fd);
+            status = 0U;
+        } else if (opc == 0x09U) {
+            /* Dataset Management (Trim/Deallocate): no-op success */
+            status = 0U;
+        } else if (opc == 0x02U || opc == 0x01U) {
+            bool is_write = (opc == 0x01U);
+            uint64_t lba = (uint64_t)cdw10 | ((uint64_t)cdw11 << 32);
+            uint32_t nblocks = (cdw12 & 0xffffU) + 1U;
+            uint64_t byte_off = lba * (uint64_t)T8110_NVME_BLOCK_BYTES;
+            size_t total_len = (size_t)nblocks * (size_t)T8110_NVME_BLOCK_BYTES;
+            if (is_nvram_ns) {
+                if (byte_off > sizeof(n->nvram_ns) || (uint64_t)total_len > sizeof(n->nvram_ns) - byte_off) {
+                    status = 0x0080U;
+                } else if (is_write) {
+                    if (!ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, n->nvram_ns + byte_off, total_len, false)) {
+                        status = 0x0004U;
+                    } else {
+                        n->writes_total++;
+                    }
+                } else {
+                    if (!ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, n->nvram_ns + byte_off, total_len, true)) {
+                        status = 0x0004U;
+                    } else {
+                        n->reads_total++;
+                    }
+                }
+            } else if (is_write && n->disk_readonly) {
+                status = 0x0020U; /* Namespace Write Protected */
+            } else if (nblocks > 256U || byte_off > n->disk_size || (uint64_t)total_len > n->disk_size - byte_off) {
+                status = 0x0080U; /* LBA Out of Range */
+            } else {
+                uint8_t *tmp = malloc(total_len);
+                if (!tmp) {
+                    status = 0x0006U; /* Internal Error */
+                } else {
+                    if (is_write) {
+                        if (!ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, tmp, total_len, false) ||
+                            !ans_disk_rw_locked(n, byte_off, tmp, total_len, true)) {
+                            status = 0x0004U;
+                        } else {
+                            n->writes_total++;
+                        }
+                    } else {
+                        if (!ans_disk_rw_locked(n, byte_off, tmp, total_len, false) ||
+                            !ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, tmp, total_len, true)) {
+                            status = 0x0004U;
+                        } else {
+                            n->reads_total++;
+                        }
+                    }
+                    free(tmp);
+                }
+            }
+        } else {
+            status = 0x0001U; /* Invalid Opcode */
+        }
+    }
+
+    (void)ans_nvme_post_cqe_locked(board->ram, q, is_admin ? 0U : 1U, cid, res_cdw0, status);
+}
+
+static bool ans_nvme_submit_linear_locked(vphone_t8110_board_t *board, bool is_admin, uint32_t tag) {
+    ans_nvme_state_t *n = &board->ans_nvme;
+    nvme_queue_t *q = is_admin ? &n->admin_q : &n->io_q;
+    if (!q->active || q->sq_base == 0ULL || tag >= T8110_NVME_MAX_TAGS) return false;
+    uint8_t sqe[64];
+    if (!ans_ram_rw(board->ram, q->sq_base + (uint64_t)tag * 64ULL, sqe, sizeof(sqe), false)) return false;
+    ans_nvme_exec_cmd_locked(board, is_admin, (uint16_t)tag, sqe);
+    return true;
+}
+
+static void ans_nvme_submit_ring_locked(vphone_t8110_board_t *board, bool is_admin, uint32_t new_tail) {
+    ans_nvme_state_t *n = &board->ans_nvme;
+    nvme_queue_t *q = is_admin ? &n->admin_q : &n->io_q;
+    if (!q->active || q->sq_base == 0ULL || q->sq_depth == 0U || new_tail >= q->sq_depth) return;
+    q->sq_tail = new_tail;
+    uint32_t budget = q->sq_depth;
+    while (q->sq_head != q->sq_tail && budget-- > 0U) {
+        uint32_t slot = q->sq_head;
+        q->sq_head = (q->sq_head + 1U) % q->sq_depth;
+        uint8_t sqe[64];
+        if (!ans_ram_rw(board->ram, q->sq_base + (uint64_t)slot * 64ULL, sqe, sizeof(sqe), false)) break;
+        ans_nvme_exec_cmd_locked(board, is_admin, (uint16_t)slot, sqe);
+    }
+}
+
+static bool ans_nvme_aux_access_locked(ans_nvme_state_t *n, uint64_t ipa, bool is_write, uint64_t *inout_val) {
+    for (uint32_t i = 0U; i < n->aux_count; i++) {
+        if (n->aux_ipa[i] == ipa) {
+            if (is_write) n->aux_val[i] = (uint32_t)(*inout_val);
+            else *inout_val = (uint64_t)n->aux_val[i];
+            return true;
+        }
+    }
+    if (is_write) {
+        if (n->aux_count < T8110_NVME_AUX_SLOTS) {
+            uint32_t idx = n->aux_count++;
+            n->aux_ipa[idx] = ipa;
+            n->aux_val[idx] = (uint32_t)(*inout_val);
+        }
+    } else {
+        *inout_val = 0ULL;
+    }
+    return true;
+}
+
+static bool ans_nvme_word_read_locked(vphone_t8110_board_t *board, uint64_t off, uint32_t *out_w) {
+    ans_nvme_state_t *n = &board->ans_nvme;
+    /* CAP: MQES=64 (AppleANS3CGv2Controller::GetNVMeSPTMQueueEntries subtracts 1 from MQES+1 -> 64,
+     * matching /arm-io/ans/nvme-queue-entries=0x40 in SPTM validate_nvme_queue_entries),
+     * CQR=1, TO=1, CSS=NVM(1<<37), MPSMIN=0(4K), MPSMAX=2(16K). */
+    const uint64_t cap = 64ULL | (1ULL << 16) | (1ULL << 24) | (1ULL << 37) | (2ULL << 52);
+    switch (off) {
+    case 0x0000ULL: *out_w = (uint32_t)(cap & 0xffffffffULL); return true;
+    case 0x0004ULL: *out_w = (uint32_t)(cap >> 32); return true;
+    case 0x0008ULL: *out_w = 0x00010300U; return true; /* VS 1.3 */
+    case 0x000cULL:
+    case 0x0010ULL: *out_w = n->irq_masked ? 1U : 0U; return true;
+    case 0x0014ULL: *out_w = n->cc; return true;
+    case 0x001cULL: {
+        uint32_t csts = ((n->cc & 1U) != 0U && n->admin_q.active) ? 1U : 0U;
+        if (((n->cc >> 14) & 3U) != 0U) csts |= (2U << 2); /* SHST = shutdown complete */
+        *out_w = csts;
+        return true;
+    }
+    case 0x0024ULL: *out_w = n->aqa; return true;
+    case 0x0028ULL: *out_w = (uint32_t)(n->asq & 0xffffffffULL); return true;
+    case 0x002cULL: *out_w = (uint32_t)(n->asq >> 32); return true;
+    case 0x0030ULL: *out_w = (uint32_t)(n->acq & 0xffffffffULL); return true;
+    case 0x0034ULL: *out_w = (uint32_t)(n->acq >> 32); return true;
+    case 0x1200ULL: *out_w = (uint32_t)(n->iosq_bar & 0xffffffffULL); return true;
+    case 0x1204ULL: *out_w = (uint32_t)(n->iosq_bar >> 32); return true;
+    case 0x1208ULL: *out_w = (uint32_t)(n->iocq_bar & 0xffffffffULL); return true;
+    case 0x120cULL: *out_w = (uint32_t)(n->iocq_bar >> 32); return true;
+    case 0x1210ULL: *out_w = n->max_pend_cmds; return true;
+    case 0x1300ULL: *out_w = ((board->ans_asc.cpu_ctrl & 0x10U) != 0U) ? T8110_NVME_BOOT_MAGIC : 0U; return true;
+    case 0x13e8ULL: *out_w = n->sart_pwr_ctrl; return true;
+    case 0x24908ULL:
+    case 0x2813cULL: *out_w = n->linear_sq_en; return true;
+    case 0x28100ULL: *out_w = n->nvmmu_num; return true;
+    case 0x28108ULL: *out_w = (uint32_t)(n->nvmmu_asq_tcb & 0xffffffffULL); return true;
+    case 0x2810cULL: *out_w = (uint32_t)(n->nvmmu_asq_tcb >> 32); return true;
+    case 0x28110ULL: *out_w = (uint32_t)(n->nvmmu_iosq_tcb & 0xffffffffULL); return true;
+    case 0x28114ULL: *out_w = (uint32_t)(n->nvmmu_iosq_tcb >> 32); return true;
+    case 0x28120ULL: *out_w = 0U; return true; /* TCB invalidation completes synchronously */
+    default: {
+        uint64_t v = 0ULL;
+        (void)ans_nvme_aux_access_locked(n, VPHONE_T8110_ANS_NVME_BASE + off, false, &v);
+        *out_w = (uint32_t)v;
+        return true;
+    }
+    }
+}
+
+static bool ans_nvme_word_write_locked(vphone_t8110_board_t *board, uint64_t off, uint32_t val) {
+    ans_nvme_state_t *n = &board->ans_nvme;
+    switch (off) {
+    case 0x000cULL:
+        if ((val & 1U) != 0U) n->irq_masked = true;
+        return true;
+    case 0x0010ULL:
+        if ((val & 1U) != 0U) n->irq_masked = false;
+        return true;
+    case 0x0014ULL: {
+        n->cc = val;
+        if ((val & 1U) == 0U) {
+            memset(&n->admin_q, 0, sizeof(n->admin_q));
+            memset(&n->io_q, 0, sizeof(n->io_q));
+            n->active_tags = 0ULL;
+        } else if (!n->admin_q.active) {
+            uint32_t asq_depth = (n->aqa & 0xfffU) + 1U;
+            uint32_t acq_depth = ((n->aqa >> 16) & 0xfffU) + 1U;
+            if (asq_depth < 2U) asq_depth = 64U;
+            if (acq_depth < 2U) acq_depth = 64U;
+            memset(&n->admin_q, 0, sizeof(n->admin_q));
+            n->admin_q.active = true;
+            n->admin_q.irq_en = true;
+            n->admin_q.sq_base = n->asq;
+            n->admin_q.cq_base = n->acq;
+            n->admin_q.tcb_base = n->nvmmu_asq_tcb;
+            n->admin_q.sq_depth = asq_depth;
+            n->admin_q.cq_depth = acq_depth;
+            n->admin_q.cq_phase = 1U;
+            if (n->trace) {
+                fprintf(stderr, "[ANS-NVME] CC.EN=1 asq=0x%llx acq=0x%llx depth=%u/%u linear=%u mps=%u\n",
+                        (unsigned long long)n->asq, (unsigned long long)n->acq,
+                        asq_depth, acq_depth, n->linear_sq_en, (val >> 7) & 0xfU);
+            }
+        }
+        return true;
+    }
+    case 0x0024ULL: n->aqa = val; return true;
+    case 0x0028ULL: n->asq = (n->asq & 0xffffffff00000000ULL) | (uint64_t)val; return true;
+    case 0x002cULL: n->asq = (n->asq & 0x00000000ffffffffULL) | ((uint64_t)val << 32); return true;
+    case 0x0030ULL: n->acq = (n->acq & 0xffffffff00000000ULL) | (uint64_t)val; return true;
+    case 0x0034ULL: n->acq = (n->acq & 0x00000000ffffffffULL) | ((uint64_t)val << 32); return true;
+    case 0x1000ULL:
+        ans_nvme_submit_ring_locked(board, true, val);
+        return true;
+    case 0x1004ULL:
+        if (n->admin_q.active && val < n->admin_q.cq_depth) n->admin_q.cq_head = val;
+        return true;
+    case 0x1008ULL:
+        ans_nvme_submit_ring_locked(board, false, val);
+        return true;
+    case 0x100cULL:
+        if (n->io_q.active && val < n->io_q.cq_depth) n->io_q.cq_head = val;
+        return true;
+    case 0x1200ULL:
+        n->iosq_bar = (n->iosq_bar & 0xffffffff00000000ULL) | (uint64_t)val;
+        if (n->iosq_bar != 0ULL && n->iocq_bar != 0ULL) {
+            n->io_q.sq_base = n->iosq_bar;
+            if (!n->io_q.active) {
+                n->io_q.active = true;
+                n->io_q.irq_en = true;
+                n->io_q.cq_phase = 1U;
+            }
+        }
+        return true;
+    case 0x1204ULL:
+        n->iosq_bar = (n->iosq_bar & 0x00000000ffffffffULL) | ((uint64_t)val << 32);
+        n->io_q.sq_base = n->iosq_bar;
+        if (n->trace) fprintf(stderr, "[ANS-NVME] IOSQ_BAR=0x%llx\n", (unsigned long long)n->iosq_bar);
+        return true;
+    case 0x1208ULL:
+        n->iocq_bar = (n->iocq_bar & 0xffffffff00000000ULL) | (uint64_t)val;
+        return true;
+    case 0x120cULL:
+        n->iocq_bar = (n->iocq_bar & 0x00000000ffffffffULL) | ((uint64_t)val << 32);
+        n->io_q.cq_base = n->iocq_bar;
+        if (n->iosq_bar != 0ULL && n->iocq_bar != 0ULL && !n->io_q.active) {
+            n->io_q.active = true;
+            n->io_q.irq_en = true;
+            n->io_q.sq_base = n->iosq_bar;
+            n->io_q.cq_phase = 1U;
+            if (n->io_q.sq_depth == 0U) n->io_q.sq_depth = 65U;
+            if (n->io_q.cq_depth == 0U) n->io_q.cq_depth = 65U;
+        }
+        if (n->trace) fprintf(stderr, "[ANS-NVME] IOCQ_BAR=0x%llx\n", (unsigned long long)n->iocq_bar);
+        return true;
+    case 0x1210ULL: {
+        n->max_pend_cmds = val;
+        uint32_t iosq_d = (val & 0xffffU) + 1U;
+        uint32_t iocq_d = ((val >> 16) & 0xffffU) + 1U;
+        if (iosq_d >= 2U) n->io_q.sq_depth = iosq_d;
+        if (iocq_d >= 2U) n->io_q.cq_depth = iocq_d;
+        if (n->trace) fprintf(stderr, "[ANS-NVME] IOQA=0x%x (sq=%u cq=%u)\n", val, iosq_d, iocq_d);
+        return true;
+    }
+    case 0x13e8ULL: n->sart_pwr_ctrl = val; return true;
+    case 0x24908ULL:
+    case 0x2813cULL:
+        n->linear_sq_en = val;
+        if (n->trace) fprintf(stderr, "[ANS-NVME] LINEAR_SQ(0x%llx)=0x%x\n", (unsigned long long)off, val);
+        return true;
+    case 0x2490cULL:
+        if (n->trace) fprintf(stderr, "[ANS-NVME] LINEAR_ADMIN_DB tag=%u\n", val);
+        (void)ans_nvme_submit_linear_locked(board, true, val);
+        return true;
+    case 0x24910ULL:
+        if (n->trace) fprintf(stderr, "[ANS-NVME] LINEAR_IO_DB tag=%u\n", val);
+        (void)ans_nvme_submit_linear_locked(board, false, val);
+        return true;
+    case 0x28100ULL: n->nvmmu_num = val; return true;
+    case 0x28108ULL: n->nvmmu_asq_tcb = (n->nvmmu_asq_tcb & 0xffffffff00000000ULL) | (uint64_t)val; return true;
+    case 0x2810cULL:
+        n->nvmmu_asq_tcb = (n->nvmmu_asq_tcb & 0x00000000ffffffffULL) | ((uint64_t)val << 32);
+        n->admin_q.tcb_base = n->nvmmu_asq_tcb;
+        if (n->trace) fprintf(stderr, "[ANS-NVME] NVMMU_ASQ_TCB=0x%llx\n", (unsigned long long)n->nvmmu_asq_tcb);
+        return true;
+    case 0x28110ULL: n->nvmmu_iosq_tcb = (n->nvmmu_iosq_tcb & 0xffffffff00000000ULL) | (uint64_t)val; return true;
+    case 0x28114ULL:
+        n->nvmmu_iosq_tcb = (n->nvmmu_iosq_tcb & 0x00000000ffffffffULL) | ((uint64_t)val << 32);
+        n->io_q.tcb_base = n->nvmmu_iosq_tcb;
+        if (n->trace) fprintf(stderr, "[ANS-NVME] NVMMU_IOSQ_TCB=0x%llx\n", (unsigned long long)n->nvmmu_iosq_tcb);
+        return true;
+    case 0x28118ULL:
+        if (val < T8110_NVME_MAX_TAGS) n->active_tags &= ~(1ULL << val);
+        return true;
+    default: {
+        uint64_t v = (uint64_t)val;
+        if (n->trace) {
+            fprintf(stderr, "[ANS-NVME] aux W off=0x%llx val=0x%x\n", (unsigned long long)off, val);
+        }
+        return ans_nvme_aux_access_locked(n, VPHONE_T8110_ANS_NVME_BASE + off, true, &v);
+    }
+    }
+}
+
+static bool ans_nvme_access_locked(vphone_t8110_board_t *board, uint64_t ipa, uint32_t width,
+                                   bool is_write, uint64_t *inout_val,
+                                   bool *out_irq_changed, bool *out_next_irq) {
+    if (out_irq_changed) *out_irq_changed = false;
+    if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) return false;
+
+    ans_nvme_state_t *n = &board->ans_nvme;
+    if (ipa >= VPHONE_T8110_ANS_NVME_BASE && ipa + width <= VPHONE_T8110_ANS_NVME_BASE + VPHONE_T8110_ANS_NVME_SIZE) {
+        uint64_t off = ipa - VPHONE_T8110_ANS_NVME_BASE;
+        if (is_write) {
+            if (width == 4U) {
+                if (!ans_nvme_word_write_locked(board, off, (uint32_t)(*inout_val))) return false;
+            } else {
+                if (!ans_nvme_word_write_locked(board, off, (uint32_t)(*inout_val & 0xffffffffULL)) ||
+                    !ans_nvme_word_write_locked(board, off + 4ULL, (uint32_t)((*inout_val) >> 32))) return false;
+            }
+            bool next_irq = ans_nvme_irq_pending_locked(n);
+            if (next_irq != n->irq_level) {
+                n->irq_level = next_irq;
+                if (out_irq_changed) *out_irq_changed = true;
+                if (out_next_irq) *out_next_irq = next_irq;
+            }
+            return true;
+        }
+        if (width == 4U) {
+            uint32_t w = 0U;
+            if (!ans_nvme_word_read_locked(board, off, &w)) return false;
+            *inout_val = (uint64_t)w;
+        } else {
+            uint32_t lo = 0U, hi = 0U;
+            if (!ans_nvme_word_read_locked(board, off, &lo) ||
+                !ans_nvme_word_read_locked(board, off + 4ULL, &hi)) return false;
+            *inout_val = (uint64_t)lo | ((uint64_t)hi << 32);
+        }
+        return true;
+    }
+
+    /* Grounded ANS auxiliary register windows (ans reg[5], reg[6], reg[13]). */
+    return ans_nvme_aux_access_locked(n, ipa, is_write, inout_val);
+}
+
+static void ans_disk_close_locked(ans_nvme_state_t *n) {
+    if (n->disk_fd >= 0) {
+        close(n->disk_fd);
+        n->disk_fd = -1;
+    }
+    if (n->disk_mem) {
+        free(n->disk_mem);
+        n->disk_mem = NULL;
+    }
+    n->disk_size = 0ULL;
+    n->disk_readonly = false;
+}
+
+static bool find_media_window(uint64_t ipa, uint32_t width, uint64_t *out_off) {
+    /* Grounded D16AP media/codec windows disjoint from DART_GENERIC & PMGR bridges. */
+    static const struct { uint64_t base; uint64_t size; } k_media_wins[] = {
+        { 0x22b000000ULL,            0x03000000ULL },            /* /arm-io/isp upper (dart-isp classified earlier) */
+        { VPHONE_T8110_SCALER0_BASE, VPHONE_T8110_SCALER0_SIZE }, /* /arm-io/scaler0 reg[0] */
+        { 0x263204000ULL,            0x000004000ULL },            /* /arm-io/scaler0 reg[2] */
+        { 0x263210000ULL,            0x000004000ULL },            /* /arm-io/scaler0 reg[1] */
+        { VPHONE_T8110_JPEG0_BASE,   VPHONE_T8110_JPEG_SIZE },    /* /arm-io/jpeg0 */
+        { VPHONE_T8110_JPEG1_BASE,   VPHONE_T8110_JPEG_SIZE },    /* /arm-io/jpeg1 */
+        { 0x267050000ULL,            0x000008000ULL },            /* /arm-io/ave reg[2] */
+        { 0x267100000ULL,            0x00045c000ULL },            /* /arm-io/ave reg[0] */
+        { 0x267800000ULL,            0x000800000ULL },            /* /arm-io/ave reg[1] */
+        { VPHONE_T8110_AVD_BASE,     VPHONE_T8110_AVD_SIZE },     /* /arm-io/avd upper (dart-avd classified earlier) */
+        { VPHONE_T8110_APR_BASE,     VPHONE_T8110_APR_SIZE },     /* /arm-io/apr */
+    };
+    for (size_t i = 0U; i < sizeof(k_media_wins) / sizeof(k_media_wins[0]); i++) {
+        if (range_contains(k_media_wins[i].base, k_media_wins[i].size, ipa, width, out_off)) return true;
     }
     return false;
 }
@@ -1604,6 +3225,19 @@ vphone_t8110_mmio_target_t vphone_t8110_board_classify_mmio(uint64_t ipa, uint32
         return VPHONE_T8110_MMIO_ATC_PHY;
     if (range_contains(VPHONE_T8110_USB_DRD_BASE, VPHONE_T8110_USB_DRD_SIZE, ipa, width, out_offset))
         return VPHONE_T8110_MMIO_USB_DRD;
+    if (find_media_window(ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_MEDIA;
+    if (range_contains(VPHONE_T8110_ANS_ASC0_BASE, VPHONE_T8110_ANS_ASC0_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_ANS_ASC0;
+    if (range_contains(VPHONE_T8110_ANS_ASC1_BASE, VPHONE_T8110_ANS_ASC1_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_ANS_ASC1;
+    if (range_contains(VPHONE_T8110_SART_ANS_BASE, VPHONE_T8110_SART_ANS_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_SART_ANS;
+    if (range_contains(VPHONE_T8110_ANS_NVME_BASE, VPHONE_T8110_ANS_NVME_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_ANS_AUX0_BASE, VPHONE_T8110_ANS_AUX0_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_ANS_AUX1_BASE, VPHONE_T8110_ANS_AUX1_SIZE, ipa, width, out_offset) ||
+        range_contains(VPHONE_T8110_ANS_AUX2_BASE, VPHONE_T8110_ANS_AUX2_SIZE, ipa, width, out_offset))
+        return VPHONE_T8110_MMIO_ANS_NVME;
 
     return VPHONE_T8110_MMIO_NONE;
 }
@@ -1661,6 +3295,21 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
     b->cpu_start_ctx = cfg->cpu_start_ctx;
     b->pmgr_cores_released_mask = 1U; /* CPU 0 boots cold */
     vphone_t8110_ap_sysregs_set_wake_cb(&b->ap_sysregs, cfg->irq_wake_cb, cfg->irq_wake_ctx);
+
+    const bool trace_ans = (getenv("VPHONE_T8110_TRACE_ANS") != NULL);
+    sart3_init_locked(&b->sart_ans, trace_ans);
+    asc_rtkit_init_locked(&b->ans_asc, 0x1U /* ep 0x20 = ANS2Endpoint1 */, true, trace_ans);
+    b->ans_nvme.disk_fd = -1;
+    b->ans_nvme.trace = trace_ans;
+    if (cfg->ans_disk_path && cfg->ans_disk_path[0]) {
+        if (!vphone_t8110_board_attach_ans_disk_file(b, cfg->ans_disk_path, cfg->ans_disk_readonly, err_buf, err_cap)) {
+            vphone_t8110_board_destroy(b);
+            return NULL;
+        }
+    } else {
+        /* Default 4 MiB in-memory GPT disk (4 KiB sectors, Apple_APFS partition 1). */
+        (void)vphone_t8110_board_attach_default_gpt_disk(b, 4U * 1024U * 1024U);
+    }
 
     if (MACH_PORT_VALID(cfg->existing_ram_entry)) {
         b->ram = vphone_t8110_ram_wrap(cfg->existing_ram_entry, cfg->existing_ram_ptr,
@@ -1844,6 +3493,7 @@ void vphone_t8110_board_destroy(vphone_t8110_board_t *board) {
         vphone_t8110_ram_destroy(board->ram);
         board->ram = NULL;
     }
+    ans_disk_close_locked(&board->ans_nvme);
     vphone_t8110_uart_destroy(&board->uart);
     vphone_t8110_aic2_destroy(&board->aic);
     vphone_t8110_ap_sysregs_destroy(&board->ap_sysregs);
@@ -1888,6 +3538,10 @@ void vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_boar
     out_stats->paused = board->paused;
     out_stats->gfx_pmgr_active = pmgr_path_active_locked(board, PMGR_IDX_GFX);
     out_stats->dcp_pmgr_active = pmgr_path_active_locked(board, PMGR_IDX_DISP0_CPU0);
+    out_stats->ans_nvme_cmds = board->ans_nvme.cmds_total;
+    out_stats->ans_nvme_reads = board->ans_nvme.reads_total;
+    out_stats->ans_nvme_writes = board->ans_nvme.writes_total;
+    out_stats->ans_rtkit_ready = (board->ans_asc.rtk_phase >= 3U);
     pthread_mutex_unlock(&board->lock);
 
     pthread_mutex_lock(&board->aic.lock);
@@ -2145,7 +3799,7 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
     case VPHONE_T8110_MMIO_AES: {
         uint64_t val = 0ULL;
         pthread_mutex_lock(&board->lock);
-        bool ok = aes_access_locked(&board->aes, ipa, width, false, &val);
+        bool ok = aes_access_locked(board, ipa, width, false, &val, NULL, NULL);
         pthread_mutex_unlock(&board->lock);
         if (!ok) { record_unhandled(board, ipa); return false; }
         *out_val = val;
@@ -2156,7 +3810,7 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
         if (!find_spmi_window(ipa, width, &idx, &win, &off)) { record_unhandled(board, ipa); return false; }
         uint64_t val = 0ULL;
         pthread_mutex_lock(&board->lock);
-        bool ok = spmi_access_locked(&board->spmi[idx], win, off, width, false, &val);
+        bool ok = spmi_access_locked(&board->spmi[idx], win, off, width, false, &val, NULL, NULL);
         pthread_mutex_unlock(&board->lock);
         if (!ok) { record_unhandled(board, ipa); return false; }
         *out_val = val;
@@ -2336,6 +3990,60 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
         }
         pthread_mutex_unlock(&board->lock);
         *out_val = v;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_MEDIA: {
+        if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        uint64_t v = 0ULL;
+        if (ipa == 0x22b800000ULL && width == 4U) {
+            /* /arm-io/isp rISP_ISPVERSION: D16AP sensor-type 0xe9 expects fISPVersion == 0x0c in [31:16]. */
+            v = 0x000c0000ULL;
+        } else {
+            for (uint32_t i = 0U; i < board->media.slot_count; i++) {
+                if (board->media.slot_ipa[i] == ipa) {
+                    v = (uint64_t)board->media.slot_val[i];
+                    break;
+                }
+            }
+        }
+        pthread_mutex_unlock(&board->lock);
+        *out_val = v;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_ANS_ASC0:
+    case VPHONE_T8110_MMIO_ANS_ASC1: {
+        uint32_t win = (tgt == VPHONE_T8110_MMIO_ANS_ASC1) ? 1U : 0U;
+        uint64_t val = 0ULL;
+        bool irq_changed = false;
+        uint32_t irq_levels = 0U;
+        pthread_mutex_lock(&board->lock);
+        bool ok = asc_rtkit_access_locked(&board->ans_asc, win, off, width, false, &val, &irq_changed, &irq_levels);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        if (irq_changed) board_apply_asc_irqs(board, k_ans_asc_irqs, irq_levels);
+        *out_val = val;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_SART_ANS: {
+        uint64_t val = 0ULL;
+        pthread_mutex_lock(&board->lock);
+        bool ok = sart3_access_locked(&board->sart_ans, off, width, false, &val);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = val;
+        return true;
+    }
+    case VPHONE_T8110_MMIO_ANS_NVME: {
+        uint64_t val = 0ULL;
+        pthread_mutex_lock(&board->lock);
+        bool ok = ans_nvme_access_locked(board, ipa, width, false, &val, NULL, NULL);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        *out_val = val;
         return true;
     }
     case VPHONE_T8110_MMIO_NONE:
@@ -2653,20 +4361,27 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
     }
     case VPHONE_T8110_MMIO_AES: {
         uint64_t wval = val;
+        bool irq_changed = false;
+        bool next_irq = false;
         pthread_mutex_lock(&board->lock);
-        bool ok = aes_access_locked(&board->aes, ipa, width, true, &wval);
+        bool ok = aes_access_locked(board, ipa, width, true, &wval, &irq_changed, &next_irq);
         pthread_mutex_unlock(&board->lock);
         if (!ok) { record_unhandled(board, ipa); return false; }
+        if (irq_changed) vphone_t8110_aic2_set_line(&board->aic, VPHONE_T8110_IRQ_AES, next_irq);
         return true;
     }
     case VPHONE_T8110_MMIO_SPMI: {
         uint32_t idx = 0U, win = 0U;
         if (!find_spmi_window(ipa, width, &idx, &win, &off)) { record_unhandled(board, ipa); return false; }
         uint64_t wval = val;
+        bool irq_changed = false, next_irq = false;
         pthread_mutex_lock(&board->lock);
-        bool ok = spmi_access_locked(&board->spmi[idx], win, off, width, true, &wval);
+        bool ok = spmi_access_locked(&board->spmi[idx], win, off, width, true, &wval, &irq_changed, &next_irq);
         pthread_mutex_unlock(&board->lock);
         if (!ok) { record_unhandled(board, ipa); return false; }
+        if (irq_changed) {
+            (void)vphone_t8110_aic2_set_line(&board->aic, k_d16ap_spmi_descs[idx].irq, next_irq);
+        }
         return true;
     }
     case VPHONE_T8110_MMIO_AON_TIMER:
@@ -2870,6 +4585,62 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
         pthread_mutex_unlock(&board->lock);
         return true;
     }
+    case VPHONE_T8110_MMIO_MEDIA: {
+        if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) {
+            record_unhandled(board, ipa);
+            return false;
+        }
+        pthread_mutex_lock(&board->lock);
+        bool found = false;
+        for (uint32_t i = 0U; i < board->media.slot_count; i++) {
+            if (board->media.slot_ipa[i] == ipa) {
+                board->media.slot_val[i] = (uint32_t)val;
+                found = true;
+                break;
+            }
+        }
+        if (!found && board->media.slot_count < 256U) {
+            uint32_t s = board->media.slot_count++;
+            board->media.slot_ipa[s] = ipa;
+            board->media.slot_val[s] = (uint32_t)val;
+        }
+        pthread_mutex_unlock(&board->lock);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_ANS_ASC0:
+    case VPHONE_T8110_MMIO_ANS_ASC1: {
+        uint32_t win = (tgt == VPHONE_T8110_MMIO_ANS_ASC1) ? 1U : 0U;
+        uint64_t wval = val;
+        bool irq_changed = false;
+        uint32_t irq_levels = 0U;
+        pthread_mutex_lock(&board->lock);
+        bool ok = asc_rtkit_access_locked(&board->ans_asc, win, off, width, true, &wval, &irq_changed, &irq_levels);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        if (irq_changed) board_apply_asc_irqs(board, k_ans_asc_irqs, irq_levels);
+        return true;
+    }
+    case VPHONE_T8110_MMIO_SART_ANS: {
+        uint64_t wval = val;
+        pthread_mutex_lock(&board->lock);
+        bool ok = sart3_access_locked(&board->sart_ans, off, width, true, &wval);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        return true;
+    }
+    case VPHONE_T8110_MMIO_ANS_NVME: {
+        uint64_t wval = val;
+        bool irq_changed = false;
+        bool next_irq = false;
+        pthread_mutex_lock(&board->lock);
+        bool ok = ans_nvme_access_locked(board, ipa, width, true, &wval, &irq_changed, &next_irq);
+        pthread_mutex_unlock(&board->lock);
+        if (!ok) { record_unhandled(board, ipa); return false; }
+        if (irq_changed) {
+            (void)vphone_t8110_aic2_set_line(&board->aic, VPHONE_T8110_IRQ_ANS_NVME, next_irq);
+        }
+        return true;
+    }
     case VPHONE_T8110_MMIO_NONE:
     default:
         record_unhandled(board, ipa);
@@ -2882,6 +4653,77 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
 bool vphone_t8110_board_uart_rx(vphone_t8110_board_t *board, uint8_t byte) {
     if (!board) return false;
     return vphone_t8110_uart_receive(&board->uart, byte);
+}
+
+bool vphone_t8110_board_attach_ans_disk_memory(vphone_t8110_board_t *board,
+                                               const uint8_t *bytes,
+                                               size_t size,
+                                               bool readonly) {
+    if (!board || size == 0U || (size % T8110_NVME_BLOCK_BYTES) != 0U) return false;
+    uint8_t *copy = malloc(size);
+    if (!copy) return false;
+    if (bytes) memcpy(copy, bytes, size);
+    else memset(copy, 0, size);
+
+    pthread_mutex_lock(&board->lock);
+    ans_disk_close_locked(&board->ans_nvme);
+    board->ans_nvme.disk_mem = copy;
+    board->ans_nvme.disk_size = (uint64_t)size;
+    board->ans_nvme.disk_readonly = readonly;
+    pthread_mutex_unlock(&board->lock);
+    return true;
+}
+
+bool vphone_t8110_board_attach_ans_disk_file(vphone_t8110_board_t *board,
+                                             const char *path,
+                                             bool readonly,
+                                             char *err_buf,
+                                             size_t err_cap) {
+    if (!board || !path || !path[0]) {
+        board_set_err(err_buf, err_cap, "invalid ANS disk file path");
+        return false;
+    }
+    int flags = readonly ? O_RDONLY : O_RDWR;
+    int fd = open(path, flags);
+    if (fd < 0) {
+        board_set_err(err_buf, err_cap, strerror(errno));
+        return false;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)T8110_NVME_BLOCK_BYTES) {
+        close(fd);
+        board_set_err(err_buf, err_cap, "ANS disk file must be at least 4096 bytes");
+        return false;
+    }
+    uint64_t aligned_sz = ((uint64_t)st.st_size) & ~((uint64_t)T8110_NVME_BLOCK_BYTES - 1ULL);
+    pthread_mutex_lock(&board->lock);
+    ans_disk_close_locked(&board->ans_nvme);
+    board->ans_nvme.disk_fd = fd;
+    board->ans_nvme.disk_size = aligned_sz;
+    board->ans_nvme.disk_readonly = readonly;
+    pthread_mutex_unlock(&board->lock);
+    return true;
+}
+
+bool vphone_t8110_board_attach_default_gpt_disk(vphone_t8110_board_t *board, size_t size_bytes) {
+    if (!board) return false;
+    uint8_t *img = t8110_build_default_gpt_image(size_bytes);
+    if (!img) return false;
+    pthread_mutex_lock(&board->lock);
+    ans_disk_close_locked(&board->ans_nvme);
+    board->ans_nvme.disk_mem = img;
+    board->ans_nvme.disk_size = (uint64_t)size_bytes;
+    board->ans_nvme.disk_readonly = false;
+    pthread_mutex_unlock(&board->lock);
+    return true;
+}
+
+bool vphone_t8110_board_ans_sart_check(vphone_t8110_board_t *board, uint64_t pa, uint64_t len) {
+    if (!board) return false;
+    pthread_mutex_lock(&board->lock);
+    bool ok = sart3_check_locked(&board->sart_ans, pa, len);
+    pthread_mutex_unlock(&board->lock);
+    return ok;
 }
 
 int vphone_t8110_board_set_pmgr_gate(vphone_t8110_board_t *board, uint16_t gate_id, bool active, bool reset, uint64_t *out_epoch) {

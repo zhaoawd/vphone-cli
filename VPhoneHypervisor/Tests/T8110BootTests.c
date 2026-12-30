@@ -227,6 +227,8 @@ static void test2_ap_guard_decoder_walker_and_vbar_stub(void) {
     CHECK(dec.kind == VPHONE_T8110_INSN_GENTER && dec.imm == 31U, "decode genter #31");
     vphone_t8110_ap_decode_insn(0x00201400U, &dec);
     CHECK(dec.kind == VPHONE_T8110_INSN_GEXIT, "decode gexit");
+    vphone_t8110_ap_decode_insn(0x00201462U, &dec);
+    CHECK(dec.kind == VPHONE_T8110_INSN_APPLE_BARRIER, "decode Apple barrier 0x00201462");
     vphone_t8110_ap_decode_insn(0xd503201fU, &dec);
     CHECK(dec.kind == VPHONE_T8110_INSN_OTHER, "decode nop");
 
@@ -469,7 +471,7 @@ static void test3a_live_24a437_arm_init_gate(const char *fw_dir) {
            (unsigned long long)gs.last_stop_pc, gs.last_stop_sysreg);
 }
 
-static bool test3b_all_h26_milestones_reached(vphone_t8110_board_t *board, char *uart_buf, size_t uart_cap) {
+static bool test3b_all_h27_milestones_reached(vphone_t8110_board_t *board, char *uart_buf, size_t uart_cap) {
     size_t len = vphone_t8110_uart_copy_tx(vphone_t8110_board_uart(board), (uint8_t *)uart_buf, uart_cap - 1U);
     uart_buf[len] = '\0';
     if (strstr(uart_buf, "iBoot version:") == NULL) return false;
@@ -481,10 +483,23 @@ static bool test3b_all_h26_milestones_reached(vphone_t8110_board_t *board, char 
     if (strstr(uart_buf, "AppleIDV::start returning, result = 1") == NULL) return false;
     if (strstr(uart_buf, "AppleS5L8940XI2CController::start: smc-i2c1") == NULL) return false;
     if (strstr(uart_buf, "AppleStonehengeBPIC::start success") == NULL) return false;
+    /* H27 milestones: interrupt-driven SPMI gen2 -> PMU/RTC, APFS, ANS2 RTKit + CoastGuard NVMe -> BSD root. */
+    if (strstr(uart_buf, "AppleDialogSPMIPMU::start: Primary PMU detected") == NULL) return false;
+    if (strstr(uart_buf, "AppleARMRTC started!") == NULL) return false;
+    if (strstr(uart_buf, "apfs_module_start:") == NULL) return false;
+    if (strstr(uart_buf, "Found the ANS2Endpoint1") == NULL) return false;
+    if (strstr(uart_buf, "Successfully enabled NVMe CoastGuard") == NULL) return false;
+    if (strstr(uart_buf, "Successfully initialized NVMe drive") == NULL) return false;
+    if (strstr(uart_buf, "IOGUIDPartitionScheme/Container@1") == NULL) return false;
+    if (strstr(uart_buf, "BSD root: disk0s1, major 1, minor 1") == NULL) return false;
+    if (strstr(uart_buf, "apfs: mountroot called!") == NULL) return false;
 
     vphone_t8110_board_stats_t bs;
     vphone_t8110_board_get_stats(board, &bs);
-    if (bs.aic_events == 0ULL) return false;
+    if (bs.aic_events == 0ULL || !bs.ans_rtkit_ready ||
+        bs.ans_nvme_cmds < 10ULL || bs.ans_nvme_reads < 6ULL) {
+        return false;
+    }
 
     vphone_t8110_ap_sysregs_t *sr = vphone_t8110_board_ap_sysregs(board);
     for (uint32_t cid = 1U; cid < VPHONE_T8110_CPU_CORE_COUNT; cid++) {
@@ -510,6 +525,7 @@ static void test3b_live_24a437_xnu_6core_platform(const char *fw_dir, int run_in
     cfg.board_kind = VPHONE_HV_BOARD_T8110_D16AP;
     cfg.fw_dir = fw_dir;
     cfg.t8110_direct_boot = true;
+    cfg.t8110_boot_args = "serial=3 debug=0x14e -v keepsyms=1 rd=disk0s1";
     cfg.t8110_spawn_workers = false;
     cfg.cpu_count = VPHONE_T8110_CPU_CORE_COUNT; /* Full 6-core D16AP SMP: 4 Blizzard E + 2 Avalanche P */
     cfg.memory_bytes = VPHONE_T8110_DEFAULT_DIRECT_DRAM; /* 1 GiB + 64 MiB shadow arena (8 MiB/vCPU) */
@@ -554,7 +570,7 @@ static void test3b_live_24a437_xnu_6core_platform(const char *fw_dir, int run_in
         pthread_mutex_unlock(&ex.lock);
         if (early_exit) break;
 
-        if (test3b_all_h26_milestones_reached(board, uart_text, VPHONE_T8110_UART_TX_CAPTURE_CAP + 1U)) {
+        if (test3b_all_h27_milestones_reached(board, uart_text, VPHONE_T8110_UART_TX_CAPTURE_CAP + 1U)) {
             milestones_hit = true;
             break;
         }
@@ -608,13 +624,19 @@ static void test3b_live_24a437_xnu_6core_platform(const char *fw_dir, int run_in
           (unsigned long long)bs.sysreg_traps_unhandled, (unsigned long long)bs.aic_events,
           uart_len, gs.panic_message);
 
-    /* Strict H26 invariants: zero unhandled MMIO, zero unhandled sysregs, zero panics, all 6 cores online. */
+    /* Strict H27 invariants: zero unhandled MMIO, zero unhandled sysregs, zero panics, zero SPMI/NVRAM errors,
+     * ANS2 RTKit + CoastGuard NVMe online, BSD root disk0s1 + apfs mountroot reached, all 6 cores online. */
     CHECK(bs.unhandled_mmio == 0ULL, "expected strict unhandled_mmio==0, got %llu (last=0x%llx)",
           (unsigned long long)bs.unhandled_mmio, (unsigned long long)bs.last_unhandled_ipa);
     CHECK(bs.sysreg_traps_unhandled == 0ULL && bs.sysreg_traps_handled > 100000ULL,
           "unexpected sysreg stats: handled=%llu unhandled=%llu",
           (unsigned long long)bs.sysreg_traps_handled, (unsigned long long)bs.sysreg_traps_unhandled);
     CHECK(bs.aic_events > 0ULL, "expected live AIC2 hardware IRQ deliveries");
+    CHECK(bs.ans_rtkit_ready && bs.ans_nvme_cmds >= 10ULL && bs.ans_nvme_reads >= 6ULL,
+          "expected live ANS2 storage stats: rtk=%d cmds=%llu r=%llu",
+          bs.ans_rtkit_ready ? 1 : 0, (unsigned long long)bs.ans_nvme_cmds, (unsigned long long)bs.ans_nvme_reads);
+    CHECK(strstr(uart_text, "parity_rcv") == NULL && strstr(uart_text, "Failed to restore shadow") == NULL,
+          "unexpected SPMI parity or NVMe NVRAM error in UART output");
     CHECK(gs.panic_message[0] == '\0', "unexpected panic message: '%s'", gs.panic_message);
     CHECK(gs.txm_svc_count == 72ULL, "expected txm_svc_count=72, got %llu", (unsigned long long)gs.txm_svc_count);
     CHECK(gs.genter_count >= 10000ULL && gs.genter_count >= gs.gexit_count &&
@@ -651,12 +673,13 @@ static void test3b_live_24a437_xnu_6core_platform(const char *fw_dir, int run_in
     CHECK(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD,
           "leaked child process after Test 3B destroy");
 
-    printf("[PASS] Test 3B (run %d/%d): Live unmodified 24A437 D16AP 6-core SMP + platform boot in vphone-hv — "
-           "smp=6/6 mmio=(%llu/%llu unhandled=0) sysreg=(%llu/0) aic=%llu genter=%llu txm_svc=%llu "
-           "tlbi=%llu ipi_all=%llu uart_bytes=%zu panic=\"\"\n",
+    printf("[PASS] Test 3B (run %d/%d): Live unmodified 24A437 D16AP 6-core SMP + H27 SPMI/ANS2/NVMe/BSD-root boot — "
+           "smp=6/6 mmio=(%llu/%llu unhandled=0) sysreg=(%llu/0) aic=%llu ans=(rtk=%d cmds=%llu r=%llu) "
+           "genter=%llu txm_svc=%llu tlbi=%llu ipi_all=%llu uart_bytes=%zu panic=\"\"\n",
            run_index, total_runs,
            (unsigned long long)bs.mmio_reads, (unsigned long long)bs.mmio_writes,
            (unsigned long long)bs.sysreg_traps_handled, (unsigned long long)bs.aic_events,
+           bs.ans_rtkit_ready ? 1 : 0, (unsigned long long)bs.ans_nvme_cmds, (unsigned long long)bs.ans_nvme_reads,
            (unsigned long long)gs.genter_count, (unsigned long long)gs.txm_svc_count,
            (unsigned long long)gs.tlbi_flushes, (unsigned long long)total_ipi_reads, uart_len);
 }
