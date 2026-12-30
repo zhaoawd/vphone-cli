@@ -27,6 +27,7 @@ LIB_C_SRCS := vphone_hv_main.c vphone_hv_boot.c vphone_hv_dfu.c vphone_hv_mmio.c
               vphone_hv_pci_input.c vphone_hv_pci_snd.c \
               vphone_hv_pci_fs.c vphone_hv_pci_fs_inode.c vphone_hv_pci_power.c vphone_hv_pci_blkio.c $(BLKIO_SRCS) \
               vphone_hv_periph.c vphone_hv_snap.c vphone_hv_sep.c vphone_hv_sep_vcpu.c vphone_hv_psci.c \
+              vphone_hv_t8110_coproc.c vphone_hv_t8110_board.c vphone_hv_t8110_boot.c \
               vphone_hv_gdb.c \
               vphone_hv_usb.c vphone_hv_usb_transport.c vphone_hv_usb_xfer.c \
               vphone_hv_usb_rpc.c vphone_hv_usb_mux_plist.c vphone_hv_usb_pair.c vphone_hv_usb_mux_proto.c vphone_hv_usb_mux.c \
@@ -42,6 +43,7 @@ HDRS       := vphone_hv.h vphone_hv_main_internal.h vphone_hv_mmio_internal.h vp
               vphone_hv_gpu_internal.h vphone_hv_frame.h vphone_hv_ui.h \
               vphone_hv_avp_accel.h vphone_hv_avp_accel_internal.h \
               vphone_hv_gdb.h vphone_hv_usb.h vphone_hv_usb_internal.h vphone_hv_usb_ip.h vphone_hv_embed.h \
+              vphone_hv_t8110_coproc.h vphone_hv_t8110_board.h vphone_hv_t8110_boot.h \
               vphone_hv_unix.h \
               vphone_hv_blkio.h vphone_hv_blkio_options.h vphone_hv_blkio_internal.h vphone_hv_blkio_core.h \
               vphone_hv_blkio_nbd_internal.h
@@ -66,8 +68,8 @@ test-dt: $(OUT)/vphone_hv_fw.o
 T8110_SRC := $(wildcard T8110/*.swift)
 T8110_TESTS := $(wildcard Tests/T8110/*.swift)
 T8110_LAB := $(wildcard T8110/Lab/*.swift)
-T8110_COMMON := $(T8110_SRC) $(OUT)/vphone_hv_fw.o $(OUT)/vphone_hv_frame.o T8110/Bridge.h vphone_hv_mmio_access.h Makefile
-T8110_LINK := -lcompression -framework Hypervisor -framework Metal -framework IOSurface -framework QuartzCore
+T8110_COMMON := $(T8110_SRC) $(OUT)/vphone_hv_fw.o $(OUT)/vphone_hv_frame.o $(OUT)/vphone_hv_t8110_coproc.o $(OUT)/vphone_hv_qos.o T8110/Bridge.h vphone_hv_mmio_access.h vphone_hv_t8110_coproc.h Makefile
+T8110_LINK := -lcompression -lbsm -lpthread -framework Hypervisor -framework Metal -framework IOSurface -framework QuartzCore -framework CoreGraphics -framework ImageIO
 T8110_SWIFT := xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.2 \
                -module-cache-path "$(abspath $(OUT)/.build/T8110Modules)"
 
@@ -84,12 +86,18 @@ test-t8110-boot: $(OUT)/T8110Tests t8110-lab
 
 t8110-lab: $(OUT)/vphone-t8110-lab
 
-.PHONY: test-t8110-ap
-test-t8110-ap: $(OUT)/T8110Tests t8110-lab
+.PHONY: test-t8110-ap test-t8110-h26-ap
+test-t8110-ap test-t8110-h26-ap: $(OUT)/T8110Tests t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@$(OUT)/T8110Tests --boot "$(T8110_INPUTS)"
-	@zsh Tests/T8110/APEntry.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
+	@zsh Tests/T8110/APEntry.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" $(if $(filter test-t8110-h26-ap,$@),--h26)
 	@zsh Tests/T8110/APReadback.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
+
+.PHONY: test-t8110-h26-gfx
+test-t8110-h26-gfx: $(OUT)/T8110Tests t8110-lab
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@$(OUT)/T8110Tests --gfx "$(T8110_INPUTS)"
+	@zsh Tests/T8110/H26GFXEntry.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)"
 
 .PHONY: test-t8110-gfx test-t8110-gfx-repeat
 test-t8110-gfx test-t8110-gfx-repeat: $(OUT)/T8110Tests t8110-lab
@@ -338,12 +346,43 @@ test-qos:
 		Tests/QoSTests.c vphone_hv_qos.c -lpthread -o $(OUT)/QoSTests
 	@$(OUT)/QoSTests
 
-.PHONY: test-gpu-tasks
+.PHONY: test-gpu-tasks test-display-sink test-t8110-coproc test-t8110-hv-board test-t8110-hv-boot
 test-gpu-tasks: $(LIB)
 	@mkdir -p $(OUT)
 	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -fobjc-arc -fno-common $(ARCHFLAGS) \
 		Tests/GpuTaskTests.m $(LIB) $(LDFLAGS) -o $(OUT)/GpuTaskTests
 	@$(OUT)/GpuTaskTests
+
+test-display-sink: $(LIB)
+	@mkdir -p $(OUT)
+	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -fobjc-arc -fno-common $(ARCHFLAGS) \
+		Tests/DisplaySinkTests.m $(LIB) $(LDFLAGS) -o $(OUT)/DisplaySinkTests
+	@$(OUT)/DisplaySinkTests
+
+test-t8110-coproc: $(LIB) $(TARGET)
+	@mkdir -p $(OUT)
+	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -std=c11 -fno-common $(ARCHFLAGS) \
+		Tests/T8110CoprocTests.c $(LIB) $(LDFLAGS) -o $(OUT)/T8110CoprocTests
+	@$(OUT)/T8110CoprocTests "$(TARGET)"
+
+test-t8110-hv-board: $(LIB) $(TARGET)
+	@mkdir -p $(OUT)
+	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -std=c11 -fno-common $(ARCHFLAGS) \
+		Tests/T8110BoardTests.c $(LIB) $(LDFLAGS) -o $(OUT)/T8110BoardTests
+ifeq ($(CODESIGN),1)
+	codesign -s - --entitlements entitlements.plist -f $(OUT)/T8110BoardTests
+endif
+	@$(OUT)/T8110BoardTests "$(TARGET)"
+
+test-t8110-hv-boot: $(LIB) $(TARGET)
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@mkdir -p $(OUT)
+	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -std=c11 -fno-common $(ARCHFLAGS) \
+		Tests/T8110BootTests.c $(LIB) $(LDFLAGS) -o $(OUT)/T8110BootTests
+ifeq ($(CODESIGN),1)
+	codesign -s - --entitlements entitlements.plist -f $(OUT)/T8110BootTests
+endif
+	@$(OUT)/T8110BootTests "$(T8110_INPUTS)" $(if $(T8110_BOOT_REPEAT),--repeat $(T8110_BOOT_REPEAT))
 
 USB_SRCS := vphone_hv_usb.c vphone_hv_usb_transport.c vphone_hv_usb_xfer.c vphone_hv_usb_rpc.c \
             vphone_hv_usb_mux.c vphone_hv_usb_mux_proto.c vphone_hv_usb_mux_plist.c vphone_hv_usb_pair.c \
@@ -371,9 +410,9 @@ clean:
 	rm -rf $(OUT)/.build/T8110Modules $(OUT)/.build/G14P
 	rm -f $(OUT)/DeviceTreeTests $(OUT)/T8110Tests $(OUT)/vphone-t8110-lab $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o $(OUT)/ExclusiveGuest.o $(OUT)/GFXPermissionGuest.o
 	rm -f $(LIB_OBJS) $(MAIN_OBJ) $(LIB) $(TARGET) $(BENCH) $(OUT)/vphone_hv_bench.o $(BLKBENCH) $(OUT)/vphone_hv_blkbench.o \
-	  $(OUT)/PowerSourceTests $(OUT)/ShadowTLBITests $(OUT)/OwedFlushModel $(OUT)/TLBIStubTests $(OUT)/SepMboxTests $(OUT)/RamEntryTests $(OUT)/CodeCopyTests $(OUT)/VsockCreditTests $(OUT)/NvramBankTests $(OUT)/QoSTests $(OUT)/GpuTaskTests $(OUT)/UsbTransportTests $(OUT)/UsbIpTests $(OUT)/UsbExportTests $(OUT)/UsbExportTests-tsan $(OUT)/snapshot_tests \
+	  $(OUT)/PowerSourceTests $(OUT)/ShadowTLBITests $(OUT)/OwedFlushModel $(OUT)/TLBIStubTests $(OUT)/SepMboxTests $(OUT)/RamEntryTests $(OUT)/CodeCopyTests $(OUT)/VsockCreditTests $(OUT)/NvramBankTests $(OUT)/QoSTests $(OUT)/GpuTaskTests $(OUT)/DisplaySinkTests $(OUT)/T8110CoprocTests $(OUT)/T8110BoardTests $(OUT)/T8110BootTests $(OUT)/UsbTransportTests $(OUT)/UsbIpTests $(OUT)/UsbExportTests $(OUT)/UsbExportTests-tsan $(OUT)/snapshot_tests \
 	  $(addprefix $(OUT)/,blkio-tests blkio-tests-asan blkio-tests-tsan blkio-virtio-tests)
-	rm -rf $(addprefix $(OUT)/,blkio-tsan OwedFlushModel.dSYM blkio-tests.dSYM blkio-tests-asan.dSYM blkio-tests-tsan.dSYM blkio-virtio-tests.dSYM UsbTransportTests.dSYM GpuTaskTests.dSYM UsbIpTests.dSYM UsbExportTests.dSYM UsbExportTests-tsan.dSYM)
+	rm -rf $(addprefix $(OUT)/,blkio-tsan OwedFlushModel.dSYM blkio-tests.dSYM blkio-tests-asan.dSYM blkio-tests-tsan.dSYM blkio-virtio-tests.dSYM UsbTransportTests.dSYM GpuTaskTests.dSYM DisplaySinkTests.dSYM T8110CoprocTests.dSYM T8110BoardTests.dSYM T8110BootTests.dSYM UsbIpTests.dSYM UsbExportTests.dSYM UsbExportTests-tsan.dSYM)
 
 test-snapshot: $(OUT)/libvphone_hv.a Tests/SnapshotTests.c
 	$(CC) $(CFLAGS) Tests/SnapshotTests.c $(OUT)/libvphone_hv.a $(LDFLAGS) -o $(OUT)/snapshot_tests

@@ -36,19 +36,42 @@ struct VPhoneAPMemory {
         let span: Int
     }
 
+    static let defaultVirtualBase: UInt64 = 0xFFFF_FE00_0000_0000
+    /// D16AP SPTM programs TCR_EL1.T1SZ = 25 (39-bit TTBR1 VA space, 0xFFFF_FF80_0000_0000..).
+    /// SPTM, TXM, and KernelCache are linked under L1 slot 7 (0xFFFF_FFF0_0000_0000).
+    static let d16VirtualBase: UInt64 = 0xFFFF_FFF0_0000_0000
+
     let ram: VPhoneDeviceRAM
+    let virtualBase: UInt64
+    let deviceTreeTemplate: Data
+    let shadowArenaBase: UInt64?
+    let shadowArenaBytes: Int
     let report: Report
     let permissions: [Permission]
 
-    init(_ plan: VPhoneD16BootPlan, bytes: Int = 256 << 20) throws {
+    static let commandLineOffset = 0x6C
+    static let commandLineCapacity = 608
+
+    init(_ plan: VPhoneD16BootPlan, bytes: Int = 256 << 20, virtualBase va: UInt64 = defaultVirtualBase,
+         includeBootProperties: Bool = false, includeUATCarveouts: Bool = false,
+         includeDARTIDs: Bool = false, reserveShadowArena: Bool = false,
+         shadowArenaPages: Int = VPhoneAPShadow.arenaPages,
+         markBootCPURunning: Bool = false, seedEntropy: Bool = false, seedNVRAM: Bool = false,
+         includePlatformProperties: Bool = false, commandLine: String = "") throws {
         let page = VPhoneDeviceRAM.pageSize
         let base: UInt64 = 0x8_0000_0000
-        let va: UInt64 = 0xFFFF_FE00_0000_0000
-        guard bytes > 64 << 20, bytes <= 512 << 20, bytes.isMultiple(of: page),
+        let carveoutBytes = includeUATCarveouts ? (1 << 20) : 0
+        let shadowBytes = reserveShadowArena ? shadowArenaPages * page : 0
+        let dramBytes = bytes - carveoutBytes - shadowBytes
+        self.virtualBase = va
+        shadowArenaBase = reserveShadowArena ? (base + UInt64(dramBytes)) : nil
+        shadowArenaBytes = shadowBytes
+        guard bytes > 64 << 20, bytes <= 2048 << 20, bytes.isMultiple(of: page),
               let template = plan.payloads["DeviceTree"], let trust = plan.payloads["StaticTrustCache"],
               let monitor = plan.images["Ap,SecurePageTableMonitor"] else {
             throw VPhoneT8110Error("Invalid AP diagnostic inputs")
         }
+        deviceTreeTemplate = template
         let ram = try VPhoneDeviceRAM(base: base, size: bytes)
         self.ram = ram
         let images = ["TXM": "Ap,TrustedExecutionMonitor", "BootKC": "KernelCache",
@@ -84,7 +107,7 @@ struct VPhoneAPMemory {
         var addresses = [String: UInt64]()
         func place(_ name: String, _ span: Int, _ data: Data, part: Part? = nil) throws {
             guard span > 0, span.isMultiple(of: page), data.count <= span, addresses[name] == nil,
-                  cursor + UInt64(span) <= base + UInt64(bytes) else {
+                  cursor + UInt64(span) <= base + UInt64(dramBytes) else {
                 throw VPhoneT8110Error("Invalid AP extent for \(name)")
             }
             if !data.isEmpty { try ram.store(data, at: cursor) }
@@ -94,7 +117,7 @@ struct VPhoneAPMemory {
             cursor += UInt64(span)
         }
         func align(_ count: Int) -> Int { (count + page - 1) & ~(page - 1) }
-        let dtSlot = align(template.count + page)
+        let dtSlot = align(template.count + page * (includePlatformProperties ? 4 : (includeDARTIDs ? 2 : 1)))
         let order = ["TXM-ro", "TXM-rx", "TXM-bx", "TrustCache", "BootKC-rx", "BootKC-bx", "BootKC-ro",
                      "BootKC-rs", "DeviceTree", "SPTM-ro", "SPTM-rx", "SPTM-rw", "SPTM-le",
                      "TXM-rw", "TXM-le", "BootKC-rw", "BootKC-le"]
@@ -122,8 +145,16 @@ struct VPhoneAPMemory {
                   $0.fileOffset == Int($0.address - start)
               }) else { throw VPhoneT8110Error("Unexpected non-linear monitor placement") }
 
-        let tree = try VPhoneD16Board.handoff(template, base: base, size: UInt64(bytes),
-                                              regions: regions, references: references)
+        let uatBase: UInt64? = includeUATCarveouts ? (base + UInt64(dramBytes + shadowBytes)) : nil
+        let tree = try VPhoneD16Board.handoff(template, base: base, size: UInt64(dramBytes),
+                                              regions: regions, references: references,
+                                              includeBootProperties: includeBootProperties,
+                                              uatCarveoutBase: uatBase,
+                                              includeDARTIDs: includeDARTIDs,
+                                              markBootCPURunning: markBootCPURunning,
+                                              seedEntropy: seedEntropy,
+                                              seedNVRAM: seedNVRAM,
+                                              includePlatformProperties: includePlatformProperties)
         guard tree.count <= dtSlot else { throw VPhoneT8110Error("AP device tree outgrew the reserved slot") }
         try ram.store(tree, at: dt)
 
@@ -134,11 +165,18 @@ struct VPhoneAPMemory {
         header.putLE(UInt16(2), at: 2)
         header.putLE(va, at: 8)
         header.putLE(base, at: 16)
-        header.putLE(UInt64(bytes), at: 24)
+        header.putLE(UInt64(dramBytes), at: 24)
         header.putLE(cursor, at: 32)
         header.putLE(va + (dt - base), at: 0x60)
         header.putLE(UInt32(tree.count), at: 0x68)
-        header.putLE(UInt64(bytes), at: 0x478)
+        if !commandLine.isEmpty {
+            let utf8 = Array(commandLine.utf8)
+            guard utf8.count < Self.commandLineCapacity, !utf8.contains(0) else {
+                throw VPhoneT8110Error("Invalid AP boot_args command line")
+            }
+            header.replaceSubrange(Self.commandLineOffset ..< Self.commandLineOffset + utf8.count, with: utf8)
+        }
+        header.putLE(UInt64(dramBytes), at: 0x478)
         try ram.store(header, at: args)
         for i in regions.indices {
             if regions[i].name == "DeviceTree" { regions[i].payloadBytes = tree.count }

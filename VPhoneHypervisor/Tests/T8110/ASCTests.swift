@@ -453,6 +453,7 @@ private func testDCPSyslog(_ started: VPhoneASCFIFOTrace, _ buffers: VPhoneDCPSe
 
 func testASC() throws {
     try testASCIOPMailbox()
+    try testGFXRTKitMailbox()
     try testRTKit()
     var asc = VPhoneASCMailbox()
     try check(try asc.read(0x48, 4) == 2)
@@ -549,4 +550,253 @@ private func testRTKit() throws {
     try gfx.write(0x44, 4, 16)
     try expect(0x0010_0000_000C_000B)
     try rejects { try send(0x0081_0008_5555_0000, 0x20) }
+}
+
+private func testGFXRTKitMailbox() throws {
+    let read = VPhoneASCFIFOTrace.Pair(offset: 0x4810, first: nil, second: nil)
+    let builtIn: Range<UInt64> = 0x8_000F_0000 ..< 0x8_000F_8000
+    var peer = try VPhoneASCFIFOTrace()
+    try peer.wake()
+    try check(peer.transfer(.init(offset: 0x4820, first: 0x0010_0000_000C_000C, second: 0)) != nil)
+    try peer.replyToHello()
+    try check(peer.transfer(read)?.0 == 0x0060_0000_0000_0220)
+    try check(peer.transfer(read)?.0 == 0x0020_0000_000C_000C)
+
+    // Advertise exact observed G14P endpoint map: [0, 1, 32, 33] (pages [3, 3]).
+    try check(peer.transfer(.init(offset: 0x4820, first: 0x0080_0000_0000_0003, second: 0)) != nil)
+    try peer.replyToMap()
+    try check(peer.transfer(read)?.0 == 0x0080_0000_0000_0001)
+    try check(peer.transfer(.init(offset: 0x4820, first: 0x0088_0001_0000_0003, second: 0)) != nil)
+    try peer.replyToMap()
+    try check(peer.transfer(read)?.0 == 0x0088_0001_0000_0000)
+    try check(peer.map.complete && peer.map.pages == [3, 3] && peer.map.endpoints == [0, 1, 32, 33])
+
+    // Reject crashlog announcement before STARTEP(1) is sent and consumed by IOP.
+    let validCrash: UInt64 = 0x0010_8008_000F_0000
+    var early = peer
+    try check(early.transfer(.init(offset: 0x4820, first: validCrash, second: 1)) != nil)
+    try early.acceptGFXCrashlog(builtIn: builtIn)
+    try check(try early.pendingMessages().count == 1)
+
+    // startSystemEndpoints() selects only [1] (crashlog) on G14P.
+    try peer.startSystemEndpoints()
+    try check(peer.requestedSystemEndpoints == [1] && peer.messagesForIOP == 1)
+    var unconsumed = peer
+    try check(unconsumed.transfer(.init(offset: 0x4820, first: validCrash, second: 1)) != nil)
+    try unconsumed.acceptGFXCrashlog(builtIn: builtIn)
+    try check(try unconsumed.pendingMessages().count == 1)
+    try check(peer.transfer(read)?.0 == 0x0050_0001_0000_0002)
+
+    // Reject malformed GFX crashlog announcements (wrong ep, type, size, alignment, or base).
+    for (word, ep): (UInt64, UInt64) in [
+        (validCrash, 0),
+        (validCrash, 4),
+        (0x0020_8008_000F_0000, 1),
+        (0x0011_0008_000F_0000, 1),
+        (0x0010_0008_000F_0000, 1),
+        (0x0010_8008_000F_0001, 1),
+        (0x0010_8008_000F_1000, 1),
+        (0x0010_8008_000F_C000, 1),
+        (0x0010_8000_0000_0000, 1),
+    ] {
+        var bad = peer
+        try check(bad.transfer(.init(offset: 0x4820, first: word, second: ep)) != nil)
+        try bad.acceptGFXCrashlog(builtIn: builtIn)
+        try check(try bad.pendingMessages() == [.init(endpoint: UInt8(ep), data: word)] && bad.messagesForIOP == 0)
+    }
+
+    // Valid built-in _RTK_EXT_SHD_DTA crashlog announcement is accepted with zero AP reply, and rejects duplicates.
+    try check(peer.transfer(.init(offset: 0x4820, first: validCrash, second: 1)) != nil)
+    try peer.acceptGFXCrashlog(builtIn: builtIn)
+    try check(try peer.pendingMessages().isEmpty && peer.messagesForIOP == 0)
+    try check(peer.receivedByAP.last == .init(endpoint: 1, data: validCrash))
+    var duplicate = peer
+    try check(duplicate.transfer(.init(offset: 0x4820, first: validCrash, second: 1)) != nil)
+    try duplicate.acceptGFXCrashlog(builtIn: builtIn)
+    try check(try duplicate.pendingMessages().count == 1)
+
+    // Reject startGraphicsEndpoint and sendGraphicsMessage before power == .online.
+    try peer.startGraphicsEndpoint(0x20)
+    try peer.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: 0x20)
+    try check(peer.messagesForIOP == 0)
+
+    // Complete power state machine -> .online.
+    let iopOn: UInt64 = 7 << 52 | 0x20
+    let apOn: UInt64 = 11 << 52 | 0x20
+    try check(peer.transfer(.init(offset: 0x4820, first: iopOn, second: 0)) != nil)
+    try peer.advancePower()
+    try check(peer.power == .waitingForAP && peer.transfer(read)?.0 == apOn)
+    try check(peer.transfer(.init(offset: 0x4820, first: apOn, second: 0)) != nil)
+    try peer.advancePower()
+    try check(peer.power == .online && peer.messagesForIOP == 0)
+
+    // startGraphicsEndpoint admits only advertised graphics endpoints (0x20, 0x21) once each.
+    for rejected: UInt8 in [0, 1, 4, 35, 55] {
+        try peer.startGraphicsEndpoint(rejected)
+        try check(peer.messagesForIOP == 0)
+    }
+    for ep: UInt8 in [0x20, 0x21] {
+        var session = peer
+        // sendGraphicsMessage must not fire before STARTEP(ep) is consumed.
+        try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
+        try check(session.messagesForIOP == 0)
+        try session.startGraphicsEndpoint(ep)
+        try check(session.messagesForIOP == 1)
+        try session.startGraphicsEndpoint(ep)
+        try check(session.messagesForIOP == 1)
+        try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
+        try check(session.messagesForIOP == 1)
+        try check(session.transfer(read)?.0 == (0x0050_0000_0000_0002 | UInt64(ep) << 32))
+        try session.startGraphicsEndpoint(ep)
+        try check(session.messagesForIOP == 0)
+        // Once STARTEP(ep) is consumed, sendGraphicsMessage admits exactly one payload on ep.
+        for badEp: UInt8 in [0, 1, 4, 35, 55] {
+            try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: badEp)
+            try check(session.messagesForIOP == 0)
+        }
+        try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
+        try check(session.messagesForIOP == 1)
+        try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
+        try check(session.messagesForIOP == 1)
+        let received = session.transfer(read)
+        try check(received?.0 == 0x0081_0FA0_0000_0000 && received?.1 == UInt64(ep))
+        try session.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: ep)
+        try check(session.messagesForIOP == 0)
+    }
+
+    // Quiesce handshake (`IOP_PWR_STATE(0x201)` -> `IOP_PWR_ACK(0x201)`) and sleep-drain IOP controls.
+    var quiesce = peer
+    try quiesce.acceptQuiesceAck() // no-op before requestQuiesce is sent/consumed
+    try check(quiesce.power == .online)
+    try quiesce.requestQuiesce()
+    try check(quiesce.messagesForIOP == 1)
+    try quiesce.requestQuiesce() // duplicate ignored while pending
+    try check(quiesce.messagesForIOP == 1)
+    try check(quiesce.transfer(read)?.0 == VPhoneASCFIFOTrace.quiesceRequest)
+    try quiesce.requestQuiesce() // duplicate ignored after consumption
+    try check(quiesce.messagesForIOP == 0)
+    // Wrong power ACK stays pending and leaves power == .online.
+    var badAck = quiesce
+    try check(badAck.transfer(.init(offset: 0x4820, first: 7 << 52 | 0x20, second: 0)) != nil)
+    try badAck.acceptQuiesceAck()
+    try check(badAck.power == .online && (try badAck.pendingMessages().count == 1))
+    // Matching IOP_PWR_ACK(0x201) transitions power to .quiesced.
+    try check(quiesce.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.quiesceAck, second: 0)) != nil)
+    try quiesce.acceptQuiesceAck()
+    try check(quiesce.power == .quiesced && (try quiesce.pendingMessages().isEmpty))
+    try check(quiesce.receivedByAP.last == .init(endpoint: 0, data: VPhoneASCFIFOTrace.quiesceAck))
+    try quiesce.requestQuiesce()
+    try check(quiesce.messagesForIOP == 0)
+
+    let ascDevice = VPhoneD16Device(compatible: "iop,ascwrap-v4",
+                                    windows: [.init(index: 0, base: 0x2_0640_0000, size: 0x6C000)],
+                                    interrupts: [], mappers: [], clockGates: [], powerGates: [])
+    var defaultIOP = try VPhoneASCIOP(ascDevice, profile: .fifo)
+    try check(defaultIOP.access(ipa: 0x2_0640_1014, write: 2) == nil)
+    try check(defaultIOP.drainInbox(ipa: 0x2_0640_0818, pending: false) == nil)
+    var sleepIOP = try VPhoneASCIOP(ascDevice, profile: .fifo, allowSleepDrain: true)
+    try check(sleepIOP.access(ipa: 0x2_0640_1014, write: nil) == nil)
+    try check(sleepIOP.access(ipa: 0x2_0640_1014, write: 4) == nil)
+    try check(sleepIOP.access(ipa: 0x2_0640_1014, write: 2) == 2 && sleepIOP.ipiB == 2)
+    try check(sleepIOP.drainInbox(ipa: 0x2_0640_0818, pending: true) == nil)
+    try check(sleepIOP.drainInbox(ipa: 0x2_0640_081C, pending: false) == nil)
+    try check(sleepIOP.drainInbox(ipa: 0x2_0640_0818, pending: false) == 0)
+
+    // H10: Post-quiesce 0x8114 outbox status restore with hardware pointer advance
+    // and full post-cold-reset RTKit wake re-handshake (HELLO -> EPMAP -> IOP_PWR_ACK -> STARTEP).
+    var wakeRejectOnline = peer
+    try rejects { try wakeRejectOnline.beginWakeHandshake() }
+
+    // Save 0x8114 BEFORE IOP_PWR_ACK(0x201) advances outbox head/tail, then restore after quiesce.
+    var wakePeer = peer
+    try wakePeer.requestQuiesce()
+    try check(wakePeer.transfer(read)?.0 == VPhoneASCFIFOTrace.quiesceRequest)
+    let savedStatus = wakePeer.access(.init(offset: 0x8114, width: 4, store: nil))
+    try check(savedStatus != nil)
+    try check(wakePeer.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.quiesceAck, second: 0)) != nil)
+    try wakePeer.acceptQuiesceAck()
+    try check(wakePeer.power == .quiesced)
+    // Wrong word or overflow bit is rejected even while quiesced.
+    try check(wakePeer.access(.init(offset: 0x8114, width: 4, store: (savedStatus ?? 0) ^ 1)) == nil)
+    try check(wakePeer.access(.init(offset: 0x8114, width: 4, store: (savedStatus ?? 0) | 0x40000)) == nil)
+    // Exact saved word restores enabled bit despite head/tail advancing during IOP_PWR_ACK(0x201).
+    let restoredStatus = wakePeer.access(.init(offset: 0x8114, width: 4, store: savedStatus))
+    try check(restoredStatus != nil && restoredStatus != savedStatus &&
+              ((restoredStatus ?? 0) & ~0xFF00) == ((savedStatus ?? 0) & ~0xFF00))
+
+    try wakePeer.beginWakeHandshake()
+    try rejects { try wakePeer.beginWakeHandshake() }
+    // Wrong message while awaiting HELLO stays pending.
+    var wrongHello = wakePeer
+    try check(wrongHello.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.wakeAck, second: 0)) != nil)
+    try wrongHello.advanceWakeHandshake(endpoints: [0x20, 0x21])
+    try check(wrongHello.power == .quiesced && wrongHello.messagesForIOP == 0 && (try wrongHello.pendingMessages().count == 1))
+
+    // Complete HELLO -> HELLO_REPLY -> EPMAP[0..1] -> EPMAP_ACK[0..1] -> IOP_PWR_ACK(0x20) -> serialized STARTEP(32, 33).
+    try check(wakePeer.transfer(.init(offset: 0x4820, first: 1 << 52 | 12 << 16 | 12, second: 0)) != nil)
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21])
+    try check(wakePeer.power == .quiesced && wakePeer.transfer(read)?.0 == (2 << 52 | 12 << 16 | 12))
+    try check(wakePeer.transfer(.init(offset: 0x4820, first: 8 << 52 | 0x3, second: 0)) != nil)
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21])
+    try check(wakePeer.transfer(read)?.0 == (8 << 52 | 1))
+    try check(wakePeer.transfer(.init(offset: 0x4820, first: 8 << 52 | 1 << 51 | 1 << 32 | 0x3, second: 0)) != nil)
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21])
+    try check(wakePeer.transfer(read)?.0 == (8 << 52 | 1 << 51 | 1 << 32))
+    // Wrong power ACK stays pending while awaiting IOP_PWR_ACK(0x20).
+    var wrongWakeAck = wakePeer
+    try check(wrongWakeAck.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.quiesceAck, second: 0)) != nil)
+    try wrongWakeAck.advanceWakeHandshake(endpoints: [0x20, 0x21])
+    try check(wrongWakeAck.power == .quiesced && (try wrongWakeAck.pendingMessages().count == 1))
+    // Matching IOP_PWR_ACK(0x20) queues STARTEP(0x20) first, then STARTEP(0x21) after consumption, then .online.
+    try check(wakePeer.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.wakeAck, second: 0)) != nil)
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21, 0x23])
+    try check(wakePeer.power == .quiesced && wakePeer.messagesForIOP == 1)
+    try check(wakePeer.transfer(read)?.0 == (5 << 52 | 0x20 << 32 | 2))
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21, 0x23])
+    try check(wakePeer.power == .quiesced && wakePeer.messagesForIOP == 1)
+    try check(wakePeer.transfer(read)?.0 == (5 << 52 | 0x21 << 32 | 2))
+    try wakePeer.advanceWakeHandshake(endpoints: [0x20, 0x21, 0x23])
+    try check(wakePeer.power == .online && wakePeer.messagesForIOP == 0 && (try wakePeer.pendingMessages().isEmpty))
+
+    // H11: Firmware-initiated AGX host notification (ep 0x20: 0x0042_0000_0000_0000)
+    // and multi-step ep 0x21 doorbell delivery while ep 0x20 remains one-shot.
+    var earlyNotify = peer
+    try check(earlyNotify.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.agxHostNotification, second: 0x20)) != nil)
+    try earlyNotify.acceptGraphicsNotification()
+    try check(try earlyNotify.pendingMessages().count == 1)
+
+    var h11Peer = peer
+    try h11Peer.startGraphicsEndpoint(0x20)
+    try check(h11Peer.transfer(read)?.0 == (5 << 52 | 0x20 << 32 | 2))
+    try h11Peer.startGraphicsEndpoint(0x21)
+    try check(h11Peer.transfer(read)?.0 == (5 << 52 | 0x21 << 32 | 2))
+    for (word, ep): (UInt64, UInt64) in [
+        (0x0041_0000_0000_0000, 0x20),
+        (0x0042_0000_0000_0001, 0x20),
+        (VPhoneASCFIFOTrace.agxHostNotification, 0x21),
+        (VPhoneASCFIFOTrace.agxHostNotification, 0),
+    ] {
+        var bad = h11Peer
+        try check(bad.transfer(.init(offset: 0x4820, first: word, second: ep)) != nil)
+        try bad.acceptGraphicsNotification()
+        try check(try bad.pendingMessages() == [.init(endpoint: UInt8(ep), data: word)] && bad.messagesForIOP == 0)
+    }
+    try check(h11Peer.transfer(.init(offset: 0x4820, first: VPhoneASCFIFOTrace.agxHostNotification, second: 0x20)) != nil)
+    try h11Peer.acceptGraphicsNotification()
+    try check(try h11Peer.pendingMessages().isEmpty && h11Peer.messagesForIOP == 0)
+    try check(h11Peer.receivedByAP.last == .init(endpoint: 0x20, data: VPhoneASCFIFOTrace.agxHostNotification))
+
+    // ep 0x20 stays one-shot even if allowMultiple is requested; ep 0x21 supports multi-step doorbells when opted in.
+    try h11Peer.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: 0x20)
+    try check(h11Peer.transfer(read)?.0 == 0x0081_0FA0_0000_0000)
+    try h11Peer.sendGraphicsMessage(0x0081_0FA0_0000_0000, endpoint: 0x20, allowMultiple: true)
+    try check(h11Peer.messagesForIOP == 0)
+    try h11Peer.sendGraphicsMessage(0x0084_0000_0000_0000, endpoint: 0x21)
+    try h11Peer.sendGraphicsMessage(0x0087_0000_0000_0000, endpoint: 0x21, allowMultiple: true)
+    try check(h11Peer.messagesForIOP == 1)
+    try check(h11Peer.transfer(read)?.0 == 0x0084_0000_0000_0000)
+    try h11Peer.sendGraphicsMessage(0x0087_0000_0000_0000, endpoint: 0x21, allowMultiple: false)
+    try check(h11Peer.messagesForIOP == 0)
+    try h11Peer.sendGraphicsMessage(0x0087_0000_0000_0000, endpoint: 0x21, allowMultiple: true)
+    try check(h11Peer.messagesForIOP == 1 && h11Peer.transfer(read)?.0 == 0x0087_0000_0000_0000)
 }

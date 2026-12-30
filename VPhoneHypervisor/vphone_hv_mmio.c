@@ -17,6 +17,17 @@ static uint32_t pl_id_read(uint32_t id0, uint32_t id2, uint64_t off) {
 }
 
 static uint64_t mmio_read(const vphone_hv_vmm_ctx_t *vctx, uint64_t ipa, uint32_t sz) {
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP) {
+        uint64_t val = 0ULL;
+        if (vphone_hv_g_t8110_board &&
+            vphone_t8110_board_mmio_read(vphone_hv_g_t8110_board, ipa, sz, &val)) {
+            return val;
+        }
+        if (vphone_hv_g_verbose) {
+            fprintf(stderr, "[T8110 UNHANDLED R] ipa=0x%llx sz=%u\n", (unsigned long long)ipa, sz);
+        }
+        return 0ULL;
+    }
     if (ipa >= VPHONE_SEP_MBOX_BASE && ipa < VPHONE_SEP_MBOX_BASE + 0x1000ULL) {
         if (vphone_hv_g_sep) { vphone_sep_ensure_started(vctx); return vphone_sep_mmio_read(vphone_hv_g_sep, ipa, sz); }
         return 0;
@@ -83,6 +94,17 @@ static uint64_t mmio_read(const vphone_hv_vmm_ctx_t *vctx, uint64_t ipa, uint32_
 }
 
 static void mmio_write(const vphone_hv_vmm_ctx_t *vctx, uint64_t ipa, uint32_t sz, uint64_t val, uint64_t pc, uint32_t cpu_id) {
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP) {
+        if (vphone_hv_g_t8110_board &&
+            vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board, ipa, sz, val)) {
+            return;
+        }
+        if (vphone_hv_g_verbose) {
+            fprintf(stderr, "[T8110 UNHANDLED W] ipa=0x%llx sz=%u val=0x%llx pc=0x%llx cpu=%u\n",
+                    (unsigned long long)ipa, sz, (unsigned long long)val, (unsigned long long)pc, cpu_id);
+        }
+        return;
+    }
     if (ipa >= VPHONE_SEP_MBOX_BASE && ipa < VPHONE_SEP_MBOX_BASE + 0x1000ULL) {
         if (vphone_hv_g_sep) { vphone_sep_ensure_started(vctx); vphone_sep_mmio_write(vphone_hv_g_sep, ipa, sz, val);
             if ((ipa - VPHONE_SEP_MBOX_BASE) == 0x18ULL && (val & 0x10U)) vphone_sep_repulse_irq(vphone_hv_g_sep); }
@@ -214,6 +236,139 @@ static void simd_mmio_store(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uin
 }
 
 bool vphone_hv_boot_handle_ro_write_fault(uint64_t ipa);
+
+static bool t8110_fetch_insn_word(hv_vcpu_t vcpu, uint64_t pc, uint32_t *out_insn) {
+    uint64_t ttbr0 = 0ULL;
+    if (hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TTBR0_EL1, &ttbr0) != HV_SUCCESS) return false;
+    uint64_t ipc = vphone_hv_guest_va_to_pa_raw(vcpu, ttbr0, pc);
+    const uint8_t *ip = vphone_hv_gpa_to_host_const(ipc, 4U);
+    if (!ip) return false;
+    memcpy(out_insn, ip, 4U);
+    return true;
+}
+
+bool vphone_hv_handle_t8110_direct_mmio_trap(hv_vcpu_t vcpu, uint64_t syn, uint64_t ipa, uint64_t pc) {
+    vphone_hv_t_cpu->mmio_cnt++;
+    if (!vphone_hv_g_t8110_board) return false;
+    vphone_mmio_access_t access = vphone_mmio_access(syn);
+    if (access.valid) {
+        if (access.sse) return false;
+        if (access.store) {
+            if (!vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board, ipa, access.width, vphone_hv_get_gpr(access.reg))) return false;
+        } else {
+            uint64_t val = 0ULL;
+            if (!vphone_t8110_board_mmio_read(vphone_hv_g_t8110_board, ipa, access.width, &val)) return false;
+            vphone_hv_set_gpr(access.reg, vphone_mmio_load_result(access, val));
+        }
+        hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4ULL);
+        return true;
+    }
+
+    /* Decode ISV=0 GP load/store instructions (LDP/STP, pre/post-index LDR/STR, LDAR/STLR). */
+    uint32_t insn = 0U;
+    if (!t8110_fetch_insn_word(vcpu, pc, &insn)) return false;
+    if ((insn & (1U << 26)) != 0U) return false; /* SIMD/FP not expected on T8110 MMIO */
+
+    if ((insn & 0x3a000000U) == 0x28000000U) {
+        /* GP load/store pair (LDP/STP/LDPSW/LDNP/STNP) */
+        uint32_t opc = (insn >> 30) & 3U, m = (insn >> 23) & 3U, l = (insn >> 22) & 1U;
+        uint32_t rt = insn & 0x1fU, rn = (insn >> 5) & 0x1fU, rt2 = (insn >> 10) & 0x1fU;
+        if (opc == 3U || (opc == 1U && (!l || m == 0U))) return false;
+        uint32_t sz = (opc & 2U) ? 8U : 4U;
+        bool do_wb = (m == 1U || m == 3U) && rn != 31U;
+        uint64_t rn_base = do_wb ? vphone_hv_get_gpr((int)rn) : 0ULL;
+        if (!l) {
+            if (!vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board, ipa, sz, vphone_hv_get_gpr((int)rt)) ||
+                !vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board, ipa + sz, sz, vphone_hv_get_gpr((int)rt2))) {
+                return false;
+            }
+        } else {
+            uint64_t v0 = 0ULL, v1 = 0ULL;
+            if (!vphone_t8110_board_mmio_read(vphone_hv_g_t8110_board, ipa, sz, &v0) ||
+                !vphone_t8110_board_mmio_read(vphone_hv_g_t8110_board, ipa + sz, sz, &v1)) {
+                return false;
+            }
+            uint32_t sse = (opc == 1U) ? 1U : 0U;
+            uint32_t sf = (opc != 0U) ? 1U : 0U;
+            vphone_hv_set_gpr((int)rt, apply_sse_sf(v0, sz, sse, sf));
+            vphone_hv_set_gpr((int)rt2, apply_sse_sf(v1, sz, sse, sf));
+        }
+        if (do_wb) {
+            int64_t wb = (int64_t)(((int32_t)(((insn >> 15) & 0x7fU) << 25)) >> 25) * (int64_t)sz;
+            vphone_hv_set_gpr((int)rn, (uint64_t)((int64_t)rn_base + wb));
+        }
+        hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4ULL);
+        return true;
+    }
+
+    if ((insn & 0x3f200000U) == 0x38000000U ||
+        (insn & 0x3f000000U) == 0x39000000U ||
+        (insn & 0x3f200c00U) == 0x38200800U) {
+        /* GP single-register load/store with writeback (pre/post-index) or unscaled/register offset. */
+        uint32_t size = (insn >> 30) & 3U, opc = (insn >> 22) & 3U, rt = insn & 0x1fU, rn = (insn >> 5) & 0x1fU;
+        if ((size == 3U && opc >= 2U) || (size == 2U && opc == 3U)) return false;
+        bool is_unscaled_wb = ((insn & 0x3f200000U) == 0x38000000U) &&
+                              ((((insn >> 10) & 3U) == 1U) || (((insn >> 10) & 3U) == 3U));
+        uint32_t sz = 1U << size;
+        uint64_t rn_base = (is_unscaled_wb && rn != 31U) ? vphone_hv_get_gpr((int)rn) : 0ULL;
+        if (opc == 0U) {
+            if (!vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board, ipa, sz, vphone_hv_get_gpr((int)rt))) return false;
+        } else {
+            uint64_t v = 0ULL;
+            if (!vphone_t8110_board_mmio_read(vphone_hv_g_t8110_board, ipa, sz, &v)) return false;
+            uint32_t sse = (opc >= 2U) ? 1U : 0U;
+            uint32_t sf = (opc == 2U || (opc == 1U && size == 3U)) ? 1U : 0U;
+            vphone_hv_set_gpr((int)rt, apply_sse_sf(v, sz, sse, sf));
+        }
+        if (is_unscaled_wb && rn != 31U) {
+            int64_t wb = (int64_t)(((int32_t)(((insn >> 12) & 0x1ffU) << 23)) >> 23);
+            vphone_hv_set_gpr((int)rn, (uint64_t)((int64_t)rn_base + wb));
+        }
+        hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4ULL);
+        return true;
+    }
+
+    if ((insn & 0x3f000000U) == 0x08000000U) {
+        /* Exclusive / Load-Acquire / Store-Release */
+        uint32_t size = (insn >> 30) & 3U, o2 = (insn >> 23) & 1U, l = (insn >> 22) & 1U, o1 = (insn >> 21) & 1U;
+        uint32_t rs = (insn >> 16) & 0x1fU, rt2 = (insn >> 10) & 0x1fU, rt = insn & 0x1fU;
+        if (o1 == 0U) {
+            uint32_t sz = 1U << size;
+            if (!l) {
+                if (!vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board, ipa, sz, vphone_hv_get_gpr((int)rt))) return false;
+                if (o2 == 0U) vphone_hv_set_gpr((int)rs, 0ULL);
+            } else {
+                uint64_t v = 0ULL;
+                if (!vphone_t8110_board_mmio_read(vphone_hv_g_t8110_board, ipa, sz, &v)) return false;
+                vphone_hv_set_gpr((int)rt, apply_sse_sf(v, sz, 0U, (size == 3U) ? 1U : 0U));
+            }
+            hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4ULL);
+            return true;
+        }
+        if ((size & 2U) != 0U && o2 == 0U) {
+            uint32_t sz = (size & 1U) ? 8U : 4U;
+            uint32_t sf = (sz == 8U) ? 1U : 0U;
+            if (!l) {
+                if (!vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board, ipa, sz, vphone_hv_get_gpr((int)rt)) ||
+                    !vphone_t8110_board_mmio_write(vphone_hv_g_t8110_board, ipa + sz, sz, vphone_hv_get_gpr((int)rt2))) {
+                    return false;
+                }
+                vphone_hv_set_gpr((int)rs, 0ULL);
+            } else {
+                uint64_t v0 = 0ULL, v1 = 0ULL;
+                if (!vphone_t8110_board_mmio_read(vphone_hv_g_t8110_board, ipa, sz, &v0) ||
+                    !vphone_t8110_board_mmio_read(vphone_hv_g_t8110_board, ipa + sz, sz, &v1)) {
+                    return false;
+                }
+                vphone_hv_set_gpr((int)rt, apply_sse_sf(v0, sz, 0U, sf));
+                vphone_hv_set_gpr((int)rt2, apply_sse_sf(v1, sz, 0U, sf));
+            }
+            hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4ULL);
+            return true;
+        }
+    }
+    return false;
+}
 
 void vphone_hv_handle_mmio_trap(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uint64_t syn, uint64_t ipa, uint64_t pc) {
     uint32_t dfsc = (uint32_t)(syn & 0x3fU);

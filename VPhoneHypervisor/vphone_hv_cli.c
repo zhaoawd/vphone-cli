@@ -78,9 +78,14 @@ static void *cpu0_worker(void *arg) {
         if (c0->stop_ui) vphone_ui_stop();
         return NULL;
     }
-    (void)hv_vcpu_set_vtimer_offset(cpu0, vphone_hv_g_boot_cntvct);
+    if (!(vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP && vphone_hv_g_t8110_direct_boot)) {
+        (void)hv_vcpu_set_vtimer_offset(cpu0, vphone_hv_g_boot_cntvct);
+    }
     hv_vcpu_set_sys_reg(cpu0, HV_SYS_REG_MPIDR_EL1, 0x80000000ULL);
-    hv_ipa_t rbase = 0; hv_gic_get_redistributor_base(cpu0, &rbase);
+    hv_ipa_t rbase = 0;
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600) {
+        hv_gic_get_redistributor_base(cpu0, &rbase);
+    }
     if (vphone_smp_register_cpu0(vphone_hv_g_smp, cpu0, rbase) != 0) {
         hv_vcpu_destroy(cpu0);
         vphone_hv_snap_restore_abort();
@@ -104,6 +109,8 @@ static void *cpu0_worker(void *arg) {
 static void print_usage(const char *prog) {
     printf("Usage: %s [options]\n"
            "  --fw-dir <dir>              Firmware directory (default: fw)\n"
+           "  --board <vphone600|t8110>   Board hardware model (default: vphone600)\n"
+           "  --t8110-direct-boot         Stage unmodified D16AP firmware from --fw-dir (with --board t8110)\n"
            "  --dfu                       Boot OpenAVB ROM in DFU mode with dynamic iBEC -> SPTM handoff\n"
            "  --rom <path>                OpenAVB boot ROM image path (required with --dfu)\n"
            "  --nvram <path>              Optional NVRAM storage path (SimpleVirtioBlock 0x30010000)\n"
@@ -160,6 +167,7 @@ int vphone_hv_cli_main(int argc, char **argv) {
         }
     }
 
+    bool cli_dram_explicit = false;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = (i + 1 < argc) ? argv[i + 1] : NULL;
         int used = vphone_blkio_parse_option(&vphone_hv_g_disk_io, a, v);
@@ -169,6 +177,7 @@ int vphone_hv_cli_main(int argc, char **argv) {
         if (!strncmp(a, "--disk-", 7)) { fprintf(stderr, "[VMM] Unknown option %s\n", a); return 1; }
         if (!strcmp(a, "-h") || !strcmp(a, "--help")) { print_usage(argv[0]); return 0; }
         else if (!strcmp(a, "--dfu")) vphone_hv_g_dfu_mode = true;
+        else if (!strcmp(a, "--t8110-direct-boot")) vphone_hv_g_t8110_direct_boot = true;
         else if (!strcmp(a, "--boot-disk")) vphone_hv_g_boot_disk = true;
         else if (!strcmp(a, "--sepos-preboot")) { vphone_hv_g_sepos_preboot = true; if (atomic_load(&vphone_hv_g_use_sep) == 3) atomic_store(&vphone_hv_g_use_sep, 1); }
         else if (!strcmp(a, "--no-sep")) atomic_store(&vphone_hv_g_use_sep, 0);
@@ -185,6 +194,12 @@ int vphone_hv_cli_main(int argc, char **argv) {
         else if (!strcmp(a, "-v") || !strcmp(a, "--verbose")) vphone_hv_g_verbose = true;
         else if (!v) continue;
         else if (!strcmp(a, "--fw-dir")) vphone_hv_g_fw_dir = argv[++i];
+        else if (!strcmp(a, "--board")) {
+            const char *bk = argv[++i];
+            if (!strcmp(bk, "vphone600")) vphone_hv_g_board_kind = VPHONE_HV_BOARD_VPHONE600;
+            else if (!strcmp(bk, "t8110") || !strcmp(bk, "t8110-d16ap")) vphone_hv_g_board_kind = VPHONE_HV_BOARD_T8110_D16AP;
+            else { fprintf(stderr, "[VMM] Unknown --board '%s'\n", bk); return 1; }
+        }
         else if (!strcmp(a, "--rom")) vphone_hv_g_rom_path = argv[++i];
         else if (!strcmp(a, "--nvram")) vphone_hv_g_nvram_path = argv[++i];
         else if (!strcmp(a, "--cmdline")) vphone_hv_g_cmdline = argv[++i];
@@ -219,13 +234,19 @@ int vphone_hv_cli_main(int argc, char **argv) {
         else if (!strcmp(a, "--width")) vphone_hv_g_width = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(a, "--height")) vphone_hv_g_height = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(a, "--scale")) { int sc = atoi(argv[++i]); if (sc >= 1 && sc <= 4) vphone_hv_g_scale = (uint32_t)sc; }
-        else if (!strcmp(a, "--dram-mb")) { uint64_t mb = strtoull(argv[++i], NULL, 0); if (mb >= 512) vphone_hv_g_dram_size = mb << 20; }
+        else if (!strcmp(a, "--dram-mb")) { uint64_t mb = strtoull(argv[++i], NULL, 0); if (mb >= 128) { vphone_hv_g_dram_size = mb << 20; cli_dram_explicit = true; } }
         else if (!strcmp(a, "--min-dram-mb")) { uint64_t mb = strtoull(argv[++i], NULL, 0); vphone_hv_g_min_dram_size = mb << 20; }
         else if (!strcmp(a, "--smp")) { int n = atoi(argv[++i]); vphone_hv_g_smp_cpus = (uint32_t)(n < 1 ? 1 : n > (int)VPHONE_MAX_AP_CPUS ? (int)VPHONE_MAX_AP_CPUS : n); }
         else if (!strcmp(a, "--boot-manifest-hash") && strlen(v) == 96) {
             for (int k = 0; k < 48; k++) { unsigned b = 0; if (sscanf(v + k * 2, "%2x", &b) != 1) return 1; vphone_hv_g_bmh[k] = (uint8_t)b; }
             i++;
         } else if (!strcmp(a, "--boot-manifest-hash")) return 1;
+    }
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP && vphone_hv_g_t8110_direct_boot) {
+        if (!cli_dram_explicit) vphone_hv_g_dram_size = VPHONE_T8110_DEFAULT_DIRECT_DRAM;
+        if (vphone_hv_g_cmdline && vphone_hv_g_cmdline[0]) vphone_hv_g_t8110_boot_args = vphone_hv_g_cmdline;
+    } else if (vphone_hv_g_dram_size < (512ULL << 20)) {
+        vphone_hv_g_dram_size = 2048ULL << 20;
     }
 
     int orig_net_fd = vphone_hv_g_net_fd;
@@ -237,7 +258,8 @@ int vphone_hv_cli_main(int argc, char **argv) {
         return 1;
     }
 
-    bool run_gui = !vphone_hv_g_headless && vphone_hv_g_use_pg && vphone_hv_g_pg != NULL && vphone_hv_g_wd_sec == 0 && vphone_hv_g_png_path == NULL;
+    bool has_gui_source = (vphone_hv_g_use_pg && vphone_hv_g_pg != NULL) || (vphone_hv_g_display_sink != NULL);
+    bool run_gui = !vphone_hv_g_headless && has_gui_source && vphone_hv_g_wd_sec == 0 && vphone_hv_g_png_path == NULL;
     char qos_sum[64] = {0};
     vphone_hv_qos_summary(qos_sum, sizeof(qos_sum));
     printf("[VMM] smp=%u dram=%lluMB entry=0x%llx ec0=0x%llx sign=0x%llx ret=0x%llx wd=%ds gui=%d net_fd=%d gdb_port=%d qos=%s hw_regs=dbg45:%d,csv2_2:%d,amair:%d,afsr0:%d,mdccint:%d,scxtnum0:%d,scxtnum1:%d\n",
@@ -255,7 +277,11 @@ int vphone_hv_cli_main(int argc, char **argv) {
             vphone_hv_teardown_engine(false);
             return 1;
         }
-        vphone_ui_run_window(vphone_hv_g_pg, "vphone-hv", ui_touch_cb, ui_key_cb, ui_btn_cb, ui_close_cb, NULL);
+        if (vphone_hv_g_pg) {
+            vphone_ui_run_window(vphone_hv_g_pg, "vphone-hv", ui_touch_cb, ui_key_cb, ui_btn_cb, ui_close_cb, NULL);
+        } else if (vphone_hv_g_display_sink) {
+            vphone_ui_run_display_sink_window(vphone_hv_g_display_sink, "vphone-hv", ui_touch_cb, ui_key_cb, ui_btn_cb, ui_close_cb, NULL);
+        }
         atomic_store(&vphone_hv_g_clean_exit, 1); atomic_store(&vphone_hv_g_wd_fired, 1);
         vphone_hv_vcpu_wake_waiters();
         pthread_join(c0_th, NULL);

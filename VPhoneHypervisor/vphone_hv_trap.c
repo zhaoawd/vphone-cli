@@ -84,6 +84,10 @@ static void uart_emit_char(char ch) {
     pthread_mutex_unlock(&g_uart_buf_lock);
 }
 
+void vphone_hv_uart_emit_char(char ch) {
+    uart_emit_char(ch);
+}
+
 typedef struct { uint64_t va, pa0; uint32_t orig[16]; uint8_t patched[16]; } vbar_hook_t;
 static pthread_mutex_t g_vbar_lock = PTHREAD_MUTEX_INITIALIZER;
 static vbar_hook_t g_vbar_hooks[8];

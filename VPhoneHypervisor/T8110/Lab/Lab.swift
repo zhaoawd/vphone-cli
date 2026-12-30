@@ -5,6 +5,14 @@ struct T8110Lab {
     static func main() {
         do {
             var arguments = CommandLine.arguments
+            if arguments.dropFirst().contains("--gfx-worker") {
+                VPhoneT8110LabWorkers.installFirmwareWorkerHooks()
+                exit(vphone_hv_gfx_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+            }
+            if arguments.dropFirst().contains("--dcp-worker") {
+                VPhoneT8110LabWorkers.installFirmwareWorkerHooks()
+                exit(vphone_hv_dcp_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+            }
             typealias Queries = VPhoneDCPLiveDisplay.Queries
             if arguments.count == 5 || (arguments.count == 6 && Queries(rawValue: arguments[5]) != nil),
                arguments[1] == "dcp-live-worker", let first = Int(arguments[3]),
@@ -92,10 +100,10 @@ struct T8110Lab {
                           "frames": 6, "frames-metal": 6, "dcp-frame-sample": 6, "dcp-frame": 5, "dcp-frame-reference": 5,
                           "dcp-frames": 6, "dcp-frames-metal": 6,
                           "display": 4, "present": 5, "gfx-images": 3, "dcp-image": 3, "dcp-callers": 3,
-                          "ap-map": 3, "ap-readback": 3, "ap-readback-short": 3, "ap-tree": 3, "ap-tree-order": 3,
-                          "ap-entry": 3, "ap-setup": 3, "ap-dram": 3, "ap-sprr": 3]
+                          "ap-map": 3, "ap-readback": 3, "ap-readback-short": 3, "ap-tree": 3, "ap-tree-order": 3, "ap-platform-map": 3]
             let gfx = VPhoneASCEntry.Mode.gfx.map { "gfx-" + $0.rawValue }
             let dcp = VPhoneASCEntry.Mode.dcp.map { "dcp-" + $0.rawValue }
+            let apModes = VPhoneAPEntry.Mode.allCases.map(\.rawValue)
             var stream: VPhoneDCPAFK.Series?
             if arguments.count == 4, arguments[1].hasPrefix("dcp-"),
                VPhoneASCEntry.Mode(rawValue: String(arguments[1].dropFirst(4)))?.isStream == true {
@@ -105,11 +113,17 @@ struct T8110Lab {
                 stream = series
             }
             let asc = arguments.count == 3 && (gfx.contains(arguments[1]) || dcp.contains(arguments[1]))
+            // The two GFX suites share command names but compare different reports.
+            // Keep the original controls as the default for overlapping names.
+            let h26Command = arguments.count == 3 && !asc ? VPhoneH26ASCEntry.Mode.gfx.first {
+                arguments[1] == "h26-gfx-" + $0.rawValue || arguments[1] == "gfx-" + $0.rawValue
+            } : nil
+            let apCommand = arguments.count == 3 && apModes.contains(arguments[1])
             let geometryOptions = (7 ... 8).contains(arguments.count) && arguments[1] == "geometry-sample"
             let twoPrograms = arguments.count == 7 && (arguments[1] == "dcp-frame-sample" || sequences.contains(arguments[1]))
             let storageCommand = arguments.count == 3 ? VPhoneANSGuest.Mode(rawValue: arguments[1]) : nil
             guard arguments.count >= 3, counts[arguments[1]] == arguments.count || geometryOptions ||
-                twoPrograms || asc || storageCommand != nil else {
+                twoPrograms || asc || apCommand || h26Command != nil || storageCommand != nil else {
                 let fixed = VPhoneASCEntry.Mode.dcp.filter { !$0.isStream }.map { "dcp-" + $0.rawValue }
                 let streams = VPhoneASCEntry.Mode.dcp.filter(\.isStream).map { "dcp-" + $0.rawValue }
                 let standalone = VPhoneANSGuest.Mode.allCases.filter { !$0.requiresFrame }.map(\.rawValue)
@@ -117,11 +131,12 @@ struct T8110Lab {
                 throw VPhoneT8110Error("""
                 Usage: vphone-t8110-lab inspect|verify|boot-plan|stage|\(standalone.joined(separator: "|"))|smoke|rtkit|smp <firmware directory>
                        vphone-t8110-lab gfx-images|\(gfx.joined(separator: "|")) <firmware directory>
+                       vphone-t8110-lab h26-gfx-<mode> <firmware directory>
                        vphone-t8110-lab gfx-isolation
                        vphone-t8110-lab dcp-image|dcp-callers|\(fixed.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab \(streams.joined(separator: "|")) <firmware directory> [swap count]
                        vphone-t8110-lab ap-map|ap-readback|ap-readback-short|ap-tree|ap-tree-order <firmware directory>
-                       vphone-t8110-lab ap-entry|ap-setup|ap-dram|ap-sprr <firmware directory>
+                       vphone-t8110-lab ap-platform-map|\(apModes.joined(separator: "|")) <firmware directory>
                        vphone-t8110-lab exclusive|exclusive-model
                        vphone-t8110-lab queues <G14 capture.json>
                        vphone-t8110-lab archive <Metal binary archive>
@@ -143,6 +158,19 @@ struct T8110Lab {
             if let storageCommand {
                 let storage = try VPhoneANSGuest(directory: directory, board: board, mode: storageCommand)
                 try report(VPhoneD16Diagnostic.run(board, storage: storage))
+                return
+            }
+            if let mode = h26Command {
+                if mode.gfxH23MultiprocessWorkersEnabled {
+                    let json = try VPhoneT8110LabWorkers.runThreeProcessCluster(
+                        mode: mode, board: board, directory: directory)
+                    FileHandle.standardOutput.write(json)
+                    FileHandle.standardOutput.write(Data([10]))
+                    return
+                }
+                try report(VPhoneASCPreload.loadGFX(directory).map {
+                    try VPhoneH26ASCEntry.run($0, mode: mode, board: board, directory: directory)
+                })
                 return
             }
             if asc, let mode = VPhoneASCEntry.Mode(rawValue: String(arguments[1].dropFirst(4))) {
@@ -263,10 +291,9 @@ struct T8110Lab {
                 try save(trace, path: arguments[arguments.count - 1])
             case "verify": try report(VPhoneD16Firmware.inventory(directory))
             case "boot-plan": try report(VPhoneD16BootPlan(directory: directory))
-            case "ap-map", "ap-entry", "ap-setup", "ap-dram", "ap-sprr":
+            case "ap-map":
                 let ap = try VPhoneAPMemory(VPhoneD16BootPlan(directory: directory))
-                if let mode = VPhoneAPEntry.Mode(rawValue: arguments[1]) { try report(VPhoneAPEntry.run(ap, mode: mode)) }
-                else { try report(ap.report) }
+                try report(ap.report)
             case "ap-readback", "ap-readback-short", "ap-tree", "ap-tree-order":
                 let tree: VPhoneD16BootStaging.Tree = switch arguments[1] {
                 case "ap-tree": .verify
@@ -275,6 +302,24 @@ struct T8110Lab {
                 }
                 let staging = try VPhoneD16BootStaging(readback: VPhoneD16BootPlan(directory: directory), tree: tree)
                 try report(VPhoneD16Diagnostic.run(board, staging: staging, shortHandoff: arguments[1] == "ap-readback-short"))
+            case "ap-platform-map":
+                try report(VPhoneAPEntry.platformMap(VPhoneD16BootPlan(directory: directory)))
+            case _ where apCommand:
+                guard let mode = VPhoneAPEntry.Mode(rawValue: arguments[1]) else { throw VPhoneT8110Error("Unknown AP mode") }
+                let ap = try VPhoneAPMemory(VPhoneD16BootPlan(directory: directory),
+                                            bytes: mode.ramBytes,
+                                            virtualBase: mode.virtualBase,
+                                            includeBootProperties: mode.includeBootProperties,
+                                            includeUATCarveouts: mode.includeUATCarveouts,
+                                            includeDARTIDs: mode.includeDARTIDs,
+                                            reserveShadowArena: mode.shadowEnabled,
+                                            shadowArenaPages: mode.shadowArenaPages,
+                                            markBootCPURunning: mode.markBootCPURunning,
+                                            seedEntropy: mode.seedEntropy,
+                                            seedNVRAM: mode.seedNVRAM,
+                                            includePlatformProperties: mode.includePlatformProperties,
+                                            commandLine: mode.commandLine)
+                try report(VPhoneAPEntry.run(ap, mode: mode))
             case "gfx-images": try report(VPhoneASCPreload.loadGFX(directory))
             case "dcp-image": try report(VPhoneASCPreload.loadDCP(directory))
             case "dcp-callers": try report(VPhoneDCPVectorObserver.replay(VPhoneASCPreload.loadDCP(directory), board: board))

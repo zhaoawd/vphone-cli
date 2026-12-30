@@ -2,6 +2,7 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     try testDCPSMCOutbox(board)
     try testASCDisplay(board)
     try testGFXASCIOP(board)
+    try testH26GFXASCIOP(board)
     try testGFXFIFO(board)
     let pair: UInt32 = (0xA9 << 24) | (27 << 10) | (8 << 5) | 19
     let write: UInt64 = 0x9200_0046
@@ -174,6 +175,21 @@ func testASCIOP(_ board: VPhoneD16Board) throws {
     }
     _ = fifo.access(ipa: base + 0xA94, write: 32)
     try check(fifo.claimInbox(ipa: base + 0x818, line: .first, pending: true) == nil && fifo.inboxLimit)
+    // H13: GPU hardware completion IRQ 0x10000 (bank 0 bit 0, requires AIC enable +0x80C=1, masked via +0xA00, unmasked via +0xA80).
+    var gpuIRQ = try VPhoneASCIOP(board.devices["gfx-asc"], profile: .fifo)
+    let gfxBase = board.devices["gfx-asc"]!.base
+    try check(!gpuIRQ.canReceive(on: .gpu))
+    try check(gpuIRQ.access(ipa: gfxBase + 0x80C, write: 1) == 1)
+    try check(gpuIRQ.access(ipa: gfxBase + 0xA00, write: 1) == 1)
+    try check(!gpuIRQ.canReceive(on: .gpu) && !gpuIRQ.inboxIRQ(pending: true, line: .gpu, edge: false))
+    try check(gpuIRQ.claimInbox(ipa: gfxBase + 0x818, line: .gpu, pending: true) == nil)
+    try check(gpuIRQ.access(ipa: gfxBase + 0xA80, write: 1) == 1)
+    try check(gpuIRQ.canReceive(on: .gpu) && gpuIRQ.inboxIRQ(pending: true, line: .gpu, edge: false))
+    try check(!gpuIRQ.inboxIRQ(pending: false, line: .gpu, edge: false))
+    try check(gpuIRQ.claimInbox(ipa: gfxBase + 0x818, line: .gpu, pending: true) == 0x10000)
+    try check(gpuIRQ.masks[0] == 1 && !gpuIRQ.canReceive(on: .gpu))
+    try check(gpuIRQ.claimInbox(ipa: gfxBase + 0x818, line: .gpu, pending: true) == nil)
+    try check(gpuIRQ.access(ipa: gfxBase + 0xA80, write: 1) == 1 && gpuIRQ.canReceive(on: .gpu))
     for capacity: VPhoneASCIOP.LogCapacity in [.standard, .displayCommands] {
         var observed = try VPhoneASCIOP(board.devices["dcp"], profile: .fifo, capacity: capacity)
         try check(observed.access(ipa: base + 0x80C, write: 1) == 1)
@@ -555,4 +571,71 @@ private func testGFXASCIOP(_ board: VPhoneD16Board) throws {
     try check(cpu.read(ipa: base + 0x40, width: 8, tuning: tuning) == nil)
     try check(cpu.read(ipa: 0x2_0612_0008, width: 8, tuning: tuning) == 0)
     try check(cpu.read(ipa: 0x2_0605_1838, width: 8, tuning: tuning) == tuning.ehid10)
+}
+
+private func testH26GFXASCIOP(_ board: VPhoneD16Board) throws {
+    guard let gfx = board.devices["gfx-asc"] else { throw TestFailure("Missing D16AP gfx-asc") }
+    let base = gfx.base
+    try check(gfx.compatible == "iop,ascwrap-v4" && base == 0x2_0640_0000 && gfx.size == 0x6C000)
+
+    // Control profile: observed GFX _RTK_dev_asc_config (0x000F_0401 vs DCP 0x000A_0401)
+    // and _RTK_dev_wrapper_icu writes; IPI status read remains rejected under .control.
+    var control = try VPhoneASCIOP(gfx, profile: .control)
+    try check(control.access(ipa: base + 0x40, write: nil) == 0)
+    try check(control.access(ipa: base + 0x40, write: 0x400) == 0x400)
+    try check(control.access(ipa: base + 0x40, write: 0x401) == 0x401)
+    try check(control.access(ipa: base + 0x40, write: 0x000F_0401) == 0x000F_0401)
+    try check(control.access(ipa: base + 0x40, write: 0x0010_0401) == nil)
+    try check(control.access(ipa: base + 0x40, write: 2) == nil)
+    try check(control.access(ipa: base + 0x400, write: 0x400) == 0x400)
+    try check(control.access(ipa: base + 0x400, write: 0x800) == nil)
+    try check(control.access(ipa: base + 0x80C, write: 0x6000_0001) == 0x6000_0001)
+    try check(control.access(ipa: base + 0x80C, write: 0x8000_0000) == nil)
+    for i in 0 ..< 6 {
+        try check(control.access(ipa: base + 0xA00 + UInt64(4 * i), write: .max) == .max)
+        try check(control.access(ipa: base + 0xA80 + UInt64(4 * i), write: 0) == 0)
+        try check(control.masks[i] == .max)
+    }
+    try check(control.access(ipa: base + 0x1000, write: 0xA) == 0xA)
+    try check(control.access(ipa: base + 0x1004, write: 0xA) == 0xA)
+    try check(control.access(ipa: base + 0x1018, write: 2) == 2)
+    try check(control.access(ipa: base + 0x1018, write: nil) == nil)
+    try check(control.pending(ipa: base + 0x1018, width: 4, store: nil)?.offset == 0x1018)
+
+    // IPI profile: non-destructive read of +0x1018, while +0x4100 mailbox mask remains pending.
+    var ipi = try VPhoneASCIOP(gfx, profile: .ipi)
+    try check(ipi.access(ipa: base + 0x1018, write: nil) == 0)
+    try check(ipi.access(ipa: base + 0x1018, write: 2) == 2)
+    try check(ipi.access(ipa: base + 0x4100, write: 0x11) == nil)
+    let pendingInbox = ipi.pending(ipa: base + 0x4100, width: 4, store: 0x11)
+    try check(pendingInbox?.offset == 0x4100 && pendingInbox?.width == 4 && pendingInbox?.store == 0x11)
+
+    // Mailbox profile: INBOX (+0x4100 = 0x11), OUTBOX (+0x4100 = 0x1100), and +0xA94 bits 5..8 clear.
+    var mailbox = try VPhoneASCIOP(gfx, profile: .mailbox)
+    try check(mailbox.access(ipa: base + 0xA14, write: .max) == .max)
+    try check(mailbox.access(ipa: base + 0x4100, write: 0x11) == 0x11)
+    try check(mailbox.access(ipa: base + 0x4100, write: 0x1100) == 0x1100)
+    try check(mailbox.access(ipa: base + 0x4100, write: 0x1112) == nil)
+    var expectedMask = UInt32.max
+    for bit: UInt32 in [5, 6, 7, 8] {
+        try check(mailbox.access(ipa: base + 0xA94, write: nil) == expectedMask)
+        let clear: UInt32 = 1 << bit
+        try check(mailbox.access(ipa: base + 0xA94, write: clear) == clear)
+        expectedMask &= ~clear
+    }
+    try check(mailbox.masks[5] == 0xFFFF_FE1F)
+    // CpAd + 0x120008 (0x206120008) is below gfx-asc wrapper base and must never be claimed as pendingIO.
+    try check(mailbox.pending(ipa: 0x2_0612_0008, width: 8, store: nil) == nil)
+
+    // FIFO profile on gfx-asc + CpAd CPU-core aperture check against real D16AP DeviceTree.
+    var fifo = try VPhoneASCIOP(gfx, profile: .fifo)
+    try check(fifo.access(ipa: base + 0x80C, write: 0x6000_0001) == 0x6000_0001)
+    try check(fifo.access(ipa: base + 0x4100, write: 0x11) == 0x11)
+    try check(fifo.access(ipa: base + 0x4100, write: 0x1100) == 0x1100)
+    try check(fifo.access(ipa: base + 0x4108, write: 0x10) == 0x10 && fifo.fifoMask == 0x1101)
+    try check(fifo.canReceive(on: .nonempty))
+    var cpuIO = try VPhoneH26GFXCPUIO(device: gfx)
+    try check(cpuIO.base == 0x2_0600_0000)
+    try check(cpuIO.access(ipa: 0x2_0612_0008, write: nil, tuning: VPhoneIcestormTuning(aon: 0)) == 0)
+    try check(cpuIO.access(ipa: 0x2_0605_1838, write: nil, tuning: VPhoneIcestormTuning(aon: 0)) == 0x3000528002788)
 }

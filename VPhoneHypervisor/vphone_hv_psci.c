@@ -49,7 +49,8 @@ static void *smp_worker(void *arg) {
     (void)hv_vcpu_set_vtimer_offset(v, vphone_hv_g_boot_cntvct);
     hv_vcpu_set_sys_reg(v, HV_SYS_REG_MPIDR_EL1, c->mpidr);
     hv_ipa_t rb = 0;
-    if (hv_gic_get_redistributor_base(v, &rb) == HV_SUCCESS) c->gicr = rb;
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600 &&
+        hv_gic_get_redistributor_base(v, &rb) == HV_SUCCESS) c->gicr = rb;
 
     pthread_mutex_lock(&smp->lock);
     c->vcpu = v; c->ex = ex; c->created = true;
@@ -144,11 +145,13 @@ int vphone_smp_register_cpu0(vphone_smp_t *smp, hv_vcpu_t vcpu, uint64_t gicr_ba
             return -1;
         }
     }
-    for (uint32_t k = 0; k < smp->ncpus; k++) {
-        uint64_t expected_gicr = VPHONE_GICR_BASE + (uint64_t)k * 0x20000ULL;
-        if (smp->c[k].gicr != expected_gicr) {
-            fprintf(stderr, "[SMP] WARN: cpu%u GICR=0x%llx (expected 0x%llx)\n",
-                    k, (unsigned long long)smp->c[k].gicr, (unsigned long long)expected_gicr);
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600) {
+        for (uint32_t k = 0; k < smp->ncpus; k++) {
+            uint64_t expected_gicr = VPHONE_GICR_BASE + (uint64_t)k * 0x20000ULL;
+            if (smp->c[k].gicr != expected_gicr) {
+                fprintf(stderr, "[SMP] WARN: cpu%u GICR=0x%llx (expected 0x%llx)\n",
+                        k, (unsigned long long)smp->c[k].gicr, (unsigned long long)expected_gicr);
+            }
         }
     }
     return 0;

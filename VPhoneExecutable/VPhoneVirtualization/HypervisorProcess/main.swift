@@ -12,16 +12,25 @@ import VPhoneCoreKit
 import VPhoneHypervisorEmbed
 import VPhoneVirtualMachineKit
 
-// 1. Pre-AppKit SEP coprocessor worker subprocess (`--sep-worker ...`).
+// 1. Pre-AppKit coprocessor worker subprocesses (`--sep-worker`, `--gfx-worker`, `--dcp-worker`).
 if CommandLine.argc >= 2,
-   let firstArg = CommandLine.unsafeArgv[1],
-   String(cString: firstArg) == "--sep-worker"
+   let firstArg = CommandLine.unsafeArgv[1]
 {
-    exit(vphone_hv_sep_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+    switch String(cString: firstArg) {
+    case "--sep-worker":
+        exit(vphone_hv_sep_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+    case "--gfx-worker":
+        exit(vphone_hv_gfx_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+    case "--dcp-worker":
+        exit(vphone_hv_dcp_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+    default:
+        break
+    }
 }
 
-// 2. Standalone low-level C CLI mode (`--fw-dir ...`).
-if CommandLine.arguments.dropFirst().contains("--fw-dir") {
+// 2. Standalone low-level C CLI mode (`--fw-dir ...` or `--board ...`).
+let cliArgs = CommandLine.arguments.dropFirst()
+if cliArgs.contains("--fw-dir") || cliArgs.contains("--board") {
     exit(vphone_hv_cli_main(CommandLine.argc, CommandLine.unsafeArgv))
 }
 

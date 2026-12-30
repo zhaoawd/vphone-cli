@@ -30,6 +30,7 @@ static bool g_user_paused, g_gdb_halted, g_step_req;
 static uint32_t g_step_cpu, g_remap_pause_depth;
 
 static atomic_uint_fast64_t g_irq_gen = 0;
+static atomic_uint_fast64_t g_t8110_shared_vtimer_off = 0;
 static atomic_int g_wfi_waiters = 0;
 static uint32_t g_wfi_active_cpus = 0;
 static uint32_t g_wfi_deep_waiters = 0;
@@ -64,6 +65,19 @@ void vphone_hv_vcpu_notify_irq(void) {
     pthread_mutex_unlock(&g_wfi_lock);
 }
 
+void vphone_hv_vcpu_kick_irq_targets(void) {
+    vphone_hv_vcpu_notify_irq();
+    uint32_t self_id = vphone_hv_t_cpu ? vphone_hv_t_cpu->cpu_id : UINT32_MAX;
+    hv_vcpu_t list[VPHONE_MAX_AP_CPUS];
+    uint32_t n = 0U;
+    for (uint32_t c = 0U; c < VPHONE_MAX_AP_CPUS; c++) {
+        if (c != self_id && atomic_load_explicit(&vphone_hv_g_ap_active[c], memory_order_acquire)) {
+            list[n++] = vphone_hv_g_ap_vcpus[c];
+        }
+    }
+    if (n > 0U) (void)hv_vcpus_exit(list, n);
+}
+
 static bool vphone_hv_vcpu_has_pending_irq(hv_vcpu_t vcpu) {
     uint64_t cntv_ctl = 0ULL, cntp_ctl = 0ULL, pend = 0ULL, en = 0ULL;
     if (hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_CNTV_CTL_EL0, &cntv_ctl) == HV_SUCCESS &&
@@ -72,6 +86,13 @@ static bool vphone_hv_vcpu_has_pending_irq(hv_vcpu_t vcpu) {
     if (hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_CNTP_CTL_EL0, &cntp_ctl) == HV_SUCCESS &&
         (cntp_ctl & 7ULL) == 5ULL)
         return true;
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP) {
+        if (!vphone_hv_g_t8110_board) return false;
+        if (vphone_t8110_board_irq_pending(vphone_hv_g_t8110_board)) return true;
+        vphone_t8110_ap_sysregs_t *aps = vphone_t8110_board_ap_sysregs(vphone_hv_g_t8110_board);
+        uint32_t cid = vphone_hv_t_cpu ? vphone_hv_t_cpu->cpu_id : 0U;
+        return aps && vphone_t8110_ap_sysregs_ipi_pending(aps, cid);
+    }
     if (hv_gic_get_redistributor_reg(vcpu, HV_GIC_REDISTRIBUTOR_REG_GICR_ISPENDR0, &pend) == HV_SUCCESS &&
         pend != 0ULL &&
         hv_gic_get_redistributor_reg(vcpu, HV_GIC_REDISTRIBUTOR_REG_GICR_ISENABLER0, &en) == HV_SUCCESS &&
@@ -395,9 +416,11 @@ void vphone_hv_snap_capture_vcpu_arch(hv_vcpu_t v, vphone_hv_vcpu_arch_snap_t *o
         if (hv_vcpu_get_sys_reg(v, k_vphone_snap_sysregs[i], &out->sysregs[i]) == HV_SUCCESS)
             out->sysreg_valid[i] = 1U;
     }
-    for (uint32_t i = 0; i < VPHONE_SNAP_ICCREG_COUNT; i++) {
-        if (hv_gic_get_icc_reg(v, k_vphone_snap_iccregs[i], &out->icc_regs[i]) == HV_SUCCESS)
-            out->icc_valid[i] = 1U;
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600) {
+        for (uint32_t i = 0; i < VPHONE_SNAP_ICCREG_COUNT; i++) {
+            if (hv_gic_get_icc_reg(v, k_vphone_snap_iccregs[i], &out->icc_regs[i]) == HV_SUCCESS)
+                out->icc_valid[i] = 1U;
+        }
     }
     if (__builtin_available(macOS 15.2, *)) {
         if ((vphone_hv_g_has_csv2_2 || vphone_hv_g_has_scxtnum0) &&
@@ -496,9 +519,11 @@ void vphone_hv_snap_restore_vcpu_arch(hv_vcpu_t v, const vphone_hv_vcpu_arch_sna
         if (in->sysreg_valid[i])
             (void)hv_vcpu_set_sys_reg(v, k_vphone_snap_sysregs[i], in->sysregs[i]);
     }
-    for (uint32_t i = 0; i < VPHONE_SNAP_ICCREG_COUNT; i++) {
-        if (in->icc_valid[i])
-            (void)hv_gic_set_icc_reg(v, k_vphone_snap_iccregs[i], in->icc_regs[i]);
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600) {
+        for (uint32_t i = 0; i < VPHONE_SNAP_ICCREG_COUNT; i++) {
+            if (in->icc_valid[i])
+                (void)hv_gic_set_icc_reg(v, k_vphone_snap_iccregs[i], in->icc_regs[i]);
+        }
     }
     if (__builtin_available(macOS 15.2, *)) {
         if ((vphone_hv_g_has_csv2_2 || vphone_hv_g_has_scxtnum0) && in->scxtnum_el0_valid)
@@ -1732,6 +1757,28 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
     }
     vphone_hv_t_cpu->asid_arena_gen = vphone_hv_t_cpu->shadow ? vphone_shadow_arena_gen(vphone_hv_t_cpu->shadow) : 0ULL;
     hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_CPACR_EL1, 0x300000ULL);
+    const bool t8110_direct = (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP &&
+                               vphone_hv_g_t8110_direct_boot &&
+                               vphone_hv_g_t8110_board != NULL &&
+                               vphone_hv_g_t8110_boot_layout_valid);
+    if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP && vphone_hv_g_t8110_enable_ap_sysregs) {
+        uint64_t t8110_midr = (cpu_id < 4U) ? VPHONE_T8110_BLIZZARD_MIDR_EL1 : VPHONE_T8110_AVALANCHE_MIDR_EL1;
+        uint64_t t8110_mpidr = (cpu_id < 4U)
+            ? (0x80000000ULL | (uint64_t)cpu_id)
+            : (0x80000100ULL | (uint64_t)(cpu_id - 4U));
+        (void)hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_MIDR_EL1, t8110_midr);
+        (void)hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_MPIDR_EL1, t8110_mpidr);
+    }
+    vphone_t8110_ap_guard_t ap_guard;
+    bool ap_guard_active = false;
+    if (t8110_direct) {
+        uint64_t sctlr_init = 0ULL;
+        if (hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SCTLR_EL1, &sctlr_init) == HV_SUCCESS) {
+            (void)hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SCTLR_EL1, sctlr_init & ~1ULL);
+        }
+        ap_guard_active = vphone_t8110_ap_guard_init(
+            &ap_guard, cpu_id, vcpu, vphone_hv_g_t8110_board, &vphone_hv_g_t8110_boot_layout, true);
+    }
     if (vphone_hv_g_has_afsr0) hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_AFSR0_EL1, 0ULL);
     else if (vphone_hv_g_has_mdccint) hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_MDCCINT_EL1, 0ULL);
     else if (vphone_hv_amair_backs_aspsr()) hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_AMAIR_EL1, 0ULL);
@@ -1758,11 +1805,30 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
     hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_DBGWCR3_EL1, 0ULL);
     vphone_hv_sync_fast_vcpu_state(cpu_id, &vphone_hv_t_cpu->gxf);
     if (cpu_id > 0 && entry_pa) { hv_vcpu_set_reg(vcpu, HV_REG_PC, entry_pa); hv_vcpu_set_reg(vcpu, HV_REG_X0, ctx_id); hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5); }
-    if (vphone_hv_g_boot_cntvct != 0ULL) {
+    if (vphone_hv_g_boot_cntvct != 0ULL && !t8110_direct) {
         (void)hv_vcpu_set_vtimer_offset(vcpu, vphone_hv_g_boot_cntvct);
     }
     uint64_t vtimer_off = 0ULL;
-    (void)hv_vcpu_get_vtimer_offset(vcpu, &vtimer_off);
+    uint64_t ap_vtimer_off = 0ULL;
+    uint64_t ap_last_host_tick = 0ULL;
+    if (t8110_direct) {
+        ap_last_host_tick = mach_absolute_time();
+        if (vphone_hv_g_smp_cpus > 1U) {
+            if (cpu_id == 0U) {
+                ap_vtimer_off = ap_last_host_tick - VPHONE_T8110_INITIAL_GUEST_TIMEBASE;
+                atomic_store_explicit(&g_t8110_shared_vtimer_off, ap_vtimer_off, memory_order_release);
+            } else {
+                ap_vtimer_off = atomic_load_explicit(&g_t8110_shared_vtimer_off, memory_order_acquire);
+                if (ap_vtimer_off == 0ULL) ap_vtimer_off = ap_last_host_tick - VPHONE_T8110_INITIAL_GUEST_TIMEBASE;
+            }
+        } else {
+            ap_vtimer_off = ap_last_host_tick - VPHONE_T8110_INITIAL_GUEST_TIMEBASE;
+        }
+        (void)hv_vcpu_set_vtimer_offset(vcpu, ap_vtimer_off);
+        vtimer_off = ap_vtimer_off;
+    } else {
+        (void)hv_vcpu_get_vtimer_offset(vcpu, &vtimer_off);
+    }
     uint32_t wfi_streak = 0U;
     bool sync_owed = false; /* A pause came with the last kick. */
     if (vphone_hv_g_snap_restoring && g_snap_loaded) {
@@ -1860,12 +1926,42 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
             sync_owed = false;
             vcpu_sync_after_kick(vctx, vcpu);
         }
-        if (cpu_id == 0 && vphone_hv_g_sep && !atomic_load(&vphone_hv_g_sep_ie_pulsed) && (step & 0x3ffULL) == 0) {
+        if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600 &&
+            cpu_id == 0 && vphone_hv_g_sep && !atomic_load(&vphone_hv_g_sep_ie_pulsed) && (step & 0x3ffULL) == 0) {
             uint64_t ie1 = 0; hv_gic_get_distributor_reg(HV_GIC_DISTRIBUTOR_REG_GICD_ISENABLER1, &ie1);
             if ((ie1 & (1ULL << 20)) && atomic_exchange(&vphone_hv_g_sep_ie_pulsed, 1) == 0) vphone_sep_repulse_irq(vphone_hv_g_sep);
         }
         uint64_t pre_irq_gen = atomic_load_explicit(&g_irq_gen, memory_order_acquire);
+        if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP && vphone_hv_g_t8110_board) {
+            bool in_guarded = ap_guard_active &&
+                              vphone_t8110_ap_sysregs_is_guarded(ap_guard.ap_sysregs, cpu_id);
+            bool irq_pend = (cpu_id == 0U) && vphone_t8110_board_irq_pending(vphone_hv_g_t8110_board);
+            (void)hv_vcpu_set_pending_interrupt(vcpu, HV_INTERRUPT_TYPE_IRQ, irq_pend && !in_guarded);
+            uint64_t cntv_ctl = 0ULL, cntv_cval = 0ULL;
+            bool timer_pend = false;
+            uint64_t pre_run_host = mach_absolute_time();
+            if (t8110_direct && vphone_hv_g_smp_cpus <= 1U && ap_last_host_tick != 0ULL) {
+                ap_vtimer_off += (pre_run_host - ap_last_host_tick);
+                vtimer_off = ap_vtimer_off;
+                (void)hv_vcpu_set_vtimer_offset(vcpu, ap_vtimer_off);
+            }
+            if (hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_CNTV_CTL_EL0, &cntv_ctl) == HV_SUCCESS &&
+                (cntv_ctl & 3ULL) == 1ULL &&
+                hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_CNTV_CVAL_EL0, &cntv_cval) == HV_SUCCESS) {
+                uint64_t now_cnt = (t8110_direct)
+                    ? (pre_run_host - ap_vtimer_off)
+                    : ((pre_run_host >= vtimer_off) ? (pre_run_host - vtimer_off) : 0ULL);
+                timer_pend = (now_cnt >= cntv_cval);
+            }
+            bool ipi_pend = ap_guard_active &&
+                            vphone_t8110_ap_sysregs_ipi_pending(ap_guard.ap_sysregs, cpu_id);
+            (void)hv_vcpu_set_vtimer_mask(vcpu, timer_pend || in_guarded);
+            (void)hv_vcpu_set_pending_interrupt(vcpu, HV_INTERRUPT_TYPE_FIQ, (timer_pend || ipi_pend) && !in_guarded);
+        }
         if (hv_vcpu_run(vcpu) != HV_SUCCESS) break;
+        if (t8110_direct) {
+            ap_last_host_tick = mach_absolute_time();
+        }
         if (ex->reason == HV_EXIT_REASON_CANCELED) {
             wfi_streak = 0U;
             if (atomic_load(&vphone_hv_g_wd_fired) || atomic_load(&vphone_hv_g_clean_exit)) break;
@@ -1874,7 +1970,18 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
             else vcpu_sync_after_kick(vctx, vcpu);
             continue;
         }
-        if (ex->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) { wfi_streak = 0U; hv_vcpu_set_vtimer_mask(vcpu, true); continue; }
+        if (ex->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
+            wfi_streak = 0U;
+            if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600) {
+                hv_vcpu_set_vtimer_mask(vcpu, true);
+            } else if (t8110_direct) {
+                bool in_guarded = ap_guard_active &&
+                                  vphone_t8110_ap_sysregs_is_guarded(ap_guard.ap_sysregs, cpu_id);
+                (void)hv_vcpu_set_vtimer_mask(vcpu, true);
+                (void)hv_vcpu_set_pending_interrupt(vcpu, HV_INTERRUPT_TYPE_FIQ, !in_guarded);
+            }
+            continue;
+        }
         if (ex->reason != HV_EXIT_REASON_EXCEPTION) break;
         uint64_t syn = ex->exception.syndrome, pc = 0; uint32_t ec = (uint32_t)((syn >> 26) & 0x3fU);
         if (ec != 0x01U) wfi_streak = 0U;
@@ -1890,13 +1997,18 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
                 if (!atomic_load_explicit(&g_pause_requested, memory_order_acquire) &&
                     atomic_load_explicit(&g_irq_gen, memory_order_acquire) == pre_irq_gen) {
                     uint64_t deadline_ns = vcpu_compute_wfi_deadline_ns(vcpu, vtimer_off, syn);
-                    if (deadline_ns > 0ULL) vphone_hv_vcpu_wait_for_irq(vcpu, pre_irq_gen, deadline_ns, &wfi_streak);
-                    else wfi_streak = 0U;
+                    if (deadline_ns > 0ULL) {
+                        vphone_hv_vcpu_wait_for_irq(vcpu, pre_irq_gen, deadline_ns, &wfi_streak);
+                        if (t8110_direct) ap_last_host_tick = mach_absolute_time();
+                    } else {
+                        wfi_streak = 0U;
+                    }
                 } else {
                     wfi_streak = 0U;
                 }
             }
-        } else if (ec == 0x20U && !atomic_load_explicit(&vphone_hv_g_sptm_rewritten, memory_order_acquire) &&
+        } else if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600 &&
+                   ec == 0x20U && !atomic_load_explicit(&vphone_hv_g_sptm_rewritten, memory_order_acquire) &&
                    ex->exception.physical_address >= vphone_hv_g_dram_base + 0x00a00000ULL &&
                    ex->exception.physical_address < vphone_hv_g_dram_base + vphone_hv_g_dram_size) {
             if (vphone_hv_intercept_ibec_sptm_handoff(vctx, vcpu, pc)) {
@@ -1919,10 +2031,16 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
             uint64_t pg = ex->exception.physical_address & ~(VPHONE_PAGE_SZ - 1ULL);
             hv_vm_protect(pg, VPHONE_PAGE_SZ, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC);
             continue;
-        } else if (ec == 0x00U && !atomic_load_explicit(&vphone_hv_g_sptm_rewritten, memory_order_acquire) &&
+        } else if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_VPHONE600 &&
+                   ec == 0x00U && !atomic_load_explicit(&vphone_hv_g_sptm_rewritten, memory_order_acquire) &&
                    pc >= vphone_hv_g_dram_base) {
             if (vphone_hv_try_handoff_and_rewrite_pc(vctx, vcpu, pc)) continue;
             fprintf(stderr, "\n[CPU%u TRAP ec=0x%x syn=0x%llx] pc=0x%llx\n", cpu_id, ec, syn, pc);
+            break;
+        } else if (ec == 0x30U && ap_guard_active && ap_guard.armed) {
+            if (vphone_t8110_ap_guard_handle_brk(&ap_guard, pc) == VPHONE_T8110_GUARD_RESUMED) {
+                continue;
+            }
             break;
         } else if (ec == 0x32U && vphone_hv_t_cpu->stepping) {
             vphone_hv_t_cpu->stepping = false;
@@ -1949,23 +2067,69 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
         } else if (ec == 0x16U) { if (!vphone_hv_handle_hvc(vctx, vcpu, (uint32_t)(syn & 0xffffU), pc)) break; }
         else if (ec == 0x18U) {
             uint32_t op0 = (uint32_t)((syn >> 20) & 3U);
+            uint32_t op1 = (uint32_t)((syn >> 14) & 7U);
             uint32_t crn = (uint32_t)((syn >> 10) & 0xfU);
+            uint32_t crm = (uint32_t)((syn >> 1) & 0xfU);
+            uint32_t op2 = (uint32_t)((syn >> 17) & 7U);
+            uint32_t rt  = (uint32_t)((syn >> 5) & 0x1fU);
+            uint32_t is_r = (uint32_t)(syn & 1U);
+            if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP && vphone_hv_g_t8110_board) {
+                if (ap_guard_active && !ap_guard.armed) {
+                    (void)vphone_t8110_ap_guard_maybe_arm(&ap_guard);
+                }
+                vphone_t8110_sysreg_trap_t trap = {
+                    .cpu_id = cpu_id,
+                    .vcpu = vcpu,
+                    .pc = pc,
+                    .syndrome = syn,
+                    .op0 = op0,
+                    .op1 = op1,
+                    .crn = crn,
+                    .crm = crm,
+                    .op2 = op2,
+                    .rt = rt,
+                    .is_read = (is_r != 0U),
+                    .guest_now = (t8110_direct && ap_last_host_tick != 0ULL)
+                        ? (ap_last_host_tick - ap_vtimer_off) : 0ULL,
+                };
+                uint64_t reg_val = is_r ? 0ULL : vphone_hv_get_gpr((int)rt);
+                if (vphone_t8110_board_dispatch_sysreg(vphone_hv_g_t8110_board, &trap, &reg_val)) {
+                    if (is_r) vphone_hv_set_gpr((int)rt, reg_val);
+                    if (ap_guard_active && !vphone_t8110_ap_guard_after_sysreg(&ap_guard, &trap, reg_val)) {
+                        vphone_t8110_ap_guard_record_stop(&ap_guard, "guardSideEffectFailed", pc, 0ULL, NULL);
+                        break;
+                    }
+                    hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4);
+                    continue;
+                }
+                if (ap_guard_active) {
+                    char reg_name[32];
+                    snprintf(reg_name, sizeof(reg_name), "S%u_%u_C%u_C%u_%u", op0, op1, crn, crm, op2);
+                    vphone_t8110_ap_guard_record_stop(&ap_guard, is_r ? "systemRead" : "systemWrite",
+                                                      pc, 0ULL, reg_name);
+                }
+                if (!ap_guard_active || vphone_hv_g_verbose) {
+                    fprintf(stderr, "\n[CPU%u T8110 UNHANDLED SYSREG S%u_%u_C%u_C%u_%u %s pc=0x%llx syn=0x%llx]\n",
+                            cpu_id, op0, op1, crn, crm, op2, is_r ? "MRS" : "MSR",
+                            (unsigned long long)pc, (unsigned long long)syn);
+                }
+                break;
+            }
             if (!atomic_load_explicit(&vphone_hv_g_sptm_rewritten, memory_order_acquire) &&
                 pc >= vphone_hv_g_dram_base && op0 == 3U && crn == 15U &&
                 vphone_hv_try_handoff_and_rewrite_pc(vctx, vcpu, pc)) {
                 continue;
             }
-            uint32_t is_r = (uint32_t)(syn & 1U);
             vphone_hv_gxf_state_t *gxf = &vphone_hv_t_cpu->gxf;
             vphone_hv_handle_s3_access(
                 gxf,
                 is_r,
-                (uint32_t)((syn >> 5) & 0x1fU),
+                rt,
                 op0,
-                (uint32_t)((syn >> 14) & 7U),
+                op1,
                 crn,
-                (uint32_t)((syn >> 1) & 0xfU),
-                (uint32_t)((syn >> 17) & 7U),
+                crm,
+                op2,
                 pc
             );
             uint8_t s3_tlbi_k = TLBI_NONE; uint64_t s3_tlbi_va = 0;
@@ -1981,8 +2145,68 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
                 }
             }
             vphone_hv_arm_tlbi_or_jump(vctx, vcpu, s3_tlbi_k, s3_tlbi_va, pc + 4);
-        } else if (ec == 0x24U) vphone_hv_handle_mmio_trap(vctx, vcpu, syn, ex->exception.physical_address, pc);
-        else { fprintf(stderr, "\n[CPU%u TRAP ec=0x%x syn=0x%llx] pc=0x%llx\n", cpu_id, ec, syn, pc); break; }
+        } else if (ec == 0x24U) {
+            if (ap_guard_active) {
+                if (!vphone_hv_handle_t8110_direct_mmio_trap(vcpu, syn, ex->exception.physical_address, pc)) {
+                    bool is_write = (syn & (1ULL << 6)) != 0ULL;
+                    vphone_t8110_ap_guard_record_stop(&ap_guard, is_write ? "memoryWrite" : "memoryRead",
+                                                      pc, ex->exception.physical_address, NULL);
+                    break;
+                }
+            } else {
+                vphone_hv_handle_mmio_trap(vctx, vcpu, syn, ex->exception.physical_address, pc);
+            }
+        } else {
+            uint64_t elr = 0, esr = 0, vbar = 0;
+            (void)hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ELR_EL1, &elr);
+            (void)hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ESR_EL1, &esr);
+            (void)hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_VBAR_EL1, &vbar);
+            if (ap_guard_active) {
+                const char *r = (ec == 0x20U) ? "instructionAbort" : "exception";
+                vphone_t8110_ap_guard_record_stop(&ap_guard, r, pc, ex->exception.physical_address, NULL);
+            }
+            if (!ap_guard_active || vphone_hv_g_verbose) {
+                fprintf(stderr, "\n[CPU%u TRAP ec=0x%x syn=0x%llx] pc=0x%llx elr=0x%llx esr=0x%llx vbar=0x%llx\n",
+                        cpu_id, ec, (unsigned long long)syn, (unsigned long long)pc,
+                        (unsigned long long)elr, (unsigned long long)esr, (unsigned long long)vbar);
+            }
+            break;
+        }
+    }
+    if (ap_guard_active) {
+        vphone_t8110_ap_guard_stats_t final_stats;
+        vphone_t8110_ap_guard_snapshot_stats(&ap_guard, &final_stats);
+        if (cpu_id == 0U) {
+            if (final_stats.last_stop_reason[0] == '\0') {
+                uint64_t epc = 0ULL;
+                (void)hv_vcpu_get_reg(vcpu, HV_REG_PC, &epc);
+                final_stats.last_stop_pc = epc;
+                snprintf(final_stats.last_stop_reason, sizeof(final_stats.last_stop_reason), "%s",
+                         atomic_load(&vphone_hv_g_clean_exit) ? "stopped" : "deadline");
+            }
+            pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
+            if (!vphone_hv_g_t8110_boot_stats.valid || vphone_hv_g_t8110_boot_stats.last_stop_reason[0] == '\0') {
+                vphone_hv_g_t8110_boot_stats = final_stats;
+            }
+            pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
+        } else if (final_stats.last_stop_reason[0] != '\0' &&
+                   !atomic_load(&vphone_hv_g_wd_fired) &&
+                   !atomic_load(&vphone_hv_g_clean_exit)) {
+            pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
+            if (!vphone_hv_g_t8110_boot_stats.valid || vphone_hv_g_t8110_boot_stats.last_stop_reason[0] == '\0') {
+                vphone_hv_g_t8110_boot_stats = final_stats;
+            }
+            pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
+            fprintf(stderr, "\n[T8110-CPU%u STOP] reason=%s pc=0x%llx ipa=0x%llx esr=0x%llx insn=0x%08x panic=\"%s\"\n",
+                    cpu_id, final_stats.last_stop_reason,
+                    (unsigned long long)final_stats.last_stop_pc,
+                    (unsigned long long)final_stats.last_stop_ipa,
+                    (unsigned long long)final_stats.last_stop_esr,
+                    final_stats.last_stop_insn, final_stats.panic_message);
+            atomic_store_explicit(&vphone_hv_g_clean_exit, 1, memory_order_release);
+            vphone_hv_kick_all_ap();
+        }
+        vphone_t8110_ap_guard_close(&ap_guard);
     }
     if (vphone_hv_g_verbose) {
         uint64_t epc = 0, elr = 0, cpsr = 0, esr = 0, far = 0, vctl = 0, lr = 0;

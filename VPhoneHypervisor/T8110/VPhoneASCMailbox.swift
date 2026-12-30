@@ -360,14 +360,27 @@ struct VPhoneASCFIFOTrace {
     private(set) var awaitingReply = false
     private(set) var map = VPhoneRTKitEndpointMap()
     private(set) var requestedSystemEndpoints: [UInt8]?
-    enum Power: String, Encodable { case waitingForIOP, waitingForAP, online }
+    enum Power: String, Encodable { case waitingForIOP, waitingForAP, online, quiesced }
+    static let quiesceRequest: UInt64 = 6 << 52 | 0x201
+    static let quiesceAck: UInt64 = 7 << 52 | 0x201
+    static let wakeAck: UInt64 = 7 << 52 | 0x20
     private(set) var power = Power.waitingForIOP
+    private enum WakeStage {
+        case awaitingHello, awaitingMap, awaitingIOPPowerAck, startingEndpoints
+    }
+    private var wakeStage: WakeStage?
+    private var wakeMap = VPhoneRTKitEndpointMap()
+    private var wakePendingEndpoints = [UInt8]()
     private(set) var syslog: VPhoneDCPSyslog?
     private(set) var afk: VPhoneDCPAFK?
     private var box = VPhoneASCMailbox()
     private var savedOutboxStatus: UInt64?
+    private let customLogLimit: Int?
 
-    init() throws { try box.write(0x44, 4, 0x10) }
+    init(logLimit customLogLimit: Int? = nil) throws {
+        self.customLogLimit = customLogLimit
+        try box.write(0x44, 4, 0x10)
+    }
 
     // The initial series ends at power-off. Reserve the rest of the
     // trace only after the second SET_MODE reply has been accepted.
@@ -449,6 +462,52 @@ struct VPhoneASCFIFOTrace {
         let request: UInt64 = 5 << 52 | UInt64(endpoint) << 32 | 2
         guard !sentByAP.contains(.init(endpoint: 0, data: request)) else { return }
         try submit(request)
+    }
+
+    mutating func startGraphicsEndpoint(_ endpoint: UInt8) throws {
+        guard power == .online, messagesForIOP == 0, map.endpoints.contains(endpoint),
+              VPhoneRTKit.Role.graphics.endpoints.contains(endpoint) else { return }
+        let request: UInt64 = 5 << 52 | UInt64(endpoint) << 32 | 2
+        guard !sentByAP.contains(.init(endpoint: 0, data: request)) else { return }
+        try submit(request)
+    }
+
+    static let agxHostNotification: UInt64 = 0x0042_0000_0000_0000
+
+    mutating func sendGraphicsMessage(_ data: UInt64, endpoint: UInt8 = 0x20, allowMultiple: Bool = false) throws {
+        let start: UInt64 = 5 << 52 | UInt64(endpoint) << 32 | 2
+        guard power == .online, messagesForIOP == 0, map.endpoints.contains(endpoint),
+              VPhoneRTKit.Role.graphics.endpoints.contains(endpoint),
+              receivedByIOP.contains(.init(endpoint: 0, data: start)),
+              (allowMultiple && endpoint == 0x21) || !sentByAP.contains(where: { $0.endpoint == endpoint }) else { return }
+        try submit(data, endpoint: endpoint)
+    }
+
+    /// Accept a firmware-initiated AGX host notification on `endpoint 0x20`
+    /// (`0x0042_0000_0000_0000`). Sends no AP reply.
+    mutating func acceptGraphicsNotification() throws {
+        guard power == .online, map.endpoints.contains(0x20),
+              receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | 0x20 << 32 | 2)) else { return }
+        try receive { _, message in
+            message == .init(endpoint: 0x20, data: Self.agxHostNotification)
+        }
+    }
+
+    /// Accept an IOP-owned GFX crashlog buffer announcement (endpoint 1)
+    /// that matches the image's built-in `_RTK_EXT_SHD_DTA` section.
+    /// Sends no AP reply because the firmware owns the buffer allocation.
+    mutating func acceptGFXCrashlog(builtIn: Range<UInt64>) throws {
+        guard let requestedSystemEndpoints, requestedSystemEndpoints.contains(1),
+              receivedByIOP.contains(.init(endpoint: 0, data: 5 << 52 | 1 << 32 | 2)),
+              !receivedByAP.contains(where: { $0.endpoint == 1 }) else { return }
+        try receive { _, message in
+            let data = message.data
+            let bytes = (data >> 44 & 0xFF) << 12
+            let address = data & ((1 << 44) - 1)
+            return message.endpoint == 1 && data >> 52 == 1 &&
+                bytes > 0 && bytes == builtIn.upperBound - builtIn.lowerBound &&
+                address.isMultiple(of: 4096) && address == builtIn.lowerBound
+        }
     }
 
     mutating func beginAFK(_ link: VPhoneDCPAFKLink, opening: VPhoneDCPAFK.Opening = .reference) throws {
@@ -582,9 +641,83 @@ struct VPhoneASCFIFOTrace {
             case .waitingForAP:
                 guard message == apOn, peer.receivedByIOP.contains(apOn) else { return false }
                 peer.power = .online
-            case .online: return false
+            case .online, .quiesced: return false
             }
             return true
+        }
+    }
+
+    mutating func requestQuiesce() throws {
+        guard power == .online, messagesForIOP == 0,
+              !sentByAP.contains(.init(endpoint: 0, data: Self.quiesceRequest)) else { return }
+        try submit(Self.quiesceRequest)
+    }
+
+    mutating func acceptQuiesceAck() throws {
+        guard power == .online,
+              receivedByIOP.contains(.init(endpoint: 0, data: Self.quiesceRequest)) else { return }
+        try receive { peer, message in
+            guard message == .init(endpoint: 0, data: Self.quiesceAck) else { return false }
+            peer.power = .quiesced
+            return true
+        }
+    }
+
+    mutating func beginWakeHandshake() throws {
+        guard power == .quiesced, wakeStage == nil, messagesForIOP == 0 else {
+            throw VPhoneT8110Error("Invalid ASC state for post-quiesce wake handshake")
+        }
+        wakeMap = VPhoneRTKitEndpointMap()
+        wakePendingEndpoints = []
+        wakeStage = .awaitingHello
+    }
+
+    mutating func advanceWakeHandshake(endpoints: [UInt8]) throws {
+        guard let stage = wakeStage, power == .quiesced, messagesForIOP == 0 else { return }
+        if stage == .startingEndpoints {
+            if let next = wakePendingEndpoints.first {
+                try submit(5 << 52 | UInt64(next) << 32 | 2)
+                wakePendingEndpoints.removeFirst()
+            } else {
+                power = .online
+                wakeStage = nil
+            }
+            return
+        }
+        guard box.irqLevels[2] else { return }
+        switch stage {
+        case .awaitingHello:
+            try receive { peer, message in
+                let data = message.data
+                guard message.endpoint == 0, data >> 32 == 1 << 20,
+                      (data & 0xFFFF) <= 12, ((data >> 16) & 0xFFFF) >= 12 else { return false }
+                try peer.submit(2 << 52 | 12 << 16 | 12)
+                peer.wakeStage = .awaitingMap
+                return true
+            }
+        case .awaitingMap:
+            try receive { peer, message in
+                guard let reply = peer.wakeMap.accept(message) else { return false }
+                try peer.submit(reply)
+                if peer.wakeMap.complete { peer.wakeStage = .awaitingIOPPowerAck }
+                return true
+            }
+        case .awaitingIOPPowerAck:
+            try receive { peer, message in
+                guard message == .init(endpoint: 0, data: Self.wakeAck) else { return false }
+                peer.wakePendingEndpoints = endpoints.filter { peer.wakeMap.endpoints.contains($0) }
+                if let first = peer.wakePendingEndpoints.first {
+                    try peer.submit(5 << 52 | UInt64(first) << 32 | 2)
+                    peer.wakePendingEndpoints.removeFirst()
+                    peer.wakeStage = .startingEndpoints
+                } else {
+                    peer.power = .online
+                    peer.wakeStage = nil
+                }
+                return true
+            }
+        case .startingEndpoints:
+            break
         }
     }
 
@@ -622,17 +755,21 @@ struct VPhoneASCFIFOTrace {
         // A two-swap shutdown can cross 1024 accesses while acknowledging
         // syslog records. It has no third-swap IRQ to select the longer log.
         let extended = afk?.repeatIRQ == true || afk?.phase == .requestingOff || afk?.offResult != nil
-        let limit = extended ? 2048 + 32 * additionalSwaps : 1024
+        let limit = customLogLimit ?? (extended ? 2048 + 32 * additionalSwaps : 1024)
         guard log.count < limit else { return nil }
         let offset = pending.offset, width = pending.width
         let result: UInt64
         do {
             if offset == 0x8114 {
-                // The DCP idle path saves the AP status and restores the
-                // same word on wake. Queue pointers remain hardware-owned.
+                // The idle/quiesce path saves the AP outbox status before
+                // sleep and writes the same word back on wake. Queue head/tail
+                // pointers (bits 8..15) remain hardware-owned and may advance
+                // when IOP_PWR_ACK(0x201) is sent and drained while quiescing.
                 let current = try box.read(offset, width)
                 if let store = pending.store {
-                    guard store == savedOutboxStatus, store == current, store & 0x40000 == 0 else { return nil }
+                    let pointersMatch = store == current ||
+                        (power == .quiesced && (store & ~0xFF00) == (current & ~0xFF00))
+                    guard store == savedOutboxStatus, pointersMatch, store & 0x40000 == 0 else { return nil }
                     try box.write(offset, width, store & 1)
                     savedOutboxStatus = nil
                 } else {

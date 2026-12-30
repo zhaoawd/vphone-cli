@@ -84,6 +84,12 @@ struct T8110Tests {
                 print("\(mode) checked both GFX reports")
                 return
             }
+            if CommandLine.arguments.dropFirst().contains("--gfx-worker") {
+                exit(vphone_hv_gfx_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+            }
+            if CommandLine.arguments.dropFirst().contains("--dcp-worker") {
+                exit(vphone_hv_dcp_worker_main(CommandLine.argc, CommandLine.unsafeArgv))
+            }
             if CommandLine.arguments.dropFirst().first == "--graphics" {
                 try graphics(CommandLine.arguments.dropFirst(2))
                 print("T8110 graphics tests passed")
@@ -106,13 +112,20 @@ struct T8110Tests {
             try testGFXShadowTables()
             try testGFXSyncFault()
             try testGFXPlatform()
+            try testH26GFXWalk()
+            try testH26GFXVectorSetup()
+            try testH26GFXGuardModel()
+            try testH26GFXShadowTables()
+            try testH26GFXSyncFault()
             try testAPDebugRegisters()
+            try testAPBringUp()
             try testSART()
             try testNVMMU()
             try testPhysicalMemory()
             try testUATRead()
             try testUATWrite()
             try testDART()
+            try testT8110RuntimeIntegration()
             try graphicsCore()
             if CommandLine.arguments.dropFirst().first == "--metal" {
                 try graphicsMetal(Array(CommandLine.arguments.dropFirst(2)))
@@ -122,10 +135,15 @@ struct T8110Tests {
                 try testTargetBootPlan(URL(fileURLWithPath: CommandLine.arguments[2]))
             } else if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--gfx" {
                 try testGFXImages(URL(fileURLWithPath: CommandLine.arguments[2]))
+                try testH26GFXImages(URL(fileURLWithPath: CommandLine.arguments[2]))
             } else if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--dcp" {
                 try testDCPImage(URL(fileURLWithPath: CommandLine.arguments[2]))
             } else if let directory = CommandLine.arguments.dropFirst().first {
-                try testTargetTree(URL(fileURLWithPath: directory))
+                let url = URL(fileURLWithPath: directory)
+                let board = try VPhoneD16Board(directory: url)
+                try testTargetTree(url)
+                try testT8110BoardRuntimeTopology(board)
+                try testT8110MultiprocessBusBridge(board)
             }
             print("T8110 tests passed")
         } catch {

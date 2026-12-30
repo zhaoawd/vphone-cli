@@ -924,7 +924,8 @@ enum VPhoneFirmwareEntry {
             }
             if translated, display != nil, case let .asc(_, image, _) = target,
                pc.isMultiple(of: 4), image.codeBytes >= 4, pc - image.base <= UInt64(image.codeBytes - 4),
-               let operation = VPhoneARM64PreIndex(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome) {
+               let operation = VPhoneARM64PreIndex(word: image.memory.u32(Int(pc - image.base)), syndrome: fault.syndrome),
+               operation.data != 31 {
                 let base = hv_reg_t(rawValue: HV_REG_X0.rawValue + operation.base)
                 let data = hv_reg_t(rawValue: HV_REG_X0.rawValue + operation.data)
                 var address: UInt64 = 0, operand: UInt64 = 0
