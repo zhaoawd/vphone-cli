@@ -27,7 +27,10 @@
  *           callback, CoreSight CPU debug, DWI/MCA/DockChannel/SPI3/SEP, interrupt-
  *           driven I2C REV>=3 TX_FIFO_HOLD commit, apcie ECAM/PHY, atc-phy, usb-drd).
  *   Test 8: H27 SPMI, SART, ANS2 RTKit, linear NVMe, AES and media windows.
- *   Test 9: ANS2 Set/Get Features across an admin completion queue wrap. */
+ *   Test 9: ANS2 Set/Get Features across an admin completion queue wrap.
+ *   Test 10: Cancel pending IOP power at each ANS2 map boundary.
+ *   Test 11: Cold reset before retiring the first two-block read.
+ *   Test 12: Emulated NVRAM and write protection across board resets. */
 #define _DARWIN_C_SOURCE
 #include "../vphone_hv_embed.h"
 #include "../vphone_hv_frame.h"
@@ -1771,6 +1774,175 @@ static void test9_ans_queue_negotiation(void) {
     printf("[PASS] Test 9: ANS2 Set/Get Number of Queues and write cache across CQ wrap\n");
 }
 
+static void ans_send_management(vphone_t8110_board_t *board, uint64_t payload) {
+    const uint64_t asc = VPHONE_T8110_ANS_ASC0_BASE;
+    CHECK(vphone_t8110_board_mmio_write(board, asc + 0x8800, 8, payload) &&
+          vphone_t8110_board_mmio_write(board, asc + 0x8808, 8, 0), "send ANS management message");
+}
+
+static void ans_expect_management(vphone_t8110_board_t *board, uint64_t expected) {
+    const uint64_t asc = VPHONE_T8110_ANS_ASC0_BASE;
+    uint64_t payload = 0, metadata = 0;
+    CHECK(vphone_t8110_board_mmio_read(board, asc + 0x8830, 8, &payload) &&
+          vphone_t8110_board_mmio_read(board, asc + 0x8838, 8, &metadata) &&
+          (metadata & 0xff) == 0 && ((metadata >> 52) & 15) == 1 && payload == expected,
+          "expected ANS management 0x%llx, got 0x%llx", (unsigned long long)expected, (unsigned long long)payload);
+}
+
+static void ans_start_map(vphone_t8110_board_t *board, bool early_power, unsigned pages) {
+    CHECK(vphone_t8110_board_mmio_write(board, VPHONE_T8110_ANS_ASC0_BASE + 0x44, 4, 0x10), "start ANS ASC");
+    ans_expect_management(board, (1ULL << 52) | (12ULL << 16) | 11);
+    if (early_power) ans_send_management(board, (6ULL << 52) | 0x220);
+    if (pages >= 1) {
+        ans_send_management(board, (2ULL << 52) | (12ULL << 16) | 12);
+        ans_expect_management(board, (8ULL << 52) | 1);
+    }
+    if (pages >= 2) {
+        ans_send_management(board, (8ULL << 52) | 1);
+        ans_expect_management(board, (8ULL << 52) | (1ULL << 51) | (1ULL << 32) | 1);
+    }
+}
+
+static void test10_ans_cancel_pending_power(void) {
+    const uint64_t asc = VPHONE_T8110_ANS_ASC0_BASE;
+    const uint32_t irq = VPHONE_T8110_IRQ_ANS_ASC_2;
+    for (unsigned pages = 0; pages <= 2; pages++) {
+        vphone_t8110_board_config_t cfg = {.dram_size = 4ULL << 20, .headless_cpu_sink = true};
+        vphone_t8110_board_t *board = vphone_t8110_board_create(&cfg, NULL, 0);
+        CHECK(board != NULL, "create ANS power test board");
+        vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(board);
+        CHECK(vphone_t8110_aic2_write(aic, 0x14, 1) &&
+              vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + 4 * (irq / 32), 1U << (irq % 32)),
+              "unmask ANS receive IRQ");
+
+        /* Withdraw the early request before the last EPMAP reply. The next
+         * negotiation must not acknowledge a request from this session. */
+        ans_start_map(board, true, pages);
+        CHECK(!vphone_t8110_aic2_is_pending(aic), "premature IOP power acknowledgment");
+        ans_send_management(board, 6ULL << 52);
+        ans_expect_management(board, 7ULL << 52);
+        ans_start_map(board, false, 2);
+        ans_send_management(board, (8ULL << 52) | (1ULL << 51) | (1ULL << 32));
+        uint64_t status = 0;
+        CHECK(vphone_t8110_board_mmio_read(board, asc + 0x8114, 4, &status) &&
+              (status & (1U << 17)) && !vphone_t8110_aic2_is_pending(aic),
+              "stale IOP power acknowledgment after cancellation at page count %u", pages);
+        ans_send_management(board, (6ULL << 52) | 0x220);
+        CHECK(vphone_t8110_aic2_is_pending(aic), "missing fresh IOP power IRQ");
+        ans_expect_management(board, (7ULL << 52) | 0x20);
+        CHECK(!vphone_t8110_aic2_is_pending(aic), "duplicate IOP power acknowledgment");
+        vphone_t8110_board_destroy(board);
+    }
+    printf("[PASS] Test 10: ANS RTKit power cancellation before and between map replies\n");
+}
+
+static void ans_enable_io_queues(vphone_t8110_board_t *board, uint64_t base, uint32_t mps) {
+    const uint64_t bar = VPHONE_T8110_ANS_NVME_BASE;
+    CHECK(vphone_t8110_board_mmio_write(board, bar + 0x24, 4, 0x30003) &&
+          vphone_t8110_board_mmio_write(board, bar + 0x28, 8, base) &&
+          vphone_t8110_board_mmio_write(board, bar + 0x30, 8, base + 0x4000) &&
+          vphone_t8110_board_mmio_write(board, bar + 0x1200, 8, base + 0x8000) &&
+          vphone_t8110_board_mmio_write(board, bar + 0x1208, 8, base + 0xc000) &&
+          vphone_t8110_board_mmio_write(board, bar + 0x1210, 4, 0x30003) &&
+          vphone_t8110_board_mmio_write(board, bar + 0x24908, 4, 1) &&
+          vphone_t8110_board_mmio_write(board, bar + 0x14, 4, 0x460001 | (mps << 7)), "configure ANS queues");
+}
+
+/* Keep the disk attached, but discard queue and interrupt state even when
+ * the AP has not yet acknowledged the first completion. Repeat with a
+ * split 4 KiB PRP, a split 16 KiB PRP and a single 16 KiB page. */
+static void test11_ans_first_read_after_reset(void) {
+    const uint64_t base = VPHONE_T8110_DRAM_BASE;
+    const uint64_t bar = VPHONE_T8110_ANS_NVME_BASE;
+    const uint32_t irq = VPHONE_T8110_IRQ_ANS_NVME;
+    vphone_t8110_board_config_t cfg = {.dram_base = base, .dram_size = 4ULL << 20, .headless_cpu_sink = true};
+    vphone_t8110_board_t *board = vphone_t8110_board_create(&cfg, NULL, 0);
+    CHECK(board != NULL, "create ANS restart board");
+    uint8_t media[8192];
+    for (size_t i = 0; i < sizeof(media); i++) media[i] = (uint8_t)(i ^ (i >> 8));
+    CHECK(vphone_t8110_board_attach_ans_disk_memory(board, media, sizeof(media), true), "attach ANS restart disk");
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(board);
+    uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(board));
+    for (unsigned pass = 0; pass < 3; pass++) {
+        ans_start_map(board, true, 2);
+        ans_send_management(board, (8ULL << 52) | (1ULL << 51) | (1ULL << 32));
+        ans_expect_management(board, (7ULL << 52) | 0x20);
+        CHECK(vphone_t8110_aic2_write(aic, 0x14, 1) &&
+              vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + 4 * (irq / 32), 1U << (irq % 32)),
+              "unmask ANS completion IRQ");
+        const uint32_t mps = pass == 0 ? 0 : 2;
+        const bool masked = pass == 1;
+        ans_enable_io_queues(board, base, mps);
+        if (masked) CHECK(vphone_t8110_board_mmio_write(board, bar + 0x0c, 4, 1), "mask ANS interrupt");
+
+        const unsigned first = pass == 1 ? 0x13000 : 0x10000;
+        const unsigned second = pass == 2 ? first + 4096 : 0x18000;
+        uint8_t *cmd = ram + 0x8000;
+        memset(cmd, 0, 64);
+        h27_put_le32(cmd, 0x02);
+        h27_put_le32(cmd + 4, 1);
+        h27_put_le64(cmd + 24, base + first);
+        if (pass != 2) h27_put_le64(cmd + 32, base + second);
+        h27_put_le32(cmd + 48, 1); /* two 4 KiB blocks */
+        memset(ram + 0xc000, 0, 64);
+        memset(ram + 0x10000, 0xa5, 0xc000);
+        CHECK(vphone_t8110_board_mmio_write(board, bar + 0x24910, 4, 0), "submit ANS first read");
+        CHECK(h27_get_le32(ram + 0xc00c) == 0x10000 && vphone_t8110_aic2_is_pending(aic) != masked,
+              "wrong ANS first completion at pass %u", pass);
+        CHECK(!memcmp(ram + first, media, 4096) && !memcmp(ram + second, media + 4096, 4096),
+              "ANS first read data mismatch at pass %u", pass);
+        CHECK(vphone_t8110_board_cold_reset(board, NULL) == 0, "ANS cold reset");
+        vphone_t8110_board_stats_t stats;
+        vphone_t8110_board_get_stats(board, &stats);
+        uint64_t ready = 0, mask = 0;
+        CHECK(vphone_t8110_board_mmio_read(board, bar + 0x1c, 4, &ready) && ready == 0 &&
+              vphone_t8110_board_mmio_read(board, bar + 0x0c, 4, &mask) && mask == 0 &&
+              !vphone_t8110_aic2_is_pending(aic) && !stats.ans_rtkit_ready,
+              "stale ANS state across cold reset at pass %u", pass);
+        memset(ram + first, 0xa5, 4096);
+        CHECK(vphone_t8110_board_mmio_write(board, bar + 0x24910, 4, 0), "doorbell after ANS reset");
+        vphone_t8110_board_get_stats(board, &stats);
+        CHECK(stats.ans_nvme_reads == pass + 1 && stats.ans_nvme_writes == 0 && ram[first] == 0xa5,
+              "stale ANS queue issued DMA after reset");
+    }
+    vphone_t8110_board_destroy(board);
+    printf("[PASS] Test 11: ANS cold reset at first CQE, IRQ mask, 4/16 KiB PRP layouts and media retention\n");
+}
+
+static void test12_ans_namespaces_after_reset(void) {
+    vphone_t8110_board_config_t cfg = {.dram_base = VPHONE_T8110_DRAM_BASE, .dram_size = 4ULL << 20, .headless_cpu_sink = true};
+    vphone_t8110_board_t *board = vphone_t8110_board_create(&cfg, NULL, 0);
+    CHECK(board != NULL, "create ANS namespace board");
+    CHECK(vphone_t8110_board_attach_ans_disk_memory(board, NULL, 8192, true), "attach read-only NSID 1");
+    uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(board));
+    uint8_t *cmd = ram + 0x8000;
+    uint8_t *payload = ram + 0x10000;
+    /* Write a marker to NSID 255, read it after reset, then expect NSID 1 to reject a write. */
+    for (unsigned pass = 0; pass < 3; pass++) {
+        ans_enable_io_queues(board, cfg.dram_base, 0);
+        memset(cmd, 0, 64);
+        memset(ram + 0xc000, 0, 64);
+        memset(payload, pass == 1 ? 0 : 0x39, 4096);
+        h27_put_le32(cmd, pass == 1 ? 0x02 : 0x01);
+        h27_put_le32(cmd + 4, pass == 2 ? 1 : 255);
+        h27_put_le64(cmd + 24, cfg.dram_base + 0x10000);
+        CHECK(vphone_t8110_board_mmio_write(board, VPHONE_T8110_ANS_NVME_BASE + 0x24910, 4, 0),
+              "submit namespace command");
+        const uint32_t status = pass == 2 ? 0x20U : 0U;
+        CHECK(h27_get_le32(ram + 0xc00c) == ((status * 2U + 1U) << 16), "bad NS completion %u", pass);
+        if (pass == 1) {
+            for (size_t i = 0; i < 4096; i++) CHECK(payload[i] == 0x39, "lost NVRAM byte %zu", i);
+        }
+        CHECK(vphone_t8110_board_cold_reset(board, NULL) == 0, "reset ANS namespace board");
+    }
+    vphone_t8110_board_stats_t stats;
+    vphone_t8110_board_get_stats(board, &stats);
+    CHECK(stats.ans_nvme_cmds == 3 && stats.ans_nvme_reads == 1 && stats.ans_nvme_writes == 1,
+          "incorrect cumulative namespace counters");
+    vphone_t8110_board_destroy(board);
+    printf("[PASS] Test 12: ANS reset preserves emulated NVRAM and read-only disk attachment\n");
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -1784,7 +1956,10 @@ int main(int argc, char **argv) {
     test7_h26_d16ap_platform_and_smp_primitives();
     test8_h27_spmi_ans2_sart3_nvme_aes_and_media();
     test9_ans_queue_negotiation();
+    test10_ans_cancel_pending_power();
+    test11_ans_first_read_after_reset();
+    test12_ans_namespaces_after_reset();
 
-    printf("T8110BoardTests: ALL 9 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 12 TESTS PASSED\n");
     return 0;
 }

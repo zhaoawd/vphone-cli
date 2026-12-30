@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1076,6 +1077,7 @@ typedef struct {
     uint32_t     aux_count;
     uint64_t     aux_ipa[T8110_NVME_AUX_SLOTS];
     uint32_t     aux_val[T8110_NVME_AUX_SLOTS];
+    /* Everything from nvram_ns onward survives a controller cold reset. */
     uint8_t      nvram_ns[8192]; /* NSID 255 (AppleEmbeddedNVMeNVRAM, 2 x 4 KiB blocks) */
     /* Backing storage: either host fd (>= 0) or heap buffer (disk_mem). */
     int          disk_fd;
@@ -2116,6 +2118,7 @@ static void asc_rtkit_process_a2i_locked(asc_rtkit_state_t *a) {
                     if (req == 0U) {
                         a->rtk_phase = 0U;
                         a->hello_sent = false;
+                        a->iop_pwr_pending = false;
                         a->started_eps = 0ULL;
                     }
                     uint64_t ack = (7ULL << 52) | (uint64_t)req;
@@ -3246,6 +3249,15 @@ vphone_t8110_mmio_target_t vphone_t8110_board_classify_mmio(uint64_t ipa, uint32
 
 /* ==================== Lifecycle ==================== */
 
+static void ans_cold_reset_locked(vphone_t8110_board_t *board) {
+    /* Recreate the prebooted transport without detaching either namespace
+     * or restarting the board's cumulative command counters. */
+    ans_nvme_state_t *n = &board->ans_nvme;
+    memset(n, 0, offsetof(ans_nvme_state_t, nvram_ns));
+    sart3_init_locked(&board->sart_ans, n->trace);
+    asc_rtkit_init_locked(&board->ans_asc, 0x1U /* ep 0x20 = ANS2Endpoint1 */, true, n->trace);
+}
+
 vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_t *cfg, char *err_buf, size_t err_cap) {
     vphone_t8110_board_config_t def = {0};
     if (!cfg) cfg = &def;
@@ -3298,11 +3310,9 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
     b->pmgr_cores_released_mask = 1U; /* CPU 0 boots cold */
     vphone_t8110_ap_sysregs_set_wake_cb(&b->ap_sysregs, cfg->irq_wake_cb, cfg->irq_wake_ctx);
 
-    const bool trace_ans = (getenv("VPHONE_T8110_TRACE_ANS") != NULL);
-    sart3_init_locked(&b->sart_ans, trace_ans);
-    asc_rtkit_init_locked(&b->ans_asc, 0x1U /* ep 0x20 = ANS2Endpoint1 */, true, trace_ans);
     b->ans_nvme.disk_fd = -1;
-    b->ans_nvme.trace = trace_ans;
+    b->ans_nvme.trace = (getenv("VPHONE_T8110_TRACE_ANS") != NULL);
+    ans_cold_reset_locked(b);
     if (cfg->ans_disk_path && cfg->ans_disk_path[0]) {
         if (!vphone_t8110_board_attach_ans_disk_file(b, cfg->ans_disk_path, cfg->ans_disk_readonly, err_buf, err_cap)) {
             vphone_t8110_board_destroy(b);
@@ -3462,10 +3472,14 @@ int vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new
     board->cold_resets++;
     board->gfx_local_cpu_ctrl = 0U;
     board->dcp_local_cpu_ctrl = 0U;
+    ans_cold_reset_locked(board);
+    const uint32_t ans_irqs = board->ans_asc.irq_levels;
     pthread_mutex_unlock(&board->lock);
 
     board_apply_asc_irqs(board, k_gfx_asc_irqs, gfx_irqs);
     board_apply_asc_irqs(board, k_dcp_asc_irqs, dcp_irqs);
+    board_apply_asc_irqs(board, k_ans_asc_irqs, ans_irqs);
+    (void)vphone_t8110_aic2_set_line(&board->aic, VPHONE_T8110_IRQ_ANS_NVME, false);
 
     if (out_new_epoch) *out_new_epoch = next_epoch;
     return 0;
