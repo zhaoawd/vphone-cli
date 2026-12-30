@@ -4,6 +4,11 @@ set -euo pipefail
 lab=${1:a}
 inputs=${2:a}
 if [[ -n ${T8110_SHADERS:-} ]]; then shaders=${T8110_SHADERS:a}; fi
+pages=257
+if [[ ${3:-} == --sequence ]]; then
+    [[ -n ${shaders:-} ]] || { print -u2 "The volume sequence requires T8110_SHADERS"; exit 1; }
+    pages=5121
+fi
 cd "${0:a:h}"
 out=$(mktemp -d "${TMPDIR:-/tmp}/vphone-ans-volume.XXXXXXXX")
 out=${out:A}
@@ -21,7 +26,7 @@ function finish_ans_volume() {
     rm -f "$out/source"/{D16Probe.txt,Pages.dat} "$out"/{test,readback,damaged,endpoint,ap-first,masked,smp}.img \
           "$out"/{display,joined}.json \
           "$out"/{endpoint,ap-first,masked,smp}.json \
-          "$out"/{media,volume,rejected,control}.json "$out"/{volume,control,info}.plist "$out/rejected.err"
+          "$out"/{media,volume,rejected,control}.json "$out"/{volume,control,info,sequence}.plist "$out/rejected.err"
     rmdir "$out/source" "$out"
 }
 trap finish_ans_volume EXIT
@@ -31,7 +36,7 @@ trap 'exit 1' INT TERM HUP
 # attach the input image or any disk supplied by the caller.
 mkdir "$out/source"
 print -r -- "D16AP ANS2 diagnostic volume" > "$out/source/D16Probe.txt"
-for ((i=1; i<=257; i++)); do printf '%04096d' "$i"; done > "$out/source/Pages.dat"
+for ((i=1; i<=pages; i++)); do printf '%04096d' "$i"; done > "$out/source/Pages.dat"
 diskutil image create from --format RAW --volumeName D16ANSModel "$out/source" "$out/test.img" > /dev/null
 "$lab" storage-media "$out/test.img" > "$out/media.json"
 "$lab" storage-timing "$inputs" > "$out/control.json"
@@ -166,5 +171,5 @@ print "Verified two files on the read-only macOS APFS mount of the ANS2 readback
 
 zsh ./StorageVolumeTiming.zsh "$lab" "$inputs" "$out" "${3:-}"
 if [[ -n ${shaders:-} ]]; then
-    zsh ./StorageVolumeDisplay.zsh "$lab" "$inputs" "$shaders" "$out"
+    zsh ./StorageVolumeDisplay.zsh "$lab" "$inputs" "$shaders" "$out" "${3:-}"
 fi

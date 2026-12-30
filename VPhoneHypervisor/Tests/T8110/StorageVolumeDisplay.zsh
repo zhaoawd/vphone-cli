@@ -23,11 +23,52 @@ function compare_joint_field() {
     plutil -extract "$3" xml1 -o "$out/control.plist" "$out/joined.json"
     cmp "$out/volume.plist" "$out/control.plist"
 }
-for frames option in 6 --display-wake 82 --display-redraw-modes; do
+
+# Compare the common fields against the first endpoint run after checking
+# the mask observations, IPI counts and per-core slices separately.
+function check_volume_sequence() {
+    local variant=$1 run=$2 field program
+    local reference="$out/sequence.plist" candidate="$out/volume.plist"
+    (( $(read_joint_field gpuMilliseconds.samples) == frames ))
+    (( $(read_joint_field warmFrameMilliseconds.samples) == frames - $(read_joint_field comparisons) ))
+    plutil -convert xml1 -o "$candidate" "$out/joined.json"
+    for field in elapsedSeconds gpuMilliseconds warmFrameMilliseconds; do plutil -remove "$field" "$candidate"; done
+    if (( run == 1 )); then
+        [[ $variant == endpoint ]]
+        cp "$candidate" "$reference"
+    fi
+    local mmio=$(plutil -extract guest.mmio raw -o - "$reference")
+    if [[ $variant == masked ]]; then
+        (( $(read_joint_field guest.mmio) == mmio + 3 ))
+        plutil -replace guest.mmio -integer "$mmio" "$candidate"
+        plutil -remove guest.timing.eventsAtMask "$candidate"
+        plutil -remove guest.timing.firstPolledBytes "$candidate"
+    elif [[ $variant == smp ]]; then
+        program=$(plutil -extract guest.program raw -o - "$reference")
+        [[ $(read_joint_field guest.program) == "$program with SMP readback" ]]
+        plutil -replace guest.program -string "$program" "$candidate"
+        plutil -remove guest.cluster "$candidate"
+    fi
+    diff -u "$reference" "$candidate"
+    print "Sequence $run $variant events=$(read_joint_field guest.irqCount) mmio=$(read_joint_field guest.mmio)" \
+          "samples=$(read_joint_field warmFrameMilliseconds.samples) p50ms=$(read_joint_field warmFrameMilliseconds.p50)" \
+          "p95ms=$(read_joint_field warmFrameMilliseconds.p95) elapsed=$(read_joint_field elapsedSeconds)"
+}
+
+cases=(6 --display-wake 82 --display-redraw-modes)
+if [[ ${5:-} == --sequence ]]; then cases+=(1024 --display-redraw-modes); fi
+for frames option in "${cases[@]}"; do
     args=(dcp-frames-metal "$inputs" "$shaders/vphone_scale.gpulib" "$shaders/draw_tex.gpulib"
           "$frames" "$shaders/draw_fill.gpulib" "$option" --called-vdm --indirect-cdm --chained-cdm --frame-compute)
     "$lab" "${args[@]}" --storage-timing > "$out/display.json"
-    for profile in volume endpoint ap-first masked smp; do
+    profiles=(volume endpoint ap-first masked smp)
+    if (( frames == 1024 )); then
+        # Each profile runs once in each position across three rounds.
+        profiles=(endpoint masked smp   masked smp endpoint   smp endpoint masked)
+    fi
+    index=0
+    for profile in "${profiles[@]}"; do
+        (( ++index ))
         flag=--storage-volume
         if [[ $profile != volume ]]; then flag+="-$profile"; fi
         "$lab" "${args[@]}" "$flag=$out/test.img" > "$out/joined.json"
@@ -35,9 +76,12 @@ for frames option in 6 --display-wake 82 --display-redraw-modes; do
             compare_joint_field "$field" "$profile" "guest.$field"
         done
         if [[ $profile == smp ]]; then
-            compare_joint_field cluster.acknowledged smp guest.cluster.acknowledged
+            for field in acknowledged rounds local global; do
+                compare_joint_field "cluster.$field" smp "guest.cluster.$field"
+            done
             for ((i=0; i<6; i++)); do
                 compare_joint_field "cluster.cores.$i.volume" smp "guest.cluster.cores.$i.volume"
+                (( $(read_joint_field "guest.cluster.cores.$i.received") == 32 ))
             done
         fi
         for field in guest.frameRoute guest.displaySwap guest.graphicsCompletion guest.console guest.event \
@@ -52,6 +96,7 @@ for frames option in 6 --display-wake 82 --display-redraw-modes; do
         (( $(read_joint_field guest.irqCount) == end + 3 * frames ))
         (( $(read_joint_field guest.computeSubmissions) == frames && $(read_joint_field liveDisplay.replies) == frames ))
         (( $(read_joint_field surfaceChecks) == frames && $(read_joint_field maxReferenceError) <= 1 ))
+        if (( frames == 1024 )); then check_volume_sequence "$profile" "$index"; fi
         print "Verified $flag through the first G14 compute/draw and DCP swap, then $frames frames ($option)"
     done
 done
