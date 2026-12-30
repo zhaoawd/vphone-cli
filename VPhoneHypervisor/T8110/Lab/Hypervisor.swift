@@ -37,6 +37,11 @@ struct VPhoneD16Diagnostic {
     struct ANSRoute: Encodable {
         let index, queueEntries, irq, uartIRQ: UInt64
     }
+    struct Startup: Encodable {
+        struct ANS: Encodable { let gate, base: UInt64 }
+        let ans: ANS
+        let nvme: UInt64
+    }
     struct FrameRoute: Encodable {
         let graphicsIRQ, displayIRQ: UInt64
     }
@@ -54,6 +59,7 @@ struct VPhoneD16Diagnostic {
         var handoff: Handoff?
         var treeCheck: TreeCheck?
         var ansRoute: ANSRoute?
+        var startup: Startup?
         var frameRoute: FrameRoute?
         var comparedTreeBytes: UInt64?
         var storage: VPhoneANSGuest.Report?
@@ -383,10 +389,22 @@ struct VPhoneD16Diagnostic {
                     guard let lines = bus.board.devices["ans"]?.interrupts, route.index == 4,
                           route.index < lines.count, lines[Int(route.index)] == route.irq,
                           route.irq == bus.board.storage.irq, route.queueEntries == bus.board.storage.queueEntries,
-                          storage.mode == .route || storage.mode == .fourBatches else {
+                          storage.routeControl == nil else {
                         throw VPhoneT8110Error("Unexpected ANS interrupt route in the EL1 DeviceTree walk")
                     }
                     result.ansRoute = route
+                    if storage.mode == .startup {
+                        let gate = try get(HV_REG_X1)
+                        let parameters = storage.memory.parameters
+                        let base = try parameters.word(at: parameters.base + 32)
+                        let nvme = try parameters.word(at: parameters.base + 40)
+                        guard let ans = bus.board.devices["ans"], let id = UInt32(exactly: gate),
+                              ans.powerGates == [id], ans.clockGates == [id],
+                              base == ans.base, nvme == bus.board.storage.nvme.base else {
+                            throw VPhoneT8110Error("Unexpected ANS startup values in the EL1 DeviceTree walk")
+                        }
+                        result.startup = Startup(ans: .init(gate: gate, base: base), nvme: nvme)
+                    }
                     if storage.hasFrame {
                         let lines = try system(HV_SYS_REG_TPIDR_EL1)
                         let graphics = try VPhoneANSGuest.RouteControl.lines(.graphics, bus.board)
@@ -516,6 +534,10 @@ struct VPhoneD16Diagnostic {
                 try display?.poll()
             case 0x16:
                 let hvc = syndrome & 0xFFFF
+                if hvc == 9, let storage, storage.mode == .startup, initialQueues == nil {
+                    try storage.verifyBeforeSetup()
+                    throw VPhoneT8110Error("EL1 rejected ANS register window \(try get(HV_REG_X18)), expected \(try get(HV_REG_X9))")
+                }
                 if (5 ... 8).contains(hvc), let storage, storage.mode.checksIRQ, initialQueues == nil {
                     try rejectRoute(hvc, storage, display: display)
                 }

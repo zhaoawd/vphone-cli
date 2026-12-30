@@ -19,6 +19,7 @@ struct VPhoneANSGuest {
         case tree = "storage-tree"
         case wrap = "storage-wrap"
         case route = "storage-route"
+        case startup = "storage-startup"
         case fourBatches = "storage-four-batches"
         case wrongIRQ = "storage-route-mailbox"
         case wrongBank = "storage-route-bank"
@@ -45,7 +46,7 @@ struct VPhoneANSGuest {
             }
         }
         var requiresFrame: Bool { control != nil && control?.role != .storage }
-        var checksIRQ: Bool { self == .route || self == .fourBatches || control != nil }
+        var checksIRQ: Bool { self == .route || self == .startup || self == .fourBatches || control != nil }
         var wraps: Bool { self == .wrap || checksIRQ }
         var walksTree: Bool { self == .tree || wraps }
         // Only the first post uses a PRP list. Each remaining post
@@ -202,7 +203,10 @@ struct VPhoneANSGuest {
         ]
         let parameters = memory.parameters
         for (index, word) in values.enumerated() { try parameters.storeWord(word, at: parameters.base + UInt64(index * 8)) }
-        if mode.checksIRQ { try parameters.storeWord(1, at: parameters.base + 136) }
+        if mode.checksIRQ {
+            // TreeGuest checks the IRQ route first, then the gate and both register windows.
+            try parameters.storeWord(mode == .startup ? 3 : 1, at: parameters.base + 136)
+        }
         if let routeControl, routeControl.role == .storage {
             try routeControl.substitute(in: parameters, at: parameters.base + 48)
         }
