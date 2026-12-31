@@ -124,6 +124,8 @@ iPhone Duo 게스트에는 외장 디스플레이를 연결할 수 있습니다.
 printf '%s\n' '{"t":"rpc","method":"device.info","params":{}}' | nc -U ~/.vphone/machines/myphone/vphone.sock
 ```
 
+`{"t":"capabilities","request_id":"probe-1"}`을 보내고 응답의 `automation`을 확인합니다. 이 기능을 지원하는 호스트에서 최상위 `request_id`를 지정하면 [입력 및 RPC 처리 결과와 스크린샷 메타데이터](../../../Research/Host/automation_observations.md)를 받을 수 있습니다. 미리 보기가 없다는 이유만으로 입력을 반복하지 마세요. ID는 요청과 응답을 연결하며 중복 실행을 방지하지 않습니다.
+
 예를 들어 `input.key`에 `{"name":"cmd+v"}`를 보내면 붙여 넣고, `input.type`은 텍스트를 입력합니다. HTTP와 WebSocket으로 접근하려면 [자동화 API](automation-api.md)를 참고하세요. 게스트의 메모리를 저장하려면 `memory.dump`를 보냅니다. [메모리 덤프](memory-dumps.md)를 참고하세요.
 
 앱에 메모리 경고를 보내려면 메모리 경고 패치가 있는 iOS 18 이상의 게스트에서 UIKit 앱을 연 다음 **진단 > 메모리 경고 시뮬레이션**을 선택합니다. 스크립트에서는 앱이 응답할 때까지 기다린 후 `vphone-cli vm memory-warning myphone --json`을 실행하거나 `vphone.sock`으로 `memory.warning`을 보냅니다. 응답에는 경고를 처리한 앱의 이름이 들어 있습니다. 메모리 부하를 높이거나 jetsam을 시뮬레이션하지 않습니다. iOS 27.2에서 확인했습니다.

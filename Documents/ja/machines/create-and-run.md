@@ -124,6 +124,8 @@ iPhone Duo のゲストには外部ディスプレイを接続できます。**�
 printf '%s\n' '{"t":"rpc","method":"device.info","params":{}}' | nc -U ~/.vphone/machines/myphone/vphone.sock
 ```
 
+`{"t":"capabilities","request_id":"probe-1"}` を送信し、応答の `automation` を確認します。対応するホストでは、最上位の `request_id` で[入力と RPC の処理結果およびスクリーンショットのメタデータ](../../../Research/Host/automation_observations.md)を取得できます。プレビューがないことだけを理由に入力を繰り返さないでください。ID は要求と応答を対応付けますが、重複実行は防ぎません。
+
 たとえば、`input.key` に `{"name":"cmd+v"}` を渡すとペーストし、`input.type` でテキストを入力します。HTTP と WebSocket でアクセスするには、[自動化 API](automation-api.md) をご覧ください。ゲストのメモリを保存するには `memory.dump` を送ります。[メモリダンプ](memory-dumps.md)をご覧ください。
 
 アプリにメモリ警告を送るには、メモリ警告パッチを適用した iOS 18 以降のゲストで UIKit アプリを開き、**診断 > メモリ警告をシミュレート** を選びます。スクリプトでは、アプリが応答するまで待ってから `vphone-cli vm memory-warning myphone --json` を使うか、`vphone.sock` に `memory.warning` を送ります。応答には警告を処理したアプリの名前が入ります。メモリ負荷は増えず、jetsam も再現しません。iOS 27.2 で動作を確認しました。

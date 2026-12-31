@@ -124,6 +124,8 @@ iPhone Duo 客户机可以连接外接显示器：选择 **设备 > 显示 > 外
 printf '%s\n' '{"t":"rpc","method":"device.info","params":{}}' | nc -U ~/.vphone/machines/myphone/vphone.sock
 ```
 
+发送 `{"t":"capabilities","request_id":"probe-1"}`，查看响应中的 `automation`。支持此功能的宿主机可通过顶层 `request_id` 启用[输入和 RPC 回执及截图元数据](../../../Research/Host/automation_observations.md)。缺少预览图时，不应仅据此重复输入。`request_id` 用于关联请求与响应，不提供去重功能。
+
 例如，`input.key` 配合 `{"name":"cmd+v"}` 可以粘贴，`input.type` 可以输入文本。需要 HTTP 和 WebSocket 访问时，请参阅[自动化 API](automation-api.md)。要存储客户机的内存，请发送 `memory.dump`，参阅[内存转储](memory-dumps.md)。
 
 要向 App 发送内存警告，请在运行 iOS 18 或更高版本、带有内存警告补丁的客户机中打开一个 UIKit App，然后选择**诊断 > 模拟内存警告**。在脚本中，请等到 App 可以响应，再使用 `vphone-cli vm memory-warning myphone --json`，或通过 `vphone.sock` 发送 `memory.warning`；回复会给出处理警告的 App 名称。此操作不会增加内存压力，也不会模拟 jetsam。已在 iOS 27.2 上验证。

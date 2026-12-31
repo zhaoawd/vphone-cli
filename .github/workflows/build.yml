@@ -377,6 +377,10 @@ jobs:
           zsh VPhoneLaunchpad/Tests/MachineRefreshTests.sh
           zsh VPhoneLaunchpad/Tests/UpdateTests.sh --cleanup-only
 
+      - name: Automation RPC compatibility
+        if: needs.changes.outputs.daemon == 'true' || needs.changes.outputs.virtualization == 'true'
+        run: zsh VPhoneExecutable/VPhoneVirtualization/Tests/run-automation-compatibility-tests.zsh
+
       - name: Daemon regressions
         if: needs.changes.outputs.daemon == 'true'
         shell: zsh {0}
@@ -395,6 +399,8 @@ jobs:
             "VSOCK listener regressions|VPhoneDaemon/Tests/run-vsock-listener-tests.sh"
             "Memory warning delivery regressions|VPhoneDaemon/Tests/run-memory-warning-tests.sh"
             "Guest method declaration regressions|VPhoneDaemon/Tests/run-methods-tests.sh"
+            "AX element value regressions|VPhoneDaemon/Tests/run-element-tests.sh"
+            "AX element RPC regressions|VPhoneDaemon/Tests/run-element-tap-tests.sh"
             "Guest binary signer regressions|VPhoneDaemon/Tests/run-guest-signer-tests.sh"
           )
           typeset -a pids=() labels=() logs=()

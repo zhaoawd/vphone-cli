@@ -124,6 +124,8 @@ Besides `tap`, `swipe`, `key` and `screenshot`, an `rpc` request calls any vphon
 printf '%s\n' '{"t":"rpc","method":"device.info","params":{}}' | nc -U ~/.vphone/machines/myphone/vphone.sock
 ```
 
+Send `{"t":"capabilities","request_id":"probe-1"}` and check `automation` in the reply. On supported hosts, a top-level `request_id` enables [input and RPC receipts and screenshot metadata](../../../Research/Host/automation_observations.md). A missing preview alone gives no reason to repeat an input. The ID correlates replies and does not prevent duplicate execution.
+
 For example, `input.key` with `{"name":"cmd+v"}` pastes, and `input.type` types text. For HTTP and WebSocket access, see [Automation API](automation-api.md). To save the guest's memory, send `memory.dump`; see [Memory Dumps](memory-dumps.md).
 
 To send an app a memory warning, open a UIKit app in a guest with iOS 18 or later and the memory warning patch, and choose **Diagnostics > Simulate Memory Warning**. In a script, wait until the app responds, then use `vphone-cli vm memory-warning myphone --json` or send `memory.warning` over `vphone.sock`; the reply names the app that handled the warning. This does not raise memory pressure or simulate jetsam. It is verified on iOS 27.2.

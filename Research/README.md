@@ -133,6 +133,7 @@ Every note is listed here once; the site's sidebar is built from these lists. A 
 ### Control and API
 
 - [vphoned HTTP/WebSocket API](vphoned_http_api.md)
+- [Automation requests, input receipts and screenshot metadata](Host/automation_observations.md)
 - [Screen on and unlock](Guest/screen_unlock.md)
 - [Developer Mode XPC](Guest/devmode_xpc_protocol.md)
 
