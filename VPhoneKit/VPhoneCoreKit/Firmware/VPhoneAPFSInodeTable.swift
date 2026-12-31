@@ -190,6 +190,67 @@ public enum VPhoneAPFSInodeTable {
     public static let unknownUID: uid_t = 99
     public static let unknownGID: gid_t = 99
 
+    struct Partition: Encodable {
+        let number: Int
+        let sectorBytes: UInt64
+        let firstLBA: UInt64
+        let lastLBA: UInt64
+    }
+
+    struct VolumeInfo: Encodable {
+        let index: UInt32
+        let role: UInt16
+        let name: String
+        let uuid: UUID
+        let unencrypted: Bool
+        let sealed: Bool
+    }
+
+    struct VolumeMetadata {
+        let imageBytes: UInt64
+        let partition: Partition?
+        let volumes: [VolumeInfo]
+        let rootTreeBlock: Data
+        let snapshotTreeBlock: Data?
+    }
+
+    /// Read only the selected tree roots and the volume list at the same APFS checkpoint.
+    static func readVolumeMetadata(imageAt url: URL, volume: VPhoneAPFSVolumeSelector) throws -> VolumeMetadata {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw VPhoneAPFSInodeTableError.cannotOpen(url, errno: errno) }
+        defer { close(fd) }
+
+        let context = try openVolumeContext(fd: fd, url: url, selector: volume)
+        let selected = context.volume
+        var snapshotTreeBlock: Data?
+        if selected.snapshotTreeOID != 0,
+           (selected.snapshotTreeType & APFSConstants.objectStorageTypeMask) == APFSConstants.objectStoragePhysical {
+            let root = try context.io.readBlock(paddr: selected.snapshotTreeOID)
+            guard APFSBlockIO.verifyChecksum(root) else {
+                throw VPhoneAPFSInodeTableError.corruptedBTree("Invalid snapshot metadata root checksum")
+            }
+            snapshotTreeBlock = root
+        }
+        let root = try context.io.readBlock(paddr: context.rootPaddr)
+        // Sealed roots use the externally recorded digest. Ordinary roots carry a Fletcher checksum.
+        guard selected.sealed || APFSBlockIO.verifyChecksum(root) else {
+            throw VPhoneAPFSInodeTableError.corruptedBTree("Invalid filesystem root checksum")
+        }
+        return VolumeMetadata(
+            imageBytes: context.io.fileSize,
+            partition: context.io.partition,
+            volumes: context.volumes.map {
+                VolumeInfo(
+                    index: $0.index, role: $0.role, name: $0.name, uuid: $0.uuid,
+                    unencrypted: ($0.fsFlags & APFSConstants.apfsFSUnencrypted) != 0,
+                    sealed: $0.sealed,
+                )
+            },
+            rootTreeBlock: root,
+            snapshotTreeBlock: snapshotTreeBlock,
+        )
+    }
+
     /// Reads all `J_OBJ_TYPE_INODE` records from the selected unencrypted APFS volume.
     public static func readVolumeInodes(
         imageAt url: URL,
@@ -256,7 +317,7 @@ public enum VPhoneAPFSInodeTable {
         guard blockCount > 0, !overflow else {
             throw VPhoneAPFSInodeTableError.invalidContainer("Invalid APFS device block count")
         }
-        let io = APFSBlockIO(source: .readOnly(readBlock), fileSize: size, baseOffset: 0, blockSize: blockSize)
+        let io = APFSBlockIO(source: .readOnly(readBlock), fileSize: size, partition: nil, blockSize: blockSize)
         let context = try openVolumeContext(io: io, selector: volume)
         let inodes = try readVolumeInodes(context: context, onDirectoryRecord: onDirectoryRecord)
         return (context.volume.uuid, inodes)
@@ -430,6 +491,7 @@ private enum APFSConstants {
     static let omapValEncrypted: UInt32 = 0x0000_0004
 
     static let apfsFSUnencrypted: UInt64 = 0x0000_0000_0000_0001
+    static let apfsIncompatSealedVolume: UInt64 = 0x0020
 
     static let btnodeRoot: UInt16 = 0x0001
     static let btnodeFixedKVSize: UInt16 = 0x0004
@@ -460,8 +522,12 @@ private struct APFSBlockIO {
 
     let source: Source
     let fileSize: UInt64
-    let baseOffset: UInt64
+    let partition: VPhoneAPFSInodeTable.Partition?
     let blockSize: Int
+
+    // GPT discovery checks both LBAs against the image before converting them to offsets.
+    var baseOffset: UInt64 { partition.map { $0.firstLBA * $0.sectorBytes } ?? 0 }
+    var containerEnd: UInt64 { partition.map { ($0.lastLBA + 1) * $0.sectorBytes } ?? fileSize }
 
     static func fileLength(fd: Int32, url: URL) throws -> UInt64 {
         var st = stat()
@@ -510,9 +576,9 @@ private struct APFSBlockIO {
         let (byteOffset, mulOverflow) = paddr.multipliedReportingOverflow(by: UInt64(blockSize))
         let (fileOffset, addOverflow) = baseOffset.addingReportingOverflow(byteOffset)
         let (endOffset, endOverflow) = fileOffset.addingReportingOverflow(UInt64(blockSize))
-        guard !mulOverflow, !addOverflow, !endOverflow, endOffset <= fileSize else {
+        guard !mulOverflow, !addOverflow, !endOverflow, endOffset <= containerEnd else {
             throw VPhoneAPFSInodeTableError.corruptedBTree(
-                "Physical block \(paddr) is out of range for image size 0x\(String(fileSize, radix: 16))",
+                "Physical block \(paddr) is outside the APFS container at 0x\(String(baseOffset, radix: 16))",
             )
         }
         return fileOffset
@@ -599,7 +665,15 @@ private struct NXSuperblock {
 
 private struct APFSVolumeSuperblock {
     let xid: UInt64
-    let hashedNames: Bool
+    let index: UInt32
+    let incompatibleFeatures: UInt64
+    let snapshotTreeType: UInt32
+    let snapshotTreeOID: UInt64
+    var sealed: Bool { incompatibleFeatures & APFSConstants.apfsIncompatSealedVolume != 0 }
+    var hashedNames: Bool {
+        let flags = APFSConstants.apfsIncompatCaseInsensitive | APFSConstants.apfsIncompatNormalizationInsensitive
+        return incompatibleFeatures & flags != 0
+    }
     let rootTreeType: UInt32
     let omapOID: UInt64
     let rootTreeOID: UInt64
@@ -618,6 +692,7 @@ private struct APFSBTreeEntry {
 
 private struct APFSVolumeContext {
     let io: APFSBlockIO
+    let volumes: [APFSVolumeSuperblock]
     let volume: APFSVolumeSuperblock
     let volumeOmap: APFSOmapResolver
     let rootIsPhysical: Bool
@@ -749,14 +824,14 @@ private final class APFSOmapResolver {
 }
 
 private extension VPhoneAPFSInodeTable {
-    static func discoverContainerBaseOffset(fd: Int32, url: URL, fileSize: UInt64) throws -> UInt64 {
+    static func discoverPartition(fd: Int32, url: URL, fileSize: UInt64) throws -> Partition? {
         guard fileSize >= 4096 else {
             throw VPhoneAPFSInodeTableError.invalidContainer("Image too small (\(fileSize) bytes)")
         }
 
         let head = try APFSBlockIO.readRaw(fd: fd, url: url, fileSize: fileSize, offset: 0, count: 64)
         if head.matches(APFSConstants.nxMagic, at: 32) {
-            return 0
+            return nil
         }
 
         for sectorSize: UInt64 in [512, 4096] {
@@ -773,7 +848,7 @@ private extension VPhoneAPFSInodeTable {
 
             let (tableOffset, offOverflow) = partEntryLBA.multipliedReportingOverflow(by: sectorSize)
             let tableBytes = UInt64(numEntries) * UInt64(entrySize)
-            guard !offOverflow, tableOffset + tableBytes <= fileSize else { continue }
+            guard !offOverflow, tableOffset <= fileSize, tableBytes <= fileSize - tableOffset else { continue }
 
             let table = try APFSBlockIO.readRaw(
                 fd: fd,
@@ -786,11 +861,12 @@ private extension VPhoneAPFSInodeTable {
                 let entryOffset = i * Int(entrySize)
                 guard table.matches(APFSConstants.appleAPFSGUID, at: entryOffset) else { continue }
                 let firstLBA = table.readUInt64LE(at: entryOffset + 32)
-                let (candidateBase, baseOverflow) = firstLBA.multipliedReportingOverflow(by: sectorSize)
-                guard !baseOverflow, candidateBase + 64 <= fileSize else { continue }
+                let lastLBA = table.readUInt64LE(at: entryOffset + 40)
+                guard firstLBA <= lastLBA, lastLBA < fileSize / sectorSize else { continue }
+                let candidateBase = firstLBA * sectorSize
                 let probe = try APFSBlockIO.readRaw(fd: fd, url: url, fileSize: fileSize, offset: candidateBase, count: 64)
                 if probe.matches(APFSConstants.nxMagic, at: 32) {
-                    return candidateBase
+                    return Partition(number: i + 1, sectorBytes: sectorSize, firstLBA: firstLBA, lastLBA: lastLBA)
                 }
             }
         }
@@ -806,7 +882,8 @@ private extension VPhoneAPFSInodeTable {
         selector: VPhoneAPFSVolumeSelector,
     ) throws -> APFSVolumeContext {
         let fileSize = try APFSBlockIO.fileLength(fd: fd, url: url)
-        let baseOffset = try discoverContainerBaseOffset(fd: fd, url: url, fileSize: fileSize)
+        let partition = try discoverPartition(fd: fd, url: url, fileSize: fileSize)
+        let baseOffset = partition.map { $0.firstLBA * $0.sectorBytes } ?? 0
 
         let block0Header = try APFSBlockIO.readRaw(fd: fd, url: url, fileSize: fileSize, offset: baseOffset, count: 40)
         guard block0Header.matches(APFSConstants.nxMagic, at: 32) else {
@@ -817,7 +894,7 @@ private extension VPhoneAPFSInodeTable {
             throw VPhoneAPFSInodeTableError.invalidContainer("Unsupported APFS block size \(blockSize)")
         }
 
-        let io = APFSBlockIO(source: .file(fd, url), fileSize: fileSize, baseOffset: baseOffset, blockSize: blockSize)
+        let io = APFSBlockIO(source: .file(fd, url), fileSize: fileSize, partition: partition, blockSize: blockSize)
         return try openVolumeContext(io: io, selector: selector)
     }
 
@@ -860,6 +937,7 @@ private extension VPhoneAPFSInodeTable {
 
         return APFSVolumeContext(
             io: io,
+            volumes: volumes,
             volume: selected,
             volumeOmap: volumeOmap,
             rootIsPhysical: rootIsPhysical,
@@ -889,9 +967,9 @@ private extension VPhoneAPFSInodeTable {
         let isDescTree = (xpDescBlocksRaw & APFSConstants.nxCheckpointDescTreeBit) != 0
             || (xpDescBase & (1 << 63)) != 0
 
+        let maxBlocks = (io.containerEnd - io.baseOffset) / UInt64(io.blockSize)
         if !isDescTree {
             let descCount = UInt64(xpDescBlocksRaw)
-            let maxBlocks = (io.fileSize - io.baseOffset) / UInt64(io.blockSize)
             for i in 0 ..< descCount {
                 let (paddr, overflow) = xpDescBase.addingReportingOverflow(i)
                 guard !overflow, paddr < maxBlocks else { break }
@@ -907,6 +985,10 @@ private extension VPhoneAPFSInodeTable {
 
         guard let chosen = bestBlock else {
             throw VPhoneAPFSInodeTableError.invalidContainer("No valid NXSB checkpoint superblock found")
+        }
+        let count = chosen.readUInt64LE(at: 40)
+        guard chosen.readUInt32LE(at: 36) == io.blockSize, count > 0, count <= maxBlocks else {
+            throw VPhoneAPFSInodeTableError.invalidContainer("APFS checkpoint exceeds the available blocks")
         }
 
         var fsOIDs: [UInt64] = []
@@ -948,10 +1030,12 @@ private extension VPhoneAPFSInodeTable {
         let name = String(decoding: nameBytes, as: UTF8.self)
         let role = block.readUInt16LE(at: 964)
 
-        let nameFlags = APFSConstants.apfsIncompatCaseInsensitive | APFSConstants.apfsIncompatNormalizationInsensitive
         return APFSVolumeSuperblock(
             xid: block.readUInt64LE(at: 16),
-            hashedNames: block.readUInt64LE(at: 56) & nameFlags != 0,
+            index: block.readUInt32LE(at: 36),
+            incompatibleFeatures: block.readUInt64LE(at: 56),
+            snapshotTreeType: block.readUInt32LE(at: 124),
+            snapshotTreeOID: block.readUInt64LE(at: 152),
             rootTreeType: block.readUInt32LE(at: 116),
             omapOID: block.readUInt64LE(at: 128),
             rootTreeOID: block.readUInt64LE(at: 136),

@@ -1,0 +1,225 @@
+# H32 D16AP 24A437 compatibility review
+
+## Scope
+
+This review uses only
+[`527cf3234`](https://github.com/zhaoawd/vphone-cli/blob/527cf32349ecf84a24df4ffbbe75c7309bc51280/Research/Host/t8110-rootfs-h32.md)
+on top of `8e8c76e2b`. The integration retains the H31 CLI, session,
+vCPU and boot paths, including its boot test executable and
+`APEntry.zsh`. The H32 changes under review are the shared ANS2
+device, temporary-disk tests, APFS metadata reader and read-only
+inventory. The original H32 report and its acceptance criteria
+remain in the fixed merge parent. No subsequent H32 changes are
+included.
+
+## Evidence from the fixed commit
+
+The source report records a validated read-only System mount, a
+Preboot mount by launchd (PID 1), a mapped dyld cache and an xART
+mount by a child process. It reports identification of a Data
+device. Data mount completion and a stable userspace session were
+unverified. This integration did not launch the guest or inspect
+the separate UART archive.
+
+**Test 3G failed in both reported runs.** These are the source
+report's observations, including the final failures.
+
+| Observation | Standard build | ASan and UBSan build |
+| --- | --- | --- |
+| Participating CPUs | 6 | 6 |
+| ANS2 reads / writes | 2,401 / 2 | 2,401 / 2 |
+| ANS2 I/O / queue errors | 0 / 0 | 0 / 0 |
+| Unhandled MMIO / system register accesses | 0 / 0 | 0 / 0 |
+| Data mount / stable interval | No / No | No / No |
+| Session exit | 1, panic | 1, panic |
+
+The first fully instrumented run reported a misaligned read in the
+L1 snapshot. The reported repeat had no further sanitizer error
+before the panic. The original report also describes an unsuccessful
+256 KiB read with the 128 KiB transfer limit and a startup assertion
+in AppleNVMe. The cause of the assertion remains unknown. Passing
+the synthetic queue cases below cannot resolve it.
+
+The [original criteria](https://github.com/zhaoawd/vphone-cli/blob/527cf32349ecf84a24df4ffbbe75c7309bc51280/Research/Host/t8110-rootfs-h32.md#L142-L157)
+require System validation and a sealed read-only root, Preboot by
+PID 1, dyld mapping, the launchd greeting, a completed child mount,
+Data mount completion, further launchd output and at least ten
+seconds of continued operation after the mount milestones. The
+session must stop under control with six active CPUs, no NVMe I/O
+or queue errors, no recognized NVMe timeout, no unhandled MMIO
+or system register traps and no panic. A missing disk is a skip.
+The source report's separate 131-file comparison used a mixture
+of byte comparison, JSON reformatting and exclusion of elapsed
+counters. Its host retries and its boot results remain separate
+from the integration's 126 H26 checksums.
+
+## ANS2 board results in this integration
+
+Tests 1–20 retained their functions, calls and passing messages
+from `b92155301`. The added H32 checks from test 8 run on an
+independent controller. H32 test 8B runs as test 21. It uses a
+temporary 32 GiB sparse file with 4 KiB blocks and checks large
+offsets, controller limits, PRP lists, SGL descriptors, queue
+saturation and six submitting threads. The device holds the board
+lock while executing commands. This test does not measure parallel
+throughput or prove per-tag NVMMU permission enforcement.
+
+On the first combined run, tests 1–17 passed. Test 18 stopped on
+pass 2 when an 8,192-byte request reached a file shortened to
+4,096 bytes. A separate trace found status `0x90000`, one error
+interrupt, zero successful reads and zero counted file bytes.
+Exactly 4,096 destination bytes had changed. The independent H32
+sparse test passed at the same revision. The first added scatter
+test also failed on the first destination page.
+
+The vectored read had copied a prefix directly into guest memory
+before the host reported EOF. File reads now stage at most the
+advertised 512 KiB and copy the validated vectors only after a
+complete read. A delayed linear read reserves the checked completion
+slot. Disabling or resetting the controller cancels that reservation.
+The six test 18 combinations of 0, 4,096 or 8,191 available bytes
+with masked and unmasked interrupts all left zero changed bytes
+on failure. The same tag then completed successfully.
+
+Test 22 repeats short reads on three disjoint destinations using
+a PRP list and an SGL. It checks error completion, same-tag retry
+and cumulative byte, I/O error and queue error counts over cold
+reset. All 22 board tests passed at this point.
+
+### Transfer limits and the first native comparison
+
+The first `test-t8110-storage-native` run stopped at
+`storage-volume-endpoint --steps=0,0,0` with
+`Native ANS controller Identify mismatch`. The H32 board reported
+MDTS 7. The Swift comparison expects 32 blocks (MDTS 5) and checks
+the value for equality. With the same temporary image, the H31 lab
+completed 42 commands and 36 reads. The initial H32 integration
+reproduced the error without producing a readback or report.
+
+The shared board now uses a single configured limit for Identify
+and I/O admission. The Swift diagnostic selects its existing 32-block
+limit. The standalone board defaults to 128 blocks. Test 23 covers
+32 versus 33 and 128 versus 129 blocks before and after a cold reset.
+The original Identify assertion is unchanged. The corrected lab's
+output image and JSON report matched H31 byte for byte on the
+retained fixture. All 47 verification messages from the four
+native storage targets matched H31.
+
+All 23 board tests passed. Tests 8–23 passed with ASan and UBSan
+on the board and rendering implementations using host Metal and
+again with forced software rendering. The focused set of tests 8,
+21, 22 and 23 passed all 20 instrumented repeats.
+The same four tests also passed five times with ThreadSanitizer
+on the board and test code. No data race was reported in those
+runs.
+
+## Shared APFS reader
+
+File metadata and callback-based block reads share checkpoint
+and volume selection. The file API returns the partition, volume
+list and selected roots. The existing block API still returns a
+UUID and inode table for the same selection. An ordinary root has
+a Fletcher checksum. The H32 inventory compares the sealed System
+root with its supplied digest separately.
+
+An initial test with temporary 512-byte and 4 KiB sector fixtures
+recorded 12 failed expectations. Each sector size accepted five
+invalid partition ends and a damaged unsealed root. The reader
+now checks the GPT bounds, limits block accesses and checkpoint
+geometry to the declared partition, and checks the ordinary root
+checksum. The same two parameter cases then passed. Both use a
+raw container and a second-entry GPT representation and compare
+the selected volume with the callback-based reader.
+
+The original three block-reader tests, six inode and ledger tests,
+15 snapshot tests and the new parameterized test passed without
+skips. Xcode emitted a SwiftCompile diagnostic mentioning exit
+code zero and no output during the first metadata rerun. The
+command returned zero and the result bundle recorded a pass.
+A separate repeat passed without that diagnostic. Its cause is
+unknown.
+
+## Offline map and storage checks
+
+The separate `test-t8110-rootfs-map` target runs the inventory on
+the research input only. It opens the file read-only and never
+attaches it. The final build matched the
+[frozen H32 report](../../VPhoneHypervisor/Tests/T8110/Baselines/ap-rootfs-map.h32.json)
+byte for byte on all 20 runs. Its SHA-256 is
+`5f66e22f8c83f894901d05f12794cb3c50a57c071be45b117a12cb517be90d87`.
+The image's device and file identifiers, length, modification and
+status change times were unchanged. Checksums of the manifest and
+the three raw inventory inputs were unchanged.
+
+All 31 explicit fields matched. The eight volume roles, 4 KiB
+sectors and partition LBAs 6 through 8,388,613 agree with the
+source report. The snapshot name and System tree match the digest
+in the supplied `root_hash.raw`. The raw file differs from the
+firmware SystemVolume payload, so `rootHashMatchesFirmware` remains
+`false`. Equality to this reference records the fixture's identity.
+It cannot establish acceptance by the guest. The inventory matched
+3,921 combined records and 164 Cryptex records. The comparison
+checks access to metadata only. It establishes no Data mount.
+
+On disposable report copies, changing the Data role, either the
+System tree or firmware comparison flag, or the Cryptex count
+failed at the changed field. An added newline failed the full
+comparison. Omitting the image returned the explicit skip. The
+H27–H31 comparisons and negative controls run independently.
+
+The storage targets mounted fresh unencrypted fixtures read-only
+on macOS 36 times. Each run read 21,124,749 bytes in 73 range
+requests and 210 ANS commands using 5,167 DMA pages. All 24
+directory and UUID checks and first-response events matched the
+archived controls. The sync and stepped paths matched the order
+through compute, draw and swap for 704 post-mount frames and
+176 linear frames. The six-core case transferred 62 ANS2 blocks
+and acknowledged 192 IPIs. No early data or IRQ appeared on the
+boot, enable or first-read timeout paths.
+
+## Display observations
+
+The first storage-volume run passed five six-frame wake pairs.
+The 82-frame display control completed. The first combined run
+then stopped at `requestingPower`, sequence 1, after 2,004,300,167 ns
+with a 1,000 ms budget. The joined report was empty. On the same
+retained temporary image, six alternating pairs gave six passes
+with the integrated H32 lab and five with H31. H31 trial 3
+stopped at `settingLayer`, sequence 257. The causes remain unknown.
+All 11 completed runs matched the independent storage and display
+reports. The last read, first compute, first draw and first swap
+were events 43, 44, 45 and 46. Each checked 82 surfaces with a
+maximum reference error of one. A fresh full run of the original
+storage targets passed with the original time limits. The
+diagnostic trials are separate from the regression totals.
+
+The first delay run matched all 864 cases in its four initial
+profiles and completed five six-frame wake pairs. The standalone
+82-frame display control then stopped at `settingLayer`, sequence
+251, before the paired run. Its report was empty. The cause is
+unknown. The unmodified repeat passed that control, all five
+82-frame pairs and the full set of delay checks.
+
+All 12 delay summaries matched `d7070ff8b` in order. Of the 2,592
+combinations, 1,500 completed and 432, 360 and 300 reached the
+expected boot, enable and first-read timeouts. No timeout returned
+a report or a readback image. Delays are measured in model steps.
+This result provides no physical iPhone latency measurement.
+
+All nine 1,024-frame runs matched the archived order, 3,275
+events and 1,006 samples per run. The masked runs had 35,195
+MMIO accesses and the others had 35,192. The sum of the nine
+elapsed times was 437.778 s. Per-run frame medians ranged from
+34.793 to 58.007 ms and p95 from 44.767 to 113.220 ms. Host
+load varied over the runs. These observations do not isolate
+a performance change due to H32.
+
+The 76 whole-board pairs matched `d7070ff8b` and three earlier
+archived lists with 3,745 swaps per side. All nine redraw checks
+matched through the final `SWAP_END`. The 250-frame wake case
+passed. The standalone DCP frame comparison matched both 130-line
+archives. The H31 host render fixture and 240 additional scissor
+and alpha-blend comparisons retained a maximum channel difference
+of one. The additional cases checked 45,280 active pixels per
+backend and left padding unchanged. Both optional live worker
+inputs remained disabled in the board tests.

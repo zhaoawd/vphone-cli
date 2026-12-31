@@ -55,6 +55,9 @@ final class VPhoneANSBoard {
         config.dram_base = ram.base
         config.dram_size = UInt64(ram.size)
         config.headless_cpu_sink = true
+        // Match the original 32-block diagnostic window. The standalone board
+        // retains the H32 limit of 128 blocks for the sparse-media tests.
+        config.ans_mdts = UInt8(VPhoneNVMMU.maxBlocks.trailingZeroBitCount)
         if let delays {
             config.ans_timing = .init(enabled: true, boot_steps: delays.boot, enable_steps: delays.enable,
                                       first_read_steps: delays.firstRead)

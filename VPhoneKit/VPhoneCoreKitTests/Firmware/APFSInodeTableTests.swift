@@ -144,6 +144,86 @@ struct APFSBlockReaderTests {
     }
 }
 
+@Suite("Read-only APFS volume metadata", .serialized)
+struct APFSVolumeMetadataTests {
+    @Test(arguments: [512, 4096])
+    func checksPartitionAndContainerBounds(sector: Int) throws {
+        let dir = try APFSInodeTableTests.makeTempWorkDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data("metadata".utf8).write(to: source.appendingPathComponent("sample"))
+        let image = dir.appendingPathComponent("fixture.img")
+        try APFSInodeTableTests.run("/usr/sbin/diskutil", [
+            "image", "create", "from", "--format", "RAW", "--volumeName", "TestRoot", source.path, image.path,
+        ])
+        let bytes = try Data(contentsOf: image)
+        let start = try #require(bytes.range(of: Data("NXSB".utf8))).lowerBound - 32
+        try #require(start >= 0 && start <= bytes.count - 4096)
+        let blocks = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: start + 40, as: UInt64.self).littleEndian }
+        try #require(blocks > 0 && blocks <= UInt64((bytes.count - start) / 4096))
+        let container = Data(bytes[start ..< start + Int(blocks) * 4096])
+        let raw = dir.appendingPathComponent("container.img")
+        try container.write(to: raw)
+        let metadata = try VPhoneAPFSInodeTable.readVolumeMetadata(imageAt: raw, volume: .name("TestRoot"))
+        #expect(metadata.partition == nil)
+        #expect(metadata.imageBytes == UInt64(container.count))
+        try #require(metadata.volumes.count == 1)
+        let volume = metadata.volumes[0]
+        #expect(volume.unencrypted && !volume.sealed)
+        let device = try VPhoneAPFSInodeTable.readVolumeMetadata(blockCount: blocks, volume: .uuid(volume.uuid)) { block in
+            let offset = Int(block) * 4096
+            return container[offset ..< offset + 4096]
+        }
+        #expect(device.uuid == volume.uuid)
+        #expect(device.inodes == (try VPhoneAPFSInodeTable.readVolumeInodes(imageAt: raw, volume: .first)))
+
+        // Put the same container in the second GPT entry with a trailing sector outside it.
+        let first: UInt64 = 8
+        let last = first + UInt64(container.count / sector) - 1
+        let entry = 2 * sector + 128
+        var disk = Data(count: Int(first) * sector)
+        disk.replaceSubrange(sector ..< sector + 8, with: "EFI PART".utf8)
+        func store(_ value: UInt64, at offset: Int) {
+            withUnsafeBytes(of: value.littleEndian) { disk.replaceSubrange(offset ..< offset + 8, with: $0) }
+        }
+        store(2, at: sector + 72)
+        store(2 | (128 << 32), at: sector + 80)
+        disk.replaceSubrange(entry ..< entry + 16, with: [
+            0xEF, 0x57, 0x34, 0x7C, 0, 0, 0xAA, 0x11, 0xAA, 0x11, 0, 0x30, 0x65, 0x43, 0xEC, 0xAC,
+        ])
+        store(first, at: entry + 32)
+        store(last, at: entry + 40)
+        disk.append(container)
+        disk.append(Data(count: sector))
+        let gpt = dir.appendingPathComponent("gpt.img")
+        try disk.write(to: gpt)
+        let mapped = try VPhoneAPFSInodeTable.readVolumeMetadata(imageAt: gpt, volume: .uuid(volume.uuid))
+        let partition = try #require(mapped.partition)
+        #expect(partition.number == 2 && partition.sectorBytes == UInt64(sector))
+        #expect(partition.firstLBA == first && partition.lastLBA == last)
+        #expect(mapped.imageBytes == UInt64(disk.count))
+        #expect(mapped.rootTreeBlock == metadata.rootTreeBlock)
+        #expect(mapped.snapshotTreeBlock == metadata.snapshotTreeBlock)
+        #expect(try Data(contentsOf: gpt) == disk)
+
+        for end in [first - 1, first, last - 1, last + 2, UInt64.max] {
+            store(end, at: entry + 40)
+            try disk.write(to: gpt)
+            #expect(throws: VPhoneAPFSInodeTableError.self, "GPT last LBA \(end)") {
+                try VPhoneAPFSInodeTable.readVolumeMetadata(imageAt: gpt, volume: .first)
+            }
+        }
+        let root = try #require(container.range(of: metadata.rootTreeBlock))
+        var damaged = container
+        damaged[root.lowerBound] ^= 1
+        try damaged.write(to: raw)
+        #expect(throws: VPhoneAPFSInodeTableError.self) {
+            try VPhoneAPFSInodeTable.readVolumeMetadata(imageAt: raw, volume: .first)
+        }
+    }
+}
+
 @Suite("APFS Inode Table & Ownership Ledger", .serialized)
 struct APFSInodeTableTests {
     // MARK: - Subprocess & Diskutil Helpers

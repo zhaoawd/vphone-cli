@@ -2886,7 +2886,402 @@ static void test20_h31_3d_metal_and_sw_equivalence(void) {
            metal_tested ? 1 : 0, max_ch_diff, edge_diffs);
 }
 
+/* H32 test 8B: local sparse media, no firmware or hypervisor entitlement needed. */
+static void h32_ans_reg(vphone_t8110_board_t *b, uint64_t reg, uint32_t width, uint64_t value) {
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_NVME_BASE + reg, width, value),
+          "ANS register 0x%llx", (unsigned long long)reg);
+}
+
+static void h32_ans_sgl(uint8_t *p, uint64_t addr, uint32_t len, uint8_t type) {
+    h27_put_le64(p, addr);
+    h27_put_le32(p + 8, len);
+    h27_put_le32(p + 12, (uint32_t)type << 28);
+}
+
+typedef struct {
+    vphone_t8110_board_t *board;
+    unsigned first;
+} h32_ans_submitter_t;
+
+static void *h32_ans_submit(void *arg) {
+    const h32_ans_submitter_t *s = arg;
+    for (unsigned tag = s->first; tag < 64U; tag += 6U) h32_ans_reg(s->board, 0x24910, 4, tag);
+    return NULL;
+}
+
+/* H32 also checked these cases in Test 8. Run them on an independent
+ * controller so the original H27 request and completion sequence is unchanged. */
+static void h32_ans_controller(void) {
+    const vphone_t8110_board_config_t cfg = {
+        .dram_base = VPHONE_T8110_DRAM_BASE, .dram_size = 2U << 20, .headless_cpu_sink = true,
+    };
+    char err[256] = "";
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, err, sizeof(err));
+    CHECK(b, "create H32 controller: %s", err);
+    const uint64_t ram_end = cfg.dram_base + cfg.dram_size;
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_SART_ANS_BASE + 0x44, 4, (ram_end >> 12) - 1) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SART_ANS_BASE + 0x84, 4, 1U) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_SART_ANS_BASE + 0x04, 4, 0xffU) &&
+          vphone_t8110_board_ans_sart_check(b, ram_end - 4096, 4096) &&
+          !vphone_t8110_board_ans_sart_check(b, ram_end - 4096, 4097), "SART grant cannot extend RAM");
+
+    char tmp_path[] = "/tmp/vphone_t8110_h32_size_XXXXXX";
+    int tfd = mkstemp(tmp_path);
+    CHECK(tfd >= 0, "H32 unaligned disk fixture");
+    CHECK(ftruncate(tfd, 4097) == 0 &&
+          !vphone_t8110_board_attach_ans_disk_file(b, tmp_path, false, err, sizeof(err)),
+          "reject unaligned file length");
+    close(tfd);
+    unlink(tmp_path);
+
+    ans_enable_io_queues(b, cfg.dram_base, 0);
+    uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(b));
+    h27_put_le32(ram, 0x06U);
+    h27_put_le64(ram + 24, cfg.dram_base + 0x10000);
+    h27_put_le32(ram + 40, 1U);
+    h32_ans_reg(b, 0x2490c, 4, 0U);
+    CHECK(h27_get_le32(ram + 0x400c) == 0x10000U, "H32 Identify Controller completion");
+    const uint8_t *id_buf = ram + 0x10000;
+    CHECK(h27_get_le32(id_buf + 536) == 1U, "Identify Controller SGLS");
+    CHECK(id_buf[77] == 7U, "Identify Controller MDTS must support 512 KiB");
+    vphone_t8110_board_destroy(b);
+}
+
+static void test21_h32_ans_disk(void) {
+    h32_ans_controller();
+    const uint64_t size = 32ULL << 30;
+    const uint64_t base = VPHONE_T8110_DRAM_BASE;
+    char path[] = "/tmp/vphone_t8110_h32_XXXXXX", err[256] = "";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0 && ftruncate(fd, (off_t)size) == 0, "create sparse disk: %s", strerror(errno));
+    const vphone_t8110_board_config_t cfg = {
+        .dram_base = base, .dram_size = 2U << 20, .headless_cpu_sink = true, .ans_disk_path = path,
+    };
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, err, sizeof(err));
+    unlink(path);
+    CHECK(b != NULL, "attach sparse disk: %s", err);
+    uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(b));
+    uint8_t *asq = ram + 0x10000, *sq = ram + 0x30000, *cq = ram + 0x40000;
+    const uint64_t data = base + 0x80000;
+    uint8_t *payload = ram + 0x80000;
+    h32_ans_reg(b, 0x24, 4, (64U << 16) | 64U);
+    h32_ans_reg(b, 0x28, 8, base + 0x10000);
+    h32_ans_reg(b, 0x30, 8, base + 0x20000);
+    h32_ans_reg(b, 0x1200, 8, base + 0x30000);
+    h32_ans_reg(b, 0x1208, 8, base + 0x40000);
+    h32_ans_reg(b, 0x1210, 4, (64U << 16) | 64U);
+    h32_ans_reg(b, 0x24908, 4, 1U);
+    h32_ans_reg(b, 0x14, 4, (6U << 16) | (4U << 20) | 1U);
+
+    h27_put_le32(asq, 6U);
+    h27_put_le32(asq + 4, 1U);
+    h27_put_le64(asq + 24, data);
+    h32_ans_reg(b, 0x2490c, 4, 0U);
+    CHECK(h27_get_le32(payload) == size / 4096 && !h27_get_le32(payload + 4) && payload[130] == 12,
+          "Identify namespace 32 GiB / 4 KiB");
+    h32_ans_reg(b, 0x1004, 4, 1U);
+    h32_ans_reg(b, 0x28118, 4, 0U);
+
+    /* End of disk via PRP1 + two list pages, deliberately out of physical order. */
+    const uint64_t lba = size / 4096 - 3U;
+    h27_put_le32(sq, 1U);
+    h27_put_le32(sq + 4, 1U);
+    h27_put_le64(sq + 24, data + 0x4000);
+    h27_put_le64(sq + 32, base + 0x50ff8);
+    h27_put_le64(sq + 40, lba);
+    h27_put_le32(sq + 48, 2U);
+    h27_put_le64(ram + 0x50ff8, base + 0x52000);
+    h27_put_le64(ram + 0x52000, data + 0x2000);
+    h27_put_le64(ram + 0x52008, data);
+    uint8_t expected[3 * 4096], verify[sizeof(expected)];
+    for (unsigned i = 0; i < sizeof(expected); i++) expected[i] = (uint8_t)(i * 31 + i / 4096);
+    for (unsigned i = 0; i < 3; i++) memcpy(payload + (2U - i) * 8192, expected + i * 4096, 4096);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK(h27_get_le32(cq + 12) == 0x10000U, "chained PRP write status");
+    CHECK(pread(fd, verify, sizeof(verify), (off_t)(lba * 4096)) == sizeof(verify) &&
+          !memcmp(verify, expected, sizeof(verify)), "wrong high file offset or PRP order");
+
+    /* SGL Segment -> Last Segment, with a split inside the first 4 KiB block. */
+    memset(payload, 0, 0x5000);
+    h27_put_le32(sq, (1U << 14) | 2U);
+    h32_ans_sgl(sq + 24, base + 0x53000, 32, 2);
+    h32_ans_sgl(ram + 0x53000, data + 0x4000, 1536, 0);
+    h32_ans_sgl(ram + 0x53010, base + 0x54000, 32, 3);
+    h32_ans_sgl(ram + 0x54000, data, 2560, 0);
+    h32_ans_sgl(ram + 0x54010, data + 0x1000, 8192, 0);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK(h27_get_le32(cq + 16 + 12) == 0x10000U &&
+          !memcmp(payload + 0x4000, expected, 1536) && !memcmp(payload, expected + 1536, 2560) &&
+          !memcmp(payload + 0x1000, expected + 4096, 8192), "SGL read mismatch");
+    payload[0] ^= 0xffU;
+    expected[1536] ^= 0xffU;
+    sq[0] = 1;
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK(h27_get_le32(cq + 2 * 16 + 12) == 0x10000U &&
+          pread(fd, verify, sizeof(verify), (off_t)(lba * 4096)) == sizeof(verify) &&
+          !memcmp(verify, expected, sizeof(verify)), "SGL write mismatch");
+
+    /* Reject an invalid last buffer before modifying the first buffer. */
+    memset(payload, 0xa5, 0x5000);
+    sq[0] = 2;
+    h32_ans_sgl(ram + 0x54010, base + cfg.dram_size - 4096, 8192, 0);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK((h27_get_le32(cq + 3 * 16 + 12) >> 17) == 4 && payload[0x4000] == 0xa5,
+          "SGL end outside RAM must reject entire DMA");
+    h32_ans_sgl(sq + 24, base + 0x53010, 16, 2);
+    h32_ans_sgl(ram + 0x53010, base + 0x53010, 16, 2);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK((h27_get_le32(cq + 4 * 16 + 12) >> 17) == 0x0e, "cyclic SGL must terminate");
+    h27_put_le32(sq, 2U);
+    h27_put_le64(sq + 24, data);
+    h27_put_le64(sq + 32, base + 0x52000);
+    h27_put_le64(ram + 0x52008, data + 1);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK((h27_get_le32(cq + 5 * 16 + 12) >> 17) == 0x13 && payload[0] == 0xa5,
+          "misaligned last PRP must reject entire DMA");
+    h27_put_le64(sq + 40, lba + 1);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK((h27_get_le32(cq + 6 * 16 + 12) >> 17) == 0x80, "crossed end of file");
+    h27_put_le64(sq + 40, UINT64_C(1) << 52);
+    h27_put_le32(sq + 48, 0U);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK((h27_get_le32(cq + 7 * 16 + 12) >> 17) == 0x80 && payload[0] == 0xa5,
+          "LBA multiplication overflow");
+    h32_ans_reg(b, 0x100c, 4, 8U);
+    h32_ans_reg(b, 0x28118, 4, 0U);
+
+    /* Six submitters fill all 64 tags. Check every completion once per batch,
+     * including the phase transition in the middle of each batch. */
+    unsigned completed = 8U;
+    for (unsigned round = 0; round < 8; round++) {
+        bool write = !(round & 1U);
+        for (unsigned tag = 0; tag < 64; tag++) {
+            uint8_t *cmd = sq + tag * 64;
+            memset(cmd, 0, 64);
+            h27_put_le32(cmd, (tag << 16) | (write ? 1U : 2U));
+            h27_put_le32(cmd + 4, 1U);
+            h27_put_le64(cmd + 24, data + tag * 4096);
+            h27_put_le64(cmd + 40, (5ULL << 20) + tag);
+            memset(payload + tag * 4096, write ? tag + round + 1U : 0, 4096);
+        }
+        pthread_t threads[6];
+        h32_ans_submitter_t workers[6];
+        for (unsigned i = 0; i < 6; i++) {
+            workers[i] = (h32_ans_submitter_t){ b, i };
+            CHECK(!pthread_create(&threads[i], NULL, h32_ans_submit, &workers[i]), "create submitter");
+        }
+        for (unsigned i = 0; i < 6; i++) CHECK(!pthread_join(threads[i], NULL), "join submitter");
+        uint64_t mask = 0;
+        for (unsigned i = 0; i < 64; i++, completed++) {
+            uint32_t word = h27_get_le32(cq + (completed % 65) * 16 + 12);
+            unsigned tag = word & 0xffffU;
+            CHECK(tag < 64 && (word >> 16) == (1U ^ ((completed / 65) & 1U)), "CID/status/phase");
+            mask |= 1ULL << tag;
+            if (!write) {
+                memset(verify, tag + round, 4096);
+                CHECK(!memcmp(payload + tag * 4096, verify, 4096), "round %u tag %u readback", round, tag);
+            }
+            h32_ans_reg(b, 0x28118, 4, tag);
+        }
+        CHECK(mask == UINT64_MAX, "missing or duplicate completion");
+        h32_ans_reg(b, 0x100c, 4, completed % 65);
+    }
+    vphone_t8110_board_stats_t stats;
+    vphone_t8110_board_get_stats(b, &stats);
+    CHECK(stats.ans_nvme_reads == 257 && stats.ans_nvme_writes == 258 &&
+          stats.ans_nvme_io_errors == 5 && !stats.ans_nvme_queue_errors && !stats.unhandled_mmio,
+          "unexpected ANS2 counts after six-thread queue stress");
+
+    /* At 520 completions the head and tail are both zero. Use a small CQ to
+     * verify back pressure and resumption of ring commands after an ACK. */
+    h32_ans_reg(b, 0x1210, 4, (2U << 16) | 3U);
+    h32_ans_reg(b, 0x1008, 4, 3U);
+    CHECK(h27_get_le32(cq + 12) == 0x10000U && h27_get_le32(cq + 28) == 0x10001U,
+          "ring CQ first two completions");
+    h32_ans_reg(b, 0x24910, 4, 3U);
+    vphone_t8110_board_get_stats(b, &stats);
+    CHECK(stats.ans_nvme_reads == 259 && stats.ans_nvme_queue_errors == 1,
+          "full CQ must pause ring and reject extra linear command");
+    h32_ans_reg(b, 0x100c, 4, 1U);
+    CHECK(h27_get_le32(cq + 44) == 0x10002U, "paused ring command must resume");
+    h32_ans_reg(b, 0x100c, 4, 0U);
+    h32_ans_reg(b, 0x24910, 4, 4U);
+    h32_ans_reg(b, 0x100c, 4, 1U);
+    vphone_t8110_board_get_stats(b, &stats);
+    CHECK(stats.ans_nvme_reads == 260 && stats.ans_nvme_queue_errors == 3,
+          "reject linear slot beyond SQ and acknowledgement beyond CQ tail");
+
+    /* Unsupported and malformed writes must keep the previous contents. */
+    h27_put_le32(sq, (1U << 14) | 1U);
+    h27_put_le64(sq + 40, lba);
+    h32_ans_sgl(sq + 24, data, 4096, 4);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK((h27_get_le32(cq + 12) >> 17) == 0x11, "unsupported keyed descriptor");
+    h32_ans_sgl(sq + 24, data, 4095, 0);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK((h27_get_le32(cq + 28) >> 17) == 0x0f, "short SGL");
+    h32_ans_reg(b, 0x100c, 4, 2U);
+    h32_ans_sgl(sq + 24, data, 4096, 0);
+    h27_put_le64(sq + 16, data + 4096);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK((h27_get_le32(cq + 44) >> 17) == 2, "unsupported metadata");
+    CHECK(pread(fd, verify, sizeof(verify), (off_t)(lba * 4096)) == sizeof(verify) &&
+          !memcmp(verify, expected, sizeof(verify)), "invalid command changed disk contents");
+    h27_put_le64(asq + 24, base + cfg.dram_size);
+    h32_ans_reg(b, 0x2490c, 4, 0U);
+    CHECK((h27_get_le32(ram + 0x20000 + 28) >> 17) == 4, "invalid Identify DMA");
+
+    /* Reproduce both transfer sizes seen during the shared-cache load. The
+     * first 64 blocks contain round 6 writes, the rest are sparse zeros. */
+    h32_ans_reg(b, 0x100c, 4, 0U);
+    memset(sq, 0, 64);
+    h27_put_le32(sq, 2U);
+    h27_put_le32(sq + 4, 1U);
+    h27_put_le64(sq + 24, data + 127 * 4096);
+    h27_put_le64(sq + 32, base + 0x52000);
+    h27_put_le64(sq + 40, 5ULL << 20);
+    for (unsigned i = 1; i < 128; i++)
+        h27_put_le64(ram + 0x52000 + (i - 1) * 8, data + (127 - i) * 4096);
+    for (unsigned blocks = 64; blocks <= 128; blocks *= 2) {
+        memset(payload, 0xaa, 128 * 4096);
+        h27_put_le32(sq + 48, blocks - 1);
+        h32_ans_reg(b, 0x24910, 4, 0U);
+        CHECK((h27_get_le32(cq + (blocks / 64 - 1) * 16 + 12) >> 17) == 0, "large read status");
+        for (unsigned i = 0; i < 128; i++) {
+            memset(verify, i >= blocks ? 0xaa : (i < 64 ? i + 7 : 0), 4096);
+            CHECK(!memcmp(payload + (127 - i) * 4096, verify, 4096), "%u-block read page %u", blocks, i);
+        }
+    }
+    h32_ans_reg(b, 0x100c, 4, 2U);
+    h27_put_le32(sq + 48, 128U);
+    h32_ans_reg(b, 0x24910, 4, 0U);
+    CHECK((h27_get_le32(cq + 44) >> 17) == 2, "reject transfer above MDTS");
+    close(fd);
+    vphone_t8110_board_destroy(b);
+    printf("[PASS] Test 21: H32 ANS2 32 GiB sparse disk, PRP/SGL, bounds and six-thread queue wrap\n");
+}
+
+/* Test 18 uses two contiguous pages. Repeat the short read on disjoint
+ * destinations and keep the error and byte counts across a cold reset. */
+static void test22_ans_scatter_recovery(void) {
+    const uint64_t base = VPHONE_T8110_DRAM_BASE;
+    const unsigned dst[] = {0x18000, 0x10000, 0x14000};
+    uint8_t media[3 * 4096], sentinel[4096];
+    for (unsigned i = 0; i < 3; i++) memset(media + i * 4096, 0x31 + i, 4096);
+    memset(sentinel, 0xa5, sizeof(sentinel));
+    char path[] = "/tmp/vphone_ans_scatter_XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0 && pwrite(fd, media, sizeof(media), 0) == sizeof(media), "create ANS scatter fixture");
+    const vphone_t8110_board_config_t cfg = {
+        .dram_size = 4ULL << 20, .headless_cpu_sink = true, .ans_disk_path = path, .ans_disk_readonly = true,
+        .ans_timing = {.enabled = true, .first_read_steps = 2}
+    };
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, NULL, 0);
+    CHECK(b && !unlink(path), "attach ANS scatter fixture");
+    uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(b));
+    for (unsigned pass = 0; pass < 2; pass++) {
+        ans_start_stepped(b, pass != 0);
+        ans_enable_io_queues(b, base, 0);
+        uint8_t *sq = ram + 0x8040;
+        memset(sq, 0, 64);
+        memset(ram + 0xc000, 0, 64);
+        h27_put_le32(sq, (1U << 16) | (pass << 14) | 2U);
+        h27_put_le32(sq + 4, 1U);
+        h27_put_le32(sq + 48, 2U);
+        for (unsigned i = 0; i < 3; i++) memcpy(ram + dst[i], sentinel, sizeof(sentinel));
+        if (pass) {
+            h32_ans_sgl(sq + 24, base + 0x20000, 48, 3);
+            for (unsigned i = 0; i < 3; i++) h32_ans_sgl(ram + 0x20000 + i * 16, base + dst[i], 4096, 0);
+        } else {
+            h27_put_le64(sq + 24, base + dst[0]);
+            h27_put_le64(sq + 32, base + 0x20000);
+            h27_put_le64(ram + 0x20000, base + dst[1]);
+            h27_put_le64(ram + 0x20008, base + dst[2]);
+        }
+        h32_ans_reg(b, 0x24910, 4, 1U);
+        CHECK(vphone_t8110_board_advance_ans(b) && !h27_get_le32(ram + 0xc00c), "early scatter completion");
+        CHECK(ftruncate(fd, pass ? 12287 : 4097) == 0 && vphone_t8110_board_advance_ans(b), "short scatter read");
+        vphone_t8110_board_stats_t stats;
+        vphone_t8110_board_get_stats(b, &stats);
+        CHECK(h27_get_le32(ram + 0xc00c) == 0x90001 && stats.ans_nvme_io_errors == pass + 1 &&
+              stats.ans_nvme_reads == pass && stats.ans_file_read_bytes == pass * sizeof(media) &&
+              !stats.ans_nvme_queue_errors, "short scatter completion, pass %u", pass);
+        for (unsigned i = 0; i < 3; i++)
+            CHECK(!memcmp(ram + dst[i], sentinel, 4096), "partial scatter DMA, pass %u page %u", pass, i);
+        h32_ans_reg(b, 0x100c, 4, 1U);
+        h32_ans_reg(b, 0x28118, 4, 1U);
+        CHECK(pwrite(fd, media, sizeof(media), 0) == sizeof(media), "restore scatter media");
+        h32_ans_reg(b, 0x24910, 4, 1U);
+        vphone_t8110_board_get_stats(b, &stats);
+        CHECK(h27_get_le32(ram + 0xc01c) == 0x10001 && stats.ans_nvme_cmds == 2 * (pass + 1) &&
+              stats.ans_nvme_reads == pass + 1 && stats.ans_file_read_bytes == (pass + 1) * sizeof(media) &&
+              stats.ans_nvme_io_errors == pass + 1 && !stats.ans_nvme_queue_errors, "scatter retry, pass %u", pass);
+        for (unsigned i = 0; i < 3; i++)
+            CHECK(!memcmp(ram + dst[i], media + i * 4096, 4096), "scatter retry page %u", i);
+        CHECK(vphone_t8110_board_cold_reset(b, NULL) == 0, "reset with an unclaimed scatter completion");
+    }
+    close(fd);
+    vphone_t8110_board_destroy(b);
+    printf("[PASS] Test 22: ANS2 PRP list and SGL short reads, same-tag retry and reset accounting\n");
+}
+
+/* Both the original Swift comparison and H32 use 4 KiB logical blocks.
+ * Identify and command admission must agree before and after reset. */
+static void test23_ans_transfer_limits(void) {
+    const uint64_t base = VPHONE_T8110_DRAM_BASE;
+    vphone_t8110_board_config_t cfg = {.dram_size = 2U << 20, .headless_cpu_sink = true, .ans_mdts = 8};
+    CHECK(!vphone_t8110_board_create(&cfg, NULL, 0), "reject unsupported ANS transfer limit");
+    const uint8_t limits[] = {5, 7};
+    for (unsigned profile = 0; profile < 2; profile++) {
+        const unsigned blocks = 1U << limits[profile];
+        cfg.ans_mdts = profile ? 0 : limits[profile];
+        vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, NULL, 0);
+        CHECK(b, "create transfer limit board");
+        uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(b));
+        uint8_t *sq = ram + 0x8000, *payload = ram + 0x20000;
+        for (unsigned pass = 0; pass < 2; pass++) {
+            if (pass) CHECK(vphone_t8110_board_cold_reset(b, NULL) == 0, "reset transfer limit board");
+            ans_enable_io_queues(b, base, 0);
+            memset(ram, 0, 0x20000);
+            h27_put_le32(ram, 6U);
+            h27_put_le64(ram + 24, base + 0x10000);
+            h27_put_le32(ram + 40, 1U);
+            h32_ans_reg(b, 0x2490c, 4, 0U);
+            CHECK(h27_get_le32(ram + 0x400c) == 0x10000U && ram[0x10000 + 77] == limits[profile],
+                  "Identify MDTS %u, pass %u", limits[profile], pass);
+
+            h27_put_le32(sq, 2U);
+            h27_put_le32(sq + 4, 1U);
+            h27_put_le64(sq + 24, base + 0x20000);
+            h27_put_le64(sq + 32, base + 0x10000);
+            for (unsigned i = 1; i <= blocks; i++)
+                h27_put_le64(ram + 0x10000 + (i - 1) * 8, base + 0x20000 + i * 4096);
+            memset(payload, 0xa5, (blocks + 1) * 4096);
+            h27_put_le32(sq + 48, blocks);
+            h32_ans_reg(b, 0x24910, 4, 0U);
+            CHECK(h27_get_le32(ram + 0xc00c) == 0x50000U && payload[4096] == 0xa5,
+                  "reject %u blocks at MDTS %u", blocks + 1, limits[profile]);
+            h32_ans_reg(b, 0x100c, 4, 1U);
+            h32_ans_reg(b, 0x28118, 4, 0U);
+            h27_put_le32(sq + 48, blocks - 1);
+            h32_ans_reg(b, 0x24910, 4, 0U);
+            CHECK(h27_get_le32(ram + 0xc01c) == 0x10000U && !memcmp(payload + 4096, "EFI PART", 8) &&
+                  payload[blocks * 4096 - 1] == 0 && payload[blocks * 4096] == 0xa5,
+                  "accept %u blocks at MDTS %u", blocks, limits[profile]);
+        }
+        vphone_t8110_board_destroy(b);
+    }
+    printf("[PASS] Test 23: ANS2 MDTS 5 and 7, exact limit and one block over across cold reset\n");
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--only-ans") == 0) {
+        test8_h27_spmi_ans2_sart3_nvme_aes_and_media();
+        test21_h32_ans_disk();
+        test22_ans_scatter_recovery();
+        test23_ans_transfer_limits();
+        return 0;
+    }
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
 
@@ -2910,7 +3305,10 @@ int main(int argc, char **argv) {
     test18_ans_short_first_read();
     test19_h30_live_gfx_worker(hv_exe);
     test20_h31_3d_metal_and_sw_equivalence();
+    test21_h32_ans_disk();
+    test22_ans_scatter_recovery();
+    test23_ans_transfer_limits();
 
-    printf("T8110BoardTests: ALL 20 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 23 TESTS PASSED\n");
     return 0;
 }

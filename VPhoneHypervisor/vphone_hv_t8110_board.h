@@ -630,6 +630,7 @@ typedef struct vphone_t8110_board_config {
     const char              *ans_disk_path;     /* Optional host raw image path for ANS2 NVMe namespace 1 */
     bool                     ans_disk_readonly;
     vphone_t8110_ans_timing_t ans_timing;
+    uint8_t                  ans_mdts; /* 0 = board default (7). Smaller exponents limit both Identify and I/O. */
 } vphone_t8110_board_config_t;
 
 typedef struct vphone_t8110_board_stats {
@@ -651,6 +652,8 @@ typedef struct vphone_t8110_board_stats {
     uint64_t ans_nvme_cmds;
     uint64_t ans_nvme_reads;
     uint64_t ans_nvme_writes;
+    uint64_t ans_nvme_io_errors;    /* Nonzero status on the I/O queue. */
+    uint64_t ans_nvme_queue_errors; /* Invalid SQ/CQ access or submission with a full CQ. */
     uint64_t smc_key_ops;
     uint64_t sep_msgs;
     uint64_t dcp_swaps;

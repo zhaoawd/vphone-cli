@@ -58,7 +58,8 @@ struct VPhoneD16Firmware {
     }
 
     func verify(_ data: Data, component: String) throws {
-        guard Self.required.contains(component) || component == "StaticTrustCache" || component == "iBoot",
+        let storage = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache", "SystemVolume"]
+        guard Self.required.contains(component) || storage.contains(component) || component == "iBoot",
               let digest = digests[component],
               digest.count == SHA384.Digest.byteCount, Data(SHA384.hash(data: data)) == digest else {
             throw VPhoneT8110Error("\(component) differs from the Customer upgrade manifest or lacks a SHA-384 digest")
