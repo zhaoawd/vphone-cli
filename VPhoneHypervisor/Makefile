@@ -81,6 +81,15 @@ T8110_SWIFT := xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-erro
 test-t8110: test-dt $(OUT)/T8110Tests
 	@$(OUT)/T8110Tests $(if $(T8110_INPUTS),"$(T8110_INPUTS)")
 
+# Optional host sampling and raw output retention for the DCP controls.
+.PHONY: test-t8110-dcp-recorder
+test-t8110-dcp-recorder: $(OUT)/RecordDCP
+	@zsh Tests/T8110/Diagnostics/RecordDCPTests.zsh "$<"
+
+$(OUT)/RecordDCP: Tests/T8110/Diagnostics/RecordDCP.swift Makefile
+	@mkdir -p "$(OUT)"
+	$(T8110_SWIFT) -O "$<" -o "$@"
+
 .PHONY: test-t8110-boot
 test-t8110-boot: $(OUT)/T8110Tests t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
