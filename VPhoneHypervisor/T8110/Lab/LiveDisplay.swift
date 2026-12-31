@@ -176,6 +176,7 @@ final class VPhoneDCPLiveDisplay {
         let observation = try VPhoneASCEntry.run(VPhoneASCPreload.loadDCP(directory), mode: mode,
                                                   board: board, directory: directory, bootFrames: frames, redraw: supply,
                                                   didSwap: reply, stream: mode.isStream ? series : nil)
+        observation.reportFrameTiming()
         let result = try T8110Lab.bootPlanes(observation, frames, displayIRQ: true, cycle: cycle, queries: queries)
         guard pending == nil, complete == series.rawValue else {
             throw VPhoneT8110Error("Incomplete synchronous DCP replies")

@@ -109,6 +109,76 @@ rule over the actual sample intervals. Both metrics include all activity
 on the host. The lab's own `elapsedSeconds` measures the frame loop.
 The process duration includes setup and teardown.
 
+## Distinguishing setup and synchronous display timeouts
+
+The synchronous display worker previously returned no callback timings.
+The six-frame trace control on the baseline produced matching display
+reports but no timing records. The same control with the new lab produced
+two setup records (AP side, then display worker) and one stream record.
+Run `test-t8110-dcp-timing` with the original inputs and shaders. Setting
+`T8110_DCP_TIMING=1` on a frame command writes the records to stderr after
+each measured interval. The normal frame JSON has no new fields.
+
+- Setup retains its 1,000 ms base and the bounded, measured wait allowance.
+  The two archived failures are regression inputs to the existing timing
+  model. Both must still fail.
+- The separate synchronous watchdog is 15,000 ms plus 350 ms for each
+  frame beyond eight. This is 40,900 ms for 82 frames. It grants no
+  callback or wait credit. The report counts completed layer preparation
+  and reply callbacks, including transfer, validation and host waiting
+  inside them. A cancellation reports elapsed time, CPU measurements
+  when available and the callback counts. Those totals cannot separate
+  scheduler delay, socket blocking and memory work.
+- During the initial five pairs, all 20 setups completed in 280.024 to
+  800.015 ms. The two 82-frame synchronous streams took 31.891 and
+  19.570 seconds under different host loads. The first spent 17.308
+  seconds in layer preparation and 12.150 seconds in replies. Neither
+  reached the watchdog. The initial instrumentation recorded the wait,
+  claim, disable and sleep boundaries. The subsequent build also records
+  the first and last replies of the initial series and timer programming.
+
+## Timer observations before sleep
+
+The extended trace uses the 24 MHz physical counter on this host.
+`compareTicksFromStart` is the programmed comparison value relative to
+the start of the stream. `remainingTicks` is the signed difference
+between that value and the counter sampled at the event. A negative
+value with the timer enabled means the comparison was already due.
+Each pair below used the same frame flags as the focused trials, first
+without storage and then with `--storage-tree`. The two sides matched
+all compared display fields, including the sleep count when present.
+All 20 setups completed within 272.944 to 677.939 ms without wait credit.
+
+| Operation | Frames | First wait, seconds after stream start | Ticks remaining at first wait | Completed events at sleep |
+| --- | ---: | ---: | ---: | ---: |
+| Redraw and mode queries | 82 | 1.200 / 0.802 | 427950 / 428000 | 1 / 1 |
+| Wake | 250 | 11.653 / 10.516 | 428401 / 428495 | 1 / 1 |
+| Power off | 250 | 10.575 / 10.111 | 428746 / 428717 | 1 / 1 |
+| Wake | 1024 | 48.718 / 60.107 | −516671 / −488290 | 2 / 2 |
+| Power off | 768 | 40.510 / 30.754 | −457396 / −417222 | 2 / 2 |
+
+In each of the six one-event observations the last programmed comparison
+before the first wait was still in the future. Each two-event observation
+first claimed and disabled an already due timer. A new future comparison
+then preceded the second wait, claim and disable. At the sleep command
+the numbers of claims and disables were equal in all ten observations.
+Both counts were possible before any wake request, and both occurred
+without storage. The earlier 512-frame pair also recorded two events.
+No counter values, interrupt delivery or reply checks were adjusted.
+
+These trials identify the observed timer sequence. They do not establish
+a fixed elapsed-time boundary for the firmware, the timer state of the
+original untraced 250-frame pair, or the cause of the earlier timeouts.
+
+### Regression with timing instrumentation
+
+The unchanged frame script completed all 145 invocations, including
+32 expected rejections. The 45 successful multi-frame reports covered
+4,507 swaps. The 130 output lines were byte-identical to both archived
+frame controls. The device, Metal, graphics, trace and H27 through H31
+offline mapping tests also passed. The 36 sampler draws matched native
+Metal with a maximum byte difference of one from the CPU reference.
+
 ### Long sequence comparison plan
 
 Run the original 1,024-frame volume sequence serially, alternating the

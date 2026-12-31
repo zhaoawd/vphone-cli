@@ -115,6 +115,32 @@ private func testDCPHostTiming() throws {
     try check(redraw.withinBudget && redraw.waitCreditNanoseconds == 1000 * ms)
     redraw.finish(elapsed: 900 * ms, thread: 400 * ms, vcpu: 2 * ms, runs: 1000)
     try check(redraw.withinBudget && redraw.waitCreditNanoseconds == 0)
+
+    // Preserve both historical setup failures. The first reached modeReply
+    // before the hard stop. The second exceeded the entire reservation.
+    frame.finish(elapsed: 1_968_519_125, thread: 1_432_946_500, vcpu: 9_755_232, runs: 46_967)
+    try check(!frame.withinBudget && frame.waitCreditNanoseconds == 525_817_393)
+    frame.finish(elapsed: 2_004_300_167, thread: 1_454_528_166, vcpu: 9_827_010, runs: 44_853)
+    try check(!frame.withinBudget && frame.waitCreditNanoseconds == 0)
+
+    // Stream observations must not participate in replay timing or alter
+    // the watchdog. AFK can stop during a layer before the matching reply.
+    var stream = VPhoneDCPStreamTiming(limitMilliseconds: 40_900)
+    for index in 1 ... 81 {
+        stream.layers.record(UInt64(index) * ms)
+        if index < 81 { stream.replies.record(ms) }
+    }
+    try check(stream.layers.count == 81 && stream.layers.totalNanoseconds == 3_321 * ms)
+    try check(stream.layers.maximumNanoseconds == 81 * ms && stream.layers.slowestFrame == 81)
+    try check(stream.replies.count == 80 && stream.replies.slowestFrame == 1)
+    try check(stream.limitMilliseconds == 40_900)
+    let overdue = VPhoneDCPStreamTiming.TimerSample(step: .claim, elapsedNanoseconds: 31_000 * ms,
+                                                     control: 1, compare: 20, start: 1, now: 23, claims: 9, disables: 8)
+    let future = VPhoneDCPStreamTiming.TimerSample(step: .wait, elapsedNanoseconds: 31_001 * ms,
+                                                    control: 1, compare: 2, start: .max - 5, now: .max, claims: 9, disables: 9)
+    try check(overdue.compareTicksFromStart == 19 && future.compareTicksFromStart == 8)
+    try check(overdue.remainingTicks == -3 && future.remainingTicks == 3)
+    try check(overdue.claims == 9 && overdue.disables == 8)
 }
 
 private func testBootTiming(_ board: VPhoneD16Board) throws {

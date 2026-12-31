@@ -178,6 +178,12 @@ test-t8110-dcp-frame: t8110-lab $(if $(T8110_SHADERS),,test-t8110-shaders)
 	zsh Tests/T8110/DCPFrame.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" \
 		"$(if $(T8110_SHADERS),$(T8110_SHADERS),$(OUT)/.build/G14P)"
 
+.PHONY: test-t8110-dcp-timing
+test-t8110-dcp-timing: t8110-lab $(if $(T8110_SHADERS),,test-t8110-shaders)
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@zsh Tests/T8110/Diagnostics/StreamTiming.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" \
+		"$(if $(T8110_SHADERS),$(T8110_SHADERS),$(OUT)/.build/G14P)"
+
 .PHONY: test-t8110-storage-display
 test-t8110-storage-display: t8110-lab $(if $(T8110_SHADERS),,test-t8110-shaders)
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }

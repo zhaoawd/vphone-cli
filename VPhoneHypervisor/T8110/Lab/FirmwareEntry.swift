@@ -70,6 +70,7 @@ enum VPhoneFirmwareEntry {
         let beforeWake: VPhoneDCPLiveLink.PowerOff?
         let pendingOffWords: [UInt32]?
         let displayTiming: VPhoneDCPBootCycle.HostTiming?
+        let streamTiming: VPhoneDCPStreamTiming?
         let displayIO: [VPhoneDCPDisplayIO.Access]?
         let displayBank: VPhoneDCPDisplayBank?
         let displayPMGR: VPhoneDCPPMGR?
@@ -141,6 +142,21 @@ enum VPhoneFirmwareEntry {
         let changedDataPages: Int
         let changedTextPages: Int
 
+        // Emit only on request, outside the measured interval. Keep the
+        // frame JSON and all success checks independent of the trace.
+        func reportFrameTiming() {
+            guard ProcessInfo.processInfo.environment["T8110_DCP_TIMING"] == "1" else { return }
+            func write(_ name: String, _ timing: some Encodable) {
+                guard let data = try? JSONEncoder().encode(timing) else { return }
+                var line = Data("DCP \(name) ".utf8)
+                line.append(data)
+                line.append(10)
+                try? FileHandle.standardError.write(contentsOf: line)
+            }
+            if let displayTiming { write("setup", displayTiming) }
+            if let streamTiming { write("stream", streamTiming) }
+        }
+
         var displayStop: String {
             var reason = "at \(pc) (\(stop))"
             if stop == "counterLimit" {
@@ -171,6 +187,13 @@ enum VPhoneFirmwareEntry {
                 reason += ", thread \(timing.threadNanoseconds) ns, vCPU \(timing.vcpuNanoseconds) ns in \(timing.runs) runs"
                 reason += ", \(timing.layerNanoseconds.count) layer requests in \(timing.totalLayerNanoseconds) ns"
                 reason += ", layer credit \(timing.creditedNanoseconds) ns, wait credit \(timing.waitCreditNanoseconds) ns"
+            }
+            if let timing = streamTiming {
+                reason += ", elapsed \(timing.elapsedNanoseconds) ns, stream limit \(timing.limitMilliseconds) ms"
+                reason += ", thread \(timing.threadNanoseconds) ns in \(timing.runs) runs"
+                if let vcpu = timing.vcpuNanoseconds { reason += ", vCPU \(vcpu) ns" }
+                reason += ", \(timing.layers.count) layers in \(timing.layers.totalNanoseconds) ns"
+                reason += ", \(timing.replies.count) replies in \(timing.replies.totalNanoseconds) ns"
             }
             return reason
         }
@@ -275,8 +298,11 @@ enum VPhoneFirmwareEntry {
         let timedDisplay = peerMode?.dsi != nil || peerMode == .modeReady || peerMode?.postsLayer == true
         var displayTiming = timedDisplay && didSwap == nil && swaps <= VPhoneDCPAFK.swapLimit ?
             VPhoneDCPBootCycle.HostTiming(limitMilliseconds: milliseconds, redraw: redrawLayers, replay: replayFrames) : nil
+        var streamTiming = didSwap == nil ? nil : VPhoneDCPStreamTiming(limitMilliseconds: milliseconds)
         var runs = 0
-        let threadStart = displayTiming != nil || measureGFX ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0
+        let measureThread = displayTiming != nil || streamTiming != nil || measureGFX
+        let threadStart = measureThread ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0
+        let streamCounterStart = streamTiming == nil ? 0 : mach_absolute_time()
         let started = DispatchTime.now()
         func reschedule(_ elapsed: UInt64) {
             timeout.schedule(deadline: started + .nanoseconds(Int(elapsed)), repeating: .milliseconds(10))
@@ -292,6 +318,23 @@ enum VPhoneFirmwareEntry {
         var timer = VPhoneASCPhysicalTimer()
         let panelInput = peerMode?.panelInput
         var delivery = peerMode?.timerDelivery.map { VPhoneDCPTimerDelivery($0, panel: panelInput != nil) }
+        func sampleStreamTimer(_ step: VPhoneDCPStreamTiming.TimerSample.Step) {
+            guard streamTiming != nil, let delivery else { return }
+            switch step {
+            case .firstReply, .lastReply, .sleep: break
+            case .program:
+                guard delivery.sleepTicks == nil, fifo?.afk?.phase == .requestingOff else { return }
+            case .wait, .claim, .disable:
+                guard delivery.offStart != nil, delivery.sleepTicks == nil else { return }
+            }
+            let now = mach_absolute_time()
+            let elapsed = DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
+            let sample = VPhoneDCPStreamTiming.TimerSample(step: step, elapsedNanoseconds: elapsed, control: timer.control,
+                                                          compare: timer.compare, start: streamCounterStart, now: now,
+                                                          claims: delivery.claims, disables: delivery.disables)
+            streamTiming?.timerSamples.append(sample)
+            streamTiming?.sleepTicks = delivery.sleepTicks
+        }
         let displayInput = peerMode?.displayInput
         let displayStep = peerMode?.displayStep
         var observedSwaps = 0
@@ -647,7 +690,11 @@ enum VPhoneFirmwareEntry {
                       performance?.returnNotification == 1 << 61 else {
                     throw VPhoneT8110Error("Incomplete idle display swap")
                 }
+                if observedSwaps == 0 { sampleStreamTimer(.firstReply) }
+                if observedSwaps + 1 == initialSwaps { sampleStreamTimer(.lastReply) }
+                let beganReply = DispatchTime.now().uptimeNanoseconds
                 try didSwap(afk, plane, beforeRedraw)
+                streamTiming?.replies.record(DispatchTime.now().uptimeNanoseconds - beganReply)
                 beforeRedraw = nil
                 observedSwaps += 1
             }
@@ -739,6 +786,10 @@ enum VPhoneFirmwareEntry {
                             reschedule(timing.deadlineNanoseconds)
                         }
                         displayTiming = timing
+                    } else if streamTiming != nil {
+                        let beganLayer = DispatchTime.now().uptimeNanoseconds
+                        layer = try prepareLayer(afk, previous)
+                        streamTiming?.layers.record(DispatchTime.now().uptimeNanoseconds - beganLayer)
                     } else {
                         layer = try prepareLayer(afk, previous)
                     }
@@ -845,6 +896,7 @@ enum VPhoneFirmwareEntry {
                let deadline = delivery?.idleDeadline(timer, now: mach_absolute_time(),
                                                        stopped: stopped, extend: peerMode == .displayOffAVWait ||
                                                            peerMode?.sleepGP13 != nil) {
+                sampleStreamTimer(.wait)
                 if deadline > mach_absolute_time() { _ = mach_wait_until(deadline) }
                 if delivery?.resume(timer, now: mach_absolute_time()) == true {
                     try requireHV(hv_vcpu_set_reg(cpu, HV_REG_PC, pc + 4), "resume DCP on physical timer expiry")
@@ -1079,8 +1131,11 @@ enum VPhoneFirmwareEntry {
                     result = UInt64(value)
                 } else if access.width == 4, let value = display?.accessDSI(ipa: fault.physical_address, write: write,
                                                                            modeCommand: modeCommand, display: panelStep) {
-                    if panelStep == .afterOffTimer, write == 0x1005, delivery?.recordSleep() != true {
-                        throw VPhoneT8110Error("Missing completed link timer event before DSI sleep")
+                    if panelStep == .afterOffTimer, write == 0x1005 {
+                        guard delivery?.recordSleep() == true else {
+                            throw VPhoneT8110Error("Missing completed link timer event before DSI sleep")
+                        }
+                        sampleStreamTimer(.sleep)
                     }
                     if panelStep == .afterSleep {
                         counterBudget.recordPort(display?.dsi?.panel?.offCommand, sleepTicks: delivery?.sleepTicks,
@@ -1106,7 +1161,10 @@ enum VPhoneFirmwareEntry {
                     result = UInt64(value)
                 } else if !access.store, let activeLine,
                           let event = io?.claimInbox(ipa: fault.physical_address, line: activeLine, pending: pendingIRQ) {
-                    if timerIRQ, delivery?.claim() != true { break execution }
+                    if timerIRQ {
+                        guard delivery?.claim() == true else { break execution }
+                        sampleStreamTimer(.claim)
+                    }
                     if displayIRQ, display?.pipe?.claimDisplayIRQ(event) != true { break execution }
                     result = UInt64(event)
                 } else {
@@ -1235,7 +1293,12 @@ enum VPhoneFirmwareEntry {
                         }
                     }
                     guard timer.write(register, value: value, now: mach_absolute_time()) else { break execution }
-                    if register.op2 == 1, timer.control == 0 { delivery?.disabled() }
+                    if register.op2 == 0 || register.op2 == 2 { sampleStreamTimer(.program) }
+                    if register.op2 == 1, timer.control == 0 {
+                        let previous = delivery?.disables
+                        delivery?.disabled()
+                        if delivery?.disables != previous { sampleStreamTimer(.disable) }
+                    }
                 case let .asc(_, image, payload) where translated && gfx?.setup.complete == false:
                     guard try gfx?.record(register, value: value, config: permissions.config,
                                           image: image, physical: physical, payload: payload,
@@ -1289,6 +1352,12 @@ enum VPhoneFirmwareEntry {
             try requireHV(hv_vcpu_get_exec_time(cpu, &vcpu), "measure DCP execution")
             timing.finish(elapsed: elapsed, thread: thread, vcpu: vcpu, runs: runs)
             displayTiming = timing
+        } else if streamTiming != nil {
+            streamTiming?.elapsedNanoseconds = DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds
+            streamTiming?.threadNanoseconds = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - threadStart
+            streamTiming?.runs = runs
+            var vcpu: UInt64 = 0
+            if hv_vcpu_get_exec_time(cpu, &vcpu) == HV_SUCCESS { streamTiming?.vcpuNanoseconds = vcpu }
         }
         try vectorObserver?.close()
         try guarded?.close(system)
@@ -1402,6 +1471,7 @@ enum VPhoneFirmwareEntry {
                                beforeWake: beforeWake,
                                pendingOffWords: pendingOffWords,
                                displayTiming: displayTiming,
+                               streamTiming: streamTiming,
                                displayIO: display?.log,
                                displayBank: display?.bank, displayPMGR: display?.pmgr, performance: display?.performance,
                                wakePerformance: display?.wakePerformance,
