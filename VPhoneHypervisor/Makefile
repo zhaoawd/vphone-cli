@@ -224,11 +224,12 @@ $(ANS_MOUNT_TARGETS): t8110-lab
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@zsh Tests/T8110/StorageMount.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" $(patsubst test-t8110-storage-%,--%,$(filter-out test-t8110-storage-mount,$@))
 
-.PHONY: test-t8110-storage-mount-display
-test-t8110-storage-mount-display: t8110-lab $(if $(T8110_SHADERS),,test-t8110-shaders)
+ANS_DISPLAY_TARGETS := test-t8110-storage-mount-display test-t8110-storage-mount-stepped-display
+.PHONY: $(ANS_DISPLAY_TARGETS)
+$(ANS_DISPLAY_TARGETS): t8110-lab $(if $(T8110_SHADERS),,test-t8110-shaders)
 	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
 	@for frames in 6 82; do \
-		zsh Tests/T8110/StorageMount.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" --mount-display \
+		zsh Tests/T8110/StorageMount.zsh "$(OUT)/vphone-t8110-lab" "$(T8110_INPUTS)" $(patsubst test-t8110-storage-%,--%,$@) \
 			"$(if $(T8110_SHADERS),$(T8110_SHADERS),$(OUT)/.build/G14P)" "$$frames" || exit 1; \
 	done
 

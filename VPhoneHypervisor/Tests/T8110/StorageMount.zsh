@@ -5,7 +5,7 @@ lab=${1:a}
 inputs=${2:a}
 frames=0
 frameArgs=()
-if [[ ${3:-} == --mount-display ]]; then
+if [[ ${3:-} == --mount-display || ${3:-} == --mount-stepped-display ]]; then
     shaders=${4:a}
     frames=$5
     [[ $frames == 6 || $frames == 82 ]]
@@ -58,7 +58,7 @@ sector=$(ans_reference volume.layout.sourceBlockBytes)
 first=$(ans_reference volume.layout.sourceFirstLBA)
 if [[ ${3:-} == --file || ${3:-} == --startup || ${3:-} == --mount-root || ${3:-} == --mount-stepped || $frames != 0 ]]; then
     backend=--native-${3#--}
-    if [[ $3 == --mount-stepped ]]; then
+    if [[ $3 == --mount-stepped || $3 == --mount-stepped-display ]]; then
         backend=--native-stepped
         rootOptions=(--verify-root=D16ANSRoot)
     elif [[ $3 == --mount-root || $frames != 0 ]]; then
@@ -163,8 +163,8 @@ function check_mounted_inode() {
 function start_ans_mount() {
     local native=$1 attempt report=${2:-$profile}
     local -a args=(storage-volume-$profile "$inputs" "$image" "$out/$report.img")
-    if [[ $backend == --native-stepped ]]; then args+=("--steps=$mountSteps"); fi
     if (( $#frameArgs )); then args=("${frameArgs[@]}" "--storage-volume-$profile=$image"); fi
+    if [[ $backend == --native-stepped ]]; then args+=("--steps=$mountSteps"); fi
     "$lab" "${args[@]}" \
         "--mount=$session" "${rootOptions[@]}" "$backend=$native" > "$out/$report.json" 2> "$out/lab.err" &
     worker=$!
@@ -381,7 +381,7 @@ for profile in endpoint ap-first masked smp; do
     if [[ $profile == smp ]]; then (( $(ans_result cluster.acknowledged) == 192 )); fi
     print "Verified $profile read-only APFS mount with $atMount ranges at mount, $afterFiles after file reads, $requests total, $bytes bytes, $reads ANS reads and $pages DMA blocks"
 done
-if [[ $backend == --native-stepped ]]; then
+if [[ $backend == --native-stepped && $frames == 0 ]]; then
     source ./StorageMountOrder.zsh
     check_ans_mount_order
 fi

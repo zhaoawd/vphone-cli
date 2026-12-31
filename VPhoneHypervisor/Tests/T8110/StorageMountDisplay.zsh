@@ -44,8 +44,26 @@ function prepare_ans_display() {
     [[ $result == 1 && ! -s "$out/rejected.json" && ! -e "$session" ]]
     grep -Fxq 'vphone-t8110-lab: Native ANS display requires an endpoint volume and a namespace file' "$out/rejected.err"
 
+    # Only the stepped controller accepts explicit delays. Reject invalid
+    # arguments before publishing a session or starting the display loop.
+    local steps=2,3,4 expected='Invalid frame option --steps=2,3,4'
+    if [[ $backend == --native-stepped ]]; then
+        steps=2,3,6
+        expected='Expected --steps=boot,enable,read with values 0...5'
+    fi
+    result=0
+    "$lab" "${frameArgs[@]}" "--storage-volume-endpoint=$image" "--steps=$steps" \
+        "--mount=$session" "${rootOptions[@]}" "$backend=$medium" \
+        > "$out/rejected.json" 2> "$out/rejected.err" || result=$?
+    [[ $result == 1 && ! -s "$out/rejected.json" && ! -e "$session" ]]
+    grep -Fxq "vphone-t8110-lab: $expected" "$out/rejected.err"
+
     "$lab" "${frameArgs[@]}" --storage-timing > "$out/display.json"
     "$lab" "${frameArgs[@]}" "--storage-volume-endpoint=$image" "$backend=$medium" > "$out/direct.json"
     (( $(ans_frame_field guest.volume.ioReads "$out/direct.json") == linear ))
+    if [[ $backend == --native-stepped ]]; then
+        plutil -extract guest json -o "$out/linear.json" "$out/direct.json"
+        check_ans_stepped "$out/linear.json" 2,3,4
+    fi
     check_ans_display direct "$out/direct.json"
 }

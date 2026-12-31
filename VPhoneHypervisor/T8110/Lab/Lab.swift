@@ -89,13 +89,19 @@ struct T8110Lab {
             var queries: Queries?
             var storageMode: VPhoneANSGuest.Mode?
             var volumePath: String?
-            var namespace: String?
-            let startup = VPhoneANSBoard.Mode.startup.rawValue
+            var namespace: (mode: VPhoneANSBoard.Mode, path: String)?
+            let frameControllers: [VPhoneANSBoard.Mode] = [.startup, .stepped]
             if arguments.count >= 7, sequences.contains(arguments[1]), arguments[1].hasPrefix("dcp-"),
-               arguments.last?.hasPrefix(startup) == true {
-                namespace = String(arguments.removeLast().dropFirst(startup.count))
+               let option = arguments.last, let mode = frameControllers.first(where: { option.hasPrefix($0.rawValue) }) {
+                namespace = (mode, String(arguments.removeLast().dropFirst(mode.rawValue.count)))
             }
             let frameMount = namespace != nil ? try takeMount(&arguments, direct: true) : nil
+            var frameDelays: VPhoneANS2.Delays?
+            if namespace?.mode == .startup {
+                frameDelays = .init()
+            } else if namespace?.mode == .stepped, arguments.last?.hasPrefix("--steps=") == true {
+                frameDelays = try .init(volumeOption: arguments.removeLast())
+            }
             while arguments.count >= 6, let option = arguments.last, option.hasPrefix("--") {
                 let sequence = sequences.contains(arguments[1])
                 let supportsCDM = sequence || ["cdm-sample", "submission-sample", "dcp-frame-sample"].contains(arguments[1])
@@ -137,7 +143,7 @@ struct T8110Lab {
             }
             let displayModes = [displayCycle, displayLive, displayStream].filter { $0 }.count
             if let namespace {
-                guard !namespace.isEmpty, volumePath != nil, storageMode?.storageProfile == .endpoint1 else {
+                guard !namespace.path.isEmpty, volumePath != nil, storageMode?.storageProfile == .endpoint1 else {
                     throw VPhoneT8110Error("Native ANS display requires an endpoint volume and a namespace file")
                 }
             }
@@ -232,7 +238,7 @@ struct T8110Lab {
                        vphone-t8110-lab dcp-frame-sample <firmware directory> <compute.gpulib> <render.gpulib> <trace.json> [overlay.gpulib] [--inset-viewport] [--computed-vertices] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
                        vphone-t8110-lab dcp-frame|dcp-frame-reference <firmware directory> <trace.json> <frame.png>
                        vphone-t8110-lab frames|frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm]
-                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume | --display-off | --display-wake | --display-redraw | --display-redraw-modes) [\(storageFlags.joined(separator: " | "))]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm] [[--mount=<new session file> [--verify-root=<volume name>]] --native-startup=<namespace.img>]
+                       vphone-t8110-lab dcp-frames|dcp-frames-metal <firmware directory> <compute.gpulib> <render.gpulib> <count> [background.gpulib] [--double-buffer [--display-irq] | --display-cycle | --display-live | (--display-stream | --display-modes | --display-resume | --display-off | --display-wake | --display-redraw | --display-redraw-modes) [\(storageFlags.joined(separator: " | "))]] [--computed-vertices | --frame-compute] [--linked-vdm | --called-vdm] [--indirect-cdm] [--chained-cdm] [[--mount=<new session file> [--verify-root=<volume name>]] --native-startup=<namespace.img> | [--steps=boot,enable,read] [--mount=<new session file> [--verify-root=<volume name>]] --native-stepped=<namespace.img>]
                        vphone-t8110-lab reference|replay|present <firmware directory> <trace.json> <frame.png>
                 """)
             }
@@ -308,10 +314,11 @@ struct T8110Lab {
                 }
                 let storage = try storageMode.map {
                     try VPhoneANSGuest(directory: directory, board: board, mode: $0, after: loop.memory.ram,
-                                       volume: volume, delays: namespace == nil ? nil : .init())
+                                       volume: volume, delays: frameDelays)
                 }
                 if let namespace, let volume, let storage {
-                    volume.native = try VPhoneANSBoard(board: board, ram: storage.memory.dma, mode: .startup, path: namespace)
+                    volume.native = try VPhoneANSBoard(board: board, ram: storage.memory.dma, mode: namespace.mode,
+                                                       path: namespace.path, delays: namespace.mode == .stepped ? storage.delays : nil)
                 }
                 try report(runLoop(loop, metal: arguments[1].hasSuffix("-metal"), boot: boot, storage: storage,
                                    displayIRQ: displayIRQ, displayCycle: displayCycle, liveSeries: liveSeries, queries: queries))
