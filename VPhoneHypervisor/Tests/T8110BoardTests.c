@@ -35,7 +35,8 @@
  *   Test 14: ANS2 power, RTKit version and endpoint lifetime across restarts.
  *   Test 15: ANS2 boot, enable and first read steps.
  *   Test 16: Restart during each ANS2 transition.
- *   Test 17: H29 peripherals and independent SMC and ANS2 power replies. */
+ *   Test 17: H29 peripherals and independent SMC and ANS2 power replies.
+ *   Test 18: Short first ANS2 reads, error completions and same-tag retries. */
 #define _DARWIN_C_SOURCE
 #include "../vphone_hv_embed.h"
 #include "../vphone_hv_frame.h"
@@ -2459,6 +2460,70 @@ static void test17_h29_ptd_spi3_apcie_smc_sep_and_live_dcp(const char *hv_exe) {
            live_dcp_ok ? 1 : 0);
 }
 
+/* Shorten an unlinked fixture between the third and fourth read steps.
+ * Even a one-byte shortfall must leave both guest pages untouched. */
+static void test18_ans_short_first_read(void) {
+    const uint64_t bar = VPHONE_T8110_ANS_NVME_BASE, base = VPHONE_T8110_DRAM_BASE;
+    const uint32_t irq = VPHONE_T8110_IRQ_ANS_NVME;
+    const uint64_t unmask = VPHONE_T8110_AIC2_HW_MASK_CLR + 4 * (irq / 32);
+    const off_t lengths[] = {0, 4096, 8191};
+    uint8_t media[8192], sentinel[8192];
+    memset(media, 0x15, 4096);
+    memset(media + 4096, 0x62, 4096);
+    memset(sentinel, 0xa5, sizeof(sentinel));
+    vphone_t8110_board_config_t cfg = {
+        .dram_size = 4ULL << 20, .headless_cpu_sink = true,
+        .ans_timing = {.enabled = true, .first_read_steps = 4}
+    };
+    for (unsigned pass = 0; pass < 6; pass++) {
+        const bool masked = pass % 2;
+        char path[] = "/tmp/vphone_ans_first_XXXXXX";
+        int fd = mkstemp(path);
+        CHECK(fd >= 0 && pwrite(fd, media, sizeof(media), 0) == sizeof(media), "create ANS short-read fixture");
+        vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, NULL, 0);
+        CHECK(b && vphone_t8110_board_attach_ans_disk_file(b, path, true, NULL, 0) && !unlink(path),
+              "attach read-only ANS short-read fixture");
+        vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(b);
+        uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(b));
+        ans_start_stepped(b, masked);
+        ans_enable_io_queues(b, base, 0);
+        CHECK(vphone_t8110_aic2_write(aic, 0x14, 1) &&
+              vphone_t8110_aic2_write(aic, unmask, 1U << (irq % 32)), "enable ANS error IRQ");
+        if (masked) CHECK(vphone_t8110_board_mmio_write(b, bar + 0x0c, 4, 1), "mask ANS error IRQ");
+        uint8_t *sq = ram + 0x8000;
+        h27_put_le32(sq, 2);
+        h27_put_le32(sq + 4, 1);
+        h27_put_le64(sq + 24, base + 0x10000);
+        h27_put_le64(sq + 32, base + 0x11000);
+        h27_put_le32(sq + 48, 1);
+        memcpy(ram + 0x10000, sentinel, sizeof(sentinel));
+        CHECK(vphone_t8110_board_mmio_write(b, bar + 0x24910, 4, 0), "submit ANS short read");
+        for (unsigned i = 0; i < 3; i++) CHECK(vphone_t8110_board_advance_ans(b), "first read step %u", i);
+        CHECK(ftruncate(fd, lengths[pass / 2]) == 0 && vphone_t8110_board_advance_ans(b), "complete short read");
+        vphone_t8110_board_stats_t stats;
+        vphone_t8110_board_get_stats(b, &stats);
+        CHECK(stats.ans_nvme_cmds == 1 && !stats.ans_nvme_reads && !stats.ans_file_read_bytes &&
+              !memcmp(ram + 0x10000, sentinel, sizeof(sentinel)) && h27_get_le32(ram + 0xc00c) == 0x90000 &&
+              vphone_t8110_aic2_is_pending(aic) != masked, "short ANS read published data or wrong CQE, pass %u", pass);
+        if (masked) CHECK(vphone_t8110_board_mmio_write(b, bar + 0x10, 4, 1), "unmask ANS error IRQ");
+        uint32_t event = 0;
+        CHECK(vphone_t8110_aic2_read(aic, VPHONE_T8110_AIC2_IACK_OFFSET, &event) && event == (0x10000U | irq) &&
+              vphone_t8110_board_mmio_write(b, bar + 0x28118, 4, 0) &&
+              vphone_t8110_board_mmio_write(b, bar + 0x100c, 4, 1) &&
+              vphone_t8110_aic2_write(aic, unmask, 1U << (irq % 32)) && !vphone_t8110_aic2_is_pending(aic),
+              "retire ANS error completion");
+        CHECK(pwrite(fd, media, sizeof(media), 0) == sizeof(media) && close(fd) == 0 &&
+              vphone_t8110_board_mmio_write(b, bar + 0x24910, 4, 0), "restore fixture and retry tag zero");
+        vphone_t8110_board_get_stats(b, &stats);
+        CHECK(stats.ans_nvme_cmds == 2 && stats.ans_nvme_reads == 1 && stats.ans_nvme_writes == 0 &&
+              stats.ans_file_read_bytes == sizeof(media) && !memcmp(ram + 0x10000, media, sizeof(media)) &&
+              h27_get_le32(ram + 0xc01c) == 0x10000 && vphone_t8110_aic2_is_pending(aic) &&
+              !vphone_t8110_board_advance_ans(b), "ANS retry after a short first read, pass %u", pass);
+        vphone_t8110_board_destroy(b);
+    }
+    printf("[PASS] Test 18: ANS2 first-read EOF, short file reads, error IRQ and same-tag retry in six cases\n");
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -2480,7 +2545,8 @@ int main(int argc, char **argv) {
     test15_ans_steps();
     test16_ans_step_recovery();
     test17_h29_ptd_spi3_apcie_smc_sep_and_live_dcp(hv_exe);
+    test18_ans_short_first_read();
 
-    printf("T8110BoardTests: ALL 17 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 18 TESTS PASSED\n");
     return 0;
 }
