@@ -354,3 +354,27 @@ The first 23 result lines match the archive byte for byte. With the
 board, DRD, changed USB transport sources and tests instrumented, Tests
 8 and 21–23 passed once and Tests 24–29 passed 20 times per configuration
 (ASan/UBSan and TSan). Both live input switches remained disabled.
+
+### Integrated interrupt targets and Fast IPI
+
+New Test 30 keeps the original Tests 1 and 7 intact. With only the
+target query added, the first run failed at `cpu5 IPI_SR bit 0 asserts
+pending`. The test had explicitly set the atomic status register to 3
+while the separate pending flag was clear. This was a controlled
+inconsistency before the concurrent loop. It does not establish a cause
+for any guest timeout.
+
+The selected changes from `7f2cdbd8a` derive pending directly from
+`IPI_SR` bit 0. Send and write-one-to-clear update that same atomic
+register. The repeat verified local CPU0 to CPU2 and global CPU0 to
+CPU5 delivery, per-CPU clearing and the CPU0 target for UART interrupt
+639. Each of 4,096 rounds alternated local CPU4 and global CPU0 sends
+to CPU5 against a CPU5 clear. Either final bit value was accepted.
+The register, CPU snapshot and pending level had to agree after both
+operations. The wake counter had to include all sends.
+
+All 30 board tests passed, including the 23 original result lines and
+the three USB reset callback cases. The coprocessor control passed.
+Tests 24–30 passed 20 rounds with ASan/UBSan and 20 with TSan.
+This verifies the board query and register model only. The vCPU
+execution path was left unchanged.

@@ -4855,6 +4855,11 @@ bool vphone_t8110_board_irq_pending(const vphone_t8110_board_t *board) {
     return vphone_t8110_aic2_is_pending(&board->aic);
 }
 
+bool vphone_t8110_board_irq_target(const vphone_t8110_board_t *board, uint32_t cpu) {
+    return board && ((cpu == 0 && vphone_t8110_board_irq_pending(board)) ||
+                     vphone_t8110_ap_sysregs_ipi_pending(&board->ap_sysregs, cpu));
+}
+
 void vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_board_stats_t *out_stats) {
     if (!board || !out_stats) return;
     memset(out_stats, 0, sizeof(*out_stats));
@@ -6645,7 +6650,8 @@ bool vphone_t8110_ap_sysregs_is_guarded(const vphone_t8110_ap_sysregs_t *state, 
 
 bool vphone_t8110_ap_sysregs_ipi_pending(const vphone_t8110_ap_sysregs_t *state, uint32_t cpu_id) {
     if (!state || cpu_id >= VPHONE_T8110_AP_SYSREGS_MAX_CPUS) return false;
-    return atomic_load_explicit(&state->ipi_pending_atomic[cpu_id], memory_order_acquire);
+    /* Send and W1C hold different CPU locks. Both update this one register. */
+    return (atomic_load_explicit(&state->ipi_sr_atomic[cpu_id], memory_order_acquire) & 1ULL) != 0;
 }
 
 void vphone_t8110_ap_sysregs_set_wake_cb(vphone_t8110_ap_sysregs_t *state,
@@ -6680,7 +6686,6 @@ void vphone_t8110_ap_sysregs_init(vphone_t8110_ap_sysregs_t *state,
         pthread_mutex_init(&state->cpu_locks[i], NULL);
         state->cpus[i].os_locked = true;
         atomic_init(&state->guarded_atomic[i], false);
-        atomic_init(&state->ipi_pending_atomic[i], false);
         atomic_init(&state->ipi_sr_atomic[i], 0ULL);
     }
 }
@@ -6870,9 +6875,7 @@ static bool ap_sysregs_read_locked(const vphone_t8110_ap_sysregs_t *state,
     if (p->xnu_iokit) {
         if (ap_sysreg_is(t, 3U, 5U, 15U, 1U, 1U))  {
             c->ipi_status_reads++;
-            uint64_t sr = atomic_load_explicit(&state->ipi_sr_atomic[t->cpu_id], memory_order_acquire);
-            c->ipi_sr = sr;
-            *out_val = sr;
+            *out_val = atomic_load_explicit(&state->ipi_sr_atomic[t->cpu_id], memory_order_acquire);
             return true;
         }
         if (ap_sysreg_is(t, 3U, 5U, 15U, 3U, 1U))  { *out_val = c->ipi_cr; return true; }
@@ -7020,11 +7023,7 @@ static bool ap_sysregs_write_locked(vphone_t8110_ap_sysregs_t *state,
     }
     if (p->xnu_iokit) {
         if (ap_sysreg_is(t, 3U, 5U, 15U, 1U, 1U))  {
-            uint64_t prev = atomic_fetch_and_explicit(&state->ipi_sr_atomic[t->cpu_id], ~val, memory_order_acq_rel);
-            uint64_t next = prev & ~val;
-            c->ipi_sr = next;
-            atomic_store_explicit(&state->ipi_pending_atomic[t->cpu_id],
-                                  (next & 1ULL) != 0ULL, memory_order_release);
+            atomic_fetch_and_explicit(&state->ipi_sr_atomic[t->cpu_id], ~val, memory_order_acq_rel);
             return true;
         }
         if (ap_sysreg_is(t, 3U, 5U, 15U, 3U, 1U))  { c->ipi_cr = val; return true; }
@@ -7035,7 +7034,6 @@ static bool ap_sysregs_write_locked(vphone_t8110_ap_sysregs_t *state,
             uint32_t target = cluster_base + core;
             if (target < VPHONE_T8110_AP_SYSREGS_MAX_CPUS) {
                 atomic_fetch_or_explicit(&state->ipi_sr_atomic[target], 1ULL, memory_order_acq_rel);
-                atomic_store_explicit(&state->ipi_pending_atomic[target], true, memory_order_release);
                 if (out_kick_peers && target != t->cpu_id) *out_kick_peers = true;
             }
             return true;
@@ -7047,7 +7045,6 @@ static bool ap_sysregs_write_locked(vphone_t8110_ap_sysregs_t *state,
             uint32_t target = (cluster == 0U) ? core : (4U + core);
             if (target < VPHONE_T8110_AP_SYSREGS_MAX_CPUS) {
                 atomic_fetch_or_explicit(&state->ipi_sr_atomic[target], 1ULL, memory_order_acq_rel);
-                atomic_store_explicit(&state->ipi_pending_atomic[target], true, memory_order_release);
                 if (out_kick_peers && target != t->cpu_id) *out_kick_peers = true;
             }
             return true;
@@ -7237,7 +7234,6 @@ int vphone_t8110_board_enable_ap_sysregs(vphone_t8110_board_t *board,
     for (uint32_t i = 0U; i < VPHONE_T8110_AP_SYSREGS_MAX_CPUS; i++) {
         board->ap_sysregs.cpus[i].os_locked = true;
         atomic_store_explicit(&board->ap_sysregs.guarded_atomic[i], false, memory_order_release);
-        atomic_store_explicit(&board->ap_sysregs.ipi_pending_atomic[i], false, memory_order_release);
         atomic_store_explicit(&board->ap_sysregs.ipi_sr_atomic[i], 0ULL, memory_order_release);
         pthread_mutex_unlock(&board->ap_sysregs.cpu_locks[i]);
     }

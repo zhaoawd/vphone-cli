@@ -3878,6 +3878,111 @@ static void test29_usb_irq_reset(void) {
     printf("[PASS] Test 29: cold reset in DRD event, DART fault and bulk wait wake callbacks\n");
 }
 
+enum { test30_ipi_rounds = 4096 };
+typedef struct {
+    vphone_t8110_board_t *board;
+    _Atomic unsigned start, done;
+} test30_ipi_sender_t;
+
+static void *test30_ipi_send(void *arg) {
+    test30_ipi_sender_t *sender = arg;
+    for (unsigned i = 1; i <= test30_ipi_rounds; i++) {
+        /* Alternate local CPU4 and global CPU0 sends to CPU5. */
+        bool local = (i & 1U) != 0;
+        vphone_t8110_sysreg_trap_t send = {
+            .cpu_id = local ? 4U : 0U, .op0 = 3U, .op1 = 5U, .crn = 15U, .crm = 0U, .op2 = local ? 0U : 1U,
+        };
+        uint64_t value = local ? 1ULL : (1ULL << 16) | 1ULL;
+        while (atomic_load(&sender->start) != i) sched_yield();
+        CHECK(vphone_t8110_board_dispatch_sysreg(sender->board, &send, &value), "send IPI to cpu5");
+        atomic_store(&sender->done, i);
+    }
+    return NULL;
+}
+
+static void test30_ipi_status(void) {
+    test7_cb_ctx_t cb = {0};
+    const vphone_t8110_board_config_t cfg = {
+        .dram_size = 2U << 20, .headless_cpu_sink = true, .display_width = 64, .display_height = 32,
+        .enable_ap_sysregs = true,
+    };
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, NULL, 0);
+    CHECK(b, "Test 30 board_create");
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(b);
+    vphone_t8110_ap_sysregs_t *sr = vphone_t8110_board_ap_sysregs(b);
+    vphone_t8110_ap_sysregs_set_wake_cb(sr, test7_on_ipi_wake, &cb);
+    CHECK(!vphone_t8110_board_irq_target(NULL, 0) &&
+          !vphone_t8110_board_irq_target(b, VPHONE_T8110_AP_SYSREGS_MAX_CPUS), "invalid IRQ target");
+    vphone_t8110_sysreg_trap_t ipi_local = { .cpu_id = 0U, .op0 = 3U, .op1 = 5U, .crn = 15U, .crm = 0U, .op2 = 0U, .is_read = false };
+    uint64_t sv = 2ULL; /* E-cluster cpu0 -> cpu2 */
+    CHECK(vphone_t8110_board_dispatch_sysreg(b, &ipi_local, &sv), "IPI_RR_LOCAL cpu0->cpu2");
+    CHECK(vphone_t8110_ap_sysregs_ipi_pending(sr, 2U) && !vphone_t8110_ap_sysregs_ipi_pending(sr, 1U), "cpu2 IPI pending");
+    vphone_t8110_sysreg_trap_t ipi_global = { .cpu_id = 0U, .op0 = 3U, .op1 = 5U, .crn = 15U, .crm = 0U, .op2 = 1U, .is_read = false };
+    sv = (1ULL << 16) | 1ULL; /* cluster 1, core 1 -> cpu5 */
+    CHECK(vphone_t8110_board_dispatch_sysreg(b, &ipi_global, &sv), "IPI_RR_GLOBAL cpu0->cpu5");
+    CHECK(vphone_t8110_ap_sysregs_ipi_pending(sr, 5U) && atomic_load(&cb.ipi_wakes) == 2U, "cpu5 IPI pending & 2 wakes");
+    for (unsigned i = 0; i < 6; ++i)
+        CHECK(vphone_t8110_board_irq_target(b, i) == (i == 2 || i == 5),
+              "kick only the two IPI recipients, cpu=%u", i);
+    vphone_t8110_sysreg_trap_t ipi_sr_r = { .cpu_id = 5U, .op0 = 3U, .op1 = 5U, .crn = 15U, .crm = 1U, .op2 = 1U, .is_read = true };
+    vphone_t8110_sysreg_trap_t ipi_sr_w = { .cpu_id = 5U, .op0 = 3U, .op1 = 5U, .crn = 15U, .crm = 1U, .op2 = 1U, .is_read = false };
+    CHECK(vphone_t8110_board_dispatch_sysreg(b, &ipi_sr_r, &sv) && sv == 1ULL, "cpu5 IPI_SR == 1");
+    sv = 1ULL; CHECK(vphone_t8110_board_dispatch_sysreg(b, &ipi_sr_w, &sv), "cpu5 IPI_SR W1C");
+    CHECK(!vphone_t8110_ap_sysregs_ipi_pending(sr, 5U), "cpu5 IPI cleared");
+    CHECK(!vphone_t8110_board_irq_target(b, 5) && vphone_t8110_board_irq_target(b, 2),
+          "W1C on CPU5 leaves CPU2 pending");
+    /* Pending must reflect bit 0 of the live register even before a guest read. */
+    atomic_store(&sr->ipi_sr_atomic[5], 3ULL);
+    CHECK(vphone_t8110_ap_sysregs_ipi_pending(sr, 5U), "cpu5 IPI_SR bit 0 asserts pending");
+    sv = 1ULL;
+    CHECK(vphone_t8110_board_dispatch_sysreg(b, &ipi_sr_w, &sv) &&
+          vphone_t8110_board_dispatch_sysreg(b, &ipi_sr_r, &sv) && sv == 2ULL &&
+          !vphone_t8110_ap_sysregs_ipi_pending(sr, 5U), "only bit 0 asserts pending");
+    sv = 2ULL;
+    CHECK(vphone_t8110_board_dispatch_sysreg(b, &ipi_sr_w, &sv), "clear remaining test bit");
+
+    /* Either send or W1C may win. Compare the three views after both complete. */
+    test30_ipi_sender_t sender = { .board = b };
+    pthread_t thread;
+    CHECK(!pthread_create(&thread, NULL, test30_ipi_send, &sender), "start IPI sender");
+    for (unsigned i = 1; i <= test30_ipi_rounds; i++) {
+        sv = 1ULL;
+        atomic_store(&sender.start, i);
+        CHECK(vphone_t8110_board_dispatch_sysreg(b, &ipi_sr_w, &sv), "cpu5 concurrent W1C");
+        while (atomic_load(&sender.done) != i) sched_yield();
+        vphone_t8110_ap_cpu_sysregs_t snapshot;
+        CHECK(vphone_t8110_board_dispatch_sysreg(b, &ipi_sr_r, &sv) &&
+              vphone_t8110_ap_sysregs_snapshot_cpu(sr, 5U, &snapshot) &&
+              sv == snapshot.ipi_sr && sv <= 1ULL && vphone_t8110_ap_sysregs_ipi_pending(sr, 5U) == (sv == 1ULL),
+              "IPI_SR, snapshot and pending disagree in round %u", i);
+    }
+    CHECK(!pthread_join(thread, NULL), "join IPI sender");
+    CHECK(atomic_load(&cb.ipi_wakes) == 2U + test30_ipi_rounds, "peer wake count after concurrent IPIs");
+    sv = 1ULL;
+    CHECK(vphone_t8110_board_dispatch_sysreg(b, &ipi_sr_w, &sv), "clear cpu5 after concurrent IPIs");
+    ipi_sr_w.cpu_id = 2;
+    sv = 1;
+    CHECK(vphone_t8110_board_dispatch_sysreg(b, &ipi_sr_w, &sv) && !vphone_t8110_board_irq_target(b, 2),
+          "CPU2 must clear its own IPI");
+    const unsigned irq = VPHONE_T8110_IRQ_UART0;
+    CHECK(vphone_t8110_aic2_write(aic, 0x14, 1) &&
+          vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + 4 * (irq / 32),
+                                  1U << (irq % 32)), "unmask UART");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_UART0_BASE + 0x34ULL, 4U, 4U), "clear tx uintsp");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_UART0_BASE + 0x38ULL, 4U, 4U), "mask tx uintm");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_UART0_BASE + 0x04ULL, 4U, (1U << 12)), "enable rx irq");
+    CHECK(!vphone_t8110_board_irq_pending(b), "no uart rx yet");
+
+    CHECK(vphone_t8110_board_uart_rx(b, 'Z'), "inject uart rx Z");
+    CHECK(vphone_t8110_board_irq_pending(b), "uart rx must assert #639");
+    CHECK(vphone_t8110_board_irq_target(b, 0) && !vphone_t8110_board_irq_target(b, 1),
+          "only CPU0 receives device IRQs");
+    for (unsigned i = 2; i < 6; i++)
+        CHECK(!vphone_t8110_board_irq_target(b, i), "unexpected UART target cpu%u", i);
+    vphone_t8110_board_destroy(b);
+    printf("[PASS] Test 30: device IRQ target and 4096 local/global IPI send and W1C races\n");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--only-compat") == 0) {
         test24_ans_flush_isolation();
@@ -3886,6 +3991,7 @@ int main(int argc, char **argv) {
         test27_usb_drd();
         test28_usb_cold_reset();
         test29_usb_irq_reset();
+        test30_ipi_status();
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "--only-ans") == 0) {
@@ -3927,7 +4033,8 @@ int main(int argc, char **argv) {
     test27_usb_drd();
     test28_usb_cold_reset();
     test29_usb_irq_reset();
+    test30_ipi_status();
 
-    printf("T8110BoardTests: ALL 29 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 30 TESTS PASSED\n");
     return 0;
 }

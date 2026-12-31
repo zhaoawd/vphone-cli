@@ -501,7 +501,7 @@ typedef struct vphone_t8110_ap_sysregs {
     vphone_t8110_ap_sysregs_profile_t profile;
     vphone_t8110_ap_cpu_sysregs_t     cpus[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
     _Atomic bool                      guarded_atomic[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
-    _Atomic bool                      ipi_pending_atomic[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
+    /* IPI_SR bit 0 also drives the pending FIQ level. */
     _Atomic uint64_t                  ipi_sr_atomic[VPHONE_T8110_AP_SYSREGS_MAX_CPUS];
     vphone_t8110_irq_wake_fn          ipi_wake_cb;
     void                             *ipi_wake_ctx;
@@ -730,6 +730,7 @@ vphone_t8110_coproc_t *vphone_t8110_board_gfx_worker(vphone_t8110_board_t *board
 vphone_t8110_coproc_t *vphone_t8110_board_dcp_worker(vphone_t8110_board_t *board);
 uint64_t               vphone_t8110_board_display_epoch(const vphone_t8110_board_t *board);
 bool                   vphone_t8110_board_irq_pending(const vphone_t8110_board_t *board);
+bool                   vphone_t8110_board_irq_target(const vphone_t8110_board_t *board, uint32_t cpu);
 void                   vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_board_stats_t *out_stats);
 
 /* Explicit non-shadowing MMIO classification & dispatch */
