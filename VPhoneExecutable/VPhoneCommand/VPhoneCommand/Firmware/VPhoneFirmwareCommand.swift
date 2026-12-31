@@ -409,15 +409,23 @@ struct VPhoneFirmwarePatchCommand: ParsableCommand {
             }
         }
         // A research board kernelcache is mixed as the user (`fw kernelcache`,
-        // or here); root only takes the mix from the cache.
-        if geteuid() == 0, !selection.blockedPatches.contains(FirmwareResearchBoardPatchSet.kernelMix),
-           case let pipeline = FirmwarePipeline(vmDirectory: directory, variant: .jb),
-           // There is nothing to patch without the restore tree: say that first.
-           case _ = try pipeline.findRestoreDirectory(),
-           let input = try pipeline.researchBoardKernelcache()
-        {
-            let state = try KernelCacheMixer(recipes: .locate()).state(for: input)
-            if state != .mixed {
+        // or here), and so is libvmapplekrw linked into any; root only takes the result
+        // from the cache.
+        if geteuid() == 0 {
+            let pipeline = FirmwarePipeline(vmDirectory: directory, variant: .jb)
+            // There is nothing to patch without the restore tree: say that first.
+            _ = try pipeline.findRestoreDirectory()
+            let extraKexts = try VPhoneFirmwareKernelcacheCommand.extraKexts(preset: resolved, selection: selection)
+            let isReady = if !extraKexts.isEmpty, let native = try pipeline.nativeKernelcache() {
+                try KernelCacheMixer(recipes: .locate()).hasInjected(extraKexts, into: Data(contentsOf: native, options: .mappedIfSafe))
+            } else if !selection.blockedPatches.contains(FirmwareResearchBoardPatchSet.kernelMix),
+                      let input = try pipeline.researchBoardKernelcache()
+            {
+                try KernelCacheMixer(recipes: .locate()).state(for: input, extraKexts: extraKexts) == .mixed
+            } else {
+                true
+            }
+            if !isReady {
                 throw ValidationError(KernelCacheMixer.linkInstructions.replacingOccurrences(of: "<vm>", with: name + lib.commandSuffix))
             }
         }
@@ -820,16 +828,38 @@ struct VPhoneFirmwareKernelcacheCommand: ParsableCommand {
     var kernelcache: String?
     @Option(help: ArgumentHelp("The guest family of --kernelcache", visibility: .hidden))
     var guest = "iPhone"
+    @Flag(help: ArgumentHelp(
+        "Link the bundled libvmapplekrw.kext into the kernelcache and stamp its anchor",
+        visibility: .hidden,
+    ))
+    var krw = false
+
+    /// What a VM with this selection links besides the kexts of its recipe.
+    static func extraKexts(preset: VPhonePatchPreset?, selection: VPhoneVirtualMachinePatchSelection) throws -> [URL] {
+        let requested = preset.map {
+            FirmwareKernelKRWPatchSet.requested(preset: $0, blocked: selection.blockedPatches, allowed: selection.allowedPatches)
+        }
+        guard requested?.contains(FirmwareKernelKRWPatchSet.kernelKext) == true else { return [] }
+        return try [KernelCacheMixer.resolveVMAppleKRWKext()]
+    }
 
     func run() throws {
         if let kernelcache {
             let url = URL(fileURLWithPath: kernelcache)
-            let input = try KernelCacheMixer.Input(
-                kernelcache: Data(contentsOf: url, options: .mappedIfSafe), guest: guest, restoreTree: url.deletingLastPathComponent(),
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            let extraKexts = krw ? [try KernelCacheMixer.resolveVMAppleKRWKext()] : []
+            let recipes = try KernelCacheRecipes.locate()
+            let mixer = KernelCacheMixer(recipes: recipes)
+            if krw, (try? recipes.nativeKernel(forKernelcache: data)) != nil {
+                let output = try mixer.injectKexts(into: data, extraKexts: extraKexts)
+                print("[+] The native kernelcache with libvmapplekrw is ready (\(output.count) bytes).")
+                return
+            }
+            let input = KernelCacheMixer.Input(
+                kernelcache: data, guest: guest, restoreTree: url.deletingLastPathComponent(),
             )
-            let mixer = try KernelCacheMixer(recipes: .locate())
-            let data = try mixer.mix(input)
-            print("[+] The kernelcache mix is ready (\(data.count) bytes).")
+            let output = try mixer.mix(input, extraKexts: extraKexts)
+            print("[+] The kernelcache mix is ready (\(output.count) bytes).")
             return
         }
         let name = try VPhoneVirtualMachineSelection.resolveExisting(name, in: lib.library)
@@ -837,12 +867,23 @@ struct VPhoneFirmwareKernelcacheCommand: ParsableCommand {
         try bundle.requireLocalDisk(for: "building a kernelcache")
         let workspace = try geteuid() == 0 ? FirmwarePatchWorkspace(machine: bundle.url, workParent: workParent) : nil
         defer { try? workspace?.remove() }
-        guard let input = try FirmwarePipeline(vmDirectory: workspace?.machine ?? bundle.url, variant: .jb).researchBoardKernelcache() else {
+        let directory = workspace?.machine ?? bundle.url
+        let pipeline = FirmwarePipeline(vmDirectory: directory, variant: .jb)
+        let selection = VPhonePatchPresetStore.selection(forVM: directory)
+        let extraKexts = try krw
+            ? [KernelCacheMixer.resolveVMAppleKRWKext()]
+            : Self.extraKexts(preset: VPhonePatchPresetStore.preset(named: selection.presetIdentifier, forVM: directory), selection: selection)
+        let mixer = try KernelCacheMixer(recipes: .locate())
+        if !extraKexts.isEmpty, let native = try pipeline.nativeKernelcache() {
+            _ = try mixer.injectKexts(into: Data(contentsOf: native, options: .mappedIfSafe), extraKexts: extraKexts)
+            print("[+] The kernelcache with libvmapplekrw is ready; `fw patch` and `cfw update-kernel` take it from the cache.")
+            return
+        }
+        guard let input = try pipeline.researchBoardKernelcache() else {
             print("[=] \(name)'s cloudOS has vphone600 components; its kernelcache needs no mix.")
             return
         }
-        let mixer = try KernelCacheMixer(recipes: .locate())
-        let state = try mixer.state(for: input)
+        let state = try mixer.state(for: input, extraKexts: extraKexts)
         if state == .mixed {
             print("[+] The kernelcache mix is ready; `fw patch` and `cfw update-kernel` take it from the cache.")
             return
@@ -854,9 +895,9 @@ struct VPhoneFirmwareKernelcacheCommand: ParsableCommand {
             guard !linkOnly else {
                 throw ValidationError("\(name)'s kernelcache mix is not staged. Stage it first: vphone-cli fw kernelcache \(name)")
             }
-            try mixer.stage(input)
+            try mixer.stage(input, extraKexts: extraKexts)
         }
-        try mixer.link(input)
+        try mixer.link(input, extraKexts: extraKexts)
         print("[+] The kernelcache mix is ready; `fw patch` and `cfw update-kernel` take it from the cache.")
     }
 }

@@ -111,6 +111,8 @@ void     vphone_pg_set_ui_visible(vphone_pg_bridge_t *pg, bool visible);
 void     vphone_pg_present_existing_frame(vphone_pg_bridge_t *pg);
 CGImageRef vphone_pg_copy_cgimage(vphone_pg_bridge_t *pg);
 IOSurfaceRef vphone_pg_copy_iosurface(vphone_pg_bridge_t *pg);
+bool vphone_pg_render_iosurface(vphone_pg_bridge_t *pg, IOSurfaceRef dst);
+bool vphone_pg_render_slot(vphone_pg_bridge_t *pg, IOSurfaceRef dst, CFTypeRef *slot);
 vphone_pg_bridge_t *vphone_pg_retain(vphone_pg_bridge_t *pg);
 void vphone_pg_release(vphone_pg_bridge_t *pg);
 typedef void (*vphone_pg_frame_cb_t)(uint64_t frame_count, uint32_t width, uint32_t height, void *ctx);
@@ -211,7 +213,10 @@ size_t            vphone_dt_serialize(const vphone_dt_node_t *root, uint8_t *out
 bool vphone_nvram_prepare_boot(vphone_dt_node_t *root, const char *path);
 
 /* ---------- Track 3B: O(1) Dirty-VA Incremental Shadow TTBR0 (vphone_hv_shadow.c) ---------- */
-#define VPHONE_SHADOW_ARENA_SZ  (256ULL * 1024 * 1024)
+/* Two 384 MiB banks (24,576 pages/bank), mapped lazily in 16 MiB chunks: a typical 350-400
+ * process guest stays inside Bank 0 (~224 MiB resident, zero bank switches), while a long
+ * session that overflows Bank 0 into Bank 1 can keep up to 768 MiB resident per VM. */
+#define VPHONE_SHADOW_ARENA_SZ  (768ULL * 1024 * 1024)
 #define VPHONE_SHADOW_PAGES     (VPHONE_SHADOW_ARENA_SZ / VPHONE_PAGE_SZ)
 #define VPHONE_DIRTY_RING_SZ    16U
 
@@ -276,6 +281,7 @@ bool     vphone_shadow_copy_code(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint
 bool     vphone_shadow_copy_x1_code(vphone_shadow_t *sh, uint64_t guest_l1_pa, uint64_t va, uint64_t pa,
                                     uint32_t fault_word_idx, bool also_sprr_scxtnum0);
 uint32_t vphone_shadow_invalidate_pa(vphone_shadow_t *sh, uint64_t guest_pa, uint64_t *out_owner_l1);
+bool     vphone_shadow_invalidate_code_copy_pa(vphone_shadow_t *sh, uint64_t guest_pa);
 void     vphone_shadow_reset_globals(void);
 void     vphone_shadow_get_stats(const vphone_shadow_t *sh, uint32_t *roots, uint64_t *pages,
                                  uint64_t *full_syncs, uint64_t *va_syncs,

@@ -13,6 +13,21 @@ static ssize_t step_write(int fd, const void *buf, size_t n);
 #undef poll
 
 void vphone_hv_qos_apply_role(vphone_hv_qos_role_t role) { (void)role; }
+static bool mock_track_qos;
+static uint32_t last_noted_port;
+static uint64_t last_poll_deadline;
+bool vphone_hv_qos_tracks_vphoned(void) { return mock_track_qos; }
+void vphone_hv_qos_register_preview(int wake_fd) { (void)wake_fd; }
+uint64_t vphone_hv_qos_note_request(uint32_t guest_port) {
+    last_noted_port = guest_port;
+    return guest_port == 1339U ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 5800000000ULL : 0ULL;
+}
+int vphone_hv_qos_poll_timeout(int timeout_ms, uint64_t reply_deadline, bool stopping) {
+    if (!stopping) last_poll_deadline = reply_deadline;
+    return timeout_ms;
+}
+bool vphone_hv_g_snap_restoring = false;
+static int (*custom_step_poll)(struct pollfd *fds, nfds_t count, int timeout);
 
 static uint8_t ram[4096 + VSOCK_BUF_ALLOC];
 static vphone_pci_bus_t bus;
@@ -46,6 +61,7 @@ static void post(virtq_t *q, uint32_t addr, uint32_t len, uint16_t flags) {
 }
 
 static int step_poll(struct pollfd *fds, nfds_t count, int timeout) {
+    if (custom_step_poll) return custom_step_poll(fds, count, timeout);
     if (!mock_poll_active) return poll(fds, count, timeout);
     for (nfds_t i = 0; i < count; i++) fds[i].revents = 0;
     if (single_pollout) {
@@ -111,6 +127,16 @@ static void send_tx(uint16_t op, uint32_t bytes) {
     pending_irq_t irqs[2];
     uint32_t nirq = 0;
     vphone_pci_int_vsock_handle_tx_locked(&dev, irqs, &nirq, 2, NULL, NULL, 0U);
+}
+
+static void check_pending_reply(void) {
+    vsock_conn_t *c = setup_conn(0);
+    c->reply_deadline = 123;
+    send_tx(VSOCK_OP_CRED_UPD, 0);
+    assert(c->reply_deadline == 123);
+    send_tx(VSOCK_OP_RW, 1);
+    assert(!c->reply_deadline);
+    teardown_conn(c);
 }
 
 static void check_credit(bool buffered, uint16_t op, uint32_t bytes, uint32_t initial) {
@@ -348,7 +374,243 @@ static void check_peer_credit_worker(uint16_t update, uint32_t base) {
     mock_poll_active = true;
 }
 
+
+static int restore_defer_fd_1339 = -1;
+static int restore_defer_fd_other = -1;
+static unsigned restore_defer_step;
+
+static int step_poll_restore_defer(struct pollfd *fds, nfds_t count, int timeout) {
+    bool has_1339 = false, has_other = false;
+    for (nfds_t i = 0; i < count; i++) {
+        if (fds[i].fd == restore_defer_fd_1339) has_1339 = true;
+        if (fds[i].fd == restore_defer_fd_other) has_other = true;
+    }
+    if (restore_defer_step == 0) {
+        assert(!has_1339);
+        assert(has_other);
+        assert(timeout > 0 && timeout <= 1400);
+        pthread_mutex_lock(&dev.lock);
+        dev.device_status = 0x04U;
+        dev.vqs[0].enable = 1;
+        dev.vqs[1].enable = 1;
+        post(&dev.vqs[0], 4096U, 256U, VRING_F_WRITE);
+        pthread_mutex_unlock(&dev.lock);
+        restore_defer_step++;
+        return 0;
+    }
+    assert(has_1339);
+    assert(has_other);
+    pthread_mutex_lock(&dev.lock);
+    dev.u.vsock.stop = true;
+    pthread_mutex_unlock(&dev.lock);
+    return 0;
+}
+
+static void check_restore_listener_deferral(void) {
+    int p1[2], p2[2];
+    assert(pipe(p1) == 0 && pipe(p2) == 0);
+    memset(ram, 0, sizeof(ram));
+    memset(&bus, 0, sizeof(bus));
+    memset(&dev, 0, sizeof(dev));
+    bus.guest_ram = ram;
+    bus.dram_base = 0;
+    bus.dram_size = sizeof(ram);
+    pthread_mutex_init(&bus.quiesce_lock, NULL);
+    pthread_cond_init(&bus.quiesce_cv, NULL);
+    dev.bus = &bus;
+    dev.vqs[0] = (virtq_t){.size = 4, .enable = 0, .ring_addr = {0, 64, 128}};
+    dev.vqs[1] = (virtq_t){.size = 4, .enable = 0, .ring_addr = {256, 320, 384}};
+    pthread_mutex_init(&dev.lock, NULL);
+    assert(pipe(dev.u.vsock.wakeup_pipe) == 0);
+    dev.u.vsock.listeners[0] = (vsock_listener_t){ .active = true, .listen_fd = p1[0], .guest_port = 1339U };
+    dev.u.vsock.listeners[1] = (vsock_listener_t){ .active = true, .listen_fd = p2[0], .guest_port = 2222U };
+
+    restore_defer_fd_1339 = p1[0];
+    restore_defer_fd_other = p2[0];
+    restore_defer_step = 0;
+    vphone_hv_g_snap_restoring = true;
+    custom_step_poll = step_poll_restore_defer;
+    vsock_worker_main(&dev);
+    custom_step_poll = NULL;
+    vphone_hv_g_snap_restoring = false;
+    assert(restore_defer_step == 1);
+
+    close(dev.u.vsock.wakeup_pipe[0]);
+    close(dev.u.vsock.wakeup_pipe[1]);
+    close(p1[0]); close(p1[1]);
+    close(p2[0]); close(p2[1]);
+    pthread_mutex_destroy(&dev.lock);
+    pthread_cond_destroy(&bus.quiesce_cv);
+    pthread_mutex_destroy(&bus.quiesce_lock);
+}
+
+static int race_listen_fd = -1;
+static unsigned race_step;
+
+static int step_poll_accept_vq_race(struct pollfd *fds, nfds_t count, int timeout) {
+    (void)timeout;
+    if (race_step == 0) {
+        nfds_t li_idx = count;
+        for (nfds_t i = 0; i < count; i++) {
+            fds[i].revents = 0;
+            if (fds[i].fd == race_listen_fd) li_idx = i;
+        }
+        assert(li_idx < count);
+        /* Simulate an earlier completion draining the last RX descriptor after poll(). */
+        pthread_mutex_lock(&dev.lock);
+        dev.vqs[0].last_avail_idx++;
+        pthread_mutex_unlock(&dev.lock);
+        fds[li_idx].revents = POLLIN;
+        race_step++;
+        return 1;
+    }
+    pthread_mutex_lock(&dev.lock);
+    dev.u.vsock.stop = true;
+    pthread_mutex_unlock(&dev.lock);
+    return 0;
+}
+
+static void check_accept_rx_vq_race_guard(void) {
+    char sock_path[] = "/tmp/vphone-vsock-race-XXXXXX";
+    int tmpfd = mkstemp(sock_path);
+    assert(tmpfd >= 0);
+    close(tmpfd);
+    unlink(sock_path);
+
+    int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(lfd >= 0);
+    struct sockaddr_un addr = {0};
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, sock_path, sizeof(addr.sun_path) - 1);
+    assert(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    assert(listen(lfd, 4) == 0);
+
+    int cfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(cfd >= 0);
+    assert(connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+
+    memset(ram, 0, sizeof(ram));
+    memset(&bus, 0, sizeof(bus));
+    memset(&dev, 0, sizeof(dev));
+    bus.guest_ram = ram;
+    bus.dram_base = 0;
+    bus.dram_size = sizeof(ram);
+    pthread_mutex_init(&bus.quiesce_lock, NULL);
+    pthread_cond_init(&bus.quiesce_cv, NULL);
+    dev.bus = &bus;
+    dev.device_status = 0x04U;
+    dev.vqs[0] = (virtq_t){.size = 4, .enable = 1, .ring_addr = {0, 64, 128}};
+    dev.vqs[1] = (virtq_t){.size = 4, .enable = 1, .ring_addr = {256, 320, 384}};
+    post(&dev.vqs[0], 4096U, 256U, VRING_F_WRITE);
+    pthread_mutex_init(&dev.lock, NULL);
+    assert(pipe(dev.u.vsock.wakeup_pipe) == 0);
+    dev.u.vsock.listeners[0] = (vsock_listener_t){ .active = true, .listen_fd = lfd, .guest_port = 1339U };
+
+    race_listen_fd = lfd;
+    race_step = 0;
+    custom_step_poll = step_poll_accept_vq_race;
+    vsock_worker_main(&dev);
+    custom_step_poll = NULL;
+    assert(race_step == 1);
+    assert(!dev.u.vsock.conns[0].active);
+
+    /* Client must still be queued in the kernel backlog, not accepted and dropped. */
+    assert(fcntl(lfd, F_SETFL, O_NONBLOCK) == 0);
+    int accepted = accept(lfd, NULL, NULL);
+    assert(accepted >= 0);
+    close(accepted);
+
+    close(cfd);
+    close(lfd);
+    unlink(sock_path);
+    close(dev.u.vsock.wakeup_pipe[0]);
+    close(dev.u.vsock.wakeup_pipe[1]);
+    pthread_mutex_destroy(&dev.lock);
+    pthread_cond_destroy(&bus.quiesce_cv);
+    pthread_mutex_destroy(&bus.quiesce_lock);
+}
+
+static int handshake_step;
+static int step_poll_connecting_qos(struct pollfd *fds, nfds_t count, int timeout) {
+    (void)timeout;
+    for (nfds_t i = 0; i < count; i++) fds[i].revents = 0;
+    if (++handshake_step == 1) {
+        assert(last_poll_deadline == 0ULL);
+        for (nfds_t i = 0; i < count; i++) {
+            if (fds[i].fd == dev.u.vsock.listeners[0].listen_fd) {
+                fds[i].revents = POLLIN;
+                return 1;
+            }
+        }
+        assert(false);
+    }
+    /* On the next poll cycle, the accepted connection is still connecting,
+     * and its reply_deadline must be passed to QoS bounded by the 2 s connect timeout. */
+    assert(dev.u.vsock.conns[0].active && dev.u.vsock.conns[0].connecting);
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    assert(last_noted_port == 1339U);
+    assert(last_poll_deadline > now && last_poll_deadline <= now + 2000000000ULL);
+    dev.u.vsock.stop = true;
+    return 0;
+}
+
+static void check_connecting_qos_deadline(void) {
+    char sock_path[104];
+    snprintf(sock_path, sizeof(sock_path), "/tmp/vphone-vsock-qos-%d.sock", (int)getpid());
+    unlink(sock_path);
+    int lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(lfd >= 0);
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    strlcpy(addr.sun_path, sock_path, sizeof(addr.sun_path));
+    assert(bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    assert(listen(lfd, 4) == 0);
+    int cfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(cfd >= 0);
+    assert(connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+
+    memset(ram, 0, sizeof(ram));
+    memset(&bus, 0, sizeof(bus));
+    memset(&dev, 0, sizeof(dev));
+    bus.guest_ram = ram;
+    bus.dram_size = sizeof(ram);
+    pthread_mutex_init(&bus.quiesce_lock, NULL);
+    pthread_cond_init(&bus.quiesce_cv, NULL);
+    dev.bus = &bus;
+    dev.device_status = 0x04U;
+    dev.vqs[0] = (virtq_t){.size = 4, .enable = 1, .ring_addr = {0, 64, 128}};
+    dev.vqs[1] = (virtq_t){.size = 4, .enable = 1, .ring_addr = {256, 320, 384}};
+    post(&dev.vqs[0], 4096U, 256U, VRING_F_WRITE);
+    pthread_mutex_init(&dev.lock, NULL);
+    assert(pipe(dev.u.vsock.wakeup_pipe) == 0);
+    dev.u.vsock.listeners[0] = (vsock_listener_t){ .active = true, .listen_fd = lfd, .guest_port = 1339U };
+
+    mock_track_qos = true;
+    last_noted_port = 0;
+    last_poll_deadline = 0;
+    handshake_step = 0;
+    custom_step_poll = step_poll_connecting_qos;
+    vsock_worker_main(&dev);
+    custom_step_poll = NULL;
+    mock_track_qos = false;
+    assert(handshake_step == 2);
+
+    vphone_pci_int_vsock_close_conn_locked(&dev.u.vsock.conns[0], NULL);
+    assert(dev.u.vsock.conns[0].reply_deadline == 0ULL);
+    close(cfd);
+    close(lfd);
+    unlink(sock_path);
+    close(dev.u.vsock.wakeup_pipe[0]);
+    close(dev.u.vsock.wakeup_pipe[1]);
+    pthread_mutex_destroy(&dev.lock);
+    pthread_cond_destroy(&bus.quiesce_cv);
+    pthread_mutex_destroy(&bus.quiesce_lock);
+}
+
 int main(void) {
+    check_pending_reply();
+    check_connecting_qos_deadline();
+    check_restore_listener_deferral();
+    check_accept_rx_vq_race_guard();
     check_credit(true, VSOCK_OP_RW, VSOCK_BUF_ALLOC, 0);
     check_credit(true, VSOCK_OP_RW, 17, UINT32_MAX - 8);
     check_credit(false, VSOCK_OP_RW, 65536, UINT32_MAX - 100);

@@ -22,7 +22,7 @@
     id<PGDisplay> _pgDisplay;
     PGIOSurfaceHostDevice *_iosfcDevice;
     dispatch_queue_t _displayQueue, _presentQueue;
-    pthread_mutex_t _frameLock, _irqLock;
+    pthread_mutex_t _frameLock, _irqLock, _gfxMmioLock, _iosfcMmioLock;
     uint32_t _width, _height, _texWidth, _texHeight;
     _Atomic uint64_t _frameCount, _firstFrameTicks, _gfxReads, _gfxWrites, _iosfcReads, _iosfcWrites, _spi48, _spi49;
     bool _gfxIrqHigh, _iosfcIrqHigh, _frameDirty;
@@ -46,6 +46,11 @@ bool vphone_pg_use_task_service(PGDeviceDescriptor *descriptor, NSString *framew
 extern const void *const k_vphone_pg_display_queue_key;
 /* Sets the private PGDeviceDescriptor.cachePath when cache_path is non-empty and supported. */
 bool vphone_pg_set_cache_path(PGDeviceDescriptor *descriptor, const char *cache_path);
+/* Computes PGDisplayDescriptor.sizeInMillimeters matching Virtualization.framework and
+ * AppleParavirtDisplay::get_dot_pitch, both of which use 25.46 mm/inch rather than 25.4. */
+NSSize vphone_pg_display_size_mm(uint32_t width, uint32_t height, uint32_t ppi);
+/* Holds or releases an App Nap / latency-critical activity assertion while vCPUs are running. */
+void vphone_hv_set_process_activity(bool active);
 
 static inline VPhonePGBridgeObj *pg_obj(const vphone_pg_bridge_t *pg) {
     return pg ? (__bridge VPhonePGBridgeObj *)(const void *)pg : nil;

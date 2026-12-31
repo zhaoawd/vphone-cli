@@ -19,7 +19,7 @@ BLKIO_SRCS := vphone_hv_blkio.c vphone_hv_blkio_read.c vphone_hv_blkio_send.c \
               vphone_hv_blkio_cache.c vphone_hv_blkio_file.c vphone_hv_blkio_options.c vphone_hv_blktrace.c
 LIB_C_SRCS := vphone_hv_main.c vphone_hv_boot.c vphone_hv_dfu.c vphone_hv_mmio.c \
               vphone_hv_simple_blk.c vphone_hv_avp_periph.c \
-              vphone_hv_mmu.c vphone_hv_trap.c vphone_hv_vcpu.c vphone_hv_session.c \
+              vphone_hv_mmu.c vphone_hv_trap.c vphone_hv_phyrw.c vphone_hv_vcpu.c vphone_hv_session.c \
               vphone_hv_cli.c vphone_hv_fw.c vphone_hv_nvram.c vphone_hv_shadow.c vphone_hv_xlat.c vphone_hv_cssc.c vphone_hv_qos.c \
               vphone_hv_pci.c vphone_hv_pci_vq.c vphone_hv_pci_snap.c \
               vphone_hv_pci_blk.c vphone_hv_pci_balloon.c \
@@ -38,13 +38,14 @@ MAIN_SRC   := vphone_hv_standalone_main.c
 MAIN_OBJ   := $(OUT)/vphone_hv_standalone_main.o
 HDRS       := vphone_hv.h vphone_hv_main_internal.h vphone_hv_mmio_internal.h vphone_hv_periph.h vphone_hv_snap.h \
               vphone_hv_xlat.h vphone_hv_cssc.h vphone_hv_qos.h \
-              vphone_hv_pci_internal.h vphone_hv_pci_fs_internal.h vphone_hv_sep_internal.h \
+              vphone_hv_pci_internal.h vphone_hv_pci_fs_internal.h vphone_hv_sep_internal.h vphone_hv_vm.h \
               vphone_hv_gpu_internal.h vphone_hv_ui.h \
               vphone_hv_avp_accel.h vphone_hv_avp_accel_internal.h \
               vphone_hv_gdb.h vphone_hv_usb.h vphone_hv_usb_internal.h vphone_hv_usb_ip.h vphone_hv_embed.h vphone_hv_host_link.h \
               vphone_hv_unix.h \
               vphone_hv_blkio.h vphone_hv_blkio_options.h vphone_hv_blkio_internal.h vphone_hv_blkio_core.h \
-              vphone_hv_blkio_nbd_internal.h
+              vphone_hv_blkio_nbd_internal.h \
+              ../VPhoneGuestComponents/libvmapplephyrw/include/vmapplephyrw/vmapplephyrw_host.h
 
 # Disk engine tests. They need no entitlement and no guest:
 #   make test-blkio            plain build, then ASan+UBSan and TSan
@@ -53,7 +54,7 @@ BLKIO_TESTS   := Tests/BlkioTests.c Tests/BlkioFakeServer.c
 BLKIO_TCFLAGS := -DBLKIO_TESTING -Wall -Wextra -Werror -O1 -g -std=c11 -fno-common $(ARCHFLAGS)
 BLKIO_TDEPS   := $(BLKIO_TESTS) Tests/BlkioFakeServer.h $(BLKIO_SRCS) $(HDRS)
 
-.PHONY: all clean test-snapshot loc test-power-source test-shadow-tlbi test-owed-flush-model test-tlbi-stub test-saved-gfni test-cssc test-sep-mbox test-ram-entry test-code-copies test-nvram-bank test-qos test-blkio test-usb test-usb-ip test-host-link blkbench bench
+.PHONY: all clean test-snapshot loc test-power-source test-shadow-tlbi test-owed-flush-model test-tlbi-stub test-guarded-calls test-saved-gfni test-phyrw test-cssc test-sep-mbox test-ram-entry test-code-copies test-nvram-bank test-qos test-blkio test-blk-queue blk-queue-bench test-usb test-usb-ip test-host-link blkbench bench
 
 all: $(LIB) $(TARGET)
 
@@ -104,12 +105,42 @@ $(OUT)/blkio-tests-tsan: $(BLKIO_TDEPS)
 	$(CC) $(BLKIO_TCFLAGS) -fsanitize=thread $(BLKIO_TESTS) $(BLKIO_SRCS) -o $@
 
 # The same request path through the virtqueue, with a fake guest driver.
-$(OUT)/blkio-virtio-tests: Tests/BlkioVirtioTests.c Tests/BlkioFakeServer.c Tests/BlkioFakeServer.h $(LIB)
+$(OUT)/blkio-virtio-tests: Tests/BlkioVirtioTests.c Tests/BlkioFakeServer.c Tests/BlkioFakeServer.h Tests/BlkTestGuest.h $(LIB)
 	$(CC) $(BLKIO_TCFLAGS) Tests/BlkioVirtioTests.c Tests/BlkioFakeServer.c $(LIB) $(LDFLAGS) -o $@
 
-$(OUT)/blkio-tsan/blkio-virtio-tests: Tests/BlkioVirtioTests.c Tests/BlkioFakeServer.c $(LIB_C_SRCS) $(HDRS)
+$(OUT)/blkio-tsan/blkio-virtio-tests: Tests/BlkioVirtioTests.c Tests/BlkioFakeServer.c Tests/BlkTestGuest.h $(LIB_C_SRCS) $(HDRS)
 	$(MAKE) OUT=$(OUT)/blkio-tsan CFLAGS="$(CFLAGS) -g -fsanitize=thread" LDFLAGS="$(LDFLAGS) -fsanitize=thread" \
 	  BLKIO_TCFLAGS="$(BLKIO_TCFLAGS) -fsanitize=thread" $@
+
+# The request queue of a plain local image, through the virtqueue: order, pause, reset, stop, interrupts.
+# Its I/O calls are renamed, so the tests can hold requests in flight.
+#   make test-blk-queue            plain build, then ASan+UBSan and TSan
+#   make blk-queue-bench           then: blk-queue-bench <scratch file> [seconds] [filter]
+BLKQ_HOOKS := -Dpread=blk_test_pread -Dpwrite=blk_test_pwrite -Dpreadv=blk_test_preadv \
+              -Dpwritev=blk_test_pwritev -Dfcntl=blk_test_fcntl -Dpthread_create=blk_test_pthread_create
+
+$(OUT)/blk-queue-tests: Tests/BlkQueueTests.c Tests/BlkTestGuest.h vphone_hv_pci_blk.c $(LIB)
+	$(CC) $(BLKIO_TCFLAGS) $(BLKQ_HOOKS) -c vphone_hv_pci_blk.c -o $@.o
+	$(CC) $(BLKIO_TCFLAGS) Tests/BlkQueueTests.c $@.o $(LIB) $(LDFLAGS) -o $@
+
+$(OUT)/blk-queue-tests-asan: Tests/BlkQueueTests.c Tests/BlkTestGuest.h vphone_hv_pci_blk.c $(LIB)
+	$(CC) $(BLKIO_TCFLAGS) -fsanitize=address,undefined $(BLKQ_HOOKS) -c vphone_hv_pci_blk.c -o $@.o
+	$(CC) $(BLKIO_TCFLAGS) -fsanitize=address,undefined Tests/BlkQueueTests.c $@.o $(LIB) $(LDFLAGS) -o $@
+
+# After the other one: both build the library in the same folder.
+$(OUT)/blkio-tsan/blk-queue-tests: Tests/BlkQueueTests.c Tests/BlkTestGuest.h $(OUT)/blkio-tsan/blkio-virtio-tests
+	$(MAKE) OUT=$(OUT)/blkio-tsan CFLAGS="$(CFLAGS) -g -fsanitize=thread" LDFLAGS="$(LDFLAGS) -fsanitize=thread" \
+	  BLKIO_TCFLAGS="$(BLKIO_TCFLAGS) -fsanitize=thread" $@
+
+test-blk-queue: $(OUT)/blk-queue-tests $(OUT)/blk-queue-tests-asan $(OUT)/blkio-tsan/blk-queue-tests
+	$(OUT)/blk-queue-tests
+	$(OUT)/blk-queue-tests-asan
+	TSAN_OPTIONS="halt_on_error=1 suppressions=Tests/BlkioVirtioTests.tsan" $(OUT)/blkio-tsan/blk-queue-tests
+
+blk-queue-bench: $(OUT)/blk-queue-bench
+
+$(OUT)/blk-queue-bench: Tests/BlkQueueBench.c Tests/BlkTestGuest.h $(LIB)
+	$(CC) $(CFLAGS) Tests/BlkQueueBench.c $(LIB) $(LDFLAGS) -o $@
 
 test-blkio: $(OUT)/blkio-tests $(OUT)/blkio-tests-asan $(OUT)/blkio-tests-tsan $(OUT)/blkio-virtio-tests \
             $(OUT)/blkio-tsan/blkio-virtio-tests
@@ -147,23 +178,48 @@ test-tlbi-stub: $(LIB)
 		Tests/TLBIStubTests.c $(LIB) $(LDFLAGS) -o $(OUT)/TLBIStubTests
 	@$(OUT)/TLBIStubTests
 
+test-guarded-calls: $(LIB)
+	@mkdir -p $(OUT)
+	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -std=c11 -fno-common $(ARCHFLAGS) \
+		Tests/GuardedCallTests.c $(LIB) $(LDFLAGS) -o $(OUT)/GuardedCallTests
+	@$(OUT)/GuardedCallTests
+
 test-saved-gfni: $(LIB)
 	@mkdir -p $(OUT)
 	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -std=c11 -fno-common $(ARCHFLAGS) \
 		Tests/SavedGfniTests.c $(LIB) $(LDFLAGS) -o $(OUT)/SavedGfniTests
 	@$(OUT)/SavedGfniTests
 
-test-cssc:
+test-phyrw: $(LIB)
 	@mkdir -p $(OUT)
-	$(CC) -Wall -Wextra -Werror -fsanitize=undefined -g -std=c11 -fno-common $(ARCHFLAGS) \
+	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -std=c11 -fno-common $(ARCHFLAGS) \
+		Tests/PhysRWTests.c $(LIB) $(LDFLAGS) -o $(OUT)/PhysRWTests
+	@$(OUT)/PhysRWTests
+
+test-cssc: $(LIB)
+	@mkdir -p $(OUT)
+	$(CC) -Wall -Wextra -Werror -fsanitize=undefined -g -std=c11 -fno-common $(ARCHFLAGS) -Wl,-dead_strip \
 		Tests/CsscTests.c vphone_hv_cssc.c -o $(OUT)/CsscTests
 	@$(OUT)/CsscTests
+	$(CC) -Wall -Wextra -Werror -fsanitize=undefined -g -std=c11 -fno-common $(ARCHFLAGS) -Wl,-dead_strip \
+		Tests/CsscLinkTests.c $(LIB) $(LDFLAGS) -o $(OUT)/CsscLinkTests
+	@$(OUT)/CsscLinkTests
 
 test-sep-mbox: $(LIB)
 	@mkdir -p $(OUT)
 	$(CC) -Wall -Wextra -Werror -fsanitize=address,undefined -g -std=c11 -fno-common $(ARCHFLAGS) \
 		Tests/SepMboxTests.c $(LIB) $(LDFLAGS) -o $(OUT)/SepMboxTests
 	@$(OUT)/SepMboxTests
+
+.PHONY: test-sep-idle
+test-sep-idle: $(LIB)
+	$(CC) $(CFLAGS) Tests/SepIdleTests.c $(LIB) $(LDFLAGS) -o $(OUT)/SepIdleTests
+ifeq ($(CODESIGN),1)
+	codesign -s - --entitlements entitlements.plist -f $(OUT)/SepIdleTests
+endif
+	$(OUT)/SepIdleTests
+	$(OUT)/SepIdleTests --stop
+	$(OUT)/SepIdleTests --lost-parent
 
 .PHONY: test-vsock-credit
 test-vsock-credit:
@@ -237,9 +293,9 @@ test-host-link:
 
 clean:
 	rm -f $(LIB_OBJS) $(MAIN_OBJ) $(LIB) $(TARGET) $(BENCH) $(OUT)/vphone_hv_bench.o $(BLKBENCH) $(OUT)/vphone_hv_blkbench.o \
-	  $(OUT)/PowerSourceTests $(OUT)/ShadowTLBITests $(OUT)/OwedFlushModel $(OUT)/TLBIStubTests $(OUT)/SepMboxTests $(OUT)/RamEntryTests $(OUT)/CodeCopyTests $(OUT)/VsockCreditTests $(OUT)/NvramBankTests $(OUT)/QoSTests $(OUT)/GpuTaskTests $(OUT)/UsbTransportTests $(OUT)/UsbIpTests $(OUT)/UsbExportTests $(OUT)/UsbExportTests-tsan $(OUT)/snapshot_tests \
-	  $(addprefix $(OUT)/,blkio-tests blkio-tests-asan blkio-tests-tsan blkio-virtio-tests)
-	rm -rf $(addprefix $(OUT)/,blkio-tsan OwedFlushModel.dSYM blkio-tests.dSYM blkio-tests-asan.dSYM blkio-tests-tsan.dSYM blkio-virtio-tests.dSYM UsbTransportTests.dSYM GpuTaskTests.dSYM UsbIpTests.dSYM UsbExportTests.dSYM UsbExportTests-tsan.dSYM)
+	  $(OUT)/PowerSourceTests $(OUT)/ShadowTLBITests $(OUT)/OwedFlushModel $(OUT)/TLBIStubTests $(OUT)/GuardedCallTests $(OUT)/SavedGfniTests $(OUT)/PhysRWTests $(OUT)/SepMboxTests $(OUT)/SepIdleTests $(OUT)/RamEntryTests $(OUT)/CodeCopyTests $(OUT)/VsockCreditTests $(OUT)/NvramBankTests $(OUT)/QoSTests $(OUT)/GpuTaskTests $(OUT)/UsbTransportTests $(OUT)/UsbIpTests $(OUT)/UsbExportTests $(OUT)/UsbExportTests-tsan $(OUT)/snapshot_tests \
+	  $(addprefix $(OUT)/,blk-queue-bench blk-queue-tests blk-queue-tests.o blk-queue-tests-asan blk-queue-tests-asan.o blkio-tests blkio-tests-asan blkio-tests-tsan blkio-virtio-tests)
+	rm -rf $(addprefix $(OUT)/,blkio-tsan OwedFlushModel.dSYM blk-queue-tests.dSYM blk-queue-tests-asan.dSYM blkio-tests.dSYM blkio-tests-asan.dSYM blkio-tests-tsan.dSYM blkio-virtio-tests.dSYM UsbTransportTests.dSYM GpuTaskTests.dSYM UsbIpTests.dSYM UsbExportTests.dSYM UsbExportTests-tsan.dSYM)
 
 test-snapshot: $(OUT)/libvphone_hv.a Tests/SnapshotTests.c
 	$(CC) $(CFLAGS) Tests/SnapshotTests.c $(OUT)/libvphone_hv.a $(LDFLAGS) -o $(OUT)/snapshot_tests

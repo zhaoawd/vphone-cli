@@ -3,7 +3,9 @@
 vphone-cli runs a virtual iPhone on an Apple Silicon Mac, for security research, reverse engineering, and debugging. Read this page to learn what it does, what your Mac needs, and which program does what.
 
 > [!WARNING]
-> This project has never issued or authorized any cryptocurrency or token, and does not accept cryptocurrency payments or donations. Any cryptocurrency or token issued or promoted in this project's name, or claiming any affiliation with it, is a scam.
+> - This project is purely academic research. It has never made any money and does not accept donations of any kind.
+> - Please do not sell it. vphone-cli is free to download from this project's GitHub releases.
+> - This project has never issued or authorized any cryptocurrency or token. Any that uses this project's name or claims a connection with it is a scam.
 
 ![Virtual iPhone running on macOS](../../demo.jpeg)
 
@@ -18,7 +20,7 @@ vphone-cli runs a virtual iPhone on an Apple Silicon Mac, for security research,
 
 ## Requirements
 
-- A physical Apple Silicon Mac running macOS 15.2 or newer. It does not work in a macOS VM.
+- A physical Apple Silicon Mac running macOS 26 or newer (tested and supported; older macOS versions are unsupported). It does not work in a macOS VM.
 - Free disk space. Each VM has a 64 GB virtual disk by default, and firmware takes more.
 - A network connection. Restoring the system fetches signing tickets online.
 - No host security changes. System Integrity Protection (SIP) stays fully enabled, with no macOS Recovery step. See [Host Setup](host-setup.md).

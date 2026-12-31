@@ -2669,6 +2669,40 @@
         }
       }
     },
+    "Advanced" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanced"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "詳細"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "고급"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nâng cao"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高级"
+          }
+        }
+      }
+    },
     "Advanced Options" : {
       "localizations" : {
         "en" : {
@@ -8831,6 +8865,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "实验性"
+          }
+        }
+      }
+    },
+    "Enable before starting to let guest tools (vmapplephyrw) read and write physical memory through HVC #0 for this boot only. Not saved to config.plist." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enable before starting to let guest tools (vmapplephyrw) read and write physical memory through HVC #0 for this boot only. Not saved to config.plist."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起動前にオンにすると、この起動中のみゲストツール（vmapplephyrw）が HVC #0 経由で物理メモリを読み書きできます。config.plist には保存されません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "시작하기 전에 켜면 이번 부팅 동안에만 게스트 도구(vmapplephyrw)가 HVC #0을 통해 물리 메모리를 읽고 쓸 수 있습니다. config.plist에는 저장되지 않습니다."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bật trước khi khởi động để cho phép công cụ máy khách (vmapplephyrw) đọc và ghi bộ nhớ vật lý qua HVC #0 chỉ trong lần khởi động này. Không lưu vào config.plist."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启动前开启后，允许访客工具（vmapplephyrw）在本次启动期间通过 HVC #0 读写物理内存。不会写入 config.plist。"
           }
         }
       }
@@ -16069,6 +16137,40 @@
         }
       }
     },
+    "Unable to determine whether Physical Memory Access is enabled for this running machine." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unable to determine whether Physical Memory Access is enabled for this running machine."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "実行中のこのマシンで物理メモリアクセスが有効かどうかを確認できません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "실행 중인 이 머신에서 물리 메모리 접근이 켜져 있는지 확인할 수 없습니다."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể xác định liệu Truy cập bộ nhớ vật lý có đang bật cho máy ảo đang chạy này hay không."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确定当前运行中的虚拟机是否已开启物理内存访问。"
+          }
+        }
+      }
+    },
     "Unable to extract the downloaded archive. Download it again." : {
       "localizations" : {
         "en" : {
@@ -20235,6 +20337,40 @@
         }
       }
     },
+    "Physical Memory Access" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Physical Memory Access"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "物理メモリアクセス"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "물리 메모리 접근"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Truy cập bộ nhớ vật lý"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "物理内存访问"
+          }
+        }
+      }
+    },
     "Port Forwarding" : {
       "localizations" : {
         "en" : {
@@ -20769,6 +20905,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "退出会停止所有进行中的导入和导出，并移除它们已写入的内容。"
+          }
+        }
+      }
+    },
+    "Reach other machines" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reach other machines"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかのマシンにアクセス"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다른 머신에 접근"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Truy cập các máy khác"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "访问其他虚拟机"
           }
         }
       }
@@ -30537,40 +30707,6 @@
         }
       }
     },
-    "macOS 15.2 or later" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS 15.2 or later"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS 15.2 以降"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS 15.2 이상"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS 15.2 trở lên"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS 15.2 或更高版本"
-          }
-        }
-      }
-    },
     "macOS refused vphone-launchpad's helper access to %@. A library on an external or network volume needs Full Disk Access for the helper: in System Settings > Privacy & Security > Full Disk Access, click +, press Command-Shift-G, enter %@, then try again." : {
       "localizations" : {
         "en" : {
@@ -31417,6 +31553,108 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在升级模板…"
+          }
+        }
+      }
+    },
+    "macOS 26 or later" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 26 or later"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 26 以降"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 26 이상"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 26 trở lên"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 26 或更高版本"
+          }
+        }
+      }
+    },
+    "Unsupported macOS Version" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsupported macOS Version"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サポート対象外の macOS バージョン"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지원되지 않는 macOS 버전"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phiên bản macOS không được hỗ trợ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不支持的 macOS 版本"
+          }
+        }
+      }
+    },
+    "vphone is tested and supported on macOS 26 or later. This Mac runs macOS %@. Errors and bug reports on older macOS versions are not supported." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vphone is tested and supported on macOS 26 or later. This Mac runs macOS %@. Errors and bug reports on older macOS versions are not supported."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vphone は macOS 26 以降でのみテストおよびサポートされています。この Mac は macOS %@ を実行しています。古い macOS バージョンでのエラーや不具合報告はサポート対象外です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vphone은 macOS 26 이상에서만 테스트 및 지원됩니다. 이 Mac은 macOS %@을(를) 실행 중입니다. 이전 macOS 버전의 오류 및 버그 제보는 지원되지 않습니다."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vphone chỉ được kiểm thử và hỗ trợ trên macOS 26 trở lên. Máy Mac này đang chạy macOS %@. Các lỗi và báo cáo sự cố trên phiên bản macOS cũ hơn không được hỗ trợ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vphone 仅在 macOS 26 及更高版本上测试与支持。当前 Mac 运行的是 macOS %@，旧版本 macOS 上的错误与问题报告不予受理。"
           }
         }
       }

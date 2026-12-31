@@ -38,6 +38,7 @@ vphone-cli vm create myphone \
 | `--no-template` | 单独构建虚拟机，不从模板克隆。 |
 | `--skip-first-boot` | 跳过最后的启动，适用于由调用方自行启动虚拟机的情况。 |
 | `--bootstrap roothide` | 在首次启动时安装软件包环境。见[软件包环境](package-environment.md)。 |
+| `--krw` | 让客户机中的程序读写内核内存，供研究使用。仅支持 iPhone 和 iPad。见[内核读写](#内核读写)。 |
 | `--keep-artifacts` | 保留体积很大的已准备恢复目录。磁盘空间紧张时不要加。 |
 
 `--cpu`、`--memory`、`--network` 和 `--unlock-at-startup` 会为新虚拟机设置与 `vm config` 相同的配置项。
@@ -52,6 +53,34 @@ vphone-cli vm create myphone \
 
 打补丁之前，创建流程会先准备固件：一次临时的 cloudOS 恢复用于提供 GPU 驱动，不含 vphone600 组件的 cloudOS 需要重新构建 kernelcache。见[固件准备](../firmware/firmware-preparation.md)。要从一份列表创建多台虚拟机，请参阅[批量创建虚拟机](../storage/many-machines.md)。
 
+### 内核读写
+
+`vm create --krw` 用于安全研究。它把 [libvmapplekrw](https://github.com/owngoal-dev/libvmapplekrw) 链接进客户机的内核，并安装它的命令和一个 libkrw 插件：
+
+```sh
+vmapplekrw info                    # 内核的位置及其 slide
+vmapplekrw kr64 <address>          # 读取 64 位
+vmapplekrw kw64 <address> <value>  # 写入 64 位
+```
+
+它代表一个已被攻击者控制的内核，不会关闭内核的任何保护。写入受保护的页会让客户机发生内核崩溃，与真机一致；访问未映射的地址也是如此。
+
+- 可与 `standard`、`experimental` 和 `minimal` 预设一起使用，并支持 `fw catalog` 为 iPhone 或 iPad 提供的每个 cloudOS。
+- 内核必须用 Apple 当初所用的工具重新链接。如果 Mac 上没有这些工具，首次使用时会下载约 1 GB。
+- 带 `--krw` 的虚拟机不会从未启用它的模板克隆，反之亦然。
+- 客户机中的其他程序也能使用它。不要在这样的虚拟机中存放私人数据。
+- 在 Launchpad 中创建 iPhone 或 iPad 虚拟机时，可在 **新建虚拟机 > 高级选项 > 补丁 > 预设选项** 中开启 **Kernel read and write (libvmapplekrw)**。
+
+要把它加到已有的虚拟机，请先停止虚拟机，然后运行：
+
+```sh
+vphone-cli fw set-patches myphone --allow kernel-exp-vmapplekrw_kext --allow system-vmapplekrw-exp-tools
+vphone-cli cfw update-kernel myphone
+vphone-cli cfw update-environment myphone
+```
+
+`fw set-patches` 会替换该虚拟机之前的 `--allow` 和 `--block` 选择，因此请重复写上要保留的项。使用 `minimal` 预设的虚拟机无法这样修改，请新建一台。
+
 ## 启动与停止
 
 ```sh
@@ -61,6 +90,10 @@ vphone-cli vm stop myphone    # run from another terminal to stop it
 ```
 
 不带选项的 `vm launch` 不等待 vphoned。虚拟机窗口和菜单提供主屏幕键和电源键、App 安装和文件浏览。`vm launch --headless` 启动时不显示虚拟机窗口和菜单栏。
+
+`vm launch --enable-feature phyrw`（以及 `boot --enable-feature phyrw`）仅为本次启动开启按需启用的 `HVC #0` 物理内存接口（`libvmapplephyrw`）：允许客户机读写全部物理内存与已挂载 MMIO 寄存器并查询内核布局元数据，绕过客户机页表、PPL、SPTM 和 KTRR。该功能默认关闭，绝不写入 `config.plist` 或补丁清单，且不可与 `--dfu` 同用。客户机工具可通过 `make -C VPhoneGuestComponents libvmapplephyrw` 按需构建。
+
+在 Launchpad 中，可在已停止虚拟机详情页的 **通用 > 高级** 分组中于启动前开启 **物理内存访问** 开关（仅对本次启动生效，需要支持 `--enable-feature` 的核心 Bundle，且不会写入 `config.plist`）；开启后仍需自行编译 `vmapplephyrw` 并拷入客户机中运行。
 
 要在屏幕四周显示 iPhone、iPad 或 Apple Watch 的机身，请选择 **设备 > 显示 > 显示设备边框**。机身的圆角会像真机一样裁掉屏幕的四个角。除旧款 iPhone 的静音开关外，机身上的按钮都可以使用：用鼠标按住的时间，就是按住真机按钮的时间。拖动机身可以移动窗口。
 

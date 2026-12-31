@@ -133,12 +133,6 @@ static atomic_int g_preempted_pt_overflow = 0;
 /* Where SPTM hands an interrupted call to XNU. It is not in XNU's vector table at VBAR_EL1. */
 static _Atomic uint64_t g_sptm_delegate_pc = 0;
 
-static inline bool is_pt_modifying_sptm_op(uint32_t op) {
-    /* Op 13 is sptm_switch_root (TTBR0_EL1 write only); op 16 is sptm_sign_user_pointer. */
-    return (op >= 1U && op <= 15U && op != 13U) ||
-           op == 21U || op == 39U || op == 42U || op == 43U || op == 44U;
-}
-
 /* Calls whose handler needs only their registers and may run twice. RETYPE (1) is the one interrupted most often, by far;
  * all that its handler does concerns the one page in X0. */
 static inline bool is_exact_replayable_sptm_op(uint32_t op) {
@@ -340,7 +334,7 @@ void vphone_hv_sptm_on_genter(vphone_hv_ap_cpu_t *cpu, uint32_t gimm, uint64_t p
     } else if (!gimm) {
         cpu->pending_op = 0U;
         uint32_t op = (uint32_t)(x16 & 0xffffU);
-        if ((x16 >> 16) == 0ULL && is_pt_modifying_sptm_op(op)) {
+        if ((x16 >> 16) == 0ULL && vphone_hv_is_pt_modifying_sptm_op(op)) {
             cpu->pending_op = op;
             cpu->pending_x16 = x16;
             cpu->pending_x0 = x0;
@@ -356,7 +350,7 @@ uint32_t vphone_hv_sptm_on_gexit(vphone_hv_ap_cpu_t *cpu, uint64_t tid, uint64_t
     vphone_hv_gxf_state_t *gxf = &cpu->gxf;
     uint32_t pop = cpu->pending_op;
     cpu->pending_op = 0U;
-    if (is_pt_modifying_sptm_op(pop) && gxf->genter_imm == 0U && elr_gl1 != gxf->genter_ret_pc) {
+    if (vphone_hv_is_pt_modifying_sptm_op(pop) && gxf->genter_imm == 0U && elr_gl1 != gxf->genter_ret_pc) {
         /* This PT-modifying SPTM call was interrupted and delegated to XNU;
          * tag the thread so its subsequent sptm_return_from_exception resyncs. */
         preempted_pt_mark(tid, pop, cpu->pending_x0, cpu->pending_x1, cpu->pending_x2, cpu->pending_x3, gxf->genter_ret_pc);
@@ -943,11 +937,12 @@ bool vphone_hv_handle_hvc(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uint3
     } else if (imm >= 0x4740U && imm < 0x4760U) {
         vphone_hv_t_cpu->genter_cnt++; uint32_t gimm = imm - 0x4740U;
         uint64_t x16 = !gimm ? vphone_hv_get_gpr(16) : 0ULL;
+        vphone_hv_count_genter(&vphone_hv_t_cpu->calls, gimm, x16);
         bool is_resume = (gimm == 1U) || (!gimm && is_sptm_resume_x16(x16));
         uint64_t tid = 0ULL, x0 = 0ULL, x1 = 0ULL, x2 = 0ULL;
         if (is_resume) {
             if (preempted_pt_any_active()) hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TPIDR_EL1, &tid);
-        } else if (!gimm && (x16 >> 16) == 0ULL && is_pt_modifying_sptm_op((uint32_t)(x16 & 0xffffU))) {
+        } else if (!gimm && (x16 >> 16) == 0ULL && vphone_hv_is_pt_modifying_sptm_op((uint32_t)(x16 & 0xffffU))) {
             x0 = vphone_hv_get_gpr(0); x1 = vphone_hv_get_gpr(1); x2 = vphone_hv_get_gpr(2);
             vphone_hv_t_cpu->pending_x3 = vphone_hv_get_gpr(3);
         }
@@ -984,7 +979,7 @@ bool vphone_hv_handle_hvc(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uint3
         uint32_t cur_pop = vphone_hv_t_cpu->pending_op;
         uint64_t tid = 0ULL;
         if (cur_pop == 0xffU ||
-            (is_pt_modifying_sptm_op(cur_pop) && gxf->genter_imm == 0U && elr_gl1 != gxf->genter_ret_pc)) {
+            (vphone_hv_is_pt_modifying_sptm_op(cur_pop) && gxf->genter_imm == 0U && elr_gl1 != gxf->genter_ret_pc)) {
             hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TPIDR_EL1, &tid);
         }
         uint32_t pop = vphone_hv_sptm_on_gexit(vphone_hv_t_cpu, tid, elr_gl1);
@@ -1220,42 +1215,61 @@ bool vphone_hv_handle_hvc(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uint3
                 if (gxf->deferred_tlbi == TLBI_NONE) return true;
             }
             uint64_t e1 = 0, s1 = 0; hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ELR_EL1, &e1); hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SPSR_EL1, &s1);
-            if ((s1 & 0xfULL) == 0 && gxf->want_el0_nopac && vctx->nopac_vbar_va) {
+            if ((s1 & 0xfULL) == 0 && gxf->want_el0_nopac && vctx->nopac_vbar_pa && vctx->nopac_vbar_va) {
                 uint64_t sct = 0, vb = 0, tt1 = 0;
                 hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SCTLR_EL1, &sct);
                 hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_VBAR_EL1, &vb);
                 hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TTBR1_EL1, &tt1);
                 uint32_t cid = vphone_hv_t_cpu->cpu_id;
                 nopac_vcpu_state_t *nc = (cid < VPHONE_MAX_AP_CPUS) ? &g_nopac_vcpu[cid] : NULL;
-                uint64_t resolved_pa = 0ULL;
+                uint64_t eff_nopac_va = 0ULL;
                 if (sct & 1ULL) {
                     if (nc && nc->cached_nopac_valid &&
                         nc->cached_tt1 == tt1 &&
-                        nc->cached_nopac_va == vctx->nopac_vbar_va) {
-                        resolved_pa = nc->cached_nopac_pa;
+                        nc->cached_nopac_pa == vctx->nopac_vbar_pa) {
+                        eff_nopac_va = nc->cached_nopac_va;
                     } else {
-                        resolved_pa = vphone_hv_va_to_pa(tt1, vctx->nopac_vbar_va);
-                        if (nc && resolved_pa == vctx->nopac_vbar_pa) {
+                        if ((vctx->nopac_vbar_va & 0x7ffULL) == 0ULL &&
+                            vphone_hv_va_to_pa(tt1, vctx->nopac_vbar_va) == vctx->nopac_vbar_pa) {
+                            eff_nopac_va = vctx->nopac_vbar_va;
+                        } else {
+                            /* When nopac_vbar lives in BootKC-rx, TTBR1_EL1 maps BootKC-rx with a
+                             * runtime KASLR slide; derive the slid VA from the trapping BootKC-rx
+                             * PC page (or live VBAR_EL1 page) and verify via TTBR1_EL1. */
+                            const uint64_t anchors[2] = { (pc - 4ULL) & ~0x3fffULL, vb & ~0x3fffULL };
+                            for (size_t i = 0; i < 2U; i++) {
+                                if (!anchors[i]) continue;
+                                uint64_t anchor_pa = vphone_hv_va_to_pa(tt1, anchors[i]);
+                                if (!anchor_pa) continue;
+                                uint64_t cand_va = anchors[i] + (vctx->nopac_vbar_pa - anchor_pa);
+                                if ((cand_va & 0x7ffULL) == 0ULL &&
+                                    vphone_hv_va_to_pa(tt1, cand_va) == vctx->nopac_vbar_pa) {
+                                    eff_nopac_va = cand_va;
+                                    break;
+                                }
+                            }
+                        }
+                        if (nc && eff_nopac_va != 0ULL) {
                             nc->cached_tt1 = tt1;
-                            nc->cached_nopac_va = vctx->nopac_vbar_va;
-                            nc->cached_nopac_pa = resolved_pa;
+                            nc->cached_nopac_va = eff_nopac_va;
+                            nc->cached_nopac_pa = vctx->nopac_vbar_pa;
                             nc->cached_nopac_valid = true;
                         }
                     }
                 }
-                if ((sct & 1ULL) && resolved_pa == vctx->nopac_vbar_pa) {
-                    if (vb != vctx->nopac_vbar_va) gxf->normal_vbar_el1 = vb;
+                if ((sct & 1ULL) && eff_nopac_va != 0ULL) {
+                    if (vb != eff_nopac_va) gxf->normal_vbar_el1 = vb;
                     if (nc && !gxf->hw_pac_off) {
                         nc->saved_pac_bits = sct & 0xc8002000ULL;
                         nc->has_saved_pac_bits = true;
                     }
                     if (!atomic_load_explicit(&vphone_hv_g_fast_nopac_armed, memory_order_acquire) && gxf->normal_vbar_el1) {
                         uint64_t pbits = (nc && nc->has_saved_pac_bits) ? nc->saved_pac_bits : (sct & 0xc8002000ULL);
-                        vphone_hv_try_arm_fast_nopac(vctx, tt1, gxf->normal_vbar_el1, pbits);
+                        vphone_hv_try_arm_fast_nopac(vctx, tt1, gxf->normal_vbar_el1, eff_nopac_va, pbits);
                     }
                     if (atomic_load_explicit(&vphone_hv_g_fast_nopac_armed, memory_order_acquire))
                         vphone_hv_update_dbgbvr0(vcpu, gxf);
-                    hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_VBAR_EL1, vctx->nopac_vbar_va);
+                    hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_VBAR_EL1, eff_nopac_va);
                     hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SCTLR_EL1, sct & ~0xc8002000ULL);
                     gxf->hw_pac_off = atomic_load_explicit(&vphone_hv_g_fast_nopac_armed, memory_order_acquire) ? 0 : 1;
                 }
@@ -1323,11 +1337,14 @@ bool vphone_hv_handle_hvc(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uint3
         set_elr_gl1(vcpu, gxf, cv[0]);
         set_spsr_gl1(vcpu, gxf, cv[1]);
         set_esr_gl1(vcpu, gxf, cv[2]);
-        vphone_hv_t_cpu->vbar_cnt++; return emulate_vbar_slot(gxf, slot);
+        vphone_hv_t_cpu->vbar_cnt++; vphone_hv_t_cpu->calls.vector[slot]++; return emulate_vbar_slot(gxf, slot);
     } else if (imm == 0x5058U) {
         vphone_hv_t_cpu->el0_ec0_cnt++;
         uint64_t hook_base = vctx->el0_ec0_hvc_va ? vctx->el0_ec0_hvc_va : vctx->hooks.el0_ec0_hook_va;
         uint64_t slide = (pc - 4) - hook_base, st_va = vphone_hv_get_gpr(19), tt1 = 0;
+        if (vphone_hv_g_phys_rw && hook_base != 0ULL && pc >= 4ULL) {
+            vphone_hv_phyrw_observe_slide(slide);
+        }
         uint64_t fallback_lr = vctx->hooks.el0_ec0_hook_va + 4ULL + slide;
         hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_TTBR1_EL1, &tt1);
         uint64_t st_pc_pa = vphone_hv_va_to_pa(tt1, st_va + 0x108);
@@ -1383,6 +1400,13 @@ bool vphone_hv_handle_hvc(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uint3
             /* The page went away after the exception. The program runs into it again, and the kernel reads the page in. */
             el0_ec0_resume_ml_sign(vctx, vcpu, tt1, st_va, upc, slide, TLBI_NONE, 0ULL);
             handled = true;
+        } else if (vphone_hv_g_phys_rw && vphone_hv_valid_dram(st_pc_pa, 8) && upa && iw == 0xd4000002U) {
+            uint8_t el0_tlbi_k = TLBI_NONE; uint64_t el0_tlbi_va = 0ULL;
+            if (vphone_hv_phyrw_handle_el0(vctx, vcpu, tt1, st_va, st_pc_pa, upc, slide, iw,
+                                           &el0_tlbi_k, &el0_tlbi_va)) {
+                el0_ec0_resume_ml_sign(vctx, vcpu, tt1, st_va, upc + 4ULL, slide, el0_tlbi_k, el0_tlbi_va);
+                handled = true;
+            }
         } else if (x1_xlat_enabled() && vphone_hv_valid_dram(st_pc_pa, 8) && upa && gxf->active_shadow_guest_l1 &&
                    vphone_shadow_copy_x1_code(vphone_hv_t_cpu->shadow, gxf->active_shadow_guest_l1, upc, upa,
                                               (uint32_t)((upc & (VPHONE_PAGE_SZ - 1ULL)) >> 2),
@@ -1427,6 +1451,9 @@ bool vphone_hv_handle_hvc(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu, uint3
         hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5); hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_SP_EL1, gxf->sp_gl1);
         return emulate_vbar_slot(gxf, 8);
     } else if (imm == 0U) {
+        if (vphone_hv_phyrw_handle_el1(vctx, vcpu, pc)) {
+            return true;
+        }
         uint64_t x0 = vphone_hv_get_gpr(0), x1 = vphone_hv_get_gpr(1), x2 = vphone_hv_get_gpr(2), x3 = vphone_hv_get_gpr(3); bool sd = false;
         vphone_hv_set_gpr(0, vphone_smp_handle_psci(vphone_hv_g_smp, vphone_hv_t_cpu->cpu_id, x0, x1, x2, x3, &sd));
         if (x0 == 0xc4000003ULL || x0 == 0x84000003ULL) atomic_fetch_add(&vphone_hv_g_psci_on_cnt, 1);
@@ -1557,12 +1584,13 @@ int vphone_hv_trap_load_ext(const void *buf, size_t len) {
 
 static pthread_mutex_t g_fast_nopac_lock = PTHREAD_MUTEX_INITIALIZER;
 
-void vphone_hv_try_arm_fast_nopac(const vphone_hv_vmm_ctx_t *vctx, uint64_t ttbr1_el1, uint64_t normal_vbar_el1, uint64_t pac_bits) {
+void vphone_hv_try_arm_fast_nopac(const vphone_hv_vmm_ctx_t *vctx, uint64_t ttbr1_el1, uint64_t normal_vbar_el1,
+                                  uint64_t nopac_vbar_va, uint64_t pac_bits) {
     if (atomic_load_explicit(&vphone_hv_g_fast_nopac_armed, memory_order_acquire)) return;
     const char *ev = getenv("VPHONE_FAST_NOPAC");
     if (ev && strcmp(ev, "0") == 0) return;
-    if (!vctx || !vctx->nopac_vbar_pa || !vctx->nopac_vbar_va ||
-        !ttbr1_el1 || !normal_vbar_el1 || normal_vbar_el1 == vctx->nopac_vbar_va) return;
+    if (!vctx || !vctx->nopac_vbar_pa || !nopac_vbar_va ||
+        !ttbr1_el1 || !normal_vbar_el1 || normal_vbar_el1 == nopac_vbar_va) return;
     if ((pac_bits & 0xc8002000ULL) == 0ULL) return;
 
     /* Mark this vCPU quiescent before blocking so any concurrent remap pause cannot deadlock,
@@ -1624,8 +1652,8 @@ void vphone_hv_try_arm_fast_nopac(const vphone_hv_vmm_ctx_t *vctx, uint64_t ttbr
 
     const uint64_t cssc_end = 0x800ULL + vphone_hv_cssc_nopac_bytes();
     const bool cssc = vphone_hv_valid_dram(vctx->nopac_vbar_pa, cssc_end) && vphone_hv_cssc_has_nopac(vbar_dst) &&
-        vphone_hv_va_to_pa(ttbr1_el1, vctx->nopac_vbar_va + 0x800ULL) == vctx->nopac_vbar_pa + 0x800ULL &&
-        vphone_hv_va_to_pa(ttbr1_el1, vctx->nopac_vbar_va + cssc_end - 4ULL) == vctx->nopac_vbar_pa + cssc_end - 4ULL;
+        vphone_hv_va_to_pa(ttbr1_el1, nopac_vbar_va + 0x800ULL) == vctx->nopac_vbar_pa + 0x800ULL &&
+        vphone_hv_va_to_pa(ttbr1_el1, nopac_vbar_va + cssc_end - 4ULL) == vctx->nopac_vbar_pa + cssc_end - 4ULL;
 
     /* Pause peer vCPUs while rewriting live executable vectors to prevent ARM64 CMODX hazards. */
     vphone_hv_vcpu_pause_peers_for_remap();

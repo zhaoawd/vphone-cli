@@ -13,7 +13,7 @@ apps.info	never	bundle_id:string!	-	build:string?,bundle_id:string,bundle_path:s
 apps.install	never	path:string!,cert_path:string,registration:string	-	bundle_container:string,bundle_id:string,bundle_path:string,containerized:boolean,data_container:string,method:string,msg:string,plugins:array,registration:string,unregistered_plugins:array,upgraded:boolean	mutating
 apps.install_preflight	never	-	-	complete:boolean,control_regions:integer,regions_total:integer,springboard_after:object,springboard_before:object,tag255_control_seen:boolean,tag255_count:integer,verdict:string	excluded:requires an independently deployed installation diagnostic
 apps.launch	never	bundle_id:string!,url:string,approve:boolean	-	frontmost_verified:boolean,pid:integer,warning:string?	mutating
-apps.list	never	filter:string,limit:integer,cursor:string	-	apps:array,next_cursor:string?,total:integer,truncated:boolean	read
+apps.list	never	bundle_id:string,filter:string,limit:integer,cursor:string	-	apps:array,next_cursor:string?,total:integer,truncated:boolean	read
 apps.network_policy	never	bundle_id:string!,repair:boolean	-	allowed:boolean?,bundle_id:string?,changed:boolean?,error:string~,policy:object?*	excluded:needs params
 apps.open_url	never	url:string!,bundle_id:string,approve:boolean	-	bundle_id:string:null?,msg:string?,url:string	mutating
 apps.refresh	never	directory:string	-	directory:string,failed:array,registered:array,skipped:array,unchanged:array,unregistered:array,unverified:array	mutating

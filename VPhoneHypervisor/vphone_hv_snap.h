@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #define VPHONE_SNAP_MAGIC       0x5650534E50303031ULL /* "VPSNP001" */
 #define VPHONE_SNAP_VERSION     11U
@@ -183,7 +184,8 @@ void vphone_pg_apply_ui_state(struct vphone_pg_bridge *pg, void *metal_layer,
                               void *mode_cb, bool ui_visible,
                               void *frame_cb, void *frame_cb_ctx);
 void *vphone_hv_copy_current_iosurface_host_device(void);
-void vphone_hv_pg_lock(void);
+void vphone_hv_pg_rdlock(void);
+void vphone_hv_pg_wrlock(void);
 void vphone_hv_pg_unlock(void);
 struct vphone_pg_bridge *vphone_pg_create_restore(
     uint8_t *ram, uint64_t dram_base, uint64_t dram_size,
@@ -193,6 +195,8 @@ struct vphone_pg_bridge *vphone_pg_create_restore(
     const char *pg_path, const char *iosfc_path);
 
 int vphone_sep_save_snapshot(struct vphone_sep *sep, const char *snap_dir);
+int vphone_sep_begin_load_snapshot(struct vphone_sep *sep, const char *snap_dir);
+int vphone_sep_finish_load_snapshot(struct vphone_sep *sep);
 int vphone_sep_load_snapshot(struct vphone_sep *sep, const char *snap_dir);
 int vphone_sep_validate_snapshot_file(const char *path);
 
@@ -202,6 +206,11 @@ int vphone_pl061_save_state(const struct vphone_pl061 *g, void *buf, size_t *io_
 int vphone_pl061_load_state(struct vphone_pl061 *g, const void *buf, size_t len);
 
 int vphone_snap_write_file_0600(const char *path, const void *data, size_t len);
+/* The destination must be a fresh, zero-filled mapping (16 KiB host-page aligned for full page-level fault skipping). */
+bool vphone_snap_read_fresh_ram(FILE *file, uint8_t *dst, size_t len);
+
+/* The destination range must be zero-filled (e.g. newly extended with ftruncate). */
+bool vphone_snap_write_sparse_ram(int fd, uint64_t at, const uint8_t *src, size_t len);
 int vphone_snap_clone_file_mode(const char *src, const char *dst, unsigned int mode);
 int vphone_snap_clone_or_copy_file(const char *src, const char *dst);
 int vphone_snap_is_snapshot_dir(const char *dir);

@@ -38,6 +38,7 @@ Success ends with `[+] First boot: vphoned ping succeeded.` and `CFW VM created;
 | `--no-template` | Build the VM on its own instead of cloning it from a template. |
 | `--skip-first-boot` | Leave out the final boot, for a caller that boots the VM itself. |
 | `--bootstrap roothide` | Install a package environment during the first boot. See [Package Environment](package-environment.md). |
+| `--krw` | Let programs in the guest read and write kernel memory, for research. iPhone and iPad only. See [Kernel reads and writes](#kernel-reads-and-writes). |
 | `--keep-artifacts` | Keep the large prepared restore tree. Leave it out when disk space matters. |
 
 `--cpu`, `--memory`, `--network` and `--unlock-at-startup` set the same `vm config` settings on the new VM.
@@ -52,6 +53,34 @@ The firmware workflow has one mode. It patches the boot chain and guest system, 
 
 Before patching, creation prepares the firmware: a temporary cloudOS restore supplies the GPU driver, and a cloudOS without vphone600 components needs a rebuilt kernelcache. See [Firmware Preparation](../firmware/firmware-preparation.md). To create several machines from one list, see [Many Machines](../storage/many-machines.md).
 
+### Kernel reads and writes
+
+`vm create --krw` is for security research. It links [libvmapplekrw](https://github.com/owngoal-dev/libvmapplekrw) into the guest's kernel, and installs its command and a plugin for libkrw:
+
+```sh
+vmapplekrw info                    # where the kernel is, and its slide
+vmapplekrw kr64 <address>          # read 64 bits
+vmapplekrw kw64 <address> <value>  # write 64 bits
+```
+
+It stands for a kernel an attacker already controls, and turns off none of the kernel's protections. A write to a protected page panics the guest, as it would on a phone, and so does an address that is not mapped.
+
+- It works with the `standard`, `experimental` and `minimal` presets and every cloudOS that `fw catalog` offers for an iPhone or iPad.
+- The kernel has to be linked with the tools Apple used for it. The first time, that downloads about 1 GB unless your Mac has them.
+- A VM with `--krw` is never cloned from a template made without it, nor the reverse.
+- Other programs in the guest can use it too. Keep nothing private on such a VM.
+- In Launchpad, enable **Kernel read and write (libvmapplekrw)** under **New Machine > Advanced Options > Patches > Preset Options** when creating an iPhone or iPad machine.
+
+To add it to a VM you already have, stop the VM and run:
+
+```sh
+vphone-cli fw set-patches myphone --allow kernel-exp-vmapplekrw_kext --allow system-vmapplekrw-exp-tools
+vphone-cli cfw update-kernel myphone
+vphone-cli cfw update-environment myphone
+```
+
+`fw set-patches` replaces the VM's earlier `--allow` and `--block` choices, so repeat those you want to keep. A VM with the `minimal` preset cannot be changed this way; create a new one.
+
 ## Start and stop
 
 ```sh
@@ -61,6 +90,10 @@ vphone-cli vm stop myphone    # run from another terminal to stop it
 ```
 
 Plain `vm launch` does not wait for vphoned. The VM window and menu provide Home and power keys, app installation and file browsing. `vm launch --headless` boots without a VM window or menu bar.
+
+`vm launch --enable-feature phyrw` (and `boot --enable-feature phyrw`) turns on the opt-in `HVC #0` physical memory interface (`libvmapplephyrw`) for that launch only: it lets the guest read and write all physical RAM and mounted MMIO registers and query kernel layout metadata, bypassing guest page tables, PPL, SPTM and KTRR. It is off by default, is never saved to `config.plist` or patch manifests, and is unavailable with `--dfu`. Build the guest tool on demand with `make -C VPhoneGuestComponents libvmapplephyrw`.
+
+In Launchpad, turn on **Physical Memory Access** under **General > Advanced** in the stopped machine's inspector before starting it (it applies to that launch only, requires a Core Bundle with `--enable-feature`, and is never saved to `config.plist`); you still need to build `vmapplephyrw` and copy it into the guest to run it.
 
 To see an iPhone, iPad or Apple Watch guest in its device, choose **Device > Display > Show Device Frame**. The device's rounded corners cut the corners of the screen, as on the real one. The buttons of the device work, except the ring switch of older iPhones: hold one with the mouse for as long as you would hold the real one. Drag the device to move the window.
 

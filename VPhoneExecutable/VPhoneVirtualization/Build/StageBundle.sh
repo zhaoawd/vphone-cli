@@ -164,6 +164,7 @@ guest_compatibility_library="$(/usr/bin/xcrun swift-stdlib-tool --print \
 /bin/cp "$guest_products/attitude/libvphoneattitude.dylib" "$guest/libvphoneattitude.dylib"
 /bin/cp "$guest_products/cellular/libvphonecellular.dylib" "$guest/libvphonecellular.dylib"
 /bin/cp "$guest_products/memorywarning/libvphonememorywarning.dylib" "$guest/libvphonememorywarning.dylib"
+/bin/cp "$guest_products/producttype/libvphoneproducttype.dylib" "$guest/libvphoneproducttype.dylib"
 /bin/cp "$guest_products/cryptexstaging/libvphonecryptexstaging.dylib" "$guest/libvphonecryptexstaging.dylib"
 /bin/cp "$guest_products/homepodpersona/libvphoneinstallpersona.dylib" "$guest/libvphoneinstallpersona.dylib"
 /bin/cp "$guest_products/visionosipc/libvphonevisionosipc.dylib" "$guest/libvphonevisionosipc.dylib"
@@ -180,6 +181,16 @@ guest_compatibility_library="$(/usr/bin/xcrun swift-stdlib-tool --print \
 # The HAL plugin is a bundle, signed whole by the Makefile; copied as a tree so
 # its _CodeSignature still matches.
 /bin/cp -R "$guest_products/virtiosound/VPhoneVirtIOSound.driver" "$guest/VPhoneVirtIOSound.driver"
+
+# Opt-in libvmapplekrw kext and guest tools, built from VPhoneGuestComponents/libvmapplekrw.
+if [[ -d "$root/VPhoneGuestComponents/libvmapplekrw" ]]; then
+    /bin/mkdir -p "$resources/libvmapplekrw"
+    /bin/rm -rf "$resources/libvmapplekrw/libvmapplekrw.kext"
+    /bin/cp -R "$guest_products/libvmapplekrw/libvmapplekrw.kext" "$resources/libvmapplekrw/libvmapplekrw.kext"
+    /bin/cp "$guest_products/libvmapplekrw/LICENSE" "$guest_products/libvmapplekrw/README.md" "$resources/libvmapplekrw/"
+    /bin/cp "$guest_products/libvmapplekrw/vmapplekrw" "$guest/vmapplekrw"
+    /bin/cp "$guest_products/libvmapplekrw/libkrw-vmapplekrw.dylib" "$guest/libkrw-vmapplekrw.dylib"
+fi
 
 # The commit this bundle was built from, shown in vphone-hv's app menu next to
 # CFBundleShortVersionString and CFBundleVersion. A tree with uncommitted

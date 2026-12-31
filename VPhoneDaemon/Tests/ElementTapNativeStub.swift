@@ -1,6 +1,23 @@
 import Foundation
 import IcliKit
 
+public final class VPLayoutQuery {
+    public var readerPID: Int32 = 0
+    private var reads = 0
+
+    public init() {}
+
+    public func read(_ bundle: String, confirming: Bool) -> [String: Any] {
+        precondition(reads == (confirming ? 1 : 0))
+        reads += 1
+        return vp_display_layout_for_application(bundle)
+    }
+
+    public func finishReading(_ bundle: String) {
+        precondition(reads == 2 && !bundle.isEmpty)
+    }
+}
+
 public func vp_display_layout_for_application(_ bundle: String) -> [String: Any] {
     let (w, h) = TestIcli.primary
     let sideways = [90, 270].contains(TestIcli.degrees)

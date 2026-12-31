@@ -276,8 +276,12 @@ static void vcpu_capture_regs(vphone_hv_ap_cpu_t *cpu) {
     r.ttbr1_el1 = ttbr1;
     uint64_t nvbar = cpu->gxf.normal_vbar_el1 ? cpu->gxf.normal_vbar_el1
         : atomic_load_explicit(&vphone_hv_g_fast_nopac_normal_vbar, memory_order_acquire);
+    bool on_nopac_vbar = vphone_hv_g_active_vctx && vphone_hv_g_active_vctx->nopac_vbar_pa &&
+        (vbar == vphone_hv_g_active_vctx->nopac_vbar_va ||
+         ((sctlr & 1ULL) && vbar != nvbar &&
+          vphone_hv_va_to_pa(ttbr1, vbar) == vphone_hv_g_active_vctx->nopac_vbar_pa));
     if (cpu->gxf.guarded && cpu->gxf.el1_saved[1]) r.vbar_el1 = cpu->gxf.el1_saved[1];
-    else if ((cpu->gxf.hw_pac_off || (vphone_hv_g_active_vctx && vbar == vphone_hv_g_active_vctx->nopac_vbar_va)) && nvbar) r.vbar_el1 = nvbar;
+    else if ((cpu->gxf.hw_pac_off || on_nopac_vbar) && nvbar) r.vbar_el1 = nvbar;
     else r.vbar_el1 = vbar;
     r.tpidr_el1 = tpidr;
     r.sctlr_el1 = sctlr;
@@ -833,6 +837,9 @@ int vphone_hv_snapshot_load_ap_meta(const char *snap_dir, vphone_hv_vmm_ctx_t *v
         vphone_hv_trap_load_vbar(hdr->vbar_buf, hdr->vbar_bytes, hdr->vbar_hook_cnt);
     if (hdr->aes_bytes > 0 && hdr->aes_bytes <= sizeof(hdr->aes_buf))
         vphone_hv_mmio_load_aes(hdr->aes_buf, hdr->aes_bytes);
+    if (vphone_hv_phyrw_load_snapshot(snap_dir) != 0) {
+        free(gic_buf); free(hdr); return -1;
+    }
     free(g_snap_gic_buf);
     g_snap_gic_buf = gic_buf;
     g_snap_gic_size = hdr->gic_size;
@@ -1112,7 +1119,7 @@ int vphone_hv_snapshot_save_impl_with_ram_cb(const char *snap_dir, bool overwrit
     bool pg_suspended = false;
     char saved_pgp[1280] = {0}, saved_iop[1280] = {0};
     if (rc == 0) {
-        vphone_hv_pg_lock();
+        vphone_hv_pg_wrlock();
         if (vphone_hv_g_pg) {
             snprintf(saved_pgp, sizeof(saved_pgp), "%s/pg.bin", tmp_dir);
             snprintf(saved_iop, sizeof(saved_iop), "%s/iosfc.bin", tmp_dir);
@@ -1146,24 +1153,12 @@ int vphone_hv_snapshot_save_impl_with_ram_cb(const char *snap_dir, bool overwrit
         if (fd < 0) { fail_reason = "open ram.base failed"; rc = -1; }
         else if (ftruncate(fd, (off_t)vphone_hv_g_dram_size) != 0) { fail_reason = "ftruncate ram.base failed"; rc = -1; close(fd); }
         else {
-            const size_t pg_sz = VPHONE_PAGE_SZ;
-            for (uint64_t off = 0; off < vphone_hv_g_dram_size; off += pg_sz) {
-                const uint64_t *qw = (const uint64_t *)(vphone_hv_g_ram + off);
-                uint64_t acc = 0ULL;
-                for (size_t i = 0; i < pg_sz / 8U; i += 4U) {
-                    acc |= qw[i] | qw[i + 1U] | qw[i + 2U] | qw[i + 3U];
-                    if (acc != 0ULL) break;
-                }
-                if (acc != 0ULL) {
-                    if (pwrite(fd, vphone_hv_g_ram + off, pg_sz, (off_t)off) != (ssize_t)pg_sz) {
-                        fail_reason = "pwrite ram.base failed";
-                        rc = -1;
-                        break;
-                    }
-                }
+            if (!vphone_snap_write_sparse_ram(fd, 0, vphone_hv_g_ram, (size_t)vphone_hv_g_dram_size)) {
+                fail_reason = "pwrite ram.base failed";
+                rc = -1;
             }
             if (rc == 0 && fsync(fd) != 0) { fail_reason = "fsync ram.base failed"; rc = -1; }
-            close(fd);
+            if (close(fd) != 0 && rc == 0) { fail_reason = "close ram.base failed"; rc = -1; }
         }
     }
 
@@ -1306,6 +1301,10 @@ int vphone_hv_snapshot_save_impl_with_ram_cb(const char *snap_dir, bool overwrit
                 if (fclose(f) != 0) ok = false;
                 if (!ok) { fail_reason = "write/fsync ap.bin failed"; rc = -1; }
             }
+            if (rc == 0 && vphone_hv_phyrw_save_snapshot(tmp_dir) != 0) {
+                fail_reason = "write kernel_info.bin failed";
+                rc = -1;
+            }
             free(trap_ext_buf); free(shadow_l2_buf); free(mmio_ext_buf);
             free(gic_buf);
             free(hdr);
@@ -1327,7 +1326,7 @@ int vphone_hv_snapshot_save_impl_with_ram_cb(const char *snap_dir, bool overwrit
     bool stay_paused = (keep_paused_for_exit && rc == 0);
     /* 7. Rebuild fresh PGDevice under g_pg_lock (unless staying paused for clean exit) */
     if (pg_suspended && !stay_paused) {
-        vphone_hv_pg_lock();
+        vphone_hv_pg_wrlock();
         void *saved_ml = NULL, *saved_cb = NULL, *saved_fcb = NULL, *saved_fcb_ctx = NULL;
         bool saved_vis = false;
         if (vphone_hv_g_pg) {
@@ -1723,6 +1722,8 @@ static void vcpu_sync_after_kick(const vphone_hv_vmm_ctx_t *vctx, hv_vcpu_t vcpu
 
 void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, uint64_t entry_pa, uint64_t ctx_id, void *user_ctx) {
     vphone_hv_qos_apply_vcpu(cpu_id);
+    const bool track_requests = vphone_hv_qos_tracks_vphoned();
+    vphone_hv_qos_activity_t activity = {0};
     vphone_hv_vmm_ctx_t *vctx = (vphone_hv_vmm_ctx_t *)user_ctx;
     vphone_hv_t_cpu = &vphone_hv_g_cpu_ctxs[cpu_id]; vphone_hv_t_cpu->cpu_id = cpu_id; vphone_hv_t_cpu->vcpu = vcpu; vphone_hv_t_cpu->ex = ex;
     memset(&vphone_hv_t_cpu->gxf, 0, sizeof(vphone_hv_t_cpu->gxf));
@@ -1774,7 +1775,8 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
     (void)hv_vcpu_get_vtimer_offset(vcpu, &vtimer_off);
     uint32_t wfi_streak = 0U;
     bool sync_owed = false; /* A pause came with the last kick. */
-    if (vphone_hv_g_snap_restoring && g_snap_loaded) {
+    const bool restored = vphone_hv_g_snap_restoring && g_snap_loaded;
+    if (restored) {
         uint32_t expected_cpus = 1U;
         for (uint32_t sc = 1U; sc < vphone_hv_g_smp_cpus && sc < VPHONE_MAX_AP_CPUS; sc++) {
             if (g_snap_loaded->vcpus[sc].active) expected_cpus++;
@@ -1853,6 +1855,13 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
         }
         pthread_mutex_unlock(&g_snap_bar_lock);
     }
+    vphone_hv_idle_budget_t idle;
+    const bool pace_idle = restored && track_requests && vphone_hv_g_smp_cpus == 1U &&
+        vphone_hv_qos_init_idle(&idle);
+    if (track_requests) {
+        activity.dense = pace_idle && idle.permille < 60;
+        vphone_hv_qos_register_vcpu(&activity);
+    }
     vphone_hv_g_ap_vcpus[cpu_id] = vcpu;
     atomic_store_explicit(&g_ap_parked[cpu_id], 0, memory_order_release);
     atomic_store_explicit(&vphone_hv_g_ap_in_gxf[cpu_id], vphone_hv_t_cpu->gxf.guarded ? 1 : 0, memory_order_release);
@@ -1862,7 +1871,13 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
     if (g_wfi_deep_waiters > 0U) pthread_cond_broadcast(&g_wfi_cv);
     pthread_mutex_unlock(&g_wfi_lock);
 
+    /* At low budgets a burst of 32 exits can overshoot an entire period. */
+    const unsigned sample_mask = activity.dense ? 7U : 31U;
     for (uint64_t step = 0; !atomic_load(&vphone_hv_g_wd_fired) && !atomic_load(&vphone_hv_g_clean_exit); step++) {
+        if (pace_idle && (step & sample_mask) == 0 && !vphone_hv_t_cpu->stepping && !atomic_load(&g_pause_requested)) {
+            vphone_hv_qos_pace_idle(&idle,
+                vphone_hv_g_pg ? vphone_pg_frame_count(vphone_hv_g_pg) : 0);
+        }
         vcpu_park_if_paused(vphone_hv_t_cpu);
         if (atomic_load(&vphone_hv_g_wd_fired) || atomic_load(&vphone_hv_g_clean_exit)) break;
         if (sync_owed && !vphone_hv_t_cpu->stepping) {
@@ -2017,6 +2032,7 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
     pthread_mutex_lock(&g_pause_lock);
     pthread_cond_broadcast(&g_pause_cv);
     pthread_mutex_unlock(&g_pause_lock);
+    if (track_requests) vphone_hv_qos_unregister_vcpu(&activity);
 }
 
 /* Whether EL1 and EL0 can read in SCXTNUM_EL0 what was put there from outside. Some Macs can although the ID

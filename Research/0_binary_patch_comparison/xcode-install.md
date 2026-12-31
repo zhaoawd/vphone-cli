@@ -2,6 +2,56 @@
 
 # Installing from Xcode
 
+## Direct-boot production and security state (2026-12-29)
+
+Direct boot must also publish four four-byte `/chosen` properties:
+`certificate-production-status`, `certificate-security-mode`,
+`effective-production-status-ap` and `effective-security-mode-ap`.
+All are `1` for the production/secure platform identity supplied by
+`vphone_hv_populate_platform_cfg`. The previous handoff omitted them, and
+the guest's image mounter reported all four states as false. Clients requesting
+production/secure personalized DDI tickets then failed Image4 validation with
+error 13 even though the board, chip, security domain and image matched.
+
+This restores iBoot's publication of the platform identity. In the original
+cloudOS 26.4 (23E5207q) `iBoot-13822.100.791.502.1`, the LLB and iBEC payloads
+are identical (SHA-256
+`7ce891d78cd707654b32608ddc60b8a210fe0515d9b5c1b0fd1e0e116290cc44`).
+Capstone string cross-references reveal these file-offset call paths:
+
+- Certificate production: `0xb038 -> 0x70b7c -> 0x1c4ac`.
+- Effective production: `0xb0bc -> 0x70b78 -> 0x1c490`.
+- Both security properties: `0xb078` / `0xb0fc -> 0x71440`.
+
+The production getters read MMIO `0x400008`. The security getter combines
+that value with `0x40000c`: the encoded boolean is their logical OR.
+The host supplies `1` at both addresses. All four publication sites call
+`0xd004`, which extracts the boolean bit and stores a 32-bit value.
+These offsets document this binary's reveal procedure; the host change does
+not match or patch instructions, and introduces no firmware patch or preset.
+
+Before the host fix, a same-boot trial on iOS 26.6.2 / cloudOS 26.4 using
+the same 16E5121h DDI failed with true ticket states, succeeded with false
+states matching the guest, and failed again with true states. This establishes
+the ticket mismatch, not a cold-boot test of the new host handoff.
+
+Cold boots of fresh clones on M1 Macs with macOS 27.3.1, with an unmodified
+`ideviceimagemounter` 1.4.0 that requests a new ticket with true states for the
+27B48 DDI:
+
+| Guest | Host without the properties (3.5.0) | Host with them |
+| --- | --- | --- |
+| iPhone17,3, iOS 26.4 (23E246) | states false, refused with error 13 | states true, mounted |
+| iPhone17,3, iOS 27.3 (24C69) | states false, refused | states true, mounted |
+| iPad15,3, iPadOS 26.4 (23E246) | states false, refused | not run |
+| iPad15,3, iPadOS 27.0.1 (24A446) | states false, refused | not run |
+
+The states are those that the guest's image mounter reports. Not tested:
+CoreDevice (`devicectl`, Xcode), debugging, HomePod, Apple TV, Vision Pro, and
+cryptexes personalized before this change. These are global identity
+properties: XNU also consults effective production state when enabling
+CoreSight registers.
+
 ## Direct-boot DDI identity (2026-12-24)
 
 The host now supplies the missing

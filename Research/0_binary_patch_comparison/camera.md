@@ -2,6 +2,36 @@
 
 # Camera
 
+## Camera hook: `videoSettings` dimensions and session/preview lifecycle (2026-12-30)
+
+no new patch and no new library; `libcamfix.dylib` changes behaviour only.
+`AVCaptureVideoDataOutput` delivery now resolves frame dimensions from
+`output.videoSettings` (unrotated for portrait connections), `sessionPreset`,
+and `device.activeFormat` so a portrait `720×1280` request no longer receives
+`404×720`, enforces `alwaysDiscardsLateVideoFrames`, and marks IOSurface copies
+Metal/CoreGraphics-compatible. `AVCaptureSession` `isRunning` stays `NO` until
+`startRunning`, fires KVO `@"running"`, `AVCaptureSessionDidStartRunningNotification` /
+`DidStopRunningNotification`, and `AVCaptureInputPortFormatDescriptionDidChangeNotification`,
+and fills `synchronizationClock` / `masterClock` / port `clock` and
+`formatDescription` fallbacks. `AVCaptureVideoPreviewLayer` adopts layers
+created before `addInput:` or via `setSessionWithNoConnection:`, maps
+`videoGravity`, and drives `isPreviewing` with KVO `@"previewing"`. Details:
+[`Guest/virtual_camera_transport.md`](../Guest/virtual_camera_transport.md#videosettings-dimensions-and-sessionpreview-lifecycle-2026-12-30).
+
+## Camera hook: Dual Capture PiP and movies (2026-12-28)
+
+no new patch and no new library; `libvcamcaptured.dylib` and
+`libcamfix.dylib` change behaviour only. Virtual camera formats now publish
+`kFigCaptureSourceFormatKey_MultiCamSupported`, so
+`AVCaptureMultiCamSession` accepts them. libcamfix delivers each data-output
+connection and preview layer from that connection's camera, posts the
+session-start and preview-start notifications the idle graph never sends,
+and records Dual Capture movies through Camera's client compositing path.
+PiP metrics, the preview controller and the capture engine are cached under
+one lock; the preview controller and engine are weak. Details and
+validation:
+[`Guest/virtual_camera_transport.md`](../Guest/virtual_camera_transport.md#dual-capture-pip-and-movies-2026-12-28).
+
 ## Camera session teardown (2026-10-29)
 
 Source-only change in libcamfix.
@@ -96,3 +126,16 @@ and nothing is written. The synthetic device and stream override only methods
 that CMCapture's classes have, with the types they have there. Sites, reasons
 and tests:
 [`Guest/virtual_camera_transport.md`](../Guest/virtual_camera_transport.md#the-clock-check-and-the-property-overrides-2026-12-25).
+
+## Camera hook: video zoom across capture paths (2026-12-26)
+
+no new patch and no
+new library; `libcamfix.dylib` changes behaviour only. The synthetic device
+now keeps a per-camera logical video zoom in the advertised 0.5x...25x
+range and applies it to preview, photos, movie recording and
+`AVCaptureVideoDataOutput`. Public and private zoom setters and ramps are
+hooked on `AVCaptureFigVideoDevice`; a ramp runs on the main queue and is
+cancelled by a newer set/ramp, `cancelVideoZoomRamp`, or
+`setActiveFormat:resetZoomAndFrameRates:`. Non-virtual cameras pass through
+to AVFoundation. Details and validation:
+[`Guest/virtual_camera_transport.md`](../Guest/virtual_camera_transport.md#video-zoom-across-capture-paths-2026-12-26).

@@ -120,6 +120,12 @@ VIDEODECODE := $(STAGE)/videodecode/libvphonevideodecode.dylib
 VIDEODECODE_SOURCES := $(call find_sources,VideoDecodeFix) MISFix/MISFixDetour.c MISFix/MISFixConfig.c
 VIDEODECODE_INPUTS := $(call find_headers,VideoDecodeFix) $(call find_folders,VideoDecodeFix) \
 	MISFix/MISFixDetour.h MISFix/MISFixConditionalBranch.h MISFix/MISFixConfig.h
+# The iPhone's product type for MGGetProductType in the processes SystemHook
+# loads it into, with libmisfix's detour. See ProductType/libvphoneproducttype.c.
+PRODUCTTYPE := $(STAGE)/producttype/libvphoneproducttype.dylib
+PRODUCTTYPE_SOURCES := $(call find_sources,ProductType) MISFix/MISFixDetour.c MISFix/MISFixConfig.c
+PRODUCTTYPE_INPUTS := $(call find_headers,ProductType) $(call find_folders,ProductType) MISFix/MISFixDetour.h \
+	MISFix/MISFixConditionalBranch.h MISFix/MISFixConfig.h
 # The SpringBoard guard that lets the foldable product identity survive on a
 # single-display guest. See FoldGuard/libvphonefoldguard.m.
 FOLDGUARD := $(STAGE)/foldguard/libvphonefoldguard.dylib
@@ -245,7 +251,16 @@ GPU_DYNAMIC_LOOKUP_SYMS := \
 VIRTIOSOUND := $(STAGE)/virtiosound/VPhoneVirtIOSound.driver
 VIRTIOSOUND_SOURCES := $(wildcard VirtIOSound/*.m VirtIOSound/*.c)
 VIRTIOSOUND_INCLUDES := $(wildcard VirtIOSound/*.h) VirtIOSound/Info.plist VirtIOSound/AudioServerDriver.tbd
-ARTIFACTS := $(IOS16DESKTOP) $(IOS16MIGRATION) $(IOS17DESKTOP) $(CAMFIX) $(VCAMCAPTURED) $(LAUNCHHOOK) $(SYSTEMHOOK) $(MISFIX) $(HAPTICSFIX) $(BATTERYHEALTHFIX) $(DEVICEHUBFIX) $(DEVICENAME) $(PREFSFIX) $(SIGNINFIX) $(INNERCUTOUTFIX) $(GYROSCOPE) $(ACCELEROMETER) $(HINGE) $(BTHCI) $(FOLDGUARD) $(FOLDDISPLAY) $(ATTITUDE) $(MEMORY_WARNING) $(CELLULAR) $(VIDEODECODE) $(HOMEPODDISPLAY) $(CRYPTEXSTAGING) $(HOMEPODPERSONA) $(HOMEPODMISFIX) $(HOMEPODSETUP) $(TVSETUPFOCUS) $(HOMEVIEW) $(GPU_PLUGIN) $(VIRTIOSOUND) $(VISIONOSIPC) $(VISIONOSPREFERENCES)
+ARTIFACTS := $(IOS16DESKTOP) $(IOS16MIGRATION) $(IOS17DESKTOP) $(CAMFIX) $(VCAMCAPTURED) $(LAUNCHHOOK) $(SYSTEMHOOK) $(MISFIX) $(HAPTICSFIX) $(BATTERYHEALTHFIX) $(DEVICEHUBFIX) $(DEVICENAME) $(PREFSFIX) $(SIGNINFIX) $(INNERCUTOUTFIX) $(GYROSCOPE) $(ACCELEROMETER) $(HINGE) $(BTHCI) $(PRODUCTTYPE) $(FOLDGUARD) $(FOLDDISPLAY) $(ATTITUDE) $(MEMORY_WARNING) $(CELLULAR) $(VIDEODECODE) $(HOMEPODDISPLAY) $(CRYPTEXSTAGING) $(HOMEPODPERSONA) $(HOMEPODMISFIX) $(HOMEPODSETUP) $(TVSETUPFOCUS) $(HOMEVIEW) $(GPU_PLUGIN) $(VIRTIOSOUND) $(VISIONOSIPC) $(VISIONOSPREFERENCES)
+ifneq ($(wildcard libvmapplekrw/Makefile),)
+VMAPPLEKRW_BUILD := $(OUT)/libvmapplekrw-build
+VMAPPLEKRW_STAGE := $(STAGE)/libvmapplekrw
+VMAPPLEKRW_KEXT := $(VMAPPLEKRW_STAGE)/libvmapplekrw.kext
+VMAPPLEKRW_CLI := $(VMAPPLEKRW_STAGE)/vmapplekrw
+VMAPPLEKRW_LIBKRW := $(VMAPPLEKRW_STAGE)/libkrw-vmapplekrw.dylib
+VMAPPLEKRW_ARTIFACTS := $(VMAPPLEKRW_KEXT) $(VMAPPLEKRW_CLI) $(VMAPPLEKRW_LIBKRW) $(VMAPPLEKRW_STAGE)/LICENSE $(VMAPPLEKRW_STAGE)/README.md
+ARTIFACTS += $(VMAPPLEKRW_ARTIFACTS)
+endif
 PLISTS := $(STAGE)/camfix/libcamfix.plist $(STAGE)/vcamcaptured/libvcamcaptured.plist \
 	$(STAGE)/misfix/libmisfix.plist
 GPU_PROVENANCE := $(STAGE)/gpu/README.md
@@ -291,7 +306,7 @@ gpu: $(GPU_PLUGIN)
 
 package: all
 	@rm -f $(ARCHIVE)
-	@/usr/bin/tar -cf $(ARCHIVE) -C $(STAGE) ios16desktop ios16migration ios17desktop camfix vcamcaptured launchhook systemhook misfix hapticsfix batteryhealthfix devicehubfix devicename prefsfix signinfix innercutoutfix gyroscope accelerometer hinge bthci foldguard attitude memorywarning cellular videodecode homepoddisplay cryptexstaging homepodpersona homepodmisfix homepodsetup tvsetupfocus homeview gpu virtiosound folddisplay visionosipc visionospreferences
+	@/usr/bin/tar -cf $(ARCHIVE) -C $(STAGE) ios16desktop ios16migration ios17desktop camfix vcamcaptured launchhook systemhook misfix hapticsfix batteryhealthfix devicehubfix devicename prefsfix signinfix innercutoutfix gyroscope accelerometer hinge bthci producttype foldguard attitude memorywarning cellular videodecode homepoddisplay cryptexstaging homepodpersona homepodmisfix homepodsetup tvsetupfocus homeview gpu virtiosound folddisplay visionosipc visionospreferences
 	@echo "Packaged $(ARCHIVE)"
 
 test-loader-links:
@@ -381,7 +396,7 @@ test-vcam-dataplane:
 		-framework CoreGraphics
 	@$(OUT)/VCamDataPlaneTests
 
-$(STAGE)/camfix $(STAGE)/vcamcaptured $(STAGE)/launchhook $(STAGE)/systemhook $(STAGE)/misfix $(STAGE)/hapticsfix $(STAGE)/batteryhealthfix $(STAGE)/devicehubfix $(STAGE)/devicename $(STAGE)/prefsfix $(STAGE)/signinfix $(STAGE)/innercutoutfix $(STAGE)/gyroscope $(STAGE)/accelerometer $(STAGE)/hinge $(STAGE)/bthci $(STAGE)/foldguard $(STAGE)/folddisplay $(STAGE)/attitude $(STAGE)/memorywarning $(STAGE)/cellular $(STAGE)/gpu $(STAGE)/virtiosound:
+$(STAGE)/camfix $(STAGE)/vcamcaptured $(STAGE)/launchhook $(STAGE)/systemhook $(STAGE)/misfix $(STAGE)/hapticsfix $(STAGE)/batteryhealthfix $(STAGE)/devicehubfix $(STAGE)/devicename $(STAGE)/prefsfix $(STAGE)/signinfix $(STAGE)/innercutoutfix $(STAGE)/gyroscope $(STAGE)/accelerometer $(STAGE)/hinge $(STAGE)/bthci $(STAGE)/producttype $(STAGE)/foldguard $(STAGE)/folddisplay $(STAGE)/attitude $(STAGE)/memorywarning $(STAGE)/cellular $(STAGE)/gpu $(STAGE)/virtiosound:
 	@mkdir -p $@
 
 $(CAMFIX): $(CAMFIX_SOURCES) $(CAMFIX_INPUTS) | $(STAGE)/camfix
@@ -461,6 +476,20 @@ $(VIDEODECODE): $(VIDEODECODE_SOURCES) $(VIDEODECODE_INPUTS) Makefile | $(STAGE)
 		-install_name /usr/lib/libvphonevideodecode.dylib -o $@ $(VIDEODECODE_SOURCES) \
 		-framework Foundation -framework VideoToolbox -framework CoreMedia -Wl,-not_for_dyld_shared_cache
 	@codesign --force --sign - $@
+
+$(PRODUCTTYPE): $(PRODUCTTYPE_SOURCES) $(PRODUCTTYPE_INPUTS) | $(STAGE)/producttype
+	$(CLANG) $(GUEST_C_FLAGS) -Wall -Wextra -Werror -dynamiclib \
+		-install_name /usr/lib/libvphoneproducttype.dylib -o $@ $(PRODUCTTYPE_SOURCES) \
+		-framework CoreFoundation -lMobileGestalt -Wl,-not_for_dyld_shared_cache
+	@codesign --force --sign - $@
+
+.PHONY: test-product-type
+test-product-type:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -Wall -Wextra -Werror -fsanitize=address,undefined -IProductType \
+		-o $(OUT)/ProductTypeConfigTests Tests/ProductTypeConfigTests.c ProductType/VPhoneProductTypeConfig.c \
+		-framework CoreFoundation
+	@$(OUT)/ProductTypeConfigTests
 
 .PHONY: test-video-decode-flow test-video-decode-hooks
 test-video-decode-flow:
@@ -984,6 +1013,39 @@ test-camfix-metadata:
 build-camfix-session-reproducer:
 	zsh Tests/CameraSessionReproducer/build.zsh "$(OUT)/camera-session-reproducer"
 
+# Host proof harness for the callbacks that end a capture, failed ones too.
+.PHONY: test-camfix-moment-capture
+test-camfix-moment-capture:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -fobjc-arc -O1 -fsanitize=address,undefined \
+		-Wall -Wextra -Wno-unused-parameter -Werror \
+		-ICamFix -IVCamCaptured -IVCamDataPlane -framework Foundation \
+		-o $(OUT)/CamFixMomentCaptureTests Tests/CamFixMomentCaptureTests.m CamFix/Photo/CamFixMomentCapture.m
+	@$(OUT)/CamFixMomentCaptureTests
+
+# Host proof harness for device zoom state, ramps and passthrough in libcamfix.
+.PHONY: test-camfix-zoom
+test-camfix-zoom:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -fobjc-arc -O1 -fsanitize=address,undefined \
+		-Wall -Wextra -Wno-unused-parameter -Werror \
+		-ICamFix -IVCamCaptured -IVCamDataPlane -framework Foundation \
+		-o $(OUT)/CamFixZoomTests Tests/CamFixZoomTests.m CamFix/Device/CamFixZoom.m
+	@$(OUT)/CamFixZoomTests
+
+# Host proof harness for AVCaptureSession, AVCaptureInputPort and
+# AVCaptureVideoPreviewLayer lifecycle hooks in libcamfix.
+.PHONY: test-camfix-session-lifecycle
+test-camfix-session-lifecycle:
+	@mkdir -p $(OUT)
+	xcrun --sdk macosx clang -fobjc-arc -O1 -fsanitize=address,undefined \
+		-Wall -Wextra -Wno-unused-parameter -Werror \
+		-ICamFix -IVCamCaptured -IVCamDataPlane \
+		-framework Foundation -framework CoreMedia -framework CoreGraphics -framework QuartzCore \
+		-o $(OUT)/CamFixSessionLifecycleTests Tests/CamFixSessionLifecycleTests.m \
+		CamFix/Session/CamFixSessionGuards.m CamFix/Preview/CamFixPreviewLayers.m
+	@$(OUT)/CamFixSessionLifecycleTests
+
 # Host proof harness for the crop, size and turn plan libcamfix uses for
 # AVCaptureVideoDataOutput frames.
 .PHONY: test-camfix-geometry
@@ -1129,6 +1191,44 @@ $(IOS16DESKTOP): IOS16Desktop/libvphoneios16desktop.m ../VPhoneDaemon/Native/Inc
 	@mkdir -p $(STAGE)/ios16desktop
 	$(CLANG) $(COMMON_FLAGS) -I../VPhoneDaemon/Native/Include -dynamiclib -install_name /usr/lib/libvphoneios16desktop.dylib -o $@ $< -framework Foundation -lobjc -Wl,-not_for_dyld_shared_cache
 	@codesign --force --sign - $@
+
+ifneq ($(wildcard libvmapplekrw/Makefile),)
+VMAPPLEKRW_INPUTS := $(sort $(shell find libvmapplekrw -type f))
+
+$(VMAPPLEKRW_STAGE)/.built: $(VMAPPLEKRW_INPUTS)
+	@mkdir -p $(VMAPPLEKRW_BUILD) $(VMAPPLEKRW_STAGE)
+	$(MAKE) -C libvmapplekrw BUILD_DIR="$(abspath $(VMAPPLEKRW_BUILD))" kext guest
+	@rm -rf $(VMAPPLEKRW_KEXT)
+	@cp -R "$(VMAPPLEKRW_BUILD)/libvmapplekrw.kext" "$(VMAPPLEKRW_KEXT)"
+	@codesign --force --sign - "$(VMAPPLEKRW_KEXT)"
+	@cp "$(VMAPPLEKRW_BUILD)/guest/vmapplekrw" "$(VMAPPLEKRW_CLI)"
+	@cp "$(VMAPPLEKRW_BUILD)/guest/libkrw-vmapplekrw.dylib" "$(VMAPPLEKRW_LIBKRW)"
+	@cp libvmapplekrw/LICENSE "$(VMAPPLEKRW_STAGE)/LICENSE"
+	@cp libvmapplekrw/README.md "$(VMAPPLEKRW_STAGE)/README.md"
+	@touch $@
+
+$(VMAPPLEKRW_ARTIFACTS): $(VMAPPLEKRW_STAGE)/.built
+	@:
+
+.PHONY: test-libvmapplekrw
+test-libvmapplekrw:
+	@mkdir -p $(VMAPPLEKRW_BUILD)
+	$(MAKE) -C libvmapplekrw BUILD_DIR="$(abspath $(VMAPPLEKRW_BUILD))" test
+endif
+
+# iOS CLI, static library and libkrw plugin for `vm launch --enable-feature phyrw`.
+# Intentionally kept out of VPhone.bundle and guest system disks; build on demand.
+ifneq ($(wildcard libvmapplephyrw/Makefile),)
+VMAPPLEPHYRW_BUILD := $(OUT)/libvmapplephyrw-build
+VMAPPLEPHYRW_TEST_BUILD := $(OUT)/libvmapplephyrw-test
+
+.PHONY: libvmapplephyrw test-libvmapplephyrw
+libvmapplephyrw:
+	$(MAKE) -C libvmapplephyrw BUILD_DIR="$(abspath $(VMAPPLEPHYRW_BUILD))" guest
+
+test-libvmapplephyrw:
+	$(MAKE) -C libvmapplephyrw BUILD_DIR="$(abspath $(VMAPPLEPHYRW_TEST_BUILD))" test
+endif
 
 .PHONY: test-ios16-lab-policy
 test-ios16-lab-policy:

@@ -414,6 +414,9 @@ static void stress_once(uint32_t features, int fault, uint32_t conns, uint16_t s
     st.rng ^= rng();
     fake_server_t *a = fake_server_start(&st, tmp_path("a.sock"), server_flags, 300U);
     fake_server_t *b = fake_server_start(&st, tmp_path("b.sock"), server_flags, 300U);
+    extern bool g_structured_stress;
+    atomic_store(&a->structured_reply, g_structured_stress);
+    atomic_store(&b->structured_reply, g_structured_stress);
     if (fault == FAULT_FAILOVER) fake_server_kill(b, false, true);
     char url[600];
     bool two = fault == FAULT_FAILOVER || fault == FAULT_STORAGE;
@@ -1902,6 +1905,88 @@ static void test_boot_set(void) {
 
 /* ---- Trace, injection, file backend ---- */
 
+struct host_test_disk {
+    pthread_mutex_t lock;
+    unsigned flushes;
+    unsigned trims;
+    uint8_t bytes[2U << 20];
+};
+
+static int host_test_transfer(void *ctx, uint8_t kind, uint64_t offset, void *buf, uint32_t len) {
+    struct host_test_disk *disk = ctx;
+    CHECK(offset <= sizeof(disk->bytes) && len <= sizeof(disk->bytes) - offset, "host disk bounds");
+    if (kind == VPHONE_BLKIO_READ && offset >= (1U << 20) + 4096U) return -1;
+    if (kind == VPHONE_BLKIO_READ && offset >= 1U << 20) return EIO;
+    int err = 0;
+    pthread_mutex_lock(&disk->lock);
+    switch (kind) {
+    case VPHONE_BLKIO_READ: memcpy(buf, disk->bytes + offset, len); break;
+    case VPHONE_BLKIO_WRITE: memcpy(disk->bytes + offset, buf, len); break;
+    case VPHONE_BLKIO_FLUSH: disk->flushes++; break;
+    case VPHONE_BLKIO_TRIM:
+        disk->trims++;
+        memset(disk->bytes + offset, 0, len);
+        break;
+    case VPHONE_BLKIO_WRITE_ZEROES: memset(disk->bytes + offset, 0, len); break;
+    default: err = EINVAL;
+    }
+    pthread_mutex_unlock(&disk->lock);
+    return err;
+}
+
+static void test_host_disk(void) {
+    char err[256];
+    const char *url = "host://root";
+    CHECK(vphone_blkio_is_url(url), "host URL");
+    CHECK(!vphone_blkio_open(url, false, NULL, err, sizeof(err)), "no implicit disk");
+    static struct host_test_disk disk = { .lock = PTHREAD_MUTEX_INITIALIZER };
+    vphone_blkio_options_t o = {
+        .host = { &disk, sizeof(disk.bytes), host_test_transfer },
+        .no_read_ahead = true, .no_memory_cache = true,
+    };
+    vphone_blkio_t *e = open_engine(url, &o);
+    static uint8_t expected[384U << 10], actual[sizeof(expected)];
+    pattern(expected, 512, sizeof(expected), 5U);
+    CHECK(io(e, VPHONE_BLKIO_WRITE, 512, expected, sizeof(expected)) == 0, "cross-chunk write");
+    CHECK(io(e, VPHONE_BLKIO_BARRIER, 0, NULL, 0) == 0, "barrier");
+    CHECK(finish(start(e, VPHONE_BLKIO_WRITE, VPHONE_BLKIO_F_FUA, 512, expected, 4096)) == 0, "FUA");
+    CHECK(io(e, VPHONE_BLKIO_WRITE_ZEROES, 4096, NULL, 4096) == 0, "zero");
+    memset(expected + 4096 - 512, 0, 4096);
+    CHECK(io(e, VPHONE_BLKIO_FLUSH, 0, NULL, 0) == 0, "flush");
+    CHECK(io(e, VPHONE_BLKIO_READ, 512, actual, sizeof(actual)) == 0, "read");
+    CHECK(!memcmp(expected, actual, sizeof(actual)), "round trip");
+    CHECK(io(e, VPHONE_BLKIO_TRIM, 8192, NULL, 4096) == 0, "trim");
+    memset(expected + 8192 - 512, 0, 4096);
+    /* Issue concurrent reads across the worker pool to exercise transfer() concurrency. */
+    static uint8_t conc_buf[8][4096];
+    struct sync *conc[8];
+    for (unsigned i = 0; i < 8U; i++)
+        conc[i] = start(e, VPHONE_BLKIO_READ, 0, 16384ULL + i * 4096ULL, conc_buf[i], 4096U);
+    for (unsigned i = 0; i < 8U; i++) {
+        CHECK(finish(conc[i]) == 0, "concurrent host read");
+        CHECK(!memcmp(expected + 16384U - 512U + i * 4096U, conc_buf[i], 4096U), "concurrent host read data");
+    }
+    CHECK(io(e, VPHONE_BLKIO_READ, 1U << 20, actual, 512) == EIO, "propagate host read errors");
+    CHECK(io(e, VPHONE_BLKIO_READ, (1U << 20) + 4096U, actual, 512) == EIO, "map negative host return to EIO");
+    CHECK(io(e, VPHONE_BLKIO_READ, sizeof(disk.bytes), actual, 512) != 0, "out of bounds");
+    CHECK(vphone_blkio_close(e) == 0, "close");
+    CHECK(disk.flushes && disk.trims && !memcmp(expected, disk.bytes + 512, sizeof(expected)), "flushed contents");
+    e = vphone_blkio_open(url, true, &o, err, sizeof(err));
+    CHECK(e && io(e, VPHONE_BLKIO_WRITE, 0, expected, 512) != 0, "read-only host disk");
+    CHECK(vphone_blkio_close(e) == 0, "close read-only disk");
+
+    /* A boot set still needs the auxiliary pool when there is no file cache. */
+    o.boot_set_path = tmp_path("host-boot.set");
+    (void)unlink(o.boot_set_path);
+    e = open_engine(url, &o);
+    CHECK(io(e, VPHONE_BLKIO_READ, 65536U, actual, 4096U) == 0, "record boot read");
+    CHECK(vphone_blkio_close(e) == 0, "close boot recorder");
+    uint32_t n = 0;
+    uint32_t *chunks = blkio_bootset_load(o.boot_set_path, sizeof(disk.bytes), &n);
+    CHECK(chunks && n == 1U && chunks[0] == 1U, "read boot set without cache");
+    free(chunks);
+}
+
 static void test_trace_and_injection(void) {
     const char *img = tmp_path("local.img"), *trace = tmp_path("t.trace");
     int fd = open(img, O_RDWR | O_CREAT | O_TRUNC, 0600);
@@ -1945,6 +2030,7 @@ static void test_kick_batches_requests(void) {
     fake_server_t *s = fake_server_start(&st, tmp_path("batch.sock"), FAKE_FLAGS_ALL, 0U);
     vphone_blkio_options_t o = { .nbd_connections = 1U, .no_memory_cache = true };
     vphone_blkio_t *e = open_engine(s->url, &o);
+    CHECK(io(e, VPHONE_BLKIO_FLUSH, 0ULL, NULL, 0U) == 0, "session up");
 
     /* 32 non-adjacent 4 KiB reads submitted before a single kick must leave in one writev(). */
     enum { N = 32 };
@@ -1990,6 +2076,69 @@ static void test_kick_batches_requests(void) {
     fake_server_stop(s);
     (void)unlink(tmp_path("batch.sock"));
     fake_store_free(&st);
+}
+
+bool g_structured_stress;
+
+static void test_structured_replies(void) {
+    fake_store_t st;
+    fake_store_init(&st, 8U << 20);
+    /* Sparse layout: mostly holes with scattered non-zero islands across 64 KiB chunk boundaries. */
+    pattern(st.vol + 4096U, 4096U, 8192U, 11U);
+    pattern(st.vol + 60U * 1024U, 60U * 1024U, 16384U, 22U);
+    pattern(st.vol + 192U * 1024U, 192U * 1024U, 4096U, 33U);
+    memcpy(st.stable, st.vol, 8U << 20);
+
+    fake_server_t *s = fake_server_start(&st, tmp_path("sr.sock"), FAKE_FLAGS_ALL, 25U);
+    atomic_store(&s->structured_reply, true);
+    vphone_blkio_options_t o = { .nbd_connections = 3U, .no_memory_cache = true, .reconnect_timeout_s = 10U };
+    vphone_blkio_t *e = open_engine(s->url, &o);
+
+    static uint8_t rbuf[512U * 1024U];
+    memset(rbuf, 0xa5, sizeof(rbuf)); /* Non-zero poison to prove OFFSET_HOLE zeroes every hole byte */
+    CHECK(io(e, VPHONE_BLKIO_READ, 0ULL, rbuf, sizeof(rbuf)) == 0, "sparse read");
+    CHECK(memcmp(rbuf, st.vol, sizeof(rbuf)) == 0, "sparse read mismatch");
+    CHECK(atomic_load(&s->hole_chunks) >= 3ULL && atomic_load(&s->data_chunks) >= 3ULL,
+          "expected hole & data chunks (holes=%llu data=%llu)",
+          (unsigned long long)atomic_load(&s->hole_chunks), (unsigned long long)atomic_load(&s->data_chunks));
+    CHECK(atomic_load(&s->wire_read_bytes) < 64U * 1024U,
+          "512 KiB sparse read sent %llu wire bytes", (unsigned long long)atomic_load(&s->wire_read_bytes));
+
+    /* Out-of-order structured chunks (descending offsets) must reassemble identically. */
+    atomic_store(&s->sr_reverse_chunks, true);
+    memset(rbuf, 0x5a, 256U * 1024U);
+    CHECK(io(e, VPHONE_BLKIO_READ, 0ULL, rbuf, 256U * 1024U) == 0, "reverse-chunk read");
+    CHECK(memcmp(rbuf, st.vol, 256U * 1024U) == 0, "reverse-chunk mismatch");
+    atomic_store(&s->sr_reverse_chunks, false);
+
+    /* Structured error chunk (NBD_REPLY_TYPE_ERROR) surfaces the exact errno without breaking the session. */
+    atomic_store(&s->fail_read, 28); /* NBD_ENOSPC -> ENOSPC */
+    CHECK(io(e, VPHONE_BLKIO_READ, 0ULL, rbuf, 4096U) == ENOSPC, "structured error errno");
+    CHECK(stats(e).reconnects == 0ULL, "single-endpoint structured error caused reconnect");
+
+    /* Malformed structured chunks (incomplete coverage, overlapping chunks, out-of-bounds) must trigger reconnect
+     * rather than returning uninitialized or corrupted buffers. */
+    static const int k_bad_sr[] = { FAKE_SR_TRUNCATED_COVER, FAKE_SR_OVERLAP, FAKE_SR_OUT_OF_BOUNDS };
+    for (uint32_t i = 0; i < sizeof(k_bad_sr) / sizeof(k_bad_sr[0]); i++) {
+        uint64_t before = stats(e).reconnects;
+        atomic_store(&s->mode_once, k_bad_sr[i]);
+        memset(rbuf, 0xcc, 65536U);
+        CHECK(io(e, VPHONE_BLKIO_READ, 0ULL, rbuf, 65536U) == 0, "recover from bad sr mode %d", k_bad_sr[i]);
+        CHECK(memcmp(rbuf, st.vol, 65536U) == 0, "data after bad sr mode %d", k_bad_sr[i]);
+        CHECK(stats(e).reconnects > before, "bad sr mode %d went unnoticed", k_bad_sr[i]);
+    }
+
+    CHECK(vphone_blkio_close(e) == 0, "close");
+    fake_server_stop(s);
+    (void)unlink(tmp_path("sr.sock"));
+    fake_store_free(&st);
+
+    g_structured_stress = true;
+    for (int fault = 0; fault < FAULT_KINDS; fault++) {
+        stress_once(F_ALL, fault, 3U, FAKE_FLAGS_ALL, stress_ops() / 2U);
+        stress_once(0U, fault, 3U, FAKE_FLAGS_ALL, stress_ops() / 2U);
+    }
+    g_structured_stress = false;
 }
 
 static void test_options(void) {
@@ -2092,7 +2241,7 @@ static const struct { const char *name; void (*fn)(void); } k_tests[] = {
     T(storage_cache_after_failure), T(storage_error_timeout), T(storage_error_recovers), T(storage_refuses_trims),
     T(storage_error_at_close), T(storage_stall_moves_on), T(storage_stall_timeout), T(storage_slow_servers), T(stall_one_endpoint),
     T(storage_flush_cover), T(errors), T(malformed_replies), T(malformed_handshake), T(back_pressure), T(cache_trust), T(cache_endpoints), T(cache_eviction),
-    T(read_ahead), T(boot_set), T(trace_and_injection), T(kick_batches_requests), T(qemu_nbd),
+    T(read_ahead), T(boot_set), T(host_disk), T(trace_and_injection), T(kick_batches_requests), T(structured_replies), T(qemu_nbd),
 };
 
 int main(int argc, char **argv) {
@@ -2116,7 +2265,7 @@ int main(int argc, char **argv) {
         printf("ok   %-34s %6llu ms\n", k_tests[i].name, ms_now() - t0);
     }
     static const char *const k_files[] = { "a.sock", "b.sock", "log", "stress.cache", "o.cache", "trust.cache", "evict.cache", "endpoints.cache", "sf.cache",
-                                           "boot.cache", "boot.set", "local.img", "t.trace", "q.img", "q.sock", "q.cache" };
+                                           "boot.cache", "boot.set", "host-boot.set", "local.img", "t.trace", "q.img", "q.sock", "q.cache" };
     for (size_t i = 0; i < sizeof(k_files) / sizeof(k_files[0]); i++) (void)unlink(tmp_path(k_files[i]));
     (void)rmdir(g_dir);
     return 0;

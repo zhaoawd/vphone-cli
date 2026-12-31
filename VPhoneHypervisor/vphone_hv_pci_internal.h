@@ -145,6 +145,7 @@ typedef struct {
     bool active, is_loopback, connecting, pending_shut_wr, credit_pending, credit_requested;
     int fd;
     uint64_t local_cid, peer_cid, connect_ms;
+    uint64_t reply_deadline; /* host uptime (ns), never snapshotted */
     uint32_t local_port, peer_port;
     uint32_t rx_cnt, last_cred_rx, tx_cnt, peer_buf_alloc, peer_fwd_cnt, shutdown_flags;
     uint32_t credit_requests, piggyback_updates;
@@ -198,7 +199,7 @@ struct vphone_pci_dev {
             pthread_cond_t cond; pthread_t thread; bool thread_running;
             _Atomic bool stop; /* Set under the lock; the worker also polls it without */
             _Atomic uint32_t kicked, sleeping;
-            void *batch;
+            void *batch; /* The request queue of a plain image */
             struct vphone_pci_blkio *engine; /* Serves the disk instead of fd when set */
             vphone_blktrace_t *trace; uint32_t inject_read_us, inject_write_us; /* Plain images only */
         } blk;
@@ -283,6 +284,7 @@ uint32_t vphone_pci_int_iov_copy(const iov_seg_t *segs, uint32_t nseg, uint32_t 
 
 /* VirtIO-blk, VirtIO-rng & VirtIO-balloon backend entrypoints (vphone_hv_pci_blk.c) */
 void vphone_pci_int_blk_wakeup_worker(vphone_pci_dev_t *dev);
+void vphone_pci_int_blk_on_reset_locked(vphone_pci_dev_t *dev);
 const char *vphone_pci_int_blk_id(uint8_t apple_role);
 void vphone_pci_int_rng_handle_queue_locked(vphone_pci_dev_t *dev, pending_irq_t *irq);
 void vphone_pci_int_balloon_handle_queue_locked(vphone_pci_dev_t *dev, uint16_t qid, pending_irq_t *irq);

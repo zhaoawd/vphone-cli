@@ -269,7 +269,10 @@ struct VPhoneCustomFirmwareInstaller {
                 throw Self.restoreImageRefusal(mode)
             }
             print("[cfw] The restore installed this VM's customised system; nothing to install.")
-            recordGuestReceipt(live: [], notApplicable: [], in: bundleDirectory, owner: invokingUser.map { ($0.uid, $0.gid) })
+            let restoreImageGuestLive: Set<String> = rawPlan?.isEnabled(FirmwareKernelKRWPatchSet.guestTools) == true
+                ? [FirmwareKernelKRWPatchSet.guestTools]
+                : []
+            recordGuestReceipt(live: restoreImageGuestLive, notApplicable: [], in: bundleDirectory, owner: invokingUser.map { ($0.uid, $0.gid) })
             return
         }
         let device = configuredGuestDevice(in: bundleDirectory)
@@ -436,6 +439,14 @@ struct VPhoneCustomFirmwareInstaller {
         let hasNeuralEngine = {
             guard let tree = try Self.firmwareOriginalsDeviceTreeStatic(in: bundleDirectory, guestDevice: device) else { return false }
             return try DeviceTreePatcher.neuralEngineType(from: tree.directory.readData(tree.path)) != nil
+        }
+        // The iPhone's own product-id, whose type apps are told; read only when
+        // that patch is installed.
+        let iPhoneProductID = {
+            guard let boardDeviceTree else {
+                throw ValidationError("The app product type needs the iPhone's own board device tree in FirmwareOriginals. Recover it from this VM's IPSW before updating the environment.")
+            }
+            return try DeviceTreePatcher.iPhoneProductID(from: Data(contentsOf: boardDeviceTree))
         }
 
         // Work on an APFS clone of Disk.img in the private folder, then rename
@@ -677,6 +688,7 @@ struct VPhoneCustomFirmwareInstaller {
                     otaUserland: otaUserland,
                     homePodDisplay: homePodDisplay,
                     hasNeuralEngine: hasNeuralEngine,
+                    iPhoneProductID: iPhoneProductID,
                     plan: plan,
                     priorGuest: priorGuest,
                     notApplicable: &notApplicableGuest,
@@ -708,6 +720,7 @@ struct VPhoneCustomFirmwareInstaller {
                     otaUserland: otaUserland,
                     homePodDisplay: homePodDisplay,
                     hasNeuralEngine: hasNeuralEngine,
+                    iPhoneProductID: iPhoneProductID,
                     plan: plan,
                     priorGuest: priorGuest,
                     notApplicable: &notApplicableGuest,
@@ -1222,10 +1235,13 @@ struct VPhoneCustomFirmwareInstaller {
             )
             let iOSBase = recordedPlan?.iOSBaseVersion.flatMap(VPhoneVersion.init)
             let cloudOS = recordedPlan?.cloudOSVersion.flatMap(VPhoneVersion.init)
+            let resolvedKernelPlan = try pipeline.resolveKernelPlan(iOSBase: iOSBase, cloudOS: cloudOS)
+            let wantsKRW = resolvedKernelPlan?.isEnabled(FirmwareKernelKRWPatchSet.kernelKext) == true
+            let extraKexts = wantsKRW ? [try KernelCacheMixer.resolveVMAppleKRWKext()] : []
             let unpatched: URL?
             do {
-                unpatched = try unpatchedKernelcache(isMix: isMix, in: bundleDirectory, work: work)
-            } catch where isMix && !(error is KernelCacheMixer.Stopped) {
+                unpatched = try unpatchedKernelcache(isMix: isMix, extraKexts: extraKexts, in: bundleDirectory, work: work)
+            } catch where (isMix || wantsKRW) && !(error is KernelCacheMixer.Stopped) {
                 // The tree holds the kernel of the last `fw patch`. It stands in
                 // while the owner has not switched a kernel patch since.
                 if let recordedPlan, try pipeline.kernelPatchesSwitched(since: recordedPlan).isEmpty,
@@ -1277,6 +1293,7 @@ struct VPhoneCustomFirmwareInstaller {
     /// does not hold what that takes.
     private func unpatchedKernelcache(
         isMix: Bool,
+        extraKexts: [URL] = [],
         in bundleDirectory: VPhoneConfinedDirectory,
         work: WorkDirectory,
     ) throws -> URL? {
@@ -1284,7 +1301,14 @@ struct VPhoneCustomFirmwareInstaller {
         guard isMix else {
             let name = "kernelcache.research.vphone600"
             guard let originals = FirmwarePipeline.keptOriginals(with: name, in: bundleDirectory) else { return nil }
-            try originals.copyFile(from: name, to: "kernelcache.im4p", in: work.directory)
+            if extraKexts.isEmpty {
+                try originals.copyFile(from: name, to: "kernelcache.im4p", in: work.directory)
+                return copy
+            }
+            let shipped = try originals.readData(name)
+            let shippedURL = try URL(fileURLWithPath: originals.path).appendingPathComponent(name)
+            let mixer = try KernelCacheMixer(recipes: .locate())
+            try mixer.injectKextsKept(into: shipped, kernelcache: shippedURL, extraKexts: extraKexts).write(to: copy)
             return copy
         }
         guard let input = try FirmwarePipeline.keptResearchBoardKernelcache(
@@ -1295,7 +1319,7 @@ struct VPhoneCustomFirmwareInstaller {
             print("  [!] \(VPhoneBundleOperations.firmwareOriginalsDirectoryName) has no \(missing), which this VM's kernelcache is built with")
             return nil
         }
-        try mixer.mixKept(input).write(to: copy)
+        try mixer.mixKept(input, extraKexts: extraKexts).write(to: copy)
         return copy
     }
 
@@ -2236,6 +2260,7 @@ struct VPhoneCustomFirmwareInstaller {
         otaUserland: VPhoneConfinedDirectory?,
         homePodDisplay: Data?,
         hasNeuralEngine: () throws -> Bool,
+        iPhoneProductID: () throws -> Data,
         plan: VPhoneVirtualMachinePatchPlan?,
         priorGuest: Set<String>,
         notApplicable: inout Set<String>,
@@ -2277,6 +2302,7 @@ struct VPhoneCustomFirmwareInstaller {
                     && identifier != FirmwareGuestSystemPatchSet.attitude
                     && identifier != FirmwareGuestSystemPatchSet.cellular
                     && identifier != FirmwareGuestSystemPatchSet.memoryWarning
+                    && identifier != FirmwareGuestSystemPatchSet.productType
                     && identifier != FirmwareGuestSystemPatchSet.hinge
                     && identifier != FirmwareGuestSystemPatchSet.bluetoothHCITransport
                     && identifier != FirmwareGuestSystemPatchSet.homeViewCampoDisplay
@@ -2952,6 +2978,30 @@ struct VPhoneCustomFirmwareInstaller {
                     // Removing vphone's added library reverts its injection.
                     try system.removeItem(path)
                 }
+            }
+        }
+
+        // The iPhone's product type for apps: the hook, and the type it answers
+        // with from MobileGestalt's table in this guest's own cache. Without the
+        // configuration the hook changes nothing, so it goes in first and out last.
+        let productType = FirmwareGuestSystemPatchSet.productType
+        let productTypeConfig = String(FirmwareGuestSystemPatchSet.productTypeConfigPath.dropFirst())
+        isolate([productType]) {
+            if on(productType), guestDevice.family == .iPhone, !Self.isFoldable(guestDevice) {
+                let productID = try iPhoneProductID()
+                let type = try CustomFirmwareProductType.type(
+                    of: productID, in: DyldSharedCacheChunkSet(directory: URL(fileURLWithPath: dsc)),
+                )
+                try system.writeFile(productTypeConfig, contents: CustomFirmwareProductType.configuration(type: type, productID: productID),
+                                     mode: 0o644, owner: Self.guestOwner)
+                try system.replaceFile("usr/lib/libvphoneproducttype.dylib",
+                                       fromFileAt: VPhoneGuestBinaries.resolve("libvphoneproducttype.dylib"),
+                                       mode: 0o755, owner: Self.guestOwner)
+                live.insert(productType)
+                print("  [+] \(productType): apps are told product type 0x\(String(type, radix: 16))")
+            } else {
+                try system.removeItem("usr/lib/libvphoneproducttype.dylib")
+                try system.removeItem(productTypeConfig)
             }
         }
 
@@ -3899,6 +3949,41 @@ struct VPhoneCustomFirmwareInstaller {
             } else if priorGuest.contains("system-debugserver-cfw-install") {
                 print("  [!] system-debugserver-cfw-install: off now but no backup to revert (not revertible)")
                 live.insert("system-debugserver-cfw-install")
+            }
+        }
+
+        let krwTools = FirmwareKernelKRWPatchSet.guestTools
+        let krwCLIPath = String(FirmwareKernelKRWPatchSet.cliGuestPath.dropFirst())
+        let krwLibDir = "usr/lib/libkrw"
+        let krwLibPath = String(FirmwareKernelKRWPatchSet.libkrwGuestPath.dropFirst())
+        isolate([krwTools]) {
+            if on(krwTools) {
+                let cli = try VPhoneGuestBinaries.resolve(FirmwareKernelKRWPatchSet.cliResourceName)
+                let lib = try VPhoneGuestBinaries.resolve(FirmwareKernelKRWPatchSet.libkrwResourceName)
+                try system.replaceFile(krwCLIPath, fromFileAt: cli, mode: 0o755, owner: Self.guestOwner)
+                _ = try system.directory(krwLibDir, create: true, mode: 0o755)
+                try system.replaceFile(krwLibPath, fromFileAt: lib, mode: 0o755, owner: Self.guestOwner)
+                live.insert(krwTools)
+                print("  [+] \(krwTools): installed /\(krwCLIPath) and /\(krwLibPath)")
+            } else {
+                var removed = false
+                if try system.exists(krwCLIPath) {
+                    try system.removeItem(krwCLIPath)
+                    removed = true
+                }
+                if try system.exists(krwLibPath) {
+                    try system.removeItem(krwLibPath)
+                    removed = true
+                }
+                if try system.exists(krwLibDir),
+                   let entries = try? system.directory(krwLibDir).entries(),
+                   entries.isEmpty
+                {
+                    try? system.removeItem(krwLibDir)
+                }
+                if removed {
+                    print("  [+] \(krwTools): removed /\(krwCLIPath) and /\(krwLibPath)")
+                }
             }
         }
 

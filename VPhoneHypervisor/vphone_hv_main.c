@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_main_internal.h"
 #include "vphone_hv_snap.h"
+#include "vphone_hv_vm.h"
 #include <sys/stat.h>
 
 #include "vphone_hv_blkio.h"
@@ -40,7 +41,10 @@ int vphone_hv_g_wd_sec = 14, vphone_hv_g_net_fd = -1, vphone_hv_g_gdb_port = -1;
 mach_port_t vphone_hv_g_ram_entry = MACH_PORT_NULL;
 bool vphone_hv_g_boot_disk = false, vphone_hv_g_dfu_mode = false, vphone_hv_g_use_pci = true, vphone_hv_g_use_pg = true, vphone_hv_g_sepos_preboot = false, vphone_hv_g_verbose = false,
      vphone_hv_g_disk_explicit = false, vphone_hv_g_headless = false, vphone_hv_g_enable_stdin_rx = false, vphone_hv_g_close_net_fd = false, vphone_hv_g_disable_balloon = false,
-     vphone_hv_g_disable_keyboard = false, vphone_hv_g_ac_power_only = false, vphone_hv_g_snap_restoring = false, vphone_hv_g_no_aot_cache = false;
+     vphone_hv_g_disable_keyboard = false, vphone_hv_g_ac_power_only = false, vphone_hv_g_snap_restoring = false, vphone_hv_g_no_aot_cache = false, vphone_hv_g_phys_rw = false;
+vphone_hv_kernel_info_t vphone_hv_g_kernel_info = {0};
+atomic_uint_fast64_t vphone_hv_g_observed_kernel_slide = 0ULL;
+atomic_bool vphone_hv_g_has_observed_kernel_slide = false;
 bool vphone_hv_g_aot_cache_hit = false;
 bool vphone_hv_g_nvram_saved = false;
 uint64_t vphone_hv_g_t_boot_start = 0ULL, vphone_hv_g_t_fw_loaded = 0ULL;
@@ -79,7 +83,7 @@ vphone_pci_power_t *vphone_hv_g_power = NULL;
 hv_vcpu_t vphone_hv_g_ap_vcpus[VPHONE_MAX_AP_CPUS] = {0};
 atomic_int vphone_hv_g_ap_active[VPHONE_MAX_AP_CPUS] = {0};
 atomic_uint_fast64_t vphone_hv_g_ap_active_l1[VPHONE_MAX_AP_CPUS] = {0};
-atomic_uint_fast64_t vphone_hv_g_psci_on_cnt = 0, vphone_hv_g_wfi_cnt = 0, vphone_hv_g_uart_w_cnt = 0, vphone_hv_g_tlbi_cnt = 0;
+atomic_uint_fast64_t vphone_hv_g_psci_on_cnt = 0, vphone_hv_g_wfi_cnt = 0, vphone_hv_g_uart_w_cnt = 0, vphone_hv_g_tlbi_cnt = 0, vphone_hv_g_irq_raised_cnt = 0;
 uint32_t vphone_hv_g_s3_descs[MAX_S3_DESCS] = {0}, vphone_hv_g_s3_desc_cnt = 0;
 vphone_hv_ap_cpu_t vphone_hv_g_cpu_ctxs[VPHONE_MAX_AP_CPUS] = {0};
 __thread vphone_hv_ap_cpu_t *vphone_hv_t_cpu = NULL;
@@ -437,6 +441,10 @@ void vphone_hv_reset_globals(void) {
     vphone_hv_g_disable_keyboard = false;
     vphone_hv_g_ac_power_only = false;
     vphone_hv_g_no_aot_cache = false;
+    vphone_hv_g_phys_rw = false;
+    memset(&vphone_hv_g_kernel_info, 0, sizeof(vphone_hv_g_kernel_info));
+    atomic_store_explicit(&vphone_hv_g_observed_kernel_slide, 0ULL, memory_order_relaxed);
+    atomic_store_explicit(&vphone_hv_g_has_observed_kernel_slide, false, memory_order_relaxed);
     vphone_hv_g_aot_cache_hit = false;
     vphone_hv_g_nvram_saved = false;
     vphone_hv_g_t_boot_start = 0ULL;
@@ -473,6 +481,7 @@ void vphone_hv_reset_globals(void) {
     atomic_store(&vphone_hv_g_wfi_cnt, 0ULL);
     atomic_store(&vphone_hv_g_uart_w_cnt, 0ULL);
     atomic_store(&vphone_hv_g_tlbi_cnt, 0ULL);
+    atomic_store(&vphone_hv_g_irq_raised_cnt, 0ULL);
     memset(vphone_hv_g_s3_descs, 0, sizeof(vphone_hv_g_s3_descs));
     vphone_hv_g_s3_desc_cnt = 0U;
     vphone_hv_trap_reset();
@@ -486,6 +495,47 @@ static double bench_ticks_to_ms(uint64_t t0, uint64_t t1) {
     if (mach_timebase_info(&tb) != KERN_SUCCESS || tb.denom == 0U) { tb.numer = 125U; tb.denom = 3U; }
     double ns = (double)(t1 - t0) * (double)tb.numer / (double)tb.denom;
     return ns / 1e6;
+}
+
+static void write_stat_slots(FILE *f, const char *name, const char *key, const uint64_t *v, uint32_t n, bool pt) {
+    bool first = true;
+    fprintf(f, ", \"%s\": [", name);
+    for (uint32_t i = 0; i < n; i++) {
+        if (v[i] == 0ULL) continue;
+        fprintf(f, "%s{\"%s\": %u", first ? "" : ", ", key, i);
+        if (pt) fprintf(f, ", \"page_table\": %s", vphone_hv_is_pt_modifying_sptm_op(i) ? "true" : "false");
+        fprintf(f, ", \"hits\": %llu}", (unsigned long long)v[i]);
+        first = false;
+    }
+    fprintf(f, "]");
+}
+
+void vphone_hv_write_call_stats(FILE *f, const vphone_hv_ap_cpu_t *cpus, uint32_t cpu_cnt) {
+    vphone_hv_call_stats_t t;
+    memset(&t, 0, sizeof(t));
+    uint64_t *sum = (uint64_t *)&t;
+    for (uint32_t c = 0; c < cpu_cnt; c++) {
+        const uint64_t *v = (const uint64_t *)&cpus[c].calls;
+        for (size_t i = 0; i < sizeof(t) / sizeof(*sum); i++) sum[i] += v[i];
+    }
+    uint64_t pt = 0, not_pt = 0, vec[4] = {0};
+    for (uint32_t i = 0; i < VPHONE_SPTM_OP_STATS; i++) {
+        if (vphone_hv_is_pt_modifying_sptm_op(i)) pt += t.op[i];
+        else not_pt += t.op[i];
+    }
+    for (uint32_t i = 0; i < 16U; i++) vec[i & 3U] += t.vector[i];
+    fprintf(f, "  \"sptm_calls\": {\"page_table\": %llu, \"no_page_table\": %llu", (unsigned long long)pt, (unsigned long long)not_pt);
+    write_stat_slots(f, "ops", "op", t.op, VPHONE_SPTM_OP_STATS, true);
+    write_stat_slots(f, "tables", "table", t.table, VPHONE_SPTM_GROUP_STATS, false);
+    write_stat_slots(f, "domains", "domain", t.domain, VPHONE_SPTM_GROUP_STATS, false);
+    write_stat_slots(f, "entries", "type", t.entry, VPHONE_SPTM_GROUP_STATS, false);
+    write_stat_slots(f, "genter_imm", "imm", t.imm, 32U, false);
+    fprintf(f, "},\n  \"gxf_exceptions\": {\"sync\": %llu, \"irq\": %llu, \"fiq\": %llu, \"serror\": %llu",
+            (unsigned long long)vec[0], (unsigned long long)vec[1], (unsigned long long)vec[2], (unsigned long long)vec[3]);
+    write_stat_slots(f, "slots", "slot", t.vector, 16U, false);
+    fprintf(f, "},\n  \"interrupts\": {\"in_gxf\": %llu, \"raised_by_devices\": %llu},\n",
+            (unsigned long long)(vec[1] + vec[2]),
+            (unsigned long long)atomic_load_explicit(&vphone_hv_g_irq_raised_cnt, memory_order_relaxed));
 }
 
 static void write_bench_json_file(
@@ -557,6 +607,7 @@ static void write_bench_json_file(
                 k ? ", " : "", ow, is_r ? "MRS" : "MSR", op1, crn, crm, op2, (unsigned long long)s3_tot[idx]);
     }
     fprintf(f, "],\n");
+    vphone_hv_write_call_stats(f, vphone_hv_g_cpu_ctxs, vphone_hv_g_smp_cpus);
     fprintf(f, "  \"shadow\": {\"roots\": %u, \"pages\": %llu, \"full\": %llu, \"va\": %llu, \"ptes\": %llu, \"tlbis\": %llu, \"stub_tlbi\": %llu, \"code_copies\": %u},\n",
             roots, (unsigned long long)pgs, (unsigned long long)full, (unsigned long long)va,
             (unsigned long long)ptes, (unsigned long long)tlbis,
@@ -639,8 +690,12 @@ void vphone_hv_teardown_engine(bool print_stats) {
         vphone_pci_power_destroy(vphone_hv_g_power);
         vphone_hv_g_power = NULL;
     }
-    if (vphone_hv_g_pg) {
-        vphone_pg_destroy(vphone_hv_g_pg); vphone_hv_g_pg = NULL;
+    vphone_hv_pg_wrlock();
+    vphone_pg_bridge_t *pg_to_destroy = vphone_hv_g_pg;
+    vphone_hv_g_pg = NULL;
+    vphone_hv_pg_unlock();
+    if (pg_to_destroy) {
+        vphone_pg_destroy(pg_to_destroy);
     }
     if (vphone_hv_g_sep) {
         vphone_sep_get_stats(vphone_hv_g_sep,&sep_r,&sep_w,&sep_isv0,&sep_msgs,&sep_tz0,&sep_pc);
@@ -829,7 +884,14 @@ int vphone_hv_init_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, uin
         }
     }
 
-    if (hv_vm_create(NULL) != HV_SUCCESS) { vphone_hv_set_err(err_buf, err_cap, "hv_vm_create failed"); goto fail; }
+    hv_return_t vm_rc = vphone_hv_create_initial_vm(hv_vm_create, vphone_hv_sep_park_enabled());
+    if (vm_rc != HV_SUCCESS) {
+        char detail[160];
+        snprintf(detail, sizeof(detail), "hv_vm_create failed: 0x%x%s", (unsigned)vm_rc,
+                 vm_rc == HV_NO_RESOURCES ? " (HV_NO_RESOURCES, check kern.hv.max_address_spaces)" : "");
+        vphone_hv_set_err(err_buf, err_cap, detail);
+        goto fail;
+    }
     g_hv_vm_created = true;
     if (__builtin_available(macOS 15.2, *)) {
         hv_vcpu_config_t vcfg = hv_vcpu_config_create();
@@ -1001,6 +1063,15 @@ int vphone_hv_init_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, uin
             }
         }
     }
+    /* Preflight already checked the SEP configuration. Command L restores the
+     * worker's private state and leaves its vCPU paused. Overlap this I/O with
+     * display setup, keeping event delivery and the completion check after AP
+     * restore. The common failure path stops and joins the worker. */
+    if (vphone_hv_g_snap_restoring && vphone_hv_g_sep && atomic_load(&vphone_hv_g_use_sep) &&
+        vphone_sep_begin_load_snapshot(vphone_hv_g_sep, vphone_hv_g_snapshot_load_dir) != 0) {
+        vphone_hv_set_err(err_buf, err_cap, "vphone_sep_begin_load_snapshot failed");
+        goto fail;
+    }
     if (vphone_hv_g_use_pg) {
         if (vphone_hv_g_snap_restoring) {
             char pgp[1024], iop[1024];
@@ -1083,7 +1154,7 @@ int vphone_hv_init_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, uin
         }
         if (vphone_hv_g_sep && atomic_load(&vphone_hv_g_use_sep) != 0) {
             atomic_store(&vphone_hv_g_use_sep, 1);
-            if (vphone_sep_load_snapshot(vphone_hv_g_sep, vphone_hv_g_snapshot_load_dir) != 0) {
+            if (vphone_sep_finish_load_snapshot(vphone_hv_g_sep) != 0) {
                 vphone_hv_set_err(err_buf, err_cap, "vphone_sep_load_snapshot failed");
                 goto fail;
             }

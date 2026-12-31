@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_pci_internal.h"
+#include "vphone_hv_main_internal.h"
 #include "vphone_hv_unix.h"
 
 #include <errno.h>
@@ -54,6 +55,7 @@ bool vphone_pci_int_vsock_close_conn_locked(vsock_conn_t *c, vsock_credit_log_t 
     c->credit_requested = false;
     c->credit_requests = 0U;
     c->piggyback_updates = 0U;
+    c->reply_deadline = 0ULL;
     c->active = false;
     return logged;
 }
@@ -173,11 +175,17 @@ static uint64_t vsock_now_ms(void) {
 }
 
 static void *vsock_worker_main(void *arg) {
+    const bool track_requests = vphone_hv_qos_tracks_vphoned();
     vphone_hv_qos_apply_role(VPHONE_HV_QOS_ROLE_IO_FAST);
     vphone_pci_dev_t *dev = arg;
     const size_t rxbuf_sz = 65536U;
     uint8_t *buf = malloc(rxbuf_sz);
     if (!buf) return NULL;
+    /* Restore binds the listener before loading the virtqueues. Keep the
+     * first vphoned connection in the kernel backlog until PCI workers
+     * resume. Bound this delay even for a snapshot with no vsock driver. */
+    uint64_t defer_until = vphone_hv_g_snap_restoring ? vsock_now_ms() + 1400ULL : 0;
+    if (track_requests) vphone_hv_qos_register_preview(dev->u.vsock.wakeup_pipe[1]);
     while (1) {
         vphone_pci_worker_quiesce_point(dev->bus);
         struct pollfd pfds[VSOCK_MAX_CONNS + VSOCK_MAX_LISTENERS + 2];
@@ -193,6 +201,7 @@ static void *vsock_worker_main(void *arg) {
         uint64_t now_ms = vsock_now_ms();
         /* Time out stale connecting handshakes so host clients never block for 120s on a dropped early REQ. */
         int poll_timeout = -1;
+        uint64_t reply_deadline = 0;
         for (int i = 0; i < VSOCK_MAX_CONNS; i++) {
             vsock_conn_t *c = &dev->u.vsock.conns[i];
             if (rx_ready && c->active && c->credit_pending) {
@@ -223,9 +232,15 @@ static void *vsock_worker_main(void *arg) {
         /* Poll listeners when guest RX is ready OR before guest DRIVER_OK (so pre-boot connections fail fast instead of hanging in backlog).
          * When guest is running with a momentarily full RX VQ, skip polling listeners rather than stalling all active connections in usleep(). */
         bool guest_up = (dev->device_status & 0x04U) && dev->vqs[0].enable && dev->vqs[1].enable;
+        if (guest_up || now_ms >= defer_until) defer_until = 0;
         if (!guest_up || rx_ready) {
             for (int li = 0; li < VSOCK_MAX_LISTENERS; li++) {
                 if (dev->u.vsock.listeners[li].active && dev->u.vsock.listeners[li].listen_fd >= 0) {
+                    if (defer_until && dev->u.vsock.listeners[li].guest_port == 1339U) {
+                        int remain = (int)(defer_until - now_ms);
+                        if (poll_timeout < 0 || remain < poll_timeout) poll_timeout = remain;
+                        continue;
+                    }
                     pfds[nfds] = (struct pollfd){ .fd = dev->u.vsock.listeners[li].listen_fd, .events = POLLIN };
                     conn_idx[nfds++] = -2 - li;
                 }
@@ -233,7 +248,9 @@ static void *vsock_worker_main(void *arg) {
         }
         for (int i = 0; i < VSOCK_MAX_CONNS; i++) {
             vsock_conn_t *c = &dev->u.vsock.conns[i];
-            if (!c->active || c->is_loopback || c->connecting || c->fd < 0) continue;
+            if (!c->active || c->is_loopback || c->fd < 0) continue;
+            if (c->reply_deadline > reply_deadline) reply_deadline = c->reply_deadline;
+            if (c->connecting) continue;
             short ev = 0;
             /* With pending host bytes, ask once for credit before parking. */
             if (rx_ready && !c->credit_requested) ev |= POLLIN;
@@ -246,6 +263,7 @@ static void *vsock_worker_main(void *arg) {
         pthread_mutex_unlock(&dev->lock);
         if (ready_nlog > 0U) vphone_pci_int_vsock_log_flush(ready_logs, ready_nlog);
         if (ready_nirq > 0U) vphone_pci_int_dispatch_irqs(dev->bus, ready_irqs, ready_nirq);
+        if (track_requests) poll_timeout = vphone_hv_qos_poll_timeout(poll_timeout, reply_deadline, false);
         if (poll(pfds, nfds, poll_timeout) <= 0) continue;
         if (pfds[0].revents & POLLIN) { uint8_t d[32]; while (read(dev->u.vsock.wakeup_pipe[0], d, sizeof(d)) > 0) {} }
         if (atomic_load_explicit(&dev->bus->quiesce_req, memory_order_acquire)) continue;
@@ -261,6 +279,10 @@ static void *vsock_worker_main(void *arg) {
                 if (li < 0 || li >= VSOCK_MAX_LISTENERS) continue;
                 vsock_listener_t *ls = &dev->u.vsock.listeners[li];
                 if (!ls->active || ls->listen_fd < 0) continue;
+                /* Another completion may have consumed the last RX buffer
+                 * since poll. Leave clients queued until the next RX kick. */
+                if ((dev->device_status & 0x04U) && dev->vqs[0].enable && dev->vqs[1].enable &&
+                    !vphone_pci_int_vq_has_avail(dev->bus, &dev->vqs[0])) continue;
                 int cfd = accept(ls->listen_fd, NULL, NULL);
                 if (cfd >= 0) {
                     uint32_t gport = ls->guest_port;
@@ -275,10 +297,18 @@ static void *vsock_worker_main(void *arg) {
                             if (!dev->u.vsock.conns[i].active) { nc = &dev->u.vsock.conns[i]; break; }
                     }
                     if (nc) {
+                        uint64_t deadline = 0ULL;
+                        if (track_requests) {
+                            deadline = vphone_hv_qos_note_request(gport);
+                            if (deadline) {
+                                uint64_t cap = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 2000000000ULL;
+                                if (deadline > cap) deadline = cap;
+                            }
+                        }
                         uint32_t hport = 40000U + (dev->u.vsock.next_host_port++ & 0x3fffU);
                         *nc = (vsock_conn_t){ .active = true, .connecting = true, .fd = cfd,
                                               .local_cid = dev->u.vsock.cfg.guest_cid, .peer_cid = 2ULL,
-                                              .connect_ms = vsock_now_ms(),
+                                              .connect_ms = vsock_now_ms(), .reply_deadline = deadline,
                                               .local_port = gport, .peer_port = hport };
                         vsock_send_reply_locked(dev, 2ULL, nc->local_cid, hport, nc->local_port,
                                                 VSOCK_OP_REQ, 0U, 0U, NULL, 0U, irqs, &nirq, max_irqs);
@@ -338,6 +368,7 @@ static void *vsock_worker_main(void *arg) {
                     size_t want = (credit < max_payload) ? credit : max_payload;
                     ssize_t n = read(c->fd, buf, want);
                     if (n > 0) {
+                        if (track_requests) c->reply_deadline = vphone_hv_qos_note_request(c->local_port);
                         c->tx_cnt += (uint32_t)n;
                         struct virtio_vsock_hdr rhdr = {
                             c->peer_cid, c->local_cid, c->peer_port, c->local_port,
@@ -381,6 +412,7 @@ static void *vsock_worker_main(void *arg) {
         if (nlog > 0U) vphone_pci_int_vsock_log_flush(logs, nlog);
         vphone_pci_int_dispatch_irqs(dev->bus, irqs, nirq);
     }
+    if (track_requests) (void)vphone_hv_qos_poll_timeout(-1, 0, true);
     free(buf);
     return NULL;
 }
@@ -443,6 +475,8 @@ void vphone_pci_int_vsock_handle_tx_locked(
             c->connecting = false;
             vphone_pci_int_vsock_wakeup_worker(dev);
         } else if (hdr.op == VSOCK_OP_RW && c && plen > 0) {
+            /* First response byte ends the wait. Credit-only packets do not. */
+            c->reply_deadline = 0;
             if (plen > (1U << 20)) plen = (1U << 20);
             uint8_t sbuf[4096], *tmp = (plen <= sizeof(sbuf)) ? sbuf : malloc(plen);
             if (tmp) {

@@ -38,6 +38,7 @@ vphone-cli vm create myphone \
 | `--no-template` | 템플릿에서 복제하지 않고 가상 머신을 단독으로 만듭니다. |
 | `--skip-first-boot` | 마지막 부팅을 생략합니다. 호출하는 쪽에서 가상 머신을 직접 부팅할 때 사용합니다. |
 | `--bootstrap roothide` | 첫 부팅 중에 패키지 환경을 설치합니다. [패키지 환경](package-environment.md)을 참고하세요. |
+| `--krw` | 게스트의 프로그램이 커널 메모리를 읽고 쓸 수 있게 합니다(연구용). iPhone과 iPad만 지원합니다. [커널 읽기와 쓰기](#커널-읽기와-쓰기)를 참고하세요. |
 | `--keep-artifacts` | 준비 과정에서 만든 큰 복원 트리를 보존합니다. 디스크 공간이 중요하면 생략하세요. |
 
 `--cpu`, `--memory`, `--network`, `--unlock-at-startup`은 새 가상 머신에 같은 이름의 `vm config` 설정을 지정합니다.
@@ -52,6 +53,34 @@ vphone-cli vm create myphone \
 
 패치하기 전에 생성 과정에서 펌웨어를 준비합니다. 임시 cloudOS 복원으로 GPU 드라이버를 얻고, vphone600 구성 요소가 없는 cloudOS에는 다시 빌드한 kernelcache가 필요합니다. [펌웨어 준비](../firmware/firmware-preparation.md)를 참고하세요. 목록 하나로 여러 머신을 만들려면 [여러 머신 만들기](../storage/many-machines.md)를 참고하세요.
 
+### 커널 읽기와 쓰기
+
+`vm create --krw`는 보안 연구를 위한 옵션입니다. [libvmapplekrw](https://github.com/owngoal-dev/libvmapplekrw)를 게스트의 커널에 링크하고, 그 명령과 libkrw용 플러그인을 설치합니다.
+
+```sh
+vmapplekrw info                    # 커널의 위치와 슬라이드
+vmapplekrw kr64 <address>          # 64비트 읽기
+vmapplekrw kw64 <address> <value>  # 64비트 쓰기
+```
+
+이미 공격자가 장악한 커널을 가정한 것이며, 커널의 보호 기능은 하나도 끄지 않습니다. 보호된 페이지에 쓰면 실제 기기처럼 게스트에서 커널 패닉이 발생합니다. 매핑되지 않은 주소에 접근해도 마찬가지입니다.
+
+- `standard`, `experimental`, `minimal` 프리셋과 `fw catalog`가 iPhone 또는 iPad용으로 제시하는 모든 cloudOS에서 사용할 수 있습니다.
+- 커널은 Apple이 사용한 것과 같은 도구로 링크해야 합니다. Mac에 없으면 처음 한 번 약 1 GB를 다운로드합니다.
+- `--krw`를 지정한 가상 머신은 이 옵션 없이 만든 템플릿에서 복제되지 않으며, 그 반대도 마찬가지입니다.
+- 게스트의 다른 프로그램도 사용할 수 있습니다. 이런 가상 머신에는 개인 데이터를 두지 마세요.
+- Launchpad에서 iPhone 또는 iPad 가상 머신을 만들 때는 **새로운 머신 > 고급 옵션 > 패치 > 프리셋 옵션**에서 **Kernel read and write (libvmapplekrw)**를 켤 수 있습니다.
+
+이미 있는 가상 머신에 추가하려면 가상 머신을 중지한 뒤 다음을 실행하세요.
+
+```sh
+vphone-cli fw set-patches myphone --allow kernel-exp-vmapplekrw_kext --allow system-vmapplekrw-exp-tools
+vphone-cli cfw update-kernel myphone
+vphone-cli cfw update-environment myphone
+```
+
+`fw set-patches`는 해당 가상 머신의 이전 `--allow` 및 `--block` 선택을 대체하므로, 유지할 항목은 다시 지정하세요. `minimal` 프리셋을 사용하는 가상 머신은 이 방법으로 바꿀 수 없으므로 새로 만드세요.
+
 ## 시작 및 중지
 
 ```sh
@@ -61,6 +90,10 @@ vphone-cli vm stop myphone    # run from another terminal to stop it
 ```
 
 `vm launch`는 vphoned를 기다리지 않습니다. 가상 머신 창과 메뉴에서 홈 버튼과 전원 버튼, 앱 설치, 파일 탐색을 사용할 수 있습니다. `vm launch --headless`는 가상 머신 창과 메뉴 막대 없이 부팅합니다.
+
+`vm launch --enable-feature phyrw`(및 `boot --enable-feature phyrw`)는 이번 실행에 한해 옵트인 `HVC #0` 물리 메모리 인터페이스(`libvmapplephyrw`)를 켭니다. 게스트는 페이지 테이블, PPL, SPTM, KTRR을 우회해 물리 RAM과 연결된 MMIO 레지스터를 읽고 쓸 수 있으며 커널 배치 메타데이터를 조회할 수 있습니다. 기본값은 꺼짐이며 `config.plist`나 패치 매니페스트에 저장되지 않고 `--dfu`와 함께 사용할 수 없습니다. 게스트 도구는 필요할 때 `make -C VPhoneGuestComponents libvmapplephyrw`로 빌드할 수 있습니다.
+
+Launchpad에서는 중지된 머신 인스펙터의 **일반 > 고급**에서 시작하기 전에 **물리 메모리 접근** 스위치를 켤 수 있습니다(이번 부팅에만 적용되며 `--enable-feature`를 지원하는 코어 번들이 필요하고 `config.plist`에는 저장되지 않습니다). 스위치를 켠 뒤에도 `vmapplephyrw`는 직접 빌드해 게스트로 복사해서 실행해야 합니다.
 
 iPhone, iPad, Apple Watch 게스트를 기기 본체와 함께 보려면 **기기 > 디스플레이 > 기기 프레임 표시**를 선택하세요. 실제 기기처럼 본체의 둥근 모서리가 화면의 네 귀퉁이를 잘라 냅니다. 구형 iPhone의 무음 스위치를 제외한 본체의 버튼을 사용할 수 있으며, 실제 버튼을 누르고 있는 만큼 마우스로 누르고 있으면 됩니다. 본체를 드래그하면 창이 이동합니다.
 

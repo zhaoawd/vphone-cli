@@ -64,6 +64,7 @@ enum LogicTests {
         spool()
         bootstrapPlatform()
         do { try bootstrapRecord() } catch { expect(false, "bootstrap record threw \(error)") }
+        do { try bootstrapAccounts() } catch { expect(false, "bootstrap accounts threw \(error)") }
         loginShellRule()
         setupAssistantState()
         locationReadback()
@@ -262,6 +263,82 @@ enum LogicTests {
         let skipped = GuestLoginShellRule.rewritingLoginShells(passwdForm)
         expectEqual(skipped.changed, [], "a seven-field passwd line is not an entry")
         expect(skipped.text == passwdForm, "and it is returned as it came in")
+    }
+
+    /// Account database freshness and self-healing when the guest clock lags.
+    static func bootstrapAccounts() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("vphone-bootstrap-accounts-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+        let etc = root.appendingPathComponent("etc")
+        try files.createDirectory(at: etc, withIntermediateDirectories: true)
+
+        func write(_ name: String, _ text: String = "", at seconds: Double) throws {
+            let file = etc.appendingPathComponent(name)
+            try Data(text.utf8).write(to: file)
+            try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: seconds)], ofItemAtPath: file.path)
+        }
+
+        let masterZsh = """
+        ##
+        # User Database
+        ##
+        nobody:*:-2:-2::0:0:Unprivileged User:/var/empty:/usr/bin/false
+        root:/smx7MYTQIi2M:0:0::0:0:System Administrator:/var/root:/usr/bin/zsh
+        mobile:/smx7MYTQIi2M:501:501::0:0:Mobile User:/var/mobile:/usr/bin/zsh
+
+        """
+        let passwdSh = """
+        nobody:*:4294967294:4294967294:Unprivileged User:/var/empty:/usr/bin/false
+        root:*:0:0:System Administrator:/var/root:/bin/sh
+        mobile:*:501:501:Mobile User:/var/mobile:/bin/sh
+
+        """
+        let passwdZsh = """
+        nobody:*:4294967294:4294967294:Unprivileged User:/var/empty:/usr/bin/false
+        root:*:0:0:System Administrator:/var/root:/usr/bin/zsh
+        mobile:*:501:501:Mobile User:/var/mobile:/usr/bin/zsh
+
+        """
+
+        do {
+            _ = try GuestBootstrapAccounts.needsRebuild(in: root.path)
+            expect(false, "missing master.passwd must throw")
+        } catch {}
+
+        try write("master.passwd", masterZsh, at: 200)
+        expectEqual(try GuestBootstrapAccounts.needsRebuild(in: root.path), true, "missing databases need rebuild")
+
+        // Synchronized databases and passwd (signed -2 matches unsigned 4294967294).
+        try write("passwd", passwdZsh, at: 200)
+        try write("pwd.db", at: 200)
+        try write("spwd.db", at: 201)
+        expectEqual(try GuestBootstrapAccounts.needsRebuild(in: root.path), false, "current databases need no rebuild")
+        expectEqual(try GuestBootstrapAccounts.needsRebuild(in: root.path, force: true), true, "forced rebuild ignores timestamps")
+
+        // Clock stepped backwards when master.passwd was rewritten to zsh:
+        // pwd.db/spwd.db look newer than master.passwd, but passwd still names /bin/sh.
+        try write("master.passwd", masterZsh, at: 100)
+        try write("passwd", passwdSh, at: 200)
+        try write("pwd.db", at: 200)
+        try write("spwd.db", at: 200)
+        expectEqual(try GuestBootstrapAccounts.needsRebuild(in: root.path), true, "field mismatch triggers rebuild even when databases look newer")
+
+        // A newer master.passwd with unchanged public fields (password change) still triggers rebuild.
+        try write("passwd", passwdZsh, at: 200)
+        try write("master.passwd", masterZsh, at: 300)
+        expectEqual(try GuestBootstrapAccounts.needsRebuild(in: root.path), true, "newer master.passwd triggers rebuild")
+
+        // Non-UTF-8 bytes in comments, CRLF endings, and empty numeric IDs stay lossless and settle.
+        var nonUTF8Master = Data([0x23, 0x20, 0xFF, 0xFE, 0x0D, 0x0A])
+        nonUTF8Master.append(Data("root:*::::0:0:System Administrator:/var/root:/usr/bin/zsh\r\n".utf8))
+        let nonUTF8Passwd = "root:*:0:0:System Administrator:/var/root:/usr/bin/zsh\n"
+        try nonUTF8Master.write(to: etc.appendingPathComponent("master.passwd"))
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 400)], ofItemAtPath: etc.appendingPathComponent("master.passwd").path)
+        try write("passwd", nonUTF8Passwd, at: 400)
+        try write("pwd.db", at: 400)
+        try write("spwd.db", at: 400)
+        expectEqual(try GuestBootstrapAccounts.needsRebuild(in: root.path), false, "non-UTF-8 comment, CRLF, and empty ID still match")
     }
 
     /// `ui.element.*` parameter validation and the native error codes' mapping.
@@ -467,6 +544,40 @@ enum LogicTests {
         expectEqual(GuestMobileGestaltAnswers.answeringYes(answers, in: Data("half a fi".utf8)), .unreadable)
         let noExtra = try! PropertyListSerialization.data(fromPropertyList: ["CacheVersion": "24A446"], format: .binary, options: 0)
         expectEqual(GuestMobileGestaltAnswers.answeringYes(answers, in: noExtra), .unreadable, "a cache needs CacheExtra")
+
+        let stalePitchBlob = Data([
+            0xd0, 0x05, 0x00, 0x00, 0xda, 0x08, 0x00, 0x00,
+            0x47, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40,
+            0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+        ])
+        let fixedPitchBlob = Data([
+            0xd0, 0x05, 0x00, 0x00, 0xda, 0x08, 0x00, 0x00,
+            0x46, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40,
+            0x00, 0x00, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00,
+        ])
+        expectEqual(
+            GuestMobileGestaltAnswers.cachedMainScreenPitch(in: cache([GuestMobileGestaltAnswers.mainScreenStaticInfo: stalePitchBlob])),
+            327,
+            "stale 25.4 MainScreenStaticInfo pitch",
+        )
+        expectEqual(
+            GuestMobileGestaltAnswers.cachedMainScreenPitch(in: cache([GuestMobileGestaltAnswers.mainScreenStaticInfo: fixedPitchBlob])),
+            326,
+            "fixed 25.46f MainScreenStaticInfo pitch",
+        )
+        expectEqual(GuestMobileGestaltAnswers.cachedMainScreenPitch(in: original), nil, "absent MainScreenStaticInfo")
+        expectEqual(
+            GuestMobileGestaltAnswers.cachedMainScreenPitch(in: cache([GuestMobileGestaltAnswers.mainScreenStaticInfo: Data([1, 2, 3])])),
+            nil,
+            "short MainScreenStaticInfo",
+        )
+        expectEqual(
+            GuestMobileGestaltAnswers.cachedMainScreenPitch(in: cache([GuestMobileGestaltAnswers.mainScreenStaticInfo: Data(count: 24)])),
+            nil,
+            "zero MainScreenStaticInfo fields",
+        )
+        expectEqual(GuestMobileGestaltAnswers.cachedMainScreenPitch(in: Data("half a fi".utf8)), nil, "corrupt plist")
+        expectEqual(GuestMobileGestaltAnswers.cachedMainScreenPitch(in: noExtra), nil, "missing CacheExtra")
     }
 
     static func locationServicesOffError() {

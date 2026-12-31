@@ -38,6 +38,7 @@ vphone-cli vm create myphone \
 | `--no-template` | テンプレートから複製せず、仮想マシンを単独で作成します。 |
 | `--skip-first-boot` | 最後の起動を省きます。呼び出し側が自分で仮想マシンを起動する場合に使います。 |
 | `--bootstrap roothide` | 初回起動中にパッケージ環境をインストールします。[パッケージ環境](package-environment.md)をご覧ください。 |
+| `--krw` | ゲスト内のプログラムがカーネルメモリを読み書きできるようにします（研究用）。iPhone と iPad のみ対応です。[カーネルの読み書き](#カーネルの読み書き)をご覧ください。 |
 | `--keep-artifacts` | 準備した大きな復元ツリーを残します。ディスク容量が気になる場合は指定しないでください。 |
 
 `--cpu`、`--memory`、`--network`、`--unlock-at-startup` は、新しい仮想マシンに `vm config` の同じ設定を行います。
@@ -52,6 +53,34 @@ vphone-cli vm create myphone \
 
 パッチを適用する前に、作成処理はファームウェアを準備します。一時的な cloudOS の復元から GPU ドライバを取り出し、vphone600 のコンポーネントを含まない cloudOS の場合は kernelcache を作り直します。[ファームウェアの準備](../firmware/firmware-preparation.md)をご覧ください。1 つのリストから複数のマシンを作成するには、[複数マシンの一括作成](../storage/many-machines.md)をご覧ください。
 
+### カーネルの読み書き
+
+`vm create --krw` はセキュリティ研究のためのものです。[libvmapplekrw](https://github.com/owngoal-dev/libvmapplekrw) をゲストのカーネルにリンクし、そのコマンドと libkrw 用のプラグインをインストールします。
+
+```sh
+vmapplekrw info                    # カーネルの位置とスライド
+vmapplekrw kr64 <address>          # 64 ビットを読み出す
+vmapplekrw kw64 <address> <value>  # 64 ビットを書き込む
+```
+
+すでに攻撃者の手に落ちたカーネルを想定したもので、カーネルの保護は一つもオフにしません。保護されたページに書き込むと、実機と同じようにゲストがカーネルパニックを起こします。マップされていないアドレスへのアクセスも同様です。
+
+- `standard`、`experimental`、`minimal` の各プリセットと、`fw catalog` が iPhone または iPad 向けに示すすべての cloudOS で使えます。
+- カーネルは、Apple が使ったものと同じツールでリンクする必要があります。Mac にない場合は、初回に約 1 GB をダウンロードします。
+- `--krw` を付けた仮想マシンが、付けずに作ったテンプレートから複製されることはありません。その逆もありません。
+- ゲスト内のほかのプログラムも使えます。このような仮想マシンに個人的なデータを置かないでください。
+- Launchpad で iPhone または iPad の仮想マシンを作成するときは、**新規マシン > 詳細オプション > パッチ > プリセットのオプション** で **Kernel read and write (libvmapplekrw)** をオンにします。
+
+既存の仮想マシンに追加するには、仮想マシンを停止してから次を実行します。
+
+```sh
+vphone-cli fw set-patches myphone --allow kernel-exp-vmapplekrw_kext --allow system-vmapplekrw-exp-tools
+vphone-cli cfw update-kernel myphone
+vphone-cli cfw update-environment myphone
+```
+
+`fw set-patches` は、その仮想マシンの以前の `--allow` と `--block` の指定を置き換えます。残したいものは改めて指定してください。`minimal` プリセットの仮想マシンはこの方法では変更できないため、新しく作成してください。
+
 ## 起動と停止
 
 ```sh
@@ -61,6 +90,10 @@ vphone-cli vm stop myphone    # run from another terminal to stop it
 ```
 
 `--detach` を付けない `vm launch` は vphoned を待ちません。仮想マシンのウィンドウとメニューには、ホームボタンと電源ボタン、アプリのインストール、ファイルの閲覧の機能があります。`vm launch --headless` は、仮想マシンのウィンドウとメニューバーなしで起動します。
+
+`vm launch --enable-feature phyrw`（および `boot --enable-feature phyrw`）は、その起動に限りオプトインの `HVC #0` 物理メモリインターフェース（`libvmapplephyrw`）を有効にします。ゲストはページテーブル、PPL、SPTM、KTRR を経由せずに物理 RAM と接続済み MMIO レジスタの読み書き、およびカーネル配置メタデータの照会を行えます。既定では無効であり、`config.plist` やパッチマニフェストには保存されず、`--dfu` とは併用できません。ゲスト用ツールは `make -C VPhoneGuestComponents libvmapplephyrw` で必要に応じてビルドできます。
+
+Launchpad では、停止中のマシンのインスペクタにある **一般 > 詳細** で起動前に **物理メモリアクセス** をオンにできます（その起動にのみ有効で、`--enable-feature` に対応するコアバンドルが必要であり、`config.plist` には保存されません）。有効化したあとも、`vmapplephyrw` は自分でビルドしてゲストへコピーして実行する必要があります。
 
 iPhone、iPad、Apple Watch のゲストをデバイスの本体と一緒に表示するには、**デバイス > ディスプレイ > デバイスフレームを表示** を選びます。実機と同じように、本体の角の丸みで画面の四隅が切り取られます。本体のボタンは、旧モデルの iPhone の消音スイッチを除いて使えます。実機のボタンを押し続けるのと同じ長さだけ、マウスで押し続けてください。本体をドラッグするとウィンドウが移動します。
 

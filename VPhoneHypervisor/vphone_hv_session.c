@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_main_internal.h"
 #include "vphone_hv_snap.h"
+#include "vphone_hv_qos.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -84,6 +85,7 @@ static void *session_cpu0_worker(void *arg) {
     s->exit_code = rc;
     snprintf(s->exit_reason, sizeof(s->exit_reason), "%s", reason);
     atomic_store_explicit(&s->running, 0, memory_order_release);
+    vphone_hv_set_process_activity(false);
     if (s->on_exit && atomic_exchange_explicit(&s->exit_notified, 1, memory_order_acq_rel) == 0) {
         s->on_exit(s->exit_code, s->exit_reason, s->on_exit_ctx);
     }
@@ -310,6 +312,10 @@ vphone_hv_session_t *vphone_hv_session_create(const vphone_hv_config_t *cfg, cha
     vphone_hv_g_disable_balloon = cfg->disable_balloon;
     vphone_hv_g_disable_keyboard = cfg->disable_keyboard;
     vphone_hv_g_ac_power_only = cfg->ac_power_only;
+    vphone_hv_g_phys_rw = cfg->enable_phys_rw && !cfg->dfu_mode;
+    if (vphone_hv_g_phys_rw) {
+        fprintf(stderr, "[VMM] phyrw: enabled for this launch (guest may read and write all physical memory via HVC #0)\n");
+    }
     vphone_hv_g_external_ram = (uint8_t *)cfg->external_ram_ptr;
     vphone_hv_g_external_ram_size = cfg->external_ram_size;
     if (cfg->external_ram_entry != MACH_PORT_NULL) {
@@ -344,7 +350,9 @@ fail:
 int vphone_hv_session_start(vphone_hv_session_t *s) {
     if (!s || s->cpu0_started) return -1;
     atomic_store_explicit(&s->running, 1, memory_order_release);
+    vphone_hv_set_process_activity(true);
     if (pthread_create(&s->cpu0_th, NULL, session_cpu0_worker, s) != 0) {
+        vphone_hv_set_process_activity(false);
         atomic_store_explicit(&s->running, 0, memory_order_release);
         return -1;
     }
@@ -363,6 +371,7 @@ void vphone_hv_session_stop(vphone_hv_session_t *s) {
         s->cpu0_joined = true;
     }
     atomic_store_explicit(&s->running, 0, memory_order_release);
+    vphone_hv_set_process_activity(false);
 }
 
 void vphone_hv_session_destroy(vphone_hv_session_t *s) {
@@ -385,11 +394,15 @@ int vphone_hv_session_pause(vphone_hv_session_t *s) {
     vphone_usb_set_guest_paused(vphone_hv_g_usb, true);
     vphone_hv_vcpu_pause_user();
     if (vphone_hv_g_sep) (void)vphone_sep_pause(vphone_hv_g_sep);
+    vphone_hv_set_process_activity(false);
     return 0;
 }
 
 int vphone_hv_session_resume(vphone_hv_session_t *s) {
     if (!s) return -1;
+    if (atomic_load_explicit(&s->running, memory_order_acquire) != 0) {
+        vphone_hv_set_process_activity(true);
+    }
     if (vphone_hv_g_sep) (void)vphone_sep_resume(vphone_hv_g_sep);
     vphone_hv_vcpu_resume_user();
     vphone_usb_set_guest_paused(vphone_hv_g_usb, false);
@@ -506,78 +519,98 @@ bool vphone_hv_session_get_ram_view(vphone_hv_session_t *s, uint64_t *out_dram_b
     return true;
 }
 
-static pthread_mutex_t g_pg_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_rwlock_t g_pg_lock = PTHREAD_RWLOCK_INITIALIZER;
 
-void vphone_hv_pg_lock(void) { pthread_mutex_lock(&g_pg_lock); }
-void vphone_hv_pg_unlock(void) { pthread_mutex_unlock(&g_pg_lock); }
+void vphone_hv_pg_rdlock(void) { pthread_rwlock_rdlock(&g_pg_lock); }
+void vphone_hv_pg_wrlock(void) { pthread_rwlock_wrlock(&g_pg_lock); }
+void vphone_hv_pg_unlock(void) { pthread_rwlock_unlock(&g_pg_lock); }
 
 void *vphone_hv_copy_current_iosurface_host_device(void) {
-    pthread_mutex_lock(&g_pg_lock);
+    pthread_rwlock_rdlock(&g_pg_lock);
     void *dev = vphone_hv_g_pg ? vphone_pg_get_iosurface_host_device(vphone_hv_g_pg) : NULL;
     if (dev) CFRetain((CFTypeRef)dev);
-    pthread_mutex_unlock(&g_pg_lock);
+    pthread_rwlock_unlock(&g_pg_lock);
     return dev;
 }
 
 void vphone_hv_session_set_metal_layer(vphone_hv_session_t *s, void *ca_metal_layer_or_null) {
-    pthread_mutex_lock(&g_pg_lock);
+    pthread_rwlock_rdlock(&g_pg_lock);
     if (s && vphone_hv_g_pg) vphone_pg_set_metal_layer(vphone_hv_g_pg, ca_metal_layer_or_null);
-    pthread_mutex_unlock(&g_pg_lock);
+    pthread_rwlock_unlock(&g_pg_lock);
 }
 
 void vphone_hv_session_set_ui_visible(vphone_hv_session_t *s, bool visible) {
-    pthread_mutex_lock(&g_pg_lock);
+    pthread_rwlock_rdlock(&g_pg_lock);
     if (s && vphone_hv_g_pg) vphone_pg_set_ui_visible(vphone_hv_g_pg, visible);
-    pthread_mutex_unlock(&g_pg_lock);
+    pthread_rwlock_unlock(&g_pg_lock);
 }
 
 void vphone_hv_session_present_existing_frame(vphone_hv_session_t *s) {
-    pthread_mutex_lock(&g_pg_lock);
+    pthread_rwlock_rdlock(&g_pg_lock);
     if (s && vphone_hv_g_pg) vphone_pg_present_existing_frame(vphone_hv_g_pg);
-    pthread_mutex_unlock(&g_pg_lock);
+    pthread_rwlock_unlock(&g_pg_lock);
 }
 
 CGImageRef vphone_hv_session_copy_cgimage(vphone_hv_session_t *s) {
-    pthread_mutex_lock(&g_pg_lock);
-    CGImageRef img = (s && vphone_hv_g_pg) ? vphone_pg_copy_cgimage(vphone_hv_g_pg) : NULL;
-    pthread_mutex_unlock(&g_pg_lock);
+    pthread_rwlock_rdlock(&g_pg_lock);
+    vphone_pg_bridge_t *pg = (s && vphone_hv_g_pg) ? vphone_pg_retain(vphone_hv_g_pg) : NULL;
+    pthread_rwlock_unlock(&g_pg_lock);
+    if (!pg) return NULL;
+    CGImageRef img = vphone_pg_copy_cgimage(pg);
+    vphone_pg_release(pg);
     return img;
 }
 
 void vphone_hv_session_set_frame_callback(vphone_hv_session_t *s, vphone_hv_frame_cb cb, void *ctx) {
-    pthread_mutex_lock(&g_pg_lock);
+    pthread_rwlock_rdlock(&g_pg_lock);
     vphone_pg_bridge_t *pg = (s && vphone_hv_g_pg) ? vphone_pg_retain(vphone_hv_g_pg) : NULL;
-    pthread_mutex_unlock(&g_pg_lock);
+    pthread_rwlock_unlock(&g_pg_lock);
     if (!pg) return;
     vphone_pg_set_frame_callback(pg, cb, ctx);
     vphone_pg_release(pg);
 }
 
-IOSurfaceRef vphone_hv_session_copy_iosurface(vphone_hv_session_t *s) {
-    pthread_mutex_lock(&g_pg_lock);
+bool vphone_hv_session_render_iosurface(vphone_hv_session_t *s, IOSurfaceRef dst) {
+    return vphone_hv_session_render_slot(s, dst, NULL);
+}
+
+bool vphone_hv_session_render_slot(vphone_hv_session_t *s, IOSurfaceRef dst, CFTypeRef *slot) {
+    pthread_rwlock_rdlock(&g_pg_lock);
     vphone_pg_bridge_t *pg = (s && vphone_hv_g_pg) ? vphone_pg_retain(vphone_hv_g_pg) : NULL;
-    pthread_mutex_unlock(&g_pg_lock);
+    pthread_rwlock_unlock(&g_pg_lock);
+    if (!pg) return false;
+    bool ok = vphone_pg_render_slot(pg, dst, slot);
+    vphone_pg_release(pg);
+    if (ok) vphone_hv_qos_note_preview();
+    return ok;
+}
+
+IOSurfaceRef vphone_hv_session_copy_iosurface(vphone_hv_session_t *s) {
+    pthread_rwlock_rdlock(&g_pg_lock);
+    vphone_pg_bridge_t *pg = (s && vphone_hv_g_pg) ? vphone_pg_retain(vphone_hv_g_pg) : NULL;
+    pthread_rwlock_unlock(&g_pg_lock);
     if (!pg) return NULL;
     IOSurfaceRef surf = vphone_pg_copy_iosurface(pg);
     vphone_pg_release(pg);
+    if (surf) vphone_hv_qos_note_preview();
     return surf;
 }
 
 void vphone_hv_session_get_display_size(vphone_hv_session_t *s, uint32_t *out_w, uint32_t *out_h) {
-    pthread_mutex_lock(&g_pg_lock);
+    pthread_rwlock_rdlock(&g_pg_lock);
     if (s && vphone_hv_g_pg) {
         vphone_pg_get_display_size(vphone_hv_g_pg, out_w, out_h);
     } else {
         if (out_w) *out_w = vphone_hv_g_width;
         if (out_h) *out_h = vphone_hv_g_height;
     }
-    pthread_mutex_unlock(&g_pg_lock);
+    pthread_rwlock_unlock(&g_pg_lock);
 }
 
 uint64_t vphone_hv_session_get_frame_count(vphone_hv_session_t *s) {
-    pthread_mutex_lock(&g_pg_lock);
+    pthread_rwlock_rdlock(&g_pg_lock);
     uint64_t fc = (s && vphone_hv_g_pg) ? vphone_pg_frame_count(vphone_hv_g_pg) : 0ULL;
-    pthread_mutex_unlock(&g_pg_lock);
+    pthread_rwlock_unlock(&g_pg_lock);
     return fc;
 }
 

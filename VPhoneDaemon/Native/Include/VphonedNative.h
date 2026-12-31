@@ -15,7 +15,7 @@
 // tvOS has posix_spawn and execv, and libSystem exports them there as on iOS,
 // but the AppleTVOS SDK declares them unavailable. vphoned is built for both
 // from one source, so it calls the same libSystem symbols under these names.
-int vp_spawn(pid_t * _Nullable pid, const char * _Nonnull path,
+int vp_posix_spawn(pid_t * _Nullable pid, const char * _Nonnull path,
     const posix_spawn_file_actions_t _Nullable * _Nullable actions,
     const posix_spawnattr_t _Nullable * _Nullable attributes,
     char * _Nullable const argv[_Nonnull], char * _Nullable const envp[_Nullable]) __asm__("_posix_spawn");
@@ -34,6 +34,40 @@ int vp_spawnattr_destroy(posix_spawnattr_t _Nullable * _Nonnull attributes) __as
 int vp_spawnattr_setflags(posix_spawnattr_t _Nullable * _Nonnull attributes, short flags)
     __asm__("_posix_spawnattr_setflags");
 int vp_execv(const char * _Nonnull path, char * _Nullable const argv[_Nonnull]) __asm__("_execv");
+
+// Private in libsystem_kernel's spawn_private.h.
+int posix_spawnattr_setprocesstype_np(posix_spawnattr_t _Nullable * _Nonnull attributes, const int type);
+enum {
+    VPSpawnProcessTypeApp = 0x100,
+    VPSpawnProcessTypeInteractiveDaemon = 0x400,
+};
+
+/// Starts @path as a process of @type. A type that is refused is not an error:
+/// the program then starts as this one did.
+static inline int vp_spawn_as(int type, pid_t * _Nullable pid, const char * _Nonnull path,
+    const posix_spawn_file_actions_t _Nullable * _Nullable actions,
+    const posix_spawnattr_t _Nullable * _Nullable attributes,
+    char * _Nullable const argv[_Nonnull], char * _Nullable const envp[_Nullable]) {
+    posix_spawnattr_t own = NULL;
+    if (attributes == NULL) {
+        int error = vp_spawnattr_init(&own);
+        if (error != 0) return error;
+    }
+    (void)posix_spawnattr_setprocesstype_np(attributes != NULL ? (posix_spawnattr_t *)attributes : &own, type);
+    int error = vp_posix_spawn(pid, path, actions, attributes != NULL ? attributes : &own, argv, envp);
+    if (attributes == NULL) vp_spawnattr_destroy(&own);
+    return error;
+}
+
+/// For every program that vphoned runs. A child inherits the process type, and
+/// vphoned's own, an app's, would keep the main thread of a shell command ahead
+/// of all others for as long as it runs.
+static inline int vp_spawn(pid_t * _Nullable pid, const char * _Nonnull path,
+    const posix_spawn_file_actions_t _Nullable * _Nullable actions,
+    const posix_spawnattr_t _Nullable * _Nullable attributes,
+    char * _Nullable const argv[_Nonnull], char * _Nullable const envp[_Nullable]) {
+    return vp_spawn_as(VPSpawnProcessTypeInteractiveDaemon, pid, path, actions, attributes, argv, envp);
+}
 
 // Keep legacy bridge pointers explicitly unspecified: their Swift import stays
 // unchanged while sharing this header with APIs that declare nonnull pointers.
@@ -255,6 +289,8 @@ NSDictionary<NSString *, id> * _Nonnull vp_hid_input_devices(void);
 /// does not list it or is still installing it, and for a part of the system
 /// such as SpringBoard.
 NSDictionary<NSString *, NSString *> * _Nullable vp_app_record(NSString * _Nonnull bundleID);
+/// The complete icli row of a registered container app, or nil for a full lookup.
+NSDictionary<NSString *, id> * _Nullable vp_app_details(NSString * _Nonnull bundleID);
 /// `bundle_id` and `pid` of every app RunningBoard reports as running. With an
 /// executable also each process that runs it, marked with `runs_executable`.
 /// nil when RunningBoard or the process list cannot be read.
@@ -290,6 +326,9 @@ bool vp_device_tree_has_property(const char * _Nonnull path, const char * _Nonnu
 NSArray * _Nonnull vp_display_probe(void);
 /// Read-only CoreAnimation display modes and capability surface.
 NSDictionary<NSString *, id> * _Nonnull vp_display_modes(void);
+/// Main display dot pitch in PPI from IOMobileFramebufferGetDotPitch, or 0
+/// when unavailable.
+uint32_t vp_main_display_dot_pitch(void);
 /// Read-only active FrontBoard bounds/reference bounds in points, point scale
 /// and raw interface orientation (1…4), plus an independent CoreAnimation
 /// inventory with native bounds and rotations. No display-type enum mapping
@@ -302,6 +341,14 @@ NSDictionary<NSString *, id> * _Nonnull vp_display_layout(void);
 /// supplied bundle. The caller must verify foreground process ownership.
 /// An unreadable or capped scene inventory cannot establish uniqueness.
 NSDictionary<NSString *, id> * _Nonnull vp_display_layout_for_application(NSString * _Nonnull bundle);
+/// Each AX query owns its monitor for both live layout and CADisplay reads.
+/// Only a successful read-only query may return it for the same foreground PID.
+@interface VPLayoutQuery : NSObject
+@property(nonatomic) int32_t readerPID;
+- (void)finishReading:(NSString * _Nonnull)bundle NS_SWIFT_NAME(finishReading(_:));
+- (NSDictionary<NSString *, id> * _Nonnull)readBundle:(NSString * _Nonnull)bundle
+                                          confirming:(BOOL)confirming NS_SWIFT_NAME(read(_:confirming:));
+@end
 /// Raw pixels for a uniquely bound active display, without resizing or rotation.
 /// The response deadline does not release admission while a private call runs.
 /// Matching metadata is not an atomic epoch or proof of content/color fidelity.

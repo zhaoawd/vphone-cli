@@ -5,11 +5,13 @@
 Run a virtual iPhone on an Apple Silicon Mac.
 
 > [!WARNING]
-> This project has never issued or authorized any cryptocurrency or token, and does not accept cryptocurrency payments or donations. Any cryptocurrency or token issued or promoted in this project's name, or claiming any affiliation with it, is a scam.
+> - This project is purely academic research. It has never made any money and does not accept donations of any kind.
+> - Please do not sell it. vphone-cli is free to download from this project's GitHub releases.
+> - This project has never issued or authorized any cryptocurrency or token. Any that uses this project's name or claims a connection with it is a scam.
 
 ![Virtual iPhone running on macOS](Documents/demo.jpeg)
 
-vphone-cli runs iOS and cloudOS for security research, reverse engineering, and debugging. It needs an Apple Silicon Mac with macOS 15.2 or newer. Guests run on Apple's public `Hypervisor.framework`, so System Integrity Protection stays fully enabled.
+vphone-cli runs iOS and cloudOS for security research, reverse engineering, and debugging. It needs an Apple Silicon Mac with macOS 26 or newer. Guests run on Apple's public `Hypervisor.framework`, so System Integrity Protection stays fully enabled.
 
 A running guest can [connect to your Mac over USB](https://lakr233.github.io/vphone-cli/launchpad/usb-connection) for Xcode and Finder, like an iPhone on a cable.
 

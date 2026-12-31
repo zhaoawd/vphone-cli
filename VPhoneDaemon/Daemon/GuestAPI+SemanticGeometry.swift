@@ -31,13 +31,16 @@ private struct SemanticGeometry {
     let sceneFrame: CGRect
     let identity: NSDictionary
 
-    static func current() throws -> Self {
+    static func current(_ query: VPLayoutQuery, confirming: Bool, reader: Bool = false) throws -> Self {
         let foreground = try GuestAPI.verifiedForeground()
-        return try bind(foreground, layout: layout(for: foreground))
+        if reader, !confirming, !GuestAPI.isShellBoard(foreground.bundle) {
+            query.readerPID = Int32(exactly: foreground.pid) ?? 0
+        }
+        return try bind(foreground, layout: layout(for: foreground, query: query, confirming: confirming))
     }
 
-    static func layout(for foreground: ForegroundApp) throws -> [String: Any] {
-        let layout = vp_display_layout_for_application(foreground.bundle)
+    static func layout(for foreground: ForegroundApp, query: VPLayoutQuery, confirming: Bool) throws -> [String: Any] {
+        let layout = query.read(foreground.bundle, confirming: confirming)
         guard try GuestAPI.verifiedForeground() == foreground else { throw sceneError }
         return layout
     }
@@ -125,8 +128,8 @@ private struct SemanticGeometry {
                                      referenceHeight: reference.height, scale: scale, orientation: 0)
     }
 
-    func confirm() throws {
-        let after = try Self.current()
+    func confirm(_ query: VPLayoutQuery) throws {
+        let after = try Self.current(query, confirming: true)
         guard foreground == after.foreground, identity.isEqual(after.identity) else {
             throw IcliError.unavailable("Foreground process, scene or display changed during the accessibility query")
         }
@@ -139,20 +142,23 @@ extension GuestAPI {
     /// These observations cannot lock the OS scene against a later transition.
     static func semanticElements(maxElements: Int = 2000, visibleOnly: Bool = true,
                                  clickableOnly: Bool = false, limit: Int? = nil) throws -> [String: Any] {
-        let (result, snapshot) = try readSemanticElements(maxElements: maxElements, visibleOnly: visibleOnly,
-                                                         clickableOnly: clickableOnly, limit: limit)
-        try snapshot.confirm()
+        let (result, snapshot, query) = try readSemanticElements(maxElements: maxElements, visibleOnly: visibleOnly,
+                                                               clickableOnly: clickableOnly, limit: limit, reader: true)
+        try snapshot.confirm(query)
+        query.finishReading(snapshot.foreground.bundle)
         return result
     }
 
     private static func readSemanticElements(maxElements: Int = 2000, visibleOnly: Bool = true,
-                                            clickableOnly: Bool = false, limit: Int? = nil) throws -> ([String: Any], SemanticGeometry) {
-        let snapshot = try SemanticGeometry.current()
+                                            clickableOnly: Bool = false, limit: Int? = nil,
+                                            reader: Bool = false) throws -> ([String: Any], SemanticGeometry, VPLayoutQuery) {
+        let query = VPLayoutQuery()
+        let snapshot = try SemanticGeometry.current(query, confirming: false, reader: reader)
         let result = try withInterfaceGeometry(snapshot.geometry) {
             try foregroundElements(pid: snapshot.foreground.pid, maxElements: maxElements,
                                    visibleOnly: visibleOnly, clickableOnly: clickableOnly, limit: limit)
         }
-        return (result, snapshot)
+        return (result, snapshot, query)
     }
 
     /// IcliKit's `uiElements` for one process. Its own helper needs a verified frontmost app, and
@@ -217,10 +223,11 @@ extension GuestAPI {
     /// coordinates even when FrontBoard cannot identify one application scene.
     static func elementAtForeground(x: Double, y: Double) throws -> [String: Any] {
         let foreground = try verifiedForeground()
-        let layout = try SemanticGeometry.layout(for: foreground)
+        let query = VPLayoutQuery()
+        let layout = try SemanticGeometry.layout(for: foreground, query: query, confirming: false)
         if let identity = SemanticGeometry.singlePrimaryIdentity(in: layout) {
             let result = try primaryElementAt(foreground, x: x, y: y)
-            let after = try SemanticGeometry.layout(for: foreground)
+            let after = try SemanticGeometry.layout(for: foreground, query: query, confirming: true)
             guard let current = SemanticGeometry.singlePrimaryIdentity(in: after), identity.isEqual(current) else {
                 throw IcliError.unavailable("Display changed during the accessibility query")
             }
@@ -253,7 +260,7 @@ extension GuestAPI {
             if let error = hit["error"] as? String { throw IcliError.failed(error) }
             return hit
         }
-        try snapshot.confirm()
+        try snapshot.confirm(query)
         return result
     }
 
@@ -295,7 +302,7 @@ extension GuestAPI {
     }
 
     static func prepareSemanticTap(_ selector: ElementSelector) throws -> () throws -> [String: Any] {
-        let (result, snapshot) = try readSemanticElements()
+        let (result, snapshot, query) = try readSemanticElements()
         guard let hit = try semanticSelection(result, selector: selector) else { throw IcliError.failed("element not found") }
         guard let x = semanticNumber(hit["x"]), let y = semanticNumber(hit["y"]) else { throw IcliError.failed("element has no tap point") }
         guard snapshot.sceneFrame.contains(CGPoint(x: x, y: y)) else {
@@ -303,7 +310,7 @@ extension GuestAPI {
         }
         // The foreground can change while the tap waits for its input turn.
         return {
-            try snapshot.confirm()
+            try snapshot.confirm(query)
             _ = try withInterfaceGeometry(snapshot.geometry) { try tap(x: x, y: y) }
             return hit
         }

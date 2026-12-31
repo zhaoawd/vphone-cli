@@ -169,6 +169,58 @@ static IOSurfaceRef create_export_iosurface(uint32_t w, uint32_t h) {
     return IOSurfaceCreate((__bridge CFDictionaryRef)props);
 }
 
+/* A headless embedder owns the destination ring. Write its next slot directly,
+ * on the normal serial render queue. The private screenshot texture and its
+ * dirty flag still belong to renderCurrentFrameLocked. */
+bool vphone_pg_render_iosurface(vphone_pg_bridge_t *pg, IOSurfaceRef dst) {
+    return vphone_pg_render_slot(pg, dst, NULL);
+}
+
+bool vphone_pg_render_slot(vphone_pg_bridge_t *pg, IOSurfaceRef dst, CFTypeRef *slot) {
+    VPhonePGBridgeObj *obj = pg_obj(pg);
+    if (!obj || !dst || IOSurfaceGetPixelFormat(dst) != (uint32_t)'BGRA' ||
+        IOSurfaceGetBytesPerElement(dst) != 4U || IOSurfaceGetPlaneCount(dst) != 0U) return false;
+    @autoreleasepool {
+        pthread_mutex_lock(&obj->_frameLock);
+        uint32_t w = obj->_width, h = obj->_height;
+        size_t bpr = IOSurfaceGetBytesPerRow(dst);
+        NSUInteger align = obj->_mtlDevice
+            ? [obj->_mtlDevice minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatBGRA8Unorm]
+            : 0U;
+        if (atomic_load_explicit(&obj->_destroyed, memory_order_acquire) ||
+            obj->_metalLayer || !obj->_pgDisplay || !obj->_mtlDevice || !obj->_cmdQueue || !w || !h ||
+            w != IOSurfaceGetWidth(dst) || h != IOSurfaceGetHeight(dst) ||
+            bpr < (size_t)w * 4U || (align > 0U && (bpr % align) != 0U)) {
+            pthread_mutex_unlock(&obj->_frameLock);
+            return false;
+        }
+
+        MTLTextureUsage usage = obj->_pgDisplay.minimumTextureUsage | MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> tex = slot ? (__bridge id<MTLTexture>)*slot : nil;
+        if (!tex || tex.iosurface != dst || tex.device != obj->_mtlDevice ||
+            tex.width != w || tex.height != h || (tex.usage & usage) != usage) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                          width:w height:h mipmapped:NO];
+            td.usage = usage;
+            td.storageMode = MTLStorageModeShared;
+            tex = [obj->_mtlDevice newTextureWithDescriptor:td iosurface:dst plane:0];
+            if (slot && tex) {
+                if (*slot) CFRelease(*slot);
+                *slot = CFBridgingRetain(tex);
+            }
+        }
+        id<MTLCommandBuffer> cb = tex ? [obj->_cmdQueue commandBuffer] : nil;
+        bool encoded = cb && [obj->_pgDisplay encodeCurrentFrameToCommandBuffer:cb
+                                                                       texture:tex
+                                                                        region:MTLRegionMake2D(0, 0, w, h)];
+        if (encoded) [cb commit];
+        pthread_mutex_unlock(&obj->_frameLock);
+        if (!encoded) return false;
+        [cb waitUntilCompleted];
+        return cb.status == MTLCommandBufferStatusCompleted;
+    }
+}
+
 IOSurfaceRef vphone_pg_copy_iosurface(vphone_pg_bridge_t *pg) {
     VPhonePGBridgeObj *obj = pg_obj(pg);
     if (!obj || atomic_load_explicit(&obj->_destroyed, memory_order_acquire) || !obj->_pgDisplay) return NULL;

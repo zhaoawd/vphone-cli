@@ -55,6 +55,16 @@ struct KernelCollectionToolchain {
             kernelManagement: "463.100.7", macOS: "15.6.1", build: "24G90",
             ipsw: "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-10809/CFD6DD38-DAF0-40DA-854F-31AAD1294C6F/UniversalMac_15.6.1_24G90_Restore.ipsw",
         ),
+        // cloudOS 26.1's vphone600 kernel, with a kext added to it.
+        Release(
+            kernelManagement: "487.0.4", macOS: "26.1", build: "25B78",
+            ipsw: "https://updates.cdn-apple.com/2025FallFCS/fullrestores/089-04148/791B6F00-A30B-4EB0-B2E3-257167F7715B/UniversalMac_26.1_25B78_Restore.ipsw",
+        ),
+        // Those of cloudOS 26.2 and 26.3.
+        Release(
+            kernelManagement: "487.60.1", macOS: "26.2", build: "25C56",
+            ipsw: "https://updates.cdn-apple.com/2025FallFCS/fullrestores/093-37399/E144C918-CF99-4BBC-B1D0-3E739B9A3F2D/UniversalMac_26.2_25C56_Restore.ipsw",
+        ),
         // iOS 26.4–26.7, watchOS 26.4, HomePod 26.5.
         Release(
             kernelManagement: "487.100.11", macOS: "26.5", build: "25F71",
@@ -158,10 +168,16 @@ struct KernelCollectionToolchain {
     /// Checks before any extraction that `base`, whose kernelcache records
     /// `version`, has a toolchain, and that it links in the base's layout.
     static func check(version: String, base: KernelCacheBase) throws -> Source {
+        try check(version: version, expectedLayout: base.builderLayout, id: base.id)
+    }
+
+    /// Checks before any extraction that a kernelcache identified by `id` with
+    /// builder version `version` has a matching toolchain with layout `expectedLayout`.
+    static func check(version: String, expectedLayout: KernelCacheBase.BuilderLayout, id: String) throws -> Source {
         guard let source = source(for: version) else {
             let known = releases.map { "\($0.kernelManagement) (macOS \($0.macOS))" }.joined(separator: ", ")
             throw PatcherError.invalidFormat(
-                "the \(base.id) kernelcache was linked by KernelManagement \(version), and no macOS here ships that kmutil "
+                "the \(id) kernelcache was linked by KernelManagement \(version), and no macOS here ships that kmutil "
                     + "(this Mac: \(hostKmutilVersion ?? "none"); known: \(known)). Add its macOS release to KernelCollectionToolchain.releases.",
             )
         }
@@ -169,8 +185,8 @@ struct KernelCollectionToolchain {
         case .host: KernelCollectionBuilder.layout(forMacOS: hostMacOS)
         case let .release(release): release.layout
         }
-        guard layout == base.builderLayout else {
-            throw PatcherError.invalidFormat("KernelManagement \(version) links \(layout.rawValue), and the \(base.id) recipe says \(base.builderLayout.rawValue)")
+        guard layout == expectedLayout else {
+            throw PatcherError.invalidFormat("KernelManagement \(version) links \(layout.rawValue), and the \(id) recipe says \(expectedLayout.rawValue)")
         }
         return source
     }
@@ -179,7 +195,18 @@ struct KernelCollectionToolchain {
 
     /// The toolchain of `version` in `cache`, prepared on first use.
     static func prepare(version: String, base: KernelCacheBase, cache: URL, log: (String) -> Void) throws -> KernelCollectionToolchain {
-        let source = try check(version: version, base: base)
+        try prepare(version: version, expectedLayout: base.builderLayout, id: base.id, cache: cache, log: log)
+    }
+
+    /// The toolchain of `version` in `cache`, prepared on first use.
+    static func prepare(
+        version: String,
+        expectedLayout: KernelCacheBase.BuilderLayout,
+        id: String,
+        cache: URL,
+        log: (String) -> Void,
+    ) throws -> KernelCollectionToolchain {
+        let source = try check(version: version, expectedLayout: expectedLayout, id: id)
         let directory = cache.appending(path: version)
         if let manifest = try? JSONDecoder().decode(Manifest.self, from: Data(contentsOf: directory.appending(path: manifestName))),
            manifest.revision == revision, manifest.kernelManagement == version

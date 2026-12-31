@@ -138,6 +138,7 @@ static void print_usage(const char *prog) {
            "  --sep-storage <path>        Override SEPStorage path (default: <fw-dir>/sep_storage.bin)\n"
            "  --opensep, --sep-rom <path> Override OpenSEP.bin path (default: <fw-dir>/OpenSEP.bin)\n"
            "  --config <path>             Machine config.plist path tag (for vphone-cli process tracking)\n"
+           "  --enable-feature <names>    Enable opt-in feature(s) for this boot (comma-separated; available: phyrw)\n"
            "  --wd <sec>                  Bounded watchdog seconds, 0 disables (default: 14)\n"
            "  -v, --verbose               Verbose VMM exit diagnostics\n"
            "  -h, --help                  Show this help\n%s", prog, VPHONE_MAX_AP_CPUS, vphone_blkio_options_help());
@@ -183,6 +184,10 @@ int vphone_hv_cli_main(int argc, char **argv) {
         else if (!strcmp(a, "--snapshot-load") && v) vphone_hv_g_snapshot_load_dir = argv[++i];
         else if (!strcmp(a, "--stdin-rx")) vphone_hv_g_enable_stdin_rx = true;
         else if (!strcmp(a, "-v") || !strcmp(a, "--verbose")) vphone_hv_g_verbose = true;
+        else if (!strcmp(a, "--enable-feature") && !v) {
+            fprintf(stderr, "[VMM] --enable-feature requires a feature name (available: phyrw)\n");
+            return 1;
+        }
         else if (!v) continue;
         else if (!strcmp(a, "--fw-dir")) vphone_hv_g_fw_dir = argv[++i];
         else if (!strcmp(a, "--rom")) vphone_hv_g_rom_path = argv[++i];
@@ -215,6 +220,29 @@ int vphone_hv_cli_main(int argc, char **argv) {
         else if (!strcmp(a, "--sep-storage")) vphone_hv_g_sep_storage_path = argv[++i];
         else if (!strcmp(a, "--opensep") || !strcmp(a, "--sep-rom")) vphone_hv_g_opensep_path = argv[++i];
         else if (!strcmp(a, "--config")) { vphone_hv_g_config_path = argv[++i]; (void)vphone_hv_g_config_path; }
+        else if (!strcmp(a, "--enable-feature")) {
+            const char *p = argv[++i];
+            if (!p || !p[0]) {
+                fprintf(stderr, "[VMM] --enable-feature requires a feature name (available: phyrw)\n");
+                return 1;
+            }
+            while (*p) {
+                const char *comma = strchr(p, ',');
+                size_t tok_len = comma ? (size_t)(comma - p) : strlen(p);
+                if (tok_len == 5U && memcmp(p, "phyrw", 5U) == 0) {
+                    vphone_hv_g_phys_rw = true;
+                } else {
+                    fprintf(stderr, "[VMM] Unknown feature '%.*s' (available: phyrw)\n", (int)tok_len, p);
+                    return 1;
+                }
+                if (!comma) break;
+                p = comma + 1;
+                if (!*p) {
+                    fprintf(stderr, "[VMM] Empty feature name in --enable-feature (available: phyrw)\n");
+                    return 1;
+                }
+            }
+        }
         else if (!strcmp(a, "--wd")) vphone_hv_g_wd_sec = atoi(argv[++i]);
         else if (!strcmp(a, "--width")) vphone_hv_g_width = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(a, "--height")) vphone_hv_g_height = (uint32_t)atoi(argv[++i]);
@@ -226,6 +254,10 @@ int vphone_hv_cli_main(int argc, char **argv) {
             for (int k = 0; k < 48; k++) { unsigned b = 0; if (sscanf(v + k * 2, "%2x", &b) != 1) return 1; vphone_hv_g_bmh[k] = (uint8_t)b; }
             i++;
         } else if (!strcmp(a, "--boot-manifest-hash")) return 1;
+    }
+    if (vphone_hv_g_dfu_mode && vphone_hv_g_phys_rw) {
+        fprintf(stderr, "[VMM] --enable-feature phyrw is unavailable with --dfu\n");
+        return 1;
     }
 
     int orig_net_fd = vphone_hv_g_net_fd;
@@ -247,9 +279,11 @@ int vphone_hv_cli_main(int argc, char **argv) {
 
     pthread_t wd_th; pthread_create(&wd_th, NULL, watchdog, NULL);
     cpu0_worker_arg_t c0 = { .vctx = &vctx, .entry_pa = sptm_entry_pa, .ba_pa = ba_pa, .stop_ui = run_gui, .rc = 0 };
+    vphone_hv_set_process_activity(true);
     if (run_gui) {
         pthread_t c0_th;
         if (pthread_create(&c0_th, NULL, cpu0_worker, &c0) != 0) {
+            vphone_hv_set_process_activity(false);
             atomic_store(&vphone_hv_g_clean_exit, 1); atomic_store(&vphone_hv_g_wd_fired, 1);
             pthread_join(wd_th, NULL);
             vphone_hv_teardown_engine(false);
@@ -264,6 +298,7 @@ int vphone_hv_cli_main(int argc, char **argv) {
         atomic_store(&vphone_hv_g_clean_exit, 1); atomic_store(&vphone_hv_g_wd_fired, 1);
         vphone_hv_vcpu_wake_waiters();
     }
+    vphone_hv_set_process_activity(false);
     pthread_join(wd_th, NULL);
     vphone_hv_teardown_engine(true);
     if (c0.rc == 0 && vphone_hv_last_disk_error() != 0) return 3; /* Acknowledged writes were lost */
