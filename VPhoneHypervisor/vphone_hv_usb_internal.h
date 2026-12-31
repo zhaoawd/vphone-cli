@@ -62,9 +62,10 @@ typedef enum {
     USB_TRANSPORT_NONE   = 0,
     USB_TRANSPORT_SIMPLE = 1,
     USB_TRANSPORT_PCI    = 2,
+    USB_TRANSPORT_NATIVE = 3,
 } usb_transport_t;
 
-/* Bus reset owed to a guest that was restored from a snapshot. */
+/* Bus reset required before enumeration, including a newly attached DRD. */
 typedef enum {
     USB_RESTORE_RESET_NONE    = 0,
     USB_RESTORE_RESET_PENDING = 1,
@@ -210,6 +211,9 @@ struct vphone_usb {
     vphone_usb_vq_ops_t vq_ops;
     void               *vq_ctx;
     bool                has_vq_ops;
+    vphone_usb_native_ops_t native_ops;
+    void               *native_ctx;
+    bool                native_enumerating;
 
     /* Active guest transport & enable registers */
     usb_transport_t     transport;

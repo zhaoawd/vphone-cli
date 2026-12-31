@@ -287,3 +287,35 @@ passed. Tests 8 and 21–23 passed with the board and test code compiled
 under ASan/UBSan and separately TSan. Tests 24–25 passed 20 runs under
 each configuration. The focused executable selects the additions with
 `--only-compat`. The original `--only-ans` selection is unchanged.
+
+### Integrated USB transport and reset
+
+The local callback path and the replug control are selected from
+`527cf3234..7f2cdbd8a`. The control passed on its first run. The first
+configuration read triggers a replug. A bulk IN spans another replug
+while OUT completes independently. The late IN reports no device and
+zero bytes. The test requires three resets, twelve control transfers,
+three bulk transfers and no VirtIO queue traffic.
+
+Two additional tests exposed distinct failures on this branch.
+
+- `test_usb_native_reset_isolation` first failed after legacy MMIO and
+  PCI writes changed the transport or disconnected it. Registration now
+  rejects incomplete tables, repeated registration and conflicting
+  transports. Legacy writes leave the registered controller unchanged,
+  including after a host reset. USB/IP export stays unavailable for
+  native callbacks. The repeat also covered a reset timeout and a
+  disconnect during a second reset before successful enumeration.
+- `test_usb_native_enum_replug` first observed a fourth descriptor
+  step after a replug at the third step, the language descriptor.
+  The scan now excludes another scan across callbacks. A pending reset
+  prevents further requests from that scan. The repeat stopped at the
+  third step, rejected nested enumeration and bulk traffic during the
+  replug, then enumerated the new attachment. Direct DRD requests
+  outside an active scan remain available for the board controls.
+
+The final `test-usb` and `test-usb-ip` runs passed, including the
+existing loopback export tests under ASan/UBSan and TSan. The three
+native cases passed 25 times with ASan/UBSan and 25 times with TSan
+using `UsbTransportTests --only-native`. All endpoints were synthetic.
+This stage introduced no launcher, external device or restore session.

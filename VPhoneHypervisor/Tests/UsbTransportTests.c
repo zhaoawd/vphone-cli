@@ -917,7 +917,239 @@ static void test_usbmux_pair_records(void) {
     assert(unlink(dir) == 0 && rmdir(root) == 0);
 }
 
-int main(void) {
+/* Native DRD callbacks may call back into the USB host and span a replug. */
+typedef struct {
+    vphone_usb_t *usb;
+    unsigned attach, step;
+    _Atomic bool reading, release;
+} native_drd_t;
+
+static int32_t native_reset(void *ctx, uint32_t timeout_ms) {
+    native_drd_t *d = ctx;
+    vphone_usb_stats_t stats;
+    vphone_usb_get_stats(d->usb, &stats); /* Would deadlock under usb->lock */
+    assert(!stats.connected && timeout_ms == 2000);
+    d->attach++;
+    d->step = 0;
+    return VPHONE_USB_STATUS_OK;
+}
+
+static int32_t native_control(void *ctx, const uint8_t setup[8], uint8_t *data,
+                              uint32_t timeout_ms, uint32_t *transferred) {
+    native_drd_t *d = ctx;
+    const uint8_t device[18] = {18, 1, 0, 2, 0, 0, 0, 64, 0xac, 5, (uint8_t)d->attach, 0x12, 0, 1, 0, 0, 0, 1};
+    const uint8_t config[] = {
+        9, 2, 32, 0, 1, 3, 0, 0x80, 50, 9, 4, 0, 0, 2, 0xff, 0xfe, 2, 0,
+        7, 5, 0x81, 2, 64, 0, 0, 7, 5, 2, 2, 64, 0, 0
+    };
+    assert(d->attach > 0 && timeout_ms > 0);
+    switch (d->step++) {
+    case 0:
+        assert(!memcmp(setup, (uint8_t[]){0x80, 6, 0, 1, 0, 0, 18, 0}, 8));
+        memcpy(data, device, sizeof(device));
+        *transferred = sizeof(device);
+        return VPHONE_USB_STATUS_OK;
+    case 1:
+        assert(!memcmp(setup, (uint8_t[]){0, 5, 1, 0, 0, 0, 0, 0}, 8) && !data);
+        return VPHONE_USB_STATUS_OK;
+    case 2:
+        assert(setup[3] == 3);
+        return VPHONE_USB_STATUS_PIPE_STALL;
+    case 3:
+        assert(setup[3] == 2 && (setup[6] | (setup[7] << 8)) >= (int)sizeof(config));
+        memcpy(data, config, sizeof(config));
+        *transferred = sizeof(config);
+        if (d->attach == 1) {
+            vphone_usb_native_connected(d->usb, false);
+            vphone_usb_native_connected(d->usb, true);
+        }
+        return VPHONE_USB_STATUS_OK;
+    default:
+        assert(false);
+        return VPHONE_USB_STATUS_IO_ERROR;
+    }
+}
+
+static int32_t native_bulk(void *ctx, uint8_t ep, uint8_t *data, uint32_t length,
+                           uint32_t timeout_ms, uint32_t *transferred) {
+    native_drd_t *d = ctx;
+    vphone_usb_stats_t stats;
+    vphone_usb_get_stats(d->usb, &stats);
+    assert(stats.connected && data);
+    if (ep == 0x81) {
+        assert(timeout_ms == UINT32_MAX);
+        atomic_store(&d->reading, true);
+        while (!atomic_load(&d->release)) usleep(1000);
+    } else if (ep == 2) {
+        assert(length == sizeof(mux_v2_hdr_t) + sizeof(mux_version_body_t));
+    } else {
+        assert(timeout_ms == USB_DEFAULT_TIMEOUT_MS);
+        *transferred = length + 1;
+        return VPHONE_USB_STATUS_OK;
+    }
+    *transferred = length;
+    return VPHONE_USB_STATUS_OK;
+}
+
+static void wait_native_attach(vphone_usb_t *usb, unsigned attach) {
+    uint64_t until = vphone_usb_int_monotonic_deadline_ns(3000);
+    pthread_mutex_lock(&usb->lock);
+    while (!usb->connected) {
+        assert(!vphone_usb_int_cond_timedwait_until(&usb->mux_rx_cv, &usb->lock, until));
+    }
+    assert(usb->pid == 0x1200 + attach && usb->mux_config_val == 3);
+    assert(usb->mux_ep_in == 0x81 && usb->mux_ep_out == 2 && usb->cur_config == 0);
+    assert(vphone_usb_int_is_usbmux_device_locked(usb));
+    pthread_mutex_unlock(&usb->lock);
+}
+
+static void test_usb_native_replug(void) {
+    vphone_usb_t *usb = vphone_usb_create(NULL, NULL, 0, NULL, NULL);
+    assert(usb);
+    native_drd_t d = {.usb = usb};
+    vphone_usb_native_ops_t ops = {native_control, native_bulk, native_reset};
+    assert(vphone_usb_set_native(usb, &ops, &d));
+    memset(&ops, 0, sizeof(ops)); /* Registration takes a copy */
+    assert(pthread_create(&usb->mux_rx_thread, NULL, vphone_usb_int_mux_rx_worker_main, usb) == 0);
+    usb->mux_rx_thread_running = true;
+    vphone_usb_native_connected(usb, true);
+    vphone_usb_native_connected(usb, true);
+    wait_native_attach(usb, 2); /* The first configuration callback unplugged the device */
+
+    uint8_t buf[64] = {0};
+    bulk_worker_t in = {.usb=usb, .ep=0x81, .buf=buf, .len=sizeof(buf), .timeout_ms=UINT32_MAX};
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, bulk_worker_main, &in));
+    for (int i = 0; i < 3000 && !atomic_load(&d.reading); i++) usleep(1000);
+    assert(atomic_load(&d.reading));
+    assert(vphone_usb_int_mux_send_version_packet(usb, 2));
+    uint32_t got = 1;
+    assert(vphone_usb_int_do_bulk_transfer(usb, 3, buf, sizeof(buf), 0, &got) == VPHONE_USB_STATUS_IO_ERROR);
+    assert(got == 0);
+    vphone_usb_native_connected(usb, false);
+    assert(vphone_usb_int_do_bulk_transfer(usb, 2, buf, sizeof(buf), 0, &got) == VPHONE_USB_STATUS_NO_DEVICE);
+    vphone_usb_native_connected(usb, true);
+    wait_native_attach(usb, 3);
+    atomic_store(&d.release, true);
+    assert(!pthread_join(thread, NULL));
+    assert(in.status == VPHONE_USB_STATUS_NO_DEVICE && in.xferred == 0);
+    vphone_usb_native_connected(usb, false);
+    vphone_usb_stats_t stats;
+    vphone_usb_get_stats(usb, &stats);
+    assert(!stats.connected && stats.resets == 3 && stats.ctrl_transfers == 12 && stats.bulk_transfers == 3);
+    assert(!stats.vq0_events && !stats.vq1_responses);
+    vphone_usb_destroy(usb);
+}
+
+static int32_t native_retry_reset(void *ctx, uint32_t timeout_ms) {
+    native_drd_t *d = ctx;
+    if (d->attach == 0) {
+        d->attach++;
+        return VPHONE_USB_STATUS_TIMEOUT;
+    }
+    if (d->attach == 1) {
+        d->attach++;
+        vphone_usb_native_connected(d->usb, false);
+        vphone_usb_native_connected(d->usb, true);
+        return VPHONE_USB_STATUS_OK;
+    }
+    return native_reset(ctx, timeout_ms);
+}
+
+static void test_usb_native_reset_isolation(void) {
+    vphone_usb_t *usb = vphone_usb_create(NULL, NULL, 0, NULL, NULL);
+    assert(usb);
+    native_drd_t d = {.usb = usb};
+    const vphone_usb_native_ops_t ops = {native_control, native_bulk, native_retry_reset};
+    const vphone_usb_native_ops_t incomplete = {.control = native_control, .bulk = native_bulk};
+    assert(!vphone_usb_set_native(NULL, &ops, &d));
+    assert(!vphone_usb_set_native(usb, NULL, &d));
+    assert(!vphone_usb_set_native(usb, &incomplete, &d));
+    assert(vphone_usb_set_native(usb, &ops, &d));
+    assert(!vphone_usb_set_native(usb, &ops, NULL));
+    vphone_usb_native_connected(usb, true);
+    assert(!vphone_usb_int_ensure_enumerated(usb)); /* Reset timed out. */
+    assert(usb->restore_reset == USB_RESTORE_RESET_PENDING && !usb->connected && !d.step);
+    assert(!vphone_usb_int_ensure_enumerated(usb)); /* Replug during the second reset. */
+    assert(usb->restore_reset == USB_RESTORE_RESET_PENDING && !usb->connected && !d.step);
+    assert(vphone_usb_int_ensure_enumerated(usb));
+    assert(usb->pid == 0x1203 && d.step == 4);
+    uint32_t got = 1;
+    assert(vphone_usb_int_do_bulk_transfer(usb, 2, NULL, 1, 0, &got) == VPHONE_USB_STATUS_INVALID);
+    assert(!got);
+
+    /* Only the local callbacks own the controller, even after reset. */
+    vphone_usb_mmio_write(usb, 0x400, 4, 1);
+    vphone_usb_mmio_write(usb, 0x404, 4, 1);
+    vphone_usb_mmio_write(usb, 0x420, 4, 1);
+    vphone_usb_pci_cfg_write(usb, 0, 1, 1);
+    assert(usb->transport == USB_TRANSPORT_NATIVE && usb->connected && !usb->disabled);
+    vphone_usb_export_status_t status;
+    vphone_usb_export_status(usb, &status);
+    assert(!status.ready && !status.listening);
+    vphone_usb_reset(usb);
+    assert(!vphone_usb_set_native(usb, &ops, NULL));
+    assert(!usb->connected && !usb->guest_present && !usb->mux_ep_in && !usb->mux_ep_out);
+    assert(!vphone_usb_int_ensure_enumerated(usb));
+    vphone_usb_native_connected(usb, true);
+    assert(vphone_usb_int_ensure_enumerated(usb) && usb->pid == 0x1204);
+    vphone_usb_native_connected(usb, false);
+    vphone_usb_destroy(usb);
+
+    vphone_usb_vq_ops_t vq = {.pop_vq = mock_pop_vq, .push_vq = mock_push_vq};
+    usb = vphone_usb_create(NULL, NULL, 0, &vq, NULL);
+    assert(usb && !vphone_usb_set_native(usb, &ops, NULL));
+    vphone_usb_destroy(usb);
+    usb = vphone_usb_create(NULL, NULL, 0, NULL, NULL);
+    assert(usb);
+    vphone_usb_mmio_write(usb, 0x400, 4, 1);
+    assert(!vphone_usb_set_native(usb, &ops, NULL) && usb->transport == USB_TRANSPORT_SIMPLE);
+    vphone_usb_destroy(usb);
+}
+
+static int32_t native_replug_during_string(void *ctx, const uint8_t setup[8], uint8_t *data,
+                                           uint32_t timeout_ms, uint32_t *transferred) {
+    native_drd_t *d = ctx;
+    int32_t status = native_control(ctx, setup, data, timeout_ms, transferred);
+    if (d->attach == 1 && setup[3] == 3) {
+        vphone_usb_native_connected(d->usb, false);
+        vphone_usb_native_connected(d->usb, true);
+        assert(!vphone_usb_int_ensure_enumerated(d->usb));
+        uint8_t buf[8];
+        uint32_t got = 1;
+        assert(vphone_usb_int_do_bulk_transfer(d->usb, 2, buf, sizeof(buf), 0, &got) == VPHONE_USB_STATUS_NO_DEVICE);
+        assert(!got);
+    }
+    return status;
+}
+
+static void test_usb_native_enum_replug(void) {
+    vphone_usb_t *usb = vphone_usb_create(NULL, NULL, 0, NULL, NULL);
+    native_drd_t d = {.usb = usb};
+    const vphone_usb_native_ops_t ops = {native_replug_during_string, native_bulk, native_reset};
+    assert(usb && vphone_usb_set_native(usb, &ops, &d));
+    vphone_usb_native_connected(usb, true);
+    assert(!vphone_usb_int_ensure_enumerated(usb));
+    /* The old scan must not request a configuration on the new attachment. */
+    assert(d.attach == 1 && d.step == 3 && usb->restore_reset == USB_RESTORE_RESET_PENDING);
+    assert(!usb->connected && !usb->mux_ep_in);
+    assert(vphone_usb_int_ensure_enumerated(usb) && d.attach == 2 && usb->pid == 0x1202);
+    vphone_usb_native_connected(usb, false);
+    vphone_usb_destroy(usb);
+}
+
+static void test_native_transport(void) {
+    test_usb_native_replug();
+    test_usb_native_reset_isolation();
+    test_usb_native_enum_replug();
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--only-native")) {
+        test_native_transport();
+        printf("UsbTransportTests: native tests passed\n");
+        return 0;
+    }
     test_vq_pop_and_push_safety();
     test_usb_late_pause_complete_does_not_abort_inflight_bulk();
     test_usb_vq0_drop_wakes_inflight_ep_in_with_io_error();
@@ -928,6 +1160,7 @@ int main(void) {
     test_usb_cond_timedwait_clamps_far_deadline();
     test_usb_restore_attach_resets_then_enumerates();
     test_usbmux_pair_records();
+    test_native_transport();
     printf("UsbTransportTests: all tests passed\n");
     return 0;
 }

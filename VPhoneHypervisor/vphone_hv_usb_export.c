@@ -583,7 +583,7 @@ bool vphone_usb_export_start(vphone_usb_t *usb, char *err_buf, size_t err_cap) {
 
     pthread_mutex_lock(&usb->lock);
     bool running = usb->usb_export != NULL;
-    bool present = vphone_usb_int_is_usbmux_device_locked(usb);
+    bool present = usb->transport != USB_TRANSPORT_NATIVE && vphone_usb_int_is_usbmux_device_locked(usb);
     pthread_mutex_unlock(&usb->lock);
     if (running) {
         pthread_mutex_unlock(&usb->export_lock);
@@ -646,7 +646,8 @@ void vphone_usb_export_status(vphone_usb_t *usb, vphone_usb_export_status_t *out
     if (!usb) return;
     pthread_mutex_lock(&usb->lock);
     if (usb->usb_export) *out = usb->usb_export->status;
-    out->ready = usb->exported || vphone_usb_int_is_usbmux_device_locked(usb);
+    out->ready = usb->transport != USB_TRANSPORT_NATIVE &&
+                 (usb->exported || vphone_usb_int_is_usbmux_device_locked(usb));
     pthread_mutex_unlock(&usb->lock);
 }
 

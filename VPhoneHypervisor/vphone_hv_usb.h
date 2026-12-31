@@ -170,6 +170,17 @@ typedef struct {
     void (*irq_config)(void *ctx);
 } vphone_usb_vq_ops_t;
 
+/* Synchronous DRD transfers for the local usbmuxd. EP0 and resets are
+ * serialized, and bulk endpoints may run concurrently. The callbacks run
+ * without the controller lock and return VPHONE_USB_STATUS_* values. */
+typedef struct {
+    int32_t (*control)(void *ctx, const uint8_t setup[8], uint8_t *data,
+                       uint32_t timeout_ms, uint32_t *transferred);
+    int32_t (*bulk)(void *ctx, uint8_t endpoint, uint8_t *data, uint32_t length,
+                    uint32_t timeout_ms, uint32_t *transferred);
+    int32_t (*reset)(void *ctx, uint32_t timeout_ms);
+} vphone_usb_native_ops_t;
+
 typedef struct {
     uint64_t ctrl_transfers;
     uint64_t bulk_transfers;
@@ -202,6 +213,14 @@ vphone_usb_t *vphone_usb_create(const char *usb_sock_path,
 
 /* Destroy the USB controller, stopping all server threads and unlinking sockets. */
 void vphone_usb_destroy(vphone_usb_t *usb);
+
+/* Register once after creation without a recovery RPC socket or VirtIO
+ * callbacks. Returns false on conflict or an incomplete callback table.
+ * The table is copied. Keep ctx alive until destroy returns.
+ * On removal, wake pending transfers (including indefinite bulk IN) in the
+ * DRD implementation and report disconnected before destroying the USB host. */
+bool vphone_usb_set_native(vphone_usb_t *usb, const vphone_usb_native_ops_t *ops, void *ctx);
+void vphone_usb_native_connected(vphone_usb_t *usb, bool connected);
 
 /* Attach guest RAM window for SimpleVirtioDevice MMIO descriptor DMA (0x30100000). */
 void vphone_usb_set_guest_ram(vphone_usb_t *usb, uint8_t *ram,

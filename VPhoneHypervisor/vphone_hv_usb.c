@@ -301,6 +301,36 @@ fail:
     return NULL;
 }
 
+bool vphone_usb_set_native(vphone_usb_t *usb, const vphone_usb_native_ops_t *ops, void *ctx) {
+    if (!usb || !ops || !ops->control || !ops->bulk || !ops->reset) return false;
+    pthread_mutex_lock(&usb->lock);
+    bool available = !usb->usb_sock_path && !usb->has_vq_ops && usb->transport == USB_TRANSPORT_NONE &&
+                     !usb->usb_export && !usb->exported && !usb->disabled && !atomic_load(&usb->stop);
+    if (available) {
+        usb->native_ops = *ops;
+        usb->native_ctx = ctx;
+        usb->transport = USB_TRANSPORT_NATIVE;
+    }
+    pthread_mutex_unlock(&usb->lock);
+    return available;
+}
+
+void vphone_usb_native_connected(vphone_usb_t *usb, bool connected) {
+    if (!usb) return;
+    pthread_mutex_lock(&usb->lock);
+    if (usb->transport == USB_TRANSPORT_NATIVE && !atomic_load(&usb->stop) &&
+        usb->guest_present != connected) {
+        if (connected) {
+            usb->guest_present = true;
+            usb->restore_reset = USB_RESTORE_RESET_PENDING;
+            pthread_cond_broadcast(&usb->mux_rx_cv);
+        } else {
+            vphone_usb_int_disconnect_locked(usb);
+        }
+    }
+    pthread_mutex_unlock(&usb->lock);
+}
+
 void vphone_usb_destroy(vphone_usb_t *usb) {
     if (!usb) return;
 
@@ -408,7 +438,7 @@ void vphone_usb_reset(vphone_usb_t *usb) {
     usb->simple_status = 0U;
     usb->simple_qsel = 0U;
     usb->disabled = 0U;
-    usb->transport = USB_TRANSPORT_NONE;
+    if (usb->transport != USB_TRANSPORT_NATIVE) usb->transport = USB_TRANSPORT_NONE;
     vphone_usb_int_disconnect_locked(usb);
     pthread_mutex_unlock(&usb->lock);
 }

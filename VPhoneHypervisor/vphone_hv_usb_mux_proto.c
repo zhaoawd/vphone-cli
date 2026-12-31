@@ -141,7 +141,7 @@ void *vphone_usb_int_mux_rx_worker_main(void *arg) {
         uint8_t ep_in = 0;
         uint8_t ep_out = 0;
         while (!atomic_load(&usb->stop)) {
-            want_enum = (usb->transport == USB_TRANSPORT_PCI) &&
+            want_enum = (usb->transport == USB_TRANSPORT_PCI || usb->transport == USB_TRANSPORT_NATIVE) &&
                         usb->guest_present && !usb->disabled && !usb->connected;
             ep_in = usb->mux_ep_in;
             ep_out = usb->mux_ep_out;

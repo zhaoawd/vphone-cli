@@ -430,9 +430,13 @@ void vphone_usb_mmio_write(vphone_usb_t *usb, uint64_t off, uint32_t size, uint6
     if (!usb) return;
     (void)size;
 
+    pthread_mutex_lock(&usb->lock);
+    if (usb->transport == USB_TRANSPORT_NATIVE) {
+        pthread_mutex_unlock(&usb->lock);
+        return;
+    }
     switch (off) {
     case 0x400: {
-        pthread_mutex_lock(&usb->lock);
         uint32_t nv = (uint32_t)val;
         usb->simple_enable = nv;
         if (nv == 0U) {
@@ -448,7 +452,6 @@ void vphone_usb_mmio_write(vphone_usb_t *usb, uint64_t off, uint32_t size, uint6
         break;
     }
     case 0x404: {
-        pthread_mutex_lock(&usb->lock);
         uint32_t nv = (uint32_t)val;
         usb->simple_status = nv;
         if (nv == 0U) {
@@ -463,7 +466,6 @@ void vphone_usb_mmio_write(vphone_usb_t *usb, uint64_t off, uint32_t size, uint6
         break;
     }
     case 0x408: {
-        pthread_mutex_lock(&usb->lock);
         uint32_t qsel = usb->simple_qsel;
         bool active = (usb->simple_enable != 0U) && (usb->simple_status != 0U) && !usb->disabled;
         if (!active) {
@@ -489,7 +491,6 @@ void vphone_usb_mmio_write(vphone_usb_t *usb, uint64_t off, uint32_t size, uint6
         break;
     }
     case 0x410: {
-        pthread_mutex_lock(&usb->lock);
         if (val < VPHONE_USB_NUM_QUEUES) {
             usb->simple_qsel = (uint32_t)val;
         }
@@ -497,7 +498,6 @@ void vphone_usb_mmio_write(vphone_usb_t *usb, uint64_t off, uint32_t size, uint6
         break;
     }
     case 0x420: {
-        pthread_mutex_lock(&usb->lock);
         if ((val & 0xffU) != 0U) {
             usb->disabled = 1U;
             vphone_usb_int_disconnect_locked(usb);
@@ -508,6 +508,7 @@ void vphone_usb_mmio_write(vphone_usb_t *usb, uint64_t off, uint32_t size, uint6
         break;
     }
     default:
+        pthread_mutex_unlock(&usb->lock);
         break;
     }
 }
@@ -528,6 +529,10 @@ uint32_t vphone_usb_pci_cfg_read(vphone_usb_t *usb, uint32_t off, uint32_t size)
 void vphone_usb_pci_cfg_write(vphone_usb_t *usb, uint32_t off, uint32_t size, uint32_t val) {
     if (!usb || off != 0U || size == 0U) return;
     pthread_mutex_lock(&usb->lock);
+    if (usb->transport == USB_TRANSPORT_NATIVE) {
+        pthread_mutex_unlock(&usb->lock);
+        return;
+    }
     if ((val & 0xffU) != 0U) {
         usb->disabled = 1U;
         vphone_usb_int_disconnect_locked(usb);

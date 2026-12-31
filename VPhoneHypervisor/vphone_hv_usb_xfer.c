@@ -95,6 +95,35 @@ static void wait_for_pause(vphone_usb_t *usb, usb_ep_slot_t *slot, bool for_expo
     pthread_mutex_unlock(&usb->lock);
 }
 
+static bool native_current_locked(const vphone_usb_t *usb, uint32_t generation) {
+    return usb->transport == USB_TRANSPORT_NATIVE && usb->generation == generation &&
+           usb->guest_present && !usb->disabled && !usb->exported && !atomic_load(&usb->stop);
+}
+
+/* The DRD owns the transfer until the callback returns. An unplug/replug
+ * invalidates its result even if the endpoint is already present again. */
+static int32_t native_transfer_locked(vphone_usb_t *usb, const usb_setup_pkt_t *setup,
+                                      uint8_t ep, uint8_t *data, uint32_t length,
+                                      uint32_t timeout_ms, uint32_t *out_transferred) {
+    uint32_t generation = usb->generation, transferred = 0;
+    if (!native_current_locked(usb, generation)) return VPHONE_USB_STATUS_NO_DEVICE;
+    /* Low-level DRD requests can precede usbmux enumeration. During a scan
+     * only EP0 may run, and a new attachment must first receive its reset. */
+    if (usb->native_enumerating && !usb->connected && (!setup || usb->restore_reset != USB_RESTORE_RESET_NONE))
+        return VPHONE_USB_STATUS_NO_DEVICE;
+    if (length && !data) return VPHONE_USB_STATUS_INVALID;
+    pthread_mutex_unlock(&usb->lock);
+    int32_t status = setup
+        ? usb->native_ops.control(usb->native_ctx, (const uint8_t *)setup, data, timeout_ms, &transferred)
+        : usb->native_ops.bulk(usb->native_ctx, ep, data, length, timeout_ms, &transferred);
+    pthread_mutex_lock(&usb->lock);
+    if (!native_current_locked(usb, generation)) return VPHONE_USB_STATUS_NO_DEVICE;
+    if (status != VPHONE_USB_STATUS_OK) return status;
+    if (transferred > length) return VPHONE_USB_STATUS_IO_ERROR;
+    if (out_transferred) *out_transferred = transferred;
+    return VPHONE_USB_STATUS_OK;
+}
+
 static int32_t control_transfer(vphone_usb_t *usb, bool for_export,
                                 uint8_t bm_request_type, uint8_t b_request,
                                 uint16_t w_value, uint16_t w_index,
@@ -128,6 +157,14 @@ static int32_t control_transfer(vphone_usb_t *usb, bool for_export,
         pthread_mutex_unlock(&usb->lock);
         pthread_mutex_unlock(&usb->xfer_lock);
         return VPHONE_USB_STATUS_NO_DEVICE;
+    }
+
+    if (usb->transport == USB_TRANSPORT_NATIVE) {
+        int32_t st = native_transfer_locked(usb, &setup, 0, data, w_length, timeout_ms, out_transferred);
+        pthread_mutex_unlock(&usb->lock);
+        pthread_mutex_unlock(&usb->xfer_lock);
+        atomic_fetch_add_explicit(&usb->stat_ctrl, 1ULL, memory_order_relaxed);
+        return st;
     }
 
     slot->generation++;
@@ -219,6 +256,16 @@ static int32_t bulk_transfer(vphone_usb_t *usb, bool for_export,
     if (slot->in_flight || slot->pause_pending) {
         pthread_mutex_unlock(&usb->lock);
         return VPHONE_USB_STATUS_IO_ERROR;
+    }
+
+    if (usb->transport == USB_TRANSPORT_NATIVE) {
+        slot->in_flight = true;
+        slot->completed = slot->cancelled = false;
+        int32_t st = native_transfer_locked(usb, NULL, endpoint, data, length, timeout_ms, out_transferred);
+        slot->in_flight = false;
+        pthread_mutex_unlock(&usb->lock);
+        atomic_fetch_add_explicit(&usb->stat_bulk, 1ULL, memory_order_relaxed);
+        return st;
     }
 
     slot->generation++;
@@ -314,6 +361,23 @@ static int32_t bus_reset(vphone_usb_t *usb, bool for_export, uint32_t timeout_ms
         pthread_mutex_unlock(&usb->lock);
         pthread_mutex_unlock(&usb->xfer_lock);
         return VPHONE_USB_STATUS_NO_DEVICE;
+    }
+
+    if (usb->transport == USB_TRANSPORT_NATIVE) {
+        uint32_t generation = usb->generation;
+        pthread_mutex_unlock(&usb->lock);
+        int32_t st = for_export ? VPHONE_USB_STATUS_NO_DEVICE : usb->native_ops.reset(usb->native_ctx, timeout_ms);
+        pthread_mutex_lock(&usb->lock);
+        if (!native_current_locked(usb, generation)) {
+            st = VPHONE_USB_STATUS_NO_DEVICE;
+        } else if (st == VPHONE_USB_STATUS_OK && usb->connected) {
+            vphone_usb_int_disconnect_locked(usb);
+            usb->guest_present = true;
+        }
+        pthread_mutex_unlock(&usb->lock);
+        pthread_mutex_unlock(&usb->xfer_lock);
+        atomic_fetch_add_explicit(&usb->stat_resets, 1ULL, memory_order_relaxed);
+        return st;
     }
 
     usb->reset_in_flight = true;
@@ -436,7 +500,11 @@ static bool usb_read_string_ascii(vphone_usb_t *usb, uint8_t idx, uint16_t langi
     return true;
 }
 
-static void usb_parse_config_for_mux(vphone_usb_t *usb, const uint8_t *cfg, uint32_t len) {
+typedef struct {
+    uint8_t config, ep_in, ep_out;
+} usb_mux_config_t;
+
+static void usb_parse_config_for_mux(usb_mux_config_t *mux, const uint8_t *cfg, uint32_t len) {
     if (!cfg || len < 9U || cfg[1] != 0x02U) return;
     uint8_t cfg_val = cfg[5];
     bool in_mux_intf = false;
@@ -469,38 +537,26 @@ static void usb_parse_config_for_mux(vphone_usb_t *usb, const uint8_t *cfg, uint
     }
 
     if (ep_in != 0 && ep_out != 0) {
-        pthread_mutex_lock(&usb->lock);
-        usb->mux_config_val = cfg_val;
-        usb->mux_ep_in = ep_in;
-        usb->mux_ep_out = ep_out;
-        pthread_mutex_unlock(&usb->lock);
+        *mux = (usb_mux_config_t){cfg_val, ep_in, ep_out};
     }
 }
 
-bool vphone_usb_int_ensure_enumerated(vphone_usb_t *usb) {
-    pthread_mutex_lock(&usb->lock);
-    bool present = usb->guest_present && !usb->disabled;
-    bool already = usb->enumerated && usb->connected;
-    usb_restore_reset_t restore_reset = usb->restore_reset;
-    if (present && restore_reset == USB_RESTORE_RESET_PENDING) {
-        usb->restore_reset = USB_RESTORE_RESET_RUNNING;
-    }
-    pthread_mutex_unlock(&usb->lock);
-
-    if (!present) return false;
-    if (already) return true;
-    if (restore_reset == USB_RESTORE_RESET_RUNNING) return false; /* Another thread is resetting the bus */
+static bool enumerate_present(vphone_usb_t *usb, bool native, uint32_t generation,
+                              usb_restore_reset_t restore_reset) {
     if (restore_reset == USB_RESTORE_RESET_PENDING) {
         bool reset_ok = vphone_usb_int_do_bus_reset(usb, 2000) == VPHONE_USB_STATUS_OK;
         pthread_mutex_lock(&usb->lock);
-        if (usb->restore_reset == USB_RESTORE_RESET_RUNNING) {
+        if (native && !native_current_locked(usb, generation)) {
+            /* The new attachment owns the pending reset. */
+            reset_ok = false;
+        } else if (usb->restore_reset == USB_RESTORE_RESET_RUNNING) {
             usb->restore_reset = reset_ok ? USB_RESTORE_RESET_NONE : USB_RESTORE_RESET_PENDING;
         }
         pthread_mutex_unlock(&usb->lock);
         /* Never enumerate without it: AppleVirtIOUSBDeviceController panics ("not implemented")
          * on a transfer for an endpoint that still has one from before the snapshot. */
         if (!reset_ok) return false;
-        fprintf(stderr, "[USB] guest acknowledged the bus reset it still owed\n");
+        if (!native) fprintf(stderr, "[USB] guest acknowledged the bus reset it still owed\n");
     }
 
     uint8_t dev_desc[18];
@@ -511,6 +567,8 @@ bool vphone_usb_int_ensure_enumerated(vphone_usb_t *usb) {
     if (st != VPHONE_USB_STATUS_OK || got < 18U || dev_desc[1] != 0x01U) {
         return false;
     }
+    if (native && vphone_usb_int_do_control_transfer(usb, 0, 0x05, 1, 0, NULL, 0, 2000, NULL)
+                  != VPHONE_USB_STATUS_OK) return false;
 
     uint16_t vid = (uint16_t)dev_desc[8] | ((uint16_t)dev_desc[9] << 8);
     uint16_t pid = (uint16_t)dev_desc[10] | ((uint16_t)dev_desc[11] << 8);
@@ -539,6 +597,7 @@ bool vphone_usb_int_ensure_enumerated(vphone_usb_t *usb) {
     parse_ecid_from_serial(serial, &parsed_ecid);
 
     /* Inspect configuration descriptors if normal/mux mode to locate AppleUSBDeviceMux pipes */
+    usb_mux_config_t mux = {0};
     if (!vphone_usb_int_is_boot_mode_pid(pid) && num_cfgs > 0) {
         for (uint8_t ci = 0; ci < num_cfgs && ci < 8U; ci++) {
             uint8_t cfg_buf[USB_MAX_ENUM_DESC];
@@ -546,14 +605,18 @@ bool vphone_usb_int_ensure_enumerated(vphone_usb_t *usb) {
             if (vphone_usb_int_do_control_transfer(usb, 0x80, 0x06, (uint16_t)(0x0200U | ci), 0,
                                                    cfg_buf, sizeof(cfg_buf), 1000, &got) == VPHONE_USB_STATUS_OK &&
                 got >= 9U) {
-                usb_parse_config_for_mux(usb, cfg_buf, got);
+                usb_parse_config_for_mux(&mux, cfg_buf, got);
             }
         }
     }
 
     pthread_mutex_lock(&usb->lock);
-    if (usb->guest_present && !usb->disabled) {
+    bool current = !native || native_current_locked(usb, generation);
+    if (usb->guest_present && !usb->disabled && current) {
         bool was_connected = usb->connected;
+        usb->mux_config_val = mux.config;
+        usb->mux_ep_in = mux.ep_in;
+        usb->mux_ep_out = mux.ep_out;
         usb->vid = vid;
         usb->pid = pid;
         usb->bcd_device = bcd;
@@ -568,7 +631,33 @@ bool vphone_usb_int_ensure_enumerated(vphone_usb_t *usb) {
             pthread_cond_broadcast(&usb->mux_rx_cv);
         }
     }
-    bool ok = usb->connected;
+    bool ok = current && usb->connected;
     pthread_mutex_unlock(&usb->lock);
+    return ok;
+}
+
+bool vphone_usb_int_ensure_enumerated(vphone_usb_t *usb) {
+    pthread_mutex_lock(&usb->lock);
+    bool present = usb->guest_present && !usb->disabled;
+    bool already = usb->enumerated && usb->connected;
+    bool native = usb->transport == USB_TRANSPORT_NATIVE;
+    uint32_t generation = usb->generation;
+    usb_restore_reset_t reset = usb->restore_reset;
+    if (!present || already || reset == USB_RESTORE_RESET_RUNNING || usb->native_enumerating) {
+        pthread_mutex_unlock(&usb->lock);
+        return present && already;
+    }
+    /* Keep the scan exclusive across callbacks. A replug marks reset pending,
+     * so optional descriptor reads cannot reach the replacement device. */
+    if (native) usb->native_enumerating = true;
+    if (reset == USB_RESTORE_RESET_PENDING) usb->restore_reset = USB_RESTORE_RESET_RUNNING;
+    pthread_mutex_unlock(&usb->lock);
+
+    bool ok = enumerate_present(usb, native, generation, reset);
+    if (native) {
+        pthread_mutex_lock(&usb->lock);
+        usb->native_enumerating = false;
+        pthread_mutex_unlock(&usb->lock);
+    }
     return ok;
 }
