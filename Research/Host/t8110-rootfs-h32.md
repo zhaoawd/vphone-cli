@@ -2,15 +2,15 @@
 
 ## Scope
 
-This review uses only
+The first integration at `4f0f77fe5` uses
 [`527cf3234`](https://github.com/zhaoawd/vphone-cli/blob/527cf32349ecf84a24df4ffbbe75c7309bc51280/Research/Host/t8110-rootfs-h32.md)
 on top of `8e8c76e2b`. The integration retains the H31 CLI, session,
 vCPU and boot paths, including its boot test executable and
 `APEntry.zsh`. The H32 changes under review are the shared ANS2
 device, temporary-disk tests, APFS metadata reader and read-only
 inventory. The original H32 report and its acceptance criteria
-remain in the fixed merge parent. No subsequent H32 changes are
-included.
+remain in the fixed merge parent. The [separate review](#review-of-the-independent-continuation)
+at the end covers selected device changes from its immediate successor.
 
 ## Evidence from the fixed commit
 
@@ -223,3 +223,67 @@ and alpha-blend comparisons retained a maximum channel difference
 of one. The additional cases checked 45,280 active pixels per
 backend and left padding unchanged. Both optional live worker
 inputs remained disabled in the board tests.
+
+## Review of the independent continuation
+
+The second review compares the fixed commit above with its direct child,
+[`7f2cdbd8a`](https://github.com/zhaoawd/vphone-cli/blob/7f2cdbd8a4966a939e8b955b20603ee05117f9e9/Research/Host/t8110-rootfs-h32.md).
+The independent session used different guest execution and boot code.
+This integration retains the earlier launch, boot and vCPU paths. It
+uses selected controller code and synthetic tests only. It does not
+start the guest, use a physical USB device or run a restore session.
+
+### Independent observations
+
+Both six-core Test 3G logs report `data=1 stable=1`, a controlled stop,
+exit 0, zero I/O and queue errors, and zero unhandled MMIO and system
+register accesses. The acceptance interval in both logs is **10 seconds**.
+The source report also records an earlier standard run with a
+`pset0.lock` timeout. Its cause has not been established in this review.
+Both failures at `527cf3234` remain recorded above.
+
+| Independent build | Log and lines under `h32-cont/` | ANS2 reads / writes | Test 3G |
+| --- | --- | ---: | --- |
+| Standard | `reg-std-p0.log` 104–106 | 2,522 / 1 | Pass |
+| ASan and UBSan | `reg-full-p0.log` 112–114 | 2,462 / 28 | Pass |
+
+Both short runs list zero spawn reports for logd, notifyd, trustd and
+backboardd. A **separate** 300-second observation in
+`rootfs-daemons-tcrguard-300s.log` records 52 distinct services entering
+the running state, including SpringBoard at line 2173. Lines 2677–2678
+report `frames=0` and `scanouts=(0/0)`. These logs establish neither a
+visible desktop nor interactive use. None of the three observations is a
+boot result for the integration branch.
+
+### Integrated ANS2 concurrency and cold reset
+
+The selected controller and Flush test changes come from
+`527cf3234..7f2cdbd8a`. The integration also uses the ANS mutex for
+the stepped first read, power transitions, SART, the existing cold
+reset, media attachment and the complete ANS statistics. Board and
+ANS statistics are sampled under separate locks. They are not a
+single atomic snapshot. The optional completion trace measures host
+ticks for command execution including a deferred read when it runs.
+
+- New Test 24 first failed with `PMGR reads blocked by ANS2 fsync`
+  after Tests 1–23 passed. The probe holds only the submitting thread's
+  synchronization of an unlinked test file. The original five-second
+  guard remains. With the separate ANS lock both PMGR reads completed
+  before the test released the Flush. A second pass starts cold reset
+  during the held Flush, observes the display sink epoch advance, then
+  releases the operation. Both passes check the completion ID and status,
+  cumulative counters, cleared ready bit and deasserted NVMe line.
+- New Test 25 first failed with `stale HELLO interrupt survived reset
+  in the ANS wake callback`. The callback reset the controller during
+  the first line update. Remaining bits of the earlier interrupt mask
+  were subsequently applied. The integration now updates the ANS lines
+  together under the AIC lock before releasing the controller mutex
+  and invoking the wake callback. The repeat found both FIFOs empty,
+  the four corresponding AIC levels correct and a fresh HELLO exchange.
+
+The 25-test run passed. Lines for Tests 1–23 matched the original
+integration archive exactly. The three-process coprocessor control also
+passed. Tests 8 and 21–23 passed with the board and test code compiled
+under ASan/UBSan and separately TSan. Tests 24–25 passed 20 runs under
+each configuration. The focused executable selects the additions with
+`--only-compat`. The original `--only-ans` selection is unchanged.

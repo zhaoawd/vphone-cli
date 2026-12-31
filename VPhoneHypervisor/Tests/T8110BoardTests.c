@@ -45,6 +45,8 @@
 
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOSurface/IOSurface.h>
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <libkern/OSCacheControl.h>
 #include <libproc.h>
@@ -55,6 +57,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -3274,7 +3277,156 @@ static void test23_ans_transfer_limits(void) {
     printf("[PASS] Test 23: ANS2 MDTS 5 and 7, exact limit and one block over across cold reset\n");
 }
 
+/* Pause only the submitting thread's fsync of the unlinked scratch image.
+ * The timeout releases the old board-wide lock on failure. Success requires
+ * a handshake, independent of the duration of the actual disk operation. */
+typedef struct {
+    vphone_t8110_board_t *board;
+    struct stat disk;
+    dispatch_semaphore_t entered, resume;
+    bool timed_out;
+} h32_flush_probe_t;
+
+static _Thread_local h32_flush_probe_t *h32_active_flush;
+
+/* Board code is linked into this executable, so dyld's __interpose section
+ * does not redirect its calls. Resolve the system implementation explicitly. */
+int fsync(int fd) {
+    int (*system_fsync)(int) = dlsym(RTLD_NEXT, "fsync");
+    CHECK(system_fsync != NULL, "find system fsync");
+    h32_flush_probe_t *p = h32_active_flush;
+    struct stat file;
+    if (p && fstat(fd, &file) == 0 && file.st_dev == p->disk.st_dev && file.st_ino == p->disk.st_ino) {
+        h32_active_flush = NULL;
+        dispatch_semaphore_signal(p->entered);
+        p->timed_out = dispatch_semaphore_wait(p->resume, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0;
+    }
+    return system_fsync(fd);
+}
+
+static void *h32_submit_flush(void *arg) {
+    h32_flush_probe_t *p = arg;
+    h32_active_flush = p;
+    h32_ans_reg(p->board, 0x24910, 4, 0U);
+    h32_active_flush = NULL;
+    return NULL;
+}
+
+static void *h32_reset_during_flush(void *arg) {
+    CHECK(vphone_t8110_board_cold_reset(arg, NULL) == 0, "cold reset during Flush");
+    return NULL;
+}
+
+static void h32_check_flush_isolation(vphone_t8110_board_t *b, int fd, uint8_t *sq,
+                                      const uint8_t *cq, bool reset_during_flush) {
+    h32_flush_probe_t p = {
+        .board = b, .entered = dispatch_semaphore_create(0), .resume = dispatch_semaphore_create(0),
+    };
+    CHECK(p.entered && p.resume && fstat(fd, &p.disk) == 0, "set up ANS2 Flush probe");
+    h32_ans_reg(b, 0x100c, 4, 0U);
+    h32_ans_reg(b, 0x28118, 4, 0U);
+    memset(sq, 0, 64); /* Flush namespace 1 with a unique command ID. */
+    h27_put_le32(sq, 0x1234U << 16);
+    h27_put_le32(sq + 4, 1U);
+    pthread_t submitter;
+    CHECK(!pthread_create(&submitter, NULL, h32_submit_flush, &p), "start ANS2 Flush");
+    CHECK(!dispatch_semaphore_wait(p.entered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)),
+          "ANS2 Flush did not reach fsync of the scratch disk");
+    uint64_t value;
+    bool ok = vphone_t8110_board_mmio_read(b, VPHONE_T8110_PMGR_PCPM_CTL_BASE + 0x588, 4, &value) &&
+              vphone_t8110_board_mmio_read(b, VPHONE_T8110_PMGR_PCPM_CTL_BASE + 0x20, 4, &value);
+    pthread_t resetter;
+    if (reset_during_flush) {
+        /* The display sink advances under its own lock before reset can
+         * acquire the ANS lock. Check for actual overlap with fsync. */
+        vphone_display_sink_t *sink = vphone_t8110_board_display_sink(b);
+        uint64_t epoch = vphone_display_sink_epoch(sink);
+        CHECK(!pthread_create(&resetter, NULL, h32_reset_during_flush, b), "start reset during Flush");
+        uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 3 * NSEC_PER_SEC;
+        while (vphone_display_sink_epoch(sink) == epoch && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline)
+            usleep(100);
+        ok = ok && vphone_display_sink_epoch(sink) > epoch;
+    }
+    dispatch_semaphore_signal(p.resume);
+    CHECK(!pthread_join(submitter, NULL), "join ANS2 Flush");
+    if (reset_during_flush) CHECK(!pthread_join(resetter, NULL), "join reset during Flush");
+    dispatch_release(p.entered);
+    dispatch_release(p.resume);
+    CHECK(ok && !p.timed_out, "PMGR or display reset blocked by ANS2 fsync");
+    CHECK((h27_get_le32(cq + 12) & 0xfffeffffU) == 0x1234U, "ANS2 Flush completion status or CID");
+}
+
+static void test24_ans_flush_isolation(void) {
+    const uint64_t base = VPHONE_T8110_DRAM_BASE;
+    char path[] = "/tmp/vphone_t8110_flush_XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0 && ftruncate(fd, 4 * 4096) == 0, "create ANS flush fixture");
+    const vphone_t8110_board_config_t cfg = {
+        .dram_base = base, .dram_size = 2U << 20, .headless_cpu_sink = true, .ans_disk_path = path,
+    };
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, NULL, 0);
+    CHECK(!unlink(path) && b, "attach temporary ANS flush image");
+    uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(b));
+    for (unsigned pass = 0; pass < 2; pass++) {
+        ans_enable_io_queues(b, base, 0);
+        memset(ram + 0xc000, 0, 64);
+        h32_check_flush_isolation(b, fd, ram + 0x8000, ram + 0xc000, pass != 0);
+        if (!pass) CHECK(vphone_t8110_board_cold_reset(b, NULL) == 0, "reset before acknowledging Flush");
+        uint64_t ready = 1;
+        CHECK(!vphone_t8110_aic2_line_refcount(vphone_t8110_board_aic2(b), VPHONE_T8110_IRQ_ANS_NVME) &&
+              vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_NVME_BASE + 0x1c, 4, &ready) && !ready,
+              "controller still ready after Flush and reset");
+        vphone_t8110_board_stats_t stats;
+        vphone_t8110_board_get_stats(b, &stats);
+        CHECK(stats.cold_resets == pass + 1 && stats.ans_nvme_cmds == pass + 1 &&
+              !stats.ans_nvme_io_errors && !stats.ans_nvme_queue_errors,
+              "wrong Flush counts after reset %u", pass);
+    }
+    vphone_t8110_board_destroy(b);
+    close(fd);
+    printf("[PASS] Test 24: PMGR reads during ANS2 Flush before and after cold reset\n");
+}
+
+static void reset_on_ans_wake(void *ctx) {
+    vphone_t8110_board_t *b = ctx;
+    vphone_t8110_aic2_set_wake_cb(vphone_t8110_board_aic2(b), NULL, NULL);
+    CHECK(vphone_t8110_board_cold_reset(b, NULL) == 0, "reset during ANS wake callback");
+}
+
+/* A wake callback can reset the board before the remaining bits of a
+ * previously sampled interrupt mask have been published. */
+static void test25_ans_irq_reset(void) {
+    const vphone_t8110_board_config_t cfg = {
+        .dram_base = VPHONE_T8110_DRAM_BASE, .dram_size = 2U << 20, .headless_cpu_sink = true,
+    };
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, NULL, 0);
+    CHECK(b, "create ANS callback board");
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(b);
+    const uint32_t irq = VPHONE_T8110_IRQ_ANS_ASC_1;
+    CHECK(vphone_t8110_aic2_write(aic, 0x14, 1) &&
+          vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + 4 * (irq / 32), 1U << (irq % 32)),
+          "unmask ANS A2I empty");
+    vphone_t8110_aic2_set_wake_cb(aic, reset_on_ans_wake, b);
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_ANS_ASC0_BASE + 0x44, 4, 0x10), "request HELLO");
+    vphone_t8110_board_stats_t stats;
+    vphone_t8110_board_get_stats(b, &stats);
+    CHECK(stats.cold_resets == 1 && !stats.ans_rtkit_ready, "missing reset from ANS wake callback");
+    CHECK(!vphone_t8110_aic2_line_refcount(aic, VPHONE_T8110_IRQ_ANS_ASC_0) &&
+          vphone_t8110_aic2_line_refcount(aic, VPHONE_T8110_IRQ_ANS_ASC_1) == 1 &&
+          !vphone_t8110_aic2_line_refcount(aic, VPHONE_T8110_IRQ_ANS_ASC_2) &&
+          vphone_t8110_aic2_line_refcount(aic, VPHONE_T8110_IRQ_ANS_ASC_3) == 1,
+          "stale HELLO interrupt survived reset in the ANS wake callback");
+    ans_start_map(b, true, 2);
+    vphone_t8110_board_destroy(b);
+    printf("[PASS] Test 25: ANS2 interrupt levels and new HELLO after reset in an AIC wake callback\n");
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--only-compat") == 0) {
+        test24_ans_flush_isolation();
+        test25_ans_irq_reset();
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--only-ans") == 0) {
         test8_h27_spmi_ans2_sart3_nvme_aes_and_media();
         test21_h32_ans_disk();
@@ -3308,7 +3460,9 @@ int main(int argc, char **argv) {
     test21_h32_ans_disk();
     test22_ans_scatter_recovery();
     test23_ans_transfer_limits();
+    test24_ans_flush_isolation();
+    test25_ans_irq_reset();
 
-    printf("T8110BoardTests: ALL 23 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 25 TESTS PASSED\n");
     return 0;
 }

@@ -81,17 +81,15 @@ bool vphone_t8110_aic2_is_pending(const vphone_t8110_aic2_t *aic) {
     return atomic_load_explicit(&aic->pending_atomic, memory_order_acquire);
 }
 
-bool vphone_t8110_aic2_set_line_source(vphone_t8110_aic2_t *aic, uint32_t irq, uint8_t source_id, bool high) {
-    if (!aic || irq >= VPHONE_T8110_AIC2_LINE_COUNT || source_id >= VPHONE_T8110_AIC2_MAX_SOURCES) {
-        return false;
-    }
-    vphone_t8110_irq_wake_fn wake_cb = NULL;
-    void *wake_ctx = NULL;
-    bool should_wake = false;
+typedef struct {
+    vphone_t8110_irq_wake_fn callback;
+    void *ctx;
+} aic2_wake_t;
 
-    pthread_mutex_lock(&aic->lock);
+/* Update one source under the AIC lock. Publish pending once the whole
+ * device update is visible. Only invoke the callback after unlocking. */
+static bool aic2_drive_locked(vphone_t8110_aic2_t *aic, uint32_t irq, uint8_t source_id, bool high) {
     const uint32_t src_bit = 1U << source_id;
-    const bool was_pending = atomic_load_explicit(&aic->pending_atomic, memory_order_relaxed);
     if (high) {
         aic->line_sources[irq] |= src_bit;
     } else {
@@ -105,17 +103,26 @@ bool vphone_t8110_aic2_set_line_source(vphone_t8110_aic2_t *aic, uint32_t irq, u
     } else {
         aic->lines[slot] &= ~bit;
     }
-    const bool now_pending = aic2_refresh_pending_locked(aic);
-    if (now_pending && (!was_pending || (high && (aic->masked[slot] & bit) == 0U))) {
-        wake_cb = aic->wake_cb;
-        wake_ctx = aic->wake_ctx;
-        should_wake = (wake_cb != NULL);
-    }
-    pthread_mutex_unlock(&aic->lock);
+    return high && (aic->masked[slot] & bit) == 0U;
+}
 
-    if (should_wake) {
-        wake_cb(wake_ctx);
+static aic2_wake_t aic2_publish_locked(vphone_t8110_aic2_t *aic, bool asserted) {
+    const bool was_pending = atomic_load_explicit(&aic->pending_atomic, memory_order_relaxed);
+    if (aic2_refresh_pending_locked(aic) && (!was_pending || asserted)) {
+        return (aic2_wake_t){ aic->wake_cb, aic->wake_ctx };
     }
+    return (aic2_wake_t){0};
+}
+
+bool vphone_t8110_aic2_set_line_source(vphone_t8110_aic2_t *aic, uint32_t irq, uint8_t source_id, bool high) {
+    if (!aic || irq >= VPHONE_T8110_AIC2_LINE_COUNT || source_id >= VPHONE_T8110_AIC2_MAX_SOURCES) {
+        return false;
+    }
+    pthread_mutex_lock(&aic->lock);
+    bool asserted = aic2_drive_locked(aic, irq, source_id, high);
+    aic2_wake_t wake = aic2_publish_locked(aic, asserted);
+    pthread_mutex_unlock(&aic->lock);
+    if (wake.callback) wake.callback(wake.ctx);
     return true;
 }
 
@@ -1177,6 +1184,9 @@ typedef struct {
 
 struct vphone_t8110_board {
     pthread_mutex_t       lock;
+    /* ANS ASC and NVMe share the CPU run bit. File I/O must never hold
+     * the board lock used by PMGR. Do not nest these two locks. */
+    pthread_mutex_t       ans_lock;
     pthread_mutex_t       gfx_ipc_lock; /* Always acquired BEFORE dcp_ipc_lock and board->lock */
     pthread_mutex_t       dcp_ipc_lock; /* Always acquired BEFORE board->lock when talking to dcp_worker */
     vphone_t8110_aic2_t   aic;
@@ -3303,6 +3313,7 @@ static void ans_nvme_post_cqe_locked(uint8_t *cqe, nvme_queue_t *q,
 static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin, uint16_t tag,
                                      const uint8_t sqe[64], uint8_t *cqe) {
     ans_nvme_state_t *n = &board->ans_nvme;
+    const uint64_t start = n->trace ? mach_absolute_time() : 0;
     nvme_queue_t *q = is_admin ? &n->admin_q : &n->io_q;
     const uint8_t  opc   = sqe[0];
     const uint16_t cid   = t8110_get_le16(sqe + 2);
@@ -3468,6 +3479,10 @@ static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin,
     }
 
     ans_nvme_post_cqe_locked(cqe, q, is_admin ? 0U : 1U, cid, res_cdw0, status);
+    if (n->trace) {
+        fprintf(stderr, "[ANS-NVME] completion cid=%u opc=0x%02x status=0x%x host_ticks=%llu\n",
+                cid, opc, status, mach_absolute_time() - start);
+    }
 }
 
 static bool ans_service_ready_locked(const vphone_t8110_board_t *board) {
@@ -3482,11 +3497,30 @@ static bool ans_booted_locked(const vphone_t8110_board_t *board) {
     return ans_service_ready_locked(board) && !n->boot_left;
 }
 
+/* Serialize the ANS state and its AIC levels, including reset. A callback
+ * can synchronously reset the device or start a new negotiation. */
+static aic2_wake_t ans_publish_locked(vphone_t8110_board_t *board, bool asc, bool nvme) {
+    if (!asc && !nvme) return (aic2_wake_t){0};
+    vphone_t8110_aic2_t *aic = &board->aic;
+    pthread_mutex_lock(&aic->lock);
+    bool asserted = false;
+    if (asc) {
+        for (unsigned i = 0; i < 4; i++) {
+            bool high = (board->ans_asc.irq_levels & (1U << i)) != 0;
+            asserted |= aic2_drive_locked(aic, k_ans_asc_irqs[i], 0, high);
+        }
+    }
+    if (nvme) asserted |= aic2_drive_locked(aic, VPHONE_T8110_IRQ_ANS_NVME, 0, board->ans_nvme.irq_level);
+    aic2_wake_t wake = aic2_publish_locked(aic, asserted);
+    pthread_mutex_unlock(&aic->lock);
+    return wake;
+}
+
 /* Only the synthetic driver calls this function. Polls never advance a
  * transition. The first read uses its accepted SQE until DMA and CQE. */
 bool vphone_t8110_board_advance_ans(vphone_t8110_board_t *board) {
     if (!board) return false;
-    pthread_mutex_lock(&board->lock);
+    pthread_mutex_lock(&board->ans_lock);
     ans_nvme_state_t *n = &board->ans_nvme;
     bool advanced = false;
     bool raise = false;
@@ -3507,8 +3541,9 @@ bool vphone_t8110_board_advance_ans(vphone_t8110_board_t *board) {
             }
         }
     }
-    pthread_mutex_unlock(&board->lock);
-    if (raise) (void)vphone_t8110_aic2_set_line(&board->aic, VPHONE_T8110_IRQ_ANS_NVME, true);
+    aic2_wake_t wake = ans_publish_locked(board, false, raise);
+    pthread_mutex_unlock(&board->ans_lock);
+    if (wake.callback) wake.callback(wake.ctx);
     return advanced;
 }
 
@@ -3795,8 +3830,7 @@ static bool ans_nvme_word_write_locked(vphone_t8110_board_t *board, uint64_t off
 }
 
 static bool ans_nvme_access_locked(vphone_t8110_board_t *board, uint64_t ipa, uint32_t width,
-                                   bool is_write, uint64_t *inout_val,
-                                   bool *out_irq_changed, bool *out_next_irq) {
+                                   bool is_write, uint64_t *inout_val, bool *out_irq_changed) {
     if (out_irq_changed) *out_irq_changed = false;
     if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) return false;
 
@@ -3814,7 +3848,6 @@ static bool ans_nvme_access_locked(vphone_t8110_board_t *board, uint64_t ipa, ui
             if (next_irq != n->irq_level) {
                 n->irq_level = next_irq;
                 if (out_irq_changed) *out_irq_changed = true;
-                if (out_next_irq) *out_next_irq = next_irq;
             }
             return true;
         }
@@ -4030,6 +4063,8 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
         return NULL;
     }
     pthread_mutex_init(&b->lock, NULL);
+    pthread_mutex_init(&b->ans_lock, NULL);
+    b->ans_nvme.disk_fd = -1;
     pthread_mutex_init(&b->gfx_ipc_lock, NULL);
     pthread_mutex_init(&b->dcp_ipc_lock, NULL);
     pthread_mutex_init(&b->sysreg_lock, NULL);
@@ -4082,7 +4117,6 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
     asc_rtkit_init_locked(&b->dcp_asc, (1U << (0x37U - 0x20U)) /* ep 0x37 = DCPEndpoint24 */, false, trace_dcp);
     smc_init_locked(&b->smc, trace_smc);
     sep_init_locked(&b->sep, trace_sep);
-    b->ans_nvme.disk_fd = -1;
     b->ans_nvme.timing = cfg->ans_timing;
     b->ans_nvme.mdts = cfg->ans_mdts ? cfg->ans_mdts : T8110_NVME_MAX_MDTS;
     b->ans_nvme.trace = (getenv("VPHONE_T8110_TRACE_ANS") != NULL);
@@ -4591,17 +4625,19 @@ int vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new
     board->cold_resets++;
     gfx_asc_reset_locked(board, false);
     board->dcp_local_cpu_ctrl = 0U;
-    ans_cold_reset_locked(board);
-    const uint32_t ans_irqs = board->ans_asc.irq_levels;
     board_init_pmgr_ptd_locked(board);
     pthread_mutex_unlock(&board->lock);
+
+    pthread_mutex_lock(&board->ans_lock);
+    ans_cold_reset_locked(board);
+    aic2_wake_t wake = ans_publish_locked(board, true, true);
+    pthread_mutex_unlock(&board->ans_lock);
     pthread_mutex_unlock(&board->dcp_ipc_lock);
     pthread_mutex_unlock(&board->gfx_ipc_lock);
 
     board_apply_asc_irqs(board, k_gfx_asc_irqs, gfx_irqs);
     board_apply_asc_irqs(board, k_dcp_asc_irqs, dcp_irqs);
-    board_apply_asc_irqs(board, k_ans_asc_irqs, ans_irqs);
-    (void)vphone_t8110_aic2_set_line(&board->aic, VPHONE_T8110_IRQ_ANS_NVME, false);
+    if (wake.callback) wake.callback(wake.ctx);
 
     if (out_new_epoch) *out_new_epoch = next_epoch;
     return 0;
@@ -4650,6 +4686,7 @@ void vphone_t8110_board_destroy(vphone_t8110_board_t *board) {
     vphone_t8110_aic2_destroy(&board->aic);
     vphone_t8110_ap_sysregs_destroy(&board->ap_sysregs);
     pthread_mutex_destroy(&board->sysreg_lock);
+    pthread_mutex_destroy(&board->ans_lock);
     pthread_mutex_destroy(&board->dcp_ipc_lock);
     pthread_mutex_destroy(&board->gfx_ipc_lock);
     pthread_mutex_destroy(&board->lock);
@@ -4692,6 +4729,17 @@ void vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_boar
     out_stats->paused = board->paused;
     out_stats->gfx_pmgr_active = pmgr_path_active_locked(board, PMGR_IDX_GFX);
     out_stats->dcp_pmgr_active = pmgr_path_active_locked(board, PMGR_IDX_DISP0_CPU0);
+    out_stats->smc_key_ops = board->smc.key_ops;
+    out_stats->sep_msgs = board->sep.msgs_total;
+    out_stats->dcp_swaps = board->dcp_swaps;
+    out_stats->smc_rtkit_ready = (board->smc.asc.rtk_phase >= 3U);
+    out_stats->sep_os_active = board->sep.os_active;
+    out_stats->dcp_rtkit_ready = board->dcp_worker_is_live || (board->dcp_asc.rtk_phase >= 3U);
+    out_stats->gfx_rtkit_ready = board->gfx_worker_is_live || (board->gfx_asc.rtk_phase >= 3U);
+    vphone_t8110_coproc_t *gfx_live = (board->gfx_worker && board->gfx_worker_is_live) ? board->gfx_worker : NULL;
+    pthread_mutex_unlock(&board->lock);
+
+    pthread_mutex_lock(&board->ans_lock);
     out_stats->ans_nvme_cmds = board->ans_nvme.cmds_total;
     out_stats->ans_nvme_reads = board->ans_nvme.reads_total;
     out_stats->ans_nvme_writes = board->ans_nvme.writes_total;
@@ -4703,15 +4751,7 @@ void vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_boar
     out_stats->ans_endpoint1_started = (board->ans_asc.started_eps & (1ULL << 0x20)) != 0;
     out_stats->ans_nvme_io_errors = board->ans_nvme.io_errors;
     out_stats->ans_nvme_queue_errors = board->ans_nvme.queue_errors;
-    out_stats->smc_key_ops = board->smc.key_ops;
-    out_stats->sep_msgs = board->sep.msgs_total;
-    out_stats->dcp_swaps = board->dcp_swaps;
-    out_stats->smc_rtkit_ready = (board->smc.asc.rtk_phase >= 3U);
-    out_stats->sep_os_active = board->sep.os_active;
-    out_stats->dcp_rtkit_ready = board->dcp_worker_is_live || (board->dcp_asc.rtk_phase >= 3U);
-    out_stats->gfx_rtkit_ready = board->gfx_worker_is_live || (board->gfx_asc.rtk_phase >= 3U);
-    vphone_t8110_coproc_t *gfx_live = (board->gfx_worker && board->gfx_worker_is_live) ? board->gfx_worker : NULL;
-    pthread_mutex_unlock(&board->lock);
+    pthread_mutex_unlock(&board->ans_lock);
 
     if (gfx_live) {
         vphone_t8110_gfx_stats_t gs;
@@ -5334,29 +5374,29 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
         uint32_t win = (tgt == VPHONE_T8110_MMIO_ANS_ASC1) ? 1U : 0U;
         uint64_t val = 0ULL;
         bool irq_changed = false;
-        uint32_t irq_levels = 0U;
-        pthread_mutex_lock(&board->lock);
-        bool ok = asc_rtkit_access_locked(&board->ans_asc, win, off, width, false, &val, &irq_changed, &irq_levels);
-        pthread_mutex_unlock(&board->lock);
+        pthread_mutex_lock(&board->ans_lock);
+        bool ok = asc_rtkit_access_locked(&board->ans_asc, win, off, width, false, &val, &irq_changed, NULL);
+        aic2_wake_t wake = ans_publish_locked(board, irq_changed, false);
+        pthread_mutex_unlock(&board->ans_lock);
         if (!ok) { record_unhandled(board, ipa); return false; }
-        if (irq_changed) board_apply_asc_irqs(board, k_ans_asc_irqs, irq_levels);
+        if (wake.callback) wake.callback(wake.ctx);
         *out_val = val;
         return true;
     }
     case VPHONE_T8110_MMIO_SART_ANS: {
         uint64_t val = 0ULL;
-        pthread_mutex_lock(&board->lock);
+        pthread_mutex_lock(&board->ans_lock);
         bool ok = sart3_access_locked(&board->sart_ans, off, width, false, &val);
-        pthread_mutex_unlock(&board->lock);
+        pthread_mutex_unlock(&board->ans_lock);
         if (!ok) { record_unhandled(board, ipa); return false; }
         *out_val = val;
         return true;
     }
     case VPHONE_T8110_MMIO_ANS_NVME: {
         uint64_t val = 0ULL;
-        pthread_mutex_lock(&board->lock);
-        bool ok = ans_nvme_access_locked(board, ipa, width, false, &val, NULL, NULL);
-        pthread_mutex_unlock(&board->lock);
+        pthread_mutex_lock(&board->ans_lock);
+        bool ok = ans_nvme_access_locked(board, ipa, width, false, &val, NULL);
+        pthread_mutex_unlock(&board->ans_lock);
         if (!ok) { record_unhandled(board, ipa); return false; }
         *out_val = val;
         return true;
@@ -6089,40 +6129,37 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
         uint32_t win = (tgt == VPHONE_T8110_MMIO_ANS_ASC1) ? 1U : 0U;
         uint64_t wval = val;
         bool irq_changed = false;
-        uint32_t irq_levels = 0U;
-        pthread_mutex_lock(&board->lock);
+        pthread_mutex_lock(&board->ans_lock);
         bool was_ready = board->ans_nvme.timing.enabled && ans_service_ready_locked(board);
-        bool ok = asc_rtkit_access_locked(&board->ans_asc, win, off, width, true, &wval, &irq_changed, &irq_levels);
+        bool ok = asc_rtkit_access_locked(&board->ans_asc, win, off, width, true, &wval, &irq_changed, NULL);
         bool clear_nvme = false;
         if (was_ready && !ans_service_ready_locked(board)) {
             clear_nvme = board->ans_nvme.irq_level;
             ans_reset_controller_locked(&board->ans_nvme);
         }
-        pthread_mutex_unlock(&board->lock);
-        if (clear_nvme) (void)vphone_t8110_aic2_set_line(&board->aic, VPHONE_T8110_IRQ_ANS_NVME, false);
+        aic2_wake_t wake = ans_publish_locked(board, irq_changed, clear_nvme);
+        pthread_mutex_unlock(&board->ans_lock);
+        if (wake.callback) wake.callback(wake.ctx);
         if (!ok) { record_unhandled(board, ipa); return false; }
-        if (irq_changed) board_apply_asc_irqs(board, k_ans_asc_irqs, irq_levels);
         return true;
     }
     case VPHONE_T8110_MMIO_SART_ANS: {
         uint64_t wval = val;
-        pthread_mutex_lock(&board->lock);
+        pthread_mutex_lock(&board->ans_lock);
         bool ok = sart3_access_locked(&board->sart_ans, off, width, true, &wval);
-        pthread_mutex_unlock(&board->lock);
+        pthread_mutex_unlock(&board->ans_lock);
         if (!ok) { record_unhandled(board, ipa); return false; }
         return true;
     }
     case VPHONE_T8110_MMIO_ANS_NVME: {
         uint64_t wval = val;
         bool irq_changed = false;
-        bool next_irq = false;
-        pthread_mutex_lock(&board->lock);
-        bool ok = ans_nvme_access_locked(board, ipa, width, true, &wval, &irq_changed, &next_irq);
-        pthread_mutex_unlock(&board->lock);
+        pthread_mutex_lock(&board->ans_lock);
+        bool ok = ans_nvme_access_locked(board, ipa, width, true, &wval, &irq_changed);
+        aic2_wake_t wake = ans_publish_locked(board, false, irq_changed);
+        pthread_mutex_unlock(&board->ans_lock);
         if (!ok) { record_unhandled(board, ipa); return false; }
-        if (irq_changed) {
-            (void)vphone_t8110_aic2_set_line(&board->aic, VPHONE_T8110_IRQ_ANS_NVME, next_irq);
-        }
+        if (wake.callback) wake.callback(wake.ctx);
         return true;
     }
     case VPHONE_T8110_MMIO_NONE:
@@ -6149,12 +6186,12 @@ bool vphone_t8110_board_attach_ans_disk_memory(vphone_t8110_board_t *board,
     if (bytes) memcpy(copy, bytes, size);
     else memset(copy, 0, size);
 
-    pthread_mutex_lock(&board->lock);
+    pthread_mutex_lock(&board->ans_lock);
     ans_disk_close_locked(&board->ans_nvme);
     board->ans_nvme.disk_mem = copy;
     board->ans_nvme.disk_size = (uint64_t)size;
     board->ans_nvme.disk_readonly = readonly;
-    pthread_mutex_unlock(&board->lock);
+    pthread_mutex_unlock(&board->ans_lock);
     return true;
 }
 
@@ -6180,12 +6217,12 @@ bool vphone_t8110_board_attach_ans_disk_file(vphone_t8110_board_t *board,
         board_set_err(err_buf, err_cap, "ANS disk must be a nonempty regular file of 4096-byte blocks");
         return false;
     }
-    pthread_mutex_lock(&board->lock);
+    pthread_mutex_lock(&board->ans_lock);
     ans_disk_close_locked(&board->ans_nvme);
     board->ans_nvme.disk_fd = fd;
     board->ans_nvme.disk_size = (uint64_t)st.st_size;
     board->ans_nvme.disk_readonly = readonly;
-    pthread_mutex_unlock(&board->lock);
+    pthread_mutex_unlock(&board->ans_lock);
     return true;
 }
 
@@ -6193,20 +6230,20 @@ bool vphone_t8110_board_attach_default_gpt_disk(vphone_t8110_board_t *board, siz
     if (!board) return false;
     uint8_t *img = t8110_build_default_gpt_image(size_bytes);
     if (!img) return false;
-    pthread_mutex_lock(&board->lock);
+    pthread_mutex_lock(&board->ans_lock);
     ans_disk_close_locked(&board->ans_nvme);
     board->ans_nvme.disk_mem = img;
     board->ans_nvme.disk_size = (uint64_t)size_bytes;
     board->ans_nvme.disk_readonly = false;
-    pthread_mutex_unlock(&board->lock);
+    pthread_mutex_unlock(&board->ans_lock);
     return true;
 }
 
 bool vphone_t8110_board_ans_sart_check(vphone_t8110_board_t *board, uint64_t pa, uint64_t len) {
     if (!board) return false;
-    pthread_mutex_lock(&board->lock);
+    pthread_mutex_lock(&board->ans_lock);
     bool ok = ans_ram_range(board->ram, pa, len) && sart3_check_locked(&board->sart_ans, pa, len);
-    pthread_mutex_unlock(&board->lock);
+    pthread_mutex_unlock(&board->ans_lock);
     return ok;
 }
 
