@@ -28,7 +28,7 @@ LIB_C_SRCS := vphone_hv_main.c vphone_hv_boot.c vphone_hv_dfu.c vphone_hv_mmio.c
               vphone_hv_pci_fs.c vphone_hv_pci_fs_inode.c vphone_hv_pci_power.c vphone_hv_pci_blkio.c $(BLKIO_SRCS) \
               vphone_hv_periph.c vphone_hv_snap.c vphone_hv_sep.c vphone_hv_sep_vcpu.c vphone_hv_psci.c \
               vphone_hv_t8110_coproc.c vphone_hv_t8110_dcp_vm.c vphone_hv_t8110_gfx_vm.c vphone_hv_t8110_board.c vphone_hv_t8110_boot.c \
-              vphone_hv_gdb.c \
+              vphone_hv_gdb.c vphone_hv_t8110_usb.c \
               vphone_hv_usb.c vphone_hv_usb_transport.c vphone_hv_usb_xfer.c \
               vphone_hv_usb_rpc.c vphone_hv_usb_mux_plist.c vphone_hv_usb_pair.c vphone_hv_usb_mux_proto.c vphone_hv_usb_mux.c \
               vphone_hv_usb_ip.c vphone_hv_usb_export.c vphone_hv_unix.c
@@ -45,7 +45,7 @@ HDRS       := vphone_hv.h vphone_hv_main_internal.h vphone_hv_mmio_internal.h vp
               vphone_hv_avp_accel.h vphone_hv_avp_accel_internal.h \
               vphone_hv_gdb.h vphone_hv_usb.h vphone_hv_usb_internal.h vphone_hv_usb_ip.h vphone_hv_embed.h \
               vphone_hv_t8110_coproc.h vphone_hv_t8110_dcp_vm.h vphone_hv_t8110_gfx_vm.h vphone_hv_t8110_gfx_metal.h vphone_hv_t8110_board.h vphone_hv_t8110_boot.h \
-              vphone_hv_unix.h \
+              vphone_hv_unix.h vphone_hv_t8110_usb.h \
               vphone_hv_blkio.h vphone_hv_blkio_options.h vphone_hv_blkio_internal.h vphone_hv_blkio_core.h \
               vphone_hv_blkio_nbd_internal.h
 
@@ -282,7 +282,8 @@ $(OUT)/GFXPermissionGuest.o: T8110/Lab/GFXPermissionGuest.S
 	@mkdir -p $(OUT)
 	$(CC) $(ARCHFLAGS) -c $< -o $@
 
-$(OUT)/vphone-t8110-lab: $(T8110_COMMON) $(T8110_LAB) $(OUT)/vphone_hv_t8110_board.o $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o $(OUT)/ExclusiveGuest.o $(OUT)/GFXPermissionGuest.o T8110/Lab/Bridge.h entitlements.plist
+T8110_USB_OBJS := $(filter %/vphone_hv_t8110_usb.o %/vphone_hv_unix.o $(OUT)/vphone_hv_usb%.o,$(LIB_OBJS))
+$(OUT)/vphone-t8110-lab: $(T8110_COMMON) $(T8110_LAB) $(OUT)/vphone_hv_t8110_board.o $(T8110_USB_OBJS) $(OUT)/ConsoleGuest.o $(OUT)/ClusterGuest.o $(OUT)/ExclusiveGuest.o $(OUT)/GFXPermissionGuest.o T8110/Lab/Bridge.h entitlements.plist
 	$(T8110_SWIFT) -O -import-objc-header T8110/Lab/Bridge.h $(filter %.swift %.o,$^) $(T8110_LINK) -o $@
 ifeq ($(CODESIGN),1)
 	codesign -s - --entitlements entitlements.plist -f $@

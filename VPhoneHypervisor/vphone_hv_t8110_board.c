@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_t8110_board.h"
 #include "vphone_hv_t8110_gfx_vm.h"
+#include "vphone_hv_t8110_usb.h"
 
 #include <CommonCrypto/CommonCryptor.h>
 #include <errno.h>
@@ -81,10 +82,7 @@ bool vphone_t8110_aic2_is_pending(const vphone_t8110_aic2_t *aic) {
     return atomic_load_explicit(&aic->pending_atomic, memory_order_acquire);
 }
 
-typedef struct {
-    vphone_t8110_irq_wake_fn callback;
-    void *ctx;
-} aic2_wake_t;
+typedef vphone_t8110_irq_wake_t aic2_wake_t;
 
 /* Update one source under the AIC lock. Publish pending once the whole
  * device update is visible. Only invoke the callback after unlocking. */
@@ -616,6 +614,16 @@ static bool dart_bank_pending(const dart_bank_state_t *d) {
     return ((d->fault_status & 0x7fffU) & ~d->fault_disabled) != 0U;
 }
 
+static void dart_bank_fault(dart_bank_state_t *d, uint32_t stream, uint64_t addr,
+                            uint32_t cause, bool write) {
+    if (d->fault_status == 0U) {
+        d->fault_status = (write ? 0x90000000U : 0x80000000U) | (stream << 20) | (cause & 0x7fffU);
+        d->fault_addr = addr;
+    } else {
+        d->fault_secondary |= 1U << stream;
+    }
+}
+
 static bool dart_bank_read(const dart_bank_state_t *d, uint64_t off, uint32_t width, uint64_t *out_val) {
     if (width != 4U || (off & 3ULL) != 0ULL) return false;
     if (d->is_dapf) {
@@ -755,7 +763,7 @@ static const uint64_t k_d16ap_generic_dart_bases[T8110_GENERIC_DART_COUNT] = {
     0x235004000ULL,                 /* dart-sio */
     0x23d33c000ULL,                 /* dart-rsm */
     0x24e808000ULL, 0x24e80c000ULL, /* dart-mtp[0..1] */
-    0x261030000ULL,                 /* dart-usb */
+    VPHONE_T8110_DART_USB_BASE,
     0x231350000ULL, 0x23134c000ULL, /* dart-dispgrt[0..1] */
     0x263200000ULL,                 /* dart-scaler */
     0x265004000ULL,                 /* dart-jpeg0 */
@@ -1270,6 +1278,7 @@ struct vphone_t8110_board {
         uint32_t slot_val[128];
         uint32_t slot_count;
     }                     usb_drd;
+    t8110_drd_t          *drd;
     struct {
         uint64_t slot_ipa[256];
         uint32_t slot_val[256];
@@ -4088,6 +4097,7 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
         b->generic_dart[i].stream_count = T8110_DART_MAX_STREAMS;
         b->generic_dart[i].strict_display_mode = false;
         uint64_t base = (i < T8110_GENERIC_DART_COUNT) ? k_d16ap_generic_dart_bases[i] : T8110_GENERIC_DART_EXTRA_BASE;
+        if (base == VPHONE_T8110_DART_USB_BASE) b->generic_dart[i].stream_count = 16U;
         /* Mark the 6 D16AP DART instances that own a DAPF window in DeviceTree.d16ap. */
         if (base == 0x24a808000ULL || base == 0x23b300000ULL || base == 0x24e808000ULL ||
             base == 0x22c4a8000ULL || base == 0x267040000ULL || base == 0x26b800000ULL) {
@@ -4187,6 +4197,124 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
         }
     }
     return b;
+}
+
+/* D16AP usb-drd has iommu-parent = mapper-usb31drd. mapper-usbdev (SID 0)
+ * is a different client. The T8110 TCR uses bit 1 for DART bypass. */
+enum {
+    USB_DART_SID = 3,
+    USB_DART_PAGE = 0x4000,
+    USB_DART_TRANSLATE = 1,
+    USB_DART_BYPASS = 2,
+    USB_DART_BYPASS_DAPF = 4,
+};
+
+/* Publish each level under its device lock. A reset or W1C write cannot
+ * race an older level back onto the AIC after the device was unlocked. */
+void t8110_usb_set_irq(vphone_t8110_board_t *b, unsigned irq, bool high, aic2_wake_t *deferred) {
+    if (irq >= VPHONE_T8110_AIC2_LINE_COUNT) return;
+    pthread_mutex_lock(&b->aic.lock);
+    bool asserted = aic2_drive_locked(&b->aic, irq, 0U, high);
+    aic2_wake_t wake = aic2_publish_locked(&b->aic, asserted);
+    pthread_mutex_unlock(&b->aic.lock);
+    if (wake.callback && deferred) *deferred = wake;
+}
+
+/* Two 11-bit indices, 16 KiB pages, 42-bit output. Match VPhoneDMA's
+ * full-page descriptor checks and reject unsupported partial subpages. */
+static uint32_t usb_dart_walk(const uint8_t *ram, uint64_t base, uint64_t size, uint32_t ttbr,
+                              uint64_t iova, bool write, uint64_t *pa) {
+    const uint64_t mask = 0x003ffffffc00ULL;
+    const uint64_t reserved_pa = 3ULL << 38; /* Reject bits beyond the 42-bit output instead of aliasing RAM. */
+    const uint64_t root = (uint64_t)(ttbr & 0x3ffffffcU) << 12;
+    uint64_t off, dir, pte;
+    if ((ttbr & 0xc0000003U) != 1U || !range_contains(base, size, root, USB_DART_PAGE, &off))
+        return 1U;
+    memcpy(&dir, ram + off + ((iova >> 25) & 2047U) * 8U, sizeof(dir));
+    if (!(dir & 1U) || (dir & reserved_pa) ||
+        !range_contains(base, size, (dir & mask) << 4, USB_DART_PAGE, &off))
+        return 4U;
+    memcpy(&pte, ram + off + ((iova >> 14) & 2047U) * 8U, sizeof(pte));
+    if (!(pte & 1U) || (pte & reserved_pa) ||
+        !range_contains(base, size, (pte & mask) << 4, USB_DART_PAGE, NULL))
+        return 8U;
+    if ((pte >> 40) != 0xfffU || (pte & (write ? 4U : 8U))) return write ? 16U : 32U;
+    *pa = ((pte & mask) << 4) | (iova & (USB_DART_PAGE - 1U));
+    return 0U;
+}
+
+bool t8110_usb_dma_transfer(vphone_t8110_board_t *b, uint64_t iova, void *dst,
+                            const void *src, size_t len, aic2_wake_t *deferred) {
+    uint32_t idx;
+    if (!b || !b->ram || (dst == NULL) == (src == NULL) || !len ||
+        len > (64U << 20) || iova > UINT64_MAX - (len - 1U) ||
+        !find_generic_dart(VPHONE_T8110_DART_USB_BASE, 4U, &idx, NULL)) return false;
+    uint8_t *ram = vphone_t8110_ram_bytes(b->ram);
+    const uint64_t base = vphone_t8110_ram_base(b->ram), size = vphone_t8110_ram_size(b->ram);
+    if (!ram || len > size) return false;
+
+    /* Snapshot all spans before copying. An invalid final page must leave
+     * earlier data untouched, even if a DMA write could modify a PTE. */
+    const size_t pages = 1U + ((iova & (USB_DART_PAGE - 1U)) + len - 1U) / USB_DART_PAGE;
+    struct iovec local[4], *iov = pages <= 4U ? local : calloc(pages, sizeof(*iov));
+    if (!iov) return false;
+    dart_bank_state_t *d = &b->generic_dart[idx];
+    const bool write = src != NULL;
+    pthread_mutex_lock(&b->lock);
+    bool pending = dart_bank_pending(d);
+    uint32_t mode = d->tcr[USB_DART_SID] & ~USB_DART_BYPASS_DAPF;
+    bool ok = (d->enabled_mask[0] & (1U << USB_DART_SID)) &&
+              ((mode == USB_DART_TRANSLATE && range_contains(0x4000ULL, 0xffff0000ULL, iova, (uint32_t)len, NULL)) ||
+               (mode == USB_DART_BYPASS && range_contains(base, size, iova, (uint32_t)len, NULL)));
+    size_t remaining = len;
+    for (size_t i = 0; ok && i < pages; i++) {
+        uint64_t pa = iova;
+        if (mode == USB_DART_TRANSLATE) {
+            uint32_t fault = usb_dart_walk(ram, base, size, d->ttbr[USB_DART_SID], iova, write, &pa);
+            if (fault) {
+                dart_bank_fault(d, USB_DART_SID, iova, fault, write);
+                ok = false;
+                break;
+            }
+        }
+        size_t n = USB_DART_PAGE - (iova & (USB_DART_PAGE - 1U));
+        if (n > remaining) n = remaining;
+        iov[i] = (struct iovec){ .iov_base = ram + (pa - base), .iov_len = n };
+        remaining -= n;
+        iova += n;
+    }
+    size_t offset = 0U;
+    for (size_t i = 0; ok && i < pages; i++) {
+        if (write) memcpy(iov[i].iov_base, (const uint8_t *)src + offset, iov[i].iov_len);
+        else memcpy((uint8_t *)dst + offset, iov[i].iov_base, iov[i].iov_len);
+        offset += iov[i].iov_len;
+    }
+    bool high = dart_bank_pending(d);
+    aic2_wake_t wake = {0};
+    if (high != pending)
+        t8110_usb_set_irq(b, VPHONE_T8110_IRQ_DART_USB, high, deferred ? deferred : &wake);
+    pthread_mutex_unlock(&b->lock);
+    if (iov != local) free(iov);
+    if (wake.callback) wake.callback(wake.ctx);
+    return ok;
+}
+
+bool vphone_t8110_usb_dma_read(vphone_t8110_board_t *board, uint64_t iova, void *dst, size_t len) {
+    return t8110_usb_dma_transfer(board, iova, dst, NULL, len, NULL);
+}
+
+bool vphone_t8110_usb_dma_write(vphone_t8110_board_t *board, uint64_t iova, const void *src, size_t len) {
+    return t8110_usb_dma_transfer(board, iova, NULL, src, len, NULL);
+}
+
+void t8110_usb_dart_reset(vphone_t8110_board_t *board) {
+    uint32_t idx;
+    if (!find_generic_dart(VPHONE_T8110_DART_USB_BASE, 4, &idx, NULL)) return;
+    pthread_mutex_lock(&board->lock);
+    dart_bank_state_t *dart = &board->generic_dart[idx];
+    *dart = (dart_bank_state_t){ .stream_count = dart->stream_count, .generation = dart->generation + 1U };
+    t8110_usb_set_irq(board, VPHONE_T8110_IRQ_DART_USB, false, NULL);
+    pthread_mutex_unlock(&board->lock);
 }
 
 static bool board_dart_walk_disp0_locked(const vphone_t8110_board_t *b, uint64_t iova, uint64_t *out_pa) {
@@ -4628,6 +4756,10 @@ int vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new
     board_init_pmgr_ptd_locked(board);
     pthread_mutex_unlock(&board->lock);
 
+    /* The DRD holds its mutex while taking the board lock for DMA. */
+    if (board->drd) t8110_drd_cold_reset(board->drd);
+    else t8110_usb_dart_reset(board);
+
     pthread_mutex_lock(&board->ans_lock);
     ans_cold_reset_locked(board);
     aic2_wake_t wake = ans_publish_locked(board, true, true);
@@ -4643,8 +4775,19 @@ int vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new
     return 0;
 }
 
+bool vphone_t8110_board_attach_usb(vphone_t8110_board_t *board, vphone_usb_t *usb) {
+    if (!board || !usb || board->drd) return false;
+    board->drd = t8110_drd_create(board, usb);
+    return board->drd != NULL;
+}
+
+void vphone_t8110_board_stop_usb(vphone_t8110_board_t *board) {
+    if (board && board->drd) t8110_drd_stop(board->drd);
+}
+
 void vphone_t8110_board_destroy(vphone_t8110_board_t *board) {
     if (!board) return;
+    if (board->drd) t8110_drd_destroy(board->drd);
     if (board->gfx_poll_thread_started) {
         atomic_store_explicit(&board->gfx_poll_stop, true, memory_order_release);
         pthread_join(board->gfx_poll_thread, NULL);
@@ -5331,6 +5474,8 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
         return true;
     }
     case VPHONE_T8110_MMIO_USB_DRD: {
+        if (board->drd)
+            return t8110_drd_read(board->drd, (uint32_t)(ipa - VPHONE_T8110_USB_DRD_BASE), width, out_val);
         if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) {
             record_unhandled(board, ipa);
             return false;
@@ -5715,9 +5860,16 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
         uint32_t didx = 0U;
         if (!find_generic_dart(ipa, width, &didx, &off)) { record_unhandled(board, ipa); return false; }
         pthread_mutex_lock(&board->lock);
-        bool ok = dart_bank_write(&board->generic_dart[didx], off, width, val);
+        dart_bank_state_t *d = &board->generic_dart[didx];
+        bool pending = dart_bank_pending(d);
+        bool ok = dart_bank_write(d, off, width, val);
+        bool high = dart_bank_pending(d);
+        aic2_wake_t wake = {0};
+        if (ipa - off == VPHONE_T8110_DART_USB_BASE && high != pending)
+            t8110_usb_set_irq(board, VPHONE_T8110_IRQ_DART_USB, high, &wake);
         pthread_mutex_unlock(&board->lock);
         if (!ok) { record_unhandled(board, ipa); return false; }
+        if (wake.callback) wake.callback(wake.ctx);
         return true;
     }
     case VPHONE_T8110_MMIO_DISP0: {
@@ -6081,6 +6233,8 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
         return true;
     }
     case VPHONE_T8110_MMIO_USB_DRD: {
+        if (board->drd)
+            return t8110_drd_write(board->drd, (uint32_t)(ipa - VPHONE_T8110_USB_DRD_BASE), width, val);
         if ((width != 4U && width != 8U) || (ipa & ((uint64_t)width - 1ULL)) != 0ULL) {
             record_unhandled(board, ipa);
             return false;
@@ -6300,13 +6454,7 @@ bool vphone_t8110_board_dart_raise_fault(vphone_t8110_board_t *board,
     bool pending = false;
     pthread_mutex_lock(&board->lock);
     dart_bank_state_t *d = &board->dart[bank];
-    if (d->fault_status == 0U) {
-        uint32_t flags = is_write ? 0x90000000U : 0x80000000U;
-        d->fault_status = flags | (stream << 20) | (cause_bits & 0x7fffU);
-        d->fault_addr = fault_addr;
-    } else {
-        d->fault_secondary |= (1U << stream);
-    }
+    dart_bank_fault(d, stream, fault_addr, cause_bits, is_write);
     pending = dart_bank_pending(d);
     pthread_mutex_unlock(&board->lock);
 

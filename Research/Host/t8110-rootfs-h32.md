@@ -319,3 +319,38 @@ existing loopback export tests under ASan/UBSan and TSan. The three
 native cases passed 25 times with ASan/UBSan and 25 times with TSan
 using `UsbTransportTests --only-native`. All endpoints were synthetic.
 This stage introduced no launcher, external device or restore session.
+
+### Integrated USB DART and DRD board tests
+
+The D16AP model uses stream 3, four interrupt rings, EP0 and bulk
+transfers. Only a board explicitly attached to a local USB controller
+uses the DRD. Unattached boards keep the previous MMIO model. The lab
+links the board dependencies, with no new launch or restore option.
+
+- Tests 26 and 27 separate the DART checks and the former Test 7B from
+  Test 7 of the fixed continuation. Both passed on the first board run.
+  They cover split and five-page DMA, access failures without a partial
+  destination write, fault masking, four IRQ lines, full event rings,
+  EP0, timeout, reset, disconnect, soft reset and stop. The offline lab
+  also linked with the additional objects.
+- Test 28 first failed with `DRD state survived board cold reset`.
+  The board now drops its lock before taking the DRD lock. Reset retires
+  waiting requests, clears registers, endpoints, queue positions, DART
+  state and IRQ levels, and retains the controller registration. On
+  repeat the pending bulk IN returned no device with zero bytes, and
+  the two new bus events went to the new ring. The old ring retained
+  its original event.
+- Test 29 first exceeded the five-second guard with `USB wake blocked
+  on controller access (mode=0)`. The DRD invoked the AIC wake callback
+  with its mutex held, and the callback tried to read the event count.
+  DRD and DART now publish line levels with device state locked and
+  dispatch the wake after unlocking. A waiter checks its generation
+  and the same deadline on return. All three callbacks could read the
+  count and cold-reset the board. The observed counts were 8 bytes for
+  bus events, 0 for a DART fault and 4 for a pending bulk IN.
+
+All 29 board tests and the three-process coprocessor test passed.
+The first 23 result lines match the archive byte for byte. With the
+board, DRD, changed USB transport sources and tests instrumented, Tests
+8 and 21–23 passed once and Tests 24–29 passed 20 times per configuration
+(ASan/UBSan and TSan). Both live input switches remained disabled.

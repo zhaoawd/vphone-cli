@@ -42,6 +42,8 @@
 #include "../vphone_hv_frame.h"
 #include "../vphone_hv_t8110_board.h"
 #include "../vphone_hv_t8110_gfx_metal.h"
+#include "../vphone_hv_t8110_usb.h"
+#include "../vphone_hv_usb_internal.h"
 
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOSurface/IOSurface.h>
@@ -51,6 +53,7 @@
 #include <libkern/OSCacheControl.h>
 #include <libproc.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -3421,10 +3424,468 @@ static void test25_ans_irq_reset(void) {
     printf("[PASS] Test 25: ANS2 interrupt levels and new HELLO after reset in an AIC wake callback\n");
 }
 
+static void test26_usb_dart(void) {
+    char err[256] = "";
+    vphone_t8110_board_config_t cfg = {
+        .dram_size = 16ULL << 20, .headless_cpu_sink = true, .display_width = 64, .display_height = 32,
+    };
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, err, sizeof(err));
+    CHECK(b != NULL, "Test 26 board_create failed: %s", err);
+    const uint64_t dart = VPHONE_T8110_DART_USB_BASE;
+    const uint32_t irq = VPHONE_T8110_IRQ_DART_USB;
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(b);
+    vphone_t8110_ram_t *mem = vphone_t8110_board_ram(b);
+    const uint64_t base = vphone_t8110_ram_base(mem), end = base + vphone_t8110_ram_size(mem);
+    uint8_t *ram = vphone_t8110_ram_bytes(mem);
+    const uint8_t payload[8] = { 0x41, 2, 3, 4, 5, 6, 7, 0xff };
+    uint8_t out[8] = {0};
+    uint64_t v;
+    CHECK(vphone_t8110_board_mmio_read(b, dart + 0xc, 4, &v) && v == 0x00100010U, "USB DART sid-count");
+    CHECK(!vphone_t8110_usb_dma_read(b, base, out, 8) &&
+          vphone_t8110_board_mmio_write(b, dart + 0x1000, 4, 2) &&
+          vphone_t8110_board_mmio_write(b, dart + 0xc00, 4, 1) &&
+          !vphone_t8110_usb_dma_write(b, base, payload, 8), "USB must not fall back to mapper-usbdev");
+    CHECK(vphone_t8110_board_mmio_write(b, dart + 0x100c, 4, 2) &&
+          !vphone_t8110_usb_dma_read(b, base, out, 8) &&
+          vphone_t8110_board_mmio_write(b, dart + 0xc00, 4, 8) &&
+          vphone_t8110_usb_dma_write(b, end - 8, payload, 8) &&
+          vphone_t8110_usb_dma_read(b, end - 8, out, 8) && !memcmp(out, payload, 8), "SID 3 explicit bypass");
+    CHECK(!vphone_t8110_usb_dma_read(b, base - 1, out, 8) &&
+          !vphone_t8110_usb_dma_read(b, end - 7, out, 8) &&
+          !vphone_t8110_usb_dma_write(b, UINT64_MAX - 2, payload, 8) &&
+          !vphone_t8110_usb_dma_write(b, base, NULL, 8) &&
+          !vphone_t8110_usb_dma_read(b, base, out, 0) &&
+          !vphone_t8110_usb_dma_read(b, base, out, SIZE_MAX), "USB DMA argument and RAM bounds");
+    CHECK(vphone_t8110_board_mmio_write(b, dart + 0x100c, 4, 3) &&
+          !vphone_t8110_usb_dma_read(b, base, out, 8) &&
+          vphone_t8110_board_mmio_write(b, dart + 0x100c, 4, 0x100) &&
+          !vphone_t8110_usb_dma_read(b, base, out, 8), "invalid TCR must not select bypass");
+
+    /* Span two L1 entries and non-contiguous output pages. */
+    const uint64_t va = 0x2000000ULL - 3U;
+    const uint64_t full = (0xfffULL << 40) | 1U;
+    uint64_t *root = (uint64_t *)(ram + 0x4000), *l2a = (uint64_t *)(ram + 0x8000);
+    uint64_t *l2b = (uint64_t *)(ram + 0xc000);
+    root[0] = ((base + 0x8000) >> 4) | 1U;
+    root[1] = ((base + 0xc000) >> 4) | 1U;
+    l2a[2047] = ((base + 0x10000) >> 4) | full;
+    l2b[0] = ((base + 0x18000) >> 4) | full;
+    CHECK(vphone_t8110_board_mmio_write(b, dart + 0x100c, 4, 5) &&
+          vphone_t8110_board_mmio_write(b, dart + 0x140c, 4, ((base + 0x4000) >> 12) | 1U) &&
+          vphone_t8110_usb_dma_write(b, va, payload, 8) &&
+          !memcmp(ram + 0x13ffd, payload, 3) && !memcmp(ram + 0x18000, payload + 3, 5),
+          "USB DART split write");
+    memset(out, 0, sizeof(out));
+    CHECK(vphone_t8110_usb_dma_read(b, va, out, 8) && !memcmp(out, payload, 8) &&
+          !vphone_t8110_usb_dma_read(b, va + (1ULL << 36), out, 8) &&
+          !vphone_t8110_usb_dma_read(b, 0xffff3fffU, out, 8), "USB DART read and IOVA aperture");
+    l2b[0] |= 4U;
+    memset(out, 0xee, sizeof(out));
+    CHECK(!vphone_t8110_usb_dma_write(b, va, out, 8) &&
+          !memcmp(ram + 0x13ffd, payload, 3) && !memcmp(ram + 0x18000, payload + 3, 5) &&
+          vphone_t8110_board_mmio_read(b, dart + 0x100, 4, &v) && v == 0x90300010U &&
+          vphone_t8110_board_mmio_read(b, dart + 0x170, 4, &v) && v == va + 3 &&
+          vphone_t8110_aic2_line_refcount(aic, irq) == 1, "USB second PTE read-only, no partial write");
+    CHECK(vphone_t8110_usb_dma_read(b, va, out, 8) && !memcmp(out, payload, 8) &&
+          vphone_t8110_board_mmio_write(b, dart + 0x104, 4, 16) &&
+          !vphone_t8110_aic2_line_refcount(aic, irq), "USB fault masking");
+    l2b[0] ^= 4U | 8U;
+    memset(out, 0xee, sizeof(out));
+    CHECK(!vphone_t8110_usb_dma_read(b, va, out, 8) && out[0] == 0xee && out[7] == 0xee &&
+          vphone_t8110_board_mmio_read(b, dart + 0x1c0, 4, &v) && v == 8 &&
+          vphone_t8110_board_mmio_write(b, dart + 0x104, 4, 0) &&
+          vphone_t8110_aic2_line_refcount(aic, irq) == 1 &&
+          vphone_t8110_board_mmio_write(b, dart + 0x100, 4, 0x80000000U) &&
+          !vphone_t8110_aic2_line_refcount(aic, irq), "USB read denied, secondary, unmask and W1C");
+    l2b[0] = (end >> 4) | full;
+    CHECK(!vphone_t8110_usb_dma_write(b, va, payload, 8), "USB output outside RAM");
+    l2b[0] = ((base + 0x18000) >> 4) | full | (1ULL << 38);
+    CHECK(!vphone_t8110_usb_dma_write(b, va, payload, 8), "USB PA beyond 42 bits cannot alias RAM");
+    l2b[0] = ((base + 0x18000) >> 4) | 1U;
+    CHECK(!vphone_t8110_usb_dma_read(b, va, out, 8), "USB partial subpage unsupported");
+    root[1] = (end >> 4) | 1U;
+    CHECK(!vphone_t8110_usb_dma_read(b, va, out, 8) &&
+          vphone_t8110_board_mmio_write(b, dart + 0x140c, 4, (end >> 12) | 1U) &&
+          !vphone_t8110_usb_dma_read(b, va, out, 8), "USB table bounds");
+    /* More than four spans exercises the heap path for large bulk transfers. */
+    root[1] = ((base + 0xc000) >> 4) | 1U;
+    for (unsigned i = 0; i < 5; ++i) l2b[i] = ((base + 0x40000 + i * 0x8000) >> 4) | full;
+    uint8_t *bulk = malloc(0x10008);
+    CHECK(bulk != NULL, "USB bulk test buffer");
+    for (size_t i = 0; i < 0x10008; i++) bulk[i] = (uint8_t)(i ^ (i >> 14));
+    CHECK(vphone_t8110_board_mmio_write(b, dart + 0x140c, 4, ((base + 0x4000) >> 12) | 1U) &&
+          vphone_t8110_board_mmio_write(b, dart + 0x100c, 4, 1) &&
+          vphone_t8110_usb_dma_write(b, va + 3, bulk, 0x10008), "USB five-page write");
+    memset(bulk, 0, 0x10008);
+    CHECK(vphone_t8110_usb_dma_read(b, va + 3, bulk, 0x10008), "USB five-page read");
+    for (size_t i = 0; i < 0x10008; i++) CHECK(bulk[i] == (uint8_t)(i ^ (i >> 14)), "USB byte %zu", i);
+    free(bulk);
+    CHECK(vphone_t8110_board_mmio_write(b, dart + 0x100, 4, 0x80000000U) &&
+          vphone_t8110_board_mmio_write(b, dart + 0x1c0, 4, 8) &&
+          vphone_t8110_board_mmio_write(b, dart + 0xc20, 4, 9) &&
+          !vphone_t8110_aic2_line_refcount(aic, irq), "USB DART reset");
+    vphone_t8110_board_destroy(b);
+    printf("[PASS] Test 26: USB DART SID 3, mapping bounds, fault IRQ and five-page DMA\n");
+}
+
+/* Test 27. Only MMIO and guest RAM drive the D16AP side of the transfer.
+ * The USB host uses its regular reset and control request entry points. */
+enum {
+    DRD_EVENT_ADDR = 0xc400, DRD_EVENT_SIZE = 0xc408, DRD_EVENT_COUNT = 0xc40c,
+    DRD_DCTL = 0xc704, DRD_DEVTEN = 0xc708, DRD_DSTS = 0xc70c,
+    DRD_IRQ = 0x30b, DRD_RING_IOVA = 0x40000, DRD_TRB_IOVA = 0x50000, DRD_BUF_IOVA = 0x54000,
+};
+
+static void drd_write(vphone_t8110_board_t *b, uint32_t off, uint32_t value) {
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_USB_DRD_BASE + off, 4, value), "DRD write +%x", off);
+}
+
+static uint32_t drd_read(vphone_t8110_board_t *b, uint32_t off) {
+    uint64_t value;
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_USB_DRD_BASE + off, 4, &value), "DRD read +%x", off);
+    return (uint32_t)value;
+}
+
+static void drd_command(vphone_t8110_board_t *b, unsigned ep, uint32_t cmd, uint32_t param1) {
+    uint32_t reg = 0xc800 + ep * 16;
+    drd_write(b, reg + 4, param1);
+    drd_write(b, reg + 8, 0);
+    drd_write(b, reg + 12, cmd | (1U << 10));
+    CHECK(!(drd_read(b, reg + 12) & 0xf400U), "DRD ep%u command %x", ep, cmd);
+}
+
+typedef struct {
+    vphone_usb_t *usb;
+    uint8_t data[8];
+    uint32_t transferred;
+    int32_t result;
+} drd_request_t;
+
+static void *drd_get_descriptor(void *arg) {
+    drd_request_t *req = arg;
+    req->result = vphone_usb_int_do_control_transfer(req->usb, 0x80, 6, 0x100, 0, req->data,
+                                                     sizeof(req->data), 5000, &req->transferred);
+    return NULL;
+}
+
+static void drd_wait_count(vphone_t8110_board_t *b, unsigned ring, uint32_t expected) {
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC) + 3000000000ULL;
+    while (drd_read(b, DRD_EVENT_COUNT + ring * 16) != expected) {
+        CHECK(clock_gettime_nsec_np(CLOCK_MONOTONIC) < deadline, "DRD ring %u expected %u bytes", ring, expected);
+        sched_yield();
+    }
+}
+
+static void *drd_pending_bulk_in(void *arg) {
+    drd_request_t *req = arg;
+    req->result = vphone_usb_int_do_bulk_transfer(req->usb, 0x81, req->data, sizeof(req->data),
+                                                  5000, &req->transferred);
+    return NULL;
+}
+
+static void test27_usb_drd(void) {
+    char err[256] = "";
+    vphone_t8110_board_config_t cfg = {
+        .dram_size = 16ULL << 20, .headless_cpu_sink = true, .display_width = 64, .display_height = 32,
+    };
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, err, sizeof(err));
+    vphone_usb_t *usb = vphone_usb_create(NULL, NULL, 0, NULL, NULL);
+    CHECK(b && usb && vphone_t8110_board_attach_usb(b, usb), "DRD attach: %s", err);
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(b);
+    vphone_t8110_ram_t *mem = vphone_t8110_board_ram(b);
+    uint64_t base = vphone_t8110_ram_base(mem), dart = VPHONE_T8110_DART_USB_BASE;
+    uint8_t *ram = vphone_t8110_ram_bytes(mem);
+    uint64_t *root = (uint64_t *)(ram + 0x4000), *pt = (uint64_t *)(ram + 0x8000);
+    uint32_t *events[4];
+    /* Four rings, TRBs and payloads occupy six consecutive IOVAs backed
+     * by disjoint guest physical pages. No direct physical fallback. */
+    root[0] = ((base + 0x8000) >> 4) | 1U;
+    for (unsigned i = 0; i < 6; ++i)
+        pt[(DRD_RING_IOVA >> 14) + i] = ((base + 0x10000 + i * 0x8000) >> 4) | (0xfffULL << 40) | 1U;
+    CHECK(vphone_t8110_board_mmio_write(b, dart + 0x140c, 4, ((base + 0x4000) >> 12) | 1U) &&
+          vphone_t8110_board_mmio_write(b, dart + 0x100c, 4, 1), "DRD DART TTBR/TCR");
+    CHECK(vphone_t8110_aic2_write(aic, 0x14, 1) &&
+          vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + 4 * (DRD_IRQ / 32),
+                                  15U << (DRD_IRQ % 32)), "DRD AIC enable");
+    for (unsigned i = 0; i < 4; ++i) {
+        events[i] = (uint32_t *)(ram + 0x10000 + i * 0x8000);
+        drd_write(b, DRD_EVENT_ADDR + 16 * i, DRD_RING_IOVA + 0x4000 * i);
+        drd_write(b, DRD_EVENT_ADDR + 16 * i + 4, 0);
+        drd_write(b, DRD_EVENT_SIZE + 16 * i, i == 0 ? 8 : 16);
+    }
+    CHECK((drd_read(b, 0x10020) & (1U << 30)) &&
+          vphone_usb_int_do_bus_reset(usb, 100) == VPHONE_USB_STATUS_NO_DEVICE, "DRD PHY ready, halted");
+    drd_write(b, DRD_DEVTEN, 6);
+    drd_write(b, DRD_DCTL, 1U << 31);
+    CHECK(vphone_usb_int_do_bus_reset(usb, 100) == VPHONE_USB_STATUS_IO_ERROR &&
+          !drd_read(b, DRD_EVENT_COUNT) && !vphone_t8110_board_irq_pending(b), "DRD requires DART SID 3");
+    CHECK(vphone_t8110_board_mmio_write(b, dart + 0xc00, 4, 8) &&
+          vphone_usb_int_do_bus_reset(usb, 100) == VPHONE_USB_STATUS_OK &&
+          events[0][0] == 0x101 && events[0][1] == 0x201 && drd_read(b, DRD_EVENT_COUNT) == 8,
+          "DRD USBReset and ConnectDone");
+    CHECK(vphone_usb_int_do_bus_reset(usb, 100) == VPHONE_USB_STATUS_IO_ERROR &&
+          drd_read(b, DRD_EVENT_COUNT) == 8, "full DRD ring cannot overwrite unread events");
+    drd_write(b, DRD_EVENT_COUNT, 12);
+    CHECK(drd_read(b, DRD_EVENT_COUNT) == 8, "DRD excess ACK");
+    drd_write(b, DRD_EVENT_COUNT, 4);
+    CHECK(drd_read(b, DRD_EVENT_COUNT) == 4 && vphone_t8110_board_irq_pending(b), "DRD partial ACK");
+    CHECK(vphone_usb_int_do_bus_reset(usb, 100) == VPHONE_USB_STATUS_IO_ERROR &&
+          drd_read(b, DRD_EVENT_COUNT) == 4, "DRD reset needs room for both events");
+    drd_write(b, DRD_EVENT_SIZE, (1U << 31) | 8U);
+    CHECK(!vphone_t8110_board_irq_pending(b) && drd_read(b, DRD_EVENT_COUNT) == 4, "DRD masked ring");
+    drd_write(b, DRD_EVENT_SIZE, 8);
+    for (unsigned i = 1; i < 4; ++i) {
+        drd_command(b, i, 0x101, i); /* DEPCFG with command completion on ring i */
+        CHECK(events[i][0] == (0x010001c0U | (i << 1)) && drd_read(b, DRD_EVENT_COUNT + 16 * i) == 4,
+              "DRD command completion ring %u", i);
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t event;
+        CHECK(vphone_t8110_aic2_read(aic, VPHONE_T8110_AIC2_IACK_OFFSET, &event) &&
+              event == (0x10000U | (DRD_IRQ + i)), "DRD IRQ %u", i);
+        drd_write(b, DRD_EVENT_COUNT + 16 * i, 4);
+        CHECK(!vphone_t8110_aic2_line_refcount(aic, DRD_IRQ + i), "DRD ring %u ACK deassert", i);
+    }
+    CHECK(!vphone_t8110_board_irq_pending(b) && vphone_usb_int_do_bus_reset(usb, 100) == VPHONE_USB_STATUS_OK,
+          "DRD ring wrap");
+    drd_write(b, DRD_DCTL, 1U << 30);
+    CHECK(!drd_read(b, DRD_DCTL) && (drd_read(b, DRD_DSTS) & (1U << 22)) &&
+          !drd_read(b, DRD_EVENT_COUNT) && !vphone_t8110_aic2_line_refcount(aic, DRD_IRQ) &&
+          vphone_usb_int_do_bus_reset(usb, 100) == VPHONE_USB_STATUS_NO_DEVICE, "DRD soft reset");
+
+    /* Serve GET_DESCRIPTOR using EP0 OUT setup, EP0 IN data and EP0 OUT
+     * status. Post each subsequent TRB only after observing XferNotReady. */
+    typedef struct { uint64_t addr; uint32_t len, ctl; } test_trb_t;
+    test_trb_t *trb = (test_trb_t *)(ram + 0x30000);
+    uint8_t *buf = ram + 0x38000;
+    const uint8_t setup[8] = { 0x80, 6, 0, 1, 0, 0, 8, 0 };
+    const uint8_t descriptor[8] = { 18, 1, 0, 2, 0, 0, 0, 64 };
+    memcpy(buf + 64, descriptor, 8);
+    drd_write(b, DRD_DCTL, 1U << 31);
+    drd_write(b, 0xc720, 3);
+    drd_command(b, 0, 1, 1);
+    drd_command(b, 1, 1, 2);
+    trb[0] = (test_trb_t){ DRD_BUF_IOVA, 8, 0x823 };
+    trb[1] = (test_trb_t){ DRD_BUF_IOVA + 64, 8, 0x853 };
+    trb[2] = (test_trb_t){ 0, 0, 0x843 };
+    drd_command(b, 0, 6, DRD_TRB_IOVA);
+    /* Fill the ring before SETUP. No DMA or ownership change is allowed
+     * until the guest makes space. Retry the very same TRB after ACK. */
+    for (unsigned i = 0; i < 4; ++i) drd_command(b, 0, 0x101, 1);
+    memset(buf, 0xa5, 8);
+    CHECK(drd_read(b, DRD_EVENT_COUNT + 16) == 16 &&
+          vphone_usb_int_do_control_transfer(usb, 0, 5, 1, 0, NULL, 0, 10, NULL) == VPHONE_USB_STATUS_TIMEOUT &&
+          trb[0].ctl == 0x823 && trb[0].len == 8 && buf[0] == 0xa5 && buf[7] == 0xa5,
+          "DRD full event ring preserves SETUP and buffer");
+    drd_write(b, DRD_EVENT_COUNT + 16, 16);
+    drd_request_t req = {.usb = usb};
+    pthread_t worker;
+    CHECK(!pthread_create(&worker, NULL, drd_get_descriptor, &req), "DRD start EP0");
+    drd_wait_count(b, 2, 4);
+    CHECK(!memcmp(buf, setup, 8) && events[2][0] == 0x10c2, "EP0 setup and IN data request");
+    drd_command(b, 1, 6, DRD_TRB_IOVA + 16);
+    drd_wait_count(b, 1, 8);
+    CHECK(events[1][1] == 0x20c0, "EP0 OUT status request");
+    drd_command(b, 0, 6, DRD_TRB_IOVA + 32);
+    CHECK(!pthread_join(worker, NULL) && req.result == VPHONE_USB_STATUS_OK && req.transferred == 8 &&
+          !memcmp(req.data, descriptor, 8), "DRD EP0 descriptor result");
+    for (unsigned i = 0; i < 3; ++i)
+        CHECK(!(trb[i].ctl & 1U) && !trb[i].len, "DRD EP0 TRB %u ownership and residual", i);
+    CHECK(events[1][0] == 0xc040 && events[2][1] == 0xc042 && events[1][2] == 0xc040,
+          "DRD EP0 setup/data/status completion events");
+    drd_write(b, DRD_EVENT_COUNT + 16, 12);
+    drd_write(b, DRD_EVENT_COUNT + 32, 8);
+    CHECK(vphone_usb_int_do_control_transfer(usb, 0, 5, 1, 0, NULL, 0, 10, NULL) == VPHONE_USB_STATUS_TIMEOUT &&
+          !drd_read(b, DRD_EVENT_COUNT + 16), "DRD missing SETUP timeout");
+
+    /* EP1 IN is physical endpoint 3. XferNotReady establishes that the
+     * old request is blocked before the reset. A bus reset leaves RUN
+     * asserted, so the waiter must detect a generation change. Also try
+     * disconnect and soft reset, immediately followed by RUN. */
+    drd_write(b, DRD_EVENT_SIZE + 48, 4); /* One event per wrap on ring 3. */
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        drd_write(b, 0xc720, 0xb);
+        drd_command(b, 3, 1, 3U | (1U << 10));
+        drd_request_t old = {.usb = usb};
+        CHECK(!pthread_create(&worker, NULL, drd_pending_bulk_in, &old), "DRD pending bulk IN");
+        drd_wait_count(b, 3, 4);
+        CHECK(events[3][0] == 0xc6, "DRD EP1 IN XferNotReady");
+        drd_write(b, DRD_EVENT_COUNT + 48, 4);
+        if (mode == 0) {
+            CHECK(vphone_usb_int_do_bus_reset(usb, 100) == VPHONE_USB_STATUS_OK, "DRD reset while bulk waits");
+            drd_write(b, DRD_EVENT_COUNT, 8);
+        } else {
+            drd_write(b, DRD_DCTL, mode == 1 ? 0 : (1U << 30));
+            drd_write(b, DRD_DCTL, 1U << 31);
+            drd_write(b, 0xc720, 0xb);
+            drd_command(b, 3, 1, 3U | (1U << 10));
+        }
+        trb[3] = (test_trb_t){ DRD_BUF_IOVA + 64, 8, 0x813 };
+        drd_command(b, 3, 6, DRD_TRB_IOVA + 48);
+        CHECK(!pthread_join(worker, NULL) && old.result == VPHONE_USB_STATUS_NO_DEVICE && !old.transferred &&
+              !memcmp(old.data, (uint8_t[8]){0}, 8) && (trb[3].ctl & 1) && trb[3].len == 8 &&
+              !drd_read(b, DRD_EVENT_COUNT + 48), "DRD stale bulk request consumed new TRB (mode=%u)", mode);
+        uint8_t data[8];
+        uint32_t n = 0;
+        CHECK(vphone_usb_int_do_bulk_transfer(usb, 0x81, data, 8, 100, &n) == VPHONE_USB_STATUS_OK &&
+              n == 8 && !memcmp(data, descriptor, 8) && !(trb[3].ctl & 1) && !trb[3].len &&
+              drd_read(b, DRD_EVENT_COUNT + 48) == 4 && events[3][0] == 0xc046,
+              "DRD new bulk request failed (mode=%u)", mode);
+        drd_write(b, DRD_EVENT_COUNT + 48, 4);
+    }
+    drd_command(b, 0, 1, 1);
+    drd_command(b, 1, 1, 2);
+
+    trb[0] = (test_trb_t){ DRD_BUF_IOVA, 8, 0x823 };
+    drd_command(b, 0, 6, DRD_TRB_IOVA);
+    CHECK(!pthread_create(&worker, NULL, drd_get_descriptor, &req), "DRD start pending EP0");
+    drd_wait_count(b, 2, 4);
+    vphone_t8110_board_stop_usb(b);
+    CHECK(!pthread_join(worker, NULL) && req.result == VPHONE_USB_STATUS_NO_DEVICE && !req.transferred &&
+          vphone_usb_int_do_bus_reset(usb, 100) == VPHONE_USB_STATUS_NO_DEVICE, "DRD stop cancels EP0");
+    for (unsigned i = 0; i < 4; ++i)
+        CHECK(!vphone_t8110_aic2_line_refcount(aic, DRD_IRQ + i), "DRD stop deasserts IRQ %u", i);
+    vphone_usb_destroy(usb);
+    vphone_t8110_board_destroy(b);
+    printf("[PASS] Test 27: D16AP USB DRD DART, 4 IRQ rings, reset, EP0, timeout and stop\n");
+}
+
+static vphone_t8110_board_t *drd_test_board(vphone_usb_t **host) {
+    const vphone_t8110_board_config_t cfg = {
+        .dram_size = 2U << 20, .headless_cpu_sink = true, .display_width = 64, .display_height = 32,
+    };
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, NULL, 0);
+    *host = vphone_usb_create(NULL, NULL, 0, NULL, NULL);
+    CHECK(b && *host && vphone_t8110_board_attach_usb(b, *host), "DRD test board");
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(b);
+    const unsigned first = VPHONE_T8110_IRQ_DART_USB;
+    CHECK(vphone_t8110_aic2_write(aic, 0x14, 1) &&
+          vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + 4 * (first / 32),
+                                  31U << (first % 32)), "enable USB and DART interrupts");
+    return b;
+}
+
+static void drd_start_ring(vphone_t8110_board_t *b, uint64_t addr, uint32_t tcr) {
+    const uint64_t dart = VPHONE_T8110_DART_USB_BASE;
+    CHECK(vphone_t8110_board_mmio_write(b, dart + 0x100c, 4, tcr) &&
+          vphone_t8110_board_mmio_write(b, dart + 0xc00, 4, 8), "enable DART stream 3");
+    drd_write(b, DRD_EVENT_ADDR, (uint32_t)addr);
+    drd_write(b, DRD_EVENT_ADDR + 4, (uint32_t)(addr >> 32));
+    drd_write(b, DRD_EVENT_SIZE, 16);
+    drd_write(b, DRD_DEVTEN, 6);
+    drd_write(b, DRD_DCTL, 1U << 31);
+}
+
+static void test28_usb_cold_reset(void) {
+    vphone_usb_t *host;
+    vphone_t8110_board_t *b = drd_test_board(&host);
+    const uint64_t base = vphone_t8110_ram_base(vphone_t8110_board_ram(b));
+    const uint64_t dart = VPHONE_T8110_DART_USB_BASE;
+    uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(b));
+    CHECK(!vphone_t8110_board_attach_usb(b, host) && !t8110_drd_create(b, host), "duplicate DRD attachment");
+    drd_start_ring(b, base + 0x4000, 2);
+    drd_write(b, 0xc720, 0xb);
+    drd_command(b, 3, 1, 1U << 10);
+    drd_request_t old = {.usb = host};
+    pthread_t worker;
+    CHECK(!pthread_create(&worker, NULL, drd_pending_bulk_in, &old), "pending bulk before cold reset");
+    drd_wait_count(b, 0, 4);
+    uint64_t value;
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(b);
+    CHECK(vphone_t8110_board_mmio_write(b, dart + 0x100c, 4, 1) &&
+          !vphone_t8110_usb_dma_read(b, DRD_BUF_IOVA, &value, sizeof(value)) &&
+          vphone_t8110_aic2_line_refcount(aic, VPHONE_T8110_IRQ_DART_USB) == 1 &&
+          vphone_t8110_aic2_line_refcount(aic, DRD_IRQ) == 1, "pending DRD and DART IRQs");
+    CHECK(!vphone_t8110_board_cold_reset(b, NULL) && !drd_read(b, DRD_DCTL) &&
+          !drd_read(b, DRD_EVENT_ADDR) && !drd_read(b, DRD_EVENT_COUNT) &&
+          !drd_read(b, DRD_EVENT_SIZE) && !drd_read(b, 0xc720), "DRD state survived board cold reset");
+    CHECK(!pthread_join(worker, NULL) && old.result == VPHONE_USB_STATUS_NO_DEVICE && !old.transferred,
+          "cold reset must retire the old USB request");
+    CHECK(!vphone_t8110_board_irq_pending(b) && !vphone_t8110_aic2_line_refcount(aic, DRD_IRQ) &&
+          !vphone_t8110_aic2_line_refcount(aic, VPHONE_T8110_IRQ_DART_USB) &&
+          vphone_t8110_board_mmio_read(b, dart + 0x100, 4, &value) && !value &&
+          vphone_t8110_board_mmio_read(b, dart + 0x100c, 4, &value) && !value &&
+          vphone_t8110_board_mmio_read(b, dart + 0xc, 4, &value) && value == 0x00100010U &&
+          vphone_usb_int_do_bus_reset(host, 100) == VPHONE_USB_STATUS_NO_DEVICE, "stale DART or host state");
+    drd_start_ring(b, base + 0x8000, 2);
+    CHECK(vphone_usb_int_do_bus_reset(host, 100) == VPHONE_USB_STATUS_OK &&
+          drd_read(b, DRD_EVENT_COUNT) == 8 && !memcmp(ram + 0x8000, (uint32_t[]){0x101, 0x201}, 8) &&
+          !memcmp(ram + 0x4000, (uint32_t[]){0xc6, 0}, 8), "DRD restart reused the old ring");
+    vphone_t8110_board_stop_usb(b);
+    vphone_usb_destroy(host);
+    vphone_t8110_board_destroy(b);
+    printf("[PASS] Test 28: cold reset retires USB bulk, clears DART and IRQs, then restarts on a new ring\n");
+}
+
+typedef struct {
+    vphone_t8110_board_t *board;
+    vphone_usb_t *host;
+    dispatch_semaphore_t done;
+    uint32_t count, wakes;
+    bool fault, bulk;
+    int32_t result;
+} drd_wake_probe_t;
+
+static void drd_wake_reset(void *ctx) {
+    drd_wake_probe_t *p = ctx;
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(p->board);
+    vphone_t8110_aic2_set_wake_cb(aic, NULL, NULL);
+    p->wakes++;
+    p->count = drd_read(p->board, DRD_EVENT_COUNT);
+    p->fault = vphone_t8110_aic2_line_refcount(aic, VPHONE_T8110_IRQ_DART_USB) != 0;
+    CHECK(!vphone_t8110_board_cold_reset(p->board, NULL), "cold reset in USB wake");
+}
+
+static void *drd_wake_worker(void *ctx) {
+    drd_wake_probe_t *p = ctx;
+    if (p->bulk) {
+        drd_request_t pending = {.usb = p->host};
+        drd_pending_bulk_in(&pending);
+        p->result = pending.result;
+    } else {
+        p->result = vphone_usb_int_do_bus_reset(p->host, 100);
+    }
+    dispatch_semaphore_signal(p->done);
+    return NULL;
+}
+
+static void test29_usb_irq_reset(void) {
+    vphone_usb_t *host;
+    vphone_t8110_board_t *b = drd_test_board(&host);
+    uint64_t base = vphone_t8110_ram_base(vphone_t8110_board_ram(b));
+    for (unsigned mode = 0; mode < 3; mode++) {
+        const bool fault = mode == 1, bulk = mode == 2;
+        drd_start_ring(b, fault ? DRD_RING_IOVA : base + 0x4000, fault ? 1 : 2);
+        if (bulk) {
+            drd_write(b, 0xc720, 0xb);
+            drd_command(b, 3, 1, 1U << 10);
+        }
+        drd_wake_probe_t p = {.board = b, .host = host, .done = dispatch_semaphore_create(0), .bulk = bulk};
+        vphone_t8110_aic2_set_wake_cb(vphone_t8110_board_aic2(b), drd_wake_reset, &p);
+        pthread_t thread;
+        CHECK(!pthread_create(&thread, NULL, drd_wake_worker, &p), "start USB wake probe");
+        CHECK(!dispatch_semaphore_wait(p.done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)),
+              "USB wake blocked on controller access (mode=%u)", mode);
+        CHECK(!pthread_join(thread, NULL) && p.wakes == 1 && p.fault == fault &&
+              p.count == (fault ? 0U : bulk ? 4U : 8U) && p.result == VPHONE_USB_STATUS_NO_DEVICE &&
+              !vphone_t8110_board_irq_pending(b) && !drd_read(b, DRD_DCTL) && !drd_read(b, DRD_EVENT_COUNT),
+              "stale USB completion or IRQ after reset in wake (mode=%u)", mode);
+        dispatch_release(p.done);
+    }
+    vphone_t8110_board_stop_usb(b);
+    vphone_usb_destroy(host);
+    vphone_t8110_board_destroy(b);
+    printf("[PASS] Test 29: cold reset in DRD event, DART fault and bulk wait wake callbacks\n");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--only-compat") == 0) {
         test24_ans_flush_isolation();
         test25_ans_irq_reset();
+        test26_usb_dart();
+        test27_usb_drd();
+        test28_usb_cold_reset();
+        test29_usb_irq_reset();
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "--only-ans") == 0) {
@@ -3462,7 +3923,11 @@ int main(int argc, char **argv) {
     test23_ans_transfer_limits();
     test24_ans_flush_isolation();
     test25_ans_irq_reset();
+    test26_usb_dart();
+    test27_usb_drd();
+    test28_usb_cold_reset();
+    test29_usb_irq_reset();
 
-    printf("T8110BoardTests: ALL 25 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 29 TESTS PASSED\n");
     return 0;
 }

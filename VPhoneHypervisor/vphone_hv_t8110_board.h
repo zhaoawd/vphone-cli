@@ -92,6 +92,7 @@ extern "C" {
 #define VPHONE_T8110_DART_DISP0_0_SIZE     0x000004000ULL
 #define VPHONE_T8110_DART_DCP_BASE         0x23130c000ULL
 #define VPHONE_T8110_DART_DCP_SIZE         0x000004000ULL
+#define VPHONE_T8110_DART_USB_BASE         0x261030000ULL
 #define VPHONE_T8110_DCP1_BASE             0x231850000ULL
 #define VPHONE_T8110_DCP1_SIZE             0x000004000ULL
 #define VPHONE_T8110_DCP0_BASE             0x231c00000ULL
@@ -253,6 +254,7 @@ extern "C" {
 #define VPHONE_T8110_IRQ_DCP_2             457U
 #define VPHONE_T8110_IRQ_DCP_3             456U
 #define VPHONE_T8110_IRQ_DART_DISPLAY      469U /* Shared wired-OR: dart-dcp + dart-disp0[0] + dart-disp0[1] */
+#define VPHONE_T8110_IRQ_DART_USB          0x30aU
 #define VPHONE_T8110_IRQ_GFX_ASC_0         610U
 #define VPHONE_T8110_IRQ_GFX_ASC_1         609U
 #define VPHONE_T8110_IRQ_GFX_ASC_2         612U
@@ -292,6 +294,12 @@ extern "C" {
 #define VPHONE_T8110_AIC2_MAX_SOURCES      32U
 
 typedef void (*vphone_t8110_irq_wake_fn)(void *ctx);
+
+/* Capture under the AIC lock and invoke after releasing device locks. */
+typedef struct {
+    vphone_t8110_irq_wake_fn callback;
+    void *ctx;
+} vphone_t8110_irq_wake_t;
 
 typedef struct vphone_t8110_aic2 {
     pthread_mutex_t lock;
@@ -744,6 +752,10 @@ bool vphone_t8110_board_dart_raise_fault(vphone_t8110_board_t *board,
                                          uint64_t fault_addr,
                                          uint32_t cause_bits,
                                          bool is_write);
+/* D16AP usb-drd -> mapper-usb31drd (SID 3). These take the board lock.
+ * A failed transfer leaves the entire destination unchanged. */
+bool vphone_t8110_usb_dma_read(vphone_t8110_board_t *board, uint64_t iova, void *dst, size_t len);
+bool vphone_t8110_usb_dma_write(vphone_t8110_board_t *board, uint64_t iova, const void *src, size_t len);
 int  vphone_t8110_board_present_scanout(vphone_t8110_board_t *board,
                                         const vphone_t8110_scanout_t *req,
                                         uint64_t request_epoch,
