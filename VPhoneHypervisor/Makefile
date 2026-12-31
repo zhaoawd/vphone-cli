@@ -83,12 +83,13 @@ test-t8110: test-dt $(OUT)/T8110Tests
 
 # Optional host sampling and raw output retention for the DCP controls.
 .PHONY: test-t8110-dcp-recorder
-test-t8110-dcp-recorder: $(OUT)/RecordDCP
+test-t8110-dcp-recorder: $(OUT)/RecordDCP $(OUT)/CompareDCPSequence
 	@zsh Tests/T8110/Diagnostics/RecordDCPTests.zsh "$<"
+	@zsh Tests/T8110/Diagnostics/CompareDCPSequenceTests.zsh "$(OUT)/CompareDCPSequence"
 
-$(OUT)/RecordDCP: Tests/T8110/Diagnostics/RecordDCP.swift Makefile
+$(OUT)/RecordDCP $(OUT)/CompareDCPSequence: $(OUT)/%: Tests/T8110/Diagnostics/%.swift Tests/T8110/Diagnostics/DCPRecord.swift Makefile
 	@mkdir -p "$(OUT)"
-	$(T8110_SWIFT) -O "$<" -o "$@"
+	$(T8110_SWIFT) -O $(filter %.swift,$^) -o "$@"
 
 .PHONY: test-t8110-boot
 test-t8110-boot: $(OUT)/T8110Tests t8110-lab

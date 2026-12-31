@@ -301,3 +301,126 @@ retains the original checks on ordering, content, events, MMIO, sample
 counts and deadlines. A missed deadline is a failure at any host load.
 There is no comparable host sample series for the earlier H30, H31 or H32
 totals of 722.273, 324.304 and 437.778 seconds.
+
+## Paired 1,024-frame volume runs
+
+Each invocation of `StorageVolume.zsh --sequence` creates a fresh
+5,121-page test payload with a new APFS container. Its volume and
+checksum fields can change across invocations. The optional
+[adapter](../../VPhoneHypervisor/Tests/T8110/Diagnostics/PairDCPSequence.zsh)
+runs the original script with the first lab. For each successful
+1,024-frame command it also runs the second lab with the very same
+arguments before returning. This includes the display timing control
+and the nine measured volume slots. The second process starts after
+the first exits. The script receives only the first report. Both raw
+reports and the host samples are retained. A failure in either command
+stops the pair. No host build or other test from this study runs in
+parallel with the measurements.
+
+The [comparison](../../VPhoneHypervisor/Tests/T8110/Diagnostics/CompareDCPSequence.swift)
+checks order, the same command and image path, sample counts, process
+status and nonoverlapping time intervals. It compares the full reports
+after checking and separating the same three measurements as the
+volume script, `elapsedSeconds`, `warmFrameMilliseconds` and
+`gpuMilliseconds`. The extra cross-process comparison follows the
+original checks. The `matched` column is for host load. The
+`sameReport` column records equality of the non-timing fields.
+
+```zsh
+# Run in VPhoneHypervisor. Pass two signed optimized labs in execution order.
+make OUT="$out" test-t8110-dcp-recorder
+zsh Tests/T8110/Diagnostics/PairDCPSequence.zsh --pair \
+    "$out" "$first" "$second" "$inputs" "$shaders" "$new_directory"
+# Recheck the recorded reports without executing either lab.
+"$out/CompareDCPSequence" "$new_directory/first" "$new_directory/second"
+```
+
+The initial fixture for changing a command argument used `plutil` on
+an array. The resulting example had 13 arguments, so the count check
+rejected it before the intended path check. The current fixture covers
+a surplus argument and a path change separately. It also checks a CPU
+counter wrap, uneven intervals, changes in thermal state, the two
+inclusive load limits, missing records and failed commands on either side.
+
+### First additional comparison failure
+
+The first block finished all nine volume slots under the original
+criteria. The initial additional comparison exited 1 on the timing
+control at slot 0. Independent XML comparisons of all ten pairs found
+differences in `guest.cluster.cores[*].waits` only. Rechecking the
+same records with the extended comparison reported all three
+differences and exited 2. The first failure remains in the results.
+
+| Slot | Baseline WFI exits by core | Candidate WFI exits by core |
+| --- | --- | --- |
+| Timing control | 32,32,31,31,32,32 | 32,31,31,32,31,32 |
+| 3, SMP | 32,32,32,32,32,32 | 32,32,32,32,32,32 |
+| 5, SMP | 32,31,32,32,32,32 | 32,31,31,32,32,32 |
+| 7, SMP | 32,32,31,32,32,32 | 32,32,32,32,32,32 |
+
+[ClusterGuest](../../VPhoneHypervisor/T8110/Lab/ClusterGuest.swift)
+increments `waits` on a WFI exit and checks `received` independently.
+The repeated SMP profiles varied even within the same build. Each core
+received 32 IPIs. The extended comparison retains both sets of counts
+and returns a nonzero status for an exact comparison failure. Status 2
+reports differences limited to these counts after validating core IDs
+and IPI counts. Any other report difference, including a change to
+`earlyReturns`, `sleepTicks`, the IPI counts or a storage field, fails
+with status 1. The original SMP and display checks are unchanged.
+
+### Results with the archived and revised labs
+
+A is the archived, signed `4f0f77fe5` lab. B is the signed
+`48115cce1` lab. AB and BA indicate execution order. Both original
+scripts finished. The two blocks together covered 18 pairs of
+1,024-frame volume commands (36,864 frames excluding the timing
+controls). Each of the four nine-run series matched the archived
+order, 3,275 events, 35,195 masked or 35,192 other MMIO accesses,
+1,024 GPU samples and 1,006 warm samples per run. Every measured
+run checked 10,428,088,320 display bytes. All had thermal state 0.
+
+The extra exact comparison also exited 2 in BA. The timing control
+differed in one WFI count, slot 3 in three, and slot 7 in three.
+Independent property list comparisons confirmed the differing fields
+for both blocks. The other 14 volume pairs matched in full outside the
+three measurement fields. All six load-matched pairs were among them.
+
+Values are A / B in every row. A load exclusion means a difference
+over 2.0 in time-weighted one-minute load. CPU indicates a difference
+over five percentage points in CPU busy time. Selection uses unrounded
+values. Exclusions affect only performance statistics.
+
+| Order | Slot | Profile | Load | CPU busy (%) | Elapsed (s) | Selection or exclusion |
+| --- | ---: | --- | ---: | ---: | ---: | --- |
+| AB | 1 | endpoint | 11.054 / 9.796 | 94.56 / 96.40 | 58.392 / 26.953 | eligible |
+| AB | 2 | masked | 10.612 / 10.308 | 91.13 / 86.56 | 52.175 / 23.354 | eligible |
+| AB | 3 | smp | 10.006 / 9.957 | 89.36 / 91.85 | 48.784 / 25.157 | eligible |
+| AB | 4 | masked | 10.252 / 12.113 | 86.36 / 92.24 | 45.258 / 25.650 | CPU |
+| AB | 5 | smp | 33.065 / 38.458 | 97.78 / 99.03 | 90.644 / 35.410 | load |
+| AB | 6 | endpoint | 42.902 / 42.259 | 99.55 / 99.92 | 118.075 / 46.120 | eligible |
+| AB | 7 | smp | 35.457 / 26.830 | 99.60 / 99.38 | 119.127 / 29.938 | load |
+| AB | 8 | endpoint | 20.683 / 19.362 | 99.22 / 99.41 | 108.850 / 33.741 | eligible |
+| AB | 9 | masked | 20.729 / 23.548 | 98.91 / 96.58 | 99.992 / 28.057 | load |
+| BA | 1 | endpoint | 32.484 / 38.220 | 98.57 / 99.65 | 86.410 / 34.996 | load |
+| BA | 2 | masked | 16.800 / 20.429 | 97.56 / 99.05 | 78.638 / 28.895 | load |
+| BA | 3 | smp | 20.706 / 23.032 | 95.93 / 99.01 | 69.457 / 29.246 | load |
+| BA | 4 | masked | 14.507 / 17.280 | 91.79 / 94.11 | 61.410 / 26.660 | load |
+| BA | 5 | smp | 12.605 / 12.781 | 87.16 / 95.60 | 48.543 / 31.328 | CPU |
+| BA | 6 | endpoint | 10.659 / 11.370 | 89.88 / 90.10 | 55.476 / 24.745 | eligible |
+| BA | 7 | smp | 29.715 / 10.836 | 84.13 / 96.14 | 46.015 / 31.961 | load, CPU |
+| BA | 8 | endpoint | 43.249 / 23.027 | 98.09 / 85.34 | 134.616 / 23.947 | load, CPU |
+| BA | 9 | masked | 68.221 / 113.273 | 98.97 / 99.43 | 79.848 / 47.248 | load |
+
+The six eligible pairs took 441.752 s in A and 180.070 s in B in
+total. B had lower elapsed time in all six. The means of the six
+per-run warm medians were 60.261 and 24.925 ms. The corresponding
+means of the per-run p95 values were 127.779 and 38.770 ms. These
+are statistics across runs, without pooling the underlying frames.
+
+**Performance follow-up.** Four eligible pairs were endpoint, one
+was masked and one was SMP. Only one of the six ran B first. The
+observed 59.2% reduction in the sum applies to this subset on this
+host. It does not establish an order-independent or per-profile
+speedup. Additional balanced samples and the initial setup timeouts
+remain separate follow-up items. No extra performance rounds were
+added to the device integration requirements.
