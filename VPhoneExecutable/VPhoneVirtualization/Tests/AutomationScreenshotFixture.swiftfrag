@@ -19,12 +19,22 @@ import ImageIO
 }
 
 @MainActor final class FixtureVirtualMachine {
+    var isPaused = false
     var displayPixelSize: CGSize?
     let hypervisorBackend: FixtureHypervisorBackend
     init(_ hypervisorBackend: FixtureHypervisorBackend) { self.hypervisorBackend = hypervisorBackend }
 }
 
+@MainActor enum VPhoneHostKeyEvents {
+    enum Error: Swift.Error { case unknownKey }
+    static func press(_ keys: String, hold: Duration, in view: FixtureView) async throws {
+        if keys == "invalid" { throw Error.unknownKey }
+    }
+}
+
 @MainActor final class FixtureView {
+    var clipboardSync: FixtureView? { nil }
+    func adoptGuestClipboard() {}
     var activePanelPixels: CGSize?
     var displayPixelSize: CGSize?
     var displayedOrientation = VPhoneDisplayOrientation.portrait
@@ -49,7 +59,32 @@ import ImageIO
     }
 }
 
+typealias VPhoneGuestControl = FixtureControl
+
 @MainActor final class FixtureControl {
+    enum ControlError: Error, CustomStringConvertible {
+        case guestPaused
+        case guestError(String)
+        var description: String {
+            if case let .guestError(message) = self { return message }
+            return "guest paused"
+        }
+    }
+
+    struct GuestRPCFailure: Error, @unchecked Sendable {
+        let body: [String: Any]
+        var message: String { body["message"] as! String }
+    }
+
+    var finishedShellRequest = false
+    var clipboardWrites = 0
+    var testCalls = 0
+
+    func clipboardSet(text: String) async throws {
+        clipboardWrites += 1
+        if text == "deny" { throw ControlError.guestError("denied") }
+    }
+
     var capture: [String: Any] = [:]
     var modes: [String: Any] = [:]
     var metrics: [String: Any] = [:]
@@ -68,6 +103,25 @@ import ImageIO
     }
 
     func rpcAfterQueuedInput(_ method: String, params: [String: Any]) async throws -> [String: Any] {
+        if method == "shell.exec" {
+            let requestID = params["request_id"] as? String ?? ""
+            if params["cmd"] as? String == "delayed reply" {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            if params["cmd"] as? String == "sleep 30" {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                finishedShellRequest = true
+            }
+            return ["request_id": requestID]
+        }
+        if method == "test.echo" {
+            testCalls += 1
+            switch params["mode"] as? String {
+            case "timeout": throw URLError(.timedOut)
+            case "fail": throw GuestRPCFailure(body: ["message": "denied", "code": "fixture"])
+            default: return params
+            }
+        }
         if method == "shell.cancel", let id = params["request_id"] as? String {
             cancelledRequestIDs.append(id)
             return ["cancelled": true]
@@ -103,12 +157,14 @@ import ImageIO
     }
 
     func sendTouch(phase: Int, x: Double, y: Double) { touches.append(CGPoint(x: x, y: y)) }
+    func sendPing() async throws {}
     func waitForQueuedInput() async {}
 }
 
 @MainActor final class FixtureServer {
     var dispatchedSocketRequests = 0
-    var finishedShellRequest = false
+    var captureView: FixtureView? { windowedView }
+    func pressKey(_ name: String) async throws {}
     var listenFD: Int32 = -1
     var boundSocket: VPhoneUnixSocket.BoundPath?
     var isStopped = false
@@ -152,6 +208,11 @@ import ImageIO
 
     func captureScreenImage() async -> CGImage? { virtualMachine?.hypervisorBackend.frame }
     func touchControl() throws -> FixtureControl { try connectedControl() }
+
+    func handle(_ json: [String: Any]) async -> Data {
+        let data = try! JSONSerialization.data(withJSONObject: json)
+        return await respond(to: String(decoding: data, as: UTF8.self))
+    }
 }
 
 @MainActor final class FixtureRecorder {

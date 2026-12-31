@@ -20,22 +20,16 @@ mkdir -p "$out"
     awk '/^    func saveScreenshot\(/ { copying=1 } copying; copying && /^    }$/ { copying=0 }' "$recorder"
     print '}'
     print 'extension FixtureServer {'
-    awk '/^    (private )?(struct (ActivePanel|DisplaySource|JPEGScreenCapture)|enum LosslessCaptureOutcome|func (capabilitiesReply|activePanelCapture|nativePanelCapture|settledCompactScreenshot|activePanel|activePanelReply|uprightPanelImage|automationInputGeometry|tap|swipe|normalizedPoint|screenshotReply|screenDescriptor|standardDisplaySource|displayModeBounds|losslessScreenshot|automationScreenshotCapture|compactJPEG)\()|^    (private )?nonisolated static func (makeReply|reply)\(/ { copying=1 } copying; copying && /^    }$/ { copying=0 }' "$server"
+    # Keep the production request parser, dispatcher and response encoder together.
+    # Only the device accessors are supplied by the fixture.
+    awk '
+        /^    \/\/ MARK: - Commands/ { copying=1 }
+        /^    (private )?func (connectedControl|touchControl|captureScreenImage)\(/ || /^    var windowedView:/ { skip=1 }
+        copying && /^}/ { exit }
+        copying && !skip { print }
+        skip && /^    }$/ { skip=0 }
+    ' "$server"
     awk '/^    func (stop|stopAndDrain|handleClientCommand)\(|^    private final class ClientState:|^    nonisolated static func (serveClient|readCommand|shellRequest|write)\(/ { copying=1 } copying; copying && /^    }$/ { copying=0 }' "$socket"
-    print '}'
-    print 'extension FixtureServer {'
-    print '    func handle(_ json: [String: Any]) async -> Data {'
-    awk '/^        let (wantScreen|screenDelay) = /' "$server"
-    print '        do {'
-    print '            switch json["t"] as? String {'
-    awk '/^            case / { copying = ($0 ~ /^            case "(capabilities|screenshot|display\.geometry|tap|swipe)":$/) } copying' "$server"
-    print '            default: return Self.reply(ok: false, error: "unsupported command")'
-    print '            }'
-    awk '/^            if wantScreen \{/ { copying=1 } copying; copying && /^            return Self\.reply\(ok: true\)/ { exit }' "$server"
-    print '        } catch {'
-    print -r '            return Self.reply(ok: false, error: "\(error)")'
-    print '        }'
-    print '    }'
     print '}'
     cat "$tests/AutomationScreenshotTests.swift"
 } > "$out/Fixture.swift"
@@ -45,5 +39,5 @@ xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -warnings-as-errors
     "$out/GuestProcesses.swift" \
     "$tests/../../../VPhoneKit/VPhoneCoreKit/Process/VPhoneUnixSocket.swift" \
     "$tests/../../../VPhoneKit/VPhoneCoreKit/VirtualMachine/VPhoneDisplayOrientation.swift" \
-    "$out/Fixture.swift" -o "$out/screenshot-tests"
+    "$out/Fixture.swift" "$tests/AutomationReceiptTests.swift" -o "$out/screenshot-tests"
 "$out/screenshot-tests"

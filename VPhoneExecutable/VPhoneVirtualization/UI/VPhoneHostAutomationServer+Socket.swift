@@ -131,7 +131,7 @@ extension VPhoneHostAutomationServer {
 
     func handleClientCommand(_ line: String, completion: @escaping @Sendable (Data) -> Void) {
         guard !isStopped else {
-            completion(Self.makeReply(ok: false, error: "host control stopped"))
+            completion(Self.wireError("host control stopped"))
             return
         }
         let taskID = UUID()
@@ -140,7 +140,7 @@ extension VPhoneHostAutomationServer {
             if let self, !self.isStopped {
                 completion(await self.respond(to: line))
             } else {
-                completion(Self.makeReply(ok: false, error: "host control stopped"))
+                completion(Self.wireError("host control stopped"))
             }
         }
         inFlightTasks[taskID] = task
@@ -229,7 +229,7 @@ extension VPhoneHostAutomationServer {
             return
         }
         guard typedAhead.isEmpty else {
-            write(makeReply(ok: false, error: "one request per connection"), to: fd)
+            write(wireError("one request per connection"), to: fd)
             close(fd)
             releaseConnection?()
             return
@@ -239,6 +239,7 @@ extension VPhoneHostAutomationServer {
         if let data = line.data(using: .utf8),
            var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            object["t"] as? String == "rpc", object["method"] as? String == "shell.exec",
+           validRequestID(object["request_id"]),
            object["params"] == nil || object["params"] is [String: Any]
         {
             var params = object["params"] as? [String: Any] ?? [:]
@@ -252,7 +253,7 @@ extension VPhoneHostAutomationServer {
                 if let wire = try? JSONSerialization.data(withJSONObject: object), wire.count < maximumRequestLength {
                     command = String(decoding: wire, as: UTF8.self)
                 } else {
-                    write(makeReply(ok: false, error: "shell.exec request exceeds 1 MiB"), to: fd)
+                    write(wireError("shell.exec request exceeds 1 MiB"), to: fd)
                     close(fd)
                     releaseConnection?()
                     return
@@ -283,7 +284,7 @@ extension VPhoneHostAutomationServer {
         }
         Task { @MainActor [command] in
             guard let controller else {
-                completion(makeReply(ok: false, error: "host control stopped"))
+                completion(wireError("host control stopped"))
                 return
             }
             controller.handleClientCommand(command, completion: completion)

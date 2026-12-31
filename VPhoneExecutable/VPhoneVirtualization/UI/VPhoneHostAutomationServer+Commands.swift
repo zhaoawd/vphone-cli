@@ -6,70 +6,19 @@ import VPhoneCoreKit
 // MARK: - Extended Commands
 
 extension VPhoneHostAutomationServer {
-    func handleExtendedCommand(
-        type: String,
-        json: [String: Any],
-        wantScreen: Bool,
-        screenDelay: Int,
-    ) async throws -> Data? {
+    func handleExtendedCommand(type: String, json: [String: Any]) async throws -> [String: Any] {
         switch type {
-            case "key":
-                guard let name = json["name"] as? String else {
-                    return Self.makeReply(
-                        ok: false,
-                        error: "key requires name (home/power/volup/voldown, or a keyboard key such as return or cmd+v)",
-                    )
-                }
-                try await pressKey(name)
-
-            case "hostkey":
-                guard let keys = json["keys"] as? String else {
-                    return Self.makeReply(ok: false, error: "hostkey requires keys, such as ctrl+space, fn, esc or vk:0x66")
-                }
-                guard let view = windowedView else {
-                    return Self.makeReply(ok: false, error: "hostkey needs a VM window; this launch is headless")
-                }
-                let hold = (json["hold"] as? Int).map { min(max($0, 0), 10000) } ?? 60
-                try await VPhoneHostKeyEvents.press(keys, hold: .milliseconds(hold), in: view)
-
-            case "type":
-                guard let text = json["text"] as? String else {
-                    return Self.makeReply(ok: false, error: "type requires text")
-                }
-                try await connectedControl().clipboardSet(text: text)
-                // Not a copy the user made, so leaving the window does not
-                // put it on the Mac clipboard.
-                captureView?.clipboardSync?.adoptGuestClipboard()
-
             case "camera_present", "camera_status", "camera_stop":
                 guard let cameraServer, let control else { return Self.makeReply(ok: false, error: "camera unavailable") }
                 let result = await VPhoneCameraAutomation(camera: cameraServer, control: control).handle(type, json)
                 if result["ok"] as? Bool == true { return Self.makeReply(ok: true, result: result) }
-                return try JSONSerialization.data(withJSONObject: result) + [0x0A]
+                return result
 
             case "location_source_set", "location_stream_start", "location_stream_push", "location_source_control", "location_source_status", "location_source_stop":
                 guard let systemLocation else { return Self.makeReply(ok: false, error: "location controller unavailable") }
                 let value = await systemLocation.handle(type, json)
                 if value["ok"] as? Bool == true { return Self.makeReply(ok: true, result: value) }
-                return try JSONSerialization.data(withJSONObject: value) + [0x0A]
-
-            case "rpc":
-                guard let method = json["method"] as? String, !method.isEmpty else {
-                    return Self.makeReply(ok: false, error: "rpc requires method (a vphoned method such as input.key)")
-                }
-                guard let params = (json["params"] ?? [String: Any]()) as? [String: Any] else {
-                    return Self.makeReply(ok: false, error: "rpc params must be an object")
-                }
-                let result: [String: Any]
-                do {
-                    result = try await connectedControl().rpcAfterQueuedInput(method, params: params)
-                } catch let failure as VPhoneGuestControl.GuestRPCFailure {
-                    // `error` stays the message older clients read.
-                    return Self.makeReply(ok: false, error: failure.message, guestError: failure.body)
-                }
-                let wantRPCScreen = json["screen"] as? Bool ?? false
-                let preview = wantRPCScreen ? await settledCompactScreenshot(delayMs: screenDelay) : nil
-                return Self.makeReply(ok: true, image: preview?.image, result: result)
+                return value
 
             case "push":
                 guard let local = json["local"] as? String, local.hasPrefix("/"),
@@ -303,7 +252,6 @@ extension VPhoneHostAutomationServer {
         default:
             return Self.makeReply(ok: false, error: "unknown command: \(type)")
         }
-        return nil
     }
 
     func pressKey(_ name: String) async throws {

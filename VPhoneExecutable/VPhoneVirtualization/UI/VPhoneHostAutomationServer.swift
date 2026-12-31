@@ -20,6 +20,9 @@ import VPhoneCoreKit
 ///
 /// Input replies can attach a compact JPEG unless `"screen":false` is sent.
 /// On Duo, `result.screen` describes the panel that supplied this preview.
+/// A top-level `request_id` opts into correlation, input/RPC receipts and
+/// screenshot metadata. It never replaces a guest method's `params.request_id`.
+/// See Research/Host/automation_observations.md for the limits of each field.
 ///
 /// Supported commands:
 ///   {"t":"capabilities"}                        → guest connectivity and supported host commands
@@ -161,81 +164,175 @@ class VPhoneHostAutomationServer {
 
     // MARK: - Commands
 
+    private enum InputDispatch: String {
+        case rejected, dispatched, failed, unknown
+    }
+
+    nonisolated static func validRequestID(_ value: Any?) -> Bool {
+        guard let value else { return true }
+        guard let id = value as? String, id.utf8.count <= 128 else { return false }
+        return !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && id.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
     func respond(to line: String) async -> Data {
         guard let data = line.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = json["t"] as? String
-        else {
-            return Self.reply(ok: false, error: "invalid JSON")
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return Self.wireError("invalid JSON") }
+
+        guard Self.validRequestID(json["request_id"]) else {
+            return Self.wireError("request_id must be a nonblank string of at most 128 UTF-8 bytes without control characters")
+        }
+        let requestID = json["request_id"] as? String
+        guard let type = json["t"] as? String else { return Self.wireError("invalid JSON", requestID: requestID) }
+
+        let wantScreen = json["screen"] as? Bool ?? (type != "rpc")
+        let started = ProcessInfo.processInfo.systemUptime
+        var response: [String: Any]
+        var state = InputDispatch.rejected
+        do {
+            response = try await dispatch(json, type: type, wantScreen: wantScreen, state: &state)
+        } catch {
+            response = Self.makeReply(ok: false, error: "\(error)")
+            // A transport error can arrive after a write. Only a known
+            // precondition failure establishes that nothing was dispatched.
+            switch error {
+            case is HostControlError, is VPhoneHostKeyEvents.Error, VPhoneGuestControl.ControlError.guestPaused:
+                state = .rejected
+            case VPhoneGuestControl.ControlError.guestError:
+                state = .failed
+            default:
+                state = .unknown
+            }
         }
 
-        // Whether to include a compact screenshot in the response (default: true)
-        let wantScreen = json["screen"] as? Bool ?? true
+        if let requestID {
+            response["request_id"] = requestID
+            if ["tap", "swipe", "key", "hostkey", "type", "rpc"].contains(type) {
+                let preview: String
+                if !wantScreen { preview = "not_requested" }
+                else if state != .dispatched { preview = "not_attempted" }
+                else { preview = response["image"] == nil ? "unavailable" : "captured" }
+                response["receipt"] = [
+                    "dispatch": state.rawValue, "preview": preview, "clock": "host_system_uptime",
+                    "started_at_ms": started * 1000,
+                    "finished_at_ms": ProcessInfo.processInfo.systemUptime * 1000,
+                ] as [String: Any]
+            } else if type == "capabilities" {
+                response["automation"] = ["request_id": true, "input_receipt": true, "screenshot_capture": true]
+            }
+        }
+        guard var encoded = try? JSONSerialization.data(withJSONObject: response) else {
+            return Self.wireError("response is not JSON", requestID: requestID)
+        }
+        encoded.append(0x0A)
+        return encoded
+    }
+
+    private func dispatch(
+        _ json: [String: Any], type: String, wantScreen: Bool, state: inout InputDispatch,
+    ) async throws -> [String: Any] {
+        var rpcResult: [String: Any]?
         // Delay before screenshot (ms) — lets animations settle
         let screenDelay = json["delay"] as? Int ?? 500
 
         // A paused guest gets the input together at the resume, where a swipe
         // arrives as a tap. Requests through vphoned are refused by `control`.
         if ["tap", "swipe", "key", "hostkey"].contains(type), virtualMachine?.isPaused == true {
-            return Self.reply(ok: false, error: VPhoneGuestControl.ControlError.guestPaused.description)
+            return Self.makeReply(ok: false, error: VPhoneGuestControl.ControlError.guestPaused.description)
         }
 
-        do {
-            switch type {
-            case "capabilities":
-                return try capabilitiesReply()
+        switch type {
+        case "capabilities":
+            return capabilitiesReply()
 
-            case "screenshot":
-                return try await screenshotReply(json)
+        case "screenshot":
+            return try await screenshotReply(json)
 
-            case "display.geometry":
-                var result: [String: Any] = [
-                    "configured_pixels": [screenWidth, screenHeight], "windowed": windowedView != nil,
-                ]
-                if let frame = await captureScreenImage() { result["capture_pixels"] = [frame.width, frame.height] }
-                if let view = windowedView { result["view"] = view.inputGeometryReport() }
-                if let geometry = try? await automationInputGeometry() {
-                    let upright = geometry.screenshotSize
-                    result["screenshot_pixels"] = [Double(upright.width), Double(upright.height)]
-                    result["input_orientation"] = geometry.orientation.rawValue
-                }
-                return Self.reply(ok: true, result: result)
+        case "display.geometry":
+            var result: [String: Any] = [
+                "configured_pixels": [screenWidth, screenHeight], "windowed": windowedView != nil,
+            ]
+            if let frame = await captureScreenImage() { result["capture_pixels"] = [frame.width, frame.height] }
+            if let view = windowedView { result["view"] = view.inputGeometryReport() }
+            if let geometry = try? await automationInputGeometry() {
+                let upright = geometry.screenshotSize
+                result["screenshot_pixels"] = [Double(upright.width), Double(upright.height)]
+                result["input_orientation"] = geometry.orientation.rawValue
+            }
+            return Self.makeReply(ok: true, result: result)
 
-            case "tap":
-                guard let x = json["x"] as? Double, let y = json["y"] as? Double else {
-                    return Self.reply(ok: false, error: "tap requires x and y (pixel coordinates)")
-                }
-                try await tap(x: x, y: y)
+        case "tap":
+            guard let x = json["x"] as? Double, let y = json["y"] as? Double else {
+                return Self.makeReply(ok: false, error: "tap requires x and y (pixel coordinates)")
+            }
+            try await tap(x: x, y: y)
 
-            case "swipe":
-                guard let x1 = json["x1"] as? Double, let y1 = json["y1"] as? Double,
-                      let x2 = json["x2"] as? Double, let y2 = json["y2"] as? Double
-                else {
-                    return Self.reply(ok: false, error: "swipe requires x1, y1, x2, y2")
-                }
-                try await swipe(x1: x1, y1: y1, x2: x2, y2: y2, durationMs: json["ms"] as? Int ?? 300)
+        case "swipe":
+            guard let x1 = json["x1"] as? Double, let y1 = json["y1"] as? Double,
+                  let x2 = json["x2"] as? Double, let y2 = json["y2"] as? Double
+            else {
+                return Self.makeReply(ok: false, error: "swipe requires x1, y1, x2, y2")
+            }
+            try await swipe(x1: x1, y1: y1, x2: x2, y2: y2, durationMs: json["ms"] as? Int ?? 300)
 
-            case "ping":
-                try await connectedControl().sendPing()
-                return Self.reply(ok: true)
+        case "key":
+            guard let name = json["name"] as? String else {
+                return Self.makeReply(
+                    ok: false,
+                    error: "key requires name (home/power/volup/voldown, or a keyboard key such as return or cmd+v)",
+                )
+            }
+            try await pressKey(name)
 
-            default:
-                if let response = try await handleExtendedCommand(
-                    type: type, json: json, wantScreen: wantScreen, screenDelay: screenDelay,
-                ) {
-                    return response
-                }
+        case "hostkey":
+            guard let keys = json["keys"] as? String else {
+                return Self.makeReply(ok: false, error: "hostkey requires keys, such as ctrl+space, fn, esc or vk:0x66")
+            }
+            guard let view = windowedView else {
+                return Self.makeReply(ok: false, error: "hostkey needs a VM window; this launch is headless")
+            }
+            let hold = (json["hold"] as? Int).map { min(max($0, 0), 10000) } ?? 60
+            try await VPhoneHostKeyEvents.press(keys, hold: .milliseconds(hold), in: view)
+
+        case "type":
+            guard let text = json["text"] as? String else {
+                return Self.makeReply(ok: false, error: "type requires text")
+            }
+            try await connectedControl().clipboardSet(text: text)
+            // Not a copy the user made, so leaving the window does not
+            // put it on the Mac clipboard.
+            captureView?.clipboardSync?.adoptGuestClipboard()
+
+        case "rpc":
+            guard let method = json["method"] as? String, !method.isEmpty else {
+                return Self.makeReply(ok: false, error: "rpc requires method (a vphoned method such as input.key)")
+            }
+            guard let params = (json["params"] ?? [String: Any]()) as? [String: Any] else {
+                return Self.makeReply(ok: false, error: "rpc params must be an object")
+            }
+            do {
+                rpcResult = try await connectedControl().rpcAfterQueuedInput(method, params: params)
+            } catch let failure as VPhoneGuestControl.GuestRPCFailure {
+                state = .failed
+                // `error` stays the message older clients read.
+                return Self.makeReply(ok: false, error: failure.message, guestError: failure.body)
             }
 
-            if wantScreen {
-                let preview = await settledCompactScreenshot(delayMs: screenDelay)
-                let result = preview?.screen.map { ["screen": $0] }
-                return Self.reply(ok: true, image: preview?.image, result: result)
-            }
-            return Self.reply(ok: true)
-        } catch {
-            return Self.reply(ok: false, error: "\(error)")
+        case "ping":
+            try await connectedControl().sendPing()
+            return Self.makeReply(ok: true)
+
+        default:
+            return try await handleExtendedCommand(type: type, json: json)
         }
+
+        // Only the input and RPC handlers reach this point. A successful
+        // handoff to a local queue does not establish application delivery.
+        state = .dispatched
+        let preview = wantScreen ? await settledCompactScreenshot(delayMs: screenDelay) : nil
+        let result = rpcResult ?? preview?.screen.map { ["screen": $0] }
+        return Self.makeReply(ok: true, image: preview?.image, result: result)
     }
 
     func connectedControl() throws -> VPhoneGuestControl {
@@ -333,7 +430,7 @@ class VPhoneHostAutomationServer {
         return viewport
     }
 
-    private func capabilitiesReply() throws -> Data {
+    private func capabilitiesReply() -> [String: Any] {
         let connected = control?.isConnected == true
         let guest = Set(connected ? (control?.guestCapabilities ?? []) : [])
         let touch = connected && (windowedView != nil || guest.contains("touch"))
@@ -357,13 +454,12 @@ class VPhoneHostAutomationServer {
             "location_source_control": ownedLocation, "location_source_status": ownedLocation, "location_source_stop": ownedLocation,
             "camera_present": cameraReady, "camera_status": cameraReady, "camera_stop": cameraReady,
         ]
-        let response: [String: Any] = [
+        return [
             "ok": true, "protocol": "upstream_v1", "guest_connected": connected,
             "commands": commands, "guest_capabilities": guest.sorted(), "headless": windowedView == nil,
             "screen": ["width": screenWidth, "height": screenHeight, "scale": Self.compactScale],
             "shell": ["single_stream_limit": 65536, "timeout_ms_max": 120000, "available": posixShellAvailable],
         ]
-        return try JSONSerialization.data(withJSONObject: response) + [0x0A]
     }
 
     // The display keeps its configured size when Duo switches to a different
@@ -438,8 +534,48 @@ class VPhoneHostAutomationServer {
         return try ActivePanel(metrics: metrics, degrees: degrees)
     }
 
-    /// Only guests without the native method or an explicit unavailable
-    /// response can fall back to JPEG. Transport and validation failures propagate.
+    /// Timings cover acquisition, including geometry checks and any fallback.
+    /// Matching display metadata does not establish frame freshness or an AX epoch.
+    private struct ScreenshotEvidence {
+        enum Source: String {
+            case framebuffer = "hv_framebuffer"
+            case nativePanel = "display.capture_active"
+            case guestJPEG = "guest_screenshot_jpeg"
+        }
+
+        let startedAtMS = ProcessInfo.processInfo.systemUptime * 1000
+        let savingPNG: Bool
+
+        func report(
+            source: Source, screen: [String: Any], orientation: VPhoneDisplayOrientation,
+            sourceVerified: Bool, fallbackReason: String? = nil, native: [String: Any]? = nil,
+        ) -> [String: Any] {
+            var capture: [String: Any] = [
+                "clock": "host_system_uptime", "started_at_ms": startedAtMS,
+                "finished_at_ms": ProcessInfo.processInfo.systemUptime * 1000,
+                "capture_id": UUID().uuidString, "source": source.rawValue,
+                "orientation_degrees": orientation.rawValue, "source_verified": sourceVerified,
+                "lossless": savingPNG && source != .guestJPEG,
+            ]
+            capture["display_id"] = screen["display_id"]
+            capture["point_scale"] = screen["point_scale"]
+            capture["fallback_reason"] = fallbackReason
+            if let native {
+                // Only metadata from the validated native reply is forwarded.
+                capture["source_attempts"] = native["source_attempts"]
+                if let start = ActivePanel.number(native["render_started_uptime"]), start >= 0,
+                   let end = ActivePanel.number(native["render_finished_uptime"]), end >= start, (end * 1000).isFinite {
+                    capture["guest_render"] = [
+                        "clock": "guest_system_uptime", "started_at_ms": start * 1000, "finished_at_ms": end * 1000,
+                    ]
+                }
+            }
+            return capture
+        }
+    }
+
+    /// nil means unsupported. Only this or an explicit unavailable response
+    /// permits JPEG fallback. Transport and validation failures propagate.
     private func nativePanelCapture() async throws -> [String: Any]? {
         let control = try connectedControl()
         guard control.guestCapabilities.contains("display_capture_active") else { return nil }
@@ -454,15 +590,24 @@ class VPhoneHostAutomationServer {
         guard capture.keys.allSatisfy({ ["available", "reason", "state", "source_attempts"].contains($0) }),
               capture["reason"] == nil || capture["reason"] is String
         else { throw HostControlError.inputGeometryUnavailable }
-        return nil
+        return capture
     }
 
-    private func activePanelCapture() async throws -> (panel: ActivePanel, frame: CGImage, originalPNG: Data?, jpeg: Data?) {
+    private struct PanelCapture {
+        let panel: ActivePanel
+        let frame: CGImage
+        let originalPNG: Data?
+        let jpeg: Data?
+        let evidence: [String: Any]?
+    }
+
+    private func activePanelCapture(evidence: ScreenshotEvidence? = nil) async throws -> PanelCapture {
         let panel = try await activePanel()
         let frame: CGImage
         let originalPNG: Data?
         let jpeg: Data?
-        if let capture = try await nativePanelCapture() {
+        let native = try await nativePanelCapture()
+        if let capture = native, ActivePanel.boolean(capture["available"]) == true {
             guard capture["format"] as? String == "png", ActivePanel.boolean(capture["resized"]) == false,
                   ActivePanel.number(capture["rotation_applied"]) == 0,
                   let before = capture["source"] as? [String: Any], let after = capture["source_after"] as? [String: Any],
@@ -491,20 +636,30 @@ class VPhoneHostAutomationServer {
         guard try await activePanel() == panel,
               frame.width == Int(panel.viewport.screenshotSize.width), frame.height == Int(panel.viewport.screenshotSize.height)
         else { throw HostControlError.inputGeometryUnavailable }
-        return (panel, frame, originalPNG, jpeg)
+        let fallback = native == nil ? "native_capture_unsupported" : "native_capture_unavailable"
+        let report = evidence?.report(
+            source: jpeg == nil ? .nativePanel : .guestJPEG,
+            screen: panel.descriptor(for: frame, scale: Self.compactScale), orientation: panel.viewport.orientation,
+            sourceVerified: jpeg == nil, fallbackReason: jpeg == nil ? nil : fallback, native: native,
+        )
+        return PanelCapture(panel: panel, frame: frame, originalPNG: originalPNG, jpeg: jpeg, evidence: report)
     }
 
-    private func activePanelReply(shouldSave: Bool, wantsPNG: Bool, outputPath: String?) async throws -> Data {
-        let (panel, frame, originalPNG, jpeg) = try await activePanelCapture()
+    private func activePanelReply(
+        shouldSave: Bool, wantsPNG: Bool, outputPath: String?, evidence: ScreenshotEvidence?,
+    ) async throws -> [String: Any] {
+        let capture = try await activePanelCapture(evidence: evidence)
+        let frame = capture.frame
         guard let preview = await compactJPEG(frame) else { throw HostControlError.inputGeometryUnavailable }
-        let screen = panel.descriptor(for: frame, scale: Self.compactScale)
+        let screen = capture.panel.descriptor(for: frame, scale: Self.compactScale)
         var result: [String: Any] = ["screen": screen]
-        guard shouldSave else { return Self.reply(ok: true, image: preview, result: result) }
+        result["capture"] = capture.evidence
+        guard shouldSave else { return Self.makeReply(ok: true, image: preview, result: result) }
         let url: URL
         if wantsPNG {
             if let outputPath {
                 url = URL(fileURLWithPath: outputPath)
-                if let originalPNG {
+                if let originalPNG = capture.originalPNG {
                     try originalPNG.write(to: url, options: .atomic)
                 } else {
                     _ = try screenRecorder.saveScreenshot(image: frame, to: url)
@@ -512,9 +667,9 @@ class VPhoneHostAutomationServer {
             } else {
                 url = try screenRecorder.saveScreenshot(image: frame)
             }
-            if jpeg == nil { result["lossless"] = true }
+            if capture.jpeg == nil { result["lossless"] = true }
         } else {
-            guard let data = jpeg ?? NSBitmapImageRep(cgImage: frame).representation(using: .jpeg, properties: [.compressionFactor: 1])
+            guard let data = capture.jpeg ?? NSBitmapImageRep(cgImage: frame).representation(using: .jpeg, properties: [.compressionFactor: 1])
             else { throw CocoaError(.fileWriteUnknown) }
             if let outputPath {
                 url = try screenRecorder.saveScreenshot(jpegData: data, to: URL(fileURLWithPath: outputPath))
@@ -522,7 +677,7 @@ class VPhoneHostAutomationServer {
                 url = try screenRecorder.saveScreenshot(jpegData: data)
             }
         }
-        return Self.reply(ok: true, path: url.path, image: preview, result: result)
+        return Self.makeReply(ok: true, path: url.path, image: preview, result: result)
     }
 
     /// The native PNG is in fixed-panel order. Apply only an exact quarter turn.
@@ -555,20 +710,21 @@ class VPhoneHostAutomationServer {
 
     private enum LosslessCaptureOutcome {
         case captured(frame: CGImage, source: DisplaySource?)
-        case fallback
+        case fallback(reason: String)
     }
 
     private struct JPEGScreenCapture {
         let jpeg: Data
         let frame: CGImage
         let source: DisplaySource?
+        let orientation: VPhoneDisplayOrientation
     }
 
-    private func screenshotReply(_ json: [String: Any]) async throws -> Data {
+    private func screenshotReply(_ json: [String: Any]) async throws -> [String: Any] {
         let shouldSave: Bool
         if let rawSave = json["save"] {
             guard let number = rawSave as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
-                return Self.reply(ok: false, error: "screenshot save must be a boolean")
+                return Self.makeReply(ok: false, error: "screenshot save must be a boolean")
             }
             shouldSave = number.boolValue
         } else {
@@ -578,7 +734,7 @@ class VPhoneHostAutomationServer {
         let outputPath: String?
         if let rawPath = json["path"] {
             guard let path = rawPath as? String, !path.isEmpty else {
-                return Self.reply(ok: false, error: "screenshot path must be a non-empty string")
+                return Self.makeReply(ok: false, error: "screenshot path must be a non-empty string")
             }
             outputPath = path
         } else {
@@ -590,7 +746,7 @@ class VPhoneHostAutomationServer {
             guard let format = (rawFormat as? String)?.lowercased(),
                   format == "png" || format == "jpeg" || format == "jpg"
             else {
-                return Self.reply(ok: false, error: "screenshot format must be jpeg or png")
+                return Self.makeReply(ok: false, error: "screenshot format must be jpeg or png")
             }
             requestedFormat = format == "jpg" ? "jpeg" : format
         } else {
@@ -601,36 +757,47 @@ class VPhoneHostAutomationServer {
             let ext = URL(fileURLWithPath: outputPath).pathExtension.lowercased()
             if (requestedFormat == "png" && (ext == "jpg" || ext == "jpeg"))
                 || (requestedFormat == "jpeg" && ext == "png") {
-                return Self.reply(ok: false, error: "screenshot path extension conflicts with format")
+                return Self.makeReply(ok: false, error: "screenshot path extension conflicts with format")
             }
         }
 
         let pathIsPNG = outputPath.map { URL(fileURLWithPath: $0).pathExtension.lowercased() == "png" } ?? false
         let wantsPNG = requestedFormat == "png" || (requestedFormat == nil && pathIsPNG)
+        let evidence = json["request_id"] == nil ? nil : ScreenshotEvidence(savingPNG: shouldSave && wantsPNG)
         if foldableGuest {
-            return try await activePanelReply(shouldSave: shouldSave, wantsPNG: wantsPNG, outputPath: outputPath)
+            return try await activePanelReply(
+                shouldSave: shouldSave, wantsPNG: wantsPNG, outputPath: outputPath, evidence: evidence,
+            )
         }
         _ = try connectedControl()
 
+        var fallbackReason: String?
         if shouldSave, wantsPNG {
             switch try await losslessScreenshot() {
             case let .captured(frame, source):
+                let screen = screenDescriptor(width: frame.width, height: frame.height, source: source)
+                var result: [String: Any] = ["lossless": true, "screen": screen]
+                result["capture"] = evidence?.report(
+                    source: .framebuffer, screen: screen, orientation: .portrait, sourceVerified: source != nil,
+                )
                 let url = if let outputPath {
                     try screenRecorder.saveScreenshot(image: frame, to: URL(fileURLWithPath: outputPath))
                 } else {
                     try screenRecorder.saveScreenshot(image: frame)
                 }
-                let result: [String: Any] = [
-                    "lossless": true,
-                    "screen": screenDescriptor(width: frame.width, height: frame.height, source: source),
-                ]
-                return Self.reply(ok: true, path: url.path, image: await compactJPEG(frame), result: result)
-            case .fallback:
-                break
+                return Self.makeReply(ok: true, path: url.path, image: await compactJPEG(frame), result: result)
+            case let .fallback(reason):
+                fallbackReason = reason
             }
         }
 
         let capture = try await automationScreenshotCapture()
+        let screen = screenDescriptor(width: capture.frame.width, height: capture.frame.height, source: capture.source)
+        var result: [String: Any] = ["screen": screen]
+        result["capture"] = evidence?.report(
+            source: .guestJPEG, screen: screen, orientation: capture.orientation,
+            sourceVerified: capture.source != nil, fallbackReason: fallbackReason,
+        )
         let url: URL? = if !shouldSave {
             nil
         } else if wantsPNG {
@@ -644,10 +811,7 @@ class VPhoneHostAutomationServer {
         } else {
             try screenRecorder.saveScreenshot(jpegData: capture.jpeg)
         }
-        let result: [String: Any] = [
-            "screen": screenDescriptor(width: capture.frame.width, height: capture.frame.height, source: capture.source),
-        ]
-        return Self.reply(ok: true, path: url?.path, image: await compactJPEG(capture.frame), result: result)
+        return Self.makeReply(ok: true, path: url?.path, image: await compactJPEG(capture.frame), result: result)
     }
 
     /// `scale` is the host compact JPEG preview downsampling factor (`width / scale`).
@@ -782,10 +946,11 @@ class VPhoneHostAutomationServer {
     /// changes while the frame is being captured.
     private func losslessScreenshot() async throws -> LosslessCaptureOutcome {
         let before = try await automationInputGeometry()
-        guard before.active == before.panel, before.orientation == .portrait else { return .fallback }
-        guard let hv = virtualMachine?.hypervisorBackend else { return .fallback }
+        guard before.active == before.panel else { return .fallback(reason: "active_crop") }
+        guard before.orientation == .portrait else { return .fallback(reason: "non_portrait") }
+        guard let hv = virtualMachine?.hypervisorBackend else { return .fallback(reason: "framebuffer_unavailable") }
         let (w, h) = hv.displaySize
-        guard CGSize(width: w, height: h) == before.panel else { return .fallback }
+        guard CGSize(width: w, height: h) == before.panel else { return .fallback(reason: "framebuffer_size_mismatch") }
         let sourceBefore = await standardDisplaySource(panel: before.panel, displayed: before.panel, requirePortraitMode: true)
         let frame = hv.captureDisplayCGImage()
         let verifiedSource: DisplaySource?
@@ -805,7 +970,7 @@ class VPhoneHostAutomationServer {
         guard before == after else {
             throw HostControlError.inputGeometryUnavailable
         }
-        guard let frame else { return .fallback }
+        guard let frame else { return .fallback(reason: "framebuffer_unavailable") }
         guard frame.width == Int(before.panel.width), frame.height == Int(before.panel.height) else {
             throw HostControlError.inputGeometryUnavailable
         }
@@ -847,7 +1012,7 @@ class VPhoneHostAutomationServer {
             throw HostControlError.inputGeometryUnavailable
         }
         guard before.active != before.panel else {
-            return JPEGScreenCapture(jpeg: jpeg, frame: full, source: verifiedSource)
+            return JPEGScreenCapture(jpeg: jpeg, frame: full, source: verifiedSource, orientation: before.orientation)
         }
         guard let cropped = full.cropping(to: before.screenshotCrop),
               let croppedJPEG = NSBitmapImageRep(cgImage: cropped).representation(
@@ -855,7 +1020,7 @@ class VPhoneHostAutomationServer {
                   properties: [.compressionFactor: 1],
               )
         else { throw HostControlError.inputGeometryUnavailable }
-        return JPEGScreenCapture(jpeg: croppedJPEG, frame: cropped, source: nil)
+        return JPEGScreenCapture(jpeg: croppedJPEG, frame: cropped, source: nil, orientation: before.orientation)
     }
 
     /// Fixed-panel pixels to the 0...1 range `input.touch` takes.
@@ -932,6 +1097,14 @@ class VPhoneHostAutomationServer {
     }
 
 
+    nonisolated static func wireError(_ message: String, requestID: String? = nil) -> Data {
+        var error = makeReply(ok: false, error: message)
+        if let requestID { error["request_id"] = requestID }
+        // The only payloads here are a Bool and strings.
+        let data = (try? JSONSerialization.data(withJSONObject: error)) ?? Data(#"{"ok":false}"#.utf8)
+        return data + [0x0A]
+    }
+
     nonisolated static func makeReply(
         ok: Bool,
         path: String? = nil,
@@ -939,25 +1112,7 @@ class VPhoneHostAutomationServer {
         image: String? = nil,
         result: [String: Any]? = nil,
         guestError: [String: Any]? = nil,
-    ) -> Data {
-        reply(
-            ok: ok,
-            path: path,
-            error: error,
-            image: image,
-            result: result,
-            guestError: guestError,
-        )
-    }
-
-    private nonisolated static func reply(
-        ok: Bool,
-        path: String? = nil,
-        error: String? = nil,
-        image: String? = nil,
-        result: [String: Any]? = nil,
-        guestError: [String: Any]? = nil,
-    ) -> Data {
+    ) -> [String: Any] {
         var dict: [String: Any] = ["ok": ok]
         if let result {
             dict["result"] = result
@@ -974,12 +1129,7 @@ class VPhoneHostAutomationServer {
         if let image {
             dict["image"] = image
         }
-
-        guard var data = try? JSONSerialization.data(withJSONObject: dict) else {
-            return Data(#"{"ok":false,"error":"response is not JSON"}"#.utf8) + [0x0A]
-        }
-        data.append(0x0A)
-        return data
+        return dict
     }
 
 }

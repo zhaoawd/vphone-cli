@@ -13,23 +13,9 @@ extension FixtureServer {
         close(fd)
     }
 
-    func respond(to line: String) async -> Data {
-        if let data = line.data(using: .utf8),
-           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           object["t"] as? String == "rpc", object["method"] as? String == "shell.exec" {
-            let params = object["params"] as? [String: Any] ?? [:]
-            let requestID = params["request_id"] as? String ?? ""
-            if params["cmd"] as? String == "delayed reply" {
-                try? await Task.sleep(for: .milliseconds(150))
-            }
-            if params["cmd"] as? String == "sleep 30" {
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                finishedShellRequest = true
-            }
-            return Self.makeReply(ok: true, result: ["request_id": requestID])
-        }
+    func handleExtendedCommand(type: String, json: [String: Any]) async throws -> [String: Any] {
         dispatchedSocketRequests += 1
-        guard line == #"{"t":"large-reply"}"# else {
+        guard type == "large-reply" else {
             return Self.makeReply(ok: false, error: "unknown fixture request")
         }
         return Self.makeReply(ok: true, result: ["content": String(repeating: "x", count: 1 << 20)])
@@ -135,6 +121,7 @@ extension FixtureServer {
     ) {
         precondition(reply["ok"] as? Bool == true)
         let result = reply["result"] as! [String: Any]
+        if reply["request_id"] == nil { precondition(result["capture"] == nil) }
         let screen = result["screen"] as! [String: Any]
         let width = screen["width"] as! Int
         let height = screen["height"] as! Int
@@ -158,6 +145,31 @@ extension FixtureServer {
         } else {
             precondition(reply["path"] == nil)
         }
+    }
+
+    @discardableResult
+    static func verifyEvidence(
+        _ reply: [String: Any], source: String, verified: Bool, lossless: Bool,
+        orientation: Int = 0, fallback: String? = nil,
+    ) -> [String: Any] {
+        precondition(reply["request_id"] as? String == "shot")
+        let result = reply["result"] as! [String: Any]
+        let screen = result["screen"] as! [String: Any]
+        let capture = result["capture"] as! [String: Any]
+        precondition(UUID(uuidString: capture["capture_id"] as! String) != nil)
+        precondition(capture["clock"] as? String == "host_system_uptime")
+        let start = capture["started_at_ms"] as! Double
+        let end = capture["finished_at_ms"] as! Double
+        precondition(start >= 0 && start <= end && end <= ProcessInfo.processInfo.systemUptime * 1000)
+        precondition(capture["source"] as? String == source && capture["source_verified"] as? Bool == verified)
+        precondition(capture["orientation_degrees"] as? Int == orientation)
+        precondition(capture["display_id"] as? Int == screen["display_id"] as? Int)
+        precondition(capture["point_scale"] as? Double == screen["point_scale"] as? Double)
+        precondition(capture["lossless"] as? Bool == lossless)
+        precondition(capture["fallback_reason"] as? String == fallback)
+        precondition(capture["base64"] == nil && capture["frame_id"] == nil)
+        if source != "display.capture_active" { precondition(capture["guest_render"] == nil) }
+        return capture
     }
 
     static func makeMetrics(
@@ -236,6 +248,7 @@ extension FixtureServer {
             precondition(data.last == 0x0A)
             return try JSONSerialization.jsonObject(with: data) as! [String: Any]
         }
+        try await testReceipts(dir: dir)
         let explicitID = UUID().uuidString
         try await Task.detached {
             let unfinished = #"{"t":"large-reply"}"#
@@ -273,7 +286,7 @@ extension FixtureServer {
         precondition(server.control?.cancelledRequestIDs == [explicitID],
                      "only a full disconnect during shell.exec must forward shell.cancel")
         await server.stopAndDrain()
-        precondition(server.finishedShellRequest, "a restart must drain the disconnected shell.exec before releasing the VM")
+        precondition(server.control?.finishedShellRequest == true, "a restart must drain the disconnected shell.exec before releasing the VM")
         let afterStop = try await Task.detached {
             try server.exchange("{\"t\":\"large-reply\"}\n")
         }.value
@@ -346,6 +359,7 @@ extension FixtureServer {
         ]
         let nativeCapture: [String: Any] = [
             "available": true, "format": "png", "resized": false, "rotation_applied": 0,
+            "render_started_uptime": 23.25, "render_finished_uptime": 23.5, "source_attempts": 1,
             "source": inner, "source_after": inner, "width": 2007, "height": 2853,
             "base64": panelPNG.base64EncodedString(),
         ]
@@ -381,7 +395,17 @@ extension FixtureServer {
                 precondition(raw[from ..< from + 4] == saved[to ..< to + 4], "Wrong rotation or changed pixels")
             }
         }
-        let previewOnly = try await send(["t": "screenshot", "save": false])
+        let previewOnly = try await send(["t": "screenshot", "save": false, "request_id": "shot"])
+        let previewEvidence = verifyEvidence(
+            previewOnly, source: "display.capture_active", verified: true, lossless: false, orientation: 90,
+        )
+        precondition(previewEvidence["source_attempts"] as? Int == 1)
+        let guestRender = previewEvidence["guest_render"] as! [String: Any]
+        precondition(guestRender["clock"] as? String == "guest_system_uptime")
+        precondition(guestRender["started_at_ms"] as? Double == 23250 && guestRender["finished_at_ms"] as? Double == 23500)
+        let savedJPEG = try await send(["t": "screenshot", "format": "jpeg", "request_id": "shot"])
+        verifyEvidence(savedJPEG, source: "display.capture_active", verified: true, lossless: false, orientation: 90)
+        precondition((savedJPEG["result"] as! [String: Any])["lossless"] == nil)
         verifyCoordinateContract(reply: previewOnly, expectedWidth: 2853, expectedHeight: 2007, expectedDisplayID: 7,
                                  expectedPointScale: 3, savedPath: nil, expectedFileType: nil)
         let view = FixtureView()
@@ -508,14 +532,24 @@ extension FixtureServer {
         try await expectFailure(["available": false])
         guest.metrics = activeMetrics
         guest.onScreenshotJPEG = nil
-        guest.capture = ["available": false]
-        let fallback = try await send(shot)
+        guest.capture = ["available": false, "source_attempts": 1]
+        let fallback = try await send(["t": "screenshot", "path": target.path, "request_id": "shot"])
+        let fallbackEvidence = verifyEvidence(
+            fallback, source: "guest_screenshot_jpeg", verified: false, lossless: false,
+            orientation: 90, fallback: "native_capture_unavailable",
+        )
+        precondition(fallbackEvidence["source_attempts"] as? Int == 1)
         verifyCoordinateContract(reply: fallback, expectedWidth: 2853, expectedHeight: 2007, expectedDisplayID: 7,
                                  expectedPointScale: 3, savedPath: target.path, expectedFileType: "public.png")
         precondition((fallback["result"] as? [String: Any])?["lossless"] == nil)
         guest.guestCapabilities.removeAll { $0 == "display_capture_active" }
         guest.onCapture = { preconditionFailure("Guest does not support native capture") }
-        let legacy = try await send(["t": "screenshot", "save": false])
+        let legacy = try await send(["t": "screenshot", "save": false, "request_id": "shot"])
+        let legacyEvidence = verifyEvidence(
+            legacy, source: "guest_screenshot_jpeg", verified: false, lossless: false,
+            orientation: 90, fallback: "native_capture_unsupported",
+        )
+        precondition(legacyEvidence["source_attempts"] == nil)
         verifyCoordinateContract(reply: legacy, expectedWidth: 2853, expectedHeight: 2007, expectedDisplayID: 7,
                                  expectedPointScale: 3, savedPath: nil, expectedFileType: nil)
         print("Duo landscape PNG, JPEG fallback, dual-panel geometry, tap, swipe and capture changes passed")
@@ -529,7 +563,7 @@ extension FixtureServer {
             return try JSONSerialization.jsonObject(with: data) as! [String: Any]
         }
         let png = dir.appendingPathComponent("portrait.PNG")
-        let request: [String: Any] = ["t": "screenshot", "save": true, "path": png.path]
+        let request: [String: Any] = ["t": "screenshot", "save": true, "path": png.path, "request_id": "shot"]
         server.foldableGuest = true
         for (displayID, width, height) in [(1, 1398, 2034), (7, 2007, 2853)] {
             let native = frame(width: width, height: height, texturedRows: 512)
@@ -544,8 +578,18 @@ extension FixtureServer {
             let capture: [String: Any] = ["available": true, "format": "png", "rotation_applied": 0, "resized": false,
                                           "source": source, "source_after": source, "width": native.width, "height": native.height,
                                           "base64": nativeData.base64EncodedString()]
+            // Invalid optional guest timings cannot masquerade as a measured interval.
             server.control?.capture = capture
+            if displayID == 1 {
+                server.control?.capture["render_started_uptime"] = true
+                server.control?.capture["render_finished_uptime"] = 2
+            } else {
+                server.control?.capture["render_started_uptime"] = 2
+                server.control?.capture["render_finished_uptime"] = 1
+            }
             let panelReply = try await response(request)
+            let evidence = verifyEvidence(panelReply, source: "display.capture_active", verified: true, lossless: true)
+            precondition(evidence["guest_render"] == nil && evidence["source_attempts"] == nil)
             let panel = panelReply["result"] as! [String: Any]
             precondition(panel["lossless"] as? Bool == true)
             let storedBytes = try Data(contentsOf: png)
@@ -553,6 +597,7 @@ extension FixtureServer {
             let screen = panel["screen"] as! [String: Int]
             precondition(screen == ["width": width, "height": height, "scale": 3, "point_scale": 3, "display_id": displayID])
             let previewOnly = try await response(["t": "screenshot", "save": false])
+            precondition((previewOnly["result"] as! [String: Any])["capture"] == nil)
             let panelPreview = Data(base64Encoded: previewOnly["image"] as! String)!
             let decoded = NSBitmapImageRep(data: panelPreview)!
             precondition(decoded.pixelsWide == width / 3 && decoded.pixelsHigh == height / 3 && previewOnly["path"] == nil)
@@ -562,6 +607,7 @@ extension FixtureServer {
                 server.control?.capture = capture.merging(invalid) { _, replacement in replacement }
                 let refused = try await response(request)
                 precondition(refused["ok"] as? Bool == false && refused["path"] == nil)
+                precondition(refused["request_id"] as? String == "shot" && refused["result"] == nil)
             }
         }
     }
@@ -603,7 +649,8 @@ extension FixtureServer {
 
         // 2. save:false skips writing to disk while returning preview and result.screen.
         let skippedPath = dir.appendingPathComponent("skipped.png").path
-        let noSaveReply = await response(["t": "screenshot", "save": false, "path": skippedPath])
+        let noSaveReply = await response(["t": "screenshot", "save": false, "path": skippedPath, "request_id": "shot"])
+        verifyEvidence(noSaveReply, source: "guest_screenshot_jpeg", verified: true, lossless: false)
         verifyCoordinateContract(
             reply: noSaveReply,
             expectedWidth: 1290, expectedHeight: 2796,
@@ -611,11 +658,21 @@ extension FixtureServer {
             savedPath: nil, expectedFileType: nil,
         )
         precondition(!FileManager.default.fileExists(atPath: skippedPath))
+        let invalidID = await response(["t": "screenshot", "request_id": NSNull(), "path": skippedPath])
+        precondition(invalidID["ok"] as? Bool == false && invalidID["result"] == nil)
+        precondition(!FileManager.default.fileExists(atPath: skippedPath))
 
         // 3. Lossless PNG via explicit .png path preserves exact framebuffer pixels.
         let pngURL = dir.appendingPathComponent("lossless.png")
-        let pngRequest: [String: Any] = ["t": "screenshot", "path": pngURL.path]
+        let pngRequest: [String: Any] = ["t": "screenshot", "path": pngURL.path, "request_id": "shot"]
+        var acquiredAtMS = 0.0
+        server.virtualMachine?.hypervisorBackend.onCapture = { acquiredAtMS = ProcessInfo.processInfo.systemUptime * 1000 }
         let losslessReply = await response(pngRequest)
+        server.virtualMachine?.hypervisorBackend.onCapture = nil
+        let evidence = verifyEvidence(losslessReply, source: "hv_framebuffer", verified: true, lossless: true)
+        let startedAtMS = evidence["started_at_ms"] as! Double
+        let finishedAtMS = evidence["finished_at_ms"] as! Double
+        precondition(startedAtMS <= acquiredAtMS && acquiredAtMS <= finishedAtMS)
         verifyCoordinateContract(
             reply: losslessReply,
             expectedWidth: 1290, expectedHeight: 2796,
@@ -626,7 +683,9 @@ extension FixtureServer {
         precondition(pixels(decodeFile(pngURL.path).image) == pixels(original))
 
         // 4. Lossless PNG via format:"png" without path saves default.png.
-        let formatPNGReply = await response(["t": "screenshot", "format": "png"])
+        let formatPNGReply = await response(["t": "screenshot", "format": "png", "request_id": "shot"])
+        let nextEvidence = verifyEvidence(formatPNGReply, source: "hv_framebuffer", verified: true, lossless: true)
+        precondition(evidence["capture_id"] as! String != nextEvidence["capture_id"] as! String)
         let defaultPNG = dir.appendingPathComponent("default.png").path
         verifyCoordinateContract(
             reply: formatPNGReply,
@@ -666,7 +725,11 @@ extension FixtureServer {
             )
 
             let landscapePNG = dir.appendingPathComponent("landscape-\(orientation.rawValue).png").path
-            let landscapePNGReply = await response(["t": "screenshot", "path": landscapePNG])
+            let landscapePNGReply = await response(["t": "screenshot", "path": landscapePNG, "request_id": "shot"])
+            verifyEvidence(
+                landscapePNGReply, source: "guest_screenshot_jpeg", verified: true, lossless: false,
+                orientation: orientation.rawValue, fallback: "non_portrait",
+            )
             verifyCoordinateContract(
                 reply: landscapePNGReply,
                 expectedWidth: 2796, expectedHeight: 1290,
@@ -715,6 +778,7 @@ extension FixtureServer {
         //    and omits display_id and point_scale.
         func requireUnboundPNG() async {
             let reply = await response(pngRequest)
+            verifyEvidence(reply, source: "hv_framebuffer", verified: false, lossless: true)
             verifyCoordinateContract(
                 reply: reply,
                 expectedWidth: 1290, expectedHeight: 2796,
@@ -764,6 +828,10 @@ extension FixtureServer {
             var usedGuest = false
             control.onScreenshotJPEG = { usedGuest = true }
             let fallback = await response(pngRequest)
+            verifyEvidence(
+                fallback, source: "guest_screenshot_jpeg", verified: true, lossless: false,
+                fallback: image == nil ? "framebuffer_unavailable" : "framebuffer_size_mismatch",
+            )
             precondition(usedGuest && fallback["ok"] as? Bool == true)
             precondition((fallback["result"] as! [String: Any])["lossless"] == nil)
             precondition(decodeFile(pngURL.path).type == "public.png")
@@ -858,7 +926,8 @@ extension FixtureServer {
         )
 
         let extensionless = dir.appendingPathComponent("cropped").path
-        let croppedPNG = await response(["t": "screenshot", "format": "png", "path": extensionless])
+        let croppedPNG = await response(["t": "screenshot", "format": "png", "path": extensionless, "request_id": "shot"])
+        verifyEvidence(croppedPNG, source: "guest_screenshot_jpeg", verified: false, lossless: false, fallback: "active_crop")
         verifyCoordinateContract(
             reply: croppedPNG,
             expectedWidth: 900, expectedHeight: 1800,
@@ -915,6 +984,7 @@ extension FixtureServer {
         control.isConnected = false
         let offlineReply = await response(pngRequest)
         precondition(offlineReply["ok"] as? Bool == false)
+        precondition(offlineReply["request_id"] as? String == "shot" && offlineReply["result"] == nil)
         precondition((offlineReply["error"] as? String)?.contains("guest not connected") == true)
 
         print("Automation screenshot display-binding tests passed")
