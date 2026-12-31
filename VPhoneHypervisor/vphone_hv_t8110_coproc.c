@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_t8110_coproc.h"
 #include "vphone_hv_t8110_dcp_vm.h"
+#include "vphone_hv_t8110_gfx_vm.h"
 #include "vphone_hv_qos.h"
 
 #include <Hypervisor/Hypervisor.h>
@@ -871,6 +872,24 @@ int vphone_t8110_coproc_dcp_poll(
     return rc;
 }
 
+int vphone_t8110_coproc_gfx_poll(vphone_t8110_coproc_t *c, uint32_t *out_irqs) {
+    if (!c) return -EINVAL;
+    uint32_t rlen = 0U;
+    int rc = coproc_rpc(c, VPHONE_T8110_MSG_GFX_POLL, VPHONE_T8110_MSG_GFX_POLL_ACK,
+                        NULL, 0U, NULL, 0U, &rlen, NULL);
+    if (out_irqs) *out_irqs = c->irq_levels;
+    return rc;
+}
+
+int vphone_t8110_coproc_gfx_stats(vphone_t8110_coproc_t *c, void *out_stats_buf, uint32_t stats_size) {
+    if (!c || !out_stats_buf || stats_size == 0U) return -EINVAL;
+    uint32_t rlen = 0U;
+    int rc = coproc_rpc(c, VPHONE_T8110_MSG_GFX_STATS, VPHONE_T8110_MSG_GFX_STATS_ACK,
+                        NULL, 0U, out_stats_buf, stats_size, &rlen, NULL);
+    if (rc == 0 && rlen != stats_size) return -EPROTO;
+    return rc;
+}
+
 int vphone_t8110_coproc_cold_reset(vphone_t8110_coproc_t *c, uint64_t *out_new_epoch) {
     uint32_t rlen = 0;
     return coproc_rpc(c, VPHONE_T8110_MSG_COLD_RESET, VPHONE_T8110_MSG_COLD_RESET_ACK,
@@ -1199,7 +1218,10 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
 
     const bool dcp_live_mode = (role == VPHONE_T8110_WORKER_DCP && !g_custom_fn &&
                                 fw_dir && fw_dir[0] && member && strcmp(member, "dcp-live") == 0);
+    const bool gfx_live_mode = (role == VPHONE_T8110_WORKER_GFX && !g_custom_fn &&
+                                fw_dir && fw_dir[0] && member && strcmp(member, "gfx-live") == 0);
     vphone_t8110_dcp_vm_t *dcp_vm = NULL;
+    vphone_t8110_gfx_vm_t *gfx_vm = NULL;
     bool hv_ok = false;
     if (dcp_live_mode) {
         char dcp_err[256] = {0};
@@ -1217,6 +1239,22 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
             return 6;
         }
         hv_ok = true;
+    } else if (gfx_live_mode) {
+        char gfx_err[256] = {0};
+        gfx_vm = vphone_t8110_gfx_vm_create(
+            fw_dir, "b000", (uint8_t *)mapped, dram_base, dram_size,
+            getenv("VPHONE_T8110_TRACE_GFX") != NULL, gfx_err, sizeof(gfx_err));
+        if (!gfx_vm) {
+            fprintf(stderr, "[GFX-WORKER] live armfw_g14p.im4p init failed: %s\n", gfx_err);
+            if (used_mach) {
+                (void)mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)mapped, dram_size);
+            } else {
+                (void)munmap(mapped, (size_t)dram_size);
+            }
+            close(ipc_fd);
+            return 6;
+        }
+        hv_ok = true;
     } else {
         hv_ok = probe_isolated_hv_vm();
     }
@@ -1224,7 +1262,7 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
     uint64_t epoch = 1ULL;
     worker_asc_state_t asc;
     worker_asc_reset(&asc, false);
-    if (dcp_vm) asc.pmgr_active = true;
+    if (dcp_vm || gfx_vm) asc.pmgr_active = true;
 
     vphone_t8110_worker_env_t env = {
         .role = role,
@@ -1274,7 +1312,8 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
             .payload_len = 0,
             .epoch = epoch,
             .status = 0,
-            .irq_levels = dcp_vm ? vphone_t8110_dcp_vm_irq_levels(dcp_vm) : worker_asc_irq_levels(&asc),
+            .irq_levels = dcp_vm ? vphone_t8110_dcp_vm_irq_levels(dcp_vm)
+                        : (gfx_vm ? vphone_t8110_gfx_vm_irq_levels(gfx_vm) : worker_asc_irq_levels(&asc)),
         };
         const void *out_payload = NULL;
 
@@ -1291,7 +1330,7 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
             } else {
                 vphone_t8110_pmgr_t p;
                 memcpy(&p, req_buf, sizeof(p));
-                if (!dcp_vm && (p.reset || (asc.pmgr_active && !p.active))) {
+                if (!dcp_vm && !gfx_vm && (p.reset || (asc.pmgr_active && !p.active))) {
                     worker_asc_reset(&asc, false);
                     epoch += 1ULL;
                 }
@@ -1299,7 +1338,8 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
                 p.new_epoch = epoch;
                 memcpy(rep_buf, &p, sizeof(p));
                 out.epoch = epoch;
-                out.irq_levels = dcp_vm ? vphone_t8110_dcp_vm_irq_levels(dcp_vm) : worker_asc_irq_levels(&asc);
+                out.irq_levels = dcp_vm ? vphone_t8110_dcp_vm_irq_levels(dcp_vm)
+                               : (gfx_vm ? vphone_t8110_gfx_vm_irq_levels(gfx_vm) : worker_asc_irq_levels(&asc));
                 out.payload_len = sizeof(p);
                 out_payload = rep_buf;
             }
@@ -1357,6 +1397,16 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
                     out.payload_len = (uint32_t)sizeof(m);
                 }
                 out_payload = rep_buf;
+            } else if (gfx_vm) {
+                vphone_t8110_mmio_t m;
+                memcpy(&m, req_buf, sizeof(m));
+                uint32_t irqs = 0U;
+                out.status = vphone_t8110_gfx_vm_ap_mmio(gfx_vm, &m, &irqs);
+                memcpy(rep_buf, &m, sizeof(m));
+                out.epoch = epoch;
+                out.irq_levels = irqs & 0xfU;
+                out.payload_len = (uint32_t)sizeof(m);
+                out_payload = rep_buf;
             } else {
                 vphone_t8110_mmio_t m;
                 memcpy(&m, req_buf, sizeof(m));
@@ -1407,6 +1457,26 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
             }
             break;
         }
+        case VPHONE_T8110_MSG_GFX_POLL: {
+            out.type = VPHONE_T8110_MSG_GFX_POLL_ACK;
+            if (gfx_vm) {
+                uint32_t irqs = 0U;
+                out.status = vphone_t8110_gfx_vm_poll(gfx_vm, &irqs);
+                out.epoch = epoch;
+                out.irq_levels = irqs & 0xfU;
+            }
+            break;
+        }
+        case VPHONE_T8110_MSG_GFX_STATS: {
+            out.type = VPHONE_T8110_MSG_GFX_STATS_ACK;
+            vphone_t8110_gfx_stats_t gs;
+            memset(&gs, 0, sizeof(gs));
+            if (gfx_vm) vphone_t8110_gfx_vm_get_stats(gfx_vm, &gs);
+            memcpy(rep_buf, &gs, sizeof(gs));
+            out.payload_len = (uint32_t)sizeof(gs);
+            out_payload = rep_buf;
+            break;
+        }
         case VPHONE_T8110_MSG_COLD_RESET: {
             if (dcp_vm) {
                 char dcp_err[256] = {0};
@@ -1415,6 +1485,13 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
                     fw_dir, (const uint8_t *)mapped, dram_base, dram_size,
                     getenv("VPHONE_T8110_TRACE_DCP") != NULL, dcp_err, sizeof(dcp_err));
                 if (!dcp_vm) out.status = -EIO;
+            } else if (gfx_vm) {
+                char gfx_err[256] = {0};
+                vphone_t8110_gfx_vm_destroy(gfx_vm);
+                gfx_vm = vphone_t8110_gfx_vm_create(
+                    fw_dir, "b000", (uint8_t *)mapped, dram_base, dram_size,
+                    getenv("VPHONE_T8110_TRACE_GFX") != NULL, gfx_err, sizeof(gfx_err));
+                if (!gfx_vm) out.status = -EIO;
             } else {
                 uint32_t saved_masks[6];
                 memcpy(saved_masks, asc.irq_mask, sizeof(saved_masks));
@@ -1424,7 +1501,8 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
             epoch += 1ULL;
             out.type = VPHONE_T8110_MSG_COLD_RESET_ACK;
             out.epoch = epoch;
-            out.irq_levels = dcp_vm ? vphone_t8110_dcp_vm_irq_levels(dcp_vm) : worker_asc_irq_levels(&asc);
+            out.irq_levels = dcp_vm ? vphone_t8110_dcp_vm_irq_levels(dcp_vm)
+                           : (gfx_vm ? vphone_t8110_gfx_vm_irq_levels(gfx_vm) : worker_asc_irq_levels(&asc));
             break;
         }
         case VPHONE_T8110_MSG_DCP_SCANOUT: {
@@ -1509,6 +1587,10 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
     if (dcp_vm) {
         vphone_t8110_dcp_vm_destroy(dcp_vm);
         dcp_vm = NULL;
+    }
+    if (gfx_vm) {
+        vphone_t8110_gfx_vm_destroy(gfx_vm);
+        gfx_vm = NULL;
     }
     free(req_buf);
     free(rep_buf);

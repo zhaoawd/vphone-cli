@@ -55,6 +55,10 @@ typedef enum {
     VPHONE_T8110_MSG_DART_SYNC_ACK   = 16,
     VPHONE_T8110_MSG_DCP_POLL        = 17,
     VPHONE_T8110_MSG_DCP_POLL_ACK    = 18,
+    VPHONE_T8110_MSG_GFX_POLL        = 19,
+    VPHONE_T8110_MSG_GFX_POLL_ACK    = 20,
+    VPHONE_T8110_MSG_GFX_STATS       = 21,
+    VPHONE_T8110_MSG_GFX_STATS_ACK   = 22,
 } vphone_t8110_msg_type_t;
 
 typedef struct {
@@ -198,6 +202,8 @@ int vphone_t8110_coproc_dcp_poll(
     uint32_t *out_dma_len,
     vphone_t8110_scanout_t *out_scanout,
     bool *out_has_scanout);
+int vphone_t8110_coproc_gfx_poll(vphone_t8110_coproc_t *c, uint32_t *out_irqs);
+int vphone_t8110_coproc_gfx_stats(vphone_t8110_coproc_t *c, void *out_stats_buf, uint32_t stats_size);
 int vphone_t8110_coproc_cold_reset(vphone_t8110_coproc_t *c, uint64_t *out_new_epoch);
 int vphone_t8110_coproc_verify_scanout(vphone_t8110_coproc_t *c, const vphone_t8110_scanout_t *req, vphone_t8110_scanout_t *out_ack, uint64_t *out_ack_epoch);
 int vphone_t8110_coproc_verify_scanout_at_epoch(vphone_t8110_coproc_t *c, uint64_t request_epoch, const vphone_t8110_scanout_t *req, vphone_t8110_scanout_t *out_ack, uint64_t *out_ack_epoch);

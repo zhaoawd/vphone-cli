@@ -646,6 +646,110 @@ enum VPhoneAPEntry {
         )
     }
 
+    struct GfxMapReport: Encodable {
+        let profile = "D16AP H30 offline G14P and display map"
+        let gfxAsc0Base: String
+        let gfxAsc0Size: UInt64
+        let gfxAscIRQs: [UInt32]
+        let sgxCoreBase: String
+        let sgxCoreSize: UInt64
+        let sgxFenderBase: String
+        let sgxFenderSize: UInt64
+        let sgxFenderGpuIdOffset: String
+        let sgxFenderGpuIdValue: String
+        let sgxFenderCoreMaskOffset: String
+        let sgxFenderCoreMaskAP: String
+        let sgxFenderCoreMaskFW: String
+        let sgxFenderDmSlotsOffset: String
+        let sgxFenderDmSlotsValue: String
+        let sgxFenderMgpuCfgOffset: String
+        let sgxFenderMgpuCfgValue: String
+        let gfxFirmwareMember: String
+        let gfxFirmwareUUID: String
+        let gfxEntryOffset: String
+        let gfxCodeBytes: Int
+        let uatCarveoutBytes: UInt64
+        let uatGx2sOffset: String
+        let uatGptbOffset: String
+        let uatPplbOffset: String
+        let uatFirmwareOffset: String
+        let sgxCdmContextOffset: String
+        let sgxCdmContextShift: UInt32
+        let sgxCdmStreamBaseOffset: String
+        let sgxUscExecBaseCdmOffset: String
+        let sgxCdmKickOffset: String
+        let sgxGpuIrqStatusOffset: String
+        let gpuPerfStateCount: UInt32
+        let gpuNumPerfStates: UInt32
+        let uscExecHeapBase: String
+        let ioGpuSegmentGroupBytes: UInt32
+        let ioGpuSegmentGroupMaxResources: UInt32
+        let renderWidth: Int
+        let renderHeight: Int
+        let renderStrideBytes: Int
+        let renderLaunches: UInt32
+        let renderThreads: UInt32
+        let renderBytesWritten: UInt64
+    }
+
+    static func gfxMap(directory: URL, board: VPhoneD16Board) throws -> GfxMapReport {
+        guard let gfxAsc = board.devices["gfx-asc"], gfxAsc.windows.count >= 1,
+              let sgx = board.devices["sgx"], sgx.windows.count >= 2 else {
+            throw VPhoneT8110Error("Missing D16AP gfx-asc/sgx devices for gfxMap")
+        }
+        let gfxImages = try VPhoneASCPreload.loadGFX(directory)
+        guard let b000 = gfxImages.first(where: { $0.tag == "b000" }) else {
+            throw VPhoneT8110Error("Missing armfw_g14p b000 member for gfxMap")
+        }
+        func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+        let stride = (board.width * 4 + 63) & ~63
+        let fbBytes = UInt64(stride * board.height)
+        return GfxMapReport(
+            gfxAsc0Base: hex(gfxAsc.windows[0].base),
+            gfxAsc0Size: gfxAsc.windows[0].size,
+            gfxAscIRQs: Array(gfxAsc.interrupts.prefix(4)),
+            sgxCoreBase: hex(sgx.windows[0].base),
+            sgxCoreSize: 0x20000,
+            sgxFenderBase: hex(0x2_04d0_0000),
+            sgxFenderSize: 0x20_0000,
+            sgxFenderGpuIdOffset: hex(0x4000),
+            sgxFenderGpuIdValue: hex(0x0500_1000),
+            sgxFenderCoreMaskOffset: hex(0x1500),
+            sgxFenderCoreMaskAP: hex(0xf),
+            sgxFenderCoreMaskFW: hex(0x0),
+            sgxFenderDmSlotsOffset: hex(0x4018),
+            sgxFenderDmSlotsValue: hex(0x0322_0000),
+            sgxFenderMgpuCfgOffset: hex(0x401c),
+            sgxFenderMgpuCfgValue: hex(0x0000_1111),
+            gfxFirmwareMember: b000.tag,
+            gfxFirmwareUUID: b000.uuid,
+            gfxEntryOffset: hex(UInt64(b000.entryOffset)),
+            gfxCodeBytes: b000.codeBytes,
+            uatCarveoutBytes: 4 * 1024 * 1024,
+            uatGx2sOffset: hex(0x4_0000),
+            uatGptbOffset: hex(0x4_4000),
+            uatPplbOffset: hex(0x4_8000),
+            uatFirmwareOffset: hex(0x10_0000),
+            sgxCdmContextOffset: hex(0x10200),
+            sgxCdmContextShift: 8,
+            sgxCdmStreamBaseOffset: hex(0x1a420),
+            sgxUscExecBaseCdmOffset: hex(0x10070),
+            sgxCdmKickOffset: hex(0x1a458),
+            sgxGpuIrqStatusOffset: hex(0x10018),
+            gpuPerfStateCount: 7,
+            gpuNumPerfStates: 6,
+            uscExecHeapBase: hex(0x11_0000_0000),
+            ioGpuSegmentGroupBytes: 64,
+            ioGpuSegmentGroupMaxResources: 6,
+            renderWidth: board.width,
+            renderHeight: board.height,
+            renderStrideBytes: stride,
+            renderLaunches: 13,
+            renderThreads: 691_832,
+            renderBytesWritten: fbBytes + 32
+        )
+    }
+
     static func run(_ ap: VPhoneAPMemory, mode: Mode) throws -> VPhoneH26FirmwareEntry.Observation {
         let ram = ap.ram
         let page = VPhoneDeviceRAM.pageSize

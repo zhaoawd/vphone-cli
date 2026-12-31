@@ -227,6 +227,7 @@ vphone_hv_session_t *vphone_hv_session_create(const vphone_hv_config_t *cfg, cha
     vphone_hv_g_board_kind = cfg->board_kind;
     vphone_hv_g_t8110_spawn_workers = cfg->t8110_spawn_workers;
     vphone_hv_g_t8110_dcp_live_worker = cfg->t8110_dcp_live_worker;
+    vphone_hv_g_t8110_gfx_live_worker = cfg->t8110_gfx_live_worker;
     vphone_hv_g_t8110_enable_ap_sysregs = cfg->t8110_enable_ap_sysregs || cfg->t8110_direct_boot;
     vphone_hv_g_t8110_direct_boot = cfg->t8110_direct_boot;
     vphone_hv_g_t8110_entry_pa = cfg->t8110_entry_pa;

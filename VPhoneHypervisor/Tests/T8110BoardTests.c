@@ -2524,6 +2524,147 @@ static void test18_ans_short_first_read(void) {
     printf("[PASS] Test 18: ANS2 first-read EOF, short file reads, error IRQ and same-tag retry in six cases\n");
 }
 
+/* Leave the last power reply in the local GFX FIFO. A reset must discard
+ * it so that the next negotiation starts with HELLO again. */
+static void gfx_map_with_pending_reply(vphone_t8110_board_t *b) {
+    const uint64_t asc = VPHONE_T8110_GFX_ASC0_BASE;
+    const uint64_t last = (8ULL << 52) | (1ULL << 51) | (1ULL << 32);
+    const uint64_t incoming[] = {(1ULL << 52) | (12ULL << 16) | 11, (8ULL << 52) | 1, last | 3};
+    const uint64_t outgoing[] = {(2ULL << 52) | (12ULL << 16) | 12, (8ULL << 52) | 1, last};
+    uint64_t data = 0, meta = 0;
+    CHECK(vphone_t8110_board_mmio_write(b, asc + 0x44, 4, 0x10), "start local GFX ASC");
+    for (unsigned i = 0; i < 3; i++) {
+        CHECK(vphone_t8110_board_mmio_read(b, asc + 0x8830, 8, &data) &&
+              vphone_t8110_board_mmio_read(b, asc + 0x8838, 8, &meta) &&
+              data == incoming[i] && (meta & 0xff) == 0 && ((meta >> 52) & 15) == 1,
+              "GFX map message %u, got 0x%llx", i, (unsigned long long)data);
+        CHECK(vphone_t8110_board_mmio_write(b, asc + 0x8800, 8, outgoing[i]) &&
+              vphone_t8110_board_mmio_write(b, asc + 0x8808, 8, 0), "GFX map reply %u", i);
+    }
+    CHECK(vphone_t8110_board_mmio_read(b, asc + 0x8830, 8, &data) && data == ((7ULL << 52) | 0x20),
+          "missing local GFX power reply");
+}
+
+static void test19_h30_live_gfx_worker(const char *hv_exe) {
+    vphone_t8110_board_config_t cfg = {
+        .dram_base = VPHONE_T8110_DRAM_BASE,
+        .dram_size = 2U * 1024U * 1024U,
+        .display_width = 64U,
+        .display_height = 64U,
+        .headless_cpu_sink = true,
+        .spawn_workers = false,
+        .enable_ap_sysregs = true,
+    };
+    char err[256] = "";
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, err, sizeof(err));
+    CHECK(b != NULL, "Test 19 board_create failed: %s", err);
+    uint64_t mv = 0ULL;
+
+    /* 1. Verify grounded 24A437 G14P SGX_FENDER AP-visible registers (4 cores, GPU_ID, TA=2/3D=2/CL=3 DM slots). */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_PMGR_GFX_ADDR, 4U, 15U), "offline GFX PMGR power on");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SGX_FENDER_BASE + 0x1500ULL, 4U, &mv) && mv == 0x0000000fULL,
+          "SGX_FENDER+0x1500 active core mask expected 0xf, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SGX_FENDER_BASE + 0x4000ULL, 4U, &mv) && mv == 0x05001000ULL,
+          "SGX_FENDER+0x4000 G14P GPU_ID expected 0x05001000, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SGX_FENDER_BASE + 0x4018ULL, 4U, &mv) && mv == 0x03220000ULL,
+          "SGX_FENDER+0x4018 DM slot counts expected 0x03220000, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SGX_FENDER_BASE + 0x401cULL, 4U, &mv) && mv == 0x00001111ULL,
+          "SGX_FENDER+0x401c mGPU/cache multipliers expected 0x00001111, got 0x%llx", (unsigned long long)mv);
+
+    /* Cycle GFX alone while ANS2 has a deferred power request. Then
+     * cold-reset both controllers with a partially read GFX message. */
+    const uint64_t last = (8ULL << 52) | (1ULL << 51) | (1ULL << 32);
+    const uint32_t irq = VPHONE_T8110_IRQ_GFX_ASC_2;
+    vphone_t8110_aic2_t *aic = vphone_t8110_board_aic2(b);
+    CHECK(vphone_t8110_aic2_write(aic, 0x14, 1) &&
+          vphone_t8110_aic2_write(aic, VPHONE_T8110_AIC2_HW_MASK_CLR + 4 * (irq / 32), 1U << (irq % 32)),
+          "unmask local GFX receive IRQ");
+    ans_start_map(b, true, 2);
+    gfx_map_with_pending_reply(b);
+    CHECK(vphone_t8110_aic2_is_pending(aic), "missing GFX receive IRQ before power cycle");
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_PMGR_GFX_ADDR, 4, 0) &&
+          vphone_t8110_board_mmio_write(b, VPHONE_T8110_PMGR_GFX_ADDR, 4, 15), "cycle local GFX power");
+    CHECK(!vphone_t8110_aic2_is_pending(aic), "stale GFX IRQ after power cycle");
+    ans_send_management(b, last);
+    ans_expect_management(b, (7ULL << 52) | 0x20);
+    ans_expect_service(b, 12, true, 0x20, 0, false);
+    gfx_map_with_pending_reply(b);
+    vphone_t8110_board_stats_t state;
+    vphone_t8110_board_get_stats(b, &state);
+    CHECK(state.gfx_rtkit_ready && state.ans_rtkit_ready && vphone_t8110_aic2_is_pending(aic),
+          "expected two independent endpoint maps and a pending GFX reply");
+    CHECK(vphone_t8110_board_cold_reset(b, NULL) == 0, "reset local GFX and ANS2");
+    vphone_t8110_board_get_stats(b, &state);
+    CHECK(!state.gfx_rtkit_ready && !state.ans_rtkit_ready,
+          "stale map after board reset: GFX=%d ANS2=%d", state.gfx_rtkit_ready, state.ans_rtkit_ready);
+    CHECK(!vphone_t8110_aic2_is_pending(aic) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_GFX_ASC0_BASE + 0x44, 4, &mv) && mv == 0,
+          "GFX still active after board reset");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_GFX_ASC0_BASE + 0x8114, 4, &mv) && (mv & (1U << 17)),
+          "unread GFX power reply survived board reset");
+    gfx_map_with_pending_reply(b);
+    ans_start_map(b, false, 2);
+    ans_send_management(b, last);
+    ans_expect_service(b, 12, true, 0, 0, false);
+    CHECK(vphone_t8110_aic2_is_pending(aic) &&
+          vphone_t8110_board_mmio_read(b, VPHONE_T8110_ANS_ASC0_BASE + 0x8114, 4, &mv) && (mv & (1U << 17)),
+          "GFX reply or ANS2 request policy lost after reset");
+    vphone_t8110_board_destroy(b);
+
+    /* 2. Optional live unmodified armfw_g14p.im4p ("b000") --gfx-worker check when T8110_LIVE_GFX_INPUTS is set. */
+    const char *fw_dir = getenv("T8110_LIVE_GFX_INPUTS");
+    bool live_gfx_ok = false;
+    if (fw_dir && fw_dir[0] && hv_exe && hv_exe[0]) {
+        vphone_t8110_board_config_t gcfg = {
+            .dram_base = VPHONE_T8110_DRAM_BASE,
+            .dram_size = 64U * 1024U * 1024U,
+            .display_width = 1125U,
+            .display_height = 2436U,
+            .headless_cpu_sink = true,
+            .spawn_workers = false,
+            .spawn_gfx_live_worker = true,
+            .worker_exe = hv_exe,
+            .fw_dir = fw_dir,
+            .enable_ap_sysregs = true,
+        };
+        vphone_t8110_board_t *gb = vphone_t8110_board_create(&gcfg, err, sizeof(err));
+        CHECK(gb != NULL, "Test 19 live GFX board_create failed: %s", err);
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_PMGR_GFX_ADDR, 4U, 15U), "GFX PMGR power on");
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8114ULL, 4U, 0x20001U), "GFX enable I2A");
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x44ULL, 4U, 0x10U), "GFX start CPU_CTRL");
+
+        uint64_t m0 = 0ULL, m1 = 0ULL;
+        CHECK(vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8830ULL, 8U, &m0) &&
+              vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8838ULL, 8U, &m1) &&
+              (m0 >> 52) == 1ULL, "live GFX HELLO: m0=0x%llx", (unsigned long long)m0);
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8800ULL, 8U, (2ULL << 52) | (12ULL << 16) | 12ULL) &&
+              vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8808ULL, 8U, 0ULL), "live GFX HELLO_REPLY");
+        CHECK(vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8830ULL, 8U, &m0) &&
+              vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8838ULL, 8U, &m1) &&
+              (m0 >> 52) == 8ULL, "live GFX EPMAP0: m0=0x%llx", (unsigned long long)m0);
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8800ULL, 8U, m0) &&
+              vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8808ULL, 8U, 0ULL), "live GFX EPMAP0_REPLY");
+        CHECK(vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8830ULL, 8U, &m0) &&
+              vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8838ULL, 8U, &m1) &&
+              (m0 >> 52) == 8ULL && (m0 & 0x3ULL) == 0x3ULL,
+              "live GFX EPMAP1 must advertise ep 0x20 & 0x21 (bits 0..1), got m0=0x%llx", (unsigned long long)m0);
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8800ULL, 8U, m0 & ~0x3ULL) &&
+              vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8808ULL, 8U, 0ULL), "live GFX EPMAP1_REPLY");
+
+        vphone_t8110_board_stats_t gbs = {0};
+        vphone_t8110_board_get_stats(gb, &gbs);
+        CHECK(gbs.gfx_rtkit_ready && gbs.gfx_changed_text_pages == 0U && gbs.unhandled_mmio == 0ULL,
+              "live GFX ready=%d chg=%u unhandled=%llu",
+              gbs.gfx_rtkit_ready, gbs.gfx_changed_text_pages, (unsigned long long)gbs.unhandled_mmio);
+        vphone_t8110_board_destroy(gb);
+        CHECK(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD, "leaked live GFX worker after Test 19");
+        live_gfx_ok = true;
+    }
+
+    printf("[PASS] Test 19: H30 SGX_FENDER, local GFX and ANS2 reset isolation (live_gfx=%d)\n",
+           live_gfx_ok ? 1 : 0);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -2546,7 +2687,8 @@ int main(int argc, char **argv) {
     test16_ans_step_recovery();
     test17_h29_ptd_spi3_apcie_smc_sep_and_live_dcp(hv_exe);
     test18_ans_short_first_read();
+    test19_h30_live_gfx_worker(hv_exe);
 
-    printf("T8110BoardTests: ALL 18 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 19 TESTS PASSED\n");
     return 0;
 }

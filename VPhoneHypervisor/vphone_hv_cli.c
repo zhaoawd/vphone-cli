@@ -173,7 +173,7 @@ int vphone_hv_cli_main(int argc, char **argv) {
     }
 
     bool cli_dram_explicit = false, cli_width_explicit = false, cli_height_explicit = false;
-    int cli_dcp_worker = -1;
+    int cli_dcp_worker = -1, cli_gfx_worker = -1;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = (i + 1 < argc) ? argv[i + 1] : NULL;
         int used = vphone_blkio_parse_option(&vphone_hv_g_disk_io, a, v);
@@ -186,6 +186,8 @@ int vphone_hv_cli_main(int argc, char **argv) {
         else if (!strcmp(a, "--t8110-direct-boot")) vphone_hv_g_t8110_direct_boot = true;
         else if (!strcmp(a, "--t8110-dcp-worker")) cli_dcp_worker = 1;
         else if (!strcmp(a, "--no-t8110-dcp-worker")) cli_dcp_worker = 0;
+        else if (!strcmp(a, "--t8110-gfx-worker")) cli_gfx_worker = 1;
+        else if (!strcmp(a, "--no-t8110-gfx-worker")) cli_gfx_worker = 0;
         else if (!strcmp(a, "--boot-disk")) vphone_hv_g_boot_disk = true;
         else if (!strcmp(a, "--sepos-preboot")) { vphone_hv_g_sepos_preboot = true; if (atomic_load(&vphone_hv_g_use_sep) == 3) atomic_store(&vphone_hv_g_use_sep, 1); }
         else if (!strcmp(a, "--no-sep")) atomic_store(&vphone_hv_g_use_sep, 0);
@@ -265,6 +267,15 @@ int vphone_hv_cli_main(int argc, char **argv) {
             int dn = snprintf(dcp_fw, sizeof(dcp_fw), "%s/Firmware/dcp/iphone14d1ydcp.im4p", vphone_hv_g_fw_dir);
             if (dn > 0 && (size_t)dn < sizeof(dcp_fw) && access(dcp_fw, R_OK) == 0) {
                 vphone_hv_g_t8110_dcp_live_worker = true;
+            }
+        }
+        if (cli_gfx_worker >= 0) {
+            vphone_hv_g_t8110_gfx_live_worker = (cli_gfx_worker != 0);
+        } else if (vphone_hv_g_fw_dir && vphone_hv_g_fw_dir[0]) {
+            char gfx_fw[1024];
+            int gn = snprintf(gfx_fw, sizeof(gfx_fw), "%s/Firmware/agx/armfw_g14p.im4p", vphone_hv_g_fw_dir);
+            if (gn > 0 && (size_t)gn < sizeof(gfx_fw) && access(gfx_fw, R_OK) == 0) {
+                vphone_hv_g_t8110_gfx_live_worker = true;
             }
         }
     } else if (vphone_hv_g_dram_size < (512ULL << 20)) {

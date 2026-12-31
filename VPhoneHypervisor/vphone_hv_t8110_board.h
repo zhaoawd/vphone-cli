@@ -615,6 +615,7 @@ typedef struct vphone_t8110_board_config {
     bool                     headless_cpu_sink;  /* true = CPU-only VPhoneDisplaySink when creating sink */
     bool                     spawn_workers;      /* true = spawn --gfx-worker and --dcp-worker during create */
     bool                     spawn_dcp_live_worker; /* true = spawn isolated live iphone14d1ydcp.im4p --dcp-worker */
+    bool                     spawn_gfx_live_worker; /* true = spawn isolated live armfw_g14p.im4p --gfx-worker */
     const char              *worker_exe;         /* NULL = current executable */
     const char              *fw_dir;             /* Optional firmware directory passed to workers */
     const char              *gfx_member;         /* NULL = "a000" */
@@ -653,10 +654,23 @@ typedef struct vphone_t8110_board_stats {
     uint64_t smc_key_ops;
     uint64_t sep_msgs;
     uint64_t dcp_swaps;
+    uint64_t gfx_rtkit_a2i_msgs;
+    uint64_t gfx_rtkit_i2a_msgs;
+    uint64_t gfx_cdm_kicks;
+    uint64_t gfx_cdm_launches;
+    uint64_t gfx_usc_threads;
+    uint64_t gfx_gpu_bytes_written;
+    uint64_t gfx_vdm_kicks;
+    uint64_t gfx_3d_kicks;
+    uint64_t gfx_gpu_irqs;
+    uint64_t gfx_mmu_flushes;
+    uint32_t gfx_changed_text_pages;
     bool     ans_rtkit_ready;  /* Last endpoint map page acknowledged. */
     bool     smc_rtkit_ready;
     bool     sep_os_active;
     bool     dcp_rtkit_ready;
+    bool     gfx_rtkit_ready;
+    bool     gfx_init_data_seen;
     bool     paused;
     bool     gfx_pmgr_active;
     bool     dcp_pmgr_active;
@@ -680,7 +694,12 @@ int  vphone_t8110_board_spawn_dcp_live_worker(vphone_t8110_board_t *board,
                                               const char *worker_exe_or_null,
                                               const char *fw_dir,
                                               char *err_buf, size_t err_cap);
+int  vphone_t8110_board_spawn_gfx_live_worker(vphone_t8110_board_t *board,
+                                              const char *worker_exe_or_null,
+                                              const char *fw_dir,
+                                              char *err_buf, size_t err_cap);
 void vphone_t8110_board_poll_dcp(vphone_t8110_board_t *board);
+void vphone_t8110_board_poll_gfx(vphone_t8110_board_t *board);
 int  vphone_t8110_board_pause(vphone_t8110_board_t *board);
 int  vphone_t8110_board_resume(vphone_t8110_board_t *board);
 int  vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new_epoch);
