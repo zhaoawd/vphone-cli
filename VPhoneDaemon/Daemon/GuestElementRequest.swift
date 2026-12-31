@@ -15,7 +15,15 @@ enum GuestElementRequest {
     static func build(_ operation: Operation, _ params: [String: Any]) throws -> (selector: [String: Any], operation: [String: Any]) {
         let selector = try selector(params)
         switch operation {
-        case .attributes: return (selector, ["op": "attributes"])
+        case .attributes:
+            var options: [String: Any] = ["op": "attributes"]
+            if let value = params["observation"] {
+                guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+                    throw GuestAPIError.invalidRequest("observation must be a boolean")
+                }
+                if flag.boolValue { options["observation"] = true }
+            }
+            return (selector, options)
         case .focus: return (selector, ["op": "focus"])
         case .setValue:
             guard let value = params["value"] as? String else { throw GuestAPIError.invalidRequest("value must be a string") }

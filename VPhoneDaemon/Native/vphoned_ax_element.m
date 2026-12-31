@@ -12,7 +12,7 @@ enum {
  kAttributeFocused=2018,kAttributeChildren=5001,kAttributeRole=5003,kAttributeIdentifier=5019,
  kActionActivate=2010,
  kTraitNotEnabled=0x100,kMessagingTimeoutMS=5000,kMaxElements=2000,kMaxDepth=32,kRetryWaitMS=400,
- kNotReadyError=-25215
+ kNoValueError=-25212,kNotReadyError=-25215
 };
 static NSString *const kAssistiveTech=@"UIAccessibilityNotificationVoiceOverIdentifier";
 
@@ -27,6 +27,11 @@ static NSDictionary *failure(NSString *code, NSString *message) {
 }
 
 // MARK: - Element reads
+static NSString *attributeText(id value) {
+ if([value isKindOfClass:NSString.class]) return value;
+ if([value isKindOfClass:NSNumber.class]) return [value stringValue];
+ return @"";
+}
 @interface VPAxReader : NSObject {
 @public
  VPAxElementFunctions f;
@@ -44,10 +49,7 @@ static NSDictionary *failure(NSString *code, NSString *message) {
  id value=nil;[self read:attribute element:element into:&value];return value;
 }
 - (NSString *)text:(uint32_t)attribute element:(CFTypeRef)element {
- id value=[self get:attribute element:element];
- if([value isKindOfClass:NSString.class]) return value;
- if([value isKindOfClass:NSNumber.class]) return [value stringValue];
- return @"";
+ return attributeText([self get:attribute element:element]);
 }
 - (NSArray *)children:(CFTypeRef)element {
  id raw=[self get:kAttributeChildren element:element];
@@ -189,11 +191,23 @@ static id resolve(VPAxReader *reader, CFTypeRef root, NSDictionary *selector, NS
 }
 
 // MARK: - Operations
-static NSDictionary *attributesReport(VPAxReader *reader, CFTypeRef element, NSString *label, NSString *role, NSArray *path, pid_t pid) {
- return @{@"label":label,@"value":[reader text:kAttributeValue element:element],
+// Classify the AX object before the legacy string conversion. AX does not establish the editor's contents.
+static NSDictionary *valueObservation(id value, int error) {
+ if(error==kNoValueError) return @{@"ax_value_state":@"missing"};
+ if(error) return @{@"ax_value_state":@"unknown",@"ax_value_reason":@"read_failed"};
+ if([value isKindOfClass:NSString.class]) return @{@"ax_value_state":[value length]?@"nonempty_string":@"empty_string"};
+ if([value isKindOfClass:NSNumber.class]) return @{@"ax_value_state":@"number"};
+ return @{@"ax_value_state":@"unknown",@"ax_value_reason":@"unsupported_type"};
+}
+static NSDictionary *attributesReport(VPAxReader *reader, CFTypeRef element, NSString *label, NSString *role, NSArray *path, pid_t pid, BOOL observe) {
+ id value=nil;
+ int error=[reader read:kAttributeValue element:element into:&value];
+ NSMutableDictionary *report=[@{@"label":label,@"value":attributeText(value),
   @"identifier":[reader text:kAttributeIdentifier element:element],@"role":role,
   @"frame":[reader frame:element],@"enabled":@([reader enabled:element]),@"focused":@([reader focused:element]),
-  @"path":path,@"pid":@(pid)};
+  @"path":path,@"pid":@(pid)} mutableCopy];
+ if(observe) report[@"observation"]=valueObservation(value,error);
+ return report;
 }
 static NSDictionary *activatedReport(NSString *actionName, NSString *label, NSString *role, pid_t pid) {
  return @{@"activated":@YES,@"action":actionName,@"label":label,@"role":role,@"pid":@(pid)};
@@ -234,7 +248,7 @@ NSDictionary *vp_ax_element_run(VPAxElementFunctions functions, CFTypeRef root, 
  if(!found) return error;
  CFTypeRef element=(__bridge CFTypeRef)found;
  NSString *label=[reader text:kAttributeLabel element:element],*role=[reader text:kAttributeRole element:element];
- if([op isEqual:@"attributes"]) return attributesReport(reader,element,label,role,path,pid);
+ if([op isEqual:@"attributes"]) return attributesReport(reader,element,label,role,path,pid,[operation[@"observation"] boolValue]);
  if([op isEqual:@"action"]) {
   int code=functions.perform(element,(CFStringRef)(uintptr_t)actionTable()[actionName].unsignedIntValue);
   if(code) return failure(@"ax_failure",[NSString stringWithFormat:@"the element does not support %@ (AX error %d); try another element",actionName,code]);

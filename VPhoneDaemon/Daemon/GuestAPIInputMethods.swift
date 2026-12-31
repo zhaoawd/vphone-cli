@@ -190,9 +190,10 @@ enum InterfaceMethod: String, GuestMethod {
                        .optional("match", .string, "How text is compared, ignoring case", values: ["contains", "exact"], default: "contains"),
                        .optional("index", .integer, "Which match to use when several match, from 0; not with path", min: 0),
                        .optional("path", .array, "Child indexes from the root, as in a nested ui.tree node; excludes index"),
-                       summary: "Find one element and read its label, value, identifier, role, frame, enabled and focused state and path.",
+                       .optional("observation", .boolean, "Include raw AX value state, verified foreground before and after the read, and guest uptime bounds", default: false),
+                       summary: "Find one element and read its label, value, identifier, role, frame, enabled and assistive focus state and path.",
                        result: [.required("enabled", .boolean), .required("focused", .boolean), .required("frame", .object),
-                                .required("identifier", .string), .required("label", .string), .required("path", .array),
+                                .required("identifier", .string), .required("label", .string), .optional("observation", .object), .required("path", .array),
                                 .required("pid", .integer), .required("role", .string), .required("value", .string)])
         case .uiSystemAlert:
             MethodSpec(.optional("action", .string, "Inspect or act on the alert: inspect, tap, accept, or dismiss",

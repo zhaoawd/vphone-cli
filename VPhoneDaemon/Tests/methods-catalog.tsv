@@ -220,7 +220,7 @@ udid.get	never	-	-	path:string:null,udid:string:null	read
 udid.set	never	udid:string!	-	path:string:null,restarted_pids:array,udid:string:null,usb_reenumerated:boolean,usb_serial:string	mutating
 ui.describe	never	-	-	context_changed:boolean,elements:object,frontmost:object,ocr:object,screen:object,screenshot:object	read
 ui.element.activate	never	text:string,identifier:string,role:string,match:string,index:integer,path:array,action:string	-	action:string,activated:boolean,label:string,pid:integer,role:string	mutating
-ui.element.attributes	never	text:string,identifier:string,role:string,match:string,index:integer,path:array	-	enabled:boolean,focused:boolean,frame:object,identifier:string,label:string,path:array,pid:integer,role:string,value:string	read
+ui.element.attributes	never	text:string,identifier:string,role:string,match:string,index:integer,path:array,observation:boolean	-	enabled:boolean,focused:boolean,frame:object,identifier:string,label:string,observation:object?,path:array,pid:integer,role:string,value:string	read
 ui.element.focus	never	text:string,identifier:string,role:string,match:string,index:integer,path:array	-	focused:boolean,label:string,pid:integer,role:string	mutating
 ui.element.set_value	never	text:string,identifier:string,role:string,match:string,index:integer,path:array,value:string!	-	label:string,pid:integer,role:string,value:string	mutating
 ui.element_at	never	x:number!,y:number!	-	element:object?,error:string~,foreground_pid:integer?,owner_bundle_id:string?,owner_relation:string?,pid:integer?,source:string?,x:number?,y:number?	excluded:needs params

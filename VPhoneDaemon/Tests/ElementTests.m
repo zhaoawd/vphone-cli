@@ -8,7 +8,7 @@
 // wire format rather than imported from the code under test.
 static NSDictionary *tree;   // key -> @{label,value,identifier,role,traits,kids}
 static NSMutableDictionary *state;
-static int childReads,performCalls,performError,setError,rootLabelFailures;
+static int childReads,performCalls,performError,setError,rootLabelFailures,valueReads,valueError;
 static NSMutableArray *sets;
 
 static int copyAttr(CFTypeRef element, CFStringRef attr, CFTypeRef *out) {
@@ -18,7 +18,7 @@ static int copyAttr(CFTypeRef element, CFStringRef attr, CFTypeRef *out) {
  id result=nil;
  switch(code) {
   case 2001:result=node[@"label"];break;
-  case 2006:result=state[key]?:node[@"value"];break;
+  case 2006:++valueReads;if(valueError) return valueError;result=state[key]?:node[@"value"];break;
   case 2004:result=node[@"traits"];break;
   case 2018:result=state[[key stringByAppendingString:@"#focus"]];break;
   case 5003:result=node[@"role"];break;
@@ -44,6 +44,7 @@ static VPAxElementFunctions fns(void) {
  return (VPAxElementFunctions){.ax={.copy=copyAttr,.elementTypeID=typeID,.setTimeout=timeout},.perform=perform,.setValue=setValue};
 }
 static void reset(void) {
+ valueReads=valueError=0;
  childReads=performCalls=performError=setError=rootLabelFailures=0;state=[NSMutableDictionary dictionary];sets=[NSMutableArray array];
 }
 static NSDictionary *run(NSDictionary *selector, NSDictionary *op) {
@@ -69,6 +70,21 @@ int main(void) {@autoreleasepool {
  CHECK([r[@"enabled"] boolValue]);CHECK(r[@"focused"] && ![r[@"focused"] boolValue]);
  for(NSString *k in @[@"label",@"value",@"identifier",@"role",@"frame",@"enabled",@"focused",@"path",@"pid"]) CHECK(r[k]);
  CHECK([r[@"frame"][@"width"] intValue]==0);
+ CHECK(!r[@"observation"]);
+ // The same read supplies the legacy string and the optional AX evidence. No value is
+ // copied into the evidence, and neither a failed read nor a missing value proves emptiness.
+ for(NSArray *sample in @[
+  @[@"",@0,@"",@"empty_string"],@[@"  ",@0,@"  ",@"nonempty_string"],
+  @[@"private text",@0,@"private text",@"nonempty_string"],@[@0,@0,@"0",@"number"],
+  @[@"ignored",@(-25212),@"",@"missing"],@[@"ignored",@(-25215),@"",@"unknown",@"read_failed"],
+  @[@[],@0,@"",@"unknown",@"unsupported_type"]]) {
+  reset();state[@"a"]=sample[0];valueError=[sample[1] intValue];
+  r=vp_ax_element_run(fns(),(__bridge CFTypeRef)@"root",42,@{@"path":@[@0]},@{@"op":@"attributes",@"observation":@YES},NO);
+  CHECK([r[@"value"] isEqual:sample[2]]);
+  NSDictionary *expected=sample.count==5?@{@"ax_value_state":sample[3],@"ax_value_reason":sample[4]}:@{@"ax_value_state":sample[3]};
+  CHECK([r[@"observation"] isEqual:expected]);
+  CHECK(valueReads==1 && performCalls==0 && sets.count==0);
+ }
  // The path descent reads children once per level, never a full walk.
  r=attributes(@{@"path":@[@1,@0]});
  CHECK([r[@"identifier"] isEqual:@"wifi2"]);CHECK(r[@"enabled"] && ![r[@"enabled"] boolValue]);

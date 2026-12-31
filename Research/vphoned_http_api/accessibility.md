@@ -97,6 +97,45 @@ such as an alert or the paste question, marked `system: true`. The `ui.*`
 methods ask the foreground process alone, and `ui.describe` drops those
 elements, so their answers are what they were.
 
+### Optional element observation
+
+`ui.element.attributes` accepts the boolean `observation` (default `false`).
+For example, request `{"path":[0,2],"observation":true}`. Omitting it or
+passing `false` keeps the original result and foreground check. When enabled,
+the result adds one `observation` object. The request performs no element
+action, focus change or value write. The usual temporary AX enable/restore
+behavior still applies.
+
+The outer `pid`, `path`, `role` and `identifier` describe the resolved element
+in the foreground application for this request. A path can be reused by the
+app as its hierarchy changes. The observation includes `foreground_before`
+and `foreground_after`, each with `bundle_id`, `pid`, `verified` and `source`.
+Both checks must be verified and agree on bundle ID and PID. An unverified
+shell or a detected change fails the request. Equal endpoints cannot rule
+out a switch away and back between checks. `started_at_ms` and
+`finished_at_ms` bracket both checks and the AX read in milliseconds on
+`clock: "guest_system_uptime"` (guest system uptime, local to this boot).
+
+`observation.ax_value_state` describes the same AX 2006 read that supplies
+the legacy `value` string, before conversion. The observation object adds
+no field text. The original result still contains `label` and `value`.
+
+| `ax_value_state` | AX evidence |
+| --- | --- |
+| `missing` | AX returned no-value error `-25212`. |
+| `empty_string` | AX returned a zero-length string. |
+| `nonempty_string` | AX returned a string with at least one character, including whitespace. |
+| `number` | AX returned an NSNumber. |
+| `unknown` | `ax_value_reason` is `read_failed` or `unsupported_type`. |
+
+The legacy string can be empty when the AX attribute is missing, unreadable
+or unsupported. Even an explicit AX empty string does not verify that an
+editor is empty. The outer `focused` flag describes assistive focus. Pending
+device validation, `keyboard_focus`, `text_empty`, `placeholder` and
+`selection_utf16` all report `"unknown"`, with
+`input_state_reason: "device_validation_pending"`. These observations cannot
+authorize a text edit or confirm its result.
+
 ### AX attribute and action ids
 
 Probed on the same iOS 27.0.1 guest against Settings with a throwaway tool

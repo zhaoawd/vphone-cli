@@ -21,6 +21,37 @@ enum ElementTapAPITests {
             if !value { failures += 1; print("FAIL: \(label)") }
         }
         let params: [String: Any] = ["identifier": "target"]
+        let observedParams: [String: Any] = ["identifier": "target", "observation": true]
+        let legacy = try GuestAPI.executeInterface(.uiElementAttributes, params)
+        let disabled = try GuestAPI.executeInterface(.uiElementAttributes, ["identifier": "target", "observation": false])
+        expect(legacy["observation"] == nil && NSDictionary(dictionary: legacy).isEqual(to: disabled),
+               "attributes without observation keeps the original result")
+        let attributes = try GuestAPI.executeInterface(.uiElementAttributes, observedParams)
+        let evidence = attributes["observation"] as? [String: Any] ?? [:]
+        expect(evidence["ax_value_state"] as? String == "missing" && attributes["value"] as? String == "",
+               "a missing value and a legacy empty string can coexist")
+        expect(attributes["identifier"] as? String == "target" && attributes["path"] as? [Int] == [0],
+               "observed target retains its identity")
+        for key in ["foreground_before", "foreground_after"] {
+            let foreground = evidence[key] as? [String: Any]
+            expect(foreground?["verified"] as? Bool == true && foreground?["bundle_id"] as? String == TestIcli.bundle
+                   && foreground?["pid"] as? Int == attributes["pid"] as? Int, key)
+        }
+        let start = evidence["started_at_ms"] as? Int ?? -1
+        let end = evidence["finished_at_ms"] as? Int ?? -1
+        expect(evidence["clock"] as? String == "guest_system_uptime" && start >= 0 && end >= start,
+               "observation brackets the foreground and AX reads on one clock")
+        expect(evidence["input_state_reason"] as? String == "device_validation_pending", "unknown input reason")
+        for key in ["keyboard_focus", "text_empty", "placeholder", "selection_utf16"] {
+            expect(evidence[key] as? String == "unknown", "AX focus and value cannot establish \(key)")
+        }
+        for (bundle, pid) in [("other.app", 123), (TestIcli.bundle, 124)] {
+            TestIcli.afterQuery = { TestIcli.rawFrontmost = ["bundle_id": bundle, "pid": pid, "verified": true] }
+            let changed = try? GuestAPI.executeInterface(.uiElementAttributes, observedParams)
+            expect(changed == nil, "foreground change invalidates observation")
+            TestIcli.rawFrontmost = nil
+        }
+        TestIcli.afterQuery = nil
         // Execute the actual RPC boundary repeatedly in one process, covering
         // inner -> cover -> inner -> rotated cover without a geometry cache.
         for (name, w, h) in [("inner", 669.0, 951.0), ("cover", 466.0, 678.0), ("inner", 669.0, 951.0), ("cover", 466.0, 678.0)] {
@@ -253,6 +284,8 @@ enum ElementTapAPITests {
         TestIcli.isLocked = true
         let lockedFront = frontmostApp()
         expect(lockedFront["verified"] as? Bool == false, "SpringBoard unverified when locked")
+        let lockedAttributes = try? GuestAPI.executeInterface(.uiElementAttributes, observedParams)
+        expect(lockedAttributes == nil, "unverified shell cannot back an observation")
         TestIcli.isLocked = false
 
         // Screen-off rejection
