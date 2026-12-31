@@ -496,16 +496,18 @@ bool vphone_t8110_boot_stage_firmware_ex(
         ? VPHONE_T8110_SHADOW_ARENA_SIZE_LARGE
         : VPHONE_T8110_SHADOW_ARENA_SIZE;
     const uint64_t carveout_bytes = VPHONE_T8110_UAT_CARVEOUT_SIZE;
+    const uint64_t vram_bytes = (total_bytes >= (512ULL << 20)) ? (32ULL << 20) : 0ULL;
 
-    if (!ram_bytes || total_bytes <= (64ULL << 20) + shadow_bytes + carveout_bytes ||
+    if (!ram_bytes || total_bytes <= (64ULL << 20) + shadow_bytes + carveout_bytes + vram_bytes ||
         (total_bytes & (page - 1ULL)) != 0ULL) {
         boot_set_err(err_buf, err_cap, "T8110 direct boot requires >= 128 MiB 16 KiB-aligned guest DRAM");
         return false;
     }
 
-    const uint64_t dram_bytes = total_bytes - shadow_bytes - carveout_bytes;
+    const uint64_t dram_bytes = total_bytes - shadow_bytes - carveout_bytes - vram_bytes;
     const uint64_t shadow_arena_base = base + dram_bytes;
     const uint64_t uat_carveout_base = base + dram_bytes + shadow_bytes;
+    const uint64_t vram_carveout_base = uat_carveout_base + carveout_bytes;
     const uint64_t va_base = VPHONE_T8110_D16_VA_BASE;
 
     static const char *const k_sptm_paths[] = {
@@ -649,6 +651,7 @@ bool vphone_t8110_boot_stage_firmware_ex(
     const uint64_t tc_raw_len = 8ULL + (uint64_t)tc_len;
     const uint64_t tc_slot = VPHONE_ALIGN16K(tc_raw_len);
     const uint64_t rd_slot = (rd_src && rd_len > 0U) ? VPHONE_ALIGN16K((uint64_t)rd_len) : 0ULL;
+    const uint64_t sepfw_slot = 4ULL * page; /* 64 KiB SPTM-owned guest DRAM slot for /chosen/memory-map/SEPFW */
 
     const staged_part_t parts[] = {
         { "TXM-ro",     txm_buf,  txm_len,  tm.ro_off, tm.ro_sz, false, false },
@@ -668,6 +671,7 @@ bool vphone_t8110_boot_stage_firmware_ex(
         { "TXM-le",     txm_buf,  txm_len,  tm.le_off, tm.le_sz, false, false },
         { "BootKC-rw",  kc_buf,   kc_len,   km.rw_off, km.rw_sz, false, false },
         { "BootKC-le",  kc_buf,   kc_len,   km.le_off, km.le_sz, false, false },
+        { "SEPFW",      NULL,     0U,       0ULL,      sepfw_slot, false, false },
         { "RAMDisk",    rd_src,   rd_len,   0ULL,      rd_slot,  false, false },
     };
 
@@ -697,6 +701,8 @@ bool vphone_t8110_boot_stage_firmware_ex(
         } else if (strcmp(p->name, "DeviceTree") == 0) {
             dt_pa = cursor;
             dt_region_idx = out_layout->region_count;
+        } else if (strcmp(p->name, "SEPFW") == 0) {
+            payload_written = p->span;
         } else if (strcmp(p->name, "RAMDisk") == 0) {
             rd_pa = cursor;
             memcpy(dst, rd_src, rd_len);
@@ -749,8 +755,8 @@ bool vphone_t8110_boot_stage_firmware_ex(
     cursor += page;
     const uint64_t top_of_k = cursor;
 
-    /* Zero the reserved shadow arena and UAT carveout cleanly. */
-    memset(ram_bytes + (shadow_arena_base - base), 0, (size_t)(shadow_bytes + carveout_bytes));
+    /* Zero the reserved shadow arena, UAT carveout, and /vram display carveout cleanly. */
+    memset(ram_bytes + (shadow_arena_base - base), 0, (size_t)(shadow_bytes + carveout_bytes + vram_bytes));
 
     /* Mutate D16AP DeviceTree with iBoot handoff properties, UAT carveouts & DART IDs. */
     dt_root = vphone_dt_parse(dt_buf, dt_len);
@@ -770,6 +776,12 @@ bool vphone_t8110_boot_stage_firmware_ex(
     }
 
     vphone_dt_set_range(memory_n, "reg", base, dram_bytes);
+    if (vram_bytes > 0ULL) {
+        vphone_dt_node_t *vram_n = dt_direct_child(dt_root, "vram");
+        if (vram_n) {
+            vphone_dt_set_range(vram_n, "reg", vram_carveout_base, vram_bytes);
+        }
+    }
 
     const uint32_t board_id = 0x08U;
     const uint32_t chip_id  = 0x8110U;
@@ -827,6 +839,22 @@ bool vphone_t8110_boot_stage_firmware_ex(
     for (size_t i = 0U; i < sizeof(k_uat_props) / sizeof(k_uat_props[0]); i++) {
         vphone_dt_set_prop(sgx_n, k_uat_props[i].key, &k_uat_props[i].val, sizeof(uint64_t));
     }
+    /* Populate iBoot GPU DVFS tables (/arm-io/sgx/perf-states, perf-states-sram, perf-state-count)
+     * so AGXAcceleratorG14::start passes its perf-states-sram check once ApplePMGR/ApplePPM start. */
+    {
+        uint32_t ps_table[32];
+        uint32_t ps_sram[32];
+        for (uint32_t i = 0U; i < 16U; i++) {
+            ps_table[i * 2U + 0U] = 389000000U + i * 50000000U;
+            ps_table[i * 2U + 1U] = 650U + i * 20U;
+            ps_sram[i * 2U + 0U]  = 389000000U + i * 50000000U;
+            ps_sram[i * 2U + 1U]  = 750U + i * 15U;
+        }
+        const uint32_t ps_count = 2U;
+        vphone_dt_set_prop(sgx_n, "perf-state-count", &ps_count, sizeof(ps_count));
+        vphone_dt_set_prop(sgx_n, "perf-states", ps_table, (uint32_t)sizeof(ps_table));
+        vphone_dt_set_prop(sgx_n, "perf-states-sram", ps_sram, (uint32_t)sizeof(ps_sram));
+    }
 
     /* Populate unique u32 dart-id (< 0x100) on every /arm-io/dart-* node (`compatible == "dart,t8110"`). */
     uint32_t next_dart_id = 0U;
@@ -837,6 +865,16 @@ bool vphone_t8110_boot_stage_firmware_ex(
             vphone_dt_set_prop((vphone_dt_node_t *)(uintptr_t)ch, "dart-id", &next_dart_id, sizeof(next_dart_id));
             next_dart_id++;
         }
+    }
+    /* Keep XNU mapper-dcp shared-memory DVAs (>= 0x8_0200_0000) strictly disjoint from
+     * unmodified iphone14d1ydcp.im4p's private firmware+heap region (0x8_0000_0000..0x8_0156_0000)
+     * inside --dcp-worker's isolated Hypervisor VM. */
+    vphone_dt_node_t *dart_dcp_n = dt_direct_child(arm_io_n, "dart-dcp");
+    if (dart_dcp_n) {
+        const uint64_t dcp_vm_base = 0x802000000ULL;
+        const uint64_t dcp_vm_size = 0x7fdff0000ULL;
+        vphone_dt_set_prop(dart_dcp_n, "vm-base", &dcp_vm_base, sizeof(dcp_vm_base));
+        vphone_dt_set_prop(dart_dcp_n, "vm-size", &dcp_vm_size, sizeof(dcp_vm_size));
     }
 
     /* Mark /cpus/cpu0 state = "running" and populate iBoot 24 MHz clock frequencies (iBoot 0x3ad20..0x3ae28). */
@@ -882,6 +920,51 @@ bool vphone_t8110_boot_stage_firmware_ex(
         vphone_dt_set_prop(ans_nub, "pre-loaded", "", 0U);
         vphone_dt_set_prop(ans_nub, "region-base", &ans_reg_base, sizeof(ans_reg_base));
         vphone_dt_set_prop(ans_nub, "region-size", &ans_reg_size, sizeof(ans_reg_size));
+    }
+    /* Mark /arm-io/gfx-asc/iop-gfx-nub as "pre-loaded" with its carved-out firmware region
+     * so AGXFirmwareKextRTBuddy::bootFirmware takes the iBoot-preloaded path cleanly. */
+    vphone_dt_node_t *gfx_asc_n = dt_direct_child(arm_io_n, "gfx-asc");
+    vphone_dt_node_t *gfx_nub = dt_direct_child(gfx_asc_n, "iop-gfx-nub");
+    if (gfx_nub) {
+        const uint64_t gfx_reg_base = uat_carveout_base + 0x60000ULL;
+        const uint64_t gfx_reg_size = 0x10000ULL;
+        vphone_dt_set_prop(gfx_nub, "running", "", 0U);
+        vphone_dt_set_prop(gfx_nub, "pre-loaded", "", 0U);
+        vphone_dt_set_prop(gfx_nub, "region-base", &gfx_reg_base, sizeof(gfx_reg_base));
+        vphone_dt_set_prop(gfx_nub, "region-size", &gfx_reg_size, sizeof(gfx_reg_size));
+    }
+    /* Mark /arm-io/smc/iop-smc-nub as "running" + "pre-loaded"=1 so RTBuddy(SMC) and
+     * AppleSMCKeysEndpoint perform the minimal RTKit ep 0x20 + SRAM key handshake. */
+    vphone_dt_node_t *smc_n = dt_direct_child(arm_io_n, "smc");
+    vphone_dt_node_t *smc_nub = dt_direct_child(smc_n, "iop-smc-nub");
+    if (smc_nub) {
+        const uint32_t preloaded_one = 1U;
+        vphone_dt_set_prop(smc_nub, "running", "", 0U);
+        vphone_dt_set_prop(smc_nub, "pre-loaded", &preloaded_one, sizeof(preloaded_one));
+    }
+    /* Mark /arm-io/dcp/iop-dcp-nub as "running" + "pre-loaded"=1 with its carved-out region
+     * (removing "quiesced") so RTBuddy(DCP), AppleDCPExpert, and AppleDCPLinkServiceSoC
+     * connect to the DCP coprocessor (DCPEndpoint24 / ep 0x37). */
+    vphone_dt_node_t *dcp_n = dt_direct_child(arm_io_n, "dcp");
+    vphone_dt_node_t *dcp_nub = dt_direct_child(dcp_n, "iop-dcp-nub");
+    if (dcp_nub) {
+        const uint32_t preloaded_one = 1U;
+        const uint64_t dcp_reg_base = uat_carveout_base + 0x70000ULL;
+        const uint64_t dcp_reg_size = 0x10000ULL;
+        vphone_dt_remove_prop(dcp_nub, "quiesced");
+        vphone_dt_set_prop(dcp_nub, "running", "", 0U);
+        vphone_dt_set_prop(dcp_nub, "pre-loaded", &preloaded_one, sizeof(preloaded_one));
+        vphone_dt_set_prop(dcp_nub, "region-base", &dcp_reg_base, sizeof(dcp_reg_base));
+        vphone_dt_set_prop(dcp_nub, "region-size", &dcp_reg_size, sizeof(dcp_reg_size));
+    }
+    /* Mark /arm-io/sep/iop-sep-nub as "sepfw-loaded" + "sepfw-booted" (backed by SPTM-owned
+     * /chosen/memory-map/SEPFW in guest DRAM) so AppleSEPManager::_setPowerState(0->2) runs
+     * _bootSEP and completes the Shmbuf -> SEP resumed (0x6c) -> EP0 OS_ACTIVE (0x10) handshake. */
+    vphone_dt_node_t *sep_n = dt_direct_child(arm_io_n, "sep");
+    vphone_dt_node_t *sep_nub = dt_direct_child(sep_n, "iop-sep-nub");
+    if (sep_nub) {
+        vphone_dt_set_prop(sep_nub, "sepfw-loaded", "", 0U);
+        vphone_dt_set_prop(sep_nub, "sepfw-booted", "", 0U);
     }
 
     /* Populate missing /arm-io/pmgr/voltage-states%u for each 28-byte entry in perf-domains
@@ -3331,9 +3414,38 @@ vphone_t8110_guard_action_t vphone_t8110_ap_guard_handle_brk(vphone_t8110_ap_gua
                         }
                     }
                     if (has_va) {
-                        snprintf(panic_buf, sizeof(panic_buf), "%s [caller=0x%llx a0=0x%llx a1=0x%llx]",
-                                 raw_str, (unsigned long long)x7,
-                                 (unsigned long long)va0, (unsigned long long)va1);
+                        uint64_t p0 = va0, p1 = va1;
+                        /* DebuggerTrapWithState passes x3 = &va_list (so va0 points to the caller's stack varargs). */
+                        if (va0 >= 0xffffff8000000000ULL && (va0 & 7ULL) == 0ULL &&
+                            va1 >= 0xffffff8000000000ULL && va1 > va0 && va1 - va0 <= 0x200ULL) {
+                            uint64_t dpa0 = 0ULL, dpa1 = 0ULL, dpte0 = 0ULL, dpte1 = 0ULL;
+                            uint64_t dv0 = 0ULL, dv1 = 0ULL;
+                            if (vphone_t8110_ap_lookup_leaf(va0, tcr, ttbr0, ttbr1,
+                                                            guard_ram_read_u64, (void *)g, &dpa0, &dpte0) &&
+                                vphone_t8110_ap_lookup_leaf(va0 + 8ULL, tcr, ttbr0, ttbr1,
+                                                            guard_ram_read_u64, (void *)g, &dpa1, &dpte1) &&
+                                guard_ram_read_u64(dpa0, &dv0, g) &&
+                                guard_ram_read_u64(dpa1, &dv1, g)) {
+                                p0 = dv0;
+                                p1 = dv1;
+                            }
+                        }
+                        char s0[48] = "", s1[48] = "";
+                        bool has_s0 = (p0 >= 0xffffff8000000000ULL) &&
+                                      guard_read_guest_cstring(g, p0, s0, sizeof(s0));
+                        bool has_s1 = (p1 >= 0xffffff8000000000ULL) &&
+                                      guard_read_guest_cstring(g, p1, s1, sizeof(s1));
+                        if (has_s0 && has_s1) {
+                            snprintf(panic_buf, sizeof(panic_buf), "%.120s [caller=0x%llx a0='%s' a1='%s']",
+                                     raw_str, (unsigned long long)x7, s0, s1);
+                        } else if (has_s0) {
+                            snprintf(panic_buf, sizeof(panic_buf), "%.120s [caller=0x%llx a0='%s' a1=0x%llx]",
+                                     raw_str, (unsigned long long)x7, s0, (unsigned long long)p1);
+                        } else {
+                            snprintf(panic_buf, sizeof(panic_buf), "%s [caller=0x%llx a0=0x%llx a1=0x%llx]",
+                                     raw_str, (unsigned long long)x7,
+                                     (unsigned long long)p0, (unsigned long long)p1);
+                        }
                     } else {
                         snprintf(panic_buf, sizeof(panic_buf), "%s [caller=0x%llx]",
                                  raw_str, (unsigned long long)x7);

@@ -27,7 +27,7 @@ LIB_C_SRCS := vphone_hv_main.c vphone_hv_boot.c vphone_hv_dfu.c vphone_hv_mmio.c
               vphone_hv_pci_input.c vphone_hv_pci_snd.c \
               vphone_hv_pci_fs.c vphone_hv_pci_fs_inode.c vphone_hv_pci_power.c vphone_hv_pci_blkio.c $(BLKIO_SRCS) \
               vphone_hv_periph.c vphone_hv_snap.c vphone_hv_sep.c vphone_hv_sep_vcpu.c vphone_hv_psci.c \
-              vphone_hv_t8110_coproc.c vphone_hv_t8110_board.c vphone_hv_t8110_boot.c \
+              vphone_hv_t8110_coproc.c vphone_hv_t8110_dcp_vm.c vphone_hv_t8110_board.c vphone_hv_t8110_boot.c \
               vphone_hv_gdb.c \
               vphone_hv_usb.c vphone_hv_usb_transport.c vphone_hv_usb_xfer.c \
               vphone_hv_usb_rpc.c vphone_hv_usb_mux_plist.c vphone_hv_usb_pair.c vphone_hv_usb_mux_proto.c vphone_hv_usb_mux.c \
@@ -43,7 +43,7 @@ HDRS       := vphone_hv.h vphone_hv_main_internal.h vphone_hv_mmio_internal.h vp
               vphone_hv_gpu_internal.h vphone_hv_frame.h vphone_hv_ui.h \
               vphone_hv_avp_accel.h vphone_hv_avp_accel_internal.h \
               vphone_hv_gdb.h vphone_hv_usb.h vphone_hv_usb_internal.h vphone_hv_usb_ip.h vphone_hv_embed.h \
-              vphone_hv_t8110_coproc.h vphone_hv_t8110_board.h vphone_hv_t8110_boot.h \
+              vphone_hv_t8110_coproc.h vphone_hv_t8110_dcp_vm.h vphone_hv_t8110_board.h vphone_hv_t8110_boot.h \
               vphone_hv_unix.h \
               vphone_hv_blkio.h vphone_hv_blkio_options.h vphone_hv_blkio_internal.h vphone_hv_blkio_core.h \
               vphone_hv_blkio_nbd_internal.h
@@ -71,7 +71,7 @@ T8110_LAB := $(wildcard T8110/Lab/*.swift)
 # Share the existing offline APFS reader with the research harness only.
 T8110_LAB += ../VPhoneKit/VPhoneCoreKit/Firmware/VPhoneAPFSInodeTable.swift \
              ../VPhoneKit/VPhoneCoreKit/Firmware/VPhoneAPFSSnapshot.swift
-T8110_COMMON := $(T8110_SRC) $(OUT)/vphone_hv_fw.o $(OUT)/vphone_hv_frame.o $(OUT)/vphone_hv_t8110_coproc.o $(OUT)/vphone_hv_qos.o T8110/Bridge.h vphone_hv_mmio_access.h vphone_hv_t8110_coproc.h Makefile
+T8110_COMMON := $(T8110_SRC) $(OUT)/vphone_hv_fw.o $(OUT)/vphone_hv_frame.o $(OUT)/vphone_hv_t8110_coproc.o $(OUT)/vphone_hv_t8110_dcp_vm.o $(OUT)/vphone_hv_qos.o T8110/Bridge.h vphone_hv_mmio_access.h vphone_hv_t8110_coproc.h Makefile
 T8110_LINK := -lcompression -lbsm -lpthread -framework Hypervisor -framework Metal -framework IOSurface -framework QuartzCore -framework CoreGraphics -framework ImageIO
 T8110_SWIFT := xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.2 \
                -module-cache-path "$(abspath $(OUT)/.build/T8110Modules)"
@@ -444,7 +444,7 @@ test-t8110-hv-boot: $(LIB) $(TARGET)
 ifeq ($(CODESIGN),1)
 	codesign -s - --entitlements entitlements.plist -f $(OUT)/T8110BootTests
 endif
-	@$(OUT)/T8110BootTests "$(T8110_INPUTS)" $(if $(T8110_BOOT_REPEAT),--repeat $(T8110_BOOT_REPEAT))
+	@$(OUT)/T8110BootTests "$(T8110_INPUTS)" --worker "$(TARGET)" $(if $(T8110_BOOT_REPEAT),--repeat $(T8110_BOOT_REPEAT))
 
 USB_SRCS := vphone_hv_usb.c vphone_hv_usb_transport.c vphone_hv_usb_xfer.c vphone_hv_usb_rpc.c \
             vphone_hv_usb_mux.c vphone_hv_usb_mux_proto.c vphone_hv_usb_mux_plist.c vphone_hv_usb_pair.c \

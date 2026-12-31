@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_t8110_coproc.h"
+#include "vphone_hv_t8110_dcp_vm.h"
 #include "vphone_hv_qos.h"
 
 #include <Hypervisor/Hypervisor.h>
@@ -766,6 +767,110 @@ int vphone_t8110_coproc_asc_mmio_write(vphone_t8110_coproc_t *c, uint8_t window_
     return rc;
 }
 
+int vphone_t8110_coproc_sync_dart(vphone_t8110_coproc_t *c, const vphone_t8110_dart_sync_t *sync) {
+    if (!c || !sync) return -EINVAL;
+    uint32_t rlen = 0;
+    return coproc_rpc(c, VPHONE_T8110_MSG_DART_SYNC, VPHONE_T8110_MSG_DART_SYNC_ACK,
+                      sync, (uint32_t)sizeof(*sync), NULL, 0U, &rlen, NULL);
+}
+
+static int unpack_sideband(const uint8_t *buf, uint32_t len,
+                           uint8_t *out_dma_buf, uint32_t out_dma_cap, uint32_t *out_dma_len,
+                           vphone_t8110_scanout_t *out_scanout, bool *out_has_scanout) {
+    if (out_dma_len) *out_dma_len = 0U;
+    if (out_has_scanout) *out_has_scanout = false;
+    if (len == 0U) return 0;
+    if (len < sizeof(vphone_t8110_asc_sideband_t)) return -EPROTO;
+    vphone_t8110_asc_sideband_t sb;
+    memcpy(&sb, buf, sizeof(sb));
+    uint32_t pos = (uint32_t)sizeof(sb);
+    if (sb.has_scanout) {
+        if (pos + sizeof(vphone_t8110_scanout_t) > len) return -EPROTO;
+        if (out_scanout) memcpy(out_scanout, buf + pos, sizeof(*out_scanout));
+        if (out_has_scanout) *out_has_scanout = true;
+        pos += (uint32_t)sizeof(vphone_t8110_scanout_t);
+    }
+    if (sb.dma_bytes > len - pos) return -EPROTO;
+    if (sb.dma_bytes > 0U && out_dma_buf && out_dma_cap > 0U) {
+        uint32_t copy_n = sb.dma_bytes <= out_dma_cap ? sb.dma_bytes : out_dma_cap;
+        memcpy(out_dma_buf, buf + pos, copy_n);
+        if (out_dma_len) *out_dma_len = copy_n;
+    }
+    return 0;
+}
+
+int vphone_t8110_coproc_asc_mmio_ex(
+    vphone_t8110_coproc_t *c,
+    uint8_t window_index,
+    uint64_t offset,
+    uint32_t width,
+    bool is_write,
+    uint64_t *inout_val,
+    uint32_t *out_irqs,
+    uint8_t *out_dma_buf,
+    uint32_t out_dma_cap,
+    uint32_t *out_dma_len,
+    vphone_t8110_scanout_t *out_scanout,
+    bool *out_has_scanout)
+{
+    if (!c || !inout_val) return -EINVAL;
+    if (out_dma_len) *out_dma_len = 0U;
+    if (out_has_scanout) *out_has_scanout = false;
+    vphone_t8110_mmio_t req = {
+        .offset = offset,
+        .value = is_write ? *inout_val : 0ULL,
+        .width = width,
+        .write = is_write ? 1U : 0U,
+        .window_index = window_index,
+    };
+    uint8_t *rep_buf = malloc(VPHONE_T8110_IPC_MAX_PAYLOAD);
+    if (!rep_buf) return -ENOMEM;
+    uint32_t rlen = 0U;
+    int rc = coproc_rpc(c, VPHONE_T8110_MSG_ASC_MMIO, VPHONE_T8110_MSG_ASC_MMIO_ACK,
+                        &req, (uint32_t)sizeof(req), rep_buf, VPHONE_T8110_IPC_MAX_PAYLOAD, &rlen, NULL);
+    if (rc == 0) {
+        if (rlen < sizeof(vphone_t8110_mmio_t)) {
+            rc = -EPROTO;
+        } else {
+            vphone_t8110_mmio_t rep;
+            memcpy(&rep, rep_buf, sizeof(rep));
+            if (!is_write) *inout_val = rep.value;
+            if (rlen > sizeof(rep)) {
+                rc = unpack_sideband(rep_buf + sizeof(rep), rlen - (uint32_t)sizeof(rep),
+                                     out_dma_buf, out_dma_cap, out_dma_len, out_scanout, out_has_scanout);
+            }
+        }
+    }
+    free(rep_buf);
+    if (out_irqs) *out_irqs = c->irq_levels;
+    return rc;
+}
+
+int vphone_t8110_coproc_dcp_poll(
+    vphone_t8110_coproc_t *c,
+    uint32_t *out_irqs,
+    uint8_t *out_dma_buf,
+    uint32_t out_dma_cap,
+    uint32_t *out_dma_len,
+    vphone_t8110_scanout_t *out_scanout,
+    bool *out_has_scanout)
+{
+    if (!c) return -EINVAL;
+    if (out_dma_len) *out_dma_len = 0U;
+    if (out_has_scanout) *out_has_scanout = false;
+    uint8_t *rep_buf = malloc(VPHONE_T8110_IPC_MAX_PAYLOAD);
+    if (!rep_buf) return -ENOMEM;
+    uint32_t rlen = 0U;
+    int rc = coproc_rpc(c, VPHONE_T8110_MSG_DCP_POLL, VPHONE_T8110_MSG_DCP_POLL_ACK,
+                        NULL, 0U, rep_buf, VPHONE_T8110_IPC_MAX_PAYLOAD, &rlen, NULL);
+    if (rc == 0 && rlen > 0U) {
+        rc = unpack_sideband(rep_buf, rlen, out_dma_buf, out_dma_cap, out_dma_len, out_scanout, out_has_scanout);
+    }
+    free(rep_buf);
+    if (out_irqs) *out_irqs = c->irq_levels;
+    return rc;
+}
+
 int vphone_t8110_coproc_cold_reset(vphone_t8110_coproc_t *c, uint64_t *out_new_epoch) {
     uint32_t rlen = 0;
     return coproc_rpc(c, VPHONE_T8110_MSG_COLD_RESET, VPHONE_T8110_MSG_COLD_RESET_ACK,
@@ -1092,10 +1197,34 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
         return 2;
     }
 
-    bool hv_ok = probe_isolated_hv_vm();
+    const bool dcp_live_mode = (role == VPHONE_T8110_WORKER_DCP && !g_custom_fn &&
+                                fw_dir && fw_dir[0] && member && strcmp(member, "dcp-live") == 0);
+    vphone_t8110_dcp_vm_t *dcp_vm = NULL;
+    bool hv_ok = false;
+    if (dcp_live_mode) {
+        char dcp_err[256] = {0};
+        dcp_vm = vphone_t8110_dcp_vm_create(
+            fw_dir, (const uint8_t *)mapped, dram_base, dram_size,
+            getenv("VPHONE_T8110_TRACE_DCP") != NULL, dcp_err, sizeof(dcp_err));
+        if (!dcp_vm) {
+            fprintf(stderr, "[DCP-WORKER] live iphone14d1ydcp.im4p init failed: %s\n", dcp_err);
+            if (used_mach) {
+                (void)mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)mapped, dram_size);
+            } else {
+                (void)munmap(mapped, (size_t)dram_size);
+            }
+            close(ipc_fd);
+            return 6;
+        }
+        hv_ok = true;
+    } else {
+        hv_ok = probe_isolated_hv_vm();
+    }
+
     uint64_t epoch = 1ULL;
     worker_asc_state_t asc;
     worker_asc_reset(&asc, false);
+    if (dcp_vm) asc.pmgr_active = true;
 
     vphone_t8110_worker_env_t env = {
         .role = role,
@@ -1145,7 +1274,7 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
             .payload_len = 0,
             .epoch = epoch,
             .status = 0,
-            .irq_levels = worker_asc_irq_levels(&asc),
+            .irq_levels = dcp_vm ? vphone_t8110_dcp_vm_irq_levels(dcp_vm) : worker_asc_irq_levels(&asc),
         };
         const void *out_payload = NULL;
 
@@ -1162,7 +1291,7 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
             } else {
                 vphone_t8110_pmgr_t p;
                 memcpy(&p, req_buf, sizeof(p));
-                if (p.reset || (asc.pmgr_active && !p.active)) {
+                if (!dcp_vm && (p.reset || (asc.pmgr_active && !p.active))) {
                     worker_asc_reset(&asc, false);
                     epoch += 1ULL;
                 }
@@ -1170,16 +1299,64 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
                 p.new_epoch = epoch;
                 memcpy(rep_buf, &p, sizeof(p));
                 out.epoch = epoch;
-                out.irq_levels = worker_asc_irq_levels(&asc);
+                out.irq_levels = dcp_vm ? vphone_t8110_dcp_vm_irq_levels(dcp_vm) : worker_asc_irq_levels(&asc);
                 out.payload_len = sizeof(p);
                 out_payload = rep_buf;
             }
             out.type = VPHONE_T8110_MSG_PMGR_POWER_ACK;
             break;
         }
+        case VPHONE_T8110_MSG_DART_SYNC: {
+            out.type = VPHONE_T8110_MSG_DART_SYNC_ACK;
+            if (hdr.payload_len != sizeof(vphone_t8110_dart_sync_t)) {
+                out.status = -EINVAL;
+            } else if (dcp_vm) {
+                vphone_t8110_dart_sync_t ds;
+                memcpy(&ds, req_buf, sizeof(ds));
+                vphone_t8110_dcp_vm_sync_dart(dcp_vm, &ds);
+            }
+            break;
+        }
         case VPHONE_T8110_MSG_ASC_MMIO: {
             if (hdr.payload_len != sizeof(vphone_t8110_mmio_t)) {
                 out.status = -EINVAL;
+            } else if (dcp_vm) {
+                vphone_t8110_mmio_t m;
+                memcpy(&m, req_buf, sizeof(m));
+                uint32_t irqs = 0U;
+                uint32_t dma_len = 0U;
+                bool has_sc = false;
+                vphone_t8110_scanout_t sc;
+                memset(&sc, 0, sizeof(sc));
+                const uint32_t hdr_space = (uint32_t)(sizeof(m) + sizeof(vphone_t8110_asc_sideband_t) + sizeof(sc));
+                uint32_t dma_cap = (VPHONE_T8110_IPC_MAX_PAYLOAD > hdr_space)
+                    ? (VPHONE_T8110_IPC_MAX_PAYLOAD - hdr_space) : 0U;
+                uint8_t *dma_dst = rep_buf + hdr_space;
+                out.status = vphone_t8110_dcp_vm_ap_mmio(dcp_vm, &m, &irqs, dma_dst, dma_cap, &dma_len, &sc, &has_sc);
+                memcpy(rep_buf, &m, sizeof(m));
+                out.epoch = epoch;
+                out.irq_levels = irqs & 0xfU;
+                if (out.status == 0 && (has_sc || dma_len > 0U)) {
+                    vphone_t8110_asc_sideband_t sb = {
+                        .has_scanout = has_sc ? 1U : 0U,
+                        .dma_bytes = dma_len,
+                    };
+                    uint32_t pos = (uint32_t)sizeof(m);
+                    memcpy(rep_buf + pos, &sb, sizeof(sb));
+                    pos += (uint32_t)sizeof(sb);
+                    if (has_sc) {
+                        memcpy(rep_buf + pos, &sc, sizeof(sc));
+                        pos += (uint32_t)sizeof(sc);
+                    }
+                    if (dma_len > 0U) {
+                        memmove(rep_buf + pos, dma_dst, dma_len);
+                        pos += dma_len;
+                    }
+                    out.payload_len = pos;
+                } else {
+                    out.payload_len = (uint32_t)sizeof(m);
+                }
+                out_payload = rep_buf;
             } else {
                 vphone_t8110_mmio_t m;
                 memcpy(&m, req_buf, sizeof(m));
@@ -1193,15 +1370,61 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
             out.type = VPHONE_T8110_MSG_ASC_MMIO_ACK;
             break;
         }
+        case VPHONE_T8110_MSG_DCP_POLL: {
+            out.type = VPHONE_T8110_MSG_DCP_POLL_ACK;
+            if (dcp_vm) {
+                uint32_t irqs = 0U;
+                uint32_t dma_len = 0U;
+                bool has_sc = false;
+                vphone_t8110_scanout_t sc;
+                memset(&sc, 0, sizeof(sc));
+                const uint32_t hdr_space = (uint32_t)(sizeof(vphone_t8110_asc_sideband_t) + sizeof(sc));
+                uint32_t dma_cap = (VPHONE_T8110_IPC_MAX_PAYLOAD > hdr_space)
+                    ? (VPHONE_T8110_IPC_MAX_PAYLOAD - hdr_space) : 0U;
+                uint8_t *dma_dst = rep_buf + hdr_space;
+                out.status = vphone_t8110_dcp_vm_poll(dcp_vm, &irqs, dma_dst, dma_cap, &dma_len, &sc, &has_sc);
+                out.epoch = epoch;
+                out.irq_levels = irqs & 0xfU;
+                if (out.status == 0 && (has_sc || dma_len > 0U)) {
+                    vphone_t8110_asc_sideband_t sb = {
+                        .has_scanout = has_sc ? 1U : 0U,
+                        .dma_bytes = dma_len,
+                    };
+                    uint32_t pos = 0U;
+                    memcpy(rep_buf + pos, &sb, sizeof(sb));
+                    pos += (uint32_t)sizeof(sb);
+                    if (has_sc) {
+                        memcpy(rep_buf + pos, &sc, sizeof(sc));
+                        pos += (uint32_t)sizeof(sc);
+                    }
+                    if (dma_len > 0U) {
+                        memmove(rep_buf + pos, dma_dst, dma_len);
+                        pos += dma_len;
+                    }
+                    out.payload_len = pos;
+                    out_payload = rep_buf;
+                }
+            }
+            break;
+        }
         case VPHONE_T8110_MSG_COLD_RESET: {
-            uint32_t saved_masks[6];
-            memcpy(saved_masks, asc.irq_mask, sizeof(saved_masks));
-            worker_asc_reset(&asc, true);
-            memcpy(asc.irq_mask, saved_masks, sizeof(saved_masks));
+            if (dcp_vm) {
+                char dcp_err[256] = {0};
+                vphone_t8110_dcp_vm_destroy(dcp_vm);
+                dcp_vm = vphone_t8110_dcp_vm_create(
+                    fw_dir, (const uint8_t *)mapped, dram_base, dram_size,
+                    getenv("VPHONE_T8110_TRACE_DCP") != NULL, dcp_err, sizeof(dcp_err));
+                if (!dcp_vm) out.status = -EIO;
+            } else {
+                uint32_t saved_masks[6];
+                memcpy(saved_masks, asc.irq_mask, sizeof(saved_masks));
+                worker_asc_reset(&asc, true);
+                memcpy(asc.irq_mask, saved_masks, sizeof(saved_masks));
+            }
             epoch += 1ULL;
             out.type = VPHONE_T8110_MSG_COLD_RESET_ACK;
             out.epoch = epoch;
-            out.irq_levels = worker_asc_irq_levels(&asc);
+            out.irq_levels = dcp_vm ? vphone_t8110_dcp_vm_irq_levels(dcp_vm) : worker_asc_irq_levels(&asc);
             break;
         }
         case VPHONE_T8110_MSG_DCP_SCANOUT: {
@@ -1283,6 +1506,10 @@ static int run_worker_main(vphone_t8110_worker_role_t role, int argc, char **arg
         }
     }
 
+    if (dcp_vm) {
+        vphone_t8110_dcp_vm_destroy(dcp_vm);
+        dcp_vm = NULL;
+    }
     free(req_buf);
     free(rep_buf);
     if (used_mach) {

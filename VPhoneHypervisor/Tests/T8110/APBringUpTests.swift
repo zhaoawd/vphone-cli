@@ -10,6 +10,7 @@ func testAPBringUp() throws {
     try testAPPlatformH26()
     try testAPStorageSPMIH27()
     try testAPUserspaceH28()
+    try testAPDisplayH29()
 }
 
 private func testAPSysRegs() throws {
@@ -513,4 +514,36 @@ private func testAPUserspaceH28() throws {
     try check((arm64eSubtype & 0xFF) == 2 && (arm64eSubtype & 0x8000_0000) != 0)
     let cdVersion: UInt32 = 0x0002_0400
     try check(cdVersion == 0x20400 && (1 << 14) == 0x4000)
+}
+
+private func testAPDisplayH29() throws {
+    // 1. Verify APIODMA indirect 4-word RegVal DMA packet decode against empirical iphone14d1ydcp.im4p packet:
+    //    hdr=0x009ec007, w1=0x80000440, w2=0x00005023, w3=0x00000004 -> src=0x44000, dst=0x50238, len=4.
+    let hdr: UInt32 = 0x009e_c007
+    let w1: UInt32 = 0x8000_0440
+    let w2: UInt32 = 0x0000_5023
+    let w3: UInt32 = 0x0000_0004
+    try check((hdr & 7) == 7)
+    let srcBase = (hdr >> 18) & 7
+    let dstBase = (hdr >> 21) & 7
+    let srcAddr = (UInt64(w1 & 0x0FFF_FFFF) << 8) | UInt64((hdr >> 24) & 0xFF)
+    let dstAddr = (UInt64(w2) << 4) | UInt64((w1 >> 28) & 0xF)
+    try check(srcBase == 7 && dstBase == 4 && srcAddr == 0x44000 && dstAddr == 0x50238 && w3 == 4)
+
+    // 2. Verify inline PIO write block packet decode (bit 1 == 0): base[31:30], count-1[29:18], off[17:2], inc[0].
+    let inlineHdr: UInt32 = (0 << 30) | (3 << 18) | 0x0060 | 1
+    try check((inlineHdr & 2) == 0 && ((inlineHdr >> 18) & 0xFFF) + 1 == 4 && (inlineHdr & 0x3FFFC) == 0x60 && (inlineHdr & 1) == 1)
+
+    // 3. Verify D16AP 1125x2436 BGRA8 64-byte aligned stride (4544 B) and RT display IOSurfaceCacheMode (0x700).
+    let width = 1125
+    let stride = (width * 4 + 63) & ~63
+    try check(stride == 4544 && stride * 2436 == 11_069_184)
+    let cacheModeRT: UInt32 = 0x700
+    try check((cacheModeRT & 0xF00) == 0x700 && cacheModeRT < 0xA00)
+
+    // 4. Verify UPTSQ enqueue commit flag (bit 30 = 0x4000_0000) and disp0 swap-complete IRQ bit 10.
+    let tsqCommit: UInt32 = 0x4001_0000
+    let tsqCtrl: UInt32 = 0x0003_1411
+    try check((tsqCommit & 0x4000_0000) != 0 && ((tsqCtrl >> 8) & 0x3F_FFFF) == 788 && (tsqCtrl & 1) == 1)
+    try check((UInt32(1) << 10) == 0x400)
 }

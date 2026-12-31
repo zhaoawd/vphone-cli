@@ -532,6 +532,120 @@ enum VPhoneAPEntry {
         )
     }
 
+    struct DisplayMapReport: Encodable {
+        let profile = "D16AP H29 offline peripheral and display map"
+        let smcAsc0Base: String
+        let smcAsc0Size: UInt64
+        let smcSramBase: String
+        let smcIRQs: [UInt32]
+        let sepAsc0Base: String
+        let sepAsc0Size: UInt64
+        let sepIRQs: [UInt32]
+        let sepBootResumedOpcode: String
+        let sepOsActiveOpcode: String
+        let sepAliveState: UInt32
+        let pmgrPtdBase: String
+        let pmgrPtdSize: UInt64
+        let spi3Base: String
+        let spi3IRQ: UInt32
+        let dcpAsc0Base: String
+        let dcpAsc0Size: UInt64
+        let dcpIRQs: [UInt32]
+        let dcpFirmwareUUID: String
+        let dcpEntryOffset: String
+        let dcpCodeBytes: Int
+        let disp0W0Base: String
+        let disp0W1Base: String
+        let dartDcpBase: String
+        let dartDcpStream: UInt32
+        let dartDcpVmBase: String
+        let dartDisp0Base: String
+        let dartDisp0ScanoutStream: UInt32
+        let dartDisp0PiodmaStream: UInt32
+        let piodmaControlOffset: String
+        let uptsqModeReqOffset: String
+        let uptsqCommitOffset: String
+        let dispIrqStatusOffset: String
+        let dispSwapDoneBit: UInt32
+        let planeFirstLoOffset: String
+        let planeFirstHiOffset: String
+        let planeStrideOffset: String
+        let planeSizeOffset: String
+        let planeCommitOffset: String
+        let panelWidth: Int
+        let panelHeight: Int
+        let panelStrideBytes: Int
+        let vramRegionBytes: UInt64
+        let ioSurfaceCacheModeRT: String
+        let dcpLinkVersion: String
+        let dcpRpcSwapSubmitTag: String
+        let dcpRpcSwapCompleteTag: String
+    }
+
+    static func displayMap(directory: URL, board: VPhoneD16Board) throws -> DisplayMapReport {
+        guard let smc = board.devices["smc"], smc.windows.count >= 1,
+              let sep = board.devices["sep"], sep.windows.count >= 1,
+              let dcp = board.devices["dcp"], dcp.windows.count >= 1,
+              let disp0 = board.devices["disp0"], disp0.windows.count >= 2,
+              let dartDcp = board.devices["dart-dcp"], dartDcp.windows.count >= 1,
+              let dartDisp0 = board.devices["dart-disp0"], dartDisp0.windows.count >= 1,
+              let mapDcp = board.dartMappers["mapper-dcp"],
+              let mapDisp0 = board.dartMappers["mapper-disp0"],
+              let mapPiodma = board.dartMappers["mapper-disp0-piodma"] else {
+            throw VPhoneT8110Error("Missing D16AP SMC/SEP/DCP/disp0/DART devices for displayMap")
+        }
+        let dcpImg = try VPhoneASCPreload.loadDCP(directory)
+        func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+        return DisplayMapReport(
+            smcAsc0Base: hex(smc.windows[0].base),
+            smcAsc0Size: smc.windows[0].size,
+            smcSramBase: hex(0x2_3fe0_0000),
+            smcIRQs: Array(smc.interrupts.prefix(4)),
+            sepAsc0Base: hex(sep.windows[0].base),
+            sepAsc0Size: sep.windows[0].size,
+            sepIRQs: Array(sep.interrupts.prefix(4)),
+            sepBootResumedOpcode: hex(0x6c),
+            sepOsActiveOpcode: hex(0x0d),
+            sepAliveState: 8,
+            pmgrPtdBase: hex(0x2_3b3c_0000),
+            pmgrPtdSize: 0x20000,
+            spi3Base: hex(0x2_3510_c000),
+            spi3IRQ: 651,
+            dcpAsc0Base: hex(dcp.windows[0].base),
+            dcpAsc0Size: dcp.windows[0].size,
+            dcpIRQs: Array(dcp.interrupts.prefix(4)),
+            dcpFirmwareUUID: dcpImg.uuid,
+            dcpEntryOffset: hex(UInt64(dcpImg.entryOffset)),
+            dcpCodeBytes: dcpImg.codeBytes,
+            disp0W0Base: hex(disp0.windows[0].base),
+            disp0W1Base: hex(disp0.windows[1].base),
+            dartDcpBase: hex(dartDcp.windows[0].base),
+            dartDcpStream: mapDcp.stream,
+            dartDcpVmBase: hex(0x8_0200_0000),
+            dartDisp0Base: hex(dartDisp0.windows[0].base),
+            dartDisp0ScanoutStream: mapDisp0.stream,
+            dartDisp0PiodmaStream: mapPiodma.stream,
+            piodmaControlOffset: hex(0x40054),
+            uptsqModeReqOffset: hex(0x4584c),
+            uptsqCommitOffset: hex(0x44828),
+            dispIrqStatusOffset: hex(0x45860),
+            dispSwapDoneBit: 10,
+            planeFirstLoOffset: hex(0x50060),
+            planeFirstHiOffset: hex(0x50054),
+            planeStrideOffset: hex(0x500b4),
+            planeSizeOffset: hex(0x500cc),
+            planeCommitOffset: hex(0x4602c),
+            panelWidth: board.width,
+            panelHeight: board.height,
+            panelStrideBytes: ((board.width * 4 + 63) & ~63),
+            vramRegionBytes: 32 * 1024 * 1024,
+            ioSurfaceCacheModeRT: hex(0x700),
+            dcpLinkVersion: hex(0xd3_0100),
+            dcpRpcSwapSubmitTag: "A407",
+            dcpRpcSwapCompleteTag: "D589"
+        )
+    }
+
     static func run(_ ap: VPhoneAPMemory, mode: Mode) throws -> VPhoneH26FirmwareEntry.Observation {
         let ram = ap.ram
         let page = VPhoneDeviceRAM.pageSize
