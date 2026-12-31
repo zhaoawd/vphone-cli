@@ -222,6 +222,19 @@ struct VPhoneDCPLiveLink {
     static func pair(series: VPhoneDCPAFK.Series = .cycle) throws -> (Self, FileHandle) {
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw VPhoneT8110Error("DCP socketpair failed") }
+        // Each padded D16AP frame carries 10,183,680 bytes in both
+        // directions. Request fewer partial transfers on this pair only.
+        // Keep larger defaults and accept hosts with lower buffer limits.
+        for fd in pair {
+            for option in [SO_SNDBUF, SO_RCVBUF] {
+                var current: Int32 = 0
+                var length = socklen_t(MemoryLayout<Int32>.size)
+                var target: Int32 = 512 * 1024
+                if getsockopt(fd, SOL_SOCKET, option, &current, &length) == 0, current < target {
+                    _ = setsockopt(fd, SOL_SOCKET, option, &target, socklen_t(MemoryLayout<Int32>.size))
+                }
+            }
+        }
         let local = FileHandle(fileDescriptor: pair[0], closeOnDealloc: true)
         let remote = FileHandle(fileDescriptor: pair[1], closeOnDealloc: true)
         return (try Self(local, series: series), remote)

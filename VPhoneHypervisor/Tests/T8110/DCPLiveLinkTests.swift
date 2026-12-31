@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // Independently account for exact ends and records that restart at zero.
@@ -9,7 +10,33 @@ private func advance(_ sizes: [Int], _ cursor: inout Int, _ wraps: inout Int) {
     }
 }
 
+private func testLinkBuffers() throws {
+    func capacity(_ fd: Int32, _ option: Int32) throws -> Int32 {
+        var bytes: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        try check(getsockopt(fd, SOL_SOCKET, option, &bytes, &length) == 0)
+        return bytes
+    }
+    // A separate pair measures the limits accepted by this host.
+    var probe: [Int32] = [-1, -1]
+    try check(socketpair(AF_UNIX, SOCK_STREAM, 0, &probe) == 0)
+    defer { for fd in probe { Darwin.close(fd) } }
+    let (ap, remote) = try VPhoneDCPLiveLink.pair()
+    defer { try? ap.close(); try? remote.close() }
+    for option in [SO_SNDBUF, SO_RCVBUF] {
+        var target: Int32 = 512 * 1024
+        let original = try capacity(probe[1], option)
+        if original < target {
+            _ = setsockopt(probe[1], SOL_SOCKET, option, &target, socklen_t(MemoryLayout<Int32>.size))
+        }
+        let expected = try capacity(probe[1], option)
+        let actual = try capacity(remote.fileDescriptor, option)
+        try check(actual >= max(original, expected), "DCP socket option \(option) got \(actual) bytes, expected \(expected)")
+    }
+}
+
 func testDCPLiveLink() throws {
+    try testLinkBuffers()
     let surface = VPhoneFrameSurface(address: 0x9_0001_0000, width: 16, height: 3, stride: 64)
     let pixels = Data((0 ..< 192).map(UInt8.init))
     func pair(_ length: VPhoneDCPAFK.Series = .cycle) throws -> (VPhoneDCPLiveLink, VPhoneDCPLiveLink) {
