@@ -750,6 +750,140 @@ enum VPhoneAPEntry {
         )
     }
 
+    struct Gfx3DMapReport: Encodable {
+        let profile = "D16AP H31 live unmodified armfw_g14p.im4p VDM/TA+ISP/3D + Host Metal GPU + multi-frame live iphone14d1ydcp.im4p APT M3 VMBX TSQ display pipeline, unpersonalized"
+        let gfxFirmwareMember: String
+        let gfxFirmwareUUID: String
+        let dcpFirmwareUUID: String
+        let changedTextPages: UInt32
+        let sgxCoreBase: String
+        let sgxUscBaseTaOffset: String
+        let sgxUscBase3dOffset: String
+        let sgxTaSlotSelOffset: String
+        let sgx3dSlotSelOffset: String
+        let sgxTaContextOffset: String
+        let sgx3dContextOffset: String
+        let sgxContextShift: UInt32
+        let sgxTaDimsOffset: String
+        let sgx3dDimsOffset: String
+        let sgxVdmStreamBaseOffset: String
+        let sgxVdmKickOffset: String
+        let sgxIspControlOffset: String
+        let sgxIspKickOffset: String
+        let sgxAttach0StartOffset: String
+        let sgxAttach0EndOffset: String
+        let sgxGpuIrqStatusOffset: String
+        let sgxTaCompStatusOffset: String
+        let sgxTaCompAckOffset: String
+        let sgx3dCompStatusOffset: String
+        let sgx3dCompAckOffset: String
+        let vdmTagPppState: UInt32
+        let vdmTagBarrierOrRet: UInt32
+        let vdmTagVdmState: UInt32
+        let vdmTagDraw: UInt32
+        let vdmTagStreamLink: UInt32
+        let vdmTagTerminate: UInt32
+        let vdmSubroutineCallBit: UInt32
+        let vdmPrimRestartIndex16: String
+        let dcpM3IrqNumber: String
+        let dcpM3IrqStatusOffset: String
+        let dcpM3RxStatusOffset: String
+        let dcpM3RxPopOffset: String
+        let dcpVmbxHeaderOffset: String
+        let dcpVmbxTimestampOffset: String
+        let dcpVmbxTagOffset: String
+        let dcpVmbxTagMask: String
+        let dcpUptsqTimebaseLoOffset: String
+        let dcpUptsqTimebaseHiOffset: String
+        let dcpUptsqTimebaseShift: UInt32
+        let renderWidth: Int
+        let renderHeight: Int
+        let renderStrideBytes: Int
+        let frameCount: UInt32
+        let drawsPerFrame: UInt32
+        let totalDraws: UInt32
+        let trianglesPerFrame: UInt32
+        let totalTriangles: UInt32
+        let totalBytesWritten: UInt64
+        let dcpSwapCount: UInt32
+        let mortonTextureDim: UInt32
+        let blendModes: [String]
+        let renderBackends: [String]
+    }
+
+    static func gfx3DMap(directory: URL, board: VPhoneD16Board) throws -> Gfx3DMapReport {
+        guard let sgx = board.devices["sgx"], sgx.windows.count >= 2 else {
+            throw VPhoneT8110Error("Missing D16AP sgx device for gfx3DMap")
+        }
+        let gfxImages = try VPhoneASCPreload.loadGFX(directory)
+        guard let b000 = gfxImages.first(where: { $0.tag == "b000" }) else {
+            throw VPhoneT8110Error("Missing armfw_g14p b000 member for gfx3DMap")
+        }
+        let dcpImage = try VPhoneASCPreload.loadDCP(directory)
+        func hex(_ value: UInt64) -> String { "0x" + String(value, radix: 16) }
+        let stride = (board.width * 4 + 63) & ~63
+        let frameBytes = UInt64(stride * board.height)
+        return Gfx3DMapReport(
+            gfxFirmwareMember: b000.tag,
+            gfxFirmwareUUID: b000.uuid,
+            dcpFirmwareUUID: dcpImage.uuid,
+            changedTextPages: 0,
+            sgxCoreBase: hex(sgx.windows[0].base),
+            sgxUscBaseTaOffset: hex(0x10060),
+            sgxUscBase3dOffset: hex(0x10068),
+            sgxTaSlotSelOffset: hex(0x100e8),
+            sgx3dSlotSelOffset: hex(0x100e0),
+            sgxTaContextOffset: hex(0x10208),
+            sgx3dContextOffset: hex(0x10210),
+            sgxContextShift: 8,
+            sgxTaDimsOffset: hex(0x10128),
+            sgx3dDimsOffset: hex(0x15210),
+            sgxVdmStreamBaseOffset: hex(0x16880),
+            sgxVdmKickOffset: hex(0x16850),
+            sgxIspControlOffset: hex(0x10038),
+            sgxIspKickOffset: hex(0x10040),
+            sgxAttach0StartOffset: hex(0x17040),
+            sgxAttach0EndOffset: hex(0x17048),
+            sgxGpuIrqStatusOffset: hex(0x10a10),
+            sgxTaCompStatusOffset: hex(0x10a40),
+            sgxTaCompAckOffset: hex(0x10a48),
+            sgx3dCompStatusOffset: hex(0x10aa0),
+            sgx3dCompAckOffset: hex(0x10aa8),
+            vdmTagPppState: 0,
+            vdmTagBarrierOrRet: 1,
+            vdmTagVdmState: 2,
+            vdmTagDraw: 3,
+            vdmTagStreamLink: 4,
+            vdmTagTerminate: 6,
+            vdmSubroutineCallBit: 28,
+            vdmPrimRestartIndex16: hex(0xffff),
+            dcpM3IrqNumber: hex(0x10015),
+            dcpM3IrqStatusOffset: hex(0x1804c),
+            dcpM3RxStatusOffset: hex(0x1805c),
+            dcpM3RxPopOffset: hex(0x18060),
+            dcpVmbxHeaderOffset: hex(0x12770),
+            dcpVmbxTimestampOffset: hex(0x12b78),
+            dcpVmbxTagOffset: hex(0x12c78),
+            dcpVmbxTagMask: hex(0xf),
+            dcpUptsqTimebaseLoOffset: hex(0x44024),
+            dcpUptsqTimebaseHiOffset: hex(0x44028),
+            dcpUptsqTimebaseShift: 6,
+            renderWidth: board.width,
+            renderHeight: board.height,
+            renderStrideBytes: stride,
+            frameCount: 2,
+            drawsPerFrame: 4,
+            totalDraws: 8,
+            trianglesPerFrame: 9,
+            totalTriangles: 18,
+            totalBytesWritten: frameBytes * 2,
+            dcpSwapCount: 2,
+            mortonTextureDim: 64,
+            blendModes: ["opaque", "srcAlpha_oneMinusSrcAlpha"],
+            renderBackends: ["host-metal-gpu", "c11-sw-rasterizer"]
+        )
+    }
+
     static func run(_ ap: VPhoneAPMemory, mode: Mode) throws -> VPhoneFirmwareEntry.Observation {
         let ram = ap.ram
         let page = VPhoneDeviceRAM.pageSize

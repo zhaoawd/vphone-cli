@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_t8110_gfx_vm.h"
+#include "vphone_hv_t8110_gfx_metal.h"
 #include "vphone_hv.h"
 #include "vphone_hv_mmio_access.h"
 
@@ -8,6 +9,7 @@
 #include <limits.h>
 #include <mach-o/loader.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,13 +64,17 @@
 #define SGX_REG_USC_BASE_3D      0x10068ULL
 #define SGX_REG_USC_BASE_CDM     0x10070ULL
 #define SGX_REG_CDM_PREEMPT      0x10088ULL
+#define SGX_REG_3D_TILES         0x100d8ULL
 #define SGX_REG_3D_SLOT_SEL      0x100e0ULL
 #define SGX_REG_TA_SLOT_SEL      0x100e8ULL
 #define SGX_REG_CDM_SLOT_SEL     0x100f0ULL
 #define SGX_REG_TA_DIMS          0x10128ULL
+#define SGX_REG_TA_TILES         0x101b8ULL
 #define SGX_REG_CDM_KICK         0x10180ULL
 #define SGX_REG_CDM_RESUME_KICK  0x10188ULL
 #define SGX_REG_CDM_CONTEXT      0x10200ULL
+#define SGX_REG_TA_CONTEXT       0x10208ULL
+#define SGX_REG_3D_CONTEXT       0x10210ULL
 #define SGX_REG_GPU_IRQ_ENABLE   0x10a08ULL
 #define SGX_REG_GPU_IRQ_STATUS   0x10a10ULL
 #define SGX_REG_GPU_IRQ_ACK      0x10a18ULL
@@ -81,10 +87,14 @@
 #define SGX_REG_3D_DIMS          0x15210ULL
 #define SGX_REG_ISP_PREEMPT      0x16020ULL
 #define SGX_REG_3D_STATUS        0x16038ULL
+#define SGX_REG_TVB_TILEMAP      0x16428ULL
 #define SGX_REG_VDM_KICK         0x16850ULL
+#define SGX_REG_3D_DRAIN_STATUS  0x16868ULL
+#define SGX_REG_3D_FLUSH_CMD     0x16870ULL
 #define SGX_REG_VDM_STREAM_BASE  0x16880ULL
 #define SGX_REG_VDM_PREEMPT      0x168b0ULL
 #define SGX_REG_VDM_STATUS       0x168b8ULL
+#define SGX_REG_TVB_SCENE        0x168c0ULL
 #define SGX_REG_ATTACH0_START    0x17040ULL
 #define SGX_REG_ATTACH0_END      0x17048ULL
 #define SGX_REG_MMU_FLUSH_CMD    0x18030ULL
@@ -247,6 +257,25 @@ struct vphone_t8110_gfx_vm {
 
     /* Telemetry / PMGR / PTD / ANE scratch register backing */
     uint32_t        aux_mmio_regs[1024];
+
+    /* H31 Live G14P TVB Scene (produced by StartTA/VDM_KICK, consumed by Start3D/ISP_KICK)
+     * + optional host Apple Silicon Metal 3D renderer + BGRA8 bounce buffer. */
+    struct {
+        bool                      valid;
+        uint32_t                  ctx_id;
+        uint64_t                  target_va;
+        uint32_t                  width;
+        uint32_t                  height;
+        uint32_t                  stride;
+        vphone_t8110_3d_pass_t    pass;
+        vphone_t8110_3d_vertex_t  vertices[VPHONE_T8110_3D_MAX_VERTS];
+        uint64_t                  draw_tex_va[VPHONE_T8110_3D_MAX_DRAWS];
+        uint32_t                  draw_tex_tiled[VPHONE_T8110_3D_MAX_DRAWS];
+        uint32_t                  draw_tex_tile_side[VPHONE_T8110_3D_MAX_DRAWS];
+    } tvb;
+    vphone_t8110_gfx_metal_t *metal;
+    uint8_t                  *fb_bounce;
+    size_t                    fb_bounce_cap;
 
     vphone_t8110_gfx_stats_t stats;
 };
@@ -1104,10 +1133,729 @@ static void gfx_execute_cdm_kick(vphone_t8110_gfx_vm_t *vm) {
     }
 }
 
+/* ==================== Real G14P VDM/TA + ISP/3D + Host Metal / C11 Rasterizer ==================== */
+
+#define GFX_PPP_FLAG_BLEND         (1U << 0)
+#define GFX_PPP_FLAG_TEXTURED      (1U << 1)
+#define GFX_PPP_FLAG_TEX_LINEAR    (1U << 2)
+#define GFX_PPP_FLAG_TEX_TILED     (1U << 3)
+#define GFX_PPP_FLAG_CLEAR         (1U << 4)
+#define GFX_PPP_FLAG_SCISSOR       (1U << 5)
+#define GFX_PPP_FLAG_TARGET        (1U << 6)
+
+typedef struct {
+    uint32_t flags;
+    uint32_t clear_bgra;
+    uint64_t target_va;
+    uint32_t target_width;
+    uint32_t target_height;
+    uint32_t target_stride;
+    uint32_t tex_width;
+    uint64_t tex_va;
+    uint32_t tex_height;
+    uint32_t tex_stride;
+    int32_t  scissor_x;
+    int32_t  scissor_y;
+    int32_t  scissor_w;
+    int32_t  scissor_h;
+} gfx_ppp_state_t;
+
+typedef struct {
+    uint64_t vbuf_va;      /* u[0]: float4 pos[N] (or vphone_t8110_3d_vertex_t[N] if code_va == 0) */
+    uint64_t cbuf_va;      /* u[4]: float4 color[N] */
+    uint64_t uvbuf_va;     /* u[8]: float2 uv[N] */
+    uint64_t param_va;     /* u[12]: float4 uniform transform params */
+    uint64_t code_va;      /* USC vertex shader code GPU VA (0 = direct vertex struct fetch) */
+    uint8_t  code[512];
+    uint32_t code_len;
+    bool     has_restart;
+    uint32_t restart_index;
+} gfx_vdm_vs_state_t;
+
+static inline uint32_t gfx_morton_index(uint32_t x, uint32_t y, uint32_t side) {
+    uint32_t m = 0U;
+    for (uint32_t bit = 1U; bit < side; bit <<= 1U) {
+        m |= ((x & bit) | ((y & bit) << 1U)) * bit;
+    }
+    return m;
+}
+
+/* Untile G14P Morton-twiddled BGRA8 guest texture into linear BGRA8 (matches VPhoneAGXDrawEngine). */
+static bool gfx_fetch_guest_texture(const vphone_t8110_gfx_vm_t *vm, uint32_t ctx_id,
+                                    uint64_t tex_va, uint32_t w, uint32_t h, uint32_t stride_or_side,
+                                    bool tiled, uint8_t **out_linear, uint32_t *out_stride) {
+    if (!tex_va || w == 0U || h == 0U || w > 2048U || h > 2048U) return false;
+    uint32_t lin_stride = w * 4U;
+    size_t lin_bytes = (size_t)lin_stride * (size_t)h;
+    uint8_t *dst = malloc(lin_bytes);
+    if (!dst) return false;
+
+    if (!tiled) {
+        uint32_t src_stride = (stride_or_side >= lin_stride) ? stride_or_side : lin_stride;
+        if (src_stride == lin_stride) {
+            if (!gfx_uat_read(vm, ctx_id, tex_va, dst, lin_bytes)) { free(dst); return false; }
+        } else {
+            for (uint32_t y = 0U; y < h; y++) {
+                if (!gfx_uat_read(vm, ctx_id, tex_va + (uint64_t)y * src_stride, dst + (size_t)y * lin_stride, lin_stride)) {
+                    free(dst);
+                    return false;
+                }
+            }
+        }
+        *out_linear = dst;
+        *out_stride = lin_stride;
+        return true;
+    }
+
+    /* Morton-twiddled blocks of side x side pixels (side in {16, 32, 64}). */
+    uint32_t side = (stride_or_side == 16U || stride_or_side == 32U || stride_or_side == 64U) ? stride_or_side : 64U;
+    uint32_t cols = (w + side - 1U) / side;
+    uint32_t rows = (h + side - 1U) / side;
+    size_t tiled_bytes = (size_t)cols * (size_t)rows * (size_t)side * (size_t)side * 4U;
+    if (tiled_bytes > (16U << 20)) { free(dst); return false; }
+    uint8_t *raw = malloc(tiled_bytes);
+    if (!raw) { free(dst); return false; }
+    if (!gfx_uat_read(vm, ctx_id, tex_va, raw, tiled_bytes)) {
+        free(raw);
+        free(dst);
+        return false;
+    }
+    for (uint32_t y = 0U; y < h; y++) {
+        uint32_t by = y / side, ly = y % side;
+        for (uint32_t x = 0U; x < w; x++) {
+            uint32_t bx = x / side, lx = x % side;
+            uint32_t blk = by * cols + bx;
+            uint32_t idx = blk * side * side + gfx_morton_index(lx, ly, side);
+            memcpy(dst + ((size_t)y * w + x) * 4U, raw + (size_t)idx * 4U, 4U);
+        }
+    }
+    free(raw);
+    *out_linear = dst;
+    *out_stride = lin_stride;
+    return true;
+}
+
+static bool gfx_vdm_load_vs_pipeline(const vphone_t8110_gfx_vm_t *vm, uint32_t ctx_id,
+                                     uint64_t pipe_va, uint64_t usc_base,
+                                     gfx_vdm_vs_state_t *vs) {
+    uint8_t pipe[24];
+    if (!gfx_uat_read(vm, ctx_id, pipe_va, pipe, sizeof(pipe))) return false;
+    /* Standard G14P USC pipeline header (identical to CDM):
+     *   +0x00: uniform upload (low 20b = 0x1d, bits 20..25 = halfwords, bits 26..63 = ubuf_va >> 2)
+     *          ubuf holds 32-byte uniform table: { vbuf_va, cbuf_va, uvbuf_va, param_va }
+     *   +0x0e: uint32_t code_off (relative to usc_base; 0 = direct vphone_t8110_3d_vertex_t fetch) */
+    uint64_t uniform = rd64_le(pipe + 0U);
+    if ((uniform & 0xfffffULL) != 0x1dULL) return false;
+    uint32_t halfwords = (uint32_t)((uniform >> 20) & 63ULL);
+    uint64_t u_va = (uniform >> 26) << 2;
+    uint32_t code_off = rd32_le(pipe + 14U);
+    uint8_t ubuf[32];
+    memset(ubuf, 0, sizeof(ubuf));
+    size_t ulen = (size_t)halfwords * 2U;
+    if (ulen > sizeof(ubuf)) ulen = sizeof(ubuf);
+    if (u_va != 0ULL && ulen >= 8U) {
+        (void)gfx_uat_read(vm, ctx_id, u_va, ubuf, ulen);
+    }
+    vs->vbuf_va  = rd64_le(ubuf + 0U);
+    vs->cbuf_va  = rd64_le(ubuf + 8U);
+    vs->uvbuf_va = rd64_le(ubuf + 16U);
+    vs->param_va = rd64_le(ubuf + 24U);
+    vs->code_va  = (code_off != 0U) ? (usc_base + (uint64_t)code_off) : 0ULL;
+    vs->code_len = 0U;
+    if (vs->code_va != 0ULL) {
+        if (gfx_uat_read(vm, ctx_id, vs->code_va, vs->code, sizeof(vs->code))) {
+            vs->code_len = (uint32_t)sizeof(vs->code);
+        } else {
+            vs->code_va = 0ULL;
+        }
+    }
+    return vs->vbuf_va != 0ULL;
+}
+
+static inline float gfx_vs_src_f32(const uint32_t regs[64], uint64_t word, uint32_t start, uint32_t high) {
+    uint32_t index = usc_bits(word, start, 6U) | (usc_bits(word, high, 2U) << 6);
+    uint32_t kind = usc_bits(word, start + 6U, 4U);
+    if (kind == 0U) {
+        uint32_t exponent = (index >> 4) & 7U;
+        uint32_t mantissa = index & 15U;
+        float mag = (exponent == 0U)
+            ? ((float)mantissa / 64.0f)
+            : ((float)(16U + mantissa) / (float)(1U << (7U - exponent)));
+        return (index & 128U) ? -mag : mag;
+    }
+    if ((kind == 9U || kind == 10U || kind == 11U) && (index & 1U) == 0U && (index / 2U) < 64U) {
+        return u32_to_f32(regs[index / 2U]);
+    }
+    return 0.0f;
+}
+
+/* Execute one G14P USC Vertex Shader invocation for vertex index `vid` using the exact G14P USC ISA.
+ * Convention:
+ *   - get_sr (0x72): writes vertex_id `vid` into dst reg (typically r0)
+ *   - device_load (0x05): base u[0]=vbuf_va+vid*width*4, u[4]=cbuf_va+vid*width*4,
+ *     u[8]=uvbuf_va+vid*width*4, u[12]=param_va (constant uniform float4)
+ *   - FP32 ALU: fmul (0x1a), fadd (0x2a), fmadd (0x3a), mov_imm (0x62), mov (0x7e)
+ *   - Outputs on stop (0x0088): r1..r4 = clip pos, r5..r8 = RGBA color, r9..r10 = UV. */
+static bool gfx_vdm_eval_vertex(const vphone_t8110_gfx_vm_t *vm, uint32_t ctx_id,
+                                const gfx_vdm_vs_state_t *vs, uint32_t vid,
+                                vphone_t8110_3d_vertex_t *out) {
+    memset(out, 0, sizeof(*out));
+    out->pos[3] = 1.0f;
+    out->color[0] = out->color[1] = out->color[2] = out->color[3] = 1.0f;
+
+    if (vs->code_va == 0ULL || vs->code_len == 0U) {
+        /* Direct pre-packed vphone_t8110_3d_vertex_t fetch from vbuf_va. */
+        return gfx_uat_read(vm, ctx_id, vs->vbuf_va + (uint64_t)vid * sizeof(*out), out, sizeof(*out));
+    }
+
+    uint32_t regs[64];
+    memset(regs, 0, sizeof(regs));
+    regs[4] = f32_to_u32(1.0f);
+    regs[5] = regs[6] = regs[7] = regs[8] = f32_to_u32(1.0f);
+
+    uint32_t off = 0U;
+    for (uint32_t steps = 0U; steps < 128U && off + 2U <= vs->code_len; steps++) {
+        uint16_t prefix = (uint16_t)vs->code[off] | ((uint16_t)vs->code[off + 1U] << 8);
+        if (prefix == 0x0088U) {
+            out->pos[0]   = u32_to_f32(regs[1]);
+            out->pos[1]   = u32_to_f32(regs[2]);
+            out->pos[2]   = u32_to_f32(regs[3]);
+            out->pos[3]   = u32_to_f32(regs[4]);
+            out->color[0] = u32_to_f32(regs[5]);
+            out->color[1] = u32_to_f32(regs[6]);
+            out->color[2] = u32_to_f32(regs[7]);
+            out->color[3] = u32_to_f32(regs[8]);
+            out->uv[0]    = u32_to_f32(regs[9]);
+            out->uv[1]    = u32_to_f32(regs[10]);
+            return true;
+        }
+        if (prefix == 0x0038U || prefix == 0x00f8U) { off += 2U; continue; }
+        uint32_t op = prefix & 0x7fU;
+        bool ext = (prefix & 0x8000U) != 0U;
+        if (op == 0x72U && off + 4U <= vs->code_len) { /* get_sr */
+            uint32_t w = rd32_le(vs->code + off);
+            uint32_t dst = usc_bits(w, 10U, 5U) | (usc_bits(w, 28U, 2U) << 5);
+            if (dst < 64U) regs[dst] = vid;
+            off += 4U;
+            continue;
+        }
+        if (op == 0x62U && off + 6U <= vs->code_len) { /* mov_imm */
+            uint64_t w = 0ULL; memcpy(&w, vs->code + off, 6U);
+            uint32_t dst = usc_bits(w, 10U, 5U) | (usc_bits(w, 60U, 2U) << 5);
+            uint32_t imm = (uint32_t)(w >> 16);
+            if (dst < 64U) regs[dst] = imm;
+            off += 6U;
+            continue;
+        }
+        if (op == 0x7eU && off + 6U <= vs->code_len) { /* mov */
+            uint64_t w = 0ULL; memcpy(&w, vs->code + off, 6U);
+            uint32_t dst = usc_bits(w, 10U, 5U) | (usc_bits(w, 44U, 2U) << 5);
+            if (dst < 64U) regs[dst] = f32_to_u32(gfx_vs_src_f32(regs, w, 16U, 42U));
+            off += 6U;
+            continue;
+        }
+        if (op == 0x05U && off + 8U <= vs->code_len) { /* device_load */
+            uint64_t w = rd64_le(vs->code + off);
+            uint32_t target = usc_bits(w, 10U, 6U) | (usc_bits(w, 40U, 2U) << 6);
+            uint32_t base_u = usc_bits(w, 16U, 4U) | (usc_bits(w, 36U, 4U) << 4);
+            uint32_t mask   = usc_bits(w, 52U, 4U);
+            uint32_t dst    = target / 2U;
+            uint32_t width  = (mask == 0xfU) ? 4U : (mask == 0x7U) ? 3U : (mask == 0x3U) ? 2U : 1U;
+            uint64_t addr   = 0ULL;
+            if (base_u == 0U && vs->vbuf_va != 0ULL)       addr = vs->vbuf_va  + (uint64_t)vid * (uint64_t)width * 4ULL;
+            else if (base_u == 4U && vs->cbuf_va != 0ULL)  addr = vs->cbuf_va  + (uint64_t)vid * (uint64_t)width * 4ULL;
+            else if (base_u == 8U && vs->uvbuf_va != 0ULL) addr = vs->uvbuf_va + (uint64_t)vid * (uint64_t)width * 4ULL;
+            else if (base_u == 12U && vs->param_va != 0ULL) addr = vs->param_va;
+            uint32_t tmp[4] = { 0U, 0U, 0U, 0U };
+            if (addr != 0ULL && gfx_uat_read(vm, ctx_id, addr, tmp, (size_t)width * 4U)) {
+                for (uint32_t k = 0U; k < width && dst + k < 64U; k++) regs[dst + k] = tmp[k];
+            }
+            off += 8U;
+            continue;
+        }
+        if (op == 0x1aU || op == 0x2aU || op == 0x3aU || op == 0x5aU || op == 0x6aU || op == 0x7aU) {
+            bool fused  = (op & 0x3fU) == 0x3aU;
+            bool is_mul = (op & 0x3fU) == 0x1aU;
+            bool clamp  = (op & 0x40U) != 0U;
+            uint32_t ilen = fused ? (ext ? 8U : 6U) : (ext ? 6U : 4U);
+            if (off + ilen > vs->code_len) break;
+            uint64_t w = 0ULL; memcpy(&w, vs->code + off, ilen);
+            uint32_t dst = usc_bits(w, 10U, 5U) | (usc_bits(w, fused ? 60U : 44U, 2U) << 5);
+            float a = gfx_vs_src_f32(regs, w, 16U, fused ? 58U : 42U);
+            float b = gfx_vs_src_f32(regs, w, 28U, fused ? 56U : 40U);
+            float r = 0.0f;
+            if (fused) {
+                float c = gfx_vs_src_f32(regs, w, 40U, 54U);
+                r = fmaf(a, b, c);
+            } else {
+                r = is_mul ? (a * b) : (a + b);
+            }
+            if (clamp) r = (r < 0.0f) ? 0.0f : ((r > 1.0f) ? 1.0f : r);
+            if (dst < 64U) regs[dst] = f32_to_u32(r);
+            off += ilen;
+            continue;
+        }
+        break;
+    }
+    return false;
+}
+
+static uint32_t gfx_vdm_emit_triangle(vphone_t8110_gfx_vm_t *vm,
+                                      const vphone_t8110_3d_vertex_t *v0,
+                                      const vphone_t8110_3d_vertex_t *v1,
+                                      const vphone_t8110_3d_vertex_t *v2) {
+    if (vm->tvb.pass.vertex_count + 3U > VPHONE_T8110_3D_MAX_VERTS) return 0U;
+    uint32_t base = vm->tvb.pass.vertex_count;
+    vm->tvb.vertices[base + 0U] = *v0;
+    vm->tvb.vertices[base + 1U] = *v1;
+    vm->tvb.vertices[base + 2U] = *v2;
+    vm->tvb.pass.vertex_count += 3U;
+    return 1U;
+}
+
+static uint32_t gfx_vdm_run_stream(vphone_t8110_gfx_vm_t *vm, uint32_t ctx_id,
+                                   uint64_t stream_va, uint64_t usc_base,
+                                   uint32_t fb_w, uint32_t fb_h) {
+    memset(&vm->tvb, 0, sizeof(vm->tvb));
+    vm->tvb.ctx_id = ctx_id;
+    vm->tvb.width = fb_w;
+    vm->tvb.height = fb_h;
+    vm->tvb.stride = ((fb_w * 4U) + 63U) & ~63U;
+    vm->tvb.pass.width = fb_w;
+    vm->tvb.pass.height = fb_h;
+    vm->tvb.pass.vertices = vm->tvb.vertices;
+
+    gfx_ppp_state_t ppp;
+    memset(&ppp, 0, sizeof(ppp));
+    gfx_vdm_vs_state_t vs;
+    memset(&vs, 0, sizeof(vs));
+
+    uint64_t cur = stream_va;
+    uint64_t ret_va = 0ULL;
+    uint32_t links = 0U;
+    uint32_t draws = 0U;
+
+    for (uint32_t iter = 0U; iter < 512U; iter++) {
+        uint32_t hdr = 0U;
+        if (!gfx_uat_read(vm, ctx_id, cur, &hdr, 4U)) break;
+        uint32_t tag = hdr >> 29;
+
+        if (tag == 6U) { /* VDM_STREAM_TERMINATE */
+            break;
+        }
+        if (tag == 4U) { /* VDM_STREAM_LINK (and optional subroutine call bit 28) */
+            if (links >= 16U) break;
+            uint32_t lo = 0U;
+            if (!gfx_uat_read(vm, ctx_id, cur + 4ULL, &lo, 4U)) break;
+            uint64_t target = ((uint64_t)(hdr & 0xffU) << 32) | (uint64_t)lo;
+            if (target == 0ULL) break;
+            if ((hdr & (1U << 28)) != 0U && ret_va == 0ULL) ret_va = cur + 8ULL;
+            cur = target;
+            links++;
+            continue;
+        }
+        if (tag == 1U) { /* VDM_BARRIER / return */
+            if (hdr == ((1U << 29) | (1U << 27)) && ret_va != 0ULL) {
+                cur = ret_va;
+                ret_va = 0ULL;
+            } else {
+                cur += 4ULL;
+            }
+            continue;
+        }
+        if (tag == 0U) { /* PPP_STATE */
+            uint32_t lo = 0U;
+            if (!gfx_uat_read(vm, ctx_id, cur + 4ULL, &lo, 4U)) break;
+            uint64_t ppp_va = ((uint64_t)(hdr & 0xffU) << 32) | (uint64_t)lo;
+            uint8_t raw[64];
+            if (ppp_va != 0ULL && gfx_uat_read(vm, ctx_id, ppp_va, raw, sizeof(raw))) {
+                ppp.flags         = rd32_le(raw + 0x00U);
+                ppp.clear_bgra    = rd32_le(raw + 0x04U);
+                ppp.target_va     = rd64_le(raw + 0x08U);
+                ppp.target_width  = rd32_le(raw + 0x10U);
+                ppp.target_height = rd32_le(raw + 0x14U);
+                ppp.target_stride = rd32_le(raw + 0x18U);
+                ppp.tex_width     = rd32_le(raw + 0x1cU);
+                ppp.tex_va        = rd64_le(raw + 0x20U);
+                ppp.tex_height    = rd32_le(raw + 0x28U);
+                ppp.tex_stride    = rd32_le(raw + 0x2cU);
+                ppp.scissor_x     = (int32_t)rd32_le(raw + 0x30U);
+                ppp.scissor_y     = (int32_t)rd32_le(raw + 0x34U);
+                ppp.scissor_w     = (int32_t)rd32_le(raw + 0x38U);
+                ppp.scissor_h     = (int32_t)rd32_le(raw + 0x3cU);
+
+                if ((ppp.flags & GFX_PPP_FLAG_TARGET) != 0U && ppp.target_va != 0ULL) {
+                    vm->tvb.target_va = ppp.target_va;
+                    if (ppp.target_width > 0U && ppp.target_height > 0U) {
+                        vm->tvb.width = ppp.target_width;
+                        vm->tvb.height = ppp.target_height;
+                        vm->tvb.pass.width = ppp.target_width;
+                        vm->tvb.pass.height = ppp.target_height;
+                        vm->tvb.stride = (ppp.target_stride >= ppp.target_width * 4U)
+                            ? ppp.target_stride : (((ppp.target_width * 4U) + 63U) & ~63U);
+                    }
+                }
+                if ((ppp.flags & GFX_PPP_FLAG_CLEAR) != 0U && !vm->tvb.pass.clear_enable) {
+                    vm->tvb.pass.clear_enable = 1U;
+                    vm->tvb.pass.clear_rgba[0] = (float)((ppp.clear_bgra >> 16) & 0xffU) / 255.0f; /* R */
+                    vm->tvb.pass.clear_rgba[1] = (float)((ppp.clear_bgra >> 8)  & 0xffU) / 255.0f; /* G */
+                    vm->tvb.pass.clear_rgba[2] = (float)((ppp.clear_bgra >> 0)  & 0xffU) / 255.0f; /* B */
+                    vm->tvb.pass.clear_rgba[3] = (float)((ppp.clear_bgra >> 24) & 0xffU) / 255.0f; /* A */
+                }
+            }
+            cur += 8ULL;
+            continue;
+        }
+        if (tag == 2U) { /* VDM_STATE (vertex shader pipeline + optional primitive restart) */
+            bool has_restart = (hdr & 1U) != 0U;
+            uint32_t words[4] = { 0U, 0U, 0U, 0U };
+            uint32_t nwords = has_restart ? 4U : 3U;
+            if (!gfx_uat_read(vm, ctx_id, cur + 4ULL, words, (size_t)nwords * 4U)) break;
+            uint32_t s_idx = has_restart ? 1U : 0U;
+            vs.has_restart = has_restart;
+            vs.restart_index = has_restart ? words[0] : 0U;
+            uint32_t pipe_off = words[s_idx + 1U];
+            (void)gfx_vdm_load_vs_pipeline(vm, ctx_id, usc_base + (uint64_t)pipe_off, usc_base, &vs);
+            cur += 4ULL + (uint64_t)nwords * 4ULL;
+            continue;
+        }
+        if (tag == 3U) { /* VDM_DRAW */
+            uint32_t prim = (hdr >> 8) & 0xffU; /* 0x06=tris, 0x08=triStrip, 0x0b=quads */
+            bool indirect = (hdr & (1U << 26)) != 0U;
+            bool indexed  = (hdr & (3U << 20)) == (3U << 20);
+            bool restarts = (hdr & (1U << 16)) != 0U;
+            uint32_t rec_len = (indexed ? 24U : 16U) - (indirect ? 4U : 0U);
+            uint32_t w[6] = { 0U };
+            if (!gfx_uat_read(vm, ctx_id, cur, w, rec_len)) break;
+            cur += (uint64_t)rec_len;
+
+            uint32_t count = 0U, first = 0U;
+            int32_t base_v = 0;
+            uint64_t idx_va = 0ULL;
+            uint32_t idx_width = 2U;
+
+            if (indexed) {
+                idx_va = ((uint64_t)(hdr & 0xffU) << 32) | (uint64_t)w[1];
+                idx_width = 1U << ((hdr >> 17) & 7U);
+                if (idx_width != 1U && idx_width != 2U && idx_width != 4U) idx_width = 2U;
+                if (indirect) {
+                    uint64_t arg_va = ((uint64_t)w[2] << 32) | (uint64_t)w[3];
+                    uint32_t args[5] = { 0U };
+                    if (arg_va && gfx_uat_read(vm, ctx_id, arg_va, args, sizeof(args))) {
+                        count = args[0]; first = args[2]; base_v = (int32_t)args[3];
+                    }
+                } else {
+                    count = w[2]; first = 0U; base_v = (int32_t)w[4];
+                }
+            } else {
+                if (indirect) {
+                    uint64_t arg_va = ((uint64_t)w[1] << 32) | (uint64_t)w[2];
+                    uint32_t args[4] = { 0U };
+                    if (arg_va && gfx_uat_read(vm, ctx_id, arg_va, args, sizeof(args))) {
+                        count = args[0]; first = args[2];
+                    }
+                } else {
+                    count = w[1]; first = w[3];
+                }
+            }
+
+            if (count >= 3U && count <= 2048U && vm->tvb.pass.draw_count < VPHONE_T8110_3D_MAX_DRAWS &&
+                vs.vbuf_va != 0ULL) {
+                uint32_t first_out_v = vm->tvb.pass.vertex_count;
+                vphone_t8110_3d_vertex_t run_v[3];
+                uint32_t run_len = 0U;
+                uint32_t tris = 0U;
+
+                for (uint32_t i = 0U; i < count; i++) {
+                    uint32_t vid = first + i;
+                    if (indexed) {
+                        uint32_t raw_i = 0U;
+                        if (!gfx_uat_read(vm, ctx_id, idx_va + (uint64_t)(first + i) * idx_width, &raw_i, idx_width)) {
+                            break;
+                        }
+                        if (restarts && vs.has_restart && raw_i == vs.restart_index) {
+                            run_len = 0U;
+                            continue;
+                        }
+                        int64_t adj = (int64_t)raw_i + (int64_t)base_v;
+                        if (adj < 0) continue;
+                        vid = (uint32_t)adj;
+                    }
+                    vphone_t8110_3d_vertex_t vtx;
+                    if (!gfx_vdm_eval_vertex(vm, ctx_id, &vs, vid, &vtx)) continue;
+
+                    if (prim == 0x06U) { /* triangles */
+                        run_v[run_len++] = vtx;
+                        if (run_len == 3U) {
+                            tris += gfx_vdm_emit_triangle(vm, &run_v[0], &run_v[1], &run_v[2]);
+                            run_len = 0U;
+                        }
+                    } else if (prim == 0x08U) { /* triangleStrip */
+                        if (run_len < 2U) {
+                            run_v[run_len++] = vtx;
+                        } else {
+                            if ((run_len & 1U) == 0U) {
+                                tris += gfx_vdm_emit_triangle(vm, &run_v[0], &run_v[1], &vtx);
+                            } else {
+                                tris += gfx_vdm_emit_triangle(vm, &run_v[1], &run_v[0], &vtx);
+                            }
+                            run_v[0] = run_v[1];
+                            run_v[1] = vtx;
+                            run_len++;
+                        }
+                    } else if (prim == 0x0bU) { /* quads: (0,1,2) + (0,2,3) */
+                        if (run_len < 3U) {
+                            run_v[run_len++] = vtx;
+                        } else {
+                            tris += gfx_vdm_emit_triangle(vm, &run_v[0], &run_v[1], &run_v[2]);
+                            tris += gfx_vdm_emit_triangle(vm, &run_v[0], &run_v[2], &vtx);
+                            run_len = 0U;
+                        }
+                    }
+                }
+
+                uint32_t emitted = vm->tvb.pass.vertex_count - first_out_v;
+                if (emitted >= 3U) {
+                    uint32_t di = vm->tvb.pass.draw_count++;
+                    vphone_t8110_3d_draw_t *d = &vm->tvb.pass.draws[di];
+                    memset(d, 0, sizeof(*d));
+                    d->first_vertex = first_out_v;
+                    d->vertex_count = emitted;
+                    d->blend_enable = (ppp.flags & GFX_PPP_FLAG_BLEND) ? 1U : 0U;
+                    d->textured     = ((ppp.flags & GFX_PPP_FLAG_TEXTURED) && ppp.tex_va != 0ULL) ? 1U : 0U;
+                    d->tex_linear   = (ppp.flags & GFX_PPP_FLAG_TEX_LINEAR) ? 1U : 0U;
+                    d->tex_width    = ppp.tex_width;
+                    d->tex_height   = ppp.tex_height;
+                    d->tex_stride   = ppp.tex_stride;
+                    if ((ppp.flags & GFX_PPP_FLAG_SCISSOR) != 0U) {
+                        d->scissor_x = ppp.scissor_x;
+                        d->scissor_y = ppp.scissor_y;
+                        d->scissor_w = ppp.scissor_w;
+                        d->scissor_h = ppp.scissor_h;
+                    } else {
+                        d->scissor_x = 0;
+                        d->scissor_y = 0;
+                        d->scissor_w = (int32_t)vm->tvb.width;
+                        d->scissor_h = (int32_t)vm->tvb.height;
+                    }
+                    vm->tvb.draw_tex_va[di]        = ppp.tex_va;
+                    vm->tvb.draw_tex_tiled[di]     = (ppp.flags & GFX_PPP_FLAG_TEX_TILED) ? 1U : 0U;
+                    vm->tvb.draw_tex_tile_side[di] = ppp.tex_stride;
+                    draws++;
+                    vm->stats.vdm_draws++;
+                    vm->stats.vdm_triangles += tris;
+                }
+            }
+            continue;
+        }
+        break;
+    }
+
+    vm->tvb.valid = (draws > 0U || vm->tvb.pass.clear_enable != 0U);
+    return draws;
+}
+
+static inline float gfx_clamp01(float x) {
+    return (x < 0.0f) ? 0.0f : ((x > 1.0f) ? 1.0f : x);
+}
+
+static inline uint8_t gfx_f32_to_u8(float x) {
+    float c = gfx_clamp01(x) * 255.0f + 0.5f;
+    return (c >= 255.0f) ? 255U : (uint8_t)c;
+}
+
+static void gfx_sw_sample_tex(const vphone_t8110_3d_draw_t *d, float u, float v, float out_rgba[4]) {
+    float cu = gfx_clamp01(u), cv = gfx_clamp01(v);
+    int32_t w = (int32_t)d->tex_width, h = (int32_t)d->tex_height;
+    if (!d->tex_linear) {
+        int32_t ix = (int32_t)(cu * (float)w);
+        int32_t iy = (int32_t)(cv * (float)h);
+        if (ix >= w) ix = w - 1;
+        if (iy >= h) iy = h - 1;
+        const uint8_t *p = d->tex_bgra + (size_t)iy * d->tex_stride + (size_t)ix * 4U;
+        out_rgba[0] = (float)p[2] / 255.0f;
+        out_rgba[1] = (float)p[1] / 255.0f;
+        out_rgba[2] = (float)p[0] / 255.0f;
+        out_rgba[3] = (float)p[3] / 255.0f;
+        return;
+    }
+    float fx = cu * (float)w - 0.5f;
+    float fy = cv * (float)h - 0.5f;
+    int32_t x0 = (int32_t)floorf(fx), y0 = (int32_t)floorf(fy);
+    float tx = fx - (float)x0, ty = fy - (float)y0;
+    int32_t x1 = x0 + 1, y1 = y0 + 1;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= w) x1 = w - 1;
+    if (y1 >= h) y1 = h - 1;
+    if (x0 >= w) x0 = w - 1;
+    if (y0 >= h) y0 = h - 1;
+    const uint8_t *p00 = d->tex_bgra + (size_t)y0 * d->tex_stride + (size_t)x0 * 4U;
+    const uint8_t *p10 = d->tex_bgra + (size_t)y0 * d->tex_stride + (size_t)x1 * 4U;
+    const uint8_t *p01 = d->tex_bgra + (size_t)y1 * d->tex_stride + (size_t)x0 * 4U;
+    const uint8_t *p11 = d->tex_bgra + (size_t)y1 * d->tex_stride + (size_t)x1 * 4U;
+    static const uint32_t k_ch[4] = { 2U, 1U, 0U, 3U }; /* BGRA -> RGBA */
+    for (uint32_t c = 0U; c < 4U; c++) {
+        uint32_t k = k_ch[c];
+        float a = (float)p00[k] * (1.0f - tx) + (float)p10[k] * tx;
+        float b = (float)p01[k] * (1.0f - tx) + (float)p11[k] * tx;
+        out_rgba[c] = (a * (1.0f - ty) + b * ty) / 255.0f;
+    }
+}
+
+/* Deterministic C11 Software 3D Rasterizer (matching Metal NDC, viewport, sampling & alpha blending). */
+uint64_t vphone_t8110_gfx_sw_render_3d(const vphone_t8110_3d_pass_t *pass, uint8_t *dst_bgra, uint32_t dst_stride) {
+    uint64_t pixels_written = 0ULL;
+    const int32_t W = (int32_t)pass->width;
+    const int32_t H = (int32_t)pass->height;
+
+    if (pass->clear_enable) {
+        uint8_t cb = gfx_f32_to_u8(pass->clear_rgba[2]);
+        uint8_t cg = gfx_f32_to_u8(pass->clear_rgba[1]);
+        uint8_t cr = gfx_f32_to_u8(pass->clear_rgba[0]);
+        uint8_t ca = gfx_f32_to_u8(pass->clear_rgba[3]);
+        uint32_t cpx = (uint32_t)cb | ((uint32_t)cg << 8) | ((uint32_t)cr << 16) | ((uint32_t)ca << 24);
+        for (int32_t y = 0; y < H; y++) {
+            uint32_t *row = (uint32_t *)(void *)(dst_bgra + (size_t)y * dst_stride);
+            for (int32_t x = 0; x < W; x++) row[x] = cpx;
+        }
+        pixels_written += (uint64_t)W * (uint64_t)H;
+    }
+
+    for (uint32_t di = 0U; di < pass->draw_count; di++) {
+        const vphone_t8110_3d_draw_t *d = &pass->draws[di];
+        if (d->vertex_count < 3U || !pass->vertices || d->first_vertex + d->vertex_count > pass->vertex_count) {
+            continue;
+        }
+        int32_t sx0 = d->scissor_x < 0 ? 0 : d->scissor_x;
+        int32_t sy0 = d->scissor_y < 0 ? 0 : d->scissor_y;
+        int32_t sx1 = (d->scissor_w > 0) ? (d->scissor_x + d->scissor_w) : W;
+        int32_t sy1 = (d->scissor_h > 0) ? (d->scissor_y + d->scissor_h) : H;
+        if (sx1 > W) sx1 = W;
+        if (sy1 > H) sy1 = H;
+        if (sx0 >= sx1 || sy0 >= sy1) continue;
+
+        bool use_tex = (d->textured != 0U) && (d->tex_bgra != NULL) && (d->tex_width > 0U) && (d->tex_height > 0U);
+        for (uint32_t vi = 0U; vi + 2U < d->vertex_count; vi += 3U) {
+            const vphone_t8110_3d_vertex_t *v0 = &pass->vertices[d->first_vertex + vi + 0U];
+            const vphone_t8110_3d_vertex_t *v1 = &pass->vertices[d->first_vertex + vi + 1U];
+            const vphone_t8110_3d_vertex_t *v2 = &pass->vertices[d->first_vertex + vi + 2U];
+            float invw0 = (fabsf(v0->pos[3]) > 1e-6f) ? (1.0f / v0->pos[3]) : 1.0f;
+            float invw1 = (fabsf(v1->pos[3]) > 1e-6f) ? (1.0f / v1->pos[3]) : 1.0f;
+            float invw2 = (fabsf(v2->pos[3]) > 1e-6f) ? (1.0f / v2->pos[3]) : 1.0f;
+
+            float x0 = (v0->pos[0] * invw0 * 0.5f + 0.5f) * (float)W;
+            float y0 = (0.5f - v0->pos[1] * invw0 * 0.5f) * (float)H;
+            float x1 = (v1->pos[0] * invw1 * 0.5f + 0.5f) * (float)W;
+            float y1 = (0.5f - v1->pos[1] * invw1 * 0.5f) * (float)H;
+            float x2 = (v2->pos[0] * invw2 * 0.5f + 0.5f) * (float)W;
+            float y2 = (0.5f - v2->pos[1] * invw2 * 0.5f) * (float)H;
+
+            float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+            if (fabsf(area) < 1e-5f) continue;
+            if (area < 0.0f) {
+                /* Flip winding to accept both CW & CCW (no face culling). */
+                const vphone_t8110_3d_vertex_t *tv = v1; v1 = v2; v2 = tv;
+                float tf = x1; x1 = x2; x2 = tf;
+                tf = y1; y1 = y2; y2 = tf;
+                tf = invw1; invw1 = invw2; invw2 = tf;
+                area = -area;
+            }
+            float inv_area = 1.0f / area;
+
+            int32_t minx = (int32_t)floorf(fminf(x0, fminf(x1, x2)));
+            int32_t maxx = (int32_t)ceilf (fmaxf(x0, fmaxf(x1, x2)));
+            int32_t miny = (int32_t)floorf(fminf(y0, fminf(y1, y2)));
+            int32_t maxy = (int32_t)ceilf (fmaxf(y0, fmaxf(y1, y2)));
+            if (minx < sx0) minx = sx0;
+            if (miny < sy0) miny = sy0;
+            if (maxx > sx1) maxx = sx1;
+            if (maxy > sy1) maxy = sy1;
+
+            for (int32_t y = miny; y < maxy; y++) {
+                float py = (float)y + 0.5f;
+                uint8_t *row = dst_bgra + (size_t)y * dst_stride;
+                for (int32_t x = minx; x < maxx; x++) {
+                    float px = (float)x + 0.5f;
+                    float e0 = (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1);
+                    float e1 = (x0 - x2) * (py - y2) - (y0 - y2) * (px - x2);
+                    float e2 = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0);
+                    if (e0 < 0.0f || e1 < 0.0f || e2 < 0.0f) continue;
+
+                    float l0 = e0 * inv_area * invw0;
+                    float l1 = e1 * inv_area * invw1;
+                    float l2 = e2 * inv_area * invw2;
+                    float inv_sum = 1.0f / (l0 + l1 + l2);
+                    float b0 = l0 * inv_sum, b1 = l1 * inv_sum, b2 = l2 * inv_sum;
+
+                    float col[4];
+                    for (uint32_t c = 0U; c < 4U; c++) {
+                        col[c] = b0 * v0->color[c] + b1 * v1->color[c] + b2 * v2->color[c];
+                    }
+                    if (use_tex) {
+                        float u = b0 * v0->uv[0] + b1 * v1->uv[0] + b2 * v2->uv[0];
+                        float v = b0 * v0->uv[1] + b1 * v1->uv[1] + b2 * v2->uv[1];
+                        float tc[4];
+                        gfx_sw_sample_tex(d, u, v, tc);
+                        for (uint32_t c = 0U; c < 4U; c++) col[c] *= tc[c];
+                    }
+
+                    uint8_t *pxp = row + (size_t)x * 4U;
+                    if (d->blend_enable) {
+                        float sa = gfx_clamp01(col[3]);
+                        float isa = 1.0f - sa;
+                        float db = (float)pxp[0] / 255.0f;
+                        float dg = (float)pxp[1] / 255.0f;
+                        float dr = (float)pxp[2] / 255.0f;
+                        float da = (float)pxp[3] / 255.0f;
+                        pxp[0] = gfx_f32_to_u8(col[2] * sa + db * isa);
+                        pxp[1] = gfx_f32_to_u8(col[1] * sa + dg * isa);
+                        pxp[2] = gfx_f32_to_u8(col[0] * sa + dr * isa);
+                        pxp[3] = gfx_f32_to_u8(sa + da * isa);
+                    } else {
+                        pxp[0] = gfx_f32_to_u8(col[2]);
+                        pxp[1] = gfx_f32_to_u8(col[1]);
+                        pxp[2] = gfx_f32_to_u8(col[0]);
+                        pxp[3] = gfx_f32_to_u8(col[3]);
+                    }
+                    pixels_written++;
+                }
+            }
+        }
+    }
+    return pixels_written;
+}
+
 static void gfx_execute_vdm_kick(vphone_t8110_gfx_vm_t *vm) {
     uint32_t slot = (uint32_t)(sgx_rd64(vm, SGX_REG_TA_SLOT_SEL) & 63U);
+    uint32_t ctx_raw = vm->sgx_core_words[SGX_REG_TA_CONTEXT / 4U];
+    uint32_t ctx = (ctx_raw >> 8) & 63U;
     uint64_t stream_va = sgx_rd64(vm, SGX_REG_VDM_STREAM_BASE);
-    uint64_t dims = sgx_rd64(vm, SGX_REG_TA_DIMS);
+    uint64_t usc_base = sgx_rd64(vm, SGX_REG_USC_BASE_TA);
+    uint32_t dims = vm->sgx_core_words[SGX_REG_TA_DIMS / 4U];
+    uint32_t fb_w = (dims & 0xffffU) + 1U;
+    uint32_t fb_h = ((dims >> 16) & 0xffffU) + 1U;
+    if (fb_w < 16U || fb_h < 16U || fb_w > 4096U || fb_h > 4096U) {
+        fb_w = 1125U;
+        fb_h = 2436U;
+    }
+
+    uint64_t stream_pa = 0ULL;
+    bool mapped = gfx_uat_translate_gpu_va(vm, ctx, stream_va, &stream_pa);
+    if (!mapped && stream_va != 0ULL) {
+        for (uint32_t c = 0U; c < 64U; c++) {
+            if (gfx_uat_translate_gpu_va(vm, c, stream_va, &stream_pa)) {
+                ctx = c;
+                mapped = true;
+                break;
+            }
+        }
+    }
+
+    uint32_t draws = 0U;
+    if (mapped) {
+        draws = gfx_vdm_run_stream(vm, ctx, stream_va, usc_base, fb_w, fb_h);
+    }
 
     vm->sgx_last_ta_slot_mask = (1ULL << slot);
     vm->stats.vdm_kicks++;
@@ -1118,17 +1866,86 @@ static void gfx_execute_vdm_kick(vphone_t8110_gfx_vm_t *vm) {
     vm->sgx_active_cnt += 1024ULL;
 
     if (vm->trace) {
-        fprintf(stderr, "[GFX-KICK] VDM/TA #%llu slot=%u stream_va=0x%llx dims=0x%llx\n",
-                (unsigned long long)vm->stats.vdm_kicks, slot,
-                (unsigned long long)stream_va, (unsigned long long)dims);
+        fprintf(stderr, "[GFX-KICK] VDM/TA #%llu slot=%u ctx=%u stream_va=0x%llx (mapped=%d) usc=0x%llx dims=%ux%u draws=%u verts=%u\n",
+                (unsigned long long)vm->stats.vdm_kicks, slot, ctx,
+                (unsigned long long)stream_va, mapped ? 1 : 0,
+                (unsigned long long)usc_base, fb_w, fb_h, draws, vm->tvb.pass.vertex_count);
     }
 }
 
 static void gfx_execute_3d_kick(vphone_t8110_gfx_vm_t *vm) {
     uint32_t slot = (uint32_t)(sgx_rd64(vm, SGX_REG_3D_SLOT_SEL) & 63U);
+    uint32_t ctx_raw = vm->sgx_core_words[SGX_REG_3D_CONTEXT / 4U];
+    uint32_t ctx = (ctx_raw >> 8) & 63U;
     uint64_t dims = sgx_rd64(vm, SGX_REG_3D_DIMS);
     uint64_t att_start = sgx_rd64(vm, SGX_REG_ATTACH0_START);
     uint64_t att_end = sgx_rd64(vm, SGX_REG_ATTACH0_END);
+    uint64_t target_va = (att_start != 0ULL) ? att_start : vm->tvb.target_va;
+    bool used_metal = false;
+    uint64_t written_bytes = 0ULL;
+
+    if (vm->tvb.valid && target_va != 0ULL && vm->tvb.width > 0U && vm->tvb.height > 0U) {
+        uint64_t tpa = 0ULL;
+        if (!gfx_uat_translate_gpu_va(vm, ctx, target_va, &tpa)) {
+            if (gfx_uat_translate_gpu_va(vm, vm->tvb.ctx_id, target_va, &tpa)) {
+                ctx = vm->tvb.ctx_id;
+            } else {
+                for (uint32_t c = 0U; c < 64U; c++) {
+                    if (gfx_uat_translate_gpu_va(vm, c, target_va, &tpa)) { ctx = c; break; }
+                }
+            }
+        }
+        size_t fb_bytes = (size_t)vm->tvb.stride * (size_t)vm->tvb.height;
+        if (tpa != 0ULL && fb_bytes > 0U && fb_bytes <= (32U << 20)) {
+            if (vm->fb_bounce_cap < fb_bytes) {
+                uint8_t *nb = realloc(vm->fb_bounce, fb_bytes);
+                if (nb) { vm->fb_bounce = nb; vm->fb_bounce_cap = fb_bytes; }
+            }
+            if (vm->fb_bounce && vm->fb_bounce_cap >= fb_bytes) {
+                if (!vm->tvb.pass.clear_enable) {
+                    (void)gfx_uat_read(vm, ctx, target_va, vm->fb_bounce, fb_bytes);
+                }
+                /* Fetch and untile any guest 2D textures bound to draws in this pass. */
+                uint8_t *tex_allocs[VPHONE_T8110_3D_MAX_DRAWS];
+                memset(tex_allocs, 0, sizeof(tex_allocs));
+                for (uint32_t di = 0U; di < vm->tvb.pass.draw_count; di++) {
+                    vphone_t8110_3d_draw_t *d = &vm->tvb.pass.draws[di];
+                    d->tex_bgra = NULL;
+                    if (d->textured && vm->tvb.draw_tex_va[di] != 0ULL) {
+                        uint32_t lin_stride = 0U;
+                        if (gfx_fetch_guest_texture(vm, ctx, vm->tvb.draw_tex_va[di],
+                                                    d->tex_width, d->tex_height,
+                                                    vm->tvb.draw_tex_tile_side[di],
+                                                    vm->tvb.draw_tex_tiled[di] != 0U,
+                                                    &tex_allocs[di], &lin_stride)) {
+                            d->tex_bgra = tex_allocs[di];
+                            d->tex_stride = lin_stride;
+                        }
+                    }
+                }
+
+                if (vm->metal && vphone_t8110_gfx_metal_render(vm->metal, &vm->tvb.pass, vm->fb_bounce, vm->tvb.stride)) {
+                    used_metal = true;
+                    vm->stats.metal_3d_passes++;
+                    vm->stats.render3d_pixels += (uint64_t)vm->tvb.width * (uint64_t)vm->tvb.height;
+                } else {
+                    vm->stats.render3d_pixels += vphone_t8110_gfx_sw_render_3d(&vm->tvb.pass, vm->fb_bounce, vm->tvb.stride);
+                }
+
+                for (uint32_t di = 0U; di < vm->tvb.pass.draw_count; di++) {
+                    free(tex_allocs[di]);
+                    vm->tvb.pass.draws[di].tex_bgra = NULL;
+                }
+
+                if (gfx_uat_write(vm, ctx, target_va, vm->fb_bounce, fb_bytes)) {
+                    __asm__ volatile("dsb sy" ::: "memory");
+                    written_bytes = fb_bytes;
+                    vm->stats.gpu_bytes_written += fb_bytes;
+                }
+            }
+        }
+        vm->tvb.valid = false;
+    }
 
     vm->sgx_last_3d_slot_mask = (1ULL << slot);
     vm->stats.render3d_kicks++;
@@ -1140,9 +1957,10 @@ static void gfx_execute_3d_kick(vphone_t8110_gfx_vm_t *vm) {
     vm->sgx_active_cnt += 2048ULL;
 
     if (vm->trace) {
-        fprintf(stderr, "[GFX-KICK] ISP/3D #%llu slot=%u dims=0x%llx attach=[0x%llx..0x%llx]\n",
-                (unsigned long long)vm->stats.render3d_kicks, slot,
-                (unsigned long long)dims, (unsigned long long)att_start, (unsigned long long)att_end);
+        fprintf(stderr, "[GFX-KICK] ISP/3D #%llu slot=%u ctx=%u dims=0x%llx attach=[0x%llx..0x%llx] target=0x%llx metal=%d bytes=%llu\n",
+                (unsigned long long)vm->stats.render3d_kicks, slot, ctx,
+                (unsigned long long)dims, (unsigned long long)att_start, (unsigned long long)att_end,
+                (unsigned long long)target_va, used_metal ? 1 : 0, (unsigned long long)written_bytes);
     }
 }
 
@@ -1167,7 +1985,9 @@ static bool gfx_sgx_core_access(vphone_t8110_gfx_vm_t *vm, uint64_t off, uint32_
         } else {
             if (off == SGX_REG_3D_STATUS) {
                 *inout_val = vm->sgx_3d_status & 0xffffffffULL;
-            } else if (off == SGX_REG_CDM_STATUS || off == SGX_REG_VDM_STATUS) {
+            } else if (off == SGX_REG_3D_DRAIN_STATUS) {
+                *inout_val = 1ULL; /* TVB/ISP drain complete (b000 0x27b90 tbnz w8, #0) */
+            } else if (off == SGX_REG_3D_FLUSH_CMD || off == SGX_REG_CDM_STATUS || off == SGX_REG_VDM_STATUS) {
                 *inout_val = 0ULL;
             } else {
                 *inout_val = (uint64_t)vm->sgx_core_words[off / 4U];
@@ -1200,6 +2020,8 @@ static bool gfx_sgx_core_access(vphone_t8110_gfx_vm_t *vm, uint64_t off, uint32_
     } else {
         if (off == SGX_REG_MMU_FLUSH_STATUS) {
             *inout_val = 0ULL; /* complete */
+        } else if (off == SGX_REG_3D_STATUS) {
+            *inout_val = vm->sgx_3d_status;
         } else if (off == SGX_REG_CYCLE_CNT) {
             vm->sgx_cycle_cnt += 64ULL;
             *inout_val = vm->sgx_cycle_cnt;
@@ -1543,7 +2365,20 @@ static bool gfx_is_exit_va(const vphone_t8110_gfx_vm_t *vm, uint64_t pc) {
 
 static int gfx_vm_run_until_idle(vphone_t8110_gfx_vm_t *vm, uint32_t max_exits, bool wait_for_hello) {
     uint32_t wfi_idle = 0U;
+    uint64_t t_start_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     for (uint32_t step = 0U; step < max_exits; step++) {
+        if ((step & 0x3ffU) == 0x3ffU) {
+            uint64_t elapsed_ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t_start_ns) / 1000000ULL;
+            if (elapsed_ms >= 500ULL) {
+                if (vm->trace) {
+                    uint64_t dbg_pc = 0ULL;
+                    (void)hv_vcpu_get_reg(vm->vcpu, HV_REG_PC, &dbg_pc);
+                    fprintf(stderr, "[GFX-VM] time budget (%llums, step=%u) at pc=0x%llx\n",
+                            (unsigned long long)elapsed_ms, step, (unsigned long long)dbg_pc);
+                }
+                return 0;
+            }
+        }
         uint32_t irq_ev = 0U;
         bool irq_pend = gfx_asc_can_claim_irq(vm, &irq_ev);
         (void)hv_vcpu_set_pending_interrupt(vm->vcpu, HV_INTERRUPT_TYPE_IRQ, irq_pend);
@@ -2161,16 +2996,26 @@ vphone_t8110_gfx_vm_t *vphone_t8110_gfx_vm_create(
         return NULL;
     }
 
+    vm->metal = vphone_t8110_gfx_metal_create();
+    vm->stats.metal_active = (vm->metal != NULL) ? 1U : 0U;
+
     if (trace) {
-        fprintf(stderr, "[GFX-VM] READY: unmodified armfw_g14p(%s) booted (changedTextPages=0, genter=%llu, iop_out=%u, uat=0x%llx)\n",
+        fprintf(stderr, "[GFX-VM] READY: unmodified armfw_g14p(%s) booted (changedTextPages=0, genter=%llu, iop_out=%u, uat=0x%llx, metal=%u)\n",
                 member, (unsigned long long)vm->stats.genter_count, vm->iop_out.count,
-                (unsigned long long)uat_carveout_base);
+                (unsigned long long)uat_carveout_base, vm->stats.metal_active);
     }
     return vm;
 }
 
 void vphone_t8110_gfx_vm_destroy(vphone_t8110_gfx_vm_t *vm) {
     if (!vm) return;
+    if (vm->metal) {
+        vphone_t8110_gfx_metal_destroy(vm->metal);
+        vm->metal = NULL;
+    }
+    free(vm->fb_bounce);
+    vm->fb_bounce = NULL;
+    vm->fb_bounce_cap = 0U;
     if (vm->vcpu_created) {
         (void)hv_vcpu_destroy(vm->vcpu);
         vm->vcpu_created = false;

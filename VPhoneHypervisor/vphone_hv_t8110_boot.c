@@ -755,10 +755,17 @@ bool vphone_t8110_boot_stage_firmware_ex(
     cursor += page;
     const uint64_t top_of_k = cursor;
 
-    /* Zero the reserved shadow arena, UAT carveout, and /vram display carveout cleanly. */
-    /* Zero shadow arena, UAT tables, and VRAM while preserving the 2 MiB iop-gfx-nub
-     * preloaded armfw_g14p.im4p region at [uat_carveout_base + 0x100000, +0x300000). */
-    memset(ram_bytes + (shadow_arena_base - base), 0, (size_t)(shadow_bytes + 0x100000ULL));
+    /* Zero shadow arena, UAT tables, and VRAM while preserving:
+     *   - PplB microPPL handoff page [uat_carveout_base + 0x48000, +0x4c000) when already
+     *     initialized by live unmodified armfw_g14p.im4p (iopMagic == 0x4B1D000000000002ULL),
+     *   - the 2 MiB iop-gfx-nub preloaded armfw_g14p.im4p region at [+0x100000, +0x300000). */
+    memset(ram_bytes + (shadow_arena_base - base), 0, (size_t)(shadow_bytes + 0x48000ULL));
+    uint64_t pplb_iop_magic = 0ULL;
+    memcpy(&pplb_iop_magic, ram_bytes + (uat_carveout_base + 0x48008ULL - base), sizeof(pplb_iop_magic));
+    if (pplb_iop_magic != 0x4B1D000000000002ULL) {
+        memset(ram_bytes + (uat_carveout_base + 0x48000ULL - base), 0, 0x4000U);
+    }
+    memset(ram_bytes + (uat_carveout_base + 0x4c000ULL - base), 0, (size_t)(0x100000ULL - 0x4c000ULL));
     if (carveout_bytes + vram_bytes > 0x300000ULL) {
         memset(ram_bytes + (uat_carveout_base + 0x300000ULL - base), 0,
                (size_t)(carveout_bytes + vram_bytes - 0x300000ULL));

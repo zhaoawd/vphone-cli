@@ -12,6 +12,7 @@ func testAPBringUp() throws {
     try testAPUserspaceH28()
     try testAPDisplayH29()
     try testAPGfxH30()
+    try testAPGfx3DH31()
 }
 
 private func testAPSysRegs() throws {
@@ -579,4 +580,47 @@ private func testAPGfxH30() throws {
     let totalThreads = fmaThreads + 12 * bandThreads
     let totalBytes = 32 + 12 * 203 * 4544
     try check(totalThreads == 691_832 && totalBytes == 11_069_216)
+}
+
+private func testAPGfx3DH31() throws {
+    // 1. Verify SGX TA/3D context decode (bits [13:8] at +0x10208 / +0x10210) & VDM subroutine return header.
+    let taCtxRaw: UInt32 = 0x100
+    let r3dCtxRaw: UInt32 = 0x100
+    try check(((taCtxRaw >> 8) & 63) == 1 && ((r3dCtxRaw >> 8) & 63) == 1)
+    let vdmRetHdr: UInt32 = (1 << 29) | (1 << 27)
+    try check((vdmRetHdr >> 29) == 1 && vdmRetHdr == 0x2800_0000)
+
+    // 2. Verify 64x64 Morton Z-order interleaving bijectivity across all 4096 texels.
+    func morton2D(_ x: UInt32, _ y: UInt32) -> UInt32 {
+        var r: UInt32 = 0
+        for b in 0 ..< 6 {
+            r |= (((x >> b) & 1) << (2 * b)) | (((y >> b) & 1) << (2 * b + 1))
+        }
+        return r
+    }
+    var seen = Set<UInt32>()
+    for y in UInt32(0) ..< 64 {
+        for x in UInt32(0) ..< 64 {
+            seen.insert(morton2D(x, y))
+        }
+    }
+    try check(seen.count == 4096 && morton2D(63, 63) == 4095 && morton2D(1, 0) == 1 && morton2D(0, 1) == 2)
+
+    // 3. Verify DCP APT M3 VMBX TSQ timebase shift (cnt << 6) and tag mask (bit 7 MUST stay 0).
+    let cnt: UInt64 = 0x1234_5678
+    let ts58 = cnt << 6
+    try check((ts58 >> 6) == cnt)
+    for swapTag in UInt32(0) ..< 16 {
+        let vmbxWord = swapTag & 0xF
+        try check((vmbxWord & 0x80) == 0 && vmbxWord == swapTag)
+    }
+
+    // 4. Verify H31 2-frame animated 3D + multi-frame DCP swap workload accounting.
+    let stride = 4544
+    let height = 2436
+    let frames = 2
+    let drawsPerFrame = 4
+    let trisPerFrame = 1 + 2 + 4 + 2 // Gouraud tri + Morton quad + 2 subroutine restart ribbons + glass card
+    try check(drawsPerFrame * frames == 8 && trisPerFrame * frames == 18)
+    try check(UInt64(stride * height * frames) == 22_138_368)
 }

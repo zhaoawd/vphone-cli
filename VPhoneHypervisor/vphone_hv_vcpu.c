@@ -2225,9 +2225,11 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
                 }
             }
             pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
-            fprintf(stderr, "\n[T8110-CPU%u STOP] reason=%s pc=0x%llx ipa=0x%llx esr=0x%llx insn=0x%08x panic=\"%s\"\n",
+            fprintf(stderr, "\n[T8110-CPU%u STOP] reason=%s pc=0x%llx vbar=0x%llx guarded=%d ipa=0x%llx esr=0x%llx insn=0x%08x panic=\"%s\"\n",
                     cpu_id, final_stats.last_stop_reason,
                     (unsigned long long)final_stats.last_stop_pc,
+                    (unsigned long long)final_stats.last_vector_base,
+                    final_stats.guarded ? 1 : 0,
                     (unsigned long long)final_stats.last_stop_ipa,
                     (unsigned long long)final_stats.last_stop_esr,
                     final_stats.last_stop_insn, final_stats.panic_message);

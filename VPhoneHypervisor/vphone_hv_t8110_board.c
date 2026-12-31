@@ -4509,12 +4509,17 @@ void vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_boar
             out_stats->gfx_usc_threads = gs.usc_threads;
             out_stats->gfx_gpu_bytes_written = gs.gpu_bytes_written;
             out_stats->gfx_vdm_kicks = gs.vdm_kicks;
+            out_stats->gfx_vdm_draws = gs.vdm_draws;
+            out_stats->gfx_vdm_triangles = gs.vdm_triangles;
             out_stats->gfx_3d_kicks = gs.render3d_kicks;
+            out_stats->gfx_3d_pixels = gs.render3d_pixels;
+            out_stats->gfx_metal_3d_passes = gs.metal_3d_passes;
             out_stats->gfx_gpu_irqs = gs.gpu_irqs;
             out_stats->gfx_mmu_flushes = gs.mmu_flushes;
             out_stats->gfx_changed_text_pages = gs.changed_text_pages;
             out_stats->gfx_rtkit_ready = (gs.fw_ready != 0U);
             out_stats->gfx_init_data_seen = (gs.init_data_seen != 0U);
+            out_stats->gfx_metal_active = (gs.metal_active != 0U);
         }
         pthread_mutex_unlock(&board->gfx_ipc_lock);
     }

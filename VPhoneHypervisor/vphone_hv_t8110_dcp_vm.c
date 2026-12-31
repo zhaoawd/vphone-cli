@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 /* ============================================================================
@@ -215,6 +216,18 @@ struct vphone_t8110_dcp_vm {
     uint32_t        pmgr_perf_sel;
     uint32_t        disp_irq_status;
     bool            disp_irq_pending;
+    uint32_t        m3_irq_status;
+    bool            m3_irq_pending;
+    uint32_t        m3_rx_fifo[16];
+    uint32_t        m3_rx_head;
+    uint32_t        m3_rx_tail;
+    uint32_t        m3_rx_count;
+    uint32_t        m3_vmbx_seq;
+    uint8_t         m3_pending_tsq_tags[16];
+    uint32_t        m3_pending_tsq_head;
+    uint32_t        m3_pending_tsq_tail;
+    uint32_t        m3_pending_tsq_count;
+    uint64_t        last_vsync_ns;
     uint32_t        piodma_completed;
     uint32_t        piodma_irq_status;
 
@@ -648,6 +661,7 @@ static inline uint64_t dcp_now(const vphone_t8110_dcp_vm_t *vm) {
 static uint32_t dcp_iop_next_event(const vphone_t8110_dcp_vm_t *vm, bool allow_timer) {
     if (vm->smc_in.count > 0U && dcp_iop_can_recv(vm, 0x40004U)) return 0x40004U;
     if (vm->iop_in.count > 0U && dcp_iop_can_recv(vm, 0x40000U)) return 0x40000U;
+    if (vm->m3_irq_pending && dcp_iop_can_recv(vm, 0x10015U))    return 0x10015U;
     if (vm->disp_irq_pending && dcp_iop_can_recv(vm, 0x10002U))  return 0x10002U;
     if (allow_timer && (vm->cntp_ctl & 3ULL) == 1ULL && vm->cntp_cval_valid) {
         uint64_t now = dcp_now(vm);
@@ -712,9 +726,11 @@ static void dcp_record_plane_commit(vphone_t8110_dcp_vm_t *vm) {
     };
     vm->pending_scanout = sc;
     vm->has_pending_scanout = true;
-    /* Trigger disp0 frame-complete IRQ (bit 10) so iphone14d1ydcp.im4p emits D589 swap completion! */
-    vm->disp_irq_status |= (1U << 10);
+    /* Trigger disp0 SWAP_START (bit 3) + SWAP_DONE (bit 10) + VBI (bit 20) IRQs so
+     * iphone14d1ydcp.im4p retires the active swap and programs subsequent swaps cleanly. */
+    vm->disp_irq_status |= (1U << 3) | (1U << 10) | (1U << 20);
     vm->disp_irq_pending = true;
+    vm->last_vsync_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (vm->trace) {
         uint32_t px0 = 0U, px1 = 0U;
         (void)dcp_read_ap_or_shadow_u32(vm, first_pa, &px0);
@@ -723,6 +739,31 @@ static void dcp_record_plane_commit(vphone_t8110_dcp_vm_t *vm) {
                 sc.swap_id, sid, (unsigned long long)sc.plane_first_iova, (unsigned long long)first_pa,
                 sc.width, sc.height, sc.stride, px0, px1);
     }
+}
+
+/* Emit an APT M3 VMBX TSQ swap-completion notification (type 1) via the M3 RX FIFO
+ * (0x1805c status / 0x18060 pop, IRQ 0x10015 / 0x1804c bit 3) and VMBX shared SRAM
+ * (0x12770 header + 0x12b78/0x12bf8 timestamp + 0x12c78 flags|tag). In UPTSQ normal mode,
+ * iphone14d1ydcp.im4p retires the active swap and schedules the next queued swap on this event. */
+static void dcp_m3_emit_tsq_complete(vphone_t8110_dcp_vm_t *vm, uint32_t tag) {
+    uint32_t slot = vm->m3_vmbx_seq & 0x1fU;
+    vm->m3_vmbx_seq++;
+    uint64_t ts = dcp_now(vm);
+
+    vm->disp0_w0[(0x12770ULL + (uint64_t)slot * 4ULL) / 4ULL] = 1U | (slot << 8);
+    vm->disp0_w0[(0x12b78ULL + (uint64_t)slot * 4ULL) / 4ULL] = (uint32_t)(ts >> 32);
+    vm->disp0_w0[(0x12bf8ULL + (uint64_t)slot * 4ULL) / 4ULL] = (uint32_t)(ts & 0xffffffffULL);
+    /* Bit 7 must stay 0: UnifiedPipeline::swap_done (0x1ee680) completes the PIODMA buffer itself;
+     * setting bit 7 triggers an early complete at 0x22156c and double-complete assertion at 0x14ad9c. */
+    vm->disp0_w0[(0x12c78ULL + (uint64_t)slot * 4ULL) / 4ULL] = (tag & 0xfU);
+
+    if (vm->m3_rx_count < 16U) {
+        vm->m3_rx_fifo[vm->m3_rx_tail] = slot;
+        vm->m3_rx_tail = (vm->m3_rx_tail + 1U) & 15U;
+        vm->m3_rx_count++;
+    }
+    vm->m3_irq_status |= (1U << 3);
+    vm->m3_irq_pending = true;
 }
 
 static uint64_t dcp_piodma_base_reg(const vphone_t8110_dcp_vm_t *vm, uint32_t idx) {
@@ -882,10 +923,13 @@ static bool dcp_vm_mmio_access(vphone_t8110_dcp_vm_t *vm, uint64_t ipa, uint32_t
             return true;
         }
         if (off == 0x818ULL && width == 4U && !is_write) {
-            uint32_t ev = dcp_iop_next_event(vm, true);
+            uint32_t ev = dcp_iop_next_event(vm, vm->next_swap_id == 0U);
             if (ev == 0x10002U) {
                 vm->disp_irq_pending = false;
                 vm->iop_masks[0] |= (1U << 2);
+            } else if (ev == 0x10015U) {
+                vm->m3_irq_pending = false;
+                vm->iop_masks[0] |= (1U << 21);
             }
             *inout_val = ev;
             return true;
@@ -1034,6 +1078,33 @@ static bool dcp_vm_mmio_access(vphone_t8110_dcp_vm_t *vm, uint64_t ipa, uint32_t
         uint64_t off = ipa - DCP_DISP0_W0_BASE;
         if (!is_write) {
             if (off == 0x18000ULL) { *inout_val = 0x400ULL; return true; } /* APT M3Hal_v1 mcpu version */
+            if (off == 0x1804cULL) { *inout_val = vm->m3_irq_status; return true; } /* APT M3 TSQ IRQ status */
+            if (off == 0x1805cULL) {
+                /* APT M3 RX mailbox status: bit 17 (0x20000) = FIFO empty. */
+                *inout_val = (vm->m3_rx_count == 0U) ? 0x20000ULL : 0ULL;
+                return true;
+            }
+            if (off == 0x18060ULL) {
+                /* APT M3 RX mailbox pop. */
+                uint32_t word = 0U;
+                if (vm->m3_rx_count > 0U) {
+                    word = vm->m3_rx_fifo[vm->m3_rx_head];
+                    vm->m3_rx_head = (vm->m3_rx_head + 1U) & 15U;
+                    vm->m3_rx_count--;
+                }
+                *inout_val = word;
+                return true;
+            }
+            if (off == 0x44024ULL) {
+                /* UPTSQ_Hal_v1 hardware timebase counter (58-bit CNTPCT << 6, low 32 bits). */
+                *inout_val = (dcp_now(vm) << 6) & 0xffffffffULL;
+                return true;
+            }
+            if (off == 0x44028ULL) {
+                /* UPTSQ_Hal_v1 hardware timebase counter (58-bit CNTPCT << 6, high 32 bits). */
+                *inout_val = (dcp_now(vm) << 6) >> 32;
+                return true;
+            }
             if (off == 0x46020ULL) { *inout_val = 0x000e4000ULL; return true; }
             if (off == 0x46040ULL) { *inout_val = ((uint64_t)1125U << 16) | 2436ULL; return true; }
             if (off == 0x460e4ULL) { *inout_val = (8ULL << 28); return true; }
@@ -1041,8 +1112,9 @@ static bool dcp_vm_mmio_access(vphone_t8110_dcp_vm_t *vm, uint64_t ipa, uint32_t
             if (off == 0x40004ULL) { *inout_val = vm->piodma_irq_status; return true; }
             if (off == 0x4000cULL) { *inout_val = ((uint64_t)vm->piodma_completed << 16); return true; }
             if (off == 0x400b4ULL || off == 0x489b8ULL || off == 0x4803cULL ||
-                off == 0x45870ULL || off == 0x97f88ULL || off == 0xfff88ULL || off == 0x121f88ULL ||
-                off == 0x46384ULL || off == 0x45004ULL || off == 0xc258ULL) {
+                off == 0x45004ULL || off == 0x46384ULL || off == 0x45870ULL ||
+                off == 0x97f88ULL || off == 0xfff88ULL || off == 0x121f88ULL ||
+                off == 0xc258ULL) {
                 *inout_val = 0ULL;
                 return true;
             }
@@ -1083,6 +1155,8 @@ static bool dcp_vm_mmio_access(vphone_t8110_dcp_vm_t *vm, uint64_t ipa, uint32_t
         uint32_t v = (uint32_t)(*inout_val);
         if (off == 0x45860ULL) {
             vm->disp_irq_status &= ~v;
+        } else if (off == 0x1804cULL) {
+            vm->m3_irq_status &= ~v;
         } else if (off == 0x4584cULL) {
             vm->disp0_w1[off / 4ULL] = v;
             if (v & 1U) {
@@ -1093,11 +1167,18 @@ static bool dcp_vm_mmio_access(vphone_t8110_dcp_vm_t *vm, uint64_t ipa, uint32_t
         } else if (off == 0x44828ULL) {
             vm->disp0_w1[off / 4ULL] = v;
             if ((v & 0x40000000U) != 0U) {
-                /* UPTSQ_Hal_v1::enqueue commit -> replay the queued APIODMA register stream. */
+                /* UPTSQ_Hal_v1::enqueue commit -> replay the queued APIODMA register stream
+                 * and queue the APT M3 VMBX completion for delivery on the async poll tick
+                 * (never stalling the AP vCPU synchronously during an MMIO write). */
                 uint64_t iova = (((uint64_t)(vm->disp0_w1[0x44820ULL / 4ULL] & 0x3ffU)) << 32) |
                                 (uint64_t)vm->disp0_w1[0x4481cULL / 4ULL];
                 uint32_t ctrl = vm->disp0_w1[0x44824ULL / 4ULL];
                 dcp_piodma_exec(vm, iova, ctrl, true);
+                if (vm->m3_pending_tsq_count < 16U) {
+                    vm->m3_pending_tsq_tags[vm->m3_pending_tsq_tail] = (uint8_t)((v >> 16) & 0xfU);
+                    vm->m3_pending_tsq_tail = (vm->m3_pending_tsq_tail + 1U) & 15U;
+                    vm->m3_pending_tsq_count++;
+                }
             }
         } else if (off == 0x184030ULL) {
             vm->disp0_w1[off / 4ULL] = 0U; /* Self-clearing pipe reset */
@@ -1221,9 +1302,10 @@ static bool dcp_vm_mmio_access(vphone_t8110_dcp_vm_t *vm, uint64_t ipa, uint32_t
         return true;
     }
 
-    /* 10. Broad safe catch-all for secondary D16AP disp0/pmgr/dart probes during full XNU IOMFB start */
+    /* 10. Broad safe catch-all for secondary D16AP disp0/pmgr/dart/aop-gpio probes during full XNU IOMFB start */
     if ((ipa >= 0x230000000ULL && ipa < 0x232000000ULL) ||
-        (ipa >= 0x23b000000ULL && ipa < 0x23e800000ULL)) {
+        (ipa >= 0x23b000000ULL && ipa < 0x23e800000ULL) ||
+        (ipa >= 0x24a800000ULL && ipa < 0x24b000000ULL)) {
         if (vm->trace) {
             fprintf(stderr, "[DCP-VM] aux MMIO %s ipa=0x%llx w=%u val=0x%llx\n",
                     is_write ? "W" : "R", (unsigned long long)ipa, width, (unsigned long long)(*inout_val));
@@ -1514,6 +1596,7 @@ static bool dcp_decode_isv0_mmio(const vphone_t8110_dcp_vm_t *vm, uint64_t pc, u
 static int dcp_vm_run_until_idle(vphone_t8110_dcp_vm_t *vm, uint32_t max_ms, bool iboot_phase) {
     const uint64_t deadline_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)max_ms * 1000000ULL;
     uint32_t wfi_idle_hits = 0U;
+    uint32_t total_timer_skips = 0U;
 
     for (uint32_t iter = 0U; iter < 400000U; iter++) {
         if (iboot_phase) dcp_iboot_process_outbox(vm);
@@ -1524,7 +1607,8 @@ static int dcp_vm_run_until_idle(vphone_t8110_dcp_vm_t *vm, uint32_t max_ms, boo
             return 0;
         }
 
-        uint32_t ev = dcp_iop_next_event(vm, true);
+        const bool allow_timer = iboot_phase || (vm->next_swap_id == 0U);
+        uint32_t ev = dcp_iop_next_event(vm, allow_timer);
         (void)hv_vcpu_set_pending_interrupt(vm->vcpu, HV_INTERRUPT_TYPE_IRQ, ev != 0U);
 
         if ((iter & 255U) == 0U && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline_ns) {
@@ -1584,20 +1668,22 @@ static int dcp_vm_run_until_idle(vphone_t8110_dcp_vm_t *vm, uint32_t max_ms, boo
             else             dcp_live_process_outbox(vm);
             dcp_smc_service_requests(vm);
 
-            uint32_t next_ev = dcp_iop_next_event(vm, true);
+            uint32_t next_ev = dcp_iop_next_event(vm, allow_timer);
             if (next_ev != 0U) {
                 wfi_idle_hits = 0U;
                 continue;
             }
             /* Fast-forward short hardware wait timers (<= 500ms, e.g. DSI/panel power-on delays)
-             * by advancing virtual timebase so CNTPCT_EL0 reaches CVAL cleanly without firing
-             * multi-second watchdog timers (like the 175s missing-TE monitor). */
-            const uint32_t max_timer_skips = iboot_phase ? 2048U : 512U;
-            if ((vm->cntp_ctl & 3ULL) == 1ULL && vm->cntp_cval_valid && wfi_idle_hits < max_timer_skips) {
+             * during pre-boot and initial display power-on. Once live swaps are active, never
+             * fast-forward periodic frame timers on WFI (avoiding runaway loops that hold
+             * dcp_ipc_lock across AP spinlocks); use a monotonic total_timer_skips budget. */
+            const uint32_t max_timer_skips = iboot_phase ? 2048U : (vm->next_swap_id == 0U ? 64U : 0U);
+            if ((vm->cntp_ctl & 3ULL) == 1ULL && vm->cntp_cval_valid && total_timer_skips < max_timer_skips) {
                 uint64_t now = dcp_now(vm);
                 if (vm->cntp_cval > now && (vm->cntp_cval - now) <= 12000000ULL) {
                     vm->vtime_offset += (vm->cntp_cval - now) + 1ULL;
                     wfi_idle_hits++;
+                    total_timer_skips++;
                     continue;
                 }
             }
@@ -2154,7 +2240,7 @@ static void dcp_ap_process_a2i(vphone_t8110_dcp_vm_t *vm,
             /* Forward EVERY live XNU IOMFB / AppleDCPLinkServiceSoC message straight to iphone14d1ydcp.im4p! */
             dcp_refresh_dart_pages_from_ap(vm);
             (void)fifo_push(&vm->iop_in, 0x37U, msg.data);
-            int rrc = dcp_vm_run_until_idle(vm, 200000U, false);
+            int rrc = dcp_vm_run_until_idle(vm, 2000U, false);
             if (rrc != 0 && vm->trace) fprintf(stderr, "[DCP-VM] ep37 run rc=%d\n", rrc);
             dcp_collect_dart_write_deltas(vm, out_dma_buf, out_dma_cap, inout_dma_len);
         }
@@ -2287,7 +2373,27 @@ int vphone_t8110_dcp_vm_poll(
     if (out_dma_len) *out_dma_len = 0U;
     if (out_has_scanout) *out_has_scanout = false;
     dcp_refresh_dart_pages_from_ap(vm);
-    int rrc = dcp_vm_run_until_idle(vm, 20000U, false);
+    /* Deliver queued APT M3 VMBX TSQ swap completions asynchronously on poll ticks
+     * (never inside synchronous AP MMIO doorbells) so DCP retires each swap cleanly. */
+    if (vm->m3_pending_tsq_count > 0U && !vm->m3_irq_pending && dcp_iop_can_recv(vm, 0x10015U)) {
+        uint32_t tag = vm->m3_pending_tsq_tags[vm->m3_pending_tsq_head];
+        vm->m3_pending_tsq_head = (vm->m3_pending_tsq_head + 1U) & 15U;
+        vm->m3_pending_tsq_count--;
+        if (vm->trace) fprintf(stderr, "[DCP-VM] M3 VMBX TSQ complete tag=%u swaps=%u\n", tag, vm->next_swap_id);
+        dcp_m3_emit_tsq_complete(vm, tag);
+    }
+    /* Once display is active (first hardware swap committed), pace subsequent swaps at 60 Hz VSYNC
+     * by asserting disp0 VBLANK/frame-complete IRQ (0x10002, 0x45860 bit 10) every 16.67 ms. */
+    if (vm->next_swap_id >= 1U && !vm->disp_irq_pending && dcp_iop_can_recv(vm, 0x10002U)) {
+        uint64_t now_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (now_ns - vm->last_vsync_ns >= 16666667ULL) {
+            vm->last_vsync_ns = now_ns;
+            vm->disp_irq_status |= (1U << 3) | (1U << 10) | (1U << 20);
+            vm->disp_irq_pending = true;
+        }
+    }
+    uint32_t pre_ev = dcp_iop_next_event(vm, vm->next_swap_id == 0U);
+    int rrc = (pre_ev != 0U) ? dcp_vm_run_until_idle(vm, 50U, false) : 0;
     if (rrc != 0 && vm->trace) fprintf(stderr, "[DCP-VM] poll run rc=%d\n", rrc);
     uint32_t dlen = 0U;
     dcp_collect_dart_write_deltas(vm, out_dma_buf, out_dma_cap, &dlen);
