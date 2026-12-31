@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <mach/mach_error.h>
 #include <mach/mach_time.h>
 #include <mach/mach_vm.h>
@@ -75,6 +76,7 @@ bool vphone_hv_g_t8110_dcp_live_worker = false;
 bool vphone_hv_g_t8110_gfx_live_worker = false;
 bool vphone_hv_g_t8110_enable_ap_sysregs = false;
 bool vphone_hv_g_t8110_direct_boot = false;
+bool vphone_hv_g_t8110_rootfs = false;
 const char *vphone_hv_g_t8110_boot_args = NULL;
 const char *vphone_hv_g_t8110_ramdisk_path = NULL;
 const uint8_t *vphone_hv_g_t8110_ramdisk_bytes = NULL;
@@ -492,6 +494,7 @@ void vphone_hv_reset_globals(void) {
     vphone_hv_g_t8110_gfx_live_worker = false;
     vphone_hv_g_t8110_enable_ap_sysregs = false;
     vphone_hv_g_t8110_direct_boot = false;
+    vphone_hv_g_t8110_rootfs = false;
     vphone_hv_g_t8110_boot_args = NULL;
     vphone_hv_g_t8110_ramdisk_path = NULL;
     vphone_hv_g_t8110_ramdisk_bytes = NULL;
@@ -880,6 +883,77 @@ static void t8110_board_cpu_start_cb(uint32_t cpu_id, void *ctx) {
     }
 }
 
+/* A secondary CPU can request a coordinated stop following a guest fault.
+ * The CPU0 loop then exits cleanly even though the guest failed. */
+bool vphone_hv_t8110_rootfs_failed(char *reason, size_t capacity) {
+    pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
+    const vphone_t8110_ap_guard_stats_t *stats = &vphone_hv_g_t8110_boot_stats;
+    bool failed = stats->valid && (stats->panic_message[0] || strcmp(stats->last_stop_reason, "stopped"));
+    if (failed && reason && capacity) {
+        snprintf(reason, capacity, "%s", stats->panic_message[0] ? "panic" : stats->last_stop_reason);
+    }
+    pthread_mutex_unlock(&vphone_hv_g_t8110_boot_stats_lock);
+    return failed;
+}
+
+/* ANS2 exposes the file verbatim in 4 KiB blocks. Reject a missing primary GPT
+ * signature before boot. XNU validates the partition table and mounts APFS. */
+static bool t8110_rootfs_has_gpt(const char *path) {
+    int fd = vmm_open_retry(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0);
+    if (fd < 0) return false;
+    char signature[8];
+    ssize_t n;
+    do {
+        n = pread(fd, signature, sizeof(signature), 4096);
+    } while (n < 0 && errno == EINTR);
+    close(fd);
+    return n == sizeof(signature) && memcmp(signature, "EFI PART", sizeof(signature)) == 0;
+}
+
+/* The system volume is sealed, but Data and Preboot may receive writes. Keep the
+ * source image intact and give ANS2 a writable, session-local APFS clone. */
+static vphone_t8110_board_t *t8110_create_rootfs_board(vphone_t8110_board_config_t cfg,
+                                                       char *err_buf, size_t err_cap) {
+    char default_disk[PATH_MAX];
+    const char *source = cfg.ans_disk_path;
+    if (!source) {
+        int n = snprintf(default_disk, sizeof(default_disk), "%s/Disk.img", cfg.fw_dir);
+        if (n < 0 || (size_t)n >= sizeof(default_disk)) {
+            vphone_hv_set_err(err_buf, err_cap, "T8110 RootFS disk path too long");
+            return NULL;
+        }
+        source = default_disk;
+    }
+    if (!source[0] || vphone_blkio_is_url(source)) {
+        vphone_hv_set_err(err_buf, err_cap, "T8110 RootFS requires a local ANS2 disk image");
+        return NULL;
+    }
+
+    /* clonefile requires the same volume. Only the board's descriptor outlives
+     * board_create, including when a later firmware or VM setup step fails. */
+    char dir[PATH_MAX], image[PATH_MAX];
+    int n = snprintf(dir, sizeof(dir), "%s.XXXXXX", source);
+    if (n < 0 || (size_t)n + sizeof("/Disk.img") > sizeof(image) || !mkdtemp(dir)) {
+        vphone_hv_set_err(err_buf, err_cap, "cannot create temporary directory beside T8110 RootFS image");
+        return NULL;
+    }
+    snprintf(image, sizeof(image), "%s/Disk.img", dir);
+    vphone_t8110_board_t *board = NULL;
+    if (vphone_snap_clone_or_copy_file(source, image) != 0) {
+        vphone_hv_set_err(err_buf, err_cap, "cannot clone T8110 RootFS image (requires a regular file on APFS)");
+    } else {
+        if (!t8110_rootfs_has_gpt(image)) {
+            vphone_hv_set_err(err_buf, err_cap, "T8110 RootFS requires a raw disk with a GPT at 4096-byte LBA 1");
+        } else {
+            cfg.ans_disk_path = image;
+            board = vphone_t8110_board_create(&cfg, err_buf, err_cap);
+        }
+        if (unlink(image) != 0) fprintf(stderr, "[T8110] unlink %s: %s\n", image, strerror(errno));
+    }
+    if (rmdir(dir) != 0) fprintf(stderr, "[T8110] rmdir %s: %s\n", dir, strerror(errno));
+    return board;
+}
+
 static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, uint64_t *out_ba_pa,
                                    char *err_buf, size_t err_cap) {
     if (vctx) memset(vctx, 0, sizeof(*vctx));
@@ -927,7 +1001,9 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
         .ans_disk_path = vphone_hv_g_disk_explicit ? vphone_hv_g_disk_path : NULL,
         .ans_disk_readonly = false,
     };
-    vphone_hv_g_t8110_board = vphone_t8110_board_create(&bcfg, err_buf, err_cap);
+    vphone_hv_g_t8110_board = vphone_hv_g_t8110_rootfs
+        ? t8110_create_rootfs_board(bcfg, err_buf, err_cap)
+        : vphone_t8110_board_create(&bcfg, err_buf, err_cap);
     if (!vphone_hv_g_t8110_board) {
         return -1;
     }
@@ -952,6 +1028,7 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
             }
         }
         vphone_t8110_boot_options_t boot_opts = {
+            .rootfs = vphone_hv_g_t8110_rootfs,
             .command_line = vphone_hv_g_t8110_boot_args,
             .ramdisk_path = vphone_hv_g_t8110_ramdisk_path,
             .ramdisk_bytes = vphone_hv_g_t8110_ramdisk_bytes,
@@ -1035,6 +1112,11 @@ int vphone_hv_init_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entry_pa, uin
     vphone_snap_tx_init(&vphone_hv_g_snap_tx);
     vphone_hv_g_boot_cntvct = mach_absolute_time();
     vphone_hv_g_t_boot_start = vphone_hv_g_boot_cntvct;
+    if (vphone_hv_g_t8110_rootfs &&
+        (vphone_hv_g_board_kind != VPHONE_HV_BOARD_T8110_D16AP || !vphone_hv_g_t8110_direct_boot)) {
+        vphone_hv_set_err(err_buf, err_cap, "T8110 RootFS requires --board t8110 --t8110-direct-boot");
+        goto fail;
+    }
     if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP) {
         if (init_t8110_board_engine(vctx, out_entry_pa, out_ba_pa, err_buf, err_cap) != 0) {
             goto fail;

@@ -68,7 +68,9 @@ test-dt: $(OUT)/vphone_hv_fw.o
 # Research harness only. The bundle keeps the existing CLI and guest identity.
 T8110_SRC := $(wildcard T8110/*.swift)
 T8110_TESTS := $(wildcard Tests/T8110/*.swift)
-T8110_LAB := $(wildcard T8110/Lab/*.swift)
+T8110_LAB := $(wildcard T8110/Lab/*.swift) \
+             ../VPhoneKit/VPhoneCoreKit/Firmware/VPhoneAPFSInodeTable.swift \
+             ../VPhoneKit/VPhoneCoreKit/Firmware/VPhoneAPFSSnapshot.swift
 T8110_COMMON := $(T8110_SRC) $(OUT)/vphone_hv_fw.o $(OUT)/vphone_hv_frame.o $(OUT)/vphone_hv_t8110_coproc.o $(OUT)/vphone_hv_t8110_dcp_vm.o $(OUT)/vphone_hv_t8110_gfx_vm.o $(OUT)/vphone_hv_t8110_gfx_metal.o $(OUT)/vphone_hv_qos.o T8110/Bridge.h vphone_hv_mmio_access.h vphone_hv_t8110_coproc.h Makefile
 T8110_LINK := -lcompression -lbsm -lpthread -framework Hypervisor -framework Metal -framework IOSurface -framework QuartzCore -framework CoreGraphics -framework ImageIO
 T8110_SWIFT := xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -target arm64-apple-macosx15.2 \
@@ -85,6 +87,17 @@ test-t8110-boot: $(OUT)/T8110Tests t8110-lab
 	@$(OUT)/vphone-t8110-lab stage "$(T8110_INPUTS)"
 
 t8110-lab: $(OUT)/vphone-t8110-lab
+
+.PHONY: test-t8110-rootfs-map
+test-t8110-rootfs-map: t8110-lab
+	@test -n "$(T8110_INPUTS)" || { echo "Set T8110_INPUTS to the D16AP firmware directory"; exit 1; }
+	@if test -f "$(T8110_INPUTS)/Disk.img"; then \
+		set -e; i=0; while test $$i -lt 20; do \
+			"$(OUT)/vphone-t8110-lab" ap-rootfs-map "$(T8110_INPUTS)" > "$(OUT)/ap-rootfs-map.h32.json"; \
+			cmp Tests/T8110/Baselines/ap-rootfs-map.h32.json "$(OUT)/ap-rootfs-map.h32.json"; \
+			i=$$((i + 1)); \
+		done; echo "[PASS] ap-rootfs-map H32 20/20 byte comparisons"; \
+	else echo "[SKIP] ap-rootfs-map missing Disk.img"; fi
 
 .PHONY: test-t8110-ap
 test-t8110-ap: $(OUT)/T8110Tests t8110-lab
@@ -345,7 +358,7 @@ test-t8110-hv-boot: $(LIB) $(TARGET)
 ifeq ($(CODESIGN),1)
 	codesign -s - --entitlements entitlements.plist -f $(OUT)/T8110BootTests
 endif
-	@$(OUT)/T8110BootTests "$(T8110_INPUTS)" --worker "$(TARGET)" $(if $(T8110_BOOT_REPEAT),--repeat $(T8110_BOOT_REPEAT))
+	@$(OUT)/T8110BootTests "$(T8110_INPUTS)" --worker "$(TARGET)" $(if $(T8110_BOOT_REPEAT),--repeat $(T8110_BOOT_REPEAT)) $(T8110_BOOT_ARGS)
 
 USB_SRCS := vphone_hv_usb.c vphone_hv_usb_transport.c vphone_hv_usb_xfer.c vphone_hv_usb_rpc.c \
             vphone_hv_usb_mux.c vphone_hv_usb_mux_proto.c vphone_hv_usb_mux_plist.c vphone_hv_usb_pair.c \

@@ -183,6 +183,8 @@ extern bool vphone_hv_g_t8110_dcp_live_worker;
 extern bool vphone_hv_g_t8110_gfx_live_worker;
 extern bool vphone_hv_g_t8110_enable_ap_sysregs;
 extern bool vphone_hv_g_t8110_direct_boot;
+extern bool vphone_hv_g_t8110_rootfs;
+bool vphone_hv_t8110_rootfs_failed(char *reason, size_t capacity);
 extern const char *vphone_hv_g_t8110_boot_args;
 extern const char *vphone_hv_g_t8110_ramdisk_path;
 extern const uint8_t *vphone_hv_g_t8110_ramdisk_bytes;

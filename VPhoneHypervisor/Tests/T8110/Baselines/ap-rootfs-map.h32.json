@@ -1,0 +1,131 @@
+{
+  "allVolumes" : {
+    "bytes" : 94128,
+    "entryCount" : 3921,
+    "sha256" : "5d5e655ef3cc1a2530e24b9c9c6b1f840aaaef08ecd7e0913e473ac0207b3521"
+  },
+  "allVolumesMatchFirmwareEntries" : true,
+  "ans" : {
+    "irq" : 624,
+    "nvme" : {
+      "base" : 10666901504,
+      "index" : 3,
+      "size" : 393216
+    },
+    "queueEntries" : 64,
+    "sart" : {
+      "base" : 10666442752,
+      "index" : 0,
+      "size" : 49152
+    },
+    "sartPowerOffset" : 5096,
+    "sartVersion" : 3
+  },
+  "apfsBlockBytes" : 4096,
+  "cpuCount" : 6,
+  "cryptex" : {
+    "bytes" : 3960,
+    "entryCount" : 164,
+    "sha256" : "277415f6c2f4c459dcae8c9c7126a4ef67414666da0875160ec36e84a2d59ee2"
+  },
+  "cryptexMatchesFirmwareEntries" : true,
+  "diskBytes" : 34359783424,
+  "firmwareSystemVolume" : {
+    "bytes" : 208,
+    "digests" : [
+      "5052e79afd920b87b5ef77b591267a947147d5032bc793344c99653b364992db",
+      "f3f28d3595dec022e784258923f6c62c52a5246326e05bb1fa68d08403631c07",
+      "7a7ef41dff21d8fe33b53bcbd73b945120f4ef11da62ee9368d1d726661ecdc2"
+    ],
+    "sha256" : "3d477e75bf9e434c2fa4cf72d0e747cd2b73d1163161f0de3ea105a0f3fb8289"
+  },
+  "missingCryptexEntries" : 0,
+  "partition" : {
+    "firstLBA" : 6,
+    "lastLBA" : 8388613,
+    "number" : 1,
+    "sectorBytes" : 4096
+  },
+  "profile" : "D16AP H32 24A437 offline APFS root filesystem inputs",
+  "rootDeviceArgument" : "rd=disk0s1",
+  "rootHash" : {
+    "bytes" : 208,
+    "digests" : [
+      "1887d42dbe08d30342d73d4e02dd90dcbb8d752ad192c3c37ffd6a4bec75518e",
+      "1f03d09cb26ed3c215e1bf627fbbff4c130c1e168292106aee2a055c522371d3",
+      "4bf72fd3a979e1c8d3bb024beaf15b698db71a4eddd5f723d547b76ae0ac066c"
+    ],
+    "sha256" : "6e26e984e412b26a7fc29625271c31a3ce585d87f0e30af779bc07015fbf274a"
+  },
+  "rootHashMatchesFirmware" : false,
+  "snapshotMatchesRootHash" : true,
+  "snapshotName" : "com.apple.os.update-1887D42DBE08D30342D73D4E02DD90DCBB8D752AD192C3C37FFD6A4BEC75518E",
+  "systemTreeMatchesRootHash" : true,
+  "systemTreeSHA256" : "1887d42dbe08d30342d73d4e02dd90dcbb8d752ad192c3c37ffd6a4bec75518e",
+  "volumes" : [
+    {
+      "index" : 0,
+      "name" : "Rave24A437.D16OS",
+      "role" : 1,
+      "sealed" : true,
+      "unencrypted" : true,
+      "uuid" : "43EB9FE6-9F21-4FF1-A16F-5F0775FBFD31"
+    },
+    {
+      "index" : 1,
+      "name" : "Data",
+      "role" : 64,
+      "sealed" : false,
+      "unencrypted" : true,
+      "uuid" : "50586CD8-60C8-4579-AFBF-53D6C2565E7E"
+    },
+    {
+      "index" : 2,
+      "name" : "xART",
+      "role" : 256,
+      "sealed" : false,
+      "unencrypted" : true,
+      "uuid" : "D26B589E-E356-45ED-9045-5027F4597D0E"
+    },
+    {
+      "index" : 3,
+      "name" : "Hardware",
+      "role" : 320,
+      "sealed" : false,
+      "unencrypted" : true,
+      "uuid" : "00868503-B25D-4B31-BEFB-5A73729C5D72"
+    },
+    {
+      "index" : 4,
+      "name" : "Preboot",
+      "role" : 16,
+      "sealed" : false,
+      "unencrypted" : true,
+      "uuid" : "CE8483BF-1A29-431C-A5C1-054565E521A0"
+    },
+    {
+      "index" : 5,
+      "name" : "VM",
+      "role" : 8,
+      "sealed" : false,
+      "unencrypted" : true,
+      "uuid" : "5C5F8DA7-9EB2-4426-A0D0-3D85C12656CA"
+    },
+    {
+      "index" : 6,
+      "name" : "Update",
+      "role" : 192,
+      "sealed" : false,
+      "unencrypted" : true,
+      "uuid" : "358DBFED-8BB3-4DA4-9541-65517D63DAEE"
+    },
+    {
+      "index" : 7,
+      "name" : "Baseband",
+      "role" : 128,
+      "sealed" : false,
+      "unencrypted" : true,
+      "uuid" : "F01CF193-C129-4B66-BA89-03597FC2C4C2"
+    }
+  ]
+}

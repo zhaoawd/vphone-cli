@@ -121,6 +121,7 @@ typedef struct vphone_hv_config {
     const uint8_t        (*t8110_extra_cdhashes)[20]; /* Optional SHA-256 CDHashes to merge into StaticTrustCache */
     size_t                 t8110_extra_cdhash_count;
     const char            *t8110_root_hash_path;   /* Optional SSV isys root_hash path for /chosen/system-volume-auth-blob */
+    bool                   t8110_rootfs;           /* T8110 direct boot on a disposable ANS2 clone of disk_path (default: fw_dir/Disk.img) */
 } vphone_hv_config_t;
 
 /* Lifecycle */

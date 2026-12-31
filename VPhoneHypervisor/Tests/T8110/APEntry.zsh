@@ -432,3 +432,21 @@ g3dmap=$("$lab" ap-gfx3d-map "$inputs")
 [[ $(print -r -- "$g3dmap" | jq -r '.dcpSwapCount') == 2 ]]
 [[ $(print -r -- "$g3dmap" | jq -r '.mortonTextureDim') == 64 ]]
 print "ap-gfx3d-map reproduced H31 AGX G14P 3D VDM/ISP + Host Metal + DCP APT M3 VMBX TSQ anchors"
+
+if [[ -f "$inputs/Disk.img" ]]; then
+    "$lab" ap-rootfs-map "$inputs" | jq -e '
+        .cpuCount == 6 and .ans.queueEntries == 64 and .ans.sartVersion == 3 and
+        .diskBytes == 34359783424 and .partition.sectorBytes == 4096 and
+        .partition.firstLBA == 6 and .partition.lastLBA == 8388613 and .apfsBlockBytes == 4096 and
+        .rootDeviceArgument == "rd=disk0s1" and
+        (.volumes | map(.role)) == [1, 64, 256, 320, 16, 8, 192, 128] and
+        .volumes[0].sealed and .volumes[0].unencrypted and
+        .rootHash.bytes == 208 and .snapshotMatchesRootHash and .systemTreeMatchesRootHash and
+        .allVolumes.bytes == 94128 and .allVolumes.entryCount == 3921 and
+        .cryptex.bytes == 3960 and .cryptex.entryCount == 164 and .missingCryptexEntries == 0 and
+        .allVolumesMatchFirmwareEntries and .cryptexMatchesFirmwareEntries
+    ' >/dev/null
+    print "ap-rootfs-map verified H32 GPT, APFS System root, snapshot name and trust cache inputs"
+else
+    print "SKIP ap-rootfs-map (Disk.img absent)"
+fi

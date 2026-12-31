@@ -33,8 +33,14 @@ extern "C" {
 #define VPHONE_T8110_SHADOW_ARENA_PAGES_LARGE 4096U
 #define VPHONE_T8110_SHADOW_ARENA_SIZE     ((uint64_t)VPHONE_T8110_SHADOW_ARENA_PAGES * VPHONE_T8110_SHADOW_PAGE_SIZE) /* 4 MiB */
 #define VPHONE_T8110_SHADOW_ARENA_SIZE_LARGE ((uint64_t)VPHONE_T8110_SHADOW_ARENA_PAGES_LARGE * VPHONE_T8110_SHADOW_PAGE_SIZE) /* 64 MiB (8 MiB/vCPU) */
+/* Three independent incremental banks per CPU. A 16 KiB L3 table covers
+ * 32 MiB. Reserve space for the shared region alongside the kernel maps. */
+#define VPHONE_T8110_ROOTFS_SHADOW_BYTES (VPHONE_T8110_AP_SYSREGS_MAX_CPUS * 3ULL * 512ULL * VPHONE_T8110_SHADOW_PAGE_SIZE)
+#define VPHONE_T8110_ROOTFS_DRAM (VPHONE_T8110_DEFAULT_DIRECT_DRAM + VPHONE_T8110_ROOTFS_SHADOW_BYTES - VPHONE_T8110_SHADOW_ARENA_SIZE_LARGE)
 #define VPHONE_T8110_UAT_CARVEOUT_SIZE     (4ULL << 20) /* 4 MiB (UAT + preloaded armfw_g14p region) */
 #define VPHONE_T8110_DEFAULT_BOOT_ARGS     "serial=3 debug=0x8 -v"
+/* XNU opens the GPT partition. APFS publishes its tagged root snapshot on disk1s1. */
+#define VPHONE_T8110_ROOTFS_BOOT_ARGS      "rd=disk0s1 serial=3 debug=0x8 -v keepsyms=1"
 #define VPHONE_T8110_BOOT_MAX_REGIONS      24U
 #define VPHONE_T8110_SPTM_PANIC_BUF_OFFSET 0xfe084ULL
 
@@ -91,10 +97,11 @@ typedef struct vphone_t8110_boot_options {
     const char *ramdisk_path;                       /* Optional raw/IM4P/IMG4 RAMDisk file */
     const uint8_t *ramdisk_bytes;                   /* Optional in-memory RAMDisk payload (overrides path) */
     size_t ramdisk_len;
-    const char *extra_trustcache_path;              /* Optional extra raw/IM4P TrustCache to merge */
+    const char *extra_trustcache_path;              /* Additional cache, or the complete cache in rootfs mode */
     const vphone_t8110_trustcache_entry_t *extra_tc_entries;
     size_t extra_tc_entry_count;
     const char *root_hash_path;                     /* Optional SSV isys root_hash file */
+    bool rootfs;                                    /* Require disk boot inputs, without synthetic entries */
 } vphone_t8110_boot_options_t;
 
 /* Stage unmodified 24A437 D16AP firmware from fw_dir into ram (with optional RAMDisk,
@@ -211,9 +218,9 @@ typedef struct vphone_t8110_ap_shadow {
     uint64_t arena_size;
     uint64_t guest_ttbr0;
     uint64_t guest_ttbr1;
-    uint64_t next_asid_gl1;    /* Odd ASIDs 1..253 (guarded GL1/GL0 only) */
-    uint64_t next_asid_el1_ro; /* 4k+2 ASIDs 2..254 (normal EL1 standard SPRR) */
-    uint64_t next_asid_el1_rw; /* 4k+4 ASIDs 4..252 (normal EL1 zalloc_ro_mut SPRR) */
+    uint64_t next_asid_gl1;
+    uint64_t next_asid_el1_ro;
+    uint64_t next_asid_el1_rw;
     bool     tlbi_needed;      /* Any ASID pool approaching wrap -> flush hardware TLB in GL1 */
     uint32_t bank_index;
     bool     active;
@@ -281,6 +288,7 @@ typedef struct vphone_t8110_decoded_insn {
 } vphone_t8110_decoded_insn_t;
 
 void vphone_t8110_ap_decode_insn(uint32_t word, vphone_t8110_decoded_insn_t *out);
+bool vphone_t8110_ap_el0_sprr_write_allowed(const vphone_t8110_ap_cpu_sysregs_t *cpu, uint64_t value);
 
 bool vphone_t8110_ap_lookup_leaf(
     uint64_t va,
@@ -381,6 +389,7 @@ typedef struct vphone_t8110_ap_guard {
     uint64_t                      last_shadow_refresh_far;
     bool                          last_shadow_refresh_guarded;
     bool                          last_shadow_refresh_valid;
+    bool                          trace_el0;
 
     vphone_t8110_el1_bank_t       saved_el1;
     uint64_t                      saved_gl1_sp;

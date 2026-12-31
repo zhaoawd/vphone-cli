@@ -88,9 +88,9 @@ static bool vphone_hv_vcpu_has_pending_irq(hv_vcpu_t vcpu) {
         return true;
     if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP) {
         if (!vphone_hv_g_t8110_board) return false;
-        if (vphone_t8110_board_irq_pending(vphone_hv_g_t8110_board)) return true;
         vphone_t8110_ap_sysregs_t *aps = vphone_t8110_board_ap_sysregs(vphone_hv_g_t8110_board);
         uint32_t cid = vphone_hv_t_cpu ? vphone_hv_t_cpu->cpu_id : 0U;
+        if (cid == 0U && vphone_t8110_board_irq_pending(vphone_hv_g_t8110_board)) return true;
         return aps && vphone_t8110_ap_sysregs_ipi_pending(aps, cid);
     }
     if (hv_gic_get_redistributor_reg(vcpu, HV_GIC_REDISTRIBUTOR_REG_GICR_ISPENDR0, &pend) == HV_SUCCESS &&
@@ -219,7 +219,7 @@ static void vphone_hv_vcpu_wait_for_irq(hv_vcpu_t vcpu, uint64_t pre_irq_gen,
 
         int post_waiters = atomic_load_explicit(&g_wfi_waiters, memory_order_relaxed);
         bool post_all_parked = (g_wfi_active_cpus > 0U && (uint32_t)post_waiters >= g_wfi_active_cpus);
-        if (!post_all_parked) {
+        if (!post_all_parked && !(vphone_hv_g_t8110_rootfs && vphone_hv_t_cpu && vphone_hv_t_cpu->cpu_id != 0U)) {
             if (*wfi_streak < 3U) (*wfi_streak)++;
             break;
         }
@@ -1771,6 +1771,7 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
     }
     vphone_t8110_ap_guard_t ap_guard;
     bool ap_guard_active = false;
+    uint64_t last_io = 0, io_pc = 0, io_repeats = 0;
     if (t8110_direct) {
         uint64_t sctlr_init = 0ULL;
         if (hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_SCTLR_EL1, &sctlr_init) == HV_SUCCESS) {
@@ -1994,7 +1995,21 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
             } else {
                 atomic_fetch_add_explicit(&vphone_hv_g_wfi_cnt, 1ULL, memory_order_relaxed);
                 vphone_hv_uart_flush();
-                if (!atomic_load_explicit(&g_pause_requested, memory_order_acquire) &&
+                if (vphone_hv_g_t8110_rootfs && cpu_id != 0) {
+                    /* Only CPU0 receives AIC IRQs. A broadcast wakeup for a
+                     * peer is not a pending interrupt on this CPU. */
+                    uint64_t start = mach_absolute_time();
+                    uint64_t budget = vcpu_compute_wfi_deadline_ns(vcpu, vtimer_off, syn);
+                    while (budget && !atomic_load(&g_pause_requested) &&
+                           !atomic_load(&vphone_hv_g_wd_fired) && !atomic_load(&vphone_hv_g_clean_exit)) {
+                        uint64_t gen = atomic_load_explicit(&g_irq_gen, memory_order_acquire);
+                        if (vphone_hv_vcpu_has_pending_irq(vcpu)) break;
+                        uint64_t elapsed = ticks_to_ns_capped(mach_absolute_time() - start, budget);
+                        if (elapsed >= budget) break;
+                        vphone_hv_vcpu_wait_for_irq(vcpu, gen, budget - elapsed, &wfi_streak);
+                    }
+                    ap_last_host_tick = mach_absolute_time();
+                } else if (!atomic_load_explicit(&g_pause_requested, memory_order_acquire) &&
                     atomic_load_explicit(&g_irq_gen, memory_order_acquire) == pre_irq_gen) {
                     uint64_t deadline_ns = vcpu_compute_wfi_deadline_ns(vcpu, vtimer_off, syn);
                     if (deadline_ns > 0ULL) {
@@ -2147,6 +2162,12 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
             vphone_hv_arm_tlbi_or_jump(vctx, vcpu, s3_tlbi_k, s3_tlbi_va, pc + 4);
         } else if (ec == 0x24U) {
             if (ap_guard_active) {
+                if (ap_guard.trace_el0) {
+                    uint64_t addr = ex->exception.physical_address;
+                    io_repeats = (last_io == addr && io_pc == pc) ? io_repeats + 1 : 1;
+                    last_io = addr;
+                    io_pc = pc;
+                }
                 if (!vphone_hv_handle_t8110_direct_mmio_trap(vcpu, syn, ex->exception.physical_address, pc)) {
                     bool is_write = (syn & (1ULL << 6)) != 0ULL;
                     vphone_t8110_ap_guard_record_stop(&ap_guard, is_write ? "memoryWrite" : "memoryRead",
@@ -2176,6 +2197,16 @@ void vphone_hv_ap_vcpu_run(uint32_t cpu_id, hv_vcpu_t vcpu, hv_vcpu_exit_t *ex, 
     if (ap_guard_active) {
         vphone_t8110_ap_guard_stats_t final_stats;
         vphone_t8110_ap_guard_snapshot_stats(&ap_guard, &final_stats);
+        if (ap_guard.trace_el0) {
+            uint64_t pc = 0, lr = 0, elr = 0;
+            (void)hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc);
+            (void)hv_vcpu_get_reg(vcpu, HV_REG_LR, &lr);
+            (void)hv_vcpu_get_sys_reg(vcpu, HV_SYS_REG_ELR_EL1, &elr);
+            fprintf(stderr, "[T8110 exit cpu=%u] pc=0x%llx lr=0x%llx elr=0x%llx guarded=%d rebuilds=%llu "
+                    "last_io=0x%llx io_pc=0x%llx consecutive=%llu\n",
+                    cpu_id, pc, lr, elr, final_stats.guarded, final_stats.shadow_rebuilds,
+                    last_io, io_pc, io_repeats);
+        }
         if (cpu_id == 0U) {
             if (final_stats.last_stop_reason[0] == '\0') {
                 uint64_t epc = 0ULL;

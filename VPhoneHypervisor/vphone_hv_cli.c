@@ -111,10 +111,12 @@ static void print_usage(const char *prog) {
            "  --fw-dir <dir>              Firmware directory (default: fw)\n"
            "  --board <vphone600|t8110>   Board hardware model (default: vphone600)\n"
            "  --t8110-direct-boot         Stage unmodified D16AP firmware from --fw-dir (with --board t8110)\n"
+           "  --t8110-rootfs              T8110 direct boot with a disposable ANS2 clone of --disk (default: <fw-dir>/Disk.img)\n"
+           "                              Defaults to 6 cores, 1152 MiB, 180 s watchdog and rd=disk0s1\n"
            "  --t8110-dcp-worker          Force live unmodified iphone14d1ydcp.im4p --dcp-worker (auto on direct boot)\n"
            "  --no-t8110-dcp-worker       Disable live --dcp-worker on T8110 direct boot\n"
            "  --ramdisk <path>            Optional raw/IM4P/IMG4 RAMDisk for T8110 direct boot (use with rd=md0)\n"
-           "  --trustcache <path>         Optional extra TrustCache to merge into T8110 StaticTrustCache\n"
+           "  --trustcache <path>         Additional TrustCache, or complete v2 cache with --t8110-rootfs\n"
            "  --root-hash <path>          Optional SSV isys root_hash for T8110 /chosen/system-volume-auth-blob\n"
            "  --dfu                       Boot OpenAVB ROM in DFU mode with dynamic iBEC -> SPTM handoff\n"
            "  --rom <path>                OpenAVB boot ROM image path (required with --dfu)\n"
@@ -124,6 +126,7 @@ static void print_usage(const char *prog) {
            "  --min-dram-mb <MB>          VirtIO balloon elastic floor in MiB (default: 0=off)\n"
            "  --boot-disk                 Boot directly from VirtIO-blk (rd=disk0s1)\n"
            "  --disk <path|url>           VirtIO-blk image or remote disk, see below (default: virtio_apfs_root.img)\n"
+           "                              T8110 opens a local ANS2 image read-write unless --t8110-rootfs is set\n"
            "  --cmdline <str>             Override Darwin boot-args\n"
            "  --boot-manifest-hash <hex>  96-hex-char /chosen/boot-manifest-hash\n"
            "  --sepos-preboot             Boot real Apple SEPOS in TZ0 (relocates AP GIC)\n"
@@ -150,7 +153,7 @@ static void print_usage(const char *prog) {
            "  --sep-storage <path>        Override SEPStorage path (default: <fw-dir>/sep_storage.bin)\n"
            "  --opensep, --sep-rom <path> Override OpenSEP.bin path (default: <fw-dir>/OpenSEP.bin)\n"
            "  --config <path>             Machine config.plist path tag (for vphone-cli process tracking)\n"
-           "  --wd <sec>                  Bounded watchdog seconds, 0 disables (default: 14)\n"
+           "  --wd <sec>                  Bounded watchdog seconds, 0 disables (default: 14, T8110 rootfs: 180)\n"
            "  -v, --verbose               Verbose VMM exit diagnostics\n"
            "  -h, --help                  Show this help\n%s", prog, VPHONE_MAX_AP_CPUS, vphone_blkio_options_help());
 }
@@ -173,6 +176,7 @@ int vphone_hv_cli_main(int argc, char **argv) {
     }
 
     bool cli_dram_explicit = false, cli_width_explicit = false, cli_height_explicit = false;
+    bool cli_smp_explicit = false, cli_wd_explicit = false;
     int cli_dcp_worker = -1, cli_gfx_worker = -1;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = (i + 1 < argc) ? argv[i + 1] : NULL;
@@ -184,10 +188,15 @@ int vphone_hv_cli_main(int argc, char **argv) {
         if (!strcmp(a, "-h") || !strcmp(a, "--help")) { print_usage(argv[0]); return 0; }
         else if (!strcmp(a, "--dfu")) vphone_hv_g_dfu_mode = true;
         else if (!strcmp(a, "--t8110-direct-boot")) vphone_hv_g_t8110_direct_boot = true;
+        else if (!strcmp(a, "--t8110-rootfs")) vphone_hv_g_t8110_rootfs = true;
         else if (!strcmp(a, "--t8110-dcp-worker")) cli_dcp_worker = 1;
         else if (!strcmp(a, "--no-t8110-dcp-worker")) cli_dcp_worker = 0;
         else if (!strcmp(a, "--t8110-gfx-worker")) cli_gfx_worker = 1;
         else if (!strcmp(a, "--no-t8110-gfx-worker")) cli_gfx_worker = 0;
+        else if (!strncmp(a, "--t8110-", 8)) {
+            fprintf(stderr, "[VMM] Unknown option %s\n", a);
+            return 1;
+        }
         else if (!strcmp(a, "--boot-disk")) vphone_hv_g_boot_disk = true;
         else if (!strcmp(a, "--sepos-preboot")) { vphone_hv_g_sepos_preboot = true; if (atomic_load(&vphone_hv_g_use_sep) == 3) atomic_store(&vphone_hv_g_use_sep, 1); }
         else if (!strcmp(a, "--no-sep")) atomic_store(&vphone_hv_g_use_sep, 0);
@@ -243,20 +252,23 @@ int vphone_hv_cli_main(int argc, char **argv) {
         else if (!strcmp(a, "--sep-storage")) vphone_hv_g_sep_storage_path = argv[++i];
         else if (!strcmp(a, "--opensep") || !strcmp(a, "--sep-rom")) vphone_hv_g_opensep_path = argv[++i];
         else if (!strcmp(a, "--config")) { vphone_hv_g_config_path = argv[++i]; (void)vphone_hv_g_config_path; }
-        else if (!strcmp(a, "--wd")) vphone_hv_g_wd_sec = atoi(argv[++i]);
+        else if (!strcmp(a, "--wd")) { vphone_hv_g_wd_sec = atoi(argv[++i]); cli_wd_explicit = true; }
         else if (!strcmp(a, "--width")) { vphone_hv_g_width = (uint32_t)atoi(argv[++i]); cli_width_explicit = true; }
         else if (!strcmp(a, "--height")) { vphone_hv_g_height = (uint32_t)atoi(argv[++i]); cli_height_explicit = true; }
         else if (!strcmp(a, "--scale")) { int sc = atoi(argv[++i]); if (sc >= 1 && sc <= 4) vphone_hv_g_scale = (uint32_t)sc; }
         else if (!strcmp(a, "--dram-mb")) { uint64_t mb = strtoull(argv[++i], NULL, 0); if (mb >= 128) { vphone_hv_g_dram_size = mb << 20; cli_dram_explicit = true; } }
         else if (!strcmp(a, "--min-dram-mb")) { uint64_t mb = strtoull(argv[++i], NULL, 0); vphone_hv_g_min_dram_size = mb << 20; }
-        else if (!strcmp(a, "--smp")) { int n = atoi(argv[++i]); vphone_hv_g_smp_cpus = (uint32_t)(n < 1 ? 1 : n > (int)VPHONE_MAX_AP_CPUS ? (int)VPHONE_MAX_AP_CPUS : n); }
+        else if (!strcmp(a, "--smp")) { int n = atoi(argv[++i]); vphone_hv_g_smp_cpus = (uint32_t)(n < 1 ? 1 : n > (int)VPHONE_MAX_AP_CPUS ? (int)VPHONE_MAX_AP_CPUS : n); cli_smp_explicit = true; }
         else if (!strcmp(a, "--boot-manifest-hash") && strlen(v) == 96) {
             for (int k = 0; k < 48; k++) { unsigned b = 0; if (sscanf(v + k * 2, "%2x", &b) != 1) return 1; vphone_hv_g_bmh[k] = (uint8_t)b; }
             i++;
         } else if (!strcmp(a, "--boot-manifest-hash")) return 1;
     }
     if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP && vphone_hv_g_t8110_direct_boot) {
-        if (!cli_dram_explicit) vphone_hv_g_dram_size = VPHONE_T8110_DEFAULT_DIRECT_DRAM;
+        if (vphone_hv_g_t8110_rootfs && !cli_smp_explicit) vphone_hv_g_smp_cpus = VPHONE_T8110_CPU_CORE_COUNT;
+        if (vphone_hv_g_t8110_rootfs && !cli_wd_explicit) vphone_hv_g_wd_sec = 180;
+        if (!cli_dram_explicit) vphone_hv_g_dram_size = vphone_hv_g_t8110_rootfs
+            ? VPHONE_T8110_ROOTFS_DRAM : VPHONE_T8110_DEFAULT_DIRECT_DRAM;
         if (!cli_width_explicit) vphone_hv_g_width = VPHONE_T8110_CANVAS_WIDTH;
         if (!cli_height_explicit) vphone_hv_g_height = VPHONE_T8110_CANVAS_HEIGHT;
         if (vphone_hv_g_cmdline && vphone_hv_g_cmdline[0]) vphone_hv_g_t8110_boot_args = vphone_hv_g_cmdline;
@@ -326,5 +338,6 @@ int vphone_hv_cli_main(int argc, char **argv) {
     pthread_join(wd_th, NULL);
     vphone_hv_teardown_engine(true);
     if (c0.rc == 0 && vphone_hv_last_disk_error() != 0) return 3; /* Acknowledged writes were lost */
+    if (vphone_hv_g_t8110_rootfs && vphone_hv_t8110_rootfs_failed(NULL, 0)) return 1;
     return c0.rc;
 }

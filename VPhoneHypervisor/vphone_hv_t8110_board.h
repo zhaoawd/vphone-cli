@@ -457,6 +457,7 @@ typedef struct vphone_t8110_ap_cpu_sysregs {
     uint64_t ap_security_ctl0;
     uint64_t ap_security_ctl1;
     uint64_t gxf_extra_ctl;
+    uint64_t s3_6_c15_c0_4;
     uint64_t guest_mdscr;
     uint64_t cyc_ovrd;
     uint64_t amxidr_reads;
@@ -641,6 +642,8 @@ typedef struct vphone_t8110_board_stats {
     uint64_t ans_nvme_cmds;
     uint64_t ans_nvme_reads;
     uint64_t ans_nvme_writes;
+    uint64_t ans_nvme_io_errors;    /* Nonzero status on the I/O queue. */
+    uint64_t ans_nvme_queue_errors; /* Invalid SQ/CQ access or submission with a full CQ. */
     uint64_t smc_key_ops;
     uint64_t sep_msgs;
     uint64_t dcp_swaps;

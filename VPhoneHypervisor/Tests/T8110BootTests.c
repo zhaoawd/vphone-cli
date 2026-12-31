@@ -11,6 +11,7 @@
  *             arm_init (0xfffffff02aea6850, S3_4_C15_C5_0), with zero unhandled MMIO,
  *             empty panic buffer, and clean teardown. */
 #define _DARWIN_C_SOURCE
+#include "../vphone_hv.h"
 #include "../vphone_hv_embed.h"
 #include "../vphone_hv_frame.h"
 #include "../vphone_hv_t8110_board.h"
@@ -30,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -146,33 +148,34 @@ static void test1_ap_shadow(void) {
                                          &ops, &out_ttbr0, &out_ttbr1), "shadow rebuild 1");
     CHECK(sh.active && sh.rebuilds == 1ULL && sh.last_pages_used == 3ULL && sh.last_leaf_count == 1ULL,
           "rebuild 1 stats mismatch");
-    CHECK((out_ttbr0 >> 48) == 2ULL && out_ttbr1 == arena_base, "rebuild 1 ASID/bank mismatch");
+    CHECK((out_ttbr0 >> 48) == 112ULL && out_ttbr1 == arena_base, "rebuild 1 ASID/bank mismatch");
 
-    /* Second rebuild (guarded=true) flips bank and allocates odd GL1 ASID=1 into TTBR1 when TCR.A1 == 1. */
+    /* Second rebuild flips bank and places the GL1 ASID into TTBR1 when TCR.A1 == 1. */
     CHECK(vphone_t8110_ap_shadow_rebuild(&sh, 0x800200000ULL, guest_l1, tcr_a0 | (1ULL << 22), 0ULL, sprr_el1, true,
                                          &ops, &out_ttbr0, &out_ttbr1), "shadow rebuild 2");
-    CHECK(sh.rebuilds == 2ULL && (out_ttbr1 >> 48) == 1ULL &&
+    CHECK(sh.rebuilds == 2ULL && (out_ttbr1 >> 48) == 32ULL &&
           (out_ttbr1 & 0xffffffffc000ULL) == arena_base + (VPHONE_T8110_SHADOW_ARENA_SIZE / 2ULL),
           "rebuild 2 ASID/bank alternation mismatch");
 
-    /* Verify strict pairwise disjointness of GL1 (odd), normal-EL1 RO (4k+2), and normal-EL1 RW (4k+4) ASIDs across wraps. */
+    /* KPTI sets the low ASID bit on exception entry. Check that neither
+     * member of an EL1 pair can select a GL1 or different SPRR bank. */
     const uint64_t sprr_el1_mut = (sprr_el1 & ~0xf00ULL) | 0xb00ULL;
     for (uint32_t iter = 0U; iter < 300U; iter++) {
         uint64_t t0 = 0ULL, t1 = 0ULL;
         CHECK(vphone_t8110_ap_shadow_rebuild(&sh, 0x800200000ULL, guest_l1, tcr_a0, 0ULL, sprr_el1, true, &ops, &t0, &t1), "wrap gl1");
         uint64_t a_gl1 = t0 >> 48;
-        CHECK(a_gl1 >= 1ULL && a_gl1 <= 253ULL && (a_gl1 & 1ULL) == 1ULL, "GL1 ASID must be odd: %llu", (unsigned long long)a_gl1);
+        CHECK(a_gl1 >= 32 && a_gl1 < 112, "GL1 ASID outside its bank: %llu", a_gl1);
         CHECK(vphone_t8110_ap_shadow_rebuild(&sh, 0x800200000ULL, guest_l1, tcr_a0, 0ULL, sprr_el1, false, &ops, &t0, &t1), "wrap el1 ro");
         uint64_t a_ro = t0 >> 48;
-        CHECK(a_ro >= 2ULL && a_ro <= 254ULL && (a_ro & 3ULL) == 2ULL, "EL1-RO ASID must be 4k+2: %llu", (unsigned long long)a_ro);
+        CHECK(a_ro >= 112 && (a_ro | 1ULL) < 208 && !(a_ro & 1ULL), "EL1-RO ASID pair: %llu", a_ro);
         CHECK(vphone_t8110_ap_shadow_rebuild(&sh, 0x800200000ULL, guest_l1, tcr_a0, 0ULL, sprr_el1_mut, false, &ops, &t0, &t1), "wrap el1 rw");
         uint64_t a_rw = t0 >> 48;
-        CHECK(a_rw >= 4ULL && a_rw <= 252ULL && (a_rw & 3ULL) == 0ULL, "EL1-RW ASID must be 4k+4: %llu", (unsigned long long)a_rw);
+        CHECK(a_rw >= 208 && (a_rw | 1ULL) < 256 && !(a_rw & 1ULL), "EL1-RW ASID pair: %llu", a_rw);
     }
 
     CHECK(sh.tlbi_needed, "tlbi_needed must latch before ASID pool wraps");
-    vphone_t8110_ap_shadow_reset_asids_after_tlbi(&sh, 1ULL);
-    CHECK(!sh.tlbi_needed && sh.next_asid_gl1 == 3ULL && sh.next_asid_el1_ro == 2ULL && sh.next_asid_el1_rw == 4ULL,
+    vphone_t8110_ap_shadow_reset_asids_after_tlbi(&sh, 32ULL);
+    CHECK(!sh.tlbi_needed && sh.next_asid_gl1 == 33 && sh.next_asid_el1_ro == 112 && sh.next_asid_el1_rw == 208,
           "reset_asids_after_tlbi mismatch");
 
     /* Deactivate restores exact guest TTBR0/TTBR1. */
@@ -201,7 +204,8 @@ static void test1_ap_shadow(void) {
           "direct rebuild 1 stats");
     CHECK(vphone_t8110_ap_shadow_rebuild_direct(&dsh, d_ram_base, d_l1, tcr_a0, 0ULL, sprr_el1, false, true,
                                                 d_ram, d_ram_base, d_ram_size, &dr0_2, &dr1_2), "direct rebuild cache hit");
-    CHECK(dsh.rebuilds == 1ULL && dsh.cache_hits == 1ULL && dr1_2 == dr1_1 && (dr0_2 >> 48) == 6ULL,
+    CHECK(dsh.rebuilds == 1ULL && dsh.cache_hits == 1ULL && dr1_2 == dr1_1 &&
+          (dr0_2 >> 48) == (dr0_1 >> 48) + 2ULL,
           "direct rebuild cache hit mismatch");
     vphone_t8110_ap_shadow_invalidate_cache(&dsh);
     CHECK(vphone_t8110_ap_shadow_rebuild_direct(&dsh, d_ram_base, d_l1, tcr_a0, 0ULL, sprr_el1, false, true,
@@ -269,6 +273,24 @@ static void test1_ap_shadow(void) {
                                                 u_ram, u_ram_base, u_ram_size, &ur0, &ur1),
           "H28 2-level T0SZ=28 direct rebuild");
     CHECK(ush.last_ttbr0_leaf_count == 1ULL, "expected 1 TTBR0 leaf under T0SZ=28");
+    /* Preallocated, empty L3 tables in a sparse shared region must not
+     * exhaust the bank. A subsequent fault must see newly populated PTEs. */
+    const uint64_t empty_pa = u_ram_base + 7ULL * VPHONE_T8110_SHADOW_PAGE_SIZE;
+    for (unsigned i = 0; i < 512; ++i) {
+        uv = empty_pa | 3ULL;
+        memcpy(u_ram + (u_t0_l2 - u_ram_base) + i * 8, &uv, sizeof(uv));
+    }
+    CHECK(vphone_t8110_ap_shadow_rebuild_direct(&ush, u_t0_l2, u_k_l1, tcr_t0sz28,
+                                                sprr_el0_user, sprr_el1, false, false,
+                                                u_ram, u_ram_base, u_ram_size, &ur0, &ur1) &&
+          ush.last_ttbr0_leaf_count == 0 && ush.last_pages_used == 4, "sparse TTBR0 tables");
+    uv = u_t0_l3 | 3ULL;
+    memcpy(u_ram + (u_t0_l2 - u_ram_base) + 511 * 8, &uv, sizeof(uv));
+    vphone_t8110_ap_shadow_invalidate_cache(&ush);
+    CHECK(vphone_t8110_ap_shadow_rebuild_direct(&ush, u_t0_l2, u_k_l1, tcr_t0sz28,
+                                                sprr_el0_user, sprr_el1, false, true,
+                                                u_ram, u_ram_base, u_ram_size, &ur0, &ur1) &&
+          ush.last_ttbr0_leaf_count == 1 && ush.last_pages_used == 5, "sparse TTBR0 refresh");
     free(u_ram);
 
     /* H28: 3-slot byte-exact incremental memcmp shadow cache (unchanged hit + single-PTE mutation). */
@@ -310,6 +332,24 @@ static void test1_ap_shadow(void) {
 static void test2_ap_guard_decoder_walker_and_vbar_stub(void) {
     vphone_t8110_decoded_insn_t dec;
 
+    vphone_t8110_ap_cpu_sysregs_t cpu = {
+        .sprr_config = 0xff, .sprr_umask0 = 0x40000, .sprr_umask1 = 0x40010,
+        .sprr_perm_el0 = 0x2010002030100000ULL,
+    };
+    uint64_t ro = cpu.sprr_perm_el0, rw = ro | (1ULL << 36);
+    CHECK(vphone_t8110_ap_el0_sprr_write_allowed(&cpu, rw), "EL0 data-const RO -> RW");
+    cpu.sprr_perm_el0 = rw;
+    CHECK(vphone_t8110_ap_el0_sprr_write_allowed(&cpu, ro), "EL0 data-const RW -> RO");
+    for (unsigned bit = 0; bit < 64; ++bit) {
+        CHECK(vphone_t8110_ap_el0_sprr_write_allowed(&cpu, rw ^ (1ULL << bit)) == (bit == 36),
+              "unexpected user SPRR change at bit %u", bit);
+    }
+    cpu.guarded = true;
+    CHECK(!vphone_t8110_ap_el0_sprr_write_allowed(&cpu, ro), "guarded write");
+    cpu.guarded = false;
+    cpu.sprr_umask0 = 0;
+    CHECK(!vphone_t8110_ap_el0_sprr_write_allowed(&cpu, ro), "unauthorized SPRR write");
+
     vphone_t8110_ap_decode_insn(0x00201420U, &dec);
     CHECK(dec.kind == VPHONE_T8110_INSN_GENTER && dec.imm == 0U, "decode genter #0");
     vphone_t8110_ap_decode_insn(0x00201421U, &dec);
@@ -339,6 +379,15 @@ static void test2_ap_guard_decoder_walker_and_vbar_stub(void) {
     vphone_t8110_ap_sysregs_t sr;
     vphone_t8110_ap_sysregs_profile_t prof = vphone_t8110_ap_sysregs_profile_full();
     vphone_t8110_ap_sysregs_init(&sr, &prof);
+    vphone_t8110_sysreg_trap_t bp = {.op0 = 3, .op1 = 6, .crn = 15, .crm = 0, .op2 = 4};
+    uint64_t bp_value = 0x123456789ULL;
+    CHECK(vphone_t8110_ap_sysregs_hook(&bp, &bp_value, &sr), "S3_6_C15_C0_4 write");
+    bp.is_read = true;
+    bp.cpu_id = 1;
+    CHECK(vphone_t8110_ap_sysregs_hook(&bp, &bp_value, &sr) && !bp_value, "per-core register isolation");
+    bp.cpu_id = 0;
+    CHECK(vphone_t8110_ap_sysregs_hook(&bp, &bp_value, &sr) && bp_value == 0x123456789ULL,
+          "S3_6_C15_C0_4 readback");
     vphone_t8110_decoded_insn_t wr_tpidr, rd_tpidr;
     vphone_t8110_ap_decode_insn(0xd51cd048U, &wr_tpidr);
     vphone_t8110_ap_decode_insn(0xd53cd049U, &rd_tpidr);
@@ -2854,6 +2903,180 @@ static void test3f_live_24a437_h31_agx_3d_and_display(const char *fw_dir, const 
            (unsigned long long)bs.sysreg_traps_handled);
 }
 
+/* ==================== Test 3G: Native APFS root and userspace ==================== */
+
+static void test3g_verify_staging(vphone_hv_session_t *session, vphone_t8110_board_t *board, const char *dir) {
+    vphone_t8110_boot_layout_t layout;
+    CHECK(vphone_hv_session_get_t8110_boot_layout(session, &layout), "3G missing boot layout");
+    CHECK(!layout.ramdisk_pa && !layout.ramdisk_size && layout.root_hash_present,
+          "3G requires a disk root and SSV authentication blob");
+    const uint8_t *ram = vphone_t8110_ram_bytes(vphone_t8110_board_ram(board));
+    const char *args = (const char *)ram + (layout.boot_args_pa - layout.ram_base) + 0x6c;
+    CHECK(strcmp(args, VPHONE_T8110_ROOTFS_BOOT_ARGS) == 0, "3G unexpected boot arguments %s", args);
+    const vphone_t8110_boot_region_t *tc = NULL, *dt = NULL;
+    for (uint32_t i = 0; i < layout.region_count; ++i) {
+        const vphone_t8110_boot_region_t *r = &layout.regions[i];
+        if (!strcmp(r->name, "TrustCache")) tc = r;
+        if (!strcmp(r->name, "DeviceTree")) dt = r;
+    }
+    CHECK(tc && dt, "3G missing TrustCache or DeviceTree");
+    vphone_dt_node_t *tree = vphone_dt_parse(ram + (dt->pa - layout.ram_base), dt->payload_bytes);
+    CHECK(tree, "3G bad serialized DeviceTree");
+    vphone_dt_node_t *chosen = vphone_dt_find(tree, "chosen");
+    vphone_dt_node_t *map = chosen ? vphone_dt_find(chosen, "memory-map") : NULL;
+    CHECK(map && !vphone_dt_prop_len(map, "RAMDisk"), "3G unexpected RAMDisk or missing memory-map");
+    uint32_t len = 0;
+    const uint8_t *range = vphone_dt_prop(map, "TrustCache", &len);
+    uint64_t expected[] = {tc->pa, tc->length};
+    CHECK(range && len == sizeof(expected) && !memcmp(range, expected, len), "3G TrustCache DT range");
+    char path[PATH_MAX], snapshot[160];
+    size_t size = 0;
+    snprintf(path, sizeof(path), "%s/all_volumes.trustcache.raw", dir);
+    uint8_t *bytes = vphone_fw_load_raw_or_im4p(path, &size);
+    const uint8_t *staged = ram + (tc->pa - layout.ram_base);
+    const uint32_t header[] = {1, 8};
+    CHECK(bytes && size == 94128 && layout.trustcache_entries == 3921 &&
+          tc->payload_bytes == size + sizeof(header) && !memcmp(staged, header, sizeof(header)) &&
+          !memcmp(staged + sizeof(header), bytes, size), "3G combined TrustCache changed during staging");
+    free(bytes);
+    snprintf(path, sizeof(path), "%s/root_hash.raw", dir);
+    bytes = vphone_fw_load_raw_or_im4p(path, &size);
+    const uint8_t *blob = vphone_dt_prop(chosen, "system-volume-auth-blob", &len);
+    CHECK(bytes && blob && size == 208 && len == size && !memcmp(blob, bytes, size) &&
+          vphone_t8110_format_root_snapshot_name(bytes, size, snapshot, sizeof(snapshot)),
+          "3G SSV root hash mismatch");
+    free(bytes);
+    const uint8_t *name = vphone_dt_prop(chosen, "root-snapshot-name", &len);
+    CHECK(name && len == strlen(snapshot) + 1 && !memcmp(name, snapshot, len), "3G snapshot name mismatch");
+    vphone_dt_free(tree);
+}
+
+/* The driver's fixed UART prefix fills during native boot. Keep complete lines
+ * for the duration of the test, including late APFS and process messages. */
+typedef struct {
+    pthread_mutex_t lock;
+    char line[2048];
+    size_t used;
+    bool dump, root, validated, system, preboot, cache, launchd, data, child, io_failure, fatal;
+    bool sealed, data_protection, missing_gigalocker;
+    unsigned launchd_lines;
+} rootfs_log_t;
+
+static void test3g_uart(uint8_t byte, void *ctx) {
+    rootfs_log_t *log = ctx;
+    pthread_mutex_lock(&log->lock);
+    if (byte == '\n') {
+        char *line = log->line;
+        line[log->used] = 0;
+        log->used = 0;
+        if (log->dump) fprintf(stderr, "%s\n", line);
+        if (strstr(line, "BSD root: disk0s1,")) log->root = true;
+        if (strstr(line, "disk1s1 successfully validated on-disk root hash")) log->validated = true;
+        if (strstr(line, "disk1s1 mount-complete volume ")) log->system = true;
+        if (strstr(line, "mount-complete volume Preboot, requested by: launchd (pid 1)")) log->preboot = true;
+        if (strstr(line, "dyld[1]: dyld cache mapped system-wide")) log->cache = true;
+        if (strstr(line, "com.apple.xpc.launchd|")) log->launchd_lines++;
+        if (strstr(line, "com.apple.xpc.launchd|") && strstr(line, "hello, launchd UUID:")) log->launchd = true;
+        if (strstr(line, "mount-complete volume Data,")) log->data = true;
+        if (strstr(line, "disk1s1 on / (apfs, sealed,") && strstr(line, "read-only")) log->sealed = true;
+        if (log->launchd && strstr(line, "mount-complete volume ") && strstr(line, "requested by: mount_apfs (pid ") &&
+            (strstr(line, "parent: mount (pid ") || strstr(line, "parent: launchd (pid 1)"))) log->child = true;
+        if (strstr(line, "com.apple.xpc.launchd|") && strstr(line, "(data-protection)")) log->data_protection = true;
+        if (strstr(line, "init_data_protection: Gigalocker file") && strstr(line, "doesn't exist"))
+            log->missing_gigalocker = true;
+        if (strstr(line, "PRPEntryCount") || strstr(line, "disk1: resource shortage") ||
+            (strstr(line, "NVMe") && (strstr(line, "timed out") || strstr(line, "I/O timeout")))) log->io_failure = true;
+        if (strstr(line, "Library not loaded:") || strstr(line, "initproc exited") ||
+            strstr(line, "initproc failed to start")) log->fatal = true;
+    } else if (byte && byte != '\r' && log->used + 1 < sizeof(log->line)) {
+        log->line[log->used++] = (char)byte;
+    }
+    pthread_mutex_unlock(&log->lock);
+}
+
+static void test3g_native_rootfs(const char *dir, const char *worker, int run, int repeat) {
+    char path[PATH_MAX], err[256] = "";
+    struct stat before, after;
+    int n = snprintf(path, sizeof(path), "%s/Disk.img", dir);
+    CHECK(n > 0 && (size_t)n < sizeof(path), "3G disk path too long");
+    if (stat(path, &before) != 0) {
+        CHECK(errno == ENOENT, "3G stat %s: %s", path, strerror(errno));
+        printf("[SKIP] Test 3G missing %s\n", path);
+        return;
+    }
+    CHECK(worker && *worker, "3G requires --worker <path-to-vphone-hv>");
+    live_exit_t ex = {.lock = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .code = -1};
+    vphone_hv_config_t cfg = {
+        .board_kind = VPHONE_HV_BOARD_T8110_D16AP, .fw_dir = dir,
+        .t8110_direct_boot = true, .t8110_rootfs = true,
+        .t8110_dcp_live_worker = true, .t8110_gfx_live_worker = true, .t8110_worker_exe = worker,
+        .cpu_count = VPHONE_T8110_CPU_CORE_COUNT, .memory_bytes = VPHONE_T8110_ROOTFS_DRAM,
+        .net_fd = -1, .gdb_port = -1, .headless = true, .on_exit = live_on_exit, .on_exit_ctx = &ex,
+    };
+    vphone_hv_session_t *s = vphone_hv_session_create(&cfg, err, sizeof(err));
+    CHECK(s, "3G create: %s", err);
+    vphone_t8110_board_t *board = vphone_hv_session_get_t8110_board(s);
+    CHECK(board, "3G missing board");
+    test3g_verify_staging(s, board, dir);
+    rootfs_log_t log = {.lock = PTHREAD_MUTEX_INITIALIZER, .dump = getenv("T8110_H32_DUMP_UART") != NULL};
+    vphone_t8110_uart_set_tx_cb(vphone_t8110_board_uart(board), test3g_uart, &log);
+    CHECK(vphone_hv_session_start(s) == 0, "3G start failed");
+    uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC), since = 0;
+    bool stable = false;
+    unsigned initial_lines = 0;
+    while (vphone_hv_session_is_running(s)) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        pthread_mutex_lock(&log.lock);
+        bool reached = log.root && log.validated && log.system && log.preboot && log.cache &&
+                       log.launchd && log.sealed && log.data && log.child;
+        if (reached && !since) {
+            since = now;
+            initial_lines = log.launchd_lines;
+        }
+        bool progress = log.launchd_lines > initial_lines;
+        pthread_mutex_unlock(&log.lock);
+        if (since && progress && now - since >= 10000000000ULL) { stable = true; break; }
+        if (now - start >= 300000000000ULL) break;
+        usleep(100000);
+    }
+    vphone_hv_session_stop(s);
+    vphone_t8110_ap_guard_stats_t gs = {0};
+    vphone_t8110_board_stats_t bs = {0};
+    bool have_stats = vphone_hv_session_get_t8110_boot_stats(s, &gs);
+    vphone_t8110_board_get_stats(board, &bs);
+    unsigned cores = 0;
+    for (unsigned i = 0; i < VPHONE_T8110_CPU_CORE_COUNT; ++i) {
+        vphone_t8110_ap_cpu_sysregs_t cpu;
+        if (vphone_t8110_ap_sysregs_snapshot_cpu(vphone_t8110_board_ap_sysregs(board), i, &cpu) &&
+            cpu.genter_count && cpu.gexit_count) cores++;
+    }
+    vphone_hv_session_destroy(s);
+    pthread_mutex_destroy(&log.lock);
+    pthread_mutex_destroy(&ex.lock);
+    pthread_cond_destroy(&ex.cv);
+    CHECK(stat(path, &after) == 0 && before.st_ino == after.st_ino && before.st_size == after.st_size &&
+          before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec &&
+          before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec, "3G source image changed");
+    fprintf(stderr, "[3G %d/%d] cores=%u root=%d validated=%d system=%d preboot_by_launchd=%d cache=%d launchd=%d data=%d "
+            "child=%d sealed=%d data_protection=%d missing_gigalocker=%d stable=%d io_failure=%d fatal=%d "
+            "ans=(r=%llu w=%llu errors=%llu queue=%llu) el0=(svc=%llu faults=%llu) "
+            "unhandled_mmio=%llu sysreg_unhandled=%llu exit=%d reason=%s stop=%s pc=0x%llx panic=\"%s\"\n",
+            run, repeat, cores, log.root, log.validated, log.system, log.preboot, log.cache, log.launchd, log.data,
+            log.child, log.sealed, log.data_protection, log.missing_gigalocker,
+            stable, log.io_failure, log.fatal, bs.ans_nvme_reads, bs.ans_nvme_writes,
+            bs.ans_nvme_io_errors, bs.ans_nvme_queue_errors, gs.el0_svc_count, gs.el0_fault_count,
+            bs.unhandled_mmio, bs.sysreg_traps_unhandled, ex.code, ex.reason, gs.last_stop_reason,
+            gs.last_stop_pc, gs.panic_message);
+    CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD, "3G worker leak");
+    CHECK(stable && ex.exited && ex.code == 0 && have_stats && cores == VPHONE_T8110_CPU_CORE_COUNT &&
+          bs.ans_rtkit_ready && bs.ans_nvme_reads && !bs.ans_nvme_io_errors && !bs.ans_nvme_queue_errors &&
+          !bs.unhandled_mmio && !bs.sysreg_traps_unhandled && !bs.gfx_changed_text_pages &&
+          gs.el0_svc_count && strcmp(gs.last_stop_reason, "stopped") == 0 &&
+          !gs.panic_message[0] && !log.io_failure && !log.fatal,
+          "Test 3G native userspace incomplete (set T8110_H32_DUMP_UART=1 for the full guest log)");
+    printf("[PASS] Test 3G native APFS root, launchd PID 1, mount_apfs child and Data stable for 10 s\n");
+}
+
 int main(int argc, char **argv) {
     const char *fw_dir = NULL;
     const char *worker_exe = NULL;
@@ -2864,6 +3087,7 @@ int main(int argc, char **argv) {
     bool only_3d = false;
     bool only_3e = false;
     bool only_3f = false;
+    bool only_3g = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc) {
@@ -2881,6 +3105,8 @@ int main(int argc, char **argv) {
             only_3e = true;
         } else if (strcmp(argv[i], "--only-3f") == 0) {
             only_3f = true;
+        } else if (strcmp(argv[i], "--only-3g") == 0) {
+            only_3g = true;
         } else if (!fw_dir) {
             fw_dir = argv[i];
         }
@@ -2907,7 +3133,7 @@ int main(int argc, char **argv) {
         if (r > 1) repeat = r;
     }
 
-    bool filtered = only_3d || only_3e || only_3f;
+    bool filtered = only_3d || only_3e || only_3f || only_3g;
     if (!filtered) {
         test1_ap_shadow();
         test2_ap_guard_decoder_walker_and_vbar_stub();
@@ -2932,9 +3158,9 @@ int main(int argc, char **argv) {
         if (!filtered || only_3f) {
             test3f_live_24a437_h31_agx_3d_and_display(fw_dir, worker_exe, r, repeat, export_h31_png);
         }
+        if (!filtered || only_3g) test3g_native_rootfs(fw_dir, worker_exe, r, repeat);
     }
 
-    printf("T8110BootTests: ALL TESTS PASSED (arm_init gate + %d live H27 BSD-root + %d live H28 EL0 launchd + %d live H29 display + %d live H30 AGX Compute + %d live H31 AGX 3D+Metal run%s)\n",
-           repeat, repeat, repeat, repeat, repeat, repeat == 1 ? "" : "s");
+    printf("T8110BootTests: completed %d iteration(s)\n", repeat);
     return 0;
 }

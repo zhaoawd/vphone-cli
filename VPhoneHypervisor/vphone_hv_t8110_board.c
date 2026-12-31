@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 /* ==================== Helpers ==================== */
@@ -1006,6 +1007,7 @@ typedef struct {
 #define T8110_NVME_MAX_TAGS     64U
 #define T8110_NVME_AUX_SLOTS    256U
 #define T8110_NVME_BLOCK_BYTES  4096U
+#define T8110_NVME_MDTS         7U  /* CAP.MPSMIN = 0. 128 x 4 KiB per I/O. */
 #define T8110_NVME_BOOT_MAGIC   0xde71ce55U
 
 typedef struct {
@@ -1110,6 +1112,14 @@ typedef struct {
     uint16_t cq_phase;
 } nvme_queue_t;
 
+/* One workspace per controller. The board lock serializes the synchronous
+ * transfers, so no iovec array has to live on the vCPU's exception stack. */
+#define T8110_NVME_DMA_LIMIT 512U
+typedef struct {
+    struct iovec iov[T8110_NVME_DMA_LIMIT];
+    unsigned count;
+} ans_dma_t;
+
 typedef struct {
     uint32_t     cc;
     uint32_t     aqa;
@@ -1128,6 +1138,7 @@ typedef struct {
     bool         irq_level;
     nvme_queue_t admin_q;
     nvme_queue_t io_q;
+    ans_dma_t    dma;
     uint32_t     features[32];
     uint32_t     aux_count;
     uint64_t     aux_ipa[T8110_NVME_AUX_SLOTS];
@@ -1141,6 +1152,8 @@ typedef struct {
     uint64_t     cmds_total;
     uint64_t     reads_total;
     uint64_t     writes_total;
+    uint64_t     io_errors;
+    uint64_t     queue_errors;
     bool         trace;
 } ans_nvme_state_t;
 
@@ -3058,84 +3071,173 @@ static uint8_t *t8110_build_default_gpt_image(size_t size_bytes) {
 
 /* ==================== ANS2/ANS3 Linear-SQ NVMe + NVMMU ==================== */
 
-static bool ans_ram_rw(const vphone_t8110_ram_t *ram, uint64_t pa, void *buf, size_t len, bool write_to_ram) {
-    if (!ram || !buf || len == 0U) return false;
+static uint8_t *ans_ram_range(const vphone_t8110_ram_t *ram, uint64_t pa, size_t len) {
+    if (!ram || !len) return NULL;
     uint8_t *bytes = vphone_t8110_ram_bytes(ram);
-    uint64_t base = vphone_t8110_ram_base(ram);
-    uint64_t size = vphone_t8110_ram_size(ram);
-    if (!bytes || pa < base || (uint64_t)len > size || pa - base > size - (uint64_t)len) return false;
-    if (write_to_ram) memcpy(bytes + (pa - base), buf, len);
-    else memcpy(buf, bytes + (pa - base), len);
+    const uint64_t base = vphone_t8110_ram_base(ram), size = vphone_t8110_ram_size(ram);
+    if (!bytes || pa < base || len > size || pa - base > size - len) return NULL;
+    return bytes + (pa - base);
+}
+
+/* Snapshot the entire transfer before touching the destination. In particular,
+ * a bad last descriptor must leave both earlier pages and the namespace intact. */
+static bool ans_dma_add(const vphone_t8110_ram_t *ram, ans_dma_t *dma, uint64_t pa, size_t len) {
+    uint8_t *ptr = ans_ram_range(ram, pa, len);
+    if (!ptr || dma->count == T8110_NVME_DMA_LIMIT) return false;
+    dma->iov[dma->count++] = (struct iovec){ .iov_base = ptr, .iov_len = len };
     return true;
 }
 
-static bool ans_disk_rw_locked(ans_nvme_state_t *n, uint64_t byte_off, uint8_t *buf, size_t len, bool is_write) {
-    if (len == 0U || byte_off > n->disk_size || (uint64_t)len > n->disk_size - byte_off) return false;
-    if (is_write && n->disk_readonly) return false;
-    if (n->disk_fd >= 0) {
-        size_t done = 0U;
-        while (done < len) {
-            ssize_t r = is_write
-                ? pwrite(n->disk_fd, buf + done, len - done, (off_t)(byte_off + done))
-                : pread(n->disk_fd, buf + done, len - done, (off_t)(byte_off + done));
-            if (r <= 0) {
-                if (r < 0 && errno == EINTR) continue;
-                return false;
-            }
-            done += (size_t)r;
-        }
-        return true;
+/* Return the NVMe generic completion status, before adding the phase bit. */
+static uint16_t ans_map_prp(const vphone_t8110_ram_t *ram, ans_dma_t *dma, uint32_t cc,
+                            uint64_t prp1, uint64_t prp2, size_t len) {
+    const uint32_t mps = (cc >> 7) & 0xfU;
+    if (mps > 2U) return 0x02U;
+    if (prp1 & 3U) return 0x13U; /* Invalid PRP offset. */
+    const size_t page = 4096U << mps, mask = page - 1U;
+    size_t first = page - (prp1 & mask);
+    if (first > len) first = len;
+    if (!ans_dma_add(ram, dma, prp1, first)) return 0x04U;
+    len -= first;
+    if (!len) return 0U;
+    if (len <= page) {
+        if (prp2 & mask) return 0x13U;
+        return ans_dma_add(ram, dma, prp2, len) ? 0U : 0x04U;
     }
-    if (!n->disk_mem) return false;
-    if (is_write) memcpy(n->disk_mem + byte_off, buf, len);
-    else memcpy(buf, n->disk_mem + byte_off, len);
+
+    /* The first PRP list can begin at a QWORD offset within its page. */
+    if (prp2 & 7U) return 0x13U;
+    uint64_t list = prp2;
+    while (len) {
+        const uint8_t *slot = ans_ram_range(ram, list, 8U);
+        if (!slot) return 0x04U;
+        uint64_t addr = t8110_get_le64(slot);
+        if (addr & mask) return 0x13U;
+        if ((list & mask) == page - 8U && len > page) {
+            list = addr; /* Last slot in a non-final list links to the next page. */
+            continue;
+        }
+        size_t chunk = len < page ? len : page;
+        if (!ans_dma_add(ram, dma, addr, chunk)) return 0x04U;
+        list += 8U;
+        len -= chunk;
+    }
+    return 0U;
+}
+
+/* Address subtype only. A segment link terminates its list, and the final
+ * segment contains only data descriptors. Bound traversal even for cycles. */
+static uint16_t ans_map_sgl(const vphone_t8110_ram_t *ram, ans_dma_t *dma,
+                            const uint8_t *desc, size_t remaining) {
+    uint32_t slots = 1U;
+    bool last_segment = false;
+    for (unsigned i = 0; i < T8110_NVME_DMA_LIMIT; i++) {
+        uint8_t raw[16];
+        memcpy(raw, desc, sizeof(raw));
+        const uint64_t addr = t8110_get_le64(raw);
+        const uint32_t len = t8110_get_le32(raw + 8);
+        if (raw[15] == 0x00U) { /* Data Block */
+            if (!len || len > remaining) return 0x0fU; /* Invalid data SGL length. */
+            if (!ans_dma_add(ram, dma, addr, len)) return 0x04U;
+            remaining -= len;
+            if (--slots == 0U) {
+                if (i && !last_segment) return 0x0dU; /* Missing segment link. */
+                return remaining ? 0x0fU : 0U;
+            }
+            desc += 16U;
+        } else if (raw[15] == 0x20U || raw[15] == 0x30U) { /* Segment / Last Segment */
+            if (slots != 1U || last_segment || !len || (addr & 0xfU) || (len & 0xfU)) return 0x0dU;
+            slots = len / 16U;
+            if (slots >= T8110_NVME_DMA_LIMIT - i) return 0x0eU; /* Invalid descriptor count. */
+            desc = ans_ram_range(ram, addr, len);
+            if (!desc) return 0x04U;
+            last_segment = raw[15] == 0x30U;
+        } else {
+            return 0x11U; /* Unsupported descriptor type or subtype. */
+        }
+    }
+    return 0x0eU;
+}
+
+static void ans_dma_copy(const ans_dma_t *dma, uint8_t *buf, bool to_guest_ram) {
+    for (unsigned i = 0; i < dma->count; i++) {
+        const struct iovec *v = &dma->iov[i];
+        if (to_guest_ram) memcpy(v->iov_base, buf, v->iov_len);
+        else memcpy(buf, v->iov_base, v->iov_len);
+        buf += v->iov_len;
+    }
+}
+
+static uint16_t ans_admin_dma(vphone_t8110_board_t *board, const uint8_t sqe[64], uint8_t *buf, size_t len) {
+    if ((sqe[1] >> 6) != 0U || t8110_get_le64(sqe + 16)) return 0x02U;
+    ans_nvme_state_t *n = &board->ans_nvme;
+    n->dma.count = 0;
+    uint16_t status = ans_map_prp(board->ram, &n->dma, n->cc, t8110_get_le64(sqe + 24),
+                                  t8110_get_le64(sqe + 32), len);
+    if (!status) ans_dma_copy(&n->dma, buf, true);
+    return status;
+}
+
+static bool ans_file_rw(int fd, off_t off, ans_dma_t *dma, bool is_write) {
+    /* The file size and every vector have already been checked. Advance
+     * through short transfers without allocating a per-command bounce buffer. */
+    unsigned i = 0;
+    while (i < dma->count) {
+        struct iovec *v = &dma->iov[i];
+        int count = (int)(dma->count - i);
+        ssize_t n = is_write ? pwritev(fd, v, count, off) : preadv(fd, v, count, off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        off += n;
+        size_t used = (size_t)n;
+        while (i < dma->count && used >= dma->iov[i].iov_len) used -= dma->iov[i++].iov_len;
+        if (used) {
+            if (i == dma->count) return false;
+            dma->iov[i].iov_base = (uint8_t *)dma->iov[i].iov_base + used;
+            dma->iov[i].iov_len -= used;
+        }
+    }
     return true;
 }
 
-static bool ans_prp_dma_locked(const vphone_t8110_ram_t *ram, uint32_t cc,
-                               uint64_t prp1, uint64_t prp2,
-                               uint8_t *buf, size_t total_len, bool to_guest_ram) {
-    if (total_len == 0U) return true;
-    uint32_t mps = (cc >> 7) & 0xfU;
-    if (mps > 4U) mps = 0U;
-    const uint64_t page_sz = 4096ULL << mps;
+static bool ans_file_flush(int fd) {
+    int result;
+    do { result = fsync(fd); } while (result < 0 && errno == EINTR);
+    return result == 0;
+}
 
-    size_t pos = 0U;
-    uint64_t off_in_page = prp1 & (page_sz - 1ULL);
-    size_t chunk = (size_t)(page_sz - off_in_page);
-    if (chunk > total_len) chunk = total_len;
-    if (!ans_ram_rw(ram, prp1, buf, chunk, to_guest_ram)) return false;
-    pos += chunk;
-    if (pos >= total_len) return true;
+static uint16_t ans_namespace_rw_locked(vphone_t8110_board_t *board, const uint8_t sqe[64],
+                                        bool nvram, bool is_write) {
+    ans_nvme_state_t *n = &board->ans_nvme;
+    const uint64_t lba = t8110_get_le64(sqe + 40);
+    const uint32_t blocks = (uint32_t)t8110_get_le16(sqe + 48) + 1U;
+    const uint64_t capacity = (nvram ? sizeof(n->nvram_ns) : n->disk_size) / T8110_NVME_BLOCK_BYTES;
+    /* Check in LBAs first, before converting an untrusted 64-bit LBA to bytes. */
+    if (lba >= capacity || blocks > capacity - lba) return 0x0080U;
+    if (blocks > (1U << T8110_NVME_MDTS)) return 0x0002U;
+    if (is_write && !nvram && n->disk_readonly) return 0x0020U;
+    const uint64_t offset = lba * T8110_NVME_BLOCK_BYTES;
+    const size_t len = (size_t)blocks * T8110_NVME_BLOCK_BYTES;
+    const unsigned psdt = sqe[1] >> 6;
+    /* Neither namespace defines a metadata or protection information format. */
+    if (psdt == 3U || t8110_get_le64(sqe + 16) || (sqe[51] & 0x3cU)) return 0x0002U;
+    n->dma.count = 0;
+    uint16_t status = psdt ? ans_map_sgl(board->ram, &n->dma, sqe + 24, len)
+                           : ans_map_prp(board->ram, &n->dma, n->cc, t8110_get_le64(sqe + 24),
+                                         t8110_get_le64(sqe + 32), len);
+    if (status) return status;
 
-    size_t rem = total_len - pos;
-    if (rem <= (size_t)page_sz) {
-        return ans_ram_rw(ram, prp2, buf + pos, rem, to_guest_ram);
+    if (!nvram && n->disk_fd >= 0) {
+        if (!ans_file_rw(n->disk_fd, (off_t)offset, &n->dma, is_write)) return 0x0004U;
+        if (is_write && (sqe[51] & 0x40U) && !ans_file_flush(n->disk_fd)) return 0x0004U; /* FUA */
+    } else {
+        uint8_t *mem = nvram ? n->nvram_ns : n->disk_mem;
+        if (!mem) return 0x0004U;
+        ans_dma_copy(&n->dma, mem + offset, !is_write);
     }
-
-    /* PRP2 points to a PRP list page (array of uint64_t guest PAs, possibly chained). */
-    uint64_t list_pa = prp2;
-    uint32_t max_hops = 16U;
-    while (pos < total_len && max_hops-- > 0U) {
-        uint64_t list_off = list_pa & (page_sz - 1ULL);
-        uint32_t entries_in_page = (uint32_t)((page_sz - list_off) / 8ULL);
-        if (entries_in_page == 0U) return false;
-        for (uint32_t i = 0U; i < entries_in_page && pos < total_len; i++) {
-            uint8_t raw8[8];
-            if (!ans_ram_rw(ram, list_pa + (uint64_t)i * 8ULL, raw8, 8U, false)) return false;
-            uint64_t entry_pa = t8110_get_le64(raw8);
-            size_t left = total_len - pos;
-            if (i + 1U == entries_in_page && left > (size_t)page_sz) {
-                /* Last slot chains to next PRP list page. */
-                list_pa = entry_pa;
-                break;
-            }
-            size_t n = (left < (size_t)page_sz) ? left : (size_t)page_sz;
-            if (!ans_ram_rw(ram, entry_pa, buf + pos, n, to_guest_ram)) return false;
-            pos += n;
-        }
-    }
-    return pos == total_len;
+    if (is_write) n->writes_total++;
+    else n->reads_total++;
+    return 0;
 }
 
 static bool ans_nvme_irq_pending_locked(const ans_nvme_state_t *n) {
@@ -3145,31 +3247,28 @@ static bool ans_nvme_irq_pending_locked(const ans_nvme_state_t *n) {
     return false;
 }
 
-static bool ans_nvme_post_cqe_locked(const vphone_t8110_ram_t *ram, nvme_queue_t *q,
+static void ans_nvme_post_cqe_locked(uint8_t *cqe, nvme_queue_t *q,
                                      uint16_t sq_id, uint16_t cid, uint32_t cdw0, uint16_t status) {
-    if (!q || !q->active || q->cq_depth == 0U) return false;
-    uint8_t cqe[16];
-    memset(cqe, 0, sizeof(cqe));
     t8110_put_le32(cqe + 0, cdw0);
+    t8110_put_le32(cqe + 4, 0);
     t8110_put_le16(cqe + 8, (uint16_t)q->sq_head);
     t8110_put_le16(cqe + 10, sq_id);
     t8110_put_le16(cqe + 12, cid);
-    t8110_put_le16(cqe + 14, (uint16_t)((status << 1) | (q->cq_phase & 1U)));
-    uint64_t dst = q->cq_base + (uint64_t)q->cq_tail * 16ULL;
-    if (!ans_ram_rw(ram, dst, cqe, sizeof(cqe), true)) return false;
+    /* Publish the phase last, after payload DMA and all other completion fields. */
+    atomic_store_explicit((_Atomic uint16_t *)(cqe + 14), (uint16_t)((status << 1) | q->cq_phase),
+                          memory_order_release);
     q->cq_tail = (q->cq_tail + 1U) % q->cq_depth;
     if (q->cq_tail == 0U) q->cq_phase ^= 1U;
-    return true;
 }
 
-static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin, uint16_t tag, const uint8_t sqe[64]) {
+static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin, uint16_t tag,
+                                     const uint8_t sqe[64], uint8_t *cqe) {
     ans_nvme_state_t *n = &board->ans_nvme;
     nvme_queue_t *q = is_admin ? &n->admin_q : &n->io_q;
     const uint8_t  opc   = sqe[0];
     const uint16_t cid   = t8110_get_le16(sqe + 2);
     const uint32_t nsid  = t8110_get_le32(sqe + 4);
     const uint64_t prp1  = t8110_get_le64(sqe + 24);
-    const uint64_t prp2  = t8110_get_le64(sqe + 32);
     const uint32_t cdw10 = t8110_get_le32(sqe + 40);
     const uint32_t cdw11 = t8110_get_le32(sqe + 44);
     const uint32_t cdw12 = t8110_get_le32(sqe + 48);
@@ -3200,7 +3299,9 @@ static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin,
                 memcpy(page + 4,  "VPHONE-T8110-ANS2", 17U);
                 memcpy(page + 24, "APPLE SSD AP0128Q", 17U);
                 memcpy(page + 64, "24A43700", 8U);
-                page[77] = 5U; /* MDTS = 2^5 * 4 KiB = 128 KiB */
+                /* With MDTS=5 the guest reported PRPEntryCount on a 256 KiB cache read.
+                 * MDTS=7 yielded 256 and 512 KiB commands with the same CC.MPS=0. */
+                page[77] = T8110_NVME_MDTS;
                 t8110_put_le32(page + 80, 0x00010300U); /* VER = 1.3.0 */
                 page[512] = 0x66U; /* SQES: 64 B */
                 page[513] = 0x44U; /* CQES: 16 B */
@@ -3208,6 +3309,7 @@ static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin,
                 t8110_put_le32(page + 516, 1U);  /* NN = 1 namespace */
                 t8110_put_le16(page + 520, 0x0004U); /* ONCS: DSM supported */
                 page[525] = 0x01U; /* VWC present */
+                t8110_put_le32(page + 536, 1U); /* SGLS: unkeyed SGLs for NVM commands. */
             } else if (cns == 0U && (nsid == 1U || nsid == 0xffffffffU)) {
                 /* Identify Namespace 1 (4 KiB LBA) */
                 uint64_t nblocks = n->disk_size / (uint64_t)T8110_NVME_BLOCK_BYTES;
@@ -3232,11 +3334,7 @@ static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin,
             } else {
                 status = 0x0002U; /* Invalid Field in Command */
             }
-            if (status == 0U && prp1 != 0ULL) {
-                if (!ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, page, sizeof(page), true)) {
-                    status = 0x0004U; /* Data Transfer Error */
-                }
-            }
+            if (status == 0U) status = ans_admin_dma(board, sqe, page, sizeof(page));
             break;
         }
         case 0x05U: { /* Create I/O Completion Queue */
@@ -3288,14 +3386,9 @@ static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin,
             break;
         }
         case 0x02U: { /* Get Log Page */
-            uint32_t numdw = ((cdw10 >> 16) & 0xfffU) + 1U;
-            size_t len = (size_t)numdw * 4U;
-            if (len > 4096U) len = 4096U;
-            uint8_t zero[4096];
-            memset(zero, 0, len);
-            if (prp1 != 0ULL && !ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, zero, len, true)) {
-                status = 0x0004U;
-            }
+            const size_t len = ((cdw10 >> 16) + 1U) * 4U;
+            uint8_t zero[4096] = {0};
+            status = (cdw11 & 0xffffU) || len > sizeof(zero) ? 0x02U : ans_admin_dma(board, sqe, zero, len);
             break;
         }
         case 0x0cU: /* Asynchronous Event Request: hold without immediate completion */
@@ -3303,15 +3396,11 @@ static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin,
         case 0x18U: /* Keep Alive */
             break;
         default:
-            /* Apple vendor-specific admin opcodes (>= 0xc0): return success (zeroed page if read). */
-            if (opc >= 0xc0U) {
-                if ((opc & 3U) == 2U && prp1 != 0ULL) {
-                    uint8_t zero[4096];
-                    memset(zero, 0, sizeof(zero));
-                    (void)ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, zero, 4096U, true);
-                }
-                status = 0U;
-            } else {
+            /* Existing vendor read model returns one zeroed page. */
+            if (opc >= 0xc0U && (opc & 3U) == 2U) {
+                uint8_t zero[4096] = {0};
+                status = ans_admin_dma(board, sqe, zero, sizeof(zero));
+            } else if (opc < 0xc0U || (opc & 3U) != 0U) {
                 status = 0x0001U; /* Invalid Command Opcode */
             }
             break;
@@ -3323,91 +3412,77 @@ static void ans_nvme_exec_cmd_locked(vphone_t8110_board_t *board, bool is_admin,
             status = 0x000bU; /* Invalid Namespace or Format */
         } else if (opc == 0x00U) {
             /* Flush */
-            if (!is_nvram_ns && n->disk_fd >= 0 && !n->disk_readonly) (void)fsync(n->disk_fd);
-            status = 0U;
+            if (!is_nvram_ns && n->disk_fd >= 0 && !n->disk_readonly && !ans_file_flush(n->disk_fd))
+                status = 0x0004U;
         } else if (opc == 0x09U) {
             /* Dataset Management (Trim/Deallocate): no-op success */
             status = 0U;
         } else if (opc == 0x02U || opc == 0x01U) {
-            bool is_write = (opc == 0x01U);
-            uint64_t lba = (uint64_t)cdw10 | ((uint64_t)cdw11 << 32);
-            uint32_t nblocks = (cdw12 & 0xffffU) + 1U;
-            uint64_t byte_off = lba * (uint64_t)T8110_NVME_BLOCK_BYTES;
-            size_t total_len = (size_t)nblocks * (size_t)T8110_NVME_BLOCK_BYTES;
-            if (is_nvram_ns) {
-                if (byte_off > sizeof(n->nvram_ns) || (uint64_t)total_len > sizeof(n->nvram_ns) - byte_off) {
-                    status = 0x0080U;
-                } else if (is_write) {
-                    if (!ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, n->nvram_ns + byte_off, total_len, false)) {
-                        status = 0x0004U;
-                    } else {
-                        n->writes_total++;
-                    }
-                } else {
-                    if (!ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, n->nvram_ns + byte_off, total_len, true)) {
-                        status = 0x0004U;
-                    } else {
-                        n->reads_total++;
-                    }
-                }
-            } else if (is_write && n->disk_readonly) {
-                status = 0x0020U; /* Namespace Write Protected */
-            } else if (nblocks > 256U || byte_off > n->disk_size || (uint64_t)total_len > n->disk_size - byte_off) {
-                status = 0x0080U; /* LBA Out of Range */
-            } else {
-                uint8_t *tmp = malloc(total_len);
-                if (!tmp) {
-                    status = 0x0006U; /* Internal Error */
-                } else {
-                    if (is_write) {
-                        if (!ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, tmp, total_len, false) ||
-                            !ans_disk_rw_locked(n, byte_off, tmp, total_len, true)) {
-                            status = 0x0004U;
-                        } else {
-                            n->writes_total++;
-                        }
-                    } else {
-                        if (!ans_disk_rw_locked(n, byte_off, tmp, total_len, false) ||
-                            !ans_prp_dma_locked(board->ram, n->cc, prp1, prp2, tmp, total_len, true)) {
-                            status = 0x0004U;
-                        } else {
-                            n->reads_total++;
-                        }
-                    }
-                    free(tmp);
-                }
-            }
+            status = ans_namespace_rw_locked(board, sqe, is_nvram_ns, opc == 0x01U);
         } else {
             status = 0x0001U; /* Invalid Opcode */
         }
+        if (status != 0U) {
+            n->io_errors++;
+            if (n->trace) fprintf(stderr, "[ANS-NVME] IO cid=%u status=0x%x\n", cid, status);
+        }
     }
 
-    (void)ans_nvme_post_cqe_locked(board->ram, q, is_admin ? 0U : 1U, cid, res_cdw0, status);
+    ans_nvme_post_cqe_locked(cqe, q, is_admin ? 0U : 1U, cid, res_cdw0, status);
 }
 
-static bool ans_nvme_submit_linear_locked(vphone_t8110_board_t *board, bool is_admin, uint32_t tag) {
+static bool ans_nvme_cq_full(const nvme_queue_t *q) {
+    /* Keep one slot empty. A 65-entry queue can hold all 64 linear tags. */
+    return q->cq_depth >= 2U && (q->cq_tail + 1U) % q->cq_depth == q->cq_head;
+}
+
+static bool ans_nvme_submit_slot_locked(vphone_t8110_board_t *board, bool is_admin, uint32_t slot, bool linear) {
     ans_nvme_state_t *n = &board->ans_nvme;
     nvme_queue_t *q = is_admin ? &n->admin_q : &n->io_q;
-    if (!q->active || q->sq_base == 0ULL || tag >= T8110_NVME_MAX_TAGS) return false;
+    if (!q->active || slot >= q->sq_depth || (linear && slot >= T8110_NVME_MAX_TAGS) ||
+        q->cq_depth < 2U || q->cq_tail >= q->cq_depth || (q->cq_base & 1U) || ans_nvme_cq_full(q))
+        return false;
+    /* Check the completion destination before executing a potentially destructive write. */
+    if (q->sq_base > UINT64_MAX - slot * 64ULL || q->cq_base > UINT64_MAX - q->cq_tail * 16ULL)
+        return false;
+    uint8_t *src = ans_ram_range(board->ram, q->sq_base + slot * 64ULL, 64U);
+    uint8_t *cqe = ans_ram_range(board->ram, q->cq_base + q->cq_tail * 16ULL, 16U);
+    if (!src || !cqe) return false;
     uint8_t sqe[64];
-    if (!ans_ram_rw(board->ram, q->sq_base + (uint64_t)tag * 64ULL, sqe, sizeof(sqe), false)) return false;
-    ans_nvme_exec_cmd_locked(board, is_admin, (uint16_t)tag, sqe);
+    memcpy(sqe, src, sizeof(sqe));
+    if (!linear) q->sq_head = (slot + 1U) % q->sq_depth;
+    ans_nvme_exec_cmd_locked(board, is_admin, (uint16_t)slot, sqe, cqe);
     return true;
 }
 
 static void ans_nvme_submit_ring_locked(vphone_t8110_board_t *board, bool is_admin, uint32_t new_tail) {
     ans_nvme_state_t *n = &board->ans_nvme;
     nvme_queue_t *q = is_admin ? &n->admin_q : &n->io_q;
-    if (!q->active || q->sq_base == 0ULL || q->sq_depth == 0U || new_tail >= q->sq_depth) return;
-    q->sq_tail = new_tail;
-    uint32_t budget = q->sq_depth;
-    while (q->sq_head != q->sq_tail && budget-- > 0U) {
-        uint32_t slot = q->sq_head;
-        q->sq_head = (q->sq_head + 1U) % q->sq_depth;
-        uint8_t sqe[64];
-        if (!ans_ram_rw(board->ram, q->sq_base + (uint64_t)slot * 64ULL, sqe, sizeof(sqe), false)) break;
-        ans_nvme_exec_cmd_locked(board, is_admin, (uint16_t)slot, sqe);
+    if (!q->active || new_tail >= q->sq_depth) {
+        n->queue_errors++;
+        return;
     }
+    q->sq_tail = new_tail;
+    while (q->sq_head != q->sq_tail && !ans_nvme_cq_full(q)) {
+        if (!ans_nvme_submit_slot_locked(board, is_admin, q->sq_head, false)) {
+            n->queue_errors++;
+            break;
+        }
+    }
+}
+
+static void ans_nvme_ack_locked(vphone_t8110_board_t *board, bool is_admin, uint32_t head) {
+    ans_nvme_state_t *n = &board->ans_nvme;
+    nvme_queue_t *q = is_admin ? &n->admin_q : &n->io_q;
+    if (!q->active || head >= q->cq_depth) return;
+    const uint32_t pending = (q->cq_tail + q->cq_depth - q->cq_head) % q->cq_depth;
+    const uint32_t consumed = (head + q->cq_depth - q->cq_head) % q->cq_depth;
+    if (consumed > pending) {
+        n->queue_errors++;
+        return;
+    }
+    q->cq_head = head;
+    if (q->sq_head != q->sq_tail) ans_nvme_submit_ring_locked(board, is_admin, q->sq_tail);
 }
 
 static bool ans_nvme_aux_access_locked(ans_nvme_state_t *n, uint64_t ipa, bool is_write, uint64_t *inout_val) {
@@ -3524,13 +3599,13 @@ static bool ans_nvme_word_write_locked(vphone_t8110_board_t *board, uint64_t off
         ans_nvme_submit_ring_locked(board, true, val);
         return true;
     case 0x1004ULL:
-        if (n->admin_q.active && val < n->admin_q.cq_depth) n->admin_q.cq_head = val;
+        ans_nvme_ack_locked(board, true, val);
         return true;
     case 0x1008ULL:
         ans_nvme_submit_ring_locked(board, false, val);
         return true;
     case 0x100cULL:
-        if (n->io_q.active && val < n->io_q.cq_depth) n->io_q.cq_head = val;
+        ans_nvme_ack_locked(board, false, val);
         return true;
     case 0x1200ULL:
         n->iosq_bar = (n->iosq_bar & 0xffffffff00000000ULL) | (uint64_t)val;
@@ -3581,11 +3656,11 @@ static bool ans_nvme_word_write_locked(vphone_t8110_board_t *board, uint64_t off
         return true;
     case 0x2490cULL:
         if (n->trace) fprintf(stderr, "[ANS-NVME] LINEAR_ADMIN_DB tag=%u\n", val);
-        (void)ans_nvme_submit_linear_locked(board, true, val);
+        if (!ans_nvme_submit_slot_locked(board, true, val, true)) n->queue_errors++;
         return true;
     case 0x24910ULL:
         if (n->trace) fprintf(stderr, "[ANS-NVME] LINEAR_IO_DB tag=%u\n", val);
-        (void)ans_nvme_submit_linear_locked(board, false, val);
+        if (!ans_nvme_submit_slot_locked(board, false, val, true)) n->queue_errors++;
         return true;
     case 0x28100ULL: n->nvmmu_num = val; return true;
     case 0x28108ULL: n->nvmmu_asq_tcb = (n->nvmmu_asq_tcb & 0xffffffff00000000ULL) | (uint64_t)val; return true;
@@ -4486,6 +4561,8 @@ void vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_boar
     out_stats->ans_nvme_cmds = board->ans_nvme.cmds_total;
     out_stats->ans_nvme_reads = board->ans_nvme.reads_total;
     out_stats->ans_nvme_writes = board->ans_nvme.writes_total;
+    out_stats->ans_nvme_io_errors = board->ans_nvme.io_errors;
+    out_stats->ans_nvme_queue_errors = board->ans_nvme.queue_errors;
     out_stats->smc_key_ops = board->smc.key_ops;
     out_stats->sep_msgs = board->sep.msgs_total;
     out_stats->dcp_swaps = board->dcp_swaps;
@@ -5946,23 +6023,23 @@ bool vphone_t8110_board_attach_ans_disk_file(vphone_t8110_board_t *board,
         board_set_err(err_buf, err_cap, "invalid ANS disk file path");
         return false;
     }
-    int flags = readonly ? O_RDONLY : O_RDWR;
+    int flags = (readonly ? O_RDONLY : O_RDWR) | O_CLOEXEC | O_NONBLOCK;
     int fd = open(path, flags);
     if (fd < 0) {
         board_set_err(err_buf, err_cap, strerror(errno));
         return false;
     }
     struct stat st;
-    if (fstat(fd, &st) != 0 || st.st_size < (off_t)T8110_NVME_BLOCK_BYTES) {
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < (off_t)T8110_NVME_BLOCK_BYTES ||
+        st.st_size % T8110_NVME_BLOCK_BYTES != 0) {
         close(fd);
-        board_set_err(err_buf, err_cap, "ANS disk file must be at least 4096 bytes");
+        board_set_err(err_buf, err_cap, "ANS disk must be a nonempty regular file of 4096-byte blocks");
         return false;
     }
-    uint64_t aligned_sz = ((uint64_t)st.st_size) & ~((uint64_t)T8110_NVME_BLOCK_BYTES - 1ULL);
     pthread_mutex_lock(&board->lock);
     ans_disk_close_locked(&board->ans_nvme);
     board->ans_nvme.disk_fd = fd;
-    board->ans_nvme.disk_size = aligned_sz;
+    board->ans_nvme.disk_size = (uint64_t)st.st_size;
     board->ans_nvme.disk_readonly = readonly;
     pthread_mutex_unlock(&board->lock);
     return true;
@@ -5984,7 +6061,7 @@ bool vphone_t8110_board_attach_default_gpt_disk(vphone_t8110_board_t *board, siz
 bool vphone_t8110_board_ans_sart_check(vphone_t8110_board_t *board, uint64_t pa, uint64_t len) {
     if (!board) return false;
     pthread_mutex_lock(&board->lock);
-    bool ok = sart3_check_locked(&board->sart_ans, pa, len);
+    bool ok = ans_ram_range(board->ram, pa, len) && sart3_check_locked(&board->sart_ans, pa, len);
     pthread_mutex_unlock(&board->lock);
     return ok;
 }
@@ -6414,6 +6491,7 @@ static bool ap_sysregs_read_locked(const vphone_t8110_ap_sysregs_t *state,
     }
     if (p->cpu_lock) {
         if (ap_sysreg_is(t, 3U, 4U, 15U, 1U, 2U)) { *out_val = c->ap_vmsa_ctl; return true; }
+        if (p->xnu_bootstrap && ap_sysreg_is(t, 3U, 6U, 15U, 0U, 4U)) { *out_val = c->s3_6_c15_c0_4; return true; }
         if (ap_sysreg_is(t, 3U, 6U, 15U, 0U, 5U)) { *out_val = c->gxf_extra_ctl; return true; }
     }
     if (p->txm_dispatch && ap_sysreg_is(t, 2U, 0U, 0U, 2U, 2U)) {
@@ -6567,6 +6645,9 @@ static bool ap_sysregs_write_locked(vphone_t8110_ap_sysregs_t *state,
         if (ap_sysreg_is(t, 3U, 4U, 15U, 1U, 2U)) { c->ap_vmsa_ctl = val; return true; }
         if (ap_sysreg_is(t, 3U, 4U, 15U, 0U, 5U)) { c->ap_security_ctl0 = val; return true; }
         if (ap_sysreg_is(t, 3U, 4U, 15U, 12U, 5U)) { c->ap_security_ctl1 = val; return true; }
+        /* Observed after objc_bp_assist_cfg_np. Preserve the per-core value
+         * without attempting to program the host's branch predictor. */
+        if (p->xnu_bootstrap && ap_sysreg_is(t, 3U, 6U, 15U, 0U, 4U)) { c->s3_6_c15_c0_4 = val; return true; }
         if (ap_sysreg_is(t, 3U, 6U, 15U, 0U, 5U)) { c->gxf_extra_ctl = val; return true; }
     }
     if (p->txm_dispatch && ap_sysreg_is(t, 2U, 0U, 0U, 2U, 2U)) {

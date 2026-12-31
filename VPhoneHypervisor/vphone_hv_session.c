@@ -86,6 +86,10 @@ static void *session_cpu0_worker(void *arg) {
                 reason = "gic_restore_failed";
             } else if (atomic_load_explicit(&vphone_hv_g_reboot_requested, memory_order_acquire)) {
                 reason = "reboot";
+            } else if (vphone_hv_g_t8110_rootfs &&
+                       vphone_hv_t8110_rootfs_failed(s->exit_reason, sizeof(s->exit_reason))) {
+                rc = 1;
+                reason = NULL;
             } else if (atomic_load_explicit(&vphone_hv_g_clean_exit, memory_order_acquire)) {
                 reason = "stopped";
             } else if (vphone_hv_g_board_kind == VPHONE_HV_BOARD_T8110_D16AP && vphone_hv_g_t8110_direct_boot) {
@@ -230,6 +234,7 @@ vphone_hv_session_t *vphone_hv_session_create(const vphone_hv_config_t *cfg, cha
     vphone_hv_g_t8110_gfx_live_worker = cfg->t8110_gfx_live_worker;
     vphone_hv_g_t8110_enable_ap_sysregs = cfg->t8110_enable_ap_sysregs || cfg->t8110_direct_boot;
     vphone_hv_g_t8110_direct_boot = cfg->t8110_direct_boot;
+    vphone_hv_g_t8110_rootfs = cfg->t8110_rootfs;
     vphone_hv_g_t8110_entry_pa = cfg->t8110_entry_pa;
     vphone_hv_g_t8110_boot_arg_pa = cfg->t8110_boot_arg_pa;
     if (cfg->t8110_boot_args && cfg->t8110_boot_args[0]) {
@@ -347,11 +352,12 @@ vphone_hv_session_t *vphone_hv_session_create(const vphone_hv_config_t *cfg, cha
         if (!session_dup_str(buf, &s->cmdline_owned, &vphone_hv_g_cmdline, err_buf, err_cap)) goto fail;
     }
     if (cfg->ecid) vphone_hv_g_ecid = cfg->ecid;
-    uint32_t cpus = cfg->cpu_count ? cfg->cpu_count : 2U;
+    uint32_t cpus = cfg->cpu_count ? cfg->cpu_count : (cfg->t8110_rootfs ? VPHONE_T8110_CPU_CORE_COUNT : 2U);
     if (cpus > VPHONE_MAX_AP_CPUS) cpus = VPHONE_MAX_AP_CPUS;
     vphone_hv_g_smp_cpus = cpus;
     uint64_t mem = cfg->memory_bytes;
     if (cfg->board_kind == VPHONE_HV_BOARD_T8110_D16AP) {
+        if (mem == 0ULL && cfg->t8110_rootfs) mem = VPHONE_T8110_ROOTFS_DRAM;
         if (mem == 0ULL) mem = cfg->t8110_direct_boot ? VPHONE_T8110_DEFAULT_DIRECT_DRAM : (64ULL << 20);
     } else if (mem < (512ULL << 20)) {
         mem = 2048ULL << 20;

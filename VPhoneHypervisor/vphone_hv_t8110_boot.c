@@ -487,14 +487,21 @@ bool vphone_t8110_boot_stage_firmware_ex(
     const vphone_t8110_boot_options_t empty_opts = {0};
     const vphone_t8110_boot_options_t *opts = opts_or_null ? opts_or_null : &empty_opts;
     const char *command_line_or_null = opts->command_line;
+    if (opts->rootfs) {
+        if (opts->ramdisk_bytes || opts->ramdisk_len || (opts->ramdisk_path && opts->ramdisk_path[0]) ||
+            opts->extra_tc_entries || opts->extra_tc_entry_count) {
+            boot_set_err(err_buf, err_cap, "T8110 rootfs cannot use a RAMDisk or extra CDHashes");
+            return false;
+        }
+        if (!command_line_or_null || !*command_line_or_null) command_line_or_null = VPHONE_T8110_ROOTFS_BOOT_ARGS;
+    }
 
     uint8_t *ram_bytes = vphone_t8110_ram_bytes(ram);
     const uint64_t base = vphone_t8110_ram_base(ram);
     const uint64_t total_bytes = vphone_t8110_ram_size(ram);
     const uint64_t page = VPHONE_T8110_SHADOW_PAGE_SIZE;
-    const uint64_t shadow_bytes = (total_bytes >= (512ULL << 20))
-        ? VPHONE_T8110_SHADOW_ARENA_SIZE_LARGE
-        : VPHONE_T8110_SHADOW_ARENA_SIZE;
+    const uint64_t shadow_bytes = opts->rootfs ? VPHONE_T8110_ROOTFS_SHADOW_BYTES :
+        (total_bytes >= (512ULL << 20) ? VPHONE_T8110_SHADOW_ARENA_SIZE_LARGE : VPHONE_T8110_SHADOW_ARENA_SIZE);
     const uint64_t carveout_bytes = VPHONE_T8110_UAT_CARVEOUT_SIZE;
     const uint64_t vram_bytes = (total_bytes >= (512ULL << 20)) ? (32ULL << 20) : 0ULL;
 
@@ -548,7 +555,18 @@ bool vphone_t8110_boot_stage_firmware_ex(
         boot_set_err(err_buf, err_cap, "missing D16AP KernelCache (kernelcache.release.iphone14)");
         return false;
     }
-    if (!resolve_trustcache_path(fw_dir, p_tc, sizeof(p_tc))) {
+    /* The combined cache already contains the OS and Cryptex records. Keep its
+     * original UUID and constraints, independent of Firmware directory order. */
+    const char *cache_path = p_tc;
+    if (opts->rootfs) {
+        static const char *const names[] = { "all_volumes.trustcache.raw", NULL };
+        if (opts->extra_trustcache_path && *opts->extra_trustcache_path) {
+            cache_path = opts->extra_trustcache_path;
+        } else if (!resolve_first_existing(fw_dir, names, p_tc, sizeof(p_tc))) {
+            boot_set_err(err_buf, err_cap, "missing T8110 all_volumes.trustcache.raw");
+            return false;
+        }
+    } else if (!resolve_trustcache_path(fw_dir, p_tc, sizeof(p_tc))) {
         boot_set_err(err_buf, err_cap, "missing D16AP StaticTrustCache (.trustcache)");
         return false;
     }
@@ -569,7 +587,7 @@ bool vphone_t8110_boot_stage_firmware_ex(
     sptm_buf = vphone_fw_load_raw_or_im4p(p_sptm, &sptm_len);
     txm_buf  = vphone_fw_load_raw_or_im4p(p_txm,  &txm_len);
     kc_buf   = vphone_fw_load_raw_or_im4p(p_kc,   &kc_len);
-    tc_buf   = vphone_fw_load_raw_or_im4p(p_tc,   &tc_len);
+    tc_buf   = vphone_fw_load_raw_or_im4p(cache_path, &tc_len);
     dt_buf   = vphone_fw_load_raw_or_im4p(p_dt,   &dt_len);
     if (!sptm_buf || !txm_buf || !kc_buf || !tc_buf || !dt_buf ||
         !sptm_len || !txm_len || !kc_len || !tc_len || !dt_len) {
@@ -581,7 +599,20 @@ bool vphone_t8110_boot_stage_firmware_ex(
         memcpy(&tc_entry_count, tc_buf + 20U, sizeof(tc_entry_count));
     }
 
-    if (opts->extra_trustcache_path && opts->extra_trustcache_path[0]) {
+    if (opts->rootfs) {
+        uint32_t version = 0U;
+        if (tc_len >= 24U) memcpy(&version, tc_buf, sizeof(version));
+        if (version != 2U || tc_entry_count == 0U || tc_len != 24U + (size_t)tc_entry_count * 24U) {
+            boot_set_err(err_buf, err_cap, "invalid T8110 rootfs TrustCache v2 length or entry count");
+            goto done;
+        }
+        for (size_t i = 1; i < tc_entry_count; i++) {
+            if (memcmp(tc_buf + i * 24U, tc_buf + (i + 1U) * 24U, 20U) >= 0) {
+                boot_set_err(err_buf, err_cap, "T8110 rootfs TrustCache requires sorted unique CDHashes");
+                goto done;
+            }
+        }
+    } else if (opts->extra_trustcache_path && opts->extra_trustcache_path[0]) {
         extra_tc_buf = vphone_fw_load_raw_or_im4p(opts->extra_trustcache_path, &extra_tc_len);
         if (!extra_tc_buf || extra_tc_len < 24U) {
             boot_set_err(err_buf, err_cap, "failed to load extra TrustCache image");
@@ -627,6 +658,15 @@ bool vphone_t8110_boot_stage_firmware_ex(
         char p_rh[1024];
         if (resolve_first_existing(fw_dir, k_rh_names, p_rh, sizeof(p_rh))) {
             rh_buf = vphone_fw_load_raw_or_im4p(p_rh, &rh_len);
+        }
+    }
+
+    if (opts->rootfs) {
+        uint32_t header[4] = {0};
+        if (rh_buf && rh_len == 208U) memcpy(header, rh_buf, sizeof(header));
+        if (header[0] != 2U || header[2] != 1U || header[3] != 32U) {
+            boot_set_err(err_buf, err_cap, "expected a 208-byte T8110 rootfs v2 SSV root_hash with 32-byte digests");
+            goto done;
         }
     }
 
@@ -823,6 +863,10 @@ bool vphone_t8110_boot_stage_firmware_ex(
             vphone_dt_set_prop(chosen_n, "root-snapshot-name", snap_name, (uint32_t)(strlen(snap_name) + 1U));
             root_hash_ok = true;
         }
+    }
+    if (opts->rootfs && !root_hash_ok) {
+        boot_set_err(err_buf, err_cap, "missing or malformed T8110 rootfs SSV root_hash");
+        goto done;
     }
     vphone_dt_set_range(mmap_n, "BootKC-entry", km.entry_va, 0ULL);
     vphone_dt_set_range(mmap_n, "BootKC-virt",  km.virt_base, 0ULL);
@@ -1186,6 +1230,12 @@ bool vphone_t8110_boot_stage_firmware(
 
 /* ==================== 4-Bit SPRR Shadow Stage-1 PT Synthesizer ==================== */
 
+/* XNU uses both members of an ASID pair when switching between EL0 and
+ * EL1. Reserve both in the same permission bank. SPTM can write a process
+ * TTBR0 directly during context switches, so keep the first 32 guest ASIDs
+ * clear of shadow allocations for early boot. */
+enum { ASID_GL1 = 32, ASID_EL1_RO = 112, ASID_EL1_RW = 208, ASID_LIMIT = 256 };
+
 bool vphone_t8110_ap_shadow_init(vphone_t8110_ap_shadow_t *sh, uint64_t arena_base, uint64_t arena_size) {
     if (!sh) return false;
     const uint64_t page = VPHONE_T8110_SHADOW_PAGE_SIZE;
@@ -1198,36 +1248,22 @@ bool vphone_t8110_ap_shadow_init(vphone_t8110_ap_shadow_t *sh, uint64_t arena_ba
     memset(sh, 0, sizeof(*sh));
     sh->arena_base = arena_base;
     sh->arena_size = arena_size;
-    sh->next_asid_gl1 = 1ULL;
-    sh->next_asid_el1_ro = 2ULL;
-    sh->next_asid_el1_rw = 4ULL;
+    sh->next_asid_gl1 = ASID_GL1;
+    sh->next_asid_el1_ro = ASID_EL1_RO;
+    sh->next_asid_el1_rw = ASID_EL1_RW;
     sh->bank_index = 0U;
     return true;
 }
 
-/* Partition the 8-bit hardware ASID space (TCR_EL1.AS == 0 on 24A437) into three strictly
- * disjoint pools so stale TLB entries from guarded GL1/GL0 (where BootKC-rx/VBAR_EL1 are PXN)
- * or normal-EL1 zalloc_ro_mut can never collide across ASID ring wraparound:
- *   - Guarded GL1/GL0:      odd ASIDs 1, 3, ..., 253 (127 slots)
- *   - Normal EL1 (RO SPRR): 4k+2 ASIDs 2, 6, ..., 254 (64 slots)
- *   - Normal EL1 (RW SPRR): 4k+4 ASIDs 4, 8, ..., 252 (63 slots) */
 static uint64_t shadow_alloc_asid(vphone_t8110_ap_shadow_t *sh, uint64_t sprr1, bool guarded) {
-    if (guarded) {
-        uint64_t asid = sh->next_asid_gl1;
-        if (asid >= 221ULL) sh->tlbi_needed = true;
-        sh->next_asid_gl1 = (asid >= 253ULL) ? 1ULL : (asid + 2ULL);
-        return asid;
-    }
-    const bool mut_ro = (((sprr1 >> 8) & 0xfULL) == 0xbULL);
-    if (mut_ro) {
-        uint64_t asid = sh->next_asid_el1_rw;
-        if (asid >= 220ULL) sh->tlbi_needed = true;
-        sh->next_asid_el1_rw = (asid >= 252ULL) ? 4ULL : (asid + 4ULL);
-        return asid;
-    }
-    uint64_t asid = sh->next_asid_el1_ro;
-    if (asid >= 222ULL) sh->tlbi_needed = true;
-    sh->next_asid_el1_ro = (asid >= 254ULL) ? 2ULL : (asid + 4ULL);
+    const bool mut = ((sprr1 >> 8) & 0xf) == 0xb;
+    uint64_t *next = guarded ? &sh->next_asid_gl1 : mut ? &sh->next_asid_el1_rw : &sh->next_asid_el1_ro;
+    const uint64_t first = guarded ? ASID_GL1 : mut ? ASID_EL1_RW : ASID_EL1_RO;
+    const uint64_t end = guarded ? ASID_EL1_RO : mut ? ASID_LIMIT : ASID_EL1_RW;
+    if (*next >= end) *next = first;
+    uint64_t asid = *next;
+    *next += guarded ? 1 : 2;
+    if (*next + 16 >= end) sh->tlbi_needed = true;
     return asid;
 }
 
@@ -1240,7 +1276,7 @@ typedef struct {
 typedef struct {
     uint64_t guest_pa;
     uint64_t shadow_pa;
-    uint8_t  snap[VPHONE_T8110_SHADOW_PAGE_SIZE];
+    uint64_t snap[VPHONE_T8110_SHADOW_PAGE_SIZE / sizeof(uint64_t)];
 } shadow_inc_l2_t;
 
 typedef struct {
@@ -1255,7 +1291,7 @@ typedef struct {
     uint64_t         ttbr1_pages;
     uint64_t         ttbr1_leaves;
     uint32_t         l1_count;
-    uint8_t          l1_snap[VPHONE_T8110_SHADOW_PAGE_SIZE];
+    uint64_t         l1_snap[VPHONE_T8110_SHADOW_PAGE_SIZE / sizeof(uint64_t)];
     uint32_t         l2_count;
     uint32_t         l2_cap;
     shadow_inc_l2_t *l2;
@@ -1295,9 +1331,9 @@ void vphone_t8110_ap_shadow_destroy(vphone_t8110_ap_shadow_t *sh) {
 void vphone_t8110_ap_shadow_reset_asids_after_tlbi(vphone_t8110_ap_shadow_t *sh, uint64_t active_gl1_asid) {
     if (!sh) return;
     sh->tlbi_needed = false;
-    sh->next_asid_gl1 = ((active_gl1_asid & 0xffULL) == 1ULL) ? 3ULL : 1ULL;
-    sh->next_asid_el1_ro = 2ULL;
-    sh->next_asid_el1_rw = 4ULL;
+    sh->next_asid_gl1 = ASID_GL1 + ((active_gl1_asid & 0xffULL) == ASID_GL1 ? 1 : 0);
+    sh->next_asid_el1_ro = ASID_EL1_RO;
+    sh->next_asid_el1_rw = ASID_EL1_RW;
     sh->bank_cache[0].valid = false;
     sh->bank_cache[1].valid = false;
     if (sh->inc) {
@@ -1650,7 +1686,13 @@ static inline __attribute__((always_inline)) bool shadow_direct_walk_l2_table(
         uint64_t guest_l3_pa = l2_desc & T8110_PA_MASK;
         if (guest_l3_pa < ram_base || (guest_l3_pa & (page - 1ULL)) != 0ULL ||
             guest_l3_pa - ram_base > ram_size - page) continue;
+        /* XNU preallocates L3 tables across the shared region. Unpopulated
+         * tables have no translations. Revisit them on the next rebuild. */
+        static const uint64_t empty_l3[2048] = {0};
+        const uint64_t *restrict guest_l3 = (const uint64_t *)(const void *)(ram + (guest_l3_pa - ram_base));
+        if (memcmp(guest_l3, empty_l3, sizeof(empty_l3)) == 0) continue;
         if (used >= bank_pages) {
+            fprintf(stderr, "[T8110] shadow L3 capacity=%llu leaves=%llu index=%u\n", bank_pages, leaves, i2);
             *used_pages = used;
             *out_leaves = leaves;
             return false;
@@ -1661,7 +1703,6 @@ static inline __attribute__((always_inline)) bool shadow_direct_walk_l2_table(
         memset(shadow_l3, 0, (size_t)page);
         shadow_l2[i2] = (l2_desc & keep_table_mask) | shadow_l3_pa | 3ULL;
 
-        const uint64_t *restrict guest_l3 = (const uint64_t *)(const void *)(ram + (guest_l3_pa - ram_base));
         for (uint32_t i3 = 0U; i3 < 2048U; i3 += 4U) {
             uint64_t d0 = guest_l3[i3 + 0U];
             uint64_t d1 = guest_l3[i3 + 1U];
@@ -1960,7 +2001,7 @@ static bool shadow_direct_rebuild_incremental(
 
         slot->l2_count = 0U;
         slot->l3_count = 0U;
-        const uint64_t *guest_l1 = (const uint64_t *)(const void *)slot->l1_snap;
+        const uint64_t *guest_l1 = slot->l1_snap;
 
         for (uint32_t i1 = 0U; i1 < l1_count; i1++) {
             uint64_t l1_desc = guest_l1[i1];
@@ -1984,7 +2025,7 @@ static bool shadow_direct_rebuild_incremental(
             l2e->shadow_pa = shadow_l2_pa;
             memcpy(l2e->snap, gl2_bytes, (size_t)page);
 
-            const uint64_t *guest_l2 = (const uint64_t *)(const void *)l2e->snap;
+            const uint64_t *guest_l2 = l2e->snap;
             for (uint32_t i2 = 0U; i2 < 2048U; i2++) {
                 uint64_t l2_desc = guest_l2[i2];
                 uint64_t low2 = l2_desc & 3ULL;
@@ -2096,10 +2137,14 @@ bool vphone_t8110_ap_shadow_rebuild_direct(
     uint64_t *out_ttbr0,
     uint64_t *out_ttbr1) {
     if (!sh || !ram || !out_ttbr0 || !out_ttbr1) return false;
-    if (sh->inc && shadow_direct_rebuild_incremental(sh, guest_ttbr0, guest_ttbr1, tcr, sprr0, sprr1,
-                                                     guarded, use_cache, ram, ram_base, ram_size,
-                                                     out_ttbr0, out_ttbr1)) {
-        return true;
+    if (sh->inc) {
+        if (shadow_direct_rebuild_incremental(sh, guest_ttbr0, guest_ttbr1, tcr, sprr0, sprr1,
+                                              guarded, use_cache, ram, ram_base, ram_size,
+                                              out_ttbr0, out_ttbr1)) return true;
+        /* The two-bank fallback reuses the same arena as the three
+         * incremental slots. Never reuse an overlapping cached root. */
+        vphone_t8110_ap_shadow_invalidate_cache(sh);
+        for (unsigned i = 0; i < 3; i++) sh->inc->slots[i].valid = false;
     }
     if (use_cache) {
         for (uint32_t slot = 0U; slot < 2U; slot++) {
@@ -2295,6 +2340,17 @@ bool vphone_t8110_ap_shadow_rebuild_direct(
 }
 
 /* ==================== ARM64 Instruction Decoder & 16 KiB PT Walker ==================== */
+
+/* Limit the model to the observed D16 user mask and dyld's data-const
+ * transition. Slot 9 changes between EL0 RO and RW, both non-executable.
+ * Other masks and changes must still reach XNU's exception handler. */
+bool vphone_t8110_ap_el0_sprr_write_allowed(const vphone_t8110_ap_cpu_sysregs_t *cpu, uint64_t value) {
+    if (!cpu || cpu->guarded || !(cpu->sprr_config & 1U) ||
+        cpu->sprr_umask0 != 0x40000 || cpu->sprr_umask1 != 0x40010) return false;
+    const unsigned shift = 4 * 9;
+    return ((value ^ cpu->sprr_perm_el0) & ~(1ULL << shift)) == 0 &&
+           ((value >> shift) & 0xeU) == 2U;
+}
 
 void vphone_t8110_ap_decode_insn(uint32_t word, vphone_t8110_decoded_insn_t *out) {
     if (!out) return;
@@ -2590,11 +2646,11 @@ static bool guard_activate_shadow(vphone_t8110_ap_guard_t *g, uint64_t sprr0, ui
                                                tcr, sprr0, sprr1, guarded, use_cache,
                                                g->ram, g->ram_base, g->ram_size,
                                                &new_ttbr0, &new_ttbr1)) {
+        fprintf(stderr, "[T8110] cpu=%u shadow rebuild failed ttbr0=%llx ttbr1=%llx tcr=%llx arena=%llu\n",
+                g->cpu_id, g->shadow.guest_ttbr0, g->shadow.guest_ttbr1, tcr, g->shadow.arena_size);
         return false;
     }
-    if (guarded) {
-        vphone_t8110_ap_shadow_invalidate_cache(&g->shadow);
-    }
+    if (guarded) vphone_t8110_ap_shadow_invalidate_cache(&g->shadow);
     if (!guard_set_sysreg(g, HV_SYS_REG_TTBR0_EL1, new_ttbr0) ||
         !guard_set_sysreg(g, HV_SYS_REG_TTBR1_EL1, new_ttbr1)) {
         return false;
@@ -2839,6 +2895,7 @@ bool vphone_t8110_ap_guard_init(
     g->cpu_id = cpu_id;
     g->vcpu = vcpu;
     g->vcpu_valid = true;
+    g->trace_el0 = getenv("T8110_TRACE_EL0") != NULL;
     g->ram = vphone_t8110_ram_bytes(ram);
     g->ram_base = vphone_t8110_ram_base(ram);
     g->ram_size = vphone_t8110_ram_size(ram);
@@ -2854,8 +2911,7 @@ bool vphone_t8110_ap_guard_init(
     if (layout->shadow_arena_base != 0ULL && layout->shadow_arena_size >= 16ULL * VPHONE_T8110_SHADOW_PAGE_SIZE) {
         uint64_t cpu_arena_base = layout->shadow_arena_base;
         uint64_t cpu_arena_size = layout->shadow_arena_size;
-        /* Partition the large 64 MiB arena into disjoint per-vCPU 8 MiB slices (256 pages/bank/vCPU)
-         * so concurrent SMP vCPUs never collide on shadow PT memory. */
+        /* Partition the arena into disjoint per-vCPU slices before assigning banks. */
         if (cpu_arena_size >= (uint64_t)VPHONE_T8110_AP_SYSREGS_MAX_CPUS * 256ULL * VPHONE_T8110_SHADOW_PAGE_SIZE &&
             cpu_id < VPHONE_T8110_AP_SYSREGS_MAX_CPUS) {
             uint64_t slice = (cpu_arena_size / (uint64_t)VPHONE_T8110_AP_SYSREGS_MAX_CPUS) &
@@ -3199,6 +3255,42 @@ vphone_t8110_guard_action_t vphone_t8110_ap_guard_handle_brk(vphone_t8110_ap_gua
             return VPHONE_T8110_GUARD_RESUMED;
         }
         if (!snap.guarded && g->ap_sysregs->profile.xnu_bootstrap) {
+            /* HVF delivers the loader's SPRR_PERM_EL0 MRS/MSR as undefined
+             * instructions. Share per-vCPU register state with EL1. */
+            if (ec == 0U && has_word && (spsr & 0x1fU) == 0U && (snap.sprr_config & 1U)) {
+                vphone_t8110_decoded_insn_t insn;
+                vphone_t8110_ap_decode_insn(word, &insn);
+                if (insn.kind == VPHONE_T8110_INSN_SYSREG &&
+                    insn.sysreg.op0 == 3 && insn.sysreg.op1 == 6 && insn.sysreg.crn == 15 &&
+                    insn.sysreg.crm == 1 && insn.sysreg.op2 == 5) {
+                    uint64_t val = 0;
+                    hv_reg_t rt = (hv_reg_t)(HV_REG_X0 + insn.sysreg.rt);
+                    if (!insn.sysreg.is_read && insn.sysreg.rt != 31 &&
+                        hv_vcpu_get_reg(g->vcpu, rt, &val) != HV_SUCCESS) {
+                        return guard_stop_detail(g, "el0SprrOperand", elr, 0, word, true, elr_pte, has_elr_pte, NULL, NULL);
+                    }
+                    if (!insn.sysreg.is_read) {
+                        if (!vphone_t8110_ap_el0_sprr_write_allowed(&snap, val)) goto forward_el0;
+                        insn.sysreg.cpu_id = g->cpu_id;
+                        if (snap.sprr_perm_el0 != val &&
+                            (!vphone_t8110_ap_sysregs_hook(&insn.sysreg, &val, g->ap_sysregs) ||
+                             !vphone_t8110_ap_guard_after_sysreg(g, &insn.sysreg, val))) {
+                            return guard_stop_detail(g, "el0SprrWriteFailed", elr, 0, word, true, elr_pte, has_elr_pte,
+                                                     "S3_6_C15_C1_5", NULL);
+                        }
+                    }
+                    if ((insn.sysreg.is_read && insn.sysreg.rt != 31 &&
+                         hv_vcpu_set_reg(g->vcpu, rt, snap.sprr_perm_el0) != HV_SUCCESS) ||
+                        hv_vcpu_set_reg(g->vcpu, HV_REG_CPSR, spsr) != HV_SUCCESS ||
+                        hv_vcpu_set_reg(g->vcpu, HV_REG_PC, elr + 4) != HV_SUCCESS) {
+                        return guard_stop_detail(g, "el0SprrResumeFailed", elr, 0, word, true, elr_pte, has_elr_pte,
+                                                 "S3_6_C15_C1_5", NULL);
+                    }
+                    g->last_shadow_refresh_valid = false;
+                    return VPHONE_T8110_GUARD_RESUMED;
+                }
+            }
+forward_el0:
             if ((ec == 0x20U || ec == 0x24U) && g->shadow_enabled && g->shadow.active) {
                 uint64_t far = 0ULL, tcr = 0ULL;
                 (void)guard_get_sysreg(g, HV_SYS_REG_FAR_EL1, &far);
@@ -3232,8 +3324,25 @@ vphone_t8110_guard_action_t vphone_t8110_ap_guard_handle_brk(vphone_t8110_ap_gua
                 uint64_t target_pc = (uint64_t)((int64_t)pc + imm26 * 4LL);
                 if (ec == 0x15U) {
                     g->el0_svc_count++;
+                    if (g->trace_el0) {
+                        uint64_t call = 0;
+                        (void)hv_vcpu_get_reg(g->vcpu, HV_REG_X16, &call);
+                        /* A syscall entry is only a request. Guest logs must confirm the outcome. */
+                        if (call == 244 || call == 59 || call == 521) {
+                            uint64_t va = 0;
+                            char arg[160] = "";
+                            hv_reg_t rt = call == 244 ? HV_REG_X1 : call == 521 ? HV_REG_X4 : HV_REG_X0;
+                            (void)hv_vcpu_get_reg(g->vcpu, rt, &va);
+                            guard_read_guest_cstring(g, va, arg, sizeof(arg));
+                            fprintf(stderr, "[EL0 cpu=%u] %s %s\n", g->cpu_id,
+                                    call == 244 ? "posix_spawn" : call == 59 ? "execve" : "abort_with_payload", arg);
+                        }
+                    }
                 } else {
                     g->el0_fault_count++;
+                    if (g->trace_el0 && ec == 0) {
+                        fprintf(stderr, "[EL0 cpu=%u] undefined pc=0x%llx word=0x%08x\n", g->cpu_id, elr, word);
+                    }
                 }
                 g->last_shadow_refresh_far = 0ULL;
                 g->last_shadow_refresh_valid = false;
@@ -3255,6 +3364,12 @@ vphone_t8110_guard_action_t vphone_t8110_ap_guard_handle_brk(vphone_t8110_ap_gua
         (snap.guarded || g->keep_shadow_on_exit)) {
         uint64_t far = 0ULL;
         (void)guard_get_sysreg(g, HV_SYS_REG_FAR_EL1, &far);
+        /* A nested abort fetching the synchronous vector has already lost
+         * the original frame. Report its real ESR and PC before any retry. */
+        if (snap.guarded && ec == 0x21U && pc == elr && elr == far) {
+            return guard_stop_detail(g, "guardVectorFetch", elr, far, word, has_word,
+                                     elr_pte, has_elr_pte, NULL, NULL);
+        }
         if (!g->last_shadow_refresh_valid || far != g->last_shadow_refresh_far ||
             g->last_shadow_refresh_guarded != snap.guarded) {
             g->last_shadow_refresh_far = far;
@@ -3443,7 +3558,7 @@ vphone_t8110_guard_action_t vphone_t8110_ap_guard_handle_brk(vphone_t8110_ap_gua
                         }
                     }
                     if (has_va) {
-                        uint64_t p0 = va0, p1 = va1;
+                        uint64_t p0 = va0, p1 = va1, arguments = x3;
                         /* DebuggerTrapWithState passes x3 = &va_list (so va0 points to the caller's stack varargs). */
                         if (va0 >= 0xffffff8000000000ULL && (va0 & 7ULL) == 0ULL &&
                             va1 >= 0xffffff8000000000ULL && va1 > va0 && va1 - va0 <= 0x200ULL) {
@@ -3457,6 +3572,7 @@ vphone_t8110_guard_action_t vphone_t8110_ap_guard_handle_brk(vphone_t8110_ap_gua
                                 guard_ram_read_u64(dpa1, &dv1, g)) {
                                 p0 = dv0;
                                 p1 = dv1;
+                                arguments = va0;
                             }
                         }
                         char s0[48] = "", s1[48] = "";
@@ -3464,7 +3580,36 @@ vphone_t8110_guard_action_t vphone_t8110_ap_guard_handle_brk(vphone_t8110_ap_gua
                                       guard_read_guest_cstring(g, p0, s0, sizeof(s0));
                         bool has_s1 = (p1 >= 0xffffff8000000000ULL) &&
                                       guard_read_guest_cstring(g, p1, s1, sizeof(s1));
-                        if (has_s0 && has_s1) {
+                        if (strstr(raw_str, "Spinlock[%p] timeout after %llu ticks; current owner: %p (on cpu %d)")) {
+                            uint64_t details[5] = {0};
+                            size_t i = 0;
+                            for (; i < 5; ++i) {
+                                uint64_t pa, pte;
+                                if (!vphone_t8110_ap_lookup_leaf(arguments + 16 + i * 8, tcr, ttbr0, ttbr1,
+                                                                 guard_ram_read_u64, g, &pa, &pte) ||
+                                    !guard_ram_read_u64(pa, &details[i], g)) break;
+                            }
+                            if (i == 5) {
+                                snprintf(panic_buf, sizeof(panic_buf), "Spinlock[%p] timeout after %llu ticks "
+                                         "owner=0x%llx cpu=%d start=%llu now=%llu timeout=%llu caller=0x%llx",
+                                         (void *)(uintptr_t)p0, p1, details[0], (int)details[1],
+                                         details[2], details[3], details[4], x7);
+                            } else {
+                                snprintf(panic_buf, sizeof(panic_buf), "%s", raw_str);
+                            }
+                        } else if (has_s1 && strstr(raw_str, "exit reason namespace %d subcode 0x%llx")) {
+                            uint64_t reason[3] = {0};
+                            for (size_t i = 0; i < 3; ++i) {
+                                uint64_t pa, pte;
+                                if (!vphone_t8110_ap_lookup_leaf(arguments + 16 + i * 8, tcr, ttbr0, ttbr1,
+                                                                 guard_ram_read_u64, g, &pa, &pte) ||
+                                    !guard_ram_read_u64(pa, &reason[i], g)) break;
+                            }
+                            char desc[144] = "";
+                            guard_read_guest_cstring(g, reason[2], desc, sizeof(desc));
+                            snprintf(panic_buf, sizeof(panic_buf), "%.16s%s%.47s namespace=%u subcode=0x%llx %.140s",
+                                     s0, has_s0 ? " " : "", s1, (unsigned)reason[0], reason[1], desc);
+                        } else if (has_s0 && has_s1) {
                             snprintf(panic_buf, sizeof(panic_buf), "%.120s [caller=0x%llx a0='%s' a1='%s']",
                                      raw_str, (unsigned long long)x7, s0, s1);
                         } else if (has_s0) {
