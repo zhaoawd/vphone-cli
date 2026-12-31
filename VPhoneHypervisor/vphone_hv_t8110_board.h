@@ -661,7 +661,11 @@ typedef struct vphone_t8110_board_stats {
     uint64_t gfx_usc_threads;
     uint64_t gfx_gpu_bytes_written;
     uint64_t gfx_vdm_kicks;
+    uint64_t gfx_vdm_draws;
+    uint64_t gfx_vdm_triangles;
     uint64_t gfx_3d_kicks;
+    uint64_t gfx_3d_pixels;
+    uint64_t gfx_metal_3d_passes;
     uint64_t gfx_gpu_irqs;
     uint64_t gfx_mmu_flushes;
     uint32_t gfx_changed_text_pages;
@@ -671,6 +675,7 @@ typedef struct vphone_t8110_board_stats {
     bool     dcp_rtkit_ready;
     bool     gfx_rtkit_ready;
     bool     gfx_init_data_seen;
+    bool     gfx_metal_active;
     bool     paused;
     bool     gfx_pmgr_active;
     bool     dcp_pmgr_active;

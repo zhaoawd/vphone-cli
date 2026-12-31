@@ -41,6 +41,7 @@
 #include "../vphone_hv_embed.h"
 #include "../vphone_hv_frame.h"
 #include "../vphone_hv_t8110_board.h"
+#include "../vphone_hv_t8110_gfx_metal.h"
 
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOSurface/IOSurface.h>
@@ -2665,6 +2666,226 @@ static void test19_h30_live_gfx_worker(const char *hv_exe) {
            live_gfx_ok ? 1 : 0);
 }
 
+/* A flat half-alpha quad makes double shading visible along its shared
+ * edge. Keep the existing destination and check the row padding too. */
+static void h31_check_coverage(vphone_t8110_gfx_metal_t *metal) {
+    enum { W = 16, H = 16, STRIDE = 80 };
+    static const struct {
+        int32_t x, y, w, h;
+        int32_t left, top, right, bottom;
+    } clips[] = {
+        { 0,  0, 16, 16,  0,  0, 16, 16},
+        {-3, -2,  9,  7,  0,  0,  6,  5},
+        {-8, -8,  3,  3,  0,  0,  0,  0},
+        {12, 11, 10, 10, 12, 11, 16, 16},
+    };
+    const float xy[6][2] = {{-1,1}, {1,1}, {1,-1}, {-1,1}, {1,-1}, {-1,-1}};
+    const uint8_t texture[24] = {
+        0, 0, 0, 255,   0, 0, 252, 255, 0xee, 0xee, 0xee, 0xee,
+        0, 128, 0, 255, 128, 128, 252, 255, 0xee, 0xee, 0xee, 0xee,
+    };
+    vphone_t8110_3d_vertex_t vertices[6] = {0};
+    vphone_t8110_3d_pass_t pass = {.width = W, .height = H, .draw_count = 1,
+                                    .vertices = vertices, .vertex_count = 6};
+    unsigned failures = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        // First four cases clip the quad. Then reverse both windings,
+        // sample the center of a padded texture and draw each half alone.
+        const bool filtered = i == 5;
+        const unsigned k = i < 4 ? i : 0;
+        for (unsigned j = 0; j < 6; j++) {
+            const unsigned v = i == 4 ? 5 - j : j;
+            vertices[j] = (vphone_t8110_3d_vertex_t){
+                .pos = {xy[v][0], xy[v][1], 0, 1}, .uv = {0.5f, 0.5f},
+                .color = {1, filtered, filtered, filtered ? 1.0f : 0.5f},
+            };
+        }
+        pass.draws[0] = (vphone_t8110_3d_draw_t){
+            .first_vertex = i == 7 ? 3 : 0, .vertex_count = i >= 6 ? 3 : 6,
+            .blend_enable = !filtered, .textured = filtered,
+            .tex_linear = filtered, .tex_width = 2, .tex_height = 2, .tex_stride = 12, .tex_bgra = texture,
+            .scissor_x = clips[k].x, .scissor_y = clips[k].y, .scissor_w = clips[k].w, .scissor_h = clips[k].h,
+        };
+        uint8_t sw[H][STRIDE], gpu[H][STRIDE];
+        memset(sw, 0xa5, sizeof(sw));
+        for (int y = 0; y < H; y++) memset(sw[y], 0, W * 4);
+        memcpy(gpu, sw, sizeof(sw));
+        const uint64_t written = vphone_t8110_gfx_sw_render_3d(&pass, &sw[0][0], STRIDE);
+        if (metal) CHECK(vphone_t8110_gfx_metal_render(metal, &pass, &gpu[0][0], STRIDE), "Metal coverage %u", i);
+        const uint8_t color[4] = {filtered ? 32 : 0, filtered ? 64 : 0, filtered ? 126 : 128, filtered ? 255 : 128};
+        unsigned expected = 0, bad_sw = 0, bad_gpu = 0;
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                bool inside = x >= clips[k].left && x < clips[k].right && y >= clips[k].top && y < clips[k].bottom;
+                if (i == 6) inside = x >= y;
+                if (i == 7) inside = x < y;
+                expected += inside;
+                for (unsigned c = 0; c < 4; c++) {
+                    const int value = inside ? color[c] : 0;
+                    bad_sw += abs(sw[y][4 * x + c] - value) > (inside ? 1 : 0);
+                    bad_gpu += metal && abs(gpu[y][4 * x + c] - value) > (inside ? 1 : 0);
+                }
+            }
+            for (int x = W * 4; x < STRIDE; x++) {
+                CHECK(sw[y][x] == 0xa5 && gpu[y][x] == 0xa5, "3D padding changed at %d,%d", x, y);
+            }
+        }
+        if (bad_sw || bad_gpu || written != expected) {
+            fprintf(stderr, "coverage %u: expected %u, wrote %llu, SW errors %u, Metal errors %u\n",
+                    i, expected, (unsigned long long)written, bad_sw, bad_gpu);
+            failures++;
+        }
+    }
+    CHECK(!failures, "3D coverage failed for %u cases", failures);
+}
+
+/* Test 20: H31 host Metal and software rasterizer comparison. */
+
+static void test20_h31_3d_metal_and_sw_equivalence(void) {
+    const uint32_t W = 64U, H = 64U, STRIDE = W * 4U;
+
+    /* 4x4 nearest BGRA8 texture: TL=red, TR=green, BL=blue, BR=yellow. */
+    uint8_t tex[4U * 4U * 4U];
+    for (uint32_t y = 0U; y < 4U; y++) {
+        for (uint32_t x = 0U; x < 4U; x++) {
+            uint8_t *p = tex + (y * 4U + x) * 4U;
+            if (y < 2U && x < 2U)      { p[0] = 0x00; p[1] = 0x00; p[2] = 0xff; p[3] = 0xff; } /* Red */
+            else if (y < 2U && x >= 2U){ p[0] = 0x00; p[1] = 0xff; p[2] = 0x00; p[3] = 0xff; } /* Green */
+            else if (y >= 2U && x < 2U){ p[0] = 0xff; p[1] = 0x00; p[2] = 0x00; p[3] = 0xff; } /* Blue */
+            else                       { p[0] = 0x00; p[1] = 0xff; p[2] = 0xff; p[3] = 0xff; } /* Yellow */
+        }
+    }
+
+    /* 3 draws (15 vertices):
+     *   Draw 0 (verts 0..2): Opaque Gouraud RGB triangle in top half.
+     *   Draw 1 (verts 3..8): Opaque 4x4 textured quad in bottom half (x in [8..56), y in [32..60)).
+     *   Draw 2 (verts 9..14): Translucent royal-blue (0.05, 0.45, 0.95, 0.5) card covering [16..48)x[16..56),
+     *                         clipped by scissor [16..36)x[16..56) so right half stays unblended! */
+    const vphone_t8110_3d_vertex_t verts[15] = {
+        /* Draw 0: Gouraud RGB triangle */
+        { {  0.0f,  0.875f, 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f }, 0U, 0U },
+        { { -0.75f, 0.125f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f, 1.0f }, { 0.0f, 0.0f }, 0U, 0U },
+        { {  0.75f, 0.125f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f, 1.0f }, { 0.0f, 0.0f }, 0U, 0U },
+        /* Draw 1: Textured quad (two triangles): x=[-0.75,+0.75] -> [8,56], y=[0.0,-0.875] -> [32,60] */
+        { { -0.75f,  0.0f,   0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f }, 0U, 0U },
+        { {  0.75f,  0.0f,   0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 1.0f, 0.0f }, 0U, 0U },
+        { { -0.75f, -0.875f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 0.0f, 1.0f }, 0U, 0U },
+        { {  0.75f,  0.0f,   0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 1.0f, 0.0f }, 0U, 0U },
+        { {  0.75f, -0.875f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 1.0f, 1.0f }, 0U, 0U },
+        { { -0.75f, -0.875f, 0.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, { 0.0f, 1.0f }, 0U, 0U },
+        /* Draw 2: Alpha-blended royal-blue card: x=[-0.5,+0.5] -> [16,48], y=[+0.5,-0.75] -> [16,56] */
+        { { -0.5f,  0.5f,  0.0f, 1.0f }, { 0.05f, 0.45f, 0.95f, 0.5f }, { 0.0f, 0.0f }, 0U, 0U },
+        { {  0.5f,  0.5f,  0.0f, 1.0f }, { 0.05f, 0.45f, 0.95f, 0.5f }, { 0.0f, 0.0f }, 0U, 0U },
+        { { -0.5f, -0.75f, 0.0f, 1.0f }, { 0.05f, 0.45f, 0.95f, 0.5f }, { 0.0f, 0.0f }, 0U, 0U },
+        { {  0.5f,  0.5f,  0.0f, 1.0f }, { 0.05f, 0.45f, 0.95f, 0.5f }, { 0.0f, 0.0f }, 0U, 0U },
+        { {  0.5f, -0.75f, 0.0f, 1.0f }, { 0.05f, 0.45f, 0.95f, 0.5f }, { 0.0f, 0.0f }, 0U, 0U },
+        { { -0.5f, -0.75f, 0.0f, 1.0f }, { 0.05f, 0.45f, 0.95f, 0.5f }, { 0.0f, 0.0f }, 0U, 0U },
+    };
+
+    vphone_t8110_3d_pass_t pass;
+    memset(&pass, 0, sizeof(pass));
+    pass.width = W;
+    pass.height = H;
+    pass.clear_enable = 1U;
+    pass.clear_rgba[0] = 15.0f / 255.0f;  /* #0F */
+    pass.clear_rgba[1] = 23.0f / 255.0f;  /* #17 */
+    pass.clear_rgba[2] = 42.0f / 255.0f;  /* #2A */
+    pass.clear_rgba[3] = 1.0f;
+    pass.vertices = verts;
+    pass.vertex_count = 15U;
+    pass.draw_count = 3U;
+
+    pass.draws[0] = (vphone_t8110_3d_draw_t){
+        .first_vertex = 0U, .vertex_count = 3U, .blend_enable = 0U, .textured = 0U,
+    };
+    pass.draws[1] = (vphone_t8110_3d_draw_t){
+        .first_vertex = 3U, .vertex_count = 6U, .blend_enable = 0U, .textured = 1U,
+        .tex_linear = 0U, .tex_width = 4U, .tex_height = 4U, .tex_stride = 16U, .tex_bgra = tex,
+    };
+    pass.draws[2] = (vphone_t8110_3d_draw_t){
+        .first_vertex = 9U, .vertex_count = 6U, .blend_enable = 1U, .textured = 0U,
+        .scissor_x = 16, .scissor_y = 16, .scissor_w = 20, .scissor_h = 40,
+    };
+
+    uint8_t sw_buf[64U * 64U * 4U];
+    memset(sw_buf, 0, sizeof(sw_buf));
+    uint64_t sw_px = vphone_t8110_gfx_sw_render_3d(&pass, sw_buf, STRIDE);
+    CHECK(sw_px > (uint64_t)W * (uint64_t)H, "SW 3D rasterizer wrote only %llu px", (unsigned long long)sw_px);
+
+    /* Validate clear pixel (1,1), Gouraud center (32,12), textured quadrants & scissor boundary. */
+    const uint32_t *sw32 = (const uint32_t *)(const void *)sw_buf;
+    CHECK(sw32[1U * W + 1U] == 0xff0f172aU, "SW clear pixel mismatch: 0x%08x", sw32[1U * W + 1U]);
+    uint32_t gpx = sw32[12U * W + 32U]; /* Inside upper Gouraud triangle (dominant red) */
+    CHECK(((gpx >> 16) & 0xffU) > 140U && ((gpx >> 8) & 0xffU) < 90U,
+          "SW Gouraud apex pixel unexpected: 0x%08x", gpx);
+    /* Textured quad outside scissor: (12,38)=Red, (44,38)=Green, (12,52)=Blue, (44,52)=Yellow */
+    CHECK(sw32[38U * W + 12U] == 0xffff0000U, "SW tex TL expected Red, got 0x%08x", sw32[38U * W + 12U]);
+    CHECK(sw32[38U * W + 44U] == 0xff00ff00U, "SW tex TR expected Green, got 0x%08x", sw32[38U * W + 44U]);
+    CHECK(sw32[52U * W + 12U] == 0xff0000ffU, "SW tex BL expected Blue, got 0x%08x", sw32[52U * W + 12U]);
+    CHECK(sw32[52U * W + 44U] == 0xffffff00U, "SW tex BR expected Yellow, got 0x%08x", sw32[52U * W + 44U]);
+    /* Inside scissor (x=24, y=38): 50% royal blue over Red -> R~134, G~57, B~121 */
+    uint32_t bpx = sw32[38U * W + 24U];
+    CHECK(((bpx >> 16) & 0xffU) >= 128U && ((bpx >> 16) & 0xffU) <= 140U &&
+          ((bpx >> 8) & 0xffU) >= 52U && ((bpx >> 8) & 0xffU) <= 64U &&
+          (bpx & 0xffU) >= 116U && (bpx & 0xffU) <= 128U,
+          "SW scissor-blended pixel (24,38) unexpected: 0x%08x", bpx);
+    /* Right of scissor (x=40, y=38): clipped out -> pure Green */
+    CHECK(sw32[38U * W + 40U] == 0xff00ff00U, "SW scissor right-clip (40,38) expected Green, got 0x%08x",
+          sw32[38U * W + 40U]);
+
+    /* Compare against live Host Apple Silicon Metal GPU when available (outside sandbox). */
+    vphone_t8110_gfx_metal_t *m = vphone_t8110_gfx_metal_create();
+    h31_check_coverage(m);
+    bool metal_tested = false;
+    uint32_t edge_diffs = 0U;
+    uint32_t max_ch_diff = 0U;
+    if (m != NULL) {
+        uint8_t mtl_buf[64U * 64U * 4U];
+        memset(mtl_buf, 0, sizeof(mtl_buf));
+        CHECK(vphone_t8110_gfx_metal_render(m, &pass, mtl_buf, STRIDE), "Host Metal 3D render failed");
+        const uint32_t *m32 = (const uint32_t *)(const void *)mtl_buf;
+        CHECK(m32[1U * W + 1U] == 0xff0f172aU, "Metal clear mismatch: 0x%08x", m32[1U * W + 1U]);
+        CHECK(m32[38U * W + 12U] == 0xffff0000U, "Metal tex TL mismatch: 0x%08x", m32[38U * W + 12U]);
+        CHECK(m32[38U * W + 44U] == 0xff00ff00U, "Metal tex TR mismatch: 0x%08x", m32[38U * W + 44U]);
+        CHECK(m32[52U * W + 12U] == 0xff0000ffU, "Metal tex BL mismatch: 0x%08x", m32[52U * W + 12U]);
+        CHECK(m32[52U * W + 44U] == 0xffffff00U, "Metal tex BR mismatch: 0x%08x", m32[52U * W + 44U]);
+        CHECK(m32[38U * W + 40U] == 0xff00ff00U, "Metal scissor clip mismatch: 0x%08x", m32[38U * W + 40U]);
+        /* Check full-frame interior equivalence (allow slight rasterizer tie-break on triangle diagonal). */
+        for (uint32_t i = 0U; i < W * H; i++) {
+            uint32_t p_diff = 0U;
+            for (uint32_t c = 0U; c < 4U; c++) {
+                int a = (int)sw_buf[i * 4U + c];
+                int b = (int)mtl_buf[i * 4U + c];
+                uint32_t d = (uint32_t)(a > b ? a - b : b - a);
+                if (d > p_diff) p_diff = d;
+            }
+            if (p_diff > 2U) {
+                edge_diffs++;
+            } else if (p_diff > max_ch_diff) {
+                max_ch_diff = p_diff;
+            }
+        }
+        CHECK(edge_diffs <= 32U, "Metal vs SW had %u divergent pixels (>2 LSB), expected <=32 diagonal edge pixels",
+              edge_diffs);
+        vphone_t8110_gfx_metal_destroy(m);
+        metal_tested = true;
+    }
+
+    /* Verify VPHONE_T8110_GFX_CPU_ONLY=1 forces deterministic CPU fallback. */
+    const char *prev_env = getenv("VPHONE_T8110_GFX_CPU_ONLY");
+    char saved_env[64] = "";
+    bool had_env = (prev_env != NULL);
+    if (had_env) snprintf(saved_env, sizeof(saved_env), "%s", prev_env);
+    setenv("VPHONE_T8110_GFX_CPU_ONLY", "1", 1);
+    vphone_t8110_gfx_metal_t *forced_null = vphone_t8110_gfx_metal_create();
+    CHECK(forced_null == NULL, "VPHONE_T8110_GFX_CPU_ONLY=1 must disable Metal backend");
+    if (had_env) setenv("VPHONE_T8110_GFX_CPU_ONLY", saved_env, 1);
+    else unsetenv("VPHONE_T8110_GFX_CPU_ONLY");
+
+    printf("[PASS] Test 20: H31 3D draw and eight coverage checks (metal=%d max_interior_diff=%u pixels_above_2=%u)\n",
+           metal_tested ? 1 : 0, max_ch_diff, edge_diffs);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -2688,7 +2909,8 @@ int main(int argc, char **argv) {
     test17_h29_ptd_spi3_apcie_smc_sep_and_live_dcp(hv_exe);
     test18_ans_short_first_read();
     test19_h30_live_gfx_worker(hv_exe);
+    test20_h31_3d_metal_and_sw_equivalence();
 
-    printf("T8110BoardTests: ALL 19 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 20 TESTS PASSED\n");
     return 0;
 }

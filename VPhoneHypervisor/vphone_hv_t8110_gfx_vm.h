@@ -48,13 +48,17 @@ typedef struct vphone_t8110_gfx_stats {
     uint64_t usc_threads;
     uint64_t gpu_bytes_written;
     uint64_t vdm_kicks;
+    uint64_t vdm_draws;
+    uint64_t vdm_triangles;
     uint64_t render3d_kicks;
+    uint64_t render3d_pixels;
+    uint64_t metal_3d_passes;
     uint64_t gpu_irqs;
     uint64_t mmu_flushes;
     uint32_t changed_text_pages;
     uint32_t fw_ready;
     uint32_t init_data_seen;
-    uint32_t reserved;
+    uint32_t metal_active;
 } vphone_t8110_gfx_stats_t;
 
 vphone_t8110_gfx_vm_t *vphone_t8110_gfx_vm_create(

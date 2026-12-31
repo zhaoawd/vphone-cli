@@ -91,3 +91,50 @@ renderThreads 691832
 renderBytesWritten 11069216
 H30
 print "Verified H30 offline G14P and display map"
+
+check_map_fields ap-gfx3d-map <<'H31'
+gfxFirmwareMember b000
+changedTextPages 0
+sgxCoreBase 0x204000000
+sgxUscBaseTaOffset 0x10060
+sgxUscBase3dOffset 0x10068
+sgxTaContextOffset 0x10208
+sgx3dContextOffset 0x10210
+sgxVdmStreamBaseOffset 0x16880
+sgxVdmKickOffset 0x16850
+sgxIspControlOffset 0x10038
+sgxIspKickOffset 0x10040
+sgxAttach0StartOffset 0x17040
+sgxGpuIrqStatusOffset 0x10a10
+vdmTagPppState 0
+vdmTagBarrierOrRet 1
+vdmTagVdmState 2
+vdmTagDraw 3
+vdmTagStreamLink 4
+vdmTagTerminate 6
+vdmSubroutineCallBit 28
+vdmPrimRestartIndex16 0xffff
+dcpM3IrqNumber 0x10015
+dcpM3IrqStatusOffset 0x1804c
+dcpM3RxStatusOffset 0x1805c
+dcpM3RxPopOffset 0x18060
+dcpVmbxHeaderOffset 0x12770
+dcpVmbxTimestampOffset 0x12b78
+dcpVmbxTagOffset 0x12c78
+dcpVmbxTagMask 0xf
+dcpUptsqTimebaseLoOffset 0x44024
+dcpUptsqTimebaseHiOffset 0x44028
+dcpUptsqTimebaseShift 6
+renderWidth 1125
+renderHeight 2436
+renderStrideBytes 4544
+frameCount 2
+drawsPerFrame 4
+totalDraws 8
+trianglesPerFrame 9
+totalTriangles 18
+totalBytesWritten 22138368
+dcpSwapCount 2
+mortonTextureDim 64
+H31
+print "Verified H31 offline G14P 3D and display map"
