@@ -16,6 +16,7 @@
 #include "../vphone_hv_t8110_board.h"
 #include "../vphone_hv_t8110_boot.h"
 #include "T8110H29LaunchdBlob.h"
+#include "T8110H30LaunchdBlob.h"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <CoreGraphics/CoreGraphics.h>
@@ -2076,11 +2077,372 @@ static void test3d_live_24a437_h29_display_frame(const char *fw_dir, const char 
            (unsigned long long)bs.sysreg_traps_handled);
 }
 
+/* ==================== Test 3E: H30 Live Dual-Worker (AGX G14P + DCP) GPU Compute -> IOMFB Display ==================== */
+
+static uint8_t *h30_build_launchd_macho(size_t *out_len, uint8_t out_cdhash[20]) {
+    const uint32_t code_limit = 0xc000U;
+    const size_t sig_sz = h28_codesig_alloc_size("com.apple.xpc.launchd", code_limit);
+    const size_t total = (size_t)code_limit + sig_sz;
+    uint8_t *buf = (uint8_t *)calloc(1U, total);
+    CHECK(buf != NULL, "calloc H30 launchd macho");
+
+    struct mach_header_64 *mh = (struct mach_header_64 *)buf;
+    mh->magic = MH_MAGIC_64;
+    mh->cputype = CPU_TYPE_ARM64;
+    mh->cpusubtype = (cpu_subtype_t)0x80000002U; /* arm64e */
+    mh->filetype = MH_EXECUTE;
+    mh->flags = MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE;
+
+    uint8_t *p = buf + sizeof(*mh);
+    uint32_t ncmds = 0U;
+
+    struct segment_command_64 *pz = (struct segment_command_64 *)p;
+    pz->cmd = LC_SEGMENT_64;
+    pz->cmdsize = sizeof(*pz);
+    memcpy(pz->segname, "__PAGEZERO", 10U);
+    pz->vmsize = 0x100000000ULL;
+    p += pz->cmdsize;
+    ncmds++;
+
+    struct segment_command_64 *tx = (struct segment_command_64 *)p;
+    tx->cmd = LC_SEGMENT_64;
+    tx->cmdsize = sizeof(*tx) + sizeof(struct section_64);
+    memcpy(tx->segname, "__TEXT", 6U);
+    tx->vmaddr = 0x100000000ULL;
+    tx->vmsize = 0x8000ULL;
+    tx->fileoff = 0ULL;
+    tx->filesize = 0x8000ULL;
+    tx->maxprot = 5;
+    tx->initprot = 5;
+    tx->nsects = 1U;
+    struct section_64 *st = (struct section_64 *)(p + sizeof(*tx));
+    memcpy(st->sectname, "__text", 6U);
+    memcpy(st->segname, "__TEXT", 6U);
+    st->addr = 0x100004000ULL;
+    st->size = 0x4000ULL;
+    st->offset = 0x4000U;
+    st->align = 4U;
+    st->flags = S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS;
+    p += tx->cmdsize;
+    ncmds++;
+
+    struct segment_command_64 *da = (struct segment_command_64 *)p;
+    da->cmd = LC_SEGMENT_64;
+    da->cmdsize = sizeof(*da) + sizeof(struct section_64);
+    memcpy(da->segname, "__DATA", 6U);
+    da->vmaddr = 0x100008000ULL;
+    da->vmsize = 0x4000ULL;
+    da->fileoff = 0x8000ULL;
+    da->filesize = 0x4000ULL;
+    da->maxprot = 3;
+    da->initprot = 3;
+    da->nsects = 1U;
+    struct section_64 *sd = (struct section_64 *)(p + sizeof(*da));
+    memcpy(sd->sectname, "__data", 6U);
+    memcpy(sd->segname, "__DATA", 6U);
+    sd->addr = 0x100008000ULL;
+    sd->size = 0x4000ULL;
+    sd->offset = 0x8000U;
+    sd->align = 3U;
+    p += da->cmdsize;
+    ncmds++;
+
+    struct segment_command_64 *le = (struct segment_command_64 *)p;
+    le->cmd = LC_SEGMENT_64;
+    le->cmdsize = sizeof(*le);
+    memcpy(le->segname, "__LINKEDIT", 10U);
+    le->vmaddr = 0x10000c000ULL;
+    le->vmsize = 0x4000ULL;
+    le->fileoff = code_limit;
+    le->filesize = sig_sz;
+    le->maxprot = 1;
+    le->initprot = 1;
+    p += le->cmdsize;
+    ncmds++;
+
+    struct dylinker_command *dl = (struct dylinker_command *)p;
+    dl->cmd = LC_LOAD_DYLINKER;
+    dl->cmdsize = 32U;
+    dl->name.offset = 12U;
+    memcpy(p + 12U, "/usr/lib/dyld", 14U);
+    p += 32U;
+    ncmds++;
+
+    struct uuid_command *uu = (struct uuid_command *)p;
+    uu->cmd = LC_UUID;
+    uu->cmdsize = 24U;
+    for (int i = 0; i < 16; i++) uu->uuid[i] = (uint8_t)(0x30 + i);
+    p += 24U;
+    ncmds++;
+
+    struct build_version_command *bv = (struct build_version_command *)p;
+    bv->cmd = LC_BUILD_VERSION;
+    bv->cmdsize = 24U;
+    bv->platform = PLATFORM_IOS;
+    bv->minos = 0x00120000U;
+    bv->sdk = 0x00120000U;
+    p += 24U;
+    ncmds++;
+
+    struct entry_point_command *ep = (struct entry_point_command *)p;
+    ep->cmd = LC_MAIN;
+    ep->cmdsize = 24U;
+    ep->entryoff = VPHONE_T8110_H30_LAUNCHD_ENTRYOFF;
+    ep->stacksize = 0x10000ULL;
+    p += 24U;
+    ncmds++;
+
+    struct linkedit_data_command *cs = (struct linkedit_data_command *)p;
+    cs->cmd = LC_CODE_SIGNATURE;
+    cs->cmdsize = 16U;
+    cs->dataoff = code_limit;
+    cs->datasize = (uint32_t)sig_sz;
+    p += 16U;
+    ncmds++;
+
+    mh->ncmds = ncmds;
+    mh->sizeofcmds = (uint32_t)(p - (buf + sizeof(*mh)));
+
+    CHECK(sizeof(k_h30_launchd_text_blob) <= 0x4000U, "H30 text blob overflow");
+    CHECK(sizeof(k_h30_launchd_data_blob) <= 0x4000U, "H30 data blob overflow");
+    memcpy(buf + 0x4000U, k_h30_launchd_text_blob, sizeof(k_h30_launchd_text_blob));
+    memcpy(buf + 0x8000U, k_h30_launchd_data_blob, sizeof(k_h30_launchd_data_blob));
+    h28_write_codesig_v20400(buf, code_limit, 0x8000ULL, "com.apple.xpc.launchd", true, out_cdhash);
+
+    *out_len = total;
+    return buf;
+}
+
+static bool test3e_all_h30_milestones_reached(vphone_hv_session_t *s, vphone_t8110_board_t *board,
+                                              char *uart_buf, size_t uart_cap) {
+    vphone_t8110_board_stats_t bs = {0};
+    vphone_t8110_board_get_stats(board, &bs);
+    if (!bs.gfx_rtkit_ready || !bs.gfx_init_data_seen || !bs.dcp_rtkit_ready || bs.dcp_swaps < 1ULL) {
+        return false;
+    }
+    if (vphone_hv_session_get_frame_count(s) < 1ULL) return false;
+    size_t len = vphone_t8110_uart_copy_tx(vphone_t8110_board_uart(board), (uint8_t *)uart_buf, uart_cap - 1U);
+    uart_buf[len] = '\0';
+    if (strstr(uart_buf, "[T8110-EL0] H30 swap_submit kr=0x0") == NULL) return false;
+    return true;
+}
+
+static void test3e_live_24a437_h30_agx_and_display(const char *fw_dir, const char *worker_exe,
+                                                   int run_index, int total_runs,
+                                                   const char *export_png_or_null) {
+    CHECK(worker_exe != NULL && worker_exe[0] != '\0',
+          "Test 3E requires --worker <path-to-vphone-hv>");
+
+    size_t dyld_len = 0U, launchd_len = 0U, rd_len = 0U;
+    uint8_t cdhashes[2][20];
+    uint8_t *dyld_bin = h28_build_dyld_macho(&dyld_len, cdhashes[0]);
+    uint8_t *launchd_bin = h30_build_launchd_macho(&launchd_len, cdhashes[1]);
+    uint8_t *rd_img = h28_build_apfs_ramdisk(launchd_bin, launchd_len, dyld_bin, dyld_len, &rd_len);
+    free(dyld_bin);
+    free(launchd_bin);
+
+    live_exit_t ex = {
+        .lock = PTHREAD_MUTEX_INITIALIZER,
+        .cv = PTHREAD_COND_INITIALIZER,
+        .exited = false,
+        .code = -1,
+    };
+
+    vphone_hv_config_t cfg = {0};
+    cfg.board_kind = VPHONE_HV_BOARD_T8110_D16AP;
+    cfg.fw_dir = fw_dir;
+    cfg.t8110_direct_boot = true;
+    cfg.t8110_boot_args = "rd=md0 serial=3 debug=0x8 -v keepsyms=1";
+    cfg.t8110_ramdisk_bytes = rd_img;
+    cfg.t8110_ramdisk_len = rd_len;
+    cfg.t8110_extra_cdhashes = (const uint8_t (*)[20])cdhashes;
+    cfg.t8110_extra_cdhash_count = 2U;
+    cfg.t8110_spawn_workers = false;
+    cfg.t8110_dcp_live_worker = true;
+    cfg.t8110_gfx_live_worker = true;
+    cfg.t8110_worker_exe = worker_exe;
+    cfg.cpu_count = VPHONE_T8110_CPU_CORE_COUNT;
+    cfg.memory_bytes = VPHONE_T8110_DEFAULT_DIRECT_DRAM;
+    cfg.net_fd = -1;
+    cfg.gdb_port = -1;
+    cfg.headless = true;
+    cfg.on_exit = live_on_exit;
+    cfg.on_exit_ctx = &ex;
+
+    char err[256] = "";
+    vphone_hv_session_t *s = vphone_hv_session_create(&cfg, err, sizeof(err));
+    CHECK(s != NULL, "Test 3E run %d/%d: vphone_hv_session_create failed: %s",
+          run_index, total_runs, err);
+
+    vphone_t8110_board_t *board = vphone_hv_session_get_t8110_board(s);
+    CHECK(board != NULL, "Test 3E session board NULL");
+    vphone_t8110_uart_set_tx_cb(vphone_t8110_board_uart(board), NULL, NULL);
+
+    CHECK(vphone_hv_session_start(s) == 0, "Test 3E vphone_hv_session_start failed");
+
+    char *uart_text = (char *)calloc(1U, VPHONE_T8110_UART_TX_CAPTURE_CAP + 1U);
+    CHECK(uart_text != NULL, "calloc uart_text");
+
+    bool milestones_hit = false;
+    bool early_exit = false;
+    struct timespec start_ts, now_ts;
+    clock_gettime(CLOCK_MONOTONIC, &start_ts);
+    while (true) {
+        pthread_mutex_lock(&ex.lock);
+        early_exit = ex.exited;
+        pthread_mutex_unlock(&ex.lock);
+        if (early_exit) break;
+
+        if (test3e_all_h30_milestones_reached(s, board, uart_text, VPHONE_T8110_UART_TX_CAPTURE_CAP + 1U)) {
+            milestones_hit = true;
+            break;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &now_ts);
+        double elapsed = (double)(now_ts.tv_sec - start_ts.tv_sec) +
+                         (double)(now_ts.tv_nsec - start_ts.tv_nsec) * 1e-9;
+        if (elapsed >= 45.0) break;
+        usleep(100000);
+    }
+
+    size_t ulen = vphone_t8110_uart_copy_tx(vphone_t8110_board_uart(board), (uint8_t *)uart_text,
+                                            VPHONE_T8110_UART_TX_CAPTURE_CAP);
+    uart_text[ulen] = '\0';
+    if (getenv("T8110_H30_DUMP_UART")) {
+        const char *el0 = strstr(uart_text, "[T8110-EL0]");
+        fprintf(stderr, "=== H30 EL0 UART ===\n%s\n=== END ===\n", el0 ? el0 : uart_text);
+    }
+
+    CGImageRef img = milestones_hit ? vphone_hv_session_copy_cgimage(s) : NULL;
+    uint64_t disp_frames = vphone_hv_session_get_frame_count(s);
+    vphone_display_sink_t *sink = vphone_hv_session_get_display_sink(s);
+    int png_rc = -1;
+    if (milestones_hit && sink) {
+        if (export_png_or_null && export_png_or_null[0]) {
+            png_rc = vphone_display_sink_save_png(sink, export_png_or_null);
+        } else {
+            char tmp_png[128];
+            snprintf(tmp_png, sizeof(tmp_png), "/tmp/vphone_h30_boot_test_%d_%d.png", (int)getpid(), run_index);
+            png_rc = vphone_display_sink_save_png(sink, tmp_png);
+            if (png_rc == 0) (void)unlink(tmp_png);
+        }
+    }
+
+    if (!early_exit) {
+        vphone_hv_session_stop(s);
+        struct timespec dl;
+        clock_gettime(CLOCK_REALTIME, &dl);
+        dl.tv_sec += 10;
+        pthread_mutex_lock(&ex.lock);
+        while (!ex.exited) {
+            if (pthread_cond_timedwait(&ex.cv, &ex.lock, &dl) == ETIMEDOUT) break;
+        }
+        pthread_mutex_unlock(&ex.lock);
+    }
+
+    pthread_mutex_lock(&ex.lock);
+    bool did_exit = ex.exited;
+    int exit_code = ex.code;
+    char exit_reason[64];
+    snprintf(exit_reason, sizeof(exit_reason), "%s", ex.reason);
+    pthread_mutex_unlock(&ex.lock);
+
+    vphone_t8110_ap_guard_stats_t gs;
+    memset(&gs, 0, sizeof(gs));
+    CHECK(vphone_hv_session_get_t8110_boot_stats(s, &gs) && gs.valid,
+          "Test 3E get_t8110_boot_stats invalid");
+
+    vphone_t8110_board_stats_t bs;
+    memset(&bs, 0, sizeof(bs));
+    vphone_t8110_board_get_stats(board, &bs);
+
+    CHECK(milestones_hit && did_exit && exit_code == 0,
+          "Test 3E run %d/%d failed: milestones=%d early=%d did_exit=%d code=%d reason='%s' "
+          "gfx=(rtk=%d init=%d cdm=%llu/%llu thr=%llu bytes=%llu irqs=%llu chg=%u) "
+          "dcp=(%d,%llu) frames=%llu unhandled=%llu sr_u=%llu panic='%s'",
+          run_index, total_runs, milestones_hit, early_exit, did_exit, exit_code, exit_reason,
+          bs.gfx_rtkit_ready, bs.gfx_init_data_seen,
+          (unsigned long long)bs.gfx_cdm_kicks, (unsigned long long)bs.gfx_cdm_launches,
+          (unsigned long long)bs.gfx_usc_threads, (unsigned long long)bs.gfx_gpu_bytes_written,
+          (unsigned long long)bs.gfx_gpu_irqs, bs.gfx_changed_text_pages,
+          bs.dcp_rtkit_ready, (unsigned long long)bs.dcp_swaps,
+          (unsigned long long)disp_frames, (unsigned long long)bs.unhandled_mmio,
+          (unsigned long long)bs.sysreg_traps_unhandled, gs.panic_message);
+
+    CHECK(bs.unhandled_mmio == 0ULL, "Test 3E unhandled_mmio=%llu (last=0x%llx)",
+          (unsigned long long)bs.unhandled_mmio, (unsigned long long)bs.last_unhandled_ipa);
+    CHECK(bs.sysreg_traps_unhandled == 0ULL, "Test 3E sysreg_traps_unhandled=%llu",
+          (unsigned long long)bs.sysreg_traps_unhandled);
+    CHECK(bs.gfx_changed_text_pages == 0U, "Test 3E gfx_changed_text_pages=%u",
+          bs.gfx_changed_text_pages);
+    if (!(bs.gfx_cdm_kicks >= 1ULL && bs.gfx_cdm_launches >= 13ULL &&
+          bs.gfx_gpu_bytes_written >= 11000000ULL && bs.gfx_gpu_irqs >= 1ULL)) {
+        fprintf(stderr, "=== Test 3E UART dump ===\n%s\n=== end UART ===\n", uart_text);
+    }
+    CHECK(bs.gfx_cdm_kicks >= 1ULL && bs.gfx_cdm_launches >= 13ULL &&
+          bs.gfx_gpu_bytes_written >= 11000000ULL && bs.gfx_gpu_irqs >= 1ULL,
+          "Test 3E expected live G14P CDM+USC execution: kicks=%llu launches=%llu thr=%llu bytes=%llu irqs=%llu",
+          (unsigned long long)bs.gfx_cdm_kicks, (unsigned long long)bs.gfx_cdm_launches,
+          (unsigned long long)bs.gfx_usc_threads, (unsigned long long)bs.gfx_gpu_bytes_written,
+          (unsigned long long)bs.gfx_gpu_irqs);
+    CHECK(strstr(uart_text, "H30 GPU result fp0=0x40100000 fp7=0x41820000 px0=0xFFFFFFFF px_banner=0xFF1A4FD6") != NULL,
+          "Test 3E missing bit-exact GPU FP32 + pixel verification in EL0 UART");
+    CHECK(bs.scanouts_rejected == 0ULL && bs.scanouts_presented >= 1ULL,
+          "Test 3E scanouts=(%llu/%llu)",
+          (unsigned long long)bs.scanouts_presented, (unsigned long long)bs.scanouts_rejected);
+    CHECK(gs.panic_message[0] == '\0', "Test 3E panic='%s'", gs.panic_message);
+    CHECK(png_rc == 0 && img != NULL, "Test 3E CGImage/PNG failed");
+
+    /* Bit-exact verification of the GPU-rendered 1125x2436 BGRA8 IOSurface through live DCP! */
+    size_t iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
+    CHECK(iw == 1125U && ih == 2436U, "Test 3E CGImage size expected 1125x2436, got %zux%zu", iw, ih);
+    size_t bpr = iw * 4U;
+    uint8_t *px = (uint8_t *)calloc(ih, bpr);
+    CHECK(px != NULL, "calloc CGImage pixel buffer");
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, iw, ih, 8, bpr, cs,
+                                             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CHECK(ctx != NULL, "CGBitmapContextCreate failed");
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)iw, (CGFloat)ih), img);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    CGImageRelease(img);
+
+    static const uint32_t k_exp_y[12]   = { 8U, 100U, 360U, 600U, 840U, 1080U, 1320U, 1560U, 1800U, 2040U, 2280U, 2428U };
+    static const uint32_t k_exp_col[12] = {
+        0xffffffffU, 0xff1a4fd6U, 0xffffffffU, 0xffffe500U, 0xff00e5ffU, 0xff00e540U,
+        0xffe500ffU, 0xffff2020U, 0xff2050ffU, 0xff10b981U, 0xff8b5cf6U, 0xffffffffU
+    };
+    for (size_t bi = 0U; bi < 12U; bi++) {
+        uint32_t got = h29_sample_argb(px, bpr, 500U, k_exp_y[bi]);
+        CHECK(got == k_exp_col[bi], "Test 3E GPU band[%zu] y=%u expected 0x%08x got 0x%08x",
+              bi, k_exp_y[bi], k_exp_col[bi], got);
+    }
+    free(px);
+
+    free(uart_text);
+    free(rd_img);
+    vphone_hv_session_destroy(s);
+    CHECK(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD,
+          "leaked child process after Test 3E destroy");
+
+    printf("[PASS] Test 3E (run %d/%d): Live unmodified 24A437 6-core + live armfw_g14p.im4p(cdm=%llu/%llu thr=%llu bytes=%llu chg=0) + "
+           "live iphone14d1ydcp.im4p(swaps=%llu) + EL0 AGX->IOSurface->IOMFB 1125x2436 bit-exact CGImage/PNG — "
+           "frames=%llu rejected=0 mmio=(%llu/%llu unhandled=0) sysreg=(%llu/0) panic=\"\"\n",
+           run_index, total_runs,
+           (unsigned long long)bs.gfx_cdm_kicks, (unsigned long long)bs.gfx_cdm_launches,
+           (unsigned long long)bs.gfx_usc_threads, (unsigned long long)bs.gfx_gpu_bytes_written,
+           (unsigned long long)bs.dcp_swaps, (unsigned long long)disp_frames,
+           (unsigned long long)bs.mmio_reads, (unsigned long long)bs.mmio_writes,
+           (unsigned long long)bs.sysreg_traps_handled);
+}
+
 int main(int argc, char **argv) {
     const char *fw_dir = NULL;
     const char *worker_exe = NULL;
+    const char *export_h30_png = NULL;
     char worker_buf[PATH_MAX];
     int repeat = 1;
+    bool only_3e = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc) {
@@ -2088,6 +2450,10 @@ int main(int argc, char **argv) {
             if (repeat < 1) repeat = 1;
         } else if (strcmp(argv[i], "--worker") == 0 && i + 1 < argc) {
             worker_exe = argv[++i];
+        } else if (strcmp(argv[i], "--export-h30-png") == 0 && i + 1 < argc) {
+            export_h30_png = argv[++i];
+        } else if (strcmp(argv[i], "--only-3e") == 0) {
+            only_3e = true;
         } else if (!fw_dir) {
             fw_dir = argv[i];
         }
@@ -2114,19 +2480,26 @@ int main(int argc, char **argv) {
         if (r > 1) repeat = r;
     }
 
-    test1_ap_shadow();
-    test2_ap_guard_decoder_walker_and_vbar_stub();
+    if (!only_3e) {
+        test1_ap_shadow();
+        test2_ap_guard_decoder_walker_and_vbar_stub();
+    }
 
     CHECK(fw_dir != NULL && fw_dir[0] != '\0',
           "usage: T8110BootTests <path-to-24A437__iPhone14,4> [--worker <vphone-hv>] [--repeat N] (or set T8110_INPUTS)");
-    test3a_live_24a437_arm_init_gate(fw_dir);
+    if (!only_3e) {
+        test3a_live_24a437_arm_init_gate(fw_dir);
+    }
     for (int r = 1; r <= repeat; r++) {
-        test3b_live_24a437_xnu_6core_platform(fw_dir, r, repeat);
-        test3c_live_24a437_el0_launchd(fw_dir, r, repeat);
-        test3d_live_24a437_h29_display_frame(fw_dir, worker_exe, r, repeat);
+        if (!only_3e) {
+            test3b_live_24a437_xnu_6core_platform(fw_dir, r, repeat);
+            test3c_live_24a437_el0_launchd(fw_dir, r, repeat);
+            test3d_live_24a437_h29_display_frame(fw_dir, worker_exe, r, repeat);
+        }
+        test3e_live_24a437_h30_agx_and_display(fw_dir, worker_exe, r, repeat, export_h30_png);
     }
 
-    printf("T8110BootTests: ALL TESTS PASSED (arm_init gate + %d live H27 BSD-root + %d live H28 EL0 launchd + %d live H29 display run%s)\n",
-           repeat, repeat, repeat, repeat == 1 ? "" : "s");
+    printf("T8110BootTests: ALL TESTS PASSED (arm_init gate + %d live H27 BSD-root + %d live H28 EL0 launchd + %d live H29 display + %d live H30 AGX+DCP run%s)\n",
+           repeat, repeat, repeat, repeat, repeat == 1 ? "" : "s");
     return 0;
 }

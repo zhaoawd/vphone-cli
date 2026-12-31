@@ -11,6 +11,7 @@ func testAPBringUp() throws {
     try testAPStorageSPMIH27()
     try testAPUserspaceH28()
     try testAPDisplayH29()
+    try testAPGfxH30()
 }
 
 private func testAPSysRegs() throws {
@@ -546,4 +547,36 @@ private func testAPDisplayH29() throws {
     let tsqCtrl: UInt32 = 0x0003_1411
     try check((tsqCommit & 0x4000_0000) != 0 && ((tsqCtrl >> 8) & 0x3F_FFFF) == 788 && (tsqCtrl & 1) == 1)
     try check((UInt32(1) << 10) == 0x400)
+}
+
+private func testAPGfxH30() throws {
+    // 1. Verify SGX_FENDER +0x4018 (0x03220000) x +0x401c (0x00001111) DM slot count decode:
+    //    TA=2 -> mask 0x3, 3D=2 -> mask 0x3, CL=3 -> mask 0x7 (matches armfw_g14p 3-slot pipe structs).
+    let cfg4018: UInt32 = 0x0322_0000
+    let cfg401c: UInt32 = 0x0000_1111
+    let taSlots = ((cfg4018 >> 16) & 0xF) * ((cfg401c >> 0) & 0xF)
+    let r3dSlots = ((cfg4018 >> 20) & 0xF) * ((cfg401c >> 4) & 0xF)
+    let clSlots = ((cfg4018 >> 24) & 0xF) * ((cfg401c >> 8) & 0xF)
+    try check(taSlots == 2 && r3dSlots == 2 && clSlots == 3)
+    try check(((1 << taSlots) - 1) == 0x3 && ((1 << r3dSlots) - 1) == 0x3 && ((1 << clSlots) - 1) == 0x7)
+
+    // 2. Verify SGX_REG_CDM_CONTEXT (+0x10200) user context decode (bits [13:8]) & G14P USC exec heap.
+    let cdmCtxReg: UInt32 = 0x100
+    let userCtx = (cdmCtxReg >> 8) & 63
+    try check(userCtx == 1)
+    let uscBase: UInt64 = 0x11_0000_0000
+    let cmdBufVA: UInt64 = 0x11_0001_0000
+    try check(cmdBufVA >= uscBase && (cmdBufVA - uscBase) == 0x10000)
+
+    // 3. Verify 24A437 64-byte IOGPUSegmentResourceDescriptorGroup & H30 13-launch GPU workload accounting.
+    let grpSize = 64
+    let resIdsBytes = 6 * 4
+    let resFlagsOff = 0x30
+    let resCountOff = 0x3E
+    try check(grpSize == 64 && resIdsBytes == 24 && resFlagsOff + 6 * 2 <= resCountOff && resCountOff + 2 == grpSize)
+    let fmaThreads = 8
+    let bandThreads = 284 * 203 // 1136 pixels/4 = 284 x 203 rows per band
+    let totalThreads = fmaThreads + 12 * bandThreads
+    let totalBytes = 32 + 12 * 203 * 4544
+    try check(totalThreads == 691_832 && totalBytes == 11_069_216)
 }

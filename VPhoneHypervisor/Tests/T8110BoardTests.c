@@ -1921,6 +1921,89 @@ static void test9_h29_ptd_spi3_apcie_smc_sep_and_live_dcp(const char *hv_exe) {
            live_dcp_ok ? 1 : 0);
 }
 
+/* ==================== Test 10: H30 AGX G14P SGX_FENDER & Live armfw_g14p.im4p --gfx-worker ==================== */
+
+static void test10_h30_live_gfx_worker(const char *hv_exe) {
+    vphone_t8110_board_config_t cfg = {
+        .dram_base = VPHONE_T8110_DRAM_BASE,
+        .dram_size = 2U * 1024U * 1024U,
+        .display_width = 64U,
+        .display_height = 64U,
+        .headless_cpu_sink = true,
+        .spawn_workers = false,
+        .enable_ap_sysregs = true,
+    };
+    char err[256] = "";
+    vphone_t8110_board_t *b = vphone_t8110_board_create(&cfg, err, sizeof(err));
+    CHECK(b != NULL, "Test 10 board_create failed: %s", err);
+    uint64_t mv = 0ULL;
+
+    /* 1. Verify grounded 24A437 G14P SGX_FENDER AP-visible registers (4 cores, GPU_ID, TA=2/3D=2/CL=3 DM slots). */
+    CHECK(vphone_t8110_board_mmio_write(b, VPHONE_T8110_PMGR_GFX_ADDR, 4U, 15U), "offline GFX PMGR power on");
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SGX_FENDER_BASE + 0x1500ULL, 4U, &mv) && mv == 0x0000000fULL,
+          "SGX_FENDER+0x1500 active core mask expected 0xf, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SGX_FENDER_BASE + 0x4000ULL, 4U, &mv) && mv == 0x05001000ULL,
+          "SGX_FENDER+0x4000 G14P GPU_ID expected 0x05001000, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SGX_FENDER_BASE + 0x4018ULL, 4U, &mv) && mv == 0x03220000ULL,
+          "SGX_FENDER+0x4018 DM slot counts expected 0x03220000, got 0x%llx", (unsigned long long)mv);
+    CHECK(vphone_t8110_board_mmio_read(b, VPHONE_T8110_SGX_FENDER_BASE + 0x401cULL, 4U, &mv) && mv == 0x00001111ULL,
+          "SGX_FENDER+0x401c mGPU/cache multipliers expected 0x00001111, got 0x%llx", (unsigned long long)mv);
+    vphone_t8110_board_destroy(b);
+
+    /* 2. Optional live unmodified armfw_g14p.im4p ("b000") --gfx-worker check when T8110_INPUTS is set. */
+    const char *fw_dir = getenv("T8110_INPUTS");
+    bool live_gfx_ok = false;
+    if (fw_dir && fw_dir[0] && hv_exe && hv_exe[0]) {
+        vphone_t8110_board_config_t gcfg = {
+            .dram_base = VPHONE_T8110_DRAM_BASE,
+            .dram_size = 64U * 1024U * 1024U,
+            .display_width = 1125U,
+            .display_height = 2436U,
+            .headless_cpu_sink = true,
+            .spawn_workers = false,
+            .spawn_gfx_live_worker = true,
+            .worker_exe = hv_exe,
+            .fw_dir = fw_dir,
+            .enable_ap_sysregs = true,
+        };
+        vphone_t8110_board_t *gb = vphone_t8110_board_create(&gcfg, err, sizeof(err));
+        CHECK(gb != NULL, "Test 10 live GFX board_create failed: %s", err);
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_PMGR_GFX_ADDR, 4U, 15U), "GFX PMGR power on");
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8114ULL, 4U, 0x20001U), "GFX enable I2A");
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x44ULL, 4U, 0x10U), "GFX start CPU_CTRL");
+
+        uint64_t m0 = 0ULL, m1 = 0ULL;
+        CHECK(vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8830ULL, 8U, &m0) &&
+              vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8838ULL, 8U, &m1) &&
+              (m0 >> 52) == 1ULL, "live GFX HELLO: m0=0x%llx", (unsigned long long)m0);
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8800ULL, 8U, (2ULL << 52) | (12ULL << 16) | 12ULL) &&
+              vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8808ULL, 8U, 0ULL), "live GFX HELLO_REPLY");
+        CHECK(vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8830ULL, 8U, &m0) &&
+              vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8838ULL, 8U, &m1) &&
+              (m0 >> 52) == 8ULL, "live GFX EPMAP0: m0=0x%llx", (unsigned long long)m0);
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8800ULL, 8U, m0) &&
+              vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8808ULL, 8U, 0ULL), "live GFX EPMAP0_REPLY");
+        CHECK(vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8830ULL, 8U, &m0) &&
+              vphone_t8110_board_mmio_read(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8838ULL, 8U, &m1) &&
+              (m0 >> 52) == 8ULL && (m0 & 0x3ULL) == 0x3ULL,
+              "live GFX EPMAP1 must advertise ep 0x20 & 0x21 (bits 0..1), got m0=0x%llx", (unsigned long long)m0);
+        CHECK(vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8800ULL, 8U, m0 & ~0x3ULL) &&
+              vphone_t8110_board_mmio_write(gb, VPHONE_T8110_GFX_ASC0_BASE + 0x8808ULL, 8U, 0ULL), "live GFX EPMAP1_REPLY");
+
+        vphone_t8110_board_stats_t gbs = {0};
+        vphone_t8110_board_get_stats(gb, &gbs);
+        CHECK(gbs.gfx_rtkit_ready && gbs.gfx_changed_text_pages == 0U && gbs.unhandled_mmio == 0ULL,
+              "live GFX ready=%d chg=%u unhandled=%llu",
+              gbs.gfx_rtkit_ready, gbs.gfx_changed_text_pages, (unsigned long long)gbs.unhandled_mmio);
+        vphone_t8110_board_destroy(gb);
+        CHECK(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD, "leaked live GFX worker after Test 10");
+        live_gfx_ok = true;
+    }
+
+    printf("[PASS] Test 10: H30 AGX G14P SGX_FENDER DM slots (0x03220000) & live unmodified armfw_g14p.im4p --gfx-worker (live_gfx=%d)\n",
+           live_gfx_ok ? 1 : 0);
+}
+
 int main(int argc, char **argv) {
     CHECK(argc >= 2 && argv[1][0] != '\0', "usage: T8110BoardTests <path-to-vphone-hv>");
     const char *hv_exe = argv[1];
@@ -1934,7 +2017,8 @@ int main(int argc, char **argv) {
     test7_h26_d16ap_platform_and_smp_primitives();
     test8_h27_spmi_ans2_sart3_nvme_aes_and_media();
     test9_h29_ptd_spi3_apcie_smc_sep_and_live_dcp(hv_exe);
+    test10_h30_live_gfx_worker(hv_exe);
 
-    printf("T8110BoardTests: ALL 9 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 10 TESTS PASSED\n");
     return 0;
 }

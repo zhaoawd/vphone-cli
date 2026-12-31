@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_t8110_board.h"
+#include "vphone_hv_t8110_gfx_vm.h"
 
 #include <CommonCrypto/CommonCryptor.h>
 #include <errno.h>
@@ -1151,6 +1152,7 @@ typedef struct {
 
 struct vphone_t8110_board {
     pthread_mutex_t       lock;
+    pthread_mutex_t       gfx_ipc_lock; /* Always acquired BEFORE dcp_ipc_lock and board->lock */
     pthread_mutex_t       dcp_ipc_lock; /* Always acquired BEFORE board->lock when talking to dcp_worker */
     vphone_t8110_aic2_t   aic;
     vphone_t8110_uart_t   uart;
@@ -1158,6 +1160,10 @@ struct vphone_t8110_board {
     vphone_display_sink_t *display_sink;
     bool                  owns_display_sink;
     vphone_t8110_coproc_t *gfx_worker;
+    bool                  gfx_worker_is_live;
+    pthread_t             gfx_poll_thread;
+    bool                  gfx_poll_thread_started;
+    _Atomic bool          gfx_poll_stop;
     vphone_t8110_coproc_t *dcp_worker;
     bool                  dcp_worker_is_live;
     pthread_t             dcp_poll_thread;
@@ -1238,6 +1244,7 @@ struct vphone_t8110_board {
     asc_rtkit_state_t     ans_asc;
     asc_rtkit_state_t     gfx_asc;
     asc_rtkit_state_t     dcp_asc;
+    bool                  trace_gfx;
     sart3_state_t         sart_ans;
     ans_nvme_state_t      ans_nvme;
     vphone_t8110_cpu_start_fn cpu_start_cb;
@@ -3817,9 +3824,12 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
         return NULL;
     }
     pthread_mutex_init(&b->lock, NULL);
+    pthread_mutex_init(&b->gfx_ipc_lock, NULL);
     pthread_mutex_init(&b->dcp_ipc_lock, NULL);
     pthread_mutex_init(&b->sysreg_lock, NULL);
     b->ap_sysregs_hook_handle = -1;
+    /* GFenderCfg +0x1c (0x204d0401c): [19:12]=num_mgpus (1), [11:8]/[7:4]/[3:0]=slice/cache multipliers (1x). */
+    b->fender_cfg_val = 0x00001111U;
     vphone_t8110_ap_sysregs_profile_t ap_prof = vphone_t8110_ap_sysregs_profile_full();
     vphone_t8110_ap_sysregs_init(&b->ap_sysregs, &ap_prof);
 
@@ -3862,9 +3872,11 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
     const bool trace_smc = (getenv("VPHONE_T8110_TRACE_SMC") != NULL);
     const bool trace_sep = (getenv("VPHONE_T8110_TRACE_SEP") != NULL);
     const bool trace_dcp = (getenv("VPHONE_T8110_TRACE_DCP") != NULL);
+    const bool trace_gfx = (getenv("VPHONE_T8110_TRACE_GFX") != NULL);
+    b->trace_gfx = trace_gfx;
     sart3_init_locked(&b->sart_ans, trace_ans);
     asc_rtkit_init_locked(&b->ans_asc, 0x1U /* ep 0x20 = ANS2Endpoint1 */, true, trace_ans);
-    asc_rtkit_init_locked(&b->gfx_asc, 0U, true, false);
+    asc_rtkit_init_locked(&b->gfx_asc, 0x3U /* ep 0x20/0x21 = AGX */, true, trace_gfx);
     asc_rtkit_init_locked(&b->dcp_asc, (1U << (0x37U - 0x20U)) /* ep 0x37 = DCPEndpoint24 */, false, trace_dcp);
     smc_init_locked(&b->smc, trace_smc);
     sep_init_locked(&b->sep, trace_sep);
@@ -3921,10 +3933,18 @@ vphone_t8110_board_t *vphone_t8110_board_create(const vphone_t8110_board_config_
             vphone_t8110_board_destroy(b);
             return NULL;
         }
-    } else if (cfg->spawn_dcp_live_worker && cfg->fw_dir && cfg->fw_dir[0]) {
-        if (vphone_t8110_board_spawn_dcp_live_worker(b, cfg->worker_exe, cfg->fw_dir, err_buf, err_cap) != 0) {
-            vphone_t8110_board_destroy(b);
-            return NULL;
+    } else {
+        if (cfg->spawn_dcp_live_worker && cfg->fw_dir && cfg->fw_dir[0]) {
+            if (vphone_t8110_board_spawn_dcp_live_worker(b, cfg->worker_exe, cfg->fw_dir, err_buf, err_cap) != 0) {
+                vphone_t8110_board_destroy(b);
+                return NULL;
+            }
+        }
+        if (cfg->spawn_gfx_live_worker && cfg->fw_dir && cfg->fw_dir[0]) {
+            if (vphone_t8110_board_spawn_gfx_live_worker(b, cfg->worker_exe, cfg->fw_dir, err_buf, err_cap) != 0) {
+                vphone_t8110_board_destroy(b);
+                return NULL;
+            }
         }
     }
     return b;
@@ -4194,6 +4214,68 @@ void vphone_t8110_board_poll_dcp(vphone_t8110_board_t *board) {
     if (did_poll) board_apply_asc_irqs(board, k_dcp_asc_irqs, irqs);
 }
 
+static void *board_gfx_poll_thread_fn(void *arg) {
+    vphone_t8110_board_t *board = (vphone_t8110_board_t *)arg;
+    while (!atomic_load_explicit(&board->gfx_poll_stop, memory_order_acquire)) {
+        usleep(10000);
+        if (atomic_load_explicit(&board->gfx_poll_stop, memory_order_acquire)) break;
+        vphone_t8110_board_poll_gfx(board);
+    }
+    return NULL;
+}
+
+int vphone_t8110_board_spawn_gfx_live_worker(vphone_t8110_board_t *board,
+                                             const char *worker_exe_or_null,
+                                             const char *fw_dir,
+                                             char *err_buf, size_t err_cap) {
+    if (!board || !board->ram || !fw_dir || !fw_dir[0]) {
+        board_set_err(err_buf, err_cap, "invalid arguments for live GFX worker");
+        return -EINVAL;
+    }
+    pthread_mutex_lock(&board->lock);
+    if (board->gfx_worker) {
+        pthread_mutex_unlock(&board->lock);
+        board_set_err(err_buf, err_cap, "GFX worker already spawned");
+        return -EALREADY;
+    }
+    vphone_t8110_ram_t *ram = board->ram;
+    pthread_mutex_unlock(&board->lock);
+
+    vphone_t8110_coproc_t *gfx = vphone_t8110_coproc_spawn(
+        worker_exe_or_null, VPHONE_T8110_WORKER_GFX, ram, fw_dir, "gfx-live", err_buf, err_cap);
+    if (!gfx) return -EIO;
+
+    uint32_t irqs = vphone_t8110_coproc_irq_levels(gfx);
+    pthread_mutex_lock(&board->lock);
+    board->gfx_worker = gfx;
+    board->gfx_worker_is_live = true;
+    board->gfx_epoch = vphone_t8110_coproc_epoch(gfx);
+    atomic_store_explicit(&board->gfx_poll_stop, false, memory_order_release);
+    if (pthread_create(&board->gfx_poll_thread, NULL, board_gfx_poll_thread_fn, board) == 0) {
+        board->gfx_poll_thread_started = true;
+    }
+    pthread_mutex_unlock(&board->lock);
+    board_apply_asc_irqs(board, k_gfx_asc_irqs, irqs);
+    return 0;
+}
+
+void vphone_t8110_board_poll_gfx(vphone_t8110_board_t *board) {
+    if (!board) return;
+    uint32_t irqs = 0U;
+    bool did_poll = false;
+    pthread_mutex_lock(&board->gfx_ipc_lock);
+    pthread_mutex_lock(&board->lock);
+    vphone_t8110_coproc_t *gfx = (board->gfx_worker && board->gfx_worker_is_live) ? board->gfx_worker : NULL;
+    pthread_mutex_unlock(&board->lock);
+    if (gfx) {
+        if (vphone_t8110_coproc_gfx_poll(gfx, &irqs) == 0) {
+            did_poll = true;
+        }
+    }
+    pthread_mutex_unlock(&board->gfx_ipc_lock);
+    if (did_poll) board_apply_asc_irqs(board, k_gfx_asc_irqs, irqs);
+}
+
 int vphone_t8110_board_spawn_workers(vphone_t8110_board_t *board,
                                      const char *worker_exe_or_null,
                                      const char *fw_dir_or_null,
@@ -4259,6 +4341,7 @@ int vphone_t8110_board_resume(vphone_t8110_board_t *board) {
 int vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new_epoch) {
     if (!board) return -EINVAL;
 
+    pthread_mutex_lock(&board->gfx_ipc_lock);
     pthread_mutex_lock(&board->dcp_ipc_lock);
     pthread_mutex_lock(&board->lock);
     uint64_t next_epoch = board->display_epoch + 1ULL;
@@ -4271,6 +4354,7 @@ int vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new
         if (rc != 0) {
             pthread_mutex_unlock(&board->lock);
             pthread_mutex_unlock(&board->dcp_ipc_lock);
+            pthread_mutex_unlock(&board->gfx_ipc_lock);
             return rc;
         }
         if (gep > next_epoch) next_epoch = gep;
@@ -4282,6 +4366,7 @@ int vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new
         if (rc != 0) {
             pthread_mutex_unlock(&board->lock);
             pthread_mutex_unlock(&board->dcp_ipc_lock);
+            pthread_mutex_unlock(&board->gfx_ipc_lock);
             return rc;
         }
         if (dep > next_epoch) next_epoch = dep;
@@ -4304,6 +4389,7 @@ int vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new
     board_init_pmgr_ptd_locked(board);
     pthread_mutex_unlock(&board->lock);
     pthread_mutex_unlock(&board->dcp_ipc_lock);
+    pthread_mutex_unlock(&board->gfx_ipc_lock);
 
     board_apply_asc_irqs(board, k_gfx_asc_irqs, gfx_irqs);
     board_apply_asc_irqs(board, k_dcp_asc_irqs, dcp_irqs);
@@ -4314,6 +4400,11 @@ int vphone_t8110_board_cold_reset(vphone_t8110_board_t *board, uint64_t *out_new
 
 void vphone_t8110_board_destroy(vphone_t8110_board_t *board) {
     if (!board) return;
+    if (board->gfx_poll_thread_started) {
+        atomic_store_explicit(&board->gfx_poll_stop, true, memory_order_release);
+        pthread_join(board->gfx_poll_thread, NULL);
+        board->gfx_poll_thread_started = false;
+    }
     if (board->dcp_poll_thread_started) {
         atomic_store_explicit(&board->dcp_poll_stop, true, memory_order_release);
         pthread_join(board->dcp_poll_thread, NULL);
@@ -4351,6 +4442,7 @@ void vphone_t8110_board_destroy(vphone_t8110_board_t *board) {
     vphone_t8110_ap_sysregs_destroy(&board->ap_sysregs);
     pthread_mutex_destroy(&board->sysreg_lock);
     pthread_mutex_destroy(&board->dcp_ipc_lock);
+    pthread_mutex_destroy(&board->gfx_ipc_lock);
     pthread_mutex_destroy(&board->lock);
     free(board);
 }
@@ -4401,7 +4493,31 @@ void vphone_t8110_board_get_stats(vphone_t8110_board_t *board, vphone_t8110_boar
     out_stats->smc_rtkit_ready = (board->smc.asc.rtk_phase >= 3U);
     out_stats->sep_os_active = board->sep.os_active;
     out_stats->dcp_rtkit_ready = board->dcp_worker_is_live || (board->dcp_asc.rtk_phase >= 3U);
+    out_stats->gfx_rtkit_ready = board->gfx_worker_is_live || (board->gfx_asc.rtk_phase >= 3U);
+    vphone_t8110_coproc_t *gfx_live = (board->gfx_worker && board->gfx_worker_is_live) ? board->gfx_worker : NULL;
     pthread_mutex_unlock(&board->lock);
+
+    if (gfx_live) {
+        vphone_t8110_gfx_stats_t gs;
+        memset(&gs, 0, sizeof(gs));
+        pthread_mutex_lock(&board->gfx_ipc_lock);
+        if (vphone_t8110_coproc_gfx_stats(gfx_live, &gs, (uint32_t)sizeof(gs)) == 0) {
+            out_stats->gfx_rtkit_a2i_msgs = gs.rtkit_a2i_msgs;
+            out_stats->gfx_rtkit_i2a_msgs = gs.rtkit_i2a_msgs;
+            out_stats->gfx_cdm_kicks = gs.cdm_kicks;
+            out_stats->gfx_cdm_launches = gs.cdm_launches;
+            out_stats->gfx_usc_threads = gs.usc_threads;
+            out_stats->gfx_gpu_bytes_written = gs.gpu_bytes_written;
+            out_stats->gfx_vdm_kicks = gs.vdm_kicks;
+            out_stats->gfx_3d_kicks = gs.render3d_kicks;
+            out_stats->gfx_gpu_irqs = gs.gpu_irqs;
+            out_stats->gfx_mmu_flushes = gs.mmu_flushes;
+            out_stats->gfx_changed_text_pages = gs.changed_text_pages;
+            out_stats->gfx_rtkit_ready = (gs.fw_ready != 0U);
+            out_stats->gfx_init_data_seen = (gs.init_data_seen != 0U);
+        }
+        pthread_mutex_unlock(&board->gfx_ipc_lock);
+    }
 
     pthread_mutex_lock(&board->aic.lock);
     out_stats->aic_events = board->aic.events_claimed;
@@ -4480,6 +4596,10 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
             else ok = false;
         }
         pthread_mutex_unlock(&board->lock);
+        if (board->trace_gfx) {
+            fprintf(stderr, "[GFX-MMIO] R SGX_CORE off=0x%llx w=%u ok=%d val=0x%llx\n",
+                    (unsigned long long)off, width, ok, (unsigned long long)v);
+        }
         if (!ok) { record_unhandled(board, ipa); return false; }
         *out_val = v;
         return true;
@@ -4497,17 +4617,21 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
         uint32_t v = 0U;
         if (ok) {
             if (off == 0x01000ULL) v = 0U;                  /* DFenderMGPUCfg P-state */
-            else if (off == 0x01500ULL) v = 0x0000000fU;    /* DFenderMGPUCfg core mask (4 cores) */
+            else if (off == 0x01500ULL) v = 0x0000000fU;    /* DFenderMGPUCfg active core mask (4 cores) */
             else if (off == 0x04000ULL) v = 0x05001000U;    /* GFenderCfg GPU_ID: G14P B0 */
             else if (off == 0x04010ULL) v = 0x00010404U;    /* GFenderCfg cluster/core geometry */
             else if (off == 0x04014ULL) v = 0x00010404U;    /* GFenderCfg shader/frag geometry */
-            else if (off == 0x04018ULL) v = 0x01110000U;    /* GFenderCfg cache/slice counts */
+            else if (off == 0x04018ULL) v = 0x03220000U;    /* GFenderCfg DM slot counts (TA=2, 3D=2, CL=3) */
             else if (off == 0x0401cULL) v = board->fender_cfg_val;
             else if (off == 0x06040ULL) v = 0U;             /* GFenderCfg sleep/wake flag */
             else if (off == 0x61070ULL) v = board->fender_gmgifaf_ctrl;
             else ok = false;
         }
         pthread_mutex_unlock(&board->lock);
+        if (board->trace_gfx) {
+            fprintf(stderr, "[GFX-MMIO] R SGX_FENDER off=0x%llx w=%u ok=%d val=0x%x\n",
+                    (unsigned long long)off, width, ok, v);
+        }
         if (!ok) { record_unhandled(board, ipa); return false; }
         *out_val = (uint64_t)v;
         return true;
@@ -4521,12 +4645,12 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
         bool ok = false;
         uint64_t v = 0ULL;
 
+        pthread_mutex_lock(&board->gfx_ipc_lock);
         pthread_mutex_lock(&board->lock);
-        if (pmgr_path_active_locked(board, PMGR_IDX_GFX)) {
-            if (board->gfx_worker) {
-                has_worker = true;
-                ok = (vphone_t8110_coproc_asc_mmio_read(board->gfx_worker, win, off, width, &v, &irqs) == 0);
-            } else if (win == 1U && (width == 4U || width == 8U) && (off == 0ULL)) {
+        bool active = pmgr_path_active_locked(board, PMGR_IDX_GFX);
+        vphone_t8110_coproc_t *gfx = active ? board->gfx_worker : NULL;
+        if (active && !gfx) {
+            if (win == 1U && (width == 4U || width == 8U) && (off == 0ULL)) {
                 v = (width == 4U) ? (board->gfx_cpad_reg & 0xffffffffULL) : board->gfx_cpad_reg;
                 ok = true;
             } else if (win == 0U) {
@@ -4534,6 +4658,15 @@ bool vphone_t8110_board_mmio_read(vphone_t8110_board_t *board, uint64_t ipa, uin
             }
         }
         pthread_mutex_unlock(&board->lock);
+        if (gfx) {
+            has_worker = true;
+            ok = (vphone_t8110_coproc_asc_mmio_read(gfx, win, off, width, &v, &irqs) == 0);
+        }
+        pthread_mutex_unlock(&board->gfx_ipc_lock);
+        if (board->trace_gfx) {
+            fprintf(stderr, "[GFX-MMIO] R GFX_ASC%u off=0x%llx w=%u ok=%d val=0x%llx irqs=0x%x\n",
+                    win, (unsigned long long)off, width, ok, (unsigned long long)v, irqs);
+        }
         if ((has_worker && ok) || (irq_changed && ok)) board_apply_asc_irqs(board, k_gfx_asc_irqs, irqs);
         if (!ok) { record_unhandled(board, ipa); return false; }
         *out_val = v;
@@ -5087,6 +5220,8 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
         }
         bool update_gfx_irqs = false, update_dcp_irqs = false;
         uint32_t gfx_irqs = 0U, dcp_irqs = 0U;
+        vphone_t8110_coproc_t *gfx_pmgr_worker = NULL;
+        bool gfx_pmgr_active = false, gfx_pmgr_reset = false;
         vphone_t8110_coproc_t *dcp_pmgr_worker = NULL;
         bool dcp_pmgr_active = false, dcp_pmgr_reset = false;
         bool ok = true;
@@ -5103,22 +5238,19 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
             if (gidx == PMGR_IDX_GFX) {
                 bool active = pmgr_path_active_locked(board, PMGR_IDX_GFX);
                 bool reset = (mode == 0U);
+                if (board->trace_gfx) {
+                    fprintf(stderr, "[GFX-PMGR] mode=%u active=%d reset=%d\n", mode, active, reset);
+                }
                 if (reset) {
                     board->gfx_local_cpu_ctrl = 0U;
-                    asc_rtkit_init_locked(&board->gfx_asc, 0U, false, false);
+                    asc_rtkit_init_locked(&board->gfx_asc, 0x3U, false, board->trace_gfx);
                     gfx_irqs = 0U;
                     update_gfx_irqs = true;
                 }
                 if (board->gfx_worker) {
-                    uint64_t new_ep = 0ULL;
-                    if (vphone_t8110_coproc_set_pmgr(board->gfx_worker, VPHONE_T8110_PMGR_GATE_GFX_ASC,
-                                                     active, reset, &new_ep) != 0) {
-                        ok = false;
-                    } else {
-                        board->gfx_epoch = new_ep;
-                        gfx_irqs = vphone_t8110_coproc_irq_levels(board->gfx_worker);
-                        update_gfx_irqs = true;
-                    }
+                    gfx_pmgr_worker = board->gfx_worker;
+                    gfx_pmgr_active = active;
+                    gfx_pmgr_reset = reset;
                 }
             } else if (gidx == PMGR_IDX_DISP0_CPU0) {
                 bool active = pmgr_path_active_locked(board, PMGR_IDX_DISP0_CPU0);
@@ -5135,6 +5267,22 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
             }
         }
         pthread_mutex_unlock(&board->lock);
+
+        if (gfx_pmgr_worker) {
+            pthread_mutex_lock(&board->gfx_ipc_lock);
+            uint64_t new_ep = 0ULL;
+            if (vphone_t8110_coproc_set_pmgr(gfx_pmgr_worker, VPHONE_T8110_PMGR_GATE_GFX_ASC,
+                                             gfx_pmgr_active, gfx_pmgr_reset, &new_ep) != 0) {
+                ok = false;
+            } else {
+                pthread_mutex_lock(&board->lock);
+                board->gfx_epoch = new_ep;
+                pthread_mutex_unlock(&board->lock);
+                gfx_irqs = vphone_t8110_coproc_irq_levels(gfx_pmgr_worker);
+                update_gfx_irqs = true;
+            }
+            pthread_mutex_unlock(&board->gfx_ipc_lock);
+        }
 
         if (dcp_pmgr_worker) {
             pthread_mutex_lock(&board->dcp_ipc_lock);
@@ -5168,6 +5316,10 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
             else ok = false;
         }
         pthread_mutex_unlock(&board->lock);
+        if (board->trace_gfx) {
+            fprintf(stderr, "[GFX-MMIO] W SGX_CORE off=0x%llx w=%u ok=%d val=0x%llx\n",
+                    (unsigned long long)off, width, ok, (unsigned long long)val);
+        }
         if (!ok) { record_unhandled(board, ipa); return false; }
         return true;
     }
@@ -5195,13 +5347,12 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
         bool irq_changed = false;
         bool ok = false;
 
+        pthread_mutex_lock(&board->gfx_ipc_lock);
         pthread_mutex_lock(&board->lock);
-        if (pmgr_path_active_locked(board, PMGR_IDX_GFX)) {
-            if (board->gfx_worker) {
-                has_worker = true;
-                ok = (vphone_t8110_coproc_asc_mmio_write(board->gfx_worker, win, off, width, val, &irqs) == 0);
-                if (ok) board->gfx_epoch = vphone_t8110_coproc_epoch(board->gfx_worker);
-            } else if (win == 1U && (width == 4U || width == 8U) && (off == 0ULL)) {
+        bool active = pmgr_path_active_locked(board, PMGR_IDX_GFX);
+        vphone_t8110_coproc_t *gfx = active ? board->gfx_worker : NULL;
+        if (active && !gfx) {
+            if (win == 1U && (width == 4U || width == 8U) && (off == 0ULL)) {
                 board->gfx_cpad_reg = (width == 4U) ? (val & 0xffffffffULL) : val;
                 ok = true;
             } else if (win == 0U) {
@@ -5211,6 +5362,21 @@ bool vphone_t8110_board_mmio_write(vphone_t8110_board_t *board, uint64_t ipa, ui
             }
         }
         pthread_mutex_unlock(&board->lock);
+        if (gfx) {
+            has_worker = true;
+            ok = (vphone_t8110_coproc_asc_mmio_write(gfx, win, off, width, val, &irqs) == 0);
+            if (ok) {
+                uint64_t ep = vphone_t8110_coproc_epoch(gfx);
+                pthread_mutex_lock(&board->lock);
+                board->gfx_epoch = ep;
+                pthread_mutex_unlock(&board->lock);
+            }
+        }
+        pthread_mutex_unlock(&board->gfx_ipc_lock);
+        if (board->trace_gfx) {
+            fprintf(stderr, "[GFX-MMIO] W GFX_ASC%u off=0x%llx w=%u ok=%d val=0x%llx irqs=0x%x\n",
+                    win, (unsigned long long)off, width, ok, (unsigned long long)val, irqs);
+        }
         if ((has_worker && ok) || (irq_changed && ok)) board_apply_asc_irqs(board, k_gfx_asc_irqs, irqs);
         if (!ok) { record_unhandled(board, ipa); return false; }
         return true;

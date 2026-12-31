@@ -756,7 +756,13 @@ bool vphone_t8110_boot_stage_firmware_ex(
     const uint64_t top_of_k = cursor;
 
     /* Zero the reserved shadow arena, UAT carveout, and /vram display carveout cleanly. */
-    memset(ram_bytes + (shadow_arena_base - base), 0, (size_t)(shadow_bytes + carveout_bytes + vram_bytes));
+    /* Zero shadow arena, UAT tables, and VRAM while preserving the 2 MiB iop-gfx-nub
+     * preloaded armfw_g14p.im4p region at [uat_carveout_base + 0x100000, +0x300000). */
+    memset(ram_bytes + (shadow_arena_base - base), 0, (size_t)(shadow_bytes + 0x100000ULL));
+    if (carveout_bytes + vram_bytes > 0x300000ULL) {
+        memset(ram_bytes + (uat_carveout_base + 0x300000ULL - base), 0,
+               (size_t)(carveout_bytes + vram_bytes - 0x300000ULL));
+    }
 
     /* Mutate D16AP DeviceTree with iBoot handoff properties, UAT carveouts & DART IDs. */
     dt_root = vphone_dt_parse(dt_buf, dt_len);
@@ -839,18 +845,34 @@ bool vphone_t8110_boot_stage_firmware_ex(
     for (size_t i = 0U; i < sizeof(k_uat_props) / sizeof(k_uat_props[0]); i++) {
         vphone_dt_set_prop(sgx_n, k_uat_props[i].key, &k_uat_props[i].val, sizeof(uint64_t));
     }
-    /* Populate iBoot GPU DVFS tables (/arm-io/sgx/perf-states, perf-states-sram, perf-state-count)
-     * so AGXAcceleratorG14::start passes its perf-states-sram check once ApplePMGR/ApplePPM start. */
+    /* Populate iBoot GPU DVFS tables (/arm-io/sgx/perf-states, perf-states-sram, perf-state-count,
+     * gpu-num-perf-states) with the real T8110 7-state curve (P0 = 0 Hz idle + P1..P6 = 389..1338 MHz).
+     * Having P0 = 0 Hz and >= 2 active P-states (max_pstate > min_pstate) guarantees unmodified
+     * armfw_g14p's DVFS frequency and power-scale tables have non-zero spans and terminate cleanly. */
     {
+        static const uint32_t k_t8110_gpu_freqs_hz[7] = {
+            0U, 389000000U, 538000000U, 725000000U, 922000000U, 1140000000U, 1338000000U
+        };
+        static const uint32_t k_t8110_gpu_volts_mv[7] = {
+            0U, 630U, 670U, 720U, 790U, 880U, 970U
+        };
+        static const uint32_t k_t8110_gpu_sram_mv[7] = {
+            0U, 750U, 750U, 780U, 820U, 880U, 970U
+        };
         uint32_t ps_table[32];
         uint32_t ps_sram[32];
-        for (uint32_t i = 0U; i < 16U; i++) {
-            ps_table[i * 2U + 0U] = 389000000U + i * 50000000U;
-            ps_table[i * 2U + 1U] = 650U + i * 20U;
-            ps_sram[i * 2U + 0U]  = 389000000U + i * 50000000U;
-            ps_sram[i * 2U + 1U]  = 750U + i * 15U;
+        memset(ps_table, 0, sizeof(ps_table));
+        memset(ps_sram, 0, sizeof(ps_sram));
+        for (uint32_t i = 0U; i < 7U; i++) {
+            ps_table[i * 2U + 0U] = k_t8110_gpu_freqs_hz[i];
+            ps_table[i * 2U + 1U] = k_t8110_gpu_volts_mv[i];
+            ps_sram[i * 2U + 0U]  = k_t8110_gpu_freqs_hz[i];
+            ps_sram[i * 2U + 1U]  = k_t8110_gpu_sram_mv[i];
         }
-        const uint32_t ps_count = 2U;
+        /* AGX adds +1 to gpu-num-perf-states for P0 (0 Hz idle), so 6 active states -> 7 total entries. */
+        const uint32_t gpu_num_ps = 6U;
+        const uint32_t ps_count = 7U;
+        vphone_dt_set_prop(sgx_n, "gpu-num-perf-states", &gpu_num_ps, sizeof(gpu_num_ps));
         vphone_dt_set_prop(sgx_n, "perf-state-count", &ps_count, sizeof(ps_count));
         vphone_dt_set_prop(sgx_n, "perf-states", ps_table, (uint32_t)sizeof(ps_table));
         vphone_dt_set_prop(sgx_n, "perf-states-sram", ps_sram, (uint32_t)sizeof(ps_sram));
@@ -926,8 +948,8 @@ bool vphone_t8110_boot_stage_firmware_ex(
     vphone_dt_node_t *gfx_asc_n = dt_direct_child(arm_io_n, "gfx-asc");
     vphone_dt_node_t *gfx_nub = dt_direct_child(gfx_asc_n, "iop-gfx-nub");
     if (gfx_nub) {
-        const uint64_t gfx_reg_base = uat_carveout_base + 0x60000ULL;
-        const uint64_t gfx_reg_size = 0x10000ULL;
+        const uint64_t gfx_reg_base = uat_carveout_base + 0x100000ULL;
+        const uint64_t gfx_reg_size = 0x200000ULL;
         vphone_dt_set_prop(gfx_nub, "running", "", 0U);
         vphone_dt_set_prop(gfx_nub, "pre-loaded", "", 0U);
         vphone_dt_set_prop(gfx_nub, "region-base", &gfx_reg_base, sizeof(gfx_reg_base));

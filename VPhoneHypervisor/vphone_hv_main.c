@@ -72,6 +72,7 @@ const char *vphone_hv_g_t8110_worker_exe = NULL;
 const char *vphone_hv_g_t8110_gfx_member = NULL;
 bool vphone_hv_g_t8110_spawn_workers = false;
 bool vphone_hv_g_t8110_dcp_live_worker = false;
+bool vphone_hv_g_t8110_gfx_live_worker = false;
 bool vphone_hv_g_t8110_enable_ap_sysregs = false;
 bool vphone_hv_g_t8110_direct_boot = false;
 const char *vphone_hv_g_t8110_boot_args = NULL;
@@ -488,6 +489,7 @@ void vphone_hv_reset_globals(void) {
     vphone_hv_g_t8110_gfx_member = NULL;
     vphone_hv_g_t8110_spawn_workers = false;
     vphone_hv_g_t8110_dcp_live_worker = false;
+    vphone_hv_g_t8110_gfx_live_worker = false;
     vphone_hv_g_t8110_enable_ap_sysregs = false;
     vphone_hv_g_t8110_direct_boot = false;
     vphone_hv_g_t8110_boot_args = NULL;
@@ -704,7 +706,7 @@ void vphone_hv_teardown_engine(bool print_stats) {
         if (print_stats) {
             vphone_t8110_board_stats_t bs = {0};
             vphone_t8110_board_get_stats(vphone_hv_g_t8110_board, &bs);
-            printf("[T8110] mmio=(%llu/%llu unhandled=%llu) aic_events=%llu uart_tx=%llu epoch=%llu scanouts=(%llu/%llu) sysreg=(%llu/%llu) ans=(rtk=%d cmds=%llu r=%llu w=%llu) smc=(rtk=%d ops=%llu) sep=(alive=%d msgs=%llu) dcp=(rtk=%d swaps=%llu)\n",
+            printf("[T8110] mmio=(%llu/%llu unhandled=%llu) aic_events=%llu uart_tx=%llu epoch=%llu scanouts=(%llu/%llu) sysreg=(%llu/%llu) ans=(rtk=%d cmds=%llu r=%llu w=%llu) smc=(rtk=%d ops=%llu) sep=(alive=%d msgs=%llu) dcp=(rtk=%d swaps=%llu) gfx=(rtk=%d init=%d a2i=%llu i2a=%llu cdm=%llu/%llu thr=%llu bytes=%llu vdm=%llu 3d=%llu irqs=%llu chg=%u)\n",
                    (unsigned long long)bs.mmio_reads, (unsigned long long)bs.mmio_writes,
                    (unsigned long long)bs.unhandled_mmio, (unsigned long long)bs.aic_events,
                    (unsigned long long)bs.uart_tx_bytes, (unsigned long long)bs.display_epoch,
@@ -714,7 +716,14 @@ void vphone_hv_teardown_engine(bool print_stats) {
                    (unsigned long long)bs.ans_nvme_reads, (unsigned long long)bs.ans_nvme_writes,
                    bs.smc_rtkit_ready ? 1 : 0, (unsigned long long)bs.smc_key_ops,
                    bs.sep_os_active ? 1 : 0, (unsigned long long)bs.sep_msgs,
-                   bs.dcp_rtkit_ready ? 1 : 0, (unsigned long long)bs.dcp_swaps);
+                   bs.dcp_rtkit_ready ? 1 : 0, (unsigned long long)bs.dcp_swaps,
+                   bs.gfx_rtkit_ready ? 1 : 0, bs.gfx_init_data_seen ? 1 : 0,
+                   (unsigned long long)bs.gfx_rtkit_a2i_msgs, (unsigned long long)bs.gfx_rtkit_i2a_msgs,
+                   (unsigned long long)bs.gfx_cdm_kicks, (unsigned long long)bs.gfx_cdm_launches,
+                   (unsigned long long)bs.gfx_usc_threads, (unsigned long long)bs.gfx_gpu_bytes_written,
+                   (unsigned long long)bs.gfx_vdm_kicks,
+                   (unsigned long long)bs.gfx_3d_kicks, (unsigned long long)bs.gfx_gpu_irqs,
+                   bs.gfx_changed_text_pages);
             if (vphone_hv_g_t8110_direct_boot) {
                 vphone_t8110_ap_guard_stats_t gs = {0};
                 pthread_mutex_lock(&vphone_hv_g_t8110_boot_stats_lock);
@@ -904,6 +913,7 @@ static int init_t8110_board_engine(vphone_hv_vmm_ctx_t *vctx, uint64_t *out_entr
         .headless_cpu_sink = vphone_hv_g_headless,
         .spawn_workers = vphone_hv_g_t8110_spawn_workers,
         .spawn_dcp_live_worker = vphone_hv_g_t8110_dcp_live_worker,
+        .spawn_gfx_live_worker = vphone_hv_g_t8110_gfx_live_worker,
         .worker_exe = vphone_hv_g_t8110_worker_exe,
         .fw_dir = vphone_hv_g_fw_dir,
         .gfx_member = vphone_hv_g_t8110_gfx_member,
