@@ -41,6 +41,7 @@
 #include "../vphone_hv_embed.h"
 #include "../vphone_hv_frame.h"
 #include "../vphone_hv_t8110_board.h"
+#include "../vphone_hv_t8110_gfx_fifo.h"
 #include "../vphone_hv_t8110_gfx_metal.h"
 #include "../vphone_hv_t8110_usb.h"
 #include "../vphone_hv_usb_internal.h"
@@ -3983,6 +3984,46 @@ static void test30_ipi_status(void) {
     printf("[PASS] Test 30: device IRQ target and 4096 local/global IPI send and W1C races\n");
 }
 
+static void test31_gfx_fifo_status(void) {
+    static const struct { uint32_t count, ap, iop, flags; } cases[] = {
+        { 0,  0,  0, 1U << 17 },
+        { 1,  1,  1, 0 },
+        {15, 15, 15, 0 },
+        {16, 15, 16, 0 },
+        {31, 15, 31, 0 },
+        {32, 15,  0, 0 },
+        {64, 15,  0, 1U << 16 },
+    };
+    CHECK(GFX_FIFO_CAP == 64U, "GFX FIFO capacity");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const uint32_t count = cases[i].count;
+        gfx_fifo_t f = { .head = 37, .tail = (37 + count) % GFX_FIFO_CAP, .count = count,
+                         .enabled = true, .overflow = count == GFX_FIFO_CAP };
+        uint32_t flags = cases[i].flags | (5U << 12) | ((f.tail & 15U) << 8) | 1U | (f.overflow ? 2U : 0U);
+        CHECK(gfx_fifo_ap_status(&f) == (flags | (cases[i].ap << 20)), "AP FIFO status at depth %u", count);
+        CHECK(gfx_fifo_iop_status(&f) == (flags | (cases[i].iop << 20)), "IOP FIFO status at depth %u", count);
+    }
+    /* Exercise wraparound and the independent enable and overflow flags.
+     * The two registers differ only in their count fields. */
+    for (uint32_t head = 0; head < GFX_FIFO_CAP; head++) {
+        for (uint32_t count = 0; count <= GFX_FIFO_CAP; count++) {
+            gfx_fifo_t f = { .head = head, .tail = (head + count) % GFX_FIFO_CAP, .count = count };
+            for (unsigned flags = 0; flags < 4; flags++) {
+                f.enabled = (flags & 1U) != 0;
+                f.overflow = (flags & 2U) != 0;
+                uint32_t ap = gfx_fifo_ap_status(&f), iop = gfx_fifo_iop_status(&f);
+                uint32_t common = flags | ((head % 16) << 12) | (((head + count) % 16) << 8);
+                if (!count) common |= 1U << 17;
+                if (count == GFX_FIFO_CAP) common |= 1U << 16;
+                CHECK((ap >> 20) == (count > 15 ? 15 : count) && (iop >> 20) == count % 32 &&
+                      (ap & 0xfffffU) == common && (iop & 0xfffffU) == common,
+                      "GFX FIFO head=%u depth=%u flags=%u", head, count, flags);
+            }
+        }
+    }
+    printf("[PASS] Test 31: GFX ASC FIFO status at depths 0, 1, 15, 16, 31, 32 and 64\n");
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--only-compat") == 0) {
         test24_ans_flush_isolation();
@@ -3992,6 +4033,7 @@ int main(int argc, char **argv) {
         test28_usb_cold_reset();
         test29_usb_irq_reset();
         test30_ipi_status();
+        test31_gfx_fifo_status();
         return 0;
     }
     if (argc == 2 && strcmp(argv[1], "--only-ans") == 0) {
@@ -4034,7 +4076,8 @@ int main(int argc, char **argv) {
     test28_usb_cold_reset();
     test29_usb_irq_reset();
     test30_ipi_status();
+    test31_gfx_fifo_status();
 
-    printf("T8110BoardTests: ALL 30 TESTS PASSED\n");
+    printf("T8110BoardTests: ALL 31 TESTS PASSED\n");
     return 0;
 }

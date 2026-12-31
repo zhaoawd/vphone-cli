@@ -45,7 +45,7 @@ HDRS       := vphone_hv.h vphone_hv_main_internal.h vphone_hv_mmio_internal.h vp
               vphone_hv_avp_accel.h vphone_hv_avp_accel_internal.h \
               vphone_hv_gdb.h vphone_hv_usb.h vphone_hv_usb_internal.h vphone_hv_usb_ip.h vphone_hv_embed.h \
               vphone_hv_t8110_coproc.h vphone_hv_t8110_dcp_vm.h vphone_hv_t8110_gfx_vm.h vphone_hv_t8110_gfx_metal.h vphone_hv_t8110_board.h vphone_hv_t8110_boot.h \
-              vphone_hv_unix.h vphone_hv_t8110_usb.h \
+              vphone_hv_unix.h vphone_hv_t8110_usb.h vphone_hv_t8110_gfx_fifo.h \
               vphone_hv_blkio.h vphone_hv_blkio_options.h vphone_hv_blkio_internal.h vphone_hv_blkio_core.h \
               vphone_hv_blkio_nbd_internal.h
 

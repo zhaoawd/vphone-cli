@@ -378,3 +378,30 @@ the three USB reset callback cases. The coprocessor control passed.
 Tests 24–30 passed 20 rounds with ASan/UBSan and 20 with TSan.
 This verifies the board query and register model only. The vCPU
 execution path was left unchanged.
+
+### Integrated GFX FIFO status
+
+The seven source cases were first run against the common
+`fifo_status` function extracted from `a3dfd34fd`. The first mismatch
+was `AP FIFO status at depth 16`. At that depth the old five-bit
+count is 16 and its low four bits read as zero. The selected header
+matches `7f2cdbd8a` byte for byte. AP reads now saturate at 15. IOP
+reads retain the low five bits. Each side uses its own encoding for
+both status registers and the status returned with a dequeue.
+The H31 shared-edge and clipping changes remain in place.
+
+New Test 31 keeps Test 10 independent. It passed at depths 0, 1, 15,
+16, 31, 32 and 64, then checked 65 depths, 64 head positions and
+four enable/overflow combinations (16,640 cases). The full run passed
+31 board tests. The first 23 result lines were unchanged. The
+coprocessor, display sink, GPU task and RAM entry controls passed.
+Tests 24–31 passed 20 rounds each under ASan/UBSan and TSan.
+
+With ASan/UBSan applied to the board and render implementations,
+Tests 8–31 passed with host Metal and again with software rendering.
+Test 20 reported maximum interior channel differences of 1 and 0
+respectively, with no pixels above 2. The separate H31 sweep passed
+all 240 cases, including 111 fully clipped. Each backend issued
+9,280 writes and checked 45,280 active pixels. The maximum channel
+difference was 1 and padding was unchanged. No firmware input was
+enabled for either graphics or display.

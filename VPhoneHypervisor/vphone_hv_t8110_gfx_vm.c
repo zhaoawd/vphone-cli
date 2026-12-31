@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE
 #include "vphone_hv_t8110_gfx_vm.h"
+#include "vphone_hv_t8110_gfx_fifo.h"
 #include "vphone_hv_t8110_gfx_metal.h"
 #include "vphone_hv.h"
 #include "vphone_hv_mmio_access.h"
@@ -24,7 +25,6 @@
 #define GFX_PAGE_MASK            (~(GFX_PAGE_SIZE - 1ULL))
 #define GFX_TABLE_PAGES          8U
 #define GFX_TABLE_BYTES          (GFX_TABLE_PAGES * GFX_PAGE_SIZE) /* 128 KiB */
-#define GFX_FIFO_CAP             64U
 
 /* Disjoint private IPA regions inside --gfx-worker's Hypervisor VM
  * (strictly disjoint from AP DRAM [0x8_0000_0000, 0x8_4000_0000)). */
@@ -111,21 +111,6 @@
 #define GFX_PT_PA_MASK           0x0000ffffffffc000ULL
 #define GFX_PT_PERM_MASK         ((3ULL << 6) | (3ULL << 53))
 #define GFX_PT_NG_BIT            (1ULL << 11)
-
-typedef struct {
-    uint8_t  ep;
-    uint64_t data;
-} gfx_msg_t;
-
-typedef struct {
-    gfx_msg_t entries[GFX_FIFO_CAP];
-    uint32_t  head, tail, count;
-    bool      enabled;
-    bool      overflow;
-    bool      reading;
-    bool      has_payload;
-    uint64_t  staged_payload;
-} gfx_fifo_t;
 
 typedef struct {
     uint64_t sp;
@@ -311,17 +296,6 @@ static bool fifo_pop(gfx_fifo_t *f, gfx_msg_t *out) {
     f->head = (f->head + 1U) % GFX_FIFO_CAP;
     f->count--;
     return true;
-}
-
-static uint32_t fifo_status(const gfx_fifo_t *f) {
-    uint32_t v = f->enabled ? 1U : 0U;
-    if (f->overflow) v |= 2U;
-    v |= (f->tail & 0xfU) << 8;
-    v |= (f->head & 0xfU) << 12;
-    if (f->count == 0U) v |= (1U << 17);
-    if (f->count >= GFX_FIFO_CAP) v |= (1U << 16);
-    v |= (f->count & 0x1fU) << 20;
-    return v;
 }
 
 static void fifo_config(gfx_fifo_t *f, uint32_t v) {
@@ -2188,12 +2162,12 @@ static bool gfx_vm_mmio_access(vphone_t8110_gfx_vm_t *vm, uint64_t ipa, uint32_t
         }
         if (off == 0x4110ULL && width == 4U) {
             if (is_write) fifo_config(&vm->iop_in, (uint32_t)(*inout_val));
-            else *inout_val = fifo_status(&vm->iop_in);
+            else *inout_val = gfx_fifo_iop_status(&vm->iop_in);
             return true;
         }
         if (off == 0x4114ULL && width == 4U) {
             if (is_write) fifo_config(&vm->iop_out, (uint32_t)(*inout_val));
-            else *inout_val = fifo_status(&vm->iop_out);
+            else *inout_val = gfx_fifo_iop_status(&vm->iop_out);
             return true;
         }
         if (off == 0x4810ULL && width == 8U && !is_write) {
@@ -2207,7 +2181,7 @@ static bool gfx_vm_mmio_access(vphone_t8110_gfx_vm_t *vm, uint64_t ipa, uint32_t
         }
         if (off == 0x4818ULL && width == 8U && !is_write) {
             gfx_msg_t msg = {0};
-            uint32_t pre = fifo_status(&vm->iop_in);
+            uint32_t pre = gfx_fifo_iop_status(&vm->iop_in);
             if (vm->iop_in.reading && fifo_pop(&vm->iop_in, &msg)) {
                 vm->iop_in.reading = false;
                 *inout_val = ((uint64_t)pre << 32) | (uint64_t)msg.ep;
@@ -3109,10 +3083,10 @@ int vphone_t8110_gfx_vm_ap_mmio(
         else m->value = vm->ap_akf_8000 | ((vm->ap_cpu_ctrl & 0x10U) ? 1U : 0U);
     } else if (off == 0x8110ULL && width == 4U) {
         if (is_write) fifo_config(&vm->iop_in, (uint32_t)m->value);
-        else m->value = fifo_status(&vm->iop_in);
+        else m->value = gfx_fifo_ap_status(&vm->iop_in);
     } else if (off == 0x8114ULL && width == 4U) {
         if (is_write) fifo_config(&vm->iop_out, (uint32_t)m->value);
-        else m->value = fifo_status(&vm->iop_out);
+        else m->value = gfx_fifo_ap_status(&vm->iop_out);
     } else if (off == 0x8800ULL && width == 8U && is_write) {
         vm->iop_in.staged_payload = m->value;
         vm->iop_in.has_payload = true;
@@ -3146,7 +3120,7 @@ int vphone_t8110_gfx_vm_ap_mmio(
         }
     } else if (off == 0x8838ULL && width == 8U && !is_write) {
         gfx_msg_t msg = {0};
-        uint32_t pre = fifo_status(&vm->iop_out);
+        uint32_t pre = gfx_fifo_ap_status(&vm->iop_out);
         if (vm->iop_out.reading && fifo_pop(&vm->iop_out, &msg)) {
             vm->iop_out.reading = false;
             m->value = ((uint64_t)pre << 32) | (uint64_t)msg.ep;
