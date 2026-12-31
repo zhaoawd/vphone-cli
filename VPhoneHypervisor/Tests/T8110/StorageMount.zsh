@@ -161,12 +161,12 @@ function check_mounted_inode() {
 }
 
 function start_ans_mount() {
-    local native=$1 attempt
-    local -a args=(storage-volume-$profile "$inputs" "$image" "$out/$profile.img")
+    local native=$1 attempt report=${2:-$profile}
+    local -a args=(storage-volume-$profile "$inputs" "$image" "$out/$report.img")
     if [[ $backend == --native-stepped ]]; then args+=("--steps=$mountSteps"); fi
     if (( $#frameArgs )); then args=("${frameArgs[@]}" "--storage-volume-$profile=$image"); fi
     "$lab" "${args[@]}" \
-        "--mount=$session" "${rootOptions[@]}" "$backend=$native" > "$out/$profile.json" 2> "$out/lab.err" &
+        "--mount=$session" "${rootOptions[@]}" "$backend=$native" > "$out/$report.json" 2> "$out/lab.err" &
     worker=$!
     for attempt in {1..200}; do
         if [[ -s $session ]]; then break; fi
@@ -233,8 +233,18 @@ function record_ans_directory() {
     done
 }
 
-function check_ans_mount_root() {
-    local field count i block firstResponse lastResponse=0 parent name inode entries=0
+function check_ans_root_responses() {
+    local limit=$1 stage=$2 field count i block firstResponse lastResponse=0
+    local offset length pages event readEvent headerResponse headerEvent
+    read -r offset length _ _ < <(sed -n '2p' "$out/$profile.ranges")
+    pages=$(( (offset + length + 4095) / 4096 - offset / 4096 ))
+    if (( pages > 32 )); then pages=32; fi
+    event=$(ans_result volume.firstContainerEvent)
+    (( $(ans_result volume.mount.root.firstRead.offset) == offset ))
+    (( $(ans_result volume.mount.root.firstRead.length) == length ))
+    (( $(ans_result volume.mount.root.firstRead.block) == offset / 4096 ))
+    (( $(ans_result volume.mount.root.firstRead.count) == pages ))
+    (( $(ans_result volume.mount.root.firstRead.event) == event ))
     [[ $(ans_result volume.mount.root.volumeUUID) == "${uuid:u}" ]]
     [[ $(ans_result volume.mount.root.directory.1.root) == 2 ]]
     for field in blocks inodeModes; do
@@ -244,22 +254,31 @@ function check_ans_mount_root() {
     done
     count=$(ans_reference volume.metadata.blocks)
     (( count > 1 && $(ans_result volume.mount.root.firstResponses) == count ))
+    (( $(ans_result volume.mount.root.responseEvents) == count ))
     for ((i=0; i<count; i++)); do
         block=$(ans_reference "volume.metadata.blocks.$i")
-        firstResponse=$(awk -v pos="$((block * 4096))" '
-            NR > 1 && $1 <= pos && $1 + $2 >= pos + 4096 { print NR - 1; exit }
+        read -r firstResponse readEvent < <(awk -v pos="$((block * 4096))" -v first="$event" '
+            NR > 1 && $1 <= pos && $1 + $2 >= pos + 4096 { print NR - 1, first - 1 + $3; exit }
         ' "$out/$profile.ranges")
         [[ -n $firstResponse && $firstResponse == $(ans_result "volume.mount.root.firstResponses.$i") ]]
+        [[ $readEvent == $(ans_result "volume.mount.root.responseEvents.$i") ]]
+        if (( block == 0 )); then headerResponse=$firstResponse headerEvent=$readEvent; fi
         if (( firstResponse > lastResponse )); then lastResponse=$firstResponse; fi
     done
-    (( lastResponse <= atMount ))
+    (( lastResponse <= limit ))
+    print "Verified $profile first range offset=$offset length=$length blocks=$pages at event $event, full header in response $headerResponse after event $headerEvent"
+    print "Verified $profile root using $count metadata reads from complete responses through request $lastResponse of $limit $stage"
+}
+
+function check_ans_mount_root() {
+    local parent name inode entries=0
+    check_ans_root_responses "$atMount" "at mount"
     while read -r parent name inode; do
         [[ $(ans_result "volume.mount.root.directory.$parent.$name") == "$inode" ]]
         (( ++entries ))
     done < "$out/$profile.directory"
     (( entries == 13 ))
     print "Matched $entries parent, name and inode triples from the $profile mount and its APFS volume UUID"
-    print "Verified $profile root using $count metadata reads from complete responses through request $lastResponse of $atMount at mount"
 }
 
 if (( frames )); then
@@ -362,5 +381,9 @@ for profile in endpoint ap-first masked smp; do
     if [[ $profile == smp ]]; then (( $(ans_result cluster.acknowledged) == 192 )); fi
     print "Verified $profile read-only APFS mount with $atMount ranges at mount, $afterFiles after file reads, $requests total, $bytes bytes, $reads ANS reads and $pages DMA blocks"
 done
+if [[ $backend == --native-stepped ]]; then
+    source ./StorageMountOrder.zsh
+    check_ans_mount_order
+fi
 trap - EXIT
 rm -rf "$out"

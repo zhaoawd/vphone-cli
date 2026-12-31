@@ -14,10 +14,18 @@ final class VPhoneANSMount {
         var root: Root?
     }
 
+    struct FirstRead: Encodable {
+        let offset, length: Int   // Client byte range relative to the partition.
+        let block, count: Int     // First ANS command in 4 KiB partition blocks.
+        let event: Int
+    }
+
     struct Root: Encodable {
         let volumeUUID: UUID
+        let firstRead: FirstRead
         let blocks: [UInt64]
         let firstResponses: [Int]
+        let responseEvents: [Int]
         let inodeModes: [String: UInt16]
         let directory: [String: [String: UInt64]]
     }
@@ -28,7 +36,8 @@ final class VPhoneANSMount {
     private let size: Int
     private let session: String
     private let rootName: String?
-    private var delivered = [UInt64: (response: Int, data: Data)]()
+    private var firstRead: FirstRead?
+    private var delivered = [UInt64: (response: Int, event: Int, data: Data)]()
     private let path = "/\(UUID().uuidString)/volume.img"
     private var listener: Int32 = -1
     private var client: Int32 = -1
@@ -165,21 +174,23 @@ final class VPhoneANSMount {
 
     // Retain only full blocks in successful HTTP responses. A short read
     // at a block boundary can cause two DMA pages without serving either.
-    private func recordResponse() {
+    private func recordResponse(event: Int) {
         let first = (request.lowerBound + Self.page - 1) / Self.page
         let end = request.upperBound / Self.page
         guard first < end else { return }
         for block in first ..< end where delivered[UInt64(block)] == nil {
             let start = block * Self.page - request.lowerBound
-            delivered[UInt64(block)] = (report.requests, response.subdata(in: start ..< start + Self.page))
+            delivered[UInt64(block)] = (report.requests, event, response.subdata(in: start ..< start + Self.page))
         }
     }
 
     // This runs after the last response and before EL1 starts its linear
     // comparison. The reader has no reference image or preset block list.
     private func readRoot(_ name: String) throws -> Root {
+        guard let firstRead else { throw VPhoneT8110Error("Missing first ANS mount read") }
         var blocks = [UInt64]()
         var responses = [Int]()
+        var events = [Int]()
         var records = [VPhoneAPFSInodeTable.DirectoryRecord]()
         let (uuid, inodes) = try VPhoneAPFSInodeTable.readVolumeMetadata(
             blockCount: UInt64(size / Self.page), volume: .name(name), onDirectoryRecord: { records.append($0) }
@@ -190,6 +201,7 @@ final class VPhoneANSMount {
             guard blocks.count < 512 else { throw VPhoneT8110Error("ANS metadata request limit exceeded") }
             blocks.append(block)
             responses.append(page.response)
+            events.append(page.event)
             return page.data
         }
         guard let root = inodes[2], root.mode & S_IFMT == S_IFDIR else {
@@ -205,7 +217,8 @@ final class VPhoneANSMount {
                 throw VPhoneT8110Error("Duplicate APFS directory entry under inode \(record.parentID)")
             }
         }
-        return Root(volumeUUID: uuid, blocks: blocks, firstResponses: responses,
+        return Root(volumeUUID: uuid, firstRead: firstRead, blocks: blocks,
+                    firstResponses: responses, responseEvents: events,
                     inodeModes: Dictionary(uniqueKeysWithValues: inodes.map { (String($0.key), $0.value.mode) }),
                     directory: directory)
     }
@@ -224,10 +237,14 @@ final class VPhoneANSMount {
 
     // EL1 reaches this checkpoint only after checking its CQE, consuming
     // the storage interrupt and computing the CRC of the complete DMA span.
-    func next(_ guestCRC: UInt64, deadline: DispatchTime) throws -> (block: Int, count: Int)? {
+    func next(_ guestCRC: UInt64, event: Int, deadline: DispatchTime) throws -> (block: Int, count: Int)? {
         guard !finished else { throw VPhoneT8110Error("ANS mount already stopped") }
-        if extent != nil {
+        if let current = extent {
             guard let checksum, guestCRC == checksum else { throw VPhoneT8110Error("ANS mount CRC mismatch") }
+            if rootName != nil, report.ioReads == 1 {
+                firstRead = FirstRead(offset: request.lowerBound, length: request.count,
+                                      block: current.block, count: current.count, event: event)
+            }
             self.checksum = nil
             extent = nil
             if response.count == request.count {
@@ -239,7 +256,9 @@ final class VPhoneANSMount {
                 close(client)
                 client = -1
                 report.requests += 1
-                if rootName != nil { recordResponse() }
+                // A range can span several commands. Its blocks become
+                // available to the reader only after the last one.
+                if rootName != nil { recordResponse(event: event) }
                 report.bytes += response.count
                 report.largestRequest = max(report.largestRequest, response.count)
             }

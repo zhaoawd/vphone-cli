@@ -134,12 +134,12 @@ final class VPhoneANSVolume {
         phase = masked ? .polled : .posted
     }
 
-    func nextMountRead(ordinal: UInt64, crc: UInt64, deadline: DispatchTime) throws -> (block: Int, count: Int)? {
+    func nextMountRead(ordinal: UInt64, crc: UInt64, event: Int, deadline: DispatchTime) throws -> (block: Int, count: Int)? {
         guard let mount, metadata == nil, headerChecked, phase == .idle,
-              ordinal == completed, completed == 3 + mount.report.ioReads else {
+              ordinal == completed, event == completed + 7, completed == 3 + mount.report.ioReads else {
             throw VPhoneT8110Error("Unexpected ANS mount checkpoint")
         }
-        return try mount.next(crc, deadline: deadline)
+        return try mount.next(crc, event: event, deadline: deadline)
     }
 
     func checkHeader(_ checksum: UInt64) throws -> Int {

@@ -606,7 +606,9 @@ struct VPhoneD16Diagnostic {
                 let hvc = syndrome & 0xFFFF
                 if hvc == 15, let volume = storage?.volume, mounting {
                     guard try !bus.irq else { throw VPhoneT8110Error("Pending ANS IRQ at mount checkpoint") }
-                    let next = try volume.nextMountRead(ordinal: get(HV_REG_X16), crc: get(HV_REG_X13), deadline: deadline)
+                    guard try get(HV_REG_X6) == bus.events else { throw VPhoneT8110Error("ANS mount event count mismatch") }
+                    let next = try volume.nextMountRead(ordinal: get(HV_REG_X16), crc: get(HV_REG_X13),
+                                                        event: bus.events, deadline: deadline)
                     try set(HV_REG_X27, UInt64(next?.block ?? 0))
                     try set(HV_REG_X18, UInt64(next?.count ?? 0))
                     continue
