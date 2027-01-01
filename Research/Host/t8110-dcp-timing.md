@@ -411,11 +411,16 @@ values. Exclusions affect only performance statistics.
 | BA | 8 | endpoint | 43.249 / 23.027 | 98.09 / 85.34 | 134.616 / 23.947 | load, CPU |
 | BA | 9 | masked | 68.221 / 113.273 | 98.97 / 99.43 | 79.848 / 47.248 | load |
 
-The six eligible pairs took 441.752 s in A and 180.070 s in B in
-total. B had lower elapsed time in all six. The means of the six
-per-run warm medians were 60.261 and 24.925 ms. The corresponding
-means of the per-run p95 values were 127.779 and 38.770 ms. These
-are statistics across runs, without pooling the underlying frames.
+Eight pairs exceeded only the load limit, two exceeded only the CPU
+limit and two exceeded both. All twelve remain in the table and the
+functional checks. For the six eligible pairs, total elapsed time
+was 441.752 s for A and 180.070 s for B. B had lower elapsed time
+in all six. The means of the per-run warm medians were 60.261 and
+24.925 ms. The means of the per-run p95 values were 127.779 and
+38.769 ms. Recomputing the latter two means from the twelve original
+reports gave 127.778979 and 38.769486 ms, correcting the earlier
+rounded B value of 38.770 ms. Each run contributed one value to each
+mean. The calculation did not pool frames across runs.
 
 **Performance follow-up.** Four eligible pairs were endpoint, one
 was masked and one was SMP. Only one of the six ran B first. The
