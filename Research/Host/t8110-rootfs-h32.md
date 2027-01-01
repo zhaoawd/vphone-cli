@@ -10,7 +10,9 @@ vCPU and boot paths, including its boot test executable and
 device, temporary-disk tests, APFS metadata reader and read-only
 inventory. The original H32 report and its acceptance criteria
 remain in the fixed merge parent. The [separate review](#review-of-the-independent-continuation)
-at the end covers selected device changes from its immediate successor.
+covers selected device changes from its immediate successor. The
+[joint regression](#joint-regression-at-a736b336e) records the results
+after integrating those changes.
 
 ## Evidence from the fixed commit
 
@@ -405,3 +407,189 @@ all 240 cases, including 111 fully clipped. Each backend issued
 9,280 writes and checked 45,280 active pixels. The maximum channel
 difference was 1 and padding was unchanged. No firmware input was
 enabled for either graphics or display.
+
+## Joint regression at `a736b336e`
+
+The D16AP 24A437 run used the integrated controllers and the revised
+DCP lab. All 35 original T8110 shell scripts matched their Git blobs
+at `4f0f77fe5`. The tests used synthetic device traffic and disposable
+APFS media. Both optional live worker inputs stayed disabled. The
+independent Test 3G runs and the 300-second observation above remain
+outside this regression.
+
+### Device models and host graphics
+
+The H27–H31 offline maps and device tree serialization passed before
+the requested interruption of `test-t8110`. The resumed model tests passed,
+including 60 ANS2 queue restarts across five first-read boundaries,
+two DMA layouts and two RTKit profiles. The offline boot plan and
+synthetic staging checks covered five regions and compared 253,952
+bytes against ANS2.
+
+The first resumed group stopped at `test-t8110-metal` with
+`A Metal device is required for the frame tests`. In three calls inside
+the command sandbox, `MTLCreateSystemDefaultDevice()` returned nil.
+The same probe outside the sandbox obtained the Apple M1 device and
+created a command queue three times. The unchanged test executable
+then passed the Metal and graphics targets outside the sandbox.
+The 243 output lines from the model, offline boot, Metal and graphics
+checks matched the corresponding `4f0f77fe5` results byte for byte.
+All 36 sampler draws matched native Metal with a maximum CPU byte
+error of one. The recorder and sequence comparison tests also passed.
+
+### ANS2 controllers and file contents
+
+The four controller targets ran the endpoint, AP-first, masked and
+SMP profiles at 0/0/0, 2/3/4 and 4/4/4 model steps and checked
+timeouts at each wait. The first GPT and APFS read comparisons
+rejected divergent native data. Both root and metadata runs checked
+6,144 APFS blocks in 196 reads with 49 I/O completion queue wraps.
+Two passes over 15 metadata reads brought each metadata profile to
+226 reads and 56 wraps. DMA disagreement, a changed filesystem tree
+and a missing volume each failed before output.
+
+The root and metadata targets each mounted their readback twice
+read-only and checked the volume root, a relative symlink and four
+files. Both metadata mounts matched seven inode numbers and modes.
+These four local file mounts are separate from the range requests
+below. The 51 controller result lines matched the first H32 integration
+after removing disk image progress percentages and substituting a
+common name for the temporary mount path.
+
+### Read-only mounts and display
+
+The range tests completed 36 read-only mounts and ejections of
+disposable APFS fixtures on macOS. Each of the four profiles
+accounted for nine mounts. The log contained 43 range requests at
+mount time. The total after reading the files was 73 requests for
+21,124,749 bytes, 210 ANS reads and 5,167 DMA pages. The ordered
+per-mount counts matched both `d7070ff8b` and `4f0f77fe5`.
+
+| Test group | Read-only mounts | Directory and UUID checks | First-response checks | DMA mismatch checks |
+| --- | ---: | ---: | ---: | ---: |
+| Storage | 20 | 8 | 8 | 5 |
+| Storage with display | 16 | 16 | 16 | 4 |
+
+Each directory check matched 13 parent, name and inode triples. The
+reordered control also verified the first complete response after
+reverse metadata reads and rejected a split header. A mismatch on
+the second DMA command produced no partial response.
+
+The synchronous and stepped paths each ran the 6-frame wake and
+82-frame redraw cases. The last read was event 203 in the linear
+controls and event 413 after the 210 additional reads on the mounted
+path. First compute, draw and swap followed at 414, 415 and
+416 on all 16 mounts. The 704 post-mount frames, 176 linear frames
+and 176 timing control frames accounted for 1,056 Metal surface
+checks. The maximum reference error was one.
+
+### Startup, recovery and interprocessor interrupts
+
+Both IOP readiness orders produced six boot status samples, a CSTS
+sequence of 0/1/0 and 62 blocks. The first read detected the deliberate
+RAM range mismatch at byte offset 30,472 before queue deletion.
+The boot, enable and read timeout checks observed no premature data or IRQ. The
+queue recreation test preserved the six-core payload through a
+second admin queue wrap. The masked path completed three reads on
+the new queue with one completion IRQ.
+
+The 49 storage verification lines matched both archives. The separate
+six-core report acknowledged 192 IPIs, with 32 received on each core.
+After removing disk image progress and temporary mount paths, the
+only differences in the full storage logs were per-core `waits`
+counts. The six exclusive store trials and seven model controls also
+passed.
+
+| Per-core `waits` by build | Core 0 | Core 1 | Core 2 | Core 3 | Core 4 | Core 5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Joint baseline `d7070ff8b` | 32 | 32 | 31 | 32 | 31 | 32 |
+| First H32 integration `4f0f77fe5` | 32 | 31 | 31 | 32 | 31 | 32 |
+| Device integration `a736b336e` | 32 | 31 | 32 | 32 | 32 | 32 |
+
+### Controller delay combinations
+
+The [model](../../VPhoneHypervisor/Tests/T8110/StorageVolumeTiming.zsh)
+and [native controller](../../VPhoneHypervisor/Tests/T8110/StorageNative.zsh)
+tests varied boot, enable and first-read delays independently from
+zero through five steps. Each wait had a four-step budget. If several
+delays exceeded the budget, the first such wait determined the error.
+The 12 ordered result lines matched `d7070ff8b`.
+
+| Path | Profiles | Cases | Completed | Boot timeout | Enable timeout | Read timeout |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Model | endpoint, AP-first, volume, masked | 864 | 500 | 144 | 120 | 100 |
+| Paired native | endpoint, AP-first, masked, SMP | 864 | 500 | 144 | 120 | 100 |
+| Stepped native | endpoint, AP-first, masked, SMP | 864 | 500 | 144 | 120 | 100 |
+| Total | 12 | 2,592 | 1,500 | 432 | 360 | 300 |
+
+A second check reconstructed all 216 distinct triples per profile
+from the recorded arguments. It checked the status polls on success
+and the exact failing wait, exit status 1 and empty output on timeout.
+The tests also checked that no timeout created a readback file. On
+the stepped path, the file byte count stayed at zero until the first
+8,192-byte read completed. All ten malformed options were rejected.
+
+The 1,728 model calls paired with native runs are separate controls.
+Each of the 250 successful SMP combinations produced two reports, one
+per side. All 500 reports showed 32 deliveries to each of six cores
+and 192 acknowledgments. Per-core `waits` ranged from 31 to 32 on
+both sides of the paired path. The stepped path recorded 30–32 in
+the model controls and 27–32 in the native runs.
+
+### Whole-board display comparisons
+
+All 76 [board pairs](../../VPhoneHypervisor/Tests/T8110/BoardSequence.zsh)
+passed. Their order, options and 3,745 swaps per side matched
+`d7070ff8b` and the three earlier lists. Nine redraw comparisons
+matched through the last `SWAP_END`. The 283 recorded commands
+included 119 expected rejections. Each rejection returned an error
+with empty standard output.
+
+The 152 successful frame streams accounted for 7,490 swaps. All
+152 `liveDisplay` property lists matched the corresponding records
+from the [earlier DCP comparison](t8110-dcp-timing.md#original-board-control-with-the-new-pair-settings)
+byte for byte after XML serialization. All 30 power-off records
+reported one sleep event. Both sides of pair 41 recorded power-off
+sequence 757, wake mode sequence 761, 250 replies and 2,545,920,000
+checked bytes. The earlier mismatch remains recorded separately.
+
+The [standalone DCP frame test](../../VPhoneHypervisor/Tests/T8110/DCPFrame.zsh)
+produced 130 lines identical to both archived outputs. Its 145
+commands included 32 expected rejections. The 45 successful
+multi-frame reports covered 4,507 swaps. All 21 reports containing
+`liveDisplay` matched the earlier property lists. The other 24
+omitted that field in both runs. The board tests checked 7,246 Metal
+surfaces and the standalone tests checked 4,375. Both had a maximum
+reference error of one.
+
+### Functional volume sequence
+
+The [volume sequence](../../VPhoneHypervisor/Tests/T8110/StorageVolumeDisplay.zsh)
+ran once with the revised lab. It used three rounds of endpoint,
+masked and SMP runs, rotating each profile through each position.
+All nine runs of 1,024 frames matched the order and counts in
+`d7070ff8b`. The 528 short control frames and the separate 1,024-frame
+timing control are excluded from the 9,216 volume frames.
+
+Each volume run had 3,275 events, 1,006 warm frame samples, 1,024 GPU
+samples and 1,023 frame changes. MMIO counts were 35,195 for masked
+runs and 35,192 otherwise. Each run checked 10,428,088,320 display
+bytes and all 1,024 surfaces. Maximum reference error was one.
+
+The nine reported elapsed times summed to 219.270 s. Per-run warm
+medians ranged from 16.442 to 25.919 ms and p95 from 18.330 to
+58.624 ms. Per-run CPU busy time ranged from 60.37% to 97.99%. This
+single-build check adds no samples to the [paired timing study](t8110-dcp-timing.md#paired-1024-frame-volume-runs).
+The causes of the earlier setup timeouts and the effect of run order
+on the paired timings remain open.
+
+### Recording scope
+
+The display, storage, delay, board, standalone frame and sequence
+scripts ran serially with [RecordDCP](../../VPhoneHypervisor/Tests/T8110/Diagnostics/RecordDCP.swift)
+as the lab adapter. Across those six groups, 5,053 calls produced
+11,010 host samples. Of these calls, 2,942 returned zero and 2,111
+were expected rejections with status 1, diagnostic output and empty
+standard output. The earlier interruption and the sandbox Metal
+failure preceded these six groups. No live guest boot, restore,
+physical USB session or desktop validation was performed.

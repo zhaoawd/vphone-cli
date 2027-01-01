@@ -98,6 +98,8 @@ Every note is listed here once; the site's sidebar is built from these lists. A 
 ### Hypervisor and host
 
 - [D16AP and AGX bring-up](Host/t8110.md)
+- [D16AP H32 compatibility and device regression](Host/t8110-rootfs-h32.md)
+- [T8110 DCP timing and wake comparisons](Host/t8110-dcp-timing.md)
 - [Hypervisor.framework verification](Host/sip_free_hypervisor_vphone600_verification.md)
 - [Accelerators and virtual USB](Host/hypervisor_paravirt_accelerators_and_usb.md)
 - [Benchmarks on M3 to M6](Host/cross_silicon_benchmark_and_static_translation.md)
